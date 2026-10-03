@@ -1,0 +1,13 @@
+# Game data and derived output: never committed (PLAN.md §3)
+PS2_ISO_*/
+extracted/
+reference/
+ghidra/
+*.iso
+*.bin
+*.elf
+SLES_*
+SLUS_*
+
+# Rust
+target/
