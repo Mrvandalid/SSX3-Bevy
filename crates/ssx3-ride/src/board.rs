@@ -43,12 +43,9 @@ pub struct Tuning {
     pub start_push_time: f32,
     /// Spin rate in the air from the stick alone (rad/s).
     pub spin_rate: f32,
-    /// How far the ground may fall away below the board's path in one step
-    /// (cm) and still hold it. Larger is stickier; 0 is pure ballistics.
+    /// How far below the end of an air step a landing still finds the
+    /// ground (cm).
     pub stick: f32,
-    /// The board follows the ground through a change of normal up to this
-    /// angle per step (as a cosine); sharper is a wall.
-    pub follow_cos: f32,
     /// Surfaces with a normal Z below this can't be landed on: they are walls.
     pub land_min_nz: f32,
     /// The rider's body for walls: a sphere this big, centred this high above the board (cm).
@@ -76,7 +73,6 @@ impl Default for Tuning {
             // The stick alone doesn't spin the board in the air; spins come with tricks.
             spin_rate: 0.0,
             stick: 3.0,
-            follow_cos: 0.82,
             land_min_nz: 0.35,
             body_radius: 35.0,
             body_height: 90.0,
@@ -185,6 +181,10 @@ pub struct Board {
     pub fight: Option<crate::rivals::Fight>,
     pub wobble: Option<(u16, f32)>,
     pub hit_by: Option<usize>,
+    /// The spring's two lengths (`machine+0x04`, `+0x08`) and the board's
+    /// height above the ground (`Rider+0x454`; negative pressed in).
+    pub spring: [f32; 2],
+    pub height: f32,
     /// The rider's time scale (`Rider+0x300`: its steps run dt × it), which
     /// the AI's rubber band moves (`ai::time_scale`) by at most 0.05/s.
     pub time_scale: f32,
@@ -236,6 +236,10 @@ pub struct Grind {
     /// Caught from the air: the catch anim plays first.
     pub from_air: bool,
 }
+
+/// The models' scale (`docs/formats/rider.md` §6): the spring's lengths are
+/// the surface's × it.
+const MODEL_SCALE: f32 = 0.85;
 
 /// The catch anims' length (anims 0x44–0x46, 26 frames), after which the
 /// grind anims play.
@@ -291,6 +295,8 @@ impl Board {
             wobble: None,
             hit_by: None,
             time_scale: 1.0,
+            spring: [0.425, 2.128_546],
+            height: 0.0,
             jump_held: false,
             lock: 0.0,
             push: 0.0,
@@ -602,16 +608,35 @@ impl Board {
             let l = -self.lean.value;
             let (vf, vs) = (v0.dot(fwd), v0.dot(side));
 
-            // The edge: the ground's push tilted toward the side by θ. With the
-            // board held on the ground, the normal force is the spring's at
-            // equilibrium, where the tilt makes it press harder.
+            // The spring (`ground_spring`, steps 2 and 4): its lengths follow the
+            // surface's × the model's scale; the board's height h above the
+            // ground (the last probe's) gives the normal force, damped by
+            // P[7] (above the ground only while rising): above it a weak pull
+            // (h × P[0] / 30), pressed in up to the first length P[0] × −h /
+            // it, deeper rising to 3 × P[0] at the second (held there).
+            self.spring[0] = crate::lean::approach(self.spring[0], MODEL_SCALE * su.spring[0], 100.0 * dt);
+            self.spring[1] = crate::lean::approach(self.spring[1], MODEL_SCALE * su.spring[1], 100.0 * dt);
+            let (l1, l2) = (self.spring[0], self.spring[1]);
+            let h = self.height;
+            let vn = v0.dot(n);
+            let mut normal = if h > 0.0 {
+                su.gravity * h * (-1.0 / 30.0) - if vn > 0.0 { su.damping * vn } else { 0.0 }
+            } else if h > -l1 {
+                -su.gravity * h / l1 - su.damping * vn
+            } else {
+                su.gravity * (1.0 - 2.0 * (h.max(-l2) + l1) / (l2 - l1)) - su.damping * vn
+            };
+            if normal < 0.0 && n.z < 0.0 {
+                normal = 0.0;
+            }
+            // The edge: the normal force, at most 2 × P[0], tilted toward the
+            // side by θ (pressing harder by 1 / cos θ).
             let kmh = v0.length() * KMH;
             let (low, high) = (EDGE_LOW.at(kmh), EDGE_HIGH.at(kmh));
             let theta = (su.edge_angle * (low + (STAT + 1.0) * (high - low)) * l).to_radians();
-            let press = su.gravity * n.z.max(0.0);
             let c = theta.cos();
-            let k = if 2.0 - 1.0 / c > 0.0 && press / (2.0 - 1.0 / c) <= 2.0 * su.gravity { press / (2.0 - 1.0 / c) / c } else { 2.0 * su.gravity / c };
-            let edge = side * (k * theta.sin());
+            let k = normal.min(2.0 * su.gravity) / c;
+            let edge = n * (normal - k) + (n * c + side * theta.sin()) * k;
 
             // Forward: the friction (`ground_friction`; on powder at half, the
             // board at the surface) and the crouch's push (`ground_push`).
@@ -620,7 +645,8 @@ impl Board {
             let soft = 1.0 / (1.0 + 0.319414 * STAT);
             let steep = ((n.z - 0.1) / 0.1).clamp(0.0, 1.0);
             let rising = if v0.z > 0.0 { 0.599958 } else { 1.0 };
-            let depth = if surface::is_powder(self.surface) { 0.5 } else { 1.0 };
+            // On powder by how deep the board sits: 0.5 − h / the second length.
+            let depth = if surface::is_powder(self.surface) { 0.5 - h / l2 } else { 1.0 };
             let mut friction = -vf * depth * (su.friction.at(vf.abs() * KMH) * (soft * (1.0 - m) + m) + steep * 4.00864 * w * w * (1.0 + KMH * STAT)) * rising * if switched { 1.115 } else { 1.0 } - steep * w * 0.3;
             if vf > 0.0 && v0.z > 0.0 && self.surface == 13 {
                 friction *= 34.8414;
@@ -644,8 +670,16 @@ impl Board {
             if self.push > 0.0 && sp < t.start_push_speed {
                 acc += forward * t.start_push_gain * (t.start_push_speed - sp);
             }
-            // Braking to a stop on gentle ground (step 6).
+            // More than the second length into the ground (step 5): pushed out
+            // (at most 10 cm), the velocity and acceleration losing what goes
+            // into it.
             let mut v = v0;
+            if h + l2 < 0.0 {
+                self.pos -= n * (h + l2).max(-10.0);
+                v -= n * v.dot(n).min(0.0);
+                acc -= n * acc.dot(n).min(0.0);
+            }
+            // Braking to a stop on gentle ground (step 6).
             if w > 0.5 && v.length_squared() < 250_027.0 && n.z > 0.8661 {
                 v *= if v.length_squared() < 2.0 { 0.0 } else { 0.9 };
                 acc = Vec3::ZERO;
@@ -704,7 +738,7 @@ impl Board {
             let target = self.pos + moved * dt;
             let target = self.walls(world, target, t, &mut ev);
             if self.grounded {
-                if !self.follow_ground(world, target, t) {
+                if !self.probe(world, target) {
                     self.grounded = false;
                     ev.launched = true;
                 } else {
@@ -789,29 +823,46 @@ impl Board {
         self.brake.step();
     }
 
-    /// Keeps the board on the ground at `target`, the end of this step's
-    /// motion. Returns false if the ground fell away (the board is airborne at `target`).
-    fn follow_ground(&mut self, world: &CollisionWorld, target: Vec3, t: &Tuning) -> bool {
+    /// The ground probe (`ground_probe`, step 11) and leaving the ground
+    /// (step 12): from the board at `target` moved sideways by the lean
+    /// (45 × the scale × the lean, as `rider_lean` moves the root), down the
+    /// old normal; the height above what it finds; off the ground with no
+    /// contact or higher than P[4]. Off powder (and surface 13) the velocity
+    /// loses 40% of its part along the normal (the change at most 40 cm/s
+    /// down) and keeps its speed.
+    fn probe(&mut self, world: &CollisionWorld, target: Vec3) -> bool {
         let n = self.normal;
-        let Some(hit) = world.raycast(target + n * REACH_UP, -n, REACH_UP + REACH_DOWN) else {
-            self.pos = target;
+        let side = n.cross(self.heading);
+        let at = target + side * (45.0 * MODEL_SCALE * self.lean.value);
+        self.pos = target;
+        // From 200 above to 100 below: those within 73° of the old normal
+        // first, then the one nearest 50 above.
+        let mut hits = Vec::new();
+        world.raycast_all(at + n * 200.0, -n, 300.0, &mut hits);
+        let Some(hit) = hits.into_iter().min_by(|a, b| {
+            let key = |h: &crate::collide::Hit| (h.normal.dot(n) < 0.3, (h.t - 150.0).abs());
+            let (ka, kb) = (key(a), key(b));
+            ka.0.cmp(&kb.0).then(ka.1.total_cmp(&kb.1))
+        }) else {
             return false;
         };
-        let gap = (target - hit.point).dot(hit.normal);
-        if gap > t.stick || hit.normal.dot(n) < t.follow_cos {
-            self.pos = target;
+        let h = (at - hit.point).dot(hit.normal);
+        let surface = world.tris[hit.tri as usize].surface;
+        if h > surface::surface(surface).leave_height {
             return false;
         }
-        self.pos = hit.point;
+        self.height = h;
         self.normal = hit.normal;
-        self.surface = world.tris[hit.tri as usize].surface;
-        // The old ground holds the board up: drop the speed into it. Then turn
-        // what's left into the new ground plane: a gentle bend keeps the speed,
-        // a sharp one loses the part that goes into the new ground.
-        let v = self.vel - n * self.vel.dot(n).min(0.0);
-        let into = v.dot(hit.normal);
-        let flat = v - hit.normal * into;
-        self.vel = if -into > 0.25 * v.length() { flat } else { flat.normalize_or_zero() * v.length() };
+        self.surface = surface;
+        if !surface::is_powder(surface) && surface != 13 {
+            let speed = self.vel.length();
+            let mut lost = hit.normal * (-0.4 * self.vel.dot(hit.normal));
+            lost.z = lost.z.max(-40.0);
+            self.vel += lost;
+            if self.vel.length() > 0.0 {
+                self.vel *= speed / self.vel.length();
+            }
+        }
         if let Some(h) = flatten(self.heading, hit.normal) {
             self.heading = h;
         }
@@ -846,6 +897,7 @@ impl Board {
         }
         self.normal = hit.normal;
         self.grounded = true;
+        self.height = 0.0;
         self.touch_ground();
         if let Some(h) = flatten(self.heading, hit.normal) {
             self.heading = h;
@@ -1298,7 +1350,12 @@ mod tests {
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
         assert!(b.grounded);
         let pull = surface::surface(0).gravity * 20f32.to_radians().sin();
-        let mut expected = 0.0;
+        // The spring settles first (from rest, the speed into the ground it
+        // takes away turns along the slope).
+        for _ in 0..30 {
+            b.step(&Input::default(), &w, &t, DT);
+        }
+        let mut expected = b.speed();
         for _ in 0..120 {
             b.step(&Input::default(), &w, &t, DT);
             expected += (pull - snow_friction(expected)) * DT;

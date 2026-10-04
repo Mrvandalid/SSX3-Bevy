@@ -2,7 +2,7 @@
 //! Collision comes from every location: races start in small neighbouring ones.
 //!
 //! ```text
-//! ride-sim <bam.ssb> <location> [--time 400] [--subdiv 6] [--csv out.csv] [--race]
+//! ride-sim <bam.ssb> <location> [--time 400] [--csv out.csv] [--race]
 //! ```
 //! `--race` runs six riders from the grid instead (`ssx3_ride::race`), all on
 //! autopilot, pacing themselves against rider 0, and prints the result.
@@ -28,10 +28,10 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
-    let usage = "usage: ride-sim <bam.ssb> <location> [--time 400] [--subdiv 6] [--csv out.csv] [--race]";
+    let usage = "usage: ride-sim <bam.ssb> <location> [--time 400] [--csv out.csv] [--race]";
     let ssb = PathBuf::from(args.next().ok_or(usage)?);
     let location: u8 = args.next().ok_or(usage)?.parse()?;
-    let (mut max_time, mut subdiv, mut csv, mut race) = (400.0, 6, None, false);
+    let (mut max_time, mut csv, mut race) = (400.0, None, false);
     while let Some(flag) = args.next() {
         if flag == "--race" {
             race = true;
@@ -40,7 +40,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let value = args.next().ok_or(usage)?;
         match flag.as_str() {
             "--time" => max_time = value.parse()?,
-            "--subdiv" => subdiv = value.parse()?,
             "--csv" => csv = Some(PathBuf::from(value)),
             _ => return Err(usage.into()),
         }
@@ -48,7 +47,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let started = std::time::Instant::now();
     let w = World::load(&std::fs::read(&ssb)?, |_| true)?;
     let names = Names::parse(&std::fs::read(ssb.with_extension("psm"))?, &std::fs::read(ssb.with_extension("phm"))?)?;
-    let world = collide::from_world(&w, &names, subdiv);
+    let world = collide::from_world(&w, &names);
     let course = line::course(&w, location).ok_or("this location has no race line")?;
     println!(
         "location {location}: race line {:.0} m to the finish ({:.0} m drawn); {} triangles; loaded in {:.1?}",

@@ -368,7 +368,7 @@ pub fn setup(
     let read = |ext: &str| std::fs::read(ssb.with_extension(ext)).map_err(|e| format!("bam.{ext}: {e}"));
     let names = Names::parse(&read("psm")?, &read("phm")?).map_err(|e| e.to_string())?;
     let started = std::time::Instant::now();
-    let world = collide::from_world(w, &names, args.subdiv);
+    let world = collide::from_world(w, &names);
     let course = ssx3_ride::line::course(w, location).ok_or(format!("location {location} has no race line"))?;
     info!("collision: {} triangles in {:.1?}; race line {:.0} m to the finish", world.tris.len(), started.elapsed(), course.finish / 100.0);
     let pilot = None;

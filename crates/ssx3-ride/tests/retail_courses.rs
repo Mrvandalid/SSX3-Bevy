@@ -2,9 +2,11 @@
 //! A regression check for the physics, the collision and the rails together:
 //! every course finishes, and 6 and 8 with at most five resets. Location 45
 //! crosses a gap on a bridge rail that starts flush with the snow. The others
-//! may reset up to 30 times: in the air the board loses 1/300 of its
+//! may reset up to 40 times in 600 s: in the air the board loses 1/300 of its
 //! horizontal speed a tick (the game's, measured), so some jumps on the
-//! stand-in race line fall short where a player would ollie or boost.
+//! stand-in race line fall short where a player would ollie or boost, and the
+//! game's spring lets the board fly off lips the line runs over (on 32 a
+//! kicker into a bridge's side).
 
 use ssx3_formats::world::{Files, World, names::Names};
 use ssx3_ride::{board::Tuning, collide, line, sim};
@@ -18,11 +20,11 @@ fn autopilot_finishes_every_course() {
     let files = Files::from_iso(&path).unwrap();
     let w = World::load(&files.ssb, |_| true).unwrap();
     let names = Names::parse(&files.psm, &files.phm).unwrap();
-    let world = collide::from_world(&w, &names, 6);
+    let world = collide::from_world(&w, &names);
     for location in [6, 8, 11, 16, 24, 30, 32, 35, 42, 45, 48] {
         let course = line::course(&w, location).unwrap();
-        let report = sim::ride(&world, course, &Tuning::default(), 400.0, |_| {});
-        let resets = if matches!(location, 6 | 8) { 5 } else { 30 };
+        let report = sim::ride(&world, course, &Tuning::default(), 600.0, |_| {});
+        let resets = if matches!(location, 6 | 8) { 5 } else { 40 };
         assert!(report.finished && report.resets.len() <= resets, "location {location}: {report}");
     }
 }

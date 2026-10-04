@@ -227,6 +227,31 @@ impl CollisionWorld {
             }
         });
         let (t, i, u, v) = best?;
+        Some(self.hit(origin, dir, t, i, u, v))
+    }
+
+    /// Every hit of the ray `origin + t·dir`, `0 ≤ t ≤ max_t`, nearest first.
+    pub fn raycast_all(&self, origin: Vec3, dir: Vec3, max_t: f32, out: &mut Vec<Hit>) {
+        out.clear();
+        let end = origin + dir * max_t;
+        let mut found = Vec::new();
+        self.grid.for_each(origin.truncate().min(end.truncate()), origin.truncate().max(end.truncate()), |i| {
+            if self.tris[i as usize].flags & NOT_SOLID != 0 {
+                return;
+            }
+            let [a, b, c] = self.corners(i);
+            if let Some((t, u, v)) = ray_triangle(origin, dir, a, b, c)
+                && t <= max_t
+            {
+                found.push((t, i, u, v));
+            }
+        });
+        found.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        found.dedup_by_key(|h| h.1);
+        out.extend(found.into_iter().map(|(t, i, u, v)| self.hit(origin, dir, t, i, u, v)));
+    }
+
+    fn hit(&self, origin: Vec3, dir: Vec3, t: f32, i: u32, u: f32, v: f32) -> Hit {
         let [a, b, c] = self.corners(i);
         let face = (b - a).cross(c - a).normalize();
         let sign = if face.dot(dir) > 0.0 { -1.0 } else { 1.0 };
@@ -239,7 +264,7 @@ impl CollisionWorld {
         } else {
             face_normal
         };
-        Some(Hit { t, point: origin + dir * t, normal, face_normal, tri: i })
+        Hit { t, point: origin + dir * t, normal, face_normal, tri: i }
     }
 
     /// Every solid triangle within `radius` of `centre`, nearest first.
@@ -347,30 +372,36 @@ pub fn game_matrix(m: &[[f32; 4]; 4]) -> Mat4 {
     Mat4::from_cols(Vec4::from_array(m[0]), Vec4::from_array(m[1]), Vec4::from_array(m[2]), Vec4::from_array(m[3]))
 }
 
-fn add_patch(b: &mut Builder, p: &Patch, n: usize, location: u8) {
-    let n = n.max(1);
+/// The cells along each side of a patch in the game's collision grid
+/// (`0x32B1A8`, the fine query: 10 × 10 points, cell centres at
+/// (i + 0.5) / 9).
+pub const PATCH_CELLS: usize = 9;
+
+/// A patch as the game collides with it: a grid of [`PATCH_CELLS`]² quads,
+/// each split along the diagonal from (i + 1, j) to (i, j + 1), with flat
+/// face normals.
+fn add_patch(b: &mut Builder, p: &Patch, location: u8) {
+    let n = PATCH_CELLS;
     let mut positions = Vec::with_capacity((n + 1) * (n + 1));
-    let mut normals = Vec::with_capacity((n + 1) * (n + 1));
     for j in 0..=n {
         for i in 0..=n {
             let (u, v) = (i as f32 / n as f32, j as f32 / n as f32);
             positions.push(Vec3::from(p.eval(u, v)));
-            normals.push(Vec3::from(p.normal(u, v)));
         }
     }
     let row = n as u32 + 1;
     let quads = (0..n as u32).flat_map(|j| (0..n as u32).map(move |i| j * row + i));
-    let tris = quads.flat_map(|a| [[a, a + 1, a + row + 1], [a, a + row + 1, a + row]]);
-    b.add_mesh(&positions, Some(&normals), tris, (p.header[2] & 0xFFFF) as u16, location, 0);
+    let tris = quads.flat_map(|a| [[a, a + 1, a + row], [a + 1, a + row + 1, a + row]]);
+    b.add_mesh(&positions, None, tris, (p.header[2] & 0xFFFF) as u16, location, 0);
 }
 
-/// The collision world for the loaded locations: every patch sampled on an
-/// `(n + 1)²` grid (as the viewer's mesh, so the board sits on what is drawn)
-/// and every collision hull placed by its instance, with the rails.
-pub fn from_world(w: &World, names: &names::Names, subdiv: usize) -> CollisionWorld {
+/// The collision world for the loaded locations: every patch as the game's
+/// collision grid ([`add_patch`]) and every collision hull placed by its
+/// instance, with the rails.
+pub fn from_world(w: &World, names: &names::Names) -> CollisionWorld {
     let mut b = Builder::default();
     for (location, p) in &w.patches {
-        add_patch(&mut b, p, subdiv, *location);
+        add_patch(&mut b, p, *location);
     }
     let owners = names::collision_instances(names);
     let collision_names = names.by_id(names::list::COLLISION);
