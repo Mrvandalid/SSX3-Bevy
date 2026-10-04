@@ -10,7 +10,7 @@
 //! the spin into the board's heading, as the air state's exit does
 //! (`0x134CB0`).
 
-use std::f32::consts::{FRAC_PI_4, PI, TAU};
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 use crate::lean::{Smoothed, approach};
 use crate::surface::STAT;
@@ -135,6 +135,23 @@ impl Rotation {
     /// about its side (`0x134DD0`).
     pub fn drawn(&self) -> [f32; 2] {
         [self.turned[0] + self.adjust[0], self.turned[1] + self.adjust[1]]
+    }
+
+    /// The spin the landing leaves on the ground (`state_air_exit`): the spin
+    /// rate × 0.75, at more than 3π/2 rad/s 5π/2, more than π 3π/2, else π/2
+    /// (none when not spinning), the way the spin was turning.
+    pub fn landing_spin(&self) -> f32 {
+        let r = self.rate[0] * 0.750038;
+        let r = if r > 3.0 * FRAC_PI_2 {
+            5.0 * FRAC_PI_2
+        } else if r > PI {
+            3.0 * FRAC_PI_2
+        } else if r > 0.0 {
+            FRAC_PI_2
+        } else {
+            0.0
+        };
+        if self.target[0] < self.angle[0] { -r } else { r }
     }
 
     /// By axis, the time (s) to finish the step under way and to turn one

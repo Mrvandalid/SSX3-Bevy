@@ -782,6 +782,7 @@ impl Tricks {
     fn land(&mut self, board: &mut Board, t: &TrickTuning) -> Landing {
         let [spin, flip] = self.rotation.drawn();
         board.heading = Quat::from_axis_angle(board.normal, -spin) * board.heading;
+        board.ground_spin = self.rotation.landing_spin();
         if flip.cos() < 0.0 || self.anim.is_some_and(|a| a.crashes()) {
             board.vel *= t.wipeout_keep;
             // Off a rail, too.

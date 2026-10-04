@@ -159,6 +159,10 @@ pub struct Board {
     pub switch: bool,
     /// The character (0 Moby … 9 Viggo, [`character`]), for its own Ubers.
     pub character: usize,
+    /// A spin carried onto the ground from the air (`Rider+0x2DC`, rad/s,
+    /// positive clockwise from above): the board turns on with it, without
+    /// grip, to the next way it lines up with its travel.
+    pub ground_spin: f32,
     /// In the air, the air time at which the flight predicted at the takeoff
     /// comes down ([`Board::predict_landing`]).
     pub landing: Option<f32>,
@@ -215,6 +219,7 @@ impl Board {
             goofy: false,
             switch: false,
             character: 0,
+            ground_spin: 0.0,
             landing: None,
             rail_ignore: None,
             jump_held: false,
@@ -254,6 +259,48 @@ impl Board {
             p = next;
         }
         None
+    }
+
+    /// The ground spin's step (`ride_ground_step`, after the turn): the angle
+    /// θ from the board's nose to its travel in the ground plane (from its
+    /// tail with the stance flag) sets what's left to turn in the spin's
+    /// direction to the next line-up, nose or tail (π − θ the spin's way,
+    /// else back by θ); while the spin is faster than π rad/s it's half a
+    /// turn more, the spin easing off by 8.2 rad/s². Within 15° the spin
+    /// stops; otherwise the board turns by what's left × 8.2 / (π/4) rad/s,
+    /// at most 8.2, combined with the ordinary `turn`.
+    fn spin_on(&mut self, turn: f32, v: Vec3, fwd: Vec3, n: Vec3, dt: f32) -> f32 {
+        const RATE: f32 = 8.203049;
+        let s = self.ground_spin;
+        if s == 0.0 {
+            return turn;
+        }
+        let rel = v - n * v.dot(n);
+        let side = n.cross(fwd);
+        let sign = if self.stance() { -1.0 } else { 1.0 };
+        let theta = (sign * rel.dot(side)).atan2(sign * rel.dot(fwd));
+        let mut left = if theta * s > 0.0 {
+            let a = PI - theta;
+            a - ((a / TAU) + 0.5).floor() * TAU
+        } else {
+            -theta
+        };
+        if s.abs() > PI {
+            left += if left >= 0.0 { PI } else { -PI };
+            self.ground_spin = if s > RATE * dt { s - RATE * dt } else if s < -RATE * dt { s + RATE * dt } else { 0.0 };
+        }
+        if left.abs() < 0.261799 {
+            self.ground_spin = 0.0;
+            return turn;
+        }
+        let spin = -dt * (left * RATE / std::f32::consts::FRAC_PI_4).clamp(-RATE, RATE);
+        if spin < 0.0 && turn < 0.0 {
+            turn.min(spin)
+        } else if spin > 0.0 && turn > 0.0 {
+            turn.max(spin)
+        } else {
+            turn + spin
+        }
     }
 
     /// The stance flag (`Rider+0x320`): goofy and not switch, or regular and
@@ -391,11 +438,14 @@ impl Board {
                 let e = if across.length() > 0.001 { n.cross(across / across.length()) } else { fwd };
                 let q = (su.grip[1] + ((speed / 555.556).min(1.0) * (0.5 - v.dot(e).abs() / speed) * 2.0 * su.grip[0]).max(0.0)).min(1.0);
                 let floor = 0.9 * if yaw <= 0.0 { -l } else { l };
-                let grip = (su.grip_growth * speed * speed * 1e-6 * dt).min(1.0) * if q <= floor { floor } else { q };
+                // No grip during a ground spin.
+                let grip = if self.ground_spin != 0.0 { 0.0 } else { (su.grip_growth * speed * speed * 1e-6 * dt).min(1.0) * if q <= floor { floor } else { q } };
                 let turn = (yaw * grip).clamp(-TAU * dt, TAU * dt);
+                let turn = self.spin_on(turn, v, fwd, n, dt);
                 self.heading = Quat::from_axis_angle(n, turn) * fwd;
             } else {
-                self.heading = fwd;
+                let turn = self.spin_on(0.0, v, fwd, n, dt);
+                self.heading = Quat::from_axis_angle(n, turn) * fwd;
             }
 
             // Ollie: crouch while held, jump on release (`rider_ollie`): the
@@ -772,6 +822,21 @@ mod tests {
         let m = (v / 1666.67).min(1.0);
         let soft = 1.0 / (1.0 + 0.319414 * STAT);
         v * surface::surface(0).friction.at(v * KMH) * (soft * (1.0 - m) + m)
+    }
+
+    #[test]
+    fn a_ground_spin_turns_the_board_on_to_its_travel() {
+        let (w, t) = (slope(0.0), Tuning::default());
+        // Moving along +X, the nose 60° to the left, spinning clockwise.
+        let mut b = Board::spawn(&w, Vec3::ZERO, Quat::from_rotation_z(std::f32::consts::FRAC_PI_3) * Vec3::X);
+        b.vel = Vec3::X * 1500.0;
+        b.ground_spin = std::f32::consts::FRAC_PI_2;
+        for _ in 0..60 {
+            b.step(&Input::default(), &w, &t, DT);
+        }
+        assert_eq!(b.ground_spin, 0.0);
+        let off = b.vel.truncate().angle_to(b.heading.truncate()).abs();
+        assert!(off < 0.3, "{off}");
     }
 
     #[test]
