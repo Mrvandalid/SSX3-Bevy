@@ -288,6 +288,7 @@ pub fn setup(
     // Each rider's own stance, from its character.
     for (r, name) in race.racers.iter_mut().zip(riders) {
         r.board.goofy = ssx3_ride::board::goofy(name);
+        r.board.character = ssx3_ride::board::character(name).unwrap_or(0);
     }
     let log = match &args.ride_log {
         Some(p) => {
@@ -636,7 +637,7 @@ fn hud(ride: Option<Res<Ride>>, mut text: Query<&mut Text, With<Hud>>) {
                 _ => String::new(),
             };
             format!(
-                "{} / {}   {}   {:>3.0} km/h   {:.0} / {:.0} m   {} pts   boost {:.0}%{last}{}{}{}",
+                "{} / {}   {}   {:>3.0} km/h   {:.0} / {:.0} m   {} pts   boost {:.0}%{}{last}{}{}{}",
                 ordinal(place),
                 race.racers.len(),
                 clock(you.finished.unwrap_or(race.clock)),
@@ -645,6 +646,11 @@ fn hud(ride: Option<Res<Ride>>, mut text: Query<&mut Text, With<Hud>>) {
                 race.course.finish / 100.0,
                 you.tricks.score,
                 you.tricks.meter * 100.0,
+                match (you.tricks.level, you.tricks.level_timer) {
+                    (0, _) => String::new(),
+                    (level, t) if t > 0.0 => format!("   level {level} ({t:.0} s)"),
+                    (level, _) => format!("   level {level}"),
+                },
                 if you.board.rail.is_some() {
                     format!("   RAIL {:.1} s", you.tricks.rail)
                 } else if you.board.grounded {

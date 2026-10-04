@@ -53,8 +53,8 @@ impl Default for TrickTuning {
 /// The game's trick table (`0x530000`): (points when the trick starts,
 /// points per second while it's held), by trick id: 3–17 the grabs, 19–33
 /// the same grabs tweaked, 35–70 the Ubers.
-const TRICKS: [(u32, u32); 71] = {
-    let mut t = [(0, 0); 71];
+const TRICKS: [(u32, u32); 81] = {
+    let mut t = [(0, 0); 81];
     let grabs = [200, 200, 200, 200, 250, 250, 250, 300, 300, 300, 300, 350, 300, 300, 300];
     let mut i = 0;
     while i < 15 {
@@ -68,18 +68,24 @@ const TRICKS: [(u32, u32); 71] = {
         t[u] = ([1000, 2000, 2500][(u - 35) / 2 % 3], 3000);
         u += 1;
     }
+    // Nosegrab's and Tailgrab's last five each.
+    while u < 81 {
+        t[u] = (3000, 4000);
+        u += 1;
+    }
     t
 };
 
 /// The tricks' names (`0x43CD60`), by id.
-const NAMES: [&str; 71] = [
+const NAMES: [&str; 81] = [
     "", "Combo Grab", "", "Indy", "Method", "Mute", "Stalefish", "Nosegrab", "Tailgrab", "Stiffy", "Chicken Salad", "Lein", "Melancholy", "Seatbelt", "Shifty",
     "Spaghetti", "Stalemasky", "Swiss Cheese", "", "SINFUL Indy", "Method MADNESS", "MUTATION", "FILET O'Stalefish", "NOSEBLEED", "Tail WAG", "IFFY Stiffy",
     "RUBBER Chicken Salad", "MEAN Lein", "GLEEFUL Melancholy", "BUCKLED Seatbelt", "NIFTY Shifty", "MEATBALLED Spaghetti", "FRESH Stalemasky", "RIPE Swiss Cheese",
     "", "Springer", "Tricky Flicky", "G-Money", "Superman", "Smithereen", "Torpedo", "Extended Play", "Can Opener", "Mattrickulater", "Karolicker", "Judo",
     "dnL BOOST", "Reach Around", "Mahogany", "jib O", "Indian", "Hand in Hand", "Kort Martial", "Clean Sweep", "Counter Point", "Bar Hop", "SSXorcist",
     "dnL FlipIt", "Katana", "Amazing Spenco", "Jay Tear", "Morgan Grinder", "Slinger", "Svelton", "Lukeloo", "Big Unit", "Kickin A", "Madonna", "Vacation",
-    "Footloose", "Trickitello",
+    "Footloose", "Trickitello", "Acrobat", "Superman Barspin", "Capo", "Banger", "Pommel Me", "Walking the Dog", "Sugar Rush", "LaLaLa Lock Step",
+    "Pirouette Grind", "Guillotine",
 ];
 
 /// The grab for a shoulder-button combination ([`L1`] … [`R2`] bits): the
@@ -95,21 +101,61 @@ fn grab_index(buttons: u8) -> Option<usize> {
 /// R1 Stalefish, R2 Indy, … all four Shifty. Tweaked, the id is 16 more.
 const GRAB_TRICKS: [usize; 15] = [4, 5, 6, 3, 7, 12, 9, 11, 17, 8, 16, 13, 10, 15, 14];
 
-/// A grab's first (level-1) Uber, its anim and its layer-1 overlay (clip,
-/// frames), if it has any (the grab records' Uber lists, 8 bytes each: anim,
-/// layer-1 anim, trick id; only Method, Mute, Stalefish, Indy, Nosegrab and
-/// Tailgrab have them, six each, and which the game picks depends on the
-/// rider and the trick level, `0x14FF18`).
-fn uber_of(grab: usize) -> Option<(usize, GrabClip, (usize, u16))> {
-    match grab {
-        0 => Some((47, clip(231, 50, [10, 20, 38, 28]), (281, 30))),
-        1 => Some((53, clip(237, 51, [5, 21, 35, 29]), (287, 31))),
-        2 => Some((35, clip(243, 50, [5, 20, 46, 48]), (293, 31))),
-        3 => Some((41, clip(225, 48, [4, 21, 34, 27]), (275, 31))),
-        4 => Some((65, clip(249, 61, [10, 23, 47, 35]), (299, 30))),
-        9 => Some((59, clip(255, 37, [5, 6, 32, 33]), (305, 31))),
-        _ => None,
-    }
+/// An Uber: its trick id, its anim and its layer-1 overlay (clip, frames).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Uber {
+    trick: usize,
+    clip: GrabClip,
+    overlay: (usize, u16),
+}
+
+const fn uber(trick: usize, clip: GrabClip, overlay: (usize, u16)) -> Uber {
+    Uber { trick, clip, overlay }
+}
+
+/// The Uber lists (grab record +0xC count, +0x10 pointer; 8 bytes each:
+/// anim, layer-1 anim, trick id), for Method, Mute, Stalefish, Indy,
+/// Nosegrab and Tailgrab; the anims resolved through the tables in RAM.
+const UBERS: [&[Uber]; 6] = [
+    &[uber(47, clip(231, 50, [10, 20, 38, 28]), (281, 30)), uber(48, clip(234, 45, [10, 20, 33, 25]), (284, 30)), uber(49, clip(232, 69, [4, 38, 56, 50]), (282, 30)), uber(50, clip(235, 61, [13, 26, 50, 43]), (285, 34)), uber(51, clip(233, 81, [12, 32, 65, 55]), (283, 30)), uber(52, clip(236, 91, [5, 29, 73, 52]), (286, 30))],
+    &[uber(53, clip(237, 51, [5, 21, 35, 29]), (287, 31)), uber(54, clip(240, 50, [10, 22, 40, 28]), (290, 40)), uber(55, clip(238, 67, [10, 33, 58, 45]), (288, 30)), uber(56, clip(241, 61, [4, 27, 49, 47]), (291, 33)), uber(57, clip(239, 65, [5, 33, 53, 49]), (289, 31)), uber(58, clip(242, 89, [5, 40, 66, 65]), (292, 25))],
+    &[uber(35, clip(243, 50, [5, 20, 46, 48]), (293, 31)), uber(36, clip(246, 51, [8, 26, 38, 32]), (296, 31)), uber(37, clip(244, 80, [10, 33, 60, 55]), (294, 30)), uber(38, clip(247, 61, [2, 27, 51, 44]), (297, 39)), uber(39, clip(245, 70, [0, 45, 55, 50]), (295, 31)), uber(40, clip(248, 81, [5, 42, 72, 63]), (298, 9))],
+    &[uber(41, clip(225, 48, [4, 21, 34, 27]), (275, 31)), uber(42, clip(228, 41, [3, 18, 37, 28]), (278, 35)), uber(43, clip(226, 56, [0, 30, 45, 37]), (276, 31)), uber(44, clip(229, 61, [8, 29, 45, 40]), (279, 25)), uber(45, clip(227, 89, [1, 39, 72, 60]), (277, 33)), uber(46, clip(230, 88, [1, 52, 73, 65]), (280, 36))],
+    &[
+        uber(65, clip(249, 61, [10, 23, 47, 35]), (299, 30)), uber(66, clip(252, 50, [10, 22, 42, 27]), (302, 38)), uber(67, clip(250, 51, [6, 18, 40, 35]), (300, 39)), uber(68, clip(253, 73, [0, 42, 69, 63]), (303, 35)), uber(69, clip(251, 66, [1, 33, 52, 48]), (301, 14)),
+        uber(70, clip(254, 91, [10, 52, 83, 63]), (304, 34)), uber(71, clip(266, 104, [5, 62, 83, 65]), (316, 10)), uber(72, clip(267, 106, [15, 55, 92, 80]), (317, 30)), uber(73, clip(268, 91, [6, 50, 84, 60]), (318, 32)), uber(74, clip(269, 111, [5, 74, 100, 100]), (319, 24)),
+        uber(75, clip(270, 106, [0, 86, 100, 100]), (320, 31)),
+    ],
+    &[
+        uber(59, clip(255, 37, [5, 6, 32, 33]), (305, 31)), uber(60, clip(258, 41, [6, 8, 36, 38]), (308, 21)), uber(61, clip(256, 51, [5, 29, 38, 35]), (306, 31)), uber(62, clip(259, 68, [2, 34, 60, 47]), (309, 35)), uber(63, clip(257, 106, [13, 49, 95, 80]), (307, 15)),
+        uber(64, clip(260, 87, [0, 58, 74, 70]), (310, 35)), uber(76, clip(261, 92, [5, 63, 73, 76]), (311, 28)), uber(77, clip(262, 90, [5, 50, 85, 65]), (312, 19)), uber(78, clip(263, 101, [15, 45, 62, 90]), (313, 12)), uber(79, clip(264, 101, [4, 25, 75, 65]), (314, 12)),
+        uber(80, clip(265, 93, [7, 44, 86, 55]), (315, 33)),
+    ],
+];
+
+/// Which Uber of each list a character does (`grab_uber_index`, `0x14FF18`:
+/// the table at `0x5308C0`, 0x1FE bytes a character, 6 a grab): (at trick
+/// levels up to 4, above 4), by character (0 Moby, 1 Kaori, 2 Allegra, 3 Mac,
+/// 4 Zoe, 5 Griff, 6 Elise, 7 Nate, 8 Psymon, 9 Viggo) and by the six grabs
+/// with Ubers.
+const CHARACTER_UBERS: [[(u8, u8); 6]; 10] = [
+    [(1, 3), (0, 2), (0, 2), (1, 2), (0, 7), (1, 3)],
+    [(0, 2), (0, 2), (1, 3), (0, 3), (1, 2), (0, 9)],
+    [(1, 3), (1, 3), (0, 2), (0, 2), (0, 8), (1, 3)],
+    [(1, 2), (0, 3), (0, 3), (1, 2), (0, 2), (1, 6)],
+    [(1, 3), (1, 2), (0, 2), (1, 2), (1, 10), (1, 3)],
+    [(0, 2), (0, 3), (0, 2), (0, 2), (0, 3), (1, 7)],
+    [(0, 2), (0, 2), (1, 3), (0, 3), (1, 2), (0, 8)],
+    [(1, 3), (1, 2), (0, 2), (1, 3), (0, 9), (0, 2)],
+    [(1, 3), (1, 2), (0, 3), (1, 2), (0, 3), (0, 10)],
+    [(0, 2), (1, 3), (0, 3), (1, 3), (1, 6), (1, 2)],
+];
+
+/// A grab's Uber for a character at a trick level, if it has any.
+fn uber_of(grab: usize, character: usize, level: u8) -> Option<Uber> {
+    let list = [0, 1, 2, 3, 4, 9].iter().position(|&g| g == grab)?;
+    let (low, high) = CHARACTER_UBERS.get(character).unwrap_or(&CHARACTER_UBERS[0])[list];
+    UBERS[list].get(usize::from(if level > 4 { high } else { low })).copied()
 }
 
 /// The grabs' layer-1 overlays, all 30 frames (record +2 and +8, anims
@@ -366,6 +412,10 @@ pub struct Tricks {
     /// The game's trick accumulator (`trick+0x14`): the jump's points /
     /// 10,000, which the meter gains at a clean landing.
     pub acc: f32,
+    /// The trick level (`Rider+0x2F4`, 0–10) and its timer (`+0x2F0`, s):
+    /// Ubers can start while it runs.
+    pub level: u8,
+    pub level_timer: f32,
     /// Milestone bonus points this jump (`trick+0x84`), and the next of each.
     bonus: u32,
     air_next: usize,
@@ -404,10 +454,7 @@ impl Tricks {
     /// Follows the board through a step and returns how a landing went, if it
     /// landed. Call after [`Board::step`] with that step's events.
     pub fn step(&mut self, board: &mut Board, events: &Events, input: &TrickInput, t: &TrickTuning, dt: f32) -> Option<Landing> {
-        // A full meter stays full (the game holds it at trick level 10).
-        if self.meter < 1.0 {
-            self.meter = (self.meter - t.meter_decay * dt).max(0.0);
-        }
+        self.meter_tick(!board.grounded, t, dt);
         if board.grounded && board.charge > 0.0 {
             self.prewind.crouch(input.spin, input.flip, dt);
         }
@@ -423,7 +470,7 @@ impl Tricks {
         // The air state steps from the tick after the takeoff, and before
         // the touchdown in the game's tick.
         if !takeoff && (!board.grounded || events.landed.is_some()) {
-            self.air_step(input, board.landing.map(|at| at - board.air_time), board.stance(), dt);
+            self.air_step(input, board.landing.map(|at| at - board.air_time), board.stance(), board.character, dt);
         }
         let mut landing = events.landed.map(|_| self.land(board, t));
         // A rail scores by its length when it's left (`trick_tick`, the rail term).
@@ -440,7 +487,7 @@ impl Tricks {
             let acc = self.rail * RAIL_ACC;
             let points = points_of(acc) + std::mem::take(&mut self.bonus);
             self.score += points;
-            self.meter = (self.meter + acc).min(1.0);
+            self.meter_add(acc);
             landing = Some(Landing::Clean(points, "Rail".into()));
         }
         if board.grounded {
@@ -452,8 +499,20 @@ impl Tricks {
                     overlay = None;
                 }
             }
-            let keep = (self.prewind, self.score, self.meter, self.last.take(), std::mem::take(&mut self.history));
-            *self = Tricks { prewind: keep.0, score: keep.1, meter: keep.2, last: keep.3, history: keep.4, rail, rail_next, overlay, ..Tricks::default() };
+            let keep = (self.prewind, self.score, self.meter, self.last.take(), std::mem::take(&mut self.history), self.level, self.level_timer);
+            *self = Tricks {
+                prewind: keep.0,
+                score: keep.1,
+                meter: keep.2,
+                last: keep.3,
+                history: keep.4,
+                level: keep.5,
+                level_timer: keep.6,
+                rail,
+                rail_next,
+                overlay,
+                ..Tricks::default()
+            };
         } else {
             (self.rail, self.rail_next) = (0.0, 0);
         }
@@ -466,8 +525,8 @@ impl Tricks {
     /// A step of the air state (`state_air_input`): the grab, the rotation,
     /// the rotation's and the held trick's points, the milestones, the grab
     /// anim playing on.
-    fn air_step(&mut self, input: &TrickInput, landing_in: Option<f32>, stance: bool, dt: f32) {
-        self.grab_step(grab_index(input.grabs), input.tweak);
+    fn air_step(&mut self, input: &TrickInput, landing_in: Option<f32>, stance: bool, character: usize, dt: f32) {
+        self.grab_step(grab_index(input.grabs), input.tweak, character);
         let before = self.rotation.piece;
         let controls = AirControls { spin: digital(input.spin), flip: digital(input.flip), adjust: input.adjust };
         let before = if self.rotation.step(&controls, self.anim.is_some(), dt) {
@@ -519,8 +578,12 @@ impl Tricks {
     /// with a full meter, the Uber); let go, the trick ends and the anim
     /// plays on. 3, 4: the same for the tweak. 5: once the anim is done, the
     /// next grab can start (an Uber with Square still held chains another).
-    fn grab_step(&mut self, grab: Option<usize>, tweak: bool) {
-        let uber_ready = self.meter >= 1.0;
+    fn grab_step(&mut self, grab: Option<usize>, tweak: bool, character: usize) {
+        // Ubers while the trick level's timer runs (and the rider may,
+        // `Rider+0xB2C` bit 0, set in a race).
+        let uber_ready = self.level_timer > 0.0;
+        let level = self.level;
+        let uber_of = |g: usize| uber_of(g, character, level);
         if self.phase == 0 {
             match grab {
                 None => {
@@ -562,7 +625,7 @@ impl Tricks {
                 self.phase = 5;
             } else if tweak {
                 anim = match uber_of(g) {
-                    Some((_, clip, _)) if uber_ready => GrabAnim::new(g, GrabKind::Uber, clip),
+                    Some(u) if uber_ready => GrabAnim::new(g, GrabKind::Uber, u.clip),
                     _ => GrabAnim::new(g, GrabKind::Tweak, TWEAK_CLIPS[g]),
                 };
                 self.fade_overlay(0.1);
@@ -570,7 +633,7 @@ impl Tricks {
             }
         }
         let id = match anim.kind {
-            GrabKind::Uber => uber_of(g).map_or(GRAB_TRICKS[g], |(id, _, _)| id),
+            GrabKind::Uber => uber_of(g).map_or(GRAB_TRICKS[g], |u| u.trick),
             _ => GRAB_TRICKS[g] + 16,
         };
         if self.phase == 3 {
@@ -579,7 +642,7 @@ impl Tricks {
                     anim.rate = 0.0;
                     self.trick_start(id);
                     let over = match anim.kind {
-                        GrabKind::Uber => uber_of(g).map(|(_, _, over)| over),
+                        GrabKind::Uber => uber_of(g).map(|u| u.overlay),
                         _ => overlays(g).map(|(_, tweaked)| (tweaked, 30)),
                     };
                     self.overlay = over.map(Overlay::new);
@@ -599,7 +662,7 @@ impl Tricks {
         }
         self.anim = Some(anim);
         if self.phase == 5 && anim.passed(3) {
-            match grab.and_then(|g| uber_of(g).map(|(_, clip, _)| (g, clip))) {
+            match grab.and_then(|g| uber_of(g).map(|u| (g, u.clip))) {
                 Some((g, clip)) if anim.kind == GrabKind::Uber && tweak => {
                     self.fade_overlay(0.33);
                     self.grab = Some(g);
@@ -666,7 +729,16 @@ impl Tricks {
         let points = points_of(self.acc) / (repeats + 1);
         let points = points - points % 10 + self.bonus;
         self.score += points;
-        self.meter = (self.meter + self.acc / (repeats + 1) as f32).min(1.0);
+        // `rider_land_tricks`: each Uber landed raises the trick level, to 10
+        // at most, where its timer runs a minute.
+        let ubers = self.order.iter().filter(|&&id| id >= 35).count() as u8;
+        if ubers > 0 && self.level < 10 {
+            self.level += ubers.min(10 - self.level);
+            if self.level == 10 {
+                self.level_timer = 60.0;
+            }
+        }
+        self.meter_add(self.acc / (repeats + 1) as f32);
         Landing::Clean(points, self.name(half_turns as u32 * 180, flips as u32, flip > 0.0))
     }
 
@@ -691,13 +763,52 @@ impl Tricks {
         if parts.is_empty() { "Air".into() } else { parts.join(" ") }
     }
 
-    /// Takes meter for a step of boost; false (no boost) when it's empty.
+    /// Takes meter for a step of boost (`rider_boost`; none at trick level
+    /// 10); false (no boost) when it's empty.
     pub fn boost(&mut self, t: &TrickTuning, dt: f32) -> bool {
         if self.meter <= 0.0 {
             return false;
         }
-        self.meter = (self.meter - t.boost_drain * dt).max(0.0);
+        if self.level <= 9 {
+            self.meter = (self.meter - t.boost_drain * dt).max(0.0);
+        }
         true
+    }
+
+    /// `rider_meter_add` (`0x10E098`): the meter within 0–1. Filled by a
+    /// gain, the trick level is at least 1 and, below 10, its timer runs at
+    /// least 20 s more; a loss below level 10 stops the timer.
+    fn meter_add(&mut self, amount: f32) {
+        if amount == 0.0 {
+            return;
+        }
+        self.meter = (self.meter + amount).clamp(0.0, 1.0);
+        if self.meter == 1.0 && amount > 0.0 {
+            self.level = self.level.max(1);
+            if self.level <= 9 {
+                self.level_timer = self.level_timer.max(20.0);
+            }
+        } else if amount < 0.0 && self.level <= 9 {
+            self.level_timer = 0.0;
+        }
+    }
+
+    /// `rider_meter_tick` (`0x1200D0`), in a race's drain mode (1): the trick
+    /// level's timer runs down, but not out in the air; at level 10 the meter
+    /// stays full and, when the minute is up, the level drops to 5 with 20 s
+    /// more. Otherwise the meter drains slowly.
+    fn meter_tick(&mut self, airborne: bool, t: &TrickTuning, dt: f32) {
+        if self.level_timer > 0.0 {
+            self.level_timer = if airborne && self.level_timer <= dt { dt } else { (self.level_timer - dt).max(0.0) };
+        }
+        if self.level == 10 {
+            self.meter = 1.0;
+            if self.level_timer == 0.0 {
+                (self.level, self.level_timer) = (5, 20.0);
+            }
+            return;
+        }
+        self.meter = (self.meter - t.meter_decay * dt).max(0.0);
     }
 }
 
@@ -856,13 +967,39 @@ mod tests {
         let (landing, _, _) = big_air(Tricks { meter: 0.9, ..Tricks::default() }, tweak);
         let Landing::Clean(_, name) = landing else { panic!("{landing:?}") };
         assert_eq!(name, "FILET O'Stalefish");
-        let (landing, _, _) = big_air(Tricks { meter: 1.0, ..Tricks::default() }, tweak);
+        let level = Tricks { meter: 1.0, level: 1, level_timer: 20.0, ..Tricks::default() };
+        let (landing, after, _) = big_air(level.clone(), tweak);
         let Landing::Clean(points, name) = landing else { panic!("{landing:?}") };
+        // Moby's first Stalefish Uber at levels up to 4.
         assert_eq!(name, "Springer");
         assert!(points > 1000, "{points}");
+        // Landing an Uber raises the trick level.
+        assert_eq!(after.level, 2);
         // An ollie is too short to finish one.
         let short = |up: f32| TrickInput { grabs: R1, tweak: up > 0.55, ..NONE };
-        assert_eq!(jump(Tricks { meter: 1.0, ..Tricks::default() }, NONE, short).0, Landing::Wipeout);
+        assert_eq!(jump(level, NONE, short).0, Landing::Wipeout);
+    }
+
+    #[test]
+    fn a_full_meter_starts_the_trick_level_and_level_ten_keeps_it_full() {
+        let tt = TrickTuning::default();
+        let mut tricks = Tricks { meter: 0.95, ..Tricks::default() };
+        tricks.meter_add(0.1);
+        assert_eq!((tricks.meter, tricks.level, tricks.level_timer), (1.0, 1, 20.0));
+        // Boost doesn't stop the timer; any other loss does.
+        assert!(tricks.boost(&tt, 1.0));
+        assert_eq!(tricks.level_timer, 20.0);
+        tricks.meter_add(-0.1);
+        assert_eq!(tricks.level_timer, 0.0);
+        // In the air the timer doesn't run out.
+        tricks.level_timer = 0.01;
+        tricks.meter_tick(true, &tt, 1.0 / 60.0);
+        assert!(tricks.level_timer > 0.0);
+        // Level 10 holds the meter full for its minute, then drops to 5.
+        tricks = Tricks { meter: 0.2, level: 10, level_timer: 1.0 / 60.0, ..Tricks::default() };
+        tricks.meter_tick(false, &tt, 1.0 / 60.0);
+        assert_eq!((tricks.meter, tricks.level, tricks.level_timer), (1.0, 5, 20.0));
+        assert_eq!(uber_of(4, 4, 5).map(|u| NAMES[u.trick]), Some("Pommel Me"));
     }
 
     #[test]

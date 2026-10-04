@@ -157,6 +157,8 @@ pub struct Board {
     /// ≠ `+0x324`): the board's nose is its tail.
     pub goofy: bool,
     pub switch: bool,
+    /// The character (0 Moby … 9 Viggo, [`character`]), for its own Ubers.
+    pub character: usize,
     /// In the air, the air time at which the flight predicted at the takeoff
     /// comes down ([`Board::predict_landing`]).
     pub landing: Option<f32>,
@@ -212,6 +214,7 @@ impl Board {
             rail: None,
             goofy: false,
             switch: false,
+            character: 0,
             landing: None,
             rail_ignore: None,
             jump_held: false,
@@ -727,7 +730,22 @@ pub fn flatten(v: Vec3, n: Vec3) -> Option<Vec3> {
 /// (`0x11D390` → `0x14EF70`). Moby, Allegra (Arielle), Elise and Psymon
 /// ride goofy; Kaori, Mac, Zoe, Griff, Nate and Viggo regular.
 pub fn goofy(character: &str) -> bool {
-matches!(character.to_ascii_lowercase().as_str(), "moby" | "arielle" | "allegra" | "elise" | "psymon")
+    matches!(character.to_ascii_lowercase().as_str(), "moby" | "arielle" | "allegra" | "elise" | "psymon")
+}
+
+/// A character's number by its files' name, as the game's tables order
+/// them (the profile records, the Uber choices): 0 Moby, 1 Kaori, 2
+/// Allegra (Arielle), 3 Mac, 4 Zoe, 5 Griff (`grommet`), 6 Elise, 7 Nate
+/// (`rocco`), 8 Psymon, 9 Viggo (`deiter`).
+pub fn character(name: &str) -> Option<usize> {
+    let n = name.to_ascii_lowercase();
+    ["moby", "kaori", "arielle", "mac", "zoe", "grommet", "elise", "rocco", "psymon", "deiter"].iter().position(|&c| c == n).or(match n.as_str() {
+        "allegra" => Some(2),
+        "griff" => Some(5),
+        "nate" => Some(7),
+        "viggo" => Some(9),
+        _ => None,
+    })
 }
 
 #[cfg(test)]
