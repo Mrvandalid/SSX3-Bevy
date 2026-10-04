@@ -27,6 +27,19 @@ Its object: `+0x00` the rail spin's total, `+0x04` the trick button last held, `
 
 **The AI on a rail** (`ai_grind`, `0x10AED8`): at a jump event (taken and wanted) it presses both jump bits and plans the jump; otherwise its balance is clamp(2 × the rider's side axis z (`+0x1A8`), ±1), pressed beyond 0.1; in stance 1 or 2, unless a rail spin is playing, it holds `RailSpin` the way opposite its planned spin (`+0xE38`: −1 if it is ≥ 0); a speed event with the speed below the desired one − 138.9 boosts. All trick bits read −1.
 
+## Uber grinds (state 0xC, `state_uber_grind`, `0x136508`)
+
+A trick button on a rail while the trick level's timer runs (`rail_uber_check`) starts one by the button's index (only the single buttons have one: the table at `0x459C38`, 9 words each). Entering (`state_uber_grind_enter`, `0x136268`): the model's root turned to face across the rail (as grind stance 3; from stance 2 the stance flag is cleared), the start anim by the grind stance (4, 3, 2, 1: words 0–3), the piece started (`trick_uber_grind_start`, `0x119938`: `trick+0x70` the kind (word 8), `+0x20` and `+0x0C` the grind stance, `+0x6C` the time held from 0, 500 points a second), grind stance 3, phase 0. Each tick: `ResetPath`; a rail catch plays word 6's anim (in phase 1); boost; the balance; no crouch. Phase 0: the grind blend aims at 0 (3.5/s); at the start anim's end the hold (word 4, looping), phase 1. Phase 1, while the same button is held (on the snow it ends): on a rail the blend aims at the rail step's offset share (3.5/s), and the hold plays below 0.1 of blend, else the held pose (word 5: update kind 10, `0x1042E0`, one clip by the blend's sign scrubbed by its size); the button let go or changed: the end anim (word 7), phase 2. Phase 2: the blend aims at 0; past the end anim's marker 0 (category 0x15), back to the grind (or riding, or the air); the piece ends (`trick_uber_grind_end`, `0x119958`: the Uber counts, the sequence ends and restarts keeping the rail's kind and distance), and the trick level rises by one (to 10, with 60 s). Its name: the rail's kind word (the stance it started in) and the trick's ("Handstand", "Edge Grind", "Butt Stand", "Foot Surf"). The rail step holds the yaw at 0 meanwhile.
+
+| Button | Trick | Starts (stance 4, 3, 2, 1) | Hold | Pose (+, −) | End (marker 0) |
+|---|---|---|---|---|---|
+| L1 | Handstand | 0xD5–0xD8: clips 347, 350, 349, 348 | 0xD9: 351 (72 frames) | 0xDA: 352, 353 | 0xDC: 354 (19) |
+| L2 | Edge Grind | 0xDD–0xE0: 356, 359, 358, 357 | 0xE1: 360 (95) | 0xE2: 361, 362 | 0xE4: 363 (19) |
+| R1 | Butt Stand | 0xE5–0xE8: 365, 368, 367, 366 | 0xE9: 369 (35) | 0xEA: 370, 371 | 0xEC: 372 (15) |
+| R2 | Foot Surf | 0xED–0xF0: 374, 377, 376, 375 | 0xF1: 378 (54) | 0xF2: 379, 380 | 0xF4: 381 (14) |
+
+All category 21 (0x15), blend 0.23; the ends' end behaviour 8 (to anim 0x13). The port's `Tricks::uber_grind_step` runs them for the player (the AI never presses a trick button on a rail).
+
 ## The rail step (`rail_step`, `0x13AF28`, physics mode 4)
 
 Its object (machine + 0xB0): `+0x00` the rail direction, `+0x10` the tilt, `+0x14` time on the rail, `+0x18` the offset share, `+0x1C` the yaw, `+0x20` off the rail, `+0x24` the rail's id, `+0x50` the rider. dt = `+0x300` / 60. In state 0xC the yaw is 0. The speed is held to the cap `+0x2E4`. Off (`+0x20` = 1) unless the following finds the rail:
@@ -43,7 +56,7 @@ Its object (machine + 0xB0): `+0x00` the rail direction, `+0x10` the tilt, `+0x1
 
 ## The port
 
-`Board` keeps the rail last found, the step's state (`Grind`: direction, time, tilt, offset share, yaw, grind stance) and the smoothed balance, grind blend and reach; the catch, the reach, the stance, the speed rules, the drift with its balance, the tilt and the frame turning toward the rail (`air_orient`'s rates) are the game's. The player's balance is the stick; the AI's is twice its side axis's z. Departures: the board's axis in the reach and the stance is the board's frame turned by the drawn spin and flip; no moving rails, no rail flag 4 (its doubled push: the port's rails have no flags), no board-bone offset (`+0x9D0`); at a boardslide catch the frame turns whichever quarter brings it nearer the rail; board presses and Uber grinds are not yet in.
+`Board` keeps the rail last found, the step's state (`Grind`: direction, time, tilt, offset share, yaw, grind stance) and the smoothed balance, grind blend and reach; the catch, the reach, the stance, the speed rules, the drift with its balance, the tilt and the frame turning toward the rail (`air_orient`'s rates) are the game's. The player's balance is the stick; the AI's is twice its side axis's z. Departures: the board's axis in the reach and the stance is the board's frame turned by the drawn spin and flip; no moving rails, no rail flag 4 (its doubled push: the port's rails have no flags), no board-bone offset (`+0x9D0`); at a boardslide catch the frame turns whichever quarter brings it nearer the rail; board presses (`docs/code/presses.md`) and Uber grinds are in.
 
 **Scoring and names** (`trick_land`, `0x119D40`, at the catch; `trick_takeoff_end`, `0x119E38`, on leaving): the catch ends the jump (its name ending "To Rail") and starts the rail's own piece with the grind stance as its kind (`trick+0x20`) and the switch flag (`trick+0x00`); `trick_tick` adds 50 points a metre along it (and its milestones); each rail spin sets the kind to the new stance and its total as the spin (`trick_set_spin`: 1,000 points a turn). Leaving the rail scores the piece (no combo timer: the combo waits for the next landing) and the next jump's name starts "Rail To" ("Rail To Switch" riding switch). The piece's descriptor (`trick_descriptor`'s rail branch): 50 cm or less is a "Bonk"; otherwise the kind (1 "50/50 Rail", 2 "Switch 50/50 Rail", swapped for a goofy rider, 3 "FS Rail", 4 "BS Rail", words at `0x43CD18`) and the rail spin's half turns (the total negated if the piece started switch; "180" … "1800" at `0x43CD30`), the first words of the name. The descriptor's other rail-era fields: `trick+0x70` an Uber grind ("Handstand", "Edge Grind", "Butt Stand", "Foot Surf", `0x43CEB8`), `+0x7C` "Handplant"/"Handspring" (`0x43CED0`), `+0x28` a press by its duration and spins ("Nose Press", "Tail Press", "Nose Slide", "Tail Slide", the butters to "Sweet Butter", `0x43CEE0`).
 
@@ -76,4 +89,9 @@ In the port the rail spins (`Tricks::rail_spin`, the D-pad on a rail), their ani
 | `0x13BD80` | `rail_up` | read | The rail's up. |
 | `0x13BFA8` | `rail_post_step` | read | Mode 4's post-step. |
 | `0x10AED8` | `ai_grind` | read | The AI's controls on a rail. |
+| `0x136508` | `state_uber_grind` | read | State 0xC. |
+| `0x136268` | `state_uber_grind_enter` | read | Its entry. |
+| `0x119938` | `trick_uber_grind_start` | read | The piece's start. |
+| `0x119958` | `trick_uber_grind_end` | read | The piece's end. |
+| `0x1042E0`, `0x103BE0` | `anim_kind_pose`, `anim_kind_signed_scrub` | read | Update kind 10: one of two clips by a value's sign, scrubbed by its size. |
 | `0x12F730` | `state_fall` | read | State 4: the lean, crouch and brake ease to 0 (catching rails, jumping to targets), then the air idle and state 5. |

@@ -202,15 +202,32 @@ fn choose_clips(ride: Option<Res<Ride>>, mut riders: Query<(&RacerIndex, &mut Cl
         let crouch = air::crouch_clip(r.tricks.prewind.0, b.stance());
         // A board press (`ssx3_ride::press`): its anim on the top layer.
         let press = r.tricks.press.map(|p| p.clip());
-        match (r.tricks.anim, r.tricks.air_anim, b.crash, b.rail, press) {
+        match (r.tricks.anim, r.tricks.air_anim, b.crash, b.rail, press, r.tricks.uber_grind) {
             // Down: the crash state's anim (`ssx3_ride::crash`).
-            (_, _, Some(cr), _, _) => c.drive(0x3_0000 | u32::from(cr.anim), cr.clip().clip, cr.time, None, cr.fade),
-            (_, _, None, _, Some(ssx3_ride::press::PressClip::At(clip, t))) => c.drive(0x6_0000 | clip as u32, clip, t, None, 0.23),
-            (_, _, None, _, Some(ssx3_ride::press::PressClip::Blend(clips, _))) => c.start(Motion::Hold(clips), 0.23),
+            (_, _, Some(cr), _, _, _) => c.drive(0x3_0000 | u32::from(cr.anim), cr.clip().clip, cr.time, None, cr.fade),
+            (_, _, None, _, Some(ssx3_ride::press::PressClip::At(clip, t)), _) => c.drive(0x6_0000 | clip as u32, clip, t, None, 0.23),
+            (_, _, None, _, Some(ssx3_ride::press::PressClip::Blend(clips, _)), _) => c.start(Motion::Hold(clips), 0.23),
             // On a rail (`state_grind`): from the air the catch anim (0x44,
             // 0x46, 0x45 by stance 1/2, 3, 4), then the grind anim's three
             // clips by its blend (0x12, 0x13, 0x14; update kind 5).
-            (_, _, None, Some(g), None) => {
+            // An Uber grind (state 0xC): its start, hold, held pose (by the
+            // grind blend's sign, scrubbed by its size) and end.
+            (_, _, None, Some(_), None, Some(u)) => {
+                let ssx3_ride::trick::UberGrindClips { start, hold, pose, end } = ssx3_ride::trick::UBER_GRINDS[u.which];
+                let k = usize::from(u.anim - (0xD5 + 8 * u.which as u16));
+                let (clip, t) = match k {
+                    0..=3 => (start[k].0, u.anim_time),
+                    4 => (hold.0, u.anim_time % (f32::from(hold.1 - 1) / 30.0)),
+                    5 => {
+                        let p = b.grind_lean.value;
+                        let (clip, frames) = pose[usize::from(p < 0.0)];
+                        (clip, p.abs().min(1.0) * f32::from(frames - 1) / 30.0)
+                    }
+                    _ => (end.0, u.anim_time),
+                };
+                c.drive(0x7_0000 | clip as u32, clip, t, None, 0.23);
+            }
+            (_, _, None, Some(g), None, None) => {
                 let (catch, grind) = match g.stance {
                     3 => (159, [215, 213, 214]),
                     4 => (158, [218, 216, 217]),
@@ -226,8 +243,8 @@ fn choose_clips(ride: Option<Res<Ride>>, mut riders: Query<(&RacerIndex, &mut Cl
                     c.start(Motion::Grind(grind), 0.23);
                 }
             }
-            (Some(grab), _, _, _, _) if !b.grounded => c.drive(0x1_0000 | grab.clip.clip as u32, grab.clip.clip, grab.time, None, 0.23),
-            (None, Some(play), _, _, _) if state.air => {
+            (Some(grab), _, _, _, _, _) if !b.grounded => c.drive(0x1_0000 | grab.clip.clip as u32, grab.clip.clip, grab.time, None, 0.23),
+            (None, Some(play), _, _, _, _) if state.air => {
                 let (clip, time, second) = play.clips(r.tricks.rotation.tilt());
                 c.drive(u32::from(play.id), clip, time, second, play.blend());
             }

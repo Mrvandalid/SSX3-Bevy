@@ -447,6 +447,8 @@ pub struct Tricks {
     pub press: Option<Press>,
     pub press_piece: Option<PressPiece>,
     press_to: u8,
+    /// An Uber grind under way (state 0xC).
+    pub uber_grind: Option<UberGrind>,
     /// The last ten tricks landed, for the repeat penalty.
     history: std::collections::VecDeque<Descriptor>,
     pub score: u32,
@@ -483,6 +485,43 @@ pub struct PressPiece {
     pub spin: f32,
     on_rail: bool,
 }
+
+/// An Uber grind (state 0xC, `state_uber_grind`, `0x136508`;
+/// `docs/code/rails.md`): which (0–3: L1 "Handstand", L2 "Edge Grind", R1
+/// "Butt Stand", R2 "Foot Surf"), its phase (0 starting, 1 holding, 2
+/// ending), its anim (0xD5 + 8 × which + …) and seconds into it, the grind
+/// stance it started from (`trick+0x20`), and seconds held (`trick+0x6C`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UberGrind {
+    pub which: usize,
+    pub phase: u8,
+    pub anim: u16,
+    pub anim_time: f32,
+    from: u8,
+    pub held: f32,
+}
+
+/// An Uber grind's clips (from `0x459C38`, 9 words each: the anims), as
+/// (clip, frames): the start by grind stance 4, 3, 2, 1, the looping hold,
+/// the held pose for a positive and a negative grind blend, and the end
+/// with its marker 0's frame.
+#[derive(Clone, Copy, Debug)]
+pub struct UberGrindClips {
+    pub start: [(usize, u16); 4],
+    pub hold: (usize, u16),
+    pub pose: [(usize, u16); 2],
+    pub end: (usize, u16, u16),
+}
+
+pub const UBER_GRINDS: [UberGrindClips; 4] = [
+    UberGrindClips { start: [(347, 29), (350, 26), (349, 27), (348, 35)], hold: (351, 72), pose: [(352, 21), (353, 18)], end: (354, 46, 19) },
+    UberGrindClips { start: [(356, 30), (359, 30), (358, 31), (357, 27)], hold: (360, 95), pose: [(361, 16), (362, 16)], end: (363, 30, 19) },
+    UberGrindClips { start: [(365, 37), (368, 30), (367, 31), (366, 32)], hold: (369, 35), pose: [(370, 11), (371, 11)], end: (372, 31, 15) },
+    UberGrindClips { start: [(374, 26), (377, 31), (376, 25), (375, 30)], hold: (378, 54), pose: [(379, 16), (380, 16)], end: (381, 26, 14) },
+];
+
+/// Per second of an Uber grind (`trick+0x6C`): 500 points a second.
+const UBER_GRIND_ACC: f32 = 0.05;
 
 /// The press time's milestones (`0x459A40`): 5 s 1,000, 10 s 2,000, then
 /// 4,000 every 5 s to 120 s.
@@ -574,8 +613,12 @@ impl Tricks {
             self.crash(board, anim);
             landing = Some(Landing::Wipeout);
         }
-        // A board press (`state_press`).
-        if let Some(l) = self.press_step(board, events, input, dt) {
+        // An Uber grind (state 0xC), else a board press (`state_press`).
+        if let Some(l) = self.uber_grind_step(board, input, dt) {
+            landing = Some(l);
+        } else if self.uber_grind.is_none()
+            && let Some(l) = self.press_step(board, events, input, dt)
+        {
             landing = Some(l);
         }
         // On a rail (`state_grind`): its distance, milestones and rail spins.
@@ -594,7 +637,7 @@ impl Tricks {
             // spin's anim has passed its marker 0.
             let busy = piece.anim.is_some_and(|(anim, t)| t < f32::from(RAIL_SPIN_FRAMES[usize::from(anim - 0x31)].1) / 30.0);
             let spin = digital(input.spin);
-            if !busy && spin != 0.0 && self.press.is_none() {
+            if !busy && spin != 0.0 && self.press.is_none() && self.uber_grind.is_none() {
                 self.rail_spin(board, spin < 0.0);
             }
         }
@@ -631,7 +674,7 @@ impl Tricks {
                     overlay = None;
                 }
             }
-            let keep = (self.prewind, self.score, self.meter, self.last.take(), std::mem::take(&mut self.history), self.level, self.level_timer, (self.combo, self.combo_timer), self.rail, (self.press, self.press_piece));
+            let keep = (self.prewind, self.score, self.meter, self.last.take(), std::mem::take(&mut self.history), self.level, self.level_timer, (self.combo, self.combo_timer), self.rail, (self.press, self.press_piece, self.uber_grind));
             *self = Tricks {
                 prewind: keep.0,
                 score: keep.1,
@@ -645,6 +688,7 @@ impl Tricks {
                 rail: keep.8,
                 press: keep.9.0,
                 press_piece: keep.9.1,
+                uber_grind: keep.9.2,
                 overlay,
                 ..Tricks::default()
             };
@@ -993,6 +1037,87 @@ impl Tricks {
         Landing::Clean(points, descriptor.map_or("Air".into(), |d| d.name()))
     }
 
+    /// A step of an Uber grind (`state_uber_grind`, `0x136508`): started on a
+    /// rail by a single trick button while the trick level's timer runs
+    /// (`rail_uber_check`); it turns the rider across the rail, plays its
+    /// start, holds while the button does (its pose by the board's offset),
+    /// then its end; scored 500 a second and named by the rail and the trick
+    /// ("FS Rail Handstand"); each raises the trick level.
+    fn uber_grind_step(&mut self, board: &mut Board, input: &TrickInput, dt: f32) -> Option<Landing> {
+        let button = grab_index(input.grabs).filter(|&i| i < 4);
+        let Some(mut u) = self.uber_grind.take() else {
+            // `rail_uber_check`, from the grind state.
+            let g = board.rail?;
+            let which = button?;
+            if self.level_timer <= 0.0 || self.press.is_some() || self.rail.is_some_and(|r| r.anim.is_some()) {
+                return None;
+            }
+            let from = g.stance;
+            let slot = match from { 4 => 0, 3 => 1, 2 => 2, _ => 3 };
+            // The rider faces across the rail, as grind stance 3 (`0x136268`).
+            if from == 2 && board.stance() {
+                board.switch = !board.switch;
+            }
+            if let Some(g) = board.rail.as_mut() {
+                g.stance = 3;
+                g.yaw = 0.0;
+            }
+            self.uber_grind = Some(UberGrind { which, phase: 0, anim: 0xD5 + 8 * which as u16 + slot, anim_time: 0.0, from, held: 0.0 });
+            return None;
+        };
+        u.anim_time += dt;
+        u.held += dt;
+        if let Some(g) = board.rail.as_mut() {
+            g.yaw = 0.0;
+        }
+        let UberGrindClips { start, end, .. } = UBER_GRINDS[u.which];
+        let base = 0xD5 + 8 * u.which as u16;
+        // The grind blend: 0 while starting and ending, else the offset at 3.5/s.
+        let share = board.rail.map_or(0.0, |g| g.share);
+        board.grind_lean.aim(if u.phase == 1 && board.rail.is_some() { share } else { 0.0 }, 0.058333);
+        match u.phase {
+            0 => {
+                let frames = start[usize::from(u.anim - base)].1;
+                if u.anim_time >= f32::from(frames - 1) / 30.0 {
+                    (u.phase, u.anim, u.anim_time) = (1, base + 4, 0.0);
+                }
+            }
+            1 => {
+                if button != Some(u.which) || (board.rail.is_none() && board.grounded) {
+                    (u.phase, u.anim, u.anim_time) = (2, base + 7, 0.0);
+                } else {
+                    let high = board.grind_lean.value.abs() >= 0.1;
+                    let anim = if high { base + 5 } else { base + 4 };
+                    if anim != u.anim {
+                        (u.anim, u.anim_time) = (anim, 0.0);
+                    }
+                }
+            }
+            _ => {
+                if u.anim_time >= f32::from(end.2) / 30.0 {
+                    // Back to the grind (anim 0x13: its end behaviour 8),
+                    // riding or the air; scored; an Uber more.
+                    let acc = u.held * UBER_GRIND_ACC;
+                    let base_points = points_of(acc);
+                    let points = base_points - base_points % 10;
+                    self.score += points;
+                    self.combo_add(base_points);
+                    self.meter_add(acc);
+                    if self.level < 10 {
+                        self.level += 1;
+                        if self.level == 10 {
+                            self.level_timer = 60.0;
+                        }
+                    }
+                    let name = Descriptor::uber_grind(u.from, u.which as u8 + 1).name();
+                    return Some(Landing::Clean(points, name));
+                }
+            }
+        }
+        self.uber_grind = Some(u);
+        None
+    }
+
     /// A step of the press (`state_press`, `docs/code/presses.md`): starting
     /// one with the right stick, its events, and its piece's score when it
     /// ends (let go, or at a takeoff, a crash or leaving the snow).
@@ -1163,6 +1288,32 @@ mod tests {
     use crate::board::{Input, Tuning};
     use crate::collide::Builder;
     use glam::Vec3;
+
+    #[test]
+    fn an_uber_grind_holds_while_its_button_does_and_raises_the_level() {
+        use crate::rail::{Rail, Rails};
+        let h = 100_000.0;
+        let mut b = Builder::default();
+        b.add_mesh(&[Vec3::new(-h, -h, 0.0), Vec3::new(h, -h, 0.0), Vec3::new(h, h, 0.0), Vec3::new(-h, h, 0.0)], None, [[0, 1, 2], [0, 2, 3]], 0, 0, 0);
+        let mut w = b.build(2000.0);
+        w.rails = Rails::new(vec![Rail::new("rail".into(), 0, vec![Vec3::new(0.0, 0.0, 50.0), Vec3::new(40_000.0, 0.0, 50.0)])]);
+        let t = Tuning::default();
+        let mut board = Board::spawn(&w, Vec3::new(-50.0, 0.0, 150.0), Vec3::X);
+        (board.grounded, board.pos, board.vel) = (false, Vec3::new(100.0, 0.0, 120.0), Vec3::new(1500.0, 0.0, -200.0));
+        let mut tricks = Tricks { level: 1, level_timer: 20.0, ..Tricks::default() };
+        let tt = TrickTuning::default();
+        let mut names = Vec::new();
+        for k in 0..240 {
+            let ev = board.step(&Input::default(), &w, &t, DT);
+            let held = board.rail.is_some() && k < 150;
+            let input = TrickInput { grabs: if held { L1 } else { 0 }, ..TrickInput::default() };
+            if let Some(Landing::Clean(_, name)) = tricks.step(&mut board, &ev, &input, &tt, DT) {
+                names.push(name);
+            }
+        }
+        assert!(names.iter().any(|n| n.ends_with("Handstand")), "{names:?}");
+        assert_eq!(tricks.level, 2);
+    }
 
     fn flat() -> crate::collide::CollisionWorld {
         let mut b = Builder::default();

@@ -93,6 +93,7 @@ const ROTATION_TABLE: [[u8; 11]; 29] = {
 /// The words the name is spelled from (`0x43CB40` …).
 const RAIL_KINDS: [&str; 6] = ["", "50/50 Rail", "Switch 50/50 Rail", "FS Rail", "BS Rail", "Bonk"];
 const RAIL_SPINS: [&str; 11] = ["", "180", "360", "540", "720", "900", "1080", "1260", "1440", "1620", "1800"];
+const UBER_GRINDS: [&str; 5] = ["", "Handstand", "Edge Grind", "Butt Stand", "Foot Surf"];
 const PRESSES: [&str; 16] = [
     "", "Nose Press", "Tail Press", "Nose Slide", "Tail Slide", "Nose Butter", "Tail Butter", "Nose Butter the Muffin", "Tail Butter the Muffin",
     "Nose Butter Pressident", "Tail Butter Pressident", "Nose Butter Buddha", "Tail Butter Buddha", "Butter", "Like Butter", "Sweet Butter",
@@ -255,6 +256,13 @@ impl Descriptor {
         Descriptor([kind & 7 | (half & 0xF) << 3, 0])
     }
 
+    /// An Uber grind's descriptor (`trick_descriptor`, `trick+0x70` set): the
+    /// rail's kind (the grind stance it started from) and the trick: 1
+    /// "Handstand", 2 "Edge Grind", 3 "Butt Stand", 4 "Foot Surf".
+    pub fn uber_grind(stance: u8, kind: u8) -> Self {
+        Descriptor([u32::from(stance) & 7, u32::from(kind) & 7])
+    }
+
     /// A press's descriptor (`trick_descriptor`, its press branch): by its
     /// pivots' half turns h and the time t pressed: "Nose Press"/"Tail
     /// Press" (on a rail "Nose Slide"/"Tail Slide", "180" with one pivot);
@@ -313,6 +321,7 @@ impl Descriptor {
             word(&NAMES, w1 >> 3 & 0x7F),
             if w1 >> 10 & 1 != 0 { "To Late" } else { "" },
             word(&NAMES, w1 >> 11 & 0x7F),
+            word(&UBER_GRINDS, w1 & 7),
             word(&PRESSES, w1 >> 20 & 0xF),
             word(&ENDINGS, w1 >> 24 & 7),
             word(&COMBO_NAMES, w1 >> 27),
@@ -337,6 +346,7 @@ mod tests {
         assert_eq!(Descriptor::press(1, PI, 1.0, false).name(), "180 Nose Press");
         assert_eq!(Descriptor::press(2, PI, 7.0, false).name(), "Tail Butter the Muffin");
         assert_eq!(Descriptor::press(1, 3.0 * TAU, 7.0, false).name(), "Like Butter");
+        assert_eq!(Descriptor::uber_grind(3, 1).name(), "FS Rail Handstand");
         let after = Descriptor::of(&Jump { spin: PI, press_to: 2, ..Jump::default() }).unwrap();
         assert_eq!(after.name(), "Tail Press To BS 180");
     }
