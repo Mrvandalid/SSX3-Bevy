@@ -1,0 +1,67 @@
+# Known and unknown formats (retail PAL, `SLES_516.97`)
+
+Survey done 2026-10-04 against the retail disc. The full file list is [retail-listing.txt](retail-listing.txt) (path and size only).
+
+## Contents
+1. Status per format
+2. Community sources
+3. Audio and video: external tools
+4. Findings that differ from the alpha
+
+## 1. Status per format
+
+"Ours" means `ssx3-formats` parses it and `ssx3-extract extract` converts it; each has a spec in this folder.
+
+| Format | Where | Status | Notes |
+|---|---|---|---|
+| ISO 9660 | the disc | **Ours** ([iso.md](iso.md)) | |
+| `BIGF` archive | 31 `.BIG` files, nested inside some | **Ours** ([big.md](big.md)) | All archives are `BIGF`; none are `BIG4`, `C0FB` or "new big" |
+| RefPack | inside BIG members and `0x82` texture blocks | **Ours** ([refpack.md](refpack.md)) | |
+| `SHPS` texture (`.ssh`) | `CHAR/*TXP.BIG`, `UI`, `TEXTURES`, `FONTS` | **Ours** ([ssh.md](ssh.md)) | 10,558 images decode to PNG |
+| `LOCH` strings (`.loc`) | `LOCALE/` | **Ours** ([loc.md](loc.md)) | 20 tables, 4 languages. Hash function of the `LOCT` keys unknown |
+| `FNTS` font (`.sfn`) | `FONTS/` | **Ours** ([sfn.md](sfn.md)) | Atlas to PNG, metrics to JSON |
+| `.inf`, `.map` | `CONFIG/` | Plain text | INI-style; readable as-is |
+| World: `.ssb`, `.psm`, `.phm`, `.sdb` | `WORLDS/BAM.BIG` (one world, 107 MB) | Community-documented | SSX-Library `FileHandlers/LevelFiles/SSX3PS2/`: patches, splines, instances, collision, AIP paths, vis curtains, camera triggers. Phase 2 |
+| Model `.mpf` | `CHAR/MDLPS2.BIG` (1,025), `RWRDPS2.BIG` | Community-documented | SSX-Library `FileHandlers/Models/SSX3/SSX3PS2MPF.cs`. Phase 3 |
+| Animation `.afl` | `CHAR/ANM.BIG`, `SCRIPTS/ANIMDBG.BIG` | Partly documented | SSX-Library has `aflHandler.cs` (multi-game). Phase 3 |
+| Character DB `BOLTPS2.DAT` | `CHAR/` | Community-documented | SSX-Library `SSX3/BoltHandler.cs` (store and item data) |
+| UI `.lui` | `UI/` | Community-documented | SSX-Library `SSX3/LUIHandler.cs`; also [SSXModding/threeui](https://github.com/SSXModding/threeui). Phase 5 |
+| Music config `MUSIC.INF` | `CONFIG/` | Plain text (also SSX-Library `MusicINFHandler.cs`) | |
+| `SCDAT.BIG` scripts | `SCRIPTS/` | Unknown | 187 nested `BIGF`s plus `scmaster.dat`. Phase 5 |
+| `.adb` / `.adl` | `CONFIG/WATRIG.*` | Unknown | 3.4 KB, big-endian binary, floats. Low priority |
+| `.isb`, `.hdr`, `.evt`, `.dbl` | audio and `BE/` | Unknown | Small; probably sound and event metadata |
+| `.eam` | `AUDIO.BIG` | Unknown | Starts `MIDx`: crowd MIDI data (see `CONFIG/CROWD.INF`) |
+
+## 2. Community sources
+
+| Source | Covers | Licence |
+|---|---|---|
+| [GlitcherOG/SSX-Library](https://github.com/GlitcherOG/SSX-Library) | BIG, RefPack, SSH, LOC, world (SSX 3 PS2), MPF models, AFL, Bolt, LUI, music INF, BNK | GPL-3.0 |
+| [GlitcherOG/SSX-Collection-Multitool](https://github.com/GlitcherOG/SSX-Collection-Multitool) | GUI over SSX-Library; level export | GPL-3.0 |
+| [SSXModding/SSXTools](https://github.com/SSXModding/SSXTools), [threeui](https://github.com/SSXModding/threeui) | Older libraries; SSX 3 UI | see repos |
+| [thisoldcpu/ssxtoolbox](https://github.com/thisoldcpu/ssxtoolbox) | BIG, SSH, RefPack, world geometry (Tricky-era) | see repo |
+
+**How we use GPL sources:** read them to learn a layout, then write the spec here in our own words and implement from the spec. Never copy code from them. A file layout is a fact; a particular implementation of it is not.
+
+## 3. Audio and video: external tools
+
+The plan says to use vgmstream and ffmpeg before writing decoders. Neither is installed yet (a human step). The extractor already writes the raw streams; convert them with:
+
+| Files | Format | Tool |
+|---|---|---|
+| `SPEECH.BIG`, `<LANG>.BIG` → `*.dat` | EA `SCHl` streams (`PT` header) | `vgmstream-cli` |
+| `AUDIO.BIG`, `SOUNDDBG.BIG`, `AUDIO/*.BNK` | EA `BNKl` sound banks | `vgmstream-cli` |
+| `MUSIC.BIG`, `MUSIC2.BIG` → `*.mpf` + `*.mus` | EA interactive music (`xDFP` map + `SCHl`/`BNKl` data) | `vgmstream-cli` on the `.mpf` |
+| `MOVIES/*.MPC` | EA chunks (`MPCh`) wrapping MPEG-2 video | `ffmpeg` (EA demuxer) |
+
+```bash
+vgmstream-cli -o "?f.wav" extracted/DATA/AUDIO/SPEECH.BIG/data/speech/char/*.dat
+```
+
+If one of these doesn't open, that format gets a decoder of our own; until then audio stays out of `ssx3-formats`.
+
+## 4. Findings that differ from the alpha
+
+- Retail has no `.ASF` files; movies are `.MPC` only, and streamed audio is `SCHl` inside `.BIG` archives.
+- `WORLDS/` holds one 107 MB archive, `BAM.BIG`: the whole mountain is one world (`bam.ssb`, `.psm`, `.phm`, `.sdb`).
+- The rider Allegra is `arielle` in file names; Nate is `rocco`, Viggo is `deiter`, Griff is `grommet`.

@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = ["crates/ssx3-formats", "crates/ssx3-extract", "crates/ssx3-game"]
+# The Bevy app is slow to build; plain `cargo build`/`cargo test` skip it.
+# Build it explicitly with `cargo build -p ssx3-game`.
+default-members = ["crates/ssx3-formats", "crates/ssx3-extract"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.96"
+publish = false
+
+[workspace.dependencies]
+ssx3-formats = { path = "crates/ssx3-formats" }
+thiserror = "2.0.18"
+png = "0.18.1"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.150"
+bevy = "0.19.0"
+
+[profile.dev.package."*"]
+opt-level = 2

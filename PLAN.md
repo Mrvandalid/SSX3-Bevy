@@ -36,21 +36,20 @@ Path A is worth one evening only if you want a literal "it runs in Bevy" demo; i
 - File formats are almost certainly the same across regions, so community format notes still apply to Phases 1–3.
 - RAM addresses, cheat codes and memory maps from the community refer to NTSC-U `SLUS_207.72` and will be shifted on PAL. For Phase 4 they're hints to re-find by RAM search, not addresses to trust. Timing is measured in seconds, never in frames, because PAL may run at 50 Hz.
 
-Retail `DATA/` has not been inventoried yet. The asset table below comes from the alpha, so Phase 1 re-lists retail first.
-
-**Assets under `DATA/`** (from the alpha; retail should be similar):
+**Assets under `DATA/`** (retail, listed 2026-10-04; full list in `docs/formats/retail-listing.txt`, status per format in `docs/formats/_known.md`):
 
 | Folder | Formats | Size | Contents |
 |---|---|---|---|
-| `WORLDS` | `.BIG`, `.DAT` | 113 MB | mountain geometry, splines, collision, instances |
-| `CHAR` | `.BIG`, `.DAT` | 218 MB | riders, boards, outfits, skeletons, animation |
-| `AUDIO` | `.BIG`, `.BNK` | 1.4 GB | music, voice, SFX banks |
-| `MOVIES` | `.MPC`, `.ASF` | 600 MB | EA video and streamed audio |
-| `SCRIPTS`, `MISSIONS`, `CONFIG` | `.BIG`, `.INF`, `.MAP`, `.ADB` | 20 MB | event rules, tuning |
-| `UI`, `FONTS`, `TEXTURES` | `.LUI`, `.SSH`, `.SFN` | 10 MB | menus, EA "shape" textures, fonts |
-| `LOCALE` | `.LOC` | 0.4 MB | strings |
+| `WORLDS` | one `BAM.BIG` (`.ssb`, `.psm`, `.phm`, `.sdb`), `IRR.DAT` | 108 MB | the whole mountain as one world |
+| `CHAR` | `.BIG` (`.ssh`, `.mpf`, `.afl`), `BOLTPS2.DAT` | 208 MB | rider textures per character, models, animation, store data |
+| `AUDIO` | `.BIG` (`SCHl` streams, `BNKl` banks, `.mpf`/`.mus` music), `.BNK` | 2.0 GB | music, speech in four languages, SFX |
+| `MOVIES` | `.MPC` | 554 MB | EA-wrapped MPEG-2 video; no `.ASF` on retail |
+| `SCRIPTS`, `MISSIONS`, `CONFIG` | `.BIG`, `.INF`, `.MAP`, `.ADB` | 17 MB | scripts (nested BIGs), plain-text config |
+| `UI`, `FONTS`, `TEXTURES` | `.LUI`, `.SSH`, `.SFN`, `.BIG` | 10 MB | menus, shape textures, fonts |
+| `LOCALE` | `.LOC` | 1.6 MB | strings, 5 groups × 4 languages |
+| `MODULES`, `BE` | `.IRX`, `.IMG`, `.DBL` | 1.2 MB | IOP modules and system data; not needed for the port |
 
-**Tools:** Rust/cargo present (Bevy 0.19 is already in the cargo cache); Python 3.14 (`py`); Ghidra 12.1.4 at `D:\_Other\Ghidra\ghidra_12.1.4_PUBLIC` with `SLES_516.97` imported and the MCP connected (§5). **Missing:** PCSX2 (and a PS2 BIOS dumped from your own console, which it needs), and git: the folder is not a repository yet, and there is no Cargo workspace or `.gitignore`.
+**Tools:** Rust/cargo present (Bevy 0.19 is already in the cargo cache); Python 3.14 (`py`); Ghidra 12.1.4 at `D:\_Other\Ghidra\ghidra_12.1.4_PUBLIC` with `SLES_516.97` imported and the MCP connected (§5). Git and the Cargo workspace are set up. **Missing:** PCSX2 (and a PS2 BIOS dumped from your own console, which it needs), vgmstream and ffmpeg (Phase 1 step 5).
 
 ## 3. Strategy
 
@@ -70,20 +69,20 @@ Each phase has an exit criterion; don't start the next before it's met.
 - ~~Verify the retail RAR against the `.sfv` and extract it to an `.iso` outside OneDrive.~~ Done 2026-10-04.
 - ~~Import the ELF into Ghidra and connect the MCP.~~ Done 2026-10-04.
 - **Human step:** install PCSX2 (nightly, which has the debugger), add a BIOS dumped from your own PS2, and boot retail. Record reference video of one race per peak. An agent can't do this step, and nothing in Phases 1–3 waits for it.
-- **Human step:** install git, then `git init`. An agent can write the `.gitignore` before that, and it must exclude `PS2_ISO_*/`, `extracted/`, `reference/`, `ghidra/` and `target/` before the first commit.
-- Search the SSX modding community for existing tools and docs before reversing anything. Several EA formats here (BIG, SSH shapes, RefPack, EA audio) are documented, and SSX-specific tools exist for world and model data. Every format already solved saves weeks. Record findings in `docs/formats/_known.md`, with a link and licence for each tool.
-- Set up the Cargo workspace (§6), with versions pinned (Bevy 0.19).
-- **Exit:** the workspace builds; `docs/formats/_known.md` lists known and unknown formats. Retail booting in PCSX2 is an exit for Phase 4, not this phase.
+- ~~Install git, `git init`, `.gitignore`.~~ Done 2026-10-04.
+- ~~Survey the SSX modding community into `docs/formats/_known.md`.~~ Done 2026-10-04. GlitcherOG's SSX-Library (GPL-3.0) documents nearly every SSX 3 format, including the world and models; we read it for layouts and never copy its code.
+- ~~Set up the Cargo workspace (§6), with versions pinned (Bevy 0.19).~~ Done 2026-10-04.
+- **Exit met 2026-10-04**, apart from the PCSX2 human step, which Phase 4 needs.
 
 ### Phase 1: Extraction (2–4 weeks)
 Tests that need real data read the ISO path from `SSX3_ISO` and skip, not fail, when it's unset, so the repo stays asset-free and CI-safe. Small fixtures are synthetic (built in the test), never cut from the disc.
 
-1. ISO9660 reader → file listing; commit the retail `DATA/` listing (names and sizes only) to `docs/formats/retail-listing.txt` and replace the alpha table in §2.
-2. `.BIG` archives (EA BIGF/BIG4 family; RefPack decompression).
-3. `.SSH` textures: 4/8-bit palettised, GS swizzle, CLUT layout → PNG.
-4. `.LOC` strings → JSON; `.SFN` fonts; `.INF`/`.MAP`/`.ADB` config → readable text.
-5. Audio/video: run vgmstream and ffmpeg first; write decoders only for what they can't open.
-- **Exit:** `ssx3-extract <iso> <out>` dumps all textures, strings and audio.
+1. ~~ISO9660 reader → file listing~~ Done; listing in `docs/formats/retail-listing.txt`, alpha table in §2 replaced.
+2. ~~`.BIG` archives and RefPack~~ Done; all 31 archives, nested ones too.
+3. ~~`.SSH` textures → PNG~~ Done; 10,558 images, with swizzle and palette order verified visually.
+4. ~~`.LOC` → JSON, `.SFN` → PNG + JSON~~ Done. `.INF`/`.MAP` are already plain text. `.ADB`/`.ADL` (3 KB, binary) are deferred as unknown.
+5. Audio/video: the extractor writes the raw `SCHl`/`BNKl`/`MPF` streams and `.MPC` movies. **Human step:** install `vgmstream-cli` and `ffmpeg`, then convert them as in `docs/formats/_known.md` §3; write our own decoder only for anything they can't open.
+- **Exit:** `ssx3-extract extract <iso> <out>` dumps all textures and strings (met 2026-10-04: 10,120 files, 10,562 PNGs, 24 JSON files, no failures, 40 s). Audio is extracted raw; converting it waits on step 5.
 
 ### Phase 2: The mountain (4–8 weeks, the hardest format work)
 - World meshes (likely VIF/strip packets), materials, vertex colours, UVs.

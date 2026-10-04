@@ -2,6 +2,14 @@
 
 The plan is [PLAN.md](PLAN.md); read the section you need, not the whole file. Scope and rules for unattended runs are in PLAN.md §8.
 
+## Working with the data
+
+- Set `SSX3_ISO` to the retail image (`PS2_ISO_Release/extracted/SSX 3.iso`) to run the tests that read the disc; without it they skip.
+- `extracted/` holds a full dump made by `cargo run --release -p ssx3-extract -- extract "$SSX3_ISO" extracted`. Rebuild it rather than editing it.
+- Inspect files with `ssx3-extract list | peek | big` before writing a hex dump script of your own.
+- Format status and community sources: `docs/formats/_known.md`. One spec per format sits next to it.
+- A plain `cargo build`/`cargo test` skips the Bevy crate. If `cargo build -p ssx3-game` fails with "paging file is too small" (os error 1455), the machine ran out of memory: rebuild with `-j 2`.
+
 ## Be mindful of token usage
 
 Every agent on this project, including subagents, keeps token use down. The data here is huge (a 3.3 GB ISO, a 3.9 MB executable), and one careless call can fill the context.
