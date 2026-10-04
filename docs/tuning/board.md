@@ -94,7 +94,7 @@ On Snow Jam the game's record is 2:57 (177 s); you took 3:06 with boost and tric
 
 ## 6. Rails
 
-Rails are the grindable splines (`docs/formats/world.md` §6), 2,201 of the 2,659, told by name. The catch, the grind and leaving are the game's since 2026-10-04 (`docs/code/rails.md`): a capsule around the board reaches for the nearest rail, the rail step turns the velocity on to it, pulls along it by gravity and boost, and drifts the board across it unless the balance (the stick; the AI's tilt) holds it. A rail scores 50 points a metre when left. Location 45's race line follows a bridge's top rail (`spline_ERA5_railmetal_3003`) that rises 1.4 m above where the AI passes: the game's riders get on to it with the jump to a target (`rider_jump_to_target`), not yet in the port, so the AI resets past it. Nothing here is measured against PCSX2 yet.
+Rails are the grindable splines (`docs/formats/world.md` §6), 2,201 of the 2,659, told by name. The catch, the grind and leaving are the game's since 2026-10-04 (`docs/code/rails.md`): a capsule around the board reaches for the nearest rail, the rail step turns the velocity on to it, pulls along it by gravity and boost, and drifts the board across it unless the balance (the stick; the AI's tilt) holds it. A rail scores 50 points a metre when left. Location 45's race line follows a bridge's top rail (`spline_ERA5_railmetal_3003`), but the AI's path there leaves the snow some 26 m from the rail's start and drops into the gap, then resets past it; it did so before the rails were transcribed too. How the game's AI makes the bridge (its jump events there) is open. Nothing here is measured against PCSX2 yet.
 
 ## 7. Open
 
