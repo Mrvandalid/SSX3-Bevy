@@ -102,12 +102,17 @@ impl Race {
         let was_counting = self.clock < 0.0;
         self.clock += DT;
         if self.clock < 0.0 {
+            // At the gate the riders rock on the stick (the AI's at rest).
+            for r in &mut self.racers {
+                let stick = if matches!(r.control, Control::Player) { player.tuck - player.brake } else { 0.0 };
+                r.board.gate_wait(stick, DT);
+            }
             return ev;
         }
         if was_counting {
             ev.started = true;
             for r in &mut self.racers {
-                r.board.start(&self.tuning);
+                r.board.start();
             }
         }
         let finish = self.course.finish;
@@ -127,6 +132,7 @@ impl Race {
                 r.board.time_scale = crate::lean::approach(r.board.time_scale, target, 0.000_833_33);
             }
             let dt = DT * r.board.time_scale;
+            r.board.line_dir = Some(self.course.line.direction(r.progress));
             let (input, trick_input) = match &mut r.control {
                 Control::Player => {
                     let mut input = *player;
@@ -150,6 +156,11 @@ impl Race {
                     if r.board.crash.is_some() {
                         input.jump = false;
                     }
+                    // Back after a reset it pushes the stick forward at once
+                    // (its input in state 6 isn't read).
+                    if r.board.gate.is_some() {
+                        input.tuck = 1.0;
+                    }
                     // On a rail it balances by its tilt and, nose or tail first,
                     // rail-spins against its planned spin into a boardslide
                     // (`ai_grind`, `0x10AED8`).
@@ -171,7 +182,7 @@ impl Race {
             // Punches and blocks with the shoulder buttons, on the snow in the
             // riding states (`rider_attack`).
             let b = &r.board;
-            let fighting = b.grounded && b.rail.is_none() && b.crash.is_none() && b.press == 0 && b.wobble.is_none();
+            let fighting = b.grounded && b.rail.is_none() && b.crash.is_none() && b.press == 0 && b.wobble.is_none() && b.gate.is_none();
             let (left, right) = if fighting { (trick_input.grabs & (L1 | L2) != 0, trick_input.grabs & (R1 | R2) != 0) } else { (false, false) };
             crate::rivals::fight_step(&mut r.board, left, right, dt);
             let events = r.board.step(&input, world, &self.tuning, dt);
@@ -202,6 +213,7 @@ impl Race {
             if events.respawn {
                 let s = r.progress;
                 r.board = placed(&r.board, world, &self.course.line, s);
+                r.board.respawn();
                 if let Control::Ai(brain) = &mut r.control {
                     brain.respawned(&self.course.ai, &r.board);
                 }
@@ -215,6 +227,7 @@ impl Race {
                 r.last_reset = (r.progress, again);
                 let s = (r.progress + 500.0 * (1 + again) as f32).min(self.course.line.length());
                 r.board = placed(&r.board, world, &self.course.line, s);
+                r.board.respawn();
                 r.progress = s;
                 if let Control::Ai(brain) = &mut r.control {
                     brain.respawned(&self.course.ai, &r.board);

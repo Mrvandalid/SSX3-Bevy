@@ -202,62 +202,73 @@ fn choose_clips(ride: Option<Res<Ride>>, mut riders: Query<(&RacerIndex, &mut Cl
         let crouch = air::crouch_clip(r.tricks.prewind.0, b.stance());
         // A board press (`ssx3_ride::press`): its anim on the top layer.
         let press = r.tricks.press.map(|p| p.clip());
-        match (r.tricks.anim, r.tricks.air_anim, b.crash, b.rail, press, r.tricks.uber_grind) {
-            // Down: the crash state's anim (`ssx3_ride::crash`).
-            (_, _, Some(cr), _, _, _) => c.drive(0x3_0000 | u32::from(cr.anim), cr.clip().clip, cr.time, None, cr.fade),
-            (_, _, None, _, Some(ssx3_ride::press::PressClip::At(clip, t)), _) => c.drive(0x6_0000 | clip as u32, clip, t, None, 0.23),
-            (_, _, None, _, Some(ssx3_ride::press::PressClip::Blend(clips, _)), _) => c.start(Motion::Hold(clips), 0.23),
-            // On a rail (`state_grind`): from the air the catch anim (0x44,
-            // 0x46, 0x45 by stance 1/2, 3, 4), then the grind anim's three
-            // clips by its blend (0x12, 0x13, 0x14; update kind 5).
-            // An Uber grind (state 0xC): its start, hold, held pose (by the
-            // grind blend's sign, scrubbed by its size) and end.
-            (_, _, None, Some(_), None, Some(u)) => {
-                let ssx3_ride::trick::UberGrindClips { start, hold, pose, end } = ssx3_ride::trick::UBER_GRINDS[u.which];
-                let k = usize::from(u.anim - (0xD5 + 8 * u.which as u16));
-                let (clip, t) = match k {
-                    0..=3 => (start[k].0, u.anim_time),
-                    4 => (hold.0, u.anim_time % (f32::from(hold.1 - 1) / 30.0)),
-                    5 => {
-                        let p = b.grind_lean.value;
-                        let (clip, frames) = pose[usize::from(p < 0.0)];
-                        (clip, p.abs().min(1.0) * f32::from(frames - 1) / 30.0)
-                    }
-                    _ => (end.0, u.anim_time),
-                };
-                c.drive(0x7_0000 | clip as u32, clip, t, None, 0.23);
+        // At the gate (state 6): anim 0 (clip 32, 35 frames) posed at the
+        // rock; after a reset anim 1 (clip 33, looping) until the stick goes
+        // forward, then anim 2 (clip 34), the push off.
+        if let Some(g) = b.gate {
+            match g.respawn {
+                Some(Some(t)) => c.drive(0x9_0022, 34, t, None, 0.23),
+                Some(None) => c.drive(0x9_0021, 33, ride.race.clock.max(0.0) % (70.0 / 30.0), None, 0.23),
+                None => c.drive(0x9_0020, 32, g.rock * 34.0 / 30.0, None, 0.23),
             }
-            (_, _, None, Some(g), None, None) => {
-                let (catch, grind) = match g.stance {
-                    3 => (159, [215, 213, 214]),
-                    4 => (158, [218, 216, 217]),
-                    _ => (157, [212, 210, 211]),
-                };
-                if let Some((anim, t)) = r.tricks.rail.and_then(|p| p.anim) {
-                    // A rail spin's anim (0x31–0x36, played out).
-                    let clip = ssx3_ride::trick::rail_spin_clip(anim);
-                    c.drive(0x5_0000 | clip as u32, clip, t, None, 0.23);
-                } else if g.from_air && g.time < ssx3_ride::board::CATCH_TIME {
-                    c.drive(0x4_0000 | catch as u32, catch, g.time, None, 0.1);
-                } else {
-                    c.start(Motion::Grind(grind), 0.23);
+        } else {
+            match (r.tricks.anim, r.tricks.air_anim, b.crash, b.rail, press, r.tricks.uber_grind) {
+                // Down: the crash state's anim (`ssx3_ride::crash`).
+                (_, _, Some(cr), _, _, _) => c.drive(0x3_0000 | u32::from(cr.anim), cr.clip().clip, cr.time, None, cr.fade),
+                (_, _, None, _, Some(ssx3_ride::press::PressClip::At(clip, t)), _) => c.drive(0x6_0000 | clip as u32, clip, t, None, 0.23),
+                (_, _, None, _, Some(ssx3_ride::press::PressClip::Blend(clips, _)), _) => c.start(Motion::Hold(clips), 0.23),
+                // On a rail (`state_grind`): from the air the catch anim (0x44,
+                // 0x46, 0x45 by stance 1/2, 3, 4), then the grind anim's three
+                // clips by its blend (0x12, 0x13, 0x14; update kind 5).
+                // An Uber grind (state 0xC): its start, hold, held pose (by the
+                // grind blend's sign, scrubbed by its size) and end.
+                (_, _, None, Some(_), None, Some(u)) => {
+                    let ssx3_ride::trick::UberGrindClips { start, hold, pose, end } = ssx3_ride::trick::UBER_GRINDS[u.which];
+                    let k = usize::from(u.anim - (0xD5 + 8 * u.which as u16));
+                    let (clip, t) = match k {
+                        0..=3 => (start[k].0, u.anim_time),
+                        4 => (hold.0, u.anim_time % (f32::from(hold.1 - 1) / 30.0)),
+                        5 => {
+                            let p = b.grind_lean.value;
+                            let (clip, frames) = pose[usize::from(p < 0.0)];
+                            (clip, p.abs().min(1.0) * f32::from(frames - 1) / 30.0)
+                        }
+                        _ => (end.0, u.anim_time),
+                    };
+                    c.drive(0x7_0000 | clip as u32, clip, t, None, 0.23);
                 }
-            }
-            // A wobble after a knock (state 3; `rivals::wobble_clip`).
-            _ if b.wobble.is_some() && b.crash.is_none() => {
-                let (anim, t) = b.wobble.unwrap_or_default();
-                let clip = ssx3_ride::rivals::wobble_clip(anim).0;
-                c.drive(0x8_0000 | clip as u32, clip, t, None, 0.1);
-            }
-            (Some(grab), _, _, _, _, _) if !b.grounded => c.drive(0x1_0000 | grab.clip.clip as u32, grab.clip.clip, grab.time, None, 0.23),
-            (None, Some(play), _, _, _, _) if state.air => {
-                let (clip, time, second) = play.clips(r.tricks.rotation.tilt());
-                c.drive(u32::from(play.id), clip, time, second, play.blend());
-            }
-            _ if state.charging && crouch.1.is_some() => c.drive(0x2_0000 | crouch.0 as u32, crouch.0, crouch.1.unwrap_or(0.0), None, 0.23),
-            _ => {
-                let (motion, fade) = pick_motion(state, &c.current);
-                c.start(motion, fade);
+                (_, _, None, Some(g), None, None) => {
+                    let (catch, grind) = match g.stance {
+                        3 => (159, [215, 213, 214]),
+                        4 => (158, [218, 216, 217]),
+                        _ => (157, [212, 210, 211]),
+                    };
+                    if let Some((anim, t)) = r.tricks.rail.and_then(|p| p.anim) {
+                        // A rail spin's anim (0x31–0x36, played out).
+                        let clip = ssx3_ride::trick::rail_spin_clip(anim);
+                        c.drive(0x5_0000 | clip as u32, clip, t, None, 0.23);
+                    } else if g.from_air && g.time < ssx3_ride::board::CATCH_TIME {
+                        c.drive(0x4_0000 | catch as u32, catch, g.time, None, 0.1);
+                    } else {
+                        c.start(Motion::Grind(grind), 0.23);
+                    }
+                }
+                // A wobble after a knock (state 3; `rivals::wobble_clip`).
+                _ if b.wobble.is_some() && b.crash.is_none() => {
+                    let (anim, t) = b.wobble.unwrap_or_default();
+                    let clip = ssx3_ride::rivals::wobble_clip(anim).0;
+                    c.drive(0x8_0000 | clip as u32, clip, t, None, 0.1);
+                }
+                (Some(grab), _, _, _, _, _) if !b.grounded => c.drive(0x1_0000 | grab.clip.clip as u32, grab.clip.clip, grab.time, None, 0.23),
+                (None, Some(play), _, _, _, _) if state.air => {
+                    let (clip, time, second) = play.clips(r.tricks.rotation.tilt());
+                    c.drive(u32::from(play.id), clip, time, second, play.blend());
+                }
+                _ if state.charging && crouch.1.is_some() => c.drive(0x2_0000 | crouch.0 as u32, crouch.0, crouch.1.unwrap_or(0.0), None, 0.23),
+                _ => {
+                    let (motion, fade) = pick_motion(state, &c.current);
+                    c.start(motion, fade);
+                }
             }
         }
         if let Some(mut l) = lean {
@@ -541,7 +552,11 @@ fn read_input(
 /// Puts your rider back on the line where you've got to.
 fn respawn(ride: &mut Ride) {
     let r = &mut ride.race.racers[0];
-    r.board = sim::place(&ride.world, &ride.race.course.line, r.progress, 1000.0);
+    let (goofy, character) = (r.board.goofy, r.board.character);
+    r.board = sim::place(&ride.world, &ride.race.course.line, r.progress, 0.0);
+    (r.board.goofy, r.board.character) = (goofy, character);
+    // At rest until the stick goes forward (state 6 after a reset).
+    r.board.respawn();
     ride.prev[0] = r.board.clone();
     if let Some(p) = ride.pilot.as_mut() {
         *p = Brain::new(&ride.race.course.ai, &ride.race.racers[0].board, 0);
@@ -564,6 +579,9 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>) {
             input.jump &= you.board.crash.is_none();
             if you.board.rail.is_some() {
                 input.steer = you.board.ai_balance();
+            }
+            if you.board.gate.is_some() {
+                input.tuck = 1.0;
             }
             (input, if you.board.grounded { tricks } else { ssx3_ride::race::ai_air(p, &you.board, &you.tricks) })
         }

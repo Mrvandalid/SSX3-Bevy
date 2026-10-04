@@ -35,12 +35,6 @@ pub struct Tuning {
     pub air_drag: f32,
     /// No speed past this, anywhere (cm/s); the speed cap in the air.
     pub speed_cap: f32,
-    /// The start: speed off the gate (cm/s), and a push for `start_push_time`
-    /// seconds of `start_push_gain` × (`start_push_speed` − speed).
-    pub start_speed: f32,
-    pub start_push_gain: f32,
-    pub start_push_speed: f32,
-    pub start_push_time: f32,
     /// Spin rate in the air from the stick alone (rad/s).
     pub spin_rate: f32,
     /// How far below the end of an air step a landing still finds the
@@ -66,10 +60,6 @@ impl Default for Tuning {
             gravity_fall: 1900.0,
             air_drag: 0.2,
             speed_cap: 3333.33,
-            start_speed: 585.0,
-            start_push_gain: 2.2,
-            start_push_speed: 1330.0,
-            start_push_time: 2.0,
             // The stick alone doesn't spin the board in the air; spins come with tricks.
             spin_rate: 0.0,
             stick: 3.0,
@@ -210,8 +200,74 @@ pub struct Board {
     jump_held: bool,
     /// Seconds before the ground may catch the board again after an ollie.
     lock: f32,
-    /// Seconds of start push left.
-    push: f32,
+    /// At the start gate (state 6), until the rider rides off.
+    pub gate: Option<Gate>,
+    /// The race line's direction here (`Rider+0x4CC`, an angle in the game),
+    /// which the skating push needs; set by the race each step.
+    pub line_dir: Option<Vec3>,
+}
+
+/// The start gate (state 6: `0x12BE20` enters, `0x12BF68` steps): waiting,
+/// the rider rocks on the stick (`0x12C230`); once the race starts the rock
+/// rises to 1 and at 0.62 the rider pushes off (`0x12C408`), riding on when
+/// it reaches 1. After a reset the same state waits for the stick forward
+/// (`0x12C0C0`, anim 1 looping), then plays anim 2, pushing off at
+/// 555.6 cm/s past its middle and riding on at its end (`0x12C130`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Gate {
+    /// The rock (state `+0x10`): 0 leaning back, 0.31 at rest, 0.62
+    /// forward, 1 gone. Anim 0 (clip 32, update kind 8) is posed at it.
+    pub rock: f32,
+    /// Time since the rock last moved, the rock where it last rose and fell,
+    /// and whether the stick was forward.
+    time: f32,
+    hi: f32,
+    lo: f32,
+    forward: bool,
+    /// The speed to push off at, once the race has started.
+    push: Option<f32>,
+    /// Pushed off: the board rides (physics mode 0).
+    pub out: bool,
+    /// After a reset: anim 2's time once the stick has gone forward.
+    pub respawn: Option<Option<f32>>,
+}
+
+/// Anim 2's length (clip 34, 53 frames): the push off after a reset.
+pub const RESPAWN_PUSH_TIME: f32 = 52.0 / 30.0;
+
+impl Gate {
+    fn new() -> Self {
+        Gate { rock: 0.0, time: 0.0, hi: 0.0, lo: 0.0, forward: false, push: None, out: false, respawn: None }
+    }
+
+    /// Waiting (`0x12C230`): the rock aims at 0.62 with the stick forward,
+    /// 0.31 at rest, 0 back, at max(0.9, 4.5 × the gap) a second.
+    fn wait(&mut self, stick: f32, dt: f32) {
+        let target = if stick > 0.0 { 0.62 } else if stick < 0.0 { 0.0 } else { 0.31 };
+        let gap = (target - self.rock).abs();
+        let rate = if gap >= 0.2 { gap * 4.5 } else { 0.9 };
+        let old = self.rock;
+        self.rock = crate::lean::approach(self.rock, target, rate * dt);
+        self.time += dt;
+        if self.rock != old {
+            self.time = 0.0;
+            if old < self.rock {
+                self.hi = self.rock;
+            } else {
+                self.lo = self.rock;
+            }
+        }
+        self.forward = target > 0.5;
+    }
+
+    /// The race starts: the push off. With the stick forward and the rock
+    /// moving within the last 0.4 s, (rise − fall) × 2027.8 × (1 − rock) /
+    /// (time + 1), but at least 555.6 cm/s, which the formula can't pass
+    /// (at most 507): every rider pushes off at 555.6.
+    fn go(&mut self) {
+        let timed = if self.forward && self.time < 0.4 { (self.hi - self.lo) * 2027.778 * (1.0 - self.rock) / (self.time + 1.0) } else { 0.0 };
+        self.push = Some(timed.max(555.555_5));
+    }
 }
 
 /// On a rail (`docs/code/rails.md`): the rail last found and where along
@@ -299,7 +355,8 @@ impl Board {
             height: 0.0,
             jump_held: false,
             lock: 0.0,
-            push: 0.0,
+            gate: None,
+            line_dir: None,
         };
         if let Some(hit) = world.raycast(pos + Vec3::Z * above, Vec3::NEG_Z, above + 10_000.0) {
             b.pos = hit.point;
@@ -400,10 +457,21 @@ impl Board {
         self.brake.target = -self.brake.target;
     }
 
-    /// Leaves the start gate: the push off and the start push that follows.
-    pub fn start(&mut self, t: &Tuning) {
-        self.vel = self.heading * t.start_speed;
-        self.push = t.start_push_time;
+    /// Waits at the start gate, rocking on the stick (forward positive).
+    pub fn gate_wait(&mut self, stick: f32, dt: f32) {
+        self.gate.get_or_insert_with(Gate::new).wait(stick, dt);
+    }
+
+    /// The race starts: the rider leaves the gate ([`Gate`]).
+    pub fn start(&mut self) {
+        self.gate.get_or_insert_with(Gate::new).go();
+    }
+
+    /// Back on the course after a reset, at rest, waiting for the stick
+    /// forward ([`Gate`]).
+    pub fn respawn(&mut self) {
+        self.vel = Vec3::ZERO;
+        self.gate = Some(Gate { respawn: Some(None), ..Gate::new() });
     }
 
     /// Advances `dt` seconds.
@@ -423,6 +491,43 @@ impl Board {
     /// A step: while crashed, the crash state and the tumble; otherwise riding.
     /// The jump button is the recover button while down.
     pub fn step(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
+        // Leaving the gate (`0x12C408`): the rock rises to 1 at 0.9/s with a
+        // full crouch and no boost or steering; at 0.62 the push off.
+        if let Some(mut g) = self.gate.filter(|g| g.respawn.is_some()) {
+            let tuning = t;
+            let t = match g.respawn.flatten() {
+                Some(t) => t + dt,
+                None if input.tuck > 0.0 => 0.0,
+                None => return Events::default(),
+            };
+            g.respawn = Some(Some(t));
+            if !g.out && t / RESPAWN_PUSH_TIME > 0.5 {
+                self.vel = self.heading * 555.555_5;
+                g.out = true;
+            }
+            self.gate = (t < RESPAWN_PUSH_TIME).then_some(g);
+            if !g.out {
+                return Events::default();
+            }
+            let off = Input { tuck: 1.0, ..Input::default() };
+            return self.ride_step(&off, world, tuning, dt);
+        }
+        if let Some(mut g) = self.gate.filter(|g| g.push.is_some()) {
+            g.rock = crate::lean::approach(g.rock, 1.0, 0.9 * dt);
+            if !g.out && g.rock >= 0.62 {
+                self.vel = self.heading * g.push.unwrap_or(0.0);
+                g.out = true;
+            }
+            self.gate = (g.rock < 1.0).then_some(g);
+            if !g.out {
+                return Events::default();
+            }
+            let off = Input { tuck: 1.0, ..Input::default() };
+            return self.ride_step(&off, world, t, dt);
+        }
+        if self.gate.is_some() {
+            return Events::default();
+        }
         let mut got_up = None;
         if let Some(mut crash) = self.crash.take() {
             let press = input.jump && !self.jump_held;
@@ -546,7 +651,6 @@ impl Board {
         let mut ev = Events::default();
         let steer = input.steer.clamp(-1.0, 1.0);
         self.lock = (self.lock - dt).max(0.0);
-        self.push = (self.push - dt).max(0.0);
         self.balance.step();
         self.grind_lean.step();
         self.reach.step();
@@ -651,11 +755,19 @@ impl Board {
             if vf > 0.0 && v0.z > 0.0 && self.surface == 13 {
                 friction *= 34.8414;
             }
-            // Riding slowly and steering hard, the rider skates (anim 0x16,
-            // `state_ride_input`): a push toward the surface's push speed. The
-            // game also turns it toward a direction (`Rider+0x4CC`, unread).
+            // Below the surface's push speed, a push toward it (at most
+            // 1,111 cm/s short) by how near the board heads to the race
+            // line's direction: 1 − the angle / 90°, none beyond; at least
+            // 0.2 while skating (anim 0x16: riding slowly and steering hard,
+            // `state_ride_input`); on surfaces 11–13 × |n.z|.
             self.skating = w == 0.0 && v0.length() < 833.333 && steer.abs() > 0.2;
-            let skate = if self.skating { 0.2001 * (su.push_speed / KMH - v0.length()).clamp(0.0, 1111.11) } else { 0.0 };
+            let along = self.line_dir.map_or(0.0, |d| {
+                let (h, d) = (self.heading.truncate(), d.truncate());
+                (1.0 - h.perp_dot(d).atan2(h.dot(d)).abs() / std::f32::consts::FRAC_PI_2).max(0.0)
+            });
+            let gap = (su.push_speed / KMH - v0.length()).min(1111.11);
+            let slope = if (11..=13).contains(&self.surface) { n.z.abs() } else { 1.0 };
+            let skate = if gap > 0.0 { along.max(if self.skating { 0.2001 } else { 0.0 }) * gap * slope } else { 0.0 };
             // The boost's thrust, only while riding nearly straight (|lean| < 0.08).
             let thrust = 0.169971 * self.boost * (0.08 - self.lean.value.abs()).max(0.0) * (2350.0 + 1052.77 * fwd.z.max(0.0));
             let push = if w == 0.0 { su.push_gain * (skate + thrust) + self.crouch.value * 56.413 } else { 0.0 };
@@ -664,12 +776,6 @@ impl Board {
             let grip = if (vs < 0.0 && l > 0.0) || (vs > 0.0 && l < 0.0) { -su.side_grip * SIDE_GRIP.at(vf.abs() * KMH) * l.abs() * vs } else { 0.0 };
 
             let mut acc = Vec3::NEG_Z * su.gravity + edge + fwd * (friction + push) + side * grip;
-            // The port's own: the start push (measured).
-            let forward = if v0.dot(fwd) >= 0.0 { fwd } else { -fwd };
-            let sp = (v0 - n * v0.dot(n)).length();
-            if self.push > 0.0 && sp < t.start_push_speed {
-                acc += forward * t.start_push_gain * (t.start_push_speed - sp);
-            }
             // More than the second length into the ground (step 5): pushed out
             // (at most 10 cm), the velocity and acceleration losing what goes
             // into it.
@@ -1364,6 +1470,69 @@ mod tests {
         assert!((b.speed() - expected).abs() < expected * 0.01, "speed {} vs {expected}", b.speed());
         let off = (b.pos.z + b.pos.x * 20f32.to_radians().tan()).abs();
         assert!(off < 0.5, "{off} cm off the plane");
+    }
+
+    #[test]
+    fn the_gate_pushes_off_at_555_once_the_rock_passes_0_62() {
+        let (w, t) = (slope(0.0), Tuning::default());
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        for _ in 0..180 {
+            b.gate_wait(0.0, DT);
+        }
+        assert!((b.gate.unwrap().rock - 0.31).abs() < 1e-4);
+        b.start();
+        // At rest the rock needs (0.62 − 0.31) / 0.9 s to reach 0.62.
+        let mut ticks = 0;
+        while b.vel.length() == 0.0 {
+            b.step(&Input::default(), &w, &t, DT);
+            ticks += 1;
+        }
+        assert_eq!(ticks, 21);
+        assert!((b.speed() - 555.6).abs() < 30.0, "{}", b.speed());
+        while b.gate.is_some() {
+            b.step(&Input::default(), &w, &t, DT);
+            ticks += 1;
+        }
+        assert!((45..=50).contains(&ticks), "{ticks}");
+    }
+
+    #[test]
+    fn after_a_reset_the_rider_waits_for_the_stick() {
+        let (w, t) = (slope(0.0), Tuning::default());
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        b.respawn();
+        for _ in 0..60 {
+            b.step(&Input::default(), &w, &t, DT);
+        }
+        assert_eq!(b.vel, Vec3::ZERO);
+        let go = Input { tuck: 1.0, ..Input::default() };
+        let mut ticks = 0;
+        while b.vel.length() == 0.0 {
+            b.step(&go, &w, &t, DT);
+            ticks += 1;
+        }
+        assert!((52..=54).contains(&ticks), "{ticks}");
+        while b.gate.is_some() {
+            b.step(&go, &w, &t, DT);
+        }
+    }
+
+    #[test]
+    fn below_the_push_speed_the_board_skates_toward_it_along_the_line() {
+        let (w, t) = (slope(0.0), Tuning::default());
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        b.vel = Vec3::X * 500.0;
+        b.line_dir = Some(Vec3::X);
+        b.step(&Input::default(), &w, &t, DT);
+        let gain = (b.speed() - 500.0) / DT;
+        let push = surface::surface(0).push_gain * (surface::surface(0).push_speed / KMH - 500.0);
+        assert!(gain > 0.8 * push && gain < 1.1 * push, "{gain} vs {push}");
+        // Heading 90° off the line: no push, only friction.
+        let mut c = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        c.vel = Vec3::X * 500.0;
+        c.line_dir = Some(Vec3::Y);
+        c.step(&Input::default(), &w, &t, DT);
+        assert!((c.speed() - 500.0) / DT < 0.05 * push, "{}", c.speed());
     }
 
     #[test]

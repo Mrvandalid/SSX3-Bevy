@@ -137,7 +137,11 @@ pub fn ride(world: &CollisionWorld, course: Course, tuning: &Tuning, max_time: f
         Some((pos, dir)) => Board::spawn_below(world, pos, dir, 50.0),
         None => place(world, &pilot.line, 0.0, 0.0),
     };
-    board.start(tuning);
+    // Three seconds at the gate, then the start.
+    for _ in 0..180 {
+        board.gate_wait(0.0, DT);
+    }
+    board.start();
     let ai = course.ai;
     let mut brain = Brain::new(&ai, &board, 0);
     let mut r = Report {
@@ -159,10 +163,14 @@ pub fn ride(world: &CollisionWorld, course: Course, tuning: &Tuning, max_time: f
     while r.time < max_time {
         pilot.input(&board);
         let (mut input, _) = brain.input(&ai, &board);
+        if board.gate.is_some() {
+            input.tuck = 1.0;
+        }
         // On a rail the AI balances by its tilt (`ai_grind`).
         if board.rail.is_some() {
             input.steer = board.ai_balance();
         }
+        board.line_dir = Some(pilot.line.direction(pilot.s));
         let ev = board.step(&input, world, tuning, DT);
         r.time += DT;
         steps += 1;
@@ -209,7 +217,8 @@ pub fn ride(world: &CollisionWorld, course: Course, tuning: &Tuning, max_time: f
             // stand-in race line can't clear).
             let again = r.resets.iter().rev().skip(1).take_while(|(s, _, _)| (pilot.s - s).abs() < 5000.0).count() as f32;
             pilot.s = (pilot.s + 500.0 * (1.0 + again)).min(length);
-            board = place(world, &pilot.line, pilot.s, 1500.0);
+            board = place(world, &pilot.line, pilot.s, 0.0);
+            board.respawn();
             brain = Brain::new(&ai, &board, 0);
             (slow, lost) = (0.0, 0.0);
             (window_start, window_s) = (r.time, pilot.s);
