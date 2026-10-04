@@ -8,5 +8,6 @@ publish.workspace = true
 
 [dependencies]
 bevy.workspace = true
+hidapi.workspace = true
 ssx3-formats.workspace = true
 ssx3-ride.workspace = true

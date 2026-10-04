@@ -10,7 +10,8 @@
 //! keep it held in the air; Q/1/E/3 are L1/L2/R1/R2 and grab, and Shift in the
 //! air tweaks (an Uber with a full meter). On a gamepad the left stick steers
 //! and brakes, the D-pad only does tricks, South jumps, East boosts and tweaks
-//! (Cross and Circle on a PS2 pad), and the shoulder buttons grab. A gamepad
+//! (Cross and Circle on a PS2 pad), and the shoulder buttons grab. A Switch Pro
+//! Controller on USB is read directly (`crate::procon`): B jumps, A boosts. A gamepad
 //! counts once it has been at rest (nothing held, stick centred) for half a
 //! second, so a device sending garbage (one reported as a Switch Pro Controller
 //! here held random buttons half the time) is ignored; `--no-pad` ignores them all.
@@ -52,6 +53,8 @@ impl Plugin for RidePlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Time::<Fixed>::from_hz((1.0 / f64::from(sim::DT)).round()))
             .init_resource::<PadInput>()
+            .add_systems(Startup, crate::procon::connect)
+            .add_systems(PreUpdate, crate::procon::poll)
             .add_systems(Update, (read_input, toggles, place_visuals, chase_camera, hud).chain().after(crate::rider::animate))
             .add_systems(FixedUpdate, step);
     }
@@ -192,6 +195,7 @@ fn read_input(
     pads: Query<(Entity, &Gamepad, Option<&Name>)>,
     args: Res<Args>,
     time: Res<Time>,
+    procon: Option<Res<crate::procon::ProCon>>,
     mut trust: Local<PadTrust>,
     mut input: ResMut<PadInput>,
 ) {
@@ -209,9 +213,22 @@ fn read_input(
         .iter()
         .filter(|(k, _)| keys.pressed(*k))
         .fold(0, |m, (_, b)| m | b);
+    if let Some(p) = procon.as_deref() {
+        use crate::procon::button;
+        let held = |b| f32::from(u8::from(p.pressed(b)));
+        grabs |= [(button::L, L1), (button::ZL, L2), (button::R, R1), (button::ZR, R2)].iter().filter(|(b, _)| p.pressed(*b)).fold(0, |m, (_, g)| m | g);
+        dpad += Vec2::new(held(button::RIGHT) - held(button::LEFT), held(button::UP) - held(button::DOWN));
+        let stick = dead_zone(p.left);
+        i.steer = (i.steer + stick.x).clamp(-1.0, 1.0);
+        i.tuck = i.tuck.max(stick.y);
+        i.brake = i.brake.max(-stick.y);
+        i.jump |= p.pressed(button::SOUTH);
+        i.boost |= p.pressed(button::EAST);
+    }
     for (entity, pad, name) in &pads {
-        if args.no_pad {
-            break;
+        // The Pro Controller read directly shows up here too, garbled.
+        if args.no_pad || procon.is_some() && pad.vendor_id() == Some(crate::procon::VENDOR) && pad.product_id() == Some(crate::procon::PRODUCT) {
+            continue;
         }
         let at_rest = pad.get_pressed().next().is_none() && dead_zone(pad.left_stick()) == Vec2::ZERO;
         let (rest, trusted, reported) = trust.0.entry(entity).or_default();

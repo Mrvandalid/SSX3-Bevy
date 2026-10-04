@@ -17,6 +17,7 @@
 //! `--screenshot` saves frame `--frames` and exits.
 
 mod flycam;
+mod procon;
 mod ride;
 mod rider;
 mod world;
