@@ -129,9 +129,14 @@ impl Race {
                     if r.board.crash.is_some() {
                         input.jump = false;
                     }
-                    // On a rail it balances by its tilt (`ai_grind`, `0x10AED8`).
-                    if r.board.rail.is_some() {
+                    // On a rail it balances by its tilt and, nose or tail first,
+                    // rail-spins against its planned spin into a boardslide
+                    // (`ai_grind`, `0x10AED8`).
+                    if let Some(g) = r.board.rail {
                         input.steer = r.board.ai_balance();
+                        let spinning = r.tricks.rail.is_some_and(|p| p.anim.is_some());
+                        let spin = if g.stance <= 2 && !spinning { if brain.planned_spin() >= 0.0 { -1.0 } else { 1.0 } } else { 0.0 };
+                        trick_input = TrickInput { spin, ..TrickInput::default() };
                     }
                     (input, trick_input)
                 }

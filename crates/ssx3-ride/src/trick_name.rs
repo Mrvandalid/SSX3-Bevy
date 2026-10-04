@@ -3,8 +3,9 @@
 //! (`0x11A8C8`) packs the spin, the flips, a named rotation, the stance and
 //! the grabs into two words, which the repeat penalty compares, the named
 //! combinations match (`trick_named_combo`, `0x11B1A8`) and the name is
-//! spelled from (`0x116950`). The rail, handplant and press parts aren't
-//! transcribed.
+//! spelled from (`0x116950`); a rail's own descriptor ([`Descriptor::rail`])
+//! and the "Rail To" and "To Rail" words. The handplant and press parts
+//! aren't transcribed.
 
 use crate::trick::NAMES;
 
@@ -27,6 +28,10 @@ pub struct Jump<'a> {
     pub landed_switch: bool,
     /// The first three grabs (trick ids).
     pub grabs: &'a [usize],
+    /// The jump left a rail (`trick+0x0C`: "Rail To", "Rail To Switch"), and
+    /// it lands on one (the ending "To Rail").
+    pub rail_to: bool,
+    pub to_rail: bool,
 }
 
 /// Degrees to the nearest multiple of 180 (halves away from zero).
@@ -84,6 +89,8 @@ const ROTATION_TABLE: [[u8; 11]; 29] = {
 };
 
 /// The words the name is spelled from (`0x43CB40` …).
+const RAIL_KINDS: [&str; 6] = ["", "50/50 Rail", "Switch 50/50 Rail", "FS Rail", "BS Rail", "Bonk"];
+const RAIL_SPINS: [&str; 11] = ["", "180", "360", "540", "720", "900", "1080", "1260", "1440", "1620", "1800"];
 const PREFIXES: [&str; 7] = ["", "Switch", "Rail To", "Rail To Switch", "Late", "Nose Press To", "Tail Press To"];
 const SIDES: [&str; 3] = ["", "FS", "BS"];
 const SPINS: [&str; 15] = ["", "180", "360", "540", "720", "900", "1080", "1260", "1440", "1620", "1800", "1980", "2160", "2340", "2520"];
@@ -155,7 +162,9 @@ impl Descriptor {
         let row = if spin > 0 || half > 14 { half + 14 } else { half };
         let col = if flip < 0 || flips > 5 { flips + 5 } else { flips };
         let mut w = [0u32; 2];
-        let prefix = if j.late {
+        let prefix = if j.rail_to {
+            if j.switched { 3 } else { 2 }
+        } else if j.late {
             4
         } else if j.switched {
             1
@@ -195,7 +204,9 @@ impl Descriptor {
         // The ending, then the grabs.
         let plain = rotation == 0 && (corks == 0 || w[0] >> 28 != 0);
         let mut grabs_too = true;
-        if plain {
+        if j.to_rail {
+            w[1] |= 3 << 24;
+        } else if plain {
             if j.landed_switch && !j.switched {
                 w[1] |= 2 << 24;
             } else if half == 0 && flips == 0 {
@@ -217,6 +228,25 @@ impl Descriptor {
         (half > 0 || flips > 0 || grabs > 0).then_some(Descriptor(w))
     }
 
+    /// A rail's descriptor (`trick_descriptor`, its rail branch): the grind
+    /// stance it ended in (`trick+0x20`: 1 "50/50 Rail", 2 "Switch 50/50
+    /// Rail", the two swapped for a goofy rider, 3 "FS Rail", 4 "BS Rail") and
+    /// the rail spins' half turns (the total negated if it started switch),
+    /// or "Bonk" for 50 cm or less.
+    pub fn rail(kind: u8, spin: f32, dist: f32, goofy: bool, switched: bool) -> Self {
+        if dist <= 50.0 {
+            return Descriptor([5, 0]);
+        }
+        let spin = if switched { -spin } else { spin };
+        let half = (to_half_turns(spin.to_degrees() as i32) / 180).unsigned_abs().min(10);
+        let kind = match (kind, goofy) {
+            (1, true) => 2,
+            (2, true) => 1,
+            (k, _) => u32::from(k),
+        };
+        Descriptor([kind & 7 | (half & 0xF) << 3, 0])
+    }
+
     /// `trick_named_combo`: a named combination's bonus points, if the jump
     /// is one, the descriptor then holding only its name.
     pub fn named_combo(&mut self) -> u32 {
@@ -236,6 +266,8 @@ impl Descriptor {
         let [w0, w1] = self.0;
         let word = |table: &[&'static str], i: u32| table.get(i as usize).copied().unwrap_or("");
         let parts = [
+            word(&RAIL_KINDS, w0 & 7),
+            word(&RAIL_SPINS, w0 >> 3 & 0xF),
             word(&PREFIXES, w0 >> 7 & 7),
             word(&SIDES, w0 >> 10 & 3),
             word(&SPINS, w0 >> 12 & 0xF),
@@ -260,6 +292,18 @@ mod tests {
 
     fn name(spin: f32, flip: f32, grabs: &[usize]) -> String {
         Descriptor::of(&Jump { spin, flip, grabs, ..Jump::default() }).map_or("Air".into(), |d| d.name())
+    }
+
+    #[test]
+    fn rails_are_named_by_stance_and_spins() {
+        assert_eq!(Descriptor::rail(1, 0.0, 500.0, false, false).name(), "50/50 Rail");
+        assert_eq!(Descriptor::rail(1, PI, 500.0, true, false).name(), "Switch 50/50 Rail 180");
+        assert_eq!(Descriptor::rail(4, -TAU, 500.0, false, false).name(), "BS Rail 360");
+        assert_eq!(Descriptor::rail(3, 0.0, 40.0, false, false).name(), "Bonk");
+        let after = Descriptor::of(&Jump { spin: PI, rail_to: true, ..Jump::default() }).unwrap();
+        assert_eq!(after.name(), "Rail To BS 180");
+        let on = Descriptor::of(&Jump { grabs: &[4], to_rail: true, ..Jump::default() }).unwrap();
+        assert_eq!(on.name(), "Method To Rail");
     }
 
     #[test]

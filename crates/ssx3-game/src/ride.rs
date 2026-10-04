@@ -212,7 +212,11 @@ fn choose_clips(ride: Option<Res<Ride>>, mut riders: Query<(&RacerIndex, &mut Cl
                     4 => (158, [218, 216, 217]),
                     _ => (157, [212, 210, 211]),
                 };
-                if g.from_air && g.time < ssx3_ride::board::CATCH_TIME {
+                if let Some((anim, t)) = r.tricks.rail.and_then(|p| p.anim) {
+                    // A rail spin's anim (0x31–0x36, played out).
+                    let clip = ssx3_ride::trick::rail_spin_clip(anim);
+                    c.drive(0x5_0000 | clip as u32, clip, t, None, 0.23);
+                } else if g.from_air && g.time < ssx3_ride::board::CATCH_TIME {
                     c.drive(0x4_0000 | catch as u32, catch, g.time, None, 0.1);
                 } else {
                     c.start(Motion::Grind(grind), 0.23);
@@ -711,7 +715,7 @@ fn hud(ride: Option<Res<Ride>>, mut text: Query<&mut Text, With<Hud>>) {
                     (level, _) => format!("   level {level}"),
                 },
                 if you.board.rail.is_some() {
-                    format!("   RAIL {:.1} s", you.tricks.rail)
+                    format!("   RAIL {:.1} m", you.tricks.rail.map_or(0.0, |p| p.dist / 100.0))
                 } else if you.board.grounded {
                     String::new()
                 } else {

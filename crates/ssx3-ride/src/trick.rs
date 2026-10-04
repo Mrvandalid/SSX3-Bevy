@@ -17,7 +17,7 @@
 //! meter gaining the jump's points / 10,000, the repeat penalty, the combos
 //! and the trick levels.
 
-use std::f32::consts::PI;
+use std::f32::consts::{FRAC_PI_2, PI};
 
 use glam::Quat;
 
@@ -434,15 +434,41 @@ pub struct Tricks {
     air_next: usize,
     hold_next: usize,
     air: f32,
-    /// Distance along the current rail (cm), and its next milestone.
-    pub rail: f32,
-    rail_next: usize,
+    /// The rail being ground, as the tricks keep it (`docs/code/rails.md`).
+    pub rail: Option<RailPiece>,
+    /// The jump left a rail ("Rail To").
+    rail_to: bool,
     /// The last ten tricks landed, for the repeat penalty.
     history: std::collections::VecDeque<Descriptor>,
     pub score: u32,
     /// 0 to 1.
     pub meter: f32,
     pub last: Option<Landing>,
+}
+
+/// A rail as the tricks keep it: the grind stance it scores as
+/// (`trick+0x20`), the distance along it (`trick+0x24`, cm) with its next
+/// milestone and their bonus, the rail spins' total (rad, `trick+0x34`),
+/// a rail spin's anim (0x31–0x36) and its time, and riding switch at the
+/// catch (`trick+0x00`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RailPiece {
+    pub kind: u8,
+    pub dist: f32,
+    next: usize,
+    bonus: u32,
+    pub spin: f32,
+    pub anim: Option<(u16, f32)>,
+    switched: bool,
+}
+
+/// The rail spins' anims 0x31–0x36: frames and marker 0's frame (clips
+/// 219–224).
+const RAIL_SPIN_FRAMES: [(u16, u16); 6] = [(20, 11), (20, 11), (20, 9), (22, 9), (20, 11), (20, 8)];
+
+/// A rail spin anim's clip in `basic.afl`.
+pub fn rail_spin_clip(anim: u16) -> usize {
+    219 + usize::from(anim - 0x31)
 }
 
 /// −1, 0 or 1: the D-pad is digital.
@@ -510,24 +536,41 @@ impl Tricks {
             self.crash(board, anim);
             landing = Some(Landing::Wipeout);
         }
-        // A rail scores by its length when it's left (`trick_tick`, the rail term).
-        let (rail, rail_next, rail_bonus) = if board.rail.is_some() {
-            let mut next = self.rail_next;
-            let d = self.rail + board.speed() * dt;
-            let b = milestones(d, &RAIL_MILESTONES, &mut next);
-            (d, next, b)
-        } else {
-            (0.0, 0, 0)
-        };
-        self.bonus += rail_bonus;
-        if board.rail.is_none() && self.rail > 0.0 {
-            let acc = self.rail * RAIL_ACC;
-            let points = points_of(acc) + std::mem::take(&mut self.bonus);
+        // On a rail (`state_grind`): its distance, milestones and rail spins.
+        if let Some(g) = board.rail {
+            let piece = self.rail.get_or_insert(RailPiece { kind: g.stance, switched: board.switch, ..RailPiece::default() });
+            piece.dist += board.speed() * dt;
+            piece.bonus += milestones(piece.dist, &RAIL_MILESTONES, &mut piece.next);
+            // A rail spin plays out (its end behaviour 6: the grind anim).
+            if let Some((anim, t)) = &mut piece.anim {
+                *t += dt;
+                if *t >= f32::from(RAIL_SPIN_FRAMES[usize::from(*anim - 0x31)].0 - 1) / 30.0 {
+                    piece.anim = None;
+                }
+            }
+            // `RailSpin` turns the stance a quarter, again once the last
+            // spin's anim has passed its marker 0.
+            let busy = piece.anim.is_some_and(|(anim, t)| t < f32::from(RAIL_SPIN_FRAMES[usize::from(anim - 0x31)].1) / 30.0);
+            let spin = digital(input.spin);
+            if !busy && spin != 0.0 {
+                self.rail_spin(board, spin < 0.0);
+            }
+        }
+        // Leaving it (`trick_takeoff_end`): it scores by its length and rail
+        // spins, named by its stance and spins (`Descriptor::rail`); the
+        // combo goes on without its timer; the next jump is "Rail To".
+        if board.rail.is_none()
+            && let Some(piece) = self.rail.take()
+        {
+            let acc = piece.dist * RAIL_ACC + piece.spin.abs() * SPIN_ACC;
+            let base = points_of(acc);
+            let points = base - base % 10 + piece.bonus;
             self.score += points;
-            self.combo_add(points_of(acc));
-            self.combo_timer = self.combo_timer.max(1.5);
+            self.combo_add(base);
             self.meter_add(acc);
-            landing = Some(Landing::Clean(points, "Rail".into()));
+            self.rail_to = true;
+            let name = Descriptor::rail(piece.kind, piece.spin, piece.dist, board.goofy, piece.switched).name();
+            landing = Some(Landing::Clean(points, name));
         }
         // The combo's timer runs down on the ground, not on a rail or in the
         // air (`trick_tick`); when it runs out the combo ends.
@@ -546,7 +589,7 @@ impl Tricks {
                     overlay = None;
                 }
             }
-            let keep = (self.prewind, self.score, self.meter, self.last.take(), std::mem::take(&mut self.history), self.level, self.level_timer, (self.combo, self.combo_timer));
+            let keep = (self.prewind, self.score, self.meter, self.last.take(), std::mem::take(&mut self.history), self.level, self.level_timer, (self.combo, self.combo_timer), self.rail);
             *self = Tricks {
                 prewind: keep.0,
                 score: keep.1,
@@ -557,13 +600,10 @@ impl Tricks {
                 level_timer: keep.6,
                 combo: keep.7.0,
                 combo_timer: keep.7.1,
-                rail,
-                rail_next,
+                rail: keep.8,
                 overlay,
                 ..Tricks::default()
             };
-        } else {
-            (self.rail, self.rail_next) = (0.0, 0);
         }
         if landing.is_some() {
             self.last.clone_from(&landing);
@@ -775,7 +815,7 @@ impl Tricks {
     /// keeps the spin with a goofy rider's sign flipped).
     fn descriptor(&self, piece: [f32; 2], board: &Board, landed: bool) -> Option<Descriptor> {
         let spin = if board.goofy { -piece[0] } else { piece[0] };
-        Descriptor::of(&Jump { spin, flip: piece[1], switched: self.switched, late: self.late, landed_switch: landed && board.switch, grabs: &self.grabs })
+        Descriptor::of(&Jump { spin, flip: piece[1], switched: self.switched, late: self.late, landed_switch: landed && board.switch, grabs: &self.grabs, rail_to: self.rail_to, to_rail: landed && board.rail.is_some() })
     }
 
     /// Into the last ten (`0x118FF8`).
@@ -907,6 +947,36 @@ impl Tricks {
         }
         self.meter_add(self.acc / (repeats + 1) as f32);
         Landing::Clean(points, descriptor.map_or("Air".into(), |d| d.name()))
+    }
+
+    /// A rail spin (`rail_spin`, `0x132060`): a quarter turn of the grind
+    /// stance with its anim; through stance 2 the stance flag sets or
+    /// clears (the grind blend changing sides with it); the spin total
+    /// ± π/2 scored as a spin, the rail kind now the new stance.
+    fn rail_spin(&mut self, board: &mut Board, negative: bool) {
+        let (Some(g), Some(piece)) = (board.rail.as_mut(), self.rail.as_mut()) else { return };
+        // (next stance, anim, the stance flag after, if it changes)
+        let (stance, anim, flag) = match (negative, g.stance) {
+            (true, 1) => (3, 0x31, None),
+            (true, 3) => (2, 0x33, Some(true)),
+            (true, 2) => (4, 0x35, Some(false)),
+            (true, _) => (1, 0x36, None),
+            (false, 1) => (4, 0x32, None),
+            (false, 4) => (2, 0x36, Some(true)),
+            (false, 2) => (3, 0x34, Some(false)),
+            (false, _) => (1, 0x33, None),
+        };
+        g.stance = stance;
+        piece.kind = stance;
+        piece.spin += if negative { -FRAC_PI_2 } else { FRAC_PI_2 };
+        piece.anim = Some((anim, 0.0));
+        if let Some(flag) = flag
+            && board.stance() != flag
+        {
+            board.switch = !board.switch;
+            board.grind_lean.value = -board.grind_lean.value;
+            board.grind_lean.target = -board.grind_lean.target;
+        }
     }
 
     /// A crash (`0x10EB30`, its trick side `0x119B08`): the meter loses a

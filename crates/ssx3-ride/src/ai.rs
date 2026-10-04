@@ -177,6 +177,12 @@ impl Brain {
         if k < 0.02 { 0.0 } else { k.min(0.98) * angle.signum() }
     }
 
+    /// The spin planned for the last jump (`+0xE38`): on a rail the AI
+    /// spins the other way.
+    pub fn planned_spin(&self) -> f32 {
+        self.prepared.0
+    }
+
     /// The AI in the air (`0x10B250`): it holds the jump's prepared spin and
     /// flip on the D-pad all the way, letting go of each once another step
     /// wouldn't finish before the landing, `left` seconds away (`0x10B0E8`):
