@@ -13,6 +13,7 @@ use crate::board::{Board, Input, Tuning};
 use crate::collide::{CollisionWorld, RESET};
 use crate::line::{Autopilot, Course};
 use crate::sim::DT;
+use crate::trick::{Landing, TrickInput, TrickTuning, Tricks};
 
 /// How an AI rider paces itself against the player.
 #[derive(Debug, Clone, PartialEq)]
@@ -45,6 +46,7 @@ pub struct Racer {
     /// Race time at the finish.
     pub finished: Option<f32>,
     pub resets: usize,
+    pub tricks: Tricks,
     slow: f32,
     lost: f32,
 }
@@ -52,6 +54,7 @@ pub struct Racer {
 pub struct Race {
     pub course: Course,
     pub tuning: Tuning,
+    pub trick_tuning: TrickTuning,
     pub pacing: Pacing,
     pub racers: Vec<Racer>,
     /// Seconds since the start; negative during the countdown.
@@ -66,6 +69,8 @@ pub struct RaceEvents {
     pub finished: Vec<usize>,
     /// Racer indices put back on the line.
     pub reset: Vec<usize>,
+    /// Landings: racer index and how it went.
+    pub landings: Vec<(usize, Landing)>,
 }
 
 /// Lanes for AI riders: sideways offsets from the race line (cm).
@@ -87,9 +92,9 @@ impl Race {
                 pilot.offset = LANES[k % LANES.len()];
                 Control::Ai(pilot)
             };
-            racers.push(Racer { board, control, progress: 0.0, finished: None, resets: 0, slow: 0.0, lost: 0.0 });
+            racers.push(Racer { board, control, progress: 0.0, finished: None, resets: 0, tricks: Tricks::default(), slow: 0.0, lost: 0.0 });
         }
-        Race { course, tuning, pacing: Pacing::default(), racers, clock: -countdown }
+        Race { course, tuning, trick_tuning: TrickTuning::default(), pacing: Pacing::default(), racers, clock: -countdown }
     }
 
     /// The leader-relative pacing reference: the player, or racer 0.
@@ -97,8 +102,9 @@ impl Race {
         self.racers.iter().find(|r| matches!(r.control, Control::Player)).unwrap_or(&self.racers[0]).progress
     }
 
-    /// Advances one step (`DT`). `player` drives the player's racer.
-    pub fn step(&mut self, world: &CollisionWorld, player: &Input) -> RaceEvents {
+    /// Advances one step (`DT`). `player` and `tricks` drive the player's racer.
+    /// The player's boost takes adrenaline (the AI's doesn't yet: it doesn't trick).
+    pub fn step(&mut self, world: &CollisionWorld, player: &Input, tricks: &TrickInput) -> RaceEvents {
         let mut ev = RaceEvents::default();
         let was_counting = self.clock < 0.0;
         self.clock += DT;
@@ -114,8 +120,12 @@ impl Race {
         let reference = self.reference();
         let finish = self.course.finish;
         for (k, r) in self.racers.iter_mut().enumerate() {
-            let input = match &mut r.control {
-                Control::Player => *player,
+            let (input, trick_input) = match &mut r.control {
+                Control::Player => {
+                    let mut input = *player;
+                    input.boost = input.boost && r.tricks.boost(&self.trick_tuning, DT);
+                    (input, *tricks)
+                }
                 Control::Ai(pilot) => {
                     let mut input = pilot.input(&r.board);
                     if r.finished.is_none() {
@@ -129,10 +139,13 @@ impl Race {
                         // Past the finish: coast to a stop.
                         input.brake = 1.0;
                     }
-                    input
+                    (input, TrickInput::default())
                 }
             };
-            r.board.step(&input, world, &self.tuning, DT);
+            let events = r.board.step(&input, world, &self.tuning, DT);
+            if let Some(landing) = r.tricks.step(&mut r.board, &events, &trick_input, &self.trick_tuning, DT) {
+                ev.landings.push((k, landing));
+            }
             r.progress = self.course.line.project(r.board.pos, r.progress, 5000.0);
             if r.finished.is_none() && r.progress >= finish {
                 r.finished = Some(self.clock);
@@ -201,7 +214,7 @@ mod tests {
         let mut race = Race::new(&w, course, Tuning::default(), 6, false, 3.0);
         let mut started = false;
         for _ in 0..60 * 200 {
-            let ev = race.step(&w, &Input::default());
+            let ev = race.step(&w, &Input::default(), &TrickInput::default());
             started |= ev.started;
             if race.over() {
                 break;

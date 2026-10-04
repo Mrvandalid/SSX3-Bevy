@@ -100,7 +100,7 @@ fn run_race(world: &collide::CollisionWorld, course: line::Course, max_time: f32
     let started = std::time::Instant::now();
     let mut race = Race::new(world, course, Tuning::default(), 6, false, 3.0);
     while !race.over() && race.clock < max_time {
-        race.step(world, &ssx3_ride::board::Input::default());
+        race.step(world, &ssx3_ride::board::Input::default(), &ssx3_ride::trick::TrickInput::default());
     }
     for (place, k) in race.standings().into_iter().enumerate() {
         let r = &race.racers[k];

@@ -8,3 +8,4 @@ pub mod collide;
 pub mod line;
 pub mod race;
 pub mod sim;
+pub mod trick;

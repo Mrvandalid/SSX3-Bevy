@@ -2,10 +2,11 @@
 //! riders start from the grid after a countdown; `ssx3-ride` steps everyone at
 //! 60 Hz, with a chase camera and your place, time and speed on screen.
 //!
-//! Keys: A/D or Left/Right steer, S/Down brake, Space crouch and jump, Shift
-//! boost, R back to the line, T autopilot on/off, C chase/fly camera. A
+//! Keys: A/D or Left/Right steer (spin in the air), S/Down brake, Space crouch
+//! and jump, Shift boost (it takes adrenaline, which tricks give), Q/E/1/3
+//! grab, R back to the line, T autopilot on/off, C chase/fly camera. A
 //! gamepad's left stick steers and brakes; South jumps, East boosts (Cross and
-//! Circle on a PS2 pad, as in the original).
+//! Circle on a PS2 pad, as in the original), the shoulder buttons grab.
 //!
 //! The riders play [`RIDING_CLIP`] unless `--clip` names another.
 
@@ -18,6 +19,7 @@ use ssx3_ride::collide::{self, CollisionWorld};
 use ssx3_ride::line::Autopilot;
 use ssx3_ride::race::Race;
 use ssx3_ride::sim::{self, Sample};
+use ssx3_ride::trick::{Landing, TrickInput};
 
 use crate::Args;
 use crate::flycam::FlyCam;
@@ -34,6 +36,10 @@ pub const AI_RIDERS: [&str; 5] = ["mac", "kaori", "moby", "elise", "psymon"];
 
 /// Seconds of countdown before the start.
 const COUNTDOWN: f32 = 3.0;
+
+/// The game draws riders and boards at 0.85 of their files' size (measured on
+/// its bone palette in RAM, `docs/formats/rider.md` §6).
+const SCALE: f32 = 0.85;
 
 impl Plugin for RidePlugin {
     fn build(&self, app: &mut App) {
@@ -59,7 +65,7 @@ pub struct Ride {
 
 /// Your latest input, read every frame and used by every step.
 #[derive(Resource, Default)]
-struct PadInput(Input);
+struct PadInput(Input, TrickInput);
 
 /// Which racer a rider model belongs to.
 #[derive(Component)]
@@ -89,13 +95,16 @@ fn to_game(v: Vec3) -> Vec3 {
 
 /// Builds the collision world, the course and the race, and returns where each
 /// racer stands and faces (Bevy space), you first, or why it can't.
+#[allow(clippy::too_many_arguments)]
 pub fn setup(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
     w: &World,
     args: &Args,
     location: u8,
+    riders: &[&str],
 ) -> Result<Vec<(Vec3, Vec3)>, String> {
     let ssb = std::path::Path::new(&args.world);
     let read = |ext: &str| std::fs::read(ssb.with_extension(ext)).map_err(|e| format!("bam.{ext}: {e}"));
@@ -115,12 +124,19 @@ pub fn setup(
         None => None,
     };
     let starts = race.racers.iter().map(|r| (crate::world::to_bevy(r.board.pos.to_array()), dir_to_bevy(r.board.heading))).collect();
-    // Stand-in boards until the board models are decoded: 155 × 28 cm.
-    let deck = materials.add(StandardMaterial { base_color: Color::srgb(0.85, 0.25, 0.1), unlit: true, ..default() });
-    let shape = meshes.add(Cuboid::new(1.55, 0.03, 0.28));
-    for k in 0..race.racers.len() {
+    // Boards: the board's space (cm, Z up, the deck along X) to the board
+    // entity's (metres, Y up, the nose along X).
+    let board_space = Transform::from_matrix(Mat4::from_cols(Vec4::new(0.01, 0.0, 0.0, 0.0), Vec4::new(0.0, 0.0, -0.01, 0.0), Vec4::new(0.0, 0.01, 0.0, 0.0), Vec4::W) * Mat4::from_scale(Vec3::splat(SCALE)));
+    let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
+    for (k, rider) in riders.iter().enumerate().take(race.racers.len()) {
+        let pieces = crate::rider::board(meshes, materials, images, extracted, rider).unwrap_or_else(|e| {
+            warn!("board for {rider}: {e}");
+            Vec::new()
+        });
         commands.spawn((Transform::default(), Visibility::default(), BoardVisual(k))).with_children(|c| {
-            c.spawn((Mesh3d(shape.clone()), MeshMaterial3d(deck.clone()), Transform::from_xyz(0.0, 0.015, 0.0)));
+            for (mesh, material) in pieces {
+                c.spawn((Mesh3d(mesh), MeshMaterial3d(material), board_space));
+            }
         });
     }
     commands.spawn((
@@ -156,7 +172,9 @@ fn read_input(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, mut input:
         jump: keys.pressed(KeyCode::Space),
         boost: keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight),
     };
+    let mut grab = [KeyCode::KeyQ, KeyCode::KeyE, KeyCode::Digit1, KeyCode::Digit3].iter().any(|&k| keys.pressed(k));
     for pad in &pads {
+        grab |= [GamepadButton::LeftTrigger, GamepadButton::RightTrigger, GamepadButton::LeftTrigger2, GamepadButton::RightTrigger2].iter().any(|&b| pad.pressed(b));
         let stick = pad.left_stick();
         i.steer = (i.steer + stick.x).clamp(-1.0, 1.0);
         i.tuck = i.tuck.max(stick.y);
@@ -165,6 +183,7 @@ fn read_input(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, mut input:
         i.boost |= pad.pressed(GamepadButton::East);
     }
     input.0 = i;
+    input.1 = TrickInput { spin: i.steer, grab };
 }
 
 /// Puts your rider back on the line where you've got to.
@@ -181,11 +200,11 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>) {
     let Some(mut ride) = ride else { return };
     let ride = &mut *ride;
     ride.prev = ride.race.racers.iter().map(|r| r.board.clone()).collect();
-    let input = match ride.pilot.as_mut() {
-        Some(p) => p.input(&ride.race.racers[0].board),
-        None => input.0,
+    let (input, tricks) = match ride.pilot.as_mut() {
+        Some(p) => (p.input(&ride.race.racers[0].board), TrickInput::default()),
+        None => (input.0, input.1),
     };
-    let ev = ride.race.step(&ride.world, &input);
+    let ev = ride.race.step(&ride.world, &input, &tricks);
     if ev.reset.contains(&0)
         && let Some(p) = ride.pilot.as_mut()
     {
@@ -236,8 +255,8 @@ fn pose(ride: &Ride, k: usize, alpha: f32) -> (Vec3, Vec3, Vec3) {
     (feet, nose, ride.ups[k])
 }
 
-/// How high the ankle joints sit above the board (cm).
-const ANKLE: f32 = 9.0;
+/// How high the ankle joints sit above the deck (cm, the rider's own scale).
+const ANKLE: f32 = 12.0;
 
 fn place_visuals(
     time: Res<Time>,
@@ -259,10 +278,12 @@ fn place_visuals(
     for (root, rider, index) in &riders {
         let (feet, nose, up) = pose(&ride, index.0, alpha);
         let nose = (nose - up * nose.dot(up)).normalize_or(nose);
+        // A spin turns the drawn rider, not the physics (`ssx3_ride::trick`).
+        let nose = Quat::from_axis_angle(up, ride.race.racers[index.0].tricks.spin) * nose;
         // Model space is cm with Z up. In the riding clips the left foot leads
         // along +Y (`ssx3-extract rider-stances`), so +Y is the nose and the
         // rider faces +X, the toe side of a regular stance.
-        let axes = Mat3::from_cols(nose.cross(up), nose, up) * 0.01;
+        let axes = Mat3::from_cols(nose.cross(up), nose, up) * (0.01 * SCALE);
         // The clip's hips carry an offset: stand the feet's midpoint on the board.
         let between = rider
             .feet
@@ -275,6 +296,7 @@ fn place_visuals(
     for (board, index) in &boards {
         let (feet, nose, up) = pose(&ride, index.0, alpha);
         let nose = (nose - up * nose.dot(up)).normalize_or(nose);
+        let nose = Quat::from_axis_angle(up, ride.race.racers[index.0].tricks.spin) * nose;
         if let Ok(mut t) = transforms.get_mut(board) {
             *t = Transform::from_translation(feet).with_rotation(Quat::from_mat3(&Mat3::from_cols(nose, up, nose.cross(up))));
         }
@@ -329,14 +351,21 @@ fn hud(ride: Option<Res<Ride>>, mut text: Query<&mut Text, With<Hud>>) {
         t.0 = if race.clock < 0.0 {
             format!("{}", (-race.clock).ceil() as u32)
         } else {
+            let last = match &you.tricks.last {
+                Some(Landing::Clean(points, name)) if *points > 0 => format!("   {name} +{points}"),
+                Some(Landing::Wipeout) => "   WIPEOUT".into(),
+                _ => String::new(),
+            };
             format!(
-                "{} / {}   {}   {:>3.0} km/h   {:.0} / {:.0} m{}{}{}",
+                "{} / {}   {}   {:>3.0} km/h   {:.0} / {:.0} m   {} pts   boost {:.0}%{last}{}{}{}",
                 ordinal(place),
                 race.racers.len(),
                 clock(you.finished.unwrap_or(race.clock)),
                 you.board.speed() * 0.036,
                 you.progress.min(race.course.finish) / 100.0,
                 race.course.finish / 100.0,
+                you.tricks.score,
+                you.tricks.meter * 100.0,
                 if you.board.grounded { String::new() } else { format!("   air {:.1} s", you.board.air_time) },
                 if you.finished.is_some() { "   FINISHED" } else { "" },
                 if ride.pilot.is_some() { "   [autopilot]" } else { "" },

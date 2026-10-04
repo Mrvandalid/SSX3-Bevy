@@ -26,7 +26,13 @@ const TEXTURE_ARCHIVES: [(&str, &str); 10] = [
     ("zoe", "ZOETXP"),
 ];
 
-const PARTS: [&str; 5] = ["TopA", "BottomA", "BootsA", "HandsA", "HeadA"];
+/// The body slots, each a family of variants `{slot}A`, `{slot}B`, … Which
+/// variant an outfit uses is in `BOLTPS2.DAT`, not decoded yet: we take the
+/// first that has geometry (Mac's `TopA` is a 3-vertex placeholder).
+const SLOTS: [&str; 5] = ["Top", "Bottom", "Boots", "Hands", "Head"];
+
+/// Variants with fewer vertices than this at their highest detail are placeholders.
+const PLACEHOLDER_VERTICES: usize = 50;
 
 /// A spawned rider: its root and its joints, in skeleton order.
 #[derive(Component)]
@@ -88,13 +94,27 @@ pub fn spawn(
     let textures_dir = char_dir.join(format!("{archive}.BIG"));
 
     let mut parts = Vec::new();
-    for part in PARTS {
-        let path = char_dir.join("MDLPS2.BIG").join(format!("{rider}_{part}.mpf"));
-        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let models = mpf::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-        parts.extend(models.into_iter().take(1)); // the first level of detail is the highest
+    let mut skeleton = None;
+    for slot in SLOTS {
+        let mut chosen = None;
+        for letter in 'A'..='Z' {
+            let path = char_dir.join("MDLPS2.BIG").join(format!("{rider}_{slot}{letter}.mpf"));
+            let Ok(bytes) = std::fs::read(&path) else { break };
+            let models = mpf::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+            // The first level of detail is the highest.
+            let Some(model) = models.into_iter().next() else { continue };
+            // The skeleton lives in the first top, placeholder or not.
+            if skeleton.is_none() && model.file_id == 0 && !model.bones.is_empty() {
+                skeleton = Some(model.bones.clone());
+            }
+            if model.meshes.iter().map(|m| m.positions.len()).sum::<usize>() >= PLACEHOLDER_VERTICES {
+                chosen = Some(model);
+                break;
+            }
+        }
+        parts.extend(chosen);
     }
-    let skeleton = parts.iter().find(|m| m.file_id == 0 && !m.bones.is_empty()).ok_or("no part carries the skeleton")?.bones.clone();
+    let skeleton = skeleton.ok_or("no part carries the skeleton")?;
 
     // Model space is cm with Z up and the hips at the origin. The root maps it to
     // Bevy (metres, Y up) and stands the feet on the ground.
@@ -286,6 +306,42 @@ pub fn draw_skeleton(riders: Query<&Rider>, parents: Query<&ChildOf>, globals: Q
             }
         }
     }
+}
+
+/// Meshes with their materials, ready to spawn as children.
+pub type Pieces = Vec<(Handle<Mesh>, Handle<StandardMaterial>)>;
+
+/// A rider's board: the deck (`board_BoardFlexA`) and bindings
+/// (`board_BindingsA`), drawn unskinned in the board's own space (cm, Z up,
+/// the deck along X), with the rider's first board graphic (`{rider}_bord_…`).
+pub fn board(
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    extracted: &Path,
+    rider: &str,
+) -> Result<Pieces, String> {
+    let char_dir = extracted.join("DATA/CHAR");
+    let archive = TEXTURE_ARCHIVES.iter().find(|(p, _)| *p == rider).map(|(_, a)| *a).ok_or(format!("unknown rider {rider}"))?;
+    // Opaque: the board graphic's alpha (0–99 of 255, mean 13 on Zoe's) isn't
+    // transparency; with `board_enviro.ssh` beside it, probably a reflection mask.
+    let texture = slot_texture(&char_dir.join(format!("{archive}.BIG")), rider, "bord").map(|(img, _)| images.add(img));
+    let material = materials.add(StandardMaterial { base_color_texture: texture, alpha_mode: AlphaMode::Opaque, unlit: true, cull_mode: None, double_sided: true, ..default() });
+    let mut out = Vec::new();
+    for file in ["board_BoardFlexA", "board_BindingsA"] {
+        let path = char_dir.join("MDLPS2.BIG").join(format!("{file}.mpf"));
+        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let models = mpf::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        for m in models.iter().take(1).flat_map(|m| &m.meshes) {
+            let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
+            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, m.positions.clone());
+            mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, m.normals.clone());
+            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, m.uvs.clone());
+            mesh.insert_indices(Indices::U32(m.indices.clone()));
+            out.push((meshes.add(mesh), material.clone()));
+        }
+    }
+    Ok(out)
 }
 
 /// The first texture file for `slot` (`{rider}_{slot}_….ssh`, sorted), decoded,

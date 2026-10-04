@@ -139,7 +139,9 @@ fn load(
     let overview = (centre + Vec3::new(0.0, (hi.y - lo.y) * 0.6 + 200.0, (hi.z - lo.z) * 0.6 + 200.0), centre);
     let (mut from, mut to) = args.follow.and_then(|t| follow_view(&w, t)).unwrap_or(overview);
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
-    let riding = args.ride.and_then(|location| match crate::ride::setup(&mut commands, &mut meshes, &mut materials, &w, &args, location) {
+    let you = args.rider.clone().unwrap_or_else(|| "zoe".into());
+    let racers: Vec<&str> = std::iter::once(you.as_str()).chain(crate::ride::AI_RIDERS).collect();
+    let riding = args.ride.and_then(|location| match crate::ride::setup(&mut commands, &mut meshes, &mut materials, &mut images, &w, &args, location, &racers) {
         Ok(start) => Some(start),
         Err(e) => {
             error!("ride: {e}");
@@ -155,9 +157,7 @@ fn load(
     if let Some(starts) = &riding {
         // The ride systems pose the riders every frame. You ride `--rider` (Zoe
         // by default, as in the race measured in PCSX2), then the AI riders.
-        let you = args.rider.clone().unwrap_or_else(|| "zoe".into());
-        let names = std::iter::once(you.as_str()).chain(crate::ride::AI_RIDERS);
-        for (k, (name, &(feet, facing))) in names.zip(starts).enumerate() {
+        for (k, (name, &(feet, facing))) in racers.iter().copied().zip(starts).enumerate() {
             match crate::rider::spawn(&mut commands, &mut meshes, &mut materials, &mut images, &mut bindposes, extracted, name, feet, facing) {
                 Ok((root, _)) => {
                     commands.entity(root).insert(crate::ride::RacerIndex(k));

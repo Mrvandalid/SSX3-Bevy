@@ -122,7 +122,8 @@ Build in this order, each tuned against PCSX2:
 - ~~Second measurement session~~ Boost (Circle: +700 cm/s², lifts the ground cap), the tap ollie (340 cm/s), carving and landing losses.
 - ~~Race (step 4, first cut)~~ The race-line blocks hold six start slots and checkpoints, and a type-0 event marks the finish (`docs/formats/world.md` §7); races start on the grid. `ssx3_ride::race`: countdown, start push, standings, finish times, resets.
 - ~~AI (step 5, first cut)~~ AI riders follow the race line in lanes and rubber-band to the player (brake far ahead, boost behind). `ride-sim --race` on Snow Jam: winner 2:57.25, field within 2.1 s (the game's record is 2:57). `ssx3-game --ride 8` is now a race against five AI riders.
-- Open: tricks, rails and the adrenaline meter (step 3); animation driven by the board's state (the game's bone palette is found, but clip matching didn't converge: `docs/formats/rider.md` §6); accessory parts of some riders float (bones from other files aren't wired up); the board model; AI using its own AI paths rather than the race line; rider stats.
+- ~~Tricks (step 3, first cut)~~ Measured that spins don't turn the physics; `ssx3_ride::trick` spins the drawn rider, scores grabs and half-turns at clean landings, wipes out sideways landings, and fills the meter that the player's boost drains (values guessed). Real boards and bindings replace the stand-in; Mac's outfit is fixed.
+- Open: rails; the meter's real fill and drain (its RAM address); the AI earning its boost; outfits from `BOLTPS2.DAT` (Moby's T-shirt); animation driven by the board's state (the upper body's pose barely changes between states in RAM and matches no single clip: the game likely blends); AI using its own AI paths; rider stats.
 
 ### Phase 5: The game (months)
 Front end and menus from `.LUI`, events from `SCRIPTS`/`MISSIONS`, progression and shop, music streaming and SFX, the radio DJ, saves, the open mountain mode.

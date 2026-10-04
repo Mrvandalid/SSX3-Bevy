@@ -28,7 +28,7 @@ Units: centimetres, seconds, cm/s. Timing is in seconds or 60 Hz logic ticks, ne
 | `turn_rate_*` | 3.1 → 2.1 rad/s by 20 m/s | **measured** | full lock on snow: ~2.1 rad/s (90–170°/s) at 20–22 m/s, 2.3 at 12 m/s, 2.7 at 8 m/s |
 | `jump_speed_charged`, `charge_time` | 600 cm/s, 1 s | **measured** | the kick along the board's up vector: +572 cm/s after a 1 s hold, +601 after 2 s, in your race +520 to +650 |
 | `jump_speed` | 340 cm/s | **measured** | taps held 3 and 15 ticks kicked +323 and +359 cm/s (an 8-tick one, off uneven ground, +168) |
-| `spin_rate` | 0 | **measured** | full stick for a second in the air turned the board less than 2°: the stick alone doesn't spin; spins come with tricks (Phase 4 step 3) |
+| `spin_rate` | 0 | **measured** | the stick in the air, also held from the crouch through the takeoff (a pre-wind), turned the rider record's travel direction under 2°/s: **spins don't turn the physics**. They turn the drawn rider, in `ssx3_ride::trick` |
 | tuck (`tuck_drag`, `tuck_push`) | none | **measured** | holding the stick forward changed nothing measurable; the original has no tuck |
 | `grip`, `carve_keep` | 9 /s, 0.8 | **measured** (rough) | a held full-lock carve at 12–22 m/s cost 5–9 m/s² beyond the slope model, with the board ~11° inside the travel direction; grip follows from the lag (≈ turn rate / grip), the keep from the loss |
 | `boost_accel` | 700 cm/s² | **measured** (rough) | boost is **Circle**; held, it added a push that built to ~6–8 m/s² within half a second and lifted the ground cap (20.5 → 32.4 m/s in 1.5 s); let go, the excess decayed at 2.1/s, the same rule as after a drop. Measured with the race rule "Unlimited boost"; how adrenaline fills is open |
@@ -84,7 +84,11 @@ On Snow Jam the game's record is 2:57 (177 s); you took 3:06 with boost and tric
 
 `cargo test` keeps locations 6 and 8 finishing with at most 5 resets each (`crates/ssx3-ride/tests/retail_courses.rs`, needs `SSX3_ISO`).
 
-## 5. Open
+## 5. Tricks (guesses)
+
+`ssx3_ride::trick::TrickTuning`, none measured: a spin rate of 9.5 rad/s in the air (drawn only), tricks counting after 0.4 s of air, a clean landing within 0.55 rad (31°) of a half-turn, 100 points per half-turn and 200 per second of grab, 0.0015 of the meter per point, boost draining 0.4 of the meter per second, a wipeout keeping 30% of the speed. In the original, a run of two ollies, a grab and a grab-spin, then 2 s of boost, left the meter at 17%, a score of 1,050 and a "Handplant" on a wall; the meter's address in RAM wasn't pinned down (it needs HUD readings at known ticks).
+
+## 6. Open
 
 - Landings from more samples; the over-cap decay from cleaner runs; Square's effect (it raised speed 23.8 → 27.7 m/s once).
 - How adrenaline fills (tricks) and drains with boost.
