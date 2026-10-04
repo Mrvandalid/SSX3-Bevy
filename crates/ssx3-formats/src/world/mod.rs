@@ -1,0 +1,53 @@
+//! The mountain: `WORLDS/BAM.BIG` holds one world as `bam.ssb` (streamed
+//! content), `bam.psm` / `bam.phm` (patch and model tables) and `bam.sdb`
+//! (stream index). Spec: `docs/formats/world.md`.
+
+pub mod mesh;
+pub mod patch;
+pub mod ssb;
+pub mod spline;
+pub mod texture;
+
+use std::collections::{HashMap, HashSet};
+
+use crate::Result;
+
+/// The parts of `bam.ssb` the viewer needs, each kept once: later groups
+/// repeat blocks (same kind, track and id) for streaming.
+#[derive(Default)]
+pub struct World {
+    /// `(location, patch)`.
+    pub patches: Vec<(u8, patch::Patch)>,
+    /// `(location, spline)`.
+    pub splines: Vec<(u8, spline::Spline)>,
+    /// Texture blocks by resource id, still encoded (decode with [`texture::decode`]).
+    pub textures: HashMap<u32, Vec<u8>>,
+    pub lightmaps: HashMap<u32, Vec<u8>>,
+}
+
+impl World {
+    /// Parses a whole `.ssb`. `keep` filters locations (the block header's track byte).
+    pub fn load(ssb: &[u8], keep: impl Fn(u8) -> bool) -> Result<Self> {
+        let mut w = World::default();
+        let mut seen = HashSet::new();
+        for group in ssb::groups(ssb)? {
+            for b in ssb::blocks(&group)? {
+                if !seen.insert((b.kind, b.track, b.rid)) {
+                    continue;
+                }
+                match b.kind {
+                    ssb::kind::PATCHES if keep(b.track) => w.patches.push((b.track, patch::parse(b.data)?)),
+                    ssb::kind::SPLINES if keep(b.track) => w.splines.push((b.track, spline::parse(b.data)?)),
+                    ssb::kind::TEXTURES => {
+                        w.textures.insert(b.rid, b.data.to_vec());
+                    }
+                    ssb::kind::LIGHTMAPS => {
+                        w.lightmaps.insert(b.rid, b.data.to_vec());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(w)
+    }
+}

@@ -4,7 +4,7 @@
 //! the retail disc: 4-bit and 8-bit indexed, 32-bit, and RefPack-compressed 8-bit.
 
 use crate::bytes::Reader;
-use crate::{Result, bad, refpack};
+use crate::{Result, bad, gs, refpack};
 
 const FORMAT: &str = "SSH";
 
@@ -129,7 +129,7 @@ fn decode_image(data: &[u8], offset: usize, short_name: String) -> Result<Image>
             } else {
                 take(pixels.body, n)?
             };
-            let indices = if pixels.flags & FLAG_SWIZZLED != 0 { unswizzle8(src, w, h) } else { src.to_vec() };
+            let indices = if pixels.flags & FLAG_SWIZZLED != 0 { gs::unswizzle8(src, w, h) } else { src.to_vec() };
             let pal = palette()?;
             indices.iter().flat_map(|&i| pal[usize::from(i)]).collect()
         }
@@ -158,7 +158,7 @@ fn read_palette(p: &Block) -> [[u8; 4]; 256] {
     }
     let mut pal = [[0u8; 4]; 256];
     for (i, slot) in pal.iter_mut().enumerate() {
-        let src = if p.flags & FLAG_SWIZZLED != 0 { csm1(i) } else { i };
+        let src = if p.flags & FLAG_SWIZZLED != 0 { gs::csm1(i) } else { i };
         *slot = stored[src];
     }
     // About a fifth of the character textures have every palette alpha at 0–2.
@@ -171,38 +171,13 @@ fn read_palette(p: &Block) -> [[u8; 4]; 256] {
     pal
 }
 
-/// Index swap for the CSM1 palette layout: bits 3 and 4 trade places.
-fn csm1(i: usize) -> usize {
-    (i & !0x18) | ((i & 0x08) << 1) | ((i & 0x10) >> 1)
-}
-
 /// PS2 alpha runs 0..=0x80. If every alpha in `rgba` is within that range, scale to 0..=255.
-fn scale_alpha(rgba: &mut [u8]) {
+pub(crate) fn scale_alpha(rgba: &mut [u8]) {
     if rgba.chunks_exact(4).all(|px| px[3] <= 0x80) {
         for px in rgba.chunks_exact_mut(4) {
             px[3] = (u16::from(px[3]) * 255 / 0x80) as u8;
         }
     }
-}
-
-/// Undoes the GS PSMT8 swizzle (8-bit texels uploaded as 32-bit). Texels whose
-/// swizzled position falls outside the data stay 0; that only happens for
-/// sizes the GS can't tile, which the disc doesn't seem to use.
-fn unswizzle8(src: &[u8], w: usize, h: usize) -> Vec<u8> {
-    let mut out = vec![0u8; w * h];
-    for y in 0..h {
-        for x in 0..w {
-            let block = (y & !0xF) * w + (x & !0xF) * 2;
-            let swap = (((y + 2) >> 2) & 1) * 4;
-            let row = (((y & !3) >> 1) + (y & 1)) & 7;
-            let column = row * w * 2 + ((x + swap) & 7) * 4;
-            let byte = ((y >> 1) & 1) + ((x >> 2) & 2);
-            if let Some(&v) = src.get(block + column + byte) {
-                out[y * w + x] = v;
-            }
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -266,26 +241,6 @@ mod tests {
         let out = decode(&shps(&[(b"abcd", img)])).unwrap();
         assert_eq!(out[0].rgba, [10, 20, 30, 127]);
         assert_eq!(out[0].name(), "long_name");
-    }
-
-    #[test]
-    fn csm1_swaps_middle_groups() {
-        assert_eq!(csm1(8), 16);
-        assert_eq!(csm1(16), 8);
-        assert_eq!(csm1(7), 7);
-        assert_eq!(csm1(32 + 9), 32 + 17);
-        assert_eq!(csm1(255), 255);
-    }
-
-    #[test]
-    fn unswizzle8_is_a_permutation() {
-        let (w, h) = (32, 16);
-        let src: Vec<u8> = (0..w * h).map(|i| (i % 251) as u8).collect();
-        let mut out = unswizzle8(&src, w, h);
-        let mut sorted = src.clone();
-        out.sort();
-        sorted.sort();
-        assert_eq!(out, sorted);
     }
 
     #[test]

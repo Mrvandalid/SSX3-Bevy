@@ -1,0 +1,191 @@
+//! World commands: survey and export of `bam.ssb` and its tables.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use ssx3_formats::world::{patch, ssb, texture};
+
+use crate::Result;
+
+/// `world-stats <ssb>`: block counts and sizes per kind, and the track bytes seen.
+pub fn stats(ssb_path: &Path) -> Result {
+    let file = std::fs::read(ssb_path)?;
+    let groups = ssb::groups(&file)?;
+    let mut per_kind: BTreeMap<u8, (usize, usize, BTreeMap<u8, usize>)> = BTreeMap::new();
+    let mut total = 0;
+    for g in &groups {
+        total += g.len();
+        for b in ssb::blocks(g)? {
+            let e = per_kind.entry(b.kind).or_default();
+            e.0 += 1;
+            e.1 += b.data.len();
+            *e.2.entry(b.track).or_default() += 1;
+        }
+    }
+    println!("{} groups, {:.1} MB decompressed", groups.len(), total as f64 / 1_048_576.0);
+    for (kind, (count, bytes, tracks)) in per_kind {
+        let tracks: Vec<String> = tracks.iter().map(|(t, n)| format!("{t}:{n}")).collect();
+        println!("{kind:>2} {:<18} {count:>6} blocks {:>9.1} KB  tracks {}", ssb::kind::name(kind), bytes as f64 / 1024.0, tracks.join(" "));
+    }
+    Ok(())
+}
+
+/// `world-dump <ssb> <kind> <count> <dir>`: writes the first blocks of a kind as raw files.
+pub fn dump(ssb_path: &Path, kind: u8, count: usize, dir: &Path) -> Result {
+    let file = std::fs::read(ssb_path)?;
+    std::fs::create_dir_all(dir)?;
+    let mut n = 0;
+    for g in ssb::groups(&file)? {
+        for b in ssb::blocks(&g)?.into_iter().filter(|b| b.kind == kind) {
+            if n == count {
+                return Ok(());
+            }
+            std::fs::write(dir.join(format!("k{kind:02}_{n:05}_t{}_r{}.bin", b.track, b.rid)), b.data)?;
+            n += 1;
+        }
+    }
+    Ok(())
+}
+
+/// `world-textures <ssb> <dir> [limit]`: decodes texture and lightmap blocks to PNG.
+pub fn textures(ssb_path: &Path, dir: &Path, limit: usize) -> Result {
+    let file = std::fs::read(ssb_path)?;
+    std::fs::create_dir_all(dir)?;
+    let (mut written, mut failed) = (0, Vec::new());
+    let mut seen = std::collections::HashSet::new();
+    for g in ssb::groups(&file)? {
+        for b in ssb::blocks(&g)? {
+            let prefix = match b.kind {
+                ssb::kind::TEXTURES => "tex",
+                ssb::kind::LIGHTMAPS => "lm",
+                _ => continue,
+            };
+            // The same texture is stored again in later groups; keep the first.
+            if written >= limit || !seen.insert((b.kind, b.rid)) {
+                continue;
+            }
+            match texture::decode(b.data) {
+                Ok(t) => {
+                    crate::convert::write_png(&dir.join(format!("{prefix}_{:04}.png", b.rid)), t.width, t.height, &t.rgba)?;
+                    written += 1;
+                }
+                Err(e) => failed.push(format!("{prefix} {}: {e}", b.rid)),
+            }
+        }
+    }
+    println!("wrote {written} PNGs, {} failures", failed.len());
+    failed.iter().take(10).for_each(|f| println!("  {f}"));
+    Ok(())
+}
+
+/// `world-patches <ssb>`: overall and per-track bounds, and the mean normal.
+pub fn patches(ssb_path: &Path) -> Result {
+    let file = std::fs::read(ssb_path)?;
+    let mut per_track: BTreeMap<u8, (usize, [f32; 3], [f32; 3])> = BTreeMap::new();
+    let mut normal = [0.0f64; 3];
+    let mut seen = std::collections::HashSet::new();
+    for g in ssb::groups(&file)? {
+        for b in ssb::blocks(&g)?.into_iter().filter(|b| b.kind == ssb::kind::PATCHES) {
+            if !seen.insert((b.track, b.rid)) {
+                continue;
+            }
+            let p = patch::parse(b.data)?;
+            let n = p.normal(0.5, 0.5);
+            (0..3).for_each(|a| normal[a] += f64::from(n[a]));
+            let e = per_track.entry(b.track).or_insert((0, [f32::MAX; 3], [f32::MIN; 3]));
+            e.0 += 1;
+            (0..3).for_each(|a| {
+                e.1[a] = e.1[a].min(p.bounds_min[a]);
+                e.2[a] = e.2[a].max(p.bounds_max[a]);
+            });
+        }
+    }
+    let total: usize = per_track.values().map(|t| t.0).sum();
+    println!("{total} unique patches; mean normal {:?}", normal.map(|x| (x / total as f64 * 1000.0).round() / 1000.0));
+    for (t, (n, lo, hi)) in &per_track {
+        let km = |a: usize| (hi[a] - lo[a]) / 100_000.0;
+        println!("track {t:>2}: {n:>5} patches  min {:>8.0} {:>8.0} {:>8.0}  size km {:.1} {:.1} {:.1}", lo[0], lo[1], lo[2], km(0), km(1), km(2));
+    }
+    Ok(())
+}
+
+/// `world-blocks <ssb> <kind>`: one line per block of a kind: group, track, rid, size.
+pub fn blocks(ssb_path: &Path, kind: u8) -> Result {
+    let file = std::fs::read(ssb_path)?;
+    for (gi, g) in ssb::groups(&file)?.iter().enumerate() {
+        for b in ssb::blocks(g)?.into_iter().filter(|b| b.kind == kind) {
+            println!("{gi}	{}	{}	{}", b.track, b.rid, b.data.len());
+        }
+    }
+    Ok(())
+}
+
+/// Maps patch `(u, v)` to lightmap-rectangle coordinates.
+type Orientation = fn(f32, f32) -> (f32, f32);
+/// A patch edge: start corner, end corner, and edge parameter → `(u, v)`.
+type Edge = ([f32; 3], [f32; 3], fn(f32) -> (f32, f32));
+/// Edge endpoints (rounded) → `(patch index, edge index, reversed)`.
+type EdgeIndex = std::collections::HashMap<([i64; 3], [i64; 3]), Vec<(usize, usize, bool)>>;
+
+/// `world-lightmap-fit <ssb> <track>`: for patches that share an edge, compares
+/// the lightmap along the edge under each of the 8 ways to orient (u, v) in the
+/// patch's lightmap rectangle. The right orientation makes shared edges agree.
+pub fn lightmap_fit(ssb_path: &Path, track: u8) -> Result {
+    let file = std::fs::read(ssb_path)?;
+    let w = ssx3_formats::world::World::load(&file, |t| t == track)?;
+    let lms: std::collections::HashMap<i16, texture::Texture> =
+        w.lightmaps.iter().filter_map(|(&r, b)| Some((i16::try_from(r).ok()?, texture::decode(b).ok()?))).collect();
+    let orient: [Orientation; 8] = [
+        |u, v| (u, v), |u, v| (v, u), |u, v| (1.0 - u, v), |u, v| (u, 1.0 - v),
+        |u, v| (1.0 - u, 1.0 - v), |u, v| (v, 1.0 - u), |u, v| (1.0 - v, u), |u, v| (1.0 - v, 1.0 - u),
+    ];
+    let sample = |p: &patch::Patch, o: usize, u: f32, v: f32| -> Option<f32> {
+        let lm = lms.get(&p.lightmap)?;
+        let (a, b) = orient[o](u, v);
+        let [x, y, rw, rh] = p.lightmap_rect;
+        let (px, py) = (((x + a * rw) * lm.width as f32) as usize, ((y + b * rh) * lm.height as f32) as usize);
+        let (px, py) = (px.min(lm.width as usize - 1), py.min(lm.height as usize - 1));
+        Some(f32::from(lm.rgba[(py * lm.width as usize + px) * 4]))
+    };
+    // Edges as (start, end, param) in corner order P00, P10, P01, P11.
+    let edges = |p: &patch::Patch| -> [Edge; 4] {
+        let c = p.corners;
+        [(c[0], c[1], |t| (t, 0.0)), (c[1], c[3], |t| (1.0, t)), (c[2], c[3], |t| (t, 1.0)), (c[0], c[2], |t| (0.0, t))]
+    };
+    let key = |q: [f32; 3]| q.map(|x| (x / 2.0).round() as i64);
+    let mut by_corner: EdgeIndex = Default::default();
+    for (i, (_, p)) in w.patches.iter().enumerate() {
+        for (e, (a, b, _)) in edges(p).iter().enumerate() {
+            let (ka, kb) = (key(*a), key(*b));
+            let (k, flipped) = if ka <= kb { ((ka, kb), false) } else { ((kb, ka), true) };
+            by_corner.entry(k).or_default().push((i, e, flipped));
+        }
+    }
+    let mut err = [0.0f64; 8];
+    let mut pairs = 0;
+    for list in by_corner.values().filter(|l| l.len() == 2) {
+        let ((i, ei, fi), (j, ej, fj)) = (list[0], list[1]);
+        let (pi, pj) = (&w.patches[i].1, &w.patches[j].1);
+        if pi.lightmap < 0 || pj.lightmap < 0 {
+            continue;
+        }
+        pairs += 1;
+        for (o, e) in err.iter_mut().enumerate() {
+            for k in 1..8 {
+                let t = k as f32 / 8.0;
+                let (ti, tj) = (if fi { 1.0 - t } else { t }, if fj { 1.0 - t } else { t });
+                let (ui, vi) = edges(pi)[ei].2(ti);
+                let (uj, vj) = edges(pj)[ej].2(tj);
+                if let (Some(a), Some(b)) = (sample(pi, o, ui, vi), sample(pj, o, uj, vj)) {
+                    *e += f64::from((a - b).abs());
+                }
+            }
+        }
+    }
+    println!("{pairs} shared edges");
+    let names = ["(u,v)", "(v,u)", "(1-u,v)", "(u,1-v)", "(1-u,1-v)", "(v,1-u)", "(1-v,u)", "(1-v,1-u)"];
+    for (o, e) in err.iter().enumerate() {
+        println!("{:<10} mean edge difference {:.1}", names[o], e / (pairs as f64 * 7.0));
+    }
+    Ok(())
+}

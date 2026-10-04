@@ -91,6 +91,11 @@ Tests that need real data read the ISO path from `SSX3_ISO` and skip, not fail, 
 - Approach without code reading: find float triplets that plot as terrain, compare files of neighbouring sections, use PCSX2's GS dump viewer to see what reaches the GPU.
 - **Exit:** a Bevy fly-camera over one full peak, race lines drawn as gizmos.
 
+**Progress 2026-10-04** (spec: `docs/formats/world.md`):
+- ~~Container, terrain patches, textures, lightmaps and splines~~ Parsed and checked against the disc. Patches are power-basis bicubics; 4-bit world textures needed a GS memory emulator (`gs.rs`).
+- ~~Viewer~~ `ssx3-game` loads `bam.ssb` directly, with no glTF step: textured, lightmapped terrain for the whole mountain (30,644 patches, 1.5 M vertices, 5 s to load), splines as gizmos, a fly camera, and `--tracks`, `--follow` and `--screenshot`. **The exit criterion is met**, apart from naming which splines are race lines.
+- Open: models and instances (the props, cliffs and buildings around the courses), collision, the real lightmap channel combination, location names, and glTF export if it's still wanted for Blender.
+
 ### Phase 3: Riders (3–6 weeks)
 - Skeletons, skinned meshes, outfits, boards, animation clips → Bevy `AnimationGraph`.
 - **Exit:** a rider stands on the mountain and plays every clip.

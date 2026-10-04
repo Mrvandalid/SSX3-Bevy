@@ -20,11 +20,18 @@ usage:
   ssx3-extract audio <out> [--vgmstream <exe>] [--ffmpeg <exe>] [--jobs <n>]
                                     convert extracted speech, sound banks and music to .wav
                                     (vgmstream) and movies to .mpg (ffmpeg); tools default to
-                                    $VGMSTREAM_CLI / $FFMPEG, then PATH";
+                                    $VGMSTREAM_CLI / $FFMPEG, then PATH
+  ssx3-extract world-stats <bam.ssb>
+                                    count the world's blocks by kind
+  ssx3-extract world-textures <bam.ssb> <dir>
+                                    decode the world's textures and lightmaps to PNG
+  ssx3-extract world-dump <bam.ssb> <kind> <count> <dir>
+                                    write the first <count> raw blocks of a kind to <dir>";
 
 mod audio;
 mod convert;
 mod extract;
+mod world;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -35,6 +42,12 @@ fn main() -> ExitCode {
         ["extract", iso, out] => extract::run(iso, Path::new(out), None),
         ["extract", iso, out, filter] => extract::run(iso, Path::new(out), Some(filter)),
         ["audio", out, opts @ ..] => audio_cmd(out, opts),
+        ["world-stats", ssb] => world::stats(Path::new(ssb)),
+        ["world-patches", ssb] => world::patches(Path::new(ssb)),
+        ["world-lightmap-fit", ssb, track] => (|| world::lightmap_fit(Path::new(ssb), track.parse()?))(),
+        ["world-blocks", ssb, kind] => (|| world::blocks(Path::new(ssb), kind.parse()?))(),
+        ["world-textures", ssb, dir] => world::textures(Path::new(ssb), Path::new(dir), usize::MAX),
+        ["world-dump", ssb, kind, count, dir] => (|| world::dump(Path::new(ssb), kind.parse()?, count.parse()?, Path::new(dir)))(),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);

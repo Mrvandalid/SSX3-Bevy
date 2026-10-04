@@ -6,11 +6,13 @@
 pub mod big;
 pub mod bytes;
 pub mod ea_audio;
+pub mod gs;
 pub mod iso;
 pub mod loc;
 pub mod refpack;
 pub mod sfn;
 pub mod ssh;
+pub mod world;
 
 /// Errors from every parser in this crate.
 #[derive(Debug, thiserror::Error)]
