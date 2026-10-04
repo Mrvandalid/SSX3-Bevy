@@ -125,6 +125,10 @@ impl Race {
                     if !r.board.grounded {
                         trick_input = ai_air(brain, &r.board, &r.tricks, k);
                     }
+                    // Down, the AI never taps the recover button (`0x10B750`).
+                    if r.board.crash.is_some() {
+                        input.jump = false;
+                    }
                     (input, trick_input)
                 }
             };
@@ -149,13 +153,24 @@ impl Race {
             r.slow = if b.speed() < 150.0 && r.finished.is_none() { r.slow + DT } else { 0.0 };
             r.lost = if b.pos.distance(self.course.line.at(r.progress)) > 4000.0 { r.lost + DT } else { 0.0 };
             let touched = world.touches(b.pos + b.normal * 90.0, 50.0, RESET);
-            if touched || b.air_time > 10.0 || r.slow > 3.0 || r.lost > 2.0 {
+            // A crash that ends lying still goes back to the course where
+            // the rider is (`0x116120`).
+            if events.respawn {
+                let s = r.progress;
+                r.board = placed(&r.board, world, &self.course.line, s);
+                if let Control::Ai(brain) = &mut r.control {
+                    *brain = Brain::new(&self.course.ai, &r.board, k as u32);
+                }
+                (r.slow, r.lost) = (0.0, 0.0);
+                r.resets += 1;
+                ev.reset.push(k);
+            } else if touched || b.air_time > 10.0 || r.slow > 3.0 || r.lost > 2.0 {
                 // Further on each time it resets at the same place, so a gap
                 // the race line can't clear doesn't hold it.
                 let again = if (r.progress - r.last_reset.0).abs() < 5000.0 { r.last_reset.1 + 1 } else { 0 };
                 r.last_reset = (r.progress, again);
                 let s = (r.progress + 500.0 * (1 + again) as f32).min(self.course.line.length());
-                r.board = crate::sim::place(world, &self.course.line, s, 1000.0);
+                r.board = placed(&r.board, world, &self.course.line, s);
                 r.progress = s;
                 if let Control::Ai(brain) = &mut r.control {
                     *brain = Brain::new(&self.course.ai, &r.board, k as u32);
@@ -187,6 +202,13 @@ impl Race {
     pub fn over(&self) -> bool {
         self.racers.iter().all(|r| r.finished.is_some())
     }
+}
+
+/// A board put back on the line at `s`, for the same rider.
+fn placed(old: &Board, world: &CollisionWorld, line: &crate::line::Line, s: f32) -> Board {
+    let mut b = crate::sim::place(world, line, s, 1000.0);
+    (b.goofy, b.character) = (old.goofy, old.character);
+    b
 }
 
 #[cfg(test)]

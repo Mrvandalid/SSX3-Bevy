@@ -200,9 +200,11 @@ fn choose_clips(ride: Option<Res<Ride>>, mut riders: Query<(&RacerIndex, &mut Cl
         // (`grab_state`), else the air state's (`state_air_input`). Crouching
         // with a prewind, the crouch's clip leans its way (`0x12EE30`).
         let crouch = air::crouch_clip(r.tricks.prewind.0, b.stance());
-        match (r.tricks.anim, r.tricks.air_anim) {
-            (Some(grab), _) if !b.grounded => c.drive(0x1_0000 | grab.clip.clip as u32, grab.clip.clip, grab.time, None, 0.23),
-            (None, Some(play)) if state.air => {
+        match (r.tricks.anim, r.tricks.air_anim, b.crash) {
+            // Down: the crash state's anim (`ssx3_ride::crash`).
+            (_, _, Some(cr)) => c.drive(0x3_0000 | u32::from(cr.anim), cr.clip().clip, cr.time, None, cr.fade),
+            (Some(grab), _, _) if !b.grounded => c.drive(0x1_0000 | grab.clip.clip as u32, grab.clip.clip, grab.time, None, 0.23),
+            (None, Some(play), _) if state.air => {
                 let (clip, time, second) = play.clips(r.tricks.rotation.tilt());
                 c.drive(u32::from(play.id), clip, time, second, play.blend());
             }
@@ -490,7 +492,9 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>) {
     let (input, tricks) = match ride.pilot.as_mut() {
         Some(p) => {
             let you = &ride.race.racers[0];
-            let (input, tricks) = p.input(&ride.race.course.ai, &you.board);
+            let (mut input, tricks) = p.input(&ride.race.course.ai, &you.board);
+            // Like the AI, the autopilot doesn't tap the recover button.
+            input.jump &= you.board.crash.is_none();
             (input, if you.board.grounded { tricks } else { ssx3_ride::race::ai_air(p, &you.board, &you.tricks, 0) })
         }
         None => (input.0, input.1),

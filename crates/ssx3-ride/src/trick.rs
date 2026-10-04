@@ -11,14 +11,11 @@
 //! follows its anim (`grab_state`, `0x1352A8`): the trick starts when the
 //! hands reach the board, holds while the buttons do, and the rider lets go
 //! along the rest of the anim. Landing before a grab has been let go far
-//! enough, or upside down, is a wipeout. The scoring: the grabs' points and
-//! rates, the rotation counted as it turns, the milestones, the meter gaining
-//! the jump's points / 10,000, and the repeat penalty.
-//!
-//! Departures: a full meter stands in for the trick level's timer that
-//! allows Ubers, a grab's first Uber is always the one, and a landing in
-//! mid-spin turns the board's heading by the spin without the game's spin
-//! on the ground.
+//! enough, upside down, or pitched too far from a whole flip, crashes, as
+//! does a hard hit on a wall ([`crate::crash`]). The scoring: the grabs'
+//! points and rates, the rotation counted as it turns, the milestones, the
+//! meter gaining the jump's points / 10,000, the repeat penalty, the combos
+//! and the trick levels.
 
 use std::f32::consts::PI;
 
@@ -26,6 +23,7 @@ use glam::Quat;
 
 use crate::air::{self, AirControls, AirPlay, Prewind, Rotation};
 use crate::board::{Board, Events};
+use crate::crash::{self, Axes, Grabbing};
 use crate::surface::STAT;
 use crate::trick_name::{Descriptor, Jump};
 
@@ -35,18 +33,15 @@ pub struct TrickTuning {
     pub boost_drain: f32,
     /// Meter lost per second all the time (`rider_meter_tick`, drain mode 1).
     pub meter_decay: f32,
-    /// Speed kept after a wipeout.
-    pub wipeout_keep: f32,
 }
 
 impl Default for TrickTuning {
-    /// The meter's rates are the game's; the wipeout's is a guess.
+    /// The game's rates.
     fn default() -> Self {
         TrickTuning {
             // `rider_boost`: 0.0015068 of the meter per 60 Hz step.
             boost_drain: 0.090408,
             meter_decay: 0.005,
-            wipeout_keep: 0.3,
         }
     }
 }
@@ -473,6 +468,22 @@ impl Tricks {
     /// landed. Call after [`Board::step`] with that step's events.
     pub fn step(&mut self, board: &mut Board, events: &Events, input: &TrickInput, t: &TrickTuning, dt: f32) -> Option<Landing> {
         self.meter_tick(!board.grounded, t, dt);
+        // Up by the recover button: the meter gains 0.1 (`0x10F280`).
+        if events.got_up == Some(true) {
+            self.meter_add(0.1);
+        }
+        if board.crash.is_some() {
+            // Down: no tricks; the crash ended the sequence and the combo.
+            let keep = (self.score, self.meter, self.last.take(), std::mem::take(&mut self.history), self.level, self.level_timer);
+            *self = Tricks { score: keep.0, meter: keep.1, last: keep.2, history: keep.3, level: keep.4, level_timer: keep.5, combo_timer: -1.0, ..Tricks::default() };
+            return None;
+        }
+        if events.got_up.is_some() && !board.grounded {
+            // Up in the air (`0x12D848`): the air state with its idle.
+            self.switched = board.switch;
+            self.rotation = Rotation::takeoff([0.0; 2]);
+            self.air_anim = Some(AirPlay::new(air::anim::IDLE, 1.0));
+        }
         if board.grounded && board.charge > 0.0 {
             self.prewind.crouch(input.spin, input.flip, dt);
         }
@@ -491,7 +502,14 @@ impl Tricks {
         if !takeoff && (!board.grounded || events.landed.is_some()) {
             self.air_step(input, board, dt);
         }
-        let mut landing = events.landed.map(|into| self.land(board, into, t));
+        let mut landing = events.landed.map(|into| self.land(board, into));
+        if landing.is_none()
+            && let Some(into) = events.wall
+            && let Some(anim) = self.wall_crash(board, events, into)
+        {
+            self.crash(board, anim);
+            landing = Some(Landing::Wipeout);
+        }
         // A rail scores by its length when it's left (`trick_tick`, the rail term).
         let (rail, rail_next, rail_bonus) = if board.rail.is_some() {
             let mut next = self.rail_next;
@@ -793,7 +811,7 @@ impl Tricks {
     /// the score its points (rounded down to tens) plus the milestones, both
     /// divided by one more than the times the same trick was landed among the
     /// last ten.
-    fn land(&mut self, board: &mut Board, into: f32, t: &TrickTuning) -> Landing {
+    fn land(&mut self, board: &mut Board, into: f32) -> Landing {
         let [spin, flip] = self.rotation.drawn();
         board.heading = Quat::from_axis_angle(board.normal, -spin) * board.heading;
         board.ground_spin = self.rotation.landing_spin();
@@ -801,10 +819,22 @@ impl Tricks {
         // the stat) of the rider's up along the board (`air_touchdown`,
         // anims 0x15C/0x15D), or a grab's anim not safe yet: a crash.
         let tipped = flip.sin().abs() > 0.699962 * (1.0 + 0.299991 * STAT);
-        if flip.cos() < 0.0 || tipped || self.anim.is_some_and(|a| a.crashes()) {
-            board.vel *= t.wipeout_keep;
-            // Off a rail, too.
-            board.leave_rail();
+        let unsafe_grab = self.anim.filter(|a| a.crashes());
+        if flip.cos() < 0.0 || tipped || unsafe_grab.is_some() {
+            // The crash anim: an Uber's own; by the axis that meets the
+            // ground; or pitched forward (up along the board's travel) 0x15C,
+            // back 0x15D.
+            let axes = Axes::drawn(board.heading, board.normal, 0.0, flip);
+            let anim = if unsafe_grab.is_some_and(|a| a.kind == GrabKind::Uber) {
+                0x169
+            } else if flip.cos() < 0.0 || unsafe_grab.is_some() {
+                crash::landing_anim(&axes, board.normal, board.speed(), crash::random(board.pos))
+            } else if flip.sin() > 0.0 {
+                0x15C
+            } else {
+                0x15D
+            };
+            self.crash(board, anim);
             return Landing::Wipeout;
         }
         // Landed backwards: the stance turns round (`0x114CC0`, from the touchdown).
@@ -857,6 +887,37 @@ impl Tricks {
         }
         self.meter_add(self.acc / (repeats + 1) as f32);
         Landing::Clean(points, descriptor.map_or("Air".into(), |d| d.name()))
+    }
+
+    /// A crash (`0x10EB30`, its trick side `0x119B08`): the meter loses a
+    /// quarter if the jump had points, and the sequence and the combo end
+    /// unpaid.
+    fn crash(&mut self, board: &mut Board, anim: u16) {
+        if self.acc > 0.0 {
+            self.meter_add(-0.25);
+        }
+        self.combo = (0, 0);
+        self.combo_timer = -1.0;
+        board.start_crash(anim);
+    }
+
+    /// The crash a wall hit starts, if it's hard enough (`0x105D98`), with
+    /// the rider's frame as drawn. In the air, a bank the board could land on
+    /// doesn't count: the game's board touches down on it before its body
+    /// spheres meet it, where the port's one body sphere meets it first.
+    fn wall_crash(&self, board: &Board, events: &Events, into: f32) -> Option<u16> {
+        if !board.grounded && events.wall_landable {
+            return None;
+        }
+        let [spin, flip] = if board.grounded { [0.0; 2] } else { self.rotation.drawn() };
+        let axes = Axes::drawn(board.heading, board.normal, spin, flip);
+        let grabbing = match self.anim {
+            Some(a) if a.kind == GrabKind::Uber => Grabbing::Uber,
+            Some(_) => Grabbing::Grab,
+            None => Grabbing::No,
+        };
+        let hit = crash::Hit { normal: events.wall_normal, into, height: events.wall_height };
+        crash::wall_anim(&axes, &hit, board.speed(), !board.grounded, grabbing, crash::random(board.pos))
     }
 
     /// Takes meter for a step of boost (`rider_boost`; none at trick level
@@ -1003,7 +1064,7 @@ mod tests {
         // Held on, the flip extends past what the air allows.
         let (landing, _, b) = jump(Tricks::default(), NONE, |_| DOWN);
         assert_eq!(landing, Landing::Wipeout);
-        assert!(b.speed() < 1000.0, "kept {}", b.speed());
+        assert!(b.crash.is_some());
     }
 
     #[test]

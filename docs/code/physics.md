@@ -10,7 +10,7 @@ The rider's state machine (`Rider+0x77C`, built by `rider_machine_construct`, wh
 |---|---|---|---|
 | 0 | `ride_ground_step` `0x13D818` | the machine itself | riding, crouching |
 | 1 | `ride_air_step` `0x139A20` | machine + 0x20 | in the air, just after landing |
-| 2 | `0x136E98` | machine + 0x30 | (calls `0x136F30`, then `0x137D18` or `0x137750` by a flag; not read) |
+| 2 | `phys_tumble` `0x136E98` | machine + 0x30 | crashed: the tumble ([crash.md](crash.md)) |
 | 3 | `0x136958` | machine + 0xA0 | frozen: only `rider_sync_frame` (waiting at the gate, respawning) |
 | 4 | `rail_step` `0x13AF28` | machine + 0xB0 | grinding |
 | 5 | `0x1391A8` | machine + 0x110 | the timed arc of `rider_jump_to_target` (not read) |
@@ -81,7 +81,7 @@ One 60 Hz step on the ground, in order:
 1. `rider_wind`.
 2. The flight (`air_predictor_step`, `0x113648`, on the AirPredictor at `Rider+0x788`): it integrates in fixed steps of 1/60 s (`air_substep`, `0x1139A0`) and interpolates the position and velocity within a step. Each substep: position += velocity / 60; velocity += (−vx/300, −vy/300, −14.1667 while rising or −31.6667 while falling, per step), cut to 3,333.33 cm/s. That is gravity 850 cm/s² rising and 1,900 falling (measured: 852 and 1,902) and a horizontal drag of 0.2 /s. It also searches ahead for the landing (`0x113200`, restarted by `0x113618`): predictor `+0xAC` status (1 found, 3 none), `+0x98` the predicted landing time, `+0xA0` the time now, `+0x90` the surface there, `+0x94` its flags, `+0x10` and `+0x20` a direction and the normal there. Past 60 s of flight the prediction gives up.
 3. The normal is set to the rider's up (`+0x180`), the ground velocity to zero.
-4. **Turning toward the landing** (when a landing is predicted on a surface whose record float 17 is zero and whose flags have bit 3): over the time left (dt / (landing time − now)), the rider turns toward the landing normal (`air_orient`, `0x121AA0`): the shortest rotation that brings its up onto the normal, then, given a direction, a turn about it that brings its forward onto the direction (sign matched to the forward), stepped by that fraction of the remaining angle and at most 80°·dt. In state 5 (air) while spinning faster than 5° (`machine+0x258`), only the up is turned.
+4. **Turning toward the landing** (when a landing is predicted on a surface whose record float 17 is zero and whose flags have bit 3): over the time left (dt / (landing time − now)), the rider turns toward the landing normal (`air_orient`, `0x121AA0`): the shortest rotation that brings its up onto the normal, then, given a direction, a turn about it that brings its forward onto the direction (sign matched to the forward), turned at the rate that arrives at the landing (the angle / the time left), at most 6.63 rad/s (its arguments: a fraction f and a cap c per tick; it turns by min(c, f × the angle) / 60). In state 5 (air) while spinning faster than 5° (`machine+0x258`), only the up is turned.
 5. `rider_sync_frame`.
 
 ## In the port

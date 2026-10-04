@@ -13,13 +13,15 @@
 //! rails. The board lands on anything not too steep, and a sphere around the
 //! rider's body keeps it out of walls. Falling on to a rail (`crate::rail`)
 //! catches it: the board grinds along it under the slope pull, leaves at its
-//! end, and ollies off it.
+//! end, and ollies off it. A crash (`crate::crash`) takes the board over
+//! until the rider is up again: the game's tumble physics (mode 2).
 
 use std::f32::consts::{PI, TAU};
 
 use glam::{Quat, Vec3};
 
 use crate::collide::{CollisionWorld, Contact};
+use crate::crash::{Crash, Outcome, Under};
 use crate::lean::{Lean, Smoothed};
 use crate::surface::{self, EDGE_HIGH, EDGE_LOW, KMH, SIDE_GRIP, STAT, TURN_DEGREES, TURN_GAIN};
 
@@ -114,8 +116,20 @@ pub struct Events {
     pub launched: bool,
     /// Touched down, with the speed into the ground (cm/s).
     pub landed: Option<f32>,
-    /// Hit a wall, with the speed into it (cm/s).
+    /// Hit a wall, with the speed into it (cm/s); the hardest hit's normal,
+    /// and its height on the rider's body above the feet (cm).
     pub wall: Option<f32>,
+    pub wall_normal: Vec3,
+    pub wall_height: f32,
+    /// The hardest hit was on ground the board could land on (the game
+    /// touches down on such a bank before the body meets it).
+    pub wall_landable: bool,
+    /// A crash ended: the rider got up (or was sent back), by the recover
+    /// button if true.
+    pub got_up: Option<bool>,
+    /// A crash ended lying still, or on a surface with no getting up: back
+    /// to the course (`0x116120`).
+    pub respawn: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -169,6 +183,8 @@ pub struct Board {
     /// In the air, the air time at which the flight predicted at the takeoff
     /// comes down ([`Board::predict_landing`]).
     pub landing: Option<f32>,
+    /// A crash under way (state 8): the board tumbles until the rider is up.
+    pub crash: Option<Crash>,
     /// A rail just left, and the seconds before it may catch the board again.
     rail_ignore: Option<(usize, f32)>,
     jump_held: bool,
@@ -225,6 +241,7 @@ impl Board {
             ground_spin: 0.0,
             landing_clip: None,
             landing: None,
+            crash: None,
             rail_ignore: None,
             jump_held: false,
             lock: 0.0,
@@ -335,7 +352,139 @@ impl Board {
     }
 
     /// Advances `dt` seconds.
+    /// Crashes with the game's anim `anim` (`0x10EB30`): off any rail, the
+    /// lean, crouch, brake, boost and ground spin let go.
+    pub fn start_crash(&mut self, anim: u16) {
+        self.leave_rail();
+        self.crash = Some(Crash::new(anim));
+        self.lean = Lean::default();
+        self.crouch = Smoothed::default();
+        self.brake = Smoothed::default();
+        (self.boost, self.charge, self.ground_spin, self.skating) = (0.0, 0.0, 0.0, false);
+        self.landing_clip = None;
+    }
+
+    /// A step: while crashed, the crash state and the tumble; otherwise riding.
+    /// The jump button is the recover button while down.
     pub fn step(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
+        let mut got_up = None;
+        if let Some(mut crash) = self.crash.take() {
+            let press = input.jump && !self.jump_held;
+            self.jump_held = input.jump;
+            let mut vel = self.vel;
+            let under = Under { airborne: !self.grounded, speed: self.vel.length(), normal: self.normal, surface: self.surface };
+            let out = crash.step(press, &under, &mut vel, dt);
+            self.vel = vel;
+            match out {
+                Outcome::Down => {
+                    let ev = self.tumble(&mut crash, world, t, dt);
+                    self.crash = Some(crash);
+                    return ev;
+                }
+                Outcome::Respawn => return Events { respawn: true, got_up: Some(crash.recovered), ..Events::default() },
+                // Up: this step rides (or flies) as usual.
+                Outcome::Ride | Outcome::Air => got_up = Some(crash.recovered),
+            }
+        }
+        let mut ev = self.ride_step(input, world, t, dt);
+        if got_up.is_some() {
+            ev.got_up = got_up;
+            if !self.grounded {
+                self.landing = self.predict_landing(world, t).map(|at| self.air_time + at);
+            }
+        }
+        ev
+    }
+
+    /// The tumble (physics mode 2, `0x136E98`). On the ground
+    /// (`0x137D18`): gravity of 1,800 cm/s² and a drag on the speed along
+    /// the ground of (3 × the surface's friction at that speed + 1.5) × the
+    /// ground's flatness (n.z + 0.3 within 0–1) per second, at most all of it
+    /// in a step; a sliding tumble below 1,111 cm/s drags toward 40/s as it
+    /// slows ((1 − 0.0009 × speed)⁴ of the way). The position takes the old
+    /// velocity; the speed is held to 3,333 cm/s; the body turns toward its
+    /// travel. Then the ground probe: below the ground by more than the
+    /// surface's spring length (× 0.85) the board is put back to it, the speed
+    /// into the ground taken away; less, a spring of 2,700 cm/s² at that depth
+    /// pushes it out; more than 10 cm above, it's in the air. In the air
+    /// (`0x137750`) it flies as a jump does, and its body's turn slows by 1.5/s.
+    fn tumble(&mut self, crash: &mut Crash, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
+        let mut ev = Events::default();
+        if self.grounded {
+            let n = self.normal;
+            let su = surface::surface(self.surface);
+            let v = self.vel;
+            if crash.spin > 0.001 {
+                crash.spin += (v.length() * 0.0125 - crash.spin) * 5.0 * dt;
+            }
+            let planar = v - n * v.dot(n);
+            let sp = planar.length();
+            let mut k = su.friction.at(sp * KMH) * 3.0 + 1.5;
+            if sp < 1111.11 && crash.brakes() {
+                let a = (1.0 - sp * 0.0009).powi(4);
+                k = a * 40.0 + (1.0 - a) * k;
+            }
+            let k = (k * (n.z + 0.3).clamp(0.0, 1.0)).min(1.0 / dt);
+            let target = self.walls(world, self.pos + v * dt, t, &mut ev);
+            self.vel += (Vec3::NEG_Z * 1800.0 - planar * k) * dt;
+            let speed = self.vel.length();
+            if speed > 3333.33 {
+                self.vel *= 3333.33 / speed;
+            }
+            // `air_orient` toward the travel (the forward + 0.0036 × the
+            // velocity), nose or tail, at min(2 × the angle, 6.63) rad/s.
+            if let (Some(fwd), Some(aim)) = (flatten(self.heading, n), flatten(self.heading + self.vel * 0.0036, n)) {
+                let aim = if aim.dot(fwd) < 0.0 { -aim } else { aim };
+                let angle = fwd.cross(aim).dot(n).atan2(fwd.dot(aim));
+                let step = (2.0 * angle.abs()).min(6.632252) * dt;
+                self.heading = Quat::from_axis_angle(n, step.min(angle.abs()) * angle.signum()) * fwd;
+            }
+            self.pos = target;
+            match world.raycast(target + n * REACH_UP, -n, REACH_UP + REACH_DOWN) {
+                None => self.grounded = false,
+                Some(hit) => {
+                    let m = hit.normal;
+                    let depth = 0.85 * su.spring[1];
+                    let d = (target - hit.point).dot(m);
+                    self.normal = m;
+                    self.surface = world.tris[hit.tri as usize].surface;
+                    if d < -depth {
+                        self.vel -= m * self.vel.dot(m).min(0.0);
+                        self.pos -= m * (d + depth);
+                    } else if d < 0.0 {
+                        self.vel += m * dt * (-2700.0 * d / depth - self.vel.dot(m));
+                    } else if d > 10.0 {
+                        self.vel -= m * self.vel.dot(m).min(0.0);
+                        self.grounded = false;
+                    }
+                }
+            }
+        } else {
+            crash.spin *= 1.0 - 1.5 * dt;
+            let g = if self.vel.z > 0.0 { t.gravity_rise } else { t.gravity_fall };
+            let start = self.pos;
+            let moved = self.vel;
+            self.vel += Vec3::new(-self.vel.x * t.air_drag, -self.vel.y * t.air_drag, -g) * dt;
+            let target = self.walls(world, start + moved * dt, t, &mut ev);
+            self.pos = target;
+            let before = self.vel;
+            let mut landed = Events::default();
+            self.land(world, start, target, t, &mut landed);
+            if landed.landed.is_some() {
+                crash.impact = Some(before);
+            }
+        }
+        if self.grounded {
+            self.air_time = 0.0;
+            self.ground_time += dt;
+        } else {
+            self.air_time += dt;
+            self.ground_time = 0.0;
+        }
+        ev
+    }
+
+    fn ride_step(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
         let mut ev = Events::default();
         let steer = input.steer.clamp(-1.0, 1.0);
         self.lock = (self.lock - dt).max(0.0);
@@ -732,7 +881,12 @@ impl Board {
             let into = self.vel.dot(c.normal);
             if into < 0.0 {
                 self.vel -= c.normal * into * (1.0 + t.wall_bounce);
-                ev.wall = Some(ev.wall.unwrap_or(0.0).max(-into));
+                if -into > ev.wall.unwrap_or(0.0) {
+                    ev.wall = Some(-into);
+                    ev.wall_normal = c.normal;
+                    ev.wall_height = t.body_height - t.body_radius * c.normal.dot(up);
+                    ev.wall_landable = c.normal.z >= t.land_min_nz;
+                }
             }
         }
         target

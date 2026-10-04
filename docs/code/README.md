@@ -11,6 +11,7 @@ A catalogue of what the executable does, read in Ghidra (PLAN.md §5): one entry
 - [rider.md](rider.md): the rider object: setup, per-frame update, pose, IK.
 - [tricks.md](tricks.md): tricks, their scoring and the meter; the control map.
 - [ai.md](ai.md): the AI riders: paths, events, strategies, steering.
+- [crash.md](crash.md): wipeouts: what starts them, the crash state, the tumble.
 - [physics.md](physics.md): the board physics: the ground and air steps, the speed cap, the surface records, rider stats.
 
 **Progress:** see each file's table. Functions read so far: listed there with status (*read* = understood, *skim* = purpose known, details not).

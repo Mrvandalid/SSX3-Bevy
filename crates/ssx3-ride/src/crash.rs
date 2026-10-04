@@ -1,0 +1,600 @@
+//! Wipeouts (`docs/code/crash.md`): which crash a landing or a wall hit
+//! starts, the crash state (8, `state_crash`, `0x12CB68`) and the tumble it
+//! rides (physics mode 2, `0x136E98`), as the game runs them. The crash anim
+//! plays while the rider slides; the rider then tumbles until slow enough, or
+//! until the player has tapped the recover button enough; then gets up, back
+//! to riding (or, in the air, to the air state), or lies still and goes back
+//! to the course. Anim ids are the game's; [`clip`] gives each its clip in
+//! `basic.afl`.
+
+use std::f32::consts::TAU;
+
+use glam::{Quat, Vec3};
+
+/// The crash state's phase (its `+0x00`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// 0: the crash anim plays out (`0x12CD20`).
+    Crash,
+    /// 1: tumbling through the air (`0x12D4E8`).
+    Air,
+    /// 2: tumbling along the ground (`0x12D160`).
+    Ground,
+    /// 3: getting up (`0x12D848`).
+    GetUp,
+    /// 4: lying still, then back to the course (`0x12D9D8`).
+    Respawn,
+}
+
+/// How a step of the crash state ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// Still down.
+    Down,
+    /// Got up on the ground: riding (anim 5, state 0, physics mode 0).
+    Ride,
+    /// Got up in the air: the air state (anim 0x11F, state 5, physics mode 1).
+    Air,
+    /// Back to the course (`0x116120`: state 9, physics mode 3).
+    Respawn,
+}
+
+/// One of the crash's anims: its clip in `basic.afl`, frames, looping (update
+/// kind 2, else 1: once), category (the anim record's +0) and default blend.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CrashClip {
+    pub clip: usize,
+    pub frames: u16,
+    pub looping: bool,
+    pub category: u8,
+    pub blend: f32,
+}
+
+impl CrashClip {
+    /// Its length (s).
+    pub fn length(&self) -> f32 {
+        f32::from(self.frames - 1) / 30.0
+    }
+}
+
+/// The crash anims 0x148–0x165 (category 27): frames, clips 395–424.
+const CRASH_FRAMES: [u16; 30] = [11, 13, 14, 15, 20, 14, 16, 15, 16, 14, 13, 13, 14, 13, 20, 12, 12, 13, 14, 12, 15, 14, 6, 15, 15, 15, 15, 16, 9, 11];
+/// Tumbling on the ground, 0x16A–0x174 (looping): clips 427–437.
+const GROUND_FRAMES: [u16; 11] = [20, 20, 30, 30, 30, 30, 20, 20, 30, 30, 20];
+/// Tumbling in the air, 0x175–0x17F (looping).
+const AIR_CLIPS: [(usize, u16); 11] = [(453, 25), (454, 36), (455, 30), (456, 30), (457, 30), (458, 30), (459, 25), (461, 29), (460, 23), (462, 28), (463, 25)];
+/// Coming down from the air tumble, 0x180–0x184: clips 448–452.
+const TOUCHDOWN_FRAMES: [u16; 5] = [16, 22, 16, 20, 15];
+/// Getting up from the ground, 0x185–0x18E: clips 438–447.
+const GET_UP_FRAMES: [u16; 10] = [30, 26, 30, 31, 25, 31, 50, 37, 35, 40];
+/// Getting up in the air, 0x18F–0x198.
+const AIR_GET_UP_CLIPS: [(usize, u16); 10] = [(464, 31), (465, 31), (466, 30), (467, 31), (468, 25), (469, 29), (470, 31), (472, 30), (471, 24), (473, 25)];
+
+/// The tumbles' categories by their place in the ground or air run: 0x1C
+/// (rolling: they play out a loop before the speed is checked, and get up
+/// below 1,666.7 cm/s), 0x1D (sliding), 0x19 (with the board gone).
+fn tumble_category(i: u16) -> u8 {
+    match i {
+        0..=5 => 28,
+        6..=9 => 29,
+        _ => 25,
+    }
+}
+
+/// The crash's anims by id (the anim records `0x446590` and the anim
+/// database's clips).
+pub fn clip(anim: u16) -> Option<CrashClip> {
+    let once = |clip, frames, category, blend| CrashClip { clip, frames, looping: false, category, blend };
+    let looping = |clip, frames, category| CrashClip { clip, frames, looping: true, category, blend: 0.23 };
+    Some(match anim {
+        0x148..=0x165 => once(395 + usize::from(anim - 0x148), CRASH_FRAMES[usize::from(anim - 0x148)], 27, 0.1),
+        0x166 => once(345, 30, 27, 0.1),
+        0x167 => once(346, 34, 27, 0.1),
+        0x168 => once(425, 11, 23, 0.1),
+        0x169 => once(426, 16, 22, 0.1),
+        0x16A..=0x174 => looping(427 + usize::from(anim - 0x16A), GROUND_FRAMES[usize::from(anim - 0x16A)], tumble_category(anim - 0x16A)),
+        0x175..=0x17F => {
+            let (clip, frames) = AIR_CLIPS[usize::from(anim - 0x175)];
+            looping(clip, frames, tumble_category(anim - 0x175))
+        }
+        0x180..=0x184 => once(448 + usize::from(anim - 0x180), TOUCHDOWN_FRAMES[usize::from(anim - 0x180)], if anim == 0x184 { 25 } else { 29 }, 0.1),
+        0x185..=0x18E => once(438 + usize::from(anim - 0x185), GET_UP_FRAMES[usize::from(anim - 0x185)], 30, 0.0),
+        0x18F..=0x198 => {
+            let (clip, frames) = AIR_GET_UP_CLIPS[usize::from(anim - 0x18F)];
+            once(clip, frames, 30, 0.0)
+        }
+        0x199 => once(474, 61, 26, 0.1),
+        0x19A => once(475, 31, 31, 0.1),
+        _ => return None,
+    })
+}
+
+/// The ground tumble that follows each crash anim, 0x148–0x169
+/// (`0x12DA88`); in the air its twin, 0xB on.
+const TUMBLE: [u16; 34] = [
+    0x16A, 0x16B, 0x16C, 0x170, 0x16E, 0x16F, 0x172, 0x173, 0x16D, 0x171, // 0x148–0x151, walls on the ground
+    0x16A, 0x16B, 0x16C, 0x170, 0x16E, 0x173, 0x171, 0x16D, 0x16F, 0x172, // 0x152–0x15B, walls in the air
+    0x170, 0x171, 0x16C, 0x16E, 0x173, 0x170, 0x170, 0x172, 0x16B, 0x16A, // 0x15C–0x165, landings
+    0x170, 0x172, 0x174, 0x174, // 0x166–0x169
+];
+
+fn tumble(crash: u16, airborne: bool) -> u16 {
+    let ground = TUMBLE.get(usize::from(crash.wrapping_sub(0x148))).copied().unwrap_or(0x170);
+    if airborne { ground + 0xB } else { ground }
+}
+
+/// The air tumble for a ground one (`0x12DCB0`); the touchdowns go back to
+/// their loops' twins.
+fn to_air(anim: u16) -> u16 {
+    match anim {
+        0x16A..=0x173 => anim + 0xB,
+        0x180..=0x183 => anim - 0x180 + 0x17B,
+        _ => anim,
+    }
+}
+
+/// The ground tumble for an air one, or a touchdown's loop (`0x12DD98`).
+fn to_ground(anim: u16) -> u16 {
+    match anim {
+        0x175..=0x17E => anim - 0xB,
+        0x180..=0x183 => anim - 0x180 + 0x170,
+        _ => anim,
+    }
+}
+
+/// Coming down from a sliding air tumble (`0x12E468`).
+fn touchdown(anim: u16) -> u16 {
+    match anim {
+        0x17B..=0x17F => anim - 0x17B + 0x180,
+        _ => anim,
+    }
+}
+
+/// The get-up for a ground tumble (`0x12DF48`).
+fn get_up(anim: u16) -> u16 {
+    match anim {
+        0x16A..=0x173 => anim - 0x16A + 0x185,
+        0x180..=0x183 => anim - 0x180 + 0x18B,
+        _ => anim,
+    }
+}
+
+/// The get-up for an air tumble (`0x12DE80`).
+fn air_get_up(anim: u16) -> u16 {
+    match anim {
+        0x175..=0x17E => anim - 0x175 + 0x18F,
+        _ => anim,
+    }
+}
+
+/// The recover meter (`state+0x70`): it falls by 0.00417 a tick and each
+/// press of the recover button adds 17/60 (8/60 or 34/60 at the other
+/// difficulties, `Rider+0xB20`; a race plays at 1). At 1 the rider gets up.
+const RECOVER_DECAY: f32 = 0.00416986;
+const RECOVER_PRESS: f32 = 17.0 / 60.0;
+
+/// What the crash state reads of the board each step: whether the tumble is
+/// off the ground, the rider's speed (cm/s), the ground's normal and surface.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Under {
+    pub airborne: bool,
+    pub speed: f32,
+    pub normal: Vec3,
+    pub surface: u16,
+}
+
+/// A crash under way (`Board::crash`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Crash {
+    pub phase: Phase,
+    /// The anim playing on the rider's top layer, and seconds into its clip.
+    pub anim: u16,
+    pub time: f32,
+    /// Its playback rate (the instance's `+0x90`).
+    pub rate: f32,
+    /// Seconds to crossfade into it.
+    pub fade: f32,
+    pub recover: f32,
+    /// How fast the body turns over as it tumbles (rad/s; the length of the
+    /// tumble's spin vector, physics mode 2's `+0x30`).
+    pub spin: f32,
+    /// Got up (or sent back) by the recover button: the meter gains 0.1
+    /// (`0x10F280`).
+    pub recovered: bool,
+    /// The anim reached its end (a loop came round) this step.
+    ended: bool,
+    /// The velocity of a touchdown in the air tumble, for the next step.
+    pub(crate) impact: Option<Vec3>,
+}
+
+impl Crash {
+    /// A crash starting with anim `anim` (`0x10EB30`).
+    pub fn new(anim: u16) -> Self {
+        Crash { phase: Phase::Crash, anim, time: 0.0, rate: 1.0, fade: clip(anim).map_or(0.1, |c| c.blend), recover: 0.0, spin: 0.0, recovered: false, ended: false, impact: None }
+    }
+
+    /// The anim's record.
+    pub fn clip(&self) -> CrashClip {
+        clip(self.anim).unwrap_or(CrashClip { clip: 415, frames: 15, looping: false, category: 27, blend: 0.1 })
+    }
+
+    fn category(&self) -> u8 {
+        self.clip().category
+    }
+
+    /// The sliding tumbles and their touchdowns (categories 0x1D, 0x19),
+    /// which the state checks every step rather than at a loop's end.
+    fn sliding(&self) -> bool {
+        matches!(self.category(), 29 | 25)
+    }
+
+    /// Starts `anim` from its beginning with its default blend.
+    fn play(&mut self, anim: u16) {
+        if anim != self.anim {
+            *self = Crash { anim, time: 0.0, rate: 1.0, fade: clip(anim).map_or(0.1, |c| c.blend), ended: false, ..*self };
+        }
+    }
+
+    /// Plays on by `dt`: a once anim holds at its end (ended from then on),
+    /// a loop comes round (ended on that step).
+    fn advance(&mut self, dt: f32) {
+        let c = self.clip();
+        let len = c.length();
+        self.time += dt * self.rate;
+        self.ended = self.time >= len;
+        if self.ended {
+            self.time = if c.looping && len > 0.0 { self.time % len } else { len };
+        }
+    }
+
+    /// The tumble's anim speed (`0x12E528`): a rolling tumble plays a loop
+    /// per turn of the body, 0.5–2 times as fast as drawn, twice as fast once
+    /// recovered; the others at their own pace.
+    fn pace(&mut self) {
+        let c = self.clip();
+        self.rate = if self.sliding() {
+            1.0
+        } else if self.recover >= 1.0 {
+            2.0
+        } else {
+            (self.spin * c.length() / TAU).clamp(0.5, 2.0)
+        };
+    }
+
+    /// A step of the crash state (`state_crash`, before the tumble's
+    /// physics): the recover meter, the anim, and the phase. The touchdown's
+    /// response may set the velocity `vel`.
+    pub(crate) fn step(&mut self, press: bool, under: &Under, vel: &mut Vec3, dt: f32) -> Outcome {
+        let Under { airborne, speed, normal, surface } = *under;
+        let ticks = dt * 60.0;
+        if self.phase != Phase::GetUp {
+            self.recover = (self.recover - RECOVER_DECAY * ticks).max(0.0);
+            if press {
+                self.recover += RECOVER_PRESS;
+            }
+        }
+        self.advance(dt);
+        let recovered = self.recover >= 1.0;
+        match self.phase {
+            Phase::Crash => {
+                // The game takes the tumble's velocity and spin from the
+                // root bone's motion over the crash anim's last part; the
+                // port keeps the slide's velocity and starts the body turning
+                // at the speed it will settle to.
+                if self.ended {
+                    self.spin = speed * 0.0125;
+                    let next = tumble(self.anim, airborne);
+                    self.play(next);
+                    self.phase = if airborne { Phase::Air } else { Phase::Ground };
+                    self.pace();
+                }
+            }
+            Phase::Air => {
+                self.pace();
+                if let Some(imp) = self.impact.take() {
+                    if !airborne {
+                        // Straight down on to flat ground: lie still and go
+                        // back to the course.
+                        if normal.z > 0.9 && imp.dot(normal) < -0.9 * imp.length() {
+                            self.play(0x19A);
+                            *vel = normal * vel.dot(normal);
+                            self.phase = Phase::Respawn;
+                        } else {
+                            if self.sliding() {
+                                self.play(touchdown(self.anim));
+                            } else {
+                                // On along the ground at the same point of the loop.
+                                let at = self.time / self.clip().length().max(1e-3);
+                                self.play(to_ground(self.anim));
+                                self.time = at * self.clip().length();
+                            }
+                            self.phase = Phase::Ground;
+                        }
+                    }
+                    return Outcome::Down;
+                }
+                if !self.ended && !self.sliding() {
+                    return Outcome::Down;
+                }
+                if recovered {
+                    self.recovered = true;
+                    self.play(air_get_up(self.anim));
+                    self.phase = Phase::GetUp;
+                } else if !airborne {
+                    self.play(to_ground(self.anim));
+                    self.phase = Phase::Ground;
+                    self.pace();
+                }
+            }
+            Phase::Ground => {
+                self.pace();
+                if self.impact.take().is_some() || !self.ended && !self.sliding() {
+                    return Outcome::Down;
+                }
+                let stop = if self.category() == 28 { 1666.67 } else { 694.444 };
+                if speed >= stop && !recovered {
+                    if airborne {
+                        self.play(to_air(self.anim));
+                        self.phase = Phase::Air;
+                        self.pace();
+                    } else if self.ended {
+                        self.play(to_ground(self.anim));
+                        self.pace();
+                    }
+                    return Outcome::Down;
+                }
+                // Surface 18: no getting up there.
+                if surface == 18 {
+                    if recovered {
+                        self.recovered = true;
+                        return Outcome::Respawn;
+                    }
+                    if speed < 277.778 {
+                        self.play(0x19A);
+                        self.phase = Phase::Respawn;
+                    }
+                    return Outcome::Down;
+                }
+                self.recovered = recovered;
+                self.play(get_up(self.anim));
+                self.phase = Phase::GetUp;
+            }
+            Phase::GetUp => {
+                if self.ended {
+                    return if airborne { Outcome::Air } else { Outcome::Ride };
+                }
+            }
+            Phase::Respawn => {
+                if self.ended || recovered {
+                    self.recovered = recovered;
+                    return Outcome::Respawn;
+                }
+            }
+        }
+        Outcome::Down
+    }
+
+    /// Whether a rolling tumble's ground drag should stop it sooner: the
+    /// sliding tumbles (and a lost board), below 1,111 cm/s.
+    pub(crate) fn brakes(&self) -> bool {
+        self.sliding()
+    }
+}
+
+/// A stand-in for the game's `rand` (`0x317538`): bits from where the rider
+/// is, so a run repeats.
+pub fn random(at: Vec3) -> u32 {
+    (at.x.to_bits() ^ at.y.to_bits().rotate_left(13) ^ at.z.to_bits().rotate_left(7)).wrapping_mul(0x9E37_79B9) >> 16
+}
+
+/// The rider's axes as `air_touchdown` and the wall hit read them: side,
+/// forward and up (the model's X, Y, Z; `Rider+0x1A0`, `+0x1B0`, `+0x1C0`).
+#[derive(Clone, Copy, Debug)]
+pub struct Axes {
+    pub side: Vec3,
+    pub forward: Vec3,
+    pub up: Vec3,
+}
+
+impl Axes {
+    /// The board's frame (`heading`, `normal`) turned by the drawn spin about
+    /// its up and the flip (positive: a front flip, the nose going down)
+    /// about its side.
+    pub fn drawn(heading: Vec3, normal: Vec3, spin: f32, flip: f32) -> Self {
+        let forward = Quat::from_axis_angle(normal, -spin) * heading;
+        let side = forward.cross(normal).normalize_or(Vec3::X);
+        let q = Quat::from_axis_angle(side, -flip);
+        Axes { side, forward: q * forward, up: q * normal }
+    }
+}
+
+/// The crash anim for a landing that crashes (`air_touchdown`), with the
+/// ground normal `n`, at `speed`: by which of the rider's axes meets the
+/// ground most. Its forward: 0x162 nose first, 0x163 tail first; its up:
+/// 0x15E on its head, or upright (a grab not let go in time) 0x160 or 0x161
+/// at random, and above 2,222 cm/s 0x15F as often as both; its side: 0x164,
+/// 0x165.
+pub fn landing_anim(axes: &Axes, n: Vec3, speed: f32, rand: u32) -> u16 {
+    let (s, f, u) = (axes.side.dot(n), axes.forward.dot(n), axes.up.dot(n));
+    if f.abs() > s.abs() && f.abs() > u.abs() {
+        if f < 0.0 { 0x162 } else { 0x163 }
+    } else if u.abs() > s.abs() && u.abs() > f.abs() {
+        if u < 0.0 {
+            0x15E
+        } else {
+            match rand & if speed > 2222.22 { 3 } else { 1 } {
+                0 => 0x160,
+                1 => 0x161,
+                _ => 0x15F,
+            }
+        }
+    } else if s < 0.0 {
+        0x165
+    } else {
+        0x164
+    }
+}
+
+/// What a grab on the rider's top layer means to a wall hit in the air.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grabbing {
+    No,
+    /// A grab's start or tweak (categories 0x12–0x13).
+    Grab,
+    /// An Uber (0x14–0x15): any crash is its own, 0x169.
+    Uber,
+}
+
+/// A hit on a wall: its normal, the speed into it (cm/s), and the contact's
+/// height above the rider's feet along its up (cm).
+#[derive(Clone, Copy, Debug)]
+pub struct Hit {
+    pub normal: Vec3,
+    pub into: f32,
+    pub height: f32,
+}
+
+/// The crash anim, if any, for a hit on a wall (`0x105D98`, the collision
+/// response; none below the thresholds, when the rider bounces off,
+/// `0x108388`), at the rider's `speed`. On the ground (by the dominant axis, the threshold scaled by
+/// f = up.z + 1 − |n.z| within 0.2–1.4): forward beyond 1,388.9·f, backing
+/// into it 0x14A/0x14B, nose first 0x14C low and fast, else 0x14D–0x151 at
+/// random; side beyond 2,083.2·f 0x148/0x149. In the air (walls with
+/// n.z ≤ 0.8): forward beyond 416.5 likewise (0x154/0x155; 0x156; 0x157–0x15B);
+/// up: on its head 0x15E, upright in a grab 0x15F; side beyond 833.3
+/// 0x152/0x153.
+pub fn wall_anim(axes: &Axes, hit: &Hit, speed: f32, airborne: bool, grabbing: Grabbing, rand: u32) -> Option<u16> {
+    let Hit { normal: n, into, height } = *hit;
+    let (s, f, u) = (axes.side.dot(n), axes.forward.dot(n), axes.up.dot(n));
+    let forward = f.abs() > s.abs() && f.abs() > u.abs();
+    let up = !forward && u.abs() > s.abs() && u.abs() > f.abs();
+    let fast = speed > 2222.22;
+    let pick = |r: u32, choices: [u16; 6]| choices[(r % if fast { 6 } else { 3 }) as usize];
+    let anim = if airborne {
+        if n.z > 0.8 {
+            // A floor: the touchdown's to judge.
+            return None;
+        }
+        if forward {
+            if into <= 416.532 {
+                None
+            } else if f >= 0.0 {
+                Some(if rand & 1 == 0 { 0x154 } else { 0x155 })
+            } else if height < 60.0 && fast {
+                Some(0x156)
+            } else {
+                Some(pick(rand, [0x15B, 0x157, 0x158, 0x15A, 0x159, 0x159]))
+            }
+        } else if up {
+            if u < 0.0 {
+                Some(0x15E)
+            } else if grabbing != Grabbing::No {
+                Some(0x15F)
+            } else {
+                None
+            }
+        } else if into > 833.338 {
+            Some(if s < 0.0 { 0x153 } else { 0x152 })
+        } else {
+            None
+        }
+    } else {
+        let k = (axes.up.z + 1.0 - n.z.abs()).clamp(0.2, 1.4);
+        if forward {
+            if into <= k * 1388.88 {
+                None
+            } else if f >= 0.0 {
+                Some(if rand & 1 == 0 { 0x14A } else { 0x14B })
+            } else if height < 60.0 && fast {
+                Some(0x14C)
+            } else {
+                Some(pick(rand, [0x14E, 0x14F, 0x151, 0x14D, 0x150, 0x150]))
+            }
+        } else if !up && into > k * 2083.23 {
+            Some(if s < 0.0 { 0x149 } else { 0x148 })
+        } else {
+            None
+        }
+    };
+    anim.map(|a| if airborne && grabbing == Grabbing::Uber { 0x169 } else { a })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ground_step(c: &mut Crash, press: bool, speed: f32) -> Outcome {
+        let mut v = Vec3::X * speed;
+        c.step(press, &Under { airborne: false, speed, normal: Vec3::Z, surface: 0 }, &mut v, 1.0 / 60.0)
+    }
+
+    #[test]
+    fn a_crash_plays_out_tumbles_until_slow_and_gets_up() {
+        let mut c = Crash::new(0x15C);
+        // The crash anim: 15 frames.
+        let mut steps = 0;
+        while c.phase == Phase::Crash {
+            assert_eq!(ground_step(&mut c, false, 2000.0), Outcome::Down);
+            steps += 1;
+        }
+        assert!((28..=29).contains(&steps), "{steps}");
+        assert_eq!((c.phase, c.anim), (Phase::Ground, 0x170));
+        // A sliding tumble gets up as soon as it's below 694 cm/s.
+        assert_eq!(ground_step(&mut c, false, 800.0), Outcome::Down);
+        assert_eq!(c.phase, Phase::Ground);
+        ground_step(&mut c, false, 600.0);
+        assert_eq!((c.phase, c.anim, c.recovered), (Phase::GetUp, 0x18B, false));
+        // Its get-up runs 50 frames, then the rider rides.
+        let mut steps = 0;
+        while ground_step(&mut c, false, 600.0) == Outcome::Down {
+            steps += 1;
+        }
+        assert!((97..=99).contains(&steps), "{steps}");
+    }
+
+    #[test]
+    fn tapping_the_button_gets_the_rider_up_at_speed() {
+        // A rolling tumble checks at the end of each loop, so the taps
+        // must keep the meter full till then.
+        let mut c = Crash::new(0x15E);
+        let mut steps = 0;
+        while c.phase != Phase::GetUp {
+            ground_step(&mut c, steps % 8 == 0, 3000.0);
+            steps += 1;
+            assert!(steps < 200);
+        }
+        assert!(c.recovered);
+        assert_eq!(c.anim, get_up(0x16C));
+        // Without them it rolls on.
+        let mut c = Crash::new(0x15E);
+        for _ in 0..300 {
+            ground_step(&mut c, false, 3000.0);
+        }
+        assert_eq!(c.phase, Phase::Ground);
+    }
+
+    #[test]
+    fn landing_anims_follow_the_axis_that_meets_the_ground() {
+        let n = Vec3::Z;
+        let at = |flip: f32| landing_anim(&Axes::drawn(Vec3::X, n, 0.0, flip), n, 1000.0, 0);
+        assert_eq!(at(1.2), 0x162);
+        assert_eq!(at(-1.2), 0x163);
+        assert_eq!(at(3.0), 0x15E);
+        assert_eq!(at(0.0), 0x160);
+    }
+
+    #[test]
+    fn hard_wall_hits_crash_and_soft_ones_bounce() {
+        let axes = Axes::drawn(Vec3::X, Vec3::Z, 0.0, 0.0);
+        let hit = |normal, into| Hit { normal, into, height: 90.0 };
+        let wall = Vec3::NEG_X;
+        // Upright on flat ground into an upright wall: f = 1.4.
+        assert_eq!(wall_anim(&axes, &hit(wall, 1900.0), 2000.0, false, Grabbing::No, 0), None);
+        assert_eq!(wall_anim(&axes, &hit(wall, 2000.0), 2000.0, false, Grabbing::No, 0), Some(0x14E));
+        assert_eq!(wall_anim(&axes, &hit(Vec3::Y, 2000.0), 2000.0, false, Grabbing::No, 0), None);
+        // The wall on the right (the side axis points right).
+        assert_eq!(wall_anim(&axes, &hit(Vec3::Y, 3000.0), 2000.0, false, Grabbing::No, 0), Some(0x149));
+        // In the air far less is enough, and an Uber has its own.
+        assert_eq!(wall_anim(&axes, &hit(wall, 500.0), 1000.0, true, Grabbing::Uber, 0), Some(0x169));
+    }
+}
