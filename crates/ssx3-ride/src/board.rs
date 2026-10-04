@@ -16,13 +16,14 @@
 //! end, and ollies off it. A crash (`crate::crash`) takes the board over
 //! until the rider is up again: the game's tumble physics (mode 2).
 
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, FRAC_PI_6, PI, TAU};
 
 use glam::{Quat, Vec3};
 
 use crate::collide::{CollisionWorld, Contact};
 use crate::crash::{Crash, Outcome, Under};
 use crate::lean::{Lean, Smoothed};
+use crate::rail::RailHit;
 use crate::surface::{self, EDGE_HIGH, EDGE_LOW, KMH, SIDE_GRIP, STAT, TURN_DEGREES, TURN_GAIN};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -55,10 +56,6 @@ pub struct Tuning {
     pub body_height: f32,
     /// Share of the into-wall speed bounced back.
     pub wall_bounce: f32,
-    /// A falling board catches a rail passing within this distance (cm), if
-    /// it travels along the rail at least this much (cosine to the rail).
-    pub rail_catch: f32,
-    pub rail_min_cos: f32,
 }
 
 impl Default for Tuning {
@@ -85,8 +82,6 @@ impl Default for Tuning {
             body_height: 90.0,
             wall_bounce: 0.1,
             // Rails: guesses.
-            rail_catch: 60.0,
-            rail_min_cos: 0.35,
         }
     }
 }
@@ -166,6 +161,19 @@ pub struct Board {
     pub surface: u16,
     /// The rail being ground, if any; the board counts as grounded on it.
     pub rail: Option<Grind>,
+    /// The rail balance (`Rider+0x22C`, −1 to 1): the stick on a rail.
+    pub balance: Smoothed,
+    /// The grind anim's blend (`Rider+0x238`, −1 to 1): it follows the
+    /// board's offset from the rail.
+    pub grind_lean: Smoothed,
+    /// The rail reach (`Rider+0x25C`): how far the board reaches for a rail
+    /// ([`Board::in_reach`]).
+    pub reach: Smoothed,
+    /// The rotation the tricks draw (spin, flip; set by `Tricks` each step):
+    /// the board's axes in the air.
+    pub drawn: [f32; 2],
+    /// A grab's anim forbids catching a rail (set by `Tricks`).
+    pub rail_block: bool,
     /// The rider's own stance, goofy or regular (`Rider+0x324`, from the
     /// character, [`goofy`]), and riding switch, turned from it (`Rider+0x320`
     /// ≠ `+0x324`): the board's nose is its tail.
@@ -185,8 +193,6 @@ pub struct Board {
     pub landing: Option<f32>,
     /// A crash under way (state 8): the board tumbles until the rider is up.
     pub crash: Option<Crash>,
-    /// A rail just left, and the seconds before it may catch the board again.
-    rail_ignore: Option<(usize, f32)>,
     jump_held: bool,
     /// Seconds before the ground may catch the board again after an ollie.
     lock: f32,
@@ -194,14 +200,32 @@ pub struct Board {
     push: f32,
 }
 
-/// On a rail: which one (an index into `CollisionWorld::rails`), how far
-/// along it (cm), and which way the board travels (1 from its start, −1 back).
+/// On a rail (`docs/code/rails.md`): the rail last found and where along
+/// it, the way the board travels along it, and the rail step's state.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Grind {
     pub rail: usize,
     pub s: f32,
-    pub dir: f32,
+    /// The rail's direction the board travels (`+0x00`).
+    pub dir: Vec3,
+    /// Seconds on the rail (`+0x14`).
+    pub time: f32,
+    /// The rider's tilt about the rail (`+0x10`, rad), and the offset's share
+    /// that sets it, −1 to 1 (`+0x18`; the grind anim's blend follows it).
+    pub tilt: f32,
+    pub share: f32,
+    /// The rider's yaw against the rail, from the catch (`+0x1C`).
+    pub yaw: f32,
+    /// The grind stance (`Rider+0x328`): 1 nose first, 2 tail first, 3 and 4
+    /// across the rail.
+    pub stance: u8,
+    /// Caught from the air: the catch anim plays first.
+    pub from_air: bool,
 }
+
+/// The catch anims' length (anims 0x44–0x46, 26 frames), after which the
+/// grind anims play.
+pub const CATCH_TIME: f32 = 25.0 / 30.0;
 
 /// The ground probe starts this far above the board's path (cm) and reaches
 /// this far below it.
@@ -242,7 +266,11 @@ impl Board {
             landing_clip: None,
             landing: None,
             crash: None,
-            rail_ignore: None,
+            balance: Smoothed::default(),
+            grind_lean: Smoothed::default(),
+            reach: Smoothed::default(),
+            drawn: [0.0; 2],
+            rail_block: false,
             jump_held: false,
             lock: 0.0,
             push: 0.0,
@@ -251,6 +279,7 @@ impl Board {
             b.pos = hit.point;
             b.normal = hit.normal;
             b.grounded = true;
+            b.touch_ground();
             b.surface = world.tris[hit.tri as usize].surface;
             b.heading = flatten(b.heading, b.normal).unwrap_or(b.heading);
         }
@@ -389,7 +418,9 @@ impl Board {
         let mut ev = self.ride_step(input, world, t, dt);
         if got_up.is_some() {
             ev.got_up = got_up;
-            if !self.grounded {
+            if self.grounded {
+                self.touch_ground();
+            } else {
                 self.landing = self.predict_landing(world, t).map(|at| self.air_time + at);
             }
         }
@@ -489,7 +520,9 @@ impl Board {
         let steer = input.steer.clamp(-1.0, 1.0);
         self.lock = (self.lock - dt).max(0.0);
         self.push = (self.push - dt).max(0.0);
-        self.rail_ignore = self.rail_ignore.map(|(r, left)| (r, left - dt)).filter(|&(_, left)| left > 0.0);
+        self.balance.step();
+        self.grind_lean.step();
+        self.reach.step();
         if let Some(g) = self.rail {
             let ev = self.grind(g, input, world, dt);
             self.jump_held = input.jump;
@@ -620,7 +653,6 @@ impl Board {
                 ev.jumped = true;
             }
             self.vel = v;
-            let start = self.pos;
             let target = self.pos + moved * dt;
             let target = self.walls(world, target, t, &mut ev);
             if self.grounded {
@@ -628,8 +660,8 @@ impl Board {
                     self.grounded = false;
                     ev.launched = true;
                 } else {
-                    // Riding into a rail that starts flush with the snow.
-                    self.catch_rail(world, start, t, &mut ev);
+                    // Riding on to a rail.
+                    self.catch_rail(world, &mut ev);
                 }
             } else {
                 self.pos = target;
@@ -653,9 +685,9 @@ impl Board {
             self.pos = target;
             if self.lock <= 0.0 {
                 self.land(world, start, target, t, &mut ev);
-                if !self.grounded {
-                    self.catch_rail(world, start, t, &mut ev);
-                }
+            }
+            if !self.grounded {
+                self.catch_rail(world, &mut ev);
             }
         }
         if self.grounded {
@@ -763,95 +795,246 @@ impl Board {
         }
         self.normal = hit.normal;
         self.grounded = true;
+        self.touch_ground();
         if let Some(h) = flatten(self.heading, hit.normal) {
             self.heading = h;
         }
         ev.landed = Some(-into);
     }
 
-    /// Catches a rail passing within reach of this step's motion from `start`,
-    /// if the board travels along it and comes on to it from above: falling in
-    /// the air, or on the ground where the rail is at most `rail_catch` above
-    /// the snow (the start of a rail that rises out of it).
-    fn catch_rail(&mut self, world: &CollisionWorld, start: Vec3, t: &Tuning, ev: &mut Events) {
-        let grounded = self.grounded;
-        if !grounded && self.vel.z > 0.0 {
+    /// The board bone's axes (`docs/code/rails.md`): X along the board, its
+    /// nose (the frame's forward, the other way with the stance flag, and on
+    /// a rail turned by the grind stance's root: +90° in 3, −90° in 4), Y its
+    /// up, Z = X × Y across it. In the air the frame is turned by the drawn
+    /// spin and flip.
+    fn board_axes(&self) -> (Vec3, Vec3, Vec3) {
+        let (spin, flip) = if self.grounded { (0.0, 0.0) } else { (self.drawn[0], self.drawn[1]) };
+        let axes = crate::crash::Axes::drawn(self.heading, self.normal, spin, flip);
+        let mut x = if self.stance() { -axes.forward } else { axes.forward };
+        match self.rail.map(|g| g.stance) {
+            Some(3) => x = Quat::from_axis_angle(axes.up, FRAC_PI_2) * x,
+            Some(4) => x = Quat::from_axis_angle(axes.up, -FRAC_PI_2) * x,
+            _ => {}
+        }
+        (x, axes.up, x.cross(axes.up))
+    }
+
+    /// Whether the board reaches the rail point `hit` (`rail_in_reach`,
+    /// `0x1086B8`): a capsule along the board, radius r = 50c + 30(1 − c),
+    /// out to ±(L − r) with L = 170c + 100(1 − c), c the reach `+0x25C`; or,
+    /// failing the point, where the rail's line passes closest to the board.
+    fn in_reach(&self, world: &CollisionWorld, hit: &RailHit, tan: Vec3) -> bool {
+        let c = self.reach.value;
+        let r = 50.0 * c + 30.0 * (1.0 - c);
+        let half = 170.0 * c + 100.0 * (1.0 - c) - r;
+        let (x, _, _) = self.board_axes();
+        let p = self.pos;
+        let along = (hit.point - p).dot(x).clamp(-half, half);
+        if (p + x * along).distance(hit.point) <= r {
+            return true;
+        }
+        let t = tan.dot(x);
+        let sin2 = 1.0 - t * t;
+        if sin2 < 0.001 {
+            return false;
+        }
+        let k = ((p - hit.point) / sin2).dot(tan * t - x).clamp(-half, half);
+        let q = p + x * k;
+        world.rails.nearest(q, 300.0).is_some_and(|h| h.point.distance(q) <= r)
+    }
+
+    /// Catches a rail (`rider_catch_rail`, `0x106848`): the nearest within
+    /// 300 cm, not behind the board by more than 0.2 s of its travel, not
+    /// mid-grab, and in reach. The speed along it, at least 555.6 cm/s but
+    /// no more than the speed, goes along it, the vertical part × 0.1. The
+    /// grind stance by the board's angle to it; from the air the jump lands
+    /// (`ev.landed`).
+    fn catch_rail(&mut self, world: &CollisionWorld, ev: &mut Events) {
+        if self.rail_block || self.crash.is_some() {
             return;
         }
-        for p in [(start + self.pos) * 0.5, self.pos] {
-            let Some(hit) = world.rails.nearest(p, t.rail_catch) else { continue };
-            // On the ground, the rail must not be under the snow either.
-            let below = if grounded { p.z - hit.point.z > 15.0 } else { false };
-            if self.rail_ignore.is_some_and(|(r, _)| r == hit.rail) || start.z < hit.point.z - 15.0 && !grounded || below {
-                continue;
-            }
-            let tan = world.rails.rails[hit.rail].tangent(hit.s);
-            let along = self.vel.dot(tan);
-            if along.abs() < t.rail_min_cos * self.vel.truncate().length() {
-                continue;
-            }
-            let dir = if along < 0.0 { -1.0 } else { 1.0 };
-            // Only the speed along the rail is kept (`rider_catch_rail`).
-            let lost = (self.vel - tan * along).length();
-            self.vel = tan * dir * along.abs();
-            self.pos = hit.point;
-            self.rail = Some(Grind { rail: hit.rail, s: hit.s, dir });
-            self.grounded = true;
-            self.normal = (Vec3::Z - tan * tan.z).normalize_or(Vec3::Z);
-            self.heading = tan * dir;
-            if !grounded {
-                ev.landed = Some(lost);
-            }
+        let Some(hit) = world.rails.nearest(self.pos, 300.0) else { return };
+        let speed = self.vel.length();
+        if speed > 0.001 && (hit.point - self.pos).dot(self.vel) < -0.2 * speed {
             return;
+        }
+        let tan = world.rails.rails[hit.rail].tangent(hit.s);
+        if !self.in_reach(world, &hit, tan) {
+            return;
+        }
+        let along = self.vel.dot(tan);
+        let d = if along < 0.0 { -tan } else { tan };
+        let keep = along.abs().max(555.556).min(speed);
+        let before = self.vel;
+        self.vel = d * keep;
+        self.vel.z *= 0.1;
+        // The grind stance: 1 nose first, 2 tail first, 3 and 4 across.
+        let (x, y, z) = self.board_axes();
+        let theta = z.dot(d).atan2(x.dot(d));
+        let stance = if y.z < 0.0 {
+            if z.dot(d) < 0.0 { 4 } else { 3 }
+        } else if theta.abs() > 2.617994 {
+            2
+        } else if theta.abs() < FRAC_PI_6 {
+            1
+        } else if theta < -FRAC_PI_6 {
+            4
+        } else {
+            3
+        };
+        // Facing along the rail (`rail_face`): the stance flag set in 2,
+        // cleared otherwise.
+        if self.stance() != (stance == 2) {
+            self.switch_stance();
+        }
+        // The rail step's yaw: the rider's forward against the rail (`0x13ADC0`).
+        // The frame faces the board's nose, tail, or across it by stance.
+        let up = rail_up(d, self.normal);
+        let turn = match stance { 2 => PI, 3 => -FRAC_PI_2, 4 => FRAC_PI_2, _ => 0.0 };
+        let fwd = Quat::from_axis_angle(y, turn) * x;
+        let yaw = fwd.dot(up.cross(d)).atan2(fwd.dot(d)).clamp(-FRAC_PI_4, FRAC_PI_4);
+        let caught_in_air = !self.grounded;
+        self.rail = Some(Grind { rail: hit.rail, s: hit.s, dir: d, time: 0.0, tilt: 0.0, share: 0.0, yaw, stance, from_air: caught_in_air });
+        self.grounded = true;
+        // Across the rail the frame turns a quarter to face along it, the
+        // model turned back (the rail step then turns the rider on to it).
+        if stance >= 3 {
+            let (a, b) = (Quat::from_axis_angle(self.normal, FRAC_PI_2) * self.heading, Quat::from_axis_angle(self.normal, -FRAC_PI_2) * self.heading);
+            self.heading = if a.dot(d) > b.dot(d) { a } else { b };
+        }
+        // Physics mode 4's entry (`0x13AD20`): the lean, brake and crouch
+        // let go, the reach aimed at 0.
+        self.lean = Lean::default();
+        self.brake = Smoothed::default();
+        self.crouch = Smoothed::default();
+        self.ground_spin = 0.0;
+        self.reach.aim(0.0, 0.05);
+        if caught_in_air {
+            ev.landed = Some((before - self.vel).length());
         }
     }
 
-    /// A step on a rail: the slope pull, friction and drag along it, boost, and
-    /// leaving it at an end or with an ollie.
-    fn grind(&mut self, g: Grind, input: &Input, world: &CollisionWorld, dt: f32) -> Events {
+    /// A step on a rail (`rail_step`, `0x13AF28`; `docs/code/rails.md`): the
+    /// velocity turned on to the rail at 30/s, gravity's pull along it and
+    /// boost; the rider drawn up to it; the drift across it, which the
+    /// balance holds; the tilt. Out of reach, a pop away from it and into
+    /// the air. Jump to crouch, let go to ollie off along the rider's up.
+    fn grind(&mut self, mut g: Grind, input: &Input, world: &CollisionWorld, dt: f32) -> Events {
         let mut ev = Events::default();
-        let rail = &world.rails.rails[g.rail];
-        let mut dir = g.dir;
-        let tan = rail.tangent(g.s) * dir;
-        let mut v = self.vel.dot(tan).max(0.0);
-        // The game's rail step (`rail_step`): gravity of 980 cm/s² along the
-        // rail, no friction, boost thrusting 2,450 × its strength, and the
-        // speed cap off the ground. (Its balance and the board's tilt on the
-        // rail aren't modelled.) `tan.z` is the sine of the rail's slope the
-        // way the board travels.
-        v += (-980.0 * tan.z + 2450.0 * self.boost) * dt;
         let target = surface::cap_off_ground(boost_level(self.boost));
         let keep: f32 = if self.cap <= target { 0.9 } else { 0.97 };
         let keep = keep.powf(dt * 60.0);
         self.cap = (1.0 - keep) * target + keep * self.cap;
-        v = v.min(self.cap);
-        if v < 0.0 {
-            // Stalled on an uphill rail: slide back down it.
-            dir = -dir;
-            v = -v;
+        let speed = self.vel.length();
+        if speed > self.cap {
+            self.vel *= self.cap / speed;
         }
-        let s = g.s + dir * v * dt;
-        let end = s.clamp(0.0, rail.length());
-        let tan = rail.tangent(end) * dir;
-        self.vel = tan * v;
-        self.heading = tan;
-        self.normal = (Vec3::Z - tan * tan.z).normalize_or(Vec3::Z);
-        if s != end {
-            // Off the end, with the game's pop of 277.8 cm/s.
-            self.pos = rail.at(end) + tan * (s - end).abs();
-            self.vel += tan * 277.778;
+        // The player's balance is the stick (`RailBalance`).
+        self.aim_balance(input.steer.clamp(-1.0, 1.0));
+        let mut on = false;
+        if let Some(hit) = world.rails.nearest(self.pos, 300.0) {
+            let speed = self.vel.length();
+            let q = if speed >= 555.556 { speed * 0.0009 } else { 0.5 };
+            if g.time < 0.6 {
+                self.reach.value = 2.0;
+            }
+            let tan = world.rails.rails[hit.rail].tangent(hit.s);
+            if self.in_reach(world, &hit, tan) {
+                on = true;
+                g.rail = hit.rail;
+                g.s = hit.s;
+                g.time += dt;
+                let along = self.vel.dot(tan);
+                let d = if along < 0.0 { -tan } else { tan };
+                let along = along.abs();
+                g.dir = d;
+                let up = self.normal;
+                let side = self.heading.cross(up).normalize_or(d.cross(up));
+                let off = hit.point - self.pos;
+                let o = side.dot(off);
+                // Drawn up to the rail along the rider's up, at most 1,000 cm/s.
+                self.pos += up * up.dot(off).clamp(-1000.0 * dt, 1000.0 * dt);
+                // The velocity turns on to the rail at 30/s, keeping its speed.
+                let mut v = d * along * (30.0 * dt) + self.vel * (1.0 - 30.0 * dt);
+                if v.length() > 0.001 {
+                    v *= speed / v.length();
+                }
+                // Gravity along the rail, and boost.
+                let mut acc = d * (-980.0 * d.z);
+                if self.boost > 0.0 {
+                    acc += d * self.boost * if along > 0.0 { 2450.0 } else { -2450.0 };
+                }
+                self.vel = v + acc * dt;
+                self.pos += self.vel * dt;
+                // The drift: drawn in within 2.5 cm, pushed out beyond, unless
+                // the balance holds it.
+                let p = q.clamp(0.5, 2.0);
+                let b = if up.z < 0.0 { -self.balance.value } else { self.balance.value };
+                let sideways = g.stance >= 3;
+                let k = if g.time < 0.6 || d.z.abs() > 0.92 {
+                    -5.0
+                } else {
+                    let k: f32 = if sideways { 1.8 } else { 0.3 };
+                    let k = if o.abs() < 2.5 { k.min(-1.0) } else { k };
+                    k / (1.65 * STAT + 1.0)
+                };
+                let o2 = if k >= 0.0 { o.clamp(-20.0, 20.0) } else { o };
+                let m = (1.0 / (q * q)).clamp(1.0, 4.0);
+                let mut drift = b * p * 180.0 - o2 * k * m;
+                if up.z < 0.0 && o.abs() < 20.0 {
+                    drift = if o > 0.0 { drift.min(-360.0) } else { drift.max(360.0) };
+                }
+                self.pos += side * drift * dt;
+                // The tilt by the offset, and the rider faced along the rail.
+                let (scale, tilt, yaw) = if sideways { (1.0 / 70.0, FRAC_PI_6, 0.698132) } else { (1.0 / 30.0, 0.349066, 0.349066) };
+                g.share = (o * scale).clamp(-1.0, 1.0);
+                let aim = g.share * tilt * if up.z < 0.0 { -1.0 } else { 1.0 };
+                g.tilt = crate::lean::approach(g.tilt, aim, 300.0 * dt);
+                let yaw = g.yaw.clamp(-yaw, yaw);
+                let rail = rail_up(d, up);
+                let e = rail.cross(d);
+                let tilted = rail * g.tilt.cos() + e * g.tilt.sin();
+                let aim = (e * yaw.cos() - d * yaw.sin()).cross(tilted).normalize_or(d);
+                // `air_orient` at 15/s when facing the aim, down to 1/s facing away.
+                let w = aim.dot(self.heading) * 0.5 + 0.5;
+                self.orient(tilted, aim, (w * 15.0 + (1.0 - w)) * dt);
+            } else {
+                // Out of reach: a pop of 277.8 cm/s away from the rail.
+                let off = self.pos - hit.point;
+                let mut n = if off.length() >= 0.001 && (off / off.length()).dot(tan).abs() <= 0.5 { off / off.length() } else { tan };
+                let into = self.vel.dot(n);
+                if into < 0.0 {
+                    let s = self.vel.length();
+                    n = if s < 0.001 {
+                        tan
+                    } else {
+                        let w = n - self.vel * (into / s);
+                        if w.length() > 0.001 { w.normalize() } else { self.vel / s }
+                    };
+                }
+                self.vel += n * 277.778;
+            }
+        }
+        if !on {
+            // The post-step (`0x13BFA8`): the balance let go, `rider_ollie(−1)`
+            // (0.163 cm/s along the up), and into the air.
+            self.balance.aim(0.0, 1.0 / 30.0);
+            self.vel += self.normal * 0.163398;
             self.leave_rail();
             ev.launched = true;
             return ev;
         }
-        self.pos = rail.at(s);
-        self.rail = Some(Grind { rail: g.rail, s, dir });
+        // The grind anim's blend follows the offset × 1.2 (to 0 during the
+        // catch anim, category 10), at 1/15 a tick (`state_grind`).
+        let aim = if g.from_air && g.time < CATCH_TIME { 0.0 } else { (1.2 * g.share).clamp(-1.0, 1.0) };
+        self.grind_lean.aim(aim, 1.0 / 15.0);
+        self.rail = Some(g);
         self.aim_crouch_and_brake(if input.jump { 1.0 } else { 0.0 }, 0.0, false);
         if input.jump {
             self.charge += dt;
         } else if self.jump_held {
-            // On a rail the kick is along the board's up (`rider_ollie`, mode 4).
-            self.vel += Vec3::Z * self.ollie_kick(self.vel.length());
+            // On a rail the kick is along the rider's up (`rider_ollie`, mode 4).
+            self.vel += self.normal * self.ollie_kick(self.vel.length());
             self.leave_rail();
             self.lock = 0.15;
             ev.jumped = true;
@@ -859,10 +1042,45 @@ impl Board {
         ev
     }
 
+    /// Turns the frame (`heading`, `normal`) toward `up` and `forward` by
+    /// `share` of the rotation between them (`air_orient`, uncapped).
+    fn orient(&mut self, up: Vec3, forward: Vec3, share: f32) {
+        let frame = |f: Vec3, u: Vec3| {
+            let f = (f - u * f.dot(u)).normalize_or(u.any_orthonormal_vector());
+            Quat::from_mat3(&glam::Mat3::from_cols(f.cross(u), f, u))
+        };
+        let (from, to) = (frame(self.heading, self.normal), frame(forward, up));
+        let (axis, angle) = (to * from.inverse()).to_axis_angle();
+        let angle = if angle > PI { angle - TAU } else { angle };
+        let turn = Quat::from_axis_angle(axis, angle * share.min(1.0));
+        self.heading = (turn * self.heading).normalize();
+        self.normal = (turn * self.normal).normalize();
+    }
+
+    /// Physics mode 0's entry (`0x13C5A0`): the rail reach starts small and
+    /// grows over 0.6 s.
+    fn touch_ground(&mut self) {
+        self.reach = Smoothed { value: -0.25, target: 1.0, rate: 1.0 / 30.0 };
+    }
+
+    /// The balance (`0x113F38`): `+0x22C` aims at the stick at
+    /// clamp(7 × the gap, 0.1, 8) per second.
+    fn aim_balance(&mut self, stick: f32) {
+        let rate = ((stick - self.balance.value).abs() * 7.0).clamp(0.1, 8.0) / 60.0;
+        self.balance.aim(stick, rate);
+    }
+
+    /// The AI's balance on a rail (`ai_grind`, `0x10AED8`): twice the
+    /// rider's side axis's z, within ±1, pressed beyond 0.1.
+    pub fn ai_balance(&self) -> f32 {
+        let side = self.heading.cross(self.normal);
+        let b = (2.0 * side.z).clamp(-1.0, 1.0);
+        if b.abs() > 0.1 { b } else { 0.0 }
+    }
+
     /// Drops off the rail being ground, into the air.
     pub fn leave_rail(&mut self) {
-        if let Some(g) = self.rail.take() {
-            self.rail_ignore = Some((g.rail, 0.4));
+        if self.rail.take().is_some() {
             self.grounded = false;
             self.charge = 0.0;
         }
@@ -890,6 +1108,19 @@ impl Board {
             }
         }
         target
+    }
+}
+
+/// The rail's up (`rail_up`, `0x13BD80`): the world up made square to the
+/// rail direction `d`, on the side of `up`; on a rail steeper than 0.92, one
+/// square to `d` from `up`.
+fn rail_up(d: Vec3, up: Vec3) -> Vec3 {
+    if d.z.abs() <= 0.92 {
+        let r = (Vec3::Z - d * d.z).normalize_or(Vec3::Z);
+        if r.dot(up) < 0.0 { -r } else { r }
+    } else {
+        let s = up.cross(d).normalize_or(Vec3::X);
+        d.cross(s)
     }
 }
 
@@ -1244,7 +1475,11 @@ mod tests {
 
     /// A board falling on to the rail's start from 1 m up at `vel`.
     fn drop_on(w: &CollisionWorld, vel: Vec3) -> (Board, Events) {
-        let mut b = Board::spawn(w, Vec3::new(-50.0, 0.0, 150.0), Vec3::X);
+        drop_facing(w, vel, Vec3::X)
+    }
+
+    fn drop_facing(w: &CollisionWorld, vel: Vec3, heading: Vec3) -> (Board, Events) {
+        let mut b = Board::spawn(w, Vec3::new(-50.0, 0.0, 150.0), heading);
         b.grounded = false;
         b.pos = Vec3::new(100.0, 0.0, 150.0) - vel * 0.25;
         b.vel = vel;
@@ -1273,7 +1508,7 @@ mod tests {
                 left = Some((k, ev));
                 break;
             }
-            assert!((b.pos.y).abs() < 1e-3, "off the rail: {:?}", b.pos);
+            assert!(b.pos.y.abs() < 2.5, "off the rail: {:?}", b.pos);
         }
         let (_, ev) = left.expect("never left the rail");
         assert!(ev.launched && !b.grounded && b.pos.x > 2000.0, "{ev:?} {:?}", b.pos);
@@ -1297,10 +1532,37 @@ mod tests {
     }
 
     #[test]
-    fn crossing_a_rail_does_not_catch_it() {
+    fn the_board_across_a_rail_slides_it() {
         let w = railed(0.0);
+        let (b, _) = drop_facing(&w, Vec3::new(1000.0, 0.0, -200.0), Vec3::Y);
+        let g = b.rail.expect("not caught");
+        assert!(g.stance >= 3, "{g:?}");
+        // Along it: nose first.
+        let (b, _) = drop_on(&w, Vec3::new(1000.0, 0.0, -200.0));
+        assert_eq!(b.rail.map(|g| g.stance), Some(1));
+        // Crossing it, the speed along it is the least the game allows.
         let (b, _) = drop_on(&w, Vec3::new(0.0, 1000.0, -200.0));
-        assert!(b.rail.is_none());
+        assert!(b.rail.is_some() && (b.speed() - 555.556).abs() < 60.0, "{b:?}");
+    }
+
+    #[test]
+    fn the_balance_holds_the_board_on_and_the_stick_pushes_it_off() {
+        let (w, t) = (railed(0.0), Tuning::default());
+        let (mut b, _) = drop_on(&w, Vec3::new(1000.0, 0.0, -200.0));
+        b.vel = Vec3::X * 300.0;
+        for _ in 0..240 {
+            b.step(&Input::default(), &w, &t, DT);
+        }
+        assert!(b.rail.is_some(), "fell off untouched: {b:?}");
+        let mut off = None;
+        for k in 0..240 {
+            b.step(&Input { steer: 1.0, ..Input::default() }, &w, &t, DT);
+            if b.rail.is_none() {
+                off = Some(k);
+                break;
+            }
+        }
+        assert!(off.is_some(), "held on: {b:?}");
     }
 
     #[test]

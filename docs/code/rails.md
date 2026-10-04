@@ -1,0 +1,75 @@
+# Rails
+
+Catching a rail, the grind state (7) and the rail step (physics mode 4). Ported in `crates/ssx3-ride/src/board.rs` (the catch and the step) and `ssx3_ride::race` (the AI's controls).
+
+## The catch (`rider_catch_rail`, `0x106848`)
+
+Called first by the riding, falling (4), air (5) and stall (0xB) states. **Finding a rail** (`rail_find`, `0x108A48`), only in physics modes 0 and 1: the nearest rail point within 300 cm (`0x334148`, the rider's sphere tree) of the board bone's position (`Rider+0x8A0`, plus an offset `+0x9D0`); faster than 0.001 cm/s, the point may not lie behind the board by more than 0.2 s of its travel ((point − board) · velocity ≥ −0.2 × speed); not during a grab start between markers 0 and 2, nor a tweak or Uber (categories 0x13, 0x14) before marker 2; then the board must reach it (`rail_in_reach`, `0x1086B8`).
+
+**The reach** is a capsule around the board: the segment along the board bone's X axis (its length) through its position, out to ±(L − r), with radius r. With c = `Rider+0x25C`: r = 50c + 30(1 − c), L = 170c + 100(1 − c) (50 in place of 100 during a board press). The rail point is in reach if its distance to the segment is at most r; failing that, where the rail's line passes closest to the segment (if they aren't parallel) the nearest rail point there must be within r. `+0x25C` is one of the smoothed values (value, rate `+0x260`, target `+0x264`): entering physics mode 0 (`0x13C5A0`) sets it to −0.25 aiming at 1 by 1/30 a tick (so just after touching down the capsule is small, r 25 cm and ±57.5 cm, and in 0.6 s grows to r 50 cm and ±120 cm); entering mode 4 (`0x13AD20`) aims it at 0 by 0.05 a tick; the rail step holds it at 2 for the first 0.6 s on a rail (r 70 cm, ±170 cm). In the air it keeps moving toward its last target.
+
+**On catching**: the rail direction is taken the way the velocity runs along it; the speed along it, at least 555.6 cm/s but no more than the speed, becomes the velocity along the rail, its vertical part × 0.1. A moving rail gets told. The **grind stance** `+0x328` from the board bone's axes (X along the board, Y up, Z across) against the rail direction d, θ = atan2(Z·d, X·d): in state 1 (a board press) 1 or 2 by the stance flag; otherwise, without a press: in state 0xC, 3; with the board's Y pointing down, 4 if Z·d < 0 else 3; else 2 beyond 150°, 1 within 30°, 4 below −30°, else 3. With a press: 1 within 90°, else 2. So 1 is a 50-50 nose first, 2 tail first, 3 and 4 the board across the rail. The surface is taken; from the air the jump lands (`rider_land_tricks`), from the ground the sequence ends (`trick_land`). Physics mode 4. From states 0, 4, 5 and 0xB: state 0xD, then the rider faces along the rail (`rail_face`, `0x115358`: in stance 2 its frame turns 180° and the stance flag is set, in 1 the flag is cleared the same way, in 3 or 4 it is cleared and the frame turns −90° or +90° with the model's root turned back the other way, so the board stays across the rail); without a press state 7 (`state_grind_enter`, `0x1326C8`: from the air the catch anims 0x44, 0x46, 0x45 by stance 1/2, 3, 4, else straight to the grind anims 0x12, 0x13, 0x14), with one anim 0x1A or 0x22 and state 1. Otherwise (already on a rail), a change from stance 3 or 4 turns the frame back and faces the rider anew. Last, the rail step's object is set up (`rail_step_enter`, `0x13ADC0`): its yaw `+0x1C` is the rider's forward against the rail, atan2(forward · (rail up × d), forward · d), within ±45°.
+
+## The grind state (`state_grind`, `0x131D30`)
+
+Its object: `+0x00` the rail spin's total, `+0x04` the trick button last held, `+0x08` the rider. Entered (`0x131D08`) with `+0x00` = 0, `+0x04` = −1, `Rider+0x360` = 0, `+0x200` 1/15, `+0x204` 0. The pad word (`player_make_input` for state 7): bit 12 `ResetPath`, 13 a jump press, 14 the jump held, 15/16 boost, bits 17–24 the trick button index (−1 none), 25–30 `RailBalance`, word 1 bits 0–5 `RailSpin`, 6–11 `BoardPress`. Each tick:
+
+1. `ResetPath` resets to the path.
+2. Off the rail (physics mode 1, set by the rail step's post-step): once a rail spin's anim (category 14) has passed marker 0, the sequence goes on (`0x115640`) and the rider falls: state 5 with `RailSpin` held, else 4.
+3. The jump (`0x1162C8`): a press, or on the first tick the jump still held, goes to state 2 (crouching, still grinding); `Rider+0x360` = 1 after the first tick.
+4. A trick button while the trick level's timer `+0x2F0` runs (and Ubers are allowed, `+0xB2C` bit 1): the Uber grind (state 0xC, the button in its object `+0x394`). Otherwise a changed button only shows a hint.
+5. Boost; the **balance** (`0x113F38`): `+0x22C` aims at `RailBalance` at clamp(7 × |stick − balance|, 0.1, 8) / 60 a tick; no crouch; the layer-1 glances and taunts (`0x115B58`, `0x115D48`, cosmetic).
+6. With a rail spin playing (category 14): past its marker 0, `BoardPress` may press (below), else `RailSpin` spins again. Otherwise `BoardPress` may press (`0x1161D0`: only in stance 1 or 2, and on the ground only moving forward: nose (positive, anim 0x18, `+0x330` = 1) or tail (0x20, 2), state 1); `RailSpin` (or `BoardPress` alone) spins; with neither, the grind anim's blend `+0x238` aims at clamp(1.2 × the rail step's offset share `+0x18`, ±1) at 1/15 a tick (at 0 during a landing anim), and the grind anim plays: 0x14 in stance 4, 0x13 in 3, else 0x12. A spin sets the blend's target to 0.
+
+**Rail spins** (`rail_spin`, `0x132060`): a quarter turn of the stance and its anim, the spin total ± π/2, scored as a spin (`0x119918`: the rail kind `trick+0x20` = the stance, then `trick_set_spin` with the total), and the rider faced anew (`0x116930`). With `RailSpin` negative (the total − π/2): 1 → 3 (anim 0x31, the model's root at +90°), 3 → 2 (0x33, −180°, flag set), 2 → 4 (0x35, −90°, flag cleared), 4 → 1 (0x36, 0°); positive (+ π/2): 1 → 4 (0x32, −90°), 4 → 2 (0x36, −180°, flag set), 2 → 3 (0x34, +90°, flag cleared), 3 → 1 (0x33, 0°). Changing the flag negates the grind blend and its target.
+
+**The grind anims** (update kind 5, three-clip lean blend by `+0x238`, negated with the stance flag; `docs/code/anim.md`): 0x12 clips (212, 210, 211) for (negative, centre, positive), 0x13 (215, 213, 214), 0x14 (218, 216, 217); category 15, blend 0.23. Catch anims 0x44, 0x45, 0x46: clips 157, 158, 159 (26 frames), category 10, end behaviour 6. Rail spins 0x31–0x36: clips 219–224 (20, 20, 20, 22, 20, 20 frames; marker 0 at frame 11, 11, 9, 9, 11, 8), category 14, end behaviour 6.
+
+**The AI on a rail** (`ai_grind`, `0x10AED8`): at a jump event (taken and wanted) it presses both jump bits and plans the jump; otherwise its balance is clamp(2 × the rider's side axis z (`+0x1A8`), ±1), pressed beyond 0.1; in stance 1 or 2, unless a rail spin is playing, it holds `RailSpin` the way opposite its planned spin (`+0xE38`: −1 if it is ≥ 0); a speed event with the speed below the desired one − 138.9 boosts. All trick bits read −1.
+
+## The rail step (`rail_step`, `0x13AF28`, physics mode 4)
+
+Its object (machine + 0xB0): `+0x00` the rail direction, `+0x10` the tilt, `+0x14` time on the rail, `+0x18` the offset share, `+0x1C` the yaw, `+0x20` off the rail, `+0x24` the rail's id, `+0x50` the rider. dt = `+0x300` / 60. In state 0xC the yaw is 0. The speed is held to the cap `+0x2E4`. Off (`+0x20` = 1) unless the following finds the rail:
+
+1. The nearest rail point within 300 cm of the board bone: none, and nothing else happens. Otherwise its rail id, the surface, the point and the rail's velocity are taken; a speed factor q = 0.0009 × speed (0.5 below 555.6 cm/s); in the first 0.6 s `+0x25C` = 2.
+2. In reach (`rail_in_reach`): on, time + dt. The rail direction d is the one the velocity (relative to the rail's) runs along. The board's offset from the rail point along the rider's side (`+0x1A0`) is o, along its up u: the rider rises toward the rail along its up by u, at most 1,000 cm/s. The velocity turns toward d at 30/s keeping its speed: v' = 30 dt × |v·d| d + (1 − 30 dt) v, rescaled to |v|. Gravity's part along the rail, −980 × d.z, and boost × 2,450 (× −1 if stopped) along d are added; then the position takes the new velocity.
+3. **The drift**: across the rail by (b × p × 180 − o' × k × m) cm/s along the rider's side, with b the balance `+0x22C` (negated upside down), p = q within 0.5–2, m = 1/q² within 1–4, and k: −5 in the first 0.6 s or on a rail steeper than 0.92 (d.z), otherwise 0.3 (stance 1, 2) or 1.8 (3, 4), doubled on a rail flagged 4, else −1 within 2.5 cm of the rail; then ÷ (1 + 1.65 × a balance stat, `0x149208`). o' is o, held within ±20 when k ≥ 0. So near the rail it is drawn in, and beyond 2.5 cm pushed out unless the balance holds it. Upside down within 20 cm the drift is at least 360 cm/s outward.
+4. **The tilt**: the offset share s = o/70 (stance 3, 4) or o/30, within ±1, kept at `+0x18`; the tilt aims at s × 30° (or 20°), negated upside down, at up to 300 rad/s (at once); the yaw is held within ±40° (or ±20°). The rail's up (`rail_up`, `0x13BD80`): the world up made square to d (flipped to the rider's side), or on a rail steeper than 0.92 one from the rider's up; it becomes the ground normal `+0x370`. The rider turns (`air_orient`, at a fraction 15·w + (1 − w) with w = (forward target · forward)/2 + 1/2, uncapped) toward that up tilted about d by the tilt, and a forward along d turned by the yaw.
+5. Out of reach: a pop of 277.8 cm/s away from the rail (along d when the offset lies mostly along it, or when moving toward the rail, square to the velocity).
+
+**The post-step** (`0x13BFA8`): off the rail, the balance aims at 0 (1/30 a tick) and `rider_ollie(−1)`: no kick but 0.163 cm/s along the up, the jump's start (`trick_takeoff_end`); the body's collisions (`0x13C140`); then still in mode 4, mode 1 (the air). The speed is held to the cap.
+
+**On the rail, the ollie** (`rider_ollie` in mode 4): the kick (crouch² × the speed factor, 361.2–708.4 cm/s) along the rider's up.
+
+## The port
+
+`Board` keeps the rail last found, the step's state (`Grind`: direction, time, tilt, offset share, yaw, grind stance) and the smoothed balance, grind blend and reach; the catch, the reach, the stance, the speed rules, the drift with its balance, the tilt and the frame turning toward the rail (`air_orient`'s rates) are the game's. The player's balance is the stick; the AI's is twice its side axis's z. Departures: the board's axis in the reach and the stance is the board's frame turned by the drawn spin and flip; no moving rails, no rail flag 4 (its doubled push: the port's rails have no flags), no board-bone offset (`+0x9D0`); at a boardslide catch the frame turns whichever quarter brings it nearer the rail; the rail spins, board presses, Uber grinds and the jump to a target are not yet in.
+
+## Functions
+
+| Address | Name | Status | Notes |
+|---|---|---|---|
+| `0x106848` | `rider_catch_rail` | read | Above. |
+| `0x108A48` | `rail_find` | read | The nearest rail in reach, not behind, not mid-grab. |
+| `0x1086B8` | `rail_in_reach` | read | The board's capsule against the rail. |
+| `0x115358` | `rail_face` | read | Faces the rider along the rail by stance. |
+| `0x1326C8` | `state_grind_enter` | read | The catch or grind anim. |
+| `0x13ADC0` | `rail_step_enter` | read | The yaw at the catch. |
+| `0x131D08` | — | read | State 7's entry. |
+| `0x131D30` | `state_grind` | read | State 7. |
+| `0x132770` | — | read | Off the rail: to state 4 or 5. |
+| `0x1162C8` | `rider_rail_jump` | read | To the crouch on a rail. |
+| `0x132620` | `rail_uber_check` | read | A trick button with the trick level's timer: the Uber grind. |
+| `0x113F38` | `rider_aim_balance` | read | The balance's target and rate. |
+| `0x1161D0` | `rider_board_press` | read | Nose or tail press (state 1). |
+| `0x132060` | `rail_spin` | read | A quarter turn of the grind stance. |
+| `0x119918` | `trick_rail_spin` | read | The rail kind, then `trick_set_spin`. |
+| `0x119A38` | — | read | The rail state's sequence restart (keeps the spin total, kind and distance). |
+| `0x115B58` | — | skim | Layer-1 reactions after events (anims 0x13A, 0x13B, 0x13E). |
+| `0x115D48` | — | skim | Layer-1 glances at nearby riders (anims 0x13C–0x141). |
+| `0x13AF28` | `rail_step` | read | Physics mode 4. |
+| `0x13AD20` | — | read | Mode 4's entry: the lean, brake and crouch terms zeroed, `+0x25C` aimed at 0. |
+| `0x13BD80` | `rail_up` | read | The rail's up. |
+| `0x13BFA8` | `rail_post_step` | read | Mode 4's post-step. |
+| `0x10AED8` | `ai_grind` | read | The AI's controls on a rail. |
+| `0x12F730` | `state_fall` | read | State 4: the lean, crouch and brake ease to 0 (catching rails, jumping to targets), then the air idle and state 5. |

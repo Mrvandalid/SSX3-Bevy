@@ -129,6 +129,10 @@ impl Race {
                     if r.board.crash.is_some() {
                         input.jump = false;
                     }
+                    // On a rail it balances by its tilt (`ai_grind`, `0x10AED8`).
+                    if r.board.rail.is_some() {
+                        input.steer = r.board.ai_balance();
+                    }
                     (input, trick_input)
                 }
             };

@@ -156,7 +156,11 @@ pub fn ride(world: &CollisionWorld, course: Course, tuning: &Tuning, max_time: f
     let (mut window_start, mut window_s) = (0.0, 0.0);
     while r.time < max_time {
         pilot.input(&board);
-        let (input, _) = brain.input(&ai, &board);
+        let (mut input, _) = brain.input(&ai, &board);
+        // On a rail the AI balances by its tilt (`ai_grind`).
+        if board.rail.is_some() {
+            input.steer = board.ai_balance();
+        }
         let ev = board.step(&input, world, tuning, DT);
         r.time += DT;
         steps += 1;

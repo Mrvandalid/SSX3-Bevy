@@ -200,11 +200,26 @@ fn choose_clips(ride: Option<Res<Ride>>, mut riders: Query<(&RacerIndex, &mut Cl
         // (`grab_state`), else the air state's (`state_air_input`). Crouching
         // with a prewind, the crouch's clip leans its way (`0x12EE30`).
         let crouch = air::crouch_clip(r.tricks.prewind.0, b.stance());
-        match (r.tricks.anim, r.tricks.air_anim, b.crash) {
+        match (r.tricks.anim, r.tricks.air_anim, b.crash, b.rail) {
             // Down: the crash state's anim (`ssx3_ride::crash`).
-            (_, _, Some(cr)) => c.drive(0x3_0000 | u32::from(cr.anim), cr.clip().clip, cr.time, None, cr.fade),
-            (Some(grab), _, _) if !b.grounded => c.drive(0x1_0000 | grab.clip.clip as u32, grab.clip.clip, grab.time, None, 0.23),
-            (None, Some(play), _) if state.air => {
+            (_, _, Some(cr), _) => c.drive(0x3_0000 | u32::from(cr.anim), cr.clip().clip, cr.time, None, cr.fade),
+            // On a rail (`state_grind`): from the air the catch anim (0x44,
+            // 0x46, 0x45 by stance 1/2, 3, 4), then the grind anim's three
+            // clips by its blend (0x12, 0x13, 0x14; update kind 5).
+            (_, _, None, Some(g)) => {
+                let (catch, grind) = match g.stance {
+                    3 => (159, [215, 213, 214]),
+                    4 => (158, [218, 216, 217]),
+                    _ => (157, [212, 210, 211]),
+                };
+                if g.from_air && g.time < ssx3_ride::board::CATCH_TIME {
+                    c.drive(0x4_0000 | catch as u32, catch, g.time, None, 0.1);
+                } else {
+                    c.start(Motion::Grind(grind), 0.23);
+                }
+            }
+            (Some(grab), _, _, _) if !b.grounded => c.drive(0x1_0000 | grab.clip.clip as u32, grab.clip.clip, grab.time, None, 0.23),
+            (None, Some(play), _, _) if state.air => {
                 let (clip, time, second) = play.clips(r.tricks.rotation.tilt());
                 c.drive(u32::from(play.id), clip, time, second, play.blend());
             }
@@ -221,6 +236,7 @@ fn choose_clips(ride: Option<Res<Ride>>, mut riders: Query<(&RacerIndex, &mut Cl
                 brake: b.brake.value,
                 mirror: b.stance(),
                 overlay: r.tricks.overlay.map(|o| (o.clip, o.time, o.weight)),
+                grind: b.grind_lean.value,
             };
         }
     }
@@ -493,8 +509,12 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>) {
         Some(p) => {
             let you = &ride.race.racers[0];
             let (mut input, tricks) = p.input(&ride.race.course.ai, &you.board);
-            // Like the AI, the autopilot doesn't tap the recover button.
+            // Like the AI, the autopilot doesn't tap the recover button, and
+            // balances on a rail by its tilt.
             input.jump &= you.board.crash.is_none();
+            if you.board.rail.is_some() {
+                input.steer = you.board.ai_balance();
+            }
             (input, if you.board.grounded { tricks } else { ssx3_ride::race::ai_air(p, &you.board, &you.tricks, 0) })
         }
         None => (input.0, input.1),
@@ -568,7 +588,14 @@ fn place_visuals(
         let (feet, nose, up) = pose(&ride, index.0, alpha);
         let nose = (nose - up * nose.dot(up)).normalize_or(nose);
         let racer = &ride.race.racers[index.0];
-        let (feet, nose, up) = trick_frame(feet, nose, up, &racer.tricks, racer.board.stance());
+        // Across a rail the model faces the board's nose, a quarter from the
+        // frame (`rail_face`: +90° in grind stance 3, −90° in 4).
+        let turn = match racer.board.rail.map(|g| g.stance) {
+            Some(3) => std::f32::consts::FRAC_PI_2,
+            Some(4) => -std::f32::consts::FRAC_PI_2,
+            _ => 0.0,
+        };
+        let (feet, nose, up) = trick_frame(feet, nose, up, &racer.tricks, racer.board.stance(), turn);
         // Model space is cm with Z up. In the riding clips the left foot leads
         // along +Y (`ssx3-extract rider-stances`), so +Y is the nose and the
         // rider faces +X, the toe side of a regular stance.
@@ -606,9 +633,9 @@ fn place_visuals(
 /// regular riding switch), the model is drawn turned round on the board, as
 /// the game turns its controller's root (`rider_switch_stance`,
 /// `rider_place`), with its clips mirrored.
-fn trick_frame(feet: Vec3, nose: Vec3, up: Vec3, tricks: &Tricks, stance: bool) -> (Vec3, Vec3, Vec3) {
+fn trick_frame(feet: Vec3, nose: Vec3, up: Vec3, tricks: &Tricks, stance: bool, turn: f32) -> (Vec3, Vec3, Vec3) {
     const MIDDLE: f32 = 0.8;
-    let nose = Quat::from_axis_angle(up, tricks.spin + if stance { std::f32::consts::PI } else { 0.0 }) * nose;
+    let nose = Quat::from_axis_angle(up, tricks.spin + turn + if stance { std::f32::consts::PI } else { 0.0 }) * nose;
     let flip = Quat::from_axis_angle(nose.cross(up).normalize_or(Vec3::X), -tricks.flip);
     let middle = feet + up * MIDDLE;
     (middle - flip * up * MIDDLE, flip * nose, flip * up)

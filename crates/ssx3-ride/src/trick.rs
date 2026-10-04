@@ -568,6 +568,10 @@ impl Tricks {
         if landing.is_some() {
             self.last.clone_from(&landing);
         }
+        // What the board needs of the tricks next step: the drawn rotation
+        // (its axes in the air) and whether a grab forbids a rail.
+        board.drawn = if board.grounded { [0.0; 2] } else { self.rotation.drawn() };
+        board.rail_block = self.anim.is_some_and(|a| a.crashes());
         landing
     }
 
@@ -812,6 +816,17 @@ impl Tricks {
     /// divided by one more than the times the same trick was landed among the
     /// last ten.
     fn land(&mut self, board: &mut Board, into: f32) -> Landing {
+        // On to a rail (`rider_catch_rail`): the jump lands, scored, without
+        // the touchdown's checks; the rail faces the rider.
+        if board.rail.is_none() && let Some(crashed) = self.touch_down(board, into) {
+            return crashed;
+        }
+        self.score_landing(board)
+    }
+
+    /// The touchdown (`air_touchdown`): the drawn spin turns the board, the
+    /// crash checks, switching if backwards, the landing anim. A crash ends it.
+    fn touch_down(&mut self, board: &mut Board, into: f32) -> Option<Landing> {
         let [spin, flip] = self.rotation.drawn();
         board.heading = Quat::from_axis_angle(board.normal, -spin) * board.heading;
         board.ground_spin = self.rotation.landing_spin();
@@ -835,7 +850,7 @@ impl Tricks {
                 0x15D
             };
             self.crash(board, anim);
-            return Landing::Wipeout;
+            return Some(Landing::Wipeout);
         }
         // Landed backwards: the stance turns round (`0x114CC0`, from the touchdown).
         if board.brake.value == 0.0 && board.vel.dot(board.heading) <= -111.111 {
@@ -846,7 +861,7 @@ impl Tricks {
         // ground the hard landing (0x3F, which stops the ground spin); with a
         // ground spin past π rad/s its own (0x42, 0x43); past 1,250 one of
         // three (0x3E); else the soft one (0x3D).
-        board.landing_clip = if board.rail.is_some() || board.charge > 0.0 && into <= 1388.89 {
+        board.landing_clip = if board.charge > 0.0 && into <= 1388.89 {
             None
         } else if into > 2222.22 {
             board.ground_spin = 0.0;
@@ -860,6 +875,11 @@ impl Tricks {
         } else {
             Some(151)
         };
+        None
+    }
+
+    /// Scores a landed jump (`rider_land_tricks`, `trick_sequence_end`).
+    fn score_landing(&mut self, board: &Board) -> Landing {
         // The named combination's bonus joins the points; the repeats are
         // counted among the last ten (`trick_repeats`, `0x1190F0`).
         let mut descriptor = self.descriptor(self.rotation.piece, board, true);
