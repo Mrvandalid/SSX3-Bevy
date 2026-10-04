@@ -7,7 +7,6 @@
 //! does this strongly: with a player who didn't steer, the field took 4:01–4:03
 //! on Snow Jam against a record of 2:57 (`docs/tuning/board.md`).
 
-use glam::Vec3;
 
 use crate::board::{Board, Input, Tuning};
 use crate::collide::{CollisionWorld, RESET};
@@ -84,7 +83,7 @@ impl Race {
         let mut racers = Vec::with_capacity(riders);
         for k in 0..riders {
             let (pos, dir) = course.starts.get(k).copied().unwrap_or_else(|| (course.line.at(0.0), course.line.direction(0.0)));
-            let board = Board::spawn(world, pos + Vec3::Z * 100.0, dir);
+            let board = Board::spawn_below(world, pos, dir, 50.0);
             let control = if player && k == 0 {
                 Control::Player
             } else {
@@ -202,6 +201,7 @@ impl Race {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use glam::Vec3;
     use crate::collide::Builder;
     use crate::line::Line;
 

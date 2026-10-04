@@ -214,6 +214,12 @@ impl Board {
     /// A board at rest on the ground below `pos` (searched from 10 m above to
     /// 100 m below), nose along `heading`. In the air if there is no ground.
     pub fn spawn(world: &CollisionWorld, pos: Vec3, heading: Vec3) -> Self {
+        Board::spawn_below(world, pos, heading, 1000.0)
+    }
+
+    /// As [`Board::spawn`], searching from `above` cm over `pos`: a start slot
+    /// lies on the snow, often under a roof (Snow Jam's press tower is 10 m up).
+    pub fn spawn_below(world: &CollisionWorld, pos: Vec3, heading: Vec3, above: f32) -> Self {
         let mut b = Board {
             pos,
             vel: Vec3::ZERO,
@@ -229,7 +235,7 @@ impl Board {
             lock: 0.0,
             push: 0.0,
         };
-        if let Some(hit) = world.raycast(pos + Vec3::Z * 1000.0, Vec3::NEG_Z, 11_000.0) {
+        if let Some(hit) = world.raycast(pos + Vec3::Z * above, Vec3::NEG_Z, above + 10_000.0) {
             b.pos = hit.point;
             b.normal = hit.normal;
             b.grounded = true;

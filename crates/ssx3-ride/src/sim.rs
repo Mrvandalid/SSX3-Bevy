@@ -130,7 +130,7 @@ pub fn ride(world: &CollisionWorld, course: Course, tuning: &Tuning, max_time: f
     let course_start = course.starts.first().copied();
     let mut pilot = Autopilot::new(course.line);
     let mut board = match course_start {
-        Some((pos, dir)) => Board::spawn(world, pos + Vec3::Z * 100.0, dir),
+        Some((pos, dir)) => Board::spawn_below(world, pos, dir, 50.0),
         None => place(world, &pilot.line, 0.0, 0.0),
     };
     board.start(tuning);

@@ -84,7 +84,7 @@ AI riders' records also have, at −0x56C, the scalar speed (cm/s), and flags at
 
 Measured 2026-10-04 with rails. Location 45 stalled from the grid start until rails came: at 2,118 m the race line leaves the snow and follows the top rail of a bridge over a 30 m gap (`spline_ERA5_railmetal_3003`, which starts flush with the snow), so the AI is meant to grind across. Most resets elsewhere are where they were without rails; a catch changes everything after it, so the counts shift a little either way.
 
-On Snow Jam the game's record is 2:57 (177 s); you took 3:06 with boost and tricks; the AI, slowed by a rider with no input, took 4:01–4:03. `ride-sim --race` (six riders, AI pacing against rider 0) has the winner at 2:58.00 and the field within 1.4 s (2:57.25 and 2.1 s before rails). With the earlier guesses (1,400 gravity, 1.5e-4 drag, 1 cm stick) three courses stalled at gap jumps.
+On Snow Jam the game's record is 2:57 (177 s); you took 3:06 with boost and tricks; the AI, slowed by a rider with no input, took 4:01–4:03. `ride-sim --race` (six riders, AI pacing against rider 0) has the winner at 2:57.35. Until 2026-10-04 the riders were put on the first surface below 10 m above their start slots, which on Snow Jam is the press tower's roof 10 m up, and dropped from it at the start; they now start on the snow at the slots (also under the start structures of locations 11, 35, 42 and 48). With the earlier guesses (1,400 gravity, 1.5e-4 drag, 1 cm stick) three courses stalled at gap jumps.
 
 `cargo test` keeps every course finishing, 6 and 8 with at most 5 resets each (`crates/ssx3-ride/tests/retail_courses.rs`, needs `SSX3_ISO`).
 
