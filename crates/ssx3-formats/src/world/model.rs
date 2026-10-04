@@ -260,6 +260,12 @@ pub fn parse_instance(data: &[u8]) -> Result<Instance> {
     Ok(Instance { id, matrix, model, flags })
 }
 
+/// Texture ids that mark helper geometry, never drawn (`docs/formats/world.md`
+/// §8): 17 on reset planes, reset and trigger volumes, fence collision and
+/// proxies (3,174 instances use nothing else), 137 on particle and effect
+/// emitters and their triggers (780 instances).
+pub const HELPER_TEXTURES: [i16; 2] = [17, 137];
+
 /// A material's texture id (the first field of the 20-byte block); -1 for none.
 pub fn material_texture(data: &[u8]) -> Result<i16> {
     Ok(Reader::new(data, "material").u16_le()? as i16)

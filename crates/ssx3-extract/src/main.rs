@@ -50,6 +50,11 @@ fn main() -> ExitCode {
         ["world-models", ssb] => world_models::run(Path::new(ssb)),
         ["world-alpha", ssb] => world_models::alpha(Path::new(ssb)),
         ["world-collision", ssb] => world_models::collision(Path::new(ssb)),
+        ["world-near", ssb, loc, at, radius] => (|| {
+            let v: Vec<f32> = at.split(',').map(|x| x.trim().parse()).collect::<std::result::Result<_, _>>()?;
+            world_models::near(Path::new(ssb), loc.parse()?, [v[0], v[1], v[2]], radius.parse()?)
+        })(),
+        ["world-helpers", ssb, tex] => (|| world_models::helpers(Path::new(ssb), tex.parse()?))(),
         ["world-splines", ssb, loc] => (|| world_models::splines(Path::new(ssb), loc.parse()?))(),
         ["rider-stances", out, rider] => rider_survey::stances(Path::new(out), rider),
         ["world-near-race", ssb, loc] => (|| world_models::near_race(Path::new(ssb), loc.parse()?))(),

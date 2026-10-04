@@ -184,10 +184,82 @@ pub fn splines(ssb_path: &Path, location: u8) -> Result {
         println!("  {n:>5}  {p}");
     }
     println!("location {location}:");
-    for (t, rid, s) in w.splines.iter().filter(|(t, _, _)| *t == location).take(60) {
+    for (t, rid, s) in w.splines.iter().filter(|(t, _, _)| *t == location) {
         let len: f32 = s.segments.iter().map(|g| g.length).sum();
         let (a, b) = (s.segments.first().map(|g| g.eval(0.0)), s.segments.last().map(|g| g.eval(1.0)));
         println!("  {rid:>5} {:<40} {:>3} segs {:>8.0} cm  {a:?} -> {b:?}", by_id.get(&(*t, *rid)).copied().unwrap_or("?"), s.segments.len(), len);
     }
+    Ok(())
+}
+
+/// `world-near <ssb> <location> <x,y,z> <radius m>`: the location's instances
+/// within `radius` of a game-space point (cm), largest first, with instance and
+/// model names, size, flags and textures. Pipe it through `head` or `grep`.
+pub fn near(ssb_path: &Path, location: u8, at: [f32; 3], radius: f32) -> Result {
+    let w = World::load(&std::fs::read(ssb_path)?, |t| t == location)?;
+    let names = names::Names::parse(&std::fs::read(ssb_path.with_extension("psm"))?, &std::fs::read(ssb_path.with_extension("phm"))?)?;
+    let (inst_names, model_names) = (names.by_id(names::list::INSTANCES), names.by_id(names::list::MODELS));
+    let mut rows = Vec::new();
+    for (_, i) in &w.instances {
+        let pos = [i.matrix[3][0], i.matrix[3][1], i.matrix[3][2]];
+        let d = ((0..3).map(|k| (pos[k] - at[k]).powi(2)).sum::<f32>()).sqrt();
+        if d > radius * 100.0 {
+            continue;
+        }
+        let Some(m) = w.models.get(&i.model) else { continue };
+        let meshes: Vec<_> = m.objects.iter().flat_map(|o| &o.meshes).collect();
+        let verts: usize = meshes.iter().map(|x| x.positions.len()).sum();
+        let tex: Vec<i16> = meshes.iter().map(|x| m.materials.get(x.material).and_then(|id| w.materials.get(id)).copied().unwrap_or(-2)).collect();
+        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for p in meshes.iter().flat_map(|x| &x.positions) {
+            for a in 0..3 {
+                lo[a] = lo[a].min(p[a]);
+                hi[a] = hi[a].max(p[a]);
+            }
+        }
+        let size: Vec<f32> = (0..3).map(|a| ((hi[a] - lo[a]) / 100.0).round()).collect();
+        let big = size.iter().copied().fold(0.0, f32::max);
+        rows.push((big, d, i, verts, size, tex));
+    }
+    rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for (_, d, i, verts, size, tex) in &rows {
+        println!(
+            "{:>4.0} m  {:<44} model {:<40} {verts:>5} verts, size m {size:?}, flags {:#x}, textures {tex:?}, at {:?}",
+            d / 100.0,
+            inst_names.get(&i.id).copied().unwrap_or("?"),
+            model_names.get(&i.model).copied().unwrap_or("?"),
+            i.flags,
+            [i.matrix[3][0], i.matrix[3][1], i.matrix[3][2]].map(|x| (x / 100.0).round())
+        );
+    }
+    Ok(())
+}
+
+/// `world-helpers <ssb> <texture>`: name patterns of the instances whose model
+/// uses `texture`, and of the rest, to tell helper geometry by texture.
+pub fn helpers(ssb_path: &Path, texture: i16) -> Result {
+    let w = World::load(&std::fs::read(ssb_path)?, |_| true)?;
+    let names = names::Names::parse(&std::fs::read(ssb_path.with_extension("psm"))?, &std::fs::read(ssb_path.with_extension("phm"))?)?;
+    let inst_names = names.by_id(names::list::INSTANCES);
+    let pattern = |n: &str| -> String {
+        let n = n.to_ascii_lowercase();
+        let n = n.strip_prefix("mdl_").unwrap_or(&n);
+        // Drop the course code and digits.
+        let n = n.split_once('_').filter(|(c, _)| c.len() <= 5 && c.chars().any(|ch| ch.is_ascii_digit())).map_or(n, |(_, r)| r);
+        n.chars().filter(|c| !c.is_ascii_digit()).collect::<String>().trim_matches('_').to_string()
+    };
+    let (mut with, mut only) = (std::collections::BTreeMap::<String, usize>::new(), 0usize);
+    for (_, i) in &w.instances {
+        let Some(m) = w.models.get(&i.model) else { continue };
+        let tex: Vec<i16> = m.objects.iter().flat_map(|o| &o.meshes).map(|x| m.materials.get(x.material).and_then(|id| w.materials.get(id)).copied().unwrap_or(-2)).collect();
+        if tex.contains(&texture) {
+            *with.entry(pattern(inst_names.get(&i.id).copied().unwrap_or("?"))).or_default() += 1;
+            only += usize::from(tex.iter().all(|&t| t == texture));
+        }
+    }
+    let mut rows: Vec<_> = with.into_iter().collect();
+    rows.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    println!("{} instances use texture {texture} ({only} only it), {} name patterns:", rows.iter().map(|r| r.1).sum::<usize>(), rows.len());
+    println!("{}", rows.iter().take(80).map(|(p, n)| format!("{p}:{n}")).collect::<Vec<_>>().join(", "));
     Ok(())
 }

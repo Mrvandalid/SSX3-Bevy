@@ -1,6 +1,7 @@
-//! Loads `bam.ssb` and spawns the terrain (one mesh per texture) and the
-//! lines (drawn as gizmos every frame): race lines thick, AI lines and other
-//! splines thin. Keys 1, 2 and 3 toggle race lines, AI lines and splines.
+//! Loads `bam.ssb` and spawns the terrain (one mesh per texture), the models
+//! (not helper geometry; cable cars run along their cables) and the lines
+//! (drawn as gizmos every frame): race lines thick, AI lines and other splines
+//! thin. Keys 1, 2 and 3 toggle race lines, AI lines and splines.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::Projection;
@@ -10,7 +11,8 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
-use ssx3_formats::world::{self, mesh, texture};
+use ssx3_formats::world::{self, mesh, names::Names, texture};
+use ssx3_ride::rail::{Rail, Rails};
 
 use crate::Args;
 use crate::flycam::FlyCam;
@@ -22,7 +24,7 @@ impl Plugin for WorldPlugin {
         app.init_gizmo_group::<RaceGizmos>()
             .init_gizmo_group::<crate::rider::SkeletonGizmos>()
             .add_systems(Startup, (load, configure_gizmos, crate::rider::configure_skeleton_gizmos))
-            .add_systems(Update, (toggle_lines, draw_lines, screenshot, crate::rider::toggle_skeleton, crate::rider::draw_skeleton, crate::rider::animate));
+            .add_systems(Update, (toggle_lines, draw_lines, screenshot, move_trams, crate::rider::toggle_skeleton, crate::rider::draw_skeleton, crate::rider::animate));
     }
 }
 
@@ -75,7 +77,7 @@ fn load(
         .collect();
     let lit = args.plain;
 
-    let mut textures = TextureCache::default();
+    let mut textures = TextureCache::new(&w);
     let (mut vertices, mut masked) = (0, 0);
     for m in mesh::tessellate(w.patches.iter().map(|(_, p)| p), args.subdiv) {
         vertices += m.positions.len();
@@ -112,7 +114,11 @@ fn load(
     }
 
     if !args.no_models {
-        spawn_models(&w, &mut commands, &mut meshes, &mut materials, &mut images, &mut textures, lit);
+        let ssb = std::path::Path::new(&args.world);
+        let read = |ext: &str| std::fs::read(ssb.with_extension(ext)).ok();
+        let names = read("psm").zip(read("phm")).and_then(|(psm, phm)| Names::parse(&psm, &phm).ok());
+        let trams = names.as_ref().map(|n| trams(&w, n)).unwrap_or_default();
+        spawn_models(&w, &mut commands, &mut meshes, &mut materials, &mut images, &mut textures, lit, trams);
     }
 
     let mut lines = Lines { show: [true, false, true], ..default() };
@@ -210,20 +216,58 @@ fn load(
     info!("bounds {lo} .. {hi}; {vertices} vertices; {masked} masked materials; loaded in {:.1?}", started.elapsed());
 }
 
-/// Decoded world textures as Bevy images, each made once.
-#[derive(Default)]
-struct TextureCache(std::collections::HashMap<i16, Option<(Handle<Image>, AlphaMode)>>);
+/// What a texture's alpha channel holds (`docs/formats/world.md` §5).
+#[derive(Clone, Copy, PartialEq)]
+enum Alpha {
+    /// At least 95% of the pixels opaque.
+    Opaque,
+    /// A cut-out: between 5% and 95% of the pixels opaque (trees, fences, crowds).
+    Cutout,
+    /// Low alpha all over. On 100 terrain textures (thousands of patches,
+    /// jumps among them) it can't be opacity, since the game draws them solid; on
+    /// a few model-only textures (searchlight beams, glass) it may be.
+    Soft,
+}
+
+/// Decoded world textures as Bevy images, each made once, and the textures
+/// the terrain uses.
+struct TextureCache {
+    images: std::collections::HashMap<i16, Option<(Handle<Image>, Alpha)>>,
+    terrain: std::collections::HashSet<i16>,
+}
 
 impl TextureCache {
+    fn new(w: &world::World) -> Self {
+        TextureCache { images: Default::default(), terrain: w.patches.iter().map(|(_, p)| p.texture).collect() }
+    }
+
+    /// The image and how to blend it: cut-outs are masked; soft alpha is
+    /// ignored on any texture the terrain uses, and masked (so mostly hidden)
+    /// on the rest, as before.
     fn get(&mut self, id: i16, w: &world::World, images: &mut Assets<Image>) -> Option<(Handle<Image>, AlphaMode)> {
-        self.0
+        let (handle, alpha) = self
+            .images
             .entry(id)
             .or_insert_with(|| {
                 let t = texture::decode(w.textures.get(&u32::try_from(id).ok()?)?).ok()?;
-                let alpha = if t.rgba.chunks_exact(4).any(|px| px[3] < 250) { AlphaMode::Mask(0.5) } else { AlphaMode::Opaque };
+                let opaque = t.rgba.chunks_exact(4).filter(|px| px[3] > 240).count() as f32 / (t.rgba.len() / 4).max(1) as f32;
+                let alpha = if opaque >= 0.95 {
+                    Alpha::Opaque
+                } else if opaque > 0.05 {
+                    Alpha::Cutout
+                } else {
+                    Alpha::Soft
+                };
                 Some((images.add(to_image(t)), alpha))
             })
-            .clone()
+            .clone()?;
+        let mode = match alpha {
+            Alpha::Opaque => AlphaMode::Opaque,
+            Alpha::Cutout => AlphaMode::Mask(0.5),
+            Alpha::Soft if self.terrain.contains(&id) => AlphaMode::Opaque,
+            Alpha::Soft => AlphaMode::Mask(0.5),
+        };
+        Some((handle, mode))
     }
 }
 
@@ -241,9 +285,70 @@ fn game_matrix(m: &[[f32; 4]; 4]) -> Mat4 {
 /// A model's meshes, ready to spawn: one entry per mesh.
 type ModelPieces = Vec<(Handle<Mesh>, Handle<StandardMaterial>)>;
 
-/// Spawns every instance of the loaded locations. Each model's meshes are built
-/// once, with the object hierarchy baked in, in Bevy axes; an instance is an
-/// entity whose transform is the game matrix moved into Bevy axes.
+/// A cable car running along its cable: the cable, where the car is on it
+/// (cm) and which way it goes, and the car's offset from the cable (Bevy space).
+#[derive(Component)]
+struct Tram {
+    cable: Rail,
+    s: f32,
+    dir: f32,
+    offset: Vec3,
+}
+
+/// Cable-car speed along the cable (cm/s): a guess, not measured.
+const TRAM_SPEED: f32 = 600.0;
+
+/// The cable cars (`tramlores`, `tramwindy` instances) by instance id, each on
+/// the nearest tram or gondola spline of its location within 20 m. Location 8
+/// has no tram splines: its two cars hang under the two `GondolaRail` cables.
+fn trams(w: &world::World, names: &Names) -> std::collections::HashMap<world::model::ObjectId, Tram> {
+    let (inst_names, spline_names) = (names.by_id(world::names::list::INSTANCES), names.by_id(world::names::list::SPLINES));
+    let cables: Vec<Rail> = w
+        .splines
+        .iter()
+        .filter_map(|(loc, rid, s)| {
+            let name = spline_names.get(&(*loc, *rid))?.to_ascii_lowercase();
+            (name.contains("tram") || name.contains("gondola")).then(|| {
+                let points = s.segments.iter().flat_map(|seg| (0..16).map(move |k| Vec3::from(seg.eval(k as f32 / 16.0)))).collect();
+                Rail::new(name, *loc, points)
+            })
+        })
+        .collect();
+    let index = Rails::new(cables);
+    let mut out = std::collections::HashMap::new();
+    for (k, (loc, inst)) in w.instances.iter().enumerate() {
+        let Some(name) = inst_names.get(&inst.id).map(|n| n.to_ascii_lowercase()) else { continue };
+        if !name.contains("tramlores") && !name.contains("tramwindy") {
+            continue;
+        }
+        let pos = Vec3::new(inst.matrix[3][0], inst.matrix[3][1], inst.matrix[3][2]);
+        let Some(hit) = index.nearest(pos, 2000.0).filter(|h| index.rails[h.rail].location == *loc) else { continue };
+        let offset = to_bevy(pos.to_array()) - to_bevy(hit.point.to_array());
+        // Cars on neighbouring cables travel opposite ways, as on an aerial tramway.
+        let dir = if k % 2 == 0 { 1.0 } else { -1.0 };
+        out.insert(inst.id, Tram { cable: index.rails[hit.rail].clone(), s: hit.s, dir, offset });
+    }
+    out
+}
+
+fn move_trams(time: Res<Time>, mut trams: Query<(&mut Tram, &mut Transform)>) {
+    for (mut tram, mut t) in &mut trams {
+        let len = tram.cable.length();
+        let mut s = tram.s + tram.dir * TRAM_SPEED * time.delta_secs();
+        if !(0.0..=len).contains(&s) {
+            tram.dir = -tram.dir;
+            s = s.clamp(0.0, len);
+        }
+        tram.s = s;
+        t.translation = to_bevy(tram.cable.at(s).to_array()) + tram.offset;
+    }
+}
+
+/// Spawns every instance of the loaded locations, except helper geometry
+/// ([`world::model::HELPER_TEXTURES`]). Each model's meshes are built once,
+/// with the object hierarchy baked in, in Bevy axes; an instance is an entity
+/// whose transform is the game matrix moved into Bevy axes.
+#[allow(clippy::too_many_arguments)]
 fn spawn_models(
     w: &world::World,
     commands: &mut Commands,
@@ -252,6 +357,7 @@ fn spawn_models(
     images: &mut Assets<Image>,
     textures: &mut TextureCache,
     lit: bool,
+    mut trams: std::collections::HashMap<world::model::ObjectId, Tram>,
 ) {
     use std::collections::HashMap;
     let (axes, axes_inv) = (axes(), axes().inverse());
@@ -276,6 +382,10 @@ fn spawn_models(
                 let to_bevy_space = axes * to_model;
                 let normal_matrix = Mat3::from_mat4(to_bevy_space).inverse().transpose();
                 for m in obj.meshes.iter().filter(|m| !m.indices.is_empty()) {
+                    let tex_id = model.materials.get(m.material).and_then(|id| w.materials.get(id)).copied().unwrap_or(-1);
+                    if world::model::HELPER_TEXTURES.contains(&tex_id) {
+                        continue;
+                    }
                     let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
                     let pos: Vec<[f32; 3]> = m.positions.iter().map(|&p| to_bevy_space.transform_point3(Vec3::from(p)).to_array()).collect();
                     let nrm: Vec<[f32; 3]> = m.normals.iter().map(|&n| (normal_matrix * Vec3::from(n)).normalize_or_zero().to_array()).collect();
@@ -283,7 +393,6 @@ fn spawn_models(
                     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, nrm);
                     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, m.uvs.clone());
                     mesh.insert_indices(Indices::U32(m.indices.clone()));
-                    let tex_id = model.materials.get(m.material).and_then(|id| w.materials.get(id)).copied().unwrap_or(-1);
                     let material = material_cache
                         .entry(tex_id)
                         .or_insert_with(|| {
@@ -310,12 +419,19 @@ fn spawn_models(
             }
             out
         });
+        if pieces.is_empty() {
+            continue;
+        }
         let transform = Transform::from_matrix(axes * game_matrix(&inst.matrix) * axes_inv);
-        commands.spawn((transform, Visibility::default())).with_children(|c| {
+        let mut e = commands.spawn((transform, Visibility::default()));
+        e.with_children(|c| {
             for (mesh, material) in pieces.iter() {
                 c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone())));
             }
         });
+        if let Some(tram) = trams.remove(&inst.id) {
+            e.insert(tram);
+        }
         spawned += 1;
         parts += pieces.len();
     }

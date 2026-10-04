@@ -75,7 +75,7 @@ A shape-style block (see [ssh.md](ssh.md)) with a **128-byte header**: the usual
 - **4-bit (most textures):** swizzled as PSMT4 data uploaded as 32-bit. `gs::unswizzle4` emulates GS memory, writing the bytes as PSMCT32 and reading them back as PSMT4, using the GS block and column tables. The 32-bit upload rectangle depends on the size (128×128 → 64×32, 128×64 → 32×32) and is found by checking which one covers exactly the texture's memory. 16×16 is smaller than a GS block, fits no rectangle, and is stored linearly.
 - **8-bit:** PSMT8 swizzle as in [ssh.md](ssh.md) §5, with CSM1 palettes.
 - **32-bit:** linear RGBA. Lightmaps are all 32-bit (128×128, 64×64, 32×32): atlases of small per-patch tiles.
-- **Alpha:** 0–0x80 scales to 0–255.
+- **Alpha:** 0–0x80 scales to 0–255. **It isn't always opacity.** 100 of the 331 terrain textures have low alpha all over (60–90% of pixels below 16, none opaque); texture 700 alone covers 1,327 patches. Drawn as opacity, they leave holes in the courses where the game shows solid snow, among them the kickers between the chevron fences below Snow Jam's start, which carry orange markings. The collision always had them. Only one terrain texture (307, on 7 patches) is a real cut-out, with half its pixels opaque. What the soft alpha does on the PS2 (a blend with the lightmap, a shine mask) is open. The viewer draws terrain opaque, masks textures with 5–95% opaque pixels (fences, crowds, tree cut-outs: 111 model textures) and keeps masking soft-alpha textures used only by models (searchlight beams, glass).
 
 Sizes run from 16×16 to 256×256, and 32-bit textures can carry mipmaps after the base level.
 
@@ -123,7 +123,9 @@ Strips alternate winding. Long meshes continue across packets without repeating 
 
 **Material** (20 bytes): i16 texture id, then fields not yet understood.
 
-**Hidden helper geometry:** texture 17 is a 16×16 solid orange at about 30% opacity. It's the most used texture (1,130 model meshes), on flat 49 m planes and boxes along the courses, matching the `…Reset_Plane…CollideModel` names in `bam.psm`. These look like collision and reset volumes the game doesn't draw, and the viewer's alpha mask already hides them. Bit 16 of the instance word at 0x90 marks trees (1,203 instances of 90 bark and pine models).
+**Hidden helper geometry:** texture 17 is a 16×16 solid orange at about 30% opacity, on 3,178 instances (3,174 use nothing else) named as helpers: `Reset_Plane` (over 1,400 with the variants), `resetvolumes`, `bcvolume`, `fence_collision`, `fenceproxy`, `RaceRideState` (the 68 × 38 × 13 m box around Snow Jam's grid), `impacttrigger`, `startmode_collide`. Texture 137 marks 780 particle and effect emitters and their triggers (`seqpop`, `snowwind`, `seqgush`, `startfireTrig`, a 71 × 67 m vertical plane at Snow Jam's start). The viewer skips meshes with either texture (`world::model::HELPER_TEXTURES`); survey: `ssx3-extract world-helpers <ssb> <texture>`. Bit 16 of the instance word at 0x90 marks trees (1,203 instances of 90 bark and pine models).
+
+**Cable cars:** `tramlores` and `tramwindy` instances. Some courses have splines of the same name; location 8 has none, and its two cars hang about 9 m under the two `GondolaRail` splines (the cables, 316 m, 5 m apart). In the game a car runs along its cable; the viewer moves each car along the nearest tram or gondola spline of its location, keeping its offset, at a guessed 6 m/s, turning at the ends, neighbouring cars in opposite directions. Speed, pauses and the real path are not measured.
 
 ## 9. Collision (kind 12)
 
