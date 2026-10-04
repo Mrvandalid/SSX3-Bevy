@@ -3,8 +3,10 @@
 //! (stream index). Spec: `docs/formats/world.md`.
 
 pub mod aip;
+pub mod collision;
 pub mod mesh;
 pub mod model;
+pub mod names;
 pub mod patch;
 pub mod ssb;
 pub mod spline;
@@ -29,6 +31,8 @@ pub struct World {
     /// Models and material texture ids by `(location, id)`.
     pub models: HashMap<model::ObjectId, model::Model>,
     pub materials: HashMap<model::ObjectId, i16>,
+    /// Collision meshes by `(location, id)`, kept for every location like models.
+    pub collision: HashMap<model::ObjectId, collision::Collision>,
     /// Models that failed to parse, with the reason.
     pub model_errors: Vec<(model::ObjectId, String)>,
     /// Texture blocks by resource id, still encoded (decode with [`texture::decode`]).
@@ -61,6 +65,9 @@ impl World {
                     ssb::kind::MATERIALS => {
                         w.materials.insert((b.track, b.rid), model::material_texture(b.data)?);
                     }
+                    ssb::kind::COLLISION => {
+                        w.collision.insert((b.track, b.rid), collision::parse(b.data)?);
+                    }
                     ssb::kind::TEXTURES => {
                         w.textures.insert(b.rid, b.data.to_vec());
                     }
@@ -75,6 +82,29 @@ impl World {
     }
 }
 
+/// The world's files, read straight from the disc image.
+pub struct Files {
+    pub ssb: Vec<u8>,
+    pub psm: Vec<u8>,
+    pub phm: Vec<u8>,
+}
+
+impl Files {
+    /// Reads `bam.ssb`, `bam.psm` and `bam.phm` out of `DATA/WORLDS/BAM.BIG` on the ISO.
+    pub fn from_iso(iso_path: &std::path::Path) -> Result<Self> {
+        let mut iso = crate::iso::Iso::open(std::io::BufReader::new(std::fs::File::open(iso_path)?))?;
+        let e = iso.find("DATA/WORLDS/BAM.BIG")?.ok_or_else(|| crate::bad("iso", "no DATA/WORLDS/BAM.BIG"))?;
+        let first = iso.read_range(&e, 0, 16)?;
+        let header = iso.read_range(&e, 0, crate::big::header_len(&first)?)?;
+        let members = crate::big::parse_index(&header)?.members;
+        let mut read = |ext: &str| -> Result<Vec<u8>> {
+            let m = members.iter().find(|m| m.name.ends_with(ext)).ok_or_else(|| crate::bad("big", format!("no {ext} in BAM.BIG")))?;
+            iso.read_range(&e, m.offset.into(), m.size as usize)
+        };
+        Ok(Files { ssb: read(".ssb")?, psm: read(".psm")?, phm: read(".phm")? })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     /// Every model parses, every instance names an existing model, and every
@@ -82,12 +112,8 @@ mod tests {
     #[test]
     fn retail_models_resolve() {
         let Some(path) = crate::test_data::iso_path() else { return };
-        let mut iso = crate::iso::Iso::open(std::io::BufReader::new(std::fs::File::open(path).unwrap())).unwrap();
-        let e = iso.find("DATA/WORLDS/BAM.BIG").unwrap().unwrap();
-        let first = iso.read_range(&e, 0, 16).unwrap();
-        let header = iso.read_range(&e, 0, crate::big::header_len(&first).unwrap()).unwrap();
-        let m = crate::big::parse_index(&header).unwrap().members.into_iter().find(|m| m.name.ends_with(".ssb")).unwrap();
-        let w = super::World::load(&iso.read_range(&e, m.offset.into(), m.size as usize).unwrap(), |_| true).unwrap();
+        let files = super::Files::from_iso(&path).unwrap();
+        let w = super::World::load(&files.ssb, |_| true).unwrap();
         assert!(w.model_errors.is_empty(), "{} models failed, e.g. {:?}", w.model_errors.len(), &w.model_errors[..w.model_errors.len().min(3)]);
         let missing = w.instances.iter().filter(|(_, i)| !w.models.contains_key(&i.model)).count();
         assert_eq!(missing, 0, "instances with no model");
@@ -95,5 +121,25 @@ mod tests {
         assert_eq!(no_material, 0, "material references with no material");
         let triangles: usize = w.models.values().flat_map(|m| &m.objects).flat_map(|o| &o.meshes).map(|m| m.indices.len() / 3).sum();
         assert!(triangles > 100_000, "{triangles}");
+
+        // Every collision block names its instance, and its hull lies inside
+        // that instance's model (model space, 50 cm slack).
+        let names = super::names::Names::parse(&files.psm, &files.phm).unwrap();
+        let owners = super::names::collision_instances(&names);
+        assert_eq!(owners.len(), w.collision.len());
+        let instances: std::collections::HashMap<_, _> = w.instances.iter().map(|(_, i)| (i.id, i)).collect();
+        let (mut hulls, mut inside) = (0, 0);
+        for (cid, c) in &w.collision {
+            let model = &w.models[&instances[&owners[cid]].model];
+            let points = || model.objects.iter().flat_map(|o| &o.meshes).flat_map(|m| &m.positions);
+            let lo: [f32; 3] = std::array::from_fn(|k| points().map(|p| p[k]).fold(f32::MAX, f32::min) - 50.0);
+            let hi: [f32; 3] = std::array::from_fn(|k| points().map(|p| p[k]).fold(f32::MIN, f32::max) + 50.0);
+            if c.meshes.iter().all(|m| m.vertices.is_empty()) {
+                continue;
+            }
+            hulls += 1;
+            inside += usize::from(c.meshes.iter().flat_map(|m| &m.vertices).all(|v| (0..3).all(|k| v[k] >= lo[k] && v[k] <= hi[k])));
+        }
+        assert!(inside * 1000 >= hulls * 999, "{inside} of {hulls} hulls inside their models");
     }
 }

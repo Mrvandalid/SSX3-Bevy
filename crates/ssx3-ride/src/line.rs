@@ -1,0 +1,203 @@
+//! Lines to ride: a location's race line as one polyline, and an autopilot
+//! that steers a board along any line (the start of AI riders, and a way to
+//! test the physics on the real courses without a player).
+
+use glam::Vec3;
+use ssx3_formats::world::aip;
+
+use crate::board::{Board, Input, flatten};
+
+/// A polyline with distances along it (cm).
+#[derive(Debug, Clone)]
+pub struct Line {
+    pub points: Vec<Vec3>,
+    /// `along[i]`: distance from the start to `points[i]`.
+    pub along: Vec<f32>,
+}
+
+impl Line {
+    pub fn new(points: Vec<Vec3>) -> Self {
+        let mut along = Vec::with_capacity(points.len());
+        let mut d = 0.0;
+        for (i, p) in points.iter().enumerate() {
+            if i > 0 {
+                d += p.distance(points[i - 1]);
+            }
+            along.push(d);
+        }
+        Line { points, along }
+    }
+
+    pub fn length(&self) -> f32 {
+        self.along.last().copied().unwrap_or(0.0)
+    }
+
+    /// The point `s` cm along the line, clamped to its ends.
+    pub fn at(&self, s: f32) -> Vec3 {
+        let Some(&last) = self.points.last() else { return Vec3::ZERO };
+        let i = self.along.partition_point(|&a| a <= s);
+        if i == 0 {
+            return self.points[0];
+        }
+        if i >= self.points.len() {
+            return last;
+        }
+        let (a, b) = (self.along[i - 1], self.along[i]);
+        let k = if b > a { (s - a) / (b - a) } else { 0.0 };
+        self.points[i - 1].lerp(self.points[i], k)
+    }
+
+    /// The unit direction of the line at `s`.
+    pub fn direction(&self, s: f32) -> Vec3 {
+        (self.at(s + 200.0) - self.at(s - 200.0)).normalize_or(Vec3::X)
+    }
+
+    /// The distance along the line of the point closest to `p`, searching
+    /// within `window` cm of `hint`.
+    pub fn project(&self, p: Vec3, hint: f32, window: f32) -> f32 {
+        let lo = self.along.partition_point(|&a| a < hint - window).saturating_sub(1);
+        let hi = self.along.partition_point(|&a| a <= hint + window).min(self.points.len().saturating_sub(1));
+        let mut best = (f32::MAX, hint.clamp(0.0, self.length()));
+        for i in lo..hi {
+            let (a, b) = (self.points[i], self.points[i + 1]);
+            let ab = b - a;
+            let k = if ab.length_squared() > 0.0 { ((p - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
+            let d = p.distance_squared(a + ab * k);
+            if d < best.0 {
+                best = (d, self.along[i] + k * (self.along[i + 1] - self.along[i]));
+            }
+        }
+        best.1
+    }
+}
+
+/// A race: the line to ride and where the finish is on it.
+#[derive(Debug, Clone)]
+pub struct Course {
+    pub line: Line,
+    /// Distance along the line to the finish (cm). The line runs on past it.
+    pub finish: f32,
+}
+
+/// A location's race line as one polyline. It starts with the piece farthest
+/// from the finish; each next piece starts within 10 m of the last one's end
+/// (gaps reach 5.5 m) and is closer to the finish by at least half the last
+/// one's length. (A piece's distance to the finish drops by 75–95% of its 3D
+/// length to the next, not by all of it, so the distances are not exact
+/// enough to chain on.) Where the line branches near the finish, the nearest
+/// branch is taken. The finish lies on the last piece, at its distance to the
+/// finish from its start.
+pub fn race_line(paths: &aip::Paths) -> Option<Course> {
+    let pieces: Vec<(&aip::Path, Line)> =
+        paths.track.iter().filter(|p| p.points.len() >= 2).map(|p| (p, Line::new(p.points.iter().map(|&q| Vec3::from(q)).collect()))).collect();
+    let start = (0..pieces.len()).max_by(|&a, &b| pieces[a].0.to_finish.total_cmp(&pieces[b].0.to_finish))?;
+    let mut points = pieces[start].1.points.clone();
+    let mut used = vec![false; pieces.len()];
+    // `offset`: where the current piece starts along the line; `drawn`: the line's length so far.
+    let (mut at, mut offset, mut drawn) = (start, 0.0, pieces[start].1.length());
+    loop {
+        used[at] = true;
+        let end = *points.last().unwrap();
+        let limit = pieces[at].0.to_finish - pieces[at].1.length() * 0.5;
+        let gap = |i: usize| pieces[i].1.points[0].distance(end);
+        let fits = |i: usize| !used[i] && gap(i) < 1000.0 && pieces[i].0.to_finish < limit;
+        let Some(next) = (0..pieces.len()).filter(|&i| fits(i)).min_by(|&a, &b| gap(a).total_cmp(&gap(b))) else { break };
+        offset = drawn;
+        for &p in pieces[next].1.points.iter().skip(1) {
+            drawn += p.distance(*points.last().unwrap());
+            points.push(p);
+        }
+        at = next;
+    }
+    let line = Line::new(points);
+    let finish = (offset + pieces[at].0.to_finish.min(pieces[at].1.length())).min(line.length());
+    Some(Course { line, finish })
+}
+
+/// The race of `location` (its path block with id 0), if it has one.
+pub fn course(w: &ssx3_formats::world::World, location: u8) -> Option<Course> {
+    let (_, _, paths) = w.paths.iter().find(|(loc, rid, p)| *loc == location && *rid == 0 && !p.track.is_empty())?;
+    race_line(paths)
+}
+
+/// Steers a board along a line: aims at a point ahead on the line and tucks
+/// when it's pointing the right way.
+#[derive(Debug, Clone)]
+pub struct Autopilot {
+    pub line: Line,
+    /// Progress along the line (cm).
+    pub s: f32,
+    /// Look-ahead: this far, plus `ahead_time` seconds at the current speed (cm, s).
+    pub ahead: f32,
+    pub ahead_time: f32,
+    /// Steering per radian of heading error.
+    pub gain: f32,
+}
+
+impl Autopilot {
+    pub fn new(line: Line) -> Self {
+        Autopilot { line, s: 0.0, ahead: 1000.0, ahead_time: 0.6, gain: 2.5 }
+    }
+
+    pub fn input(&mut self, b: &Board) -> Input {
+        self.s = self.line.project(b.pos, self.s, 5000.0);
+        let target = self.line.at(self.s + self.ahead + b.speed() * self.ahead_time);
+        let up = if b.grounded { b.normal } else { Vec3::Z };
+        let (Some(want), Some(h)) = (flatten(target - b.pos, up), flatten(b.heading, up)) else { return Input::default() };
+        // Riding backwards, the board's tail leads.
+        let h = if b.vel.dot(h) < 0.0 { -h } else { h };
+        // Positive when the target is to the left (counter-clockwise about `up`).
+        let error = h.cross(want).dot(up).atan2(h.dot(want));
+        let steer = if b.grounded { (-error * self.gain).clamp(-1.0, 1.0) } else { 0.0 };
+        Input { steer, tuck: if error.abs() < 0.25 { 1.0 } else { 0.0 }, ..Input::default() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_lookup_and_projection() {
+        let l = Line::new(vec![Vec3::ZERO, Vec3::new(100.0, 0.0, 0.0), Vec3::new(100.0, 100.0, 0.0)]);
+        assert_eq!(l.length(), 200.0);
+        assert!(l.at(150.0).distance(Vec3::new(100.0, 50.0, 0.0)) < 1e-4);
+        assert!(l.at(-5.0) == Vec3::ZERO && l.at(500.0) == Vec3::new(100.0, 100.0, 0.0));
+        assert!((l.project(Vec3::new(60.0, -30.0, 5.0), 0.0, 1000.0) - 60.0).abs() < 1e-3);
+        assert!((l.project(Vec3::new(130.0, 70.0, 0.0), 0.0, 1000.0) - 170.0).abs() < 1e-3);
+    }
+
+    /// On a wide 12° slope, the autopilot rides an S-shaped line within a few metres.
+    #[test]
+    fn autopilot_follows_a_curving_line() {
+        use crate::board::Tuning;
+        use crate::collide::Builder;
+        let (s, c) = 12f32.to_radians().sin_cos();
+        let h = 200_000.0;
+        let p = |x: f32, y: f32| Vec3::new(x * c, y, -x * s);
+        let mut b = Builder::default();
+        b.add_mesh(&[p(-h, -h), p(h, -h), p(h, h), p(-h, h)], None, [[0, 1, 2], [0, 2, 3]], 0, 0, 0);
+        let w = b.build(4000.0);
+        let points: Vec<Vec3> = (0..=300).map(|i| {
+            let x = i as f32 * 400.0;
+            p(x, 3000.0 * (x / 15_000.0).sin())
+        }).collect();
+        let mut pilot = Autopilot::new(Line::new(points));
+        let t = Tuning::default();
+        let mut board = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        let mut worst: f32 = 0.0;
+        for _ in 0..60 * 120 {
+            let input = pilot.input(&board);
+            board.step(&input, &w, &t, 1.0 / 60.0);
+            let off = board.pos.distance(pilot.line.at(pilot.s));
+            if pilot.s > 3000.0 {
+                worst = worst.max(off);
+            }
+            if pilot.s >= pilot.line.length() - 100.0 {
+                break;
+            }
+        }
+        assert!(pilot.s >= pilot.line.length() - 2000.0, "only {:.0} of {:.0} cm", pilot.s, pilot.line.length());
+        assert!(worst < 600.0, "strayed {worst:.0} cm from the line");
+    }
+}

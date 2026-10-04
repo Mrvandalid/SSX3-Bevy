@@ -1,0 +1,186 @@
+//! Rides a line with the autopilot and reports how it went: the physics and
+//! the collision checked against a whole real course, with no player.
+
+use glam::Vec3;
+
+use crate::board::{Board, Events, Input, Tuning};
+use crate::collide::CollisionWorld;
+use crate::line::{Autopilot, Course, Line};
+
+/// The step the game crate uses too.
+pub const DT: f32 = 1.0 / 60.0;
+
+/// Why the rider was put back on the line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reset {
+    /// Under 1.5 m/s for 3 s.
+    Stuck,
+    /// More than 40 m from the line for 2 s.
+    Lost,
+    /// In the air for 10 s.
+    Fell,
+    /// Less than 10 m of progress in 10 s.
+    NoProgress,
+}
+
+#[derive(Debug, Clone)]
+pub struct Report {
+    /// Distance to the finish along the line, and how far along it the rider got (cm).
+    pub length: f32,
+    pub progress: f32,
+    pub finished: bool,
+    /// Seconds ridden.
+    pub time: f32,
+    /// cm/s.
+    pub mean_speed: f32,
+    pub max_speed: f32,
+    /// Times the board left the ground without an ollie, and the longest air (s).
+    pub launches: usize,
+    pub longest_air: f32,
+    /// Wall contacts faster than 3 m/s into the wall.
+    pub walls: usize,
+    /// `(progress, position, reason)` for each reset.
+    pub resets: Vec<(f32, Vec3, Reset)>,
+}
+
+impl std::fmt::Display for Report {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        writeln!(
+            f,
+            "{} {:.0} of {:.0} m in {:.1} s; speed mean {:.1} m/s, max {:.1} m/s; {} launches, longest air {:.2} s; {} wall hits; {} resets",
+            if self.finished { "finished:" } else { "stopped:" },
+            self.progress / 100.0,
+            self.length / 100.0,
+            self.time,
+            self.mean_speed / 100.0,
+            self.max_speed / 100.0,
+            self.launches,
+            self.longest_air,
+            self.walls,
+            self.resets.len()
+        )?;
+        for (s, p, why) in &self.resets {
+            writeln!(f, "  {why:?} at {:.0} m, game position ({:.0}, {:.0}, {:.0})", s / 100.0, p.x, p.y, p.z)?;
+        }
+        Ok(())
+    }
+}
+
+/// A board on the line `s` cm along, nose along it, moving at `speed`.
+pub fn place(world: &CollisionWorld, line: &Line, s: f32, speed: f32) -> Board {
+    let dir = line.direction(s);
+    let mut b = Board::spawn(world, line.at(s) + Vec3::Z * 200.0, dir);
+    b.vel = b.heading * speed;
+    b
+}
+
+/// One step of a ride, for logging.
+pub struct Sample<'a> {
+    /// Seconds since the start.
+    pub time: f32,
+    /// Progress along the line (cm).
+    pub s: f32,
+    pub board: &'a Board,
+    pub input: Input,
+    pub events: Events,
+}
+
+impl Sample<'_> {
+    /// The CSV columns [`Sample::csv`] writes. Units: s, cm, cm/s.
+    pub const CSV_HEADER: &'static str = "t,s,x,y,z,vx,vy,vz,speed,grounded,air,nz,surface,steer,tuck,wall";
+
+    /// One CSV row: time, progress along the line, position, velocity, speed,
+    /// grounded, air time, ground normal Z, surface, steer, tuck, and the
+    /// speed into a wall (0 if none).
+    pub fn csv(&self) -> String {
+        let (b, p, v) = (self.board, self.board.pos, self.board.vel);
+        format!(
+            "{:.4},{:.0},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{},{:.3},{:.3},{},{:.2},{:.2},{:.0}",
+            self.time,
+            self.s,
+            p.x,
+            p.y,
+            p.z,
+            v.x,
+            v.y,
+            v.z,
+            b.speed(),
+            u8::from(b.grounded),
+            b.air_time,
+            b.normal.z,
+            b.surface,
+            self.input.steer,
+            self.input.tuck,
+            self.events.wall.unwrap_or(0.0)
+        )
+    }
+}
+
+/// Rides `course` from its start to the finish, for at most `max_time`
+/// seconds. `log` sees every step.
+pub fn ride(world: &CollisionWorld, course: Course, tuning: &Tuning, max_time: f32, mut log: impl FnMut(&Sample)) -> Report {
+    let length = course.finish;
+    let mut pilot = Autopilot::new(course.line);
+    let mut board = place(world, &pilot.line, 0.0, 0.0);
+    let mut r = Report {
+        length,
+        progress: 0.0,
+        finished: false,
+        time: 0.0,
+        mean_speed: 0.0,
+        max_speed: 0.0,
+        launches: 0,
+        longest_air: 0.0,
+        walls: 0,
+        resets: Vec::new(),
+    };
+    let (mut slow, mut lost, mut speed_sum, mut steps) = (0.0, 0.0, 0.0, 0usize);
+    // Progress at the start of the current 10 s window.
+    let (mut window_start, mut window_s) = (0.0, 0.0);
+    while r.time < max_time {
+        let input = pilot.input(&board);
+        let ev = board.step(&input, world, tuning, DT);
+        r.time += DT;
+        steps += 1;
+        let speed = board.speed();
+        speed_sum += speed;
+        r.max_speed = r.max_speed.max(speed);
+        r.launches += usize::from(ev.launched);
+        r.longest_air = r.longest_air.max(board.air_time);
+        r.walls += usize::from(ev.wall.is_some_and(|v| v > 300.0));
+        r.progress = r.progress.max(pilot.s);
+        log(&Sample { time: r.time, s: pilot.s, board: &board, input, events: ev });
+        if pilot.s >= length {
+            r.finished = true;
+            break;
+        }
+        slow = if speed < 150.0 { slow + DT } else { 0.0 };
+        lost = if board.pos.distance(pilot.line.at(pilot.s)) > 4000.0 { lost + DT } else { 0.0 };
+        let reset = if board.air_time > 10.0 {
+            Some(Reset::Fell)
+        } else if slow > 3.0 {
+            Some(Reset::Stuck)
+        } else if lost > 2.0 {
+            Some(Reset::Lost)
+        } else if r.time - window_start > 10.0 {
+            let stalled = pilot.s - window_s < 1000.0;
+            (window_start, window_s) = (r.time, pilot.s);
+            stalled.then_some(Reset::NoProgress)
+        } else {
+            None
+        };
+        if let Some(why) = reset {
+            r.resets.push((pilot.s, board.pos, why));
+            if pilot.s + 500.0 >= pilot.line.length() {
+                break;
+            }
+            // Back on the line a little further on, so a dead end can't hold it forever.
+            pilot.s = (pilot.s + 500.0).min(length);
+            board = place(world, &pilot.line, pilot.s, 1500.0);
+            (slow, lost) = (0.0, 0.0);
+            (window_start, window_s) = (r.time, pilot.s);
+        }
+    }
+    r.mean_speed = speed_sum / steps.max(1) as f32;
+    r
+}

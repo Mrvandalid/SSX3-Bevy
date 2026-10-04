@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/ssx3-formats", "crates/ssx3-extract", "crates/ssx3-game"]
+members = ["crates/ssx3-formats", "crates/ssx3-extract", "crates/ssx3-ride", "crates/ssx3-game"]
 # The Bevy app is slow to build; plain `cargo build`/`cargo test` skip it.
 # Build it explicitly with `cargo build -p ssx3-game`.
-default-members = ["crates/ssx3-formats", "crates/ssx3-extract"]
+default-members = ["crates/ssx3-formats", "crates/ssx3-extract", "crates/ssx3-ride"]
 
 [workspace.package]
 edition = "2024"
@@ -12,11 +12,14 @@ publish = false
 
 [workspace.dependencies]
 ssx3-formats = { path = "crates/ssx3-formats" }
+ssx3-ride = { path = "crates/ssx3-ride" }
 thiserror = "2.0.18"
 png = "0.18.1"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.150"
 bevy = "0.19.0"
+# The version Bevy uses, so `ssx3-ride` and the game share vector types.
+glam = "0.32.1"
 
 [profile.dev.package."*"]
 opt-level = 2

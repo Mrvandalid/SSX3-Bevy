@@ -1,0 +1,9 @@
+//! Riding SSX 3's mountain: collision queries over the world's geometry and
+//! the board's movement. No Bevy dependency, so `cargo test` covers it; the
+//! game crate steps it on a fixed schedule. Game space throughout: centimetres,
+//! seconds, Z up. PLAN.md §4, Phase 4.
+
+pub mod board;
+pub mod collide;
+pub mod line;
+pub mod sim;

@@ -4754,6 +4754,7 @@ dependencies = [
 name = "ssx3-extract"
 version = "0.1.0"
 dependencies = [
+ "glam",
  "png",
  "serde_json",
  "ssx3-formats",
@@ -4771,6 +4772,15 @@ name = "ssx3-game"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "ssx3-formats",
+ "ssx3-ride",
+]
+
+[[package]]
+name = "ssx3-ride"
+version = "0.1.0"
+dependencies = [
+ "glam",
  "ssx3-formats",
 ]
 

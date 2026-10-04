@@ -32,6 +32,23 @@ const PARTS: [&str; 5] = ["TopA", "BottomA", "BootsA", "HandsA", "HeadA"];
 #[derive(Component)]
 pub struct Rider {
     pub joints: Vec<Entity>,
+    /// Each joint's parent joint (`None` for the hips).
+    pub parents: Vec<Option<usize>>,
+    /// The left and right foot joints, if the skeleton names them.
+    pub feet: Option<(usize, usize)>,
+}
+
+impl Rider {
+    /// A joint's position in model space (cm, Z up) from the joints' local transforms.
+    pub fn model_position(&self, joint: usize, locals: &Query<&mut Transform>) -> Option<Vec3> {
+        let mut m = Mat4::IDENTITY;
+        let mut at = Some(joint);
+        while let Some(i) = at {
+            m = locals.get(self.joints[i]).ok()?.to_matrix() * m;
+            at = self.parents[i];
+        }
+        Some(m.w_axis.truncate())
+    }
 }
 
 /// A bone's bind transform relative to its parent: translation then rotation
@@ -161,7 +178,10 @@ pub fn spawn(
             commands.entity(root).add_child(child);
         }
     }
-    commands.entity(root).insert(Rider { joints });
+    let parents = skeleton.iter().map(|b| b.parent.and_then(|(_, i)| usize::try_from(i).ok()).filter(|&i| i < skeleton.len())).collect();
+    let foot = |side: &str| skeleton.iter().position(|b| b.name.to_ascii_lowercase().contains("foot") && b.name.to_ascii_lowercase().contains(side));
+    let feet = foot("left").zip(foot("right"));
+    commands.entity(root).insert(Rider { joints, parents, feet });
     if animated {
         let data = std::fs::read(char_dir.join("ANM.BIG/data/char/basic.afl")).map_err(|e| e.to_string())?;
         commands.insert_resource(Animation { data, clip: 0, time: 0.0, paused: false });
@@ -180,9 +200,11 @@ pub struct Animation {
 
 /// Samples the current clip's skeleton channel and poses every rider: hip
 /// translation (cm) from the first three values, then a rotation per bone.
+/// While riding, the arrows and Space steer and jump, so `,`/`.` step clips and P pauses.
 pub fn animate(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
+    riding: Option<Res<crate::ride::Ride>>,
     anim: Option<ResMut<Animation>>,
     riders: Query<&Rider>,
     mut joints: Query<&mut Transform>,
@@ -192,12 +214,16 @@ pub fn animate(
     let Ok(bank) = afl::parse(data) else { return };
     let count = bank.clips.len();
     let step = |c: usize, d: isize| (c as isize + d).rem_euclid(count as isize) as usize;
+    let (next, prev, pause) = match riding {
+        Some(_) => (KeyCode::Period, KeyCode::Comma, KeyCode::KeyP),
+        None => (KeyCode::ArrowRight, KeyCode::ArrowLeft, KeyCode::Space),
+    };
     let mut changed = false;
-    if keys.just_pressed(KeyCode::ArrowRight) {
+    if keys.just_pressed(next) {
         *clip = step(*clip, 1);
         changed = true;
     }
-    if keys.just_pressed(KeyCode::ArrowLeft) {
+    if keys.just_pressed(prev) {
         *clip = step(*clip, -1);
         changed = true;
     }
@@ -206,7 +232,7 @@ pub fn animate(
         let c = &bank.clips[*clip];
         info!("clip {} of {count}: hash {:#010x}, {} frames, {} channels", *clip, c.hash, c.frames, c.channels);
     }
-    if keys.just_pressed(KeyCode::Space) {
+    if keys.just_pressed(pause) {
         *paused = !*paused;
     }
     if !*paused {

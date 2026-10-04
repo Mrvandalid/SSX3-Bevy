@@ -11,7 +11,8 @@ Parsers: `ssx3_formats::world` (`ssb`, `patch`, `spline`, `aip`, `model`, `textu
 6. Splines
 7. Race lines and AI lines
 8. Models, instances and materials
-9. Open questions
+9. Collision (kind 12)
+10. Open questions
 
 ## 1. Files and coordinates
 
@@ -39,9 +40,11 @@ Units are centimetres and **Z is up**: the mean terrain normal is (0.004, 0.013,
 | 10 | lightmaps | 623 | 22 | avalanche | 49 |
 | 11 | vis curtains | 167 | | | |
 
-Kind names come from SSX-Library. Kinds 0, 1, 2, 3, 8, 9, 10 and 14 are parsed so far.
+Kind names come from SSX-Library. Kinds 0, 1, 2, 3, 8, 9, 10, 12 and 14 are parsed so far.
 
 ## 3. Locations
+
+**Name tables** (`ssx3_formats::world::names`): `bam.psm` and `bam.phm` both start with two floats and a u32 list count (5), then hold the same five lists in the same order: patches (30,644), instances (41,113), models (10,644), splines (2,659) and collision (4,616). A `.psm` list is u32, u32 count, NUL-terminated names, padded to 4 bytes; a `.phm` list is u32, u32 count, then 16-byte entries (u32 hash?, u32, u8 location, u24 resource id, u32). Entry `i` gives the block of name `i`. Layout from SSX-Library, checked: the `.phm` parses to its exact length.
 
 The location byte runs 0–48: 49 locations, matching the count in `bam.sdb`. Textures and lightmaps use 255 (shared). The 11 locations with a radar block (6, 8, 11, 16, 24, 30, 32, 35, 42, 45, 48) are the large ones, with 1,270–3,041 patches each. Course codes appear in patch names (`ARA1`, `BRA2`, `CRA3`, `DRA4`, `ERA5` races; `ABA1`, `EBA3` big air; `ASS1`, `DSS2`, `ESS3` slopestyle; `BHP1`, `CHP2`, `EHP3` halfpipe; `ABC1`, `DBC2`, `EBC3` backcountry). Mapping locations to codes is open (§7).
 
@@ -51,7 +54,7 @@ One 432-byte block per patch (SSX-Library describes 436 bytes; from 0x150 on, ev
 
 | Offset | Content |
 |---|---|
-| 0x000 | 4 × u32, unknown |
+| 0x000 | 4 × u32. Word 0 takes one value per location; word 1 is the same in every patch; word 2's low half is probably the **surface type** (13 values seen: 0, 2, 3 and 13 are mostly the main snow texture; 7 and 18 are steep, mean normal Z 0.2, with tree-line backdrop textures; 8 is near vertical, mean normal Z −0.06) and its high half flags (1, 3, 9 or 0xB); word 3 is unknown. Meanings unconfirmed; survey with `ssx3-extract world-patches` |
 | 0x010 | lightmap rectangle `[x, y, w, h]` in UV units |
 | 0x020 | texture UVs at the four corners (4 × 2 floats) |
 | 0x040 | 16 coefficients as `(x, y, z, 1)`, **highest power first**: slot `k` holds coefficient `15 − k` |
@@ -90,7 +93,7 @@ Kind 14, three blocks per location. Id 0 holds the location's own paths; ids 1 a
 - **Then** two tables not yet understood: u32 count of 8-byte records, then u32 count of 40-byte records.
 - **Common path body:** u32 step count, u32 event count, start point, bounding box (min, max), then the steps and the events. **A step is a unit direction plus a length** (`x, y, z, len`), so point `n` is `start + Σ dirᵢ · lenᵢ`. Every point of the 64 AI paths in location 6 lies inside its path's bounding box. An event is u32 type, u32 value, f32 start and f32 end (distances along the path); types seen include 102, 103, 110, 111 and 300.
 
-**The race line is a small graph of pieces.** Each piece's distance to the finish equals its own length plus the next piece's value, and consecutive pieces join within 25 cm. The last pieces can be alternatives (location 6 ends in two, both finishing 22 m before their end). Race length per location is the largest distance to the finish: 2.6–4.5 km for the 11 large locations (the courses), 0.3–0.5 km for the small ones.
+**The race line is a small graph of pieces.** Each piece's distance to the finish equals its own length plus the next piece's value, and each piece starts near where the previous one ends: within 25 cm for some, but up to 5.5 m apart in location 8. The last pieces can be alternatives (location 6 ends in two, both finishing 22 m before their end). Race length per location is the largest distance to the finish: 2.6–4.5 km for the 11 large locations (the courses), 0.3–0.5 km for the small ones.
 
 ## 8. Models, instances and materials
 
@@ -120,10 +123,21 @@ Strips alternate winding. Long meshes continue across packets without repeating 
 
 **Hidden helper geometry:** texture 17 is a 16×16 solid orange at about 30% opacity. It's the most used texture (1,130 model meshes), on flat 49 m planes and boxes along the courses, matching the `…Reset_Plane…CollideModel` names in `bam.psm`. These look like collision and reset volumes the game doesn't draw, and the viewer's alpha mask already hides them. Bit 16 of the instance word at 0x90 marks trees (1,203 instances of 90 bark and pine models).
 
-## 9. Open questions
+## 9. Collision (kind 12)
+
+Parser: `world::collision`; survey: `ssx3-extract world-collision`. 4,616 blocks, little-endian.
+
+- **Header:** u16 type, u16 mesh count, u32 offset of the first mesh (always 0x10), two u32 offsets of tables that hold only `0xDEADBEEF` padding in the samples seen.
+- **Type 1** (4,519 blocks): meshes, **chained**: each mesh's 20-byte header follows the previous mesh's normals. Header: u16 triangle count, u16 vertex count, then offsets (from the mesh header) of the triangles (3 × u8 indices each), bounding boxes (24 bytes each, as many as fit before the vertices; how they split the mesh is unknown), vertices (`x, y, z, 1`) and one normal per triangle (`x, y, z, 0`). Meshes can be empty. 5,059 meshes, 179,474 triangles in all. **Every stored normal points against `(b − a) × (c − a)`**, so the stored normal is the outward one and the winding is clockwise.
+- **Type 3** (97 blocks): a packed tree (the `SphereTree` hulls), not decoded. Used by air gates, collectables, crash bags and a rockslide: triggers more than terrain.
+- **Placement:** a collision block's id is **not** a model or instance id. Its name (list 4 of the name tables) is an instance's name plus `_CollideModel_` and the hull kind (`ProgMesh` 3,415, `ConvexHull` 1,104, `SphereTree` 97); all 4,616 resolve. The vertices are in that instance's model space: 4,505 of the 4,508 non-empty hulls lie within 50 cm of the model's mesh bounds (`retail_models_resolve` checks this), and the instance matrix places them. How the game links them without names is unknown.
+- **Not every hull is solid.** Some are trigger volumes lying across the race line: streaming (`…_Load_…`, `…_Unload_…`), race state (`RaceRideState`, `startmode_collide`, `endmode_collide`) and backcountry volumes (`bcvolume`, 85). Others are reset planes (`Reset_Plane`, `reset_plane`, `challenge_reset_plane`, `resetplane`; about 190). Neither the instance (words 0x7C–0xA4), the model's textures (the hidden texture 17 is on 327 of the 372 triggers but also on 629 solid hulls, the invisible fences such as `fencing_collision` and `fenceproxy`) nor the collision block's header tables separate them, so the riding code goes by name (`ssx3_ride::collide::hull_role`). Treating the triggers as solid stopped an autopilot rider 17 times on one course.
+- **Terrain has no collision blocks**: the riding code collides with the patch surfaces themselves.
+
+## 10. Open questions
 
 - **Lightmap channels** aren't RGB. R and G carry the same sun shadows (R ≈ 1.25 G), B is a sparse mask, and A a soft ambient term. The viewer uses `0.5·R + sky·A` (0x80 = 1.0, sky slightly blue), tuned by eye against a PCSX2 screenshot of location 8: sunlit snow just above 1.0, shadows near 0.7. It's still a fit, not the game's formula. The real combination is in the renderer: compare with PCSX2, or read that one function in Ghidra.
 - **Location names:** `bam.sdb` holds 49 location records, but the 88-byte layout from SSX-Library gives garbage names on this disc. `bam.psm` holds 89,676 names (patches, models, splines) in an order that doesn't follow the patch blocks; `bam.phm` probably holds their hashes.
 - **An ice block at a gap jump** (location 8, models (8,206) and (8,716), near the Merqury billboard) renders as a 56 × 13 × 44 m box with a notch. The data really is that box (34 vertices, outward normals, ice-wall texture), and the terrain has a hole beside it. Whether the game draws it this way needs a comparison in PCSX2.
 - **Model lighting:** the instance tails (per-vertex lighting, per community notes) aren't decoded, so the viewer draws models unlit at full brightness. A few tree models render as tall spikes: probably several levels of detail drawn at once, or an object matrix applied wrongly.
-- **Not yet parsed:** collision (12), particles, halos and the rest of the material block. In the paths: the two trailing tables, the event types, and what ids 1 and 2 are for. The 2,659 splines of kind 8 are not race lines; probably rails and other paths.
+- **Not yet parsed:** SphereTree collision (type 3), particles, halos and the rest of the material block. In the paths: the two trailing tables, the event types, and what ids 1 and 2 are for. The 2,659 splines of kind 8 are not race lines; probably rails and other paths.

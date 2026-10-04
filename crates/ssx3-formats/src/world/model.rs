@@ -234,6 +234,8 @@ fn vif(codes: &[u8], on_unpack: &mut impl FnMut(u8, usize, &[u8])) -> Result<()>
 /// A placed model.
 #[derive(Debug, Clone)]
 pub struct Instance {
+    /// Its own id (the block's): a collision block (kind 12) with this id is its collision.
+    pub id: ObjectId,
     /// Row-major, translation in the last row.
     pub matrix: [[f32; 4]; 4],
     pub model: ObjectId,
@@ -249,11 +251,13 @@ pub fn parse_instance(data: &[u8]) -> Result<Instance> {
     for row in &mut matrix {
         *row = [r.f32_le()?, r.f32_le()?, r.f32_le()?, r.f32_le()?];
     }
+    r.seek(0x78)?;
+    let id = object_id(r.u32_le()?);
     r.seek(0x80)?;
     let model = object_id(r.u32_le()?);
     r.seek(0x90)?;
     let flags = r.u32_le()?;
-    Ok(Instance { matrix, model, flags })
+    Ok(Instance { id, matrix, model, flags })
 }
 
 /// A material's texture id (the first field of the 20-byte block); -1 for none.

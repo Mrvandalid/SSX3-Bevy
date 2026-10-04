@@ -1,17 +1,22 @@
-//! SSX 3 in Bevy. Phase 2: a fly-through viewer of the mountain (PLAN.md §4):
-//! terrain, models and race lines.
+//! SSX 3 in Bevy (PLAN.md §4): a viewer of the mountain (terrain, models, race
+//! lines, riders) and, with `--ride`, a board to ride down a course.
 //!
 //! ```text
 //! ssx3-game [--world <bam.ssb>] [--tracks 6,8] [--subdiv 6]
-//!           [--follow <track>] [--at x,y,z] [--look x,y,z] [--screenshot out.png] [--plain] [--no-models]
-//!           [--rider arielle] [--clip 0] [--bones]
+//!           [--follow <track>] [--at x,y,z] [--look x,y,z] [--screenshot out.png] [--frames 60]
+//!           [--plain] [--no-models] [--rider arielle] [--clip 0] [--bones]
+//!           [--ride <location>] [--auto] [--ride-log out.csv]
 //! ```
 //! Coordinates for `--at`/`--look` are Bevy metres (Y up). Controls: hold the
 //! right mouse button to look, WASD to move, Q/E down/up, Shift ×10, Ctrl ×0.1;
 //! 1, 2 and 3 toggle race lines (red), AI lines (yellow) and other splines;
-//! with a rider, Left/Right step through animation clips, Space pauses, B shows bones.
+//! with a rider, Left/Right step through animation clips (`,`/`.` when riding),
+//! Space pauses (P when riding), B shows bones. Riding controls are in `ride.rs`;
+//! `--auto` starts with the autopilot on, `--ride-log` writes one CSV row per step.
+//! `--screenshot` saves frame `--frames` and exits.
 
 mod flycam;
+mod ride;
 mod rider;
 mod world;
 
@@ -36,14 +41,22 @@ pub struct Args {
     pub no_models: bool,
     /// Place this rider (file-name prefix: arielle, zoe, mac, …) at the follow view.
     pub rider: Option<String>,
-    /// The animation clip to start with.
-    pub clip: usize,
+    /// The animation clip to start with (default 0, or a riding pose with `--ride`).
+    pub clip: Option<usize>,
     /// Start with the skeleton overlay on.
     pub bones: bool,
+    /// Ride this location's race line.
+    pub ride: Option<u8>,
+    /// Start riding with the autopilot on.
+    pub auto: bool,
+    /// Write the ride to this CSV, one row per step.
+    pub ride_log: Option<String>,
+    /// The frame `--screenshot` captures.
+    pub frames: u32,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, subdiv: 6, at: None, look: None, screenshot: None, plain: false, follow: None, no_models: false, rider: None, clip: 0, bones: false };
+    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, subdiv: 6, at: None, look: None, screenshot: None, plain: false, follow: None, no_models: false, rider: None, clip: None, bones: false, ride: None, auto: false, ride_log: None, frames: 60 };
     let vec3 = |s: &str| -> Result<Vec3, String> {
         let v: Vec<f32> = s.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|e| format!("{s}: {e}"))?;
         match v[..] {
@@ -66,6 +79,10 @@ fn parse_args() -> Result<Args, String> {
                 args.bones = true;
                 continue;
             }
+            "--auto" => {
+                args.auto = true;
+                continue;
+            }
             _ => {}
         }
         let value = it.next().ok_or_else(|| format!("{flag} needs a value"))?;
@@ -79,8 +96,11 @@ fn parse_args() -> Result<Args, String> {
             "--look" => args.look = Some(vec3(&value)?),
             "--screenshot" => args.screenshot = Some(value),
             "--rider" => args.rider = Some(value),
-            "--clip" => args.clip = value.parse().map_err(|e| format!("--clip: {e}"))?,
+            "--clip" => args.clip = Some(value.parse().map_err(|e| format!("--clip: {e}"))?),
             "--follow" => args.follow = Some(value.parse().map_err(|e| format!("--follow: {e}"))?),
+            "--ride" => args.ride = Some(value.parse().map_err(|e| format!("--ride: {e}"))?),
+            "--ride-log" => args.ride_log = Some(value),
+            "--frames" => args.frames = value.parse().map_err(|e| format!("--frames: {e}"))?,
             _ => return Err(format!("unknown option {flag}")),
         }
     }
@@ -113,6 +133,6 @@ fn main() -> AppExit {
         )
         .insert_resource(ClearColor(Color::srgb(0.55, 0.7, 0.9)))
         .insert_resource(args)
-        .add_plugins((world::WorldPlugin, flycam::FlyCamPlugin))
+        .add_plugins((world::WorldPlugin, flycam::FlyCamPlugin, ride::RidePlugin))
         .run()
 }

@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use ssx3_formats::world::World;
+use ssx3_formats::world::{World, names};
 
 use crate::Result;
 
@@ -113,5 +113,55 @@ pub fn alpha(ssb_path: &Path) -> Result {
         .filter(|(m, x)| m.materials.get(x.material).and_then(|id| w.materials.get(id)).is_some_and(|t| faint.contains(t))).count();
     println!("{} of {} textures have alpha ≤ 8 everywhere; used by {patches} patches and {mesh_uses} model meshes", faint.len(), w.textures.len());
     println!("  ids: {:?}", faint.iter().take(20).collect::<Vec<_>>());
+    Ok(())
+}
+
+/// Collision blocks (kind 12): sizes, normals against the triangles, and how
+/// the blocks relate to models and instances by id.
+pub fn collision(ssb_path: &Path) -> Result {
+    let w = World::load(&std::fs::read(ssb_path)?, |_| true)?;
+    let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let cross = |a: [f32; 3], b: [f32; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let (mut meshes, mut tris, mut verts, mut boxes) = (0usize, 0usize, 0usize, 0usize);
+    let (mut agree, mut flipped, mut degenerate) = (0usize, 0usize, 0usize);
+    let mut extent = 0f32;
+    let mut per_block = std::collections::BTreeMap::<usize, usize>::new();
+    let mut kinds = std::collections::BTreeMap::<u16, usize>::new();
+    for c in w.collision.values() {
+        *kinds.entry(c.kind).or_default() += 1;
+        *per_block.entry(c.meshes.len()).or_default() += 1;
+        for m in &c.meshes {
+            meshes += 1;
+            tris += m.triangles.len();
+            verts += m.vertices.len();
+            boxes += m.boxes.len();
+            for v in &m.vertices {
+                extent = extent.max(v.iter().fold(0f32, |a, x| a.max(x.abs())));
+            }
+            for (t, n) in m.triangles.iter().zip(&m.normals) {
+                let [a, b, c] = t.map(|k| m.vertices[usize::from(k)]);
+                let f = cross(sub(b, a), sub(c, a));
+                let len = dot(f, f).sqrt();
+                if len < 1e-3 {
+                    degenerate += 1;
+                } else if dot(f, *n) / len > 0.99 {
+                    agree += 1;
+                } else if dot(f, *n) / len < -0.99 {
+                    flipped += 1;
+                }
+            }
+        }
+    }
+    println!("{} blocks, {meshes} meshes, {tris} triangles, {verts} vertices, {boxes} boxes; largest |coordinate| {extent:.0} cm", w.collision.len());
+    println!("blocks by type: {kinds:?}; meshes per block: {per_block:?}");
+    println!("normal vs (b-a)x(c-a): {agree} agree, {flipped} opposite, {degenerate} degenerate, {} other", tris - agree - flipped - degenerate);
+    let names = names::Names::parse(&std::fs::read(ssb_path.with_extension("psm"))?, &std::fs::read(ssb_path.with_extension("phm"))?)?;
+    let owners = names::collision_instances(&names);
+    let mut kinds = std::collections::BTreeMap::<&str, usize>::new();
+    for (_, name) in &names.lists[names::list::COLLISION] {
+        *kinds.entry(name.rsplit_once("_CollideModel_").map_or("(no suffix)", |(_, k)| k)).or_default() += 1;
+    }
+    println!("hull kinds by name: {kinds:?}; {} of {} blocks name an instance", owners.len(), w.collision.len());
     Ok(())
 }

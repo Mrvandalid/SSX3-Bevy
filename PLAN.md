@@ -113,6 +113,14 @@ Build in this order, each tuned against PCSX2:
 - **Tuning method:** find the player struct in RAM with PCSX2's memory search; log speed, height and boost per frame for a reference run; log the same in Bevy; compare the curves. Match top speed, acceleration on standard slopes, jump height, air time, spin rate.
 - **Exit:** one race on one peak against AI, and side-by-side video feels the same.
 
+**Progress 2026-10-04** (tuning: `docs/tuning/board.md`):
+- ~~Collision~~ Decoded (`docs/formats/world.md` §9): model hulls are placed through the instance they're named after; terrain collides with the patches themselves. Trigger volumes and reset planes are told apart from solid hulls by name; no data flag for it turned up.
+- ~~Physics core~~ New crate `ssx3-ride` (no Bevy, covered by `cargo test`): a grid-binned triangle soup with ray and sphere queries, a board integrator (gravity, friction, drag, carving, ollie with charge, launches off lips, landing, walls) with every constant in `Tuning`, and a race-line autopilot (the base for AI). Collision queries are our own rather than `avian`: they're narrow (one ray, one sphere per step), deterministic, and testable without building Bevy.
+- ~~Course check~~ `ride-sim` autopilots any course and reports resets and where time goes; 8 of the 11 courses finish, the other three stall at gap jumps. A disc test keeps locations 6 and 8 finishing.
+- ~~Ride mode~~ `ssx3-game --ride <location>`: 60 Hz fixed step, keyboard and gamepad, chase camera, speed readout, `--auto`, and `--ride-log` writing the same CSV as `ride-sim` for comparing curves with PCSX2. The rider stands on a stand-in board in clip 149, found by scoring every clip for feet planted on a board (`docs/formats/rider.md` §6).
+- Open: every tuning value is a guess until measured; animation driven by the board's state (one looping pose so far; clip names are hashes); the board model; respawn rules (reset planes are detected, nothing smarter yet); rails, tricks, race, AI (steps 2–5).
+- **Human step:** RAM logging needs PINE enabled in PCSX2 (`EnablePINE` is false in `PCSX2.ini`) or savestates taken mid-race; `docs/tuning/board.md` §2 has the method.
+
 ### Phase 5: The game (months)
 Front end and menus from `.LUI`, events from `SCRIPTS`/`MISSIONS`, progression and shop, music streaming and SFX, the radio DJ, saves, the open mountain mode.
 

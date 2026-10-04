@@ -84,13 +84,25 @@ pub fn patches(ssb_path: &Path) -> Result {
     let mut per_track: BTreeMap<u8, (usize, [f32; 3], [f32; 3])> = BTreeMap::new();
     let mut normal = [0.0f64; 3];
     let mut seen = std::collections::HashSet::new();
+    // Distinct values of the unknown fields: header words, then tail halfwords.
+    let mut fields: Vec<BTreeMap<i64, usize>> = vec![BTreeMap::new(); 10];
+    let mut down = 0;
+    let mut surfaces: BTreeMap<u32, (usize, BTreeMap<i16, usize>, f32)> = BTreeMap::new();
     for g in ssb::groups(&file)? {
         for b in ssb::blocks(&g)?.into_iter().filter(|b| b.kind == ssb::kind::PATCHES) {
             if !seen.insert((b.track, b.rid)) {
                 continue;
             }
             let p = patch::parse(b.data)?;
+            for (k, v) in p.header.iter().map(|&h| i64::from(h)).chain(p.tail.iter().map(|&t| i64::from(t))).enumerate() {
+                *fields[k].entry(v).or_default() += 1;
+            }
             let n = p.normal(0.5, 0.5);
+            down += usize::from(n[2] < 0.0);
+            let e = surfaces.entry(p.header[2] & 0xFFFF).or_insert((0, BTreeMap::new(), 0.0));
+            e.0 += 1;
+            *e.1.entry(p.texture).or_insert(0usize) += 1;
+            e.2 += n[2] / (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
             (0..3).for_each(|a| normal[a] += f64::from(n[a]));
             let e = per_track.entry(b.track).or_insert((0, [f32::MAX; 3], [f32::MIN; 3]));
             e.0 += 1;
@@ -101,7 +113,18 @@ pub fn patches(ssb_path: &Path) -> Result {
         }
     }
     let total: usize = per_track.values().map(|t| t.0).sum();
-    println!("{total} unique patches; mean normal {:?}", normal.map(|x| (x / total as f64 * 1000.0).round() / 1000.0));
+    println!("{total} unique patches; mean normal {:?}; {down} face down", normal.map(|x| (x / total as f64 * 1000.0).round() / 1000.0));
+    for (k, f) in fields.iter().enumerate() {
+        let mut top: Vec<_> = f.iter().map(|(v, n)| (*n, *v)).collect();
+        top.sort_unstable_by(|a, b| b.cmp(a));
+        let name = if k < 4 { format!("header[{k}]") } else { format!("tail[{}]", k - 4) };
+        println!("{name}: {} distinct; top (count, value) {:x?}", f.len(), &top[..top.len().min(if k == 2 || k == 3 { 20 } else { 6 })]);
+    }
+    for (s, (n, tex, nz)) in &surfaces {
+        let mut top: Vec<_> = tex.iter().map(|(t, c)| (*c, *t)).collect();
+        top.sort_unstable_by(|a, b| b.cmp(a));
+        println!("header[2] low {s:>2}: {n:>5} patches, mean normal z {:.2}, top textures (count, id) {:?}", nz / *n as f32, &top[..top.len().min(5)]);
+    }
     for (t, (n, lo, hi)) in &per_track {
         let km = |a: usize| (hi[a] - lo[a]) / 100_000.0;
         println!("track {t:>2}: {n:>5} patches  min {:>8.0} {:>8.0} {:>8.0}  size km {:.1} {:.1} {:.1}", lo[0], lo[1], lo[2], km(0), km(1), km(2));

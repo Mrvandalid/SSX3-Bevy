@@ -31,6 +31,7 @@ usage:
 mod audio;
 mod convert;
 mod extract;
+mod rider_survey;
 mod world;
 mod world_models;
 
@@ -48,6 +49,8 @@ fn main() -> ExitCode {
         ["world-paths", ssb] => world::paths(Path::new(ssb)),
         ["world-models", ssb] => world_models::run(Path::new(ssb)),
         ["world-alpha", ssb] => world_models::alpha(Path::new(ssb)),
+        ["world-collision", ssb] => world_models::collision(Path::new(ssb)),
+        ["rider-stances", out, rider] => rider_survey::stances(Path::new(out), rider),
         ["world-near-race", ssb, loc] => (|| world_models::near_race(Path::new(ssb), loc.parse()?))(),
         ["world-lightmap-fit", ssb, track] => (|| world::lightmap_fit(Path::new(ssb), track.parse()?))(),
         ["world-blocks", ssb, kind] => (|| world::blocks(Path::new(ssb), kind.parse()?))(),

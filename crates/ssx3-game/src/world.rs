@@ -138,20 +138,35 @@ fn load(
     let centre = (lo + hi) / 2.0;
     let overview = (centre + Vec3::new(0.0, (hi.y - lo.y) * 0.6 + 200.0, (hi.z - lo.z) * 0.6 + 200.0), centre);
     let (mut from, mut to) = args.follow.and_then(|t| follow_view(&w, t)).unwrap_or(overview);
-    if let Some(rider) = &args.rider {
+    let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
+    let riding = args.ride.and_then(|location| match crate::ride::setup(&mut commands, &mut meshes, &mut materials, &w, &args, location) {
+        Ok(start) => Some(start),
+        Err(e) => {
+            error!("ride: {e}");
+            None
+        }
+    });
+    let clip = args.clip.unwrap_or(if riding.is_some() { crate::ride::RIDING_CLIP } else { 0 });
+    let set_clip = move |world: &mut World| {
+        if let Some(mut anim) = world.get_resource_mut::<crate::rider::Animation>() {
+            anim.clip = clip;
+        }
+    };
+    if let Some((feet, facing)) = riding {
+        // The ride systems pose the rider every frame.
+        let rider = args.rider.clone().unwrap_or_else(|| "arielle".into());
+        match crate::rider::spawn(&mut commands, &mut meshes, &mut materials, &mut images, &mut bindposes, extracted, &rider, feet, facing) {
+            Ok(_) => commands.queue(set_clip),
+            Err(e) => error!("rider: {e}"),
+        }
+    } else if let Some(rider) = &args.rider {
         // Stand the rider where the follow view looks, and frame them up close.
         let dir = (to - from).with_y(0.0).normalize_or(Vec3::NEG_Z);
         let feet = from + dir * 25.0 - Vec3::Y * 12.0;
-        let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
         match crate::rider::spawn(&mut commands, &mut meshes, &mut materials, &mut images, &mut bindposes, extracted, rider, feet, -dir) {
             Ok(height) => {
                 info!("{rider}: {height:.2} m tall");
-                let clip = args.clip;
-                commands.queue(move |world: &mut World| {
-                    if let Some(mut anim) = world.get_resource_mut::<crate::rider::Animation>() {
-                        anim.clip = clip;
-                    }
-                });
+                commands.queue(set_clip);
                 to = feet + Vec3::Y * height * 0.55;
                 from = to + (-dir * 2.6 + Vec3::Y * 0.4).normalize() * height * 1.8;
                 if args.bones {
@@ -162,15 +177,22 @@ fn load(
             Err(e) => error!("rider: {e}"),
         }
     }
-    let (cam, transform) = FlyCam::looking_at(args.at.unwrap_or(from), args.look.unwrap_or(to));
-    commands.spawn((
+    let camera = (
         Camera3d::default(),
-        Projection::Perspective(PerspectiveProjection { far: 40_000.0, near: 0.5, ..default() }),
+        Projection::Perspective(PerspectiveProjection { far: 40_000.0, near: 0.2, ..default() }),
         // Unlit colours are final; tonemapping would shift them.
         if lit { Tonemapping::default() } else { Tonemapping::None },
-        transform,
-        cam,
-    ));
+    );
+    match riding {
+        Some((feet, facing)) => {
+            let (chase, transform) = crate::ride::chase_cam(feet, facing);
+            commands.spawn((camera, transform, chase));
+        }
+        None => {
+            let (cam, transform) = FlyCam::looking_at(args.at.unwrap_or(from), args.look.unwrap_or(to));
+            commands.spawn((camera, transform, cam));
+        }
+    }
     if lit {
         commands.spawn((
             DirectionalLight { illuminance: 8_000.0, ..default() },
@@ -385,11 +407,11 @@ fn draw_lines(lines: Option<Res<Lines>>, mut gizmos: Gizmos, mut race: Gizmos<Ra
     }
 }
 
-/// With `--screenshot`, saves frame 60 to the given file and exits.
+/// With `--screenshot`, saves frame `--frames` to the given file and exits.
 fn screenshot(mut commands: Commands, args: Res<Args>, mut frame: Local<u32>) {
     let Some(path) = &args.screenshot else { return };
     *frame += 1;
-    if *frame == 60 {
+    if *frame == args.frames {
         commands
             .spawn(Screenshot::primary_window())
             .observe(save_to_disk(path.clone()))

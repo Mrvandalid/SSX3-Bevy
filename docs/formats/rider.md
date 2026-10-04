@@ -100,6 +100,8 @@ Sampled kinds interpolate linearly between frames. Each sampled kind has its own
 
 **Mirroring:** the game can play a clip mirrored. It then permutes and negates rotation components through per-bone tables, and scales translation by the bone's fourth vector. That's what the ±1 vector in the bone record is for.
 
+**Riding poses** (`ssx3-extract rider-stances <extracted> <rider>`): with the skeleton posed by each clip of `basic.afl` (Allegra, 476 clips sampled every second frame), the two foot joints keep a fixed distance (within 5 cm) in 189 clips: those are on the board. Their heights differ in most, because the whole rider and board tilt in carves and tricks. In the calm ones the **left foot leads along model +Y**, so on a board +Y is the nose and the rider faces +X (the toe side of a regular stance), and the feet are 40–60 cm apart with the hips 50–80 cm above them. The hips' translation channel also carries a sideways offset, so the model origin is not between the feet: the viewer stands the feet's midpoint on the board instead. Clip 149 (31 frames) is the stand-in riding pose until clip names are known. `fe.afl` (437 KB) is presumably the front end's.
+
 ## 7. Open questions
 
 - Clip names: clips are known only by a 32-bit hash. Channels other than the skeleton, mirrored playback, and the table between the pointers and the curve data.
