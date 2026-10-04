@@ -263,3 +263,119 @@ pub fn helpers(ssb_path: &Path, texture: i16) -> Result {
     println!("{}", rows.iter().take(80).map(|(p, n)| format!("{p}:{n}")).collect::<Vec<_>>().join(", "));
     Ok(())
 }
+
+/// `world-model <ssb> <name>`: the models whose name contains `name`: each
+/// object's parent, matrix, meshes (vertices, indices, texture, bounds) and the
+/// texture's alpha histogram (eight bins of 32, percent of pixels).
+pub fn model(ssb_path: &Path, pattern: &str) -> Result {
+    let w = World::load(&std::fs::read(ssb_path)?, |_| true)?;
+    let names = names::Names::parse(&std::fs::read(ssb_path.with_extension("psm"))?, &std::fs::read(ssb_path.with_extension("phm"))?)?;
+    let pattern = pattern.to_ascii_lowercase();
+    let mut found: Vec<_> = names.lists[names::list::MODELS].iter().filter(|(_, n)| n.to_ascii_lowercase().contains(&pattern)).collect();
+    found.sort_by(|a, b| a.1.cmp(&b.1));
+    for (id, name) in found.iter().take(4) {
+        let Some(m) = w.models.get(id) else {
+            println!("{name} {id:?}: not parsed ({:?})", w.model_errors.iter().find(|e| e.0 == *id).map(|e| &e.1));
+            continue;
+        };
+        println!("{name} {id:?}: {} objects, {} materials", m.objects.len(), m.materials.len());
+        for (k, o) in m.objects.iter().enumerate() {
+            let mat = o.matrix.map(|m| (m[3][0].round(), m[3][1].round(), m[3][2].round(), (m[0][0] * 100.0).round() / 100.0));
+            println!("  object {k}: parent {:?}, matrix translation+m00 {mat:?}", o.parent);
+            for mesh in &o.meshes {
+                let tex = m.materials.get(mesh.material).and_then(|id| w.materials.get(id)).copied().unwrap_or(-2);
+                // Alpha histogram in eight bins, percent of pixels.
+                let hist = w.textures.get(&(tex as u32)).and_then(|b| ssx3_formats::world::texture::decode(b).ok()).map(|t| {
+                    let mut h = [0usize; 8];
+                    for p in t.rgba.chunks_exact(4) {
+                        h[usize::from(p[3] / 32)] += 1;
+                    }
+                    let n = (t.rgba.len() / 4).max(1) as f32;
+                    h.map(|c| (c as f32 / n * 100.0).round() as u32)
+                });
+                let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+                for p in &mesh.positions {
+                    for a in 0..3 {
+                        lo[a] = lo[a].min(p[a]);
+                        hi[a] = hi[a].max(p[a]);
+                    }
+                }
+                println!(
+                    "    mesh: {} verts, {} indices, texture {tex} (alpha histogram % {:?}), bounds {:?}..{:?}",
+                    mesh.positions.len(),
+                    mesh.indices.len(),
+                    hist,
+                    lo.map(|x| x.round()),
+                    hi.map(|x| x.round())
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `world-materials <ssb> <texture,...>`: the distinct material blocks (kind 0,
+/// 20 bytes) naming each texture, as hex, with how many there are.
+pub fn materials(ssb_path: &Path, textures: &[i16]) -> Result {
+    use ssx3_formats::world::ssb;
+    let data = std::fs::read(ssb_path)?;
+    let mut seen = std::collections::BTreeMap::<(i16, Vec<u8>), usize>::new();
+    let mut ids = std::collections::HashSet::new();
+    for group in ssb::groups(&data)? {
+        for b in ssb::blocks(&group)? {
+            if b.kind != ssb::kind::MATERIALS || !ids.insert((b.track, b.rid)) || b.data.len() < 2 {
+                continue;
+            }
+            let tex = i16::from_le_bytes([b.data[0], b.data[1]]);
+            if textures.contains(&tex) {
+                *seen.entry((tex, b.data.to_vec())).or_default() += 1;
+            }
+        }
+    }
+    for ((tex, bytes), n) in &seen {
+        println!("texture {tex:>4} x{n:<4} {}", bytes.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" "));
+    }
+    Ok(())
+}
+
+/// `world-material-flags <ssb>`: material blocks grouped by the word at +14
+/// (and whether a second texture is set), with how their textures' alpha
+/// looks: opaque (≥95% of pixels above 240), binary (the rest at or below 32),
+/// or partial.
+pub fn material_flags(ssb_path: &Path) -> Result {
+    use ssx3_formats::world::{ssb, texture};
+    let data = std::fs::read(ssb_path)?;
+    let w = World::load(&data, |_| false)?;
+    let mut class = std::collections::HashMap::<i16, &str>::new();
+    let mut rows = std::collections::BTreeMap::<(u16, bool, u16), [usize; 4]>::new();
+    let mut ids = std::collections::HashSet::new();
+    for group in ssb::groups(&data)? {
+        for b in ssb::blocks(&group)? {
+            if b.kind != ssb::kind::MATERIALS || !ids.insert((b.track, b.rid)) || b.data.len() < 16 {
+                continue;
+            }
+            let word = |o: usize| u16::from_le_bytes([b.data[o], b.data[o + 1]]);
+            let tex = word(0) as i16;
+            let c = *class.entry(tex).or_insert_with(|| {
+                let Some(t) = w.textures.get(&(tex as u32)).and_then(|b| texture::decode(b).ok()) else { return "none" };
+                let n = (t.rgba.len() / 4).max(1) as f32;
+                let high = t.rgba.chunks_exact(4).filter(|p| p[3] > 240).count() as f32 / n;
+                let low = t.rgba.chunks_exact(4).filter(|p| p[3] <= 32).count() as f32 / n;
+                if high >= 0.95 {
+                    "opaque"
+                } else if high + low >= 0.95 {
+                    "binary"
+                } else {
+                    "partial"
+                }
+            });
+            let e = rows.entry((word(14), word(2) != 0xFFFF, word(12))).or_default();
+            e[["opaque", "binary", "partial", "none"].iter().position(|&x| x == c).unwrap_or(3)] += 1;
+        }
+    }
+    println!("flags@14 second-texture word@12: materials by texture alpha [opaque, binary, partial, none]");
+    for ((f, second, w12), n) in &rows {
+        println!("  {f:#06x} {second:<5} {w12:#06x}: {n:?}");
+    }
+    Ok(())
+}

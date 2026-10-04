@@ -77,7 +77,7 @@ fn load(
         .collect();
     let lit = args.plain;
 
-    let mut textures = TextureCache::new(&w);
+    let mut textures = TextureCache::default();
     let (mut vertices, mut masked) = (0, 0);
     for m in mesh::tessellate(w.patches.iter().map(|(_, p)| p), args.subdiv) {
         vertices += m.positions.len();
@@ -216,37 +216,50 @@ fn load(
     info!("bounds {lo} .. {hi}; {vertices} vertices; {masked} masked materials; loaded in {:.1?}", started.elapsed());
 }
 
-/// What a texture's alpha channel holds (`docs/formats/world.md` §5).
+/// What a texture's alpha channel looks like (`docs/formats/world.md` §5).
 #[derive(Clone, Copy, PartialEq)]
 enum Alpha {
     /// At least 95% of the pixels opaque.
     Opaque,
-    /// A cut-out: between 5% and 95% of the pixels opaque (trees, fences, crowds).
+    /// Between 5% and 95% of the pixels opaque: on terrain, the one cut-out.
     Cutout,
     /// Low alpha all over. On 100 terrain textures (thousands of patches,
-    /// jumps among them) it can't be opacity, since the game draws them solid; on
-    /// a few model-only textures (searchlight beams, glass) it may be.
+    /// jumps among them) it isn't opacity: the game draws them solid.
     Soft,
 }
 
-/// Decoded world textures as Bevy images, each made once, and the textures
-/// the terrain uses.
+/// Decoded world textures as Bevy images, each made once.
+#[derive(Default)]
 struct TextureCache {
     images: std::collections::HashMap<i16, Option<(Handle<Image>, Alpha)>>,
-    terrain: std::collections::HashSet<i16>,
 }
 
 impl TextureCache {
-    fn new(w: &world::World) -> Self {
-        TextureCache { images: Default::default(), terrain: w.patches.iter().map(|(_, p)| p.texture).collect() }
+
+    /// The image and how to blend it on terrain, which has no material
+    /// flags: cut-outs are masked and any other alpha is ignored.
+    fn get(&mut self, id: i16, w: &world::World, images: &mut Assets<Image>) -> Option<(Handle<Image>, AlphaMode)> {
+        let (handle, alpha) = self.image(id, w, images)?;
+        Some((handle, if alpha == Alpha::Cutout { AlphaMode::Mask(0.5) } else { AlphaMode::Opaque }))
     }
 
-    /// The image and how to blend it: cut-outs are masked; soft alpha is
-    /// ignored on any texture the terrain uses, and masked (so mostly hidden)
-    /// on the rest, as before.
-    fn get(&mut self, id: i16, w: &world::World, images: &mut Assets<Image>) -> Option<(Handle<Image>, AlphaMode)> {
-        let (handle, alpha) = self
-            .images
+    /// The image and how to blend it on a model, from the material's flags
+    /// ([`world::model::material_flag`]): blended, alpha-tested or opaque.
+    fn get_for_material(&mut self, id: i16, flags: u16, w: &world::World, images: &mut Assets<Image>) -> Option<(Handle<Image>, AlphaMode)> {
+        use world::model::material_flag::{ALPHA_BLEND, ALPHA_TEST};
+        let (handle, _) = self.image(id, w, images)?;
+        let mode = if flags & ALPHA_BLEND != 0 {
+            AlphaMode::Blend
+        } else if flags & ALPHA_TEST != 0 {
+            AlphaMode::Mask(0.5)
+        } else {
+            AlphaMode::Opaque
+        };
+        Some((handle, mode))
+    }
+
+    fn image(&mut self, id: i16, w: &world::World, images: &mut Assets<Image>) -> Option<(Handle<Image>, Alpha)> {
+        self.images
             .entry(id)
             .or_insert_with(|| {
                 let t = texture::decode(w.textures.get(&u32::try_from(id).ok()?)?).ok()?;
@@ -260,14 +273,7 @@ impl TextureCache {
                 };
                 Some((images.add(to_image(t)), alpha))
             })
-            .clone()?;
-        let mode = match alpha {
-            Alpha::Opaque => AlphaMode::Opaque,
-            Alpha::Cutout => AlphaMode::Mask(0.5),
-            Alpha::Soft if self.terrain.contains(&id) => AlphaMode::Opaque,
-            Alpha::Soft => AlphaMode::Mask(0.5),
-        };
-        Some((handle, mode))
+            .clone()
     }
 }
 
@@ -362,7 +368,7 @@ fn spawn_models(
     use std::collections::HashMap;
     let (axes, axes_inv) = (axes(), axes().inverse());
     let mut built: HashMap<world::model::ObjectId, ModelPieces> = HashMap::new();
-    let mut material_cache: HashMap<i16, Handle<StandardMaterial>> = HashMap::new();
+    let mut material_cache: HashMap<(i16, u16), Handle<StandardMaterial>> = HashMap::new();
     let (mut spawned, mut parts) = (0, 0);
     for (_, inst) in &w.instances {
         let Some(model) = w.models.get(&inst.model) else { continue };
@@ -382,7 +388,9 @@ fn spawn_models(
                 let to_bevy_space = axes * to_model;
                 let normal_matrix = Mat3::from_mat4(to_bevy_space).inverse().transpose();
                 for m in obj.meshes.iter().filter(|m| !m.indices.is_empty()) {
-                    let tex_id = model.materials.get(m.material).and_then(|id| w.materials.get(id)).copied().unwrap_or(-1);
+                    let material_id = model.materials.get(m.material);
+                    let tex_id = material_id.and_then(|id| w.materials.get(id)).copied().unwrap_or(-1);
+                    let flags = material_id.and_then(|id| w.material_flags.get(id)).copied().unwrap_or(1);
                     if world::model::HELPER_TEXTURES.contains(&tex_id) {
                         continue;
                     }
@@ -394,9 +402,9 @@ fn spawn_models(
                     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, m.uvs.clone());
                     mesh.insert_indices(Indices::U32(m.indices.clone()));
                     let material = material_cache
-                        .entry(tex_id)
+                        .entry((tex_id, flags))
                         .or_insert_with(|| {
-                            let (base_color_texture, alpha_mode) = match textures.get(tex_id, w, images) {
+                            let (base_color_texture, alpha_mode) = match textures.get_for_material(tex_id, flags, w, images) {
                                 Some((h, a)) => (Some(h), a),
                                 None => (None, AlphaMode::Opaque),
                             };

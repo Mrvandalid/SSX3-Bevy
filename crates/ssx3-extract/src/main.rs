@@ -54,6 +54,12 @@ fn main() -> ExitCode {
             let v: Vec<f32> = at.split(',').map(|x| x.trim().parse()).collect::<std::result::Result<_, _>>()?;
             world_models::near(Path::new(ssb), loc.parse()?, [v[0], v[1], v[2]], radius.parse()?)
         })(),
+        ["world-materials", ssb, tex] => (|| {
+            let t: Vec<i16> = tex.split(',').map(|x| x.trim().parse()).collect::<std::result::Result<_, _>>()?;
+            world_models::materials(Path::new(ssb), &t)
+        })(),
+        ["world-material-flags", ssb] => world_models::material_flags(Path::new(ssb)),
+        ["world-model", ssb, name] => world_models::model(Path::new(ssb), name),
         ["world-helpers", ssb, tex] => (|| world_models::helpers(Path::new(ssb), tex.parse()?))(),
         ["world-splines", ssb, loc] => (|| world_models::splines(Path::new(ssb), loc.parse()?))(),
         ["rider-stances", out, rider] => rider_survey::stances(Path::new(out), rider),

@@ -267,8 +267,31 @@ pub fn parse_instance(data: &[u8]) -> Result<Instance> {
 pub const HELPER_TEXTURES: [i16; 2] = [17, 137];
 
 /// A material's texture id (the first field of the 20-byte block); -1 for none.
+/// The block: i16 texture, i16 second texture (−1 or the environment map), −1,
+/// six zero bytes, u16 (1, or 0x31 with an environment map), u16 flags
+/// ([`material_flag`]), −1.
 pub fn material_texture(data: &[u8]) -> Result<i16> {
     Ok(Reader::new(data, "material").u16_le()? as i16)
+}
+
+/// Bits of a material's flags word (+14), told from the textures they go with
+/// (`docs/formats/world.md` §8, survey: `ssx3-extract world-material-flags`).
+pub mod material_flag {
+    /// Alpha-tested (cut out): 480 of the 522 materials with only bits 0–1 set
+    /// have textures whose alpha is all or nothing.
+    pub const ALPHA_TEST: u16 = 0x2;
+    /// Alpha-blended: 370 of 397 with bits 0–2 have partial alpha.
+    pub const ALPHA_BLEND: u16 = 0x4;
+    /// Environment-mapped with the second texture (+2, texture 50 in every
+    /// case); where neither alpha bit is set, the alpha is the reflection mask.
+    pub const ENV_MAP: u16 = 0x20;
+}
+
+/// A material's flags word (+14).
+pub fn material_flags(data: &[u8]) -> Result<u16> {
+    let mut r = Reader::new(data, "material");
+    r.seek(14)?;
+    r.u16_le()
 }
 
 #[cfg(test)]
