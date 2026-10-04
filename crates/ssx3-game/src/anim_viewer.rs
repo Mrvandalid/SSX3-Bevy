@@ -11,7 +11,8 @@
 //!   follows as the game's does, at riding speed), Space to crouch, toggle J
 //!   for the air. Clips crossfade as they do riding.
 //!
-//! I toggles the leg IK that holds the feet on the board. The camera orbits
+//! I toggles the leg IK that holds the feet on the board, M plays the clips
+//! mirrored (as riding switch does; `--mirror` starts so). The camera orbits
 //! with the right mouse button and zooms with the wheel; 1–4 look from the
 //! front (toe side), the nose, the back (heel side) and the tail.
 
@@ -42,6 +43,8 @@ pub struct Viewer {
     pub mode: Mode,
     pub speed: f32,
     pub ik: bool,
+    /// Clips play mirrored.
+    pub mirror: bool,
     /// State mode: the stick (−1 left to 1 right), the lean following it,
     /// seconds not yet stepped (it steps at 60 Hz), crouch and air.
     pub stick: f32,
@@ -116,7 +119,7 @@ pub fn setup(
         Node { position_type: PositionType::Absolute, top: Val::Px(8.0), left: Val::Px(10.0), ..default() },
         ViewerHud,
     ));
-    commands.insert_resource(Viewer { mode: Mode::Clip, speed: 1.0, ik: true, stick: 0.0, lean: default(), unstepped: 0.0, crouch: false, air: false });
+    commands.insert_resource(Viewer { mode: Mode::Clip, speed: 1.0, ik: true, mirror: args.mirror, stick: 0.0, lean: default(), unstepped: 0.0, crouch: false, air: false });
 }
 
 /// The camera at `o`, looking at the rider's waist. Yaw 0 looks at the toe side.
@@ -145,6 +148,9 @@ fn viewer_input(
     if keys.just_pressed(KeyCode::KeyI) {
         v.ik = !v.ik;
     }
+    if keys.just_pressed(KeyCode::KeyM) {
+        v.mirror = !v.mirror;
+    }
     if keys.just_pressed(KeyCode::BracketLeft) {
         v.speed = (v.speed * 0.5).max(1.0 / 16.0);
     }
@@ -171,7 +177,7 @@ fn viewer_input(
                 if keys.just_pressed(KeyCode::Comma) {
                     c.current.time = (c.current.time - frame).max(0.0);
                 }
-                *lean = Lean::default();
+                *lean = Lean { mirror: v.mirror, ..Lean::default() };
             }
             Mode::State => {
                 v.stick = f32::from(u8::from(keys.pressed(KeyCode::KeyD))) - f32::from(u8::from(keys.pressed(KeyCode::KeyA)));
@@ -192,7 +198,7 @@ fn viewer_input(
                 let state = crate::ride::RideState { air: v.air, charging: v.crouch && !v.air, speed: VIEWER_SPEED, ..default() };
                 let (motion, fade) = crate::ride::pick_motion(state, &c.current);
                 c.start(motion, fade);
-                *lean = Lean { tilt: v.lean.value, anim: v.lean.anim, brake: 0.0 };
+                *lean = Lean { tilt: v.lean.value, anim: v.lean.anim, brake: 0.0, mirror: v.mirror };
             }
         }
     }
@@ -264,7 +270,7 @@ fn hud(viewer: Option<Res<Viewer>>, anim: Option<Res<Animation>>, riders: Query<
         Mode::Clip => "Left/Right clip, Up/Down +/-10, Space pause, ,/. frame, [/] speed, Home restart".to_string(),
         Mode::State => {
             let blend = c.current.blend.map_or(String::new(), |m| {
-                let (a, b, w) = m.pair(&Lean { tilt: v.lean.value, anim: v.lean.anim, brake: 0.0 });
+                let (a, b, w) = m.pair(&Lean { tilt: v.lean.value, anim: v.lean.anim, ..Lean::default() });
                 format!("   blend {a} {:.0}% + {b} {:.0}%", 100.0 * w, 100.0 * (1.0 - w))
             });
             format!("lean {:+.2}  animation lean {:+.2}{blend}  crouch {}  air {}   (A/D steer, Space crouch, J air)", v.lean.value, v.lean.anim, v.crouch, v.air)

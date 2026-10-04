@@ -49,6 +49,38 @@ pub struct Rider {
     /// leg IK puts it, recorded from [`SETUP_CLIP`]'s first frame as the game
     /// does in setup (`docs/code/rider.md`, `rider_setup`).
     pub foot_on_board: Option<[(Vec3, Quat); 2]>,
+    /// How each joint plays a mirrored clip, and each board bone
+    /// ([`Mirror`]).
+    pub mirror: Vec<Mirror>,
+    pub board_mirror: [Mirror; 2],
+}
+
+/// How a bone plays a clip mirrored (`anim_blend`, `docs/code/anim.md`):
+/// it takes its partner's channels (the bone record's u16 at +0x16, itself
+/// for a bone on the middle), its rotation's components picked by the
+/// record's table at +0x18 (k < 4 takes component k of x, y, z, w; k ≥ 4
+/// takes component k − 4 negated), and its translation scaled by the
+/// record's fourth vector.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mirror {
+    pub partner: usize,
+    pub table: [u8; 4],
+    pub scale: Vec3,
+}
+
+impl Mirror {
+    fn of(b: &mpf::Bone) -> Self {
+        Mirror { partner: usize::try_from(b.mirror_partner).unwrap_or(0), table: b.mirror_table, scale: Vec3::new(b.scale[0], b.scale[1], b.scale[2]) }
+    }
+
+    /// No mirroring: the bone itself, as it is.
+    fn none(partner: usize) -> Self {
+        Mirror { partner, table: [0, 1, 2, 3], scale: Vec3::ONE }
+    }
+
+    fn rotation(&self, q: [f32; 4]) -> [f32; 4] {
+        self.table.map(|k| if k < 4 { q[usize::from(k)] } else { -q[usize::from(k & 3)] })
+    }
 }
 
 /// The clip whose first frame the game poses at setup to record where the feet
@@ -65,6 +97,9 @@ pub struct Lean {
     pub tilt: f32,
     pub anim: f32,
     pub brake: f32,
+    /// Riding switch: the clips play mirrored (the game copies `Rider+0x320`
+    /// to its controller's mirror flag, `rider_switch_stance`).
+    pub mirror: bool,
 }
 
 /// Degrees of tilt per unit of lean, and the sideways shift per unit (cm,
@@ -82,14 +117,16 @@ pub struct BoardPose {
 
 impl BoardPose {
     /// From a clip's part-1 channel (translation and rotation for each bone),
-    /// or the rest pose without one.
-    pub fn from_values(values: Option<&[f32]>, bind: &[(Vec3, Quat); 2]) -> Self {
-        let rot = |v: &[f32]| {
-            let [x, y, z, w] = afl::quaternion([v[0], v[1], v[2]]);
-            Quat::from_xyzw(x, y, z, w)
+    /// or the rest pose without one; mirrored with `mirror`'s rules.
+    pub fn from_values(values: Option<&[f32]>, bind: &[(Vec3, Quat); 2], mirror: Option<&[Mirror; 2]>) -> Self {
+        let bone = |i: usize, v: &[f32]| {
+            let m = mirror.map_or(Mirror::none(i), |m| m[i]);
+            let s = &v[6 * m.partner.min(1)..];
+            let [x, y, z, w] = m.rotation(afl::quaternion([s[3], s[4], s[5]]));
+            (Vec3::new(s[0], s[1], s[2]) * m.scale, Quat::from_xyzw(x, y, z, w))
         };
         match values {
-            Some(v) if v.len() >= 12 => BoardPose { root: (Vec3::new(v[0], v[1], v[2]), rot(&v[3..6])), child: (Vec3::new(v[6], v[7], v[8]), rot(&v[9..12])) },
+            Some(v) if v.len() >= 12 => BoardPose { root: bone(0, v), child: bone(1, v) },
             _ => BoardPose { root: bind[0], child: bind[1] },
         }
     }
@@ -398,19 +435,21 @@ pub fn spawn(
     let parents = skeleton.iter().map(|b| b.parent.and_then(|(_, i)| usize::try_from(i).ok()).filter(|&i| i < skeleton.len())).collect();
     let foot = |side: &str| skeleton.iter().position(|b| b.name.to_ascii_lowercase().contains("foot") && b.name.to_ascii_lowercase().contains(side));
     let feet = foot("left").zip(foot("right"));
-    // The board bones' rest transforms, from the bindings part.
-    let board_bind = std::fs::read(char_dir.join("MDLPS2.BIG/board_BindingsA.mpf"))
+    // The board bones' rest transforms and mirroring, from the bindings part.
+    let bindings = std::fs::read(char_dir.join("MDLPS2.BIG/board_BindingsA.mpf"))
         .ok()
         .and_then(|b| mpf::parse(&b).ok())
         .and_then(|m| m.into_iter().next())
-        .filter(|m| m.bones.len() >= 2)
-        .map_or([(Vec3::ZERO, Quat::IDENTITY); 2], |m| {
-            let t = |b: &mpf::Bone| {
-                let l = local_bind(b);
-                (l.translation, l.rotation)
-            };
-            [t(&m.bones[0]), t(&m.bones[1])]
-        });
+        .filter(|m| m.bones.len() >= 2);
+    let board_bind = bindings.as_ref().map_or([(Vec3::ZERO, Quat::IDENTITY); 2], |m| {
+        let t = |b: &mpf::Bone| {
+            let l = local_bind(b);
+            (l.translation, l.rotation)
+        };
+        [t(&m.bones[0]), t(&m.bones[1])]
+    });
+    let board_mirror = bindings.as_ref().map_or([Mirror::none(0), Mirror::none(1)], |m| [Mirror::of(&m.bones[0]), Mirror::of(&m.bones[1])]);
+    let mirror = skeleton.iter().map(Mirror::of).collect();
     let mut foot_on_board = None;
     if animated {
         let data = std::fs::read(char_dir.join("ANM.BIG/data/char/basic.afl")).map_err(|e| e.to_string())?;
@@ -420,7 +459,7 @@ pub fn spawn(
             && let Ok(body) = bank.sample(SETUP_CLIP, 0, 0.0)
         {
             let pose = model_pose(&skeleton, &body);
-            let board = BoardPose::from_values(bank.sample_part(SETUP_CLIP, 1, 0.0).as_deref(), &board_bind);
+            let board = BoardPose::from_values(bank.sample_part(SETUP_CLIP, 1, 0.0).as_deref(), &board_bind, None);
             let (cp, cq) = board.child_model();
             let offset = |j: usize| {
                 let (p, q) = pose[j];
@@ -430,7 +469,7 @@ pub fn spawn(
         }
         commands.insert_resource(Animation { data, clip: 0, time: 0.0, paused: false });
     }
-    commands.entity(root).insert((Rider { joints, parents, feet, board_bind, foot_on_board }, BoardPose { root: board_bind[0], child: board_bind[1] }));
+    commands.entity(root).insert((Rider { joints, parents, feet, board_bind, foot_on_board, mirror, board_mirror }, BoardPose { root: board_bind[0], child: board_bind[1] }));
     Ok((root, (highest - lowest) / 100.0))
 }
 
@@ -616,20 +655,25 @@ impl Pose {
     }
 }
 
-/// One clip's pose at `frame`: its body channel and its board channel (part 1).
-fn clip_pose(bank: &afl::Bank, rider: &Rider, clip: usize, frame: f32) -> Option<Pose> {
+/// One clip's pose at `frame`: its body channel and its board channel (part
+/// 1), mirrored when `mirror` (the hips the only body bone with a translation).
+fn clip_pose(bank: &afl::Bank, rider: &Rider, clip: usize, frame: f32, mirror: bool) -> Option<Pose> {
     let v = bank.sample(clip, 0, frame).ok()?;
-    if v.len() < 3 + 3 * rider.joints.len() {
+    let n = rider.joints.len();
+    if v.len() < 3 + 3 * n {
         return None;
     }
-    let rotations = (0..rider.joints.len())
+    let rule = |i: usize| if mirror { rider.mirror.get(i).copied().filter(|m| m.partner < n).unwrap_or(Mirror::none(i)) } else { Mirror::none(i) };
+    let rotations = (0..n)
         .map(|i| {
-            let [x, y, z, w] = afl::quaternion([v[3 + 3 * i], v[4 + 3 * i], v[5 + 3 * i]]);
+            let m = rule(i);
+            let p = m.partner;
+            let [x, y, z, w] = m.rotation(afl::quaternion([v[3 + 3 * p], v[4 + 3 * p], v[5 + 3 * p]]));
             Quat::from_xyzw(x, y, z, w)
         })
         .collect();
-    let board = BoardPose::from_values(bank.sample_part(clip, 1, frame).as_deref(), &rider.board_bind);
-    Some(Pose { hips: Vec3::new(v[0], v[1], v[2]), rotations, board })
+    let board = BoardPose::from_values(bank.sample_part(clip, 1, frame).as_deref(), &rider.board_bind, mirror.then_some(&rider.board_mirror));
+    Some(Pose { hips: Vec3::new(v[0], v[1], v[2]) * rule(0).scale, rotations, board })
 }
 
 /// What `p` shows now. A lean blend samples sub-clip 0 at its time and
@@ -638,7 +682,7 @@ fn clip_pose(bank: &afl::Bank, rider: &Rider, clip: usize, frame: f32) -> Option
 fn playing_pose(bank: &afl::Bank, rider: &Rider, p: &Playing, lean: &Lean) -> Option<Pose> {
     let snap = |w: f32| if w < 0.03 { 0.0 } else if w >= 0.97 { 1.0 } else { w };
     let Some(blend) = p.blend else {
-        let a = clip_pose(bank, rider, p.clip, frame_at(bank, p.clip, p.time, p.looping)?);
+        let a = clip_pose(bank, rider, p.clip, frame_at(bank, p.clip, p.time, p.looping)?, lean.mirror);
         // A driven pair (update kind 11): the weights snapped and renormalised as the blender does.
         return match p.second {
             Some((clip, time, w)) => {
@@ -646,7 +690,7 @@ fn playing_pose(bank: &afl::Bank, rider: &Rider, p: &Playing, lean: &Lean) -> Op
                 if w1 == 0.0 {
                     return a;
                 }
-                let b = clip_pose(bank, rider, clip, frame_at(bank, clip, time, true)?)?;
+                let b = clip_pose(bank, rider, clip, frame_at(bank, clip, time, true)?, lean.mirror)?;
                 match a {
                     Some(a) if w0 > 0.0 => Some(a.blend(&b, w1 / (w0 + w1))),
                     _ => Some(b),
@@ -658,11 +702,11 @@ fn playing_pose(bank: &afl::Bank, rider: &Rider, p: &Playing, lean: &Lean) -> Op
     let (first, second, w) = blend.pair(lean);
     let (w0, w1) = (snap(w), snap(1.0 - w));
     let phase = (p.time / clip_length(bank, first)).rem_euclid(1.0);
-    let a = clip_pose(bank, rider, first, phase * clip_length(bank, first) * afl::FPS)?;
+    let a = clip_pose(bank, rider, first, phase * clip_length(bank, first) * afl::FPS, lean.mirror)?;
     if w1 == 0.0 {
         return Some(a);
     }
-    let b = clip_pose(bank, rider, second, phase * clip_length(bank, second) * afl::FPS)?;
+    let b = clip_pose(bank, rider, second, phase * clip_length(bank, second) * afl::FPS, lean.mirror)?;
     Some(a.blend(&b, w1 / (w0 + w1)))
 }
 
@@ -735,7 +779,7 @@ pub fn animate(
                     (_, now) => now,
                 }
             }
-            None => global_frame.and_then(|f| clip_pose(&bank, rider, global, f)),
+            None => global_frame.and_then(|f| clip_pose(&bank, rider, global, f, lean.mirror)),
         };
         let Some(pose) = pose else { continue };
         if let Some(mut b) = board {

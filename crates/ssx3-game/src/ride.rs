@@ -186,7 +186,7 @@ fn choose_clips(ride: Option<Res<Ride>>, mut riders: Query<(&RacerIndex, &mut Cl
             }
         }
         if let Some(mut l) = lean {
-            *l = Lean { tilt: b.lean.value, anim: b.lean.anim, brake: b.brake.value };
+            *l = Lean { tilt: b.lean.value, anim: b.lean.anim, brake: b.brake.value, mirror: b.switch };
         }
     }
 }

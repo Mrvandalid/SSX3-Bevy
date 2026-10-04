@@ -33,7 +33,15 @@ pub struct Bone {
     pub name: String,
     /// `(file id, bone index)` of the parent, if any.
     pub parent: Option<(i16, i16)>,
-    pub id: i16,
+    /// The u16 at +0x14: the channels the bone takes (the game's blender
+    /// reads bit 0 as a translation, bit 1 as a rotation; the hips and the
+    /// board bones have both, the rest a rotation).
+    pub flags: u16,
+    /// For mirrored playback (`docs/formats/rider.md` §3): the bone whose
+    /// channels it takes (its index; left and right swap, the middle keep
+    /// their own), and how its rotation's components are picked.
+    pub mirror_partner: i16,
+    pub mirror_table: [u8; 4],
     /// Relative to the parent bone, in cm.
     pub position: Vec3,
     /// Relative to the parent bone: `x, y, z, w`.
@@ -109,14 +117,15 @@ fn model(file: &[u8], header: usize, data_base: usize) -> Result<Model> {
         r.seek(o)?;
         let bone_name = String::from_utf8_lossy(r.bytes(16)?).split('\0').next().unwrap_or("").to_string();
         let (pf, pb) = (r.u16_le()? as i16, r.u16_le()? as i16);
-        r.u16_le()?;
-        let id = r.u16_le()? as i16;
+        let flags = r.u16_le()?;
+        let mirror_partner = r.u16_le()? as i16;
+        let mirror_table = [r.u8()?, r.u8()?, r.u8()?, r.u8()?];
         r.seek(o + 32)?;
         let position = [r.f32_le()?, r.f32_le()?, r.f32_le()?];
         r.f32_le()?;
         let rotation = [r.f32_le()?, r.f32_le()?, r.f32_le()?, r.f32_le()?];
         let scale = [r.f32_le()?, r.f32_le()?, r.f32_le()?, r.f32_le()?];
-        bones.push(Bone { name: bone_name, parent: (pb >= 0).then_some((pf, pb)), id, position, rotation, scale });
+        bones.push(Bone { name: bone_name, parent: (pb >= 0).then_some((pf, pb)), flags, mirror_partner, mirror_table, position, rotation, scale });
     }
 
     // Weight records: (count, offset, unused) → `count` entries of (i16 percent, u8 bone, u8 file).

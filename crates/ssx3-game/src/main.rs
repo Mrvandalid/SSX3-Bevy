@@ -50,6 +50,8 @@ pub struct Args {
     pub clip: Option<usize>,
     /// Start with the skeleton overlay on.
     pub bones: bool,
+    /// The animation viewer starts with the clips mirrored.
+    pub mirror: bool,
     /// Ride this location's race line.
     pub ride: Option<u8>,
     /// Start riding with the autopilot on.
@@ -65,7 +67,7 @@ pub struct Args {
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, subdiv: 6, at: None, look: None, screenshot: None, plain: false, follow: None, no_models: false, rider: None, clip: None, bones: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60 };
+    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, subdiv: 6, at: None, look: None, screenshot: None, plain: false, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60 };
     let vec3 = |s: &str| -> Result<Vec3, String> {
         let v: Vec<f32> = s.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|e| format!("{s}: {e}"))?;
         match v[..] {
@@ -86,6 +88,10 @@ fn parse_args() -> Result<Args, String> {
             }
             "--bones" => {
                 args.bones = true;
+                continue;
+            }
+            "--mirror" => {
+                args.mirror = true;
                 continue;
             }
             "--auto" => {
