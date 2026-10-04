@@ -30,11 +30,8 @@ pub struct Tuning {
     pub gravity_fall: f32,
     /// Horizontal drag in the air (1/s): the velocity loses this share per second.
     pub air_drag: f32,
-    /// No speed past this, anywhere (cm/s).
+    /// No speed past this, anywhere (cm/s); the speed cap in the air.
     pub speed_cap: f32,
-    /// Boost: extra push along the board while held (cm/s²); it also lifts the
-    /// ground cap up to `speed_cap`.
-    pub boost_accel: f32,
     /// The start: speed off the gate (cm/s), and a push for `start_push_time`
     /// seconds of `start_push_gain` × (`start_push_speed` − speed).
     pub start_speed: f32,
@@ -78,7 +75,6 @@ impl Default for Tuning {
             gravity_fall: 1900.0,
             air_drag: 0.2,
             speed_cap: 3333.33,
-            boost_accel: 700.0,
             start_speed: 585.0,
             start_push_gain: 2.2,
             start_push_speed: 1330.0,
@@ -155,6 +151,9 @@ pub struct Board {
     pub cap: f32,
     /// Skating: riding slowly and steering hard (the game's anim 0x16).
     pub skating: bool,
+    /// The boost (`Rider+0x2FC`): 0, or the strength picked from the meter
+    /// when the button went down ([`boost_strength`]), held while it stays down.
+    pub boost: f32,
     /// The surface type under the board (see [`crate::collide::Tri::surface`]).
     pub surface: u16,
     /// The rail being ground, if any; the board counts as grounded on it.
@@ -206,6 +205,7 @@ impl Board {
             brake: Smoothed::default(),
             cap: surface::cap_target(surface::surface(0), 0.0, 0),
             skating: false,
+            boost: 0.0,
             surface: 0,
             rail: None,
             rail_ignore: None,
@@ -254,7 +254,7 @@ impl Board {
 
             // The speed cap (`rider_speed_cap`): toward its target by 10% of the
             // gap per 60 Hz step rising, 3% falling. The whole velocity is held to it.
-            let target = if input.boost { t.speed_cap } else { surface::cap_target(su, self.crouch.value, 0) };
+            let target = surface::cap_target(su, self.crouch.value, boost_level(self.boost));
             let keep: f32 = if self.cap <= target { 0.9 } else { 0.97 };
             let keep = keep.powf(dt * 60.0);
             self.cap = (1.0 - keep) * target + keep * self.cap;
@@ -295,20 +295,19 @@ impl Board {
             // game also turns it toward a direction (`Rider+0x4CC`, unread).
             self.skating = w == 0.0 && v0.length() < 833.333 && steer.abs() > 0.2;
             let skate = if self.skating { 0.2001 * (su.push_speed / KMH - v0.length()).clamp(0.0, 1111.11) } else { 0.0 };
-            let push = if w == 0.0 { su.push_gain * skate + self.crouch.value * 56.413 } else { 0.0 };
+            // The boost's thrust, only while riding nearly straight (|lean| < 0.08).
+            let thrust = 0.169971 * self.boost * (0.08 - self.lean.value.abs()).max(0.0) * (2350.0 + 1052.77 * fwd.z.max(0.0));
+            let push = if w == 0.0 { su.push_gain * (skate + thrust) + self.crouch.value * 56.413 } else { 0.0 };
 
             // The side grip (`ground_side_grip`): against the side slip, when the lean opposes it.
             let grip = if (vs < 0.0 && l > 0.0) || (vs > 0.0 && l < 0.0) { -su.side_grip * SIDE_GRIP.at(vf.abs() * KMH) * l.abs() * vs } else { 0.0 };
 
             let mut acc = Vec3::NEG_Z * su.gravity + edge + fwd * (friction + push) + side * grip;
-            // The port's own: the start push and boost (measured).
+            // The port's own: the start push (measured).
             let forward = if v0.dot(fwd) >= 0.0 { fwd } else { -fwd };
             let sp = (v0 - n * v0.dot(n)).length();
             if self.push > 0.0 && sp < t.start_push_speed {
                 acc += forward * t.start_push_gain * (t.start_push_speed - sp);
-            }
-            if input.boost {
-                acc += forward * t.boost_accel;
             }
             // Braking to a stop on gentle ground (step 6).
             let mut v = v0;
@@ -551,10 +550,7 @@ impl Board {
         // `tan.z` is the sine of the rail's slope the way the board travels.
         v -= snow.gravity * tan.z * dt;
         v -= (t.rail_friction + v * snow.friction.at(v * KMH)) * dt;
-        if input.boost {
-            v += t.boost_accel * dt;
-        }
-        let target = if input.boost { t.speed_cap } else { surface::cap_target(snow, 0.0, 0) };
+        let target = surface::cap_target(snow, 0.0, boost_level(self.boost));
         let keep: f32 = if self.cap <= target { 0.9 } else { 0.97 };
         let keep = keep.powf(dt * 60.0);
         self.cap = (1.0 - keep) * target + keep * self.cap;
@@ -618,6 +614,28 @@ impl Board {
             }
         }
         target
+    }
+}
+
+/// The boost's strength when the button goes down (`rider_boost`,
+/// `0x114130`), by the meter (0–1): 1 above 2/3, 0.625 above 1/3, else 0.25.
+pub fn boost_strength(meter: f32) -> f32 {
+    if meter > 0.666667 {
+        1.0
+    } else if meter > 0.333333 {
+        0.625
+    } else {
+        0.25
+    }
+}
+
+/// The speed cap's boost level for a boost strength (`rider_speed_cap`).
+fn boost_level(boost: f32) -> usize {
+    match boost {
+        b if b < 0.1 => 0,
+        b if b < 0.4 => 1,
+        b if b < 0.8 => 2,
+        _ => 3,
     }
 }
 
@@ -832,14 +850,19 @@ mod tests {
 
     #[test]
     fn boost_lifts_the_ground_cap() {
+        // Measured: boosting, the speed rose to 2,763–2,768 cm/s and held.
         let t = Tuning::default();
         let w = slope(30.0);
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        b.boost = boost_strength(1.0);
         let boost = Input { boost: true, ..Input::default() };
         for _ in 0..60 * 10 {
             b.step(&boost, &w, &t, DT);
         }
-        assert!((b.speed() - t.speed_cap).abs() < 1.0, "boosting: {}", b.speed());
+        let lifted = surface::cap_target(surface::surface(0), 0.0, 3);
+        assert!((lifted - 2763.0).abs() < 1.0, "{lifted}");
+        assert!((0.0..10.0).contains(&(b.speed() - lifted)), "boosting: {}", b.speed());
+        b.boost = 0.0;
         for _ in 0..60 * 3 {
             b.step(&Input::default(), &w, &t, DT);
         }

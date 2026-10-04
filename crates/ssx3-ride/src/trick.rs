@@ -51,6 +51,8 @@ pub struct TrickTuning {
     pub meter_per_point: f32,
     /// Meter boost uses per second.
     pub boost_drain: f32,
+    /// Meter lost per second all the time (`rider_meter_tick`, drain mode 1).
+    pub meter_decay: f32,
     /// Speed kept after a wipeout.
     pub wipeout_keep: f32,
 }
@@ -72,7 +74,9 @@ impl Default for TrickTuning {
             rail_points: 150.0,
             uber_time: 1.2,
             meter_per_point: 0.0015,
-            boost_drain: 0.4,
+            // `rider_boost`: 0.0015068 of the meter per 60 Hz step.
+            boost_drain: 0.090408,
+            meter_decay: 0.005,
             wipeout_keep: 0.3,
         }
     }
@@ -159,6 +163,10 @@ impl Tricks {
     /// landed. Call after [`Board::step`] with that step's events.
     pub fn step(&mut self, board: &mut Board, events: &Events, input: &TrickInput, t: &TrickTuning, dt: f32) -> Option<Landing> {
         let held = (digital(input.spin), digital(input.flip));
+        // A full meter stays full (the game holds it at trick level 10).
+        if self.meter < 1.0 {
+            self.meter = (self.meter - t.meter_decay * dt).max(0.0);
+        }
         if board.grounded {
             // A direction held while crouching (charging the ollie) is prepared.
             self.prep = if board.charge > 0.0 { held } else { (0.0, 0.0) };

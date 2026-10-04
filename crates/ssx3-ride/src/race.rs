@@ -149,6 +149,12 @@ impl Race {
                     (input, TrickInput { grabs: if grab { 1 << (k % 4) } else { 0 }, ..TrickInput::default() })
                 }
             };
+            // The boost's strength is picked from the meter as the button goes down.
+            r.board.boost = match (input.boost, r.board.boost) {
+                (false, _) => 0.0,
+                (true, 0.0) => crate::board::boost_strength(r.tricks.meter),
+                (true, b) => b,
+            };
             let events = r.board.step(&input, world, &self.tuning, DT);
             if let Some(landing) = r.tricks.step(&mut r.board, &events, &trick_input, &self.trick_tuning, DT) {
                 ev.landings.push((k, landing));
