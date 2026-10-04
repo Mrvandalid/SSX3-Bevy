@@ -71,6 +71,7 @@ const EVENT_TYPES: [i64; 21] = [-1, 0, 1, 10, 11, 12, 13, 14, 15, 16, 17, 18, 10
 /// Runtime event types the AI reads.
 pub const JUMP: u32 = 16;
 pub const SPEED: u32 = 17;
+pub const SIDE: u32 = 19;
 /// Junctions: where the AI chooses its path again (`0x26A9B0`).
 const JUNCTIONS: [u32; 2] = [18, 20];
 
@@ -169,6 +170,9 @@ pub struct Brain {
     first: bool,
     hold: bool,
     used: [[u32; 15]; 3],
+    /// The side event's counter (`+0xE40`): ticks of the first push left,
+    /// −1 once on the second.
+    side: i32,
 }
 
 /// The AI presets by grid slot (`ai_set_skill`, `0x10C4F8`): skill and trick
@@ -219,6 +223,7 @@ impl Brain {
             first: false,
             hold: false,
             used: [[0; 15]; 3],
+            side: 0,
         };
         b.choose(paths, board, None);
         b
@@ -607,7 +612,24 @@ impl Brain {
                     } else if speed < desired - MARGIN {
                         if started { Self::hurry(&mut input, speed) } else { self.tuck(&mut input, speed) }
                     }
+                } else if let Some(e) = path.events_in(self.s + 50.0, self.s + 50.0).find(|e| e.kind == SIDE) {
+                    // A side event 50 cm ahead (`ai_side_event`): the press
+                    // stick (`BoardPress`) one way for 60 ticks, then the
+                    // other, its sign by the event's; no tuck meanwhile.
+                    let way = if (e.value as i32) > 0 { -1.0 } else { 1.0 };
+                    tricks.press[1] = match self.side {
+                        0 => {
+                            self.side = 60;
+                            -way
+                        }
+                        n if n < 1 => way,
+                        n => {
+                            self.side = if n - 1 < 1 { -1 } else { n - 1 };
+                            -way
+                        }
+                    };
                 } else {
+                    self.side = 0;
                     // A full meter with the trick level running: boost
                     // (skill above 50).
                     if around.meter >= 0.9 && around.level_timer && self.skill > 50.0 {

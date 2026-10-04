@@ -12,7 +12,7 @@ A location's AI paths come from its path block (`docs/formats/world.md` §6), on
 |---|---|---|
 | 16 | 110 | **Jump**: value >> 4 is the speed to approach at (km/h); bit 1 a spin, bit 0 a flip to prepare, bit 3 hold the crouch to near the end, bit 2 (stored, `machine+0xE20`). The AI crouches at the event's start and jumps at its end. |
 | 17 | 111 | **Speed**: the value is a speed (km/h) to keep to. |
-| 19 | 113 | **Side**: the value's sign picks a side; the AI pushes a second stick field one way for 60 ticks, then the other. |
+| 19 | 113 | **Side**: an event covering the point 50 cm ahead (`ai_side_event`); cruising, the AI pushes the press stick (`BoardPress`, pad word 1 bits 6–11) one way for 60 ticks (`+0xE40` counting down, then −1), then the other: the nose first for a positive value, else the tail; no tuck meanwhile (on courses 6, 11, 30, 35, 42 and 48). |
 | 18, 20 | 112, 300 | **Junctions**: where the AI chooses its path again. |
 
 On Snow Jam (location 8) the 129 AI paths carry 103 jump events, 65 speed events, 207 junctions and some of types 100, 102 and 103.
@@ -92,4 +92,4 @@ On Snow Jam (location 8) the 129 AI paths carry 103 jump events, 65 speed events
 
 ## In the port
 
-`ssx3_ride::ai::Brain` follows the AI paths and events as above, with the jump and cruise strategies, the steering, tuck and hurry. Its departures: the projection searches near the last place instead of using the cached state, the six nearest paths are found by projecting onto all, the rival strategies and side events are left out, and in the air the spin and flip are held as the game's AI holds them (`Brain::air`, with the landing predicted at the takeoff) while a stand-in picks the grab (one shoulder button per rider, held from more than a second before the landing, let go 0.4 s before it). The race's AI riders, `ride-sim` and the game's autopilot (`--auto`, T) all use it.
+`ssx3_ride::ai::Brain` follows the AI paths and events as above, with the jump and cruise strategies, the steering, tuck and hurry. Its departures: the projection searches near the last place instead of using the cached state, and the six nearest paths are found by projecting onto all. The rival strategies, side events, skills, grab choice, sloppy jumps and the rubber band are the game's (below and [rivals.md](rivals.md)). The race's AI riders, `ride-sim` and the game's autopilot (`--auto`, T) all use it.
