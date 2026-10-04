@@ -48,8 +48,13 @@ pub mod clips {
     pub const RIDE: (usize, f32, bool) = (35, 0.23, true);
     /// Anim 9: carving on the heel edge, turning left in a regular stance (25 frames).
     pub const HEEL_CARVE: (usize, f32, bool) = (54, 0.23, true);
-    /// Anim 61: carving on the toe edge, turning right (26 frames).
-    pub const TOE_CARVE: (usize, f32, bool) = (151, 0.1, true);
+    /// Carving on the toe edge, turning right: clip 56, the toe-side twin of 54
+    /// in the 25-frame carve family 53–56 (53 deep toe, 54 heel, 55 deep heel,
+    /// 56 toe). The game seems to blend across the family by lean (the riding
+    /// and carving records count 4 and 3 clips), not read yet. Anim 61 (clip
+    /// 151, seen once while turning right) is a landing: its AI twin draws from
+    /// clips 151–153.
+    pub const TOE_CARVE: (usize, f32, bool) = (56, 0.23, true);
     /// Anim 245: crouching, charging an ollie (41 frames).
     pub const CROUCH: (usize, f32, bool) = (73, 0.23, false);
     /// Anim 268: in the air (19 frames).
@@ -381,6 +386,9 @@ fn pose(ride: &Ride, k: usize, alpha: f32) -> (Vec3, Vec3, Vec3) {
 
 /// How high the ankle joints sit above the deck (cm, the rider's own scale).
 const ANKLE: f32 = 12.0;
+/// Half the stance: the game holds each foot 26 cm from the board's centre
+/// (`docs/formats/rider.md` §6), in the rider's own scale.
+const HALF_STANCE: f32 = 26.0 / SCALE;
 
 fn place_visuals(
     time: Res<Time>,
@@ -407,13 +415,11 @@ fn place_visuals(
         // along +Y (`ssx3-extract rider-stances`), so +Y is the nose and the
         // rider faces +X, the toe side of a regular stance.
         let axes = Mat3::from_cols(nose.cross(up), nose, up) * (0.01 * SCALE);
-        // The clip's hips carry an offset: stand the feet's midpoint on the board.
-        let between = rider
-            .feet
-            .and_then(|(l, r)| Some((rider.model_position(l, &transforms)? + rider.model_position(r, &transforms)?) / 2.0))
-            .map_or(Vec3::ZERO, |m| m - Vec3::Z * ANKLE);
+        // The model's origin is the board's centre on the deck; the legs reach
+        // the feet's places by IK (the left foot leads, along +Y).
+        rider.plant_feet((Vec3::new(0.0, HALF_STANCE, ANKLE), Vec3::new(0.0, -HALF_STANCE, ANKLE)), &mut transforms);
         if let Ok(mut t) = transforms.get_mut(root) {
-            *t = Transform::from_matrix(Mat4::from_cols(axes.x_axis.extend(0.0), axes.y_axis.extend(0.0), axes.z_axis.extend(0.0), (feet - axes * between).extend(1.0)));
+            *t = Transform::from_matrix(Mat4::from_cols(axes.x_axis.extend(0.0), axes.y_axis.extend(0.0), axes.z_axis.extend(0.0), feet.extend(1.0)));
         }
     }
     for (board, index) in &boards {

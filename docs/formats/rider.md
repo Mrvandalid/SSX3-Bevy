@@ -148,7 +148,11 @@ Read from the game's code (PLAN.md §5) and its RAM, PAL 1.0 `SLES_516.97`, gp =
 | Crouching (charging an ollie) | 245 | 73 | 41 | 0.23 s |
 | In the air | 268 | 96 | 19 | 0.1 s |
 | Turning left (heel edge, regular stance) | 9 | 54 | 25 | 0.23 s |
-| Turning right (toe edge) | 61 | 151 | 26 | 0.1 s |
+| Turning right (toe edge) | 9? | 56 (port) | 25 | 0.23 s |
+
+Turning right showed id 61 (clip 151) in one snapshot and id 9 (clip 54) in the next. Clip 151 is a **landing** (the AI's id 62 draws from clips 151–153, played when it hit a bump), so turning right is id 9 too. Clip 54 sits in a family of four 25-frame carves: 53 deep toe-side, 54 heel-side with an arm up, 55 deep heel-side, 56 toe-side with an arm up. The riding and carving records' second word (4 and 3) may count the clips blended by lean (35 is followed by four 75-frame clips, 36–39). Not read yet; the port plays 54 turning left and 56 turning right.
+
+**Legs:** the joint palette shows the clip played for the hips, spine and arms (shins and upper arms within 3–7° of clip 69 in the riding snapshot). The thighs are re-solved (54–62° off the clip) so both feet sit on the board, and each foot keeps its bind rotation relative to the shin. The palette holds skinning matrices (pose relative to bind, scale 0.85), not joint transforms. The port does the same with two-bone IK (`Rider::plant_feet`), with the feet 26 cm either side of the board's centre. Without it the clip's own leg angles left the body skewed against the board.
 
 Layer 3 holds 415 or 416 (clips 480 and 481, 23 frames each) in every state: an overlay, left for later. An AI rider rode straight on id 6 (clip 40, 100 frames), turned with ids 87 and 75 (clips 178 and 166) and 62, whose three variants are clips 151–153, drawn at random. A state's id comes from code such as `0x131428`, which picks id 0x1C or 0x24 by whether |rider+0x280| exceeds 0.5. The record's kind and second word may say whether a clip loops: not decoded. The port plays riding and carving looped and holds the crouch and the air (`ssx3-game` `ride::clips`), choosing by the board's state and turn rate and crossfading over the blend time.
 

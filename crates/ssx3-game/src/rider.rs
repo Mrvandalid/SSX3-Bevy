@@ -43,18 +43,62 @@ pub struct Rider {
     pub parents: Vec<Option<usize>>,
     /// The left and right foot joints, if the skeleton names them.
     pub feet: Option<(usize, usize)>,
+    /// Each joint's bind rotation relative to its parent.
+    pub bind: Vec<Quat>,
 }
 
 impl Rider {
-    /// A joint's position in model space (cm, Z up) from the joints' local transforms.
-    pub fn model_position(&self, joint: usize, locals: &Query<&mut Transform>) -> Option<Vec3> {
+    /// A joint's model-space transform (cm, Z up) from the joints' local transforms.
+    fn model_matrix(&self, joint: usize, locals: &Query<&mut Transform>) -> Option<Mat4> {
         let mut m = Mat4::IDENTITY;
         let mut at = Some(joint);
         while let Some(i) = at {
             m = locals.get(self.joints[i]).ok()?.to_matrix() * m;
             at = self.parents[i];
         }
-        Some(m.w_axis.truncate())
+        Some(m)
+    }
+
+    /// Bends each leg so its ankle reaches `targets` (left, right; model space,
+    /// cm), as the game does: it plays the clip for the body and places the legs
+    /// by IK, both feet held to the board (`docs/formats/rider.md` §6). Two-bone
+    /// IK on thigh and shin, bending in the plane the clip's knee points into;
+    /// the foot keeps its bind rotation relative to the shin, as it does in the
+    /// game's joint palette.
+    pub fn plant_feet(&self, targets: (Vec3, Vec3), locals: &mut Query<&mut Transform>) {
+        let Some((left, right)) = self.feet else { return };
+        for (foot, target) in [(left, targets.0), (right, targets.1)] {
+            let Some(shin) = self.parents[foot] else { continue };
+            let Some(thigh) = self.parents[shin] else { continue };
+            if let Ok(mut t) = locals.get_mut(self.joints[foot]) {
+                t.rotation = self.bind[foot];
+            }
+            let (Some(mt), Some(ms), Some(mf)) = (self.model_matrix(thigh, locals), self.model_matrix(shin, locals), self.model_matrix(foot, locals)) else { continue };
+            let (hip, knee, ankle) = (mt.w_axis.truncate(), ms.w_axis.truncate(), mf.w_axis.truncate());
+            let (l1, l2) = (hip.distance(knee), knee.distance(ankle));
+            let to_target = target - hip;
+            let d = to_target.length().clamp((l1 - l2).abs() + 0.01, l1 + l2 - 0.01);
+            let dir = to_target.normalize_or(Vec3::NEG_Z);
+            // Bend towards where the clip's knee points (toe side if it's straight).
+            let bend = (knee - hip) - dir * (knee - hip).dot(dir);
+            let bend = bend.try_normalize().unwrap_or_else(|| (Vec3::X - dir * dir.x).normalize_or(Vec3::X));
+            let cos = ((l1 * l1 + d * d - l2 * l2) / (2.0 * l1 * d)).clamp(-1.0, 1.0);
+            let knee_goal = hip + dir * (l1 * cos) + bend * (l1 * (1.0 - cos * cos).sqrt());
+            // Turn the thigh so the knee lands on its goal, then the shin so the ankle reaches the target.
+            let turn = |joint: usize, from: Vec3, to: Vec3, locals: &mut Query<&mut Transform>| {
+                let Some(m) = self.model_matrix(joint, locals) else { return };
+                let parent = self.parents[joint].and_then(|p| self.model_matrix(p, locals)).map_or(Quat::IDENTITY, |pm| pm.to_scale_rotation_translation().1);
+                let global = m.to_scale_rotation_translation().1;
+                let delta = Quat::from_rotation_arc(from.normalize_or(Vec3::X), to.normalize_or(Vec3::X));
+                if let Ok(mut t) = locals.get_mut(self.joints[joint]) {
+                    t.rotation = (parent.inverse() * delta * global).normalize();
+                }
+            };
+            turn(thigh, knee - hip, knee_goal - hip, locals);
+            let (Some(ms), Some(mf)) = (self.model_matrix(shin, locals), self.model_matrix(foot, locals)) else { continue };
+            let (knee, ankle) = (ms.w_axis.truncate(), mf.w_axis.truncate());
+            turn(shin, ankle - knee, target - knee, locals);
+        }
     }
 }
 
@@ -221,7 +265,8 @@ pub fn spawn(
     let parents = skeleton.iter().map(|b| b.parent.and_then(|(_, i)| usize::try_from(i).ok()).filter(|&i| i < skeleton.len())).collect();
     let foot = |side: &str| skeleton.iter().position(|b| b.name.to_ascii_lowercase().contains("foot") && b.name.to_ascii_lowercase().contains(side));
     let feet = foot("left").zip(foot("right"));
-    commands.entity(root).insert(Rider { joints, parents, feet });
+    let bind = skeleton.iter().map(|b| local_bind(b).rotation).collect();
+    commands.entity(root).insert(Rider { joints, parents, feet, bind });
     if animated {
         let data = std::fs::read(char_dir.join("ANM.BIG/data/char/basic.afl")).map_err(|e| e.to_string())?;
         commands.insert_resource(Animation { data, clip: 0, time: 0.0, paused: false });
