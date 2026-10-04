@@ -79,16 +79,19 @@ impl Bank<'_> {
 }
 
 /// Converts a bone's three rotation values to a quaternion `[x, y, z, w]`.
-/// Each value is a cosine plus one (with the sine's sign in bit 1 of the integer
-/// part): `t = 1 − (v mod 2)`, `s = ±√(1 − t²)`; then
+/// Each value traces a circle as it runs from 0 to 4: over [0, 2) the cosine
+/// falls linearly from 1 to −1 with the sine positive, over [2, 4) it rises
+/// back to 1 with the sine negative (bit 1 of the integer part flips both), so
+/// `t = |(v mod 4) − 2| − 1`, `s = ±√(1 − t²)`; then
 /// `q = (t₀, s₀·s₁·t₂, s₀·t₁, s₀·s₁·s₂)`, a unit quaternion by construction.
+/// Clips run smoothly through 2 and dip below 0, which only this reading
+/// keeps continuous.
 pub fn quaternion(v: [f32; 3]) -> [f32; 4] {
     let (mut t, mut s) = ([0f32; 3], [0f32; 3]);
     for k in 0..3 {
-        let n = v[k].floor();
-        let u = v[k] - 2.0 * (n / 2.0).floor();
-        t[k] = 1.0 - u;
-        let sign = if (n as i64).rem_euclid(4) >= 2 { -1.0 } else { 1.0 };
+        let w = v[k].rem_euclid(4.0);
+        t[k] = ((w - 2.0).abs() - 1.0).clamp(-1.0, 1.0);
+        let sign = if w >= 2.0 { -1.0 } else { 1.0 };
         s[k] = sign * (1.0 - t[k] * t[k]).max(0.0).sqrt();
     }
     [t[0], s[0] * s[1] * t[2], s[0] * t[1], s[0] * s[1] * s[2]]
@@ -225,6 +228,21 @@ mod tests {
         let q = quaternion([0.7, 1.3, 0.4]);
         let len: f32 = q.iter().map(|x| x * x).sum();
         assert!((len - 1.0).abs() < 1e-5);
+    }
+
+    /// Values running through 2 or dipping below 0 turn the bone smoothly (the
+    /// riding clip's arm did both and snapped under an earlier reading).
+    #[test]
+    fn rotations_are_continuous_through_2_and_0() {
+        let close = |a: [f32; 4], b: [f32; 4]| (a.iter().zip(&b).map(|(x, y)| x * y).sum::<f32>()).abs() > 0.999;
+        for (lo, hi) in [(1.9999, 2.0001), (-0.0001, 0.0001), (3.9999, 4.0001)] {
+            for k in 0..3 {
+                let (mut a, mut b) = ([0.4, 1.04, 0.6], [0.4, 1.04, 0.6]);
+                a[k] = lo;
+                b[k] = hi;
+                assert!(close(quaternion(a), quaternion(b)), "value {k} from {lo} to {hi}: {:?} vs {:?}", quaternion(a), quaternion(b));
+            }
+        }
     }
 
     /// Every clip's first channel decodes at its first, middle and last frame,
