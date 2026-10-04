@@ -7,8 +7,9 @@
 //! tricks give), R back to the line, T autopilot on/off, C chase/fly camera.
 //! Tricks as in the original (`ssx3_ride::trick`): hold a D-pad direction while
 //! crouching to prepare a spin (left/right) or a flip (up front, down back) and
-//! keep it held in the air; Q/1/E/3 are L1/L2/R1/R2 and grab, and Shift in the
-//! air tweaks (an Uber with a full meter). On a gamepad the left stick steers
+//! keep it held in the air to turn on, or press one in the air; WASD (the
+//! stick) adjusts the rotation; Q/1/E/3 are L1/L2/R1/R2 and grab (let go
+//! before landing), and Shift in the air tweaks (an Uber with a full meter). On a gamepad the left stick steers
 //! (forward tucks, back brakes), the D-pad does the same while cruising and
 //! does tricks while crouching and in the air (the game's control map), South jumps, West
 //! boosts and tweaks (Cross and Square on a PS2 pad, as the game's control map
@@ -19,7 +20,8 @@
 //! here held random buttons half the time) is ignored; `--no-pad` ignores them all.
 //!
 //! The riders play the game's own riding clips ([`clips`]), picked from the
-//! board's state and crossfaded as the game does, unless `--clip` names one.
+//! board's state and crossfaded as the game does, and each grab's own anims
+//! in the air, unless `--clip` names one.
 
 use std::io::Write;
 
@@ -166,8 +168,15 @@ fn choose_clips(ride: Option<Res<Ride>>, mut riders: Query<(&RacerIndex, &mut Cl
             boosting: b.boost > 0.0,
             powder: matches!(b.surface, 2 | 3),
         };
-        let (motion, fade) = pick_motion(state, &c.current);
-        c.start(motion, fade);
+        // A grab plays its anim on top in the game (`grab_state`), its time
+        // kept by the trick.
+        match r.tricks.anim {
+            Some(grab) if !b.grounded => c.drive(grab.clip.clip, grab.time, 0.23),
+            _ => {
+                let (motion, fade) = pick_motion(state, &c.current);
+                c.start(motion, fade);
+            }
+        }
         if let Some(mut l) = lean {
             *l = Lean { tilt: b.lean.value, anim: b.lean.anim, brake: b.brake.value };
         }
@@ -347,6 +356,8 @@ fn read_input(
         // The game's control map (`DATA/CONFIG/INPUT.MAP`): CruiseCrouch is the stick up.
         tuck: key(KeyCode::KeyW),
     };
+    // The stick, for the adjustment in the air (`AirAdjRotLR`, `AirAdjRotFB`).
+    let mut stick = Vec2::new(key(KeyCode::KeyD) - key(KeyCode::KeyA), key(KeyCode::KeyW) - key(KeyCode::KeyS));
     // The D-pad: tricks, and while cruising also steering (below).
     let mut dpad = Vec2::new(key(KeyCode::ArrowRight) - key(KeyCode::ArrowLeft), key(KeyCode::ArrowUp) - key(KeyCode::ArrowDown));
     let mut grabs = [(KeyCode::KeyQ, L1), (KeyCode::Digit1, L2), (KeyCode::KeyE, R1), (KeyCode::Digit3, R2)]
@@ -358,10 +369,11 @@ fn read_input(
         let held = |b| f32::from(u8::from(p.pressed(b)));
         grabs |= [(button::L, L1), (button::ZL, L2), (button::R, R1), (button::ZR, R2)].iter().filter(|(b, _)| p.pressed(*b)).fold(0, |m, (_, g)| m | g);
         dpad += Vec2::new(held(button::RIGHT) - held(button::LEFT), held(button::UP) - held(button::DOWN));
-        let stick = dead_zone(p.left);
-        i.steer = (i.steer + stick.x).clamp(-1.0, 1.0);
-        i.brake = i.brake.max(-stick.y);
-        i.tuck = i.tuck.max(stick.y);
+        let left = dead_zone(p.left);
+        stick += left;
+        i.steer = (i.steer + left.x).clamp(-1.0, 1.0);
+        i.brake = i.brake.max(-left.y);
+        i.tuck = i.tuck.max(left.y);
         i.jump |= p.pressed(button::SOUTH);
         i.boost |= p.pressed(button::WEST);
     }
@@ -388,10 +400,11 @@ fn read_input(
         grabs |= shoulders.iter().filter(|(b, _)| pad.pressed(*b)).fold(0, |m, (_, b)| m | b);
         let button = |b: GamepadButton| f32::from(u8::from(pad.pressed(b)));
         dpad += Vec2::new(button(GamepadButton::DPadRight) - button(GamepadButton::DPadLeft), button(GamepadButton::DPadUp) - button(GamepadButton::DPadDown));
-        let stick = dead_zone(pad.left_stick());
-        i.steer = (i.steer + stick.x).clamp(-1.0, 1.0);
-        i.brake = i.brake.max(-stick.y);
-        i.tuck = i.tuck.max(stick.y);
+        let left = dead_zone(pad.left_stick());
+        stick += left;
+        i.steer = (i.steer + left.x).clamp(-1.0, 1.0);
+        i.brake = i.brake.max(-left.y);
+        i.tuck = i.tuck.max(left.y);
         i.jump |= pad.pressed(GamepadButton::South);
         i.boost |= pad.pressed(GamepadButton::West);
     }
@@ -407,7 +420,8 @@ fn read_input(
         i.brake = i.brake.max((-dpad.y).max(0.0));
     }
     input.0 = i;
-    input.1 = TrickInput { spin: dpad.x, flip: dpad.y, grabs, tweak: i.boost };
+    let stick = stick.clamp(Vec2::splat(-1.0), Vec2::ONE);
+    input.1 = TrickInput { spin: dpad.x, flip: dpad.y, adjust: [stick.x, stick.y], grabs, tweak: i.boost };
 }
 
 /// Puts your rider back on the line where you've got to.
@@ -428,7 +442,11 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>) {
         ride.pilot = Some(Brain::new(&ride.race.course.ai, &ride.race.racers[0].board, 0));
     }
     let (input, tricks) = match ride.pilot.as_mut() {
-        Some(p) => p.input(&ride.race.course.ai, &ride.race.racers[0].board),
+        Some(p) => {
+            let you = &ride.race.racers[0];
+            let (input, tricks) = p.input(&ride.race.course.ai, &you.board);
+            (input, if you.board.grounded { tricks } else { ssx3_ride::race::ai_air(p, &you.board, &you.tricks, &ride.world, 0) })
+        }
         None => (input.0, input.1),
     };
     let ev = ride.race.step(&ride.world, &input, &tricks);
@@ -499,7 +517,8 @@ fn place_visuals(
     for (root, rider, index, mut board, lean) in &mut riders {
         let (feet, nose, up) = pose(&ride, index.0, alpha);
         let nose = (nose - up * nose.dot(up)).normalize_or(nose);
-        let (feet, nose, up) = trick_frame(feet, nose, up, &ride.race.racers[index.0].tricks);
+        let racer = &ride.race.racers[index.0];
+        let (feet, nose, up) = trick_frame(feet, nose, up, &racer.tricks, racer.board.switch);
         // Model space is cm with Z up. In the riding clips the left foot leads
         // along +Y (`ssx3-extract rider-stances`), so +Y is the nose and the
         // rider faces +X, the toe side of a regular stance.
@@ -530,10 +549,12 @@ fn place_visuals(
 /// Spins and flips turn the drawn rider and board, not the physics
 /// (`ssx3_ride::trick`): the spin about the board's up axis, then the flip
 /// about the spun side axis (nose down for a front flip) through the rider's
-/// middle, so the feet swing round it.
-fn trick_frame(feet: Vec3, nose: Vec3, up: Vec3, tricks: &Tricks) -> (Vec3, Vec3, Vec3) {
+/// middle, so the feet swing round it. Riding switch, the rider is drawn
+/// turned round from the board's frame (`rider_switch_stance`; the game also
+/// mirrors the anims, which the port doesn't).
+fn trick_frame(feet: Vec3, nose: Vec3, up: Vec3, tricks: &Tricks, switch: bool) -> (Vec3, Vec3, Vec3) {
     const MIDDLE: f32 = 0.8;
-    let nose = Quat::from_axis_angle(up, tricks.spin) * nose;
+    let nose = Quat::from_axis_angle(up, tricks.spin + if switch { std::f32::consts::PI } else { 0.0 }) * nose;
     let flip = Quat::from_axis_angle(nose.cross(up).normalize_or(Vec3::X), -tricks.flip);
     let middle = feet + up * MIDDLE;
     (middle - flip * up * MIDDLE, flip * nose, flip * up)

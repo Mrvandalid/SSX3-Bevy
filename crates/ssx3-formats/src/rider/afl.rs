@@ -36,7 +36,7 @@ pub fn parse(data: &[u8]) -> Result<Bank<'_>> {
     r.seek(2)?;
     let count = r.u16_le()? as usize;
     let pointers = r.u32_le()? as usize;
-    r.u32_le()?; // a table between the pointers and the curve data, not yet understood
+    r.u32_le()?; // the marker table (`docs/formats/rider.md` §6)
     let curves = r.u32_le()? as usize;
     if 16 + 20 * count > pointers || pointers > data.len() || curves > data.len() {
         return Err(bad(FORMAT, "header offsets out of range"));

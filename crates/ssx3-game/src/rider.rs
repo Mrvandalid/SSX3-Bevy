@@ -500,18 +500,20 @@ pub struct Playing {
     pub looping: bool,
     /// The blend (`Motion::Lean` or `Motion::Brake`), if it is one.
     pub blend: Option<Motion>,
+    /// Its time is set from outside ([`Clips::drive`]) rather than advanced.
+    pub driven: bool,
 }
 
 impl Clips {
     /// Starts `motion`, crossfading over `fade_time` seconds; nothing if it's already playing.
     pub fn start(&mut self, motion: Motion, fade_time: f32) {
         let next = match motion {
-            Motion::Clip { clip, looping } => Playing { clip, time: 0.0, looping, blend: None },
-            m => Playing { clip: m.centre(), time: 0.0, looping: true, blend: Some(m) },
+            Motion::Clip { clip, looping } => Playing { clip, time: 0.0, looping, blend: None, driven: false },
+            m => Playing { clip: m.centre(), time: 0.0, looping: true, blend: Some(m), driven: false },
         };
         let same = match next.blend {
             Some(_) => self.current.blend == next.blend,
-            None => self.current.blend.is_none() && self.current.clip == next.clip,
+            None => self.current.blend.is_none() && self.current.clip == next.clip && !self.current.driven,
         };
         if same {
             return;
@@ -520,6 +522,21 @@ impl Clips {
         self.current = next;
         self.fade = 0.0;
         self.fade_time = fade_time;
+    }
+}
+
+impl Clips {
+    /// Plays `clip` at `time` seconds, as something else keeps the time (a
+    /// grab's anim, `ssx3_ride::trick`), crossfading over `fade_time` when it
+    /// starts.
+    pub fn drive(&mut self, clip: usize, time: f32, fade_time: f32) {
+        if !(self.current.driven && self.current.clip == clip) {
+            self.previous = Some(self.current);
+            self.current = Playing { clip, time, looping: false, blend: None, driven: true };
+            self.fade = 0.0;
+            self.fade_time = fade_time;
+        }
+        self.current.time = time;
     }
 }
 
@@ -553,6 +570,9 @@ fn clip_length(bank: &afl::Bank, clip: usize) -> f32 {
 /// Advances `p` by `dt` seconds. For a lean blend, sub-clip 0 changes with
 /// the lean, keeping its phase (`0x103E28`).
 fn advance(bank: &afl::Bank, p: &mut Playing, dt: f32, lean: &Lean) {
+    if p.driven {
+        return;
+    }
     if let Some(blend) = p.blend {
         let (first, _, _) = blend.pair(lean);
         if first != p.clip {

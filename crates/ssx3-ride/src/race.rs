@@ -15,6 +15,28 @@ use crate::line::Course;
 use crate::sim::DT;
 use crate::trick::{Landing, TrickInput, TrickTuning, Tricks};
 
+/// The AI's tricks in the air: the spin and flip held as the game's AI
+/// holds them ([`Brain::air`]); and, not the game's (its grab choice,
+/// `0x10CAD8`, isn't transcribed), a grab on air long enough, each rider with
+/// its own shoulder button, let go in time to land.
+pub fn ai_air(brain: &mut Brain, board: &Board, tricks: &Tricks, world: &CollisionWorld, k: usize) -> TrickInput {
+    let left = time_to_land(board, world);
+    let (spin, flip) = brain.air(&tricks.rotation, left);
+    let grabbing = tricks.held.is_some() || tricks.anim.is_some_and(|a| a.kind == crate::trick::GrabKind::Start && a.time > 0.0);
+    let grabs = if left > 1.0 || grabbing && left > 0.4 { 1 << (k % 4) } else { 0 };
+    TrickInput { spin, flip, grabs, ..TrickInput::default() }
+}
+
+/// Seconds until the board comes down, roughly: the flight's gravity (850
+/// cm/s² rising, 1,900 falling) down to the ground below it, or a long time
+/// with none in reach.
+fn time_to_land(board: &Board, world: &CollisionWorld) -> f32 {
+    let Some(hit) = world.raycast(board.pos + glam::Vec3::Z * 50.0, glam::Vec3::NEG_Z, 20_000.0) else { return 10.0 };
+    let up = board.vel.z.max(0.0);
+    let apex = (hit.t - 50.0).max(0.0) + up * up / (2.0 * 850.0) + board.vel.z.min(0.0).powi(2) / (2.0 * 1900.0);
+    up / 850.0 + (2.0 * apex / 1900.0).sqrt() - (-board.vel.z).max(0.0) / 1900.0
+}
+
 pub enum Control {
     /// Driven by the input passed to [`Race::step`].
     Player,
@@ -105,10 +127,8 @@ impl Race {
                         // Past the finish: coast to a stop.
                         input = Input { brake: 1.0, ..Input::default() };
                     }
-                    // Not the game's (its air behaviour isn't read): grab on any
-                    // air long enough to count, each rider with its own shoulder button.
-                    if !r.board.grounded && r.board.air_time >= self.trick_tuning.min_air {
-                        trick_input.grabs = 1 << (k % 4);
+                    if !r.board.grounded {
+                        trick_input = ai_air(brain, &r.board, &r.tricks, world, k);
                     }
                     (input, trick_input)
                 }

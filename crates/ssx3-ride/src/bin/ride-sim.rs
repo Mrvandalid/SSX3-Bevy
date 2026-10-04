@@ -99,13 +99,17 @@ fn run_race(world: &collide::CollisionWorld, course: line::Course, max_time: f32
     use ssx3_ride::race::Race;
     let started = std::time::Instant::now();
     let mut race = Race::new(world, course, Tuning::default(), 6, false, 3.0);
+    let mut wipeouts = [0; 6];
     while !race.over() && race.clock < max_time {
-        race.step(world, &ssx3_ride::board::Input::default(), &ssx3_ride::trick::TrickInput::default());
+        let ev = race.step(world, &ssx3_ride::board::Input::default(), &ssx3_ride::trick::TrickInput::default());
+        for (k, landing) in ev.landings {
+            wipeouts[k] += usize::from(landing == ssx3_ride::trick::Landing::Wipeout);
+        }
     }
     for (place, k) in race.standings().into_iter().enumerate() {
         let r = &race.racers[k];
         let time = r.finished.map_or("did not finish".to_string(), |t| format!("{}:{:05.2}", (t / 60.0) as u32, t % 60.0));
-        println!("{}. rider {k}: {time}, {} resets, {:.0} m, {} points, meter {:.0}%", place + 1, r.resets, r.progress / 100.0, r.tricks.score, r.tricks.meter * 100.0);
+        println!("{}. rider {k}: {time}, {} resets, {} wipeouts, {:.0} m, {} points, meter {:.0}%", place + 1, r.resets, wipeouts[k], r.progress / 100.0, r.tricks.score, r.tricks.meter * 100.0);
     }
     println!("simulated in {:.1?}", started.elapsed());
     Ok(())

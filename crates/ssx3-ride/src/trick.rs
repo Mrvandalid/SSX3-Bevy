@@ -2,46 +2,34 @@
 //! the landing, filling the adrenaline meter that boost drains. PLAN.md §4,
 //! Phase 4 step 3.
 //!
-//! The controls follow the original's (`docs/tuning/board.md` §5): hold jump
-//! to crouch and hold a D-pad direction with it to prepare a spin
-//! (left/right), a flip (up for a front flip, down for a back flip) or both
-//! (the diagonals). The D-pad is used for nothing else; the stick steers.
-//! Keep the direction held through the takeoff and the rider turns from the
-//! moment the board leaves the ground; a direction picked up only in the air
-//! starts once the board has been up for [`TrickTuning::min_air`]. In the air
-//! the shoulder buttons grab, alone or together, and Square tweaks the grab;
-//! with a full meter a tweak is the grab's Uber, which takes
-//! [`TrickTuning::uber_time`] to finish. Let go and the rider turns on to the
-//! nearest clean landing, as generously as the original does.
+//! The rules are the game's (`docs/code/tricks.md`). The controls come from
+//! its control map: hold jump to crouch, and a D-pad direction held with it
+//! prewinds a spin (left/right), a flip (up front, down back) or both. In the
+//! air the D-pad spins by half turns and flips by whole ones and the stick
+//! adjusts ([`crate::air`]); the shoulder buttons grab, alone or together,
+//! and Square tweaks the grab or, with a full meter, starts its Uber. A grab
+//! follows its anim (`grab_state`, `0x1352A8`): the trick starts when the
+//! hands reach the board, holds while the buttons do, and the rider lets go
+//! along the rest of the anim. Landing before a grab has been let go far
+//! enough, or upside down, is a wipeout. The scoring: the grabs' points and
+//! rates, the rotation counted as it turns, the milestones, the meter gaining
+//! the jump's points / 10,000, and the repeat penalty.
 //!
-//! The scoring is the game's (`docs/code/tricks.md`): the grabs (which button
-//! combination is which, from its control map), their points and rates, the
-//! rotation counted as it turns, the milestones, the meter gaining the
-//! jump's points / 10,000, and the repeat penalty. The rest is guessed: the
-//! spin and flip rates, when a landing is clean, the Uber's length.
-//!
-//! Measured: a spin doesn't turn the physics. With the stick held from the
-//! crouch through the air, the rider record's travel direction turned under
-//! 2°/s (`docs/tuning/board.md`), so spins and flips only turn the drawn rider
-//! and board.
+//! Departures: a full meter stands in for the trick level's timer that
+//! allows Ubers, a grab's first Uber is always the one, and a landing in
+//! mid-spin turns the board's heading by the spin without the game's spin
+//! on the ground.
 
 use std::f32::consts::{PI, TAU};
 
+use glam::Quat;
+
+use crate::air::{AirControls, Prewind, Rotation};
 use crate::board::{Board, Events};
+use crate::surface::STAT;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrickTuning {
-    /// Spin rate in the air (rad/s), and the flip rate.
-    pub spin_rate: f32,
-    pub flip_rate: f32,
-    /// Without a prepared direction, the board must be up this long (s)
-    /// before tricks start.
-    pub min_air: f32,
-    /// A landing within this angle (rad) of a half-turn of spin and of a whole
-    /// flip is clean.
-    pub clean_angle: f32,
-    /// Seconds an Uber takes; landing sooner is a wipeout.
-    pub uber_time: f32,
     /// Meter boost uses per second.
     pub boost_drain: f32,
     /// Meter lost per second all the time (`rider_meter_tick`, drain mode 1).
@@ -51,14 +39,9 @@ pub struct TrickTuning {
 }
 
 impl Default for TrickTuning {
-    /// The meter's rates are the game's; the rest are guesses (module docs).
+    /// The meter's rates are the game's; the wipeout's is a guess.
     fn default() -> Self {
         TrickTuning {
-            spin_rate: 9.5,
-            flip_rate: 6.5,
-            min_air: 0.4,
-            clean_angle: 0.55,
-            uber_time: 1.2,
             // `rider_boost`: 0.0015068 of the meter per 60 Hz step.
             boost_drain: 0.090408,
             meter_decay: 0.005,
@@ -112,18 +95,129 @@ fn grab_index(buttons: u8) -> Option<usize> {
 /// R1 Stalefish, R2 Indy, … all four Shifty. Tweaked, the id is 16 more.
 const GRAB_TRICKS: [usize; 15] = [4, 5, 6, 3, 7, 12, 9, 11, 17, 8, 16, 13, 10, 15, 14];
 
-/// A grab's first (level-1) Uber, if it has any (the grab records' Uber
-/// lists: only Method, Mute, Stalefish, Indy, Nosegrab and Tailgrab have
-/// them; which of its six the game picks depends on the rider and level).
-fn uber_of(grab: usize) -> Option<usize> {
+/// A grab's first (level-1) Uber and its anim, if it has any (the grab
+/// records' Uber lists, 8 bytes each: anim, layer-1 anim, trick id; only
+/// Method, Mute, Stalefish, Indy, Nosegrab and Tailgrab have them, six each,
+/// and which the game picks depends on the rider and the trick level,
+/// `0x14FF18`).
+fn uber_of(grab: usize) -> Option<(usize, GrabClip)> {
     match grab {
-        0 => Some(47),
-        1 => Some(53),
-        2 => Some(35),
-        3 => Some(41),
-        4 => Some(65),
-        9 => Some(59),
+        0 => Some((47, clip(231, 50, [10, 20, 38, 28]))),
+        1 => Some((53, clip(237, 51, [5, 21, 35, 29]))),
+        2 => Some((35, clip(243, 50, [5, 20, 46, 48]))),
+        3 => Some((41, clip(225, 48, [4, 21, 34, 27]))),
+        4 => Some((65, clip(249, 61, [10, 23, 47, 35]))),
+        9 => Some((59, clip(255, 37, [5, 6, 32, 33]))),
         _ => None,
+    }
+}
+
+/// A grab anim's clip in `basic.afl`, its frame count, and its first four
+/// markers (frames; `anim_start_clip` reads them from the clip's record,
+/// and passing one sets its bit): the hands reach the board, the pose to
+/// hold, safe to land again, done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GrabClip {
+    pub clip: usize,
+    frames: u16,
+    markers: [u16; 4],
+}
+
+const fn clip(clip: usize, frames: u16, markers: [u16; 4]) -> GrabClip {
+    GrabClip { clip, frames, markers }
+}
+
+/// Each grab's start anim (record +0, anims 71–85), and its tweak (+6,
+/// anims 92–106), by grab index; resolved through the anim → clip tables in RAM.
+const START_CLIPS: [GrabClip; 15] = [
+    clip(166, 29, [7, 14, 20, 21]),
+    clip(167, 29, [6, 14, 20, 21]),
+    clip(172, 29, [7, 14, 20, 20]),
+    clip(163, 29, [7, 14, 22, 20]),
+    clip(168, 32, [7, 15, 21, 21]),
+    clip(165, 29, [7, 15, 21, 21]),
+    clip(174, 29, [6, 15, 21, 21]),
+    clip(164, 29, [7, 15, 21, 21]),
+    clip(175, 29, [7, 15, 21, 21]),
+    clip(176, 29, [7, 14, 22, 20]),
+    clip(173, 29, [6, 15, 21, 21]),
+    clip(169, 29, [7, 14, 20, 21]),
+    clip(162, 29, [8, 14, 20, 21]),
+    clip(171, 29, [7, 15, 21, 21]),
+    clip(170, 29, [7, 16, 20, 21]),
+];
+const TWEAK_CLIPS: [GrabClip; 15] = [
+    clip(187, 27, [6, 12, 19, 18]),
+    clip(188, 26, [7, 11, 19, 18]),
+    clip(193, 27, [6, 14, 22, 20]),
+    clip(184, 25, [6, 13, 19, 19]),
+    clip(189, 27, [4, 13, 20, 20]),
+    clip(186, 24, [7, 11, 17, 16]),
+    clip(195, 27, [6, 14, 21, 20]),
+    clip(185, 26, [6, 13, 19, 18]),
+    clip(196, 27, [7, 15, 21, 21]),
+    clip(197, 25, [5, 12, 19, 18]),
+    clip(194, 27, [7, 15, 20, 21]),
+    clip(190, 27, [7, 13, 19, 19]),
+    clip(183, 26, [6, 13, 19, 19]),
+    clip(192, 27, [6, 14, 20, 20]),
+    clip(191, 26, [7, 12, 17, 17]),
+];
+
+/// A grab anim's playback rate: 1 + 0.29988 × the rider's stat (`0x120038`).
+const GRAB_RATE: f32 = 1.0 + 0.29988 * STAT;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GrabKind {
+    Start,
+    Tweak,
+    Uber,
+}
+
+/// A grab anim playing on the rider's top layer (categories 0x12–0x14).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GrabAnim {
+    pub grab: usize,
+    pub kind: GrabKind,
+    pub clip: GrabClip,
+    /// Seconds into the clip.
+    pub time: f32,
+    rate: f32,
+    /// The markers passed, as bits.
+    passed: u8,
+}
+
+impl GrabAnim {
+    fn new(grab: usize, kind: GrabKind, clip: GrabClip) -> Self {
+        GrabAnim { grab, kind, clip, time: 0.0, rate: GRAB_RATE, passed: 0 }
+    }
+
+    fn passed(&self, marker: usize) -> bool {
+        self.passed & 1 << marker != 0
+    }
+
+    /// Plays on by `dt`, held at the ends (a clip's length is its frame
+    /// count less one, over 30); false once it has played out.
+    fn advance(&mut self, dt: f32) -> bool {
+        let length = f32::from(self.clip.frames - 1) / 30.0;
+        let (from, to) = (self.time, (self.time + self.rate * dt).clamp(0.0, length));
+        for (i, &m) in self.clip.markers.iter().enumerate() {
+            let at = f32::from(m) / 30.0;
+            if from < at && at <= to || to <= at && at < from {
+                self.passed |= 1 << i;
+            }
+        }
+        self.time = to;
+        !(self.rate > 0.0 && to >= length || self.rate < 0.0 && to <= 0.0)
+    }
+
+    /// Landing now is a crash (`air_touchdown`): a grab between reaching the
+    /// board and safe again, a tweak or an Uber before safe.
+    fn crashes(&self) -> bool {
+        match self.kind {
+            GrabKind::Start => self.passed(0) && !self.passed(2),
+            GrabKind::Tweak | GrabKind::Uber => !self.passed(2),
+        }
     }
 }
 
@@ -170,6 +264,9 @@ pub struct TrickInput {
     pub spin: f32,
     /// −1 to 1, its up/down: up front-flips, down back-flips.
     pub flip: f32,
+    /// The stick in the air (`AirAdjRotLR`, `AirAdjRotFB`), −1 to 1: adjusts
+    /// the rotation.
+    pub adjust: [f32; 2],
     /// The shoulder buttons held ([`L1`], [`L2`], [`R1`], [`R2`]).
     pub grabs: u8,
     /// Square: tweaks a grab, or with a full meter starts an Uber.
@@ -187,27 +284,28 @@ pub enum Landing {
 #[derive(Debug, Clone, Default)]
 pub struct Tricks {
     /// The drawn rider's rotation about the board's up axis from the travel
-    /// direction (rad), while spinning.
+    /// direction (rad, clockwise from above negative), and about its side
+    /// axis (positive a front flip, nose down): the air state's
+    /// [`Rotation::drawn`].
     pub spin: f32,
-    /// The drawn rider's rotation about the board's side axis (rad); positive
-    /// is a front flip, nose down.
     pub flip: f32,
-    /// The direction held in the crouch, (spin, flip), each −1, 0 or 1; and
-    /// whether this jump started with one.
-    pub prep: (f32, f32),
-    pub prepped: bool,
-    /// The trick being held (its id), and for how long (s).
+    /// The crouch's prewind, and the rotation in the air.
+    pub prewind: Prewind,
+    pub rotation: Rotation,
+    /// The grab state machine (`0x1352A8`): its phase (0–5), the grab held
+    /// (its index), and the grab anim playing.
+    phase: u8,
+    grab: Option<usize>,
+    pub anim: Option<GrabAnim>,
+    /// The trick being held (its id), and for how long (s): from its start,
+    /// on through a tweak, to its end (`trick+0x40`).
     pub held: Option<usize>,
-    held_for: f32,
-    /// Every trick held this jump, by id (bits), and the last three, for the name.
+    held_for: Option<f32>,
+    /// Every trick held this jump, by id (bits), and those ended, for the name.
     used: u128,
     order: Vec<usize>,
-    /// Seconds left of an Uber under way, and whether one ran this jump.
-    pub uber: f32,
-    pub ubered: bool,
-    /// Rotation turned this jump, by axis (rad, signed).
-    spun: f32,
-    flipped: f32,
+    /// The rotation earlier pieces of this jump turned (rad, by axis).
+    banked: [f32; 2],
     /// The game's trick accumulator (`trick+0x14`): the jump's points /
     /// 10,000, which the meter gains at a clean landing.
     pub acc: f32,
@@ -238,12 +336,6 @@ fn digital(x: f32) -> f32 {
     }
 }
 
-/// Moves `angle` towards the nearest multiple of `period` by at most `step`.
-fn settle(angle: f32, period: f32, step: f32) -> f32 {
-    let target = (angle / period).round() * period;
-    angle + (target - angle).clamp(-step, step)
-}
-
 /// The meter accumulator per radian of spin and of flip (`0x119898`,
 /// `0x1198D8`): 0.1 and 0.18 a whole turn, 1,000 and 1,800 points.
 const SPIN_ACC: f32 = 0.015_915_5;
@@ -255,55 +347,21 @@ impl Tricks {
     /// Follows the board through a step and returns how a landing went, if it
     /// landed. Call after [`Board::step`] with that step's events.
     pub fn step(&mut self, board: &mut Board, events: &Events, input: &TrickInput, t: &TrickTuning, dt: f32) -> Option<Landing> {
-        let held = (digital(input.spin), digital(input.flip));
         // A full meter stays full (the game holds it at trick level 10).
         if self.meter < 1.0 {
             self.meter = (self.meter - t.meter_decay * dt).max(0.0);
         }
-        if board.grounded {
-            // A direction held while crouching (charging the ollie) is prepared.
-            self.prep = if board.charge > 0.0 { held } else { (0.0, 0.0) };
-        } else {
-            if events.jumped || events.launched {
-                self.prepped = self.prep != (0.0, 0.0);
-            }
-            let active = self.prepped || board.air_time >= t.min_air;
-            let before = (self.spin, self.flip, self.spun.abs(), self.flipped.abs());
-            self.spin = if active && held.0 != 0.0 { self.spin - held.0 * t.spin_rate * dt } else { settle(self.spin, PI, t.spin_rate * dt) };
-            self.flip = if active && held.1 != 0.0 { self.flip + held.1 * t.flip_rate * dt } else { settle(self.flip, TAU, t.flip_rate * dt) };
-            self.spun += self.spin - before.0;
-            self.flipped += self.flip - before.1;
-            // The game scores the rotation as it turns (back again unscores it).
-            self.acc = (self.acc + (self.spun.abs() - before.2) * SPIN_ACC + (self.flipped.abs() - before.3) * FLIP_ACC).max(0.0);
-            // Grabs (`0x1352A8`): a trick starts with its points; held, it
-            // earns its rate; tweaked it's another trick; with a full meter a
-            // tweak is the grab's Uber, if it has one.
-            let grab = if active { grab_index(input.grabs) } else { None };
-            let id = grab.map(|g| match (input.tweak, uber_of(g)) {
-                (true, Some(uber)) if self.meter >= 1.0 || self.ubered => uber,
-                (true, _) => GRAB_TRICKS[g] + 16,
-                (false, _) => GRAB_TRICKS[g],
-            });
-            if id != self.held {
-                if let Some(id) = id {
-                    if id >= 35 && !self.ubered {
-                        self.ubered = true;
-                        self.uber = t.uber_time;
-                    }
-                    self.acc += TRICKS[id].0 as f32 * 1e-4;
-                    self.used |= 1 << id;
-                    self.order.push(id);
-                }
-                (self.held, self.held_for, self.hold_next) = (id, 0.0, 0);
-            }
-            if let Some(id) = self.held {
-                self.acc += TRICKS[id].1 as f32 * 1e-4 * dt;
-                self.held_for += dt;
-                self.bonus += milestones(self.held_for, &HOLD_MILESTONES, &mut self.hold_next);
-            }
-            self.air += dt;
-            self.bonus += milestones(self.air, &AIR_MILESTONES, &mut self.air_next);
-            self.uber = (self.uber - dt).max(0.0);
+        if board.grounded && board.charge > 0.0 {
+            self.prewind.crouch(input.spin, input.flip, dt);
+        }
+        let takeoff = events.jumped || events.launched;
+        if takeoff {
+            self.rotation = Rotation::takeoff(self.prewind.release());
+        }
+        // The air state steps from the tick after the takeoff, and before
+        // the touchdown in the game's tick.
+        if !takeoff && (!board.grounded || events.landed.is_some()) {
+            self.air_step(input, dt);
         }
         let mut landing = events.landed.map(|_| self.land(board, t));
         // A rail scores by its length when it's left (`trick_tick`, the rail term).
@@ -324,8 +382,8 @@ impl Tricks {
             landing = Some(Landing::Clean(points, "Rail".into()));
         }
         if board.grounded {
-            let keep = (self.prep, self.score, self.meter, self.last.take(), std::mem::take(&mut self.history));
-            *self = Tricks { prep: keep.0, score: keep.1, meter: keep.2, last: keep.3, history: keep.4, rail, rail_next, ..Tricks::default() };
+            let keep = (self.prewind, self.score, self.meter, self.last.take(), std::mem::take(&mut self.history));
+            *self = Tricks { prewind: keep.0, score: keep.1, meter: keep.2, last: keep.3, history: keep.4, rail, rail_next, ..Tricks::default() };
         } else {
             (self.rail, self.rail_next) = (0.0, 0);
         }
@@ -335,22 +393,167 @@ impl Tricks {
         landing
     }
 
-    /// A landing (`trick_sequence_end`, `0x11A228`): clean, the meter gains
-    /// the accumulator and the score its points (rounded down to tens) plus
-    /// the milestones, both divided by one more than the times the same trick
-    /// was landed among the last ten.
+    /// A step of the air state (`state_air_input`): the grab, the rotation,
+    /// the rotation's and the held trick's points, the milestones, the grab
+    /// anim playing on.
+    fn air_step(&mut self, input: &TrickInput, dt: f32) {
+        self.grab_step(grab_index(input.grabs), input.tweak);
+        let before = self.rotation.piece;
+        let controls = AirControls { spin: digital(input.spin), flip: digital(input.flip), adjust: input.adjust };
+        let before = if self.rotation.step(&controls, self.anim.is_some(), dt) {
+            // A new piece (`trick_air_start`): what the last one scored stays.
+            for (b, p) in self.banked.iter_mut().zip(before) {
+                *b += p.abs();
+            }
+            [0.0; 2]
+        } else {
+            before
+        };
+        // The game scores the rotation as it turns (turning back unscores it).
+        let piece = self.rotation.piece;
+        self.acc = (self.acc + (piece[0].abs() - before[0].abs()) * SPIN_ACC + (piece[1].abs() - before[1].abs()) * FLIP_ACC).max(0.0);
+        let [spin, flip] = self.rotation.drawn();
+        (self.spin, self.flip) = (-spin, flip);
+        if let (Some(id), Some(held_for)) = (self.held, &mut self.held_for) {
+            *held_for += dt;
+            self.acc += TRICKS[id].1 as f32 * 1e-4 * dt;
+            self.bonus += milestones(*held_for, &HOLD_MILESTONES, &mut self.hold_next);
+        }
+        self.air += dt;
+        self.bonus += milestones(self.air, &AIR_MILESTONES, &mut self.air_next);
+        if self.anim.as_mut().is_some_and(|a| !a.advance(dt)) {
+            self.anim = None;
+        }
+    }
+
+    /// The grab state machine (`grab_state`, `0x1352A8`), on the grab index
+    /// held and Square. 0: the start anim plays; let go before the hands
+    /// reach the board and the grab is dropped. 1: at its second marker the
+    /// trick starts and the pose holds. 2: held; Square plays the tweak (or,
+    /// with a full meter, the Uber); let go, the trick ends and the anim
+    /// plays on. 3, 4: the same for the tweak. 5: once the anim is done, the
+    /// next grab can start (an Uber with Square still held chains another).
+    fn grab_step(&mut self, grab: Option<usize>, tweak: bool) {
+        let uber_ready = self.meter >= 1.0;
+        if self.phase == 0 {
+            match grab {
+                None => {
+                    if self.grab.take().is_some() {
+                        // The game plays the start anim backwards under the
+                        // air anim (0x11F); the port drops it.
+                        self.anim = None;
+                    }
+                }
+                Some(g) if self.grab == Some(g) => {
+                    if self.anim.is_some_and(|a| a.passed(0)) {
+                        self.phase = 1;
+                    }
+                }
+                Some(g) => {
+                    self.grab = Some(g);
+                    self.anim = Some(GrabAnim::new(g, GrabKind::Start, START_CLIPS[g]));
+                }
+            }
+        }
+        let (Some(g), Some(mut anim)) = (self.grab, self.anim) else {
+            if self.phase == 5 {
+                (self.phase, self.grab) = (0, None);
+            }
+            return;
+        };
+        if self.phase == 1 && anim.passed(1) {
+            self.trick_start(GRAB_TRICKS[g]);
+            anim.rate = 0.0;
+            self.phase = 2;
+        }
+        if self.phase == 2 {
+            if grab != Some(g) {
+                self.trick_end(GRAB_TRICKS[g]);
+                anim.rate = GRAB_RATE;
+                self.phase = 5;
+            } else if tweak {
+                anim = match uber_of(g) {
+                    Some((_, clip)) if uber_ready => GrabAnim::new(g, GrabKind::Uber, clip),
+                    _ => GrabAnim::new(g, GrabKind::Tweak, TWEAK_CLIPS[g]),
+                };
+                self.phase = 3;
+            }
+        }
+        let id = match anim.kind {
+            GrabKind::Uber => uber_of(g).map_or(GRAB_TRICKS[g], |(id, _)| id),
+            _ => GRAB_TRICKS[g] + 16,
+        };
+        if self.phase == 3 {
+            if grab == Some(g) && tweak {
+                if anim.passed(1) {
+                    anim.rate = 0.0;
+                    self.trick_start(id);
+                    self.phase = 4;
+                }
+            } else if anim.passed(1) || anim.passed(2) || anim.passed(3) {
+                // Let go before the pose: the tweak counts, and ends.
+                self.trick_start(id);
+                self.trick_end(id);
+                self.phase = 5;
+            }
+        } else if self.phase == 4 && (grab != Some(g) || !tweak) {
+            self.trick_end(id);
+            anim.rate = GRAB_RATE;
+            self.phase = 5;
+        }
+        self.anim = Some(anim);
+        if self.phase == 5 && anim.passed(3) {
+            match grab.and_then(|g| uber_of(g).map(|(_, clip)| (g, clip))) {
+                Some((g, clip)) if anim.kind == GrabKind::Uber && tweak => {
+                    self.grab = Some(g);
+                    self.anim = Some(GrabAnim::new(g, GrabKind::Uber, clip));
+                    self.phase = 3;
+                }
+                _ => (self.phase, self.grab) = (0, None),
+            }
+        }
+    }
+
+    /// `trick_start` (`0x119708`): the trick's points, and its rate while
+    /// held; the hold time carries on from a grab into its tweak.
+    fn trick_start(&mut self, id: usize) {
+        self.acc += TRICKS[id].0 as f32 * 1e-4;
+        self.held = Some(id);
+        self.held_for.get_or_insert(0.0);
+        self.used |= 1 << id;
+    }
+
+    /// `trick_end` (`0x1197D8`): remembered for the name; the hold stops.
+    fn trick_end(&mut self, id: usize) {
+        self.order.push(id);
+        (self.held, self.held_for, self.hold_next) = (None, None, 0);
+    }
+
+    /// A landing (`air_touchdown`, then `trick_sequence_end`, `0x11A228`).
+    /// The air state's exit turns the board by the drawn spin (`0x134CB0`):
+    /// after a 180 it lands backwards and rides on switch, and a part turn
+    /// lands sideways for the ground's turn to straighten. Upside down, or with a grab anim not
+    /// yet safe, it's a wipeout. Clean, the meter gains the accumulator and
+    /// the score its points (rounded down to tens) plus the milestones, both
+    /// divided by one more than the times the same trick was landed among the
+    /// last ten.
     fn land(&mut self, board: &mut Board, t: &TrickTuning) -> Landing {
-        let spin_error = (self.spin - (self.spin / PI).round() * PI).abs();
-        let flip_error = (self.flip - (self.flip / TAU).round() * TAU).abs();
-        if spin_error > t.clean_angle || flip_error > t.clean_angle || self.uber > 0.0 {
+        let [spin, flip] = self.rotation.drawn();
+        board.heading = Quat::from_axis_angle(board.normal, -spin) * board.heading;
+        if flip.cos() < 0.0 || self.anim.is_some_and(|a| a.crashes()) {
             board.vel *= t.wipeout_keep;
             // Off a rail, too.
             board.leave_rail();
             return Landing::Wipeout;
         }
-        let half_turns = (self.spun.abs() / PI).round() as i32;
-        let flips = (self.flipped.abs() / TAU).round() as i32;
-        let trick = (half_turns * self.spun.signum() as i32, flips * self.flipped.signum() as i32, self.used);
+        // Landed backwards: the stance turns round (`0x114CC0`, from the touchdown).
+        if board.brake.value == 0.0 && board.vel.dot(board.heading) <= -111.111 {
+            board.switch_stance();
+        }
+        let piece = self.rotation.piece;
+        let half_turns = ((self.banked[0] + piece[0].abs()) / PI).round() as i32;
+        let flips = ((self.banked[1] + piece[1].abs()) / TAU).round() as i32;
+        let trick = (half_turns * spin.signum() as i32, flips * flip.signum() as i32, self.used);
         let repeats = if trick == (0, 0, 0) { 0 } else { self.history.iter().filter(|&&h| h == trick).count() as u32 };
         self.history.push_back(trick);
         if self.history.len() > 10 {
@@ -360,18 +563,18 @@ impl Tricks {
         let points = points - points % 10 + self.bonus;
         self.score += points;
         self.meter = (self.meter + self.acc / (repeats + 1) as f32).min(1.0);
-        Landing::Clean(points, self.name(half_turns as u32 * 180, flips as u32))
+        Landing::Clean(points, self.name(half_turns as u32 * 180, flips as u32, flip > 0.0))
     }
 
     /// The game's names: "540", "Backflip", "Indy", "SINFUL Indy", "Springer",
-    /// joined, or "Air" for a plain jump; the last three grabs held.
-    fn name(&self, degrees: u32, flips: u32) -> String {
+    /// joined, or "Air" for a plain jump; the last three grabs ended.
+    fn name(&self, degrees: u32, flips: u32, front: bool) -> String {
         let mut parts = Vec::new();
         if degrees > 0 {
             parts.push(degrees.to_string());
         }
         if flips > 0 {
-            let kind = if self.flipped > 0.0 { "Frontflip" } else { "Backflip" };
+            let kind = if front { "Frontflip" } else { "Backflip" };
             parts.push(match flips {
                 1 => kind.to_string(),
                 2 => format!("Double {kind}"),
@@ -415,32 +618,48 @@ mod tests {
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
         b.vel = Vec3::X * 1500.0;
         let mut tricks = tricks;
-        let dt = 1.0 / 60.0;
         let charge = Input { jump: true, ..Input::default() };
         for _ in 0..60 {
-            let ev = b.step(&charge, &w, &t, dt);
-            tricks.step(&mut b, &ev, &crouch, &tt, dt);
+            let ev = b.step(&charge, &w, &t, DT);
+            tricks.step(&mut b, &ev, &crouch, &tt, DT);
         }
+        fly(&w, b, tricks, air)
+    }
+
+    /// From 40 m up, rising at 500 cm/s: 2.7 s of air.
+    fn big_air(tricks: Tricks, air: impl Fn(f32) -> TrickInput) -> (Landing, Tricks, Board) {
+        let w = flat();
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        (b.pos.z, b.grounded, b.vel) = (4000.0, false, Vec3::new(1500.0, 0.0, 500.0));
+        fly(&w, b, tricks, air)
+    }
+
+    fn fly(w: &crate::collide::CollisionWorld, mut b: Board, mut tricks: Tricks, air: impl Fn(f32) -> TrickInput) -> (Landing, Tricks, Board) {
+        let (t, tt) = (Tuning::default(), TrickTuning::default());
         for _ in 0..600 {
-            let ev = b.step(&Input::default(), &w, &t, dt);
-            let input = if b.grounded { TrickInput::default() } else { air(b.air_time) };
-            if let Some(l) = tricks.step(&mut b, &ev, &input, &tt, dt) {
+            let up = b.air_time;
+            let ev = b.step(&Input::default(), w, &t, DT);
+            let input = if b.grounded && ev.landed.is_none() { TrickInput::default() } else { air(up + DT) };
+            if let Some(l) = tricks.step(&mut b, &ev, &input, &tt, DT) {
                 return (l, tricks, b);
             }
         }
         panic!("never landed");
     }
 
-    const RIGHT: TrickInput = TrickInput { spin: 1.0, flip: 0.0, grabs: 0, tweak: false };
-    const DOWN: TrickInput = TrickInput { spin: 0.0, flip: -1.0, grabs: 0, tweak: false };
+    const DT: f32 = 1.0 / 60.0;
+    const RIGHT: TrickInput = TrickInput { spin: 1.0, flip: 0.0, adjust: [0.0; 2], grabs: 0, tweak: false };
+    const DOWN: TrickInput = TrickInput { spin: 0.0, flip: -1.0, adjust: [0.0; 2], grabs: 0, tweak: false };
+    const NONE: TrickInput = TrickInput { spin: 0.0, flip: 0.0, adjust: [0.0; 2], grabs: 0, tweak: false };
 
     #[test]
     fn a_clean_spin_scores_and_fills_the_meter() {
-        let tt = TrickTuning::default();
-        // Half a turn's worth of spinning once tricks start, with a grab.
-        let (landing, tricks, _) = jump(Tricks::default(), TrickInput::default(), |up| {
-            let spin = if up < tt.min_air + PI / tt.spin_rate { 1.0 } else { 0.0 };
-            TrickInput { spin, grabs: R1, ..TrickInput::default() }
+        // A spin started in the air, let go to finish its 180, then a grab
+        // tapped once the rotation is under way.
+        let (landing, tricks, _) = jump(Tricks::default(), NONE, |up| TrickInput {
+            spin: if up < 0.2 { 1.0 } else { 0.0 },
+            grabs: if (0.25..0.6).contains(&up) { R1 } else { 0 },
+            ..NONE
         });
         let Landing::Clean(points, name) = landing else { panic!("{landing:?}") };
         // R1 is Stalefish; a 180 is worth 500, the grab 200 and 400 a second held.
@@ -451,53 +670,75 @@ mod tests {
 
     #[test]
     fn letting_go_turns_on_to_a_clean_landing() {
-        // 0.7 of a half-turn, then let go: the rider finishes the 180.
-        let tt = TrickTuning::default();
-        let (landing, _, _) = jump(Tricks::default(), RIGHT, |up| if up < 0.7 * PI / tt.spin_rate { RIGHT } else { TrickInput::default() });
+        // Prewound, held through the takeoff, then let go: the rider finishes the 180.
+        let (landing, _, _) = jump(Tricks::default(), RIGHT, |up| if up < 0.05 { RIGHT } else { NONE });
         assert_eq!(landing, Landing::Clean(500, "180".into()));
     }
 
     #[test]
-    fn a_flip_needs_preparing_in_the_crouch() {
-        let tt = TrickTuning::default();
-        let flip_time = TAU / tt.flip_rate;
-        // Prepared: the flip starts at takeoff and there's time for a whole one.
-        let (landing, _, _) = jump(Tricks::default(), DOWN, |up| if up < flip_time { DOWN } else { TrickInput::default() });
-        assert_eq!(landing, Landing::Clean(1800, "Backflip".into()));
-        // Picked up in the air, it starts too late and turns back.
-        let (landing, _, _) = jump(Tricks::default(), TrickInput::default(), |_| DOWN);
-        assert!(matches!(landing, Landing::Wipeout | Landing::Clean(0, _)), "{landing:?}");
+    fn a_prewound_flip_starts_at_takeoff() {
+        // An ollie's second of air nearly finishes it: it lands a little
+        // short of the whole turn, but upright.
+        let (landing, _, _) = jump(Tricks::default(), DOWN, |up| if up < 0.05 { DOWN } else { NONE });
+        let Landing::Clean(points, name) = landing else { panic!("{landing:?}") };
+        assert_eq!(name, "Backflip");
+        assert!((1700..1800).contains(&points), "{points}");
     }
 
     #[test]
-    fn landing_sideways_is_a_wipeout() {
-        let (w, tt) = (flat(), TrickTuning::default());
-        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
-        b.vel = Vec3::X * 1500.0;
-        let mut tricks = Tricks { spin: std::f32::consts::FRAC_PI_2, spun: std::f32::consts::FRAC_PI_2, ..Tricks::default() };
-        let ev = Events { landed: Some(300.0), ..Events::default() };
-        assert_eq!(tricks.step(&mut b, &ev, &RIGHT, &tt, 1.0 / 60.0), Some(Landing::Wipeout));
-        assert_eq!(tricks.score, 0);
+    fn a_flip_lands_clean_and_one_held_on_lands_upside_down() {
+        let (landing, _, _) = big_air(Tricks::default(), |up| if up < 0.1 { DOWN } else { NONE });
+        assert_eq!(landing, Landing::Clean(1800, "Backflip".into()));
+        // Held on, the flip extends past what the air allows.
+        let (landing, _, b) = jump(Tricks::default(), NONE, |_| DOWN);
+        assert_eq!(landing, Landing::Wipeout);
         assert!(b.speed() < 1000.0, "kept {}", b.speed());
     }
 
     #[test]
-    fn an_uber_needs_a_full_meter_and_big_air() {
-        let tweak = TrickInput { grabs: R1, tweak: true, ..TrickInput::default() };
-        // Not full: the tweaked grab.
-        let (landing, _, _) = jump(Tricks { meter: 0.9, ..Tricks::default() }, TrickInput::default(), |_| tweak);
+    fn landing_mid_spin_turns_the_heading() {
+        let (landing, _, b) = jump(Tricks::default(), NONE, |_| RIGHT);
+        assert!(matches!(landing, Landing::Clean(..)), "{landing:?}");
+        // Clockwise from above by the spin's part turn (a 180 rides backwards).
+        let off = b.vel.truncate().angle_to(b.heading.truncate());
+        assert!(off.abs() > 0.3, "the heading follows the travel: {off}");
+    }
+
+    #[test]
+    fn a_grab_holds_its_pose_and_must_be_let_go_to_land() {
+        // L1 is Method: the trick starts as the hands reach the board.
+        let method = |from: f32, to: f32| move |up: f32| TrickInput { grabs: if (from..to).contains(&up) { L1 } else { 0 }, ..NONE };
+        let (landing, _, _) = big_air(Tricks::default(), method(0.1, 1.0));
+        let Landing::Clean(points, name) = landing else { panic!("{landing:?}") };
+        assert_eq!(name, "Method");
+        // 200 and 400 a second from the pose (0.45 s in) to the release.
+        assert!((350..=400).contains(&points), "{points}");
+        // Still held at the landing.
+        assert_eq!(big_air(Tricks::default(), method(0.1, 9.0)).0, Landing::Wipeout);
+        // Let go before the hands got there: nothing.
+        assert_eq!(big_air(Tricks::default(), method(0.1, 0.2)).0, Landing::Clean(0, "Air".into()));
+    }
+
+    #[test]
+    fn a_tweak_and_with_a_full_meter_an_uber() {
+        let tweak = |up: f32| TrickInput { grabs: if (0.1..1.5).contains(&up) { R1 } else { 0 }, tweak: (0.7..1.5).contains(&up), ..NONE };
+        let (landing, _, _) = big_air(Tricks { meter: 0.9, ..Tricks::default() }, tweak);
         let Landing::Clean(_, name) = landing else { panic!("{landing:?}") };
         assert_eq!(name, "FILET O'Stalefish");
-        // Full, but an ollie is too short to finish one.
-        let (landing, _, _) = jump(Tricks { meter: 1.0, ..Tricks::default() }, TrickInput::default(), |_| tweak);
-        assert_eq!(landing, Landing::Wipeout);
+        let (landing, _, _) = big_air(Tricks { meter: 1.0, ..Tricks::default() }, tweak);
+        let Landing::Clean(points, name) = landing else { panic!("{landing:?}") };
+        assert_eq!(name, "Springer");
+        assert!(points > 1000, "{points}");
+        // An ollie is too short to finish one.
+        let short = |up: f32| TrickInput { grabs: R1, tweak: up > 0.55, ..NONE };
+        assert_eq!(jump(Tricks { meter: 1.0, ..Tricks::default() }, NONE, short).0, Landing::Wipeout);
     }
 
     #[test]
     fn the_same_trick_again_scores_less() {
         let mut tricks = Tricks::default();
         for expected in [500, 250, 160] {
-            let (landing, after, _) = jump(tricks, RIGHT, |up| if up < 0.7 * PI / TrickTuning::default().spin_rate { RIGHT } else { TrickInput::default() });
+            let (landing, after, _) = jump(tricks, RIGHT, |up| if up < 0.05 { RIGHT } else { NONE });
             assert_eq!(landing, Landing::Clean(expected, "180".into()));
             tricks = after;
         }

@@ -73,9 +73,11 @@ A material is a 32-byte record whose first 4 bytes name a **texture slot**: `hea
 
 Decoder: `ssx3_formats::rider::afl`. SSX-Library reads only the header. The keyframe encoding was worked out by reading the game's decoder in Ghidra (the channel lookup at `0x311040`, the decompressor at `0x312dd0`, the sampler at `0x312948` and the blender at `0x30efd8`, all in `SLES_516.97`), as PLAN.md §5 allows for loaders. This is a description of the layout in our own words; no code was copied. All 497 clips of `basic.afl` decode.
 
-**Header (16 bytes):** u8, u8, u16 clip count, u32 pointer table offset, u32 offset of a table not yet understood, **u32 curve data base**.
+**Header (16 bytes):** u8, u8, u16 clip count, u32 pointer table offset, u32 **marker table** offset, **u32 curve data base**.
 
-**Clip (20 bytes):** u32 name hash, u32 first pointer (in 8-byte entries), u16 channel count, u16 **segment count**, u16 frame count, u16 frames per segment, u32.
+**Clip (20 bytes):** u32 name hash, u32 first pointer (in 8-byte entries), u16 channel count, u16 **segment count**, u16 frame count, u16 frames per segment, u16 first marker, u16 marker count.
+
+**Markers (4 bytes each):** u16 frame, u16 its index within the clip. The game sets bit i of a playing anim as its time passes the clip's i-th marker (`docs/code/anim.md`), and the trick code reads them: in a grab's anims, 0 the hands reach the board, 1 the pose held, 2 safe to land, 3 done (`docs/code/tricks.md`). Method's start anim (clip 166, 29 frames) has them at frames 7, 14, 20 and 21; Ubers have eight.
 
 **Pointer entry (8 bytes):** u32 offset of a curve block from the data base, u8 **part id** (the model part the channel drives: 0 the body, 1 the board bones, 2 the board's flex, 7 morphs, others accessories; the game's blender routes channels by it, `docs/code/anim.md`), u8 cache slot (runtime), u16 the segment's frame count. The entry for channel c, segment s is `first + c·segments + s`. Consecutive segments share their boundary frame: segment s covers frames `s·(n−1) … (s+1)·(n−1)` for n frames per segment.
 

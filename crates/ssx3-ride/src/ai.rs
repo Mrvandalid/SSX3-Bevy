@@ -11,6 +11,7 @@ use ssx3_formats::world::aip;
 
 use crate::board::{flatten, Board, Input};
 use crate::line::Line;
+use crate::air::Rotation;
 use crate::trick::TrickInput;
 
 /// The events' runtime types: the file's types in this order (`0x26A0A0`).
@@ -86,6 +87,8 @@ pub struct Brain {
     pub target: Vec3,
     /// The jump approached (strategy "jump"), if any; otherwise it cruises.
     jump: Option<Jump>,
+    /// The spin and flip prepared for the jump just taken.
+    prepared: (f32, f32),
     frame: u32,
     rng: u32,
 }
@@ -93,7 +96,7 @@ pub struct Brain {
 impl Brain {
     /// An AI starting at `board`, on the best path for where it's heading.
     pub fn new(paths: &[AiPath], board: &Board, seed: u32) -> Self {
-        let mut b = Brain { path: 0, s: 0.0, s_prev: 0.0, nearest: board.pos, lateral: 0.0, target: board.pos, jump: None, frame: 0, rng: seed.wrapping_mul(2_654_435_761) | 1 };
+        let mut b = Brain { path: 0, s: 0.0, s_prev: 0.0, nearest: board.pos, lateral: 0.0, target: board.pos, jump: None, prepared: (0.0, 0.0), frame: 0, rng: seed.wrapping_mul(2_654_435_761) | 1 };
         b.choose(paths, board, None);
         b
     }
@@ -174,6 +177,24 @@ impl Brain {
         if k < 0.02 { 0.0 } else { k.min(0.98) * angle.signum() }
     }
 
+    /// The AI in the air (`0x10B250`): it holds the jump's prepared spin and
+    /// flip on the D-pad all the way, letting go of each once another step
+    /// wouldn't finish before the landing, `left` seconds away (`0x10B0E8`):
+    /// it holds on while the step under way can finish (0.1 s to spare) and
+    /// either one more can too or this one still needs 0.4 s. Letting go of
+    /// the flip lets go of the spin as well.
+    pub fn air(&mut self, rotation: &Rotation, left: f32) -> (f32, f32) {
+        let [spin, flip] = rotation.times();
+        let keep = |(now, next): (f32, f32)| now <= left + 0.1 && (next <= left + 0.1 || now >= 0.4);
+        if self.prepared.0 != 0.0 && !keep(spin) {
+            self.prepared.0 = 0.0;
+        }
+        if self.prepared.1 != 0.0 && !keep(flip) {
+            self.prepared = (0.0, 0.0);
+        }
+        self.prepared
+    }
+
     /// The AI's controls for this step (`0x10A768`, by the rider's state).
     pub fn input(&mut self, paths: &[AiPath], board: &Board) -> (Input, TrickInput) {
         self.frame = self.frame.wrapping_add(1);
@@ -184,7 +205,11 @@ impl Brain {
         }
         self.follow(paths, board);
         if !board.grounded {
+            // In the air, the tricks come from [`Brain::air`].
             return (input, tricks);
+        }
+        if board.charge == 0.0 {
+            self.prepared = (0.0, 0.0);
         }
         let speed = board.speed();
         // `0x100610`: the target, pulled a tenth of the way back to the path.
@@ -209,7 +234,7 @@ impl Brain {
                     tricks.flip = j.flip;
                 }
             } else {
-                self.jump = None;
+                self.prepared = self.jump.take().map_or((0.0, 0.0), |j| (j.spin, j.flip));
             }
             return (input, tricks);
         }

@@ -15,7 +15,7 @@
 //! catches it: the board grinds along it under the slope pull, leaves at its
 //! end, and ollies off it.
 
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 
 use glam::{Quat, Vec3};
 
@@ -152,6 +152,9 @@ pub struct Board {
     pub surface: u16,
     /// The rail being ground, if any; the board counts as grounded on it.
     pub rail: Option<Grind>,
+    /// Riding switch, the stance turned from the rider's own
+    /// (`Rider+0x320` ≠ `+0x324`): the board's nose is its tail.
+    pub switch: bool,
     /// A rail just left, and the seconds before it may catch the board again.
     rail_ignore: Option<(usize, f32)>,
     jump_held: bool,
@@ -202,6 +205,7 @@ impl Board {
             boost: 0.0,
             surface: 0,
             rail: None,
+            switch: false,
             rail_ignore: None,
             jump_held: false,
             lock: 0.0,
@@ -219,6 +223,20 @@ impl Board {
 
     pub fn speed(&self) -> f32 {
         self.vel.length()
+    }
+
+    /// Turns the stance round (`rider_switch_stance`, `0x115168`): the board's
+    /// frame turns 180° about the ground's normal, so its nose leads again,
+    /// while the drawn rider stays as it was (the game turns the model's root
+    /// round and mirrors its anims); the lean and brake change sides with it.
+    pub fn switch_stance(&mut self) {
+        self.heading = Quat::from_axis_angle(self.normal, PI) * self.heading;
+        self.switch = !self.switch;
+        self.lean.value = -self.lean.value;
+        self.lean.target = -self.lean.target;
+        self.lean.anim = -self.lean.anim;
+        self.brake.value = -self.brake.value;
+        self.brake.target = -self.brake.target;
     }
 
     /// Leaves the start gate: the push off and the start push that follows.
@@ -242,13 +260,21 @@ impl Board {
         if self.grounded {
             let n = self.normal;
             let su = surface::surface(self.surface);
-            let fwd = flatten(self.heading, n).or_else(|| flatten(self.vel, n)).unwrap_or(self.heading);
+            let mut fwd = flatten(self.heading, n).or_else(|| flatten(self.vel, n)).unwrap_or(self.heading);
+            // Riding backwards faster than 4 km/h without braking turns the
+            // stance round (`0x114CC0`, from the riding and crouching states).
+            if self.brake.value == 0.0 && self.vel.dot(fwd) <= -111.111 {
+                self.switch_stance();
+                fwd = -fwd;
+            }
             self.lean.ride(steer, self.vel.length(), input.jump);
             self.aim_crouch_and_brake(if input.jump { 1.0 } else { input.tuck.clamp(0.0, 1.0) }, input.brake.clamp(0.0, 1.0), self.vel.dot(fwd) < 0.0);
 
             // The speed cap (`rider_speed_cap`): toward its target by 10% of the
             // gap per 60 Hz step rising, 3% falling. The whole velocity is held to it.
-            let target = surface::cap_target(su, self.crouch.value, boost_level(self.boost));
+            // Riding switch without boost: × 0.98, and the friction × 1.115.
+            let switched = self.switch && self.boost == 0.0;
+            let target = surface::cap_target(su, self.crouch.value, boost_level(self.boost)) * if switched { 0.98 } else { 1.0 };
             let keep: f32 = if self.cap <= target { 0.9 } else { 0.97 };
             let keep = keep.powf(dt * 60.0);
             self.cap = (1.0 - keep) * target + keep * self.cap;
@@ -280,7 +306,7 @@ impl Board {
             let steep = ((n.z - 0.1) / 0.1).clamp(0.0, 1.0);
             let rising = if v0.z > 0.0 { 0.599958 } else { 1.0 };
             let depth = if surface::is_powder(self.surface) { 0.5 } else { 1.0 };
-            let mut friction = -vf * depth * (su.friction.at(vf.abs() * KMH) * (soft * (1.0 - m) + m) + steep * 4.00864 * w * w * (1.0 + KMH * STAT)) * rising - steep * w * 0.3;
+            let mut friction = -vf * depth * (su.friction.at(vf.abs() * KMH) * (soft * (1.0 - m) + m) + steep * 4.00864 * w * w * (1.0 + KMH * STAT)) * rising * if switched { 1.115 } else { 1.0 } - steep * w * 0.3;
             if vf > 0.0 && v0.z > 0.0 && self.surface == 13 {
                 friction *= 34.8414;
             }

@@ -40,6 +40,8 @@ On Snow Jam (location 8) the 129 AI paths carry 103 jump events, 65 speed events
 
 **Tuck** (`0x10C0A8`): the pad's crouch field at 1 below 833 cm/s (30 km/h), else 0.97; none with skill under 20. **Hurry** (`0x10C140`): the same and the boost button held and pressed.
 
+**In the air** (`ai_air`, `0x10B250`): with a landing predicted more than 15 s off for over 30 ticks, it presses `ResetPath`. Otherwise, with T the time to the predicted landing (100 with none), it holds the jump's planned spin and flip (`+0xE38`, `+0xE3C`) on the D-pad fields all the way, and lets go as `ai_air_rotation` (`0x10B0E8`) decides from the air state's times (`air_spin_times`, `air_flip_times`, [tricks.md](tricks.md)): with the hold flag (`+0xE20`) and T < 1, both; otherwise, with a plan (`+0xE10`), each axis is kept while the step under way finishes within T + 0.1 and either one more step does too or this one still needs 0.4 s, and letting go of the flip lets go of the spin as well. A grab (`ai_choose_grab`, `0x10CAD8`, three kinds of choice by the rider) is picked when 0.5 < T and T is under a limit (15 s at first), not during an Uber, and with T > 0.75; it's let go when T falls to `+0xE2C` + 0.3, and Square (the tweak) is held by `+0xE24` or a coin toss `+0xE28`. With the hold flag the stick's `AirAdjRotLR` is held at −1.
+
 **Crouching** (`0x10AA70`): normally holds the jump button while a jump event lies within 50 cm ahead, steering toward its end; with bit 3, until within 50 cm of the event's length from its start. It holds the planned spin and flip on the D-pad fields. Let go, the rider jumps.
 
 ## Functions
@@ -70,8 +72,11 @@ On Snow Jam (location 8) the 129 AI paths carry 103 jump events, 65 speed events
 | `0x26A0A0` | `path_read_event` | read | Reads an event, converting its type. |
 | `0x269EA8` | `path_read` | read | Reads a path: header items, steps, events. |
 | `0x26B138` | `paths_read` | read | Reads all of a block's paths. |
-| `0x10BD10`, `0x100B90`, `0x10D1A0`, `0x10DBF0`, `0x10DA10`, `0x10B250`, `0x10C1D0` | — | to read | Rivals, the fourth strategy, the trick and grab decisions, the air behaviour, the trick choice. |
+| `0x10B250` | `ai_air` | read | Above. |
+| `0x10B0E8` | `ai_air_rotation` | read | Above. |
+| `0x10CAD8` | `ai_choose_grab` | skim | The grab choice: three kinds (`0x10C258`/`0x10CF68`, `0x10C320`/`0x10CD20`, `0x10C3B8`/`0x10CBE0`), only with T > 0.75. |
+| `0x10BD10`, `0x100B90`, `0x10D1A0`, `0x10DBF0`, `0x10DA10`, `0x10C1D0` | — | to read | Rivals, the fourth strategy, the trick and grab decisions, the trick choice. |
 
 ## In the port
 
-`ssx3_ride::ai::Brain` follows the AI paths and events as above, with the jump and cruise strategies, the steering, tuck and hurry. Its departures: the projection searches near the last place instead of using the cached state, the six nearest paths are found by projecting onto all, the rival strategies and side events are left out, and in the air the race's own guessed grabs stand in. The race's AI riders, `ride-sim` and the game's autopilot (`--auto`, T) all use it. The player's control for the tuck is unknown, so the player doesn't tuck.
+`ssx3_ride::ai::Brain` follows the AI paths and events as above, with the jump and cruise strategies, the steering, tuck and hurry. Its departures: the projection searches near the last place instead of using the cached state, the six nearest paths are found by projecting onto all, the rival strategies and side events are left out, and in the air the spin and flip are held as the game's AI holds them (`Brain::air`) while a stand-in picks the grab (one shoulder button per rider, held from more than a second before the landing, let go 0.4 s before it). The race's AI riders, `ride-sim` and the game's autopilot (`--auto`, T) all use it.

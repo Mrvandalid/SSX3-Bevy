@@ -4,6 +4,7 @@
 //! seconds, Z up. PLAN.md §4, Phase 4.
 
 pub mod ai;
+pub mod air;
 pub mod board;
 pub mod collide;
 pub mod lean;

@@ -14,7 +14,7 @@ See also `docs/formats/rider.md` §6 (the `.afl` format) and §9 (which clip pla
 | `0x312610` | `anim_play_id` | read | Starts a game anim id on a controller: `(blend, controller, id, flags)`. Asks the controller's mapping (vtable `+0x24`) for the anim index; 0x207 = none. A negative blend takes the record's default. Calls `anim_start_clip` with the clip key from `[gp+0xDA4] + 0x1030 + index·4`, and stores the result at `Controller + layer·4`. |
 | `0x3112F0` | `anim_record` | read | `id · 28 + 0x446590`: the static anim record table. |
 | `0x311438` | `anim_pick_variant` | read | `(map, id, style)`: the map gives `(i16 first, i16 count)` per id; variant records (12 bytes at `0x449560`: index, weight, style mask). One variant is taken as is; several are drawn at random (`0x317538`), weighted, among those whose mask covers the style. |
-| `0x311C28` | `anim_start_clip` | read | Starts a clip on a layer track: key = `clip << 8 | bank`, the bank list at `[gp+0xD20]`. Copies the controller's state into the instance (+0x18 … +0x4C). Per-clip marker times from the bank (`clip record +0x10/+0x12`: first, count into a u16 table at `bank+0x10`, scaled by a float at gp−0x323C) go to `0x313798`. With a blend time it looks for an instance on the same layer to fade from (matching ids and parameters) and sets up the crossfade (`0x313738`). |
+| `0x311C28` | `anim_start_clip` | read | Starts a clip on a layer track: key = `clip << 8 | bank`, the bank list at `[gp+0xD20]`. Copies the controller's state into the instance (+0x18 … +0x4C). Per-clip markers from the bank (`clip record +0x10/+0x12`: first, count into the marker table at `bank+0x10`, 4 bytes each; the u16 frame × 1/30) go to `anim_add_marker` (`0x313798`), the i-th as bit i. With a blend time it looks for an instance on the same layer to fade from (matching ids and parameters) and sets up the crossfade (`0x313738`). |
 | `0x3127C8` | `anim_current_id` | read | `*(Controller + layer · 4)`: the id playing on a layer. |
 | `0x104CF8` | `rider_anim_index` | read | The rider controller's mapping (vtable `0x458058`, `+0x24`): calls `anim_pick_variant(map at [gp+0xD24], id, style)`, the style from the rider (+0x364, or +0xCD8 of an owner at `Controller+0x64`). |
 | `0x311810` | `anim_current_category` | read | The record's first word (+0) for the id playing on a layer; 0 if none. |
@@ -24,6 +24,8 @@ See also `docs/formats/rider.md` §6 (the `.afl` format) and §9 (which clip pla
 | `0x313978`, `0x313A18`, `0x313A50`, `0x313A68` | — | read (by use) | Set a sub-clip's key, time, weight and loop flag: `(instance, sub, …)`. |
 | `0x3132D8`, `0x313528`, `0x314320` | — | skim | Advance sub-clip 0's time (wrapping when it loops); whether the instance has run out; remove an instance from its track. |
 | `0x312388` | `anim_pose_once` | read | Plays one anim at a given time on a scratch track and copies out its blender instances (setup uses it to pose the riding clip at time 0). |
+| `0x313798` | `anim_add_marker` | read | `(instance, bit, time)`: links a marker (bit, flag, time, next) onto the instance's list at `+0xAC`. |
+| `0x3132D8` | `anim_track_advance` | read | Advances a sub-clip's time by its rate (+0xC) × the instance's playback rate (`+0x90`) × the step: held at 0 and the length unless looping (then wrapped), marking it finished at an end. For sub-clip 0, each marker the time passes (forward: after the old time, up to the new; backward the same way round) sets its bit in `+0xB0` (all passed since the start) and `+0xB8` (this step); the game tests them with `0x1446A0`. |
 | `0x1036A0` | `rider_anim_update_kind` | read | Per frame, for each of a rider's track instances: switches on its record's **update kind** (+4) to one of 16 handlers (*Update kinds* below). |
 | `0x103CC8` | `anim_kind_lean3` | read | A three-clip lean blend (*Update kinds*). |
 | `0x103E28` | `anim_kind_lean5` | read | A five-clip lean blend (*Update kinds*). |
@@ -33,7 +35,7 @@ See also `docs/formats/rider.md` §6 (the `.afl` format) and §9 (which clip pla
 
 ## Update kinds
 
-An anim record's second word (+4) says how its track instance is updated each frame (`rider_anim_update_kind`). Kinds 0–2 play one clip; 3–6 and 15 blend clips by a rider value; the rest (7–14) aren't read yet. The clips are given as anim indices, which the runtime index → clip table (`[gp+0xDA4] + 0x1030`) turns into clips; in a race it maps index 5 → clip 35, 6 → 38, 7 → 39, 8 → 36, 9 → 37.
+An anim record's second word (+4) says how its track instance is updated each frame (`rider_anim_update_kind`). Kinds 0–2 play one clip (0 `0x1048C0` and 2 `0x1049C0` advance it by the step and end the instance when it has played out; kind 2's instance loops); 3–6 and 15 blend clips by a rider value; 12 (`0x1045B8` → `anim_kind_once_then_loop`, `0x103FF8`) plays index 0x89 (clip 115) once, then index 0x8A (clip 116) looping: the air idle, anim 0x11F; the rest (7–11, 13, 14) aren't read yet. The clips are given as anim indices, which the runtime index → clip table (`[gp+0xDA4] + 0x1030`) turns into clips; in a race it maps index 5 → clip 35, 6 → 38, 7 → 39, 8 → 36, 9 → 37.
 
 **Five-clip lean blend** (`anim_kind_lean5`, kind 4). The clips are, from hard negative to hard positive, (c₀, c₁, c₂, c₃, c₄), and p is the blend value, −1 to 1. Two neighbours play at a time:
 
