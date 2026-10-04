@@ -10,10 +10,10 @@ The rider's state machine (`Rider+0x77C`, built by `rider_machine_construct`, wh
 |---|---|---|---|
 | 0 | `ride_ground_step` `0x13D818` | the machine itself | riding, crouching |
 | 1 | `ride_air_step` `0x139A20` | machine + 0x20 | in the air, just after landing |
-| 2 | `0x136E98` | machine + 0x30 | |
-| 3 | `0x136958` | machine + 0xA0 | |
-| 4 | `0x13AF28` | machine + 0xB0 | |
-| 5 | `0x1391A8` | machine + 0x110 | |
+| 2 | `0x136E98` | machine + 0x30 | (calls `0x136F30`, then `0x137D18` or `0x137750` by a flag; not read) |
+| 3 | `0x136958` | machine + 0xA0 | frozen: only `rider_sync_frame` (waiting at the gate, respawning) |
+| 4 | `rail_step` `0x13AF28` | machine + 0xB0 | grinding |
+| 5 | `0x1391A8` | machine + 0x110 | the timed arc of `rider_jump_to_target` (not read) |
 
 The ground step's object is the machine: `+0x00` the wobble phase, `+0x04` and `+0x08` the spring's two lengths, `+0x0C` a flag set when the board leaves the ground, `+0x18` the rider.
 
