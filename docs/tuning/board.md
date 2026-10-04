@@ -31,7 +31,7 @@ Units: centimetres, seconds, cm/s. Timing is in seconds or 60 Hz logic ticks, ne
 | tuck | none | **measured**, and the code | holding the stick forward changed nothing measurable; in the code the crouch (`Rider+0x220`) rises only while an ollie charges, pushing 56.4 cm/s² and raising the cap to 84 km/h |
 | boost | — | **code** (`rider_boost`: a strength of 1, 0.625 or 0.25 picked from the meter as the button goes down; it raises the speed cap 1–3 levels, to 99.45 km/h at full, and thrusts only when riding nearly straight, at most ~64 cm/s²; the meter drains 0.0015 a tick) | measured: boosting, the speed rose to 2,763–2,768 cm/s and held there, exactly the full boost's cap (2,763). An earlier reading of "+7 m/s² to 32.4 m/s" was taken on a steep stretch; let go, the excess decays as the cap falls (3% a tick, 1.8 /s; measured 2.1) |
 | `stick` | 3 cm | guess | |
-| `land_keep` | 0.15 | **measured** (rough) | three clean landings kept 11–19% of the speed into the ground |
+| landing | — | **code** (`air_touchdown`: the surface takes away its share of the speed into the ground, all of it on snow, 64% and 50% on powder with what's left capped at ~1,450–1,475 cm/s; none is given back) | measured: three clean landings seemed to keep 11–19% of the speed into the ground; read against the code, that was the spring settling |
 | `land_min_nz`, `follow_cos`, `body_*`, `wall_bounce` | | guess | structural |
 
 **What the model changed into:** SSX 3 is speed-capped arcade physics, not a drag equilibrium. Gravity is asymmetric in the air (floaty up, fast down). On the ground the pull down the slope (1,270) is weaker than falling gravity, drag is small, and the cap does most of the limiting. A flat-ground ollie at 600 cm/s rises 2.1 m and lands after 1.2 s.

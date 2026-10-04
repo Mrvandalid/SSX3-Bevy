@@ -48,9 +48,6 @@ pub struct Tuning {
     pub follow_cos: f32,
     /// Surfaces with a normal Z below this can't be landed on: they are walls.
     pub land_min_nz: f32,
-    /// Share of the speed into the ground at a landing given back along the
-    /// slope (0 is plain physics: all of it is lost).
-    pub land_keep: f32,
     /// The rider's body for walls: a sphere this big, centred this high above the board (cm).
     pub body_radius: f32,
     pub body_height: f32,
@@ -84,7 +81,6 @@ impl Default for Tuning {
             stick: 3.0,
             follow_cos: 0.82,
             land_min_nz: 0.35,
-            land_keep: 0.15,
             body_radius: 35.0,
             body_height: 90.0,
             wall_bounce: 0.1,
@@ -486,12 +482,17 @@ impl Board {
             return;
         }
         self.pos = hit.point;
-        self.vel -= hit.normal * into;
-        if let Some(dir) = self.vel.try_normalize() {
-            self.vel += dir * -into * t.land_keep;
+        self.surface = world.tris[hit.tri as usize].surface;
+        // The game's touchdown (`air_touchdown`): the surface takes away its
+        // share of the speed into the ground, and caps what's left (powder);
+        // none is given back along the slope.
+        let land = surface::surface(self.surface).land;
+        self.vel -= hit.normal * (into * land[0]);
+        let left = self.vel.dot(hit.normal);
+        if -left > land[1] {
+            self.vel -= hit.normal * (left + land[1]);
         }
         self.normal = hit.normal;
-        self.surface = world.tris[hit.tri as usize].surface;
         self.grounded = true;
         if let Some(h) = flatten(self.heading, hit.normal) {
             self.heading = h;
@@ -521,9 +522,9 @@ impl Board {
                 continue;
             }
             let dir = if along < 0.0 { -1.0 } else { 1.0 };
-            // The speed across the rail is lost, as into the ground at a landing.
+            // Only the speed along the rail is kept (`rider_catch_rail`).
             let lost = (self.vel - tan * along).length();
-            self.vel = tan * dir * (along.abs() + lost * t.land_keep);
+            self.vel = tan * dir * along.abs();
             self.pos = hit.point;
             self.rail = Some(Grind { rail: hit.rail, s: hit.s, dir });
             self.grounded = true;
