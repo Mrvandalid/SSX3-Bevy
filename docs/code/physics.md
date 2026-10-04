@@ -129,6 +129,7 @@ The port (`board::Gate`): the race rocks the riders at the gate during the count
 | `0x11B3F8` | `rider_speed_cap` | read | The speed cap (Data). |
 | `0x11FE98` | `rider_physics_mode` | read | `machine + 0xDE0`. |
 | `0x11FE78`, `0x1112B8` | `rider_set_physics_mode` | read | Leave the old mode (`0x1112F8`), store, enter the new (`0x111380`). |
+| `0x111380` | `phys_mode_enter` | read | The new mode's entry by `machine+0xDE0`: 0 `0x13C7A8`, 1 `0x1399E0`, 2 `0x136C40`, 3 none, 4 `0x13AD20` (folds the lean into the root, `rider_lean`, and clears it; [rails.md](rails.md)), 5 `0x138B48`. Only the rail's entry folds the lean; the take-off doesn't (`rider_lean` is otherwise called by `rider_pose` each frame, `rider_crash` and the stall's let-go). |
 | `0x10FCD8` | `rider_machine_construct` | read | Builds the state machine: vtables for every state and mode, mode 6, state 0xE. |
 | `0x139A20` | `ride_air_step` | read | Above. |
 | `0x113648` | `air_predictor_step` | read | The flight, in fixed substeps with interpolation. |
