@@ -239,8 +239,10 @@ fn spawn_models(
                             materials.add(StandardMaterial {
                                 base_color_texture,
                                 alpha_mode,
-                                // Stand-in for the per-instance vertex lighting, not decoded yet.
-                                base_color: if lit { Color::WHITE } else { Color::srgb(0.7, 0.7, 0.72) },
+                                // Unlit at full brightness: a stand-in for the per-instance
+                                // vertex lighting, not decoded yet. Matches the brighter
+                                // terrain lighting better than a darker grey did.
+                                base_color: Color::WHITE,
                                 unlit: !lit,
                                 cull_mode: None,
                                 double_sided: true,
@@ -269,24 +271,30 @@ fn spawn_models(
 ///
 /// The lightmap channels are not RGB: R and G carry the same sun shadows (R ≈
 /// 1.25 G), B is a sparse mask and A a soft ambient term (`docs/formats/world.md`).
-/// Until the game's combination is known, the light is the mean of R (sun) and
-/// A (ambient) as grey, with 0x80 as 1.0 like PS2 modulation, converted from
-/// gamma to linear (`^2.2`). No lightmap means 1.0. This is a stand-in.
+/// The game's exact combination is unknown. This one, tuned against a PCSX2
+/// screenshot of location 8, adds the two: `sun · R + sky · A`, with 0x80 as
+/// 1.0 as in PS2 modulation, half-strength sun and a slightly blue sky. Sunlit
+/// snow lands just above 1.0 (white, texture still visible) and shadows near
+/// 0.7 (light bluish grey), as in the game. Converted from
+/// gamma to linear (`^2.2`); no lightmap means 1.0.
 fn lightmap_colour(lm: Option<&texture::Texture>, uv: [f32; 2]) -> [f32; 4] {
+    const SUN: [f32; 3] = [0.5, 0.5, 0.5];
+    const SKY: [f32; 3] = [0.80, 0.88, 1.0];
     let Some(lm) = lm else { return [1.0; 4] };
     let (w, h) = (lm.width as usize, lm.height as usize);
-    let texel = |x: isize, y: isize| -> f32 {
+    let texel = |x: isize, y: isize| -> [f32; 2] {
         let (x, y) = (x.clamp(0, w as isize - 1) as usize, y.clamp(0, h as isize - 1) as usize);
         let i = (y * w + x) * 4;
-        (f32::from(lm.rgba[i]) + f32::from(lm.rgba[i + 3])) / 2.0
+        [f32::from(lm.rgba[i]), f32::from(lm.rgba[i + 3])]
     };
     let (fx, fy) = (uv[0] * w as f32 - 0.5, uv[1] * h as f32 - 0.5);
     let (x0, y0) = (fx.floor() as isize, fy.floor() as isize);
     let (tx, ty) = (fx - fx.floor(), fy - fy.floor());
-    let top = texel(x0, y0) * (1.0 - tx) + texel(x0 + 1, y0) * tx;
-    let bottom = texel(x0, y0 + 1) * (1.0 - tx) + texel(x0 + 1, y0 + 1) * tx;
-    let l = ((top * (1.0 - ty) + bottom * ty) / 128.0).powf(2.2);
-    [l, l, l, 1.0]
+    let (a, b, c, d) = (texel(x0, y0), texel(x0 + 1, y0), texel(x0, y0 + 1), texel(x0 + 1, y0 + 1));
+    let mix = |k: usize| (a[k] * (1.0 - tx) + b[k] * tx) * (1.0 - ty) + (c[k] * (1.0 - tx) + d[k] * tx) * ty;
+    let (sun, sky) = (mix(0) / 128.0, mix(1) / 128.0);
+    let l = |k: usize| (SUN[k] * sun + SKY[k] * sky).powf(2.2);
+    [l(0), l(1), l(2), 1.0]
 }
 
 /// A view along a location's race line: from above the start of the piece

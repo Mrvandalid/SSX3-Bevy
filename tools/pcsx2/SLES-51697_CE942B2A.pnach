@@ -1,0 +1,28 @@
+gametitle=SSX 3 (PAL 1.0, SLES-51697, CRC CE942B2A)
+comment=Camera-mode overrides for comparing the original with the Bevy port.
+
+// Ported from the NTSC-U "Fixed camera algorithm" patch on the SSX Modding wiki
+// (patch=1,EE,0015D08C,word,24110020). The camera function sits 0x70 higher on
+// PAL 1.0 (it starts at 0x15D0E8 and references the "POST_RACE" mode name), so
+// the instruction that copies the requested mode into s1 (daddu s1,a1,zero) is
+// at 0x15D0FC. Each entry replaces it with addiu s1,zero,<mode>.
+// Enable exactly one at a time. Untested so far: the manual camera is the
+// replay camera and may only respond during replays.
+
+[Camera/Manual (replay) camera]
+patch=1,EE,0015D0FC,word,2411000B
+
+[Camera/Idle]
+patch=1,EE,0015D0FC,word,24110007
+
+[Camera/Lazy chase]
+patch=1,EE,0015D0FC,word,2411000D
+
+[Camera/Look back]
+patch=1,EE,0015D0FC,word,24110020
+
+[Camera/Relative chase 1]
+patch=1,EE,0015D0FC,word,24110021
+
+[Camera/Matrix]
+patch=1,EE,0015D0FC,word,24110029
