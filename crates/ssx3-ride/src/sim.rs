@@ -193,8 +193,11 @@ pub fn ride(world: &CollisionWorld, course: Course, tuning: &Tuning, max_time: f
             if pilot.s + 500.0 >= pilot.line.length() {
                 break;
             }
-            // Back on the line a little further on, so a dead end can't hold it forever.
-            pilot.s = (pilot.s + 500.0).min(length);
+            // Back on the line a little further on, so a dead end can't hold it
+            // forever; further each time it resets at the same place (a gap the
+            // stand-in race line can't clear).
+            let again = r.resets.iter().rev().skip(1).take_while(|(s, _, _)| (pilot.s - s).abs() < 5000.0).count() as f32;
+            pilot.s = (pilot.s + 500.0 * (1.0 + again)).min(length);
             board = place(world, &pilot.line, pilot.s, 1500.0);
             (slow, lost) = (0.0, 0.0);
             (window_start, window_s) = (r.time, pilot.s);

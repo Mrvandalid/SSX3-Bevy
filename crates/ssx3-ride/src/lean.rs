@@ -64,6 +64,27 @@ impl Lean {
     }
 }
 
+/// One of the rider's smoothed values (`Rider+0x1F0` … `+0x2D3`): a value,
+/// what it moves toward, and by at most how much per 60 Hz step.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Smoothed {
+    pub value: f32,
+    pub target: f32,
+    pub rate: f32,
+}
+
+impl Smoothed {
+    pub fn aim(&mut self, target: f32, rate: f32) {
+        self.target = target;
+        self.rate = rate;
+    }
+
+    /// One step of [`approach`].
+    pub fn step(&mut self) {
+        self.value = approach(self.value, self.target, self.rate);
+    }
+}
+
 /// `0x1211F8`'s rule for each of the rider's smoothed values: move toward the
 /// target by at most `rate`, landing on it when within reach.
 pub fn approach(value: f32, target: f32, rate: f32) -> f32 {

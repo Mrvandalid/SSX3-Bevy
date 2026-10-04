@@ -1,6 +1,6 @@
 # Board physics: tuning values
 
-The board model is `ssx3_ride::board` (PLAN.md §4, Phase 4 step 1). It is rebuilt by observation, not from the game's code, so every constant sits in `board::Tuning`. Most defaults were **measured on 2026-10-04** in the retail PAL game running in PCSX2, by reading the rider's state from RAM every logic tick (§2). The rest are guesses and say so.
+The board model is `ssx3_ride::board` (PLAN.md §4, Phase 4 step 1). Since 2026-10-04 its ground forces, turn, speed cap and flight are **transcribed from the game's code** (`docs/code/physics.md`), with the game's surface records and curves in `ssx3_ride::surface`; the measurements below are their check. The rest (following the ground, landing, walls, the ollie, the start, boost, rails) is still the port's own, in `board::Tuning`: measured on 2026-10-04 in the retail PAL game running in PCSX2 (§2) where it says so, guesses elsewhere.
 
 Units: centimetres, seconds, cm/s. Timing is in seconds or 60 Hz logic ticks, never frames (§2: the game draws at 50 Hz but steps at 60).
 
@@ -17,23 +17,20 @@ Units: centimetres, seconds, cm/s. Timing is in seconds or 60 Hz logic ticks, ne
 
 | Field | Default | Status | Evidence |
 |---|---|---|---|
-| `gravity_rise` | 852 cm/s² | **measured** | in the air, vertical speed drops 14.2 cm/s per tick while rising: 2,169 of 2,172 such ticks in a race had vz > 0 |
-| `gravity_fall` | 1,902 cm/s² | **measured** | 31.7 cm/s per tick while falling: 8,205 of 8,208 such ticks had vz < 0 |
-| `slope_pull`, `drag` | 1,270 cm/s², 4.8e-5 /cm | **measured** (fit) | from the start gate down Snow Jam's first slope, no input: acceleration = 1,270 × sin(slope) − 4.8e-5 × v² fits every 0.1 s sample from 14 to 22 m/s within ~0.25 m/s²; two runs came out identical (the game is deterministic) |
-| `friction` | 0 | **measured** (fit) | the fit needs no constant term |
-| `ground_speed_cap` | 2,210 cm/s | **measured** | with no input, speed sat at 22.07–22.18 m/s (≈ 80 km/h) while the slope steepened |
-| `over_cap_rate` | 2.2 /s | **measured** (rough) | after a drop at 33.3 m/s, ground speed fell back to the cap with a time constant of ~0.46 s |
-| `speed_cap` | 3,333.3 cm/s | **measured** | an AI rider spent 44 s of a 202 s race at exactly 3,333 cm/s (120 km/h); a falling player stops there too. Riders pass the ground cap by boosting or falling |
+| `gravity_rise`, `gravity_fall` | 850, 1,900 cm/s² | **code** (`air_substep`: 14.1667 and 31.6667 cm/s per tick) | measured 14.2 and 31.7 cm/s per tick: 2,169 of 2,172 rising ticks and 8,205 of 8,208 falling ones in a race |
+| `air_drag` | 0.2 /s | **code** (1/300 of the horizontal velocity per tick) | measured: the median ratio of horizontal speed over an air tick is 0.996667 in 5,742 air ticks of a race and 189 of the ollie runs, exactly 1 − 1/300 |
+| ground forces | — | **code** (`ride_ground_step`) | gravity 1,300.85 cm/s² on snow, against the measured slope pull of 1,270 (a fit with drag 4.8e-5 × v²); the friction curve gives 260 cm/s² at 80 km/h against the fit's 240 |
+| speed cap | 2,207 cm/s on snow | **code** (`rider_speed_cap`, every stat 1/11 in a race) | measured with no input: 22.07–22.18 m/s; after a drop the cap falls 3% of the gap a tick (1.8 /s), measured ~2.2 /s |
+| `speed_cap` | 3,333.3 cm/s | **measured**, and the code's air cap | an AI rider spent 44 s of a 202 s race at exactly 3,333 cm/s (120 km/h); a falling player stops there too |
+| brake | — | **code** (`ground_friction`: 4·w² × speed, w the smoothed brake) | measured: full brake 21.6 → 3 m/s in 1.1 s, 22.3 → 2.5 m/s in 1.5 s, hardest at first |
+| turn | — | **code** (the heading turns toward the travel, offset by the lean; the edge and side grip turn the travel) | measured: full lock ~2.1 rad/s at 20–22 m/s with the board ~11° inside the travel; the transcription gives 2.08 rad/s and 11.5° (`board::tests`). A held full-lock carve cost 5–9 m/s² beyond the slope model; the transcription, 3–6 |
 | `start_speed` | 585 cm/s | **measured** | speed in the first tick out of the gate (424 in another run) |
 | `start_push_*` | 2.2 /s × (1,330 − v), for 2 s | **measured** (fit) | after the gate, ~16 m/s² extra on flat snow, fading by 13 m/s; a later slow-down to 7 m/s got no such push, so it belongs to the start |
-| `brake` | 1,400 cm/s² | **measured** (rough) | full brake: 21.6 → 3 m/s in 1.1 s, and 22.3 → 2.5 m/s in 1.5 s, hardest at first |
-| `turn_rate_*` | 3.1 → 2.1 rad/s by 20 m/s | **measured** | full lock on snow: ~2.1 rad/s (90–170°/s) at 20–22 m/s, 2.3 at 12 m/s, 2.7 at 8 m/s |
 | `jump_speed_charged`, `charge_time` | 600 cm/s, 1 s | **measured** | the kick along the board's up vector: +572 cm/s after a 1 s hold, +601 after 2 s, in your race +520 to +650 |
 | `jump_speed` | 340 cm/s | **measured** | taps held 3 and 15 ticks kicked +323 and +359 cm/s (an 8-tick one, off uneven ground, +168) |
 | `spin_rate` | 0 | **measured** | the stick in the air, also held from the crouch through the takeoff (a pre-wind), turned the rider record's travel direction under 2°/s: **spins don't turn the physics**. They turn the drawn rider, in `ssx3_ride::trick` |
-| tuck (`tuck_drag`, `tuck_push`) | none | **measured** | holding the stick forward changed nothing measurable; the original has no tuck |
-| `grip`, `carve_keep` | 9 /s, 0.8 | **measured** (rough) | a held full-lock carve at 12–22 m/s cost 5–9 m/s² beyond the slope model, with the board ~11° inside the travel direction; grip follows from the lag (≈ turn rate / grip), the keep from the loss |
-| `boost_accel` | 700 cm/s² | **measured** (rough) | boost is **Circle**; held, it added a push that built to ~6–8 m/s² within half a second and lifted the ground cap (20.5 → 32.4 m/s in 1.5 s); let go, the excess decayed at 2.1/s, the same rule as after a drop. Measured with the race rule "Unlimited boost"; how adrenaline fills is open |
+| tuck | none | **measured**, and the code | holding the stick forward changed nothing measurable; in the code the crouch (`Rider+0x220`) rises only while an ollie charges, pushing 56.4 cm/s² and raising the cap to 84 km/h |
+| `boost_accel` | 700 cm/s² | **measured** (rough; the game's boost is unread) | boost is **Circle**; held, it added a push that built to ~6–8 m/s² within half a second and lifted the ground cap (20.5 → 32.4 m/s in 1.5 s); let go, the excess decayed at 2.1/s, the same rule as after a drop. Measured with the race rule "Unlimited boost"; how adrenaline fills is open |
 | `stick` | 3 cm | guess | |
 | `land_keep` | 0.15 | **measured** (rough) | three clean landings kept 11–19% of the speed into the ground |
 | `land_min_nz`, `follow_cos`, `body_*`, `wall_bounce` | | guess | structural |

@@ -9,5 +9,6 @@ pub mod lean;
 pub mod line;
 pub mod race;
 pub mod rail;
+pub mod surface;
 pub mod sim;
 pub mod trick;

@@ -101,7 +101,7 @@ fn choose_clips(ride: Option<Res<Ride>>, mut riders: Query<(&RacerIndex, &mut Cl
         let (motion, fade) = pick_motion(!b.grounded && b.air_time > AIR_CLIP_AFTER, b.grounded && b.charge > 0.0);
         c.start(motion, fade);
         if let Some(mut l) = lean {
-            *l = Lean { tilt: r.lean.value, anim: r.lean.anim };
+            *l = Lean { tilt: b.lean.value, anim: b.lean.anim };
         }
     }
 }

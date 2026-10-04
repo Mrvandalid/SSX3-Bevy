@@ -10,7 +10,6 @@
 
 use crate::board::{Board, Input, Tuning};
 use crate::collide::{CollisionWorld, RESET};
-use crate::lean::Lean;
 use crate::line::{Autopilot, Course};
 use crate::sim::DT;
 use crate::trick::{Landing, TrickInput, TrickTuning, Tricks};
@@ -47,10 +46,10 @@ pub struct Racer {
     pub finished: Option<f32>,
     pub resets: usize,
     pub tricks: Tricks,
-    /// The rider's lean, for the pose (`crate::lean`).
-    pub lean: Lean,
     slow: f32,
     lost: f32,
+    /// Where it last reset, and how many times in a row near there.
+    last_reset: (f32, u32),
 }
 
 pub struct Race {
@@ -94,7 +93,7 @@ impl Race {
                 pilot.offset = LANES[k % LANES.len()];
                 Control::Ai(pilot)
             };
-            racers.push(Racer { board, control, progress: 0.0, finished: None, resets: 0, tricks: Tricks::default(), lean: Lean::default(), slow: 0.0, lost: 0.0 });
+            racers.push(Racer { board, control, progress: 0.0, finished: None, resets: 0, tricks: Tricks::default(), slow: 0.0, lost: 0.0, last_reset: (f32::NEG_INFINITY, 0) });
         }
         Race { course, tuning, trick_tuning: TrickTuning::default(), pacing: Pacing::default(), racers, clock: -countdown }
     }
@@ -151,11 +150,6 @@ impl Race {
                 }
             };
             let events = r.board.step(&input, world, &self.tuning, DT);
-            if r.board.grounded || r.board.rail.is_some() {
-                r.lean.ride(input.steer, r.board.speed(), r.board.charge > 0.0);
-            } else {
-                r.lean.air();
-            }
             if let Some(landing) = r.tricks.step(&mut r.board, &events, &trick_input, &self.trick_tuning, DT) {
                 ev.landings.push((k, landing));
             }
@@ -171,10 +165,13 @@ impl Race {
             r.lost = if b.pos.distance(self.course.line.at(r.progress)) > 4000.0 { r.lost + DT } else { 0.0 };
             let touched = world.touches(b.pos + b.normal * 90.0, 50.0, RESET);
             if touched || b.air_time > 10.0 || r.slow > 3.0 || r.lost > 2.0 {
-                let s = (r.progress + 500.0).min(self.course.line.length());
+                // Further on each time it resets at the same place, so a gap
+                // the race line can't clear doesn't hold it.
+                let again = if (r.progress - r.last_reset.0).abs() < 5000.0 { r.last_reset.1 + 1 } else { 0 };
+                r.last_reset = (r.progress, again);
+                let s = (r.progress + 500.0 * (1 + again) as f32).min(self.course.line.length());
                 r.board = crate::sim::place(world, &self.course.line, s, 1000.0);
                 r.progress = s;
-                r.lean = Lean::default();
                 if let Control::Ai(p) = &mut r.control {
                     p.s = s;
                 }

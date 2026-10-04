@@ -1,0 +1,118 @@
+# The board physics
+
+The rider's movement, read from the code. See `docs/tuning/board.md` for the measured values these should reproduce, and [rider.md](rider.md) for the rider object's fields.
+
+## Structure
+
+The rider's state machine (`Rider+0x77C`, built by `rider_machine_construct`, which starts it in mode 6, state 0xE) has two switches: the **state** at `+0xDE4` (riding, crouching, air…, [rider.md](rider.md)) and the **physics mode** at `+0xDE0`, set through `rider_set_physics_mode` (leave the old mode, store, enter the new). `rider_physics_step` (`0x111408`) runs the mode's step:
+
+| Mode | Step | Object | Seen in |
+|---|---|---|---|
+| 0 | `ride_ground_step` `0x13D818` | the machine itself | riding, crouching |
+| 1 | `ride_air_step` `0x139A20` | machine + 0x20 | in the air, just after landing |
+| 2 | `0x136E98` | machine + 0x30 | |
+| 3 | `0x136958` | machine + 0xA0 | |
+| 4 | `0x13AF28` | machine + 0xB0 | |
+| 5 | `0x1391A8` | machine + 0x110 | |
+
+The ground step's object is the machine: `+0x00` the wobble phase, `+0x04` and `+0x08` the spring's two lengths, `+0x0C` a flag set when the board leaves the ground, `+0x18` the rider.
+
+## Data
+
+- **Surface records**: 0xB0 bytes (44 floats) each, one per surface type `Rider+0x438` (the ground probe takes it from the material under the board), at `[[[gp−0x848] + 0x84] + 0x44]`. Floats by index, surface 0's value in brackets: 0 gravity along −Z [1300.85]; 2 the side grip [3.50]; 3 the edge angle at full lean, degrees [45]; 4 the height above the ground beyond which the board leaves it [2.74]; 5, 6 the spring's lengths, × the model scale [0.5, 2.50: 0.425 and 2.13 cm at 0.85]; 7 the spring's damping [5.01]; 8 the speed the push aims for, km/h [51]; 9 the push's gain [2.0]; 10, 11 grip terms [1.1, 0.1]; 12 a turn term [1]; 13 the grip's growth with speed [27]; 14 the rate at which the board turns its up vector to the ground, /s [20]; 36–43 the forward friction curve, four (km/h, coefficient /s) points [0 → 0, 30 → 0.05, 80 → 0.117, 120 → 0.133]. Surfaces 0–3 in RAM differ in gravity (1300.85, 1300.85, 1151.31, 999.14), side grip, push and friction; 2 and 3 are powder (the rider leans back on them, and the friction depends on how deep the board sinks).
+- **Speed curves**: piecewise-linear, four (km/h, value) points, speed in cm/s × 0.036. Pointers at gp−0x1FC8 … gp−0x1F98; in RAM:
+
+| Pointer | Points (km/h → value) | Use |
+|---|---|---|
+| gp−0x1FC8 | 0 → 0.2, 40.5 → 0.81, 50.9 → 0.36, 120 → 0.25 | lean a's target in powder (surfaces 2, 3) |
+| gp−0x1FC0 | 0 → 41.0, 20.8 → 10, 50.1 → 10, 120 → 10 | the turn: degrees of heading per unit of lean |
+| gp−0x1FB8 | 0 → 1.06, 20.7 → 1.10, 68 → 1.02, 120 → 1 | the turn: a gain |
+| gp−0x1FB0 | 0 → 1.75, 49.4 → 1.73, 80 → 1.75, 120 → 0.89 | the side grip, by the forward speed |
+| gp−0x1FA8 | 0 → 0.80, 40.1 → 0.76, 90.9 → 0.77, 120 → 0.70 | the edge angle: low end |
+| gp−0x1FA0 | 0 → 0.95, 45.6 → 0.95, 100.2 → 0.95, 120 → 0.90 | the edge angle: high end |
+| gp−0x1F98 | all 0 | an extra turn by lean when moving along the board (so: none) |
+
+- **Rider stats** (`0x1494C0` speed, `0x1493D8` friction, `0x148E68` and `0x148D80` edging, …): stat k = level / maximum. The level is `Rider+0xB34` when positive, else a default from the table at `0x534F38` (3 rows of 0x46 bytes by a character flag, 7 bytes per class, divided by 5); the maximum is the byte at `0x5302E0` + class·15 + k. The class and flag come from a record (0x1C bytes at `0x535528`) picked by `0x52FFB0[character]`. In RAM every default is 5 (level 1) and every maximum 11, so **in a race every stat is 1/11** for every rider. `0x1477E8` returns 0.5 for all stats in some mode (not read).
+- **Speed cap** (`rider_speed_cap`, `0x11B3F8`), into `+0x2E4` each step. From a table at `0x4A5D10`, km/h: two outputs (stat 0 and stat 1, blended by the speed stat), each with rows by surface (row 0 powder, 1 snow, 2 faster; surface record float 1 is −1 on powder, 0 on snow) and per boost level 0–3 a pair (upright, crouched), blended by the crouch `+0x220`:
+
+| Boost level (boost `+0x2FC`) | Snow, stat 0 | Snow, stat 1 | Powder, stat 0 | Powder, stat 1 |
+|---|---|---|---|---|
+| 0 (< 0.1) | 79 / 84 | 84 / 89 | 70 / 75 | 75 / 80 |
+| 1 (< 0.4) | 84 / 89 | 89 / 94 | 75 / 80 | 80 / 85 |
+| 2 (< 0.8) | 89 / 94 | 94 / 99 | 80 / 85 | 85 / 90 |
+| 3 | 99 / 104 | 104 / 109 | 90 / 95 | 95 / 100 |
+
+  In a race (stat 1/11), upright on snow without boost: 79.45 km/h = 2,207 cm/s, as measured (22.07–22.18 m/s). Riding switch without boost: × 0.98. The cap moves toward its target by 10% of the gap per step when rising, 3% when falling. In the air it is 3,333.33. With `+0x2F4` > 10 and boost, at least `+0x30C`.
+- **Rider fields** the step uses (beyond [rider.md](rider.md)): `+0x2E4` the speed cap (above; 2,220.3 cm/s riding, 2,314.1 crouching, 3,333.3 in the air in the snapshots); `+0x2FC` the **boost** (0–1); `+0x300` the time scale (1.0: the step's dt is +0x300 / 60); `+0x308` a flag (0 lets the step snap the board to the ground); `+0x370` the ground normal (vec4; `+0x378` its Z); `+0x3A0`, `+0x3B0` the board's forward and side directions in the ground plane; `+0x3D0` the ground's own velocity; `+0x3F8` the forward friction just applied; `+0x454` the board's height above the ground (negative: pressed in); `+0x758` how far the spring is compressed (0–1); `+0x2DC` a ground spin in progress (an angle).
+
+## `ride_ground_step` (`0x13D818`)
+
+One 60 Hz step on the ground, in order:
+
+1. `rider_wind` (`0x125970`): when `+0x874` is set, a course wind pushes the rider along a direction from a 512-entry sine table (skimmed). The velocity `+0x1E0` is cut to the speed cap `+0x2E4`. dt = `+0x300` / 60. P = the surface record. s = the model scale.
+2. The spring lengths approach s·P[5] and s·P[6] by at most 100·dt per step.
+3. The velocity relative to the ground, `rel = +0x1E0 − +0x3D0`, split along the normal (vn), the board's forward (vf) and side (vs). L = −lean (`+0x1F0`).
+4. Forces (accelerations, cm/s²):
+   - Normal: the spring `0x13C878(h = +0x454, vn)`. Above the ground (h > 0): P[0]·h·(−1/30), less P[7]·vn if vn > 0. Pressed in by less than the first length: −P[0]·h / length₁ − P[7]·vn. Deeper: P[0]·(1 − 2(h + length₁)/(length₂ − length₁)), h held at −length₂, less P[7]·vn. It also sets `+0x758` = max(0, −h / length₂). Dropped if negative while the normal points down.
+   - Forward push (`ground_push`, `0x13C948`): the boost's thrust, none while braking or when `+0x470` ≥ 0. A heading factor f is 1 with surface flag 0x10 (`+0x2D4`), else 1 − |heading − `+0x4CC`| / 90° (a direction to push toward, within 90°). The thrust input p = 0.17·boost (capped at 5.5·f while `+0x2E8` > 0). With p > 0 and |lean| < 0.08: push = p·(0.08 − |lean|)·(2350 + 1052.77·max(0, forward.z)). Then below the surface's push speed (P[8] km/h, × 0.5 when `+0x434` > 16) the gap to it (at most 1111 cm/s) adds min(f, 0.2 in anim 0x16, else 0) × gap. Total: P[9] × push (× 0.5 when `+0x434` > 16) + 56.4 × crouch; zero with f ≤ 0 when `+0x434` > 16.
+   - Forward friction (`ground_friction`, `0x13CCF0`), stored at `+0x3F8`: −vf × (C(|vf|) × (k(1 − m) + m) + 4.0·w²·(1 + 0.036·stat)) × up × stance − 0.3·w·slope, where C is the surface's friction curve, m = min(1, |vf| / 1666.7), k = 1 / (1 + 0.32·stat), w = |`+0x214`|, the brake, slope = 0 on ground steeper than 84° (n.z < 0.1), rising to 1 at n.z = 0.2; up = 0.6 while moving upward; stance = 1.115 when `+0x320` ≠ `+0x324` (riding switch?) without `+0x2FC`. Powder multiplies by 0.5 − h / length₂. At 80 km/h on snow it's about 260 cm/s², against the measured fit's 240.
+   - Side grip (`ground_side_grip`, `0x13D028`): only when the lean is against the side slip: −P[2] × S(|vf|) × |L| × vs, divided by (1 + 4·`+0x2FC`), S the side-grip curve.
+   - **Edge:** the angle θ = P[3] × (a + (c + 1)(b − a)) degrees × L, with a, b the edge curves at the speed and c a rider stat (`0x148E68` on the character `+0x86C` and `+0xB34`). The normal force k = min(normal, 2·P[0]) / cos θ pushes along the normal tilted by θ toward the side: n·(normal − k) + (n cos θ + side sin θ)·k.
+   - Gravity (0, 0, −P[0]).
+   - With `+0x308` zero, a further −1000 along the normal.
+5. If the board is more than 10 cm into the ground (h + length₂ < 0, held at −10): it's pushed out along the normal, and the velocity and acceleration lose their components into the ground. With `+0x308` zero and h ≥ 0, the board is snapped down to the ground (h = 0).
+6. Braking (|`+0x214`| > 0.5) below 500 cm/s on ground flatter than 30° (n.z > 0.8661): the relative velocity is kept at 0.9 a step (zero below 1.4 cm/s), the acceleration dropped: the rider stops.
+7. **Integration:** position += velocity·dt, then velocity += acceleration·dt.
+8. The body's bump absorption: the target of `+0x2C8` (root shift along Z) is (`+0x2C8` + 10 × the drop along the board normal this step) × (1 − 20·dt), within [−20(1 − crouch), 10·crouch], × s; zero in landings (category 10), categories 4 and 5, and anim 0x16. Its rate is 100·dt.
+9. **The turn** (skipped while charging an ollie, state 2, on ground steeper than 49°, n.z ≤ 0.65; and when not moving): slip = asin of the angle from the velocity to the board's forward, about the normal. The heading should move by −slip + ((P[12]·(1 − L²)·0.4 + 1.1) × L × T(speed) degrees) / (0.995568·crouch + 1) × G(speed), negated when riding backwards (T, G the turn curves). That is: the board turns to line up with its velocity, offset by the lean, less when crouched. It turns by that times a grip: min(1, P[13]·speed²·10⁻⁶·dt), scaled by q = min(1, P[11] + max(0, min(1, speed / 555.6) × (0.5 − |rel·e| / speed) × 2·P[10])), where e is across the fall line, but by at least 0.9·|L| when the lean turns the same way. No grip during a ground spin (`+0x2DC`). The turn is held within ±2π·dt (one turn per second) and the rider rotated about the normal by it (`0x11DFE0`).
+10. A ground spin (`+0x2DC` ≠ 0) adds its own rotation (not detailed yet).
+11. The ground probe (`ground_probe`, `0x13D1B8`): it casts a segment of radius 0.5 along the old normal, from 100 below to 200 above the probe point: the root moved sideways by the lean, as in `rider_lean` (side × 45 × scale × lean). Among the hits it prefers those whose normal is within 73° of the old one (·n ≥ 0.3), then the one nearest 50 above the probe point, then the object priority. It sets the normal (`+0x370`, the previous one kept at `+0x380`), the hit point (`+0x460`), the ground's velocity (`+0x3D0`), the surface type (`+0x438`, from the material; −1 → 0), the surface flags (`+0x2D4`), the object (`+0x430`), the height `+0x454` = (probe point − hit)·n, and the board's forward and side in the ground plane (`+0x3A0`, `+0x3B0`). It returns the lateral distance from the probe point to the hit. With no hit: normal +Z, no ground velocity, surface 0. Off powder, the velocity loses 40% of its component into the normal (at most 40 cm/s down) and is rescaled to its old speed.
+12. **Leaving the ground:** no contact, or higher than P[4] above it: the flag at `+0x0C` is set (with `+0x308` set, or when the probe found nothing and `+0x308` is zero), and the step ends.
+13. In contact (hit distance under 5): the board's up vector (`+0x1C0`) turns toward the normal, tipped up by half its Z, by asin(|axis|)·P[14]/60 per step.
+14. Lean a (`+0x208`, the rider's pitch): on surfaces 2 and 3 its target is the powder curve at the speed (the rider leans back), rate 3·dt·|gap|; elsewhere 0 at 3·dt.
+15. The board's ground-alignment weight (`+0x2BC`) aims at 1 while riding, 0 in powder, landings (category 10), category 5, anims 0x16 and 2; rate 3·dt.
+16. **Wobble:** w = min(speed·0.00036, 1) × (|L| + |brake| + 0.1); the phase advances by 2.65·w per step (wrapping at 2π) and the board's raise `+0x31C` = 7.5·w·sin(phase).
+17. `rider_sync_frame` (`0x11E098`): normalises the root rotation `+0x120` and writes the physics frame from it: position `+0x1D0` = `+0x110`, and the rotation's X, Y, Z axes to side `+0x1A0`, forward `+0x1B0`, up `+0x1C0`.
+
+**Checks against measurement:** the speed caps (2,220 vs the measured 2,210 cm/s, 3,333 in the air) and gravity on snow (1,300.85 vs the measured slope pull of 1,270 cm/s²) agree.
+
+## `ride_air_step` (`0x139A20`)
+
+1. `rider_wind`.
+2. The flight (`air_predictor_step`, `0x113648`, on the AirPredictor at `Rider+0x788`): it integrates in fixed steps of 1/60 s (`air_substep`, `0x1139A0`) and interpolates the position and velocity within a step. Each substep: position += velocity / 60; velocity += (−vx/300, −vy/300, −14.1667 while rising or −31.6667 while falling, per step), cut to 3,333.33 cm/s. That is gravity 850 cm/s² rising and 1,900 falling (measured: 852 and 1,902) and a horizontal drag of 0.2 /s. It also searches ahead for the landing (`0x113200`, restarted by `0x113618`): predictor `+0xAC` status (1 found, 3 none), `+0x98` the predicted landing time, `+0xA0` the time now, `+0x90` the surface there, `+0x94` its flags, `+0x10` and `+0x20` a direction and the normal there. Past 60 s of flight the prediction gives up.
+3. The normal is set to the rider's up (`+0x180`), the ground velocity to zero.
+4. **Turning toward the landing** (when a landing is predicted on a surface whose record float 17 is zero and whose flags have bit 3): over the time left (dt / (landing time − now)), the rider turns toward the landing normal (`air_orient`, `0x121AA0`): the shortest rotation that brings its up onto the normal, then, given a direction, a turn about it that brings its forward onto the direction (sign matched to the forward), stepped by that fraction of the remaining angle and at most 80°·dt. In state 5 (air) while spinning faster than 5° (`machine+0x258`), only the up is turned.
+5. `rider_sync_frame`.
+
+## In the port
+
+`ssx3_ride::board` transcribes the ground step's forces and turn (steps 1–9) and the flight, with these departures: the board is held on the ground by the port's own probe (`follow_ground`) instead of the spring, so the normal force is the spring's at equilibrium (P[0]·n.z / (2 − 1/cos θ), with the edge's tilt); on powder the friction is halved as if the board sat at the surface; the skating push aims straight ahead (the game turns it toward `Rider+0x4CC`); the boost, the start push, the ollie, landing and rails are the port's measured or guessed ones. The crouch rises only while an ollie charges, as in the game's crouch state.
+
+## Functions
+
+| Address | Our name | Status | What it does |
+|---|---|---|---|
+| `0x111408` | `rider_physics_step` | read | Runs the physics mode's step (table above). |
+| `0x13D818` | `ride_ground_step` | read | Above. |
+| `0x13C878` | `ground_spring` | read | The normal force (step 4). |
+| `0x13C948` | `ground_push` | read | The forward push (step 4). |
+| `0x13CCF0` | `ground_friction` | read | The forward friction (step 4). |
+| `0x13D028` | `ground_side_grip` | read | The side grip (step 4). |
+| `0x13D1B8` | `ground_probe` | read | The ground probe (step 11). |
+| `0x125970` | `rider_wind` | skim | Course wind (step 1). |
+| `0x11DFE0` | `rider_rotate` | read | `(angle, rider, axis)`: turns the root rotation `+0x120` by `angle` about `axis` (multiplied on the left), then `rider_sync_frame`. |
+| `0x11E098` | `rider_sync_frame` | read | Step 17. |
+| `0x11FEE8` | `rider_state` | read | The rider's state (`machine + 0xDE4`). |
+| `0x1494C0`, `0x1493D8`, `0x148E68`, `0x148D80` | — | read | Rider stats 0, 1, 3, 3 (Data). |
+| `0x14A0E0`, `0x14A080` | — | read | A character's flag (0–2) and class, from its record. |
+| `0x11B3F8` | `rider_speed_cap` | read | The speed cap (Data). |
+| `0x11FE98` | `rider_physics_mode` | read | `machine + 0xDE0`. |
+| `0x11FE78`, `0x1112B8` | `rider_set_physics_mode` | read | Leave the old mode (`0x1112F8`), store, enter the new (`0x111380`). |
+| `0x10FCD8` | `rider_machine_construct` | read | Builds the state machine: vtables for every state and mode, mode 6, state 0xE. |
+| `0x139A20` | `ride_air_step` | read | Above. |
+| `0x113648` | `air_predictor_step` | read | The flight, in fixed substeps with interpolation. |
+| `0x1139A0` | `air_substep` | read | One 1/60 s flight step. |
+| `0x121AA0` | `air_orient` | read | Turns the rider toward a landing normal and direction. |
+| `0x113200`, `0x113618` | — | to read | The landing search and its restart. |
+| `0x106848` | `rider_catch_rail` | read | Called first by the riding states: finds a rail near the board (`0x108A48`), keeps the velocity's component along it (at least a minimum speed; its vertical part scaled), picks the grind stance `+0x328` (1–4) from the board root's orientation against the rail, sets physics mode 4 (grinding, `0x13AF28`) and state 0xD, then 7, or 1 with anim 0x1A or 0x22. |
+| `0x107578` | `rider_jump_to_target` | read | With the jump button: probes 300 ahead along the velocity (`0x334148`) for a target (a rail or lip, flags at the hit); if one is near and ahead, sets up a timed arc to it (0.5–1.5 s by speed, `0x138BA0`, `0x1329B0`), state 0xB and physics mode 5. In the air it needs vz above a minimum and the rider upright. |
