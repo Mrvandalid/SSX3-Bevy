@@ -95,20 +95,70 @@ fn grab_index(buttons: u8) -> Option<usize> {
 /// R1 Stalefish, R2 Indy, … all four Shifty. Tweaked, the id is 16 more.
 const GRAB_TRICKS: [usize; 15] = [4, 5, 6, 3, 7, 12, 9, 11, 17, 8, 16, 13, 10, 15, 14];
 
-/// A grab's first (level-1) Uber and its anim, if it has any (the grab
-/// records' Uber lists, 8 bytes each: anim, layer-1 anim, trick id; only
-/// Method, Mute, Stalefish, Indy, Nosegrab and Tailgrab have them, six each,
-/// and which the game picks depends on the rider and the trick level,
-/// `0x14FF18`).
-fn uber_of(grab: usize) -> Option<(usize, GrabClip)> {
+/// A grab's first (level-1) Uber, its anim and its layer-1 overlay (clip,
+/// frames), if it has any (the grab records' Uber lists, 8 bytes each: anim,
+/// layer-1 anim, trick id; only Method, Mute, Stalefish, Indy, Nosegrab and
+/// Tailgrab have them, six each, and which the game picks depends on the
+/// rider and the trick level, `0x14FF18`).
+fn uber_of(grab: usize) -> Option<(usize, GrabClip, (usize, u16))> {
     match grab {
-        0 => Some((47, clip(231, 50, [10, 20, 38, 28]))),
-        1 => Some((53, clip(237, 51, [5, 21, 35, 29]))),
-        2 => Some((35, clip(243, 50, [5, 20, 46, 48]))),
-        3 => Some((41, clip(225, 48, [4, 21, 34, 27]))),
-        4 => Some((65, clip(249, 61, [10, 23, 47, 35]))),
-        9 => Some((59, clip(255, 37, [5, 6, 32, 33]))),
+        0 => Some((47, clip(231, 50, [10, 20, 38, 28]), (281, 30))),
+        1 => Some((53, clip(237, 51, [5, 21, 35, 29]), (287, 31))),
+        2 => Some((35, clip(243, 50, [5, 20, 46, 48]), (293, 31))),
+        3 => Some((41, clip(225, 48, [4, 21, 34, 27]), (275, 31))),
+        4 => Some((65, clip(249, 61, [10, 23, 47, 35]), (299, 30))),
+        9 => Some((59, clip(255, 37, [5, 6, 32, 33]), (305, 31))),
         _ => None,
+    }
+}
+
+/// The grabs' layer-1 overlays, all 30 frames (record +2 and +8, anims
+/// 86–91 and 107–112): the held grab's loop and the held tweak's, for
+/// Method, Mute, Stalefish, Indy, Nosegrab and Tailgrab.
+fn overlays(grab: usize) -> Option<(usize, usize)> {
+    match grab {
+        0 => Some((178, 199)),
+        1 => Some((179, 200)),
+        2 => Some((180, 201)),
+        3 => Some((177, 198)),
+        4 => Some((181, 202)),
+        9 => Some((182, 203)),
+        _ => None,
+    }
+}
+
+/// A grab's overlay on the rider's layer 1, over the held pose
+/// (`grab_state`): it loops at the grab rate, fades in over its blend
+/// (0.23 s) and out when the grab is let go. The blender lays it over what
+/// plays below by its weight (`anim_blend`: a higher layer covers the lower
+/// by its summed weight).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Overlay {
+    pub clip: usize,
+    frames: u16,
+    pub time: f32,
+    pub weight: f32,
+    /// Weight per second, rising or falling.
+    fade: f32,
+}
+
+impl Overlay {
+    fn new((clip, frames): (usize, u16)) -> Self {
+        Overlay { clip, frames, time: 0.0, weight: 0.0, fade: 1.0 / 0.23 }
+    }
+
+    /// Fades out over `over` seconds from where it is (`0x311BB0`).
+    fn fade_out(&mut self, over: f32) {
+        if self.fade >= 0.0 {
+            self.fade = -self.weight.max(1e-6) / over;
+        }
+    }
+
+    /// Plays on by `dt`; false once faded out.
+    fn advance(&mut self, dt: f32) -> bool {
+        self.time = (self.time + GRAB_RATE * dt).rem_euclid(f32::from(self.frames - 1) / 30.0);
+        self.weight = (self.weight + self.fade * dt).clamp(0.0, 1.0);
+        !(self.fade < 0.0 && self.weight <= 0.0)
     }
 }
 
@@ -297,6 +347,9 @@ pub struct Tricks {
     phase: u8,
     grab: Option<usize>,
     pub anim: Option<GrabAnim>,
+    /// A grab's overlay on layer 1, if one plays (it fades out through the
+    /// landing).
+    pub overlay: Option<Overlay>,
     /// The air state's anim on the top layer when no grab's is there: the
     /// takeoff, a spin's start, loop and finish, a tilt, the landing
     /// ([`Rotation::choose`]).
@@ -391,8 +444,16 @@ impl Tricks {
             landing = Some(Landing::Clean(points, "Rail".into()));
         }
         if board.grounded {
+            // The air state's exit fades layer 1 out over 0.33 s.
+            let mut overlay = self.overlay.take();
+            if let Some(o) = &mut overlay {
+                o.fade_out(0.33);
+                if !o.advance(dt) {
+                    overlay = None;
+                }
+            }
             let keep = (self.prewind, self.score, self.meter, self.last.take(), std::mem::take(&mut self.history));
-            *self = Tricks { prewind: keep.0, score: keep.1, meter: keep.2, last: keep.3, history: keep.4, rail, rail_next, ..Tricks::default() };
+            *self = Tricks { prewind: keep.0, score: keep.1, meter: keep.2, last: keep.3, history: keep.4, rail, rail_next, overlay, ..Tricks::default() };
         } else {
             (self.rail, self.rail_next) = (0.0, 0);
         }
@@ -437,6 +498,9 @@ impl Tricks {
         }
         if let Some(a) = &mut self.anim {
             a.advance(dt);
+        }
+        if self.overlay.as_mut().is_some_and(|o| !o.advance(dt)) {
+            self.overlay = None;
         }
         if let Some(a) = &mut self.air_anim {
             a.advance(dt);
@@ -487,23 +551,26 @@ impl Tricks {
         if self.phase == 1 && anim.passed(1) {
             self.trick_start(GRAB_TRICKS[g]);
             anim.rate = 0.0;
+            self.overlay = overlays(g).map(|(held, _)| Overlay::new((held, 30)));
             self.phase = 2;
         }
         if self.phase == 2 {
             if grab != Some(g) {
                 self.trick_end(GRAB_TRICKS[g]);
                 anim.rate = GRAB_RATE;
+                self.fade_overlay(0.33);
                 self.phase = 5;
             } else if tweak {
                 anim = match uber_of(g) {
-                    Some((_, clip)) if uber_ready => GrabAnim::new(g, GrabKind::Uber, clip),
+                    Some((_, clip, _)) if uber_ready => GrabAnim::new(g, GrabKind::Uber, clip),
                     _ => GrabAnim::new(g, GrabKind::Tweak, TWEAK_CLIPS[g]),
                 };
+                self.fade_overlay(0.1);
                 self.phase = 3;
             }
         }
         let id = match anim.kind {
-            GrabKind::Uber => uber_of(g).map_or(GRAB_TRICKS[g], |(id, _)| id),
+            GrabKind::Uber => uber_of(g).map_or(GRAB_TRICKS[g], |(id, _, _)| id),
             _ => GRAB_TRICKS[g] + 16,
         };
         if self.phase == 3 {
@@ -511,6 +578,11 @@ impl Tricks {
                 if anim.passed(1) {
                     anim.rate = 0.0;
                     self.trick_start(id);
+                    let over = match anim.kind {
+                        GrabKind::Uber => uber_of(g).map(|(_, _, over)| over),
+                        _ => overlays(g).map(|(_, tweaked)| (tweaked, 30)),
+                    };
+                    self.overlay = over.map(Overlay::new);
                     self.phase = 4;
                 }
             } else if anim.passed(1) || anim.passed(2) || anim.passed(3) {
@@ -522,18 +594,27 @@ impl Tricks {
         } else if self.phase == 4 && (grab != Some(g) || !tweak) {
             self.trick_end(id);
             anim.rate = GRAB_RATE;
+            self.fade_overlay(0.33);
             self.phase = 5;
         }
         self.anim = Some(anim);
         if self.phase == 5 && anim.passed(3) {
-            match grab.and_then(|g| uber_of(g).map(|(_, clip)| (g, clip))) {
+            match grab.and_then(|g| uber_of(g).map(|(_, clip, _)| (g, clip))) {
                 Some((g, clip)) if anim.kind == GrabKind::Uber && tweak => {
+                    self.fade_overlay(0.33);
                     self.grab = Some(g);
                     self.anim = Some(GrabAnim::new(g, GrabKind::Uber, clip));
                     self.phase = 3;
                 }
                 _ => (self.phase, self.grab) = (0, None),
             }
+        }
+    }
+
+    /// Fades layer 1 out over `over` seconds (`0x311BB0`).
+    fn fade_overlay(&mut self, over: f32) {
+        if let Some(o) = &mut self.overlay {
+            o.fade_out(over);
         }
     }
 
@@ -740,6 +821,33 @@ mod tests {
         assert_eq!(big_air(Tricks::default(), method(0.1, 9.0)).0, Landing::Wipeout);
         // Let go before the hands got there: nothing.
         assert_eq!(big_air(Tricks::default(), method(0.1, 0.2)).0, Landing::Clean(0, "Air".into()));
+    }
+
+    #[test]
+    fn a_held_grab_lays_its_overlay_over_the_pose() {
+        let (w, t, tt) = (flat(), Tuning::default(), TrickTuning::default());
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        (b.pos.z, b.grounded, b.vel) = (4000.0, false, Vec3::new(1500.0, 0.0, 500.0));
+        let mut tricks = Tricks::default();
+        let mut step = |tricks: &mut Tricks, grabs: u8| {
+            let ev = b.step(&Input::default(), &w, &t, DT);
+            tricks.step(&mut b, &ev, &TrickInput { grabs, ..NONE }, &tt, DT);
+        };
+        // Method held a second: its pose reached, the hold loop (clip 178) faded in.
+        for _ in 0..60 {
+            step(&mut tricks, L1);
+        }
+        let o = tricks.overlay.expect("an overlay");
+        assert_eq!((o.clip, o.weight), (178, 1.0));
+        // Let go: it fades out over a third of a second.
+        for _ in 0..12 {
+            step(&mut tricks, 0);
+        }
+        assert!(tricks.overlay.is_some_and(|o| o.weight > 0.0 && o.weight < 1.0));
+        for _ in 0..12 {
+            step(&mut tricks, 0);
+        }
+        assert_eq!(tricks.overlay, None);
     }
 
     #[test]

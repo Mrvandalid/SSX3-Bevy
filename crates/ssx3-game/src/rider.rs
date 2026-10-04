@@ -100,6 +100,9 @@ pub struct Lean {
     /// Riding switch: the clips play mirrored (the game copies `Rider+0x320`
     /// to its controller's mirror flag, `rider_switch_stance`).
     pub mirror: bool,
+    /// A clip laid over the rest by its weight (a grab's layer-1 overlay):
+    /// (clip, time, weight).
+    pub overlay: Option<(usize, f32, f32)>,
 }
 
 /// Degrees of tilt per unit of lean, and the sideways shift per unit (cm,
@@ -784,7 +787,14 @@ pub fn animate(
             }
             None => global_frame.and_then(|f| clip_pose(&bank, rider, global, f, lean.mirror)),
         };
-        let Some(pose) = pose else { continue };
+        let Some(mut pose) = pose else { continue };
+        // A higher layer covers the lower by its weight (`anim_blend`).
+        if let Some((clip, time, w)) = lean.overlay
+            && let Some(over) = frame_at(&bank, clip, time, true).and_then(|f| clip_pose(&bank, rider, clip, f, lean.mirror))
+        {
+            let w = if w < 0.03 { 0.0 } else if w >= 0.97 { 1.0 } else { w };
+            pose = pose.blend(&over, w);
+        }
         if let Some(mut b) = board {
             *b = pose.board;
         }

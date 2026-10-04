@@ -199,7 +199,7 @@ fn viewer_input(
                 let state = crate::ride::RideState { air: v.air, charging: v.crouch && !v.air, speed: VIEWER_SPEED, ..default() };
                 let (motion, fade) = crate::ride::pick_motion(state, &c.current);
                 c.start(motion, fade);
-                *lean = Lean { tilt: v.lean.value, anim: v.lean.anim, brake: 0.0, mirror: v.mirror };
+                *lean = Lean { tilt: v.lean.value, anim: v.lean.anim, mirror: v.mirror, ..Lean::default() };
             }
         }
     }
