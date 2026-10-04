@@ -237,6 +237,9 @@ pub struct Instance {
     /// Row-major, translation in the last row.
     pub matrix: [[f32; 4]; 4],
     pub model: ObjectId,
+    /// The word at 0x90: `0xFFFF` for 39,910 instances, `0x1FFFF` for 1,203.
+    /// Bit 16 marks trees (the 1,203 use 90 models, textured with bark and pine).
+    pub flags: u32,
 }
 
 pub fn parse_instance(data: &[u8]) -> Result<Instance> {
@@ -248,7 +251,9 @@ pub fn parse_instance(data: &[u8]) -> Result<Instance> {
     }
     r.seek(0x80)?;
     let model = object_id(r.u32_le()?);
-    Ok(Instance { matrix, model })
+    r.seek(0x90)?;
+    let flags = r.u32_le()?;
+    Ok(Instance { matrix, model, flags })
 }
 
 /// A material's texture id (the first field of the 20-byte block); -1 for none.

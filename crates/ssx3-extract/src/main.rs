@@ -32,6 +32,7 @@ mod audio;
 mod convert;
 mod extract;
 mod world;
+mod world_models;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -45,6 +46,9 @@ fn main() -> ExitCode {
         ["world-stats", ssb] => world::stats(Path::new(ssb)),
         ["world-patches", ssb] => world::patches(Path::new(ssb)),
         ["world-paths", ssb] => world::paths(Path::new(ssb)),
+        ["world-models", ssb] => world_models::run(Path::new(ssb)),
+        ["world-alpha", ssb] => world_models::alpha(Path::new(ssb)),
+        ["world-near-race", ssb, loc] => (|| world_models::near_race(Path::new(ssb), loc.parse()?))(),
         ["world-lightmap-fit", ssb, track] => (|| world::lightmap_fit(Path::new(ssb), track.parse()?))(),
         ["world-blocks", ssb, kind] => (|| world::blocks(Path::new(ssb), kind.parse()?))(),
         ["world-textures", ssb, dir] => world::textures(Path::new(ssb), Path::new(dir), usize::MAX),

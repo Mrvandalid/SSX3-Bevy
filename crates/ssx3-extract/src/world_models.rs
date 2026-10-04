@@ -1,0 +1,117 @@
+//! `world-models <ssb>`: a survey of model shapes and textures, to tell
+//! visible props from helper geometry.
+
+use std::path::Path;
+
+use ssx3_formats::world::World;
+
+use crate::Result;
+
+pub fn run(ssb_path: &Path) -> Result {
+    let w = World::load(&std::fs::read(ssb_path)?, |_| true)?;
+    let mut uses = std::collections::HashMap::new();
+    for (_, i) in &w.instances {
+        *uses.entry(i.model).or_insert(0usize) += 1;
+    }
+    let (mut untextured, mut boxy) = (Vec::new(), Vec::new());
+    for (id, m) in &w.models {
+        let meshes: Vec<_> = m.objects.iter().flat_map(|o| &o.meshes).collect();
+        let verts: usize = meshes.iter().map(|m| m.positions.len()).sum();
+        let tex: Vec<i16> = meshes.iter().map(|x| m.materials.get(x.material).and_then(|k| w.materials.get(k)).copied().unwrap_or(-2)).collect();
+        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for p in meshes.iter().flat_map(|m| &m.positions) {
+            for a in 0..3 {
+                lo[a] = lo[a].min(p[a]);
+                hi[a] = hi[a].max(p[a]);
+            }
+        }
+        let size = (0..3).map(|a| (hi[a] - lo[a]) / 100.0).fold(0.0, f32::max);
+        if tex.iter().all(|&t| t < 0) {
+            untextured.push((*id, verts, size, uses.get(id).copied().unwrap_or(0)));
+        }
+        if verts > 0 && verts <= 24 && size > 5.0 {
+            boxy.push((*id, verts, size, uses.get(id).copied().unwrap_or(0), tex));
+        }
+    }
+    println!("{} models; {} with no texture on any mesh ({} instances)", w.models.len(), untextured.len(), untextured.iter().map(|u| u.3).sum::<usize>());
+    println!("{} low-poly (≤24 vertices) models over 5 m ({} instances)", boxy.len(), boxy.iter().map(|b| b.3).sum::<usize>());
+    boxy.sort_by(|a, b| b.2.total_cmp(&a.2));
+    for b in boxy.iter().take(8) {
+        println!("  model {:?}: {} vertices, {:.0} m, {} instances, textures {:?}", b.0, b.1, b.2, b.3, b.4);
+    }
+    // Instances with bit 16 set in the word at 0x90, against the rest.
+    for (label, flagged) in [("flagged", true), ("unflagged", false)] {
+        let picked: Vec<_> = w.instances.iter().filter(|(_, i)| (i.flags & 0x1_0000 != 0) == flagged).collect();
+        let models: std::collections::HashSet<_> = picked.iter().map(|(_, i)| i.model).collect();
+        let (mut verts, mut boxy) = (0usize, 0usize);
+        for id in &models {
+            let n: usize = w.models[id].objects.iter().flat_map(|o| &o.meshes).map(|m| m.positions.len()).sum();
+            verts += n;
+            boxy += usize::from(n <= 24);
+        }
+        let tex: std::collections::BTreeMap<i16, usize> = models.iter().flat_map(|id| {
+            let m = &w.models[id];
+            m.objects.iter().flat_map(|o| &o.meshes).map(|x| m.materials.get(x.material).and_then(|k| w.materials.get(k)).copied().unwrap_or(-2)).collect::<Vec<_>>()
+        }).fold(Default::default(), |mut acc, t| { *acc.entry(t).or_default() += 1; acc });
+        let mut top: Vec<_> = tex.into_iter().collect();
+        top.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        println!("{label}: {} instances of {} models, mean {} vertices, {} models with ≤24 vertices; top textures {:?}",
+            picked.len(), models.len(), verts / models.len().max(1), boxy, &top[..top.len().min(5)]);
+    }
+    Ok(())
+}
+
+/// `world-near-race <ssb> <location>`: instances within 8 m of the location's
+/// race line, with their model's size, vertex count and textures.
+pub fn near_race(ssb_path: &Path, location: u8) -> Result {
+    let w = World::load(&std::fs::read(ssb_path)?, |t| t == location)?;
+    let race: Vec<[f32; 3]> = w.paths.iter().filter(|(_, rid, _)| *rid == 0).flat_map(|(_, _, p)| &p.track).flat_map(|p| p.points.clone()).collect();
+    let dist = |a: [f32; 3], b: [f32; 3]| ((0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>()).sqrt();
+    let mut rows = Vec::new();
+    for (k, (_, i)) in w.instances.iter().enumerate() {
+        let pos = [i.matrix[3][0], i.matrix[3][1], i.matrix[3][2]];
+        let near = race.iter().map(|&p| dist(p, pos)).fold(f32::MAX, f32::min);
+        if near > 800.0 {
+            continue;
+        }
+        let m = &w.models[&i.model];
+        let meshes: Vec<_> = m.objects.iter().flat_map(|o| &o.meshes).collect();
+        let verts: usize = meshes.iter().map(|x| x.positions.len()).sum();
+        let tex: Vec<i16> = meshes.iter().map(|x| m.materials.get(x.material).and_then(|id| w.materials.get(id)).copied().unwrap_or(-2)).collect();
+        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for p in meshes.iter().flat_map(|x| &x.positions) {
+            for a in 0..3 {
+                lo[a] = lo[a].min(p[a]);
+                hi[a] = hi[a].max(p[a]);
+            }
+        }
+        let size = (0..3).map(|a| ((hi[a] - lo[a]) / 100.0).round()).collect::<Vec<_>>();
+        rows.push((near, k, i.model, verts, size, tex, m.objects.len()));
+    }
+    rows.sort_by(|a, b| b.4.iter().copied().fold(0.0, f32::max).total_cmp(&a.4.iter().copied().fold(0.0, f32::max)));
+    for (near, k, model, verts, size, tex, objs) in rows.iter().take(15) {
+        println!("instance {k:>4} model {model:?}: {verts:>4} vertices, {objs} objects, size m {size:?}, {:.0} m from line, textures {tex:?}", near / 100.0);
+    }
+    Ok(())
+}
+
+/// `world-alpha <ssb>`: world textures whose alpha is all but zero, and how
+/// many patches and models use them (they would vanish under alpha masking).
+pub fn alpha(ssb_path: &Path) -> Result {
+    let w = World::load(&std::fs::read(ssb_path)?, |_| true)?;
+    let mut faint = std::collections::BTreeSet::new();
+    for (&id, block) in &w.textures {
+        if let Ok(t) = ssx3_formats::world::texture::decode(block) {
+            let max = t.rgba.chunks_exact(4).map(|p| p[3]).max().unwrap_or(0);
+            if max <= 8 {
+                faint.insert(id as i16);
+            }
+        }
+    }
+    let patches = w.patches.iter().filter(|(_, p)| faint.contains(&p.texture)).count();
+    let mesh_uses = w.models.values().flat_map(|m| m.objects.iter().flat_map(|o| &o.meshes).map(move |x| (m, x)))
+        .filter(|(m, x)| m.materials.get(x.material).and_then(|id| w.materials.get(id)).is_some_and(|t| faint.contains(t))).count();
+    println!("{} of {} textures have alpha ≤ 8 everywhere; used by {patches} patches and {mesh_uses} model meshes", faint.len(), w.textures.len());
+    println!("  ids: {:?}", faint.iter().take(20).collect::<Vec<_>>());
+    Ok(())
+}

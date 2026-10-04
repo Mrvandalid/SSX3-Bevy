@@ -118,9 +118,12 @@ Strips alternate winding. Long meshes continue across packets without repeating 
 
 **Material** (20 bytes): i16 texture id, then fields not yet understood.
 
+**Hidden helper geometry:** texture 17 is a 16×16 solid orange at about 30% opacity. It's the most used texture (1,130 model meshes), on flat 49 m planes and boxes along the courses, matching the `…Reset_Plane…CollideModel` names in `bam.psm`. These look like collision and reset volumes the game doesn't draw, and the viewer's alpha mask already hides them. Bit 16 of the instance word at 0x90 marks trees (1,203 instances of 90 bark and pine models).
+
 ## 9. Open questions
 
 - **Lightmap channels** aren't RGB. R and G carry the same sun shadows (R ≈ 1.25 G), B is a sparse mask, and A a soft ambient term. The viewer uses the mean of R and A as grey light, which is a stand-in. The real combination is in the renderer: compare with PCSX2, or read that one function in Ghidra.
 - **Location names:** `bam.sdb` holds 49 location records, but the 88-byte layout from SSX-Library gives garbage names on this disc. `bam.psm` holds 89,676 names (patches, models, splines) in an order that doesn't follow the patch blocks; `bam.phm` probably holds their hashes.
+- **An ice block at a gap jump** (location 8, models (8,206) and (8,716), near the Merqury billboard) renders as a 56 × 13 × 44 m box with a notch. The data really is that box (34 vertices, outward normals, ice-wall texture), and the terrain has a hole beside it. Whether the game draws it this way needs a comparison in PCSX2.
 - **Model lighting:** the instance tails (per-vertex lighting, per community notes) aren't decoded, so the viewer draws models at a flat 0.7. A few tree models render as tall spikes: probably several levels of detail drawn at once, or an object matrix applied wrongly.
 - **Not yet parsed:** collision (12), particles, halos and the rest of the material block. In the paths: the two trailing tables, the event types, and what ids 1 and 2 are for. The 2,659 splines of kind 8 are not race lines; probably rails and other paths.
