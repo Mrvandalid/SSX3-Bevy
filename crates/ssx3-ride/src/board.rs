@@ -95,7 +95,8 @@ pub struct Input {
     /// −1 (left) to 1 (right). The stick: it doesn't spin in the air (spins
     /// come from the D-pad, `crate::trick`).
     pub steer: f32,
-    /// 0 to 1: crouch for speed.
+    /// 0 to 1: the riding crouch (the game's tuck, an analogue field of the
+    /// pad the AI sets; the player's control for it is unknown).
     pub tuck: f32,
     /// 0 to 1.
     pub brake: f32,
@@ -234,7 +235,7 @@ impl Board {
         self.push = (self.push - dt).max(0.0);
         self.rail_ignore = self.rail_ignore.map(|(r, left)| (r, left - dt)).filter(|&(_, left)| left > 0.0);
         if let Some(g) = self.rail {
-            let ev = self.grind(g, input, world, t, dt);
+            let ev = self.grind(g, input, world, dt);
             self.jump_held = input.jump;
             return ev;
         }
@@ -243,7 +244,7 @@ impl Board {
             let su = surface::surface(self.surface);
             let fwd = flatten(self.heading, n).or_else(|| flatten(self.vel, n)).unwrap_or(self.heading);
             self.lean.ride(steer, self.vel.length(), input.jump);
-            self.aim_crouch_and_brake(if input.jump { 1.0 } else { 0.0 }, input.brake.clamp(0.0, 1.0), self.vel.dot(fwd) < 0.0);
+            self.aim_crouch_and_brake(if input.jump { 1.0 } else { input.tuck.clamp(0.0, 1.0) }, input.brake.clamp(0.0, 1.0), self.vel.dot(fwd) < 0.0);
 
             // The speed cap (`rider_speed_cap`): toward its target by 10% of the
             // gap per 60 Hz step rising, 3% falling. The whole velocity is held to it.
@@ -536,7 +537,7 @@ impl Board {
 
     /// A step on a rail: the slope pull, friction and drag along it, boost, and
     /// leaving it at an end or with an ollie.
-    fn grind(&mut self, g: Grind, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
+    fn grind(&mut self, g: Grind, input: &Input, world: &CollisionWorld, dt: f32) -> Events {
         let mut ev = Events::default();
         let rail = &world.rails.rails[g.rail];
         let mut dir = g.dir;

@@ -82,6 +82,17 @@ pub struct Course {
     pub starts: Vec<(Vec3, Vec3)>,
     /// Checkpoints: position and the race's direction there.
     pub checkpoints: Vec<(Vec3, Vec3)>,
+    /// The paths the AI follows (`crate::ai`); the race line alone where the
+    /// location has none.
+    pub ai: Vec<crate::ai::AiPath>,
+}
+
+impl Course {
+    /// A course from a line alone (tests, locations without paths).
+    pub fn from_line(line: Line, finish: f32) -> Self {
+        let ai = vec![crate::ai::AiPath { line: line.clone(), events: Vec::new() }];
+        Course { line, finish, starts: Vec::new(), checkpoints: Vec::new(), ai }
+    }
 }
 
 /// A location's race line as one polyline. It starts with the piece the start
@@ -121,7 +132,11 @@ pub fn race_line(paths: &aip::Paths) -> Option<Course> {
     let marker = |m: &aip::Marker| (Vec3::from(m.position), Vec3::from(m.direction));
     let mut starts = paths.starts.clone();
     starts.sort_by_key(|m| m.index);
-    Some(Course { line, finish, starts: starts.iter().map(marker).collect(), checkpoints: paths.checkpoints.iter().map(marker).collect() })
+    let mut ai: Vec<crate::ai::AiPath> = paths.ai.iter().filter_map(crate::ai::AiPath::new).collect();
+    if ai.is_empty() {
+        ai.push(crate::ai::AiPath { line: line.clone(), events: Vec::new() });
+    }
+    Some(Course { line, finish, starts: starts.iter().map(marker).collect(), checkpoints: paths.checkpoints.iter().map(marker).collect(), ai })
 }
 
 /// The race of `location` (its path block with id 0), if it has one.
@@ -130,8 +145,8 @@ pub fn course(w: &ssx3_formats::world::World, location: u8) -> Option<Course> {
     race_line(paths)
 }
 
-/// Steers a board along a line: aims at a point ahead on the line and tucks
-/// when it's pointing the right way.
+/// Steers a board along a line: aims at a point ahead on the line. (The
+/// game's own AI is `crate::ai`.)
 #[derive(Debug, Clone)]
 pub struct Autopilot {
     pub line: Line,
@@ -163,7 +178,7 @@ impl Autopilot {
         // Positive when the target is to the left (counter-clockwise about `up`).
         let error = h.cross(want).dot(up).atan2(h.dot(want));
         let steer = if b.grounded { (-error * self.gain).clamp(-1.0, 1.0) } else { 0.0 };
-        Input { steer, tuck: if error.abs() < 0.25 { 1.0 } else { 0.0 }, ..Input::default() }
+        Input { steer, ..Input::default() }
     }
 }
 

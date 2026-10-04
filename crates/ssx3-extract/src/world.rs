@@ -214,7 +214,7 @@ pub fn lightmap_fit(ssb_path: &Path, track: u8) -> Result {
 }
 
 /// `world-paths <ssb>`: per location and block id, AI paths and race-line pieces.
-pub fn paths(ssb_path: &Path) -> Result {
+pub fn paths(ssb_path: &Path, location: Option<u8>) -> Result {
     let file = std::fs::read(ssb_path)?;
     let mut seen = std::collections::HashSet::new();
     for g in ssb::groups(&file)? {
@@ -229,6 +229,19 @@ pub fn paths(ssb_path: &Path) -> Result {
             });
             let km = p.track.iter().map(|t| t.to_finish).fold(0.0, f32::max) / 100_000.0;
             println!("location {:>2} id {}: {:>3} AI paths, {:>2} race pieces {kinds:?}, race {km:.2} km", b.track, b.rid, p.ai.len(), p.track.len());
+            if Some(b.track) == location {
+                // The events on the AI paths, by type: count, then a few (value, start, end).
+                let mut by_type: BTreeMap<u32, Vec<(u32, f32, f32)>> = BTreeMap::new();
+                for path in &p.ai {
+                    for &(t, v, s0, s1) in &path.events {
+                        by_type.entry(t).or_default().push((v, s0, s1));
+                    }
+                }
+                for (t, evs) in &by_type {
+                    let sample: Vec<String> = evs.iter().take(6).map(|(v, a, b)| format!("{v:#x} {a:.0}..{b:.0}")).collect();
+                    println!("  type {t:>3}: {:>4} events; {}", evs.len(), sample.join(", "));
+                }
+            }
         }
     }
     Ok(())

@@ -1,0 +1,277 @@
+//! The game's AI rider, transcribed from its code (`docs/code/ai.md`). It
+//! follows the location's AI paths: it aims at a point 796 cm ahead on its
+//! path, chooses a new path at junctions, near a path's end and when it strays
+//! more than 5 m, and turns path events into the same controls a player gives.
+//! Jump events set the speed to approach at, where to crouch and what trick to
+//! prepare; speed events cap its speed. Between them it rides tucked. Not
+//! transcribed yet: chasing rivals, side events, and its tricks in the air.
+
+use glam::Vec3;
+use ssx3_formats::world::aip;
+
+use crate::board::{flatten, Board, Input};
+use crate::line::Line;
+use crate::trick::TrickInput;
+
+/// The events' runtime types: the file's types in this order (`0x26A0A0`).
+const EVENT_TYPES: [i64; 21] = [-1, 0, 1, 10, 11, 12, 13, 14, 15, 16, 17, 18, 100, 101, 102, 103, 110, 111, 112, 113, 300];
+/// Runtime event types the AI reads.
+pub const JUMP: u32 = 16;
+pub const SPEED: u32 = 17;
+/// Junctions: where the AI chooses its path again (`0x26A9B0`).
+const JUNCTIONS: [u32; 2] = [18, 20];
+
+/// The look-ahead along the path (cm).
+const AHEAD: f32 = 796.0;
+/// km/h to cm/s.
+const KMH: f32 = 27.7778;
+/// The AI's speed margin around its desired speed (cm/s; 5 km/h).
+const MARGIN: f32 = 138.889;
+/// Its skill (`machine+0xDF8`; 100 in a race).
+const SKILL: f32 = 100.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Event {
+    pub kind: u32,
+    pub value: u32,
+    pub start: f32,
+    pub end: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct AiPath {
+    pub line: Line,
+    pub events: Vec<Event>,
+}
+
+impl AiPath {
+    pub fn new(p: &aip::Path) -> Option<Self> {
+        if p.points.len() < 2 {
+            return None;
+        }
+        let events = p
+            .events
+            .iter()
+            .map(|&(t, value, start, end)| Event { kind: EVENT_TYPES.iter().position(|&k| k == i64::from(t as i32)).unwrap_or(0) as u32, value, start, end })
+            .collect();
+        Some(AiPath { line: Line::new(p.points.iter().map(|&q| Vec3::from(q)).collect()), events })
+    }
+
+    /// Events overlapping `[s0, s1]` (`0x26A7A8`).
+    fn events_in(&self, s0: f32, s1: f32) -> impl Iterator<Item = &Event> {
+        self.events.iter().filter(move |e| e.start <= s1 && e.end >= s0)
+    }
+}
+
+/// A jump being ridden at (`0x10BFA8`): the trick to prepare, and whether to
+/// hold the crouch until near the event's end.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Jump {
+    event: Event,
+    spin: f32,
+    flip: f32,
+    hold_to_end: bool,
+    planned: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Brain {
+    /// The AI path followed (`Rider+0xAB8`), the distance along it now and
+    /// last step, the nearest point, how far off it the rider is, and the target.
+    pub path: usize,
+    pub s: f32,
+    s_prev: f32,
+    nearest: Vec3,
+    pub lateral: f32,
+    pub target: Vec3,
+    /// The jump approached (strategy "jump"), if any; otherwise it cruises.
+    jump: Option<Jump>,
+    frame: u32,
+    rng: u32,
+}
+
+impl Brain {
+    /// An AI starting at `board`, on the best path for where it's heading.
+    pub fn new(paths: &[AiPath], board: &Board, seed: u32) -> Self {
+        let mut b = Brain { path: 0, s: 0.0, s_prev: 0.0, nearest: board.pos, lateral: 0.0, target: board.pos, jump: None, frame: 0, rng: seed.wrapping_mul(2_654_435_761) | 1 };
+        b.choose(paths, board, None);
+        b
+    }
+
+    fn random_bit(&mut self) -> bool {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 17;
+        self.rng ^= self.rng << 5;
+        self.rng & 1 == 1
+    }
+
+    /// Projects onto the path near the last place.
+    fn project(&mut self, paths: &[AiPath], pos: Vec3) {
+        let line = &paths[self.path].line;
+        self.s = line.project(pos, self.s, 3000.0);
+        self.nearest = line.at(self.s);
+        self.lateral = pos.distance(self.nearest);
+        self.target = line.at(self.s + AHEAD);
+    }
+
+    /// `0x112A50`: from a probe 796 cm ahead along the velocity, the path
+    /// among the six nearest whose point 796 cm on lies nearest the probe and
+    /// which is nearest the rider, skipping paths within 2 m of their end (and
+    /// `exclude`, the path being left).
+    fn choose(&mut self, paths: &[AiPath], board: &Board, exclude: Option<usize>) {
+        let probe = board.pos + board.vel.normalize_or_zero() * AHEAD;
+        let mut near: Vec<(f32, usize, f32)> = paths
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| Some(i) != exclude)
+            .map(|(i, p)| {
+                let s = p.line.project(probe, 0.0, f32::MAX);
+                (probe.distance_squared(p.line.at(s)), i, s)
+            })
+            .collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let best = near
+            .iter()
+            .take(6)
+            .filter(|&&(_, i, s)| s <= paths[i].line.length() - 200.0)
+            .map(|&(_, i, s)| {
+                let line = &paths[i].line;
+                (probe.distance_squared(line.at(s + AHEAD)) + board.pos.distance_squared(line.at(s)), i)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, i)) = best {
+            self.path = i;
+            self.s = paths[i].line.project(board.pos, 0.0, f32::MAX);
+            self.s_prev = self.s;
+            self.project(paths, board.pos);
+        }
+    }
+
+    /// `0x1125C0`, each step: follow the path, choosing again near its end,
+    /// at a junction, or once a second while more than 5 m off it.
+    fn follow(&mut self, paths: &[AiPath], board: &Board) {
+        self.s_prev = self.s;
+        self.project(paths, board.pos);
+        let p = &paths[self.path];
+        if self.lateral > 500.0 && self.frame.is_multiple_of(60) {
+            self.choose(paths, board, None);
+        } else if self.s > p.line.length() - 200.0 {
+            self.choose(paths, board, Some(self.path));
+        } else if p.events_in(self.s_prev, self.s).any(|e| JUNCTIONS.contains(&e.kind)) {
+            self.choose(paths, board, None);
+        }
+    }
+
+    /// `0x100348`: the stick toward `point`, from the angle to it in the
+    /// board's frame: 6.29 per radian, nothing under 0.02, at most 0.98.
+    fn steer(board: &Board, point: Vec3) -> f32 {
+        let up = if board.grounded { board.normal } else { Vec3::Z };
+        let Some(d) = flatten(point - board.pos, up) else { return 0.0 };
+        let fwd = board.heading;
+        let right = fwd.cross(up);
+        let angle = d.dot(right).atan2(d.dot(fwd));
+        let k = angle.abs() * 6.2897;
+        if k < 0.02 { 0.0 } else { k.min(0.98) * angle.signum() }
+    }
+
+    /// The AI's controls for this step (`0x10A768`, by the rider's state).
+    pub fn input(&mut self, paths: &[AiPath], board: &Board) -> (Input, TrickInput) {
+        self.frame = self.frame.wrapping_add(1);
+        let mut input = Input::default();
+        let mut tricks = TrickInput::default();
+        if paths.is_empty() {
+            return (input, tricks);
+        }
+        self.follow(paths, board);
+        if !board.grounded {
+            return (input, tricks);
+        }
+        let speed = board.speed();
+        // `0x100610`: the target, pulled a tenth of the way back to the path.
+        let aim = self.target + (self.nearest - board.pos) * 0.1;
+        if board.charge > 0.0 {
+            // Crouching (`0x10AA70`): hold while the jump lasts, aiming at its
+            // end, with the trick prepared; let go to jump.
+            let path = &paths[self.path];
+            let hold = match self.jump {
+                Some(j) if j.hold_to_end => {
+                    let (a, b) = (path.line.at(j.event.start), path.line.at(j.event.end));
+                    board.pos.distance(a) < a.distance(b) - 50.0
+                }
+                _ => path.events_in(self.s, self.s + 50.0).any(|e| e.kind == JUMP),
+            };
+            if hold {
+                let end = path.events_in(self.s, self.s + 50.0).find(|e| e.kind == JUMP).map_or(aim, |e| path.line.at(e.end));
+                input.steer = Self::steer(board, end - (self.nearest - board.pos) * 0.5);
+                input.jump = true;
+                if let Some(j) = self.jump {
+                    tricks.spin = j.spin;
+                    tricks.flip = j.flip;
+                }
+            } else {
+                self.jump = None;
+            }
+            return (input, tricks);
+        }
+        input.steer = Self::steer(board, aim);
+        let path = &paths[self.path];
+        // The jump ahead (`0x10B980`): within 3 m, its approach speed and trick.
+        let jump_ahead = path.events_in(self.s, self.s + 300.0).find(|e| e.kind == JUMP).copied();
+        match (self.jump, jump_ahead) {
+            (Some(mut j), Some(e)) => {
+                // Strategy "jump" (`0x1009E0`).
+                j.event = e;
+                let desired = (e.value >> 4) as f32 * KMH;
+                if e.start <= self.s && self.lateral < 10_000.0 && input.steer.abs() < 1.0 {
+                    if !j.planned {
+                        let (spin, flip) = (e.value >> 1 & 1 == 1, e.value & 1 == 1);
+                        j.spin = if spin { if self.random_bit() { -1.0 } else { 1.0 } } else { 0.0 };
+                        j.flip = if flip { if self.random_bit() { -1.0 } else { 1.0 } } else { 0.0 };
+                        j.hold_to_end = e.value >> 3 & 1 == 1;
+                        j.planned = true;
+                    }
+                    input.jump = true;
+                } else if speed < desired - MARGIN {
+                    Self::hurry(&mut input, speed);
+                } else if speed > desired + MARGIN {
+                    input.brake = 1.0;
+                }
+                self.jump = Some(j);
+            }
+            (_, jump) => {
+                // Strategy "cruise" (`0x100680`): obey a speed event ahead,
+                // otherwise ride tucked.
+                self.jump = None;
+                if let Some(e) = path.events_in(self.s, self.s + 600.0).find(|e| e.kind == SPEED) {
+                    let (desired, started) = (e.value as f32 * KMH, e.start <= self.s);
+                    if speed > desired + MARGIN {
+                        if started {
+                            input.brake = 1.0;
+                        }
+                    } else if speed < desired - MARGIN {
+                        if started { Self::hurry(&mut input, speed) } else { Self::tuck(&mut input, speed) }
+                    }
+                } else {
+                    Self::tuck(&mut input, speed);
+                }
+                if let Some(e) = jump {
+                    self.jump = Some(Jump { event: e, spin: 0.0, flip: 0.0, hold_to_end: false, planned: false });
+                }
+            }
+        }
+        (input, tricks)
+    }
+
+    /// `0x10C0A8`: tuck, fully below 30 km/h, else at 0.97.
+    fn tuck(input: &mut Input, speed: f32) {
+        if SKILL >= 20.0 {
+            input.tuck = if speed < 833.333 { 1.0 } else { 0.97 };
+        }
+    }
+
+    /// `0x10C140`: tuck and boost.
+    fn hurry(input: &mut Input, speed: f32) {
+        input.tuck = if speed < 833.333 { 1.0 } else { 0.97 };
+        input.boost = true;
+    }
+}

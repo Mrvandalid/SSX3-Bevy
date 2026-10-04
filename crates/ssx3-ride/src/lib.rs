@@ -3,6 +3,7 @@
 //! game crate steps it on a fixed schedule. Game space throughout: centimetres,
 //! seconds, Z up. PLAN.md §4, Phase 4.
 
+pub mod ai;
 pub mod board;
 pub mod collide;
 pub mod lean;

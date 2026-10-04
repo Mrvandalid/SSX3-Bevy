@@ -25,7 +25,7 @@ use bevy::prelude::*;
 use ssx3_formats::world::{World, names::Names};
 use ssx3_ride::board::{Board, Input, Tuning};
 use ssx3_ride::collide::{self, CollisionWorld};
-use ssx3_ride::line::Autopilot;
+use ssx3_ride::ai::Brain;
 use ssx3_ride::race::Race;
 use ssx3_ride::sim::{self, Sample};
 use ssx3_ride::trick::{L1, L2, Landing, R1, R2, TrickInput, Tricks};
@@ -54,6 +54,11 @@ pub mod clips {
     pub const RIDE: (Motion, f32) = (Motion::Lean([37, 36, 35, 38, 39]), 0.23);
     /// Anim 245: crouching, charging an ollie (41 frames).
     pub const CROUCH: (Motion, f32) = (Motion::Clip { clip: 73, looping: false }, 0.23);
+    /// The tuck (`state_ride_input`, when the crouch passes (1 − |lean|)/2):
+    /// anim 8 while boosting, anim 6 from 60 km/h off powder, else anim 7.
+    pub const TUCK_BOOST: (Motion, f32) = (Motion::Lean([50, 49, 48, 51, 52]), 0.23);
+    pub const TUCK_FAST: (Motion, f32) = (Motion::Lean([42, 41, 40, 43, 44]), 0.23);
+    pub const TUCK: (Motion, f32) = (Motion::Lean3([46, 45, 47]), 0.23);
     /// Anim 0x16: skating, riding slowly and steering hard.
     pub const SKATE: (Motion, f32) = (Motion::Clip { clip: 64, looping: true }, 0.23);
     /// Anim 0xB: braking, update kind 6 (clips 66, 65, 68 by the brake).
@@ -72,10 +77,15 @@ const AIR_CLIP_AFTER: f32 = 0.15;
 pub struct RideState {
     pub air: bool,
     /// Charging an ollie.
-    pub crouch: bool,
+    pub charging: bool,
     pub skating: bool,
     /// The brake, signed by the lean's side.
     pub brake: f32,
+    /// The crouch (`Rider+0x220`), the lean, boosting, on powder.
+    pub crouch: f32,
+    pub lean: f32,
+    pub boosting: bool,
+    pub powder: bool,
     /// cm/s.
     pub speed: f32,
 }
@@ -88,7 +98,7 @@ pub struct RideState {
 pub fn pick_motion(s: RideState, current: &Playing) -> (Motion, f32) {
     if s.air {
         clips::AIR
-    } else if s.crouch {
+    } else if s.charging {
         clips::CROUCH
     } else if s.brake != 0.0 {
         let stopping = current.blend.is_none() && clips::STOP.iter().any(|(m, _)| m.pair(&Lean::default()).0 == current.clip);
@@ -100,6 +110,14 @@ pub fn pick_motion(s: RideState, current: &Playing) -> (Motion, f32) {
         }
     } else if s.skating {
         clips::SKATE
+    } else if (1.0 - s.lean.abs()) * 0.5 < s.crouch {
+        if s.boosting {
+            clips::TUCK_BOOST
+        } else if s.speed >= 1666.67 && !s.powder {
+            clips::TUCK_FAST
+        } else {
+            clips::TUCK
+        }
     } else {
         clips::RIDE
     }
@@ -135,7 +153,17 @@ fn choose_clips(ride: Option<Res<Ride>>, mut riders: Query<(&RacerIndex, &mut Cl
     for (index, mut c, lean) in &mut riders {
         let r = &ride.race.racers[index.0];
         let b = &r.board;
-        let state = RideState { air: !b.grounded && b.air_time > AIR_CLIP_AFTER, crouch: b.grounded && b.charge > 0.0, skating: b.skating, brake: b.brake.value, speed: b.speed() };
+        let state = RideState {
+            air: !b.grounded && b.air_time > AIR_CLIP_AFTER,
+            charging: b.grounded && b.charge > 0.0,
+            skating: b.skating,
+            brake: b.brake.value,
+            speed: b.speed(),
+            crouch: b.crouch.value,
+            lean: b.lean.value,
+            boosting: b.boost > 0.0,
+            powder: matches!(b.surface, 2 | 3),
+        };
         let (motion, fade) = pick_motion(state, &c.current);
         c.start(motion, fade);
         if let Some(mut l) = lean {
@@ -174,8 +202,9 @@ pub struct Ride {
     prev: Vec<Board>,
     /// The drawn up vector per racer (Bevy space), eased so triangle edges don't jitter the riders.
     ups: Vec<Vec3>,
-    /// Drives your rider while on (T).
-    pilot: Option<Autopilot>,
+    /// The game's AI drives your rider while on (T, `--auto`).
+    auto: bool,
+    pilot: Option<Brain>,
     log: Option<std::io::BufWriter<std::fs::File>>,
 }
 
@@ -229,7 +258,7 @@ pub fn setup(
     let world = collide::from_world(w, &names, args.subdiv);
     let course = ssx3_ride::line::course(w, location).ok_or(format!("location {location} has no race line"))?;
     info!("collision: {} triangles in {:.1?}; race line {:.0} m to the finish", world.tris.len(), started.elapsed(), course.finish / 100.0);
-    let pilot = args.auto.then(|| Autopilot::new(course.line.clone()));
+    let pilot = None;
     let race = Race::new(&world, course, Tuning::default(), 1 + AI_RIDERS.len(), true, COUNTDOWN);
     let log = match &args.ride_log {
         Some(p) => {
@@ -268,6 +297,7 @@ pub fn setup(
         ups: race.racers.iter().map(|r| dir_to_bevy(r.board.normal)).collect(),
         world,
         race,
+        auto: args.auto,
         pilot,
         log,
     });
@@ -309,10 +339,11 @@ fn read_input(
     let key = |k: KeyCode| f32::from(u8::from(keys.pressed(k)));
     let mut i = Input {
         steer: key(KeyCode::KeyD) - key(KeyCode::KeyA),
-        tuck: key(KeyCode::KeyW),
         brake: key(KeyCode::KeyS),
         jump: keys.pressed(KeyCode::Space),
         boost: keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight),
+        // The player's control for the game's tuck is unknown (the stick forward does nothing).
+        tuck: 0.0,
     };
     // The D-pad is its own input, for tricks only; the stick steers.
     let mut dpad = Vec2::new(key(KeyCode::ArrowRight) - key(KeyCode::ArrowLeft), key(KeyCode::ArrowUp) - key(KeyCode::ArrowDown));
@@ -327,7 +358,6 @@ fn read_input(
         dpad += Vec2::new(held(button::RIGHT) - held(button::LEFT), held(button::UP) - held(button::DOWN));
         let stick = dead_zone(p.left);
         i.steer = (i.steer + stick.x).clamp(-1.0, 1.0);
-        i.tuck = i.tuck.max(stick.y);
         i.brake = i.brake.max(-stick.y);
         i.jump |= p.pressed(button::SOUTH);
         i.boost |= p.pressed(button::EAST);
@@ -357,7 +387,6 @@ fn read_input(
         dpad += Vec2::new(button(GamepadButton::DPadRight) - button(GamepadButton::DPadLeft), button(GamepadButton::DPadUp) - button(GamepadButton::DPadDown));
         let stick = dead_zone(pad.left_stick());
         i.steer = (i.steer + stick.x).clamp(-1.0, 1.0);
-        i.tuck = i.tuck.max(stick.y);
         i.brake = i.brake.max(-stick.y);
         i.jump |= pad.pressed(GamepadButton::South);
         i.boost |= pad.pressed(GamepadButton::East);
@@ -372,7 +401,7 @@ fn respawn(ride: &mut Ride) {
     r.board = sim::place(&ride.world, &ride.race.course.line, r.progress, 1000.0);
     ride.prev[0] = r.board.clone();
     if let Some(p) = ride.pilot.as_mut() {
-        p.s = r.progress;
+        *p = Brain::new(&ride.race.course.ai, &ride.race.racers[0].board, 0);
     }
 }
 
@@ -380,15 +409,18 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>) {
     let Some(mut ride) = ride else { return };
     let ride = &mut *ride;
     ride.prev = ride.race.racers.iter().map(|r| r.board.clone()).collect();
+    if ride.auto && ride.pilot.is_none() && ride.race.clock >= 0.0 {
+        ride.pilot = Some(Brain::new(&ride.race.course.ai, &ride.race.racers[0].board, 0));
+    }
     let (input, tricks) = match ride.pilot.as_mut() {
-        Some(p) => (p.input(&ride.race.racers[0].board), TrickInput::default()),
+        Some(p) => p.input(&ride.race.course.ai, &ride.race.racers[0].board),
         None => (input.0, input.1),
     };
     let ev = ride.race.step(&ride.world, &input, &tricks);
     if ev.reset.contains(&0)
         && let Some(p) = ride.pilot.as_mut()
     {
-        p.s = ride.race.racers[0].progress;
+        *p = Brain::new(&ride.race.course.ai, &ride.race.racers[0].board, 0);
     }
     if ride.race.clock >= 0.0
         && let Some(f) = ride.log.as_mut()
@@ -405,14 +437,8 @@ fn toggles(mut commands: Commands, keys: Res<ButtonInput<KeyCode>>, ride: Option
         respawn(&mut ride);
     }
     if keys.just_pressed(KeyCode::KeyT) {
-        ride.pilot = match ride.pilot {
-            Some(_) => None,
-            None => {
-                let mut p = Autopilot::new(ride.race.course.line.clone());
-                p.s = ride.race.racers[0].progress;
-                Some(p)
-            }
-        };
+        ride.auto = !ride.auto;
+        ride.pilot = None;
     }
     if keys.just_pressed(KeyCode::KeyC) {
         for (e, t, chasing) in &cams {
@@ -569,7 +595,7 @@ fn hud(ride: Option<Res<Ride>>, mut text: Query<&mut Text, With<Hud>>) {
                     format!("   air {:.1} s", you.board.air_time)
                 },
                 if you.finished.is_some() { "   FINISHED" } else { "" },
-                if ride.pilot.is_some() { "   [autopilot]" } else { "" },
+                if ride.auto { "   [autopilot]" } else { "" },
             )
         };
     }

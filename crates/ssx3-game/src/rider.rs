@@ -464,6 +464,9 @@ pub enum Motion {
     /// Update kind 6: three clips (negative, centre, positive) blended by the
     /// brake, negated in a regular stance ([`brake_pair`]).
     Brake([usize; 3]),
+    /// Update kind 3: three clips (negative, centre, positive) blended by the
+    /// animation's lean the same way.
+    Lean3([usize; 3]),
 }
 
 impl Motion {
@@ -472,7 +475,7 @@ impl Motion {
         match *self {
             Motion::Clip { clip, .. } => clip,
             Motion::Lean(c) => c[2],
-            Motion::Brake(c) => c[1],
+            Motion::Brake(c) | Motion::Lean3(c) => c[1],
         }
     }
 
@@ -482,6 +485,7 @@ impl Motion {
             Motion::Clip { clip, .. } => (clip, clip, 1.0),
             Motion::Lean(c) => lean_pair(c, lean.anim),
             Motion::Brake(c) => brake_pair(c, -lean.brake),
+            Motion::Lean3(c) => brake_pair(c, lean.anim),
         }
     }
 }

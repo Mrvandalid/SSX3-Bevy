@@ -5,6 +5,7 @@ use glam::Vec3;
 
 use crate::board::{Board, Events, Input, Tuning};
 use crate::collide::CollisionWorld;
+use crate::ai::Brain;
 use crate::line::{Autopilot, Course, Line};
 
 /// The step the game crate uses too.
@@ -128,12 +129,15 @@ impl Sample<'_> {
 pub fn ride(world: &CollisionWorld, course: Course, tuning: &Tuning, max_time: f32, mut log: impl FnMut(&Sample)) -> Report {
     let length = course.finish;
     let course_start = course.starts.first().copied();
+    // The game's AI rides (`crate::ai`); the autopilot only keeps the progress along the race line.
     let mut pilot = Autopilot::new(course.line);
     let mut board = match course_start {
         Some((pos, dir)) => Board::spawn_below(world, pos, dir, 50.0),
         None => place(world, &pilot.line, 0.0, 0.0),
     };
     board.start(tuning);
+    let ai = course.ai;
+    let mut brain = Brain::new(&ai, &board, 0);
     let mut r = Report {
         length,
         progress: 0.0,
@@ -151,7 +155,8 @@ pub fn ride(world: &CollisionWorld, course: Course, tuning: &Tuning, max_time: f
     // Progress at the start of the current 10 s window.
     let (mut window_start, mut window_s) = (0.0, 0.0);
     while r.time < max_time {
-        let input = pilot.input(&board);
+        pilot.input(&board);
+        let (input, _) = brain.input(&ai, &board);
         let ev = board.step(&input, world, tuning, DT);
         r.time += DT;
         steps += 1;
@@ -199,6 +204,7 @@ pub fn ride(world: &CollisionWorld, course: Course, tuning: &Tuning, max_time: f
             let again = r.resets.iter().rev().skip(1).take_while(|(s, _, _)| (pilot.s - s).abs() < 5000.0).count() as f32;
             pilot.s = (pilot.s + 500.0 * (1.0 + again)).min(length);
             board = place(world, &pilot.line, pilot.s, 1500.0);
+            brain = Brain::new(&ai, &board, 0);
             (slow, lost) = (0.0, 0.0);
             (window_start, window_s) = (r.time, pilot.s);
         }

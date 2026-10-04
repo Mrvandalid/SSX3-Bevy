@@ -2,39 +2,23 @@
 //! progress along the race line, finish times, and resets. PLAN.md §4,
 //! Phase 4 steps 4 and 5.
 //!
-//! AI riders follow the race line in lanes of their own and rubber-band to
-//! the player: far ahead they ease off, behind they boost. The original's AI
-//! does this strongly: with a player who didn't steer, the field took 4:01–4:03
-//! on Snow Jam against a record of 2:57 (`docs/tuning/board.md`).
+//! AI riders are the game's AI (`crate::ai`): they follow the location's AI
+//! paths and its events. (With a player who didn't steer, the original's field
+//! took 4:01–4:03 on Snow Jam against a record of 2:57, `docs/tuning/board.md`:
+//! something in its AI holds back that isn't read yet.)
 
 
 use crate::board::{Board, Input, Tuning};
 use crate::collide::{CollisionWorld, RESET};
-use crate::line::{Autopilot, Course};
+use crate::ai::Brain;
+use crate::line::Course;
 use crate::sim::DT;
 use crate::trick::{Landing, TrickInput, TrickTuning, Tricks};
-
-/// How an AI rider paces itself against the player.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Pacing {
-    /// Ahead of the player by more than this (cm), the rider brakes, harder
-    /// the further ahead, up to `max_brake` at twice the distance.
-    pub lead: f32,
-    pub max_brake: f32,
-    /// Behind the player by more than this (cm), the rider boosts.
-    pub trail: f32,
-}
-
-impl Default for Pacing {
-    fn default() -> Self {
-        Pacing { lead: 3000.0, max_brake: 0.4, trail: 1000.0 }
-    }
-}
 
 pub enum Control {
     /// Driven by the input passed to [`Race::step`].
     Player,
-    Ai(Autopilot),
+    Ai(Brain),
 }
 
 pub struct Racer {
@@ -56,7 +40,6 @@ pub struct Race {
     pub course: Course,
     pub tuning: Tuning,
     pub trick_tuning: TrickTuning,
-    pub pacing: Pacing,
     pub racers: Vec<Racer>,
     /// Seconds since the start; negative during the countdown.
     pub clock: f32,
@@ -74,9 +57,6 @@ pub struct RaceEvents {
     pub landings: Vec<(usize, Landing)>,
 }
 
-/// Lanes for AI riders: sideways offsets from the race line (cm).
-const LANES: [f32; 5] = [-250.0, 250.0, -500.0, 500.0, 0.0];
-
 impl Race {
     /// `riders` racers on the grid (slot 0 is the player if `player`), with a
     /// countdown of `countdown` seconds. Without start slots, everyone starts
@@ -86,21 +66,10 @@ impl Race {
         for k in 0..riders {
             let (pos, dir) = course.starts.get(k).copied().unwrap_or_else(|| (course.line.at(0.0), course.line.direction(0.0)));
             let board = Board::spawn_below(world, pos, dir, 50.0);
-            let control = if player && k == 0 {
-                Control::Player
-            } else {
-                let mut pilot = Autopilot::new(course.line.clone());
-                pilot.offset = LANES[k % LANES.len()];
-                Control::Ai(pilot)
-            };
+            let control = if player && k == 0 { Control::Player } else { Control::Ai(Brain::new(&course.ai, &board, k as u32)) };
             racers.push(Racer { board, control, progress: 0.0, finished: None, resets: 0, tricks: Tricks::default(), slow: 0.0, lost: 0.0, last_reset: (f32::NEG_INFINITY, 0) });
         }
-        Race { course, tuning, trick_tuning: TrickTuning::default(), pacing: Pacing::default(), racers, clock: -countdown }
-    }
-
-    /// The leader-relative pacing reference: the player, or racer 0.
-    fn reference(&self) -> f32 {
-        self.racers.iter().find(|r| matches!(r.control, Control::Player)).unwrap_or(&self.racers[0]).progress
+        Race { course, tuning, trick_tuning: TrickTuning::default(), racers, clock: -countdown }
     }
 
     /// Advances one step (`DT`). `player` and `tricks` drive the player's racer.
@@ -119,7 +88,6 @@ impl Race {
                 r.board.start(&self.tuning);
             }
         }
-        let reference = self.reference();
         let finish = self.course.finish;
         for (k, r) in self.racers.iter_mut().enumerate() {
             let (input, trick_input) = match &mut r.control {
@@ -129,24 +97,20 @@ impl Race {
                     input.boost = input.boost && r.board.grounded && r.tricks.boost(&self.trick_tuning, DT);
                     (input, *tricks)
                 }
-                Control::Ai(pilot) => {
-                    let mut input = pilot.input(&r.board);
-                    if r.finished.is_none() {
-                        let gap = r.progress - reference;
-                        let p = &self.pacing;
-                        if gap > p.lead {
-                            input.brake = (p.max_brake * (gap - p.lead) / p.lead).min(p.max_brake);
-                        }
-                        // Boost to catch up, paid for from the meter like the player's.
-                        input.boost = gap < -p.trail && r.board.grounded && r.tricks.boost(&self.trick_tuning, DT);
-                    } else {
+                Control::Ai(brain) => {
+                    // The game's AI (`crate::ai`); its boost is paid for from the meter.
+                    let (mut input, mut trick_input) = brain.input(&self.course.ai, &r.board);
+                    input.boost = input.boost && r.board.grounded && r.tricks.boost(&self.trick_tuning, DT);
+                    if r.finished.is_some() {
                         // Past the finish: coast to a stop.
-                        input.brake = 1.0;
+                        input = Input { brake: 1.0, ..Input::default() };
                     }
-                    // Grab on any air long enough to count (a grab can't wipe out),
-                    // each rider with its own shoulder button.
-                    let grab = !r.board.grounded && r.board.air_time >= self.trick_tuning.min_air;
-                    (input, TrickInput { grabs: if grab { 1 << (k % 4) } else { 0 }, ..TrickInput::default() })
+                    // Not the game's (its air behaviour isn't read): grab on any
+                    // air long enough to count, each rider with its own shoulder button.
+                    if !r.board.grounded && r.board.air_time >= self.trick_tuning.min_air {
+                        trick_input.grabs = 1 << (k % 4);
+                    }
+                    (input, trick_input)
                 }
             };
             // The boost's strength is picked from the meter as the button goes down.
@@ -178,8 +142,8 @@ impl Race {
                 let s = (r.progress + 500.0 * (1 + again) as f32).min(self.course.line.length());
                 r.board = crate::sim::place(world, &self.course.line, s, 1000.0);
                 r.progress = s;
-                if let Control::Ai(p) = &mut r.control {
-                    p.s = s;
+                if let Control::Ai(brain) = &mut r.control {
+                    *brain = Brain::new(&self.course.ai, &r.board, k as u32);
                 }
                 (r.slow, r.lost) = (0.0, 0.0);
                 r.resets += 1;
@@ -228,7 +192,7 @@ mod tests {
         let w = b.build(4000.0);
         let line = Line::new((0..=200).map(|i| p(i as f32 * 500.0, 0.0)).collect());
         let finish = line.length() - 1000.0;
-        let course = Course { line, finish, starts: Vec::new(), checkpoints: Vec::new() };
+        let course = Course::from_line(line, finish);
         let mut race = Race::new(&w, course, Tuning::default(), 6, false, 3.0);
         let mut started = false;
         for _ in 0..60 * 200 {
