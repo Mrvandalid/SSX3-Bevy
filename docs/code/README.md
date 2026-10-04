@@ -12,6 +12,7 @@ A catalogue of what the executable does, read in Ghidra (PLAN.md §5): one entry
 - [tricks.md](tricks.md): tricks, their scoring and the meter; the control map.
 - [ai.md](ai.md): the AI riders: paths, events, strategies, steering.
 - [crash.md](crash.md): wipeouts: what starts them, the crash state, the tumble.
+- [presses.md](presses.md): nose and tail presses, pivots, butters.
 - [rails.md](rails.md): catching rails, the grind state, the rail step.
 - [physics.md](physics.md): the board physics: the ground and air steps, the speed cap, the surface records, rider stats.
 

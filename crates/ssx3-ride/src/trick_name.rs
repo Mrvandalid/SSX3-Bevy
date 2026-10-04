@@ -32,6 +32,8 @@ pub struct Jump<'a> {
     /// it lands on one (the ending "To Rail").
     pub rail_to: bool,
     pub to_rail: bool,
+    /// The jump left a press (`trick+0x10`: 1 "Nose Press To", 2 "Tail Press To").
+    pub press_to: u8,
 }
 
 /// Degrees to the nearest multiple of 180 (halves away from zero).
@@ -91,6 +93,10 @@ const ROTATION_TABLE: [[u8; 11]; 29] = {
 /// The words the name is spelled from (`0x43CB40` …).
 const RAIL_KINDS: [&str; 6] = ["", "50/50 Rail", "Switch 50/50 Rail", "FS Rail", "BS Rail", "Bonk"];
 const RAIL_SPINS: [&str; 11] = ["", "180", "360", "540", "720", "900", "1080", "1260", "1440", "1620", "1800"];
+const PRESSES: [&str; 16] = [
+    "", "Nose Press", "Tail Press", "Nose Slide", "Tail Slide", "Nose Butter", "Tail Butter", "Nose Butter the Muffin", "Tail Butter the Muffin",
+    "Nose Butter Pressident", "Tail Butter Pressident", "Nose Butter Buddha", "Tail Butter Buddha", "Butter", "Like Butter", "Sweet Butter",
+];
 const PREFIXES: [&str; 7] = ["", "Switch", "Rail To", "Rail To Switch", "Late", "Nose Press To", "Tail Press To"];
 const SIDES: [&str; 3] = ["", "FS", "BS"];
 const SPINS: [&str; 15] = ["", "180", "360", "540", "720", "900", "1080", "1260", "1440", "1620", "1800", "1980", "2160", "2340", "2520"];
@@ -162,7 +168,9 @@ impl Descriptor {
         let row = if spin > 0 || half > 14 { half + 14 } else { half };
         let col = if flip < 0 || flips > 5 { flips + 5 } else { flips };
         let mut w = [0u32; 2];
-        let prefix = if j.rail_to {
+        let prefix = if j.press_to != 0 {
+            4 + u32::from(j.press_to)
+        } else if j.rail_to {
             if j.switched { 3 } else { 2 }
         } else if j.late {
             4
@@ -247,6 +255,33 @@ impl Descriptor {
         Descriptor([kind & 7 | (half & 0xF) << 3, 0])
     }
 
+    /// A press's descriptor (`trick_descriptor`, its press branch): by its
+    /// pivots' half turns h and the time t pressed: "Nose Press"/"Tail
+    /// Press" (on a rail "Nose Slide"/"Tail Slide", "180" with one pivot);
+    /// one pivot and 3 s or more, the butters by time; two pivots or more
+    /// "Butter", six "Like Butter", twelve "Sweet Butter".
+    pub fn press(kind: u8, spin: f32, time: f32, rail: bool) -> Self {
+        let half = (to_half_turns(spin.to_degrees() as i32) / 180).unsigned_abs();
+        let nose = kind == 1;
+        let word = if half < 2 && !(half == 1 && time >= 3.0) {
+            let word = match (nose, rail) {
+                (true, false) => 1,
+                (false, false) => 2,
+                (true, true) => 3,
+                (false, true) => 4,
+            };
+            return Descriptor([(half.min(10) & 0xF) << 3, word << 20]);
+        } else if half < 2 {
+            let step = if time >= 12.0 { 6 } else if time >= 9.0 { 4 } else if time >= 6.0 { 2 } else { 0 };
+            5 + step + u32::from(!nose)
+        } else if half < 12 {
+            if half > 5 { 14 } else { 13 }
+        } else {
+            15
+        };
+        Descriptor([0, word << 20])
+    }
+
     /// `trick_named_combo`: a named combination's bonus points, if the jump
     /// is one, the descriptor then holding only its name.
     pub fn named_combo(&mut self) -> u32 {
@@ -278,6 +313,7 @@ impl Descriptor {
             word(&NAMES, w1 >> 3 & 0x7F),
             if w1 >> 10 & 1 != 0 { "To Late" } else { "" },
             word(&NAMES, w1 >> 11 & 0x7F),
+            word(&PRESSES, w1 >> 20 & 0xF),
             word(&ENDINGS, w1 >> 24 & 7),
             word(&COMBO_NAMES, w1 >> 27),
         ];
@@ -292,6 +328,17 @@ mod tests {
 
     fn name(spin: f32, flip: f32, grabs: &[usize]) -> String {
         Descriptor::of(&Jump { spin, flip, grabs, ..Jump::default() }).map_or("Air".into(), |d| d.name())
+    }
+
+    #[test]
+    fn presses_are_named_by_pivots_and_time() {
+        assert_eq!(Descriptor::press(1, 0.0, 2.0, false).name(), "Nose Press");
+        assert_eq!(Descriptor::press(2, 0.0, 2.0, true).name(), "Tail Slide");
+        assert_eq!(Descriptor::press(1, PI, 1.0, false).name(), "180 Nose Press");
+        assert_eq!(Descriptor::press(2, PI, 7.0, false).name(), "Tail Butter the Muffin");
+        assert_eq!(Descriptor::press(1, 3.0 * TAU, 7.0, false).name(), "Like Butter");
+        let after = Descriptor::of(&Jump { spin: PI, press_to: 2, ..Jump::default() }).unwrap();
+        assert_eq!(after.name(), "Tail Press To BS 180");
     }
 
     #[test]

@@ -10,6 +10,7 @@ pub mod collide;
 pub mod crash;
 pub mod lean;
 pub mod line;
+pub mod press;
 pub mod race;
 pub mod rail;
 pub mod surface;

@@ -103,8 +103,10 @@ pub struct Lean {
     /// A clip laid over the rest by its weight (a grab's layer-1 overlay):
     /// (clip, time, weight).
     pub overlay: Option<(usize, f32, f32)>,
-    /// The grind anim's blend (`Rider+0x238`).
+    /// The grind anim's blend (`Rider+0x238`), and a press hold's
+    /// (clamp(2 × `+0x274` − 1, ±1)).
     pub grind: f32,
+    pub press: f32,
 }
 
 /// Degrees of tilt per unit of lean, and the sideways shift per unit (cm,
@@ -511,6 +513,8 @@ pub enum Motion {
     /// Update kind 5: three clips (negative, centre, positive) by the grind
     /// blend `Rider+0x238`, negated with the stance flag (`0x104238`).
     Grind([usize; 3]),
+    /// Update kind 15: a press hold's three clips by its depth (`0x1046B0`).
+    Hold([usize; 3]),
     /// Update kind 3: three clips (negative, centre, positive) blended by the
     /// animation's lean the same way.
     Lean3([usize; 3]),
@@ -522,7 +526,7 @@ impl Motion {
         match *self {
             Motion::Clip { clip, .. } => clip,
             Motion::Lean(c) => c[2],
-            Motion::Brake(c) | Motion::Lean3(c) | Motion::Grind(c) => c[1],
+            Motion::Brake(c) | Motion::Lean3(c) | Motion::Grind(c) | Motion::Hold(c) => c[1],
         }
     }
 
@@ -537,6 +541,7 @@ impl Motion {
             Motion::Brake(c) => brake_pair(c, -side * lean.brake),
             Motion::Lean3(c) => brake_pair(c, side * lean.anim),
             Motion::Grind(c) => brake_pair(c, side * lean.grind),
+            Motion::Hold(c) => brake_pair(c, lean.press),
         }
     }
 }

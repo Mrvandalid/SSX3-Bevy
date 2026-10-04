@@ -24,6 +24,7 @@ use glam::Quat;
 use crate::air::{self, AirControls, AirPlay, Prewind, Rotation};
 use crate::board::{Board, Events};
 use crate::crash::{self, Axes, Grabbing};
+use crate::press::{self, Press};
 use crate::surface::STAT;
 use crate::trick_name::{Descriptor, Jump};
 
@@ -368,6 +369,9 @@ pub struct TrickInput {
     pub grabs: u8,
     /// Square: tweaks a grab, or with a full meter starts an Uber.
     pub tweak: bool,
+    /// The right stick (`BoardPivot`, `BoardPress`), −1 to 1: presses the
+    /// nose (up) or tail (down) and pivots ([`crate::press`]).
+    pub press: [f32; 2],
 }
 
 /// How a landing went.
@@ -438,6 +442,11 @@ pub struct Tricks {
     pub rail: Option<RailPiece>,
     /// The jump left a rail ("Rail To").
     rail_to: bool,
+    /// A board press under way, and its piece once it scores
+    /// (`docs/code/presses.md`); the jump left one ("Nose/Tail Press To").
+    pub press: Option<Press>,
+    pub press_piece: Option<PressPiece>,
+    press_to: u8,
     /// The last ten tricks landed, for the repeat penalty.
     history: std::collections::VecDeque<Descriptor>,
     pub score: u32,
@@ -461,6 +470,35 @@ pub struct RailPiece {
     pub anim: Option<(u16, f32)>,
     switched: bool,
 }
+
+/// A press as the tricks keep it: its end (`trick+0x28`), the time pressed
+/// (`trick+0x2C`) with its next milestone and their bonus, its pivots' spin,
+/// on a rail.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PressPiece {
+    pub kind: u8,
+    pub time: f32,
+    next: usize,
+    bonus: u32,
+    pub spin: f32,
+    on_rail: bool,
+}
+
+/// The press time's milestones (`0x459A40`): 5 s 1,000, 10 s 2,000, then
+/// 4,000 every 5 s to 120 s.
+const PRESS_MILESTONES: [(f32, u32); 24] = {
+    let mut t = [(0.0, 4000); 24];
+    let mut i = 0;
+    while i < 24 {
+        t[i].0 = 5.0 * (i + 1) as f32;
+        i += 1;
+    }
+    t[0].1 = 1000;
+    t[1].1 = 2000;
+    t
+};
+/// Per second pressed (`trick_tick`, `trick+0x2C`): 100 points a second.
+const PRESS_ACC: f32 = 0.01;
 
 /// The rail spins' anims 0x31–0x36: frames and marker 0's frame (clips
 /// 219–224).
@@ -536,6 +574,10 @@ impl Tricks {
             self.crash(board, anim);
             landing = Some(Landing::Wipeout);
         }
+        // A board press (`state_press`).
+        if let Some(l) = self.press_step(board, events, input, dt) {
+            landing = Some(l);
+        }
         // On a rail (`state_grind`): its distance, milestones and rail spins.
         if let Some(g) = board.rail {
             let piece = self.rail.get_or_insert(RailPiece { kind: g.stance, switched: board.switch, ..RailPiece::default() });
@@ -552,7 +594,7 @@ impl Tricks {
             // spin's anim has passed its marker 0.
             let busy = piece.anim.is_some_and(|(anim, t)| t < f32::from(RAIL_SPIN_FRAMES[usize::from(anim - 0x31)].1) / 30.0);
             let spin = digital(input.spin);
-            if !busy && spin != 0.0 {
+            if !busy && spin != 0.0 && self.press.is_none() {
                 self.rail_spin(board, spin < 0.0);
             }
         }
@@ -589,7 +631,7 @@ impl Tricks {
                     overlay = None;
                 }
             }
-            let keep = (self.prewind, self.score, self.meter, self.last.take(), std::mem::take(&mut self.history), self.level, self.level_timer, (self.combo, self.combo_timer), self.rail);
+            let keep = (self.prewind, self.score, self.meter, self.last.take(), std::mem::take(&mut self.history), self.level, self.level_timer, (self.combo, self.combo_timer), self.rail, (self.press, self.press_piece));
             *self = Tricks {
                 prewind: keep.0,
                 score: keep.1,
@@ -601,6 +643,8 @@ impl Tricks {
                 combo: keep.7.0,
                 combo_timer: keep.7.1,
                 rail: keep.8,
+                press: keep.9.0,
+                press_piece: keep.9.1,
                 overlay,
                 ..Tricks::default()
             };
@@ -815,7 +859,7 @@ impl Tricks {
     /// keeps the spin with a goofy rider's sign flipped).
     fn descriptor(&self, piece: [f32; 2], board: &Board, landed: bool) -> Option<Descriptor> {
         let spin = if board.goofy { -piece[0] } else { piece[0] };
-        Descriptor::of(&Jump { spin, flip: piece[1], switched: self.switched, late: self.late, landed_switch: landed && board.switch, grabs: &self.grabs, rail_to: self.rail_to, to_rail: landed && board.rail.is_some() })
+        Descriptor::of(&Jump { spin, flip: piece[1], switched: self.switched, late: self.late, landed_switch: landed && board.switch, grabs: &self.grabs, rail_to: self.rail_to, to_rail: landed && board.rail.is_some(), press_to: self.press_to })
     }
 
     /// Into the last ten (`0x118FF8`).
@@ -947,6 +991,60 @@ impl Tricks {
         }
         self.meter_add(self.acc / (repeats + 1) as f32);
         Landing::Clean(points, descriptor.map_or("Air".into(), |d| d.name()))
+    }
+
+    /// A step of the press (`state_press`, `docs/code/presses.md`): starting
+    /// one with the right stick, its events, and its piece's score when it
+    /// ends (let go, or at a takeoff, a crash or leaving the snow).
+    fn press_step(&mut self, board: &mut Board, events: &Events, input: &TrickInput, dt: f32) -> Option<Landing> {
+        if let Some(mut p) = self.press.take() {
+            if board.crash.is_some() || !board.grounded || events.jumped || events.launched {
+                board.press = 0;
+                return self.press_end(board, events.jumped || events.launched);
+            }
+            match p.step(board, input.press, board.charge > 0.0, dt) {
+                press::Event::Scoring => self.press_piece = Some(PressPiece { kind: board.press, on_rail: board.rail.is_some(), ..PressPiece::default() }),
+                press::Event::Pivoted => {
+                    if let Some(piece) = &mut self.press_piece {
+                        piece.spin += PI;
+                        piece.kind = board.press;
+                    }
+                }
+                press::Event::Ended => return self.press_end(board, false),
+                press::Event::Crash(anim) => {
+                    board.press = 0;
+                    self.press_piece = None;
+                    self.crash(board, anim);
+                    return Some(Landing::Wipeout);
+                }
+                press::Event::None => {}
+            }
+            if let Some(piece) = &mut self.press_piece {
+                piece.time += dt;
+                piece.bonus += milestones(piece.time, &PRESS_MILESTONES, &mut piece.next);
+            }
+            self.press = Some(p);
+        } else if input.press[1] != 0.0 && Press::may_start(board) && self.rail.is_none_or(|r| r.anim.is_none()) {
+            self.press = Some(Press::start(board, input.press[1] > 0.0));
+        }
+        None
+    }
+
+    /// A press's piece ends (`0x119A38`; at a takeoff `trick_takeoff_end`,
+    /// after which the jump's name starts "Nose/Tail Press To").
+    fn press_end(&mut self, board: &Board, takeoff: bool) -> Option<Landing> {
+        let piece = self.press_piece.take()?;
+        let acc = piece.time * PRESS_ACC + piece.spin.abs() * SPIN_ACC;
+        let base = points_of(acc);
+        let points = base - base % 10 + piece.bonus;
+        self.score += points;
+        self.combo_add(base);
+        self.meter_add(acc);
+        if takeoff {
+            self.press_to = piece.kind;
+        }
+        let _ = board;
+        Some(Landing::Clean(points, Descriptor::press(piece.kind, piece.spin, piece.time, piece.on_rail).name()))
     }
 
     /// A rail spin (`rail_spin`, `0x132060`): a quarter turn of the grind
@@ -1110,9 +1208,9 @@ mod tests {
     }
 
     const DT: f32 = 1.0 / 60.0;
-    const RIGHT: TrickInput = TrickInput { spin: 1.0, flip: 0.0, adjust: [0.0; 2], grabs: 0, tweak: false };
-    const DOWN: TrickInput = TrickInput { spin: 0.0, flip: -1.0, adjust: [0.0; 2], grabs: 0, tweak: false };
-    const NONE: TrickInput = TrickInput { spin: 0.0, flip: 0.0, adjust: [0.0; 2], grabs: 0, tweak: false };
+    const RIGHT: TrickInput = TrickInput { spin: 1.0, flip: 0.0, adjust: [0.0; 2], grabs: 0, tweak: false, press: [0.0; 2] };
+    const DOWN: TrickInput = TrickInput { spin: 0.0, flip: -1.0, adjust: [0.0; 2], grabs: 0, tweak: false, press: [0.0; 2] };
+    const NONE: TrickInput = TrickInput { spin: 0.0, flip: 0.0, adjust: [0.0; 2], grabs: 0, tweak: false, press: [0.0; 2] };
 
     #[test]
     fn a_clean_spin_scores_and_fills_the_meter() {

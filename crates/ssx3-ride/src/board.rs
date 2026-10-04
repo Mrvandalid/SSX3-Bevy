@@ -174,6 +174,11 @@ pub struct Board {
     pub drawn: [f32; 2],
     /// A grab's anim forbids catching a rail (set by `Tricks`).
     pub rail_block: bool,
+    /// A board press (`Rider+0x330`): 0 none, 1 the nose, 2 the tail
+    /// ([`crate::press`]); and how far the lean (on a rail the balance) may
+    /// go meanwhile.
+    pub press: u8,
+    pub press_lean: f32,
     /// The rider's own stance, goofy or regular (`Rider+0x324`, from the
     /// character, [`goofy`]), and riding switch, turned from it (`Rider+0x320`
     /// ≠ `+0x324`): the board's nose is its tail.
@@ -271,6 +276,8 @@ impl Board {
             reach: Smoothed::default(),
             drawn: [0.0; 2],
             rail_block: false,
+            press: 0,
+            press_lean: 0.5,
             jump_held: false,
             lock: 0.0,
             push: 0.0,
@@ -538,8 +545,16 @@ impl Board {
                 self.switch_stance();
                 fwd = -fwd;
             }
-            self.lean.ride(steer, self.vel.length(), input.jump);
-            self.aim_crouch_and_brake(if input.jump { 1.0 } else { input.tuck.clamp(0.0, 1.0) }, input.brake.clamp(0.0, 1.0), self.vel.dot(fwd) < 0.0);
+            // During a press the lean is held in and there's no crouch or
+            // brake (`state_press`).
+            let pressing = self.press != 0;
+            let steer = if pressing { steer.clamp(-self.press_lean, self.press_lean) } else { steer };
+            self.lean.ride(steer, self.vel.length(), input.jump && !pressing);
+            if pressing {
+                self.aim_crouch_and_brake(0.0, 0.0, false);
+            } else {
+                self.aim_crouch_and_brake(if input.jump { 1.0 } else { input.tuck.clamp(0.0, 1.0) }, input.brake.clamp(0.0, 1.0), self.vel.dot(fwd) < 0.0);
+            }
 
             // The speed cap (`rider_speed_cap`): toward its target by 10% of the
             // gap per 60 Hz step rising, 3% falling. The whole velocity is held to it.
@@ -642,7 +657,9 @@ impl Board {
             } else if self.jump_held {
                 // The ground still holds the board this step: kick from the ground plane.
                 v -= n * v.dot(n).min(0.0);
-                v += (n + fwd * 0.2).normalize() * self.ollie_kick(v.length());
+                // Out of a press, a full crouch's kick (`press_ollie`).
+                let kick = if self.press != 0 { self.ollie_kick_at(1.0, v.length()) } else { self.ollie_kick(v.length()) };
+                v += (n + fwd * 0.2).normalize() * kick;
                 if v.length() > self.cap {
                     v *= self.cap / v.length();
                 }
@@ -711,8 +728,11 @@ impl Board {
     /// The ollie's kick (`rider_ollie`, `0x114298`): crouch² × a factor
     /// growing with speed up to 35 km/h, within [361.2, 708.4] cm/s.
     fn ollie_kick(&self, speed: f32) -> f32 {
+        self.ollie_kick_at(self.crouch.value, speed)
+    }
+
+    fn ollie_kick_at(&self, c: f32, speed: f32) -> f32 {
         let factor = if speed < 972.181 { speed * 0.357147 + 361.203 } else { 708.414 };
-        let c = self.crouch.value;
         (c * c * factor).clamp(361.203, 708.414)
     }
 
@@ -826,7 +846,7 @@ impl Board {
     fn in_reach(&self, world: &CollisionWorld, hit: &RailHit, tan: Vec3) -> bool {
         let c = self.reach.value;
         let r = 50.0 * c + 30.0 * (1.0 - c);
-        let half = 170.0 * c + 100.0 * (1.0 - c) - r;
+        let half = 170.0 * c + if self.press != 0 { 50.0 } else { 100.0 } * (1.0 - c) - r;
         let (x, _, _) = self.board_axes();
         let p = self.pos;
         let along = (hit.point - p).dot(x).clamp(-half, half);
@@ -929,8 +949,10 @@ impl Board {
         if speed > self.cap {
             self.vel *= self.cap / speed;
         }
-        // The player's balance is the stick (`RailBalance`).
-        self.aim_balance(input.steer.clamp(-1.0, 1.0));
+        // The player's balance is the stick (`RailBalance`), within ±0.5
+        // during a press.
+        let reach = if self.press != 0 { 0.5 } else { 1.0 };
+        self.aim_balance(input.steer.clamp(-reach, reach));
         let mut on = false;
         if let Some(hit) = world.rails.nearest(self.pos, 300.0) {
             let speed = self.vel.length();

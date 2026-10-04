@@ -200,13 +200,17 @@ fn choose_clips(ride: Option<Res<Ride>>, mut riders: Query<(&RacerIndex, &mut Cl
         // (`grab_state`), else the air state's (`state_air_input`). Crouching
         // with a prewind, the crouch's clip leans its way (`0x12EE30`).
         let crouch = air::crouch_clip(r.tricks.prewind.0, b.stance());
-        match (r.tricks.anim, r.tricks.air_anim, b.crash, b.rail) {
+        // A board press (`ssx3_ride::press`): its anim on the top layer.
+        let press = r.tricks.press.map(|p| p.clip());
+        match (r.tricks.anim, r.tricks.air_anim, b.crash, b.rail, press) {
             // Down: the crash state's anim (`ssx3_ride::crash`).
-            (_, _, Some(cr), _) => c.drive(0x3_0000 | u32::from(cr.anim), cr.clip().clip, cr.time, None, cr.fade),
+            (_, _, Some(cr), _, _) => c.drive(0x3_0000 | u32::from(cr.anim), cr.clip().clip, cr.time, None, cr.fade),
+            (_, _, None, _, Some(ssx3_ride::press::PressClip::At(clip, t))) => c.drive(0x6_0000 | clip as u32, clip, t, None, 0.23),
+            (_, _, None, _, Some(ssx3_ride::press::PressClip::Blend(clips, _))) => c.start(Motion::Hold(clips), 0.23),
             // On a rail (`state_grind`): from the air the catch anim (0x44,
             // 0x46, 0x45 by stance 1/2, 3, 4), then the grind anim's three
             // clips by its blend (0x12, 0x13, 0x14; update kind 5).
-            (_, _, None, Some(g)) => {
+            (_, _, None, Some(g), None) => {
                 let (catch, grind) = match g.stance {
                     3 => (159, [215, 213, 214]),
                     4 => (158, [218, 216, 217]),
@@ -222,8 +226,8 @@ fn choose_clips(ride: Option<Res<Ride>>, mut riders: Query<(&RacerIndex, &mut Cl
                     c.start(Motion::Grind(grind), 0.23);
                 }
             }
-            (Some(grab), _, _, _) if !b.grounded => c.drive(0x1_0000 | grab.clip.clip as u32, grab.clip.clip, grab.time, None, 0.23),
-            (None, Some(play), _, _) if state.air => {
+            (Some(grab), _, _, _, _) if !b.grounded => c.drive(0x1_0000 | grab.clip.clip as u32, grab.clip.clip, grab.time, None, 0.23),
+            (None, Some(play), _, _, _) if state.air => {
                 let (clip, time, second) = play.clips(r.tricks.rotation.tilt());
                 c.drive(u32::from(play.id), clip, time, second, play.blend());
             }
@@ -241,6 +245,10 @@ fn choose_clips(ride: Option<Res<Ride>>, mut riders: Query<(&RacerIndex, &mut Cl
                 mirror: b.stance(),
                 overlay: r.tricks.overlay.map(|o| (o.clip, o.time, o.weight)),
                 grind: b.grind_lean.value,
+                press: match r.tricks.press.map(|p| p.clip()) {
+                    Some(ssx3_ride::press::PressClip::Blend(_, v)) => v,
+                    _ => 0.0,
+                },
             };
         }
     }
@@ -426,6 +434,8 @@ fn read_input(
     };
     // The stick, for the adjustment in the air (`AirAdjRotLR`, `AirAdjRotFB`).
     let mut stick = Vec2::new(key(KeyCode::KeyD) - key(KeyCode::KeyA), key(KeyCode::KeyW) - key(KeyCode::KeyS));
+    // The right stick: board presses and pivots (`BoardPress`, `BoardPivot`).
+    let mut right = Vec2::new(key(KeyCode::KeyL) - key(KeyCode::KeyJ), key(KeyCode::KeyI) - key(KeyCode::KeyK));
     // The D-pad: tricks, and while cruising also steering (below).
     let mut dpad = Vec2::new(key(KeyCode::ArrowRight) - key(KeyCode::ArrowLeft), key(KeyCode::ArrowUp) - key(KeyCode::ArrowDown));
     let mut grabs = [(KeyCode::KeyQ, L1), (KeyCode::Digit1, L2), (KeyCode::KeyE, R1), (KeyCode::Digit3, R2)]
@@ -439,6 +449,7 @@ fn read_input(
         dpad += Vec2::new(held(button::RIGHT) - held(button::LEFT), held(button::UP) - held(button::DOWN));
         let left = dead_zone(p.left);
         stick += left;
+        right += dead_zone(p.right);
         i.steer = (i.steer + left.x).clamp(-1.0, 1.0);
         i.brake = i.brake.max(-left.y);
         i.tuck = i.tuck.max(left.y);
@@ -470,6 +481,7 @@ fn read_input(
         dpad += Vec2::new(button(GamepadButton::DPadRight) - button(GamepadButton::DPadLeft), button(GamepadButton::DPadUp) - button(GamepadButton::DPadDown));
         let left = dead_zone(pad.left_stick());
         stick += left;
+        right += dead_zone(pad.right_stick());
         i.steer = (i.steer + left.x).clamp(-1.0, 1.0);
         i.brake = i.brake.max(-left.y);
         i.tuck = i.tuck.max(left.y);
@@ -489,7 +501,7 @@ fn read_input(
     }
     input.0 = i;
     let stick = stick.clamp(Vec2::splat(-1.0), Vec2::ONE);
-    input.1 = TrickInput { spin: dpad.x, flip: dpad.y, adjust: [stick.x, stick.y], grabs, tweak: i.boost };
+    input.1 = TrickInput { spin: dpad.x, flip: dpad.y, adjust: [stick.x, stick.y], grabs, tweak: i.boost, press: [right.x.clamp(-1.0, 1.0), right.y.clamp(-1.0, 1.0)] };
 }
 
 /// Puts your rider back on the line where you've got to.

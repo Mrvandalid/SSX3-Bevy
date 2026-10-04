@@ -52,9 +52,12 @@ impl Default for Calibration {
 pub struct ProCon {
     device: Mutex<hidapi::HidDevice>,
     calibration: Calibration,
+    right_calibration: Calibration,
     /// The latest report's button bytes (3–5) and left stick (−1 to 1, up positive).
     buttons: [u8; 3],
     pub left: Vec2,
+    /// The right stick, likewise.
+    pub right: Vec2,
 }
 
 impl ProCon {
@@ -78,9 +81,10 @@ pub fn connect(mut commands: Commands, args: Res<crate::Args>) {
     subcommand(&device, &mut counter, &[0x03, 0x30]);
     subcommand(&device, &mut counter, &[0x30, 0x01]);
     let calibration = read_calibration(&device, &mut counter).unwrap_or_default();
+    let right_calibration = read_right_calibration(&device, &mut counter).unwrap_or_default();
     let _ = device.set_blocking_mode(false);
     info!("Switch Pro Controller over USB: left stick calibration {calibration:?}");
-    commands.insert_resource(ProCon { device: Mutex::new(device), calibration, buttons: [0; 3], left: Vec2::ZERO });
+    commands.insert_resource(ProCon { device: Mutex::new(device), calibration, right_calibration, buttons: [0; 3], left: Vec2::ZERO, right: Vec2::ZERO });
 }
 
 /// Reads every report waiting and keeps the latest; drops the controller if
@@ -113,6 +117,13 @@ pub fn poll(mut commands: Commands, procon: Option<ResMut<ProCon>>) {
             (if d >= 0.0 { d / c.above[k] } else { d / c.below[k] }).clamp(-1.0, 1.0)
         };
         procon.left = Vec2::new(axis(0), axis(1));
+        let raw = [f32::from(b[9]) + f32::from(b[10] & 0x0F) * 256.0, f32::from(b[10] >> 4) + f32::from(b[11]) * 16.0];
+        let c = procon.right_calibration;
+        let axis = |k: usize| {
+            let d = raw[k] - c.centre[k];
+            (if d >= 0.0 { d / c.above[k] } else { d / c.below[k] }).clamp(-1.0, 1.0)
+        };
+        procon.right = Vec2::new(axis(0), axis(1));
     }
 }
 
@@ -147,6 +158,23 @@ fn subcommand(device: &hidapi::HidDevice, counter: &mut u8, cmd: &[u8]) -> Optio
 /// The factory calibration of the left stick (SPI 0x603D, 9 bytes: reach
 /// above centre, centre, reach below, each two 12-bit values), or the user's
 /// (0x8010: magic 0xB2 0xA1, then the same 9 bytes) if one was saved.
+/// The right stick's calibration: the user's at 0x801B, else the factory's
+/// at 0x6046, ordered centre, below, above (the left's order differs).
+fn read_right_calibration(device: &hidapi::HidDevice, counter: &mut u8) -> Option<Calibration> {
+    let mut spi = |addr: u32, len: u8| -> Option<Vec<u8>> {
+        let a = addr.to_le_bytes();
+        let reply = subcommand(device, counter, &[0x10, a[0], a[1], a[2], a[3], len])?;
+        (reply.len() >= 6 + len as usize && reply[1..5] == a).then(|| reply[6..6 + len as usize].to_vec())
+    };
+    let user = spi(0x801B, 11).filter(|d| d[0] == 0xB2 && d[1] == 0xA1).map(|d| d[2..].to_vec());
+    let d = user.or_else(|| spi(0x6046, 9))?;
+    let pair = |i: usize| [f32::from(d[i]) + f32::from(d[i + 1] & 0x0F) * 256.0, f32::from(d[i + 1] >> 4) + f32::from(d[i + 2]) * 16.0];
+    let reach = |i: usize| pair(i).map(|v| v.min(1600.0));
+    let c = Calibration { centre: pair(0), below: reach(3), above: reach(6) };
+    let ok = c.centre.iter().all(|&v| (1000.0..=3100.0).contains(&v)) && c.above.iter().chain(&c.below).all(|&v| (400.0..=2100.0).contains(&v));
+    ok.then_some(c)
+}
+
 fn read_calibration(device: &hidapi::HidDevice, counter: &mut u8) -> Option<Calibration> {
     let mut spi = |addr: u32, len: u8| -> Option<Vec<u8>> {
         let a = addr.to_le_bytes();

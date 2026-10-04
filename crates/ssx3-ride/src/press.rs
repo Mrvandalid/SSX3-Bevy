@@ -1,0 +1,437 @@
+//! Board presses (`docs/code/presses.md`): the nose or tail pressed on the
+//! snow or a rail (state 1), its depth, the pivots around the pressed end
+//! (butters) that swap the press to the other end, letting go, the ollie out
+//! with a full crouch's kick, and the crash for holding it fully pressed for
+//! over a second. The right stick presses (its vertical) and pivots.
+
+use std::f32::consts::{PI, TAU};
+
+use crate::board::Board;
+use crate::lean::Smoothed;
+
+/// The press state's phase (its `+0x00`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// 0: pressing in (`press_in`, `0x130228`).
+    In,
+    /// 1: held (`press_hold`, `0x1303E0`).
+    Hold,
+    /// 3: letting go (`press_out`, `0x1304E0`).
+    Out,
+}
+
+/// What a step of the press did, for the tricks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    None,
+    /// Fully in: the press starts scoring (`trick_press_start`).
+    Scoring,
+    /// A pivot finished, half a turn round (`trick_press_pivot`).
+    Pivoted,
+    /// The press let go: its piece ends (`0x119A38`).
+    Ended,
+    /// Held fully pressed too long: a crash with this anim.
+    Crash(u16),
+}
+
+/// A press under way (`Tricks::press`; the board keeps its end in
+/// `Board::press`, `Rider+0x330`: 1 nose, 2 tail).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Press {
+    pub phase: Phase,
+    /// The depth `+0x268` (0–1; the in and out anims scrub by it), the hold
+    /// `+0x274` (0–1; the hold anims blend by it) and the pivot `+0x280` (−1
+    /// to 1, in half turns about the pressed end; 0 the nose end, ±1 the tail
+    /// end).
+    pub depth: Smoothed,
+    pub hold: Smoothed,
+    pub pivot: Smoothed,
+    /// The anim on the rider's top layer, and seconds into it (for the
+    /// switch anims 0x17/0x1F, which play out).
+    pub anim: u16,
+    pub anim_time: f32,
+    /// Seconds pressing, fully pressed, and let go (`+0x04`, `+0x08`, `+0x0C`).
+    time: f32,
+    full: f32,
+    idle: f32,
+}
+
+impl Press {
+    /// Starts a press (`rider_board_press`): the nose for a positive press,
+    /// else the tail.
+    pub fn start(board: &mut Board, nose: bool) -> Self {
+        board.press = if nose { 1 } else { 2 };
+        let mut depth = Smoothed::default();
+        depth.aim(1.0, 2.0 / 60.0);
+        Press { phase: Phase::In, depth, hold: Smoothed::default(), pivot: Smoothed::default(), anim: if nose { 0x18 } else { 0x20 }, anim_time: 0.0, time: 0.0, full: 0.0, idle: 0.0 }
+    }
+
+    /// Whether the rider may press now: on the snow or a rail (not across
+    /// one), on the snow only moving forward.
+    pub fn may_start(board: &Board) -> bool {
+        if board.crash.is_some() || !board.grounded || board.press != 0 {
+            return false;
+        }
+        match board.rail {
+            Some(g) => g.stance <= 2,
+            None => board.vel.dot(board.heading) >= 0.0,
+        }
+    }
+
+    fn pivoting(&self) -> bool {
+        matches!(self.anim, 0x1D | 0x1E | 0x25 | 0x26)
+    }
+
+    fn nose(board: &Board) -> bool {
+        board.press == 1
+    }
+
+    /// A step of the press state (`state_press`): `stick` the right stick
+    /// (pivot, press), `jump` the jump button.
+    pub fn step(&mut self, board: &mut Board, stick: [f32; 2], jump: bool, dt: f32) -> Event {
+        let ticks = dt * 60.0;
+        self.depth.step();
+        self.hold.step();
+        self.pivot.step();
+        self.anim_time += dt;
+        let [pivot_x, press_y] = stick;
+        // The lean's (or on a rail the balance's) reach.
+        board.press_lean = if board.rail.is_some() { 0.5 } else { (0.5 - self.pivot.value.abs()).abs() };
+        match self.phase {
+            Phase::In => {
+                if press_y != 0.0 || pivot_x.abs() >= 0.5 {
+                    self.hold.aim(0.5, ticks / 60.0);
+                    self.depth.aim(1.0, 2.0 * ticks / 60.0);
+                    if self.depth.value == 1.0 {
+                        self.phase = Phase::Hold;
+                        let nose = Self::nose(board);
+                        self.set_anim(if nose { 0x1C } else { 0x24 });
+                        self.pivot = Smoothed { value: if nose { 0.0 } else { 1.0 }, target: if nose { 0.0 } else { 1.0 }, rate: 0.0 };
+                        return Event::Scoring;
+                    }
+                } else {
+                    self.let_go(board);
+                }
+                Event::None
+            }
+            Phase::Hold => self.holding(board, stick, jump, dt),
+            Phase::Out => {
+                let releasing = matches!(self.anim, 0x19 | 0x21);
+                if !releasing || self.depth.value <= 0.0 {
+                    board.press = 0;
+                    return Event::Ended;
+                }
+                // Pushed the other way meanwhile: the other end.
+                if (press_y < -0.5 && self.anim == 0x21) || (press_y > 0.5 && self.anim == 0x19) {
+                    let nose = press_y > 0.0;
+                    board.press = if nose { 1 } else { 2 };
+                    self.set_anim(if nose { 0x18 } else { 0x20 });
+                    self.depth.aim(1.0, 2.0 * ticks / 60.0);
+                    self.phase = Phase::In;
+                }
+                Event::None
+            }
+        }
+    }
+
+    fn set_anim(&mut self, anim: u16) {
+        if anim != self.anim {
+            self.anim = anim;
+            self.anim_time = 0.0;
+        }
+    }
+
+    /// Lets go: the depth aims at 0, the release anim (`press_out`).
+    fn let_go(&mut self, board: &Board) {
+        self.depth.aim(0.0, 2.0 / 60.0);
+        self.phase = Phase::Out;
+        self.set_anim(if board.press == 2 { 0x21 } else { 0x19 });
+    }
+
+    fn holding(&mut self, board: &mut Board, stick: [f32; 2], jump: bool, dt: f32) -> Event {
+        let ticks = dt * 60.0;
+        let [pivot_x, press_y] = stick;
+        // The switch anims play out (`press_switch`); riding backwards, not
+        // pivoting and without a ground spin, the stance switches and the
+        // press changes ends.
+        if matches!(self.anim, 0x17 | 0x1F) {
+            if self.anim_time >= 15.0 / 30.0 {
+                self.set_anim(if board.press == 2 { 0x24 } else { 0x1C });
+            }
+            return Event::None;
+        }
+        if !self.pivoting() && board.rail.is_none() && board.ground_spin == 0.0 && board.brake.value == 0.0 && board.vel.dot(board.heading) <= -111.111 {
+            board.switch_stance();
+            if board.press == 1 {
+                self.set_anim(0x17);
+                board.press = 2;
+            } else {
+                self.set_anim(0x1F);
+                board.press = 1;
+            }
+            return Event::None;
+        }
+        // The ollie out is the board's (a full crouch's kick); the jump held
+        // stops the pivot.
+        // The pivot (`press_pivot`).
+        let m = press_y.abs().max(pivot_x.abs());
+        if m >= 0.1 && board.vel.dot(board.heading) >= 0.0 && !jump {
+            let x = if board.stance() { -pivot_x } else { pivot_x };
+            let theta = x.atan2(press_y);
+            let a = self.pivot.value * PI;
+            let d = wrap(theta - a);
+            if self.pivoting() || d.abs() < 0.471239 {
+                self.pivot.value = wrap(a + d * 2.0 * dt) / PI;
+            } else if self.pivot.value.abs() > 0.5 {
+                self.pivot.value = if d > 0.0 { -0.85 } else { 0.85 };
+            } else {
+                self.pivot.value = if d < 0.0 { -0.15 } else { 0.15 };
+            }
+            self.pivot.aim(self.pivot.value, 0.0);
+            let p = self.pivot.value;
+            if (0.15..=0.85).contains(&p.abs()) {
+                self.hold.aim(0.5, ticks / 60.0);
+                let anim = match (board.press == 1, p > 0.0) {
+                    (true, true) => 0x1D,
+                    (true, false) => 0x1E,
+                    (false, true) => 0x25,
+                    (false, false) => 0x26,
+                };
+                if anim != self.anim {
+                    if !self.pivoting() {
+                        self.flip(board);
+                    }
+                    self.set_anim(anim);
+                }
+                return Event::None;
+            }
+        } else {
+            // Settling to −1, 0 or 1 (`press_settle`).
+            let p = self.pivot.value;
+            let to = if p < -0.5 { -1.0 } else if p > 0.5 { 1.0 } else { 0.0 };
+            self.pivot.aim(to, 0.025 * ticks);
+            if p.abs() > 0.2 && p.abs() < 0.8 {
+                return Event::None;
+            }
+            if m < 0.1 {
+                self.idle = 1.0;
+            }
+        }
+        let event = self.pivot_end(board);
+        // The depth and the over-press crash (`press_depth`).
+        if let Some(crash) = self.depth_step(board, stick, dt) {
+            return Event::Crash(crash);
+        }
+        // Letting go (`press_release`).
+        if press_y == 0.0 && pivot_x.abs() < 0.5 {
+            self.idle += dt;
+        } else {
+            self.idle = 0.0;
+        }
+        let other_way = (board.press == 2 && press_y > 0.8) || (board.press == 1 && press_y < -0.8);
+        if self.idle > 0.5 || other_way {
+            self.hold.aim(0.0, 2.0 * ticks / 60.0);
+            if self.hold.value < 0.5 {
+                self.let_go(board);
+            }
+        }
+        event
+    }
+
+    /// A pivot ends (`press_pivot_end`): past half way it scores and the
+    /// press is now the other end; short of it, it flips back.
+    fn pivot_end(&mut self, board: &mut Board) -> Event {
+        let p = self.pivot.value.abs();
+        match self.anim {
+            0x25 | 0x26 => {
+                if p > 0.5 {
+                    self.flip(board);
+                    self.set_anim(0x24);
+                    Event::None
+                } else {
+                    self.set_anim(0x1C);
+                    board.press = 1;
+                    Event::Pivoted
+                }
+            }
+            0x1D | 0x1E => {
+                if p >= 0.5 {
+                    self.set_anim(0x24);
+                    board.press = 2;
+                    Event::Pivoted
+                } else {
+                    self.flip(board);
+                    self.set_anim(0x1C);
+                    Event::None
+                }
+            }
+            _ => Event::None,
+        }
+    }
+
+    /// `press_flip`: the stance flag toggles (the drawn rider turned round
+    /// by it), grind stance 1 ↔ 2, the pivot negated.
+    fn flip(&mut self, board: &mut Board) {
+        board.switch = !board.switch;
+        if let Some(g) = board.rail.as_mut() {
+            g.stance = match g.stance {
+                1 => 2,
+                2 => 1,
+                s => s,
+            };
+        }
+        self.pivot.value = -self.pivot.value;
+        self.pivot.target = -self.pivot.target;
+    }
+
+    /// `press_depth`: the hold follows the press stick, at a rate from the
+    /// game's two curves; fully pressed for over a second, a crash.
+    fn depth_step(&mut self, board: &Board, stick: [f32; 2], dt: f32) -> Option<u16> {
+        let [pivot_x, press_y] = stick;
+        self.time += dt;
+        self.full = if self.hold.value == 1.0 { self.full + dt } else { 0.0 };
+        let push = if board.press == 2 { -press_y } else { press_y }.max(0.0);
+        let target = if self.time <= 1.0 {
+            push.min(self.time * 0.5 + 0.5)
+        } else if push.max(pivot_x.abs()) > 0.5 {
+            1.0
+        } else {
+            0.0
+        };
+        let crossing = (target <= 0.5 && self.hold.value > 0.5) || (target >= 0.5 && self.hold.value < 0.5);
+        let rate = if crossing {
+            1.0
+        } else {
+            let h = self.hold.value;
+            let blend = (self.time * 0.200009).min(1.0);
+            curve(&HOLD_RATE_EARLY, h) * (1.0 - blend) + curve(&HOLD_RATE_LATE, h) * blend
+        };
+        self.hold.aim(target, rate * dt);
+        if self.full > 1.0 {
+            Some(if board.press == 2 { 0x167 } else { 0x166 })
+        } else {
+            None
+        }
+    }
+}
+
+/// The hold's rate (/s) by the hold, early and late (`gp−0x1FDC`, `gp−0x1FD4`).
+const HOLD_RATE_EARLY: [(f32, f32); 4] = [(0.0, 0.2), (0.4, 0.4), (0.6, 0.4), (1.0, 0.2)];
+const HOLD_RATE_LATE: [(f32, f32); 4] = [(0.0, 0.3), (0.4, 1.2), (0.6, 1.2), (1.0, 0.3)];
+
+fn curve(c: &[(f32, f32); 4], x: f32) -> f32 {
+    crate::surface::Curve(*c).at(x)
+}
+
+/// An angle wrapped to ±π.
+fn wrap(a: f32) -> f32 {
+    a - ((a / TAU) + 0.5).floor() * TAU
+}
+
+/// A press anim's clip in `basic.afl` and how it plays: a clip at a time
+/// (s; the in, out and pivot anims scrubbed by a value, the switches played
+/// out), or three clips blended by a value (−1 to 1; the holds).
+pub enum PressClip {
+    At(usize, f32),
+    Blend([usize; 3], f32),
+}
+
+impl Press {
+    /// The clip for the anim on the top layer (update kinds 13–15).
+    pub fn clip(&self) -> PressClip {
+        let p = self.pivot.value.abs().clamp(0.0, 1.0);
+        let d = self.depth.value.clamp(0.0, 1.0);
+        let scrub = |clip: usize, frames: u16, v: f32| PressClip::At(clip, v * f32::from(frames - 1) / 30.0);
+        match self.anim {
+            0x18 => scrub(327, 19, d),
+            0x20 => scrub(336, 23, d),
+            0x19 => scrub(333, 24, 1.0 - d),
+            0x21 => scrub(342, 15, 1.0 - d),
+            0x1C => PressClip::Blend([329, 328, 330], (2.0 * self.hold.value - 1.0).clamp(-1.0, 1.0)),
+            0x24 => PressClip::Blend([339, 337, 338], (2.0 * self.hold.value - 1.0).clamp(-1.0, 1.0)),
+            0x1D => scrub(334, 27, p),
+            0x1E => scrub(335, 27, p),
+            0x25 => scrub(343, 27, 1.0 - p),
+            0x26 => scrub(344, 27, 1.0 - p),
+            0x17 => PressClip::At(325, self.anim_time.min(14.0 / 30.0)),
+            _ => PressClip::At(326, self.anim_time.min(15.0 / 30.0)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::collide::Builder;
+    use glam::Vec3;
+
+    fn flat() -> crate::collide::CollisionWorld {
+        let h = 100_000.0;
+        let mut b = Builder::default();
+        b.add_mesh(&[Vec3::new(-h, -h, 0.0), Vec3::new(h, -h, 0.0), Vec3::new(h, h, 0.0), Vec3::new(-h, h, 0.0)], None, [[0, 1, 2], [0, 2, 3]], 0, 0, 0);
+        b.build(2000.0)
+    }
+
+    #[test]
+    fn a_held_press_scores_and_letting_go_ends_it() {
+        let w = flat();
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        b.vel = Vec3::X * 1000.0;
+        assert!(Press::may_start(&b));
+        let mut p = Press::start(&mut b, true);
+        let mut events = Vec::new();
+        for _ in 0..60 {
+            events.push(p.step(&mut b, [0.0, 0.7], false, 1.0 / 60.0));
+        }
+        assert!(events.contains(&Event::Scoring), "{p:?}");
+        assert_eq!(p.phase, Phase::Hold);
+        let mut ended = false;
+        for _ in 0..240 {
+            if p.step(&mut b, [0.0, 0.0], false, 1.0 / 60.0) == Event::Ended {
+                ended = true;
+                break;
+            }
+        }
+        assert!(ended && b.press == 0, "{p:?}");
+    }
+
+    #[test]
+    fn holding_it_fully_pressed_crashes() {
+        let w = flat();
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        b.vel = Vec3::X * 1000.0;
+        let mut p = Press::start(&mut b, false);
+        let mut crash = None;
+        for _ in 0..600 {
+            if let Event::Crash(a) = p.step(&mut b, [0.0, -1.0], false, 1.0 / 60.0) {
+                crash = Some(a);
+                break;
+            }
+        }
+        assert_eq!(crash, Some(0x167));
+    }
+
+    #[test]
+    fn a_pivot_half_way_round_presses_the_other_end() {
+        let w = flat();
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        b.vel = Vec3::X * 1000.0;
+        let mut p = Press::start(&mut b, true);
+        for _ in 0..40 {
+            p.step(&mut b, [0.0, 0.5], false, 1.0 / 60.0);
+        }
+        assert_eq!(p.phase, Phase::Hold);
+        let flag = b.stance();
+        // The stick swung round to the side and on to the back.
+        let mut pivoted = false;
+        for k in 0..240 {
+            let a = (k as f32 / 60.0).min(1.0) * PI;
+            if p.step(&mut b, [a.sin() * 0.9, a.cos() * 0.9], false, 1.0 / 60.0) == Event::Pivoted {
+                pivoted = true;
+                break;
+            }
+        }
+        assert!(pivoted && b.press == 2, "{p:?}");
+        assert_ne!(b.stance(), flag);
+    }
+}
