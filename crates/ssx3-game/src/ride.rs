@@ -634,6 +634,7 @@ fn hud(ride: Option<Res<Ride>>, mut text: Query<&mut Text, With<Hud>>) {
             let last = match &you.tricks.last {
                 Some(Landing::Clean(points, name)) if *points > 0 => format!("   {name} +{points}"),
                 Some(Landing::Wipeout) => "   WIPEOUT".into(),
+                Some(Landing::Combo(points, tricks)) => format!("   {tricks}-trick combo +{points}"),
                 _ => String::new(),
             };
             format!(

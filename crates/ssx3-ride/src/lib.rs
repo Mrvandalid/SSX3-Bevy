@@ -14,3 +14,4 @@ pub mod rail;
 pub mod surface;
 pub mod sim;
 pub mod trick;
+pub mod trick_name;

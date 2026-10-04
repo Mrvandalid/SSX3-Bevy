@@ -20,13 +20,12 @@
 //! mid-spin turns the board's heading by the spin without the game's spin
 //! on the ground.
 
-use std::f32::consts::{PI, TAU};
-
 use glam::Quat;
 
 use crate::air::{self, AirControls, AirPlay, Prewind, Rotation};
 use crate::board::{Board, Events};
 use crate::surface::STAT;
+use crate::trick_name::{Descriptor, Jump};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrickTuning {
@@ -77,7 +76,7 @@ const TRICKS: [(u32, u32); 81] = {
 };
 
 /// The tricks' names (`0x43CD60`), by id.
-const NAMES: [&str; 81] = [
+pub(crate) const NAMES: [&str; 81] = [
     "", "Combo Grab", "", "Indy", "Method", "Mute", "Stalefish", "Nosegrab", "Tailgrab", "Stiffy", "Chicken Salad", "Lein", "Melancholy", "Seatbelt", "Shifty",
     "Spaghetti", "Stalemasky", "Swiss Cheese", "", "SINFUL Indy", "Method MADNESS", "MUTATION", "FILET O'Stalefish", "NOSEBLEED", "Tail WAG", "IFFY Stiffy",
     "RUBBER Chicken Salad", "MEAN Lein", "GLEEFUL Melancholy", "BUCKLED Seatbelt", "NIFTY Shifty", "MEATBALLED Spaghetti", "FRESH Stalemasky", "RIPE Swiss Cheese",
@@ -374,6 +373,8 @@ pub enum Landing {
     /// Points scored, and the trick's name.
     Clean(u32, String),
     Wipeout,
+    /// A combo paid out: its bonus points and how many tricks it ran to.
+    Combo(u32, u32),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -404,11 +405,20 @@ pub struct Tricks {
     /// on through a tweak, to its end (`trick+0x40`).
     pub held: Option<usize>,
     held_for: Option<f32>,
-    /// Every trick held this jump, by id (bits), and those ended, for the name.
+    /// Every trick held this jump, by id (bits); the first three grabs ended
+    /// (`trick+0x60`, `0x119068`: the same one again in a row counts once);
+    /// the Ubers ended.
     used: u128,
-    order: Vec<usize>,
-    /// The rotation earlier pieces of this jump turned (rad, by axis).
-    banked: [f32; 2],
+    grabs: Vec<usize>,
+    ubers: u8,
+    /// Riding switch when the jump (or its late rotation) started, and a
+    /// late rotation (`trick+0x00`, `+0x08`).
+    switched: bool,
+    late: bool,
+    /// The combo (`trick+0x9C`, `+0xA0`, `+0xA4`): tricks in it, its pot,
+    /// and the seconds left on the ground to keep it going (negative: none).
+    combo: (u32, u32),
+    combo_timer: f32,
     /// The game's trick accumulator (`trick+0x14`): the jump's points /
     /// 10,000, which the meter gains at a clean landing.
     pub acc: f32,
@@ -425,7 +435,7 @@ pub struct Tricks {
     pub rail: f32,
     rail_next: usize,
     /// The last ten tricks landed, for the repeat penalty.
-    history: std::collections::VecDeque<(i32, i32, u128)>,
+    history: std::collections::VecDeque<Descriptor>,
     pub score: u32,
     /// 0 to 1.
     pub meter: f32,
@@ -460,6 +470,7 @@ impl Tricks {
         }
         let takeoff = events.jumped || events.launched;
         if takeoff {
+            self.switched = board.switch;
             let prewind = self.prewind.release();
             self.rotation = Rotation::takeoff(prewind);
             // The takeoff anim by the prewind's direction, at the prewound
@@ -470,7 +481,7 @@ impl Tricks {
         // The air state steps from the tick after the takeoff, and before
         // the touchdown in the game's tick.
         if !takeoff && (!board.grounded || events.landed.is_some()) {
-            self.air_step(input, board.landing.map(|at| at - board.air_time), board.stance(), board.character, dt);
+            self.air_step(input, board, dt);
         }
         let mut landing = events.landed.map(|_| self.land(board, t));
         // A rail scores by its length when it's left (`trick_tick`, the rail term).
@@ -487,8 +498,18 @@ impl Tricks {
             let acc = self.rail * RAIL_ACC;
             let points = points_of(acc) + std::mem::take(&mut self.bonus);
             self.score += points;
+            self.combo_add(points_of(acc));
+            self.combo_timer = self.combo_timer.max(1.5);
             self.meter_add(acc);
             landing = Some(Landing::Clean(points, "Rail".into()));
+        }
+        // The combo's timer runs down on the ground, not on a rail or in the
+        // air (`trick_tick`); when it runs out the combo ends.
+        if landing.is_none() && self.combo_timer >= 0.0 && board.grounded && board.rail.is_none() {
+            self.combo_timer -= dt;
+            if self.combo_timer <= 0.0 {
+                landing = self.combo_end();
+            }
         }
         if board.grounded {
             // The air state's exit fades layer 1 out over 0.33 s.
@@ -499,7 +520,7 @@ impl Tricks {
                     overlay = None;
                 }
             }
-            let keep = (self.prewind, self.score, self.meter, self.last.take(), std::mem::take(&mut self.history), self.level, self.level_timer);
+            let keep = (self.prewind, self.score, self.meter, self.last.take(), std::mem::take(&mut self.history), self.level, self.level_timer, (self.combo, self.combo_timer));
             *self = Tricks {
                 prewind: keep.0,
                 score: keep.1,
@@ -508,6 +529,8 @@ impl Tricks {
                 history: keep.4,
                 level: keep.5,
                 level_timer: keep.6,
+                combo: keep.7.0,
+                combo_timer: keep.7.1,
                 rail,
                 rail_next,
                 overlay,
@@ -525,14 +548,24 @@ impl Tricks {
     /// A step of the air state (`state_air_input`): the grab, the rotation,
     /// the rotation's and the held trick's points, the milestones, the grab
     /// anim playing on.
-    fn air_step(&mut self, input: &TrickInput, landing_in: Option<f32>, stance: bool, character: usize, dt: f32) {
-        self.grab_step(grab_index(input.grabs), input.tweak, character);
+    fn air_step(&mut self, input: &TrickInput, board: &Board, dt: f32) {
+        let (landing_in, stance) = (board.landing.map(|at| at - board.air_time), board.stance());
+        self.grab_step(grab_index(input.grabs), input.tweak, board.character);
         let before = self.rotation.piece;
         let controls = AirControls { spin: digital(input.spin), flip: digital(input.flip), adjust: input.adjust };
         let before = if self.rotation.step(&controls, self.anim.is_some(), dt) {
-            // A new piece (`trick_air_start`): what the last one scored stays.
-            for (b, p) in self.banked.iter_mut().zip(before) {
-                *b += p.abs();
+            // A new rotation (`trick_air_start`): the jump so far goes into
+            // the history, with any named combination's bonus, and with
+            // points already the new one is a late trick: its own stance,
+            // spin, flips and grabs (what the last scored stays).
+            if let Some(mut d) = self.descriptor(before, board, false) {
+                self.acc += d.named_combo() as f32 * 1e-4;
+                self.remember(d);
+            }
+            if self.acc > 0.0 {
+                (self.switched, self.late) = (board.switch, true);
+                self.grabs.clear();
+                (self.held, self.held_for) = (None, None);
             }
             [0.0; 2]
         } else {
@@ -690,10 +723,52 @@ impl Tricks {
         self.used |= 1 << id;
     }
 
-    /// `trick_end` (`0x1197D8`): remembered for the name; the hold stops.
+    /// `trick_end` (`0x1197D8`): remembered for the name (the first three,
+    /// `0x119068`), an Uber counted; the hold stops.
     fn trick_end(&mut self, id: usize) {
-        self.order.push(id);
+        if self.grabs.last() != Some(&id) && self.grabs.len() < 3 {
+            self.grabs.push(id);
+        }
+        if id >= 35 {
+            self.ubers += 1;
+        }
         (self.held, self.held_for, self.hold_next) = (None, None, 0);
+    }
+
+    /// The jump's descriptor (`0x11A8C8`) from a rotation's turn (the trick
+    /// keeps the spin with a goofy rider's sign flipped).
+    fn descriptor(&self, piece: [f32; 2], board: &Board, landed: bool) -> Option<Descriptor> {
+        let spin = if board.goofy { -piece[0] } else { piece[0] };
+        Descriptor::of(&Jump { spin, flip: piece[1], switched: self.switched, late: self.late, landed_switch: landed && board.switch, grabs: &self.grabs })
+    }
+
+    /// Into the last ten (`0x118FF8`).
+    fn remember(&mut self, d: Descriptor) {
+        self.history.push_back(d);
+        if self.history.len() > 10 {
+            self.history.pop_front();
+        }
+    }
+
+    /// A scored landing joins the combo (`0x117638`): its points / (repeats
+    /// + 1), × (tricks + 10) × 0.05 within 0.5–2, go in the pot.
+    fn combo_add(&mut self, points: u32) {
+        if points > 0 {
+            self.combo.0 += 1;
+            let factor = ((self.combo.0 as f32 + 10.0) * 0.05).clamp(0.5, 2.0);
+            self.combo.1 += (points as f32 * factor) as u32;
+            self.combo_timer = -1.0;
+        }
+    }
+
+    /// `trick_combo_end` (`0x117718`): with more than one trick, the pot pays.
+    fn combo_end(&mut self) -> Option<Landing> {
+        let (tricks, pot) = std::mem::take(&mut self.combo);
+        self.combo_timer = -1.0;
+        (tricks > 1 && pot > 0).then(|| {
+            self.score += pot;
+            Landing::Combo(pot, tricks)
+        })
     }
 
     /// A landing (`air_touchdown`, then `trick_sequence_end`, `0x11A228`).
@@ -717,50 +792,33 @@ impl Tricks {
         if board.brake.value == 0.0 && board.vel.dot(board.heading) <= -111.111 {
             board.switch_stance();
         }
-        let piece = self.rotation.piece;
-        let half_turns = ((self.banked[0] + piece[0].abs()) / PI).round() as i32;
-        let flips = ((self.banked[1] + piece[1].abs()) / TAU).round() as i32;
-        let trick = (half_turns * spin.signum() as i32, flips * flip.signum() as i32, self.used);
-        let repeats = if trick == (0, 0, 0) { 0 } else { self.history.iter().filter(|&&h| h == trick).count() as u32 };
-        self.history.push_back(trick);
-        if self.history.len() > 10 {
-            self.history.pop_front();
+        // The named combination's bonus joins the points; the repeats are
+        // counted among the last ten (`trick_repeats`, `0x1190F0`).
+        let mut descriptor = self.descriptor(self.rotation.piece, board, true);
+        let mut repeats = 0;
+        if let Some(d) = &mut descriptor {
+            self.acc += d.named_combo() as f32 * 1e-4;
+            repeats = self.history.iter().filter(|&&h| h == *d).count() as u32;
+            self.remember(*d);
         }
-        let points = points_of(self.acc) / (repeats + 1);
+        let base = points_of(self.acc);
+        let points = base / (repeats + 1);
         let points = points - points % 10 + self.bonus;
         self.score += points;
+        self.combo_add(base / (repeats + 1));
+        if self.acc > 0.0 || self.combo_timer < 0.0 {
+            self.combo_timer = self.combo_timer.max(1.5);
+        }
         // `rider_land_tricks`: each Uber landed raises the trick level, to 10
         // at most, where its timer runs a minute.
-        let ubers = self.order.iter().filter(|&&id| id >= 35).count() as u8;
-        if ubers > 0 && self.level < 10 {
-            self.level += ubers.min(10 - self.level);
+        if self.ubers > 0 && self.level < 10 {
+            self.level += self.ubers.min(10 - self.level);
             if self.level == 10 {
                 self.level_timer = 60.0;
             }
         }
         self.meter_add(self.acc / (repeats + 1) as f32);
-        Landing::Clean(points, self.name(half_turns as u32 * 180, flips as u32, flip > 0.0))
-    }
-
-    /// The game's names: "540", "Backflip", "Indy", "SINFUL Indy", "Springer",
-    /// joined, or "Air" for a plain jump; the last three grabs ended.
-    fn name(&self, degrees: u32, flips: u32, front: bool) -> String {
-        let mut parts = Vec::new();
-        if degrees > 0 {
-            parts.push(degrees.to_string());
-        }
-        if flips > 0 {
-            let kind = if front { "Frontflip" } else { "Backflip" };
-            parts.push(match flips {
-                1 => kind.to_string(),
-                2 => format!("Double {kind}"),
-                3 => format!("Triple {kind}"),
-                n => format!("{n}x {kind}"),
-            });
-        }
-        let start = self.order.len().saturating_sub(3);
-        parts.extend(self.order[start..].iter().map(|&id| NAMES[id].to_string()));
-        if parts.is_empty() { "Air".into() } else { parts.join(" ") }
+        Landing::Clean(points, descriptor.map_or("Air".into(), |d| d.name()))
     }
 
     /// Takes meter for a step of boost (`rider_boost`; none at trick level
@@ -878,7 +936,7 @@ mod tests {
         });
         let Landing::Clean(points, name) = landing else { panic!("{landing:?}") };
         // R1 is Stalefish; a 180 is worth 500, the grab 200 and 400 a second held.
-        assert_eq!(name, "180 Stalefish");
+        assert_eq!(name, "BS 180 Stalefish To Fakie");
         assert!(points >= 700, "{points} points");
         assert!((tricks.meter - points as f32 / 10_000.0).abs() < 0.002, "meter {}", tricks.meter);
     }
@@ -887,7 +945,7 @@ mod tests {
     fn letting_go_turns_on_to_a_clean_landing() {
         // Prewound, held through the takeoff, then let go: the rider finishes the 180.
         let (landing, _, _) = jump(Tricks::default(), RIGHT, |up| if up < 0.05 { RIGHT } else { NONE });
-        assert_eq!(landing, Landing::Clean(500, "180".into()));
+        assert_eq!(landing, Landing::Clean(500, "BS 180 To Fakie".into()));
     }
 
     #[test]
@@ -896,14 +954,14 @@ mod tests {
         // short of the whole turn, but upright.
         let (landing, _, _) = jump(Tricks::default(), DOWN, |up| if up < 0.05 { DOWN } else { NONE });
         let Landing::Clean(points, name) = landing else { panic!("{landing:?}") };
-        assert_eq!(name, "Backflip");
+        assert_eq!(name, "Back Flip");
         assert!((1700..1800).contains(&points), "{points}");
     }
 
     #[test]
     fn a_flip_lands_clean_and_one_held_on_lands_upside_down() {
         let (landing, _, _) = big_air(Tricks::default(), |up| if up < 0.1 { DOWN } else { NONE });
-        assert_eq!(landing, Landing::Clean(1800, "Backflip".into()));
+        assert_eq!(landing, Landing::Clean(1800, "Back Flip".into()));
         // Held on, the flip extends past what the air allows.
         let (landing, _, b) = jump(Tricks::default(), NONE, |_| DOWN);
         assert_eq!(landing, Landing::Wipeout);
@@ -925,7 +983,7 @@ mod tests {
         let method = |from: f32, to: f32| move |up: f32| TrickInput { grabs: if (from..to).contains(&up) { L1 } else { 0 }, ..NONE };
         let (landing, _, _) = big_air(Tricks::default(), method(0.1, 1.0));
         let Landing::Clean(points, name) = landing else { panic!("{landing:?}") };
-        assert_eq!(name, "Method");
+        assert_eq!(name, "Method Air");
         // 200 and 400 a second from the pose (0.45 s in) to the release.
         assert!((350..=400).contains(&points), "{points}");
         // Still held at the landing.
@@ -966,12 +1024,12 @@ mod tests {
         let tweak = |up: f32| TrickInput { grabs: if (0.1..1.5).contains(&up) { R1 } else { 0 }, tweak: (0.7..1.5).contains(&up), ..NONE };
         let (landing, _, _) = big_air(Tricks { meter: 0.9, ..Tricks::default() }, tweak);
         let Landing::Clean(_, name) = landing else { panic!("{landing:?}") };
-        assert_eq!(name, "FILET O'Stalefish");
+        assert_eq!(name, "FILET O'Stalefish Air");
         let level = Tricks { meter: 1.0, level: 1, level_timer: 20.0, ..Tricks::default() };
         let (landing, after, _) = big_air(level.clone(), tweak);
         let Landing::Clean(points, name) = landing else { panic!("{landing:?}") };
         // Moby's first Stalefish Uber at levels up to 4.
-        assert_eq!(name, "Springer");
+        assert_eq!(name, "Springer Air");
         assert!(points > 1000, "{points}");
         // Landing an Uber raises the trick level.
         assert_eq!(after.level, 2);
@@ -1003,11 +1061,24 @@ mod tests {
     }
 
     #[test]
+    fn tricks_landed_in_a_row_make_a_combo() {
+        let mut tricks = Tricks::default();
+        // One trick alone is no combo.
+        tricks.combo_add(500);
+        assert_eq!(tricks.combo_end(), None);
+        // Two in a row pay 0.55 and 0.6 of their points more.
+        tricks.combo_add(500);
+        tricks.combo_add(500);
+        assert_eq!(tricks.combo_end(), Some(Landing::Combo(575, 2)));
+        assert_eq!(tricks.score, 575);
+    }
+
+    #[test]
     fn the_same_trick_again_scores_less() {
         let mut tricks = Tricks::default();
         for expected in [500, 250, 160] {
             let (landing, after, _) = jump(tricks, RIGHT, |up| if up < 0.05 { RIGHT } else { NONE });
-            assert_eq!(landing, Landing::Clean(expected, "180".into()));
+            assert_eq!(landing, Landing::Clean(expected, "BS 180 To Fakie".into()));
             tricks = after;
         }
     }
