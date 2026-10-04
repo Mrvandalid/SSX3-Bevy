@@ -6,9 +6,10 @@
 //! - **Clip**: browse `basic.afl`. Left/Right step a clip, Up/Down ten, Space
 //!   pauses, `,`/`.` step a frame while paused, `[`/`]` halve or double the
 //!   speed, Home restarts the clip.
-//! - **State**: the riding states drive the clip as in a race
-//!   ([`crate::ride::pick_clip`]): hold A/D to lean left/right, Space to
-//!   crouch, toggle J for the air. Clips crossfade as they do riding.
+//! - **State**: the riding states drive the animation as in a race
+//!   ([`crate::ride::pick_motion`]): hold A/D to steer left/right (the lean
+//!   follows as the game's does, at riding speed), Space to crouch, toggle J
+//!   for the air. Clips crossfade as they do riding.
 //!
 //! I toggles the leg IK that holds the feet on the board. The camera orbits
 //! with the right mouse button and zooms with the wheel; 1–4 look from the
@@ -18,7 +19,7 @@ use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
 use bevy::prelude::*;
 
 use crate::Args;
-use crate::rider::{Animation, BoardPose, Clips, Playing, Rider};
+use crate::rider::{Animation, BoardPose, Clips, Lean, Playing, Rider};
 
 pub struct AnimViewerPlugin;
 
@@ -41,11 +42,18 @@ pub struct Viewer {
     pub mode: Mode,
     pub speed: f32,
     pub ik: bool,
-    /// State mode: the lean (−1 left to 1 right, eased towards the keys), crouch and air.
-    pub lean: f32,
+    /// State mode: the stick (−1 left to 1 right), the lean following it,
+    /// seconds not yet stepped (it steps at 60 Hz), crouch and air.
+    pub stick: f32,
+    pub lean: ssx3_ride::lean::Lean,
+    pub unstepped: f32,
     pub crouch: bool,
     pub air: bool,
 }
+
+/// The speed the viewer's lean assumes (cm/s): riding, above the speed that
+/// shrinks the lean.
+const VIEWER_SPEED: f32 = 2000.0;
 
 #[derive(Component)]
 struct ViewerRider;
@@ -86,8 +94,8 @@ pub fn setup(
     ));
     match crate::rider::spawn(commands, meshes, materials, images, bindposes, extracted, rider, Vec3::ZERO, Vec3::Z) {
         Ok((root, _)) => {
-            let start = Playing { clip: args.clip.unwrap_or(0), time: 0.0, looping: true };
-            commands.entity(root).insert((ViewerRider, Clips { current: start, ..Clips::default() }));
+            let start = Playing { clip: args.clip.unwrap_or(0), looping: true, ..Playing::default() };
+            commands.entity(root).insert((ViewerRider, Clips { current: start, ..Clips::default() }, Lean::default()));
         }
         Err(e) => error!("rider {rider}: {e}"),
     }
@@ -108,7 +116,7 @@ pub fn setup(
         Node { position_type: PositionType::Absolute, top: Val::Px(8.0), left: Val::Px(10.0), ..default() },
         ViewerHud,
     ));
-    commands.insert_resource(Viewer { mode: Mode::Clip, speed: 1.0, ik: true, lean: 0.0, crouch: false, air: false });
+    commands.insert_resource(Viewer { mode: Mode::Clip, speed: 1.0, ik: true, stick: 0.0, lean: default(), unstepped: 0.0, crouch: false, air: false });
 }
 
 /// The camera at `o`, looking at the rider's waist. Yaw 0 looks at the toe side.
@@ -123,7 +131,7 @@ fn viewer_input(
     keys: Res<ButtonInput<KeyCode>>,
     viewer: Option<ResMut<Viewer>>,
     anim: Option<ResMut<Animation>>,
-    mut riders: Query<&mut Clips, With<ViewerRider>>,
+    mut riders: Query<(&mut Clips, &mut Lean), With<ViewerRider>>,
 ) {
     let (Some(mut v), Some(mut anim)) = (viewer, anim) else { return };
     if v.mode == Mode::Clip && keys.just_pressed(KeyCode::Space) {
@@ -143,7 +151,7 @@ fn viewer_input(
     if keys.just_pressed(KeyCode::BracketRight) {
         v.speed = (v.speed * 2.0).min(4.0);
     }
-    for mut c in &mut riders {
+    for (mut c, mut lean) in &mut riders {
         match v.mode {
             Mode::Clip => {
                 let step = [(KeyCode::ArrowRight, 1), (KeyCode::ArrowLeft, -1), (KeyCode::ArrowUp, 10), (KeyCode::ArrowDown, -10)]
@@ -153,7 +161,7 @@ fn viewer_input(
                     .sum::<isize>();
                 if step != 0 || keys.just_pressed(KeyCode::Home) {
                     let clip = (c.current.clip as isize + step).rem_euclid(count) as usize;
-                    *c = Clips { current: Playing { clip, time: 0.0, looping: true }, ..Clips::default() };
+                    *c = Clips { current: Playing { clip, looping: true, ..Playing::default() }, ..Clips::default() };
                 }
                 // Frame steps while paused (Space pauses: `speed` 0 keeps the time).
                 let frame = 1.0 / ssx3_formats::rider::afl::FPS;
@@ -163,17 +171,27 @@ fn viewer_input(
                 if keys.just_pressed(KeyCode::Comma) {
                     c.current.time = (c.current.time - frame).max(0.0);
                 }
+                *lean = Lean::default();
             }
             Mode::State => {
-                let target = f32::from(u8::from(keys.pressed(KeyCode::KeyD))) - f32::from(u8::from(keys.pressed(KeyCode::KeyA)));
-                v.lean += (target - v.lean) * (1.0 - (-time.delta_secs() * 4.0).exp());
+                v.stick = f32::from(u8::from(keys.pressed(KeyCode::KeyD))) - f32::from(u8::from(keys.pressed(KeyCode::KeyA)));
                 v.crouch = keys.pressed(KeyCode::Space);
                 if keys.just_pressed(KeyCode::KeyJ) {
                     v.air = !v.air;
                 }
-                // A lean to the right turns right: a clockwise (negative) turn rate.
-                let (clip, fade, looping) = crate::ride::pick_clip(v.air, v.crouch && !v.air, -v.lean * 2.0, false);
-                c.play(clip, looping, fade);
+                v.unstepped += time.delta_secs() * v.speed;
+                while v.unstepped >= ssx3_ride::sim::DT {
+                    v.unstepped -= ssx3_ride::sim::DT;
+                    let (stick, crouch, air) = (v.stick, v.crouch, v.air);
+                    if air {
+                        v.lean.air();
+                    } else {
+                        v.lean.ride(stick, VIEWER_SPEED, crouch);
+                    }
+                }
+                let (motion, fade) = crate::ride::pick_motion(v.air, v.crouch && !v.air);
+                c.start(motion, fade);
+                *lean = Lean { tilt: v.lean.value, anim: v.lean.anim };
             }
         }
     }
@@ -190,7 +208,7 @@ fn plant(
 ) {
     let Some(v) = viewer else { return };
     for (root, rider, mut board) in &mut riders {
-        let lean = if v.mode == Mode::State { v.lean } else { 0.0 };
+        let lean = if v.mode == Mode::State { v.lean.value } else { 0.0 };
         let align = if v.mode == Mode::State && v.air { 0.7 } else { 1.0 };
         let tilt = rider.pose_on_board(&mut board, lean, align, v.ik, &mut transforms);
         let (nose, up) = (Vec3::X, Vec3::Y);
@@ -243,7 +261,13 @@ fn hud(viewer: Option<Res<Viewer>>, anim: Option<Res<Animation>>, riders: Query<
     let name = crate::ride::clip_name(c.current.clip).map_or(String::new(), |n| format!("  ({n})"));
     let state = match v.mode {
         Mode::Clip => "Left/Right clip, Up/Down +/-10, Space pause, ,/. frame, [/] speed, Home restart".to_string(),
-        Mode::State => format!("lean {:+.2}  crouch {}  air {}   (A/D lean, Space crouch, J air)", v.lean, v.crouch, v.air),
+        Mode::State => {
+            let blend = c.current.lean.map_or(String::new(), |clips| {
+                let (a, b, w) = crate::rider::lean_pair(clips, v.lean.anim);
+                format!("   blend {a} {:.0}% + {b} {:.0}%", 100.0 * w, 100.0 * (1.0 - w))
+            });
+            format!("lean {:+.2}  animation lean {:+.2}{blend}  crouch {}  air {}   (A/D steer, Space crouch, J air)", v.lean.value, v.lean.anim, v.crouch, v.air)
+        }
     };
     let fading = c.previous.map_or(String::new(), |p| format!("   fading from {} ({:.0}%)", p.clip, 100.0 * (c.fade / c.fade_time.max(1e-3)).min(1.0)));
     for mut t in &mut text {

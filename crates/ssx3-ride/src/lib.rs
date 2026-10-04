@@ -5,6 +5,7 @@
 
 pub mod board;
 pub mod collide;
+pub mod lean;
 pub mod line;
 pub mod race;
 pub mod rail;

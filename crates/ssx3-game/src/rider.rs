@@ -55,10 +55,14 @@ pub struct Rider {
 /// sit on the board: anim 5, riding.
 pub const SETUP_CLIP: usize = 35;
 
-/// The rider's lean, −1 to 1 (the game's lean input at `Rider+0x1F0`: −1
-/// turning hard left). It tilts the rider about the board's root bone.
+/// The rider's lean, −1 (hard left) to 1, as `ssx3_ride::lean` keeps it:
+/// `tilt` (the game's `Rider+0x1F0`) tilts the rider about the board's root
+/// bone, and `anim` (`+0x1FC`, trailing it) picks the blend of carving clips.
 #[derive(Component, Default, Clone, Copy)]
-pub struct Lean(pub f32);
+pub struct Lean {
+    pub tilt: f32,
+    pub anim: f32,
+}
 
 /// Degrees of tilt per unit of lean, and the sideways shift per unit (cm,
 /// times the model's scale), from `rider_lean` (`docs/code/rider.md`).
@@ -92,10 +96,12 @@ impl BoardPose {
         (self.root.0 + self.root.1 * self.child.0, self.root.1 * self.child.1)
     }
 
+    /// Blended as the game's blender does: translations lerped, rotations
+    /// by normalised lerp the short way round.
     pub fn blend(&self, other: &BoardPose, w: f32) -> BoardPose {
         BoardPose {
-            root: (self.root.0.lerp(other.root.0, w), self.root.1.slerp(other.root.1, w)),
-            child: (self.child.0.lerp(other.child.0, w), self.child.1.slerp(other.child.1, w)),
+            root: (self.root.0.lerp(other.root.0, w), self.root.1.lerp(other.root.1, w)),
+            child: (self.child.0.lerp(other.child.0, w), self.child.1.lerp(other.child.1, w)),
         }
     }
 
@@ -434,7 +440,7 @@ pub struct Animation {
     pub paused: bool,
 }
 
-/// A rider's own clips while riding (`crate::ride` picks them): what plays,
+/// A rider's own animation while riding (`crate::ride` picks it): what plays,
 /// and what it is fading from. Riders without one play [`Animation`]'s clip.
 #[derive(Component, Default)]
 pub struct Clips {
@@ -445,50 +451,153 @@ pub struct Clips {
     pub fade_time: f32,
 }
 
+/// What a rider plays: one clip, or a lean blend of five.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Motion {
+    Clip { clip: usize, looping: bool },
+    /// The game's update kind 4 (`docs/code/anim.md`): five clips from hard
+    /// left to hard right, two neighbours blended by the animation's lean ([`lean_pair`]).
+    Lean([usize; 5]),
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Playing {
+    /// The clip, or for a lean blend its sub-clip 0, whose time `time` is.
     pub clip: usize,
     /// Seconds since it started.
     pub time: f32,
     /// Loops, or holds its last frame.
     pub looping: bool,
+    /// The lean blend's five clips, if it is one.
+    pub lean: Option<[usize; 5]>,
 }
 
 impl Clips {
-    /// Starts `clip`, crossfading over `fade_time` seconds; nothing if it's already playing.
-    pub fn play(&mut self, clip: usize, looping: bool, fade_time: f32) {
-        if self.current.clip == clip {
+    /// Starts `motion`, crossfading over `fade_time` seconds; nothing if it's already playing.
+    pub fn start(&mut self, motion: Motion, fade_time: f32) {
+        let next = match motion {
+            Motion::Clip { clip, looping } => Playing { clip, time: 0.0, looping, lean: None },
+            Motion::Lean(clips) => Playing { clip: clips[2], time: 0.0, looping: true, lean: Some(clips) },
+        };
+        let same = match next.lean {
+            Some(_) => self.current.lean == next.lean,
+            None => self.current.lean.is_none() && self.current.clip == next.clip,
+        };
+        if same {
             return;
         }
         self.previous = Some(self.current);
-        self.current = Playing { clip, time: 0.0, looping };
+        self.current = next;
         self.fade = 0.0;
         self.fade_time = fade_time;
     }
 }
 
+/// Update kind 4 (`0x103E28`): the two neighbouring clips of five (hard left
+/// … hard right) for the animation's lean `p`, −1 to 1, as (sub-clip 0,
+/// sub-clip 1, sub-clip 0's weight). Sub-clip 1 weighs the rest.
+pub fn lean_pair(c: [usize; 5], p: f32) -> (usize, usize, f32) {
+    if p > 0.5 {
+        (c[4], c[3], 2.0 * (p - 0.5))
+    } else if p > 0.0 {
+        (c[3], c[2], 2.0 * p)
+    } else if p > -0.5 {
+        (c[2], c[1], 2.0 * p + 1.0)
+    } else {
+        (c[1], c[0], 2.0 * (p + 1.0))
+    }
+}
+
+/// A clip's length in seconds as the game counts it: its loop period, from
+/// the first frame to the last.
+fn clip_length(bank: &afl::Bank, clip: usize) -> f32 {
+    bank.clips.get(clip).map_or(1.0, |c| f32::from(c.frames.max(2) - 1) / afl::FPS)
+}
+
+/// Advances `p` by `dt` seconds. For a lean blend, sub-clip 0 changes with
+/// the lean, keeping its phase (`0x103E28`).
+fn advance(bank: &afl::Bank, p: &mut Playing, dt: f32, lean: f32) {
+    if let Some(clips) = p.lean {
+        let (first, _, _) = lean_pair(clips, lean);
+        if first != p.clip {
+            p.time *= clip_length(bank, first) / clip_length(bank, p.clip);
+            p.clip = first;
+        }
+    }
+    p.time += dt;
+}
+
 /// A clip's frame at `time` seconds, looped or held at its end.
-fn frame_at(bank: &afl::Bank, p: &Playing) -> Option<f32> {
-    let c = bank.clips.get(p.clip)?;
-    let frames = f32::from(c.frames.max(1));
-    let frame = p.time * afl::FPS;
-    Some(if p.looping { frame % frames } else { frame.min(frames - 1.0) })
+fn frame_at(bank: &afl::Bank, clip: usize, time: f32, looping: bool) -> Option<f32> {
+    let c = bank.clips.get(clip)?;
+    let last = f32::from(c.frames.max(1) - 1);
+    let frame = time * afl::FPS;
+    Some(if looping && last > 0.0 { frame.rem_euclid(last) } else { frame.min(last) })
 }
 
-/// A clip's skeleton channel at `time` seconds, looped or held at its end.
-fn sample(bank: &afl::Bank, p: &Playing) -> Option<Vec<f32>> {
-    bank.sample(p.clip, 0, frame_at(bank, p)?).ok()
+/// A pose from the clips: the hips' translation (cm), each joint's rotation,
+/// and the board bones.
+#[derive(Clone)]
+struct Pose {
+    hips: Vec3,
+    rotations: Vec<Quat>,
+    board: BoardPose,
 }
 
-/// The channel driving model part `part` at `time` seconds, if the clip has one.
-fn sample_part(bank: &afl::Bank, p: &Playing, part: u8) -> Option<Vec<f32>> {
-    bank.sample_part(p.clip, part, frame_at(bank, p)?)
+impl Pose {
+    /// Blended as the game's blender does (`anim_blend`): translations
+    /// lerped, rotations by normalised lerp the short way round.
+    fn blend(&self, other: &Pose, w: f32) -> Pose {
+        Pose {
+            hips: self.hips.lerp(other.hips, w),
+            rotations: self.rotations.iter().zip(&other.rotations).map(|(a, b)| a.lerp(*b, w)).collect(),
+            board: self.board.blend(&other.board, w),
+        }
+    }
 }
+
+/// One clip's pose at `frame`: its body channel and its board channel (part 1).
+fn clip_pose(bank: &afl::Bank, rider: &Rider, clip: usize, frame: f32) -> Option<Pose> {
+    let v = bank.sample(clip, 0, frame).ok()?;
+    if v.len() < 3 + 3 * rider.joints.len() {
+        return None;
+    }
+    let rotations = (0..rider.joints.len())
+        .map(|i| {
+            let [x, y, z, w] = afl::quaternion([v[3 + 3 * i], v[4 + 3 * i], v[5 + 3 * i]]);
+            Quat::from_xyzw(x, y, z, w)
+        })
+        .collect();
+    let board = BoardPose::from_values(bank.sample_part(clip, 1, frame).as_deref(), &rider.board_bind);
+    Some(Pose { hips: Vec3::new(v[0], v[1], v[2]), rotations, board })
+}
+
+/// What `p` shows now. A lean blend samples sub-clip 0 at its time and
+/// sub-clip 1 at the same phase of its own length, and weighs them as the
+/// blender does: below 0.03 counts as 0 and from 0.97 as 1.
+fn playing_pose(bank: &afl::Bank, rider: &Rider, p: &Playing, lean: f32) -> Option<Pose> {
+    let Some(clips) = p.lean else {
+        return clip_pose(bank, rider, p.clip, frame_at(bank, p.clip, p.time, p.looping)?);
+    };
+    let (first, second, w) = lean_pair(clips, lean);
+    let snap = |w: f32| if w < 0.03 { 0.0 } else if w >= 0.97 { 1.0 } else { w };
+    let (w0, w1) = (snap(w), snap(1.0 - w));
+    let phase = (p.time / clip_length(bank, first)).rem_euclid(1.0);
+    let a = clip_pose(bank, rider, first, phase * clip_length(bank, first) * afl::FPS)?;
+    if w1 == 0.0 {
+        return Some(a);
+    }
+    let b = clip_pose(bank, rider, second, phase * clip_length(bank, second) * afl::FPS)?;
+    Some(a.blend(&b, w1 / (w0 + w1)))
+}
+
+/// What [`animate`] reads and writes for each rider.
+type Animated = (&'static Rider, Option<&'static mut Clips>, Option<&'static mut BoardPose>, Option<&'static Lean>);
 
 /// Samples the current clip's skeleton channel and poses every rider: hip
 /// translation (cm) from the first three values, then a rotation per bone.
-/// A rider with [`Clips`] plays its own, crossfading between them (rotations
-/// slerped, the hips lerped). While riding, the arrows and Space steer and
+/// A rider with [`Clips`] plays its own, crossfading between them as the
+/// game's blender does. While riding, the arrows and Space steer and
 /// jump, so `,`/`.` step clips and P pauses.
 pub fn animate(
     time: Res<Time>,
@@ -496,7 +605,7 @@ pub fn animate(
     riding: Option<Res<crate::ride::Ride>>,
     viewer: Option<Res<crate::anim_viewer::Viewer>>,
     anim: Option<ResMut<Animation>>,
-    mut riders: Query<(&Rider, Option<&mut Clips>, Option<&mut BoardPose>)>,
+    mut riders: Query<Animated>,
     mut joints: Query<&mut Transform>,
 ) {
     let Some(mut anim) = anim else { return };
@@ -529,54 +638,39 @@ pub fn animate(
     }
     let dt = if *paused { 0.0 } else { time.delta_secs() * viewer.as_ref().map_or(1.0, |v| v.speed) };
     *elapsed += dt;
-    let global = Playing { clip: (*clip).min(count.saturating_sub(1)), time: *elapsed, looping: true };
-    let global_values = sample(&bank, &global);
-    for (rider, clips, board) in &mut riders {
-        // This rider's pose, and the one it fades from with the weight of the new one.
-        let mut board_pose = None;
-        let (values, from) = match clips {
+    let global = (*clip).min(count.saturating_sub(1));
+    let global_frame = frame_at(&bank, global, *elapsed, true);
+    for (rider, clips, board, lean) in &mut riders {
+        let lean = lean.map_or(0.0, |l| l.anim);
+        let pose = match clips {
             Some(mut c) => {
-                c.current.time += dt;
+                advance(&bank, &mut c.current, dt, lean);
                 c.fade += dt;
                 if let Some(p) = c.previous.as_mut() {
-                    p.time += dt;
+                    advance(&bank, p, dt, lean);
                 }
                 if c.fade >= c.fade_time {
                     c.previous = None;
                 }
+                // Crossfading from the previous motion, blended the same way.
                 let weight = if c.fade_time > 0.0 { (c.fade / c.fade_time).clamp(0.0, 1.0) } else { 1.0 };
-                // The board bones, from each clip's part-1 channel, faded the same way.
-                let pose_of = |p: &Playing| BoardPose::from_values(sample_part(&bank, p, 1).as_deref(), &rider.board_bind);
-                let now = pose_of(&c.current);
-                board_pose = Some(c.previous.map_or(now, |p| pose_of(&p).blend(&now, weight)));
-                (sample(&bank, &c.current), c.previous.and_then(|p| sample(&bank, &p)).map(|v| (v, weight)))
+                let now = playing_pose(&bank, rider, &c.current, lean);
+                match (c.previous.and_then(|p| playing_pose(&bank, rider, &p, lean)), now) {
+                    (Some(old), Some(now)) => Some(old.blend(&now, weight)),
+                    (_, now) => now,
+                }
             }
-            None => (global_values.clone(), None),
+            None => global_frame.and_then(|f| clip_pose(&bank, rider, global, f)),
         };
-        if let (Some(mut b), Some(pose)) = (board, board_pose) {
-            *b = pose;
+        let Some(pose) = pose else { continue };
+        if let Some(mut b) = board {
+            *b = pose.board;
         }
-        let Some(values) = values else { continue };
-        if values.len() < 3 + 3 * rider.joints.len() {
-            continue;
-        }
-        let rotation = |v: &[f32], i: usize| {
-            let [x, y, z, w] = afl::quaternion([v[3 + 3 * i], v[4 + 3 * i], v[5 + 3 * i]]);
-            Quat::from_xyzw(x, y, z, w)
-        };
         for (i, &joint) in rider.joints.iter().enumerate() {
             let Ok(mut t) = joints.get_mut(joint) else { continue };
-            let mut r = rotation(&values, i);
-            let mut hips = Vec3::new(values[0], values[1], values[2]);
-            if let Some((old, w)) = &from
-                && old.len() >= values.len()
-            {
-                r = rotation(old, i).slerp(r, *w);
-                hips = Vec3::new(old[0], old[1], old[2]).lerp(hips, *w);
-            }
-            t.rotation = r;
+            t.rotation = pose.rotations[i];
             if i == 0 {
-                t.translation = hips;
+                t.translation = pose.hips;
             }
         }
     }

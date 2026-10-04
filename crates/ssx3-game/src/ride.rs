@@ -32,7 +32,7 @@ use ssx3_ride::trick::{L1, L2, Landing, R1, R2, TrickInput, Tricks};
 
 use crate::Args;
 use crate::flycam::FlyCam;
-use crate::rider::{BoardPose, Clips, Lean, Rider};
+use crate::rider::{BoardPose, Clips, Lean, Motion, Rider};
 
 pub struct RidePlugin;
 
@@ -44,48 +44,31 @@ pub struct RidePlugin;
 /// blend times from the anim records at `0x446590` (+0x10). Whether a clip
 /// loops isn't decoded: riding and carving loop, the crouch and the air hold.
 pub mod clips {
-    /// Anim 5: riding straight (100 frames).
-    pub const RIDE: (usize, f32, bool) = (35, 0.23, true);
-    /// Carving: the riding loop's four lean clips (75 frames each, right after
-    /// clip 35; anim 5's record counts 4). Seen in the animation viewer: 36
-    /// leans back on the heel edge, 37 harder; 38 bends over the toe edge, 39
-    /// harder. Their hashes pair up the same way (0x06b8f0f3, 0x06bbf0f3,
-    /// 0x06b8fe73, 0x06bbfe73). The game probably blends them by lean; the
-    /// port switches by turn rate. Turning left in a regular stance is the heel edge.
-    pub const HEEL_CARVE: (usize, f32, bool) = (36, 0.23, true);
-    pub const HEEL_CARVE_HARD: (usize, f32, bool) = (37, 0.23, true);
-    pub const TOE_CARVE: (usize, f32, bool) = (38, 0.23, true);
-    pub const TOE_CARVE_HARD: (usize, f32, bool) = (39, 0.23, true);
+    use crate::rider::Motion;
+
+    /// Anim 5, riding, with its default crossfade (s). It is the game's update
+    /// kind 4, a lean blend of five clips (`docs/code/anim.md`): 35 straight,
+    /// 36 and 37 leaning left (back on the heel edge in a regular stance), 38
+    /// and 39 leaning right (over the toes). The five are the anim's indices
+    /// 9, 8, 5, 6, 7 through the game's index → clip table in memory.
+    pub const RIDE: (Motion, f32) = (Motion::Lean([37, 36, 35, 38, 39]), 0.23);
     /// Anim 245: crouching, charging an ollie (41 frames).
-    pub const CROUCH: (usize, f32, bool) = (73, 0.23, false);
+    pub const CROUCH: (Motion, f32) = (Motion::Clip { clip: 73, looping: false }, 0.23);
     /// Anim 268: in the air (19 frames).
-    pub const AIR: (usize, f32, bool) = (96, 0.1, false);
+    pub const AIR: (Motion, f32) = (Motion::Clip { clip: 96, looping: false }, 0.1);
 }
 
-/// The board turning faster than this (rad/s) plays a carve, and faster than
-/// the second a hard one (full lock turns 2.1–3.1 rad/s).
-const CARVE_RATE: f32 = 0.8;
-const HARD_CARVE_RATE: f32 = 1.8;
 /// Air shorter than this (s) keeps the ground clip: small bumps don't jump.
 const AIR_CLIP_AFTER: f32 = 0.15;
 
-/// The clip for a rider's state: the air, the crouch while charging an ollie,
-/// a carve while turning faster than [`CARVE_RATE`] (`turn` in rad/s,
-/// counter-clockwise positive, a left turn), otherwise riding. Riding and the
+/// The motion for a rider's state: the air, the crouch while charging an
+/// ollie, otherwise riding (whose lean blend carves). Riding and the
 /// animation viewer both use it.
-pub fn pick_clip(air: bool, crouch: bool, turn: f32, on_rail: bool) -> (usize, f32, bool) {
+pub fn pick_motion(air: bool, crouch: bool) -> (Motion, f32) {
     if air {
         clips::AIR
     } else if crouch {
         clips::CROUCH
-    } else if !on_rail && turn > HARD_CARVE_RATE {
-        clips::HEEL_CARVE_HARD
-    } else if !on_rail && turn > CARVE_RATE {
-        clips::HEEL_CARVE
-    } else if !on_rail && turn < -HARD_CARVE_RATE {
-        clips::TOE_CARVE_HARD
-    } else if !on_rail && turn < -CARVE_RATE {
-        clips::TOE_CARVE
     } else {
         clips::RIDE
     }
@@ -94,13 +77,13 @@ pub fn pick_clip(air: bool, crouch: bool, turn: f32, on_rail: bool) -> (usize, f
 /// A name for the clips riding uses, for the viewer.
 pub fn clip_name(clip: usize) -> Option<&'static str> {
     [
-        (clips::RIDE.0, "riding"),
-        (clips::CROUCH.0, "crouch"),
-        (clips::AIR.0, "air"),
-        (clips::HEEL_CARVE.0, "heel carve"),
-        (clips::HEEL_CARVE_HARD.0, "hard heel carve"),
-        (clips::TOE_CARVE.0, "toe carve"),
-        (clips::TOE_CARVE_HARD.0, "hard toe carve"),
+        (35, "riding"),
+        (36, "leaning left"),
+        (37, "leaning hard left"),
+        (38, "leaning right"),
+        (39, "leaning hard right"),
+        (73, "crouch"),
+        (96, "air"),
         (151, "landing"),
     ]
         .iter()
@@ -108,24 +91,17 @@ pub fn clip_name(clip: usize) -> Option<&'static str> {
         .map(|(_, n)| *n)
 }
 
-/// Picks every rider's clip from its board ([`pick_clip`]): the turn rate comes
-/// from the heading, so it works for the AI too.
-fn choose_clips(time: Res<Time>, ride: Option<Res<Ride>>, mut riders: Query<(&RacerIndex, &mut Clips, Option<&mut Lean>)>, mut turn: Local<Vec<f32>>) {
+/// Picks every rider's motion from its board ([`pick_motion`]) and hands it
+/// the lean the race keeps (`ssx3_ride::lean`), the AI's as well as yours.
+fn choose_clips(ride: Option<Res<Ride>>, mut riders: Query<(&RacerIndex, &mut Clips, Option<&mut Lean>)>) {
     let Some(ride) = ride else { return };
-    turn.resize(ride.race.racers.len(), 0.0);
-    let k = 1.0 - (-time.delta_secs() * 8.0).exp();
     for (index, mut c, lean) in &mut riders {
-        let (b, prev) = (&ride.race.racers[index.0].board, &ride.prev[index.0]);
-        // Turn rate about world up, counter-clockwise positive (a left turn).
-        let (a, h) = (prev.heading.truncate(), b.heading.truncate());
-        let rate = if a.length_squared() > 1e-6 && h.length_squared() > 1e-6 { a.angle_to(h) / sim::DT } else { 0.0 };
-        turn[index.0] += (rate - turn[index.0]) * k;
-        let (clip, fade, looping) = pick_clip(!b.grounded && b.air_time > AIR_CLIP_AFTER, b.grounded && b.charge > 0.0, turn[index.0], b.rail.is_some());
-        c.play(clip, looping, fade);
-        // The lean follows the turn: −1 at a full-lock left turn (2.1 rad/s at speed).
-        // What drives the game's lean input isn't read yet.
+        let r = &ride.race.racers[index.0];
+        let b = &r.board;
+        let (motion, fade) = pick_motion(!b.grounded && b.air_time > AIR_CLIP_AFTER, b.grounded && b.charge > 0.0);
+        c.start(motion, fade);
         if let Some(mut l) = lean {
-            l.0 = (-turn[index.0] / 2.1).clamp(-1.0, 1.0);
+            *l = Lean { tilt: r.lean.value, anim: r.lean.anim };
         }
     }
 }
@@ -455,7 +431,7 @@ fn place_visuals(
         // rider about the board's root bone and shifts it sideways; the board
         // bones come from the clip, aligned to the ground (weight 1 on the
         // ground, 0.7 in the air as in the RAM snapshots); the legs reach the board by IK.
-        let lean = lean.map_or(0.0, |l| l.0);
+        let lean = lean.map_or(0.0, |l| l.tilt);
         let align = if ride.race.racers[index.0].board.grounded { 1.0 } else { 0.7 };
         let tilt = rider.pose_on_board(&mut board, lean, align, true, &mut transforms);
         let shift = -side * (0.01 * SCALE * crate::rider::LEAN_SHIFT * lean);

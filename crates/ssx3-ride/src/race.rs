@@ -10,6 +10,7 @@
 
 use crate::board::{Board, Input, Tuning};
 use crate::collide::{CollisionWorld, RESET};
+use crate::lean::Lean;
 use crate::line::{Autopilot, Course};
 use crate::sim::DT;
 use crate::trick::{Landing, TrickInput, TrickTuning, Tricks};
@@ -46,6 +47,8 @@ pub struct Racer {
     pub finished: Option<f32>,
     pub resets: usize,
     pub tricks: Tricks,
+    /// The rider's lean, for the pose (`crate::lean`).
+    pub lean: Lean,
     slow: f32,
     lost: f32,
 }
@@ -91,7 +94,7 @@ impl Race {
                 pilot.offset = LANES[k % LANES.len()];
                 Control::Ai(pilot)
             };
-            racers.push(Racer { board, control, progress: 0.0, finished: None, resets: 0, tricks: Tricks::default(), slow: 0.0, lost: 0.0 });
+            racers.push(Racer { board, control, progress: 0.0, finished: None, resets: 0, tricks: Tricks::default(), lean: Lean::default(), slow: 0.0, lost: 0.0 });
         }
         Race { course, tuning, trick_tuning: TrickTuning::default(), pacing: Pacing::default(), racers, clock: -countdown }
     }
@@ -148,6 +151,11 @@ impl Race {
                 }
             };
             let events = r.board.step(&input, world, &self.tuning, DT);
+            if r.board.grounded || r.board.rail.is_some() {
+                r.lean.ride(input.steer, r.board.speed(), r.board.charge > 0.0);
+            } else {
+                r.lean.air();
+            }
             if let Some(landing) = r.tricks.step(&mut r.board, &events, &trick_input, &self.trick_tuning, DT) {
                 ev.landings.push((k, landing));
             }
@@ -166,6 +174,7 @@ impl Race {
                 let s = (r.progress + 500.0).min(self.course.line.length());
                 r.board = crate::sim::place(world, &self.course.line, s, 1000.0);
                 r.progress = s;
+                r.lean = Lean::default();
                 if let Control::Ai(p) = &mut r.control {
                     p.s = s;
                 }

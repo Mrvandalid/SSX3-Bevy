@@ -12,9 +12,12 @@ The object behind each rider (player and AI); the physics record (`docs/tuning/b
 | +0x150 | flag: board bones reset to rest, root from +0x130/+0x140 |
 | +0x160…+0x19F | the rider's world matrix, written at the end of `rider_pose` |
 | +0x1A0, +0x1B0, +0x1C0, +0x1D0, +0x1E0 | the physics record: side, forward, up, position, velocity (`docs/tuning/board.md` §3) |
-| +0x1F0 | lean input b: 45° per unit about the root's Y (forward) axis; −1 turning left in the snapshots, 0.36 turning right |
-| +0x208 | lean input a: 30° per unit about X (side) |
-| +0x214 | dead zone for both: 2·|+0x214| is subtracted from |a| and |b| |
+| +0x1F0…+0x2D3 | **smoothed values**, 19 of them, 12 bytes each: (value, rate, target). Every step `rider_smooth_values` moves each value toward its target by at most its rate. The ones known: |
+| +0x1F0 | the **lean**, −1 hard left to 1 hard right: aimed at the stick by `rider_aim_lean`; tilts the rider 45° per unit about the root's Y (forward) axis (`rider_lean`) |
+| +0x1FC | the **animation lean**: aimed at +0x1F0 at 1/30 per step while riding (`state_ride_input`); the blend value of the riding anims (`docs/code/anim.md`, *Update kinds*) |
+| +0x208 | lean a: 30° per unit about X (side) (`rider_lean`) |
+| +0x214 | a stick value aimed by `rider_aim_crouch`'s second argument; with it non-zero the riding state plays ids 0xB–0xD; `rider_lean` subtracts 2·|+0x214| from |a| and |b| |
+| +0x220 | the **crouch** (tuck): aimed by `rider_aim_crouch`; riding plays ids 6–8 instead of 5 when it exceeds (1 − |lean|)/2 |
 | +0x250 | another rotation about X, 45° per unit |
 | +0x2BC | board ground-alignment weight (1.0 riding and crouching, 0.7 in the air, 0.25 or 0 just after landing in the snapshots) |
 | +0x2C8 | root shift along the root's Z, cm (3.5 crouching, 0 otherwise in the snapshots) |
@@ -26,6 +29,8 @@ The object behind each rider (player and AI); the physics record (`docs/tuning/b
 | +0x3B0 | a vector the root moves along by 45 × model scale × +0x1F0 (`rider_lean`) |
 | +0x280 | a signed value compared with ±0.5 when choosing anims (`0x131428`): likely the lean |
 | +0x364 | the style mask for anim variants: one bit per character (set in setup from the character index: 0→1, 1→4, 2→0x20, 3→2, 4→8, 5→0x100, 6→0x200, 7→0x80, 8→0x10, 9→0x40) |
+| +0x438 | a sub-state; in 2, 3 or 0xD the lean's rate is × 0.756 (`rider_aim_lean`) |
+| +0x77C | the state machine: the current state at +0xDE4 (`rider_set_state`) |
 | +0x780 | the model (`RiderModel`, built by `0x30D1E0`) |
 | +0x784 | the animation controller (`RiderAnim`) |
 | +0x788 | the `AirPredictor` (`0x113138`) |
@@ -60,6 +65,19 @@ The object behind each rider (player and AI); the physics record (`docs/tuning/b
 | `0x11EB98` | `rider_pose` | read | **The pose, every frame.** (1) Root = (+0x110, +0x120), adjusted by `rider_lean`; if state 5, `0x134DD0`. (2) If state ≠ 0xD and +0x2C8 ≠ 0: root position += root rotation ⊗ (0, 0, +0x2C8). (3) If +0x150: both board bones' locals reset to rest (translation 0, rotation identity), root rotation from +0x130/+0x140. (4) Forward kinematics from the root (`0x30FF28`). (5) If +0x2BC ≠ 0: the **board's ground alignment**. X = `board_rootg`'s world X axis, n = +0x390, θ = the angle between them (through asin of |n × X|); rotate `board_rootg` about n × X by +0x2BC·(90° − θ), so at weight 1 the board's long axis lies in the ground plane. If +0x31C > 0, move `board_rootg` along +0x370 by +0x31C·+0x2BC. Recompute `board_childg`'s world transform from its local. (6) If state ≠ 0xD and +0x318 ≠ 0: **leg IK** (`rider_leg_ik`) for each leg, to `board_childg`'s world transform combined with the setup offsets. (7) Write the world matrix (+0x160…). |
 | `0x11FA10` | `rider_lean` | read | The root's lean. a = sign(+0x208)·max(0, |+0x208| − 2|+0x214|), b likewise from +0x1F0. If either is non-zero: root position += root rotation ⊗ p (p = `board_rootg`'s local translation × model scale), rotate the root by a·30° about X then b·45° about Y (both applied on the right, in the root's own frame), and move back by root rotation ⊗ (−p). So the rider tilts about the board's root bone. Then if +0x250 ≠ 0, rotate by +0x250·45° about X. Finally root position += +0x3B0 · (model scale × +0x1F0 × 45). |
 | `0x11F3D8` | `rider_leg_ik` | read | Two-bone leg IK on world transforms, `(weight, rider, [thigh, shin, foot], target)`. Foot = target (position and rotation; at weight < 1 moved part way, rotation through `0x31B778`). l₁ = the shin's local X translation × model scale, l₂ = the foot's. c = (d² − l₁² − l₂²)/(2 l₁ l₂), d = |foot − thigh|, clamped to ±1. Shin rotation = thigh rotation · rotZ(asin(c) − 90°) (that is −acos(c) about the thigh's local Z). Knee = thigh position + thigh rotation ⊗ (l₁, 0, 0); the foot this gives = knee + shin rotation ⊗ (l₂, 0, 0). The thigh is swung by the smallest rotation taking that foot's direction from the hip onto the target's (axis = a × b of the unit directions, angle asin|a × b|, skipped below 1e−5), applied on the left. Then shin rotation and position are recomputed. So the knee bends in the plane the animated thigh defines. |
+| `0x111538` | `rider_set_state` | read | `(machine, state)`: leaves the current state (`0x111578`), stores the new one at `+0xDE4` and enters it (`rider_state_enter`). |
+| `0x111630` | `rider_state_enter` | read | Calls the new state's entry function with its state object (at `machine + offset`): 0 riding `0x131608` (+0x1C0), 1 `0x12FC60`, 2 crouch `0x12E980`, 4 `0x12F620`, 5 air `0x133128`, 6 `0x12BE20`, 7 `0x131D08`, 8 `0x12CA30`, 9 `0x12F230`, 10 `0x12C5C8`, 0xB `0x1328B0`, 0xC `0x136268`. The snapshots show 0 riding, 2 charging an ollie, 4 just after landing, 5 in the air. |
+| `0x131620` | `state_ride_input` | read | **The riding state's input step.** Stick values are 6-bit signed fields of the pad word, /31. The lean's target is the stick, held within ±0.5 while a jump charges; then `rider_aim_lean`, and `rider_aim_crouch` with the tuck. Then the anim: with +0x214 zero, +0x1FC is aimed at +0x1F0 at 1/30 per step, and the id is 5 (riding), or 8, 7 or 6 when the crouch +0x220 exceeds (1 − |lean|)/2 (8 if +0x2FC > 0; else 7, or 6 from 1,666.7 cm/s outside sub-states 2–3). Below 833.3 cm/s it plays 0x16 (with the tuck, or with |lean| > 0.2). If |+0x1FC| > 0.6 and |+0x3B8| > 0.7 it may play 0x10 or 0x11 (a coin toss, by the lean's side). With +0x214 non-zero: +0x1FC aimed at 0, ids 0xB–0xD. During landings (category 10) +0x1FC is aimed at 0. |
+| `0x113E80` | `rider_aim_lean` | read | `(lean, rider)`: below 694.54 cm/s the lean is scaled by speed / 694.54. Target +0x1F8 = lean; rate +0x1F4 = clamp(12.0024 × |lean − +0x1F0|, 0.1, 14.0012) / 60, × 0.756 in sub-states 2, 3 and 0xD. Called every step, so the lean closes about a fifth of the gap per step. |
+| `0x113F88` | `rider_aim_crouch` | read | `(crouch, stick, rider)`: aims +0x220 at the crouch (rate ∝ the gap, or a floor) and +0x214 at the stick (sign-adjusted by the lean, rate ∝ the gap within [floor, 1]); either is dropped while the other is active. |
+| `0x1211F8` | `rider_smooth_values` | read | Calls `rider_cloth_flap`, then moves each of the 19 smoothed values (+0x1F0 … +0x2C8) toward its target by at most its rate, landing on it when within reach. |
+| `0x120378` | `rider_cloth_flap` | read | Clothes and hair: sets the playback rate of layers 3–5 from the rider's speed through the air, clamp(speed / constant, 0.5, 2); for the rider whose turn it is (frame count mod 6), picks the layer 3/4/5 flap anims (ids 0x19B–0x1AF) by the wind direction in the head's, middlespine's and hips' frames. |
+| `0x123640` | `rider_reset_for_run` | read | At a run's start: plays anim 5, places the rider at the start, clears the smoothed values. |
+| `0x12E9B8` | `state_crouch_input` | read | The ollie-charging state's input: the lean's target is the stick within ±0.5; on release, the jump. Also aims +0x2AC and +0x2B8 at −1/0/1 from two more stick fields. |
+| `0x12C678` | `state_10_input` | skim | State 10's input: plays ids 0x15, 0xB and 4; aims +0x1FC at +0x1F0 at 1/30 per step. |
+| `0x12F730` | — | skim | An input step aiming the lean straight at the stick (or 0) with ids 9, 10 and 0x11F: probably state 4's. |
+| `0x132A30` | — | skim | Leaving the ground (state 0xB?): applies `rider_lean` to the root (+0x110), then zeroes the lean (+0x1F0, its rate and target). |
+| `0x115168` | — | skim | Negates the lean and its neighbours (+0x1F0 … +0x21C, +0x280): switching stance. |
 | `0x31BBF0` | — | read (by use) | asin. `0x31B918` gives sin and cos of an angle (used with half angles to build quaternions). |
 | `0x310970` | — | skim | A bone's index by name in a part (`model, part, name`). |
 | `0x310A10` | — | skim | A bone mask (u64) from a comma-separated list of names. |

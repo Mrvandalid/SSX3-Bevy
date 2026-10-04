@@ -17,8 +17,45 @@ See also `docs/formats/rider.md` §6 (the `.afl` format) and §9 (which clip pla
 | `0x311C28` | `anim_start_clip` | read | Starts a clip on a layer track: key = `clip << 8 | bank`, the bank list at `[gp+0xD20]`. Copies the controller's state into the instance (+0x18 … +0x4C). Per-clip marker times from the bank (`clip record +0x10/+0x12`: first, count into a u16 table at `bank+0x10`, scaled by a float at gp−0x323C) go to `0x313798`. With a blend time it looks for an instance on the same layer to fade from (matching ids and parameters) and sets up the crossfade (`0x313738`). |
 | `0x3127C8` | `anim_current_id` | read | `*(Controller + layer · 4)`: the id playing on a layer. |
 | `0x104CF8` | `rider_anim_index` | read | The rider controller's mapping (vtable `0x458058`, `+0x24`): calls `anim_pick_variant(map at [gp+0xD24], id, style)`, the style from the rider (+0x364, or +0xCD8 of an owner at `Controller+0x64`). |
+| `0x311810` | `anim_current_category` | read | The record's first word (+0) for the id playing on a layer; 0 if none. |
+| `0x314140` | `anim_track_instances` | read | Turns a layer track's instances (0xC8 bytes each, the next at +0xC8) into the blender's 80-byte instances. A track instance holds up to three **sub-clips** of 28 bytes from +4: +0 clip key, +4 time (s), +0xC length (s), +0x10 weight, +0x14 active. Each active sub-clip becomes one blender instance: key, time, layer (+0x84), weight (`anim_sub_weight`), bone mask (+0x88), root offset (+0x60), root rotation (+0x70), mirror flag (+0x80). |
+| `0x313A98` | `anim_sub_weight` | read | A sub-clip's weight: the instance's weight (+0x94) × the sub-clip's, capped near the start by time / fade-in (+0xA8) and near the end by (length − time) / fade-out (+0xA4). |
+| `0x314240`, `0x3142B0` | — | read | A new track instance with sub-clip 0 set: key, time, loop flag (1 from `0x3142B0`, used for update kind 2; 0 from `0x314240`). |
+| `0x313978`, `0x313A18`, `0x313A50`, `0x313A68` | — | read (by use) | Set a sub-clip's key, time, weight and loop flag: `(instance, sub, …)`. |
+| `0x3132D8`, `0x313528`, `0x314320` | — | skim | Advance sub-clip 0's time (wrapping when it loops); whether the instance has run out; remove an instance from its track. |
+| `0x312388` | `anim_pose_once` | read | Plays one anim at a given time on a scratch track and copies out its blender instances (setup uses it to pose the riding clip at time 0). |
+| `0x1036A0` | `rider_anim_update_kind` | read | Per frame, for each of a rider's track instances: switches on its record's **update kind** (+4) to one of 16 handlers (*Update kinds* below). |
+| `0x103CC8` | `anim_kind_lean3` | read | A three-clip lean blend (*Update kinds*). |
+| `0x103E28` | `anim_kind_lean5` | read | A five-clip lean blend (*Update kinds*). |
+| `0x104110`, `0x104178`, `0x104238`, `0x1042A8`, `0x1046B0` | — | read | The handlers for update kinds 3, 4, 5, 6 and 15: each picks the clips by anim id and the blend parameter from the rider, then calls a lean blend. |
 | `0x124788` | — | skim | Scripted animation with root motion (an event `param_4`): plays a clip by name key (`0x280248`, `0x312708`), applies the clip's root translation and rotation to `Rider+0x110` / `+0x120`. |
 | `0x131428` | — | skim | A state step choosing anim 0x1C or 0x24 by whether |Rider+0x280| > 0.5, when layer 2 plays 0x1D/0x1E or 0x25/0x26. |
+
+## Update kinds
+
+An anim record's second word (+4) says how its track instance is updated each frame (`rider_anim_update_kind`). Kinds 0–2 play one clip; 3–6 and 15 blend clips by a rider value; the rest (7–14) aren't read yet. The clips are given as anim indices, which the runtime index → clip table (`[gp+0xDA4] + 0x1030`) turns into clips; in a race it maps index 5 → clip 35, 6 → 38, 7 → 39, 8 → 36, 9 → 37.
+
+**Five-clip lean blend** (`anim_kind_lean5`, kind 4). The clips are, from hard negative to hard positive, (c₀, c₁, c₂, c₃, c₄), and p is the blend value, −1 to 1. Two neighbours play at a time:
+
+| p | sub-clip 0 | sub-clip 1 | sub-clip 0's weight |
+|---|---|---|---|
+| above 0.5 | c₄ | c₃ | 2(p − 0.5) |
+| (0, 0.5] | c₃ | c₂ | 2p |
+| (−0.5, 0] | c₂ | c₁ | 2p + 1 |
+| −0.5 or below | c₁ | c₀ | 2(p + 1) |
+
+Sub-clip 1 weighs the rest. Sub-clip 0 loops and its time advances; when its clip changes, the time is rescaled to keep the phase (new length × time / old length). Sub-clip 1's time is set to the same phase of its own length. A clip's length is its frame count less one, over 30.
+
+Kind 4's handler (`0x104178`) takes p = `Rider+0x1FC`, negated when `Rider+0x320` is set (goofy), and the clips by anim id: id 6 → indices (14, 13, 10, 11, 12); 8 → (22, 21, 18, 19, 20); 14 → (32, 31, 27, 29, 30); 15 → (32, 31, 28, 29, 30); any other (id 5, riding) → (9, 8, 5, 6, 7), which are clips 37, 36, 35, 38, 39.
+
+**Three-clip lean blend** (`anim_kind_lean3`), with (negative, centre, positive): sub-clip 0 is the centre, weight 1 − |p|; sub-clip 1 is the positive clip if p > 0, else the negative one, weight |p|. Times as above. Its callers:
+
+- Kind 3 (`0x104110`): p = `+0x1FC` (negated if goofy); id 7 → indices (17, 15, 16), id 10 → (26, 23, 25), others → (26, 24, 25).
+- Kind 5 (`0x104238`): p = `+0x238` (negated if goofy), same clip choice as kind 3.
+- Kind 6 (`0x1042A8`): p = `+0x214`, negated unless goofy.
+- Kind 15 (`0x1046B0`): p = clamp(2·`+0x274` − 1, −1, 1).
+
+The RAM snapshots agree. Riding straight, layer 2 plays id 5 as clip 35 at weight 1 with clip 36 at weight 0. In a left turn just after a jump, id 9 (kind 3) plays clip 55 at weight 1 with p = −1.
 
 ## Rotation decode
 
@@ -35,9 +72,9 @@ The quaternion is (x, y, z, w) = (c₀, s₀·s₁·c₂, s₀·c₁, s₀·s₁
 
 ## Data
 
-- **Anim records** `0x446590`, 28 bytes per game anim id: u32 kind, u32, u32, u32 layer, f32 default blend (s), u32, u32. See `docs/formats/rider.md` §9.
+- **Anim records** `0x446590`, 28 bytes per game anim id: u32 category (+0: 7 for riding, 10 for landings, read by `anim_current_category`), u32 update kind (+4, *Update kinds*), u32, u32 layer, f32 default blend (s), u32, u32. See `docs/formats/rider.md` §9.
 - **Variant records** `0x449560`, 12 bytes: u32 anim index, u32 weight, u32 style mask.
 - **Runtime:** the id → variant map at `[gp+0xD24]`, the anim index → clip key table at `[gp+0xDA4] + 0x1030`, the bank list at `[gp+0xD20]`.
 - **Model** (`RiderModel`): `+0x08` part count, `+0x0C` parts (0x58 bytes: +4 first bone, +8 first morph, +0xC channel bit, +0x10 bone mask, +0x38 bone records of 0x50 bytes, +0x44 bone count, +0x4C morph count), `+0x14` highest part id, `+0x1C` part id → part index, `+0x20` per-bone curve offsets, `+0x24` local translations, `+0x28` local rotations, `+0x2C` world transforms (0x20 per bone: position, rotation), `+0x3C` morph weights, `+0x140` scale (the character's size; 0.85 for Zoe), `+0x150` enabled-bone mask.
-- **Layer track instance** (as seen in RAM for layer 2 while riding; not yet read in code): +0 anim id, +4 clip key (clip 35), +8 time (s), +0xC 1.0, +0x10 length (s), +0x14 speed, +0x18 count; a second sub-clip from +0x20: key (clip 36, a carve), time, ?, length; +0x60 root offset (0, 0, 0, 1), +0x70 root rotation, +0x90 probably the sub-clip weights. So the riding anim blends the straight clip with a lean clip on one layer; the weights come from `0x314140`, unread.
+- **Layer track instance** (0xC8 bytes; `anim_track_instances`): +0 anim id; three sub-clips of 28 bytes from +4 (key, time, ?, length, weight, active); +0x60 root offset, +0x70 root rotation, +0x80 mirror flag, +0x84 layer, +0x88 bone mask, +0x90 playback rate (`rider_cloth_flap` sets it for layers 3–5), +0x94 weight, +0xA4 fade-out, +0xA8 fade-in, +0xC8 the next instance. Layer tracks hang off `Controller+0x50` as (count, first) pairs.
 - **Controller** (allocated as `RiderAnim`, 0x70 bytes for a rider; built by `0x3115F8`): `+0x00…+0x14` the id per layer; `+0x18` a flag (1 after setup); `+0x30` and `+0x40` vectors copied into new instances; `+0x50` layer tracks (6 × 8 bytes); `+0x54` the model; `+0x58` vtable (`0x458058` for riders); `+0x60`, `+0x64` owners.
