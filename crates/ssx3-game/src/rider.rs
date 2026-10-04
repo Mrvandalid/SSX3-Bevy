@@ -500,20 +500,24 @@ pub struct Playing {
     pub looping: bool,
     /// The blend (`Motion::Lean` or `Motion::Brake`), if it is one.
     pub blend: Option<Motion>,
-    /// Its time is set from outside ([`Clips::drive`]) rather than advanced.
-    pub driven: bool,
+    /// Its time is set from outside ([`Clips::drive`]) rather than advanced,
+    /// under this key (which anim it is).
+    pub driven: Option<u32>,
+    /// A second clip blended under it at its own time and weight (the
+    /// game's update kind 11), when driven.
+    pub second: Option<(usize, f32, f32)>,
 }
 
 impl Clips {
     /// Starts `motion`, crossfading over `fade_time` seconds; nothing if it's already playing.
     pub fn start(&mut self, motion: Motion, fade_time: f32) {
         let next = match motion {
-            Motion::Clip { clip, looping } => Playing { clip, time: 0.0, looping, blend: None, driven: false },
-            m => Playing { clip: m.centre(), time: 0.0, looping: true, blend: Some(m), driven: false },
+            Motion::Clip { clip, looping } => Playing { clip, time: 0.0, looping, blend: None, driven: None, second: None },
+            m => Playing { clip: m.centre(), time: 0.0, looping: true, blend: Some(m), driven: None, second: None },
         };
         let same = match next.blend {
             Some(_) => self.current.blend == next.blend,
-            None => self.current.blend.is_none() && self.current.clip == next.clip && !self.current.driven,
+            None => self.current.blend.is_none() && self.current.clip == next.clip && self.current.driven.is_none(),
         };
         if same {
             return;
@@ -526,17 +530,17 @@ impl Clips {
 }
 
 impl Clips {
-    /// Plays `clip` at `time` seconds, as something else keeps the time (a
-    /// grab's anim, `ssx3_ride::trick`), crossfading over `fade_time` when it
-    /// starts.
-    pub fn drive(&mut self, clip: usize, time: f32, fade_time: f32) {
-        if !(self.current.driven && self.current.clip == clip) {
+    /// Plays `clip` at `time` seconds (with `second` blended under it), as
+    /// something else keeps the time (a grab's or the air state's anim,
+    /// `ssx3_ride::trick`), crossfading over `fade_time` when `key` (the
+    /// anim) changes.
+    pub fn drive(&mut self, key: u32, clip: usize, time: f32, second: Option<(usize, f32, f32)>, fade_time: f32) {
+        if self.current.driven != Some(key) {
             self.previous = Some(self.current);
-            self.current = Playing { clip, time, looping: false, blend: None, driven: true };
             self.fade = 0.0;
             self.fade_time = fade_time;
         }
-        self.current.time = time;
+        self.current = Playing { clip, time, looping: false, blend: None, driven: Some(key), second };
     }
 }
 
@@ -570,7 +574,7 @@ fn clip_length(bank: &afl::Bank, clip: usize) -> f32 {
 /// Advances `p` by `dt` seconds. For a lean blend, sub-clip 0 changes with
 /// the lean, keeping its phase (`0x103E28`).
 fn advance(bank: &afl::Bank, p: &mut Playing, dt: f32, lean: &Lean) {
-    if p.driven {
+    if p.driven.is_some() {
         return;
     }
     if let Some(blend) = p.blend {
@@ -632,11 +636,26 @@ fn clip_pose(bank: &afl::Bank, rider: &Rider, clip: usize, frame: f32) -> Option
 /// sub-clip 1 at the same phase of its own length, and weighs them as the
 /// blender does: below 0.03 counts as 0 and from 0.97 as 1.
 fn playing_pose(bank: &afl::Bank, rider: &Rider, p: &Playing, lean: &Lean) -> Option<Pose> {
+    let snap = |w: f32| if w < 0.03 { 0.0 } else if w >= 0.97 { 1.0 } else { w };
     let Some(blend) = p.blend else {
-        return clip_pose(bank, rider, p.clip, frame_at(bank, p.clip, p.time, p.looping)?);
+        let a = clip_pose(bank, rider, p.clip, frame_at(bank, p.clip, p.time, p.looping)?);
+        // A driven pair (update kind 11): the weights snapped and renormalised as the blender does.
+        return match p.second {
+            Some((clip, time, w)) => {
+                let (w0, w1) = (snap(1.0 - w), snap(w));
+                if w1 == 0.0 {
+                    return a;
+                }
+                let b = clip_pose(bank, rider, clip, frame_at(bank, clip, time, true)?)?;
+                match a {
+                    Some(a) if w0 > 0.0 => Some(a.blend(&b, w1 / (w0 + w1))),
+                    _ => Some(b),
+                }
+            }
+            None => a,
+        };
     };
     let (first, second, w) = blend.pair(lean);
-    let snap = |w: f32| if w < 0.03 { 0.0 } else if w >= 0.97 { 1.0 } else { w };
     let (w0, w1) = (snap(w), snap(1.0 - w));
     let phase = (p.time / clip_length(bank, first)).rem_euclid(1.0);
     let a = clip_pose(bank, rider, first, phase * clip_length(bank, first) * afl::FPS)?;

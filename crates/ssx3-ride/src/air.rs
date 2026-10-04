@@ -12,7 +12,7 @@
 
 use std::f32::consts::{FRAC_PI_4, PI, TAU};
 
-use crate::lean::approach;
+use crate::lean::{Smoothed, approach};
 use crate::surface::STAT;
 
 /// Spin and flip speeds (rad/s) of a rotation started in the air.
@@ -96,6 +96,15 @@ pub struct Rotation {
     /// grabbing; or neither. (The game's late spin, a button the control map
     /// never sets, isn't transcribed.)
     stick_turns: bool,
+    /// A rotation added on a second axis, or a grab, while turning (`+0x44`):
+    /// the anims may go on to the turning loop.
+    extended: bool,
+    /// The phase at the start of the step, and the D-pad as the step used it.
+    before: Phase,
+    input: [f32; 2],
+    /// The adjustment's share of 100° by axis, smoothed (`Rider+0x298`,
+    /// `+0x28C`): the anims' tilt.
+    shares: [Smoothed; 2],
 }
 
 impl Rotation {
@@ -164,6 +173,7 @@ impl Rotation {
     /// a new rotation started (the trick counts it as a new piece).
     pub fn step(&mut self, c: &AirControls, grabbing: bool, dt: f32) -> bool {
         let tick = dt * 60.0;
+        self.before = self.phase;
         let mut input = [c.spin, c.flip];
         let mut stick = c.adjust;
         let mut started = false;
@@ -242,15 +252,17 @@ impl Rotation {
                     if (self.angle[i] - t).abs() <= FRAC_PI_4 && self.held[i] > after {
                         self.target[i] = if t != 0.0 {
                             t + step.copysign(t)
-                        } else if input[i] >= 0.0 {
-                            step
                         } else {
-                            -step
+                            self.extended = true;
+                            if input[i] >= 0.0 { step } else { -step }
                         };
                         if self.target[i].abs() > TAU {
                             self.speed[i] = (self.speed[i] * slowing).max(SLOWEST);
                         }
                     }
+                }
+                if grabbing {
+                    self.extended = true;
                 }
             }
             Phase::Settling => {
@@ -258,6 +270,7 @@ impl Rotation {
                 if self.angle == self.target {
                     self.angle = [0.0; 2];
                     self.target = [0.0; 2];
+                    self.extended = false;
                     self.phase = Phase::Idle;
                 } else if grabbing && self.angle[1] != self.target[1] && (self.angle[1] < 0.0 && stick[1] > 0.0 || self.angle[1] > 0.0 && stick[1] < 0.0) {
                     // The stick pushes the way the flip turns. (Not grabbing,
@@ -267,6 +280,7 @@ impl Rotation {
             }
             Phase::Idle => {}
         }
+        self.input = input;
 
         // The rates: pressing against the rotation slows it; let go, it
         // finishes quicker, easing in over its last 45°. The rider's stat
@@ -328,9 +342,283 @@ impl Rotation {
             self.angle[i] = approach(a, self.target[i], self.rate[i] * dt);
             self.turned[i] += self.angle[i] - a;
             self.piece[i] += self.angle[i] - before;
+            // The tilt's share, a sixth of the way a tick at most.
+            self.shares[i].aim(self.adjust[i] / ADJUST, tick / 6.0);
+            self.shares[i].step();
         }
         started
     }
+
+    /// The larger of the adjustment's two shares, 0 to 1: how far the tilt
+    /// anims lean.
+    pub fn tilt(&self) -> f32 {
+        self.shares[0].value.abs().max(self.shares[1].value.abs()).min(1.0)
+    }
+
+    /// The air state's choice of anim after its step (the end of
+    /// `state_air_input`; not while a grab's anim plays): the new anim and
+    /// its rate, if it changes. `current` is the air anim playing,
+    /// `landing_in` the predicted time to the landing, `switch` the stance
+    /// (which mirrors the spin's side).
+    ///
+    /// With the stick's adjustment, the tilt toward it (0x129–0x130), unless
+    /// a takeoff or spin start plays. Otherwise: a rotation just started,
+    /// its start (0x10D–0x114 by the D-pad's direction, at (1 + 0.5·stat) ×
+    /// the faster rate / 7); a rotation let go before it began, the idle
+    /// (0x11F); turning on with a second axis or a grab, once the idle or a
+    /// loop comes round, the turning loop toward what's left (0x125–0x128);
+    /// settling, the start's finish (0x132–0x139), timed to end with the
+    /// rotation (at most twice as fast); otherwise from the idle, the
+    /// landing anim (0x131) once the landing is nearer than its length,
+    /// timed to it, and back to the idle if the landing moves away.
+    pub fn choose(&self, current: Option<&AirPlay>, landing_in: Option<f32>, switch: bool) -> Option<(u16, f32)> {
+        let now = current.map(|a| a.id);
+        let fast = 1.0 + 0.500259 * STAT;
+        let toward = |spin: f32, flip: f32| flip.atan2(if switch { -spin } else { spin }).to_degrees();
+        let (id, rate) = if self.adjust != [0.0; 2] {
+            if current.is_some_and(|a| a.category() == 9) {
+                return None;
+            }
+            (octant(toward(self.shares[0].value, self.shares[1].value), [0x129, 0x12A, 0x12B, 0x12C, 0x130, 0x12F, 0x12E, 0x12D]), 1.0)
+        } else if self.before == Phase::Idle && matches!(self.phase, Phase::Starting | Phase::Turning) {
+            let id = octant(toward(self.input[0], self.input[1]), [0x10E, 0x112, 0x110, 0x111, 0x114, 0x10F, 0x113, 0x10D]);
+            (id, fast * self.rate[0].max(self.rate[1]) / 7.0)
+        } else if self.phase == Phase::Starting && self.target == [0.0; 2] {
+            (anim::IDLE, 1.0)
+        } else if self.phase == Phase::Turning {
+            let current = current?;
+            if !self.extended || current.category() != 2 || self.angle == self.target || !(current.ended || current.id == anim::IDLE) {
+                return None;
+            }
+            let sign = |i: usize| (self.target[i] - self.angle[i]).signum() * f32::from(u8::from(self.target[i] != self.angle[i]));
+            let d = toward(sign(0), sign(1));
+            let id = if d.abs() > 157.5 || d > 112.5 {
+                0x126
+            } else if d > 22.5 {
+                0x125
+            } else if d >= -67.5 {
+                0x127
+            } else {
+                0x128
+            };
+            (id, 1.0)
+        } else if self.phase == Phase::Settling && self.before != Phase::Settling {
+            let id = match now {
+                Some(0x10D | 0x116 | 0x11B | 0x121) => 0x132,
+                Some(0x10E | 0x117 | 0x11C | 0x122) => 0x133,
+                Some(0x10F | 0x11D | 0x123) => 0x134,
+                Some(0x110 | 0x118 | 0x119 | 0x11E | 0x124) => 0x135,
+                Some(0x111 | 0x125) => 0x136,
+                Some(0x112 | 0x126) => 0x137,
+                Some(0x113 | 0x127) => 0x138,
+                Some(0x114 | 0x128) => 0x139,
+                _ => anim::IDLE,
+            };
+            if now == Some(id) {
+                return None;
+            }
+            let time = |i: usize| {
+                let left = (self.angle[i] - self.target[i]).abs();
+                let x = left / TAU;
+                left / self.speed[i].max(x * FINISH_FAR + (1.0 - x) * FINISH_NEAR)
+            };
+            let t = time(0).max(time(1)) / fast;
+            let length = air_clip(id).map_or(0.0, |c| c.length());
+            (id, if t > 0.001 { (length / t).min(2.0) } else { 2.0 })
+        } else {
+            let left = landing_in?;
+            let length = air_clip(anim::LANDING).map_or(0.0, |c| c.length());
+            if now == Some(anim::IDLE) && length >= left {
+                (anim::LANDING, if left > 0.001 { (length / left).min(2.0) } else { 1.0 })
+            } else if now == Some(anim::LANDING) && length < left {
+                (anim::IDLE, 1.0)
+            } else {
+                return None;
+            }
+        };
+        (now != Some(id)).then_some((id, rate))
+    }
+}
+
+/// The game anim ids of the air state's anims (records `0x446590`).
+pub mod anim {
+    /// The takeoff without a prewind (clip 96).
+    pub const TAKEOFF: u16 = 0x10C;
+    /// The air idle (update kind 12: clip 115 once, then 116 looping).
+    pub const IDLE: u16 = 0x11F;
+    /// About to land (clip 126).
+    pub const LANDING: u16 = 0x131;
+}
+
+/// An air anim's clip and frame count, its update kind, category and
+/// default blend (s); kinds 11 and 12 have a second clip.
+struct AirClip {
+    clip: usize,
+    frames: u16,
+    kind: u8,
+    category: u8,
+    blend: f32,
+    second: (usize, u16),
+}
+
+impl AirClip {
+    /// A clip's length: its frame count less one, over 30.
+    fn length(&self) -> f32 {
+        f32::from(self.frames - 1) / 30.0
+    }
+}
+
+/// The air anims, resolved through the anim → clip tables in RAM: the
+/// takeoffs and spin starts (category 9, played once), the idle and the
+/// turning loops (category 2), the tilts (category 1, update kind 11: a pose
+/// scrubbed by the tilt's size under a loop), the landing and the finishes
+/// (category 11).
+fn air_clip(id: u16) -> Option<AirClip> {
+    let one = |clip, frames, kind, category, blend| AirClip { clip, frames, kind, category, blend, second: (0, 0) };
+    let i = |base: u16| usize::from(id - base);
+    Some(match id {
+        0x10C => one(96, 19, 0, 9, 0.1),
+        0x10D..=0x114 => one(97 + i(0x10D), [23, 19, 13, 18, 15, 15, 15, 15][i(0x10D)], 0, 9, 0.1),
+        0x11F => AirClip { clip: 115, frames: 91, kind: 12, category: 2, blend: 0.23, second: (116, 56) },
+        0x125..=0x128 => one(122 + i(0x125), 20, 2, 2, 0.23),
+        0x129..=0x130 => AirClip {
+            clip: [135, 141, 138, 142, 136, 140, 137, 139][i(0x129)],
+            frames: 21,
+            kind: 11,
+            category: 1,
+            blend: 0.23,
+            second: [(143, 31), (149, 31), (146, 26), (150, 31), (144, 31), (148, 31), (145, 26), (147, 31)][i(0x129)],
+        },
+        0x131 => one(126, 16, 1, 11, 0.23),
+        0x132..=0x139 => one(127 + i(0x132), [18, 18, 20, 15, 16, 16, 16, 16][i(0x132)], 0, 11, 0.23),
+        _ => return None,
+    })
+}
+
+/// One of eight anims by a direction (degrees from the spin's positive
+/// side toward the flip's): beyond ±157.5°, (112.5, 157.5], (67.5, 112.5],
+/// (22.5, 67.5], below −112.5°, [−112.5, −67.5), [−67.5, −22.5), the rest.
+fn octant(d: f32, ids: [u16; 8]) -> u16 {
+    if d.abs() > 157.5 {
+        ids[0]
+    } else if d > 112.5 {
+        ids[1]
+    } else if d > 67.5 {
+        ids[2]
+    } else if d > 22.5 {
+        ids[3]
+    } else if d < -112.5 {
+        ids[4]
+    } else if d < -67.5 {
+        ids[5]
+    } else if d < -22.5 {
+        ids[6]
+    } else {
+        ids[7]
+    }
+}
+
+/// An air anim playing on the rider's top layer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AirPlay {
+    pub id: u16,
+    /// Seconds into its clip (the idle's: into the clip it's on).
+    pub time: f32,
+    pub rate: f32,
+    /// At its end this step, or come round if it loops (`+0xC0`).
+    pub ended: bool,
+    /// The tilt's looping clip's time; whether the idle is on its loop.
+    second: f32,
+    looping: bool,
+}
+
+impl AirPlay {
+    pub fn new(id: u16, rate: f32) -> Self {
+        AirPlay { id, time: 0.0, rate, ended: false, second: 0.0, looping: false }
+    }
+
+    pub fn category(&self) -> u8 {
+        air_clip(self.id).map_or(0, |c| c.category)
+    }
+
+    /// The anim record's default blend (s).
+    pub fn blend(&self) -> f32 {
+        air_clip(self.id).map_or(0.23, |c| c.blend)
+    }
+
+    /// Plays on by `dt` at its rate (`rider_anim_update_kind`): kinds 0 and 1
+    /// once, held at the end; 2 looping; 12 its first clip once, then its
+    /// second looping; 11 its second clip looping (the first is scrubbed by
+    /// the tilt, [`AirPlay::clips`]).
+    pub fn advance(&mut self, dt: f32) {
+        let Some(c) = air_clip(self.id) else { return };
+        let step = self.rate * dt;
+        self.ended = false;
+        match c.kind {
+            2 => {
+                self.time += step;
+                if self.time >= c.length() {
+                    self.time = self.time.rem_euclid(c.length());
+                    self.ended = true;
+                }
+            }
+            11 => self.second = (self.second + step).rem_euclid(f32::from(c.second.1 - 1) / 30.0),
+            12 if self.looping => self.time = (self.time + step).rem_euclid(f32::from(c.second.1 - 1) / 30.0),
+            12 => {
+                self.time += step;
+                if self.time >= c.length() {
+                    (self.time, self.looping) = (0.0, true);
+                }
+            }
+            _ => {
+                self.time = (self.time + step).clamp(0.0, c.length());
+                self.ended = self.time >= c.length();
+            }
+        }
+    }
+
+    /// What to draw: a clip at a time, and for a tilt (update kind 11,
+    /// `0x1043F8`) its pose clip at `tilt` × its length weighing 0.75 × (1 −
+    /// `tilt`), under its loop weighing the rest.
+    pub fn clips(&self, tilt: f32) -> (usize, f32, Option<(usize, f32, f32)>) {
+        let Some(c) = air_clip(self.id) else { return (0, 0.0, None) };
+        match c.kind {
+            11 => (c.clip, tilt * c.length(), Some((c.second.0, self.second, 0.75 * tilt + 0.25))),
+            12 if self.looping => (c.second.0, self.time, None),
+            _ => (c.clip, self.time, None),
+        }
+    }
+}
+
+/// The prewind's direction among nine (`0x12EE30`): none, then by the angle
+/// from the spin's positive side toward the flip's negative one, the
+/// spin's side mirrored when riding switch.
+fn prewind_group(prewind: [f32; 2], switch: bool) -> usize {
+    if prewind == [0.0; 2] {
+        return 0;
+    }
+    let d = (-prewind[1]).atan2(if switch { -prewind[0] } else { prewind[0] }).to_degrees();
+    1 + usize::from(octant(d, [0, 1, 2, 3, 4, 5, 6, 7]))
+}
+
+/// The takeoff anim by the prewind (`0x12EE30` with the table at
+/// `0x43D440`, in the riding mode): 0x10C with none, else the spin start
+/// of its direction. With a prewind the air state's entry plays it at
+/// (1 + 0.5·stat) × the faster rate / 7.
+pub fn takeoff_anim(prewind: [f32; 2], switch: bool) -> u16 {
+    [anim::TAKEOFF, 0x10E, 0x114, 0x10F, 0x113, 0x112, 0x110, 0x111, 0x10D][prewind_group(prewind, switch)]
+}
+
+/// The crouch's clip by the prewind (`0x12EE30` with `0x43D388`): with
+/// none, anim 0xF5 (clip 73, looping); else one of eight by its direction
+/// (anims 0xF6–0xFD), at the prewind's size × its length (update kind 7,
+/// `0x104358`): the clip and that time.
+pub fn crouch_clip(prewind: [f32; 2], switch: bool) -> (usize, Option<f32>) {
+    const CLIPS: [(usize, u16); 9] = [(73, 41), (75, 10), (81, 11), (76, 11), (80, 12), (79, 11), (77, 12), (78, 11), (74, 11)];
+    let group = prewind_group(prewind, switch);
+    let (clip, frames) = CLIPS[group];
+    let size = prewind[0].abs().max(prewind[1].abs());
+    (clip, (group > 0).then(|| size * f32::from(frames - 1) / 30.0))
 }
 
 /// The prewind (`Rider+0x2A4`, `+0x2B0`): while crouching, the D-pad's
@@ -454,6 +742,62 @@ mod tests {
         // Forward, a flip adjusts to 45° only.
         run(&mut r, AirControls { adjust: [0.0, 1.0], ..AirControls::default() }, 2.0, |_| false);
         assert!((r.adjust[1] - FRAC_PI_4).abs() < 1e-4, "{:?}", r.adjust);
+    }
+
+    #[test]
+    fn a_spin_plays_its_start_then_its_finish() {
+        let right = AirControls { spin: 1.0, ..AirControls::default() };
+        let mut r = Rotation::takeoff([0.0; 2]);
+        let mut play = AirPlay::new(anim::TAKEOFF, 1.0);
+        r.step(&right, false, DT);
+        let (id, rate) = r.choose(Some(&play), None, false).unwrap();
+        // A spin to the right starts with anim 0x10D (mirrored riding switch),
+        // at (1 + 0.5·stat) × 4.5 rad/s × the stat / 7.
+        assert_eq!(id, 0x10D);
+        assert!((rate - 0.71).abs() < 0.02, "{rate}");
+        assert_eq!(r.choose(Some(&play), None, true).map(|c| c.0), Some(0x10E));
+        play = AirPlay::new(id, rate);
+        // Let go: settling, the finish, timed to the rest of the turn.
+        run(&mut r, right, 0.2, |_| false);
+        let mut finish = None;
+        for _ in 0..120 {
+            r.step(&AirControls::default(), false, DT);
+            if let Some(c) = r.choose(Some(&play), None, false) {
+                finish = Some(c);
+                break;
+            }
+        }
+        let (id, rate) = finish.unwrap();
+        assert_eq!(id, 0x132);
+        assert!(rate > 0.5 && rate <= 2.0, "{rate}");
+    }
+
+    #[test]
+    fn the_stick_tilts_and_the_idle_turns_to_the_landing() {
+        let mut r = Rotation::takeoff([0.0; 2]);
+        let takeoff = AirPlay::new(anim::TAKEOFF, 1.0);
+        r.step(&AirControls { adjust: [1.0, 0.0], ..AirControls::default() }, false, DT);
+        // Not over the takeoff (category 9); over anything else, the tilt its way.
+        assert_eq!(r.choose(Some(&takeoff), None, false), None);
+        assert_eq!(r.choose(Some(&AirPlay::new(anim::IDLE, 1.0)), None, false), Some((0x12D, 1.0)));
+        let calm = Rotation::takeoff([0.0; 2]);
+        let idle = AirPlay::new(anim::IDLE, 1.0);
+        assert_eq!(calm.choose(Some(&idle), Some(1.0), false), None);
+        let (id, rate) = calm.choose(Some(&idle), Some(0.25), false).unwrap();
+        assert_eq!(id, anim::LANDING);
+        assert!((rate - 2.0).abs() < 1e-6, "0.5 s of clip in 0.25 s, at most twice as fast: {rate}");
+    }
+
+    #[test]
+    fn the_prewind_picks_the_crouch_and_takeoff() {
+        assert_eq!(takeoff_anim([0.0; 2], false), anim::TAKEOFF);
+        assert_eq!(takeoff_anim([1.0, 0.0], false), 0x10D);
+        // Down, a back flip: the same start as one begun in the air.
+        assert_eq!(takeoff_anim([0.0, -1.0], false), 0x10F);
+        assert_eq!(crouch_clip([0.0; 2], false), (73, None));
+        let (clip, at) = crouch_clip([0.5, 0.0], false);
+        assert_eq!(clip, 74);
+        assert!((at.unwrap() - 0.5 * 10.0 / 30.0).abs() < 1e-6);
     }
 
     #[test]

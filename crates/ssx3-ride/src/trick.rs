@@ -24,7 +24,7 @@ use std::f32::consts::{PI, TAU};
 
 use glam::Quat;
 
-use crate::air::{AirControls, Prewind, Rotation};
+use crate::air::{self, AirControls, AirPlay, Prewind, Rotation};
 use crate::board::{Board, Events};
 use crate::surface::STAT;
 
@@ -197,8 +197,8 @@ impl GrabAnim {
     }
 
     /// Plays on by `dt`, held at the ends (a clip's length is its frame
-    /// count less one, over 30); false once it has played out.
-    fn advance(&mut self, dt: f32) -> bool {
+    /// count less one, over 30).
+    fn advance(&mut self, dt: f32) {
         let length = f32::from(self.clip.frames - 1) / 30.0;
         let (from, to) = (self.time, (self.time + self.rate * dt).clamp(0.0, length));
         for (i, &m) in self.clip.markers.iter().enumerate() {
@@ -208,7 +208,6 @@ impl GrabAnim {
             }
         }
         self.time = to;
-        !(self.rate > 0.0 && to >= length || self.rate < 0.0 && to <= 0.0)
     }
 
     /// Landing now is a crash (`air_touchdown`): a grab between reaching the
@@ -293,10 +292,15 @@ pub struct Tricks {
     pub prewind: Prewind,
     pub rotation: Rotation,
     /// The grab state machine (`0x1352A8`): its phase (0–5), the grab held
-    /// (its index), and the grab anim playing.
+    /// (its index), and the grab anim on the rider's top layer; once one has
+    /// played it holds its last frame there for the rest of the jump.
     phase: u8,
     grab: Option<usize>,
     pub anim: Option<GrabAnim>,
+    /// The air state's anim on the top layer when no grab's is there: the
+    /// takeoff, a spin's start, loop and finish, a tilt, the landing
+    /// ([`Rotation::choose`]).
+    pub air_anim: Option<AirPlay>,
     /// The trick being held (its id), and for how long (s): from its start,
     /// on through a tweak, to its end (`trick+0x40`).
     pub held: Option<usize>,
@@ -356,12 +360,17 @@ impl Tricks {
         }
         let takeoff = events.jumped || events.launched;
         if takeoff {
-            self.rotation = Rotation::takeoff(self.prewind.release());
+            let prewind = self.prewind.release();
+            self.rotation = Rotation::takeoff(prewind);
+            // The takeoff anim by the prewind's direction, at the prewound
+            // rotation's pace (`state_air_enter`).
+            let rate = if prewind == [0.0; 2] { 1.0 } else { (1.0 + 0.500259 * STAT) * self.rotation.rate[0].max(self.rotation.rate[1]) / 7.0 };
+            self.air_anim = Some(AirPlay::new(air::takeoff_anim(prewind, board.switch), rate));
         }
         // The air state steps from the tick after the takeoff, and before
         // the touchdown in the game's tick.
         if !takeoff && (!board.grounded || events.landed.is_some()) {
-            self.air_step(input, dt);
+            self.air_step(input, board.landing.map(|at| at - board.air_time), board.switch, dt);
         }
         let mut landing = events.landed.map(|_| self.land(board, t));
         // A rail scores by its length when it's left (`trick_tick`, the rail term).
@@ -396,7 +405,7 @@ impl Tricks {
     /// A step of the air state (`state_air_input`): the grab, the rotation,
     /// the rotation's and the held trick's points, the milestones, the grab
     /// anim playing on.
-    fn air_step(&mut self, input: &TrickInput, dt: f32) {
+    fn air_step(&mut self, input: &TrickInput, landing_in: Option<f32>, switch: bool, dt: f32) {
         self.grab_step(grab_index(input.grabs), input.tweak);
         let before = self.rotation.piece;
         let controls = AirControls { spin: digital(input.spin), flip: digital(input.flip), adjust: input.adjust };
@@ -421,9 +430,22 @@ impl Tricks {
         }
         self.air += dt;
         self.bonus += milestones(self.air, &AIR_MILESTONES, &mut self.air_next);
-        if self.anim.as_mut().is_some_and(|a| !a.advance(dt)) {
-            self.anim = None;
+        if self.anim.is_none()
+            && let Some((id, rate)) = self.rotation.choose(self.air_anim.as_ref(), landing_in, switch)
+        {
+            self.air_anim = Some(AirPlay::new(id, rate));
         }
+        if let Some(a) = &mut self.anim {
+            a.advance(dt);
+        }
+        if let Some(a) = &mut self.air_anim {
+            a.advance(dt);
+        }
+    }
+
+    /// A grab under way: reaching for the board, holding it, or the tweak.
+    pub fn grabbing(&self) -> bool {
+        self.grab.is_some() && self.phase <= 4
     }
 
     /// The grab state machine (`grab_state`, `0x1352A8`), on the grab index
@@ -440,8 +462,9 @@ impl Tricks {
                 None => {
                     if self.grab.take().is_some() {
                         // The game plays the start anim backwards under the
-                        // air anim (0x11F); the port drops it.
+                        // air idle (0x11F); the port drops it for the idle.
                         self.anim = None;
+                        self.air_anim = Some(AirPlay::new(air::anim::IDLE, 1.0));
                     }
                 }
                 Some(g) if self.grab == Some(g) => {

@@ -155,6 +155,9 @@ pub struct Board {
     /// Riding switch, the stance turned from the rider's own
     /// (`Rider+0x320` ≠ `+0x324`): the board's nose is its tail.
     pub switch: bool,
+    /// In the air, the air time at which the flight predicted at the takeoff
+    /// comes down ([`Board::predict_landing`]).
+    pub landing: Option<f32>,
     /// A rail just left, and the seconds before it may catch the board again.
     rail_ignore: Option<(usize, f32)>,
     jump_held: bool,
@@ -206,6 +209,7 @@ impl Board {
             surface: 0,
             rail: None,
             switch: false,
+            landing: None,
             rail_ignore: None,
             jump_held: false,
             lock: 0.0,
@@ -223,6 +227,27 @@ impl Board {
 
     pub fn speed(&self) -> f32 {
         self.vel.length()
+    }
+
+    /// When the flight from here comes down (s), as the game's air predictor
+    /// finds it (`air_predictor_step`, `docs/code/physics.md`): the same
+    /// 1/60 s steps as the flight, searched for the first that meets the
+    /// world after the first few, for up to 10 s.
+    pub fn predict_landing(&self, world: &CollisionWorld, t: &Tuning) -> Option<f32> {
+        let dt = 1.0 / 60.0;
+        let (mut p, mut v) = (self.pos, self.vel);
+        for step in 1..=600 {
+            let g = if v.z > 0.0 { t.gravity_rise } else { t.gravity_fall };
+            let next = p + v * dt;
+            v += Vec3::new(-v.x * t.air_drag, -v.y * t.air_drag, -g) * dt;
+            let d = next - p;
+            let len = d.length();
+            if step > 3 && len > 0.0 && world.raycast(p, d / len, len).is_some() {
+                return Some(step as f32 * dt);
+            }
+            p = next;
+        }
+        None
     }
 
     /// Turns the stance round (`rider_switch_stance`, `0x115168`): the board's
@@ -420,8 +445,12 @@ impl Board {
         if self.grounded {
             self.air_time = 0.0;
             self.ground_time += dt;
+            self.landing = None;
         } else {
             self.ground_time = 0.0;
+        }
+        if (ev.jumped || ev.launched) && !self.grounded {
+            self.landing = self.predict_landing(world, t).map(|at| self.air_time + at);
         }
         let speed = self.vel.length();
         if speed > t.speed_cap {

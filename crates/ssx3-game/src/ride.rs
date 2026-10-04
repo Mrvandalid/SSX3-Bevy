@@ -30,6 +30,7 @@ use ssx3_formats::world::{World, names::Names};
 use ssx3_ride::board::{Board, Input, Tuning};
 use ssx3_ride::collide::{self, CollisionWorld};
 use ssx3_ride::ai::Brain;
+use ssx3_ride::air;
 use ssx3_ride::race::Race;
 use ssx3_ride::sim::{self, Sample};
 use ssx3_ride::trick::{L1, L2, Landing, R1, R2, TrickInput, Tricks};
@@ -56,8 +57,8 @@ pub mod clips {
     /// and 39 leaning right (over the toes). The five are the anim's indices
     /// 9, 8, 5, 6, 7 through the game's index → clip table in memory.
     pub const RIDE: (Motion, f32) = (Motion::Lean([37, 36, 35, 38, 39]), 0.23);
-    /// Anim 245: crouching, charging an ollie (41 frames).
-    pub const CROUCH: (Motion, f32) = (Motion::Clip { clip: 73, looping: false }, 0.23);
+    /// Anim 245: crouching, charging an ollie (41 frames, update kind 2: looping).
+    pub const CROUCH: (Motion, f32) = (Motion::Clip { clip: 73, looping: true }, 0.23);
     /// The tuck (`state_ride_input`, when the crouch passes (1 − |lean|)/2):
     /// anim 8 while boosting, anim 6 from 60 km/h off powder, else anim 7.
     pub const TUCK_BOOST: (Motion, f32) = (Motion::Lean([50, 49, 48, 51, 52]), 0.23);
@@ -168,10 +169,17 @@ fn choose_clips(ride: Option<Res<Ride>>, mut riders: Query<(&RacerIndex, &mut Cl
             boosting: b.boost > 0.0,
             powder: matches!(b.surface, 2 | 3),
         };
-        // A grab plays its anim on top in the game (`grab_state`), its time
-        // kept by the trick.
-        match r.tricks.anim {
-            Some(grab) if !b.grounded => c.drive(grab.clip.clip, grab.time, 0.23),
+        // In the air the trick keeps the top layer's anim: a grab's
+        // (`grab_state`), else the air state's (`state_air_input`). Crouching
+        // with a prewind, the crouch's clip leans its way (`0x12EE30`).
+        let crouch = air::crouch_clip(r.tricks.prewind.0, b.switch);
+        match (r.tricks.anim, r.tricks.air_anim) {
+            (Some(grab), _) if !b.grounded => c.drive(0x1_0000 | grab.clip.clip as u32, grab.clip.clip, grab.time, None, 0.23),
+            (None, Some(play)) if state.air => {
+                let (clip, time, second) = play.clips(r.tricks.rotation.tilt());
+                c.drive(u32::from(play.id), clip, time, second, play.blend());
+            }
+            _ if state.charging && crouch.1.is_some() => c.drive(0x2_0000 | crouch.0 as u32, crouch.0, crouch.1.unwrap_or(0.0), None, 0.23),
             _ => {
                 let (motion, fade) = pick_motion(state, &c.current);
                 c.start(motion, fade);
@@ -445,7 +453,7 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>) {
         Some(p) => {
             let you = &ride.race.racers[0];
             let (input, tricks) = p.input(&ride.race.course.ai, &you.board);
-            (input, if you.board.grounded { tricks } else { ssx3_ride::race::ai_air(p, &you.board, &you.tricks, &ride.world, 0) })
+            (input, if you.board.grounded { tricks } else { ssx3_ride::race::ai_air(p, &you.board, &you.tricks, 0) })
         }
         None => (input.0, input.1),
     };
