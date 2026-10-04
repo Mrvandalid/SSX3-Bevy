@@ -32,7 +32,7 @@ use ssx3_ride::trick::{L1, L2, Landing, R1, R2, TrickInput, Tricks};
 
 use crate::Args;
 use crate::flycam::FlyCam;
-use crate::rider::{BoardPose, Clips, Lean, Motion, Rider};
+use crate::rider::{BoardPose, Clips, Lean, Motion, Playing, Rider};
 
 pub struct RidePlugin;
 
@@ -54,6 +54,12 @@ pub mod clips {
     pub const RIDE: (Motion, f32) = (Motion::Lean([37, 36, 35, 38, 39]), 0.23);
     /// Anim 245: crouching, charging an ollie (41 frames).
     pub const CROUCH: (Motion, f32) = (Motion::Clip { clip: 73, looping: false }, 0.23);
+    /// Anim 0x16: skating, riding slowly and steering hard.
+    pub const SKATE: (Motion, f32) = (Motion::Clip { clip: 64, looping: true }, 0.23);
+    /// Anim 0xB: braking, update kind 6 (clips 66, 65, 68 by the brake).
+    pub const BRAKE: (Motion, f32) = (Motion::Brake([66, 65, 68]), 0.23);
+    /// Anims 0xD and 0xC: stopping hard, by the brake's side (positive, negative).
+    pub const STOP: [(Motion, f32); 2] = [(Motion::Clip { clip: 67, looping: false }, 0.4), (Motion::Clip { clip: 69, looping: false }, 0.4)];
     /// Anim 268: in the air (19 frames).
     pub const AIR: (Motion, f32) = (Motion::Clip { clip: 96, looping: false }, 0.1);
 }
@@ -61,14 +67,39 @@ pub mod clips {
 /// Air shorter than this (s) keeps the ground clip: small bumps don't jump.
 const AIR_CLIP_AFTER: f32 = 0.15;
 
+/// What the riding state's choice of anim reads (`state_ride_input`).
+#[derive(Clone, Copy, Default)]
+pub struct RideState {
+    pub air: bool,
+    /// Charging an ollie.
+    pub crouch: bool,
+    pub skating: bool,
+    /// The brake, signed by the lean's side.
+    pub brake: f32,
+    /// cm/s.
+    pub speed: f32,
+}
+
 /// The motion for a rider's state: the air, the crouch while charging an
-/// ollie, otherwise riding (whose lean blend carves). Riding and the
-/// animation viewer both use it.
-pub fn pick_motion(air: bool, crouch: bool) -> (Motion, f32) {
-    if air {
+/// ollie, braking (a hard stop when slow, with some hysteresis while
+/// stopping), skating, otherwise riding (whose lean blend carves). As the
+/// riding state chooses (`state_ride_input`); riding and the animation viewer
+/// both use it. `current` is what plays now.
+pub fn pick_motion(s: RideState, current: &Playing) -> (Motion, f32) {
+    if s.air {
         clips::AIR
-    } else if crouch {
+    } else if s.crouch {
         clips::CROUCH
+    } else if s.brake != 0.0 {
+        let stopping = current.blend.is_none() && clips::STOP.iter().any(|(m, _)| m.pair(&Lean::default()).0 == current.clip);
+        let slow = if stopping { 972.222 } else { 694.444 };
+        if s.speed <= slow && s.brake.abs() >= 0.8 {
+            clips::STOP[usize::from(s.brake < 0.0)]
+        } else {
+            clips::BRAKE
+        }
+    } else if s.skating {
+        clips::SKATE
     } else {
         clips::RIDE
     }
@@ -82,6 +113,12 @@ pub fn clip_name(clip: usize) -> Option<&'static str> {
         (37, "leaning hard left"),
         (38, "leaning right"),
         (39, "leaning hard right"),
+        (64, "skating"),
+        (65, "braking"),
+        (66, "braking, heel"),
+        (67, "stopping"),
+        (68, "braking, toe"),
+        (69, "stopping"),
         (73, "crouch"),
         (96, "air"),
         (151, "landing"),
@@ -98,10 +135,11 @@ fn choose_clips(ride: Option<Res<Ride>>, mut riders: Query<(&RacerIndex, &mut Cl
     for (index, mut c, lean) in &mut riders {
         let r = &ride.race.racers[index.0];
         let b = &r.board;
-        let (motion, fade) = pick_motion(!b.grounded && b.air_time > AIR_CLIP_AFTER, b.grounded && b.charge > 0.0);
+        let state = RideState { air: !b.grounded && b.air_time > AIR_CLIP_AFTER, crouch: b.grounded && b.charge > 0.0, skating: b.skating, brake: b.brake.value, speed: b.speed() };
+        let (motion, fade) = pick_motion(state, &c.current);
         c.start(motion, fade);
         if let Some(mut l) = lean {
-            *l = Lean { tilt: b.lean.value, anim: b.lean.anim };
+            *l = Lean { tilt: b.lean.value, anim: b.lean.anim, brake: b.brake.value };
         }
     }
 }

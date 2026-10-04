@@ -189,9 +189,10 @@ fn viewer_input(
                         v.lean.ride(stick, VIEWER_SPEED, crouch);
                     }
                 }
-                let (motion, fade) = crate::ride::pick_motion(v.air, v.crouch && !v.air);
+                let state = crate::ride::RideState { air: v.air, crouch: v.crouch && !v.air, speed: VIEWER_SPEED, ..default() };
+                let (motion, fade) = crate::ride::pick_motion(state, &c.current);
                 c.start(motion, fade);
-                *lean = Lean { tilt: v.lean.value, anim: v.lean.anim };
+                *lean = Lean { tilt: v.lean.value, anim: v.lean.anim, brake: 0.0 };
             }
         }
     }
@@ -262,8 +263,8 @@ fn hud(viewer: Option<Res<Viewer>>, anim: Option<Res<Animation>>, riders: Query<
     let state = match v.mode {
         Mode::Clip => "Left/Right clip, Up/Down +/-10, Space pause, ,/. frame, [/] speed, Home restart".to_string(),
         Mode::State => {
-            let blend = c.current.lean.map_or(String::new(), |clips| {
-                let (a, b, w) = crate::rider::lean_pair(clips, v.lean.anim);
+            let blend = c.current.blend.map_or(String::new(), |m| {
+                let (a, b, w) = m.pair(&Lean { tilt: v.lean.value, anim: v.lean.anim, brake: 0.0 });
                 format!("   blend {a} {:.0}% + {b} {:.0}%", 100.0 * w, 100.0 * (1.0 - w))
             });
             format!("lean {:+.2}  animation lean {:+.2}{blend}  crouch {}  air {}   (A/D steer, Space crouch, J air)", v.lean.value, v.lean.anim, v.crouch, v.air)

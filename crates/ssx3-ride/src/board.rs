@@ -154,7 +154,8 @@ pub struct Board {
     pub lean: Lean,
     /// The crouch (`Rider+0x220`, 0–1): up while an ollie charges.
     pub crouch: Smoothed,
-    /// The brake (`Rider+0x214`, 0–1): the stick pulled back.
+    /// The brake (`Rider+0x214`, −1 to 1): the stick pulled back, signed by
+    /// the lean's side as it starts.
     pub brake: Smoothed,
     /// The ground speed cap (`Rider+0x2E4`, cm/s), moving toward its target.
     pub cap: f32,
@@ -284,7 +285,7 @@ impl Board {
 
             // Forward: the friction (`ground_friction`; on powder at half, the
             // board at the surface) and the crouch's push (`ground_push`).
-            let w = self.brake.value;
+            let w = self.brake.value.abs();
             let m = (vf.abs() / 1666.67).min(1.0);
             let soft = 1.0 / (1.0 + 0.319414 * STAT);
             let steep = ((n.z - 0.1) / 0.1).clamp(0.0, 1.0);
@@ -420,7 +421,11 @@ impl Board {
             let gap = (crouch - self.crouch.value).abs();
             self.crouch.aim(crouch, if gap >= 0.1 { gap * 0.100002 } else { 0.0100002 });
             let brake = if self.crouch.value > 0.0 || backward { 0.0 } else { brake };
-            self.brake.aim(brake, (brake - self.brake.value).abs().clamp(0.1, 1.0) * 0.0416624);
+            // Negative when braking starts while leaning left, and stays so.
+            let (w, lean) = (self.brake.value, self.lean.value);
+            let positive = (w.abs() > 0.1 || lean >= 0.0) && (w >= -0.1 || lean >= 0.1);
+            let brake = if positive { brake } else { -brake };
+            self.brake.aim(brake, (brake - w).abs().clamp(0.1, 1.0) * 0.0416624);
         }
         self.crouch.step();
         self.brake.step();

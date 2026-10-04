@@ -148,6 +148,9 @@ Read from the game's code (PLAN.md §5) and its RAM, PAL 1.0 `SLES_516.97`, gp =
 | Crouching (charging an ollie) | 245 | 73 | 41 | 0.23 s |
 | In the air | 268 | 96 | 19 | 0.1 s |
 | Carving | 5, a lean blend | 35–39 | 100, 75 | 0.23 s |
+| Skating (slow, steering hard) | 0x16 | 64 | | 0.23 s |
+| Braking | 0xB, update kind 6 by the brake | 65, with 66 or 68 | | 0.23 s |
+| Stopping (slow, brake ≥ 0.8) | 0xD / 0xC by the brake's side | 67 / 69 | | 0.4 s |
 
 **Carving is anim 5 itself.** Its record's update kind (the second word) is 4, a lean blend of five clips. From hard left to hard right they are 37, 36, 35, 38, 39, two neighbours at a time, weighed by the rider's animation lean `+0x1FC` (`docs/code/anim.md`, *Update kinds*). In a regular stance 36 and 37 lean back on the heel edge and 38 and 39 bend over the toes. The turning snapshots show something else, taken just after a jump: id 9 (update kind 3: clip 54 blended with 55 or 56 by the same lean) and id 61 (clip 151, a landing; the AI's id 62 draws from clips 151–153).
 
