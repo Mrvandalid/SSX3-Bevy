@@ -101,7 +101,7 @@ Tests that need real data read the ISO path from `SSX3_ISO` and skip, not fail, 
 - Skeletons, skinned meshes, outfits, boards, animation clips → Bevy `AnimationGraph`.
 - **Exit:** a rider stands on the mountain and plays every clip.
 
-**Progress 2026-10-04** (spec: `docs/formats/rider.md`): part models, skeleton and skin weights decoded and checked (triangle counts, a skeleton overlay, bind-pose skinning). `--rider arielle` puts a skinned, textured rider on the mountain. Open: the animation keyframe encoding (needs the AFL decoder read in Ghidra), outfit data, accessories.
+**Progress 2026-10-04** (spec: `docs/formats/rider.md`): part models, skeleton and skin weights decoded; every vertex on the disc resolves to bones. The animation format (`.afl`) was worked out by reading the game's decoder in Ghidra, and all 497 clips of `basic.afl` decode. `--rider arielle --clip N` puts a skinned, textured, animated rider on the mountain; Left/Right step through every clip. **The exit criterion is met**, driving joint transforms directly rather than through Bevy's `AnimationGraph`, which can come with Phase 4's blending. Open: clip names (hashes only), outfit data (`BOLTPS2.DAT`), accessories and hair, the board, rider lighting.
 
 ### Phase 4: Riding (2–4 months, the heart of the port)
 Build in this order, each tuned against PCSX2:

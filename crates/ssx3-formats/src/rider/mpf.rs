@@ -9,6 +9,8 @@ use crate::bytes::Reader;
 use crate::{Result, bad, refpack};
 
 const FORMAT: &str = "MPF";
+/// VU1 address of the first weight matrix; vertex weight addresses step by 4 from here.
+const WEIGHT_BASE: i32 = 17;
 
 pub type Vec3 = [f32; 3];
 
@@ -143,7 +145,8 @@ fn model(file: &[u8], header: usize, data_base: usize) -> Result<Model> {
 
     // Material groups: (type, material, unused, entry count, entry table). An entry
     // is (list offset, count); a list item is (offset of a chunk's DMA chain, -1).
-    // Chunks use the weight lists in order.
+    // Entries use the weight lists in order, across groups; every chunk of an
+    // entry shares the entry's list (morph models have several chunks per entry).
     let mut groups = Vec::with_capacity(group_count);
     for g in 0..group_count {
         r.seek(groups_at + 20 * g)?;
@@ -151,32 +154,36 @@ fn model(file: &[u8], header: usize, data_base: usize) -> Result<Model> {
         let material = r.u32_le()? as usize;
         r.u32_le()?;
         let (n, table) = (r.u32_le()? as usize, r.u32_le()? as usize);
-        let mut starts = Vec::with_capacity(n);
+        let mut entries = Vec::with_capacity(n);
         for k in 0..n.min(256) {
             r.seek(table + 8 * k)?;
             let (list, items) = (r.u32_le()? as usize, r.u32_le()? as usize);
+            let mut starts = Vec::with_capacity(items);
             for j in 0..items.min(256) {
                 r.seek(list + 8 * j)?;
                 starts.push(r.u32_le()? as usize);
             }
+            entries.push(starts);
         }
-        groups.push((kind, material, starts));
+        groups.push((kind, material, entries));
     }
 
     let mut meshes = Vec::new();
-    let mut chunk_index = 0;
-    for (kind, material, starts) in groups {
+    let mut entry_index = 0;
+    for (kind, material, entries) in groups {
         let mut mesh = Mesh { material, ..Default::default() };
-        for start in starts {
-            let weight_list = refs.get(chunk_index).cloned().unwrap_or_default();
-            chunk_index += 1;
+        for starts in entries {
+            let weight_list = refs.get(entry_index).cloned().unwrap_or_default();
+            entry_index += 1;
             // Type 1 is an ordinary skinned mesh and 256 a morphing one (hands, faces):
             // its base shape uses the same batches, and the morph packets are skipped.
             // Type 17 (shadow meshes) stores positions differently.
             if kind != 1 && kind != 256 {
                 continue;
             }
-            chunk(d, start, &weight_list, &weights, &mut mesh)?;
+            for start in starts {
+                chunk(d, start, &weight_list, &weights, &mut mesh)?;
+            }
         }
         if !mesh.indices.is_empty() {
             meshes.push(mesh);
@@ -191,7 +198,7 @@ fn model(file: &[u8], header: usize, data_base: usize) -> Result<Model> {
 /// weight address base, —, vertex count; then one strip length per quadword),
 /// V4-16 UVs (4096 = 1.0) with the weight address in Z, V3-16 normals, V3-32 positions.
 fn chunk(d: &[u8], start: usize, weight_list: &[usize], weights: &[Vec<Influence>], out: &mut Mesh) -> Result<()> {
-    let mut batch: Option<Batch> = None;
+    let mut batches: Vec<Batch> = Vec::new();
     let mut tag = start;
     for _ in 0..4096 {
         let Some(head) = d.get(tag..tag + 16) else { break };
@@ -202,23 +209,18 @@ fn chunk(d: &[u8], start: usize, weight_list: &[usize], weights: &[Vec<Influence
         let qwc = (lo & 0xFFFF) as usize * 16;
         let packet = d.get(tag + 16..tag + 16 + qwc).ok_or_else(|| bad(FORMAT, "packet overruns the model"))?;
         for codes in [&head[8..16], packet] {
-            vif(codes, &mut batch, weight_list, weights, out)?;
+            vif(codes, &mut batches)?;
         }
         tag += 16 + qwc;
     }
-    if let Some(b) = batch.take() {
+    for b in batches {
         b.append(weight_list, weights, out);
     }
     Ok(())
 }
 
-fn vif(codes: &[u8], batch: &mut Option<Batch>, weight_list: &[usize], weights: &[Vec<Influence>], out: &mut Mesh) -> Result<()> {
+fn vif(codes: &[u8], batches: &mut Vec<Batch>) -> Result<()> {
     let mut p = 0;
-    let finish = |b: Option<Batch>, out: &mut Mesh| {
-        if let Some(b) = b {
-            b.append(weight_list, weights, out);
-        }
-    };
     while p + 4 <= codes.len() {
         let code = u32::from_le_bytes(codes[p..p + 4].try_into().unwrap());
         p += 4;
@@ -235,13 +237,12 @@ fn vif(codes: &[u8], batch: &mut Option<Batch>, weight_list: &[usize], weights: 
                 let i16s = |i: usize| f32::from(i16::from_le_bytes([data[2 * i], data[2 * i + 1]]));
                 match cmd & 0x6F {
                     0x6C => {
-                        finish(batch.take(), out);
                         let strips = words(4) as usize;
                         let lengths = (0..strips).filter(|k| 8 + 4 * k < 4 * n).map(|k| words(8 + 4 * k) as usize).collect();
-                        *batch = Some(Batch { lengths, weight_base: words(5) as i32, ..Default::default() });
+                        batches.push(Batch { lengths, ..Default::default() });
                     }
                     0x6D => {
-                        if let Some(b) = batch.as_mut() {
+                        if let Some(b) = batches.last_mut() {
                             for i in 0..n {
                                 b.uvs.push([i16s(4 * i) / 4096.0, i16s(4 * i + 1) / 4096.0]);
                                 b.weight_addr.push(i16s(4 * i + 2) as i32);
@@ -249,12 +250,12 @@ fn vif(codes: &[u8], batch: &mut Option<Batch>, weight_list: &[usize], weights: 
                         }
                     }
                     0x69 => {
-                        if let Some(b) = batch.as_mut() {
+                        if let Some(b) = batches.last_mut() {
                             b.normals.extend((0..n).map(|i| [i16s(3 * i) / 32768.0, i16s(3 * i + 1) / 32768.0, i16s(3 * i + 2) / 32768.0]));
                         }
                     }
                     0x68 => {
-                        if let Some(b) = batch.as_mut() {
+                        if let Some(b) = batches.last_mut() {
                             let f = |i: usize| f32::from_le_bytes(data[4 * i..4 * i + 4].try_into().unwrap());
                             b.positions.extend((0..n).map(|i| [f(3 * i), f(3 * i + 1), f(3 * i + 2)]));
                         }
@@ -274,7 +275,6 @@ fn vif(codes: &[u8], batch: &mut Option<Batch>, weight_list: &[usize], weights: 
 #[derive(Default)]
 struct Batch {
     lengths: Vec<usize>,
-    weight_base: i32,
     uvs: Vec<[f32; 2]>,
     weight_addr: Vec<i32>,
     normals: Vec<Vec3>,
@@ -289,8 +289,9 @@ impl Batch {
         }
         let base = out.positions.len() as u32;
         for i in 0..n {
-            // Weight address: base + 4 · index into this chunk's weight list.
-            let slot = usize::try_from((i64::from(self.weight_addr[i]) - i64::from(self.weight_base)) / 4).unwrap_or(usize::MAX);
+            // Weight address: 17 + 4 · index into the entry's weight list (VU1 memory
+            // layout; the batch header's second word only sometimes equals 17).
+            let slot = usize::try_from((self.weight_addr[i] - WEIGHT_BASE) / 4).unwrap_or(usize::MAX);
             let infl = weight_list.get(slot).and_then(|&w| weights.get(w)).cloned().unwrap_or_default();
             out.influences.push(infl);
         }
@@ -330,6 +331,7 @@ mod tests {
         let big = iso.read(&e).unwrap();
         let index = crate::big::parse_index(&big).unwrap();
         let (mut ok, mut bad) = (0, Vec::new());
+        let (mut vertices, mut unweighted) = (0usize, 0usize);
         for m in index.members.iter().filter(|m| m.name.ends_with(".mpf")) {
             let raw = crate::big::unpack(big[m.offset as usize..(m.offset + m.size) as usize].to_vec()).unwrap();
             if !raw.starts_with(b"\x0d\0\0\0") {
@@ -339,12 +341,18 @@ mod tests {
                 if model.name.contains("_Shd") {
                     continue;
                 }
+                for mesh in &model.meshes {
+                    vertices += mesh.influences.len();
+                    unweighted += mesh.influences.iter().filter(|i| i.is_empty()).count();
+                }
                 let tris: usize = model.meshes.iter().map(|x| x.indices.len() / 3).sum();
                 if tris == model.stated_triangles { ok += 1 } else { bad.push((model.name, tris, model.stated_triangles)) }
             }
         }
         assert!(ok > 1000, "{ok}");
+        // Every vertex resolves to at least one bone. Reading the weight base from the
+        // batch header once left 166,000 vertices unweighted; they tore when animated.
+        assert_eq!(unweighted, 0, "vertices without bones, of {vertices}");
         assert!(bad.len() * 50 < ok, "{} of {} mismatch, e.g. {:?}", bad.len(), ok + bad.len(), &bad[..bad.len().min(5)]);
     }
 }
-

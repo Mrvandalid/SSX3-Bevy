@@ -22,7 +22,7 @@ impl Plugin for WorldPlugin {
         app.init_gizmo_group::<RaceGizmos>()
             .init_gizmo_group::<crate::rider::SkeletonGizmos>()
             .add_systems(Startup, (load, configure_gizmos, crate::rider::configure_skeleton_gizmos))
-            .add_systems(Update, (toggle_lines, draw_lines, screenshot, crate::rider::toggle_skeleton, crate::rider::draw_skeleton));
+            .add_systems(Update, (toggle_lines, draw_lines, screenshot, crate::rider::toggle_skeleton, crate::rider::draw_skeleton, crate::rider::animate));
     }
 }
 
@@ -146,8 +146,18 @@ fn load(
         match crate::rider::spawn(&mut commands, &mut meshes, &mut materials, &mut images, &mut bindposes, extracted, rider, feet, -dir) {
             Ok(height) => {
                 info!("{rider}: {height:.2} m tall");
+                let clip = args.clip;
+                commands.queue(move |world: &mut World| {
+                    if let Some(mut anim) = world.get_resource_mut::<crate::rider::Animation>() {
+                        anim.clip = clip;
+                    }
+                });
                 to = feet + Vec3::Y * height * 0.55;
                 from = to + (-dir * 2.6 + Vec3::Y * 0.4).normalize() * height * 1.8;
+                if args.bones {
+                    // A front view for checking poses: the rider faces -dir.
+                    from = to + (-dir * 2.0 + dir.cross(Vec3::Y) * 1.2 + Vec3::Y * 0.3).normalize() * height * 1.7;
+                }
             }
             Err(e) => error!("rider: {e}"),
         }

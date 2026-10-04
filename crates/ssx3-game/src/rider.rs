@@ -9,7 +9,7 @@ use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use ssx3_formats::rider::mpf;
+use ssx3_formats::rider::{afl, mpf};
 use ssx3_formats::ssh;
 
 /// The texture archive for each rider's file-name prefix.
@@ -85,7 +85,11 @@ pub fn spawn(
     let highest = parts.iter().flat_map(|m| &m.meshes).flat_map(|m| &m.positions).map(|p| p[2]).fold(f32::MIN, f32::max);
     let axes = Mat4::from_cols(Vec4::new(0.01, 0.0, 0.0, 0.0), Vec4::new(0.0, 0.0, -0.01, 0.0), Vec4::new(0.0, 0.01, 0.0, 0.0), Vec4::W);
     let yaw = (-facing.x).atan2(-facing.z);
-    let place = Mat4::from_rotation_translation(Quat::from_rotation_y(yaw), feet) * axes * Mat4::from_translation(Vec3::new(0.0, 0.0, -lowest));
+    // An animated rider's hips carry their own height (about 90 cm above the feet),
+    // so the root sits on the ground; in the bind pose the hips are at the origin.
+    let animated = char_dir.join("ANM.BIG/data/char/basic.afl").is_file();
+    let lift = if animated { 0.0 } else { -lowest };
+    let place = Mat4::from_rotation_translation(Quat::from_rotation_y(yaw), feet) * axes * Mat4::from_translation(Vec3::new(0.0, 0.0, lift));
     let root = commands.spawn((Transform::from_matrix(place), Visibility::default())).id();
 
     // Joints: one entity per bone, parented like the bones, starting in the bind pose.
@@ -158,7 +162,74 @@ pub fn spawn(
         }
     }
     commands.entity(root).insert(Rider { joints });
+    if animated {
+        let data = std::fs::read(char_dir.join("ANM.BIG/data/char/basic.afl")).map_err(|e| e.to_string())?;
+        commands.insert_resource(Animation { data, clip: 0, time: 0.0, paused: false });
+    }
     Ok((highest - lowest) / 100.0)
+}
+
+/// The animation bank and what is playing. Arrow keys step clips, Space pauses.
+#[derive(Resource)]
+pub struct Animation {
+    pub data: Vec<u8>,
+    pub clip: usize,
+    pub time: f32,
+    pub paused: bool,
+}
+
+/// Samples the current clip's skeleton channel and poses every rider: hip
+/// translation (cm) from the first three values, then a rotation per bone.
+pub fn animate(
+    time: Res<Time>,
+    keys: Res<ButtonInput<KeyCode>>,
+    anim: Option<ResMut<Animation>>,
+    riders: Query<&Rider>,
+    mut joints: Query<&mut Transform>,
+) {
+    let Some(mut anim) = anim else { return };
+    let Animation { data, clip, time: elapsed, paused } = &mut *anim;
+    let Ok(bank) = afl::parse(data) else { return };
+    let count = bank.clips.len();
+    let step = |c: usize, d: isize| (c as isize + d).rem_euclid(count as isize) as usize;
+    let mut changed = false;
+    if keys.just_pressed(KeyCode::ArrowRight) {
+        *clip = step(*clip, 1);
+        changed = true;
+    }
+    if keys.just_pressed(KeyCode::ArrowLeft) {
+        *clip = step(*clip, -1);
+        changed = true;
+    }
+    if changed {
+        *elapsed = 0.0;
+        let c = &bank.clips[*clip];
+        info!("clip {} of {count}: hash {:#010x}, {} frames, {} channels", *clip, c.hash, c.frames, c.channels);
+    }
+    if keys.just_pressed(KeyCode::Space) {
+        *paused = !*paused;
+    }
+    if !*paused {
+        *elapsed += time.delta_secs();
+    }
+    let c = &bank.clips[(*clip).min(count.saturating_sub(1))];
+    let frames = f32::from(c.frames.max(1));
+    let frame = (*elapsed * afl::FPS) % frames;
+    let Ok(values) = bank.sample((*clip).min(count.saturating_sub(1)), 0, frame) else { return };
+    for rider in &riders {
+        if values.len() < 3 + 3 * rider.joints.len() {
+            continue;
+        }
+        for (i, &joint) in rider.joints.iter().enumerate() {
+            let Ok(mut t) = joints.get_mut(joint) else { continue };
+            let v = &values[3 + 3 * i..6 + 3 * i];
+            let [x, y, z, w] = afl::quaternion([v[0], v[1], v[2]]);
+            t.rotation = Quat::from_xyzw(x, y, z, w);
+            if i == 0 {
+                t.translation = Vec3::new(values[0], values[1], values[2]);
+            }
+        }
+    }
 }
 
 /// Skeleton lines (parent to child, on top of everything) for every rider, from
@@ -166,11 +237,11 @@ pub fn spawn(
 #[derive(Default, Reflect, bevy::gizmos::config::GizmoConfigGroup)]
 pub struct SkeletonGizmos;
 
-pub fn configure_skeleton_gizmos(mut store: ResMut<bevy::gizmos::config::GizmoConfigStore>) {
+pub fn configure_skeleton_gizmos(mut store: ResMut<bevy::gizmos::config::GizmoConfigStore>, args: Res<crate::Args>) {
     let (config, _) = store.config_mut::<SkeletonGizmos>();
     config.depth_bias = -1.0;
     config.line.width = 3.0;
-    config.enabled = false; // toggled with B
+    config.enabled = args.bones; // toggled with B
 }
 
 pub fn toggle_skeleton(keys: Res<ButtonInput<KeyCode>>, mut store: ResMut<bevy::gizmos::config::GizmoConfigStore>) {

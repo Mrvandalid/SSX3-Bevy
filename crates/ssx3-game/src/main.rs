@@ -4,11 +4,12 @@
 //! ```text
 //! ssx3-game [--world <bam.ssb>] [--tracks 6,8] [--subdiv 6]
 //!           [--follow <track>] [--at x,y,z] [--look x,y,z] [--screenshot out.png] [--plain] [--no-models]
-//!           [--rider arielle]
+//!           [--rider arielle] [--clip 0] [--bones]
 //! ```
 //! Coordinates for `--at`/`--look` are Bevy metres (Y up). Controls: hold the
 //! right mouse button to look, WASD to move, Q/E down/up, Shift ×10, Ctrl ×0.1;
-//! 1, 2 and 3 toggle race lines (red), AI lines (yellow) and other splines.
+//! 1, 2 and 3 toggle race lines (red), AI lines (yellow) and other splines;
+//! with a rider, Left/Right step through animation clips, Space pauses, B shows bones.
 
 mod flycam;
 mod rider;
@@ -35,10 +36,14 @@ pub struct Args {
     pub no_models: bool,
     /// Place this rider (file-name prefix: arielle, zoe, mac, …) at the follow view.
     pub rider: Option<String>,
+    /// The animation clip to start with.
+    pub clip: usize,
+    /// Start with the skeleton overlay on.
+    pub bones: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, subdiv: 6, at: None, look: None, screenshot: None, plain: false, follow: None, no_models: false, rider: None };
+    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, subdiv: 6, at: None, look: None, screenshot: None, plain: false, follow: None, no_models: false, rider: None, clip: 0, bones: false };
     let vec3 = |s: &str| -> Result<Vec3, String> {
         let v: Vec<f32> = s.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|e| format!("{s}: {e}"))?;
         match v[..] {
@@ -57,6 +62,10 @@ fn parse_args() -> Result<Args, String> {
                 args.no_models = true;
                 continue;
             }
+            "--bones" => {
+                args.bones = true;
+                continue;
+            }
             _ => {}
         }
         let value = it.next().ok_or_else(|| format!("{flag} needs a value"))?;
@@ -70,6 +79,7 @@ fn parse_args() -> Result<Args, String> {
             "--look" => args.look = Some(vec3(&value)?),
             "--screenshot" => args.screenshot = Some(value),
             "--rider" => args.rider = Some(value),
+            "--clip" => args.clip = value.parse().map_err(|e| format!("--clip: {e}"))?,
             "--follow" => args.follow = Some(value.parse().map_err(|e| format!("--follow: {e}"))?),
             _ => return Err(format!("unknown option {flag}")),
         }

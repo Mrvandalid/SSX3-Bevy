@@ -23,7 +23,7 @@ Survey done 2026-10-04 against the retail disc. The full file list is [retail-li
 | `.inf`, `.map` | `CONFIG/` | Plain text | INI-style; readable as-is |
 | World: `.ssb`, `.psm`, `.phm`, `.sdb` | `WORLDS/BAM.BIG` (one world, 107 MB) | Community-documented | SSX-Library `FileHandlers/LevelFiles/SSX3PS2/`: patches, splines, instances, collision, AIP paths, vis curtains, camera triggers. Phase 2 |
 | Rider parts `.mpf` | `CHAR/MDLPS2.BIG` (1,025), `RWRDPS2.BIG` | **Ours** ([rider.md](rider.md)): meshes, skeleton, weights. Shares its extension with music maps; check the magic | SSX-Library `FileHandlers/Models/SSX3/SSX3PS2MPF.cs`. Phase 3 |
-| Animation `.afl` | `CHAR/ANM.BIG`, `SCRIPTS/ANIMDBG.BIG` | Header and clip table ours ([rider.md](rider.md) §6); keyframes unknown | SSX-Library reads only the header |
+| Animation `.afl` | `CHAR/ANM.BIG`, `SCRIPTS/ANIMDBG.BIG` | **Ours** ([rider.md](rider.md) §6): clips, segments, curve kinds, quaternion encoding; worked out from the game's decoder in Ghidra | SSX-Library reads only the header |
 | Character DB `BOLTPS2.DAT` | `CHAR/` | Community-documented | SSX-Library `SSX3/BoltHandler.cs` (store and item data) |
 | UI `.lui` | `UI/` | Community-documented | SSX-Library `SSX3/LUIHandler.cs`; also [SSXModding/threeui](https://github.com/SSXModding/threeui). Phase 5 |
 | Music config `MUSIC.INF` | `CONFIG/` | Plain text (also SSX-Library `MusicINFHandler.cs`) | |

@@ -8,7 +8,7 @@ Parser: `ssx3_formats::rider::mpf`. Layout partly from SSX-Library (`FileHandler
 3. Skeleton
 4. Meshes and weights
 5. Textures
-6. Animation (`.afl`): what is known
+6. Animation (`.afl`)
 7. Open questions
 
 ## 1. Files
@@ -52,14 +52,14 @@ Positions are in model space: cm, Z up, hips at the origin. A rider stands 1.69 
 
 | UNPACK | Content |
 |---|---|
-| V4-32 | header: GIF tag; then strip count, weight address base, a second base, vertex count; then **one strip length per quadword** |
-| V4-16 | UV (4096 = 1.0), weight address, second address |
+| V4-32 | header: GIF tag; then strip count, two words not understood, vertex count; then **one strip length per quadword** |
+| V4-16 | UV (4096 = 1.0), weight address (VU1 memory, `17 + 4·k`), a second address |
 | V3-16 | normal, ÷ 32768 |
 | V3-32 | position, float |
 
 **Triangles:** each strip of length n gives triangles (i−2, i−1, i), alternating winding. Drop triangles with two equal positions (strip joins). With that rule, more than 98% of the non-shadow models on the disc match their stated triangle count exactly; the `retail_triangle_counts_match` test requires it.
 
-**Weights:** chunk k uses weight list k. A vertex's weight record is `list[(address − base) / 4]`, and the record is a list of (i16 percent, u8 bone, u8 file id). **The bone byte is the bone's position in its file's bone list**, not its `id` field: vertices weighted to bone 10 sit at x = +52.8, beside `handleft` (position 10), not `handright` (id 10).
+**Weights:** each material-group **entry** uses one weight list, in order across groups, and all chunks of an entry share it (morph models have several chunks per entry). A vertex's weight record is `list[(address − 17) / 4]`: VU1 memory holds the weight matrices from address 17, 4 quadwords apart. The batch header's second word is *not* this base, although it often equals 17; reading the base from there left 166,000 vertices unweighted, which only showed once the rider moved. A record is a list of (i16 percent, u8 bone, u8 file id). **The bone byte is the bone's position in its file's bone list**, not its `id` field: vertices weighted to bone 10 sit at x = +52.8, beside `handleft` (position 10), not `handright` (id 10). Every vertex of every rider model on the disc resolves to at least one bone (the `retail_triangle_counts_match` test checks this).
 
 **Morph models** (type 256: hands with 18 morph keys, cutscene faces with 27) store the base shape in the same batches; their morph packets are skipped.
 
@@ -67,18 +67,42 @@ Positions are in model space: cm, Z up, hips at the origin. A rider stands 1.69 
 
 A material is a 32-byte record whose first 4 bytes name a **texture slot**: `head`, `suit`, `boot`, `alph`, …. A slot is filled from `<rider>_<slot>_<variant>.ssh` (e.g. `arielle_suit_a01_a01.ssh`), using the image in it whose short name is the slot. The variant naming suggests outfit (`a01`, `b02`, …) and colour (`_a01`…); which variant each outfit uses is presumably in `BOLTPS2.DAT`. The viewer takes the first file per slot.
 
-## 6. Animation (`.afl`): what is known
+## 6. Animation (`.afl`)
 
-SSX-Library reads only the header; the keyframe encoding is undocumented. From `basic.afl`:
+Decoder: `ssx3_formats::rider::afl`. SSX-Library reads only the header. The keyframe encoding was worked out by reading the game's decoder in Ghidra (the channel lookup at `0x311040`, the decompressor at `0x312dd0`, the sampler at `0x312948` and the blender at `0x30efd8`, all in `SLES_516.97`), as PLAN.md §5 allows for loaders. This is a description of the layout in our own words; no code was copied. All 497 clips of `basic.afl` decode.
 
-- **Header (16 bytes):** u8, u8, u16 clip count (497), u32 pointer table offset, u32 data offset, u32.
-- **Clip record (20 bytes):** u32 name hash, u32 index into the pointer table (in 8-byte entries), u16 channel count (2–4), u16 kind (1 or 2), u16 frame count (up to 111), u16 second frame count, u16 running index, u16.
-- **Pointer table:** 8-byte entries, (u32 offset into the data, u32 descriptor). The descriptor's third byte is the clip's frame count and its first byte a channel type (0 and 7 seen).
-- **Channel data:** compressed. A blob covers all bones; clip 0's first channel is 636 bytes for 22 bones × 13 frames. It's made of (u16 value, u16 tag) pairs with tags 0–3 and `0x8050`–`0x8052`, which reads like per-component key counts or bit widths.
+**Header (16 bytes):** u8, u8, u16 clip count, u32 pointer table offset, u32 offset of a table not yet understood, **u32 curve data base**.
+
+**Clip (20 bytes):** u32 name hash, u32 first pointer (in 8-byte entries), u16 channel count, u16 **segment count**, u16 frame count, u16 frames per segment, u32.
+
+**Pointer entry (8 bytes):** u32 offset of a curve block from the data base, u8 cache class, u8 cache slot (runtime), u16 the segment's frame count. The entry for channel c, segment s is `first + c·segments + s`. Consecutive segments share their boundary frame: segment s covers frames `s·(n−1) … (s+1)·(n−1)` for n frames per segment.
+
+**Timing:** 30 frames per second.
+
+**Curve block:** u8 curve count N; N 4-bit curve kinds packed two per byte (high nibble first); per-curve parameters as **24-bit floats** (the top three bytes of an IEEE single); then sample streams. With t the frame within the segment:
+
+| Kind | Parameters | Value |
+|---|---|---|
+| 0 | — | 0 |
+| 1 | a | a |
+| 2 | a, b | a·t + b |
+| 3 | a, b, c | (a·t + b)·t + c |
+| 4 | a, b, c, d | ((a·t + b)·t + c)·t + d |
+| 5 | a, b, c, u16 k | a·t + b up to frame k, then continues with slope c |
+| 6 | a, b | u8 sample per frame: s·b + a |
+| 7 | a, b | u8 sample every second frame: s·b + a |
+| 8 | a, b | u16 sample per frame: s·b + a |
+| 9 | — | f32 sample per frame |
+
+Sampled kinds interpolate linearly between frames. Each sampled kind has its own stream after the parameters, in the order 6, 7, 8, 9: one row per frame (per two frames for kind 7, with `(n−2)/2 + 2` rows), one value per curve of that kind. The kind-8 stream is aligned to 2 bytes and the kind-9 stream to 4, counted from the block start.
+
+**Skeleton channel:** channel 0 drives the 22-bone skeleton with 69 curves: hip translation (x, y, z in cm, hips about 90 cm above the feet), then three rotation values per bone in skeleton order. A rotation value is a cosine plus one, with the sign of the matching sine in bit 1 of its integer part: `t = 1 − (v mod 2)`, `s = ±√(1 − t²)`. The bone's quaternion is `(x, y, z, w) = (t₀, s₀·s₁·t₂, s₀·t₁, s₀·s₁·s₂)`, a unit quaternion by construction. Rest values (1, 1, 1) give the identity. The same convention with the opposite sign of t bends knees and elbows the wrong way, which ruled it out. Other channels (cache class 7, …) aren't decoded yet.
+
+**Mirroring:** the game can play a clip mirrored. It then permutes and negates rotation components through per-bone tables, and scales translation by the bone's fourth vector. That's what the ±1 vector in the bone record is for.
 
 ## 7. Open questions
 
-- The animation keyframe encoding (§6). Next step: read the game's AFL decoder in Ghidra, as PLAN.md §5 allows for loaders.
+- Clip names: clips are known only by a 32-bit hash. Channels other than the skeleton, mirrored playback, and the table between the pointers and the curve data.
 - Which texture variant each outfit uses (`BOLTPS2.DAT`).
 - Accessory bones (other file ids) aren't wired into the skeleton yet; hair and backpacks are skipped.
 - Shadow meshes (type 17) and morph targets aren't decoded.

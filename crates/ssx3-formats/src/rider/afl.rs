@@ -1,0 +1,253 @@
+//! Rider animation banks (`.afl` in `CHAR/ANM.BIG`). Spec: `docs/formats/rider.md` §6.
+//!
+//! A bank holds clips. A clip has channels (2–4), each split into segments; a
+//! segment is a compressed set of curves, one float per curve per frame. The
+//! first channel drives the skeleton: hip translation (3 floats, cm), then three
+//! rotation values per bone in skeleton order. Animation runs at 30 frames per second.
+
+use crate::bytes::Reader;
+use crate::{Result, bad};
+
+const FORMAT: &str = "AFL";
+pub const FPS: f32 = 30.0;
+
+#[derive(Debug, Clone)]
+pub struct Clip {
+    /// Hash of the clip's name (the hash function is unknown).
+    pub hash: u32,
+    /// First entry in the pointer table (8-byte entries).
+    pub first_pointer: u32,
+    pub channels: u16,
+    pub segments: u16,
+    pub frames: u16,
+    /// Frames per segment; consecutive segments share their boundary frame.
+    pub segment_frames: u16,
+}
+
+pub struct Bank<'a> {
+    data: &'a [u8],
+    pointers: usize,
+    curves: usize,
+    pub clips: Vec<Clip>,
+}
+
+pub fn parse(data: &[u8]) -> Result<Bank<'_>> {
+    let mut r = Reader::new(data, FORMAT);
+    r.seek(2)?;
+    let count = r.u16_le()? as usize;
+    let pointers = r.u32_le()? as usize;
+    r.u32_le()?; // a table between the pointers and the curve data, not yet understood
+    let curves = r.u32_le()? as usize;
+    if 16 + 20 * count > pointers || pointers > data.len() || curves > data.len() {
+        return Err(bad(FORMAT, "header offsets out of range"));
+    }
+    let mut clips = Vec::with_capacity(count);
+    for _ in 0..count {
+        let hash = r.u32_le()?;
+        let first_pointer = r.u32_le()?;
+        let channels = r.u16_le()?;
+        let segments = r.u16_le()?.max(1);
+        let frames = r.u16_le()?;
+        let segment_frames = r.u16_le()?;
+        r.u32_le()?;
+        clips.push(Clip { hash, first_pointer, channels, segments, frames, segment_frames });
+    }
+    Ok(Bank { data, pointers, curves, clips })
+}
+
+impl Bank<'_> {
+    /// Every curve of `channel` at `frame` (0-based, fractional frames interpolate).
+    pub fn sample(&self, clip: usize, channel: usize, frame: f32) -> Result<Vec<f32>> {
+        let c = self.clips.get(clip).ok_or_else(|| bad(FORMAT, format!("no clip {clip}")))?;
+        if channel >= usize::from(c.channels) {
+            return Err(bad(FORMAT, format!("clip {clip} has {} channels", c.channels)));
+        }
+        let last = f32::from(c.frames.saturating_sub(1));
+        let frame = frame.clamp(0.0, last);
+        let span = f32::from(c.segment_frames.saturating_sub(1).max(1));
+        let segment = ((frame / span) as usize).min(usize::from(c.segments) - 1);
+        let local = frame - segment as f32 * span;
+        let entry = self.pointers + 8 * (c.first_pointer as usize + channel * usize::from(c.segments) + segment);
+        let mut r = Reader::new(self.data, FORMAT);
+        r.seek(entry)?;
+        let offset = r.u32_le()? as usize;
+        r.u8()?; // cache class
+        r.u8()?; // cache slot
+        let frames = usize::from(r.u16_le()?);
+        Segment::parse(self.data, self.curves + offset, frames)?.sample(local)
+    }
+}
+
+/// Converts a bone's three rotation values to a quaternion `[x, y, z, w]`.
+/// Each value is a cosine plus one (with the sine's sign in bit 1 of the integer
+/// part): `t = 1 − (v mod 2)`, `s = ±√(1 − t²)`; then
+/// `q = (t₀, s₀·s₁·t₂, s₀·t₁, s₀·s₁·s₂)`, a unit quaternion by construction.
+pub fn quaternion(v: [f32; 3]) -> [f32; 4] {
+    let (mut t, mut s) = ([0f32; 3], [0f32; 3]);
+    for k in 0..3 {
+        let n = v[k].floor();
+        let u = v[k] - 2.0 * (n / 2.0).floor();
+        t[k] = 1.0 - u;
+        let sign = if (n as i64).rem_euclid(4) >= 2 { -1.0 } else { 1.0 };
+        s[k] = sign * (1.0 - t[k] * t[k]).max(0.0).sqrt();
+    }
+    [t[0], s[0] * s[1] * t[2], s[0] * t[1], s[0] * s[1] * s[2]]
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Curve {
+    kind: u8,
+    p: [f32; 4],
+    slot: usize,
+}
+
+struct Segment<'a> {
+    data: &'a [u8],
+    curves: Vec<Curve>,
+    /// Sample streams for kinds 6 (u8 per frame), 7 (u8 every other frame),
+    /// 8 (u16 per frame) and 9 (f32 per frame): start offset and values per row.
+    streams: [(usize, usize); 4],
+    frames: usize,
+}
+
+/// A float from three bytes: the top 24 bits of an IEEE single.
+fn f24(b: &[u8]) -> f32 {
+    f32::from_bits(u32::from(b[0]) << 8 | u32::from(b[1]) << 16 | u32::from(b[2]) << 24)
+}
+
+impl<'a> Segment<'a> {
+    fn parse(data: &'a [u8], at: usize, frames: usize) -> Result<Self> {
+        let short = || bad(FORMAT, format!("curve block at {at:#x} is truncated"));
+        let n = usize::from(*data.get(at).ok_or_else(short)?);
+        let kinds: Vec<u8> = (0..n)
+            .map(|k| data.get(at + 1 + k / 2).map(|&b| if k % 2 == 0 { b >> 4 } else { b & 0xF }).ok_or_else(short))
+            .collect::<Result<_>>()?;
+        let mut p = at + 1 + n.div_ceil(2);
+        let mut counts = [0usize; 4];
+        let mut curves = Vec::with_capacity(n);
+        for &kind in &kinds {
+            let slot = if (6..=9).contains(&kind) {
+                counts[usize::from(kind - 6)] += 1;
+                counts[usize::from(kind - 6)] - 1
+            } else {
+                0
+            };
+            let floats = match kind {
+                1 => 1,
+                2 | 6 | 7 | 8 => 2,
+                3 | 5 => 3,
+                4 => 4,
+                _ => 0,
+            };
+            let mut params = [0f32; 4];
+            for (i, v) in params.iter_mut().enumerate().take(floats) {
+                *v = f24(data.get(p + 3 * i..p + 3 * i + 3).ok_or_else(short)?);
+            }
+            p += 3 * floats;
+            if kind == 5 {
+                params[3] = f32::from(u16::from_le_bytes(data.get(p..p + 2).ok_or_else(short)?.try_into().unwrap()));
+                p += 2;
+            }
+            curves.push(Curve { kind, p: params, slot });
+        }
+        // Stream layout and alignment, relative to the block start, as the game computes it.
+        let [n6, n7, n8, n9] = counts;
+        let half = (frames.saturating_sub(2) / 2 + 2) * n7;
+        let s6 = p;
+        let s7 = s6 + frames * n6;
+        let pad1 = (p + half + frames * n6 - at) & 1;
+        let s8 = s7 + pad1 + half;
+        let pad2 = (p + half + frames * n6 - at + pad1 + frames * n8 * 2) & 3;
+        let s9 = s7 + pad2 + frames * n8 * 2 + half;
+        Ok(Segment { data, curves, streams: [(s6, n6), (s7, n7), (s8, n8), (s9, n9)], frames })
+    }
+
+    fn sample(&self, t: f32) -> Result<Vec<f32>> {
+        let short = || bad(FORMAT, "sample stream is truncated");
+        let last = self.frames.saturating_sub(1);
+        let f = (t.floor() as usize).min(last);
+        let frac = t - f as f32;
+        let (h, frac_h) = ((t * 0.5).floor() as usize, t * 0.5 - (t * 0.5).floor());
+        let byte = |at: usize| self.data.get(at).copied().map(f32::from).ok_or_else(short);
+        let word = |at: usize| self.data.get(at..at + 2).map(|b| f32::from(u16::from_le_bytes([b[0], b[1]]))).ok_or_else(short);
+        let float = |at: usize| self.data.get(at..at + 4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).ok_or_else(short);
+        let lerp = |a: f32, b: f32, x: f32| a + x * (b - a);
+        self.curves
+            .iter()
+            .map(|c| {
+                let [p0, p1, p2, p3] = c.p;
+                Ok(match c.kind {
+                    1 => p0,
+                    2 => p0 * t + p1,
+                    3 => (p0 * t + p1) * t + p2,
+                    4 => ((p0 * t + p1) * t + p2) * t + p3,
+                    5 if t <= p3 => p0 * t + p1,
+                    5 => p0 * p3 + p1 + p2 * (t - p3),
+                    6 => {
+                        let (base, n) = self.streams[0];
+                        let a = byte(base + f * n + c.slot)?;
+                        let b = if frac > 0.0 { byte(base + (f + 1).min(last) * n + c.slot)? } else { a };
+                        lerp(a, b, frac) * p1 + p0
+                    }
+                    7 => {
+                        let (base, n) = self.streams[1];
+                        let a = byte(base + h * n + c.slot)?;
+                        let b = if frac_h > 0.0 { byte(base + (h + 1) * n + c.slot)? } else { a };
+                        lerp(a, b, frac_h) * p1 + p0
+                    }
+                    8 => {
+                        let (base, n) = self.streams[2];
+                        let a = word(base + 2 * (f * n + c.slot))?;
+                        let b = if frac > 0.0 { word(base + 2 * ((f + 1).min(last) * n + c.slot))? } else { a };
+                        lerp(a, b, frac) * p1 + p0
+                    }
+                    9 => {
+                        let (base, n) = self.streams[3];
+                        let a = float(base + 4 * (f * n + c.slot))?;
+                        let b = if frac > 0.0 { float(base + 4 * ((f + 1).min(last) * n + c.slot))? } else { a };
+                        lerp(a, b, frac)
+                    }
+                    _ => 0.0,
+                })
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rest_values_give_identity() {
+        let q = quaternion([1.0, 1.0, 1.0]);
+        assert!((q[0].abs() + q[1].abs() + q[2].abs()) < 1e-6 && (q[3] - 1.0).abs() < 1e-6);
+        let q = quaternion([0.7, 1.3, 0.4]);
+        let len: f32 = q.iter().map(|x| x * x).sum();
+        assert!((len - 1.0).abs() < 1e-5);
+    }
+
+    /// Every clip's first channel decodes at its first, middle and last frame,
+    /// with finite values; most have 69 curves (hips translation + 22 bones × 3).
+    #[test]
+    fn retail_clips_decode() {
+        let Some(path) = crate::test_data::iso_path() else { return };
+        let mut iso = crate::iso::Iso::open(std::io::BufReader::new(std::fs::File::open(path).unwrap())).unwrap();
+        let e = iso.find("DATA/CHAR/ANM.BIG").unwrap().unwrap();
+        let big = iso.read(&e).unwrap();
+        let index = crate::big::parse_index(&big).unwrap();
+        let m = index.members.iter().find(|m| m.name.ends_with("basic.afl")).unwrap();
+        let data = crate::big::unpack(big[m.offset as usize..(m.offset + m.size) as usize].to_vec()).unwrap();
+        let bank = parse(&data).unwrap();
+        assert_eq!(bank.clips.len(), 497);
+        let mut sixty_nine = 0;
+        for (i, c) in bank.clips.iter().enumerate() {
+            for f in [0.0, f32::from(c.frames) / 2.0, f32::from(c.frames.saturating_sub(1))] {
+                let v = bank.sample(i, 0, f).unwrap_or_else(|e| panic!("clip {i} frame {f}: {e}"));
+                assert!(v.iter().all(|x| x.is_finite()), "clip {i} frame {f}");
+                sixty_nine += usize::from(v.len() == 69 && f == 0.0);
+            }
+        }
+        assert!(sixty_nine > 400, "{sixty_nine}");
+    }
+}
