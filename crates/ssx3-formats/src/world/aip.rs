@@ -19,6 +19,25 @@ pub struct Paths {
     /// The race line in pieces. Pieces join end to start; a location can end in
     /// alternative pieces (branches), each reaching the finish.
     pub track: Vec<Path>,
+    /// The 8-byte records of the first trailing table (six per block, mostly zero), raw.
+    pub table8: Vec<[u8; 8]>,
+    /// Start slots on the grid (the second trailing table's kind 0 records).
+    pub starts: Vec<Marker>,
+    /// Checkpoints along the race (kind 1); index 0 is at the finish.
+    pub checkpoints: Vec<Marker>,
+}
+
+/// A record of the second trailing table (40 bytes).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Marker {
+    pub index: u32,
+    pub position: Vec3,
+    /// A unit direction: the way a start slot faces, or the race's direction at a checkpoint.
+    pub direction: Vec3,
+    /// For start slots, the grid order (a permutation of 0..6); for checkpoints, not understood.
+    pub order: u32,
+    /// The race-line piece (index into [`Paths::track`]) the marker lies on.
+    pub piece: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -29,6 +48,8 @@ pub struct Path {
     /// For track paths, the distance from this piece's start to the finish line
     /// (cm): it equals this piece's length plus the next piece's value. 0 for AI paths.
     pub to_finish: f32,
+    /// For track paths, the two header words after `kind`, not yet understood.
+    pub words: [u32; 2],
     /// Absolute points: the start, then one per step.
     pub points: Vec<Vec3>,
     /// `(type, value, start, end)`; start and end are distances along the path (cm).
@@ -50,15 +71,27 @@ pub fn parse(data: &[u8]) -> Result<Paths> {
     let track = r.u32_le()?;
     for _ in 0..track {
         let kind = r.u32_le()?;
-        r.bytes(8)?;
+        let words = [r.u32_le()?, r.u32_le()?];
         let to_finish = r.f32_le()?;
-        out.track.push(path_body(&mut r, kind, to_finish)?);
+        out.track.push(Path { words, ..path_body(&mut r, kind, to_finish)? });
     }
     // Two tables not yet understood: 8-byte and 40-byte records.
     let n = r.u32_le()? as usize;
-    r.bytes(n * 8)?;
+    for _ in 0..n {
+        out.table8.push(r.array()?);
+    }
     let n = r.u32_le()? as usize;
-    r.bytes(n * 40)?;
+    for _ in 0..n {
+        let (index, kind) = (r.u32_le()?, r.u32_le()?);
+        let position = [r.f32_le()?, r.f32_le()?, r.f32_le()?];
+        let direction = [r.f32_le()?, r.f32_le()?, r.f32_le()?];
+        let m = Marker { index, position, direction, order: r.u32_le()?, piece: r.u32_le()? };
+        match kind {
+            0 => out.starts.push(m),
+            1 => out.checkpoints.push(m),
+            k => return Err(bad(FORMAT, format!("marker kind {k}"))),
+        }
+    }
     if r.pos() != data.len() {
         return Err(bad(FORMAT, format!("{} bytes left after the last table", data.len() - r.pos())));
     }
@@ -83,7 +116,7 @@ fn path_body(r: &mut Reader, kind: u32, to_finish: f32) -> Result<Path> {
         points.push(p);
     }
     let events = (0..events).map(|_| Ok((r.u32_le()?, r.u32_le()?, r.f32_le()?, r.f32_le()?))).collect::<Result<_>>()?;
-    Ok(Path { kind, to_finish, points, events })
+    Ok(Path { kind, to_finish, words: [0; 2], points, events })
 }
 
 #[cfg(test)]
@@ -106,7 +139,8 @@ mod tests {
         put(&[1, 0, 4, f(4.0), 1, 0]);
         put(&[0, 0, 0, 0, 0, 0, 0, 0, 0]);
         put(&[f(0.0), f(1.0), f(0.0), f(4.0)]);
-        put(&[1, 7, 8, 0]); // one 8-byte record, no 40-byte records
+        put(&[1, 7, 8, 1]); // one 8-byte record, one marker:
+        put(&[0, 0, f(1.0), f(2.0), f(3.0), f(0.0), f(1.0), f(0.0), 2, 0]); // start slot 0
         d
     }
 
@@ -117,6 +151,7 @@ mod tests {
         assert_eq!(p.ai[0].events, [(300, 0, 1.0, 1.0)]);
         assert_eq!((p.track[0].kind, p.track[0].to_finish), (1, 4.0));
         assert_eq!(p.track[0].points[1], [0.0, 4.0, 0.0]);
+        assert_eq!(p.starts, [Marker { index: 0, position: [1.0, 2.0, 3.0], direction: [0.0, 1.0, 0.0], order: 2, piece: 0 }]);
         assert!(parse(&build()[..40]).is_err());
     }
 

@@ -44,7 +44,7 @@ usage: ssx3-probe [--slot 28011] <command>
 
 Script lines (one step each; # starts a comment; times in 60 Hz game ticks):
   press <button> [ticks]   hold <button> <ticks>   down <button>   up <button>
-  wait <ticks>             mark <label>
+  wait <ticks>             mark <label>             dump <name>   (RAM to <out>.<name>.bin)
 Buttons: cross square circle triangle start select l1 r1 l2 r2
          stick_up stick_down stick_left stick_right dpad_up dpad_down dpad_left dpad_right";
 
@@ -399,6 +399,7 @@ enum Step {
     Up(&'static str),
     Wait(u32),
     Mark(String),
+    Dump(String),
 }
 
 fn parse_script(text: &str) -> Result<Vec<Step>> {
@@ -419,6 +420,7 @@ fn parse_script(text: &str) -> Result<Vec<Step>> {
             ["up", b] => steps.push(Step::Up(key(b)?)),
             ["wait", t] => steps.push(Step::Wait(t.parse()?)),
             ["mark", label @ ..] => steps.push(Step::Mark(label.join(" "))),
+            ["dump", name] => steps.push(Step::Dump(name.to_string())),
             _ => return Err(format!("line {}: {line}", n + 1).into()),
         }
     }
@@ -461,6 +463,10 @@ fn run_script(slot: u16, script: &Path, out: &Path, ranges: &[&str]) -> Result<(
                     }
                     Step::Wait(t) => due = Some(tick + t),
                     Step::Mark(m) => mark = m.clone(),
+                    Step::Dump(name) => {
+                        let ram = p.read(0, RAM_SIZE as usize)?;
+                        std::fs::write(out.with_extension(format!("{name}.bin")), ram)?;
+                    }
                 }
                 at += 1;
             }

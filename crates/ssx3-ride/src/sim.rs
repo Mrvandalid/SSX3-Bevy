@@ -120,8 +120,12 @@ impl Sample<'_> {
 /// seconds. `log` sees every step.
 pub fn ride(world: &CollisionWorld, course: Course, tuning: &Tuning, max_time: f32, mut log: impl FnMut(&Sample)) -> Report {
     let length = course.finish;
+    let course_start = course.starts.first().copied();
     let mut pilot = Autopilot::new(course.line);
-    let mut board = place(world, &pilot.line, 0.0, 0.0);
+    let mut board = match course_start {
+        Some((pos, dir)) => Board::spawn(world, pos + Vec3::Z * 100.0, dir),
+        None => place(world, &pilot.line, 0.0, 0.0),
+    };
     board.start(tuning);
     let mut r = Report {
         length,

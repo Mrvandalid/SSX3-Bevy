@@ -152,19 +152,26 @@ fn load(
             anim.clip = clip;
         }
     };
-    if let Some((feet, facing)) = riding {
-        // The ride systems pose the rider every frame.
-        let rider = args.rider.clone().unwrap_or_else(|| "arielle".into());
-        match crate::rider::spawn(&mut commands, &mut meshes, &mut materials, &mut images, &mut bindposes, extracted, &rider, feet, facing) {
-            Ok(_) => commands.queue(set_clip),
-            Err(e) => error!("rider: {e}"),
+    if let Some(starts) = &riding {
+        // The ride systems pose the riders every frame. You ride `--rider` (Zoe
+        // by default, as in the race measured in PCSX2), then the AI riders.
+        let you = args.rider.clone().unwrap_or_else(|| "zoe".into());
+        let names = std::iter::once(you.as_str()).chain(crate::ride::AI_RIDERS);
+        for (k, (name, &(feet, facing))) in names.zip(starts).enumerate() {
+            match crate::rider::spawn(&mut commands, &mut meshes, &mut materials, &mut images, &mut bindposes, extracted, name, feet, facing) {
+                Ok((root, _)) => {
+                    commands.entity(root).insert(crate::ride::RacerIndex(k));
+                }
+                Err(e) => error!("rider {name}: {e}"),
+            }
         }
+        commands.queue(set_clip);
     } else if let Some(rider) = &args.rider {
         // Stand the rider where the follow view looks, and frame them up close.
         let dir = (to - from).with_y(0.0).normalize_or(Vec3::NEG_Z);
         let feet = from + dir * 25.0 - Vec3::Y * 12.0;
         match crate::rider::spawn(&mut commands, &mut meshes, &mut materials, &mut images, &mut bindposes, extracted, rider, feet, -dir) {
-            Ok(height) => {
+            Ok((_, height)) => {
                 info!("{rider}: {height:.2} m tall");
                 commands.queue(set_clip);
                 to = feet + Vec3::Y * height * 0.55;
@@ -183,8 +190,8 @@ fn load(
         // Unlit colours are final; tonemapping would shift them.
         if lit { Tonemapping::default() } else { Tonemapping::None },
     );
-    match riding {
-        Some((feet, facing)) => {
+    match riding.as_ref().and_then(|s| s.first()) {
+        Some(&(feet, facing)) => {
             let (chase, transform) = crate::ride::chase_cam(feet, facing);
             commands.spawn((camera, transform, chase));
         }

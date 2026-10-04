@@ -1,11 +1,13 @@
-//! `--ride <location>`: a board on that location's race line, stepped by
-//! `ssx3-ride` at 60 Hz, with a chase camera and a speed readout.
+//! `--ride <location>`: a race on that location's course. You and five AI
+//! riders start from the grid after a countdown; `ssx3-ride` steps everyone at
+//! 60 Hz, with a chase camera and your place, time and speed on screen.
 //!
-//! Keys: A/D or Left/Right steer (spin in the air), W/Up tuck, S/Down brake,
-//! Space crouch and jump, R back to the line, T autopilot on/off, C chase/fly
-//! camera. A gamepad's left stick steers, tucks and brakes; South jumps.
+//! Keys: A/D or Left/Right steer, S/Down brake, Space crouch and jump, Shift
+//! boost, R back to the line, T autopilot on/off, C chase/fly camera. A
+//! gamepad's left stick steers and brakes; South jumps, East boosts (Cross and
+//! Circle on a PS2 pad, as in the original).
 //!
-//! The rider plays [`RIDING_CLIP`] unless `--clip` names another.
+//! The riders play [`RIDING_CLIP`] unless `--clip` names another.
 
 use std::io::Write;
 
@@ -13,7 +15,8 @@ use bevy::prelude::*;
 use ssx3_formats::world::{World, names::Names};
 use ssx3_ride::board::{Board, Input, Tuning};
 use ssx3_ride::collide::{self, CollisionWorld};
-use ssx3_ride::line::{Autopilot, Course};
+use ssx3_ride::line::Autopilot;
+use ssx3_ride::race::Race;
 use ssx3_ride::sim::{self, Sample};
 
 use crate::Args;
@@ -25,6 +28,12 @@ pub struct RidePlugin;
 /// A calm clip with both feet on the board (`ssx3-extract rider-stances`):
 /// the stand-in riding pose until clip names are known.
 pub const RIDING_CLIP: usize = 149;
+
+/// The AI riders, by file-name prefix; you are racer 0.
+pub const AI_RIDERS: [&str; 5] = ["mac", "kaori", "moby", "elise", "psymon"];
+
+/// Seconds of countdown before the start.
+const COUNTDOWN: f32 = 3.0;
 
 impl Plugin for RidePlugin {
     fn build(&self, app: &mut App) {
@@ -38,24 +47,23 @@ impl Plugin for RidePlugin {
 #[derive(Resource)]
 pub struct Ride {
     world: CollisionWorld,
-    course: Course,
-    tuning: Tuning,
-    board: Board,
-    /// The board one step ago, for drawing between steps.
-    prev: Board,
+    race: Race,
+    /// Every racer's board one step ago, for drawing between steps.
+    prev: Vec<Board>,
+    /// The drawn up vector per racer (Bevy space), eased so triangle edges don't jitter the riders.
+    ups: Vec<Vec3>,
+    /// Drives your rider while on (T).
     pilot: Option<Autopilot>,
-    /// Progress along the line (cm) and the race clock (s, stopped at the finish).
-    progress: f32,
-    clock: f32,
-    finished: bool,
     log: Option<std::io::BufWriter<std::fs::File>>,
-    /// The drawn up vector (Bevy space), eased so triangle edges don't jitter the rider.
-    up: Vec3,
 }
 
-/// The latest player input, read every frame and used by every step.
+/// Your latest input, read every frame and used by every step.
 #[derive(Resource, Default)]
 struct PadInput(Input);
+
+/// Which racer a rider model belongs to.
+#[derive(Component)]
+pub struct RacerIndex(pub usize);
 
 #[derive(Component)]
 pub struct ChaseCam {
@@ -64,7 +72,7 @@ pub struct ChaseCam {
 }
 
 #[derive(Component)]
-struct BoardVisual;
+struct BoardVisual(usize);
 
 #[derive(Component)]
 struct Hud;
@@ -74,8 +82,13 @@ fn dir_to_bevy(v: Vec3) -> Vec3 {
     Vec3::new(v.x, v.z, -v.y)
 }
 
-/// Builds the collision world and the course, puts the board at the start and
-/// returns where the rider stands and faces (Bevy space), or why it can't.
+/// A Bevy point (metres, Y up) in game space (cm, Z up).
+fn to_game(v: Vec3) -> Vec3 {
+    Vec3::new(v.x, -v.z, v.y) * 100.0
+}
+
+/// Builds the collision world, the course and the race, and returns where each
+/// racer stands and faces (Bevy space), you first, or why it can't.
 pub fn setup(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
@@ -83,7 +96,7 @@ pub fn setup(
     w: &World,
     args: &Args,
     location: u8,
-) -> Result<(Vec3, Vec3), String> {
+) -> Result<Vec<(Vec3, Vec3)>, String> {
     let ssb = std::path::Path::new(&args.world);
     let read = |ext: &str| std::fs::read(ssb.with_extension(ext)).map_err(|e| format!("bam.{ext}: {e}"));
     let names = Names::parse(&read("psm")?, &read("phm")?).map_err(|e| e.to_string())?;
@@ -91,9 +104,8 @@ pub fn setup(
     let world = collide::from_world(w, &names, args.subdiv);
     let course = ssx3_ride::line::course(w, location).ok_or(format!("location {location} has no race line"))?;
     info!("collision: {} triangles in {:.1?}; race line {:.0} m to the finish", world.tris.len(), started.elapsed(), course.finish / 100.0);
-    let tuning = Tuning::default();
-    let mut board = sim::place(&world, &course.line, 0.0, 0.0);
-    board.start(&tuning);
+    let pilot = args.auto.then(|| Autopilot::new(course.line.clone()));
+    let race = Race::new(&world, course, Tuning::default(), 1 + AI_RIDERS.len(), true, COUNTDOWN);
     let log = match &args.ride_log {
         Some(p) => {
             let mut f = std::io::BufWriter::new(std::fs::File::create(p).map_err(|e| format!("{p}: {e}"))?);
@@ -102,27 +114,15 @@ pub fn setup(
         }
         None => None,
     };
-    let feet = crate::world::to_bevy(board.pos.to_array());
-    let facing = dir_to_bevy(board.heading);
-    let pilot = args.auto.then(|| Autopilot::new(course.line.clone()));
-    commands.insert_resource(Ride {
-        world,
-        course,
-        tuning,
-        prev: board.clone(),
-        up: dir_to_bevy(board.normal),
-        board,
-        pilot,
-        progress: 0.0,
-        clock: 0.0,
-        finished: false,
-        log,
-    });
-    // A stand-in board until the board models are decoded: 155 × 28 cm.
+    let starts = race.racers.iter().map(|r| (crate::world::to_bevy(r.board.pos.to_array()), dir_to_bevy(r.board.heading))).collect();
+    // Stand-in boards until the board models are decoded: 155 × 28 cm.
     let deck = materials.add(StandardMaterial { base_color: Color::srgb(0.85, 0.25, 0.1), unlit: true, ..default() });
-    commands.spawn((Transform::default(), Visibility::default(), BoardVisual)).with_children(|c| {
-        c.spawn((Mesh3d(meshes.add(Cuboid::new(1.55, 0.03, 0.28))), MeshMaterial3d(deck), Transform::from_xyz(0.0, 0.015, 0.0)));
-    });
+    let shape = meshes.add(Cuboid::new(1.55, 0.03, 0.28));
+    for k in 0..race.racers.len() {
+        commands.spawn((Transform::default(), Visibility::default(), BoardVisual(k))).with_children(|c| {
+            c.spawn((Mesh3d(shape.clone()), MeshMaterial3d(deck.clone()), Transform::from_xyz(0.0, 0.015, 0.0)));
+        });
+    }
     commands.spawn((
         Node { position_type: PositionType::Absolute, top: px(10.0), left: px(12.0), ..default() },
         Text::new(""),
@@ -130,7 +130,15 @@ pub fn setup(
         TextColor(Color::WHITE),
         Hud,
     ));
-    Ok((feet, facing))
+    commands.insert_resource(Ride {
+        prev: race.racers.iter().map(|r| r.board.clone()).collect(),
+        ups: race.racers.iter().map(|r| dir_to_bevy(r.board.normal)).collect(),
+        world,
+        race,
+        pilot,
+        log,
+    });
+    Ok(starts)
 }
 
 pub fn chase_cam(feet: Vec3, facing: Vec3) -> (ChaseCam, Transform) {
@@ -146,6 +154,7 @@ fn read_input(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, mut input:
         tuck: key(KeyCode::KeyW, KeyCode::ArrowUp),
         brake: key(KeyCode::KeyS, KeyCode::ArrowDown),
         jump: keys.pressed(KeyCode::Space),
+        boost: keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight),
     };
     for pad in &pads {
         let stick = pad.left_stick();
@@ -153,41 +162,41 @@ fn read_input(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, mut input:
         i.tuck = i.tuck.max(stick.y);
         i.brake = i.brake.max(-stick.y);
         i.jump |= pad.pressed(GamepadButton::South);
+        i.boost |= pad.pressed(GamepadButton::East);
     }
     input.0 = i;
 }
 
-/// Puts the board back on the line where the rider has got to.
+/// Puts your rider back on the line where you've got to.
 fn respawn(ride: &mut Ride) {
-    let s = ride.progress;
-    ride.board = sim::place(&ride.world, &ride.course.line, s, 1000.0);
-    ride.prev = ride.board.clone();
+    let r = &mut ride.race.racers[0];
+    r.board = sim::place(&ride.world, &ride.race.course.line, r.progress, 1000.0);
+    ride.prev[0] = r.board.clone();
     if let Some(p) = ride.pilot.as_mut() {
-        p.s = s;
+        p.s = r.progress;
     }
 }
 
 fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>) {
     let Some(mut ride) = ride else { return };
     let ride = &mut *ride;
-    ride.prev = ride.board.clone();
+    ride.prev = ride.race.racers.iter().map(|r| r.board.clone()).collect();
     let input = match ride.pilot.as_mut() {
-        Some(p) => p.input(&ride.board),
+        Some(p) => p.input(&ride.race.racers[0].board),
         None => input.0,
     };
-    let events = ride.board.step(&input, &ride.world, &ride.tuning, sim::DT);
-    ride.progress = ride.course.line.project(ride.board.pos, ride.progress, 5000.0);
-    if !ride.finished {
-        ride.clock += sim::DT;
-        ride.finished = ride.progress >= ride.course.finish;
+    let ev = ride.race.step(&ride.world, &input);
+    if ev.reset.contains(&0)
+        && let Some(p) = ride.pilot.as_mut()
+    {
+        p.s = ride.race.racers[0].progress;
     }
-    if let Some(f) = ride.log.as_mut() {
-        let sample = Sample { time: ride.clock, s: ride.progress, board: &ride.board, input, events };
+    if ride.race.clock >= 0.0
+        && let Some(f) = ride.log.as_mut()
+    {
+        let r = &ride.race.racers[0];
+        let sample = Sample { time: ride.race.clock, s: r.progress, board: &r.board, input, events: Default::default() };
         let _ = writeln!(f, "{}", sample.csv());
-    }
-    let b = &ride.board;
-    if b.air_time > 10.0 || ride.world.touches(b.pos + b.normal * 90.0, 50.0, collide::RESET) {
-        respawn(ride);
     }
 }
 
@@ -200,8 +209,8 @@ fn toggles(mut commands: Commands, keys: Res<ButtonInput<KeyCode>>, ride: Option
         ride.pilot = match ride.pilot {
             Some(_) => None,
             None => {
-                let mut p = Autopilot::new(ride.course.line.clone());
-                p.s = ride.progress;
+                let mut p = Autopilot::new(ride.race.course.line.clone());
+                p.s = ride.race.racers[0].progress;
                 Some(p)
             }
         };
@@ -218,13 +227,13 @@ fn toggles(mut commands: Commands, keys: Res<ButtonInput<KeyCode>>, ride: Option
     }
 }
 
-/// The board's pose between the last two steps, in Bevy space: feet, nose
+/// Racer `k`'s pose between the last two steps, in Bevy space: feet, nose
 /// direction and up.
-fn pose(ride: &Ride, alpha: f32) -> (Vec3, Vec3, Vec3) {
-    let (a, b) = (&ride.prev, &ride.board);
+fn pose(ride: &Ride, k: usize, alpha: f32) -> (Vec3, Vec3, Vec3) {
+    let (a, b) = (&ride.prev[k], &ride.race.racers[k].board);
     let feet = crate::world::to_bevy(a.pos.lerp(b.pos, alpha).to_array());
     let nose = dir_to_bevy(a.heading.lerp(b.heading, alpha)).normalize_or(Vec3::NEG_Z);
-    (feet, nose, ride.up)
+    (feet, nose, ride.ups[k])
 }
 
 /// How high the ankle joints sit above the board (cm).
@@ -234,18 +243,22 @@ fn place_visuals(
     time: Res<Time>,
     fixed: Res<Time<Fixed>>,
     ride: Option<ResMut<Ride>>,
-    riders: Query<(Entity, &Rider)>,
+    riders: Query<(Entity, &Rider, &RacerIndex)>,
     mut transforms: Query<&mut Transform>,
-    boards: Query<Entity, With<BoardVisual>>,
+    boards: Query<(Entity, &BoardVisual)>,
 ) {
     let Some(mut ride) = ride else { return };
-    // Ease the drawn up vector towards the ground normal (world up in the air).
-    let target = if ride.board.grounded { dir_to_bevy(ride.board.normal) } else { Vec3::Y };
+    // Ease the drawn up vectors towards the ground normals (world up in the air).
     let k = 1.0 - (-time.delta_secs() * 12.0).exp();
-    ride.up = ride.up.lerp(target, k).normalize_or(Vec3::Y);
-    let (feet, nose, up) = pose(&ride, fixed.overstep_fraction());
-    let nose = (nose - up * nose.dot(up)).normalize_or(nose);
-    for (root, rider) in &riders {
+    for i in 0..ride.ups.len() {
+        let b = &ride.race.racers[i].board;
+        let target = if b.grounded { dir_to_bevy(b.normal) } else { Vec3::Y };
+        ride.ups[i] = ride.ups[i].lerp(target, k).normalize_or(Vec3::Y);
+    }
+    let alpha = fixed.overstep_fraction();
+    for (root, rider, index) in &riders {
+        let (feet, nose, up) = pose(&ride, index.0, alpha);
+        let nose = (nose - up * nose.dot(up)).normalize_or(nose);
         // Model space is cm with Z up. In the riding clips the left foot leads
         // along +Y (`ssx3-extract rider-stances`), so +Y is the nose and the
         // rider faces +X, the toe side of a regular stance.
@@ -259,7 +272,9 @@ fn place_visuals(
             *t = Transform::from_matrix(Mat4::from_cols(axes.x_axis.extend(0.0), axes.y_axis.extend(0.0), axes.z_axis.extend(0.0), (feet - axes * between).extend(1.0)));
         }
     }
-    for board in &boards {
+    for (board, index) in &boards {
+        let (feet, nose, up) = pose(&ride, index.0, alpha);
+        let nose = (nose - up * nose.dot(up)).normalize_or(nose);
         if let Ok(mut t) = transforms.get_mut(board) {
             *t = Transform::from_translation(feet).with_rotation(Quat::from_mat3(&Mat3::from_cols(nose, up, nose.cross(up))));
         }
@@ -268,30 +283,64 @@ fn place_visuals(
 
 fn chase_camera(time: Res<Time>, fixed: Res<Time<Fixed>>, ride: Option<Res<Ride>>, mut cams: Query<(&mut ChaseCam, &mut Transform)>) {
     let Some(ride) = ride else { return };
-    let (feet, nose, _) = pose(&ride, fixed.overstep_fraction());
-    let vel = dir_to_bevy(ride.board.vel).with_y(0.0);
+    let (feet, nose, _) = pose(&ride, 0, fixed.overstep_fraction());
+    let vel = dir_to_bevy(ride.race.racers[0].board.vel).with_y(0.0);
     let want = if vel.length() > 200.0 { vel.normalize() } else { nose.with_y(0.0).normalize_or(Vec3::NEG_Z) };
     for (mut cam, mut t) in &mut cams {
         let k = 1.0 - (-time.delta_secs() * 3.0).exp();
         cam.dir = cam.dir.lerp(want, k).normalize_or(want);
-        let eye = feet - cam.dir * 4.5 + Vec3::Y * 1.8;
+        // Keep the camera out of the hill behind the rider: on steep ground the
+        // spot behind and above is inside it, so rise until the rider is in view.
+        let head = feet + Vec3::Y * 1.2;
+        let blocked = |eye: Vec3| {
+            let (a, b) = (to_game(head), to_game(eye));
+            let len = a.distance(b);
+            ride.world.raycast(a, (b - a) / len, len + 30.0).is_some()
+        };
+        let eye = [1.8, 3.0, 4.5, 6.5, 9.0]
+            .into_iter()
+            .map(|h| feet - cam.dir * 4.5 + Vec3::Y * h)
+            .find(|&eye| !blocked(eye))
+            .unwrap_or(feet - cam.dir * 1.5 + Vec3::Y * 2.5);
         *t = Transform::from_translation(eye).looking_at(feet + Vec3::Y + cam.dir * 2.0, Vec3::Y);
     }
 }
 
+fn ordinal(n: usize) -> String {
+    let suffix = match (n % 10, n % 100) {
+        (1, x) if x != 11 => "st",
+        (2, x) if x != 12 => "nd",
+        (3, x) if x != 13 => "rd",
+        _ => "th",
+    };
+    format!("{n}{suffix}")
+}
+
+fn clock(t: f32) -> String {
+    format!("{}:{:05.2}", (t / 60.0) as u32, t % 60.0)
+}
+
 fn hud(ride: Option<Res<Ride>>, mut text: Query<&mut Text, With<Hud>>) {
     let Some(ride) = ride else { return };
-    let b = &ride.board;
+    let race = &ride.race;
+    let you = &race.racers[0];
+    let place = race.standings().iter().position(|&k| k == 0).unwrap_or(0) + 1;
     for mut t in &mut text {
-        t.0 = format!(
-            "{:>3.0} km/h   {:.0} / {:.0} m   {:.1} s{}{}{}",
-            b.speed() * 0.036,
-            ride.progress.min(ride.course.finish) / 100.0,
-            ride.course.finish / 100.0,
-            ride.clock,
-            if b.grounded { String::new() } else { format!("   air {:.1} s", b.air_time) },
-            if ride.finished { "   FINISHED" } else { "" },
-            if ride.pilot.is_some() { "   [autopilot]" } else { "" },
-        );
+        t.0 = if race.clock < 0.0 {
+            format!("{}", (-race.clock).ceil() as u32)
+        } else {
+            format!(
+                "{} / {}   {}   {:>3.0} km/h   {:.0} / {:.0} m{}{}{}",
+                ordinal(place),
+                race.racers.len(),
+                clock(you.finished.unwrap_or(race.clock)),
+                you.board.speed() * 0.036,
+                you.progress.min(race.course.finish) / 100.0,
+                race.course.finish / 100.0,
+                if you.board.grounded { String::new() } else { format!("   air {:.1} s", you.board.air_time) },
+                if you.finished.is_some() { "   FINISHED" } else { "" },
+                if ride.pilot.is_some() { "   [autopilot]" } else { "" },
+            )
+        };
     }
 }

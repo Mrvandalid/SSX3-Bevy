@@ -71,16 +71,22 @@ impl Line {
     }
 }
 
-/// A race: the line to ride and where the finish is on it.
+/// A race: the line to ride, where the finish is on it, and the grid.
 #[derive(Debug, Clone)]
 pub struct Course {
     pub line: Line,
     /// Distance along the line to the finish (cm). The line runs on past it.
     pub finish: f32,
+    /// Start slots: position and facing, in slot order (slot 0 is where the
+    /// game put the player on Snow Jam).
+    pub starts: Vec<(Vec3, Vec3)>,
+    /// Checkpoints: position and the race's direction there.
+    pub checkpoints: Vec<(Vec3, Vec3)>,
 }
 
-/// A location's race line as one polyline. It starts with the piece farthest
-/// from the finish; each next piece starts within 10 m of the last one's end
+/// A location's race line as one polyline. It starts with the piece the start
+/// slots lie on (or, without slots, the piece farthest from the finish: the
+/// pieces before the start slots' are a lead-in); each next piece starts within 10 m of the last one's end
 /// (gaps reach 5.5 m) and is closer to the finish by at least half the last
 /// one's length. (A piece's distance to the finish drops by 75–95% of its 3D
 /// length to the next, not by all of it, so the distances are not exact
@@ -90,7 +96,8 @@ pub struct Course {
 pub fn race_line(paths: &aip::Paths) -> Option<Course> {
     let pieces: Vec<(&aip::Path, Line)> =
         paths.track.iter().filter(|p| p.points.len() >= 2).map(|p| (p, Line::new(p.points.iter().map(|&q| Vec3::from(q)).collect()))).collect();
-    let start = (0..pieces.len()).max_by(|&a, &b| pieces[a].0.to_finish.total_cmp(&pieces[b].0.to_finish))?;
+    let on_grid = paths.starts.first().and_then(|m| paths.track.get(m.piece as usize)).and_then(|p| pieces.iter().position(|(q, _)| std::ptr::eq(*q, p)));
+    let start = on_grid.or_else(|| (0..pieces.len()).max_by(|&a, &b| pieces[a].0.to_finish.total_cmp(&pieces[b].0.to_finish)))?;
     let mut points = pieces[start].1.points.clone();
     let mut used = vec![false; pieces.len()];
     // `offset`: where the current piece starts along the line; `drawn`: the line's length so far.
@@ -111,7 +118,10 @@ pub fn race_line(paths: &aip::Paths) -> Option<Course> {
     }
     let line = Line::new(points);
     let finish = (offset + pieces[at].0.to_finish.min(pieces[at].1.length())).min(line.length());
-    Some(Course { line, finish })
+    let marker = |m: &aip::Marker| (Vec3::from(m.position), Vec3::from(m.direction));
+    let mut starts = paths.starts.clone();
+    starts.sort_by_key(|m| m.index);
+    Some(Course { line, finish, starts: starts.iter().map(marker).collect(), checkpoints: paths.checkpoints.iter().map(marker).collect() })
 }
 
 /// The race of `location` (its path block with id 0), if it has one.
@@ -132,16 +142,20 @@ pub struct Autopilot {
     pub ahead_time: f32,
     /// Steering per radian of heading error.
     pub gain: f32,
+    /// A lane: aim this far to the right of the line (cm; negative is left).
+    pub offset: f32,
 }
 
 impl Autopilot {
     pub fn new(line: Line) -> Self {
-        Autopilot { line, s: 0.0, ahead: 1000.0, ahead_time: 0.6, gain: 2.5 }
+        Autopilot { line, s: 0.0, ahead: 1000.0, ahead_time: 0.6, gain: 2.5, offset: 0.0 }
     }
 
     pub fn input(&mut self, b: &Board) -> Input {
         self.s = self.line.project(b.pos, self.s, 5000.0);
-        let target = self.line.at(self.s + self.ahead + b.speed() * self.ahead_time);
+        let at = self.s + self.ahead + b.speed() * self.ahead_time;
+        let right = self.line.direction(at).cross(Vec3::Z).normalize_or_zero();
+        let target = self.line.at(at) + right * self.offset;
         let up = if b.grounded { b.normal } else { Vec3::Z };
         let (Some(want), Some(h)) = (flatten(target - b.pos, up), flatten(b.heading, up)) else { return Input::default() };
         // Riding backwards, the board's tail leads.

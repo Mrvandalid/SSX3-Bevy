@@ -70,7 +70,7 @@ fn bind_pose(bones: &[mpf::Bone]) -> Vec<Mat4> {
 }
 
 /// Spawns `rider` standing at `feet` (Bevy space), facing `facing`. Returns the
-/// rider's height in metres, or an error naming what's missing.
+/// rider's root entity and height in metres, or an error naming what's missing.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn(
     commands: &mut Commands,
@@ -82,7 +82,7 @@ pub fn spawn(
     rider: &str,
     feet: Vec3,
     facing: Vec3,
-) -> Result<f32, String> {
+) -> Result<(Entity, f32), String> {
     let char_dir = extracted.join("DATA/CHAR");
     let archive = TEXTURE_ARCHIVES.iter().find(|(p, _)| *p == rider).map(|(_, a)| *a).ok_or(format!("unknown rider {rider}"))?;
     let textures_dir = char_dir.join(format!("{archive}.BIG"));
@@ -186,7 +186,7 @@ pub fn spawn(
         let data = std::fs::read(char_dir.join("ANM.BIG/data/char/basic.afl")).map_err(|e| e.to_string())?;
         commands.insert_resource(Animation { data, clip: 0, time: 0.0, paused: false });
     }
-    Ok((highest - lowest) / 100.0)
+    Ok((root, (highest - lowest) / 100.0))
 }
 
 /// The animation bank and what is playing. Arrow keys step clips, Space pauses.

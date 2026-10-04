@@ -27,12 +27,13 @@ Units: centimetres, seconds, cm/s. Timing is in seconds or 60 Hz logic ticks, ne
 | `brake` | 1,400 cm/s² | **measured** (rough) | full brake: 21.6 → 3 m/s in 1.1 s, and 22.3 → 2.5 m/s in 1.5 s, hardest at first |
 | `turn_rate_*` | 3.1 → 2.1 rad/s by 20 m/s | **measured** | full lock on snow: ~2.1 rad/s (90–170°/s) at 20–22 m/s, 2.3 at 12 m/s, 2.7 at 8 m/s |
 | `jump_speed_charged`, `charge_time` | 600 cm/s, 1 s | **measured** | the kick along the board's up vector: +572 cm/s after a 1 s hold, +601 after 2 s, in your race +520 to +650 |
-| `jump_speed` | 450 cm/s | guess | the tap and the half-second hold landed while the rider was in the air or crawling; not measured yet |
+| `jump_speed` | 340 cm/s | **measured** | taps held 3 and 15 ticks kicked +323 and +359 cm/s (an 8-tick one, off uneven ground, +168) |
 | `spin_rate` | 0 | **measured** | full stick for a second in the air turned the board less than 2°: the stick alone doesn't spin; spins come with tricks (Phase 4 step 3) |
 | tuck (`tuck_drag`, `tuck_push`) | none | **measured** | holding the stick forward changed nothing measurable; the original has no tuck |
-| `grip`, `carve_keep` | 6 /s, 0.85 | guess | short full-lock turns at 20–22 m/s kept the speed; long ones lost a lot, but on terrain that also climbed |
+| `grip`, `carve_keep` | 9 /s, 0.8 | **measured** (rough) | a held full-lock carve at 12–22 m/s cost 5–9 m/s² beyond the slope model, with the board ~11° inside the travel direction; grip follows from the lag (≈ turn rate / grip), the keep from the loss |
+| `boost_accel` | 700 cm/s² | **measured** (rough) | boost is **Circle**; held, it added a push that built to ~6–8 m/s² within half a second and lifted the ground cap (20.5 → 32.4 m/s in 1.5 s); let go, the excess decayed at 2.1/s, the same rule as after a drop. Measured with the race rule "Unlimited boost"; how adrenaline fills is open |
 | `stick` | 3 cm | guess | |
-| `land_keep` | 0.5 | guess | |
+| `land_keep` | 0.15 | **measured** (rough) | three clean landings kept 11–19% of the speed into the ground |
 | `land_min_nz`, `follow_cos`, `body_*`, `wall_bounce` | | guess | structural |
 
 **What the model changed into:** SSX 3 is speed-capped arcade physics, not a drag equilibrium. Gravity is asymmetric in the air (floaty up, fast down). On the ground the pull down the slope (1,270) is weaker than falling gravity, drag is small, and the cap does most of the limiting. A flat-ground ollie at 600 cm/s rises 2.1 m and lands after 1.2 s.
@@ -63,29 +64,29 @@ AI riders' records also have, at −0x56C, the scalar speed (cm/s), and flags at
 
 ## 4. Autopilot baseline
 
-`ride-sim` on each course with the measured defaults: the autopilot steers at a point ahead on the race line and never ollies or boosts. A reset puts the rider back on the line when stuck, lost (40 m off), falling (10 s of air) or making under 10 m of progress in 10 s. Times run from the lead-in's start, ~530 m before the gate on course 8.
+`ride-sim` on each course with the measured defaults: the autopilot starts in grid slot 0, steers at a point ahead on the race line and never ollies or boosts. A reset puts the rider back on the line when stuck, lost (40 m off), falling (10 s of air) or making under 10 m of progress in 10 s.
 
-| Location | Line to finish | Time | Mean speed | Resets |
+| Location | Grid to finish | Time | Mean speed | Resets |
 |---|---|---|---|---|
-| 6 | 3,982 m | 164 s | 24.2 m/s | 1 |
-| 8 | 4,790 m | 211 s | 22.6 m/s | 1 |
-| 11 | 3,161 m | 164 s | 20.8 m/s | 8 |
-| 16 | 4,521 m | 211 s | 21.5 m/s | 4 |
-| 24 | 4,764 m | 223 s | 21.7 m/s | 3 |
-| 30 | 4,375 m | 228 s | 20.0 m/s | 4 |
-| 32 | 5,070 m | 298 s | 20.2 m/s | 13 |
-| 35 | 3,100 m | 148 s | 21.6 m/s | 1 |
-| 42 | 3,809 m | 183 s | 21.8 m/s | 8 |
-| 45 | 4,839 m | 202 s | 23.0 m/s | 5 |
-| 48 | 3,181 m | 148 s | 22.7 m/s | 2 |
+| 6 | 3,982 m | 164 s | 24.3 m/s | 0 |
+| 8 (Snow Jam) | 4,248 m | 176 s | 23.9 m/s | 0 |
+| 11 | 2,756 m | 149 s | 20.9 m/s | 7 |
+| 16 | 4,056 m | 180 s | 22.7 m/s | 3 |
+| 24 | 4,274 m | 208 s | 21.3 m/s | 4 |
+| 30 | 4,375 m | 228 s | 20.1 m/s | 4 |
+| 32 | 4,365 m | 254 s | 20.4 m/s | 11 |
+| 35 | 2,701 m | 129 s | 21.6 m/s | 1 |
+| 42 | 3,809 m | 184 s | 21.8 m/s | 8 |
+| 45 | 4,212 m | 178 s | 23.7 m/s | 5 |
+| 48 | 2,569 m | 115 s | 23.7 m/s | 1 |
 
-All 11 finish. With the earlier guesses (1,400 gravity, 1.5e-4 drag, 1 cm stick) three courses stalled at gap jumps. For comparison on course 8 from the gate: the game's record is 2:57, you took 3:06, and the AI, slowed by a rider with no input, took 4:01–4:03.
+On Snow Jam the game's record is 2:57 (177 s); you took 3:06 with boost and tricks; the AI, slowed by a rider with no input, took 4:01–4:03. `ride-sim --race` (six riders, AI pacing against rider 0) has the winner at 2:57.25 and the field within 2.1 s. With the earlier guesses (1,400 gravity, 1.5e-4 drag, 1 cm stick) three courses stalled at gap jumps.
 
 `cargo test` keeps locations 6 and 8 finishing with at most 5 resets each (`crates/ssx3-ride/tests/retail_courses.rs`, needs `SSX3_ISO`).
 
 ## 5. Open
 
-- The tap ollie, landing losses, carving losses in long turns, and the over-cap decay need cleaner runs.
-- Boost: how much it adds, and how adrenaline fills.
+- Landings from more samples; the over-cap decay from cleaner runs; Square's effect (it raised speed 23.8 → 27.7 m/s once).
+- How adrenaline fills (tricks) and drains with boost.
 - Rider stats (acceleration, edging, speed, spin, stability) presumably scale these values; all of the above is at 1.0.
 - The AI uses the same record layout and seems to obey the same caps; rubber-banding showed (the AI slowed to the player's pace).

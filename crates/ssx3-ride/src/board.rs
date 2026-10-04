@@ -37,6 +37,9 @@ pub struct Tuning {
     pub over_cap_rate: f32,
     /// No speed past this, anywhere (cm/s).
     pub speed_cap: f32,
+    /// Boost: extra push along the board while held (cm/s²); it also lifts the
+    /// ground cap up to `speed_cap`.
+    pub boost_accel: f32,
     /// The start: speed off the gate (cm/s), and a push for `start_push_time`
     /// seconds of `start_push_gain` × (`start_push_speed` − speed).
     pub start_speed: f32,
@@ -96,6 +99,7 @@ impl Default for Tuning {
             ground_speed_cap: 2210.0,
             over_cap_rate: 2.2,
             speed_cap: 3333.3,
+            boost_accel: 700.0,
             start_speed: 585.0,
             start_push_gain: 2.2,
             start_push_speed: 1330.0,
@@ -108,9 +112,9 @@ impl Default for Tuning {
             turn_rate_slow: 3.1,
             turn_rate_fast: 2.1,
             turn_fade_speed: 2000.0,
-            grip: 6.0,
-            carve_keep: 0.85,
-            jump_speed: 450.0,
+            grip: 9.0,
+            carve_keep: 0.8,
+            jump_speed: 340.0,
             jump_speed_charged: 600.0,
             charge_time: 1.0,
             // The stick alone doesn't spin the board in the air; spins come with tricks.
@@ -118,7 +122,7 @@ impl Default for Tuning {
             stick: 3.0,
             follow_cos: 0.82,
             land_min_nz: 0.35,
-            land_keep: 0.5,
+            land_keep: 0.15,
             body_radius: 35.0,
             body_height: 90.0,
             wall_bounce: 0.1,
@@ -137,6 +141,8 @@ pub struct Input {
     pub brake: f32,
     /// Held to crouch, released to ollie.
     pub jump: bool,
+    /// Held to boost.
+    pub boost: bool,
 }
 
 /// What happened during a step.
@@ -255,6 +261,9 @@ impl Board {
             if self.push > 0.0 && sp < t.start_push_speed {
                 v += forward * t.start_push_gain * (t.start_push_speed - sp) * dt;
             }
+            if input.boost {
+                v += forward * t.boost_accel * dt;
+            }
             // Carving: the edge absorbs sideways speed and gives most of it back along the board.
             let side = v - h * v.dot(h) - n * v.dot(n);
             let absorbed = side * (1.0 - (-t.grip * dt).exp());
@@ -263,7 +272,8 @@ impl Board {
             // brought in above it (off a drop) decays towards it.
             let along_ground = v - n * v.dot(n);
             let sp = along_ground.length();
-            let allowed = t.ground_speed_cap.max(t.ground_speed_cap + (speed_before - t.ground_speed_cap) * (-t.over_cap_rate * dt).exp());
+            let cap = if input.boost { t.speed_cap } else { t.ground_speed_cap };
+            let allowed = cap.max(t.ground_speed_cap + (speed_before - t.ground_speed_cap) * (-t.over_cap_rate * dt).exp());
             if sp > allowed {
                 v -= along_ground * (1.0 - allowed / sp);
             }
@@ -558,6 +568,22 @@ mod tests {
         assert!(hit, "no wall event");
         assert!(b.pos.x <= 1000.0 - t.body_radius + 1.0, "went through: x = {}", b.pos.x);
         assert!(b.vel.x <= 1.0, "still pushing into the wall: {}", b.vel.x);
+    }
+
+    #[test]
+    fn boost_lifts_the_ground_cap() {
+        let t = Tuning::default();
+        let w = slope(30.0);
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        let boost = Input { boost: true, ..Input::default() };
+        for _ in 0..60 * 10 {
+            b.step(&boost, &w, &t, DT);
+        }
+        assert!((b.speed() - t.speed_cap).abs() < 1.0, "boosting: {}", b.speed());
+        for _ in 0..60 * 3 {
+            b.step(&Input::default(), &w, &t, DT);
+        }
+        assert!(b.speed() < t.ground_speed_cap + 20.0, "after letting go: {}", b.speed());
     }
 
     #[test]

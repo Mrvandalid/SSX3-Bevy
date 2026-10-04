@@ -2,8 +2,10 @@
 //! Collision comes from every location: races start in small neighbouring ones.
 //!
 //! ```text
-//! ride-sim <bam.ssb> <location> [--time 400] [--subdiv 6] [--csv out.csv]
+//! ride-sim <bam.ssb> <location> [--time 400] [--subdiv 6] [--csv out.csv] [--race]
 //! ```
+//! `--race` runs six riders from the grid instead (`ssx3_ride::race`), all on
+//! autopilot, pacing themselves against rider 0, and prints the result.
 //! `bam.psm` and `bam.phm` are read from beside `bam.ssb`. The CSV has one row
 //! per step (`ssx3_ride::sim::Sample::csv`).
 
@@ -26,11 +28,15 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
-    let usage = "usage: ride-sim <bam.ssb> <location> [--time 400] [--subdiv 6] [--csv out.csv]";
+    let usage = "usage: ride-sim <bam.ssb> <location> [--time 400] [--subdiv 6] [--csv out.csv] [--race]";
     let ssb = PathBuf::from(args.next().ok_or(usage)?);
     let location: u8 = args.next().ok_or(usage)?.parse()?;
-    let (mut max_time, mut subdiv, mut csv) = (400.0, 6, None);
+    let (mut max_time, mut subdiv, mut csv, mut race) = (400.0, 6, None, false);
     while let Some(flag) = args.next() {
+        if flag == "--race" {
+            race = true;
+            continue;
+        }
         let value = args.next().ok_or(usage)?;
         match flag.as_str() {
             "--time" => max_time = value.parse()?,
@@ -51,6 +57,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         world.tris.len(),
         started.elapsed()
     );
+    if race {
+        return run_race(&world, course, max_time);
+    }
     let mut out = match &csv {
         Some(p) => {
             let mut f = std::io::BufWriter::new(std::fs::File::create(p)?);
@@ -81,6 +90,22 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     for (bin, (t, hulls)) in slow.iter().take(5) {
         let named: Vec<&str> = hulls.iter().map(|id| hull_names.get(id).copied().unwrap_or("?")).collect();
         println!("  {t:.0} s spent at {}-{} m; walls hit: {}", *bin * 50, *bin * 50 + 50, if named.is_empty() { "terrain only".to_string() } else { named.join(", ") });
+    }
+    println!("simulated in {:.1?}", started.elapsed());
+    Ok(())
+}
+
+fn run_race(world: &collide::CollisionWorld, course: line::Course, max_time: f32) -> Result<(), Box<dyn std::error::Error>> {
+    use ssx3_ride::race::Race;
+    let started = std::time::Instant::now();
+    let mut race = Race::new(world, course, Tuning::default(), 6, false, 3.0);
+    while !race.over() && race.clock < max_time {
+        race.step(world, &ssx3_ride::board::Input::default());
+    }
+    for (place, k) in race.standings().into_iter().enumerate() {
+        let r = &race.racers[k];
+        let time = r.finished.map_or("did not finish".to_string(), |t| format!("{}:{:05.2}", (t / 60.0) as u32, t % 60.0));
+        println!("{}. rider {k}: {time}, {} resets, {:.0} m", place + 1, r.resets, r.progress / 100.0);
     }
     println!("simulated in {:.1?}", started.elapsed());
     Ok(())
