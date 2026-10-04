@@ -103,7 +103,8 @@ impl Race {
     }
 
     /// Advances one step (`DT`). `player` and `tricks` drive the player's racer.
-    /// The player's boost takes adrenaline (the AI's doesn't yet: it doesn't trick).
+    /// Boost takes adrenaline, the AI's as well as the player's; the AI earns it by
+    /// grabbing on big air and on rails.
     pub fn step(&mut self, world: &CollisionWorld, player: &Input, tricks: &TrickInput) -> RaceEvents {
         let mut ev = RaceEvents::default();
         let was_counting = self.clock < 0.0;
@@ -135,12 +136,16 @@ impl Race {
                         if gap > p.lead {
                             input.brake = (p.max_brake * (gap - p.lead) / p.lead).min(p.max_brake);
                         }
-                        input.boost = gap < -p.trail;
+                        // Boost to catch up, paid for from the meter like the player's.
+                        input.boost = gap < -p.trail && r.board.grounded && r.tricks.boost(&self.trick_tuning, DT);
                     } else {
                         // Past the finish: coast to a stop.
                         input.brake = 1.0;
                     }
-                    (input, TrickInput::default())
+                    // Grab on any air long enough to count (a grab can't wipe out),
+                    // each rider with its own shoulder button.
+                    let grab = !r.board.grounded && r.board.air_time >= self.trick_tuning.min_air;
+                    (input, TrickInput { grabs: if grab { 1 << (k % 4) } else { 0 }, ..TrickInput::default() })
                 }
             };
             let events = r.board.step(&input, world, &self.tuning, DT);

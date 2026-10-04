@@ -105,7 +105,7 @@ fn run_race(world: &collide::CollisionWorld, course: line::Course, max_time: f32
     for (place, k) in race.standings().into_iter().enumerate() {
         let r = &race.racers[k];
         let time = r.finished.map_or("did not finish".to_string(), |t| format!("{}:{:05.2}", (t / 60.0) as u32, t % 60.0));
-        println!("{}. rider {k}: {time}, {} resets, {:.0} m", place + 1, r.resets, r.progress / 100.0);
+        println!("{}. rider {k}: {time}, {} resets, {:.0} m, {} points, meter {:.0}%", place + 1, r.resets, r.progress / 100.0, r.tricks.score, r.tricks.meter * 100.0);
     }
     println!("simulated in {:.1?}", started.elapsed());
     Ok(())
