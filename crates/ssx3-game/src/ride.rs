@@ -72,6 +72,10 @@ pub mod clips {
     pub const STOP: [(Motion, f32); 2] = [(Motion::Clip { clip: 67, looping: false }, 0.4), (Motion::Clip { clip: 69, looping: false }, 0.4)];
     /// Anim 268: in the air (19 frames).
     pub const AIR: (Motion, f32) = (Motion::Clip { clip: 96, looping: false }, 0.1);
+    /// Anims 0x10 and 0x11: the flourish while carving hard across a steep
+    /// slope, by the lean's side (21 frames, played out, then riding: their
+    /// end behaviour 4).
+    pub const FLOURISH: [(Motion, f32); 2] = [(Motion::Clip { clip: 70, looping: false }, 0.1), (Motion::Clip { clip: 71, looping: false }, 0.1)];
 }
 
 /// Air shorter than this (s) keeps the ground clip: small bumps don't jump.
@@ -93,6 +97,14 @@ pub struct RideState {
     pub powder: bool,
     /// cm/s.
     pub speed: f32,
+    /// The animation's lean (`Rider+0x1FC`, negated with the stance flag),
+    /// how steep the board's side lies (|z| of `+0x3B0`), and a coin toss
+    /// for the flourish.
+    pub anim_lean: f32,
+    pub cross_slope: f32,
+    pub coin: bool,
+    /// The landing's clip and the seconds since the touchdown.
+    pub landing: Option<(usize, f32)>,
 }
 
 /// The motion for a rider's state: the air, the crouch while charging an
@@ -103,6 +115,9 @@ pub struct RideState {
 pub fn pick_motion(s: RideState, current: &Playing) -> (Motion, f32) {
     if s.air {
         clips::AIR
+    } else if let Some((clip, _)) = s.landing.filter(|&(c, t)| t < f32::from(if c == 151 { 25u8 } else { 30 }) / 30.0) {
+        // The landing anim plays out (category 10, then riding: end 4).
+        (Motion::Clip { clip, looping: false }, 0.1)
     } else if s.charging {
         clips::CROUCH
     } else if s.brake != 0.0 {
@@ -115,6 +130,11 @@ pub fn pick_motion(s: RideState, current: &Playing) -> (Motion, f32) {
         }
     } else if s.skating {
         clips::SKATE
+    } else if current.blend.is_none() && current.driven.is_none() && matches!(current.clip, 70 | 71) && current.time < 20.0 / 30.0 {
+        // A flourish plays out (the riding state leaves category 5 alone).
+        (Motion::Clip { clip: current.clip, looping: false }, 0.1)
+    } else if s.anim_lean.abs() > 0.6 && s.cross_slope > 0.7 && s.coin {
+        clips::FLOURISH[usize::from(s.anim_lean < 0.0)]
     } else if (1.0 - s.lean.abs()) * 0.5 < s.crouch {
         if s.boosting {
             clips::TUCK_BOOST
@@ -153,7 +173,7 @@ pub fn clip_name(clip: usize) -> Option<&'static str> {
 
 /// Picks every rider's motion from its board ([`pick_motion`]) and hands it
 /// the lean the race keeps (`ssx3_ride::lean`), the AI's as well as yours.
-fn choose_clips(ride: Option<Res<Ride>>, mut riders: Query<(&RacerIndex, &mut Clips, Option<&mut Lean>)>) {
+fn choose_clips(ride: Option<Res<Ride>>, mut riders: Query<(&RacerIndex, &mut Clips, Option<&mut Lean>)>, mut coin: Local<u64>) {
     let Some(ride) = ride else { return };
     for (index, mut c, lean) in &mut riders {
         let r = &ride.race.racers[index.0];
@@ -168,6 +188,13 @@ fn choose_clips(ride: Option<Res<Ride>>, mut riders: Query<(&RacerIndex, &mut Cl
             lean: b.lean.value,
             boosting: b.boost > 0.0,
             powder: matches!(b.surface, 2 | 3),
+            anim_lean: if b.stance() { -b.lean.anim } else { b.lean.anim },
+            landing: b.landing_clip.filter(|_| b.grounded).map(|c| (c, b.ground_time)),
+            cross_slope: b.normal.cross(b.heading).normalize_or_zero().z.abs(),
+            coin: {
+                *coin = coin.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                *coin >> 63 == 0
+            },
         };
         // In the air the trick keeps the top layer's anim: a grab's
         // (`grab_state`), else the air state's (`state_air_input`). Crouching

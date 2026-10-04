@@ -498,6 +498,7 @@ fn air_clip(id: u16) -> Option<AirClip> {
         0x10C => one(96, 19, 0, 9, 0.1),
         0x10D..=0x114 => one(97 + i(0x10D), [23, 19, 13, 18, 15, 15, 15, 15][i(0x10D)], 0, 9, 0.1),
         0x11F => AirClip { clip: 115, frames: 91, kind: 12, category: 2, blend: 0.23, second: (116, 56) },
+        0x121..=0x124 => one(118 + i(0x121), [72, 72, 24, 18][i(0x121)], 2, 2, 0.23),
         0x125..=0x128 => one(122 + i(0x125), 20, 2, 2, 0.23),
         0x129..=0x130 => AirClip {
             clip: [135, 141, 138, 142, 136, 140, 137, 139][i(0x129)],
@@ -536,10 +537,25 @@ fn octant(d: f32, ids: [u16; 8]) -> u16 {
     }
 }
 
+/// What follows an air anim when it plays out (the record's end
+/// behaviour, `0x103918`): the takeoff and the finishes go straight to the
+/// air idle (1); each spin start to its turning loop (2, the table at
+/// `0x4565E0`): 0x10D–0x114 → 0x121–0x128.
+fn follow_up(id: u16) -> Option<u16> {
+    match id {
+        0x10C | 0x132..=0x139 => Some(anim::IDLE),
+        0x10D..=0x114 => Some(0x121 + (id - 0x10D)),
+        _ => None,
+    }
+}
+
 /// An air anim playing on the rider's top layer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AirPlay {
     pub id: u16,
+    /// Seconds to crossfade in: the record's default blend, or none when
+    /// it follows another straight on (`0x312840`).
+    pub fade: f32,
     /// Seconds into its clip (the idle's: into the clip it's on).
     pub time: f32,
     pub rate: f32,
@@ -552,23 +568,34 @@ pub struct AirPlay {
 
 impl AirPlay {
     pub fn new(id: u16, rate: f32) -> Self {
-        AirPlay { id, time: 0.0, rate, ended: false, second: 0.0, looping: false }
+        AirPlay { id, fade: air_clip(id).map_or(0.23, |c| c.blend), time: 0.0, rate, ended: false, second: 0.0, looping: false }
     }
 
     pub fn category(&self) -> u8 {
         air_clip(self.id).map_or(0, |c| c.category)
     }
 
-    /// The anim record's default blend (s).
+    /// The anim record's default blend, or none for a follow-up (s).
     pub fn blend(&self) -> f32 {
-        air_clip(self.id).map_or(0.23, |c| c.blend)
+        self.fade
     }
 
     /// Plays on by `dt` at its rate (`rider_anim_update_kind`): kinds 0 and 1
-    /// once, held at the end; 2 looping; 12 its first clip once, then its
-    /// second looping; 11 its second clip looping (the first is scrubbed by
-    /// the tilt, [`AirPlay::clips`]).
+    /// once, held at the end, where its end behaviour may put another in
+    /// its place ([`follow_up`]); 2 looping; 12 its first clip once, then
+    /// its second looping; 11 its second clip looping (the first is scrubbed
+    /// by the tilt, [`AirPlay::clips`]).
     pub fn advance(&mut self, dt: f32) {
+        let was_ended = self.ended && matches!(air_clip(self.id).map(|c| c.kind), Some(0 | 1));
+        self.step(dt);
+        if self.ended && !was_ended
+            && let Some(next) = follow_up(self.id)
+        {
+            *self = AirPlay { fade: 0.0, ..AirPlay::new(next, 1.0) };
+        }
+    }
+
+    fn step(&mut self, dt: f32) {
         let Some(c) = air_clip(self.id) else { return };
         let step = self.rate * dt;
         self.ended = false;
@@ -804,6 +831,20 @@ mod tests {
         let (id, rate) = calm.choose(Some(&idle), Some(0.25), false).unwrap();
         assert_eq!(id, anim::LANDING);
         assert!((rate - 2.0).abs() < 1e-6, "0.5 s of clip in 0.25 s, at most twice as fast: {rate}");
+    }
+
+    #[test]
+    fn played_out_the_takeoff_and_spin_starts_follow_on() {
+        let mut takeoff = AirPlay::new(anim::TAKEOFF, 1.0);
+        for _ in 0..40 {
+            takeoff.advance(DT);
+        }
+        assert_eq!((takeoff.id, takeoff.blend()), (anim::IDLE, 0.0));
+        let mut start = AirPlay::new(0x10D, 1.0);
+        for _ in 0..50 {
+            start.advance(DT);
+        }
+        assert_eq!(start.id, 0x121);
     }
 
     #[test]

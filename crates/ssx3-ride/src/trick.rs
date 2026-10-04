@@ -20,6 +20,8 @@
 //! mid-spin turns the board's heading by the spin without the game's spin
 //! on the ground.
 
+use std::f32::consts::PI;
+
 use glam::Quat;
 
 use crate::air::{self, AirControls, AirPlay, Prewind, Rotation};
@@ -291,6 +293,12 @@ impl GrabAnim {
         self.passed & 1 << marker != 0
     }
 
+    /// Played out (forward) to its end, where its end behaviour (5)
+    /// crossfades to the air idle.
+    fn played_out(&self) -> bool {
+        self.rate > 0.0 && self.time >= f32::from(self.clip.frames - 1) / 30.0
+    }
+
     /// Plays on by `dt`, held at the ends (a clip's length is its frame
     /// count less one, over 30).
     fn advance(&mut self, dt: f32) {
@@ -483,7 +491,7 @@ impl Tricks {
         if !takeoff && (!board.grounded || events.landed.is_some()) {
             self.air_step(input, board, dt);
         }
-        let mut landing = events.landed.map(|_| self.land(board, t));
+        let mut landing = events.landed.map(|into| self.land(board, into, t));
         // A rail scores by its length when it's left (`trick_tick`, the rail term).
         let (rail, rail_next, rail_bonus) = if board.rail.is_some() {
             let mut next = self.rail_next;
@@ -590,6 +598,12 @@ impl Tricks {
         }
         if let Some(a) = &mut self.anim {
             a.advance(dt);
+            // Played out, a grab's anim gives way to the air idle (its end
+            // behaviour, 5), and the air state's anims take over again.
+            if a.played_out() {
+                self.anim = None;
+                self.air_anim = Some(AirPlay::new(air::anim::IDLE, 1.0));
+            }
         }
         if self.overlay.as_mut().is_some_and(|o| !o.advance(dt)) {
             self.overlay = None;
@@ -779,11 +793,15 @@ impl Tricks {
     /// the score its points (rounded down to tens) plus the milestones, both
     /// divided by one more than the times the same trick was landed among the
     /// last ten.
-    fn land(&mut self, board: &mut Board, t: &TrickTuning) -> Landing {
+    fn land(&mut self, board: &mut Board, into: f32, t: &TrickTuning) -> Landing {
         let [spin, flip] = self.rotation.drawn();
         board.heading = Quat::from_axis_angle(board.normal, -spin) * board.heading;
         board.ground_spin = self.rotation.landing_spin();
-        if flip.cos() < 0.0 || self.anim.is_some_and(|a| a.crashes()) {
+        // Upside down, or pitched nose up or down past 0.7 × (1 + 0.3 ×
+        // the stat) of the rider's up along the board (`air_touchdown`,
+        // anims 0x15C/0x15D), or a grab's anim not safe yet: a crash.
+        let tipped = flip.sin().abs() > 0.699962 * (1.0 + 0.299991 * STAT);
+        if flip.cos() < 0.0 || tipped || self.anim.is_some_and(|a| a.crashes()) {
             board.vel *= t.wipeout_keep;
             // Off a rail, too.
             board.leave_rail();
@@ -793,6 +811,25 @@ impl Tricks {
         if board.brake.value == 0.0 && board.vel.dot(board.heading) <= -111.111 {
             board.switch_stance();
         }
+        // The landing's anim (`0x13A968`; while crouching only a hard one,
+        // landing faster than 1,388.9 cm/s): past 2,222.2 cm/s into the
+        // ground the hard landing (0x3F, which stops the ground spin); with a
+        // ground spin past π rad/s its own (0x42, 0x43); past 1,250 one of
+        // three (0x3E); else the soft one (0x3D).
+        board.landing_clip = if board.rail.is_some() || board.charge > 0.0 && into <= 1388.89 {
+            None
+        } else if into > 2222.22 {
+            board.ground_spin = 0.0;
+            Some(154)
+        } else if board.ground_spin < -PI {
+            Some(160)
+        } else if board.ground_spin > PI {
+            Some(161)
+        } else if into > 1250.0 {
+            Some(151 + (self.history.len() + self.score as usize / 10) % 3)
+        } else {
+            Some(151)
+        };
         // The named combination's bonus joins the points; the repeats are
         // counted among the last ten (`trick_repeats`, `0x1190F0`).
         let mut descriptor = self.descriptor(self.rotation.piece, board, true);

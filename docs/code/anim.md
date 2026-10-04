@@ -78,7 +78,9 @@ The quaternion is (x, y, z, w) = (c₀, s₀·s₁·c₂, s₀·c₁, s₀·s₁
 
 ## Data
 
-- **Anim records** `0x446590`, 28 bytes per game anim id: u32 category (+0: 7 for riding, 10 for landings, read by `anim_current_category`), u32 update kind (+4, *Update kinds*), u32, u32 layer, f32 default blend (s), u32, u32. See `docs/formats/rider.md` §9.
+- **Anim records** `0x446590`, 28 bytes per game anim id: u32 category (+0: 7 for riding, 10 for landings, read by `anim_current_category`), u32 update kind (+4, *Update kinds*), u32 **end behaviour** (+8, below), u32 layer, f32 default blend (s), u32, u32. See `docs/formats/rider.md` §9.
+
+**End behaviours** (`0x103918`, the controller's callback when a layer's anim plays out; record +8): 0 the instance goes; 1 straight on to anim 0x11F (the air idle; `0x312840` swaps the instance keeping its weight); 2 straight on by a table at `0x4565E0` (spin starts 0x10D–0x114 → turning loops 0x121–0x128, and the other takeoffs likewise); 3 straight on to 5 (riding); 4 crossfade to 5 (`0x3128F8`: the old instance's markers all fire, the new one fades in by its blend; flourishes, landings); 5 crossfade to 0x11F, or 0x1B4 with the controller's `+0x64` set (grabs); 6–10 others (0x12 or by id, 3, 0x13, by `Rider+0x330`, 0x1B2). With one set (or an update kind other than 0), `anim_start_clip` flags the instance (`0x313800`, 0x3F).
 - **Variant records** `0x449560`, 12 bytes: u32 anim index, u32 weight, u32 style mask.
 - **Runtime:** the id → variant map at `[gp+0xD24]`, the anim index → clip key table at `[gp+0xDA4] + 0x1030`, the bank list at `[gp+0xD20]`.
 - **Model** (`RiderModel`): `+0x08` part count, `+0x0C` parts (0x58 bytes: +4 first bone, +8 first morph, +0xC channel bit, +0x10 bone mask, +0x38 bone records of 0x50 bytes, +0x44 bone count, +0x4C morph count), `+0x14` highest part id, `+0x1C` part id → part index, `+0x20` per-bone curve offsets, `+0x24` local translations, `+0x28` local rotations, `+0x2C` world transforms (0x20 per bone: position, rotation), `+0x3C` morph weights, `+0x140` scale (the character's size; 0.85 for Zoe), `+0x150` enabled-bone mask.

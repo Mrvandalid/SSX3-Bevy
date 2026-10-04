@@ -163,6 +163,9 @@ pub struct Board {
     /// positive clockwise from above): the board turns on with it, without
     /// grip, to the next way it lines up with its travel.
     pub ground_spin: f32,
+    /// The landing's anim (its clip in `basic.afl`), played out on the
+    /// ground after a clean landing (`0x13A968`; category 10).
+    pub landing_clip: Option<usize>,
     /// In the air, the air time at which the flight predicted at the takeoff
     /// comes down ([`Board::predict_landing`]).
     pub landing: Option<f32>,
@@ -220,6 +223,7 @@ impl Board {
             switch: false,
             character: 0,
             ground_spin: 0.0,
+            landing_clip: None,
             landing: None,
             rail_ignore: None,
             jump_held: false,
