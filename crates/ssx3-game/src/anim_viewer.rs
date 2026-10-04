@@ -12,7 +12,8 @@
 //!   for the air. Clips crossfade as they do riding.
 //!
 //! I toggles the leg IK that holds the feet on the board, M plays the clips
-//! mirrored (as riding switch does; `--mirror` starts so). The camera orbits
+//! mirrored (as a goofy rider, or riding switch, does; goofy riders start
+//! so, `--mirror` the other way). The camera orbits
 //! with the right mouse button and zooms with the wheel; 1–4 look from the
 //! front (toe side), the nose, the back (heel side) and the tail.
 
@@ -119,7 +120,7 @@ pub fn setup(
         Node { position_type: PositionType::Absolute, top: Val::Px(8.0), left: Val::Px(10.0), ..default() },
         ViewerHud,
     ));
-    commands.insert_resource(Viewer { mode: Mode::Clip, speed: 1.0, ik: true, mirror: args.mirror, stick: 0.0, lean: default(), unstepped: 0.0, crouch: false, air: false });
+    commands.insert_resource(Viewer { mode: Mode::Clip, speed: 1.0, ik: true, mirror: args.mirror != ssx3_ride::board::goofy(rider), stick: 0.0, lean: default(), unstepped: 0.0, crouch: false, air: false });
 }
 
 /// The camera at `o`, looking at the rider's waist. Yaw 0 looks at the toe side.

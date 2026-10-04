@@ -365,12 +365,12 @@ impl Tricks {
             // The takeoff anim by the prewind's direction, at the prewound
             // rotation's pace (`state_air_enter`).
             let rate = if prewind == [0.0; 2] { 1.0 } else { (1.0 + 0.500259 * STAT) * self.rotation.rate[0].max(self.rotation.rate[1]) / 7.0 };
-            self.air_anim = Some(AirPlay::new(air::takeoff_anim(prewind, board.switch), rate));
+            self.air_anim = Some(AirPlay::new(air::takeoff_anim(prewind, board.stance()), rate));
         }
         // The air state steps from the tick after the takeoff, and before
         // the touchdown in the game's tick.
         if !takeoff && (!board.grounded || events.landed.is_some()) {
-            self.air_step(input, board.landing.map(|at| at - board.air_time), board.switch, dt);
+            self.air_step(input, board.landing.map(|at| at - board.air_time), board.stance(), dt);
         }
         let mut landing = events.landed.map(|_| self.land(board, t));
         // A rail scores by its length when it's left (`trick_tick`, the rail term).
@@ -405,7 +405,7 @@ impl Tricks {
     /// A step of the air state (`state_air_input`): the grab, the rotation,
     /// the rotation's and the held trick's points, the milestones, the grab
     /// anim playing on.
-    fn air_step(&mut self, input: &TrickInput, landing_in: Option<f32>, switch: bool, dt: f32) {
+    fn air_step(&mut self, input: &TrickInput, landing_in: Option<f32>, stance: bool, dt: f32) {
         self.grab_step(grab_index(input.grabs), input.tweak);
         let before = self.rotation.piece;
         let controls = AirControls { spin: digital(input.spin), flip: digital(input.flip), adjust: input.adjust };
@@ -431,7 +431,7 @@ impl Tricks {
         self.air += dt;
         self.bonus += milestones(self.air, &AIR_MILESTONES, &mut self.air_next);
         if self.anim.is_none()
-            && let Some((id, rate)) = self.rotation.choose(self.air_anim.as_ref(), landing_in, switch)
+            && let Some((id, rate)) = self.rotation.choose(self.air_anim.as_ref(), landing_in, stance)
         {
             self.air_anim = Some(AirPlay::new(id, rate));
         }

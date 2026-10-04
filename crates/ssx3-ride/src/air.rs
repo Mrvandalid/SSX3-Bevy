@@ -359,7 +359,8 @@ impl Rotation {
     /// `state_air_input`; not while a grab's anim plays): the new anim and
     /// its rate, if it changes. `current` is the air anim playing,
     /// `landing_in` the predicted time to the landing, `switch` the stance
-    /// (which mirrors the spin's side).
+    /// flag (`Rider+0x320`, [`crate::board::Board::stance`]), which mirrors
+    /// the spin's side.
     ///
     /// With the stick's adjustment, the tilt toward it (0x129–0x130), unless
     /// a takeoff or spin start plays. Otherwise: a rotation just started,

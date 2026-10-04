@@ -152,8 +152,10 @@ pub struct Board {
     pub surface: u16,
     /// The rail being ground, if any; the board counts as grounded on it.
     pub rail: Option<Grind>,
-    /// Riding switch, the stance turned from the rider's own
-    /// (`Rider+0x320` ≠ `+0x324`): the board's nose is its tail.
+    /// The rider's own stance, goofy or regular (`Rider+0x324`, from the
+    /// character, [`goofy`]), and riding switch, turned from it (`Rider+0x320`
+    /// ≠ `+0x324`): the board's nose is its tail.
+    pub goofy: bool,
     pub switch: bool,
     /// In the air, the air time at which the flight predicted at the takeoff
     /// comes down ([`Board::predict_landing`]).
@@ -208,6 +210,7 @@ impl Board {
             boost: 0.0,
             surface: 0,
             rail: None,
+            goofy: false,
             switch: false,
             landing: None,
             rail_ignore: None,
@@ -248,6 +251,13 @@ impl Board {
             p = next;
         }
         None
+    }
+
+    /// The stance flag (`Rider+0x320`): goofy and not switch, or regular and
+    /// switch. It mirrors the clips, turns the model round on the board, and
+    /// mirrors the side of the spins and leans the anims read.
+    pub fn stance(&self) -> bool {
+        self.goofy != self.switch
     }
 
     /// Turns the stance round (`rider_switch_stance`, `0x115168`): the board's
@@ -711,6 +721,15 @@ pub fn flatten(v: Vec3, n: Vec3) -> Option<Vec3> {
     (f.length_squared() > 1e-8).then(|| f.normalize())
 }
 
+/// Whether a character rides goofy, by its files' name (`moby`, `arielle`,
+/// …): the flag in its profile record (0x88 bytes each, the flag at
+/// `0x5303B4` + character × 0x88), which setup copies to `Rider+0x324`
+/// (`0x11D390` → `0x14EF70`). Moby, Allegra (Arielle), Elise and Psymon
+/// ride goofy; Kaori, Mac, Zoe, Griff, Nate and Viggo regular.
+pub fn goofy(character: &str) -> bool {
+matches!(character.to_ascii_lowercase().as_str(), "moby" | "arielle" | "allegra" | "elise" | "psymon")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -735,6 +754,17 @@ mod tests {
         let m = (v / 1666.67).min(1.0);
         let soft = 1.0 / (1.0 + 0.319414 * STAT);
         v * surface::surface(0).friction.at(v * KMH) * (soft * (1.0 - m) + m)
+    }
+
+    #[test]
+    fn goofy_riders_have_the_stance_flag_until_they_ride_switch() {
+        assert!(goofy("moby") && goofy("Psymon") && !goofy("zoe") && !goofy("mac"));
+        let w = slope(0.0);
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        b.goofy = true;
+        assert!(b.stance());
+        b.switch_stance();
+        assert!(b.switch && !b.stance());
     }
 
     #[test]

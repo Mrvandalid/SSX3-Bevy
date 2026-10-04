@@ -23,7 +23,8 @@ The object behind each rider (player and AI); the physics record (`docs/tuning/b
 | +0x2C8 | root shift along the root's Z, cm (3.5 crouching, 0 otherwise in the snapshots) |
 | +0x318 | leg IK weight (1.0 in every snapshot) |
 | +0x31C | board raise along +0x370, cm × +0x2BC, only if positive (0.35–0.62) |
-| +0x320 | flag: the controller's root rotation is 180° about Z (`0x11D660`); presumably goofy stance |
+| +0x320 | the stance flag: set, the controller's root is turned 180° about Z and its clips play mirrored (`rider_place`, `rider_switch_stance`); the carve and brake blends and the air anims read their side through it. Set at setup to +0x324, toggled by riding switch ([tricks.md](tricks.md)) |
+| +0x324 | the rider's own stance, 1 goofy: the character's profile flag (`0x14EF70`, the int at `0x5303B4` + character × 0x88, set in `rider_setup` state 7, `0x11D390`). Moby, Allegra, Elise and Psymon are goofy |
 | +0x370 | the ground normal (from the ray cast in `0x11D660`) |
 | +0x390 | the normal the board aligns to (close to +0x370) |
 | +0x3B0 | a vector the root moves along by 45 × model scale × +0x1F0 (`rider_lean`) |

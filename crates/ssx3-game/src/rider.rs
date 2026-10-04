@@ -518,13 +518,16 @@ impl Motion {
         }
     }
 
-    /// A blend's two clips and the first one's weight now (`Motion::Clip`: the clip alone).
+    /// A blend's two clips and the first one's weight now (`Motion::Clip`: the
+    /// clip alone). The handlers negate the lean with the stance flag
+    /// (`Rider+0x320`), and the brake without it.
     pub fn pair(&self, lean: &Lean) -> (usize, usize, f32) {
+        let side = if lean.mirror { -1.0 } else { 1.0 };
         match *self {
             Motion::Clip { clip, .. } => (clip, clip, 1.0),
-            Motion::Lean(c) => lean_pair(c, lean.anim),
-            Motion::Brake(c) => brake_pair(c, -lean.brake),
-            Motion::Lean3(c) => brake_pair(c, lean.anim),
+            Motion::Lean(c) => lean_pair(c, side * lean.anim),
+            Motion::Brake(c) => brake_pair(c, -side * lean.brake),
+            Motion::Lean3(c) => brake_pair(c, side * lean.anim),
         }
     }
 }

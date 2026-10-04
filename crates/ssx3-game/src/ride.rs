@@ -172,7 +172,7 @@ fn choose_clips(ride: Option<Res<Ride>>, mut riders: Query<(&RacerIndex, &mut Cl
         // In the air the trick keeps the top layer's anim: a grab's
         // (`grab_state`), else the air state's (`state_air_input`). Crouching
         // with a prewind, the crouch's clip leans its way (`0x12EE30`).
-        let crouch = air::crouch_clip(r.tricks.prewind.0, b.switch);
+        let crouch = air::crouch_clip(r.tricks.prewind.0, b.stance());
         match (r.tricks.anim, r.tricks.air_anim) {
             (Some(grab), _) if !b.grounded => c.drive(0x1_0000 | grab.clip.clip as u32, grab.clip.clip, grab.time, None, 0.23),
             (None, Some(play)) if state.air => {
@@ -186,7 +186,7 @@ fn choose_clips(ride: Option<Res<Ride>>, mut riders: Query<(&RacerIndex, &mut Cl
             }
         }
         if let Some(mut l) = lean {
-            *l = Lean { tilt: b.lean.value, anim: b.lean.anim, brake: b.brake.value, mirror: b.switch };
+            *l = Lean { tilt: b.lean.value, anim: b.lean.anim, brake: b.brake.value, mirror: b.stance() };
         }
     }
 }
@@ -278,7 +278,11 @@ pub fn setup(
     let course = ssx3_ride::line::course(w, location).ok_or(format!("location {location} has no race line"))?;
     info!("collision: {} triangles in {:.1?}; race line {:.0} m to the finish", world.tris.len(), started.elapsed(), course.finish / 100.0);
     let pilot = None;
-    let race = Race::new(&world, course, Tuning::default(), 1 + AI_RIDERS.len(), true, COUNTDOWN);
+    let mut race = Race::new(&world, course, Tuning::default(), 1 + AI_RIDERS.len(), true, COUNTDOWN);
+    // Each rider's own stance, from its character.
+    for (r, name) in race.racers.iter_mut().zip(riders) {
+        r.board.goofy = ssx3_ride::board::goofy(name);
+    }
     let log = match &args.ride_log {
         Some(p) => {
             let mut f = std::io::BufWriter::new(std::fs::File::create(p).map_err(|e| format!("{p}: {e}"))?);
@@ -526,7 +530,7 @@ fn place_visuals(
         let (feet, nose, up) = pose(&ride, index.0, alpha);
         let nose = (nose - up * nose.dot(up)).normalize_or(nose);
         let racer = &ride.race.racers[index.0];
-        let (feet, nose, up) = trick_frame(feet, nose, up, &racer.tricks, racer.board.switch);
+        let (feet, nose, up) = trick_frame(feet, nose, up, &racer.tricks, racer.board.stance());
         // Model space is cm with Z up. In the riding clips the left foot leads
         // along +Y (`ssx3-extract rider-stances`), so +Y is the nose and the
         // rider faces +X, the toe side of a regular stance.
@@ -537,7 +541,10 @@ fn place_visuals(
         // rider about the board's root bone and shifts it sideways; the board
         // bones come from the clip, aligned to the ground (weight 1 on the
         // ground, 0.7 in the air as in the RAM snapshots); the legs reach the board by IK.
-        let lean = lean.map_or(0.0, |l| l.tilt);
+        // The lean tilts in the board's own frame; with the stance flag the
+        // model is turned round inside it, so in the model's frame the lean
+        // is the other way.
+        let lean = lean.map_or(0.0, |l| if l.mirror { -l.tilt } else { l.tilt });
         let align = if ride.race.racers[index.0].board.grounded { 1.0 } else { 0.7 };
         let tilt = rider.pose_on_board(&mut board, lean, align, true, &mut transforms);
         let shift = -side * (0.01 * SCALE * crate::rider::LEAN_SHIFT * lean);
@@ -557,12 +564,13 @@ fn place_visuals(
 /// Spins and flips turn the drawn rider and board, not the physics
 /// (`ssx3_ride::trick`): the spin about the board's up axis, then the flip
 /// about the spun side axis (nose down for a front flip) through the rider's
-/// middle, so the feet swing round it. Riding switch, the rider is drawn
-/// turned round from the board's frame (`rider_switch_stance`; the game also
-/// mirrors the anims, which the port doesn't).
-fn trick_frame(feet: Vec3, nose: Vec3, up: Vec3, tricks: &Tricks, switch: bool) -> (Vec3, Vec3, Vec3) {
+/// middle, so the feet swing round it. With the stance flag (goofy, or
+/// regular riding switch), the model is drawn turned round on the board, as
+/// the game turns its controller's root (`rider_switch_stance`,
+/// `rider_place`), with its clips mirrored.
+fn trick_frame(feet: Vec3, nose: Vec3, up: Vec3, tricks: &Tricks, stance: bool) -> (Vec3, Vec3, Vec3) {
     const MIDDLE: f32 = 0.8;
-    let nose = Quat::from_axis_angle(up, tricks.spin + if switch { std::f32::consts::PI } else { 0.0 }) * nose;
+    let nose = Quat::from_axis_angle(up, tricks.spin + if stance { std::f32::consts::PI } else { 0.0 }) * nose;
     let flip = Quat::from_axis_angle(nose.cross(up).normalize_or(Vec3::X), -tricks.flip);
     let middle = feet + up * MIDDLE;
     (middle - flip * up * MIDDLE, flip * nose, flip * up)
