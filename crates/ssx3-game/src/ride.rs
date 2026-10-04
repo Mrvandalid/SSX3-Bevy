@@ -10,7 +10,10 @@
 //! keep it held in the air; Q/1/E/3 are L1/L2/R1/R2 and grab, and Shift in the
 //! air tweaks (an Uber with a full meter). On a gamepad the left stick steers
 //! and brakes, the D-pad only does tricks, South jumps, East boosts and tweaks
-//! (Cross and Circle on a PS2 pad), and the shoulder buttons grab.
+//! (Cross and Circle on a PS2 pad), and the shoulder buttons grab. A gamepad
+//! counts once it has been at rest (nothing held, stick centred) for half a
+//! second, so a device sending garbage (one reported as a Switch Pro Controller
+//! here held random buttons half the time) is ignored; `--no-pad` ignores them all.
 //!
 //! The riders play [`RIDING_CLIP`] unless `--clip` names another.
 
@@ -167,7 +170,31 @@ pub fn chase_cam(feet: Vec3, facing: Vec3) -> (ChaseCam, Transform) {
     (ChaseCam { dir }, Transform::from_translation(eye).looking_at(feet + Vec3::Y, Vec3::Y))
 }
 
-fn read_input(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, mut input: ResMut<PadInput>) {
+/// Stick deadzone (of full deflection), and how long a gamepad must rest
+/// before it counts (s).
+const STICK_DEADZONE: f32 = 0.2;
+const PAD_REST: f32 = 0.5;
+
+/// Per gamepad: seconds at rest so far, whether it counts, and whether it was
+/// reported as ignored.
+#[derive(Default)]
+struct PadTrust(std::collections::HashMap<Entity, (f32, bool, bool)>);
+
+/// The stick with a radial deadzone, rescaled to reach 1 at full deflection.
+fn dead_zone(v: Vec2) -> Vec2 {
+    let len = v.length();
+    if len < STICK_DEADZONE { Vec2::ZERO } else { v / len * ((len - STICK_DEADZONE) / (1.0 - STICK_DEADZONE)).min(1.0) }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn read_input(
+    keys: Res<ButtonInput<KeyCode>>,
+    pads: Query<(Entity, &Gamepad, Option<&Name>)>,
+    args: Res<Args>,
+    time: Res<Time>,
+    mut trust: Local<PadTrust>,
+    mut input: ResMut<PadInput>,
+) {
     let key = |k: KeyCode| f32::from(u8::from(keys.pressed(k)));
     let mut i = Input {
         steer: key(KeyCode::KeyD) - key(KeyCode::KeyA),
@@ -182,12 +209,29 @@ fn read_input(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, mut input:
         .iter()
         .filter(|(k, _)| keys.pressed(*k))
         .fold(0, |m, (_, b)| m | b);
-    for pad in &pads {
+    for (entity, pad, name) in &pads {
+        if args.no_pad {
+            break;
+        }
+        let at_rest = pad.get_pressed().next().is_none() && dead_zone(pad.left_stick()) == Vec2::ZERO;
+        let (rest, trusted, reported) = trust.0.entry(entity).or_default();
+        *rest = if at_rest { *rest + time.delta_secs() } else { 0.0 };
+        if !*trusted && *rest >= PAD_REST {
+            *trusted = true;
+            info!("gamepad {:?} in use", name.map(|n| n.as_str()));
+        }
+        if !*trusted {
+            if time.elapsed_secs() > 5.0 && !*reported {
+                *reported = true;
+                warn!("ignoring gamepad {:?}: it never comes to rest (buttons held, stick off centre); --no-pad ignores all gamepads", name.map(|n| n.as_str()));
+            }
+            continue;
+        }
         let shoulders = [(GamepadButton::LeftTrigger, L1), (GamepadButton::LeftTrigger2, L2), (GamepadButton::RightTrigger, R1), (GamepadButton::RightTrigger2, R2)];
         grabs |= shoulders.iter().filter(|(b, _)| pad.pressed(*b)).fold(0, |m, (_, b)| m | b);
         let button = |b: GamepadButton| f32::from(u8::from(pad.pressed(b)));
         dpad += Vec2::new(button(GamepadButton::DPadRight) - button(GamepadButton::DPadLeft), button(GamepadButton::DPadUp) - button(GamepadButton::DPadDown));
-        let stick = pad.left_stick();
+        let stick = dead_zone(pad.left_stick());
         i.steer = (i.steer + stick.x).clamp(-1.0, 1.0);
         i.tuck = i.tuck.max(stick.y);
         i.brake = i.brake.max(-stick.y);
@@ -402,3 +446,4 @@ fn hud(ride: Option<Res<Ride>>, mut text: Query<&mut Text, With<Hud>>) {
         };
     }
 }
+

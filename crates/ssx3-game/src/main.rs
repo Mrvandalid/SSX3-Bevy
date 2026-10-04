@@ -5,14 +5,15 @@
 //! ssx3-game [--world <bam.ssb>] [--tracks 6,8] [--subdiv 6]
 //!           [--follow <track>] [--at x,y,z] [--look x,y,z] [--screenshot out.png] [--frames 60]
 //!           [--plain] [--no-models] [--rider arielle] [--clip 0] [--bones]
-//!           [--ride <location>] [--auto] [--ride-log out.csv]
+//!           [--ride <location>] [--auto] [--ride-log out.csv] [--no-pad]
 //! ```
 //! Coordinates for `--at`/`--look` are Bevy metres (Y up). Controls: hold the
 //! right mouse button to look, WASD to move, Q/E down/up, Shift ×10, Ctrl ×0.1;
 //! 1, 2 and 3 toggle race lines (red), AI lines (yellow) and other splines;
 //! with a rider, Left/Right step through animation clips (`,`/`.` when riding),
 //! Space pauses (P when riding), B shows bones. Riding controls are in `ride.rs`;
-//! `--auto` starts with the autopilot on, `--ride-log` writes one CSV row per step.
+//! `--auto` starts with the autopilot on, `--ride-log` writes one CSV row per step,
+//! `--no-pad` ignores gamepads.
 //! `--screenshot` saves frame `--frames` and exits.
 
 mod flycam;
@@ -51,12 +52,14 @@ pub struct Args {
     pub auto: bool,
     /// Write the ride to this CSV, one row per step.
     pub ride_log: Option<String>,
+    /// Ignore gamepads when riding.
+    pub no_pad: bool,
     /// The frame `--screenshot` captures.
     pub frames: u32,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, subdiv: 6, at: None, look: None, screenshot: None, plain: false, follow: None, no_models: false, rider: None, clip: None, bones: false, ride: None, auto: false, ride_log: None, frames: 60 };
+    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, subdiv: 6, at: None, look: None, screenshot: None, plain: false, follow: None, no_models: false, rider: None, clip: None, bones: false, ride: None, auto: false, ride_log: None, no_pad: false, frames: 60 };
     let vec3 = |s: &str| -> Result<Vec3, String> {
         let v: Vec<f32> = s.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|e| format!("{s}: {e}"))?;
         match v[..] {
@@ -81,6 +84,10 @@ fn parse_args() -> Result<Args, String> {
             }
             "--auto" => {
                 args.auto = true;
+                continue;
+            }
+            "--no-pad" => {
+                args.no_pad = true;
                 continue;
             }
             _ => {}
