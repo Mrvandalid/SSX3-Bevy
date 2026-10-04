@@ -1,0 +1,19 @@
+# The game's code (`SLES_516.97`, PAL 1.0)
+
+A catalogue of what the executable does, read in Ghidra (PLAN.md §5): one entry per function read, in our own words, with its address and the name we gave it in the Ghidra project. The port transcribes from these notes, not from decompiler output.
+
+**Scale:** about 12,000 functions, code at `0x100000`–`0x43xxxx`. gp = `0x4A2A70` (set in `entry` at `0x100008`). Allocation tags (the string passed to the allocator `0x317A98`) name many objects: `RiderModel`, `RiderAnim`, `AirPredictor`, `LoadList`, `RiderSphereTree`.
+
+**Method:** start from what the port needs, follow calls and data, and record every function read here, even when it turns out to be unrelated, so nothing is read twice. Library code (Sony SDK, maths, C runtime) gets one line per family once identified.
+
+**Files:**
+- [anim.md](anim.md): the animation system (controllers, layers, blending, the anim database).
+- [rider.md](rider.md): the rider object: setup, per-frame update, pose, IK.
+
+**Progress:** see each file's table. Functions read so far: listed there with status (*read* = understood, *skim* = purpose known, details not).
+
+## Conventions
+
+- Addresses are virtual addresses in `SLES_516.97`. Data addresses in the static image can be read from the ELF at `va − 0x100000 + 0x1000`.
+- Object fields are written `Rider+0x784`: the offset from the object's start.
+- Floats in the code are given as decimal values; the raw hex is given only when it matters.

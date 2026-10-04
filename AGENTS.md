@@ -12,6 +12,7 @@ The plan is [PLAN.md](PLAN.md); read the section you need, not the whole file. S
 - PCSX2 (installed) runs the retail disc for comparison; `tools/pcsx2/` holds our cheat file for the PAL 1.0 executable (CRC `CE942B2A`), installed as a copy in `Documents/PCSX2/cheats/`.
 - Inspect files with `ssx3-extract list | peek | big` before writing a hex dump script of your own.
 - Format status and community sources: `docs/formats/_known.md`. One spec per format sits next to it.
+- **The game's code:** `docs/code/` catalogues every function read in Ghidra (address, our name, what it does), by subsystem. Check it before decompiling anything, and add to it as you read (PLAN.md §5).
 - Riding (collision queries, board physics, autopilot) is in `crates/ssx3-ride`, plain Rust; the board's constants are in `board::Tuning`, documented in `docs/tuning/board.md`. `cargo run --release -p ssx3-ride --bin ride-sim -- extracted/DATA/WORLDS/BAM.BIG/data/worlds/bam.ssb 8` autopilots a course in well under a second and reports where it got stuck (`--race` runs six riders); `ssx3-game --ride 8 --auto` shows it.
 - A plain `cargo build`/`cargo test` skips the Bevy crate. If `cargo build -p ssx3-game` fails with "paging file is too small" (os error 1455), the machine ran out of memory: rebuild with `-j 2`.
 
