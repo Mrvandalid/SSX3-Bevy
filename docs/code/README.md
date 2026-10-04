@@ -9,6 +9,7 @@ A catalogue of what the executable does, read in Ghidra (PLAN.md §5): one entry
 **Files:**
 - [anim.md](anim.md): the animation system (controllers, layers, blending, the anim database).
 - [rider.md](rider.md): the rider object: setup, per-frame update, pose, IK.
+- [tricks.md](tricks.md): tricks, their scoring and the meter; the control map.
 - [ai.md](ai.md): the AI riders: paths, events, strategies, steering.
 - [physics.md](physics.md): the board physics: the ground and air steps, the speed cap, the surface records, rider stats.
 

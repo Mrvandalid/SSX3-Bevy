@@ -2,16 +2,17 @@
 //! riders start from the grid after a countdown; `ssx3-ride` steps everyone at
 //! 60 Hz, with a chase camera and your place, time and speed on screen.
 //!
-//! Keys: WASD are the left stick (A/D steer, S brakes), the arrow keys the
+//! Keys: WASD are the left stick (A/D steer, W tucks, S brakes), the arrow keys the
 //! D-pad, Space crouches and jumps, Shift boosts (it takes adrenaline, which
 //! tricks give), R back to the line, T autopilot on/off, C chase/fly camera.
 //! Tricks as in the original (`ssx3_ride::trick`): hold a D-pad direction while
 //! crouching to prepare a spin (left/right) or a flip (up front, down back) and
 //! keep it held in the air; Q/1/E/3 are L1/L2/R1/R2 and grab, and Shift in the
 //! air tweaks (an Uber with a full meter). On a gamepad the left stick steers
-//! and brakes, the D-pad only does tricks, South jumps, East boosts and tweaks
-//! (Cross and Circle on a PS2 pad), and the shoulder buttons grab. A Switch Pro
-//! Controller on USB is read directly (`crate::procon`): B jumps, A boosts. A gamepad
+//! (forward tucks, back brakes), the D-pad only does tricks, South jumps, West
+//! boosts and tweaks (Cross and Square on a PS2 pad, as the game's control map
+//! `DATA/CONFIG/INPUT.MAP` has them), and the shoulder buttons grab. A Switch Pro
+//! Controller on USB is read directly (`crate::procon`): B jumps, Y boosts. A gamepad
 //! counts once it has been at rest (nothing held, stick centred) for half a
 //! second, so a device sending garbage (one reported as a Switch Pro Controller
 //! here held random buttons half the time) is ignored; `--no-pad` ignores them all.
@@ -342,8 +343,8 @@ fn read_input(
         brake: key(KeyCode::KeyS),
         jump: keys.pressed(KeyCode::Space),
         boost: keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight),
-        // The player's control for the game's tuck is unknown (the stick forward does nothing).
-        tuck: 0.0,
+        // The game's control map (`DATA/CONFIG/INPUT.MAP`): CruiseCrouch is the stick up.
+        tuck: key(KeyCode::KeyW),
     };
     // The D-pad is its own input, for tricks only; the stick steers.
     let mut dpad = Vec2::new(key(KeyCode::ArrowRight) - key(KeyCode::ArrowLeft), key(KeyCode::ArrowUp) - key(KeyCode::ArrowDown));
@@ -359,8 +360,9 @@ fn read_input(
         let stick = dead_zone(p.left);
         i.steer = (i.steer + stick.x).clamp(-1.0, 1.0);
         i.brake = i.brake.max(-stick.y);
+        i.tuck = i.tuck.max(stick.y);
         i.jump |= p.pressed(button::SOUTH);
-        i.boost |= p.pressed(button::EAST);
+        i.boost |= p.pressed(button::WEST);
     }
     for (entity, pad, name) in &pads {
         // The Pro Controller read directly shows up here too, garbled.
@@ -388,8 +390,9 @@ fn read_input(
         let stick = dead_zone(pad.left_stick());
         i.steer = (i.steer + stick.x).clamp(-1.0, 1.0);
         i.brake = i.brake.max(-stick.y);
+        i.tuck = i.tuck.max(stick.y);
         i.jump |= pad.pressed(GamepadButton::South);
-        i.boost |= pad.pressed(GamepadButton::East);
+        i.boost |= pad.pressed(GamepadButton::West);
     }
     input.0 = i;
     input.1 = TrickInput { spin: dpad.x, flip: dpad.y, grabs, tweak: i.boost };
