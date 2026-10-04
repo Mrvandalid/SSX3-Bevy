@@ -211,6 +211,9 @@ pub struct Board {
     /// The predicted landing's normal, direction and surface
     /// ([`Board::predict`]).
     pub predicted: Option<(Vec3, Vec3, u16)>,
+    /// The air state's spin adjustment is past 5° (`machine+0x258`; set by
+    /// `Tricks`): the turn toward the landing leaves the forward alone.
+    pub air_spinning: bool,
     /// A stall on a spot (state 0xB, [`crate::stall`]).
     pub stall: Option<crate::stall::Stall>,
     /// A grab's anim plays (categories 0x12–0x14; set by `Tricks`): no
@@ -372,6 +375,7 @@ impl Board {
             gate: None,
             stall: None,
             predicted: None,
+            air_spinning: false,
             grabbing: false,
             line_dir: None,
         };
@@ -427,6 +431,42 @@ impl Board {
         let flight = self.predict_flight(world, t);
         self.landing = flight.map(|(at, ..)| self.air_time + at);
         self.predicted = flight.map(|(_, n, v, s)| (n, v, s));
+    }
+
+    /// Turning toward the landing (`ride_air_step` step 4, `air_orient`,
+    /// `0x121AA0`): with a landing predicted, the rider's up turns onto the
+    /// landing's normal by the shortest rotation, then its forward about the
+    /// up onto the landing's direction (or its reverse, whichever is
+    /// nearer), each at the rate that arrives at the landing (the angle /
+    /// the time left), at most 6.63 rad/s; spinning (the adjustment past
+    /// 5°) only the up.
+    fn orient_to_landing(&mut self, dt: f32) {
+        const CAP: f32 = 6.632_252;
+        let (Some(at), Some((n, d, _))) = (self.landing, self.predicted) else { return };
+        let left = at - self.air_time;
+        if left <= 0.0 {
+            return;
+        }
+        let up = self.normal;
+        let angle = up.angle_between(n);
+        let axis = up.cross(n).normalize_or_zero();
+        if angle > 1e-5 && axis != Vec3::ZERO {
+            let q = Quat::from_axis_angle(axis, ((angle / left).min(CAP) * dt).min(angle));
+            (self.normal, self.heading) = ((q * up).normalize(), (q * self.heading).normalize());
+        }
+        if self.air_spinning {
+            return;
+        }
+        let up = self.normal;
+        let (f, d) = (self.heading - up * self.heading.dot(up), d - up * d.dot(up));
+        if f.length() < 1e-3 || d.length() < 1e-3 {
+            return;
+        }
+        let f = f.normalize();
+        let d = if d.dot(f) < 0.0 { -d.normalize() } else { d.normalize() };
+        let a = f.cross(d).dot(up).atan2(f.dot(d));
+        let step = ((a.abs() / left).min(CAP) * dt).min(a.abs());
+        self.heading = (Quat::from_axis_angle(up, step * a.signum()) * self.heading).normalize();
     }
 
     /// `rider_wall_turn_check` (`0x114DB8`): with a landing predicted, the
@@ -710,6 +750,7 @@ impl Board {
             let start = self.pos;
             let moved = self.vel;
             self.vel += Vec3::new(-self.vel.x * t.air_drag, -self.vel.y * t.air_drag, -g) * dt;
+            self.orient_to_landing(dt);
             let target = self.walls(world, start + moved * dt, t, &mut ev);
             self.pos = target;
             let before = self.vel;
