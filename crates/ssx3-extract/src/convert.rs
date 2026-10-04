@@ -1,11 +1,12 @@
 //! Converts extracted files to open formats next to the original
-//! (`x.ssh` → `x.ssh.<image>.png`, `x.loc` → `x.loc.json`, `x.sfn` → `x.sfn.png` + `x.sfn.json`).
+//! (`x.ssh` → `x.ssh.<image>.png`, `x.loc` → `x.loc.json`, `x.sfn` → `x.sfn.png` + `x.sfn.json`,
+//! joined speech streams `x.dat` → `x.dat.000.asf`, `x.dat.001.asf`, …).
 
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
 
-use ssx3_formats::{loc, sfn, ssh};
+use ssx3_formats::{ea_audio, loc, sfn, ssh};
 
 use crate::Result;
 
@@ -19,6 +20,11 @@ pub fn convert(dest: &Path, data: &[u8]) -> Result<usize> {
     }
     if data.starts_with(b"FNTS") {
         return sfn_to_png(dest, data);
+    }
+    // `.mus` files also start with SCHl, but vgmstream reads them whole through their `.mpf`.
+    let is_mus = dest.extension().is_some_and(|e| e.eq_ignore_ascii_case("mus"));
+    if data.starts_with(b"SCHl") && !is_mus {
+        return split_speech(dest, data);
     }
     Ok(0)
 }
@@ -60,6 +66,15 @@ fn sfn_to_png(dest: &Path, data: &[u8]) -> Result<usize> {
     let json = serde_json::json!({ "line_height": font.line_height, "glyphs": glyphs, "kerning": font.kerning });
     std::fs::write(with_suffix(dest, ".json"), serde_json::to_string_pretty(&json)?)?;
     Ok(2)
+}
+
+/// Writes each stream of a joined `SCHl` file as its own `.asf`, which vgmstream can open.
+fn split_speech(dest: &Path, data: &[u8]) -> Result<usize> {
+    let streams = ea_audio::split_streams(data)?;
+    for (i, range) in streams.iter().enumerate() {
+        std::fs::write(with_suffix(dest, &format!(".{i:03}.asf")), &data[range.clone()])?;
+    }
+    Ok(streams.len())
 }
 
 /// `dest` with `suffix` appended to the whole file name (`a.sfn` → `a.sfn.png`).

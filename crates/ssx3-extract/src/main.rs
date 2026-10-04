@@ -16,8 +16,13 @@ usage:
   ssx3-extract big <iso> <path>     list a BIG archive's members (name, size, first 4 bytes)
   ssx3-extract extract <iso> <out> [prefix]
                                     write every file (or those under a disc path prefix) to <out>,
-                                    unpacking archives and converting known formats";
+                                    unpacking archives and converting known formats
+  ssx3-extract audio <out> [--vgmstream <exe>] [--ffmpeg <exe>] [--jobs <n>]
+                                    convert extracted speech, sound banks and music to .wav
+                                    (vgmstream) and movies to .mpg (ffmpeg); tools default to
+                                    $VGMSTREAM_CLI / $FFMPEG, then PATH";
 
+mod audio;
 mod convert;
 mod extract;
 
@@ -29,6 +34,7 @@ fn main() -> ExitCode {
         ["big", iso, path] => big_list(iso, path),
         ["extract", iso, out] => extract::run(iso, Path::new(out), None),
         ["extract", iso, out, filter] => extract::run(iso, Path::new(out), Some(filter)),
+        ["audio", out, opts @ ..] => audio_cmd(out, opts),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -47,6 +53,23 @@ type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn open_iso(path: &str) -> Result<Iso<BufReader<File>>> {
     Ok(Iso::open(BufReader::new(File::open(path)?))?)
+}
+
+fn audio_cmd(out: &str, opts: &[&str]) -> Result {
+    let (mut vgmstream, mut ffmpeg, mut jobs) = (None, None, None);
+    let mut it = opts.iter();
+    while let Some(&flag) = it.next() {
+        let value = *it.next().ok_or_else(|| format!("{flag} needs a value"))?;
+        match flag {
+            "--vgmstream" => vgmstream = Some(value),
+            "--ffmpeg" => ffmpeg = Some(value),
+            "--jobs" => jobs = Some(value.parse::<usize>()?),
+            _ => return Err(format!("unknown option {flag}").into()),
+        }
+    }
+    let tools = audio::Tools::find(vgmstream, ffmpeg)?;
+    let jobs = jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get().min(8)));
+    audio::run(Path::new(out), &tools, jobs)
 }
 
 fn parse_num(s: &str) -> Result<u64> {

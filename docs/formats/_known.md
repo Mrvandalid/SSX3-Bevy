@@ -22,7 +22,7 @@ Survey done 2026-10-04 against the retail disc. The full file list is [retail-li
 | `FNTS` font (`.sfn`) | `FONTS/` | **Ours** ([sfn.md](sfn.md)) | Atlas to PNG, metrics to JSON |
 | `.inf`, `.map` | `CONFIG/` | Plain text | INI-style; readable as-is |
 | World: `.ssb`, `.psm`, `.phm`, `.sdb` | `WORLDS/BAM.BIG` (one world, 107 MB) | Community-documented | SSX-Library `FileHandlers/LevelFiles/SSX3PS2/`: patches, splines, instances, collision, AIP paths, vis curtains, camera triggers. Phase 2 |
-| Model `.mpf` | `CHAR/MDLPS2.BIG` (1,025), `RWRDPS2.BIG` | Community-documented | SSX-Library `FileHandlers/Models/SSX3/SSX3PS2MPF.cs`. Phase 3 |
+| Model `.mpf` | `CHAR/MDLPS2.BIG` (1,025), `RWRDPS2.BIG` | Community-documented (shares its extension with music maps; check the magic) | SSX-Library `FileHandlers/Models/SSX3/SSX3PS2MPF.cs`. Phase 3 |
 | Animation `.afl` | `CHAR/ANM.BIG`, `SCRIPTS/ANIMDBG.BIG` | Partly documented | SSX-Library has `aflHandler.cs` (multi-game). Phase 3 |
 | Character DB `BOLTPS2.DAT` | `CHAR/` | Community-documented | SSX-Library `SSX3/BoltHandler.cs` (store and item data) |
 | UI `.lui` | `UI/` | Community-documented | SSX-Library `SSX3/LUIHandler.cs`; also [SSXModding/threeui](https://github.com/SSXModding/threeui). Phase 5 |
@@ -31,6 +31,7 @@ Survey done 2026-10-04 against the retail disc. The full file list is [retail-li
 | `.adb` / `.adl` | `CONFIG/WATRIG.*` | Unknown | 3.4 KB, big-endian binary, floats. Low priority |
 | `.isb`, `.hdr`, `.evt`, `.dbl` | audio and `BE/` | Unknown | Small; probably sound and event metadata |
 | `.eam` | `AUDIO.BIG` | Unknown | Starts `MIDx`: crowd MIDI data (see `CONFIG/CROWD.INF`) |
+| EA audio: `SCHl`, `BNKl`, `xDFP` music, `MPCh` movies | `AUDIO/`, `MOVIES/` | **Ours** (containers, [ea-audio.md](ea-audio.md)); vgmstream and ffmpeg decode | See §3 |
 
 ## 2. Community sources
 
@@ -45,20 +46,22 @@ Survey done 2026-10-04 against the retail disc. The full file list is [retail-li
 
 ## 3. Audio and video: external tools
 
-The plan says to use vgmstream and ffmpeg before writing decoders. Neither is installed yet (a human step). The extractor already writes the raw streams; convert them with:
-
-| Files | Format | Tool |
-|---|---|---|
-| `SPEECH.BIG`, `<LANG>.BIG` → `*.dat` | EA `SCHl` streams (`PT` header) | `vgmstream-cli` |
-| `AUDIO.BIG`, `SOUNDDBG.BIG`, `AUDIO/*.BNK` | EA `BNKl` sound banks | `vgmstream-cli` |
-| `MUSIC.BIG`, `MUSIC2.BIG` → `*.mpf` + `*.mus` | EA interactive music (`xDFP` map + `SCHl`/`BNKl` data) | `vgmstream-cli` on the `.mpf` |
-| `MOVIES/*.MPC` | EA chunks (`MPCh`) wrapping MPEG-2 video | `ffmpeg` (EA demuxer) |
+As the plan says, vgmstream and ffmpeg decode the audio and video; we parse only the containers ([ea-audio.md](ea-audio.md)). Installed 2026-10-04: `vgmstream-cli` r2117 at `D:\_Other\Vgmstream\`, and ffmpeg 9.0.2 through winget, on the user PATH.
 
 ```bash
-vgmstream-cli -o "?f.wav" extracted/DATA/AUDIO/SPEECH.BIG/data/speech/char/*.dat
+VGMSTREAM_CLI="D:/_Other/Vgmstream/vgmstream-cli.exe" cargo run --release -p ssx3-extract -- audio extracted
 ```
 
-If one of these doesn't open, that format gets a decoder of our own; until then audio stays out of `ssx3-formats`.
+Result on the retail disc (about a minute with 8 jobs, no failures):
+
+| Source | Output | Count |
+|---|---|---|
+| Speech `.dat`, split into `.asf` at extraction | one WAV per voice line, 22 kHz | 13,024 files, 16.3 h |
+| Sound banks (`.bnk`, loop banks under `.mus`) | one WAV per sound | 2,279 files, 0.9 h |
+| Music maps (`.mpf` with `xDFP`) | one WAV per segment, 32 kHz | 11,849 files, 6.7 h |
+| Movies (`.MPC`) | MPEG-2 video copied into `.mpg` | 14 files |
+
+Nothing needed a decoder of our own.
 
 ## 4. Findings that differ from the alpha
 

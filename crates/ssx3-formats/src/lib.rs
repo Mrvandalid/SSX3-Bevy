@@ -5,6 +5,7 @@
 
 pub mod big;
 pub mod bytes;
+pub mod ea_audio;
 pub mod iso;
 pub mod loc;
 pub mod refpack;

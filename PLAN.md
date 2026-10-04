@@ -49,7 +49,7 @@ Path A is worth one evening only if you want a literal "it runs in Bevy" demo; i
 | `LOCALE` | `.LOC` | 1.6 MB | strings, 5 groups × 4 languages |
 | `MODULES`, `BE` | `.IRX`, `.IMG`, `.DBL` | 1.2 MB | IOP modules and system data; not needed for the port |
 
-**Tools:** Rust/cargo present (Bevy 0.19 is already in the cargo cache); Python 3.14 (`py`); Ghidra 12.1.4 at `D:\_Other\Ghidra\ghidra_12.1.4_PUBLIC` with `SLES_516.97` imported and the MCP connected (§5). Git and the Cargo workspace are set up. **Missing:** PCSX2 (and a PS2 BIOS dumped from your own console, which it needs), vgmstream and ffmpeg (Phase 1 step 5).
+**Tools:** Rust/cargo present (Bevy 0.19 is already in the cargo cache); Python 3.14 (`py`); Ghidra 12.1.4 at `D:\_Other\Ghidra\ghidra_12.1.4_PUBLIC` with `SLES_516.97` imported and the MCP connected (§5). Git and the Cargo workspace are set up. vgmstream (`D:\_Other\Vgmstream\vgmstream-cli.exe`) and ffmpeg (winget, on PATH) are installed. **Missing:** PCSX2 (and a PS2 BIOS dumped from your own console, which it needs).
 
 ## 3. Strategy
 
@@ -81,8 +81,8 @@ Tests that need real data read the ISO path from `SSX3_ISO` and skip, not fail, 
 2. ~~`.BIG` archives and RefPack~~ Done; all 31 archives, nested ones too.
 3. ~~`.SSH` textures → PNG~~ Done; 10,558 images, with swizzle and palette order verified visually.
 4. ~~`.LOC` → JSON, `.SFN` → PNG + JSON~~ Done. `.INF`/`.MAP` are already plain text. `.ADB`/`.ADL` (3 KB, binary) are deferred as unknown.
-5. Audio/video: the extractor writes the raw `SCHl`/`BNKl`/`MPF` streams and `.MPC` movies. **Human step:** install `vgmstream-cli` and `ffmpeg`, then convert them as in `docs/formats/_known.md` §3; write our own decoder only for anything they can't open.
-- **Exit:** `ssx3-extract extract <iso> <out>` dumps all textures and strings (met 2026-10-04: 10,120 files, 10,562 PNGs, 24 JSON files, no failures, 40 s). Audio is extracted raw; converting it waits on step 5.
+5. ~~Audio/video~~ Done: speech files are split into one stream per line, then `ssx3-extract audio` runs vgmstream and ffmpeg. That gives 27,152 WAVs (about 24 h) and 14 movies, with no decoder of our own needed (`docs/formats/ea-audio.md`).
+- **Exit met 2026-10-04:** `ssx3-extract extract <iso> <out>` dumps all textures and strings (10,120 files, 10,562 PNGs, 24 JSON files, no failures, 40 s), and `ssx3-extract audio <out>` converts all audio and video.
 
 ### Phase 2: The mountain (4–8 weeks, the hardest format work)
 - World meshes (likely VIF/strip packets), materials, vertex colours, UVs.
