@@ -32,7 +32,7 @@ use ssx3_ride::trick::{L1, L2, Landing, R1, R2, TrickInput, Tricks};
 
 use crate::Args;
 use crate::flycam::FlyCam;
-use crate::rider::{Clips, Rider};
+use crate::rider::{BoardPose, Clips, Lean, Rider};
 
 pub struct RidePlugin;
 
@@ -110,11 +110,11 @@ pub fn clip_name(clip: usize) -> Option<&'static str> {
 
 /// Picks every rider's clip from its board ([`pick_clip`]): the turn rate comes
 /// from the heading, so it works for the AI too.
-fn choose_clips(time: Res<Time>, ride: Option<Res<Ride>>, mut riders: Query<(&RacerIndex, &mut Clips)>, mut turn: Local<Vec<f32>>) {
+fn choose_clips(time: Res<Time>, ride: Option<Res<Ride>>, mut riders: Query<(&RacerIndex, &mut Clips, Option<&mut Lean>)>, mut turn: Local<Vec<f32>>) {
     let Some(ride) = ride else { return };
     turn.resize(ride.race.racers.len(), 0.0);
     let k = 1.0 - (-time.delta_secs() * 8.0).exp();
-    for (index, mut c) in &mut riders {
+    for (index, mut c, lean) in &mut riders {
         let (b, prev) = (&ride.race.racers[index.0].board, &ride.prev[index.0]);
         // Turn rate about world up, counter-clockwise positive (a left turn).
         let (a, h) = (prev.heading.truncate(), b.heading.truncate());
@@ -122,6 +122,11 @@ fn choose_clips(time: Res<Time>, ride: Option<Res<Ride>>, mut riders: Query<(&Ra
         turn[index.0] += (rate - turn[index.0]) * k;
         let (clip, fade, looping) = pick_clip(!b.grounded && b.air_time > AIR_CLIP_AFTER, b.grounded && b.charge > 0.0, turn[index.0], b.rail.is_some());
         c.play(clip, looping, fade);
+        // The lean follows the turn: −1 at a full-lock left turn (2.1 rad/s at speed).
+        // What drives the game's lean input isn't read yet.
+        if let Some(mut l) = lean {
+            l.0 = (-turn[index.0] / 2.1).clamp(-1.0, 1.0);
+        }
     }
 }
 
@@ -223,7 +228,7 @@ pub fn setup(
     let starts = race.racers.iter().map(|r| (crate::world::to_bevy(r.board.pos.to_array()), dir_to_bevy(r.board.heading))).collect();
     // Boards: the board's space (cm, Z up, the deck along X) to the board
     // entity's (metres, Y up, the nose along X).
-    let board_space = board_space();
+
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
     for (k, rider) in riders.iter().enumerate().take(race.racers.len()) {
         let pieces = crate::rider::board(meshes, materials, images, extracted, rider).unwrap_or_else(|e| {
@@ -232,7 +237,8 @@ pub fn setup(
         });
         commands.spawn((Transform::default(), Visibility::default(), BoardVisual(k))).with_children(|c| {
             for (mesh, material) in pieces {
-                c.spawn((Mesh3d(mesh), MeshMaterial3d(material), board_space));
+                // The meshes are in the board part's model space (cm), skinned by `BoardPose::board_matrix`.
+                c.spawn((Mesh3d(mesh), MeshMaterial3d(material)));
             }
         });
     }
@@ -415,29 +421,13 @@ fn pose(ride: &Ride, k: usize, alpha: f32) -> (Vec3, Vec3, Vec3) {
     (feet, nose, ride.ups[k])
 }
 
-/// How high the ankle joints sit above the deck (cm, the rider's own scale).
-const ANKLE: f32 = 12.0;
-/// Half the stance: the game holds each foot 26 cm from the board's centre
-/// (`docs/formats/rider.md` §6), in the rider's own scale.
-const HALF_STANCE: f32 = 26.0 / SCALE;
 
-/// Where the legs put the ankles (left, right) in the rider's model space:
-/// either side of the board's centre, the left foot leading along +Y.
-pub fn feet_targets() -> (Vec3, Vec3) {
-    (Vec3::new(0.0, HALF_STANCE, ANKLE), Vec3::new(0.0, -HALF_STANCE, ANKLE))
-}
-
-/// The board's model space (cm, Z up, the deck along X) to its entity's
-/// (metres, Y up, the nose along X).
-pub fn board_space() -> Transform {
-    Transform::from_matrix(Mat4::from_cols(Vec4::new(0.01, 0.0, 0.0, 0.0), Vec4::new(0.0, 0.0, -0.01, 0.0), Vec4::new(0.0, 0.01, 0.0, 0.0), Vec4::W) * Mat4::from_scale(Vec3::splat(SCALE)))
-}
 
 fn place_visuals(
     time: Res<Time>,
     fixed: Res<Time<Fixed>>,
     ride: Option<ResMut<Ride>>,
-    riders: Query<(Entity, &Rider, &RacerIndex)>,
+    mut riders: Query<(Entity, &Rider, &RacerIndex, &mut BoardPose, Option<&Lean>)>,
     mut transforms: Query<&mut Transform>,
     boards: Query<(Entity, &BoardVisual)>,
 ) {
@@ -450,27 +440,34 @@ fn place_visuals(
         ride.ups[i] = ride.ups[i].lerp(target, k).normalize_or(Vec3::Y);
     }
     let alpha = fixed.overstep_fraction();
-    for (root, rider, index) in &riders {
+    let mut board_at = vec![None; ride.race.racers.len()];
+    for (root, rider, index, mut board, lean) in &mut riders {
         let (feet, nose, up) = pose(&ride, index.0, alpha);
         let nose = (nose - up * nose.dot(up)).normalize_or(nose);
         let (feet, nose, up) = trick_frame(feet, nose, up, &ride.race.racers[index.0].tricks);
         // Model space is cm with Z up. In the riding clips the left foot leads
         // along +Y (`ssx3-extract rider-stances`), so +Y is the nose and the
         // rider faces +X, the toe side of a regular stance.
-        let axes = Mat3::from_cols(nose.cross(up), nose, up) * (0.01 * SCALE);
-        // The model's origin is the board's centre on the deck; the legs reach
-        // the feet's places by IK (the left foot leads, along +Y).
-        rider.plant_feet(feet_targets(), &mut transforms);
+        let side = nose.cross(up);
+        let axes = Mat3::from_cols(side, nose, up) * (0.01 * SCALE);
+        // As the game poses a rider (`docs/code/rider.md`, `rider_pose`): the
+        // root is the board's frame at the physics position; the lean tilts the
+        // rider about the board's root bone and shifts it sideways; the board
+        // bones come from the clip, aligned to the ground (weight 1 on the
+        // ground, 0.7 in the air as in the RAM snapshots); the legs reach the board by IK.
+        let lean = lean.map_or(0.0, |l| l.0);
+        let align = if ride.race.racers[index.0].board.grounded { 1.0 } else { 0.7 };
+        let tilt = rider.pose_on_board(&mut board, lean, align, true, &mut transforms);
+        let shift = -side * (0.01 * SCALE * crate::rider::LEAN_SHIFT * lean);
+        let base = Mat4::from_cols(axes.x_axis.extend(0.0), axes.y_axis.extend(0.0), axes.z_axis.extend(0.0), (feet + shift).extend(1.0)) * tilt;
         if let Ok(mut t) = transforms.get_mut(root) {
-            *t = Transform::from_matrix(Mat4::from_cols(axes.x_axis.extend(0.0), axes.y_axis.extend(0.0), axes.z_axis.extend(0.0), feet.extend(1.0)));
+            *t = Transform::from_matrix(base);
         }
+        board_at[index.0] = Some(base * board.board_matrix(&rider.board_bind));
     }
     for (board, index) in &boards {
-        let (feet, nose, up) = pose(&ride, index.0, alpha);
-        let nose = (nose - up * nose.dot(up)).normalize_or(nose);
-        let (feet, nose, up) = trick_frame(feet, nose, up, &ride.race.racers[index.0].tricks);
-        if let Ok(mut t) = transforms.get_mut(board) {
-            *t = Transform::from_translation(feet).with_rotation(Quat::from_mat3(&Mat3::from_cols(nose, up, nose.cross(up))));
+        if let (Some(Some(m)), Ok(mut t)) = (board_at.get(index.0), transforms.get_mut(board)) {
+            *t = Transform::from_matrix(*m);
         }
     }
 }

@@ -18,7 +18,7 @@ use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
 use bevy::prelude::*;
 
 use crate::Args;
-use crate::rider::{Animation, Clips, Playing, Rider};
+use crate::rider::{Animation, BoardPose, Clips, Playing, Rider};
 
 pub struct AnimViewerPlugin;
 
@@ -52,6 +52,9 @@ struct ViewerRider;
 
 #[derive(Component)]
 struct ViewerHud;
+
+#[derive(Component)]
+struct ViewerBoard;
 
 #[derive(Component)]
 struct Orbit {
@@ -89,10 +92,10 @@ pub fn setup(
         Err(e) => error!("rider {rider}: {e}"),
     }
     if let Ok(pieces) = crate::rider::board(meshes, materials, images, extracted, rider) {
-        // The nose along Bevy +X, as the rider's (see `plant`).
-        commands.spawn((Transform::default(), Visibility::default())).with_children(|c| {
+        // Placed with the rider in `plant`.
+        commands.spawn((Transform::default(), Visibility::default(), ViewerBoard)).with_children(|c| {
             for (mesh, material) in pieces {
-                c.spawn((Mesh3d(mesh), MeshMaterial3d(material), crate::ride::board_space()));
+                c.spawn((Mesh3d(mesh), MeshMaterial3d(material)));
             }
         });
     }
@@ -176,18 +179,33 @@ fn viewer_input(
     }
 }
 
-/// Stands the rider on the board as riding does (the model's origin at the
-/// board's centre, the nose along Bevy +X) and holds the feet on it (I toggles that).
-fn plant(viewer: Option<Res<Viewer>>, riders: Query<(Entity, &Rider), With<ViewerRider>>, mut transforms: Query<&mut Transform>) {
+/// Poses the rider on the board as riding does (`Rider::pose_on_board`, the
+/// nose along Bevy +X): in state mode the lean tilts the rider and the air
+/// lowers the board's ground alignment to 0.7; I toggles the leg IK.
+fn plant(
+    viewer: Option<Res<Viewer>>,
+    mut riders: Query<(Entity, &Rider, &mut BoardPose), With<ViewerRider>>,
+    boards: Query<Entity, With<ViewerBoard>>,
+    mut transforms: Query<&mut Transform>,
+) {
     let Some(v) = viewer else { return };
-    for (root, rider) in &riders {
-        if v.ik {
-            rider.plant_feet(crate::ride::feet_targets(), &mut transforms);
-        }
+    for (root, rider, mut board) in &mut riders {
+        let lean = if v.mode == Mode::State { v.lean } else { 0.0 };
+        let align = if v.mode == Mode::State && v.air { 0.7 } else { 1.0 };
+        let tilt = rider.pose_on_board(&mut board, lean, align, v.ik, &mut transforms);
         let (nose, up) = (Vec3::X, Vec3::Y);
-        let axes = Mat3::from_cols(nose.cross(up), nose, up) * (0.01 * crate::ride::SCALE);
+        let side = nose.cross(up);
+        let axes = Mat3::from_cols(side, nose, up) * (0.01 * crate::ride::SCALE);
+        let shift = -side * (0.01 * crate::ride::SCALE * crate::rider::LEAN_SHIFT * lean);
+        let base = Mat4::from_cols(axes.x_axis.extend(0.0), axes.y_axis.extend(0.0), axes.z_axis.extend(0.0), shift.extend(1.0)) * tilt;
         if let Ok(mut t) = transforms.get_mut(root) {
-            *t = Transform::from_matrix(Mat4::from_cols(axes.x_axis.extend(0.0), axes.y_axis.extend(0.0), axes.z_axis.extend(0.0), Vec4::W));
+            *t = Transform::from_matrix(base);
+        }
+        let board_m = base * board.board_matrix(&rider.board_bind);
+        for b in &boards {
+            if let Ok(mut t) = transforms.get_mut(b) {
+                *t = Transform::from_matrix(board_m);
+            }
         }
     }
 }

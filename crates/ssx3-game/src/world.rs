@@ -173,7 +173,7 @@ fn load(
                     commands.entity(root).insert(crate::ride::RacerIndex(k));
                     // Each rider plays the game's riding clips, unless `--clip` asks for one.
                     if args.clip.is_none() {
-                        commands.entity(root).insert(crate::rider::Clips::default());
+                        commands.entity(root).insert((crate::rider::Clips::default(), crate::rider::Lean::default()));
                     }
                 }
                 Err(e) => error!("rider {name}: {e}"),

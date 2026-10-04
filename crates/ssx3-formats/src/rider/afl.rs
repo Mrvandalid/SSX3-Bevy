@@ -56,6 +56,25 @@ pub fn parse(data: &[u8]) -> Result<Bank<'_>> {
 }
 
 impl Bank<'_> {
+    /// The model part a clip's channel drives: the byte at +4 of its pointer
+    /// entries (0 the body, 1 the board bones, 2 the board's flex, 7 morphs,
+    /// others accessories), read by the game's blender (`docs/code/anim.md`).
+    pub fn channel_part(&self, clip: usize, channel: usize) -> Option<u8> {
+        let c = self.clips.get(clip)?;
+        if channel >= usize::from(c.channels) {
+            return None;
+        }
+        let entry = self.pointers + 8 * (c.first_pointer as usize + channel * usize::from(c.segments));
+        self.data.get(entry + 4).copied()
+    }
+
+    /// Every curve of the channel driving model part `part` at `frame`, if the clip has one.
+    pub fn sample_part(&self, clip: usize, part: u8, frame: f32) -> Option<Vec<f32>> {
+        let channels = usize::from(self.clips.get(clip)?.channels);
+        let channel = (0..channels).find(|&ch| self.channel_part(clip, ch) == Some(part))?;
+        self.sample(clip, channel, frame).ok()
+    }
+
     /// Every curve of `channel` at `frame` (0-based, fractional frames interpolate).
     pub fn sample(&self, clip: usize, channel: usize, frame: f32) -> Result<Vec<f32>> {
         let c = self.clips.get(clip).ok_or_else(|| bad(FORMAT, format!("no clip {clip}")))?;
@@ -71,30 +90,37 @@ impl Bank<'_> {
         let mut r = Reader::new(self.data, FORMAT);
         r.seek(entry)?;
         let offset = r.u32_le()? as usize;
-        r.u8()?; // cache class
+        r.u8()?; // part id
         r.u8()?; // cache slot
         let frames = usize::from(r.u16_le()?);
         Segment::parse(self.data, self.curves + offset, frames)?.sample(local)
     }
 }
 
-/// Converts a bone's three rotation values to a quaternion `[x, y, z, w]`.
-/// Each value traces a circle as it runs from 0 to 4: over [0, 2) the cosine
-/// falls linearly from 1 to −1 with the sine positive, over [2, 4) it rises
-/// back to 1 with the sine negative (bit 1 of the integer part flips both), so
-/// `t = |(v mod 4) − 2| − 1`, `s = ±√(1 − t²)`; then
-/// `q = (t₀, s₀·s₁·t₂, s₀·t₁, s₀·s₁·s₂)`, a unit quaternion by construction.
-/// Clips run smoothly through 2 and dip below 0, which only this reading
-/// keeps continuous.
+/// Converts a bone's three rotation values to a quaternion `[x, y, z, w]`, as
+/// the game's blender does (its VU code in `anim_blend`, `docs/code/anim.md`).
+/// Each value is an angle running round the circle as the value runs from 0 to
+/// 4, with the sine shaped as a parabola in each half: `u = v mod 2`,
+/// `|sin| = u·(2 − u)`, negative when bit 1 of ⌊v⌋ is set; `cos = ±√(1 − sin²)`,
+/// negative when bit 1 of ⌊v⌋ + 1 is set. ⌊v⌋ is the hardware's: truncated,
+/// then one less for v ≤ 0. Then `q = (c₀, s₀·s₁·c₂, s₀·c₁, s₀·s₁·s₂)`.
+/// Checked against the game's own blended bone rotations in RAM: within 1.3°.
 pub fn quaternion(v: [f32; 3]) -> [f32; 4] {
-    let (mut t, mut s) = ([0f32; 3], [0f32; 3]);
+    let (mut c, mut s) = ([0f32; 3], [0f32; 3]);
     for k in 0..3 {
-        let w = v[k].rem_euclid(4.0);
-        t[k] = ((w - 2.0).abs() - 1.0).clamp(-1.0, 1.0);
-        let sign = if w >= 2.0 { -1.0 } else { 1.0 };
-        s[k] = sign * (1.0 - t[k] * t[k]).max(0.0).sqrt();
+        let n = v[k].trunc() as i32;
+        let m = if v[k] + v[k].abs() == 0.0 { n - 1 } else { n };
+        let u = v[k] - 2.0 * (m >> 1) as f32;
+        s[k] = u * (2.0 - u);
+        if m & 2 != 0 {
+            s[k] = -s[k];
+        }
+        c[k] = (1.0 - s[k] * s[k]).max(0.0).sqrt();
+        if (m + 1) & 2 != 0 {
+            c[k] = -c[k];
+        }
     }
-    [t[0], s[0] * s[1] * t[2], s[0] * t[1], s[0] * s[1] * s[2]]
+    [c[0], s[0] * s[1] * c[2], s[0] * c[1], s[0] * s[1] * s[2]]
 }
 
 #[derive(Debug, Clone, Copy)]
