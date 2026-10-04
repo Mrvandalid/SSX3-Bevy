@@ -107,6 +107,12 @@ pub fn cap_target(surface: &Surface, crouch: f32, boost_level: usize) -> f32 {
     (STAT * at(1) + (1.0 - STAT) * at(0)) * (100.0 / 3.6)
 }
 
+/// The speed cap's target (cm/s) off the ground, on a rail: the game takes
+/// the fastest row, crouched (`rider_speed_cap` outside physics mode 0).
+pub fn cap_off_ground(boost_level: usize) -> f32 {
+    (STAT * CAP_TABLE[1][2][boost_level][1] + (1.0 - STAT) * CAP_TABLE[0][2][boost_level][1]) * (100.0 / 3.6)
+}
+
 /// The surface records 0–18.
 pub const SURFACES: [Surface; 19] = [
     // 0

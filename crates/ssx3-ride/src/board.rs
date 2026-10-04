@@ -57,8 +57,6 @@ pub struct Tuning {
     /// it travels along the rail at least this much (cosine to the rail).
     pub rail_catch: f32,
     pub rail_min_cos: f32,
-    /// Friction along a rail (cm/s²).
-    pub rail_friction: f32,
 }
 
 impl Default for Tuning {
@@ -87,7 +85,6 @@ impl Default for Tuning {
             // Rails: guesses.
             rail_catch: 60.0,
             rail_min_cos: 0.35,
-            rail_friction: 150.0,
         }
     }
 }
@@ -545,13 +542,13 @@ impl Board {
         let mut dir = g.dir;
         let tan = rail.tangent(g.s) * dir;
         let mut v = self.vel.dot(tan).max(0.0);
-        // Not the game's rail step (unread): snow's gravity and friction along
-        // the rail plus `rail_friction`, and the ground's speed cap.
-        let snow = surface::surface(0);
-        // `tan.z` is the sine of the rail's slope the way the board travels.
-        v -= snow.gravity * tan.z * dt;
-        v -= (t.rail_friction + v * snow.friction.at(v * KMH)) * dt;
-        let target = surface::cap_target(snow, 0.0, boost_level(self.boost));
+        // The game's rail step (`rail_step`): gravity of 980 cm/s² along the
+        // rail, no friction, boost thrusting 2,450 × its strength, and the
+        // speed cap off the ground. (Its balance and the board's tilt on the
+        // rail aren't modelled.) `tan.z` is the sine of the rail's slope the
+        // way the board travels.
+        v += (-980.0 * tan.z + 2450.0 * self.boost) * dt;
+        let target = surface::cap_off_ground(boost_level(self.boost));
         let keep: f32 = if self.cap <= target { 0.9 } else { 0.97 };
         let keep = keep.powf(dt * 60.0);
         self.cap = (1.0 - keep) * target + keep * self.cap;
@@ -568,8 +565,9 @@ impl Board {
         self.heading = tan;
         self.normal = (Vec3::Z - tan * tan.z).normalize_or(Vec3::Z);
         if s != end {
-            // Off the end.
+            // Off the end, with the game's pop of 277.8 cm/s.
             self.pos = rail.at(end) + tan * (s - end).abs();
+            self.vel += tan * 277.778;
             self.leave_rail();
             ev.launched = true;
             return ev;
