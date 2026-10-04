@@ -120,7 +120,7 @@ The port (`board::Gate`): the race rocks the riders at the gate during the count
 | `0x3339C0` | `world_segment_hits` | read | A segment against the world: patches (by box, then `patch_segment_hit`) and the collision hulls (`0x334350`); up to n hits of 0x80 bytes. |
 | `0x32B1A8` | `patch_segment_hit` | read | A segment against one patch's grid: 9 × 9 quads (fine) or 3 × 3 (coarse, query type 0), two flat triangles each, with a cache of the last quad hit. |
 | `0x327498` | `patch_grid_cached` | read | The patch's 10 × 10 grid of points from a hash-table cache, built on a miss (`0x3276C8`). |
-| `0x125970` | `rider_wind` | skim | Course wind (step 1). |
+| `0x125970` | `rider_wind` | read | Course wind (step 1), for the human player only (`+0x874`): a speed w = min(c8788, the view's wind × c878c) and a direction (the view's angle into the 512-entry sine table at `0x5049B8`); with w past c8790 and the velocity along it short of w, a push of (w − v·dir) × c879c along it (the rider's `+0x6C0` vtable `+0x24`). The view objects at `0x4F9D90` (0xF0 bytes each) answer through their vtable `+0x17C`/`+0x174`; in a race the view's class (vtable `0x483770`) returns null from both (`0x2BC378`, `0x2BC370`): no wind. Not ported. |
 | `0x11DFE0` | `rider_rotate` | read | `(angle, rider, axis)`: turns the root rotation `+0x120` by `angle` about `axis` (multiplied on the left), then `rider_sync_frame`. |
 | `0x11E098` | `rider_sync_frame` | read | Step 17. |
 | `0x11FEE8` | `rider_state` | read | The rider's state (`machine + 0xDE4`). |
