@@ -26,6 +26,8 @@ The player's pad words are packed from these by `0x127998` (`player_make_input`)
 
 ## Spins and flips
 
+Off the ground without a jump the rider is first in the fall state (4, [rider.md](rider.md) `state_fall`): no rotation, grabs or wall turn, no touchdown on landing, until its lean, crouch and brake have eased to 0 (at 3/s; about a third of a second from a tuck); then the air state starts with the idle. The port (`Board::falling`, `Events::falling`/`fall_ended`) leaves out the fall's hold while a grab combination held from the start stays held.
+
 The air state (`state_air_input`, `0x133308`, its object at `machine+0x230`) turns the rider by half turns of spin and whole turns of flip. Its fields: `+0x00` a sub-state (below), `+0x0C` the phase, `+0x14`/`+0x10` the spin and flip targets, `+0x1C`/`+0x18` how far each has turned, `+0x20`/`+0x24` turned this jump, `+0x28`/`+0x2C` the stick's adjustment, `+0x30`/`+0x34` the rotation's total (scored), `+0x38`/`+0x3C` the speeds, `+0x44` a flag, `+0x48`/`+0x4C` how long each direction has been held, `+0x54` how long since the D-pad was let go, `+0x58` the rider. The rates it turns at go to `Rider+0x2DC` (spin) and `+0x2E0` (flip). Per 60 Hz tick:
 
 1. **Starting** (phase 3, idle, no grab anim playing, the D-pad pressed): the direction is snapped to the nearest of eight (`snap_to_eight`, `0x1158B8`), then `air_rotation_start` (`0x135B30`) sets the targets to ±π and ±2π by the signs (0 for an axis not pressed) and folds the adjustment into the angles; the totals are cleared, the speeds set to 4.49966 (spin) and 2.99977 rad/s (flip), and a new trick piece begins (`trick_air_start`). Phase 0.

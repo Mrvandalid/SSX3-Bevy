@@ -658,7 +658,18 @@ impl Tricks {
         if board.grounded && board.charge > 0.0 {
             self.prewind.crouch(input.spin, input.flip, dt);
         }
-        let takeoff = events.jumped || events.launched;
+        // Off the ground without a jump: the fall state (4) first, no air
+        // tricks; once it gives way, the air state with its idle.
+        if events.launched {
+            self.switched = board.switch;
+            self.prewind.release();
+            self.rotation = Rotation::takeoff([0.0; 2]);
+            self.air_anim = None;
+        }
+        if events.fall_ended {
+            self.air_anim = Some(AirPlay::new(air::anim::IDLE, 1.0));
+        }
+        let takeoff = events.jumped;
         if takeoff {
             self.switched = board.switch;
             let prewind = self.prewind.release();
@@ -670,7 +681,7 @@ impl Tricks {
         }
         // The air state steps from the tick after the takeoff, and before
         // the touchdown in the game's tick.
-        if !takeoff && (!board.grounded || events.landed.is_some()) {
+        if !takeoff && !events.falling && !events.launched && (!board.grounded || events.landed.is_some()) {
             self.air_step(input, board, dt);
             // Idle or finishing a rotation, not grabbing nor already turning:
             // the wall turn (`air_wall_turn`) turns the rider round to come
@@ -683,7 +694,8 @@ impl Tricks {
                 self.air_anim = Some(AirPlay::new(air::anim::WALL_TURN, 1.0));
             }
         }
-        let mut landing = events.landed.map(|into| self.land(board, into));
+        // Landing from the fall state: no touchdown, nothing scored.
+        let mut landing = events.landed.filter(|_| !events.falling).map(|into| self.land(board, into));
         if landing.is_none()
             && let Some(into) = events.wall
             && let Some(anim) = self.wall_crash(board, events, into)

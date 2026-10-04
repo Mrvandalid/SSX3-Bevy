@@ -117,6 +117,11 @@ pub struct Events {
     /// the stall state's (no air tricks, no touchdown).
     pub stall: Option<crate::stall::Event>,
     pub stalled: bool,
+    /// The step was the fall state's (state 4: off the ground without a
+    /// jump; no air tricks, no touchdown), and the fall gave way to the air
+    /// state (5) this step.
+    pub falling: bool,
+    pub fall_ended: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -208,6 +213,9 @@ pub struct Board {
     lock: f32,
     /// At the start gate (state 6), until the rider rides off.
     pub gate: Option<Gate>,
+    /// In the fall state (state 4, `state_fall`, `0x12F730`): off the ground
+    /// without a jump, until the lean, crouch and brake have eased to 0.
+    pub falling: bool,
     /// The predicted landing's normal, direction and surface
     /// ([`Board::predict`]).
     pub predicted: Option<(Vec3, Vec3, u16)>,
@@ -374,6 +382,7 @@ impl Board {
             lock: 0.0,
             gate: None,
             stall: None,
+            falling: false,
             predicted: None,
             air_spinning: false,
             grabbing: false,
@@ -969,6 +978,7 @@ impl Board {
             if self.grounded {
                 if !self.probe(world, target) {
                     self.grounded = false;
+                    self.falling = true;
                     ev.launched = true;
                 } else {
                     // Riding on to a rail.
@@ -980,8 +990,29 @@ impl Board {
         } else {
             self.air_time += dt;
             self.charge = 0.0;
-            self.lean.air();
-            self.aim_crouch_and_brake(0.0, 0.0, false);
+            if self.falling {
+                // The fall state (`state_fall`): the lean, its anim blend,
+                // the crouch and the brake ease to 0 at 0.05 a tick (the
+                // stick's direction from the start holds them only with a
+                // grab combination held, not ported); then the air state
+                // with its idle.
+                ev.falling = true;
+                let step = 3.0 * dt;
+                self.lean.target = 0.0;
+                self.lean.value = crate::lean::approach(self.lean.value, 0.0, step);
+                self.lean.anim = crate::lean::approach(self.lean.anim, self.lean.value, step);
+                self.crouch.aim(0.0, step);
+                self.brake.aim(0.0, step);
+                self.crouch.step();
+                self.brake.step();
+                if self.lean.value == 0.0 && self.crouch.value == 0.0 && self.brake.value == 0.0 {
+                    self.falling = false;
+                    ev.fall_ended = true;
+                }
+            } else {
+                self.lean.air();
+                self.aim_crouch_and_brake(0.0, 0.0, false);
+            }
             self.skating = false;
             self.cap = t.speed_cap;
             self.heading = Quat::from_rotation_z(-steer * t.spin_rate * dt) * self.heading;
@@ -1005,6 +1036,7 @@ impl Board {
             self.air_time = 0.0;
             self.ground_time += dt;
             self.landing = None;
+            self.falling = false;
         } else {
             self.ground_time = 0.0;
         }
@@ -1794,17 +1826,23 @@ mod tests {
         let t = Tuning::default();
         let mut b = Board::spawn(&w, Vec3::new(-3000.0, 0.0, 0.0), Vec3::X);
         b.vel = Vec3::X * 1500.0;
-        let (mut launched_at, mut landed) = (None, false);
+        let (mut launched_at, mut landed, mut fall_ticks, mut fall_ended) = (None, false, 0, false);
+        b.crouch.value = 0.6;
         for _ in 0..600 {
-            let ev = b.step(&Input::default(), &w, &t, DT);
+            let ev = b.step(&Input { tuck: 0.6, ..Input::default() }, &w, &t, DT);
             if ev.launched {
                 launched_at = Some(b.pos);
             }
+            // Off the lip without a jump: the fall state while the crouch
+            // eases off at 3/s, then the air state.
+            fall_ticks += usize::from(ev.falling);
+            fall_ended |= ev.fall_ended;
             if ev.landed.is_some() {
                 landed = true;
                 break;
             }
         }
+        assert!(fall_ended && (10..=40).contains(&fall_ticks), "{fall_ticks} ticks falling");
         let at = launched_at.expect("never left the ramp");
         assert!((at.x - ramp_len).abs() < 30.0, "launched at x = {}", at.x);
         assert!(landed && (b.pos.z + 300.0).abs() < 1.0, "landed at {:?}", b.pos);

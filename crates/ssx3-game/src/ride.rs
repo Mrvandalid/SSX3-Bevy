@@ -266,6 +266,12 @@ fn choose_clips(ride: Option<Res<Ride>>, mut riders: Query<(&RacerIndex, &mut Cl
                     let clip = ssx3_ride::rivals::wobble_clip(anim).0;
                     c.drive(0x8_0000 | clip as u32, clip, t, None, 0.1);
                 }
+                // Falling off a lip (state 4, `state_fall`): anim 9, or 10
+                // crouched past (1 − |lean|) / 2, the three-clip lean blends.
+                _ if b.falling && !b.grounded => {
+                    let clips = if b.crouch.value <= (1.0 - b.lean.value.abs()) * 0.5 { [55, 54, 56] } else { [55, 53, 56] };
+                    c.start(Motion::Lean3(clips), 0.23);
+                }
                 (Some(grab), _, _, _, _, _) if !b.grounded => c.drive(0x1_0000 | grab.clip.clip as u32, grab.clip.clip, grab.time, None, 0.23),
                 (None, Some(play), _, _, _, _) if state.air => {
                     let (clip, time, second) = play.clips(r.tricks.rotation.tilt());
