@@ -82,7 +82,7 @@ In the port the rail spins (`Tricks::rail_spin`, the D-pad on a rail), their ani
 | `0x132060` | `rail_spin` | read | A quarter turn of the grind stance. |
 | `0x119918` | `trick_rail_spin` | read | The rail kind, then `trick_set_spin`. |
 | `0x119A38` | — | read | The rail state's sequence restart (keeps the spin total, kind and distance). |
-| `0x115B58` | — | skim | Layer-1 reactions after events (anims 0x13A, 0x13B, 0x13E). |
+| `0x115B58` | `rider_reaction` | read | Layer-1 reactions: a pending kind (`Rider+0x358`, set with the tick at `+0x354` by `0x10E028` from `rider_land_tricks`, `rider_meter_add`, `rider_meter_tick`, state 10 and `0x12E690`) plays within 3 s when layer 1 is free and layer 2 isn't a landing or category 5: kinds 1–3 anim 0x13B (5 variants; 1 and 2 with a voice line), 4 0x13A, 5–6 0x13E when riding with the anim lean under 0.75. Cosmetic; not ported. |
 | `0x115D48` | — | skim | Layer-1 glances at nearby riders (anims 0x13C–0x141). |
 | `0x13AF28` | `rail_step` | read | Physics mode 4. |
 | `0x13AD20` | — | read | Mode 4's entry: the lean, brake and crouch terms zeroed, `+0x25C` aimed at 0. |
