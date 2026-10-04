@@ -1,12 +1,13 @@
 //! The autopilot rides real courses from the disc. Skips without `SSX3_ISO`.
-//! A regression check for the physics and the collision together: these two
-//! courses finished with at most two resets when the test was written.
+//! A regression check for the physics, the collision and the rails together:
+//! every course finishes, and 6 and 8 with at most five resets. Location 45
+//! crosses a gap on a bridge rail that starts flush with the snow.
 
 use ssx3_formats::world::{Files, World, names::Names};
 use ssx3_ride::{board::Tuning, collide, line, sim};
 
 #[test]
-fn autopilot_finishes_courses_6_and_8() {
+fn autopilot_finishes_every_course() {
     let Some(path) = std::env::var_os("SSX3_ISO").map(std::path::PathBuf::from).filter(|p| p.is_file()) else {
         eprintln!("SSX3_ISO not set or not a file; skipping");
         return;
@@ -15,9 +16,10 @@ fn autopilot_finishes_courses_6_and_8() {
     let w = World::load(&files.ssb, |_| true).unwrap();
     let names = Names::parse(&files.psm, &files.phm).unwrap();
     let world = collide::from_world(&w, &names, 6);
-    for location in [6, 8] {
+    for location in [6, 8, 11, 16, 24, 30, 32, 35, 42, 45, 48] {
         let course = line::course(&w, location).unwrap();
         let report = sim::ride(&world, course, &Tuning::default(), 400.0, |_| {});
-        assert!(report.finished && report.resets.len() <= 5, "location {location}: {report}");
+        let resets = if matches!(location, 6 | 8) { 5 } else { 20 };
+        assert!(report.finished && report.resets.len() <= resets, "location {location}: {report}");
     }
 }

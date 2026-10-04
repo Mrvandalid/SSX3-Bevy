@@ -70,23 +70,23 @@ AI riders' records also have, at −0x56C, the scalar speed (cm/s), and flags at
 
 | Location | Grid to finish | Time | Mean speed | Resets | Rails caught |
 |---|---|---|---|---|---|
-| 6 | 3,982 m | 164 s | 24.2 m/s | 0 | 0 |
+| 6 | 3,982 m | 164 s | 24.3 m/s | 0 | 2 |
 | 8 (Snow Jam) | 4,248 m | 178 s | 23.5 m/s | 0 | 0 |
-| 11 | 2,756 m | 139 s | 21.7 m/s | 5 | 0 |
-| 16 | 4,056 m | 177 s | 23.1 m/s | 3 | 8 (a run of pipes) |
+| 11 | 2,756 m | 135 s | 22.5 m/s | 4 | 5 |
+| 16 | 4,056 m | 180 s | 22.5 m/s | 2 | 21 (a run of pipes) |
 | 24 | 4,274 m | 204 s | 21.4 m/s | 4 | 4 |
-| 30 | 4,375 m | 214 s | 20.9 m/s | 5 | 2 |
-| 32 | 4,365 m | 236 s | 20.7 m/s | 10 | 1 |
-| 35 | 2,701 m | 139 s | 20.2 m/s | 2 | 0 |
-| 42 | 3,809 m | 189 s | 20.9 m/s | 5 | 0 |
-| 45 | 4,212 m | stops at 2,132 m | | 76 | 0 |
-| 48 | 2,569 m | 128 s | 20.8 m/s | 2 | 0 |
+| 30 | 4,375 m | 215 s | 21.0 m/s | 7 | 3 |
+| 32 | 4,365 m | 244 s | 20.1 m/s | 10 | 2 |
+| 35 | 2,701 m | 139 s | 20.2 m/s | 3 | 1 |
+| 42 | 3,809 m | 190 s | 21.1 m/s | 6 | 1 |
+| 45 | 4,212 m | 173 s | 23.6 m/s | 6 | 1 (the bridge) |
+| 48 | 2,569 m | 126 s | 20.6 m/s | 4 | 1 |
 
-Measured 2026-10-04 with rails live. Location 45 already stalled at HEAD before rails (at a bridge structure, `mdl_ERA5_bridgestructurea_1000`): an earlier change (boost, the tap ollie or landings) broke a course that used to finish in 178 s. Rails change little: one catch changes everything after it, as on 32, where the resets before the rail are the same as without rails.
+Measured 2026-10-04 with rails. Location 45 stalled from the grid start until rails came: at 2,118 m the race line leaves the snow and follows the top rail of a bridge over a 30 m gap (`spline_ERA5_railmetal_3003`, which starts flush with the snow), so the AI is meant to grind across. Most resets elsewhere are where they were without rails; a catch changes everything after it, so the counts shift a little either way.
 
-On Snow Jam the game's record is 2:57 (177 s); you took 3:06 with boost and tricks; the AI, slowed by a rider with no input, took 4:01–4:03. `ride-sim --race` (six riders, AI pacing against rider 0) has the winner at 2:57.25 and the field within 2.1 s. With the earlier guesses (1,400 gravity, 1.5e-4 drag, 1 cm stick) three courses stalled at gap jumps.
+On Snow Jam the game's record is 2:57 (177 s); you took 3:06 with boost and tricks; the AI, slowed by a rider with no input, took 4:01–4:03. `ride-sim --race` (six riders, AI pacing against rider 0) has the winner at 2:58.00 and the field within 1.4 s (2:57.25 and 2.1 s before rails). With the earlier guesses (1,400 gravity, 1.5e-4 drag, 1 cm stick) three courses stalled at gap jumps.
 
-`cargo test` keeps locations 6 and 8 finishing with at most 5 resets each (`crates/ssx3-ride/tests/retail_courses.rs`, needs `SSX3_ISO`).
+`cargo test` keeps every course finishing, 6 and 8 with at most 5 resets each (`crates/ssx3-ride/tests/retail_courses.rs`, needs `SSX3_ISO`).
 
 ## 5. Tricks (guesses)
 
@@ -98,7 +98,7 @@ To measure next: the spin and flip rates (frames per 180 in a recording), how lo
 
 ## 6. Rails (guesses)
 
-Rails are the grindable splines (`docs/formats/world.md` §6), 2,201 of the 2,659, told by name. A falling board catches one within `rail_catch` (60 cm) of its path if it came from above (no more than 15 cm below the rail) and travels along it (velocity within `rail_min_cos` = 0.35 of the rail's direction). The speed across the rail is lost as at a landing, so a catch scores the jump's tricks like a landing. On the rail the slope pull acts along it, with `rail_friction` (150 cm/s²) and the ground's drag, boost and the ground cap; a stall on an uphill rail slides back. The board leaves at an end, or with an ollie (crouch to charge, as on the ground), and can't catch the same rail for 0.4 s. A rail scores 150 points a second when left; a wipeout at the catch knocks the rider off. None of this is measured: how close a rail catches, the speed on it, whether the original catches a rail without a jump.
+Rails are the grindable splines (`docs/formats/world.md` §6), 2,201 of the 2,659, told by name. A falling board catches one within `rail_catch` (60 cm) of its path if it came from above (no more than 15 cm below the rail) and travels along it (velocity within `rail_min_cos` = 0.35 of the rail's direction). A board on the ground catches a rail the same way where the rail is no more than 15 cm under the snow and within reach above it: rails that rise out of the snow are ridden on to, as the race line on location 45 does. The speed across the rail is lost as at a landing, so a catch scores the jump's tricks like a landing. On the rail the slope pull acts along it, with `rail_friction` (150 cm/s²) and the ground's drag, boost and the ground cap; a stall on an uphill rail slides back. The board leaves at an end, or with an ollie (crouch to charge, as on the ground), and can't catch the same rail for 0.4 s. A rail scores 150 points a second when left; a wipeout at the catch knocks the rider off. None of this is measured: how close a rail catches, the speed on it, whether the original catches a rail without a jump.
 
 ## 7. Open
 

@@ -60,7 +60,7 @@ impl std::fmt::Display for Report {
             self.longest_air,
             self.walls,
             self.rails.len(),
-            self.rails.iter().map(|r| r.2).sum::<f32>(),
+            self.rails.iter().fold(0.0, |a, r| a + r.2),
             self.resets.len()
         )?;
         for (s, name, time) in &self.rails {

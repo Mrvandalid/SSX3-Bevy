@@ -325,12 +325,16 @@ impl Board {
                 ev.jumped = true;
             }
             self.vel = v;
+            let start = self.pos;
             let target = self.pos + v * dt;
             let target = self.walls(world, target, t, &mut ev);
             if self.grounded {
                 if !self.follow_ground(world, target, t) {
                     self.grounded = false;
                     ev.launched = true;
+                } else {
+                    // Riding into a rail that starts flush with the snow.
+                    self.catch_rail(world, start, t, &mut ev);
                 }
             } else {
                 self.pos = target;
@@ -425,14 +429,19 @@ impl Board {
     }
 
     /// Catches a rail passing within reach of this step's motion from `start`,
-    /// if the board is falling on to it from above and travelling along it.
+    /// if the board travels along it and comes on to it from above: falling in
+    /// the air, or on the ground where the rail is at most `rail_catch` above
+    /// the snow (the start of a rail that rises out of it).
     fn catch_rail(&mut self, world: &CollisionWorld, start: Vec3, t: &Tuning, ev: &mut Events) {
-        if self.vel.z > 0.0 {
+        let grounded = self.grounded;
+        if !grounded && self.vel.z > 0.0 {
             return;
         }
         for p in [(start + self.pos) * 0.5, self.pos] {
             let Some(hit) = world.rails.nearest(p, t.rail_catch) else { continue };
-            if self.rail_ignore.is_some_and(|(r, _)| r == hit.rail) || start.z < hit.point.z - 15.0 {
+            // On the ground, the rail must not be under the snow either.
+            let below = if grounded { p.z - hit.point.z > 15.0 } else { false };
+            if self.rail_ignore.is_some_and(|(r, _)| r == hit.rail) || start.z < hit.point.z - 15.0 && !grounded || below {
                 continue;
             }
             let tan = world.rails.rails[hit.rail].tangent(hit.s);
@@ -449,7 +458,9 @@ impl Board {
             self.grounded = true;
             self.normal = (Vec3::Z - tan * tan.z).normalize_or(Vec3::Z);
             self.heading = tan * dir;
-            ev.landed = Some(lost);
+            if !grounded {
+                ev.landed = Some(lost);
+            }
             return;
         }
     }
@@ -795,5 +806,27 @@ mod tests {
         let w = railed(0.0);
         let (b, _) = drop_on(&w, Vec3::new(0.0, 1000.0, -200.0));
         assert!(b.rail.is_none());
+    }
+
+    #[test]
+    fn rides_on_to_a_rail_rising_out_of_the_snow() {
+        use crate::rail::{Rail, Rails};
+        let t = Tuning::default();
+        let mut w = slope(0.0);
+        // Flush with the snow at x = 500, 2 m up 10 m further on.
+        w.rails = Rails::new(vec![Rail::new("rail".into(), 0, vec![Vec3::new(500.0, 0.0, -5.0), Vec3::new(1500.0, 0.0, 200.0)])]);
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        b.vel = Vec3::X * 1500.0;
+        for _ in 0..30 {
+            b.step(&Input::default(), &w, &t, DT);
+        }
+        assert!(b.rail.is_some(), "rode past it: {b:?}");
+        // Beside it, the board rides by.
+        let mut b = Board::spawn(&w, Vec3::new(0.0, 150.0, 0.0), Vec3::X);
+        b.vel = Vec3::X * 1500.0;
+        for _ in 0..30 {
+            b.step(&Input::default(), &w, &t, DT);
+            assert!(b.rail.is_none());
+        }
     }
 }
