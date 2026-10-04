@@ -91,7 +91,9 @@ pub fn setup(
     let world = collide::from_world(w, &names, args.subdiv);
     let course = ssx3_ride::line::course(w, location).ok_or(format!("location {location} has no race line"))?;
     info!("collision: {} triangles in {:.1?}; race line {:.0} m to the finish", world.tris.len(), started.elapsed(), course.finish / 100.0);
-    let board = sim::place(&world, &course.line, 0.0, 0.0);
+    let tuning = Tuning::default();
+    let mut board = sim::place(&world, &course.line, 0.0, 0.0);
+    board.start(&tuning);
     let log = match &args.ride_log {
         Some(p) => {
             let mut f = std::io::BufWriter::new(std::fs::File::create(p).map_err(|e| format!("{p}: {e}"))?);
@@ -106,7 +108,7 @@ pub fn setup(
     commands.insert_resource(Ride {
         world,
         course,
-        tuning: Tuning::default(),
+        tuning,
         prev: board.clone(),
         up: dir_to_bevy(board.normal),
         board,

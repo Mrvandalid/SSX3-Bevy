@@ -122,6 +122,7 @@ pub fn ride(world: &CollisionWorld, course: Course, tuning: &Tuning, max_time: f
     let length = course.finish;
     let mut pilot = Autopilot::new(course.line);
     let mut board = place(world, &pilot.line, 0.0, 0.0);
+    board.start(tuning);
     let mut r = Report {
         length,
         progress: 0.0,

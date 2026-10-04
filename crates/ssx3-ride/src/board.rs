@@ -2,15 +2,17 @@
 //! centimetres, cm/s, Z up.
 //!
 //! The model is rebuilt by observation, not from the game's code (PLAN.md §1).
-//! Every constant lives in [`Tuning`]; the defaults are first guesses until they
-//! are measured against PCSX2 (`docs/tuning/board.md`).
+//! Every constant lives in [`Tuning`]; the defaults were measured in the
+//! original running in PCSX2 where `docs/tuning/board.md` says so, and are
+//! guesses elsewhere.
 //!
-//! On the ground the board integrates gravity, snow friction and air drag,
-//! carves (the edge turns sideways speed into speed along the board) and
-//! follows the ground with a downward probe: where the ground falls away faster
-//! than gravity pulls the board down, the board leaves it. In the air it falls,
-//! spins and lands on anything not too steep. A sphere around the rider's body
-//! keeps it out of walls.
+//! On the ground a slope pull and drag act along the ground, speed is capped,
+//! the edge carves (turns sideways speed into speed along the board), and a
+//! downward probe follows the ground: where the ground falls away faster than
+//! gravity pulls the board down, the board leaves it. In the air gravity is
+//! weaker while rising than while falling, as in the original. The board lands
+//! on anything not too steep, and a sphere around the rider's body keeps it out
+//! of walls.
 
 use glam::{Quat, Vec3};
 
@@ -18,12 +20,29 @@ use crate::collide::{CollisionWorld, Contact};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tuning {
-    /// cm/s².
-    pub gravity: f32,
-    /// Snow friction: deceleration = friction × the normal part of gravity.
+    /// Gravity in the air while rising and while falling (cm/s²).
+    pub gravity_rise: f32,
+    pub gravity_fall: f32,
+    /// The pull down a slope on the ground: acceleration = slope_pull × sin(slope) (cm/s²).
+    pub slope_pull: f32,
+    /// Snow friction: deceleration = friction × gravity_fall × the ground normal's Z.
     pub friction: f32,
-    /// Air drag: deceleration = drag × speed² (speed in cm/s).
+    /// Drag on the ground: deceleration = drag × speed² (speed in cm/s).
     pub drag: f32,
+    /// Drag in the air, the same way.
+    pub air_drag: f32,
+    /// The ground can't speed the board past this (cm/s).
+    pub ground_speed_cap: f32,
+    /// Above the ground cap (after a drop), the excess decays at this rate (1/s).
+    pub over_cap_rate: f32,
+    /// No speed past this, anywhere (cm/s).
+    pub speed_cap: f32,
+    /// The start: speed off the gate (cm/s), and a push for `start_push_time`
+    /// seconds of `start_push_gain` × (`start_push_speed` − speed).
+    pub start_speed: f32,
+    pub start_push_gain: f32,
+    pub start_push_speed: f32,
+    pub start_push_time: f32,
     /// Drag multiplier at full tuck.
     pub tuck_drag: f32,
     /// Push along the board while tucking below `tuck_push_speed` (cm/s², cm/s).
@@ -44,7 +63,7 @@ pub struct Tuning {
     pub jump_speed_charged: f32,
     /// Seconds of crouch for a full charge.
     pub charge_time: f32,
-    /// Spin rate in the air (rad/s).
+    /// Spin rate in the air from the stick alone (rad/s).
     pub spin_rate: f32,
     /// How far the ground may fall away below the board's path in one step
     /// (cm) and still hold it. Larger is stickier; 0 is pure ballistics.
@@ -65,25 +84,37 @@ pub struct Tuning {
 }
 
 impl Default for Tuning {
-    /// Unmeasured first guesses; see `docs/tuning/board.md`.
+    /// Measured in PCSX2 where `docs/tuning/board.md` says so; guesses elsewhere.
     fn default() -> Self {
         Tuning {
-            gravity: 1400.0,
-            friction: 0.04,
-            drag: 1.5e-4,
-            tuck_drag: 0.7,
-            tuck_push: 300.0,
-            tuck_push_speed: 600.0,
-            brake: 900.0,
-            turn_rate_slow: 2.2,
-            turn_rate_fast: 1.1,
-            turn_fade_speed: 2500.0,
+            gravity_rise: 852.0,
+            gravity_fall: 1902.0,
+            slope_pull: 1270.0,
+            friction: 0.0,
+            drag: 4.8e-5,
+            air_drag: 0.0,
+            ground_speed_cap: 2210.0,
+            over_cap_rate: 2.2,
+            speed_cap: 3333.3,
+            start_speed: 585.0,
+            start_push_gain: 2.2,
+            start_push_speed: 1330.0,
+            start_push_time: 2.0,
+            // No tuck in the original: holding the stick forward changed nothing measurable.
+            tuck_drag: 1.0,
+            tuck_push: 0.0,
+            tuck_push_speed: 0.0,
+            brake: 1400.0,
+            turn_rate_slow: 3.1,
+            turn_rate_fast: 2.1,
+            turn_fade_speed: 2000.0,
             grip: 6.0,
             carve_keep: 0.85,
-            jump_speed: 420.0,
-            jump_speed_charged: 650.0,
-            charge_time: 0.6,
-            spin_rate: 9.0,
+            jump_speed: 450.0,
+            jump_speed_charged: 600.0,
+            charge_time: 1.0,
+            // The stick alone doesn't spin the board in the air; spins come with tricks.
+            spin_rate: 0.0,
             stick: 3.0,
             follow_cos: 0.82,
             land_min_nz: 0.35,
@@ -139,6 +170,8 @@ pub struct Board {
     jump_held: bool,
     /// Seconds before the ground may catch the board again after an ollie.
     lock: f32,
+    /// Seconds of start push left.
+    push: f32,
 }
 
 /// The ground probe starts this far above the board's path (cm) and reaches
@@ -161,6 +194,7 @@ impl Board {
             surface: 0,
             jump_held: false,
             lock: 0.0,
+            push: 0.0,
         };
         if let Some(hit) = world.raycast(pos + Vec3::Z * 1000.0, Vec3::NEG_Z, 11_000.0) {
             b.pos = hit.point;
@@ -176,12 +210,19 @@ impl Board {
         self.vel.length()
     }
 
+    /// Leaves the start gate: the push off and the start push that follows.
+    pub fn start(&mut self, t: &Tuning) {
+        self.vel = self.heading * t.start_speed;
+        self.push = t.start_push_time;
+    }
+
     /// Advances `dt` seconds.
     pub fn step(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
         let mut ev = Events::default();
         let steer = input.steer.clamp(-1.0, 1.0);
-        let gravity = Vec3::NEG_Z * t.gravity;
         self.lock = (self.lock - dt).max(0.0);
+        self.push = (self.push - dt).max(0.0);
+        let speed_before = self.vel.length();
 
         if self.grounded {
             let n = self.normal;
@@ -193,30 +234,47 @@ impl Board {
             let h = Quat::from_axis_angle(n, -steer * rate * dt) * h;
             self.heading = h;
 
-            let mut v = self.vel + gravity * dt;
+            // The slope pulls along the ground; full gravity presses into it
+            // (the ground takes that back, but it decides when the board leaves a crest).
+            let pull = (Vec3::NEG_Z + n * n.z) * t.slope_pull;
+            let press = -n * (t.gravity_fall * n.z.max(0.0));
+            let mut v = self.vel + (pull + press) * dt;
             // Friction, drag and brake act against the motion along the ground.
             let along_ground = v - n * v.dot(n);
             let sp = along_ground.length();
             if sp > 1e-3 {
                 let tuck = input.tuck.clamp(0.0, 1.0);
                 let drag = t.drag * (1.0 + (t.tuck_drag - 1.0) * tuck) * sp * sp;
-                let decel = t.friction * (-gravity.dot(n)).max(0.0) + drag + t.brake * input.brake.clamp(0.0, 1.0);
+                let decel = t.friction * t.gravity_fall * n.z.max(0.0) + drag + t.brake * input.brake.clamp(0.0, 1.0);
                 v -= along_ground / sp * (decel * dt).min(sp);
             }
             let forward = if v.dot(h) >= 0.0 { h } else { -h };
             if input.tuck > 0.0 && sp < t.tuck_push_speed {
                 v += forward * t.tuck_push * input.tuck.clamp(0.0, 1.0) * dt;
             }
+            if self.push > 0.0 && sp < t.start_push_speed {
+                v += forward * t.start_push_gain * (t.start_push_speed - sp) * dt;
+            }
             // Carving: the edge absorbs sideways speed and gives most of it back along the board.
             let side = v - h * v.dot(h) - n * v.dot(n);
             let absorbed = side * (1.0 - (-t.grip * dt).exp());
             v += forward * absorbed.length() * t.carve_keep - absorbed;
+            // The ground cap: the ground can't push the board past it, and speed
+            // brought in above it (off a drop) decays towards it.
+            let along_ground = v - n * v.dot(n);
+            let sp = along_ground.length();
+            let allowed = t.ground_speed_cap.max(t.ground_speed_cap + (speed_before - t.ground_speed_cap) * (-t.over_cap_rate * dt).exp());
+            if sp > allowed {
+                v -= along_ground * (1.0 - allowed / sp);
+            }
 
             // Ollie: crouch while held, jump on release.
             if input.jump {
                 self.charge = (self.charge + dt).min(t.charge_time);
             } else if self.jump_held {
                 let k = if t.charge_time > 0.0 { self.charge / t.charge_time } else { 1.0 };
+                // The ground still holds the board this step: kick from the ground plane.
+                v -= n * v.dot(n).min(0.0);
                 v += n * (t.jump_speed + (t.jump_speed_charged - t.jump_speed) * k);
                 self.charge = 0.0;
                 self.grounded = false;
@@ -240,7 +298,9 @@ impl Board {
             self.heading = Quat::from_rotation_z(-steer * t.spin_rate * dt) * self.heading;
             let sp = self.vel.length();
             let before = self.vel;
-            self.vel += gravity * dt - self.vel * (t.drag * sp * dt).min(1.0);
+            // Weaker gravity on the way up than on the way down.
+            let g = if self.vel.z > 0.0 { t.gravity_rise } else { t.gravity_fall };
+            self.vel += Vec3::NEG_Z * g * dt - self.vel * (t.air_drag * sp * dt).min(1.0);
             let start = self.pos;
             // Trapezoid: exact for a constant pull, so jump heights don't depend on the step.
             let target = self.walls(world, start + (before + self.vel) * 0.5 * dt, t, &mut ev);
@@ -251,6 +311,10 @@ impl Board {
         }
         if self.grounded {
             self.air_time = 0.0;
+        }
+        let speed = self.vel.length();
+        if speed > t.speed_cap {
+            self.vel *= t.speed_cap / speed;
         }
         self.jump_held = input.jump;
         ev
@@ -358,18 +422,18 @@ mod tests {
     }
 
     fn frictionless() -> Tuning {
-        Tuning { friction: 0.0, drag: 0.0, ..Tuning::default() }
+        Tuning { friction: 0.0, drag: 0.0, air_drag: 0.0, ..Tuning::default() }
     }
 
     #[test]
-    fn slides_down_a_slope_at_g_sin_theta() {
+    fn slides_down_a_slope_at_the_slope_pull() {
         let (w, t) = (slope(20.0), frictionless());
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
         assert!(b.grounded);
         for _ in 0..120 {
             b.step(&Input::default(), &w, &t, DT);
         }
-        let expected = t.gravity * 20f32.to_radians().sin() * 2.0;
+        let expected = t.slope_pull * 20f32.to_radians().sin() * 2.0;
         assert!(b.grounded, "left the plane");
         assert!((b.speed() - expected).abs() < expected * 0.01, "speed {} vs {expected}", b.speed());
         let off = (b.pos.z + b.pos.x * 20f32.to_radians().tan()).abs();
@@ -377,24 +441,42 @@ mod tests {
     }
 
     #[test]
-    fn drag_gives_a_terminal_speed() {
-        let w = slope(25.0);
+    fn drag_gives_a_terminal_speed_below_the_cap() {
+        let w = slope(8.0);
         let t = Tuning::default();
         let x = -150_000.0;
-        let mut b = Board::spawn(&w, Vec3::new(x, 0.0, -x * 25f32.to_radians().tan()), Vec3::X);
+        let mut b = Board::spawn(&w, Vec3::new(x, 0.0, -x * 8f32.to_radians().tan()), Vec3::X);
         assert!(b.grounded);
         let mut last = 0.0;
-        for i in 0..60 * 25 {
+        for i in 0..60 * 40 {
             b.step(&Input::default(), &w, &t, DT);
-            if i == 60 * 20 {
+            if i == 60 * 30 {
                 last = b.speed();
             }
         }
-        let g = t.gravity;
-        let (s, c) = 25f32.to_radians().sin_cos();
-        let terminal = ((g * s - t.friction * g * c) / t.drag).sqrt();
+        let terminal = (t.slope_pull * 8f32.to_radians().sin() / t.drag).sqrt();
+        assert!(terminal < t.ground_speed_cap);
         assert!((b.speed() - terminal).abs() < terminal * 0.02, "{} vs {terminal}", b.speed());
         assert!((b.speed() - last).abs() < terminal * 0.01, "still accelerating");
+    }
+
+    #[test]
+    fn the_ground_caps_speed_and_bleeds_off_the_excess() {
+        let t = Tuning::default();
+        // Steep enough to pass the cap without one.
+        let w = slope(30.0);
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        for _ in 0..60 * 10 {
+            b.step(&Input::default(), &w, &t, DT);
+        }
+        assert!((b.speed() - t.ground_speed_cap).abs() < 1.0, "{}", b.speed());
+        // Brought in fast (as off a drop), the excess decays, not all at once.
+        b.vel = b.heading * 3000.0;
+        for _ in 0..30 {
+            b.step(&Input::default(), &w, &t, DT);
+        }
+        let expected = t.ground_speed_cap + (3000.0 - t.ground_speed_cap) * (-t.over_cap_rate * 0.5f32).exp();
+        assert!((b.speed() - expected).abs() < 15.0, "{} vs {expected}", b.speed());
     }
 
     #[test]
@@ -414,7 +496,9 @@ mod tests {
             assert!(air < 5.0);
         }
         let v = t.jump_speed_charged;
-        let (h, flight) = (v * v / (2.0 * t.gravity), 2.0 * v / t.gravity);
+        // The release step rises at the full kick speed before gravity acts.
+        let h = v * DT + v * v / (2.0 * t.gravity_rise);
+        let flight = v / t.gravity_rise + (2.0 * h / t.gravity_fall).sqrt();
         assert!((top - h).abs() < h * 0.03, "apex {top} vs {h}");
         assert!((air - flight).abs() < 3.0 * DT, "air time {air} vs {flight}");
     }

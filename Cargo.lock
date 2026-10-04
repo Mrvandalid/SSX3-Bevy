@@ -4777,6 +4777,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ssx3-probe"
+version = "0.1.0"
+
+[[package]]
 name = "ssx3-ride"
 version = "0.1.0"
 dependencies = [
