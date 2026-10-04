@@ -13,7 +13,7 @@ use ssx3_formats::world::aip;
 use crate::board::{flatten, Board, Input};
 use crate::line::Line;
 use crate::air::Rotation;
-use crate::trick::{TrickInput, L1, R1};
+use crate::trick::{grab_buttons, grab_markers, GrabKind, TrickInput, Tricks, L1, R1};
 
 /// Another rider as the AI sees it (`Rider+0x00` rows): where it is, how it
 /// moves, whether it's the player (`+0x874`), punching, or down.
@@ -27,23 +27,24 @@ pub struct Rider {
 }
 
 /// What the AI knows of the race around it: the riders by index (its own
-/// `me`), the race line's direction at it (`+0x4CC`) and its distance from
-/// its line (`+0x4C8`), who last hit it, and whether it's the event's rival
-/// (aggression 3 toward everyone).
+/// `me`), who last hit it, and whether it's the event's rival (aggression 3
+/// toward everyone).
 #[derive(Debug, Clone, Copy)]
 pub struct Around<'a> {
     pub me: usize,
     pub riders: &'a [Option<Rider>],
-    pub line_dir: Vec3,
-    pub off_line: f32,
     pub hit_by: Option<usize>,
     pub aggressive: bool,
+    /// Its meter (`Rider+0x2F8`) and whether its trick level's timer runs
+    /// (`+0x2F0`): cruising it boosts with the meter at 0.9 or more.
+    pub meter: f32,
+    pub level_timer: bool,
 }
 
 impl Around<'_> {
     /// No one around.
     pub fn alone() -> Around<'static> {
-        Around { me: 0, riders: &[], line_dir: Vec3::X, off_line: 0.0, hit_by: None, aggressive: false }
+        Around { me: 0, riders: &[], hit_by: None, aggressive: false, meter: 0.0, level_timer: false }
     }
 }
 
@@ -79,8 +80,6 @@ const AHEAD: f32 = 796.0;
 const KMH: f32 = 27.7778;
 /// The AI's speed margin around its desired speed (cm/s; 5 km/h).
 const MARGIN: f32 = 138.889;
-/// Its skill (`machine+0xDF8`; 100 in a race).
-const SKILL: f32 = 100.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Event {
@@ -149,6 +148,45 @@ pub struct Brain {
     rival: Option<(usize, bool)>,
     last_punch: Option<u32>,
     block: (f32, bool),
+    /// Its skill (`+0xDF8`, 0–100) and trick skill (`+0xDFC`, 0–1), from its
+    /// grid preset (`ai_set_skill`).
+    pub skill: f32,
+    pub trick_skill: f32,
+    /// The grab in the air (`+0xE0C`) and whether it's tweaked (`+0xE28`) or
+    /// an Uber (`+0xE24`); the time before the landing to let go (`+0xE2C`),
+    /// the time left when it was chosen (`+0xE30`), the time left below
+    /// which the next may be chosen (`+0xE34`); a sloppy jump (`+0xE14`:
+    /// a grab at random, held), a fall's first air step (`+0xE18`), the
+    /// hold flag (`+0xE20`); and how often each grab, tweak and Uber has been
+    /// chosen (`+0xE7C`, `+0xEF4`, `+0xEB8`).
+    grab: Option<usize>,
+    tweak: bool,
+    uber: bool,
+    release: f32,
+    chosen_at: f32,
+    slack: f32,
+    sloppy: bool,
+    first: bool,
+    hold: bool,
+    used: [[u32; 15]; 3],
+}
+
+/// The AI presets by grid slot (`ai_set_skill`, `0x10C4F8`): skill and trick
+/// skill (as a race leaves them in memory).
+const PRESETS: [(f32, f32); 5] = [(100.0, 0.869_154), (80.389_1, 0.795_998), (51.007_6, 0.689_012), (46.601_9, 0.568_431), (14.000_7, 0.424_41)];
+
+/// The rubber band (`ai_time_scale`, `0x10DEF0`): with `left` and `player_left`
+/// the distances to the finish (`Rider+0x4D0`), for an AI with the band on
+/// (every preset but the first; mode 1): more than 500 m from the finish
+/// and more than 500 m ahead of the player, its time runs at 0.909 ×
+/// 500 m / the lead; otherwise 1. (Mode 2, a cheat, speeds one more than
+/// 500 m behind: 1.1 × (1 + the extra / 500 m).)
+pub fn time_scale(banded: bool, left: f32, player_left: f32) -> f32 {
+    if !banded || left < 50_000.0 {
+        return 1.0;
+    }
+    let lead = player_left - left;
+    if lead > 50_000.0 { 0.909_09 / ((lead - 50_000.0) / 50_000.0 + 1.0) } else { 1.0 }
 }
 
 impl Brain {
@@ -169,9 +207,32 @@ impl Brain {
             rival: None,
             last_punch: None,
             block: (0.0, false),
+            skill: PRESETS[(seed as usize).clamp(1, 5) - 1].0,
+            trick_skill: PRESETS[(seed as usize).clamp(1, 5) - 1].1,
+            grab: None,
+            tweak: false,
+            uber: false,
+            release: 0.0,
+            chosen_at: 0.0,
+            slack: 0.0,
+            sloppy: false,
+            first: false,
+            hold: false,
+            used: [[0; 15]; 3],
         };
         b.choose(paths, board, None);
         b
+    }
+
+    /// Put back on the course: its path chosen anew, no plan, grab or
+    /// rival; its skills and counts kept.
+    pub fn respawned(&mut self, paths: &[AiPath], board: &Board) {
+        (self.jump, self.grab, self.rival, self.prepared) = (None, None, None, (0.0, 0.0));
+        (self.tweak, self.uber, self.sloppy, self.first) = (false, false, false, false);
+        self.strategy = Strategy::Cruise;
+        if !paths.is_empty() {
+            self.choose(paths, board, None);
+        }
     }
 
     fn random_bit(&mut self) -> bool {
@@ -274,6 +335,106 @@ impl Brain {
         self.prepared
     }
 
+    /// Off a lip without a jump event (`ai_fall`, `0x10B590`, state 4): no
+    /// plan; a spin (either way) with more than 1 s of air, a flip with more
+    /// than 3 s.
+    pub fn fall(&mut self, left: f32) {
+        (self.grab, self.sloppy, self.first, self.hold) = (None, false, true, false);
+        let spin = if left > 1.0 { if self.random_bit() { -1.0 } else { 1.0 } } else { 0.0 };
+        let flip = if left > 3.0 { if self.random_bit() { -1.0 } else { 1.0 } } else { 0.0 };
+        self.prepared = (spin, flip);
+    }
+
+    /// The AI's tricks in the air (`ai_air`, `0x10B250`): the rotation
+    /// ([`Brain::air`]) and the grab. A careful rider (a jump planned with
+    /// the trick skill) chooses a grab once the landing is nearer than its
+    /// slack (`ai_choose_grab`) and lets go early enough for the anim to be
+    /// safe at the landing, or after 2 s; a sloppy one grabs at random,
+    /// tweaked half the time, and holds on.
+    pub fn air_tricks(&mut self, tricks: &Tricks, board: &Board, left: f32) -> TrickInput {
+        let (spin, flip) = self.air(&tricks.rotation, left);
+        if !self.sloppy {
+            if self.slack <= 0.0 {
+                self.slack = 15.0;
+            }
+            if self.first {
+                (self.slack, self.first) = (left, false);
+            } else {
+                let mut chose = false;
+                if self.grab.is_none() && left > 0.5 && left < self.slack && !tricks.anim.is_some_and(|a| a.kind == GrabKind::Uber) {
+                    self.grab = self.choose_grab(left, tricks, board);
+                    chose = true;
+                }
+                if !chose {
+                    if self.hold && left < 1.0 {
+                        (self.tweak, self.grab) = (false, None);
+                    } else if left <= self.release + 0.3 || (self.chosen_at - left > 2.0 && !self.uber) {
+                        (self.tweak, self.grab, self.uber) = (false, None, false);
+                    }
+                }
+            }
+        } else if self.prepared.1 == 0.0 && self.grab.is_none() {
+            self.grab = Some((self.random() % 15) as usize);
+            if self.random_bit() {
+                self.tweak = true;
+            }
+        }
+        TrickInput { spin, flip, grabs: self.grab.map_or(0, grab_buttons), tweak: self.uber || self.tweak, ..TrickInput::default() }
+    }
+
+    /// `ai_choose_grab` (`0x10CAD8`), with `left` seconds of air (more than
+    /// 0.75): an Uber with the trick level's timer running (as often as the
+    /// trick skill says), else a tweak (trick skill × 70 + 30 in 100), else a
+    /// plain grab (× 40 + 60): the least chosen tweak or Uber whose anim is
+    /// safe again in time, or a grab at random if its start is.
+    fn choose_grab(&mut self, left: f32, tricks: &Tricks, board: &Board) -> Option<usize> {
+        if (self.hold && left < 1.0) || left <= 0.75 || left == 100.0 {
+            return None;
+        }
+        let (character, level, timer) = (board.character, tricks.level, tricks.level_timer > 0.0);
+        let roll = |b: &mut Self, chance: f32| ((b.random() % 100) as f32) < chance;
+        let pick = |b: &mut Self, kind: GrabKind, slot: usize, from: usize| -> Option<usize> {
+            b.chosen_at = left;
+            let mut best: Option<(usize, u32)> = None;
+            for i in from..15 {
+                if kind == GrabKind::Tweak && timer && grab_markers(i, GrabKind::Uber, character, level).is_some() {
+                    continue;
+                }
+                let (Some((m1, m2)), Some((s1, _))) = (grab_markers(i, kind, character, level), grab_markers(i, GrabKind::Start, character, level)) else { continue };
+                if m2 + s1 < left && best.is_none_or(|(_, n)| b.used[slot][i] < n) {
+                    best = Some((i, b.used[slot][i]));
+                    (b.release, b.slack) = (m2 - m1, left - (m2 + s1));
+                }
+            }
+            let (i, _) = best?;
+            b.used[slot][i] += 1;
+            Some(i)
+        };
+        if timer && roll(self, self.trick_skill * 100.0)
+            && let Some(i) = pick(self, GrabKind::Uber, 2, 0)
+        {
+            (self.uber, self.tweak) = (true, false);
+            return Some(i);
+        }
+        if roll(self, self.trick_skill * 70.0 + 30.0)
+            && let Some(i) = pick(self, GrabKind::Tweak, 1, 1)
+        {
+            (self.uber, self.tweak) = (false, true);
+            return Some(i);
+        }
+        if roll(self, self.trick_skill * 40.0 + 60.0) {
+            self.chosen_at = left;
+            let i = (self.random() % 15) as usize;
+            let (m1, m2) = grab_markers(i, GrabKind::Start, character, level)?;
+            if m2 <= left {
+                (self.uber, self.tweak, self.release, self.slack) = (false, false, m2 - m1, left - m2);
+                self.used[0][i] += 1;
+                return Some(i);
+            }
+        }
+        None
+    }
+
     /// The AI's controls for this step (`0x10A768`, by the rider's state).
     fn random(&mut self) -> u32 {
         self.random_bit();
@@ -281,17 +442,17 @@ impl Brain {
     }
 
     /// `ai_rival` (`0x10BD10`): the rival kept within 1,050 cm while within
-    /// 600 cm of the line; with none, within 540 cm of the line, every 12
+    /// 600 cm of its path; with none, within 540 cm of its path, every 12
     /// frames, the rider within 700 cm with the least distance × (1 − cos
     /// bearing), or for the one who last hit it distance × (|cos| + 1).
     fn find_rival(&mut self, board: &Board, around: &Around) {
         if let Some((i, _)) = self.rival {
             let far = around.riders.get(i).copied().flatten().is_none_or(|r| r.pos.distance(board.pos) > 1050.0);
-            if far || around.off_line > 600.0 {
+            if far || self.lateral > 600.0 {
                 self.rival = None;
             }
         }
-        if self.rival.is_some() || around.off_line >= 540.0 || !self.frame.is_multiple_of(12) {
+        if self.rival.is_some() || self.lateral >= 540.0 || !self.frame.is_multiple_of(12) {
             return;
         }
         let heading = bearing(board.heading);
@@ -384,7 +545,13 @@ impl Brain {
                     tricks.flip = j.flip;
                 }
             } else {
-                self.prepared = self.jump.take().map_or((0.0, 0.0), |j| (j.spin, j.flip));
+                // `ai_plan_jump`: no grab yet; sloppy unless the trick skill
+                // says otherwise (`0x10C1D0`); the hold flag.
+                let j = self.jump.take();
+                self.prepared = j.map_or((0.0, 0.0), |j| (j.spin, j.flip));
+                self.hold = j.is_some_and(|j| j.hold_to_end);
+                self.sloppy = (self.random() % 100) as f32 >= self.trick_skill * 100.0;
+                (self.grab, self.first) = (None, false);
             }
             return (input, tricks);
         }
@@ -438,10 +605,15 @@ impl Brain {
                             input.brake = 1.0;
                         }
                     } else if speed < desired - MARGIN {
-                        if started { Self::hurry(&mut input, speed) } else { Self::tuck(&mut input, speed) }
+                        if started { Self::hurry(&mut input, speed) } else { self.tuck(&mut input, speed) }
                     }
                 } else {
-                    Self::tuck(&mut input, speed);
+                    // A full meter with the trick level running: boost
+                    // (skill above 50).
+                    if around.meter >= 0.9 && around.level_timer && self.skill > 50.0 {
+                        input.boost = true;
+                    }
+                    self.tuck(&mut input, speed);
                 }
                 if let Some(e) = jump {
                     // A jump event: the jump strategy, the rival let go.
@@ -460,13 +632,14 @@ impl Brain {
         let Some(r) = around.riders.get(i).copied().flatten() else { return };
         let speed = board.speed();
         let theirs = r.vel.length();
-        let off = wrap(bearing(r.pos - board.pos) - bearing(around.line_dir));
+        // Against the path's direction at the rider (`+0x4CC`).
+        let off = wrap(bearing(r.pos - board.pos) - bearing(self.target - self.nearest));
         let dist = r.pos.distance(board.pos);
         let aim = self.target + (self.nearest - board.pos) * 0.1;
         if !revenge {
             if off.abs() > std::f32::consts::FRAC_PI_2 {
                 input.steer = Self::steer(board, aim);
-                if speed < theirs { Self::hurry(input, speed) } else { Self::tuck(input, speed) }
+                if speed < theirs { Self::hurry(input, speed) } else { self.tuck(input, speed) }
             } else {
                 let window = if dist == 0.0 { std::f32::consts::FRAC_PI_2 } else { (150.0 / dist).atan() };
                 if off.abs() <= window && theirs < speed {
@@ -474,13 +647,13 @@ impl Brain {
                     if !r.player {
                         self.choose(paths, board, None);
                         input.steer = Self::steer(board, self.target + (self.nearest - board.pos) * 0.1);
-                        Self::tuck(input, speed);
+                        self.tuck(input, speed);
                     } else {
                         input.steer = 0.0;
                     }
                 } else {
                     input.steer = Self::steer(board, aim);
-                    Self::tuck(input, speed);
+                    self.tuck(input, speed);
                 }
             }
             // A revenge found switches to it.
@@ -497,9 +670,9 @@ impl Brain {
                 // 300 cm ahead of the rival along its travel.
                 let ahead = r.pos + r.vel.normalize_or_zero() * 300.0;
                 if off.abs() < 0.872_665 {
-                    if off.abs() >= 0.261_799 { Self::tuck(input, speed) } else { Self::hurry(input, speed) }
+                    if off.abs() >= 0.261_799 { self.tuck(input, speed) } else { Self::hurry(input, speed) }
                 } else if speed < theirs {
-                    Self::tuck(input, speed);
+                    self.tuck(input, speed);
                 } else if theirs < speed {
                     input.brake = 1.0;
                 }
@@ -511,9 +684,10 @@ impl Brain {
         }
     }
 
-    /// `0x10C0A8`: tuck, fully below 30 km/h, else at 0.97.
-    fn tuck(input: &mut Input, speed: f32) {
-        if SKILL >= 20.0 {
+    /// `0x10C0A8`: tuck, fully below 30 km/h, else at 0.97 (none with skill
+    /// under 20).
+    fn tuck(&self, input: &mut Input, speed: f32) {
+        if self.skill >= 20.0 {
             input.tuck = if speed < 833.333 { 1.0 } else { 0.97 };
         }
     }

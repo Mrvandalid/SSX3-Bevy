@@ -44,6 +44,14 @@ On Snow Jam (location 8) the 129 AI paths carry 103 jump events, 65 speed events
 
 **Crouching** (`0x10AA70`): normally holds the jump button while a jump event lies within 50 cm ahead, steering toward its end; with bit 3, until within 50 cm of the event's length from its start. It holds the planned spin and flip on the D-pad fields. Let go, the rider jumps.
 
+**Skill presets** (`ai_set_skill`, `0x10C4F8`, from `ai_init` `0x10C758` by the rider's grid slot 1–5): the skill `+0xDF8` and trick skill `+0xDFC` (stored / 100): slot 1 100 and 0.869, 2 80.4 and 0.796, 3 51.0 and 0.689, 4 46.6 and 0.568, 5 14.0 and 0.424; the rubber band's distances `Rider+0xDC`/`+0xE0` (−50,000 and 50,000 cm in a race's memory) and its mode `+0xE4` (0 for slot 1, else 1). Other tables (`0x4566B0`, `0x4566D0`) by the game mode, and a cheat flag (`0x5302D0` bit 2: 100, 1, mode 2). The skill gates the tuck (none under 20) and the cruise's boost (above 50, with the meter at 0.9 or more and the trick level's timer running).
+
+**The rubber band** (`ai_time_scale`, `0x10DEF0`, each tick from `ai_make_input`): against the player (the first row marked `+0x04`), with the band on (`+0xE4`), in a race, and more than 500 m from the finish (`+0x4D0`): with the player's distance left minus its own beyond `+0xE0` (the AI more than 500 m ahead) and mode 1 or 3, 0.909 / ((lead − 500 m) / 500 m + 1); below `+0xDC` (more than 500 m behind) with mode 2 or 3, 1.1 × ((gap − dc) / dc + 1); else 1. The rider's time scale `+0x300` (its steps' dt × it) eases toward it by 0.05/s (`0x120090`).
+
+**Its tricks in the air** (`ai_air`): the jump plan (`ai_plan_jump`) leaves no grab, the hold flag, and a sloppy flag `+0xE14` set unless a roll under the trick skill (`0x10C1D0`); a fall off a lip (state 4, `ai_fall`, `0x10B590`) plans no grab, a spin either way with more than 1 s of air, a flip with more than 3 s, and marks the first air tick (`+0xE18`, which sets the slack `+0xE34` to the time left). A careful rider (not sloppy): with no grab, more than 0.5 s of air and less than the slack (15 s at first), and not in an Uber, it chooses (`ai_choose_grab`); with the hold flag and under 1 s it lets go; otherwise it lets go once the time left is within the grab's lead (`+0xE2C`) + 0.3 s, or (not an Uber) 2 s after choosing. A sloppy rider, with no flip on the D-pad and no grab, takes a grab at random, tweaked half the time, and holds it (so it lands in the grab and crashes). The tweak button is held for a tweak or Uber.
+
+**The grab choice** (`ai_choose_grab`, `0x10CAD8`, more than 0.75 s left): an Uber (Ubers allowed, the event not type 14, a roll under the trick skill: `0x10C258`; `0x10CF68`: only with the trick level's timer running, among the grabs with an Uber for the character and level, the least chosen whose Uber's marker 2 plus the start's marker 1 (at the grab rate) come before the landing), else a tweak (a roll under trick skill × 70 + 30: `0x10C320`; `0x10CD20`: grabs 1–14, skipping those with an Uber while the timer runs, the least chosen whose tweak's marker 2 plus the start's marker 1 fit), else a plain grab (under × 40 + 60: `0x10C3B8`; `0x10CBE0`: one at random, if its start's marker 2 fits). Its lead is the anim's marker 2 − marker 1, the slack the time left over. Counts per grab at `+0xE7C`, `+0xEF4`, `+0xEB8`.
+
 ## Functions
 
 | Address | Our name | Status | What it does |
@@ -74,9 +82,13 @@ On Snow Jam (location 8) the 129 AI paths carry 103 jump events, 65 speed events
 | `0x26B138` | `paths_read` | read | Reads all of a block's paths. |
 | `0x10B250` | `ai_air` | read | Above. |
 | `0x10B0E8` | `ai_air_rotation` | read | Above. |
-| `0x10CAD8` | `ai_choose_grab` | skim | The grab choice: three kinds (`0x10C258`/`0x10CF68`, `0x10C320`/`0x10CD20`, `0x10C3B8`/`0x10CBE0`), only with T > 0.75. |
+| `0x10CAD8` | `ai_choose_grab` | read | The grab choice (above). |
+| `0x10C258`, `0x10C320`, `0x10C3B8`, `0x10CF68`, `0x10CD20`, `0x10CBE0` | `ai_may_uber`, `ai_may_tweak`, `ai_may_grab`, `ai_pick_uber`, `ai_pick_tweak`, `ai_pick_grab` | read | Above. |
+| `0x10C4F8`, `0x10C758` | `ai_set_skill`, `ai_init` | read | Skill presets. |
+| `0x10DEF0`, `0x120090` | `ai_time_scale`, `rider_ease_time_scale` | read | The rubber band. |
+| `0x10B590` | `ai_fall` | read | State 4: rotation by the air ahead. |
 | `0x10BD10`, `0x100B90`, `0x10D1A0`, `0x10DBF0`, `0x10DA10` | `ai_rival`, `ai_strategy_revenge`, `ai_wants_reset`, `ai_attack`, `ai_block` | read | Rivals, revenge, the AI's own reset, punches and blocks: [rivals.md](rivals.md). |
-| `0x10C1D0` | — | to read | The trick choice. |
+| `0x10C1D0` | `ai_sloppy` | read | A roll at or above the trick skill: a sloppy jump. |
 
 ## In the port
 

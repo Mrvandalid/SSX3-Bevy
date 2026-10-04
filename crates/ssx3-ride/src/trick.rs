@@ -257,6 +257,24 @@ const TWEAK_CLIPS: [GrabClip; 15] = [
     clip(191, 26, [7, 12, 17, 17]),
 ];
 
+/// The buttons for a grab index (Trick1–Trick15, [`grab_index`]'s order).
+pub fn grab_buttons(grab: usize) -> u8 {
+    const ORDER: [u8; 15] = [1, 2, 4, 8, 3, 5, 9, 6, 10, 12, 7, 11, 13, 14, 15];
+    ORDER.get(grab).copied().unwrap_or(0)
+}
+
+/// For the AI (`ai_choose_grab`): markers 1's and 2's times (s, at the grab
+/// rate) of a grab's start anim, its tweak, or this character's Uber at
+/// this trick level, if it has one.
+pub fn grab_markers(grab: usize, kind: GrabKind, character: usize, level: u8) -> Option<(f32, f32)> {
+    let c = match kind {
+        GrabKind::Start => *START_CLIPS.get(grab)?,
+        GrabKind::Tweak => *TWEAK_CLIPS.get(grab)?,
+        GrabKind::Uber => uber_of(grab, character, level)?.clip,
+    };
+    Some((f32::from(c.markers[1]) / 30.0 / GRAB_RATE, f32::from(c.markers[2]) / 30.0 / GRAB_RATE))
+}
+
 /// A grab anim's playback rate: 1 + 0.29988 × the rider's stat (`0x120038`).
 const GRAB_RATE: f32 = 1.0 + 0.29988 * STAT;
 

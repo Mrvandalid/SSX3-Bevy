@@ -185,6 +185,9 @@ pub struct Board {
     pub fight: Option<crate::rivals::Fight>,
     pub wobble: Option<(u16, f32)>,
     pub hit_by: Option<usize>,
+    /// The rider's time scale (`Rider+0x300`: its steps run dt × it), which
+    /// the AI's rubber band moves (`ai::time_scale`) by at most 0.05/s.
+    pub time_scale: f32,
     /// The rider's own stance, goofy or regular (`Rider+0x324`, from the
     /// character, [`goofy`]), and riding switch, turned from it (`Rider+0x320`
     /// ≠ `+0x324`): the board's nose is its tail.
@@ -287,6 +290,7 @@ impl Board {
             fight: None,
             wobble: None,
             hit_by: None,
+            time_scale: 1.0,
             jump_held: false,
             lock: 0.0,
             push: 0.0,

@@ -565,7 +565,7 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>) {
             if you.board.rail.is_some() {
                 input.steer = you.board.ai_balance();
             }
-            (input, if you.board.grounded { tricks } else { ssx3_ride::race::ai_air(p, &you.board, &you.tricks, 0) })
+            (input, if you.board.grounded { tricks } else { ssx3_ride::race::ai_air(p, &you.board, &you.tricks) })
         }
         None => (input.0, input.1),
     };
