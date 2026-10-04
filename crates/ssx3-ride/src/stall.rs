@@ -1,0 +1,395 @@
+//! Stalls and handplants (state 0xB, `docs/code/stalls.md`): with the
+//! Handplant button held near a stall spot ahead, the rider is carried to it
+//! on a timed arc (physics mode 5), then plants on it, balanced on the stick
+//! while the button stays held (a Handplant), or springs off at once (a
+//! Handspring), and drops away from it.
+
+use glam::{Quat, Vec3};
+
+use crate::board::{Board, Events, Input, Tuning};
+use crate::collide::CollisionWorld;
+
+/// A stall spot found ahead (`rider_jump_to_target`, `0x107578`): the point,
+/// the spot's direction the way the rider moves, and the arc's time.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Target {
+    pub point: Vec3,
+    pub tangent: Vec3,
+    pub time: f32,
+}
+
+/// `rider_jump_to_target`: the nearest stall spot within 300 cm of the point
+/// 300 cm ahead (along the velocity, or the board below 27.8 cm/s), not
+/// steeper than |z| 0.9 along it and not behind. In the air the rider must
+/// not be falling faster than 555.6 cm/s, nor upside down, nor in a grab's
+/// anim. The arc takes half of 1,388.9 / max(speed, 277.8), held to
+/// 0.5–1.5 s.
+pub fn find(world: &CollisionWorld, board: &Board, grabbing: bool) -> Option<Target> {
+    if !board.grounded && (board.vel.z < -555.555_5 || board.drawn[1].cos() < 0.0 || grabbing) {
+        return None;
+    }
+    let speed = board.vel.length();
+    let dir = if speed > 27.777_8 { board.vel / speed } else { board.heading };
+    let probe = board.pos + dir * 300.0;
+    let hit = world.stalls.nearest(probe, 300.0)?;
+    let tangent = world.stalls.rails[hit.rail].tangent(hit.s);
+    if tangent.z.abs() > 0.9 || board.vel.dot(hit.point - board.pos) < 0.0 {
+        return None;
+    }
+    let time = (1388.889 / speed.max(277.777_8)).clamp(0.5, 1.5) * 0.5;
+    let tangent = if tangent.dot(board.vel) < 0.0 { -tangent } else { tangent };
+    Some(Target { point: hit.point, tangent, time })
+}
+
+/// A stall anim: its id, whether it turns the rider round, its clip and
+/// frames, and its marker 1's frame.
+pub type StallAnim = (u16, bool, usize, u16, Option<u16>);
+
+/// The stall's anims by phase and its variant (table `0x459BC8`: the rider
+/// facing along the spot or not): the anim, whether it turns the rider round
+/// as it starts (`0x132FB8`), its clip and frames, and the frame of its
+/// marker 1 (none: never passed). Phase 2's anim (update kind 9) poses one
+/// of two clips by the balance's sign ([`HELD_POSE`]).
+pub const ANIMS: [[StallAnim; 2]; 6] = [
+    [(0x2C, false, 389, 21, None), (0x27, false, 383, 21, None)],
+    [(0x2D, false, 391, 15, None), (0x28, false, 385, 15, None)],
+    [(0x2E, true, 392, 21, None), (0x29, true, 386, 25, None)],
+    [(0x2F, false, 393, 31, Some(17)), (0x2A, false, 387, 25, Some(16))],
+    [(0x30, true, 394, 24, Some(22)), (0x2B, true, 388, 26, Some(21))],
+    [(0x2F, false, 393, 31, Some(17)), (0x2A, false, 387, 25, Some(16))],
+];
+
+/// The held handplant's pose (`0x104660`): by the balance's sign, (positive,
+/// negative) clips with their frames, scrubbed by its size.
+pub const HELD_POSE: [[(usize, u16); 2]; 2] = [[(391, 15), (390, 16)], [(385, 15), (384, 15)]];
+
+/// What a stall step tells the tricks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Event {
+    None,
+    /// Planted: 1 a Handplant (held), 2 a Handspring (`trick_stall_start`).
+    Planted(u8),
+    /// Off the spot: the sequence ends (`0x119C38`).
+    Ended,
+}
+
+/// A stall under way (state 0xB, `state_stall_input`, `0x132A30`, with the
+/// arc of physics mode 5, `0x138BA0`/`0x1391A8`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stall {
+    /// `Rider+0x32C`: 1 reaching the spot, 2 planted and held, 3 a
+    /// Handspring; 4–6 dropping off (4 and 5 by the way the rider leans,
+    /// 6 upright off a spot with flag bit 0).
+    pub phase: u8,
+    /// Facing back along the spot (the arc's `+0x94`, the stance flag's
+    /// xor): the anims' second variant.
+    pub backwards: bool,
+    /// The anim's time and rate.
+    pub anim_time: f32,
+    rate: f32,
+    /// The held balance (`Rider+0x244`): the stick, smoothed at 5/s; it
+    /// poses the held anim. The tilt (`+0x250`) toward falling either way,
+    /// down at ±1.
+    pub balance: f32,
+    pub tilt: f32,
+    /// The state's time (`+0x00`), the stick smoothed at 3/s (`+0x04`), fast
+    /// at the start (`+0x08`, over 2,222 cm/s: no Handplant), the spot's flag
+    /// bit 0 (`+0x0C`; unknown in the port, so never).
+    time: f32,
+    stick: f32,
+    fast: bool,
+    flag: bool,
+    /// The arc: from, to, its time and time so far; the turn to the spot's
+    /// facing (an axis and rad/s).
+    from: Vec3,
+    to: Vec3,
+    arc: f32,
+    arc_time: f32,
+    axis: Vec3,
+    turn: f32,
+    /// Off the spot: physics runs again (mode 1, or 0 on the ground).
+    pub off: bool,
+}
+
+/// An anim's length (s) from its frames.
+fn length(frames: u16) -> f32 {
+    f32::from(frames - 1) / 30.0
+}
+
+impl Stall {
+    /// Leaves for the spot (`rider_jump_to_target`): state 0xB, the arc
+    /// (`0x138BA0`: from the board to the point in the target's time, turning
+    /// the rider upright and along the spot, whichever way is nearer) and
+    /// the approach anim.
+    pub fn start(board: &Board, target: Target, fast_from: f32) -> Self {
+        let along = Vec3::new(target.tangent.x, target.tangent.y, 0.0).normalize_or(board.heading);
+        let ahead = Vec3::new(board.heading.x, board.heading.y, 0.0);
+        let facing_back = ahead.dot(along) < 0.0;
+        let aim = if facing_back { -along } else { along };
+        // The rotation taking (heading, up) to (aim, Z).
+        let up = board.normal.normalize_or(Vec3::Z);
+        let fwd = (board.heading - up * board.heading.dot(up)).normalize_or(aim);
+        let from = Quat::from_mat3(&glam::Mat3::from_cols(fwd, up.cross(fwd), up));
+        let to = Quat::from_mat3(&glam::Mat3::from_cols(aim, Vec3::Z.cross(aim), Vec3::Z));
+        let (axis, angle) = (to * from.inverse()).to_axis_angle();
+        Stall {
+            phase: 1,
+            backwards: facing_back != board.stance(),
+            anim_time: 0.0,
+            rate: 1.0,
+            balance: 0.0,
+            tilt: 0.0,
+            time: 0.0,
+            stick: 0.0,
+            fast: fast_from > 2222.222,
+            flag: false,
+            from: board.pos,
+            to: target.point,
+            arc: target.time,
+            arc_time: 0.0,
+            axis,
+            turn: angle / target.time,
+            off: false,
+        }
+    }
+
+    /// The anim playing: its id, clip and seconds into it.
+    pub fn anim(&self) -> (u16, usize, f32) {
+        let (id, _, clip, frames, _) = ANIMS[usize::from(self.phase - 1)][usize::from(self.backwards)];
+        if self.phase == 2 {
+            let (clip, frames) = HELD_POSE[usize::from(self.backwards)][usize::from(self.balance < 0.0)];
+            return (id, clip, self.balance.abs().min(1.0) * length(frames));
+        }
+        (id, clip, self.anim_time.min(length(frames)))
+    }
+
+    /// Plays phase `phase`'s anim (`0x132FB8`), turning the rider round for
+    /// the anims that need it.
+    fn play(&mut self, phase: u8, board: &mut Board) {
+        self.phase = phase;
+        (self.anim_time, self.rate) = (0.0, 1.0);
+        if ANIMS[usize::from(phase - 1)][usize::from(self.backwards)].1 {
+            board.heading = -board.heading;
+        }
+    }
+
+    /// The arc's step (`0x1391A8`): eased out to the spot, turning at a
+    /// steady rate; there, at rest.
+    fn arc_step(&mut self, board: &mut Board, dt: f32) {
+        self.arc_time += dt;
+        if self.arc_time <= self.arc {
+            let f = self.arc_time / self.arc;
+            board.pos = self.from + (self.from - self.to) * (f * (f - 2.0));
+            let q = Quat::from_axis_angle(self.axis, self.turn * dt);
+            (board.heading, board.normal) = ((q * board.heading).normalize(), (q * board.normal).normalize());
+        } else {
+            board.pos = self.to;
+        }
+        board.vel = Vec3::ZERO;
+    }
+
+    /// A step: on the spot the arc and the phase (`state_stall_input`); off
+    /// it the board's physics with no input, until the anim lets go.
+    pub fn step(&mut self, board: &mut Board, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> (Events, Event, bool) {
+        let mut event = Event::None;
+        if !self.off {
+            self.arc_step(board, dt);
+        }
+        match self.phase {
+            1 => {
+                self.anim_time += dt;
+                if self.anim_time >= length(ANIMS[0][usize::from(self.backwards)].3) {
+                    let (phase, kind) = if !input.plant || self.fast { (3, 2) } else { (2, 1) };
+                    self.play(phase, board);
+                    self.time = 0.0;
+                    event = Event::Planted(kind);
+                }
+                (Events::default(), event, true)
+            }
+            2 => {
+                self.time += dt;
+                if input.plant && self.tilt.abs() < 1.0 {
+                    self.balance_step(board, input.steer, dt);
+                    return (Events::default(), event, true);
+                }
+                // Let go or down: off by the way it leans (6 upright off a
+                // flagged spot), the lean and balances let go.
+                let phase = if self.flag && self.tilt.abs() < 0.25 {
+                    6
+                } else if self.tilt < -0.05 {
+                    4
+                } else {
+                    5
+                };
+                board.lean = crate::lean::Lean::default();
+                (self.balance, self.tilt) = (0.0, 0.0);
+                self.play(phase, board);
+                (Events::default(), event, true)
+            }
+            _ => {
+                if !self.off {
+                    // Off the spot: the sequence ends and the rider drops
+                    // (physics mode 1, at rest).
+                    self.off = true;
+                    event = Event::Ended;
+                    board.grounded = false;
+                    board.air_time = 0.0;
+                    board.landing = board.predict_landing(world, t);
+                }
+                let ev = board.ride_step(&Input::default(), world, t, dt);
+                let (_, _, _, frames, marker) = ANIMS[usize::from(self.phase - 1)][usize::from(self.backwards)];
+                let passed = marker.is_some_and(|m| self.anim_time >= f32::from(m) / 30.0);
+                if !passed {
+                    // Before marker 1 in the air, the anim's rate meets the
+                    // landing (0.5–2).
+                    if let Some(at) = board.landing.filter(|_| !board.grounded)
+                        && at > board.air_time
+                    {
+                        self.rate = ((length(frames) - self.anim_time) / (at - board.air_time)).clamp(0.5, 2.0);
+                    }
+                } else if board.rail.is_some() || board.grounded {
+                    // On a rail, or on the snow: riding (the soft landing).
+                    if board.grounded && board.rail.is_none() {
+                        board.landing_clip = Some(151);
+                    }
+                    return (ev, event, false);
+                }
+                self.anim_time += dt * self.rate;
+                if self.anim_time >= length(frames) {
+                    // Played out: in the air the fall, on the snow riding.
+                    if board.grounded && board.rail.is_none() {
+                        board.landing_clip = Some(151);
+                    }
+                    return (ev, event, false);
+                }
+                (ev, event, true)
+            }
+        }
+    }
+
+    /// Held (`state_stall_input`, phase 2): the balance follows the stick
+    /// (`HandplantBalance`, reversed riding switch and facing back) at 5/s;
+    /// the tilt falls toward the stick's side (smoothed at 3/s; with it
+    /// centred, after 0.5 s, toward the side it leans), faster the longer
+    /// the plant and the further it leans: (1–4 + 0.5–1.5 × |tilt|)/s, the
+    /// higher rates reached over 5 s.
+    fn balance_step(&mut self, board: &Board, steer: f32, dt: f32) {
+        let mut stick = steer.clamp(-1.0, 1.0);
+        if board.stance() {
+            stick = -stick;
+        }
+        if self.backwards {
+            stick = -stick;
+        }
+        self.balance = crate::lean::approach(self.balance, stick, 5.0 * dt);
+        self.stick = crate::lean::approach(self.stick, stick, 3.0 * dt);
+        let side = if self.stick < 0.0 {
+            -1.0
+        } else if self.stick > 0.0 {
+            1.0
+        } else if self.time > 0.501_338 || self.tilt != 0.0 {
+            if self.tilt < 0.0 { -1.0 } else { 1.0 }
+        } else {
+            0.0
+        };
+        let k = (self.time * 0.199_991).min(1.0);
+        let a = self.tilt.abs();
+        let rate = ((k * 5.5 + (1.0 - k) * 1.5) * a + (k * 4.0 + (1.0 - k)) * (1.0 - a)) * dt;
+        self.tilt = crate::lean::approach(self.tilt, side, rate);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::collide::Builder;
+    use crate::rail::{Rail, Rails};
+
+    /// Flat snow with a stall spot (a lip along Y) 150 cm up at x = 450.
+    fn world() -> CollisionWorld {
+        let mut b = Builder::default();
+        let h = 5000.0;
+        b.add_mesh(&[Vec3::new(-h, -h, 0.0), Vec3::new(h, -h, 0.0), Vec3::new(h, h, 0.0), Vec3::new(-h, h, 0.0)], None, [[0, 1, 2], [0, 2, 3]], 0, 0, 0);
+        let mut w = b.build(800.0);
+        w.stalls = Rails::new(vec![Rail::new("spline_X_top_curve01".into(), 0, vec![Vec3::new(450.0, -500.0, 150.0), Vec3::new(450.0, 500.0, 150.0)])]);
+        w
+    }
+
+    fn rider(w: &CollisionWorld) -> Board {
+        let mut b = Board::spawn(w, Vec3::ZERO, Vec3::X);
+        b.vel = Vec3::X * 1000.0;
+        b
+    }
+
+    #[test]
+    fn a_spot_ahead_is_found_and_reached_on_the_arc() {
+        let w = world();
+        let b = rider(&w);
+        let target = find(&w, &b, false).expect("the lip ahead");
+        assert!((target.point - Vec3::new(450.0, 0.0, 150.0)).length() < 1.0);
+        assert!((target.time - 0.6944).abs() < 1e-3, "{}", target.time);
+        // Behind or out of reach: none.
+        let mut away = rider(&w);
+        away.vel = -away.vel;
+        assert!(find(&w, &away, false).is_none());
+    }
+
+    #[test]
+    fn held_it_plants_and_balances_let_go_it_drops_away() {
+        let (w, t) = (world(), Tuning::default());
+        let mut b = rider(&w);
+        let held = Input { plant: true, ..Input::default() };
+        b.step(&held, &w, &t, 1.0 / 60.0);
+        assert!(b.stall.is_some(), "the jump to the spot");
+        let mut planted = None;
+        for _ in 0..60 {
+            let ev = b.step(&held, &w, &t, 1.0 / 60.0);
+            planted = planted.or(ev.stall);
+        }
+        let s = b.stall.expect("still planted");
+        assert_eq!((s.phase, planted), (2, Some(Event::Planted(1))));
+        assert!((b.pos - Vec3::new(450.0, 0.0, 150.0)).length() < 1.0 && b.vel == Vec3::ZERO);
+        // Untended, the tilt falls over within a few seconds and it drops.
+        let mut ended = false;
+        for _ in 0..600 {
+            let input = if ended { Input::default() } else { held };
+            ended |= b.step(&input, &w, &t, 1.0 / 60.0).stall == Some(Event::Ended);
+        }
+        assert!(ended && b.stall.is_none() && b.grounded, "{:?}", b.stall);
+    }
+
+    #[test]
+    fn a_handplant_scores_by_the_second_and_is_named() {
+        use crate::trick::{Landing, TrickInput, TrickTuning, Tricks};
+        let (w, t, tt) = (world(), Tuning::default(), TrickTuning::default());
+        let (mut b, mut tricks) = (rider(&w), Tricks::default());
+        let held = Input { plant: true, ..Input::default() };
+        let mut scored = None;
+        for i in 0..200 {
+            // Held 1.5 s on the spot, then let go.
+            let input = if i < 130 { held } else { Input::default() };
+            let ev = b.step(&input, &w, &t, 1.0 / 60.0);
+            let l = tricks.step(&mut b, &ev, &TrickInput::default(), &tt, 1.0 / 60.0);
+            if ev.stall == Some(Event::Ended) {
+                scored = l;
+            }
+        }
+        // 500 on planting, 500 a second held (about a second before the
+        // untended tilt falls over).
+        let Some(Landing::Clean(points, name)) = scored else { panic!("{scored:?}") };
+        assert_eq!(name, "Handplant");
+        assert!((900..=1400).contains(&points), "{points}");
+    }
+
+    #[test]
+    fn let_go_before_the_plant_it_springs_off() {
+        let (w, t) = (world(), Tuning::default());
+        let mut b = rider(&w);
+        b.step(&Input { plant: true, ..Input::default() }, &w, &t, 1.0 / 60.0);
+        let mut planted = None;
+        for _ in 0..60 {
+            planted = planted.or(b.step(&Input::default(), &w, &t, 1.0 / 60.0).stall);
+        }
+        assert_eq!(planted, Some(Event::Planted(2)));
+    }
+}

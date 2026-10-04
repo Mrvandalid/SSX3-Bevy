@@ -24,6 +24,7 @@ pub const PRODUCT: u16 = 0x2009;
 pub mod button {
     pub const SOUTH: (usize, u8) = (3, 0x04);
     pub const WEST: (usize, u8) = (3, 0x01);
+    pub const EAST: (usize, u8) = (3, 0x08);
     pub const R: (usize, u8) = (3, 0x40);
     pub const ZR: (usize, u8) = (3, 0x80);
     pub const L: (usize, u8) = (5, 0x40);

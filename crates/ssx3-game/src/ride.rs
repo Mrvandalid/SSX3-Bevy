@@ -4,7 +4,9 @@
 //!
 //! Keys: WASD are the left stick (A/D steer, W tucks, S brakes), the arrow keys the
 //! D-pad, Space crouches and jumps, Shift boosts (it takes adrenaline, which
-//! tricks give), R back to the line, T autopilot on/off, C chase/fly camera.
+//! tricks give), F (Circle: East, A on a Pro Controller) held near a stall
+//! spot ahead plants a handplant on it (`ssx3_ride::stall`), R back to the
+//! line, T autopilot on/off, C chase/fly camera.
 //! Tricks as in the original (`ssx3_ride::trick`): hold a D-pad direction while
 //! crouching to prepare a spin (left/right) or a flip (up front, down back) and
 //! keep it held in the air to turn on, or press one in the air; WASD (the
@@ -211,6 +213,11 @@ fn choose_clips(ride: Option<Res<Ride>>, mut riders: Query<(&RacerIndex, &mut Cl
                 Some(None) => c.drive(0x9_0021, 33, ride.race.clock.max(0.0) % (70.0 / 30.0), None, 0.23),
                 None => c.drive(0x9_0020, 32, g.rock * 34.0 / 30.0, None, 0.23),
             }
+        } else if let Some(s) = b.stall {
+            // A stall (state 0xB): its anim by phase, the held one posed by
+            // the balance (`ssx3_ride::stall`).
+            let (id, clip, t) = s.anim();
+            c.drive(0xA_0000 | (u32::from(id) << 9) | clip as u32, clip, t, None, 0.23);
         } else {
             match (r.tricks.anim, r.tricks.air_anim, b.crash, b.rail, press, r.tricks.uber_grind) {
                 // Down: the crash state's anim (`ssx3_ride::crash`).
@@ -473,6 +480,7 @@ fn read_input(
         steer: key(KeyCode::KeyD) - key(KeyCode::KeyA),
         brake: key(KeyCode::KeyS),
         jump: keys.pressed(KeyCode::Space),
+        plant: keys.pressed(KeyCode::KeyF),
         boost: keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight),
         // The game's control map (`DATA/CONFIG/INPUT.MAP`): CruiseCrouch is the stick up.
         tuck: key(KeyCode::KeyW),
@@ -499,6 +507,7 @@ fn read_input(
         i.brake = i.brake.max(-left.y);
         i.tuck = i.tuck.max(left.y);
         i.jump |= p.pressed(button::SOUTH);
+        i.plant |= p.pressed(button::EAST);
         i.boost |= p.pressed(button::WEST);
     }
     for (entity, pad, name) in &pads {
@@ -531,6 +540,7 @@ fn read_input(
         i.brake = i.brake.max(-left.y);
         i.tuck = i.tuck.max(left.y);
         i.jump |= pad.pressed(GamepadButton::South);
+        i.plant |= pad.pressed(GamepadButton::East);
         i.boost |= pad.pressed(GamepadButton::West);
     }
     // The game's control map (`DATA/CONFIG/INPUT.MAP`): cruising, the D-pad

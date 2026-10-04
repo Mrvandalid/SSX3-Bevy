@@ -149,7 +149,7 @@ impl Builder {
                 }
             }
         }
-        CollisionWorld { positions, normals, tris, sources, grid, rails: Rails::default() }
+        CollisionWorld { positions, normals, tris, sources, grid, rails: Rails::default(), stalls: Rails::default() }
     }
 }
 
@@ -194,6 +194,8 @@ pub struct CollisionWorld {
     grid: Grid,
     /// The rails to grind (none unless set, as [`from_world`] does).
     pub rails: Rails,
+    /// The stall spots (`crate::stall`), likewise.
+    pub stalls: Rails,
 }
 
 impl CollisionWorld {
@@ -425,6 +427,7 @@ pub fn from_world(w: &World, names: &names::Names) -> CollisionWorld {
     }
     let mut world = b.build(800.0);
     world.rails = crate::rail::from_world(w, names);
+    world.stalls = crate::rail::from_world_by(w, names, crate::rail::is_stall_spot);
     world
 }
 

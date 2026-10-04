@@ -87,6 +87,8 @@ pub struct Input {
     pub jump: bool,
     /// Held to boost.
     pub boost: bool,
+    /// `Handplant` held (Circle): a stall on a spot ahead ([`crate::stall`]).
+    pub plant: bool,
 }
 
 /// What happened during a step.
@@ -111,6 +113,10 @@ pub struct Events {
     /// A crash ended lying still, or on a surface with no getting up: back
     /// to the course (`0x116120`).
     pub respawn: bool,
+    /// A stall planted or ended (`crate::stall`), and whether the step was
+    /// the stall state's (no air tricks, no touchdown).
+    pub stall: Option<crate::stall::Event>,
+    pub stalled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -202,6 +208,11 @@ pub struct Board {
     lock: f32,
     /// At the start gate (state 6), until the rider rides off.
     pub gate: Option<Gate>,
+    /// A stall on a spot (state 0xB, [`crate::stall`]).
+    pub stall: Option<crate::stall::Stall>,
+    /// A grab's anim plays (categories 0x12–0x14; set by `Tricks`): no
+    /// stall from the air.
+    pub grabbing: bool,
     /// The race line's direction here (`Rider+0x4CC`, an angle in the game),
     /// which the skating push needs; set by the race each step.
     pub line_dir: Option<Vec3>,
@@ -356,6 +367,8 @@ impl Board {
             jump_held: false,
             lock: 0.0,
             gate: None,
+            stall: None,
+            grabbing: false,
             line_dir: None,
         };
         if let Some(hit) = world.raycast(pos + Vec3::Z * above, Vec3::NEG_Z, above + 10_000.0) {
@@ -528,6 +541,29 @@ impl Board {
         if self.gate.is_some() {
             return Events::default();
         }
+        // A stall (state 0xB): the arc to the spot, the plant, the drop.
+        if let Some(mut s) = self.stall.take() {
+            let (mut ev, event, on) = s.step(self, input, world, t, dt);
+            if on {
+                self.stall = Some(s);
+            }
+            ev.stall = (event != crate::stall::Event::None).then_some(event);
+            ev.stalled = true;
+            return ev;
+        }
+        // The Handplant button near a spot ahead, riding, falling or in the
+        // air (`rider_jump_to_target`).
+        if input.plant
+            && self.crash.is_none()
+            && self.rail.is_none()
+            && self.press == 0
+            && self.wobble.is_none()
+            && let Some(target) = crate::stall::find(world, self, self.grabbing)
+        {
+            self.stall = Some(crate::stall::Stall::start(self, target, self.vel.length()));
+            self.grounded = false;
+            return Events { stalled: true, ..Events::default() };
+        }
         let mut got_up = None;
         if let Some(mut crash) = self.crash.take() {
             let press = input.jump && !self.jump_held;
@@ -647,7 +683,7 @@ impl Board {
         ev
     }
 
-    fn ride_step(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
+    pub(crate) fn ride_step(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
         let mut ev = Events::default();
         let steer = input.steer.clamp(-1.0, 1.0);
         self.lock = (self.lock - dt).max(0.0);

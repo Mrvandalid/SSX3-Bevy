@@ -88,7 +88,7 @@ It returns whether a grab anim (categories 0x12–0x14) plays; while one does, n
 - A trick starting (`trick_start`, `0x119708`): + its points / 10,000; its rate / 600,000 per tick is stored (`+0x3C`) and added each tick while held (`trick_tick`, `0x117C28`), with the hold time `+0x40`.
 - Spin and flip (`trick_set_spin` `0x119898`, `trick_set_flip` `0x1198D8`): the air state sets the total angle; the accumulator follows its absolute value at 0.1 and 0.18 per whole turn (1,000 and 1,800 points). Turning back takes it away again.
 - On a rail (`trick+0x24`, started by `0x119A38` from the rail state): + 5×10⁻⁵ per cm (50 points a metre), and a bonus (`+0x1C`) at 2×10⁻⁴ per cm while the board is upside down.
-- Handplants (`trick+0x6C`, started by `0x119938` from state 0xC): 500 points a second; `trick+0x78` (started at take-off, `0x119BF0`) 500 a second; `trick+0x2C` (`0x1199F8`, from the rail state) 100 a second.
+- Handplants (`trick+0x6C`, started by `0x119938` from state 0xC): 500 points a second; `trick+0x78` (the stall's time, from `trick_stall_start`, `0x119BF0`, [stalls.md](stalls.md)) 500 a second; `trick+0x2C` (`0x1199F8`, from the rail state) 100 a second.
 
 **Milestones** (`0x119210`, tables of (threshold, points)): air time (`trick+0x30`) 6 s 5,000, 8 s 5,000, 10 s 10,000 (`0x459A00`); a grab held 3 s 4,000, 6 s 2,000, 9 s 1,000 (`0x459A20`); along a rail 100 m 1,000, 120 m 3,000 … 300 m 50,000 (`0x459B68`); `+0x2C` 5 s 1,000, 10 s 2,000, then 4,000 every 5 s to 120 s (`0x459A40`); `+0x78` 2,000 each second from 2 to 12 s (`0x459B08`). They go to `trick+0x84`.
 
@@ -132,7 +132,7 @@ It returns whether a grab anim (categories 0x12–0x14) plays; while one does, n
 | `0x116950` | `trick_name_spell` | read | *Names*. |
 | `0x11A168` | `trick_piece_end` | read | *Late tricks*. |
 | `0x117638`, `0x117708`, `0x1175F8` | `trick_combo_add`, `trick_combo_timer_at_least`, `trick_combo_reset` | read | *Combos*. |
-| `0x119BF0`, `0x132A30` | `trick_stall_start`, `state_stall_input` | skim | State 0xB, reached by the jump to a target (`rider_jump_to_target`, Circle in the air near one): a stall (`Rider+0x32C` 1–6, balanced with the stick while Circle is held, scoring 500 a second with milestones, `trick+0x78`). |
+| `0x119BF0`, `0x132A30` | `trick_stall_start`, `state_stall_input` | read | State 0xB, the handplant and handspring: [stalls.md](stalls.md). |
 | `0x1190F0` | `trick_repeats` | read | Above. |
 | `0x119210` | `trick_milestone` | read | Above. |
 | `0x119448` | `trick_multiplier` | read | Raises the multiplier. |

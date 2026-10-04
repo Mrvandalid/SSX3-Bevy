@@ -467,6 +467,9 @@ pub struct Tricks {
     press_to: u8,
     /// An Uber grind under way (state 0xC).
     pub uber_grind: Option<UberGrind>,
+    /// A stall planted (state 0xB): its kind (`trick+0x7C`), seconds on the
+    /// spot (`trick+0x78`) with its next milestone and their bonus.
+    pub stall: Option<StallPiece>,
     /// The last ten tricks landed, for the repeat penalty.
     history: std::collections::VecDeque<Descriptor>,
     pub score: u32,
@@ -490,6 +493,19 @@ pub struct RailPiece {
     pub anim: Option<(u16, f32)>,
     switched: bool,
 }
+
+/// A stall as the tricks keep it (`trick_stall_start`, `0x119BF0`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StallPiece {
+    pub kind: u8,
+    pub time: f32,
+    next: usize,
+    bonus: u32,
+}
+
+/// The stall's milestones (`0x459B08`): 2,000 points each second from 2 to
+/// 12 s.
+const STALL_MILESTONES: [(f32, u32); 11] = [(2.0, 2000), (3.0, 2000), (4.0, 2000), (5.0, 2000), (6.0, 2000), (7.0, 2000), (8.0, 2000), (9.0, 2000), (10.0, 2000), (11.0, 2000), (12.0, 2000)];
 
 /// A press as the tricks keep it: its end (`trick+0x28`), the time pressed
 /// (`trick+0x2C`) with its next milestone and their bonus, its pivots' spin,
@@ -598,6 +614,40 @@ impl Tricks {
             let keep = (self.score, self.meter, self.last.take(), std::mem::take(&mut self.history), self.level, self.level_timer);
             *self = Tricks { score: keep.0, meter: keep.1, last: keep.2, history: keep.3, level: keep.4, level_timer: keep.5, combo_timer: -1.0, ..Tricks::default() };
             return None;
+        }
+        // A stall (state 0xB): planted, it scores 500 and then 500 a second
+        // with its milestones; off the spot the sequence ends, named by the
+        // jump and the stall ("BS 360 Handplant"). Meanwhile no air tricks
+        // and no touchdown.
+        if events.stalled {
+            let mut landing = None;
+            match events.stall {
+                Some(crate::stall::Event::Planted(kind)) => {
+                    self.acc += 0.05;
+                    self.stall = Some(StallPiece { kind, ..StallPiece::default() });
+                }
+                Some(crate::stall::Event::Ended) => {
+                    if let Some(piece) = self.stall.take() {
+                        self.bonus += piece.bonus;
+                        let l = self.score_jump(board, Some(piece.kind));
+                        let keep = (self.prewind, self.score, self.meter, std::mem::take(&mut self.history), self.level, self.level_timer, (self.combo, self.combo_timer));
+                        *self = Tricks { prewind: keep.0, score: keep.1, meter: keep.2, history: keep.3, level: keep.4, level_timer: keep.5, combo: keep.6.0, combo_timer: keep.6.1, ..Tricks::default() };
+                        landing = Some(l);
+                    }
+                }
+                _ => {}
+            }
+            if let Some(piece) = &mut self.stall {
+                piece.time += dt;
+                self.acc += 0.05 * dt;
+                piece.bonus += milestones(piece.time, &STALL_MILESTONES, &mut piece.next);
+            }
+            if landing.is_some() {
+                self.last.clone_from(&landing);
+            }
+            board.drawn = [0.0; 2];
+            board.grabbing = false;
+            return landing;
         }
         if events.got_up.is_some() && !board.grounded {
             // Up in the air (`0x12D848`): the air state with its idle.
@@ -718,6 +768,7 @@ impl Tricks {
         // (its axes in the air) and whether a grab forbids a rail.
         board.drawn = if board.grounded { [0.0; 2] } else { self.rotation.drawn() };
         board.rail_block = self.anim.is_some_and(|a| a.crashes());
+        board.grabbing = self.anim.is_some();
         landing
     }
 
@@ -967,7 +1018,7 @@ impl Tricks {
         if board.rail.is_none() && let Some(crashed) = self.touch_down(board, into) {
             return crashed;
         }
-        self.score_landing(board)
+        self.score_jump(board, None)
     }
 
     /// The touchdown (`air_touchdown`): the drawn spin turns the board, the
@@ -1024,11 +1075,15 @@ impl Tricks {
         None
     }
 
-    /// Scores a landed jump (`rider_land_tricks`, `trick_sequence_end`).
-    fn score_landing(&mut self, board: &Board) -> Landing {
+    /// Scores a landed jump, or one ended by a stall of that kind
+    /// (`rider_land_tricks`, `trick_sequence_end`).
+    fn score_jump(&mut self, board: &Board, stall: Option<u8>) -> Landing {
         // The named combination's bonus joins the points; the repeats are
         // counted among the last ten (`trick_repeats`, `0x1190F0`).
-        let mut descriptor = self.descriptor(self.rotation.piece, board, true);
+        let mut descriptor = self.descriptor(self.rotation.piece, board, stall.is_none());
+        if let Some(kind) = stall {
+            descriptor = Some(descriptor.unwrap_or_default().with_stall(kind));
+        }
         let mut repeats = 0;
         if let Some(d) = &mut descriptor {
             self.acc += d.named_combo() as f32 * 1e-4;

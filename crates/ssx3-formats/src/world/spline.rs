@@ -17,6 +17,8 @@ pub struct Spline {
     pub bounds_min: Vec3,
     pub bounds_max: Vec3,
     pub segments: Vec<Segment>,
+    /// The header's other words: +0x00, +0x1C, +0x24, +0x28, +0x2C.
+    pub words: [u32; 5],
 }
 
 #[derive(Debug, Clone)]
@@ -36,11 +38,12 @@ impl Segment {
 
 pub fn parse(data: &[u8]) -> Result<Spline> {
     let mut r = Reader::new(data, FORMAT);
-    r.u32_le()?;
+    let w0 = r.u32_le()?;
     let bounds_min = [r.f32_le()?, r.f32_le()?, r.f32_le()?];
     let bounds_max = [r.f32_le()?, r.f32_le()?, r.f32_le()?];
-    r.u32_le()?;
+    let w1 = r.u32_le()?;
     let count = r.u32_le()? as usize;
+    let words = [w0, w1, r.u32_le()?, r.u32_le()?, r.u32_le()?];
     if HEADER + count * SEGMENT != data.len() {
         return Err(bad(FORMAT, format!("{count} segments do not fill {} bytes", data.len())));
     }
@@ -56,7 +59,7 @@ pub fn parse(data: &[u8]) -> Result<Spline> {
         }
         segments.push(Segment { coeffs, length });
     }
-    Ok(Spline { bounds_min, bounds_max, segments })
+    Ok(Spline { bounds_min, bounds_max, segments, words })
 }
 
 #[cfg(test)]

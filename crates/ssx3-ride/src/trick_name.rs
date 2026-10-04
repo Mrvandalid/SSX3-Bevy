@@ -94,6 +94,8 @@ const ROTATION_TABLE: [[u8; 11]; 29] = {
 const RAIL_KINDS: [&str; 6] = ["", "50/50 Rail", "Switch 50/50 Rail", "FS Rail", "BS Rail", "Bonk"];
 const RAIL_SPINS: [&str; 11] = ["", "180", "360", "540", "720", "900", "1080", "1260", "1440", "1620", "1800"];
 const UBER_GRINDS: [&str; 5] = ["", "Handstand", "Edge Grind", "Butt Stand", "Foot Surf"];
+/// The stalls (`0x43CED0`, by word 1 bits 18–19, `trick+0x7C`).
+const STALLS: [&str; 3] = ["", "Handplant", "Handspring"];
 const PRESSES: [&str; 16] = [
     "", "Nose Press", "Tail Press", "Nose Slide", "Tail Slide", "Nose Butter", "Tail Butter", "Nose Butter the Muffin", "Tail Butter the Muffin",
     "Nose Butter Pressident", "Tail Butter Pressident", "Nose Butter Buddha", "Tail Butter Buddha", "Butter", "Like Butter", "Sweet Butter",
@@ -259,6 +261,13 @@ impl Descriptor {
     /// An Uber grind's descriptor (`trick_descriptor`, `trick+0x70` set): the
     /// rail's kind (the grind stance it started from) and the trick: 1
     /// "Handstand", 2 "Edge Grind", 3 "Butt Stand", 4 "Foot Surf".
+    /// With a stall's kind (`trick+0x7C`: 1 Handplant, 2 Handspring) in
+    /// word 1 bits 18–19 (`trick_descriptor`'s end).
+    pub fn with_stall(self, kind: u8) -> Self {
+        let [w0, w1] = self.0;
+        Descriptor([w0, (w1 & !(3 << 18)) | (u32::from(kind) & 3) << 18])
+    }
+
     pub fn uber_grind(stance: u8, kind: u8) -> Self {
         Descriptor([u32::from(stance) & 7, u32::from(kind) & 7])
     }
@@ -322,6 +331,7 @@ impl Descriptor {
             if w1 >> 10 & 1 != 0 { "To Late" } else { "" },
             word(&NAMES, w1 >> 11 & 0x7F),
             word(&UBER_GRINDS, w1 & 7),
+            word(&STALLS, w1 >> 18 & 3),
             word(&PRESSES, w1 >> 20 & 0xF),
             word(&ENDINGS, w1 >> 24 & 7),
             word(&COMBO_NAMES, w1 >> 27),

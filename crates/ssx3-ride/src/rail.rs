@@ -24,6 +24,15 @@ pub fn is_grindable(name: &str) -> bool {
     ["rail", "slide", "boxcar", "teeter", "rayle"].iter().any(|k| n.contains(k))
 }
 
+/// Whether a spline's name marks a stall spot (`crate::stall`): the
+/// handplant spots and the half-pipes' top lips. The game finds them by a
+/// flag (mask 2 in its spline query, `0x334148`) that isn't in the spline
+/// blocks; the names stand in for it.
+pub fn is_stall_spot(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.contains("handplant") || n.contains("top_curve")
+}
+
 #[derive(Debug, Clone)]
 pub struct Rail {
     pub name: String,
@@ -127,13 +136,19 @@ fn cell(p: Vec2) -> (i32, i32) {
 
 /// Every grindable spline of the world, sampled every [`STEP`] cm.
 pub fn from_world(w: &World, names: &names::Names) -> Rails {
+    from_world_by(w, names, is_grindable)
+}
+
+/// Every spline of the world whose name `keep` passes, sampled every
+/// [`STEP`] cm.
+pub fn from_world_by(w: &World, names: &names::Names, keep: fn(&str) -> bool) -> Rails {
     let by_id = names.by_id(names::list::SPLINES);
     let rails = w
         .splines
         .iter()
         .filter_map(|(location, rid, s)| {
             let name = by_id.get(&(*location, *rid))?;
-            if !is_grindable(name) {
+            if !keep(name) {
                 return None;
             }
             let mut points = Vec::new();
