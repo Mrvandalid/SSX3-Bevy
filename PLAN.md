@@ -1,7 +1,7 @@
 # SSX 3 (PS2) → Bevy: project plan
 
 ## Contents
-1. Goal and what "no decompilation" means
+1. Goal, and where the game's code comes in
 2. What we have (verified 2026-10-04)
 3. Strategy
 4. Phases
@@ -10,19 +10,21 @@
 7. Risks
 8. Running it autonomously
 
-## 1. Goal and what "no decompilation" means
+## 1. Goal, and where the game's code comes in
 
-Goal: SSX 3 running as a native Bevy (Rust) game, without decompiling the executable.
+Goal: SSX 3 running as a native Bevy (Rust) game.
 
-There are only three ways to get a PS2 game "running" somewhere else. Without decompilation, one of them is a real port:
+**Changed 2026-10-04:** game logic may now be transcribed from the executable (§5). The project started as a no-decompilation port, and that is still how most of it works: formats from data and loaders, feel tuned against PCSX2. Where the original's behaviour is decided in code (which animation plays when, trick rules, scoring, AI), reading that code and rewriting it in Rust is allowed. That's quicker and more faithful than guessing from the outside.
+
+There are only three ways to get a PS2 game "running" somewhere else. One of them is a real port:
 
 | Path | What it is | Effort | Verdict |
 |---|---|---|---|
 | A. Emulator inside Bevy | Host a PS2 emulator core (a libretro PCSX2 core) in a Bevy app and draw its framebuffer to a texture | Weeks | Runs the real game, but it's emulation in a Bevy window, not a port. Bevy adds nothing. |
 | B. Static recompilation | Translate the MIPS R5900 code mechanically to C/Rust (e.g. PS2Recomp) | Very large | Not decompilation, but you must still write a runtime for the GS, VU0/VU1, DMA and IOP, which is most of an emulator. PS2 recomp tooling is immature. |
-| **C. Asset-driven reimplementation** | Extract the original data (mountain, riders, textures, audio) and rewrite the gameplay in Bevy, tuned against the original running in PCSX2 | Months | **The actual port.** Needs format work, but not code reading. |
+| **C. Asset-driven reimplementation** | Extract the original data (mountain, riders, textures, audio) and rewrite the gameplay in Bevy, tuned against the original running in PCSX2, reading the game's code where it decides behaviour | Months | **The actual port.** |
 
-**Recommendation: Path C.** The data is reused as-is; the game logic is rebuilt by observation. The trade-off is physics "feel": without reading the code, board physics is matched by measurement (memory watching, video comparison), not transcribed. That's how most fan remakes work, and it's good enough to be recognisably SSX 3. If feel turns out to be wrong in a specific system later, targeted reading of that one function in Ghidra is still an option, but nothing depends on it.
+**Recommendation: Path C.** The data is reused as-is. Game logic is rebuilt from the executable where that's the clearest source (Ghidra, §5) and by observation elsewhere. The board physics so far was matched by measurement (memory watching, video comparison), and measurement stays the check on anything transcribed.
 
 Path A is worth one evening only if you want a literal "it runs in Bevy" demo; it doesn't feed the port.
 
@@ -55,8 +57,8 @@ Path A is worth one evening only if you want a literal "it runs in Bevy" demo; i
 
 Three tracks, in order of dependency:
 
-1. **Formats (Rust, no Bevy).** Crate `ssx3-formats`: parse every file type, with tests against real files. Hex editor + pattern files, community notes, and comparing similar files are the tools. No disassembly.
-2. **Observation (PCSX2).** Debugger memory view, RAM search (as cheat-finders do) for the player's position, velocity, boost, trick state; frame-by-frame video. This gives the numbers that gameplay is tuned to.
+1. **Formats (Rust, no Bevy).** Crate `ssx3-formats`: parse every file type, with tests against real files. Hex editor + pattern files, community notes, and comparing similar files are the tools; a loader in Ghidra when they run out.
+2. **Observation (PCSX2) and the code (Ghidra).** Debugger memory view, RAM search (as cheat-finders do) for the player's position, velocity, boost, trick state; frame-by-frame video. This gives the numbers that gameplay is tuned to. The game's own logic, read in Ghidra, gives the rules (state machines, tables, formulas); RAM confirms them.
 3. **Game (Bevy).** Native ECS systems: idiomatic Rust, a fixed-timestep schedule, original data loaded through custom `AssetLoader`s.
 
 **Legal hygiene:** the repo holds code and format notes only. No assets, no ISO, no extracted files. The player supplies their own disc; the extractor reads it.
@@ -139,7 +141,12 @@ Front end and menus from `.LUI`, events from `SCRIPTS`/`MISSIONS`, progression a
 
 **Setup to keep:** the bridge is `D:\_Other\Ghidra\mcp\bridge_mcp_ghidra.py`, run with its own venv (`.venv`, `mcp<2`), registered in Claude Code at user scope as `ghidra`. The global Python has `mcp` 2.x, which renamed the `FastMCP` API the bridge uses, so don't point the registration at global `py`. Ghidra must be open with the program in the CodeBrowser whenever the MCP is used; the bridge only forwards to the plugin on `127.0.0.1:8080`.
 
-**Where Ghidra fits in a no-decompilation port:** reading a *loader* to learn a file layout is allowed, and it's the fallback when hex work on a format stalls. Its result is a format spec in `docs/formats/`, written in our own words. Transcribing game logic (physics, tricks, AI) into Rust is not allowed; those systems are rebuilt by measurement (Phase 4). Never paste decompiled code into the repo.
+**Where Ghidra fits:** reading a *loader* to learn a file layout is the fallback when hex work on a format stalls; its result is a format spec in `docs/formats/`. **Game logic may be transcribed** (since 2026-10-04): physics, animation selection and blending, tricks, scoring, AI. The rules for it:
+- Rewrite it as idiomatic Rust in our own words and structure, with our names. Never paste decompiler output into the repo.
+- Record where it came from: a doc comment or `docs/` note with the function's address (`SLES_516.97`, PAL 1.0) and what it does, so the next reader can check it.
+- Constants and tables read from the code go into `Tuning`-style structs or data, documented like the measured ones, marked as read from the code.
+- Measurement stays the check: where RAM or video can confirm a transcribed rule, do it.
+- Decompile one function at a time, starting from strings, xrefs or a known address (token rules in AGENTS.md).
 
 **Ghidra write tools record findings only.** Renaming a function or adding a comment is fine when it records something learned, and an agent lists what it renamed in its report. Nothing else writes to `ghidra/`.
 
@@ -164,10 +171,10 @@ SSX3/
 
 ## 7. Risks
 
-- **Feel.** Without reading the physics code, matching feel is iterative tuning. Budget for it; it's where fan remakes succeed or fail.
+- **Feel.** Matching feel is iterative tuning, now helped by reading the code where it matters. Budget for it; it's where fan remakes succeed or fail.
 - **World format.** Phase 2 is the biggest unknown. If no community tool covers it and hex work stalls, the loader in Ghidra is the fallback.
 - **Scope.** A full SSX 3 (three peaks, the open mountain, events, progression, audio) is a multi-month to multi-year hobby project. A single playable peak is the realistic first milestone.
-- **Licensing.** EA owns SSX. Distribute code and docs only, never assets or binaries.
+- **Licensing.** EA owns SSX. Distribute code and docs only, never assets or binaries. Logic transcribed from the executable is more clearly derived from EA's code than measured behaviour is; keep that in mind before publishing the repo.
 
 ## 8. Running it autonomously
 
@@ -178,7 +185,7 @@ A long unattended agent run fits work with a test-checkable exit, and that's Pha
 **Rules for the run:**
 - Write only under `D:\Projects\Decomps\SSX3\` (the `crates/`, `docs/` and `extracted/` folders), apart from `cargo` and its caches. Read the ISOs; never modify them.
 - No asset bytes in the repo or in test fixtures (§3, Phase 1).
-- Ghidra per §5: loaders yes, game logic no, and no decompiled code in the repo.
+- Ghidra per §5: loaders and game logic may be read; rewrite in our own words, record the source address, no decompiled code in the repo.
 - Every format gets a spec in `docs/formats/` before or alongside its parser, citing the community source or the evidence (offsets, sample counts).
 - `cargo test` and `cargo clippy` pass at every stopping point.
 - Don't install system software (PCSX2, git): list it as a human step instead.

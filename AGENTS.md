@@ -19,7 +19,7 @@ The plan is [PLAN.md](PLAN.md); read the section you need, not the whole file. S
 
 Every agent on this project, including subagents, keeps token use down. The data here is huge (a 3.3 GB ISO, a 3.9 MB executable), and one careless call can fill the context.
 
-- **Ghidra:** always pass `limit`/`offset` on list calls and start small (`limit` 50 or less). Search by name or follow xrefs to the one function you need; never list or decompile in bulk. Decompile one function at a time, and only when hex work and community docs have run out (PLAN.md §5).
+- **Ghidra:** always pass `limit`/`offset` on list calls and start small (`limit` 50 or less). Search by name or follow xrefs to the one function you need; never list or decompile in bulk. Decompile one function at a time (PLAN.md §5: formats from data first; game logic may be transcribed, in our own words, with its source address).
 - **Binary data:** never dump whole files. Read headers and the byte ranges you are investigating (a few hundred bytes), and print summaries (counts, offsets, value ranges) instead of raw data.
 - **Program output:** cap it. Pipe long listings through `head`/`Select-Object -First`, write big results to a file and read only the part you need, and keep test and cargo output to failures.
 - **Files:** read by line range when you know where to look; search before reading.
