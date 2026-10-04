@@ -173,6 +173,9 @@ pub struct Brain {
     /// The side event's counter (`+0xE40`): ticks of the first push left,
     /// −1 once on the second.
     side: i32,
+    /// Ticks tumbling or riding 10 m or more off its path (`+0xE74`,
+    /// [`Brain::wants_reset`]).
+    off_count: u32,
 }
 
 /// The AI presets by grid slot (`ai_set_skill`, `0x10C4F8`): skill and trick
@@ -224,6 +227,7 @@ impl Brain {
             hold: false,
             used: [[0; 15]; 3],
             side: 0,
+            off_count: 0,
         };
         b.choose(paths, board, None);
         b
@@ -235,6 +239,7 @@ impl Brain {
         (self.jump, self.grab, self.rival, self.prepared) = (None, None, None, (0.0, 0.0));
         (self.tweak, self.uber, self.sloppy, self.first) = (false, false, false, false);
         self.strategy = Strategy::Cruise;
+        (self.off_count, self.side) = (0, 0);
         if !paths.is_empty() {
             self.choose(paths, board, None);
         }
@@ -704,6 +709,34 @@ impl Brain {
                 self.strategy = Strategy::Chase;
             }
         }
+    }
+
+    /// Its path's direction here (`Rider+0x4CC`: the skating push heads
+    /// along it).
+    pub fn path_dir(&self, paths: &[AiPath]) -> Vec3 {
+        paths.get(self.path).map_or(Vec3::X, |p| p.line.direction(self.s))
+    }
+
+    /// `ai_wants_reset` (`0x10D1A0`, from the riding and crash states'
+    /// controls): ticks tumbling, or riding on the snow 10 m or more from
+    /// its path (`+0x4C8`), count up (riding nearer, or in the air, clears
+    /// them); past 222, riding, with no rival, it presses `ResetPath`. (Its
+    /// rail and long-flight cases sit in branches the riding state never
+    /// reaches.)
+    pub fn wants_reset(&mut self, board: &Board) -> bool {
+        if board.crash.is_some_and(|c| matches!(c.phase, crate::crash::Phase::Air | crate::crash::Phase::Ground)) {
+            self.off_count += 1;
+            return false;
+        }
+        if board.crash.is_some() || board.rail.is_some() {
+            return false;
+        }
+        if !board.grounded {
+            self.off_count = 0;
+            return false;
+        }
+        self.off_count = if self.lateral >= 1000.0 { self.off_count + 1 } else { 0 };
+        self.off_count > 222 && self.rival.is_none()
     }
 
     /// `0x10C0A8`: tuck, fully below 30 km/h, else at 0.97 (none with skill

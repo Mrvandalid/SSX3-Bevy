@@ -132,7 +132,12 @@ impl Race {
                 r.board.time_scale = crate::lean::approach(r.board.time_scale, target, 0.000_833_33);
             }
             let dt = DT * r.board.time_scale;
-            r.board.line_dir = Some(self.course.line.direction(r.progress));
+            // The direction the skating push heads along (`+0x4CC`): an AI
+            // rider's path's, the player's the race line's.
+            r.board.line_dir = Some(match &r.control {
+                Control::Ai(brain) => brain.path_dir(&self.course.ai),
+                Control::Player => self.course.line.direction(r.progress),
+            });
             let (input, trick_input) = match &mut r.control {
                 Control::Player => {
                     let mut input = *player;
@@ -202,12 +207,18 @@ impl Race {
                 r.finished = Some(self.clock);
                 ev.finished.push(k);
             }
-            // Resets: a reset plane, 10 s in the air, stuck under 1.5 m/s for
-            // 3 s, or 40 m off the line for 2 s.
+            // Resets: a reset plane, the AI's own, and the port's: 10 s in
+            // the air, stuck under 1.5 m/s for 3 s, or 40 m off the line for
+            // 2 s.
             let b = &r.board;
             r.slow = if b.speed() < 150.0 && r.finished.is_none() { r.slow + DT } else { 0.0 };
             r.lost = if b.pos.distance(self.course.line.at(r.progress)) > 4000.0 { r.lost + DT } else { 0.0 };
             let touched = world.touches(b.pos + b.normal * 90.0, 50.0, RESET);
+            // The AI's own reset (`ai_wants_reset`).
+            let wants = match &mut r.control {
+                Control::Ai(brain) => brain.wants_reset(b),
+                Control::Player => false,
+            };
             // A crash that ends lying still goes back to the course where
             // the rider is (`0x116120`).
             if events.respawn {
@@ -220,7 +231,7 @@ impl Race {
                 (r.slow, r.lost) = (0.0, 0.0);
                 r.resets += 1;
                 ev.reset.push(k);
-            } else if touched || b.air_time > 10.0 || r.slow > 3.0 || r.lost > 2.0 {
+            } else if touched || wants || b.air_time > 10.0 || r.slow > 3.0 || r.lost > 2.0 {
                 // Further on each time it resets at the same place, so a gap
                 // the race line can't clear doesn't hold it.
                 let again = if (r.progress - r.last_reset.0).abs() < 5000.0 { r.last_reset.1 + 1 } else { 0 };
