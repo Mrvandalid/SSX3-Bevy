@@ -243,6 +243,12 @@ fn choose_clips(ride: Option<Res<Ride>>, mut riders: Query<(&RacerIndex, &mut Cl
                     c.start(Motion::Grind(grind), 0.23);
                 }
             }
+            // A wobble after a knock (state 3; `rivals::wobble_clip`).
+            _ if b.wobble.is_some() && b.crash.is_none() => {
+                let (anim, t) = b.wobble.unwrap_or_default();
+                let clip = ssx3_ride::rivals::wobble_clip(anim).0;
+                c.drive(0x8_0000 | clip as u32, clip, t, None, 0.1);
+            }
             (Some(grab), _, _, _, _, _) if !b.grounded => c.drive(0x1_0000 | grab.clip.clip as u32, grab.clip.clip, grab.time, None, 0.23),
             (None, Some(play), _, _, _, _) if state.air => {
                 let (clip, time, second) = play.clips(r.tricks.rotation.tilt());
@@ -260,7 +266,15 @@ fn choose_clips(ride: Option<Res<Ride>>, mut riders: Query<(&RacerIndex, &mut Cl
                 anim: b.lean.anim,
                 brake: b.brake.value,
                 mirror: b.stance(),
-                overlay: r.tricks.overlay.map(|o| (o.clip, o.time, o.weight)),
+                // A grab's layer-1 overlay; on the snow a punch or block
+                // (`rider_attack`), its hold on layer 0 over it.
+                overlay: r.tricks.overlay.map(|o| (o.clip, o.time, o.weight)).or(b.fight.map(|f| {
+                    let clip = |anim: u16| [0, 4, 2, 1, 5, 3][usize::from(anim.clamp(0x142, 0x147) - 0x142)];
+                    match f.hold {
+                        Some((anim, t)) => (clip(anim), t, 1.0),
+                        None => (clip(f.anim), f.time, 1.0),
+                    }
+                })),
                 grind: b.grind_lean.value,
                 press: match r.tricks.press.map(|p| p.clip()) {
                     Some(ssx3_ride::press::PressClip::Blend(_, v)) => v,
@@ -364,6 +378,9 @@ pub fn setup(
         r.board.goofy = ssx3_ride::board::goofy(name);
         r.board.character = ssx3_ride::board::character(name).unwrap_or(0);
     }
+    // The event's rival character punches everyone (`rivals::event_rival`).
+    let you = race.racers[0].board.character;
+    race.rival_character = ssx3_ride::rivals::course_code(&world, location).map(|c| ssx3_ride::rivals::event_rival(&c, you));
     let log = match &args.ride_log {
         Some(p) => {
             let mut f = std::io::BufWriter::new(std::fs::File::create(p).map_err(|e| format!("{p}: {e}"))?);

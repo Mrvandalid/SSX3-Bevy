@@ -58,7 +58,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         started.elapsed()
     );
     if race {
-        return run_race(&world, course, max_time);
+        return run_race(&world, course, location, max_time);
     }
     let mut out = match &csv {
         Some(p) => {
@@ -95,10 +95,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn run_race(world: &collide::CollisionWorld, course: line::Course, max_time: f32) -> Result<(), Box<dyn std::error::Error>> {
+fn run_race(world: &collide::CollisionWorld, course: line::Course, location: u8, max_time: f32) -> Result<(), Box<dyn std::error::Error>> {
     use ssx3_ride::race::Race;
     let started = std::time::Instant::now();
     let mut race = Race::new(world, course, Tuning::default(), 6, false, 3.0);
+    // The game's riders (the player's Zoe and its five AI), and the event's
+    // rival, who punches.
+    for (r, name) in race.racers.iter_mut().zip(["zoe", "mac", "kaori", "moby", "elise", "psymon"]) {
+        r.board.goofy = ssx3_ride::board::goofy(name);
+        r.board.character = ssx3_ride::board::character(name).unwrap_or(0);
+    }
+    race.rival_character = ssx3_ride::rivals::course_code(world, location).map(|c| ssx3_ride::rivals::event_rival(&c, 4));
     let mut wipeouts = [0; 6];
     while !race.over() && race.clock < max_time {
         let ev = race.step(world, &ssx3_ride::board::Input::default(), &ssx3_ride::trick::TrickInput::default());

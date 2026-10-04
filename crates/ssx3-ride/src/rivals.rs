@@ -1,0 +1,338 @@
+//! Riders against riders (`docs/code/rivals.md`): bumps between riders,
+//! punches and blocks with the shoulder buttons on the snow, the knocks they
+//! give and the wobble or crash that follows.
+
+use std::f32::consts::{PI, TAU};
+
+use glam::Vec3;
+
+use crate::board::Board;
+use crate::crash::{self, Axes};
+use crate::lean::approach;
+use crate::surface::STAT;
+
+/// The characters' weights (`character_weight`, `0x5303B0` + character ×
+/// 0x88): Moby, Kaori, Allegra, Mac, Zoe, Griff, Elise, Nate, Psymon, Viggo.
+pub const WEIGHTS: [f32; 10] = [75.0, 60.0, 60.0, 65.0, 65.0, 85.0, 70.0, 84.0, 75.0, 75.0];
+
+/// A rider's mass (`rider_mass`, `0x11FF98`): its weight × (1 + 1.5 × the
+/// stat) × (10 × boost + 1).
+pub fn mass(b: &Board) -> f32 {
+    WEIGHTS[b.character.min(9)] * (1.0 + 1.500_335 * STAT) * (b.boost * 10.0 + 1.0)
+}
+
+/// The event's rival character (`location_rival`, `0x145750`), by the peak
+/// of its course (the code's area: A and B peak 0, C and D peak 1, E peak 2):
+/// Mac, Nate, Psymon, or Griff, Zoe, Elise when that is the player's.
+pub fn event_rival(course: &str, player: usize) -> usize {
+    match course.as_bytes().first() {
+        Some(b'A' | b'B') => if player == 3 { 5 } else { 3 },
+        Some(b'C' | b'D') => if player == 7 { 4 } else { 7 },
+        Some(b'E') => if player == 8 { 6 } else { 8 },
+        _ => 3,
+    }
+}
+
+/// A location's course code ("ARA1"), from its splines' names
+/// (`spline_ARA1_RAIL_wood_1003`).
+pub fn course_code(world: &crate::collide::CollisionWorld, location: u8) -> Option<String> {
+    let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for r in world.rails.rails.iter().filter(|r| r.location == location) {
+        if let Some(code) = r.name.strip_prefix("spline_").and_then(|n| n.split('_').next()) {
+            *counts.entry(code).or_default() += 1;
+        }
+    }
+    counts.into_iter().max_by_key(|&(_, n)| n).map(|(c, _)| c.to_string())
+}
+
+/// The punch and block anims' frames and markers 0, 1, 2 (`rider_attack`):
+/// the block 0x142, the punches 0x143 and 0x144.
+fn shape(anim: u16) -> (u16, [u16; 3]) {
+    match anim {
+        0x142 => (13, [4, 5, 4]),
+        0x143 => (22, [8, 11, 5]),
+        _ => (24, [9, 12, 7]),
+    }
+}
+
+/// A punch or block on the rider's layer 1 (`rider_attack`, `0x1163B0`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fight {
+    /// The block 0x142 or a punch 0x143/0x144, seconds into it, and held
+    /// there (its rate 0) while wound up or blocking.
+    pub anim: u16,
+    pub time: f32,
+    pub frozen: bool,
+    /// Over it on layer 0 while held: the held block 0x145 or a wind-up
+    /// 0x146/0x147, and seconds into it.
+    pub hold: Option<(u16, f32)>,
+    /// The punch's power (`+0x350`, 0–1) and its side: the left punch
+    /// (`+0x340` = −the side axis), else the right.
+    pub power: f32,
+    pub left: bool,
+}
+
+impl Fight {
+    fn passed(&self, k: usize) -> bool {
+        self.time >= f32::from(shape(self.anim).1[k]) / 30.0
+    }
+
+    /// A punch between its markers 0 and 1: it lands.
+    pub fn hitting(&self) -> bool {
+        self.anim != 0x142 && self.passed(0) && !self.passed(1)
+    }
+
+    /// The block between its markers 0 and 1.
+    pub fn blocking(&self) -> bool {
+        self.anim == 0x142 && self.passed(0) && !self.passed(1)
+    }
+
+    /// A punch (category 0xD), at any point.
+    pub fn punching(&self) -> bool {
+        self.anim != 0x142
+    }
+}
+
+/// A step of the punches and blocks (`rider_attack`): `left` and `right`
+/// the attack buttons (L1/L2, R1/R2), on the snow.
+pub fn fight_step(board: &mut Board, left: bool, right: bool, dt: f32) {
+    let flag = board.stance();
+    if let Some(mut f) = board.fight.take() {
+        let was = f.time;
+        if !f.frozen {
+            f.time += dt;
+        }
+        if let Some((_, t)) = &mut f.hold {
+            *t += dt;
+        }
+        let (frames, m) = shape(f.anim);
+        let m2 = f32::from(m[2]) / 30.0;
+        let just_m2 = was < m2 && f.time >= m2;
+        if f.anim == 0x142 {
+            if !(left && right) {
+                (f.frozen, f.hold) = (false, None);
+            } else if just_m2 {
+                (f.frozen, f.hold) = (true, Some((0x145, 0.0)));
+            }
+        } else {
+            let held = (right && !left && !f.left) || (left && !right && f.left);
+            if held {
+                if just_m2 {
+                    (f.frozen, f.hold) = (true, Some((if f.anim == 0x143 { 0x146 } else { 0x147 }, 0.0)));
+                }
+                if f.hold.is_some() {
+                    f.power = approach(f.power, 1.0, 0.011_111 * dt * 60.0);
+                }
+            } else {
+                (f.frozen, f.hold) = (false, None);
+            }
+        }
+        if f.frozen || f.time < f32::from(frames - 1) / 30.0 {
+            board.fight = Some(f);
+        }
+    }
+    let f = board.fight;
+    if left != right {
+        if f.is_some_and(|f| f.blocking() || f.punching() && !f.passed(1)) {
+            return;
+        }
+        // The right button punches right (0x143), the left left (0x144),
+        // swapped with the stance flag.
+        let anim = if right != flag { 0x143 } else { 0x144 };
+        board.fight = Some(Fight { anim, time: 0.0, frozen: false, hold: None, power: 0.0, left });
+    } else if left && right {
+        if f.is_some_and(|f| f.hitting() || f.anim == 0x142 && !f.passed(1)) {
+            return;
+        }
+        board.fight = Some(Fight { anim: 0x142, time: 0.0, frozen: false, hold: None, power: 0.0, left: false });
+    }
+}
+
+/// The wobble's anims (state 3): (anim, clip, frames). 0x37 knocked from
+/// ahead, 0x38 from behind, 0x39/0x3B from the sides, 0x3A/0x3C stumbling.
+pub fn wobble_clip(anim: u16) -> (usize, u16) {
+    let i = usize::from(anim.clamp(0x37, 0x3C) - 0x37);
+    (204 + i, [16, 16, 16, 24, 16, 16][i])
+}
+
+/// A knock (`rider_knock`, `0x107E70`): the impulse `p` (cm/s, held within
+/// ±555.6) along `dir`; from 40 the rider wobbles, beyond 600 it crashes.
+/// `rand` stands in for the game's. Returns whether it crashed.
+pub fn knock(board: &mut Board, p: f32, dir: Vec3, by: Option<usize>, rand: u32) -> bool {
+    let mut size = p.abs();
+    let push = dir * p.clamp(-555.556, 555.556);
+    if board.grounded {
+        board.vel += push - board.normal * push.dot(board.normal);
+    } else {
+        board.vel += push;
+        if dir.dot(Vec3::Z) * p > 0.0 {
+            size = 0.0;
+        }
+    }
+    if board.crash.is_some() || size < 39.9953 {
+        return false;
+    }
+    board.hit_by = by;
+    // The push's direction, as a wall's normal faces the rider it pushes.
+    let n = dir * p.signum();
+    if size <= 599.974 {
+        bump(board, n, size, rand);
+        return false;
+    }
+    let axes = Axes::drawn(board.heading, board.normal, 0.0, 0.0);
+    let hit = crash::Hit { normal: n, into: f32::INFINITY, height: 90.0 };
+    let anim = crash::wall_anim(&axes, &hit, board.speed(), false, crash::Grabbing::No, rand).unwrap_or(0x148);
+    board.start_crash(anim);
+    true
+}
+
+/// The wobble (`rider_bump`, `0x108388`), only on the snow or a rail: by
+/// where the knock came from; from the side, slow into it but riding fast
+/// off a rail, a stumble that kicks the ground spin.
+fn bump(board: &mut Board, n: Vec3, into: f32, rand: u32) {
+    if !board.grounded || board.press != 0 {
+        return;
+    }
+    let fwd = board.heading;
+    let anim = if n.dot(fwd) > std::f32::consts::FRAC_1_SQRT_2 {
+        0x37
+    } else if n.dot(fwd) < -std::f32::consts::FRAC_1_SQRT_2 {
+        0x38
+    } else {
+        let side = fwd.cross(board.normal);
+        let s = if board.stance() { -n.dot(side) } else { n.dot(side) };
+        if into < 1111.11 && board.speed() > 1388.89 && board.rail.is_none() {
+            let spin = board.ground_spin;
+            if spin.abs() < TAU {
+                let k = if spin < 0.0 { -((rand % 3) as f32) } else if spin > 0.0 { (rand % 3) as f32 } else { (rand % 5) as f32 - 2.0 };
+                board.ground_spin = spin + k * PI;
+            }
+            if s < 0.0 { 0x3A } else { 0x3C }
+        } else if s < 0.0 {
+            0x39
+        } else {
+            0x3B
+        }
+    };
+    board.wobble = Some((anim, 0.0));
+}
+
+/// Two riders' contact (`rider_contact`, `0x107888`), once a tick: bodies
+/// overlapping push apart and, at most every 3 ticks, trade a knock along
+/// the contact; a punch in its window knocks a rider beside it on its side
+/// unless that one blocks. `cool` holds the pair's last bump and the two
+/// last punches (ticks to wait).
+pub struct Pair<'a> {
+    pub a: &'a mut Board,
+    pub b: &'a mut Board,
+    pub ia: usize,
+    pub ib: usize,
+    pub cool: &'a mut [u32; 3],
+}
+
+/// The body sphere: its centre this far above the feet and its radius (cm).
+const BODY_HEIGHT: f32 = 90.0;
+const BODY_RADIUS: f32 = 35.0;
+
+pub fn contact(p: Pair, rand: u32) {
+    let Pair { a, b, ia, ib, cool } = p;
+    for c in cool.iter_mut() {
+        *c = c.saturating_sub(1);
+    }
+    let (ca, cb) = (a.pos + a.normal * BODY_HEIGHT, b.pos + b.normal * BODY_HEIGHT);
+    let d = cb - ca;
+    let dist = d.length();
+    if dist < 2.0 * BODY_RADIUS && dist > 1e-3 {
+        let n = d / dist;
+        let push = n * (2.0 * BODY_RADIUS - dist);
+        let flat = |v: Vec3, board: &Board| if board.grounded { v - board.normal * v.dot(board.normal) } else { v };
+        a.pos += flat(push * -0.55, a);
+        b.pos += flat(push * 0.55, b);
+        if cool[0] == 0 {
+            let (ma, mb) = (mass(a), mass(b));
+            let k = (b.vel.dot(n) - a.vel.dot(n)) / (ma + mb);
+            knock(a, mb * k, n, Some(ib), rand);
+            knock(b, -ma * k, n, Some(ia), rand.rotate_left(7));
+            cool[0] = 3;
+        }
+    }
+    let [_, ref mut cab, ref mut cba] = *cool;
+    punch(a, b, ia, cab, rand.rotate_left(13));
+    punch(b, a, ib, cba, rand.rotate_left(17));
+}
+
+/// A punch in its window landing (`rider_contact`, its attack part): on a
+/// rider 150 cm or nearer on the punch's side, not blocking, a knock of
+/// (1 + 3 × the stat) × (power + 0.5) × 600 toward it (half the attacker's
+/// travel when moving).
+fn punch(attacker: &Board, victim: &mut Board, i_att: usize, cool: &mut u32, rand: u32) {
+    let Some(f) = attacker.fight.filter(|f| f.hitting()) else { return };
+    if *cool > 0 || victim.fight.is_some_and(|f| f.blocking()) {
+        return;
+    }
+    let to = victim.pos - attacker.pos;
+    let len = to.length();
+    if !(0.001..=150.0).contains(&len) {
+        return;
+    }
+    let side = attacker.heading.cross(attacker.normal);
+    let dir = if f.left { -side } else { side };
+    let mut along = to / len;
+    if along.dot(dir) <= 0.0 {
+        return;
+    }
+    let speed = attacker.vel.length();
+    if speed > 0.001 {
+        along = along * 0.5 + attacker.vel / speed * 0.5;
+    }
+    let impulse = (3.0001 * STAT + 1.0) * (f.power + 0.5) * 599.974;
+    knock(victim, impulse, along, Some(i_att), rand);
+    *cool = 3;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tap_punches_and_holding_winds_it_up() {
+        let w = {
+            let h = 100_000.0;
+            let mut b = crate::collide::Builder::default();
+            b.add_mesh(&[Vec3::new(-h, -h, 0.0), Vec3::new(h, -h, 0.0), Vec3::new(h, h, 0.0), Vec3::new(-h, h, 0.0)], None, [[0, 1, 2], [0, 2, 3]], 0, 0, 0);
+            b.build(2000.0)
+        };
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        fight_step(&mut b, false, true, 1.0 / 60.0);
+        let mut window = false;
+        for _ in 0..50 {
+            fight_step(&mut b, false, false, 1.0 / 60.0);
+            window |= b.fight.is_some_and(|f| f.hitting());
+        }
+        assert!(window && b.fight.is_none());
+        // Held, it winds up and powers up.
+        fight_step(&mut b, true, false, 1.0 / 60.0);
+        for _ in 0..90 {
+            fight_step(&mut b, true, false, 1.0 / 60.0);
+        }
+        let f = b.fight.expect("still winding up");
+        assert!(f.frozen && f.power > 0.8, "{f:?}");
+    }
+
+    #[test]
+    fn a_hard_knock_crashes_and_a_soft_one_wobbles() {
+        let w = {
+            let h = 100_000.0;
+            let mut b = crate::collide::Builder::default();
+            b.add_mesh(&[Vec3::new(-h, -h, 0.0), Vec3::new(h, -h, 0.0), Vec3::new(h, h, 0.0), Vec3::new(-h, h, 0.0)], None, [[0, 1, 2], [0, 2, 3]], 0, 0, 0);
+            b.build(2000.0)
+        };
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        b.vel = Vec3::X * 1000.0;
+        assert!(!knock(&mut b, 300.0, Vec3::Y, Some(1), 0));
+        assert!(b.wobble.is_some() && b.crash.is_none());
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        assert!(knock(&mut b, 900.0, Vec3::Y, Some(1), 0));
+        assert!(b.crash.is_some() && b.hit_by == Some(1));
+    }
+}

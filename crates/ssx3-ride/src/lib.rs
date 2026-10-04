@@ -13,6 +13,7 @@ pub mod line;
 pub mod press;
 pub mod race;
 pub mod rail;
+pub mod rivals;
 pub mod surface;
 pub mod sim;
 pub mod trick;

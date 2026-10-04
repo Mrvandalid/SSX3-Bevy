@@ -13,7 +13,8 @@ use crate::collide::{CollisionWorld, RESET};
 use crate::ai::Brain;
 use crate::line::Course;
 use crate::sim::DT;
-use crate::trick::{Landing, TrickInput, TrickTuning, Tricks};
+use crate::trick::{Landing, TrickInput, TrickTuning, Tricks, L1, L2, R1, R2};
+use crate::ai;
 
 /// The AI's tricks in the air: the spin and flip held as the game's AI
 /// holds them ([`Brain::air`]); and, not the game's (its grab choice,
@@ -60,6 +61,13 @@ pub struct Race {
     pub racers: Vec<Racer>,
     /// Seconds since the start; negative during the countdown.
     pub clock: f32,
+    /// The event's rival character (`crate::rivals::event_rival`): the AI
+    /// rider who punches everyone.
+    pub rival_character: Option<usize>,
+    /// Per pair of racers, the ticks before they may bump and punch again
+    /// (`crate::rivals::contact`); and the race's random numbers.
+    cool: Vec<[u32; 3]>,
+    rng: u32,
 }
 
 /// What happened to whom during a step.
@@ -86,7 +94,7 @@ impl Race {
             let control = if player && k == 0 { Control::Player } else { Control::Ai(Brain::new(&course.ai, &board, k as u32)) };
             racers.push(Racer { board, control, progress: 0.0, finished: None, resets: 0, tricks: Tricks::default(), slow: 0.0, lost: 0.0, last_reset: (f32::NEG_INFINITY, 0) });
         }
-        Race { course, tuning, trick_tuning: TrickTuning::default(), racers, clock: -countdown }
+        Race { course, tuning, trick_tuning: TrickTuning::default(), racers, clock: -countdown, rival_character: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rng: 0x2545_F491 }
     }
 
     /// Advances one step (`DT`). `player` and `tricks` drive the player's racer.
@@ -106,6 +114,13 @@ impl Race {
             }
         }
         let finish = self.course.finish;
+        // The riders as the AI sees them (`Rider+0x00` rows).
+        let riders: Vec<Option<ai::Rider>> = self
+            .racers
+            .iter()
+            .map(|r| Some(ai::Rider { pos: r.board.pos, vel: r.board.vel, player: matches!(r.control, Control::Player), punching: r.board.fight.is_some_and(|f| f.punching()), down: r.board.crash.is_some() }))
+            .collect();
+        let rival = self.rival_character;
         for (k, r) in self.racers.iter_mut().enumerate() {
             let (input, trick_input) = match &mut r.control {
                 Control::Player => {
@@ -116,7 +131,10 @@ impl Race {
                 }
                 Control::Ai(brain) => {
                     // The game's AI (`crate::ai`); its boost is paid for from the meter.
-                    let (mut input, mut trick_input) = brain.input(&self.course.ai, &r.board);
+                    let line_dir = self.course.line.direction(r.progress);
+                    let off_line = r.board.pos.distance(self.course.line.at(r.progress));
+                    let around = ai::Around { me: k, riders: &riders, line_dir, off_line, hit_by: r.board.hit_by, aggressive: rival == Some(r.board.character) };
+                    let (mut input, mut trick_input) = brain.input_around(&self.course.ai, &r.board, &around);
                     input.boost = input.boost && r.board.grounded && r.tricks.boost(&self.trick_tuning, DT);
                     if r.finished.is_some() {
                         // Past the finish: coast to a stop.
@@ -147,6 +165,12 @@ impl Race {
                 (true, 0.0) => crate::board::boost_strength(r.tricks.meter),
                 (true, b) => b,
             };
+            // Punches and blocks with the shoulder buttons, on the snow in the
+            // riding states (`rider_attack`).
+            let b = &r.board;
+            let fighting = b.grounded && b.rail.is_none() && b.crash.is_none() && b.press == 0 && b.wobble.is_none();
+            let (left, right) = if fighting { (trick_input.grabs & (L1 | L2) != 0, trick_input.grabs & (R1 | R2) != 0) } else { (false, false) };
+            crate::rivals::fight_step(&mut r.board, left, right, DT);
             let events = r.board.step(&input, world, &self.tuning, DT);
             if let Some(landing) = r.tricks.step(&mut r.board, &events, &trick_input, &self.trick_tuning, DT) {
                 ev.landings.push((k, landing));
@@ -187,6 +211,19 @@ impl Race {
                 (r.slow, r.lost) = (0.0, 0.0);
                 r.resets += 1;
                 ev.reset.push(k);
+            }
+        }
+        // Riders against riders (`rider_contact`): bumps and punches, each
+        // pair once a tick.
+        let n = self.racers.len();
+        let mut pair = 0;
+        for i in 0..n {
+            for j in i + 1..n {
+                self.rng = self.rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let (lo, hi) = self.racers.split_at_mut(j);
+                let p = crate::rivals::Pair { a: &mut lo[i].board, b: &mut hi[0].board, ia: i, ib: j, cool: &mut self.cool[pair] };
+                crate::rivals::contact(p, self.rng >> 8);
+                pair += 1;
             }
         }
         ev

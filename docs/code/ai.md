@@ -34,7 +34,7 @@ On Snow Jam (location 8) the 129 AI paths carry 103 jump events, 65 speed events
 | Jump | `0x1009E0` | Steers to the target. A jump event within 300 cm (`0x10B980`) gives the desired speed; once its start is passed (and the stick isn't at full lock), it plans the jump (`0x10BFA8`) and presses the crouch (0xC000). Otherwise below the desired speed − 138.9 cm/s it tucks and boosts (`0x10C140`); above it + 138.9 it brakes fully. With no jump event, it switches to cruise. |
 | Cruise | `0x100680` | Steers to the target. A speed event within 600 cm (`0x10BB18`) gives the desired speed: above it + 138.9, once started, a full brake; below it − 138.9, a tuck (`0x10C0A8`), or a tuck and boost once started. Otherwise a side event (`0x10BBF8`), or a plain tuck, and a boost when the meter is at 0.9 or more, `+0x2F0` is running and the skill is above 50. A jump event ahead switches to the jump strategy; a rival nearby (`0x10BD10`) to chase or the fourth strategy. |
 | Chase | `0x100F88` | Races the rider `+0xE70`: well off the line to it, it steers along its path and, slower than the rival, tucks and boosts; nearly lined up behind a slower rival, it switches path (to overtake) and tucks. |
-| (fourth) | `0x100B90` | Not read. |
+| Revenge (the fourth) | `0x100B90` | Takes revenge on the rider who last hit it: aims 300 cm ahead of it along its travel ([rivals.md](rivals.md)). |
 
 **Steering** (`ai_steer`, `0x100348`): toward the target pulled a tenth of the way back to the path (`0x100610`), the angle to it in the board's frame (its forward and side), × 6.2897; under 0.02 nothing, at most 0.98. Written to the lean field of the pad.
 
@@ -75,7 +75,8 @@ On Snow Jam (location 8) the 129 AI paths carry 103 jump events, 65 speed events
 | `0x10B250` | `ai_air` | read | Above. |
 | `0x10B0E8` | `ai_air_rotation` | read | Above. |
 | `0x10CAD8` | `ai_choose_grab` | skim | The grab choice: three kinds (`0x10C258`/`0x10CF68`, `0x10C320`/`0x10CD20`, `0x10C3B8`/`0x10CBE0`), only with T > 0.75. |
-| `0x10BD10`, `0x100B90`, `0x10D1A0`, `0x10DBF0`, `0x10DA10`, `0x10C1D0` | — | to read | Rivals, the fourth strategy, the trick and grab decisions, the trick choice. |
+| `0x10BD10`, `0x100B90`, `0x10D1A0`, `0x10DBF0`, `0x10DA10` | `ai_rival`, `ai_strategy_revenge`, `ai_wants_reset`, `ai_attack`, `ai_block` | read | Rivals, revenge, the AI's own reset, punches and blocks: [rivals.md](rivals.md). |
+| `0x10C1D0` | — | to read | The trick choice. |
 
 ## In the port
 

@@ -13,6 +13,7 @@ A catalogue of what the executable does, read in Ghidra (PLAN.md §5): one entry
 - [ai.md](ai.md): the AI riders: paths, events, strategies, steering.
 - [crash.md](crash.md): wipeouts: what starts them, the crash state, the tumble.
 - [presses.md](presses.md): nose and tail presses, pivots, butters.
+- [rivals.md](rivals.md): riders against riders: bumps, punches, knocks, the AI's rivals.
 - [rails.md](rails.md): catching rails, the grind state, the rail step.
 - [physics.md](physics.md): the board physics: the ground and air steps, the speed cap, the surface records, rider stats.
 

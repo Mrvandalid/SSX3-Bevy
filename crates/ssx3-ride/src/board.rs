@@ -179,6 +179,12 @@ pub struct Board {
     /// go meanwhile.
     pub press: u8,
     pub press_lean: f32,
+    /// A punch or block (`crate::rivals`), a wobble after a knock (state 3:
+    /// its anim and seconds into it), and the rider who last hit this one
+    /// (`Rider+0xF8`).
+    pub fight: Option<crate::rivals::Fight>,
+    pub wobble: Option<(u16, f32)>,
+    pub hit_by: Option<usize>,
     /// The rider's own stance, goofy or regular (`Rider+0x324`, from the
     /// character, [`goofy`]), and riding switch, turned from it (`Rider+0x320`
     /// ≠ `+0x324`): the board's nose is its tail.
@@ -278,6 +284,9 @@ impl Board {
             rail_block: false,
             press: 0,
             press_lean: 0.5,
+            fight: None,
+            wobble: None,
+            hit_by: None,
             jump_held: false,
             lock: 0.0,
             push: 0.0,
@@ -392,6 +401,7 @@ impl Board {
     /// lean, crouch, brake, boost and ground spin let go.
     pub fn start_crash(&mut self, anim: u16) {
         self.leave_rail();
+        (self.fight, self.wobble) = (None, None);
         self.crash = Some(Crash::new(anim));
         self.lean = Lean::default();
         self.crouch = Smoothed::default();
@@ -530,6 +540,13 @@ impl Board {
         self.balance.step();
         self.grind_lean.step();
         self.reach.step();
+        // The wobble plays out (state 3), then riding again.
+        if let Some((anim, t)) = &mut self.wobble {
+            *t += dt;
+            if *t >= f32::from(crate::rivals::wobble_clip(*anim).1 - 1) / 30.0 {
+                self.wobble = None;
+            }
+        }
         if let Some(g) = self.rail {
             let ev = self.grind(g, input, world, dt);
             self.jump_held = input.jump;
@@ -546,11 +563,19 @@ impl Board {
                 fwd = -fwd;
             }
             // During a press the lean is held in and there's no crouch or
-            // brake (`state_press`).
+            // brake (`state_press`); wobbling (state 3) neither, and the lean
+            // follows the stick the way the board travels.
             let pressing = self.press != 0;
-            let steer = if pressing { steer.clamp(-self.press_lean, self.press_lean) } else { steer };
-            self.lean.ride(steer, self.vel.length(), input.jump && !pressing);
-            if pressing {
+            let wobbling = self.wobble.is_some();
+            let steer = if pressing {
+                steer.clamp(-self.press_lean, self.press_lean)
+            } else if wobbling && self.vel.dot(fwd) < 0.0 {
+                -steer
+            } else {
+                steer
+            };
+            self.lean.ride(steer, self.vel.length(), input.jump && !pressing && !wobbling);
+            if pressing || wobbling {
                 self.aim_crouch_and_brake(0.0, 0.0, false);
             } else {
                 self.aim_crouch_and_brake(if input.jump { 1.0 } else { input.tuck.clamp(0.0, 1.0) }, input.brake.clamp(0.0, 1.0), self.vel.dot(fwd) < 0.0);
@@ -649,6 +674,8 @@ impl Board {
                 self.heading = Quat::from_axis_angle(n, turn) * fwd;
             }
 
+            // No jump while wobbling.
+            let input = &if wobbling { Input { jump: false, ..*input } } else { *input };
             // Ollie: crouch while held, jump on release (`rider_ollie`): the
             // kick along the normal tipped forward, then the speed cap, then
             // the penalty for jumping soon after touching down.
