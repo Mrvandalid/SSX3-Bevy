@@ -86,7 +86,7 @@ On Snow Jam the game's record is 2:57 (177 s); you took 3:06 with boost and tric
 
 ## 5. Tricks
 
-**Controls**, from the game's control map (`DATA/CONFIG/INPUT.MAP`, `docs/code/tricks.md`): hold Cross to crouch and hold a D-pad direction with it to prepare a spin (left/right) or a flip (up front, down back); the shoulder buttons grab, each of the 15 combinations its own grab (L1 Method, L2 Mute, R1 Stalefish, R2 Indy, … all four Shifty); Square boosts on the ground and tweaks in the air (with the trick level up, the grab's Uber); the stick forward tucks, back brakes. In the game's map the D-pad also steers, tucks and brakes while cruising (the stick's maximum); the port keeps the D-pad for tricks.
+**Controls**, from the game's control map (`DATA/CONFIG/INPUT.MAP`, `docs/code/tricks.md`): hold Cross to crouch and hold a D-pad direction with it to prepare a spin (left/right) or a flip (up front, down back); the shoulder buttons grab, each of the 15 combinations its own grab (L1 Method, L2 Mute, R1 Stalefish, R2 Indy, … all four Shifty); Square boosts on the ground and tweaks in the air (with the trick level up, the grab's Uber); the stick forward tucks, back brakes. While cruising the D-pad also steers, tucks and brakes (whichever of it and the stick is pushed further); while crouching only the stick turns, and the D-pad prepares tricks. The port does the same.
 
 **Scoring and the meter** are the game's (`docs/code/tricks.md`): a 180 is 500 points and a flip 1,800, a grab its table's points plus its rate while held, milestones for air time and long grabs, rails by length; the meter gains the points / 10,000, and the same trick landed again among the last ten scores and fills less.
 
