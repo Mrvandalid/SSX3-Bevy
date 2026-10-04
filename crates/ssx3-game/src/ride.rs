@@ -2,11 +2,15 @@
 //! riders start from the grid after a countdown; `ssx3-ride` steps everyone at
 //! 60 Hz, with a chase camera and your place, time and speed on screen.
 //!
-//! Keys: A/D or Left/Right steer (spin in the air), S/Down brake, Space crouch
-//! and jump, Shift boost (it takes adrenaline, which tricks give), Q/E/1/3
-//! grab, R back to the line, T autopilot on/off, C chase/fly camera. A
-//! gamepad's left stick steers and brakes; South jumps, East boosts (Cross and
-//! Circle on a PS2 pad, as in the original), the shoulder buttons grab.
+//! Keys: WASD are the left stick (A/D steer, S brakes), the arrow keys the
+//! D-pad, Space crouches and jumps, Shift boosts (it takes adrenaline, which
+//! tricks give), R back to the line, T autopilot on/off, C chase/fly camera.
+//! Tricks as in the original (`ssx3_ride::trick`): hold a D-pad direction while
+//! crouching to prepare a spin (left/right) or a flip (up front, down back) and
+//! keep it held in the air; Q/1/E/3 are L1/L2/R1/R2 and grab, and Shift in the
+//! air tweaks (an Uber with a full meter). On a gamepad the left stick steers
+//! and brakes, the D-pad only does tricks, South jumps, East boosts and tweaks
+//! (Cross and Circle on a PS2 pad), and the shoulder buttons grab.
 //!
 //! The riders play [`RIDING_CLIP`] unless `--clip` names another.
 
@@ -19,7 +23,7 @@ use ssx3_ride::collide::{self, CollisionWorld};
 use ssx3_ride::line::Autopilot;
 use ssx3_ride::race::Race;
 use ssx3_ride::sim::{self, Sample};
-use ssx3_ride::trick::{Landing, TrickInput};
+use ssx3_ride::trick::{L1, L2, Landing, R1, R2, TrickInput, Tricks};
 
 use crate::Args;
 use crate::flycam::FlyCam;
@@ -164,17 +168,25 @@ pub fn chase_cam(feet: Vec3, facing: Vec3) -> (ChaseCam, Transform) {
 }
 
 fn read_input(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, mut input: ResMut<PadInput>) {
-    let key = |a: KeyCode, b: KeyCode| if keys.pressed(a) || keys.pressed(b) { 1.0 } else { 0.0 };
+    let key = |k: KeyCode| f32::from(u8::from(keys.pressed(k)));
     let mut i = Input {
-        steer: key(KeyCode::KeyD, KeyCode::ArrowRight) - key(KeyCode::KeyA, KeyCode::ArrowLeft),
-        tuck: key(KeyCode::KeyW, KeyCode::ArrowUp),
-        brake: key(KeyCode::KeyS, KeyCode::ArrowDown),
+        steer: key(KeyCode::KeyD) - key(KeyCode::KeyA),
+        tuck: key(KeyCode::KeyW),
+        brake: key(KeyCode::KeyS),
         jump: keys.pressed(KeyCode::Space),
         boost: keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight),
     };
-    let mut grab = [KeyCode::KeyQ, KeyCode::KeyE, KeyCode::Digit1, KeyCode::Digit3].iter().any(|&k| keys.pressed(k));
+    // The D-pad is its own input, for tricks only; the stick steers.
+    let mut dpad = Vec2::new(key(KeyCode::ArrowRight) - key(KeyCode::ArrowLeft), key(KeyCode::ArrowUp) - key(KeyCode::ArrowDown));
+    let mut grabs = [(KeyCode::KeyQ, L1), (KeyCode::Digit1, L2), (KeyCode::KeyE, R1), (KeyCode::Digit3, R2)]
+        .iter()
+        .filter(|(k, _)| keys.pressed(*k))
+        .fold(0, |m, (_, b)| m | b);
     for pad in &pads {
-        grab |= [GamepadButton::LeftTrigger, GamepadButton::RightTrigger, GamepadButton::LeftTrigger2, GamepadButton::RightTrigger2].iter().any(|&b| pad.pressed(b));
+        let shoulders = [(GamepadButton::LeftTrigger, L1), (GamepadButton::LeftTrigger2, L2), (GamepadButton::RightTrigger, R1), (GamepadButton::RightTrigger2, R2)];
+        grabs |= shoulders.iter().filter(|(b, _)| pad.pressed(*b)).fold(0, |m, (_, b)| m | b);
+        let button = |b: GamepadButton| f32::from(u8::from(pad.pressed(b)));
+        dpad += Vec2::new(button(GamepadButton::DPadRight) - button(GamepadButton::DPadLeft), button(GamepadButton::DPadUp) - button(GamepadButton::DPadDown));
         let stick = pad.left_stick();
         i.steer = (i.steer + stick.x).clamp(-1.0, 1.0);
         i.tuck = i.tuck.max(stick.y);
@@ -183,7 +195,7 @@ fn read_input(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, mut input:
         i.boost |= pad.pressed(GamepadButton::East);
     }
     input.0 = i;
-    input.1 = TrickInput { spin: i.steer, grab };
+    input.1 = TrickInput { spin: dpad.x, flip: dpad.y, grabs, tweak: i.boost };
 }
 
 /// Puts your rider back on the line where you've got to.
@@ -278,8 +290,7 @@ fn place_visuals(
     for (root, rider, index) in &riders {
         let (feet, nose, up) = pose(&ride, index.0, alpha);
         let nose = (nose - up * nose.dot(up)).normalize_or(nose);
-        // A spin turns the drawn rider, not the physics (`ssx3_ride::trick`).
-        let nose = Quat::from_axis_angle(up, ride.race.racers[index.0].tricks.spin) * nose;
+        let (feet, nose, up) = trick_frame(feet, nose, up, &ride.race.racers[index.0].tricks);
         // Model space is cm with Z up. In the riding clips the left foot leads
         // along +Y (`ssx3-extract rider-stances`), so +Y is the nose and the
         // rider faces +X, the toe side of a regular stance.
@@ -296,11 +307,23 @@ fn place_visuals(
     for (board, index) in &boards {
         let (feet, nose, up) = pose(&ride, index.0, alpha);
         let nose = (nose - up * nose.dot(up)).normalize_or(nose);
-        let nose = Quat::from_axis_angle(up, ride.race.racers[index.0].tricks.spin) * nose;
+        let (feet, nose, up) = trick_frame(feet, nose, up, &ride.race.racers[index.0].tricks);
         if let Ok(mut t) = transforms.get_mut(board) {
             *t = Transform::from_translation(feet).with_rotation(Quat::from_mat3(&Mat3::from_cols(nose, up, nose.cross(up))));
         }
     }
+}
+
+/// Spins and flips turn the drawn rider and board, not the physics
+/// (`ssx3_ride::trick`): the spin about the board's up axis, then the flip
+/// about the spun side axis (nose down for a front flip) through the rider's
+/// middle, so the feet swing round it.
+fn trick_frame(feet: Vec3, nose: Vec3, up: Vec3, tricks: &Tricks) -> (Vec3, Vec3, Vec3) {
+    const MIDDLE: f32 = 0.8;
+    let nose = Quat::from_axis_angle(up, tricks.spin) * nose;
+    let flip = Quat::from_axis_angle(nose.cross(up).normalize_or(Vec3::X), -tricks.flip);
+    let middle = feet + up * MIDDLE;
+    (middle - flip * up * MIDDLE, flip * nose, flip * up)
 }
 
 fn chase_camera(time: Res<Time>, fixed: Res<Time<Fixed>>, ride: Option<Res<Ride>>, mut cams: Query<(&mut ChaseCam, &mut Transform)>) {

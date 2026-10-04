@@ -123,7 +123,8 @@ impl Race {
             let (input, trick_input) = match &mut r.control {
                 Control::Player => {
                     let mut input = *player;
-                    input.boost = input.boost && r.tricks.boost(&self.trick_tuning, DT);
+                    // Boost works on the ground; in the air the button tweaks grabs.
+                    input.boost = input.boost && r.board.grounded && r.tricks.boost(&self.trick_tuning, DT);
                     (input, *tricks)
                 }
                 Control::Ai(pilot) => {

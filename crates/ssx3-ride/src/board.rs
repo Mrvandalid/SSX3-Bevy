@@ -133,7 +133,8 @@ impl Default for Tuning {
 /// One step's controls. `steer` and `tuck`/`brake` are analogue.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Input {
-    /// −1 (left) to 1 (right). In the air, spins.
+    /// −1 (left) to 1 (right). The stick: it doesn't spin in the air (spins
+    /// come from the D-pad, `crate::trick`).
     pub steer: f32,
     /// 0 to 1: crouch for speed.
     pub tuck: f32,
