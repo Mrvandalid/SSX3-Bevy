@@ -10,6 +10,7 @@ pub mod gs;
 pub mod iso;
 pub mod loc;
 pub mod refpack;
+pub mod rider;
 pub mod sfn;
 pub mod ssh;
 pub mod world;

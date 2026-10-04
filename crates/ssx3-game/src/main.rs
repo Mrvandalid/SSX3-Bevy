@@ -4,12 +4,14 @@
 //! ```text
 //! ssx3-game [--world <bam.ssb>] [--tracks 6,8] [--subdiv 6]
 //!           [--follow <track>] [--at x,y,z] [--look x,y,z] [--screenshot out.png] [--plain] [--no-models]
+//!           [--rider arielle]
 //! ```
 //! Coordinates for `--at`/`--look` are Bevy metres (Y up). Controls: hold the
 //! right mouse button to look, WASD to move, Q/E down/up, Shift ×10, Ctrl ×0.1;
 //! 1, 2 and 3 toggle race lines (red), AI lines (yellow) and other splines.
 
 mod flycam;
+mod rider;
 mod world;
 
 use bevy::image::{ImageAddressMode, ImageSamplerDescriptor};
@@ -31,10 +33,12 @@ pub struct Args {
     pub follow: Option<u8>,
     /// Terrain only: skip models and instances.
     pub no_models: bool,
+    /// Place this rider (file-name prefix: arielle, zoe, mac, …) at the follow view.
+    pub rider: Option<String>,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, subdiv: 6, at: None, look: None, screenshot: None, plain: false, follow: None, no_models: false };
+    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, subdiv: 6, at: None, look: None, screenshot: None, plain: false, follow: None, no_models: false, rider: None };
     let vec3 = |s: &str| -> Result<Vec3, String> {
         let v: Vec<f32> = s.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|e| format!("{s}: {e}"))?;
         match v[..] {
@@ -65,6 +69,7 @@ fn parse_args() -> Result<Args, String> {
             "--at" => args.at = Some(vec3(&value)?),
             "--look" => args.look = Some(vec3(&value)?),
             "--screenshot" => args.screenshot = Some(value),
+            "--rider" => args.rider = Some(value),
             "--follow" => args.follow = Some(value.parse().map_err(|e| format!("--follow: {e}"))?),
             _ => return Err(format!("unknown option {flag}")),
         }

@@ -20,8 +20,9 @@ pub struct WorldPlugin;
 impl Plugin for WorldPlugin {
     fn build(&self, app: &mut App) {
         app.init_gizmo_group::<RaceGizmos>()
-            .add_systems(Startup, (load, configure_gizmos))
-            .add_systems(Update, (toggle_lines, draw_lines, screenshot));
+            .init_gizmo_group::<crate::rider::SkeletonGizmos>()
+            .add_systems(Startup, (load, configure_gizmos, crate::rider::configure_skeleton_gizmos))
+            .add_systems(Update, (toggle_lines, draw_lines, screenshot, crate::rider::toggle_skeleton, crate::rider::draw_skeleton));
     }
 }
 
@@ -49,6 +50,7 @@ fn load(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    mut bindposes: ResMut<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
 ) {
     let started = std::time::Instant::now();
     let bytes = std::fs::read(&args.world).unwrap_or_else(|e| panic!("{}: {e} (run ssx3-extract first, or pass --world)", args.world));
@@ -135,7 +137,21 @@ fn load(
 
     let centre = (lo + hi) / 2.0;
     let overview = (centre + Vec3::new(0.0, (hi.y - lo.y) * 0.6 + 200.0, (hi.z - lo.z) * 0.6 + 200.0), centre);
-    let (from, to) = args.follow.and_then(|t| follow_view(&w, t)).unwrap_or(overview);
+    let (mut from, mut to) = args.follow.and_then(|t| follow_view(&w, t)).unwrap_or(overview);
+    if let Some(rider) = &args.rider {
+        // Stand the rider where the follow view looks, and frame them up close.
+        let dir = (to - from).with_y(0.0).normalize_or(Vec3::NEG_Z);
+        let feet = from + dir * 25.0 - Vec3::Y * 12.0;
+        let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
+        match crate::rider::spawn(&mut commands, &mut meshes, &mut materials, &mut images, &mut bindposes, extracted, rider, feet, -dir) {
+            Ok(height) => {
+                info!("{rider}: {height:.2} m tall");
+                to = feet + Vec3::Y * height * 0.55;
+                from = to + (-dir * 2.6 + Vec3::Y * 0.4).normalize() * height * 1.8;
+            }
+            Err(e) => error!("rider: {e}"),
+        }
+    }
     let (cam, transform) = FlyCam::looking_at(args.at.unwrap_or(from), args.look.unwrap_or(to));
     commands.spawn((
         Camera3d::default(),

@@ -1,0 +1,217 @@
+//! Spawns a skinned rider from extracted part files: the A parts (head, top,
+//! bottom, boots, hands) at their highest detail, each texture slot filled with
+//! the first variant on disc. The skeleton comes from the top (file id 0).
+
+use std::path::{Path, PathBuf};
+
+use bevy::asset::RenderAssetUsages;
+use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
+use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
+use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use ssx3_formats::rider::mpf;
+use ssx3_formats::ssh;
+
+/// The texture archive for each rider's file-name prefix.
+const TEXTURE_ARCHIVES: [(&str, &str); 10] = [
+    ("arielle", "ALLEGTXP"),
+    ("elise", "ELISETXP"),
+    ("grommet", "GRIFFTXP"),
+    ("kaori", "KAORITXP"),
+    ("mac", "MACTXP"),
+    ("moby", "MOBYTXP"),
+    ("rocco", "NATETXP"),
+    ("psymon", "PSYMOTXP"),
+    ("deiter", "VIGGOTXP"),
+    ("zoe", "ZOETXP"),
+];
+
+const PARTS: [&str; 5] = ["TopA", "BottomA", "BootsA", "HandsA", "HeadA"];
+
+/// A spawned rider: its root and its joints, in skeleton order.
+#[derive(Component)]
+pub struct Rider {
+    pub joints: Vec<Entity>,
+}
+
+/// A bone's bind transform relative to its parent: translation then rotation
+/// (`x, y, z, w`). The bone's fourth vector is not part of it: drawn over the
+/// mesh, the skeleton only fits without it.
+fn local_bind(b: &mpf::Bone) -> Transform {
+    let [x, y, z, w] = b.rotation;
+    Transform::from_translation(Vec3::from(b.position)).with_rotation(Quat::from_xyzw(x, y, z, w).normalize())
+}
+
+/// Model-space bind matrices, parent before child.
+fn bind_pose(bones: &[mpf::Bone]) -> Vec<Mat4> {
+    let mut world: Vec<Mat4> = Vec::with_capacity(bones.len());
+    for b in bones {
+        let parent = b.parent.and_then(|(_, i)| world.get(i as usize).copied()).unwrap_or(Mat4::IDENTITY);
+        world.push(parent * local_bind(b).to_matrix());
+    }
+    world
+}
+
+/// Spawns `rider` standing at `feet` (Bevy space), facing `facing`. Returns the
+/// rider's height in metres, or an error naming what's missing.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    bindposes: &mut Assets<SkinnedMeshInverseBindposes>,
+    extracted: &Path,
+    rider: &str,
+    feet: Vec3,
+    facing: Vec3,
+) -> Result<f32, String> {
+    let char_dir = extracted.join("DATA/CHAR");
+    let archive = TEXTURE_ARCHIVES.iter().find(|(p, _)| *p == rider).map(|(_, a)| *a).ok_or(format!("unknown rider {rider}"))?;
+    let textures_dir = char_dir.join(format!("{archive}.BIG"));
+
+    let mut parts = Vec::new();
+    for part in PARTS {
+        let path = char_dir.join("MDLPS2.BIG").join(format!("{rider}_{part}.mpf"));
+        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let models = mpf::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        parts.extend(models.into_iter().take(1)); // the first level of detail is the highest
+    }
+    let skeleton = parts.iter().find(|m| m.file_id == 0 && !m.bones.is_empty()).ok_or("no part carries the skeleton")?.bones.clone();
+
+    // Model space is cm with Z up and the hips at the origin. The root maps it to
+    // Bevy (metres, Y up) and stands the feet on the ground.
+    let lowest = parts.iter().flat_map(|m| &m.meshes).flat_map(|m| &m.positions).map(|p| p[2]).fold(f32::MAX, f32::min);
+    let highest = parts.iter().flat_map(|m| &m.meshes).flat_map(|m| &m.positions).map(|p| p[2]).fold(f32::MIN, f32::max);
+    let axes = Mat4::from_cols(Vec4::new(0.01, 0.0, 0.0, 0.0), Vec4::new(0.0, 0.0, -0.01, 0.0), Vec4::new(0.0, 0.01, 0.0, 0.0), Vec4::W);
+    let yaw = (-facing.x).atan2(-facing.z);
+    let place = Mat4::from_rotation_translation(Quat::from_rotation_y(yaw), feet) * axes * Mat4::from_translation(Vec3::new(0.0, 0.0, -lowest));
+    let root = commands.spawn((Transform::from_matrix(place), Visibility::default())).id();
+
+    // Joints: one entity per bone, parented like the bones, starting in the bind pose.
+    let mut joints: Vec<Entity> = Vec::with_capacity(skeleton.len());
+    for b in &skeleton {
+        let parent = b.parent.and_then(|(_, i)| joints.get(i as usize).copied()).unwrap_or(root);
+        let joint = commands.spawn((local_bind(b), Name::new(b.name.clone()))).id();
+        commands.entity(parent).add_child(joint);
+        joints.push(joint);
+    }
+    let inverse: Vec<Mat4> = bind_pose(&skeleton).iter().map(|m| m.inverse()).collect();
+    let inverse_bindposes = bindposes.add(SkinnedMeshInverseBindposes::from(inverse));
+
+    let mut slot_materials: std::collections::HashMap<String, Handle<StandardMaterial>> = Default::default();
+    for model in &parts {
+        for m in &model.meshes {
+            let slot = model.materials.get(m.material).cloned().unwrap_or_default();
+            let material = slot_materials
+                .entry(slot.clone())
+                .or_insert_with(|| {
+                    let (texture, alpha) = slot_texture(&textures_dir, rider, &slot)
+                        .map(|(img, alpha)| (Some(images.add(img)), alpha))
+                        .unwrap_or((None, AlphaMode::Opaque));
+                    materials.add(StandardMaterial {
+                        base_color_texture: texture,
+                        alpha_mode: alpha,
+                        // Riders are lit by the game's lights; until those are known,
+                        // draw them unlit like the rest of the scene.
+                        unlit: true,
+                        cull_mode: None,
+                        double_sided: true,
+                        ..default()
+                    })
+                })
+                .clone();
+            // Up to four influences per vertex, by bone list position in the skeleton
+            // (bones from other parts' files are not wired up yet: they fall to the hips).
+            let (mut idx, mut wts) = (Vec::with_capacity(m.influences.len()), Vec::with_capacity(m.influences.len()));
+            for infl in &m.influences {
+                let mut i = [0u16; 4];
+                let mut w = [0f32; 4];
+                for (k, inf) in infl.iter().take(4).enumerate() {
+                    i[k] = if inf.file_id == 0 && usize::from(inf.bone) < skeleton.len() { u16::from(inf.bone) } else { 0 };
+                    w[k] = inf.weight;
+                }
+                let sum: f32 = w.iter().sum();
+                if sum > 0.0 {
+                    w.iter_mut().for_each(|x| *x /= sum);
+                } else {
+                    w[0] = 1.0;
+                }
+                idx.push(i);
+                wts.push(w);
+            }
+            let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
+            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, m.positions.clone());
+            mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, m.normals.clone());
+            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, m.uvs.clone());
+            mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_INDEX, VertexAttributeValues::Uint16x4(idx));
+            mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, wts);
+            mesh.insert_indices(Indices::U32(m.indices.clone()));
+            let child = commands
+                .spawn((
+                    Mesh3d(meshes.add(mesh)),
+                    MeshMaterial3d(material),
+                    SkinnedMesh { inverse_bindposes: inverse_bindposes.clone(), joints: joints.clone() },
+                ))
+                .id();
+            commands.entity(root).add_child(child);
+        }
+    }
+    commands.entity(root).insert(Rider { joints });
+    Ok((highest - lowest) / 100.0)
+}
+
+/// Skeleton lines (parent to child, on top of everything) for every rider, from
+/// the live joint transforms.
+#[derive(Default, Reflect, bevy::gizmos::config::GizmoConfigGroup)]
+pub struct SkeletonGizmos;
+
+pub fn configure_skeleton_gizmos(mut store: ResMut<bevy::gizmos::config::GizmoConfigStore>) {
+    let (config, _) = store.config_mut::<SkeletonGizmos>();
+    config.depth_bias = -1.0;
+    config.line.width = 3.0;
+    config.enabled = false; // toggled with B
+}
+
+pub fn toggle_skeleton(keys: Res<ButtonInput<KeyCode>>, mut store: ResMut<bevy::gizmos::config::GizmoConfigStore>) {
+    if keys.just_pressed(KeyCode::KeyB) {
+        let (config, _) = store.config_mut::<SkeletonGizmos>();
+        config.enabled = !config.enabled;
+    }
+}
+
+pub fn draw_skeleton(riders: Query<&Rider>, parents: Query<&ChildOf>, globals: Query<&GlobalTransform>, mut gizmos: Gizmos<SkeletonGizmos>) {
+    for rider in &riders {
+        for &joint in &rider.joints {
+            let (Ok(parent), Ok(here)) = (parents.get(joint), globals.get(joint)) else { continue };
+            if let (true, Ok(there)) = (rider.joints.contains(&parent.parent()), globals.get(parent.parent())) {
+                gizmos.line(there.translation(), here.translation(), Color::srgb(1.0, 0.2, 0.2));
+            }
+        }
+    }
+}
+
+/// The first texture file for `slot` (`{rider}_{slot}_….ssh`, sorted), decoded,
+/// with the image whose name is the slot.
+fn slot_texture(dir: &Path, rider: &str, slot: &str) -> Option<(Image, AlphaMode)> {
+    let prefix = format!("{rider}_{slot}_");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "ssh") && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&prefix)))
+        .collect();
+    files.sort();
+    let images = ssh::decode(&std::fs::read(files.first()?).ok()?).ok()?;
+    let img = images.iter().find(|i| i.short_name == slot).or(images.first())?;
+    let alpha = if img.rgba.chunks_exact(4).any(|p| p[3] < 250) { AlphaMode::Mask(0.5) } else { AlphaMode::Opaque };
+    Some((
+        Image::new(
+            Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 },
+            TextureDimension::D2,
+            img.rgba.clone(),
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::RENDER_WORLD,
+        ),
+        alpha,
+    ))
+}

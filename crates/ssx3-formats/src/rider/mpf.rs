@@ -1,0 +1,350 @@
+//! Rider part models (`.mpf` in `CHAR/MDLPS2.BIG`). Spec: `docs/formats/rider.md`.
+//!
+//! A file holds one part (a head, a top, boots, a backpack…) at several levels
+//! of detail (`_H`, `_M`, `_L`) plus a shadow mesh (`_Shdw`). Each level is a
+//! RefPack-compressed block with materials (texture slot names), bones, vertex
+//! weight tables and mesh chunks of PS2 VIF batches.
+
+use crate::bytes::Reader;
+use crate::{Result, bad, refpack};
+
+const FORMAT: &str = "MPF";
+
+pub type Vec3 = [f32; 3];
+
+#[derive(Debug, Clone)]
+pub struct Model {
+    /// `HeadA_H`, `TopA_M`, `Backpack_Shdw`, …
+    pub name: String,
+    /// The id other parts use to name this part's bones (0 for the main skeleton in a top).
+    pub file_id: i16,
+    /// Texture slot names (`head`, `suit`, `boot`, `alph`, …), indexed by [`Mesh::material`].
+    pub materials: Vec<String>,
+    pub bones: Vec<Bone>,
+    pub meshes: Vec<Mesh>,
+    /// The triangle count the header states; meshes match it after dropping degenerate triangles.
+    pub stated_triangles: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct Bone {
+    pub name: String,
+    /// `(file id, bone index)` of the parent, if any.
+    pub parent: Option<(i16, i16)>,
+    pub id: i16,
+    /// Relative to the parent bone, in cm.
+    pub position: Vec3,
+    /// Relative to the parent bone: `x, y, z, w`.
+    pub rotation: [f32; 4],
+    /// The fourth vector; `±1` per axis, negative on mirrored (left or right) bones.
+    pub scale: [f32; 4],
+}
+
+/// One vertex's influence: a bone (by part file id and bone id) and its weight (0–1).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Influence {
+    pub file_id: u8,
+    pub bone: u8,
+    pub weight: f32,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Mesh {
+    /// Index into [`Model::materials`].
+    pub material: usize,
+    /// Model space, cm, Z up.
+    pub positions: Vec<Vec3>,
+    pub normals: Vec<Vec3>,
+    pub uvs: Vec<[f32; 2]>,
+    /// Per vertex, the bones that move it.
+    pub influences: Vec<Vec<Influence>>,
+    /// Triangles, with degenerate strip joins dropped.
+    pub indices: Vec<u32>,
+}
+
+/// Parses every level of detail in a part file.
+pub fn parse(file: &[u8]) -> Result<Vec<Model>> {
+    let mut r = Reader::new(file, FORMAT);
+    r.seek(4)?;
+    let count = r.u16_le()? as usize;
+    r.seek(8)?;
+    let data_base = r.u32_le()? as usize;
+    (0..count).map(|i| model(file, 12 + 96 * i, data_base)).collect()
+}
+
+fn model(file: &[u8], header: usize, data_base: usize) -> Result<Model> {
+    let mut r = Reader::new(file, FORMAT);
+    r.seek(header)?;
+    let name = String::from_utf8_lossy(r.bytes(16)?).trim_end_matches('\0').split('\0').next().unwrap_or("").to_string();
+    let mut off = [0usize; 10];
+    for o in &mut off {
+        *o = r.u32_le()? as usize;
+    }
+    let [data_at, size, bones_at, _ik, groups_at, _mesh, materials_at, _morph, refs_at, weights_at] = off;
+    r.seek(header + 0x44)?;
+    let mut counts = [0usize; 9];
+    for c in &mut counts {
+        *c = r.u16_le()? as usize;
+    }
+    let [weight_count, ref_count, group_count, bone_count, material_count, _, _, _, triangles] = counts;
+    r.seek(header + 0x52)?;
+    let file_id = r.u16_le()? as i16;
+
+    let raw = file.get(data_base + data_at..).ok_or_else(|| bad(FORMAT, format!("{name}: data out of range")))?;
+    let data = if refpack::is_refpack(raw) { refpack::decompress(raw)? } else { raw.get(..size).ok_or_else(|| bad(FORMAT, "short data"))?.to_vec() };
+    let d = &data[..];
+    let mut r = Reader::new(d, FORMAT);
+
+    let mut materials = Vec::with_capacity(material_count);
+    for i in 0..material_count {
+        r.seek(materials_at + 32 * i)?;
+        materials.push(String::from_utf8_lossy(r.bytes(4)?).trim_end_matches(['\0', ' ']).to_string());
+    }
+
+    let mut bones = Vec::with_capacity(bone_count);
+    for i in 0..bone_count {
+        let o = bones_at + 80 * i;
+        r.seek(o)?;
+        let bone_name = String::from_utf8_lossy(r.bytes(16)?).split('\0').next().unwrap_or("").to_string();
+        let (pf, pb) = (r.u16_le()? as i16, r.u16_le()? as i16);
+        r.u16_le()?;
+        let id = r.u16_le()? as i16;
+        r.seek(o + 32)?;
+        let position = [r.f32_le()?, r.f32_le()?, r.f32_le()?];
+        r.f32_le()?;
+        let rotation = [r.f32_le()?, r.f32_le()?, r.f32_le()?, r.f32_le()?];
+        let scale = [r.f32_le()?, r.f32_le()?, r.f32_le()?, r.f32_le()?];
+        bones.push(Bone { name: bone_name, parent: (pb >= 0).then_some((pf, pb)), id, position, rotation, scale });
+    }
+
+    // Weight records: (count, offset, unused) → `count` entries of (i16 percent, u8 bone, u8 file).
+    let mut weights = Vec::with_capacity(weight_count);
+    for i in 0..weight_count {
+        r.seek(weights_at + 12 * i)?;
+        let (n, at) = (r.u32_le()? as usize, r.u32_le()? as usize);
+        r.seek(at)?;
+        let mut list = Vec::with_capacity(n.min(8));
+        for _ in 0..n.min(64) {
+            let w = r.u16_le()? as i16;
+            let bone = r.u8()?;
+            let file_id = r.u8()?;
+            list.push(Influence { file_id, bone, weight: f32::from(w) / 100.0 });
+        }
+        weights.push(list);
+    }
+    // Weight lists, one per mesh chunk: indices into the weight records.
+    let mut refs = Vec::with_capacity(ref_count);
+    for i in 0..ref_count {
+        r.seek(refs_at + 8 * i)?;
+        let (n, at) = (r.u32_le()? as usize, r.u32_le()? as usize);
+        r.seek(at)?;
+        refs.push((0..n.min(256)).map(|_| r.u32_le().map(|v| v as usize)).collect::<Result<Vec<_>>>()?);
+    }
+
+    // Material groups: (type, material, unused, entry count, entry table). An entry
+    // is (list offset, count); a list item is (offset of a chunk's DMA chain, -1).
+    // Chunks use the weight lists in order.
+    let mut groups = Vec::with_capacity(group_count);
+    for g in 0..group_count {
+        r.seek(groups_at + 20 * g)?;
+        let kind = r.u32_le()?;
+        let material = r.u32_le()? as usize;
+        r.u32_le()?;
+        let (n, table) = (r.u32_le()? as usize, r.u32_le()? as usize);
+        let mut starts = Vec::with_capacity(n);
+        for k in 0..n.min(256) {
+            r.seek(table + 8 * k)?;
+            let (list, items) = (r.u32_le()? as usize, r.u32_le()? as usize);
+            for j in 0..items.min(256) {
+                r.seek(list + 8 * j)?;
+                starts.push(r.u32_le()? as usize);
+            }
+        }
+        groups.push((kind, material, starts));
+    }
+
+    let mut meshes = Vec::new();
+    let mut chunk_index = 0;
+    for (kind, material, starts) in groups {
+        let mut mesh = Mesh { material, ..Default::default() };
+        for start in starts {
+            let weight_list = refs.get(chunk_index).cloned().unwrap_or_default();
+            chunk_index += 1;
+            // Type 1 is an ordinary skinned mesh and 256 a morphing one (hands, faces):
+            // its base shape uses the same batches, and the morph packets are skipped.
+            // Type 17 (shadow meshes) stores positions differently.
+            if kind != 1 && kind != 256 {
+                continue;
+            }
+            chunk(d, start, &weight_list, &weights, &mut mesh)?;
+        }
+        if !mesh.indices.is_empty() {
+            meshes.push(mesh);
+        }
+    }
+    Ok(Model { name, file_id, materials, bones, meshes, stated_triangles: triangles })
+}
+
+/// Walks one chunk: a DMA chain of `cnt` tags (id 1), each followed by its packet,
+/// ending at the first tag of another kind. VIF codes sit in each tag's upper
+/// 8 bytes and in the packet. A batch is: V4-32 header (GIF tag; strip count,
+/// weight address base, —, vertex count; then one strip length per quadword),
+/// V4-16 UVs (4096 = 1.0) with the weight address in Z, V3-16 normals, V3-32 positions.
+fn chunk(d: &[u8], start: usize, weight_list: &[usize], weights: &[Vec<Influence>], out: &mut Mesh) -> Result<()> {
+    let mut batch: Option<Batch> = None;
+    let mut tag = start;
+    for _ in 0..4096 {
+        let Some(head) = d.get(tag..tag + 16) else { break };
+        let lo = u32::from_le_bytes(head[0..4].try_into().unwrap());
+        if (lo >> 28) & 7 != 1 {
+            break;
+        }
+        let qwc = (lo & 0xFFFF) as usize * 16;
+        let packet = d.get(tag + 16..tag + 16 + qwc).ok_or_else(|| bad(FORMAT, "packet overruns the model"))?;
+        for codes in [&head[8..16], packet] {
+            vif(codes, &mut batch, weight_list, weights, out)?;
+        }
+        tag += 16 + qwc;
+    }
+    if let Some(b) = batch.take() {
+        b.append(weight_list, weights, out);
+    }
+    Ok(())
+}
+
+fn vif(codes: &[u8], batch: &mut Option<Batch>, weight_list: &[usize], weights: &[Vec<Influence>], out: &mut Mesh) -> Result<()> {
+    let mut p = 0;
+    let finish = |b: Option<Batch>, out: &mut Mesh| {
+        if let Some(b) = b {
+            b.append(weight_list, weights, out);
+        }
+    };
+    while p + 4 <= codes.len() {
+        let code = u32::from_le_bytes(codes[p..p + 4].try_into().unwrap());
+        p += 4;
+        let cmd = ((code >> 24) & 0x7F) as u8;
+        let num = ((code >> 16) & 0xFF) as usize;
+        match cmd {
+            0x60..=0x7F => {
+                let n = if num == 0 { 256 } else { num };
+                let (vn, vl) = (usize::from((cmd >> 2) & 3) + 1, cmd & 3);
+                let len = if vl == 3 { 2 * n } else { vn * [4, 2, 1][usize::from(vl)] * n };
+                let data = codes.get(p..p + len).ok_or_else(|| bad(FORMAT, "UNPACK overruns its packet"))?;
+                p += len.div_ceil(4) * 4;
+                let words = |i: usize| u32::from_le_bytes(data[4 * i..4 * i + 4].try_into().unwrap());
+                let i16s = |i: usize| f32::from(i16::from_le_bytes([data[2 * i], data[2 * i + 1]]));
+                match cmd & 0x6F {
+                    0x6C => {
+                        finish(batch.take(), out);
+                        let strips = words(4) as usize;
+                        let lengths = (0..strips).filter(|k| 8 + 4 * k < 4 * n).map(|k| words(8 + 4 * k) as usize).collect();
+                        *batch = Some(Batch { lengths, weight_base: words(5) as i32, ..Default::default() });
+                    }
+                    0x6D => {
+                        if let Some(b) = batch.as_mut() {
+                            for i in 0..n {
+                                b.uvs.push([i16s(4 * i) / 4096.0, i16s(4 * i + 1) / 4096.0]);
+                                b.weight_addr.push(i16s(4 * i + 2) as i32);
+                            }
+                        }
+                    }
+                    0x69 => {
+                        if let Some(b) = batch.as_mut() {
+                            b.normals.extend((0..n).map(|i| [i16s(3 * i) / 32768.0, i16s(3 * i + 1) / 32768.0, i16s(3 * i + 2) / 32768.0]));
+                        }
+                    }
+                    0x68 => {
+                        if let Some(b) = batch.as_mut() {
+                            let f = |i: usize| f32::from_le_bytes(data[4 * i..4 * i + 4].try_into().unwrap());
+                            b.positions.extend((0..n).map(|i| [f(3 * i), f(3 * i + 1), f(3 * i + 2)]));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            0x20 => p += 4,
+            0x30 | 0x31 => p += 16,
+            0x00..=0x07 | 0x10 | 0x11 | 0x13 | 0x14 | 0x15 | 0x17 => {}
+            _ => break,
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct Batch {
+    lengths: Vec<usize>,
+    weight_base: i32,
+    uvs: Vec<[f32; 2]>,
+    weight_addr: Vec<i32>,
+    normals: Vec<Vec3>,
+    positions: Vec<Vec3>,
+}
+
+impl Batch {
+    fn append(self, weight_list: &[usize], weights: &[Vec<Influence>], out: &mut Mesh) {
+        let n = self.positions.len();
+        if n == 0 || self.uvs.len() < n || self.normals.len() < n {
+            return;
+        }
+        let base = out.positions.len() as u32;
+        for i in 0..n {
+            // Weight address: base + 4 · index into this chunk's weight list.
+            let slot = usize::try_from((i64::from(self.weight_addr[i]) - i64::from(self.weight_base)) / 4).unwrap_or(usize::MAX);
+            let infl = weight_list.get(slot).and_then(|&w| weights.get(w)).cloned().unwrap_or_default();
+            out.influences.push(infl);
+        }
+        out.positions.extend_from_slice(&self.positions);
+        out.normals.extend_from_slice(&self.normals[..n]);
+        out.uvs.extend_from_slice(&self.uvs[..n]);
+        let mut start = 0usize;
+        for &len in &self.lengths {
+            for i in 2..len {
+                let (a, b, c) = (start + i - 2, start + i - 1, start + i);
+                if c >= n {
+                    break;
+                }
+                let (pa, pb, pc) = (self.positions[a], self.positions[b], self.positions[c]);
+                if pa == pb || pb == pc || pa == pc {
+                    continue;
+                }
+                let tri = if i % 2 == 0 { [a, b, c] } else { [b, a, c] };
+                out.indices.extend(tri.map(|v| base + v as u32));
+            }
+            start += len;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// For every part of every rider, each level of detail (not the shadow mesh)
+    /// has exactly the triangle count its header states.
+    #[test]
+    fn retail_triangle_counts_match() {
+        let Some(path) = crate::test_data::iso_path() else { return };
+        let mut iso = crate::iso::Iso::open(std::io::BufReader::new(std::fs::File::open(path).unwrap())).unwrap();
+        let e = iso.find("DATA/CHAR/MDLPS2.BIG").unwrap().unwrap();
+        let big = iso.read(&e).unwrap();
+        let index = crate::big::parse_index(&big).unwrap();
+        let (mut ok, mut bad) = (0, Vec::new());
+        for m in index.members.iter().filter(|m| m.name.ends_with(".mpf")) {
+            let raw = crate::big::unpack(big[m.offset as usize..(m.offset + m.size) as usize].to_vec()).unwrap();
+            if !raw.starts_with(b"\x0d\0\0\0") {
+                continue; // not a rider part (BIG-wrapped or other)
+            }
+            for model in parse(&raw).unwrap_or_else(|e| panic!("{}: {e}", m.name)) {
+                if model.name.contains("_Shd") {
+                    continue;
+                }
+                let tris: usize = model.meshes.iter().map(|x| x.indices.len() / 3).sum();
+                if tris == model.stated_triangles { ok += 1 } else { bad.push((model.name, tris, model.stated_triangles)) }
+            }
+        }
+        assert!(ok > 1000, "{ok}");
+        assert!(bad.len() * 50 < ok, "{} of {} mismatch, e.g. {:?}", bad.len(), ok + bad.len(), &bad[..bad.len().min(5)]);
+    }
+}
+

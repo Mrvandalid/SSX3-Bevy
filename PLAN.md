@@ -101,6 +101,8 @@ Tests that need real data read the ISO path from `SSX3_ISO` and skip, not fail, 
 - Skeletons, skinned meshes, outfits, boards, animation clips → Bevy `AnimationGraph`.
 - **Exit:** a rider stands on the mountain and plays every clip.
 
+**Progress 2026-10-04** (spec: `docs/formats/rider.md`): part models, skeleton and skin weights decoded and checked (triangle counts, a skeleton overlay, bind-pose skinning). `--rider arielle` puts a skinned, textured rider on the mountain. Open: the animation keyframe encoding (needs the AFL decoder read in Ghidra), outfit data, accessories.
+
 ### Phase 4: Riding (2–4 months, the heart of the port)
 Build in this order, each tuned against PCSX2:
 1. **Board physics:** ground snap, slope acceleration, carving, jumping, air, landing, wall/object collision. Use `avian` for collision queries only; the movement integration is custom so it can be tuned to match.
