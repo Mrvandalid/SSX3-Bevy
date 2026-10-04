@@ -10,6 +10,7 @@ Parser: `ssx3_formats::rider::mpf`. Layout partly from SSX-Library (`FileHandler
 5. Textures
 6. Animation (`.afl`)
 7. Open questions
+8. Outfits (`BOLTPS2.DAT`)
 
 ## 1. Files
 
@@ -18,7 +19,7 @@ Parser: `ssx3_formats::rider::mpf`. Layout partly from SSX-Library (`FileHandler
 | `CHAR/MDLPS2.BIG` | 1,025 part files, `<rider>_<part>.mpf`: `TopA`, `BottomA`, `BootsA`, `HandsA`, `HeadA` and their B/C… variants, add-ons (`HeadBolt…`, `TopBolt…`), accessories (`Backpack`, `Ponytail5`, `Antenna3`…), cutscene versions (`…_NIS`), boards (`board_…`) |
 | `CHAR/<RIDER>TXP.BIG` | the rider's textures, `<rider>_<slot>_<variant>.ssh` |
 | `CHAR/ANM.BIG` | animation: `basic.afl` (975 KB, 497 clips), `fe.afl` (front end) |
-| `CHAR/BOLTPS2.DAT` | store and outfit data (SSX-Library `BoltHandler.cs`); not parsed |
+| `CHAR/BOLTPS2.DAT` | store and outfit data (§8; layout from SSX-Library `BoltHandler.cs`) |
 
 File names use internal rider names: Allegra is `arielle`, Griff `grommet`, Nate `rocco`, Viggo `deiter`; the others match.
 
@@ -104,12 +105,25 @@ Sampled kinds interpolate linearly between frames. Each sampled kind has its own
 
 **In the running game** (PCSX2, PAL 1.0, `docs/tuning/board.md` §3): the rider's joints sit in RAM as a palette of 29 world-space matrices, 64 bytes apart (row-major, translation in the last row; two copies, double-buffered). Entries 0–21 are this skeleton in this order; 22 and 23 are the board, with both feet held rigidly to it 26 cm either side (a 52 cm stance) while the shins stretch, so **the legs are placed by IK**; 24–28 are accessories. Every bone is **0.85** of its length in the file (Zoe; whether the scale is per rider is open). Matching the upper body's pose against every frame of every clip, with that scale, gave the same poor fit (≈18 cm RMS) for riding, crouching, turning and the air, although the palettes differ: the game probably blends or layers clips, or our quaternion convention differs from the game's in a way the bind-pose checks didn't catch. Clip-to-state mapping stays open.
 
-**Outfits and boards:** a rider has several variants per body slot (`TopA`–`TopE`, `HeadA`–`HeadS`, …) plus add-ons (`HeadBolt…`, `TopBolt…`, hair, backpacks, `Tshirt`). Which ones make the default outfit is in `BOLTPS2.DAT`, not decoded: the viewer takes the first variant per slot with at least 50 vertices at its highest detail. That fixes Mac (`TopA` is a 3-vertex placeholder holding only the skeleton) but not Moby, whose outfit is `TopA` (bare arms) plus `Tshirt`. Boards are `board_BoardFlexA`–`P` (file id 2, 192 × 46 cm along X, every vertex weighted to `board_childg`) with `board_BindingsA`–`P` (file id 1, bones `board_rootg` and `board_childg`); a rider's board graphics are `{rider}_bord_aNN` in their texture archive. Their alpha (0–99 of 255) isn't transparency: probably a reflection mask for `board_enviro.ssh`.
+**Outfits and boards:** a rider has several variants per body slot (`TopA`–`TopE`, `HeadA`–`HeadS`, …) plus add-ons (`HeadBolt…`, `TopBolt…`, hair, backpacks, `Tshirt`). Which ones make the default outfit is in `BOLTPS2.DAT` (§8): Moby's is `TopA` (bare arms) plus `Tshirt`, brought along by a link. A slot the outfit leaves empty falls back to the first variant with at least 50 vertices at its highest detail (Mac's `TopA` is a 3-vertex placeholder holding only the skeleton). Boards are `board_BoardFlexA`–`P` (file id 2, 192 × 46 cm along X, every vertex weighted to `board_childg`) with `board_BindingsA`–`P` (file id 1, bones `board_rootg` and `board_childg`); a rider's board graphics are `{rider}_bord_aNN` in their texture archive. Their alpha (0–99 of 255) isn't transparency: probably a reflection mask for `board_enviro.ssh`.
 
 ## 7. Open questions
 
 - Clip names: clips are known only by a 32-bit hash. Channels other than the skeleton, mirrored playback, and the table between the pointers and the curve data.
-- Which texture variant each outfit uses (`BOLTPS2.DAT`).
+- Which texture variant each outfit uses: the outfit's texture items name it (`moby_Suit_A01_$$$.ssh` for the top, `moby_Suit_$$$_A01.ssh` for the bottom: one file per top/bottom pair), not applied yet.
 - Accessory bones (other file ids) aren't wired into the skeleton yet; hair and backpacks are skipped.
 - Shadow meshes (type 17) and morph targets aren't decoded.
 - Rider lighting: drawn unlit for now.
+
+## 8. Outfits (`BOLTPS2.DAT`)
+
+Parser: `rider::bolt`. Layout from SSX-Library (`BoltHandler.cs`), checked on the retail file; little-endian.
+
+- **Header:** u32 910 (a GameCube file has another value and is big-endian), u32 item count (4,829).
+- **Items**, 56 bytes each: u8 character, u8, u8 unlock condition, u8 texture type, i16 item id, i16 parent id, u8 category, u8 buyable (0) or not (255), u8 menu order, u8, i16 weight, i16 cost, u8 file id, three bytes, then eight u32 string offsets: name, four model names (`TopA_H`, `TopA_M`, `TopA_L`, `TopA_Shdw`), the part file (`data/char/mdlps2.big|moby_topa.mpf`), the texture (`data/char/mobytxp.big|moby_Suit_A01_$$$.ssh`), the icon (`i001`); then u32.
+- **Links** (7,327), 12 bytes: u8 character, u8 flag, i16 item, u8, u8, i16 second item (−1 for none), u8, u8, i16 item. **Wearing the first (and the second, if set) brings the last:** Moby's "Baggy T-shirt" (46, `moby_topa.mpf`) brings "Tshirt secondary" (48, `moby_tshirt.mpf`); the texture items under a part bring the part.
+- **Hand matches** (152), 8 bytes: u32 character, i16 left, i16 right.
+- **Default outfits** (88), 8 bytes: u32 character, u16 category, i16 item. Ten characters (0 Moby, 1 Kaori, 2 Arielle, 3 Mac, 4 Zoe, 5 Griff (`grommet`), 6 Elise, 7 Nate (`rocco`), 8 Psymon, 9 Viggo (`deiter`)), with a top and bottom texture (categories 22/44 and 26), head (6), hair (9), boots (27), eyes (32), board (42) and gloves (122).
+- **String pool:** u32 length, then NUL-terminated strings. **Offsets are 1-based**; 0 is no string. 9.8 KB follow the pool, not understood.
+
+Items form a tree through the parent ids: category headers (`kT_BoltHeader_Tops`), parts under them, texture items under parts. Head and hands are cutscene parts (`moby_heada_nis.mpf`) with the in-game part as their child (`moby_heada.mpf`). A default outfit is the default items closed over the links; for Moby that's `topa`, `tshirt`, `bottoma`, `bootsa`, `mobyearrings`, the head and hands, and `board_bindingsa` with `board_boardflexa`. The viewer builds riders from it (cutscene parts swapped for the in-game ones, eyes and the right-hand dummy left out), which also brings the hair (Kaori's pigtails, Zoe's mop, Elise's ponytail) the per-slot pick had missed.

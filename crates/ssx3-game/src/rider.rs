@@ -1,6 +1,7 @@
-//! Spawns a skinned rider from extracted part files: the A parts (head, top,
-//! bottom, boots, hands) at their highest detail, each texture slot filled with
-//! the first variant on disc. The skeleton comes from the top (file id 0).
+//! Spawns a skinned rider from extracted part files: the parts of the rider's
+//! default outfit (`BOLTPS2.DAT`, with the parts they bring along: Moby's
+//! T-shirt) at their highest detail, each texture slot filled with the first
+//! variant on disc. The skeleton comes from the top (file id 0).
 
 use std::path::{Path, PathBuf};
 
@@ -9,7 +10,7 @@ use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use ssx3_formats::rider::{afl, mpf};
+use ssx3_formats::rider::{afl, bolt, mpf};
 use ssx3_formats::ssh;
 
 /// The texture archive for each rider's file-name prefix.
@@ -26,9 +27,9 @@ const TEXTURE_ARCHIVES: [(&str, &str); 10] = [
     ("zoe", "ZOETXP"),
 ];
 
-/// The body slots, each a family of variants `{slot}A`, `{slot}B`, … Which
-/// variant an outfit uses is in `BOLTPS2.DAT`, not decoded yet: we take the
-/// first that has geometry (Mac's `TopA` is a 3-vertex placeholder).
+/// The body slots, each a family of variants `{slot}A`, `{slot}B`, … A slot the
+/// default outfit leaves empty takes the first variant that has geometry
+/// (Mac's `TopA` is a 3-vertex placeholder).
 const SLOTS: [&str; 5] = ["Top", "Bottom", "Boots", "Hands", "Head"];
 
 /// Variants with fewer vertices than this at their highest detail are placeholders.
@@ -95,7 +96,26 @@ pub fn spawn(
 
     let mut parts = Vec::new();
     let mut skeleton = None;
+    // Part files by lower-case name: the outfit data spells them in lower case.
+    let files: std::collections::HashMap<String, PathBuf> = std::fs::read_dir(char_dir.join("MDLPS2.BIG"))
+        .map(|dir| dir.filter_map(|e| e.ok().map(|e| e.path())).map(|p| (p.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase(), p)).collect())
+        .unwrap_or_default();
+    let outfit = default_parts(&char_dir, rider);
+    for name in &outfit {
+        let Some(path) = files.get(name) else { continue };
+        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let models = mpf::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        let Some(model) = models.into_iter().next() else { continue };
+        if skeleton.is_none() && model.file_id == 0 && !model.bones.is_empty() {
+            skeleton = Some(model.bones.clone());
+        }
+        parts.push(model);
+    }
     for slot in SLOTS {
+        let lower = format!("{rider}_{}", slot.to_ascii_lowercase());
+        if outfit.iter().any(|p| p.starts_with(&lower)) {
+            continue;
+        }
         let mut chosen = None;
         for letter in 'A'..='Z' {
             let path = char_dir.join("MDLPS2.BIG").join(format!("{rider}_{slot}{letter}.mpf"));
@@ -342,6 +362,27 @@ pub fn board(
         }
     }
     Ok(out)
+}
+
+/// The part files of `rider`'s default outfit, lower case. Head and hands come
+/// as cutscene parts (`…_nis`) with the in-game part beside them under the same
+/// name without `_nis`; cutscene-only parts (eyes, the right-hand dummy) and the
+/// board (spawned on its own) are left out. Empty without the outfit data.
+fn default_parts(char_dir: &Path, rider: &str) -> Vec<String> {
+    let Some(b) = std::fs::read(char_dir.join("BOLTPS2.DAT")).ok().and_then(|d| bolt::parse(&d).ok()) else { return Vec::new() };
+    let Some(character) = b.character(rider) else { return Vec::new() };
+    let mut out: Vec<String> = Vec::new();
+    for item in b.default_outfit(character) {
+        let Some(file) = item.part_file().map(str::to_ascii_lowercase) else { continue };
+        if file.starts_with("board_") || file.contains("_eyes") || file.contains("_dummy") {
+            continue;
+        }
+        let file = file.replace("_nis.mpf", ".mpf");
+        if !out.contains(&file) {
+            out.push(file);
+        }
+    }
+    out
 }
 
 /// The first texture file for `slot` (`{rider}_{slot}_….ssh`, sorted), decoded,
