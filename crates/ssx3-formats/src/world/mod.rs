@@ -4,6 +4,7 @@
 
 pub mod aip;
 pub mod mesh;
+pub mod model;
 pub mod patch;
 pub mod ssb;
 pub mod spline;
@@ -23,6 +24,13 @@ pub struct World {
     pub splines: Vec<(u8, spline::Spline)>,
     /// `(location, block id, paths)`: race lines and AI lines.
     pub paths: Vec<(u8, u32, aip::Paths)>,
+    /// `(location, instance)`.
+    pub instances: Vec<(u8, model::Instance)>,
+    /// Models and material texture ids by `(location, id)`.
+    pub models: HashMap<model::ObjectId, model::Model>,
+    pub materials: HashMap<model::ObjectId, i16>,
+    /// Models that failed to parse, with the reason.
+    pub model_errors: Vec<(model::ObjectId, String)>,
     /// Texture blocks by resource id, still encoded (decode with [`texture::decode`]).
     pub textures: HashMap<u32, Vec<u8>>,
     pub lightmaps: HashMap<u32, Vec<u8>>,
@@ -42,6 +50,17 @@ impl World {
                     ssb::kind::PATCHES if keep(b.track) => w.patches.push((b.track, patch::parse(b.data)?)),
                     ssb::kind::SPLINES if keep(b.track) => w.splines.push((b.track, spline::parse(b.data)?)),
                     ssb::kind::AI_PATHS if keep(b.track) => w.paths.push((b.track, b.rid, aip::parse(b.data)?)),
+                    ssb::kind::INSTANCES if keep(b.track) => w.instances.push((b.track, model::parse_instance(b.data)?)),
+                    // Models and materials are kept for every location: instances may refer across.
+                    ssb::kind::MODELS => match model::parse_model(b.data) {
+                        Ok(m) => {
+                            w.models.insert((b.track, b.rid), m);
+                        }
+                        Err(e) => w.model_errors.push(((b.track, b.rid), e.to_string())),
+                    },
+                    ssb::kind::MATERIALS => {
+                        w.materials.insert((b.track, b.rid), model::material_texture(b.data)?);
+                    }
                     ssb::kind::TEXTURES => {
                         w.textures.insert(b.rid, b.data.to_vec());
                     }
@@ -53,5 +72,28 @@ impl World {
             }
         }
         Ok(w)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Every model parses, every instance names an existing model, and every
+    /// model's materials exist.
+    #[test]
+    fn retail_models_resolve() {
+        let Some(path) = crate::test_data::iso_path() else { return };
+        let mut iso = crate::iso::Iso::open(std::io::BufReader::new(std::fs::File::open(path).unwrap())).unwrap();
+        let e = iso.find("DATA/WORLDS/BAM.BIG").unwrap().unwrap();
+        let first = iso.read_range(&e, 0, 16).unwrap();
+        let header = iso.read_range(&e, 0, crate::big::header_len(&first).unwrap()).unwrap();
+        let m = crate::big::parse_index(&header).unwrap().members.into_iter().find(|m| m.name.ends_with(".ssb")).unwrap();
+        let w = super::World::load(&iso.read_range(&e, m.offset.into(), m.size as usize).unwrap(), |_| true).unwrap();
+        assert!(w.model_errors.is_empty(), "{} models failed, e.g. {:?}", w.model_errors.len(), &w.model_errors[..w.model_errors.len().min(3)]);
+        let missing = w.instances.iter().filter(|(_, i)| !w.models.contains_key(&i.model)).count();
+        assert_eq!(missing, 0, "instances with no model");
+        let no_material = w.models.values().flat_map(|m| &m.materials).filter(|id| !w.materials.contains_key(id)).count();
+        assert_eq!(no_material, 0, "material references with no material");
+        let triangles: usize = w.models.values().flat_map(|m| &m.objects).flat_map(|o| &o.meshes).map(|m| m.indices.len() / 3).sum();
+        assert!(triangles > 100_000, "{triangles}");
     }
 }

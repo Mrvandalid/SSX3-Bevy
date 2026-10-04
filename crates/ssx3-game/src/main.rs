@@ -1,8 +1,9 @@
-//! SSX 3 in Bevy. Phase 2: a fly-through viewer of the mountain (PLAN.md §4).
+//! SSX 3 in Bevy. Phase 2: a fly-through viewer of the mountain (PLAN.md §4):
+//! terrain, models and race lines.
 //!
 //! ```text
 //! ssx3-game [--world <bam.ssb>] [--tracks 6,8] [--subdiv 6]
-//!           [--follow <track>] [--at x,y,z] [--look x,y,z] [--screenshot out.png] [--plain]
+//!           [--follow <track>] [--at x,y,z] [--look x,y,z] [--screenshot out.png] [--plain] [--no-models]
 //! ```
 //! Coordinates for `--at`/`--look` are Bevy metres (Y up). Controls: hold the
 //! right mouse button to look, WASD to move, Q/E down/up, Shift ×10, Ctrl ×0.1;
@@ -28,10 +29,12 @@ pub struct Args {
     pub plain: bool,
     /// Start the camera on the longest spline of this location.
     pub follow: Option<u8>,
+    /// Terrain only: skip models and instances.
+    pub no_models: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, subdiv: 6, at: None, look: None, screenshot: None, plain: false, follow: None };
+    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, subdiv: 6, at: None, look: None, screenshot: None, plain: false, follow: None, no_models: false };
     let vec3 = |s: &str| -> Result<Vec3, String> {
         let v: Vec<f32> = s.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|e| format!("{s}: {e}"))?;
         match v[..] {
@@ -41,9 +44,16 @@ fn parse_args() -> Result<Args, String> {
     };
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
-        if flag == "--plain" {
-            args.plain = true;
-            continue;
+        match flag.as_str() {
+            "--plain" => {
+                args.plain = true;
+                continue;
+            }
+            "--no-models" => {
+                args.no_models = true;
+                continue;
+            }
+            _ => {}
         }
         let value = it.next().ok_or_else(|| format!("{flag} needs a value"))?;
         match flag.as_str() {

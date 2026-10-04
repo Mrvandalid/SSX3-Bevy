@@ -1,0 +1,284 @@
+//! World models, instances and materials (`.ssb` blocks of kind 2, 3 and 0).
+//! Spec: `docs/formats/world.md` §8.
+//!
+//! An instance places a model with a 4×4 matrix. A model is a tree of objects;
+//! an object has meshes, each a PS2 DMA chain of VIF packets whose UNPACK
+//! commands carry triangle strips in batches. A mesh names a material, and a
+//! material names a texture.
+
+use crate::bytes::Reader;
+use crate::{Result, bad};
+
+use super::patch::Vec3;
+
+const FORMAT: &str = "model";
+
+/// A `(location, resource id)` reference, packed as u8 location + u24 id.
+pub type ObjectId = (u8, u32);
+
+fn object_id(v: u32) -> ObjectId {
+    ((v & 0xFF) as u8, v >> 8)
+}
+
+#[derive(Debug, Clone)]
+pub struct Model {
+    /// Material references, indexed by [`Mesh::material`].
+    pub materials: Vec<ObjectId>,
+    pub objects: Vec<Object>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Object {
+    /// Index of the parent object, if any.
+    pub parent: Option<usize>,
+    /// Row-major, translation in the last row (`p' = p · M`); `None` is identity.
+    pub matrix: Option<[[f32; 4]; 4]>,
+    pub meshes: Vec<Mesh>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Mesh {
+    /// Index into [`Model::materials`].
+    pub material: usize,
+    pub positions: Vec<Vec3>,
+    pub normals: Vec<Vec3>,
+    pub uvs: Vec<[f32; 2]>,
+    /// Triangles from the strips, counter-clockwise.
+    pub indices: Vec<u32>,
+}
+
+pub fn parse_model(data: &[u8]) -> Result<Model> {
+    let mut r = Reader::new(data, FORMAT);
+    r.seek(4)?;
+    let object_count = r.u32_le()? as usize;
+    let objects_at = r.u32_le()? as usize;
+    r.seek(0x18)?;
+    let scale = [r.f32_le()?, r.f32_le()?, r.f32_le()?];
+    let data_base = r.u32_le()? as usize;
+    let material_count = r.u32_le()? as usize;
+    if material_count > data.len() / 4 || object_count > data.len() / 16 {
+        return Err(bad(FORMAT, format!("{object_count} objects, {material_count} materials cannot fit")));
+    }
+    let materials = (0..material_count).map(|_| r.u32_le().map(object_id)).collect::<Result<_>>()?;
+
+    let mut objects = Vec::with_capacity(object_count);
+    for k in 0..object_count {
+        r.seek(objects_at + 16 * k)?;
+        let parent = r.u32_le()? as i32;
+        let meshes_at = r.u32_le()? as usize;
+        r.u32_le()?;
+        let matrix_at = r.u32_le()? as i32;
+        let matrix = if matrix_at > 0 {
+            let mut m = [[0.0; 4]; 4];
+            r.seek(matrix_at as usize)?;
+            for row in &mut m {
+                *row = [r.f32_le()?, r.f32_le()?, r.f32_le()?, r.f32_le()?];
+            }
+            Some(m)
+        } else {
+            None
+        };
+        let meshes = if meshes_at == 0 { Vec::new() } else { meshes_of(data, meshes_at, data_base, scale)? };
+        objects.push(Object { parent: usize::try_from(parent).ok().filter(|&p| p < object_count), matrix, meshes });
+    }
+    Ok(Model { materials, objects })
+}
+
+/// The mesh table: a bounding box, a word, a count and an array offset; each
+/// array entry points to an 8-byte header (i16 material, i16, u24 DMA chain offset).
+fn meshes_of(data: &[u8], at: usize, data_base: usize, scale: Vec3) -> Result<Vec<Mesh>> {
+    let mut r = Reader::new(data, FORMAT);
+    r.seek(at + 28)?;
+    let count = r.u32_le()? as usize;
+    let array = r.u32_le()? as usize;
+    if count > data.len() / 4 {
+        return Err(bad(FORMAT, format!("{count} meshes cannot fit")));
+    }
+    let mut meshes = Vec::with_capacity(count);
+    for m in 0..count {
+        r.seek(array + 4 * m)?;
+        let header = r.u32_le()? as usize;
+        r.seek(header)?;
+        let material = r.u16_le()? as usize;
+        r.u16_le()?;
+        let chain = r.u24_le()? as usize;
+        meshes.push(mesh(data, data_base + chain, data_base, scale, material)?);
+    }
+    Ok(meshes)
+}
+
+/// Walks a DMA chain of `ref` tags (data at `data_base + addr`) until `ret`,
+/// and assembles the strip batches from the UNPACK commands.
+fn mesh(data: &[u8], chain: usize, data_base: usize, scale: Vec3, material: usize) -> Result<Mesh> {
+    let mut out = Mesh { material, ..Default::default() };
+    let mut batch = Batch::default();
+    let mut tag = chain;
+    for _ in 0..4096 {
+        let mut r = Reader::new(data, FORMAT);
+        r.seek(tag)?;
+        let lo = r.u32_le()?;
+        // Bit 31 is the DMA scratchpad flag; the address is still relative to the data base.
+        let addr = (r.u32_le()? & 0x7FFF_FFFF) as usize;
+        match (lo >> 28) & 7 {
+            3 => {
+                let qwc = (lo & 0xFFFF) as usize * 16;
+                let packet = data.get(data_base + addr..data_base + addr + qwc).ok_or_else(|| bad(FORMAT, "packet out of range"))?;
+                // The tag's upper 8 bytes can hold VIF codes too.
+                for codes in [&data[tag + 8..tag + 16], packet] {
+                    vif(codes, &mut |cmd, num, bytes| batch.unpack(cmd, num, bytes, scale, &mut out))?;
+                }
+                tag += 16;
+            }
+            6 => {
+                batch.flush(&mut out);
+                return Ok(out);
+            }
+            id => return Err(bad(FORMAT, format!("unexpected DMA tag id {id} at {tag:#x}"))),
+        }
+    }
+    Err(bad(FORMAT, "DMA chain does not end"))
+}
+
+/// One VU batch: header (strip and vertex counts), strip lengths, UVs, positions, normals.
+#[derive(Default)]
+struct Batch {
+    strips: Vec<u8>,
+    positions: Vec<Vec3>,
+    normals: Vec<Vec3>,
+    uvs: Vec<[f32; 2]>,
+    active: bool,
+}
+
+impl Batch {
+    fn unpack(&mut self, cmd: u8, num: usize, bytes: &[u8], scale: Vec3, out: &mut Mesh) {
+        let i16s = |n: usize| -> Vec<f32> { bytes.chunks_exact(2).take(n).map(|c| f32::from(i16::from_le_bytes([c[0], c[1]]))).collect() };
+        match cmd & 0x6F {
+            // V4-32: the batch header (a GIF tag, then strip count and vertex count).
+            0x6C if num == 2 => {
+                self.flush(out);
+                self.active = true;
+            }
+            // V2-8: strip lengths.
+            0x66 => self.strips.extend_from_slice(&bytes[..(2 * num).min(bytes.len())]),
+            // V2-16: UVs, 4096 = 1.0.
+            0x65 => self.uvs.extend(i16s(2 * num).chunks_exact(2).map(|c| [c[0] / 4096.0, c[1] / 4096.0])),
+            // V3-16: positions first (scaled by the model's extent), then normals.
+            0x69 => {
+                let v: Vec<Vec3> = i16s(3 * num).chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+                if self.positions.is_empty() {
+                    self.positions = v.iter().map(|c| std::array::from_fn(|k| c[k] / 32768.0 * scale[k])).collect();
+                } else {
+                    self.normals = v.iter().map(|c| c.map(|x| x / 32768.0)).collect();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Appends the finished batch's strips to the mesh as triangles.
+    fn flush(&mut self, out: &mut Mesh) {
+        if self.active && !self.positions.is_empty() {
+            let base = out.positions.len() as u32;
+            let n = self.positions.len();
+            out.positions.append(&mut self.positions);
+            self.normals.resize(n, [0.0, 0.0, 1.0]);
+            out.normals.extend(self.normals.drain(..n));
+            self.uvs.resize(n, [0.0, 0.0]);
+            out.uvs.extend(self.uvs.drain(..n));
+            let mut start = 0u32;
+            for &len in &self.strips {
+                let len = u32::from(len);
+                for i in 0..len.saturating_sub(2) {
+                    let (a, b, c) = (start + i, start + i + 1, start + i + 2);
+                    if c as usize >= n {
+                        break;
+                    }
+                    let tri = if i % 2 == 0 { [a, b, c] } else { [b, a, c] };
+                    out.indices.extend(tri.map(|v| base + v));
+                }
+                start += len;
+            }
+        }
+        *self = Batch::default();
+    }
+}
+
+/// Calls `on_unpack(cmd, num, data)` for each UNPACK in a VIF code stream.
+/// Stops quietly at unknown codes (packets are padded with 0xDEADBEEF).
+fn vif(codes: &[u8], on_unpack: &mut impl FnMut(u8, usize, &[u8])) -> Result<()> {
+    let mut p = 0;
+    while p + 4 <= codes.len() {
+        let code = u32::from_le_bytes(codes[p..p + 4].try_into().unwrap());
+        p += 4;
+        let cmd = ((code >> 24) & 0x7F) as u8;
+        let num = ((code >> 16) & 0xFF) as usize;
+        match cmd {
+            0x60..=0x7F => {
+                let num = if num == 0 { 256 } else { num };
+                let (vn, vl) = (usize::from((cmd >> 2) & 3) + 1, cmd & 3);
+                let bytes = if vl == 3 { 2 * num } else { vn * [4, 2, 1][usize::from(vl)] * num };
+                let len = bytes.div_ceil(4) * 4;
+                let data = codes.get(p..p + len).ok_or_else(|| bad(FORMAT, "UNPACK overruns its packet"))?;
+                on_unpack(cmd, num, data);
+                p += len;
+            }
+            0x20 => p += 4,        // STMASK + mask word
+            0x30 | 0x31 => p += 16, // STROW / STCOL + 4 words
+            0x00..=0x07 | 0x10 | 0x11 | 0x13 | 0x14 | 0x15 | 0x17 => {}
+            _ => return Ok(()),
+        }
+    }
+    Ok(())
+}
+
+/// A placed model.
+#[derive(Debug, Clone)]
+pub struct Instance {
+    /// Row-major, translation in the last row.
+    pub matrix: [[f32; 4]; 4],
+    pub model: ObjectId,
+}
+
+pub fn parse_instance(data: &[u8]) -> Result<Instance> {
+    let mut r = Reader::new(data, "instance");
+    r.seek(0x10)?;
+    let mut matrix = [[0.0; 4]; 4];
+    for row in &mut matrix {
+        *row = [r.f32_le()?, r.f32_le()?, r.f32_le()?, r.f32_le()?];
+    }
+    r.seek(0x80)?;
+    let model = object_id(r.u32_le()?);
+    Ok(Instance { matrix, model })
+}
+
+/// A material's texture id (the first field of the 20-byte block); -1 for none.
+pub fn material_texture(data: &[u8]) -> Result<i16> {
+    Ok(Reader::new(data, "material").u16_le()? as i16)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_wind_alternately() {
+        let mut out = Mesh::default();
+        let mut b = Batch { strips: vec![4], positions: vec![[0.0; 3]; 4], active: true, ..Default::default() };
+        b.flush(&mut out);
+        assert_eq!(out.indices, [0, 1, 2, 2, 1, 3]);
+        assert_eq!(out.uvs.len(), 4);
+    }
+
+    #[test]
+    fn vif_reads_unpacks_and_skips_padding() {
+        let mut codes = Vec::new();
+        codes.extend_from_slice(&0x2000_0000u32.to_le_bytes()); // STMASK
+        codes.extend_from_slice(&0u32.to_le_bytes());
+        codes.extend_from_slice(&0x7501_0022u32.to_le_bytes()); // UNPACK V2-16 ×1
+        codes.extend_from_slice(&[0x00, 0x10, 0x00, 0x08]);
+        codes.extend_from_slice(&0xDEAD_BEEFu32.to_le_bytes());
+        let mut seen = Vec::new();
+        vif(&codes, &mut |cmd, num, data| seen.push((cmd, num, data.to_vec()))).unwrap();
+        assert_eq!(seen, [(0x75, 1, vec![0x00, 0x10, 0x00, 0x08])]);
+    }
+}

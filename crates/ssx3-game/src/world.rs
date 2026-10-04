@@ -73,6 +73,7 @@ fn load(
         .collect();
     let lit = args.plain;
 
+    let mut textures = TextureCache::default();
     let (mut vertices, mut masked) = (0, 0);
     for m in mesh::tessellate(w.patches.iter().map(|(_, p)| p), args.subdiv) {
         vertices += m.positions.len();
@@ -88,12 +89,10 @@ fn load(
         }
         mesh.insert_indices(Indices::U32(m.indices.clone()));
 
-        let tex = u32::try_from(m.texture).ok().filter(|_| !args.plain).and_then(|rid| w.textures.get(&rid)).and_then(|b| texture::decode(b).ok());
-        let (base_color_texture, alpha_mode) = match tex {
-            Some(t) => {
-                let alpha = if t.rgba.chunks_exact(4).any(|px| px[3] < 250) { AlphaMode::Mask(0.5) } else { AlphaMode::Opaque };
+        let (base_color_texture, alpha_mode) = match textures.get(m.texture, &w, &mut images).filter(|_| !args.plain) {
+            Some((handle, alpha)) => {
                 masked += usize::from(matches!(alpha, AlphaMode::Mask(_)));
-                (Some(images.add(to_image(t))), alpha)
+                (Some(handle), alpha)
             }
             None => (None, AlphaMode::Opaque),
         };
@@ -108,6 +107,10 @@ fn load(
             ..default()
         });
         commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(material)));
+    }
+
+    if !args.no_models {
+        spawn_models(&w, &mut commands, &mut meshes, &mut materials, &mut images, &mut textures, lit);
     }
 
     let mut lines = Lines { show: [true, false, true], ..default() };
@@ -150,6 +153,116 @@ fn load(
         commands.insert_resource(GlobalAmbientLight { brightness: 1_500.0, ..default() });
     }
     info!("bounds {lo} .. {hi}; {vertices} vertices; {masked} masked materials; loaded in {:.1?}", started.elapsed());
+}
+
+/// Decoded world textures as Bevy images, each made once.
+#[derive(Default)]
+struct TextureCache(std::collections::HashMap<i16, Option<(Handle<Image>, AlphaMode)>>);
+
+impl TextureCache {
+    fn get(&mut self, id: i16, w: &world::World, images: &mut Assets<Image>) -> Option<(Handle<Image>, AlphaMode)> {
+        self.0
+            .entry(id)
+            .or_insert_with(|| {
+                let t = texture::decode(w.textures.get(&u32::try_from(id).ok()?)?).ok()?;
+                let alpha = if t.rgba.chunks_exact(4).any(|px| px[3] < 250) { AlphaMode::Mask(0.5) } else { AlphaMode::Opaque };
+                Some((images.add(to_image(t)), alpha))
+            })
+            .clone()
+    }
+}
+
+/// Game axes and units to Bevy's, as a matrix: `(x, y, z)` cm to `(x, z, -y)` m.
+fn axes() -> Mat4 {
+    Mat4::from_cols(Vec4::new(0.01, 0.0, 0.0, 0.0), Vec4::new(0.0, 0.0, -0.01, 0.0), Vec4::new(0.0, 0.01, 0.0, 0.0), Vec4::W)
+}
+
+/// A game matrix (row-major, translation in the last row, `p' = p * M`) as a
+/// column-major `Mat4` acting on column vectors.
+fn game_matrix(m: &[[f32; 4]; 4]) -> Mat4 {
+    Mat4::from_cols(Vec4::from_array(m[0]), Vec4::from_array(m[1]), Vec4::from_array(m[2]), Vec4::from_array(m[3]))
+}
+
+/// A model's meshes, ready to spawn: one entry per mesh.
+type ModelPieces = Vec<(Handle<Mesh>, Handle<StandardMaterial>)>;
+
+/// Spawns every instance of the loaded locations. Each model's meshes are built
+/// once, with the object hierarchy baked in, in Bevy axes; an instance is an
+/// entity whose transform is the game matrix moved into Bevy axes.
+fn spawn_models(
+    w: &world::World,
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    textures: &mut TextureCache,
+    lit: bool,
+) {
+    use std::collections::HashMap;
+    let (axes, axes_inv) = (axes(), axes().inverse());
+    let mut built: HashMap<world::model::ObjectId, ModelPieces> = HashMap::new();
+    let mut material_cache: HashMap<i16, Handle<StandardMaterial>> = HashMap::new();
+    let (mut spawned, mut parts) = (0, 0);
+    for (_, inst) in &w.instances {
+        let Some(model) = w.models.get(&inst.model) else { continue };
+        let pieces = built.entry(inst.model).or_insert_with(|| {
+            let mut out = Vec::new();
+            for (k, obj) in model.objects.iter().enumerate() {
+                // Object to model space: this object's matrix, then each parent's.
+                let mut to_model = Mat4::IDENTITY;
+                let mut at = Some(k);
+                for _ in 0..model.objects.len() {
+                    let Some(i) = at else { break };
+                    if let Some(m) = &model.objects[i].matrix {
+                        to_model = game_matrix(m) * to_model;
+                    }
+                    at = model.objects[i].parent;
+                }
+                let to_bevy_space = axes * to_model;
+                let normal_matrix = Mat3::from_mat4(to_bevy_space).inverse().transpose();
+                for m in obj.meshes.iter().filter(|m| !m.indices.is_empty()) {
+                    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
+                    let pos: Vec<[f32; 3]> = m.positions.iter().map(|&p| to_bevy_space.transform_point3(Vec3::from(p)).to_array()).collect();
+                    let nrm: Vec<[f32; 3]> = m.normals.iter().map(|&n| (normal_matrix * Vec3::from(n)).normalize_or_zero().to_array()).collect();
+                    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
+                    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, nrm);
+                    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, m.uvs.clone());
+                    mesh.insert_indices(Indices::U32(m.indices.clone()));
+                    let tex_id = model.materials.get(m.material).and_then(|id| w.materials.get(id)).copied().unwrap_or(-1);
+                    let material = material_cache
+                        .entry(tex_id)
+                        .or_insert_with(|| {
+                            let (base_color_texture, alpha_mode) = match textures.get(tex_id, w, images) {
+                                Some((h, a)) => (Some(h), a),
+                                None => (None, AlphaMode::Opaque),
+                            };
+                            materials.add(StandardMaterial {
+                                base_color_texture,
+                                alpha_mode,
+                                // Stand-in for the per-instance vertex lighting, not decoded yet.
+                                base_color: if lit { Color::WHITE } else { Color::srgb(0.7, 0.7, 0.72) },
+                                unlit: !lit,
+                                cull_mode: None,
+                                double_sided: true,
+                                ..default()
+                            })
+                        })
+                        .clone();
+                    out.push((meshes.add(mesh), material));
+                }
+            }
+            out
+        });
+        let transform = Transform::from_matrix(axes * game_matrix(&inst.matrix) * axes_inv);
+        commands.spawn((transform, Visibility::default())).with_children(|c| {
+            for (mesh, material) in pieces.iter() {
+                c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone())));
+            }
+        });
+        spawned += 1;
+        parts += pieces.len();
+    }
+    info!("{spawned} instances of {} models, {parts} mesh entities", built.len());
 }
 
 /// The light at `uv` (bilinear) as a vertex colour.
