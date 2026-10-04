@@ -41,11 +41,6 @@ pub struct Tuning {
     pub start_push_gain: f32,
     pub start_push_speed: f32,
     pub start_push_time: f32,
-    /// Ollie speed off the ground, uncharged and fully charged (cm/s).
-    pub jump_speed: f32,
-    pub jump_speed_charged: f32,
-    /// Seconds of crouch for a full charge.
-    pub charge_time: f32,
     /// Spin rate in the air from the stick alone (rad/s).
     pub spin_rate: f32,
     /// How far the ground may fall away below the board's path in one step
@@ -88,9 +83,6 @@ impl Default for Tuning {
             start_push_gain: 2.2,
             start_push_speed: 1330.0,
             start_push_time: 2.0,
-            jump_speed: 340.0,
-            jump_speed_charged: 600.0,
-            charge_time: 1.0,
             // The stick alone doesn't spin the board in the air; spins come with tricks.
             spin_rate: 0.0,
             stick: 3.0,
@@ -148,6 +140,8 @@ pub struct Board {
     pub grounded: bool,
     /// Seconds since the board left the ground; 0 while grounded.
     pub air_time: f32,
+    /// Seconds since the board touched down (the game's `machine+0x10`).
+    pub ground_time: f32,
     /// Seconds the jump button has been held on the ground.
     pub charge: f32,
     /// The rider's lean (`crate::lean`): the edge, the side grip and the turn follow it.
@@ -205,6 +199,7 @@ impl Board {
             normal: Vec3::Z,
             grounded: false,
             air_time: 0.0,
+            ground_time: 0.0,
             charge: 0.0,
             lean: Lean::default(),
             crouch: Smoothed::default(),
@@ -346,14 +341,19 @@ impl Board {
                 self.heading = fwd;
             }
 
-            // Ollie: crouch while held, jump on release.
+            // Ollie: crouch while held, jump on release (`rider_ollie`): the
+            // kick along the normal tipped forward, then the speed cap, then
+            // the penalty for jumping soon after touching down.
             if input.jump {
-                self.charge = (self.charge + dt).min(t.charge_time);
+                self.charge += dt;
             } else if self.jump_held {
-                let k = if t.charge_time > 0.0 { self.charge / t.charge_time } else { 1.0 };
                 // The ground still holds the board this step: kick from the ground plane.
                 v -= n * v.dot(n).min(0.0);
-                v += n * (t.jump_speed + (t.jump_speed_charged - t.jump_speed) * k);
+                v += (n + fwd * 0.2).normalize() * self.ollie_kick(v.length());
+                if v.length() > self.cap {
+                    v *= self.cap / v.length();
+                }
+                v *= ollie_keep(self.ground_time);
                 self.charge = 0.0;
                 self.grounded = false;
                 self.lock = 0.15;
@@ -400,6 +400,9 @@ impl Board {
         }
         if self.grounded {
             self.air_time = 0.0;
+            self.ground_time += dt;
+        } else {
+            self.ground_time = 0.0;
         }
         let speed = self.vel.length();
         if speed > t.speed_cap {
@@ -407,6 +410,14 @@ impl Board {
         }
         self.jump_held = input.jump;
         ev
+    }
+
+    /// The ollie's kick (`rider_ollie`, `0x114298`): crouch² × a factor
+    /// growing with speed up to 35 km/h, within [361.2, 708.4] cm/s.
+    fn ollie_kick(&self, speed: f32) -> f32 {
+        let factor = if speed < 972.181 { speed * 0.357147 + 361.203 } else { 708.414 };
+        let c = self.crouch.value;
+        (c * c * factor).clamp(361.203, 708.414)
     }
 
     /// `rider_aim_crouch` (`0x113F88`): aims the crouch at `crouch` and the
@@ -568,11 +579,12 @@ impl Board {
         }
         self.pos = rail.at(s);
         self.rail = Some(Grind { rail: g.rail, s, dir });
+        self.aim_crouch_and_brake(if input.jump { 1.0 } else { 0.0 }, 0.0, false);
         if input.jump {
-            self.charge = (self.charge + dt).min(t.charge_time);
+            self.charge += dt;
         } else if self.jump_held {
-            let k = if t.charge_time > 0.0 { self.charge / t.charge_time } else { 1.0 };
-            self.vel += Vec3::Z * (t.jump_speed + (t.jump_speed_charged - t.jump_speed) * k);
+            // On a rail the kick is along the board's up (`rider_ollie`, mode 4).
+            self.vel += Vec3::Z * self.ollie_kick(self.vel.length());
             self.leave_rail();
             self.lock = 0.15;
             ev.jumped = true;
@@ -606,6 +618,17 @@ impl Board {
             }
         }
         target
+    }
+}
+
+/// The share of its velocity an ollie keeps, by the seconds since the board
+/// touched down: 0.694 within 0.539 s, rising to all of it by 1.35 s (`rider_ollie`).
+fn ollie_keep(ground_time: f32) -> f32 {
+    if ground_time > 0.538887 {
+        let x = ((ground_time - 0.538887) * 1.23267).min(1.0);
+        x + (1.0 - x) * 0.693988
+    } else {
+        0.693988
     }
 }
 
@@ -708,12 +731,16 @@ mod tests {
     }
 
     #[test]
-    fn ollie_height_and_air_time_follow_the_jump_speed() {
+    fn ollie_height_and_air_time_follow_the_kick() {
         let w = slope(0.0);
-        let t = Tuning { charge_time: 0.0, ..Tuning::default() };
+        let t = Tuning::default();
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
         let (press, release) = (Input { jump: true, ..Input::default() }, Input::default());
-        b.step(&press, &w, &t, DT);
+        // A full crouch from a standstill (the kick's floor there), held long
+        // enough to escape the penalty for jumping just after touching down.
+        for _ in 0..120 {
+            b.step(&press, &w, &t, DT);
+        }
         let ev = b.step(&release, &w, &t, DT);
         assert!(ev.jumped && !b.grounded);
         let (mut top, mut air) = (0f32, DT);
@@ -723,11 +750,27 @@ mod tests {
             air += DT;
             assert!(air < 5.0);
         }
-        let v = t.jump_speed_charged;
-        let h = v * v / (2.0 * t.gravity_rise);
+        // Along the normal tipped forward by 0.2: the vertical part.
+        let v = 361.203 / 1.04f32.sqrt();
+        // Stepped as the game steps (the position takes the old velocity), the
+        // apex is half a step's rise above the continuous one.
+        let h = v * v / (2.0 * t.gravity_rise) + v * DT / 2.0;
         let flight = v / t.gravity_rise + (2.0 * h / t.gravity_fall).sqrt();
-        assert!((top - h).abs() < h * 0.03, "apex {top} vs {h}");
+        assert!((top - h).abs() < h * 0.04, "apex {top} vs {h}");
         assert!((air - flight).abs() < 3.0 * DT, "air time {air} vs {flight}");
+    }
+
+    #[test]
+    fn a_full_charge_at_speed_kicks_harder_and_an_early_ollie_loses_speed() {
+        let w = slope(0.0);
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        b.ground_time = 5.0;
+        b.vel = b.heading * 1500.0;
+        b.crouch.value = 1.0;
+        assert!((b.ollie_kick(1500.0) - 708.414).abs() < 0.01);
+        assert!((b.ollie_kick(500.0) - (500.0 * 0.357147 + 361.203)).abs() < 0.01);
+        assert_eq!(ollie_keep(0.3), 0.693988);
+        assert_eq!(ollie_keep(2.0), 1.0);
     }
 
     #[test]
