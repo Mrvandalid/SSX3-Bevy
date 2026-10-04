@@ -1,0 +1,245 @@
+//! `--anim <rider>`: an animation viewer. One rider on a board on a snow
+//! plane, without loading the mountain, so it starts in a moment; `--clip N`
+//! picks the first clip.
+//!
+//! Two modes (Tab switches):
+//! - **Clip**: browse `basic.afl`. Left/Right step a clip, Up/Down ten, Space
+//!   pauses, `,`/`.` step a frame while paused, `[`/`]` halve or double the
+//!   speed, Home restarts the clip.
+//! - **State**: the riding states drive the clip as in a race
+//!   ([`crate::ride::pick_clip`]): hold A/D to lean left/right, Space to
+//!   crouch, toggle J for the air. Clips crossfade as they do riding.
+//!
+//! I toggles the leg IK that holds the feet on the board. The camera orbits
+//! with the right mouse button and zooms with the wheel; 1–4 look from the
+//! front (toe side), the nose, the back (heel side) and the tail.
+
+use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
+use bevy::prelude::*;
+
+use crate::Args;
+use crate::rider::{Animation, Clips, Playing, Rider};
+
+pub struct AnimViewerPlugin;
+
+impl Plugin for AnimViewerPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Update, (viewer_input.before(crate::rider::animate), (plant, orbit, hud).after(crate::rider::animate)));
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    Clip,
+    State,
+}
+
+/// The viewer's state; its presence also tells [`crate::rider::animate`] to
+/// leave the arrow keys alone and play at [`Viewer::speed`].
+#[derive(Resource)]
+pub struct Viewer {
+    pub mode: Mode,
+    pub speed: f32,
+    pub ik: bool,
+    /// State mode: the lean (−1 left to 1 right, eased towards the keys), crouch and air.
+    pub lean: f32,
+    pub crouch: bool,
+    pub air: bool,
+}
+
+#[derive(Component)]
+struct ViewerRider;
+
+#[derive(Component)]
+struct ViewerHud;
+
+#[derive(Component)]
+struct Orbit {
+    yaw: f32,
+    pitch: f32,
+    distance: f32,
+}
+
+/// Spawns the plane, the rider on a board, the camera, the HUD.
+pub fn setup(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    bindposes: &mut Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>,
+    args: &Args,
+    rider: &str,
+) {
+    let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
+    commands.spawn((
+        Mesh3d(meshes.add(Plane3d::default().mesh().size(40.0, 40.0))),
+        MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::srgb(0.92, 0.94, 0.98), unlit: true, ..default() })),
+    ));
+    // A line along the board's length, to judge leans against.
+    commands.spawn((
+        Mesh3d(meshes.add(Cuboid::new(6.0, 0.002, 0.02))),
+        MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::srgb(0.9, 0.3, 0.2), unlit: true, ..default() })),
+        Transform::from_xyz(0.0, 0.001, 0.0),
+    ));
+    match crate::rider::spawn(commands, meshes, materials, images, bindposes, extracted, rider, Vec3::ZERO, Vec3::Z) {
+        Ok((root, _)) => {
+            let start = Playing { clip: args.clip.unwrap_or(0), time: 0.0, looping: true };
+            commands.entity(root).insert((ViewerRider, Clips { current: start, ..Clips::default() }));
+        }
+        Err(e) => error!("rider {rider}: {e}"),
+    }
+    if let Ok(pieces) = crate::rider::board(meshes, materials, images, extracted, rider) {
+        // The nose along Bevy +X, as the rider's (see `plant`).
+        commands.spawn((Transform::default(), Visibility::default())).with_children(|c| {
+            for (mesh, material) in pieces {
+                c.spawn((Mesh3d(mesh), MeshMaterial3d(material), crate::ride::board_space()));
+            }
+        });
+    }
+    let orbit = Orbit { yaw: 0.0, pitch: 0.25, distance: 3.2 };
+    commands.spawn((Camera3d::default(), orbit_transform(&orbit), orbit, bevy::core_pipeline::tonemapping::Tonemapping::None));
+    commands.spawn((
+        Text::new(""),
+        TextFont { font_size: bevy::text::FontSize::Px(16.0), ..default() },
+        TextColor(Color::srgb(0.1, 0.1, 0.15)),
+        Node { position_type: PositionType::Absolute, top: Val::Px(8.0), left: Val::Px(10.0), ..default() },
+        ViewerHud,
+    ));
+    commands.insert_resource(Viewer { mode: Mode::Clip, speed: 1.0, ik: true, lean: 0.0, crouch: false, air: false });
+}
+
+/// The camera at `o`, looking at the rider's waist. Yaw 0 looks at the toe side.
+fn orbit_transform(o: &Orbit) -> Transform {
+    let target = Vec3::Y * 0.8;
+    let dir = Vec3::new(o.yaw.sin() * o.pitch.cos(), o.pitch.sin(), o.yaw.cos() * o.pitch.cos());
+    Transform::from_translation(target + dir * o.distance).looking_at(target, Vec3::Y)
+}
+
+fn viewer_input(
+    time: Res<Time>,
+    keys: Res<ButtonInput<KeyCode>>,
+    viewer: Option<ResMut<Viewer>>,
+    anim: Option<ResMut<Animation>>,
+    mut riders: Query<&mut Clips, With<ViewerRider>>,
+) {
+    let (Some(mut v), Some(mut anim)) = (viewer, anim) else { return };
+    if v.mode == Mode::Clip && keys.just_pressed(KeyCode::Space) {
+        anim.paused = !anim.paused;
+    }
+    let Ok(bank) = ssx3_formats::rider::afl::parse(&anim.data) else { return };
+    let count = bank.clips.len() as isize;
+    if keys.just_pressed(KeyCode::Tab) {
+        v.mode = if v.mode == Mode::Clip { Mode::State } else { Mode::Clip };
+    }
+    if keys.just_pressed(KeyCode::KeyI) {
+        v.ik = !v.ik;
+    }
+    if keys.just_pressed(KeyCode::BracketLeft) {
+        v.speed = (v.speed * 0.5).max(1.0 / 16.0);
+    }
+    if keys.just_pressed(KeyCode::BracketRight) {
+        v.speed = (v.speed * 2.0).min(4.0);
+    }
+    for mut c in &mut riders {
+        match v.mode {
+            Mode::Clip => {
+                let step = [(KeyCode::ArrowRight, 1), (KeyCode::ArrowLeft, -1), (KeyCode::ArrowUp, 10), (KeyCode::ArrowDown, -10)]
+                    .iter()
+                    .filter(|(k, _)| keys.just_pressed(*k))
+                    .map(|(_, d)| *d)
+                    .sum::<isize>();
+                if step != 0 || keys.just_pressed(KeyCode::Home) {
+                    let clip = (c.current.clip as isize + step).rem_euclid(count) as usize;
+                    *c = Clips { current: Playing { clip, time: 0.0, looping: true }, ..Clips::default() };
+                }
+                // Frame steps while paused (Space pauses: `speed` 0 keeps the time).
+                let frame = 1.0 / ssx3_formats::rider::afl::FPS;
+                if keys.just_pressed(KeyCode::Period) {
+                    c.current.time += frame;
+                }
+                if keys.just_pressed(KeyCode::Comma) {
+                    c.current.time = (c.current.time - frame).max(0.0);
+                }
+            }
+            Mode::State => {
+                let target = f32::from(u8::from(keys.pressed(KeyCode::KeyD))) - f32::from(u8::from(keys.pressed(KeyCode::KeyA)));
+                v.lean += (target - v.lean) * (1.0 - (-time.delta_secs() * 4.0).exp());
+                v.crouch = keys.pressed(KeyCode::Space);
+                if keys.just_pressed(KeyCode::KeyJ) {
+                    v.air = !v.air;
+                }
+                // A lean to the right turns right: a clockwise (negative) turn rate.
+                let (clip, fade, looping) = crate::ride::pick_clip(v.air, v.crouch && !v.air, -v.lean * 2.0, false);
+                c.play(clip, looping, fade);
+            }
+        }
+    }
+}
+
+/// Stands the rider on the board as riding does (the model's origin at the
+/// board's centre, the nose along Bevy +X) and holds the feet on it (I toggles that).
+fn plant(viewer: Option<Res<Viewer>>, riders: Query<(Entity, &Rider), With<ViewerRider>>, mut transforms: Query<&mut Transform>) {
+    let Some(v) = viewer else { return };
+    for (root, rider) in &riders {
+        if v.ik {
+            rider.plant_feet(crate::ride::feet_targets(), &mut transforms);
+        }
+        let (nose, up) = (Vec3::X, Vec3::Y);
+        let axes = Mat3::from_cols(nose.cross(up), nose, up) * (0.01 * crate::ride::SCALE);
+        if let Ok(mut t) = transforms.get_mut(root) {
+            *t = Transform::from_matrix(Mat4::from_cols(axes.x_axis.extend(0.0), axes.y_axis.extend(0.0), axes.z_axis.extend(0.0), Vec4::W));
+        }
+    }
+}
+
+fn orbit(
+    keys: Res<ButtonInput<KeyCode>>,
+    buttons: Res<ButtonInput<MouseButton>>,
+    motion: Res<AccumulatedMouseMotion>,
+    scroll: Res<AccumulatedMouseScroll>,
+    mut cams: Query<(&mut Orbit, &mut Transform)>,
+) {
+    for (mut o, mut t) in &mut cams {
+        if buttons.pressed(MouseButton::Right) {
+            o.yaw -= motion.delta.x * 0.005;
+            o.pitch = (o.pitch + motion.delta.y * 0.005).clamp(-0.2, 1.4);
+        }
+        o.distance = (o.distance * (1.0 - scroll.delta.y * 0.1)).clamp(0.8, 20.0);
+        for (k, yaw) in [(KeyCode::Digit1, 0.0), (KeyCode::Digit2, std::f32::consts::FRAC_PI_2), (KeyCode::Digit3, std::f32::consts::PI), (KeyCode::Digit4, -std::f32::consts::FRAC_PI_2)] {
+            if keys.just_pressed(k) {
+                o.yaw = yaw;
+                o.pitch = 0.15;
+            }
+        }
+        *t = orbit_transform(&o);
+    }
+}
+
+fn hud(viewer: Option<Res<Viewer>>, anim: Option<Res<Animation>>, riders: Query<&Clips, With<ViewerRider>>, mut text: Query<&mut Text, With<ViewerHud>>) {
+    let (Some(v), Some(anim)) = (viewer, anim) else { return };
+    let Ok(bank) = ssx3_formats::rider::afl::parse(&anim.data) else { return };
+    let Some(c) = riders.iter().next() else { return };
+    let clip = &bank.clips[c.current.clip.min(bank.clips.len() - 1)];
+    let frames = f32::from(clip.frames.max(1));
+    let frame = (c.current.time * ssx3_formats::rider::afl::FPS) % frames;
+    let name = crate::ride::clip_name(c.current.clip).map_or(String::new(), |n| format!("  ({n})"));
+    let state = match v.mode {
+        Mode::Clip => "Left/Right clip, Up/Down +/-10, Space pause, ,/. frame, [/] speed, Home restart".to_string(),
+        Mode::State => format!("lean {:+.2}  crouch {}  air {}   (A/D lean, Space crouch, J air)", v.lean, v.crouch, v.air),
+    };
+    let fading = c.previous.map_or(String::new(), |p| format!("   fading from {} ({:.0}%)", p.clip, 100.0 * (c.fade / c.fade_time.max(1e-3)).min(1.0)));
+    for mut t in &mut text {
+        t.0 = format!(
+            "{:?} mode (Tab)   clip {} / {}{name}   hash {:#010x}   frame {:>5.1} / {}   speed {}x{}   IK {} (I)\n{state}{fading}\nCamera: right mouse orbit, wheel zoom, 1-4 front/nose/back/tail",
+            v.mode,
+            c.current.clip,
+            bank.clips.len(),
+            clip.hash,
+            frame,
+            clip.frames,
+            v.speed,
+            if anim.paused { " (paused)" } else { "" },
+            if v.ik { "on" } else { "off" },
+        );
+    }
+}

@@ -147,10 +147,9 @@ Read from the game's code (PLAN.md §5) and its RAM, PAL 1.0 `SLES_516.97`, gp =
 | Riding straight | 5 | 35 | 100 | 0.23 s |
 | Crouching (charging an ollie) | 245 | 73 | 41 | 0.23 s |
 | In the air | 268 | 96 | 19 | 0.1 s |
-| Turning left (heel edge, regular stance) | 9 | 54 | 25 | 0.23 s |
-| Turning right (toe edge) | 9? | 56 (port) | 25 | 0.23 s |
+| Carving (see below) | 5's lean set | 36–39 | 75 | 0.23 s |
 
-Turning right showed id 61 (clip 151) in one snapshot and id 9 (clip 54) in the next. Clip 151 is a **landing** (the AI's id 62 draws from clips 151–153, played when it hit a bump), so turning right is id 9 too. Clip 54 sits in a family of four 25-frame carves: 53 deep toe-side, 54 heel-side with an arm up, 55 deep heel-side, 56 toe-side with an arm up. The riding and carving records' second word (4 and 3) may count the clips blended by lean (35 is followed by four 75-frame clips, 36–39). Not read yet; the port plays 54 turning left and 56 turning right.
+**The turning snapshots aren't carves.** They were taken shortly after a jump, and they show id 9 (clip 54, from the 25-frame family 53–56) and id 61 (clip 151, a landing: the AI's id 62 draws from clips 151–153). Played while carving, 54 and 56 look like the run-up to a landing, so 53–56 are probably pre-landing clips. **The carves are the riding loop's lean set.** Each riding loop (ids 5–8: clips 35, 40, 45, 48, about 100 frames) is followed by 75-frame clips, and its record's second word counts them (4 for id 5). In the animation viewer (`ssx3-game --anim <rider>`), clip 36 leans back on the heel edge and 37 harder, while 38 bends over the toe edge and 39 harder. The hashes pair up the same way: 0x06b8f0f3, 0x06bbf0f3, 0x06b8fe73, 0x06bbfe73. The game probably blends them with the riding loop by lean (|rider+0x280|, see `0x131428`), not read yet. The port switches clips by turn rate: 36 or 38 over 0.8 rad/s, 37 or 39 over 1.8.
 
 **Legs:** the joint palette shows the clip played for the hips, spine and arms (shins and upper arms within 3–7° of clip 69 in the riding snapshot). The thighs are re-solved (54–62° off the clip) so both feet sit on the board, and each foot keeps its bind rotation relative to the shin. The palette holds skinning matrices (pose relative to bind, scale 0.85), not joint transforms. The port does the same with two-bone IK (`Rider::plant_feet`), with the feet 26 cm either side of the board's centre. Without it the clip's own leg angles left the body skewed against the board.
 

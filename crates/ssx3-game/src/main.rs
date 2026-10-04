@@ -6,6 +6,7 @@
 //!           [--follow <track>] [--at x,y,z] [--look x,y,z] [--screenshot out.png] [--frames 60]
 //!           [--plain] [--no-models] [--rider arielle] [--clip 0] [--bones]
 //!           [--ride <location>] [--auto] [--ride-log out.csv] [--no-pad]
+//!           [--anim <rider>]
 //! ```
 //! Coordinates for `--at`/`--look` are Bevy metres (Y up). Controls: hold the
 //! right mouse button to look, WASD to move, Q/E down/up, Shift ×10, Ctrl ×0.1;
@@ -13,9 +14,11 @@
 //! with a rider, Left/Right step through animation clips (`,`/`.` when riding),
 //! Space pauses (P when riding), B shows bones. Riding controls are in `ride.rs`;
 //! `--auto` starts with the autopilot on, `--ride-log` writes one CSV row per step,
-//! `--no-pad` ignores gamepads.
+//! `--no-pad` ignores gamepads. `--anim <rider>` opens the animation viewer
+//! (`anim_viewer.rs`) without loading the mountain.
 //! `--screenshot` saves frame `--frames` and exits.
 
+mod anim_viewer;
 mod flycam;
 mod procon;
 mod ride;
@@ -55,12 +58,14 @@ pub struct Args {
     pub ride_log: Option<String>,
     /// Ignore gamepads when riding.
     pub no_pad: bool,
+    /// Open the animation viewer with this rider instead of the mountain.
+    pub anim: Option<String>,
     /// The frame `--screenshot` captures.
     pub frames: u32,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, subdiv: 6, at: None, look: None, screenshot: None, plain: false, follow: None, no_models: false, rider: None, clip: None, bones: false, ride: None, auto: false, ride_log: None, no_pad: false, frames: 60 };
+    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, subdiv: 6, at: None, look: None, screenshot: None, plain: false, follow: None, no_models: false, rider: None, clip: None, bones: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60 };
     let vec3 = |s: &str| -> Result<Vec3, String> {
         let v: Vec<f32> = s.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|e| format!("{s}: {e}"))?;
         match v[..] {
@@ -108,6 +113,7 @@ fn parse_args() -> Result<Args, String> {
             "--follow" => args.follow = Some(value.parse().map_err(|e| format!("--follow: {e}"))?),
             "--ride" => args.ride = Some(value.parse().map_err(|e| format!("--ride: {e}"))?),
             "--ride-log" => args.ride_log = Some(value),
+            "--anim" => args.anim = Some(value),
             "--frames" => args.frames = value.parse().map_err(|e| format!("--frames: {e}"))?,
             _ => return Err(format!("unknown option {flag}")),
         }
@@ -141,6 +147,6 @@ fn main() -> AppExit {
         )
         .insert_resource(ClearColor(Color::srgb(0.55, 0.7, 0.9)))
         .insert_resource(args)
-        .add_plugins((world::WorldPlugin, flycam::FlyCamPlugin, ride::RidePlugin))
+        .add_plugins((world::WorldPlugin, flycam::FlyCamPlugin, ride::RidePlugin, anim_viewer::AnimViewerPlugin))
         .run()
 }

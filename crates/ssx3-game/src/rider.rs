@@ -334,6 +334,7 @@ pub fn animate(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     riding: Option<Res<crate::ride::Ride>>,
+    viewer: Option<Res<crate::anim_viewer::Viewer>>,
     anim: Option<ResMut<Animation>>,
     mut riders: Query<(&Rider, Option<&mut Clips>)>,
     mut joints: Query<&mut Transform>,
@@ -348,11 +349,13 @@ pub fn animate(
         None => (KeyCode::ArrowRight, KeyCode::ArrowLeft, KeyCode::Space),
     };
     let mut changed = false;
-    if keys.just_pressed(next) {
+    // The animation viewer has its own keys.
+    let keys_on = viewer.is_none();
+    if keys_on && keys.just_pressed(next) {
         *clip = step(*clip, 1);
         changed = true;
     }
-    if keys.just_pressed(prev) {
+    if keys_on && keys.just_pressed(prev) {
         *clip = step(*clip, -1);
         changed = true;
     }
@@ -361,10 +364,10 @@ pub fn animate(
         let c = &bank.clips[*clip];
         info!("clip {} of {count}: hash {:#010x}, {} frames, {} channels", *clip, c.hash, c.frames, c.channels);
     }
-    if keys.just_pressed(pause) {
+    if keys_on && keys.just_pressed(pause) {
         *paused = !*paused;
     }
-    let dt = if *paused { 0.0 } else { time.delta_secs() };
+    let dt = if *paused { 0.0 } else { time.delta_secs() * viewer.as_ref().map_or(1.0, |v| v.speed) };
     *elapsed += dt;
     let global = Playing { clip: (*clip).min(count.saturating_sub(1)), time: *elapsed, looping: true };
     let global_values = sample(&bank, &global);

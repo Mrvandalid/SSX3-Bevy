@@ -54,6 +54,10 @@ fn load(
     mut images: ResMut<Assets<Image>>,
     mut bindposes: ResMut<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
 ) {
+    if let Some(rider) = &args.anim {
+        crate::anim_viewer::setup(&mut commands, &mut meshes, &mut materials, &mut images, &mut bindposes, &args, rider);
+        return;
+    }
     let started = std::time::Instant::now();
     let bytes = std::fs::read(&args.world).unwrap_or_else(|e| panic!("{}: {e} (run ssx3-extract first, or pass --world)", args.world));
     let tracks = args.tracks.clone();

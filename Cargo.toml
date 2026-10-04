@@ -24,3 +24,12 @@ glam = "0.32.1"
 
 [profile.dev.package."*"]
 opt-level = 2
+
+# Our own crates too: parsing the 154 MB world and building its collision is
+# several times faster optimised, and they rebuild quickly.
+[profile.dev.package.ssx3-formats]
+opt-level = 3
+[profile.dev.package.ssx3-ride]
+opt-level = 3
+[profile.dev.package.ssx3-game]
+opt-level = 1

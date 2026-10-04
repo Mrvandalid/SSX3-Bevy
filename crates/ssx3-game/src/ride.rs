@@ -46,29 +46,70 @@ pub struct RidePlugin;
 pub mod clips {
     /// Anim 5: riding straight (100 frames).
     pub const RIDE: (usize, f32, bool) = (35, 0.23, true);
-    /// Anim 9: carving on the heel edge, turning left in a regular stance (25 frames).
-    pub const HEEL_CARVE: (usize, f32, bool) = (54, 0.23, true);
-    /// Carving on the toe edge, turning right: clip 56, the toe-side twin of 54
-    /// in the 25-frame carve family 53–56 (53 deep toe, 54 heel, 55 deep heel,
-    /// 56 toe). The game seems to blend across the family by lean (the riding
-    /// and carving records count 4 and 3 clips), not read yet. Anim 61 (clip
-    /// 151, seen once while turning right) is a landing: its AI twin draws from
-    /// clips 151–153.
-    pub const TOE_CARVE: (usize, f32, bool) = (56, 0.23, true);
+    /// Carving: the riding loop's four lean clips (75 frames each, right after
+    /// clip 35; anim 5's record counts 4). Seen in the animation viewer: 36
+    /// leans back on the heel edge, 37 harder; 38 bends over the toe edge, 39
+    /// harder. Their hashes pair up the same way (0x06b8f0f3, 0x06bbf0f3,
+    /// 0x06b8fe73, 0x06bbfe73). The game probably blends them by lean; the
+    /// port switches by turn rate. Turning left in a regular stance is the heel edge.
+    pub const HEEL_CARVE: (usize, f32, bool) = (36, 0.23, true);
+    pub const HEEL_CARVE_HARD: (usize, f32, bool) = (37, 0.23, true);
+    pub const TOE_CARVE: (usize, f32, bool) = (38, 0.23, true);
+    pub const TOE_CARVE_HARD: (usize, f32, bool) = (39, 0.23, true);
     /// Anim 245: crouching, charging an ollie (41 frames).
     pub const CROUCH: (usize, f32, bool) = (73, 0.23, false);
     /// Anim 268: in the air (19 frames).
     pub const AIR: (usize, f32, bool) = (96, 0.1, false);
 }
 
-/// The board turning faster than this (rad/s) plays a carve.
+/// The board turning faster than this (rad/s) plays a carve, and faster than
+/// the second a hard one (full lock turns 2.1–3.1 rad/s).
 const CARVE_RATE: f32 = 0.8;
+const HARD_CARVE_RATE: f32 = 1.8;
 /// Air shorter than this (s) keeps the ground clip: small bumps don't jump.
 const AIR_CLIP_AFTER: f32 = 0.15;
 
-/// Picks every rider's clip from its board: the air, the crouch while
-/// charging an ollie, a carve while turning (judged from the heading's turn
-/// rate, so it works for the AI too), otherwise riding.
+/// The clip for a rider's state: the air, the crouch while charging an ollie,
+/// a carve while turning faster than [`CARVE_RATE`] (`turn` in rad/s,
+/// counter-clockwise positive, a left turn), otherwise riding. Riding and the
+/// animation viewer both use it.
+pub fn pick_clip(air: bool, crouch: bool, turn: f32, on_rail: bool) -> (usize, f32, bool) {
+    if air {
+        clips::AIR
+    } else if crouch {
+        clips::CROUCH
+    } else if !on_rail && turn > HARD_CARVE_RATE {
+        clips::HEEL_CARVE_HARD
+    } else if !on_rail && turn > CARVE_RATE {
+        clips::HEEL_CARVE
+    } else if !on_rail && turn < -HARD_CARVE_RATE {
+        clips::TOE_CARVE_HARD
+    } else if !on_rail && turn < -CARVE_RATE {
+        clips::TOE_CARVE
+    } else {
+        clips::RIDE
+    }
+}
+
+/// A name for the clips riding uses, for the viewer.
+pub fn clip_name(clip: usize) -> Option<&'static str> {
+    [
+        (clips::RIDE.0, "riding"),
+        (clips::CROUCH.0, "crouch"),
+        (clips::AIR.0, "air"),
+        (clips::HEEL_CARVE.0, "heel carve"),
+        (clips::HEEL_CARVE_HARD.0, "hard heel carve"),
+        (clips::TOE_CARVE.0, "toe carve"),
+        (clips::TOE_CARVE_HARD.0, "hard toe carve"),
+        (151, "landing"),
+    ]
+        .iter()
+        .find(|(c, _)| *c == clip)
+        .map(|(_, n)| *n)
+}
+
+/// Picks every rider's clip from its board ([`pick_clip`]): the turn rate comes
+/// from the heading, so it works for the AI too.
 fn choose_clips(time: Res<Time>, ride: Option<Res<Ride>>, mut riders: Query<(&RacerIndex, &mut Clips)>, mut turn: Local<Vec<f32>>) {
     let Some(ride) = ride else { return };
     turn.resize(ride.race.racers.len(), 0.0);
@@ -79,17 +120,7 @@ fn choose_clips(time: Res<Time>, ride: Option<Res<Ride>>, mut riders: Query<(&Ra
         let (a, h) = (prev.heading.truncate(), b.heading.truncate());
         let rate = if a.length_squared() > 1e-6 && h.length_squared() > 1e-6 { a.angle_to(h) / sim::DT } else { 0.0 };
         turn[index.0] += (rate - turn[index.0]) * k;
-        let (clip, fade, looping) = if !b.grounded && b.air_time > AIR_CLIP_AFTER {
-            clips::AIR
-        } else if b.grounded && b.charge > 0.0 {
-            clips::CROUCH
-        } else if b.rail.is_none() && turn[index.0] > CARVE_RATE {
-            clips::HEEL_CARVE
-        } else if b.rail.is_none() && turn[index.0] < -CARVE_RATE {
-            clips::TOE_CARVE
-        } else {
-            clips::RIDE
-        };
+        let (clip, fade, looping) = pick_clip(!b.grounded && b.air_time > AIR_CLIP_AFTER, b.grounded && b.charge > 0.0, turn[index.0], b.rail.is_some());
         c.play(clip, looping, fade);
     }
 }
@@ -102,7 +133,7 @@ const COUNTDOWN: f32 = 3.0;
 
 /// The game draws riders and boards at 0.85 of their files' size (measured on
 /// its bone palette in RAM, `docs/formats/rider.md` §6).
-const SCALE: f32 = 0.85;
+pub const SCALE: f32 = 0.85;
 
 impl Plugin for RidePlugin {
     fn build(&self, app: &mut App) {
@@ -192,7 +223,7 @@ pub fn setup(
     let starts = race.racers.iter().map(|r| (crate::world::to_bevy(r.board.pos.to_array()), dir_to_bevy(r.board.heading))).collect();
     // Boards: the board's space (cm, Z up, the deck along X) to the board
     // entity's (metres, Y up, the nose along X).
-    let board_space = Transform::from_matrix(Mat4::from_cols(Vec4::new(0.01, 0.0, 0.0, 0.0), Vec4::new(0.0, 0.0, -0.01, 0.0), Vec4::new(0.0, 0.01, 0.0, 0.0), Vec4::W) * Mat4::from_scale(Vec3::splat(SCALE)));
+    let board_space = board_space();
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
     for (k, rider) in riders.iter().enumerate().take(race.racers.len()) {
         let pieces = crate::rider::board(meshes, materials, images, extracted, rider).unwrap_or_else(|e| {
@@ -390,6 +421,18 @@ const ANKLE: f32 = 12.0;
 /// (`docs/formats/rider.md` §6), in the rider's own scale.
 const HALF_STANCE: f32 = 26.0 / SCALE;
 
+/// Where the legs put the ankles (left, right) in the rider's model space:
+/// either side of the board's centre, the left foot leading along +Y.
+pub fn feet_targets() -> (Vec3, Vec3) {
+    (Vec3::new(0.0, HALF_STANCE, ANKLE), Vec3::new(0.0, -HALF_STANCE, ANKLE))
+}
+
+/// The board's model space (cm, Z up, the deck along X) to its entity's
+/// (metres, Y up, the nose along X).
+pub fn board_space() -> Transform {
+    Transform::from_matrix(Mat4::from_cols(Vec4::new(0.01, 0.0, 0.0, 0.0), Vec4::new(0.0, 0.0, -0.01, 0.0), Vec4::new(0.0, 0.01, 0.0, 0.0), Vec4::W) * Mat4::from_scale(Vec3::splat(SCALE)))
+}
+
 fn place_visuals(
     time: Res<Time>,
     fixed: Res<Time<Fixed>>,
@@ -417,7 +460,7 @@ fn place_visuals(
         let axes = Mat3::from_cols(nose.cross(up), nose, up) * (0.01 * SCALE);
         // The model's origin is the board's centre on the deck; the legs reach
         // the feet's places by IK (the left foot leads, along +Y).
-        rider.plant_feet((Vec3::new(0.0, HALF_STANCE, ANKLE), Vec3::new(0.0, -HALF_STANCE, ANKLE)), &mut transforms);
+        rider.plant_feet(feet_targets(), &mut transforms);
         if let Ok(mut t) = transforms.get_mut(root) {
             *t = Transform::from_matrix(Mat4::from_cols(axes.x_axis.extend(0.0), axes.y_axis.extend(0.0), axes.z_axis.extend(0.0), feet.extend(1.0)));
         }
