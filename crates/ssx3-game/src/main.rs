@@ -5,7 +5,8 @@
 //!           [--follow <track>] [--at x,y,z] [--look x,y,z] [--screenshot out.png] [--plain]
 //! ```
 //! Coordinates for `--at`/`--look` are Bevy metres (Y up). Controls: hold the
-//! right mouse button to look, WASD to move, Q/E down/up, Shift ×10, Ctrl ×0.1.
+//! right mouse button to look, WASD to move, Q/E down/up, Shift ×10, Ctrl ×0.1;
+//! 1, 2 and 3 toggle race lines (red), AI lines (yellow) and other splines.
 
 mod flycam;
 mod world;

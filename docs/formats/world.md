@@ -1,6 +1,6 @@
 # The world (`WORLDS/BAM.BIG`)
 
-Parsers: `ssx3_formats::world` (`ssb`, `patch`, `spline`, `texture`, `mesh`) and `ssx3_formats::gs`. Layouts from SSX-Library (`FileHandlers/LevelFiles/SSX3PS2/`) where noted; every offset below was checked on the retail file, and several differ from that source.
+Parsers: `ssx3_formats::world` (`ssb`, `patch`, `spline`, `aip`, `texture`, `mesh`) and `ssx3_formats::gs`. Layouts from SSX-Library (`FileHandlers/LevelFiles/SSX3PS2/`) where noted; every offset below was checked on the retail file, and several differ from that source.
 
 ## Contents
 1. Files and coordinates
@@ -9,7 +9,8 @@ Parsers: `ssx3_formats::world` (`ssb`, `patch`, `spline`, `texture`, `mesh`) and
 4. Patches (terrain)
 5. Textures and lightmaps
 6. Splines
-7. Open questions
+7. Race lines and AI lines
+8. Open questions
 
 ## 1. Files and coordinates
 
@@ -37,7 +38,7 @@ Units are centimetres and **Z is up**: the mean terrain normal is (0.004, 0.013,
 | 10 | lightmaps | 623 | 22 | avalanche | 49 |
 | 11 | vis curtains | 167 | | | |
 
-Kind names come from SSX-Library. Only kinds 1, 8, 9 and 10 are parsed so far.
+Kind names come from SSX-Library. Kinds 1, 8, 9, 10 and 14 are parsed so far.
 
 ## 3. Locations
 
@@ -78,8 +79,20 @@ Sizes run from 16×16 to 256×256, and 32-bit textures can carry mipmaps after t
 
 One spline per block: race lines, rails and other paths (2,659). A 48-byte header: u32, bounding box min and max, u32, u32 segment count, then 12 more bytes. Then 144-byte segments: 12 unknown bytes, a float at +0x0C (seemingly the length), then 4 coefficients `(x, y, z, w)` highest power first, so `P(t) = a + b·t + c·t² + d·t³`. The rest of each segment (arc-length fit, bounding box) isn't parsed.
 
-## 7. Open questions
+## 7. Race lines and AI lines
+
+Kind 14, three blocks per location. Id 0 holds the location's own paths; ids 1 and 2 (SSX-Library: peak race and show-off) are present for a few locations only and hold longer runs. All 147 blocks parse to their exact length. Little-endian throughout.
+
+- **Header:** u32 `0x69696969`, u32 AI path count.
+- **AI paths:** seven u32 (the same in every path seen), then the common path body. A large location has 54–129.
+- **Then** u32 race-piece count. Each piece: u32 kind (always 1 so far), two u32, f32 **distance to the finish** (cm), then the common path body.
+- **Then** two tables not yet understood: u32 count of 8-byte records, then u32 count of 40-byte records.
+- **Common path body:** u32 step count, u32 event count, start point, bounding box (min, max), then the steps and the events. **A step is a unit direction plus a length** (`x, y, z, len`), so point `n` is `start + Σ dirᵢ · lenᵢ`. Every point of the 64 AI paths in location 6 lies inside its path's bounding box. An event is u32 type, u32 value, f32 start and f32 end (distances along the path); types seen include 102, 103, 110, 111 and 300.
+
+**The race line is a small graph of pieces.** Each piece's distance to the finish equals its own length plus the next piece's value, and consecutive pieces join within 25 cm. The last pieces can be alternatives (location 6 ends in two, both finishing 22 m before their end). Race length per location is the largest distance to the finish: 2.6–4.5 km for the 11 large locations (the courses), 0.3–0.5 km for the small ones.
+
+## 8. Open questions
 
 - **Lightmap channels** aren't RGB. R and G carry the same sun shadows (R ≈ 1.25 G), B is a sparse mask, and A a soft ambient term. The viewer uses the mean of R and A as grey light, which is a stand-in. The real combination is in the renderer: compare with PCSX2, or read that one function in Ghidra.
 - **Location names:** `bam.sdb` holds 49 location records, but the 88-byte layout from SSX-Library gives garbage names on this disc. `bam.psm` holds 89,676 names (patches, models, splines) in an order that doesn't follow the patch blocks; `bam.phm` probably holds their hashes.
-- **Not yet parsed:** models (kind 2), instances (3), collision (12), materials (0), AI paths (14), and which splines are race lines.
+- **Not yet parsed:** models (kind 2), instances (3), collision (12), materials (0). In the paths: the two trailing tables, the event types, and what ids 1 and 2 are for. The 2,659 splines of kind 8 are not race lines; probably rails and other paths.

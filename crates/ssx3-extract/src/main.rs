@@ -44,6 +44,7 @@ fn main() -> ExitCode {
         ["audio", out, opts @ ..] => audio_cmd(out, opts),
         ["world-stats", ssb] => world::stats(Path::new(ssb)),
         ["world-patches", ssb] => world::patches(Path::new(ssb)),
+        ["world-paths", ssb] => world::paths(Path::new(ssb)),
         ["world-lightmap-fit", ssb, track] => (|| world::lightmap_fit(Path::new(ssb), track.parse()?))(),
         ["world-blocks", ssb, kind] => (|| world::blocks(Path::new(ssb), kind.parse()?))(),
         ["world-textures", ssb, dir] => world::textures(Path::new(ssb), Path::new(dir), usize::MAX),

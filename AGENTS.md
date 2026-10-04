@@ -7,7 +7,7 @@ The plan is [PLAN.md](PLAN.md); read the section you need, not the whole file. S
 - Set `SSX3_ISO` to the retail image (`PS2_ISO_Release/extracted/SSX 3.iso`) to run the tests that read the disc; without it they skip.
 - `extracted/` holds a full dump made by `cargo run --release -p ssx3-extract -- extract "$SSX3_ISO" extracted`. Rebuild it rather than editing it.
 - `cargo run --release -p ssx3-extract -- audio extracted` converts the extracted audio to WAV and the movies to `.mpg`. It needs vgmstream (`--vgmstream`, `$VGMSTREAM_CLI` or PATH; here `D:/_Other/Vgmstream/vgmstream-cli.exe`) and ffmpeg (on PATH).
-- The mountain viewer: `cargo run -p ssx3-game -- --follow 6` (flags in `crates/ssx3-game/src/main.rs`). `--screenshot <png>` renders one frame and exits, so an agent can look at the result. World survey tools: `ssx3-extract world-stats | world-blocks | world-patches | world-textures | world-lightmap-fit`.
+- The mountain viewer: `cargo run -p ssx3-game -- --follow 6` (flags in `crates/ssx3-game/src/main.rs`). `--screenshot <png>` renders one frame and exits, so an agent can look at the result. World survey tools: `ssx3-extract world-stats | world-blocks | world-patches | world-paths | world-textures | world-lightmap-fit`.
 - Inspect files with `ssx3-extract list | peek | big` before writing a hex dump script of your own.
 - Format status and community sources: `docs/formats/_known.md`. One spec per format sits next to it.
 - A plain `cargo build`/`cargo test` skips the Bevy crate. If `cargo build -p ssx3-game` fails with "paging file is too small" (os error 1455), the machine ran out of memory: rebuild with `-j 2`.

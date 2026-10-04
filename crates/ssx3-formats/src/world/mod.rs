@@ -2,6 +2,7 @@
 //! content), `bam.psm` / `bam.phm` (patch and model tables) and `bam.sdb`
 //! (stream index). Spec: `docs/formats/world.md`.
 
+pub mod aip;
 pub mod mesh;
 pub mod patch;
 pub mod ssb;
@@ -20,6 +21,8 @@ pub struct World {
     pub patches: Vec<(u8, patch::Patch)>,
     /// `(location, spline)`.
     pub splines: Vec<(u8, spline::Spline)>,
+    /// `(location, block id, paths)`: race lines and AI lines.
+    pub paths: Vec<(u8, u32, aip::Paths)>,
     /// Texture blocks by resource id, still encoded (decode with [`texture::decode`]).
     pub textures: HashMap<u32, Vec<u8>>,
     pub lightmaps: HashMap<u32, Vec<u8>>,
@@ -38,6 +41,7 @@ impl World {
                 match b.kind {
                     ssb::kind::PATCHES if keep(b.track) => w.patches.push((b.track, patch::parse(b.data)?)),
                     ssb::kind::SPLINES if keep(b.track) => w.splines.push((b.track, spline::parse(b.data)?)),
+                    ssb::kind::AI_PATHS if keep(b.track) => w.paths.push((b.track, b.rid, aip::parse(b.data)?)),
                     ssb::kind::TEXTURES => {
                         w.textures.insert(b.rid, b.data.to_vec());
                     }

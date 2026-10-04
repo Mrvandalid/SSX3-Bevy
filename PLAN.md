@@ -93,7 +93,7 @@ Tests that need real data read the ISO path from `SSX3_ISO` and skip, not fail, 
 
 **Progress 2026-10-04** (spec: `docs/formats/world.md`):
 - ~~Container, terrain patches, textures, lightmaps and splines~~ Parsed and checked against the disc. Patches are power-basis bicubics; 4-bit world textures needed a GS memory emulator (`gs.rs`).
-- ~~Viewer~~ `ssx3-game` loads `bam.ssb` directly, with no glTF step: textured, lightmapped terrain for the whole mountain (30,644 patches, 1.5 M vertices, 5 s to load), splines as gizmos, a fly camera, and `--tracks`, `--follow` and `--screenshot`. **The exit criterion is met**, apart from naming which splines are race lines.
+- ~~Viewer~~ `ssx3-game` loads `bam.ssb` directly, with no glTF step: textured, lightmapped terrain for the whole mountain (30,644 patches, 1.5 M vertices, 5 s to load), splines as gizmos, a fly camera, and `--tracks`, `--follow` and `--screenshot`. **The exit criterion is met:** race lines come from the AI-path blocks (kind 14) and are drawn thick in red, with AI lines (yellow) and other splines as separate layers.
 - Open: models and instances (the props, cliffs and buildings around the courses), collision, the real lightmap channel combination, location names, and glTF export if it's still wanted for Blender.
 
 ### Phase 3: Riders (3–6 weeks)

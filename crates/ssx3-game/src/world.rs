@@ -1,9 +1,11 @@
 //! Loads `bam.ssb` and spawns the terrain (one mesh per texture) and the
-//! splines (drawn as gizmos every frame).
+//! lines (drawn as gizmos every frame): race lines thick, AI lines and other
+//! splines thin. Keys 1, 2 and 3 toggle race lines, AI lines and splines.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::Projection;
 use bevy::core_pipeline::tonemapping::Tonemapping;
+use bevy::gizmos::config::{DefaultGizmoConfigGroup, GizmoConfigGroup, GizmoConfigStore};
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
@@ -17,7 +19,9 @@ pub struct WorldPlugin;
 
 impl Plugin for WorldPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, load).add_systems(Update, (draw_splines, screenshot));
+        app.init_gizmo_group::<RaceGizmos>()
+            .add_systems(Startup, (load, configure_gizmos))
+            .add_systems(Update, (toggle_lines, draw_lines, screenshot));
     }
 }
 
@@ -26,9 +30,18 @@ pub fn to_bevy(p: [f32; 3]) -> Vec3 {
     Vec3::new(p[0], p[2], -p[1]) / 100.0
 }
 
-/// Polylines sampled from the splines, already in Bevy space, with a colour per location.
+/// Gizmo group for race lines, drawn wider than the default group.
+#[derive(Default, Reflect, GizmoConfigGroup)]
+struct RaceGizmos;
+
+/// Polylines in Bevy space, by layer, each with a colour.
 #[derive(Resource, Default)]
-struct Splines(Vec<(Color, Vec<Vec3>)>);
+struct Lines {
+    race: Vec<(Color, Vec<Vec3>)>,
+    ai: Vec<(Color, Vec<Vec3>)>,
+    splines: Vec<(Color, Vec<Vec3>)>,
+    show: [bool; 3],
+}
 
 fn load(
     mut commands: Commands,
@@ -97,15 +110,25 @@ fn load(
         commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(material)));
     }
 
-    let mut splines = Splines::default();
+    let mut lines = Lines { show: [true, false, true], ..default() };
     for (track, s) in &w.splines {
-        let colour = Color::hsl((f32::from(*track) * 47.0) % 360.0, 0.9, 0.55);
+        let colour = Color::hsl((f32::from(*track) * 47.0) % 360.0, 0.6, 0.45);
         let points = s.segments.iter().flat_map(|seg| (0..8).map(move |k| to_bevy(seg.eval(k as f32 / 8.0)))).chain(
             s.segments.last().map(|seg| to_bevy(seg.eval(1.0))),
         );
-        splines.0.push((colour, points.collect()));
+        lines.splines.push((colour, points.collect()));
     }
-    commands.insert_resource(splines);
+    // Race lines from block id 0 only; ids 1 and 2 are the longer peak runs.
+    for (_, _, paths) in w.paths.iter().filter(|(_, rid, _)| *rid == 0) {
+        for p in &paths.track {
+            lines.race.push((Color::srgb(1.0, 0.15, 0.1), p.points.iter().map(|&q| to_bevy(q)).collect()));
+        }
+        for p in &paths.ai {
+            lines.ai.push((Color::srgba(1.0, 0.85, 0.2, 0.6), p.points.iter().map(|&q| to_bevy(q)).collect()));
+        }
+    }
+    info!("{} race-line pieces, {} AI lines, {} splines", lines.race.len(), lines.ai.len(), lines.splines.len());
+    commands.insert_resource(lines);
 
     let centre = (lo + hi) / 2.0;
     let overview = (centre + Vec3::new(0.0, (hi.y - lo.y) * 0.6 + 200.0, (hi.z - lo.z) * 0.6 + 200.0), centre);
@@ -153,11 +176,22 @@ fn lightmap_colour(lm: Option<&texture::Texture>, uv: [f32; 2]) -> [f32; 4] {
     [l, l, l, 1.0]
 }
 
-/// A view down the longest spline of a location: from above its start, looking along it.
+/// A view along a location's race line: from above the start of the piece
+/// farthest from the finish, looking along it. Falls back to the longest spline.
 fn follow_view(w: &world::World, track: u8) -> Option<(Vec3, Vec3)> {
-    let (_, s) = w.splines.iter().filter(|(t, _)| *t == track).max_by_key(|(_, s)| s.segments.len())?;
-    let start = to_bevy(s.segments.first()?.eval(0.0));
-    let ahead = to_bevy(s.segments.get(2).or(s.segments.last())?.eval(1.0));
+    let race = w
+        .paths
+        .iter()
+        .filter(|(t, rid, _)| *t == track && *rid == 0)
+        .flat_map(|(_, _, p)| &p.track)
+        .max_by(|a, b| a.to_finish.total_cmp(&b.to_finish))
+        .map(|p| p.points.iter().map(|&q| to_bevy(q)).collect::<Vec<_>>());
+    let points = race.or_else(|| {
+        let (_, s) = w.splines.iter().filter(|(t, _)| *t == track).max_by_key(|(_, s)| s.segments.len())?;
+        Some(s.segments.iter().map(|seg| to_bevy(seg.eval(0.0))).collect())
+    })?;
+    let start = *points.first()?;
+    let ahead = points.iter().copied().find(|p| p.distance(start) > 40.0).or(points.last().copied())?;
     let dir = (ahead - start).normalize_or(Vec3::NEG_Z);
     Some((start - dir * 25.0 + Vec3::Y * 12.0, ahead))
 }
@@ -174,9 +208,33 @@ fn to_image(t: texture::Texture) -> Image {
     )
 }
 
-fn draw_splines(splines: Res<Splines>, mut gizmos: Gizmos) {
-    for (colour, points) in &splines.0 {
-        gizmos.linestrip(points.iter().copied(), *colour);
+fn configure_gizmos(mut store: ResMut<GizmoConfigStore>) {
+    store.config_mut::<RaceGizmos>().0.line.width = 5.0;
+    store.config_mut::<DefaultGizmoConfigGroup>().0.line.width = 1.5;
+}
+
+fn toggle_lines(keys: Res<ButtonInput<KeyCode>>, lines: Option<ResMut<Lines>>) {
+    let Some(mut lines) = lines else { return };
+    for (i, key) in [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3].into_iter().enumerate() {
+        if keys.just_pressed(key) {
+            lines.show[i] = !lines.show[i];
+        }
+    }
+}
+
+fn draw_lines(lines: Option<Res<Lines>>, mut gizmos: Gizmos, mut race: Gizmos<RaceGizmos>) {
+    let Some(lines) = lines else { return };
+    if lines.show[0] {
+        for (colour, points) in &lines.race {
+            race.linestrip(points.iter().copied(), *colour);
+        }
+    }
+    for (layer, show) in [(&lines.ai, lines.show[1]), (&lines.splines, lines.show[2])] {
+        if show {
+            for (colour, points) in layer {
+                gizmos.linestrip(points.iter().copied(), *colour);
+            }
+        }
     }
 }
 

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use ssx3_formats::world::{patch, ssb, texture};
+use ssx3_formats::world::{aip, patch, ssb, texture};
 
 use crate::Result;
 
@@ -186,6 +186,27 @@ pub fn lightmap_fit(ssb_path: &Path, track: u8) -> Result {
     let names = ["(u,v)", "(v,u)", "(1-u,v)", "(u,1-v)", "(1-u,1-v)", "(v,1-u)", "(1-v,u)", "(1-v,1-u)"];
     for (o, e) in err.iter().enumerate() {
         println!("{:<10} mean edge difference {:.1}", names[o], e / (pairs as f64 * 7.0));
+    }
+    Ok(())
+}
+
+/// `world-paths <ssb>`: per location and block id, AI paths and race-line pieces.
+pub fn paths(ssb_path: &Path) -> Result {
+    let file = std::fs::read(ssb_path)?;
+    let mut seen = std::collections::HashSet::new();
+    for g in ssb::groups(&file)? {
+        for b in ssb::blocks(&g)?.into_iter().filter(|b| b.kind == ssb::kind::AI_PATHS) {
+            if !seen.insert((b.track, b.rid)) || b.data.is_empty() {
+                continue;
+            }
+            let p = aip::parse(b.data)?;
+            let kinds: BTreeMap<u32, usize> = p.track.iter().fold(BTreeMap::new(), |mut m, t| {
+                *m.entry(t.kind).or_default() += 1;
+                m
+            });
+            let km = p.track.iter().map(|t| t.to_finish).fold(0.0, f32::max) / 100_000.0;
+            println!("location {:>2} id {}: {:>3} AI paths, {:>2} race pieces {kinds:?}, race {km:.2} km", b.track, b.rid, p.ai.len(), p.track.len());
+        }
     }
     Ok(())
 }
