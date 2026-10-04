@@ -108,6 +108,19 @@ pub struct Rotation {
 }
 
 impl Rotation {
+    /// The wall turn (`air_wall_turn`, `0x135BE0`): the rider's frame turns
+    /// round, so the drawn spin gains a half turn and the flip runs the
+    /// other way (its angle, target, turned and adjustment negated); the
+    /// scored rotation is untouched.
+    pub fn wall_turn(&mut self) {
+        let s = self.turned[0] + PI;
+        self.turned[0] = s - ((s / TAU) + 0.5).floor() * TAU;
+        self.turned[1] = -self.turned[1];
+        self.adjust[1] = -self.adjust[1];
+        self.angle[1] = -self.angle[1];
+        self.target[1] = -self.target[1];
+    }
+
     /// The rotation at the takeoff from the crouch's prewind (`0x133128`):
     /// with one, the rotation starts at once, its speed growing with it.
     pub fn takeoff(prewind: [f32; 2]) -> Self {
@@ -466,6 +479,8 @@ pub mod anim {
     pub const IDLE: u16 = 0x11F;
     /// About to land (clip 126).
     pub const LANDING: u16 = 0x131;
+    /// The wall turn (clip 117, `air_wall_turn`).
+    pub const WALL_TURN: u16 = 0x120;
 }
 
 /// An air anim's clip and frame count, its update kind, category and
@@ -498,6 +513,7 @@ fn air_clip(id: u16) -> Option<AirClip> {
         0x10C => one(96, 19, 0, 9, 0.1),
         0x10D..=0x114 => one(97 + i(0x10D), [23, 19, 13, 18, 15, 15, 15, 15][i(0x10D)], 0, 9, 0.1),
         0x11F => AirClip { clip: 115, frames: 91, kind: 12, category: 2, blend: 0.23, second: (116, 56) },
+        0x120 => one(117, 10, 0, 2, 0.23),
         0x121..=0x124 => one(118 + i(0x121), [72, 72, 24, 18][i(0x121)], 2, 2, 0.23),
         0x125..=0x128 => one(122 + i(0x125), 20, 2, 2, 0.23),
         0x129..=0x130 => AirClip {
@@ -543,7 +559,7 @@ fn octant(d: f32, ids: [u16; 8]) -> u16 {
 /// `0x4565E0`): 0x10D–0x114 → 0x121–0x128.
 fn follow_up(id: u16) -> Option<u16> {
     match id {
-        0x10C | 0x132..=0x139 => Some(anim::IDLE),
+        0x10C | 0x120 | 0x132..=0x139 => Some(anim::IDLE),
         0x10D..=0x114 => Some(0x121 + (id - 0x10D)),
         _ => None,
     }

@@ -208,6 +208,9 @@ pub struct Board {
     lock: f32,
     /// At the start gate (state 6), until the rider rides off.
     pub gate: Option<Gate>,
+    /// The predicted landing's normal, direction and surface
+    /// ([`Board::predict`]).
+    pub predicted: Option<(Vec3, Vec3, u16)>,
     /// A stall on a spot (state 0xB, [`crate::stall`]).
     pub stall: Option<crate::stall::Stall>,
     /// A grab's anim plays (categories 0x12–0x14; set by `Tricks`): no
@@ -368,6 +371,7 @@ impl Board {
             lock: 0.0,
             gate: None,
             stall: None,
+            predicted: None,
             grabbing: false,
             line_dir: None,
         };
@@ -391,20 +395,62 @@ impl Board {
     /// 1/60 s steps as the flight, searched for the first that meets the
     /// world after the first few, for up to 10 s.
     pub fn predict_landing(&self, world: &CollisionWorld, t: &Tuning) -> Option<f32> {
+        self.predict_flight(world, t).map(|(at, ..)| at)
+    }
+
+    /// The flight stepped until it meets the world: in how long, the
+    /// normal there, the velocity then, and the surface.
+    fn predict_flight(&self, world: &CollisionWorld, t: &Tuning) -> Option<(f32, Vec3, Vec3, u16)> {
         let dt = 1.0 / 60.0;
         let (mut p, mut v) = (self.pos, self.vel);
         for step in 1..=600 {
             let g = if v.z > 0.0 { t.gravity_rise } else { t.gravity_fall };
             let next = p + v * dt;
+            let was = v;
             v += Vec3::new(-v.x * t.air_drag, -v.y * t.air_drag, -g) * dt;
             let d = next - p;
             let len = d.length();
-            if step > 3 && len > 0.0 && world.raycast(p, d / len, len).is_some() {
-                return Some(step as f32 * dt);
+            if step > 3
+                && len > 0.0
+                && let Some(hit) = world.raycast(p, d / len, len)
+            {
+                return Some((step as f32 * dt, hit.normal, was, world.tris[hit.tri as usize].surface));
             }
             p = next;
         }
         None
+    }
+
+    /// Predicts the landing from here (`air_predictor`): the air time it
+    /// comes at, and its normal, direction and surface.
+    pub fn predict(&mut self, world: &CollisionWorld, t: &Tuning) {
+        let flight = self.predict_flight(world, t);
+        self.landing = flight.map(|(at, ..)| self.air_time + at);
+        self.predicted = flight.map(|(_, n, v, s)| (n, v, s));
+    }
+
+    /// `rider_wall_turn_check` (`0x114DB8`): with a landing predicted, the
+    /// rider would come down facing against it. N and D are the landing's
+    /// normal and direction (on surface 0x12 the rider's up and velocity);
+    /// with the rider's up on N's side, its forward along the velocity at
+    /// most 277.8 cm/s and along N at most 0.9, and the forward in N's plane
+    /// not along D's part in it.
+    pub fn wall_turn_check(&self) -> bool {
+        let Some((n, d, surface)) = self.predicted else { return false };
+        let up = self.normal;
+        let (n, d) = if surface == 0x12 { (up, self.vel) } else { (n, d) };
+        let fwd = self.heading;
+        if up.dot(n) < 0.0 || fwd.dot(self.vel) > 277.777_8 {
+            return false;
+        }
+        let g = fwd.dot(n);
+        if g > 0.9 {
+            return false;
+        }
+        // (A direction with no part in the plane would make the game's
+        // normalising divide by zero: no turn.)
+        let (a, b) = (fwd - n * g, d - n * d.dot(n));
+        a.length() > 1e-3 && b.length() > 1e-3 && a.dot(b) <= 0.0
     }
 
     /// The ground spin's step (`ride_ground_step`, after the turn): the angle
@@ -589,7 +635,7 @@ impl Board {
             if self.grounded {
                 self.touch_ground();
             } else {
-                self.landing = self.predict_landing(world, t).map(|at| self.air_time + at);
+                self.predict(world, t);
             }
         }
         ev
@@ -922,7 +968,7 @@ impl Board {
             self.ground_time = 0.0;
         }
         if (ev.jumped || ev.launched) && !self.grounded {
-            self.landing = self.predict_landing(world, t).map(|at| self.air_time + at);
+            self.predict(world, t);
         }
         let speed = self.vel.length();
         if speed > t.speed_cap {
@@ -1506,6 +1552,30 @@ mod tests {
         assert!((b.speed() - expected).abs() < expected * 0.01, "speed {} vs {expected}", b.speed());
         let off = (b.pos.z + b.pos.x * 20f32.to_radians().tan()).abs();
         assert!(off < 0.5, "{off} cm off the plane");
+    }
+
+    #[test]
+    fn up_a_quarter_pipe_the_rider_turns_to_come_down_facing_it() {
+        let (w, t) = (slope(70.0), Tuning::default());
+        let (s, c) = 70f32.to_radians().sin_cos();
+        let up_slope = Vec3::new(-c, 0.0, s);
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        let n = Vec3::new(s, 0.0, c);
+        (b.pos, b.heading, b.normal, b.vel, b.grounded) = (n * 20.0, up_slope, n, up_slope * 900.0 + n * 450.0, false);
+        b.predict(&w, &t);
+        assert!(b.predicted.is_some() && !b.wall_turn_check(), "rising fast up the wall: no turn yet");
+        let mut turned_at = None;
+        for i in 0..120 {
+            b.ride_step(&Input::default(), &w, &t, DT);
+            if b.grounded {
+                break;
+            }
+            if b.wall_turn_check() {
+                turned_at = Some(i);
+                break;
+            }
+        }
+        assert!(turned_at.is_some(), "near the top, falling back: the turn");
     }
 
     #[test]

@@ -672,6 +672,16 @@ impl Tricks {
         // the touchdown in the game's tick.
         if !takeoff && (!board.grounded || events.landed.is_some()) {
             self.air_step(input, board, dt);
+            // Idle or finishing a rotation, not grabbing nor already turning:
+            // the wall turn (`air_wall_turn`) turns the rider round to come
+            // down facing the landing, with anim 0x120.
+            let settled = matches!(self.rotation.phase, air::Phase::Idle | air::Phase::Settling);
+            let turning = self.air_anim.is_some_and(|a| a.id == air::anim::WALL_TURN);
+            if !board.grounded && settled && !turning && !self.grabbing() && board.wall_turn_check() {
+                board.switch_stance();
+                self.rotation.wall_turn();
+                self.air_anim = Some(AirPlay::new(air::anim::WALL_TURN, 1.0));
+            }
         }
         let mut landing = events.landed.map(|into| self.land(board, into));
         if landing.is_none()

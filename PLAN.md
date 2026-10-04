@@ -151,7 +151,8 @@ Build in this order, each tuned against PCSX2:
 - ~~The spring~~ The ground step's spring, probe and leave rule replace the port's ground following (`docs/code/physics.md` steps 2–12), and patches collide as the game's 9 × 9 grid of flat triangles (`patch_segment_hit`): the board bounces on the spring as the RAM shows, and flies off lips the old glue held.
 - ~~The start~~ The gate read (state 6, `docs/code/physics.md`): riders rock on the stick at the gate, push off at 555.6 cm/s, and after a reset wait at rest for the stick forward; below 51 km/h along the race line the board is pushed toward it (the measured "start push" was that, misread as a minimum in `ground_push`).
 - ~~Handplants~~ State 0xB read (`docs/code/stalls.md`): Circle held near a stall spot ahead (the half-pipe lips and handplant spots, by name) carries the rider there on the game's timed arc; held, a Handplant balanced on the stick, scored by the second; let go, a Handspring; then the drop. F, East or A in the viewer.
-- Open: rail feel against PCSX2; outfit textures from `BOLTPS2.DAT` (the parts are done: riders wear their default outfit); the lean folded into the root at take-off; late spins and the wall turn; the AI's side events; rider stats.
+- ~~The wall turn~~ Off a quarter pipe the rider turns round in the air to come down facing the landing, as the game's air state does (`docs/code/tricks.md`). The late spin's button is never bound in the control map, so it stays out.
+- Open: rail feel against PCSX2; outfit textures from `BOLTPS2.DAT` (the parts are done: riders wear their default outfit); the lean folded into the root at take-off; the AI's side events; rider stats.
 
 ### Phase 5: The game (months)
 Front end and menus from `.LUI`, events from `SCRIPTS`/`MISSIONS`, progression and shop, music streaming and SFX, the radio DJ, saves, the open mountain mode.
