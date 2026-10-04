@@ -16,7 +16,8 @@
 //! second, so a device sending garbage (one reported as a Switch Pro Controller
 //! here held random buttons half the time) is ignored; `--no-pad` ignores them all.
 //!
-//! The riders play [`RIDING_CLIP`] unless `--clip` names another.
+//! The riders play the game's own riding clips ([`clips`]), picked from the
+//! board's state and crossfaded as the game does, unless `--clip` names one.
 
 use std::io::Write;
 
@@ -31,13 +32,62 @@ use ssx3_ride::trick::{L1, L2, Landing, R1, R2, TrickInput, Tricks};
 
 use crate::Args;
 use crate::flycam::FlyCam;
-use crate::rider::Rider;
+use crate::rider::{Clips, Rider};
 
 pub struct RidePlugin;
 
-/// A calm clip with both feet on the board (`ssx3-extract rider-stances`):
-/// the stand-in riding pose until clip names are known.
-pub const RIDING_CLIP: usize = 149;
+/// The game's riding animations: `(clip in basic.afl, blend time into it in s,
+/// loops)`. Read from the game (`docs/formats/rider.md` §9): the anim id a
+/// rider state plays was read from the animation controller in RAM snapshots
+/// of each state, and resolved to a clip through the game's tables (anim id →
+/// variant records at `0x449560` → clip key table at `[gp+0xDA4] + 0x1030`);
+/// blend times from the anim records at `0x446590` (+0x10). Whether a clip
+/// loops isn't decoded: riding and carving loop, the crouch and the air hold.
+pub mod clips {
+    /// Anim 5: riding straight (100 frames).
+    pub const RIDE: (usize, f32, bool) = (35, 0.23, true);
+    /// Anim 9: carving on the heel edge, turning left in a regular stance (25 frames).
+    pub const HEEL_CARVE: (usize, f32, bool) = (54, 0.23, true);
+    /// Anim 61: carving on the toe edge, turning right (26 frames).
+    pub const TOE_CARVE: (usize, f32, bool) = (151, 0.1, true);
+    /// Anim 245: crouching, charging an ollie (41 frames).
+    pub const CROUCH: (usize, f32, bool) = (73, 0.23, false);
+    /// Anim 268: in the air (19 frames).
+    pub const AIR: (usize, f32, bool) = (96, 0.1, false);
+}
+
+/// The board turning faster than this (rad/s) plays a carve.
+const CARVE_RATE: f32 = 0.8;
+/// Air shorter than this (s) keeps the ground clip: small bumps don't jump.
+const AIR_CLIP_AFTER: f32 = 0.15;
+
+/// Picks every rider's clip from its board: the air, the crouch while
+/// charging an ollie, a carve while turning (judged from the heading's turn
+/// rate, so it works for the AI too), otherwise riding.
+fn choose_clips(time: Res<Time>, ride: Option<Res<Ride>>, mut riders: Query<(&RacerIndex, &mut Clips)>, mut turn: Local<Vec<f32>>) {
+    let Some(ride) = ride else { return };
+    turn.resize(ride.race.racers.len(), 0.0);
+    let k = 1.0 - (-time.delta_secs() * 8.0).exp();
+    for (index, mut c) in &mut riders {
+        let (b, prev) = (&ride.race.racers[index.0].board, &ride.prev[index.0]);
+        // Turn rate about world up, counter-clockwise positive (a left turn).
+        let (a, h) = (prev.heading.truncate(), b.heading.truncate());
+        let rate = if a.length_squared() > 1e-6 && h.length_squared() > 1e-6 { a.angle_to(h) / sim::DT } else { 0.0 };
+        turn[index.0] += (rate - turn[index.0]) * k;
+        let (clip, fade, looping) = if !b.grounded && b.air_time > AIR_CLIP_AFTER {
+            clips::AIR
+        } else if b.grounded && b.charge > 0.0 {
+            clips::CROUCH
+        } else if b.rail.is_none() && turn[index.0] > CARVE_RATE {
+            clips::HEEL_CARVE
+        } else if b.rail.is_none() && turn[index.0] < -CARVE_RATE {
+            clips::TOE_CARVE
+        } else {
+            clips::RIDE
+        };
+        c.play(clip, looping, fade);
+    }
+}
 
 /// The AI riders, by file-name prefix; you are racer 0.
 pub const AI_RIDERS: [&str; 5] = ["mac", "kaori", "moby", "elise", "psymon"];
@@ -55,6 +105,7 @@ impl Plugin for RidePlugin {
             .init_resource::<PadInput>()
             .add_systems(Startup, crate::procon::connect)
             .add_systems(PreUpdate, crate::procon::poll)
+            .add_systems(Update, choose_clips.before(crate::rider::animate))
             .add_systems(Update, (read_input, toggles, place_visuals, chase_camera, hud).chain().after(crate::rider::animate))
             .add_systems(FixedUpdate, step);
     }

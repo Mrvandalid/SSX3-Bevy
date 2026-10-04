@@ -154,7 +154,7 @@ fn load(
             None
         }
     });
-    let clip = args.clip.unwrap_or(if riding.is_some() { crate::ride::RIDING_CLIP } else { 0 });
+    let clip = args.clip.unwrap_or(0);
     let set_clip = move |world: &mut World| {
         if let Some(mut anim) = world.get_resource_mut::<crate::rider::Animation>() {
             anim.clip = clip;
@@ -167,6 +167,10 @@ fn load(
             match crate::rider::spawn(&mut commands, &mut meshes, &mut materials, &mut images, &mut bindposes, extracted, name, feet, facing) {
                 Ok((root, _)) => {
                     commands.entity(root).insert(crate::ride::RacerIndex(k));
+                    // Each rider plays the game's riding clips, unless `--clip` asks for one.
+                    if args.clip.is_none() {
+                        commands.entity(root).insert(crate::rider::Clips::default());
+                    }
                 }
                 Err(e) => error!("rider {name}: {e}"),
             }

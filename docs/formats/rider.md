@@ -11,6 +11,7 @@ Parser: `ssx3_formats::rider::mpf`. Layout partly from SSX-Library (`FileHandler
 6. Animation (`.afl`)
 7. Open questions
 8. Outfits (`BOLTPS2.DAT`)
+9. Which clip plays when
 
 ## 1. Files
 
@@ -127,3 +128,29 @@ Parser: `rider::bolt`. Layout from SSX-Library (`BoltHandler.cs`), checked on th
 - **String pool:** u32 length, then NUL-terminated strings. **Offsets are 1-based**; 0 is no string. 9.8 KB follow the pool, not understood.
 
 Items form a tree through the parent ids: category headers (`kT_BoltHeader_Tops`), parts under them, texture items under parts. Head and hands are cutscene parts (`moby_heada_nis.mpf`) with the in-game part as their child (`moby_heada.mpf`). A default outfit is the default items closed over the links; for Moby that's `topa`, `tshirt`, `bottoma`, `bootsa`, `mobyearrings`, the head and hands, and `board_bindingsa` with `board_boardflexa`. The viewer builds riders from it (cutscene parts swapped for the in-game ones, eyes and the right-hand dummy left out), which also brings the hair (Kaori's pigtails, Zoe's mop, Elise's ponytail) the per-slot pick had missed.
+
+## 9. Which clip plays when
+
+Read from the game's code (PLAN.md §5) and its RAM, PAL 1.0 `SLES_516.97`, gp = `0x4A2A70` (set in `entry`). Function names are ours, as renamed in the Ghidra project.
+
+**The chain from a game anim id to a clip:**
+- A rider's state code starts an animation by **game anim id**: `anim_play_id(blend, controller, id, flags)` at `0x312610`; a negative blend means the record's default. The rider object keeps its animation controller at +0x784.
+- `anim_record(id)` at `0x3112F0` is the static table at `0x446590`, 28 bytes per id: u32 kind, u32, u32, **u32 layer** (2 for the body, 3 for an overlay), **f32 default blend time** (0.23 s mostly, 0.1 s or 0.4 s for some), u32, u32.
+- The controller's virtual mapping (`rider_anim_index` at `0x104CF8`) calls `anim_pick_variant(map, id, style)` at `0x311438`. The map at `[gp+0xD24]` gives each id an i16 first variant and an i16 count. Variants are static, 12 bytes each at `0x449560`: u32 anim index, u32 weight, u32 style mask. With one variant it's taken as is; with several, one is drawn at random, weighted, among those whose mask covers the rider's style (from the rider, +0x364 or +0xCD8).
+- The anim index picks a **clip key** from the runtime table at `[gp+0xDA4] + 0x1030` (u32 per index; 0x207 entries): `clip << 8 | bank`, with the bank list at `[gp+0xD20]`. In a race bank 0 is `basic.afl` (its clip table in RAM matches clip 0's hash), and 498 of the 519 entries are its clips; 21 are 0xFF (none). `anim_start_clip` at `0x311C28` starts it on the controller.
+- The controller holds the playing id per layer at `+layer·4` (`anim_current_id` at `0x3127C8`); 438 means none.
+
+**The player's states** (RAM snapshots `reference/ram/anim/states.*.bin`, Zoe, the rider object at `0x146F460` and its controller at `0x5B6300` in that session):
+
+| State | Layer 2 id | Clip | Frames | Blend in |
+|---|---|---|---|---|
+| Riding straight | 5 | 35 | 100 | 0.23 s |
+| Crouching (charging an ollie) | 245 | 73 | 41 | 0.23 s |
+| In the air | 268 | 96 | 19 | 0.1 s |
+| Turning left (heel edge, regular stance) | 9 | 54 | 25 | 0.23 s |
+| Turning right (toe edge) | 61 | 151 | 26 | 0.1 s |
+
+Layer 3 holds 415 or 416 (clips 480 and 481, 23 frames each) in every state: an overlay, left for later. An AI rider rode straight on id 6 (clip 40, 100 frames), turned with ids 87 and 75 (clips 178 and 166) and 62, whose three variants are clips 151–153, drawn at random. A state's id comes from code such as `0x131428`, which picks id 0x1C or 0x24 by whether |rider+0x280| exceeds 0.5. The record's kind and second word may say whether a clip loops: not decoded. The port plays riding and carving looped and holds the crouch and the air (`ssx3-game` `ride::clips`), choosing by the board's state and turn rate and crossfading over the blend time.
+
+Still open: the rest of the ids (tricks, grabs, landings, wipeouts, rails) from the state code that plays them, the overlay layer, mirroring, and the record's play mode.
+

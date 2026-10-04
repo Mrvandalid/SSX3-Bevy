@@ -130,6 +130,7 @@ Build in this order, each tuned against PCSX2:
 - ~~AI boost~~ The AI grabs on big air and scores rails, and its catch-up boost spends its meter (`docs/tuning/board.md` §5).
 - ~~Viewer fixes~~ Helper geometry (reset planes, trigger volumes, effect emitters: textures 17 and 137) is no longer drawn; 100 terrain textures with soft alpha were being masked away, leaving holes where jumps are (the collision had them); cable cars run along their cables (speed guessed). Material flags decoded (alpha test, alpha blend, environment map): models take their alpha mode from them, which restores the groomers.
 - ~~Animation snaps~~ The rotation encoding is a full circle over 0–4 (the earlier reading flipped only the sine over 2–4): 750 instant 120–150° snaps in 279 clips are gone, the riding clip's arm among them. The upper-body fit against RAM should be redone with it.
+- ~~Riding animations~~ The game's anim id → clip chain read from the code and RAM (`docs/formats/rider.md` §9): riders play its riding, carving, crouch and air clips, crossfaded with its blend times. Tricks, landings and rails next.
 - Open: rail feel against PCSX2; the meter's real fill and drain (its RAM address); outfit textures from `BOLTPS2.DAT` (the parts are done: riders wear their default outfit); animation driven by the board's state (the upper body's pose barely changes between states in RAM and matches no single clip: the game likely blends); AI using its own AI paths; rider stats.
 
 ### Phase 5: The game (months)

@@ -238,15 +238,59 @@ pub struct Animation {
     pub paused: bool,
 }
 
+/// A rider's own clips while riding (`crate::ride` picks them): what plays,
+/// and what it is fading from. Riders without one play [`Animation`]'s clip.
+#[derive(Component, Default)]
+pub struct Clips {
+    pub current: Playing,
+    pub previous: Option<Playing>,
+    /// Seconds into the crossfade from `previous`, and its length.
+    pub fade: f32,
+    pub fade_time: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Playing {
+    pub clip: usize,
+    /// Seconds since it started.
+    pub time: f32,
+    /// Loops, or holds its last frame.
+    pub looping: bool,
+}
+
+impl Clips {
+    /// Starts `clip`, crossfading over `fade_time` seconds; nothing if it's already playing.
+    pub fn play(&mut self, clip: usize, looping: bool, fade_time: f32) {
+        if self.current.clip == clip {
+            return;
+        }
+        self.previous = Some(self.current);
+        self.current = Playing { clip, time: 0.0, looping };
+        self.fade = 0.0;
+        self.fade_time = fade_time;
+    }
+}
+
+/// A clip's skeleton channel at `time` seconds, looped or held at its end.
+fn sample(bank: &afl::Bank, p: &Playing) -> Option<Vec<f32>> {
+    let c = bank.clips.get(p.clip)?;
+    let frames = f32::from(c.frames.max(1));
+    let frame = p.time * afl::FPS;
+    let frame = if p.looping { frame % frames } else { frame.min(frames - 1.0) };
+    bank.sample(p.clip, 0, frame).ok()
+}
+
 /// Samples the current clip's skeleton channel and poses every rider: hip
 /// translation (cm) from the first three values, then a rotation per bone.
-/// While riding, the arrows and Space steer and jump, so `,`/`.` step clips and P pauses.
+/// A rider with [`Clips`] plays its own, crossfading between them (rotations
+/// slerped, the hips lerped). While riding, the arrows and Space steer and
+/// jump, so `,`/`.` step clips and P pauses.
 pub fn animate(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     riding: Option<Res<crate::ride::Ride>>,
     anim: Option<ResMut<Animation>>,
-    riders: Query<&Rider>,
+    mut riders: Query<(&Rider, Option<&mut Clips>)>,
     mut joints: Query<&mut Transform>,
 ) {
     let Some(mut anim) = anim else { return };
@@ -275,24 +319,48 @@ pub fn animate(
     if keys.just_pressed(pause) {
         *paused = !*paused;
     }
-    if !*paused {
-        *elapsed += time.delta_secs();
-    }
-    let c = &bank.clips[(*clip).min(count.saturating_sub(1))];
-    let frames = f32::from(c.frames.max(1));
-    let frame = (*elapsed * afl::FPS) % frames;
-    let Ok(values) = bank.sample((*clip).min(count.saturating_sub(1)), 0, frame) else { return };
-    for rider in &riders {
+    let dt = if *paused { 0.0 } else { time.delta_secs() };
+    *elapsed += dt;
+    let global = Playing { clip: (*clip).min(count.saturating_sub(1)), time: *elapsed, looping: true };
+    let global_values = sample(&bank, &global);
+    for (rider, clips) in &mut riders {
+        // This rider's pose, and the one it fades from with the weight of the new one.
+        let (values, from) = match clips {
+            Some(mut c) => {
+                c.current.time += dt;
+                c.fade += dt;
+                if let Some(p) = c.previous.as_mut() {
+                    p.time += dt;
+                }
+                if c.fade >= c.fade_time {
+                    c.previous = None;
+                }
+                let weight = if c.fade_time > 0.0 { (c.fade / c.fade_time).clamp(0.0, 1.0) } else { 1.0 };
+                (sample(&bank, &c.current), c.previous.and_then(|p| sample(&bank, &p)).map(|v| (v, weight)))
+            }
+            None => (global_values.clone(), None),
+        };
+        let Some(values) = values else { continue };
         if values.len() < 3 + 3 * rider.joints.len() {
             continue;
         }
+        let rotation = |v: &[f32], i: usize| {
+            let [x, y, z, w] = afl::quaternion([v[3 + 3 * i], v[4 + 3 * i], v[5 + 3 * i]]);
+            Quat::from_xyzw(x, y, z, w)
+        };
         for (i, &joint) in rider.joints.iter().enumerate() {
             let Ok(mut t) = joints.get_mut(joint) else { continue };
-            let v = &values[3 + 3 * i..6 + 3 * i];
-            let [x, y, z, w] = afl::quaternion([v[0], v[1], v[2]]);
-            t.rotation = Quat::from_xyzw(x, y, z, w);
+            let mut r = rotation(&values, i);
+            let mut hips = Vec3::new(values[0], values[1], values[2]);
+            if let Some((old, w)) = &from
+                && old.len() >= values.len()
+            {
+                r = rotation(old, i).slerp(r, *w);
+                hips = Vec3::new(old[0], old[1], old[2]).lerp(hips, *w);
+            }
+            t.rotation = r;
             if i == 0 {
-                t.translation = Vec3::new(values[0], values[1], values[2]);
+                t.translation = hips;
             }
         }
     }
