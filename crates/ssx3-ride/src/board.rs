@@ -122,6 +122,9 @@ pub struct Events {
     /// state (5) this step.
     pub falling: bool,
     pub fall_ended: bool,
+    /// On the snow on surface 0x12 (the ground post-step, `0x13F178`): a
+    /// crash, anim 0x168.
+    pub surface_crash: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -981,6 +984,7 @@ impl Board {
                     self.falling = true;
                     ev.launched = true;
                 } else {
+                    ev.surface_crash = self.surface == 0x12;
                     // Riding on to a rail.
                     self.catch_rail(world, &mut ev);
                 }

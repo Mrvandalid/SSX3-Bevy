@@ -696,7 +696,11 @@ impl Tricks {
         }
         // Landing from the fall state: no touchdown, nothing scored.
         let mut landing = events.landed.filter(|_| !events.falling).map(|into| self.land(board, into));
-        if landing.is_none()
+        // On surface 0x12 (the ground post-step, `0x13F178`): anim 0x168.
+        if events.surface_crash && board.crash.is_none() {
+            self.crash(board, 0x168);
+            landing = Some(Landing::Wipeout);
+        } else if landing.is_none()
             && let Some(into) = events.wall
             && let Some(anim) = self.wall_crash(board, events, into)
         {

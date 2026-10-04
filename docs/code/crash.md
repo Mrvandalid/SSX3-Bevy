@@ -16,7 +16,7 @@ What starts a wipeout, the crash state (8) and the tumble it rides (physics mode
   - on the ground: f = up.z + 1 − |n.z| within 0.2–1.4; forward beyond 1,388.9 × f: backing in 0x14A/0x14B, nose first with h < 60 above 2,222 cm/s 0x14C, else `rand` % 6 (or % 3) picks 0x14E, 0x14F, 0x151, 0x14D, 0x150, 0x150; side beyond 2,083.2 × f 0x148/0x149; up: none.
   - No crash: the bounce (`0x108388`).
 - **A knock** (`rider_knock`, `0x107E70`, skimmed): another rider's push. Not in state 10 or tumbling; the push (clamped) goes into the velocity; beyond a threshold (c81a0; c819c with a cheat flag at `0x5302D0` bit 5) a crash by the dominant axis (0x148/0x149 among others), else a bounce, with rivalry events (`0x10E228`/`0x10E3A8`, `0x10E2E8`/`0x10E468`).
-- **State 0x130DD0** (0x166 or 0x167) and **`0x13F178`** (an anim from a register): not read.
+- **The over-press** (`press_depth`, `0x130DD0`, 0x166 or 0x167; [presses.md](presses.md)) and **the ground post-step** (`0x13F178`): on the snow on surface 0x12, `rider_crash(0x168)` with the board root's position and the travel direction (surface 18 is on 484 patches, on locations 5, 11, 22, 30, 32, 35, 41, 42 and 48); on a surface whose record float 17 is set (none in a race) or with the material's flag 2 (`Rider+0x2D4`), `rider_reset_to_path` (kind 1). Off the ground, `rider_ollie(−1)` and physics mode 1. Then the body's collisions (`0x13F488`), `rider_contact`, a smoothed up `+0x390` (+ half the normal, normalised), the speed held to the cap, and `+0x75C` (speed / a constant, ≤ 1), `+0x754` |lean|, `+0x750` |brake| for the sounds.
 
 `rider_crash` itself: an impact sound; the trick side (`trick_crash`, `0x119B08`: the crash count `+0x124` + 1, the points lost added to `+0x1A0`, and if the sequence had points the meter loses 0.25; the sequence and the combo end unpaid); the grind stance turned back if grinding (`+0x328` 3 or 4); the lean, the crouch and brake terms (`+0x1F0`–`+0x1F8`, `+0x208`–`+0x210`, `+0x250`–`+0x258`) and the board press (`+0x330`) zeroed; the crash anim posed once and the rider's frame moved so its root bone stays where it is; the anim played; state 8, physics mode 2.
 
@@ -48,7 +48,7 @@ Its object (machine + 0x30): `+0x00` in the air, `+0x04` left the ground this st
 
 - the tumble's start keeps the slide's velocity and sets the spin to the speed it settles to, where the game takes both from the root bone's motion over the crash anim (the port's ride crate has no anim data);
 - the port has one body sphere (90 cm up, 35 cm across), so in the air a bank the board could land on (n.z ≥ `land_min_nz`) does not crash it: the game's board touches down on it first;
-- no lost board (anim 0x168 is never chosen: its callers aren't read), no knocks, no `ResetPath` while down; the reset to the path places the rider on the race line where it is;
+- the reset on flagged materials (the port's collision has no material flags), no knocks, no `ResetPath` while down; the reset to the path places the rider on the race line where it is;
 - `rand` is a hash of the rider's position.
 
 ## Functions
