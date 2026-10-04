@@ -1,0 +1,176 @@
+//! Rails: the grindable splines (`docs/formats/world.md` §6), sampled into
+//! polylines with a grid for nearest-point queries. Which splines are rails is
+//! told from their names (`spline_ARA1_RAIL_wood_1003`, `spline_ARA1_EventRail_0`,
+//! `spline_BRA1_railslides_0004`); no data flag for it has turned up.
+
+use std::collections::HashMap;
+
+use glam::{Vec2, Vec3};
+use ssx3_formats::world::{World, names};
+
+/// Spacing of the polyline samples (cm).
+const STEP: f32 = 25.0;
+/// Grid cell size (cm).
+const CELL: f32 = 1000.0;
+
+/// Whether a spline's name marks something to grind: rails, slides, boxcars,
+/// and the teeter logs. Animation and creature paths, handplant spots and
+/// half-pipe curves aren't.
+pub fn is_grindable(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    if n.contains("anim") || n.contains("path") {
+        return false;
+    }
+    ["rail", "slide", "boxcar", "teeter", "rayle"].iter().any(|k| n.contains(k))
+}
+
+#[derive(Debug, Clone)]
+pub struct Rail {
+    pub name: String,
+    pub location: u8,
+    pub points: Vec<Vec3>,
+    /// Distance along the rail at each point (cm).
+    pub dist: Vec<f32>,
+}
+
+impl Rail {
+    pub fn new(name: String, location: u8, points: Vec<Vec3>) -> Self {
+        let mut dist = vec![0.0; points.len()];
+        for i in 1..points.len() {
+            dist[i] = dist[i - 1] + points[i].distance(points[i - 1]);
+        }
+        Rail { name, location, points, dist }
+    }
+
+    pub fn length(&self) -> f32 {
+        self.dist.last().copied().unwrap_or(0.0)
+    }
+
+    fn segment(&self, s: f32) -> usize {
+        self.dist.partition_point(|&d| d <= s).clamp(1, self.points.len().max(2) - 1) - 1
+    }
+
+    /// The point `s` cm along the rail, clamped to its ends.
+    pub fn at(&self, s: f32) -> Vec3 {
+        let i = self.segment(s);
+        let (a, b) = (self.points[i], self.points[i + 1]);
+        let len = self.dist[i + 1] - self.dist[i];
+        if len <= 0.0 { a } else { a.lerp(b, ((s - self.dist[i]) / len).clamp(0.0, 1.0)) }
+    }
+
+    /// The unit direction of travel at `s`, from start to end.
+    pub fn tangent(&self, s: f32) -> Vec3 {
+        let i = self.segment(s);
+        (self.points[i + 1] - self.points[i]).normalize_or(Vec3::X)
+    }
+}
+
+/// The closest point of a rail to a query.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RailHit {
+    pub rail: usize,
+    /// Distance along the rail (cm).
+    pub s: f32,
+    pub point: Vec3,
+    pub dist: f32,
+}
+
+#[derive(Default)]
+pub struct Rails {
+    pub rails: Vec<Rail>,
+    grid: HashMap<(i32, i32), Vec<(u32, u32)>>,
+}
+
+impl Rails {
+    pub fn new(rails: Vec<Rail>) -> Self {
+        let mut grid: HashMap<(i32, i32), Vec<(u32, u32)>> = HashMap::new();
+        for (r, rail) in rails.iter().enumerate() {
+            for i in 0..rail.points.len().saturating_sub(1) {
+                let (a, b) = (rail.points[i].truncate(), rail.points[i + 1].truncate());
+                let (lo, hi) = (cell(a.min(b)), cell(a.max(b)));
+                for x in lo.0..=hi.0 {
+                    for y in lo.1..=hi.1 {
+                        grid.entry((x, y)).or_default().push((r as u32, i as u32));
+                    }
+                }
+            }
+        }
+        Rails { rails, grid }
+    }
+
+    /// The nearest rail point within `radius` of `p`.
+    pub fn nearest(&self, p: Vec3, radius: f32) -> Option<RailHit> {
+        let (lo, hi) = (cell(p.truncate() - Vec2::splat(radius)), cell(p.truncate() + Vec2::splat(radius)));
+        let mut best: Option<RailHit> = None;
+        for x in lo.0..=hi.0 {
+            for y in lo.1..=hi.1 {
+                for &(r, i) in self.grid.get(&(x, y)).into_iter().flatten() {
+                    let rail = &self.rails[r as usize];
+                    let (a, b) = (rail.points[i as usize], rail.points[i as usize + 1]);
+                    let ab = b - a;
+                    let t = if ab.length_squared() > 0.0 { ((p - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
+                    let q = a + ab * t;
+                    let d = q.distance(p);
+                    if d <= radius && best.is_none_or(|h| d < h.dist) {
+                        best = Some(RailHit { rail: r as usize, s: rail.dist[i as usize] + ab.length() * t, point: q, dist: d });
+                    }
+                }
+            }
+        }
+        best
+    }
+}
+
+fn cell(p: Vec2) -> (i32, i32) {
+    ((p.x / CELL).floor() as i32, (p.y / CELL).floor() as i32)
+}
+
+/// Every grindable spline of the world, sampled every [`STEP`] cm.
+pub fn from_world(w: &World, names: &names::Names) -> Rails {
+    let by_id = names.by_id(names::list::SPLINES);
+    let rails = w
+        .splines
+        .iter()
+        .filter_map(|(location, rid, s)| {
+            let name = by_id.get(&(*location, *rid))?;
+            if !is_grindable(name) {
+                return None;
+            }
+            let mut points = Vec::new();
+            for seg in &s.segments {
+                let n = (seg.length / STEP).ceil().max(1.0) as usize;
+                let first = usize::from(!points.is_empty());
+                points.extend((first..=n).map(|k| Vec3::from(seg.eval(k as f32 / n as f32))));
+            }
+            (points.len() >= 2).then(|| Rail::new(name.to_string(), *location, points))
+        })
+        .collect();
+    Rails::new(rails)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_tell_rails_from_paths() {
+        for n in ["spline_ARA1_RAIL_wood_1003", "spline_ARA1_EventRail_0", "spline_BRA1_railslides_0004", "spline_ASS1_boxcar_0001", "spline_ARA1_logbreakteeter_1000"] {
+            assert!(is_grindable(n), "{n}");
+        }
+        for n in ["spline_ARA1_logbreakteeteranim_1000", "spline_BHP1_handplant_01", "spline_ASS1_top_curve01", "spline_EBC1_ezrocketpath_0001"] {
+            assert!(!is_grindable(n), "{n}");
+        }
+    }
+
+    #[test]
+    fn nearest_point_and_position_along() {
+        let rail = Rail::new("r".into(), 0, vec![Vec3::ZERO, Vec3::new(1000.0, 0.0, 0.0), Vec3::new(1000.0, 1000.0, 0.0)]);
+        assert_eq!(rail.length(), 2000.0);
+        assert_eq!(rail.at(1500.0), Vec3::new(1000.0, 500.0, 0.0));
+        assert_eq!(rail.tangent(1500.0), Vec3::Y);
+        let rails = Rails::new(vec![rail]);
+        let hit = rails.nearest(Vec3::new(400.0, 30.0, 40.0), 100.0).unwrap();
+        assert!((hit.s - 400.0).abs() < 1e-3 && (hit.dist - 50.0).abs() < 1e-3, "{hit:?}");
+        assert!(rails.nearest(Vec3::new(400.0, 300.0, 0.0), 100.0).is_none());
+    }
+}

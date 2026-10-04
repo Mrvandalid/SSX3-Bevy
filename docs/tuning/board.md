@@ -9,7 +9,9 @@ Units: centimetres, seconds, cm/s. Timing is in seconds or 60 Hz logic ticks, ne
 2. How it was measured
 3. The rider's state in RAM (PAL 1.0)
 4. Autopilot baseline
-5. Open
+5. Tricks (guesses)
+6. Rails (guesses)
+7. Open
 
 ## 1. Values
 
@@ -66,19 +68,21 @@ AI riders' records also have, at −0x56C, the scalar speed (cm/s), and flags at
 
 `ride-sim` on each course with the measured defaults: the autopilot starts in grid slot 0, steers at a point ahead on the race line and never ollies or boosts. A reset puts the rider back on the line when stuck, lost (40 m off), falling (10 s of air) or making under 10 m of progress in 10 s.
 
-| Location | Grid to finish | Time | Mean speed | Resets |
-|---|---|---|---|---|
-| 6 | 3,982 m | 164 s | 24.3 m/s | 0 |
-| 8 (Snow Jam) | 4,248 m | 176 s | 23.9 m/s | 0 |
-| 11 | 2,756 m | 149 s | 20.9 m/s | 7 |
-| 16 | 4,056 m | 180 s | 22.7 m/s | 3 |
-| 24 | 4,274 m | 208 s | 21.3 m/s | 4 |
-| 30 | 4,375 m | 228 s | 20.1 m/s | 4 |
-| 32 | 4,365 m | 254 s | 20.4 m/s | 11 |
-| 35 | 2,701 m | 129 s | 21.6 m/s | 1 |
-| 42 | 3,809 m | 184 s | 21.8 m/s | 8 |
-| 45 | 4,212 m | 178 s | 23.7 m/s | 5 |
-| 48 | 2,569 m | 115 s | 23.7 m/s | 1 |
+| Location | Grid to finish | Time | Mean speed | Resets | Rails caught |
+|---|---|---|---|---|---|
+| 6 | 3,982 m | 164 s | 24.2 m/s | 0 | 0 |
+| 8 (Snow Jam) | 4,248 m | 178 s | 23.5 m/s | 0 | 0 |
+| 11 | 2,756 m | 139 s | 21.7 m/s | 5 | 0 |
+| 16 | 4,056 m | 177 s | 23.1 m/s | 3 | 8 (a run of pipes) |
+| 24 | 4,274 m | 204 s | 21.4 m/s | 4 | 4 |
+| 30 | 4,375 m | 214 s | 20.9 m/s | 5 | 2 |
+| 32 | 4,365 m | 236 s | 20.7 m/s | 10 | 1 |
+| 35 | 2,701 m | 139 s | 20.2 m/s | 2 | 0 |
+| 42 | 3,809 m | 189 s | 20.9 m/s | 5 | 0 |
+| 45 | 4,212 m | stops at 2,132 m | | 76 | 0 |
+| 48 | 2,569 m | 128 s | 20.8 m/s | 2 | 0 |
+
+Measured 2026-10-04 with rails live. Location 45 already stalled at HEAD before rails (at a bridge structure, `mdl_ERA5_bridgestructurea_1000`): an earlier change (boost, the tap ollie or landings) broke a course that used to finish in 178 s. Rails change little: one catch changes everything after it, as on 32, where the resets before the rail are the same as without rails.
 
 On Snow Jam the game's record is 2:57 (177 s); you took 3:06 with boost and tricks; the AI, slowed by a rider with no input, took 4:01–4:03. `ride-sim --race` (six riders, AI pacing against rider 0) has the winner at 2:57.25 and the field within 2.1 s. With the earlier guesses (1,400 gravity, 1.5e-4 drag, 1 cm stick) three courses stalled at gap jumps.
 
@@ -92,7 +96,11 @@ On Snow Jam the game's record is 2:57 (177 s); you took 3:06 with boost and tric
 
 To measure next: the spin and flip rates (frames per 180 in a recording), how long a prepared direction must be held, how the score and meter grow with each part, the Uber's length and whether it spends the meter, the button combination behind each grab name.
 
-## 6. Open
+## 6. Rails (guesses)
+
+Rails are the grindable splines (`docs/formats/world.md` §6), 2,201 of the 2,659, told by name. A falling board catches one within `rail_catch` (60 cm) of its path if it came from above (no more than 15 cm below the rail) and travels along it (velocity within `rail_min_cos` = 0.35 of the rail's direction). The speed across the rail is lost as at a landing, so a catch scores the jump's tricks like a landing. On the rail the slope pull acts along it, with `rail_friction` (150 cm/s²) and the ground's drag, boost and the ground cap; a stall on an uphill rail slides back. The board leaves at an end, or with an ollie (crouch to charge, as on the ground), and can't catch the same rail for 0.4 s. A rail scores 150 points a second when left; a wipeout at the catch knocks the rider off. None of this is measured: how close a rail catches, the speed on it, whether the original catches a rail without a jump.
+
+## 7. Open
 
 - Landings from more samples; the over-cap decay from cleaner runs; Square's effect (it raised speed 23.8 → 27.7 m/s once).
 - How adrenaline fills (tricks) and drains with boost.

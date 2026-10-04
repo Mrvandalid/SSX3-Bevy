@@ -165,3 +165,29 @@ pub fn collision(ssb_path: &Path) -> Result {
     println!("hull kinds by name: {kinds:?}; {} of {} blocks name an instance", owners.len(), w.collision.len());
     Ok(())
 }
+
+/// `world-splines <ssb> <location>`: spline names by pattern across the world,
+/// then the location's splines with name, segment count, length and ends.
+pub fn splines(ssb_path: &Path, location: u8) -> Result {
+    let w = World::load(&std::fs::read(ssb_path)?, |_| true)?;
+    let names = names::Names::parse(&std::fs::read(ssb_path.with_extension("psm"))?, &std::fs::read(ssb_path.with_extension("phm"))?)?;
+    let by_id = names.by_id(names::list::SPLINES);
+    // Names with digits replaced, to group them.
+    let mut patterns = std::collections::BTreeMap::<String, usize>::new();
+    for (_, n) in &names.lists[names::list::SPLINES] {
+        *patterns.entry(n.chars().map(|c| if c.is_ascii_digit() { '#' } else { c }).collect()).or_default() += 1;
+    }
+    let mut top: Vec<_> = patterns.into_iter().collect();
+    top.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    println!("{} spline names, {} patterns; most common:", names.lists[names::list::SPLINES].len(), top.len());
+    for (p, n) in top.iter().take(400) {
+        println!("  {n:>5}  {p}");
+    }
+    println!("location {location}:");
+    for (t, rid, s) in w.splines.iter().filter(|(t, _, _)| *t == location).take(60) {
+        let len: f32 = s.segments.iter().map(|g| g.length).sum();
+        let (a, b) = (s.segments.first().map(|g| g.eval(0.0)), s.segments.last().map(|g| g.eval(1.0)));
+        println!("  {rid:>5} {:<40} {:>3} segs {:>8.0} cm  {a:?} -> {b:?}", by_id.get(&(*t, *rid)).copied().unwrap_or("?"), s.segments.len(), len);
+    }
+    Ok(())
+}

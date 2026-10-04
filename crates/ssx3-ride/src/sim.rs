@@ -39,6 +39,8 @@ pub struct Report {
     pub longest_air: f32,
     /// Wall contacts faster than 3 m/s into the wall.
     pub walls: usize,
+    /// `(progress, rail name, seconds on it)` for each rail caught.
+    pub rails: Vec<(f32, String, f32)>,
     /// `(progress, position, reason)` for each reset.
     pub resets: Vec<(f32, Vec3, Reset)>,
 }
@@ -47,7 +49,7 @@ impl std::fmt::Display for Report {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         writeln!(
             f,
-            "{} {:.0} of {:.0} m in {:.1} s; speed mean {:.1} m/s, max {:.1} m/s; {} launches, longest air {:.2} s; {} wall hits; {} resets",
+            "{} {:.0} of {:.0} m in {:.1} s; speed mean {:.1} m/s, max {:.1} m/s; {} launches, longest air {:.2} s; {} wall hits; {} rails ({:.1} s); {} resets",
             if self.finished { "finished:" } else { "stopped:" },
             self.progress / 100.0,
             self.length / 100.0,
@@ -57,8 +59,13 @@ impl std::fmt::Display for Report {
             self.launches,
             self.longest_air,
             self.walls,
+            self.rails.len(),
+            self.rails.iter().map(|r| r.2).sum::<f32>(),
             self.resets.len()
         )?;
+        for (s, name, time) in &self.rails {
+            writeln!(f, "  rail at {:.0} m for {time:.1} s: {name}", s / 100.0)?;
+        }
         for (s, p, why) in &self.resets {
             writeln!(f, "  {why:?} at {:.0} m, game position ({:.0}, {:.0}, {:.0})", s / 100.0, p.x, p.y, p.z)?;
         }
@@ -137,6 +144,7 @@ pub fn ride(world: &CollisionWorld, course: Course, tuning: &Tuning, max_time: f
         launches: 0,
         longest_air: 0.0,
         walls: 0,
+        rails: Vec::new(),
         resets: Vec::new(),
     };
     let (mut slow, mut lost, mut speed_sum, mut steps) = (0.0, 0.0, 0.0, 0usize);
@@ -153,6 +161,12 @@ pub fn ride(world: &CollisionWorld, course: Course, tuning: &Tuning, max_time: f
         r.launches += usize::from(ev.launched);
         r.longest_air = r.longest_air.max(board.air_time);
         r.walls += usize::from(ev.wall.is_some_and(|v| v > 300.0));
+        if let Some(g) = board.rail {
+            match r.rails.last_mut() {
+                Some(last) if ev.landed.is_none() => last.2 += DT,
+                _ => r.rails.push((pilot.s, world.rails.rails[g.rail].name.clone(), 0.0)),
+            }
+        }
         r.progress = r.progress.max(pilot.s);
         log(&Sample { time: r.time, s: pilot.s, board: &board, input, events: ev });
         if pilot.s >= length {

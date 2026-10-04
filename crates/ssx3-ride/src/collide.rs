@@ -8,6 +8,8 @@
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use ssx3_formats::world::{World, model::ObjectId, names, patch::Patch};
 
+use crate::rail::Rails;
+
 /// Interpolate the vertex normals across the triangle (terrain); otherwise use the face normal.
 pub const SMOOTH: u8 = 1;
 /// From a model's collision hull (`.ssb` kind 12) rather than the terrain.
@@ -147,7 +149,7 @@ impl Builder {
                 }
             }
         }
-        CollisionWorld { positions, normals, tris, sources, grid }
+        CollisionWorld { positions, normals, tris, sources, grid, rails: Rails::default() }
     }
 }
 
@@ -190,6 +192,8 @@ pub struct CollisionWorld {
     /// `(first triangle, collision block id)`, in triangle order, for hull triangles.
     sources: Vec<(u32, ObjectId)>,
     grid: Grid,
+    /// The rails to grind (none unless set, as [`from_world`] does).
+    pub rails: Rails,
 }
 
 impl CollisionWorld {
@@ -362,7 +366,7 @@ fn add_patch(b: &mut Builder, p: &Patch, n: usize, location: u8) {
 
 /// The collision world for the loaded locations: every patch sampled on an
 /// `(n + 1)²` grid (as the viewer's mesh, so the board sits on what is drawn)
-/// and every collision hull placed by its instance.
+/// and every collision hull placed by its instance, with the rails.
 pub fn from_world(w: &World, names: &names::Names, subdiv: usize) -> CollisionWorld {
     let mut b = Builder::default();
     for (location, p) in &w.patches {
@@ -388,7 +392,9 @@ pub fn from_world(w: &World, names: &names::Names, subdiv: usize) -> CollisionWo
             b.add_mesh(&positions, None, tris, 0, location, HULL | role);
         }
     }
-    b.build(800.0)
+    let mut world = b.build(800.0);
+    world.rails = crate::rail::from_world(w, names);
+    world
 }
 
 #[cfg(test)]

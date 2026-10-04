@@ -116,7 +116,7 @@ fn load(
     }
 
     let mut lines = Lines { show: [true, false, true], ..default() };
-    for (track, s) in &w.splines {
+    for (track, _, s) in &w.splines {
         let colour = Color::hsl((f32::from(*track) * 47.0) % 360.0, 0.6, 0.45);
         let points = s.segments.iter().flat_map(|seg| (0..8).map(move |k| to_bevy(seg.eval(k as f32 / 8.0)))).chain(
             s.segments.last().map(|seg| to_bevy(seg.eval(1.0))),
@@ -363,7 +363,7 @@ fn follow_view(w: &world::World, track: u8) -> Option<(Vec3, Vec3)> {
         .max_by(|a, b| a.to_finish.total_cmp(&b.to_finish))
         .map(|p| p.points.iter().map(|&q| to_bevy(q)).collect::<Vec<_>>());
     let points = race.or_else(|| {
-        let (_, s) = w.splines.iter().filter(|(t, _)| *t == track).max_by_key(|(_, s)| s.segments.len())?;
+        let (_, _, s) = w.splines.iter().filter(|(t, _, _)| *t == track).max_by_key(|(_, _, s)| s.segments.len())?;
         Some(s.segments.iter().map(|seg| to_bevy(seg.eval(0.0))).collect())
     })?;
     let start = *points.first()?;

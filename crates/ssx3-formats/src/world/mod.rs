@@ -22,8 +22,8 @@ use crate::Result;
 pub struct World {
     /// `(location, patch)`.
     pub patches: Vec<(u8, patch::Patch)>,
-    /// `(location, spline)`.
-    pub splines: Vec<(u8, spline::Spline)>,
+    /// `(location, resource id, spline)`.
+    pub splines: Vec<(u8, u32, spline::Spline)>,
     /// `(location, block id, paths)`: race lines and AI lines.
     pub paths: Vec<(u8, u32, aip::Paths)>,
     /// `(location, instance)`.
@@ -52,7 +52,7 @@ impl World {
                 }
                 match b.kind {
                     ssb::kind::PATCHES if keep(b.track) => w.patches.push((b.track, patch::parse(b.data)?)),
-                    ssb::kind::SPLINES if keep(b.track) => w.splines.push((b.track, spline::parse(b.data)?)),
+                    ssb::kind::SPLINES if keep(b.track) => w.splines.push((b.track, b.rid, spline::parse(b.data)?)),
                     ssb::kind::AI_PATHS if keep(b.track) => w.paths.push((b.track, b.rid, aip::parse(b.data)?)),
                     ssb::kind::INSTANCES if keep(b.track) => w.instances.push((b.track, model::parse_instance(b.data)?)),
                     // Models and materials are kept for every location: instances may refer across.

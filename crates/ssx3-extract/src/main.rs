@@ -50,6 +50,7 @@ fn main() -> ExitCode {
         ["world-models", ssb] => world_models::run(Path::new(ssb)),
         ["world-alpha", ssb] => world_models::alpha(Path::new(ssb)),
         ["world-collision", ssb] => world_models::collision(Path::new(ssb)),
+        ["world-splines", ssb, loc] => (|| world_models::splines(Path::new(ssb), loc.parse()?))(),
         ["rider-stances", out, rider] => rider_survey::stances(Path::new(out), rider),
         ["world-near-race", ssb, loc] => (|| world_models::near_race(Path::new(ssb), loc.parse()?))(),
         ["world-lightmap-fit", ssb, track] => (|| world::lightmap_fit(Path::new(ssb), track.parse()?))(),

@@ -7,5 +7,6 @@ pub mod board;
 pub mod collide;
 pub mod line;
 pub mod race;
+pub mod rail;
 pub mod sim;
 pub mod trick;

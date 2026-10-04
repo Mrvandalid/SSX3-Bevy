@@ -389,7 +389,13 @@ fn hud(ride: Option<Res<Ride>>, mut text: Query<&mut Text, With<Hud>>) {
                 race.course.finish / 100.0,
                 you.tricks.score,
                 you.tricks.meter * 100.0,
-                if you.board.grounded { String::new() } else { format!("   air {:.1} s", you.board.air_time) },
+                if you.board.rail.is_some() {
+                    format!("   RAIL {:.1} s", you.tricks.rail)
+                } else if you.board.grounded {
+                    String::new()
+                } else {
+                    format!("   air {:.1} s", you.board.air_time)
+                },
                 if you.finished.is_some() { "   FINISHED" } else { "" },
                 if ride.pilot.is_some() { "   [autopilot]" } else { "" },
             )

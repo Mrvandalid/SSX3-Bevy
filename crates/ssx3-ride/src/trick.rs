@@ -43,6 +43,8 @@ pub struct TrickTuning {
     pub tweak_points: f32,
     pub variety_points: f32,
     pub uber_points: f32,
+    /// Points per second on a rail.
+    pub rail_points: f32,
     /// Seconds an Uber takes; landing sooner is a wipeout.
     pub uber_time: f32,
     /// Meter gained per point (the meter runs 0 to 1).
@@ -67,6 +69,7 @@ impl Default for TrickTuning {
             tweak_points: 200.0,
             variety_points: 150.0,
             uber_points: 1000.0,
+            rail_points: 150.0,
             uber_time: 1.2,
             meter_per_point: 0.0015,
             boost_drain: 0.4,
@@ -126,6 +129,8 @@ pub struct Tricks {
     /// Rotation turned this jump, by axis (rad, signed).
     spun: f32,
     flipped: f32,
+    /// Seconds on the current rail.
+    pub rail: f32,
     pub score: u32,
     /// 0 to 1.
     pub meter: f32,
@@ -180,9 +185,19 @@ impl Tricks {
             }
             self.uber = (self.uber - dt).max(0.0);
         }
-        let landing = events.landed.map(|_| self.land(board, t));
+        let mut landing = events.landed.map(|_| self.land(board, t));
+        // A rail scores when it's left.
+        let rail = if board.rail.is_some() { self.rail + dt } else { 0.0 };
+        if board.rail.is_none() && self.rail > 0.0 {
+            let points = (self.rail * t.rail_points).round() as u32;
+            self.score += points;
+            self.meter = (self.meter + points as f32 * t.meter_per_point).min(1.0);
+            landing = Some(Landing::Clean(points, "Rail".into()));
+        }
         if board.grounded {
-            *self = Tricks { prep: self.prep, score: self.score, meter: self.meter, last: self.last.take(), ..Tricks::default() };
+            *self = Tricks { prep: self.prep, score: self.score, meter: self.meter, last: self.last.take(), rail, ..Tricks::default() };
+        } else {
+            self.rail = 0.0;
         }
         if landing.is_some() {
             self.last.clone_from(&landing);
@@ -195,6 +210,8 @@ impl Tricks {
         let flip_error = (self.flip - (self.flip / TAU).round() * TAU).abs();
         if spin_error > t.clean_angle || flip_error > t.clean_angle || self.uber > 0.0 {
             board.vel *= t.wipeout_keep;
+            // Off a rail, too.
+            board.leave_rail();
             return Landing::Wipeout;
         }
         // Score what was turned, so turning back doesn't count twice.

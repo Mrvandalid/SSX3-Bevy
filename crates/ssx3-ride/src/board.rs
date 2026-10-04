@@ -12,7 +12,8 @@
 //! gravity pulls the board down, the board leaves it. In the air gravity is
 //! weaker while rising than while falling, as in the original. The board lands
 //! on anything not too steep, and a sphere around the rider's body keeps it out
-//! of walls.
+//! of walls. Falling on to a rail (`crate::rail`) catches it: the board grinds
+//! along it under the slope pull, leaves at its end, and ollies off it.
 
 use glam::{Quat, Vec3};
 
@@ -84,6 +85,12 @@ pub struct Tuning {
     pub body_height: f32,
     /// Share of the into-wall speed bounced back.
     pub wall_bounce: f32,
+    /// A falling board catches a rail passing within this distance (cm), if
+    /// it travels along the rail at least this much (cosine to the rail).
+    pub rail_catch: f32,
+    pub rail_min_cos: f32,
+    /// Friction along a rail (cm/s²).
+    pub rail_friction: f32,
 }
 
 impl Default for Tuning {
@@ -126,6 +133,10 @@ impl Default for Tuning {
             body_radius: 35.0,
             body_height: 90.0,
             wall_bounce: 0.1,
+            // Rails: guesses.
+            rail_catch: 60.0,
+            rail_min_cos: 0.35,
+            rail_friction: 150.0,
         }
     }
 }
@@ -174,11 +185,24 @@ pub struct Board {
     pub charge: f32,
     /// The surface type under the board (see [`crate::collide::Tri::surface`]).
     pub surface: u16,
+    /// The rail being ground, if any; the board counts as grounded on it.
+    pub rail: Option<Grind>,
+    /// A rail just left, and the seconds before it may catch the board again.
+    rail_ignore: Option<(usize, f32)>,
     jump_held: bool,
     /// Seconds before the ground may catch the board again after an ollie.
     lock: f32,
     /// Seconds of start push left.
     push: f32,
+}
+
+/// On a rail: which one (an index into `CollisionWorld::rails`), how far
+/// along it (cm), and which way the board travels (1 from its start, −1 back).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Grind {
+    pub rail: usize,
+    pub s: f32,
+    pub dir: f32,
 }
 
 /// The ground probe starts this far above the board's path (cm) and reaches
@@ -199,6 +223,8 @@ impl Board {
             air_time: 0.0,
             charge: 0.0,
             surface: 0,
+            rail: None,
+            rail_ignore: None,
             jump_held: false,
             lock: 0.0,
             push: 0.0,
@@ -229,6 +255,12 @@ impl Board {
         let steer = input.steer.clamp(-1.0, 1.0);
         self.lock = (self.lock - dt).max(0.0);
         self.push = (self.push - dt).max(0.0);
+        self.rail_ignore = self.rail_ignore.map(|(r, left)| (r, left - dt)).filter(|&(_, left)| left > 0.0);
+        if let Some(g) = self.rail {
+            let ev = self.grind(g, input, world, t, dt);
+            self.jump_held = input.jump;
+            return ev;
+        }
         let speed_before = self.vel.length();
 
         if self.grounded {
@@ -318,6 +350,9 @@ impl Board {
             self.pos = target;
             if self.lock <= 0.0 {
                 self.land(world, start, target, t, &mut ev);
+                if !self.grounded {
+                    self.catch_rail(world, start, t, &mut ev);
+                }
             }
         }
         if self.grounded {
@@ -387,6 +422,94 @@ impl Board {
             self.heading = h;
         }
         ev.landed = Some(-into);
+    }
+
+    /// Catches a rail passing within reach of this step's motion from `start`,
+    /// if the board is falling on to it from above and travelling along it.
+    fn catch_rail(&mut self, world: &CollisionWorld, start: Vec3, t: &Tuning, ev: &mut Events) {
+        if self.vel.z > 0.0 {
+            return;
+        }
+        for p in [(start + self.pos) * 0.5, self.pos] {
+            let Some(hit) = world.rails.nearest(p, t.rail_catch) else { continue };
+            if self.rail_ignore.is_some_and(|(r, _)| r == hit.rail) || start.z < hit.point.z - 15.0 {
+                continue;
+            }
+            let tan = world.rails.rails[hit.rail].tangent(hit.s);
+            let along = self.vel.dot(tan);
+            if along.abs() < t.rail_min_cos * self.vel.truncate().length() {
+                continue;
+            }
+            let dir = if along < 0.0 { -1.0 } else { 1.0 };
+            // The speed across the rail is lost, as into the ground at a landing.
+            let lost = (self.vel - tan * along).length();
+            self.vel = tan * dir * (along.abs() + lost * t.land_keep);
+            self.pos = hit.point;
+            self.rail = Some(Grind { rail: hit.rail, s: hit.s, dir });
+            self.grounded = true;
+            self.normal = (Vec3::Z - tan * tan.z).normalize_or(Vec3::Z);
+            self.heading = tan * dir;
+            ev.landed = Some(lost);
+            return;
+        }
+    }
+
+    /// A step on a rail: the slope pull, friction and drag along it, boost, and
+    /// leaving it at an end or with an ollie.
+    fn grind(&mut self, g: Grind, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
+        let mut ev = Events::default();
+        let rail = &world.rails.rails[g.rail];
+        let mut dir = g.dir;
+        let tan = rail.tangent(g.s) * dir;
+        let mut v = self.vel.dot(tan).max(0.0);
+        let before = v;
+        // `tan.z` is the sine of the rail's slope the way the board travels.
+        v -= t.slope_pull * tan.z * dt;
+        v -= (t.rail_friction + t.drag * v * v) * dt;
+        if input.boost {
+            v += t.boost_accel * dt;
+        }
+        let cap = if input.boost { t.speed_cap } else { t.ground_speed_cap };
+        v = v.min(cap.max(t.ground_speed_cap + (before - t.ground_speed_cap) * (-t.over_cap_rate * dt).exp()));
+        if v < 0.0 {
+            // Stalled on an uphill rail: slide back down it.
+            dir = -dir;
+            v = -v;
+        }
+        let s = g.s + dir * v * dt;
+        let end = s.clamp(0.0, rail.length());
+        let tan = rail.tangent(end) * dir;
+        self.vel = tan * v;
+        self.heading = tan;
+        self.normal = (Vec3::Z - tan * tan.z).normalize_or(Vec3::Z);
+        if s != end {
+            // Off the end.
+            self.pos = rail.at(end) + tan * (s - end).abs();
+            self.leave_rail();
+            ev.launched = true;
+            return ev;
+        }
+        self.pos = rail.at(s);
+        self.rail = Some(Grind { rail: g.rail, s, dir });
+        if input.jump {
+            self.charge = (self.charge + dt).min(t.charge_time);
+        } else if self.jump_held {
+            let k = if t.charge_time > 0.0 { self.charge / t.charge_time } else { 1.0 };
+            self.vel += Vec3::Z * (t.jump_speed + (t.jump_speed_charged - t.jump_speed) * k);
+            self.leave_rail();
+            self.lock = 0.15;
+            ev.jumped = true;
+        }
+        ev
+    }
+
+    /// Drops off the rail being ground, into the air.
+    pub fn leave_rail(&mut self) {
+        if let Some(g) = self.rail.take() {
+            self.rail_ignore = Some((g.rail, 0.4));
+            self.grounded = false;
+            self.charge = 0.0;
+        }
     }
 
     /// Pushes the body sphere at `target` out of walls (contacts that don't
@@ -602,5 +725,75 @@ mod tests {
         let lag = b.vel.normalize().angle_between(b.heading);
         assert!(lag < 0.35, "velocity trails the board by {lag} rad");
         assert!(b.speed() > 1150.0, "carving lost too much: {}", b.speed());
+    }
+
+    /// Flat ground with a 20 m rail along +X, 50 cm up, dropping `drop` cm
+    /// over its length.
+    fn railed(drop: f32) -> CollisionWorld {
+        use crate::rail::{Rail, Rails};
+        let mut w = slope(0.0);
+        w.rails = Rails::new(vec![Rail::new("rail".into(), 0, vec![Vec3::new(0.0, 0.0, 50.0), Vec3::new(2000.0, 0.0, 50.0 - drop)])]);
+        w
+    }
+
+    /// A board falling on to the rail's start from 1 m up at `vel`.
+    fn drop_on(w: &CollisionWorld, vel: Vec3) -> (Board, Events) {
+        let mut b = Board::spawn(w, Vec3::new(-50.0, 0.0, 150.0), Vec3::X);
+        b.grounded = false;
+        b.pos = Vec3::new(100.0, 0.0, 150.0) - vel * 0.25;
+        b.vel = vel;
+        let t = Tuning::default();
+        let mut caught = Events::default();
+        for _ in 0..60 {
+            let ev = b.step(&Input::default(), w, &t, DT);
+            if b.rail.is_some() {
+                caught = ev;
+                break;
+            }
+        }
+        (b, caught)
+    }
+
+    #[test]
+    fn grinds_a_rail_and_leaves_at_its_end() {
+        let (w, t) = (railed(400.0), Tuning::default());
+        let (mut b, ev) = drop_on(&w, Vec3::new(1000.0, 0.0, -200.0));
+        assert!(b.rail.is_some() && b.grounded && ev.landed.is_some(), "not caught: {b:?}");
+        let speed = b.speed();
+        let mut left = None;
+        for k in 0..600 {
+            let ev = b.step(&Input::default(), &w, &t, DT);
+            if b.rail.is_none() {
+                left = Some((k, ev));
+                break;
+            }
+            assert!((b.pos.y).abs() < 1e-3, "off the rail: {:?}", b.pos);
+        }
+        let (_, ev) = left.expect("never left the rail");
+        assert!(ev.launched && !b.grounded && b.pos.x > 2000.0, "{ev:?} {:?}", b.pos);
+        // Downhill at 11.5°, the slope pull outweighs the friction.
+        assert!(b.speed() > speed, "{} -> {}", speed, b.speed());
+    }
+
+    #[test]
+    fn ollies_off_a_rail() {
+        let (w, t) = (railed(0.0), Tuning::default());
+        let (mut b, _) = drop_on(&w, Vec3::new(1000.0, 0.0, -200.0));
+        assert!(b.rail.is_some());
+        b.step(&Input { jump: true, ..Input::default() }, &w, &t, DT);
+        let ev = b.step(&Input::default(), &w, &t, DT);
+        assert!(ev.jumped && b.rail.is_none() && b.vel.z > 300.0, "{ev:?} {:?}", b.vel);
+        // It doesn't catch the same rail again on the way down.
+        for _ in 0..30 {
+            b.step(&Input::default(), &w, &t, DT);
+            assert!(b.rail.is_none());
+        }
+    }
+
+    #[test]
+    fn crossing_a_rail_does_not_catch_it() {
+        let w = railed(0.0);
+        let (b, _) = drop_on(&w, Vec3::new(0.0, 1000.0, -200.0));
+        assert!(b.rail.is_none());
     }
 }
