@@ -142,7 +142,13 @@ pub struct Board {
     pub normal: Vec3,
     /// The board's own up (`Rider+0x1C0`, the drawn rider's): riding, it
     /// turns toward the ground normal step by step ([`Board::align_up`]);
-    /// elsewhere it is [`Board::normal`], so it lands with the air's.
+    /// in the air it takes off with the ground's and turns toward the
+    /// landing as the game's frame does ([`Board::orient_to_landing`]),
+    /// landing with its own; on rails, crashed, stalled, at the gate and
+    /// resetting, [`Board::normal`]. (The game's air step also takes its
+    /// normal from it, step 3; the port's keeps the one it took off with:
+    /// with the frame's, the port's touchdown bounces between the faces of
+    /// a crease, location 30 at 3,275 m, one tick at a time.)
     pub up: Vec3,
     pub grounded: bool,
     /// Seconds since the board left the ground; 0 while grounded.
@@ -679,6 +685,12 @@ impl Board {
             let q = Quat::from_axis_angle(axis, ((angle / left).min(CAP) * dt).min(angle));
             (self.normal, self.heading) = ((q * up).normalize(), (q * self.heading).normalize());
         }
+        // The board's own up the same way, from where it took off.
+        let angle = self.up.angle_between(n);
+        let axis = self.up.cross(n).normalize_or_zero();
+        if angle > 1e-5 && axis != Vec3::ZERO {
+            self.up = (Quat::from_axis_angle(axis, ((angle / left).min(CAP) * dt).min(angle)) * self.up).normalize();
+        }
         if self.air_spinning {
             return;
         }
@@ -908,7 +920,7 @@ impl Board {
     /// The jump button is the recover button while down.
     pub fn step(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
         let ev = self.step_states(input, world, t, dt);
-        if !self.grounded || self.rail.is_some() || self.gate.is_some() || self.crash.is_some() || self.stall.is_some() || self.reset.is_some() {
+        if self.rail.is_some() || self.gate.is_some() || self.crash.is_some() || self.stall.is_some() || self.reset.is_some() {
             self.up = self.normal;
         }
         ev
