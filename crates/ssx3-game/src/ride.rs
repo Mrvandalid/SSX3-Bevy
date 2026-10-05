@@ -875,6 +875,19 @@ fn chase_camera(fixed: Res<Time<Fixed>>, ride: Option<Res<Ride>>, mut cams: Quer
     }
 }
 
+/// The results once the race is over (your finish): each place, with the
+/// times the game projects for riders still racing marked.
+fn results(race: &ssx3_ride::race::Race) -> String {
+    let Some(times) = race.results() else { return String::new() };
+    let mut s = String::from("
+");
+    for (place, (k, t, projected)) in times.iter().enumerate() {
+        let name = if *k == 0 { "you" } else { AI_RIDERS.get(k - 1).copied().unwrap_or("?") };
+        s += &format!("{} {name} {}{}   ", ordinal(place + 1), clock(*t), if *projected { "*" } else { "" });
+    }
+    s
+}
+
 fn ordinal(n: usize) -> String {
     let suffix = match (n % 10, n % 100) {
         (1, x) if x != 11 => "st",
@@ -939,7 +952,7 @@ fn hud(ride: Option<Res<Ride>>, mut text: Query<&mut Text, With<Hud>>) {
                 },
                 if you.finished.is_some() { "   FINISHED" } else { "" },
                 if ride.auto { "   [autopilot]" } else { "" },
-            )
+            ) + &results(race)
         };
     }
 }

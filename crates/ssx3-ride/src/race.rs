@@ -283,14 +283,15 @@ impl Race {
             // Leaving the crash state, the player reacts on even ticks
             // (`0x12E690`); settled past the finish (state 10, phase 2) every
             // rider does, by whether it's through to the next heat
-            // (`Rider+0x100`: the race's first three).
+            // (`Rider+0x100`: the race's results set it for the human player
+            // alone, placed in the first three; an AI rider's stays 0).
             if events.got_up.is_some() && r.tricks.player && even_tick {
                 r.tricks.ask(crate::reaction::SHRUG);
             }
             if phase.is_some_and(|p| p < 2) && r.board.finish.is_some_and(|f| f.phase >= 2) {
                 let mine = r.finished.unwrap_or(f32::INFINITY);
                 let place = finish_times.iter().enumerate().filter(|&(j, t)| t.is_some_and(|t| t < mine || (t == mine && j < k))).count();
-                r.tricks.ask(if place < 3 { crate::reaction::CHEER } else { crate::reaction::SHRUG });
+                r.tricks.ask(if place < 3 && r.tricks.player { crate::reaction::CHEER } else { crate::reaction::SHRUG });
             }
             // Off a lip without a plan, the AI's fall state chooses its
             // rotation by the air ahead (`ai_fall`).
@@ -407,6 +408,35 @@ impl Race {
         }
     }
 
+    /// The results once the game counts the race over (`0x12A250`: every
+    /// human player past the line; with none, every rider): each racer's
+    /// time and whether it's projected, fastest first. A rider still racing
+    /// is given (`0x122D78`) the time so far plus the distance left at its
+    /// average speed so far, or at (30 − its grid slot) cm a tick if that's
+    /// faster (`race_results`, `0x23A638`, which then ranks them).
+    pub fn results(&self) -> Option<Vec<(usize, f32, bool)>> {
+        let players: Vec<&Racer> = self.racers.iter().filter(|r| matches!(r.control, Control::Player)).collect();
+        let over = if players.is_empty() { self.over() } else { players.iter().all(|r| r.finished.is_some()) };
+        if !over {
+            return None;
+        }
+        let mut times: Vec<(usize, f32, bool)> = self
+            .racers
+            .iter()
+            .enumerate()
+            .map(|(k, r)| match r.finished {
+                Some(t) => (k, t, false),
+                None => {
+                    let elapsed = self.clock.max(DT);
+                    let speed = (r.progress / elapsed).max((30.0 - k as f32) * 60.0);
+                    (k, elapsed + (self.course.finish - r.progress).max(0.0) / speed, true)
+                }
+            })
+            .collect();
+        times.sort_by(|a, b| a.1.total_cmp(&b.1));
+        Some(times)
+    }
+
     /// True once every racer has finished.
     pub fn over(&self) -> bool {
         self.racers.iter().all(|r| r.finished.is_some())
@@ -448,5 +478,27 @@ mod tests {
         assert!(times.windows(2).all(|w| w[0] <= w[1]), "{times:?}");
         // Rubber-banding keeps the field together.
         assert!(times[5] - times[0] < 20.0, "spread {:?}", times);
+    }
+
+    /// Once the player is past the line the race is over: a rider still on
+    /// the course gets the time so far plus the rest at its average speed,
+    /// or at (30 − its slot) cm a tick if that's faster.
+    #[test]
+    fn the_race_ends_with_the_player_and_projects_the_rest() {
+        let mut b = Builder::default();
+        b.add_mesh(&[Vec3::new(-1e5, -1e5, 0.0), Vec3::new(1e5, -1e5, 0.0), Vec3::new(1e5, 1e5, 0.0), Vec3::new(-1e5, 1e5, 0.0)], None, [[0, 1, 2], [0, 2, 3]], 0, 0, 0);
+        let w = b.build(4000.0);
+        let line = Line::new((0..=100).map(|i| Vec3::new(i as f32 * 1000.0, 0.0, 0.0)).collect());
+        let mut race = Race::new(&w, Course::from_line(line, 100_000.0), Tuning::default(), 3, true, 0.0);
+        race.clock = 100.0;
+        assert!(race.results().is_none());
+        race.racers[0].finished = Some(90.0);
+        race.racers[1].progress = 50_000.0; // 500 cm/s so far: (30 − 1) cm a tick is faster
+        race.racers[2].progress = 99_000.0; // 990 cm/s: (30 − 2) × 60 = 1,680 is faster
+        let r = race.results().unwrap();
+        assert_eq!(r[0], (0, 90.0, false));
+        assert_eq!(r[1].0, 2);
+        assert!((r[1].1 - (100.0 + 1000.0 / 1680.0)).abs() < 1e-3);
+        assert!((r[2].1 - (100.0 + 50_000.0 / 1740.0)).abs() < 1e-3, "{r:?}");
     }
 }
