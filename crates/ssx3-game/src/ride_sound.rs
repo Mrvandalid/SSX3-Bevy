@@ -1,0 +1,159 @@
+//! The race's sounds: every rider's board loops, your takeoffs and wall
+//! hits, and the landings (`ssx3_ride::sound`), each tick after the race's
+//! step, placed by the game's 3D update (`audio::Spatial`) against the
+//! chase camera and played through `audio`. The game runs its sound tick
+//! once a frame; here it runs with the race, 60 times a second.
+
+use bevy::prelude::*;
+use ssx3_ride::camera::Mode;
+use ssx3_ride::sim;
+use ssx3_ride::sound::{self, BoardSounds, OneShot};
+
+use crate::audio::{Audio, Heard, Listener, Spatial, Voice};
+use crate::ride::Ride;
+
+/// A sound playing on a rider: its voice (none while the cutoff has it
+/// stopped, or if the slot is silent), what restarts it, and its 3D state.
+struct Playing {
+    voice: Option<Voice>,
+    bank: u8,
+    slot: u16,
+    rider: usize,
+    spatial: Spatial,
+    /// The callback's volume (a one-shot's stays as started).
+    volume: i32,
+}
+
+impl Playing {
+    fn start(audio: &mut Audio, bank: u8, slot: u16, rider: usize, spatial: Spatial, volume: i32) -> Self {
+        let voice = audio.play(bank, usize::from(slot), 0.0, 0.0, 1.0);
+        Playing { voice, bank, slot, rider, spatial, volume }
+    }
+
+    /// The 3D update for this tick; false once a one-shot has ended.
+    fn update(&mut self, audio: &mut Audio, listener: &Listener, pos: Vec3) -> bool {
+        let h: Heard = self.spatial.update(listener.place(pos), self.volume, sim::DT);
+        match h.cut {
+            Some(true) => {
+                if let Some(v) = self.voice.take() {
+                    v.stop();
+                }
+            }
+            Some(false) => self.voice = audio.play(self.bank, usize::from(self.slot), 0.0, 0.0, 1.0),
+            None => {}
+        }
+        match &self.voice {
+            Some(v) if v.playing() => {
+                v.hear(&h);
+                true
+            }
+            Some(_) => false,
+            None => self.spatial.culled,
+        }
+    }
+
+    fn stop(&mut self) {
+        if let Some(v) = self.voice.take() {
+            v.stop();
+        }
+    }
+}
+
+/// A rider's board loops: the game's logic and the voices playing it, and
+/// the last speed into the ground (`Rider+0x770`).
+struct RiderSounds {
+    logic: BoardSounds,
+    loops: Vec<Option<Playing>>,
+    impact: f32,
+}
+
+/// The race's sounds in play. The takeoff and the landing each have one
+/// voice for everyone (the sound object's `+0x5FBC` and `+0x5FB8`: a new one
+/// stops the last), the wall hit too (its category's queue).
+#[derive(Resource, Default)]
+pub struct RideSounds {
+    riders: Vec<RiderSounds>,
+    takeoff: Option<Playing>,
+    landing: Option<Playing>,
+    wall: Option<Playing>,
+}
+
+fn one_shot(slot: &mut Option<Playing>, audio: &mut Audio, s: OneShot, rider: usize) {
+    if let Some(p) = slot.as_mut() {
+        p.stop();
+    }
+    *slot = Some(Playing::start(audio, s.bank, s.slot, rider, Spatial::new(s.falloff, s.cutoff), s.volume));
+}
+
+/// Run right after the race's step (`ride::RidePlugin`).
+pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audio: Audio) {
+    let Some(ride) = ride else { return };
+    let Some(cam) = ride.camera.as_ref() else { return };
+    let listener = Listener::new(cam.view, cam.look);
+    let racers = &ride.race.racers;
+    let rs = &mut *rs;
+    if rs.riders.len() != racers.len() {
+        for r in rs.riders.iter_mut() {
+            r.loops.iter_mut().flatten().for_each(Playing::stop);
+        }
+        // `board_sound_start` for everyone (`0x292700`): you are rider 0.
+        rs.riders = racers.iter().enumerate().map(|(k, r)| RiderSounds { logic: BoardSounds::start(&r.board, k == 0), loops: Vec::new(), impact: 0.0 }).collect();
+    }
+    // The step's events, as the game's states raise them.
+    for &(k, e) in &ride.last.steps {
+        let (Some(before), Some(r)) = (ride.prev.get(k), racers.get(k)) else { continue };
+        let b = &r.board;
+        let s = &mut rs.riders[k];
+        let (was, now) = (before.physics_mode(), b.physics_mode());
+        // Takeoff: off the snow or a rail into the air, yours alone, with
+        // the readings from before this step.
+        if k == 0 && matches!(was, Mode::Ground | Mode::Rail) && now == Mode::Air {
+            one_shot(&mut rs.takeoff, &mut audio, sound::takeoff(b, &s.logic.feel), k);
+        }
+        if was == Mode::Ground {
+            s.logic.felt(b);
+        }
+        // A clean landing on the snow, or a rail caught from the air.
+        let caught = before.rail.is_none() && b.rail.is_some_and(|g| g.from_air);
+        if let Some(impact) = e.landed.filter(|_| b.crash.is_none()) {
+            s.impact = impact;
+        }
+        if (e.landed.is_some() && b.crash.is_none()) || caught {
+            let human = k == 0;
+            if human || listener.place(b.pos).0 < 100.0 {
+                one_shot(&mut rs.landing, &mut audio, sound::landing(b, s.impact, human), k);
+            }
+        }
+        // A wall met on the snow (the ground's body collision), yours alone,
+        // not while the last still plays.
+        if k == 0 && before.grounded && e.wall.is_some() && !rs.wall.as_ref().is_some_and(|p| p.voice.as_ref().is_some_and(Voice::playing)) {
+            one_shot(&mut rs.wall, &mut audio, sound::wall_hit(), k);
+        }
+    }
+    // The loops: their callbacks, then the 3D update.
+    for (k, s) in rs.riders.iter_mut().enumerate() {
+        let b = &racers[k].board;
+        s.logic.tick(b, false);
+        s.loops.resize_with(s.logic.loops.len(), || None);
+        for (l, playing) in s.logic.loops.iter().zip(s.loops.iter_mut()) {
+            if l.restart || playing.is_none() {
+                if let Some(p) = playing.as_mut() {
+                    p.stop();
+                }
+                *playing = Some(Playing::start(&mut audio, l.bank, l.slot, k, Spatial::new(sound::LOOP_DISTANCE, sound::LOOP_DISTANCE), 0));
+            }
+            if let Some(p) = playing.as_mut() {
+                p.volume = l.volume;
+                p.update(&mut audio, &listener, b.pos);
+            }
+        }
+    }
+    for slot in [&mut rs.takeoff, &mut rs.landing, &mut rs.wall] {
+        if let Some(p) = slot.as_mut() {
+            let pos = racers.get(p.rider).map_or(Vec3::ZERO, |r| r.board.pos);
+            if !p.update(&mut audio, &listener, pos) {
+                *slot = None;
+            }
+        }
+    }
+}

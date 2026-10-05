@@ -1,0 +1,461 @@
+//! The riders' sounds as the game drives them (`docs/code/sound.md`): the
+//! board's three loops, the takeoff, the landing and the wall hit. What to
+//! play (a world bank and a slot in it), at what volume (0–127) and pitch
+//! (4096 the sample's own rate), from the board's state; where it sits in 3D
+//! and the playing itself are the viewer's.
+
+use crate::board::Board;
+use crate::camera::Mode;
+
+/// The world's banks the riders use (`BANKS.INF` `[WORLD]`, indices from
+/// `0x285FD0`): `zBxsfx`, `zboard`, `land`, `zboardSPU`.
+pub mod bank {
+    pub const MAIN: u8 = 0;
+    pub const BOARD: u8 = 1;
+    pub const LAND: u8 = 10;
+    pub const SPUBOARD: u8 = 0x10;
+}
+
+/// A curve of five points, the game's (`sound_curve`, `0x290880`): between
+/// the first pair of neighbouring xs that brackets x (in order, xs[i] ≤ x <
+/// xs[i+1]) the line through them; else ys[0] below xs[0], ys[4] from xs[4]
+/// on, and 0 in between (a curve whose xs go back can leave such gaps).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Curve {
+    pub xs: [f32; 5],
+    pub ys: [f32; 5],
+}
+
+impl Curve {
+    /// From the ten words as the executable holds them, xs then ys.
+    const fn bits(w: [u32; 10]) -> Self {
+        let f = f32::from_bits;
+        Curve { xs: [f(w[0]), f(w[1]), f(w[2]), f(w[3]), f(w[4])], ys: [f(w[5]), f(w[6]), f(w[7]), f(w[8]), f(w[9])] }
+    }
+
+    pub fn at(&self, x: f32) -> f32 {
+        let (xs, ys) = (&self.xs, &self.ys);
+        for i in 0..4 {
+            if xs[i] <= x && x < xs[i + 1] {
+                return ys[i] + (x - xs[i]) * (ys[i + 1] - ys[i]) / (xs[i + 1] - xs[i]);
+            }
+        }
+        if x < xs[0] {
+            ys[0]
+        } else if xs[4] <= x {
+            ys[4]
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Voice A's volume and pitch by speed (`0x482468`, `0x482490`).
+const SPEED_VOLUME: Curve = Curve::bits([0x3980B51C, 0x3B275A77, 0x3CDCD0C1, 0x3E199C2B, 0x3E4CC18B, 0, 0x42CA0000, 0x42740000, 0, 0]);
+const SPEED_PITCH: Curve = Curve::bits([0x3D4CCCCD, 0x3DCCCCCD, 0x3E19999A, 0x3E4CCCCD, 0x3E800000, 0x3F80027F, 0x3F99999A, 0x3FC00000, 0x40000000, 0x40000000]);
+/// Voice B's, by group (`0x4824E8` … `0x4825B0`).
+const CARVE: [(Curve, Curve); 3] = [
+    (
+        Curve::bits([0x3C978D50, 0x3DC1BFEC, 0x3EAFB56F, 0x3F3334EF, 0x3F800000, 0, 0x41800000, 0x41E00000, 0x42AC0000, 0x42D00000]),
+        Curve::bits([0x3D4CCCCD, 0, 0x3F000000, 0x3F4E3187, 0x3F733333, 0x3F800000, 0x3F000000, 0x3F000000, 0x3F000000, 0x3F000000]),
+    ),
+    (
+        Curve::bits([0x3C978D50, 0x3DCCCCCD, 0x3F000000, 0x3F3334DC, 0x3F73753E, 0x40000000, 0x41700000, 0x42000000, 0x42C20000, 0x42FE0000]),
+        Curve::bits([0x3E1F4C3C, 0x3F800000, 0x3F000000, 0x3F4CCCCD, 0x3F733333, 0x3F7FFDED, 0x3F6F95AE, 0x3F400000, 0x3F264EC9, 0x3F000000]),
+    ),
+    (
+        Curve::bits([0x3C978D50, 0x3DCCCCCD, 0x3F000000, 0x3F19999A, 0x3F733333, 0x40000000, 0x41700000, 0x41F00000, 0x42480000, 0x42A00000]),
+        Curve::bits([0x3D4CCCCD, 0x3E4CCCCD, 0x3F000000, 0x3F4CCCCD, 0x3F733333, 0x3F800000, 0x3F666666, 0x3F400000, 0x3F266666, 0x3F000000]),
+    ),
+];
+/// Voice C's (`0x4825D8` … `0x482678`): groups 0 and 1 a volume and a pitch
+/// curve, group 2 a pitch curve only.
+const EDGE_VOLUME: [Curve; 2] = [
+    Curve::bits([0x3C2488AB, 0x3E800017, 0x3EFFF397, 0x3F423F1B, 0x3F800000, 0, 0x41300000, 0x42100000, 0x428E0000, 0x42D60000]),
+    Curve::bits([0x3C23D70A, 0x3E800114, 0x3F000062, 0x3F666666, 0x3F800000, 0, 0x42440000, 0x426C0000, 0x428C0000, 0x42FE0000]),
+];
+const EDGE_PITCH: [Curve; 3] = [
+    Curve::bits([0, 0, 0x3EFFF98E, 0x3F4CCCCD, 0x3F800000, 0x3F800000, 0x3F000000, 0x3F000000, 0x3F000000, 0x3F000000]),
+    Curve::bits([0x3D4CCCCD, 0x3E4CCCCD, 0x3F000000, 0x3F4CCCCD, 0x3F733333, 0x3F19E547, 0x3F000000, 0x3F1139C5, 0x3F000000, 0x3F000000]),
+    Curve::bits([0x3D4CCCCD, 0x3E1E2663, 0x3F000000, 0x3F4CCCCD, 0x3F733333, 0x3F800000, 0x3F000000, 0x3F000000, 0x3F800B9D, 0x3F000000]),
+];
+/// The landing's volume by the speed into the ground (cm/s, `0x4826A0`).
+const LAND_VOLUME: Curve = Curve::bits([0x42C80000, 0x43960000, 0x44480000, 0x44960000, 0x44FA0000, 0x41200000, 0x41E00000, 0x42080000, 0x42A00000, 0x42FE0000]);
+
+/// The speed that counts as full (cm/s, `0x49BAC4`): 120 km/h.
+const FULL_SPEED: f32 = 3333.333;
+
+/// A sound's class by the surface under the board (`0x291438`): 1 → 2;
+/// 2, 3 and 13 → 1; 4 → 3; 7, 8 and 18 → 7; 9 → 5; 10 → 4; 11 → 8; the
+/// rest 0. A class picks the slots, eight to a class.
+pub fn surface_class(surface: u16) -> u8 {
+    match surface {
+        1 => 2,
+        2 | 3 | 13 => 1,
+        4 => 3,
+        7 | 8 | 18 => 7,
+        9 => 5,
+        10 => 4,
+        11 => 8,
+        _ => 0,
+    }
+}
+
+/// The surface the sounds read: on a rail the rail's (the sound object's
+/// `+0x598C`, which the catch sets from `rail_find`'s hit), else the
+/// ground's (`Rider+0x438`). The port's rails carry no surface yet, so a
+/// rail counts as surface 4 (class 3; on a rail, group 2).
+fn sound_surface(b: &Board, mode: Mode) -> u16 {
+    if mode == Mode::Rail { RAIL_SURFACE } else { b.surface }
+}
+
+/// The surface a rail is taken to have (see [`sound_surface`]).
+pub const RAIL_SURFACE: u16 = 4;
+
+/// Which curves a class uses (`0x2931F8`): 0 for class 0; 1 for 1 and 2;
+/// for 3, 2 on a rail and 0 elsewhere; 2 for 4 to 8; 0 past them (the
+/// class 9 set in the air).
+pub fn class_group(class: u8, mode: Mode) -> u8 {
+    match class {
+        1 | 2 => 1,
+        3 if mode == Mode::Rail => 2,
+        4..=8 => 2,
+        _ => 0,
+    }
+}
+
+/// The bank a class's slots are in (`0x2914E0`): the SPU bank up to class 3,
+/// the main board bank above.
+pub fn class_bank(class: u8) -> u8 {
+    if class > 3 { bank::BOARD } else { bank::SPUBOARD }
+}
+
+/// What the board sounds read of a rider (`Rider+0x750` … `+0x75C`), set
+/// by the ground steps alone and held otherwise: the speed's share of 120
+/// km/h (`ground_post_step`, `0x13F178`), the lean's and the brake's sizes
+/// (`+0x1F0`, `+0x214`), and how far the spring is pressed in, against its
+/// second length (`ground_spring`, `0x13C878`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Feel {
+    pub speed: f32,
+    pub lean: f32,
+    pub brake: f32,
+    pub press: f32,
+}
+
+impl Feel {
+    pub fn of(b: &Board) -> Self {
+        Feel {
+            speed: (b.speed() / FULL_SPEED).clamp(0.0, 1.0),
+            lean: b.lean.value.abs(),
+            brake: b.brake.value.abs(),
+            press: if b.spring[1] > 0.0 { (-b.height / b.spring[1]).max(0.0) } else { 0.0 },
+        }
+    }
+}
+
+/// Which of a rider's board loops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Voice A (`0x2914F8`, yours only): the SPU bank's slot 0, by speed.
+    Speed,
+    /// Voice B (`0x2919B0`): class × 8 + 4 for you, + 6 for an AI rider.
+    Carve,
+    /// Voice C (`0x292230`, yours only): class × 8 + 3, by the lean and brake.
+    Edge,
+}
+
+/// One of the board's loops: what it plays and how loud and high this tick.
+/// `restart` asks for its sound to be stopped and started anew (the class
+/// changed, `0x2AB860` then the voice's starter).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Loop {
+    pub kind: Kind,
+    pub bank: u8,
+    pub slot: u16,
+    pub volume: i32,
+    pub pitch: i32,
+    pub restart: bool,
+}
+
+impl Loop {
+    fn new(kind: Kind, class: u8, human: bool) -> Self {
+        let (bank, slot) = match kind {
+            Kind::Speed => (class_bank(0), 0),
+            Kind::Carve => (class_bank(class), u16::from(class) * 8 + if human { 4 } else { 6 }),
+            Kind::Edge => (class_bank(class), u16::from(class) * 8 + 3),
+        };
+        Loop { kind, bank, slot, volume: 0, pitch: 0x40, restart: true }
+    }
+}
+
+/// A rider's board loops and what they keep between ticks
+/// (`board_sound_start`, `0x292778`, and the loops' callbacks).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BoardSounds {
+    pub human: bool,
+    pub feel: Feel,
+    pub loops: Vec<Loop>,
+    /// Each loop's class (B `Rider+0x768`, C `+0x76C`).
+    class_b: u8,
+    class_c: u8,
+    /// The values B and C smoothed last (the sound object's `+0x59B8` and
+    /// `+0x5990`, one per player).
+    carve: f32,
+    edge: f32,
+}
+
+impl BoardSounds {
+    /// The loops started for a rider (`0x292778`): its mode and class taken,
+    /// A and C for a human rider only, B for everyone.
+    pub fn start(b: &Board, human: bool) -> Self {
+        let mode = b.physics_mode();
+        let class = surface_class(sound_surface(b, mode));
+        let mut loops = Vec::new();
+        if human {
+            loops.push(Loop::new(Kind::Speed, class, human));
+        }
+        loops.push(Loop::new(Kind::Carve, class, human));
+        if human {
+            loops.push(Loop::new(Kind::Edge, class, human));
+        }
+        BoardSounds { human, feel: Feel::default(), loops, class_b: class, class_c: class, carve: 0.0, edge: 0.0 }
+    }
+
+    /// The ground steps' readings, after a step taken in physics mode 0.
+    pub fn felt(&mut self, b: &Board) {
+        self.feel = Feel::of(b);
+    }
+
+    /// The loops' callbacks, once a tick, before the 3D update
+    /// (`0x2929E0`, `0x292AC8` or `0x292C20`, `0x292D40`). `silent`: the
+    /// game paused (or the race's own hold, `0x26FFA8`).
+    ///
+    /// Each callback starts from volume 0 and pitch 0x40. A: in mode 0 by
+    /// the speed, silent past the finish (`Rider+0x470` ≥ 0). Your B and C:
+    /// in the air or a stall's arc (modes 1, 5) silent, a group-2 class
+    /// turned to 9 so that the next ground restarts the loop; elsewhere a new
+    /// class restarts it (silent this tick), the same class sets it by
+    /// group. An AI rider's B: in modes 0 and 4 only, restarting on a new
+    /// class and then setting the (stopped) old voice by group, so the new
+    /// one stays silent a tick too. All are silent tumbling (mode 2).
+    pub fn tick(&mut self, b: &Board, silent: bool) {
+        let mode = b.physics_mode();
+        let class = surface_class(sound_surface(b, mode));
+        let airborne = matches!(mode, Mode::Air | Mode::Arc);
+        let f = self.feel;
+        for k in 0..self.loops.len() {
+            let mut l = self.loops[k];
+            l.restart = false;
+            let (mut volume, mut pitch) = (0, 0x40);
+            match l.kind {
+                Kind::Speed => {
+                    if mode == Mode::Ground {
+                        (volume, pitch) = (SPEED_VOLUME.at(f.speed) as i32, (SPEED_PITCH.at(f.speed) * 4096.0) as i32);
+                    }
+                    if b.finished {
+                        volume = 0;
+                    }
+                }
+                Kind::Carve | Kind::Edge if self.human => {
+                    let held = if l.kind == Kind::Carve { &mut self.class_b } else { &mut self.class_c };
+                    if airborne {
+                        if class_group(*held, mode) == 2 {
+                            *held = 9;
+                        }
+                    } else if class != *held {
+                        *held = class;
+                        l = Loop::new(l.kind, class, true);
+                    } else if l.kind == Kind::Carve {
+                        (volume, pitch) = self.carve(class, mode);
+                    } else {
+                        (volume, pitch) = self.edge(class, mode);
+                    }
+                }
+                Kind::Carve | Kind::Edge => {
+                    if matches!(mode, Mode::Ground | Mode::Rail) {
+                        let restart = class != self.class_b;
+                        if restart {
+                            self.class_b = class;
+                            l = Loop::new(Kind::Carve, class, false);
+                        }
+                        let set = self.carve(class, mode);
+                        if !restart {
+                            (volume, pitch) = set;
+                        }
+                    }
+                }
+            }
+            if mode == Mode::Tumble || silent {
+                volume = 0;
+            }
+            l.volume = volume;
+            l.pitch = pitch;
+            self.loops[k] = l;
+        }
+    }
+
+    /// Voice B's volume and pitch by group (`0x292FB8`/`0x293078` →
+    /// `0x293260`, `0x293468`, `0x293670`): x = press × (1 − (lean +
+    /// brake)), scaled down below a tenth of full speed; moved a quarter of
+    /// the way from the last value if more than 0.1 from it.
+    fn carve(&mut self, class: u8, mode: Mode) -> (i32, i32) {
+        let f = self.feel;
+        let mut x = f.press * (1.0 - (f.lean + f.brake));
+        if f.speed < 0.1 {
+            x *= f.speed * 10.0;
+        }
+        let prev = self.carve;
+        if (prev - x).abs() > 0.1 {
+            x = prev + (x - prev) * 0.25;
+        }
+        self.carve = x;
+        let (v, p) = &CARVE[usize::from(class_group(class, mode))];
+        (v.at(x) as i32, (p.at(x) * 4096.0) as i32)
+    }
+
+    /// Voice C's by group (`0x293138` → `0x2938D8`, `0x293AE8`,
+    /// `0x293CF0`): y = lean + brake (in group 1 scaled down below a tenth
+    /// of full speed first), more than 0.1 from the last value it falls by
+    /// half the gap and rises by an eighth; the pitch by the press.
+    fn edge(&mut self, class: u8, mode: Mode) -> (i32, i32) {
+        let f = self.feel;
+        let group = usize::from(class_group(class, mode));
+        let mut y = f.lean + f.brake;
+        if group == 1 && f.speed < 0.1 {
+            y *= f.speed * 10.0;
+        }
+        let prev = self.edge;
+        if (prev - y).abs() > 0.1 {
+            y = if y < prev { prev - (prev - y) * 0.5 } else { prev + (y - prev) * 0.125 };
+        }
+        self.edge = y;
+        let pitch = (EDGE_PITCH[group].at(f.press) * 4096.0) as i32;
+        let mut volume = if group == 2 { 127 } else { EDGE_VOLUME[group].at(y) as i32 };
+        if group != 1 && f.speed < 0.1 {
+            volume = (volume as f32 * f.speed * 10.0) as i32;
+        }
+        (volume, pitch)
+    }
+}
+
+/// A sound played once.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OneShot {
+    pub bank: u8,
+    pub slot: u16,
+    pub volume: i32,
+    /// The 3D update's falloff and cutoff distances (m; the voice's `+0x88`
+    /// and `+0x8C` from `0x2A96B0`). A falloff of 0 counts as 30 m; a
+    /// cutoff of 0 is none.
+    pub falloff: f32,
+    pub cutoff: f32,
+}
+
+/// The takeoff (`0x293E98`; from the ground, an ollie, a press's ollie or
+/// off a rail, as the physics mode turns 1): your rider's alone, the LAND
+/// bank's class × 8 + 2 at the speed's share of 127 (64 at least), no 3D
+/// distances set. The class is the ground's (the mode is already air). It
+/// stops the last takeoff still playing.
+pub fn takeoff(b: &Board, feel: &Feel) -> OneShot {
+    let class = surface_class(b.surface);
+    let volume = ((feel.speed * 127.0) as i32).clamp(64, 127);
+    OneShot { bank: bank::LAND, slot: u16::from(class) * 8 + 2, volume, falloff: 0.0, cutoff: 0.0 }
+}
+
+/// The landing (`0x2945F8`, from a clean landing's scoring, `0x10E910`,
+/// on the snow or catching a rail from the air): the LAND bank's slot
+/// class × 8 + 1 for you, class × 8 + 5 for an AI rider (heard only within
+/// 100 m of the camera, `0x288868`), at a volume by the speed into the
+/// ground (`Rider+0x770`, which only a touchdown sets: a rail catch reuses
+/// the last); 30 m both ways. It stops the last landing still playing,
+/// whoever's.
+pub fn landing(b: &Board, impact: f32, human: bool) -> OneShot {
+    let class = surface_class(sound_surface(b, b.physics_mode()));
+    let volume = (LAND_VOLUME.at(impact) as i32).clamp(0, 127);
+    OneShot { bank: bank::LAND, slot: u16::from(class) * 8 + if human { 1 } else { 5 }, volume, falloff: 30.0, cutoff: 30.0 }
+}
+
+/// The wall hit (`0x2986D0`, from the ground's body collision): yours
+/// alone, the MAIN bank's slot 54, at the default volume (taken as 127),
+/// 100 m both ways; not while the last one (category 6) still plays.
+pub fn wall_hit() -> OneShot {
+    OneShot { bank: bank::MAIN, slot: 54, volume: 127, falloff: 100.0, cutoff: 100.0 }
+}
+
+/// The board loops' 3D distances (`0x2A96B0(100, −1)`).
+pub const LOOP_DISTANCE: f32 = 100.0;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The lookup as the game does it, out-of-order xs included.
+    #[test]
+    fn curves_as_the_game() {
+        let c = Curve { xs: [0.0, 1.0, 2.0, 3.0, 4.0], ys: [10.0, 20.0, 30.0, 40.0, 50.0] };
+        assert_eq!((c.at(-1.0), c.at(0.5), c.at(3.0), c.at(9.0)), (10.0, 15.0, 40.0, 50.0));
+        // Voice B group 0's pitch: xs 0.05, 0, 0.5 …: below 0 → 1.0, from 0 to
+        // 0.5 the second stretch (0.5 flat), 0.025 there too.
+        let p = CARVE[0].1;
+        assert_eq!((p.at(-0.1), p.at(0.025), p.at(0.3)), (1.0, 0.5, 0.5));
+        // A gap: xs going back leaves 0 between them.
+        let g = Curve { xs: [0.0, 1.0, 0.5, 2.0, 3.0], ys: [1.0, 2.0, 3.0, 4.0, 5.0] };
+        assert_eq!(g.at(1.2), 0.0 + 3.0 + (1.2 - 0.5) * 1.0 / 1.5);
+        assert_eq!(LAND_VOLUME.at(50.0), 10.0);
+        assert_eq!(LAND_VOLUME.at(2500.0), 127.0);
+        assert_eq!(SPEED_VOLUME.at(0.5), 0.0);
+    }
+
+    /// Coasting down a 10° slope of surface 2 that turns to 10 after 200 m:
+    /// voice A sounds while slow and falls silent past a fifth of full speed;
+    /// your voice B starts on class 1's slot 12 in the SPU bank and restarts
+    /// on class 4's 36 in the main board bank (silent that tick).
+    #[test]
+    fn board_loops_follow_the_ride() {
+        use crate::board::{Input, Tuning};
+        use crate::collide::Builder;
+        use crate::line::{Course, Line};
+        use crate::race::Race;
+        use crate::trick::TrickInput;
+        use glam::Vec3;
+        let (s, c) = 10f32.to_radians().sin_cos();
+        let p = |x: f32, y: f32| Vec3::new(x * c, y, -x * s);
+        let (h, edge) = (200_000.0, 20_000.0);
+        let mut b = Builder::default();
+        b.add_mesh(&[p(-h, -h), p(edge, -h), p(edge, h), p(-h, h)], None, [[0, 1, 2], [0, 2, 3]], 2, 0, 0);
+        b.add_mesh(&[p(edge, -h), p(h, -h), p(h, h), p(edge, h)], None, [[0, 1, 2], [0, 2, 3]], 10, 0, 0);
+        let w = b.build(4000.0);
+        let line = Line::new((0..=200).map(|i| p(i as f32 * 500.0, 0.0)).collect());
+        let finish = line.length() - 1000.0;
+        let mut race = Race::new(&w, Course::from_line(line, finish), Tuning::default(), 1, true, 0.0);
+        let mut sounds = BoardSounds::start(&race.racers[0].board, true);
+        assert_eq!(sounds.loops.iter().map(|l| (l.kind, l.bank, l.slot)).collect::<Vec<_>>(), [(Kind::Speed, bank::SPUBOARD, 0), (Kind::Carve, bank::SPUBOARD, 12), (Kind::Edge, bank::SPUBOARD, 11)]);
+        let (mut slow_heard, mut fast_silent, mut restarted) = (false, false, None);
+        for _ in 0..60 * 40 {
+            let before = race.racers[0].board.physics_mode();
+            race.step(&w, &Input::default(), &TrickInput::default());
+            let board = &race.racers[0].board;
+            if before == Mode::Ground {
+                sounds.felt(board);
+            }
+            sounds.tick(board, false);
+            let a = sounds.loops[0];
+            slow_heard |= sounds.feel.speed < 0.02 && a.volume > 0;
+            fast_silent |= sounds.feel.speed > 0.2 && a.volume == 0;
+            let carve = sounds.loops[1];
+            if carve.restart {
+                restarted = Some((carve.bank, carve.slot, carve.volume));
+            }
+        }
+        assert!(slow_heard && fast_silent, "{slow_heard} {fast_silent}");
+        assert_eq!(restarted, Some((bank::BOARD, 36, 0)));
+    }
+
+    #[test]
+    fn classes_groups_and_banks() {
+        assert_eq!([0u16, 1, 2, 3, 4, 7, 9, 10, 11, 13, 18, 19].map(surface_class), [0, 2, 1, 1, 3, 7, 5, 4, 8, 1, 7, 0]);
+        assert_eq!((class_group(3, Mode::Rail), class_group(3, Mode::Ground), class_group(9, Mode::Ground)), (2, 0, 0));
+        assert_eq!((class_bank(3), class_bank(4)), (bank::SPUBOARD, bank::BOARD));
+    }
+}

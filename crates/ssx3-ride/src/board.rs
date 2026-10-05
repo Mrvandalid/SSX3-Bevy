@@ -596,6 +596,26 @@ impl Board {
         self.vel.length()
     }
 
+    /// The physics mode (`rider_physics_mode`, `0x11FE98`): tumbling in a
+    /// crash's air and ground phases, held at the gate or in a reset, a
+    /// stall's arc, on a rail, in the air, else on the ground.
+    pub fn physics_mode(&self) -> crate::camera::Mode {
+        use crate::camera::Mode;
+        if self.crash.is_some_and(|c| matches!(c.phase, crate::crash::Phase::Air | crate::crash::Phase::Ground)) {
+            Mode::Tumble
+        } else if self.gate.is_some_and(|g| !g.out) || self.reset.is_some() {
+            Mode::Frozen
+        } else if self.stall.is_some_and(|s| !s.off) {
+            Mode::Arc
+        } else if self.rail.is_some() {
+            Mode::Rail
+        } else if !self.grounded {
+            Mode::Air
+        } else {
+            Mode::Ground
+        }
+    }
+
     /// The landing predictor started from here (`0x1135B8`: at every
     /// takeoff and change of physics mode), nothing searched yet.
     pub fn predict(&mut self) {

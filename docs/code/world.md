@@ -1,6 +1,6 @@
-# World objects and sound
+# World objects
 
-The mountain's live objects (the ones that move, react or change the ride) and what the code says about where they come from; and the sound system's entry points, for Phase 5. Little here is ported.
+The mountain's live objects (the ones that move, react or change the ride) and what the code says about where they come from. Little here is ported.
 
 ## World objects
 
@@ -12,9 +12,7 @@ The cable cars run along a spline as a MultiSplineModifier makes them, swaying b
 
 ## Sound
 
-**Banks** (`0x285FD0`, from `data/config/banks.inf`, section `WORLD`): slots MAIN 0 (`zbxsfx.bnk`), BOARD 1 (`zboard.bnk`), MOUNTAIN 2, TRANSPORT 4, CROWD 5, AUX 6, TRICKY 7, LAND 10, SPUBOARD 0x10; then two streams (`0x28BAD0`, 3 and 0xC). `data/config/snow.inf` (a small script language mapping Slip, Dig, Lean, Board and Bend to each surface's board sounds) is never named in the executable: a leftover, not what the game runs. The other configs it reads: `crowd.inf`, `playlist.inf`, `mix.inf`, `speech.inf`, `music.inf`.
-
-**Calls**: the sound object is `[gp+0x428]` (`0x28AEA8`). A sound is started through a stack of parameter frames (`+0x1F4` the top; volume 100, 0x7F and others) and `0x295350(sound, category, …)`, skipped while one of the category plays (`0x294D50`). The wall hit (`0x2986D0`) is the human player's only (`Rider+0x874` and `+0x87C`). Voice lines: `0x29FCA8` (a reaction's), `0x2A0000` (leaving a crash).
+In [sound.md](sound.md): the banks, starting a sound, the 3D update, the riders' sounds.
 
 ## Functions
 
@@ -25,9 +23,6 @@ The cable cars run along a spline as a MultiSplineModifier makes them, swaying b
 | `0x3531A0` | `modifier_block_read` | read | Above. |
 | `0x354DA0` | — | read | The base constructor: three words, a flag, a modifier block. |
 | `0x350AF8` | — | read | The instance pool: 0xB0-byte instances. |
-| `0x285FD0` | — | read | The world's sound banks. |
-| `0x28AEA8` | — | read | The sound object. |
-| `0x2986D0` | — | read | The wall-hit sound. |
 | `0x3A6838` | — | read | A SphereTree block's tree for object k (`+ k × 0x140`). |
 | `0x3279E0` | `spheretree_test` | read | The rider's sphere tree against an instance's (`docs/formats/world.md` §9, type 3). |
 | `0x32C878` | `spheretree_node_test` | read | One node, recursively: overlap, the children by mask, a leaf's contact. |

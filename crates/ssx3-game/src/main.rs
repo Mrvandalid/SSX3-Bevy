@@ -19,9 +19,11 @@
 //! `--screenshot` saves frame `--frames` and exits.
 
 mod anim_viewer;
+mod audio;
 mod flycam;
 mod procon;
 mod ride;
+mod ride_sound;
 mod rider;
 mod world;
 
@@ -153,6 +155,6 @@ fn main() -> AppExit {
         )
         .insert_resource(ClearColor(Color::srgb(0.55, 0.7, 0.9)))
         .insert_resource(args)
-        .add_plugins((world::WorldPlugin, flycam::FlyCamPlugin, ride::RidePlugin, anim_viewer::AnimViewerPlugin))
+        .add_plugins((world::WorldPlugin, flycam::FlyCamPlugin, ride::RidePlugin, anim_viewer::AnimViewerPlugin, audio::SoundPlugin))
         .run()
 }

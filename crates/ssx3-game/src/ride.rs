@@ -35,7 +35,7 @@ use ssx3_ride::board::{Board, Input, Tuning};
 use ssx3_ride::collide::{self, CollisionWorld};
 use ssx3_ride::ai::Brain;
 use ssx3_ride::air;
-use ssx3_ride::race::Race;
+use ssx3_ride::race::{Race, RaceEvents};
 use ssx3_ride::sim::{self, Sample};
 use ssx3_ride::trick::{L1, L2, Landing, R1, R2, TrickInput, Tricks};
 use ssx3_ride::reaction;
@@ -365,7 +365,8 @@ impl Plugin for RidePlugin {
             .add_systems(PreUpdate, crate::procon::poll)
             .add_systems(Update, choose_clips.before(crate::rider::animate))
             .add_systems(Update, (read_input, toggles, place_visuals, track_hips, chase_camera, hud, fade).chain().after(crate::rider::animate))
-            .add_systems(FixedUpdate, step);
+            .init_resource::<crate::ride_sound::RideSounds>()
+            .add_systems(FixedUpdate, (step, crate::ride_sound::tick).chain());
     }
 }
 
@@ -376,7 +377,9 @@ pub struct Ride {
     /// The location raced, whose world scripts hear the race's events.
     location: u8,
     /// Every racer's board one step ago, for drawing between steps.
-    prev: Vec<Board>,
+    pub(crate) prev: Vec<Board>,
+    /// The last step's events (for the sounds, `crate::ride_sound`).
+    pub(crate) last: RaceEvents,
     /// The drawn up vector per racer (Bevy space), eased so triangle edges don't jitter the riders.
     ups: Vec<Vec3>,
     /// The game's AI drives your rider while on (T, `--auto`).
@@ -388,7 +391,7 @@ pub struct Ride {
     /// camera chosen (Mid, Far, Near; V, standing in for the pause menu's
     /// option), your rider's hips as last drawn, and the course's camera
     /// triggers live in play.
-    camera: Option<camera::Camera>,
+    pub(crate) camera: Option<camera::Camera>,
     triggers: Option<camera::Triggers>,
     cam_prev: (Vec3, Vec3),
     cam_choice: usize,
@@ -402,19 +405,7 @@ const CAMERAS: [(&str, camera::Params); 3] = [("Mid", camera::MID), ("Far", came
 /// drawn (or 90 cm over the board), its motion and mode.
 fn camera_target(ride: &Ride, k: usize) -> camera::Target {
     let b = &ride.race.racers[k].board;
-    let mode = if b.crash.is_some_and(|c| matches!(c.phase, ssx3_ride::crash::Phase::Air | ssx3_ride::crash::Phase::Ground)) {
-        camera::Mode::Tumble
-    } else if b.gate.is_some_and(|g| !g.out) || b.reset.is_some() {
-        camera::Mode::Frozen
-    } else if b.stall.is_some_and(|s| !s.off) {
-        camera::Mode::Arc
-    } else if b.rail.is_some() {
-        camera::Mode::Rail
-    } else if !b.grounded {
-        camera::Mode::Air
-    } else {
-        camera::Mode::Ground
-    };
+    let mode = b.physics_mode();
     camera::Target {
         hips: ride.hips.filter(|_| k == 0).unwrap_or(b.pos + b.normal * 90.0),
         root: b.pos,
@@ -539,6 +530,7 @@ pub fn setup(
     ));
     commands.insert_resource(Ride {
         prev: race.racers.iter().map(|r| r.board.clone()).collect(),
+        last: RaceEvents::default(),
         ups: race.racers.iter().map(|r| dir_to_bevy(r.board.normal)).collect(),
         world,
         race,
@@ -771,6 +763,7 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, scripts: Option<ResMut
         let sample = Sample { time: ride.race.clock, s: r.progress, board: &r.board, input, events: Default::default(), world: &ride.world };
         let _ = writeln!(f, "{}", sample.csv());
     }
+    ride.last = ev;
 }
 
 fn toggles(mut commands: Commands, keys: Res<ButtonInput<KeyCode>>, ride: Option<ResMut<Ride>>, cams: Query<(Entity, &Transform, Has<ChaseCam>), With<Camera3d>>) {

@@ -1,0 +1,475 @@
+//! Sound: the game's banks played back through our own voices.
+//!
+//! The banks (`AUDIO.BIG`, `docs/formats/ea-audio.md`) are decoded offline
+//! by vgmstream (`ssx3-extract audio`: one WAV per sound, numbered among the
+//! slots that aren't empty); their headers give each sound's slot and loop.
+//! A voice plays a sound once or, if it has a loop, round its loop until
+//! stopped, at the volume, pan and pitch the game's logic sets each frame
+//! (`docs/code/world.md`, *Sound*). Without the converted files the game
+//! runs silent.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+use bevy::audio::{AddAudioSource, ChannelCount, Decodable, PlaybackSettings, SampleRate, Source};
+use bevy::ecs::system::SystemParam;
+use bevy::prelude::*;
+use ssx3_formats::ea_audio::Bank;
+
+use crate::Args;
+
+/// The world's banks by the game's bank index (`0x285FD0`, from `BANKS.INF`,
+/// section `[WORLD]`; AUX 6 and TRICKY 7 have none).
+pub mod bank {
+    pub const MAIN: u8 = 0;
+    pub const BOARD: u8 = 1;
+    pub const MOUNTAIN: u8 = 2;
+    pub const TRANSPORT: u8 = 4;
+    pub const CROWD: u8 = 5;
+    pub const LAND: u8 = 10;
+    pub const SPUBOARD: u8 = 0x10;
+}
+
+const WORLD_BANKS: [(u8, &str); 7] = [
+    (bank::MAIN, "zbxsfx.bnk"),
+    (bank::BOARD, "zboard.bnk"),
+    (bank::MOUNTAIN, "mtn.bnk"),
+    (bank::TRANSPORT, "transport.bnk"),
+    (bank::CROWD, "crowd.bnk"),
+    (bank::LAND, "land.bnk"),
+    (bank::SPUBOARD, "zboardspu.bnk"),
+];
+
+/// Voices are mixed at this rate (stereo); rodio converts to the device's.
+const OUT_RATE: u32 = 44_100;
+
+/// A sound's samples (−1..1, interleaved) and its loop, in frames.
+pub struct Pcm {
+    data: Vec<f32>,
+    channels: usize,
+    rate: u32,
+    looping: Option<(usize, usize)>,
+}
+
+impl Pcm {
+    fn frames(&self) -> usize {
+        self.data.len() / self.channels
+    }
+
+    /// Channel `c` of frame `i` (the last channel for a mono sound's right).
+    fn at(&self, i: usize, c: usize) -> f32 {
+        self.data.get(i * self.channels + c.min(self.channels - 1)).copied().unwrap_or(0.0)
+    }
+
+    /// A 16-bit PCM WAV, as vgmstream writes it.
+    fn from_wav(bytes: &[u8], looping: Option<(u32, u32)>) -> Option<Self> {
+        if bytes.get(..4)? != b"RIFF" || bytes.get(8..12)? != b"WAVE" {
+            return None;
+        }
+        let (mut channels, mut rate, mut data) = (0usize, 0u32, None);
+        let mut pos = 12;
+        while pos + 8 <= bytes.len() {
+            let id = &bytes[pos..pos + 4];
+            let len = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().ok()?) as usize;
+            let body = bytes.get(pos + 8..(pos + 8 + len).min(bytes.len()))?;
+            match id {
+                b"fmt " if body.len() >= 16 && u16::from_le_bytes([body[14], body[15]]) == 16 => {
+                    channels = usize::from(u16::from_le_bytes([body[2], body[3]]));
+                    rate = u32::from_le_bytes(body[4..8].try_into().ok()?);
+                }
+                b"data" => data = Some(body.chunks_exact(2).map(|s| f32::from(i16::from_le_bytes([s[0], s[1]])) / 32768.0).collect::<Vec<_>>()),
+                _ => {}
+            }
+            pos += 8 + len + (len & 1);
+        }
+        let data = data?;
+        (channels > 0 && rate > 0).then(|| {
+            let frames = data.len() / channels;
+            let looping = looping.map(|(a, b)| (a as usize, (b as usize).min(frames))).filter(|(a, b)| a < b);
+            Pcm { data, channels, rate, looping }
+        })
+    }
+}
+
+/// A playing voice's controls, shared with the mixer thread.
+#[derive(Default)]
+struct VoiceCtrl {
+    left: AtomicU32,
+    right: AtomicU32,
+    pitch: AtomicU32,
+    stop: AtomicBool,
+    done: AtomicBool,
+}
+
+/// A handle on a playing sound.
+#[derive(Clone)]
+pub struct Voice(Arc<VoiceCtrl>);
+
+impl Voice {
+    /// The volume (0–1) and pan (−1 left … 1 right, equal power).
+    pub fn set(&self, volume: f32, pan: f32) {
+        let a = (pan.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
+        self.0.left.store((volume.max(0.0) * a.cos()).to_bits(), Ordering::Relaxed);
+        self.0.right.store((volume.max(0.0) * a.sin()).to_bits(), Ordering::Relaxed);
+    }
+
+    /// The playback rate, 1 for the sound's own.
+    pub fn set_pitch(&self, pitch: f32) {
+        self.0.pitch.store(pitch.max(0.0).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn stop(&self) {
+        self.0.stop.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether it's still sounding (a one-shot ends by itself).
+    pub fn playing(&self) -> bool {
+        !self.0.done.load(Ordering::Relaxed)
+    }
+}
+
+/// One play of a sound: an asset rodio decodes through [`VoiceDecoder`].
+#[derive(Asset, TypePath)]
+pub struct VoiceSource {
+    pcm: Arc<Pcm>,
+    ctrl: Arc<VoiceCtrl>,
+}
+
+impl Decodable for VoiceSource {
+    type Decoder = VoiceDecoder;
+
+    fn decoder(&self) -> VoiceDecoder {
+        VoiceDecoder { pcm: self.pcm.clone(), ctrl: self.ctrl.clone(), pos: 0.0, right: None }
+    }
+}
+
+/// Steps through the sound at its rate × the pitch, interpolating, round its
+/// loop if it has one; stereo out.
+pub struct VoiceDecoder {
+    pcm: Arc<Pcm>,
+    ctrl: Arc<VoiceCtrl>,
+    pos: f64,
+    right: Option<f32>,
+}
+
+impl Iterator for VoiceDecoder {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        if let Some(r) = self.right.take() {
+            return Some(r);
+        }
+        let p = &self.pcm;
+        if let Some((a, b)) = p.looping {
+            while self.pos >= b as f64 {
+                self.pos -= (b - a) as f64;
+            }
+        }
+        let i = self.pos as usize;
+        if self.ctrl.stop.load(Ordering::Relaxed) || i + 1 >= p.frames() {
+            self.ctrl.done.store(true, Ordering::Relaxed);
+            return None;
+        }
+        let f = (self.pos - i as f64) as f32;
+        let next = match p.looping {
+            Some((a, b)) if i + 1 >= b => a,
+            _ => i + 1,
+        };
+        let sample = |c| p.at(i, c) * (1.0 - f) + p.at(next, c) * f;
+        let gain = |g: &AtomicU32| f32::from_bits(g.load(Ordering::Relaxed));
+        let pitch = gain(&self.ctrl.pitch);
+        self.pos += f64::from(p.rate) * f64::from(pitch) / f64::from(OUT_RATE);
+        self.right = Some(sample(1) * gain(&self.ctrl.right));
+        Some(sample(0) * gain(&self.ctrl.left))
+    }
+}
+
+impl Source for VoiceDecoder {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+    fn channels(&self) -> ChannelCount {
+        ChannelCount::new(2).unwrap()
+    }
+    fn sample_rate(&self) -> SampleRate {
+        SampleRate::new(OUT_RATE).unwrap()
+    }
+    fn total_duration(&self) -> Option<std::time::Duration> {
+        None
+    }
+}
+
+/// The loaded banks: each slot's sound.
+#[derive(Resource, Default)]
+pub struct Sounds {
+    banks: HashMap<u8, Vec<Option<Arc<Pcm>>>>,
+}
+
+impl Sounds {
+    /// The world's banks from `dir` (`…/AUDIO.BIG/data/audio`): each bank's
+    /// header and its slots' WAVs. Missing files leave slots silent.
+    pub fn load(dir: &Path) -> Self {
+        let files: HashMap<String, std::path::PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| (e.file_name().to_string_lossy().to_ascii_lowercase(), e.path()))
+            .collect();
+        let mut banks = HashMap::new();
+        for (index, name) in WORLD_BANKS {
+            let Some(path) = files.get(name) else { continue };
+            let Some(bank) = std::fs::read(path).ok().and_then(|d| Bank::parse(&d).ok()) else { continue };
+            let slots = (0..bank.slots.len())
+                .map(|slot| {
+                    let n = bank.subsong(slot)?;
+                    let looping = bank.slots[slot].as_ref()?.streams.first()?.looping();
+                    let wav = files.get(&format!("{name}.{n}.wav"))?;
+                    Some(Arc::new(Pcm::from_wav(&std::fs::read(wav).ok()?, looping)?))
+                })
+                .collect();
+            banks.insert(index, slots);
+        }
+        Sounds { banks }
+    }
+
+    pub fn get(&self, bank: u8, slot: usize) -> Option<Arc<Pcm>> {
+        self.banks.get(&bank)?.get(slot)?.clone()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.banks.is_empty()
+    }
+}
+
+/// The listener (`0x285658`, the sound object's per-viewport listener):
+/// the camera, from its eye and the point it looks at (game space, cm; no
+/// roll). The game takes a sound's position into the camera's space (x
+/// right, y down, z ahead, as taken here: the axes' signs aren't read),
+/// shifts it by 25 cm along y and −1 m along z, and works in metres.
+#[derive(Debug, Clone, Copy)]
+pub struct Listener {
+    eye: Vec3,
+    right: Vec3,
+    down: Vec3,
+    ahead: Vec3,
+}
+
+impl Listener {
+    pub fn new(eye: Vec3, look: Vec3) -> Self {
+        let ahead = (look - eye).normalize_or(Vec3::Y);
+        let right = ahead.cross(Vec3::Z).normalize_or(Vec3::X);
+        Listener { eye, right, down: ahead.cross(right), ahead }
+    }
+
+    /// A point's distance (m) and direction (rad; 0 ahead, π/2 to the
+    /// right, ±π behind; the game's ×65536/2π).
+    pub fn place(&self, p: Vec3) -> (f32, f32) {
+        let r = p - self.eye;
+        let (x, y, z) = (r.dot(self.right) * 0.01, (r.dot(self.down) + 25.0) * 0.01, (r.dot(self.ahead) - 100.0) * 0.01);
+        ((x * x + y * y + z * z).sqrt(), x.atan2(z))
+    }
+}
+
+/// What the 3D update makes of a voice this tick.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Heard {
+    /// 0–127, before the mix's scalar.
+    pub volume: i32,
+    /// −1 left … 1 right.
+    pub pan: f32,
+    /// SPU units, 4096 the sample's own rate.
+    pub pitch: i32,
+    /// Past the cutoff the voice is stopped (`Some(true)`), back within it
+    /// started again from the beginning (`Some(false)`).
+    pub cut: Option<bool>,
+}
+
+/// A voice placed in 3D (`0x2AC590`, the voice manager's update, run on
+/// every voice each tick right after its callback): its falloff and cutoff
+/// (m; `0x2A96B0` sets them per sound, 0 if not), its distance last tick,
+/// and whether the cutoff has stopped it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spatial {
+    pub falloff: f32,
+    pub cutoff: f32,
+    last: Option<f32>,
+    pub culled: bool,
+}
+
+impl Spatial {
+    pub fn new(falloff: f32, cutoff: f32) -> Self {
+        Spatial { falloff, cutoff, last: None, culled: false }
+    }
+
+    /// One tick: with a cutoff (`0x2AC518`), a playing voice beyond it is
+    /// stopped and a stopped one within it started again; a voice in range
+    /// gets the doppler pitch (`0x2AB9C8`: 1 + v / 8000, v the speed it
+    /// closes at in m/s within ±894.08; 1 on its first tick), which replaces
+    /// whatever pitch its callback set (`0x2ABBA0` takes the last value),
+    /// its direction, and its callback's volume × ((R − d′)/R)² (`0x2AB940`;
+    /// d′ = d − 0.5 m, at least 0; R the falloff, 30 m if 0; nothing from R
+    /// on), out of range silence.
+    pub fn update(&mut self, (d, dir): (f32, f32), volume: i32, dt: f32) -> Heard {
+        let mut cut = None;
+        let audible = if self.cutoff == 0.0 {
+            true
+        } else if self.culled {
+            self.culled = d >= self.cutoff;
+            cut = (!self.culled).then_some(false);
+            !self.culled
+        } else {
+            self.culled = self.cutoff < d;
+            cut = self.culled.then_some(true);
+            !self.culled
+        };
+        let mut heard = Heard { volume: 0, pan: dir.sin(), pitch: 4096, cut };
+        if audible {
+            let doppler = match self.last {
+                Some(last) if dt > 0.0 => (8000.0 + ((last - d) / dt).clamp(-894.08, 894.08)) * 0.000125,
+                _ => 1.0,
+            };
+            heard.pitch = (doppler * 4096.0) as i32;
+            let r = if self.falloff == 0.0 { 30.0 } else { self.falloff };
+            let near = (d - 0.5).max(0.0);
+            if near < r && r > 0.0 {
+                let k = (r - near) / r;
+                heard.volume = ((volume as f32 * k * k) as i32).clamp(0, 127);
+            }
+        }
+        self.last = Some(d);
+        heard
+    }
+}
+
+/// The voices' level at the game's volume 127 (the port's: the library's
+/// volume scale and the SPU's output aren't read; linear below it).
+pub const LEVEL: f32 = 0.7;
+
+impl Voice {
+    /// Applies the 3D update's result (volume 0–127 × the mix's scalar,
+    /// taken as 1; the pitch clamped as `0x2ABBA0` does, below 0x4000).
+    pub fn hear(&self, h: &Heard) {
+        self.set(h.volume as f32 / 127.0 * LEVEL, h.pan);
+        self.set_pitch(h.pitch.clamp(0, 0x3FFF) as f32 / 4096.0);
+    }
+}
+
+/// Starting sounds from a system.
+#[derive(SystemParam)]
+pub struct Audio<'w, 's> {
+    commands: Commands<'w, 's>,
+    sources: ResMut<'w, Assets<VoiceSource>>,
+    sounds: Res<'w, Sounds>,
+}
+
+impl Audio<'_, '_> {
+    /// Starts a bank's sound at a volume (0–1), pan and pitch; none if the
+    /// slot holds nothing or the banks aren't loaded.
+    pub fn play(&mut self, bank: u8, slot: usize, volume: f32, pan: f32, pitch: f32) -> Option<Voice> {
+        let pcm = self.sounds.get(bank, slot)?;
+        let voice = Voice(Arc::new(VoiceCtrl::default()));
+        voice.set(volume, pan);
+        voice.set_pitch(pitch);
+        let handle = self.sources.add(VoiceSource { pcm, ctrl: voice.0.clone() });
+        self.commands.spawn((AudioPlayer(handle), PlaybackSettings::DESPAWN));
+        Some(voice)
+    }
+}
+
+pub struct SoundPlugin;
+
+impl Plugin for SoundPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_audio_source::<VoiceSource>().init_resource::<Sounds>().add_systems(Startup, load_sounds);
+    }
+}
+
+fn load_sounds(args: Res<Args>, mut sounds: ResMut<Sounds>) {
+    if args.screenshot.is_some() {
+        return;
+    }
+    let extracted = Path::new(&args.world).ancestors().nth(6).unwrap_or(Path::new("extracted"));
+    let started = std::time::Instant::now();
+    *sounds = Sounds::load(&extracted.join("DATA/AUDIO/AUDIO.BIG/data/audio"));
+    if sounds.is_empty() {
+        info!("sound: no converted banks (run `ssx3-extract audio`): silent");
+    } else {
+        info!("sound: {} banks in {:.1?}", sounds.banks.len(), started.elapsed());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wav(samples: &[i16]) -> Vec<u8> {
+        let data: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+        let mut b = b"RIFF".to_vec();
+        b.extend(((36 + data.len()) as u32).to_le_bytes());
+        b.extend(b"WAVEfmt ");
+        b.extend(16u32.to_le_bytes());
+        b.extend([1, 0, 1, 0]);
+        b.extend(22050u32.to_le_bytes());
+        b.extend((22050u32 * 2).to_le_bytes());
+        b.extend([2, 0, 16, 0]);
+        b.extend(b"data");
+        b.extend((data.len() as u32).to_le_bytes());
+        b.extend(data);
+        b
+    }
+
+    fn run(pcm: Pcm, n: usize, stop_after: Option<usize>) -> (Vec<f32>, bool) {
+        let ctrl = Arc::new(VoiceCtrl::default());
+        let voice = Voice(ctrl.clone());
+        voice.set(1.0, 0.0);
+        voice.set_pitch(1.0);
+        let mut d = VoiceSource { pcm: Arc::new(pcm), ctrl }.decoder();
+        let mut out = Vec::new();
+        for k in 0..n {
+            if stop_after == Some(k) {
+                voice.stop();
+            }
+            match d.next() {
+                Some(s) => out.push(s),
+                None => break,
+            }
+        }
+        (out, voice.playing())
+    }
+
+    #[test]
+    fn one_shots_end_and_loops_go_round() {
+        let samples: Vec<i16> = (0..1000).map(|i| (i * 30) as i16).collect();
+        let (out, playing) = run(Pcm::from_wav(&wav(&samples), None).unwrap(), 10_000, None);
+        // 1000 frames at 22,050 Hz, mixed at 44,100: about 2000 stereo frames.
+        assert!(!playing && (3990..=4000).contains(&out.len()), "{}", out.len());
+        let (out, playing) = run(Pcm::from_wav(&wav(&samples), Some((100, 900))).unwrap(), 10_000, None);
+        assert!(playing && out.len() == 10_000);
+        let (out, playing) = run(Pcm::from_wav(&wav(&samples), Some((100, 900))).unwrap(), 10_000, Some(500));
+        assert!(!playing && out.len() == 500);
+    }
+
+    /// The listener sits 1 m ahead of the eye and 25 cm up; the falloff is quadratic,
+    /// the cutoff stops and restarts, the doppler follows the closing speed.
+    #[test]
+    fn the_games_3d_update() {
+        let l = Listener::new(Vec3::ZERO, Vec3::Y * 1000.0);
+        let (d, dir) = l.place(Vec3::new(0.0, 100.0, 25.0));
+        assert!(d.abs() < 1e-4 && dir.abs() < 1e-4, "{d} {dir}");
+        let (d, dir) = l.place(Vec3::new(500.0, 100.0, 25.0));
+        assert!((d - 5.0).abs() < 1e-4 && (dir - std::f32::consts::FRAC_PI_2).abs() < 1e-4, "{d} {dir}");
+        let mut s = Spatial::new(100.0, 100.0);
+        let h = s.update((50.5, 0.0), 127, 1.0 / 60.0);
+        assert_eq!((h.volume, h.pitch, h.cut), (31, 4096, None));
+        // Closing at 6 m/s: 1 + 6/8000.
+        let h = s.update((50.4, 0.0), 127, 1.0 / 60.0);
+        assert_eq!(h.pitch, (4096.0 * (1.0 + 6.0 / 8000.0_f64)) as i32);
+        assert_eq!(s.update((101.0, 0.0), 127, 1.0 / 60.0).cut, Some(true));
+        assert_eq!(s.update((100.5, 0.0), 127, 1.0 / 60.0), Heard { volume: 0, pan: 0.0, pitch: 4096, cut: None });
+        assert_eq!(s.update((99.0, 0.0), 127, 1.0 / 60.0).cut, Some(false));
+        // No falloff set: 30 m.
+        assert_eq!(Spatial::new(0.0, 0.0).update((30.5, 0.0), 127, 1.0 / 60.0).volume, 0);
+    }
+}

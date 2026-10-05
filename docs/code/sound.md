@@ -1,0 +1,118 @@
+# Sound
+
+The sound object, how a sound is started and placed in 3D, and the riders' sounds: the board's loops, the takeoff, the landing and the wall hit. Ported in `crates/ssx3-ride/src/sound.rs` (the logic) and `crates/ssx3-game/src/audio.rs`, `ride_sound.rs` (the 3D update and the playing). The bank format is in [`docs/formats/ea-audio.md`](../formats/ea-audio.md).
+
+## Banks
+
+**The world's banks** (`0x285FD0`, from `data/config/banks.inf`, section `WORLD`): MAIN 0 (`zbxsfx.bnk`), BOARD 1 (`zboard.bnk`), MOUNTAIN 2 (`mtn.bnk`), TRANSPORT 4, CROWD 5, AUX 6, TRICKY 7, LAND 10 (`land.bnk`), SPUBOARD 0x10 (`zboardSPU.bnk`); then two streams (`0x28BAD0`, 3 and 0xC). A sound is a bank and a slot (the bank's table index; vgmstream numbers only the filled slots). `data/config/snow.inf` (a small script language mapping Slip, Dig, Lean, Board and Bend to each surface's board sounds) is never named in the executable: a leftover. The other configs it reads: `crowd.inf`, `playlist.inf`, `mix.inf`, `speech.inf`, `music.inf`.
+
+## Starting a sound
+
+The sound object is `[gp+0x428]` (0x7780 bytes, built by `0x284990`; `0x28AEA8` returns it). A sound is described on a stack of parameter frames before it starts: `+0x1F4` the depth, then per depth: `+0x1F8` a 0x18-byte record (byte 0 the volume, copied from the defaults at `+0x1DC`), `+0x1FC` a position pointer (3D; 0 for none), `+0x20C` a flag (copy the position once instead of following it), `+0x210` the volume (0–127, clamped into the record), `+0x214` a pointer to the mix scalar (`0x287690(cat)`: `+0x62C8 + cat × 16`, the category's level × a fader × the options' volume), `+0x218` an 8-byte callback record (called every tick before the 3D update), `+0x238` the rider, `+0x23C` the listener (viewport), `+0x240`/`+0x244` the falloff and cutoff (m; `0x2A96B0(a, b)` sets both, b < 0 meaning b = a), `+0x248` four echo values (100, 0, 90, 50), `+0x24C` no attenuation if set, `+0x250` a reference volume (0x7F), `+0x254` a flag. The caller's own words: `param[1]` the bank, `param[2]` the slot. `sound_start` (`0x2903E0`) starts it (the library's `0x3B6370`) and pops the frame; the result is a voice of the voice manager.
+
+**Categories** (`sound_queue`, `0x295350`): a ring of five-word entries (category, voice, …); when full the oldest entry's voice is stopped. `0x294D50(cat, sub)` is true while an entry of that category still plays: the wall hit isn't started then.
+
+**Stopping**: `0x2AD318` stops a voice by handle, `0x2AB860` a voice record. Pitch is in SPU units (4096 the sample's own rate), set by `0x2ABBA0` (clamped to 0–0x3FFF, sent only when it moves by more than 0xFF); volume by `0x2ABC88`.
+
+## The voice manager and the 3D update
+
+The voice manager sits at the sound object's `+0x1D8` (constructor `0x2ACA30`: 3D on `+0x8E4` = 1, doppler on `+0x8E0` = 1; nothing in the game turns either off). It holds 64 voices of 0xC0 bytes (`+0x8EC`), started by `0x2ACD08` from the top frame: `+0x60` the mix scalar pointer, `+0x64` the volume, `+0x68` the position pointer, `+0x80` the rider, `+0x84` the listener, `+0x88`/`+0x8C` the falloff and cutoff, `+0x94` no attenuation, `+0x98` the reference volume, `+0xA8` the callback record; with a position, `+0x5C` = the distance now (`0x2ABA70`).
+
+Each tick (`0x2AB4C8`, dt 0 while paused) every voice runs `0x2AB3D8`: its callback, then the **3D update** (`0x2AC590`), for a voice with a position while 3D is on:
+
+1. **The listener** (`0x285658`, the vtable at `0x482FB8`): the position in the viewport camera's space (its matrix at `+0x40`), shifted by +25 along y and −100 along z (cm), × 0.01: the distance d (m) from a point a metre ahead of the camera. Its direction, atan2(x, z) × 65536/2π, is the azimuth (0 ahead); a second angle the elevation. With `+0x62B0` clear both are 0; a voice's `+0xA0` forces 0x4000 or 0xC000.
+2. **The cutoff** (`0x2AC518`, unless `+0x94`): with a cutoff set, a playing voice beyond it is stopped (`0x2ABEA8`) and silent; a stopped one back within it is started again from the start (`0x2ABF48`).
+3. **Doppler** (`0x2AB9C8`): (8000 + v) × 0.000125 with v = (last d − d)/dt clamped to ±894.08 m/s; 1 on the first tick. **The pitch becomes doppler × 4096** (`0x2ABBA0`), replacing what the callback set the same tick, so the board loops' pitch curves (below) don't reach the SPU while 3D is on. Read, not yet heard in PCSX2 (the voice's `+0xB0` holds the last pitch sent).
+4. **The azimuth** goes to the library (`0x2ABAB8`, sent when it moves by more than 0x1FF; `0x3B8750` adds the patch's own pan and clamps the elevation to ±0x4000). The library makes each output channel's gain from tables built at run time (`0x3BC010`: a byte per azimuth/256 per speaker; between two speakers sin and cos, `0x3BBB50`); the speaker angles for stereo weren't found (filled at run time).
+5. **The volume** (`0x2AB940`): the callback's × ((R − d′)/R)², d′ = max(d − 0.5, 0), R the falloff (30 if 0), 0 from R on; × 127 / the reference volume if that isn't 127; clamped to 0–127; × the mix scalar.
+6. The distance is kept for the next tick.
+
+The mix: `mix.inf` sets every category to 100 in mix 0; the port takes the scalar as 1.
+
+## The riders' board loops
+
+**Started** for every rider by `board_sound_start` (`0x292778`, from `0x292700`, which stops all first): the physics mode at `Rider+0x760`/`+0x764`, the surface class at `+0x768`/`+0x76C`, then three voices. Each starts silent, mix category 6, at `Rider+0x110`, falloff and cutoff 100 m.
+
+**What they read** (`Rider+0x750`–`+0x75C`), set only by the ground step (physics mode 0) and held otherwise: `+0x75C` the speed / 3333.33 (120 km/h), clamped to 0–1 (`ground_post_step`, `0x13F178`, after its takeoff check); `+0x754` |the lean| (`+0x1F0`), `+0x750` |the brake| (`+0x214`); `+0x758` max(0, −height / the spring's second length) (`ground_spring`, `0x13C878`). A rider driven by its interface instead (`Rider+0xAC4` set; `0x1242B0`, from `0x120FFC`) sets them from its own ground probe.
+
+**The class** (`0x291438`): the surface (`Rider+0x438`; in physics mode 4 the rail's, the sound object's `+0x598C`, set by the catch from `rail_find`'s hit) → 1 → 2; 2, 3, 13 → 1; 4 → 3; 7, 8, 18 → 7; 9 → 5; 10 → 4; 11 → 8; else 0. **The group** (`0x2931F8`): class 0 → 0; 1, 2 → 1; 3 → 2 on a rail, else 0; 4–8 → 2; 9 and up → 0. **The bank** (`0x2914E0`): SPUBOARD up to class 3, BOARD above.
+
+**The curve** (`sound_curve`, `0x290880`): ten floats, five xs then five ys; the first i (0–3) with xs[i] ≤ x < xs[i+1] interpolates; otherwise ys[0] below xs[0], ys[4] from xs[4] on, 0 between (some curves' xs go back). Values truncate to ints.
+
+| Voice | Starter, callback | Who | Slot |
+|---|---|---|---|
+| A | `0x2914F8`, `0x2929E0` | human | SPUBOARD 0 |
+| B | `0x2919B0`, `0x292AC8` / `0x292C20` | human / AI | class × 8 + 4 / + 6 |
+| C | `0x292230`, `0x292D40` | human | class × 8 + 3 |
+
+Each callback starts from volume 0, pitch 0x40, and ends silent in physics mode 2 or while paused (`gp−0x6A0` bit 0, or `0x26FFA8`).
+
+- **A** (`0x292E90`): in mode 0 only, volume = curve `0x482468`(speed), pitch = curve `0x482490`(speed) × 4096; silent past the finish (`Rider+0x470` ≥ 0).
+- **B, human**: in modes 1 and 5 silent, and a class of group 2 becomes 9 (the next ground restarts the loop). Otherwise a new class is stored, the voice stopped and started again on the new class's slot (silent that tick); the same class sets it by group (`0x292FB8`).
+- **B, AI**: in modes 0 and 4 only: a new class restarts it, then the group functions run on the old (stopped) voice, so the new one is silent a tick (`0x293078` → the same functions).
+- **B's group functions** (`0x293260`, `0x293468`, `0x293670`): x = press × (1 − (lean + brake)), × speed × 10 below 0.1 speed; more than 0.1 from the last value (the sound object's `+0x59B8`, one per player index, the interface's `+0x3C`) it moves a quarter of the way; volume and pitch by group: curves `0x4824E8`/`0x482510`, `0x482538`/`0x482560`, `0x482588`/`0x4825B0`.
+- **C**: as B for you (class at `+0x76C`, `0x293138`). y = lean + brake (group 1: × speed × 10 below 0.1 first); more than 0.1 from the last (`+0x5990`) it falls by half the gap or rises by an eighth. Group 0: volume `0x4825D8`(y), pitch `0x482600`(press); group 1: `0x482628`(y), `0x482650`(press); group 2: volume 127, pitch `0x482678`(press); groups 0 and 2 scale the volume × speed × 10 below 0.1.
+
+## One-shots
+
+- **Takeoff** (`0x293E98`): from `ground_post_step` (the board left the ground: mode 1 set), `state_crouch_input` (an ollie), `press_ollie` and `rail_post_step` (off a rail). The focused rider only (`0x285AC0`). Stops the last takeoff (`+0x5FBC`) if it still plays; LAND class × 8 + 2 (the class as the mode is already 1: the ground's), volume clamp(speed × 127, 64, 127), mix 6, at `Rider+0x110`, no distances set (falloff 30, no cutoff). Then `0x2943A0`: the landing predictor's kind (`+0x788 +0xAC`, 1 or 3) picks a crowd/music cue (`0x2945A8`, `0x29F9F0`; above 2 s of predicted air `0x2A7130`).
+- **Landing** (`0x2945F8`, the air time or score as a float): from `rider_land_tricks` (`0x10EAF4`, every clean landing, on the snow or catching a rail) and the crash code (`0x12D8C0`). For the focused rider a crowd cue by that float (≤ 0, < 0.25, < 0.65, else). An AI rider is heard only within 100 m (`0x288868`). Volume = curve `0x4826A0`(`Rider+0x770`, the speed into the ground, set by `air_touchdown`), 0–127; LAND class × 8 + 1 (human) or + 5 (AI); stops the last landing (`+0x5FB8`, shared by all riders); falloff and cutoff 30 m.
+- **Wall hit** (`0x2986D0`, from `ground_body_collide` at `0x13F810`): the human rider only, not while a category-6 sound plays; MAIN 54, the default volume, mix 5, falloff and cutoff 100 m, at `Rider+0x110`; queued as category 6.
+
+## The port
+
+`ssx3_ride::sound::BoardSounds` keeps the readings, classes and smoothed values and gives each loop's bank, slot, volume and pitch per tick; `ride_sound.rs` starts and restarts the voices and runs `audio::Spatial` (the 3D update) against the chase camera. Its choices: the sound tick runs with the race at 60 Hz (the game's runs once a frame); the camera space is taken as x right, y down, z ahead (the listener 25 cm above and 1 m ahead of the eye); stereo pan = sin(azimuth), equal power; volume linear to 0.7 at 127; the mix scalar 1; the wall hit's default volume 127; a rail's surface 4 (the port's rails carry none); the smoothing per rider; rider 0 is the human and the focus.
+
+## Open
+
+- Hear the pitch override in PCSX2 (the voices' `+0xB0` while riding).
+- The library's volume scale and stereo speaker angles; the default record's volume (`+0x1DC`).
+- The rails' surface; what the AI interface's `+0x3C` (player index) returns.
+- The other events: boost (`0x298AB8`), crashes (`0x2945F8`'s crash caller, `0x296038`, `0x296590`, `0x296BA8`, `0x29E2B8`, `0x29E698`), the countdown (`0x29C148`, `0x29C4D8`), slides (`0x29DC18`), the script natives (`0x2971C8`, `0x297678`, `0x29D608`), rider effects (`0x29CC00`), ambient emitters (`0x2A4BB0`), anim markers (`0x125448`), voice lines (`0x29FCA8` a reaction's, `0x2A0000` leaving a crash); music (`0x28D6B0`, zones `0x2895D0`).
+
+## Functions
+
+| Address | Name | Status | Notes |
+|---|---|---|---|
+| `0x285FD0` | — | read | The world's sound banks. |
+| `0x28AEA8` | `sound_object` | read | The sound object (`[gp+0x428]`). |
+| `0x284990` | — | skim | Builds it (0x7780 bytes); installs the listener vtable `0x482FB8`. |
+| `0x285658` | `sound_listener_place` | read | Above, 3D update step 1. |
+| `0x287690` | `sound_mix_scalar` | read | `+0x62C8 + cat × 16` (category 4 with a sub-index: `+0x636C`). |
+| `0x2903E0` | `sound_start` | read | Starts the top frame's sound; returns the voice. |
+| `0x2A96B0` | `sound_set_distances` | read | Falloff and cutoff for the top frame. |
+| `0x295350` | `sound_queue` | read | The category ring. |
+| `0x294D50` | `sound_category_playing` | read | Above. |
+| `0x290880` | `sound_curve` | read | Above. |
+| `0x291438` | `board_sound_class` | read | Above. |
+| `0x2914E0` | `board_sound_bank` | read | Above. |
+| `0x2931F8` | `board_sound_group` | read | Above. |
+| `0x292700` | `board_sounds_start_all` | read | Stops all, starts each rider's. |
+| `0x292778` | `board_sound_start` | read | Above. |
+| `0x2914F8`, `0x2919B0`, `0x292230` | `board_voice_a/b/c_start` | read | Above. |
+| `0x2929E0`, `0x292AC8`, `0x292C20`, `0x292D40` | `board_voice_*_tick` | read | The callbacks: A, B human, B AI, C. |
+| `0x292E90` | `board_voice_a_params` | read | Curves by speed in mode 0. |
+| `0x292FB8`, `0x293078`, `0x293138` | — | read | B human, B AI, C: by group. |
+| `0x293260`, `0x293468`, `0x293670` | `board_carve_g0/1/2` | read | B's groups. |
+| `0x293878`, `0x293898`, `0x2938B8` | — | read | Thunks to B's groups (the AI's). |
+| `0x2938D8`, `0x293AE8`, `0x293CF0` | `board_edge_g0/1/2` | read | C's groups. |
+| `0x293E98` | `sound_takeoff` | read | Above. |
+| `0x2943A0` | — | skim | The takeoff's crowd/music cue. |
+| `0x2945F8` | `sound_landing` | read | Above. |
+| `0x2986D0` | `sound_wall_hit` | read | Above. |
+| `0x2ACA30` | `voice_manager_construct` | read | 3D and doppler on. |
+| `0x2ACD08` | `voice_start` | read | A voice from the top frame. |
+| `0x2ABA70` | `voice_distance` | read | `+0x5C` = the listener distance. |
+| `0x2AB4C8` | `voice_manager_tick` | read | Every voice: `0x2AB3D8`. |
+| `0x2AB3D8` | `voice_tick` | read | Callback, then the 3D update. |
+| `0x2AC590` | `voice_update_3d` | read | Above. |
+| `0x2AC518` | `voice_cutoff` | read | Above, step 2. |
+| `0x2AB9C8` | `voice_doppler` | read | Above, step 3. |
+| `0x2AB940`, `0x2AB9A8` | `voice_attenuate` | read | Above, step 5 (and its wrapper). |
+| `0x2ABAB8` | `voice_set_azimuth` | read | Above, step 4. |
+| `0x2ABBA0` | `voice_set_pitch` | read | Clamped, sent on a change over 0xFF. |
+| `0x2ABEA8`, `0x2ABF48` | `voice_pause`, `voice_restart` | read | The cutoff's stop and restart (from the start). |
+| `0x2AB860` | `voice_stop` | skim | Stops a voice record. |
+| `0x3B8750` | — | read | Library: azimuth and elevation into the voice; `0x3C3430` remakes its channel gains. |
+| `0x3BC010`, `0x3BBB50` | — | read | Library: gains from the per-speaker tables; sin/cos between speakers. |
+| `0x1242B0` | — | read | An interface-driven rider's ground probe; sets the sound readings. |

@@ -138,6 +138,8 @@ pub struct RaceEvents {
     /// Instance parts touched (racer index), with the touch: each raises
     /// its instance's event 2 ([`crate::scripted::Scripts::touch_with`]).
     pub touches: Vec<(usize, crate::collide::Source, ssx3_script::world::Touch)>,
+    /// Each board step's own events (racer index), for the sounds.
+    pub steps: Vec<(usize, crate::board::Events)>,
 }
 
 impl Race {
@@ -317,6 +319,7 @@ impl Race {
             crate::rivals::fight_step(&mut r.board, left, right, dt);
             let phase = r.board.finish.map(|f| f.phase);
             let events = r.board.step(&input, world, &self.tuning, dt);
+            ev.steps.push((k, events));
             if events.finishing {
                 r.tricks.finish();
             }

@@ -21,5 +21,6 @@ pub mod spheretree;
 pub mod stall;
 pub mod surface;
 pub mod sim;
+pub mod sound;
 pub mod trick;
 pub mod trick_name;
