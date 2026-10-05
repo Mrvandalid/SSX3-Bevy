@@ -207,6 +207,7 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, cours
                     _ => {}
                 }
             }
+            s.apply_boosts(world, std::iter::once(&mut board));
             s.rail_weights(world, board.rail.map(|g| (g.rail, g.s)));
             s.step_riders(&[board.pos], &[board.pos], Some(world));
         }

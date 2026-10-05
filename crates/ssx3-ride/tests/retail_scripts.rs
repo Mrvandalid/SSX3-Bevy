@@ -216,3 +216,45 @@ fn the_fallen_trees_become_rails() {
     assert!(scripts.runtimes[&32].splines_off.is_empty());
     assert_eq!(world.rails.nearest(p, 10.0).map(|h| world.rails.rails[h.rail].spline), Some(Some((32, 64))));
 }
+
+/// The one-way volumes between the courses (native 7): every Boost is
+/// mode 2; inside one, a rider going against its direction is pushed back
+/// (2778 × 0.9 cm/s² along it), one going with it is left alone.
+#[test]
+fn one_way_volumes_push_back() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/DATA/WORLDS/BAM.BIG/data/worlds/bam");
+    let Ok(ssb) = std::fs::read(dir.with_extension("ssb")) else {
+        eprintln!("no extracted world: skipped");
+        return;
+    };
+    let names = Names::parse(&std::fs::read(dir.with_extension("psm")).unwrap(), &std::fs::read(dir.with_extension("phm")).unwrap()).unwrap();
+    let w = World::load(&ssb, |l| l == 3).unwrap();
+    let world = collide::from_world(&w, &names);
+    let mut scripts = Scripts::new(&w, |l| l == 3);
+    let everywhere: Vec<glam::Vec3> = w.instances.iter().map(|(_, i)| glam::Vec3::new(i.matrix[3][0], i.matrix[3][1], i.matrix[3][2])).collect();
+    for _ in 0..61 {
+        scripts.step(&everywhere, None);
+    }
+    let rt = &scripts.runtimes[&3];
+    let &(id, boost) = rt.boosts.first().expect("a one-way volume");
+    assert!(rt.boosts.iter().all(|(_, b)| b.mode == 2 && (b.speed + 2778.0).abs() < 1.0 && b.active()));
+    let d = boost.direction.unwrap();
+    // A point inside it: the rider's contact sphere hits its instance.
+    let o = rt.instance_place(id).unwrap();
+    let inside = (-6..=6)
+        .flat_map(|x| (-6..=6).flat_map(move |y| (-6..=6).map(move |z| o + glam::Vec3::new(x as f32, y as f32, z as f32) * 500.0)))
+        .find(|p| world.instances_hit(*p, 50.0).contains(&(3, id)))
+        .expect("a point in the volume");
+    let mut board = ssx3_ride::board::Board::spawn(&world, inside, glam::Vec3::X);
+    board.normal = glam::Vec3::Z;
+    board.pos = inside - board.normal * 90.0;
+    // Against the way: pushed back along the given direction (−d).
+    board.vel = d * 1000.0;
+    scripts.apply_boosts(&world, std::iter::once(&mut board));
+    let gained = (board.vel - d * 1000.0).dot(-d);
+    assert!((gained - 2778.0 * 0.9 / 60.0).abs() < 0.5, "{gained}");
+    // With it: nothing.
+    board.vel = -d * 1000.0;
+    scripts.apply_boosts(&world, std::iter::once(&mut board));
+    assert_eq!(board.vel, -d * 1000.0);
+}

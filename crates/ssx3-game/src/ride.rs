@@ -726,6 +726,7 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, scripts: Option<ResMut
             s.scripts.touch_by(*src, *k, player);
         }
         s.scripts.apply_effects(&mut ride.race);
+        s.scripts.apply_boosts(&ride.world, ride.race.racers.iter_mut().map(|r| &mut r.board));
         s.scripts.rail_weights(&ride.world, ride.race.racers.iter().filter_map(|r| r.board.rail.map(|g| (g.rail, g.s))));
         let riders: Vec<_> = ride.race.racers.iter().map(|r| r.board.pos).collect();
         s.scripts.step_riders(&[ride.race.racers[0].board.pos], &riders, Some(&mut ride.world));

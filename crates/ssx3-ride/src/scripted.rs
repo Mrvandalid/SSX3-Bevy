@@ -138,6 +138,31 @@ impl Scripts {
         }
     }
 
+    /// The Boosts' tick (native 7, `0x341098`): each rider whose query
+    /// (the contact sphere, 90 cm up the normal, 50 cm) hits a boost's
+    /// instance is pushed ([`ssx3_script::world::Boost::push`]); a mode-1
+    /// boost past its time with no rider in it ends.
+    pub fn apply_boosts<'a>(&mut self, world: &CollisionWorld, boards: impl Iterator<Item = &'a mut crate::board::Board>) {
+        let mut inside: HashSet<ObjectId> = HashSet::new();
+        for b in boards {
+            let hits = world.instances_hit(b.pos + b.normal * 90.0, 50.0);
+            for id in hits {
+                let Some(rt) = self.runtimes.get(&id.0) else { continue };
+                for (_, boost) in rt.boosts.iter().filter(|(i, k)| *i == id.1 && k.active()) {
+                    b.vel = boost.push(b.vel, crate::sim::DT);
+                }
+                inside.insert(id);
+            }
+        }
+        for (l, rt) in &mut self.runtimes {
+            for (id, b) in &mut rt.boosts {
+                if b.mode == 1 && b.age >= b.time && !inside.contains(&(*l, *id)) {
+                    b.done = true;
+                }
+            }
+        }
+    }
+
     /// What the scripts did to riders since the last call (native 27).
     pub fn take_effects(&mut self) -> Vec<(usize, ssx3_script::world::RiderEffect)> {
         self.runtimes.values_mut().flat_map(|rt| std::mem::take(&mut rt.rider_effects)).collect()

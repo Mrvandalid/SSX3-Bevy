@@ -406,6 +406,17 @@ impl CollisionWorld {
         !out.is_empty()
     }
 
+    /// The instances a sphere's triangles belong to (the rider's query
+    /// hits, `Rider+0x5B8`), off ones left out.
+    pub fn instances_hit(&self, centre: Vec3, radius: f32) -> Vec<ObjectId> {
+        let mut out = Vec::new();
+        self.overlap(centre, radius, |f| f & HULL != 0 && f & OFF == 0, &mut out);
+        let mut ids: Vec<ObjectId> = out.iter().filter_map(|c| self.source(c.tri).map(|s| s.instance)).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
     /// The instance part a sphere touches, if it fires touches: of the
     /// instances' triangles in reach, the rider's contact takes one
     /// (`rider_instance_query`, `0x104E70`: a solid part first; the port then

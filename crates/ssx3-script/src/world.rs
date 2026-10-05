@@ -20,7 +20,8 @@
 //! the player who touches it), 12 Flag (its quad waves, [`crate::flag`]),
 //! 16, 25 and 26 (particle emitters, [`crate::particle`]), 97 HaloModifier
 //! (a glow sprite), 27 (rider effects), 77 (a random number), 99 (an option
-//! test), 35 (a spline's rails off or on), 105 and 106 (MultiParticles:
+//! test), 7 (Boost: pushing riders), 35 (a spline's rails off or on), 105
+//! and 106 (MultiParticles:
 //! one emitter at many instances), 88
 //! (the crowds' flipbook and camera flashes, [`crate::crowd`]),
 //! 42, 43 and 108 (the game mode tests), 40 (mission state: none), 2 with
@@ -566,6 +567,55 @@ pub enum RiderEffect {
     Meter(u8, f32),
 }
 
+/// A Boost (native 7, `0x2FBBF0` → `0x340E50`, type 8, vtable
+/// `0x490E50`): riders whose query hits its instance are pushed along a
+/// direction each tick (`0x341098` → `0x3412E0`). On the retail map, the
+/// one-way volumes between the courses.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Boost {
+    /// 0 always; 1 from the start, ending once its time is out and no rider
+    /// is in it; 2 once its time is out.
+    pub mode: i32,
+    /// Its time (ticks, parameter 2 × 60) and its age.
+    pub time: i32,
+    pub age: i32,
+    /// The factor (`+0x34`) and the speed (cm/s, parameter 4 km/h × 27.78;
+    /// negated in mode 2).
+    pub factor: f32,
+    pub speed: f32,
+    /// The direction (`+0x20`): the given one normalised, in the world; in
+    /// mode 2 its negation under the instance's turn. None given: the
+    /// rider's own way (in mode 2 a constant, `0x4FEB50`, not read).
+    pub direction: Option<Vec3>,
+    /// A mode-1 boost that ended (`+0x114`).
+    pub done: bool,
+}
+
+impl Boost {
+    /// Whether it pushes now.
+    pub fn active(&self) -> bool {
+        !self.done && (self.mode != 2 || self.age >= self.time)
+    }
+
+    /// A rider's velocity after a tick in it (`0x3412E0`): with the
+    /// direction d, mode 2 adds d × speed × factor × tick while v·d ≥ 0; the
+    /// others d × (speed − v·d) × factor × tick while that's positive. (A
+    /// negative factor takes another path, `0x341238`; none on the map.)
+    /// Mode 2's d and speed both negated make a one-way volume: a rider
+    /// going against the given direction is pushed back along it, one going
+    /// with it isn't touched.
+    pub fn push(&self, v: Vec3, dt: f32) -> Vec3 {
+        let Some(d) = self.direction.or_else(|| (self.mode != 2).then(|| v.normalize_or_zero())) else { return v };
+        let along = v.dot(d);
+        if self.mode == 2 {
+            if along >= 0.0 { v + d * (self.speed * self.factor * dt) } else { v }
+        } else {
+            let short = self.speed - along;
+            if short > 0.0 { v + d * (short * self.factor * dt) } else { v }
+        }
+    }
+}
+
 /// A flag grid shared by the flags with the same parameters.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FlagGroup {
@@ -694,6 +744,8 @@ pub struct Runtime {
     pub halos: Vec<(u32, Halo)>,
     /// The particle emitters, by instance.
     pub emitters: Vec<(u32, crate::particle::Emitter)>,
+    /// The Boosts, by instance (native 7).
+    pub boosts: Vec<(u32, Boost)>,
     /// The location's splines whose rails a script turned off (native 35;
     /// the game's list `0x4A39D8`, 128 places).
     pub splines_off: std::collections::HashSet<u32>,
@@ -784,6 +836,7 @@ impl Runtime {
             multi: Default::default(),
             crowds: crate::crowd::Crowds::new(0x5EED_C0DE),
             splines_off: std::collections::HashSet::new(),
+            boosts: Vec::new(),
             halos: Vec::new(),
             wind: Wind::for_peak(1),
             riders: Vec::new(),
@@ -877,6 +930,9 @@ impl Runtime {
             m.emitter.tick(TICK);
         }
         self.crowds.tick();
+        for (_, b) in &mut self.boosts {
+            b.age += 1;
+        }
         for (_, e) in &mut self.emitters {
             e.tick(TICK);
         }
@@ -1631,6 +1687,31 @@ impl Host for Runtime {
                     let seed = self.random(0.0, 1.0).to_bits();
                     let emitter = crate::particle::Emitter::new(crate::particle::ParticleParams::from_words(&w), Mat4::IDENTITY, seed);
                     self.multi[k] = Some(crate::particle::MultiParticle::new(emitter, capacity.max(0.0) as usize));
+                }
+            }
+            // A Boost (`native_boost` `0x2FBBF0`; defaults `0x4FAEC8`): 1
+            // the mode (0), 2 a time (1 s), 3 the factor, 4 the speed (km/h),
+            // 5–7 a direction (none: see [`Boost::direction`]). All 26 retail
+            // calls: mode 2, 100 km/h, factor 0.9, the instance's y: one-way
+            // volumes.
+            7 => {
+                let p = params(&[Value::Int(-1), Value::Int(0), Value::Float(1.0), Value::Float(1.0), Value::Float(0.0), Value::Float(0.0), Value::Float(0.0), Value::Float(0.0)], args);
+                if let Some(id) = self.target(args)
+                    && let Some(m) = self.instance_matrix(id)
+                {
+                    // `boost_new` (`0x340E50`).
+                    let given = Vec3::new(f(&p, 5), f(&p, 6), f(&p, 7));
+                    let mode = i(&p, 1);
+                    let mut direction = (given != Vec3::ZERO).then(|| given.normalize());
+                    let mut speed = f(&p, 4) * 27.78;
+                    if mode == 2 {
+                        // (The game's instance matrix is a pure turn; this one
+                        // carries the scale.)
+                        direction = direction.map(|d| m.transform_vector3(-d).normalize_or_zero());
+                        speed = -speed;
+                    }
+                    let boost = Boost { mode, time: (f(&p, 2) * 60.0) as i32, age: 0, factor: f(&p, 3), speed, direction, done: false };
+                    self.boosts.push((id, boost));
                 }
             }
             // A spline's rails off or on (`native_spline_rails` `0x300848`;
