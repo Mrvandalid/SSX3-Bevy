@@ -376,7 +376,7 @@ fn camera_target(ride: &Ride, k: usize) -> camera::Target {
     let b = &ride.race.racers[k].board;
     let mode = if b.crash.is_some_and(|c| matches!(c.phase, ssx3_ride::crash::Phase::Air | ssx3_ride::crash::Phase::Ground)) {
         camera::Mode::Tumble
-    } else if b.gate.is_some_and(|g| !g.out) {
+    } else if b.gate.is_some_and(|g| !g.out) || b.reset.is_some() {
         camera::Mode::Frozen
     } else if b.stall.is_some_and(|s| !s.off) {
         camera::Mode::Arc
