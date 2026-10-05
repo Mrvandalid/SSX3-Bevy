@@ -2230,6 +2230,38 @@ impl Host for Runtime {
                     self.rollers.insert(id, body);
                 }
             }
+            // An object's property (`native_set_property` `0x2FF6D0`;
+            // defaults `0x4FB4F8`: 0 the instance, 1 the key, 2 the value;
+            // its vtable `+0x124`). An AnimObject's (`0x341AB0`): 101 the
+            // time, if within its start and end; 102 the rate; 103 the end
+            // and 104 the start, within the animation, the time kept between;
+            // 105 the mode to 0 (frames of 1/30 s; 100, a tick count at
+            // `+0xC`, and the other objects' keys aren't ported).
+            28 => {
+                let p = params(&[Value::Int(-1), Value::Int(-1), Value::Float(0.0)], args);
+                if let Some(id) = self.target(args)
+                    && let Some(&k) = self.index.get(&id)
+                {
+                    let length = self.instances[k].anim_length;
+                    let v = f(&p, 2) / 30.0;
+                    if let Some(a) = self.anims.get_mut(&id) {
+                        match i(&p, 1) {
+                            101 if v >= a.start && v <= a.end => a.time = v,
+                            102 => a.rate = v * TICK,
+                            103 => {
+                                a.end = v.min(length).max(0.0);
+                                a.time = a.time.min(a.end);
+                            }
+                            104 => {
+                                a.start = v.min(length).max(0.0);
+                                a.time = a.time.max(a.start);
+                            }
+                            105 => a.mode = 0,
+                            _ => {}
+                        }
+                    }
+                }
+            }
             // A slide group (`native_slide_group` `0x3056C8`; defaults
             // `0x4FB790`): 0 the group, 1–8 instances, 9–16 their modes,
             // 17–24 the paths' lengths (10 s), 25–32 the fades in (0), 33–40
