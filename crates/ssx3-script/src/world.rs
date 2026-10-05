@@ -15,7 +15,8 @@
 //! apart), 1 Debounce (touches ignored for a while), 44 (the current
 //! instance), 52 (whether an instance has an object), 58 (unhide), 61 (the
 //! current instance's id), 87 (an object's touch delay), 48 RailModifier
-//! (a spline made a rail that moves with the object),
+//! (a spline made a rail that moves with the object), 6 AnimTeeter (an
+//! animation that riders on its rails tip),
 //! 42, 43 and 108 (the game mode tests), 40 (mission state: none), 2 with
 //! parameter 1 = 1 (the instance's object released); 0 Object
 //! makes a scripting wrapper with no visible effect, and the sound natives
@@ -325,18 +326,20 @@ pub enum ObjectKind {
     RestoreNode,
     /// 0xB (native 13).
     MeshAnim,
+    /// 4 (native 6).
+    AnimTeeter,
 }
 
 impl ObjectKind {
     /// Whether modifiers attach to it (vtable `+0x84`).
     fn takes_modifiers(self) -> bool {
-        matches!(self, ObjectKind::Object | ObjectKind::AnimObject)
+        matches!(self, ObjectKind::Object | ObjectKind::AnimObject | ObjectKind::AnimTeeter)
     }
 
     /// Whether the instance holding it collides: Hide, DeadNode and
     /// RestoreNode clear its flags 0x60 (and 2, probably the drawing).
     pub fn collides(self) -> bool {
-        matches!(self, ObjectKind::Object | ObjectKind::AnimObject)
+        matches!(self, ObjectKind::Object | ObjectKind::AnimObject | ObjectKind::AnimTeeter)
     }
 }
 
@@ -402,6 +405,49 @@ impl MeshAnim {
     /// turn, the instance's scale.
     pub fn matrices(&self) -> Vec<Mat4> {
         self.pieces.iter().map(|p| Mat4::from_scale_rotation_translation(Vec3::splat(self.scale), p.rot, p.pos)).collect()
+    }
+}
+
+/// An AnimTeeter (native 6, `0x2FB1C0`; `0x341C68`, type 4, vtable
+/// `0x490268`): the instance's animation time as a damped spring, which a
+/// rider's weight on its rails pushes (`teeter_push`, `0x342000`). Each
+/// tick (`0x341E20`): the time moves by the speed × the tick (at most
+/// `max_step`); the speed gains (−spring (time − rest) + |gain| force −
+/// damping speed) × the tick; at either end of its range the time stops
+/// there, the speed × `bounce` if over 0.1, else 0; the force goes back
+/// to 0.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Teeter {
+    pub time: f32,
+    pub speed: f32,
+    pub force: f32,
+    pub gain: f32,
+    pub bounce: f32,
+    pub start: f32,
+    pub end: f32,
+    pub max_step: f32,
+    pub damping: f32,
+    pub spring: f32,
+    pub rest: f32,
+    /// Objects whose push is turned round (parameter 7, a bit each).
+    pub flip: i32,
+}
+
+impl Teeter {
+    pub fn tick(&mut self) {
+        let push = if self.gain < 0.0 { -self.gain * self.force } else { self.gain * self.force };
+        let step = (self.speed * TICK).clamp(-self.max_step, self.max_step);
+        let time = self.time + step;
+        let speed = self.speed + (-self.spring * (self.time - self.rest) + push - self.damping * self.speed) * TICK;
+        (self.time, self.speed) = (time, speed);
+        if time < self.start {
+            self.time = self.start;
+            self.speed = if speed.abs() <= 0.1 { 0.0 } else { speed * self.bounce };
+        } else if time > self.end {
+            self.time = self.end;
+            self.speed = if speed.abs() > 0.1 { speed * self.bounce } else { 0.0 };
+        }
+        self.force = 0.0;
     }
 }
 
@@ -512,8 +558,10 @@ pub struct Runtime {
     pub mesh_anims: HashMap<u32, MeshAnim>,
     pub debounces: HashMap<u32, Debounce>,
     /// Each instance's RailModifiers: the splines (this location's ids)
-    /// made rails that move with its object.
-    pub rail_mods: HashMap<u32, Vec<u32>>,
+    /// made rails that move with its object, and the model object each
+    /// follows (parameter 2; −1 the root).
+    pub rail_mods: HashMap<u32, Vec<(u32, i32)>>,
+    pub teeters: HashMap<u32, Teeter>,
     /// The animated models of the location's instances, to pose them.
     pub anim_models: HashMap<ObjectId, std::sync::Arc<AnimModel>>,
     /// Ticks until an Object's or AnimObject's instance takes a touch again
@@ -581,6 +629,7 @@ impl Runtime {
             debounces: HashMap::new(),
             anim_models: HashMap::new(),
             rail_mods: HashMap::new(),
+            teeters: HashMap::new(),
             cooldowns: HashMap::new(),
             objects: HashMap::new(),
             unported: HashMap::new(),
@@ -640,6 +689,9 @@ impl Runtime {
         }
         for m in self.spline_movers.values_mut() {
             m.tick();
+        }
+        for t in self.teeters.values_mut() {
+            t.tick();
         }
         self.cooldowns.retain(|_, t| {
             *t -= 1;
@@ -709,7 +761,7 @@ impl Runtime {
 
     /// The instances the scripts move: animated, or on a spline.
     pub fn moving(&self) -> impl Iterator<Item = u32> + '_ {
-        let mut ids: Vec<u32> = self.anims.keys().chain(self.spline_movers.keys()).chain(self.splines_moving.keys()).copied().collect();
+        let mut ids: Vec<u32> = self.anims.keys().chain(self.teeters.keys()).chain(self.spline_movers.keys()).chain(self.splines_moving.keys()).copied().collect();
         ids.sort_unstable();
         ids.dedup();
         ids.into_iter()
@@ -727,13 +779,13 @@ impl Runtime {
             Mat4::from_cols_array_2d(&m) * scale
         } else if let Some(m) = self.copies(id).and_then(|c| c.first().copied()) {
             Mat4::from_cols_array_2d(&m) * scale
-        } else if self.anims.contains_key(&id) {
+        } else if self.anim_time(id).is_some() {
             Mat4::from_cols_array_2d(&info.matrix)
         } else {
             return None;
         };
-        let objects = match (self.anims.get(&id), self.anim_models.get(&info.model)) {
-            (Some(a), Some(m)) => m.poses(a.time),
+        let objects = match (self.anim_time(id), self.anim_models.get(&info.model)) {
+            (Some(t), Some(m)) => m.poses(t),
             _ => info.objects.clone(),
         };
         Some(objects.iter().map(|o| base * *o).collect())
@@ -820,6 +872,7 @@ impl Runtime {
         self.debounces.remove(&id);
         self.cooldowns.remove(&id);
         self.rail_mods.remove(&id);
+        self.teeters.remove(&id);
     }
 
     /// A rider touched `id` (event 2: `rider_step_touch_and_tick`, `0x121818`,
@@ -854,9 +907,33 @@ impl Runtime {
         self.objects.iter().filter(|(_, k)| !k.collides()).map(|(id, _)| *id)
     }
 
-    /// An instance's AnimObject time, if it has one.
+    /// An instance's animation time, if an AnimObject or AnimTeeter plays it.
     pub fn anim_time(&self, instance: u32) -> Option<f32> {
-        self.anims.get(&instance).map(|a| a.time)
+        self.anims.get(&instance).map(|a| a.time).or_else(|| self.teeters.get(&instance).map(|t| t.time))
+    }
+
+    /// A rider's weight `force` (cm/s², game space) on a rail at `point`
+    /// that follows object `object` of instance `id` (`rail_step` calls the
+    /// rail's object's `+0x15C`; an AnimTeeter's, `0x342000`): if that
+    /// object animates and the force is over 100, its torque about the
+    /// object's place, along the object's y axis, pushes the teeter (turned
+    /// round for a negative gain and for the objects in parameter 7).
+    pub fn teeter_push(&mut self, id: u32, object: usize, point: Vec3, force: Vec3) {
+        let Some(&k) = self.index.get(&id) else { return };
+        let animates = self.anim_models.get(&self.instances[k].model).is_some_and(|m| m.tracks.get(object).is_some_and(Option::is_some));
+        if !animates || force.length() <= 100.0 {
+            return;
+        }
+        let Some(m) = self.poses(id).and_then(|p| p.get(object).copied()) else { return };
+        let Some(t) = self.teeters.get_mut(&id) else { return };
+        let mut r = point - m.w_axis.truncate();
+        if t.gain < 0.0 {
+            r = -r;
+        }
+        if (t.flip >> (object & 31)) & 1 != 0 {
+            r = -r;
+        }
+        t.force += m.transform_vector3(Vec3::Y).dot(r.cross(force));
     }
 
     /// An instance's copies along its MultiSplineModifier, if it has one
@@ -1222,8 +1299,8 @@ impl Host for Runtime {
                 return Value::Int(i32::from(has));
             }
             // RailModifier (`0x2FEEF0` → `0x355900`, `0x35B1D0`; defaults
-            // `0x4FB428`): 1 a spline (required), 2 (kept at `+0x34`, not
-            // read). On an object that takes modifiers and hasn't one for
+            // `0x4FB428`): 1 a spline (required), 2 the model object it
+            // follows (kept at `+0x34`, the rail hit's `+0x5C`). On an object that takes modifiers and hasn't one for
             // that spline (`0x352EE0`), the spline's segments go into the
             // rail grid, moving with the object.
             48 => {
@@ -1235,9 +1312,55 @@ impl Host for Runtime {
                 {
                     let (loc, rid) = object_id(spline_id as u32);
                     let list = self.rail_mods.entry(id).or_default();
-                    if loc == self.location && !list.contains(&rid) {
-                        list.push(rid);
+                    if loc == self.location && !list.iter().any(|(r, _)| *r == rid) {
+                        list.push((rid, i(&p, 2)));
                     }
+                }
+            }
+            // AnimTeeter (`0x2FB1C0`; defaults `0x4FAE00`): 1 the gain (0.6,
+            // × 1e−6), 2 the bounce (0), 3 the most it moves (60 frames a
+            // second, × 1/30 / 60 a tick), 4 the spring (0.02), 5 its rest
+            // (frame −10), 6 the damping (0.6), 7 the objects turned round
+            // (0), 8 and 9 its range (frames; −1: 0 and the animation's
+            // length).
+            6 => {
+                let p = params(
+                    &[
+                        Value::Int(-1),
+                        Value::Float(0.6),
+                        Value::Float(0.0),
+                        Value::Float(60.0),
+                        Value::Float(0.02),
+                        Value::Float(-10.0),
+                        Value::Float(0.6),
+                        Value::Int(0),
+                        Value::Float(-1.0),
+                        Value::Float(-1.0),
+                    ],
+                    args,
+                );
+                if let Some(id) = self.target(args)
+                    && let Some(&k) = self.index.get(&id)
+                    && self.make_object(id, ObjectKind::AnimTeeter)
+                {
+                    let length = self.instances[k].anim_length;
+                    let start = if f(&p, 8) >= 0.0 { f(&p, 8) / 30.0 } else { 0.0 };
+                    let end = if f(&p, 9) >= 0.0 { f(&p, 9) / 30.0 } else { length };
+                    let t = Teeter {
+                        time: start,
+                        speed: 0.0,
+                        force: 0.0,
+                        gain: f(&p, 1) * 1e-6,
+                        bounce: f(&p, 2),
+                        start,
+                        end,
+                        max_step: f(&p, 3) / 30.0 * TICK,
+                        damping: f(&p, 6),
+                        spring: f(&p, 4),
+                        rest: f(&p, 5) / 30.0,
+                        flip: i(&p, 7),
+                    };
+                    self.teeters.insert(id, t);
                 }
             }
             // The touch delay (`0x304B60` → `0x355350`): an object that

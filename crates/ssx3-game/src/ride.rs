@@ -724,6 +724,7 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, scripts: Option<ResMut
         for (_, src) in &ev.touches {
             s.scripts.touch(*src);
         }
+        s.scripts.rail_weights(&ride.world, ride.race.racers.iter().filter_map(|r| r.board.rail.map(|g| (g.rail, g.s))));
         s.scripts.step(&[ride.race.racers[0].board.pos], Some(&mut ride.world));
     }
     if ev.reset.contains(&0)

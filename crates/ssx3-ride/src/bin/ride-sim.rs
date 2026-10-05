@@ -118,7 +118,9 @@ fn run_race(world: &mut collide::CollisionWorld, scripts: &mut ssx3_ride::script
         for (_, src) in &ev.touches {
             scripts.touch(*src);
         }
-        // Activation around rider 0, as around the player.
+        // The riders' weight on the scripts' rails, then activation around
+        // rider 0, as around the player.
+        scripts.rail_weights(world, race.racers.iter().filter_map(|r| r.board.rail.map(|g| (g.rail, g.s))));
         scripts.step(&[race.racers[0].board.pos], Some(world));
         for (k, landing) in ev.landings {
             wipeouts[k] += usize::from(landing == ssx3_ride::trick::Landing::Wipeout);

@@ -19,13 +19,16 @@ pub struct Scripts {
     /// those posed elsewhere.
     off: HashSet<ObjectId>,
     posed: HashSet<ObjectId>,
+    /// The rails RailModifiers made, by rail index: their instance and the
+    /// model object they follow.
+    rail_owners: HashMap<usize, (ObjectId, usize)>,
 }
 
 impl Scripts {
     /// The scripts of the locations `keep` takes, started.
     pub fn new(w: &World, keep: impl Fn(u8) -> bool) -> Self {
         let runtimes = w.scripts.iter().filter(|(l, _)| keep(*l)).filter_map(|(l, _)| Some((*l, Runtime::from_world(w, *l)?))).collect();
-        Scripts { runtimes, off: HashSet::new(), posed: HashSet::new() }
+        Scripts { runtimes, off: HashSet::new(), posed: HashSet::new(), rail_owners: HashMap::new() }
     }
 
     /// A tick: activation near `players` and the objects; then, given the
@@ -58,25 +61,27 @@ impl Scripts {
             world.clear_pose(*id);
         }
         self.posed = posed;
-        // RailModifiers: each spline a rail that follows its instance's
-        // root object.
+        // RailModifiers: each spline a rail that follows its model object
+        // (the root if none is named).
         for (l, rt) in &self.runtimes {
             for (id, splines) in &rt.rail_mods {
-                let (Some(rest), now) = (rt.rest_poses(*id).and_then(|p| p.first().copied()), rt.poses(*id).and_then(|p| p.first().copied())) else { continue };
-                let to_now = now.map_or(Mat4::IDENTITY, |m| m * rest.inverse());
-                for rid in splines {
-                    let k = match world.rails.attached((*l, *rid)) {
+                let (Some(rest), now) = (rt.rest_poses(*id), rt.poses(*id)) else { continue };
+                for &(rid, object) in splines {
+                    let object = usize::try_from(object).ok().filter(|&k| k < rest.len()).unwrap_or(0);
+                    let to_now = now.as_ref().and_then(|p| p.get(object)).map_or(Mat4::IDENTITY, |m| *m * rest[object].inverse());
+                    let k = match world.rails.attached((*l, rid)) {
                         Some(k) => k,
                         None => {
-                            let Some(s) = rt.spline(*rid) else { continue };
+                            let Some(s) = rt.spline(rid) else { continue };
                             let points = crate::rail::sample(s);
                             if points.len() < 2 {
                                 continue;
                             }
-                            world.rails.attach((*l, *rid), &format!("spline {l}:{rid}"), points)
+                            world.rails.attach((*l, rid), &format!("spline {l}:{rid}"), points)
                         }
                     };
                     world.rails.move_rail(k, to_now);
+                    self.rail_owners.insert(k, ((*l, *id), object));
                 }
             }
         }
@@ -95,6 +100,19 @@ impl Scripts {
     pub fn fire(&mut self, name: &str) {
         for rt in self.runtimes.values_mut() {
             rt.fire(name);
+        }
+    }
+
+    /// Riders on rails, each `(rail, distance along it)`: a rail a script
+    /// made bears their weight (`rail_step` → the rail's object's `+0x15C`
+    /// with (0, 0, −980)), which tips an AnimTeeter.
+    pub fn rail_weights(&mut self, world: &CollisionWorld, grinds: impl IntoIterator<Item = (usize, f32)>) {
+        for (rail, s) in grinds {
+            let Some(&((l, id), object)) = self.rail_owners.get(&rail) else { continue };
+            let Some(r) = world.rails.rails.get(rail) else { continue };
+            if let Some(rt) = self.runtimes.get_mut(&l) {
+                rt.teeter_push(id, object, r.at(s), Vec3::new(0.0, 0.0, -980.0));
+            }
         }
     }
 

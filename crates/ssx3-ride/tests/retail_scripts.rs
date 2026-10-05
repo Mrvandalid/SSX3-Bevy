@@ -31,3 +31,39 @@ fn the_falling_billboard_becomes_a_rail() {
     let drop = before.iter().zip(after).map(|(a, b)| a.z - b.z).fold(0.0, f32::max);
     assert!(drop > 300.0, "the edge came down {drop} cm");
 }
+
+#[test]
+fn a_rider_tips_the_log_teeter() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/DATA/WORLDS/BAM.BIG/data/worlds/bam");
+    let Ok(ssb) = std::fs::read(dir.with_extension("ssb")) else {
+        eprintln!("no extracted world: skipped");
+        return;
+    };
+    let names = Names::parse(&std::fs::read(dir.with_extension("psm")).unwrap(), &std::fs::read(dir.with_extension("phm")).unwrap()).unwrap();
+    let w = World::load(&ssb, |l| l == 8).unwrap();
+    let mut world = collide::from_world(&w, &names);
+    let mut scripts = Scripts::new(&w, |l| l == 8);
+    let instances = names.by_name(ssx3_formats::world::names::list::INSTANCES);
+    let log = instances["mdl_ARA1_logteetera_3000"];
+    let inst = &w.instances.iter().find(|(_, i)| i.id == log).unwrap().1;
+    let at = glam::Vec3::new(inst.matrix[3][0], inst.matrix[3][1], inst.matrix[3][2]);
+    // Near it, its activation makes it an AnimTeeter with three rails on
+    // its object 1.
+    scripts.step(&[at], Some(&mut world));
+    let rt = &scripts.runtimes[&8];
+    assert!(rt.teeters.contains_key(&log.1));
+    assert_eq!(rt.rail_mods[&log.1].iter().map(|r| r.1).collect::<Vec<_>>(), vec![1, 1, 1]);
+    let rail = world.rails.attached((8, 128)).expect("its rail");
+    let before = world.rails.rails[rail].points.clone();
+    // A rider at one end for two seconds tips it (and its rails) one way.
+    let end = world.rails.rails[rail].length() * 0.95;
+    for _ in 0..120 {
+        scripts.rail_weights(&world, [(rail, end)]);
+        scripts.step(&[at], Some(&mut world));
+    }
+    let t = scripts.runtimes[&8].teeters[&log.1];
+    assert!(t.time > t.start, "{t:?}");
+    let moved = before.iter().zip(&world.rails.rails[rail].points).map(|(a, b)| a.distance(*b)).fold(0.0, f32::max);
+    assert!(moved > 10.0, "the rail moved {moved} cm");
+}
+

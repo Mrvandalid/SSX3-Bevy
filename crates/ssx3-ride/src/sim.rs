@@ -193,6 +193,7 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, cours
             {
                 s.touch(src);
             }
+            s.rail_weights(world, board.rail.map(|g| (g.rail, g.s)));
             s.step(&[board.pos], Some(world));
         }
         if ev.placing {
