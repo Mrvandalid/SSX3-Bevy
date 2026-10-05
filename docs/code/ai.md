@@ -44,6 +44,8 @@ On Snow Jam (location 8) the 129 AI paths carry 103 jump events, 65 speed events
 
 **Crouching** (`0x10AA70`): normally holds the jump button while a jump event lies within 50 cm ahead, steering toward its end; with bit 3, until within 50 cm of the event's length from its start. It holds the planned spin and flip on the D-pad fields. Let go, the rider jumps.
 
+**Pressing** (`ai_press`, `0x10AD78`, state 1): steers to the target (`ai_steer`); with a side event 50 cm ahead, `BoardPress` full one way (−1 for a positive event, else +1) and `RailBalance` twice the rider's `+0x1A8` (within ±1, beyond `gp−0x7E2C`); with none, the press stick let go.
+
 **At the gate** (`ai_gate`, `0x10B790`, state 6): with t = 180 − the game tick (the ticks to the start) and k its grid slot (`+0x6C0` slot `+0x3C`): slots up to 3 push the stick forward (+1) once t < 33 − 10 (k − 1); otherwise slots up to 2 pull it back (−1) once t < 72; otherwise every 20 ticks a new stick, a random number × 0.01 with a random sign, × 31 into the 6-bit field (so in effect a random value in −32…31, / 31), held between.
 
 **Skill presets** (`ai_set_skill`, `0x10C4F8`, from `ai_init` `0x10C758` by the rider's grid slot 1–5): the skill `+0xDF8` and trick skill `+0xDFC` (stored / 100): slot 1 100 and 0.869, 2 80.4 and 0.796, 3 51.0 and 0.689, 4 46.6 and 0.568, 5 14.0 and 0.424; the rubber band's distances `Rider+0xDC`/`+0xE0` (−50,000 and 50,000 cm in a race's memory) and its mode `+0xE4` (0 for slot 1, else 1). Other tables (`0x4566B0`, `0x4566D0`) by the game mode, and a cheat flag (`0x5302D0` bit 2: 100, 1, mode 2). The skill gates the tuck (none under 20) and the cruise's boost (above 50, with the meter at 0.9 or more and the trick level's timer running).

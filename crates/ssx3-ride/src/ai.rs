@@ -535,6 +535,19 @@ impl Brain {
         let speed = board.speed();
         // `0x100610`: the target, pulled a tenth of the way back to the path.
         let aim = self.target + (self.nearest - board.pos) * 0.1;
+        if board.press != 0 && board.rail.is_none() {
+            // A board press (state 1, `ai_press`, `0x10AD78`): it steers to
+            // the target and, while a side event lies 50 cm ahead, holds the
+            // press stick fully one way (back for a positive event, else
+            // forward); with none it lets go. (The rail balance it also
+            // writes matters only on a rail.)
+            input.steer = Self::steer(board, aim);
+            let path = &paths[self.path];
+            if let Some(e) = path.events_in(self.s + 50.0, self.s + 50.0).find(|e| e.kind == SIDE) {
+                tricks.press[1] = if (e.value as i32) > 0 { -1.0 } else { 1.0 };
+            }
+            return (input, tricks);
+        }
         if board.charge > 0.0 {
             // Crouching (`0x10AA70`): hold while the jump lasts, aiming at its
             // end, with the trick prepared; let go to jump.
