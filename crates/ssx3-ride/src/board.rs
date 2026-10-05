@@ -107,8 +107,9 @@ pub struct Events {
     /// A crash ended: the rider got up (or was sent back), by the recover
     /// button if true.
     pub got_up: Option<bool>,
-    /// A crash ended lying still, or on a surface with no getting up: back
-    /// to the course (`0x116120`).
+    /// A crash ended lying still, or on a surface with no getting up, or
+    /// the wall count passed 4.5 ([`Board::wall_count`]): back to the course
+    /// (`0x116120`, kind 2).
     pub respawn: bool,
     /// Half way through a reset to the path (state 9): place the rider on
     /// its path now ([`Board::place_on_path`]); and the reset ended (the
@@ -253,6 +254,13 @@ pub struct Board {
     /// The human player's: its body takes the deepest contact, an AI's the
     /// shallowest (`0x32F388`).
     pub human: bool,
+    /// The last wall's normal (`Rider+0x3E0`, fading by 0.98 a tick) and
+    /// the wall count (`+0x3F0`, by 0.956): each wall hit adds
+    /// 1 − max(0, n · the last normal), and past 4.5 the rider goes back to
+    /// its path, the player too (`rider_tick_checks`, `docs/code/main.md`;
+    /// `rider_hit_wall`, `docs/code/crash.md`).
+    pub last_wall: Vec3,
+    pub wall_count: f32,
     /// A crash under way (state 8): the board tumbles until the rider is up.
     pub crash: Option<Crash>,
     jump_held: bool,
@@ -585,6 +593,8 @@ impl Board {
             drop: 0.0,
             body: None,
             human: false,
+            last_wall: Vec3::ZERO,
+            wall_count: 0.0,
             crash: None,
             balance: Smoothed::default(),
             grind_lean: Smoothed::default(),
@@ -830,14 +840,14 @@ impl Board {
     pub fn teleport(&mut self, world: &CollisionWorld, point: Vec3, dir: Vec3) {
         let speed = self.speed();
         let mut b = Board::spawn_below(world, point, dir, 200.0);
-        (b.goofy, b.character, b.time_scale, b.kick, b.launch, b.reset) = (self.goofy, self.character, self.time_scale, self.kick, self.launch, self.reset);
+        (b.goofy, b.character, b.time_scale, b.kick, b.launch, b.reset, b.human) = (self.goofy, self.character, self.time_scale, self.kick, self.launch, self.reset, self.human);
         b.vel = b.heading * speed;
         *self = b;
     }
 
     pub fn place_on_path(&mut self, world: &CollisionWorld, point: Vec3, dir: Vec3) {
         let mut b = Board::spawn_below(world, point, dir, 200.0);
-        (b.goofy, b.character, b.time_scale, b.kick, b.launch, b.reset) = (self.goofy, self.character, self.time_scale, self.kick, self.launch, self.reset);
+        (b.goofy, b.character, b.time_scale, b.kick, b.launch, b.reset, b.human) = (self.goofy, self.character, self.time_scale, self.kick, self.launch, self.reset, self.human);
         b.pos += Vec3::Z * 200.0;
         b.grounded = false;
         b.vel = Vec3::new(b.heading.x, b.heading.y, 0.0) * 833.333;
@@ -920,7 +930,14 @@ impl Board {
     /// A step: while crashed, the crash state and the tumble; otherwise riding.
     /// The jump button is the recover button while down.
     pub fn step(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
-        let ev = self.step_states(input, world, t, dt);
+        // The checks before the physics (`rider_tick_checks`): the last
+        // wall's normal and the wall count fade; past 4.5, back to the path
+        // (kind 2, as a crash lying still).
+        self.last_wall *= 0.98;
+        self.wall_count *= 0.956;
+        let stuck = self.wall_count > 4.5 && self.reset.is_none();
+        let mut ev = self.step_states(input, world, t, dt);
+        ev.respawn |= stuck;
         if self.rail.is_some() || self.gate.is_some() || self.crash.is_some() || self.stall.is_some() || self.reset.is_some() {
             self.up = self.normal;
         }
@@ -1963,6 +1980,9 @@ impl Board {
                 let into = self.vel.dot(n);
                 if into < 0.0 {
                     self.vel += n * (-into + (-into * 0.05).max(27.777_8));
+                    // `rider_hit_wall`'s wall count.
+                    self.wall_count += 1.0 - n.dot(self.last_wall).max(0.0);
+                    self.last_wall = n;
                     if -into > ev.wall.unwrap_or(0.0) {
                         ev.wall = Some(-into);
                         ev.wall_normal = n;

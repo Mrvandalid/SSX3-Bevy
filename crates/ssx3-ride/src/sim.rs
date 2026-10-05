@@ -25,6 +25,9 @@ pub enum Reset {
     NoProgress,
     /// The world's scripts asked (a reset plane's touch, native 27).
     Script,
+    /// The board asked: a crash ended lying still, or the game's wall
+    /// count passed 4.5 ([`crate::board::Events::respawn`]).
+    Respawn,
 }
 
 #[derive(Debug, Clone)]
@@ -260,6 +263,8 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
             None
         } else if std::mem::take(&mut script_reset) {
             Some(Reset::Script)
+        } else if ev.respawn {
+            Some(Reset::Respawn)
         } else if board.air_time > 10.0 {
             Some(Reset::Fell)
         } else if slow > 3.0 {
