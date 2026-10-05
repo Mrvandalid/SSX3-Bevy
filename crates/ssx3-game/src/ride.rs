@@ -544,11 +544,13 @@ fn place_visuals(
     boards: Query<(Entity, &BoardVisual)>,
 ) {
     let Some(mut ride) = ride else { return };
-    // Ease the drawn up vectors towards the ground normals (world up in the air).
+    // Ease the drawn up vectors towards the boards' (world up in the air).
     let k = 1.0 - (-time.delta_secs() * 12.0).exp();
     for i in 0..ride.ups.len() {
         let b = &ride.race.racers[i].board;
-        let target = if b.grounded { dir_to_bevy(b.normal) } else { Vec3::Y };
+        // Riding, toward the board's own up (`Board::up`, eased as the
+        // game's step 13); in the air toward world up (the port's own).
+        let target = if b.grounded { dir_to_bevy(b.up) } else { Vec3::Y };
         ride.ups[i] = ride.ups[i].lerp(target, k).normalize_or(Vec3::Y);
     }
     let alpha = fixed.overstep_fraction();

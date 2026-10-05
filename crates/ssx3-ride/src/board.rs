@@ -140,6 +140,10 @@ pub struct Board {
     pub heading: Vec3,
     /// The ground normal while grounded; the last one in the air.
     pub normal: Vec3,
+    /// The board's own up (`Rider+0x1C0`, the drawn rider's): riding, it
+    /// turns toward the ground normal step by step ([`Board::align_up`]);
+    /// elsewhere it is [`Board::normal`], so it lands with the air's.
+    pub up: Vec3,
     pub grounded: bool,
     /// Seconds since the board left the ground; 0 while grounded.
     pub air_time: f32,
@@ -540,6 +544,7 @@ impl Board {
             vel: Vec3::ZERO,
             heading: heading.normalize_or(Vec3::X),
             normal: Vec3::Z,
+            up: Vec3::Z,
             grounded: false,
             air_time: 0.0,
             ground_time: 0.0,
@@ -902,6 +907,30 @@ impl Board {
     /// A step: while crashed, the crash state and the tumble; otherwise riding.
     /// The jump button is the recover button while down.
     pub fn step(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
+        let ev = self.step_states(input, world, t, dt);
+        if !self.grounded || self.rail.is_some() || self.gate.is_some() || self.crash.is_some() || self.stall.is_some() || self.reset.is_some() {
+            self.up = self.normal;
+        }
+        ev
+    }
+
+    /// Step 13 of `ride_ground_step`: in contact (the probe's hit within 5
+    /// cm sideways: the port's probe goes straight down its line), the
+    /// board's up turns toward the normal tipped up by half its Z, about
+    /// their cross product, by asin(|axis|) × P[14] / 60 a step (a third of
+    /// the way on snow), unless they're within 0.001.
+    fn align_up(&mut self) {
+        let n = self.normal;
+        let target = (n + Vec3::Z * (n.z * 0.5)).normalize_or(n);
+        let axis = target.cross(self.up);
+        let s = axis.length();
+        if s > 0.001 {
+            let angle = s.min(1.0).asin() * surface::surface(self.surface).align_rate / 60.0;
+            self.up = (Quat::from_axis_angle(axis / s, -angle) * self.up).normalize();
+        }
+    }
+
+    fn step_states(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
         self.drop = 0.0;
         // The boost pads' timers (`rider_meter_tick`).
         self.speed_boost = (self.speed_boost - dt).max(0.0);
@@ -1341,6 +1370,7 @@ impl Board {
                     ev.launched = true;
                 } else {
                     ev.surface_crash = self.surface == 0x12;
+                    self.align_up();
                     // Riding on to a rail.
                     self.catch_rail(world, &mut ev);
                 }
