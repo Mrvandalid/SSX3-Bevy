@@ -340,3 +340,55 @@ fn collectables_go_in_a_race() {
     let off: Vec<u32> = rt.collision_off().collect();
     assert!(members.iter().all(|m| off.contains(m)));
 }
+
+/// A crash bag (location 5, instance 9; native 15): the rider's sphere
+/// meets its sphere tree and touches it; the touch kicks it along the
+/// rider's way and up, it lands on the slope, rolls and comes to rest on
+/// it, its collision with it. Touching it again does nothing.
+#[test]
+fn crash_bags_are_knocked_and_roll_to_rest() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/DATA/WORLDS/BAM.BIG/data/worlds/bam");
+    let Ok(ssb) = std::fs::read(dir.with_extension("ssb")) else {
+        eprintln!("no extracted world: skipped");
+        return;
+    };
+    let names = Names::parse(&std::fs::read(dir.with_extension("psm")).unwrap(), &std::fs::read(dir.with_extension("phm")).unwrap()).unwrap();
+    let w = World::load(&ssb, |l| l == 5).unwrap();
+    let mut world = collide::from_world(&w, &names);
+    let mut scripts = Scripts::new(&w, |l| l == 5);
+    let bag = (5, 9);
+    let tree = world.tree(bag, 0).expect("its sphere tree").clone();
+    let (centre, radius) = (tree.centre(), tree.radius());
+    assert!((radius - 135.87).abs() < 0.1);
+    scripts.step(&[centre], Some(&mut world));
+    // A rider coming along +x at the tree's height: its leaves (five
+    // levels, 12.5 cm round at the last) meet the rider's sphere before
+    // its root's centre does.
+    let (src, contact) = (0..40).find_map(|k| world.touched(centre - glam::Vec3::X * (190.0 - 5.0 * k as f32), 50.0)).expect("the bag is touched");
+    assert_eq!(src.instance, bag);
+    assert!(contact.depth > 0.0 && contact.normal.x < -0.5, "{contact:?}");
+    let touch = ssx3_script::world::Touch { point: contact.point, dir: glam::Vec3::X, normal: contact.normal, speed: 1500.0 };
+    scripts.touch_with(src, 0, true, touch);
+    let body = scripts.runtimes[&5].rollers.get(&bag.1).expect("a RollerModifier").clone();
+    assert_eq!(body.v, glam::Vec3::new(750.0, 0.0, 600.0));
+    let mut ticks = 0;
+    let mut top = f32::MIN;
+    while scripts.runtimes[&5].rollers[&bag.1].clock < 11.0 && ticks < 900 {
+        scripts.step(&[centre], Some(&mut world));
+        top = top.max(scripts.runtimes[&5].rollers[&bag.1].x.z);
+        ticks += 1;
+    }
+    let body = &scripts.runtimes[&5].rollers[&bag.1];
+    assert!(body.clock >= 11.0, "at rest after {ticks} ticks: {body:?}");
+    assert!(top > centre.z + 50.0 && body.x.x > centre.x + 300.0, "rose to {top}, ended at {:?} from {centre:?}", body.x);
+    // On the slope: the ground under its centre is within the sphere, and
+    // its tree in the collision world went with it.
+    let ground = world.raycast(body.x + glam::Vec3::Z * 500.0, glam::Vec3::NEG_Z, 2000.0).expect("ground under it");
+    let above = body.x.z - ground.point.z;
+    assert!(above > 50.0 && above < 140.0, "{above} cm above the ground");
+    assert!(world.tree(bag, 0).unwrap().centre().distance(body.x) < 60.0);
+    // A second touch leaves it be.
+    let before = body.clone();
+    scripts.touch_with(src, 0, true, touch);
+    assert_eq!(scripts.runtimes[&5].rollers[&bag.1], before);
+}

@@ -721,9 +721,9 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, scripts: Option<ResMut
     // activation around your rider, with what they hide taken out of the
     // collision (`docs/code/scripts.md`, *Contact*).
     if let Some(s) = scripts.as_mut() {
-        for (k, src) in &ev.touches {
+        for (k, src, touch) in &ev.touches {
             let player = matches!(ride.race.racers[*k].control, ssx3_ride::race::Control::Player) || (*k == 0 && ride.auto);
-            s.scripts.touch_by(*src, *k, player);
+            s.scripts.touch_with(*src, *k, player, *touch);
         }
         s.scripts.apply_effects(&mut ride.race);
         s.scripts.apply_boosts(&ride.world, ride.race.racers.iter_mut().map(|r| &mut r.board));

@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use glam::{Mat4, Vec3};
 use ssx3_formats::world::{World, model::ObjectId};
-use ssx3_script::world::Runtime;
+use ssx3_script::world::{Runtime, Touch};
 
 use crate::collide::{CollisionWorld, Source};
 
@@ -44,8 +44,31 @@ impl Scripts {
         for rt in self.runtimes.values_mut() {
             rt.step(players);
         }
+        self.after_step(world);
+    }
+
+    /// The knocked crash bags' tick against the slope, then the sync.
+    fn after_step(&mut self, world: Option<&mut CollisionWorld>) {
+        self.tick_rollers(world.as_deref());
         if let Some(world) = world {
             self.sync(world);
+        }
+    }
+
+    /// The RollerModifiers' tick ([`ssx3_script::roller::Roller`]): each
+    /// body that moved meets the world through its sphere tree, placed at
+    /// its matrix (`0x32C110` with scale 1); without a world it falls.
+    fn tick_rollers(&mut self, world: Option<&CollisionWorld>) {
+        for (l, rt) in &mut self.runtimes {
+            for (id, body) in &mut rt.rollers {
+                if body.tick() {
+                    let hit = world.and_then(|w| {
+                        let tree = w.tree((*l, *id), 0)?.tree.clone();
+                        w.tree_contact(&crate::spheretree::Placed { tree, matrix: body.matrix() }, &mut body.cache)
+                    });
+                    body.collide(hit.map(|h| (h.point, h.normal, h.depth)));
+                }
+            }
         }
     }
 
@@ -56,9 +79,7 @@ impl Scripts {
             rt.riders = riders.to_vec();
             rt.step(players);
         }
-        if let Some(world) = world {
-            self.sync(world);
-        }
+        self.after_step(world);
     }
 
     /// Brings the collision world in line with the scripts: what they hid
@@ -195,8 +216,28 @@ impl Scripts {
 
     /// Rider `rider` touched an instance part (`player`: driven by a person).
     pub fn touch_by(&mut self, source: Source, rider: usize, player: bool) {
+        self.touch_with(source, rider, player, Touch::default());
+    }
+
+    /// [`Scripts::touch_by`] with what the touch carries ([`touch_record`]).
+    pub fn touch_with(&mut self, source: Source, rider: usize, player: bool, touch: Touch) {
         if let Some(rt) = self.runtimes.get_mut(&source.instance.0) {
-            rt.touch_by(source.instance.1, rider, player);
+            rt.touch_with(source.instance.1, rider, player, touch);
         }
     }
+}
+
+/// What a rider's touch carries (`rider_instance_contact`, `0x105398`, into
+/// `Rider+0xA60`): the contact's point, the rider's direction of travel,
+/// the normal (made square to the ground's when grounded, unless that
+/// leaves under 0.001) and the speed into it (none moving away).
+pub fn touch_record(board: &crate::board::Board, contact: &crate::collide::Contact) -> Touch {
+    let mut normal = contact.normal;
+    if board.grounded {
+        let square = normal - board.normal * normal.dot(board.normal);
+        if square.length() >= 0.001 {
+            normal = square.normalize();
+        }
+    }
+    Touch { point: contact.point, dir: board.vel.normalize_or_zero(), normal, speed: (-normal.dot(board.vel)).max(0.0) }
 }

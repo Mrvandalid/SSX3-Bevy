@@ -4,9 +4,14 @@
 //!
 //! Every triangle is two-sided: hits and contacts report the normal facing the
 //! query, since about 9% of the patches face down by their own orientation.
+//! Sphere trees (collision kind 3: crash bags, collectables, air gates) sit
+//! beside the triangles: contacts and touches meet them, rays don't.
 
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use std::collections::HashMap;
+use std::sync::Arc;
+
+use crate::spheretree::{Placed, TreeHit};
 
 use ssx3_formats::world::model::{Instance, ObjectId};
 use ssx3_formats::world::script::{Part, Scripts};
@@ -84,6 +89,9 @@ pub struct Contact {
     /// Unit vector from `point` towards the centre.
     pub normal: Vec3,
     pub depth: f32,
+    /// The triangle, or past the last one a sphere tree (tree k is
+    /// `tris.len() + k`); [`CollisionWorld::source`] and
+    /// [`CollisionWorld::flags`] take either.
     pub tri: u32,
 }
 
@@ -95,6 +103,18 @@ pub struct Builder {
     tris: Vec<Tri>,
     sources: Vec<(u32, Source)>,
     rests: Vec<Mat4>,
+    trees: Vec<Tree>,
+    groups: Vec<u32>,
+}
+
+/// A sphere tree an instance part placed: where it was built and is now,
+/// and its flags ([`HULL`] and the rest, as a hull's triangles have).
+#[derive(Debug, Clone)]
+struct Tree {
+    source: Source,
+    placed: Placed,
+    rest: Mat4,
+    flags: u8,
 }
 
 /// Where a hull triangle came from.
@@ -131,11 +151,26 @@ impl Builder {
     pub fn source(&mut self, source: Source, rest: Mat4) {
         self.sources.push((self.tris.len() as u32, source));
         self.rests.push(rest);
+        self.group();
+    }
+
+    /// Starts a group: the triangles added from now on are tested together,
+    /// in order, the first hit counting (a patch's grid, `patch_segment_hit`
+    /// `0x32B1A8`; an instance part's mesh). Patches and sources start one.
+    pub fn group(&mut self) {
+        self.groups.push(self.tris.len() as u32);
+    }
+
+    /// Adds a sphere tree for an instance part, placed by `matrix` (its
+    /// object's space to world).
+    pub fn add_tree(&mut self, source: Source, tree: Arc<ssx3_formats::world::collision::SphereTree>, matrix: Mat4, flags: u8) {
+        self.trees.push(Tree { source, placed: Placed { tree, matrix }, rest: matrix, flags: flags | HULL });
     }
 
     /// Bins the triangles on a grid of `cell`-sized squares (cm) in the XY plane.
     pub fn build(self, cell: f32) -> CollisionWorld {
-        let Builder { positions, normals, tris, sources, rests } = self;
+        let Builder { positions, normals, tris, sources, rests, trees, mut groups } = self;
+        groups.dedup();
         let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
         for p in &positions {
             lo = lo.min(p.truncate());
@@ -190,7 +225,11 @@ impl Builder {
             let centre = (lo + hi) * 0.5;
             bounds.push((centre, points().map(|p| p.distance(centre)).fold(0.0, f32::max)));
         }
-        CollisionWorld { positions, normals, tris, sources, rests, bounds, by_instance, moving: HashMap::new(), grid, rails: Rails::default(), stalls: Rails::default() }
+        let mut trees_by_instance: HashMap<ObjectId, Vec<usize>> = HashMap::new();
+        for (k, t) in trees.iter().enumerate() {
+            trees_by_instance.entry(t.source.instance).or_default().push(k);
+        }
+        CollisionWorld { positions, normals, tris, sources, rests, bounds, by_instance, moving: HashMap::new(), trees, trees_by_instance, groups, grid, rails: Rails::default(), stalls: Rails::default() }
     }
 }
 
@@ -240,6 +279,11 @@ pub struct CollisionWorld {
     by_instance: HashMap<ObjectId, Vec<usize>>,
     /// The instances posed elsewhere, by part.
     moving: HashMap<ObjectId, Vec<Moved>>,
+    /// The sphere trees, and each instance's.
+    trees: Vec<Tree>,
+    trees_by_instance: HashMap<ObjectId, Vec<usize>>,
+    /// Where each group of triangles starts ([`Builder::group`]).
+    groups: Vec<u32>,
     grid: Grid,
     /// The rails to grind (none unless set, as [`from_world`] does).
     pub rails: Rails,
@@ -267,7 +311,20 @@ impl CollisionWorld {
 
     /// Whether the instance has any collision here.
     pub fn has_instance(&self, instance: ObjectId) -> bool {
-        self.by_instance.contains_key(&instance)
+        self.by_instance.contains_key(&instance) || self.trees_by_instance.contains_key(&instance)
+    }
+
+    /// A triangle's flags, or a sphere tree's (see [`Contact::tri`]).
+    pub fn flags(&self, tri: u32) -> u8 {
+        match (tri as usize).checked_sub(self.tris.len()) {
+            None => self.tris[tri as usize].flags,
+            Some(k) => self.trees.get(k).map_or(0, |t| t.flags),
+        }
+    }
+
+    /// The sphere tree an instance part placed, where it is now.
+    pub fn tree(&self, instance: ObjectId, part: u8) -> Option<&Placed> {
+        self.trees_by_instance.get(&instance)?.iter().map(|&k| &self.trees[k]).find(|t| t.source.part == part).map(|t| &t.placed)
     }
 
     /// Poses an instance's parts: object k's triangles move with `poses[k]`
@@ -275,6 +332,10 @@ impl CollisionWorld {
     /// pose stays where it was built). Collision follows a moved object in
     /// the game (flag 0x40, `instance_list_query`).
     pub fn set_pose(&mut self, instance: ObjectId, poses: &[Mat4]) {
+        for &k in self.trees_by_instance.get(&instance).into_iter().flatten() {
+            let t = &mut self.trees[k];
+            t.placed.matrix = poses.get(t.source.part as usize).copied().unwrap_or(t.rest);
+        }
         let Some(sources) = self.by_instance.get(&instance) else { return };
         let mut parts = Vec::with_capacity(sources.len());
         for &k in sources {
@@ -295,6 +356,9 @@ impl CollisionWorld {
 
     /// Puts a posed instance back where it was built.
     pub fn clear_pose(&mut self, instance: ObjectId) {
+        for &k in self.trees_by_instance.get(&instance).into_iter().flatten() {
+            self.trees[k].placed.matrix = self.trees[k].rest;
+        }
         for p in self.moving.remove(&instance).into_iter().flatten() {
             for t in &mut self.tris[p.first as usize..p.end as usize] {
                 t.flags &= !MOVED;
@@ -302,9 +366,12 @@ impl CollisionWorld {
         }
     }
 
-    /// Where a hull triangle came from; `None` for terrain.
+    /// Where a hull triangle (or a sphere tree) came from; `None` for terrain.
     pub fn source(&self, tri: u32) -> Option<Source> {
-        if self.tris.get(tri as usize)?.flags & HULL == 0 {
+        if let Some(k) = (tri as usize).checked_sub(self.tris.len()) {
+            return self.trees.get(k).map(|t| t.source);
+        }
+        if self.tris[tri as usize].flags & HULL == 0 {
             return None;
         }
         let i = self.sources.partition_point(|&(first, _)| first <= tri);
@@ -314,6 +381,10 @@ impl CollisionWorld {
     /// Turns an instance's collision off or back on (Hide, DeadNode: its
     /// flags 0x60 cleared).
     pub fn set_off(&mut self, instance: ObjectId, off: bool) {
+        for &k in self.trees_by_instance.get(&instance).into_iter().flatten() {
+            let t = &mut self.trees[k];
+            t.flags = if off { t.flags | OFF } else { t.flags & !OFF };
+        }
         let ranges: Vec<(u32, u32)> = self.by_instance.get(&instance).into_iter().flatten().map(|&k| self.range(k)).collect();
         for (a, b) in ranges {
             for t in &mut self.tris[a as usize..b as usize] {
@@ -418,19 +489,77 @@ impl CollisionWorld {
     }
 
     /// The instance part a sphere touches, if it fires touches: of the
-    /// instances' triangles in reach, the rider's contact takes one
-    /// (`rider_instance_query`, `0x104E70`: a solid part first; the port then
-    /// takes the deepest), and only that one's part can raise event 2
-    /// ([`TOUCH`]).
-    pub fn touched(&self, centre: Vec3, radius: f32) -> Option<Source> {
+    /// instances' triangles and trees in reach, the rider's contact takes
+    /// one (`rider_instance_query`, `0x104E70`: a solid part first; the port
+    /// then takes the deepest), and only that one's part can raise event 2
+    /// ([`TOUCH`]). With the contact (its normal toward the sphere).
+    pub fn touched(&self, centre: Vec3, radius: f32) -> Option<(Source, Contact)> {
         let mut out = Vec::new();
         self.overlap(centre, radius, |f| f & HULL != 0 && f & OFF == 0, &mut out);
-        let solid = |c: &Contact| self.tris[c.tri as usize].flags & TRIGGER == 0;
+        let solid = |c: &Contact| self.flags(c.tri) & TRIGGER == 0;
         let best = out.iter().max_by(|a, b| solid(a).cmp(&solid(b)).then(a.depth.total_cmp(&b.depth)))?;
-        if self.tris[best.tri as usize].flags & TOUCH == 0 {
+        if self.flags(best.tri) & TOUCH == 0 {
             return None;
         }
-        self.source(best.tri)
+        Some((self.source(best.tri)?, *best))
+    }
+
+    /// A placed sphere tree against the world's solid triangles (a knocked
+    /// crash bag's query, `0x32FEB8` and `0x336318`). Each group in reach
+    /// (a patch, an instance part) gives its first triangle the tree meets
+    /// ([`Placed::triangle_contact`], `patch_segment_hit`), trying first
+    /// the triangle `cache` names, the owner's last hit (`+0x2C0`), which a
+    /// hit replaces; of those hits the one whose depth is nearest the
+    /// query's own value, −1 for this query: the shallowest. Other trees
+    /// aren't tested.
+    pub fn tree_contact(&self, tree: &Placed, cache: &mut Option<u32>) -> Option<TreeHit> {
+        let (centre, radius) = (tree.centre(), tree.radius());
+        let mut best: Option<TreeHit> = None;
+        let mut take = |h: TreeHit| {
+            if best.is_none_or(|b| h.depth < b.depth) {
+                best = Some(h);
+            }
+        };
+        let test = |i: u32, to_now: Option<Mat4>| {
+            let [a, b, c] = self.corners(i).map(|v| to_now.map_or(v, |m| m.transform_point3(v)));
+            tree.triangle_contact(a, b, c, (b - a).cross(c - a).normalize())
+        };
+        let group_of = |i: u32| self.groups.partition_point(|&g| g <= i).saturating_sub(1);
+        let group_range = |k: usize| (self.groups.get(k).copied().unwrap_or(0), self.groups.get(k + 1).copied().unwrap_or(self.tris.len() as u32));
+        let r = Vec2::splat(radius);
+        let mut seen = Vec::new();
+        self.grid.for_each(centre.truncate() - r, centre.truncate() + r, |i| {
+            if self.tris[i as usize].flags & (NOT_SOLID | MOVED) == 0 {
+                seen.push(group_of(i));
+            }
+        });
+        seen.sort_unstable();
+        seen.dedup();
+        for k in seen {
+            let (first, end) = group_range(k);
+            let cached = cache.filter(|t| (first..end).contains(t));
+            if let Some(t) = cached {
+                if let Some(h) = test(t, None) {
+                    take(h);
+                    continue;
+                }
+                *cache = None;
+            }
+            let hit = (first..end).filter(|&i| self.tris[i as usize].flags & (NOT_SOLID | MOVED) == 0).find_map(|i| test(i, None).map(|h| (i, h)));
+            if let Some((i, h)) = hit {
+                *cache = Some(i);
+                take(h);
+            }
+        }
+        for p in self.moving.values().flatten() {
+            if p.centre.distance(centre) > p.radius + radius {
+                continue;
+            }
+            if let Some(h) = (p.first..p.end).filter(|&i| self.tris[i as usize].flags & NOT_SOLID == 0).find_map(|i| test(i, Some(p.to_now))) {
+                take(h);
+            }
+        }
+        best
     }
 
     fn overlap(&self, centre: Vec3, radius: f32, keep: impl Fn(u8) -> bool, out: &mut Vec<Contact>) {
@@ -462,6 +591,14 @@ impl CollisionWorld {
                 {
                     out.push(Contact { point: p.to_now.transform_point3(c.point), normal: p.to_now.transform_vector3(c.normal).normalize_or_zero(), ..c });
                 }
+            }
+        }
+        for (k, t) in self.trees.iter().enumerate() {
+            if !keep(t.flags) || t.placed.centre().distance(centre) >= t.placed.radius() + radius {
+                continue;
+            }
+            if let Some(h) = t.placed.sphere_contact(centre, radius) {
+                out.push(Contact { point: h.point, normal: h.normal, depth: h.depth, tri: (self.tris.len() + k) as u32 });
             }
         }
         out.sort_by(|a, b| b.depth.total_cmp(&a.depth));
@@ -558,8 +695,8 @@ pub fn game_matrix(m: &[[f32; 4]; 4]) -> Mat4 {
 /// `0x334350`; `docs/code/scripts.md`, *Contact*), if its flags let it collide
 /// (0x20 or 0x40; the port leaves moving objects' collision where the
 /// instance stands). Per model object k: kind 1 the block's j-th mesh (j
-/// counting the objects with geometry), kind 2 the object's own meshes;
-/// SphereTrees (kind 3) aren't decoded. A part without flag bit 0 is passed
+/// counting the objects with geometry), kind 2 the object's own meshes,
+/// kind 3 the block's j-th sphere tree. A part without flag bit 0 is passed
 /// through ([`TRIGGER`]); one with bit 1 is [`TOUCH`]; parts with a tag are
 /// left out, as the rider's query skips them. `role` names a block's
 /// [`hull_role`].
@@ -571,7 +708,7 @@ pub fn add_instance(b: &mut Builder, w: &World, s: &Scripts, inst: &Instance, lo
         return;
     }
     let block = match entry.kind {
-        1 => match entry.collision.and_then(|c| w.collision.get(&c)) {
+        1 | 3 => match entry.collision.and_then(|c| w.collision.get(&c)) {
             Some(c) => Some(c),
             None => return,
         },
@@ -586,6 +723,7 @@ pub fn add_instance(b: &mut Builder, w: &World, s: &Scripts, inst: &Instance, lo
             continue;
         }
         let hull = block.map(|c| c.meshes.get(j));
+        let tree = block.and_then(|c| c.trees.get(j));
         j += 1;
         let Some(part) = entry.parts.get(k) else { continue };
         if part.tag.is_some() {
@@ -599,8 +737,15 @@ pub fn add_instance(b: &mut Builder, w: &World, s: &Scripts, inst: &Instance, lo
             f |= TOUCH;
         }
         let to_world = m * ssx3_script::world::object_to_model(model, k);
+        let source = Source { instance: inst.id, part: k as u8, block: entry.collision.filter(|_| block.is_some()) };
+        if entry.kind == 3 {
+            if let Some(tree) = tree {
+                b.add_tree(source, Arc::new(tree.clone()), to_world, f);
+            }
+            continue;
+        }
         let mirrored = glam::Mat3::from_mat4(to_world).determinant() < 0.0;
-        b.source(Source { instance: inst.id, part: k as u8, block: entry.collision.filter(|_| block.is_some()) }, to_world);
+        b.source(source, to_world);
         match hull {
             // Stored normals point against `(b − a) × (c − a)`: reverse the
             // winding so the face normal is the outward one, and again if the
@@ -644,7 +789,9 @@ fn add_patch(b: &mut Builder, p: &Patch, location: u8) {
     }
     let row = n as u32 + 1;
     let quads = (0..n as u32).flat_map(|j| (0..n as u32).map(move |i| j * row + i));
-    let tris = quads.flat_map(|a| [[a, a + 1, a + row], [a + 1, a + row + 1, a + row]]);
+    // In the game's order: by rows of v, the far triangle of each quad first.
+    let tris = quads.flat_map(|a| [[a + 1, a + row + 1, a + row], [a, a + 1, a + row]]);
+    b.group();
     b.add_mesh(&positions, None, tris, (p.header[2] & 0xFFFF) as u16, location, 0);
 }
 
@@ -744,8 +891,8 @@ mod tests {
         b.add_mesh(&wall(60.0), None, [[0, 1, 2]], 0, 0, HULL | TRIGGER | TOUCH);
         let mut w = b.build(300.0);
         let at = |x: f32| Vec3::new(x, 0.0, 100.0);
-        assert_eq!(w.touched(at(90.0), 40.0).map(|s| s.part), Some(1));
-        assert_eq!(w.touched(at(30.0), 40.0).map(|s| s.part), Some(0), "the solid part wins");
+        assert_eq!(w.touched(at(90.0), 40.0).map(|s| s.0.part), Some(1));
+        assert_eq!(w.touched(at(30.0), 40.0).map(|s| s.0.part), Some(0), "the solid part wins");
         assert!(w.touched(at(300.0), 40.0).is_none());
         let mut out = Vec::new();
         w.overlap_sphere(at(30.0), 40.0, &mut out);

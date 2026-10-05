@@ -193,9 +193,9 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, cours
         let ev = board.step(&input, world, tuning, DT);
         if let Some(s) = scripts.as_deref_mut() {
             if board.reset.is_none()
-                && let Some(src) = world.touched(board.pos + board.normal * 90.0, 50.0)
+                && let Some((src, c)) = world.touched(board.pos + board.normal * 90.0, 50.0)
             {
-                s.touch(src);
+                s.touch_with(src, 0, true, crate::scripted::touch_record(&board, &c));
             }
             for (k, e) in s.take_effects() {
                 use ssx3_script::world::RiderEffect;

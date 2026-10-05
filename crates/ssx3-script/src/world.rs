@@ -61,6 +61,18 @@ pub struct InstanceInfo {
     /// Its model's objects into model space ([`object_to_model`]).
     pub objects: Vec<Mat4>,
     pub model: ObjectId,
+    /// Its sphere tree's mass properties, if it collides by one (kind 3;
+    /// the first object's): what a RollerModifier needs.
+    pub mass: Option<TreeMass>,
+}
+
+/// A sphere tree's centre of mass, inverse inertia (row-major) and last
+/// level's radius.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TreeMass {
+    pub com: Vec3,
+    pub inverse: [[f32; 3]; 3],
+    pub last_radius: f32,
 }
 
 /// What the runtime keeps of an animated model, to pose its objects: each
@@ -135,6 +147,13 @@ pub fn model_extent(model: &Model) -> (Vec3, Vec3) {
 /// from their models' extents.
 pub fn instance_infos(w: &World, location: u8) -> Vec<InstanceInfo> {
     let mut extents: HashMap<ObjectId, (Vec3, Vec3)> = HashMap::new();
+    let scripts = w.scripts.iter().find(|(l, _)| *l == location).map(|(_, s)| s);
+    let mass = |id: u32| {
+        let s = scripts?;
+        let entry = s.entries.get(*s.instance_entry.get(id as usize)? as usize)?;
+        let t = w.collision.get(&entry.collision.filter(|_| entry.kind == 3)?)?.trees.first()?;
+        Some(TreeMass { com: Vec3::from(t.com), inverse: t.inverse, last_radius: t.levels.last()?.radius })
+    };
     w.instances
         .iter()
         .filter(|(l, _)| *l == location)
@@ -146,7 +165,7 @@ pub fn instance_infos(w: &World, location: u8) -> Vec<InstanceInfo> {
             let bounds = corners.fold((Vec3::MAX, Vec3::MIN), |(a, b), p| (a.min(p), b.max(p)));
             let anim_start = model.objects.iter().find_map(|o| o.track.as_ref()).map_or(0.0, |t| t.start());
             let objects = (0..model.objects.len()).map(|k| object_to_model(model, k)).collect();
-            Some(InstanceInfo { id: inst.id.1, matrix: inst.matrix, bounds, anim_length: model.anim_length, anim_start, scale: inst.scale, objects, model: inst.model })
+            Some(InstanceInfo { id: inst.id.1, matrix: inst.matrix, bounds, anim_length: model.anim_length, anim_start, scale: inst.scale, objects, model: inst.model, mass: mass(inst.id.1) })
         })
         .collect()
 }
@@ -554,6 +573,18 @@ impl Halo {
     }
 }
 
+/// What a rider's touch carries (`Rider+0xA60`, filled by
+/// `rider_instance_contact`, `0x105398`): the contact's point, the rider's
+/// direction of travel (unit), the contact normal (toward the rider) and
+/// the speed into it (≥ 0).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Touch {
+    pub point: Vec3,
+    pub dir: Vec3,
+    pub normal: Vec3,
+    pub speed: f32,
+}
+
 /// What a script does to a rider (native 27, `0x2FF578` → `0x10F1C0`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RiderEffect {
@@ -748,6 +779,10 @@ pub struct Runtime {
     /// The challenge group (natives 37, 38; the manager's one place at
     /// `+0x2C0`, 0x10C bytes): its id, a value and its members.
     pub group: Option<(i32, i32, Vec<u32>)>,
+    /// The knocked crash bags' bodies (RollerModifiers, native 15), by
+    /// instance. They're ticked with the world's collision
+    /// (`ssx3_ride::scripted`).
+    pub rollers: HashMap<u32, crate::roller::Roller>,
     /// The DynamicParticleModifiers' emitters, by instance (native 26).
     pub dynamic_emitters: Vec<(u32, crate::particle::DynamicEmitter)>,
     /// The particle emitters, by instance.
@@ -772,6 +807,9 @@ pub struct Runtime {
     /// The rider whose touch is being handled (the manager's first word,
     /// `script_event_touch`), and what scripts did to riders, by rider.
     toucher: Option<usize>,
+    /// What that touch carries (`script_event_touch`'s second argument,
+    /// the manager's `+0x294`).
+    touch: Touch,
     pub rider_effects: Vec<(usize, RiderEffect)>,
     /// The animated models of the location's instances, to pose them.
     pub anim_models: HashMap<ObjectId, std::sync::Arc<AnimModel>>,
@@ -855,6 +893,7 @@ impl Runtime {
             flags: Vec::new(),
             emitters: Vec::new(),
             dynamic_emitters: Vec::new(),
+            rollers: HashMap::new(),
             group: None,
             multi: Default::default(),
             crowds: crate::crowd::Crowds::new(0x5EED_C0DE),
@@ -865,6 +904,7 @@ impl Runtime {
             wind: Wind::for_peak(1),
             riders: Vec::new(),
             toucher: None,
+            touch: Touch::default(),
             rider_effects: Vec::new(),
             cooldowns: HashMap::new(),
             objects: HashMap::new(),
@@ -1043,7 +1083,7 @@ impl Runtime {
     /// The instances the scripts move: animated, or on a spline, and those
     /// following one (native 18).
     pub fn moving(&self) -> impl Iterator<Item = u32> + '_ {
-        let mut ids: Vec<u32> = self.anims.keys().chain(self.teeters.keys()).chain(self.spline_movers.keys()).chain(self.splines_moving.keys()).chain(self.magnets.keys()).copied().collect();
+        let mut ids: Vec<u32> = self.anims.keys().chain(self.teeters.keys()).chain(self.spline_movers.keys()).chain(self.splines_moving.keys()).chain(self.magnets.keys()).chain(self.rollers.keys()).copied().collect();
         for _ in 0..FOLLOW_DEPTH {
             let more: Vec<u32> = self.followers.iter().filter(|(f, (p, ..))| ids.contains(p) && !ids.contains(f)).map(|(f, _)| *f).collect();
             if more.is_empty() {
@@ -1089,7 +1129,9 @@ impl Runtime {
             return Some(info.objects.iter().map(|o| base * *o).collect());
         }
         let scale = Mat4::from_scale(Vec3::splat(info.scale));
-        let base = if let Some(m) = self.spline_matrix(id) {
+        let base = if let Some(r) = self.rollers.get(&id) {
+            r.matrix()
+        } else if let Some(m) = self.spline_matrix(id) {
             Mat4::from_cols_array_2d(&m) * scale
         } else if let Some(m) = self.copies(id).and_then(|c| c.first().copied()) {
             Mat4::from_cols_array_2d(&m) * scale
@@ -1195,6 +1237,7 @@ impl Runtime {
         self.emitters.retain(|(i, _)| *i != id);
         self.dynamic_emitters.retain(|(i, _)| *i != id);
         self.halos.retain(|(i, _)| *i != id);
+        self.rollers.remove(&id);
     }
 
     /// An instance's model.
@@ -1238,7 +1281,18 @@ impl Runtime {
     /// the rider interface's `+0x44`). An object's magnet takes the touch
     /// first (`0x357128`).
     pub fn touch_by(&mut self, id: u32, rider: usize, player: bool) {
+        self.touch_with(id, rider, player, Touch::default());
+    }
+
+    /// [`Runtime::touch_by`] with what the touch carries (a crash bag's
+    /// kick reads it, native 15).
+    pub fn touch_with(&mut self, id: u32, rider: usize, player: bool, touch: Touch) {
         if self.debounces.contains_key(&id) || self.objects.get(&id).is_some_and(|k| !k.collides()) {
+            return;
+        }
+        // A RollerModifier turns its object's touches down (its `+0x4C`,
+        // `0x3617C0`, is false): a bag is kicked once.
+        if self.rollers.contains_key(&id) {
             return;
         }
         if let Some(m) = self.magnets.get_mut(&id) {
@@ -1262,8 +1316,10 @@ impl Runtime {
         }
         if let Some(s) = self.event_script(id, 2) {
             self.toucher = Some(rider);
+            self.touch = touch;
             self.run(s, Some(id));
             self.toucher = None;
+            self.touch = Touch::default();
         }
         // Then the object it holds now, if any, waits half a second
         // (`script_event_touch`: its `+0x14C` with 0.5).
@@ -2118,6 +2174,26 @@ impl Host for Runtime {
             // The current instance's id (`0x303158`; its `+0x78`, u8
             // location and u24 id), or −1.
             61 => return Value::Int(self.current.map_or(-1, |id| ((id << 8) | u32::from(self.location)) as i32)),
+            // RollerModifier (`native_roller` `0x2FCF78`; defaults
+            // `0x4FB028`: 0 the instance, 1 the mass (1), 2 a value kept at
+            // `+0xC` and not read (0.7, `[gp−0x3390]`), 3 one not kept
+            // (0.5)): on an object that takes modifiers, a rigid body
+            // (`0x355880` → `0x35D538`, replacing the object's modifier),
+            // kicked at once by the touch (`rollermod_kick` `0x35D8B0`, the
+            // manager's `+0x294`).
+            15 => {
+                let p = params(&[Value::Int(-1), Value::Float(1.0), Value::Float(0.7), Value::Float(0.5)], args);
+                if let Some(id) = self.target(args)
+                    && self.modifiable(id)
+                    && let Some(&k) = self.index.get(&id)
+                    && let Some(mass) = self.instances[k].mass
+                {
+                    let m = Mat4::from_cols_array_2d(&self.instances[k].matrix);
+                    let mut body = crate::roller::Roller::new(m, mass.com, mass.inverse, mass.last_radius, f(&p, 1));
+                    body.kick(&self.touch);
+                    self.rollers.insert(id, body);
+                }
+            }
             // Sounds: nothing yet.
             30 | 31 | 73 | 107 => {}
             _ => *self.unported.entry(index).or_default() += 1,

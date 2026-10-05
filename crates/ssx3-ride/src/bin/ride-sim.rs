@@ -115,8 +115,8 @@ fn run_race(world: &mut collide::CollisionWorld, scripts: &mut ssx3_ride::script
         if ev.started {
             scripts.fire("StartgateOpen");
         }
-        for (k, src) in &ev.touches {
-            scripts.touch_by(*src, *k, false);
+        for (k, src, touch) in &ev.touches {
+            scripts.touch_with(*src, *k, false, *touch);
         }
         scripts.apply_effects(&mut race);
         // The riders' weight on the scripts' rails, then activation around

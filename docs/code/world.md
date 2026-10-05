@@ -31,5 +31,16 @@ The cable cars run along a spline as a MultiSplineModifier makes them, swaying b
 | `0x3A6838` | — | read | A SphereTree block's tree for object k (`+ k × 0x140`). |
 | `0x3279E0` | `spheretree_test` | read | The rider's sphere tree against an instance's (`docs/formats/world.md` §9, type 3). |
 | `0x32C878` | `spheretree_node_test` | read | One node, recursively: overlap, the children by mask, a leaf's contact. |
+| `0x32C540` | `spheretree_triangle` | read | A tree against a triangle: masks unpacked, children ordered (`0x32D608`), best depth 0, then the node test; hit if the best is below 0. |
+| `0x32CF38` | `spheretree_triangle_node` | read | One node: one-sided at the root; pruned unless nearer the plane than the best; a leaf (no children, or level 3) whose foot is in the triangle sets the best (depth, foot, the triangle's normal); a node reaching the triangle (foot inside, or for nodes ≥ 20 cm the first corner or an edge) goes down. |
+| `0x32CF08` | `point_in_triangle` | read | Calls `0x32B170`. |
+| `0x32B170` | `vu0_point_in_triangle` | read | VU0 microprogram `0xDC` (`MPG 0x43B934`): barycentric u, v ≥ 0, u + v ≤ 1. |
+| `0x32FEB8` | `treequery_new` | read | A query from a collision object's tree: its box, mode, class `0x48DF60`. |
+| `0x3301A0` | `treequery_own_value` | read | The value hits are picked by (`+0x1C`): −1 in mode 1, else twice the tree's radius. |
+| `0x330250` | `treequery_triangle` | read | The class's triangle test (`+0x24`): `spheretree_triangle`; the depth and the unit normal out. |
+| `0x336318` | `world_query_pick` | read | Up to 64 hits, the one whose depth is nearest the query's value (ties: the lower instance id); returns that depth, or −1. |
+| `0x335840` | `world_query_hits` | read | Down the world's cell tree: patches (`world_query_patch`) and instances (`world_query_instance`). |
+| `0x335428` | `world_query_patch` | read | A patch whose box the query's crosses: `patch_segment_hit`, one hit (the first triangle that hits, the cached quad first). |
+| `0x335658` | `world_query_instance` | read | A colliding instance whose box the query's crosses: `instance_query` in mode 2. |
 | `0x32D9F0` | `spheretree_masks` | read | A tree's child masks, unpacked into a cache (`0x32B0E8`). |
 | `0x32F118` | — | read | The rider's collision query (vtable `0x48DF00`; `+0x34` the sphere-tree test `0x32F4F8`). |

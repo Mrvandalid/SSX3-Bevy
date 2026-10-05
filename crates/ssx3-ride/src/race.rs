@@ -130,9 +130,9 @@ pub struct RaceEvents {
     pub reset: Vec<usize>,
     /// Landings: racer index and how it went.
     pub landings: Vec<(usize, Landing)>,
-    /// Instance parts touched (racer index): each raises its instance's
-    /// event 2 ([`crate::scripted::Scripts::touch`]).
-    pub touches: Vec<(usize, crate::collide::Source)>,
+    /// Instance parts touched (racer index), with the touch: each raises
+    /// its instance's event 2 ([`crate::scripted::Scripts::touch_with`]).
+    pub touches: Vec<(usize, crate::collide::Source, ssx3_script::world::Touch)>,
 }
 
 impl Race {
@@ -343,9 +343,9 @@ impl Race {
             // The rider's instance contact (`rider_instance_contact`, not
             // while being reset).
             if b.reset.is_none()
-                && let Some(src) = world.touched(b.pos + b.normal * 90.0, 50.0)
+                && let Some((src, c)) = world.touched(b.pos + b.normal * 90.0, 50.0)
             {
-                ev.touches.push((k, src));
+                ev.touches.push((k, src, crate::scripted::touch_record(b, &c)));
             }
             // The AI's own reset (`ai_wants_reset`).
             let wants = match &mut r.control {
