@@ -1455,7 +1455,7 @@ impl Board {
         // From 200 above to 100 below: those within 73° of the old normal
         // first, then the one nearest 50 above.
         let mut hits = Vec::new();
-        world.raycast_all(at + n * 200.0, -n, 300.0, &mut hits);
+        world.raycast_all_surface(at + n * 200.0, -n, 300.0, &mut hits);
         let Some(hit) = hits.into_iter().min_by(|a, b| {
             let key = |h: &crate::collide::Hit| (h.normal.dot(n) < 0.3, (h.t - 150.0).abs());
             let (ka, kb) = (key(a), key(b));
@@ -1510,7 +1510,7 @@ impl Board {
             }
             None => (self.normal, self.pos),
         };
-        let Some(hit) = world.raycast(at - up * 200.0, up, 400.0) else { return };
+        let Some(hit) = world.raycast_surface(at - up * 200.0, up, 400.0) else { return };
         if hit.t < 200.0 {
             return;
         }

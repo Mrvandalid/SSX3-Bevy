@@ -7,7 +7,7 @@
 //! Sphere trees (collision kind 3: crash bags, collectables, air gates) sit
 //! beside the triangles: contacts and touches meet them, rays don't.
 
-use glam::{Mat4, Vec2, Vec3, Vec4};
+use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -105,6 +105,7 @@ pub struct Builder {
     rests: Vec<Mat4>,
     trees: Vec<Tree>,
     groups: Vec<u32>,
+    patches: Vec<(u32, Patch)>,
 }
 
 /// A sphere tree an instance part placed: where it was built and is now,
@@ -169,7 +170,7 @@ impl Builder {
 
     /// Bins the triangles on a grid of `cell`-sized squares (cm) in the XY plane.
     pub fn build(self, cell: f32) -> CollisionWorld {
-        let Builder { positions, normals, tris, sources, rests, trees, mut groups } = self;
+        let Builder { positions, normals, tris, sources, rests, trees, mut groups, patches } = self;
         groups.dedup();
         let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
         for p in &positions {
@@ -229,7 +230,7 @@ impl Builder {
         for (k, t) in trees.iter().enumerate() {
             trees_by_instance.entry(t.source.instance).or_default().push(k);
         }
-        CollisionWorld { positions, normals, tris, sources, rests, bounds, by_instance, moving: HashMap::new(), trees, trees_by_instance, groups, grid, rails: Rails::default(), stalls: Rails::default() }
+        CollisionWorld { positions, normals, tris, sources, rests, bounds, by_instance, moving: HashMap::new(), trees, trees_by_instance, groups, grid, patches, rails: Rails::default(), stalls: Rails::default() }
     }
 }
 
@@ -265,6 +266,9 @@ impl Grid {
 }
 
 pub struct CollisionWorld {
+    /// Each terrain patch and its grid's first vertex ([`add_patch`]), in
+    /// vertex order: what [`CollisionWorld::on_surface`] refines hits on.
+    patches: Vec<(u32, Patch)>,
     pub positions: Vec<Vec3>,
     /// Per vertex; zero where the triangles are not [`SMOOTH`].
     pub normals: Vec<Vec3>,
@@ -447,6 +451,58 @@ impl CollisionWorld {
         self.ray_hits(origin, dir, max_t, out);
         out.sort_unstable_by(|a, b| a.t.total_cmp(&b.t).then(a.tri.cmp(&b.tri)));
         out.dedup_by_key(|h| h.tri);
+    }
+
+    /// `hit` moved onto the curved patch its triangle stands for, as the
+    /// game's ground queries do (query kind 2: the probe, `0x13D1B8`, and
+    /// the touchdown's contact, `0x13A7B0`): the patch test
+    /// (`patch_segment_hit`, `0x32B1A8`) finds the flat triangle, then the
+    /// query's refine (`0x32E468`, the query's method table at
+    /// `0x48E018` + 0x44) solves for where the ray meets the Bézier patch
+    /// itself, from the triangle's (u, v); the hit is that point, with the
+    /// patch's own normal (the RAM snapshots' hits lie on the patch within
+    /// 0.03 cm, normals within 0.02°). Hits on anything else are returned
+    /// as they are.
+    pub fn on_surface(&self, hit: &Hit, origin: Vec3, dir: Vec3) -> Hit {
+        let tri = &self.tris[hit.tri as usize];
+        let k = self.patches.partition_point(|(base, _)| *base <= tri.v[0]);
+        let Some((base, patch)) = k.checked_sub(1).and_then(|k| self.patches.get(k)) else { return *hit };
+        let n = PATCH_CELLS as u32 + 1;
+        if tri.v.iter().any(|&v| v < *base || v >= base + n * n) {
+            return *hit;
+        }
+        // The hit's (u, v) by its place in the triangle.
+        let [a, b, c] = self.corners(hit.tri);
+        let uv = tri.v.map(|v| Vec2::new(((v - base) % n) as f32, ((v - base) / n) as f32) / PATCH_CELLS as f32);
+        let (e0, e1, e2) = (b - a, c - a, hit.point - a);
+        let (d00, d01, d11, d20, d21) = (e0.dot(e0), e0.dot(e1), e1.dot(e1), e2.dot(e0), e2.dot(e1));
+        let den = d00 * d11 - d01 * d01;
+        if den.abs() < 1e-12 {
+            return *hit;
+        }
+        let (wb, wc) = ((d11 * d20 - d01 * d21) / den, (d00 * d21 - d01 * d20) / den);
+        let start = uv[0] * (1.0 - wb - wc) + uv[1] * wb + uv[2] * wc;
+        let Some((u, v, t)) = ray_patch(patch, origin, dir, start.x, start.y, hit.t) else { return *hit };
+        let outward = Vec3::from(patch.normal(u, v));
+        if outward == Vec3::ZERO {
+            return *hit;
+        }
+        let normal = if outward.dot(dir) > 0.0 { -outward } else { outward };
+        Hit { t, point: Vec3::from(patch.eval(u, v)), normal, face_normal: normal, outward, tri: hit.tri }
+    }
+
+    /// The first hit of a ray, on the curved patch ([`Self::on_surface`]).
+    pub fn raycast_surface(&self, origin: Vec3, dir: Vec3, max_t: f32) -> Option<Hit> {
+        self.raycast(origin, dir, max_t).map(|h| self.on_surface(&h, origin, dir))
+    }
+
+    /// Every hit of a ray as [`Self::raycast_all`], each on the curved
+    /// patch ([`Self::on_surface`]).
+    pub fn raycast_all_surface(&self, origin: Vec3, dir: Vec3, max_t: f32, out: &mut Vec<Hit>) {
+        self.raycast_all(origin, dir, max_t, out);
+        for h in out.iter_mut() {
+            *h = self.on_surface(h, origin, dir);
+        }
     }
 
     fn hit(&self, origin: Vec3, dir: Vec3, t: f32, i: u32, u: f32, v: f32) -> Hit {
@@ -779,6 +835,7 @@ pub const PATCH_CELLS: usize = 9;
 /// each split along the diagonal from (i + 1, j) to (i, j + 1), with flat
 /// face normals.
 fn add_patch(b: &mut Builder, p: &Patch, location: u8) {
+    b.patches.push((b.positions.len() as u32, p.clone()));
     let n = PATCH_CELLS;
     let mut positions = Vec::with_capacity((n + 1) * (n + 1));
     for j in 0..=n {
@@ -793,6 +850,27 @@ fn add_patch(b: &mut Builder, p: &Patch, location: u8) {
     let tris = quads.flat_map(|a| [[a + 1, a + row + 1, a + row], [a, a + 1, a + row]]);
     b.group();
     b.add_mesh(&positions, None, tris, (p.header[2] & 0xFFFF) as u16, location, 0);
+}
+
+/// Where the ray `origin + t·dir` meets the patch, by Newton's method on
+/// P(u, v) − (origin + t·dir) from (`u`, `v`, `t`), (u, v) held to the
+/// patch: none if it doesn't settle within 0.1 cm.
+fn ray_patch(p: &Patch, origin: Vec3, dir: Vec3, mut u: f32, mut v: f32, mut t: f32) -> Option<(f32, f32, f32)> {
+    for _ in 0..8 {
+        let f = Vec3::from(p.eval(u, v)) - (origin + dir * t);
+        if f.length_squared() < 1e-6 {
+            return Some((u, v, t));
+        }
+        let (pu, pv) = p.tangents(u, v);
+        let m = Mat3::from_cols(Vec3::from(pu), Vec3::from(pv), -dir);
+        if m.determinant().abs() < 1e-9 {
+            return None;
+        }
+        let step = m.inverse() * -f;
+        (u, v, t) = ((u + step.x).clamp(0.0, 1.0), (v + step.y).clamp(0.0, 1.0), t + step.z);
+    }
+    let f = Vec3::from(p.eval(u, v)) - (origin + dir * t);
+    (f.length_squared() < 0.01).then_some((u, v, t))
 }
 
 /// The collision world for the loaded locations: every patch as the game's
