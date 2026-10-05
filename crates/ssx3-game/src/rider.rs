@@ -473,13 +473,14 @@ pub fn spawn(
     let inverse_bindposes = bindposes.add(SkinnedMeshInverseBindposes::from(inverse));
 
     let mut slot_materials: std::collections::HashMap<String, Handle<StandardMaterial>> = Default::default();
+    let outfit_textures = default_textures(&char_dir, rider);
     for model in &parts {
         for m in &model.meshes {
             let slot = model.materials.get(m.material).cloned().unwrap_or_default();
             let material = slot_materials
                 .entry(slot.clone())
                 .or_insert_with(|| {
-                    let (texture, alpha) = slot_texture(&textures_dir, rider, &slot)
+                    let (texture, alpha) = slot_texture(&textures_dir, rider, &slot, outfit_textures.get(&slot.to_ascii_lowercase()).map(String::as_str))
                         .map(|(img, alpha)| (Some(images.add(img)), alpha))
                         .unwrap_or((None, AlphaMode::Opaque));
                     materials.add(StandardMaterial {
@@ -958,7 +959,8 @@ pub fn board(
     let archive = TEXTURE_ARCHIVES.iter().find(|(p, _)| *p == rider).map(|(_, a)| *a).ok_or(format!("unknown rider {rider}"))?;
     // Opaque: the board graphic's alpha (0–99 of 255, mean 13 on Zoe's) isn't
     // transparency; with `board_enviro.ssh` beside it, probably a reflection mask.
-    let texture = slot_texture(&char_dir.join(format!("{archive}.BIG")), rider, "bord").map(|(img, _)| images.add(img));
+    let chosen = default_textures(&char_dir, rider).remove("bord");
+    let texture = slot_texture(&char_dir.join(format!("{archive}.BIG")), rider, "bord", chosen.as_deref()).map(|(img, _)| images.add(img));
     let material = materials.add(StandardMaterial { base_color_texture: texture, alpha_mode: AlphaMode::Opaque, unlit: true, cull_mode: None, double_sided: true, ..default() });
     let mut out = Vec::new();
     for file in ["board_BoardFlexA", "board_BindingsA"] {
@@ -998,17 +1000,50 @@ fn default_parts(char_dir: &Path, rider: &str) -> Vec<String> {
     out
 }
 
-/// The first texture file for `slot` (`{rider}_{slot}_….ssh`, sorted), decoded,
-/// with the image whose name is the slot.
-fn slot_texture(dir: &Path, rider: &str, slot: &str) -> Option<(Image, AlphaMode)> {
-    let prefix = format!("{rider}_{slot}_");
+/// The texture files of `rider`'s default outfit by material slot, lower
+/// case (`suit` → `mac_suit_a01_a02.ssh`): its texture items name them
+/// (`BOLTPS2.DAT`), a slot shared by two items with `$$$` where the other's
+/// code goes (the top's `mac_Suit_A01_$$$.ssh` and the bottom's
+/// `mac_Suit_$$$_A02.ssh`; the boots' and the gloves' likewise).
+fn default_textures(char_dir: &Path, rider: &str) -> std::collections::HashMap<String, String> {
+    let mut codes: std::collections::HashMap<String, [Option<String>; 2]> = Default::default();
+    let mut out = std::collections::HashMap::new();
+    let Some(b) = std::fs::read(char_dir.join("BOLTPS2.DAT")).ok().and_then(|d| bolt::parse(&d).ok()) else { return out };
+    let Some(character) = b.character(rider) else { return out };
+    for item in b.default_outfit(character) {
+        let file = item.texture_path.rsplit('|').next().unwrap_or_default().to_ascii_lowercase();
+        let Some(rest) = file.strip_prefix(&format!("{rider}_")).and_then(|f| f.strip_suffix(".ssh")) else { continue };
+        let mut words = rest.split('_');
+        let Some(slot) = words.next() else { continue };
+        match (words.next(), words.next()) {
+            (Some("$$$"), Some(code)) => codes.entry(slot.to_string()).or_default()[1] = Some(code.to_string()),
+            (Some(code), Some("$$$")) => codes.entry(slot.to_string()).or_default()[0] = Some(code.to_string()),
+            _ => {
+                out.insert(slot.to_string(), file);
+            }
+        }
+    }
+    for (slot, [first, second]) in codes {
+        if let (Some(a), Some(b)) = (first, second) {
+            out.insert(slot.clone(), format!("{rider}_{slot}_{a}_{b}.ssh"));
+        }
+    }
+    out
+}
+
+/// The texture file for `slot`, decoded, with the image whose name is the
+/// slot: `chosen` (the outfit's, [`default_textures`]) if on disc, else the
+/// first `{rider}_{slot}_….ssh`, sorted.
+fn slot_texture(dir: &Path, rider: &str, slot: &str, chosen: Option<&str>) -> Option<(Image, AlphaMode)> {
+    let prefix = format!("{rider}_{slot}_").to_ascii_lowercase();
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
         .ok()?
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "ssh") && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&prefix)))
+        .filter(|p| p.extension().is_some_and(|x| x == "ssh") && p.file_name().is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().starts_with(&prefix)))
         .collect();
     files.sort();
-    let images = ssh::decode(&std::fs::read(files.first()?).ok()?).ok()?;
+    let pick = files.iter().find(|p| chosen.is_some_and(|c| p.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(c)))).or(files.first());
+    let images = ssh::decode(&std::fs::read(pick?).ok()?).ok()?;
     let img = images.iter().find(|i| i.short_name == slot).or(images.first())?;
     let alpha = if img.rgba.chunks_exact(4).any(|p| p[3] < 250) { AlphaMode::Mask(0.5) } else { AlphaMode::Opaque };
     Some((

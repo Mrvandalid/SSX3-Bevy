@@ -117,13 +117,28 @@ pub fn parts(extracted: &Path, rider: &str) -> Result {
         .filter(|n| n.to_ascii_lowercase().starts_with(&format!("{}_", rider.to_ascii_lowercase())) && !n.to_ascii_lowercase().contains("_nis"))
         .collect();
     names.sort();
+    // The default outfit's part files and texture items (`BOLTPS2.DAT`), as
+    // the viewer loads them.
+    let bolt = ssx3_formats::rider::bolt::parse(&std::fs::read(char_dir.join("BOLTPS2.DAT"))?)?;
+    if let Some(character) = bolt.character(rider) {
+        let outfit: Vec<String> = bolt.default_outfit(character).iter().filter_map(|item| item.part_file().map(str::to_string)).collect();
+        println!("default outfit: {}", outfit.join(", "));
+        for item in bolt.default_outfit(character).iter().filter(|i| !i.texture_path.is_empty()) {
+            println!("  texture item {} {:?} (category {}, parent {}): {}", item.id, item.name, item.category, item.parent, item.texture_path);
+        }
+    }
     for name in &names {
         let models = mpf::parse(&std::fs::read(char_dir.join("MDLPS2.BIG").join(name))?)?;
         for m in &models {
             let mut files: Vec<u8> = m.meshes.iter().flat_map(|x| &x.influences).flatten().map(|i| i.file_id).collect();
             files.sort();
             files.dedup();
-            println!("{name} {:?}: file {}, {} bones, vertices on files {files:?}", m.name, m.file_id, m.bones.len());
+            let mut bones: Vec<(u8, u8)> = m.meshes.iter().flat_map(|x| &x.influences).flatten().filter(|i| i.weight > 0.0).map(|i| (i.file_id, i.bone)).collect();
+            bones.sort();
+            bones.dedup();
+            let z = m.meshes.iter().flat_map(|x| &x.positions).map(|p| p[2]);
+            let (lo, hi) = z.fold((f32::MAX, f32::MIN), |(lo, hi), z| (lo.min(z), hi.max(z)));
+            println!("{name} {:?}: file {}, {} bones, vertices on files {files:?}, z {lo:.0}..{hi:.0} cm, on bones {bones:?}", m.name, m.file_id, m.bones.len());
             if m.file_id != 0 {
                 for (k, b) in m.bones.iter().enumerate() {
                     println!("    {k} {:?} parent {:?} flags {:#x} at {:?} rot {:?}", b.name, b.parent, b.flags, b.position, b.rotation);
