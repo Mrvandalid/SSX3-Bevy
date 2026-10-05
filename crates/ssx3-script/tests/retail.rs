@@ -105,7 +105,23 @@ fn retail_location_8_scripts_run() {
     for _ in 0..100 {
         rt.step(&[]);
     }
-    assert!(rt.pieces(1175).is_none(), "over after 2 s");
+    // Over after 2 s: the copy's event 4 makes it a RestoreNode.
+    assert!(rt.pieces(1175).is_none());
+    assert_eq!(rt.objects.get(&1175), Some(&ObjectKind::RestoreNode));
+    assert!(!rt.drawn(22) && !rt.drawn(1175));
     rt.touch(22);
-    assert_eq!(rt.objects.get(&1175), Some(&ObjectKind::MeshAnim), "a hidden sign takes no touches");
+    assert!(!rt.mesh_anims.contains_key(&1175), "a hidden sign takes no touches");
+
+    // The start's fire trigger (instance 644): a Debounce on itself for a
+    // second, then (native 44) another instance becomes the current one and
+    // gets the AnimObject; the trigger takes touches again after the second.
+    rt.touch(644);
+    assert!(rt.debounces.contains_key(&644) && !rt.objects.contains_key(&644));
+    let lit: Vec<u32> = rt.anims.keys().copied().filter(|&k| k != 644).collect();
+    assert!(!lit.is_empty());
+    rt.touch(644);
+    for _ in 0..60 {
+        rt.step(&[]);
+    }
+    assert!(!rt.debounces.contains_key(&644), "the second is over");
 }

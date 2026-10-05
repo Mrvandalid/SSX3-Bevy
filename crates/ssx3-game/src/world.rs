@@ -623,12 +623,13 @@ fn step_scripts(scripts: Option<ResMut<WorldScripts>>, ride: Option<Res<crate::r
 }
 
 /// Instances the scripts hid (Hide, DeadNode, RestoreNode: their flag 2,
-/// the drawing, cleared with their collision) aren't drawn.
+/// the drawing, cleared with their collision; a Debounce that hides) aren't
+/// drawn; a MeshAnim's are, as its pieces, while they fly.
 fn hide_scripted(scripts: Option<Res<WorldScripts>>, mut instances: Query<(&ScriptInstance, &mut Visibility)>) {
     let Some(scripts) = scripts else { return };
     for (inst, mut v) in &mut instances {
         let rt = scripts.scripts.runtimes.get(&inst.location);
-        let shown = rt.and_then(|rt| rt.objects.get(&inst.id)).is_none_or(|k| k.collides()) || rt.is_some_and(|rt| rt.mesh_anims.get(&inst.id).is_some_and(|m| m.flying()));
+        let shown = rt.is_none_or(|rt| rt.drawn(inst.id) || rt.mesh_anims.get(&inst.id).is_some_and(|m| m.flying()));
         let want = if shown { Visibility::Inherited } else { Visibility::Hidden };
         if *v != want {
             *v = want;

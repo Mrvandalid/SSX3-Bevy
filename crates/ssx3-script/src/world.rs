@@ -12,7 +12,8 @@
 //! its time here), 19 SplineModifier (an instance along a spline), 20
 //! MultiSplineModifier (copies of an instance run along a spline), 29 Hide,
 //! 21 UVScrollModifier (its textures scroll), 13 MeshAnim (its objects fly
-//! apart),
+//! apart), 1 Debounce (touches ignored for a while), 44 (the current
+//! instance), 52 (whether an instance has an object),
 //! 42, 43 and 108 (the game mode tests), 40 (mission state: none), 2 with
 //! parameter 1 = 1 (the instance's object released); 0 Object
 //! makes a scripting wrapper with no visible effect, and the sound natives
@@ -306,12 +307,16 @@ impl ObjectKind {
 /// random, up always up). Each tick it turns (`q ⊗ dq`), moves by its
 /// velocity, and the velocity's z drops by gravity × 980 × the tick, cm/s
 /// added to cm per tick as the game does (with the default 0.1, about 6 g).
-/// When the time runs out the object ends (vtable `+0x114`, not read; the
-/// port leaves the instance hidden).
+/// When the time runs out the object ends (vtable `+0x114`, `0x3521D0`):
+/// the instance's event 4 if it has a script for it, else by parameter 1:
+/// 0 a DeadNode in its place (`0x34F8F0`), 2 the object goes (the instance
+/// back as its entry has it), 1 it stays (its pieces long fallen).
 #[derive(Debug, Clone, PartialEq)]
 pub struct MeshAnim {
     /// Seconds left.
     pub time: f32,
+    /// What follows (parameter 1).
+    pub end: i32,
     pub gravity: f32,
     pub scale: f32,
     pub pieces: Vec<Piece>,
@@ -357,6 +362,21 @@ impl MeshAnim {
     pub fn matrices(&self) -> Vec<Mat4> {
         self.pieces.iter().map(|p| Mat4::from_scale_rotation_translation(Vec3::splat(self.scale), p.rot, p.pos)).collect()
     }
+}
+
+/// A Debounce (native 1, `0x2FC4F8`; `0x3426D0`, type 0): wraps the
+/// instance's object for a while, taking its touches (vtable `+0x144`, a
+/// stub). It counts its ticks down (`0x342850`); at 0 it ends (`0x342960`):
+/// the instance's event 4 if it has a script for it (the Debounce then
+/// stays), else by parameter 2: 0 a DeadNode, 3 a RestoreNode, else the
+/// object goes and the instance is back as its entry has it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Debounce {
+    pub ticks: i32,
+    pub end: i32,
+    /// Parameter 3 = 0 clears the instance's flags 1–8 (its drawing); −1
+    /// (the default) and 1 have the object draw it.
+    pub hide: bool,
 }
 
 /// A SplineModifier (`0x358F28`, ticked by `0x359160`, placed by
@@ -449,6 +469,7 @@ pub struct Runtime {
     pub uv_scrolls: HashMap<u32, UvScroll>,
     pub spline_movers: HashMap<u32, SplineMover>,
     pub mesh_anims: HashMap<u32, MeshAnim>,
+    pub debounces: HashMap<u32, Debounce>,
     /// Each instance's world object.
     pub objects: HashMap<u32, ObjectKind>,
     /// Calls to natives not ported yet, by index.
@@ -499,6 +520,7 @@ impl Runtime {
             uv_scrolls: HashMap::new(),
             spline_movers: HashMap::new(),
             mesh_anims: HashMap::new(),
+            debounces: HashMap::new(),
             objects: HashMap::new(),
             unported: HashMap::new(),
             modes: [0, 1, 0],
@@ -558,8 +580,65 @@ impl Runtime {
         for m in self.spline_movers.values_mut() {
             m.tick();
         }
-        for m in self.mesh_anims.values_mut() {
+        let mut ended = Vec::new();
+        for (id, m) in &mut self.mesh_anims {
+            let was = m.flying();
             m.tick();
+            if was && !m.flying() {
+                ended.push((*id, m.end, false));
+            }
+        }
+        for (id, d) in &mut self.debounces {
+            if d.ticks >= 1 {
+                d.ticks -= 1;
+                if d.ticks == 0 {
+                    ended.push((*id, d.end, true));
+                }
+            }
+        }
+        ended.sort_unstable();
+        for (id, end, debounce) in ended {
+            self.end_object(id, end, debounce);
+        }
+    }
+
+    /// A MeshAnim's or a Debounce's end (`0x3521D0`, `0x342960`): event 4
+    /// if the instance has a script for it (`0x2D1710`), else by its mode.
+    fn end_object(&mut self, id: u32, end: i32, debounce: bool) {
+        if let Some(s) = self.event_script(id, 4) {
+            self.run(s, Some(id));
+            return;
+        }
+        match (end, debounce) {
+            (0, _) => {
+                self.release(id);
+                self.objects.insert(id, ObjectKind::DeadNode);
+            }
+            (3, true) => {
+                self.release(id);
+                self.objects.insert(id, ObjectKind::RestoreNode);
+            }
+            (1, false) => {}
+            _ => self.release(id),
+        }
+    }
+
+    /// An instance's script for event `k`, if it has one.
+    fn event_script(&self, id: u32, k: usize) -> Option<u32> {
+        self.scripts.instance_events.get(id as usize).copied().flatten().and_then(|e| self.scripts.events.get(e as usize)).and_then(|e| e[k])
+    }
+
+    /// Whether the instance is drawn: not while hidden (Hide, DeadNode,
+    /// RestoreNode), shattered (a MeshAnim draws its pieces while they fly)
+    /// or under a Debounce that hides it.
+    pub fn drawn(&self, id: u32) -> bool {
+        if self.debounces.get(&id).is_some_and(|d| d.hide) {
+            return false;
+        }
+        match self.objects.get(&id) {
+            Some(ObjectKind::MeshAnim) => false,
+            Some(k) => k.collides(),
+            None => true,
         }
     }
 
@@ -629,6 +708,7 @@ impl Runtime {
         self.spline_movers.remove(&id);
         self.uv_scrolls.remove(&id);
         self.mesh_anims.remove(&id);
+        self.debounces.remove(&id);
     }
 
     /// A rider touched `id` (event 2: `rider_step_touch_and_tick`, `0x121818`,
@@ -637,11 +717,10 @@ impl Runtime {
     /// keep the base class's handler (`0x2D16E0`), which raises event 2 as
     /// for an instance with none. The others don't collide.
     pub fn touch(&mut self, id: u32) {
-        if self.objects.get(&id).is_some_and(|k| !k.collides()) {
+        if self.debounces.contains_key(&id) || self.objects.get(&id).is_some_and(|k| !k.collides()) {
             return;
         }
-        let script = self.scripts.instance_events.get(id as usize).copied().flatten().and_then(|e| self.scripts.events.get(e as usize)).and_then(|e| e[2]);
-        if let Some(s) = script {
+        if let Some(s) = self.event_script(id, 2) {
             self.run(s, Some(id));
         }
     }
@@ -985,8 +1064,38 @@ impl Host for Runtime {
                     }
                     self.release(id);
                     self.objects.insert(id, ObjectKind::MeshAnim);
-                    self.mesh_anims.insert(id, MeshAnim { time: f(&p, 4), gravity: f(&p, 2), scale, pieces });
+                    self.mesh_anims.insert(id, MeshAnim { time: f(&p, 4), end: i(&p, 1), gravity: f(&p, 2), scale, pieces });
                 }
+            }
+            // Debounce (`0x2FC4F8`; defaults `0x4FAF28`): 1 the time (1 s),
+            // 2 what follows (1), 3 the drawing (−1). Not over a DeadNode;
+            // one already running goes on (its restart, vtable `+0x12C`,
+            // isn't read).
+            1 => {
+                let p = params(&[Value::Int(-1), Value::Float(1.0), Value::Int(1), Value::Int(-1)], args);
+                if let Some(id) = self.target(args)
+                    && self.index.contains_key(&id)
+                    && self.objects.get(&id) != Some(&ObjectKind::DeadNode)
+                    && !self.debounces.contains_key(&id)
+                {
+                    let ticks = (f(&p, 1) / TICK) as i32;
+                    self.debounces.insert(id, Debounce { ticks, end: i(&p, 2), hide: i(&p, 3) == 0 });
+                }
+            }
+            // The current instance (`0x302690`): the one parameter 0 names
+            // becomes the manager's (`+0x290`), the default target of the
+            // natives that follow.
+            44 => {
+                self.current = args.iter().find(|a| a.tag == 0).and_then(|a| a.value.as_int()).and_then(|v| {
+                    let (loc, id) = object_id(v as u32);
+                    (loc == self.location && self.index.contains_key(&id)).then_some(id)
+                });
+            }
+            // Whether the instance (parameter 0, else the current one) has
+            // an object (`0x302E58`).
+            52 => {
+                let has = self.target(args).is_some_and(|id| self.objects.contains_key(&id) || self.debounces.contains_key(&id));
+                return Value::Int(i32::from(has));
             }
             // Sounds: nothing yet.
             30 | 31 | 73 | 107 => {}
