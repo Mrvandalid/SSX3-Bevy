@@ -42,6 +42,18 @@ impl Scripts {
         }
     }
 
+    /// A tick with every rider's place known (the magnets pull toward them;
+    /// `riders[k]` is rider k).
+    pub fn step_riders(&mut self, players: &[Vec3], riders: &[Vec3], world: Option<&mut CollisionWorld>) {
+        for rt in self.runtimes.values_mut() {
+            rt.riders = riders.to_vec();
+            rt.step(players);
+        }
+        if let Some(world) = world {
+            self.sync(world);
+        }
+    }
+
     /// Brings the collision world in line with the scripts: what they hid
     /// off ([`crate::collide::OFF`]), what they move posed
     /// ([`CollisionWorld::set_pose`]).
@@ -118,8 +130,13 @@ impl Scripts {
 
     /// A rider touched an instance part ([`CollisionWorld::touched`]).
     pub fn touch(&mut self, source: Source) {
+        self.touch_by(source, 0, true);
+    }
+
+    /// Rider `rider` touched an instance part (`player`: driven by a person).
+    pub fn touch_by(&mut self, source: Source, rider: usize, player: bool) {
         if let Some(rt) = self.runtimes.get_mut(&source.instance.0) {
-            rt.touch(source.instance.1);
+            rt.touch_by(source.instance.1, rider, player);
         }
     }
 }

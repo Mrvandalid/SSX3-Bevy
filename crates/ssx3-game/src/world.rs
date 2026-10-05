@@ -682,6 +682,11 @@ fn apply_scripts(
             *t = Transform::from_matrix(axes * scaled(&m) * axes_inv);
             continue;
         }
+        // Pulled by a magnet: where it has got to.
+        if let Some(m) = scripts.scripts.runtimes.get(&inst.location).and_then(|rt| rt.magnets.get(&inst.id)) {
+            t.translation = axes.transform_point3(m.pos);
+            continue;
+        }
         let Some(list) = scripts.scripts.runtimes.get(&inst.location).and_then(|rt| rt.copies(inst.id)) else { continue };
         if let Some(first) = list.first() {
             *t = Transform::from_matrix(axes * scaled(first) * axes_inv);

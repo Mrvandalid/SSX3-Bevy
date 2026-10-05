@@ -67,3 +67,45 @@ fn a_rider_tips_the_log_teeter() {
     assert!(moved > 10.0, "the rail moved {moved} cm");
 }
 
+#[test]
+fn collectables_fly_to_the_player() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/DATA/WORLDS/BAM.BIG/data/worlds/bam");
+    let Ok(ssb) = std::fs::read(dir.with_extension("ssb")) else {
+        eprintln!("no extracted world: skipped");
+        return;
+    };
+    let names = Names::parse(&std::fs::read(dir.with_extension("psm")).unwrap(), &std::fs::read(dir.with_extension("phm")).unwrap()).unwrap();
+    let w = World::load(&ssb, |l| l == 8).unwrap();
+    let mut scripts = Scripts::new(&w, |l| l == 8);
+    let ids = names.by_id(ssx3_formats::world::names::list::INSTANCES);
+    // Activation near every collectable gives each a magnet.
+    let spots: Vec<(u32, glam::Vec3)> = w
+        .instances
+        .iter()
+        .filter(|(_, i)| ids.get(&i.id).is_some_and(|n| n.contains("collecta")))
+        .map(|(_, i)| (i.id.1, glam::Vec3::new(i.matrix[3][0], i.matrix[3][1], i.matrix[3][2])))
+        .collect();
+    scripts.step(&spots.iter().map(|s| s.1).collect::<Vec<_>>(), None);
+    let rt = &scripts.runtimes[&8];
+    let (id, at) = *spots.iter().find(|(id, _)| rt.magnets.contains_key(id)).expect("a collectable with a magnet");
+    let source = collide::Source { instance: (8, id), part: 0, block: None };
+    // An AI rider's touch does nothing; the player's makes it theirs, and
+    // that touch doesn't count either.
+    scripts.touch_by(source, 3, false);
+    assert_eq!(scripts.runtimes[&8].magnets[&id].rider, None);
+    scripts.touch_by(source, 0, true);
+    assert_eq!(scripts.runtimes[&8].magnets[&id].rider, Some(0));
+    assert!(!scripts.runtimes[&8].debounces.contains_key(&id));
+    // It flies to the player 6 m off, faster and faster, and arrives.
+    let player = at + glam::Vec3::new(600.0, 0.0, 100.0);
+    let mut ticks = 0;
+    while !scripts.runtimes[&8].magnets[&id].done && ticks < 120 {
+        scripts.step_riders(&[player], &[player], None);
+        ticks += 1;
+    }
+    let m = scripts.runtimes[&8].magnets[&id];
+    assert!(m.done && m.pos.distance(player) < 50.0 && ticks > 5, "{m:?} after {ticks} ticks");
+    // Now the player's touch counts: its event 2 runs (and ends in a Debounce).
+    scripts.touch_by(source, 0, true);
+    assert!(scripts.runtimes[&8].debounces.contains_key(&id));
+}

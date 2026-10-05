@@ -16,7 +16,8 @@
 //! instance), 52 (whether an instance has an object), 58 (unhide), 61 (the
 //! current instance's id), 87 (an object's touch delay), 48 RailModifier
 //! (a spline made a rail that moves with the object), 6 AnimTeeter (an
-//! animation that riders on its rails tip),
+//! animation that riders on its rails tip), 90 MagnetModifier (pulled to
+//! the player who touches it),
 //! 42, 43 and 108 (the game mode tests), 40 (mission state: none), 2 with
 //! parameter 1 = 1 (the instance's object released); 0 Object
 //! makes a scripting wrapper with no visible effect, and the sound natives
@@ -451,6 +452,44 @@ impl Teeter {
     }
 }
 
+/// A MagnetModifier (native 90, `0x3051A0` → `0x3554C0`, `0x356DA8`;
+/// vtable `0x48ED90`): the first player to touch its instance becomes its
+/// rider (`+0x4C`, `0x357128`; that touch doesn't count), and each tick
+/// (`0x356EC0`) the instance moves toward that rider by its speed × the
+/// time since, all the way once within 50 cm or past it (`done`); from then
+/// on that rider's touches count, nobody else's.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Magnet {
+    /// Parameter 1 (400; kept at `+0x40`, not read).
+    pub reach: f32,
+    /// cm/s (parameter 2, km/h; 30).
+    pub speed: f32,
+    pub rider: Option<usize>,
+    /// Seconds since it took its rider.
+    pub time: f32,
+    pub pos: Vec3,
+    pub done: bool,
+}
+
+impl Magnet {
+    pub fn tick(&mut self, riders: &[Vec3]) {
+        let Some(at) = self.rider.and_then(|k| riders.get(k)) else { return };
+        self.time += TICK;
+        let d = *at - self.pos;
+        let dist = d.length();
+        if dist < 50.0 {
+            self.done = true;
+            return;
+        }
+        let mut step = d * (self.speed / dist * self.time);
+        if step.length() > dist {
+            self.done = true;
+            step = d;
+        }
+        self.pos += step;
+    }
+}
+
 /// A Debounce (native 1, `0x2FC4F8`; `0x3426D0`, type 0): wraps the
 /// instance's object for a while, taking its touches (vtable `+0x144`, a
 /// stub). It counts its ticks down (`0x342850`); at 0 it ends (`0x342960`):
@@ -562,6 +601,9 @@ pub struct Runtime {
     /// follows (parameter 2; −1 the root).
     pub rail_mods: HashMap<u32, Vec<(u32, i32)>>,
     pub teeters: HashMap<u32, Teeter>,
+    pub magnets: HashMap<u32, Magnet>,
+    /// The riders' places this tick (the magnets pull toward them).
+    pub riders: Vec<Vec3>,
     /// The animated models of the location's instances, to pose them.
     pub anim_models: HashMap<ObjectId, std::sync::Arc<AnimModel>>,
     /// Ticks until an Object's or AnimObject's instance takes a touch again
@@ -630,6 +672,8 @@ impl Runtime {
             anim_models: HashMap::new(),
             rail_mods: HashMap::new(),
             teeters: HashMap::new(),
+            magnets: HashMap::new(),
+            riders: Vec::new(),
             cooldowns: HashMap::new(),
             objects: HashMap::new(),
             unported: HashMap::new(),
@@ -692,6 +736,9 @@ impl Runtime {
         }
         for t in self.teeters.values_mut() {
             t.tick();
+        }
+        for m in self.magnets.values_mut() {
+            m.tick(&self.riders);
         }
         self.cooldowns.retain(|_, t| {
             *t -= 1;
@@ -761,7 +808,7 @@ impl Runtime {
 
     /// The instances the scripts move: animated, or on a spline.
     pub fn moving(&self) -> impl Iterator<Item = u32> + '_ {
-        let mut ids: Vec<u32> = self.anims.keys().chain(self.teeters.keys()).chain(self.spline_movers.keys()).chain(self.splines_moving.keys()).copied().collect();
+        let mut ids: Vec<u32> = self.anims.keys().chain(self.teeters.keys()).chain(self.spline_movers.keys()).chain(self.splines_moving.keys()).chain(self.magnets.keys()).copied().collect();
         ids.sort_unstable();
         ids.dedup();
         ids.into_iter()
@@ -779,6 +826,10 @@ impl Runtime {
             Mat4::from_cols_array_2d(&m) * scale
         } else if let Some(m) = self.copies(id).and_then(|c| c.first().copied()) {
             Mat4::from_cols_array_2d(&m) * scale
+        } else if let Some(m) = self.magnets.get(&id) {
+            let mut base = Mat4::from_cols_array_2d(&info.matrix);
+            base.w_axis = m.pos.extend(1.0);
+            base
         } else if self.anim_time(id).is_some() {
             Mat4::from_cols_array_2d(&info.matrix)
         } else {
@@ -873,6 +924,7 @@ impl Runtime {
         self.cooldowns.remove(&id);
         self.rail_mods.remove(&id);
         self.teeters.remove(&id);
+        self.magnets.remove(&id);
     }
 
     /// A rider touched `id` (event 2: `rider_step_touch_and_tick`, `0x121818`,
@@ -882,8 +934,27 @@ impl Runtime {
     /// half second (and only if what they wrap agrees, not ported); a
     /// Debounce's is a stub; the others don't collide.
     pub fn touch(&mut self, id: u32) {
+        self.touch_by(id, 0, true);
+    }
+
+    /// [`Runtime::touch`] by rider `rider` (`player`: driven by a person,
+    /// the rider interface's `+0x44`). An object's magnet takes the touch
+    /// first (`0x357128`).
+    pub fn touch_by(&mut self, id: u32, rider: usize, player: bool) {
         if self.debounces.contains_key(&id) || self.objects.get(&id).is_some_and(|k| !k.collides()) {
             return;
+        }
+        if let Some(m) = self.magnets.get_mut(&id) {
+            match m.rider {
+                None => {
+                    if player {
+                        m.rider = Some(rider);
+                    }
+                    return;
+                }
+                Some(k) if k != rider || !m.done => return,
+                _ => {}
+            }
         }
         let half = (0.5 / TICK) as i32;
         if self.modifiable(id) {
@@ -1315,6 +1386,20 @@ impl Host for Runtime {
                     if loc == self.location && !list.iter().any(|(r, _)| *r == rid) {
                         list.push((rid, i(&p, 2)));
                     }
+                }
+            }
+            // MagnetModifier (`0x3051A0`; defaults `0x4FB758`): 1 a reach
+            // (400), 2 its speed (30 km/h). On an object that takes
+            // modifiers.
+            90 => {
+                let p = params(&[Value::Int(-1), Value::Float(400.0), Value::Float(30.0)], args);
+                if let Some(id) = self.target(args)
+                    && self.modifiable(id)
+                    && let Some(&k) = self.index.get(&id)
+                {
+                    let m = self.instances[k].matrix;
+                    let pos = Vec3::new(m[3][0], m[3][1], m[3][2]);
+                    self.magnets.insert(id, Magnet { reach: f(&p, 1), speed: f(&p, 2) * 27.777_78, rider: None, time: 0.0, pos, done: false });
                 }
             }
             // AnimTeeter (`0x2FB1C0`; defaults `0x4FAE00`): 1 the gain (0.6,
