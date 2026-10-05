@@ -162,6 +162,13 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
         } else if pressed && you.board.boost == 0.0 && you.tricks.meter <= 0.0 {
             flat(&mut audio, sound::boost_empty());
         }
+        // The world's boost pads (native 27's speed and trick boosts).
+        if you.board.speed_boost > before.speed_boost {
+            flat(&mut audio, sound::rider_effect(0));
+        }
+        if you.board.trick_boost > before.trick_boost {
+            flat(&mut audio, sound::rider_effect(1));
+        }
         if rs.level_timer <= 0.0 && you.tricks.level_timer > 0.0 && !you.board.finished {
             rs.delayed.push((sound::LEVEL_DELAY, sound::level_up()));
         }

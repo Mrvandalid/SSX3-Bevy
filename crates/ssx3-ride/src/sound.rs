@@ -470,6 +470,23 @@ pub fn recovered() -> OneShot {
     OneShot { bank: bank::MAIN, slot: 96, volume: 127, falloff: 0.0, cutoff: 0.0 }
 }
 
+/// A rider effect's sound (`0x29CC00(sound, kind, rider, amount)`): yours
+/// alone (when a rider is given), no position, mix 9, MAIN 112 for a speed
+/// boost (kind 0, `rider_speed_boost` `0x10E770`), 113 a trick boost (1,
+/// `0x10E7D0`), 117 a trick multiplier's meter gain (2, `0x10E830`; at
+/// amounts 2, 3, 5 and 10 a crowd cue, `0x2A3BE0`), 118 the tricks' gain (3,
+/// `0x10E8B8`), 116 otherwise (4, without a rider: `0x2308E8`, `0x244AC4`).
+pub fn rider_effect(kind: u8) -> OneShot {
+    let slot = match kind {
+        0 => 112,
+        1 => 113,
+        2 => 117,
+        3 => 118,
+        _ => 116,
+    };
+    OneShot { bank: bank::MAIN, slot, volume: 127, falloff: 0.0, cutoff: 0.0 }
+}
+
 /// The board loops' 3D distances (`0x2A96B0(100, −1)`).
 pub const LOOP_DISTANCE: f32 = 100.0;
 
