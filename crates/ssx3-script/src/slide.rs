@@ -5,11 +5,11 @@
 //! the world (`.ssb` kind 22): a start and one 10-byte record a tick (a
 //! step, a colour, a turn). Native 93 puts instances into numbered groups,
 //! native 94 starts a group, native 95 lets an instance follow its piece,
-//! native 96 gives a piece a trail of snow dust (not drawn yet).
+//! native 96 gives a piece a trail of snow dust.
 
 use glam::{Mat3, Mat4, Vec3, Vec4};
 
-use crate::particle::ParticleParams;
+use crate::particle::{DynamicEmitter, ParticleParams};
 
 /// The slide clock's step a tick (`[gp+0x98C]`, a tunable no code writes).
 pub const RATE: f32 = 0.009;
@@ -73,6 +73,8 @@ pub struct Piece {
     pub colour: Vec4,
     pub scale: f32,
     pub alpha: f32,
+    /// Its dust (`+0xD0`), if its member has a record and isn't mode 2.
+    pub dust: Option<DynamicEmitter>,
 }
 
 /// A group playing (7 words at `0x538338`): its clock (`+0x18`) and pieces.
@@ -190,7 +192,8 @@ impl Slides {
             .map(|k| {
                 let e = &entries[k];
                 let (scale, alpha) = fade(e, 0.0, (1.0, 1.0));
-                Piece { entry: Some(k), k: 0, pos: e.start, rot: Mat3::IDENTITY, place: places(e.instance), turn: Mat3::IDENTITY, colour: Vec4::ONE, scale, alpha }
+                let dust = e.particles.map(|p| DynamicEmitter::coloured(p, 0x2D94D0 ^ e.instance));
+                Piece { entry: Some(k), k: 0, pos: e.start, rot: Mat3::IDENTITY, place: places(e.instance), turn: Mat3::IDENTITY, colour: Vec4::ONE, scale, alpha, dust }
             })
             .collect();
         self.slots.push(Slot { group: g, time: 0.0, pieces });
@@ -219,6 +222,7 @@ impl Slides {
                     if let Some(k) = piece.entry.take() {
                         ended.push(entries[k].instance);
                     }
+                    piece.dust = None;
                 }
                 slot.pieces.clear();
             }
@@ -270,9 +274,19 @@ fn update(piece: &mut Piece, entries: &[Entry], time: f32, ended: &mut Vec<u32>)
     (piece.scale, piece.alpha) = fade(e, t, (piece.scale, piece.alpha));
     if t * 30.0 < e.ticks {
         (piece.place, piece.turn, piece.colour) = walk(piece, e, t);
+        // Its dust, at its place, still, tinted by its colour; emitting
+        // while t (s) is under the length in ticks, so throughout.
+        if e.mode != 2
+            && let Some(d) = &mut piece.dust
+        {
+            d.stopped = t >= e.ticks;
+            d.alpha_spread = Some(piece.alpha);
+            d.tick_at(piece.place, Vec3::ZERO, piece.colour, 1.0 / 60.0);
+        }
         true
     } else if e.mode != 2 {
         piece.entry = None;
+        piece.dust = None;
         ended.push(e.instance);
         false
     } else {

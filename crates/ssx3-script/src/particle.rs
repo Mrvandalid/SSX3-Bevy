@@ -274,7 +274,7 @@ impl Emitter {
             if age < life {
                 let p0 = corner + edges[0] * r[POS_A] + edges[1] * r[POS_B];
                 let v = base_velocity + spreads[0] * r[VEL] + spreads[1] * r[VEL + 1] + spreads[2] * r[VEL + 2];
-                draw(p, age, life, r[SIZE], [r[COL_A], r[COL_B]], p0, v, &mut out);
+                draw(p, age, life, r[SIZE], [r[COL_A], r[COL_B]], p0, v, None, None, &mut out);
             }
             age -= p.interval();
             if age < 0.0 {
@@ -285,17 +285,26 @@ impl Emitter {
     }
 }
 
-/// A live particle's sprites (both VU1 routines alike): its size from the
+/// A live particle's sprites (the VU1 routines alike): its size from the
 /// base, a spread × r and the change × age / life; its colour from the
 /// base, the two spreads × r and the change × age over the longest life
 /// (RGB clamped); its place ([`place`]) with the drift; its trail's copies.
+/// With a `tint` (routine 320) the colour's base is multiplied by it and
+/// RGB clamped at 1 (128) rather than 255 / 128; `alpha_spread`, if set,
+/// replaces the first spread's alpha after the base was made (the slides'
+/// dust, `+0x12C`).
 #[allow(clippy::too_many_arguments)]
-fn draw(p: &ParticleParams, age: f32, life: f32, size_r: f32, colour_r: [f32; 2], p0: Vec3, v: Vec3, out: &mut Vec<Particle>) {
+fn draw(p: &ParticleParams, age: f32, life: f32, size_r: f32, colour_r: [f32; 2], p0: Vec3, v: Vec3, tint: Option<Vec4>, alpha_spread: Option<f32>, out: &mut Vec<Particle>) {
     let ts = p.time_scale;
     let [c0, c1, s1, s2] = p.colours;
     let size = p.size - 1.5 * p.size_spread + p.size_spread * size_r + (p.size_end - p.size) * age / life;
-    let colour = c0 - (s1 + s2) * 1.5 + s1 * colour_r[0] + s2 * colour_r[1] + (c1 - c0) / (p.longest() * ts) * age;
-    let colour = colour.clamp(Vec4::ZERO, Vec4::splat(255.0 / 128.0));
+    let base = c0 - (s1 + s2) * 1.5;
+    let s1 = alpha_spread.map_or(s1, |a| s1.with_w(a));
+    let colour = base * tint.unwrap_or(Vec4::ONE) + s1 * colour_r[0] + s2 * colour_r[1] + (c1 - c0) / (p.longest() * ts) * age;
+    let colour = match tint {
+        None => colour.clamp(Vec4::ZERO, Vec4::splat(255.0 / 128.0)),
+        Some(_) => colour.max(Vec4::ZERO).min(Vec4::new(1.0, 1.0, 1.0, f32::MAX)),
+    };
     let drift = p.drift / (ts * ts);
     let fade = 1.0 / p.trail.max(1) as f32;
     for k in 0..p.trail.max(1) {
@@ -334,6 +343,12 @@ pub struct DynamicEmitter {
     /// What it was seeded with, and its own generator for slot seeds.
     pub seed: u32,
     rng: u32,
+    /// A colour a slot (`+0x204`, RGBA bytes as fractions), for the slides'
+    /// dust: drawn by routine 320 instead of 162.
+    pub tints: Option<Vec<Vec4>>,
+    /// The first colour spread's alpha, set from outside (the slide
+    /// piece's alpha, `+0x12C`).
+    pub alpha_spread: Option<f32>,
 }
 
 impl DynamicEmitter {
@@ -341,14 +356,39 @@ impl DynamicEmitter {
         let velocity = std::mem::replace(&mut params.velocity, Vec3::ZERO);
         let span = if params.duration < 0.0 { params.longest() } else { params.duration };
         let n = ((span * 60.0).ceil() as usize).max(1);
-        DynamicEmitter { params, velocity, object, offset, slots: vec![(Vec3::ZERO, Vec3::ZERO, None); n], head: 0, stopped: false, flip: 0.0, seed, rng: seed | 1 }
+        DynamicEmitter { params, velocity, object, offset, slots: vec![(Vec3::ZERO, Vec3::ZERO, None); n], head: 0, stopped: false, flip: 0.0, seed, rng: seed | 1, tints: None, alpha_spread: None }
+    }
+
+    /// A slide piece's dust (`slide_start`: `dynemitter_setup` on the
+    /// record as it is, its velocity kept in the block), placed and tinted
+    /// each tick by [`DynamicEmitter::tick_at`].
+    pub fn coloured(params: ParticleParams, seed: u32) -> Self {
+        let mut e = DynamicEmitter::new(params, 0, Vec3::ZERO, seed);
+        e.params = params;
+        e.velocity = Vec3::ZERO;
+        e.tints = Some(vec![Vec4::ONE; e.slots.len()]);
+        e
+    }
+
+    /// The sprites' cap, in multiples of the usual 64 pixels: routine 320
+    /// lets the dust's grow to 128.
+    pub fn sprite_cap(&self) -> f32 {
+        if self.tints.is_some() { 2.0 } else { 1.0 }
     }
 
     /// A tick with its object's matrix now (`0x3459C0`: the place is the
     /// matrix × the offset, the velocity the matrix × the record's).
     pub fn tick(&mut self, object: Mat4, dt: f32) {
-        let place = object.transform_point3(self.offset);
-        let velocity = object.transform_vector3(self.velocity);
+        self.tick_at(object.transform_point3(self.offset), object.transform_vector3(self.velocity), Vec4::ONE, dt);
+    }
+
+    /// A tick at a place, with a velocity and, for a tinted emitter, the
+    /// slot's colour (`dynemitter_tick_coloured` `0x371300`: each channel
+    /// × 255 into a byte; `dynemitter_tick` `0x370C10`).
+    pub fn tick_at(&mut self, place: Vec3, velocity: Vec3, colour: Vec4, dt: f32) {
+        if let Some(t) = &mut self.tints {
+            t[self.head] = (colour * 255.0).clamp(Vec4::ZERO, Vec4::splat(255.0)).floor() / 255.0;
+        }
         let seed = (!self.stopped).then(|| {
             self.rng ^= self.rng << 13;
             self.rng ^= self.rng >> 17;
@@ -389,11 +429,13 @@ impl DynamicEmitter {
         let interval = span * ts / (c * n) as f32;
         let corner = p.centre - (p.edge_a + p.edge_b) * 1.5;
         let spreads = p.spread.map(|s| s / ts);
-        let base = -(spreads[0] + spreads[1] + spreads[2]) * 1.5;
+        // The record's own velocity (zero once moved out to the slots').
+        let base = p.velocity / ts - (spreads[0] + spreads[1] + spreads[2]) * 1.5;
         for s in 0..n {
             let (pos, vel, seed) = self.slots[(self.head + 1 + s) % n];
             let Some(mut r) = seed else { continue };
             let (next_pos, next_vel, _) = self.slots[(self.head + 2 + s) % n];
+            let tints = self.tints.as_ref().map(|t| (t[(self.head + 1 + s) % n], t[(self.head + 2 + s) % n]));
             for k in 0..c {
                 let mut q = [0.0; 9];
                 for q in &mut q {
@@ -408,7 +450,7 @@ impl DynamicEmitter {
                 let f = k as f32 / c as f32;
                 let p0 = pos.lerp(next_pos, f) + corner + p.edge_a * q[0] + p.edge_b * q[1];
                 let v = vel.lerp(next_vel, f) + base + spreads[0] * q[2] + spreads[1] * q[3] + spreads[2] * q[4];
-                draw(p, age, life, q[7], [q[5], q[6]], p0, v, &mut out);
+                draw(p, age, life, q[7], [q[5], q[6]], p0, v, tints.map(|(a, b)| a.lerp(b, f)), self.alpha_spread, &mut out);
             }
         }
         out

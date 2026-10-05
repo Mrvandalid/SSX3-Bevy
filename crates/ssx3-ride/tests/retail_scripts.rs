@@ -396,7 +396,8 @@ fn crash_bags_are_knocked_and_roll_to_rest() {
 /// The avalanches (natives 93–96): location 6's precomputed paths bind to
 /// its slide groups byte for byte, each path starting at its member's
 /// place. Touching the trigger `ava2Trig` starts groups 12 and 14: their 24
-/// pieces slide down the mountain, shrink as they fade out, and end.
+/// pieces slide down the mountain trailing dust, shrink as they fade out,
+/// and end.
 #[test]
 fn avalanches_slide_down_and_end() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/DATA/WORLDS/BAM.BIG/data/worlds/bam");
@@ -429,6 +430,9 @@ fn avalanches_slide_down_and_end() {
     let rt = &scripts.runtimes[&6];
     let drop = start.iter().map(|(id, p)| p.z - rt.slide_followers[id].w_axis.z).fold(f32::MIN, f32::max);
     assert!(drop > 2000.0, "the debris came down {drop} cm");
+    // Pieces with a dust record trail snow dust, tinted by their colour.
+    let dust: Vec<usize> = rt.slides.slots.iter().flat_map(|s| &s.pieces).filter_map(|p| p.dust.as_ref()).map(|d| d.particles().len()).collect();
+    assert!(!dust.is_empty() && dust.iter().sum::<usize>() > 100, "{dust:?}");
     let mut ticks = 400;
     while !scripts.runtimes[&6].slides.slots.is_empty() && ticks < 2000 {
         scripts.step(&everywhere, None);

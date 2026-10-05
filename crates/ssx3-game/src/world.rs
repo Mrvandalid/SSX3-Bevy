@@ -774,18 +774,22 @@ fn draw_particles(
     // Each emitter at its own place; a MultiParticle's at each of its
     // instances' places.
     // (a dynamic emitter's particles are already in the world).
-    let mut emitters: Vec<(ParticleCloudKey, Vec<ssx3_script::particle::Particle>, u32, i32)> = Vec::new();
+    // The last value: the sprite cap, in multiples of 64 pixels.
+    let mut emitters: Vec<(ParticleCloudKey, Vec<ssx3_script::particle::Particle>, u32, i32, f32)> = Vec::new();
     for (loc, rt) in &scripts.scripts.runtimes {
-        emitters.extend(rt.emitters.iter().map(|(_, e)| (ParticleCloudKey(*loc, e.seed), e.particles(), e.texture(), e.params.blend)));
-        emitters.extend(rt.dynamic_emitters.iter().map(|(_, e)| (ParticleCloudKey(*loc, e.seed), e.particles(), e.texture(), e.params.blend)));
+        emitters.extend(rt.emitters.iter().map(|(_, e)| (ParticleCloudKey(*loc, e.seed), e.particles(), e.texture(), e.params.blend, 1.0)));
+        emitters.extend(rt.dynamic_emitters.iter().map(|(_, e)| (ParticleCloudKey(*loc, e.seed), e.particles(), e.texture(), e.params.blend, e.sprite_cap())));
+        // The slide pieces' dust.
+        let dust = rt.slides.slots.iter().flat_map(|s| &s.pieces).filter_map(|p| p.dust.as_ref());
+        emitters.extend(dust.map(|e| (ParticleCloudKey(*loc, e.seed), e.particles(), e.texture(), e.params.blend, e.sprite_cap())));
         for m in rt.multi.iter().flatten() {
             let ps = m.emitter.particles();
             let at = m.instances.iter().filter_map(|&id| rt.instance_place(id));
             let ps = at.flat_map(|o| ps.iter().map(move |p| ssx3_script::particle::Particle { pos: p.pos + o, ..*p })).collect();
-            emitters.push((ParticleCloudKey(*loc, m.emitter.seed), ps, m.emitter.texture(), m.emitter.params.blend));
+            emitters.push((ParticleCloudKey(*loc, m.emitter.seed), ps, m.emitter.texture(), m.emitter.params.blend, 1.0));
         }
     }
-    for (key, ps, texture, blend) in emitters {
+    for (key, ps, texture, blend, cap) in emitters {
         {
             // None to draw: its entity, if any, goes (an empty mesh upsets
             // the render world's allocator).
@@ -799,7 +803,7 @@ fn draw_particles(
             for p in &ps {
                 let c = axes.transform_point3(p.pos);
                 let depth = (c - eye).dot(forward).max(0.0);
-                let (hx, hy) = ((p.size * 0.01).min(depth * cap_x), (p.size * 0.01).min(depth * cap_y));
+                let (hx, hy) = ((p.size * 0.01).min(depth * cap_x * cap), (p.size * 0.01).min(depth * cap_y * cap));
                 let base = pos.len() as u32;
                 for (dx, dy, u, v) in [(-1.0, -1.0, 0.0, 1.0), (1.0, -1.0, 1.0, 1.0), (1.0, 1.0, 1.0, 0.0), (-1.0, 1.0, 0.0, 0.0)] {
                     pos.push((c + right * (dx * hx) + up * (dy * hy)).to_array());
