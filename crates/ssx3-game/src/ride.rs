@@ -388,6 +388,13 @@ fn camera_target(ride: &Ride, k: usize) -> camera::Target {
         crouch: b.crouch.value,
         surface: b.surface,
         tangent: b.stall.map_or(Vec3::ZERO, |s| s.tangent),
+        landing: b.landing,
+        landing_angle: b.predicted.map_or(0.0, |(n, v, _)| {
+            let m = n.length() * v.length();
+            if m < 0.001 { 0.0 } else { (n.dot(-v) / m).clamp(-1.0, 1.0).acos() }
+        }),
+        kick: b.kick,
+        launch: b.launch,
     }
 }
 

@@ -203,6 +203,11 @@ pub struct Board {
     /// positive clockwise from above): the board turns on with it, without
     /// grip, to the next way it lines up with its travel.
     pub ground_spin: f32,
+    /// The last ollie's kick (`Rider+0x5A4`, cm/s; 0.163 for rolling off a
+    /// rail) and the ground normal's horizontal direction then (`+0x3C0`,
+    /// X when flat): the camera's takeoff bump and quarter-pipe pivot.
+    pub kick: f32,
+    pub launch: Vec3,
     /// The landing's anim (its clip in `basic.afl`), played out on the
     /// ground after a clean landing (`0x13A968`; category 10).
     pub landing_clip: Option<usize>,
@@ -365,6 +370,8 @@ impl Board {
             switch: false,
             character: 0,
             ground_spin: 0.0,
+            kick: 0.0,
+            launch: Vec3::X,
             landing_clip: None,
             landing: None,
             crash: None,
@@ -966,6 +973,7 @@ impl Board {
                 // Out of a press, a full crouch's kick (`press_ollie`).
                 let kick = if self.press != 0 { self.ollie_kick_at(1.0, v.length()) } else { self.ollie_kick(v.length()) };
                 v += (n + fwd * 0.2).normalize() * kick;
+                (self.kick, self.launch) = (kick, Vec3::new(n.x, n.y, 0.0).normalize_or(Vec3::X));
                 if v.length() > self.cap {
                     v *= self.cap / v.length();
                 }
@@ -1390,6 +1398,7 @@ impl Board {
             // (0.163 cm/s along the up), and into the air.
             self.balance.aim(0.0, 1.0 / 30.0);
             self.vel += self.normal * 0.163398;
+            self.kick = 0.163398;
             self.leave_rail();
             ev.launched = true;
             return ev;
@@ -1404,7 +1413,8 @@ impl Board {
             self.charge += dt;
         } else if self.jump_held {
             // On a rail the kick is along the rider's up (`rider_ollie`, mode 4).
-            self.vel += self.normal * self.ollie_kick(self.vel.length());
+            self.kick = self.ollie_kick(self.vel.length());
+            self.vel += self.normal * self.kick;
             self.leave_rail();
             self.lock = 0.15;
             ev.jumped = true;

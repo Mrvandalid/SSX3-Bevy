@@ -30,8 +30,10 @@ pub enum Mode {
 /// `0x45B3C8`): the hips bone's position (`0x11FF48`), the root (the
 /// movement object's position), the velocity, the forward (`Rider+0x1B0`),
 /// the previous ground normal (`+0x380`), the physics mode, the boost
-/// (`+0x2FC`), the crouch (`+0x220`), the surface (`+0x438`) and, in a
-/// stall's arc, the spot's tangent (`machine+0x130`).
+/// (`+0x2FC`), the crouch (`+0x220`), the surface (`+0x438`), in a
+/// stall's arc the spot's tangent (`machine+0x130`), the landing predicted
+/// (its air time, `+0x64`, `+0x9C`) and its angle (`0x15F7F0`), and the last
+/// ollie's kick (`+0x5A4`) and launch direction (`+0x3C0`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Target {
     pub hips: Vec3,
@@ -44,6 +46,12 @@ pub struct Target {
     pub crouch: f32,
     pub surface: u16,
     pub tangent: Vec3,
+    pub landing: Option<f32>,
+    /// The angle between the landing's normal and the way the rider comes
+    /// in (0 straight into it, π/2 grazing).
+    pub landing_angle: f32,
+    pub kick: f32,
+    pub launch: Vec3,
 }
 
 /// The renderer's vertical field of view (full angle, rad) for the
@@ -78,6 +86,12 @@ pub struct Params {
     /// `0x162C00`: the look-at's height over the hips, p1 + p2 at speed +
     /// p4 × boost + p3 × crouch, smoothed by p5.
     pub look: [f32; 5],
+    /// `0x163668`: the takeoff bump's size p1 × p3 (the landing's p3), the
+    /// time p2 the landing's bump takes over, the decay p4 after a long
+    /// flight.
+    pub bump: [f32; 4],
+    /// `0x1648E8`: the quarter-pipe pivot's time back (s).
+    pub pivot: f32,
     /// `0x164710`: on a rail, the camera drawn to p1 above the line behind,
     /// smoothed by p2.
     pub rail: [f32; 2],
@@ -95,6 +109,8 @@ pub const NEAR: Params = Params {
     height: [5.748_74, 27.035, 8.820_35, 7.998_48, 0.978_392],
     fov: [0.0, 0.965_179, 1.0, 0.95],
     look: [57.041, 1.552_13, 10.3781, 10.0665, 0.924_191],
+    bump: [1.840_97, 2.494_72, 0.094_935_8, 0.854_659],
+    pivot: 1.526_91,
     rail: [120.86, 0.970_698],
     height0: 61.688,
 };
@@ -107,6 +123,8 @@ pub const MID: Params = Params {
     height: [11.6788, 31.2256, 11.3924, 9.334_69, 0.978_392],
     fov: [0.0, 0.959_908, 1.0, 0.95],
     look: [31.1026, 0.374_691, 12.3327, 10.5891, 0.924_191],
+    bump: [1.811_02, 2.494_72, 0.136_414, 0.853_668],
+    pivot: 1.526_91,
     rail: [146.389, 0.970_698],
     height0: 61.688,
 };
@@ -119,6 +137,8 @@ pub const FAR: Params = Params {
     height: [13.0212, 98.8478, 12.2936, 13.0583, 0.978_392],
     fov: [0.0, 0.965_348, 1.0, 0.95],
     look: [50.027, 2.578_11, 13.9774, 10.7488, 0.924_191],
+    bump: [1.878_63, 2.494_72, 0.102_134, 0.859_991],
+    pivot: 1.526_91,
     rail: [167.947, 0.970_698],
     height0: 61.688,
 };
@@ -204,6 +224,165 @@ pub struct Chase {
     stop_state: u8,
     stop_weight: f32,
     stop_offset: Vec3,
+    /// Stage 3: ticks so far, the last tick in the air (`+0x2CC`), in the
+    /// air last tick (`+0x2D4`).
+    ticks: i64,
+    last_air: i64,
+    in_air: bool,
+    bumps: Bumps,
+    pivot: Pivot,
+}
+
+/// A cubic spline through points (`0x31D1C8`, or `0x31D200` with end
+/// slopes; solved by `0x31D378`, read by `0x31D9A8`): natural, or clamped.
+/// Each segment `j` is a + b u + c u² + d u³, u = x − x[j]; below the first
+/// point the first segment runs on, past the last the last.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Spline {
+    x: Vec<f32>,
+    a: Vec<f32>,
+    b: Vec<f32>,
+    c: Vec<f32>,
+    d: Vec<f32>,
+}
+
+impl Spline {
+    fn new(points: &[(f32, f32)], slopes: Option<(f32, f32)>) -> Self {
+        let n = points.len() - 1;
+        let x: Vec<f32> = points.iter().map(|p| p.0).collect();
+        let a: Vec<f32> = points.iter().map(|p| p.1).collect();
+        let h: Vec<f32> = (0..n).map(|i| x[i + 1] - x[i]).collect();
+        let mut alpha = vec![0.0; n + 1];
+        for i in 1..n {
+            alpha[i] = 3.0 / h[i] * (a[i + 1] - a[i]) - 3.0 / h[i - 1] * (a[i] - a[i - 1]);
+        }
+        let (mut l, mut mu, mut z) = (vec![1.0; n + 1], vec![0.0; n + 1], vec![0.0; n + 1]);
+        if let Some((s0, sn)) = slopes {
+            alpha[0] = 3.0 * (a[1] - a[0]) / h[0] - 3.0 * s0;
+            alpha[n] = 3.0 * sn - 3.0 * (a[n] - a[n - 1]) / h[n - 1];
+            (l[0], mu[0], z[0]) = (2.0 * h[0], 0.5, alpha[0] / (2.0 * h[0]));
+        }
+        for i in 1..n {
+            l[i] = 2.0 * (x[i + 1] - x[i - 1]) - h[i - 1] * mu[i - 1];
+            mu[i] = h[i] / l[i];
+            z[i] = (alpha[i] - h[i - 1] * z[i - 1]) / l[i];
+        }
+        let mut c = vec![0.0; n + 1];
+        if slopes.is_some() {
+            l[n] = h[n - 1] * (2.0 - mu[n - 1]);
+            z[n] = (alpha[n] - h[n - 1] * z[n - 1]) / l[n];
+            c[n] = z[n];
+        }
+        let (mut b, mut d) = (vec![0.0; n], vec![0.0; n]);
+        for j in (0..n).rev() {
+            c[j] = z[j] - mu[j] * c[j + 1];
+            b[j] = (a[j + 1] - a[j]) / h[j] - h[j] * (c[j + 1] + 2.0 * c[j]) / 3.0;
+            d[j] = (c[j + 1] - c[j]) / (3.0 * h[j]);
+        }
+        Spline { x, a, b, c, d }
+    }
+
+    fn at(&self, t: f32) -> f32 {
+        if self.b.is_empty() {
+            return 0.0;
+        }
+        let j = (0..self.b.len()).rev().find(|&j| t >= self.x[j]).unwrap_or(0);
+        let u = t - self.x[j];
+        self.a[j] + u * (self.b[j] + u * (self.c[j] + u * self.d[j]))
+    }
+}
+
+/// The bump curves' shape (`0x163668`): x (s) and the look-at's and the
+/// camera's values (cm, × the bump's size and the distance / 300).
+const BUMP_LOOK: [(f32, f32); 13] = [
+    (0.0, 0.0),
+    (0.33, -121.135),
+    (0.66, -217.74),
+    (0.998_885, -254.975),
+    (1.33, -250.592),
+    (1.66, -193.382),
+    (2.0, -63.0295),
+    (2.33, 110.804),
+    (2.66, 307.468),
+    (3.0, 496.45),
+    (3.33, 689.65),
+    (3.66, 820.533),
+    (4.0, 849.392),
+];
+const BUMP_EYE: [(f32, f32); 13] = [
+    (0.0, 0.0),
+    (0.33, -22.0637),
+    (0.66, -34.6304),
+    (1.0, 13.8233),
+    (1.329, 92.1285),
+    (1.6595, 213.191),
+    (2.000_07, 383.462),
+    (2.333_71, 624.283),
+    (2.660_39, 813.082),
+    (3.0, 977.659),
+    (3.33, 1070.95),
+    (3.659_68, 1104.77),
+    (4.0, 1131.43),
+];
+
+/// The bump curves scaled: x by `span` / 4, the values by `size`.
+fn bump_curve(shape: &[(f32, f32); 13], span: f32, size: f32) -> Spline {
+    let k = span * 0.25;
+    Spline::new(&shape.map(|(x, y)| (x * k, y * size)), None)
+}
+
+/// Stage 11's state (`0x163668`): the takeoff countdown (`+0x2C4`); the
+/// takeoff bump (`+0x2E8`, its time `+0x218`, look-at and camera values
+/// `+0x21C`, `+0x220`, curves `+0x31C`, `+0x328`) and the landing bump
+/// (`+0x2E0`, its time `+0x1F4` to `+0x200`, values `+0x20C`, `+0x210`,
+/// curves `+0x304`, `+0x310`); the kick's share (`+0x228`); landed
+/// (`+0x2E4`) and the decay then (`+0x224`).
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Bumps {
+    countdown: i32,
+    takeoff: bool,
+    takeoff_time: f32,
+    takeoff_look: f32,
+    takeoff_eye: f32,
+    takeoff_curves: (Spline, Spline),
+    landing: bool,
+    landing_time: f32,
+    landing_end: f32,
+    landing_look: f32,
+    landing_eye: f32,
+    landing_curves: (Spline, Spline),
+    kick: f32,
+    landed: bool,
+    decay: f32,
+}
+
+/// Stage 12's state (`0x1648E8`): the pivot asked for (`+0x2D0`) and set
+/// up (`+0x2D8`); the time since the takeoff (`+0x22C`), the pivot's time
+/// (`+0x230`) and time so far (`+0x234`), its angle (`+0x238`) about the
+/// axis (`+0x130`), the offset it turns (`+0x110`), turned (`+0x140`), the
+/// part along the launch direction (`+0x150`) and its share now
+/// (`+0x160`), the curve (`+0x334`); the time back (`+0x23C`), and a
+/// second blend from it into a new pivot (`+0x240`, `+0x244`, `+0x170`,
+/// `+0x180`).
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Pivot {
+    on: bool,
+    ready: bool,
+    time: f32,
+    span: f32,
+    u: f32,
+    angle: f32,
+    axis: Vec3,
+    offset: Vec3,
+    turned: Vec3,
+    along: Vec3,
+    along_now: Vec3,
+    curve: Spline,
+    back: f32,
+    again: f32,
+    again_span: f32,
+    held: Vec3,
+    shift: Vec3,
 }
 
 /// smoothstep, held to 1.
@@ -245,9 +424,180 @@ impl Chase {
             stop_state: 1,
             stop_weight: 0.5,
             stop_offset: f * 250.0,
+            ticks: 0,
+            last_air: i64::MIN / 2,
+            in_air: false,
+            bumps: Bumps::default(),
+            pivot: Pivot::default(),
         };
         c.step(target);
         c
+    }
+
+    /// Stage 11 (`0x163668`): in the air the look-at and camera rise and
+    /// fall along fixed curves, a takeoff bump by the time since the
+    /// takeoff (scaled by the ollie's kick) and, once a landing is predicted
+    /// for a long flight, a landing bump over the flight, faded in over p2;
+    /// on the ground they decay. The camera keeps its distance (at least
+    /// 50 cm).
+    fn bump(&mut self, t: &Target, air: bool) {
+        let p = self.params.bump;
+        let d0 = self.look.distance(self.eye);
+        let b = &mut self.bumps;
+        if air && !self.pivot.on {
+            let mut start = 0.0;
+            b.countdown -= 1;
+            if b.countdown > 0 && t.landing.is_some() {
+                start = (16 - b.countdown) as f32 / 60.0;
+                b.countdown = 0;
+            }
+            if b.countdown == 14 {
+                b.takeoff_time = 1.0 / 60.0;
+                b.kick = ((t.kick - 300.0) / 200.0).clamp(0.0, 1.0);
+                let size = p[2] * p[0] * b.kick;
+                if size > 0.0 {
+                    b.takeoff_curves = (bump_curve(&BUMP_LOOK, 4.0, size), bump_curve(&BUMP_EYE, 4.0, size));
+                    b.takeoff = true;
+                    b.landed = false;
+                }
+            }
+            if b.countdown == 0 {
+                b.landing_time = start;
+                let span = t.landing.unwrap_or(0.0);
+                let long = if span < 1.7 { 0.0 } else { ease(((span - 1.7) / 1.1).min(1.0)) };
+                let size = p[2] * long * b.kick;
+                if size > 0.0 {
+                    b.landing_curves = (bump_curve(&BUMP_LOOK, span, size), bump_curve(&BUMP_EYE, span, size));
+                    b.landing = true;
+                    b.landing_end = span;
+                    b.landed = false;
+                }
+            }
+        }
+        if b.takeoff {
+            b.takeoff_time = if b.takeoff_time < 3.983_33 { (b.takeoff_time + 1.0 / 60.0).min(4.0) } else { 4.0 };
+            (b.takeoff_look, b.takeoff_eye) = (b.takeoff_curves.0.at(b.takeoff_time), b.takeoff_curves.1.at(b.takeoff_time));
+        }
+        if b.landing {
+            b.landing_time = if b.landing_end - 1.0 / 60.0 <= b.landing_time { b.landing_end } else { (b.landing_time + 1.0 / 60.0).min(b.landing_end) };
+            (b.landing_look, b.landing_eye) = (b.landing_curves.0.at(b.landing_time), b.landing_curves.1.at(b.landing_time));
+        }
+        if !air {
+            if !b.landed {
+                // The decay by the flight's length and how square the
+                // landing was: slower after long flights and grazing ones.
+                let f = if b.takeoff_time < 1.2 { 0.0 } else { (b.takeoff_time - 1.2).min(1.0) };
+                let v = f * p[3] + (1.0 - f) * 0.93;
+                let a = t.landing_angle;
+                let g = if a < 1.05 { 0.0 } else { ((a - 1.05) / 0.35).min(1.0) };
+                b.decay = g * (v + (1.0 - v) * 0.5) + (1.0 - g) * v;
+            }
+            (b.landing, b.landed, b.takeoff) = (false, true, false);
+        }
+        if b.landed {
+            b.landing_look *= b.decay;
+            b.landing_eye *= b.decay;
+            b.takeoff_look *= b.decay;
+            b.takeoff_eye *= b.decay;
+        }
+        let w = if b.landing { (b.landing_time / p[1]).min(1.0) } else { 0.0 };
+        let k = d0 * 0.003_333_33;
+        self.look.z += k * (w * b.landing_look + (1.0 - w) * b.takeoff_look);
+        self.eye.z += k * (w * b.landing_eye + (1.0 - w) * b.takeoff_eye);
+        self.sanity(t);
+        let d = self.look.distance(self.eye);
+        self.eye = self.look - (self.look - self.eye) * (d0.max(50.0) / d);
+    }
+
+    /// Stage 12 (`0x1648E8`): the quarter-pipe pivot. Once the landing is
+    /// predicted, the offset from the camera to the look-at turns over the
+    /// flight's rest (at least 2.3 s) along a curve, toward its mirror
+    /// image across the wall (the launch direction), the look-at moving to
+    /// the hips over the first 0.3 of it; on the ground the camera comes
+    /// back over p (1.53 s). Then it keeps 0.6 of its old distance.
+    fn pivot(&mut self, t: &Target, vel: Vec3) {
+        let back_time = self.params.pivot;
+        let (d0, eye0) = ((self.look - self.eye).length(), self.eye);
+        let pv = &mut self.pivot;
+        if !pv.on {
+            if pv.back > 0.0 {
+                pv.back = (pv.back - 1.0 / 60.0).max(0.0);
+                let s = ease(pv.back / back_time);
+                let before = self.look;
+                self.look = self.look * (1.0 - s) + t.hips * s;
+                self.eye = self.eye * (1.0 - s) + (t.hips - pv.turned + pv.along_now) * s;
+                pv.held = self.look - self.eye;
+                pv.shift = self.look - before;
+                (pv.again, pv.again_span) = (pv.back, pv.back);
+            }
+        } else {
+            if !pv.ready {
+                pv.time += 1.0 / 60.0;
+                if let Some(landing) = t.landing {
+                    let l = self.look - self.eye;
+                    let dl = l.length();
+                    pv.offset = l;
+                    pv.span = (landing - pv.time).max(2.3);
+                    pv.back = back_time;
+                    pv.u = 0.0;
+                    let n = t.launch;
+                    let mut side = Vec3::Z.cross(n).normalize_or_zero();
+                    if side.dot(vel) < 0.0 {
+                        side = -side;
+                    }
+                    let side = side * dl;
+                    let nn = n.dot(n).max(1e-12);
+                    let mut r = l - n * (2.0 * l.dot(n) / nn);
+                    r.z = -r.z;
+                    if r.dot(r) <= 0.0 {
+                        r = side;
+                    }
+                    r = r * 0.8 + side * 0.2;
+                    r *= dl / r.length().max(1e-6);
+                    pv.along = n * (r.dot(n) / nn);
+                    let off = r - pv.along;
+                    if off.length_squared() < 40_000.0 {
+                        let flat = Vec3::new(off.x, off.y, 0.0);
+                        let fl = flat.length();
+                        if fl > 1.0 {
+                            r += flat * (200.0 / fl);
+                            r -= Vec3::Z * 100.0;
+                        }
+                    }
+                    pv.axis = l.cross(r).normalize_or_zero();
+                    let m = (l.length_squared() * r.length_squared()).sqrt();
+                    pv.angle = if m < 0.001 { 0.0 } else { (l.dot(r) / m).clamp(-1.0, 1.0).acos() };
+                    let ys = [0.0, 0.063_972_6, 0.307_853, 0.552_839, 0.657_743, 0.728_874, 0.827_087, 0.941_438, 1.0];
+                    let pts: Vec<(f32, f32)> = ys.iter().enumerate().map(|(i, &y)| (i as f32 * 0.125, y)).collect();
+                    pv.curve = Spline::new(&pts, Some((0.0, 0.0)));
+                    pv.ready = true;
+                }
+            }
+            if pv.ready {
+                pv.u += 1.0 / 60.0;
+                if pv.u < pv.span {
+                    let k = pv.curve.at(pv.u / pv.span);
+                    pv.turned = glam::Quat::from_axis_angle(pv.axis, k * pv.angle) * pv.offset;
+                    pv.along_now = pv.along * k;
+                }
+                let s = ease((pv.u / (pv.span * 0.3)).clamp(0.0, 1.0));
+                self.look = self.look * (1.0 - s) + t.hips * s;
+                self.eye = self.look - pv.turned + pv.along_now;
+            }
+            if pv.again > 0.0 && pv.again_span > 0.0 {
+                pv.again = (pv.again - 1.0 / 60.0).max(0.0);
+                let f = ease(pv.again / pv.again_span);
+                let o = (self.look - self.eye) * (1.0 - f) + pv.held * f;
+                self.look += pv.shift * f;
+                self.eye = self.look - o;
+            }
+        }
+        let d = self.look.distance(self.eye);
+        let keep = d0 * 0.6;
+        if d < keep {
+            self.eye = if d > 1.0 { self.look - (self.look - self.eye) * (keep / d) } else { eye0 };
+        }
+        self.sanity(t);
     }
 
     /// The camera too near its target, or lost: put back 200 cm behind and
@@ -268,6 +618,31 @@ impl Chase {
         // `0x1625D8`: the camera's velocity.
         let vel = self.vel.step(t, &p.smooth);
         let speed = vel.length();
+
+        // `0x162A90`: on leaving the ground, a launch off a near-vertical
+        // wall rising at over 0.85 of the speed asks for the quarter-pipe
+        // pivot, and after more than 30 ticks on the ground the takeoff
+        // countdown starts (15).
+        self.ticks += 1;
+        if !air {
+            if self.in_air {
+                self.in_air = false;
+                self.pivot.on = false;
+                self.pivot.ready = false;
+            }
+        } else {
+            if !self.in_air {
+                if speed > 0.0 && vel.z / speed > 0.85 && t.prev_normal.z < 0.1 {
+                    self.pivot.time = 0.0;
+                    self.pivot.on = true;
+                }
+                self.in_air = true;
+                if !self.bumps.landing && self.ticks - self.last_air > 30 {
+                    self.bumps.countdown = 15;
+                }
+            }
+            self.last_air = self.ticks;
+        }
 
         // `0x162BF0`: the look-at starts at the hips.
         self.look = t.hips;
@@ -361,13 +736,8 @@ impl Chase {
         self.look.z += self.look_height;
         self.sanity(t);
 
-        // `0x163668` (its takeoff and landing bumps not ported): never
-        // nearer than 50 cm.
-        let d = self.look.distance(self.eye);
-        if d < 50.0 {
-            self.eye = self.look - (self.look - self.eye).normalize_or(dir) * 50.0;
-        }
-        self.sanity(t);
+        self.bump(t, air);
+        self.pivot(t, vel);
 
         // `0x164710`: on a rail, drawn toward the line behind, raised.
         let r = &p.rail;
@@ -891,7 +1261,7 @@ mod tests {
     }
 
     fn riding(at: Vec3, speed: f32) -> Target {
-        Target { hips: at + Vec3::Z * 90.0, root: at, vel: Vec3::X * speed, forward: Vec3::X, prev_normal: Vec3::Z, mode: Mode::Ground, boost: 0.0, crouch: 0.0, surface: 0, tangent: Vec3::ZERO }
+        Target { hips: at + Vec3::Z * 90.0, root: at, vel: Vec3::X * speed, forward: Vec3::X, prev_normal: Vec3::Z, mode: Mode::Ground, boost: 0.0, crouch: 0.0, surface: 0, tangent: Vec3::ZERO, landing: None, landing_angle: 0.0, kick: 0.0, launch: Vec3::X }
     }
 
     fn ride(t: &mut Target, c: &mut Camera, w: &CollisionWorld, ticks: usize) {
@@ -1010,6 +1380,77 @@ mod tests {
         let mut tr = Triggers::new(&long, 2);
         assert_eq!(tr.step(Vec3::new(500.0, 0.0, 0.0)), []);
         assert_eq!(tr.step(Vec3::new(0.0, 500.0, 0.0)), [(0x3D, 1.0)]);
+    }
+
+    #[test]
+    fn splines_pass_through_their_points() {
+        let pts = [(0.0, 0.0), (0.5, 2.0), (1.5, -1.0), (2.0, 3.0)];
+        for slopes in [None, Some((0.0, 0.0))] {
+            let s = Spline::new(&pts, slopes);
+            for (x, y) in pts {
+                assert!((s.at(x) - y).abs() < 1e-4, "{slopes:?} {x}");
+            }
+        }
+        // Clamped: flat at the ends.
+        let s = Spline::new(&pts, Some((0.0, 0.0)));
+        assert!((s.at(1e-3) - s.at(0.0)).abs() < 1e-3);
+        // Natural: no curvature at the ends.
+        let s = Spline::new(&pts, None);
+        let curv = |x: f32| s.at(x + 1e-2) - 2.0 * s.at(x) + s.at(x - 1e-2);
+        assert!(curv(1e-2).abs() < 2e-3, "{}", curv(1e-2));
+    }
+
+    /// Your rider leaves flat snow at 10 m/s with a kick: the camera's
+    /// look-at dips below where it would be without one, then rises above.
+    #[test]
+    fn the_takeoff_bump_dips_then_rises() {
+        let w = flat_world();
+        let fly = |kick: f32| {
+            let mut t = riding(Vec3::ZERO, 1000.0);
+            let mut c = Camera::new(MID, &t);
+            ride(&mut t, &mut c, &w, 60);
+            t.mode = Mode::Air;
+            t.kick = kick;
+            let mut looks = Vec::new();
+            for _ in 0..240 {
+                t.hips += t.vel / 60.0;
+                t.root += t.vel / 60.0;
+                c.step(&t, &w);
+                looks.push(c.look.z);
+            }
+            looks
+        };
+        let (bumped, plain) = (fly(700.0), fly(0.0));
+        let diff = |i: usize| bumped[i] - plain[i];
+        assert!(diff(59) < -40.0, "{}", diff(59));
+        assert!(diff(209) > 60.0, "{}", diff(209));
+    }
+
+    /// Up a wall and off it: the camera turns round the rider to its side,
+    /// in the wall's plane and above, and comes back behind on the snow.
+    #[test]
+    fn the_quarter_pipe_pivot_swings_over() {
+        let w = flat_world();
+        let mut t = riding(Vec3::ZERO, 1000.0);
+        let mut c = Camera::new(MID, &t);
+        ride(&mut t, &mut c, &w, 60);
+        assert!(c.eye.x < t.hips.x - 200.0);
+        // Launched straight up off a wall facing −X.
+        t.mode = Mode::Air;
+        t.vel = Vec3::Z * 2500.0;
+        t.prev_normal = Vec3::NEG_X;
+        t.launch = Vec3::NEG_X;
+        t.kick = 700.0;
+        t.landing = Some(2.5);
+        for _ in 0..150 {
+            c.step(&t, &w);
+        }
+        let off = c.eye - t.hips;
+        assert!(off.y.abs() > 150.0 && off.x.abs() < 150.0 && off.z > 0.0, "{off:?}");
+        // Back on the snow riding +X: behind again after the 1.53 s back.
+        (t.mode, t.vel, t.prev_normal, t.landing) = (Mode::Ground, Vec3::X * 1000.0, Vec3::Z, None);
+        ride(&mut t, &mut c, &w, 120);
+        assert!(c.eye.x < t.hips.x - 200.0, "{:?} {:?}", c.eye, t.hips);
     }
 
     #[test]
