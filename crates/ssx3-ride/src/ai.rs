@@ -730,6 +730,13 @@ impl Brain {
         paths.get(self.path).map_or(Vec3::X, |p| p.line.direction(self.s))
     }
 
+    /// Within 50 cm of its path (`+0x4C8`) and of the nearest point's height
+    /// (`+0x498`): its body collision on the ground is skipped
+    /// (`ground_body_collide`).
+    pub fn near_path(&self, board: &Board) -> bool {
+        self.lateral < 50.0 && (self.nearest.z - board.pos.z).abs() < 50.0
+    }
+
     /// `ai_wants_reset` (`0x10D1A0`, from the riding and crash states'
     /// controls): ticks tumbling, or riding on the snow 10 m or more from
     /// its path (`+0x4C8`), count up (riding nearer, or in the air, clears

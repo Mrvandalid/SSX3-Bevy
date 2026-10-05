@@ -214,6 +214,10 @@ pub struct Board {
     pub launch: Vec3,
     /// A reset to the path under way (state 9, [`Board::reset_to_path`]).
     pub reset: Option<Reset>,
+    /// An AI rider within 50 cm of its path and of its height (`Rider+0x4C8`,
+    /// `+0x498`): the ground step's body collision passes it by
+    /// (`ground_body_collide`).
+    pub near_path: bool,
     /// Past the finish (`Rider+0x470` set by the race), and the finish
     /// state (10) once a riding state has given way to it.
     pub finished: bool,
@@ -532,6 +536,7 @@ impl Board {
             kick: 0.0,
             launch: Vec3::X,
             reset: None,
+            near_path: false,
             finished: false,
             finish: None,
             landing_clip: None,
@@ -1255,7 +1260,7 @@ impl Board {
             }
             self.vel = v;
             let target = self.pos + moved * dt;
-            let target = self.walls(world, target, t, &mut ev);
+            let target = if self.near_path { target } else { self.walls(world, target, t, &mut ev) };
             if self.grounded {
                 if !self.probe(world, target) {
                     self.grounded = false;

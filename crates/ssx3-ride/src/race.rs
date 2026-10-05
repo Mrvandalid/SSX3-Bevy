@@ -214,6 +214,10 @@ impl Race {
             let dt = DT * r.board.time_scale;
             // The direction the skating push heads along (`+0x4CC`): an AI
             // rider's path's, the player's the race line's.
+            r.board.near_path = match &r.control {
+                Control::Ai(brain) => brain.near_path(&r.board),
+                Control::Player => false,
+            };
             r.board.line_dir = Some(match &r.control {
                 Control::Ai(brain) => brain.path_dir(&self.course.ai),
                 Control::Player => self.course.line.direction(r.progress),
