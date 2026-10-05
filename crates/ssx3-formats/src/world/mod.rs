@@ -180,7 +180,7 @@ mod tests {
         // that breaks when touched: its own mesh, touch only).
         use super::script::Part;
         let scripts: std::collections::HashMap<_, _> = w.scripts.iter().map(|(l, s)| (*l, s)).collect();
-        let (mut checked, mut kind1, mut without) = (0, 0, std::collections::BTreeMap::new());
+        let (mut checked, mut kind1, mut kind3, mut without) = (0, 0, 0, std::collections::BTreeMap::new());
         for (l, inst) in &w.instances {
             let s = scripts[l];
             let Some(&e) = s.instance_entry.get(inst.id.1 as usize) else {
@@ -196,10 +196,28 @@ mod tests {
                 assert_eq!(c.meshes.len(), drawn, "instance {:?}", inst.id);
                 kind1 += 1;
             }
+            // Kind 3 likewise names a block with a sphere tree per object
+            // that has geometry.
+            if e.kind == 3 {
+                let c = &w.collision[&e.collision.unwrap()];
+                let drawn = model.objects.iter().filter(|o| !o.meshes.is_empty()).count();
+                assert_eq!((c.kind, c.trees.len()), (3, drawn), "instance {:?}", inst.id);
+                kind3 += 1;
+            }
             checked += 1;
         }
         // Five locations have one instance more than their script block lists.
-        assert!(checked > 41_000 && kind1 > 20_000 && without.values().sum::<i32>() == 5, "{checked} {kind1} {without:?}");
+        assert!(checked > 41_000 && kind1 > 20_000 && kind3 == 461 && without.values().sum::<i32>() == 5, "{checked} {kind1} {kind3} {without:?}");
+        // All 97 sphere-tree blocks: 300 trees, of 2 or 5 levels. A crash
+        // bag's (block (5, 17)) is one sphere, 1.36 m round a point off its
+        // model's origin, its centre of mass there too.
+        let trees: Vec<_> = w.collision.values().flat_map(|c| &c.trees).collect();
+        assert_eq!((w.collision.values().filter(|c| c.kind == 3).count(), trees.len()), (97, 300));
+        assert!(trees.iter().all(|t| matches!(t.levels.len(), 2 | 5) && t.levels.iter().enumerate().all(|(k, l)| l.stride == 8u32.pow(k as u32))));
+        let bag = &w.collision[&(5, 17)].trees[0];
+        assert!(bag.masks.len() == 9 && bag.masks.iter().all(|&m| m == 0));
+        assert!((bag.levels[0].radius - 135.87).abs() < 0.01 && (bag.centre[0] - 28.37).abs() < 0.01 && bag.com == bag.centre);
+        assert!((bag.inertia[0][0] - 7384.3).abs() < 0.1 && (bag.inertia[0][0] * bag.inverse[0][0] - 1.0).abs() < 1e-4);
         let car = &s8.entries[s8.instance_entry[1592] as usize];
         assert_eq!((car.kind, car.collision, car.parts.len()), (1, Some((8, 0x17)), 2));
         assert_eq!((car.parts[0].flags, car.parts[0].tag, car.parts[0].weight), (Part::SOLID | Part::TOUCH, None, 1e30));
