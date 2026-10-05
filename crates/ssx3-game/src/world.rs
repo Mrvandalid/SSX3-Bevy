@@ -616,7 +616,14 @@ fn step_scripts(scripts: Option<ResMut<WorldScripts>>, ride: Option<Res<crate::r
         for (loc, rt) in scripts.runtimes.iter().filter(|(_, rt)| !rt.anims.is_empty() || !rt.splines_moving.is_empty() || !rt.uv_scrolls.is_empty()) {
             let mut unported: Vec<_> = rt.unported.iter().map(|(k, n)| (*k, *n)).collect();
             unported.sort();
-            info!("location {loc} scripts: {} anim objects, {} on splines, {} scrolling; natives not ported (index, calls): {unported:?}", rt.anims.len(), rt.splines_moving.len(), rt.uv_scrolls.len());
+            info!(
+                "location {loc} scripts: {} objects, {} animating, {} on splines ({} copied), {} scrolling; natives not ported (index, calls): {unported:?}",
+                rt.objects.len(),
+                rt.anims.len(),
+                rt.spline_movers.len(),
+                rt.splines_moving.len(),
+                rt.uv_scrolls.len()
+            );
         }
     }
 }
@@ -640,6 +647,10 @@ fn apply_scripts(
         *t = Transform::from_matrix(axes * ssx3_script::world::object_matrix(track, time) * axes_inv);
     }
     for (inst, mut t) in &mut instances {
+        if let Some(m) = scripts.runtimes.get(&inst.location).and_then(|rt| rt.spline_matrix(inst.id)) {
+            *t = Transform::from_matrix(axes * game_matrix(&m) * axes_inv);
+            continue;
+        }
         let Some(list) = scripts.runtimes.get(&inst.location).and_then(|rt| rt.copies(inst.id)) else { continue };
         if let Some(first) = list.first() {
             *t = Transform::from_matrix(axes * game_matrix(first) * axes_inv);

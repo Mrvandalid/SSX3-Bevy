@@ -2,8 +2,15 @@
 //! run their event-1 scripts (`world_activate`, `instance_activate`), and the
 //! natives make world objects that move them. Spec: `docs/code/scripts.md`.
 //!
-//! Ported natives: 3 AnimObject (an instance's model animation, its time
-//! here), 20 MultiSplineModifier (copies of an instance run along a spline),
+//! Every instance has at most one world object (`instance+0x0C`); making
+//! one follows `0x2FAB60`: an instance holding a DeadNode, Fence or DeadFade
+//! keeps it, one of the same type restarts, any other is replaced (losing
+//! its modifiers). Modifiers need an object that takes them (vtable `+0x84`:
+//! Object and AnimObject do, Hide, DeadNode and RestoreNode don't).
+//!
+//! Ported natives: 0 Object, 3 AnimObject (an instance's model animation,
+//! its time here), 19 SplineModifier (an instance along a spline), 20
+//! MultiSplineModifier (copies of an instance run along a spline), 29 Hide,
 //! 21 UVScrollModifier (its textures scroll),
 //! 42, 43 and 108 (the game mode tests), 40 (mission state: none), 2 with
 //! parameter 1 = 1 (the instance's object released); 0 Object
@@ -206,6 +213,95 @@ impl UvScroll {
     }
 }
 
+/// A world object's type (`object+0x10`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectKind {
+    /// 0x11: a wrapper for scripting (native 0).
+    Object,
+    /// 1.
+    AnimObject,
+    /// 0x10, 6, 0x13 (natives 29, 2).
+    Hide,
+    DeadNode,
+    RestoreNode,
+}
+
+impl ObjectKind {
+    /// Whether modifiers attach to it (vtable `+0x84`).
+    fn takes_modifiers(self) -> bool {
+        matches!(self, ObjectKind::Object | ObjectKind::AnimObject)
+    }
+}
+
+/// A SplineModifier (`0x358F28`, ticked by `0x359160`, placed by
+/// `0x3592F8`): the instance along a spline at `speed` cm/s, accelerating
+/// by `accel` cm/s² for `accel_time` s; at an end it stops (end modes 0
+/// and 4), bounces (2) or wraps (else). Faced and turned as the
+/// [`MultiSpline`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct SplineMover {
+    pub spline: u32,
+    pub end_mode: i32,
+    pub facing: i32,
+    pub angle: f32,
+    pub speed: f32,
+    pub accel: f32,
+    pub accel_time: f32,
+    pub s: f32,
+    pub length: f32,
+    pub moving: bool,
+    pub stopped: bool,
+}
+
+impl SplineMover {
+    pub fn tick(&mut self) {
+        if self.accel_time > 0.0 {
+            self.accel_time -= TICK;
+            self.speed += self.accel * TICK;
+        }
+        if !self.moving || self.stopped {
+            return;
+        }
+        let s = self.s + self.speed * TICK;
+        self.s = s;
+        if s < 0.0 {
+            match self.end_mode {
+                2 => {
+                    self.speed = -self.speed;
+                    self.s = -s;
+                }
+                0 | 4 => {
+                    self.s = 0.0;
+                    self.stopped = true;
+                    self.speed = -self.speed;
+                    self.moving = false;
+                }
+                _ => self.s = s + self.length,
+            }
+        } else if s >= self.length {
+            match self.end_mode {
+                // The game backs off its ends by 0.1 cm (`gp−0x2A64`…).
+                0 | 4 => {
+                    self.moving = false;
+                    self.s = self.length - 0.1;
+                    self.stopped = true;
+                    self.speed = -self.speed;
+                }
+                2 => {
+                    self.speed = -self.speed;
+                    self.s = self.length - 0.1;
+                }
+                _ => self.s = s - self.length,
+            }
+        }
+    }
+
+    pub fn matrix(&self, spline: &Spline) -> Option<[[f32; 4]; 4]> {
+        let one = MultiSpline { spline: self.spline, count: 1, facing: self.facing, angle: self.angle, speed: 0.0, s: self.s, length: self.length };
+        one.matrices(spline).into_iter().next()
+    }
+}
+
 /// One location's scripts, running.
 pub struct Runtime {
     pub location: u8,
@@ -225,6 +321,9 @@ pub struct Runtime {
     pub anims: HashMap<u32, AnimObject>,
     pub splines_moving: HashMap<u32, MultiSpline>,
     pub uv_scrolls: HashMap<u32, UvScroll>,
+    pub spline_movers: HashMap<u32, SplineMover>,
+    /// Each instance's world object.
+    pub objects: HashMap<u32, ObjectKind>,
     /// Calls to natives not ported yet, by index.
     pub unported: HashMap<u8, usize>,
     /// The game mode bytes the mode tests read (`0x535610`–`0x535612`):
@@ -262,6 +361,8 @@ impl Runtime {
             anims: HashMap::new(),
             splines_moving: HashMap::new(),
             uv_scrolls: HashMap::new(),
+            spline_movers: HashMap::new(),
+            objects: HashMap::new(),
             unported: HashMap::new(),
             modes: [0, 1, 0],
             rng: 0x1234_5678,
@@ -317,6 +418,41 @@ impl Runtime {
         for u in self.uv_scrolls.values_mut() {
             u.tick();
         }
+        for m in self.spline_movers.values_mut() {
+            m.tick();
+        }
+    }
+
+    /// An instance's matrix on its SplineModifier, if it has one.
+    pub fn spline_matrix(&self, instance: u32) -> Option<[[f32; 4]; 4]> {
+        let m = self.spline_movers.get(&instance)?;
+        m.matrix(self.splines.get(&m.spline)?)
+    }
+
+    /// Makes `kind` the instance's object (`0x2FAB60`): kept if it holds a
+    /// DeadNode (or a Fence or DeadFade, not ported); restarted if the same
+    /// type (true, nothing new); else the old one goes with its modifiers.
+    /// Returns whether a new object is to be made.
+    fn make_object(&mut self, id: u32, kind: ObjectKind) -> bool {
+        match self.objects.get(&id) {
+            Some(ObjectKind::DeadNode) => false,
+            Some(&k) if k == kind => {
+                if let Some(a) = self.anims.get_mut(&id) {
+                    (a.time, a.done) = (a.start, false);
+                }
+                false
+            }
+            _ => {
+                self.release(id);
+                self.objects.insert(id, kind);
+                true
+            }
+        }
+    }
+
+    /// Whether the instance's object takes modifiers.
+    fn modifiable(&self, id: u32) -> bool {
+        self.objects.get(&id).is_some_and(|k| k.takes_modifiers())
     }
 
     /// An instance's texture offset, if its textures scroll.
@@ -342,8 +478,10 @@ impl Runtime {
     /// An instance's object released (native 2, `0x2FBFE8`, parameter 1 =
     /// 1): what it was doing stops and its flags go back to its entry's.
     fn release(&mut self, id: u32) {
+        self.objects.remove(&id);
         self.anims.remove(&id);
         self.splines_moving.remove(&id);
+        self.spline_movers.remove(&id);
         self.uv_scrolls.remove(&id);
     }
 
@@ -420,8 +558,80 @@ fn i(p: &[Value], k: usize) -> i32 {
 impl Host for Runtime {
     fn native(&mut self, index: u8, args: &[Arg]) -> Value {
         match index {
-            // Object (`0x2FBDF8`): a wrapper for scripting; nothing to see.
-            0 => {}
+            // Object (`0x2FBDF8`): a wrapper for scripting, to take modifiers.
+            0 => {
+                if let Some(id) = self.target(args) {
+                    self.make_object(id, ObjectKind::Object);
+                }
+            }
+            // Hide (`0x2FF878`): unless it already holds a Hide or a
+            // DeadNode, its object goes and a Hide takes its place (collision
+            // off; what it does to the drawing isn't read).
+            29 => {
+                if let Some(id) = self.target(args)
+                    && !matches!(self.objects.get(&id), Some(ObjectKind::Hide | ObjectKind::DeadNode))
+                {
+                    self.release(id);
+                    self.objects.insert(id, ObjectKind::Hide);
+                }
+            }
+            // SplineModifier (`0x2FDBF8`; defaults `0x4FB178`): 1 the spline
+            // (required), 2 the end mode (1), 3 the facing (3), 4 the speed
+            // (km/h; 20), 5 a turn (degrees), 6 a position to start at, 7 a
+            // random spread on it, 8 moving (1), 9 an acceleration (m/s²)
+            // and 10 for how long (s).
+            19 => {
+                let p = params(
+                    &[
+                        Value::Int(-1),
+                        Value::Int(-1),
+                        Value::Int(1),
+                        Value::Int(3),
+                        Value::Float(20.0),
+                        Value::Float(0.0),
+                        Value::Float(0.0),
+                        Value::Float(0.0),
+                        Value::Int(1),
+                        Value::Float(0.0),
+                        Value::Float(0.0),
+                    ],
+                    args,
+                );
+                let spline_id = i(&p, 1);
+                if spline_id != -1
+                    && let Some(id) = self.target(args)
+                    && self.modifiable(id)
+                {
+                    let (loc, rid) = object_id(spline_id as u32);
+                    if loc == self.location
+                        && let Some(length) = self.splines.get(&rid).map(Spline::length)
+                    {
+                        let speed = f(&p, 4) * 27.777_78;
+                        let mut s = if speed >= 0.0 { 0.0 } else { length };
+                        if f(&p, 6) != 0.0 {
+                            s = f(&p, 6);
+                        }
+                        s += self.random(-1.0, 1.0) * f(&p, 7);
+                        if !(0.0..=length).contains(&s) {
+                            s = 0.0;
+                        }
+                        let m = SplineMover {
+                            spline: rid,
+                            end_mode: i(&p, 2),
+                            facing: i(&p, 3),
+                            angle: f(&p, 5).to_radians(),
+                            speed,
+                            accel: f(&p, 9) * 100.0,
+                            accel_time: f(&p, 10),
+                            s,
+                            length,
+                            moving: i(&p, 8) != 0,
+                            stopped: false,
+                        };
+                        self.spline_movers.insert(id, m);
+                    }
+                }
+            }
             // AnimObject (`0x2FB9E0`; defaults `0x4FAE98`): 1 the mode (1),
             // 2 backwards if 1, 3 and 4 start and end (frames, −1: the
             // animation's), 5 and 6 the rate (frames a second; a random one
@@ -434,6 +644,7 @@ impl Host for Runtime {
                 );
                 if let Some(id) = self.target(args)
                     && let Some(&k) = self.index.get(&id)
+                    && self.make_object(id, ObjectKind::AnimObject)
                 {
                     let info = &self.instances[k];
                     let start = if f(&p, 3) >= 0.0 { f(&p, 3) / 30.0 } else { info.anim_start };
@@ -474,6 +685,7 @@ impl Host for Runtime {
                 let spline_id = i(&p, 1);
                 if spline_id != -1
                     && let Some(id) = self.target(args)
+                    && self.modifiable(id)
                 {
                     let (loc, rid) = object_id(spline_id as u32);
                     if loc == self.location
@@ -502,7 +714,9 @@ impl Host for Runtime {
                     &[Value::Int(-1), Value::Int(5), Value::Float(0.0), Value::Float(0.0), tick.clone(), tick, Value::Float(1.0), Value::Float(0.0)],
                     args,
                 );
-                if let Some(id) = self.target(args) {
+                if let Some(id) = self.target(args)
+                    && self.modifiable(id)
+                {
                     let u = UvScroll { mode: i(&p, 1), offset: [f(&p, 2), f(&p, 3)], speed: [f(&p, 4), f(&p, 5)], on: f(&p, 6), off: f(&p, 7), timer: 0.0, running: true };
                     self.uv_scrolls.insert(id, u);
                 }
@@ -524,13 +738,25 @@ impl Host for Runtime {
             // kinds 0xF and 0x13 (the statistics' unlocks); none here.
             40 => return Value::Int(0),
             // An instance's state (`0x2FC148` → `0x2FBFE8`): parameter 1 = 1
-            // releases its object; 0 (a DeadNode) and 3 (a RestoreNode) only
-            // change its collision and drawing flags (not ported).
+            // releases its object (its flags back to its entry's); 0 makes a
+            // DeadNode and 3 a RestoreNode in its place (unless it holds a
+            // DeadNode, or for 3 a RestoreNode), collision off.
             2 => {
                 let mode = args.iter().find(|a| a.tag == 1).and_then(|a| a.value.as_int()).unwrap_or(-1);
-                match (mode, self.target(args)) {
-                    (1, Some(id)) => self.release(id),
-                    _ => *self.unported.entry(index).or_default() += 1,
+                if let Some(id) = self.target(args) {
+                    let held = self.objects.get(&id).copied();
+                    match mode {
+                        1 if held != Some(ObjectKind::DeadNode) => self.release(id),
+                        0 if held != Some(ObjectKind::DeadNode) => {
+                            self.release(id);
+                            self.objects.insert(id, ObjectKind::DeadNode);
+                        }
+                        3 if !matches!(held, Some(ObjectKind::DeadNode | ObjectKind::RestoreNode)) => {
+                            self.release(id);
+                            self.objects.insert(id, ObjectKind::RestoreNode);
+                        }
+                        _ => {}
+                    }
                 }
             }
             // Sounds: nothing yet.
