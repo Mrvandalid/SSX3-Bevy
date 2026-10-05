@@ -54,7 +54,9 @@ The object behind each rider (player and AI); the physics record (`docs/tuning/b
 | +0x940, +0x970, +0x9A0 | flags from the model's part list (which accessory slots are filled) |
 | +0x950…+0x9CC | negated bind translations of the head, middlespine and hips, at two moments of setup |
 | +0xAA0 | the `RiderSphereTree` (`rider_setup` state 6, `0x3293D8`/`0x329490`): ten collision spheres on the posed bones, by name: `lowerspine` 25 cm, `head` 20, `bicepleft`, `forearmleft`, `bicepright`, `forearmright` 15 each, `thighleft` 25, `shinleft` 20, `thighright` 25, `shinright` 20; the tree's bound 92 × the rider's size. The port has one sphere (35 cm, 90 cm up): its physics has no pose |
-| +0xAA8 | the IK object (set up by `0x374820`) |
+| +0xAA4 | the shadow drawn this frame (cleared each frame, `0x120F40`) |
+| +0xAA8 | the **shadow** object (`shadow_set_bones`, `0x374820`; not an IK object) |
+| +0xB18 | visible in a view this frame (`0x122290`): the shadow is drawn |
 
 ## Functions
 
@@ -89,5 +91,8 @@ The object behind each rider (player and AI); the physics record (`docs/tuning/b
 | `0x31BBF0` | — | read (by use) | asin. `0x31B918` gives sin and cos of an angle (used with half angles to build quaternions). |
 | `0x310970` | — | skim | A bone's index by name in a part (`model, part, name`). |
 | `0x310A10` | — | skim | A bone mask (u64) from a comma-separated list of names. |
-| `0x374820` | — | to read | IK setup: `(ik, head, handleft, handright, footleft, footright, hips)`. |
-| `0x3754D0` | — | to read | Called in setup state 5 on the IK object. |
+| `0x374820` | `shadow_set_bones` | read | The rider's shadow (`Rider+0xAA8`): the bones that bound it, `(shadow, head, handleft, handright, footleft, footright, hips)` (bones 5, 10, 15, 18, 21, 0). |
+| `0x3754D0` | `shadow_alloc_texture` | read | Setup state 5: the shadow's render target, 128 × 128 (`+0x174`, `+0x178`; the renderer's vtable `+0x1A4`, format 2) into `+0x170`. |
+| `0x1225F0`, `0x122898` | `rider_shadow` | read | **The rider's shadow**, each frame the rider is visible (`+0xB18`), once (`+0xAA4`): `shadow_frame` from the feet's midpoint (bones `+0x918`, `+0x8E8`), the up hint `Rider+0x1C0` and the light straight down (0, 0, −1); the rider's model drawn into the shadow texture through the light's matrix with a flat colour (`0x310670(model, 3, …)`: (1, v, v, v) with v = 0 in physics mode 0, on the ground, else 0.3 (`gp−0x78C0`), and (1, 0.3, 0.3, 0.3)); then `shadow_submit`. |
+| `0x374840` | `shadow_frame` | read | The light's frame: the unit light direction and up hint, an orthonormal basis, the six bones projected into it, their bounds widened by 70 cm a side (about 160 × 200 cm standing), an orthographic projection to the render target and one to texture space (0–1). |
+| `0x3753D0` | `shadow_submit` | read | Hands the renderer (vtable `+0x21C`) the centre, the texture matrix (`+0x90`), the projection (`+0xD0`) and the texture, to project on to the world below. |
