@@ -18,6 +18,7 @@
 //! (a spline made a rail that moves with the object), 6 AnimTeeter (an
 //! animation that riders on its rails tip), 90 MagnetModifier (pulled to
 //! the player who touches it), 12 Flag (its quad waves, [`crate::flag`]),
+//! 16, 25 and 26 (particle emitters, [`crate::particle`]),
 //! 42, 43 and 108 (the game mode tests), 40 (mission state: none), 2 with
 //! parameter 1 = 1 (the instance's object released); 0 Object
 //! makes a scripting wrapper with no visible effect, and the sound natives
@@ -331,18 +332,20 @@ pub enum ObjectKind {
     AnimTeeter,
     /// 10 (native 12).
     Flag,
+    /// 0xD (natives 16, 25): a wrapper carrying a particle emitter.
+    Particle,
 }
 
 impl ObjectKind {
     /// Whether modifiers attach to it (vtable `+0x84`).
     fn takes_modifiers(self) -> bool {
-        matches!(self, ObjectKind::Object | ObjectKind::AnimObject | ObjectKind::AnimTeeter)
+        matches!(self, ObjectKind::Object | ObjectKind::AnimObject | ObjectKind::AnimTeeter | ObjectKind::Particle)
     }
 
     /// Whether the instance holding it collides: Hide, DeadNode and
     /// RestoreNode clear its flags 0x60 (and 2, probably the drawing).
     pub fn collides(self) -> bool {
-        matches!(self, ObjectKind::Object | ObjectKind::AnimObject | ObjectKind::AnimTeeter | ObjectKind::Flag)
+        matches!(self, ObjectKind::Object | ObjectKind::AnimObject | ObjectKind::AnimTeeter | ObjectKind::Flag | ObjectKind::Particle)
     }
 }
 
@@ -641,6 +644,8 @@ pub struct Runtime {
     /// the model its grid comes from (its first flag's), and the instances
     /// that draw it.
     pub flags: Vec<FlagGroup>,
+    /// The particle emitters, by instance.
+    pub emitters: Vec<(u32, crate::particle::Emitter)>,
     /// The flags' wind (Peak 1's unless set: which peak a location is on
     /// isn't read).
     pub wind: Wind,
@@ -716,6 +721,7 @@ impl Runtime {
             teeters: HashMap::new(),
             magnets: HashMap::new(),
             flags: Vec::new(),
+            emitters: Vec::new(),
             wind: Wind::for_peak(1),
             riders: Vec::new(),
             cooldowns: HashMap::new(),
@@ -802,6 +808,10 @@ impl Runtime {
         for g in &mut self.flags {
             g.flag.tick(self.wind.now);
         }
+        for (_, e) in &mut self.emitters {
+            e.tick(TICK);
+        }
+        self.emitters.retain(|(_, e)| !e.done());
         self.cooldowns.retain(|_, t| {
             *t -= 1;
             *t > 0
@@ -987,6 +997,7 @@ impl Runtime {
         self.rail_mods.remove(&id);
         self.teeters.remove(&id);
         self.magnets.remove(&id);
+        self.emitters.retain(|(i, _)| *i != id);
     }
 
     /// A rider touched `id` (event 2: `rider_step_touch_and_tick`, `0x121818`,
@@ -1448,6 +1459,40 @@ impl Host for Runtime {
                     if loc == self.location && !list.iter().any(|(r, _)| *r == rid) {
                         list.push((rid, i(&p, 2)));
                     }
+                }
+            }
+            // Particles (`0x2FD148` 16, `0x2FE568` 25, `0x2FEBC0` 26): a
+            // record of 56 words by tag (word 54 the instance, else the
+            // current one; the life's spread at most the life). 16 makes a
+            // Particle object to carry the emitter (not over a DeadNode),
+            // 25 puts it on the instance's object if that takes modifiers
+            // (else a Particle object; in game mode 2 only near a rider), 26
+            // likewise (its own modifier; not read further).
+            16 | 25 | 26 => {
+                let mut w = crate::particle::default_words();
+                for a in args {
+                    if let (Some(slot), Some(v)) = (w.get_mut(usize::from(a.tag)), a.value.as_float()) {
+                        *slot = v;
+                    }
+                }
+                if w[5] < w[7] {
+                    w[7] = w[5];
+                }
+                let target = if w[54] == -1.0 {
+                    self.current
+                } else {
+                    let (loc, id) = object_id(w[54] as i32 as u32);
+                    (loc == self.location).then_some(id)
+                };
+                if let Some(id) = target
+                    && let Some(&k) = self.index.get(&id)
+                    && self.objects.get(&id) != Some(&ObjectKind::DeadNode)
+                {
+                    let frame = self.poses(id).and_then(|p| p.first().copied()).unwrap_or_else(|| Mat4::from_cols_array_2d(&self.instances[k].matrix));
+                    let frame = Mat4::from_cols(frame.x_axis.normalize_or_zero(), frame.y_axis.normalize_or_zero(), frame.z_axis.normalize_or_zero(), frame.w_axis);
+                    let seed = self.random(0.0, 1.0).to_bits();
+                    self.emitters.push((id, crate::particle::Emitter::new(crate::particle::ParticleParams::from_words(&w), frame, seed)));
+                    self.objects.entry(id).or_insert(ObjectKind::Particle);
                 }
             }
             // Flag (`0x2FC6F0` → `0x34A8A0`; defaults `0x4FAF40`, read by

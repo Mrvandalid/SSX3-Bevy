@@ -24,7 +24,7 @@ impl Plugin for WorldPlugin {
             .init_gizmo_group::<crate::rider::SkeletonGizmos>()
             .add_systems(Startup, (load, configure_gizmos, crate::rider::configure_skeleton_gizmos))
             .add_systems(FixedUpdate, step_scripts)
-            .add_systems(Update, (toggle_lines, draw_lines, screenshot, apply_scripts, hide_scripted, shatter, wave_flags, scroll_textures, crate::rider::toggle_skeleton, crate::rider::draw_skeleton, crate::rider::animate));
+            .add_systems(Update, (toggle_lines, draw_lines, screenshot, apply_scripts, hide_scripted, shatter, wave_flags, draw_particles, scroll_textures, crate::rider::toggle_skeleton, crate::rider::draw_skeleton, crate::rider::animate));
     }
 }
 
@@ -630,12 +630,15 @@ fn step_scripts(scripts: Option<ResMut<WorldScripts>>, ride: Option<Res<crate::r
             let mut unported: Vec<_> = rt.unported.iter().map(|(k, n)| (*k, *n)).collect();
             unported.sort();
             info!(
-                "location {loc} scripts: {} objects, {} animating, {} on splines ({} copied), {} scrolling; natives not ported (index, calls): {unported:?}",
+                "location {loc} scripts: {} objects, {} animating, {} on splines ({} copied), {} scrolling, {} flag groups, {} emitters ({} particles); natives not ported (index, calls): {unported:?}",
                 rt.objects.len(),
                 rt.anims.len(),
                 rt.spline_movers.len(),
                 rt.splines_moving.len(),
-                rt.uv_scrolls.len()
+                rt.uv_scrolls.len(),
+                rt.flags.len(),
+                rt.emitters.len(),
+                rt.emitters.iter().map(|(_, e)| e.particles().len()).sum::<usize>()
             );
         }
     }
@@ -676,6 +679,118 @@ fn shatter(scripts: Option<Res<WorldScripts>>, mut instances: Query<(&ScriptInst
         }
     }
 }
+
+/// The particle textures (`data/textures/particle.ssh`) by name, and a
+/// material per texture and blend.
+#[derive(Resource, Default)]
+struct ParticleArt {
+    textures: std::collections::HashMap<String, Handle<Image>>,
+    materials: std::collections::HashMap<(u32, bool), Handle<StandardMaterial>>,
+}
+
+/// An emitter's particles, drawn as quads facing the camera.
+#[derive(Component)]
+struct ParticleCloud;
+
+/// Loads `particle.ssh` once.
+fn particle_art(args: &Args, images: &mut Assets<Image>) -> ParticleArt {
+    let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
+    let mut art = ParticleArt::default();
+    let Ok(data) = std::fs::read(extracted.join("DATA/TEXTURES/PARTICLE.SSH")) else { return art };
+    for img in ssx3_formats::ssh::decode(&data).unwrap_or_default() {
+        let image = Image::new(
+            Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 },
+            TextureDimension::D2,
+            img.rgba.clone(),
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::RENDER_WORLD,
+        );
+        art.textures.insert(img.short_name.clone(), images.add(image));
+    }
+    art
+}
+
+/// The emitters' particles (`ssx3_script::particle`): one mesh per emitter,
+/// rebuilt each frame as quads facing the camera, coloured per particle.
+#[allow(clippy::too_many_arguments)]
+fn draw_particles(
+    mut commands: Commands,
+    args: Res<Args>,
+    scripts: Option<Res<WorldScripts>>,
+    cameras: Query<&GlobalTransform, With<Camera3d>>,
+    mut clouds: Query<(Entity, &mut Mesh3d, &ParticleCloudKey), With<ParticleCloud>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+    mut art: Local<Option<ParticleArt>>,
+) {
+    let Some(scripts) = scripts else { return };
+    let Some(camera) = cameras.iter().next() else { return };
+    let art = art.get_or_insert_with(|| particle_art(&args, &mut images));
+    let (right, up) = (camera.right().as_vec3(), camera.up().as_vec3());
+    let axes = axes();
+    let mut have: std::collections::HashMap<ParticleCloudKey, (Entity, Handle<Mesh>)> = clouds.iter_mut().map(|(e, m, k)| (*k, (e, m.0.clone()))).collect();
+    for (loc, rt) in &scripts.scripts.runtimes {
+        for (_, e) in &rt.emitters {
+            let key = ParticleCloudKey(*loc, e.seed);
+            let ps = e.particles();
+            let mut pos = Vec::with_capacity(ps.len() * 4);
+            let mut col = Vec::with_capacity(ps.len() * 4);
+            let mut uv = Vec::with_capacity(ps.len() * 4);
+            let mut idx = Vec::with_capacity(ps.len() * 6);
+            for p in &ps {
+                let c = axes.transform_point3(p.pos);
+                let h = p.size * 0.005;
+                let base = pos.len() as u32;
+                for (dx, dy, u, v) in [(-1.0, -1.0, 0.0, 1.0), (1.0, -1.0, 1.0, 1.0), (1.0, 1.0, 1.0, 0.0), (-1.0, 1.0, 0.0, 0.0)] {
+                    pos.push((c + right * (dx * h) + up * (dy * h)).to_array());
+                    col.push(p.colour.to_array());
+                    uv.push([u, v]);
+                }
+                idx.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+            }
+            let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
+            mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; idx.len() / 6 * 4]);
+            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
+            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, col);
+            mesh.insert_indices(Indices::U32(idx));
+            match have.remove(&key) {
+                Some((_, h)) => {
+                    if let Some(mut m) = meshes.get_mut(&h) {
+                        *m = mesh;
+                    }
+                }
+                None => {
+                    let additive = e.params.blend == 0;
+                    let material = art
+                        .materials
+                        .entry((e.params.texture, additive))
+                        .or_insert_with(|| {
+                            let name = ssx3_script::particle::TEXTURES.get(e.params.texture as usize).copied().unwrap_or("part");
+                            materials.add(StandardMaterial {
+                                base_color_texture: art.textures.get(name).cloned(),
+                                alpha_mode: if additive { AlphaMode::Add } else { AlphaMode::Blend },
+                                unlit: true,
+                                cull_mode: None,
+                                double_sided: true,
+                                ..default()
+                            })
+                        })
+                        .clone();
+                    commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(material), Transform::IDENTITY, Visibility::default(), ParticleCloud, key));
+                }
+            }
+        }
+    }
+    for (_, (e, _)) in have {
+        commands.entity(e).despawn();
+    }
+}
+
+/// Which emitter a cloud draws: its location and seed.
+#[derive(Component, Clone, Copy, PartialEq, Eq, Hash)]
+struct ParticleCloudKey(u8, u32);
 
 /// A flag group's waving grid, drawn by each of its instances in place of
 /// its quad (`ssx3_script::flag`).
