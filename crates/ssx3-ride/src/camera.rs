@@ -1,10 +1,14 @@
-//! The chase camera (`docs/code/camera.md`): the game's default chase
-//! algorithms (DEFAULT_2/3/4, the Near, Mid and Far cameras; Mid is the
-//! default, id 0x3D) run once a tick on a target, the rider's hips, then the
-//! camera object keeps the camera clear of the ground (`0x15EE70`). Game
-//! space throughout: cm, Z up.
+//! The camera (`docs/code/camera.md`): the chase controller's stack of
+//! camera algorithms ([`Camera`]), blended by weight: the chase algorithms
+//! (DEFAULT_2/3/4, the Near, Mid and Far cameras; Mid, id 0x3D, is what a
+//! race starts with) and SPOKE (0x42, for handplants and a few course
+//! triggers), each run once a tick on a target, the rider's hips; then the
+//! camera object keeps the camera clear of the ground (`0x15EE70`). The
+//! course's camera triggers ([`Triggers`]) switch algorithms in places.
+//! Game space throughout: cm, Z up.
 
-use glam::Vec3;
+use glam::{Mat3, Vec3};
+use ssx3_formats::world::camtrig;
 
 use crate::collide::CollisionWorld;
 
@@ -23,13 +27,15 @@ pub enum Mode {
 
 
 /// What the camera reads of its target (`RiderCameraTarget`, vtable
-/// `0x45B3C8`): the hips bone's position (`0x11FF48`), the velocity, the
-/// forward (`Rider+0x1B0`), the previous ground normal (`+0x380`), the
-/// physics mode, the boost (`+0x2FC`), the crouch (`+0x220`) and the surface
-/// (`+0x438`).
+/// `0x45B3C8`): the hips bone's position (`0x11FF48`), the root (the
+/// movement object's position), the velocity, the forward (`Rider+0x1B0`),
+/// the previous ground normal (`+0x380`), the physics mode, the boost
+/// (`+0x2FC`), the crouch (`+0x220`), the surface (`+0x438`) and, in a
+/// stall's arc, the spot's tangent (`machine+0x130`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Target {
     pub hips: Vec3,
+    pub root: Vec3,
     pub vel: Vec3,
     pub forward: Vec3,
     pub prev_normal: Vec3,
@@ -37,12 +43,24 @@ pub struct Target {
     pub boost: f32,
     pub crouch: f32,
     pub surface: u16,
+    pub tangent: Vec3,
+}
+
+/// The renderer's vertical field of view (full angle, rad) for the
+/// camera's `fov`. The projection (`0x376798`) scales by
+/// (width / 2) / tan(fov), so `fov` is the horizontal half-angle, and by
+/// 4/3 more vertically for the 4:3 picture: the vertical half-angle is
+/// atan(0.75 tan(fov)). Mid's 0.754 is 86° across, 70° high.
+pub fn vertical_fov(fov: f32) -> f32 {
+    2.0 * (0.75 * fov.tan()).atan()
 }
 
 /// One chase algorithm's numbers (its method `+0x28`, e.g. `0x176E80` for
 /// DEFAULT_3), by the stage that takes them.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Params {
+    /// The algorithm's id (0x3C, 0x3D, 0x3E).
+    pub id: u32,
     /// `0x1625D8`: the horizontal velocity's smoothing, k from p1 to p2 as
     /// the travel's |z| goes from p3 to p4 (p5–p8 on powder and surface 13).
     pub smooth: [f32; 8],
@@ -71,6 +89,7 @@ const SMOOTH: [f32; 8] = [0.271_361, 0.9, 0.294_207, 0.851_393, 0.85, 0.97, 0.1,
 
 /// DEFAULT_2 (id 0x3C, `0x176B80`): the Near camera.
 pub const NEAR: Params = Params {
+    id: 0x3C,
     smooth: SMOOTH,
     dist: [222.846, 5.9164, 76.6866, 5.25, 1.766_84, 0.923_978, 0.907_415],
     height: [5.748_74, 27.035, 8.820_35, 7.998_48, 0.978_392],
@@ -82,6 +101,7 @@ pub const NEAR: Params = Params {
 
 /// DEFAULT_3 (id 0x3D, `0x176E80`): the Mid camera, the default.
 pub const MID: Params = Params {
+    id: 0x3D,
     smooth: SMOOTH,
     dist: [300.925, 11.5498, 76.6866, 10.7552, 1.766_84, 0.923_978, 0.907_415],
     height: [11.6788, 31.2256, 11.3924, 9.334_69, 0.978_392],
@@ -93,6 +113,7 @@ pub const MID: Params = Params {
 
 /// DEFAULT_4 (id 0x3E, `0x177180`): the Far camera.
 pub const FAR: Params = Params {
+    id: 0x3E,
     smooth: SMOOTH,
     dist: [505.798, 11.5498, 76.6866, 11.3819, 1.766_84, 0.923_978, 0.907_415],
     height: [13.0212, 98.8478, 12.2936, 13.0583, 0.978_392],
@@ -105,20 +126,53 @@ pub const FAR: Params = Params {
 /// The travel-direction filter's coefficients (`+0x380`, `+0x384`, `+0x388`).
 const FILTER: [f32; 3] = [0.011_394_5, 0.0, 0.001_278_51];
 
-/// The chase camera: the algorithm's state (its object, 0x390 bytes) and
-/// the camera object's ground clearance.
+/// Stage 1 (`0x1625D8`, each algorithm's frame set-up): the camera's
+/// velocity, from the last velocity worth keeping (`+0x1B0`) and the
+/// smoothed horizontal velocity (`+0x100`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Velocity {
+    saved: Vec3,
+    flat: Vec3,
+}
+
+impl Velocity {
+    fn new(t: &Target) -> Self {
+        Velocity { saved: t.forward, flat: Vec3::new(t.vel.x, t.vel.y, 0.0) }
+    }
+
+    /// The velocity kept above 27.8 cm/s; its horizontal part smoothed,
+    /// harder the steeper the travel (and on powder by other numbers); with
+    /// the vertical part, the camera's velocity.
+    fn step(&mut self, t: &Target, s: &[f32; 8]) -> Vec3 {
+        let mut v = t.vel;
+        if v.length() < 27.777_8 {
+            v = self.saved;
+        }
+        self.saved = v;
+        let mut flat = Vec3::new(v.x, v.y, 0.0);
+        let rise = Vec3::new(0.0, 0.0, v.z);
+        let vdir = v.normalize_or_zero();
+        let (k0, k1, z0, z1) = if matches!(t.surface, 2 | 3 | 13) { (s[4], s[5], s[6], s[7]) } else { (s[0], s[1], s[2], s[3]) };
+        let tz = ((vdir.z.abs() - z0) / (z1 - z0)).clamp(0.0, 1.0);
+        let k = k0 + (k1 - k0) * tz;
+        if t.mode == Mode::Air && flat.length() < 27.777_8 {
+            flat = self.flat;
+        }
+        self.flat = self.flat * k + flat * (1.0 - k);
+        self.flat + rise
+    }
+}
+
+/// A chase algorithm (DEFAULT_2/3/4): its state (its object, 0x390 bytes).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Chase {
     pub params: Params,
-    /// The camera (`+0x40`), the point it looks at (`+0x20`), the vertical
-    /// field of view (rad, `+0x00`).
+    /// The camera (`+0x40`), the point it looks at (`+0x20`), the field of
+    /// view (the horizontal half-angle, rad, `+0x00`; [`vertical_fov`]).
     pub eye: Vec3,
     pub look: Vec3,
     pub fov: f32,
-    /// The last velocity worth keeping (`+0x1B0`) and the smoothed
-    /// horizontal velocity (`+0x100`).
-    saved_vel: Vec3,
-    flat_vel: Vec3,
+    vel: Velocity,
     /// The smoothed travel direction (`+0x80`), the last velocity (`+0x1C0`)
     /// and the filter on how fast it turns (`+0x340`…`+0x37C`).
     dir: Vec3,
@@ -150,12 +204,6 @@ pub struct Chase {
     stop_state: u8,
     stop_weight: f32,
     stop_offset: Vec3,
-    /// The camera object's clearance offset (`+0x460`) and the last normal
-    /// met (`+0x470`).
-    lift: f32,
-    lift_normal: Vec3,
-    /// The camera as drawn: the algorithm's, lifted clear of the ground.
-    pub view: Vec3,
 }
 
 /// smoothstep, held to 1.
@@ -176,8 +224,7 @@ impl Chase {
             eye: target.hips - f * 300.0,
             look: target.hips,
             fov: params.fov[1] * std::f32::consts::FRAC_PI_4,
-            saved_vel: f,
-            flat_vel: Vec3::new(target.vel.x, target.vel.y, 0.0),
+            vel: Velocity::new(target),
             dir: (f * 559.744 - Vec3::Z * 300.0).normalize_or(f),
             last_vel: f * 2.0,
             raw: [0.0; 5],
@@ -198,20 +245,9 @@ impl Chase {
             stop_state: 1,
             stop_weight: 0.5,
             stop_offset: f * 250.0,
-            lift: 0.0,
-            lift_normal: Vec3::Z,
-            view: target.hips - f * 300.0,
         };
-        c.compute(target);
-        c.view = c.eye;
+        c.step(target);
         c
-    }
-
-    /// A tick: the algorithm (`0x162558` → its method `+0x28`), then the
-    /// camera object's ground clearance (`0x15EE70`).
-    pub fn step(&mut self, target: &Target, world: &CollisionWorld) {
-        self.compute(target);
-        self.clear_ground(world);
     }
 
     /// The camera too near its target, or lost: put back 200 cm behind and
@@ -223,32 +259,14 @@ impl Chase {
         }
     }
 
-    /// The algorithm's stages (DEFAULT_3's `0x176E80`; the others differ
-    /// only in their numbers).
-    fn compute(&mut self, t: &Target) {
+    /// A tick (`0x162558` → the method `+0x28`): the stages of DEFAULT_3's
+    /// `0x176E80` (the others differ only in their numbers).
+    pub fn step(&mut self, t: &Target) {
         let p = self.params;
         let (air, arc, rail) = (t.mode == Mode::Air, t.mode == Mode::Arc, t.mode == Mode::Rail);
 
-        // `0x1625D8`: the velocity kept above 27.8 cm/s; its horizontal part
-        // smoothed, harder the steeper the travel (and on powder by other
-        // numbers); with the vertical part, the camera's velocity.
-        let mut v = t.vel;
-        if v.length() < 27.777_8 {
-            v = self.saved_vel;
-        }
-        self.saved_vel = v;
-        let mut flat = Vec3::new(v.x, v.y, 0.0);
-        let rise = Vec3::new(0.0, 0.0, v.z);
-        let vdir = v.normalize_or_zero();
-        let s = &p.smooth;
-        let (k0, k1, z0, z1) = if matches!(t.surface, 2 | 3 | 13) { (s[4], s[5], s[6], s[7]) } else { (s[0], s[1], s[2], s[3]) };
-        let tz = ((vdir.z.abs() - z0) / (z1 - z0)).clamp(0.0, 1.0);
-        let k = k0 + (k1 - k0) * tz;
-        if air && flat.length() < 27.777_8 {
-            flat = self.flat_vel;
-        }
-        self.flat_vel = self.flat_vel * k + flat * (1.0 - k);
-        let vel = self.flat_vel + rise;
+        // `0x1625D8`: the camera's velocity.
+        let vel = self.vel.step(t, &p.smooth);
         let speed = vel.length();
 
         // `0x162BF0`: the look-at starts at the hips.
@@ -401,23 +419,310 @@ impl Chase {
         }
         self.sanity(t);
     }
+}
 
+/// The SPOKE algorithm (id 0x42, `0x177EC0`; compute `0x178278`): the
+/// camera eases toward a point 250 cm back along a smoothed direction and
+/// 30 cm up from the rider, looking 37 cm over it, with a π/4 field of view.
+/// The chase controller brings it in for a stall and a few course triggers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Spoke {
+    pub eye: Vec3,
+    pub look: Vec3,
+    pub fov: f32,
+    vel: Velocity,
+    /// The smoothed direction the camera stands back along (`+0x390`).
+    dir: Vec3,
+}
+
+impl Spoke {
+    /// `0x178450`: the direction the forward, the camera at its aim (by
+    /// the target's velocity), the look-at 37 cm over the rider, then a tick.
+    pub fn new(t: &Target) -> Self {
+        let mut s = Spoke { eye: Vec3::ZERO, look: Vec3::ZERO, fov: std::f32::consts::FRAC_PI_4, vel: Velocity::new(t), dir: t.forward };
+        s.eye = s.aim(t, t.vel);
+        s.look = Self::point(t) + Vec3::Z * 37.0;
+        s.step(t);
+        s
+    }
+
+    /// The rider's point (`0x177F68`): 0.2 of the root and 0.8 of the hips.
+    fn point(t: &Target) -> Vec3 {
+        t.root * 0.2 + t.hips * 0.8
+    }
+
+    /// Where the camera heads (`0x178030`): the direction (in a stall's arc
+    /// the spot's tangent, else the camera's velocity; the forward when
+    /// under 0.01) turns the smoothed one by 4% a tick; the point 30 cm up
+    /// and 250 cm back along it.
+    fn aim(&mut self, t: &Target, vel: Vec3) -> Vec3 {
+        let v = if t.mode == Mode::Arc { t.tangent } else { vel };
+        let d = if v.length() < 0.01 { t.forward } else { v.normalize() };
+        let s = self.dir * 0.96 + d * 0.04;
+        self.dir = if s.length() < 0.02 { d } else { s.normalize() };
+        Self::point(t) + Vec3::Z * 30.0 - self.dir * 250.0
+    }
+
+    /// A tick (`0x178278`): the camera keeps 0.988 of where it was while
+    /// within 150 cm of the look-at, less the farther it is, none from 15 m
+    /// (the square root of that in the arc: slower), the rest its aim.
+    pub fn step(&mut self, t: &Target) {
+        let vel = self.vel.step(t, &SMOOTH);
+        self.fov = std::f32::consts::FRAC_PI_4;
+        let d = self.look.distance(self.eye);
+        let f = if d < 150.0 {
+            0.0
+        } else if d <= 1500.0 {
+            (d - 150.0) / 1350.0
+        } else {
+            1.0
+        };
+        let mut w = (1.0 - f) * 0.988;
+        if t.mode == Mode::Arc {
+            w = w.sqrt();
+        }
+        let aim = self.aim(t, vel);
+        self.eye = self.eye * w + aim * (1.0 - w);
+        self.look = Self::point(t) + Vec3::Z * 37.0;
+    }
+}
+
+/// An algorithm on the controller's stack, by the factory's id
+/// (`cam_algo_create`, `0x15D0E8`).
+#[derive(Debug, Clone, PartialEq)]
+enum Algo {
+    Chase(Box<Chase>),
+    Spoke(Spoke),
+}
+
+impl Algo {
+    /// 1 and 0x3E are DEFAULT_4 (Far), 2 and 0x3C DEFAULT_2 (Near), 0x42
+    /// SPOKE; 0 and most others DEFAULT_3 (Mid). The port has no other
+    /// algorithm (Idle, Lazy, Direction, Look Back, Relative, Bounded,
+    /// Spline…: only replays ask for them), so they fall to DEFAULT_3 too.
+    fn new(id: u32, t: &Target) -> Self {
+        match id {
+            0x42 => Algo::Spoke(Spoke::new(t)),
+            1 | 0x3E => Algo::Chase(Box::new(Chase::new(FAR, t))),
+            2 | 0x3C => Algo::Chase(Box::new(Chase::new(NEAR, t))),
+            _ => Algo::Chase(Box::new(Chase::new(MID, t))),
+        }
+    }
+
+    fn step(&mut self, t: &Target) {
+        match self {
+            Algo::Chase(c) => c.step(t),
+            Algo::Spoke(s) => s.step(t),
+        }
+    }
+
+    /// The camera, its look-at and field of view.
+    fn view(&self) -> (Vec3, Vec3, f32) {
+        match self {
+            Algo::Chase(c) => (c.eye, c.look, c.fov),
+            Algo::Spoke(s) => (s.eye, s.look, s.fov),
+        }
+    }
+}
+
+/// A list entry (`0x15C9F8`, 0x1C bytes): the algorithm, its weight, the
+/// rate the top one blends in at, and the weight smoothstepped.
+#[derive(Debug, Clone, PartialEq)]
+struct Entry {
+    id: u32,
+    algo: Algo,
+    weight: f32,
+    rate: f32,
+    smooth: f32,
+}
+
+/// The chase controller (`0x161A18`; its tick `0x161C28`) and the camera
+/// object's view of it (`0x15E6D8`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Camera {
+    /// The camera the player chose (`+0x24`, the options' Near, Mid or Far).
+    pub chosen: Params,
+    /// The algorithms, the newest (top) first.
+    entries: Vec<Entry>,
+    /// `+0x30`: bit 0 a trigger's camera holds, bit 2 the stall's SPOKE.
+    flags: u32,
+    /// `+0x3C`: the stall's SPOKE asked for.
+    stalled: bool,
+    clearance: Clearance,
+    /// The blend: the camera, its look-at, the field of view (the horizontal
+    /// half-angle; [`vertical_fov`]); and the camera as drawn, lifted clear
+    /// of the ground.
+    pub eye: Vec3,
+    pub look: Vec3,
+    pub fov: f32,
+    pub view: Vec3,
+}
+
+impl Camera {
+    pub fn new(chosen: Params, t: &Target) -> Self {
+        let mut c = Camera {
+            chosen,
+            entries: Vec::new(),
+            flags: 0,
+            stalled: false,
+            clearance: Clearance { lift: 0.0, normal: Vec3::Z },
+            eye: Vec3::ZERO,
+            look: Vec3::ZERO,
+            fov: 0.0,
+            view: Vec3::ZERO,
+        };
+        c.create(chosen.id, 1.0, t);
+        c.blend();
+        c.view = c.eye;
+        c
+    }
+
+    /// The ids on the stack, top first.
+    pub fn stack(&self) -> Vec<u32> {
+        self.entries.iter().map(|e| e.id).collect()
+    }
+
+    /// The options' camera changed (`0x161F60`): taken at once unless a
+    /// trigger's or the stall's camera holds.
+    pub fn choose(&mut self, chosen: Params, t: &Target) {
+        self.chosen = chosen;
+        if self.flags & 7 == 0 {
+            self.create(chosen.id, 1.0, t);
+        }
+    }
+
+    /// A camera asked for (`0x1620D0`), blending in at `rate` a tick (1: at
+    /// once). 0x4C is the chosen camera, ending a trigger's hold.
+    pub fn request(&mut self, id: u32, rate: f32, t: &Target) {
+        let id = if id == 0x4C {
+            self.flags &= !1;
+            self.chosen.id
+        } else {
+            self.flags |= 1;
+            id
+        };
+        self.create(id, rate, t);
+    }
+
+    /// `cam_algo_create` and `0x161EC8`: a new algorithm on top, reset on
+    /// the target; at once (rate 1) it replaces the stack, else it starts
+    /// at weight 0.
+    fn create(&mut self, id: u32, rate: f32, t: &Target) {
+        let algo = Algo::new(id, t);
+        let rate = if self.entries.is_empty() { 1.0 } else { rate };
+        if rate == 1.0 {
+            self.entries.clear();
+        }
+        let weight = if rate == 1.0 { 1.0 } else { 0.0 };
+        self.entries.insert(0, Entry { id, algo, weight, rate, smooth: ease(weight) });
+    }
+
+    /// A tick: the controller (`0x161B20`, `0x161C28`), the blend, then the
+    /// ground clearance.
+    pub fn step(&mut self, t: &Target, world: &CollisionWorld) {
+        // `0x161B20`: a stall's arc brings in SPOKE over 0.83 s; once faster
+        // than 35 km/h the chosen camera comes back over 2.5 s.
+        if !self.stalled {
+            if t.mode == Mode::Arc {
+                self.stalled = true;
+                self.flags |= 4;
+                if self.flags & 3 == 0 {
+                    self.create(0x42, 1.2 / 60.0, t);
+                }
+            }
+        } else if t.vel.length() * 0.036 > 35.0 {
+            self.stalled = false;
+            self.flags &= !4;
+            if self.flags & 3 == 0 {
+                self.create(self.chosen.id, 0.4 / 60.0, t);
+            }
+        }
+
+        // `0x161C28`: the top one ticks and its weight rises to 1 at its
+        // rate; the others' fall at that rate, each ticking while it has
+        // weight and dropped at 0.
+        let top = &mut self.entries[0];
+        top.algo.step(t);
+        let r = top.rate;
+        top.weight = if top.weight > 1.0 + r {
+            top.weight - r
+        } else if top.weight < 1.0 - r {
+            top.weight + r
+        } else {
+            1.0
+        };
+        top.smooth = ease(top.weight);
+        let mut i = 1;
+        while i < self.entries.len() {
+            let e = &mut self.entries[i];
+            e.weight = if e.weight > r {
+                e.weight - r
+            } else if e.weight < -r {
+                e.weight + r
+            } else {
+                0.0
+            };
+            e.smooth = ease(e.weight);
+            if e.weight > 0.0 && e.smooth > 0.0 {
+                e.algo.step(t);
+                i += 1;
+            } else {
+                self.entries.remove(i);
+            }
+        }
+        self.blend();
+        self.view = self.clearance.apply(self.eye, self.look, world);
+    }
+
+    /// `0x15E6D8`: the camera and look-at averaged by the smoothed weights,
+    /// the field of view by the weights.
+    fn blend(&mut self) {
+        let (mut eye, mut look, mut fov) = self.entries[0].algo.view();
+        if self.entries.len() > 1 {
+            let mut sum = 0.0;
+            for e in self.entries.iter().filter(|e| e.smooth > 1e-4) {
+                let (a, b, _) = e.algo.view();
+                sum += e.smooth;
+                let f = e.smooth / sum;
+                eye = a * f + eye * (1.0 - f);
+                look = b * f + look * (1.0 - f);
+            }
+            let mut sum = 0.0;
+            for e in self.entries.iter().filter(|e| e.weight != 0.0) {
+                sum += e.weight;
+                let f = e.weight / sum;
+                fov = e.algo.view().2 * f + fov * (1.0 - f);
+            }
+        }
+        (self.eye, self.look, self.fov) = (eye, look, fov);
+    }
+}
+
+/// The camera object's ground clearance offset (`+0x460`) and the last
+/// normal met (`+0x470`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Clearance {
+    lift: f32,
+    normal: Vec3,
+}
+
+impl Clearance {
     /// The camera object's ground clearance (`0x15EE70`): a vertical probe
     /// through the camera (±300 × s, 50 cm to one side, s = 1 / max(0.05,
     /// the view's flatness)) keeps it 50 × s clear of the surface below and
     /// of a ceiling above, and lifts it out of ground it has sunk into (by
     /// up to 150 cm); the offset decays by 0.97 a tick, and the camera keeps
     /// its distance to the look-at.
-    fn clear_ground(&mut self, world: &CollisionWorld) {
-        let p = self.eye + Vec3::Z * self.lift;
-        let d = self.look - p;
+    fn apply(&mut self, eye: Vec3, look: Vec3, world: &CollisionWorld) -> Vec3 {
+        let p = eye + Vec3::Z * self.lift;
+        let d = look - p;
         let (len, flat) = (d.length(), Vec3::new(d.x, d.y, 0.0).length());
-        let keep = self.look.distance(self.eye);
+        let keep = look.distance(eye);
         let ratio = flat / (flat * flat + len * len).sqrt().max(1e-6);
         let s = 1.0 / ratio.max(0.05);
         let (reach, clear) = (s * 300.0, s * 50.0);
         let side = d.cross(Vec3::Z);
-        let sign = if self.lift_normal.dot(side) > 0.0 { -1.0 } else { 1.0 };
+        let sign = if self.normal.dot(side) > 0.0 { -1.0 } else { 1.0 };
         let off = side.normalize_or_zero() * (sign * 50.0);
         let top = p + Vec3::Z * reach + off;
         if let Some(hit) = world.raycast(top, Vec3::NEG_Z, 2.0 * reach) {
@@ -440,11 +745,136 @@ impl Chase {
                     self.lift -= (clear - above).max(0.0);
                 }
             }
-            self.lift_normal = n;
+            self.normal = n;
         }
-        let lifted = self.eye + Vec3::Z * self.lift;
-        self.view = self.look - (self.look - lifted).normalize_or(Vec3::Z) * keep;
+        let lifted = eye + Vec3::Z * self.lift;
         self.lift *= 0.97;
+        look - (look - lifted).normalize_or(Vec3::Z) * keep
+    }
+}
+
+/// A trigger's request: the camera's id (the controller's) and the rate it
+/// blends in at.
+pub type Request = (u32, f32);
+
+/// A live trigger: its ellipsoid (the point taken into the unit sphere by
+/// `to_unit` about `pos`) and its actions.
+#[derive(Debug, Clone, PartialEq)]
+struct Trigger {
+    id: u32,
+    pos: Vec3,
+    to_unit: Mat3,
+    enter: Option<Request>,
+    exit: Option<Request>,
+}
+
+/// The course's camera triggers for one player (ssb kind 17; the manager
+/// at `0x4C5230`, tested each tick by `0x16D390`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Triggers {
+    triggers: Vec<Trigger>,
+    /// The triggers the rider is inside (indices), the ids entered in order
+    /// (the stack) and the last pushed (`+0x1C`: count, last, ids).
+    inside: Vec<usize>,
+    stack: Vec<u32>,
+    last: u32,
+}
+
+/// A switch action's id in the controller's numbering (`0x16E248`).
+fn switch_id(raw: u32) -> u32 {
+    match raw {
+        1 => 2,
+        2 => 1,
+        3 => 4,
+        4 => 7,
+        7 => 3,
+        9 => 10,
+        10 => 9,
+        0x21 => 0x29,
+        0x22..=0x29 => raw - 1,
+        0x2A => 0x4C,
+        0x2C..=0x4B => raw - 2,
+        0 | 5 | 6 | 8 | 0xB..=0x20 => raw,
+        _ => 0,
+    }
+}
+
+/// What an action asks of the controller (`0x16E248`): a switch its mapped
+/// id, the Bounded camera 0x5B, the Spline camera 0x5C; over the action's
+/// time (1/time/60 a tick; at once for 0).
+fn request(a: &camtrig::Action) -> Option<Request> {
+    let rate = |time: f32| if time == 0.0 { 1.0 } else { 1.0 / time / 60.0 };
+    match a {
+        camtrig::Action::Switch { time, id } => Some((switch_id(*id), rate(*time))),
+        camtrig::Action::Bound(b) => Some((0x5B, rate(b.time))),
+        camtrig::Action::Spline { values, .. } => Some((0x5C, rate(values[0]))),
+        camtrig::Action::None => None,
+    }
+}
+
+impl Triggers {
+    /// The triggers live in `modes` (`0x16CFB8`: bit 0 replays, bit 1
+    /// play, the mask the camera's set-up `0x15DBC8` passes). Only spheres:
+    /// the box test (`0x172968`) isn't read, and no trigger live in play is
+    /// a box.
+    pub fn new(block: &camtrig::Triggers, modes: u32) -> Self {
+        let triggers = block
+            .triggers
+            .iter()
+            .filter(|t| t.modes & modes != 0 && t.volume.shape == camtrig::Shape::Sphere)
+            .map(|t| {
+                let at = &t.volume.at;
+                // `0x1722E8`: (p − pos) turned by the rotations, Z by the
+                // first, Y by the third, X by the second, and divided by
+                // the scale; inside within the unit sphere.
+                let [rz, rx, ry] = at.rot;
+                let turn = Mat3::from_rotation_z(rz) * Mat3::from_rotation_y(ry) * Mat3::from_rotation_x(rx);
+                let to_unit = Mat3::from_diagonal(Vec3::ONE / Vec3::from(at.scale)) * turn;
+                Trigger { id: t.id, pos: Vec3::from(at.pos), to_unit, enter: request(&t.enter), exit: request(&t.exit) }
+            })
+            .collect();
+        Triggers { triggers, inside: Vec::new(), stack: Vec::new(), last: 0 }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.triggers.is_empty()
+    }
+
+    /// A tick at the rider's position (`0x16D390`): for each trigger left,
+    /// its id comes off the stack; with others still entered, the newest
+    /// one's enter action applies again (unless it was the last pushed),
+    /// with none the trigger's exit action. Then each trigger entered goes
+    /// on the stack and applies its enter action.
+    pub fn step(&mut self, pos: Vec3) -> Vec<Request> {
+        let now: Vec<usize> = (0..self.triggers.len()).filter(|&i| (self.triggers[i].to_unit * (pos - self.triggers[i].pos)).length_squared() <= 1.0).collect();
+        let mut out = Vec::new();
+        let left: Vec<usize> = self.inside.iter().copied().filter(|i| !now.contains(i)).collect();
+        for i in left {
+            let id = self.triggers[i].id;
+            if let Some(k) = self.stack.iter().position(|&x| x == id) {
+                self.stack.remove(k);
+            }
+            match self.stack.last() {
+                Some(&top) if top != self.last => {
+                    if let Some(t) = self.inside.iter().map(|&j| &self.triggers[j]).find(|t| t.id == top) {
+                        out.extend(t.enter);
+                    }
+                }
+                Some(_) => {}
+                None => out.extend(self.triggers[i].exit),
+            }
+            self.inside.retain(|&j| j != i);
+        }
+        for i in now {
+            if !self.inside.contains(&i) {
+                self.inside.push(i);
+                let t = &self.triggers[i];
+                self.stack.push(t.id);
+                self.last = t.id;
+                out.extend(t.enter);
+            }
+        }
+        out
     }
 }
 
@@ -461,18 +891,23 @@ mod tests {
     }
 
     fn riding(at: Vec3, speed: f32) -> Target {
-        Target { hips: at + Vec3::Z * 90.0, vel: Vec3::X * speed, forward: Vec3::X, prev_normal: Vec3::Z, mode: Mode::Ground, boost: 0.0, crouch: 0.0, surface: 0 }
+        Target { hips: at + Vec3::Z * 90.0, root: at, vel: Vec3::X * speed, forward: Vec3::X, prev_normal: Vec3::Z, mode: Mode::Ground, boost: 0.0, crouch: 0.0, surface: 0, tangent: Vec3::ZERO }
+    }
+
+    fn ride(t: &mut Target, c: &mut Camera, w: &CollisionWorld, ticks: usize) {
+        for _ in 0..ticks {
+            t.hips += t.vel / 60.0;
+            t.root += t.vel / 60.0;
+            c.step(t, w);
+        }
     }
 
     #[test]
     fn behind_and_above_at_the_mid_distance() {
         let w = flat_world();
         let mut t = riding(Vec3::ZERO, 1000.0);
-        let mut c = Chase::new(MID, &t);
-        for _ in 0..600 {
-            t.hips += t.vel / 60.0;
-            c.step(&t, &w);
-        }
+        let mut c = Camera::new(MID, &t);
+        ride(&mut t, &mut c, &w, 600);
         let back = t.hips - c.eye;
         // 333 cm behind at 10 m/s (300.9 + 11.55 × 923^1.5 / 10⁴), 31 cm up
         // (the start's downward tilt still fading), looking 31 cm over the hips.
@@ -481,19 +916,17 @@ mod tests {
         assert!((c.look.z - (t.hips.z + 31.1)).abs() < 1.0);
         assert!((c.fov - 0.753_9).abs() < 1e-3);
         assert!(c.view.z >= c.eye.z - 1e-3);
+        // 86° across, 70° high.
+        assert!((vertical_fov(c.fov).to_degrees() - 70.3).abs() < 0.2);
     }
 
     #[test]
     fn faster_is_farther_and_lower() {
         let w = flat_world();
         let (mut slow, mut fast) = (riding(Vec3::ZERO, 1000.0), riding(Vec3::ZERO, 3000.0));
-        let (mut a, mut b) = (Chase::new(MID, &slow), Chase::new(MID, &fast));
-        for _ in 0..600 {
-            slow.hips += slow.vel / 60.0;
-            fast.hips += fast.vel / 60.0;
-            a.step(&slow, &w);
-            b.step(&fast, &w);
-        }
+        let (mut a, mut b) = (Camera::new(MID, &slow), Camera::new(MID, &fast));
+        ride(&mut slow, &mut a, &w, 600);
+        ride(&mut fast, &mut b, &w, 600);
         let (da, db) = (slow.hips.x - a.eye.x, fast.hips.x - b.eye.x);
         assert!(db > da + 100.0, "{da} {db}");
         assert!(b.eye.z - fast.hips.z < a.eye.z - slow.hips.z, "lower at speed");
@@ -504,11 +937,83 @@ mod tests {
         let w = flat_world();
         // Hips low over the snow: the plain eye would sit in the ground.
         let mut t = riding(Vec3::new(0.0, 0.0, -80.0), 3000.0);
-        let mut c = Chase::new(FAR, &t);
-        for _ in 0..300 {
-            t.hips += t.vel / 60.0;
+        let mut c = Camera::new(FAR, &t);
+        ride(&mut t, &mut c, &w, 300);
+        assert!(c.view.z > 30.0, "{:?} {:?}", c.eye, c.view);
+    }
+
+    #[test]
+    fn a_stall_brings_in_spoke_and_speed_takes_it_away() {
+        let w = flat_world();
+        let mut t = riding(Vec3::ZERO, 1000.0);
+        let mut c = Camera::new(MID, &t);
+        ride(&mut t, &mut c, &w, 60);
+        // The arc: SPOKE on top, in fully after 50 ticks (1.2 / 60 a tick).
+        t.mode = Mode::Arc;
+        t.vel = Vec3::ZERO;
+        t.tangent = Vec3::Y;
+        c.step(&t, &w);
+        assert_eq!(c.stack(), [0x42, 0x3D]);
+        for _ in 0..60 {
             c.step(&t, &w);
         }
-        assert!(c.view.z > 30.0, "{:?} {:?}", c.eye, c.view);
+        assert_eq!(c.stack(), [0x42]);
+        // SPOKE stands 250 cm back along the spot's tangent, 30 cm up
+        // (turning 4% a tick), looking 37 cm over the rider's point.
+        let p = t.root * 0.2 + t.hips * 0.8;
+        assert!((c.look - (p + Vec3::Z * 37.0)).length() < 1e-3);
+        assert!((c.fov - std::f32::consts::FRAC_PI_4).abs() < 1e-6);
+        // Off the spot and slow: it stays; past 35 km/h Mid returns over 2.5 s.
+        t.mode = Mode::Ground;
+        t.vel = Vec3::X * 900.0;
+        ride(&mut t, &mut c, &w, 30);
+        assert_eq!(c.stack(), [0x42]);
+        t.vel = Vec3::X * 1000.0;
+        ride(&mut t, &mut c, &w, 1);
+        assert_eq!(c.stack(), [0x3D, 0x42]);
+        ride(&mut t, &mut c, &w, 149);
+        assert_eq!(c.stack(), [0x3D, 0x42]);
+        ride(&mut t, &mut c, &w, 1);
+        assert_eq!(c.stack(), [0x3D]);
+    }
+
+    #[test]
+    fn triggers_push_and_pop() {
+        use camtrig::{Action, Shape, Transform, Trigger as T, Triggers as B, Volume};
+        let sphere = |x: f32, r: f32| Volume { shape: Shape::Sphere, at: Transform { pos: [x, 0.0, 0.0], rot: [0.0; 3], scale: [r; 3] } };
+        let block = B {
+            version: 7,
+            value: 0.0,
+            next_id: 3,
+            triggers: vec![
+                // A big one: Mid at once; a small one inside it: SPOKE over
+                // 1 s, back to the chosen camera on leaving; one for replays.
+                T { id: 0, modes: 2, volume: sphere(0.0, 1000.0), enter: Action::Switch { time: 0.0, id: 63 }, exit: Action::None },
+                T { id: 1, modes: 2, volume: sphere(500.0, 200.0), enter: Action::Switch { time: 1.0, id: 68 }, exit: Action::Switch { time: 1.0, id: 42 } },
+                T { id: 2, modes: 1, volume: sphere(0.0, 5000.0), enter: Action::Switch { time: 0.0, id: 4 }, exit: Action::None },
+            ],
+        };
+        let mut tr = Triggers::new(&block, 2);
+        assert_eq!(tr.step(Vec3::new(-2000.0, 0.0, 0.0)), []);
+        assert_eq!(tr.step(Vec3::new(-900.0, 0.0, 0.0)), [(0x3D, 1.0)]);
+        assert_eq!(tr.step(Vec3::new(450.0, 0.0, 0.0)), [(0x42, 1.0 / 60.0)]);
+        // Out of the small one with the big one still entered: the big
+        // one's action again.
+        assert_eq!(tr.step(Vec3::new(800.0, 0.0, 0.0)), [(0x3D, 1.0)]);
+        // Out of the last: its own exit action (none).
+        assert_eq!(tr.step(Vec3::new(2000.0, 0.0, 0.0)), []);
+        // Rotated ellipsoids: the first rotation turns about Z.
+        let mut long = block.clone();
+        long.triggers.truncate(1);
+        long.triggers[0].volume.at.scale = [1000.0, 100.0, 100.0];
+        long.triggers[0].volume.at.rot = [std::f32::consts::FRAC_PI_2, 0.0, 0.0];
+        let mut tr = Triggers::new(&long, 2);
+        assert_eq!(tr.step(Vec3::new(500.0, 0.0, 0.0)), []);
+        assert_eq!(tr.step(Vec3::new(0.0, 500.0, 0.0)), [(0x3D, 1.0)]);
+    }
+
+    #[test]
+    fn switch_ids_map() {
+        assert_eq!([0, 1, 4, 13, 32, 42, 53, 63, 68].map(switch_id), [0, 2, 7, 13, 32, 0x4C, 0x33, 0x3D, 0x42]);
     }
 }

@@ -345,10 +345,13 @@ pub struct Ride {
     auto: bool,
     pilot: Option<Brain>,
     log: Option<std::io::BufWriter<std::fs::File>>,
-    /// The game's chase camera on you (`ssx3_ride::camera`), stepped with
-    /// the race: its view and look-at one step ago and now (game space), the
-    /// camera chosen (Near, Mid, Far; V), and your rider's hips as last drawn.
-    camera: Option<camera::Chase>,
+    /// The game's camera on you (`ssx3_ride::camera`), stepped with the
+    /// race: its view and look-at one step ago and now (game space), the
+    /// camera chosen (Mid, Far, Near; V, standing in for the pause menu's
+    /// option), your rider's hips as last drawn, and the course's camera
+    /// triggers live in play.
+    camera: Option<camera::Camera>,
+    triggers: Option<camera::Triggers>,
     cam_prev: (Vec3, Vec3),
     cam_choice: usize,
     hips: Option<Vec3>,
@@ -376,6 +379,7 @@ fn camera_target(ride: &Ride, k: usize) -> camera::Target {
     };
     camera::Target {
         hips: ride.hips.filter(|_| k == 0).unwrap_or(b.pos + b.normal * 90.0),
+        root: b.pos,
         vel: b.vel,
         forward: b.heading,
         prev_normal: b.normal,
@@ -383,6 +387,7 @@ fn camera_target(ride: &Ride, k: usize) -> camera::Target {
         boost: b.boost,
         crouch: b.crouch.value,
         surface: b.surface,
+        tangent: b.stall.map_or(Vec3::ZERO, |s| s.tangent),
     }
 }
 
@@ -485,6 +490,7 @@ pub fn setup(
         pilot,
         log,
         camera: None,
+        triggers: w.camera_triggers.iter().find(|(l, _)| *l == location).map(|(_, t)| camera::Triggers::new(t, 2)).filter(|t| !t.is_empty()),
         cam_prev: (Vec3::ZERO, Vec3::ZERO),
         cam_choice: 0,
         hips: None,
@@ -652,18 +658,27 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>) {
     {
         *p = Brain::new(&ride.race.course.ai, &ride.race.racers[0].board, 0);
     }
-    // The chase camera, a tick with the race (reset with your rider).
+    // The camera, a tick with the race (reset with your rider): the
+    // course's triggers at your rider's position first (`0x16D390`, from the
+    // rider's post-step), then the controller.
     let target = camera_target(ride, 0);
     let params = CAMERAS[ride.cam_choice].1;
-    match ride.camera.as_mut() {
-        Some(c) if !ev.reset.contains(&0) && c.params == params => {
-            ride.cam_prev = (c.view, c.look);
-            c.step(&target, &ride.world);
+    let r = &mut *ride;
+    match r.camera.as_mut() {
+        Some(c) if !ev.reset.contains(&0) => {
+            if c.chosen != params {
+                c.choose(params, &target);
+            }
+            for (id, rate) in r.triggers.as_mut().map(|t| t.step(target.root)).unwrap_or_default() {
+                c.request(id, rate, &target);
+            }
+            r.cam_prev = (c.view, c.look);
+            c.step(&target, &r.world);
         }
         _ => {
-            let c = camera::Chase::new(params, &target);
-            ride.cam_prev = (c.view, c.look);
-            ride.camera = Some(c);
+            let c = camera::Camera::new(params, &target);
+            r.cam_prev = (c.view, c.look);
+            r.camera = Some(c);
         }
     }
     if ride.race.clock >= 0.0
@@ -794,7 +809,8 @@ fn track_hips(ride: Option<ResMut<Ride>>, riders: Query<(&RacerIndex, &crate::ri
 }
 
 /// The chase camera between its last two steps: the game's view and
-/// look-at, and its vertical field of view.
+/// look-at, and its field of view (the game's is the horizontal half-angle
+/// on a 4:3 picture: `camera::vertical_fov`).
 fn chase_camera(fixed: Res<Time<Fixed>>, ride: Option<Res<Ride>>, mut cams: Query<(&mut Transform, &mut Projection), With<ChaseCam>>) {
     let Some(ride) = ride else { return };
     let Some(c) = &ride.camera else { return };
@@ -804,7 +820,7 @@ fn chase_camera(fixed: Res<Time<Fixed>>, ride: Option<Res<Ride>>, mut cams: Quer
     for (mut t, mut projection) in &mut cams {
         *t = Transform::from_translation(eye).looking_at(look, Vec3::Y);
         if let Projection::Perspective(p) = projection.as_mut() {
-            p.fov = c.fov;
+            p.fov = camera::vertical_fov(c.fov);
         }
     }
 }

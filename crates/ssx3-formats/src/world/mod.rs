@@ -3,6 +3,7 @@
 //! (stream index). Spec: `docs/formats/world.md`.
 
 pub mod aip;
+pub mod camtrig;
 pub mod collision;
 pub mod mesh;
 pub mod model;
@@ -28,6 +29,8 @@ pub struct World {
     pub paths: Vec<(u8, u32, aip::Paths)>,
     /// `(location, instance)`.
     pub instances: Vec<(u8, model::Instance)>,
+    /// `(location, camera triggers)`.
+    pub camera_triggers: Vec<(u8, camtrig::Triggers)>,
     /// Models and material texture ids by `(location, id)`.
     pub models: HashMap<model::ObjectId, model::Model>,
     pub materials: HashMap<model::ObjectId, i16>,
@@ -57,6 +60,7 @@ impl World {
                     ssb::kind::SPLINES if keep(b.track) => w.splines.push((b.track, b.rid, spline::parse(b.data)?)),
                     ssb::kind::AI_PATHS if keep(b.track) => w.paths.push((b.track, b.rid, aip::parse(b.data)?)),
                     ssb::kind::INSTANCES if keep(b.track) => w.instances.push((b.track, model::parse_instance(b.data)?)),
+                    ssb::kind::CAMERA_TRIGGERS if keep(b.track) => w.camera_triggers.push((b.track, camtrig::parse(b.data)?)),
                     // Models and materials are kept for every location: instances may refer across.
                     ssb::kind::MODELS => match model::parse_model(b.data) {
                         Ok(m) => {
@@ -144,5 +148,17 @@ mod tests {
             inside += usize::from(c.meshes.iter().flat_map(|m| &m.vertices).all(|v| (0..3).all(|k| v[k] >= lo[k] && v[k] <= hi[k])));
         }
         assert!(inside * 1000 >= hulls * 999, "{inside} of {hulls} hulls inside their models");
+
+        // Camera triggers: twenty locations, 49 on location 8; only six
+        // are live in play (mode bit 1), the rest in replays.
+        use super::camtrig::Action;
+        assert_eq!(w.camera_triggers.len(), 20);
+        assert!(w.camera_triggers.iter().all(|(_, t)| t.version == 7 && t.triggers.iter().all(|x| x.id < t.next_id)));
+        assert_eq!(w.camera_triggers.iter().find(|(l, _)| *l == 8).map(|(_, t)| t.triggers.len()), Some(49));
+        let play: Vec<_> = w.camera_triggers.iter().flat_map(|(l, t)| t.triggers.iter().filter(|x| x.modes & 2 != 0).map(move |x| (*l, x))).collect();
+        assert_eq!(play.len(), 6);
+        assert!(play.iter().all(|(_, x)| matches!(x.enter, Action::Switch { .. })));
+        let bounds = w.camera_triggers.iter().flat_map(|(_, t)| &t.triggers).filter(|x| matches!(x.enter, Action::Bound(_))).count();
+        assert_eq!(bounds, 692);
     }
 }

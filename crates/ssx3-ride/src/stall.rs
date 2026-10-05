@@ -109,6 +109,9 @@ pub struct Stall {
     turn: f32,
     /// Off the spot: physics runs again (mode 1, or 0 on the ground).
     pub off: bool,
+    /// The spot's tangent, the way the rider came (the camera's SPOKE
+    /// stands back along it).
+    pub tangent: Vec3,
 }
 
 /// An anim's length (s) from its frames.
@@ -150,6 +153,7 @@ impl Stall {
             axis,
             turn: angle / target.time,
             off: false,
+            tangent: target.tangent,
         }
     }
 
