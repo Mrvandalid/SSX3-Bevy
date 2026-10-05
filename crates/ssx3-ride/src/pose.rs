@@ -1,0 +1,421 @@
+//! The game's pose of a rider (`rider_pose`, `0x11EB98`; `docs/code/rider.md`)
+//! and the body's collision spheres on it (`RiderSphereTree`): the skeleton
+//! every rider shares, the clips' body and board channels as the blender
+//! plays them (`anim_blend`), the lean's tilt, the board's ground alignment
+//! and the leg IK. The physics poses what the spheres need; the viewer poses
+//! the whole model the same way.
+
+use glam::{Mat3, Mat4, Quat, Vec3};
+use ssx3_formats::rider::{afl, mpf};
+
+use crate::anim::{Clips, Inputs, Playing, average, clip_length, frame_at, snap};
+
+/// The clip whose first frame the game poses at setup to record where the
+/// feet sit on the board: anim 5, riding.
+pub const SETUP_CLIP: usize = 35;
+
+/// The bones of the mask at `Rider+0x8C8` (the game builds it from this list
+/// of names, `0x310A10`): what an upper-body reaction covers.
+pub const UPPER_BODY: [&str; 13] = [
+    "upperspine",
+    "neck",
+    "head",
+    "clavicleleft",
+    "bicepleft",
+    "biceptwistleft",
+    "forearmleft",
+    "handleft",
+    "clavicleright",
+    "bicepright",
+    "biceptwistright",
+    "forearmright",
+    "handright",
+];
+
+/// The body's collision spheres (`RiderSphereTree`, `rider_setup` state 6,
+/// `0x329490`): each on a bone's joint, its radius in cm (not scaled by the
+/// rider's size). The tree's bound is [`BOUND`] × the size about the first.
+pub const SPHERES: [(&str, f32); 10] = [
+    ("lowerspine", 25.0),
+    ("head", 20.0),
+    ("bicepleft", 15.0),
+    ("forearmleft", 15.0),
+    ("bicepright", 15.0),
+    ("forearmright", 15.0),
+    ("thighleft", 25.0),
+    ("shinleft", 20.0),
+    ("thighright", 25.0),
+    ("shinright", 20.0),
+];
+
+/// The sphere tree's bound, × the rider's size (cm).
+pub const BOUND: f32 = 92.0;
+
+/// How many of [`SPHERES`] the body collides with, riding and in the air:
+/// the tree's mask (`+0x28`, a bit per sphere, tested by the triangle test
+/// `0x32A4F0`) is set to 3 around the collisions (the words at `0x4A0AA0`,
+/// `air_touchdown`, and `0x4A0ADC`, `ground_post_step`; never written), so
+/// the lower spine and the head; the limbs don't touch the world.
+pub const COLLIDING: usize = 2;
+
+/// Degrees of tilt per unit of lean, and the root's sideways shift per unit
+/// (cm, times the model's size), from `rider_lean` (`docs/code/rider.md`).
+pub const LEAN_DEGREES: f32 = 45.0;
+pub const LEAN_SHIFT: f32 = 45.0;
+
+/// How a bone plays a clip mirrored (`anim_blend`, `docs/code/anim.md`):
+/// it takes its partner's channels (the bone record's u16 at +0x16, itself
+/// for a bone on the middle), its rotation's components picked by the
+/// record's table at +0x18 (k < 4 takes component k of x, y, z, w; k ≥ 4
+/// takes component k − 4 negated), and its translation scaled by the
+/// record's fourth vector.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mirror {
+    pub partner: usize,
+    pub table: [u8; 4],
+    pub scale: Vec3,
+}
+
+impl Mirror {
+    pub fn of(b: &mpf::Bone) -> Self {
+        Mirror { partner: usize::try_from(b.mirror_partner).unwrap_or(0), table: b.mirror_table, scale: Vec3::new(b.scale[0], b.scale[1], b.scale[2]) }
+    }
+
+    /// No mirroring: the bone itself, as it is.
+    pub fn none(partner: usize) -> Self {
+        Mirror { partner, table: [0, 1, 2, 3], scale: Vec3::ONE }
+    }
+
+    pub fn rotation(&self, q: [f32; 4]) -> [f32; 4] {
+        self.table.map(|k| if k < 4 { q[usize::from(k)] } else { -q[usize::from(k & 3)] })
+    }
+}
+
+/// A bone's bind transform relative to its parent: translation then rotation
+/// (`x, y, z, w`). The bone's fourth vector is not part of it: drawn over the
+/// mesh, the skeleton only fits without it.
+pub fn local_bind(b: &mpf::Bone) -> (Vec3, Quat) {
+    let [x, y, z, w] = b.rotation;
+    (Vec3::from(b.position), Quat::from_xyzw(x, y, z, w).normalize())
+}
+
+/// The board bones in model space (cm, Z up): `board_rootg`'s transform (a
+/// root bone, so its local is its model transform) and `board_childg`'s local.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoardPose {
+    pub root: (Vec3, Quat),
+    pub child: (Vec3, Quat),
+}
+
+impl BoardPose {
+    /// From a clip's part-1 channel (translation and rotation for each bone),
+    /// or the rest pose without one; mirrored with `mirror`'s rules.
+    pub fn from_values(values: Option<&[f32]>, bind: &[(Vec3, Quat); 2], mirror: Option<&[Mirror; 2]>) -> Self {
+        let bone = |i: usize, v: &[f32]| {
+            let m = mirror.map_or(Mirror::none(i), |m| m[i]);
+            let s = &v[6 * m.partner.min(1)..];
+            let [x, y, z, w] = m.rotation(afl::quaternion([s[3], s[4], s[5]]));
+            (Vec3::new(s[0], s[1], s[2]) * m.scale, Quat::from_xyzw(x, y, z, w))
+        };
+        match values {
+            Some(v) if v.len() >= 12 => BoardPose { root: bone(0, v), child: bone(1, v) },
+            _ => BoardPose { root: bind[0], child: bind[1] },
+        }
+    }
+
+    /// `board_childg` in model space.
+    pub fn child_model(&self) -> (Vec3, Quat) {
+        (self.root.0 + self.root.1 * self.child.0, self.root.1 * self.child.1)
+    }
+
+    /// Blended as the game's blender does: translations lerped, rotations
+    /// by normalised lerp the short way round.
+    pub fn blend(&self, other: &BoardPose, w: f32) -> BoardPose {
+        BoardPose {
+            root: (self.root.0.lerp(other.root.0, w), self.root.1.lerp(other.root.1, w)),
+            child: (self.child.0.lerp(other.child.0, w), self.child.1.lerp(other.child.1, w)),
+        }
+    }
+
+    /// The game's ground alignment of the board (`rider_pose` step 5): turn
+    /// `board_rootg` about `n` × its X axis (the board's length) by `weight` ×
+    /// (90° − the angle between them), so at weight 1 the board lies in the
+    /// plane normal to `n`.
+    pub fn align_to(&mut self, n: Vec3, weight: f32) {
+        if weight == 0.0 {
+            return;
+        }
+        let x = self.root.1 * Vec3::X;
+        let axis = n.cross(x);
+        let s = axis.length();
+        if s <= 1e-6 {
+            return;
+        }
+        let a = s.min(1.0).asin();
+        let angle = if n.dot(x) < 0.0 { (a - std::f32::consts::FRAC_PI_2) * weight } else { (std::f32::consts::FRAC_PI_2 - a) * weight };
+        self.root.1 = (Quat::from_axis_angle(axis / s, angle) * self.root.1).normalize();
+    }
+
+    /// The transform that skins the board's meshes (all weighted to
+    /// `board_childg`): its posed model transform times its inverse rest one.
+    pub fn board_matrix(&self, bind: &[(Vec3, Quat); 2]) -> Mat4 {
+        let rest = Mat4::from_rotation_translation(bind[0].1, bind[0].0) * Mat4::from_rotation_translation(bind[1].1, bind[1].0);
+        let (p, q) = self.child_model();
+        Mat4::from_rotation_translation(q, p) * rest.inverse()
+    }
+}
+
+/// A pose of the skeleton: the hips' translation, every bone's local
+/// rotation, and the board bones.
+#[derive(Clone, Debug)]
+pub struct Pose {
+    pub hips: Vec3,
+    pub rotations: Vec<Quat>,
+    pub board: BoardPose,
+}
+
+impl Pose {
+    /// Blended as the game's blender does (`anim_blend`): translations
+    /// lerped, rotations by normalised lerp the short way round.
+    pub fn blend(&self, other: &Pose, w: f32) -> Pose {
+        Pose {
+            hips: self.hips.lerp(other.hips, w),
+            rotations: self.rotations.iter().zip(&other.rotations).map(|(a, b)| a.lerp(*b, w)).collect(),
+            board: self.board.blend(&other.board, w),
+        }
+    }
+
+    /// As [`Pose::blend`], only the bones in `mask` (their rotations; the
+    /// hips' translation and the board stay).
+    pub fn blend_masked(&self, other: &Pose, w: f32, mask: &[bool]) -> Pose {
+        let rotations = self.rotations.iter().zip(&other.rotations).enumerate().map(|(i, (a, b))| if mask.get(i).copied().unwrap_or(false) { a.lerp(*b, w) } else { *a }).collect();
+        Pose { hips: self.hips, rotations, board: self.board }
+    }
+}
+
+/// The skeleton every rider shares (the top part's, file 0: the same 22
+/// bones for all ten), with the board bones' rest and mirroring, the
+/// upper-body mask, the feet's setup places on the board and the sphere
+/// tree's bones.
+#[derive(Clone, Debug)]
+pub struct Skeleton {
+    pub bones: Vec<mpf::Bone>,
+    pub parents: Vec<Option<usize>>,
+    pub mirror: Vec<Mirror>,
+    pub board_bind: [(Vec3, Quat); 2],
+    pub board_mirror: [Mirror; 2],
+    pub upper_body: Vec<bool>,
+    /// The left and right foot bones.
+    pub feet: Option<(usize, usize)>,
+    /// Each foot's transform in `board_childg`'s frame (left, right): where
+    /// the leg IK puts it, recorded from [`SETUP_CLIP`]'s first frame as the
+    /// game does in setup (`rider_setup`).
+    pub foot_on_board: Option<[(Vec3, Quat); 2]>,
+    /// The bones of [`SPHERES`], in order.
+    pub spheres: Option<[usize; 10]>,
+}
+
+impl Skeleton {
+    /// From the skeleton's bones, the board bindings' (`board_BindingsA`)
+    /// and the bank (for the feet's setup places).
+    pub fn new(bones: Vec<mpf::Bone>, bindings: Option<&[mpf::Bone]>, bank: Option<&afl::Bank>) -> Self {
+        let parents = bones.iter().map(|b| b.parent.and_then(|(_, i)| usize::try_from(i).ok()).filter(|&i| i < bones.len())).collect();
+        let named = |name: &str| bones.iter().position(|b| b.name.eq_ignore_ascii_case(name));
+        let foot = |side: &str| bones.iter().position(|b| b.name.to_ascii_lowercase().contains("foot") && b.name.to_ascii_lowercase().contains(side));
+        let feet = foot("left").zip(foot("right"));
+        let (board_bind, board_mirror) = match bindings {
+            Some([r, c, ..]) => ([local_bind(r), local_bind(c)], [Mirror::of(r), Mirror::of(c)]),
+            _ => ([(Vec3::ZERO, Quat::IDENTITY); 2], [Mirror::none(0), Mirror::none(1)]),
+        };
+        let mut sphere_bones = [0; 10];
+        let mut all = true;
+        for (k, (name, _)) in SPHERES.iter().enumerate() {
+            match named(name) {
+                Some(i) => sphere_bones[k] = i,
+                None => all = false,
+            }
+        }
+        let upper_body = bones.iter().map(|b| UPPER_BODY.iter().any(|n| b.name.eq_ignore_ascii_case(n))).collect();
+        let mirror = bones.iter().map(Mirror::of).collect();
+        let mut s = Skeleton { bones, parents, mirror, board_bind, board_mirror, upper_body, feet, foot_on_board: None, spheres: all.then_some(sphere_bones) };
+        // As the game's setup does: pose the riding clip's first frame and
+        // record each foot in board_childg's frame.
+        if let (Some(bank), Some((left, right))) = (bank, feet)
+            && let Some(pose) = s.clip_pose(bank, SETUP_CLIP, 0.0, false)
+        {
+            let model = s.model(&pose);
+            let (cp, cq) = pose.board.child_model();
+            let offset = |j: usize| {
+                let (p, q) = model[j];
+                (cq.inverse() * (p - cp), (cq.inverse() * q).normalize())
+            };
+            s.foot_on_board = Some([offset(left), offset(right)]);
+        }
+        s
+    }
+
+    /// One clip's pose at `frame`: its body channel and its board channel
+    /// (part 1), mirrored when `mirror` (the hips the only body bone with a
+    /// translation).
+    pub fn clip_pose(&self, bank: &afl::Bank, clip: usize, frame: f32, mirror: bool) -> Option<Pose> {
+        let v = bank.sample(clip, 0, frame).ok()?;
+        let n = self.bones.len();
+        if v.len() < 3 + 3 * n {
+            return None;
+        }
+        let rule = |i: usize| if mirror { self.mirror.get(i).copied().filter(|m| m.partner < n).unwrap_or(Mirror::none(i)) } else { Mirror::none(i) };
+        let rotations = (0..n)
+            .map(|i| {
+                let m = rule(i);
+                let p = m.partner;
+                let [x, y, z, w] = m.rotation(afl::quaternion([v[3 + 3 * p], v[4 + 3 * p], v[5 + 3 * p]]));
+                Quat::from_xyzw(x, y, z, w)
+            })
+            .collect();
+        let board = BoardPose::from_values(bank.sample_part(clip, 1, frame).as_deref(), &self.board_bind, mirror.then_some(&self.board_mirror));
+        Some(Pose { hips: Vec3::new(v[0], v[1], v[2]) * rule(0).scale, rotations, board })
+    }
+
+    /// What `p` shows now. A lean blend samples sub-clip 0 at its time and
+    /// sub-clip 1 at the same phase of its own length, and weighs them as
+    /// the blender does ([`snap`]); a driven pair the same.
+    pub fn playing_pose(&self, bank: &afl::Bank, p: &Playing, inputs: &Inputs) -> Option<Pose> {
+        let Some(blend) = p.blend else {
+            let a = self.clip_pose(bank, p.clip, frame_at(bank, p.clip, p.time, p.looping)?, inputs.mirror);
+            // A driven pair (update kind 11): the weights snapped and renormalised as the blender does.
+            return match p.second {
+                Some((clip, time, w)) => {
+                    let (w0, w1) = (snap(1.0 - w), snap(w));
+                    if w1 == 0.0 {
+                        return a;
+                    }
+                    let b = self.clip_pose(bank, clip, frame_at(bank, clip, time, true)?, inputs.mirror)?;
+                    match a {
+                        Some(a) if w0 > 0.0 => Some(a.blend(&b, w1 / (w0 + w1))),
+                        _ => Some(b),
+                    }
+                }
+                None => a,
+            };
+        };
+        let (first, second, w) = blend.pair(inputs);
+        let (w0, w1) = (snap(w), snap(1.0 - w));
+        let phase = (p.time / clip_length(bank, first)).rem_euclid(1.0);
+        let a = self.clip_pose(bank, first, phase * clip_length(bank, first) * afl::FPS, inputs.mirror)?;
+        if w1 == 0.0 {
+            return Some(a);
+        }
+        let b = self.clip_pose(bank, second, phase * clip_length(bank, second) * afl::FPS, inputs.mirror)?;
+        Some(a.blend(&b, w1 / (w0 + w1)))
+    }
+
+    /// The pose a rider's anims make: layer 2's motions averaged by weight
+    /// ([`average`]), the layer-1 overlay over it by its weight, then a
+    /// reaction, over the upper body or all of it.
+    pub fn anim_pose(&self, bank: &afl::Bank, clips: &Clips, inputs: &Inputs) -> Option<Pose> {
+        let layer = clips.layer().filter(|(w, _)| *w > 0.0).filter_map(|(w, p)| Some((w, self.playing_pose(bank, p, inputs)?)));
+        let mut pose = average(layer, |a, b, k| a.blend(&b, k)).or_else(|| self.playing_pose(bank, &clips.current, inputs))?;
+        if let Some((clip, time, w)) = inputs.overlay
+            && let Some(over) = frame_at(bank, clip, time, true).and_then(|f| self.clip_pose(bank, clip, f, inputs.mirror))
+        {
+            pose = pose.blend(&over, snap(w));
+        }
+        if let Some(r) = clips.reaction
+            && let Some(over) = frame_at(bank, r.clip, r.time, false).and_then(|f| self.clip_pose(bank, r.clip, f, inputs.mirror))
+        {
+            let w = snap(r.weight(clip_length(bank, r.clip)));
+            pose = if r.upper { pose.blend_masked(&over, w, &self.upper_body) } else { pose.blend(&over, w) };
+        }
+        Some(pose)
+    }
+
+    /// Every bone's model transform (cm, Z up): the hips take the pose's
+    /// translation, the others their bind translation; rotations the pose's.
+    pub fn model(&self, pose: &Pose) -> Vec<(Vec3, Quat)> {
+        let mut out: Vec<(Vec3, Quat)> = Vec::with_capacity(self.bones.len());
+        for (i, b) in self.bones.iter().enumerate() {
+            let t = if i == 0 { pose.hips } else { local_bind(b).0 };
+            let r = pose.rotations.get(i).copied().unwrap_or(Quat::IDENTITY);
+            let (pt, pr) = self.parents[i].and_then(|p| out.get(p).copied()).unwrap_or((Vec3::ZERO, Quat::IDENTITY));
+            out.push((pt + pr * t, pr * r));
+        }
+        out
+    }
+
+    /// Holds both feet to the board as the game does (`rider_pose` step 6,
+    /// `rider_leg_ik`): each foot's target is `board_childg`'s model
+    /// transform combined with the foot's setup place; the legs' local
+    /// rotations in `pose` take the IK's.
+    pub fn plant_feet(&self, pose: &mut Pose, board: &BoardPose) {
+        let (Some((left, right)), Some(on_board)) = (self.feet, self.foot_on_board) else { return };
+        let (cp, cq) = board.child_model();
+        for (foot, (op, oq)) in [(left, on_board[0]), (right, on_board[1])] {
+            let model = self.model(pose);
+            if let Some((thigh, [t, s, f])) = self.leg_ik(&model, foot, cp + cq * op, cq * oq) {
+                let shin = self.parents[foot].unwrap_or(foot);
+                (pose.rotations[thigh], pose.rotations[shin], pose.rotations[foot]) = (t, s, f);
+            }
+        }
+    }
+
+    /// The game's two-bone leg IK, transcribed from `rider_leg_ik`
+    /// (`0x11F3D8`) at weight 1: the thigh and its local rotations for the
+    /// thigh, shin and foot. The bone lengths are the shin's and foot's local
+    /// X; the knee bends about the animated thigh's local Z by −acos of the
+    /// law of cosines, then the thigh swings by the smallest rotation that
+    /// points the foot at the target. The foot takes the target's rotation.
+    pub fn leg_ik(&self, model: &[(Vec3, Quat)], foot: usize, target: Vec3, target_rot: Quat) -> Option<(usize, [Quat; 3])> {
+        let shin = self.parents[foot]?;
+        let thigh = self.parents[shin]?;
+        let (hip, mut thigh_rot) = model[thigh];
+        let (l1, l2) = (local_bind(&self.bones[shin]).0.x, local_bind(&self.bones[foot]).0.x);
+        let c = ((target.distance_squared(hip) - l1 * l1 - l2 * l2) * 0.5 / (l1 * l2)).clamp(-1.0, 1.0);
+        let knee = Quat::from_rotation_z(c.asin() - std::f32::consts::FRAC_PI_2);
+        let reached = hip + thigh_rot * Vec3::X * l1 + (thigh_rot * knee) * Vec3::X * l2;
+        let (a, b) = ((reached - hip).normalize_or(Vec3::X), (target - hip).normalize_or(Vec3::X));
+        let axis = a.cross(b);
+        let s = axis.length();
+        if s > 1e-5 {
+            thigh_rot = Quat::from_axis_angle(axis / s, s.min(1.0).asin()) * thigh_rot;
+        }
+        let parent_rot = self.parents[thigh].map_or(Quat::IDENTITY, |p| model[p].1);
+        let shin_rot = thigh_rot * knee;
+        Some((thigh, [(parent_rot.inverse() * thigh_rot).normalize(), knee, (shin_rot.inverse() * target_rot).normalize()]))
+    }
+
+    /// The body's sphere centres (cm, world, from the board's position) as
+    /// the game poses them (`rider_pose`): the anims' pose, the board
+    /// aligned to the ground by `align` (1 riding, 0.7 in the air) and the
+    /// legs held to it, all tilted by the lean about the board's root bone
+    /// and scaled by the model's size, in the rider's frame at its root.
+    pub fn body(&self, bank: &afl::Bank, clips: &Clips, inputs: &Inputs, f: &BodyFrame) -> Option<[Vec3; 10]> {
+        let bones = self.spheres?;
+        let mut pose = self.anim_pose(bank, clips, inputs)?;
+        let mut board = pose.board;
+        let pivot = board.root.0;
+        let tilt = Quat::from_rotation_y(f.lean * LEAN_DEGREES.to_radians());
+        let axes = Mat3::from_cols(f.side, f.forward, f.up);
+        board.align_to(tilt.inverse() * (axes.transpose() * f.normal), f.align);
+        self.plant_feet(&mut pose, &board);
+        let model = self.model(&pose);
+        Some(bones.map(|b| f.root + axes * ((pivot + tilt * (model[b].0 - pivot)) * f.scale)))
+    }
+}
+
+/// Where and how the model stands, for [`Skeleton::body`]: its axes in the
+/// world (X the side, Y the board's nose, Z up; turned round with the stance
+/// flag), the root's offset from the board's position (the lean's shift and
+/// the body's bump absorption), the lean's tilt (negated with the stance
+/// flag), the model's size, the ground's normal and the board's alignment
+/// weight.
+#[derive(Clone, Copy, Debug)]
+pub struct BodyFrame {
+    pub side: Vec3,
+    pub forward: Vec3,
+    pub up: Vec3,
+    pub root: Vec3,
+    pub lean: f32,
+    pub scale: f32,
+    pub normal: Vec3,
+    pub align: f32,
+}

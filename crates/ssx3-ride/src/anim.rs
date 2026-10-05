@@ -501,7 +501,7 @@ pub struct Anim {
 }
 
 /// The blender's weight snap: below 0.03 counts as 0, from 0.97 as 1.
-fn snap(w: f32) -> f32 {
+pub fn snap(w: f32) -> f32 {
     if w < 0.03 {
         0.0
     } else if w >= 0.97 {
@@ -587,25 +587,59 @@ pub struct Library {
     data: Vec<u8>,
     rest: Vec3,
     mirror: (usize, Vec3),
+    /// The skeleton every rider shares (`crate::pose`), for the body's
+    /// collision spheres.
+    pub skeleton: Option<crate::pose::Skeleton>,
 }
 
 impl Library {
     /// From the bank's bytes and the bindings' (if any); none if the bank
     /// doesn't parse.
-    pub fn new(afl_data: Vec<u8>, bindings: Option<&[u8]>) -> Option<Self> {
-        afl::parse(&afl_data).ok()?;
-        let bone = bindings.and_then(|b| mpf::parse(b).ok()).and_then(|m| m.into_iter().next()).and_then(|m| m.bones.into_iter().next());
+    pub fn new(afl_data: Vec<u8>, bindings: Option<&[u8]>, skeleton: Option<&[u8]>) -> Option<Self> {
+        let binding_bones = bindings.and_then(|b| mpf::parse(b).ok()).and_then(|m| m.into_iter().next()).map(|m| m.bones);
+        let bone = binding_bones.as_ref().and_then(|b| b.first());
         let (rest, mirror) = bone.map_or((Vec3::ZERO, (0, Vec3::ONE)), |b| {
             (Vec3::from(b.position), (usize::try_from(b.mirror_partner).unwrap_or(0), Vec3::new(b.scale[0], b.scale[1], b.scale[2])))
         });
-        Some(Library { data: afl_data, rest, mirror })
+        let bones = skeleton.and_then(|b| mpf::parse(b).ok()).and_then(|m| m.into_iter().find(|m| m.file_id == 0 && !m.bones.is_empty())).map(|m| m.bones);
+        let skeleton = {
+            let bank = afl::parse(&afl_data).ok()?;
+            bones.map(|b| crate::pose::Skeleton::new(b, binding_bones.as_deref(), Some(&bank)))
+        };
+        Some(Library { data: afl_data, rest, mirror, skeleton })
     }
 
-    /// From the extracted `DATA/CHAR` folder.
+    /// From the extracted `DATA/CHAR` folder: the bank, the board's
+    /// bindings, and the skeleton (any rider's top; Zoe's).
     pub fn load(char_dir: &Path) -> Option<Self> {
         let afl_data = std::fs::read(char_dir.join("ANM.BIG/data/char/basic.afl")).ok()?;
         let bindings = std::fs::read(char_dir.join("MDLPS2.BIG/board_BindingsA.mpf")).ok();
-        Self::new(afl_data, bindings.as_deref())
+        let skeleton = std::fs::read(char_dir.join("MDLPS2.BIG/zoe_TopA.mpf")).ok();
+        Self::new(afl_data, bindings.as_deref(), skeleton.as_deref())
+    }
+
+    /// The body's sphere centres for a rider ([`crate::pose::Skeleton::body`]),
+    /// as offsets from its board's position: the model in the board's own
+    /// frame (`Board::up`, the drawn spin and flip, turned round with the
+    /// stance flag), at the lean's shift and the body's bump absorption,
+    /// tilted by the lean, the board aligned to the ground (weight 1
+    /// riding, 0.7 in the air).
+    pub fn body(&self, anim: &Anim, b: &Board) -> Option<[Vec3; 10]> {
+        let skeleton = self.skeleton.as_ref()?;
+        let axes = crate::crash::Axes::drawn(b.heading, b.up, b.drawn[0], b.drawn[1]);
+        let turn = if b.stance() { -1.0 } else { 1.0 };
+        let tilt = anim.inputs.tilt;
+        let frame = crate::pose::BodyFrame {
+            side: axes.side * turn,
+            forward: axes.forward * turn,
+            up: axes.up,
+            root: -axes.side * (crate::pose::LEAN_SHIFT * crate::board::MODEL_SCALE * tilt) + axes.up * anim.body,
+            lean: if anim.inputs.mirror { -tilt } else { tilt },
+            scale: crate::board::MODEL_SCALE,
+            normal: b.normal,
+            align: if b.grounded { 1.0 } else { 0.7 },
+        };
+        skeleton.body(&self.bank(), &anim.clips, &anim.inputs, &frame)
     }
 
     pub fn bank(&self) -> afl::Bank<'_> {

@@ -158,7 +158,8 @@ impl Race {
         let mut racers = Vec::with_capacity(riders);
         for k in 0..riders {
             let (pos, dir) = course.starts.get(k).copied().unwrap_or_else(|| (course.line.at(0.0), course.line.direction(0.0)));
-            let board = Board::spawn_below(world, pos, dir, 50.0);
+            let mut board = Board::spawn_below(world, pos, dir, 50.0);
+            board.human = player && k == 0;
             let control = if player && k == 0 { Control::Player } else { Control::Ai(Box::new(Brain::new(&course.ai, &board, k as u32))) };
             racers.push(Racer { board, control, anim: crate::anim::Anim::default(), progress: 0.0, finished: None, resets: 0, tricks: Tricks::for_player(player && k == 0), slow: 0.0, lost: 0.0, last_reset: (f32::NEG_INFINITY, 0), reset_at: None, teleport_to: None, window: (0.0, 0.0), gate_stick: 0.0 });
         }
@@ -453,6 +454,8 @@ impl Race {
                 r.anim.advance(&lib.bank(), DT * r.board.time_scale);
                 r.anim.board_root(lib) * crate::board::MODEL_SCALE + Vec3::Z * r.anim.body
             });
+            // And the body's spheres on the pose (`crate::pose`).
+            r.board.body = self.anims.as_ref().and_then(|lib| lib.body(&r.anim, &r.board));
         }
     }
 

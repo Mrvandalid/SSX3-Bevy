@@ -246,6 +246,13 @@ pub struct Board {
     /// integration on the ground (cm; `ride_ground_step` step 8, which the
     /// body's bump absorption reads, [`crate::anim::Anim::body`]); 0 off it.
     pub drop: f32,
+    /// The body's sphere centres (`RiderSphereTree`, [`crate::pose`]) as
+    /// offsets from the root, from the last pose; without them the port's
+    /// one sphere stands in.
+    pub body: Option<[Vec3; 10]>,
+    /// The human player's: its body takes the deepest contact, an AI's the
+    /// shallowest (`0x32F388`).
+    pub human: bool,
     /// A crash under way (state 8): the board tumbles until the rider is up.
     pub crash: Option<Crash>,
     jump_held: bool,
@@ -576,6 +583,8 @@ impl Board {
             landing_clip: None,
             landing: None,
             drop: 0.0,
+            body: None,
+            human: false,
             crash: None,
             balance: Smoothed::default(),
             grind_lean: Smoothed::default(),
@@ -1933,6 +1942,38 @@ impl Board {
     /// face the way the ground does) and takes the into-wall speed away.
     /// Returns the corrected position.
     fn walls(&mut self, world: &CollisionWorld, mut target: Vec3, t: &Tuning, ev: &mut Events) -> Vec3 {
+        if let Some(body) = self.body {
+            // The body's sphere tree (`air_body_collide`, `0x13AA48`;
+            // `ground_body_collide`, `0x13F488`): its one contact a step
+            // ([`CollisionWorld::body_contact`]), floors near the board's
+            // up (in the air) or the ground's normal (riding) left out.
+            let reference = if self.grounded { self.normal } else { self.up };
+            let spheres: [(Vec3, f32); crate::pose::COLLIDING] = std::array::from_fn(|k| (target + body[k], crate::pose::SPHERES[k].1));
+            let bound = (spheres[0].0, crate::pose::BOUND * MODEL_SCALE);
+            if let Some(c) = world.body_contact(&spheres, bound, reference, self.human) {
+                // Riding, a wall leaning over is taken square to the ground;
+                // pushed out by 1.1 × the depth, the speed into it replaced
+                // by a bounce of max(5% of it, 27.8 cm/s).
+                let mut n = c.normal;
+                let lean = n.dot(self.normal);
+                if self.grounded && (-0.9999..0.0).contains(&lean) {
+                    n = (n - self.normal * lean).normalize_or(n);
+                }
+                target += n * (c.depth * 1.1);
+                let into = self.vel.dot(n);
+                if into < 0.0 {
+                    self.vel += n * (-into + (-into * 0.05).max(27.777_8));
+                    if -into > ev.wall.unwrap_or(0.0) {
+                        ev.wall = Some(-into);
+                        ev.wall_normal = n;
+                        // The contact's height along the up above the feet.
+                        ev.wall_height = (c.point - target).dot(self.up);
+                        ev.wall_landable = c.normal.z >= t.land_min_nz;
+                    }
+                }
+            }
+            return target;
+        }
         let up = if self.grounded { self.normal } else { Vec3::Z };
         let mut contacts: Vec<Contact> = Vec::new();
         for _ in 0..3 {
