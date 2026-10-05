@@ -424,16 +424,17 @@ impl Race {
                 r.resets += 1;
                 ev.reset.push(k);
             } else if r.board.reset.is_none() && events.respawn {
-                r.reset_at = hop(r, self.course.line.length(), false);
+                r.reset_at = if port { hop(r, self.course.line.length(), false) } else { None };
                 r.board.reset_to_path(2);
             } else if r.board.reset.is_none() && (touched || wants || (port && (b.air_time > 10.0 || stalled || r.slow > 3.0 || r.lost > 2.0))) {
-                // Further on each time it resets at the same place, so a gap
-                // the race line can't clear doesn't hold it.
+                // An AI rider or the autopilot goes further on each time it
+                // resets at the same place, so a gap the race line can't
+                // clear doesn't hold it; a human goes where the game puts it.
                 // The game's (a reset hull, kind 1: a material with flag 2 in
                 // the ground post-step; the AI's own, kind 0) take the path
                 // where the rider is; the port's (kind 0) move on along the
                 // race line.
-                r.reset_at = hop(r, self.course.line.length(), !(touched || wants));
+                r.reset_at = if port { hop(r, self.course.line.length(), !(touched || wants)) } else { None };
                 r.board.reset_to_path(if touched { 1 } else { 0 });
                 (r.slow, r.lost) = (0.0, 0.0);
             }
