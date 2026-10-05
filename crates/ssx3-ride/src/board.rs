@@ -335,11 +335,19 @@ impl Predictor {
         if len <= 0.0 {
             return;
         }
-        // The port's patches have no consistent facing, so the normal is
-        // taken on the side the stretch comes from (the ray runs back
-        // toward it) and a surface met from behind isn't told apart.
-        if let Some(hit) = world.raycast(from, (to - from) / len, len) {
-            let normal = -hit.normal;
+        // The query is one-sided (`0x32DBC8` with 1; `patch_segment_hit`
+        // skips a triangle facing the stretch's way past 0.8): a surface the
+        // flight would leave through nearly head-on isn't met. Of the rest,
+        // the hit nearest the end, by its own facing (`Hit::outward`), is a
+        // landing if the flight meets its front. (Taking the normal on
+        // whichever side the ray met it once turned a rider skimming a steep
+        // slope upside down toward a far surface's back, so that it never
+        // touched down and fell through.)
+        let mut hits = Vec::new();
+        let way = (self.pos - start).normalize_or_zero();
+        world.raycast_all(from, (to - from) / len, len, &mut hits);
+        if let Some(hit) = hits.into_iter().filter(|h| way.dot(h.outward) <= 0.8).min_by(|a, b| a.t.total_cmp(&b.t)) {
+            let normal = hit.outward;
             if d.dot(normal) < 0.0 {
                 let f = hit.t / len;
                 self.point = hit.point;
