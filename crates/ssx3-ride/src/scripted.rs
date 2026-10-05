@@ -204,6 +204,7 @@ impl Scripts {
                 RiderEffect::SpeedBoost(t) => r.board.speed_boost += t,
                 RiderEffect::TrickBoost(t) => r.board.trick_boost += t,
                 RiderEffect::Reset => race.script_reset(k),
+                RiderEffect::Teleport(m) => race.teleport(k, m),
                 RiderEffect::Meter(..) => {}
             }
         }

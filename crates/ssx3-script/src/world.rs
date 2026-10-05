@@ -599,6 +599,9 @@ pub enum RiderEffect {
     /// riding or grinding, `0x10E830`; 4 `rider_meter_add` kind 8; 6 by
     /// `0x119608`, kind 0x10, `0x10E8B8`); not applied.
     Meter(u8, f32),
+    /// Native 34: off to an instance's matrix (game space; the rider's
+    /// `rider_teleport`, `0x123210`).
+    Teleport(Mat4),
 }
 
 /// A Boost (native 7, `0x2FBBF0` → `0x340E50`, type 8, vtable
@@ -1815,6 +1818,17 @@ impl Host for Runtime {
                 };
                 if let (Some(r), Some(e)) = (rider, effect) {
                     self.rider_effects.push((r, e));
+                }
+            }
+            // A teleport (`native_beam` `0x300498`; 0 the target instance,
+            // else the current one): the touching rider goes to the
+            // target's matrix (its object's, vtable `+0xC4`, if it has one;
+            // the targets here are still).
+            34 => {
+                if let (Some(rider), Some(id)) = (self.toucher, self.target(args))
+                    && let Some(m) = self.instance_matrix(id)
+                {
+                    self.rider_effects.push((rider, RiderEffect::Teleport(m)));
                 }
             }
             // HaloModifier (`0x3054E8`; defaults `0x4FB768`): 1 the kind

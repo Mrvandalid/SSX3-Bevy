@@ -774,6 +774,18 @@ impl Board {
     /// then `0x11DF18`): on the ground under `point` (searched from 2 m
     /// above), 2 m over it, facing `dir` along the slope, moving forward at
     /// 833.3 cm/s level; everything else as new.
+    /// A teleport (`rider_teleport`, `0x123210`, the phone booth and water
+    /// tower beams): onto the ground under `point` (`rider_place` with
+    /// height 0: from 2 m above, searching down), facing `dir`, moving
+    /// along it at the speed it had.
+    pub fn teleport(&mut self, world: &CollisionWorld, point: Vec3, dir: Vec3) {
+        let speed = self.speed();
+        let mut b = Board::spawn_below(world, point, dir, 200.0);
+        (b.goofy, b.character, b.time_scale, b.kick, b.launch, b.reset) = (self.goofy, self.character, self.time_scale, self.kick, self.launch, self.reset);
+        b.vel = b.heading * speed;
+        *self = b;
+    }
+
     pub fn place_on_path(&mut self, world: &CollisionWorld, point: Vec3, dir: Vec3) {
         let mut b = Board::spawn_below(world, point, dir, 200.0);
         (b.goofy, b.character, b.time_scale, b.kick, b.launch, b.reset) = (self.goofy, self.character, self.time_scale, self.kick, self.launch, self.reset);

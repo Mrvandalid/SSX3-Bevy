@@ -441,3 +441,48 @@ fn avalanches_slide_down_and_end() {
     let rt = &scripts.runtimes[&6];
     assert!(rt.slides.slots.is_empty() && rt.slide_followers.is_empty(), "ended after {ticks} ticks");
 }
+
+/// The beams of location 16 (native 34): touching a phone booth beam sends
+/// the rider to another instance's place, facing along its x axis, at the
+/// speed it had.
+#[test]
+fn phone_booth_beams_teleport() {
+    use ssx3_script::world::RiderEffect;
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/DATA/WORLDS/BAM.BIG/data/worlds/bam");
+    let Ok(ssb) = std::fs::read(dir.with_extension("ssb")) else {
+        eprintln!("no extracted world: skipped");
+        return;
+    };
+    let names = Names::parse(&std::fs::read(dir.with_extension("psm")).unwrap(), &std::fs::read(dir.with_extension("phm")).unwrap()).unwrap();
+    let ids = names.by_id(ssx3_formats::world::names::list::INSTANCES);
+    let w = World::load(&ssb, |l| l == 16).unwrap();
+    let world = collide::from_world(&w, &names);
+    let mut scripts = Scripts::new(&w, |l| l == 16);
+    let beams: Vec<(u32, glam::Vec3)> = w
+        .instances
+        .iter()
+        .filter(|(_, i)| ids.get(&(16, i.id.1)).is_some_and(|n| n.contains("phoneboothbeam")))
+        .map(|(_, i)| (i.id.1, glam::Vec3::new(i.matrix[3][0], i.matrix[3][1], i.matrix[3][2])))
+        .collect();
+    assert!(!beams.is_empty());
+    let everywhere: Vec<glam::Vec3> = w.instances.iter().map(|(_, i)| glam::Vec3::new(i.matrix[3][0], i.matrix[3][1], i.matrix[3][2])).collect();
+    scripts.step(&everywhere, None);
+    let mut found = None;
+    for &(id, at) in &beams {
+        scripts.touch_by(collide::Source { instance: (16, id), part: 0, block: None }, 0, true);
+        if let Some(&(0, RiderEffect::Teleport(m))) = scripts.take_effects().iter().find(|e| matches!(e.1, RiderEffect::Teleport(_))) {
+            found = Some((at, m));
+        }
+    }
+    let (at, m) = found.expect("a beam teleports");
+    let to = m.w_axis.truncate();
+    assert!(to.distance(at) > 1000.0, "beamed {:.0} cm", to.distance(at));
+    // On a board moving at 20 m/s: it lands on the ground at the target
+    // (2 m along its x axis for slot 0), facing that way, as fast.
+    let mut board = ssx3_ride::board::Board::spawn(&world, at, glam::Vec3::X);
+    board.vel = board.heading * 2000.0;
+    let x = m.x_axis.truncate();
+    board.teleport(&world, to + x * 200.0, x);
+    assert!(board.grounded && board.pos.truncate().distance((to + x * 200.0).truncate()) < 1.0, "{:?} vs {to:?}", board.pos);
+    assert!((board.speed() - 2000.0).abs() < 1.0 && board.heading.truncate().normalize().dot(x.truncate().normalize()) > 0.99);
+}

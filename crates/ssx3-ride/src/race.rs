@@ -102,6 +102,8 @@ pub struct Racer {
     /// Where a reset under way places it: the race line's progress (cm)
     /// for the port's own resets, else its path where it is.
     reset_at: Option<f32>,
+    /// A teleport asked for (native 34): where to and facing which way.
+    teleport_to: Option<(Vec3, Vec3)>,
 }
 
 pub struct Race {
@@ -145,7 +147,7 @@ impl Race {
             let (pos, dir) = course.starts.get(k).copied().unwrap_or_else(|| (course.line.at(0.0), course.line.direction(0.0)));
             let board = Board::spawn_below(world, pos, dir, 50.0);
             let control = if player && k == 0 { Control::Player } else { Control::Ai(Box::new(Brain::new(&course.ai, &board, k as u32))) };
-            racers.push(Racer { board, control, progress: 0.0, finished: None, resets: 0, tricks: Tricks::for_player(player && k == 0), slow: 0.0, lost: 0.0, last_reset: (f32::NEG_INFINITY, 0), reset_at: None, window: (0.0, 0.0), gate_stick: 0.0 });
+            racers.push(Racer { board, control, progress: 0.0, finished: None, resets: 0, tricks: Tricks::for_player(player && k == 0), slow: 0.0, lost: 0.0, last_reset: (f32::NEG_INFINITY, 0), reset_at: None, teleport_to: None, window: (0.0, 0.0), gate_stick: 0.0 });
         }
         Race { course, tuning, trick_tuning: TrickTuning::default(), racers, clock: -countdown, rival_character: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rng: 0x2545_F491 }
     }
@@ -153,6 +155,20 @@ impl Race {
     /// A reset the world's scripts ask for (native 27 kind 5: a reset
     /// plane's touch; `rider_reset_to_path` kind 4): back on the path
     /// where the rider is.
+    /// A teleport the world's scripts ask for (native 34, `rider_teleport`
+    /// `0x123210`): to the matrix `m`'s place moved by the rider's slot
+    /// offset in its frame (in metres along its x and y: slot 0 (2, 0), 1
+    /// (1, 0), 2 (2, −2), 3 (2, 2), 4 (1, −2), 5 (2, 1)), facing its x axis;
+    /// taken on the next step.
+    pub fn teleport(&mut self, k: usize, m: glam::Mat4) {
+        const SLOTS: [(f32, f32); 6] = [(2.0, 0.0), (1.0, 0.0), (2.0, -2.0), (2.0, 2.0), (1.0, -2.0), (2.0, 1.0)];
+        if let Some(r) = self.racers.get_mut(k) {
+            let (a, b) = SLOTS[k % 6];
+            let (x, y) = (m.x_axis.truncate(), m.y_axis.truncate());
+            r.teleport_to = Some((m.w_axis.truncate() + (x * a + y * b) * 100.0, x));
+        }
+    }
+
     pub fn script_reset(&mut self, k: usize) {
         if let Some(r) = self.racers.get_mut(k)
             && r.board.reset.is_none()
@@ -169,6 +185,11 @@ impl Race {
         let mut ev = RaceEvents::default();
         let was_counting = self.clock < 0.0;
         self.clock += DT;
+        for r in &mut self.racers {
+            if let Some((point, dir)) = r.teleport_to.take() {
+                r.board.teleport(world, point, dir);
+            }
+        }
         if self.clock < 0.0 {
             // At the gate the riders rock on the stick. The AI's (`0x10B790`,
             // by its grid slot k and the ticks t to the start): slots 1 and 2
