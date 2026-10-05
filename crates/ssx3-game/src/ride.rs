@@ -38,6 +38,7 @@ use ssx3_ride::air;
 use ssx3_ride::race::Race;
 use ssx3_ride::sim::{self, Sample};
 use ssx3_ride::trick::{L1, L2, Landing, R1, R2, TrickInput, Tricks};
+use ssx3_ride::reaction;
 
 use crate::Args;
 use crate::flycam::FlyCam;
@@ -177,8 +178,8 @@ pub fn clip_name(clip: usize) -> Option<&'static str> {
 
 /// Picks every rider's motion from its board ([`pick_motion`]) and hands it
 /// the lean the race keeps (`ssx3_ride::lean`), the AI's as well as yours.
-fn choose_clips(ride: Option<Res<Ride>>, mut riders: Query<(&RacerIndex, &mut Clips, Option<&mut Lean>)>, mut coin: Local<u64>) {
-    let Some(ride) = ride else { return };
+fn choose_clips(ride: Option<ResMut<Ride>>, mut riders: Query<(&RacerIndex, &mut Clips, Option<&mut Lean>)>, mut coin: Local<u64>) {
+    let Some(mut ride) = ride else { return };
     for (index, mut c, lean) in &mut riders {
         let r = &ride.race.racers[index.0];
         let b = &r.board;
@@ -296,6 +297,19 @@ fn choose_clips(ride: Option<Res<Ride>>, mut riders: Query<(&RacerIndex, &mut Cl
                 }
             }
         }
+        // A reaction (`rider_reaction`), from the riding, press, grind and
+        // finish (phase 2) states: unless layer 2 plays a flourish (category
+        // 5) or a landing (10), or layer 1 is busy (a grab's overlay, a
+        // punch, a reaction), one asked for within 179 ticks starts, and
+        // either way it's done with. Kinds 5 and 6 only while riding with the
+        // anim lean under 0.75.
+        let riding = b.grounded && b.rail.is_none() && b.crash.is_none() && b.gate.is_none() && b.reset.is_none() && b.stall.is_none() && b.wobble.is_none() && !state.charging;
+        let calling = (riding || b.rail.is_some() && r.tricks.uber_grind.is_none()) && b.finish.is_none_or(|f| f.phase >= 2 && f.turning.is_none());
+        let flourish = c.current.blend.is_none() && c.current.driven.is_none() && matches!(c.current.clip, 70 | 71);
+        let landing = state.landing.is_some_and(|(clip, t)| c.current.clip == clip && t < f32::from(if clip == 151 { 25u8 } else { 30 }) / 30.0);
+        let busy = r.tricks.overlay.is_some() || b.fight.is_some() || c.reaction.is_some();
+        let plain = riding && b.press == 0 && b.finish.is_none() && b.lean.anim.abs() < 0.75;
+        let (character, finishing) = (b.character, b.finish.is_some());
         if let Some(mut l) = lean {
             *l = Lean {
                 tilt: b.lean.value,
@@ -317,6 +331,18 @@ fn choose_clips(ride: Option<Res<Ride>>, mut riders: Query<(&RacerIndex, &mut Cl
                     _ => 0.0,
                 },
             };
+        }
+        if calling && !flourish && !landing && !busy
+            && let Some(p) = ride.race.racers[index.0].tricks.reaction.take()
+            && p.age <= reaction::WINDOW
+            && (p.kind < reaction::METER || plain)
+        {
+            let (clips, upper) = reaction::clips(p.kind, character);
+            *coin = coin.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            if let Some(&clip) = clips.get((*coin >> 33) as usize % clips.len().max(1)) {
+                let rate = if finishing { reaction::FINISH_RATE } else { 1.0 };
+                c.reaction = Some(crate::rider::Reaction::new(clip, rate, upper));
+            }
         }
     }
 }

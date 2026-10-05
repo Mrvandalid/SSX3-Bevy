@@ -53,7 +53,28 @@ pub struct Rider {
     /// ([`Mirror`]).
     pub mirror: Vec<Mirror>,
     pub board_mirror: [Mirror; 2],
+    /// The joints the reactions' bone mask covers (`Rider+0x8C8`, by name:
+    /// upperspine, neck, head, both clavicles and arms).
+    pub upper_body: Vec<bool>,
 }
+
+/// The bones of the mask at `Rider+0x8C8` (the game builds it from this list
+/// of names, `0x310A10`).
+const UPPER_BODY: [&str; 13] = [
+    "upperspine",
+    "neck",
+    "head",
+    "clavicleleft",
+    "bicepleft",
+    "biceptwistleft",
+    "forearmleft",
+    "handleft",
+    "clavicleright",
+    "bicepright",
+    "biceptwistright",
+    "forearmright",
+    "handright",
+];
 
 /// How a bone plays a clip mirrored (`anim_blend`, `docs/code/anim.md`):
 /// it takes its partner's channels (the bone record's u16 at +0x16, itself
@@ -476,7 +497,8 @@ pub fn spawn(
         }
         commands.insert_resource(Animation { data, clip: 0, time: 0.0, paused: false });
     }
-    commands.entity(root).insert((Rider { joints, parents, feet, board_bind, foot_on_board, mirror, board_mirror }, BoardPose { root: board_bind[0], child: board_bind[1] }));
+    let upper_body = skeleton.iter().map(|b| UPPER_BODY.iter().any(|n| b.name.eq_ignore_ascii_case(n))).collect();
+    commands.entity(root).insert((Rider { joints, parents, feet, board_bind, foot_on_board, mirror, board_mirror, upper_body }, BoardPose { root: board_bind[0], child: board_bind[1] }));
     Ok((root, (highest - lowest) / 100.0))
 }
 
@@ -498,6 +520,33 @@ pub struct Clips {
     /// Seconds into the crossfade from `previous`, and its length.
     pub fade: f32,
     pub fade_time: f32,
+    /// A reaction playing on layer 1 (`ssx3_ride::reaction`).
+    pub reaction: Option<Reaction>,
+}
+
+/// A reaction on layer 1: its clip, its time (s) and rate, the seconds since
+/// it started, and whether only the upper body takes it. It goes at its end
+/// (end behaviour 0).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reaction {
+    pub clip: usize,
+    pub time: f32,
+    pub rate: f32,
+    pub age: f32,
+    pub upper: bool,
+}
+
+impl Reaction {
+    pub fn new(clip: usize, rate: f32, upper: bool) -> Self {
+        Reaction { clip, time: 0.0, rate, age: 0.0, upper }
+    }
+
+    /// Its weight (`anim_fade_step`, `anim_sub_weight`): faded in from 0 over
+    /// 0.23 s, held under (length − time) / 0.33 near the end.
+    fn weight(&self, length: f32) -> f32 {
+        use ssx3_ride::reaction::{FADE_IN, FADE_OUT};
+        (self.age / FADE_IN).min((length - self.time) / FADE_OUT).clamp(0.0, 1.0)
+    }
 }
 
 /// What a rider plays: one clip, or a lean blend of five.
@@ -663,6 +712,13 @@ struct Pose {
 impl Pose {
     /// Blended as the game's blender does (`anim_blend`): translations
     /// lerped, rotations by normalised lerp the short way round.
+    /// As [`Pose::blend`], only the joints in `mask` (their rotations; the
+    /// hips' translation and the board stay).
+    fn blend_masked(&self, other: &Pose, w: f32, mask: &[bool]) -> Pose {
+        let rotations = self.rotations.iter().zip(&other.rotations).enumerate().map(|(i, (a, b))| if mask.get(i).copied().unwrap_or(false) { a.lerp(*b, w) } else { *a }).collect();
+        Pose { hips: self.hips, rotations, board: self.board }
+    }
+
     fn blend(&self, other: &Pose, w: f32) -> Pose {
         Pose {
             hips: self.hips.lerp(other.hips, w),
@@ -776,10 +832,10 @@ pub fn animate(
     *elapsed += dt;
     let global = (*clip).min(count.saturating_sub(1));
     let global_frame = frame_at(&bank, global, *elapsed, true);
-    for (rider, clips, board, lean) in &mut riders {
+    for (rider, mut clips, board, lean) in &mut riders {
         let lean = lean.copied().unwrap_or_default();
-        let pose = match clips {
-            Some(mut c) => {
+        let pose = match clips.as_deref_mut() {
+            Some(c) => {
                 advance(&bank, &mut c.current, dt, &lean);
                 c.fade += dt;
                 if let Some(p) = c.previous.as_mut() {
@@ -805,6 +861,20 @@ pub fn animate(
         {
             let w = if w < 0.03 { 0.0 } else if w >= 0.97 { 1.0 } else { w };
             pose = pose.blend(&over, w);
+        }
+        // A reaction on layer 1, over the upper body or all of it.
+        if let Some(c) = clips.as_deref_mut()
+            && let Some(mut r) = c.reaction
+        {
+            let length = clip_length(&bank, r.clip);
+            r.time += dt * r.rate;
+            r.age += dt;
+            c.reaction = (r.time < length).then_some(r);
+            if let Some(over) = frame_at(&bank, r.clip, r.time, false).and_then(|f| clip_pose(&bank, rider, r.clip, f, lean.mirror)) {
+                let w = r.weight(length);
+                let w = if w < 0.03 { 0.0 } else if w >= 0.97 { 1.0 } else { w };
+                pose = if r.upper { pose.blend_masked(&over, w, &rider.upper_body) } else { pose.blend(&over, w) };
+            }
         }
         if let Some(mut b) = board {
             *b = pose.board;

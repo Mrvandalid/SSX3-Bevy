@@ -68,6 +68,7 @@ Its object (machine + 0x30): `+0x00` in the air, `+0x04` left the ground this st
 | `0x12D160` | `crash_phase_ground` | read | Phase 2. |
 | `0x12D848` | `crash_phase_get_up` | read | Phase 3. |
 | `0x12D9D8` | `crash_phase_respawn` | read | Phase 4. |
+| `0x12E690` | `state_crash_leave` | read | Leaving state 8 (`rider_state_leave`): on even game ticks, for the human player, reaction 4 (`rider_reaction`, [rails.md](rails.md)) and a voice line (`0x2A0000`). |
 | `0x12DA88` | `crash_pick_tumble` | read | The tumble for the crash anim. |
 | `0x12DCB0` | `crash_tumble_to_air` | read | Ground tumble → its air twin. |
 | `0x12DD98` | `crash_tumble_to_ground` | read | Air tumble or touchdown → the ground loop. |

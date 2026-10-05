@@ -25,6 +25,7 @@ use crate::air::{self, AirControls, AirPlay, Prewind, Rotation};
 use crate::board::{Board, Events};
 use crate::crash::{self, Axes, Grabbing};
 use crate::press::{self, Press};
+use crate::reaction::{self, Pending};
 use crate::surface::STAT;
 use crate::trick_name::{Descriptor, Jump};
 
@@ -476,6 +477,10 @@ pub struct Tricks {
     /// 0 to 1.
     pub meter: f32,
     pub last: Option<Landing>,
+    /// A reaction asked for and not yet played ([`crate::reaction`]).
+    pub reaction: Option<Pending>,
+    /// The human player's tricks (`Rider+0x874`): only its landings react.
+    pub player: bool,
 }
 
 /// A rail as the tricks keep it: the grind stance it scores as
@@ -604,6 +609,9 @@ impl Tricks {
     /// Follows the board through a step and returns how a landing went, if it
     /// landed. Call after [`Board::step`] with that step's events.
     pub fn step(&mut self, board: &mut Board, events: &Events, input: &TrickInput, t: &TrickTuning, dt: f32) -> Option<Landing> {
+        if let Some(p) = &mut self.reaction {
+            p.age += dt;
+        }
         self.meter_tick(!board.grounded, t, dt);
         // Up by the recover button: the meter gains 0.1 (`0x10F280`).
         if events.got_up == Some(true) {
@@ -611,8 +619,8 @@ impl Tricks {
         }
         if board.crash.is_some() {
             // Down: no tricks; the crash ended the sequence and the combo.
-            let keep = (self.score, self.meter, self.last.take(), std::mem::take(&mut self.history), self.level, self.level_timer);
-            *self = Tricks { score: keep.0, meter: keep.1, last: keep.2, history: keep.3, level: keep.4, level_timer: keep.5, combo_timer: -1.0, ..Tricks::default() };
+            let keep = (self.score, self.meter, self.last.take(), std::mem::take(&mut self.history), self.level, self.level_timer, (self.reaction, self.player));
+            *self = Tricks { score: keep.0, meter: keep.1, last: keep.2, history: keep.3, level: keep.4, level_timer: keep.5, combo_timer: -1.0, reaction: keep.6.0, player: keep.6.1, ..Tricks::default() };
             return None;
         }
         // A stall (state 0xB): planted, it scores 500 and then 500 a second
@@ -630,8 +638,20 @@ impl Tricks {
                     if let Some(piece) = self.stall.take() {
                         self.bonus += piece.bonus;
                         let l = self.score_jump(board, Some(piece.kind));
-                        let keep = (self.prewind, self.score, self.meter, std::mem::take(&mut self.history), self.level, self.level_timer, (self.combo, self.combo_timer));
-                        *self = Tricks { prewind: keep.0, score: keep.1, meter: keep.2, history: keep.3, level: keep.4, level_timer: keep.5, combo: keep.6.0, combo_timer: keep.6.1, ..Tricks::default() };
+                        let keep = (self.prewind, self.score, self.meter, std::mem::take(&mut self.history), self.level, self.level_timer, (self.combo, self.combo_timer), (self.reaction, self.player));
+                        *self = Tricks {
+                            prewind: keep.0,
+                            score: keep.1,
+                            meter: keep.2,
+                            history: keep.3,
+                            level: keep.4,
+                            level_timer: keep.5,
+                            combo: keep.6.0,
+                            combo_timer: keep.6.1,
+                            reaction: keep.7.0,
+                            player: keep.7.1,
+                            ..Tricks::default()
+                        };
                         landing = Some(l);
                     }
                 }
@@ -768,7 +788,19 @@ impl Tricks {
                     overlay = None;
                 }
             }
-            let keep = (self.prewind, self.score, self.meter, self.last.take(), std::mem::take(&mut self.history), self.level, self.level_timer, (self.combo, self.combo_timer), self.rail, (self.press, self.press_piece, self.uber_grind));
+            let keep = (
+                self.prewind,
+                self.score,
+                self.meter,
+                self.last.take(),
+                std::mem::take(&mut self.history),
+                self.level,
+                self.level_timer,
+                (self.combo, self.combo_timer),
+                self.rail,
+                (self.press, self.press_piece, self.uber_grind),
+                (self.reaction, self.player),
+            );
             *self = Tricks {
                 prewind: keep.0,
                 score: keep.1,
@@ -783,6 +815,8 @@ impl Tricks {
                 press: keep.9.0,
                 press_piece: keep.9.1,
                 uber_grind: keep.9.2,
+                reaction: keep.10.0,
+                player: keep.10.1,
                 overlay,
                 ..Tricks::default()
             };
@@ -1045,7 +1079,31 @@ impl Tricks {
         if board.rail.is_none() && let Some(crashed) = self.touch_down(board, into) {
             return crashed;
         }
-        self.score_jump(board, None)
+        let ubers = self.ubers;
+        let landing = self.score_jump(board, None);
+        // `rider_land_tricks`: the human player's landing reacts, by what it
+        // raised: a combo paid (kind 3; combos end only in `trick_tick`, so
+        // never here), an Uber, else enough points.
+        if self.player {
+            if ubers > 0 {
+                self.ask(reaction::UBER);
+            } else if let Landing::Clean(points, _) = &landing
+                && *points >= reaction::CHEER_POINTS[0]
+            {
+                self.ask(reaction::CHEER);
+            }
+        }
+        landing
+    }
+
+    /// New tricks, the human player's if `player`.
+    pub fn for_player(player: bool) -> Self {
+        Tricks { player, ..Tricks::default() }
+    }
+
+    /// A reaction asked for (`0x10E028`, no delay), replacing any waiting.
+    pub fn ask(&mut self, kind: u8) {
+        self.reaction = Some(Pending::new(kind));
     }
 
     /// The touchdown (`air_touchdown`): the drawn spin turns the board, the
@@ -1377,6 +1435,9 @@ impl Tricks {
         }
         self.meter = (self.meter + amount).clamp(0.0, 1.0);
         if self.meter == 1.0 && amount > 0.0 {
+            if self.level_timer == 0.0 {
+                self.ask(reaction::METER);
+            }
             self.level = self.level.max(1);
             if self.level <= 9 {
                 self.level_timer = self.level_timer.max(20.0);
@@ -1393,6 +1454,9 @@ impl Tricks {
     fn meter_tick(&mut self, airborne: bool, t: &TrickTuning, dt: f32) {
         if self.level_timer > 0.0 {
             self.level_timer = if airborne && self.level_timer <= dt { dt } else { (self.level_timer - dt).max(0.0) };
+            if self.level_timer == 0.0 {
+                self.ask(reaction::LEVEL_OVER);
+            }
         }
         if self.level == 10 {
             self.meter = 1.0;
@@ -1605,6 +1669,11 @@ mod tests {
         let mut tricks = Tricks { meter: 0.95, ..Tricks::default() };
         tricks.meter_add(0.1);
         assert_eq!((tricks.meter, tricks.level, tricks.level_timer), (1.0, 1, 20.0));
+        // Filled with no level running, the rider reacts (kind 5); not again
+        // while it runs.
+        assert_eq!(tricks.reaction.take().map(|p| p.kind), Some(crate::reaction::METER));
+        tricks.meter_add(0.1);
+        assert_eq!(tricks.reaction, None);
         // Boost doesn't stop the timer; any other loss does.
         assert!(tricks.boost(&tt, 1.0));
         assert_eq!(tricks.level_timer, 20.0);
@@ -1618,6 +1687,8 @@ mod tests {
         tricks = Tricks { meter: 0.2, level: 10, level_timer: 1.0 / 60.0, ..Tricks::default() };
         tricks.meter_tick(false, &tt, 1.0 / 60.0);
         assert_eq!((tricks.meter, tricks.level, tricks.level_timer), (1.0, 5, 20.0));
+        // The timer running out is a reaction too (kind 6).
+        assert_eq!(tricks.reaction.map(|p| p.kind), Some(crate::reaction::LEVEL_OVER));
         assert_eq!(uber_of(4, 4, 5).map(|u| NAMES[u.trick]), Some("Pommel Me"));
     }
 

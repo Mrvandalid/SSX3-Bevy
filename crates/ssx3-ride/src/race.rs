@@ -142,7 +142,7 @@ impl Race {
             let (pos, dir) = course.starts.get(k).copied().unwrap_or_else(|| (course.line.at(0.0), course.line.direction(0.0)));
             let board = Board::spawn_below(world, pos, dir, 50.0);
             let control = if player && k == 0 { Control::Player } else { Control::Ai(Box::new(Brain::new(&course.ai, &board, k as u32))) };
-            racers.push(Racer { board, control, progress: 0.0, finished: None, resets: 0, tricks: Tricks::default(), slow: 0.0, lost: 0.0, last_reset: (f32::NEG_INFINITY, 0), reset_at: None, window: (0.0, 0.0), gate_stick: 0.0 });
+            racers.push(Racer { board, control, progress: 0.0, finished: None, resets: 0, tricks: Tricks::for_player(player && k == 0), slow: 0.0, lost: 0.0, last_reset: (f32::NEG_INFINITY, 0), reset_at: None, window: (0.0, 0.0), gate_stick: 0.0 });
         }
         Race { course, tuning, trick_tuning: TrickTuning::default(), racers, clock: -countdown, rival_character: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rng: 0x2545_F491 }
     }
@@ -200,6 +200,10 @@ impl Race {
             .collect();
         let rival = self.rival_character;
         let player_left = finish - self.racers[0].progress;
+        // For the reactions: the finish times so far (places), and the
+        // game tick's parity.
+        let finish_times: Vec<Option<f32>> = self.racers.iter().map(|r| r.finished).collect();
+        let even_tick = (self.clock * 60.0).round() as i64 % 2 == 0;
         for (k, r) in self.racers.iter_mut().enumerate() {
             // The AI's rubber band against the player (rider 0): its time
             // scale eases toward the band's by 0.05/s (`0x120090`).
@@ -267,9 +271,22 @@ impl Race {
             let fighting = b.grounded && b.rail.is_none() && b.crash.is_none() && b.press == 0 && b.wobble.is_none() && b.gate.is_none();
             let (left, right) = if fighting { (trick_input.grabs & (L1 | L2) != 0, trick_input.grabs & (R1 | R2) != 0) } else { (false, false) };
             crate::rivals::fight_step(&mut r.board, left, right, dt);
+            let phase = r.board.finish.map(|f| f.phase);
             let events = r.board.step(&input, world, &self.tuning, dt);
             if events.finishing {
                 r.tricks.finish();
+            }
+            // Leaving the crash state, the player reacts on even ticks
+            // (`0x12E690`); settled past the finish (state 10, phase 2) every
+            // rider does, by whether it's through to the next heat
+            // (`Rider+0x100`: the race's first three).
+            if events.got_up.is_some() && r.tricks.player && even_tick {
+                r.tricks.ask(crate::reaction::SHRUG);
+            }
+            if phase.is_some_and(|p| p < 2) && r.board.finish.is_some_and(|f| f.phase >= 2) {
+                let mine = r.finished.unwrap_or(f32::INFINITY);
+                let place = finish_times.iter().enumerate().filter(|&(j, t)| t.is_some_and(|t| t < mine || (t == mine && j < k))).count();
+                r.tricks.ask(if place < 3 { crate::reaction::CHEER } else { crate::reaction::SHRUG });
             }
             // Off a lip without a plan, the AI's fall state chooses its
             // rotation by the air ahead (`ai_fall`).
