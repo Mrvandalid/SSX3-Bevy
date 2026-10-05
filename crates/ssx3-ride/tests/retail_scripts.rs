@@ -76,7 +76,9 @@ fn collectables_fly_to_the_player() {
     };
     let names = Names::parse(&std::fs::read(dir.with_extension("psm")).unwrap(), &std::fs::read(dir.with_extension("phm")).unwrap()).unwrap();
     let w = World::load(&ssb, |l| l == 8).unwrap();
-    let mut scripts = Scripts::new(&w, |l| l == 8);
+    // Free ride (mode byte 0x535611 clear): in a race the collectables are
+    // taken away (native 38).
+    let mut scripts = Scripts::new_in(&w, |l| l == 8, [0, 0, 0]);
     let ids = names.by_id(ssx3_formats::world::names::list::INSTANCES);
     // Activation near every collectable gives each a magnet.
     let spots: Vec<(u32, glam::Vec3)> = w
@@ -317,4 +319,24 @@ fn rockets_leave_trails() {
         let hi = ps.iter().fold(glam::Vec3::splat(f32::MIN), |a, p| a.max(p.pos));
         assert!((hi - lo).length() > 100.0);
     }
+}
+
+/// The challenge group (natives 37, 38): location 42's 44 collectables
+/// are taken away in a race, out of the collision too.
+#[test]
+fn collectables_go_in_a_race() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/DATA/WORLDS/BAM.BIG/data/worlds/bam");
+    let Ok(ssb) = std::fs::read(dir.with_extension("ssb")) else {
+        eprintln!("no extracted world: skipped");
+        return;
+    };
+    let w = World::load(&ssb, |l| l == 42).unwrap();
+    let mut scripts = Scripts::new(&w, |l| l == 42);
+    let everywhere: Vec<glam::Vec3> = w.instances.iter().map(|(_, i)| glam::Vec3::new(i.matrix[3][0], i.matrix[3][1], i.matrix[3][2])).collect();
+    scripts.step(&everywhere, None);
+    let rt = &scripts.runtimes[&42];
+    let (_, count, members) = rt.group.as_ref().expect("a group");
+    assert_eq!((*count, members.len()), (44, 44));
+    let off: Vec<u32> = rt.collision_off().collect();
+    assert!(members.iter().all(|m| off.contains(m)));
 }

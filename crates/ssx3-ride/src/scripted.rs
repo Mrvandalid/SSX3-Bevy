@@ -29,7 +29,12 @@ pub struct Scripts {
 impl Scripts {
     /// The scripts of the locations `keep` takes, started.
     pub fn new(w: &World, keep: impl Fn(u8) -> bool) -> Self {
-        let runtimes = w.scripts.iter().filter(|(l, _)| keep(*l)).filter_map(|(l, _)| Some((*l, Runtime::from_world(w, *l)?))).collect();
+        Self::new_in(w, keep, [0, 1, 0])
+    }
+
+    /// [`Scripts::new`] in a game mode (`Runtime::modes`; a race is 0, 1, 0).
+    pub fn new_in(w: &World, keep: impl Fn(u8) -> bool, modes: [i32; 3]) -> Self {
+        let runtimes = w.scripts.iter().filter(|(l, _)| keep(*l)).filter_map(|(l, _)| Some((*l, Runtime::from_world_in(w, *l, modes)?))).collect();
         Scripts { runtimes, off: HashSet::new(), posed: HashSet::new(), rails_off: HashSet::new(), rail_owners: HashMap::new() }
     }
 

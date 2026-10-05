@@ -20,7 +20,8 @@
 //! the player who touches it), 12 Flag (its quad waves, [`crate::flag`]),
 //! 16, 25 and 26 (particle emitters, [`crate::particle`]), 97 HaloModifier
 //! (a glow sprite), 27 (rider effects), 77 (a random number), 99 (an option
-//! test), 7 (Boost: pushing riders), 18 (ParentModifier: following another
+//! test), 37 and 38 (the challenge group, hidden in a race), 7 (Boost:
+//! pushing riders), 18 (ParentModifier: following another
 //! instance's object), 35 (a spline's rails off or on), 105
 //! and 106 (MultiParticles:
 //! one emitter at many instances), 88
@@ -743,6 +744,9 @@ pub struct Runtime {
     pub flags: Vec<FlagGroup>,
     /// The halos, by instance.
     pub halos: Vec<(u32, Halo)>,
+    /// The challenge group (natives 37, 38; the manager's one place at
+    /// `+0x2C0`, 0x10C bytes): its id, a value and its members.
+    pub group: Option<(i32, i32, Vec<u32>)>,
     /// The DynamicParticleModifiers' emitters, by instance (native 26).
     pub dynamic_emitters: Vec<(u32, crate::particle::DynamicEmitter)>,
     /// The particle emitters, by instance.
@@ -796,8 +800,15 @@ const ACTIVATE_MOVE: f32 = 2000.0;
 const ACTIVATE_TICKS: u64 = 20;
 
 impl Runtime {
-    /// A location's scripts from the world, started, if it has any.
+    /// A location's scripts from the world, started, if it has any (in a
+    /// race: [`Runtime::modes`] 0, 1, 0).
     pub fn from_world(w: &World, location: u8) -> Option<Self> {
+        Self::from_world_in(w, location, [0, 1, 0])
+    }
+
+    /// [`Runtime::from_world`] in a game mode (the mode bytes the start
+    /// scripts already read: the challenge group goes in a race).
+    pub fn from_world_in(w: &World, location: u8, modes: [i32; 3]) -> Option<Self> {
         let scripts = w.scripts.iter().find(|(l, _)| *l == location)?.1.clone();
         let splines = w.splines.iter().filter(|(l, _, _)| *l == location).map(|(_, rid, s)| (*rid, s.clone())).collect();
         let instances = instance_infos(w, location);
@@ -810,6 +821,7 @@ impl Runtime {
             .collect();
         let mut rt = Runtime::new(location, scripts, instances, splines);
         rt.anim_models = anim_models;
+        rt.modes = modes;
         rt.start();
         Some(rt)
     }
@@ -842,6 +854,7 @@ impl Runtime {
             flags: Vec::new(),
             emitters: Vec::new(),
             dynamic_emitters: Vec::new(),
+            group: None,
             multi: Default::default(),
             crowds: crate::crowd::Crowds::new(0x5EED_C0DE),
             splines_off: std::collections::HashSet::new(),
@@ -1867,6 +1880,51 @@ impl Host for Runtime {
             // carry the emitter (not over a DeadNode), 25 puts it on the
             // instance's object if that takes modifiers (else a Particle
             // object; in game mode 2 only near a rider).
+            // A challenge group (`0x300B50`; defaults `0x4FB568`: 0 the id,
+            // none doing nothing; 1 a value, 1): made in the manager's one
+            // place if it's free (`0x30B650`).
+            37 => {
+                let p = params(&[Value::Int(-1), Value::Int(1)], args);
+                if i(&p, 0) != -1 && self.group.is_none() {
+                    self.group = Some((i(&p, 0), i(&p, 1), Vec::new()));
+                }
+            }
+            // Members for it (`0x300C78`; defaults `0x4FB578`: 0 the group,
+            // 1–20 instances; `0x30B7F0` → `0x30C1D0`): each joins, and in a
+            // race (mode byte `0x535611` set) its object goes and a DeadNode
+            // takes its place; outside one only if the saved game has it done
+            // (`0x153958`; no saved game here, so none).
+            38 => {
+                let mut p = vec![Value::Int(-1); 21];
+                for a in args {
+                    if let Some(slot) = p.get_mut(usize::from(a.tag)) {
+                        *slot = a.value.clone();
+                    }
+                }
+                let race = self.modes[1] != 0;
+                if let Some((id, _, members)) = self.group.as_mut()
+                    && *id == i(&p, 0)
+                {
+                    let mut hide = Vec::new();
+                    for k in 1..=20 {
+                        let v = i(&p, k);
+                        if v == -1 {
+                            continue;
+                        }
+                        let (loc, m) = object_id(v as u32);
+                        if loc == self.location {
+                            members.push(m);
+                            if race {
+                                hide.push(m);
+                            }
+                        }
+                    }
+                    for m in hide {
+                        self.release(m);
+                        self.objects.insert(m, ObjectKind::DeadNode);
+                    }
+                }
+            }
             // A DynamicParticleModifier (`0x2FEBC0`; defaults `0x4FB338`):
             // the record (word 54 the instance), 55 a model object, 56–58 an
             // offset in its frame. Only on an object that takes modifiers,

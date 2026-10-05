@@ -121,7 +121,7 @@ fn load(
         let ssb = std::path::Path::new(&args.world);
         let read = |ext: &str| std::fs::read(ssb.with_extension(ext)).ok();
         let _names = read("psm").zip(read("phm")).and_then(|(psm, phm)| Names::parse(&psm, &phm).ok());
-        let bounds = spawn_models(&w, &mut commands, &mut meshes, &mut materials, &mut images, &mut textures, lit);
+        let bounds = spawn_models(&w, &mut commands, &mut meshes, &mut materials, &mut images, &mut textures, lit, args.ride.is_some());
         commands.insert_resource(bounds);
     }
 
@@ -316,6 +316,7 @@ fn spawn_models(
     images: &mut Assets<Image>,
     textures: &mut TextureCache,
     lit: bool,
+    race: bool,
 ) -> WorldScripts {
     use std::collections::HashMap;
     let (axes, axes_inv) = (axes(), axes().inverse());
@@ -445,7 +446,9 @@ fn spawn_models(
     }
     info!("{spawned} instances of {} models, {parts} mesh entities", built.len() + by_object.len());
     // The world scripts of each loaded location (`docs/code/scripts.md`).
-    let scripts = ssx3_ride::scripted::Scripts::new(w, |_| true);
+    // In a race the mode bytes say so (the challenge group, the collectables,
+    // goes); looking round the mountain is free ride.
+    let scripts = ssx3_ride::scripted::Scripts::new_in(w, |_| true, if race { [0, 1, 0] } else { [0, 0, 0] });
     // The quads a flag can wave (one object, one mesh of four corners), in
     // model space, with their UVs.
     let quads = w
