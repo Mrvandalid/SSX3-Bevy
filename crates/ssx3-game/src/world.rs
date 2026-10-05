@@ -24,7 +24,7 @@ impl Plugin for WorldPlugin {
             .init_gizmo_group::<crate::rider::SkeletonGizmos>()
             .add_systems(Startup, (load, configure_gizmos, crate::rider::configure_skeleton_gizmos))
             .add_systems(FixedUpdate, step_scripts)
-            .add_systems(Update, (toggle_lines, draw_lines, screenshot, apply_scripts, hide_scripted, shatter, wave_flags, draw_particles, draw_halos, scroll_textures, crate::rider::toggle_skeleton, crate::rider::draw_skeleton, crate::rider::animate));
+            .add_systems(Update, (toggle_lines, draw_lines, screenshot, apply_scripts, hide_scripted, shatter, wave_flags, draw_particles, draw_halos, animate_crowds, draw_crowd_flashes, scroll_textures, crate::rider::toggle_skeleton, crate::rider::draw_skeleton, crate::rider::animate));
     }
 }
 
@@ -323,6 +323,8 @@ fn spawn_models(
     let mut by_object: HashMap<world::model::ObjectId, Vec<ModelPieces>> = HashMap::new();
     // The model object each static piece belongs to.
     let mut piece_objects: HashMap<world::model::ObjectId, Vec<usize>> = HashMap::new();
+    // And the model material slot each static piece uses.
+    let mut piece_slots: HashMap<world::model::ObjectId, Vec<usize>> = HashMap::new();
     let mut material_cache: HashMap<(i16, u16), Handle<StandardMaterial>> = HashMap::new();
     let (mut spawned, mut parts) = (0, 0);
     for (_, inst) in &w.instances {
@@ -361,6 +363,7 @@ fn spawn_models(
             continue;
         }
         let mut objects_of = Vec::new();
+        let mut slots_of = Vec::new();
         let pieces = built.entry(inst.model).or_insert_with(|| {
             let mut out = Vec::new();
             for (k, obj) in model.objects.iter().enumerate() {
@@ -413,12 +416,14 @@ fn spawn_models(
                         .clone();
                     out.push((meshes.add(mesh), material));
                     objects_of.push(k);
+                    slots_of.push(m.material);
                 }
             }
             out
         });
         if !objects_of.is_empty() {
             piece_objects.insert(inst.model, objects_of);
+            piece_slots.insert(inst.model, slots_of);
         }
         if pieces.is_empty() {
             continue;
@@ -426,11 +431,13 @@ fn spawn_models(
         let transform = Transform::from_matrix(axes * game_matrix(&inst.matrix) * axes_inv);
         let mut e = commands.spawn((transform, Visibility::default(), ScriptInstance { location: inst.id.0, id: inst.id.1, model: inst.model, scale: inst.scale }));
         let objects_of = piece_objects.get(&inst.model);
+        let slots_of = piece_slots.get(&inst.model);
         e.with_children(|c| {
             for (n, (mesh, material)) in pieces.iter().enumerate() {
                 let object = objects_of.and_then(|o| o.get(n)).copied().unwrap_or(0);
+                let slot = slots_of.and_then(|o| o.get(n)).copied().unwrap_or(usize::MAX);
                 let from_model = ssx3_script::world::object_to_model(model, object).inverse();
-                c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()), Piece { object, from_model }));
+                c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()), Piece { object, slot, from_model }));
             }
         });
         spawned += 1;
@@ -456,7 +463,16 @@ fn spawn_models(
             Some((*id, (q, uv)))
         })
         .collect();
-    WorldScripts { scripts, built, quads, models: w.models.iter().filter(|(_, m)| m.objects.iter().any(|o| o.track.is_some())).map(|(id, m)| (*id, m.clone())).collect() }
+    let mesh_slots = w.models.iter().map(|(id, m)| (*id, m.objects.iter().map(|o| o.meshes.iter().map(|m| m.material).collect()).collect())).collect();
+    let first_quads = w
+        .models
+        .iter()
+        .filter_map(|(id, m)| {
+            let p = &m.objects.first()?.meshes.first()?.positions;
+            (p.len() >= 4).then(|| (*id, std::array::from_fn(|k| Vec3::from(p[k]))))
+        })
+        .collect();
+    WorldScripts { scripts, built, quads, mesh_slots, first_quads, models: w.models.iter().filter(|(_, m)| m.objects.iter().any(|o| o.track.is_some())).map(|(id, m)| (*id, m.clone())).collect() }
 }
 
 /// Object to model space: the object's matrix, then each parent's.
@@ -536,8 +552,14 @@ pub struct ScriptInstance {
 #[derive(Component)]
 struct Piece {
     object: usize,
+    /// The model material slot its mesh uses (`usize::MAX`: unknown).
+    slot: usize,
     from_model: Mat4,
 }
+
+/// A piece showing the crowds' flipbook: its own material, kept.
+#[derive(Component)]
+struct CrowdPiece(Handle<StandardMaterial>);
 
 /// An object of an animated model's instance, moved by its track.
 #[derive(Component)]
@@ -607,6 +629,11 @@ pub struct WorldScripts {
     models: std::collections::HashMap<world::model::ObjectId, world::model::Model>,
     /// The four-cornered models (a flag's quad): corners in model space, UVs.
     quads: std::collections::HashMap<world::model::ObjectId, ([Vec3; 4], [Vec2; 4])>,
+    /// Each model's material slot by object and mesh (native 88's meshes).
+    mesh_slots: std::collections::HashMap<world::model::ObjectId, Vec<Vec<usize>>>,
+    /// Each model's object 0, mesh 0, first four vertices (a crowd's flash
+    /// region), as stored.
+    first_quads: std::collections::HashMap<world::model::ObjectId, [Vec3; 4]>,
 }
 
 /// The world scripts' tick (60 a second) with no race: activation around
@@ -894,6 +921,151 @@ fn draw_halos(
         grids.insert(key, h.clone());
         commands.spawn((Mesh3d(h), MeshMaterial3d(material), Transform::IDENTITY, Visibility::default()));
     }
+}
+
+/// The crowds' flipbook (native 88 mode 0, `ssx3_script::crowd`): every
+/// piece of an instance whose material slot a script named shows
+/// `crwd.ssh`'s frame now, with the piece's own material otherwise.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn animate_crowds(
+    mut commands: Commands,
+    args: Res<Args>,
+    scripts: Option<Res<WorldScripts>>,
+    instances: Query<(&ScriptInstance, &Children)>,
+    mut pieces: Query<(Entity, &Piece, &mut MeshMaterial3d<StandardMaterial>, Option<&CrowdPiece>)>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+    mut frames: Local<Option<Vec<Option<Handle<Image>>>>>,
+    mut cache: Local<std::collections::HashMap<(AssetId<StandardMaterial>, usize), Handle<StandardMaterial>>>,
+) {
+    let Some(scripts) = scripts else { return };
+    // Which slots of which instances show it.
+    let mut shown: std::collections::HashMap<(u8, u32), Vec<usize>> = std::collections::HashMap::new();
+    let mut frame = 0;
+    for (loc, rt) in &scripts.scripts.runtimes {
+        frame = rt.crowds.frame();
+        for &(id, object, mesh) in &rt.crowds.meshes {
+            let Some(model) = rt.instance_model(id) else { continue };
+            // The game checks both against the model and does nothing past them.
+            if let Some(&slot) = scripts.mesh_slots.get(&model).and_then(|o| o.get(object)).and_then(|m| m.get(mesh)) {
+                shown.entry((*loc, id)).or_default().push(slot);
+            }
+        }
+    }
+    if shown.is_empty() {
+        return;
+    }
+    let frames = frames.get_or_insert_with(|| {
+        let names = ssh_images(&args, "CRWD.SSH", &mut images);
+        (0..ssx3_script::crowd::FRAMES).map(|k| names.get(&format!("an{k:02}")).cloned()).collect()
+    });
+    for (inst, children) in &instances {
+        let Some(slots) = shown.get(&(inst.location, inst.id)) else { continue };
+        for child in children.iter() {
+            let Ok((entity, piece, mut material, kept)) = pieces.get_mut(child) else { continue };
+            if !slots.contains(&piece.slot) {
+                continue;
+            }
+            let own = match kept {
+                Some(k) => k.0.clone(),
+                None => {
+                    commands.entity(entity).insert(CrowdPiece(material.0.clone()));
+                    material.0.clone()
+                }
+            };
+            let target = cache
+                .entry((own.id(), frame))
+                .or_insert_with(|| {
+                    let mut m = materials.get(&own).cloned().unwrap_or_default();
+                    m.base_color_texture = frames.get(frame).cloned().flatten();
+                    materials.add(m)
+                })
+                .clone();
+            if material.0 != target {
+                material.0 = target;
+            }
+        }
+    }
+}
+
+/// The crowds' camera flashes (native 88 mode 2, `ssx3_script::crowd`):
+/// `particle.ssh`'s `flsh` (the renderer's texture 65), white, additive, a
+/// square reaching 100 cm from its centre, facing the screen (`0x229B98` →
+/// the renderer's `+0x274`, `0x377830`).
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn draw_crowd_flashes(
+    mut commands: Commands,
+    args: Res<Args>,
+    scripts: Option<Res<WorldScripts>>,
+    cameras: Query<&GlobalTransform, With<Camera3d>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+    mut art: Local<Option<(Handle<StandardMaterial>, std::collections::HashMap<u8, (Entity, Handle<Mesh>)>)>>,
+) {
+    let Some(scripts) = scripts else { return };
+    let Some(camera) = cameras.iter().next() else { return };
+    let (right, up) = (camera.right().as_vec3(), camera.up().as_vec3());
+    let (material, clouds) = art.get_or_insert_with(|| {
+        let flash = ssh_images(&args, "PARTICLE.SSH", &mut images).get("flsh").cloned();
+        let m = materials.add(StandardMaterial { base_color_texture: flash, alpha_mode: AlphaMode::Add, unlit: true, cull_mode: None, double_sided: true, ..default() });
+        (m, std::collections::HashMap::new())
+    });
+    let axes = axes();
+    for (loc, rt) in &scripts.scripts.runtimes {
+        let (mut pos, mut uv, mut idx) = (Vec::new(), Vec::new(), Vec::new());
+        for f in rt.crowds.flashes.iter().filter(|f| f.left > 0) {
+            let Some(matrix) = rt.instance_matrix(f.instance) else { continue };
+            let Some(quad) = rt.instance_model(f.instance).and_then(|m| scripts.first_quads.get(&m)) else { continue };
+            let region = ssx3_script::crowd::region(quad.map(|p| matrix.transform_point3(p)));
+            let c = axes.transform_point3(ssx3_script::crowd::place(region, f));
+            let base = pos.len() as u32;
+            for (dx, dy, u, v) in [(-1.0, -1.0, 0.0, 1.0), (1.0, -1.0, 1.0, 1.0), (1.0, 1.0, 1.0, 0.0), (-1.0, 1.0, 0.0, 0.0)] {
+                pos.push((c + (right * dx + up * dy) * 1.0).to_array());
+                uv.push([u, v]);
+            }
+            idx.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
+        if pos.is_empty() {
+            // Nothing alive: its entity goes (no empty meshes for the render world).
+            if let Some((e, _)) = clouds.remove(loc) {
+                commands.entity(e).despawn();
+            }
+            continue;
+        }
+        let n = pos.len();
+        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; n]);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
+        mesh.insert_indices(Indices::U32(idx));
+        match clouds.get(loc) {
+            Some((_, h)) => {
+                if let Some(mut m) = meshes.get_mut(h) {
+                    *m = mesh;
+                }
+            }
+            None => {
+                let h = meshes.add(mesh);
+                let e = commands.spawn((Mesh3d(h.clone()), MeshMaterial3d(material.clone()), Transform::IDENTITY, Visibility::default())).id();
+                clouds.insert(*loc, (e, h));
+            }
+        }
+    }
+}
+
+/// An `.ssh` file's images from `DATA/TEXTURES`, by short name.
+fn ssh_images(args: &Args, file: &str, images: &mut Assets<Image>) -> std::collections::HashMap<String, Handle<Image>> {
+    let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
+    let Ok(data) = std::fs::read(extracted.join("DATA/TEXTURES").join(file)) else { return Default::default() };
+    ssx3_formats::ssh::decode(&data)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|img| {
+            let image = Image::new(Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }, TextureDimension::D2, img.rgba, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD);
+            (img.short_name, images.add(image))
+        })
+        .collect()
 }
 
 /// Which emitter a cloud draws: its location and seed.

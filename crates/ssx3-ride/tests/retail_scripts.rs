@@ -159,3 +159,28 @@ fn the_road_flares_share_one_emitter() {
     assert_eq!(flares.emitter.particles().len(), 10);
     assert!(rt.multi[1..].iter().all(Option::is_none));
 }
+
+/// The crowds (native 88) on location 48: the stands' front rows show the
+/// flipbook (three meshes of each stand), and some crowds are listed for
+/// camera flashes, which come while the scripts run.
+#[test]
+fn the_crowds_cheer_and_flash() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/DATA/WORLDS/BAM.BIG/data/worlds/bam");
+    let Ok(ssb) = std::fs::read(dir.with_extension("ssb")) else {
+        eprintln!("no extracted world: skipped");
+        return;
+    };
+    let w = World::load(&ssb, |l| l == 48).unwrap();
+    let mut scripts = Scripts::new(&w, |l| l == 48);
+    let everywhere: Vec<glam::Vec3> = w.instances.iter().map(|(_, i)| glam::Vec3::new(i.matrix[3][0], i.matrix[3][1], i.matrix[3][2])).collect();
+    scripts.step(&everywhere, None);
+    let crowds = &scripts.runtimes[&48].crowds;
+    assert!(crowds.meshes.contains(&(116, 1, 0)) && crowds.meshes.contains(&(116, 1, 2)));
+    assert_eq!(crowds.slots.iter().filter(|s| s.0.is_some()).count(), 21);
+    let mut flashes = 0;
+    for _ in 0..600 {
+        scripts.step(&everywhere, None);
+        flashes += scripts.runtimes[&48].crowds.flashes.iter().filter(|f| f.left == 3).count();
+    }
+    assert!(flashes > 50, "{flashes} flashes in 10 s");
+}

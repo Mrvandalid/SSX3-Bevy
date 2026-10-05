@@ -20,7 +20,8 @@
 //! the player who touches it), 12 Flag (its quad waves, [`crate::flag`]),
 //! 16, 25 and 26 (particle emitters, [`crate::particle`]), 97 HaloModifier
 //! (a glow sprite), 27 (rider effects), 77 (a random number), 99 (an option
-//! test), 105 and 106 (MultiParticles: one emitter at many instances),
+//! test), 105 and 106 (MultiParticles: one emitter at many instances), 88
+//! (the crowds' flipbook and camera flashes, [`crate::crowd`]),
 //! 42, 43 and 108 (the game mode tests), 40 (mission state: none), 2 with
 //! parameter 1 = 1 (the instance's object released); 0 Object
 //! makes a scripting wrapper with no visible effect, and the sound natives
@@ -692,6 +693,8 @@ pub struct Runtime {
     pub halos: Vec<(u32, Halo)>,
     /// The particle emitters, by instance.
     pub emitters: Vec<(u32, crate::particle::Emitter)>,
+    /// The crowds' flipbook and camera flashes (native 88).
+    pub crowds: crate::crowd::Crowds,
     /// The MultiParticle manager's four slots (natives 105, 106).
     pub multi: [Option<crate::particle::MultiParticle>; 4],
     /// The flags' wind (Peak 1's unless set: which peak a location is on
@@ -775,6 +778,7 @@ impl Runtime {
             flags: Vec::new(),
             emitters: Vec::new(),
             multi: Default::default(),
+            crowds: crate::crowd::Crowds::new(0x5EED_C0DE),
             halos: Vec::new(),
             wind: Wind::for_peak(1),
             riders: Vec::new(),
@@ -867,6 +871,7 @@ impl Runtime {
         for m in self.multi.iter_mut().flatten() {
             m.emitter.tick(TICK);
         }
+        self.crowds.tick();
         for (_, e) in &mut self.emitters {
             e.tick(TICK);
         }
@@ -1061,6 +1066,17 @@ impl Runtime {
         self.magnets.remove(&id);
         self.emitters.retain(|(i, _)| *i != id);
         self.halos.retain(|(i, _)| *i != id);
+    }
+
+    /// An instance's model.
+    pub fn instance_model(&self, id: u32) -> Option<ObjectId> {
+        Some(self.instances[*self.index.get(&id)?].model)
+    }
+
+    /// An instance's matrix (the scale folded in).
+    pub fn instance_matrix(&self, id: u32) -> Option<Mat4> {
+        let k = *self.index.get(&id)?;
+        Some(Mat4::from_cols_array_2d(&self.instances[k].matrix))
     }
 
     /// An instance's place in the world (its matrix's translation, the
@@ -1610,6 +1626,29 @@ impl Host for Runtime {
                     let seed = self.random(0.0, 1.0).to_bits();
                     let emitter = crate::particle::Emitter::new(crate::particle::ParticleParams::from_words(&w), Mat4::IDENTITY, seed);
                     self.multi[k] = Some(crate::particle::MultiParticle::new(emitter, capacity.max(0.0) as usize));
+                }
+            }
+            // The crowds (`native_crowd` `0x3038C8`; defaults `0x4FB680`): 0
+            // the instance (none: the current one), 1 the mode (−1: none), 2
+            // and 3 a model object and mesh. Mode 0 shows the flipbook on
+            // that mesh's material, 2 lists the instance for camera flashes,
+            // 3 takes it off.
+            88 => {
+                let p = params(&[Value::Int(-1), Value::Int(-1), Value::Int(0), Value::Int(0)], args);
+                let target = match i(&p, 0) {
+                    -1 => self.current,
+                    v => {
+                        let (loc, id) = object_id(v as u32);
+                        (loc == self.location).then_some(id)
+                    }
+                };
+                if let Some(id) = target {
+                    match i(&p, 1) {
+                        0 => self.crowds.meshes.push((id, i(&p, 2).max(0) as usize, i(&p, 3).max(0) as usize)),
+                        2 => self.crowds.add(id),
+                        3 => self.crowds.remove(id),
+                        _ => {}
+                    }
                 }
             }
             // An instance into a MultiParticle (`native_multiparticle`
