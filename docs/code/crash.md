@@ -29,7 +29,7 @@ Its object: `+0x00` the phase, `+0x10`–`+0x4C` the root and board bones' trans
 - **Phase 1, tumbling in the air** (`crash_phase_air`, `0x12D4E8`). A hit, once on the ground: on flat ground (n.z > 0.9) with the hit's velocity within about 26° of straight into it, the rider lies still (`crash_lie_still`, `0x12E010`: anim 0x19A, or 0x199 without the board, the frame moved to its root), only the velocity's normal part kept, phase 4; else a sliding tumble comes down (`crash_tumble_touchdown`, `0x12E468`: 0x17B–0x17F → 0x180–0x184) and a rolling one goes on along the ground from the same point of its loop (`crash_tumble_to_ground`, `0x12DD98`), phase 2. Without a hit, once the anim has come round (or always, sliding): recovered, the rider gets up in the air (`rider_recover_bonus`, then `crash_air_get_up`, `0x12DE80`: 0x175–0x17E → 0x18F–0x198), phase 3 (without the board: reset to the path); else on the ground the ground twin, phase 2.
 - **Phase 2, tumbling along the ground** (`crash_phase_ground`, `0x12D160`). Sound by speed. A hit only makes a sound. Without the board below 27.8 cm/s: lie still, phase 4. Once the anim has come round (or always, sliding): the stop speed is 694.4 cm/s, 1,666.7 for a rolling tumble. Not recovered and faster than that (or without the board): in the air the air twin (`crash_tumble_to_air`, `0x12DCB0`), phase 1; else at the anim's end the ground loop (0x180–0x183 → 0x170–0x173). Otherwise, on surface 18 (or without the board): recovered, reset to the path; below 277.8 cm/s lie still, phase 4. Elsewhere: `rider_recover_bonus`, the get-up (`crash_get_up`, `0x12DF48`: 0x16A–0x16F → 0x185–0x18A, 0x170–0x173 and 0x180–0x183 → 0x18B–0x18E), phase 3.
 - **Phase 3, getting up** (`crash_phase_get_up`, `0x12D848`), the tumble's physics still running. At the anim's end: on the ground, riding (anim 5, state 0, physics mode 0); in the air, the air state (`trick_takeoff_end` with the switch flag, anim 0x11F, state 5, physics mode 1).
-- **Phase 4, lying still** (`crash_phase_respawn`, `0x12D9D8`): at the anim's end, or recovered, `rider_recover_bonus` and the reset to the path (`rider_reset_to_path`, `0x116120`, kind 2: the boost terms `+0x2E8`/`+0x2EC` cleared, state 9, physics mode 3, the respawn flight).
+- **Phase 4, lying still** (`crash_phase_respawn`, `0x12D9D8`): at the anim's end, or recovered, `rider_recover_bonus` and the reset to the path (`rider_reset_to_path`, `0x116120`, kind 2: the boost terms `+0x2E8`/`+0x2EC` cleared, state 9, physics mode 3: the reset, [rider.md](rider.md)).
 
 `rider_recover_bonus` (`0x10F280`, with `trick_recover_bonus` `0x119BB0`): recovered by the button, a message (`trick_message` `0x117B88`, id 0x21, 1.5 s) and the meter + 0.1.
 
@@ -48,7 +48,8 @@ Its object (machine + 0x30): `+0x00` in the air, `+0x04` left the ground this st
 
 - the tumble's start keeps the slide's velocity and sets the spin to the speed it settles to, where the game takes both from the root bone's motion over the crash anim (the port's ride crate has no anim data);
 - the port has one body sphere (90 cm up, 35 cm across), so in the air a bank the board could land on (n.z ≥ `land_min_nz`) does not crash it: the game's board touches down on it first;
-- the reset on flagged materials (the port's collision has no material flags), no knocks, no `ResetPath` while down; the reset to the path places the rider on the race line where it is;
+- the reset on flagged materials (the port's collision has no material flags; touching a reset hull counts as one, kind 1), no knocks, no `ResetPath` while down;
+- the reset to the path (state 9: `Board::reset_to_path`, `Board::place_on_path`, `Race`) places the rider on the race line where it is (the game's own path tracking, `rider_path_update`, isn't ported: its point and segment direction become the race line's point and direction), the ground searched from 2 m above (the game's segment runs up from 70 m below); the game crate's fade is white and follows the progress (the game's own times and blend not read);
 - `rand` is a hash of the rider's position.
 
 ## Functions
@@ -60,7 +61,7 @@ Its object (machine + 0x30): `+0x00` in the air, `+0x04` left the ground this st
 | `0x10F280` | `rider_recover_bonus` | read | Meter + `trick_recover_bonus`. |
 | `0x119BB0` | `trick_recover_bonus` | read | Recovered: message 0x21 and 0.1; else 0. |
 | `0x117B88` | `trick_message` | skim | Queues a HUD message (0x9C-byte entries at the trick object's `+0x1B0`). |
-| `0x116120` | `rider_reset_to_path` | read | With a request or a kind: boost terms cleared, kinds 1 and 4 also reset the tricks (`0x11A088`); object `+0x350` = kind ≠ 0; state 9, physics mode 3; HUD. Returns 1 if it reset. |
+| `0x116120` | `rider_reset_to_path` | read | `(rider, request, kind)`: with the request (the pad's `ResetPath`, kind 0: the reset button or the AI's own) or a kind (1 a reset material, 2 a crash, 4 …): boost terms cleared, kinds 1 and 4 show a message (`0x11A088`, id 0x33); object `+0x350` = kind ≠ 0; state 9, physics mode 3; HUD. Returns 1 if it reset. |
 | `0x12CB68` | `state_crash` | read | State 8. |
 | `0x12CD20` | `crash_phase_anim` | read | Phase 0. |
 | `0x12D4E8` | `crash_phase_air` | read | Phase 1. |

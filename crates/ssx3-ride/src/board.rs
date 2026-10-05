@@ -113,6 +113,11 @@ pub struct Events {
     /// A crash ended lying still, or on a surface with no getting up: back
     /// to the course (`0x116120`).
     pub respawn: bool,
+    /// Half way through a reset to the path (state 9): place the rider on
+    /// its path now ([`Board::place_on_path`]); and the reset ended (the
+    /// fall state from here).
+    pub placing: bool,
+    pub reset_over: bool,
     /// A stall planted or ended (`crate::stall`), and whether the step was
     /// the stall state's (no air tricks, no touchdown).
     pub stall: Option<crate::stall::Event>,
@@ -208,6 +213,8 @@ pub struct Board {
     /// X when flat): the camera's takeoff bump and quarter-pipe pivot.
     pub kick: f32,
     pub launch: Vec3,
+    /// A reset to the path under way (state 9, [`Board::reset_to_path`]).
+    pub reset: Option<Reset>,
     /// The landing's anim (its clip in `basic.afl`), played out on the
     /// ground after a clean landing (`0x13A968`; category 10).
     pub landing_clip: Option<usize>,
@@ -238,6 +245,15 @@ pub struct Board {
     /// The race line's direction here (`Rider+0x4CC`, an angle in the game),
     /// which the skating push needs; set by the race each step.
     pub line_dir: Option<Vec3>,
+}
+
+/// A reset to the path (state 9, its object at `machine+0x350`): the kind
+/// asked for (`+0x00` is set for kinds other than 0) and the progress
+/// (`+0x04`, 0 to 1).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Reset {
+    pub kind: u8,
+    pub progress: f32,
 }
 
 /// The start gate (state 6: `0x12BE20` enters, `0x12BF68` steps): waiting,
@@ -372,6 +388,7 @@ impl Board {
             ground_spin: 0.0,
             kick: 0.0,
             launch: Vec3::X,
+            reset: None,
             landing_clip: None,
             landing: None,
             crash: None,
@@ -587,6 +604,31 @@ impl Board {
 
     /// Back on the course after a reset, at rest, waiting for the stick
     /// forward ([`Gate`]).
+    /// Back to the path (`rider_reset_to_path`, `0x116120`): by request
+    /// (kind 0: the reset button, or the AI's own) or for a reason (1 a
+    /// reset surface, 2 a crash that ended lying still, …). The boost stops;
+    /// state 9 and physics mode 3: the rider holds still behind a fade for
+    /// 41 ticks, placed on its path half way ([`Events::placing`]).
+    pub fn reset_to_path(&mut self, kind: u8) {
+        self.leave_rail();
+        (self.crash, self.stall, self.gate, self.fight, self.wobble) = (None, None, None, None, None);
+        (self.boost, self.charge, self.falling) = (0.0, 0.0, false);
+        self.reset = Some(Reset { kind, progress: 0.0 });
+    }
+
+    /// Half way through the reset (`0x12F398` → `rider_place` with 200 cm,
+    /// then `0x11DF18`): on the ground under `point` (searched from 2 m
+    /// above), 2 m over it, facing `dir` along the slope, moving forward at
+    /// 833.3 cm/s level; everything else as new.
+    pub fn place_on_path(&mut self, world: &CollisionWorld, point: Vec3, dir: Vec3) {
+        let mut b = Board::spawn_below(world, point, dir, 200.0);
+        (b.goofy, b.character, b.time_scale, b.kick, b.launch, b.reset) = (self.goofy, self.character, self.time_scale, self.kick, self.launch, self.reset);
+        b.pos += Vec3::Z * 200.0;
+        b.grounded = false;
+        b.vel = Vec3::new(b.heading.x, b.heading.y, 0.0) * 833.333;
+        *self = b;
+    }
+
     pub fn respawn(&mut self) {
         self.vel = Vec3::ZERO;
         self.gate = Some(Gate { respawn: Some(None), ..Gate::new() });
@@ -609,6 +651,33 @@ impl Board {
     /// A step: while crashed, the crash state and the tumble; otherwise riding.
     /// The jump button is the recover button while down.
     pub fn step(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
+        // The reset (state 9, `0x12F398`): its progress goes to 1 by 0.025 a
+        // tick (× the time scale): past 0.5 (the 20th tick) the rider is
+        // placed on its path; at 1 (the 41st) it falls (state 4, physics
+        // mode 1).
+        if let Some(mut r) = self.reset {
+            let mut ev = Events::default();
+            let rate = 0.025 * self.time_scale;
+            let before = r.progress;
+            r.progress = if before > 1.0 + rate {
+                before - rate
+            } else if before < 1.0 - rate {
+                before + rate
+            } else {
+                1.0
+            };
+            ev.placing = before <= 0.5 && r.progress > 0.5;
+            if r.progress == 1.0 {
+                // Into the air with the flight predicted, as any launch.
+                self.reset = None;
+                (self.falling, self.grounded) = (true, false);
+                (ev.reset_over, ev.launched) = (true, true);
+                self.predict(world, t);
+            } else {
+                self.reset = Some(r);
+            }
+            return ev;
+        }
         // Leaving the gate (`0x12C408`): the rock rises to 1 at 0.9/s with a
         // full crouch and no boost or steering; at 0.62 the push off.
         if let Some(mut g) = self.gate.filter(|g| g.respawn.is_some()) {
@@ -1591,6 +1660,38 @@ mod tests {
         let m = (v / 1666.67).min(1.0);
         let soft = 1.0 / (1.0 + 0.319414 * STAT);
         v * surface::surface(0).friction.at(v * KMH) * (soft * (1.0 - m) + m)
+    }
+
+    /// A reset (state 9): still for 19 ticks, placed on the 20th 2 m over
+    /// the snow moving forward at 833 cm/s, falling from the 41st (the
+    /// game's f32 sums: 20 × 0.025 is just over 0.5, 40 just under 1).
+    #[test]
+    fn a_reset_places_half_way_and_falls_at_the_end() {
+        let (w, t) = (slope(0.0), Tuning::default());
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        b.vel = Vec3::X * 1500.0;
+        b.reset_to_path(2);
+        let start = b.pos;
+        for tick in 1..=41 {
+            let ev = b.step(&Input::default(), &w, &t, DT);
+            assert_eq!(ev.placing, tick == 20, "{tick}");
+            assert_eq!(ev.reset_over, tick == 41, "{tick}");
+            if tick < 41 {
+                assert!(b.reset.is_some());
+            }
+            if tick < 20 {
+                assert_eq!(b.pos, start);
+            }
+            if ev.placing {
+                b.place_on_path(&w, Vec3::new(5000.0, 0.0, 0.0), Vec3::Y);
+                assert!((b.pos - Vec3::new(5000.0, 0.0, 200.0)).length() < 1.0, "{:?}", b.pos);
+                assert!((b.vel - Vec3::Y * 833.333).length() < 0.1);
+                assert_eq!(b.reset.map(|r| r.kind), Some(2));
+            }
+        }
+        assert!(b.reset.is_none() && b.falling && !b.grounded);
+        let landing = b.landing.expect("a landing predicted");
+        assert!((landing - (400.0 / t.gravity_fall).sqrt()).abs() < 0.1, "{landing}");
     }
 
     #[test]

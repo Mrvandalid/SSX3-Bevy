@@ -160,6 +160,8 @@ pub fn ride(world: &CollisionWorld, course: Course, tuning: &Tuning, max_time: f
     let (mut slow, mut lost, mut speed_sum, mut steps) = (0.0, 0.0, 0.0, 0usize);
     // Progress at the start of the current 10 s window.
     let (mut window_start, mut window_s) = (0.0, 0.0);
+    // Where a reset under way places the board (state 9).
+    let mut reset_at = 0.0;
     while r.time < max_time {
         pilot.input(&board);
         let (mut input, _) = brain.input(&ai, &board);
@@ -172,6 +174,13 @@ pub fn ride(world: &CollisionWorld, course: Course, tuning: &Tuning, max_time: f
         }
         board.line_dir = Some(pilot.line.direction(pilot.s));
         let ev = board.step(&input, world, tuning, DT);
+        if ev.placing {
+            pilot.s = reset_at;
+            board.place_on_path(world, pilot.line.at(reset_at), pilot.line.direction(reset_at));
+            brain = Brain::new(&ai, &board, 0);
+            (slow, lost) = (0.0, 0.0);
+            (window_start, window_s) = (r.time, pilot.s);
+        }
         r.time += DT;
         steps += 1;
         let speed = board.speed();
@@ -194,7 +203,9 @@ pub fn ride(world: &CollisionWorld, course: Course, tuning: &Tuning, max_time: f
         }
         slow = if speed < 150.0 { slow + DT } else { 0.0 };
         lost = if board.pos.distance(pilot.line.at(pilot.s)) > 4000.0 { lost + DT } else { 0.0 };
-        let reset = if board.air_time > 10.0 {
+        let reset = if board.reset.is_some() {
+            None
+        } else if board.air_time > 10.0 {
             Some(Reset::Fell)
         } else if slow > 3.0 {
             Some(Reset::Stuck)
@@ -216,12 +227,8 @@ pub fn ride(world: &CollisionWorld, course: Course, tuning: &Tuning, max_time: f
             // forever; further each time it resets at the same place (a gap the
             // stand-in race line can't clear).
             let again = r.resets.iter().rev().skip(1).take_while(|(s, _, _)| (pilot.s - s).abs() < 5000.0).count() as f32;
-            pilot.s = (pilot.s + 500.0 * (1.0 + again)).min(length);
-            board = place(world, &pilot.line, pilot.s, 0.0);
-            board.respawn();
-            brain = Brain::new(&ai, &board, 0);
-            (slow, lost) = (0.0, 0.0);
-            (window_start, window_s) = (r.time, pilot.s);
+            reset_at = (pilot.s + 500.0 * (1.0 + again)).min(length);
+            board.reset_to_path(0);
         }
     }
     r.mean_speed = speed_sum / steps.max(1) as f32;

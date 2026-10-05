@@ -1302,6 +1302,19 @@ impl Tricks {
         }
     }
 
+    /// Placed on the path after a reset (`0x119368`, from `0x12F398`): the
+    /// sequence's points so far are banked (`0x11A7A8`), the sequence and
+    /// the combo end unpaid, and the meter loses a tenth of itself (seven
+    /// tenths for a reset by request, kind 0).
+    pub fn reset_to_path(&mut self, kind: u8) {
+        self.score += points_of(self.acc);
+        (self.acc, self.bonus) = (0.0, 0);
+        self.combo = (0, 0);
+        self.combo_timer = -1.0;
+        let share = if kind != 0 { -0.1 } else { -0.7 };
+        self.meter_add(self.meter * share);
+    }
+
     /// A crash (`0x10EB30`, its trick side `0x119B08`): the meter loses a
     /// quarter if the jump had points, and the sequence and the combo end
     /// unpaid.

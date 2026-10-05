@@ -328,7 +328,7 @@ impl Plugin for RidePlugin {
             .add_systems(Startup, crate::procon::connect)
             .add_systems(PreUpdate, crate::procon::poll)
             .add_systems(Update, choose_clips.before(crate::rider::animate))
-            .add_systems(Update, (read_input, toggles, place_visuals, track_hips, chase_camera, hud).chain().after(crate::rider::animate))
+            .add_systems(Update, (read_input, toggles, place_visuals, track_hips, chase_camera, hud, fade).chain().after(crate::rider::animate))
             .add_systems(FixedUpdate, step);
     }
 }
@@ -416,6 +416,11 @@ struct BoardVisual(usize);
 #[derive(Component)]
 struct Hud;
 
+/// The screen's fade while your rider resets (state 9, `0x12F230`: a
+/// viewport fade with two full-screen effects in (1, 1, 1), `0x2EB838`).
+#[derive(Component)]
+struct Fade;
+
 /// Game direction to Bevy direction: `(x, y, z)` to `(x, z, -y)`.
 fn dir_to_bevy(v: Vec3) -> Vec3 {
     Vec3::new(v.x, v.z, -v.y)
@@ -487,6 +492,11 @@ pub fn setup(
         TextFont { font_size: bevy::text::FontSize::Px(20.0), ..default() },
         TextColor(Color::WHITE),
         Hud,
+    ));
+    commands.spawn((
+        Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() },
+        BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.0)),
+        Fade,
     ));
     commands.insert_resource(Ride {
         prev: race.racers.iter().map(|r| r.board.clone()).collect(),
@@ -621,22 +631,10 @@ fn read_input(
     input.1 = TrickInput { spin: dpad.x, flip: dpad.y, adjust: [stick.x, stick.y], grabs, tweak: i.boost, press: [right.x.clamp(-1.0, 1.0), right.y.clamp(-1.0, 1.0)] };
 }
 
-/// Puts your rider back on the line where you've got to.
+/// Your rider back on the line where you've got to: the reset button
+/// (`ResetPath`, state 9: placed half way through, the camera reset then).
 fn respawn(ride: &mut Ride) {
-    let r = &mut ride.race.racers[0];
-    let (goofy, character) = (r.board.goofy, r.board.character);
-    r.board = sim::place(&ride.world, &ride.race.course.line, r.progress, 0.0);
-    (r.board.goofy, r.board.character) = (goofy, character);
-    // At rest until the stick goes forward (state 6 after a reset).
-    r.board.respawn();
-    ride.prev[0] = r.board.clone();
-    if let Some(p) = ride.pilot.as_mut() {
-        *p = Brain::new(&ride.race.course.ai, &ride.race.racers[0].board, 0);
-    }
-    let target = camera_target(ride, 0);
-    if let Some(c) = ride.camera.as_mut() {
-        c.reset(&target);
-    }
+    ride.race.reset(0);
 }
 
 fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>) {
@@ -852,6 +850,17 @@ fn ordinal(n: usize) -> String {
 
 fn clock(t: f32) -> String {
     format!("{}:{:05.2}", (t / 60.0) as u32, t % 60.0)
+}
+
+/// White over the screen while your rider resets, fullest as it is placed
+/// on the path half way through. The game's fade has its own times (0.5 s
+/// out, 0.5 s in) and blend, not read; this one follows the reset.
+fn fade(ride: Option<Res<Ride>>, mut fades: Query<&mut BackgroundColor, With<Fade>>) {
+    let Some(ride) = ride else { return };
+    let a = ride.race.racers[0].board.reset.map_or(0.0, |r| 1.0 - (2.0 * r.progress - 1.0).abs());
+    for mut c in &mut fades {
+        c.0 = Color::srgba(1.0, 1.0, 1.0, a);
+    }
 }
 
 fn hud(ride: Option<Res<Ride>>, mut text: Query<&mut Text, With<Hud>>) {

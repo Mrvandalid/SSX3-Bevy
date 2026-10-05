@@ -49,6 +49,8 @@ pub struct Racer {
     lost: f32,
     /// Where it last reset, and how many times in a row near there.
     last_reset: (f32, u32),
+    /// Where a reset under way places it (progress, cm).
+    reset_at: f32,
 }
 
 pub struct Race {
@@ -89,7 +91,7 @@ impl Race {
             let (pos, dir) = course.starts.get(k).copied().unwrap_or_else(|| (course.line.at(0.0), course.line.direction(0.0)));
             let board = Board::spawn_below(world, pos, dir, 50.0);
             let control = if player && k == 0 { Control::Player } else { Control::Ai(Box::new(Brain::new(&course.ai, &board, k as u32))) };
-            racers.push(Racer { board, control, progress: 0.0, finished: None, resets: 0, tricks: Tricks::default(), slow: 0.0, lost: 0.0, last_reset: (f32::NEG_INFINITY, 0) });
+            racers.push(Racer { board, control, progress: 0.0, finished: None, resets: 0, tricks: Tricks::default(), slow: 0.0, lost: 0.0, last_reset: (f32::NEG_INFINITY, 0), reset_at: 0.0 });
         }
         Race { course, tuning, trick_tuning: TrickTuning::default(), racers, clock: -countdown, rival_character: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rng: 0x2545_F491 }
     }
@@ -179,7 +181,8 @@ impl Race {
                 }
             };
             // The boost's strength is picked from the meter as the button goes down.
-            r.board.boost = match (input.boost, r.board.boost) {
+            // No boost while resetting (state 9 has no controls).
+            r.board.boost = match (input.boost && r.board.reset.is_none(), r.board.boost) {
                 (false, _) => 0.0,
                 (true, 0.0) => crate::board::boost_strength(r.tricks.meter),
                 (true, b) => b,
@@ -220,32 +223,34 @@ impl Race {
                 Control::Player => false,
             };
             // A crash that ends lying still goes back to the course where
-            // the rider is (`0x116120`).
-            if events.respawn {
-                let s = r.progress;
-                r.board = placed(&r.board, world, &self.course.line, s);
-                r.board.respawn();
+            // the rider is (`rider_reset_to_path`, kind 2); a reset hull
+            // sends it (kind 1); the AI's own and the port's ask (kind 0).
+            // Half way through (state 9) the rider is placed on the line.
+            if events.placing {
+                let s = r.reset_at;
+                let kind = r.board.reset.map_or(0, |x| x.kind);
+                r.board.place_on_path(world, self.course.line.at(s), self.course.line.direction(s));
+                r.progress = s;
+                r.tricks.reset_to_path(kind);
                 if let Control::Ai(brain) = &mut r.control {
                     brain.respawned(&self.course.ai, &r.board);
                 }
                 (r.slow, r.lost) = (0.0, 0.0);
                 r.resets += 1;
                 ev.reset.push(k);
-            } else if touched || wants || b.air_time > 10.0 || r.slow > 3.0 || r.lost > 2.0 {
+            } else if r.board.reset.is_none() && events.respawn {
+                r.reset_at = r.progress;
+                r.board.reset_to_path(2);
+            } else if r.board.reset.is_none() && (touched || wants || b.air_time > 10.0 || r.slow > 3.0 || r.lost > 2.0) {
                 // Further on each time it resets at the same place, so a gap
                 // the race line can't clear doesn't hold it.
                 let again = if (r.progress - r.last_reset.0).abs() < 5000.0 { r.last_reset.1 + 1 } else { 0 };
                 r.last_reset = (r.progress, again);
-                let s = (r.progress + 500.0 * (1 + again) as f32).min(self.course.line.length());
-                r.board = placed(&r.board, world, &self.course.line, s);
-                r.board.respawn();
-                r.progress = s;
-                if let Control::Ai(brain) = &mut r.control {
-                    brain.respawned(&self.course.ai, &r.board);
-                }
+                r.reset_at = (r.progress + 500.0 * (1 + again) as f32).min(self.course.line.length());
+                // A reset hull is a material with flag 2 (the ground
+                // post-step: kind 1); the others ask (kind 0).
+                r.board.reset_to_path(if touched { 1 } else { 0 });
                 (r.slow, r.lost) = (0.0, 0.0);
-                r.resets += 1;
-                ev.reset.push(k);
             }
         }
         // Riders against riders (`rider_contact`): bumps and punches, each
@@ -279,17 +284,20 @@ impl Race {
         order
     }
 
+    /// Racer `k` asks to go back to the path (the reset button, `ResetPath`:
+    /// `rider_reset_to_path`, kind 0), placed where it has got to.
+    pub fn reset(&mut self, k: usize) {
+        let r = &mut self.racers[k];
+        if r.board.reset.is_none() {
+            r.reset_at = r.progress;
+            r.board.reset_to_path(0);
+        }
+    }
+
     /// True once every racer has finished.
     pub fn over(&self) -> bool {
         self.racers.iter().all(|r| r.finished.is_some())
     }
-}
-
-/// A board put back on the line at `s`, for the same rider.
-fn placed(old: &Board, world: &CollisionWorld, line: &crate::line::Line, s: f32) -> Board {
-    let mut b = crate::sim::place(world, line, s, 1000.0);
-    (b.goofy, b.character) = (old.goofy, old.character);
-    b
 }
 
 #[cfg(test)]
