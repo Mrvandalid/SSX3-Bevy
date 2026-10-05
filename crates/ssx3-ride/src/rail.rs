@@ -91,8 +91,10 @@ pub struct Rails {
     pub rails: Vec<Rail>,
     grid: HashMap<(i32, i32), Vec<(u32, u32)>>,
     /// Rails a script moves (a RailModifier): left out of the grid, with
-    /// their points where the spline put them.
+    /// their points where the spline put them, and where they were a tick
+    /// ago.
     moving: HashMap<usize, Vec<Vec3>>,
+    before: HashMap<usize, Vec<Vec3>>,
 }
 
 impl Rails {
@@ -109,7 +111,7 @@ impl Rails {
                 }
             }
         }
-        Rails { rails, grid, moving: HashMap::new() }
+        Rails { rails, grid, moving: HashMap::new(), before: HashMap::new() }
     }
 
     /// Makes a spline's rail one a script moves (a RailModifier): the rail
@@ -128,10 +130,25 @@ impl Rails {
         k
     }
 
-    /// Moves an attached rail: `to_now` from where its spline put it.
+    /// Moves an attached rail (a tick's move): `to_now` from where its
+    /// spline put it.
     pub fn move_rail(&mut self, k: usize, to_now: Mat4) {
         if let Some(built) = self.moving.get(&k) {
-            self.rails[k].points = built.iter().map(|p| to_now.transform_point3(*p)).collect();
+            let now = built.iter().map(|p| to_now.transform_point3(*p)).collect();
+            self.before.insert(k, std::mem::replace(&mut self.rails[k].points, now));
+        }
+    }
+
+    /// The velocity of a rail's point `s` along it (cm/s): its last tick's
+    /// move, zero for rails that stay put (`anim_rail_motion`, `0x34E160`,
+    /// gives the game's from its object's motion).
+    pub fn velocity(&self, k: usize, s: f32) -> Vec3 {
+        match self.before.get(&k) {
+            Some(before) if before.len() == self.rails[k].points.len() => {
+                let then = Rail { points: before.clone(), ..self.rails[k].clone() };
+                (self.rails[k].at(s) - then.at(s)) / crate::sim::DT
+            }
+            _ => Vec3::ZERO,
         }
     }
 
@@ -220,6 +237,19 @@ pub fn sample(s: &ssx3_formats::world::spline::Spline) -> Vec<Vec3> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An attached rail moved 10 cm in a tick runs at 600 cm/s; one that
+    /// stays put, at 0.
+    #[test]
+    fn moving_rails_have_a_velocity() {
+        let mut rails = Rails::new(vec![Rail::new("still".into(), 0, vec![Vec3::ZERO, Vec3::X * 500.0])]);
+        let k = rails.attach((8, 3), "moving", vec![Vec3::new(0.0, 100.0, 0.0), Vec3::new(500.0, 100.0, 0.0)]);
+        assert_eq!(rails.velocity(0, 100.0), Vec3::ZERO);
+        rails.move_rail(k, Mat4::from_translation(Vec3::new(0.0, 0.0, 10.0)));
+        assert!((rails.velocity(k, 250.0) - Vec3::new(0.0, 0.0, 600.0)).length() < 1e-2);
+        let hit = rails.nearest(Vec3::new(250.0, 100.0, 15.0), 50.0).unwrap();
+        assert_eq!(hit.rail, k);
+    }
 
     #[test]
     fn names_tell_rails_from_paths() {

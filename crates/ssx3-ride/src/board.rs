@@ -1646,6 +1646,12 @@ impl Board {
                 g.rail = hit.rail;
                 g.s = hit.s;
                 g.time += dt;
+                // A moving rail (a script's) carries the rider: the rules
+                // below take the velocity relative to its point's, which is
+                // added back after (`rail_step`, `Rider+0x3D0`).
+                let carry = world.rails.velocity(hit.rail, hit.s);
+                self.vel -= carry;
+                let speed = self.vel.length();
                 let along = self.vel.dot(tan);
                 let d = if along < 0.0 { -tan } else { tan };
                 let along = along.abs();
@@ -1666,7 +1672,7 @@ impl Board {
                 if self.boost > 0.0 {
                     acc += d * self.boost * if along > 0.0 { 2450.0 } else { -2450.0 };
                 }
-                self.vel = v + acc * dt;
+                self.vel = v + acc * dt + carry;
                 self.pos += self.vel * dt;
                 // The drift: drawn in within 2.5 cm, pushed out beyond, unless
                 // the balance holds it.
