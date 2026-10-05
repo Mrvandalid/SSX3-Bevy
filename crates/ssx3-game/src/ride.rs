@@ -6,7 +6,8 @@
 //! D-pad, Space crouches and jumps, Shift boosts (it takes adrenaline, which
 //! tricks give), F (Circle: East, A on a Pro Controller) held near a stall
 //! spot ahead plants a handplant on it (`ssx3_ride::stall`), R back to the
-//! line, T autopilot on/off, C chase/fly camera.
+//! line, T autopilot on/off, C chase/fly camera, V the game's Mid, Far or
+//! Near chase camera (`ssx3_ride::camera`).
 //! Tricks as in the original (`ssx3_ride::trick`): hold a D-pad direction while
 //! crouching to prepare a spin (left/right) or a flip (up front, down back) and
 //! keep it held in the air to turn on, or press one in the air; WASD (the
@@ -29,6 +30,7 @@ use std::io::Write;
 
 use bevy::prelude::*;
 use ssx3_formats::world::{World, names::Names};
+use ssx3_ride::camera;
 use ssx3_ride::board::{Board, Input, Tuning};
 use ssx3_ride::collide::{self, CollisionWorld};
 use ssx3_ride::ai::Brain;
@@ -326,7 +328,7 @@ impl Plugin for RidePlugin {
             .add_systems(Startup, crate::procon::connect)
             .add_systems(PreUpdate, crate::procon::poll)
             .add_systems(Update, choose_clips.before(crate::rider::animate))
-            .add_systems(Update, (read_input, toggles, place_visuals, chase_camera, hud).chain().after(crate::rider::animate))
+            .add_systems(Update, (read_input, toggles, place_visuals, track_hips, chase_camera, hud).chain().after(crate::rider::animate))
             .add_systems(FixedUpdate, step);
     }
 }
@@ -343,6 +345,45 @@ pub struct Ride {
     auto: bool,
     pilot: Option<Brain>,
     log: Option<std::io::BufWriter<std::fs::File>>,
+    /// The game's chase camera on you (`ssx3_ride::camera`), stepped with
+    /// the race: its view and look-at one step ago and now (game space), the
+    /// camera chosen (Near, Mid, Far; V), and your rider's hips as last drawn.
+    camera: Option<camera::Chase>,
+    cam_prev: (Vec3, Vec3),
+    cam_choice: usize,
+    hips: Option<Vec3>,
+}
+
+/// The game's three chase cameras, Mid first (its default, id 0x3D).
+const CAMERAS: [(&str, camera::Params); 3] = [("Mid", camera::MID), ("Far", camera::FAR), ("Near", camera::NEAR)];
+
+/// What the camera reads of racer `k` (`RiderCameraTarget`): the hips as
+/// drawn (or 90 cm over the board), its motion and mode.
+fn camera_target(ride: &Ride, k: usize) -> camera::Target {
+    let b = &ride.race.racers[k].board;
+    let mode = if b.crash.is_some_and(|c| matches!(c.phase, ssx3_ride::crash::Phase::Air | ssx3_ride::crash::Phase::Ground)) {
+        camera::Mode::Tumble
+    } else if b.gate.is_some_and(|g| !g.out) {
+        camera::Mode::Frozen
+    } else if b.stall.is_some_and(|s| !s.off) {
+        camera::Mode::Arc
+    } else if b.rail.is_some() {
+        camera::Mode::Rail
+    } else if !b.grounded {
+        camera::Mode::Air
+    } else {
+        camera::Mode::Ground
+    };
+    camera::Target {
+        hips: ride.hips.filter(|_| k == 0).unwrap_or(b.pos + b.normal * 90.0),
+        vel: b.vel,
+        forward: b.heading,
+        prev_normal: b.normal,
+        mode,
+        boost: b.boost,
+        crouch: b.crouch.value,
+        surface: b.surface,
+    }
 }
 
 /// Your latest input, read every frame and used by every step.
@@ -353,11 +394,9 @@ struct PadInput(Input, TrickInput);
 #[derive(Component)]
 pub struct RacerIndex(pub usize);
 
+/// The camera following you: the game's chase camera (`Ride::camera`).
 #[derive(Component)]
-pub struct ChaseCam {
-    /// Eased travel direction (Bevy space, horizontal).
-    dir: Vec3,
-}
+pub struct ChaseCam;
 
 #[derive(Component)]
 struct BoardVisual(usize);
@@ -445,6 +484,10 @@ pub fn setup(
         auto: args.auto,
         pilot,
         log,
+        camera: None,
+        cam_prev: (Vec3::ZERO, Vec3::ZERO),
+        cam_choice: 0,
+        hips: None,
     });
     Ok(starts)
 }
@@ -452,7 +495,7 @@ pub fn setup(
 pub fn chase_cam(feet: Vec3, facing: Vec3) -> (ChaseCam, Transform) {
     let dir = facing.with_y(0.0).normalize_or(Vec3::NEG_Z);
     let eye = feet - dir * 4.5 + Vec3::Y * 1.8;
-    (ChaseCam { dir }, Transform::from_translation(eye).looking_at(feet + Vec3::Y, Vec3::Y))
+    (ChaseCam, Transform::from_translation(eye).looking_at(feet + Vec3::Y, Vec3::Y))
 }
 
 /// Stick deadzone (of full deflection), and how long a gamepad must rest
@@ -609,6 +652,20 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>) {
     {
         *p = Brain::new(&ride.race.course.ai, &ride.race.racers[0].board, 0);
     }
+    // The chase camera, a tick with the race (reset with your rider).
+    let target = camera_target(ride, 0);
+    let params = CAMERAS[ride.cam_choice].1;
+    match ride.camera.as_mut() {
+        Some(c) if !ev.reset.contains(&0) && c.params == params => {
+            ride.cam_prev = (c.view, c.look);
+            c.step(&target, &ride.world);
+        }
+        _ => {
+            let c = camera::Chase::new(params, &target);
+            ride.cam_prev = (c.view, c.look);
+            ride.camera = Some(c);
+        }
+    }
     if ride.race.clock >= 0.0
         && let Some(f) = ride.log.as_mut()
     {
@@ -627,13 +684,17 @@ fn toggles(mut commands: Commands, keys: Res<ButtonInput<KeyCode>>, ride: Option
         ride.auto = !ride.auto;
         ride.pilot = None;
     }
+    if keys.just_pressed(KeyCode::KeyV) {
+        ride.cam_choice = (ride.cam_choice + 1) % CAMERAS.len();
+        info!("{} camera", CAMERAS[ride.cam_choice].0);
+    }
     if keys.just_pressed(KeyCode::KeyC) {
         for (e, t, chasing) in &cams {
             if chasing {
                 let (cam, _) = FlyCam::looking_at(t.translation, t.translation + t.forward().as_vec3());
                 commands.entity(e).remove::<ChaseCam>().insert(cam);
             } else {
-                commands.entity(e).remove::<FlyCam>().insert(ChaseCam { dir: t.forward().as_vec3().with_y(0.0).normalize_or(Vec3::NEG_Z) });
+                commands.entity(e).remove::<FlyCam>().insert(ChaseCam);
             }
         }
     }
@@ -725,28 +786,26 @@ fn trick_frame(feet: Vec3, nose: Vec3, up: Vec3, tricks: &Tricks, stance: bool, 
     (middle - flip * up * MIDDLE, flip * nose, flip * up)
 }
 
-fn chase_camera(time: Res<Time>, fixed: Res<Time<Fixed>>, ride: Option<Res<Ride>>, mut cams: Query<(&mut ChaseCam, &mut Transform)>) {
+/// Your rider's hips as last drawn (game space), for the chase camera
+/// (`RiderCameraTarget` reads the hips bone).
+fn track_hips(ride: Option<ResMut<Ride>>, riders: Query<(&RacerIndex, &crate::rider::Rider)>, joints: Query<&GlobalTransform>) {
+    let Some(mut ride) = ride else { return };
+    ride.hips = riders.iter().find(|(k, _)| k.0 == 0).and_then(|(_, r)| joints.get(*r.joints.first()?).ok()).map(|g| to_game(g.translation()));
+}
+
+/// The chase camera between its last two steps: the game's view and
+/// look-at, and its vertical field of view.
+fn chase_camera(fixed: Res<Time<Fixed>>, ride: Option<Res<Ride>>, mut cams: Query<(&mut Transform, &mut Projection), With<ChaseCam>>) {
     let Some(ride) = ride else { return };
-    let (feet, nose, _) = pose(&ride, 0, fixed.overstep_fraction());
-    let vel = dir_to_bevy(ride.race.racers[0].board.vel).with_y(0.0);
-    let want = if vel.length() > 200.0 { vel.normalize() } else { nose.with_y(0.0).normalize_or(Vec3::NEG_Z) };
-    for (mut cam, mut t) in &mut cams {
-        let k = 1.0 - (-time.delta_secs() * 3.0).exp();
-        cam.dir = cam.dir.lerp(want, k).normalize_or(want);
-        // Keep the camera out of the hill behind the rider: on steep ground the
-        // spot behind and above is inside it, so rise until the rider is in view.
-        let head = feet + Vec3::Y * 1.2;
-        let blocked = |eye: Vec3| {
-            let (a, b) = (to_game(head), to_game(eye));
-            let len = a.distance(b);
-            ride.world.raycast(a, (b - a) / len, len + 30.0).is_some()
-        };
-        let eye = [1.8, 3.0, 4.5, 6.5, 9.0]
-            .into_iter()
-            .map(|h| feet - cam.dir * 4.5 + Vec3::Y * h)
-            .find(|&eye| !blocked(eye))
-            .unwrap_or(feet - cam.dir * 1.5 + Vec3::Y * 2.5);
-        *t = Transform::from_translation(eye).looking_at(feet + Vec3::Y + cam.dir * 2.0, Vec3::Y);
+    let Some(c) = &ride.camera else { return };
+    let a = fixed.overstep_fraction();
+    let (eye, look) = (ride.cam_prev.0.lerp(c.view, a), ride.cam_prev.1.lerp(c.look, a));
+    let (eye, look) = (crate::world::to_bevy(eye.to_array()), crate::world::to_bevy(look.to_array()));
+    for (mut t, mut projection) in &mut cams {
+        *t = Transform::from_translation(eye).looking_at(look, Vec3::Y);
+        if let Projection::Perspective(p) = projection.as_mut() {
+            p.fov = c.fov;
+        }
     }
 }
 

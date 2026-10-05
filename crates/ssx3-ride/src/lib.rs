@@ -6,6 +6,7 @@
 pub mod ai;
 pub mod air;
 pub mod board;
+pub mod camera;
 pub mod collide;
 pub mod crash;
 pub mod lean;

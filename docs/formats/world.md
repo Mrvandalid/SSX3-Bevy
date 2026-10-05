@@ -33,7 +33,7 @@ Units are centimetres and **Z is up**: the mean terrain normal is (0.004, 0.013,
 | 2 | models | 10,644 | 14 | AI paths | 147 |
 | 3 | instances | 41,113 | 15 | world painter | 49 |
 | 4, 5 | particle models, instances | 141 each | 16 | scripts | 49 |
-| 6 | lighting | 1,962 | 17 | camera triggers | 20 |
+| 6 | lighting | 1,962 | 17 | camera triggers ([camera.md](../code/camera.md)) | 20 |
 | 7 | halos | 1,679 | 18 | NIS table | 49 |
 | 8 | splines | 2,659 | 20 | audio banks | 98 |
 | 9 | textures | 6,203 (1,411 unique with lightmaps) | 21 | radar | 11 |

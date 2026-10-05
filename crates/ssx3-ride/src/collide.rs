@@ -56,6 +56,9 @@ pub struct Hit {
     pub normal: Vec3,
     /// Unit face normal facing the ray's origin.
     pub face_normal: Vec3,
+    /// Unit face normal on the triangle's outward side (terrain: du × dv,
+    /// up on the snow; hulls: outward), whichever side the ray came from.
+    pub outward: Vec3,
     pub tri: u32,
 }
 
@@ -266,7 +269,7 @@ impl CollisionWorld {
         } else {
             face_normal
         };
-        Hit { t, point: origin + dir * t, normal, face_normal, tri: i }
+        Hit { t, point: origin + dir * t, normal, face_normal, outward: face, tri: i }
     }
 
     /// Every solid triangle within `radius` of `centre`, nearest first.
