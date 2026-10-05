@@ -230,8 +230,6 @@ pub struct Board {
     /// A crash under way (state 8): the board tumbles until the rider is up.
     pub crash: Option<Crash>,
     jump_held: bool,
-    /// Seconds before the ground may catch the board again after an ollie.
-    lock: f32,
     /// At the start gate (state 6), until the rider rides off.
     pub gate: Option<Gate>,
     /// In the fall state (state 4, `state_fall`, `0x12F730`): off the ground
@@ -556,7 +554,6 @@ impl Board {
             spring: [0.425, 2.128_546],
             height: 0.0,
             jump_held: false,
-            lock: 0.0,
             gate: None,
             stall: None,
             falling: false,
@@ -1070,7 +1067,6 @@ impl Board {
     pub(crate) fn ride_step(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
         let mut ev = Events::default();
         let steer = input.steer.clamp(-1.0, 1.0);
-        self.lock = (self.lock - dt).max(0.0);
         self.balance.step();
         self.grind_lean.step();
         self.reach.step();
@@ -1258,7 +1254,6 @@ impl Board {
                 v *= ollie_keep(self.ground_time);
                 self.charge = 0.0;
                 self.grounded = false;
-                self.lock = 0.15;
                 ev.jumped = true;
             }
             self.vel = v;
@@ -1320,9 +1315,7 @@ impl Board {
             self.orient_to_landing(dt);
             let target = self.walls(world, start + moved * dt, t, &mut ev);
             self.pos = target;
-            if self.lock <= 0.0 {
-                self.land(world, &mut ev);
-            }
+            self.land(world, &mut ev);
             if !self.grounded {
                 self.catch_rail(world, &mut ev);
             }
@@ -1745,7 +1738,6 @@ impl Board {
             self.kick = self.ollie_kick(self.vel.length());
             self.vel += self.normal * self.kick;
             self.leave_rail();
-            self.lock = 0.15;
             ev.jumped = true;
         }
         ev
