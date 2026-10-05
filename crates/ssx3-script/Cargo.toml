@@ -1,0 +1,11 @@
+[package]
+name = "ssx3-script"
+version = "0.1.0"
+description = "SSX 3 world scripts: the Luno VM and the world objects its natives make. No Bevy dependency."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+glam.workspace = true
+ssx3-formats.workspace = true
