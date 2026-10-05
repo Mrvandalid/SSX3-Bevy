@@ -75,22 +75,22 @@ The executable is linked a module at a time, so subsystems lie in runs of addres
 | Status | Functions |
 |---|---|
 | library | 1998 |
-| mentioned | 309 |
-| read | 804 |
-| skim | 29 |
+| mentioned | 311 |
+| read | 813 |
+| skim | 31 |
 | to read | 2 |
-| unread | 9996 |
+| unread | 9983 |
 
 | Area | From | Functions | Read or skimmed | Mentioned |
 |---|---|---|---|---|
-| riding | `0x100008` | 666 | 278 | 48 |
+| riding | `0x100008` | 666 | 289 | 42 |
 | backend | `0x140680` | 620 | 21 | 14 |
 | camera | `0x15c298` | 407 | 70 | 7 |
 | world-setup | `0x178030` | 86 | 3 | 4 |
 | ui-screens | `0x180010` | 2055 | 0 | 9 |
 | ui-screens2 | `0x200260` | 203 | 0 | 3 |
 | luno | `0x220108` | 167 | 23 | 8 |
-| gameflow | `0x22c068` | 268 | 9 | 18 |
+| gameflow | `0x22c068` | 268 | 9 | 19 |
 | saves | `0x23c1b0` | 254 | 0 | 3 |
 | debug | `0x248338` | 148 | 0 | 1 |
 | network | `0x254290` | 411 | 0 | 5 |
@@ -100,16 +100,16 @@ The executable is linked a module at a time, so subsystems lie in runs of addres
 | worldpainter | `0x2b40b0` | 525 | 0 | 2 |
 | tools | `0x2c8070` | 171 | 0 | 1 |
 | slides | `0x2d00f8` | 177 | 33 | 10 |
-| effects | `0x2dc4d8` | 328 | 0 | 4 |
+| effects | `0x2dc4d8` | 328 | 0 | 7 |
 | scripts | `0x2f8008` | 285 | 60 | 22 |
-| models-anim | `0x30c0b8` | 163 | 37 | 6 |
+| models-anim | `0x30c0b8` | 163 | 37 | 8 |
 | system | `0x317030` | 154 | 13 | 10 |
 | splines | `0x31ce30` | 67 | 6 | 1 |
 | input-config | `0x320000` | 113 | 10 | 6 |
-| collision | `0x328128` | 121 | 23 | 11 |
+| collision | `0x328128` | 121 | 23 | 12 |
 | script-objects | `0x340438` | 829 | 105 | 48 |
 | render | `0x364080` | 235 | 31 | 4 |
-| render-world | `0x380058` | 196 | 4 | 3 |
+| render-world | `0x380058` | 196 | 4 | 4 |
 | ui | `0x394108` | 354 | 0 | 1 |
 | streaming | `0x3a42f8` | 325 | 4 | 6 |
 | movies | `0x3b0048` | 87 | 0 | 1 |

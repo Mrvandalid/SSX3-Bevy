@@ -88,15 +88,20 @@ Its vtable: `+0x0C` destroy `0x243710`, `+0x14` load `0x22EBB8`, `+0x1C` leave `
 `riders_tick` (`0x128AF0`, in a vtable at `0x4580A4`; probably the race world's call in step 5 above) first runs `0x12BB20`, `0x113C20` and `0x10F560`. It then gathers the riders: the players at `+0x40` (count `+0x7C`), the AI at `+0x48` (`+0x80`, when `+0x14`) and others at `+0x5C` (`+0x84`, when `+0x8C`). In split screen (`+0x88`) the players come first, in an order set by the camera.
 
 **Each phase runs for every rider before the next phase starts:**
-1. `0x120F20`, `0x121068`, `0x1210B0`.
-2. `rider_smooth_values` (`0x1211F8`).
-3. The physics (`0x1216E0` → `rider_physics_step`).
-4. `0x121700`, `0x121728`, `0x121750`, `0x1217F8`.
-5. `rider_step_touch_and_tick`, `0x1218D0`, `0x121950`.
-6. Each rider's effects: eleven objects at `Rider+0x3B0` … `+0xD20`, stepped by functions in the effects area (`0x2D4930`–`0x2F6240`).
-7. `0x120E88`.
+1. **Begin** (`rider_tick_begin`, `0x120F20`). It clears `+0x3FC` and the shadow flag `+0xAA4`. On one tick in three, staggered by the rider's index (`+0x86C`), it refreshes the instances near the rider (`0x332880` on `Rider+0x860` into `+0x400`, then `0x122088`); the player also refreshes on other ticks under conditions not yet read. A rider driven by its interface (`+0xAC4`) probes the ground through it (`0x1242B0`). It resets the anim override (`+0x9D0`–`+0x9DC`, from `0x4FEB20`), `+0xA30` and `+0x5B8`, applies `rider_speed_cap`, and the finish timer `+0x470` gains 1/60 while it runs (≥ 0).
+2. **The state machine** (`rider_tick_state`, `0x121068`): the controller (`machine+0xDE8` vtable `+0xC`) fills a 16-byte input, and `rider_state_step` runs the state with it.
+3. **The checks** (`rider_tick_checks`, `0x1210B0`). The knock vector `+0x3E0` decays by 0.98 a tick, the wall count `+0x3F0` by 0.956 and `+0x3F4` by 0.97833. **The game's own stuck reset:** past 4.5 on `+0x3F0` (fed by wall hits, `rider_hit_wall`, and instance contacts) the rider goes back to its path (`rider_reset_to_path`, kind 2). In the air (physics mode 1, or tumbling with the machine's `+0x30` = 1), the same happens past 5 on `+0x3F4`, unless the landing predictor's state (`+0xAC`, 1 or 3) has the ground within 45 cm. Then `rider_meter_tick` and `0x120D90`.
+4. `rider_smooth_values` (`0x1211F8`).
+5. **The physics** (`0x1216E0` → `rider_physics_step`).
+6. Unless interface-driven, the anim controller's time (`0x11EB60` on `+0x300`) and the pose (`rider_pose`).
+7. The state's post-step (`0x1114A0`), and the anim override applied to the model when set (`0x310258` on `+0x780`), then the model's update (`0x310118`).
+8. `rider_step_touch_and_tick` (`0x121818`: [scripts.md](scripts.md), event 2).
+9. `0x1218D0`: the path's progress (`+0x430` → `+0x434`, `0x22E0D0`), the controller's `+0x3C` into an effect (`0x2ED1B8` on `+0x460`, `+0x464`), `0x392868` on `machine+0xD30`.
+10. `0x121950`: the rider's sounds (`0x2895D0`); when `0x1231A8` allows, `+0x5B4` eases toward the heading of the ground normal's horizontal part; `0x122CF0`.
+11. Each rider's effects: eleven objects at `Rider+0x3B0` … `+0xD20`, stepped by functions in the effects area (`0x2D4930`–`0x2F6240`).
+12. `0x120E88`: two more effects (`0x2F1730` on `+0x88C`, `0x2ECCA0` on `+0x890`).
 
-Paused (gp−0x6A0 bit 0), only `0x120ED8` runs for each rider. Then `world_activate` (`0x101B60`), `0x1013A8`, and the tick count at `+0x08`.
+Paused (gp−0x6A0 bit 0), only `0x120ED8` runs for each rider: `rider_sync_frame`, and unless interface-driven the anim time and the pose. Then `world_activate` (`0x101B60`), `0x1013A8`, and the tick count at `+0x08`.
 
 The port (`ssx3_ride::race`) steps each rider whole, one after another; the game's order means every rider's physics sees the others before their own physics, and every contact sees all riders moved. Phase B follows each phase.
 
@@ -136,3 +141,12 @@ The port (`ssx3_ride::race`) steps each rider whole, one after another; the game
 | `0x2306A8` | `gamemodule_tick` | read | Above (the order; callees not followed). |
 | `0x128AF0` | `riders_tick` | read | Above (the order; most phases not followed). |
 | `0x1216E0` | — | read | `rider_physics_step(rider)`. |
+| `0x120F20` | `rider_tick_begin` | read | Phase 1 (above); the near-instance refresh and `0x1242B0` not followed. |
+| `0x121068` | `rider_tick_state` | read | Phase 2: the controller's input, `rider_state_step`. |
+| `0x1210B0` | `rider_tick_checks` | read | Phase 3: the decays and the game's stuck reset. |
+| `0x121700`, `0x121728` | — | read | Unless interface-driven: the anim time (`0x11EB60`), `rider_pose`. |
+| `0x121750` | — | read | `0x1114A0` on the machine; the anim override to the model. |
+| `0x1217F8` | — | read | `0x310118` on the model. |
+| `0x1218D0` | — | skim | Phase 9 (above). |
+| `0x121950` | — | skim | Phase 10 (above). |
+| `0x120E88`, `0x120ED8` | — | read | Phase 12; the paused step. |

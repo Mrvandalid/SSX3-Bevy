@@ -8,6 +8,7 @@ Add an entry with any new stand-in, and delete it with the change that removes i
 
 | Area | The port | The game | What removes it |
 |---|---|---|---|
+| The stuck reset | Missing: nothing resets a rider pinned against walls | Every rider, the player too, goes back to its path when its wall count `Rider+0x3F0` (fed by wall hits and instance contacts, ×0.956 a tick) passes 4.5, or `+0x3F4` passes 5 in the air (`rider_tick_checks`, `docs/code/main.md`) | Read what feeds the counts (`rider_hit_wall`, `rider_instance_contact`), port it; it may replace some of the AI riders' port resets |
 | AI riders' resets | Stuck (under 1.5 m/s for 3 s), lost (40 m off the race line for 2 s), stalled (under 10 m on in 10 s) and 10 s in the air reset an AI rider, and a reset at the same place moves it on along the race line (`race.rs`, `hop`) | Only `ai_wants_reset`, reset hulls and materials, scripts, crashes | The AI riding as the game's (Phase B). Without these the port's races fall apart today (2026-10-06: course 32, no finisher) |
 | Random numbers | `crash::random` (from the rider's position) and `rivals` stand in for `rand` (`0x317538`): crash anim variants, punches, reactions | One generator, drawn in the game's order | Port `rand` and its seed, then each call site in order |
 | Tumble landing | The crash tumble lands by the port's own ray (`Board::land_tumbling`, `stick` 3 cm) | The tumble's own collision, unread | Read the tumble's collision (mode 2) |
