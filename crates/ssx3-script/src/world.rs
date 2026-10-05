@@ -14,7 +14,7 @@
 //! 21 UVScrollModifier (its textures scroll), 13 MeshAnim (its objects fly
 //! apart), 1 Debounce (touches ignored for a while), 44 (the current
 //! instance), 52 (whether an instance has an object), 58 (unhide), 61 (the
-//! current instance's id),
+//! current instance's id), 87 (an object's touch delay),
 //! 42, 43 and 108 (the game mode tests), 40 (mission state: none), 2 with
 //! parameter 1 = 1 (the instance's object released); 0 Object
 //! makes a scripting wrapper with no visible effect, and the sound natives
@@ -731,14 +731,20 @@ impl Runtime {
         if self.debounces.contains_key(&id) || self.objects.get(&id).is_some_and(|k| !k.collides()) {
             return;
         }
-        if self.objects.contains_key(&id) {
+        let half = (0.5 / TICK) as i32;
+        if self.modifiable(id) {
             if self.cooldowns.contains_key(&id) {
                 return;
             }
-            self.cooldowns.insert(id, (0.5 / TICK) as i32);
+            self.cooldowns.insert(id, half);
         }
         if let Some(s) = self.event_script(id, 2) {
             self.run(s, Some(id));
+        }
+        // Then the object it holds now, if any, waits half a second
+        // (`script_event_touch`: its `+0x14C` with 0.5).
+        if self.modifiable(id) {
+            self.cooldowns.insert(id, half);
         }
     }
 
@@ -1113,6 +1119,17 @@ impl Host for Runtime {
             52 => {
                 let has = self.target(args).is_some_and(|id| self.objects.contains_key(&id) || self.debounces.contains_key(&id));
                 return Value::Int(i32::from(has));
+            }
+            // The touch delay (`0x304B60` → `0x355350`): an object that
+            // takes modifiers waits parameter 1 seconds (1) before its next
+            // touch (its `+0x14C`, the wrappers' `+0x20`).
+            87 => {
+                let p = params(&[Value::Int(-1), Value::Float(1.0)], args);
+                if let Some(id) = self.target(args)
+                    && self.modifiable(id)
+                {
+                    self.cooldowns.insert(id, (f(&p, 1) / TICK) as i32);
+                }
             }
             // Unhide (`0x2FFA80`): an instance holding a Hide gets rid of it,
             // its flags back to its entry's (`object_base_destroy`).
