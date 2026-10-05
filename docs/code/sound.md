@@ -8,7 +8,7 @@ The sound object, how a sound is started and placed in 3D, and the riders' sound
 
 ## Starting a sound
 
-The sound object is `[gp+0x428]` (0x7780 bytes, built by `0x284990`; `0x28AEA8` returns it). A sound is described on a stack of parameter frames before it starts: `+0x1F4` the depth, then per depth: `+0x1F8` a 0x18-byte record (byte 0 the volume, copied from the defaults at `+0x1DC`), `+0x1FC` a position pointer (3D; 0 for none), `+0x20C` a flag (copy the position once instead of following it), `+0x210` the volume (0–127, clamped into the record), `+0x214` a pointer to the mix scalar (`0x287690(cat)`: `+0x62C8 + cat × 16`, the category's level × a fader × the options' volume), `+0x218` an 8-byte callback record (called every tick before the 3D update), `+0x238` the rider, `+0x23C` the listener (viewport), `+0x240`/`+0x244` the falloff and cutoff (m; `0x2A96B0(a, b)` sets both, b < 0 meaning b = a), `+0x248` four echo values (100, 0, 90, 50), `+0x24C` no attenuation if set, `+0x250` a reference volume (0x7F), `+0x254` a flag. The caller's own words: `param[1]` the bank, `param[2]` the slot. `sound_start` (`0x2903E0`) starts it (the library's `0x3B6370`) and pops the frame; the result is a voice of the voice manager.
+The sound object is `[gp+0x428]` (0x7780 bytes, built by `0x284990`; `0x28AEA8` returns it). A sound is described on a stack of parameter frames before it starts: `+0x1F4` the depth, then per depth: `+0x1F8` a 0x18-byte record (copied from the defaults at `+0x1DC`, which the library fills, `0x3B9B70`: byte 0 the volume 127, byte 1 0x40, byte 2 60, bytes 3–5 127, halves at `+0xC`–`+0x10` 0x1000, `+0x14` 0xFFFF), `+0x1FC` a position pointer (3D; 0 for none), `+0x20C` a flag (copy the position once instead of following it), `+0x210` the volume (0–127, clamped into the record), `+0x214` a pointer to the mix scalar (`0x287690(cat)`: `+0x62C8 + cat × 16`, the category's level × a fader × the options' volume), `+0x218` an 8-byte callback record (called every tick before the 3D update), `+0x238` the rider, `+0x23C` the listener (viewport), `+0x240`/`+0x244` the falloff and cutoff (m; `0x2A96B0(a, b)` sets both, b < 0 meaning b = a), `+0x248` four echo values (100, 0, 90, 50), `+0x24C` no attenuation if set, `+0x250` a reference volume (0x7F), `+0x254` a flag. The caller's own words: `param[1]` the bank, `param[2]` the slot. `sound_start` (`0x2903E0`) starts it (the library's `0x3B6370`) and pops the frame; the result is a voice of the voice manager.
 
 **Categories** (`sound_queue`, `0x295350`): a ring of five-word entries (category, voice, …); when full the oldest entry's voice is stopped. `0x294D50(cat, sub)` is true while an entry of that category still plays: the wall hit isn't started then.
 
@@ -57,18 +57,21 @@ Each callback starts from volume 0, pitch 0x40, and ends silent in physics mode 
 
 - **Takeoff** (`0x293E98`): from `ground_post_step` (the board left the ground: mode 1 set), `state_crouch_input` (an ollie), `press_ollie` and `rail_post_step` (off a rail). The focused rider only (`0x285AC0`). Stops the last takeoff (`+0x5FBC`) if it still plays; LAND class × 8 + 2 (the class as the mode is already 1: the ground's), volume clamp(speed × 127, 64, 127), mix 6, at `Rider+0x110`, no distances set (falloff 30, no cutoff). Then `0x2943A0`: the landing predictor's kind (`+0x788 +0xAC`, 1 or 3) picks a crowd/music cue (`0x2945A8`, `0x29F9F0`; above 2 s of predicted air `0x2A7130`).
 - **Landing** (`0x2945F8`, the air time or score as a float): from `rider_land_tricks` (`0x10EAF4`, every clean landing, on the snow or catching a rail) and the crash code (`0x12D8C0`). For the focused rider a crowd cue by that float (≤ 0, < 0.25, < 0.65, else). An AI rider is heard only within 100 m (`0x288868`). Volume = curve `0x4826A0`(`Rider+0x770`, the speed into the ground, set by `air_touchdown`), 0–127; LAND class × 8 + 1 (human) or + 5 (AI); stops the last landing (`+0x5FB8`, shared by all riders); falloff and cutoff 30 m.
-- **Wall hit** (`0x2986D0`, from `ground_body_collide` at `0x13F810`): the human rider only, not while a category-6 sound plays; MAIN 54, the default volume, mix 5, falloff and cutoff 100 m, at `Rider+0x110`; queued as category 6.
+- **Wall hit** (`0x2986D0`, from `ground_body_collide` at `0x13F810`): the human rider only, not while a category-6 sound plays; MAIN 54, the default volume (127), mix 5, falloff and cutoff 100 m, at `Rider+0x110`; queued as category 6.
+
+- **Countdown** (`0x29C148(count)`, no position, skipped for a second viewport): MAIN 78 at the default volume, mix 5; as the countdown begins (`0x2349A8`, count 3) and from the per-tick countdown (`0x234B40`) whenever the timer's ticks left (`[gp−0x4A8] +0xC +0x1C`) are a multiple of 60 (count = ticks / 60). Count 3 and count 1 also cue the music (`0x2B3A70`; `0x28D1B0`, `0x28CCC0`, `0x2B3798`).
+- **Go** (`0x29C4D8`, when the timer runs out and the gates open): MAIN 94 at 127, mix 9, no position; it also starts the race's music and crowd (`0x28DC30`, `0x2A2E98` or `0x2A3128`…, `0x295678`).
 
 ## The port
 
-`ssx3_ride::sound::BoardSounds` keeps the readings, classes and smoothed values and gives each loop's bank, slot, volume and pitch per tick; `ride_sound.rs` starts and restarts the voices and runs `audio::Spatial` (the 3D update) against the chase camera. Its choices: the sound tick runs with the race at 60 Hz (the game's runs once a frame); the camera space is taken as x right, y down, z ahead (the listener 25 cm above and 1 m ahead of the eye); stereo pan = sin(azimuth), equal power; volume linear to 0.7 at 127; the mix scalar 1; the wall hit's default volume 127; a rail's surface 4 (the port's rails carry none); the smoothing per rider; rider 0 is the human and the focus.
+`ssx3_ride::sound::BoardSounds` keeps the readings, classes and smoothed values and gives each loop's bank, slot, volume and pitch per tick; `ride_sound.rs` starts and restarts the voices and runs `audio::Spatial` (the 3D update) against the chase camera. Its choices: the sound tick runs with the race at 60 Hz (the game's runs once a frame); the camera space is taken as x right, y down, z ahead (the listener 25 cm above and 1 m ahead of the eye); stereo pan = sin(azimuth), equal power; volume linear to 0.7 at 127; the mix scalar 1; the countdown 3 s (beeps at 3, 2 and 1 s left); a rail's surface 4 (the port's rails carry none); the smoothing per rider; rider 0 is the human and the focus.
 
 ## Open
 
 - Hear the pitch override in PCSX2 (the voices' `+0xB0` while riding).
-- The library's volume scale and stereo speaker angles; the default record's volume (`+0x1DC`).
+- The library's volume scale and stereo speaker angles.
 - The rails' surface; what the AI interface's `+0x3C` (player index) returns.
-- The other events: boost (`0x298AB8`), crashes (`0x2945F8`'s crash caller, `0x296038`, `0x296590`, `0x296BA8`, `0x29E2B8`, `0x29E698`), the countdown (`0x29C148`, `0x29C4D8`), slides (`0x29DC18`), the script natives (`0x2971C8`, `0x297678`, `0x29D608`), rider effects (`0x29CC00`), ambient emitters (`0x2A4BB0`), anim markers (`0x125448`), voice lines (`0x29FCA8` a reaction's, `0x2A0000` leaving a crash); music (`0x28D6B0`, zones `0x2895D0`).
+- The other events: boost (`0x298AB8`), crashes (`0x2945F8`'s crash caller, `0x296038`, `0x296590`, `0x296BA8`, `0x29E2B8`, `0x29E698`), slides (`0x29DC18`), the script natives (`0x2971C8`, `0x297678`, `0x29D608`), rider effects (`0x29CC00`), ambient emitters (`0x2A4BB0`), anim markers (`0x125448`), voice lines (`0x29FCA8` a reaction's, `0x2A0000` leaving a crash); music (`0x28D6B0`, zones `0x2895D0`).
 
 ## Functions
 
@@ -100,6 +103,11 @@ Each callback starts from volume 0, pitch 0x40, and ends silent in physics mode 
 | `0x2943A0` | — | skim | The takeoff's crowd/music cue. |
 | `0x2945F8` | `sound_landing` | read | Above. |
 | `0x2986D0` | `sound_wall_hit` | read | Above. |
+| `0x29C148` | `sound_countdown` | read | Above. |
+| `0x29C4D8` | `sound_go` | read | Above. |
+| `0x234B40` | `race_countdown_tick` | read | Beeps on whole seconds; at 0 the gates open. |
+| `0x2A9078` | — | read | The parameter stack's constructor: the per-depth arrays, the defaults from `0x3B9B70`. |
+| `0x3B9B70` | — | read | Library: a sound record's defaults (volume 127). |
 | `0x2ACA30` | `voice_manager_construct` | read | 3D and doppler on. |
 | `0x2ACD08` | `voice_start` | read | A voice from the top frame. |
 | `0x2ABA70` | `voice_distance` | read | `+0x5C` = the listener distance. |

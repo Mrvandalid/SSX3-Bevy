@@ -1,5 +1,5 @@
-//! The race's sounds: every rider's board loops, your takeoffs and wall
-//! hits, and the landings (`ssx3_ride::sound`), each tick after the race's
+//! The race's sounds: the countdown, every rider's board loops, your
+//! takeoffs and wall hits, and the landings (`ssx3_ride::sound`), each tick after the race's
 //! step, placed by the game's 3D update (`audio::Spatial`) against the
 //! chase camera and played through `audio`. The game runs its sound tick
 //! once a frame; here it runs with the race, 60 times a second.
@@ -9,7 +9,7 @@ use ssx3_ride::camera::Mode;
 use ssx3_ride::sim;
 use ssx3_ride::sound::{self, BoardSounds, OneShot};
 
-use crate::audio::{Audio, Heard, Listener, Spatial, Voice};
+use crate::audio::{Audio, Heard, LEVEL, Listener, Spatial, Voice};
 use crate::ride::Ride;
 
 /// A sound playing on a rider: its voice (none while the cutoff has it
@@ -76,6 +76,14 @@ pub struct RideSounds {
     takeoff: Option<Playing>,
     landing: Option<Playing>,
     wall: Option<Playing>,
+    /// The race clock last tick (none before the first).
+    clock: Option<f32>,
+}
+
+/// A sound with no position (no 3D update): at its volume, centred, at
+/// its own rate.
+fn flat(audio: &mut Audio, s: OneShot) {
+    audio.play(s.bank, usize::from(s.slot), s.volume as f32 / 127.0 * LEVEL, 0.0, 1.0);
 }
 
 fn one_shot(slot: &mut Option<Playing>, audio: &mut Audio, s: OneShot, rider: usize) {
@@ -99,6 +107,22 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
         // `board_sound_start` for everyone (`0x292700`): you are rider 0.
         rs.riders = racers.iter().enumerate().map(|(k, r)| RiderSounds { logic: BoardSounds::start(&r.board, k == 0), loops: Vec::new(), impact: 0.0 }).collect();
     }
+    // The countdown: a beep as it begins and at each whole second left,
+    // the go as the gates open.
+    let clock = ride.race.clock;
+    let beeps = match rs.clock {
+        // The first tick, or a race begun again.
+        None => clock < 0.0,
+        Some(prev) if clock < prev => clock < 0.0,
+        Some(prev) => [2.0f32, 1.0].into_iter().any(|n| prev < -n && clock >= -n),
+    };
+    if beeps {
+        flat(&mut audio, sound::countdown_beep());
+    }
+    if ride.last.started {
+        flat(&mut audio, sound::go());
+    }
+    rs.clock = Some(clock);
     // The step's events, as the game's states raise them.
     for &(k, e) in &ride.last.steps {
         let (Some(before), Some(r)) = (ride.prev.get(k), racers.get(k)) else { continue };

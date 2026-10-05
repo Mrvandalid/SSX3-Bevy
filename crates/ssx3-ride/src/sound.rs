@@ -377,10 +377,25 @@ pub fn landing(b: &Board, impact: f32, human: bool) -> OneShot {
 }
 
 /// The wall hit (`0x2986D0`, from the ground's body collision): yours
-/// alone, the MAIN bank's slot 54, at the default volume (taken as 127),
+/// alone, the MAIN bank's slot 54, at the default volume (127, the
+/// library's defaults `0x3B9B70`),
 /// 100 m both ways; not while the last one (category 6) still plays.
 pub fn wall_hit() -> OneShot {
     OneShot { bank: bank::MAIN, slot: 54, volume: 127, falloff: 100.0, cutoff: 100.0 }
+}
+
+/// The countdown's beep (`0x29C148`, MAIN 78, mix 5, no position): as the
+/// countdown begins (`0x2349A8`, count 3) and at each whole second left
+/// (`0x234B40`: the timer's ticks a multiple of 60, count = ticks / 60).
+/// Counts 3 and 1 also cue the music.
+pub fn countdown_beep() -> OneShot {
+    OneShot { bank: bank::MAIN, slot: 78, volume: 127, falloff: 0.0, cutoff: 0.0 }
+}
+
+/// The go (`0x29C4D8`, as the gates open): MAIN 94 at 127, mix 9, no
+/// position; it also starts the race's music and crowd.
+pub fn go() -> OneShot {
+    OneShot { bank: bank::MAIN, slot: 94, volume: 127, falloff: 0.0, cutoff: 0.0 }
 }
 
 /// The board loops' 3D distances (`0x2A96B0(100, −1)`).
