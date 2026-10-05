@@ -67,7 +67,9 @@ A mode's vtable: `+0x0C` destroy, `+0x14` load, `+0x1C` leave, `+0x24` may leave
 | `0x232868` | `cGameLoadScreen` |
 | `0x228220` | `GameModule` (0x22C bytes, `gamemodule_new` `0x22E958`, vtable `0x47CB60`) |
 
-So the game runs PreStartScreen, InitLoadScreen, StartScreen, then the front end's load and the front end; a race goes through its loading screens to the GameModule, and back through PreFELoad. Each transition's condition isn't read yet.
+So the game runs PreStartScreen, InitLoadScreen, StartScreen, then the front end's load and the front end; a race goes through its loading screens to the GameModule, and back through PreFELoad.
+
+**What moves them on.** The loading screens ask for the next mode from their tick as soon as none is pending (PreStartScreen's, `0x232338`: the load indicator fades in by a step a tick to 1, and InitLoadScreen is asked for); the wait is the manager's phase 1, while the platform loads the next mode. A race starts from the front end's states (`cPreGameLoadScreen`). It ends from the in-game overlays (the pause menu, the results and finish screens: `0x1F7328`, `0x1FB300`, `0x2018F0`, `0x20CD40`, `0x20D5D8`, `0x20DF80`, `0x211AF0`, `0x212550`) through `race_leave` (`0x230478(module, again)`): the race's end (`0x270418`), state 6 (`0x231240`), online and replay clean-up, then PreFELoad back to the front end (again = 0) or PreGameLoadScreen for another race.
 
 ## The GameModule
 
@@ -164,6 +166,8 @@ The port (`ssx3_ride::race`) steps each rider whole, one after another; the game
 | `0x228220` | `game_new_gamemodule` | read | The GameModule as the next mode. |
 | `0x228280` | `game_new_femodule` | read | The FEModule (full or small) as the next mode. |
 | `0x22E958` | `gamemodule_new` | skim | Its fields and a dozen state objects. |
+| `0x230478` | `race_leave` | read | The race's end; back to the front end or another race. |
+| `0x232338` | — | read | PreStartScreen's tick: the load indicator fades in; InitLoadScreen next. |
 | `0x2306A8` | `gamemodule_tick` | read | Above (the order; callees not followed). |
 | `0x128AF0` | `riders_tick` | read | Above (the order; most phases not followed). |
 | `0x1216E0` | — | read | `rider_physics_step(rider)`. |

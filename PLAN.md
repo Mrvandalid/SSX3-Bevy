@@ -129,7 +129,7 @@ The first cut is done: environment, extraction, the mountain, riders and riding 
 ### Phase A: Map the executable (weeks)
 - ~~Write the coverage map tool (`ssx3-extract code-map`) and the ELF scans it needs: call targets, pointer tables, gp references.~~ Done 2026-10-06: 13,138 functions, their callers and callees, joined to `docs/code/`; spot checks against Ghidra agree on starts and ends.
 - ~~Label the libraries. Sony's code and the C runtime are linked in blocks, and their strings and shapes give them away. Label the engine's generic code the same way.~~ Done 2026-10-06, as areas (`docs/code/README.md`, *Areas*): 33 runs of addresses, from the riding code to Sony's libraries, by the strings they use and what's catalogued in them; bounds to 16 KB, to be sharpened as the code is read.
-- Find and document the top of the program (started 2026-10-06, `docs/code/main.md`: start-up, the 60 Hz timer, the main loop, the modes, the GameModule's and the riders' tick orders):
+- Find and document the top of the program (2026-10-06, `docs/code/main.md`: start-up, the 60 Hz timer, the main loop, the modes and what moves them on, the GameModule's tick, the object manager's groups and the race's managers, the riders' tick by phase; left: group 5, the GameModule's draw, which the renderer's first pass starts from):
   - `entry` and the main loop;
   - the frame update and its order;
   - the game's mode machine (boot, front end, race, results);
