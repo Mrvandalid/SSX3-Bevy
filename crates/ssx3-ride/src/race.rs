@@ -122,6 +122,12 @@ pub struct Race {
     /// The animations (`crate::anim::Library`); without them the riders'
     /// clips are still picked but not posed, and the touchdown tests the root.
     pub anims: Option<std::sync::Arc<crate::anim::Library>>,
+    /// The player's racer ridden by an autopilot: the port's own resets
+    /// (stuck, lost, stalled) take it as they take the AI riders. A human
+    /// rides on wherever they go (an out-of-bounds window, a shortcut),
+    /// sent back only as the game sends them: a reset hull or material, a
+    /// script, a crash, the reset button.
+    pub autopilot: bool,
     /// Per pair of racers, the ticks before they may bump and punch again
     /// (`crate::rivals::contact`); and the race's random numbers.
     cool: Vec<[u32; 3]>,
@@ -163,7 +169,7 @@ impl Race {
             let control = if player && k == 0 { Control::Player } else { Control::Ai(Box::new(Brain::new(&course.ai, &board, k as u32))) };
             racers.push(Racer { board, control, anim: crate::anim::Anim::default(), progress: 0.0, finished: None, resets: 0, tricks: Tricks::for_player(player && k == 0), slow: 0.0, lost: 0.0, last_reset: (f32::NEG_INFINITY, 0), reset_at: None, teleport_to: None, window: (0.0, 0.0), gate_stick: 0.0 });
         }
-        Race { course, tuning, trick_tuning: TrickTuning::default(), racers, clock: -countdown, rival_character: None, anims: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rng: 0x2545_F491 }
+        Race { course, tuning, trick_tuning: TrickTuning::default(), racers, clock: -countdown, rival_character: None, anims: None, autopilot: false, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rng: 0x2545_F491 }
     }
 
     /// A reset the world's scripts ask for (native 27 kind 5: a reset
@@ -255,6 +261,7 @@ impl Race {
         // For the reactions: the finish times so far (places), and the
         // game tick's parity.
         let finish_times: Vec<Option<f32>> = self.racers.iter().map(|r| r.finished).collect();
+        let autopilot = self.autopilot;
         let even_tick = (self.clock * 60.0).round() as i64 % 2 == 0;
         for (k, r) in self.racers.iter_mut().enumerate() {
             // The AI's rubber band against the player (rider 0): its time
@@ -365,8 +372,10 @@ impl Race {
                 ev.finished.push(k);
             }
             // Resets: a reset plane, the AI's own, and the port's: 10 s in
-            // the air, stuck under 1.5 m/s for 3 s, 40 m off the line for
-            // 2 s, or under 10 m on in 10 s (wedged, the speed jittering).
+            // the air (any rider: a fall through the port's world), and for
+            // the AI and the autopilot stuck under 1.5 m/s for 3 s, 40 m off
+            // the line for 2 s, or under 10 m on in 10 s (wedged, the speed
+            // jittering).
             let stalled = if self.clock - r.window.0 >= 10.0 {
                 let stalled = r.finished.is_none() && r.board.reset.is_none() && r.progress - r.window.1 < 1000.0;
                 r.window = (self.clock, r.progress);
@@ -375,6 +384,7 @@ impl Race {
                 false
             };
             let b = &r.board;
+            let port = autopilot || !matches!(r.control, Control::Player);
             r.slow = if b.speed() < 150.0 && r.finished.is_none() { r.slow + DT } else { 0.0 };
             r.lost = if b.pos.distance(self.course.line.at(r.progress)) > 4000.0 { r.lost + DT } else { 0.0 };
             let touched = world.touches(b.pos + b.normal * 90.0, 50.0, RESET);
@@ -415,7 +425,7 @@ impl Race {
             } else if r.board.reset.is_none() && events.respawn {
                 r.reset_at = hop(r, self.course.line.length(), false);
                 r.board.reset_to_path(2);
-            } else if r.board.reset.is_none() && (touched || wants || stalled || b.air_time > 10.0 || r.slow > 3.0 || r.lost > 2.0) {
+            } else if r.board.reset.is_none() && (touched || wants || b.air_time > 10.0 || (port && (stalled || r.slow > 3.0 || r.lost > 2.0))) {
                 // Further on each time it resets at the same place, so a gap
                 // the race line can't clear doesn't hold it.
                 // The game's (a reset hull, kind 1: a material with flag 2 in

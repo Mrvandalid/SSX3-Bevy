@@ -417,6 +417,7 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, scripts: Option<ResMut
         fire("StartlightBegin");
     }
     ride.prev = ride.race.racers.iter().map(|r| r.board.clone()).collect();
+    ride.race.autopilot = ride.auto;
     if ride.auto && ride.pilot.is_none() && ride.race.clock >= 0.0 {
         ride.pilot = Some(Brain::new(&ride.race.course.ai, &ride.race.racers[0].board, 0));
     }
