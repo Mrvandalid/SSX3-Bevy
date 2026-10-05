@@ -13,6 +13,8 @@ The game's microcode sits in the executable's data as VIF `MPG` packets ready to
 
 A program longer than 256 pairs is a run of `MPG` packets with a VIFcode or two between them, each loading the next 256 pairs. `vu::programs` joins them. A VIF `MSCAL` (`0x14`, address in pairs in bits 15–0) starts a program at a pair; `MSCNT` (`0x17`) continues where the last one stopped.
 
+The R register (`RINIT`, `RGET`, `RNEXT`, `RXOR`) holds a 23-bit mantissa read as a float in [1, 2). Sony's *VU User's Manual* describes the random unit's sequence as the M-series x²³ + x⁵ + 1. PCSX2 and Play! (written independently) both step it by shifting left and feeding bits 22 and 4 back into bit 0, which runs through all 2²³ − 1 nonzero states; a zero seed stays zero. ps2tek doesn't cover it. The unofficial *VU Instruction Manual* (lukasz.dk) leaves the operation blank.
+
 Flags: an FMAC instruction's MAC flags land four cycles after it issues, and `FMAND`/`FMEQ` read them as they are then (ps2tek *VU Registers*). Programs space a flag test four pairs after the instruction it tests.
 
 The retail PAL executable holds 7 programs, all loaded at pair 0. Each sits behind a DMA `RET` tag 0x24 bytes before its first `MPG`. The renderer `CALL`s a program when a render state of its kind comes up (`renderer_set_state` `0x3636E8` → `0x364798`; kind = state bits 6–9, jump table `0x4919B0`), then sends that kind's constants:

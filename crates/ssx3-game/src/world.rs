@@ -713,8 +713,10 @@ fn particle_art(args: &Args, images: &mut Assets<Image>) -> ParticleArt {
 /// The emitters' particles (`ssx3_script::particle`): one mesh per emitter,
 /// rebuilt each frame as squares facing the camera, coloured per particle.
 /// Like the VU1 program's sprites, each reaches `size` from its centre, at
-/// most 64 pixels of a 448-line frame (the frame height assumed), and takes
-/// the emitter's flipbook texture. Blend 2 (subtractive) is drawn as alpha.
+/// most 64 pixels each way of the game's 512 × 512 frame (the video modes,
+/// `0x44B040`): an eighth of the screen's width and height, so a capped
+/// sprite can stretch. Each takes the emitter's flipbook texture. Blend 2
+/// (subtractive) is drawn as alpha.
 #[allow(clippy::too_many_arguments)]
 fn draw_particles(
     mut commands: Commands,
@@ -731,10 +733,12 @@ fn draw_particles(
     let Some((camera, projection)) = cameras.iter().next() else { return };
     let art = art.get_or_insert_with(|| particle_art(&args, &mut images));
     let (right, up, forward, eye) = (camera.right().as_vec3(), camera.up().as_vec3(), camera.forward().as_vec3(), camera.translation());
-    let fov = if let Projection::Perspective(p) = projection { p.fov } else { std::f32::consts::FRAC_PI_4 };
-    // The VU caps a sprite's half-width at 64 pixels: 64 / 224 of the
-    // frame's half height, in metres at a depth of 1.
-    let cap = (fov * 0.5).tan() * 64.0 / 224.0;
+    let (fov, aspect) = if let Projection::Perspective(p) = projection { (p.fov, p.aspect_ratio) } else { (std::f32::consts::FRAC_PI_4, 1.0) };
+    // The VU caps a sprite at 64 pixels from its centre each way: a quarter
+    // of the 512-pixel frame's half height and half width, in metres at a
+    // depth of 1.
+    let cap_y = (fov * 0.5).tan() * 64.0 / 256.0;
+    let cap_x = cap_y * aspect;
     let axes = axes();
     let mut have: std::collections::HashMap<ParticleCloudKey, (Entity, Handle<Mesh>, Handle<StandardMaterial>)> = clouds.iter_mut().map(|(e, m, mat, k)| (*k, (e, m.0.clone(), mat.0.clone()))).collect();
     for (loc, rt) in &scripts.scripts.runtimes {
@@ -747,10 +751,11 @@ fn draw_particles(
             let mut idx = Vec::with_capacity(ps.len() * 6);
             for p in &ps {
                 let c = axes.transform_point3(p.pos);
-                let h = (p.size * 0.01).min(((c - eye).dot(forward) * cap).max(0.0));
+                let depth = (c - eye).dot(forward).max(0.0);
+                let (hx, hy) = ((p.size * 0.01).min(depth * cap_x), (p.size * 0.01).min(depth * cap_y));
                 let base = pos.len() as u32;
                 for (dx, dy, u, v) in [(-1.0, -1.0, 0.0, 1.0), (1.0, -1.0, 1.0, 1.0), (1.0, 1.0, 1.0, 0.0), (-1.0, 1.0, 0.0, 0.0)] {
-                    pos.push((c + right * (dx * h) + up * (dy * h)).to_array());
+                    pos.push((c + right * (dx * hx) + up * (dy * hy)).to_array());
                     col.push(p.colour.with_w(p.colour.w.min(1.0)).to_array());
                     uv.push([u, v]);
                 }

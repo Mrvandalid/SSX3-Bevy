@@ -128,8 +128,10 @@ pub fn default_words() -> [f32; 56] {
 }
 
 /// A VU's R register step (`RNEXT`) on a 23-bit mantissa: shifted left one,
-/// bits 4 and 22 fed back into bit 0. ps2tek doesn't describe the step;
-/// this is the one emulators (PCSX2) use.
+/// bits 22 and 4 fed back into bit 0. Sony's *VU User's Manual* gives the
+/// random unit's M-series as x²³ + x⁵ + 1; PCSX2 and Play! (written
+/// independently) arrange it this way. Its period is 2²³ − 1, and a zero
+/// seed stays zero (1.0 for ever).
 pub fn rnext(r: u32) -> u32 {
     ((r << 1) ^ ((r >> 4) & 1) ^ ((r >> 22) & 1)) & 0x7F_FFFF
 }
