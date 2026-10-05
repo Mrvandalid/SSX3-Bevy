@@ -20,7 +20,7 @@ The object behind each rider (player and AI); the physics record (`docs/tuning/b
 | +0x220 | the **crouch** (tuck): aimed by `rider_aim_crouch`; riding plays ids 6–8 instead of 5 when it exceeds (1 − |lean|)/2 |
 | +0x250 | another rotation about X, 45° per unit |
 | +0x2BC | board ground-alignment weight (1.0 riding and crouching, 0.7 in the air, 0.25 or 0 just after landing in the snapshots) |
-| +0x2C8 | root shift along the root's Z, cm (3.5 crouching, 0 otherwise in the snapshots) |
+| +0x2C8 | root shift along the root's Z, cm (3.5 crouching, 0 otherwise in the snapshots): the body's bump absorption, its target set each ground step (`ride_ground_step` step 8; [physics.md](physics.md)), 0 off the ground (`0x13F410`); rate 100 cm/s. Its value, target and rate are the last smoothed value (+0x2C8, +0x2D0, +0x2CC) |
 | +0x318 | leg IK weight (1.0 in every snapshot) |
 | +0x31C | board raise along +0x370, cm × +0x2BC, only if positive (0.35–0.62) |
 | +0x320 | the stance flag: set, the controller's root is turned 180° about Z and its clips play mirrored (`rider_place`, `rider_switch_stance`); the carve and brake blends and the air anims read their side through it. Set at setup to +0x324, toggled by riding switch ([tricks.md](tricks.md)) |

@@ -234,6 +234,10 @@ pub struct Board {
     /// In the air, the air time at which the flight predicted at the takeoff
     /// comes down ([`Board::predict_landing`]).
     pub landing: Option<f32>,
+    /// How far the root moved against the board's normal in this step's
+    /// integration on the ground (cm; `ride_ground_step` step 8, which the
+    /// body's bump absorption reads, [`crate::anim::Anim::body`]); 0 off it.
+    pub drop: f32,
     /// A crash under way (state 8): the board tumbles until the rider is up.
     pub crash: Option<Crash>,
     jump_held: bool,
@@ -562,6 +566,7 @@ impl Board {
             finish: None,
             landing_clip: None,
             landing: None,
+            drop: 0.0,
             crash: None,
             balance: Smoothed::default(),
             grind_lean: Smoothed::default(),
@@ -897,6 +902,7 @@ impl Board {
     /// A step: while crashed, the crash state and the tumble; otherwise riding.
     /// The jump button is the recover button while down.
     pub fn step(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
+        self.drop = 0.0;
         // The boost pads' timers (`rider_meter_tick`).
         self.speed_boost = (self.speed_boost - dt).max(0.0);
         if self.trick_boost > 1.0 / 60.0 || !self.grounded {
@@ -1275,6 +1281,7 @@ impl Board {
                 acc = Vec3::ZERO;
             }
             let moved = v;
+            self.drop = -moved.dot(n) * dt;
             v += acc * dt;
 
             // The turn (step 9), from the velocity after the step: the heading

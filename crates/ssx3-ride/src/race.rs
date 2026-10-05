@@ -451,7 +451,7 @@ impl Race {
             crate::anim::choose(&mut r.anim, &r.board, &mut r.tricks, self.clock);
             r.board.bone = self.anims.as_ref().map(|lib| {
                 r.anim.advance(&lib.bank(), DT * r.board.time_scale);
-                r.anim.board_root(lib) * crate::board::MODEL_SCALE
+                r.anim.board_root(lib) * crate::board::MODEL_SCALE + Vec3::Z * r.anim.body
             });
         }
     }

@@ -493,6 +493,11 @@ pub struct Anim {
     pub clips: Clips,
     pub inputs: Inputs,
     coin: u64,
+    /// The body's bump absorption (`Rider+0x2C8`, cm, the model's scale
+    /// in it): `rider_pose` moves the root along its Z by it, the board bone
+    /// with it; and the target it eases to at 100 cm/s (`+0x2D0`).
+    pub body: f32,
+    body_target: f32,
 }
 
 /// The blender's weight snap: below 0.03 counts as 0, from 0.97 as 1.
@@ -628,7 +633,7 @@ impl Library {
 /// (`crate::lean`); a reaction asked for starts on layer 1. Once a step,
 /// after it.
 pub fn choose(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32) {
-    let Anim { clips: c, inputs, coin } = anim;
+    let Anim { clips: c, inputs, coin, body, body_target } = anim;
     {
         let state = RideState {
             air: !b.grounded && b.air_time > AIR_CLIP_AFTER,
@@ -754,6 +759,23 @@ pub fn choose(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32) {
         let calling = (riding || b.rail.is_some() && tricks.uber_grind.is_none()) && b.finish.is_none_or(|f| f.phase >= 2 && f.turning.is_none());
         let flourish = c.current.blend.is_none() && c.current.driven.is_none() && matches!(c.current.clip, 70 | 71);
         let landing = state.landing.is_some_and(|(clip, t)| c.current.clip == clip && t < f32::from(if clip == 151 { 25u8 } else { 30 }) / 30.0);
+        // The body's bump absorption (`ride_ground_step` step 8): each step
+        // on the ground the target is (the shift + 10 × the root's drop
+        // along the normal) × (1 − 20·dt), within [−20(1 − crouch),
+        // 10·crouch], × the model's scale; 0 while layer 2 plays a landing
+        // (category 10), a press (4), a flourish (5) or the skate (0x16).
+        // Off the ground it aims at 0 (`0x13F410`); either way it moves at
+        // 100 cm/s (`rider_smooth_values`).
+        let dt = crate::sim::DT * b.time_scale;
+        if b.grounded && b.rail.is_none() && b.stall.is_none() && b.gate.is_none() && b.crash.is_none() {
+            let crouch = b.crouch.value;
+            let still = landing || flourish || tricks.press.is_some() || b.skating;
+            let t = ((*body + 10.0 * b.drop) * (1.0 - 20.0 * dt)).clamp(-20.0 * (1.0 - crouch), 10.0 * crouch);
+            *body_target = if still { 0.0 } else { t * crate::board::MODEL_SCALE };
+        } else if !b.grounded {
+            *body_target = 0.0;
+        }
+        *body = crate::lean::approach(*body, *body_target, 100.0 * dt);
         let busy = tricks.overlay.is_some() || b.fight.is_some() || c.reaction.is_some();
         let plain = riding && b.press == 0 && b.finish.is_none() && b.lean.anim.abs() < 0.75;
         let (character, finishing) = (b.character, b.finish.is_some());

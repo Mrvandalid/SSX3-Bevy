@@ -581,7 +581,9 @@ fn place_visuals(
         let lean = lean.map_or(0.0, |l| if l.mirror { -l.tilt } else { l.tilt });
         let align = if ride.race.racers[index.0].board.grounded { 1.0 } else { 0.7 };
         let tilt = rider.pose_on_board(&mut board, lean, align, true, &mut transforms);
-        let shift = -side * (0.01 * SCALE * crate::rider::LEAN_SHIFT * lean);
+        // The lean's sideways shift, and the body's bump absorption along
+        // the model's up (`Rider+0x2C8`, `ssx3_ride::anim::Anim::body`).
+        let shift = -side * (0.01 * SCALE * crate::rider::LEAN_SHIFT * lean) + up * (0.01 * racer.anim.body);
         let base = Mat4::from_cols(axes.x_axis.extend(0.0), axes.y_axis.extend(0.0), axes.z_axis.extend(0.0), (feet + shift).extend(1.0)) * tilt;
         if let Ok(mut t) = transforms.get_mut(root) {
             *t = Transform::from_matrix(base);
