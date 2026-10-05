@@ -1,0 +1,143 @@
+//! A location's world scripts (`.ssb` block kind 16): EA's Luno bytecode and
+//! the tables that say when it runs. Spec: `docs/code/scripts.md`.
+
+use crate::bytes::Reader;
+use crate::{Result, bad};
+
+use super::model::ObjectId;
+
+const FORMAT: &str = "scripts";
+
+/// The magic at the start of every Luno blob, `LUN\0`.
+pub const LUNO_MAGIC: u32 = 0x004E_554C;
+
+/// One location's scripts.
+#[derive(Debug, Clone, Default)]
+pub struct Scripts {
+    /// The scripts run when the location's scripts start (`+0x14`), by index
+    /// into [`Scripts::scripts`].
+    pub startup: Vec<u32>,
+    /// The event records (`+0x1C`): six script indices per scripted object,
+    /// by event 0–5 (`None` for none).
+    pub events: Vec<[Option<u32>; 6]>,
+    /// The Luno blobs (`+0x3C`).
+    pub scripts: Vec<Script>,
+    /// Per instance id (the location's instances, `+0x48` → `+0x50`): its
+    /// entry's event record, if it has one.
+    pub instance_events: Vec<Option<u32>>,
+}
+
+/// A Luno blob: its instruction words and its functions.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Script {
+    pub code: Vec<u32>,
+    pub functions: Vec<Function>,
+}
+
+/// A function record (16 bytes after the code).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Function {
+    /// Its first instruction, the registers it needs and its argument slots.
+    pub start: u32,
+    pub registers: u32,
+    pub args: u32,
+}
+
+/// Words an instruction takes: the loads, `closure`, `forloop` and the
+/// constant pushes carry a second word.
+pub fn instruction_len(op: u8) -> usize {
+    if matches!(op, 0x14..=0x17 | 0x1D | 0x24..=0x27) { 2 } else { 1 }
+}
+
+impl Script {
+    /// Its instructions: (index, word, the second word if it has one).
+    pub fn instructions(&self) -> impl Iterator<Item = (usize, u32, Option<u32>)> + '_ {
+        let mut pc = 0;
+        std::iter::from_fn(move || {
+            let w = *self.code.get(pc)?;
+            let at = pc;
+            let len = instruction_len((w & 0xFF) as u8);
+            pc += len;
+            Some((at, w, if len == 2 { self.code.get(at + 1).copied() } else { None }))
+        })
+    }
+}
+
+/// A script id: u8 location, u24 index.
+fn index_of(id: u32) -> Option<u32> {
+    (id != u32::MAX).then_some(id >> 8)
+}
+
+pub fn parse(data: &[u8]) -> Result<Scripts> {
+    let mut r = Reader::new(data, FORMAT);
+    let word = |r: &mut Reader, at: usize| -> Result<u32> {
+        r.seek(at)?;
+        r.u32_le()
+    };
+    let table = |r: &mut Reader, count_at: usize| -> Result<(usize, usize)> { Ok((word(r, count_at)? as usize, word(r, count_at + 4)? as usize)) };
+    let (startup_count, startup_at) = table(&mut r, 0x10)?;
+    let (event_count, events_at) = table(&mut r, 0x18)?;
+    let (script_count, scripts_at) = table(&mut r, 0x38)?;
+    let entries_base = word(&mut r, 0x40)? as usize;
+    let instance_count = word(&mut r, 0x44)? as usize;
+    let instance_index_at = word(&mut r, 0x48)? as usize;
+    let (entry_count, entries_at) = table(&mut r, 0x4C)?;
+    if [startup_count, event_count, script_count, instance_count, entry_count].iter().any(|&n| n > data.len() / 2) {
+        return Err(bad(FORMAT, "table counts cannot fit"));
+    }
+
+    let startup = (0..startup_count).map(|k| word(&mut r, startup_at + 4 * k).map(|id| id >> 8)).collect::<Result<_>>()?;
+    let mut events = Vec::with_capacity(event_count);
+    for k in 0..event_count {
+        r.seek(events_at + 0x18 * k)?;
+        let mut e = [None; 6];
+        for slot in &mut e {
+            *slot = index_of(r.u32_le()?);
+        }
+        events.push(e);
+    }
+    let mut scripts = Vec::with_capacity(script_count);
+    for k in 0..script_count {
+        let at = word(&mut r, scripts_at + 4 * k)? as usize;
+        scripts.push(script(data, at)?);
+    }
+    let mut instance_events = Vec::with_capacity(instance_count);
+    for i in 0..instance_count {
+        r.seek(instance_index_at + 2 * i)?;
+        let entry = r.u16_le()? as usize;
+        if entry >= entry_count {
+            return Err(bad(FORMAT, format!("instance {i}: entry {entry} of {entry_count}")));
+        }
+        let offset = word(&mut r, entries_at + 4 * entry)? as usize;
+        instance_events.push(index_of(word(&mut r, entries_base + offset + 8)?));
+    }
+    Ok(Scripts { startup, events, scripts, instance_events })
+}
+
+/// A Luno blob at `at`: `LUN\0`, the function table's offset, the code from
+/// +0x10, then 16-byte function records to the end of what the blob names.
+fn script(data: &[u8], at: usize) -> Result<Script> {
+    let mut r = Reader::new(data, FORMAT);
+    r.seek(at)?;
+    if r.u32_le()? != LUNO_MAGIC {
+        return Err(bad(FORMAT, format!("no LUN magic at {at:#x}")));
+    }
+    let table = r.u32_le()? as usize;
+    let functions_end = r.u32_le()? as usize;
+    if table < 0x10 || functions_end < table || at + functions_end > data.len() {
+        return Err(bad(FORMAT, format!("script at {at:#x}: table {table:#x}, end {functions_end:#x}")));
+    }
+    r.seek(at + 0x10)?;
+    let code = (0..(table - 0x10) / 4).map(|_| r.u32_le()).collect::<Result<_>>()?;
+    let mut functions = Vec::new();
+    for k in 0..(functions_end - table) / 16 {
+        r.seek(at + table + 16 * k + 4)?;
+        functions.push(Function { start: r.u32_le()?, registers: r.u32_le()?, args: r.u32_le()? });
+    }
+    Ok(Script { code, functions })
+}
+
+/// An object id (u8 location, u24 instance id) as a script pushes it.
+pub fn object_id(v: u32) -> ObjectId {
+    ((v & 0xFF) as u8, v >> 8)
+}

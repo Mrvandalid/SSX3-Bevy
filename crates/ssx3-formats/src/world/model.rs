@@ -25,6 +25,9 @@ pub struct Model {
     /// Material references, indexed by [`Mesh::material`].
     pub materials: Vec<ObjectId>,
     pub objects: Vec<Object>,
+    /// The length of its objects' animation (s; header `+0x14`), where an
+    /// AnimObject's time ends (`docs/code/scripts.md`).
+    pub anim_length: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -34,6 +37,29 @@ pub struct Object {
     /// Row-major, translation in the last row (`p' = p · M`); `None` is identity.
     pub matrix: Option<[[f32; 4]; 4]>,
     pub meshes: Vec<Mesh>,
+    /// Its animation track (the object record's `+0x08`), played by an
+    /// AnimObject.
+    pub track: Option<Track>,
+}
+
+/// An object's animation track (`docs/code/scripts.md`, *Model object
+/// animation*): the translation and rotation (degrees) when not animated,
+/// and a spline per animated channel.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Track {
+    /// tx, ty, tz, rx, ry, rz.
+    pub rest: [f32; 6],
+    /// Animated channels by index (bit k of the mask: tx, ty, tz, rx, ry, rz,
+    /// …), each a list of cubic segments.
+    pub channels: Vec<(u8, Vec<Segment>)>,
+}
+
+/// A cubic over absolute time: ((c3 t + c2) t + c1) t + c0 for start ≤ t < end.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Segment {
+    pub c: [f32; 4],
+    pub start: f32,
+    pub end: f32,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -52,7 +78,8 @@ pub fn parse_model(data: &[u8]) -> Result<Model> {
     r.seek(4)?;
     let object_count = r.u32_le()? as usize;
     let objects_at = r.u32_le()? as usize;
-    r.seek(0x18)?;
+    r.seek(0x14)?;
+    let anim_length = r.f32_le()?;
     let scale = [r.f32_le()?, r.f32_le()?, r.f32_le()?];
     let data_base = r.u32_le()? as usize;
     let material_count = r.u32_le()? as usize;
@@ -66,7 +93,7 @@ pub fn parse_model(data: &[u8]) -> Result<Model> {
         r.seek(objects_at + 16 * k)?;
         let parent = r.u32_le()? as i32;
         let meshes_at = r.u32_le()? as usize;
-        r.u32_le()?;
+        let track_at = r.u32_le()? as usize;
         let matrix_at = r.u32_le()? as i32;
         let matrix = if matrix_at > 0 {
             let mut m = [[0.0; 4]; 4];
@@ -79,9 +106,81 @@ pub fn parse_model(data: &[u8]) -> Result<Model> {
             None
         };
         let meshes = if meshes_at == 0 { Vec::new() } else { meshes_of(data, meshes_at, data_base, scale)? };
-        objects.push(Object { parent: usize::try_from(parent).ok().filter(|&p| p < object_count), matrix, meshes });
+        let track = if track_at == 0 { None } else { Some(track(data, track_at)?) };
+        objects.push(Object { parent: usize::try_from(parent).ok().filter(|&p| p < object_count), matrix, meshes, track });
     }
-    Ok(Model { materials, objects })
+    Ok(Model { materials, objects, anim_length })
+}
+
+/// A track: six rest floats, a channel mask (`+0x18`), the channel count
+/// (`+0x1C`) and the offset of a list of channel offsets (`+0x20`); a
+/// channel is a segment count and the offset of 24-byte segments (c3, c2,
+/// c1, c0, start, end).
+fn track(data: &[u8], at: usize) -> Result<Track> {
+    let mut r = Reader::new(data, FORMAT);
+    r.seek(at)?;
+    let mut rest = [0.0; 6];
+    for v in &mut rest {
+        *v = r.f32_le()?;
+    }
+    let mask = r.u32_le()?;
+    r.u32_le()?;
+    let list = r.u32_le()? as usize;
+    let mut channels = Vec::new();
+    for (j, bit) in (0..16u8).filter(|&b| mask >> b & 1 != 0).enumerate() {
+        r.seek(list + 4 * j)?;
+        let channel = r.u32_le()? as usize;
+        r.seek(channel)?;
+        let count = r.u32_le()? as usize;
+        let segments_at = r.u32_le()? as usize;
+        if count > data.len() / 24 {
+            return Err(bad(FORMAT, format!("track at {at:#x}: {count} segments")));
+        }
+        r.seek(segments_at)?;
+        let mut segments = Vec::with_capacity(count);
+        for _ in 0..count {
+            let c = [r.f32_le()?, r.f32_le()?, r.f32_le()?, r.f32_le()?];
+            segments.push(Segment { c: [c[3], c[2], c[1], c[0]], start: r.f32_le()?, end: r.f32_le()? });
+        }
+        channels.push((bit, segments));
+    }
+    Ok(Track { rest, channels })
+}
+
+impl Track {
+    /// Its six values at time `t` (`0x351000`): each animated channel from
+    /// its segment holding `t` (else the nearest), the rest as stored.
+    pub fn sample(&self, t: f32) -> [f32; 6] {
+        let mut v = self.rest;
+        for (bit, segments) in &self.channels {
+            let Some(s) = segments.iter().find(|s| s.start <= t && t < s.end).or_else(|| if t < segments.first()?.start { segments.first() } else { segments.last() }) else { continue };
+            let value = ((s.c[3] * t + s.c[2]) * t + s.c[1]) * t + s.c[0];
+            if let Some(slot) = v.get_mut(usize::from(*bit)) {
+                *slot = value;
+            }
+        }
+        v
+    }
+
+    /// Where its animation starts (`0x350FD0`): the first channel's first
+    /// segment's start.
+    pub fn start(&self) -> f32 {
+        self.channels.first().and_then(|(_, s)| s.first()).map_or(0.0, |s| s.start)
+    }
+}
+
+/// An animated object's matrix from its six values (`0x3512C8`): rotations of
+/// −rx, −ry, −rz (degrees), rows for `p' = p · M`, the translation last.
+pub fn track_matrix(v: [f32; 6]) -> [[f32; 4]; 4] {
+    let (sx, cx) = (-v[3].to_radians()).sin_cos();
+    let (sy, cy) = (-v[4].to_radians()).sin_cos();
+    let (sz, cz) = (-v[5].to_radians()).sin_cos();
+    [
+        [cy * cz, -cy * sz, sy, 0.0],
+        [sx * sy * cz + cx * sz, cx * cz - sx * sy * sz, -sx * cy, 0.0],
+        [sx * sz - cx * sy * cz, cx * sy * sz + sx * cz, cx * cy, 0.0],
+        [v[0], v[1], v[2], 1.0],
+    ]
 }
 
 /// The mesh table: a bounding box, a word, a count and an array offset; each

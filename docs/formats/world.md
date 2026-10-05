@@ -40,7 +40,7 @@ Units are centimetres and **Z is up**: the mean terrain normal is (0.004, 0.013,
 | 10 | lightmaps | 623 | 22 | avalanche | 49 |
 | 11 | vis curtains | 167 | | | |
 
-Kind names come from SSX-Library. Kinds 0, 1, 2, 3, 8, 9, 10, 12 and 14 are parsed so far.
+Kind names come from SSX-Library. Kinds 0, 1, 2, 3, 8, 9, 10, 12, 14, 16 (the world scripts: [scripts.md](../code/scripts.md)) and 17 are parsed so far.
 
 ## 3. Locations
 
@@ -103,9 +103,9 @@ The props, rocks, cliffs, trees, signs, rails and jumps around the courses. Inst
 
 **Instance** (172 bytes plus a tail): 0x10 a 4×4 float matrix, row-major with the translation in the last row (`p' = p · M`); 0x50 bounding sphere; 0x60 bounding box; 0x78 its own id (u8 location, u24 id, then 4 bytes); **0x80 the model's id** (same packing). Sampled instances point to a model other than their own id in 384 of 400 cases, so this is a real reference. The tail after 0xA8 is a DMA chain, said to hold per-vertex lighting; not decoded yet.
 
-**Model header:** 0x04 object count, 0x08 object table offset, 0x18 scale (the model's half-extent per axis, cm), 0x24 data base, 0x28 material count, 0x2C material ids (u8 location, u24 id).
+**Model header:** 0x04 object count, 0x08 object table offset, 0x14 the length of its objects' animation (s), 0x18 scale (the model's half-extent per axis, cm), 0x24 data base, 0x28 material count, 0x2C material ids (u8 location, u24 id).
 
-**Object** (16 bytes): i32 parent (−1 for root), mesh table offset (0 for none), an unknown offset, matrix offset (−1 for identity; same matrix layout as instances).
+**Object** (16 bytes): i32 parent (−1 for root), mesh table offset (0 for none), the offset of its **animation track** (0 for none; 930 objects have one: [scripts.md](../code/scripts.md), *Model object animation*), matrix offset (−1 for identity; same matrix layout as instances).
 
 **Mesh table:** bounding box, a word, u32 mesh count, offset of an array of pointers. Each points to 8 bytes: i16 material index, i16, u24 offset of the mesh's DMA chain from the data base, u8.
 

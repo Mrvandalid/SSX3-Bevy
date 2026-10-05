@@ -9,6 +9,7 @@ pub mod mesh;
 pub mod model;
 pub mod names;
 pub mod patch;
+pub mod script;
 pub mod ssb;
 pub mod spline;
 pub mod texture;
@@ -31,6 +32,8 @@ pub struct World {
     pub instances: Vec<(u8, model::Instance)>,
     /// `(location, camera triggers)`.
     pub camera_triggers: Vec<(u8, camtrig::Triggers)>,
+    /// `(location, world scripts)` (`docs/code/scripts.md`).
+    pub scripts: Vec<(u8, script::Scripts)>,
     /// Models and material texture ids by `(location, id)`.
     pub models: HashMap<model::ObjectId, model::Model>,
     pub materials: HashMap<model::ObjectId, i16>,
@@ -61,6 +64,7 @@ impl World {
                     ssb::kind::AI_PATHS if keep(b.track) => w.paths.push((b.track, b.rid, aip::parse(b.data)?)),
                     ssb::kind::INSTANCES if keep(b.track) => w.instances.push((b.track, model::parse_instance(b.data)?)),
                     ssb::kind::CAMERA_TRIGGERS if keep(b.track) => w.camera_triggers.push((b.track, camtrig::parse(b.data)?)),
+                    ssb::kind::SCRIPTS if keep(b.track) => w.scripts.push((b.track, script::parse(b.data)?)),
                     // Models and materials are kept for every location: instances may refer across.
                     ssb::kind::MODELS => match model::parse_model(b.data) {
                         Ok(m) => {
@@ -160,5 +164,22 @@ mod tests {
         assert!(play.iter().all(|(_, x)| matches!(x.enter, Action::Switch { .. })));
         let bounds = w.camera_triggers.iter().flat_map(|(_, t)| &t.triggers).filter(|x| matches!(x.enter, Action::Bound(_))).count();
         assert_eq!(bounds, 692);
+
+        // Scripts: one block per location. Location 8 has 238 scripts and
+        // five startup scripts; its cable car (instance 1592) has event
+        // record 134: event 1 script 69, event 4 script 70.
+        assert_eq!(w.scripts.len(), 49);
+        let s8 = &w.scripts.iter().find(|(l, _)| *l == 8).unwrap().1;
+        assert_eq!((s8.scripts.len(), s8.startup.as_slice(), s8.instance_events.len()), (238, &[0, 1, 3, 20, 26][..], 3052));
+        assert_eq!(s8.instance_events[1592], Some(134));
+        assert_eq!(s8.events[134], [None, Some(69), None, None, Some(70), None]);
+        assert!(w.scripts.iter().flat_map(|(_, s)| &s.scripts).all(|x| x.instructions().all(|(_, w, _)| w & 0xFF < 0x2B)));
+        // Its model sways: object 1 turns about x, +6.8° to −7.9° and back over 2.667 s.
+        let car = &w.models[&(8, 551)];
+        assert!((car.anim_length - 8.0 / 3.0).abs() < 1e-4);
+        let track = car.objects[1].track.as_ref().unwrap();
+        assert_eq!((track.channels.len(), track.channels[0].0, track.channels[0].1.len()), (1, 3, 4));
+        assert!((track.sample(0.0)[3] - 6.788).abs() < 1e-2 && (track.sample(car.anim_length - 1e-3)[3] - 6.788).abs() < 0.2);
+        assert!(w.models.values().flat_map(|m| &m.objects).filter(|o| o.track.is_some()).count() > 900);
     }
 }
