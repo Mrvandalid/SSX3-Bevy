@@ -25,6 +25,9 @@ pub struct Scripts {
     /// Per instance id (the location's instances, `+0x48` → `+0x50`): its
     /// entry's event record, if it has one.
     pub instance_events: Vec<Option<u32>>,
+    /// Per instance id: the flags its entry gives it (the high half of
+    /// `+0x04`, `0x3AC9B8`): 0x20 and 0x40 let it collide (`world_segment_hits`).
+    pub instance_flags: Vec<u16>,
 }
 
 /// A Luno blob: its instruction words and its functions.
@@ -102,6 +105,7 @@ pub fn parse(data: &[u8]) -> Result<Scripts> {
         scripts.push(script(data, at)?);
     }
     let mut instance_events = Vec::with_capacity(instance_count);
+    let mut instance_flags = Vec::with_capacity(instance_count);
     for i in 0..instance_count {
         r.seek(instance_index_at + 2 * i)?;
         let entry = r.u16_le()? as usize;
@@ -109,9 +113,10 @@ pub fn parse(data: &[u8]) -> Result<Scripts> {
             return Err(bad(FORMAT, format!("instance {i}: entry {entry} of {entry_count}")));
         }
         let offset = word(&mut r, entries_at + 4 * entry)? as usize;
+        instance_flags.push((word(&mut r, entries_base + offset + 4)? >> 16) as u16);
         instance_events.push(index_of(word(&mut r, entries_base + offset + 8)?));
     }
-    Ok(Scripts { startup, events, scripts, instance_events })
+    Ok(Scripts { startup, events, scripts, instance_events, instance_flags })
 }
 
 /// A Luno blob at `at`: `LUN\0`, the function table's offset, the code from
