@@ -19,7 +19,8 @@
 //! animation that riders on its rails tip), 90 MagnetModifier (pulled to
 //! the player who touches it), 12 Flag (its quad waves, [`crate::flag`]),
 //! 16, 25 and 26 (particle emitters, [`crate::particle`]), 97 HaloModifier
-//! (a glow sprite),
+//! (a glow sprite), 27 (rider effects), 77 (a random number), 99 (an option
+//! test),
 //! 42, 43 and 108 (the game mode tests), 40 (mission state: none), 2 with
 //! parameter 1 = 1 (the instance's object released); 0 Object
 //! makes a scripting wrapper with no visible effect, and the sound natives
@@ -1527,6 +1528,16 @@ impl Host for Runtime {
                     }
                 }
             }
+            // A random number between parameters 0 and 1 (`0x3032C0`;
+            // 0 and 1 by default; `0x317558`).
+            77 => {
+                let p = params(&[Value::Float(0.0), Value::Float(1.0)], args);
+                return Value::Float(self.random(f(&p, 0), f(&p, 1)));
+            }
+            // An option test (`0x305ED8`): 1 unless the options word
+            // (`0x5302D0`) has bit 6, 8 or 7 set for parameter 0 = 0, 1 or
+            // 2; a normal game's word is 0x21, so 1.
+            99 => return Value::Int(1),
             // A rider effect (`0x2FF578`; defaults `0x4FB4E8`): 0 the rider
             // (the toucher), 1 the kind, 2 an amount.
             27 => {
