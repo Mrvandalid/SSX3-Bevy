@@ -84,4 +84,4 @@ Its object (machine + 0x30): `+0x00` in the air, `+0x04` left the ground this st
 | `0x105D98` | `rider_hit_wall` | read | The collision response's crash rules. |
 | `0x13AA48` | `air_body_collide` | read | The air step's body-sphere collision. |
 | `0x13F488` | `ground_body_collide` | read | The ground post-step's: skipped in state 9, and off the ground while within 50 cm of its path (and its height); the sphere tree's deepest contact: a wall leaning over (its normal against the ground normal, but not a ceiling, −0.9999) is taken square to the ground normal; pushed out by 1.1 × the depth; moving into it (relative to the hit object), the velocity gains the normal × (the speed into it + max(0.05 × it, 27.8)); `rider_hit_wall` with the point, the direction of travel and the normal. |
-| `0x107E70` | `rider_knock` | skim | A push from another rider. |
+| `0x107E70` | `rider_knock` | read | A push from another rider ([rivals.md](rivals.md)). |
