@@ -340,7 +340,7 @@ fn spawn_models(
                 (0..model.objects.len()).flat_map(|k| object_pieces(w, model, &model.objects[k], object_to_model(model, k), axes, meshes, materials, images, textures, &mut material_cache, lit)).collect()
             });
             let transform = Transform::from_matrix(axes * game_matrix(&inst.matrix) * axes_inv);
-            let root = commands.spawn((transform, Visibility::default(), ScriptInstance { location: inst.id.0, id: inst.id.1, model: inst.model, scale: inst.scale })).id();
+            let root = commands.spawn((transform, Visibility::default(), ScriptInstance { location: inst.id.0, id: inst.id.1, model: inst.model, scale: inst.scale, rest: game_matrix(&inst.matrix) })).id();
             let mut entities = Vec::with_capacity(model.objects.len());
             for (k, obj) in model.objects.iter().enumerate() {
                 let local = obj.matrix.as_ref().map_or(Mat4::IDENTITY, game_matrix);
@@ -430,7 +430,7 @@ fn spawn_models(
             continue;
         }
         let transform = Transform::from_matrix(axes * game_matrix(&inst.matrix) * axes_inv);
-        let mut e = commands.spawn((transform, Visibility::default(), ScriptInstance { location: inst.id.0, id: inst.id.1, model: inst.model, scale: inst.scale }));
+        let mut e = commands.spawn((transform, Visibility::default(), ScriptInstance { location: inst.id.0, id: inst.id.1, model: inst.model, scale: inst.scale, rest: game_matrix(&inst.matrix) }));
         let objects_of = piece_objects.get(&inst.model);
         let slots_of = piece_slots.get(&inst.model);
         e.with_children(|c| {
@@ -547,6 +547,9 @@ pub struct ScriptInstance {
     pub model: world::model::ObjectId,
     /// Its scale (`+0x84`), kept when a modifier sets its matrix.
     pub scale: f32,
+    /// Where it was placed (game space): it goes back there when its object
+    /// is destroyed (`object_base_destroy`).
+    pub rest: Mat4,
 }
 
 /// A mesh of a static instance (in model space) and the model object it
@@ -1181,9 +1184,13 @@ fn apply_scripts(
     mut instances: Query<(&ScriptInstance, &mut Transform), (Without<ScriptObject>, Without<ScriptCopy>)>,
     mut copies: Query<(&ScriptCopy, &mut Transform), (Without<ScriptObject>, Without<ScriptInstance>)>,
     mut spawned: Local<std::collections::HashSet<(u8, u32)>>,
+    mut held: Local<std::collections::HashSet<(u8, u32)>>,
 ) {
     let Some(scripts) = scripts else { return };
     let (axes, axes_inv) = (axes(), axes().inverse());
+    // Instances a crash bag's body or a slide piece placed last frame: once
+    // let go (their object destroyed), they're drawn where they were placed.
+    let mut held_now = std::collections::HashSet::new();
     for (o, mut t) in &mut objects {
         let Some(time) = scripts.scripts.runtimes.get(&o.location).and_then(|rt| rt.anim_time(o.id)) else { continue };
         let Some(track) = scripts.models.get(&o.model).and_then(|m| m.objects.get(o.object)).and_then(|ob| ob.track.as_ref()) else { continue };
@@ -1191,16 +1198,22 @@ fn apply_scripts(
     }
     for (inst, mut t) in &mut instances {
         let scaled = |m: &[[f32; 4]; 4]| game_matrix(m) * Mat4::from_scale(Vec3::splat(inst.scale));
+        let key = (inst.location, inst.id);
         // Knocked (native 15): where its body is.
         if let Some(r) = scripts.scripts.runtimes.get(&inst.location).and_then(|rt| rt.rollers.get(&inst.id)) {
             *t = Transform::from_matrix(axes * r.matrix() * Mat4::from_scale(Vec3::splat(inst.scale)) * axes_inv);
+            held_now.insert(key);
             continue;
         }
         // Following its slide piece (native 95): the instance's matrix until
         // the piece moves it, then the piece's.
         if let Some(m) = scripts.scripts.runtimes.get(&inst.location).and_then(|rt| rt.slide_followers.get(&inst.id)) {
             *t = Transform::from_matrix(axes * *m * axes_inv);
+            held_now.insert(key);
             continue;
+        }
+        if held.contains(&key) {
+            *t = Transform::from_matrix(axes * inst.rest * axes_inv);
         }
         // Following a moving instance's object (native 18).
         if let Some(m) = scripts.scripts.runtimes.get(&inst.location).and_then(|rt| rt.follower_matrix(inst.id)) {
@@ -1235,6 +1248,7 @@ fn apply_scripts(
             }
         }
     }
+    *held = held_now;
     for (c, mut t) in &mut copies {
         let Some(m) = scripts.scripts.runtimes.get(&c.location).and_then(|rt| rt.copies(c.id)).and_then(|l| l.get(c.index).copied()) else { continue };
         *t = Transform::from_matrix(axes * game_matrix(&m) * Mat4::from_scale(Vec3::splat(c.scale)) * axes_inv);
