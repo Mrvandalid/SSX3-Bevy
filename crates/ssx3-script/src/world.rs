@@ -4,6 +4,7 @@
 //!
 //! Ported natives: 3 AnimObject (an instance's model animation, its time
 //! here), 20 MultiSplineModifier (copies of an instance run along a spline),
+//! 21 UVScrollModifier (its textures scroll),
 //! 42, 43 and 108 (the game mode tests), 40 (mission state: none); 0 Object
 //! makes a scripting wrapper with no visible effect, and the sound natives
 //! (30, 31, 73, 107) do nothing here. The rest are counted in
@@ -142,6 +143,68 @@ impl MultiSpline {
     }
 }
 
+/// A UVScrollModifier (`0x35F1B0`, ticked by `0x35F298`): the instance's
+/// texture offset moves by a speed each tick while running, wrapped within
+/// ±1, running for `on` s and resting for `off` s; modes 2 and 6 reverse at
+/// each turn, 6 easing in and out.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UvScroll {
+    pub mode: i32,
+    pub offset: [f32; 2],
+    pub speed: [f32; 2],
+    pub on: f32,
+    pub off: f32,
+    timer: f32,
+    running: bool,
+}
+
+impl UvScroll {
+    pub fn tick(&mut self) {
+        if self.on <= 0.0 && self.off <= 0.0 {
+            return;
+        }
+        self.timer += TICK;
+        if !self.running {
+            if self.timer >= self.off {
+                self.timer = 0.0;
+                self.running = self.on > 0.0;
+            }
+            return;
+        }
+        if self.timer >= self.on {
+            self.timer = 0.0;
+            if self.timer < self.off {
+                self.running = false;
+            }
+            if matches!(self.mode, 2 | 6) {
+                self.speed = [-self.speed[0], -self.speed[1]];
+            }
+        }
+        if !self.running {
+            return;
+        }
+        if self.mode == 6 {
+            // Easing: the step scaled by the distance from the nearer end of
+            // the run, over its length.
+            let half = self.on * 0.5;
+            let from_end = if self.speed[0] < 0.0 { self.timer } else { self.on - self.timer };
+            let k = if from_end < half { from_end } else { self.on - from_end } / self.on;
+            self.offset[0] += self.speed[0] * k;
+            self.offset[1] += self.speed[1] * k;
+        } else {
+            self.offset[0] += self.speed[0];
+            self.offset[1] += self.speed[1];
+        }
+        for o in &mut self.offset {
+            if *o > 1.0 {
+                *o -= 1.0;
+            } else if *o < -1.0 {
+                *o += 1.0;
+            }
+        }
+    }
+}
+
 /// One location's scripts, running.
 pub struct Runtime {
     pub location: u8,
@@ -160,6 +223,7 @@ pub struct Runtime {
     current: Option<u32>,
     pub anims: HashMap<u32, AnimObject>,
     pub splines_moving: HashMap<u32, MultiSpline>,
+    pub uv_scrolls: HashMap<u32, UvScroll>,
     /// Calls to natives not ported yet, by index.
     pub unported: HashMap<u8, usize>,
     /// The game mode bytes the mode tests read (`0x535610`–`0x535612`):
@@ -196,6 +260,7 @@ impl Runtime {
             current: None,
             anims: HashMap::new(),
             splines_moving: HashMap::new(),
+            uv_scrolls: HashMap::new(),
             unported: HashMap::new(),
             modes: [0, 1, 0],
             rng: 0x1234_5678,
@@ -248,6 +313,14 @@ impl Runtime {
         for m in self.splines_moving.values_mut() {
             m.tick();
         }
+        for u in self.uv_scrolls.values_mut() {
+            u.tick();
+        }
+    }
+
+    /// An instance's texture offset, if its textures scroll.
+    pub fn uv_offset(&self, instance: u32) -> Option<[f32; 2]> {
+        self.uv_scrolls.get(&instance).map(|u| u.offset)
     }
 
     /// An instance's AnimObject time, if it has one.
@@ -380,6 +453,20 @@ impl Host for Runtime {
                         let m = MultiSpline { spline: rid, count: i(&p, 11).max(1) as usize, facing: i(&p, 2), angle: f(&p, 4).to_radians(), speed, s, length };
                         self.splines_moving.insert(id, m);
                     }
+                }
+            }
+            // UVScrollModifier (`0x2FDFE8`; defaults `0x4FB1E0`): 1 the mode
+            // (5), 2 and 3 the offset to start at, 4 and 5 the speed (a
+            // tick; 1/60), 6 and 7 the run and rest (s; 1, 0).
+            21 => {
+                let tick = Value::Float(1.0 / 60.0);
+                let p = params(
+                    &[Value::Int(-1), Value::Int(5), Value::Float(0.0), Value::Float(0.0), tick.clone(), tick, Value::Float(1.0), Value::Float(0.0)],
+                    args,
+                );
+                if let Some(id) = self.target(args) {
+                    let u = UvScroll { mode: i(&p, 1), offset: [f(&p, 2), f(&p, 3)], speed: [f(&p, 4), f(&p, 5)], on: f(&p, 6), off: f(&p, 7), timer: 0.0, running: true };
+                    self.uv_scrolls.insert(id, u);
                 }
             }
             // The mode tests (`0x303B20`, `0x303AB8`, `0x303B88`): parameter

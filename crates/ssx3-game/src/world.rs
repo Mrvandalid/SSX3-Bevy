@@ -24,7 +24,7 @@ impl Plugin for WorldPlugin {
             .init_gizmo_group::<crate::rider::SkeletonGizmos>()
             .add_systems(Startup, (load, configure_gizmos, crate::rider::configure_skeleton_gizmos))
             .add_systems(FixedUpdate, step_scripts)
-            .add_systems(Update, (toggle_lines, draw_lines, screenshot, apply_scripts, crate::rider::toggle_skeleton, crate::rider::draw_skeleton, crate::rider::animate));
+            .add_systems(Update, (toggle_lines, draw_lines, screenshot, apply_scripts, scroll_textures, crate::rider::toggle_skeleton, crate::rider::draw_skeleton, crate::rider::animate));
     }
 }
 
@@ -539,6 +539,47 @@ pub struct ScriptObject {
     pub object: usize,
 }
 
+/// An instance whose textures scroll: its own copies of its materials.
+#[derive(Component)]
+struct Scrolled(Vec<Handle<StandardMaterial>>);
+
+/// UVScrollModifiers drawn: a scrolling instance's materials are copied for
+/// it once, then their texture offset follows the script's.
+fn scroll_textures(
+    mut commands: Commands,
+    scripts: Option<Res<WorldScripts>>,
+    instances: Query<(Entity, &ScriptInstance, Option<&Scrolled>)>,
+    children: Query<&Children>,
+    mut mesh_materials: Query<&mut MeshMaterial3d<StandardMaterial>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let Some(scripts) = scripts else { return };
+    for (e, inst, scrolled) in &instances {
+        let Some([u, v]) = scripts.runtimes.get(&inst.location).and_then(|rt| rt.uv_offset(inst.id)) else { continue };
+        let handles = match scrolled {
+            Some(s) => s.0.clone(),
+            None => {
+                let mut own = Vec::new();
+                for d in children.iter_descendants(e) {
+                    if let Ok(mut m) = mesh_materials.get_mut(d)
+                        && let Some(copy) = materials.get(&m.0).cloned()
+                    {
+                        m.0 = materials.add(copy);
+                        own.push(m.0.clone());
+                    }
+                }
+                commands.entity(e).insert(Scrolled(own.clone()));
+                own
+            }
+        };
+        for h in &handles {
+            if let Some(mut m) = materials.get_mut(h) {
+                m.uv_transform = bevy::math::Affine2::from_translation(Vec2::new(u, v));
+            }
+        }
+    }
+}
+
 /// A copy a MultiSplineModifier added (`0x35A0C0`): the instance it copies and which.
 #[derive(Component)]
 struct ScriptCopy {
@@ -572,10 +613,10 @@ fn step_scripts(scripts: Option<ResMut<WorldScripts>>, ride: Option<Res<crate::r
     // Once a few seconds in, what the scripts have set going.
     *ticks += 1;
     if *ticks == 120 {
-        for (loc, rt) in scripts.runtimes.iter().filter(|(_, rt)| !rt.anims.is_empty() || !rt.splines_moving.is_empty()) {
+        for (loc, rt) in scripts.runtimes.iter().filter(|(_, rt)| !rt.anims.is_empty() || !rt.splines_moving.is_empty() || !rt.uv_scrolls.is_empty()) {
             let mut unported: Vec<_> = rt.unported.iter().map(|(k, n)| (*k, *n)).collect();
             unported.sort();
-            info!("location {loc} scripts: {} anim objects, {} on splines; natives not ported (index, calls): {unported:?}", rt.anims.len(), rt.splines_moving.len());
+            info!("location {loc} scripts: {} anim objects, {} on splines, {} scrolling; natives not ported (index, calls): {unported:?}", rt.anims.len(), rt.splines_moving.len(), rt.uv_scrolls.len());
         }
     }
 }
