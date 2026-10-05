@@ -494,6 +494,37 @@ pub fn grab_tweak() -> OneShot {
     OneShot { bank: bank::MAIN, slot: 119, volume: 127, falloff: 0.0, cutoff: 0.0 }
 }
 
+/// The curve a bump's volume follows (`0x290938` table 1, `0x4454C0`),
+/// by the size of the two riders' velocities added (cm/s).
+const BUMP_VOLUME: Curve = Curve::bits([0x42C80000, 0x447A0000, 0x44FA0000, 0x457A0000, 0x457A0000, 0x41A00000, 0x428C0000, 0x42C80000, 0x42FE0000, 0x42FE0000]);
+
+/// A bump that took (`0x2981B0`, from `rider_knock`'s bump events
+/// `0x10E228` and `0x10E2E8`, wobble or crash): when either rider is the
+/// human one, the knocked rider within 100 m (`0x288868`, `0x288930`), and
+/// no category-7 sound playing: MAIN 54 at a volume by |v + v′| (truncated
+/// to whole cm/s), mix 5, at the knocked rider, 100 m both ways; queued as
+/// category 7.
+pub fn bump(closing: f32) -> OneShot {
+    let volume = (BUMP_VOLUME.at(closing.trunc()) as i32).clamp(0, 127);
+    OneShot { bank: bank::MAIN, slot: 54, volume, falloff: 100.0, cutoff: 100.0 }
+}
+
+/// A punch that took (`0x297E60`, from the punch events `0x10E3A8` and
+/// `0x10E468`): when either rider is the human one and no category-5 sound
+/// plays, MAIN 90 at 127, mix 5, at the puncher, no distances; queued as
+/// category 5. A punch that crashes its victim also has the puncher, if
+/// human, hear MAIN 114 at 127, mix 9, no position, [`KNOCKOUT_DELAY`] s
+/// later (`0x298A28`, a timer of 250, taken as ms).
+pub fn punch_hit() -> OneShot {
+    OneShot { bank: bank::MAIN, slot: 90, volume: 127, falloff: 0.0, cutoff: 0.0 }
+}
+
+pub fn knockout() -> OneShot {
+    OneShot { bank: bank::MAIN, slot: 114, volume: 127, falloff: 0.0, cutoff: 0.0 }
+}
+
+pub const KNOCKOUT_DELAY: f32 = 0.25;
+
 /// The board loops' 3D distances (`0x2A96B0(100, −1)`).
 pub const LOOP_DISTANCE: f32 = 100.0;
 

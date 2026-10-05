@@ -140,6 +140,8 @@ pub struct RaceEvents {
     pub touches: Vec<(usize, crate::collide::Source, ssx3_script::world::Touch)>,
     /// Each board step's own events (racer index), for the sounds.
     pub steps: Vec<(usize, crate::board::Events)>,
+    /// Knocks between riders that took (bumps and punches).
+    pub knocks: Vec<crate::rivals::Knocked>,
 }
 
 impl Race {
@@ -426,7 +428,7 @@ impl Race {
                 self.rng = self.rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                 let (lo, hi) = self.racers.split_at_mut(j);
                 let p = crate::rivals::Pair { a: &mut lo[i].board, b: &mut hi[0].board, ia: i, ib: j, cool: &mut self.cool[pair] };
-                crate::rivals::contact(p, self.rng >> 8);
+                ev.knocks.extend(crate::rivals::contact(p, self.rng >> 8));
                 pair += 1;
             }
         }

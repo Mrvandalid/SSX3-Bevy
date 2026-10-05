@@ -155,10 +155,28 @@ pub fn wobble_clip(anim: u16) -> (usize, u16) {
     (204 + i, [16, 16, 16, 24, 16, 16][i])
 }
 
+/// A knock that took (from 40 cm/s, the rider not already crashing):
+/// whom it knocked, who by, whether by a punch, and whether it crashed; what
+/// `rider_knock`'s rivalry events (`0x10E228`, `0x10E3A8`, `0x10E2E8`,
+/// `0x10E468`) record, and what makes their sounds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Knocked {
+    pub rider: usize,
+    pub by: usize,
+    pub punch: bool,
+    pub crashed: bool,
+}
+
 /// A knock (`rider_knock`, `0x107E70`): the impulse `p` (cm/s, held within
 /// ±555.6) along `dir`; from 40 the rider wobbles, beyond 600 it crashes.
 /// `rand` stands in for the game's. Returns whether it crashed.
 pub fn knock(board: &mut Board, p: f32, dir: Vec3, by: Option<usize>, rand: u32) -> bool {
+    knock_took(board, p, dir, by, rand).unwrap_or(false)
+}
+
+/// [`knock`], telling apart a knock that took (`Some`, whether it crashed)
+/// from one too soft to count.
+fn knock_took(board: &mut Board, p: f32, dir: Vec3, by: Option<usize>, rand: u32) -> Option<bool> {
     let mut size = p.abs();
     let push = dir * p.clamp(-555.556, 555.556);
     if board.grounded {
@@ -170,20 +188,20 @@ pub fn knock(board: &mut Board, p: f32, dir: Vec3, by: Option<usize>, rand: u32)
         }
     }
     if board.crash.is_some() || size < 39.9953 {
-        return false;
+        return None;
     }
     board.hit_by = by;
     // The push's direction, as a wall's normal faces the rider it pushes.
     let n = dir * p.signum();
     if size <= 599.974 {
         bump(board, n, size, rand);
-        return false;
+        return Some(false);
     }
     let axes = Axes::drawn(board.heading, board.normal, 0.0, 0.0);
     let hit = crash::Hit { normal: n, into: f32::INFINITY, height: 90.0 };
     let anim = crash::wall_anim(&axes, &hit, board.speed(), false, crash::Grabbing::No, rand).unwrap_or(0x148);
     board.start_crash(anim);
-    true
+    Some(true)
 }
 
 /// The wobble (`rider_bump`, `0x108388`), only on the snow or a rail: by
@@ -234,8 +252,10 @@ pub struct Pair<'a> {
 const BODY_HEIGHT: f32 = 90.0;
 const BODY_RADIUS: f32 = 35.0;
 
-pub fn contact(p: Pair, rand: u32) {
+/// Returns the knocks that took.
+pub fn contact(p: Pair, rand: u32) -> Vec<Knocked> {
     let Pair { a, b, ia, ib, cool } = p;
+    let mut knocks = Vec::new();
     for c in cool.iter_mut() {
         *c = c.saturating_sub(1);
     }
@@ -251,43 +271,53 @@ pub fn contact(p: Pair, rand: u32) {
         if cool[0] == 0 {
             let (ma, mb) = (mass(a), mass(b));
             let k = (b.vel.dot(n) - a.vel.dot(n)) / (ma + mb);
-            knock(a, mb * k, n, Some(ib), rand);
-            knock(b, -ma * k, n, Some(ia), rand.rotate_left(7));
+            if let Some(crashed) = knock_took(a, mb * k, n, Some(ib), rand) {
+                knocks.push(Knocked { rider: ia, by: ib, punch: false, crashed });
+            }
+            if let Some(crashed) = knock_took(b, -ma * k, n, Some(ia), rand.rotate_left(7)) {
+                knocks.push(Knocked { rider: ib, by: ia, punch: false, crashed });
+            }
             cool[0] = 3;
         }
     }
     let [_, ref mut cab, ref mut cba] = *cool;
-    punch(a, b, ia, cab, rand.rotate_left(13));
-    punch(b, a, ib, cba, rand.rotate_left(17));
+    if let Some(crashed) = punch(a, b, ia, cab, rand.rotate_left(13)) {
+        knocks.push(Knocked { rider: ib, by: ia, punch: true, crashed });
+    }
+    if let Some(crashed) = punch(b, a, ib, cba, rand.rotate_left(17)) {
+        knocks.push(Knocked { rider: ia, by: ib, punch: true, crashed });
+    }
+    knocks
 }
 
 /// A punch in its window landing (`rider_contact`, its attack part): on a
 /// rider 150 cm or nearer on the punch's side, not blocking, a knock of
 /// (1 + 3 × the stat) × (power + 0.5) × 600 toward it (half the attacker's
 /// travel when moving).
-fn punch(attacker: &Board, victim: &mut Board, i_att: usize, cool: &mut u32, rand: u32) {
-    let Some(f) = attacker.fight.filter(|f| f.hitting()) else { return };
+fn punch(attacker: &Board, victim: &mut Board, i_att: usize, cool: &mut u32, rand: u32) -> Option<bool> {
+    let f = attacker.fight.filter(|f| f.hitting())?;
     if *cool > 0 || victim.fight.is_some_and(|f| f.blocking()) {
-        return;
+        return None;
     }
     let to = victim.pos - attacker.pos;
     let len = to.length();
     if !(0.001..=150.0).contains(&len) {
-        return;
+        return None;
     }
     let side = attacker.heading.cross(attacker.normal);
     let dir = if f.left { -side } else { side };
     let mut along = to / len;
     if along.dot(dir) <= 0.0 {
-        return;
+        return None;
     }
     let speed = attacker.vel.length();
     if speed > 0.001 {
         along = along * 0.5 + attacker.vel / speed * 0.5;
     }
     let impulse = (3.0001 * STAT + 1.0) * (f.power + 0.5) * 599.974;
-    knock(victim, impulse, along, Some(i_att), rand);
+    let took = knock_took(victim, impulse, along, Some(i_att), rand);
     *cool = 3;
+    took
 }
 
 #[cfg(test)]

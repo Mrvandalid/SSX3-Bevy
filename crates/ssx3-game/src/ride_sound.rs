@@ -79,6 +79,9 @@ pub struct RideSounds {
     takeoff: Option<Playing>,
     landing: Option<Playing>,
     wall: Option<Playing>,
+    /// The last punch (category 5) and bump (category 7).
+    punch: Option<Playing>,
+    bump: Option<Playing>,
     /// The crash impacts playing (each starts anew, none stops another).
     crashes: Vec<Playing>,
     /// The race clock last tick (none before the first).
@@ -261,6 +264,25 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
             one_shot(&mut rs.wall, &mut audio, sound::wall_hit(), k);
         }
     }
+    // Riders knocking riders: the bump's thud, the punch's smack, the
+    // knockout's chime.
+    let sounding = |p: &Option<Playing>| p.as_ref().is_some_and(|p| p.voice.as_ref().is_some_and(Voice::playing));
+    for kn in &ride.last.knocks {
+        let (Some(v), Some(h)) = (racers.get(kn.rider), racers.get(kn.by)) else { continue };
+        if kn.rider != 0 && kn.by != 0 {
+            continue;
+        }
+        if kn.punch {
+            if !sounding(&rs.punch) {
+                one_shot(&mut rs.punch, &mut audio, sound::punch_hit(), kn.by);
+            }
+            if kn.crashed && kn.by == 0 {
+                rs.delayed.push((sound::KNOCKOUT_DELAY, sound::knockout()));
+            }
+        } else if listener.place(v.board.pos).0 < 100.0 && !sounding(&rs.bump) {
+            one_shot(&mut rs.bump, &mut audio, sound::bump((v.board.vel + h.board.vel).length()), kn.rider);
+        }
+    }
     // The loops: their callbacks, then the 3D update.
     for (k, s) in rs.riders.iter_mut().enumerate() {
         let b = &racers[k].board;
@@ -291,7 +313,7 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
         let pos = racers.get(p.rider).map_or(Vec3::ZERO, |r| r.board.pos);
         p.update(&mut audio, &listener, pos)
     });
-    for slot in [&mut rs.takeoff, &mut rs.landing, &mut rs.wall] {
+    for slot in [&mut rs.takeoff, &mut rs.landing, &mut rs.wall, &mut rs.punch, &mut rs.bump] {
         if let Some(p) = slot.as_mut() {
             let pos = racers.get(p.rider).map_or(Vec3::ZERO, |r| r.board.pos);
             if !p.update(&mut audio, &listener, pos) {
