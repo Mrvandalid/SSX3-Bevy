@@ -18,7 +18,8 @@
 //! (a spline made a rail that moves with the object), 6 AnimTeeter (an
 //! animation that riders on its rails tip), 90 MagnetModifier (pulled to
 //! the player who touches it), 12 Flag (its quad waves, [`crate::flag`]),
-//! 16, 25 and 26 (particle emitters, [`crate::particle`]),
+//! 16, 25 and 26 (particle emitters, [`crate::particle`]), 97 HaloModifier
+//! (a glow sprite),
 //! 42, 43 and 108 (the game mode tests), 40 (mission state: none), 2 with
 //! parameter 1 = 1 (the instance's object released); 0 Object
 //! makes a scripting wrapper with no visible effect, and the sound natives
@@ -27,7 +28,7 @@
 
 use std::collections::HashMap;
 
-use glam::{Mat3, Mat4, Quat, Vec3};
+use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
 use ssx3_formats::world::World;
 use ssx3_formats::world::model::{Model, ObjectId};
 use ssx3_formats::world::script::{Scripts, object_id};
@@ -520,6 +521,32 @@ impl Wind {
     }
 }
 
+/// A HaloModifier (native 97, `0x3054E8` → `0x355978`, `0x345BE8`; vtable
+/// `0x490B90`): a glow at one of its instance's model objects, drawn
+/// (`0x345D68` → `0x2D1A38`) as `particle.ssh`'s halo texture 37 + `kind`
+/// (5 the white one), `size` cm across, in `colour`; turned by `angle`
+/// (degrees), which grows by `spin` a tick and goes back to 0 past ±360
+/// (`0x345D20`); kinds 1 and 4 add a second, turning the other way.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Halo {
+    pub kind: u32,
+    /// The model object it sits on (−1: the instance's place).
+    pub object: i32,
+    pub colour: Vec4,
+    pub size: f32,
+    pub spin: f32,
+    pub angle: f32,
+}
+
+impl Halo {
+    pub fn tick(&mut self) {
+        self.angle += self.spin;
+        if self.angle > 360.0 || self.angle < -360.0 {
+            self.angle = 0.0;
+        }
+    }
+}
+
 /// A flag grid shared by the flags with the same parameters.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FlagGroup {
@@ -644,6 +671,8 @@ pub struct Runtime {
     /// the model its grid comes from (its first flag's), and the instances
     /// that draw it.
     pub flags: Vec<FlagGroup>,
+    /// The halos, by instance.
+    pub halos: Vec<(u32, Halo)>,
     /// The particle emitters, by instance.
     pub emitters: Vec<(u32, crate::particle::Emitter)>,
     /// The flags' wind (Peak 1's unless set: which peak a location is on
@@ -722,6 +751,7 @@ impl Runtime {
             magnets: HashMap::new(),
             flags: Vec::new(),
             emitters: Vec::new(),
+            halos: Vec::new(),
             wind: Wind::for_peak(1),
             riders: Vec::new(),
             cooldowns: HashMap::new(),
@@ -810,6 +840,9 @@ impl Runtime {
         }
         for (_, e) in &mut self.emitters {
             e.tick(TICK);
+        }
+        for (_, h) in &mut self.halos {
+            h.tick();
         }
         self.emitters.retain(|(_, e)| !e.done());
         self.cooldowns.retain(|_, t| {
@@ -998,6 +1031,15 @@ impl Runtime {
         self.teeters.remove(&id);
         self.magnets.remove(&id);
         self.emitters.retain(|(i, _)| *i != id);
+        self.halos.retain(|(i, _)| *i != id);
+    }
+
+    /// Where a halo is: its model object's place in the world (the
+    /// instance's posed or placed objects), or the instance's.
+    pub fn halo_place(&self, id: u32, halo: &Halo) -> Option<Vec3> {
+        let poses = self.poses(id).or_else(|| self.rest_poses(id))?;
+        let m = usize::try_from(halo.object).ok().and_then(|k| poses.get(k)).or_else(|| poses.first())?;
+        Some(m.w_axis.truncate())
     }
 
     /// A rider touched `id` (event 2: `rider_step_touch_and_tick`, `0x121818`,
@@ -1459,6 +1501,22 @@ impl Host for Runtime {
                     if loc == self.location && !list.iter().any(|(r, _)| *r == rid) {
                         list.push((rid, i(&p, 2)));
                     }
+                }
+            }
+            // HaloModifier (`0x3054E8`; defaults `0x4FB768`): 1 the kind
+            // (0), 2 the model object (−1), 3 the alpha and 4–6 the colour
+            // (1), 7 the size (100 cm), 8 the spin (0, degrees a tick). On an
+            // object that takes modifiers.
+            97 => {
+                let p = params(
+                    &[Value::Int(-1), Value::Int(0), Value::Int(-1), Value::Float(1.0), Value::Float(1.0), Value::Float(1.0), Value::Float(1.0), Value::Float(100.0), Value::Int(0)],
+                    args,
+                );
+                if let Some(id) = self.target(args)
+                    && self.modifiable(id)
+                {
+                    let halo = Halo { kind: i(&p, 1).max(0) as u32, object: i(&p, 2), colour: Vec4::new(f(&p, 4), f(&p, 5), f(&p, 6), f(&p, 3)), size: f(&p, 7), spin: i(&p, 8) as f32, angle: 0.0 };
+                    self.halos.push((id, halo));
                 }
             }
             // Particles (`0x2FD148` 16, `0x2FE568` 25, `0x2FEBC0` 26): a

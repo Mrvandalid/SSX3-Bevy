@@ -24,7 +24,7 @@ impl Plugin for WorldPlugin {
             .init_gizmo_group::<crate::rider::SkeletonGizmos>()
             .add_systems(Startup, (load, configure_gizmos, crate::rider::configure_skeleton_gizmos))
             .add_systems(FixedUpdate, step_scripts)
-            .add_systems(Update, (toggle_lines, draw_lines, screenshot, apply_scripts, hide_scripted, shatter, wave_flags, draw_particles, scroll_textures, crate::rider::toggle_skeleton, crate::rider::draw_skeleton, crate::rider::animate));
+            .add_systems(Update, (toggle_lines, draw_lines, screenshot, apply_scripts, hide_scripted, shatter, wave_flags, draw_particles, draw_halos, scroll_textures, crate::rider::toggle_skeleton, crate::rider::draw_skeleton, crate::rider::animate));
     }
 }
 
@@ -785,6 +785,83 @@ fn draw_particles(
     }
     for (_, (e, _)) in have {
         commands.entity(e).despawn();
+    }
+}
+
+/// The halos (`ssx3_script::world::Halo`): one mesh per location and kind,
+/// rebuilt each frame as quads facing the camera, turned by each halo's
+/// angle, additive.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn draw_halos(
+    mut commands: Commands,
+    args: Res<Args>,
+    scripts: Option<Res<WorldScripts>>,
+    cameras: Query<&GlobalTransform, With<Camera3d>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+    mut art: Local<Option<ParticleArt>>,
+    mut grids: Local<std::collections::HashMap<(u8, u32), Handle<Mesh>>>,
+) {
+    let Some(scripts) = scripts else { return };
+    let Some(camera) = cameras.iter().next() else { return };
+    let art = art.get_or_insert_with(|| particle_art(&args, &mut images));
+    let (right, up) = (camera.right().as_vec3(), camera.up().as_vec3());
+    let axes = axes();
+    let mut quads: std::collections::HashMap<(u8, u32), (Vec<[f32; 3]>, Vec<[f32; 4]>, Vec<[f32; 2]>, Vec<u32>)> = std::collections::HashMap::new();
+    for (loc, rt) in &scripts.scripts.runtimes {
+        for (id, h) in &rt.halos {
+            let Some(at) = rt.halo_place(*id, h) else { continue };
+            let c = axes.transform_point3(at);
+            let q = quads.entry((*loc, h.kind)).or_default();
+            let turns: &[f32] = if h.kind == 1 || h.kind == 4 { &[1.0, -1.0] } else { &[1.0] };
+            for t in turns {
+                let (s, co) = (h.angle * t).to_radians().sin_cos();
+                let (r, u) = (right * co + up * s, up * co - right * s);
+                let half = h.size * 0.005;
+                let base = q.0.len() as u32;
+                for (dx, dy, tu, tv) in [(-1.0, -1.0, 0.0, 1.0), (1.0, -1.0, 1.0, 1.0), (1.0, 1.0, 1.0, 0.0), (-1.0, 1.0, 0.0, 0.0)] {
+                    q.0.push((c + r * (dx * half) + u * (dy * half)).to_array());
+                    q.1.push(h.colour.to_array());
+                    q.2.push([tu, tv]);
+                }
+                q.3.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+            }
+        }
+    }
+    for (key, (pos, col, uv, idx)) in quads {
+        let n = pos.len();
+        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; n]);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, col);
+        mesh.insert_indices(Indices::U32(idx));
+        if let Some(h) = grids.get(&key) {
+            if let Some(mut m) = meshes.get_mut(h) {
+                *m = mesh;
+            }
+            continue;
+        }
+        let texture = 37 + key.1;
+        let material = art
+            .materials
+            .entry((texture, true))
+            .or_insert_with(|| {
+                let name = ssx3_script::particle::TEXTURES.get(texture as usize).copied().unwrap_or("halo");
+                materials.add(StandardMaterial {
+                    base_color_texture: art.textures.get(name).cloned(),
+                    alpha_mode: AlphaMode::Add,
+                    unlit: true,
+                    cull_mode: None,
+                    double_sided: true,
+                    ..default()
+                })
+            })
+            .clone();
+        let h = meshes.add(mesh);
+        grids.insert(key, h.clone());
+        commands.spawn((Mesh3d(h), MeshMaterial3d(material), Transform::IDENTITY, Visibility::default()));
     }
 }
 
