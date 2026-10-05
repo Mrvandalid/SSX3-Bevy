@@ -13,7 +13,8 @@
 //! MultiSplineModifier (copies of an instance run along a spline), 29 Hide,
 //! 21 UVScrollModifier (its textures scroll), 13 MeshAnim (its objects fly
 //! apart), 1 Debounce (touches ignored for a while), 44 (the current
-//! instance), 52 (whether an instance has an object),
+//! instance), 52 (whether an instance has an object), 58 (unhide), 61 (the
+//! current instance's id),
 //! 42, 43 and 108 (the game mode tests), 40 (mission state: none), 2 with
 //! parameter 1 = 1 (the instance's object released); 0 Object
 //! makes a scripting wrapper with no visible effect, and the sound natives
@@ -470,6 +471,9 @@ pub struct Runtime {
     pub spline_movers: HashMap<u32, SplineMover>,
     pub mesh_anims: HashMap<u32, MeshAnim>,
     pub debounces: HashMap<u32, Debounce>,
+    /// Ticks until an Object's or AnimObject's instance takes a touch again
+    /// (the wrappers' handler, `0x355238`: half a second, `+0x20`).
+    cooldowns: HashMap<u32, i32>,
     /// Each instance's world object.
     pub objects: HashMap<u32, ObjectKind>,
     /// Calls to natives not ported yet, by index.
@@ -521,6 +525,7 @@ impl Runtime {
             spline_movers: HashMap::new(),
             mesh_anims: HashMap::new(),
             debounces: HashMap::new(),
+            cooldowns: HashMap::new(),
             objects: HashMap::new(),
             unported: HashMap::new(),
             modes: [0, 1, 0],
@@ -580,6 +585,10 @@ impl Runtime {
         for m in self.spline_movers.values_mut() {
             m.tick();
         }
+        self.cooldowns.retain(|_, t| {
+            *t -= 1;
+            *t > 0
+        });
         let mut ended = Vec::new();
         for (id, m) in &mut self.mesh_anims {
             let was = m.flying();
@@ -709,16 +718,24 @@ impl Runtime {
         self.uv_scrolls.remove(&id);
         self.mesh_anims.remove(&id);
         self.debounces.remove(&id);
+        self.cooldowns.remove(&id);
     }
 
     /// A rider touched `id` (event 2: `rider_step_touch_and_tick`, `0x121818`,
     /// `script_event_touch`, `0x309D88`). An instance with an object hands
-    /// the touch to it (vtable `+0x144`); Object and AnimObject are taken to
-    /// keep the base class's handler (`0x2D16E0`), which raises event 2 as
-    /// for an instance with none. The others don't collide.
+    /// the touch to it (vtable `+0x144`): Object and AnimObject take the
+    /// wrappers' handler (`0x355238`), which raises event 2 at most every
+    /// half second (and only if what they wrap agrees, not ported); a
+    /// Debounce's is a stub; the others don't collide.
     pub fn touch(&mut self, id: u32) {
         if self.debounces.contains_key(&id) || self.objects.get(&id).is_some_and(|k| !k.collides()) {
             return;
+        }
+        if self.objects.contains_key(&id) {
+            if self.cooldowns.contains_key(&id) {
+                return;
+            }
+            self.cooldowns.insert(id, (0.5 / TICK) as i32);
         }
         if let Some(s) = self.event_script(id, 2) {
             self.run(s, Some(id));
@@ -1097,6 +1114,18 @@ impl Host for Runtime {
                 let has = self.target(args).is_some_and(|id| self.objects.contains_key(&id) || self.debounces.contains_key(&id));
                 return Value::Int(i32::from(has));
             }
+            // Unhide (`0x2FFA80`): an instance holding a Hide gets rid of it,
+            // its flags back to its entry's (`object_base_destroy`).
+            58 => {
+                if let Some(id) = self.target(args)
+                    && self.objects.get(&id) == Some(&ObjectKind::Hide)
+                {
+                    self.release(id);
+                }
+            }
+            // The current instance's id (`0x303158`; its `+0x78`, u8
+            // location and u24 id), or −1.
+            61 => return Value::Int(self.current.map_or(-1, |id| ((id << 8) | u32::from(self.location)) as i32)),
             // Sounds: nothing yet.
             30 | 31 | 73 | 107 => {}
             _ => *self.unported.entry(index).or_default() += 1,
