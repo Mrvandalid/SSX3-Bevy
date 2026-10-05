@@ -1,6 +1,6 @@
 # EA audio streams and music (`SCHl`, `BNKl`, `xDFP`)
 
-We parse only the containers (`ssx3_formats::ea_audio` splits joined streams), and vgmstream decodes the samples. Checked on the retail disc by converting every file and opening every resulting WAV.
+We parse only the containers (`ssx3_formats::ea_audio` splits joined streams and reads banks), and vgmstream decodes the samples. Checked on the retail disc by converting every file and opening every resulting WAV.
 
 ## Block streams (`SCHl`)
 
@@ -18,6 +18,32 @@ A stream is a run of blocks. Each block has a 4-byte tag and a u32 LE size that 
 ## Banks (`BNKl`)
 
 Sound effect banks, with one subsong per sound (EA MicroTalk, 16–22 kHz mono). Found as `.bnk` in `AUDIO.BIG`, `SCRIPTS/SOUNDDBG.BIG` and `AUDIO/*.BNK`, and also under `.mus` names: the 38 music loop banks (`*loops0.mus`, `Peak*_Ovr0.mus`). vgmstream opens a bank only with a bank extension, so `ssx3-extract audio` hard-links those as `x.mus.bnk`.
+
+**Layout** (`ea_audio::Bank`; all 142 banks in `AUDIO.BIG` parse):
+
+| Offset | Content |
+|---|---|
+| 0x00 | `BNKl` |
+| 0x04 | u8 version (5), u8 |
+| 0x06 | u16 the slot count |
+| 0x08, 0x0C | u32 sizes |
+| 0x10 | u32 |
+| 0x14 | per slot, a u32 offset to its patch from that word itself; 0 for an empty slot |
+
+A **slot** is what the game asks for (bank, slot; `docs/code/sound.md`). vgmstream numbers only the filled slots, from 1: slot k is subsong (filled slots up to k), so `zBxsfx.bnk`'s slot 54 (the wall hit) is `zBxsfx.bnk.26.wav` (its 124 slots hold 42 sounds).
+
+A **patch** starts `PT` and two bytes, then tags: a tag byte, a length byte and that many bytes of big-endian value; `0xFC` is padding, `0xFD` starts a stream's tags, `0xFE` ends them, `0xFF` ends the patch. Before the first `0xFD` the sound's own values (`0x06` its priority and others, not read); after it, the stream's:
+
+| Tag | Value |
+|---|---|
+| 0x82 | channels (1 if absent) |
+| 0x84 | sample rate (22,050 if absent) |
+| 0x85 | sample count |
+| 0x86 | loop start (sample; 0 if absent) |
+| 0x87 | loop end, inclusive (present only on loops) |
+| 0x88 | the data's offset |
+
+**Codecs** (by bank): EA MicroTalk 117, EA-XA 17, PS-ADPCM 7, PCM8 1. vgmstream's WAVs (`-i`) are one pass without the loop; the port loops from the header's 0x86 to 0x87 + 1. All 202 non-looping sounds match their WAV's length.
 
 ## Interactive music (`xDFP` maps)
 
