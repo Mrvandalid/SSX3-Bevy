@@ -13,19 +13,21 @@ The game's microcode sits in the executable's data as VIF `MPG` packets ready to
 
 A program longer than 256 pairs is a run of `MPG` packets with a VIFcode or two between them, each loading the next 256 pairs. `vu::programs` joins them. A VIF `MSCAL` (`0x14`, address in pairs in bits 15–0) starts a program at a pair; `MSCNT` (`0x17`) continues where the last one stopped.
 
-The retail PAL executable holds 7 programs, all loaded at pair 0:
+Flags: an FMAC instruction's MAC flags land four cycles after it issues, and `FMAND`/`FMEQ` read them as they are then (ps2tek *VU Registers*). Programs space a flag test four pairs after the instruction it tests.
 
-| First `MPG` | Pairs | Ends (E bits) |
-|---|---|---|
-| `0x42E1B4` | 1,172 | 15 |
-| `0x4306A4` | 2,005 | 7 |
-| `0x4345B4` | 576 | 9 |
-| `0x4357F4` | 1,985 | 13 |
-| `0x439664` | 804 | 9 |
-| `0x43B014` | 275 | 2 |
-| `0x43B934` | 488 | 17 |
+The retail PAL executable holds 7 programs, all loaded at pair 0. Each sits behind a DMA `RET` tag 0x24 bytes before its first `MPG`. The renderer `CALL`s a program when a render state of its kind comes up (`renderer_set_state` `0x3636E8` → `0x364798`; kind = state bits 6–9, jump table `0x4919B0`), then sends that kind's constants:
 
-These are VU1 programs (more than VU0's 512 pairs, or sent the same way). Most begin with a jump table: pairs 0, 2, 4, … each hold a `B` to a routine, so `MSCAL` 0, 2, 4, … pick a routine.
+| First `MPG` | Pairs | Ends (E bits) | Loaded for | Known use |
+|---|---|---|---|---|
+| `0x42E1B4` | 1,172 | 15 | kind 1 | |
+| `0x4306A4` | 2,005 | 7 | kind 2 | |
+| `0x4345B4` | 576 | 9 | kinds 6, 7 | |
+| `0x4357F4` | 1,985 | 13 | kind 3 | |
+| `0x439664` | 804 | 9 | kind 4 | particles (routine 0; `docs/code/scripts.md`, *Particles*) |
+| `0x43B014` | 275 | 2 | kind 5 | |
+| `0x43B934` | 488 | 17 | VU0 (`0x390DF8`, VIF0) | |
+
+Some begin with a jump table: pairs 0, 2, 4, … each hold a `B` to a routine, so `MSCAL` 0, 2, 4, … pick one.
 
 ## Pairs
 

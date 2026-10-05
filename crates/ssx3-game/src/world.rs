@@ -711,25 +711,32 @@ fn particle_art(args: &Args, images: &mut Assets<Image>) -> ParticleArt {
 }
 
 /// The emitters' particles (`ssx3_script::particle`): one mesh per emitter,
-/// rebuilt each frame as quads facing the camera, coloured per particle.
+/// rebuilt each frame as squares facing the camera, coloured per particle.
+/// Like the VU1 program's sprites, each reaches `size` from its centre, at
+/// most 64 pixels of a 448-line frame (the frame height assumed), and takes
+/// the emitter's flipbook texture. Blend 2 (subtractive) is drawn as alpha.
 #[allow(clippy::too_many_arguments)]
 fn draw_particles(
     mut commands: Commands,
     args: Res<Args>,
     scripts: Option<Res<WorldScripts>>,
-    cameras: Query<&GlobalTransform, With<Camera3d>>,
-    mut clouds: Query<(Entity, &mut Mesh3d, &ParticleCloudKey), With<ParticleCloud>>,
+    cameras: Query<(&GlobalTransform, &Projection), With<Camera3d>>,
+    mut clouds: Query<(Entity, &mut Mesh3d, &mut MeshMaterial3d<StandardMaterial>, &ParticleCloudKey), With<ParticleCloud>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut art: Local<Option<ParticleArt>>,
 ) {
     let Some(scripts) = scripts else { return };
-    let Some(camera) = cameras.iter().next() else { return };
+    let Some((camera, projection)) = cameras.iter().next() else { return };
     let art = art.get_or_insert_with(|| particle_art(&args, &mut images));
-    let (right, up) = (camera.right().as_vec3(), camera.up().as_vec3());
+    let (right, up, forward, eye) = (camera.right().as_vec3(), camera.up().as_vec3(), camera.forward().as_vec3(), camera.translation());
+    let fov = if let Projection::Perspective(p) = projection { p.fov } else { std::f32::consts::FRAC_PI_4 };
+    // The VU caps a sprite's half-width at 64 pixels: 64 / 224 of the
+    // frame's half height, in metres at a depth of 1.
+    let cap = (fov * 0.5).tan() * 64.0 / 224.0;
     let axes = axes();
-    let mut have: std::collections::HashMap<ParticleCloudKey, (Entity, Handle<Mesh>)> = clouds.iter_mut().map(|(e, m, k)| (*k, (e, m.0.clone()))).collect();
+    let mut have: std::collections::HashMap<ParticleCloudKey, (Entity, Handle<Mesh>, Handle<StandardMaterial>)> = clouds.iter_mut().map(|(e, m, mat, k)| (*k, (e, m.0.clone(), mat.0.clone()))).collect();
     for (loc, rt) in &scripts.scripts.runtimes {
         for (_, e) in &rt.emitters {
             let key = ParticleCloudKey(*loc, e.seed);
@@ -740,11 +747,11 @@ fn draw_particles(
             let mut idx = Vec::with_capacity(ps.len() * 6);
             for p in &ps {
                 let c = axes.transform_point3(p.pos);
-                let h = p.size * 0.005;
+                let h = (p.size * 0.01).min(((c - eye).dot(forward) * cap).max(0.0));
                 let base = pos.len() as u32;
                 for (dx, dy, u, v) in [(-1.0, -1.0, 0.0, 1.0), (1.0, -1.0, 1.0, 1.0), (1.0, 1.0, 1.0, 0.0), (-1.0, 1.0, 0.0, 0.0)] {
                     pos.push((c + right * (dx * h) + up * (dy * h)).to_array());
-                    col.push(p.colour.to_array());
+                    col.push(p.colour.with_w(p.colour.w.min(1.0)).to_array());
                     uv.push([u, v]);
                 }
                 idx.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
@@ -755,35 +762,39 @@ fn draw_particles(
             mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
             mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, col);
             mesh.insert_indices(Indices::U32(idx));
+            let additive = e.params.blend == 0;
+            let texture = e.texture();
+            let material = art
+                .materials
+                .entry((texture, additive))
+                .or_insert_with(|| {
+                    let name = ssx3_script::particle::TEXTURES.get(texture as usize).copied().unwrap_or("part");
+                    materials.add(StandardMaterial {
+                        base_color_texture: art.textures.get(name).cloned(),
+                        alpha_mode: if additive { AlphaMode::Add } else { AlphaMode::Blend },
+                        unlit: true,
+                        cull_mode: None,
+                        double_sided: true,
+                        ..default()
+                    })
+                })
+                .clone();
             match have.remove(&key) {
-                Some((_, h)) => {
+                Some((entity, h, old)) => {
                     if let Some(mut m) = meshes.get_mut(&h) {
                         *m = mesh;
                     }
+                    if old != material {
+                        commands.entity(entity).insert(MeshMaterial3d(material));
+                    }
                 }
                 None => {
-                    let additive = e.params.blend == 0;
-                    let material = art
-                        .materials
-                        .entry((e.params.texture, additive))
-                        .or_insert_with(|| {
-                            let name = ssx3_script::particle::TEXTURES.get(e.params.texture as usize).copied().unwrap_or("part");
-                            materials.add(StandardMaterial {
-                                base_color_texture: art.textures.get(name).cloned(),
-                                alpha_mode: if additive { AlphaMode::Add } else { AlphaMode::Blend },
-                                unlit: true,
-                                cull_mode: None,
-                                double_sided: true,
-                                ..default()
-                            })
-                        })
-                        .clone();
                     commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(material), Transform::IDENTITY, Visibility::default(), ParticleCloud, key));
                 }
             }
         }
     }
-    for (_, (e, _)) in have {
+    for (_, (e, _, _)) in have {
         commands.entity(e).despawn();
     }
 }

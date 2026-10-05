@@ -1,12 +1,10 @@
 //! Particle emitters (natives 16, 25, 26; `docs/code/scripts.md`,
 //! *Particles*). The game keeps no particles: an emitter's clock runs on the
-//! EE (`0x3702C8`) and every particle is drawn from it in closed form, its
-//! randoms re-drawn each cycle. The record's meaning and the emitter's
-//! timing, shape, velocities, colours and sizes are read
-//! (`0x370120`, `0x36C738`, `0x36FB98`, `0x36C940`, `0x36CE58`); the
-//! drawing that evaluates a particle runs on VU1 and isn't read, so the
-//! motion here (velocity and acceleration, no drag) and the colour and
-//! size curves (linear over the longest life) stand in for it.
+//! EE (`emitter_tick`, `0x3702C8`) and the VU1 program at `0x439664`
+//! (renderer kind 4, routine 0; `docs/formats/vu.md`) draws every particle
+//! from it in closed form. The record's meaning and the emitter's block are
+//! read from `emitter_new` (`0x370120`), `emitter_timing` (`0x36C738`) and
+//! `emitter_shape` (`0x36FB98`), the evaluation from the microprogram.
 
 use glam::{Mat4, Vec3, Vec4};
 
@@ -15,24 +13,25 @@ use glam::{Mat4, Vec3, Vec4};
 pub struct ParticleParams {
     /// Word 0: the particles alive in a cycle.
     pub count: u32,
-    /// 1: flags (8 on the rockets and boosts; not read).
-    pub flags: i32,
+    /// 1: how many copies each particle draws along its own path, older
+    /// and fainter (1 − k / copies); 0 draws one. 8 on rockets and boosts.
+    pub trail: u32,
     /// 2: how long it emits (s); negative: for ever.
     pub duration: f32,
-    /// 3: a time scale the velocities and acceleration are divided by
-    /// (the same motion in its own units).
+    /// 3: the time scale: the clock runs `time_scale` units a second.
+    /// Velocities are divided by it and the drift by its square; the drag
+    /// curve is in clock units, so the scale sets how fast it bites.
     pub time_scale: f32,
-    /// 4, 51, 6: a particle's size at birth and at the end (cm), and a
-    /// random spread on it.
+    /// 4, 51, 6: a particle's size at birth and at its death (half its
+    /// width, cm), and a random spread on it.
     pub size: f32,
     pub size_end: f32,
     pub size_spread: f32,
     /// 5 and 7: its life (s) and a random spread on it.
     pub life: f32,
     pub life_spread: f32,
-    /// 8: 0.012 mostly (0.032 for blown snow); kept with the time scale
-    /// (`+0x34`), probably drag; not used here.
-    pub drag: f32,
+    /// 8: the time between a trail's copies (s; 0.012 mostly).
+    pub trail_gap: f32,
     /// 9–11, 12–14, 15–17: where it emits from, in its instance's frame: a
     /// parallelogram about a centre with two edges.
     pub centre: Vec3,
@@ -42,17 +41,20 @@ pub struct ParticleParams {
     /// random spreads on it.
     pub velocity: Vec3,
     pub spread: [Vec3; 3],
-    /// 30–32: an acceleration (cm/s², world).
-    pub accel: Vec3,
-    /// 33–48: four colours, each alpha then RGB (0–1): at birth, at the
-    /// end, and two random spreads on it.
+    /// 30–32: the drift (world): `drift / time_scale` is the velocity a
+    /// particle settles to (cm/s) through the drag curve.
+    pub drift: Vec3,
+    /// 33–48: four colours, each alpha then RGB (1 is the GS's 128): at
+    /// birth, at the end of the longest life, and two random spreads.
     pub colours: [Vec4; 4],
     /// 49: the texture, an index into `particle.ssh`'s 81 ([`TEXTURES`]).
     pub texture: u32,
-    /// 50: 0 on the sparks and fireworks, 1 on mist, spray and snow (taken
-    /// for additive and alpha blending).
+    /// 50: the blend (`0x44B020` → the GS's ALPHA): 0 additive
+    /// (`Cs·As + Cd`), 1 alpha (`(Cs − Cd)·As + Cd`), 2 subtractive
+    /// (`Cd − Cs·As`).
     pub blend: i32,
-    /// 52 and 53: frames of a flipbook and their rate (not drawn).
+    /// 52 and 53: a flipbook: how many textures, from word 49 on, and how
+    /// many a second.
     pub frames: f32,
     pub frame_rate: f32,
 }
@@ -70,20 +72,20 @@ impl ParticleParams {
         let c = |k: usize| Vec4::new(w[k + 1], w[k + 2], w[k + 3], w[k]);
         ParticleParams {
             count: w[0].max(0.0) as u32,
-            flags: w[1] as i32,
+            trail: w[1].max(0.0) as u32,
             duration: w[2],
             time_scale: w[3],
             size: w[4],
             life: w[5],
             size_spread: w[6],
             life_spread: w[7],
-            drag: w[8],
+            trail_gap: w[8],
             centre: v(9),
             edge_a: v(12),
             edge_b: v(15),
             velocity: v(18),
             spread: [v(21), v(24), v(27)],
-            accel: v(30),
+            drift: v(30),
             colours: [c(33), c(37), c(41), c(45)],
             texture: w[49].max(0.0) as u32,
             blend: w[50] as i32,
@@ -93,15 +95,17 @@ impl ParticleParams {
         }
     }
 
-    /// The longest life, and the clock's whole run (`0x370120`): emitting
-    /// for ever, a cycle of the longest life; else the time it emits and
-    /// the longest life after.
+    /// The longest life (s).
     pub fn longest(&self) -> f32 {
         self.life + self.life_spread * 0.5
     }
 
-    fn run(&self) -> f32 {
-        if self.duration < 0.0 { self.longest() } else { self.duration + self.longest() }
+    /// The time between births in clock units (`emitter_timing`): a
+    /// cycle of the longest life over the count for ever, else the
+    /// emitting time over the count.
+    fn interval(&self) -> f32 {
+        let span = if self.duration < 0.0 { self.longest() } else { self.duration };
+        span * self.time_scale / self.count.max(1) as f32
     }
 }
 
@@ -123,20 +127,53 @@ pub fn default_words() -> [f32; 56] {
     w
 }
 
+/// A VU's R register step (`RNEXT`) on a 23-bit mantissa: shifted left one,
+/// bits 4 and 22 fed back into bit 0. ps2tek doesn't describe the step;
+/// this is the one emulators (PCSX2) use.
+pub fn rnext(r: u32) -> u32 {
+    ((r << 1) ^ ((r >> 4) & 1) ^ ((r >> 22) & 1)) & 0x7F_FFFF
+}
+
+/// A mantissa as the float in [1, 2) the R register reads as.
+fn unit(r: u32) -> f32 {
+    f32::from_bits(0x3F80_0000 | r)
+}
+
+/// The nine random chains, by what they pick (their place in the block).
+const POS_A: usize = 0;
+const POS_B: usize = 1;
+const VEL: usize = 2;
+const COL_A: usize = 5;
+const COL_B: usize = 6;
+const SIZE: usize = 7;
+const LIFE: usize = 8;
+
 /// An emitter: its parameters, the frame it was made in (its instance's,
 /// unscaled) and its clock.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Emitter {
     pub params: ParticleParams,
     pub frame: Mat4,
-    /// Seconds since it began (emitting for ever, it starts a cycle in,
-    /// full: `0x36CF18`).
-    pub time: f32,
-    /// A seed for its randoms.
+    /// The run left (s; emitter `+0`): the emitting time and the longest
+    /// life after, counted down; −1 for ever.
+    pub left: f32,
+    /// The oldest particle's age in clock units (block `+0x08`). For ever,
+    /// it starts a cycle in (`0x36CF18`) and slides back a birth whenever it
+    /// passes the cycle (`0x36CF68`).
+    pub clock: f32,
+    /// The random chains' seeds (block `+0x38`–`+0x5C`, mantissas): drawn
+    /// at creation (`0x36C7F8`), each taking a step (`0x36CF40`) as the
+    /// window slides, so particle k keeps its randoms all its life.
+    pub seeds: [u32; 9],
+    /// The flipbook's frame (emitter `+0x184`).
+    pub flip: f32,
+    /// What it was seeded with (the game draws the seeds from its random
+    /// generator, `0x317518`; this port from its own).
     pub seed: u32,
 }
 
-/// A particle to draw.
+/// A particle to draw: a square facing the screen, `size` cm from its
+/// centre to each side.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Particle {
     pub pos: Vec3,
@@ -144,75 +181,118 @@ pub struct Particle {
     pub colour: Vec4,
 }
 
+/// Where a particle is after `t` clock units (VU1 `0x439664` pairs 86–97):
+/// thrown from `p0` at `v`, it settles to the drift `a`, by a polynomial
+/// that stands for drag and stops changing after 2.7 units:
+/// `p0 + a t + (a − v) d`, `d = t' (0.113 t' − 0.73)`, `t' = min(t, 2.7)`.
+pub fn place(p0: Vec3, v: Vec3, a: Vec3, t: f32) -> Vec3 {
+    let tc = t.min(2.7);
+    p0 + a * t + (a - v) * (tc * (0.113 * tc - 0.73))
+}
+
 impl Emitter {
     pub fn new(params: ParticleParams, frame: Mat4, seed: u32) -> Self {
-        let time = if params.duration < 0.0 { params.longest() } else { 0.0 };
-        Emitter { params, frame, time, seed }
+        let mut x = seed | 1;
+        let seeds = std::array::from_fn(|_| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x & 0x7F_FFFF
+        });
+        let forever = params.duration < 0.0;
+        let left = if forever { -1.0 } else { params.duration + params.longest() };
+        let clock = if forever { params.longest() * params.time_scale } else { 0.0 };
+        Emitter { params, frame, left, clock, seeds, flip: 0.0, seed }
     }
 
-    /// A tick (`0x3702C8`).
+    /// A tick (`emitter_tick`, `0x3702C8`): the clock, the run left, the
+    /// flipbook.
     pub fn tick(&mut self, dt: f32) {
-        self.time += dt;
+        let p = &self.params;
+        if self.left == 0.0 {
+            return;
+        }
+        self.clock += dt * p.time_scale;
+        if self.left < 0.0 {
+            let interval = p.interval();
+            let cycle = p.count as f32 * interval;
+            while interval > 0.0 && self.clock > cycle {
+                self.clock -= interval;
+                for s in &mut self.seeds {
+                    *s = rnext(*s);
+                }
+            }
+        } else {
+            self.left = (self.left - dt).max(0.0);
+        }
+        self.flip += p.frame_rate * dt;
+        if p.frames as i32 <= self.flip as i32 {
+            self.flip = 0.0;
+        }
     }
 
     /// Whether it has run its course (its modifier's `+0x1E4`).
     pub fn done(&self) -> bool {
-        self.params.duration >= 0.0 && self.time >= self.params.run()
+        self.left == 0.0
     }
 
-    /// The particles now. Particle k is born every `run / count` seconds
-    /// after the last (`0x36C738`); emitting for ever, the births repeat
-    /// each cycle with new randoms (`0x36CF68`).
+    /// The texture it draws now: word 49 plus the flipbook's frame
+    /// (`0x370400`).
+    pub fn texture(&self) -> u32 {
+        self.params.texture + self.flip.max(0.0) as u32
+    }
+
+    /// The particles now, as the VU1 program draws them (`0x439664`,
+    /// routine 0): particle k is `k` births younger than the oldest; each
+    /// draws while its age is under its life, and the walk stops at the
+    /// first not yet born.
     pub fn particles(&self) -> Vec<Particle> {
         let p = &self.params;
         let mut out = Vec::new();
         if p.count == 0 || self.done() {
             return out;
         }
-        let run = p.run();
-        let interval = run / p.count as f32;
-        let longest = p.longest().max(1e-3);
-        for k in 0..p.count {
-            let since = self.time - k as f32 * interval;
-            if since < 0.0 {
-                continue;
+        let ts = p.time_scale;
+        let m = self.frame;
+        // The block (`emitter_shape`): world vectors, randoms in [1, 2)
+        // centred by taking 1.5 × each spread off its base.
+        let edges = [m.transform_vector3(p.edge_a), m.transform_vector3(p.edge_b)];
+        let corner = m.transform_point3(p.centre) - (edges[0] + edges[1]) * 1.5;
+        let spreads = p.spread.map(|s| m.transform_vector3(s) / ts);
+        let base_velocity = m.transform_vector3(p.velocity) / ts - (spreads[0] + spreads[1] + spreads[2]) * 1.5;
+        let drift = p.drift / (ts * ts);
+        let [c0, c1, s1, s2] = p.colours;
+        let colour_base = c0 - (s1 + s2) * 1.5;
+        let colour_rate = (c1 - c0) / (p.longest() * ts);
+        let copies = p.trail.max(1);
+        let fade = 1.0 / p.trail.max(1) as f32;
+        let mut seeds = self.seeds;
+        let mut age = self.clock;
+        for _ in 0..p.count {
+            let mut r = [0.0; 9];
+            for (s, r) in seeds.iter_mut().zip(&mut r) {
+                *s = rnext(*s);
+                *r = unit(*s);
             }
-            let (cycle, age) = if p.duration < 0.0 { ((since / run) as u32, since % run) } else { (0, since) };
-            if p.duration >= 0.0 && k as f32 * interval > p.duration {
-                continue;
+            let life = (p.life - 1.5 * p.life_spread + p.life_spread * r[LIFE]) * ts;
+            if age < life {
+                let size = p.size - 1.5 * p.size_spread + p.size_spread * r[SIZE] + (p.size_end - p.size) * age / life;
+                let colour = colour_base + s1 * r[COL_A] + s2 * r[COL_B] + colour_rate * age;
+                let colour = colour.clamp(Vec4::ZERO, Vec4::splat(255.0 / 128.0));
+                let p0 = corner + edges[0] * r[POS_A] + edges[1] * r[POS_B];
+                let v = base_velocity + spreads[0] * r[VEL] + spreads[1] * r[VEL + 1] + spreads[2] * r[VEL + 2];
+                for k in 0..copies {
+                    let t = age - k as f32 * p.trail_gap * ts;
+                    let alpha = colour.w * (1.0 - k as f32 * fade);
+                    out.push(Particle { pos: place(p0, v, drift, t), size, colour: colour.with_w(alpha) });
+                }
             }
-            let mut rng = Rng(self.seed ^ k.wrapping_mul(0x9E37_79B9) ^ cycle.wrapping_mul(0x85EB_CA6B));
-            let mut r = || rng.next() - 0.5;
-            let life = p.life + p.life_spread * r();
-            if age >= life {
-                continue;
+            age -= p.interval();
+            if age < 0.0 {
+                break;
             }
-            let local = p.centre + p.edge_a * r() + p.edge_b * r();
-            let velocity = p.velocity + p.spread[0] * r() + p.spread[1] * r() + p.spread[2] * r();
-            let f = (age / longest).min(1.0);
-            let colour = (p.colours[0] + p.colours[2] * r() + p.colours[3] * r() + (p.colours[1] - p.colours[0]) * f).clamp(Vec4::ZERO, Vec4::ONE);
-            let size = (p.size + p.size_spread * r() + (p.size_end - p.size) * f).max(0.0);
-            let pos = self.frame.transform_point3(local) + self.frame.transform_vector3(velocity) * age + p.accel * (0.5 * age * age);
-            out.push(Particle { pos, size, colour });
         }
         out
-    }
-}
-
-/// A small xorshift for a particle's randoms (the game's are drawn per
-/// cycle, `0x36CF40`; not the same numbers).
-struct Rng(u32);
-
-impl Rng {
-    fn next(&mut self) -> f32 {
-        let mut x = self.0 | 1;
-        for _ in 0..2 {
-            x ^= x << 13;
-            x ^= x >> 17;
-            x ^= x << 5;
-        }
-        self.0 = x;
-        (x >> 8) as f32 / (1u32 << 24) as f32
     }
 }
 
@@ -220,29 +300,70 @@ impl Rng {
 mod tests {
     use super::*;
 
-    /// A fountain for ever: full from the start, every particle within its
-    /// life, falling under gravity from where it was thrown up.
     #[test]
-    fn an_endless_emitter_starts_full() {
+    fn the_r_register_shifts_and_feeds_back() {
+        assert_eq!(rnext(1), 2);
+        assert_eq!(rnext(1 << 4), (1 << 5) | 1);
+        assert_eq!(rnext(1 << 22), 1);
+        assert_eq!(unit(0), 1.0);
+    }
+
+    /// Thrown up at 10 m/s with no drift and a time scale of 1: it rises
+    /// 0.73 t − 0.113 t² metres a 10 m/s, and stays put after 2.7 s.
+    #[test]
+    fn drag_slows_a_throw() {
+        let v = Vec3::new(0.0, 0.0, 1000.0);
+        let z = |t: f32| place(Vec3::ZERO, v, Vec3::ZERO, t).z;
+        assert!((z(1.0) - 1000.0 * (0.73 - 0.113)).abs() < 1e-3);
+        assert!((z(2.7) - z(10.0)).abs() < 1e-3);
+        // A drift is the velocity it settles to.
+        let a = Vec3::new(0.0, 0.0, -500.0);
+        let fall = place(Vec3::ZERO, v, a, 5.0) - place(Vec3::ZERO, v, a, 4.0);
+        assert!((fall.z + 500.0).abs() < 1e-3);
+    }
+
+    /// For ever: full from the start (all but the oldest, whose age is its
+    /// life); as the window slides, each particle keeps its randoms.
+    #[test]
+    fn an_endless_emitter_slides_its_window() {
         let mut w = default_words();
         w[0] = 20.0;
+        w[3] = 1.5;
         w[4] = 100.0;
         w[51] = 300.0;
         w[5] = 2.0;
         w[20] = 1000.0;
         w[32] = -3000.0;
-        let e = Emitter::new(ParticleParams::from_words(&w), Mat4::IDENTITY, 7);
-        let ps = e.particles();
-        assert_eq!(ps.len(), 20);
-        assert!(ps.iter().all(|p| p.pos.z <= 1000.0 * 1000.0 / 6000.0 + 1.0 && p.size >= 100.0 && p.size <= 300.0));
-        // A burst that emits for 0.2 s is over after its last life.
+        let mut e = Emitter::new(ParticleParams::from_words(&w), Mat4::IDENTITY, 7);
+        let before = e.particles();
+        assert_eq!(before.len(), 19);
+        assert!(before.iter().all(|p| p.size >= 100.0 && p.size <= 300.0));
+        // It starts at the cycle: a moment later the oldest is dropped and
+        // the first drawn is the same particle, a moment older.
+        e.tick(1e-3);
+        let after = e.particles();
+        assert_eq!(after.len(), 20);
+        let (a, b) = (after[0].pos, before[0].pos);
+        assert!(a.distance(b) < 2.0, "{a} vs {b}");
+    }
+
+    /// A burst that emits for 0.2 s is over after its last life; a trail
+    /// fades along its copies.
+    #[test]
+    fn a_burst_ends_and_trails_fade() {
         let mut w = default_words();
         w[0] = 10.0;
+        w[1] = 4.0;
+        w[8] = 0.05;
         w[2] = 0.2;
         w[5] = 1.0;
+        (w[41], w[45]) = (0.0, 0.0);
         let mut e = Emitter::new(ParticleParams::from_words(&w), Mat4::IDENTITY, 1);
         e.tick(0.1);
-        assert!(!e.particles().is_empty());
+        let ps = e.particles();
+        assert_eq!(ps.len() % 4, 0);
+        let alphas: Vec<f32> = ps[..4].iter().map(|p| p.colour.w).collect();
+        assert_eq!(alphas, [1.0, 0.75, 0.5, 0.25]);
         e.tick(1.2);
         assert!(e.done() && e.particles().is_empty());
     }
