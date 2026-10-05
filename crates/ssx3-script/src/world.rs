@@ -689,6 +689,8 @@ pub struct Debounce {
     /// Parameter 3 = 0 clears the instance's flags 1–8 (its drawing); −1
     /// (the default) and 1 have the object draw it.
     pub hide: bool,
+    /// Parameter 3 = 1 also sets flag 1: drawn though its entry hasn't it.
+    pub show: bool,
 }
 
 /// A SplineModifier (`0x358F28`, ticked by `0x359160`, placed by
@@ -1111,12 +1113,19 @@ impl Runtime {
         self.scripts.instance_events.get(id as usize).copied().flatten().and_then(|e| self.scripts.events.get(e as usize)).and_then(|e| e[k])
     }
 
-    /// Whether the instance is drawn: not while hidden (Hide, DeadNode,
-    /// RestoreNode), shattered (a MeshAnim draws its pieces while they fly)
+    /// Whether the instance is drawn: the world's draw (`0x229FB8`, over
+    /// the instance lists, `0x22A358`) takes only instances with flags 1
+    /// and 2, so not one whose entry hasn't flag 1 (the triggers, timers,
+    /// reset planes, emitters and the pieces things break into), unless a
+    /// Debounce sets it; nor while hidden (Hide, DeadNode, RestoreNode
+    /// clear flag 2), shattered (a MeshAnim draws its pieces while they fly)
     /// or under a Debounce that hides it.
     pub fn drawn(&self, id: u32) -> bool {
-        if self.debounces.get(&id).is_some_and(|d| d.hide) {
-            return false;
+        match self.debounces.get(&id) {
+            Some(d) if d.hide => return false,
+            Some(d) if d.show => {}
+            _ if self.scripts.instance_flags.get(id as usize).is_some_and(|f| f & 1 == 0) => return false,
+            _ => {}
         }
         match self.objects.get(&id) {
             Some(ObjectKind::MeshAnim) => false,
@@ -1769,7 +1778,7 @@ impl Host for Runtime {
                     && !self.debounces.contains_key(&id)
                 {
                     let ticks = (f(&p, 1) / TICK) as i32;
-                    self.debounces.insert(id, Debounce { ticks, end: i(&p, 2), hide: i(&p, 3) == 0 });
+                    self.debounces.insert(id, Debounce { ticks, end: i(&p, 2), hide: i(&p, 3) == 0, show: i(&p, 3) == 1 });
                 }
             }
             // The current instance (`0x302690`): the one parameter 0 names
