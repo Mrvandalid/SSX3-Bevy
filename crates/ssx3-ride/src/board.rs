@@ -1052,7 +1052,7 @@ impl Board {
             self.pos = target;
             let before = self.vel;
             let mut landed = Events::default();
-            self.land(world, start, target, t, &mut landed);
+            self.land_tumbling(world, start, target, t, &mut landed);
             if landed.landed.is_some() {
                 crash.impact = Some(before);
             }
@@ -1321,7 +1321,7 @@ impl Board {
             let target = self.walls(world, start + moved * dt, t, &mut ev);
             self.pos = target;
             if self.lock <= 0.0 {
-                self.land(world, start, target, t, &mut ev);
+                self.land(world, &mut ev);
             }
             if !self.grounded {
                 self.catch_rail(world, &mut ev);
@@ -1426,7 +1426,53 @@ impl Board {
     }
 
     /// Lands if the motion from `start` to `end` crossed walkable ground.
-    fn land(&mut self, world: &CollisionWorld, start: Vec3, end: Vec3, t: &Tuning, ev: &mut Events) {
+    /// The touchdown (`air_touchdown`, `0x139C88`, after each air step):
+    /// the contact (`air_contact`, `0x13A7B0`) is the first hit up a
+    /// segment along the rider's up, 200 cm below the board to 200 cm above
+    /// it (radius 0.575); at or above the board, with the board moving into
+    /// it, it lands. The game leaves the board where it is unless deeper
+    /// than the surface's long spring length (record float 6), lifting it by
+    /// the rest; but its segment runs through the posed board bone, which
+    /// meets the ground before the root, where the port's root, a tick's
+    /// fall deep, would come back off the spring in a hop: the port puts it
+    /// on the surface. The surface takes away
+    /// its share of the speed into the ground and caps what's left
+    /// (powder); none is given back along the slope. No slope is too steep.
+    /// (The surfaces' reset flag and the hit object's flag 2, a reset here,
+    /// aren't in the port's collision.)
+    fn land(&mut self, world: &CollisionWorld, ev: &mut Events) {
+        let up = self.normal;
+        let Some(hit) = world.raycast(self.pos - up * 200.0, up, 400.0) else { return };
+        if hit.t < 200.0 {
+            return;
+        }
+        // The ray came up from below: the ground's side facing the rider.
+        let n = -hit.normal;
+        let into = self.vel.dot(n);
+        if into >= 0.0 {
+            return;
+        }
+        self.surface = world.tris[hit.tri as usize].surface;
+        let s = surface::surface(self.surface);
+        self.pos = hit.point;
+        self.vel -= n * (into * s.land[0]);
+        let left = self.vel.dot(n);
+        if -left > s.land[1] {
+            self.vel -= n * (left + s.land[1]);
+        }
+        self.normal = n;
+        self.grounded = true;
+        self.height = 0.0;
+        self.touch_ground();
+        if let Some(h) = flatten(self.heading, n) {
+            self.heading = h;
+        }
+        ev.landed = Some(-into);
+    }
+
+    /// The crash tumble's landing (the port's own: the tumble's collision
+    /// isn't the game's): the motion's ray, or just below its end.
+    fn land_tumbling(&mut self, world: &CollisionWorld, start: Vec3, end: Vec3, t: &Tuning, ev: &mut Events) {
         let d = end - start;
         let len = d.length();
         // Also look a little below the end, so a board skimming the ground lands.
