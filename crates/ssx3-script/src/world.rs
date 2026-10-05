@@ -1820,6 +1820,21 @@ impl Host for Runtime {
                     self.rider_effects.push((r, e));
                 }
             }
+            // An object's modifiers (`native_modifiers` `0x3021B8`; 0 the
+            // instance, 1 the mode): mode 1 ticks each once (`0x352D40`,
+            // dropping those that end); the boost pads' touches use it on
+            // their UV scroll. Mode 0, the reset (`0x352CF0`, vtable
+            // `+0x1C`), isn't ported.
+            69 => {
+                let p = params(&[Value::Int(-1), Value::Int(-1)], args);
+                if let Some(id) = self.target(args)
+                    && self.modifiable(id)
+                    && i(&p, 1) == 1
+                    && let Some(u) = self.uv_scrolls.get_mut(&id)
+                {
+                    u.tick();
+                }
+            }
             // A teleport (`native_beam` `0x300498`; 0 the target instance,
             // else the current one): the touching rider goes to the
             // target's matrix (its object's, vtable `+0xC4`, if it has one;
