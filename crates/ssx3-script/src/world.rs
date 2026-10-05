@@ -492,6 +492,31 @@ impl Magnet {
     }
 }
 
+/// The flags' wind (the flag manager's `+0x10`, `0x34C130`): 0–1, a random
+/// walk drawn a second at a time. Each second the last step is taken and a
+/// new one drawn in ±`gust` (0.15 on Peak 1, 0.3 on 2, 0.45 on 3: `0x2D18C8`
+/// gives the peak), kept within 0–1; within the second the wind runs
+/// linearly toward it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Wind {
+    pub now: f32,
+    base: f32,
+    step: f32,
+    t: f32,
+    pub gust: f32,
+}
+
+impl Wind {
+    pub fn for_peak(peak: u8) -> Self {
+        let gust = match peak {
+            2 => 0.3,
+            3 => 0.45,
+            _ => 0.15,
+        };
+        Wind { now: 0.0, base: 0.0, step: 0.0, t: 0.0, gust }
+    }
+}
+
 /// A flag grid shared by the flags with the same parameters.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FlagGroup {
@@ -616,6 +641,9 @@ pub struct Runtime {
     /// the model its grid comes from (its first flag's), and the instances
     /// that draw it.
     pub flags: Vec<FlagGroup>,
+    /// The flags' wind (Peak 1's unless set: which peak a location is on
+    /// isn't read).
+    pub wind: Wind,
     /// The riders' places this tick (the magnets pull toward them).
     pub riders: Vec<Vec3>,
     /// The animated models of the location's instances, to pose them.
@@ -688,6 +716,7 @@ impl Runtime {
             teeters: HashMap::new(),
             magnets: HashMap::new(),
             flags: Vec::new(),
+            wind: Wind::for_peak(1),
             riders: Vec::new(),
             cooldowns: HashMap::new(),
             objects: HashMap::new(),
@@ -755,9 +784,23 @@ impl Runtime {
         for m in self.magnets.values_mut() {
             m.tick(&self.riders);
         }
-        // The wind (the flag manager's `+0x10`) isn't read: none.
+        self.wind.t += TICK;
+        if self.wind.t >= 1.0 {
+            self.wind.t -= 1.0;
+            self.wind.base += self.wind.step;
+            let g = self.wind.gust;
+            let mut step = self.random(-g, g);
+            if self.wind.base + step < 0.0 {
+                step = -self.wind.base;
+            }
+            if self.wind.base + step > 1.0 {
+                step = 1.0 - self.wind.base;
+            }
+            self.wind.step = step;
+        }
+        self.wind.now = self.wind.base + self.wind.step * self.wind.t;
         for g in &mut self.flags {
-            g.flag.tick(0.0);
+            g.flag.tick(self.wind.now);
         }
         self.cooldowns.retain(|_, t| {
             *t -= 1;

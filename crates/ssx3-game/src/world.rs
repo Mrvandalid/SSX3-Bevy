@@ -704,7 +704,7 @@ fn wave_flags(
             let Some((q, uv)) = scripts.quads.get(&group.model) else { continue };
             let rows = group.flag.params.rows();
             let base = rest_grid(*q, rows, |a, b, t| a.lerp(b, t));
-            let points: Vec<[f32; 3]> = group.flag.grid(0.0, &base).iter().map(|p| axes.transform_point3(*p).to_array()).collect();
+            let points: Vec<[f32; 3]> = group.flag.grid(rt.wind.now, &base).iter().map(|p| axes.transform_point3(*p).to_array()).collect();
             let offset = Vec2::from(group.flag.scroll);
             let uvs: Vec<[f32; 2]> = rest_grid(*uv, rows, |a, b, t| a.lerp(b, t)).iter().map(|t| (*t + offset).to_array()).collect();
             let at = |i: usize, j: usize| Vec3::from(points[j.min(rows - 1) * COLUMNS + i.min(COLUMNS - 1)]);

@@ -124,4 +124,15 @@ fn retail_location_8_scripts_run() {
         rt.step(&[]);
     }
     assert!(!rt.debounces.contains_key(&644), "the second is over");
+
+    // The flags' wind wanders within 0–1, a step a second of at most 0.15
+    // on Peak 1.
+    let mut winds = Vec::new();
+    for _ in 0..600 {
+        rt.step(&[]);
+        winds.push(rt.wind.now);
+    }
+    assert!(winds.iter().all(|w| (0.0..=1.0).contains(w)));
+    assert!(winds.windows(60).all(|w| (w[59] - w[0]).abs() <= 0.15 + 1e-4));
+    assert!(winds.iter().any(|w| *w > 0.0));
 }
