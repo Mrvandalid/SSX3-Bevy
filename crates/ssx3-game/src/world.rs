@@ -24,7 +24,7 @@ impl Plugin for WorldPlugin {
             .init_gizmo_group::<crate::rider::SkeletonGizmos>()
             .add_systems(Startup, (load, configure_gizmos, crate::rider::configure_skeleton_gizmos))
             .add_systems(FixedUpdate, step_scripts)
-            .add_systems(Update, (toggle_lines, draw_lines, screenshot, apply_scripts, hide_scripted, shatter, scroll_textures, crate::rider::toggle_skeleton, crate::rider::draw_skeleton, crate::rider::animate));
+            .add_systems(Update, (toggle_lines, draw_lines, screenshot, apply_scripts, hide_scripted, shatter, wave_flags, scroll_textures, crate::rider::toggle_skeleton, crate::rider::draw_skeleton, crate::rider::animate));
     }
 }
 
@@ -439,7 +439,24 @@ fn spawn_models(
     info!("{spawned} instances of {} models, {parts} mesh entities", built.len() + by_object.len());
     // The world scripts of each loaded location (`docs/code/scripts.md`).
     let scripts = ssx3_ride::scripted::Scripts::new(w, |_| true);
-    WorldScripts { scripts, built, models: w.models.iter().filter(|(_, m)| m.objects.iter().any(|o| o.track.is_some())).map(|(id, m)| (*id, m.clone())).collect() }
+    // The quads a flag can wave (one object, one mesh of four corners), in
+    // model space, with their UVs.
+    let quads = w
+        .models
+        .iter()
+        .filter_map(|(id, m)| {
+            let [obj] = m.objects.as_slice() else { return None };
+            let [mesh] = obj.meshes.as_slice() else { return None };
+            if mesh.positions.len() != 4 || mesh.uvs.len() != 4 {
+                return None;
+            }
+            let to_model = object_to_model(m, 0);
+            let q: [Vec3; 4] = std::array::from_fn(|k| to_model.transform_point3(Vec3::from(mesh.positions[k])));
+            let uv: [Vec2; 4] = std::array::from_fn(|k| Vec2::from(mesh.uvs[k]));
+            Some((*id, (q, uv)))
+        })
+        .collect();
+    WorldScripts { scripts, built, quads, models: w.models.iter().filter(|(_, m)| m.objects.iter().any(|o| o.track.is_some())).map(|(id, m)| (*id, m.clone())).collect() }
 }
 
 /// Object to model space: the object's matrix, then each parent's.
@@ -588,6 +605,8 @@ pub struct WorldScripts {
     pub scripts: ssx3_ride::scripted::Scripts,
     built: std::collections::HashMap<world::model::ObjectId, ModelPieces>,
     models: std::collections::HashMap<world::model::ObjectId, world::model::Model>,
+    /// The four-cornered models (a flag's quad): corners in model space, UVs.
+    quads: std::collections::HashMap<world::model::ObjectId, ([Vec3; 4], [Vec2; 4])>,
 }
 
 /// The world scripts' tick (60 a second) with no race: activation around
@@ -654,6 +673,97 @@ fn shatter(scripts: Option<Res<WorldScripts>>, mut instances: Query<(&ScriptInst
             {
                 *ct = Transform::from_matrix(axes * *m * p.from_model * axes_inv);
             }
+        }
+    }
+}
+
+/// A flag group's waving grid, drawn by each of its instances in place of
+/// its quad (`ssx3_script::flag`).
+#[derive(Component)]
+struct FlagGrid;
+
+/// The flags: each group's grid rebuilt every frame from its first flag's
+/// quad (the game every other frame, by a parity it keeps), drawn by its
+/// instances in place of their own meshes.
+#[allow(clippy::type_complexity)]
+fn wave_flags(
+    mut commands: Commands,
+    scripts: Option<Res<WorldScripts>>,
+    instances: Query<(Entity, &ScriptInstance, &Children)>,
+    mut pieces: Query<(&MeshMaterial3d<StandardMaterial>, &mut Visibility), (With<Piece>, Without<FlagGrid>)>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut grids: Local<std::collections::HashMap<(u8, usize), Handle<Mesh>>>,
+    mut drawn: Local<std::collections::HashSet<(u8, u32)>>,
+) {
+    use ssx3_script::flag::{COLUMNS, rest_grid};
+    let Some(scripts) = scripts else { return };
+    let axes = axes();
+    let mut wanted: std::collections::HashMap<(u8, u32), Handle<Mesh>> = std::collections::HashMap::new();
+    for (loc, rt) in &scripts.scripts.runtimes {
+        for (g, group) in rt.flags.iter().enumerate() {
+            let Some((q, uv)) = scripts.quads.get(&group.model) else { continue };
+            let rows = group.flag.params.rows();
+            let base = rest_grid(*q, rows, |a, b, t| a.lerp(b, t));
+            let points: Vec<[f32; 3]> = group.flag.grid(0.0, &base).iter().map(|p| axes.transform_point3(*p).to_array()).collect();
+            let offset = Vec2::from(group.flag.scroll);
+            let uvs: Vec<[f32; 2]> = rest_grid(*uv, rows, |a, b, t| a.lerp(b, t)).iter().map(|t| (*t + offset).to_array()).collect();
+            let at = |i: usize, j: usize| Vec3::from(points[j.min(rows - 1) * COLUMNS + i.min(COLUMNS - 1)]);
+            let normals: Vec<[f32; 3]> = (0..rows)
+                .flat_map(|j| (0..COLUMNS).map(move |i| (i, j)))
+                .map(|(i, j)| {
+                    let du = at(i + 1, j) - at(i.saturating_sub(1), j);
+                    let dv = at(i, j + 1) - at(i, j.saturating_sub(1));
+                    du.cross(dv).normalize_or(Vec3::Y).to_array()
+                })
+                .collect();
+            let mut indices = Vec::with_capacity((rows - 1) * (COLUMNS - 1) * 6);
+            for j in 0..rows - 1 {
+                for i in 0..COLUMNS - 1 {
+                    let a = (j * COLUMNS + i) as u32;
+                    let (b, c, d) = (a + 1, a + COLUMNS as u32, a + COLUMNS as u32 + 1);
+                    indices.extend([a, b, c, c, b, d]);
+                }
+            }
+            let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, points);
+            mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+            mesh.insert_indices(Indices::U32(indices));
+            let handle = match grids.get(&(*loc, g)) {
+                Some(h) => {
+                    if let Some(mut m) = meshes.get_mut(h) {
+                        *m = mesh;
+                    }
+                    h.clone()
+                }
+                None => {
+                    let h = meshes.add(mesh);
+                    grids.insert((*loc, g), h.clone());
+                    h
+                }
+            };
+            for id in &group.instances {
+                wanted.insert((*loc, *id), handle.clone());
+            }
+        }
+    }
+    for (e, inst, children) in &instances {
+        let key = (inst.location, inst.id);
+        let Some(handle) = wanted.get(&key) else { continue };
+        if !drawn.insert(key) {
+            continue;
+        }
+        let mut material = None;
+        for c in children {
+            if let Ok((m, mut v)) = pieces.get_mut(*c) {
+                material.get_or_insert_with(|| m.0.clone());
+                *v = Visibility::Hidden;
+            }
+        }
+        if let Some(material) = material {
+            commands.entity(e).with_children(|c| {
+                c.spawn((Mesh3d(handle.clone()), MeshMaterial3d(material), FlagGrid));
+            });
         }
     }
 }

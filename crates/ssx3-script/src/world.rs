@@ -17,7 +17,7 @@
 //! current instance's id), 87 (an object's touch delay), 48 RailModifier
 //! (a spline made a rail that moves with the object), 6 AnimTeeter (an
 //! animation that riders on its rails tip), 90 MagnetModifier (pulled to
-//! the player who touches it),
+//! the player who touches it), 12 Flag (its quad waves, [`crate::flag`]),
 //! 42, 43 and 108 (the game mode tests), 40 (mission state: none), 2 with
 //! parameter 1 = 1 (the instance's object released); 0 Object
 //! makes a scripting wrapper with no visible effect, and the sound natives
@@ -329,6 +329,8 @@ pub enum ObjectKind {
     MeshAnim,
     /// 4 (native 6).
     AnimTeeter,
+    /// 10 (native 12).
+    Flag,
 }
 
 impl ObjectKind {
@@ -340,7 +342,7 @@ impl ObjectKind {
     /// Whether the instance holding it collides: Hide, DeadNode and
     /// RestoreNode clear its flags 0x60 (and 2, probably the drawing).
     pub fn collides(self) -> bool {
-        matches!(self, ObjectKind::Object | ObjectKind::AnimObject | ObjectKind::AnimTeeter)
+        matches!(self, ObjectKind::Object | ObjectKind::AnimObject | ObjectKind::AnimTeeter | ObjectKind::Flag)
     }
 }
 
@@ -490,6 +492,14 @@ impl Magnet {
     }
 }
 
+/// A flag grid shared by the flags with the same parameters.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlagGroup {
+    pub flag: crate::flag::Flag,
+    pub model: ObjectId,
+    pub instances: Vec<u32>,
+}
+
 /// A Debounce (native 1, `0x2FC4F8`; `0x3426D0`, type 0): wraps the
 /// instance's object for a while, taking its touches (vtable `+0x144`, a
 /// stub). It counts its ticks down (`0x342850`); at 0 it ends (`0x342960`):
@@ -602,6 +612,10 @@ pub struct Runtime {
     pub rail_mods: HashMap<u32, Vec<(u32, i32)>>,
     pub teeters: HashMap<u32, Teeter>,
     pub magnets: HashMap<u32, Magnet>,
+    /// The flags' shared grids (at most 15, `0x34C010`): each one's state,
+    /// the model its grid comes from (its first flag's), and the instances
+    /// that draw it.
+    pub flags: Vec<FlagGroup>,
     /// The riders' places this tick (the magnets pull toward them).
     pub riders: Vec<Vec3>,
     /// The animated models of the location's instances, to pose them.
@@ -673,6 +687,7 @@ impl Runtime {
             rail_mods: HashMap::new(),
             teeters: HashMap::new(),
             magnets: HashMap::new(),
+            flags: Vec::new(),
             riders: Vec::new(),
             cooldowns: HashMap::new(),
             objects: HashMap::new(),
@@ -739,6 +754,10 @@ impl Runtime {
         }
         for m in self.magnets.values_mut() {
             m.tick(&self.riders);
+        }
+        // The wind (the flag manager's `+0x10`) isn't read: none.
+        for g in &mut self.flags {
+            g.flag.tick(0.0);
         }
         self.cooldowns.retain(|_, t| {
             *t -= 1;
@@ -1385,6 +1404,42 @@ impl Host for Runtime {
                     let list = self.rail_mods.entry(id).or_default();
                     if loc == self.location && !list.iter().any(|(r, _)| *r == rid) {
                         list.push((rid, i(&p, 2)));
+                    }
+                }
+            }
+            // Flag (`0x2FC6F0` → `0x34A8A0`; defaults `0x4FAF40`, read by
+            // `0x34A750`): the instance joins the flag group with the same
+            // parameters, or starts one (its phases random, `0x34ACF0`), if
+            // fewer than 15 are in use; its flag draws it (flag 2 off, 4 on).
+            12 => {
+                let mut defaults = vec![Value::Int(-1), Value::Int(1), Value::Int(0), Value::Int(0)];
+                defaults.extend([1.0, 25.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0].map(Value::Float));
+                let p = params(&defaults, args);
+                let v = |k: usize| Vec3::new(f(&p, k), f(&p, k + 1), f(&p, k + 2));
+                let fp = crate::flag::FlagParams {
+                    held_first: i(&p, 1) != 0,
+                    held_last: i(&p, 2) != 0,
+                    held_top: i(&p, 3) != 0,
+                    speed: [f(&p, 4), f(&p, 7), f(&p, 10), f(&p, 13)],
+                    amplitude: [f(&p, 5), f(&p, 8), f(&p, 11), f(&p, 14)],
+                    frequency: [f(&p, 6), f(&p, 9), f(&p, 12), f(&p, 15)],
+                    calm: v(16),
+                    windy: v(19),
+                    steady: f(&p, 22),
+                    scroll: [f(&p, 23), f(&p, 24)],
+                };
+                if let Some(id) = self.target(args)
+                    && let Some(&k) = self.index.get(&id)
+                    && self.make_object(id, ObjectKind::Flag)
+                {
+                    let model = self.instances[k].model;
+                    match self.flags.iter().position(|g| g.flag.params == fp) {
+                        Some(g) => self.flags[g].instances.push(id),
+                        None if self.flags.len() < 15 => {
+                            let phases = [(); 4].map(|_| self.random(0.0, 1.0));
+                            self.flags.push(FlagGroup { flag: crate::flag::Flag { params: fp, phases, scroll: [0.0; 2] }, model, instances: vec![id] });
+                        }
+                        None => {}
                     }
                 }
             }

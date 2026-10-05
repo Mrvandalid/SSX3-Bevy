@@ -2,5 +2,6 @@
 //! the world file, and the world objects its natives make. No Bevy
 //! dependency, so `cargo test` covers it. Spec: `docs/code/scripts.md`.
 
+pub mod flag;
 pub mod vm;
 pub mod world;
