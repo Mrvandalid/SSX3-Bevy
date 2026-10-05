@@ -26,12 +26,17 @@ usage:
   ssx3-extract world-textures <bam.ssb> <dir>
                                     decode the world's textures and lightmaps to PNG
   ssx3-extract world-dump <bam.ssb> <kind> <count> <dir>
-                                    write the first <count> raw blocks of a kind to <dir>";
+                                    write the first <count> raw blocks of a kind to <dir>
+  ssx3-extract vu-programs <SLES_516.97>
+                                    list the executable's VU microprogram uploads (VIF MPG)
+  ssx3-extract vu-dis <SLES_516.97> <mpg-address>
+                                    disassemble the microprogram whose first upload is there";
 
 mod audio;
 mod convert;
 mod extract;
 mod rider_survey;
+mod vu;
 mod world;
 mod world_models;
 
@@ -68,6 +73,8 @@ fn main() -> ExitCode {
         ["world-lightmap-fit", ssb, track] => (|| world::lightmap_fit(Path::new(ssb), track.parse()?))(),
         ["world-blocks", ssb, kind] => (|| world::blocks(Path::new(ssb), kind.parse()?))(),
         ["world-textures", ssb, dir] => world::textures(Path::new(ssb), Path::new(dir), usize::MAX),
+        ["vu-programs", exe] => vu::programs(Path::new(exe)),
+        ["vu-dis", exe, at] => vu::disassemble(Path::new(exe), at),
         ["world-dump", ssb, kind, count, dir] => (|| world::dump(Path::new(ssb), kind.parse()?, count.parse()?, Path::new(dir)))(),
         _ => {
             eprintln!("{USAGE}");

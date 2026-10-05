@@ -31,6 +31,7 @@ Survey done 2026-10-04 against the retail disc. The full file list is [retail-li
 | `.adb` / `.adl` | `CONFIG/WATRIG.*` | Unknown | 3.4 KB, big-endian binary, floats. Low priority |
 | `.isb`, `.hdr`, `.evt`, `.dbl` | audio and `BE/` | Unknown | Small; probably sound and event metadata |
 | `.eam` | `AUDIO.BIG` | Unknown | Starts `MIDx`: crowd MIDI data (see `CONFIG/CROWD.INF`) |
+| VU microcode | `SLES_516.97` (VIF `MPG` packets) | **Ours** ([vu.md](vu.md)): a disassembler; 7 VU1 programs | ps2tek's VU and VIF pages |
 | EA audio: `SCHl`, `BNKl`, `xDFP` music, `MPCh` movies | `AUDIO/`, `MOVIES/` | **Ours** (containers, [ea-audio.md](ea-audio.md)); vgmstream and ffmpeg decode | See §3 |
 
 ## 2. Community sources

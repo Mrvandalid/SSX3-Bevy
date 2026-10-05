@@ -6,6 +6,7 @@
 pub mod big;
 pub mod bytes;
 pub mod ea_audio;
+pub mod elf;
 pub mod gs;
 pub mod iso;
 pub mod loc;
@@ -13,6 +14,7 @@ pub mod refpack;
 pub mod rider;
 pub mod sfn;
 pub mod ssh;
+pub mod vu;
 pub mod world;
 
 /// Errors from every parser in this crate.
