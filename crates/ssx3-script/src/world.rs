@@ -743,6 +743,8 @@ pub struct Runtime {
     pub flags: Vec<FlagGroup>,
     /// The halos, by instance.
     pub halos: Vec<(u32, Halo)>,
+    /// The DynamicParticleModifiers' emitters, by instance (native 26).
+    pub dynamic_emitters: Vec<(u32, crate::particle::DynamicEmitter)>,
     /// The particle emitters, by instance.
     pub emitters: Vec<(u32, crate::particle::Emitter)>,
     /// ParentModifiers (native 18): each follower's parent, the parent's
@@ -839,6 +841,7 @@ impl Runtime {
             magnets: HashMap::new(),
             flags: Vec::new(),
             emitters: Vec::new(),
+            dynamic_emitters: Vec::new(),
             multi: Default::default(),
             crowds: crate::crowd::Crowds::new(0x5EED_C0DE),
             splines_off: std::collections::HashSet::new(),
@@ -943,6 +946,16 @@ impl Runtime {
         for (_, e) in &mut self.emitters {
             e.tick(TICK);
         }
+        // The dynamic emitters, each at its object's matrix now
+        // (`0x34F9A0`: posed if its object moves).
+        let mut dynamic = std::mem::take(&mut self.dynamic_emitters);
+        for (id, e) in &mut dynamic {
+            if let Some(m) = self.poses(*id).or_else(|| self.rest_poses(*id)).and_then(|p| p.get(e.object).copied()) {
+                e.tick(m, TICK);
+            }
+        }
+        dynamic.retain(|(_, e)| !e.done());
+        self.dynamic_emitters = dynamic;
         for (_, h) in &mut self.halos {
             h.tick();
         }
@@ -1166,6 +1179,7 @@ impl Runtime {
         self.teeters.remove(&id);
         self.magnets.remove(&id);
         self.emitters.retain(|(i, _)| *i != id);
+        self.dynamic_emitters.retain(|(i, _)| *i != id);
         self.halos.retain(|(i, _)| *i != id);
     }
 
@@ -1847,14 +1861,50 @@ impl Host for Runtime {
                     if i(&p, 2) == 0 { m.add(id) } else { m.remove(location, id) }
                 }
             }
-            // Particles (`0x2FD148` 16, `0x2FE568` 25, `0x2FEBC0` 26): a
-            // record of 56 words by tag (word 54 the instance, else the
-            // current one; the life's spread at most the life). 16 makes a
-            // Particle object to carry the emitter (not over a DeadNode),
-            // 25 puts it on the instance's object if that takes modifiers
-            // (else a Particle object; in game mode 2 only near a rider), 26
-            // likewise (its own modifier; not read further).
-            16 | 25 | 26 => {
+            // Particles (`0x2FD148` 16, `0x2FE568` 25): a record of 56
+            // words by tag (word 54 the instance, else the current one; the
+            // life's spread at most the life). 16 makes a Particle object to
+            // carry the emitter (not over a DeadNode), 25 puts it on the
+            // instance's object if that takes modifiers (else a Particle
+            // object; in game mode 2 only near a rider).
+            // A DynamicParticleModifier (`0x2FEBC0`; defaults `0x4FB338`):
+            // the record (word 54 the instance), 55 a model object, 56–58 an
+            // offset in its frame. Only on an object that takes modifiers,
+            // and a model object it has (`0x3557D8`).
+            26 => {
+                let mut w = crate::particle::default_words();
+                let mut offset = Vec3::ZERO;
+                for a in args {
+                    let Some(v) = a.value.as_float() else { continue };
+                    match usize::from(a.tag) {
+                        k @ 56..=58 => offset[k - 56] = v,
+                        k => {
+                            if let Some(slot) = w.get_mut(k) {
+                                *slot = v;
+                            }
+                        }
+                    }
+                }
+                if w[5] < w[7] {
+                    w[7] = w[5];
+                }
+                let target = if w[54] == -1.0 {
+                    self.current
+                } else {
+                    let (loc, id) = object_id(w[54] as i32 as u32);
+                    (loc == self.location).then_some(id)
+                };
+                let object = w[55] as i32;
+                if let Some(id) = target
+                    && self.modifiable(id)
+                    && let Ok(object) = usize::try_from(object)
+                    && self.rest_poses(id).is_some_and(|p| object < p.len())
+                {
+                    let seed = self.random(0.0, 1.0).to_bits();
+                    self.dynamic_emitters.push((id, crate::particle::DynamicEmitter::new(crate::particle::ParticleParams::from_words(&w), object, offset, seed)));
+                }
+            }
+            16 | 25 => {
                 let mut w = crate::particle::default_words();
                 for a in args {
                     if let (Some(slot), Some(v)) = (w.get_mut(usize::from(a.tag)), a.value.as_float()) {

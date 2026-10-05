@@ -284,3 +284,37 @@ fn the_blimp_carries_its_ad() {
     assert!(ad.w_axis.distance(rt.instance_matrix(604).unwrap().w_axis) > 100.0);
     assert!(rt.moving().any(|id| id == 604));
 }
+
+/// The fireworks' trails on Snow Jam (native 26): set off by touch, each
+/// rocket gets a dynamic emitter riding its model object, whose particles
+/// stretch out behind it as it flies.
+#[test]
+fn rockets_leave_trails() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/DATA/WORLDS/BAM.BIG/data/worlds/bam");
+    let Ok(ssb) = std::fs::read(dir.with_extension("ssb")) else {
+        eprintln!("no extracted world: skipped");
+        return;
+    };
+    let w = World::load(&ssb, |l| l == 8).unwrap();
+    let mut scripts = Scripts::new(&w, |l| l == 8);
+    let everywhere: Vec<glam::Vec3> = w.instances.iter().map(|(_, i)| glam::Vec3::new(i.matrix[3][0], i.matrix[3][1], i.matrix[3][2])).collect();
+    scripts.step(&everywhere, None);
+    assert!(scripts.runtimes[&8].dynamic_emitters.is_empty());
+    for (_, i) in &w.instances {
+        for part in 0..4 {
+            scripts.touch(collide::Source { instance: (8, i.id.1), part, block: None });
+        }
+    }
+    for _ in 0..60 {
+        scripts.step(&everywhere, None);
+    }
+    let rt = &scripts.runtimes[&8];
+    assert_eq!(rt.dynamic_emitters.len(), 8);
+    for (_, e) in &rt.dynamic_emitters {
+        let ps = e.particles();
+        assert_eq!(ps.len(), e.slots.len() * 2);
+        let lo = ps.iter().fold(glam::Vec3::splat(f32::MAX), |a, p| a.min(p.pos));
+        let hi = ps.iter().fold(glam::Vec3::splat(f32::MIN), |a, p| a.max(p.pos));
+        assert!((hi - lo).length() > 100.0);
+    }
+}

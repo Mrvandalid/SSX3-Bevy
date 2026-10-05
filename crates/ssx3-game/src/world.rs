@@ -770,18 +770,20 @@ fn draw_particles(
     let mut have: std::collections::HashMap<ParticleCloudKey, (Entity, Handle<Mesh>, Handle<StandardMaterial>)> = clouds.iter_mut().map(|(e, m, mat, k)| (*k, (e, m.0.clone(), mat.0.clone()))).collect();
     // Each emitter at its own place; a MultiParticle's at each of its
     // instances' places.
-    let mut emitters: Vec<(ParticleCloudKey, &ssx3_script::particle::Emitter, Vec<Vec3>)> = Vec::new();
+    // (a dynamic emitter's particles are already in the world).
+    let mut emitters: Vec<(ParticleCloudKey, Vec<ssx3_script::particle::Particle>, u32, i32)> = Vec::new();
     for (loc, rt) in &scripts.scripts.runtimes {
-        emitters.extend(rt.emitters.iter().map(|(_, e)| (ParticleCloudKey(*loc, e.seed), e, vec![Vec3::ZERO])));
+        emitters.extend(rt.emitters.iter().map(|(_, e)| (ParticleCloudKey(*loc, e.seed), e.particles(), e.texture(), e.params.blend)));
+        emitters.extend(rt.dynamic_emitters.iter().map(|(_, e)| (ParticleCloudKey(*loc, e.seed), e.particles(), e.texture(), e.params.blend)));
         for m in rt.multi.iter().flatten() {
-            let at = m.instances.iter().filter_map(|&id| rt.instance_place(id)).collect();
-            emitters.push((ParticleCloudKey(*loc, m.emitter.seed), &m.emitter, at));
+            let ps = m.emitter.particles();
+            let at = m.instances.iter().filter_map(|&id| rt.instance_place(id));
+            let ps = at.flat_map(|o| ps.iter().map(move |p| ssx3_script::particle::Particle { pos: p.pos + o, ..*p })).collect();
+            emitters.push((ParticleCloudKey(*loc, m.emitter.seed), ps, m.emitter.texture(), m.emitter.params.blend));
         }
     }
-    for (key, e, offsets) in emitters {
+    for (key, ps, texture, blend) in emitters {
         {
-            let ps = e.particles();
-            let ps: Vec<_> = offsets.iter().flat_map(|o| ps.iter().map(move |p| ssx3_script::particle::Particle { pos: p.pos + *o, ..*p })).collect();
             // None to draw: its entity, if any, goes (an empty mesh upsets
             // the render world's allocator).
             if ps.is_empty() {
@@ -809,8 +811,7 @@ fn draw_particles(
             mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
             mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, col);
             mesh.insert_indices(Indices::U32(idx));
-            let additive = e.params.blend == 0;
-            let texture = e.texture();
+            let additive = blend == 0;
             let material = art
                 .materials
                 .entry((texture, additive))

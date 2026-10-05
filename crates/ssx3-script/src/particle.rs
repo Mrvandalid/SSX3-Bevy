@@ -262,12 +262,6 @@ impl Emitter {
         let corner = m.transform_point3(p.centre) - (edges[0] + edges[1]) * 1.5;
         let spreads = p.spread.map(|s| m.transform_vector3(s) / ts);
         let base_velocity = m.transform_vector3(p.velocity) / ts - (spreads[0] + spreads[1] + spreads[2]) * 1.5;
-        let drift = p.drift / (ts * ts);
-        let [c0, c1, s1, s2] = p.colours;
-        let colour_base = c0 - (s1 + s2) * 1.5;
-        let colour_rate = (c1 - c0) / (p.longest() * ts);
-        let copies = p.trail.max(1);
-        let fade = 1.0 / p.trail.max(1) as f32;
         let mut seeds = self.seeds;
         let mut age = self.clock;
         for _ in 0..p.count {
@@ -278,20 +272,143 @@ impl Emitter {
             }
             let life = (p.life - 1.5 * p.life_spread + p.life_spread * r[LIFE]) * ts;
             if age < life {
-                let size = p.size - 1.5 * p.size_spread + p.size_spread * r[SIZE] + (p.size_end - p.size) * age / life;
-                let colour = colour_base + s1 * r[COL_A] + s2 * r[COL_B] + colour_rate * age;
-                let colour = colour.clamp(Vec4::ZERO, Vec4::splat(255.0 / 128.0));
                 let p0 = corner + edges[0] * r[POS_A] + edges[1] * r[POS_B];
                 let v = base_velocity + spreads[0] * r[VEL] + spreads[1] * r[VEL + 1] + spreads[2] * r[VEL + 2];
-                for k in 0..copies {
-                    let t = age - k as f32 * p.trail_gap * ts;
-                    let alpha = colour.w * (1.0 - k as f32 * fade);
-                    out.push(Particle { pos: place(p0, v, drift, t), size, colour: colour.with_w(alpha) });
-                }
+                draw(p, age, life, r[SIZE], [r[COL_A], r[COL_B]], p0, v, &mut out);
             }
             age -= p.interval();
             if age < 0.0 {
                 break;
+            }
+        }
+        out
+    }
+}
+
+/// A live particle's sprites (both VU1 routines alike): its size from the
+/// base, a spread × r and the change × age / life; its colour from the
+/// base, the two spreads × r and the change × age over the longest life
+/// (RGB clamped); its place ([`place`]) with the drift; its trail's copies.
+#[allow(clippy::too_many_arguments)]
+fn draw(p: &ParticleParams, age: f32, life: f32, size_r: f32, colour_r: [f32; 2], p0: Vec3, v: Vec3, out: &mut Vec<Particle>) {
+    let ts = p.time_scale;
+    let [c0, c1, s1, s2] = p.colours;
+    let size = p.size - 1.5 * p.size_spread + p.size_spread * size_r + (p.size_end - p.size) * age / life;
+    let colour = c0 - (s1 + s2) * 1.5 + s1 * colour_r[0] + s2 * colour_r[1] + (c1 - c0) / (p.longest() * ts) * age;
+    let colour = colour.clamp(Vec4::ZERO, Vec4::splat(255.0 / 128.0));
+    let drift = p.drift / (ts * ts);
+    let fade = 1.0 / p.trail.max(1) as f32;
+    for k in 0..p.trail.max(1) {
+        let t = age - k as f32 * p.trail_gap * ts;
+        out.push(Particle { pos: place(p0, v, drift, t), size, colour: colour.with_w(colour.w * (1.0 - k as f32 * fade)) });
+    }
+}
+
+/// A DynamicParticleModifier's emitter (native 26, `0x2FEBC0` → `0x3557D8`
+/// → `0x345758`; the emitter `0x3706A0`, set up by `0x370908`): it keeps a
+/// ring of one slot a tick (`ceil(span × 60)`, the span its emitting time or
+/// for ever its longest life). Each tick (`0x345A58` → `0x370C10`) the next
+/// slot takes where its instance's model object is now and that object's
+/// turn of the record's velocity, and a seed while it emits (none when it
+/// has stopped). Its particles follow (VU1 `0x439664` routine 162, from
+/// `0x380058`'s sibling `0x3802E0`): `count` from each slot, between it and
+/// the slot before. The fireworks' trails.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DynamicEmitter {
+    /// The record (its velocity moved out to [`DynamicEmitter::velocity`]).
+    pub params: ParticleParams,
+    /// The record's velocity, in the object's frame (`+0x50`).
+    pub velocity: Vec3,
+    /// The model object it rides (word 55) and an offset in its frame
+    /// (56–58).
+    pub object: usize,
+    pub offset: Vec3,
+    /// The ring: place, velocity (world, cm/s) and seed (none: empty).
+    pub slots: Vec<(Vec3, Vec3, Option<u32>)>,
+    /// The slot written next (`+0x17C`, counting down).
+    pub head: usize,
+    /// No more births (`+0x14`); it ends once its slots are empty.
+    pub stopped: bool,
+    /// The flipbook's frame (`+0x10`).
+    pub flip: f32,
+    /// What it was seeded with, and its own generator for slot seeds.
+    pub seed: u32,
+    rng: u32,
+}
+
+impl DynamicEmitter {
+    pub fn new(mut params: ParticleParams, object: usize, offset: Vec3, seed: u32) -> Self {
+        let velocity = std::mem::replace(&mut params.velocity, Vec3::ZERO);
+        let span = if params.duration < 0.0 { params.longest() } else { params.duration };
+        let n = ((span * 60.0).ceil() as usize).max(1);
+        DynamicEmitter { params, velocity, object, offset, slots: vec![(Vec3::ZERO, Vec3::ZERO, None); n], head: 0, stopped: false, flip: 0.0, seed, rng: seed | 1 }
+    }
+
+    /// A tick with its object's matrix now (`0x3459C0`: the place is the
+    /// matrix × the offset, the velocity the matrix × the record's).
+    pub fn tick(&mut self, object: Mat4, dt: f32) {
+        let place = object.transform_point3(self.offset);
+        let velocity = object.transform_vector3(self.velocity);
+        let seed = (!self.stopped).then(|| {
+            self.rng ^= self.rng << 13;
+            self.rng ^= self.rng >> 17;
+            self.rng ^= self.rng << 5;
+            self.rng & 0x7F_FFFF
+        });
+        self.slots[self.head] = (place, velocity, seed);
+        self.head = self.head.checked_sub(1).unwrap_or(self.slots.len() - 1);
+        let p = &self.params;
+        self.flip += p.frame_rate * dt;
+        if p.frames as i32 <= self.flip as i32 {
+            self.flip = 0.0;
+        }
+    }
+
+    /// Whether it has stopped and its last particles have gone.
+    pub fn done(&self) -> bool {
+        self.stopped && self.slots.iter().all(|s| s.2.is_none())
+    }
+
+    pub fn texture(&self) -> u32 {
+        self.params.texture + self.flip.max(0.0) as u32
+    }
+
+    /// The particles now (routine 162): the slots youngest first, particle j
+    /// at age j × the birth interval; each slot's `count` particles part of
+    /// the way (k / count) toward the slot before, from one random chain
+    /// seeded by the slot (nine steps a particle: the two edges, the three
+    /// velocity spreads, the two colour spreads, the size, the life). The
+    /// block is the world's (the shape isn't turned by the object), and the
+    /// slot's velocity goes in as it is, not divided by the time scale.
+    pub fn particles(&self) -> Vec<Particle> {
+        let p = &self.params;
+        let mut out = Vec::new();
+        let (n, c) = (self.slots.len(), p.count.max(1) as usize);
+        let ts = p.time_scale;
+        let span = if p.duration < 0.0 { p.longest() } else { p.duration };
+        let interval = span * ts / (c * n) as f32;
+        let corner = p.centre - (p.edge_a + p.edge_b) * 1.5;
+        let spreads = p.spread.map(|s| s / ts);
+        let base = -(spreads[0] + spreads[1] + spreads[2]) * 1.5;
+        for s in 0..n {
+            let (pos, vel, seed) = self.slots[(self.head + 1 + s) % n];
+            let Some(mut r) = seed else { continue };
+            let (next_pos, next_vel, _) = self.slots[(self.head + 2 + s) % n];
+            for k in 0..c {
+                let mut q = [0.0; 9];
+                for q in &mut q {
+                    r = rnext(r);
+                    *q = unit(r);
+                }
+                let age = (s * c + k) as f32 * interval;
+                let life = (p.life - 1.5 * p.life_spread + p.life_spread * q[8]) * ts;
+                if age >= life {
+                    continue;
+                }
+                let f = k as f32 / c as f32;
+                let p0 = pos.lerp(next_pos, f) + corner + p.edge_a * q[0] + p.edge_b * q[1];
+                let v = vel.lerp(next_vel, f) + base + spreads[0] * q[2] + spreads[1] * q[3] + spreads[2] * q[4];
+                draw(p, age, life, q[7], [q[5], q[6]], p0, v, &mut out);
             }
         }
         out
@@ -355,6 +472,30 @@ mod tests {
         assert_eq!(m.instances.len(), 3);
         m.remove(8, 0);
         assert!(m.instances.is_empty());
+    }
+
+    /// A dynamic emitter carried along a line leaves a trail along it, the
+    /// youngest particles nearest the carrier; stopped, it fades out.
+    #[test]
+    fn a_dynamic_emitter_trails_its_object() {
+        let mut w = default_words();
+        (w[0], w[5], w[3]) = (2.0, 0.5, 1.0);
+        (w[41], w[45]) = (0.0, 0.0);
+        let mut e = DynamicEmitter::new(ParticleParams::from_words(&w), 0, Vec3::ZERO, 5);
+        assert_eq!(e.slots.len(), 30);
+        for k in 0..20 {
+            e.tick(Mat4::from_translation(Vec3::X * (100.0 * k as f32)), 1.0 / 60.0);
+        }
+        let ps = e.particles();
+        assert_eq!(ps.len(), 40);
+        // The first two come from the newest slot, at the carrier.
+        assert!((ps[0].pos.x - 1900.0).abs() < 1.0);
+        assert!(ps.iter().all(|p| p.pos.x >= -1.0 && p.pos.x <= 1901.0));
+        e.stopped = true;
+        for _ in 0..30 {
+            e.tick(Mat4::IDENTITY, 1.0 / 60.0);
+        }
+        assert!(e.done() && e.particles().is_empty());
     }
 
     #[test]
