@@ -52,6 +52,18 @@ impl Line {
         (self.at(s + 200.0) - self.at(s - 200.0)).normalize_or(Vec3::X)
     }
 
+    /// The direction of the segment `s` lies on (the game's path segments
+    /// are a direction and a length, `0x26A5E0`); the first or last past
+    /// the ends.
+    pub fn segment_direction(&self, s: f32) -> Vec3 {
+        let n = self.points.len();
+        if n < 2 {
+            return Vec3::X;
+        }
+        let i = self.along.partition_point(|&a| a <= s).clamp(1, n - 1);
+        (self.points[i] - self.points[i - 1]).normalize_or(Vec3::X)
+    }
+
     /// The distance along the line of the point closest to `p`, searching
     /// within `window` cm of `hint`.
     pub fn project(&self, p: Vec3, hint: f32, window: f32) -> f32 {
