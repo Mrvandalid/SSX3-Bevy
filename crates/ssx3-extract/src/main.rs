@@ -40,6 +40,9 @@ usage:
   ssx3-extract code-refs <SLES_516.97> <address>
                                     calls, jumps, data words, lui pairs and gp-relative accesses
                                     that refer to an address
+  ssx3-extract code-field <SLES_516.97> <offset> [loads|stores]
+                                    the loads and stores at that offset from any register (who
+                                    reads or writes a struct field), by function
   ssx3-extract code-strings <SLES_516.97> <from> <to> [per-function]
                                     the strings each function in a range refers to
   ssx3-extract elf-words <SLES_516.97> <address> [count]
@@ -93,6 +96,8 @@ fn main() -> ExitCode {
         ["code-map", exe, out] => code::map(Path::new(exe), Path::new(out)),
         ["code-calls", exe, at] => code::calls(Path::new(exe), at),
         ["code-refs", exe, at] => code::refs(Path::new(exe), at),
+        ["code-field", exe, off] => code::field(Path::new(exe), off, None),
+        ["code-field", exe, off, kind] => code::field(Path::new(exe), off, Some(kind)),
         ["code-strings", exe, from, to] => code::strings(Path::new(exe), from, to, None),
         ["code-strings", exe, from, to, n] => code::strings(Path::new(exe), from, to, Some(n)),
         ["elf-words", exe, at] => code::words(Path::new(exe), at, None),

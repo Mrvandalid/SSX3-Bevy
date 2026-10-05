@@ -17,6 +17,7 @@ Add an entry with any new stand-in, and delete it with the change that removes i
 | Terrain lighting | Lightmaps combined as `0.5·R + sky·A`, tuned by eye (`docs/formats/world.md` §8) | The renderer's combination, unread | Read the terrain draw and its VU1 program |
 | The reset's fade | White, following the reset's progress | The game's own fade, times and blend unread | Read state 9's fade and the screen fade |
 | The reset's ground search | From 2 m above the path point | A segment up from 70 m below | Port the game's segment |
+| Riders' update order | Each rider is stepped whole, one after another (`race.rs`) | Each phase (smoothing, physics, contacts, effects…) runs for every rider before the next (`riders_tick`, `docs/code/main.md`) | Follow the phases (Phase B), then step them in the game's order |
 | The HUD | The viewer's own readouts (speed, standings, trick level, `[autopilot]`) | The game's HUD | Phase C |
 
 ## Tools only

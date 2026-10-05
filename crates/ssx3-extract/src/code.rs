@@ -335,7 +335,7 @@ impl Catalogue {
         for line in text.lines() {
             let cells: Vec<&str> = line.split('|').map(str::trim).collect();
             let first = cells.get(1).copied().unwrap_or("");
-            if line.starts_with("| `0x") && cells.len() >= 4 {
+            if line.starts_with("| `0x") && cells.len() >= 5 {
                 let addrs = hex_numbers(first);
                 if file_stem == "README" && addrs.len() == 2 && first.contains('–') {
                     cat.ranges.push((addrs[0], addrs[1], cells[2].to_string()));
@@ -550,6 +550,37 @@ pub fn refs(exe: &Path, at: &str) -> Result {
     println!("{} references to {a:#08x}", lines.len());
     for l in lines.iter().take(60) {
         println!("  {l}");
+    }
+    Ok(())
+}
+
+/// `code-field <SLES_516.97> <offset> [loads|stores]`: the loads and stores
+/// with that offset from any base register (a struct field: who writes
+/// `Rider+0x2C8`), by function; both kinds by default.
+pub fn field(exe: &Path, offset: &str, kind: Option<&str>) -> Result {
+    let code = Code::load(exe)?;
+    let map = Map::build(&code);
+    let cat = Catalogue::load(Path::new("docs/code")).unwrap_or_default();
+    let off = i32::try_from(parse_addr(offset)?)?;
+    let (loads, stores) = match kind {
+        Some("loads") => (true, false),
+        Some("stores") => (false, true),
+        _ => (true, true),
+    };
+    let mut by_fn: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    for (pc, w) in code.pcs() {
+        let o = op(w);
+        let is_load = matches!(o, 0x1A | 0x1B | 0x1E | 0x20..=0x27 | 0x31 | 0x36 | 0x37);
+        let is_store = matches!(o, 0x1F | 0x28..=0x2F | 0x39 | 0x3E | 0x3F);
+        if imm(w) == off && ((loads && is_load) || (stores && is_store))
+            && let Some(f) = map.containing(pc)
+        {
+            by_fn.entry(f).or_default().push(format!("{pc:#08x} {}", if is_store { "store" } else { "load" }));
+        }
+    }
+    println!("{} functions use offset {off:#x}", by_fn.len());
+    for (f, sites) in by_fn.iter().take(60) {
+        println!("{}: {}", describe(&map, &cat, *f), sites.join(", "));
     }
     Ok(())
 }

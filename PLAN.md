@@ -45,7 +45,7 @@ So the strategy has four parts: classify every function, read all the game code 
 
 ## 3. What we have (2026-10-06)
 
-**The disc.** The target is the retail European PAL release, `PS2_ISO_Release/extracted/SSX 3.iso` (3.3 GB): boot file `SLES_516.97` (3.9 MB, entry `0x00100008`), copied to `ghidra/` for Ghidra. Community RAM addresses refer to the US `SLUS_207.72` and don't line up with it. Time is measured in seconds or in the game's logic ticks, never in display frames (PAL shows 50 a second). The *Review Only Alpha 2* (`PS2_ISO_Alpha/`, 8 Sep 2003) is kept for comparison.
+**The disc.** The target is the retail European PAL release, `PS2_ISO_Release/extracted/SSX 3.iso` (3.3 GB): boot file `SLES_516.97` (3.9 MB, entry `0x00100008`), copied to `ghidra/` for Ghidra. Community RAM addresses refer to the US `SLUS_207.72` and don't line up with it. Time is measured in seconds or in the game's logic ticks, never in display frames (PAL shows 50 a second). The logic ticks at exactly 60 Hz on PAL too: a hardware timer drives it, not the display (`docs/code/main.md`). The *Review Only Alpha 2* (`PS2_ISO_Alpha/`, 8 Sep 2003) is kept for comparison.
 
 **Assets under `DATA/`** (full listing in `docs/formats/retail-listing.txt`, status per format in `docs/formats/_known.md`):
 
@@ -129,7 +129,7 @@ The first cut is done: environment, extraction, the mountain, riders and riding 
 ### Phase A: Map the executable (weeks)
 - ~~Write the coverage map tool (`ssx3-extract code-map`) and the ELF scans it needs: call targets, pointer tables, gp references.~~ Done 2026-10-06: 13,138 functions, their callers and callees, joined to `docs/code/`; spot checks against Ghidra agree on starts and ends.
 - ~~Label the libraries. Sony's code and the C runtime are linked in blocks, and their strings and shapes give them away. Label the engine's generic code the same way.~~ Done 2026-10-06, as areas (`docs/code/README.md`, *Areas*): 33 runs of addresses, from the riding code to Sony's libraries, by the strings they use and what's catalogued in them; bounds to 16 KB, to be sharpened as the code is read.
-- Find and document the top of the program:
+- Find and document the top of the program (started 2026-10-06, `docs/code/main.md`: start-up, the 60 Hz timer, the main loop, the modes, the GameModule's and the riders' tick orders):
   - `entry` and the main loop;
   - the frame update and its order;
   - the game's mode machine (boot, front end, race, results);

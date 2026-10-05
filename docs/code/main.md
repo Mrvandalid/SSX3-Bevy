@@ -1,0 +1,138 @@
+# The program's top: start-up, the 60 Hz tick, the main loop, the modes
+
+From `entry` down to the riders' tick (PLAN.md Phase A, 2026-10-06). The order of the GameModule's tick and the riders' tick is read; most functions they call are not yet (marked so in the table).
+
+## Start-up
+
+`entry` (`0x100008`) is the C start-up: it clears `.sbss` and `.bss` (`0x4A4600`–`0x53EB15`), sets up the main thread and the heap (syscalls 0x3C, 0x3D), runs the library's init (`0x42BF00`), then `main(argc, argv)` (`0x31AA48`) and exit (`0x42C2E8`).
+
+`main` runs the static constructors (`0x40F880`), the system's init (`0x31A878`, which starts the 60 Hz timer, below), allocates the platform object, `PS2ExecutionMan` (0x142C0 bytes; base constructor `0x317180`, vtable `0x48D4D8`), and runs the game manager on it (`game_run`, `0x316A88`). The game manager is a global (gp+0x2AF4, `0x4A5564`).
+
+## The 60 Hz tick
+
+**The game's logic ticks at exactly 60 Hz on PAL as on NTSC: a hardware timer drives it, not the display.**
+
+- **The timer** (`timer_install`, `0x3E46D8`, EA's thread library; the system's init calls it with 60): Timer 1 (`RCNT1`) counts the bus clock (147.456 MHz) through a prescaler (/1, /16 or /256 by the rate) to a target of clock / rate, rounded; at 60 Hz, /256 and 9,600 counts. Its interrupt (`timer_interrupt`, `0x3E49A0`) re-arms the target by the period (`0x4509E0`) and calls up to eight callbacks (the list at `0x4509A8`, added by `timer_add_callback`, `0x3E4640`).
+- **The platform's start** (`exec_start`, `0x31A1D8`, its vtable `+0x14`): semaphores, two threads (`0x31A728` at the main thread's priority + 1, `exec_timer_thread` `0x31A6D0` at − 1), and the callback `exec_timer_signal` (`0x31A698`), which signals the semaphore `+0x4034` on each interrupt (unless `+0x4038` is set). The high-priority thread wakes on it and calls `game_timer_tick` (`0x317070`, through `0x317228`).
+- **`game_timer_tick`**: the manager's `+0x18` counts the interrupts; its accumulator `+0x28` gains the step `+0x24` (1.0); for each whole unit crossed, the manager's `+0x3C` (`game_sample_input`, `0x227FA0`) samples the input devices into the pad cache (`padcache_sample`, `0x326650`); then the platform's `+0x2C`.
+- **The pad cache** (`PadCache`, 0x2EFC bytes, `padcache_new` `0x3264F0`): a ring of 30 slots of 400 bytes (100 for each of up to four devices: `+0x2EE8` their count, `+0x2EEC` the devices), `+0x2EE0` the read index, `+0x2EE4` the write index. `padcache_take` (`0x326610`) moves the read index to the next sample, or says there is none; `padcache_drop` (`0x326728`) skips to the newest and returns how many waited.
+
+So a logic tick is one sample in the pad cache: 60 a second, whatever the display shows. The display waits on its own semaphore (`exec_wait_frame`, below).
+
+## The game manager and the main loop
+
+The base class (`0x3169F8`, vtable `0x48D558`, abstract: its `+0x1C`–`+0x3C` are the pure-virtual stub `0x411120`) and SSX's (`ssx_game_manager_new` `0x226878`, vtable `0x47D418`: `+0x1C` init `0x226948`, `+0x24` shutdown `0x228008`, `+0x2C` reset `0x227EB0`, `+0x34` tick due `0x227EE0`, `+0x3C` sample `0x227FA0`, `+0x0C` destroy `0x2437C8`).
+
+| Field | |
+|---|---|
+| `+0x00`, `+0x04` | the current mode, the next |
+| `+0x08` | the platform object |
+| `+0x10` | the tick rate, 60 |
+| `+0x18`, `+0x1C` | timer interrupts counted, ticks run |
+| `+0x20` | the most ticks run in one frame, 12 |
+| `+0x24`, `+0x28` | the step per interrupt (1.0), its accumulator |
+| `+0x2C`, `+0x30` | ticks per drawn frame, smoothed; the smoothing (0.9, gp−0x2F04) |
+| `+0x34` | the draw policy: 0 draw after a frame with a tick, 1 only after two (the GameModule sets it, below) |
+| `+0x38` | the switch's fade (`0x317258`, `0x3172C8`, `0x317328`) |
+| `+0x58` | the switch phase: 0 running, 1 loading the next mode, 2 switching, 3 quitting |
+| `+0x5C` | the vtable |
+| `+0x60` | which front end to build (1: the full one) |
+| `+0x7C`, `+0x80`, `+0x84` | the FEModule (full, small), the GameModule |
+| `+0xA8`, `+0xAC` | the two players' input maps (`InputPad`, 0x2A4 bytes) |
+
+**`game_run`** (`0x316A88`): stores the platform and the rate (60), calls the platform's `+0x14` (`exec_start`) with it, then init (`+0x1C`, with argc and argv: the pad cache, the graphics manager, the input maps, the first mode). A boot loop runs until the platform's `+0x54` reports ready: the VU0 context back (`+0x5C`), a yield (`0x3E5510`), the VU0 context saved (`+0x64`), the frame wait (`+0x24`). Then the next mode becomes current and enters (its `+0x2C`), and `main_loop` runs. After it, shutdown (`+0x24`), the platform's `+0x1C`, and the platform destroyed.
+
+**`main_loop`** (`0x316C28`) starts with the manager's reset (`+0x2C`: the samples waiting dropped). Each pass:
+1. The VU0 context, a yield, the context saved.
+2. The switch, by phase. In phase 0 with a next mode set: the fade starts (10.0), the platform loads the next mode (`+0x4C`), and the phase moves to 1. In phase 1, once the platform's `+0x54` says the load is done, the phase moves to 2. In phase 2, once the current mode's `+0x24` lets it go: it leaves (`+0x1C`) and is destroyed, the next becomes current and enters (`+0x2C`), the manager resets, and the phase returns to 0. Phase 3 leaves and destroys the mode, then returns.
+3. **The ticks:** while the manager's `+0x34` says a sample waits, it counts the tick. Past 12 in one frame, it resets (dropping the rest) and stops. Otherwise `+0x1C` gains one and the current mode's `+0x34` runs: **the mode's tick**.
+4. **The draw** (the mode's `+0x3C`), by the policy: policy 0 draws after one tick or more, policy 1 after two or more. When it draws, the frame's tick count feeds the smoothed rate.
+5. The frame wait (the platform's `+0x24`, `exec_wait_frame` `0x31A520`: a semaphore, then the VU0 context).
+
+**The tick test** (`game_tick_due`, `0x227EE0`): with the pad cache and a sample taken, it runs the network's step (`0x2554F8`, online), the replay's (`0x266610`, playing back), and maps both pads' inputs for the tick (`0x320D60` on the input maps, from `0x326768` and `0x326790`).
+
+## The modes
+
+A mode's vtable: `+0x0C` destroy, `+0x14` load, `+0x1C` leave, `+0x24` may leave, `+0x2C` enter, `+0x34` tick, `+0x3C` draw. `game_set_next_mode` (`0x316C20`) stores the next; its 18 callers, by the object each allocates first (its allocation tag):
+
+| Where | Next mode |
+|---|---|
+| `0x226948` (init) | `PreStartScreen` (`0x232318`): the first |
+| `0x232338` | `InitLoadScreen` |
+| `0x2324C0` | `StartScreen` |
+| `0x232940` | `FELoad` |
+| `0x228280` | `FEModule`: the full front end (0xB5AE0 bytes, `0x1A1D20`) when the manager's `+0x60` is set, else a small one (0x238 bytes, `0x17F828`) |
+| `0x17B550`, `0x17DB88`, `0x18FB28`, `0x1A0868`, `0x1A16F8`, `0x212550`, `0x263A18` (front-end states) | `cPreGameLoadScreen`, `cPreFELoadScreen` |
+| `0x230478` | `PreGameLoadScreen`, `PreFELoad` |
+| `0x232868` | `cGameLoadScreen` |
+| `0x228220` | `GameModule` (0x22C bytes, `gamemodule_new` `0x22E958`, vtable `0x47CB60`) |
+
+So the game runs PreStartScreen, InitLoadScreen, StartScreen, then the front end's load and the front end; a race goes through its loading screens to the GameModule, and back through PreFELoad. Each transition's condition isn't read yet.
+
+## The GameModule
+
+Its vtable: `+0x0C` destroy `0x243710`, `+0x14` load `0x22EBB8`, `+0x1C` leave `0x22FA88`, `+0x24` may leave `0x230E88`, `+0x2C` enter `0x230040`, `+0x34` tick `0x2306A8`, `+0x3C` draw `0x22AFF8`, `+0x44` `0x231338`, `+0x4C` `0x2314C0`. Its constructor builds a dozen embedded state objects (vtables `0x47CBB8`–`0x47D0E0`, ids 3–11), not yet read.
+
+**Its tick** (`gamemodule_tick`, `0x2306A8`), in order, as read; most callees are not followed yet:
+1. **The draw policy.** With two players or more it is 1 (draw every second tick). With one, it is 1 when the measured load (`0x2EE128(6)`) exceeds `0x49D8B4`.
+2. The online step (`0x256BB0`), the input recorder (`0x278640`), `0x231D08`.
+3. **Streaming:** while the world streams in, the race waits (`0x22E910`, `0x3A6478`, `0x22E830`, `0x22D8C8`).
+4. **Pause and overlays:** the game-state word (`0x4A23D0`, with a history at `0x5360E8` indexed by `0x4A23D4`), overlay requests (`0x20AB98` with an id: 0x1D, 0x1E, 0x22), their sounds.
+5. **The world, in groups.** The object manager at `0x4A5388` updates its objects group by group (`0x354A60(manager, group)`): groups 5 and 3 (unless state flag 4), then 1 (unless flag 2), 5, 6, and `0x354AF0(1)`. Then the race world's object at `+0x0C`, through its `+0xCC` vtable `+0x1C`. Then group 2 (unless flag 0x10) and 3, the scripts (`0x308F98` on `+0x30`), the crowd (`crowd_tick`, `+0x38`), `0x343B90` (`+0x3C`), `0x3576C0` (`+0x40`), `0x354760(1)`. Group 4 runs always.
+6. For each player, `0x2B7570` (the world triggers for its view).
+7. Each rider's controller: `Rider+0x6C0` vtable `+0x9C`.
+8. Online (`0x3F3E88`), the front end's async manager (`0x1A3A28`), the overlays (`0x1E14A0`, `0x1F31D0`).
+
+## The riders' tick
+
+`riders_tick` (`0x128AF0`, in a vtable at `0x4580A4`; probably the race world's call in step 5 above) first runs `0x12BB20`, `0x113C20` and `0x10F560`. It then gathers the riders: the players at `+0x40` (count `+0x7C`), the AI at `+0x48` (`+0x80`, when `+0x14`) and others at `+0x5C` (`+0x84`, when `+0x8C`). In split screen (`+0x88`) the players come first, in an order set by the camera.
+
+**Each phase runs for every rider before the next phase starts:**
+1. `0x120F20`, `0x121068`, `0x1210B0`.
+2. `rider_smooth_values` (`0x1211F8`).
+3. The physics (`0x1216E0` → `rider_physics_step`).
+4. `0x121700`, `0x121728`, `0x121750`, `0x1217F8`.
+5. `rider_step_touch_and_tick`, `0x1218D0`, `0x121950`.
+6. Each rider's effects: eleven objects at `Rider+0x3B0` … `+0xD20`, stepped by functions in the effects area (`0x2D4930`–`0x2F6240`).
+7. `0x120E88`.
+
+Paused (gp−0x6A0 bit 0), only `0x120ED8` runs for each rider. Then `world_activate` (`0x101B60`), `0x1013A8`, and the tick count at `+0x08`.
+
+The port (`ssx3_ride::race`) steps each rider whole, one after another; the game's order means every rider's physics sees the others before their own physics, and every contact sees all riders moved. Phase B follows each phase.
+
+## Functions
+
+| Address | Name | Status | What it does |
+|---|---|---|---|
+| `0x100008` | `entry` | read | The C start-up (above). |
+| `0x31AA48` | `main` | read | Static constructors, the system's init, the platform object, `game_run`. |
+| `0x31A878` | `system_init` | skim | Calls `timer_install(60)` among other set-up. |
+| `0x3E46D8` | `timer_install` | read | Timer 1 at a rate in Hz (default 100), its interrupt handler. EA's library. |
+| `0x3E49A0` | `timer_interrupt` | read | Re-arms Timer 1, calls the eight callbacks. |
+| `0x3E4640` | `timer_add_callback` | read | Adds a callback to the timer's list, once. |
+| `0x31A1D8` | `exec_start` | read | The platform's semaphores, threads and timer callback. |
+| `0x31A698` | `exec_timer_signal` | read | The timer callback: signals the tick semaphore. |
+| `0x31A6D0` | `exec_timer_thread` | read | Waits on it, calls `game_timer_tick`. |
+| `0x317228` | — | read | `game_timer_tick(the manager)`. |
+| `0x31A520` | `exec_wait_frame` | read | The frame's semaphore, between the VU0 context's save and restore. |
+| `0x31A4A0`, `0x31A4E0` | — | read | The VU0 context restored, saved (`0x31A0E8`, `0x31A030`). |
+| `0x317070` | `game_timer_tick` | read | The accumulator; one input sample per whole step. |
+| `0x3169F8` | — | read | The game manager's base constructor. |
+| `0x226878` | `ssx_game_manager_new` | read | SSX's game manager. |
+| `0x226948` | `ssx_game_init` | read | The pad cache, the graphics manager, the input maps, the load indicator, the first mode, the front end's async manager. |
+| `0x316A88` | `game_run` | read | Above. |
+| `0x316C28` | `main_loop` | read | Above. |
+| `0x316C20` | `game_set_next_mode` | read | The next mode. |
+| `0x227EE0` | `game_tick_due` | read | A sample waiting: the network, the replay, the input maps. |
+| `0x227EB0` | `game_ticks_reset` | read | `padcache_drop`. |
+| `0x227FA0` | `game_sample_input` | read | `padcache_sample`. |
+| `0x3264F0` | `padcache_new` | skim | The pad cache. |
+| `0x326610` | `padcache_take` | read | The next sample, if any. |
+| `0x326728` | `padcache_drop` | read | Skips to the newest sample. |
+| `0x326650` | `padcache_sample` | read | Each device's state into the ring's next slot. |
+| `0x228220` | `game_new_gamemodule` | read | The GameModule as the next mode. |
+| `0x228280` | `game_new_femodule` | read | The FEModule (full or small) as the next mode. |
+| `0x22E958` | `gamemodule_new` | skim | Its fields and a dozen state objects. |
+| `0x2306A8` | `gamemodule_tick` | read | Above (the order; callees not followed). |
+| `0x128AF0` | `riders_tick` | read | Above (the order; most phases not followed). |
+| `0x1216E0` | — | read | `rider_physics_step(rider)`. |

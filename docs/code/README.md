@@ -9,6 +9,7 @@ A catalogue of what the executable does, read in Ghidra (PLAN.md §5): one entry
 **Tools** (`ssx3-extract`, run from the repository's root): `code-map <exe> extracted/code-map.csv` writes every function found (its area, status, subsystem and name from these files, callers, callees, how many pointers take it, whether the port cites it) and a summary (`extracted/code-map.md`); `code-calls <exe> <address>` the function holding an address, its callers and callees; `code-refs <exe> <address>` what refers to an address (calls, jumps, data words, `lui` pairs, gp-relative accesses, which Ghidra misses); `code-strings <exe> <from> <to>` the strings each function in a range refers to; `elf-words <exe> <address> [count]` words in the image.
 
 **Files:**
+- [main.md](main.md): the program's top: start-up, the 60 Hz tick, the main loop, the modes, the GameModule's tick, the riders' tick.
 - [anim.md](anim.md): the animation system (controllers, layers, blending, the anim database).
 - [rider.md](rider.md): the rider object: setup, per-frame update, pose, IK.
 - [tricks.md](tricks.md): tricks, their scoring and the meter; the control map.
@@ -69,53 +70,52 @@ The executable is linked a module at a time, so subsystems lie in runs of addres
 
 ## Coverage
 
-`code-map` on 2026-10-06 (regenerate it after reading; the full list with the most-called unread functions is `extracted/code-map.md`): 13,138 functions; 567 cited in the port's sources.
+`code-map` on 2026-10-06 (regenerate it after reading; the full list with the most-called unread functions is `extracted/code-map.md`): 567 cited in the port's sources.
 
 | Status | Functions |
 |---|---|
-| library | 2009 |
-| mentioned | 204 |
-| read | 775 |
-| skim | 26 |
+| library | 1998 |
+| mentioned | 309 |
+| read | 804 |
+| skim | 29 |
 | to read | 2 |
-| unread | 10122 |
+| unread | 9996 |
 
 | Area | From | Functions | Read or skimmed | Mentioned |
 |---|---|---|---|---|
-| riding | `0x100008` | 666 | 275 | 34 |
-| backend | `0x140680` | 620 | 21 | 13 |
-| camera | `0x15c298` | 407 | 70 | 6 |
-| world-setup | `0x178030` | 86 | 3 | 1 |
-| ui-screens | `0x180010` | 2055 | 0 | 1 |
-| ui-screens2 | `0x200260` | 203 | 0 | 0 |
-| luno | `0x220108` | 167 | 16 | 5 |
-| gameflow | `0x22c068` | 268 | 7 | 1 |
-| saves | `0x23c1b0` | 254 | 0 | 0 |
-| debug | `0x248338` | 148 | 0 | 0 |
-| network | `0x254290` | 411 | 0 | 0 |
-| paths-input | `0x268030` | 231 | 10 | 4 |
-| data | `0x270020` | 393 | 0 | 0 |
-| audio | `0x280118` | 905 | 85 | 34 |
-| worldpainter | `0x2b40b0` | 525 | 0 | 0 |
-| tools | `0x2c8070` | 171 | 0 | 0 |
-| slides | `0x2d00f8` | 177 | 33 | 8 |
-| effects | `0x2dc4d8` | 328 | 0 | 1 |
-| scripts | `0x2f8008` | 285 | 60 | 20 |
-| models-anim | `0x30c0b8` | 163 | 34 | 6 |
-| system | `0x317030` | 154 | 3 | 4 |
-| splines | `0x31ce30` | 67 | 6 | 0 |
-| input-config | `0x320000` | 113 | 6 | 2 |
-| collision | `0x328128` | 121 | 23 | 10 |
-| script-objects | `0x340438` | 829 | 105 | 42 |
-| render | `0x364080` | 235 | 31 | 3 |
+| riding | `0x100008` | 666 | 278 | 48 |
+| backend | `0x140680` | 620 | 21 | 14 |
+| camera | `0x15c298` | 407 | 70 | 7 |
+| world-setup | `0x178030` | 86 | 3 | 4 |
+| ui-screens | `0x180010` | 2055 | 0 | 9 |
+| ui-screens2 | `0x200260` | 203 | 0 | 3 |
+| luno | `0x220108` | 167 | 23 | 8 |
+| gameflow | `0x22c068` | 268 | 9 | 18 |
+| saves | `0x23c1b0` | 254 | 0 | 3 |
+| debug | `0x248338` | 148 | 0 | 1 |
+| network | `0x254290` | 411 | 0 | 5 |
+| paths-input | `0x268030` | 231 | 10 | 5 |
+| data | `0x270020` | 393 | 0 | 2 |
+| audio | `0x280118` | 905 | 85 | 35 |
+| worldpainter | `0x2b40b0` | 525 | 0 | 2 |
+| tools | `0x2c8070` | 171 | 0 | 1 |
+| slides | `0x2d00f8` | 177 | 33 | 10 |
+| effects | `0x2dc4d8` | 328 | 0 | 4 |
+| scripts | `0x2f8008` | 285 | 60 | 22 |
+| models-anim | `0x30c0b8` | 163 | 37 | 6 |
+| system | `0x317030` | 154 | 13 | 10 |
+| splines | `0x31ce30` | 67 | 6 | 1 |
+| input-config | `0x320000` | 113 | 10 | 6 |
+| collision | `0x328128` | 121 | 23 | 11 |
+| script-objects | `0x340438` | 829 | 105 | 48 |
+| render | `0x364080` | 235 | 31 | 4 |
 | render-world | `0x380058` | 196 | 4 | 3 |
-| ui | `0x394108` | 354 | 0 | 0 |
-| streaming | `0x3a42f8` | 325 | 4 | 4 |
-| movies | `0x3b0048` | 87 | 0 | 0 |
-| audio-low | `0x3b4090` | 183 | 4 | 1 |
-| library: EA | `0x3c00b4` | 1129 | 1 | 0 |
-| library: Sony | `0x3fd708` | 882 | 0 | 1 |
-
+| ui | `0x394108` | 354 | 0 | 1 |
+| streaming | `0x3a42f8` | 325 | 4 | 6 |
+| movies | `0x3b0048` | 87 | 0 | 1 |
+| audio-low | `0x3b4090` | 183 | 4 | 2 |
+| library: EA | `0x3c00b4` | 1129 | 4 | 3 |
+| library: Sony | `0x3fd708` | 882 | 0 | 6 |
 
 ## Conventions
 
