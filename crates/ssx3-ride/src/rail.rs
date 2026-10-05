@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use glam::{Vec2, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 use ssx3_formats::world::{World, names};
 
 /// Spacing of the polyline samples (cm).
@@ -40,6 +40,8 @@ pub struct Rail {
     pub points: Vec<Vec3>,
     /// Distance along the rail at each point (cm).
     pub dist: Vec<f32>,
+    /// The spline it came from (location, id), if one.
+    pub spline: Option<(u8, u32)>,
 }
 
 impl Rail {
@@ -48,7 +50,7 @@ impl Rail {
         for i in 1..points.len() {
             dist[i] = dist[i - 1] + points[i].distance(points[i - 1]);
         }
-        Rail { name, location, points, dist }
+        Rail { name, location, points, dist, spline: None }
     }
 
     pub fn length(&self) -> f32 {
@@ -88,6 +90,9 @@ pub struct RailHit {
 pub struct Rails {
     pub rails: Vec<Rail>,
     grid: HashMap<(i32, i32), Vec<(u32, u32)>>,
+    /// Rails a script moves (a RailModifier): left out of the grid, with
+    /// their points where the spline put them.
+    moving: HashMap<usize, Vec<Vec3>>,
 }
 
 impl Rails {
@@ -104,7 +109,35 @@ impl Rails {
                 }
             }
         }
-        Rails { rails, grid }
+        Rails { rails, grid, moving: HashMap::new() }
+    }
+
+    /// Makes a spline's rail one a script moves (a RailModifier): the rail
+    /// already made of it, or a new one from `points`. Returns its index.
+    pub fn attach(&mut self, spline: (u8, u32), name: &str, points: Vec<Vec3>) -> usize {
+        let k = match self.rails.iter().position(|r| r.spline == Some(spline)) {
+            Some(k) => k,
+            None => {
+                let mut r = Rail::new(name.to_string(), spline.0, points);
+                r.spline = Some(spline);
+                self.rails.push(r);
+                self.rails.len() - 1
+            }
+        };
+        self.moving.entry(k).or_insert_with(|| self.rails[k].points.clone());
+        k
+    }
+
+    /// Moves an attached rail: `to_now` from where its spline put it.
+    pub fn move_rail(&mut self, k: usize, to_now: Mat4) {
+        if let Some(built) = self.moving.get(&k) {
+            self.rails[k].points = built.iter().map(|p| to_now.transform_point3(*p)).collect();
+        }
+    }
+
+    /// The attached rail made of a spline, if one.
+    pub fn attached(&self, spline: (u8, u32)) -> Option<usize> {
+        self.moving.keys().copied().find(|&k| self.rails[k].spline == Some(spline))
     }
 
     /// The nearest rail point within `radius` of `p`.
@@ -114,19 +147,30 @@ impl Rails {
         for x in lo.0..=hi.0 {
             for y in lo.1..=hi.1 {
                 for &(r, i) in self.grid.get(&(x, y)).into_iter().flatten() {
-                    let rail = &self.rails[r as usize];
-                    let (a, b) = (rail.points[i as usize], rail.points[i as usize + 1]);
-                    let ab = b - a;
-                    let t = if ab.length_squared() > 0.0 { ((p - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
-                    let q = a + ab * t;
-                    let d = q.distance(p);
-                    if d <= radius && best.is_none_or(|h| d < h.dist) {
-                        best = Some(RailHit { rail: r as usize, s: rail.dist[i as usize] + ab.length() * t, point: q, dist: d });
+                    if !self.moving.contains_key(&(r as usize)) {
+                        self.segment_hit(r as usize, i as usize, p, radius, &mut best);
                     }
                 }
             }
         }
+        for &r in self.moving.keys() {
+            for i in 0..self.rails[r].points.len().saturating_sub(1) {
+                self.segment_hit(r, i, p, radius, &mut best);
+            }
+        }
         best
+    }
+
+    fn segment_hit(&self, r: usize, i: usize, p: Vec3, radius: f32, best: &mut Option<RailHit>) {
+        let rail = &self.rails[r];
+        let (a, b) = (rail.points[i], rail.points[i + 1]);
+        let ab = b - a;
+        let t = if ab.length_squared() > 0.0 { ((p - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
+        let q = a + ab * t;
+        let d = q.distance(p);
+        if d <= radius && best.is_none_or(|h| d < h.dist) {
+            *best = Some(RailHit { rail: r, s: rail.dist[i] + ab.length() * t, point: q, dist: d });
+        }
     }
 }
 
@@ -151,16 +195,26 @@ pub fn from_world_by(w: &World, names: &names::Names, keep: fn(&str) -> bool) ->
             if !keep(name) {
                 return None;
             }
-            let mut points = Vec::new();
-            for seg in &s.segments {
-                let n = (seg.length / STEP).ceil().max(1.0) as usize;
-                let first = usize::from(!points.is_empty());
-                points.extend((first..=n).map(|k| Vec3::from(seg.eval(k as f32 / n as f32))));
-            }
-            (points.len() >= 2).then(|| Rail::new(name.to_string(), *location, points))
+            let points = sample(s);
+            (points.len() >= 2).then(|| {
+                let mut r = Rail::new(name.to_string(), *location, points);
+                r.spline = Some((*location, *rid));
+                r
+            })
         })
         .collect();
     Rails::new(rails)
+}
+
+/// A spline as rail points, every [`STEP`] cm along each segment.
+pub fn sample(s: &ssx3_formats::world::spline::Spline) -> Vec<Vec3> {
+    let mut points = Vec::new();
+    for seg in &s.segments {
+        let n = (seg.length / STEP).ceil().max(1.0) as usize;
+        let first = usize::from(!points.is_empty());
+        points.extend((first..=n).map(|k| Vec3::from(seg.eval(k as f32 / n as f32))));
+    }
+    points
 }
 
 #[cfg(test)]

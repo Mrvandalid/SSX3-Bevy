@@ -14,7 +14,8 @@
 //! 21 UVScrollModifier (its textures scroll), 13 MeshAnim (its objects fly
 //! apart), 1 Debounce (touches ignored for a while), 44 (the current
 //! instance), 52 (whether an instance has an object), 58 (unhide), 61 (the
-//! current instance's id), 87 (an object's touch delay),
+//! current instance's id), 87 (an object's touch delay), 48 RailModifier
+//! (a spline made a rail that moves with the object),
 //! 42, 43 and 108 (the game mode tests), 40 (mission state: none), 2 with
 //! parameter 1 = 1 (the instance's object released); 0 Object
 //! makes a scripting wrapper with no visible effect, and the sound natives
@@ -510,6 +511,9 @@ pub struct Runtime {
     pub spline_movers: HashMap<u32, SplineMover>,
     pub mesh_anims: HashMap<u32, MeshAnim>,
     pub debounces: HashMap<u32, Debounce>,
+    /// Each instance's RailModifiers: the splines (this location's ids)
+    /// made rails that move with its object.
+    pub rail_mods: HashMap<u32, Vec<u32>>,
     /// The animated models of the location's instances, to pose them.
     pub anim_models: HashMap<ObjectId, std::sync::Arc<AnimModel>>,
     /// Ticks until an Object's or AnimObject's instance takes a touch again
@@ -576,6 +580,7 @@ impl Runtime {
             mesh_anims: HashMap::new(),
             debounces: HashMap::new(),
             anim_models: HashMap::new(),
+            rail_mods: HashMap::new(),
             cooldowns: HashMap::new(),
             objects: HashMap::new(),
             unported: HashMap::new(),
@@ -734,6 +739,18 @@ impl Runtime {
         Some(objects.iter().map(|o| base * *o).collect())
     }
 
+    /// An instance's objects where it was placed (game space, its scale in).
+    pub fn rest_poses(&self, id: u32) -> Option<Vec<Mat4>> {
+        let info = &self.instances[*self.index.get(&id)?];
+        let m = Mat4::from_cols_array_2d(&info.matrix);
+        Some(info.objects.iter().map(|o| m * *o).collect())
+    }
+
+    /// A spline of the location, by id.
+    pub fn spline(&self, id: u32) -> Option<&Spline> {
+        self.splines.get(&id)
+    }
+
     /// An instance's pieces while its MeshAnim runs ([`MeshAnim::matrices`]).
     pub fn pieces(&self, instance: u32) -> Option<Vec<Mat4>> {
         self.mesh_anims.get(&instance).filter(|m| m.flying()).map(MeshAnim::matrices)
@@ -802,6 +819,7 @@ impl Runtime {
         self.mesh_anims.remove(&id);
         self.debounces.remove(&id);
         self.cooldowns.remove(&id);
+        self.rail_mods.remove(&id);
     }
 
     /// A rider touched `id` (event 2: `rider_step_touch_and_tick`, `0x121818`,
@@ -1202,6 +1220,25 @@ impl Host for Runtime {
             52 => {
                 let has = self.target(args).is_some_and(|id| self.objects.contains_key(&id) || self.debounces.contains_key(&id));
                 return Value::Int(i32::from(has));
+            }
+            // RailModifier (`0x2FEEF0` → `0x355900`, `0x35B1D0`; defaults
+            // `0x4FB428`): 1 a spline (required), 2 (kept at `+0x34`, not
+            // read). On an object that takes modifiers and hasn't one for
+            // that spline (`0x352EE0`), the spline's segments go into the
+            // rail grid, moving with the object.
+            48 => {
+                let p = params(&[Value::Int(-1), Value::Int(-1), Value::Int(-1)], args);
+                let spline_id = i(&p, 1);
+                if spline_id != -1
+                    && let Some(id) = self.target(args)
+                    && self.modifiable(id)
+                {
+                    let (loc, rid) = object_id(spline_id as u32);
+                    let list = self.rail_mods.entry(id).or_default();
+                    if loc == self.location && !list.contains(&rid) {
+                        list.push(rid);
+                    }
+                }
             }
             // The touch delay (`0x304B60` → `0x355350`): an object that
             // takes modifiers waits parameter 1 seconds (1) before its next

@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use glam::Vec3;
+use glam::{Mat4, Vec3};
 use ssx3_formats::world::{World, model::ObjectId};
 use ssx3_script::world::Runtime;
 
@@ -58,6 +58,28 @@ impl Scripts {
             world.clear_pose(*id);
         }
         self.posed = posed;
+        // RailModifiers: each spline a rail that follows its instance's
+        // root object.
+        for (l, rt) in &self.runtimes {
+            for (id, splines) in &rt.rail_mods {
+                let (Some(rest), now) = (rt.rest_poses(*id).and_then(|p| p.first().copied()), rt.poses(*id).and_then(|p| p.first().copied())) else { continue };
+                let to_now = now.map_or(Mat4::IDENTITY, |m| m * rest.inverse());
+                for rid in splines {
+                    let k = match world.rails.attached((*l, *rid)) {
+                        Some(k) => k,
+                        None => {
+                            let Some(s) = rt.spline(*rid) else { continue };
+                            let points = crate::rail::sample(s);
+                            if points.len() < 2 {
+                                continue;
+                            }
+                            world.rails.attach((*l, *rid), &format!("spline {l}:{rid}"), points)
+                        }
+                    };
+                    world.rails.move_rail(k, to_now);
+                }
+            }
+        }
         let now: HashSet<ObjectId> = self.runtimes.iter().flat_map(|(l, rt)| rt.collision_off().map(move |id| (*l, id))).collect();
         for id in now.difference(&self.off) {
             world.set_off(*id, true);
