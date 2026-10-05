@@ -24,7 +24,7 @@ impl Plugin for WorldPlugin {
             .init_gizmo_group::<crate::rider::SkeletonGizmos>()
             .add_systems(Startup, (load, configure_gizmos, crate::rider::configure_skeleton_gizmos))
             .add_systems(FixedUpdate, step_scripts)
-            .add_systems(Update, (toggle_lines, draw_lines, screenshot, apply_scripts, hide_scripted, scroll_textures, crate::rider::toggle_skeleton, crate::rider::draw_skeleton, crate::rider::animate));
+            .add_systems(Update, (toggle_lines, draw_lines, screenshot, apply_scripts, hide_scripted, shatter, scroll_textures, crate::rider::toggle_skeleton, crate::rider::draw_skeleton, crate::rider::animate));
     }
 }
 
@@ -321,6 +321,8 @@ fn spawn_models(
     let (axes, axes_inv) = (axes(), axes().inverse());
     let mut built: HashMap<world::model::ObjectId, ModelPieces> = HashMap::new();
     let mut by_object: HashMap<world::model::ObjectId, Vec<ModelPieces>> = HashMap::new();
+    // The model object each static piece belongs to.
+    let mut piece_objects: HashMap<world::model::ObjectId, Vec<usize>> = HashMap::new();
     let mut material_cache: HashMap<(i16, u16), Handle<StandardMaterial>> = HashMap::new();
     let (mut spawned, mut parts) = (0, 0);
     for (_, inst) in &w.instances {
@@ -358,6 +360,7 @@ fn spawn_models(
             parts += objects.iter().map(Vec::len).sum::<usize>();
             continue;
         }
+        let mut objects_of = Vec::new();
         let pieces = built.entry(inst.model).or_insert_with(|| {
             let mut out = Vec::new();
             for (k, obj) in model.objects.iter().enumerate() {
@@ -409,18 +412,25 @@ fn spawn_models(
                         })
                         .clone();
                     out.push((meshes.add(mesh), material));
+                    objects_of.push(k);
                 }
             }
             out
         });
+        if !objects_of.is_empty() {
+            piece_objects.insert(inst.model, objects_of);
+        }
         if pieces.is_empty() {
             continue;
         }
         let transform = Transform::from_matrix(axes * game_matrix(&inst.matrix) * axes_inv);
         let mut e = commands.spawn((transform, Visibility::default(), ScriptInstance { location: inst.id.0, id: inst.id.1, model: inst.model, scale: inst.scale }));
+        let objects_of = piece_objects.get(&inst.model);
         e.with_children(|c| {
-            for (mesh, material) in pieces.iter() {
-                c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone())));
+            for (n, (mesh, material)) in pieces.iter().enumerate() {
+                let object = objects_of.and_then(|o| o.get(n)).copied().unwrap_or(0);
+                let from_model = ssx3_script::world::object_to_model(model, object).inverse();
+                c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()), Piece { object, from_model }));
             }
         });
         spawned += 1;
@@ -501,6 +511,15 @@ pub struct ScriptInstance {
     pub model: world::model::ObjectId,
     /// Its scale (`+0x84`), kept when a modifier sets its matrix.
     pub scale: f32,
+}
+
+/// A mesh of a static instance (in model space) and the model object it
+/// belongs to, with that object's matrix out of model space: placed on its
+/// own while the instance's MeshAnim runs.
+#[derive(Component)]
+struct Piece {
+    object: usize,
+    from_model: Mat4,
 }
 
 /// An object of an animated model's instance, moved by its track.
@@ -608,10 +627,32 @@ fn step_scripts(scripts: Option<ResMut<WorldScripts>>, ride: Option<Res<crate::r
 fn hide_scripted(scripts: Option<Res<WorldScripts>>, mut instances: Query<(&ScriptInstance, &mut Visibility)>) {
     let Some(scripts) = scripts else { return };
     for (inst, mut v) in &mut instances {
-        let shown = scripts.scripts.runtimes.get(&inst.location).and_then(|rt| rt.objects.get(&inst.id)).is_none_or(|k| k.collides());
+        let rt = scripts.scripts.runtimes.get(&inst.location);
+        let shown = rt.and_then(|rt| rt.objects.get(&inst.id)).is_none_or(|k| k.collides()) || rt.is_some_and(|rt| rt.mesh_anims.get(&inst.id).is_some_and(|m| m.flying()));
         let want = if shown { Visibility::Inherited } else { Visibility::Hidden };
         if *v != want {
             *v = want;
+        }
+    }
+}
+
+/// A MeshAnim's pieces (`ssx3_script::world::MeshAnim`): each mesh of the
+/// instance where its object's piece is.
+fn shatter(scripts: Option<Res<WorldScripts>>, mut instances: Query<(&ScriptInstance, &mut Transform, &Children), Without<Piece>>, mut pieces: Query<(&Piece, &mut Transform), Without<ScriptInstance>>) {
+    let Some(scripts) = scripts else { return };
+    if scripts.scripts.runtimes.values().all(|rt| !rt.mesh_anims.values().any(|m| m.flying())) {
+        return;
+    }
+    let (axes, axes_inv) = (axes(), axes().inverse());
+    for (inst, mut t, children) in &mut instances {
+        let Some(list) = scripts.scripts.runtimes.get(&inst.location).and_then(|rt| rt.pieces(inst.id)) else { continue };
+        *t = Transform::IDENTITY;
+        for c in children {
+            if let Ok((p, mut ct)) = pieces.get_mut(*c)
+                && let Some(m) = list.get(p.object)
+            {
+                *ct = Transform::from_matrix(axes * *m * p.from_model * axes_inv);
+            }
         }
     }
 }

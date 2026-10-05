@@ -11,7 +11,8 @@
 //! Ported natives: 0 Object, 3 AnimObject (an instance's model animation,
 //! its time here), 19 SplineModifier (an instance along a spline), 20
 //! MultiSplineModifier (copies of an instance run along a spline), 29 Hide,
-//! 21 UVScrollModifier (its textures scroll),
+//! 21 UVScrollModifier (its textures scroll), 13 MeshAnim (its objects fly
+//! apart),
 //! 42, 43 and 108 (the game mode tests), 40 (mission state: none), 2 with
 //! parameter 1 = 1 (the instance's object released); 0 Object
 //! makes a scripting wrapper with no visible effect, and the sound natives
@@ -20,7 +21,7 @@
 
 use std::collections::HashMap;
 
-use glam::{Mat4, Vec3};
+use glam::{Mat3, Mat4, Quat, Vec3};
 use ssx3_formats::world::World;
 use ssx3_formats::world::model::{Model, ObjectId};
 use ssx3_formats::world::script::{Scripts, object_id};
@@ -41,6 +42,10 @@ pub struct InstanceInfo {
     pub bounds: (Vec3, Vec3),
     pub anim_length: f32,
     pub anim_start: f32,
+    /// Its scale (`+0x84`; in [`InstanceInfo::matrix`] too).
+    pub scale: f32,
+    /// Its model's objects into model space ([`object_to_model`]).
+    pub objects: Vec<Mat4>,
 }
 
 /// A model object's matrix into model space: its own, then each parent's.
@@ -87,7 +92,8 @@ pub fn instance_infos(w: &World, location: u8) -> Vec<InstanceInfo> {
             let corners = (0..8).map(|c| m.transform_point3(Vec3::new([lo.x, hi.x][c & 1], [lo.y, hi.y][c >> 1 & 1], [lo.z, hi.z][c >> 2])));
             let bounds = corners.fold((Vec3::MAX, Vec3::MIN), |(a, b), p| (a.min(p), b.max(p)));
             let anim_start = model.objects.iter().find_map(|o| o.track.as_ref()).map_or(0.0, |t| t.start());
-            Some(InstanceInfo { id: inst.id.1, matrix: inst.matrix, bounds, anim_length: model.anim_length, anim_start })
+            let objects = (0..model.objects.len()).map(|k| object_to_model(model, k)).collect();
+            Some(InstanceInfo { id: inst.id.1, matrix: inst.matrix, bounds, anim_length: model.anim_length, anim_start, scale: inst.scale, objects })
         })
         .collect()
 }
@@ -275,6 +281,8 @@ pub enum ObjectKind {
     Hide,
     DeadNode,
     RestoreNode,
+    /// 0xB (native 13).
+    MeshAnim,
 }
 
 impl ObjectKind {
@@ -287,6 +295,67 @@ impl ObjectKind {
     /// RestoreNode clear its flags 0x60 (and 2, probably the drawing).
     pub fn collides(self) -> bool {
         matches!(self, ObjectKind::Object | ObjectKind::AnimObject)
+    }
+}
+
+/// A MeshAnim (native 13: `0x2FCD18`, built by `0x351608` and `0x351CF8`,
+/// ticked by `0x351FC8`): the instance's objects fly apart. Each piece
+/// starts at its object's world matrix with a random axis to turn about, at
+/// 0.5–1 × the spin, and a velocity per tick of (±vx u, ±vy u, vz u) / 60
+/// plus the added velocity × the tick (u random in 0–1 each, the signs
+/// random, up always up). Each tick it turns (`q ⊗ dq`), moves by its
+/// velocity, and the velocity's z drops by gravity × 980 × the tick, cm/s
+/// added to cm per tick as the game does (with the default 0.1, about 6 g).
+/// When the time runs out the object ends (vtable `+0x114`, not read; the
+/// port leaves the instance hidden).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeshAnim {
+    /// Seconds left.
+    pub time: f32,
+    pub gravity: f32,
+    pub scale: f32,
+    pub pieces: Vec<Piece>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Piece {
+    pub pos: Vec3,
+    pub rot: Quat,
+    axis: Vec3,
+    /// Radians a tick.
+    rate: f32,
+    /// Centimetres a tick.
+    vel: Vec3,
+}
+
+impl MeshAnim {
+    pub fn tick(&mut self) {
+        if self.time <= 0.0 {
+            return;
+        }
+        self.time -= TICK;
+        if self.time <= 0.0 {
+            return;
+        }
+        for p in &mut self.pieces {
+            let (s, c) = (p.rate * 0.5).sin_cos();
+            p.rot = (p.rot * Quat::from_xyzw(p.axis.x * s, p.axis.y * s, p.axis.z * s, c)).normalize();
+        }
+        for p in &mut self.pieces {
+            p.pos += p.vel;
+            p.vel.z += self.gravity * -980.0 * TICK;
+        }
+    }
+
+    /// Whether the pieces still fly.
+    pub fn flying(&self) -> bool {
+        self.time > 0.0
+    }
+
+    /// Each piece's matrix (column vectors, game space): its place, its
+    /// turn, the instance's scale.
+    pub fn matrices(&self) -> Vec<Mat4> {
+        self.pieces.iter().map(|p| Mat4::from_scale_rotation_translation(Vec3::splat(self.scale), p.rot, p.pos)).collect()
     }
 }
 
@@ -379,6 +448,7 @@ pub struct Runtime {
     pub splines_moving: HashMap<u32, MultiSpline>,
     pub uv_scrolls: HashMap<u32, UvScroll>,
     pub spline_movers: HashMap<u32, SplineMover>,
+    pub mesh_anims: HashMap<u32, MeshAnim>,
     /// Each instance's world object.
     pub objects: HashMap<u32, ObjectKind>,
     /// Calls to natives not ported yet, by index.
@@ -428,6 +498,7 @@ impl Runtime {
             splines_moving: HashMap::new(),
             uv_scrolls: HashMap::new(),
             spline_movers: HashMap::new(),
+            mesh_anims: HashMap::new(),
             objects: HashMap::new(),
             unported: HashMap::new(),
             modes: [0, 1, 0],
@@ -487,6 +558,14 @@ impl Runtime {
         for m in self.spline_movers.values_mut() {
             m.tick();
         }
+        for m in self.mesh_anims.values_mut() {
+            m.tick();
+        }
+    }
+
+    /// An instance's pieces while its MeshAnim runs ([`MeshAnim::matrices`]).
+    pub fn pieces(&self, instance: u32) -> Option<Vec<Mat4>> {
+        self.mesh_anims.get(&instance).filter(|m| m.flying()).map(MeshAnim::matrices)
     }
 
     /// An instance's matrix on its SplineModifier, if it has one.
@@ -549,6 +628,7 @@ impl Runtime {
         self.splines_moving.remove(&id);
         self.spline_movers.remove(&id);
         self.uv_scrolls.remove(&id);
+        self.mesh_anims.remove(&id);
     }
 
     /// A rider touched `id` (event 2: `rider_step_touch_and_tick`, `0x121818`,
@@ -843,6 +923,69 @@ impl Host for Runtime {
                         }
                         _ => {}
                     }
+                }
+            }
+            // MeshAnim (`0x2FCD18`; defaults `0x4FAFE8`): 1 (0; read by
+            // the drawing?), 2 the gravity (0.1), 3 the wind's share (1; the
+            // wind, the manager's `+0x294`, isn't read), 4 the time (2 s),
+            // 5–7 the velocity's spread (600, 300, 600 cm/s), 8–10 a
+            // velocity added (0), 11 the spin (360°/s), 12 (−1), 13 and 14
+            // another instance's object to start the pieces from (not
+            // ported). Not over a DeadNode; one already running goes on.
+            13 => {
+                let p = params(
+                    &[
+                        Value::Int(-1),
+                        Value::Int(0),
+                        Value::Float(0.1),
+                        Value::Float(1.0),
+                        Value::Float(2.0),
+                        Value::Float(600.0),
+                        Value::Float(300.0),
+                        Value::Float(600.0),
+                        Value::Float(0.0),
+                        Value::Float(0.0),
+                        Value::Float(0.0),
+                        Value::Float(360.0),
+                        Value::Float(-1.0),
+                    ],
+                    args,
+                );
+                if let Some(id) = self.target(args)
+                    && let Some(&k) = self.index.get(&id)
+                    && !matches!(self.objects.get(&id), Some(ObjectKind::DeadNode | ObjectKind::MeshAnim))
+                {
+                    let info = &self.instances[k];
+                    let (m, scale, objects) = (Mat4::from_cols_array_2d(&info.matrix), info.scale, info.objects.clone());
+                    let spin = f(&p, 11).to_radians() * TICK;
+                    let (spread, added) = (Vec3::new(f(&p, 5), f(&p, 6), f(&p, 7)), Vec3::new(f(&p, 8), f(&p, 9), f(&p, 10)));
+                    let mut pieces: Vec<Piece> = objects
+                        .iter()
+                        .map(|o| {
+                            let w = m * *o;
+                            let r = Mat3::from_mat4(w);
+                            let r = Mat3::from_cols(r.x_axis.normalize_or_zero(), r.y_axis.normalize_or_zero(), r.z_axis.normalize_or_zero());
+                            Piece { pos: w.w_axis.truncate(), rot: Quat::from_mat3(&r).normalize(), axis: Vec3::Z, rate: 0.0, vel: Vec3::ZERO }
+                        })
+                        .collect();
+                    for piece in &mut pieces {
+                        piece.rate = spin * (self.random(0.0, 1.0) * 0.5 + 0.5);
+                        let axis = Vec3::new(self.random(-1.0, 1.0), self.random(-1.0, 1.0), self.random(-1.0, 1.0));
+                        piece.axis = axis.normalize_or(Vec3::Z);
+                    }
+                    for piece in &mut pieces {
+                        let mut v = [0.0; 3];
+                        for (a, x) in v.iter_mut().enumerate() {
+                            *x = spread[a] * self.random(0.0, 1.0) * TICK;
+                            if a < 2 && self.random(0.0, 1.0) < 0.5 {
+                                *x = -*x;
+                            }
+                        }
+                        piece.vel = added * TICK + Vec3::from(v);
+                    }
+                    self.release(id);
+                    self.objects.insert(id, ObjectKind::MeshAnim);
+                    self.mesh_anims.insert(id, MeshAnim { time: f(&p, 4), gravity: f(&p, 2), scale, pieces });
                 }
             }
             // Sounds: nothing yet.

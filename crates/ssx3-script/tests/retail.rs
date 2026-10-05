@@ -58,21 +58,8 @@ fn retail_location_8_scripts_run() {
 
     // Running it: near the cable car, its event 1 gives it an AnimObject
     // (its sway, 2.667 s) and three copies along spline 6 at 35 km/h.
-    use ssx3_script::world::{InstanceInfo, Runtime};
-    let instances = w
-        .instances
-        .iter()
-        .filter(|(l, _)| *l == 8)
-        .map(|(_, inst)| {
-            let model = &w.models[&inst.model];
-            let at = glam::Vec3::new(inst.matrix[3][0], inst.matrix[3][1], inst.matrix[3][2]);
-            let start = model.objects.iter().find_map(|o| o.track.as_ref()).map_or(0.0, |t| t.start());
-            InstanceInfo { id: inst.id.1, matrix: inst.matrix, bounds: (at, at), anim_length: model.anim_length, anim_start: start }
-        })
-        .collect();
-    let splines = w.splines.iter().filter(|(l, _, _)| *l == 8).map(|(_, rid, s)| (*rid, s.clone())).collect();
-    let mut rt = Runtime::new(8, s.clone(), instances, splines);
-    rt.start();
+    use ssx3_script::world::Runtime;
+    let mut rt = Runtime::from_world(&w, 8).unwrap();
     rt.step(&[glam::Vec3::new(-139_919.0, 13_165.0, -230_501.0)]);
     let anim = rt.anims[&1592];
     assert!((anim.end - 8.0 / 3.0).abs() < 1e-4 && (anim.rate - 1.0 / 60.0).abs() < 1e-6 && anim.mode == 1);
@@ -92,4 +79,33 @@ fn retail_location_8_scripts_run() {
     let before = rt.anims.len();
     rt.fire("StartgateOpen");
     assert_eq!(rt.anims.len(), before + 12);
+
+    // Touching the hub's info sign (instance 22, event 2): it goes
+    // (RestoreNode: hidden, no collision) and its broken copy, instance
+    // 1175, flies apart (MeshAnim: up 700 cm/s more) for 2 s.
+    use ssx3_script::world::ObjectKind;
+    rt.touch(22);
+    assert_eq!((rt.objects.get(&22), rt.objects.get(&1175)), (Some(&ObjectKind::RestoreNode), Some(&ObjectKind::MeshAnim)));
+    assert_eq!(rt.collision_off().filter(|&i| i == 22 || i == 1175).count(), 2);
+    let start = rt.pieces(1175).unwrap();
+    assert!(!start.is_empty());
+    // Up at 700 cm/s and more, against 6 g (the game's 0.1 × 980 cm/s
+    // added each tick to a speed per tick): five ticks on every piece is
+    // higher, half a second on every one has fallen below its start.
+    for _ in 0..5 {
+        rt.step(&[]);
+    }
+    let up = rt.pieces(1175).unwrap();
+    assert!(up.iter().zip(&start).all(|(a, b)| a.w_axis.z > b.w_axis.z));
+    for _ in 0..25 {
+        rt.step(&[]);
+    }
+    let down = rt.pieces(1175).unwrap();
+    assert!(down.iter().zip(&start).all(|(a, b)| a.w_axis.z < b.w_axis.z));
+    for _ in 0..100 {
+        rt.step(&[]);
+    }
+    assert!(rt.pieces(1175).is_none(), "over after 2 s");
+    rt.touch(22);
+    assert_eq!(rt.objects.get(&1175), Some(&ObjectKind::MeshAnim), "a hidden sign takes no touches");
 }
