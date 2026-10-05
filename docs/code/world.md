@@ -28,3 +28,8 @@ The cable cars run along a spline as a MultiSplineModifier makes them, swaying b
 | `0x285FD0` | — | read | The world's sound banks. |
 | `0x28AEA8` | — | read | The sound object. |
 | `0x2986D0` | — | read | The wall-hit sound. |
+| `0x3A6838` | — | read | A SphereTree block's tree for object k (`+ k × 0x140`). |
+| `0x3279E0` | `spheretree_test` | read | The rider's sphere tree against an instance's (`docs/formats/world.md` §9, type 3). |
+| `0x32C878` | `spheretree_node_test` | read | One node, recursively: overlap, the children by mask, a leaf's contact. |
+| `0x32D9F0` | `spheretree_masks` | read | A tree's child masks, unpacked into a cache (`0x32B0E8`). |
+| `0x32F118` | — | read | The rider's collision query (vtable `0x48DF00`; `+0x34` the sphere-tree test `0x32F4F8`). |
