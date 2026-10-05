@@ -97,6 +97,8 @@ pub struct Racer {
     last_reset: (f32, u32),
     /// The race time and progress a 10 s window began at.
     window: (f32, f32),
+    /// The AI's stick at the gate, chosen every 20 ticks (`+0xDF0`).
+    gate_stick: f32,
     /// Where a reset under way places it: the race line's progress (cm)
     /// for the port's own resets, else its path where it is.
     reset_at: Option<f32>,
@@ -140,7 +142,7 @@ impl Race {
             let (pos, dir) = course.starts.get(k).copied().unwrap_or_else(|| (course.line.at(0.0), course.line.direction(0.0)));
             let board = Board::spawn_below(world, pos, dir, 50.0);
             let control = if player && k == 0 { Control::Player } else { Control::Ai(Box::new(Brain::new(&course.ai, &board, k as u32))) };
-            racers.push(Racer { board, control, progress: 0.0, finished: None, resets: 0, tricks: Tricks::default(), slow: 0.0, lost: 0.0, last_reset: (f32::NEG_INFINITY, 0), reset_at: None, window: (0.0, 0.0) });
+            racers.push(Racer { board, control, progress: 0.0, finished: None, resets: 0, tricks: Tricks::default(), slow: 0.0, lost: 0.0, last_reset: (f32::NEG_INFINITY, 0), reset_at: None, window: (0.0, 0.0), gate_stick: 0.0 });
         }
         Race { course, tuning, trick_tuning: TrickTuning::default(), racers, clock: -countdown, rival_character: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rng: 0x2545_F491 }
     }
@@ -153,9 +155,32 @@ impl Race {
         let was_counting = self.clock < 0.0;
         self.clock += DT;
         if self.clock < 0.0 {
-            // At the gate the riders rock on the stick (the AI's at rest).
-            for r in &mut self.racers {
-                let stick = if matches!(r.control, Control::Player) { player.tuck - player.brake } else { 0.0 };
+            // At the gate the riders rock on the stick. The AI's (`0x10B790`,
+            // by its grid slot k and the ticks t to the start): slots 1 and 2
+            // pull back from 72 ticks out, and slots 1–3 push forward from
+            // 33 − 10 (k − 1) out; otherwise every 20 ticks a random stick
+            // (the game's random × 0.01 × 31 wraps to a random 6-bit value).
+            let t = -self.clock * 60.0;
+            let wiggle = (t.round() as i64).rem_euclid(20) == 0;
+            for (k, r) in self.racers.iter_mut().enumerate() {
+                let stick = match r.control {
+                    Control::Player => player.tuck - player.brake,
+                    Control::Ai(_) => {
+                        let slot = k as f32;
+                        if k <= 3 && t < 33.0 - (slot - 1.0) * 10.0 {
+                            1.0
+                        } else if k <= 2 && t < 72.0 {
+                            -1.0
+                        } else {
+                            if wiggle {
+                                self.rng = self.rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                                let field = ((self.rng >> 17) & 0x3F) as i32;
+                                r.gate_stick = (if field >= 32 { field - 64 } else { field }) as f32 / 31.0;
+                            }
+                            r.gate_stick
+                        }
+                    }
+                };
                 r.board.gate_wait(stick, DT);
             }
             return ev;
