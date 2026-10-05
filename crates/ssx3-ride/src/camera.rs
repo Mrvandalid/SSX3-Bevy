@@ -919,6 +919,7 @@ pub struct Camera {
     /// `+0x3C`: the stall's SPOKE asked for.
     stalled: bool,
     clearance: Clearance,
+    shake: Shake,
     /// The blend: the camera, its look-at, the field of view (the horizontal
     /// half-angle; [`vertical_fov`]); and the camera as drawn, lifted clear
     /// of the ground.
@@ -936,6 +937,7 @@ impl Camera {
             flags: 0,
             stalled: false,
             clearance: Clearance { lift: 0.0, normal: Vec3::Z },
+            shake: Shake::default(),
             eye: Vec3::ZERO,
             look: Vec3::ZERO,
             fov: 0.0,
@@ -1042,6 +1044,7 @@ impl Camera {
         }
         self.blend();
         self.view = self.clearance.apply(self.eye, self.look, world);
+        self.shake.step(t, self.view, &mut self.look);
     }
 
     /// `0x15E6D8`: the camera and look-at averaged by the smoothed weights,
@@ -1065,6 +1068,110 @@ impl Camera {
             }
         }
         (self.eye, self.look, self.fov) = (eye, look, fov);
+    }
+}
+
+/// The boost shake's rows by level (`0x4C4DE0`): the period's base and
+/// spread (s) and the size; levels 1–3 by the boost.
+const SHAKE: [[f32; 3]; 4] = [[0.05, 0.01, 0.4], [0.02, 0.0137, 0.07], [0.02, 0.0137, 0.08], [0.02, 0.0137, 0.09]];
+
+/// The boost shake (`0x15E4D0`, started by `0x165720`, run by `0x1659A8`):
+/// the look-at wanders, on each axis from one random offset to the next
+/// over a random period (smoothstepped). The level (`+0x450`), shaking last
+/// tick (`+0x2EC`), the fade after (`+0x2B4`), and per axis the period, the
+/// offset aimed at and the one before, and the time (`+0x254`…`+0x280`; a
+/// second, finer layer at `+0x284`… never advances its time, so it stays
+/// at 0). The game's random numbers (`0x317518`) are its own; these are a
+/// xorshift's.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Shake {
+    level: usize,
+    was: bool,
+    fade: f32,
+    period: [f32; 3],
+    target: [f32; 3],
+    prev: [f32; 3],
+    time: [f32; 3],
+    seed: u32,
+}
+
+impl Shake {
+    /// A random number in [0, 1).
+    fn random(&mut self) -> f32 {
+        let mut x = if self.seed == 0 { 0x2545_f491 } else { self.seed };
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.seed = x;
+        (x >> 8) as f32 / (1u32 << 24) as f32
+    }
+
+    /// A random offset within ±`size` (± 1.6 `size` up and down).
+    fn offset(&mut self, axis: usize, size: f32) -> f32 {
+        let s = if axis == 2 { size * 1.6 } else { size };
+        -s + 2.0 * s * self.random()
+    }
+
+    /// A tick, after the ground clearance: boosting past 0.1, at level 3
+    /// past 0.7, 2 past 0.4, else 1, with a size by the speed (none at
+    /// 60 km/h, all from 120 km/h). The look-at moves 15 × the offset (or
+    /// a tenth of the distance × it within 1.5 m); after the boost it fades
+    /// over 2 s.
+    fn step(&mut self, t: &Target, eye: Vec3, look: &mut Vec3) {
+        let (mut on, mut size) = (false, 0.0);
+        if t.boost > 0.1 {
+            let f = ((t.vel.length() * 0.036 - 60.0) / 60.0).clamp(0.0, 1.0);
+            self.level = if t.boost > 0.7 {
+                3
+            } else if t.boost > 0.4 {
+                2
+            } else {
+                1
+            };
+            (on, size) = (true, f * SHAKE[self.level][2]);
+        }
+        let [base, spread, _] = SHAKE[self.level];
+        if on && !self.was {
+            for i in 0..3 {
+                self.period[i] = base + spread * self.random();
+            }
+            for i in 0..3 {
+                self.target[i] = self.offset(i, size);
+            }
+            (self.prev, self.time, self.fade) = ([0.0; 3], [0.0; 3], 0.0);
+        }
+        if !on {
+            if self.was {
+                self.fade = 2.0;
+            }
+        } else {
+            self.fade = 0.0;
+        }
+        self.was = on;
+        if self.fade > 0.0 {
+            self.fade = (self.fade - 1.0 / 60.0).max(0.0);
+        }
+        let k = if self.fade > 0.0 { self.fade * 0.5 } else { 1.0 };
+        if !on && self.fade <= 0.0 {
+            return;
+        }
+        let mut o = Vec3::ZERO;
+        for i in 0..3 {
+            self.time[i] += 1.0 / 60.0;
+        }
+        for i in 0..3 {
+            if self.period[i] < self.time[i] {
+                self.prev[i] = self.target[i];
+                self.period[i] = base + spread * self.random();
+                self.time[i] -= self.period[i];
+                self.target[i] = self.offset(i, size);
+            }
+            let w = if self.time[i] < 0.0 { 0.0 } else { ease((self.time[i] / self.period[i]).min(1.0)) };
+            o[i] = w * self.target[i] + (1.0 - w) * self.prev[i];
+        }
+        let d = look.distance(eye);
+        let s = if self.level >= 1 && d <= 150.0 { d * 0.1 } else { 15.0 };
+        *look += o * (k * s);
     }
 }
 
@@ -1451,6 +1558,24 @@ mod tests {
         (t.mode, t.vel, t.prev_normal, t.landing) = (Mode::Ground, Vec3::X * 1000.0, Vec3::Z, None);
         ride(&mut t, &mut c, &w, 120);
         assert!(c.eye.x < t.hips.x - 200.0, "{:?} {:?}", c.eye, t.hips);
+    }
+
+    /// Boosting at 150 km/h the look-at jitters by a centimetre or two.
+    #[test]
+    fn boosting_shakes_the_look_at() {
+        let w = flat_world();
+        let (mut a, mut b) = (riding(Vec3::ZERO, 4166.7), riding(Vec3::ZERO, 4166.7));
+        a.boost = 1.0;
+        let (mut ca, mut cb) = (Camera::new(MID, &a), Camera::new(MID, &b));
+        let mut most: f32 = 0.0;
+        for _ in 0..120 {
+            ride(&mut a, &mut ca, &w, 1);
+            ride(&mut b, &mut cb, &w, 1);
+            // The boost moves the chase camera too: compare across.
+            let (la, lb) = (ca.look - a.hips, cb.look - b.hips);
+            most = most.max((la.y - lb.y).abs());
+        }
+        assert!(most > 0.1 && most <= 0.09 * 15.0 + 1e-3, "{most}");
     }
 
     #[test]
