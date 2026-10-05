@@ -45,8 +45,6 @@ pub struct Tuning {
     /// The rider's body for walls: a sphere this big, centred this high above the board (cm).
     pub body_radius: f32,
     pub body_height: f32,
-    /// Share of the into-wall speed bounced back.
-    pub wall_bounce: f32,
 }
 
 impl Default for Tuning {
@@ -66,7 +64,6 @@ impl Default for Tuning {
             land_min_nz: 0.35,
             body_radius: 35.0,
             body_height: 90.0,
-            wall_bounce: 0.1,
             // Rails: guesses.
         }
     }
@@ -1796,13 +1793,22 @@ impl Board {
         for _ in 0..3 {
             world.overlap_sphere(target + up * t.body_height, t.body_radius, &mut contacts);
             let Some(c) = contacts.iter().find(|c| c.normal.dot(up) < 0.5) else { break };
-            target += c.normal * c.depth;
-            let into = self.vel.dot(c.normal);
+            // The game's body collision (`0x13F488` on the ground, `0x13AA48`
+            // in the air): on the ground a wall leaning over is taken square
+            // to the ground; pushed out by 1.1 × the depth, the speed into it
+            // replaced by a bounce of max(5% of it, 27.8 cm/s).
+            let mut n = c.normal;
+            let lean = n.dot(self.normal);
+            if self.grounded && (-0.9999..0.0).contains(&lean) {
+                n = (n - self.normal * lean).normalize_or(n);
+            }
+            target += n * (c.depth * 1.1);
+            let into = self.vel.dot(n);
             if into < 0.0 {
-                self.vel -= c.normal * into * (1.0 + t.wall_bounce);
+                self.vel += n * (-into + (-into * 0.05).max(27.777_8));
                 if -into > ev.wall.unwrap_or(0.0) {
                     ev.wall = Some(-into);
-                    ev.wall_normal = c.normal;
+                    ev.wall_normal = n;
                     ev.wall_height = t.body_height - t.body_radius * c.normal.dot(up);
                     ev.wall_landable = c.normal.z >= t.land_min_nz;
                 }
