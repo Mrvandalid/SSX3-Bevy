@@ -161,6 +161,12 @@ pub struct Board {
     /// The boost (`Rider+0x2FC`): 0, or the strength picked from the meter
     /// when the button went down ([`boost_strength`]), held while it stays down.
     pub boost: f32,
+    /// A speed boost's and a trick boost's time left (s; `Rider+0x2E8`,
+    /// `+0x2EC`), from the world's boost pads (native 27). Counted down by
+    /// `rider_meter_tick` (`0x1200D0`): the first always, the second while
+    /// over a tick or off the ground.
+    pub speed_boost: f32,
+    pub trick_boost: f32,
     /// The surface type under the board (see [`crate::collide::Tri::surface`]).
     pub surface: u16,
     /// The rail being ground, if any; the board counts as grounded on it.
@@ -527,6 +533,8 @@ impl Board {
             cap: surface::cap_target(surface::surface(0), 0.0, 0),
             skating: false,
             boost: 0.0,
+            speed_boost: 0.0,
+            trick_boost: 0.0,
             surface: 0,
             rail: None,
             goofy: false,
@@ -750,6 +758,7 @@ impl Board {
         self.leave_rail();
         (self.crash, self.stall, self.gate, self.fight, self.wobble) = (None, None, None, None, None);
         (self.boost, self.charge, self.falling) = (0.0, 0.0, false);
+        (self.speed_boost, self.trick_boost) = (0.0, 0.0);
         self.reset = Some(Reset { kind, progress: 0.0 });
     }
 
@@ -842,6 +851,11 @@ impl Board {
     /// A step: while crashed, the crash state and the tumble; otherwise riding.
     /// The jump button is the recover button while down.
     pub fn step(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
+        // The boost pads' timers (`rider_meter_tick`).
+        self.speed_boost = (self.speed_boost - dt).max(0.0);
+        if self.trick_boost > 1.0 / 60.0 || !self.grounded {
+            self.trick_boost = (self.trick_boost - dt).max(0.0);
+        }
         // The reset (state 9, `0x12F398`): its progress goes to 1 by 0.025 a
         // tick (× the time scale): past 0.5 (the 20th tick) the rider is
         // placed on its path; at 1 (the 41st) it falls (state 4, physics
@@ -1186,8 +1200,14 @@ impl Board {
             let gap = (su.push_speed / KMH - v0.length()).min(1111.11);
             let slope = if (11..=13).contains(&self.surface) { n.z.abs() } else { 1.0 };
             let skate = if gap > 0.0 { along.max(if self.skating { 0.2001 } else { 0.0 }) * gap * slope } else { 0.0 };
-            // The boost's thrust, only while riding nearly straight (|lean| < 0.08).
-            let thrust = 0.169971 * self.boost * (0.08 - self.lean.value.abs()).max(0.0) * (2350.0 + 1052.77 * fwd.z.max(0.0));
+            // The boost's thrust, only while riding nearly straight (|lean|
+            // < 0.08); a speed boost pushes at least 5.5 × how near the
+            // board heads to its push direction (`ground_push`).
+            let mut drive = 0.169971 * self.boost;
+            if self.speed_boost > 0.0 {
+                drive = drive.max(along * 5.5);
+            }
+            let thrust = drive * (0.08 - self.lean.value.abs()).max(0.0) * (2350.0 + 1052.77 * fwd.z.max(0.0));
             let push = if w == 0.0 { su.push_gain * (skate + thrust) + self.crouch.value * 56.413 } else { 0.0 };
 
             // The side grip (`ground_side_grip`): against the side slip, when the lean opposes it.
@@ -1929,6 +1949,26 @@ mod tests {
         let m = (v / 1666.67).min(1.0);
         let soft = 1.0 / (1.0 + 0.319414 * STAT);
         v * surface::surface(0).friction.at(v * KMH) * (soft * (1.0 - m) + m)
+    }
+
+    /// A speed boost (a pad's, `Rider+0x2E8`) pushes on flat snow with no
+    /// button held, heading along the push direction, and runs out.
+    #[test]
+    fn a_speed_boost_pushes_until_it_runs_out() {
+        let (w, t) = (slope(0.0), Tuning::default());
+        let run = |boost: f32| {
+            let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+            b.vel = Vec3::X * 1500.0;
+            b.line_dir = Some(Vec3::X);
+            b.speed_boost = boost;
+            for _ in 0..60 {
+                b.step(&Input::default(), &w, &t, DT);
+            }
+            (b.vel.length(), b.speed_boost)
+        };
+        let ((plain, _), (boosted, left)) = (run(0.0), run(5.0));
+        assert!(boosted > plain + 100.0, "{plain} → {boosted}");
+        assert!((left - 4.0).abs() < 0.02, "{left}");
     }
 
     /// A reset (state 9): still for 19 ticks, placed on the 20th 2 m over

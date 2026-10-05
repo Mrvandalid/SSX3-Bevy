@@ -840,7 +840,7 @@ impl Tricks {
         let (landing_in, stance) = (board.landing.map(|at| at - board.air_time), board.stance());
         self.grab_step(grab_index(input.grabs), input.tweak, board.character);
         let before = self.rotation.piece;
-        let controls = AirControls { spin: digital(input.spin), flip: digital(input.flip), adjust: input.adjust };
+        let controls = AirControls { spin: digital(input.spin), flip: digital(input.flip), adjust: input.adjust, boosted: board.trick_boost > 0.0 };
         let before = if self.rotation.step(&controls, self.anim.is_some(), dt) {
             // A new rotation (`trick_air_start`): the jump so far goes into
             // the history, with any named combination's bonus, and with
@@ -1415,12 +1415,18 @@ impl Tricks {
     }
 
     /// Takes meter for a step of boost (`rider_boost`; none at trick level
-    /// 10); false (no boost) when it's empty.
+    /// 10, nor while a speed boost runs, `Rider+0x2E8`); false (no boost)
+    /// when it's empty.
     pub fn boost(&mut self, t: &TrickTuning, dt: f32) -> bool {
+        self.boost_free(t, dt, false)
+    }
+
+    /// [`Tricks::boost`], free while `speed_boost` (a pad's) runs.
+    pub fn boost_free(&mut self, t: &TrickTuning, dt: f32, speed_boost: bool) -> bool {
         if self.meter <= 0.0 {
             return false;
         }
-        if self.level <= 9 {
+        if self.level <= 9 && !speed_boost {
             self.meter = (self.meter - t.boost_drain * dt).max(0.0);
         }
         true

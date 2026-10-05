@@ -118,6 +118,7 @@ fn run_race(world: &mut collide::CollisionWorld, scripts: &mut ssx3_ride::script
         for (k, src) in &ev.touches {
             scripts.touch_by(*src, *k, false);
         }
+        scripts.apply_effects(&mut race);
         // The riders' weight on the scripts' rails, then activation around
         // rider 0, as around the player.
         scripts.rail_weights(world, race.racers.iter().filter_map(|r| r.board.rail.map(|g| (g.rail, g.s))));

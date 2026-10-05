@@ -65,6 +65,9 @@ pub struct AirControls {
     pub spin: f32,
     pub flip: f32,
     pub adjust: [f32; 2],
+    /// A trick boost runs (`Rider+0x2EC`): the rates doubled (× 1.99975,
+    /// `state_air_input`) and the times halved (× 0.50006, `0x135CB0`).
+    pub boosted: bool,
 }
 
 /// The air state's rotation; arrays are [spin, flip], angles in radians.
@@ -87,6 +90,8 @@ pub struct Rotation {
     /// (`Rider+0x2DC`, `+0x2E0`).
     speed: [f32; 2],
     pub rate: [f32; 2],
+    /// Its last step's trick boost ([`AirControls::boosted`]).
+    boosted: bool,
     /// How long each direction has been held, and how long since the D-pad
     /// was let go (`+0x48`, `+0x4C`, `+0x54`).
     held: [f32; 2],
@@ -172,12 +177,13 @@ impl Rotation {
     /// halved while `Rider+0x2EC` runs).
     pub fn times(&self) -> [(f32, f32); 2] {
         let fast = STAT * 0.500259 + 1.0;
+        let boost = if self.boosted { 0.500_062_5 } else { 1.0 };
         [(0, PI), (1, TAU)].map(|(i, step)| {
             let mut left = (self.angle[i] - self.target[i]).abs();
             if left > step {
                 left -= step;
             }
-            (left / self.speed[i] / fast, step / self.speed[i] / fast)
+            (left / self.speed[i] / fast * boost, step / self.speed[i] / fast * boost)
         })
     }
 
@@ -339,7 +345,11 @@ impl Rotation {
                 }
                 rate * fast
             };
+            if c.boosted {
+                self.rate[i] *= 1.999_75;
+            }
         }
+        self.boosted = c.boosted;
 
         // The stick's adjustment, then the rotation, each axis in turn. The
         // adjustment turns toward ±100° (or holds where it is), quickest far

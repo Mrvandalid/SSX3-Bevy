@@ -547,6 +547,22 @@ impl Halo {
     }
 }
 
+/// What a script does to a rider (native 27, `0x2FF578` → `0x10F1C0`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RiderEffect {
+    /// Kind 1: a speed boost for that many seconds (`Rider+0x2E8`, the
+    /// movement object's `+0x6C`, `0x10E770`).
+    SpeedBoost(f32),
+    /// Kind 2: a trick boost (`+0x2EC`, `+0x74`, `0x10E7D0`).
+    TrickBoost(f32),
+    /// Kind 5: back on the path (`rider_reset_to_path` kind 4).
+    Reset,
+    /// Kinds 3, 4 and 6: meter gains (kind 3 by `trick_multiplier` while
+    /// riding or grinding, `0x10E830`; 4 `rider_meter_add` kind 8; 6 by
+    /// `0x119608`, kind 0x10, `0x10E8B8`); not applied.
+    Meter(u8, f32),
+}
+
 /// A flag grid shared by the flags with the same parameters.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FlagGroup {
@@ -680,6 +696,10 @@ pub struct Runtime {
     pub wind: Wind,
     /// The riders' places this tick (the magnets pull toward them).
     pub riders: Vec<Vec3>,
+    /// The rider whose touch is being handled (the manager's first word,
+    /// `script_event_touch`), and what scripts did to riders, by rider.
+    toucher: Option<usize>,
+    pub rider_effects: Vec<(usize, RiderEffect)>,
     /// The animated models of the location's instances, to pose them.
     pub anim_models: HashMap<ObjectId, std::sync::Arc<AnimModel>>,
     /// Ticks until an Object's or AnimObject's instance takes a touch again
@@ -754,6 +774,8 @@ impl Runtime {
             halos: Vec::new(),
             wind: Wind::for_peak(1),
             riders: Vec::new(),
+            toucher: None,
+            rider_effects: Vec::new(),
             cooldowns: HashMap::new(),
             objects: HashMap::new(),
             unported: HashMap::new(),
@@ -1079,7 +1101,9 @@ impl Runtime {
             self.cooldowns.insert(id, half);
         }
         if let Some(s) = self.event_script(id, 2) {
+            self.toucher = Some(rider);
             self.run(s, Some(id));
+            self.toucher = None;
         }
         // Then the object it holds now, if any, waits half a second
         // (`script_event_touch`: its `+0x14C` with 0.5).
@@ -1501,6 +1525,25 @@ impl Host for Runtime {
                     if loc == self.location && !list.iter().any(|(r, _)| *r == rid) {
                         list.push((rid, i(&p, 2)));
                     }
+                }
+            }
+            // A rider effect (`0x2FF578`; defaults `0x4FB4E8`): 0 the rider
+            // (the toucher), 1 the kind, 2 an amount.
+            27 => {
+                let p = params(&[Value::Int(-1), Value::Int(0), Value::Float(0.0)], args);
+                let rider = match i(&p, 0) {
+                    -1 => self.toucher,
+                    k => usize::try_from(k).ok(),
+                };
+                let effect = match i(&p, 1) {
+                    1 => Some(RiderEffect::SpeedBoost(f(&p, 2))),
+                    2 => Some(RiderEffect::TrickBoost(f(&p, 2))),
+                    5 => Some(RiderEffect::Reset),
+                    k @ (3 | 4 | 6) => Some(RiderEffect::Meter(k as u8, f(&p, 2))),
+                    _ => None,
+                };
+                if let (Some(r), Some(e)) = (rider, effect) {
+                    self.rider_effects.push((r, e));
                 }
             }
             // HaloModifier (`0x3054E8`; defaults `0x4FB768`): 1 the kind

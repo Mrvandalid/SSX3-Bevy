@@ -109,3 +109,32 @@ fn collectables_fly_to_the_player() {
     scripts.touch_by(source, 0, true);
     assert!(scripts.runtimes[&8].debounces.contains_key(&id));
 }
+
+#[test]
+fn boost_pads_and_reset_planes_act_on_their_rider() {
+    use ssx3_script::world::RiderEffect;
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/DATA/WORLDS/BAM.BIG/data/worlds/bam");
+    let Ok(ssb) = std::fs::read(dir.with_extension("ssb")) else {
+        eprintln!("no extracted world: skipped");
+        return;
+    };
+    let names = Names::parse(&std::fs::read(dir.with_extension("psm")).unwrap(), &std::fs::read(dir.with_extension("phm")).unwrap()).unwrap();
+    let w = World::load(&ssb, |l| l == 8).unwrap();
+    let mut scripts = Scripts::new(&w, |l| l == 8);
+    let ids = names.by_id(ssx3_formats::world::names::list::INSTANCES);
+    let find = |prefix: &str| *ids.iter().filter(|(id, n)| id.0 == 8 && n.starts_with(prefix)).map(|(id, _)| id).min().unwrap();
+    let touch = |scripts: &mut Scripts, id: (u8, u32), rider: usize| {
+        scripts.touch_by(collide::Source { instance: id, part: 0, block: None }, rider, rider == 0);
+        scripts.take_effects()
+    };
+    // Activation first (the boosts' event 1 sets them up).
+    let at = |id: (u8, u32)| {
+        let m = w.instances.iter().find(|(_, i)| i.id == id).unwrap().1.matrix;
+        glam::Vec3::new(m[3][0], m[3][1], m[3][2])
+    };
+    let (speed, trick, reset) = (find("mdl_ARA1_speedboost"), find("mdl_ARA1_trickboost"), find("mdl_ARA1_Reset_Plane"));
+    scripts.step(&[at(speed), at(trick), at(reset)], None);
+    assert_eq!(touch(&mut scripts, speed, 2), vec![(2, RiderEffect::SpeedBoost(5.0))]);
+    assert_eq!(touch(&mut scripts, trick, 0), vec![(0, RiderEffect::TrickBoost(5.0))]);
+    assert_eq!(touch(&mut scripts, reset, 3), vec![(3, RiderEffect::Reset)]);
+}

@@ -23,6 +23,8 @@ pub enum Reset {
     Fell,
     /// Less than 10 m of progress in 10 s.
     NoProgress,
+    /// The world's scripts asked (a reset plane's touch, native 27).
+    Script,
 }
 
 #[derive(Debug, Clone)]
@@ -175,6 +177,8 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, cours
     let (mut window_start, mut window_s) = (0.0, 0.0);
     // Where a reset under way places the board (state 9).
     let mut reset_at = 0.0;
+    // A reset the scripts asked for this step.
+    let mut script_reset = false;
     while r.time < max_time {
         pilot.input(&board);
         let (mut input, _) = brain.input(&ai, &board);
@@ -192,6 +196,16 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, cours
                 && let Some(src) = world.touched(board.pos + board.normal * 90.0, 50.0)
             {
                 s.touch(src);
+            }
+            for (k, e) in s.take_effects() {
+                use ssx3_script::world::RiderEffect;
+                match e {
+                    _ if k != 0 => {}
+                    RiderEffect::SpeedBoost(t) => board.speed_boost += t,
+                    RiderEffect::TrickBoost(t) => board.trick_boost += t,
+                    RiderEffect::Reset => script_reset = true,
+                    _ => {}
+                }
             }
             s.rail_weights(world, board.rail.map(|g| (g.rail, g.s)));
             s.step_riders(&[board.pos], &[board.pos], Some(world));
@@ -227,6 +241,8 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, cours
         lost = if board.pos.distance(pilot.line.at(pilot.s)) > 4000.0 { lost + DT } else { 0.0 };
         let reset = if board.reset.is_some() {
             None
+        } else if std::mem::take(&mut script_reset) {
+            Some(Reset::Script)
         } else if board.air_time > 10.0 {
             Some(Reset::Fell)
         } else if slow > 3.0 {

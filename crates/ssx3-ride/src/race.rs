@@ -150,6 +150,18 @@ impl Race {
         Race { course, tuning, trick_tuning: TrickTuning::default(), racers, clock: -countdown, rival_character: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rng: 0x2545_F491 }
     }
 
+    /// A reset the world's scripts ask for (native 27 kind 5: a reset
+    /// plane's touch; `rider_reset_to_path` kind 4): back on the path
+    /// where the rider is.
+    pub fn script_reset(&mut self, k: usize) {
+        if let Some(r) = self.racers.get_mut(k)
+            && r.board.reset.is_none()
+        {
+            r.reset_at = None;
+            r.board.reset_to_path(4);
+        }
+    }
+
     /// Advances one step (`DT`). `player` and `tricks` drive the player's racer.
     /// Boost takes adrenaline, the AI's as well as the player's; the AI earns it by
     /// grabbing on big air and on rails.
@@ -229,14 +241,14 @@ impl Race {
                 Control::Player => {
                     let mut input = *player;
                     // Boost works on the ground; in the air the button tweaks grabs.
-                    input.boost = input.boost && r.board.grounded && r.tricks.boost(&self.trick_tuning, DT);
+                    input.boost = input.boost && r.board.grounded && r.tricks.boost_free(&self.trick_tuning, DT, r.board.speed_boost > 0.0);
                     (input, *tricks)
                 }
                 Control::Ai(brain) => {
                     // The game's AI (`crate::ai`); its boost is paid for from the meter.
                     let around = ai::Around { me: k, riders: &riders, hit_by: r.board.hit_by, aggressive: rival == Some(r.board.character), meter: r.tricks.meter, level_timer: r.tricks.level_timer > 0.0 };
                     let (mut input, mut trick_input) = brain.input_around(&self.course.ai, &r.board, &around);
-                    input.boost = input.boost && r.board.grounded && r.tricks.boost(&self.trick_tuning, DT);
+                    input.boost = input.boost && r.board.grounded && r.tricks.boost_free(&self.trick_tuning, DT, r.board.speed_boost > 0.0);
                     if r.finished.is_some() {
                         // Past the finish: coast to a stop.
                         input = Input { brake: 1.0, ..Input::default() };

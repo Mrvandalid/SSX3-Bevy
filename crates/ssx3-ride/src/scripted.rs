@@ -128,6 +128,26 @@ impl Scripts {
         }
     }
 
+    /// What the scripts did to riders since the last call (native 27).
+    pub fn take_effects(&mut self) -> Vec<(usize, ssx3_script::world::RiderEffect)> {
+        self.runtimes.values_mut().flat_map(|rt| std::mem::take(&mut rt.rider_effects)).collect()
+    }
+
+    /// Applies the scripts' rider effects to a race: the boost pads' timers,
+    /// the reset planes' resets.
+    pub fn apply_effects(&mut self, race: &mut crate::race::Race) {
+        use ssx3_script::world::RiderEffect;
+        for (k, e) in self.take_effects() {
+            let Some(r) = race.racers.get_mut(k) else { continue };
+            match e {
+                RiderEffect::SpeedBoost(t) => r.board.speed_boost += t,
+                RiderEffect::TrickBoost(t) => r.board.trick_boost += t,
+                RiderEffect::Reset => race.script_reset(k),
+                RiderEffect::Meter(..) => {}
+            }
+        }
+    }
+
     /// A rider touched an instance part ([`CollisionWorld::touched`]).
     pub fn touch(&mut self, source: Source) {
         self.touch_by(source, 0, true);
