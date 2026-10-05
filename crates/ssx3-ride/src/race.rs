@@ -233,6 +233,7 @@ impl Race {
                 };
                 r.board.gate_wait(stick, DT);
             }
+            self.pose();
             return ev;
         }
         if was_counting {
@@ -438,9 +439,14 @@ impl Race {
                 pair += 1;
             }
         }
-        // The anims (`crate::anim`): each rider's pick after the step,
-        // stepped by its own time, and where the pose now holds the board
-        // (`rider_pose`, which the next touchdown reads).
+        self.pose();
+        ev
+    }
+
+    /// The anims (`crate::anim`), after every step, the countdown's too:
+    /// each rider's pick, stepped by its own time, and where the pose now
+    /// holds the board (`rider_pose`, which the next touchdown reads).
+    fn pose(&mut self) {
         for r in &mut self.racers {
             crate::anim::choose(&mut r.anim, &r.board, &mut r.tricks, self.clock);
             r.board.bone = self.anims.as_ref().map(|lib| {
@@ -448,7 +454,6 @@ impl Race {
                 r.anim.board_root(lib) * crate::board::MODEL_SCALE
             });
         }
-        ev
     }
 
     /// Racer indices in race order: finishers by time, then by progress.
