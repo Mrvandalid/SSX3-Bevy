@@ -19,6 +19,7 @@ A catalogue of what the executable does, read in Ghidra (PLAN.md §5): one entry
 - [rails.md](rails.md): catching rails, the grind state, the rail step.
 - [physics.md](physics.md): the board physics: the ground and air steps, the speed cap, the surface records, rider stats.
 - [race.md](race.md): the race's end, results and projected times, an event's heats.
+- [world.md](world.md): world objects (their types, modifier blocks) and the sound system's entry points.
 
 **Progress:** see each file's table. Functions read so far: listed there with status (*read* = understood, *skim* = purpose known, details not).
 
