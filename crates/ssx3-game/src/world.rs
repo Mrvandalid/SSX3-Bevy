@@ -1,5 +1,5 @@
 //! Loads `bam.ssb` and spawns the terrain (one mesh per texture), the models
-//! (not helper geometry; cable cars run along their cables) and the lines
+//! (not helper geometry; the world scripts move some, `ssx3_script`) and the lines
 //! (drawn as gizmos every frame): race lines thick, AI lines and other splines
 //! thin. Keys 1, 2 and 3 toggle race lines, AI lines and splines.
 
@@ -12,7 +12,6 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
 use ssx3_formats::world::{self, mesh, names::Names, texture};
-use ssx3_ride::rail::{Rail, Rails};
 
 use crate::Args;
 use crate::flycam::FlyCam;
@@ -24,7 +23,8 @@ impl Plugin for WorldPlugin {
         app.init_gizmo_group::<RaceGizmos>()
             .init_gizmo_group::<crate::rider::SkeletonGizmos>()
             .add_systems(Startup, (load, configure_gizmos, crate::rider::configure_skeleton_gizmos))
-            .add_systems(Update, (toggle_lines, draw_lines, screenshot, move_trams, crate::rider::toggle_skeleton, crate::rider::draw_skeleton, crate::rider::animate));
+            .add_systems(FixedUpdate, step_scripts)
+            .add_systems(Update, (toggle_lines, draw_lines, screenshot, apply_scripts, crate::rider::toggle_skeleton, crate::rider::draw_skeleton, crate::rider::animate));
     }
 }
 
@@ -120,9 +120,9 @@ fn load(
     if !args.no_models {
         let ssb = std::path::Path::new(&args.world);
         let read = |ext: &str| std::fs::read(ssb.with_extension(ext)).ok();
-        let names = read("psm").zip(read("phm")).and_then(|(psm, phm)| Names::parse(&psm, &phm).ok());
-        let trams = names.as_ref().map(|n| trams(&w, n)).unwrap_or_default();
-        spawn_models(&w, &mut commands, &mut meshes, &mut materials, &mut images, &mut textures, lit, trams);
+        let _names = read("psm").zip(read("phm")).and_then(|(psm, phm)| Names::parse(&psm, &phm).ok());
+        let bounds = spawn_models(&w, &mut commands, &mut meshes, &mut materials, &mut images, &mut textures, lit);
+        commands.insert_resource(bounds);
     }
 
     let mut lines = Lines { show: [true, false, true], ..default() };
@@ -299,69 +299,14 @@ fn game_matrix(m: &[[f32; 4]; 4]) -> Mat4 {
 /// A model's meshes, ready to spawn: one entry per mesh.
 type ModelPieces = Vec<(Handle<Mesh>, Handle<StandardMaterial>)>;
 
-/// A cable car running along its cable: the cable, where the car is on it
-/// (cm) and which way it goes, and the car's offset from the cable (Bevy space).
-#[derive(Component)]
-struct Tram {
-    cable: Rail,
-    s: f32,
-    dir: f32,
-    offset: Vec3,
-}
-
-/// Cable-car speed along the cable (cm/s): a guess, not measured.
-const TRAM_SPEED: f32 = 600.0;
-
-/// The cable cars (`tramlores`, `tramwindy` instances) by instance id, each on
-/// the nearest tram or gondola spline of its location within 20 m. Location 8
-/// has no tram splines: its two cars hang under the two `GondolaRail` cables.
-fn trams(w: &world::World, names: &Names) -> std::collections::HashMap<world::model::ObjectId, Tram> {
-    let (inst_names, spline_names) = (names.by_id(world::names::list::INSTANCES), names.by_id(world::names::list::SPLINES));
-    let cables: Vec<Rail> = w
-        .splines
-        .iter()
-        .filter_map(|(loc, rid, s)| {
-            let name = spline_names.get(&(*loc, *rid))?.to_ascii_lowercase();
-            (name.contains("tram") || name.contains("gondola")).then(|| {
-                let points = s.segments.iter().flat_map(|seg| (0..16).map(move |k| Vec3::from(seg.eval(k as f32 / 16.0)))).collect();
-                Rail::new(name, *loc, points)
-            })
-        })
-        .collect();
-    let index = Rails::new(cables);
-    let mut out = std::collections::HashMap::new();
-    for (k, (loc, inst)) in w.instances.iter().enumerate() {
-        let Some(name) = inst_names.get(&inst.id).map(|n| n.to_ascii_lowercase()) else { continue };
-        if !name.contains("tramlores") && !name.contains("tramwindy") {
-            continue;
-        }
-        let pos = Vec3::new(inst.matrix[3][0], inst.matrix[3][1], inst.matrix[3][2]);
-        let Some(hit) = index.nearest(pos, 2000.0).filter(|h| index.rails[h.rail].location == *loc) else { continue };
-        let offset = to_bevy(pos.to_array()) - to_bevy(hit.point.to_array());
-        // Cars on neighbouring cables travel opposite ways, as on an aerial tramway.
-        let dir = if k % 2 == 0 { 1.0 } else { -1.0 };
-        out.insert(inst.id, Tram { cable: index.rails[hit.rail].clone(), s: hit.s, dir, offset });
-    }
-    out
-}
-
-fn move_trams(time: Res<Time>, mut trams: Query<(&mut Tram, &mut Transform)>) {
-    for (mut tram, mut t) in &mut trams {
-        let len = tram.cable.length();
-        let mut s = tram.s + tram.dir * TRAM_SPEED * time.delta_secs();
-        if !(0.0..=len).contains(&s) {
-            tram.dir = -tram.dir;
-            s = s.clamp(0.0, len);
-        }
-        tram.s = s;
-        t.translation = to_bevy(tram.cable.at(s).to_array()) + tram.offset;
-    }
-}
-
 /// Spawns every instance of the loaded locations, except helper geometry
 /// ([`world::model::HELPER_TEXTURES`]). Each model's meshes are built once,
 /// with the object hierarchy baked in, in Bevy axes; an instance is an entity
 /// whose transform is the game matrix moved into Bevy axes.
+/// Models whose objects animate are spawned as a tree of object entities
+/// (meshes in their object's space) so their tracks can move them; the
+/// rest have the hierarchy baked in. Returns the world scripts, one runtime
+/// per loaded location that has them.
 #[allow(clippy::too_many_arguments)]
 fn spawn_models(
     w: &world::World,
@@ -371,15 +316,56 @@ fn spawn_models(
     images: &mut Assets<Image>,
     textures: &mut TextureCache,
     lit: bool,
-    mut trams: std::collections::HashMap<world::model::ObjectId, Tram>,
-) {
+) -> WorldScripts {
     use std::collections::HashMap;
     let (axes, axes_inv) = (axes(), axes().inverse());
     let mut built: HashMap<world::model::ObjectId, ModelPieces> = HashMap::new();
+    let mut by_object: HashMap<world::model::ObjectId, Vec<ModelPieces>> = HashMap::new();
+    let mut model_bounds: HashMap<world::model::ObjectId, (Vec3, Vec3)> = HashMap::new();
+    let mut infos: HashMap<u8, Vec<ssx3_script::world::InstanceInfo>> = HashMap::new();
     let mut material_cache: HashMap<(i16, u16), Handle<StandardMaterial>> = HashMap::new();
     let (mut spawned, mut parts) = (0, 0);
     for (_, inst) in &w.instances {
         let Some(model) = w.models.get(&inst.model) else { continue };
+        let animated = model.objects.iter().any(|o| o.track.is_some());
+        let (lo, hi) = *model_bounds.entry(inst.model).or_insert_with(|| model_extent(model));
+        let m = game_matrix(&inst.matrix);
+        let corners = (0..8).map(|c| m.transform_point3(Vec3::new([lo.x, hi.x][c & 1], [lo.y, hi.y][c >> 1 & 1], [lo.z, hi.z][c >> 2])));
+        let (blo, bhi) = corners.fold((Vec3::MAX, Vec3::MIN), |(a, b), p| (a.min(p), b.max(p)));
+        let start = model.objects.iter().find_map(|o| o.track.as_ref()).map_or(0.0, |t| t.start());
+        infos.entry(inst.id.0).or_default().push(ssx3_script::world::InstanceInfo { id: inst.id.1, matrix: inst.matrix, bounds: (blo, bhi), anim_length: model.anim_length, anim_start: start });
+        if animated {
+            let objects = by_object.entry(inst.model).or_insert_with(|| {
+                model.objects.iter().map(|obj| object_pieces(w, model, obj, Mat4::IDENTITY, axes, meshes, materials, images, textures, &mut material_cache, lit)).collect()
+            });
+            // Copies draw the rest pose: every object under its matrices, baked.
+            built.entry(inst.model).or_insert_with(|| {
+                (0..model.objects.len()).flat_map(|k| object_pieces(w, model, &model.objects[k], object_to_model(model, k), axes, meshes, materials, images, textures, &mut material_cache, lit)).collect()
+            });
+            let transform = Transform::from_matrix(axes * game_matrix(&inst.matrix) * axes_inv);
+            let root = commands.spawn((transform, Visibility::default(), ScriptInstance { location: inst.id.0, id: inst.id.1, model: inst.model })).id();
+            let mut entities = Vec::with_capacity(model.objects.len());
+            for (k, obj) in model.objects.iter().enumerate() {
+                let local = obj.matrix.as_ref().map_or(Mat4::IDENTITY, game_matrix);
+                let mut e = commands.spawn((Transform::from_matrix(axes * local * axes_inv), Visibility::default()));
+                if obj.track.is_some() {
+                    e.insert(ScriptObject { location: inst.id.0, id: inst.id.1, model: inst.model, object: k });
+                }
+                e.with_children(|c| {
+                    for (mesh, material) in &objects[k] {
+                        c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone())));
+                    }
+                });
+                entities.push(e.id());
+            }
+            for (k, obj) in model.objects.iter().enumerate() {
+                let parent = obj.parent.and_then(|p| entities.get(p).copied()).unwrap_or(root);
+                commands.entity(parent).add_child(entities[k]);
+            }
+            spawned += 1;
+            parts += objects.iter().map(Vec::len).sum::<usize>();
+            continue;
+        }
         let pieces = built.entry(inst.model).or_insert_with(|| {
             let mut out = Vec::new();
             for (k, obj) in model.objects.iter().enumerate() {
@@ -439,19 +425,203 @@ fn spawn_models(
             continue;
         }
         let transform = Transform::from_matrix(axes * game_matrix(&inst.matrix) * axes_inv);
-        let mut e = commands.spawn((transform, Visibility::default()));
+        let mut e = commands.spawn((transform, Visibility::default(), ScriptInstance { location: inst.id.0, id: inst.id.1, model: inst.model }));
         e.with_children(|c| {
             for (mesh, material) in pieces.iter() {
                 c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone())));
             }
         });
-        if let Some(tram) = trams.remove(&inst.id) {
-            e.insert(tram);
-        }
         spawned += 1;
         parts += pieces.len();
     }
-    info!("{spawned} instances of {} models, {parts} mesh entities", built.len());
+    info!("{spawned} instances of {} models, {parts} mesh entities", built.len() + by_object.len());
+    // The world scripts of each loaded location (`docs/code/scripts.md`).
+    let mut runtimes = HashMap::new();
+    for (loc, scripts) in &w.scripts {
+        let splines = w.splines.iter().filter(|(l, _, _)| l == loc).map(|(_, rid, s)| (*rid, s.clone())).collect();
+        let mut rt = ssx3_script::world::Runtime::new(*loc, scripts.clone(), infos.remove(loc).unwrap_or_default(), splines);
+        rt.start();
+        runtimes.insert(*loc, rt);
+    }
+    WorldScripts { runtimes, built, models: w.models.iter().filter(|(_, m)| m.objects.iter().any(|o| o.track.is_some())).map(|(id, m)| (*id, m.clone())).collect() }
+}
+
+/// A model's extent in model space (cm), from its meshes under their objects' matrices.
+fn model_extent(model: &world::model::Model) -> (Vec3, Vec3) {
+    let mut lo = Vec3::MAX;
+    let mut hi = Vec3::MIN;
+    for (k, obj) in model.objects.iter().enumerate() {
+        let to_model = object_to_model(model, k);
+        for p in obj.meshes.iter().flat_map(|m| &m.positions) {
+            let q = to_model.transform_point3(Vec3::from(*p));
+            lo = lo.min(q);
+            hi = hi.max(q);
+        }
+    }
+    if lo.x > hi.x { (Vec3::ZERO, Vec3::ZERO) } else { (lo, hi) }
+}
+
+/// Object to model space: the object's matrix, then each parent's.
+fn object_to_model(model: &world::model::Model, k: usize) -> Mat4 {
+    let mut to_model = Mat4::IDENTITY;
+    let mut at = Some(k);
+    for _ in 0..model.objects.len() {
+        let Some(i) = at else { break };
+        if let Some(m) = &model.objects[i].matrix {
+            to_model = game_matrix(m) * to_model;
+        }
+        at = model.objects[i].parent;
+    }
+    to_model
+}
+
+/// One object's meshes in its own space (Bevy axes), for an animated model.
+#[allow(clippy::too_many_arguments)]
+fn object_pieces(
+    w: &world::World,
+    model: &world::model::Model,
+    obj: &world::model::Object,
+    to_model: Mat4,
+    axes: Mat4,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    textures: &mut TextureCache,
+    material_cache: &mut std::collections::HashMap<(i16, u16), Handle<StandardMaterial>>,
+    lit: bool,
+) -> ModelPieces {
+    let to_bevy_space = axes * to_model;
+    let normal_matrix = Mat3::from_mat4(to_bevy_space).inverse().transpose();
+    let mut out = Vec::new();
+    for m in obj.meshes.iter().filter(|m| !m.indices.is_empty()) {
+        let material_id = model.materials.get(m.material);
+        let tex_id = material_id.and_then(|id| w.materials.get(id)).copied().unwrap_or(-1);
+        let flags = material_id.and_then(|id| w.material_flags.get(id)).copied().unwrap_or(1);
+        if world::model::HELPER_TEXTURES.contains(&tex_id) {
+            continue;
+        }
+        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
+        let pos: Vec<[f32; 3]> = m.positions.iter().map(|&p| to_bevy_space.transform_point3(Vec3::from(p)).to_array()).collect();
+        let nrm: Vec<[f32; 3]> = m.normals.iter().map(|&n| (normal_matrix * Vec3::from(n)).normalize_or_zero().to_array()).collect();
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, nrm);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, m.uvs.clone());
+        mesh.insert_indices(Indices::U32(m.indices.clone()));
+        let material = material_cache
+            .entry((tex_id, flags))
+            .or_insert_with(|| {
+                let (base_color_texture, alpha_mode) = match textures.get_for_material(tex_id, flags, w, images) {
+                    Some((h, a)) => (Some(h), a),
+                    None => (None, AlphaMode::Opaque),
+                };
+                materials.add(StandardMaterial { base_color_texture, alpha_mode, base_color: Color::WHITE, unlit: !lit, cull_mode: None, double_sided: true, ..default() })
+            })
+            .clone();
+        out.push((meshes.add(mesh), material));
+    }
+    out
+}
+
+/// An instance the world scripts may move: its location, instance id and model.
+#[derive(Component)]
+pub struct ScriptInstance {
+    pub location: u8,
+    pub id: u32,
+    pub model: world::model::ObjectId,
+}
+
+/// An object of an animated model's instance, moved by its track.
+#[derive(Component)]
+pub struct ScriptObject {
+    pub location: u8,
+    pub id: u32,
+    pub model: world::model::ObjectId,
+    pub object: usize,
+}
+
+/// A copy a MultiSplineModifier added (`0x35A0C0`): the instance it copies and which.
+#[derive(Component)]
+struct ScriptCopy {
+    location: u8,
+    id: u32,
+    index: usize,
+}
+
+/// The world scripts, with what drawing the copies needs.
+#[derive(Resource)]
+pub struct WorldScripts {
+    pub runtimes: std::collections::HashMap<u8, ssx3_script::world::Runtime>,
+    built: std::collections::HashMap<world::model::ObjectId, ModelPieces>,
+    models: std::collections::HashMap<world::model::ObjectId, world::model::Model>,
+}
+
+/// The world scripts' tick (60 a second): activation around the player (your
+/// rider while racing, else the camera).
+fn step_scripts(scripts: Option<ResMut<WorldScripts>>, ride: Option<Res<crate::ride::Ride>>, cameras: Query<&GlobalTransform, With<Camera3d>>, mut ticks: Local<u32>) {
+    let Some(mut scripts) = scripts else { return };
+    let players: Vec<Vec3> = match &ride {
+        Some(r) => vec![r.race.racers[0].board.pos],
+        None => cameras.iter().map(|t| {
+            let p = t.translation() * 100.0;
+            Vec3::new(p.x, -p.z, p.y)
+        }).collect(),
+    };
+    for rt in scripts.runtimes.values_mut() {
+        rt.step(&players);
+    }
+    // Once a few seconds in, what the scripts have set going.
+    *ticks += 1;
+    if *ticks == 120 {
+        for (loc, rt) in scripts.runtimes.iter().filter(|(_, rt)| !rt.anims.is_empty() || !rt.splines_moving.is_empty()) {
+            let mut unported: Vec<_> = rt.unported.iter().map(|(k, n)| (*k, *n)).collect();
+            unported.sort();
+            info!("location {loc} scripts: {} anim objects, {} on splines; natives not ported (index, calls): {unported:?}", rt.anims.len(), rt.splines_moving.len());
+        }
+    }
+}
+
+/// The scripts' effects drawn: animated objects by their tracks, instances
+/// on their MultiSplineModifiers with their copies.
+#[allow(clippy::type_complexity)]
+fn apply_scripts(
+    mut commands: Commands,
+    scripts: Option<Res<WorldScripts>>,
+    mut objects: Query<(&ScriptObject, &mut Transform), (Without<ScriptInstance>, Without<ScriptCopy>)>,
+    mut instances: Query<(&ScriptInstance, &mut Transform), (Without<ScriptObject>, Without<ScriptCopy>)>,
+    mut copies: Query<(&ScriptCopy, &mut Transform), (Without<ScriptObject>, Without<ScriptInstance>)>,
+    mut spawned: Local<std::collections::HashSet<(u8, u32)>>,
+) {
+    let Some(scripts) = scripts else { return };
+    let (axes, axes_inv) = (axes(), axes().inverse());
+    for (o, mut t) in &mut objects {
+        let Some(time) = scripts.runtimes.get(&o.location).and_then(|rt| rt.anim_time(o.id)) else { continue };
+        let Some(track) = scripts.models.get(&o.model).and_then(|m| m.objects.get(o.object)).and_then(|ob| ob.track.as_ref()) else { continue };
+        *t = Transform::from_matrix(axes * ssx3_script::world::object_matrix(track, time) * axes_inv);
+    }
+    for (inst, mut t) in &mut instances {
+        let Some(list) = scripts.runtimes.get(&inst.location).and_then(|rt| rt.copies(inst.id)) else { continue };
+        if let Some(first) = list.first() {
+            *t = Transform::from_matrix(axes * game_matrix(first) * axes_inv);
+        }
+        // The copies, spawned once, drawn as the model's rest pose.
+        if spawned.insert((inst.location, inst.id))
+            && let Some(pieces) = scripts.built.get(&inst.model)
+        {
+            for (index, m) in list.iter().enumerate().skip(1) {
+                commands
+                    .spawn((Transform::from_matrix(axes * game_matrix(m) * axes_inv), Visibility::default(), ScriptCopy { location: inst.location, id: inst.id, index }))
+                    .with_children(|c| {
+                        for (mesh, material) in pieces {
+                            c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone())));
+                        }
+                    });
+            }
+        }
+    }
+    for (c, mut t) in &mut copies {
+        let Some(m) = scripts.runtimes.get(&c.location).and_then(|rt| rt.copies(c.id)).and_then(|l| l.get(c.index).copied()) else { continue };
+        *t = Transform::from_matrix(axes * game_matrix(&m) * axes_inv);
+    }
 }
 
 /// The light at `uv` (bilinear) as a vertex colour.

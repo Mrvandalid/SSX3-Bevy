@@ -372,7 +372,7 @@ impl Plugin for RidePlugin {
 #[derive(Resource)]
 pub struct Ride {
     world: CollisionWorld,
-    race: Race,
+    pub(crate) race: Race,
     /// Every racer's board one step ago, for drawing between steps.
     prev: Vec<Board>,
     /// The drawn up vector per racer (Bevy space), eased so triangle edges don't jitter the riders.

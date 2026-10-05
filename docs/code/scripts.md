@@ -67,9 +67,11 @@ Values are 12 bytes: 8 of value and a u32 type: 0 nil, 1 integer, 2 float, 3 an 
 
 ## The natives (`0x441B38`, 111)
 
-Found by the class each allocates: 0 Object (`0x2FBDF8`: wraps an instance for scripting: id, a float, a flag), 1 Debounce, 3 AnimObject (`0x2FB9E0`), 4 AnimDelta, 5 AnimCombo, 6 AnimTeeter, 7 Boost, 8 Conveyor, 9 Counter, 11 FlexBridge, 12 Flag, 13 MeshAnim, 14 Floating, 16 MakeParticleData, 25 AddParticleData, 26 AddDynamicParticleData, 29 Hide, 49 FloatRail, 70 SpringRail, 71 DeadFade. 20 (`0x2FDFE8`) gives the instance's object a **UVScrollModifier** (`0x355658`): parameters 1 a material id, 3 the speed, 4 an angle, 11 a mode. The others are still to read; location 8's scripts use about 50 of them.
+By the class each allocates or the modifier it adds to the instance's object: 0 Object (`0x2FBDF8`: wraps an instance for scripting: id, a float, a flag), 1 Debounce, 2 DeadNode/RestoreNode, 3 AnimObject (`0x2FB9E0`), 4 AnimDelta, 5 AnimCombo, 6 AnimTeeter, 7 Boost, 8 Conveyor, 9 Counter, 11 FlexBridge, 12 Flag, 13 MeshAnim, 14 Floating, 15 RollerModifier, 16 MakeParticleData, 17 and 18 ParentModifier, 19 SplineModifier (`0x358F28`: one instance along a spline, a random start offset), **20 MultiSplineModifier** (below), 21 UVScrollModifier (`0x2FDFE8` → `0x355658`, `0x35F1B0`: parameters 1 a material, 2–11 floats), 22 TexFlipModifier, 23 PositionModifier, 24 BoostModifier, 25 ParticleModifier, 26 DynamicParticleModifier, 29 Hide (`0x2FF878`: replaces the instance's object with a Hide object, type 0x10, clearing instance flags 0x60 and 2 for 4), 48 RailModifier, 49 FloatRail, 70 SpringRail, 71 DeadFade, 90 MagnetModifier, 95 AvaSplineModifier, 97 HaloModifier, 105 MultiParticle. 40 (`0x30A590`) and 43/108 query mission and statistics state (false in a plain race); 84 sets the object's `+0x24`, 87 calls its vtable `+0x14C` with parameter 1. The sound natives: 30, 31, 73, 107 (`[gp+0x428]`). The rest are still to read.
 
-**Example: the cable cars** (location 8, instances 1592 and 2780: entries with event records 134 and 135). Event 1: AnimObject on itself with the defaults (looping its model's own animation), native 31 with 217, native 20 (material 1544, 90, ±35, mode 3); event 4: native 73 with 217. Nothing moves them along the cable: they hang and sway.
+**The MultiSplineModifier** (native 20, `0x2FDDE8`; defaults `0x4FB1A8`, types `0x445E08`; built by `0x359A50`): parameter 1 a spline (u8 location, u24 id; required), 2 the facing (3), 3 the speed in km/h (20; × 27.778 to cm/s), 4 a turn (degrees), 5 a position to start at (cm), 6–9 a vector (1, 0, 0, 0), 10 a flag (1), 11 the number of copies (2). The position starts at 0, or the spline's length for a negative speed; each tick (`0x35A028`) it moves by the speed × the tick and wraps round the length. The instance and its copies (`0x35A0C0` makes them) sit at the position + k × length / count (`0x35A6E8`): sampled by distance (`0x344D10`, `0x344B10`: the world spline's segments each have a cubic from distance to their parameter, `+0x50`, and their start distance, `+0x84`), facing the tangent T: yaw −atan2(Ty, Tx) for facings 2 and 3, pitch atan2(Tz, √(Tx² + Ty²)) for 1 and 3 (the matrix rows (cp cy, −cp sy, sp), (sy, cy, 0), (−sp cy, sp sy, cp)), the turn applied first about the model's Z, at the point.
+
+**Example: the cable cars** (location 8, instances 1592 and 2780: entries with event records 134 and 135). Event 1: AnimObject on itself with the defaults (looping its model's own sway), native 31 with 217 (a sound), native 20 on spline 6 (a 316 m line under the cable) at 35 km/h (−35 for the other), turned 90°, three copies; event 4: native 73 with 217. So six cars run the line, three each way, 105 m apart, each swaying.
 
 ## Model object animation (AnimMats)
 
@@ -78,6 +80,10 @@ A model's object record (16 bytes, [world format](../formats/world.md)) has at `
 **The track**: six floats, the translation and the rotation (x, y, z; degrees) when not animated; `+0x18` a mask of animated channels (bit k: channel k of tx, ty, tz, rx, ry, rz, …); `+0x20` a list of channel splines, one per set bit, each a count and a list of 24-byte segments (c3, c2, c1, c0, the start, the end): the value at time t is ((c3 t + c2) t + c1) t + c0 within the segment (`0x351000`, keeping each channel's last segment). The cable car's hanger: one channel, rx, four segments from +6.8° through −7.9° and back over 2.667 s.
 
 **Its matrix** (`0x3512C8`): with (sx, cx), (sy, cy), (sz, cz) the sines and cosines of −rx, −ry, −rz in radians (degrees × 0.017453), rows (p' = p · M): (cy cz, −cy sz, sy), (sx sy cz + cx sz, cx cz − sx sy sz, −sx cy), (sx sz − cx sy cz, cx sy sz + sx cz, cx cy), then the translation.
+
+## The port
+
+`ssx3_formats::world::script` parses the blocks, `model::Track` the object tracks and `spline::Spline::at_distance` samples by distance. `ssx3_script::vm` is the VM; `ssx3_script::world::Runtime` runs a location: the startup scripts, activation (a box of ±150 m around the player tested against the instances' bounds, where the game tests octree cells), each instance's event-1 script once, and the natives so far: AnimObject and the MultiSplineModifier (Object and the sounds do nothing); it counts calls to the rest. The game crate spawns animated models as a tree of object entities, poses them by their tracks, moves instances on their splines and draws the copies in their model's rest pose (whether the game animates the copies isn't read).
 
 ## Functions
 
@@ -95,7 +101,10 @@ A model's object record (16 bytes, [world format](../formats/world.md)) has at `
 | `0x3AC9B8` | — | read | The instance links. |
 | `0x101B60` | `world_activate` | read | Activation. |
 | `0x144368` | — | read | Octree box query. |
-| `0x2FBDF8`, `0x2FB9E0`, `0x2FDFE8` | natives 0, 3, 20 | read | Object, AnimObject, UV scroll. |
+| `0x2FBDF8`, `0x2FB9E0`, `0x2FDDE8`, `0x2FDFE8`, `0x2FF878` | natives 0, 3, 20, 21, 29 | read | Object, AnimObject, MultiSplineModifier, UV scroll, Hide. |
+| `0x359A50`, `0x35A028`, `0x35A6E8`, `0x35A0C0` | MultiSplineModifier | read | Built, ticked, placed; its copies. |
+| `0x344C88`, `0x344D10`, `0x344B10`, `0x344FB0` | spline by distance | read | A spline reference, the segment for a distance, its point and tangent, the length. |
+| `0x341988`, `0x341A00` | AnimObject back and forth, once | read | |
 | `0x341568`, `0x34D478`, `0x34DF10` | AnimObject construction | read | |
 | `0x341810`, `0x341910` | AnimObject tick, loop | read | |
 | `0x351000`, `0x3512C8`, `0x31B918` | track sample, matrix, sincos | read | sincos gives (sin, cos). |

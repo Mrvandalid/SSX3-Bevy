@@ -2,8 +2,7 @@
 //! 12-byte values in registers, tables, script functions and native calls
 //! with tagged arguments. Spec: `docs/code/scripts.md`.
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use ssx3_formats::world::script::Script;
 
@@ -16,7 +15,7 @@ pub enum Value {
     Int(i32),
     Float(f32),
     Kind(u32),
-    Table(Rc<RefCell<Table>>),
+    Table(Arc<Mutex<Table>>),
     Func(FuncRef),
 }
 
@@ -30,7 +29,7 @@ pub struct FuncRef {
 
 impl Value {
     pub fn new_table() -> Value {
-        Value::Table(Rc::new(RefCell::new(Table::default())))
+        Value::Table(Arc::new(Mutex::new(Table::default())))
     }
 
     fn type_id(&self) -> u32 {
@@ -262,7 +261,7 @@ fn run(scripts: &[Script], f: FuncRef, env: &Value, arg: Value, host: &mut dyn H
             }
             0x12 | 0x1C => {
                 if let Value::Table(t) = reg(&r, a) {
-                    t.borrow_mut().set(reg(&r, b), reg(&r, c));
+                    t.lock().unwrap_or_else(|e| e.into_inner()).set(reg(&r, b), reg(&r, c));
                 }
                 if op == 0x1C
                     && let Some(Value::Int(n)) = r.get_mut(b as usize)
@@ -284,7 +283,7 @@ fn run(scripts: &[Script], f: FuncRef, env: &Value, arg: Value, host: &mut dyn H
             }
             0x18 => {
                 let v = match reg(&r, b) {
-                    Value::Table(t) => t.borrow().get(&reg(&r, c)),
+                    Value::Table(t) => t.lock().unwrap_or_else(|e| e.into_inner()).get(&reg(&r, c)),
                     _ => Value::Nil,
                 };
                 set(&mut r, a, v);

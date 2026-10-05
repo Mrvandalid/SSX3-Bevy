@@ -8,7 +8,7 @@ The mountain's live objects (the ones that move, react or change the ride) and w
 
 **Modifier blocks** (`modifier_block_read`, `0x3531A0`; the shared base constructor `0x354DA0` reads three words and a flag, and a block if it's set): a 0x34-byte header, then by its flags: bit 0 a motion modifier by kind (1 and 2 SplineModifier, 3 PositionModifier, 4 ParentModifier, 5 RollerModifier, 6 MagnetModifier, 7 AvaSplineModifier); bit 1 UVScrollModifier; bit 2 TexFlipModifier; bit 3 (with kind 1) BoostModifier; then a list of particle modifiers (1 ParticleModifier, 2 DynamicParticleModifier, 3 HaloModifier) and a count of RailModifiers. The names (`0x48E240` on) also list SpringNodes, MultiSplineModifier, MultiParticle, ComboXform, MultiAnimMats, MultiNodes, NodeInsts, RailNode.
 
-The cable cars don't travel in the game: their scripts sway them with their model's own animation and scroll a texture ([scripts.md](scripts.md)).
+The cable cars run along a spline as a MultiSplineModifier makes them, swaying by their model's own animation ([scripts.md](scripts.md)).
 
 ## Sound
 
