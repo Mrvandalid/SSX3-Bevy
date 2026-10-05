@@ -1112,21 +1112,28 @@ impl Tricks {
         let [spin, flip] = self.rotation.drawn();
         board.heading = Quat::from_axis_angle(board.normal, -spin) * board.heading;
         board.ground_spin = self.rotation.landing_spin();
-        // Upside down, or pitched nose up or down past 0.7 × (1 + 0.3 ×
-        // the stat) of the rider's up along the board (`air_touchdown`,
-        // anims 0x15C/0x15D), or a grab's anim not safe yet: a crash.
-        let tipped = flip.sin().abs() > 0.699962 * (1.0 + 0.299991 * STAT);
+        // The rider's frame as it comes down: the board's own up (the air's
+        // frame, `Board::up`) turned by the drawn flip. Its up against the
+        // ground's normal (upside down), or along the board's forward in
+        // the ground past 0.7 × (1 + 0.3 × the stat) (pitched nose down or
+        // up: anims 0x15C/0x15D; `air_touchdown`), or a grab's anim not
+        // safe yet: a crash.
+        let axes = Axes::drawn(board.heading, board.up, 0.0, flip);
+        let n = board.normal;
+        let ahead = (board.heading - n * board.heading.dot(n)).normalize_or(board.heading);
+        let pitch = axes.up.dot(ahead);
+        let upside = axes.up.dot(n) < 0.0;
+        let tipped = pitch.abs() > 0.699962 * (1.0 + 0.299991 * STAT);
         let unsafe_grab = self.anim.filter(|a| a.crashes());
-        if flip.cos() < 0.0 || tipped || unsafe_grab.is_some() {
+        if upside || tipped || unsafe_grab.is_some() {
             // The crash anim: an Uber's own; by the axis that meets the
             // ground; or pitched forward (up along the board's travel) 0x15C,
             // back 0x15D.
-            let axes = Axes::drawn(board.heading, board.normal, 0.0, flip);
             let anim = if unsafe_grab.is_some_and(|a| a.kind == GrabKind::Uber) {
                 0x169
-            } else if flip.cos() < 0.0 || unsafe_grab.is_some() {
-                crash::landing_anim(&axes, board.normal, board.speed(), crash::random(board.pos))
-            } else if flip.sin() > 0.0 {
+            } else if upside || unsafe_grab.is_some() {
+                crash::landing_anim(&axes, n, board.speed(), crash::random(board.pos))
+            } else if pitch > 0.0 {
                 0x15C
             } else {
                 0x15D

@@ -142,13 +142,11 @@ pub struct Board {
     pub normal: Vec3,
     /// The board's own up (`Rider+0x1C0`, the drawn rider's): riding, it
     /// turns toward the ground normal step by step ([`Board::align_up`]);
-    /// in the air it takes off with the ground's and turns toward the
-    /// landing as the game's frame does ([`Board::orient_to_landing`]),
-    /// landing with its own; on rails, crashed, stalled, at the gate and
-    /// resetting, [`Board::normal`]. (The game's air step also takes its
-    /// normal from it, step 3; the port's keeps the one it took off with:
-    /// with the frame's, the port's touchdown bounces between the faces of
-    /// a crease, location 30 at 3,275 m, one tick at a time.)
+    /// in the air it is the air's normal (`ride_air_step` step 3): it takes
+    /// off with the ground's, turns toward the landing
+    /// ([`Board::orient_to_landing`]) and is the axis the touchdown tests
+    /// along, landing with its own; on rails, crashed, stalled, at the gate
+    /// and resetting, [`Board::normal`].
     pub up: Vec3,
     pub grounded: bool,
     /// Seconds since the board left the ground; 0 while grounded.
@@ -684,12 +682,6 @@ impl Board {
         if angle > 1e-5 && axis != Vec3::ZERO {
             let q = Quat::from_axis_angle(axis, ((angle / left).min(CAP) * dt).min(angle));
             (self.normal, self.heading) = ((q * up).normalize(), (q * self.heading).normalize());
-        }
-        // The board's own up the same way, from where it took off.
-        let angle = self.up.angle_between(n);
-        let axis = self.up.cross(n).normalize_or_zero();
-        if angle > 1e-5 && axis != Vec3::ZERO {
-            self.up = (Quat::from_axis_angle(axis, ((angle / left).min(CAP) * dt).min(angle)) * self.up).normalize();
         }
         if self.air_spinning {
             return;
@@ -1417,6 +1409,10 @@ impl Board {
             }
             self.skating = false;
             self.cap = t.speed_cap;
+            // The air's normal is the board's up (`ride_air_step` step 3):
+            // the frame it took off with, which the turn toward the landing
+            // then turns.
+            self.normal = self.up;
             self.heading = Quat::from_rotation_z(-steer * t.spin_rate * dt) * self.heading;
             // The game's flight (`air_substep`): the position takes the old
             // velocity; gravity is weaker while rising than falling, and a
@@ -1430,6 +1426,7 @@ impl Board {
             self.predictor.step(dt, world, t, start, moved);
             self.sync_prediction();
             self.orient_to_landing(dt);
+            self.up = self.normal;
             let target = self.walls(world, start + moved * dt, t, &mut ev);
             self.pos = target;
             self.land(world, &mut ev);
@@ -1506,30 +1503,30 @@ impl Board {
         let mut hits = Vec::new();
         world.raycast_all_surface(at + n * 200.0, -n, 300.0, &mut hits);
         let Some(hit) = hits.into_iter().min_by(|a, b| {
-            let key = |h: &crate::collide::Hit| (h.normal.dot(n) < 0.3, (h.t - 150.0).abs());
+            let key = |h: &crate::collide::Hit| (h.outward.dot(n) < 0.3, (h.t - 150.0).abs());
             let (ka, kb) = (key(a), key(b));
             ka.0.cmp(&kb.0).then(ka.1.total_cmp(&kb.1))
         }) else {
             return false;
         };
-        let h = (at - hit.point).dot(hit.normal);
+        let h = (at - hit.point).dot(hit.outward);
         let surface = world.tris[hit.tri as usize].surface;
         if h > surface::surface(surface).leave_height {
             return false;
         }
         self.height = h;
-        self.normal = hit.normal;
+        self.normal = hit.outward;
         self.surface = surface;
         if !surface::is_powder(surface) && surface != 13 {
             let speed = self.vel.length();
-            let mut lost = hit.normal * (-0.4 * self.vel.dot(hit.normal));
+            let mut lost = hit.outward * (-0.4 * self.vel.dot(hit.outward));
             lost.z = lost.z.max(-40.0);
             self.vel += lost;
             if self.vel.length() > 0.0 {
                 self.vel *= speed / self.vel.length();
             }
         }
-        if let Some(h) = flatten(self.heading, hit.normal) {
+        if let Some(h) = flatten(self.heading, hit.outward) {
             self.heading = h;
         }
         true
@@ -1540,7 +1537,8 @@ impl Board {
     /// segment along the drawn up (`Rider+0x180`), 200 cm below the posed
     /// `board_rootg` to 200 cm above it ([`Board::bone`], the last pose's;
     /// radius 0.575); at or above the bone, with the board moving into the
-    /// ground, it lands. A board the air anims hold up (the fall clips: 16–26
+    /// surface's outward side (the normal as the game's query reports it,
+    /// so an overhang's underside met from below isn't landed on), it lands. A board the air anims hold up (the fall clips: 16–26
     /// cm over the root) lands with the root that far under the snow; the
     /// game leaves the root where it is unless deeper than the surface's long
     /// spring length (record float 6, unscaled), lifting it by the rest. The
@@ -1563,9 +1561,10 @@ impl Board {
         if hit.t < 200.0 {
             return;
         }
-        // The ground's side facing the rider: the one its frame's up (the
-        // last ground's normal, unturned by tricks) points out of.
-        let n = if hit.normal.dot(self.normal) < 0.0 { -hit.normal } else { hit.normal };
+        // The surface's own outward normal, as the game's query reports it
+        // (terrain: up on the snow); moving out of it (an overhang's
+        // underside, met from below), no landing.
+        let n = hit.outward;
         let into = self.vel.dot(n);
         if into >= 0.0 {
             return;
@@ -1938,7 +1937,12 @@ impl Board {
         let mut contacts: Vec<Contact> = Vec::new();
         for _ in 0..3 {
             world.overlap_sphere(target + up * t.body_height, t.body_radius, &mut contacts);
-            let Some(c) = contacts.iter().find(|c| c.normal.dot(up) < 0.5) else { break };
+            // In the air the floor too once the root has gone under it: the
+            // game's body spheres (`air_body_collide`, the deepest contact)
+            // keep a touchdown that misses from falling through; the port's
+            // one big sphere, taking every floor, would wedge in a narrow
+            // gully.
+            let Some(c) = contacts.iter().find(|c| c.normal.dot(up) < 0.5 || (!self.grounded && (target - c.point).dot(c.normal) < 0.0)) else { break };
             // The game's body collision (`0x13F488` on the ground, `0x13AA48`
             // in the air): on the ground a wall leaning over is taken square
             // to the ground; pushed out by 1.1 × the depth, the speed into it
