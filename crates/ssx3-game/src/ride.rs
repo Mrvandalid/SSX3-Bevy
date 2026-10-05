@@ -49,12 +49,17 @@ pub use ssx3_ride::anim::{RideState, clip_name, pick_motion};
 /// Hands each rider model the race's anim for it (`ssx3_ride::anim`): the
 /// race picks and steps the clips with the physics, the viewer poses them,
 /// run on by the time since the last step so they move smoothly.
-fn sync_clips(ride: Option<Res<Ride>>, fixed: Res<Time<Fixed>>, anim: Option<Res<crate::rider::Animation>>, mut riders: Query<(&RacerIndex, &mut Clips, Option<&mut Lean>)>) {
+fn sync_clips(ride: Option<Res<Ride>>, fixed: Res<Time<Fixed>>, anim: Option<Res<crate::rider::Animation>>, mut riders: Query<(&RacerIndex, &mut Clips, Option<&mut Lean>, Option<&mut crate::rider::Flap>)>) {
     let Some(ride) = ride else { return };
     let bank = anim.as_ref().and_then(|a| ssx3_formats::rider::afl::parse(&a.data).ok());
     let extra = fixed.overstep().as_secs_f32();
-    for (index, mut c, lean) in &mut riders {
+    for (index, mut c, lean, flap) in &mut riders {
         let Some(r) = ride.race.racers.get(index.0) else { continue };
+        // The wind the flap anims read: the board's velocity, and a stall.
+        if let Some(mut f) = flap {
+            f.wind = r.board.vel;
+            f.stall = r.board.stall.is_some();
+        }
         let mut a = r.anim.clone();
         if let Some(bank) = &bank
             && extra > 0.0

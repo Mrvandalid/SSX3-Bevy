@@ -105,3 +105,73 @@ pub fn stances(extracted: &Path, rider: &str) -> Result {
     }
     Ok(())
 }
+
+/// `rider-parts`: every part file of `rider`, its file id and the bone files
+/// its vertices hang on; the bones of the parts that bring their own
+/// (accessories: hair, backpacks) with their parents; and which model parts
+/// the clips of `basic.afl` drive, with their curve counts.
+pub fn parts(extracted: &Path, rider: &str) -> Result {
+    let char_dir = extracted.join("DATA/CHAR");
+    let mut names: Vec<_> = std::fs::read_dir(char_dir.join("MDLPS2.BIG"))?
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| n.to_ascii_lowercase().starts_with(&format!("{}_", rider.to_ascii_lowercase())) && !n.to_ascii_lowercase().contains("_nis"))
+        .collect();
+    names.sort();
+    for name in &names {
+        let models = mpf::parse(&std::fs::read(char_dir.join("MDLPS2.BIG").join(name))?)?;
+        for m in &models {
+            let mut files: Vec<u8> = m.meshes.iter().flat_map(|x| &x.influences).flatten().map(|i| i.file_id).collect();
+            files.sort();
+            files.dedup();
+            println!("{name} {:?}: file {}, {} bones, vertices on files {files:?}", m.name, m.file_id, m.bones.len());
+            if m.file_id != 0 {
+                for (k, b) in m.bones.iter().enumerate() {
+                    println!("    {k} {:?} parent {:?} flags {:#x} at {:?} rot {:?}", b.name, b.parent, b.flags, b.position, b.rotation);
+                }
+            }
+        }
+    }
+    let data = std::fs::read(char_dir.join("ANM.BIG/data/char/basic.afl"))?;
+    let bank = afl::parse(&data)?;
+    // Each accessory bone's rotation in the still flap clips (476, 483, 490)
+    // against its bind rotation: a check of the channel's layout.
+    for name in &names {
+        let Some(m) = mpf::parse(&std::fs::read(char_dir.join("MDLPS2.BIG").join(name))?)?.into_iter().next() else { continue };
+        let Ok(file) = u8::try_from(m.file_id) else { continue };
+        let Some(v) = [476, 483, 490].iter().find_map(|&c| bank.sample_part(c, file, 0.0)) else { continue };
+        let mut at = 0;
+        let mut angles = Vec::new();
+        for b in &m.bones {
+            at += 3 * usize::from(b.flags & 1);
+            if b.flags & 2 != 0 {
+                let [x, y, z, w] = afl::quaternion([v[at], v[at + 1], v[at + 2]]);
+                let q = Quat::from_xyzw(x, y, z, w);
+                let [bx, by, bz, bw] = b.rotation;
+                angles.push(format!("{:.0}°", q.angle_between(Quat::from_xyzw(bx, by, bz, bw).normalize()).to_degrees()));
+                at += 3;
+            }
+        }
+        println!("{name}: part {file}, still clip against bind {}", angles.join(" "));
+    }
+    let mut by_part = std::collections::BTreeMap::<u8, (usize, Vec<usize>, Vec<usize>)>::new();
+    for clip in 0..bank.clips.len() {
+        for ch in 0..usize::from(bank.clips[clip].channels) {
+            if let Some(part) = bank.channel_part(clip, ch) {
+                let e = by_part.entry(part).or_default();
+                e.0 += 1;
+                if e.1.len() < 12 {
+                    e.1.push(clip);
+                }
+                if let Ok(v) = bank.sample(clip, ch, 0.0)
+                    && !e.2.contains(&v.len())
+                {
+                    e.2.push(v.len());
+                }
+            }
+        }
+    }
+    for (part, (n, clips, curves)) in by_part {
+        println!("part {part}: {n} clips (first {clips:?}), curves {curves:?}");
+    }
+    Ok(())
+}

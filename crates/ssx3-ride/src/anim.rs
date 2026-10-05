@@ -75,6 +75,47 @@ pub mod clips {
 /// Air shorter than this (s) keeps the ground clip: small bumps don't jump.
 pub const AIR_CLIP_AFTER: f32 = 0.15;
 
+/// The flap anims (`rider_cloth_flap`, `0x120378`; anim ids 0x19B–0x1AF,
+/// update kind 2, looping, blended in over [`FLAP_BLEND`]): seven clips for
+/// each of layers 3, 4 and 5, which drive the accessories hung on the head
+/// (hair, antennae: parts 15–29), the middle spine (backpacks, wings:
+/// 30–34) and the hips (36–42). Each layer's first clip; [`flap_pick`]
+/// says which of the seven.
+pub const FLAP_CLIPS: [usize; 3] = [476, 483, 490];
+/// The flap anims' blend time (their records' default).
+pub const FLAP_BLEND: f32 = 0.23;
+/// The game picks the flaps every sixth tick, each rider on its own
+/// (the tick mod 6 against the character index).
+pub const FLAP_EVERY: f32 = 6.0 / 60.0;
+
+/// The flap anims' playback rate: the speed through the air over 60 km/h,
+/// between 0.5 and 2.
+pub fn flap_rate(speed: f32) -> f32 {
+    (speed / 1666.6667).clamp(0.5, 2.0)
+}
+
+/// Which of a layer's seven flap clips plays: 0 still (slower than 5 km/h
+/// and not stalled), 1 or 2 the wind along the frame's Z (up, down), 3 or 4
+/// along X (forward, back), 5 or 6 along Y. `wind` is the rider's velocity
+/// (cm/s) relative to the ground's, 1000 cm/s added upward in a stall, in
+/// the layer bone's frame relative to its pose at setup (the riding clip's
+/// first frame): with the bone as at setup, the model's axes. Up or down
+/// wins past 32 km/h when it is the larger of it and X; otherwise X past 15
+/// km/h; otherwise Y.
+pub fn flap_pick(speed: f32, stall: bool, wind: Vec3) -> usize {
+    if !stall && speed <= 138.888_89 {
+        0
+    } else if wind.z.abs() > 888.888_9 && wind.z.abs() > wind.x.abs() {
+        if wind.z > 0.0 { 1 } else { 2 }
+    } else if wind.x.abs() > 416.666_7 {
+        if wind.x < 0.0 { 4 } else { 3 }
+    } else if wind.y < 0.0 {
+        6
+    } else {
+        5
+    }
+}
+
 /// What the riding state's choice of anim reads (`state_ride_input`).
 #[derive(Clone, Copy, Default)]
 pub struct RideState {
@@ -667,5 +708,27 @@ pub fn choose(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32) {
                 c.reaction = Some(Reaction::new(clip, rate, upper));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flap_picks() {
+        // Slow and not stalled: still, whatever the wind.
+        assert_eq!(flap_pick(100.0, false, Vec3::new(0.0, 0.0, 2000.0)), 0);
+        // A stall flaps however slow.
+        assert_eq!(flap_pick(0.0, true, Vec3::new(0.0, 0.0, 1000.0)), 1);
+        // Falling fast: down, unless forward is the larger.
+        assert_eq!(flap_pick(1500.0, false, Vec3::new(500.0, 0.0, -1000.0)), 2);
+        assert_eq!(flap_pick(1500.0, false, Vec3::new(-1200.0, 0.0, -1000.0)), 4);
+        // Riding along the nose: Y's sign.
+        assert_eq!(flap_pick(1500.0, false, Vec3::new(100.0, 1500.0, 0.0)), 5);
+        assert_eq!(flap_pick(1500.0, false, Vec3::new(100.0, -1500.0, 0.0)), 6);
+        assert_eq!(flap_pick(1500.0, false, Vec3::new(500.0, -1500.0, 0.0)), 3);
+        assert_eq!(flap_rate(0.0), 0.5);
+        assert_eq!(flap_rate(5000.0), 2.0);
     }
 }

@@ -56,6 +56,45 @@ pub struct Rider {
     /// The joints the reactions' bone mask covers (`Rider+0x8C8`, by name:
     /// upperspine, neck, head, both clavicles and arms).
     pub upper_body: Vec<bool>,
+    /// The parts with bones of their own (hair, antennae, backpacks), hung
+    /// off the skeleton and posed by the flap anims ([`Flap`]).
+    pub accessories: Vec<Accessory>,
+    /// The joints whose frames the flap layers read (head, middlespine,
+    /// hips: `Rider+0x8A8`, `+0x8AC`, `+0x89C`), and each one's model
+    /// rotation in [`SETUP_CLIP`]'s first frame as setup poses it, plain and
+    /// mirrored (`Rider+0x950`…`+0x9C0`, kept conjugated).
+    pub flap_bones: [Option<usize>; 3],
+    pub flap_rest: [[Quat; 3]; 2],
+}
+
+/// A part with bones of its own (a file id other than 0's): its joints,
+/// parented as its bones say (to a skeleton bone or one of its own).
+pub struct Accessory {
+    pub file_id: u8,
+    pub joints: Vec<Entity>,
+    pub bones: Vec<mpf::Bone>,
+}
+
+/// The flap anims (`rider_cloth_flap`, `ssx3_ride::anim::flap_pick`): the
+/// wind the race hands over, and what each of layers 3, 4 and 5 plays.
+#[derive(Component, Default, Clone, Copy)]
+pub struct Flap {
+    /// The rider's velocity (game space, cm/s; the ground's is zero in the
+    /// port) and whether it stalls (state 0xB).
+    pub wind: Vec3,
+    pub stall: bool,
+    /// Until the next pick (s).
+    pub wait: f32,
+    pub layers: [FlapLayer; 3],
+}
+
+/// One flap layer: its pick of seven and time, and the one it fades from.
+#[derive(Default, Clone, Copy)]
+pub struct FlapLayer {
+    pub pick: Option<usize>,
+    pub time: f32,
+    pub previous: Option<(usize, f32)>,
+    pub fade: f32,
 }
 
 /// The bones of the mask at `Rider+0x8C8` (the game builds it from this list
@@ -182,6 +221,25 @@ impl BoardPose {
         let (p, q) = self.child_model();
         Mat4::from_rotation_translation(q, p) * rest.inverse()
     }
+}
+
+/// Model-space rotations of every bone for a clip's body channel, mirrored
+/// by `mirror`'s rules if given.
+fn model_rotations(bones: &[mpf::Bone], values: &[f32], mirror: Option<&Vec<Mirror>>) -> Vec<Quat> {
+    let mut out: Vec<Quat> = Vec::with_capacity(bones.len());
+    for (i, b) in bones.iter().enumerate() {
+        let m = mirror.and_then(|m| m.get(i).copied()).filter(|m| m.partner < bones.len()).unwrap_or(Mirror::none(i));
+        let r = values.get(3 + 3 * m.partner..6 + 3 * m.partner).map_or_else(
+            || local_bind(b).rotation,
+            |v| {
+                let [x, y, z, w] = m.rotation(afl::quaternion([v[0], v[1], v[2]]));
+                Quat::from_xyzw(x, y, z, w)
+            },
+        );
+        let parent = b.parent.and_then(|(_, p)| out.get(p as usize).copied()).unwrap_or(Quat::IDENTITY);
+        out.push(parent * r);
+    }
+    out
 }
 
 /// Model-space transforms (cm, Z up) of every bone for a clip's body channel:
@@ -382,7 +440,36 @@ pub fn spawn(
         commands.entity(parent).add_child(joint);
         joints.push(joint);
     }
-    let inverse: Vec<Mat4> = bind_pose(&skeleton).iter().map(|m| m.inverse()).collect();
+    // The accessories' joints after the skeleton's, each under its parent
+    // bone (a skeleton bone, or an earlier one of its own part).
+    let mut binds = bind_pose(&skeleton);
+    let mut skin: std::collections::HashMap<(u8, u8), (usize, Entity)> = (0..skeleton.len()).filter_map(|i| Some(((0, u8::try_from(i).ok()?), (i, joints[i])))).collect();
+    let mut skin_joints = joints.clone();
+    let mut accessories: Vec<Accessory> = Vec::new();
+    for model in &parts {
+        let Ok(file) = u8::try_from(model.file_id) else { continue };
+        if file == 0 || model.bones.is_empty() || accessories.iter().any(|a| a.file_id == file) {
+            continue;
+        }
+        let mut own = Vec::with_capacity(model.bones.len());
+        for (k, b) in model.bones.iter().enumerate() {
+            let parent = b.parent.and_then(|(f, i)| skin.get(&(u8::try_from(f).ok()?, u8::try_from(i).ok()?)).copied());
+            let (entity, bind) = match parent {
+                Some((i, e)) => (e, binds[i]),
+                None => (root, Mat4::IDENTITY),
+            };
+            let joint = commands.spawn((local_bind(b), Name::new(b.name.clone()))).id();
+            commands.entity(entity).add_child(joint);
+            if let Ok(k) = u8::try_from(k) {
+                skin.insert((file, k), (skin_joints.len(), joint));
+            }
+            binds.push(bind * local_bind(b).to_matrix());
+            skin_joints.push(joint);
+            own.push(joint);
+        }
+        accessories.push(Accessory { file_id: file, joints: own, bones: model.bones.clone() });
+    }
+    let inverse: Vec<Mat4> = binds.iter().map(|m| m.inverse()).collect();
     let inverse_bindposes = bindposes.add(SkinnedMeshInverseBindposes::from(inverse));
 
     let mut slot_materials: std::collections::HashMap<String, Handle<StandardMaterial>> = Default::default();
@@ -407,14 +494,14 @@ pub fn spawn(
                     })
                 })
                 .clone();
-            // Up to four influences per vertex, by bone list position in the skeleton
-            // (bones from other parts' files are not wired up yet: they fall to the hips).
+            // Up to four influences per vertex, by (part file, bone): the
+            // skeleton's or an accessory's (a bone not found falls to the hips).
             let (mut idx, mut wts) = (Vec::with_capacity(m.influences.len()), Vec::with_capacity(m.influences.len()));
             for infl in &m.influences {
                 let mut i = [0u16; 4];
                 let mut w = [0f32; 4];
                 for (k, inf) in infl.iter().take(4).enumerate() {
-                    i[k] = if inf.file_id == 0 && usize::from(inf.bone) < skeleton.len() { u16::from(inf.bone) } else { 0 };
+                    i[k] = skin.get(&(inf.file_id, inf.bone)).and_then(|&(j, _)| u16::try_from(j).ok()).unwrap_or(0);
                     w[k] = inf.weight;
                 }
                 let sum: f32 = w.iter().sum();
@@ -437,7 +524,7 @@ pub fn spawn(
                 .spawn((
                     Mesh3d(meshes.add(mesh)),
                     MeshMaterial3d(material),
-                    SkinnedMesh { inverse_bindposes: inverse_bindposes.clone(), joints: joints.clone() },
+                    SkinnedMesh { inverse_bindposes: inverse_bindposes.clone(), joints: skin_joints.clone() },
                 ))
                 .id();
             commands.entity(root).add_child(child);
@@ -462,6 +549,9 @@ pub fn spawn(
     let board_mirror = bindings.as_ref().map_or([Mirror::none(0), Mirror::none(1)], |m| [Mirror::of(&m.bones[0]), Mirror::of(&m.bones[1])]);
     let mirror = skeleton.iter().map(Mirror::of).collect();
     let mut foot_on_board = None;
+    let named = |name: &str| skeleton.iter().position(|b| b.name.eq_ignore_ascii_case(name));
+    let flap_bones = [named("head"), named("middlespine"), named("hips")];
+    let mut flap_rest = [[Quat::IDENTITY; 3]; 2];
     if animated {
         let data = std::fs::read(char_dir.join("ANM.BIG/data/char/basic.afl")).map_err(|e| e.to_string())?;
         // As the game's setup does: pose the riding clip's first frame and
@@ -478,10 +568,26 @@ pub fn spawn(
             };
             foot_on_board = Some([offset(left), offset(right)]);
         }
+        // And the flap layers' bones in that frame (`rider_setup` keeps
+        // them conjugated): plain, and again mirrored with the stance flag.
+        if let Ok(bank) = afl::parse(&data)
+            && let Ok(body) = bank.sample(SETUP_CLIP, 0, 0.0)
+        {
+            for (mirrored, rest) in flap_rest.iter_mut().enumerate() {
+                let rotations = model_rotations(&skeleton, &body, (mirrored == 1).then_some(&mirror));
+                for (r, bone) in rest.iter_mut().zip(flap_bones) {
+                    *r = bone.and_then(|j| rotations.get(j).copied()).unwrap_or(Quat::IDENTITY);
+                }
+            }
+        }
         commands.insert_resource(Animation { data, clip: 0, time: 0.0, paused: false });
     }
     let upper_body = skeleton.iter().map(|b| UPPER_BODY.iter().any(|n| b.name.eq_ignore_ascii_case(n))).collect();
-    commands.entity(root).insert((Rider { joints, parents, feet, board_bind, foot_on_board, mirror, board_mirror, upper_body }, BoardPose { root: board_bind[0], child: board_bind[1] }));
+    commands.entity(root).insert((
+        Rider { joints, parents, feet, board_bind, foot_on_board, mirror, board_mirror, upper_body, accessories, flap_bones, flap_rest },
+        BoardPose { root: board_bind[0], child: board_bind[1] },
+        Flap::default(),
+    ));
     Ok((root, (highest - lowest) / 100.0))
 }
 
@@ -590,7 +696,7 @@ fn playing_pose(bank: &afl::Bank, rider: &Rider, p: &Playing, lean: &Lean) -> Op
 }
 
 /// What [`animate`] reads and writes for each rider.
-type Animated = (&'static Rider, Option<&'static mut Clips>, Option<&'static mut BoardPose>, Option<&'static Lean>);
+type Animated = (Entity, &'static Rider, Option<&'static mut Clips>, Option<&'static mut BoardPose>, Option<&'static Lean>, Option<&'static mut Flap>);
 
 /// Samples the current clip's skeleton channel and poses every rider: hip
 /// translation (cm) from the first three values, then a rotation per bone.
@@ -638,7 +744,7 @@ pub fn animate(
     *elapsed += dt;
     let global = (*clip).min(count.saturating_sub(1));
     let global_frame = frame_at(&bank, global, *elapsed, true);
-    for (rider, mut clips, board, lean) in &mut riders {
+    for (entity, rider, mut clips, board, lean, flap) in &mut riders {
         let lean = lean.copied().unwrap_or_default();
         let pose = match clips.as_deref_mut() {
             Some(c) => {
@@ -696,7 +802,113 @@ pub fn animate(
                 t.translation = pose.hips;
             }
         }
+        if let Some(mut f) = flap {
+            flap_step(&bank, entity, rider, &mut f, lean.mirror, dt, &mut joints);
+        }
     }
+}
+
+/// The flap anims (`rider_cloth_flap`, `0x120378`): steps each layer at the
+/// rate the speed sets, picks again every sixth tick from the wind in each
+/// layer bone's frame (relative to its pose at setup; turned round with the
+/// stance flag, as the game turns the controller's root), and poses the
+/// accessories from the clips that drive their parts.
+fn flap_step(bank: &afl::Bank, entity: Entity, rider: &Rider, f: &mut Flap, mirror: bool, dt: f32, joints: &mut Query<&mut Transform>) {
+    use ssx3_ride::anim::{FLAP_BLEND, FLAP_CLIPS, FLAP_EVERY, flap_pick, flap_rate};
+    let speed = f.wind.length();
+    let rate = flap_rate(speed);
+    f.wait -= dt;
+    let pick = f.wait <= 0.0;
+    if pick {
+        f.wait = (f.wait + FLAP_EVERY).max(0.0);
+    }
+    let root = joints.get(entity).map_or(Quat::IDENTITY, |t| t.rotation);
+    // Game space (Z up) to Bevy's (Y up); in a stall the wind blows down.
+    let wind = f.wind + if f.stall { Vec3::Z * 1000.0 } else { Vec3::ZERO };
+    let wind = Vec3::new(wind.x, wind.z, -wind.y);
+    for (l, layer) in f.layers.iter_mut().enumerate() {
+        layer.time += dt * rate;
+        layer.fade += dt;
+        if let Some(p) = layer.previous.as_mut() {
+            p.1 += dt * rate;
+        }
+        if layer.fade >= FLAP_BLEND {
+            layer.previous = None;
+        }
+        if !pick {
+            continue;
+        }
+        let bone = rider.flap_bones[l].map_or(Quat::IDENTITY, |j| rider.model_rotation(j, joints));
+        let frame = root * bone * rider.flap_rest[usize::from(mirror)][l].inverse();
+        let mut w = frame.inverse() * wind;
+        if mirror {
+            w.x = -w.x;
+            w.y = -w.y;
+        }
+        let k = flap_pick(speed, f.stall, w);
+        if layer.pick != Some(k) {
+            *layer = FlapLayer { pick: Some(k), time: 0.0, previous: layer.pick.map(|p| (p, layer.time)), fade: 0.0 };
+        }
+    }
+    for a in &rider.accessories {
+        let sample = |clip: usize, time: f32| frame_at(bank, clip, time, true).and_then(|fr| bank.sample_part(clip, a.file_id, fr));
+        // The layer whose clips drive this part.
+        let Some((l, now)) = f.layers.iter().enumerate().find_map(|(l, layer)| Some((l, sample(FLAP_CLIPS[l] + layer.pick?, layer.time)?))) else { continue };
+        let layer = &f.layers[l];
+        let old = layer.previous.and_then(|(p, t)| sample(FLAP_CLIPS[l] + p, t));
+        let w = (layer.fade / FLAP_BLEND).clamp(0.0, 1.0);
+        let now = accessory_locals(a, &now, mirror);
+        let old = old.map(|v| accessory_locals(a, &v, mirror));
+        for (k, &joint) in a.joints.iter().enumerate() {
+            let Ok(mut t) = joints.get_mut(joint) else { continue };
+            let (mut tr, mut rot) = now[k];
+            if let Some((ot, or)) = old.as_ref().and_then(|o| o.get(k).copied()) {
+                tr = match (ot, tr) {
+                    (Some(o), Some(n)) => Some(o.lerp(n, w)),
+                    _ => tr,
+                };
+                rot = match (or, rot) {
+                    (Some(o), Some(n)) => Some(o.lerp(n, w)),
+                    _ => rot,
+                };
+            }
+            if let Some(tr) = tr {
+                t.translation = tr;
+            }
+            if let Some(rot) = rot {
+                t.rotation = rot;
+            }
+        }
+    }
+}
+
+/// An accessory part's channel as local transforms, bone by bone: a
+/// translation if the bone takes one (flag bit 0), then a rotation (bit 1).
+/// Mirrored, each bone takes its partner's, as the skeleton does.
+fn accessory_locals(a: &Accessory, values: &[f32], mirror: bool) -> Vec<(Option<Vec3>, Option<Quat>)> {
+    let mut at = Vec::with_capacity(a.bones.len());
+    let mut n = 0;
+    for b in &a.bones {
+        at.push(n);
+        n += 3 * usize::from(b.flags & 1) + 3 * usize::from(b.flags >> 1 & 1);
+    }
+    (0..a.bones.len())
+        .map(|k| {
+            let m = if mirror { Some(Mirror::of(&a.bones[k])).filter(|m| m.partner < a.bones.len()).unwrap_or(Mirror::none(k)) } else { Mirror::none(k) };
+            let b = &a.bones[m.partner];
+            let i = at[m.partner];
+            let (tr, i) = if b.flags & 1 != 0 { (values.get(i..i + 3).map(|v| Vec3::new(v[0], v[1], v[2]) * m.scale), i + 3) } else { (None, i) };
+            let rot = if b.flags & 2 != 0 {
+                values.get(i..i + 3).map(|v| {
+                    let [x, y, z, w] = m.rotation(afl::quaternion([v[0], v[1], v[2]]));
+                    Quat::from_xyzw(x, y, z, w)
+                })
+            } else {
+                None
+            };
+            (tr, rot)
+        })
+        .collect()
 }
 
 /// Skeleton lines (parent to child, on top of everything) for every rider, from

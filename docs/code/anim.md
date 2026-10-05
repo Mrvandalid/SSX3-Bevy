@@ -2,7 +2,7 @@
 
 See also `docs/formats/rider.md` §6 (the `.afl` format) and §9 (which clip plays when).
 
-**In the port:** `ssx3_ride::anim` picks a rider's clips from its board (`choose`, after each physics step, as the riding states do), steps them at the physics rate (`Anim::advance`) and poses the board bone (`Anim::board_root`, from `basic.afl` and `board_BindingsA.mpf`), which the touchdown tests ([physics.md](physics.md)); the race owns it, so the simulator and the viewer agree. The viewer copies each racer's anim, stepped on by the fixed step's overstep, and poses the whole model (`ssx3-game`, `rider::animate`). The port's own: `AIR_CLIP_AFTER` (the air clip only after 0.15 s in the air).
+**In the port:** `ssx3_ride::anim` picks a rider's clips from its board (`choose`, after each physics step, as the riding states do), steps them at the physics rate (`Anim::advance`) and poses the board bone (`Anim::board_root`, from `basic.afl` and `board_BindingsA.mpf`), which the touchdown tests ([physics.md](physics.md)); the race owns it, so the simulator and the viewer agree. The viewer copies each racer's anim, stepped on by the fixed step's overstep, and poses the whole model (`ssx3-game`, `rider::animate`). The port's own: `AIR_CLIP_AFTER` (the air clip only after 0.15 s in the air). The flap layers (3–5, `rider_cloth_flap`) are the viewer's alone (`rider::flap_step`, with the pick in `ssx3_ride::anim::flap_pick`): they pose only the accessories.
 
 ## Functions
 
