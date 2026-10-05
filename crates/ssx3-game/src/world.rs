@@ -1183,6 +1183,11 @@ fn apply_scripts(
     }
     for (inst, mut t) in &mut instances {
         let scaled = |m: &[[f32; 4]; 4]| game_matrix(m) * Mat4::from_scale(Vec3::splat(inst.scale));
+        // Following a moving instance's object (native 18).
+        if let Some(m) = scripts.scripts.runtimes.get(&inst.location).and_then(|rt| rt.follower_matrix(inst.id)) {
+            *t = Transform::from_matrix(axes * m * axes_inv);
+            continue;
+        }
         if let Some(m) = scripts.scripts.runtimes.get(&inst.location).and_then(|rt| rt.spline_matrix(inst.id)) {
             *t = Transform::from_matrix(axes * scaled(&m) * axes_inv);
             continue;

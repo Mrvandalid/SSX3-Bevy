@@ -20,7 +20,8 @@
 //! the player who touches it), 12 Flag (its quad waves, [`crate::flag`]),
 //! 16, 25 and 26 (particle emitters, [`crate::particle`]), 97 HaloModifier
 //! (a glow sprite), 27 (rider effects), 77 (a random number), 99 (an option
-//! test), 7 (Boost: pushing riders), 35 (a spline's rails off or on), 105
+//! test), 7 (Boost: pushing riders), 18 (ParentModifier: following another
+//! instance's object), 35 (a spline's rails off or on), 105
 //! and 106 (MultiParticles:
 //! one emitter at many instances), 88
 //! (the crowds' flipbook and camera flashes, [`crate::crowd`]),
@@ -744,6 +745,9 @@ pub struct Runtime {
     pub halos: Vec<(u32, Halo)>,
     /// The particle emitters, by instance.
     pub emitters: Vec<(u32, crate::particle::Emitter)>,
+    /// ParentModifiers (native 18): each follower's parent, the parent's
+    /// model object it rides and an offset in that object's frame.
+    pub followers: HashMap<u32, (u32, usize, Vec3)>,
     /// The Boosts, by instance (native 7).
     pub boosts: Vec<(u32, Boost)>,
     /// The location's splines whose rails a script turned off (native 35;
@@ -784,6 +788,8 @@ const MODE_TABLES: [&[i32]; 3] = [&[0, 1, 2, 3, 4, 5, 6, 0], &[0, 1, 2, 0], &[0,
 /// The activation box's half-size (`0x4A5BE0`), the move that forces a new
 /// query, and the ticks between queries.
 const ACTIVATE_HALF: f32 = 15_000.0;
+/// How deep followers of followers are followed (native 18).
+const FOLLOW_DEPTH: usize = 4;
 const ACTIVATE_MOVE: f32 = 2000.0;
 const ACTIVATE_TICKS: u64 = 20;
 
@@ -837,6 +843,7 @@ impl Runtime {
             crowds: crate::crowd::Crowds::new(0x5EED_C0DE),
             splines_off: std::collections::HashSet::new(),
             boosts: Vec::new(),
+            followers: HashMap::new(),
             halos: Vec::new(),
             wind: Wind::for_peak(1),
             riders: Vec::new(),
@@ -1006,12 +1013,38 @@ impl Runtime {
         }
     }
 
-    /// The instances the scripts move: animated, or on a spline.
+    /// The instances the scripts move: animated, or on a spline, and those
+    /// following one (native 18).
     pub fn moving(&self) -> impl Iterator<Item = u32> + '_ {
         let mut ids: Vec<u32> = self.anims.keys().chain(self.teeters.keys()).chain(self.spline_movers.keys()).chain(self.splines_moving.keys()).chain(self.magnets.keys()).copied().collect();
+        for _ in 0..FOLLOW_DEPTH {
+            let more: Vec<u32> = self.followers.iter().filter(|(f, (p, ..))| ids.contains(p) && !ids.contains(f)).map(|(f, _)| *f).collect();
+            if more.is_empty() {
+                break;
+            }
+            ids.extend(more);
+        }
         ids.sort_unstable();
         ids.dedup();
         ids.into_iter()
+    }
+
+    /// A follower's matrix while its parent moves (native 18; the
+    /// ParentModifier's `parentmod_place` `0x356BD0`): the parent's posed
+    /// model object, its translation moved by the offset in that object's
+    /// frame. At rest a follower sits where it was placed (its placement
+    /// is that object's matrix); `None` while the parent is still.
+    pub fn follower_matrix(&self, id: u32) -> Option<Mat4> {
+        self.follower_at(id, FOLLOW_DEPTH)
+    }
+
+    fn follower_at(&self, id: u32, depth: usize) -> Option<Mat4> {
+        let &(parent, object, offset) = self.followers.get(&id)?;
+        let poses = self.poses_at(parent, depth.checked_sub(1)?)?;
+        let m = poses.get(object).or_else(|| poses.first())?;
+        let mut base = *m;
+        base.w_axis += m.transform_vector3(offset).extend(0.0);
+        Some(base)
     }
 
     /// A moved instance's objects in the world (game space, its scale in),
@@ -1020,7 +1053,14 @@ impl Runtime {
     /// spline's matrix (or its first copy's) in place of its own, its
     /// objects posed by its animation. `None` if nothing moves it.
     pub fn poses(&self, id: u32) -> Option<Vec<Mat4>> {
+        self.poses_at(id, FOLLOW_DEPTH)
+    }
+
+    fn poses_at(&self, id: u32, depth: usize) -> Option<Vec<Mat4>> {
         let info = &self.instances[*self.index.get(&id)?];
+        if let Some(base) = self.follower_at(id, depth) {
+            return Some(info.objects.iter().map(|o| base * *o).collect());
+        }
         let scale = Mat4::from_scale(Vec3::splat(info.scale));
         let base = if let Some(m) = self.spline_matrix(id) {
             Mat4::from_cols_array_2d(&m) * scale
@@ -1687,6 +1727,34 @@ impl Host for Runtime {
                     let seed = self.random(0.0, 1.0).to_bits();
                     let emitter = crate::particle::Emitter::new(crate::particle::ParticleParams::from_words(&w), Mat4::IDENTITY, seed);
                     self.multi[k] = Some(crate::particle::MultiParticle::new(emitter, capacity.max(0.0) as usize));
+                }
+            }
+            // A ParentModifier (`native_parent` `0x2FD988`; defaults
+            // `0x4FB158`): 0 the parent (none: the current one), 1 the
+            // follower (none: nothing), 2 the parent's model object, 3–5 an
+            // offset. The parent's object mustn't be a DeadNode, the
+            // follower's must take modifiers; the modifier goes on the
+            // follower (`0x355440`).
+            18 => {
+                let p = params(&[Value::Int(-1), Value::Int(-1), Value::Int(0), Value::Float(0.0), Value::Float(0.0), Value::Float(0.0)], args);
+                let id = |v: i32| -> Option<u32> {
+                    let (loc, id) = object_id(v as u32);
+                    (loc == self.location).then_some(id)
+                };
+                let parent = match i(&p, 0) {
+                    -1 => self.current,
+                    v => id(v),
+                };
+                let follower = match i(&p, 1) {
+                    -1 => None,
+                    v => id(v),
+                };
+                if let (Some(parent), Some(follower)) = (parent, follower)
+                    && self.objects.contains_key(&parent)
+                    && self.objects.get(&parent) != Some(&ObjectKind::DeadNode)
+                    && self.modifiable(follower)
+                {
+                    self.followers.insert(follower, (parent, i(&p, 2).max(0) as usize, Vec3::new(f(&p, 3), f(&p, 4), f(&p, 5))));
                 }
             }
             // A Boost (`native_boost` `0x2FBBF0`; defaults `0x4FAEC8`): 1

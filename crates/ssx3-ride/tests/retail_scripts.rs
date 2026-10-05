@@ -258,3 +258,29 @@ fn one_way_volumes_push_back() {
     scripts.apply_boosts(&world, std::iter::once(&mut board));
     assert_eq!(board.vel, -d * 1000.0);
 }
+
+/// ParentModifiers (native 18): on location 23 the blimp's ad (instance
+/// 604) rides the flying blimp (903), placed on its object 0; at rest
+/// it sits where it was placed.
+#[test]
+fn the_blimp_carries_its_ad() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/DATA/WORLDS/BAM.BIG/data/worlds/bam");
+    let Ok(ssb) = std::fs::read(dir.with_extension("ssb")) else {
+        eprintln!("no extracted world: skipped");
+        return;
+    };
+    let w = World::load(&ssb, |l| l == 23).unwrap();
+    let mut scripts = Scripts::new(&w, |l| l == 23);
+    let rt = &scripts.runtimes[&23];
+    assert_eq!(rt.rest_poses(903).unwrap()[0].w_axis, rt.instance_matrix(604).unwrap().w_axis);
+    let everywhere: Vec<glam::Vec3> = w.instances.iter().map(|(_, i)| glam::Vec3::new(i.matrix[3][0], i.matrix[3][1], i.matrix[3][2])).collect();
+    for _ in 0..60 {
+        scripts.step(&everywhere, None);
+    }
+    let rt = &scripts.runtimes[&23];
+    assert_eq!(rt.followers.get(&604).map(|f| (f.0, f.1)), Some((903, 0)));
+    let ad = rt.follower_matrix(604).unwrap();
+    assert_eq!(ad, rt.poses(903).unwrap()[0]);
+    assert!(ad.w_axis.distance(rt.instance_matrix(604).unwrap().w_axis) > 100.0);
+    assert!(rt.moving().any(|id| id == 604));
+}
