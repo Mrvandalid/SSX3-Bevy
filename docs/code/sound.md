@@ -56,7 +56,7 @@ Each callback starts from volume 0, pitch 0x40, and ends silent in physics mode 
 ## One-shots
 
 - **Takeoff** (`0x293E98`): from `ground_post_step` (the board left the ground: mode 1 set), `state_crouch_input` (an ollie), `press_ollie` and `rail_post_step` (off a rail). The focused rider only (`0x285AC0`). Stops the last takeoff (`+0x5FBC`) if it still plays; LAND class × 8 + 2 (the class as the mode is already 1: the ground's), volume clamp(speed × 127, 64, 127), mix 6, at `Rider+0x110`, no distances set (falloff 30, no cutoff). Then `0x2943A0`: the landing predictor's kind (`+0x788 +0xAC`, 1 or 3) picks a crowd/music cue (`0x2945A8`, `0x29F9F0`; above 2 s of predicted air `0x2A7130`).
-- **Landing** (`0x2945F8`, the air time or score as a float): from `rider_land_tricks` (`0x10EAF4`, every clean landing, on the snow or catching a rail) and the crash code (`0x12D8C0`). For the focused rider a crowd cue by that float (≤ 0, < 0.25, < 0.65, else). An AI rider is heard only within 100 m (`0x288868`). Volume = curve `0x4826A0`(`Rider+0x770`, the speed into the ground, set by `air_touchdown`), 0–127; LAND class × 8 + 1 (human) or + 5 (AI); stops the last landing (`+0x5FB8`, shared by all riders); falloff and cutoff 30 m.
+- **Landing** (`0x2945F8`, the air time or score as a float): from `rider_land_tricks` (`0x10EAF4`, every clean landing, on the snow or catching a rail) and the get-up (`0x12D8C0`, below). For the focused rider a crowd cue by that float (≤ 0, < 0.25, < 0.65, else). An AI rider is heard only within 100 m (`0x288868`). Volume = curve `0x4826A0`(`Rider+0x770`, the speed into the ground, set by `air_touchdown`), 0–127; LAND class × 8 + 1 (human) or + 5 (AI); stops the last landing (`+0x5FB8`, shared by all riders); falloff and cutoff 30 m.
 - **Wall hit** (`0x2986D0`, from `ground_body_collide` at `0x13F810`): the human rider only, not while a category-6 sound plays; MAIN 54, the default volume (127), mix 5, falloff and cutoff 100 m, at `Rider+0x110`; queued as category 6.
 
 - **Countdown** (`0x29C148(count)`, no position, skipped for a second viewport): MAIN 78 at the default volume, mix 5; as the countdown begins (`0x2349A8`, count 3) and from the per-tick countdown (`0x234B40`) whenever the timer's ticks left (`[gp−0x4A8] +0xC +0x1C`) are a multiple of 60 (count = ticks / 60). Count 3 and count 1 also cue the music (`0x2B3A70`; `0x28D1B0`, `0x28CCC0`, `0x2B3798`).
@@ -65,16 +65,21 @@ Each callback starts from volume 0, pitch 0x40, and ends silent in physics mode 
 - **Boost** (`0x298AB8(sound, rider, pressed)`, from `rider_boost` as a boost begins: held, meter left, no boost yet): the human rider only, no position, mix 9. First it cancels the timers of record `0x4A3040` (`0x2ADB08`; its callback `0x298AB0` just returns 1). The first boost of the race (`+0x59E4` = 0) starts MAIN 122, a loop (21,140–91,027 of 107,464 samples) kept at `+0x59E0`, which only the race's sound resets stop (`0x292870`, `0x286ED8`); `BoostPressed` (pad bit 16) adds MAIN 74; `+0x59E4` counts up. **Pressed with the meter empty** (`0x299090`): MAIN 108, the same way.
 - **Trick level** (`0x299360`, from the rider's messages `0x117FE0` as the level timer `+0x2F0` starts): the human rider, before the finish (`Rider+0x470` < 0): a timer (`0x2AD9C8`) plays MAIN 107 at 127, mix 9, 400 later (ms, taken); a crowd cue by the level (`0x2A3928`: 16 at level 10, 4 below 5, else 8); the `0x4A3040` timers cancelled, and with no boost yet this race one set for 3000 (it does nothing when it fires).
 
+- **Crash impact** (`0x296038`, from `rider_crash` at `0x10EBB8` as a crash starts, and from `crash_phase_air` at every hit, whether the rider then lies still or tumbles on): an AI rider's only within 100 m; volume by curve `0x482710` of `Rider+0x770` (127 throughout); on surfaces 2 and 3 LAND 9, elsewhere MAIN 48 + (r & 0x7FFF) × 3 / 0x7FFF with r from the sound object's generator (`0x2ADC88`); mix 5, at `Rider+0x110`, no distances.
+- **Tumble loops** (`0x296590`, `0x296BA8(sound, crash)`): as phase 2 begins, at the end of the crash anim on the ground (`crash_phase_anim`) or an air tumble's touchdown: by the tumble's category (`0x311810` on layer 2), sliding (0x1D) or boardless (0x19) MAIN 51 (a loop, 1,848–30,911), rolling (0x1C) MAIN 52 (a loop, 0–76,775); an AI rider's within 100 m; 127, mix 5, at the rider, a callback record that does nothing (`0x4A3048`, `0x4A3050`: for the stop-all); the voice at `Rider+0x774` / `+0x778`, none started while one is held. Every exit from phase 2 (`crash_phase_ground` at `0x12D484`: reset, lie still, get up, back to the air) stops both (`0x296B48`, `0x297160`; `0x2AD318` with 0.75 in f12, a fade), as do the reset to the course (`0x299F48`), two script natives (`0x29D408`, `0x29D8D8`) and the race's sound resets.
+- **Recover taps** (`0x29E2B8(meter, sound, rider)`, from `state_crash` when a press leaves the meter below 1): the human rider; MAIN 95 at 127, mix 9, no position, the record's pitch (`+0xC`) 0x1000 + (int)(min(meter, last) × 5) × 0x50, then last = meter (per player at `+0x6080`, cleared as the crash starts by `0x29E2A0` from `0x12CA68`). **Recovered** (`0x29E698`, a press that fills the meter): MAIN 96 at 127, mix 9, once (only if last ≠ 1; then last = 1).
+- **Got up** (`crash_phase_get_up` at `0x12D8C0`, at the get-up's end): the landing sound with 0 as its float (the crowd cue for ≤ 0), at the last impact's volume.
+
 ## The port
 
-`ssx3_ride::sound::BoardSounds` keeps the readings, classes and smoothed values and gives each loop's bank, slot, volume and pitch per tick; `ride_sound.rs` starts and restarts the voices and runs `audio::Spatial` (the 3D update) against the chase camera. Its choices: the sound tick runs with the race at 60 Hz (the game's runs once a frame); the camera space is taken as x right, y down, z ahead (the listener 25 cm above and 1 m ahead of the eye); stereo pan = sin(azimuth), equal power; volume linear to 0.7 at 127; the mix scalar 1; the countdown 3 s (beeps at 3, 2 and 1 s left); a rail's surface 4 (the port's rails carry none); the smoothing per rider; rider 0 is the human and the focus.
+`ssx3_ride::sound::BoardSounds` keeps the readings, classes and smoothed values and gives each loop's bank, slot, volume and pitch per tick; `ride_sound.rs` starts and restarts the voices and runs `audio::Spatial` (the 3D update) against the chase camera. Its choices: the sound tick runs with the race at 60 Hz (the game's runs once a frame); the camera space is taken as x right, y down, z ahead (the listener 25 cm above and 1 m ahead of the eye); stereo pan = sin(azimuth), equal power; volume linear to 0.7 at 127; the mix scalar 1; the countdown 3 s (beeps at 3, 2 and 1 s left); a rail's surface 4 (the port's rails carry none); the smoothing per rider; rider 0 is the human and the focus; the crash impacts' generator is the port's (`crash::random`); the tumble loops stop at once.
 
 ## Open
 
 - Hear the pitch override in PCSX2 (the voices' `+0xB0` while riding).
 - The library's volume scale and stereo speaker angles.
 - The rails' surface; what the AI interface's `+0x3C` (player index) returns.
-- The other events: crashes (`0x2945F8`'s crash caller, `0x296038`, `0x296590`, `0x296BA8`, `0x29E2B8`, `0x29E698`), slides (`0x29DC18`), the script natives (`0x2971C8`, `0x297678`, `0x29D608`), rider effects (`0x29CC00`), ambient emitters (`0x2A4BB0`), anim markers (`0x125448`), voice lines (`0x29FCA8` a reaction's, `0x2A0000` leaving a crash); music (`0x28D6B0`, zones `0x2895D0`).
+- The other events: slides (`0x29DC18`), the script natives (`0x2971C8`, `0x297678`, `0x29D608`), rider effects (`0x29CC00`), ambient emitters (`0x2A4BB0`), anim markers (`0x125448`), voice lines (`0x29FCA8` a reaction's, `0x2A0000` leaving a crash); music (`0x28D6B0`, zones `0x2895D0`).
 
 ## Functions
 
@@ -107,6 +112,12 @@ Each callback starts from volume 0, pitch 0x40, and ends silent in physics mode 
 | `0x2945F8` | `sound_landing` | read | Above. |
 | `0x2986D0` | `sound_wall_hit` | read | Above. |
 | `0x29C148` | `sound_countdown` | read | Above. |
+| `0x296038` | `sound_crash_impact` | read | Above. |
+| `0x296590`, `0x296BA8` | `sound_tumble_slide`, `sound_tumble_roll` | read | Above. |
+| `0x296B48`, `0x297160` | `sound_tumble_slide_stop`, `sound_tumble_roll_stop` | read | Stop the loops (a 0.75 fade). |
+| `0x29E2B8` | `sound_recover_tap` | read | Above. |
+| `0x29E698` | `sound_recovered` | read | Above. |
+| `0x29E2A0` | `sound_recover_clear` | read | Clears the last tap's meter. |
 | `0x298AB8` | `sound_boost` | read | Above. |
 | `0x299090` | `sound_boost_empty` | read | Above. |
 | `0x299360` | `sound_trick_level` | read | Above. |

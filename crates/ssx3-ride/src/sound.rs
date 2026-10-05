@@ -364,7 +364,8 @@ pub fn takeoff(b: &Board, feel: &Feel) -> OneShot {
 }
 
 /// The landing (`0x2945F8`, from a clean landing's scoring, `0x10E910`,
-/// on the snow or catching a rail from the air): the LAND bank's slot
+/// on the snow or catching a rail from the air, and as a crash's get-up
+/// ends, `0x12D848`): the LAND bank's slot
 /// class × 8 + 1 for you, class × 8 + 5 for an AI rider (heard only within
 /// 100 m of the camera, `0x288868`), at a volume by the speed into the
 /// ground (`Rider+0x770`, which only a touchdown sets: a rail catch reuses
@@ -428,6 +429,46 @@ pub fn level_up() -> OneShot {
 }
 
 pub const LEVEL_DELAY: f32 = 0.4;
+
+/// A crash's impact (`0x296038`: from `rider_crash` as the crash starts,
+/// and at every hit of the air tumble): at a volume by the speed into the
+/// ground (the curve `0x482710`, 127 throughout), on surfaces 2 and 3 the
+/// LAND bank's slot 9, elsewhere MAIN 48 + (r & 0x7FFF) × 3 / 0x7FFF (48–50,
+/// 51 at r's top value; r from the sound object's generator, `0x2ADC88`);
+/// mix 5, at the rider, no distances set. An AI rider's only within 100 m.
+pub fn crash_impact(b: &Board, r: u32) -> OneShot {
+    let (bank, slot) = if matches!(b.surface, 2 | 3) { (bank::LAND, 9) } else { (bank::MAIN, 48 + ((r & 0x7FFF) * 3 / 0x7FFF) as u16) };
+    OneShot { bank, slot, volume: 127, falloff: 0.0, cutoff: 0.0 }
+}
+
+/// The tumble's loop along the ground (`0x296590`, `0x296BA8`): as phase 2
+/// begins (the crash anim ending on the ground, `0x12CD20`, or the air
+/// tumble touching down, `0x12D4E8`), MAIN 51 for a sliding tumble or one
+/// without the board (categories 0x1D, 0x19), MAIN 52 for a rolling one, at
+/// 127, mix 5, at the rider, kept at `Rider+0x774` / `+0x778` (not started
+/// again while one plays). Every way out of phase 2 stops both
+/// (`0x296B48`, `0x297160`, with 0.75 passed to the stop: a fade, taken
+/// as seconds), as do a reset to the course and the scripts. An AI
+/// rider's only within 100 m.
+pub fn tumble_loop(sliding: bool) -> OneShot {
+    OneShot { bank: bank::MAIN, slot: if sliding { 51 } else { 52 }, volume: 127, falloff: 0.0, cutoff: 0.0 }
+}
+
+/// A recover tap (`0x29E2B8`, from `state_crash` when a press leaves the
+/// meter below 1): yours, MAIN 95 at 127, mix 9, no position, its pitch
+/// 4096 + ⌊min(meter, the last tap's meter) × 5⌋ × 80 (the last held per
+/// player at the sound object's `+0x6080`, cleared as a crash starts,
+/// `0x29E2A0`). Returns the sound and its pitch.
+pub fn recover_tap(meter: f32, last: f32) -> (OneShot, i32) {
+    let pitch = 0x1000 + ((meter.min(last) * 5.0) as i32 as i16 as i32) * 0x50;
+    (OneShot { bank: bank::MAIN, slot: 95, volume: 127, falloff: 0.0, cutoff: 0.0 }, pitch)
+}
+
+/// Recovered (`0x29E698`, the press that fills the meter): yours, MAIN 96 at
+/// 127, mix 9, no position, once a crash (the last tap's meter becomes 1).
+pub fn recovered() -> OneShot {
+    OneShot { bank: bank::MAIN, slot: 96, volume: 127, falloff: 0.0, cutoff: 0.0 }
+}
 
 /// The board loops' 3D distances (`0x2A96B0(100, −1)`).
 pub const LOOP_DISTANCE: f32 = 100.0;
@@ -496,6 +537,20 @@ mod tests {
         }
         assert!(slow_heard && fast_silent, "{slow_heard} {fast_silent}");
         assert_eq!(restarted, Some((bank::BOARD, 36, 0)));
+    }
+
+    /// The recover taps step up by 80 per fifth of the meter, a tap behind;
+    /// the impacts pick among MAIN 48–50 off the snow's surfaces 2 and 3.
+    #[test]
+    fn crash_sounds() {
+        assert_eq!(recover_tap(0.3, 0.0).1, 0x1000);
+        assert_eq!(recover_tap(0.5, 0.45).1, 0x1000 + 2 * 80);
+        let mut w = crate::collide::Builder::default();
+        w.add_mesh(&[glam::Vec3::new(-1e4, -1e4, 0.0), glam::Vec3::new(1e4, -1e4, 0.0), glam::Vec3::new(1e4, 1e4, 0.0), glam::Vec3::new(-1e4, 1e4, 0.0)], None, [[0, 1, 2], [0, 2, 3]], 7, 0, 0);
+        let mut b = Board::spawn(&w.build(4000.0), glam::Vec3::ZERO, glam::Vec3::X);
+        assert_eq!([0, 0x4000, 0x7FFE, 0x7FFF].map(|r| crash_impact(&b, r).slot), [48, 49, 50, 51]);
+        b.surface = 2;
+        assert_eq!((crash_impact(&b, 0).bank, crash_impact(&b, 0).slot), (bank::LAND, 9));
     }
 
     #[test]

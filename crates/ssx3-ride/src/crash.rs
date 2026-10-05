@@ -224,7 +224,7 @@ impl Crash {
 
     /// The sliding tumbles and their touchdowns (categories 0x1D, 0x19),
     /// which the state checks every step rather than at a loop's end.
-    fn sliding(&self) -> bool {
+    pub fn sliding(&self) -> bool {
         matches!(self.category(), 29 | 25)
     }
 
