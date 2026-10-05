@@ -11,9 +11,9 @@ The mountain's live objects are run by scripts: EA's **Luno** virtual machine (`
 | `+0x00` | `0x1000`, `0x3800`, 0, the world's hash (`0x3F63F136`, the same in every world file) |
 | `+0x10`, `+0x14` | the **startup scripts**: a count (5) and a list of script ids (u8 location, u24 index: 0, 1, 3, 20, 26), run when the scripts start (`0x309C40`) with register 0 the manager's context |
 | `+0x18`, `+0x1C` | the **event records**: 231 records of six script ids (−1 for none), one per scripted object, by event 0–5 (`0x3ACC70`) |
-| `+0x20`, `+0x24` | 10 records of 0x54 bytes, `+0x00` an id, `+0x4C` a script id (all run by `0x308AE0`) |
+| `+0x20`, `+0x24` | the **challenges** (10 on location 8, 0x54 bytes each): `+0x00` an id (a name's hash), `+0x04`/`+0x08` a count and the offset of its stages in the `+0x30` table, `+0x0C`–`+0x48` sixteen script slots (the first two set; on location 8 the gate run's first, script 184, unhides its 22 gates and flags), `+0x4C` the script that puts its objects away (script 183 hides them), `+0x50` 2. As a race or challenge starts (`0x308988`, from the race at `0x234738`; also `0x307030` and `0x308E40`, a challenge ending), `0x308AE0` runs `+0x4C` for every challenge but the one under way (the manager's `+0x2A0`). Ported (`Scripts::challenges`; `Runtime::start` runs them after the startup scripts): the Big Challenge gates (`mdl_*_BigCGate_*`, `flg_*_BigCFlag_*`), solid in their entries, are gone in a race. |
 | `+0x28`, `+0x2C` | records of 0x40 bytes (none on location 8; `0x3091F0` each) |
-| `+0x30`, `+0x34` | 29 entries at `0x1618` (not read) |
+| `+0x30`, `+0x34` | the challenges' stages (29 on location 8, 14 words each: a hash, then script ids in fixed slots; not read further) |
 | `+0x38`, `+0x3C` | the **scripts**: 238 offsets, each to a Luno blob (by script index, `0x3AD7A0`) |
 | `+0x40`, `+0x44` | the per-instance entries' data, and the location's instance count (3,052) |
 | `+0x48` | a u16 per instance: its entry's index |
@@ -156,7 +156,10 @@ Contact: `ssx3_ride::collide::from_world` places each instance's collision by it
 | `0x222690` | — | skim | A call from a script. |
 | `0x309C40` | `scripts_start` | read | The startup scripts of every loaded location. |
 | `0x3099B0` | `script_run_id` | read | Run a script by id. |
-| `0x308AE0` | — | read | Run every location's 0x54-byte records' scripts. |
+| `0x308AE0` | `challenges_put_away` | read | Every location's challenges but the one under way (`+0x2A0`): their `+0x4C` scripts. |
+| `0x308988` | `challenges_start` | read | In mode 4 with a challenge chosen, each challenge set up (`0x309290`); then `0x308AE0`. Called as a race starts (`0x234738`) and elsewhere. |
+| `0x308E40` | `challenge_end` | read | By `+0x2AC` (1–6: done, failed, quit…): results (`0x30A590`), `0x308AE0`, sounds. |
+| `0x307030` | — | skim | A challenge completed: the saved game, a reward, then `0x308AE0`. |
 | `0x30A0C8` | `instance_activate` | read | Event 1. |
 | `0x30A3B0` | — | read | Event 5 with the current instance set. |
 | `0x3A66C8`, `0x3ACC70` | `instance_event_script` | read | An instance's script for an event. |

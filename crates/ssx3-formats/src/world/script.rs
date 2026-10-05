@@ -33,6 +33,25 @@ pub struct Scripts {
     /// The instance entries (`+0x4C`/`+0x50`, from `+0x40`; instances of
     /// one model mostly share one): how an instance collides.
     pub entries: Vec<Entry>,
+    /// The challenges (`+0x20`/`+0x24`): the location's Big Challenges.
+    pub challenges: Vec<Challenge>,
+}
+
+/// A challenge (0x54 bytes): `+0x00` its id (a name's hash), `+0x04` and
+/// `+0x08` a count and the offset of its stages in the `+0x30` table (14
+/// words each: a hash and script ids), `+0x0C`–`+0x48` sixteen script slots
+/// (the first two set), `+0x4C` the script that puts its objects away,
+/// `+0x50` a number (2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Challenge {
+    pub id: u32,
+    /// Its scripts, run as it goes (not read further; on location 8 the
+    /// first of the gate run's shows its gates).
+    pub scripts: Vec<u32>,
+    /// Run for every challenge not under way as a race or challenge
+    /// starts (`0x308AE0`, from `0x308988`): it hides the challenge's
+    /// gates, flags and markers.
+    pub off: Option<u32>,
 }
 
 /// An instance entry: a u32 collision kind, the flags (the instance's in
@@ -124,7 +143,8 @@ pub fn parse(data: &[u8]) -> Result<Scripts> {
     let instance_count = word(&mut r, 0x44)? as usize;
     let instance_index_at = word(&mut r, 0x48)? as usize;
     let (entry_count, entries_at) = table(&mut r, 0x4C)?;
-    if [startup_count, event_count, script_count, instance_count, entry_count].iter().any(|&n| n > data.len() / 2) {
+    let (challenge_count, challenges_at) = table(&mut r, 0x20)?;
+    if [startup_count, event_count, script_count, instance_count, entry_count, challenge_count].iter().any(|&n| n > data.len() / 2) {
         return Err(bad(FORMAT, "table counts cannot fit"));
     }
 
@@ -184,7 +204,15 @@ pub fn parse(data: &[u8]) -> Result<Scripts> {
         }
         entries.push(Entry { kind, collision: (block != u32::MAX).then_some(((block & 0xFF) as u8, block >> 8)), parts });
     }
-    Ok(Scripts { startup, events, scripts, instance_events, instance_flags, instance_entry, entries })
+    let mut challenges = Vec::with_capacity(challenge_count);
+    for k in 0..challenge_count {
+        let at = challenges_at + 0x54 * k;
+        let id = word(&mut r, at)?;
+        let scripts = (0..16).map(|j| word(&mut r, at + 0xC + 4 * j).map(index_of)).collect::<Result<Vec<_>>>()?.into_iter().flatten().collect();
+        let off = index_of(word(&mut r, at + 0x4C)?);
+        challenges.push(Challenge { id, scripts, off });
+    }
+    Ok(Scripts { startup, events, scripts, instance_events, instance_flags, instance_entry, entries, challenges })
 }
 
 /// A Luno blob at `at`: `LUN\0`, the function table's offset, the code from

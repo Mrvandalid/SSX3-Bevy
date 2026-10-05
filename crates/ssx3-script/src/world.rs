@@ -943,9 +943,15 @@ impl Runtime {
         }
     }
 
-    /// The startup scripts (`scripts_start`, `0x309C40`).
+    /// The startup scripts (`scripts_start`, `0x309C40`), then, as a race
+    /// starts (`0x308988` → `0x308AE0`; the port does it here), every
+    /// challenge's script that puts its objects away, none being under way:
+    /// the Big Challenges' gates, flags and markers go.
     pub fn start(&mut self) {
         for k in self.scripts.startup.clone() {
+            self.run(k, None);
+        }
+        for k in self.scripts.challenges.iter().filter_map(|c| c.off).collect::<Vec<_>>() {
             self.run(k, None);
         }
     }

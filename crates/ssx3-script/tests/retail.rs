@@ -60,6 +60,12 @@ fn retail_location_8_scripts_run() {
     // (its sway, 2.667 s) and three copies along spline 6 at 35 km/h.
     use ssx3_script::world::Runtime;
     let mut rt = Runtime::from_world(&w, 8).unwrap();
+    // The challenges' off scripts have run: the gate run's 22 gates and
+    // flags (mdl_ARA1_BigCGate_1001 is instance 2342) are hidden, their
+    // collision off.
+    assert_eq!(s.challenges.len(), 10);
+    assert!(s.challenges.iter().any(|c| c.off == Some(183) && c.scripts.first() == Some(&184)));
+    assert!(!rt.drawn(2342) && rt.collision_off().any(|id| id == 2342));
     rt.step(&[glam::Vec3::new(-139_919.0, 13_165.0, -230_501.0)]);
     let anim = rt.anims[&1592];
     assert!((anim.end - 8.0 / 3.0).abs() < 1e-4 && (anim.rate - 1.0 / 60.0).abs() < 1e-6 && anim.mode == 1);
