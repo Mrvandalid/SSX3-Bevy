@@ -194,6 +194,9 @@ impl Race {
             let (left, right) = if fighting { (trick_input.grabs & (L1 | L2) != 0, trick_input.grabs & (R1 | R2) != 0) } else { (false, false) };
             crate::rivals::fight_step(&mut r.board, left, right, dt);
             let events = r.board.step(&input, world, &self.tuning, dt);
+            if events.finishing {
+                r.tricks.finish();
+            }
             // Off a lip without a plan, the AI's fall state chooses its
             // rotation by the air ahead (`ai_fall`).
             if events.launched
@@ -208,6 +211,8 @@ impl Race {
             r.progress = self.course.line.project(r.board.pos, r.progress, 5000.0);
             if r.finished.is_none() && r.progress >= finish {
                 r.finished = Some(self.clock);
+                // `Rider+0x470`: the finish state comes at the next riding tick.
+                r.board.finished = true;
                 ev.finished.push(k);
             }
             // Resets: a reset plane, the AI's own, and the port's: 10 s in

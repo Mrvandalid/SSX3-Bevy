@@ -1315,6 +1315,16 @@ impl Tricks {
         self.meter_add(self.meter * share);
     }
 
+    /// Into the finish state (its entry calls `0x119368` too, its meter
+    /// share left unused): the sequence's points banked, the sequence and
+    /// the combo ended unpaid.
+    pub fn finish(&mut self) {
+        self.score += points_of(self.acc);
+        (self.acc, self.bonus) = (0.0, 0);
+        self.combo = (0, 0);
+        self.combo_timer = -1.0;
+    }
+
     /// A crash (`0x10EB30`, its trick side `0x119B08`): the meter loses a
     /// quarter if the jump had points, and the sequence and the combo end
     /// unpaid.

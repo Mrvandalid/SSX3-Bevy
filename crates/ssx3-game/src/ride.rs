@@ -268,6 +268,16 @@ fn choose_clips(ride: Option<Res<Ride>>, mut riders: Query<(&RacerIndex, &mut Cl
                     let clip = ssx3_ride::rivals::wobble_clip(anim).0;
                     c.drive(0x8_0000 | clip as u32, clip, t, None, 0.1);
                 }
+                // Past the finish (state 10): turning round (anim 0x15, clip
+                // 63), then standing (anim 4, clip 31) once stopped.
+                _ if b.finish.is_some_and(|f| f.turning.is_some()) => {
+                    let t = b.finish.and_then(|f| f.turning).unwrap_or(0.0);
+                    c.drive(0xB_0015, 63, t, None, 0.23);
+                }
+                _ if b.finish.is_some_and(|f| f.phase >= 2) => {
+                    let t = b.finish.map_or(0.0, |f| f.standing).min(14.0 / 30.0);
+                    c.drive(0xB_0004, 31, t, None, 0.23);
+                }
                 // Falling off a lip (state 4, `state_fall`): anim 9, or 10
                 // crouched past (1 − |lean|) / 2, the three-clip lean blends.
                 _ if b.falling && !b.grounded => {

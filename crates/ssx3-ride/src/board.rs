@@ -118,6 +118,8 @@ pub struct Events {
     /// fall state from here).
     pub placing: bool,
     pub reset_over: bool,
+    /// The finish state (10) began this step: the tricks bank the sequence.
+    pub finishing: bool,
     /// A stall planted or ended (`crate::stall`), and whether the step was
     /// the stall state's (no air tricks, no touchdown).
     pub stall: Option<crate::stall::Event>,
@@ -215,6 +217,10 @@ pub struct Board {
     pub launch: Vec3,
     /// A reset to the path under way (state 9, [`Board::reset_to_path`]).
     pub reset: Option<Reset>,
+    /// Past the finish (`Rider+0x470` set by the race), and the finish
+    /// state (10) once a riding state has given way to it.
+    pub finished: bool,
+    pub finish: Option<Finish>,
     /// The landing's anim (its clip in `basic.afl`), played out on the
     /// ground after a clean landing (`0x13A968`; category 10).
     pub landing_clip: Option<usize>,
@@ -374,6 +380,21 @@ impl Predictor {
     }
 }
 
+/// The finish (state 10, `0x12C5C8`/`0x12C678`, its object at
+/// `machine+0x360`): the rider brakes to a stop and stands.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Finish {
+    /// `+0x00`: 0 braking, 1 settling, 2 the reaction, 3 standing.
+    pub phase: u8,
+    /// Turning round (anim 0x15, clip 63) after riding backwards: its time.
+    pub turning: Option<f32>,
+    /// Standing (anim 4, clip 31): its time.
+    pub standing: f32,
+}
+
+/// Anim 0x15's length (clip 63, 15 frames).
+pub const FINISH_TURN_TIME: f32 = 14.0 / 30.0;
+
 /// A reset to the path (state 9, its object at `machine+0x350`): the kind
 /// asked for (`+0x00` is set for kinds other than 0) and the progress
 /// (`+0x04`, 0 to 1).
@@ -516,6 +537,8 @@ impl Board {
             kick: 0.0,
             launch: Vec3::X,
             reset: None,
+            finished: false,
+            finish: None,
             landing_clip: None,
             landing: None,
             crash: None,
@@ -744,6 +767,60 @@ impl Board {
         *self = b;
     }
 
+    /// The finish state's controls each tick (`state_10_input`, `0x12C678`):
+    /// the anim lean follows the lean at 1/30 a tick. Braking (0): riding
+    /// backwards (no ground spin) it turns round first (anim 0x15); on the
+    /// ground, anim 0xB, the lean aimed at ±0.1 its own way, no boost or
+    /// ground spin; on ground flatter than 0.8 the velocity keeps 0.97 a
+    /// tick and the brake aims at 1 until it's full or slower than
+    /// 277.8 cm/s (then 1); steeper, it lets go. Settling (1): no crouch,
+    /// brake or lean, the velocity keeps 0.93 a tick until the brake is
+    /// under 0.2 and the lean 0 (then 2, anim 4, the win or lose reaction).
+    /// The reaction (2) and standing (3): still. The reaction isn't ported,
+    /// so 2 gives way to 3 at once.
+    fn finish_controls(&mut self, dt: f32) -> Input {
+        let Some(mut f) = self.finish else { return Input::default() };
+        self.lean.anim = crate::lean::approach(self.lean.anim, self.lean.value, 1.0 / 30.0);
+        let mut input = Input::default();
+        let speed = self.vel.length();
+        match f.phase {
+            0 => {
+                let backwards = self.ground_spin == 0.0 && self.grounded && self.brake.value == 0.0 && self.vel.dot(self.heading) <= -111.111;
+                if f.turning.is_some() || backwards {
+                    if f.turning.is_none() {
+                        self.switch_stance();
+                    }
+                    let t = f.turning.unwrap_or(0.0) + dt;
+                    f.turning = (t < FINISH_TURN_TIME).then_some(t);
+                } else if self.grounded {
+                    input.steer = if self.lean.value > 0.0 { 0.1 } else { -0.1 };
+                    (self.boost, self.ground_spin) = (0.0, 0.0);
+                    if self.normal.z >= 0.8 {
+                        self.vel *= 0.97;
+                        if self.brake.value.abs() != 1.0 && speed >= 277.777_8 {
+                            input.brake = 1.0;
+                        } else {
+                            f.phase = 1;
+                        }
+                    }
+                }
+            }
+            1 => {
+                self.vel *= 0.93;
+                if self.brake.value.abs() < 0.2 && self.lean.value == 0.0 {
+                    f.phase = 2;
+                }
+            }
+            _ => {
+                self.vel = Vec3::ZERO;
+                f.standing += dt;
+                f.phase = 3;
+            }
+        }
+        self.finish = Some(f);
+        input
+    }
+
     pub fn respawn(&mut self) {
         self.vel = Vec3::ZERO;
         self.gate = Some(Gate { respawn: Some(None), ..Gate::new() });
@@ -872,7 +949,25 @@ impl Board {
                 Outcome::Ride | Outcome::Air => got_up = Some(crash.recovered),
             }
         }
+        // Past the finish, a riding state (0, 1 or 2) gives way to the finish
+        // state (`rider_check_finished`, `0x116378`; its entry `0x12C5C8`:
+        // settling at once if already slower than 277.8 cm/s on ground
+        // flatter than 0.8 without a ground spin).
+        let mut finishing = false;
+        if self.finished && self.finish.is_none() && self.grounded && self.rail.is_none() && self.wobble.is_none() && self.fight.is_none() && got_up.is_none() {
+            let settled = self.speed() <= 277.777_8 && self.ground_spin == 0.0 && self.normal.z >= 0.8;
+            self.finish = Some(Finish { phase: if settled { 1 } else { 0 }, turning: None, standing: 0.0 });
+            finishing = true;
+        }
+        let finish_input;
+        let input = if self.finish.is_some() {
+            finish_input = self.finish_controls(dt);
+            &finish_input
+        } else {
+            input
+        };
         let mut ev = self.ride_step(input, world, t, dt);
+        ev.finishing = finishing;
         if got_up.is_some() {
             ev.got_up = got_up;
             if self.grounded {
@@ -1823,6 +1918,29 @@ mod tests {
         let (tick, at) = found.expect("a landing predicted");
         assert!(tick > 1, "{tick}");
         assert!((at - (400.0 / t.gravity_fall).sqrt()).abs() < 0.05, "{at}");
+    }
+
+    /// Past the finish on flat snow at 15 m/s: the finish state brakes to
+    /// a stop within a few seconds and stands still.
+    #[test]
+    fn past_the_finish_the_rider_brakes_to_a_stop() {
+        let (w, t) = (slope(0.0), Tuning::default());
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        b.vel = Vec3::X * 1500.0;
+        b.finished = true;
+        let ev = b.step(&Input { tuck: 1.0, ..Input::default() }, &w, &t, DT);
+        assert!(ev.finishing && b.finish.is_some_and(|f| f.phase == 0));
+        let mut stopped = None;
+        for tick in 0..600 {
+            b.step(&Input { tuck: 1.0, ..Input::default() }, &w, &t, DT);
+            if b.finish.is_some_and(|f| f.phase == 3) {
+                stopped = Some(tick);
+                break;
+            }
+        }
+        assert!(stopped.is_some_and(|t| t < 300), "{stopped:?} {:?} {}", b.finish, b.speed());
+        b.step(&Input::default(), &w, &t, DT);
+        assert!(b.speed() < 1.0, "{}", b.speed());
     }
 
     #[test]
