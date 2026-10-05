@@ -27,6 +27,10 @@ pub struct Item {
     /// `data/char/mobytxp.big|moby_Suit_A01_$$$.ssh` for a texture item.
     pub texture_path: String,
     pub icon: String,
+    /// The u32 at +0x34: bit 0, wearing it takes its worn siblings off (and
+    /// those with bit 3); bit 3, taking off its parent takes it off too
+    /// (the game's wear, `0x151D00`).
+    pub flags: u32,
 }
 
 impl Item {
@@ -36,13 +40,20 @@ impl Item {
     }
 }
 
-/// Wearing `when` (and `and`, if set) brings `then` with it.
+/// A rule the game runs as `when` is put on or taken off (`on`; byte 1;
+/// `0x151F60`, the links found by `0x14DB40`): if `and` is unset or is worn
+/// as `and_worn` says (byte 5), `then` is put on or taken off as `wear`
+/// says (byte 9). Bedhead put on with the hood not up puts on Mac's hair
+/// under it; with the hood up, the hair that fits under the hood.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Link {
     pub character: u8,
+    pub on: bool,
     pub when: i16,
     pub and: Option<i16>,
+    pub and_worn: bool,
     pub then: i16,
+    pub wear: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -64,23 +75,79 @@ impl Bolt {
         self.items.iter().find(|i| i.part_file().is_some_and(|f| f.to_ascii_lowercase().starts_with(&want))).map(|i| i.character)
     }
 
-    /// The items of a character's default outfit, with everything they bring
-    /// along through the links (Moby's "Baggy T-shirt" brings "Tshirt
-    /// secondary"), in a stable order.
+    /// The items of a character's default outfit: each default put on as
+    /// the game puts an item on ([`Bolt::wear`]), with everything the links
+    /// put on or take off with it (Moby's "Baggy T-shirt" brings "Tshirt
+    /// secondary"; Mac's "Bedhead" his hair), in the order put on.
     pub fn default_outfit(&self, character: u8) -> Vec<&Item> {
-        let mut worn: Vec<i16> = self.defaults.iter().filter(|d| d.0 == u32::from(character)).map(|d| d.2).collect();
-        loop {
-            let before = worn.len();
-            for l in self.links.iter().filter(|l| l.character == character) {
-                if worn.contains(&l.when) && l.and.is_none_or(|a| worn.contains(&a)) && !worn.contains(&l.then) {
-                    worn.push(l.then);
-                }
-            }
-            if worn.len() == before {
-                break;
+        let mut worn: Vec<i16> = Vec::new();
+        for &(c, _, id) in &self.defaults {
+            if c == u32::from(character) {
+                self.wear(character, id, true, &mut worn, 0);
             }
         }
         worn.iter().filter_map(|&id| self.item(character, id)).collect()
+    }
+
+    /// Puts an item on or takes it off as the game does (`0x151D00`): put
+    /// on (unless worn), with flag bit 0 its siblings come off (the worn
+    /// ones and those with bit 3); taken off (if worn, or with bit 3), its
+    /// children come off. Then, unless it was taken off unworn, its links
+    /// for the change run (`0x151F60`): each whose `and` holds sets `then`
+    /// as it says, if that changes it (or would take off an unworn item
+    /// with bit 3, whose children then come off).
+    pub fn wear(&self, character: u8, id: i16, on: bool, worn: &mut Vec<i16>, depth: u32) {
+        if depth > 64 {
+            return;
+        }
+        let was = worn.contains(&id);
+        let flags = |id: i16| self.item(character, id).map_or(0, |i| i.flags);
+        let children = |parent: i16| self.items.iter().filter(move |i| i.character == character && i.parent == parent).map(|i| i.id);
+        if on {
+            if was {
+                return;
+            }
+            worn.push(id);
+            if flags(id) & 1 != 0
+                && let Some(parent) = self.item(character, id).map(|i| i.parent)
+            {
+                let siblings: Vec<i16> = children(parent).filter(|&s| s != id && (worn.contains(&s) || flags(s) & 8 != 0)).collect();
+                for s in siblings {
+                    self.wear(character, s, false, worn, depth + 1);
+                }
+            }
+        } else {
+            worn.retain(|&w| w != id);
+            if was || flags(id) & 8 != 0 {
+                let kids: Vec<i16> = children(id).collect();
+                for k in kids {
+                    self.wear(character, k, false, worn, depth + 1);
+                }
+            }
+            if !was {
+                return;
+            }
+        }
+        let links: Vec<Link> = self.links.iter().filter(|l| l.character == character && l.when == id && l.on == on).copied().collect();
+        for l in links {
+            if l.then < 0 || l.and.is_some_and(|a| worn.contains(&a) != l.and_worn) {
+                continue;
+            }
+            let is = worn.contains(&l.then);
+            if is != l.wear || (!is && flags(l.then) & 8 != 0) {
+                if l.then == id {
+                    if l.wear {
+                        if !worn.contains(&id) {
+                            worn.push(id);
+                        }
+                    } else {
+                        worn.retain(|&w| w != id);
+                    }
+                } else {
+                    self.wear(character, l.then, l.wear, worn, depth + 1);
+                }
+            }
+        }
     }
 }
 
@@ -97,7 +164,7 @@ pub fn parse(data: &[u8]) -> Result<Bolt> {
         .map(|_| {
             let rec = r.bytes(12)?;
             let word = |o: usize| i16::from_le_bytes([rec[o], rec[o + 1]]);
-            Ok(Link { character: rec[0], when: word(2), and: Some(word(6)).filter(|&a| a >= 0), then: word(10) })
+            Ok(Link { character: rec[0], on: rec[1] != 0, when: word(2), and: Some(word(6)).filter(|&a| a >= 0), and_worn: rec[5] != 0, then: word(10), wear: rec[9] != 0 })
         })
         .collect::<Result<Vec<_>>>()?;
     let hands = r.u32_le()? as usize;
@@ -129,6 +196,7 @@ pub fn parse(data: &[u8]) -> Result<Bolt> {
             model_path: string(offset(5)),
             texture_path: string(offset(6)),
             icon: string(offset(7)),
+            flags: u32::from_le_bytes([rec[52], rec[53], rec[54], rec[55]]),
         });
     }
     Ok(Bolt { items, links, defaults })
@@ -160,7 +228,8 @@ mod tests {
             d.extend_from_slice(&rec);
         }
         d.extend_from_slice(&1u32.to_le_bytes());
-        d.extend_from_slice(&[0, 0, 46, 0, 0, 0, 0xFF, 0xFF, 0, 0, 48, 0]);
+        // Put on 46: put on 48.
+        d.extend_from_slice(&[0, 1, 46, 0, 0, 0, 0xFF, 0xFF, 0, 1, 48, 0]);
         d.extend_from_slice(&0u32.to_le_bytes());
         d.extend_from_slice(&1u32.to_le_bytes());
         d.extend_from_slice(&0u32.to_le_bytes());
