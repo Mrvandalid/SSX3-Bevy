@@ -231,6 +231,8 @@ pub struct Chase {
     in_air: bool,
     bumps: Bumps,
     pivot: Pivot,
+    /// The sanity check fired: reset before the next tick (`+0x2F0`).
+    reset: bool,
 }
 
 /// A cubic spline through points (`0x31D1C8`, or `0x31D200` with end
@@ -429,6 +431,7 @@ impl Chase {
             in_air: false,
             bumps: Bumps::default(),
             pivot: Pivot::default(),
+            reset: false,
         };
         c.step(target);
         c
@@ -600,18 +603,24 @@ impl Chase {
         self.sanity(t);
     }
 
-    /// The camera too near its target, or lost: put back 200 cm behind and
-    /// 50 cm up (`0x1681C0`, after each stage).
+    /// The camera within 20 cm of the look-at, or lost (beyond 10²⁰ or not
+    /// a number): put back 200 cm behind the hips and 50 cm up, and the
+    /// algorithm reset before its next tick (`0x1681C0`, after each stage).
     fn sanity(&mut self, target: &Target) {
-        if self.look.distance(self.eye) < 20.0 {
+        let d = self.look.distance(self.eye);
+        if !(20.0..=1e20).contains(&d) {
             self.eye = target.hips - target.forward * 200.0 + Vec3::Z * 50.0;
             self.look = target.hips;
+            self.reset = true;
         }
     }
 
     /// A tick (`0x162558` → the method `+0x28`): the stages of DEFAULT_3's
     /// `0x176E80` (the others differ only in their numbers).
     pub fn step(&mut self, t: &Target) {
+        if self.reset {
+            *self = Chase::new(self.params, t);
+        }
         let p = self.params;
         let (air, arc, rail) = (t.mode == Mode::Air, t.mode == Mode::Arc, t.mode == Mode::Rail);
 
