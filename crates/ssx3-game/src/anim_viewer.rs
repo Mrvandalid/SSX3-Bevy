@@ -22,6 +22,7 @@ use bevy::prelude::*;
 
 use crate::Args;
 use crate::rider::{Animation, BoardPose, Clips, Lean, Playing, Rider};
+use ssx3_ride::anim::Inputs;
 
 pub struct AnimViewerPlugin;
 
@@ -99,7 +100,7 @@ pub fn setup(
     match crate::rider::spawn(commands, meshes, materials, images, bindposes, extracted, rider, Vec3::ZERO, Vec3::Z) {
         Ok((root, _)) => {
             let start = Playing { clip: args.clip.unwrap_or(0), looping: true, ..Playing::default() };
-            commands.entity(root).insert((ViewerRider, Clips { current: start, ..Clips::default() }, Lean::default()));
+            commands.entity(root).insert((ViewerRider, Clips { anim: ssx3_ride::anim::Clips { current: start, ..Default::default() }, external: false }, Lean::default()));
         }
         Err(e) => error!("rider {rider}: {e}"),
     }
@@ -168,7 +169,7 @@ fn viewer_input(
                     .sum::<isize>();
                 if step != 0 || keys.just_pressed(KeyCode::Home) {
                     let clip = (c.current.clip as isize + step).rem_euclid(count) as usize;
-                    *c = Clips { current: Playing { clip, looping: true, ..Playing::default() }, ..Clips::default() };
+                    *c = Clips { anim: ssx3_ride::anim::Clips { current: Playing { clip, looping: true, ..Playing::default() }, ..Default::default() }, external: false };
                 }
                 // Frame steps while paused (Space pauses: `speed` 0 keeps the time).
                 let frame = 1.0 / ssx3_formats::rider::afl::FPS;
@@ -178,7 +179,7 @@ fn viewer_input(
                 if keys.just_pressed(KeyCode::Comma) {
                     c.current.time = (c.current.time - frame).max(0.0);
                 }
-                *lean = Lean { mirror: v.mirror, ..Lean::default() };
+                *lean = Lean(Inputs { mirror: v.mirror, ..Inputs::default() });
             }
             Mode::State => {
                 v.stick = f32::from(u8::from(keys.pressed(KeyCode::KeyD))) - f32::from(u8::from(keys.pressed(KeyCode::KeyA)));
@@ -199,7 +200,7 @@ fn viewer_input(
                 let state = crate::ride::RideState { air: v.air, charging: v.crouch && !v.air, speed: VIEWER_SPEED, anim_lean: v.lean.anim, ..default() };
                 let (motion, fade) = crate::ride::pick_motion(state, &c.current);
                 c.start(motion, fade);
-                *lean = Lean { tilt: v.lean.value, anim: v.lean.anim, mirror: v.mirror, ..Lean::default() };
+                *lean = Lean(Inputs { tilt: v.lean.value, anim: v.lean.anim, mirror: v.mirror, ..Inputs::default() });
             }
         }
     }
@@ -271,7 +272,7 @@ fn hud(viewer: Option<Res<Viewer>>, anim: Option<Res<Animation>>, riders: Query<
         Mode::Clip => "Left/Right clip, Up/Down +/-10, Space pause, ,/. frame, [/] speed, Home restart".to_string(),
         Mode::State => {
             let blend = c.current.blend.map_or(String::new(), |m| {
-                let (a, b, w) = m.pair(&Lean { tilt: v.lean.value, anim: v.lean.anim, ..Lean::default() });
+                let (a, b, w) = m.pair(&Inputs { tilt: v.lean.value, anim: v.lean.anim, ..Inputs::default() });
                 format!("   blend {a} {:.0}% + {b} {:.0}%", 100.0 * w, 100.0 * (1.0 - w))
             });
             format!("lean {:+.2}  animation lean {:+.2}{blend}  crouch {}  air {}   (A/D steer, Space crouch, J air)", v.lean.value, v.lean.anim, v.crouch, v.air)

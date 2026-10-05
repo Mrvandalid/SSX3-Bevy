@@ -258,6 +258,11 @@ pub struct Board {
     /// The race line's direction here (`Rider+0x4CC`, an angle in the game),
     /// which the skating push needs; set by the race each step.
     pub line_dir: Option<Vec3>,
+    /// `board_rootg` in the rider's model frame (cm, × the model's scale:
+    /// X side, Y forward, Z up) as the last pose put it (`crate::anim`; set
+    /// by the race after each step), which the air touchdown tests; none
+    /// without the anims, when the root stands in for it.
+    pub bone: Option<Vec3>,
 }
 
 /// The landing predictor (the AirPredictor at `Rider+0x788`): from the
@@ -505,7 +510,7 @@ pub struct Grind {
 
 /// The models' scale (`docs/formats/rider.md` §6): the spring's lengths are
 /// the surface's × it.
-const MODEL_SCALE: f32 = 0.85;
+pub const MODEL_SCALE: f32 = 0.85;
 
 /// The catch anims' length (anims 0x44–0x46, 26 frames), after which the
 /// grind anims play.
@@ -580,6 +585,7 @@ impl Board {
             air_spinning: false,
             grabbing: false,
             line_dir: None,
+            bone: None,
         };
         if let Some(hit) = world.raycast(pos + Vec3::Z * above, Vec3::NEG_Z, above + 10_000.0) {
             b.pos = hit.point;
@@ -1480,36 +1486,56 @@ impl Board {
         true
     }
 
-    /// Lands if the motion from `start` to `end` crossed walkable ground.
-    /// The touchdown (`air_touchdown`, `0x139C88`, after each air step):
-    /// the contact (`air_contact`, `0x13A7B0`) is the first hit up a
-    /// segment along the rider's up, 200 cm below the board to 200 cm above
-    /// it (radius 0.575); at or above the board, with the board moving into
-    /// it, it lands. The game leaves the board where it is unless deeper
-    /// than the surface's long spring length (record float 6), lifting it by
-    /// the rest; but its segment runs through the posed board bone, which
-    /// meets the ground before the root, where the port's root, a tick's
-    /// fall deep, would come back off the spring in a hop: the port puts it
-    /// on the surface. The surface takes away
-    /// its share of the speed into the ground and caps what's left
-    /// (powder); none is given back along the slope. No slope is too steep.
-    /// (The surfaces' reset flag and the hit object's flag 2, a reset here,
-    /// aren't in the port's collision.)
+    /// The touchdown (`air_touchdown`, `0x139C88`, after each air step).
+    /// The contact (`air_contact`, `0x13A7B0`) is the first hit up a
+    /// segment along the drawn up (`Rider+0x180`), 200 cm below the posed
+    /// `board_rootg` to 200 cm above it ([`Board::bone`], the last pose's;
+    /// radius 0.575); at or above the bone, with the board moving into the
+    /// ground, it lands. A board the air anims hold up (the fall clips: 16–26
+    /// cm over the root) lands with the root that far under the snow; the
+    /// game leaves the root where it is unless deeper than the surface's long
+    /// spring length (record float 6, unscaled), lifting it by the rest. The
+    /// surface takes away its share of the speed into the ground and caps
+    /// what's left (powder); none is given back along the slope. No slope is
+    /// too steep. Without the anims the root stands in for the bone and is
+    /// put on the surface. (The surfaces' reset flag and the hit object's
+    /// flag 2, a reset here, aren't in the port's collision.)
     fn land(&mut self, world: &CollisionWorld, ev: &mut Events) {
-        let up = self.normal;
-        let Some(hit) = world.raycast(self.pos - up * 200.0, up, 400.0) else { return };
+        let (up, at) = match self.bone {
+            Some(b) => {
+                let a = crate::crash::Axes::drawn(self.heading, self.normal, self.drawn[0], self.drawn[1]);
+                // `rider_lean`'s shift of the root, as the probe takes it.
+                let shift = self.normal.cross(self.heading) * (45.0 * MODEL_SCALE * self.lean.value);
+                (a.up, self.pos + shift + a.side * b.x + a.forward * b.y + a.up * b.z)
+            }
+            None => (self.normal, self.pos),
+        };
+        let Some(hit) = world.raycast(at - up * 200.0, up, 400.0) else { return };
         if hit.t < 200.0 {
             return;
         }
-        // The ray came up from below: the ground's side facing the rider.
-        let n = -hit.normal;
+        // The ground's side facing the rider: the one its frame's up (the
+        // last ground's normal, unturned by tricks) points out of.
+        let n = if hit.normal.dot(self.normal) < 0.0 { -hit.normal } else { hit.normal };
         let into = self.vel.dot(n);
         if into >= 0.0 {
             return;
         }
         self.surface = world.tris[hit.tri as usize].surface;
         let s = surface::surface(self.surface);
-        self.pos = hit.point;
+        let height = match self.bone {
+            Some(_) => {
+                let depth = (hit.point - self.pos).dot(n) - s.spring[1];
+                if depth > 0.0 {
+                    self.pos += n * depth;
+                }
+                (self.pos - hit.point).dot(n)
+            }
+            None => {
+                self.pos = hit.point;
+                0.0
+            }
+        };
         self.vel -= n * (into * s.land[0]);
         let left = self.vel.dot(n);
         if -left > s.land[1] {
@@ -1517,7 +1543,7 @@ impl Board {
         }
         self.normal = n;
         self.grounded = true;
-        self.height = 0.0;
+        self.height = height;
         self.touch_ground();
         if let Some(h) = flatten(self.heading, n) {
             self.heading = h;

@@ -21,10 +21,12 @@ fn autopilot_finishes_every_course() {
     let w = World::load(&files.ssb, |_| true).unwrap();
     let names = Names::parse(&files.psm, &files.phm).unwrap();
     let mut world = collide::from_world(&w, &names);
+    // The anims, from the extraction if there is one (the touchdown's pose).
+    let anims = ssx3_ride::anim::Library::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/DATA/CHAR"));
     for location in [6, 8, 11, 16, 24, 30, 32, 35, 42, 45, 48] {
         let course = line::course(&w, location).unwrap();
         let mut scripts = ssx3_ride::scripted::Scripts::new(&w, |l| l == location);
-        let report = sim::ride(&mut world, Some(&mut scripts), course, &Tuning::default(), 600.0, |_| {});
+        let report = sim::ride(&mut world, Some(&mut scripts), anims.as_ref(), course, &Tuning::default(), 600.0, |_| {});
         let resets = if matches!(location, 6 | 8) { 5 } else { 40 };
         assert!(report.finished && report.resets.len() <= resets, "location {location}: {report}");
     }

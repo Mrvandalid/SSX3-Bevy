@@ -1,0 +1,671 @@
+//! The riders' animation choice and timing (`docs/code/anim.md`): what each
+//! rider plays on its layers as the game's states pick it, the crossfades,
+//! and where the pose puts the board, which the air touchdown tests
+//! (`air_contact`, `0x13A7B0`, through the posed `board_rootg`). The race
+//! keeps a rider's [`Anim`] and steps it with the physics; the viewer poses
+//! the skeletons from it.
+
+use std::path::Path;
+
+use glam::Vec3;
+use ssx3_formats::rider::{afl, mpf};
+
+use crate::board::Board;
+use crate::trick::Tricks;
+
+/// What the blends read: the rider's lean, −1 (hard left) to 1, as `crate::lean` keeps it:
+/// `tilt` (the game's `Rider+0x1F0`) tilts the rider about the board's root
+/// bone, and `anim` (`+0x1FC`, trailing it) picks the blend of carving clips.
+/// It also carries the brake (`+0x214`, signed by the lean's side), which
+/// blends the brake clips.
+#[derive(Default, Clone, Copy, Debug, PartialEq)]
+pub struct Inputs {
+    pub tilt: f32,
+    pub anim: f32,
+    pub brake: f32,
+    /// Riding switch: the clips play mirrored (the game copies `Rider+0x320`
+    /// to its controller's mirror flag, `rider_switch_stance`).
+    pub mirror: bool,
+    /// A clip laid over the rest by its weight (a grab's layer-1 overlay):
+    /// (clip, time, weight).
+    pub overlay: Option<(usize, f32, f32)>,
+    /// The grind anim's blend (`Rider+0x238`), and a press hold's
+    /// (clamp(2 × `+0x274` − 1, ±1)).
+    pub grind: f32,
+    pub press: f32,
+}
+
+/// The game's riding animations: `(clip in basic.afl, blend time into it in s,
+/// loops)`. Read from the game (`docs/formats/rider.md` §9): the anim id a
+/// rider state plays was read from the animation controller in RAM snapshots
+/// of each state, and resolved to a clip through the game's tables (anim id →
+/// variant records at `0x449560` → clip key table at `[gp+0xDA4] + 0x1030`);
+/// blend times from the anim records at `0x446590` (+0x10). Whether a clip
+/// loops isn't decoded: riding and carving loop, the crouch and the air hold.
+pub mod clips {
+    use super::Motion;
+
+    /// Anim 5, riding, with its default crossfade (s). It is the game's update
+    /// kind 4, a lean blend of five clips (`docs/code/anim.md`): 35 straight,
+    /// 36 and 37 leaning left (back on the heel edge in a regular stance), 38
+    /// and 39 leaning right (over the toes). The five are the anim's indices
+    /// 9, 8, 5, 6, 7 through the game's index → clip table in memory.
+    pub const RIDE: (Motion, f32) = (Motion::Lean([37, 36, 35, 38, 39]), 0.23);
+    /// Anim 245: crouching, charging an ollie (41 frames, update kind 2: looping).
+    pub const CROUCH: (Motion, f32) = (Motion::Clip { clip: 73, looping: true }, 0.23);
+    /// The tuck (`state_ride_input`, when the crouch passes (1 − |lean|)/2):
+    /// anim 8 while boosting, anim 6 from 60 km/h off powder, else anim 7.
+    pub const TUCK_BOOST: (Motion, f32) = (Motion::Lean([50, 49, 48, 51, 52]), 0.23);
+    pub const TUCK_FAST: (Motion, f32) = (Motion::Lean([42, 41, 40, 43, 44]), 0.23);
+    pub const TUCK: (Motion, f32) = (Motion::Lean3([46, 45, 47]), 0.23);
+    /// Anim 0x16: skating, riding slowly and steering hard.
+    pub const SKATE: (Motion, f32) = (Motion::Clip { clip: 64, looping: true }, 0.23);
+    /// Anim 0xB: braking, update kind 6 (clips 66, 65, 68 by the brake).
+    pub const BRAKE: (Motion, f32) = (Motion::Brake([66, 65, 68]), 0.23);
+    /// Anims 0xD and 0xC: stopping hard, by the brake's side (positive, negative).
+    pub const STOP: [(Motion, f32); 2] = [(Motion::Clip { clip: 67, looping: false }, 0.4), (Motion::Clip { clip: 69, looping: false }, 0.4)];
+    /// Anim 268: in the air (19 frames).
+    pub const AIR: (Motion, f32) = (Motion::Clip { clip: 96, looping: false }, 0.1);
+    /// Anims 0x10 and 0x11: the flourish while carving hard across a steep
+    /// slope, by the lean's side (21 frames, played out, then riding: their
+    /// end behaviour 4).
+    pub const FLOURISH: [(Motion, f32); 2] = [(Motion::Clip { clip: 70, looping: false }, 0.1), (Motion::Clip { clip: 71, looping: false }, 0.1)];
+}
+
+/// Air shorter than this (s) keeps the ground clip: small bumps don't jump.
+pub const AIR_CLIP_AFTER: f32 = 0.15;
+
+/// What the riding state's choice of anim reads (`state_ride_input`).
+#[derive(Clone, Copy, Default)]
+pub struct RideState {
+    pub air: bool,
+    /// Charging an ollie.
+    pub charging: bool,
+    pub skating: bool,
+    /// The brake, signed by the lean's side.
+    pub brake: f32,
+    /// The crouch (`Rider+0x220`), the lean, boosting, on powder.
+    pub crouch: f32,
+    pub lean: f32,
+    pub boosting: bool,
+    pub powder: bool,
+    /// cm/s.
+    pub speed: f32,
+    /// The animation's lean (`Rider+0x1FC`, negated with the stance flag),
+    /// how steep the board's side lies (|z| of `+0x3B0`), and a coin toss
+    /// for the flourish.
+    pub anim_lean: f32,
+    pub cross_slope: f32,
+    pub coin: bool,
+    /// The landing's clip and the seconds since the touchdown.
+    pub landing: Option<(usize, f32)>,
+}
+
+/// The motion for a rider's state: the air, the crouch while charging an
+/// ollie, braking (a hard stop when slow, with some hysteresis while
+/// stopping), skating, otherwise riding (whose lean blend carves). As the
+/// riding state chooses (`state_ride_input`); [`choose`] and the animation
+/// viewer both use it. `current` is what plays now.
+pub fn pick_motion(s: RideState, current: &Playing) -> (Motion, f32) {
+    if s.air {
+        clips::AIR
+    } else if let Some((clip, _)) = s.landing.filter(|&(c, t)| t < f32::from(if c == 151 { 25u8 } else { 30 }) / 30.0) {
+        // The landing anim plays out (category 10, then riding: end 4).
+        (Motion::Clip { clip, looping: false }, 0.1)
+    } else if s.charging {
+        clips::CROUCH
+    } else if s.brake != 0.0 {
+        let stopping = current.blend.is_none() && clips::STOP.iter().any(|(m, _)| m.pair(&Inputs::default()).0 == current.clip);
+        let slow = if stopping { 972.222 } else { 694.444 };
+        if s.speed <= slow && s.brake.abs() >= 0.8 {
+            clips::STOP[usize::from(s.brake < 0.0)]
+        } else {
+            clips::BRAKE
+        }
+    } else if s.skating {
+        clips::SKATE
+    } else if current.blend.is_none() && current.driven.is_none() && matches!(current.clip, 70 | 71) && current.time < 20.0 / 30.0 {
+        // A flourish plays out (the riding state leaves category 5 alone).
+        (Motion::Clip { clip: current.clip, looping: false }, 0.1)
+    } else if s.anim_lean.abs() > 0.6 && s.cross_slope > 0.7 && s.coin {
+        clips::FLOURISH[usize::from(s.anim_lean < 0.0)]
+    } else if (1.0 - s.lean.abs()) * 0.5 < s.crouch {
+        if s.boosting {
+            clips::TUCK_BOOST
+        } else if s.speed >= 1666.67 && !s.powder {
+            clips::TUCK_FAST
+        } else {
+            clips::TUCK
+        }
+    } else {
+        clips::RIDE
+    }
+}
+
+/// A name for the clips riding uses, for the viewer.
+pub fn clip_name(clip: usize) -> Option<&'static str> {
+    [
+        (35, "riding"),
+        (36, "leaning left"),
+        (37, "leaning hard left"),
+        (38, "leaning right"),
+        (39, "leaning hard right"),
+        (64, "skating"),
+        (65, "braking"),
+        (66, "braking, heel"),
+        (67, "stopping"),
+        (68, "braking, toe"),
+        (69, "stopping"),
+        (73, "crouch"),
+        (96, "air"),
+        (151, "landing"),
+    ]
+        .iter()
+        .find(|(c, _)| *c == clip)
+        .map(|(_, n)| *n)
+}
+
+/// A rider's animation (layer 2, [`choose`] picks it): what plays, and
+/// what it is fading from; and a reaction on layer 1.
+#[derive(Default, Clone, Debug, PartialEq)]
+pub struct Clips {
+    pub current: Playing,
+    pub previous: Option<Playing>,
+    /// Seconds into the crossfade from `previous`, and its length.
+    pub fade: f32,
+    pub fade_time: f32,
+    /// A reaction playing on layer 1 (`crate::reaction`).
+    pub reaction: Option<Reaction>,
+}
+
+/// A reaction on layer 1: its clip, its time (s) and rate, the seconds since
+/// it started, and whether only the upper body takes it. It goes at its end
+/// (end behaviour 0).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reaction {
+    pub clip: usize,
+    pub time: f32,
+    pub rate: f32,
+    pub age: f32,
+    pub upper: bool,
+}
+
+impl Reaction {
+    pub fn new(clip: usize, rate: f32, upper: bool) -> Self {
+        Reaction { clip, time: 0.0, rate, age: 0.0, upper }
+    }
+
+    /// Its weight (`anim_fade_step`, `anim_sub_weight`): faded in from 0 over
+    /// 0.23 s, held under (length − time) / 0.33 near the end.
+    pub fn weight(&self, length: f32) -> f32 {
+        use crate::reaction::{FADE_IN, FADE_OUT};
+        (self.age / FADE_IN).min((length - self.time) / FADE_OUT).clamp(0.0, 1.0)
+    }
+}
+
+/// What a rider plays: one clip, or a lean blend of five.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Motion {
+    Clip { clip: usize, looping: bool },
+    /// The game's update kind 4 (`docs/code/anim.md`): five clips from hard
+    /// left to hard right, two neighbours blended by the animation's lean ([`lean_pair`]).
+    Lean([usize; 5]),
+    /// Update kind 6: three clips (negative, centre, positive) blended by the
+    /// brake, negated in a regular stance ([`brake_pair`]).
+    Brake([usize; 3]),
+    /// Update kind 5: three clips (negative, centre, positive) by the grind
+    /// blend `Rider+0x238`, negated with the stance flag (`0x104238`).
+    Grind([usize; 3]),
+    /// Update kind 15: a press hold's three clips by its depth (`0x1046B0`).
+    Hold([usize; 3]),
+    /// Update kind 3: three clips (negative, centre, positive) blended by the
+    /// animation's lean the same way.
+    Lean3([usize; 3]),
+}
+
+impl Motion {
+    /// A blend's centre clip, where it starts.
+    pub fn centre(&self) -> usize {
+        match *self {
+            Motion::Clip { clip, .. } => clip,
+            Motion::Lean(c) => c[2],
+            Motion::Brake(c) | Motion::Lean3(c) | Motion::Grind(c) | Motion::Hold(c) => c[1],
+        }
+    }
+
+    /// A blend's two clips and the first one's weight now (`Motion::Clip`: the
+    /// clip alone). The handlers negate the lean with the stance flag
+    /// (`Rider+0x320`), and the brake without it.
+    pub fn pair(&self, lean: &Inputs) -> (usize, usize, f32) {
+        let side = if lean.mirror { -1.0 } else { 1.0 };
+        match *self {
+            Motion::Clip { clip, .. } => (clip, clip, 1.0),
+            Motion::Lean(c) => lean_pair(c, side * lean.anim),
+            Motion::Brake(c) => brake_pair(c, -side * lean.brake),
+            Motion::Lean3(c) => brake_pair(c, side * lean.anim),
+            Motion::Grind(c) => brake_pair(c, side * lean.grind),
+            Motion::Hold(c) => brake_pair(c, lean.press),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Playing {
+    /// The clip, or for a lean blend its sub-clip 0, whose time `time` is.
+    pub clip: usize,
+    /// Seconds since it started.
+    pub time: f32,
+    /// Loops, or holds its last frame.
+    pub looping: bool,
+    /// The blend (`Motion::Lean` or `Motion::Brake`), if it is one.
+    pub blend: Option<Motion>,
+    /// Its time is set from outside ([`Clips::drive`]) rather than advanced,
+    /// under this key (which anim it is).
+    pub driven: Option<u32>,
+    /// A second clip blended under it at its own time and weight (the
+    /// game's update kind 11), when driven.
+    pub second: Option<(usize, f32, f32)>,
+}
+
+impl Clips {
+    /// Starts `motion`, crossfading over `fade_time` seconds; nothing if it's already playing.
+    pub fn start(&mut self, motion: Motion, fade_time: f32) {
+        let next = match motion {
+            Motion::Clip { clip, looping } => Playing { clip, time: 0.0, looping, blend: None, driven: None, second: None },
+            m => Playing { clip: m.centre(), time: 0.0, looping: true, blend: Some(m), driven: None, second: None },
+        };
+        let same = match next.blend {
+            Some(_) => self.current.blend == next.blend,
+            None => self.current.blend.is_none() && self.current.clip == next.clip && self.current.driven.is_none(),
+        };
+        if same {
+            return;
+        }
+        self.previous = Some(self.current);
+        self.current = next;
+        self.fade = 0.0;
+        self.fade_time = fade_time;
+    }
+}
+
+impl Clips {
+    /// Plays `clip` at `time` seconds (with `second` blended under it), as
+    /// something else keeps the time (a grab's or the air state's anim,
+    /// `crate::trick`), crossfading over `fade_time` when `key` (the
+    /// anim) changes.
+    pub fn drive(&mut self, key: u32, clip: usize, time: f32, second: Option<(usize, f32, f32)>, fade_time: f32) {
+        if self.current.driven != Some(key) {
+            self.previous = Some(self.current);
+            self.fade = 0.0;
+            self.fade_time = fade_time;
+        }
+        self.current = Playing { clip, time, looping: false, blend: None, driven: Some(key), second };
+    }
+}
+
+/// Update kind 4 (`0x103E28`): the two neighbouring clips of five (hard left
+/// … hard right) for the animation's lean `p`, −1 to 1, as (sub-clip 0,
+/// sub-clip 1, sub-clip 0's weight). Sub-clip 1 weighs the rest.
+pub fn lean_pair(c: [usize; 5], p: f32) -> (usize, usize, f32) {
+    if p > 0.5 {
+        (c[4], c[3], 2.0 * (p - 0.5))
+    } else if p > 0.0 {
+        (c[3], c[2], 2.0 * p)
+    } else if p > -0.5 {
+        (c[2], c[1], 2.0 * p + 1.0)
+    } else {
+        (c[1], c[0], 2.0 * (p + 1.0))
+    }
+}
+
+/// Update kind 6's blend (`anim_kind_lean3`, `0x103CC8`): the centre at
+/// weight 1 − |p|, with the positive clip for p > 0, else the negative one.
+pub fn brake_pair(c: [usize; 3], p: f32) -> (usize, usize, f32) {
+    (c[1], if p > 0.0 { c[2] } else { c[0] }, 1.0 - p.abs())
+}
+
+/// A clip's length in seconds as the game counts it: its loop period, from
+/// the first frame to the last.
+pub fn clip_length(bank: &afl::Bank, clip: usize) -> f32 {
+    bank.clips.get(clip).map_or(1.0, |c| f32::from(c.frames.max(2) - 1) / afl::FPS)
+}
+
+/// Advances `p` by `dt` seconds. For a lean blend, sub-clip 0 changes with
+/// the lean, keeping its phase (`0x103E28`).
+pub fn advance(bank: &afl::Bank, p: &mut Playing, dt: f32, lean: &Inputs) {
+    if p.driven.is_some() {
+        return;
+    }
+    if let Some(blend) = p.blend {
+        let (first, _, _) = blend.pair(lean);
+        if first != p.clip {
+            p.time *= clip_length(bank, first) / clip_length(bank, p.clip);
+            p.clip = first;
+        }
+    }
+    p.time += dt;
+}
+
+/// A clip's frame at `time` seconds, looped or held at its end.
+pub fn frame_at(bank: &afl::Bank, clip: usize, time: f32, looping: bool) -> Option<f32> {
+    let c = bank.clips.get(clip)?;
+    let last = f32::from(c.frames.max(1) - 1);
+    let frame = time * afl::FPS;
+    Some(if looping && last > 0.0 { frame.rem_euclid(last) } else { frame.min(last) })
+}
+
+/// A rider's animation: its clips, what the blends read, and the coin its
+/// choices toss.
+#[derive(Default, Clone, Debug, PartialEq)]
+pub struct Anim {
+    pub clips: Clips,
+    pub inputs: Inputs,
+    coin: u64,
+}
+
+/// The blender's weight snap: below 0.03 counts as 0, from 0.97 as 1.
+fn snap(w: f32) -> f32 {
+    if w < 0.03 {
+        0.0
+    } else if w >= 0.97 {
+        1.0
+    } else {
+        w
+    }
+}
+
+impl Anim {
+    /// A step of `dt` s (the blender's): the motions' times (a lean blend's
+    /// sub-clip following the lean), the crossfade, and the reaction's time
+    /// and age (it goes at its end).
+    pub fn advance(&mut self, bank: &afl::Bank, dt: f32) {
+        let lean = self.inputs;
+        let c = &mut self.clips;
+        advance(bank, &mut c.current, dt, &lean);
+        c.fade += dt;
+        if let Some(p) = c.previous.as_mut() {
+            advance(bank, p, dt, &lean);
+        }
+        if c.fade >= c.fade_time {
+            c.previous = None;
+        }
+        if let Some(mut r) = c.reaction {
+            let length = clip_length(bank, r.clip);
+            r.time += dt * r.rate;
+            r.age += dt;
+            c.reaction = (r.time < length).then_some(r);
+        }
+    }
+
+    /// `board_rootg`'s place in the model (cm, Z up, before the model's
+    /// scale) as the blender poses it (`anim_blend`): each motion's part-1
+    /// channel (the bone's rest place without one), mirrored riding switch,
+    /// the previous motion crossfaded into the current, then the layer-1
+    /// overlay and a full-body reaction over it by their weights. A board
+    /// root bone, its local place is its model place.
+    pub fn board_root(&self, lib: &Library) -> Vec3 {
+        let bank = lib.bank();
+        let mirror = self.inputs.mirror;
+        let at = |clip: usize, frame: f32| lib.board_at(&bank, clip, frame, mirror);
+        let playing = |p: &Playing| -> Vec3 {
+            let Some(blend) = p.blend else {
+                let Some(f) = frame_at(&bank, p.clip, p.time, p.looping) else { return lib.rest };
+                let a = at(p.clip, f);
+                return match p.second {
+                    Some((clip, time, w)) => {
+                        let (w0, w1) = (snap(1.0 - w), snap(w));
+                        if w1 == 0.0 {
+                            return a;
+                        }
+                        let b = frame_at(&bank, clip, time, true).map_or(lib.rest, |f| at(clip, f));
+                        if w0 > 0.0 { a.lerp(b, w1 / (w0 + w1)) } else { b }
+                    }
+                    None => a,
+                };
+            };
+            let (first, second, w) = blend.pair(&self.inputs);
+            let (w0, w1) = (snap(w), snap(1.0 - w));
+            let phase = (p.time / clip_length(&bank, first)).rem_euclid(1.0);
+            let a = at(first, phase * clip_length(&bank, first) * afl::FPS);
+            if w1 == 0.0 {
+                return a;
+            }
+            let b = at(second, phase * clip_length(&bank, second) * afl::FPS);
+            a.lerp(b, w1 / (w0 + w1))
+        };
+        let c = &self.clips;
+        let now = playing(&c.current);
+        let weight = if c.fade_time > 0.0 { (c.fade / c.fade_time).clamp(0.0, 1.0) } else { 1.0 };
+        let mut t = c.previous.as_ref().map_or(now, |p| playing(p).lerp(now, weight));
+        if let Some((clip, time, w)) = self.inputs.overlay
+            && let Some(f) = frame_at(&bank, clip, time, true)
+        {
+            t = t.lerp(at(clip, f), snap(w));
+        }
+        if let Some(r) = c.reaction.filter(|r| !r.upper)
+            && let Some(f) = frame_at(&bank, r.clip, r.time, false)
+        {
+            t = t.lerp(at(r.clip, f), snap(r.weight(clip_length(&bank, r.clip))));
+        }
+        t
+    }
+}
+
+/// The animation bank (`basic.afl`) and `board_rootg`'s rest place and
+/// mirror rule (the first bone of `board_BindingsA.mpf`: its partner's
+/// channels, its translation scaled by the record's fourth vector).
+pub struct Library {
+    data: Vec<u8>,
+    rest: Vec3,
+    mirror: (usize, Vec3),
+}
+
+impl Library {
+    /// From the bank's bytes and the bindings' (if any); none if the bank
+    /// doesn't parse.
+    pub fn new(afl_data: Vec<u8>, bindings: Option<&[u8]>) -> Option<Self> {
+        afl::parse(&afl_data).ok()?;
+        let bone = bindings.and_then(|b| mpf::parse(b).ok()).and_then(|m| m.into_iter().next()).and_then(|m| m.bones.into_iter().next());
+        let (rest, mirror) = bone.map_or((Vec3::ZERO, (0, Vec3::ONE)), |b| {
+            (Vec3::from(b.position), (usize::try_from(b.mirror_partner).unwrap_or(0), Vec3::new(b.scale[0], b.scale[1], b.scale[2])))
+        });
+        Some(Library { data: afl_data, rest, mirror })
+    }
+
+    /// From the extracted `DATA/CHAR` folder.
+    pub fn load(char_dir: &Path) -> Option<Self> {
+        let afl_data = std::fs::read(char_dir.join("ANM.BIG/data/char/basic.afl")).ok()?;
+        let bindings = std::fs::read(char_dir.join("MDLPS2.BIG/board_BindingsA.mpf")).ok();
+        Self::new(afl_data, bindings.as_deref())
+    }
+
+    pub fn bank(&self) -> afl::Bank<'_> {
+        afl::parse(&self.data).expect("checked in Library::new")
+    }
+
+    /// `board_rootg`'s place in one clip at `frame`.
+    fn board_at(&self, bank: &afl::Bank, clip: usize, frame: f32, mirror: bool) -> Vec3 {
+        match bank.sample_part(clip, 1, frame) {
+            Some(v) if v.len() >= 12 => {
+                if mirror {
+                    let s = &v[6 * self.mirror.0.min(1)..];
+                    Vec3::new(s[0], s[1], s[2]) * self.mirror.1
+                } else {
+                    Vec3::new(v[0], v[1], v[2])
+                }
+            }
+            _ => self.rest,
+        }
+    }
+}
+
+/// Picks a rider's motion from its board ([`pick_motion`] and the states
+/// that keep their own anims) and hands the blends the lean the race keeps
+/// (`crate::lean`); a reaction asked for starts on layer 1. Once a step,
+/// after it.
+pub fn choose(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32) {
+    let Anim { clips: c, inputs, coin } = anim;
+    {
+        let state = RideState {
+            air: !b.grounded && b.air_time > AIR_CLIP_AFTER,
+            charging: b.grounded && b.charge > 0.0,
+            skating: b.skating,
+            brake: b.brake.value,
+            speed: b.speed(),
+            crouch: b.crouch.value,
+            lean: b.lean.value,
+            boosting: b.boost > 0.0,
+            powder: matches!(b.surface, 2 | 3),
+            anim_lean: if b.stance() { -b.lean.anim } else { b.lean.anim },
+            landing: b.landing_clip.filter(|_| b.grounded).map(|c| (c, b.ground_time)),
+            cross_slope: b.normal.cross(b.heading).normalize_or_zero().z.abs(),
+            coin: {
+                *coin = coin.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                *coin >> 63 == 0
+            },
+        };
+        // In the air the trick keeps the top layer's anim: a grab's
+        // (`grab_state`), else the air state's (`state_air_input`). Crouching
+        // with a prewind, the crouch's clip leans its way (`0x12EE30`).
+        let crouch = crate::air::crouch_clip(tricks.prewind.0, b.stance());
+        // A board press (`crate::press`): its anim on the top layer.
+        let press = tricks.press.map(|p| p.clip());
+        // At the gate (state 6): anim 0 (clip 32, 35 frames) posed at the
+        // rock; after a reset anim 1 (clip 33, looping) until the stick goes
+        // forward, then anim 2 (clip 34), the push off.
+        if let Some(g) = b.gate {
+            match g.respawn {
+                Some(Some(t)) => c.drive(0x9_0022, 34, t, None, 0.23),
+                Some(None) => c.drive(0x9_0021, 33, clock.max(0.0) % (70.0 / 30.0), None, 0.23),
+                None => c.drive(0x9_0020, 32, g.rock * 34.0 / 30.0, None, 0.23),
+            }
+        } else if let Some(s) = b.stall {
+            // A stall (state 0xB): its anim by phase, the held one posed by
+            // the balance (`crate::stall`).
+            let (id, clip, t) = s.anim();
+            c.drive(0xA_0000 | (u32::from(id) << 9) | clip as u32, clip, t, None, 0.23);
+        } else {
+            match (tricks.anim, tricks.air_anim, b.crash, b.rail, press, tricks.uber_grind) {
+                // Down: the crash state's anim (`crate::crash`).
+                (_, _, Some(cr), _, _, _) => c.drive(0x3_0000 | u32::from(cr.anim), cr.clip().clip, cr.time, None, cr.fade),
+                (_, _, None, _, Some(crate::press::PressClip::At(clip, t)), _) => c.drive(0x6_0000 | clip as u32, clip, t, None, 0.23),
+                (_, _, None, _, Some(crate::press::PressClip::Blend(clips, _)), _) => c.start(Motion::Hold(clips), 0.23),
+                // On a rail (`state_grind`): from the air the catch anim (0x44,
+                // 0x46, 0x45 by stance 1/2, 3, 4), then the grind anim's three
+                // clips by its blend (0x12, 0x13, 0x14; update kind 5).
+                // An Uber grind (state 0xC): its start, hold, held pose (by the
+                // grind blend's sign, scrubbed by its size) and end.
+                (_, _, None, Some(_), None, Some(u)) => {
+                    let crate::trick::UberGrindClips { start, hold, pose, end } = crate::trick::UBER_GRINDS[u.which];
+                    let k = usize::from(u.anim - (0xD5 + 8 * u.which as u16));
+                    let (clip, t) = match k {
+                        0..=3 => (start[k].0, u.anim_time),
+                        4 => (hold.0, u.anim_time % (f32::from(hold.1 - 1) / 30.0)),
+                        5 => {
+                            let p = b.grind_lean.value;
+                            let (clip, frames) = pose[usize::from(p < 0.0)];
+                            (clip, p.abs().min(1.0) * f32::from(frames - 1) / 30.0)
+                        }
+                        _ => (end.0, u.anim_time),
+                    };
+                    c.drive(0x7_0000 | clip as u32, clip, t, None, 0.23);
+                }
+                (_, _, None, Some(g), None, None) => {
+                    let (catch, grind) = match g.stance {
+                        3 => (159, [215, 213, 214]),
+                        4 => (158, [218, 216, 217]),
+                        _ => (157, [212, 210, 211]),
+                    };
+                    if let Some((anim, t)) = tricks.rail.and_then(|p| p.anim) {
+                        // A rail spin's anim (0x31–0x36, played out).
+                        let clip = crate::trick::rail_spin_clip(anim);
+                        c.drive(0x5_0000 | clip as u32, clip, t, None, 0.23);
+                    } else if g.from_air && g.time < crate::board::CATCH_TIME {
+                        c.drive(0x4_0000 | catch as u32, catch, g.time, None, 0.1);
+                    } else {
+                        c.start(Motion::Grind(grind), 0.23);
+                    }
+                }
+                // A wobble after a knock (state 3; `rivals::wobble_clip`).
+                _ if b.wobble.is_some() && b.crash.is_none() => {
+                    let (anim, t) = b.wobble.unwrap_or_default();
+                    let clip = crate::rivals::wobble_clip(anim).0;
+                    c.drive(0x8_0000 | clip as u32, clip, t, None, 0.1);
+                }
+                // Past the finish (state 10): turning round (anim 0x15, clip
+                // 63), then standing (anim 4, clip 31) once stopped.
+                _ if b.finish.is_some_and(|f| f.turning.is_some()) => {
+                    let t = b.finish.and_then(|f| f.turning).unwrap_or(0.0);
+                    c.drive(0xB_0015, 63, t, None, 0.23);
+                }
+                _ if b.finish.is_some_and(|f| f.phase >= 2) => {
+                    let t = b.finish.map_or(0.0, |f| f.standing).min(14.0 / 30.0);
+                    c.drive(0xB_0004, 31, t, None, 0.23);
+                }
+                // Falling off a lip (state 4, `state_fall`): anim 9, or 10
+                // crouched past (1 − |lean|) / 2, the three-clip lean blends.
+                _ if b.falling && !b.grounded => {
+                    let clips = if b.crouch.value <= (1.0 - b.lean.value.abs()) * 0.5 { [55, 54, 56] } else { [55, 53, 56] };
+                    c.start(Motion::Lean3(clips), 0.23);
+                }
+                (Some(grab), _, _, _, _, _) if !b.grounded => c.drive(0x1_0000 | grab.clip.clip as u32, grab.clip.clip, grab.time, None, 0.23),
+                (None, Some(play), _, _, _, _) if state.air => {
+                    let (clip, time, second) = play.clips(tricks.rotation.tilt());
+                    c.drive(u32::from(play.id), clip, time, second, play.blend());
+                }
+                _ if state.charging && crouch.1.is_some() => c.drive(0x2_0000 | crouch.0 as u32, crouch.0, crouch.1.unwrap_or(0.0), None, 0.23),
+                _ => {
+                    let (motion, fade) = pick_motion(state, &c.current);
+                    c.start(motion, fade);
+                }
+            }
+        }
+        // A reaction (`rider_reaction`), from the riding, press, grind and
+        // finish (phase 2) states: unless layer 2 plays a flourish (category
+        // 5) or a landing (10), or layer 1 is busy (a grab's overlay, a
+        // punch, a reaction), one asked for within 179 ticks starts, and
+        // either way it's done with. Kinds 5 and 6 only while riding with the
+        // anim lean under 0.75.
+        let riding = b.grounded && b.rail.is_none() && b.crash.is_none() && b.gate.is_none() && b.reset.is_none() && b.stall.is_none() && b.wobble.is_none() && !state.charging;
+        let calling = (riding || b.rail.is_some() && tricks.uber_grind.is_none()) && b.finish.is_none_or(|f| f.phase >= 2 && f.turning.is_none());
+        let flourish = c.current.blend.is_none() && c.current.driven.is_none() && matches!(c.current.clip, 70 | 71);
+        let landing = state.landing.is_some_and(|(clip, t)| c.current.clip == clip && t < f32::from(if clip == 151 { 25u8 } else { 30 }) / 30.0);
+        let busy = tricks.overlay.is_some() || b.fight.is_some() || c.reaction.is_some();
+        let plain = riding && b.press == 0 && b.finish.is_none() && b.lean.anim.abs() < 0.75;
+        let (character, finishing) = (b.character, b.finish.is_some());
+        {
+            *inputs = Inputs {
+                tilt: b.lean.value,
+                anim: b.lean.anim,
+                brake: b.brake.value,
+                mirror: b.stance(),
+                // A grab's layer-1 overlay; on the snow a punch or block
+                // (`rider_attack`), its hold on layer 0 over it.
+                overlay: tricks.overlay.map(|o| (o.clip, o.time, o.weight)).or(b.fight.map(|f| {
+                    let clip = |anim: u16| [0, 4, 2, 1, 5, 3][usize::from(anim.clamp(0x142, 0x147) - 0x142)];
+                    match f.hold {
+                        Some((anim, t)) => (clip(anim), t, 1.0),
+                        None => (clip(f.anim), f.time, 1.0),
+                    }
+                })),
+                grind: b.grind_lean.value,
+                press: match tricks.press.map(|p| p.clip()) {
+                    Some(crate::press::PressClip::Blend(_, v)) => v,
+                    _ => 0.0,
+                },
+            };
+        }
+        if calling && !flourish && !landing && !busy
+            && let Some(p) = tricks.reaction.take()
+            && p.age <= crate::reaction::WINDOW
+            && (p.kind < crate::reaction::METER || plain)
+        {
+            let (clips, upper) = crate::reaction::clips(p.kind, character);
+            *coin = coin.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            if let Some(&clip) = clips.get((*coin >> 33) as usize % clips.len().max(1)) {
+                let rate = if finishing { crate::reaction::FINISH_RATE } else { 1.0 };
+                c.reaction = Some(Reaction::new(clip, rate, upper));
+            }
+        }
+    }
+}

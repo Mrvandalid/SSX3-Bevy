@@ -108,27 +108,10 @@ impl Mirror {
 /// sit on the board: anim 5, riding.
 pub const SETUP_CLIP: usize = 35;
 
-/// The rider's lean, −1 (hard left) to 1, as `ssx3_ride::lean` keeps it:
-/// `tilt` (the game's `Rider+0x1F0`) tilts the rider about the board's root
-/// bone, and `anim` (`+0x1FC`, trailing it) picks the blend of carving clips.
-/// It also carries the brake (`+0x214`, signed by the lean's side), which
-/// blends the brake clips.
-#[derive(Component, Default, Clone, Copy)]
-pub struct Lean {
-    pub tilt: f32,
-    pub anim: f32,
-    pub brake: f32,
-    /// Riding switch: the clips play mirrored (the game copies `Rider+0x320`
-    /// to its controller's mirror flag, `rider_switch_stance`).
-    pub mirror: bool,
-    /// A clip laid over the rest by its weight (a grab's layer-1 overlay):
-    /// (clip, time, weight).
-    pub overlay: Option<(usize, f32, f32)>,
-    /// The grind anim's blend (`Rider+0x238`), and a press hold's
-    /// (clamp(2 × `+0x274` − 1, ±1)).
-    pub grind: f32,
-    pub press: f32,
-}
+/// What a rider's blends read (`ssx3_ride::anim::Inputs`: the lean, the
+/// brake, the mirror, the overlay…), as a component.
+#[derive(Component, Default, Clone, Copy, Deref, DerefMut)]
+pub struct Lean(pub ssx3_ride::anim::Inputs);
 
 /// Degrees of tilt per unit of lean, and the sideways shift per unit (cm,
 /// times the model's scale), from `rider_lean` (`docs/code/rider.md`).
@@ -511,193 +494,16 @@ pub struct Animation {
     pub paused: bool,
 }
 
-/// A rider's own animation while riding (`crate::ride` picks it): what plays,
-/// and what it is fading from. Riders without one play [`Animation`]'s clip.
-#[derive(Component, Default)]
+pub use ssx3_ride::anim::{Playing, advance, clip_length, frame_at};
+
+/// A rider's own animation (`ssx3_ride::anim::Clips`), as a component.
+/// Riding, the race picks and steps it (`external`: [`animate`] only poses
+/// it); in the animation viewer it is stepped here.
+#[derive(Component, Default, Deref, DerefMut)]
 pub struct Clips {
-    pub current: Playing,
-    pub previous: Option<Playing>,
-    /// Seconds into the crossfade from `previous`, and its length.
-    pub fade: f32,
-    pub fade_time: f32,
-    /// A reaction playing on layer 1 (`ssx3_ride::reaction`).
-    pub reaction: Option<Reaction>,
-}
-
-/// A reaction on layer 1: its clip, its time (s) and rate, the seconds since
-/// it started, and whether only the upper body takes it. It goes at its end
-/// (end behaviour 0).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Reaction {
-    pub clip: usize,
-    pub time: f32,
-    pub rate: f32,
-    pub age: f32,
-    pub upper: bool,
-}
-
-impl Reaction {
-    pub fn new(clip: usize, rate: f32, upper: bool) -> Self {
-        Reaction { clip, time: 0.0, rate, age: 0.0, upper }
-    }
-
-    /// Its weight (`anim_fade_step`, `anim_sub_weight`): faded in from 0 over
-    /// 0.23 s, held under (length − time) / 0.33 near the end.
-    fn weight(&self, length: f32) -> f32 {
-        use ssx3_ride::reaction::{FADE_IN, FADE_OUT};
-        (self.age / FADE_IN).min((length - self.time) / FADE_OUT).clamp(0.0, 1.0)
-    }
-}
-
-/// What a rider plays: one clip, or a lean blend of five.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Motion {
-    Clip { clip: usize, looping: bool },
-    /// The game's update kind 4 (`docs/code/anim.md`): five clips from hard
-    /// left to hard right, two neighbours blended by the animation's lean ([`lean_pair`]).
-    Lean([usize; 5]),
-    /// Update kind 6: three clips (negative, centre, positive) blended by the
-    /// brake, negated in a regular stance ([`brake_pair`]).
-    Brake([usize; 3]),
-    /// Update kind 5: three clips (negative, centre, positive) by the grind
-    /// blend `Rider+0x238`, negated with the stance flag (`0x104238`).
-    Grind([usize; 3]),
-    /// Update kind 15: a press hold's three clips by its depth (`0x1046B0`).
-    Hold([usize; 3]),
-    /// Update kind 3: three clips (negative, centre, positive) blended by the
-    /// animation's lean the same way.
-    Lean3([usize; 3]),
-}
-
-impl Motion {
-    /// A blend's centre clip, where it starts.
-    fn centre(&self) -> usize {
-        match *self {
-            Motion::Clip { clip, .. } => clip,
-            Motion::Lean(c) => c[2],
-            Motion::Brake(c) | Motion::Lean3(c) | Motion::Grind(c) | Motion::Hold(c) => c[1],
-        }
-    }
-
-    /// A blend's two clips and the first one's weight now (`Motion::Clip`: the
-    /// clip alone). The handlers negate the lean with the stance flag
-    /// (`Rider+0x320`), and the brake without it.
-    pub fn pair(&self, lean: &Lean) -> (usize, usize, f32) {
-        let side = if lean.mirror { -1.0 } else { 1.0 };
-        match *self {
-            Motion::Clip { clip, .. } => (clip, clip, 1.0),
-            Motion::Lean(c) => lean_pair(c, side * lean.anim),
-            Motion::Brake(c) => brake_pair(c, -side * lean.brake),
-            Motion::Lean3(c) => brake_pair(c, side * lean.anim),
-            Motion::Grind(c) => brake_pair(c, side * lean.grind),
-            Motion::Hold(c) => brake_pair(c, lean.press),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Playing {
-    /// The clip, or for a lean blend its sub-clip 0, whose time `time` is.
-    pub clip: usize,
-    /// Seconds since it started.
-    pub time: f32,
-    /// Loops, or holds its last frame.
-    pub looping: bool,
-    /// The blend (`Motion::Lean` or `Motion::Brake`), if it is one.
-    pub blend: Option<Motion>,
-    /// Its time is set from outside ([`Clips::drive`]) rather than advanced,
-    /// under this key (which anim it is).
-    pub driven: Option<u32>,
-    /// A second clip blended under it at its own time and weight (the
-    /// game's update kind 11), when driven.
-    pub second: Option<(usize, f32, f32)>,
-}
-
-impl Clips {
-    /// Starts `motion`, crossfading over `fade_time` seconds; nothing if it's already playing.
-    pub fn start(&mut self, motion: Motion, fade_time: f32) {
-        let next = match motion {
-            Motion::Clip { clip, looping } => Playing { clip, time: 0.0, looping, blend: None, driven: None, second: None },
-            m => Playing { clip: m.centre(), time: 0.0, looping: true, blend: Some(m), driven: None, second: None },
-        };
-        let same = match next.blend {
-            Some(_) => self.current.blend == next.blend,
-            None => self.current.blend.is_none() && self.current.clip == next.clip && self.current.driven.is_none(),
-        };
-        if same {
-            return;
-        }
-        self.previous = Some(self.current);
-        self.current = next;
-        self.fade = 0.0;
-        self.fade_time = fade_time;
-    }
-}
-
-impl Clips {
-    /// Plays `clip` at `time` seconds (with `second` blended under it), as
-    /// something else keeps the time (a grab's or the air state's anim,
-    /// `ssx3_ride::trick`), crossfading over `fade_time` when `key` (the
-    /// anim) changes.
-    pub fn drive(&mut self, key: u32, clip: usize, time: f32, second: Option<(usize, f32, f32)>, fade_time: f32) {
-        if self.current.driven != Some(key) {
-            self.previous = Some(self.current);
-            self.fade = 0.0;
-            self.fade_time = fade_time;
-        }
-        self.current = Playing { clip, time, looping: false, blend: None, driven: Some(key), second };
-    }
-}
-
-/// Update kind 4 (`0x103E28`): the two neighbouring clips of five (hard left
-/// … hard right) for the animation's lean `p`, −1 to 1, as (sub-clip 0,
-/// sub-clip 1, sub-clip 0's weight). Sub-clip 1 weighs the rest.
-pub fn lean_pair(c: [usize; 5], p: f32) -> (usize, usize, f32) {
-    if p > 0.5 {
-        (c[4], c[3], 2.0 * (p - 0.5))
-    } else if p > 0.0 {
-        (c[3], c[2], 2.0 * p)
-    } else if p > -0.5 {
-        (c[2], c[1], 2.0 * p + 1.0)
-    } else {
-        (c[1], c[0], 2.0 * (p + 1.0))
-    }
-}
-
-/// Update kind 6's blend (`anim_kind_lean3`, `0x103CC8`): the centre at
-/// weight 1 − |p|, with the positive clip for p > 0, else the negative one.
-pub fn brake_pair(c: [usize; 3], p: f32) -> (usize, usize, f32) {
-    (c[1], if p > 0.0 { c[2] } else { c[0] }, 1.0 - p.abs())
-}
-
-/// A clip's length in seconds as the game counts it: its loop period, from
-/// the first frame to the last.
-fn clip_length(bank: &afl::Bank, clip: usize) -> f32 {
-    bank.clips.get(clip).map_or(1.0, |c| f32::from(c.frames.max(2) - 1) / afl::FPS)
-}
-
-/// Advances `p` by `dt` seconds. For a lean blend, sub-clip 0 changes with
-/// the lean, keeping its phase (`0x103E28`).
-fn advance(bank: &afl::Bank, p: &mut Playing, dt: f32, lean: &Lean) {
-    if p.driven.is_some() {
-        return;
-    }
-    if let Some(blend) = p.blend {
-        let (first, _, _) = blend.pair(lean);
-        if first != p.clip {
-            p.time *= clip_length(bank, first) / clip_length(bank, p.clip);
-            p.clip = first;
-        }
-    }
-    p.time += dt;
-}
-
-/// A clip's frame at `time` seconds, looped or held at its end.
-fn frame_at(bank: &afl::Bank, clip: usize, time: f32, looping: bool) -> Option<f32> {
-    let c = bank.clips.get(clip)?;
-    let last = f32::from(c.frames.max(1) - 1);
-    let frame = time * afl::FPS;
-    Some(if looping && last > 0.0 { frame.rem_euclid(last) } else { frame.min(last) })
+    #[deref]
+    pub anim: ssx3_ride::anim::Clips,
+    pub external: bool,
 }
 
 /// A pose from the clips: the hips' translation (cm), each joint's rotation,
@@ -836,13 +642,15 @@ pub fn animate(
         let lean = lean.copied().unwrap_or_default();
         let pose = match clips.as_deref_mut() {
             Some(c) => {
-                advance(&bank, &mut c.current, dt, &lean);
-                c.fade += dt;
-                if let Some(p) = c.previous.as_mut() {
-                    advance(&bank, p, dt, &lean);
-                }
-                if c.fade >= c.fade_time {
-                    c.previous = None;
+                if !c.external {
+                    advance(&bank, &mut c.current, dt, &lean);
+                    c.fade += dt;
+                    if let Some(p) = c.previous.as_mut() {
+                        advance(&bank, p, dt, &lean);
+                    }
+                    if c.fade >= c.fade_time {
+                        c.previous = None;
+                    }
                 }
                 // Crossfading from the previous motion, blended the same way.
                 let weight = if c.fade_time > 0.0 { (c.fade / c.fade_time).clamp(0.0, 1.0) } else { 1.0 };
@@ -867,9 +675,11 @@ pub fn animate(
             && let Some(mut r) = c.reaction
         {
             let length = clip_length(&bank, r.clip);
-            r.time += dt * r.rate;
-            r.age += dt;
-            c.reaction = (r.time < length).then_some(r);
+            if !c.external {
+                r.time += dt * r.rate;
+                r.age += dt;
+                c.reaction = (r.time < length).then_some(r);
+            }
             if let Some(over) = frame_at(&bank, r.clip, r.time, false).and_then(|f| clip_pose(&bank, rider, r.clip, f, lean.mirror)) {
                 let w = r.weight(length);
                 let w = if w < 0.03 { 0.0 } else if w >= 0.97 { 1.0 } else { w };

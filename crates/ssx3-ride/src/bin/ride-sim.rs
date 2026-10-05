@@ -59,7 +59,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         started.elapsed()
     );
     if race {
-        return run_race(&mut world, &mut scripts, course, location, max_time);
+        let anims = ssb.ancestors().nth(6).and_then(|x| ssx3_ride::anim::Library::load(&x.join("DATA/CHAR")));
+        return run_race(&mut world, &mut scripts, anims, course, location, max_time);
     }
     let mut out = match &csv {
         Some(p) => {
@@ -73,7 +74,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Seconds spent per 50 m of the line, and the hulls hit there.
     let mut dwell = std::collections::BTreeMap::<u32, (f32, std::collections::BTreeSet<collide::Source>)>::new();
     let mut contacts = Vec::new();
-    let report = sim::ride(&mut world, Some(&mut scripts), course, &Tuning::default(), max_time, |x| {
+    let anims = ssb.ancestors().nth(6).and_then(|x| ssx3_ride::anim::Library::load(&x.join("DATA/CHAR")));
+    if anims.is_none() {
+        println!("no anims (DATA/CHAR): the touchdown tests the root");
+    }
+    let report = sim::ride(&mut world, Some(&mut scripts), anims.as_ref(), course, &Tuning::default(), max_time, |x| {
         let bin = dwell.entry((x.s / 5000.0) as u32).or_default();
         bin.0 += sim::DT;
         if x.events.wall.is_some() {
@@ -97,10 +102,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn run_race(world: &mut collide::CollisionWorld, scripts: &mut ssx3_ride::scripted::Scripts, course: line::Course, location: u8, max_time: f32) -> Result<(), Box<dyn std::error::Error>> {
+fn run_race(world: &mut collide::CollisionWorld, scripts: &mut ssx3_ride::scripted::Scripts, anims: Option<ssx3_ride::anim::Library>, course: line::Course, location: u8, max_time: f32) -> Result<(), Box<dyn std::error::Error>> {
     use ssx3_ride::race::Race;
     let started = std::time::Instant::now();
     let mut race = Race::new(world, course, Tuning::default(), 6, false, 3.0);
+    race.anims = anims.map(std::sync::Arc::new);
     // The game's riders (the player's Zoe and its five AI), and the event's
     // rival, who punches.
     for (r, name) in race.racers.iter_mut().zip(["zoe", "mac", "kaori", "moby", "elise", "psymon"]) {

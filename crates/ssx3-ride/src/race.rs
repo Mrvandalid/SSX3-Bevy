@@ -85,6 +85,9 @@ pub enum Control {
 pub struct Racer {
     pub board: Board,
     pub control: Control,
+    /// What the rider plays (`crate::anim`), picked and stepped after each
+    /// step; its pose puts the board for the touchdown.
+    pub anim: crate::anim::Anim,
     /// Progress along the race line (cm).
     pub progress: f32,
     /// Race time at the finish.
@@ -116,6 +119,9 @@ pub struct Race {
     /// The event's rival character (`crate::rivals::event_rival`): the AI
     /// rider who punches everyone.
     pub rival_character: Option<usize>,
+    /// The animations (`crate::anim::Library`); without them the riders'
+    /// clips are still picked but not posed, and the touchdown tests the root.
+    pub anims: Option<std::sync::Arc<crate::anim::Library>>,
     /// Per pair of racers, the ticks before they may bump and punch again
     /// (`crate::rivals::contact`); and the race's random numbers.
     cool: Vec<[u32; 3]>,
@@ -154,9 +160,9 @@ impl Race {
             let (pos, dir) = course.starts.get(k).copied().unwrap_or_else(|| (course.line.at(0.0), course.line.direction(0.0)));
             let board = Board::spawn_below(world, pos, dir, 50.0);
             let control = if player && k == 0 { Control::Player } else { Control::Ai(Box::new(Brain::new(&course.ai, &board, k as u32))) };
-            racers.push(Racer { board, control, progress: 0.0, finished: None, resets: 0, tricks: Tricks::for_player(player && k == 0), slow: 0.0, lost: 0.0, last_reset: (f32::NEG_INFINITY, 0), reset_at: None, teleport_to: None, window: (0.0, 0.0), gate_stick: 0.0 });
+            racers.push(Racer { board, control, anim: crate::anim::Anim::default(), progress: 0.0, finished: None, resets: 0, tricks: Tricks::for_player(player && k == 0), slow: 0.0, lost: 0.0, last_reset: (f32::NEG_INFINITY, 0), reset_at: None, teleport_to: None, window: (0.0, 0.0), gate_stick: 0.0 });
         }
-        Race { course, tuning, trick_tuning: TrickTuning::default(), racers, clock: -countdown, rival_character: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rng: 0x2545_F491 }
+        Race { course, tuning, trick_tuning: TrickTuning::default(), racers, clock: -countdown, rival_character: None, anims: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rng: 0x2545_F491 }
     }
 
     /// A reset the world's scripts ask for (native 27 kind 5: a reset
@@ -431,6 +437,16 @@ impl Race {
                 ev.knocks.extend(crate::rivals::contact(p, self.rng >> 8));
                 pair += 1;
             }
+        }
+        // The anims (`crate::anim`): each rider's pick after the step,
+        // stepped by its own time, and where the pose now holds the board
+        // (`rider_pose`, which the next touchdown reads).
+        for r in &mut self.racers {
+            crate::anim::choose(&mut r.anim, &r.board, &mut r.tricks, self.clock);
+            r.board.bone = self.anims.as_ref().map(|lib| {
+                r.anim.advance(&lib.bank(), DT * r.board.time_scale);
+                r.anim.board_root(lib) * crate::board::MODEL_SCALE
+            });
         }
         ev
     }

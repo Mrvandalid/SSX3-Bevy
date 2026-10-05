@@ -132,8 +132,9 @@ impl Sample<'_> {
 
 /// Rides `course` from its start to the finish, for at most `max_time`
 /// seconds, with the world's `scripts` if given (hiding objects, raising
-/// touches; [`Scripts`]). `log` sees every step.
-pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, course: Course, tuning: &Tuning, max_time: f32, mut log: impl FnMut(&Sample)) -> Report {
+/// touches; [`Scripts`]) and the anims if given (the pose the touchdown
+/// tests, [`crate::anim`]; no tricks here). `log` sees every step.
+pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims: Option<&crate::anim::Library>, course: Course, tuning: &Tuning, max_time: f32, mut log: impl FnMut(&Sample)) -> Report {
     let length = course.finish;
     let course_start = course.starts.first().copied();
     // The game's AI rides (`crate::ai`); the autopilot only keeps the progress along the race line.
@@ -179,6 +180,7 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, cours
     let mut reset_at = 0.0;
     // A reset the scripts asked for this step.
     let mut script_reset = false;
+    let (mut anim, mut tricks) = (crate::anim::Anim::default(), crate::trick::Tricks::default());
     while r.time < max_time {
         pilot.input(&board);
         let (mut input, _) = brain.input(&ai, &board);
@@ -211,6 +213,11 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, cours
             s.apply_boosts(world, std::iter::once(&mut board));
             s.rail_weights(world, board.rail.map(|g| (g.rail, g.s)));
             s.step_riders(&[board.pos], &[board.pos], Some(world));
+        }
+        if let Some(lib) = anims {
+            crate::anim::choose(&mut anim, &board, &mut tricks, r.time);
+            anim.advance(&lib.bank(), DT);
+            board.bone = Some(anim.board_root(lib) * crate::board::MODEL_SCALE);
         }
         if ev.placing {
             pilot.s = reset_at;
