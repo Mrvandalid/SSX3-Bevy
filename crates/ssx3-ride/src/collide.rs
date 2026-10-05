@@ -31,6 +31,9 @@ pub const OFF: u8 = 32;
 /// Triangles the board collides with: everything but triggers, reset planes
 /// and what is off.
 const NOT_SOLID: u8 = TRIGGER | RESET | OFF;
+/// Its instance is posed elsewhere ([`CollisionWorld::set_pose`]): left out
+/// of the grid's queries, tested where its object is now.
+const MOVED: u8 = 64;
 
 /// What a collision hull is for, from its name (`docs/formats/world.md` §9).
 /// The instance entries' part flags say what is solid (a trigger's parts are
@@ -91,6 +94,7 @@ pub struct Builder {
     normals: Vec<Vec3>,
     tris: Vec<Tri>,
     sources: Vec<(u32, Source)>,
+    rests: Vec<Mat4>,
 }
 
 /// Where a hull triangle came from.
@@ -122,14 +126,16 @@ impl Builder {
         }
     }
 
-    /// Marks the triangles added from now on as coming from `source`.
-    pub fn source(&mut self, source: Source) {
+    /// Marks the triangles added from now on as coming from `source`,
+    /// placed by `rest` (object space to world).
+    pub fn source(&mut self, source: Source, rest: Mat4) {
         self.sources.push((self.tris.len() as u32, source));
+        self.rests.push(rest);
     }
 
     /// Bins the triangles on a grid of `cell`-sized squares (cm) in the XY plane.
     pub fn build(self, cell: f32) -> CollisionWorld {
-        let Builder { positions, normals, tris, sources } = self;
+        let Builder { positions, normals, tris, sources, rests } = self;
         let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
         for p in &positions {
             lo = lo.min(p.truncate());
@@ -174,12 +180,17 @@ impl Builder {
                 }
             }
         }
-        let mut by_instance: HashMap<ObjectId, Vec<(u32, u32)>> = HashMap::new();
+        let mut by_instance: HashMap<ObjectId, Vec<usize>> = HashMap::new();
+        let mut bounds = Vec::with_capacity(sources.len());
         for (k, (first, src)) in sources.iter().enumerate() {
             let end = sources.get(k + 1).map_or(tris.len() as u32, |n| n.0);
-            by_instance.entry(src.instance).or_default().push((*first, end));
+            by_instance.entry(src.instance).or_default().push(k);
+            let points = || tris[*first as usize..end as usize].iter().flat_map(|t| t.v).map(|v| positions[v as usize]);
+            let (lo, hi) = points().fold((Vec3::MAX, Vec3::MIN), |(a, b), p| (a.min(p), b.max(p)));
+            let centre = (lo + hi) * 0.5;
+            bounds.push((centre, points().map(|p| p.distance(centre)).fold(0.0, f32::max)));
         }
-        CollisionWorld { positions, normals, tris, sources, by_instance, grid, rails: Rails::default(), stalls: Rails::default() }
+        CollisionWorld { positions, normals, tris, sources, rests, bounds, by_instance, moving: HashMap::new(), grid, rails: Rails::default(), stalls: Rails::default() }
     }
 }
 
@@ -221,8 +232,14 @@ pub struct CollisionWorld {
     pub tris: Vec<Tri>,
     /// `(first triangle, source)`, in triangle order, for hull triangles.
     sources: Vec<(u32, Source)>,
-    /// Each instance's triangle ranges.
-    by_instance: HashMap<ObjectId, Vec<(u32, u32)>>,
+    /// Per source: the matrix that placed its triangles, and a sphere round
+    /// them.
+    rests: Vec<Mat4>,
+    bounds: Vec<(Vec3, f32)>,
+    /// Each instance's sources.
+    by_instance: HashMap<ObjectId, Vec<usize>>,
+    /// The instances posed elsewhere, by part.
+    moving: HashMap<ObjectId, Vec<Moved>>,
     grid: Grid,
     /// The rails to grind (none unless set, as [`from_world`] does).
     pub rails: Rails,
@@ -230,7 +247,61 @@ pub struct CollisionWorld {
     pub stalls: Rails,
 }
 
+/// A part of a posed instance: its triangles, from where they were built to
+/// where they are now and back, and its sphere where it is now.
+#[derive(Debug, Clone, Copy)]
+struct Moved {
+    first: u32,
+    end: u32,
+    to_now: Mat4,
+    to_built: Mat4,
+    centre: Vec3,
+    radius: f32,
+}
+
 impl CollisionWorld {
+    /// A source's triangle range.
+    fn range(&self, k: usize) -> (u32, u32) {
+        (self.sources[k].0, self.sources.get(k + 1).map_or(self.tris.len() as u32, |n| n.0))
+    }
+
+    /// Whether the instance has any collision here.
+    pub fn has_instance(&self, instance: ObjectId) -> bool {
+        self.by_instance.contains_key(&instance)
+    }
+
+    /// Poses an instance's parts: object k's triangles move with `poses[k]`
+    /// (object space to world, as the scripts' objects are; a part with no
+    /// pose stays where it was built). Collision follows a moved object in
+    /// the game (flag 0x40, `instance_list_query`).
+    pub fn set_pose(&mut self, instance: ObjectId, poses: &[Mat4]) {
+        let Some(sources) = self.by_instance.get(&instance) else { return };
+        let mut parts = Vec::with_capacity(sources.len());
+        for &k in sources {
+            let (first, end) = self.range(k);
+            let to_now = poses.get(self.sources[k].1.part as usize).map_or(Mat4::IDENTITY, |p| *p * self.rests[k].inverse());
+            let (c, r) = self.bounds[k];
+            parts.push(Moved { first, end, to_now, to_built: to_now.inverse(), centre: to_now.transform_point3(c), radius: r });
+        }
+        if !self.moving.contains_key(&instance) {
+            for p in &parts {
+                for t in &mut self.tris[p.first as usize..p.end as usize] {
+                    t.flags |= MOVED;
+                }
+            }
+        }
+        self.moving.insert(instance, parts);
+    }
+
+    /// Puts a posed instance back where it was built.
+    pub fn clear_pose(&mut self, instance: ObjectId) {
+        for p in self.moving.remove(&instance).into_iter().flatten() {
+            for t in &mut self.tris[p.first as usize..p.end as usize] {
+                t.flags &= !MOVED;
+            }
+        }
+    }
+
     /// Where a hull triangle came from; `None` for terrain.
     pub fn source(&self, tri: u32) -> Option<Source> {
         if self.tris.get(tri as usize)?.flags & HULL == 0 {
@@ -243,7 +314,8 @@ impl CollisionWorld {
     /// Turns an instance's collision off or back on (Hide, DeadNode: its
     /// flags 0x60 cleared).
     pub fn set_off(&mut self, instance: ObjectId, off: bool) {
-        for &(a, b) in self.by_instance.get(&instance).into_iter().flatten() {
+        let ranges: Vec<(u32, u32)> = self.by_instance.get(&instance).into_iter().flatten().map(|&k| self.range(k)).collect();
+        for (a, b) in ranges {
             for t in &mut self.tris[a as usize..b as usize] {
                 t.flags = if off { t.flags | OFF } else { t.flags & !OFF };
             }
@@ -256,43 +328,54 @@ impl CollisionWorld {
 
     /// The closest hit of the ray `origin + t·dir`, `0 ≤ t ≤ max_t`; `dir` must be unit length.
     pub fn raycast(&self, origin: Vec3, dir: Vec3, max_t: f32) -> Option<Hit> {
+        let mut out = Vec::new();
+        self.ray_hits(origin, dir, max_t, &mut out);
+        out.into_iter().min_by(|a, b| a.t.total_cmp(&b.t).then(a.tri.cmp(&b.tri)))
+    }
+
+    /// The solid hits of a ray, in no order: the grid's, then each posed
+    /// part's (the ray taken back to where the part was built, its hits
+    /// brought to where it is).
+    fn ray_hits(&self, origin: Vec3, dir: Vec3, max_t: f32, out: &mut Vec<Hit>) {
         let end = origin + dir * max_t;
-        let mut best: Option<(f32, u32, f32, f32)> = None;
         self.grid.for_each(origin.truncate().min(end.truncate()), origin.truncate().max(end.truncate()), |i| {
-            if self.tris[i as usize].flags & NOT_SOLID != 0 {
+            if self.tris[i as usize].flags & (NOT_SOLID | MOVED) != 0 {
                 return;
             }
             let [a, b, c] = self.corners(i);
             if let Some((t, u, v)) = ray_triangle(origin, dir, a, b, c)
                 && t <= max_t
-                && best.is_none_or(|(bt, ..)| t < bt)
             {
-                best = Some((t, i, u, v));
+                out.push(self.hit(origin, dir, t, i, u, v));
             }
         });
-        let (t, i, u, v) = best?;
-        Some(self.hit(origin, dir, t, i, u, v))
+        for p in self.moving.values().flatten() {
+            if closest_on_segment(p.centre, origin, end).distance(p.centre) > p.radius {
+                continue;
+            }
+            let (o, d) = (p.to_built.transform_point3(origin), p.to_built.transform_vector3(dir));
+            for i in p.first..p.end {
+                if self.tris[i as usize].flags & NOT_SOLID != 0 {
+                    continue;
+                }
+                let [a, b, c] = self.corners(i);
+                if let Some((t, u, v)) = ray_triangle(o, d, a, b, c)
+                    && t <= max_t
+                {
+                    let h = self.hit(o, d, t, i, u, v);
+                    let n = |v: Vec3| p.to_now.transform_vector3(v).normalize_or_zero();
+                    out.push(Hit { t, point: origin + dir * t, normal: n(h.normal), face_normal: n(h.face_normal), outward: n(h.outward), tri: i });
+                }
+            }
+        }
     }
 
     /// Every hit of the ray `origin + t·dir`, `0 ≤ t ≤ max_t`, nearest first.
     pub fn raycast_all(&self, origin: Vec3, dir: Vec3, max_t: f32, out: &mut Vec<Hit>) {
         out.clear();
-        let end = origin + dir * max_t;
-        let mut found = Vec::new();
-        self.grid.for_each(origin.truncate().min(end.truncate()), origin.truncate().max(end.truncate()), |i| {
-            if self.tris[i as usize].flags & NOT_SOLID != 0 {
-                return;
-            }
-            let [a, b, c] = self.corners(i);
-            if let Some((t, u, v)) = ray_triangle(origin, dir, a, b, c)
-                && t <= max_t
-            {
-                found.push((t, i, u, v));
-            }
-        });
-        found.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        found.dedup_by_key(|h| h.1);
-        out.extend(found.into_iter().map(|(t, i, u, v)| self.hit(origin, dir, t, i, u, v)));
+        self.ray_hits(origin, dir, max_t, out);
+        out.sort_unstable_by(|a, b| a.t.total_cmp(&b.t).then(a.tri.cmp(&b.tri)));
+        out.dedup_by_key(|h| h.tri);
     }
 
     fn hit(&self, origin: Vec3, dir: Vec3, t: f32, i: u32, u: f32, v: f32) -> Hit {
@@ -351,22 +434,44 @@ impl CollisionWorld {
         seen.sort_unstable();
         seen.dedup();
         for i in seen {
-            let [a, b, c] = self.corners(i);
-            let point = closest_on_triangle(centre, a, b, c);
-            let d = centre - point;
-            let dist = d.length();
-            if dist >= radius {
+            if self.tris[i as usize].flags & MOVED == 0
+                && let Some(c) = self.sphere_contact(i, centre, radius)
+            {
+                out.push(c);
+            }
+        }
+        for p in self.moving.values().flatten() {
+            if p.centre.distance(centre) > p.radius + radius {
                 continue;
             }
-            let normal = if dist > 1e-4 {
-                d / dist
-            } else {
-                let f = (b - a).cross(c - a).normalize();
-                if f.dot(d) < 0.0 { -f } else { f }
-            };
-            out.push(Contact { point, normal, depth: radius - dist, tri: i });
+            let local = p.to_built.transform_point3(centre);
+            for i in p.first..p.end {
+                if keep(self.tris[i as usize].flags)
+                    && let Some(c) = self.sphere_contact(i, local, radius)
+                {
+                    out.push(Contact { point: p.to_now.transform_point3(c.point), normal: p.to_now.transform_vector3(c.normal).normalize_or_zero(), ..c });
+                }
+            }
         }
         out.sort_by(|a, b| b.depth.total_cmp(&a.depth));
+    }
+
+    /// A triangle's contact with a sphere, if they touch.
+    fn sphere_contact(&self, i: u32, centre: Vec3, radius: f32) -> Option<Contact> {
+        let [a, b, c] = self.corners(i);
+        let point = closest_on_triangle(centre, a, b, c);
+        let d = centre - point;
+        let dist = d.length();
+        if dist >= radius {
+            return None;
+        }
+        let normal = if dist > 1e-4 {
+            d / dist
+        } else {
+            let f = (b - a).cross(c - a).normalize();
+            if f.dot(d) < 0.0 { -f } else { f }
+        };
+        Some(Contact { point, normal, depth: radius - dist, tri: i })
     }
 }
 
@@ -394,6 +499,12 @@ fn ray_triangle(origin: Vec3, dir: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<(f
 }
 
 /// The point of triangle `abc` closest to `p` (Ericson, *Real-Time Collision Detection* §5.1.5).
+fn closest_on_segment(p: Vec3, a: Vec3, b: Vec3) -> Vec3 {
+    let ab = b - a;
+    let t = if ab.length_squared() > 0.0 { ((p - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
+    a + ab * t
+}
+
 fn closest_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
     let (ab, ac, ap) = (b - a, c - a, p - a);
     let (d1, d2) = (ab.dot(ap), ac.dot(ap));
@@ -478,7 +589,7 @@ pub fn add_instance(b: &mut Builder, w: &World, s: &Scripts, inst: &Instance, lo
         }
         let to_world = m * ssx3_script::world::object_to_model(model, k);
         let mirrored = glam::Mat3::from_mat4(to_world).determinant() < 0.0;
-        b.source(Source { instance: inst.id, part: k as u8, block: entry.collision.filter(|_| block.is_some()) });
+        b.source(Source { instance: inst.id, part: k as u8, block: entry.collision.filter(|_| block.is_some()) }, to_world);
         match hull {
             // Stored normals point against `(b − a) × (c − a)`: reverse the
             // winding so the face normal is the outward one, and again if the
@@ -616,9 +727,9 @@ mod tests {
         let mut b = plane(0.0, 1000.0);
         let wall = |x: f32| [Vec3::new(x, -100.0, -100.0), Vec3::new(x, 100.0, -100.0), Vec3::new(x, 0.0, 400.0)];
         let tree = (8, 5);
-        b.source(Source { instance: tree, part: 0, block: Some((8, 1)) });
+        b.source(Source { instance: tree, part: 0, block: Some((8, 1)) }, Mat4::IDENTITY);
         b.add_mesh(&wall(0.0), None, [[0, 1, 2]], 0, 0, HULL | TOUCH);
-        b.source(Source { instance: tree, part: 1, block: Some((8, 1)) });
+        b.source(Source { instance: tree, part: 1, block: Some((8, 1)) }, Mat4::IDENTITY);
         b.add_mesh(&wall(60.0), None, [[0, 1, 2]], 0, 0, HULL | TRIGGER | TOUCH);
         let mut w = b.build(300.0);
         let at = |x: f32| Vec3::new(x, 0.0, 100.0);
@@ -633,6 +744,35 @@ mod tests {
         w.overlap_sphere(at(30.0), 40.0, &mut out);
         assert!(out.is_empty());
         w.set_off(tree, false);
+        w.overlap_sphere(at(30.0), 40.0, &mut out);
+        assert_eq!(out.len(), 1);
+    }
+
+    /// A posed instance collides where its object is now, and no longer
+    /// where it was built.
+    #[test]
+    fn posed_instances_collide_where_they_are() {
+        let mut b = plane(0.0, 4000.0);
+        let gate = (8, 7);
+        b.source(Source { instance: gate, part: 0, block: None }, Mat4::IDENTITY);
+        b.add_mesh(&[Vec3::new(0.0, -100.0, -100.0), Vec3::new(0.0, 100.0, -100.0), Vec3::new(0.0, 0.0, 400.0)], None, [[0, 1, 2]], 0, 0, HULL);
+        let mut w = b.build(300.0);
+        let mut out = Vec::new();
+        let at = |x: f32| Vec3::new(x, 0.0, 100.0);
+        w.overlap_sphere(at(30.0), 40.0, &mut out);
+        assert_eq!(out.len(), 1);
+        // Moved 500 cm along x and turned 90° about z: the wall now lies in
+        // the plane y = 0 through x = 500.
+        let pose = Mat4::from_translation(Vec3::new(500.0, 0.0, 0.0)) * Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        w.set_pose(gate, &[pose]);
+        w.overlap_sphere(at(30.0), 40.0, &mut out);
+        assert!(out.is_empty());
+        w.overlap_sphere(Vec3::new(500.0, 30.0, 100.0), 40.0, &mut out);
+        assert_eq!(out.len(), 1);
+        assert!((out[0].normal - Vec3::Y).length() < 1e-4 && (out[0].depth - 10.0).abs() < 1e-3, "{:?}", out[0]);
+        let hit = w.raycast(Vec3::new(500.0, -300.0, 100.0), Vec3::Y, 1000.0).unwrap();
+        assert!((hit.t - 300.0).abs() < 1e-3 && hit.normal.y < -0.99, "{hit:?}");
+        w.clear_pose(gate);
         w.overlap_sphere(at(30.0), 40.0, &mut out);
         assert_eq!(out.len(), 1);
     }

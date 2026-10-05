@@ -48,6 +48,45 @@ pub struct InstanceInfo {
     pub scale: f32,
     /// Its model's objects into model space ([`object_to_model`]).
     pub objects: Vec<Mat4>,
+    pub model: ObjectId,
+}
+
+/// What the runtime keeps of an animated model, to pose its objects: each
+/// one's parent, its matrix when not animated, its track.
+#[derive(Debug, Clone)]
+pub struct AnimModel {
+    pub parents: Vec<Option<usize>>,
+    pub locals: Vec<Mat4>,
+    pub tracks: Vec<Option<ssx3_formats::world::model::Track>>,
+}
+
+impl AnimModel {
+    pub fn new(model: &Model) -> Self {
+        AnimModel {
+            parents: model.objects.iter().map(|o| o.parent).collect(),
+            locals: model.objects.iter().map(|o| o.matrix.as_ref().map_or(Mat4::IDENTITY, Mat4::from_cols_array_2d)).collect(),
+            tracks: model.objects.iter().map(|o| o.track.clone()).collect(),
+        }
+    }
+
+    /// Each object into model space at `time`: its track's matrix in place
+    /// of its own where it has one, then its parents' (as the drawing
+    /// nests them).
+    pub fn poses(&self, time: f32) -> Vec<Mat4> {
+        let local = |j: usize| self.tracks[j].as_ref().map_or(self.locals[j], |t| object_matrix(t, time));
+        (0..self.locals.len())
+            .map(|k| {
+                let mut m = Mat4::IDENTITY;
+                let mut at = Some(k);
+                for _ in 0..self.locals.len() {
+                    let Some(j) = at else { break };
+                    m = local(j) * m;
+                    at = self.parents[j];
+                }
+                m
+            })
+            .collect()
+    }
 }
 
 /// A model object's matrix into model space: its own, then each parent's.
@@ -95,7 +134,7 @@ pub fn instance_infos(w: &World, location: u8) -> Vec<InstanceInfo> {
             let bounds = corners.fold((Vec3::MAX, Vec3::MIN), |(a, b), p| (a.min(p), b.max(p)));
             let anim_start = model.objects.iter().find_map(|o| o.track.as_ref()).map_or(0.0, |t| t.start());
             let objects = (0..model.objects.len()).map(|k| object_to_model(model, k)).collect();
-            Some(InstanceInfo { id: inst.id.1, matrix: inst.matrix, bounds, anim_length: model.anim_length, anim_start, scale: inst.scale, objects })
+            Some(InstanceInfo { id: inst.id.1, matrix: inst.matrix, bounds, anim_length: model.anim_length, anim_start, scale: inst.scale, objects, model: inst.model })
         })
         .collect()
 }
@@ -471,6 +510,8 @@ pub struct Runtime {
     pub spline_movers: HashMap<u32, SplineMover>,
     pub mesh_anims: HashMap<u32, MeshAnim>,
     pub debounces: HashMap<u32, Debounce>,
+    /// The animated models of the location's instances, to pose them.
+    pub anim_models: HashMap<ObjectId, std::sync::Arc<AnimModel>>,
     /// Ticks until an Object's or AnimObject's instance takes a touch again
     /// (the wrappers' handler, `0x355238`: half a second, `+0x20`).
     cooldowns: HashMap<u32, i32>,
@@ -499,7 +540,16 @@ impl Runtime {
     pub fn from_world(w: &World, location: u8) -> Option<Self> {
         let scripts = w.scripts.iter().find(|(l, _)| *l == location)?.1.clone();
         let splines = w.splines.iter().filter(|(l, _, _)| *l == location).map(|(_, rid, s)| (*rid, s.clone())).collect();
-        let mut rt = Runtime::new(location, scripts, instance_infos(w, location), splines);
+        let instances = instance_infos(w, location);
+        let anim_models = instances
+            .iter()
+            .filter_map(|i| {
+                let m = w.models.get(&i.model)?;
+                m.objects.iter().any(|o| o.track.is_some()).then(|| (i.model, std::sync::Arc::new(AnimModel::new(m))))
+            })
+            .collect();
+        let mut rt = Runtime::new(location, scripts, instances, splines);
+        rt.anim_models = anim_models;
         rt.start();
         Some(rt)
     }
@@ -525,6 +575,7 @@ impl Runtime {
             spline_movers: HashMap::new(),
             mesh_anims: HashMap::new(),
             debounces: HashMap::new(),
+            anim_models: HashMap::new(),
             cooldowns: HashMap::new(),
             objects: HashMap::new(),
             unported: HashMap::new(),
@@ -649,6 +700,38 @@ impl Runtime {
             Some(k) => k.collides(),
             None => true,
         }
+    }
+
+    /// The instances the scripts move: animated, or on a spline.
+    pub fn moving(&self) -> impl Iterator<Item = u32> + '_ {
+        let mut ids: Vec<u32> = self.anims.keys().chain(self.spline_movers.keys()).chain(self.splines_moving.keys()).copied().collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids.into_iter()
+    }
+
+    /// A moved instance's objects in the world (game space, its scale in),
+    /// where its collision follows them (an object with a modifier swaps
+    /// the instance's flag 0x20 for 0x40, `object_add_modifier`): its
+    /// spline's matrix (or its first copy's) in place of its own, its
+    /// objects posed by its animation. `None` if nothing moves it.
+    pub fn poses(&self, id: u32) -> Option<Vec<Mat4>> {
+        let info = &self.instances[*self.index.get(&id)?];
+        let scale = Mat4::from_scale(Vec3::splat(info.scale));
+        let base = if let Some(m) = self.spline_matrix(id) {
+            Mat4::from_cols_array_2d(&m) * scale
+        } else if let Some(m) = self.copies(id).and_then(|c| c.first().copied()) {
+            Mat4::from_cols_array_2d(&m) * scale
+        } else if self.anims.contains_key(&id) {
+            Mat4::from_cols_array_2d(&info.matrix)
+        } else {
+            return None;
+        };
+        let objects = match (self.anims.get(&id), self.anim_models.get(&info.model)) {
+            (Some(a), Some(m)) => m.poses(a.time),
+            _ => info.objects.clone(),
+        };
+        Some(objects.iter().map(|o| base * *o).collect())
     }
 
     /// An instance's pieces while its MeshAnim runs ([`MeshAnim::matrices`]).
