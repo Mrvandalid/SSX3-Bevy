@@ -684,7 +684,7 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, scripts: Option<ResMut
     // countdown begins (`0x2349A8`), the gates opening at the go (`0x234B40`).
     let mut scripts = scripts;
     let mut fire = |name: &str| {
-        if let Some(rt) = scripts.as_mut().and_then(|s| s.runtimes.get_mut(&ride.location)) {
+        if let Some(rt) = scripts.as_mut().and_then(|s| s.scripts.runtimes.get_mut(&ride.location)) {
             rt.fire(name);
         }
     };
@@ -716,6 +716,15 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, scripts: Option<ResMut
     let ev = ride.race.step(&ride.world, &input, &tricks);
     if ev.started {
         fire("StartgateOpen");
+    }
+    // What the riders touched raises its event 2; then the scripts' tick,
+    // activation around your rider, with what they hide taken out of the
+    // collision (`docs/code/scripts.md`, *Contact*).
+    if let Some(s) = scripts.as_mut() {
+        for (_, src) in &ev.touches {
+            s.scripts.touch(*src);
+        }
+        s.scripts.step(&[ride.race.racers[0].board.pos], Some(&mut ride.world));
     }
     if ev.reset.contains(&0)
         && let Some(p) = ride.pilot.as_mut()
@@ -753,7 +762,7 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, scripts: Option<ResMut
         && let Some(f) = ride.log.as_mut()
     {
         let r = &ride.race.racers[0];
-        let sample = Sample { time: ride.race.clock, s: r.progress, board: &r.board, input, events: Default::default() };
+        let sample = Sample { time: ride.race.clock, s: r.progress, board: &r.board, input, events: Default::default(), world: &ride.world };
         let _ = writeln!(f, "{}", sample.csv());
     }
 }

@@ -16,6 +16,7 @@ pub mod race;
 pub mod rail;
 pub mod reaction;
 pub mod rivals;
+pub mod scripted;
 pub mod stall;
 pub mod surface;
 pub mod sim;

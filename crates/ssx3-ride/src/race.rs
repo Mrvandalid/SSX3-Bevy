@@ -130,6 +130,9 @@ pub struct RaceEvents {
     pub reset: Vec<usize>,
     /// Landings: racer index and how it went.
     pub landings: Vec<(usize, Landing)>,
+    /// Instance parts touched (racer index): each raises its instance's
+    /// event 2 ([`crate::scripted::Scripts::touch`]).
+    pub touches: Vec<(usize, crate::collide::Source)>,
 }
 
 impl Race {
@@ -325,6 +328,13 @@ impl Race {
             r.slow = if b.speed() < 150.0 && r.finished.is_none() { r.slow + DT } else { 0.0 };
             r.lost = if b.pos.distance(self.course.line.at(r.progress)) > 4000.0 { r.lost + DT } else { 0.0 };
             let touched = world.touches(b.pos + b.normal * 90.0, 50.0, RESET);
+            // The rider's instance contact (`rider_instance_contact`, not
+            // while being reset).
+            if b.reset.is_none()
+                && let Some(src) = world.touched(b.pos + b.normal * 90.0, 50.0)
+            {
+                ev.touches.push((k, src));
+            }
             // The AI's own reset (`ai_wants_reset`).
             let wants = match &mut r.control {
                 Control::Ai(brain) => brain.wants_reset(b),

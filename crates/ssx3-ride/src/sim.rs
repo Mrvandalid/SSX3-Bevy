@@ -7,6 +7,7 @@ use crate::board::{Board, Events, Input, Tuning};
 use crate::collide::CollisionWorld;
 use crate::ai::Brain;
 use crate::line::{Autopilot, Course, Line};
+use crate::scripted::Scripts;
 
 /// The step the game crate uses too.
 pub const DT: f32 = 1.0 / 60.0;
@@ -91,6 +92,7 @@ pub struct Sample<'a> {
     pub board: &'a Board,
     pub input: Input,
     pub events: Events,
+    pub world: &'a CollisionWorld,
 }
 
 impl Sample<'_> {
@@ -127,8 +129,9 @@ impl Sample<'_> {
 }
 
 /// Rides `course` from its start to the finish, for at most `max_time`
-/// seconds. `log` sees every step.
-pub fn ride(world: &CollisionWorld, course: Course, tuning: &Tuning, max_time: f32, mut log: impl FnMut(&Sample)) -> Report {
+/// seconds, with the world's `scripts` if given (hiding objects, raising
+/// touches; [`Scripts`]). `log` sees every step.
+pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, course: Course, tuning: &Tuning, max_time: f32, mut log: impl FnMut(&Sample)) -> Report {
     let length = course.finish;
     let course_start = course.starts.first().copied();
     // The game's AI rides (`crate::ai`); the autopilot only keeps the progress along the race line.
@@ -137,11 +140,21 @@ pub fn ride(world: &CollisionWorld, course: Course, tuning: &Tuning, max_time: f
         Some((pos, dir)) => Board::spawn_below(world, pos, dir, 50.0),
         None => place(world, &pilot.line, 0.0, 0.0),
     };
-    // Three seconds at the gate, then the start.
+    // Three seconds at the gate, then the start; the race's events to the
+    // scripts (`docs/code/race.md`).
+    if let Some(s) = scripts.as_deref_mut() {
+        s.fire("StartlightBegin");
+    }
     for _ in 0..180 {
         board.gate_wait(0.0, DT);
+        if let Some(s) = scripts.as_deref_mut() {
+            s.step(&[board.pos], Some(world));
+        }
     }
     board.start();
+    if let Some(s) = scripts.as_deref_mut() {
+        s.fire("StartgateOpen");
+    }
     let ai = course.ai;
     let mut brain = Brain::new(&ai, &board, 0);
     let mut r = Report {
@@ -174,6 +187,14 @@ pub fn ride(world: &CollisionWorld, course: Course, tuning: &Tuning, max_time: f
         }
         board.line_dir = Some(pilot.line.direction(pilot.s));
         let ev = board.step(&input, world, tuning, DT);
+        if let Some(s) = scripts.as_deref_mut() {
+            if board.reset.is_none()
+                && let Some(src) = world.touched(board.pos + board.normal * 90.0, 50.0)
+            {
+                s.touch(src);
+            }
+            s.step(&[board.pos], Some(world));
+        }
         if ev.placing {
             pilot.s = reset_at;
             board.place_on_path(world, pilot.line.at(reset_at), pilot.line.direction(reset_at));
@@ -196,7 +217,7 @@ pub fn ride(world: &CollisionWorld, course: Course, tuning: &Tuning, max_time: f
             }
         }
         r.progress = r.progress.max(pilot.s);
-        log(&Sample { time: r.time, s: pilot.s, board: &board, input, events: ev });
+        log(&Sample { time: r.time, s: pilot.s, board: &board, input, events: ev, world });
         if pilot.s >= length {
             r.finished = true;
             break;

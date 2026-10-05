@@ -47,7 +47,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let started = std::time::Instant::now();
     let w = World::load(&std::fs::read(&ssb)?, |_| true)?;
     let names = Names::parse(&std::fs::read(ssb.with_extension("psm"))?, &std::fs::read(ssb.with_extension("phm"))?)?;
-    let world = collide::from_world(&w, &names);
+    let mut world = collide::from_world(&w, &names);
+    // The course's scripts: what they hide stops colliding.
+    let mut scripts = ssx3_ride::scripted::Scripts::new(&w, |l| l == location);
     let course = line::course(&w, location).ok_or("this location has no race line")?;
     println!(
         "location {location}: race line {:.0} m to the finish ({:.0} m drawn); {} triangles; loaded in {:.1?}",
@@ -57,7 +59,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         started.elapsed()
     );
     if race {
-        return run_race(&world, course, location, max_time);
+        return run_race(&mut world, &mut scripts, course, location, max_time);
     }
     let mut out = match &csv {
         Some(p) => {
@@ -69,14 +71,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     let started = std::time::Instant::now();
     // Seconds spent per 50 m of the line, and the hulls hit there.
-    let mut dwell = std::collections::BTreeMap::<u32, (f32, std::collections::BTreeSet<ssx3_formats::world::model::ObjectId>)>::new();
+    let mut dwell = std::collections::BTreeMap::<u32, (f32, std::collections::BTreeSet<collide::Source>)>::new();
     let mut contacts = Vec::new();
-    let report = sim::ride(&world, course, &Tuning::default(), max_time, |x| {
+    let report = sim::ride(&mut world, Some(&mut scripts), course, &Tuning::default(), max_time, |x| {
         let bin = dwell.entry((x.s / 5000.0) as u32).or_default();
         bin.0 += sim::DT;
         if x.events.wall.is_some() {
-            world.overlap_sphere(x.board.pos + x.board.normal * 90.0, 40.0, &mut contacts);
-            bin.1.extend(contacts.iter().filter_map(|c| world.source(c.tri)));
+            x.world.overlap_sphere(x.board.pos + x.board.normal * 90.0, 40.0, &mut contacts);
+            bin.1.extend(contacts.iter().filter_map(|c| x.world.source(c.tri)));
         }
         if let Some(f) = out.as_mut() {
             let _ = writeln!(f, "{}", x.csv());
@@ -84,17 +86,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     });
     print!("{report}");
     let hull_names = names.by_id(ssx3_formats::world::names::list::COLLISION);
+    let instance_names = names.by_id(ssx3_formats::world::names::list::INSTANCES);
     let mut slow: Vec<_> = dwell.iter().filter(|(_, (t, _))| *t > 15.0).collect();
     slow.sort_by(|a, b| b.1.0.total_cmp(&a.1.0));
     for (bin, (t, hulls)) in slow.iter().take(5) {
-        let named: Vec<&str> = hulls.iter().map(|id| hull_names.get(id).copied().unwrap_or("?")).collect();
+        let named: Vec<&str> = hulls.iter().map(|h| h.block.and_then(|id| hull_names.get(&id)).or_else(|| instance_names.get(&h.instance)).copied().unwrap_or("?")).collect();
         println!("  {t:.0} s spent at {}-{} m; walls hit: {}", *bin * 50, *bin * 50 + 50, if named.is_empty() { "terrain only".to_string() } else { named.join(", ") });
     }
     println!("simulated in {:.1?}", started.elapsed());
     Ok(())
 }
 
-fn run_race(world: &collide::CollisionWorld, course: line::Course, location: u8, max_time: f32) -> Result<(), Box<dyn std::error::Error>> {
+fn run_race(world: &mut collide::CollisionWorld, scripts: &mut ssx3_ride::scripted::Scripts, course: line::Course, location: u8, max_time: f32) -> Result<(), Box<dyn std::error::Error>> {
     use ssx3_ride::race::Race;
     let started = std::time::Instant::now();
     let mut race = Race::new(world, course, Tuning::default(), 6, false, 3.0);
@@ -106,8 +109,17 @@ fn run_race(world: &collide::CollisionWorld, course: line::Course, location: u8,
     }
     race.rival_character = ssx3_ride::rivals::course_code(world, location).map(|c| ssx3_ride::rivals::event_rival(&c, 4));
     let mut wipeouts = [0; 6];
+    scripts.fire("StartlightBegin");
     while !race.over() && race.clock < max_time {
         let ev = race.step(world, &ssx3_ride::board::Input::default(), &ssx3_ride::trick::TrickInput::default());
+        if ev.started {
+            scripts.fire("StartgateOpen");
+        }
+        for (_, src) in &ev.touches {
+            scripts.touch(*src);
+        }
+        // Activation around rider 0, as around the player.
+        scripts.step(&[race.racers[0].board.pos], Some(world));
         for (k, landing) in ev.landings {
             wipeouts[k] += usize::from(landing == ssx3_ride::trick::Landing::Wipeout);
         }

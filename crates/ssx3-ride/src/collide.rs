@@ -6,7 +6,11 @@
 //! query, since about 9% of the patches face down by their own orientation.
 
 use glam::{Mat4, Vec2, Vec3, Vec4};
-use ssx3_formats::world::{World, model::ObjectId, names, patch::Patch};
+use std::collections::HashMap;
+
+use ssx3_formats::world::model::{Instance, ObjectId};
+use ssx3_formats::world::script::{Part, Scripts};
+use ssx3_formats::world::{World, names, patch::Patch};
 
 use crate::rail::Rails;
 
@@ -18,13 +22,21 @@ pub const HULL: u8 = 2;
 pub const TRIGGER: u8 = 4;
 /// A reset plane: touching it puts the rider back on the course.
 pub const RESET: u8 = 8;
-/// Triangles the board collides with: everything but triggers and reset planes.
-const NOT_SOLID: u8 = TRIGGER | RESET;
+/// Touching it fires its instance's event 2 (part flag bit 1, the instance's
+/// 0x2000 clear; `docs/code/scripts.md`, *Contact*).
+pub const TOUCH: u8 = 16;
+/// Its instance's collision is off for now (the scripts hid it:
+/// [`CollisionWorld::set_off`]).
+pub const OFF: u8 = 32;
+/// Triangles the board collides with: everything but triggers, reset planes
+/// and what is off.
+const NOT_SOLID: u8 = TRIGGER | RESET | OFF;
 
 /// What a collision hull is for, from its name (`docs/formats/world.md` §9).
-/// The data holds no flag for it that we've found; the names are consistent:
-/// `Reset_Plane`, `resetplane`, `Load`/`Unload`, `RaceRideState`, `startmode`,
-/// `endmode`, `bcvolume`.
+/// The instance entries' part flags say what is solid (a trigger's parts are
+/// touch only), but not which touches reset the rider; the names are
+/// consistent: `Reset_Plane`, `resetplane`, `Load`/`Unload`, `RaceRideState`,
+/// `startmode`, `endmode`, `bcvolume`.
 pub fn hull_role(name: &str) -> u8 {
     let n = name.to_ascii_lowercase();
     let base = n.split("_collidemodel").next().unwrap_or(&n);
@@ -78,7 +90,17 @@ pub struct Builder {
     positions: Vec<Vec3>,
     normals: Vec<Vec3>,
     tris: Vec<Tri>,
-    sources: Vec<(u32, ObjectId)>,
+    sources: Vec<(u32, Source)>,
+}
+
+/// Where a hull triangle came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Source {
+    pub instance: ObjectId,
+    /// The model object (the entry's part).
+    pub part: u8,
+    /// The collision block, for hulls (else the model's own mesh).
+    pub block: Option<ObjectId>,
 }
 
 impl Builder {
@@ -100,9 +122,9 @@ impl Builder {
         }
     }
 
-    /// Marks the triangles added from now on as coming from collision block `id`.
-    pub fn source(&mut self, id: ObjectId) {
-        self.sources.push((self.tris.len() as u32, id));
+    /// Marks the triangles added from now on as coming from `source`.
+    pub fn source(&mut self, source: Source) {
+        self.sources.push((self.tris.len() as u32, source));
     }
 
     /// Bins the triangles on a grid of `cell`-sized squares (cm) in the XY plane.
@@ -152,7 +174,12 @@ impl Builder {
                 }
             }
         }
-        CollisionWorld { positions, normals, tris, sources, grid, rails: Rails::default(), stalls: Rails::default() }
+        let mut by_instance: HashMap<ObjectId, Vec<(u32, u32)>> = HashMap::new();
+        for (k, (first, src)) in sources.iter().enumerate() {
+            let end = sources.get(k + 1).map_or(tris.len() as u32, |n| n.0);
+            by_instance.entry(src.instance).or_default().push((*first, end));
+        }
+        CollisionWorld { positions, normals, tris, sources, by_instance, grid, rails: Rails::default(), stalls: Rails::default() }
     }
 }
 
@@ -192,8 +219,10 @@ pub struct CollisionWorld {
     /// Per vertex; zero where the triangles are not [`SMOOTH`].
     pub normals: Vec<Vec3>,
     pub tris: Vec<Tri>,
-    /// `(first triangle, collision block id)`, in triangle order, for hull triangles.
-    sources: Vec<(u32, ObjectId)>,
+    /// `(first triangle, source)`, in triangle order, for hull triangles.
+    sources: Vec<(u32, Source)>,
+    /// Each instance's triangle ranges.
+    by_instance: HashMap<ObjectId, Vec<(u32, u32)>>,
     grid: Grid,
     /// The rails to grind (none unless set, as [`from_world`] does).
     pub rails: Rails,
@@ -202,13 +231,23 @@ pub struct CollisionWorld {
 }
 
 impl CollisionWorld {
-    /// The collision block a hull triangle came from; `None` for terrain.
-    pub fn source(&self, tri: u32) -> Option<ObjectId> {
+    /// Where a hull triangle came from; `None` for terrain.
+    pub fn source(&self, tri: u32) -> Option<Source> {
         if self.tris.get(tri as usize)?.flags & HULL == 0 {
             return None;
         }
         let i = self.sources.partition_point(|&(first, _)| first <= tri);
         Some(self.sources.get(i.checked_sub(1)?)?.1)
+    }
+
+    /// Turns an instance's collision off or back on (Hide, DeadNode: its
+    /// flags 0x60 cleared).
+    pub fn set_off(&mut self, instance: ObjectId, off: bool) {
+        for &(a, b) in self.by_instance.get(&instance).into_iter().flatten() {
+            for t in &mut self.tris[a as usize..b as usize] {
+                t.flags = if off { t.flags | OFF } else { t.flags & !OFF };
+            }
+        }
     }
 
     pub fn corners(&self, tri: u32) -> [Vec3; 3] {
@@ -280,8 +319,24 @@ impl CollisionWorld {
     /// Whether a sphere touches a triangle with any of `flags` (say [`RESET`]).
     pub fn touches(&self, centre: Vec3, radius: f32, flags: u8) -> bool {
         let mut out = Vec::new();
-        self.overlap(centre, radius, |f| f & flags != 0, &mut out);
+        self.overlap(centre, radius, |f| f & flags != 0 && f & OFF == 0, &mut out);
         !out.is_empty()
+    }
+
+    /// The instance part a sphere touches, if it fires touches: of the
+    /// instances' triangles in reach, the rider's contact takes one
+    /// (`rider_instance_query`, `0x104E70`: a solid part first; the port then
+    /// takes the deepest), and only that one's part can raise event 2
+    /// ([`TOUCH`]).
+    pub fn touched(&self, centre: Vec3, radius: f32) -> Option<Source> {
+        let mut out = Vec::new();
+        self.overlap(centre, radius, |f| f & HULL != 0 && f & OFF == 0, &mut out);
+        let solid = |c: &Contact| self.tris[c.tri as usize].flags & TRIGGER == 0;
+        let best = out.iter().max_by(|a, b| solid(a).cmp(&solid(b)).then(a.depth.total_cmp(&b.depth)))?;
+        if self.tris[best.tri as usize].flags & TOUCH == 0 {
+            return None;
+        }
+        self.source(best.tri)
     }
 
     fn overlap(&self, centre: Vec3, radius: f32, keep: impl Fn(u8) -> bool, out: &mut Vec<Contact>) {
@@ -377,6 +432,77 @@ pub fn game_matrix(m: &[[f32; 4]; 4]) -> Mat4 {
     Mat4::from_cols(Vec4::from_array(m[0]), Vec4::from_array(m[1]), Vec4::from_array(m[2]), Vec4::from_array(m[3]))
 }
 
+/// An instance's collision as its scripts entry gives it (`instance_query`,
+/// `0x334350`; `docs/code/scripts.md`, *Contact*), if its flags let it collide
+/// (0x20 or 0x40; the port leaves moving objects' collision where the
+/// instance stands). Per model object k: kind 1 the block's j-th mesh (j
+/// counting the objects with geometry), kind 2 the object's own meshes;
+/// SphereTrees (kind 3) aren't decoded. A part without flag bit 0 is passed
+/// through ([`TRIGGER`]); one with bit 1 is [`TOUCH`]; parts with a tag are
+/// left out, as the rider's query skips them. `role` names a block's
+/// [`hull_role`].
+pub fn add_instance(b: &mut Builder, w: &World, s: &Scripts, inst: &Instance, location: u8, role: impl Fn(ObjectId) -> u8) {
+    let i = inst.id.1 as usize;
+    let (Some(&e), Some(&flags)) = (s.instance_entry.get(i), s.instance_flags.get(i)) else { return };
+    let (Some(entry), Some(model)) = (s.entries.get(e as usize), w.models.get(&inst.model)) else { return };
+    if flags & 0x60 == 0 {
+        return;
+    }
+    let block = match entry.kind {
+        1 => match entry.collision.and_then(|c| w.collision.get(&c)) {
+            Some(c) => Some(c),
+            None => return,
+        },
+        2 => None,
+        _ => return,
+    };
+    let role = entry.collision.map_or(0, role);
+    let m = game_matrix(&inst.matrix);
+    let mut j = 0;
+    for (k, obj) in model.objects.iter().enumerate() {
+        if obj.meshes.is_empty() {
+            continue;
+        }
+        let hull = block.map(|c| c.meshes.get(j));
+        j += 1;
+        let Some(part) = entry.parts.get(k) else { continue };
+        if part.tag.is_some() {
+            continue;
+        }
+        let mut f = HULL | role;
+        if part.flags & Part::SOLID == 0 {
+            f |= TRIGGER;
+        }
+        if part.flags & Part::TOUCH != 0 && flags & 0x2000 == 0 {
+            f |= TOUCH;
+        }
+        let to_world = m * ssx3_script::world::object_to_model(model, k);
+        let mirrored = glam::Mat3::from_mat4(to_world).determinant() < 0.0;
+        b.source(Source { instance: inst.id, part: k as u8, block: entry.collision.filter(|_| block.is_some()) });
+        match hull {
+            // Stored normals point against `(b − a) × (c − a)`: reverse the
+            // winding so the face normal is the outward one, and again if the
+            // matrix mirrors.
+            Some(mesh) => {
+                let Some(mesh) = mesh else { continue };
+                let positions: Vec<Vec3> = mesh.vertices.iter().map(|&v| to_world.transform_point3(Vec3::from(v))).collect();
+                let tris = mesh.triangles.iter().map(|t| {
+                    let [a, b, c] = t.map(u32::from);
+                    if mirrored { [a, b, c] } else { [a, c, b] }
+                });
+                b.add_mesh(&positions, None, tris, 0, location, f);
+            }
+            None => {
+                for mesh in &obj.meshes {
+                    let positions: Vec<Vec3> = mesh.positions.iter().map(|&v| to_world.transform_point3(Vec3::from(v))).collect();
+                    let tris = mesh.indices.chunks_exact(3).map(|t| if mirrored { [t[0], t[2], t[1]] } else { [t[0], t[1], t[2]] });
+                    b.add_mesh(&positions, None, tris, 0, location, f);
+                }
+            }
+        }
+    }
+}
+
 /// The cells along each side of a patch in the game's collision grid
 /// (`0x32B1A8`, the fine query: 10 × 10 points, cell centres at
 /// (i + 0.5) / 9).
@@ -401,31 +527,18 @@ fn add_patch(b: &mut Builder, p: &Patch, location: u8) {
 }
 
 /// The collision world for the loaded locations: every patch as the game's
-/// collision grid ([`add_patch`]) and every collision hull placed by its
-/// instance, with the rails.
+/// collision grid ([`add_patch`]), every instance that collides by its
+/// scripts entry ([`add_instance`]), and the rails.
 pub fn from_world(w: &World, names: &names::Names) -> CollisionWorld {
     let mut b = Builder::default();
     for (location, p) in &w.patches {
         add_patch(&mut b, p, *location);
     }
-    let owners = names::collision_instances(names);
     let collision_names = names.by_id(names::list::COLLISION);
-    let instances: std::collections::HashMap<_, _> = w.instances.iter().map(|(loc, i)| (i.id, (*loc, i))).collect();
-    for (id, c) in &w.collision {
-        let Some(&(location, inst)) = owners.get(id).and_then(|i| instances.get(i)) else { continue };
-        let m = game_matrix(&inst.matrix);
-        // Stored normals point against `(b − a) × (c − a)`: reverse the winding so
-        // the face normal is the outward one, and again if the matrix mirrors.
-        let mirrored = glam::Mat3::from_mat4(m).determinant() < 0.0;
-        let role = collision_names.get(id).map_or(0, |n| hull_role(n));
-        b.source(*id);
-        for mesh in &c.meshes {
-            let positions: Vec<Vec3> = mesh.vertices.iter().map(|&v| m.transform_point3(Vec3::from(v))).collect();
-            let tris = mesh.triangles.iter().map(|t| {
-                let [a, b, c] = t.map(u32::from);
-                if mirrored { [a, b, c] } else { [a, c, b] }
-            });
-            b.add_mesh(&positions, None, tris, 0, location, HULL | role);
+    let scripts: std::collections::HashMap<u8, &Scripts> = w.scripts.iter().map(|(l, s)| (*l, s)).collect();
+    for (location, inst) in &w.instances {
+        if let Some(s) = scripts.get(location) {
+            add_instance(&mut b, w, s, inst, *location, |id| collision_names.get(&id).map_or(0, |n| hull_role(n)));
         }
     }
     let mut world = b.build(800.0);
@@ -493,6 +606,35 @@ mod tests {
         assert!(!w.touches(Vec3::new(0.0, 10.0, 100.0), 40.0, RESET));
         let hit = w.raycast(Vec3::new(0.0, -100.0, 50.0), Vec3::Y, 500.0);
         assert!(hit.is_none());
+    }
+
+    /// A tree: a solid trunk and touch-only foliage; the foliage's touch
+    /// counts only when the trunk isn't in reach, and the scripts can take
+    /// the whole instance away.
+    #[test]
+    fn touches_pick_one_part_and_instances_turn_off() {
+        let mut b = plane(0.0, 1000.0);
+        let wall = |x: f32| [Vec3::new(x, -100.0, -100.0), Vec3::new(x, 100.0, -100.0), Vec3::new(x, 0.0, 400.0)];
+        let tree = (8, 5);
+        b.source(Source { instance: tree, part: 0, block: Some((8, 1)) });
+        b.add_mesh(&wall(0.0), None, [[0, 1, 2]], 0, 0, HULL | TOUCH);
+        b.source(Source { instance: tree, part: 1, block: Some((8, 1)) });
+        b.add_mesh(&wall(60.0), None, [[0, 1, 2]], 0, 0, HULL | TRIGGER | TOUCH);
+        let mut w = b.build(300.0);
+        let at = |x: f32| Vec3::new(x, 0.0, 100.0);
+        assert_eq!(w.touched(at(90.0), 40.0).map(|s| s.part), Some(1));
+        assert_eq!(w.touched(at(30.0), 40.0).map(|s| s.part), Some(0), "the solid part wins");
+        assert!(w.touched(at(300.0), 40.0).is_none());
+        let mut out = Vec::new();
+        w.overlap_sphere(at(30.0), 40.0, &mut out);
+        assert_eq!(out.len(), 1, "the trunk only");
+        w.set_off(tree, true);
+        assert!(w.touched(at(30.0), 40.0).is_none());
+        w.overlap_sphere(at(30.0), 40.0, &mut out);
+        assert!(out.is_empty());
+        w.set_off(tree, false);
+        w.overlap_sphere(at(30.0), 40.0, &mut out);
+        assert_eq!(out.len(), 1);
     }
 
     #[test]

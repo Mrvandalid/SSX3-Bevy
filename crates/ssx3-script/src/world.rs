@@ -21,6 +21,8 @@
 use std::collections::HashMap;
 
 use glam::{Mat4, Vec3};
+use ssx3_formats::world::World;
+use ssx3_formats::world::model::{Model, ObjectId};
 use ssx3_formats::world::script::{Scripts, object_id};
 use ssx3_formats::world::spline::Spline;
 
@@ -39,6 +41,55 @@ pub struct InstanceInfo {
     pub bounds: (Vec3, Vec3),
     pub anim_length: f32,
     pub anim_start: f32,
+}
+
+/// A model object's matrix into model space: its own, then each parent's.
+pub fn object_to_model(model: &Model, k: usize) -> Mat4 {
+    let mut to_model = Mat4::IDENTITY;
+    let mut at = Some(k);
+    for _ in 0..model.objects.len() {
+        let Some(i) = at else { break };
+        if let Some(m) = &model.objects[i].matrix {
+            to_model = Mat4::from_cols_array_2d(m) * to_model;
+        }
+        at = model.objects[i].parent;
+    }
+    to_model
+}
+
+/// A model's extent in model space (cm), from its meshes under their
+/// objects' matrices.
+pub fn model_extent(model: &Model) -> (Vec3, Vec3) {
+    let mut lo = Vec3::MAX;
+    let mut hi = Vec3::MIN;
+    for (k, obj) in model.objects.iter().enumerate() {
+        let to_model = object_to_model(model, k);
+        for p in obj.meshes.iter().flat_map(|m| &m.positions) {
+            let q = to_model.transform_point3(Vec3::from(*p));
+            lo = lo.min(q);
+            hi = hi.max(q);
+        }
+    }
+    if lo.x > hi.x { (Vec3::ZERO, Vec3::ZERO) } else { (lo, hi) }
+}
+
+/// What the runtime needs of a location's instances: their world bounds
+/// from their models' extents.
+pub fn instance_infos(w: &World, location: u8) -> Vec<InstanceInfo> {
+    let mut extents: HashMap<ObjectId, (Vec3, Vec3)> = HashMap::new();
+    w.instances
+        .iter()
+        .filter(|(l, _)| *l == location)
+        .filter_map(|(_, inst)| {
+            let model = w.models.get(&inst.model)?;
+            let (lo, hi) = *extents.entry(inst.model).or_insert_with(|| model_extent(model));
+            let m = Mat4::from_cols_array_2d(&inst.matrix);
+            let corners = (0..8).map(|c| m.transform_point3(Vec3::new([lo.x, hi.x][c & 1], [lo.y, hi.y][c >> 1 & 1], [lo.z, hi.z][c >> 2])));
+            let bounds = corners.fold((Vec3::MAX, Vec3::MIN), |(a, b), p| (a.min(p), b.max(p)));
+            let anim_start = model.objects.iter().find_map(|o| o.track.as_ref()).map_or(0.0, |t| t.start());
+            Some(InstanceInfo { id: inst.id.1, matrix: inst.matrix, bounds, anim_length: model.anim_length, anim_start })
+        })
+        .collect()
 }
 
 /// An AnimObject (`0x341568`, ticked by `0x341810`): it plays the instance's
@@ -231,6 +282,12 @@ impl ObjectKind {
     fn takes_modifiers(self) -> bool {
         matches!(self, ObjectKind::Object | ObjectKind::AnimObject)
     }
+
+    /// Whether the instance holding it collides: Hide, DeadNode and
+    /// RestoreNode clear its flags 0x60 (and 2, probably the drawing).
+    pub fn collides(self) -> bool {
+        matches!(self, ObjectKind::Object | ObjectKind::AnimObject)
+    }
 }
 
 /// A SplineModifier (`0x358F28`, ticked by `0x359160`, placed by
@@ -343,6 +400,15 @@ const ACTIVATE_MOVE: f32 = 2000.0;
 const ACTIVATE_TICKS: u64 = 20;
 
 impl Runtime {
+    /// A location's scripts from the world, started, if it has any.
+    pub fn from_world(w: &World, location: u8) -> Option<Self> {
+        let scripts = w.scripts.iter().find(|(l, _)| *l == location)?.1.clone();
+        let splines = w.splines.iter().filter(|(l, _, _)| *l == location).map(|(_, rid, s)| (*rid, s.clone())).collect();
+        let mut rt = Runtime::new(location, scripts, instance_infos(w, location), splines);
+        rt.start();
+        Some(rt)
+    }
+
     pub fn new(location: u8, scripts: Scripts, instances: Vec<InstanceInfo>, splines: HashMap<u32, Spline>) -> Self {
         let index = instances.iter().enumerate().map(|(k, i)| (i.id, k)).collect();
         let n = instances.len();
@@ -483,6 +549,26 @@ impl Runtime {
         self.splines_moving.remove(&id);
         self.spline_movers.remove(&id);
         self.uv_scrolls.remove(&id);
+    }
+
+    /// A rider touched `id` (event 2: `rider_step_touch_and_tick`, `0x121818`,
+    /// `script_event_touch`, `0x309D88`). An instance with an object hands
+    /// the touch to it (vtable `+0x144`); Object and AnimObject are taken to
+    /// keep the base class's handler (`0x2D16E0`), which raises event 2 as
+    /// for an instance with none. The others don't collide.
+    pub fn touch(&mut self, id: u32) {
+        if self.objects.get(&id).is_some_and(|k| !k.collides()) {
+            return;
+        }
+        let script = self.scripts.instance_events.get(id as usize).copied().flatten().and_then(|e| self.scripts.events.get(e as usize)).and_then(|e| e[2]);
+        if let Some(s) = script {
+            self.run(s, Some(id));
+        }
+    }
+
+    /// The instances whose collision the scripts have turned off.
+    pub fn collision_off(&self) -> impl Iterator<Item = u32> + '_ {
+        self.objects.iter().filter(|(_, k)| !k.collides()).map(|(id, _)| *id)
     }
 
     /// An instance's AnimObject time, if it has one.

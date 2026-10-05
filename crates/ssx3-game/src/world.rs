@@ -24,7 +24,7 @@ impl Plugin for WorldPlugin {
             .init_gizmo_group::<crate::rider::SkeletonGizmos>()
             .add_systems(Startup, (load, configure_gizmos, crate::rider::configure_skeleton_gizmos))
             .add_systems(FixedUpdate, step_scripts)
-            .add_systems(Update, (toggle_lines, draw_lines, screenshot, apply_scripts, scroll_textures, crate::rider::toggle_skeleton, crate::rider::draw_skeleton, crate::rider::animate));
+            .add_systems(Update, (toggle_lines, draw_lines, screenshot, apply_scripts, hide_scripted, scroll_textures, crate::rider::toggle_skeleton, crate::rider::draw_skeleton, crate::rider::animate));
     }
 }
 
@@ -321,19 +321,11 @@ fn spawn_models(
     let (axes, axes_inv) = (axes(), axes().inverse());
     let mut built: HashMap<world::model::ObjectId, ModelPieces> = HashMap::new();
     let mut by_object: HashMap<world::model::ObjectId, Vec<ModelPieces>> = HashMap::new();
-    let mut model_bounds: HashMap<world::model::ObjectId, (Vec3, Vec3)> = HashMap::new();
-    let mut infos: HashMap<u8, Vec<ssx3_script::world::InstanceInfo>> = HashMap::new();
     let mut material_cache: HashMap<(i16, u16), Handle<StandardMaterial>> = HashMap::new();
     let (mut spawned, mut parts) = (0, 0);
     for (_, inst) in &w.instances {
         let Some(model) = w.models.get(&inst.model) else { continue };
         let animated = model.objects.iter().any(|o| o.track.is_some());
-        let (lo, hi) = *model_bounds.entry(inst.model).or_insert_with(|| model_extent(model));
-        let m = game_matrix(&inst.matrix);
-        let corners = (0..8).map(|c| m.transform_point3(Vec3::new([lo.x, hi.x][c & 1], [lo.y, hi.y][c >> 1 & 1], [lo.z, hi.z][c >> 2])));
-        let (blo, bhi) = corners.fold((Vec3::MAX, Vec3::MIN), |(a, b), p| (a.min(p), b.max(p)));
-        let start = model.objects.iter().find_map(|o| o.track.as_ref()).map_or(0.0, |t| t.start());
-        infos.entry(inst.id.0).or_default().push(ssx3_script::world::InstanceInfo { id: inst.id.1, matrix: inst.matrix, bounds: (blo, bhi), anim_length: model.anim_length, anim_start: start });
         if animated {
             let objects = by_object.entry(inst.model).or_insert_with(|| {
                 model.objects.iter().map(|obj| object_pieces(w, model, obj, Mat4::IDENTITY, axes, meshes, materials, images, textures, &mut material_cache, lit)).collect()
@@ -436,29 +428,8 @@ fn spawn_models(
     }
     info!("{spawned} instances of {} models, {parts} mesh entities", built.len() + by_object.len());
     // The world scripts of each loaded location (`docs/code/scripts.md`).
-    let mut runtimes = HashMap::new();
-    for (loc, scripts) in &w.scripts {
-        let splines = w.splines.iter().filter(|(l, _, _)| l == loc).map(|(_, rid, s)| (*rid, s.clone())).collect();
-        let mut rt = ssx3_script::world::Runtime::new(*loc, scripts.clone(), infos.remove(loc).unwrap_or_default(), splines);
-        rt.start();
-        runtimes.insert(*loc, rt);
-    }
-    WorldScripts { runtimes, built, models: w.models.iter().filter(|(_, m)| m.objects.iter().any(|o| o.track.is_some())).map(|(id, m)| (*id, m.clone())).collect() }
-}
-
-/// A model's extent in model space (cm), from its meshes under their objects' matrices.
-fn model_extent(model: &world::model::Model) -> (Vec3, Vec3) {
-    let mut lo = Vec3::MAX;
-    let mut hi = Vec3::MIN;
-    for (k, obj) in model.objects.iter().enumerate() {
-        let to_model = object_to_model(model, k);
-        for p in obj.meshes.iter().flat_map(|m| &m.positions) {
-            let q = to_model.transform_point3(Vec3::from(*p));
-            lo = lo.min(q);
-            hi = hi.max(q);
-        }
-    }
-    if lo.x > hi.x { (Vec3::ZERO, Vec3::ZERO) } else { (lo, hi) }
+    let scripts = ssx3_ride::scripted::Scripts::new(w, |_| true);
+    WorldScripts { scripts, built, models: w.models.iter().filter(|(_, m)| m.objects.iter().any(|o| o.track.is_some())).map(|(id, m)| (*id, m.clone())).collect() }
 }
 
 /// Object to model space: the object's matrix, then each parent's.
@@ -557,7 +528,7 @@ fn scroll_textures(
 ) {
     let Some(scripts) = scripts else { return };
     for (e, inst, scrolled) in &instances {
-        let Some([u, v]) = scripts.runtimes.get(&inst.location).and_then(|rt| rt.uv_offset(inst.id)) else { continue };
+        let Some([u, v]) = scripts.scripts.runtimes.get(&inst.location).and_then(|rt| rt.uv_offset(inst.id)) else { continue };
         let handles = match scrolled {
             Some(s) => s.0.clone(),
             None => {
@@ -594,29 +565,30 @@ struct ScriptCopy {
 /// The world scripts, with what drawing the copies needs.
 #[derive(Resource)]
 pub struct WorldScripts {
-    pub runtimes: std::collections::HashMap<u8, ssx3_script::world::Runtime>,
+    /// Kept in step with the race's collision while riding (`crate::ride`).
+    pub scripts: ssx3_ride::scripted::Scripts,
     built: std::collections::HashMap<world::model::ObjectId, ModelPieces>,
     models: std::collections::HashMap<world::model::ObjectId, world::model::Model>,
 }
 
-/// The world scripts' tick (60 a second): activation around the player (your
-/// rider while racing, else the camera).
+/// The world scripts' tick (60 a second) with no race: activation around
+/// the camera. While racing, the race's step runs them (`crate::ride`).
 fn step_scripts(scripts: Option<ResMut<WorldScripts>>, ride: Option<Res<crate::ride::Ride>>, cameras: Query<&GlobalTransform, With<Camera3d>>, mut ticks: Local<u32>) {
     let Some(mut scripts) = scripts else { return };
-    let players: Vec<Vec3> = match &ride {
-        Some(r) => vec![r.race.racers[0].board.pos],
-        None => cameras.iter().map(|t| {
-            let p = t.translation() * 100.0;
-            Vec3::new(p.x, -p.z, p.y)
-        }).collect(),
-    };
-    for rt in scripts.runtimes.values_mut() {
-        rt.step(&players);
+    if ride.is_none() {
+        let players: Vec<Vec3> = cameras
+            .iter()
+            .map(|t| {
+                let p = t.translation() * 100.0;
+                Vec3::new(p.x, -p.z, p.y)
+            })
+            .collect();
+        scripts.scripts.step(&players, None);
     }
     // Once a few seconds in, what the scripts have set going.
     *ticks += 1;
     if *ticks == 120 {
-        for (loc, rt) in scripts.runtimes.iter().filter(|(_, rt)| !rt.anims.is_empty() || !rt.splines_moving.is_empty() || !rt.uv_scrolls.is_empty()) {
+        for (loc, rt) in scripts.scripts.runtimes.iter().filter(|(_, rt)| !rt.anims.is_empty() || !rt.splines_moving.is_empty() || !rt.uv_scrolls.is_empty()) {
             let mut unported: Vec<_> = rt.unported.iter().map(|(k, n)| (*k, *n)).collect();
             unported.sort();
             info!(
@@ -627,6 +599,19 @@ fn step_scripts(scripts: Option<ResMut<WorldScripts>>, ride: Option<Res<crate::r
                 rt.splines_moving.len(),
                 rt.uv_scrolls.len()
             );
+        }
+    }
+}
+
+/// Instances the scripts hid (Hide, DeadNode, RestoreNode: their flag 2,
+/// the drawing, cleared with their collision) aren't drawn.
+fn hide_scripted(scripts: Option<Res<WorldScripts>>, mut instances: Query<(&ScriptInstance, &mut Visibility)>) {
+    let Some(scripts) = scripts else { return };
+    for (inst, mut v) in &mut instances {
+        let shown = scripts.scripts.runtimes.get(&inst.location).and_then(|rt| rt.objects.get(&inst.id)).is_none_or(|k| k.collides());
+        let want = if shown { Visibility::Inherited } else { Visibility::Hidden };
+        if *v != want {
+            *v = want;
         }
     }
 }
@@ -645,17 +630,17 @@ fn apply_scripts(
     let Some(scripts) = scripts else { return };
     let (axes, axes_inv) = (axes(), axes().inverse());
     for (o, mut t) in &mut objects {
-        let Some(time) = scripts.runtimes.get(&o.location).and_then(|rt| rt.anim_time(o.id)) else { continue };
+        let Some(time) = scripts.scripts.runtimes.get(&o.location).and_then(|rt| rt.anim_time(o.id)) else { continue };
         let Some(track) = scripts.models.get(&o.model).and_then(|m| m.objects.get(o.object)).and_then(|ob| ob.track.as_ref()) else { continue };
         *t = Transform::from_matrix(axes * ssx3_script::world::object_matrix(track, time) * axes_inv);
     }
     for (inst, mut t) in &mut instances {
         let scaled = |m: &[[f32; 4]; 4]| game_matrix(m) * Mat4::from_scale(Vec3::splat(inst.scale));
-        if let Some(m) = scripts.runtimes.get(&inst.location).and_then(|rt| rt.spline_matrix(inst.id)) {
+        if let Some(m) = scripts.scripts.runtimes.get(&inst.location).and_then(|rt| rt.spline_matrix(inst.id)) {
             *t = Transform::from_matrix(axes * scaled(&m) * axes_inv);
             continue;
         }
-        let Some(list) = scripts.runtimes.get(&inst.location).and_then(|rt| rt.copies(inst.id)) else { continue };
+        let Some(list) = scripts.scripts.runtimes.get(&inst.location).and_then(|rt| rt.copies(inst.id)) else { continue };
         if let Some(first) = list.first() {
             *t = Transform::from_matrix(axes * scaled(first) * axes_inv);
         }
@@ -675,7 +660,7 @@ fn apply_scripts(
         }
     }
     for (c, mut t) in &mut copies {
-        let Some(m) = scripts.runtimes.get(&c.location).and_then(|rt| rt.copies(c.id)).and_then(|l| l.get(c.index).copied()) else { continue };
+        let Some(m) = scripts.scripts.runtimes.get(&c.location).and_then(|rt| rt.copies(c.id)).and_then(|l| l.get(c.index).copied()) else { continue };
         *t = Transform::from_matrix(axes * game_matrix(&m) * Mat4::from_scale(Vec3::splat(c.scale)) * axes_inv);
     }
 }
