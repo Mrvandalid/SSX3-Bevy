@@ -85,6 +85,7 @@ The world scripts' sound natives (`ssx3_script::world::ScriptSound`), parameters
 - **Native 31** (`0x2FFDD0` → `0x297678`): held on the instance, in one of 30 slots at the sound object's `+0x5A00` (0x30 bytes: in use, the instance, the object, the place, the number, the voice); the same number already on the instance is stopped first. The place: object −1 the instance object's matrix (vtable `+0xC4`, its translation), else that sub-object's (`+0xD4`, `+0xEC`) or the instance's `+0x40`; refreshed every tick (`0x297CC0`). 127, mix 5, 300 m, reference 80; number 201 with the state at 8, 400 m and reference 50. The cable cars hold 217 (TRANSPORT 17).
 - **Native 73** (`0x2FFF88` → `0x297BE0`): stops the instance's slot holding that number.
 - **Native 107** (`0x306B90`): a gate test (`0x30BCE8` on three instances and the player's movement object, by distances × 1.5); when it gives 1, number 92 (MOUNTAIN 92) once at the second instance. The port's runtime doesn't run it.
+- **Slides** (`0x29DC18(sound, on)`, from the slides' start and end, `0x2D7F40`, `0x2D971C`): a count of slides under way (`+0x6040`); the first starts bank 8 slot 2, at a volume from `0x29E160` and a place between the slides nearest the focused rider (`slides_near`), mix 5, 100 m both ways, no attenuation flag (`+0x24C` = 1), callback record `0x4A3068`; the last stops it (a 2.0 fade) and the voices of that record. Not ported: bank 8 isn't in the world's list (nor is 9), so where it comes from is still to read.
 - **Ambient emitters** (`sound_emitter_update`, `0x2A4BB0`, from `0x2A6A70`; the manager at `[gp+0x620]`): weighted points blended into up to three voices; the banks of birds, animals and machines in `AUDIO.BIG`. Not read further.
 
 ## The port
@@ -96,7 +97,7 @@ The world scripts' sound natives (`ssx3_script::world::ScriptSound`), parameters
 - Hear the pitch override in PCSX2 (the voices' `+0xB0` while riding).
 - The library's volume scale and stereo speaker angles.
 - The rails' surface; what the AI interface's `+0x3C` (player index) returns.
-- The other events: slides (`0x29DC18`), native 107 and the ambient emitters (above), `0x29D608` (from `0x306FBC`), voice lines (`0x29FCA8` a reaction's, `0x2A0000` leaving a crash); music (`0x28D6B0`, zones `0x2895D0`).
+- Banks 8 and 9 (the slides' and some world sounds'); the other events: native 107 and the ambient emitters (above), `0x29D608` (from `0x306FBC`), voice lines (`0x29FCA8` a reaction's, `0x2A0000` leaving a crash); music (`0x28D6B0`, zones `0x2895D0`).
 
 ## Functions
 
@@ -129,6 +130,7 @@ The world scripts' sound natives (`ssx3_script::world::ScriptSound`), parameters
 | `0x2945F8` | `sound_landing` | read | Above. |
 | `0x2986D0` | `sound_wall_hit` | read | Above. |
 | `0x29C148` | `sound_countdown` | read | Above. |
+| `0x29DC18` | `sound_slide` | read | Above. |
 | `0x2971C8` | `sound_world_once` | read | Native 30's sound. |
 | `0x297678` | `sound_world_attach` | read | Native 31's. |
 | `0x297BE0` | `sound_world_detach` | read | Native 73's. |
