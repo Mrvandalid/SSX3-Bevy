@@ -78,14 +78,40 @@ Its vtable: `+0x0C` destroy `0x243710`, `+0x14` load `0x22EBB8`, `+0x1C` leave `
 2. The online step (`0x256BB0`), the input recorder (`0x278640`), `0x231D08`.
 3. **Streaming:** while the world streams in, the race waits (`0x22E910`, `0x3A6478`, `0x22E830`, `0x22D8C8`).
 4. **Pause and overlays:** the game-state word (`0x4A23D0`, with a history at `0x5360E8` indexed by `0x4A23D4`), overlay requests (`0x20AB98` with an id: 0x1D, 0x1E, 0x22), their sounds.
-5. **The world, in groups.** The object manager at `0x4A5388` updates its objects group by group (`0x354A60(manager, group)`): groups 5 and 3 (unless state flag 4), then 1 (unless flag 2), 5, 6, and `0x354AF0(1)`. Then the race world's object at `+0x0C`, through its `+0xCC` vtable `+0x1C`. Then group 2 (unless flag 0x10) and 3, the scripts (`0x308F98` on `+0x30`), the crowd (`crowd_tick`, `+0x38`), `0x343B90` (`+0x3C`), `0x3576C0` (`+0x40`), `0x354760(1)`. Group 4 runs always.
+5. **The world, in groups** (the object manager, below). While paused or not racing (state flag 1, or the race's `0x26FFA8`/`0x26CB78` say so), only groups 5 and 3 run (3 unless state flag 4). While racing:
+   - group 1 (unless flag 2), 5 and 6;
+   - group 1's second pass (`0x354AF0`, unless flag 2);
+   - **the riders**: the riders' manager at `+0x0C` (its vtable at `+0xCC`), `+0x1C`: `riders_tick` (below);
+   - group 2 (unless flag 0x10) and 3 (unless flag 4);
+   - the scripts (`0x308F98` on `+0x30`), the crowds (`crowd_tick` on `+0x38`, `0x343B90` on `+0x3C`), the multi-particles (`0x3576C0` on `+0x40`);
+   - objects made this tick join group 1 (`0x354760`).
+   Group 4 runs always.
 6. For each player, `0x2B7570` (the world triggers for its view).
 7. Each rider's controller: `Rider+0x6C0` vtable `+0x9C`.
 8. Online (`0x3F3E88`), the front end's async manager (`0x1A3A28`), the overlays (`0x1E14A0`, `0x1F31D0`).
 
+## The object manager and the race's managers
+
+**The object manager** (the global `0x4A5388`; its `+0x04` an array of groups, 0x44 bytes each, a doubly linked list of objects: `+0x04` next, `+0x08` previous, `+0x0C` vtable):
+- `0x354A60(group)` runs each object's `+0x14` (its tick).
+- `0x354AF0(group)` runs `+0x1C` (a second pass).
+- `0x354760(group)` moves the objects made since into the group, in order by their `+0x34` (a priority test); one whose `+0x3C` says it replaces an equal takes that one's place, and the old one is destroyed.
+- A managed object is built by `0x354110(object, group)` (vtable `0x491870`, `0x3546D0` adds it) and destroyed by `0x354190` (`0x354910` takes it out).
+
+**The groups.** Following the group argument through the constructors that pass it on (29 of them), every constant group found:
+- **1:** the world objects the script natives make (AnimObject, AnimDelta, AnimCombo, Debounce, Hide, DeadNode and the others in [scripts.md](scripts.md); natives `0x2FAB60`–`0x2FE568`, `0x2D7C20`, `0x347858`, `0x34C748`, `0x3585F0`).
+- **2:** `cFlagManager` (`0x34BEF0`), `SnowFall` (`0x2E5648`), a 0x1030-byte object (`0x2F3278`).
+- **3:** `VisualEffectsMan` (a wrapper, vtable `0x47CAC0`, around `0x2F0238`), `cCutSceneTransitionMan` (`0x2EA398`), a 0x84-byte object (`0x2E3F50`).
+- **4:** `SSXStatsMan` (a wrapper, vtable `0x47C538`, around `0x2D1E28`): it runs paused or not.
+- **6:** `AIVisualEffectsMan` (a wrapper, vtable `0x47C5B0`, around `0x2F00B8`).
+- **8:** DeadNode's own (not run by the tick).
+- **5:** none built with a constant group; it is filled some other way, not yet found.
+
+**The race's managers.** The GameModule's load (`0x22EBB8`) builds, in this order: `Nash` (0xA8 bytes, `0x14DC80`), `DebugFont`, `OcclusionMan`, `World`, `WorldLightMan`, `WScriptMan`, `CrowdMan2d`, `CrowdMan3d`, `MultiParticleMan`, `InstancesMan`, `LoadIndicator`, `BigFile`, `Replay`, `FXLoader`, an object at `0x236F38`, `AI` (0xD0 bytes, `0x1286A0`: the riders' manager, vtable `0x458088` at `+0xCC`: `+0x0C` destroy `0x1287B8`, `+0x14` `0x128818`, `+0x1C` `riders_tick`, `+0x24` `0x1291E0`), `PlaybackMan`, an object at `0x22E3A8`, `MenuSys`, the group-2 and group-3 objects above, `UIEngine`, `OVUISound`, `cOVStateHUD1P` (the HUD), and the three wrappers.
+
 ## The riders' tick
 
-`riders_tick` (`0x128AF0`, in a vtable at `0x4580A4`; probably the race world's call in step 5 above) first runs `0x12BB20`, `0x113C20` and `0x10F560`. It then gathers the riders: the players at `+0x40` (count `+0x7C`), the AI at `+0x48` (`+0x80`, when `+0x14`) and others at `+0x5C` (`+0x84`, when `+0x8C`). In split screen (`+0x88`) the players come first, in an order set by the camera.
+`riders_tick` (`0x128AF0`, the riders' manager's `+0x1C`, called in step 5 above) first runs `0x12BB20`, `0x113C20` and `0x10F560`. It then gathers the riders: the players at `+0x40` (count `+0x7C`), the AI at `+0x48` (`+0x80`, when `+0x14`) and others at `+0x5C` (`+0x84`, when `+0x8C`). In split screen (`+0x88`) the players come first, in an order set by the camera.
 
 **Each phase runs for every rider before the next phase starts:**
 1. **Begin** (`rider_tick_begin`, `0x120F20`). It clears `+0x3FC` and the shadow flag `+0xAA4`. On one tick in three, staggered by the rider's index (`+0x86C`), it refreshes the instances near the rider (`0x332880` on `Rider+0x860` into `+0x400`, then `0x122088`); the player also refreshes on other ticks under conditions not yet read. A rider driven by its interface (`+0xAC4`) probes the ground through it (`0x1242B0`). It resets the anim override (`+0x9D0`–`+0x9DC`, from `0x4FEB20`), `+0xA30` and `+0x5B8`, applies `rider_speed_cap`, and the finish timer `+0x470` gains 1/60 while it runs (≥ 0).
@@ -150,3 +176,7 @@ The port (`ssx3_ride::race`) steps each rider whole, one after another; the game
 | `0x1218D0` | — | skim | Phase 9 (above). |
 | `0x121950` | — | skim | Phase 10 (above). |
 | `0x120E88`, `0x120ED8` | — | read | Phase 12; the paused step. |
+| `0x354A60`, `0x354AF0` | `objects_tick_group`, `objects_tick2_group` | read | The object manager's passes over a group. |
+| `0x354760` | `objects_join_group` | read | Objects made since join a group, by priority. |
+| `0x354970`, `0x3549C0`, `0x354998`, `0x3549E8`, `0x354A10`, `0x354A38` | — | read | The group lists' first and next (and the pending list's). |
+| `0x354110`, `0x354190` | `managed_object_new`, `managed_object_delete` | read | A managed object in a group; out of it. |
