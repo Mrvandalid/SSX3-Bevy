@@ -138,3 +138,24 @@ fn boost_pads_and_reset_planes_act_on_their_rider() {
     assert_eq!(touch(&mut scripts, trick, 0), vec![(0, RiderEffect::TrickBoost(5.0))]);
     assert_eq!(touch(&mut scripts, reset, 3), vec![(3, RiderEffect::Reset)]);
 }
+
+/// The road flares (natives 105 and 106): one emitter in the manager's
+/// slot 0, drawn at each of the ten flare posts on Snow Jam.
+#[test]
+fn the_road_flares_share_one_emitter() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/DATA/WORLDS/BAM.BIG/data/worlds/bam");
+    let Ok(ssb) = std::fs::read(dir.with_extension("ssb")) else {
+        eprintln!("no extracted world: skipped");
+        return;
+    };
+    let w = World::load(&ssb, |l| l == 8).unwrap();
+    let mut scripts = Scripts::new(&w, |l| l == 8);
+    let everywhere: Vec<glam::Vec3> = w.instances.iter().map(|(_, i)| glam::Vec3::new(i.matrix[3][0], i.matrix[3][1], i.matrix[3][2])).collect();
+    scripts.step(&everywhere, None);
+    let rt = &scripts.runtimes[&8];
+    let flares = rt.multi[0].as_ref().expect("slot 0 is made");
+    assert_eq!(flares.instances.len(), 10);
+    assert_eq!((flares.emitter.params.count, flares.emitter.params.texture), (10, 28));
+    assert_eq!(flares.emitter.particles().len(), 10);
+    assert!(rt.multi[1..].iter().all(Option::is_none));
+}

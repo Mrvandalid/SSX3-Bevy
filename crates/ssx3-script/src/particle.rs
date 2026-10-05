@@ -298,9 +298,64 @@ impl Emitter {
     }
 }
 
+/// A MultiParticle (natives 105 and 106; one of the manager's four slots,
+/// `[gp+0xF50]`; `0x3578A0`): one emitter, built in its own frame
+/// (`0x357AE8`), ticked once (`0x357BE8`) and drawn at each of its
+/// instances' places, moved but not turned (`0x357D28` → `0x3703C8`): the
+/// same particles at every one. The road flares.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MultiParticle {
+    pub emitter: Emitter,
+    /// How many instances it takes (record word 55; 128).
+    pub capacity: usize,
+    /// Its instances, in the order they came.
+    pub instances: Vec<u32>,
+}
+
+impl MultiParticle {
+    pub fn new(emitter: Emitter, capacity: usize) -> Self {
+        MultiParticle { emitter, capacity, instances: Vec::new() }
+    }
+
+    /// Native 106 (`0x357C80`): appended while there's room; the same
+    /// instance can come twice.
+    pub fn add(&mut self, id: u32) {
+        if self.instances.len() < self.capacity {
+            self.instances.push(id);
+        }
+    }
+
+    /// Native 106 with parameter 2 set (`0x357C08`). The game compares the
+    /// low byte of each stored id (index << 8 | location: the location)
+    /// with the whole id it's given, so only instance 0 matches, and then
+    /// every entry does: taking out instance 0 empties the list, any other
+    /// takes out nothing (the flares stay on).
+    pub fn remove(&mut self, location: u8, id: u32) {
+        if (id << 8) | u32::from(location) == u32::from(location) {
+            self.instances.clear();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A MultiParticle takes instances while there's room, the same one
+    /// twice; taking one out works only for instance 0, and then empties it.
+    #[test]
+    fn a_multiparticle_keeps_its_instances() {
+        let e = Emitter::new(ParticleParams::from_words(&default_words()), Mat4::IDENTITY, 3);
+        let mut m = MultiParticle::new(e, 3);
+        for id in [5, 7, 5, 9] {
+            m.add(id);
+        }
+        assert_eq!(m.instances, [5, 7, 5]);
+        m.remove(8, 7);
+        assert_eq!(m.instances.len(), 3);
+        m.remove(8, 0);
+        assert!(m.instances.is_empty());
+    }
 
     #[test]
     fn the_r_register_shifts_and_feeds_back() {

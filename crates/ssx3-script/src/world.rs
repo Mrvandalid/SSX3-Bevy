@@ -20,7 +20,7 @@
 //! the player who touches it), 12 Flag (its quad waves, [`crate::flag`]),
 //! 16, 25 and 26 (particle emitters, [`crate::particle`]), 97 HaloModifier
 //! (a glow sprite), 27 (rider effects), 77 (a random number), 99 (an option
-//! test),
+//! test), 105 and 106 (MultiParticles: one emitter at many instances),
 //! 42, 43 and 108 (the game mode tests), 40 (mission state: none), 2 with
 //! parameter 1 = 1 (the instance's object released); 0 Object
 //! makes a scripting wrapper with no visible effect, and the sound natives
@@ -692,6 +692,8 @@ pub struct Runtime {
     pub halos: Vec<(u32, Halo)>,
     /// The particle emitters, by instance.
     pub emitters: Vec<(u32, crate::particle::Emitter)>,
+    /// The MultiParticle manager's four slots (natives 105, 106).
+    pub multi: [Option<crate::particle::MultiParticle>; 4],
     /// The flags' wind (Peak 1's unless set: which peak a location is on
     /// isn't read).
     pub wind: Wind,
@@ -772,6 +774,7 @@ impl Runtime {
             magnets: HashMap::new(),
             flags: Vec::new(),
             emitters: Vec::new(),
+            multi: Default::default(),
             halos: Vec::new(),
             wind: Wind::for_peak(1),
             riders: Vec::new(),
@@ -860,6 +863,9 @@ impl Runtime {
         self.wind.now = self.wind.base + self.wind.step * self.wind.t;
         for g in &mut self.flags {
             g.flag.tick(self.wind.now);
+        }
+        for m in self.multi.iter_mut().flatten() {
+            m.emitter.tick(TICK);
         }
         for (_, e) in &mut self.emitters {
             e.tick(TICK);
@@ -1055,6 +1061,14 @@ impl Runtime {
         self.magnets.remove(&id);
         self.emitters.retain(|(i, _)| *i != id);
         self.halos.retain(|(i, _)| *i != id);
+    }
+
+    /// An instance's place in the world (its matrix's translation, the
+    /// instance's `+0x40` the MultiParticles read).
+    pub fn instance_place(&self, id: u32) -> Option<Vec3> {
+        let k = *self.index.get(&id)?;
+        let m = self.instances[k].matrix;
+        Some(Vec3::new(m[3][0], m[3][1], m[3][2]))
     }
 
     /// Where a halo is: its model object's place in the world (the
@@ -1571,6 +1585,51 @@ impl Host for Runtime {
                 {
                     let halo = Halo { kind: i(&p, 1).max(0) as u32, object: i(&p, 2), colour: Vec4::new(f(&p, 4), f(&p, 5), f(&p, 6), f(&p, 3)), size: f(&p, 7), spin: i(&p, 8) as f32, angle: 0.0 };
                     self.halos.push((id, halo));
+                }
+            }
+            // MultiParticle (`0x3067B8`; defaults `0x4FB968`): the particle
+            // record (words 0–53, the life's spread not clamped), 54 the
+            // manager's slot (0) and 55 how many instances it takes (128).
+            // A slot already made is kept (`0x357540`).
+            105 => {
+                let mut w = crate::particle::default_words();
+                w[54] = 0.0;
+                let mut capacity = 128.0;
+                for a in args {
+                    let Some(v) = a.value.as_float() else { continue };
+                    match usize::from(a.tag) {
+                        55 => capacity = v,
+                        k => {
+                            if let Some(slot) = w.get_mut(k) {
+                                *slot = v;
+                            }
+                        }
+                    }
+                }
+                if let Some(k) = usize::try_from(w[54] as i32).ok().filter(|&k| self.multi.get(k).is_some_and(|m| m.is_none())) {
+                    let seed = self.random(0.0, 1.0).to_bits();
+                    let emitter = crate::particle::Emitter::new(crate::particle::ParticleParams::from_words(&w), Mat4::IDENTITY, seed);
+                    self.multi[k] = Some(crate::particle::MultiParticle::new(emitter, capacity.max(0.0) as usize));
+                }
+            }
+            // An instance into a MultiParticle (`native_multiparticle`
+            // `0x3069D8`; defaults `0x4FBA50`): 0 the slot, 1 the instance
+            // (−1: the current one), 2 set: out (`0x3575D8`) instead of in
+            // (`0x3575B0`).
+            106 => {
+                let p = params(&[Value::Int(0), Value::Int(-1), Value::Int(0)], args);
+                let target = match i(&p, 1) {
+                    -1 => self.current,
+                    v => {
+                        let (loc, id) = object_id(v as u32);
+                        (loc == self.location).then_some(id)
+                    }
+                };
+                let location = self.location;
+                if let Some(id) = target
+                    && let Some(Some(m)) = usize::try_from(i(&p, 0)).ok().and_then(|k| self.multi.get_mut(k))
+                {
+                    if i(&p, 2) == 0 { m.add(id) } else { m.remove(location, id) }
                 }
             }
             // Particles (`0x2FD148` 16, `0x2FE568` 25, `0x2FEBC0` 26): a

@@ -741,10 +741,25 @@ fn draw_particles(
     let cap_x = cap_y * aspect;
     let axes = axes();
     let mut have: std::collections::HashMap<ParticleCloudKey, (Entity, Handle<Mesh>, Handle<StandardMaterial>)> = clouds.iter_mut().map(|(e, m, mat, k)| (*k, (e, m.0.clone(), mat.0.clone()))).collect();
+    // Each emitter at its own place; a MultiParticle's at each of its
+    // instances' places.
+    let mut emitters: Vec<(ParticleCloudKey, &ssx3_script::particle::Emitter, Vec<Vec3>)> = Vec::new();
     for (loc, rt) in &scripts.scripts.runtimes {
-        for (_, e) in &rt.emitters {
-            let key = ParticleCloudKey(*loc, e.seed);
+        emitters.extend(rt.emitters.iter().map(|(_, e)| (ParticleCloudKey(*loc, e.seed), e, vec![Vec3::ZERO])));
+        for m in rt.multi.iter().flatten() {
+            let at = m.instances.iter().filter_map(|&id| rt.instance_place(id)).collect();
+            emitters.push((ParticleCloudKey(*loc, m.emitter.seed), &m.emitter, at));
+        }
+    }
+    for (key, e, offsets) in emitters {
+        {
             let ps = e.particles();
+            let ps: Vec<_> = offsets.iter().flat_map(|o| ps.iter().map(move |p| ssx3_script::particle::Particle { pos: p.pos + *o, ..*p })).collect();
+            // None to draw: its entity, if any, goes (an empty mesh upsets
+            // the render world's allocator).
+            if ps.is_empty() {
+                continue;
+            }
             let mut pos = Vec::with_capacity(ps.len() * 4);
             let mut col = Vec::with_capacity(ps.len() * 4);
             let mut uv = Vec::with_capacity(ps.len() * 4);
