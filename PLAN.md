@@ -33,7 +33,7 @@ Of the three ways to get a PS2 game running elsewhere, this is still the third:
 
 Yes, for the game's own code, with three qualifications.
 
-**The size.** The code runs from `0x100000` to `0x4A458C` (3.7 MB). It holds about 8,150 functions called directly, and about 12,000 counting those reached only through tables (vtables, the Luno natives, callbacks). By 2026-10-06, 899 are named in `docs/code/`. Most of those are the rider (`0x100000`–`0x13FFFF`), the scripts (`0x2F0000`–`0x3BFFFF`), animation and collision. Two ranges are untouched: `0x180000`–`0x1FFFFF` (about 850 functions) and `0x3C0000` onward (about 1,400). At the pace so far, the rest is months of work.
+**The size.** The EE's code runs from `0x100000` to `0x42E190` (3.2 MB; VU microcode and data follow). `ssx3-extract code-map` finds 13,138 functions in it: 8,174 called directly or named, the rest reached through tables (vtables, the Luno natives, callbacks). 2,009 of them are libraries (EA's platform code and Sony's, from `0x3C0000`). By 2026-10-06, 801 are read or skimmed and 204 more mentioned in `docs/code/`. Most of those are the rider (`0x100000`–`0x13FFFF`), the scripts, animation, the camera, audio and collision. The front end and the in-game screens (`0x180000`–`0x220000`, about 2,250 functions) are untouched. At the pace so far, the rest is months of work.
 
 **What gets read in full:** everything that decides what the player sees, hears or does. That covers the rider and its physics, the AI, tricks and scoring, the race and events, the world scripts and their natives, and the camera. It also covers what is drawn and how it's lit, effects, which sounds play when, the HUD, the front end, progression and the shop, and what a save holds.
 
@@ -112,7 +112,7 @@ A function looked at but not finished is marked partly read, with what's missing
 - Functions Ghidra never created (`0x32E468`, `0x229FB8`) are disassembled straight from the ELF.
 - PCSX2's memory, read over PINE, confirms values at run time.
 
-Phase A moves these scans into `ssx3-extract` (ELF words, gp references, the call graph), so they stop being scratch scripts.
+`ssx3-extract code-map`, `code-calls`, `code-refs`, `code-strings` and `elf-words` do these scans (`docs/code/README.md`, *Tools*).
 
 **Rules for transcribing:**
 - Rewrite in idiomatic Rust, in our own words, structure and names. Never paste decompiler output into the repo.
@@ -127,8 +127,8 @@ Phase A moves these scans into `ssx3-extract` (ELF words, gp references, the cal
 The first cut is done: environment, extraction, the mountain, riders and riding (the old Phases 0–4, logged in [docs/progress.md](docs/progress.md)). Four phases follow. Within a phase, work goes top down through the frame update, and by what the player meets first.
 
 ### Phase A: Map the executable (weeks)
-- Write the coverage map tool (`ssx3-extract code-map`) and the ELF scans it needs: call targets, pointer tables, gp references.
-- Label the libraries. Sony's code and the C runtime are linked in blocks, and their strings and shapes give them away. Label the engine's generic code the same way.
+- ~~Write the coverage map tool (`ssx3-extract code-map`) and the ELF scans it needs: call targets, pointer tables, gp references.~~ Done 2026-10-06: 13,138 functions, their callers and callees, joined to `docs/code/`; spot checks against Ghidra agree on starts and ends.
+- ~~Label the libraries. Sony's code and the C runtime are linked in blocks, and their strings and shapes give them away. Label the engine's generic code the same way.~~ Done 2026-10-06, as areas (`docs/code/README.md`, *Areas*): 33 runs of addresses, from the riding code to Sony's libraries, by the strings they use and what's catalogued in them; bounds to 16 KB, to be sharpened as the code is read.
 - Find and document the top of the program:
   - `entry` and the main loop;
   - the frame update and its order;

@@ -30,9 +30,23 @@ usage:
   ssx3-extract vu-programs <SLES_516.97>
                                     list the executable's VU microprogram uploads (VIF MPG)
   ssx3-extract vu-dis <SLES_516.97> <mpg-address>
-                                    disassemble the microprogram whose first upload is there";
+                                    disassemble the microprogram whose first upload is there
+  ssx3-extract code-map <SLES_516.97> <out.csv>
+                                    every function found in the code, its callers, callees and
+                                    status in docs/code (run from the repository's root); a
+                                    summary to stdout and <out>.md
+  ssx3-extract code-calls <SLES_516.97> <address>
+                                    the function holding an address, its callers and callees
+  ssx3-extract code-refs <SLES_516.97> <address>
+                                    calls, jumps, data words, lui pairs and gp-relative accesses
+                                    that refer to an address
+  ssx3-extract code-strings <SLES_516.97> <from> <to> [per-function]
+                                    the strings each function in a range refers to
+  ssx3-extract elf-words <SLES_516.97> <address> [count]
+                                    words in the executable's image (hex, signed, float)";
 
 mod audio;
+mod code;
 mod convert;
 mod extract;
 mod rider_survey;
@@ -76,6 +90,13 @@ fn main() -> ExitCode {
         ["world-textures", ssb, dir] => world::textures(Path::new(ssb), Path::new(dir), usize::MAX),
         ["vu-programs", exe] => vu::programs(Path::new(exe)),
         ["vu-dis", exe, at] => vu::disassemble(Path::new(exe), at),
+        ["code-map", exe, out] => code::map(Path::new(exe), Path::new(out)),
+        ["code-calls", exe, at] => code::calls(Path::new(exe), at),
+        ["code-refs", exe, at] => code::refs(Path::new(exe), at),
+        ["code-strings", exe, from, to] => code::strings(Path::new(exe), from, to, None),
+        ["code-strings", exe, from, to, n] => code::strings(Path::new(exe), from, to, Some(n)),
+        ["elf-words", exe, at] => code::words(Path::new(exe), at, None),
+        ["elf-words", exe, at, n] => code::words(Path::new(exe), at, Some(n)),
         ["world-dump", ssb, kind, count, dir] => (|| world::dump(Path::new(ssb), kind.parse()?, count.parse()?, Path::new(dir)))(),
         _ => {
             eprintln!("{USAGE}");

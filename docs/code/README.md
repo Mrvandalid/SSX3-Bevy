@@ -2,9 +2,11 @@
 
 A catalogue of what the executable does, read in Ghidra (PLAN.md §5): one entry per function read, in our own words, with its address and the name we gave it in the Ghidra project. The port transcribes from these notes, not from decompiler output.
 
-**Scale:** about 12,000 functions, code at `0x100000`–`0x43xxxx`. gp = `0x4A2A70` (set in `entry` at `0x100008`). Allocation tags (the string passed to the allocator `0x317A98`) name many objects: `RiderModel`, `RiderAnim`, `AirPredictor`, `LoadList`, `RiderSphereTree`.
+**Scale:** the EE's code is `.text` (`0x100000`–`0x42DC20`) and 34 small C++ sections up to `0x42E190` (`.gnu.linkonce.t.*`, the RCMP movie codec's, the only names in the file: there is no symbol table); `.vutext` (`0x42E190`–`0x43C970`) is VU microcode (`docs/formats/vu.md`), then `.data`, `.rodata` (`0x456500`), `.lit4`, `.sdata` (`0x4A0800`), `.sbss` and `.bss` (to `0x53E4DC`). `ssx3-extract code-map` finds 13,138 functions (below). gp = `0x4A2A70` (set in `entry` at `0x100008`). Allocation tags (the string passed to the allocator `0x317A98`) name many objects: `RiderModel`, `RiderAnim`, `AirPredictor`, `LoadList`, `RiderSphereTree`.
 
-**Method:** start from what the port needs, follow calls and data, and record every function read here, even when it turns out to be unrelated, so nothing is read twice. Library code (Sony SDK, maths, C runtime) gets one line per family once identified.
+**Method** (PLAN.md §4): every function gets an area (below); the game's are read top down from where the frame calls them, each recorded here when read, even when it turns out to be unrelated, so nothing is read twice. Library code gets one line per family once identified.
+
+**Tools** (`ssx3-extract`, run from the repository's root): `code-map <exe> extracted/code-map.csv` writes every function found (its area, status, subsystem and name from these files, callers, callees, how many pointers take it, whether the port cites it) and a summary (`extracted/code-map.md`); `code-calls <exe> <address>` the function holding an address, its callers and callees; `code-refs <exe> <address>` what refers to an address (calls, jumps, data words, `lui` pairs, gp-relative accesses, which Ghidra misses); `code-strings <exe> <from> <to>` the strings each function in a range refers to; `elf-words <exe> <address> [count]` words in the image.
 
 **Files:**
 - [anim.md](anim.md): the animation system (controllers, layers, blending, the anim database).
@@ -23,7 +25,97 @@ A catalogue of what the executable does, read in Ghidra (PLAN.md §5): one entry
 - [sound.md](sound.md): the sound object, starting sounds, the 3D update, the riders' board loops and one-shots.
 - [scripts.md](scripts.md): the world scripts (Luno VM, the kind-16 blocks, events and activation, the natives) and model object animation.
 
-**Progress:** see each file's table. Functions read so far: listed there with status (*read* = understood, *skim* = purpose known, details not).
+**Progress:** see each file's table. Functions read so far: listed there with status (*read* = understood, *skim* = purpose known, details not). Coverage below.
+
+## Areas
+
+The executable is linked a module at a time, so subsystems lie in runs of addresses. These areas come from the strings each run refers to and from the functions catalogued in it (`code-strings`, 2026-10-06); the bounds are to the nearest 16 KB and get sharper as the code is read. `code-map` gives every function the area it falls in; a function in a `library` area that nothing here catalogues counts as library code.
+
+| Range | Area | What's there (evidence) |
+|---|---|---|
+| `0x100000`–`0x140000` | riding | the rider: its update, physics, anims, tricks, rails, presses, stalls, crashes; the AI ([rider.md](rider.md), [physics.md](physics.md), [ai.md](ai.md), …) |
+| `0x140000`–`0x15C000` | backend | the game's state behind the menus, "BE": races and events (`BENewRaceInt`), the economy (`BEEconInt`), the rider database (`data/be/charDB.dbl`), outfits (`Game Bolts`), rewards |
+| `0x15C000`–`0x178000` | camera | the camera's algorithms, triggers and script cameras ([camera.md](camera.md)) |
+| `0x178000`–`0x180000` | world-setup | world paths and a host address (`data/worlds/`, `Game Path:`, `10.10.53.35`); not read |
+| `0x180000`–`0x200000` | ui-screens | the front end's states (`cFEState…`: title, options, profiles, rider select, the shop, the radio, memory card, online lobby and accounts) and in-game overlays (`cOVState…`: pause, results, messages) |
+| `0x200000`–`0x220000` | ui-screens2 | more overlays: rewards, sessions, replays, private messages, the finish |
+| `0x220000`–`0x22C000` | luno | the Luno VM's registration, tables and modules (`LunoVMRegister`, `GameModule`, `FEModule`; [scripts.md](scripts.md)) |
+| `0x22C000`–`0x23C000` | gameflow | loading screens, the race's start (start lights, the gate), the race ([race.md](race.md)) |
+| `0x23C000`–`0x248000` | saves | the memory card manager (`MCManager`), save names, match setup |
+| `0x248000`–`0x254000` | debug | debug menus: visual effects, plants, tubes, path arrows |
+| `0x254000`–`0x268000` | network | online play: the comm system, game packets, net events, the lobby |
+| `0x268000`–`0x270000` | paths-input | the AI paths' queries ([ai.md](ai.md)), the pad (`cInputPad`), playback files |
+| `0x270000`–`0x280000` | data | loading data: blocks, script anim banks, data sources, heaps (`data/scripts/scdat.big`) |
+| `0x280000`–`0x2B4000` | audio | `SSXAudioSystem`: streams, banks, speech, the crowd ([sound.md](sound.md)) |
+| `0x2B4000`–`0x2C8000` | worldpainter | world triggers and the WorldPainter queries (music triggers) |
+| `0x2C8000`–`0x2D0000` | tools | a Huffman coder (`HuffEncodeContext`), debug menu callbacks |
+| `0x2D0000`–`0x2DC000` | slides | the avalanches' and slides' nodes ([scripts.md](scripts.md)) |
+| `0x2DC000`–`0x2F8000` | effects | snow, lens flares, ambient effects, the avalanche's drawing, overlap lists |
+| `0x2F8000`–`0x30C000` | scripts | the script natives and runtime: tasks, tables, processes ([scripts.md](scripts.md)) |
+| `0x30C000`–`0x317000` | models-anim | models and variants, animation channels and sequences, morphs ([anim.md](anim.md)) |
+| `0x317000`–`0x31C000` | system | memory (the allocator `0x317A98`), random numbers (`rand`, `0x317538`), module loading |
+| `0x31C000`–`0x320000` | splines | cubic splines (`cCSICubicSpline`) |
+| `0x320000`–`0x328000` | input-config | the input map and its parser (`DATA/CONFIG/INPUT.MAP`), a text parser |
+| `0x328000`–`0x340000` | collision | sphere trees, the world's segment and sphere queries ([physics.md](physics.md), [world.md](world.md)) |
+| `0x340000`–`0x364000` | script-objects | the script objects: DeadNode, flex bridges, rails, fences, modifiers ([scripts.md](scripts.md)) |
+| `0x364000`–`0x380000` | render | textures, matrices, emitters, the graphics manager, VIF buffers, grid meshes |
+| `0x380000`–`0x394000` | render-world | the terrain's grid meshes and Bézier patches (`PS2BezierMan`, `irr.dat`), lights, fonts |
+| `0x394000`–`0x3A4000` | ui | the UI framework: screens, animation, fonts, list boxes, text |
+| `0x3A4000`–`0x3B0000` | streaming | the world cache, the stream manager, hull pages, world script files, video buffers |
+| `0x3B0000`–`0x3B4000` | movies | the RCMP MPEG player |
+| `0x3B4000`–`0x3C0000` | audio-low | sound, lower level; not read |
+| `0x3C0000`–`0x3FD700` | library: EA | EA's platform code: the sound driver, PATH interactive music (behaviour the player hears: read it for Phase C), the file system (`bigfile`, `ASYNCFILE`), threads, online play (DirtySock, `EA Login`), memory card icons |
+| `0x3FD700`–`0x42E190` | library: Sony | Sony's libraries (`libdma`, `libpad`, `libcdvd`, `libmpeg`, `libmc`, `libusbkb`, TTY, the kernel's calls), the C library (newlib, `libm`) and the C++ runtime (`type_info`), the RCMP codec's sections |
+
+## Coverage
+
+`code-map` on 2026-10-06 (regenerate it after reading; the full list with the most-called unread functions is `extracted/code-map.md`): 13,138 functions; 567 cited in the port's sources.
+
+| Status | Functions |
+|---|---|
+| library | 2009 |
+| mentioned | 204 |
+| read | 775 |
+| skim | 26 |
+| to read | 2 |
+| unread | 10122 |
+
+| Area | From | Functions | Read or skimmed | Mentioned |
+|---|---|---|---|---|
+| riding | `0x100008` | 666 | 275 | 34 |
+| backend | `0x140680` | 620 | 21 | 13 |
+| camera | `0x15c298` | 407 | 70 | 6 |
+| world-setup | `0x178030` | 86 | 3 | 1 |
+| ui-screens | `0x180010` | 2055 | 0 | 1 |
+| ui-screens2 | `0x200260` | 203 | 0 | 0 |
+| luno | `0x220108` | 167 | 16 | 5 |
+| gameflow | `0x22c068` | 268 | 7 | 1 |
+| saves | `0x23c1b0` | 254 | 0 | 0 |
+| debug | `0x248338` | 148 | 0 | 0 |
+| network | `0x254290` | 411 | 0 | 0 |
+| paths-input | `0x268030` | 231 | 10 | 4 |
+| data | `0x270020` | 393 | 0 | 0 |
+| audio | `0x280118` | 905 | 85 | 34 |
+| worldpainter | `0x2b40b0` | 525 | 0 | 0 |
+| tools | `0x2c8070` | 171 | 0 | 0 |
+| slides | `0x2d00f8` | 177 | 33 | 8 |
+| effects | `0x2dc4d8` | 328 | 0 | 1 |
+| scripts | `0x2f8008` | 285 | 60 | 20 |
+| models-anim | `0x30c0b8` | 163 | 34 | 6 |
+| system | `0x317030` | 154 | 3 | 4 |
+| splines | `0x31ce30` | 67 | 6 | 0 |
+| input-config | `0x320000` | 113 | 6 | 2 |
+| collision | `0x328128` | 121 | 23 | 10 |
+| script-objects | `0x340438` | 829 | 105 | 42 |
+| render | `0x364080` | 235 | 31 | 3 |
+| render-world | `0x380058` | 196 | 4 | 3 |
+| ui | `0x394108` | 354 | 0 | 0 |
+| streaming | `0x3a42f8` | 325 | 4 | 4 |
+| movies | `0x3b0048` | 87 | 0 | 0 |
+| audio-low | `0x3b4090` | 183 | 4 | 1 |
+| library: EA | `0x3c00b4` | 1129 | 1 | 0 |
+| library: Sony | `0x3fd708` | 882 | 0 | 1 |
+
 
 ## Conventions
 
