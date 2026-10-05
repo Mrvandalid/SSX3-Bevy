@@ -63,6 +63,10 @@ Values are 12 bytes: 8 of value and a u32 type: 0 nil, 1 integer, 2 float, 3 an 
 
 **Natives take named parameters**: each argument's tag is the index of a parameter in the native's own block (a static default block, its types in a table: `0x445B48` for AnimObject, `0x445B90` Object, `0x445E38` UV scroll); an integer pushed to a float parameter is converted. Parameter 0 is the object id (u8 location, u24 instance id); left at its default (−1) it is the current instance (`manager+0x290`, set while an instance's event script runs).
 
+## Named handlers
+
+Scripts store functions in their location's table under a name's hash (`0x317340`: v = 16 v + c per byte, the top nibble folded back in with v ^= hi >> 23 ^ hi), and the game calls them by name (`0x309AF8` checks one is there, `0x309B78` calls it with the table as register 0): the race state fires **`StartlightBegin`** as the countdown begins (`0x2349A8`, outside mission modes 4–6; it also starts the countdown sound) and **`StartgateOpen`** at the go (`0x234B40`, when the countdown reaches 0); cue lists (`0x280610`, `0x2804D8`) fire others by hash. Location 8's script 3 defines `StartgateOpen` (AnimObject on the twelve start-gate parts, models 460 and 47) and a handler whose name isn't in the executable or the data (hash 171949283; it releases the same twelve with native 2, closing the gates).
+
 ## Events and activation
 
 **Activation** (`world_activate`, `0x101B60`, each frame): a box of ±15,000 cm (`0x4A5BE0`) around each player is matched against the world's octrees (`0x144368`, cells widened by 0.2); at most every 20 ticks, unless someone has moved 2,000 cm since. Instances newly inside (flag `+0x08` bit 0x100) get **event 1** (`0x30A0C8`: with no world object yet and its location loaded, its event-1 script if it has one, `0x309F98`/`0x309FC0`; else the object's vtable `+0xAC`); those that left get `0x30A188`. Other events: 0, 3 and 4 come from the world-object base class's methods (`0x34F768`, `0x34F7A8`, `0x34F788`, each passing its instance, `+0x18`); 5 from an AnimObject's tick (`0x34E668` → `0x30A3B0`); 2 from `0x309D88`.
@@ -85,7 +89,7 @@ A model's object record (16 bytes, [world format](../formats/world.md)) has at `
 
 ## The port
 
-`ssx3_formats::world::script` parses the blocks, `model::Track` the object tracks and `spline::Spline::at_distance` samples by distance. `ssx3_script::vm` is the VM; `ssx3_script::world::Runtime` runs a location: the startup scripts, activation (a box of ±150 m around the player tested against the instances' bounds, where the game tests octree cells), each instance's event-1 script once, and the natives so far: AnimObject, the MultiSplineModifier, the UV scroll, the mode tests (with the race's mode bytes) and mission state (Object and the sounds do nothing); it counts calls to the rest. The game crate spawns animated models as a tree of object entities, poses them by their tracks, moves instances on their splines and draws the copies in their model's rest pose (whether the game animates the copies isn't read).
+`ssx3_formats::world::script` parses the blocks, `model::Track` the object tracks and `spline::Spline::at_distance` samples by distance. `ssx3_script::vm` is the VM; `ssx3_script::world::Runtime` runs a location: the startup scripts, activation (a box of ±150 m around the player tested against the instances' bounds, where the game tests octree cells), each instance's event-1 script once, and the natives so far: AnimObject, the MultiSplineModifier, the UV scroll, the mode tests (with the race's mode bytes), mission state and native 2's release (Object and the sounds do nothing); it counts calls to the rest. `Runtime::fire` calls a named handler; the race fires `StartlightBegin` and `StartgateOpen`. The game crate spawns animated models as a tree of object entities, poses them by their tracks, moves instances on their splines and draws the copies in their model's rest pose (whether the game animates the copies isn't read).
 
 ## Functions
 
@@ -102,6 +106,9 @@ A model's object record (16 bytes, [world format](../formats/world.md)) has at `
 | `0x3A66C8`, `0x3ACC70` | `instance_event_script` | read | An instance's script for an event. |
 | `0x3AC9B8` | — | read | The instance links. |
 | `0x101B60` | `world_activate` | read | Activation. |
+| `0x309AF8`, `0x309B78`, `0x317340` | named handlers | read | Has one, call one; the string hash. |
+| `0x2349A8`, `0x234B40` | race countdown states | read | Fire `StartlightBegin`, `StartgateOpen`. |
+| `0x280610`, `0x2804D8` | cue lists | skim | Fire handlers by hash, sounds, flags. |
 | `0x144368` | — | read | Octree box query. |
 | `0x2FBDF8`, `0x2FB9E0`, `0x2FDDE8`, `0x2FDFE8`, `0x2FF878` | natives 0, 3, 20, 21, 29 | read | Object, AnimObject, MultiSplineModifier, UV scroll, Hide. |
 | `0x359A50`, `0x35A028`, `0x35A6E8`, `0x35A0C0` | MultiSplineModifier | read | Built, ticked, placed; its copies. |

@@ -86,4 +86,10 @@ fn retail_location_8_scripts_run() {
         rt.step(&[]);
     }
     assert!((rt.splines_moving[&1592].s - (972.22 * 60.0) % m.length).abs() < 50.0);
+
+    // At the go the course's start gates open: twelve AnimObjects.
+    assert_eq!(ssx3_script::world::name_hash("StartgateOpen"), 234_574_462);
+    let before = rt.anims.len();
+    rt.fire("StartgateOpen");
+    assert_eq!(rt.anims.len(), before + 12);
 }

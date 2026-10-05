@@ -5,7 +5,8 @@
 //! Ported natives: 3 AnimObject (an instance's model animation, its time
 //! here), 20 MultiSplineModifier (copies of an instance run along a spline),
 //! 21 UVScrollModifier (its textures scroll),
-//! 42, 43 and 108 (the game mode tests), 40 (mission state: none); 0 Object
+//! 42, 43 and 108 (the game mode tests), 40 (mission state: none), 2 with
+//! parameter 1 = 1 (the instance's object released); 0 Object
 //! makes a scripting wrapper with no visible effect, and the sound natives
 //! (30, 31, 73, 107) do nothing here. The rest are counted in
 //! [`Runtime::unported`] and return nil.
@@ -323,6 +324,29 @@ impl Runtime {
         self.uv_scrolls.get(&instance).map(|u| u.offset)
     }
 
+    /// Calls the handler the scripts keep under `name` in the location's
+    /// table, if there is one (`0x309AF8`, `0x309B78`): the race fires
+    /// `StartlightBegin` as the countdown starts and `StartgateOpen` at the
+    /// go (`0x2349A8`, `0x234B40`).
+    pub fn fire(&mut self, name: &str) {
+        let Value::Table(t) = &self.env else { return };
+        let handler = t.lock().unwrap_or_else(|e| e.into_inner()).get(&Value::Kind(name_hash(name)));
+        if let Value::Func(f) = handler {
+            let scripts = std::mem::take(&mut self.scripts);
+            let env = self.env.clone();
+            vm::call(&scripts.scripts, f, &env, Value::Nil, self);
+            self.scripts = scripts;
+        }
+    }
+
+    /// An instance's object released (native 2, `0x2FBFE8`, parameter 1 =
+    /// 1): what it was doing stops and its flags go back to its entry's.
+    fn release(&mut self, id: u32) {
+        self.anims.remove(&id);
+        self.splines_moving.remove(&id);
+        self.uv_scrolls.remove(&id);
+    }
+
     /// An instance's AnimObject time, if it has one.
     pub fn anim_time(&self, instance: u32) -> Option<f32> {
         self.anims.get(&instance).map(|a| a.time)
@@ -353,6 +377,20 @@ impl Runtime {
         self.rng ^= self.rng << 5;
         lo + (self.rng as f32 / u32::MAX as f32) * (hi - lo)
     }
+}
+
+/// The game's string hash (`0x317340`): v = 16 v + c for each byte, folding
+/// the top nibble back in when it fills; the scripts key their handlers by it.
+pub fn name_hash(name: &str) -> u32 {
+    let mut v: u32 = 0;
+    for c in name.bytes() {
+        v = v.wrapping_mul(16).wrapping_add(u32::from(c));
+        let hi = v & 0xF000_0000;
+        if hi != 0 {
+            v ^= hi >> 23 ^ hi;
+        }
+    }
+    v
 }
 
 /// A native's parameter block: its defaults overwritten by the tagged
@@ -485,6 +523,16 @@ impl Host for Runtime {
             // Mission state (`0x30A590`): only in mission mode (4) or for
             // kinds 0xF and 0x13 (the statistics' unlocks); none here.
             40 => return Value::Int(0),
+            // An instance's state (`0x2FC148` → `0x2FBFE8`): parameter 1 = 1
+            // releases its object; 0 (a DeadNode) and 3 (a RestoreNode) only
+            // change its collision and drawing flags (not ported).
+            2 => {
+                let mode = args.iter().find(|a| a.tag == 1).and_then(|a| a.value.as_int()).unwrap_or(-1);
+                match (mode, self.target(args)) {
+                    (1, Some(id)) => self.release(id),
+                    _ => *self.unported.entry(index).or_default() += 1,
+                }
+            }
             // Sounds: nothing yet.
             30 | 31 | 73 | 107 => {}
             _ => *self.unported.entry(index).or_default() += 1,

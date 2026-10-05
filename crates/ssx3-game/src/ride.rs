@@ -373,6 +373,8 @@ impl Plugin for RidePlugin {
 pub struct Ride {
     world: CollisionWorld,
     pub(crate) race: Race,
+    /// The location raced, whose world scripts hear the race's events.
+    location: u8,
     /// Every racer's board one step ago, for drawing between steps.
     prev: Vec<Board>,
     /// The drawn up vector per racer (Bevy space), eased so triangle edges don't jitter the riders.
@@ -540,6 +542,7 @@ pub fn setup(
         ups: race.racers.iter().map(|r| dir_to_bevy(r.board.normal)).collect(),
         world,
         race,
+        location,
         auto: args.auto,
         pilot,
         log,
@@ -674,9 +677,21 @@ fn respawn(ride: &mut Ride) {
     ride.race.reset(0);
 }
 
-fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>) {
+fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, scripts: Option<ResMut<crate::world::WorldScripts>>, mut lights: Local<bool>) {
     let Some(mut ride) = ride else { return };
     let ride = &mut *ride;
+    // The race's events to the course's scripts: the start lights as the
+    // countdown begins (`0x2349A8`), the gates opening at the go (`0x234B40`).
+    let mut scripts = scripts;
+    let mut fire = |name: &str| {
+        if let Some(rt) = scripts.as_mut().and_then(|s| s.runtimes.get_mut(&ride.location)) {
+            rt.fire(name);
+        }
+    };
+    if !*lights {
+        *lights = true;
+        fire("StartlightBegin");
+    }
     ride.prev = ride.race.racers.iter().map(|r| r.board.clone()).collect();
     if ride.auto && ride.pilot.is_none() && ride.race.clock >= 0.0 {
         ride.pilot = Some(Brain::new(&ride.race.course.ai, &ride.race.racers[0].board, 0));
@@ -699,6 +714,9 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>) {
         None => (input.0, input.1),
     };
     let ev = ride.race.step(&ride.world, &input, &tricks);
+    if ev.started {
+        fire("StartgateOpen");
+    }
     if ev.reset.contains(&0)
         && let Some(p) = ride.pilot.as_mut()
     {
