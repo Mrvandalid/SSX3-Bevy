@@ -123,7 +123,8 @@ pub struct Race {
     /// clips are still picked but not posed, and the touchdown tests the root.
     pub anims: Option<std::sync::Arc<crate::anim::Library>>,
     /// The player's racer ridden by an autopilot: the port's own resets
-    /// (stuck, lost, stalled) take it as they take the AI riders. A human
+    /// (stuck, lost, stalled, long in the air) take it as they take the AI
+    /// riders. A human
     /// rides on wherever they go (an out-of-bounds window, a shortcut),
     /// sent back only as the game sends them: a reset hull or material, a
     /// script, a crash, the reset button.
@@ -371,11 +372,11 @@ impl Race {
                 r.board.finished = true;
                 ev.finished.push(k);
             }
-            // Resets: a reset plane, the AI's own, and the port's: 10 s in
-            // the air (any rider: a fall through the port's world), and for
-            // the AI and the autopilot stuck under 1.5 m/s for 3 s, 40 m off
-            // the line for 2 s, or under 10 m on in 10 s (wedged, the speed
-            // jittering).
+            // Resets: a reset plane, the AI's own, and, for the AI and the
+            // autopilot only, the port's: 10 s in the air, stuck under
+            // 1.5 m/s for 3 s, 40 m off the line for 2 s, or under 10 m on in
+            // 10 s (wedged, the speed jittering). Without them the port's AI
+            // riders, not yet riding as the game's, are left stuck.
             let stalled = if self.clock - r.window.0 >= 10.0 {
                 let stalled = r.finished.is_none() && r.board.reset.is_none() && r.progress - r.window.1 < 1000.0;
                 r.window = (self.clock, r.progress);
@@ -425,7 +426,7 @@ impl Race {
             } else if r.board.reset.is_none() && events.respawn {
                 r.reset_at = hop(r, self.course.line.length(), false);
                 r.board.reset_to_path(2);
-            } else if r.board.reset.is_none() && (touched || wants || b.air_time > 10.0 || (port && (stalled || r.slow > 3.0 || r.lost > 2.0))) {
+            } else if r.board.reset.is_none() && (touched || wants || (port && (b.air_time > 10.0 || stalled || r.slow > 3.0 || r.lost > 2.0))) {
                 // Further on each time it resets at the same place, so a gap
                 // the race line can't clear doesn't hold it.
                 // The game's (a reset hull, kind 1: a material with flag 2 in
