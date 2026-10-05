@@ -278,7 +278,7 @@ fn hud(viewer: Option<Res<Viewer>>, anim: Option<Res<Animation>>, riders: Query<
             format!("lean {:+.2}  animation lean {:+.2}{blend}  crouch {}  air {}   (A/D steer, Space crouch, J air)", v.lean.value, v.lean.anim, v.crouch, v.air)
         }
     };
-    let fading = c.previous.map_or(String::new(), |p| format!("   fading from {} ({:.0}%)", p.clip, 100.0 * (c.fade / c.fade_time.max(1e-3)).min(1.0)));
+    let fading = c.fading.first().map_or(String::new(), |f| format!("   fading from {} ({:.0}% in, {} fading)", f.playing.clip, 100.0 * c.weight, c.fading.len()));
     for mut t in &mut text {
         t.0 = format!(
             "{:?} mode (Tab)   clip {} / {}{name}   hash {:#010x}   frame {:>5.1} / {}   speed {}x{}   IK {} (I)\n{state}{fading}\nCamera: right mouse orbit, wheel zoom, 1-4 front/nose/back/tail",

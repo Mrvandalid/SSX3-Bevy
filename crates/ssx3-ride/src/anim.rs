@@ -207,16 +207,77 @@ pub fn clip_name(clip: usize) -> Option<&'static str> {
 }
 
 /// A rider's animation (layer 2, [`choose`] picks it): what plays, and
-/// what it is fading from; and a reaction on layer 1.
-#[derive(Default, Clone, Debug, PartialEq)]
+/// what it is fading from; and a reaction on layer 1. As the game's layer
+/// track holds its instances (`anim_start_clip`, `0x311C28`): a new motion
+/// fades in from 0 over its blend time while every one already on the
+/// layer fades out to 0 on its own from where it stands (`0x313748`: one
+/// already fading out keeps the shorter time left), each still playing,
+/// and gone when it gets there (`anim_fade_step`, `0x313528`); the layer's
+/// pose is their average by weight ([`average`]).
+#[derive(Clone, Debug, PartialEq)]
 pub struct Clips {
     pub current: Playing,
-    pub previous: Option<Playing>,
-    /// Seconds into the crossfade from `previous`, and its length.
-    pub fade: f32,
-    pub fade_time: f32,
+    /// The current motion's weight (`+0x94`) and the seconds left of its
+    /// fade in (`+0x9C`, toward 1).
+    pub weight: f32,
+    pub fade_in: f32,
+    /// The motions it fades from, newest first.
+    pub fading: Vec<Fading>,
     /// A reaction playing on layer 1 (`crate::reaction`).
     pub reaction: Option<Reaction>,
+}
+
+impl Default for Clips {
+    fn default() -> Self {
+        Clips { current: Playing::default(), weight: 1.0, fade_in: 0.0, fading: Vec::new(), reaction: None }
+    }
+}
+
+/// A motion fading out: its weight and the seconds left until it is 0.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fading {
+    pub playing: Playing,
+    pub weight: f32,
+    pub left: f32,
+}
+
+/// The most motions kept fading at once (the game's controller gathers 64
+/// instances over all its layers); past it the oldest goes.
+const MAX_FADING: usize = 8;
+
+/// `anim_fade_step` (`0x313528`): `weight` moved toward `goal` by `dt` over
+/// the `left` seconds still to go; true when it gets there this step.
+fn fade_step(weight: &mut f32, left: &mut f32, goal: f32, dt: f32) -> bool {
+    if *left <= 0.0 {
+        return false;
+    }
+    if *left <= dt {
+        (*weight, *left) = (goal, 0.0);
+        return true;
+    }
+    *weight += dt / *left * (goal - *weight);
+    *left -= dt;
+    false
+}
+
+/// The blender's average of a layer's motions (`anim_blend`): in order
+/// (newest first), each lerped in by its weight over the weights so far,
+/// snapped below 0.03 and from 0.97 ([`snap`]); motions with no weight are
+/// left out. None if none has any.
+pub fn average<T>(layer: impl IntoIterator<Item = (f32, T)>, lerp: impl Fn(T, T, f32) -> T) -> Option<T> {
+    let mut sum = 0.0;
+    let mut acc = None;
+    for (w, v) in layer {
+        if w <= 0.0 {
+            continue;
+        }
+        sum += w;
+        acc = Some(match acc {
+            None => v,
+            Some(a) => lerp(a, v, snap(w / sum)),
+        });
+    }
+    acc
 }
 
 /// A reaction on layer 1: its clip, its time (s) and rate, the seconds since
@@ -322,10 +383,40 @@ impl Clips {
         if same {
             return;
         }
-        self.previous = Some(self.current);
-        self.current = next;
-        self.fade = 0.0;
-        self.fade_time = fade_time;
+        self.switch(next, fade_time);
+    }
+
+    /// `next` on the layer (`anim_start_clip`): faded in from 0 over
+    /// `blend` seconds while what's there fades out; at once (the layer
+    /// cleared) with no blend.
+    pub fn switch(&mut self, next: Playing, blend: f32) {
+        if blend <= 0.0 {
+            self.fading.clear();
+            (self.current, self.weight, self.fade_in) = (next, 1.0, 0.0);
+            return;
+        }
+        for f in &mut self.fading {
+            f.left = f.left.min(blend);
+        }
+        self.fading.insert(0, Fading { playing: self.current, weight: self.weight, left: blend });
+        self.fading.truncate(MAX_FADING);
+        (self.current, self.weight, self.fade_in) = (next, 0.0, blend);
+    }
+
+    /// The layer's motions and their weights, newest first.
+    pub fn layer(&self) -> impl Iterator<Item = (f32, &Playing)> {
+        std::iter::once((self.weight, &self.current)).chain(self.fading.iter().map(|f| (f.weight, &f.playing)))
+    }
+
+    /// A step of `dt` s: every motion's time ([`advance`]; `rate` × `dt`)
+    /// and every weight (`anim_fade_step`, by `dt`), the faded out dropped.
+    pub fn step(&mut self, bank: &afl::Bank, dt: f32, rate: f32, lean: &Inputs) {
+        advance(bank, &mut self.current, dt * rate, lean);
+        for f in &mut self.fading {
+            advance(bank, &mut f.playing, dt * rate, lean);
+        }
+        fade_step(&mut self.weight, &mut self.fade_in, 1.0, dt);
+        self.fading.retain_mut(|f| !fade_step(&mut f.weight, &mut f.left, 0.0, dt));
     }
 }
 
@@ -335,12 +426,12 @@ impl Clips {
     /// `crate::trick`), crossfading over `fade_time` when `key` (the
     /// anim) changes.
     pub fn drive(&mut self, key: u32, clip: usize, time: f32, second: Option<(usize, f32, f32)>, fade_time: f32) {
+        let next = Playing { clip, time, looping: false, blend: None, driven: Some(key), second };
         if self.current.driven != Some(key) {
-            self.previous = Some(self.current);
-            self.fade = 0.0;
-            self.fade_time = fade_time;
+            self.switch(next, fade_time);
+        } else {
+            self.current = next;
         }
-        self.current = Playing { clip, time, looping: false, blend: None, driven: Some(key), second };
     }
 }
 
@@ -417,19 +508,12 @@ fn snap(w: f32) -> f32 {
 
 impl Anim {
     /// A step of `dt` s (the blender's): the motions' times (a lean blend's
-    /// sub-clip following the lean), the crossfade, and the reaction's time
-    /// and age (it goes at its end).
+    /// sub-clip following the lean) and fades ([`Clips::step`]), and the
+    /// reaction's time and age (it goes at its end).
     pub fn advance(&mut self, bank: &afl::Bank, dt: f32) {
         let lean = self.inputs;
         let c = &mut self.clips;
-        advance(bank, &mut c.current, dt, &lean);
-        c.fade += dt;
-        if let Some(p) = c.previous.as_mut() {
-            advance(bank, p, dt, &lean);
-        }
-        if c.fade >= c.fade_time {
-            c.previous = None;
-        }
+        c.step(bank, dt, 1.0, &lean);
         if let Some(mut r) = c.reaction {
             let length = clip_length(bank, r.clip);
             r.time += dt * r.rate;
@@ -441,7 +525,7 @@ impl Anim {
     /// `board_rootg`'s place in the model (cm, Z up, before the model's
     /// scale) as the blender poses it (`anim_blend`): each motion's part-1
     /// channel (the bone's rest place without one), mirrored riding switch,
-    /// the previous motion crossfaded into the current, then the layer-1
+    /// the layer's motions averaged by weight ([`average`]), then the layer-1
     /// overlay and a full-body reaction over it by their weights. A board
     /// root bone, its local place is its model place.
     pub fn board_root(&self, lib: &Library) -> Vec3 {
@@ -475,9 +559,8 @@ impl Anim {
             a.lerp(b, w1 / (w0 + w1))
         };
         let c = &self.clips;
-        let now = playing(&c.current);
-        let weight = if c.fade_time > 0.0 { (c.fade / c.fade_time).clamp(0.0, 1.0) } else { 1.0 };
-        let mut t = c.previous.as_ref().map_or(now, |p| playing(p).lerp(now, weight));
+        let layer = c.layer().filter(|(w, _)| *w > 0.0).map(|(w, p)| (w, playing(p)));
+        let mut t = average(layer, Vec3::lerp).unwrap_or_else(|| playing(&c.current));
         if let Some((clip, time, w)) = self.inputs.overlay
             && let Some(f) = frame_at(&bank, clip, time, true)
         {
@@ -714,6 +797,35 @@ pub fn choose(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_motion_fades_over_the_others() {
+        let clip = |clip| Playing { clip, looping: true, ..Default::default() };
+        let mut c = Clips { current: clip(1), ..Default::default() };
+        let dt = 1.0 / 60.0;
+        c.switch(clip(2), 0.23);
+        for _ in 0..7 {
+            fade_step(&mut c.weight, &mut c.fade_in, 1.0, dt);
+            c.fading.retain_mut(|f| !fade_step(&mut f.weight, &mut f.left, 0.0, dt));
+        }
+        let (w2, w1) = (c.weight, c.fading[0].weight);
+        assert!((w2 + w1 - 1.0).abs() < 1e-4 && w2 > 0.4 && w2 < 0.6);
+        // A third mid-fade: clip 2 fades out from where it stood, clip 1 keeps
+        // its own (shorter) time left; nothing is dropped.
+        c.switch(clip(3), 0.23);
+        assert_eq!((c.current.clip, c.weight), (3, 0.0));
+        assert_eq!(c.fading.iter().map(|f| f.playing.clip).collect::<Vec<_>>(), [2, 1]);
+        assert!((c.fading[0].weight - w2).abs() < 1e-6 && c.fading[1].left < 0.23);
+        // The average doesn't jump: still clip 2's and clip 1's mix.
+        let v = |p: &Playing| Vec3::splat(p.clip as f32);
+        let mix = average(c.layer().map(|(w, p)| (w, v(p))), Vec3::lerp).unwrap();
+        assert!((mix.x - (2.0 * w2 + w1) / (w2 + w1)).abs() < 1e-3);
+        for _ in 0..14 {
+            fade_step(&mut c.weight, &mut c.fade_in, 1.0, dt);
+            c.fading.retain_mut(|f| !fade_step(&mut f.weight, &mut f.left, 0.0, dt));
+        }
+        assert!(c.fading.is_empty() && c.weight == 1.0);
+    }
 
     #[test]
     fn flap_picks() {

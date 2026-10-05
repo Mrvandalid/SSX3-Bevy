@@ -77,7 +77,7 @@ pub struct Accessory {
 
 /// The flap anims (`rider_cloth_flap`, `ssx3_ride::anim::flap_pick`): the
 /// wind the race hands over, and what each of layers 3, 4 and 5 plays.
-#[derive(Component, Default, Clone, Copy)]
+#[derive(Component, Default, Clone)]
 pub struct Flap {
     /// The rider's velocity (game space, cm/s; the ground's is zero in the
     /// port) and whether it stalls (state 0xB).
@@ -88,13 +88,12 @@ pub struct Flap {
     pub layers: [FlapLayer; 3],
 }
 
-/// One flap layer: its pick of seven and time, and the one it fades from.
-#[derive(Default, Clone, Copy)]
+/// One flap layer: its pick of seven, and its clips as a layer track holds
+/// them (`ssx3_ride::anim::Clips`: the new pick fading in over the others).
+#[derive(Default, Clone)]
 pub struct FlapLayer {
     pub pick: Option<usize>,
-    pub time: f32,
-    pub previous: Option<(usize, f32)>,
-    pub fade: f32,
+    pub clips: ssx3_ride::anim::Clips,
 }
 
 /// The bones of the mask at `Rider+0x8C8` (the game builds it from this list
@@ -601,7 +600,7 @@ pub struct Animation {
     pub paused: bool,
 }
 
-pub use ssx3_ride::anim::{Playing, advance, clip_length, frame_at};
+pub use ssx3_ride::anim::{Playing, clip_length, frame_at};
 
 /// A rider's own animation (`ssx3_ride::anim::Clips`), as a component.
 /// Riding, the race picks and steps it (`external`: [`animate`] only poses
@@ -750,22 +749,11 @@ pub fn animate(
         let pose = match clips.as_deref_mut() {
             Some(c) => {
                 if !c.external {
-                    advance(&bank, &mut c.current, dt, &lean);
-                    c.fade += dt;
-                    if let Some(p) = c.previous.as_mut() {
-                        advance(&bank, p, dt, &lean);
-                    }
-                    if c.fade >= c.fade_time {
-                        c.previous = None;
-                    }
+                    c.anim.step(&bank, dt, 1.0, &lean);
                 }
-                // Crossfading from the previous motion, blended the same way.
-                let weight = if c.fade_time > 0.0 { (c.fade / c.fade_time).clamp(0.0, 1.0) } else { 1.0 };
-                let now = playing_pose(&bank, rider, &c.current, &lean);
-                match (c.previous.and_then(|p| playing_pose(&bank, rider, &p, &lean)), now) {
-                    (Some(old), Some(now)) => Some(old.blend(&now, weight)),
-                    (_, now) => now,
-                }
+                // The layer's motions averaged by weight, as the blender does.
+                let layer = c.layer().filter(|(w, _)| *w > 0.0).filter_map(|(w, p)| Some((w, playing_pose(&bank, rider, p, &lean)?)));
+                ssx3_ride::anim::average(layer, |a, b, k| a.blend(&b, k)).or_else(|| playing_pose(&bank, rider, &c.current, &lean))
             }
             None => global_frame.and_then(|f| clip_pose(&bank, rider, global, f, lean.mirror)),
         };
@@ -815,7 +803,7 @@ pub fn animate(
 /// stance flag, as the game turns the controller's root), and poses the
 /// accessories from the clips that drive their parts.
 fn flap_step(bank: &afl::Bank, entity: Entity, rider: &Rider, f: &mut Flap, mirror: bool, dt: f32, joints: &mut Query<&mut Transform>) {
-    use ssx3_ride::anim::{FLAP_BLEND, FLAP_CLIPS, FLAP_EVERY, flap_pick, flap_rate};
+    use ssx3_ride::anim::{FLAP_BLEND, FLAP_CLIPS, FLAP_EVERY, Inputs, average, flap_pick, flap_rate};
     let speed = f.wind.length();
     let rate = flap_rate(speed);
     f.wait -= dt;
@@ -828,14 +816,7 @@ fn flap_step(bank: &afl::Bank, entity: Entity, rider: &Rider, f: &mut Flap, mirr
     let wind = f.wind + if f.stall { Vec3::Z * 1000.0 } else { Vec3::ZERO };
     let wind = Vec3::new(wind.x, wind.z, -wind.y);
     for (l, layer) in f.layers.iter_mut().enumerate() {
-        layer.time += dt * rate;
-        layer.fade += dt;
-        if let Some(p) = layer.previous.as_mut() {
-            p.1 += dt * rate;
-        }
-        if layer.fade >= FLAP_BLEND {
-            layer.previous = None;
-        }
+        layer.clips.step(bank, dt, rate, &Inputs::default());
         if !pick {
             continue;
         }
@@ -848,31 +829,37 @@ fn flap_step(bank: &afl::Bank, entity: Entity, rider: &Rider, f: &mut Flap, mirr
         }
         let k = flap_pick(speed, f.stall, w);
         if layer.pick != Some(k) {
-            *layer = FlapLayer { pick: Some(k), time: 0.0, previous: layer.pick.map(|p| (p, layer.time)), fade: 0.0 };
+            // The first pick on an empty layer plays at once.
+            let blend = if layer.pick.is_some() { FLAP_BLEND } else { 0.0 };
+            layer.clips.switch(Playing { clip: FLAP_CLIPS[l] + k, looping: true, ..Default::default() }, blend);
+            layer.pick = Some(k);
         }
     }
     for a in &rider.accessories {
         let sample = |clip: usize, time: f32| frame_at(bank, clip, time, true).and_then(|fr| bank.sample_part(clip, a.file_id, fr));
-        // The layer whose clips drive this part.
-        let Some((l, now)) = f.layers.iter().enumerate().find_map(|(l, layer)| Some((l, sample(FLAP_CLIPS[l] + layer.pick?, layer.time)?))) else { continue };
-        let layer = &f.layers[l];
-        let old = layer.previous.and_then(|(p, t)| sample(FLAP_CLIPS[l] + p, t));
-        let w = (layer.fade / FLAP_BLEND).clamp(0.0, 1.0);
-        let now = accessory_locals(a, &now, mirror);
-        let old = old.map(|v| accessory_locals(a, &v, mirror));
-        for (k, &joint) in a.joints.iter().enumerate() {
+        // The layer whose clips drive this part, its clips averaged by weight.
+        let Some(layer) = f.layers.iter().find(|layer| layer.pick.is_some() && sample(layer.clips.current.clip, 0.0).is_some()) else { continue };
+        let locals = layer.clips.layer().filter(|(w, _)| *w > 0.0).filter_map(|(w, p)| Some((w, accessory_locals(a, &sample(p.clip, p.time)?, mirror))));
+        let Some(locals) = average(locals, |a, b, k| {
+            a.into_iter()
+                .zip(b)
+                .map(|((at, ar), (bt, br))| {
+                    let t = match (at, bt) {
+                        (Some(x), Some(y)) => Some(x.lerp(y, k)),
+                        (x, y) => y.or(x),
+                    };
+                    let r = match (ar, br) {
+                        (Some(x), Some(y)) => Some(x.lerp(y, k)),
+                        (x, y) => y.or(x),
+                    };
+                    (t, r)
+                })
+                .collect()
+        }) else {
+            continue;
+        };
+        for (&joint, (tr, rot)) in a.joints.iter().zip(locals) {
             let Ok(mut t) = joints.get_mut(joint) else { continue };
-            let (mut tr, mut rot) = now[k];
-            if let Some((ot, or)) = old.as_ref().and_then(|o| o.get(k).copied()) {
-                tr = match (ot, tr) {
-                    (Some(o), Some(n)) => Some(o.lerp(n, w)),
-                    _ => tr,
-                };
-                rot = match (or, rot) {
-                    (Some(o), Some(n)) => Some(o.lerp(n, w)),
-                    _ => rot,
-                };
-            }
             if let Some(tr) = tr {
                 t.translation = tr;
             }
