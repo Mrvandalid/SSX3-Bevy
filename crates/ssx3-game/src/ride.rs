@@ -731,7 +731,8 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, scripts: Option<ResMut
         let riders: Vec<_> = ride.race.racers.iter().map(|r| r.board.pos).collect();
         s.scripts.step_riders(&[ride.race.racers[0].board.pos], &riders, Some(&mut ride.world));
     }
-    if ev.reset.contains(&0)
+    let placed = ev.reset.contains(&0) || ev.placed.contains(&0);
+    if placed
         && let Some(p) = ride.pilot.as_mut()
     {
         *p = Brain::new(&ride.race.course.ai, &ride.race.racers[0].board, 0);
@@ -745,7 +746,7 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, scripts: Option<ResMut
     let r = &mut *ride;
     match r.camera.as_mut() {
         Some(c) => {
-            if ev.reset.contains(&0) {
+            if placed {
                 c.reset(&target);
             }
             if c.chosen != params {

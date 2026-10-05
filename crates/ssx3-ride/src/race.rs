@@ -130,6 +130,9 @@ pub struct RaceEvents {
     pub finished: Vec<usize>,
     /// Racer indices put back on the line.
     pub reset: Vec<usize>,
+    /// Racer indices placed somewhere new this step (teleports, native 34):
+    /// the game resets a human rider's camera then (`rider_place`).
+    pub placed: Vec<usize>,
     /// Landings: racer index and how it went.
     pub landings: Vec<(usize, Landing)>,
     /// Instance parts touched (racer index), with the touch: each raises
@@ -185,9 +188,10 @@ impl Race {
         let mut ev = RaceEvents::default();
         let was_counting = self.clock < 0.0;
         self.clock += DT;
-        for r in &mut self.racers {
+        for (k, r) in self.racers.iter_mut().enumerate() {
             if let Some((point, dir)) = r.teleport_to.take() {
                 r.board.teleport(world, point, dir);
+                ev.placed.push(k);
             }
         }
         if self.clock < 0.0 {
