@@ -294,13 +294,21 @@ pub struct Heard {
 pub struct Spatial {
     pub falloff: f32,
     pub cutoff: f32,
+    /// The reference volume (`+0x98`, 127 unless set): the volume is
+    /// scaled by 127 / it after the falloff, then clamped.
+    pub reference: i32,
     last: Option<f32>,
     pub culled: bool,
 }
 
 impl Spatial {
     pub fn new(falloff: f32, cutoff: f32) -> Self {
-        Spatial { falloff, cutoff, last: None, culled: false }
+        Spatial { falloff, cutoff, reference: 127, last: None, culled: false }
+    }
+
+    /// With a reference volume other than 127.
+    pub fn with_reference(self, reference: i32) -> Self {
+        Spatial { reference, ..self }
     }
 
     /// One tick: with a cutoff (`0x2AC518`), a playing voice beyond it is
@@ -335,7 +343,11 @@ impl Spatial {
             let near = (d - 0.5).max(0.0);
             if near < r && r > 0.0 {
                 let k = (r - near) / r;
-                heard.volume = ((volume as f32 * k * k) as i32).clamp(0, 127);
+                let mut v = (volume as f32 * k * k) as i32;
+                if self.reference != 127 && self.reference != 0 {
+                    v = v * 127 / self.reference;
+                }
+                heard.volume = v.clamp(0, 127);
             }
         }
         self.last = Some(d);

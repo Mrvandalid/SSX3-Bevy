@@ -10,6 +10,7 @@ use ssx3_ride::crash::Phase;
 use ssx3_ride::sim;
 use ssx3_ride::sound::{self, BoardSounds, OneShot};
 use ssx3_ride::trick::GrabKind;
+use ssx3_script::world::ScriptSound;
 
 use crate::audio::{Audio, Heard, LEVEL, Listener, Spatial, Voice};
 use crate::ride::Ride;
@@ -21,6 +22,8 @@ struct Playing {
     bank: u8,
     slot: u16,
     rider: usize,
+    /// A place of its own (game space), for sounds on no rider.
+    at: Option<Vec3>,
     spatial: Spatial,
     /// The callback's volume (a one-shot's stays as started).
     volume: i32,
@@ -29,7 +32,7 @@ struct Playing {
 impl Playing {
     fn start(audio: &mut Audio, bank: u8, slot: u16, rider: usize, spatial: Spatial, volume: i32) -> Self {
         let voice = audio.play(bank, usize::from(slot), 0.0, 0.0, 1.0);
-        Playing { voice, bank, slot, rider, spatial, volume }
+        Playing { voice, bank, slot, rider, at: None, spatial, volume }
     }
 
     /// The 3D update for this tick; false once a one-shot has ended.
@@ -98,6 +101,10 @@ pub struct RideSounds {
     recover_last: f32,
     /// Your grab anim's kind last tick.
     grab: Option<GrabKind>,
+    /// The world scripts' sounds: once (each its instance's category) and
+    /// held on instances (at most 30, the sound object's `+0x5A00`).
+    world_once: Vec<(u32, Playing)>,
+    world_held: Vec<(u32, i32, i32, Playing)>,
 }
 
 /// A sound with no position (no 3D update): at its volume, centred, at
@@ -119,7 +126,7 @@ fn one_shot(slot: &mut Option<Playing>, audio: &mut Audio, s: OneShot, rider: us
 }
 
 /// Run right after the race's step (`ride::RidePlugin`).
-pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audio: Audio) {
+pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audio: Audio, scripts: Option<ResMut<crate::world::WorldScripts>>) {
     let Some(ride) = ride else { return };
     let Some(cam) = ride.camera.as_ref() else { return };
     let listener = Listener::new(cam.view, cam.look);
@@ -282,6 +289,59 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
         } else if listener.place(v.board.pos).0 < 100.0 && !sounding(&rs.bump) {
             one_shot(&mut rs.bump, &mut audio, sound::bump((v.board.vel + h.board.vel).length()), kn.rider);
         }
+    }
+    // The world scripts' sounds (natives 30, 31, 73).
+    if let Some(rt) = scripts.and_then(|s| s.into_inner().scripts.runtimes.get_mut(&ride.location)) {
+        let place = |rt: &ssx3_script::world::Runtime, id: u32| rt.instance_matrix(id).map(|m| m.w_axis.truncate());
+        for req in std::mem::take(&mut rt.sounds) {
+            match req {
+                ScriptSound::Once { instance, sound } => {
+                    let busy = rs.world_once.iter().any(|(i, p)| *i == instance && p.voice.as_ref().is_some_and(Voice::playing));
+                    if let (false, Some(at)) = (busy, place(rt, instance)) {
+                        let (s, reference) = sound::world_sound(sound, false, ride.location);
+                        let mut p = Playing::start(&mut audio, s.bank, s.slot, usize::MAX, Spatial::new(s.falloff, s.cutoff).with_reference(reference), s.volume);
+                        p.at = Some(at);
+                        rs.world_once.push((instance, p));
+                    }
+                }
+                ScriptSound::Attach { instance, object, sound } => {
+                    rs.world_held.retain_mut(|(i, _, n, p)| {
+                        let same = *i == instance && *n == sound;
+                        if same {
+                            p.stop();
+                        }
+                        !same
+                    });
+                    if rs.world_held.len() < 30 {
+                        let (s, reference) = sound::world_sound(sound, true, ride.location);
+                        let mut p = Playing::start(&mut audio, s.bank, s.slot, usize::MAX, Spatial::new(s.falloff, s.cutoff).with_reference(reference), s.volume);
+                        p.at = place(rt, instance);
+                        rs.world_held.push((instance, object, sound, p));
+                    }
+                }
+                ScriptSound::Detach { instance, sound } => rs.world_held.retain_mut(|(i, _, n, p)| {
+                    let same = *i == instance && *n == sound;
+                    if same {
+                        p.stop();
+                    }
+                    !same
+                }),
+            }
+        }
+        // Held sounds follow their instances (`0x297CC0`).
+        for (i, _, _, p) in rs.world_held.iter_mut() {
+            if let Some(at) = place(rt, *i) {
+                p.at = Some(at);
+            }
+        }
+    }
+    rs.world_once.retain_mut(|(_, p)| {
+        let at = p.at.unwrap_or(Vec3::ZERO);
+        p.update(&mut audio, &listener, at)
+    });
+    for (_, _, _, p) in rs.world_held.iter_mut() {
+        let at = p.at.unwrap_or(Vec3::ZERO);
+        p.update(&mut audio, &listener, at);
     }
     // The loops: their callbacks, then the 3D update.
     for (k, s) in rs.riders.iter_mut().enumerate() {

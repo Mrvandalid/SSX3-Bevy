@@ -585,6 +585,21 @@ pub struct Touch {
     pub speed: f32,
 }
 
+/// A sound a script asks for (`docs/code/sound.md`, *World sounds*). The
+/// number picks the bank: below 100 MOUNTAIN (2), 100–149 bank 8 (n − 100),
+/// 150–199 bank 9 (n − 150), from 200 TRANSPORT (4, n − 200).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScriptSound {
+    /// Native 30 (`0x2FFC28` → `0x2971C8`): once at the instance's place.
+    Once { instance: u32, sound: i32 },
+    /// Native 31 (`0x2FFDD0` → `0x297678`): held on the instance (its
+    /// object `object`, −1 the instance's own), following it; the same
+    /// sound on the same instance starts anew.
+    Attach { instance: u32, object: i32, sound: i32 },
+    /// Native 73 (`0x2FFF88` → `0x297BE0`): that sound off the instance.
+    Detach { instance: u32, sound: i32 },
+}
+
 /// What a script does to a rider (native 27, `0x2FF578` → `0x10F1C0`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RiderEffect {
@@ -819,6 +834,8 @@ pub struct Runtime {
     /// the manager's `+0x294`).
     touch: Touch,
     pub rider_effects: Vec<(usize, RiderEffect)>,
+    /// The sounds asked for (natives 30, 31, 73), for a player to take.
+    pub sounds: Vec<ScriptSound>,
     /// The animated models of the location's instances, to pose them.
     pub anim_models: HashMap<ObjectId, std::sync::Arc<AnimModel>>,
     /// Ticks until an Object's or AnimObject's instance takes a touch again
@@ -917,6 +934,7 @@ impl Runtime {
             toucher: None,
             touch: Touch::default(),
             rider_effects: Vec::new(),
+            sounds: Vec::new(),
             cooldowns: HashMap::new(),
             objects: HashMap::new(),
             unported: HashMap::new(),
@@ -1835,6 +1853,26 @@ impl Host for Runtime {
                     u.tick();
                 }
             }
+            // The sounds (`[gp+0x428]`; defaults `0x4FB508`, `0x4FB518`,
+            // `0x4FB528`, all −1): 0 the instance, 1 the sound's number
+            // (0 none), 2 for 31 the object to follow.
+            30 | 31 | 73 => {
+                let p = params(&[Value::Int(-1), Value::Int(-1), Value::Int(-1)], args);
+                let sound = i(&p, 1);
+                if let Some(instance) = self.target(args)
+                    && sound != 0
+                {
+                    // Kept until a player takes them, the oldest dropped past 64.
+                    if self.sounds.len() >= 64 {
+                        self.sounds.remove(0);
+                    }
+                    self.sounds.push(match index {
+                        30 => ScriptSound::Once { instance, sound },
+                        31 => ScriptSound::Attach { instance, object: i(&p, 2), sound },
+                        _ => ScriptSound::Detach { instance, sound },
+                    });
+                }
+            }
             // A teleport (`native_beam` `0x300498`; 0 the target instance,
             // else the current one): the touching rider goes to the
             // target's matrix (its object's, vtable `+0xC4`, if it has one;
@@ -2353,8 +2391,11 @@ impl Host for Runtime {
                     }
                 }
             }
-            // Sounds: nothing yet.
-            30 | 31 | 73 | 107 => {}
+            // A gate test with a sound (`0x306B90`: 0, 1, 2 instances;
+            // `0x30BCE8` asks the player's movement object and compares
+            // distances; when it gives 1, MOUNTAIN 92 at instance 1, via
+            // `0x2971C8`): not ported.
+            107 => {}
             _ => *self.unported.entry(index).or_default() += 1,
         }
         Value::Nil

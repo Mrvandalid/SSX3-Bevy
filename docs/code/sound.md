@@ -77,6 +77,16 @@ Each callback starts from volume 0, pitch 0x40, and ends silent in physics mode 
 
 - **Knocks between riders** (`rider_knock`'s rivalry events, by bump or punch, for a wobble or a crash: `0x10E228`/`0x10E2E8` bump, `0x10E3A8`/`0x10E468` punch; each also cues the riders' speech, `0x2A0758`, and the rivalry tally, `0x155C60`): a **bump** (`0x2981B0(sound, knocked, hitter)`) when either is the human rider, the knocked one within 100 m (`0x288868`, `0x288930`) and no category-7 sound plays: MAIN 54 at curve table 1 (`0x290938(x, 1)`: `0x4454C0`, xs 100, 1000, 2000, 4000, 4000, ys 20, 70, 100, 127, 127) of |v_knocked + v_hitter| (the interfaces' `+0x14`, truncated), mix 5, at the knocked rider, 100 m both ways, queued as category 7. A **punch** (`0x297E60(sound, puncher, victim)`) when either is human and no category-5 sound plays: MAIN 90 at the default volume, mix 5, at the puncher, queued as category 5. A punch that crashes: also `0x298A28` (a human puncher hears MAIN 114 at 127, mix 9, after a 250 timer) and the puncher's meter gains (`rider_meter_add` kind 2).
 
+## World sounds
+
+The world scripts' sound natives (`ssx3_script::world::ScriptSound`), parameters 0 the instance (−1 the current one), 1 the sound's number (0 none), 2 for 31 an object; defaults all −1 (`0x4FB508`, `0x4FB518`, `0x4FB528`). A number picks the bank: below 100 MOUNTAIN (`Mtn.bnk`) n, 100–149 bank 8 and 150–199 bank 9 (n − 100, n − 150; banks the world list doesn't load), from 200 TRANSPORT n − 200. Number 102 plays only when the game state's first word (`0x144BC0`) is set. Nothing plays while the sound object's `+0x62A8` is set.
+
+- **Native 30** (`0x2FFC28` → `0x2971C8`): once at the instance's place (its `+0x40`, copied), unless a sound queued under the instance as its category still plays; 127, mix 5, 300 m both ways, the reference volume 80; queued with the instance as category.
+- **Native 31** (`0x2FFDD0` → `0x297678`): held on the instance, in one of 30 slots at the sound object's `+0x5A00` (0x30 bytes: in use, the instance, the object, the place, the number, the voice); the same number already on the instance is stopped first. The place: object −1 the instance object's matrix (vtable `+0xC4`, its translation), else that sub-object's (`+0xD4`, `+0xEC`) or the instance's `+0x40`; refreshed every tick (`0x297CC0`). 127, mix 5, 300 m, reference 80; number 201 with the state at 8, 400 m and reference 50. The cable cars hold 217 (TRANSPORT 17).
+- **Native 73** (`0x2FFF88` → `0x297BE0`): stops the instance's slot holding that number.
+- **Native 107** (`0x306B90`): a gate test (`0x30BCE8` on three instances and the player's movement object, by distances × 1.5); when it gives 1, number 92 (MOUNTAIN 92) once at the second instance. The port's runtime doesn't run it.
+- **Ambient emitters** (`sound_emitter_update`, `0x2A4BB0`, from `0x2A6A70`; the manager at `[gp+0x620]`): weighted points blended into up to three voices; the banks of birds, animals and machines in `AUDIO.BIG`. Not read further.
+
 ## The port
 
 `ssx3_ride::sound::BoardSounds` keeps the readings, classes and smoothed values and gives each loop's bank, slot, volume and pitch per tick; `ride_sound.rs` starts and restarts the voices and runs `audio::Spatial` (the 3D update) against the chase camera. Its choices: the sound tick runs with the race at 60 Hz (the game's runs once a frame); the camera space is taken as x right, y down, z ahead (the listener 25 cm above and 1 m ahead of the eye); stereo pan = sin(azimuth), equal power; volume linear to 0.7 at 127; the mix scalar 1; the countdown 3 s (beeps at 3, 2 and 1 s left); a rail's surface 4 (the port's rails carry none); the smoothing per rider; rider 0 is the human and the focus; the crash impacts' generator is the port's (`crash::random`); the tumble loops stop at once.
@@ -86,7 +96,7 @@ Each callback starts from volume 0, pitch 0x40, and ends silent in physics mode 
 - Hear the pitch override in PCSX2 (the voices' `+0xB0` while riding).
 - The library's volume scale and stereo speaker angles.
 - The rails' surface; what the AI interface's `+0x3C` (player index) returns.
-- The other events: slides (`0x29DC18`), the script natives (`0x2971C8`, `0x297678`, `0x29D608`), ambient emitters (`0x2A4BB0`), voice lines (`0x29FCA8` a reaction's, `0x2A0000` leaving a crash); music (`0x28D6B0`, zones `0x2895D0`).
+- The other events: slides (`0x29DC18`), native 107 and the ambient emitters (above), `0x29D608` (from `0x306FBC`), voice lines (`0x29FCA8` a reaction's, `0x2A0000` leaving a crash); music (`0x28D6B0`, zones `0x2895D0`).
 
 ## Functions
 
@@ -119,6 +129,11 @@ Each callback starts from volume 0, pitch 0x40, and ends silent in physics mode 
 | `0x2945F8` | `sound_landing` | read | Above. |
 | `0x2986D0` | `sound_wall_hit` | read | Above. |
 | `0x29C148` | `sound_countdown` | read | Above. |
+| `0x2971C8` | `sound_world_once` | read | Native 30's sound. |
+| `0x297678` | `sound_world_attach` | read | Native 31's. |
+| `0x297BE0` | `sound_world_detach` | read | Native 73's. |
+| `0x2FFC28`, `0x2FFDD0`, `0x2FFF88`, `0x306B90` | `native_sound`, `native_sound_attach`, `native_sound_detach`, `native_gate_sound` | read | Natives 30, 31, 73, 107. |
+| `0x30BCE8` | — | skim | Native 107's gate test. |
 | `0x2981B0` | `sound_bump` | read | Above. |
 | `0x297E60` | `sound_punch` | read | Above. |
 | `0x298A28` | `sound_knockout` | read | Above. |

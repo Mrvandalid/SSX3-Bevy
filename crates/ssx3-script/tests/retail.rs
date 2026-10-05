@@ -68,6 +68,9 @@ fn retail_location_8_scripts_run() {
     assert!((m.speed - 972.22).abs() < 0.1 && (rt.splines_moving[&2780].speed + 972.22).abs() < 0.1);
     let copies = rt.copies(1592).unwrap();
     assert_eq!(copies.len(), 3);
+    // And its hum (native 31, sound 217: TRANSPORT 17) held on it.
+    use ssx3_script::world::ScriptSound;
+    assert!(rt.sounds.contains(&ScriptSound::Attach { instance: 1592, object: -1, sound: 217 }), "{:?}", rt.sounds);
     // A minute on, the cars have run 583 m: round the 316 m line and on.
     for _ in 0..3600 {
         rt.step(&[]);

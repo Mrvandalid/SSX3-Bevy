@@ -7,13 +7,15 @@
 use crate::board::Board;
 use crate::camera::Mode;
 
-/// The world's banks the riders use (`BANKS.INF` `[WORLD]`, indices from
-/// `0x285FD0`): `zBxsfx`, `zboard`, `land`, `zboardSPU`.
+/// The world's banks (`BANKS.INF` `[WORLD]`, indices from `0x285FD0`):
+/// `zBxsfx`, `zboard`, `land`, `zboardSPU`, `Mtn`, `Transport`.
 pub mod bank {
     pub const MAIN: u8 = 0;
     pub const BOARD: u8 = 1;
     pub const LAND: u8 = 10;
     pub const SPUBOARD: u8 = 0x10;
+    pub const MOUNTAIN: u8 = 2;
+    pub const TRANSPORT: u8 = 4;
 }
 
 /// A curve of five points, the game's (`sound_curve`, `0x290880`): between
@@ -524,6 +526,25 @@ pub fn knockout() -> OneShot {
 }
 
 pub const KNOCKOUT_DELAY: f32 = 0.25;
+
+/// A world script's sound by its number (natives 30 and 31, `0x2971C8`,
+/// `0x297678`): below 100 MOUNTAIN n, 100–149 bank 8, 150–199 bank 9 (n
+/// less 100 or 150; banks the world list doesn't name), from 200 TRANSPORT
+/// n − 200; at 127, mix 5, 300 m both ways, the reference volume 80 (so
+/// × 127/80 before the clamp). Held (native 31), sound 201 reaches 400 m
+/// with reference 50 when the game's state gives 8 (`0x144BC0`, taken as
+/// the location). Sound 102 plays only when that state's first word is set
+/// (not checked here). Returns the sound and its reference volume.
+pub fn world_sound(n: i32, held: bool, location: u8) -> (OneShot, i32) {
+    let (bank, slot) = match n {
+        ..100 => (bank::MOUNTAIN, n),
+        100..150 => (8, n - 100),
+        150..200 => (9, n - 150),
+        _ => (bank::TRANSPORT, n - 200),
+    };
+    let (distance, reference) = if held && n == 201 && location == 8 { (400.0, 50) } else { (300.0, 80) };
+    (OneShot { bank, slot: slot.max(0) as u16, volume: 127, falloff: distance, cutoff: distance }, reference)
+}
 
 /// The board loops' 3D distances (`0x2A96B0(100, −1)`).
 pub const LOOP_DISTANCE: f32 = 100.0;

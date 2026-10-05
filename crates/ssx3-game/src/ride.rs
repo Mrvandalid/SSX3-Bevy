@@ -375,7 +375,7 @@ pub struct Ride {
     world: CollisionWorld,
     pub(crate) race: Race,
     /// The location raced, whose world scripts hear the race's events.
-    location: u8,
+    pub(crate) location: u8,
     /// Every racer's board one step ago, for drawing between steps.
     pub(crate) prev: Vec<Board>,
     /// The last step's events and your input to it (for the sounds,
