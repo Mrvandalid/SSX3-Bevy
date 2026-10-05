@@ -174,6 +174,39 @@ mod tests {
         assert_eq!(s8.instance_events[1592], Some(134));
         assert_eq!(s8.events[134], [None, Some(69), None, None, Some(70), None]);
         assert!(w.scripts.iter().flat_map(|(_, s)| &s.scripts).all(|x| x.instructions().all(|(_, w, _)| w & 0xFF < 0x2B)));
+        // Instance entries: a part per model object everywhere; kind 1
+        // names a collision block with a mesh per object that has geometry (the cable car's,
+        // block (8, 0x17), shared with the other car), kind 2 none (a sign
+        // that breaks when touched: its own mesh, touch only).
+        use super::script::Part;
+        let scripts: std::collections::HashMap<_, _> = w.scripts.iter().map(|(l, s)| (*l, s)).collect();
+        let (mut checked, mut kind1, mut without) = (0, 0, std::collections::BTreeMap::new());
+        for (l, inst) in &w.instances {
+            let s = scripts[l];
+            let Some(&e) = s.instance_entry.get(inst.id.1 as usize) else {
+                *without.entry(*l).or_insert(0) += 1;
+                continue;
+            };
+            let e = &s.entries[e as usize];
+            let model = &w.models[&inst.model];
+            assert_eq!(e.parts.len(), model.objects.len(), "instance {:?}", inst.id);
+            if e.kind == 1 {
+                let c = &w.collision[&e.collision.unwrap()];
+                let drawn = model.objects.iter().filter(|o| !o.meshes.is_empty()).count();
+                assert_eq!(c.meshes.len(), drawn, "instance {:?}", inst.id);
+                kind1 += 1;
+            }
+            checked += 1;
+        }
+        // Five locations have one instance more than their script block lists.
+        assert!(checked > 41_000 && kind1 > 20_000 && without.values().sum::<i32>() == 5, "{checked} {kind1} {without:?}");
+        let car = &s8.entries[s8.instance_entry[1592] as usize];
+        assert_eq!((car.kind, car.collision, car.parts.len()), (1, Some((8, 0x17)), 2));
+        assert_eq!((car.parts[0].flags, car.parts[0].tag, car.parts[0].weight), (Part::SOLID | Part::TOUCH, None, 1e30));
+        assert_eq!(s8.entries[s8.instance_entry[2780] as usize].collision, car.collision);
+        let sign = &s8.entries[s8.instance_entry[22] as usize];
+        assert_eq!((sign.kind, sign.collision, sign.parts[0].flags, sign.parts[0].weight), (2, None, Part::TOUCH, 0.0));
+        assert_eq!(s8.entries.len(), 1027);
         // Its model sways: object 1 turns about x, +6.8° to −7.9° and back over 2.667 s.
         let car = &w.models[&(8, 551)];
         assert!((car.anim_length - 8.0 / 3.0).abs() < 1e-4);

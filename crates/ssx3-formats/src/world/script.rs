@@ -28,6 +28,45 @@ pub struct Scripts {
     /// Per instance id: the flags its entry gives it (the high half of
     /// `+0x04`, `0x3AC9B8`): 0x20 and 0x40 let it collide (`world_segment_hits`).
     pub instance_flags: Vec<u16>,
+    /// Per instance id: its entry, by index into [`Scripts::entries`].
+    pub instance_entry: Vec<u16>,
+    /// The instance entries (`+0x4C`/`+0x50`, from `+0x40`; instances of
+    /// one model mostly share one): how an instance collides.
+    pub entries: Vec<Entry>,
+}
+
+/// An instance entry: a u32 collision kind, the flags (the instance's in
+/// the high half), the event record, the collision block, then a 12-byte
+/// part per object of the instance's model (`docs/code/scripts.md`,
+/// *Contact*).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Entry {
+    /// What the instance collides with (`0x334350`): 0 nothing, 1 the meshes
+    /// of [`Entry::collision`] (one per model object that has geometry, in
+    /// order), 2 the model's own meshes, 3 a SphereTree block.
+    pub kind: u32,
+    /// The collision block (kinds 1 and 3).
+    pub collision: Option<ObjectId>,
+    pub parts: Vec<Part>,
+}
+
+/// How one model object of an instance collides.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Part {
+    /// A float, set (1e30) on most solid parts: the rider's query prefers a
+    /// hit on a solid part with it set (`0x104E70`).
+    pub weight: f32,
+    /// Bit 0 pushes the rider out (`0x1057B8`), bit 1 a rider touching it
+    /// fires the instance's event 2 (`0x105398`).
+    pub flags: u16,
+    /// Set on a few parts, carried into the hit (`+0x4C`); the rider's
+    /// query skips them (`0x334350`, mode 1).
+    pub tag: Option<u16>,
+}
+
+impl Part {
+    pub const SOLID: u16 = 1;
+    pub const TOUCH: u16 = 2;
 }
 
 /// A Luno blob: its instruction words and its functions.
@@ -106,6 +145,7 @@ pub fn parse(data: &[u8]) -> Result<Scripts> {
     }
     let mut instance_events = Vec::with_capacity(instance_count);
     let mut instance_flags = Vec::with_capacity(instance_count);
+    let mut instance_entry = Vec::with_capacity(instance_count);
     for i in 0..instance_count {
         r.seek(instance_index_at + 2 * i)?;
         let entry = r.u16_le()? as usize;
@@ -115,8 +155,36 @@ pub fn parse(data: &[u8]) -> Result<Scripts> {
         let offset = word(&mut r, entries_at + 4 * entry)? as usize;
         instance_flags.push((word(&mut r, entries_base + offset + 4)? >> 16) as u16);
         instance_events.push(index_of(word(&mut r, entries_base + offset + 8)?));
+        instance_entry.push(entry as u16);
     }
-    Ok(Scripts { startup, events, scripts, instance_events, instance_flags })
+    // An entry holds no count of its parts (the game takes the model's
+    // object count): each runs to the next, the last to the instance table.
+    let offsets = (0..entry_count).map(|e| word(&mut r, entries_at + 4 * e).map(|o| o as usize)).collect::<Result<Vec<_>>>()?;
+    let mut ends: Vec<usize> = offsets.clone();
+    ends.push(instance_index_at.saturating_sub(entries_base));
+    ends.sort_unstable();
+    ends.dedup();
+    let mut entries = Vec::with_capacity(entry_count);
+    for (e, &offset) in offsets.iter().enumerate() {
+        let end = ends[ends.partition_point(|&x| x <= offset).min(ends.len() - 1)];
+        if end < offset + 0x10 || !(end - offset - 0x10).is_multiple_of(12) {
+            return Err(bad(FORMAT, format!("entry {e}: {} bytes", end.wrapping_sub(offset))));
+        }
+        let at = entries_base + offset;
+        let kind = word(&mut r, at)?;
+        let block = word(&mut r, at + 0xC)?;
+        let mut parts = Vec::with_capacity((end - offset - 0x10) / 12);
+        for k in 0..(end - offset - 0x10) / 12 {
+            r.seek(at + 0x10 + 12 * k)?;
+            let weight = r.f32_le()?;
+            r.u32_le()?;
+            let flags = r.u16_le()?;
+            let tag = r.u16_le()?;
+            parts.push(Part { weight, flags, tag: (tag != 0xFFFF).then_some(tag) });
+        }
+        entries.push(Entry { kind, collision: (block != u32::MAX).then_some(((block & 0xFF) as u8, block >> 8)), parts });
+    }
+    Ok(Scripts { startup, events, scripts, instance_events, instance_flags, instance_entry, entries })
 }
 
 /// A Luno blob at `at`: `LUN\0`, the function table's offset, the code from
