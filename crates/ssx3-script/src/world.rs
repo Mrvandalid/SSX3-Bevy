@@ -3,9 +3,10 @@
 //! natives make world objects that move them. Spec: `docs/code/scripts.md`.
 //!
 //! Ported natives: 3 AnimObject (an instance's model animation, its time
-//! here), 20 MultiSplineModifier (copies of an instance run along a spline);
-//! 0 Object makes a scripting wrapper with no visible effect, and the sound
-//! natives (30, 31, 73, 107) do nothing here. The rest are counted in
+//! here), 20 MultiSplineModifier (copies of an instance run along a spline),
+//! 42, 43 and 108 (the game mode tests), 40 (mission state: none); 0 Object
+//! makes a scripting wrapper with no visible effect, and the sound natives
+//! (30, 31, 73, 107) do nothing here. The rest are counted in
 //! [`Runtime::unported`] and return nil.
 
 use std::collections::HashMap;
@@ -161,8 +162,15 @@ pub struct Runtime {
     pub splines_moving: HashMap<u32, MultiSpline>,
     /// Calls to natives not ported yet, by index.
     pub unported: HashMap<u8, usize>,
+    /// The game mode bytes the mode tests read (`0x535610`–`0x535612`):
+    /// 0, 1, 0 in a race (the race snapshots).
+    pub modes: [i32; 3],
     rng: u32,
 }
+
+/// The mode tests' tables (natives 43, 42, 108: `0x4461F8`, `0x4461E8`,
+/// `0x446218`): a test k is true when entry k equals its mode byte.
+const MODE_TABLES: [&[i32]; 3] = [&[0, 1, 2, 3, 4, 5, 6, 0], &[0, 1, 2, 0], &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 1]];
 
 /// The activation box's half-size (`0x4A5BE0`), the move that forces a new
 /// query, and the ticks between queries.
@@ -189,6 +197,7 @@ impl Runtime {
             anims: HashMap::new(),
             splines_moving: HashMap::new(),
             unported: HashMap::new(),
+            modes: [0, 1, 0],
             rng: 0x1234_5678,
         }
     }
@@ -373,6 +382,22 @@ impl Host for Runtime {
                     }
                 }
             }
+            // The mode tests (`0x303B20`, `0x303AB8`, `0x303B88`): parameter
+            // 0 an index into the table for mode byte 0x535610, 0x535611 or
+            // 0x535612.
+            43 | 42 | 108 => {
+                let which = match index {
+                    43 => 0,
+                    42 => 1,
+                    _ => 2,
+                };
+                let k = args.iter().find(|a| a.tag == 0).and_then(|a| a.value.as_int()).unwrap_or(-1);
+                let hit = usize::try_from(k).ok().and_then(|k| MODE_TABLES[which].get(k)).is_some_and(|&v| v == self.modes[which]);
+                return Value::Int(i32::from(hit));
+            }
+            // Mission state (`0x30A590`): only in mission mode (4) or for
+            // kinds 0xF and 0x13 (the statistics' unlocks); none here.
+            40 => return Value::Int(0),
             // Sounds: nothing yet.
             30 | 31 | 73 | 107 => {}
             _ => *self.unported.entry(index).or_default() += 1,
