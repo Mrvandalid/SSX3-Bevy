@@ -963,6 +963,16 @@ impl Camera {
         self.entries.iter().map(|e| e.id).collect()
     }
 
+    /// The rider placed anew (`rider_place` → the controller's `0x15CD60`):
+    /// every algorithm on the stack reset on the target, the stack and its
+    /// weights kept; the camera object's view reset (the shake with it).
+    pub fn reset(&mut self, t: &Target) {
+        for e in &mut self.entries {
+            e.algo = Algo::new(e.id, t);
+        }
+        self.shake = Shake { seed: self.shake.seed, ..Shake::default() };
+    }
+
     /// The options' camera changed (`0x161F60`): taken at once unless a
     /// trigger's or the stall's camera holds.
     pub fn choose(&mut self, chosen: Params, t: &Target) {

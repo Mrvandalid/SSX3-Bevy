@@ -633,6 +633,10 @@ fn respawn(ride: &mut Ride) {
     if let Some(p) = ride.pilot.as_mut() {
         *p = Brain::new(&ride.race.course.ai, &ride.race.racers[0].board, 0);
     }
+    let target = camera_target(ride, 0);
+    if let Some(c) = ride.camera.as_mut() {
+        c.reset(&target);
+    }
 }
 
 fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>) {
@@ -665,14 +669,18 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>) {
     {
         *p = Brain::new(&ride.race.course.ai, &ride.race.racers[0].board, 0);
     }
-    // The camera, a tick with the race (reset with your rider): the
-    // course's triggers at your rider's position first (`0x16D390`, from the
-    // rider's post-step), then the controller.
+    // The camera, a tick with the race (its algorithms reset when your
+    // rider is placed anew, `rider_place`): the course's triggers at your
+    // rider's position first (`0x16D390`, from the rider's post-step), then
+    // the controller.
     let target = camera_target(ride, 0);
     let params = CAMERAS[ride.cam_choice].1;
     let r = &mut *ride;
     match r.camera.as_mut() {
-        Some(c) if !ev.reset.contains(&0) => {
+        Some(c) => {
+            if ev.reset.contains(&0) {
+                c.reset(&target);
+            }
             if c.chosen != params {
                 c.choose(params, &target);
             }
@@ -682,7 +690,7 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>) {
             r.cam_prev = (c.view, c.look);
             c.step(&target, &r.world);
         }
-        _ => {
+        None => {
             let c = camera::Camera::new(params, &target);
             r.cam_prev = (c.view, c.look);
             r.camera = Some(c);
