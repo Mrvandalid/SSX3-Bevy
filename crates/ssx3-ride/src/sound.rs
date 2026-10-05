@@ -487,6 +487,13 @@ pub fn rider_effect(kind: u8) -> OneShot {
     OneShot { bank: bank::MAIN, slot, volume: 127, falloff: 0.0, cutoff: 0.0 }
 }
 
+/// A grab's tweak or Uber starting (`0x29A258`, from `grab_state` as it
+/// plays the tweak's or the Uber's anim, `0x135640`): yours alone, MAIN
+/// 119, mix 9, no position.
+pub fn grab_tweak() -> OneShot {
+    OneShot { bank: bank::MAIN, slot: 119, volume: 127, falloff: 0.0, cutoff: 0.0 }
+}
+
 /// The board loops' 3D distances (`0x2A96B0(100, −1)`).
 pub const LOOP_DISTANCE: f32 = 100.0;
 

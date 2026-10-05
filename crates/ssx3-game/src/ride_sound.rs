@@ -9,6 +9,7 @@ use ssx3_ride::camera::Mode;
 use ssx3_ride::crash::Phase;
 use ssx3_ride::sim;
 use ssx3_ride::sound::{self, BoardSounds, OneShot};
+use ssx3_ride::trick::GrabKind;
 
 use crate::audio::{Audio, Heard, LEVEL, Listener, Spatial, Voice};
 use crate::ride::Ride;
@@ -92,6 +93,8 @@ pub struct RideSounds {
     delayed: Vec<(f32, OneShot)>,
     /// Your last recover tap's meter (the sound object's `+0x6080`).
     recover_last: f32,
+    /// Your grab anim's kind last tick.
+    grab: Option<GrabKind>,
 }
 
 /// A sound with no position (no 3D update): at its volume, centred, at
@@ -169,6 +172,12 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
         if you.board.trick_boost > before.trick_boost {
             flat(&mut audio, sound::rider_effect(1));
         }
+        // A tweak or an Uber begun.
+        let grab = you.tricks.anim.map(|a| a.kind);
+        if matches!(grab, Some(GrabKind::Tweak | GrabKind::Uber)) && grab != rs.grab {
+            flat(&mut audio, sound::grab_tweak());
+        }
+        rs.grab = grab;
         if rs.level_timer <= 0.0 && you.tricks.level_timer > 0.0 && !you.board.finished {
             rs.delayed.push((sound::LEVEL_DELAY, sound::level_up()));
         }

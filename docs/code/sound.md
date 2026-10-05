@@ -72,6 +72,9 @@ Each callback starts from volume 0, pitch 0x40, and ends silent in physics mode 
 
 - **Rider effects** (`0x29CC00(sound, kind, rider, amount)`): with a rider, the human one only; no position, mix 9, the default volume; kind 0 (`rider_speed_boost`, the speed boost pads) MAIN 112, 1 (`rider_trick_boost`) 113, 2 (`0x10E830`, a trick multiplier's meter gain) 117, with a crowd cue at amounts 2, 3, 5, 10 (`0x2A3BE0` 1, 2, 4, 8), 3 (`0x10E8B8`) 118, else 116 (kind 4, from `0x2308E8` and `0x244AC4`, no rider).
 
+- **Tweak or Uber** (`0x29A258`, from `grab_state` at `0x13564C`, after it plays the tweak's anim, `0x1501A8`, or the Uber's, `0x150208`): the human rider, MAIN 119, mix 9, no position.
+- **Not used in a race**: the anim-marker sounds (`0x125448`, from `0x123E0C`): only for a rider driven by its interface (`Rider+0xAC4`, the cutscenes'): each of the anim's sound events (a list at the clip's `+0xC`: an id, a frame, a voice index 0–3, a volume) at its frame, the id resolved through the character's table (`0x280270`, `Rider+0x6D0`) to a bank and slot, mix 4, at the rider; the four voices at `Rider+0xB08`.
+
 ## The port
 
 `ssx3_ride::sound::BoardSounds` keeps the readings, classes and smoothed values and gives each loop's bank, slot, volume and pitch per tick; `ride_sound.rs` starts and restarts the voices and runs `audio::Spatial` (the 3D update) against the chase camera. Its choices: the sound tick runs with the race at 60 Hz (the game's runs once a frame); the camera space is taken as x right, y down, z ahead (the listener 25 cm above and 1 m ahead of the eye); stereo pan = sin(azimuth), equal power; volume linear to 0.7 at 127; the mix scalar 1; the countdown 3 s (beeps at 3, 2 and 1 s left); a rail's surface 4 (the port's rails carry none); the smoothing per rider; rider 0 is the human and the focus; the crash impacts' generator is the port's (`crash::random`); the tumble loops stop at once.
@@ -81,7 +84,7 @@ Each callback starts from volume 0, pitch 0x40, and ends silent in physics mode 
 - Hear the pitch override in PCSX2 (the voices' `+0xB0` while riding).
 - The library's volume scale and stereo speaker angles.
 - The rails' surface; what the AI interface's `+0x3C` (player index) returns.
-- The other events: slides (`0x29DC18`), the script natives (`0x2971C8`, `0x297678`, `0x29D608`), ambient emitters (`0x2A4BB0`), anim markers (`0x125448`), voice lines (`0x29FCA8` a reaction's, `0x2A0000` leaving a crash); music (`0x28D6B0`, zones `0x2895D0`).
+- The other events: slides (`0x29DC18`), the script natives (`0x2971C8`, `0x297678`, `0x29D608`), ambient emitters (`0x2A4BB0`), voice lines (`0x29FCA8` a reaction's, `0x2A0000` leaving a crash); music (`0x28D6B0`, zones `0x2895D0`).
 
 ## Functions
 
@@ -114,6 +117,8 @@ Each callback starts from volume 0, pitch 0x40, and ends silent in physics mode 
 | `0x2945F8` | `sound_landing` | read | Above. |
 | `0x2986D0` | `sound_wall_hit` | read | Above. |
 | `0x29C148` | `sound_countdown` | read | Above. |
+| `0x29A258` | `sound_grab_tweak` | read | Above. |
+| `0x125448` | `rider_anim_sounds` | read | Above (cutscene riders). |
 | `0x29CC00` | `sound_rider_effect` | read | Above. |
 | `0x296038` | `sound_crash_impact` | read | Above. |
 | `0x296590`, `0x296BA8` | `sound_tumble_slide`, `sound_tumble_roll` | read | Above. |
