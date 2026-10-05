@@ -276,6 +276,7 @@ Contact: `ssx3_ride::collide::from_world` places each instance's collision by it
 | `0x34B768` | `flag_grid` | read | The waves on the grid. |
 | `0x34C130` | `flags_tick` | read | The wind's random walk; each group's tick. |
 | `0x2D18C8` | — | read | The peak (1–3) of where the player is. |
+| `0x306D48` | `native_free_ride` | read | Native 110: 1 outside a race unless the third mode byte is 6 or 9 and a saved-game flag is clear (`0x1E35B8`). |
 | `0x300B50` | `native_group_new` | read | Native 37: the challenge group, if its place is free. |
 | `0x30B650` | `group_new` | read | The one place at `+0x2C0`. |
 | `0x300C78` | `native_group_add` | read | Native 38: up to 20 members. |

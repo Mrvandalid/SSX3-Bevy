@@ -20,7 +20,8 @@
 //! the player who touches it), 12 Flag (its quad waves, [`crate::flag`]),
 //! 16, 25 and 26 (particle emitters, [`crate::particle`]), 97 HaloModifier
 //! (a glow sprite), 27 (rider effects), 77 (a random number), 99 (an option
-//! test), 37 and 38 (the challenge group, hidden in a race), 7 (Boost:
+//! test), 110 (a free-ride test), 37 and 38 (the challenge group, hidden
+//! in a race), 7 (Boost:
 //! pushing riders), 18 (ParentModifier: following another
 //! instance's object), 35 (a spline's rails off or on), 105
 //! and 106 (MultiParticles:
@@ -1666,6 +1667,15 @@ impl Host for Runtime {
             52 => {
                 let has = self.target(args).is_some_and(|id| self.objects.contains_key(&id) || self.debounces.contains_key(&id));
                 return Value::Int(i32::from(has));
+            }
+            // A free-ride test (`0x306D48` → `0x1E35B8`): 1 outside a race
+            // (mode byte `0x535611` clear) unless the third mode byte is 6
+            // or 9, and only while a saved-game flag (`0x147580` with 0) is
+            // clear (no saved game here: clear). Its parameters (two, 0)
+            // aren't read.
+            110 => {
+                let free = self.modes[1] == 0 && !matches!(self.modes[2], 6 | 9);
+                return Value::Int(i32::from(free));
             }
             // RailModifier (`0x2FEEF0` → `0x355900`, `0x35B1D0`; defaults
             // `0x4FB428`): 1 a spline (required), 2 the model object it
