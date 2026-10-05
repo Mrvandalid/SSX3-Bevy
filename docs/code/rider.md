@@ -53,7 +53,7 @@ The object behind each rider (player and AI); the physics record (`docs/tuning/b
 | +0x920, +0x930 | the same for footleft |
 | +0x940, +0x970, +0x9A0 | flags from the model's part list (which accessory slots are filled) |
 | +0x950…+0x9CC | negated bind translations of the head, middlespine and hips, at two moments of setup |
-| +0xAA0 | the `RiderSphereTree` (collision spheres on 10 bones, radius scale 92 × the rider's size) |
+| +0xAA0 | the `RiderSphereTree` (`rider_setup` state 6, `0x3293D8`/`0x329490`): ten collision spheres on the posed bones, by name: `lowerspine` 25 cm, `head` 20, `bicepleft`, `forearmleft`, `bicepright`, `forearmright` 15 each, `thighleft` 25, `shinleft` 20, `thighright` 25, `shinright` 20; the tree's bound 92 × the rider's size. The port has one sphere (35 cm, 90 cm up): its physics has no pose |
 | +0xAA8 | the IK object (set up by `0x374820`) |
 
 ## Functions
