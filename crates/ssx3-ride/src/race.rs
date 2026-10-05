@@ -24,10 +24,10 @@ pub fn ai_air(brain: &mut Brain, board: &Board, tricks: &Tricks) -> TrickInput {
     brain.air_tricks(tricks, board, time_to_land(board))
 }
 
-/// Seconds until the board comes down, as predicted at the takeoff
-/// ([`Board::landing`]), or a long time with no landing found.
+/// Seconds until the board comes down, or until where the landing search
+/// has got (the predictor's `+0x98` − `+0xA0`, as the AI reads it).
 fn time_to_land(board: &Board) -> f32 {
-    board.landing.map_or(10.0, |at| (at - board.air_time).max(0.0))
+    board.predictor.time_left().max(0.0)
 }
 
 pub enum Control {

@@ -47,6 +47,9 @@ pub struct Target {
     pub surface: u16,
     pub tangent: Vec3,
     pub landing: Option<f32>,
+    /// The predictor's time (`+0x64`): the landing's once found, else how
+    /// far its search has got.
+    pub flight_time: f32,
     /// The angle between the landing's normal and the way the rider comes
     /// in (0 straight into it, π/2 grazing).
     pub landing_angle: f32,
@@ -466,7 +469,7 @@ impl Chase {
             }
             if b.countdown == 0 {
                 b.landing_time = start;
-                let span = t.landing.unwrap_or(0.0);
+                let span = t.flight_time;
                 let long = if span < 1.7 { 0.0 } else { ease(((span - 1.7) / 1.1).min(1.0)) };
                 let size = p[2] * long * b.kick;
                 if size > 0.0 {
@@ -1387,7 +1390,7 @@ mod tests {
     }
 
     fn riding(at: Vec3, speed: f32) -> Target {
-        Target { hips: at + Vec3::Z * 90.0, root: at, vel: Vec3::X * speed, forward: Vec3::X, prev_normal: Vec3::Z, mode: Mode::Ground, boost: 0.0, crouch: 0.0, surface: 0, tangent: Vec3::ZERO, landing: None, landing_angle: 0.0, kick: 0.0, launch: Vec3::X }
+        Target { hips: at + Vec3::Z * 90.0, root: at, vel: Vec3::X * speed, forward: Vec3::X, prev_normal: Vec3::Z, mode: Mode::Ground, boost: 0.0, crouch: 0.0, surface: 0, tangent: Vec3::ZERO, landing: None, flight_time: 0.0, landing_angle: 0.0, kick: 0.0, launch: Vec3::X }
     }
 
     fn ride(t: &mut Target, c: &mut Camera, w: &CollisionWorld, ticks: usize) {
@@ -1567,7 +1570,7 @@ mod tests {
         t.prev_normal = Vec3::NEG_X;
         t.launch = Vec3::NEG_X;
         t.kick = 700.0;
-        t.landing = Some(2.5);
+        (t.landing, t.flight_time) = (Some(2.5), 2.5);
         for _ in 0..150 {
             c.step(&t, &w);
         }

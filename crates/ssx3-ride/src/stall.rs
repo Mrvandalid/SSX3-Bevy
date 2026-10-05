@@ -238,7 +238,7 @@ impl Stall {
                     event = Event::Ended;
                     board.grounded = false;
                     board.air_time = 0.0;
-                    board.predict(world, t);
+                    board.predict_ahead(world, t, 8);
                 }
                 let ev = board.ride_step(&Input::default(), world, t, dt);
                 let (_, _, _, frames, marker) = ANIMS[usize::from(self.phase - 1)][usize::from(self.backwards)];

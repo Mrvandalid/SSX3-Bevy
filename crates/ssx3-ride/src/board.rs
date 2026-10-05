@@ -234,6 +234,8 @@ pub struct Board {
     /// The predicted landing's normal, direction and surface
     /// ([`Board::predict`]).
     pub predicted: Option<(Vec3, Vec3, u16)>,
+    /// The landing predictor ([`Predictor`]).
+    pub predictor: Predictor,
     /// The air state's spin adjustment is past 5° (`machine+0x258`; set by
     /// `Tricks`): the turn toward the landing leaves the forward alone.
     pub air_spinning: bool,
@@ -245,6 +247,131 @@ pub struct Board {
     /// The race line's direction here (`Rider+0x4CC`, an angle in the game),
     /// which the skating push needs; set by the race each step.
     pub line_dir: Option<Vec3>,
+}
+
+/// The landing predictor (the AirPredictor at `Rider+0x788`): from the
+/// takeoff it flies the flight ahead in stretches, each tested against the
+/// world with one straight segment, a little more each tick, until it meets
+/// ground the rider comes down on.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Predictor {
+    /// `+0xAC`: 0 searching, 1 found, 2 searching again (past 60 s), 3 none.
+    pub status: u8,
+    /// The search's flight (`+0x50`, `+0x60`) and its time (`+0x98`; the
+    /// landing's once found), and the time now (`+0xA0`), both from the
+    /// start.
+    pos: Vec3,
+    vel: Vec3,
+    pub time: f32,
+    pub now: f32,
+    /// The landing: the point (`+0x00`), the velocity coming in (`+0x10`),
+    /// the normal (`+0x20`) and the surface (`+0x90`).
+    pub point: Vec3,
+    pub dir: Vec3,
+    pub normal: Vec3,
+    pub surface: u16,
+}
+
+/// A step of the flight (`air_substep`, `0x1139A0`, 1/60 s): the position
+/// takes the velocity, which loses 1/300 of its horizontal part and gains
+/// gravity (weaker while rising), held to the speed cap; its speed.
+fn flight_substep(pos: &mut Vec3, vel: &mut Vec3, t: &Tuning) -> f32 {
+    *pos += *vel / 60.0;
+    let g = if vel.z > 0.0 { t.gravity_rise } else { t.gravity_fall };
+    *vel += Vec3::new(-vel.x * t.air_drag, -vel.y * t.air_drag, -g) / 60.0;
+    let speed = vel.length();
+    if speed > t.speed_cap {
+        *vel *= t.speed_cap / speed;
+        return t.speed_cap;
+    }
+    speed
+}
+
+impl Predictor {
+    /// Started (`0x1135B8`: `0x113198` clears it, `0x113618` sets the
+    /// search going from here).
+    pub fn start(pos: Vec3, vel: Vec3) -> Self {
+        Predictor { pos, vel, normal: Vec3::Z, ..Predictor::default() }
+    }
+
+    /// The search again from here (`0x113618`): searching, its time now.
+    fn restart(&mut self, pos: Vec3, vel: Vec3) {
+        (self.status, self.pos, self.vel, self.time) = (0, pos, vel, self.now);
+    }
+
+    /// A stretch of the search (`0x113200`): the flight in 1/60 s steps
+    /// until its velocity has turned more than 8.1° (cos 0.99) or past 81
+    /// steps (270,000 / the speed cap), then one segment from the end back
+    /// to the start, 2% longer at each end: the hit nearest the end, met
+    /// moving into it, is the landing, its time backed off by the hit's
+    /// share of the stretch and its velocity between the two ends.
+    fn search(&mut self, world: &CollisionWorld, t: &Tuning) {
+        let (start, v_start) = (self.pos, self.vel);
+        let dir0 = v_start.normalize_or_zero();
+        let budget = 270_000.0 / t.speed_cap;
+        let mut steps = 0.0;
+        loop {
+            steps += 1.0;
+            self.time += 1.0 / 60.0;
+            let speed = flight_substep(&mut self.pos, &mut self.vel, t);
+            if steps > budget || dir0.dot(self.vel) < speed * 0.99 {
+                break;
+            }
+        }
+        let d = (self.pos - start) * 0.02;
+        let (from, to) = (self.pos + d, start - d);
+        let len = from.distance(to);
+        if len <= 0.0 {
+            return;
+        }
+        // The port's patches have no consistent facing, so the normal is
+        // taken on the side the stretch comes from (the ray runs back
+        // toward it) and a surface met from behind isn't told apart.
+        if let Some(hit) = world.raycast(from, (to - from) / len, len) {
+            let normal = -hit.normal;
+            if d.dot(normal) < 0.0 {
+                let f = hit.t / len;
+                self.point = hit.point;
+                self.time -= steps * f / 60.0;
+                self.dir = v_start * f + self.vel * (1.0 - f);
+                (self.status, self.normal, self.surface) = if self.status == 2 { (3, Vec3::Z, 0xD) } else { (1, normal, world.tris[hit.tri as usize].surface) };
+            }
+        }
+    }
+
+    /// The search's part of a tick in the air (`air_predictor_step`,
+    /// `0x113648`), from the rider's flight at `pos`, `vel`: past 60 s of
+    /// search it starts again once (the second time, nothing); a landing
+    /// passed 0.2 s ago without touching down is searched for again; while
+    /// searching, a stretch, and more until the search is a tick ahead.
+    pub fn step(&mut self, dt: f32, world: &CollisionWorld, t: &Tuning, pos: Vec3, vel: Vec3) {
+        if self.time > 60.0 {
+            if self.status == 2 {
+                (self.status, self.point, self.dir, self.normal, self.surface) = (3, Vec3::ZERO, Vec3::X, Vec3::Z, 0xD);
+            } else {
+                self.restart(pos, vel);
+                self.status = 2;
+            }
+        } else {
+            if self.status == 1 && self.time - self.now < -0.2 {
+                self.restart(pos, vel);
+            }
+            if matches!(self.status, 0 | 2) {
+                let s = self.status;
+                self.search(world, t);
+                while self.status == s && self.time < self.now + dt {
+                    self.search(world, t);
+                }
+            }
+        }
+        self.now += dt;
+    }
+
+    /// The time to the landing, or to how far the search has got
+    /// (`+0x98` − `+0xA0`; what the AI and the camera read).
+    pub fn time_left(&self) -> f32 {
+        self.time - self.now
+    }
 }
 
 /// A reset to the path (state 9, its object at `machine+0x350`): the kind
@@ -411,6 +538,7 @@ impl Board {
             stall: None,
             falling: false,
             predicted: None,
+            predictor: Predictor::default(),
             air_spinning: false,
             grabbing: false,
             line_dir: None,
@@ -430,43 +558,30 @@ impl Board {
         self.vel.length()
     }
 
-    /// When the flight from here comes down (s), as the game's air predictor
-    /// finds it (`air_predictor_step`, `docs/code/physics.md`): the same
-    /// 1/60 s steps as the flight, searched for the first that meets the
-    /// world after the first few, for up to 10 s.
-    pub fn predict_landing(&self, world: &CollisionWorld, t: &Tuning) -> Option<f32> {
-        self.predict_flight(world, t).map(|(at, ..)| at)
+    /// The landing predictor started from here (`0x1135B8`: at every
+    /// takeoff and change of physics mode), nothing searched yet.
+    pub fn predict(&mut self) {
+        self.predictor = Predictor::start(self.pos, self.vel);
+        self.sync_prediction();
     }
 
-    /// The flight stepped until it meets the world: in how long, the
-    /// normal there, the velocity then, and the surface.
-    fn predict_flight(&self, world: &CollisionWorld, t: &Tuning) -> Option<(f32, Vec3, Vec3, u16)> {
-        let dt = 1.0 / 60.0;
-        let (mut p, mut v) = (self.pos, self.vel);
-        for step in 1..=600 {
-            let g = if v.z > 0.0 { t.gravity_rise } else { t.gravity_fall };
-            let next = p + v * dt;
-            let was = v;
-            v += Vec3::new(-v.x * t.air_drag, -v.y * t.air_drag, -g) * dt;
-            let d = next - p;
-            let len = d.length();
-            if step > 3
-                && len > 0.0
-                && let Some(hit) = world.raycast(p, d / len, len)
-            {
-                return Some((step as f32 * dt, hit.normal, was, world.tris[hit.tri as usize].surface));
+    /// As [`Board::predict`], then up to `searches` stretches searched at
+    /// once (`0x139548`, the drop from a stall spot: 8).
+    pub fn predict_ahead(&mut self, world: &CollisionWorld, t: &Tuning, searches: usize) {
+        self.predict();
+        for _ in 0..searches {
+            if self.predictor.status != 0 {
+                break;
             }
-            p = next;
+            self.predictor.search(world, t);
         }
-        None
+        self.sync_prediction();
     }
 
-    /// Predicts the landing from here (`air_predictor`): the air time it
-    /// comes at, and its normal, direction and surface.
-    pub fn predict(&mut self, world: &CollisionWorld, t: &Tuning) {
-        let flight = self.predict_flight(world, t);
-        self.landing = flight.map(|(at, ..)| self.air_time + at);
-        self.predicted = flight.map(|(_, n, v, s)| (n, v, s));
+    /// The landing as found: its air time, normal, direction and surface.
+    fn sync_prediction(&mut self) {
+        let p = &self.predictor;
+        (self.landing, self.predicted) = if p.status == 1 { (Some(p.time), Some((p.normal, p.dir, p.surface))) } else { (None, None) };
     }
 
     /// Turning toward the landing (`ride_air_step` step 4, `air_orient`,
@@ -478,8 +593,8 @@ impl Board {
     /// 5°) only the up.
     fn orient_to_landing(&mut self, dt: f32) {
         const CAP: f32 = 6.632_252;
-        let (Some(at), Some((n, d, _))) = (self.landing, self.predicted) else { return };
-        let left = at - self.air_time;
+        let (Some(_), Some((n, d, _))) = (self.landing, self.predicted) else { return };
+        let left = self.predictor.time_left();
         if left <= 0.0 {
             return;
         }
@@ -672,7 +787,7 @@ impl Board {
                 self.reset = None;
                 (self.falling, self.grounded) = (true, false);
                 (ev.reset_over, ev.launched) = (true, true);
-                self.predict(world, t);
+                self.predict();
             } else {
                 self.reset = Some(r);
             }
@@ -763,7 +878,7 @@ impl Board {
             if self.grounded {
                 self.touch_ground();
             } else {
-                self.predict(world, t);
+                self.predict();
             }
         }
         ev
@@ -838,7 +953,6 @@ impl Board {
             let start = self.pos;
             let moved = self.vel;
             self.vel += Vec3::new(-self.vel.x * t.air_drag, -self.vel.y * t.air_drag, -g) * dt;
-            self.orient_to_landing(dt);
             let target = self.walls(world, start + moved * dt, t, &mut ev);
             self.pos = target;
             let before = self.vel;
@@ -1104,6 +1218,11 @@ impl Board {
             let start = self.pos;
             let moved = self.vel;
             self.vel += Vec3::new(-self.vel.x * t.air_drag, -self.vel.y * t.air_drag, -g) * dt;
+            // The landing searched a little further (`air_predictor_step`),
+            // then the turn toward it (step 4).
+            self.predictor.step(dt, world, t, start, moved);
+            self.sync_prediction();
+            self.orient_to_landing(dt);
             let target = self.walls(world, start + moved * dt, t, &mut ev);
             self.pos = target;
             if self.lock <= 0.0 {
@@ -1122,7 +1241,7 @@ impl Board {
             self.ground_time = 0.0;
         }
         if (ev.jumped || ev.launched) && !self.grounded {
-            self.predict(world, t);
+            self.predict();
         }
         let speed = self.vel.length();
         if speed > t.speed_cap {
@@ -1689,9 +1808,21 @@ mod tests {
                 assert_eq!(b.reset.map(|r| r.kind), Some(2));
             }
         }
+        // Falling, the landing not searched yet (time left 0); found a
+        // stretch at a time within a few ticks, about 0.46 s in.
         assert!(b.reset.is_none() && b.falling && !b.grounded);
-        let landing = b.landing.expect("a landing predicted");
-        assert!((landing - (400.0 / t.gravity_fall).sqrt()).abs() < 0.1, "{landing}");
+        assert_eq!((b.predictor.status, b.predictor.time_left()), (0, 0.0));
+        let mut found = None;
+        for tick in 1..=15 {
+            b.step(&Input::default(), &w, &t, DT);
+            if let Some(at) = b.landing {
+                found = Some((tick, at));
+                break;
+            }
+        }
+        let (tick, at) = found.expect("a landing predicted");
+        assert!(tick > 1, "{tick}");
+        assert!((at - (400.0 / t.gravity_fall).sqrt()).abs() < 0.05, "{at}");
     }
 
     #[test]
@@ -1750,20 +1881,24 @@ mod tests {
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
         let n = Vec3::new(s, 0.0, c);
         (b.pos, b.heading, b.normal, b.vel, b.grounded) = (n * 20.0, up_slope, n, up_slope * 900.0 + n * 450.0, false);
-        b.predict(&w, &t);
-        assert!(b.predicted.is_some() && !b.wall_turn_check(), "rising fast up the wall: no turn yet");
-        let mut turned_at = None;
+        b.predict();
+        let (mut found_at, mut turned_at) = (None, None);
         for i in 0..120 {
             b.ride_step(&Input::default(), &w, &t, DT);
             if b.grounded {
                 break;
+            }
+            if b.predicted.is_some() && found_at.is_none() {
+                found_at = Some(i);
             }
             if b.wall_turn_check() {
                 turned_at = Some(i);
                 break;
             }
         }
-        assert!(turned_at.is_some(), "near the top, falling back: the turn");
+        // The landing back on the wall is found as the search gets there,
+        // and the turn comes once the rider falls back.
+        assert!(found_at.is_some_and(|f| turned_at.is_some_and(|t| f <= t)), "{found_at:?} {turned_at:?}");
     }
 
     #[test]
