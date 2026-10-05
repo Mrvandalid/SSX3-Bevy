@@ -78,12 +78,20 @@ pub struct RideSounds {
     wall: Option<Playing>,
     /// The race clock last tick (none before the first).
     clock: Option<f32>,
+    /// The boost loop once started (`+0x59E0`; the count of boosts
+    /// `+0x59E4` matters only as none or some), the boost button last
+    /// tick, your trick level's timer last tick, and sounds waiting on a
+    /// timer (seconds left).
+    boost_loop: Option<Voice>,
+    held: bool,
+    level_timer: f32,
+    delayed: Vec<(f32, OneShot)>,
 }
 
 /// A sound with no position (no 3D update): at its volume, centred, at
 /// its own rate.
-fn flat(audio: &mut Audio, s: OneShot) {
-    audio.play(s.bank, usize::from(s.slot), s.volume as f32 / 127.0 * LEVEL, 0.0, 1.0);
+fn flat(audio: &mut Audio, s: OneShot) -> Option<Voice> {
+    audio.play(s.bank, usize::from(s.slot), s.volume as f32 / 127.0 * LEVEL, 0.0, 1.0)
 }
 
 fn one_shot(slot: &mut Option<Playing>, audio: &mut Audio, s: OneShot, rider: usize) {
@@ -104,7 +112,12 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
         for r in rs.riders.iter_mut() {
             r.loops.iter_mut().flatten().for_each(Playing::stop);
         }
-        // `board_sound_start` for everyone (`0x292700`): you are rider 0.
+        // The race's sounds reset (`0x292870` stops the boost loop too),
+        // then `board_sound_start` for everyone (`0x292700`): you are rider 0.
+        if let Some(v) = rs.boost_loop.take() {
+            v.stop();
+        }
+        rs.delayed.clear();
         rs.riders = racers.iter().enumerate().map(|(k, r)| RiderSounds { logic: BoardSounds::start(&r.board, k == 0), loops: Vec::new(), impact: 0.0 }).collect();
     }
     // The countdown: a beep as it begins and at each whole second left,
@@ -123,6 +136,33 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
         flat(&mut audio, sound::go());
     }
     rs.clock = Some(clock);
+    // Your boost (`rider_boost`'s sounds) and trick level.
+    if let (Some(before), Some(you)) = (ride.prev.first(), racers.first()) {
+        let held = ride.last_input.boost;
+        let pressed = held && !rs.held;
+        rs.held = held;
+        if before.boost == 0.0 && you.board.boost > 0.0 {
+            if rs.boost_loop.is_none() {
+                rs.boost_loop = flat(&mut audio, sound::boost_loop());
+            }
+            if pressed {
+                flat(&mut audio, sound::boost_press());
+            }
+        } else if pressed && you.board.boost == 0.0 && you.tricks.meter <= 0.0 {
+            flat(&mut audio, sound::boost_empty());
+        }
+        if rs.level_timer <= 0.0 && you.tricks.level_timer > 0.0 && !you.board.finished {
+            rs.delayed.push((sound::LEVEL_DELAY, sound::level_up()));
+        }
+        rs.level_timer = you.tricks.level_timer;
+    }
+    rs.delayed.retain_mut(|(t, s)| {
+        *t -= sim::DT;
+        if *t <= 0.0 {
+            flat(&mut audio, *s);
+        }
+        *t > 0.0
+    });
     // The step's events, as the game's states raise them.
     for &(k, e) in &ride.last.steps {
         let (Some(before), Some(r)) = (ride.prev.get(k), racers.get(k)) else { continue };

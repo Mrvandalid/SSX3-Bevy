@@ -378,8 +378,10 @@ pub struct Ride {
     location: u8,
     /// Every racer's board one step ago, for drawing between steps.
     pub(crate) prev: Vec<Board>,
-    /// The last step's events (for the sounds, `crate::ride_sound`).
+    /// The last step's events and your input to it (for the sounds,
+    /// `crate::ride_sound`).
     pub(crate) last: RaceEvents,
+    pub(crate) last_input: Input,
     /// The drawn up vector per racer (Bevy space), eased so triangle edges don't jitter the riders.
     ups: Vec<Vec3>,
     /// The game's AI drives your rider while on (T, `--auto`).
@@ -531,6 +533,7 @@ pub fn setup(
     commands.insert_resource(Ride {
         prev: race.racers.iter().map(|r| r.board.clone()).collect(),
         last: RaceEvents::default(),
+        last_input: Input::default(),
         ups: race.racers.iter().map(|r| dir_to_bevy(r.board.normal)).collect(),
         world,
         race,
@@ -764,6 +767,7 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, scripts: Option<ResMut
         let _ = writeln!(f, "{}", sample.csv());
     }
     ride.last = ev;
+    ride.last_input = input;
 }
 
 fn toggles(mut commands: Commands, keys: Res<ButtonInput<KeyCode>>, ride: Option<ResMut<Ride>>, cams: Query<(Entity, &Transform, Has<ChaseCam>), With<Camera3d>>) {

@@ -62,6 +62,9 @@ Each callback starts from volume 0, pitch 0x40, and ends silent in physics mode 
 - **Countdown** (`0x29C148(count)`, no position, skipped for a second viewport): MAIN 78 at the default volume, mix 5; as the countdown begins (`0x2349A8`, count 3) and from the per-tick countdown (`0x234B40`) whenever the timer's ticks left (`[gp−0x4A8] +0xC +0x1C`) are a multiple of 60 (count = ticks / 60). Count 3 and count 1 also cue the music (`0x2B3A70`; `0x28D1B0`, `0x28CCC0`, `0x2B3798`).
 - **Go** (`0x29C4D8`, when the timer runs out and the gates open): MAIN 94 at 127, mix 9, no position; it also starts the race's music and crowd (`0x28DC30`, `0x2A2E98` or `0x2A3128`…, `0x295678`).
 
+- **Boost** (`0x298AB8(sound, rider, pressed)`, from `rider_boost` as a boost begins: held, meter left, no boost yet): the human rider only, no position, mix 9. First it cancels the timers of record `0x4A3040` (`0x2ADB08`; its callback `0x298AB0` just returns 1). The first boost of the race (`+0x59E4` = 0) starts MAIN 122, a loop (21,140–91,027 of 107,464 samples) kept at `+0x59E0`, which only the race's sound resets stop (`0x292870`, `0x286ED8`); `BoostPressed` (pad bit 16) adds MAIN 74; `+0x59E4` counts up. **Pressed with the meter empty** (`0x299090`): MAIN 108, the same way.
+- **Trick level** (`0x299360`, from the rider's messages `0x117FE0` as the level timer `+0x2F0` starts): the human rider, before the finish (`Rider+0x470` < 0): a timer (`0x2AD9C8`) plays MAIN 107 at 127, mix 9, 400 later (ms, taken); a crowd cue by the level (`0x2A3928`: 16 at level 10, 4 below 5, else 8); the `0x4A3040` timers cancelled, and with no boost yet this race one set for 3000 (it does nothing when it fires).
+
 ## The port
 
 `ssx3_ride::sound::BoardSounds` keeps the readings, classes and smoothed values and gives each loop's bank, slot, volume and pitch per tick; `ride_sound.rs` starts and restarts the voices and runs `audio::Spatial` (the 3D update) against the chase camera. Its choices: the sound tick runs with the race at 60 Hz (the game's runs once a frame); the camera space is taken as x right, y down, z ahead (the listener 25 cm above and 1 m ahead of the eye); stereo pan = sin(azimuth), equal power; volume linear to 0.7 at 127; the mix scalar 1; the countdown 3 s (beeps at 3, 2 and 1 s left); a rail's surface 4 (the port's rails carry none); the smoothing per rider; rider 0 is the human and the focus.
@@ -71,7 +74,7 @@ Each callback starts from volume 0, pitch 0x40, and ends silent in physics mode 
 - Hear the pitch override in PCSX2 (the voices' `+0xB0` while riding).
 - The library's volume scale and stereo speaker angles.
 - The rails' surface; what the AI interface's `+0x3C` (player index) returns.
-- The other events: boost (`0x298AB8`), crashes (`0x2945F8`'s crash caller, `0x296038`, `0x296590`, `0x296BA8`, `0x29E2B8`, `0x29E698`), slides (`0x29DC18`), the script natives (`0x2971C8`, `0x297678`, `0x29D608`), rider effects (`0x29CC00`), ambient emitters (`0x2A4BB0`), anim markers (`0x125448`), voice lines (`0x29FCA8` a reaction's, `0x2A0000` leaving a crash); music (`0x28D6B0`, zones `0x2895D0`).
+- The other events: crashes (`0x2945F8`'s crash caller, `0x296038`, `0x296590`, `0x296BA8`, `0x29E2B8`, `0x29E698`), slides (`0x29DC18`), the script natives (`0x2971C8`, `0x297678`, `0x29D608`), rider effects (`0x29CC00`), ambient emitters (`0x2A4BB0`), anim markers (`0x125448`), voice lines (`0x29FCA8` a reaction's, `0x2A0000` leaving a crash); music (`0x28D6B0`, zones `0x2895D0`).
 
 ## Functions
 
@@ -104,6 +107,12 @@ Each callback starts from volume 0, pitch 0x40, and ends silent in physics mode 
 | `0x2945F8` | `sound_landing` | read | Above. |
 | `0x2986D0` | `sound_wall_hit` | read | Above. |
 | `0x29C148` | `sound_countdown` | read | Above. |
+| `0x298AB8` | `sound_boost` | read | Above. |
+| `0x299090` | `sound_boost_empty` | read | Above. |
+| `0x299360` | `sound_trick_level` | read | Above. |
+| `0x2ADB08` | `timer_cancel` | read | Cancels the voice manager's timers (0x30 of 0x2C bytes at `+0x98`) with a given callback record. |
+| `0x2AD9C8` | `timer_sound` | skim | A timer that plays a sound later: (delay, record, mix, bank, slot, volume, …). |
+| `0x292870` | `sounds_stop_all` | read | Stops the board loops by callback record, cancels the boost timers, stops the boost loop. |
 | `0x29C4D8` | `sound_go` | read | Above. |
 | `0x234B40` | `race_countdown_tick` | read | Beeps on whole seconds; at 0 the gates open. |
 | `0x2A9078` | — | read | The parameter stack's constructor: the per-depth arrays, the defaults from `0x3B9B70`. |

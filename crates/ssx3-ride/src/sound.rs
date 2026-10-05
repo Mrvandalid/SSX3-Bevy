@@ -398,6 +398,37 @@ pub fn go() -> OneShot {
     OneShot { bank: bank::MAIN, slot: 94, volume: 127, falloff: 0.0, cutoff: 0.0 }
 }
 
+/// The boost (`0x298AB8`, from `rider_boost` as a boost begins: the button
+/// held, meter left, no boost yet), yours alone, no position, mix 9: the
+/// first of the race starts MAIN 122, a loop nothing stops until the race's
+/// sounds are reset (the sound object's `+0x59E4` counts the boosts,
+/// `+0x59E0` holds the voice); a boost begun by the press itself
+/// (`BoostPressed`) adds MAIN 74.
+pub fn boost_loop() -> OneShot {
+    OneShot { bank: bank::MAIN, slot: 122, volume: 127, falloff: 0.0, cutoff: 0.0 }
+}
+
+pub fn boost_press() -> OneShot {
+    OneShot { bank: bank::MAIN, slot: 74, volume: 127, falloff: 0.0, cutoff: 0.0 }
+}
+
+/// Boost pressed with the meter empty (`0x299090`, from `rider_boost`):
+/// MAIN 108, yours alone, no position, mix 9.
+pub fn boost_empty() -> OneShot {
+    OneShot { bank: bank::MAIN, slot: 108, volume: 127, falloff: 0.0, cutoff: 0.0 }
+}
+
+/// A trick level reached (`0x299360`, from the rider's message 9 as the
+/// level's timer starts; yours, before the finish): MAIN 107 at 127, mix
+/// 9, no position, played [`LEVEL_DELAY`] s later (a timer, `0x2AD9C8`;
+/// the delay taken as milliseconds); also a crowd cue by the level
+/// (`0x2A3928`: 16 at level 10, 4 below 5, else 8).
+pub fn level_up() -> OneShot {
+    OneShot { bank: bank::MAIN, slot: 107, volume: 127, falloff: 0.0, cutoff: 0.0 }
+}
+
+pub const LEVEL_DELAY: f32 = 0.4;
+
 /// The board loops' 3D distances (`0x2A96B0(100, −1)`).
 pub const LOOP_DISTANCE: f32 = 100.0;
 
