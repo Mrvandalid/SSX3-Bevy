@@ -783,6 +783,11 @@ pub struct Runtime {
     /// instance. They're ticked with the world's collision
     /// (`ssx3_ride::scripted`).
     pub rollers: HashMap<u32, crate::roller::Roller>,
+    /// The slides (natives 93, 94, 96) and the instances following their
+    /// pieces (native 95), each with its matrix now (the instance's own
+    /// until its piece moves it).
+    pub slides: crate::slide::Slides,
+    pub slide_followers: HashMap<u32, Mat4>,
     /// The DynamicParticleModifiers' emitters, by instance (native 26).
     pub dynamic_emitters: Vec<(u32, crate::particle::DynamicEmitter)>,
     /// The particle emitters, by instance.
@@ -859,6 +864,7 @@ impl Runtime {
             })
             .collect();
         let mut rt = Runtime::new(location, scripts, instances, splines);
+        rt.slides = crate::slide::Slides::new(w.avalanche.get(&location).cloned().unwrap_or_default());
         rt.anim_models = anim_models;
         rt.modes = modes;
         rt.start();
@@ -894,6 +900,8 @@ impl Runtime {
             emitters: Vec::new(),
             dynamic_emitters: Vec::new(),
             rollers: HashMap::new(),
+            slides: crate::slide::Slides::default(),
+            slide_followers: HashMap::new(),
             group: None,
             multi: Default::default(),
             crowds: crate::crowd::Crowds::new(0x5EED_C0DE),
@@ -1013,6 +1021,16 @@ impl Runtime {
         for (_, h) in &mut self.halos {
             h.tick();
         }
+        // The slides, then the instances following their pieces (native
+        // 95's modifier, `0x3572E8`); an ended piece's object goes.
+        for id in self.slides.tick() {
+            self.release(id);
+        }
+        for (id, m) in &mut self.slide_followers {
+            if let Some(now) = self.slides.matrix(*id) {
+                *m = now;
+            }
+        }
         self.emitters.retain(|(_, e)| !e.done());
         self.cooldowns.retain(|_, t| {
             *t -= 1;
@@ -1083,7 +1101,7 @@ impl Runtime {
     /// The instances the scripts move: animated, or on a spline, and those
     /// following one (native 18).
     pub fn moving(&self) -> impl Iterator<Item = u32> + '_ {
-        let mut ids: Vec<u32> = self.anims.keys().chain(self.teeters.keys()).chain(self.spline_movers.keys()).chain(self.splines_moving.keys()).chain(self.magnets.keys()).chain(self.rollers.keys()).copied().collect();
+        let mut ids: Vec<u32> = self.anims.keys().chain(self.teeters.keys()).chain(self.spline_movers.keys()).chain(self.splines_moving.keys()).chain(self.magnets.keys()).chain(self.rollers.keys()).chain(self.slide_followers.keys()).copied().collect();
         for _ in 0..FOLLOW_DEPTH {
             let more: Vec<u32> = self.followers.iter().filter(|(f, (p, ..))| ids.contains(p) && !ids.contains(f)).map(|(f, _)| *f).collect();
             if more.is_empty() {
@@ -1131,6 +1149,8 @@ impl Runtime {
         let scale = Mat4::from_scale(Vec3::splat(info.scale));
         let base = if let Some(r) = self.rollers.get(&id) {
             r.matrix()
+        } else if let Some(m) = self.slide_followers.get(&id) {
+            *m
         } else if let Some(m) = self.spline_matrix(id) {
             Mat4::from_cols_array_2d(&m) * scale
         } else if let Some(m) = self.copies(id).and_then(|c| c.first().copied()) {
@@ -1238,6 +1258,7 @@ impl Runtime {
         self.dynamic_emitters.retain(|(i, _)| *i != id);
         self.halos.retain(|(i, _)| *i != id);
         self.rollers.remove(&id);
+        self.slide_followers.remove(&id);
     }
 
     /// An instance's model.
@@ -1425,6 +1446,21 @@ fn f(p: &[Value], k: usize) -> f32 {
 
 fn i(p: &[Value], k: usize) -> i32 {
     p.get(k).and_then(Value::as_int).unwrap_or(0)
+}
+
+/// A slide member's size from its box (`slide_add`): its smallest side ×
+/// 0.2 (`[gp−0x3CD0]`, `[gp−0x3CCC]`, `[gp−0x3CC8]` for x, y, z).
+const SLIDE_SIZE: [f32; 3] = [0.2; 3];
+
+fn slide_size(lo: Vec3, hi: Vec3) -> f32 {
+    let (x, y, z) = ((hi.x - lo.x).abs(), (hi.y - lo.y).abs(), (hi.z - lo.z).abs());
+    if x < y && x < z {
+        x * SLIDE_SIZE[0]
+    } else if y <= x && y < z {
+        y * SLIDE_SIZE[1]
+    } else {
+        z * SLIDE_SIZE[2]
+    }
 }
 
 impl Host for Runtime {
@@ -2192,6 +2228,68 @@ impl Host for Runtime {
                     let mut body = crate::roller::Roller::new(m, mass.com, mass.inverse, mass.last_radius, f(&p, 1));
                     body.kick(&self.touch);
                     self.rollers.insert(id, body);
+                }
+            }
+            // A slide group (`native_slide_group` `0x3056C8`; defaults
+            // `0x4FB790`): 0 the group, 1–8 instances, 9–16 their modes,
+            // 17–24 the paths' lengths (10 s), 25–32 the fades in (0), 33–40
+            // the fades out (3 s), 41–48 the speeds (1).
+            93 => {
+                let mut defaults = vec![Value::Int(0)];
+                defaults.extend(std::iter::repeat_n(Value::Int(-1), 8));
+                defaults.extend(std::iter::repeat_n(Value::Int(0), 8));
+                for v in [10.0, 0.0, 3.0, 1.0] {
+                    defaults.extend(std::iter::repeat_n(Value::Float(v), 8));
+                }
+                let p = params(&defaults, args);
+                for k in 0..8 {
+                    let v = i(&p, 1 + k);
+                    if v == -1 {
+                        continue;
+                    }
+                    let (loc, id) = object_id(v as u32);
+                    let Some(&n) = self.index.get(&id).filter(|_| loc == self.location) else { continue };
+                    let (lo, hi) = self.instances[n].bounds;
+                    let size = slide_size(lo, hi);
+                    self.slides.add(i(&p, 0), id, [f(&p, 17 + k), f(&p, 25 + k), f(&p, 33 + k)], f(&p, 41 + k), size, i(&p, 9 + k));
+                }
+            }
+            // Starts a slide group (`0x3059B0` → `slide_start` `0x2D94D0`):
+            // parameter 0 the group, if the location has paths.
+            94 => {
+                let p = params(&[Value::Int(0)], args);
+                if self.slides.has_data() {
+                    let places: HashMap<u32, Vec3> = self.instances.iter().map(|x| (x.id, Vec3::new(x.matrix[3][0], x.matrix[3][1], x.matrix[3][2]))).collect();
+                    self.slides.start(i(&p, 0), |id| places.get(&id).copied().unwrap_or(Vec3::ZERO));
+                }
+            }
+            // An instance follows its slide piece (`0x305AB8` → `0x355540` →
+            // `0x357218`, vtable `0x48ECA8`): on an object that takes
+            // modifiers, if the location has paths; it keeps the instance's
+            // matrix until a piece moves it.
+            95 => {
+                if let Some(id) = self.target(args)
+                    && self.modifiable(id)
+                    && self.slides.has_data()
+                    && let Some(m) = self.instance_matrix(id)
+                {
+                    self.slide_followers.insert(id, m);
+                }
+            }
+            // A slide piece's dust (`native_slide_particles` `0x305C68`;
+            // defaults `0x4FB858`, as native 16's): word 54 the instance.
+            96 => {
+                let mut w = crate::particle::default_words();
+                for a in args {
+                    if let (Some(slot), Some(v)) = (w.get_mut(usize::from(a.tag)), a.value.as_float()) {
+                        *slot = v;
+                    }
+                }
+                if w[54] != -1.0 {
+                    let (loc, id) = object_id(w[54] as i32 as u32);
+                    if loc == self.location {
+                        self.slides.set_particles(id, crate::particle::ParticleParams::from_words(&w));
+                    }
                 }
             }
             // Sounds: nothing yet.

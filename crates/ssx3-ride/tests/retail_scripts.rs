@@ -392,3 +392,48 @@ fn crash_bags_are_knocked_and_roll_to_rest() {
     scripts.touch_with(src, 0, true, touch);
     assert_eq!(scripts.runtimes[&5].rollers[&bag.1], before);
 }
+
+/// The avalanches (natives 93–96): location 6's precomputed paths bind to
+/// its slide groups byte for byte, each path starting at its member's
+/// place. Touching the trigger `ava2Trig` starts groups 12 and 14: their 24
+/// pieces slide down the mountain, shrink as they fade out, and end.
+#[test]
+fn avalanches_slide_down_and_end() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/DATA/WORLDS/BAM.BIG/data/worlds/bam");
+    let Ok(ssb) = std::fs::read(dir.with_extension("ssb")) else {
+        eprintln!("no extracted world: skipped");
+        return;
+    };
+    let names = Names::parse(&std::fs::read(dir.with_extension("psm")).unwrap(), &std::fs::read(dir.with_extension("phm")).unwrap()).unwrap();
+    let ids = names.by_name(ssx3_formats::world::names::list::INSTANCES);
+    let w = World::load(&ssb, |l| l == 6).unwrap();
+    let mut scripts = Scripts::new(&w, |l| l == 6);
+    let everywhere: Vec<glam::Vec3> = w.instances.iter().map(|(_, i)| glam::Vec3::new(i.matrix[3][0], i.matrix[3][1], i.matrix[3][2])).collect();
+    scripts.step(&everywhere, None);
+    let rt = scripts.runtimes.get_mut(&6).unwrap();
+    assert!(rt.slides.bind());
+    assert_eq!((rt.slides.groups.len(), rt.slides.groups.iter().map(|g| g.entries.len()).sum::<usize>()), (5, 46));
+    for e in rt.slides.groups.iter().flat_map(|g| &g.entries) {
+        let p = rt.instance_place(e.instance).unwrap();
+        assert!(e.start.distance(p) < 1.0, "{} starts at {:?}, placed at {p:?}", e.instance, e.start);
+    }
+    let trigger = ids["mdl_ABC1_ava2Trig_1000"];
+    scripts.touch(collide::Source { instance: trigger, part: 0, block: None });
+    let rt = &scripts.runtimes[&6];
+    let groups: Vec<i32> = rt.slides.slots.iter().map(|s| rt.slides.groups[s.group].id).collect();
+    assert_eq!((groups, rt.slide_followers.len()), (vec![12, 14], 24));
+    let start: Vec<(u32, glam::Vec3)> = rt.slide_followers.iter().map(|(id, m)| (*id, m.w_axis.truncate())).collect();
+    for _ in 0..400 {
+        scripts.step(&everywhere, None);
+    }
+    let rt = &scripts.runtimes[&6];
+    let drop = start.iter().map(|(id, p)| p.z - rt.slide_followers[id].w_axis.z).fold(f32::MIN, f32::max);
+    assert!(drop > 2000.0, "the debris came down {drop} cm");
+    let mut ticks = 400;
+    while !scripts.runtimes[&6].slides.slots.is_empty() && ticks < 2000 {
+        scripts.step(&everywhere, None);
+        ticks += 1;
+    }
+    let rt = &scripts.runtimes[&6];
+    assert!(rt.slides.slots.is_empty() && rt.slide_followers.is_empty(), "ended after {ticks} ticks");
+}

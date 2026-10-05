@@ -1192,6 +1192,12 @@ fn apply_scripts(
             *t = Transform::from_matrix(axes * r.matrix() * Mat4::from_scale(Vec3::splat(inst.scale)) * axes_inv);
             continue;
         }
+        // Following its slide piece (native 95): the instance's matrix until
+        // the piece moves it, then the piece's.
+        if let Some(m) = scripts.scripts.runtimes.get(&inst.location).and_then(|rt| rt.slide_followers.get(&inst.id)) {
+            *t = Transform::from_matrix(axes * *m * axes_inv);
+            continue;
+        }
         // Following a moving instance's object (native 18).
         if let Some(m) = scripts.scripts.runtimes.get(&inst.location).and_then(|rt| rt.follower_matrix(inst.id)) {
             *t = Transform::from_matrix(axes * m * axes_inv);

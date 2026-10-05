@@ -6,5 +6,6 @@ pub mod crowd;
 pub mod flag;
 pub mod particle;
 pub mod roller;
+pub mod slide;
 pub mod vm;
 pub mod world;

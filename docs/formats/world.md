@@ -40,7 +40,9 @@ Units are centimetres and **Z is up**: the mean terrain normal is (0.004, 0.013,
 | 10 | lightmaps | 623 | 22 | avalanche | 49 |
 | 11 | vis curtains | 167 | | | |
 
-Kind names come from SSX-Library. Kinds 0, 1, 2, 3, 8, 9, 10, 12, 14, 16 (the world scripts: [scripts.md](../code/scripts.md)) and 17 are parsed so far.
+Kind names come from SSX-Library. Kinds 0, 1, 2, 3, 8, 9, 10, 12, 14, 16 (the world scripts: [scripts.md](../code/scripts.md)), 17 and 22 are parsed so far.
+
+**Kind 22, the slides' paths** (one per location, empty but on 6, 30, 32, 41, 42, 45 and 48: 6–88 KB): the paths the avalanches, rockslides and crumbling lips follow, computed ahead of time (the game's own precompute, `slides_precompute_all`, runs only behind a debug flag and writes a `.sav` file the disc doesn't have). The game hands the block over at load (`slides_set_data` `0x2D9CE0`, from the block loader at `0x3AAFAC`): u32 magic `0x02BEEF00`, u32 the length that follows. The layout follows the location's slide groups as its scripts build them (native 93; `docs/code/scripts.md`, *Slides*), the newest group first and each group's newest member first. Per member, a 16-byte head (+4: its start, three floats, its instance's place) and one 10-byte record per tick, ⌊length × 30⌋ of them (the length from the script). A record has bytes 0–2, a step (signed, × 2 cm); 3–5, a colour (/ 128); 6–8, an axis (signed); 9, a turn about it (× 120° / 255). Per group, u16 a count of 8-byte events and u16 a count of 4-byte ones, then the events: the 8-byte ones are dropped (their count cleared), the 4-byte ones u16 a piece and u16 a tick (a sound there). All seven blocks bind to their groups byte for byte (`avalanches_slide_down_and_end`).
 
 ## 3. Locations
 

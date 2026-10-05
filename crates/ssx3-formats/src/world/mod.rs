@@ -46,6 +46,10 @@ pub struct World {
     /// Texture blocks by resource id, still encoded (decode with [`texture::decode`]).
     pub textures: HashMap<u32, Vec<u8>>,
     pub lightmaps: HashMap<u32, Vec<u8>>,
+    /// The slides' precomputed paths (kind 22, one per location that has
+    /// avalanches or debris; `docs/code/scripts.md`, *Slides*), still raw:
+    /// their layout follows the location's slide groups.
+    pub avalanche: HashMap<u8, Vec<u8>>,
 }
 
 impl World {
@@ -84,6 +88,9 @@ impl World {
                     }
                     ssb::kind::LIGHTMAPS => {
                         w.lightmaps.insert(b.rid, b.data.to_vec());
+                    }
+                    ssb::kind::AVALANCHE if keep(b.track) && !b.data.is_empty() => {
+                        w.avalanche.insert(b.track, b.data.to_vec());
                     }
                     _ => {}
                 }
