@@ -20,7 +20,8 @@
 //! the player who touches it), 12 Flag (its quad waves, [`crate::flag`]),
 //! 16, 25 and 26 (particle emitters, [`crate::particle`]), 97 HaloModifier
 //! (a glow sprite), 27 (rider effects), 77 (a random number), 99 (an option
-//! test), 105 and 106 (MultiParticles: one emitter at many instances), 88
+//! test), 35 (a spline's rails off or on), 105 and 106 (MultiParticles:
+//! one emitter at many instances), 88
 //! (the crowds' flipbook and camera flashes, [`crate::crowd`]),
 //! 42, 43 and 108 (the game mode tests), 40 (mission state: none), 2 with
 //! parameter 1 = 1 (the instance's object released); 0 Object
@@ -693,6 +694,9 @@ pub struct Runtime {
     pub halos: Vec<(u32, Halo)>,
     /// The particle emitters, by instance.
     pub emitters: Vec<(u32, crate::particle::Emitter)>,
+    /// The location's splines whose rails a script turned off (native 35;
+    /// the game's list `0x4A39D8`, 128 places).
+    pub splines_off: std::collections::HashSet<u32>,
     /// The crowds' flipbook and camera flashes (native 88).
     pub crowds: crate::crowd::Crowds,
     /// The MultiParticle manager's four slots (natives 105, 106).
@@ -779,6 +783,7 @@ impl Runtime {
             emitters: Vec::new(),
             multi: Default::default(),
             crowds: crate::crowd::Crowds::new(0x5EED_C0DE),
+            splines_off: std::collections::HashSet::new(),
             halos: Vec::new(),
             wind: Wind::for_peak(1),
             riders: Vec::new(),
@@ -1626,6 +1631,28 @@ impl Host for Runtime {
                     let seed = self.random(0.0, 1.0).to_bits();
                     let emitter = crate::particle::Emitter::new(crate::particle::ParticleParams::from_words(&w), Mat4::IDENTITY, seed);
                     self.multi[k] = Some(crate::particle::MultiParticle::new(emitter, capacity.max(0.0) as usize));
+                }
+            }
+            // A spline's rails off or on (`native_spline_rails` `0x300848`;
+            // defaults `0x4FB548`): 0 the spline (index << 8 | location; none
+            // does nothing), 1 on (1) or off (0). Off takes its segments out
+            // of the collision grid (`0x358248`) and lists it, on puts them
+            // back (`0x358460`) if listed (`0x3585F0`): the falling trees'
+            // rails, off until a tree has come down.
+            35 => {
+                let p = params(&[Value::Int(-1), Value::Int(1)], args);
+                let id = i(&p, 0);
+                if id != -1 {
+                    let (loc, spline) = object_id(id as u32);
+                    if loc == self.location {
+                        if i(&p, 1) == 0 {
+                            if self.splines_off.len() < 128 {
+                                self.splines_off.insert(spline);
+                            }
+                        } else {
+                            self.splines_off.remove(&spline);
+                        }
+                    }
                 }
             }
             // The crowds (`native_crowd` `0x3038C8`; defaults `0x4FB680`): 0

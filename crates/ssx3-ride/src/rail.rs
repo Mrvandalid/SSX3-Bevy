@@ -95,6 +95,8 @@ pub struct Rails {
     /// ago.
     moving: HashMap<usize, Vec<Vec3>>,
     before: HashMap<usize, Vec<Vec3>>,
+    /// Rails a script turned off (native 35): not found.
+    off: std::collections::HashSet<usize>,
 }
 
 impl Rails {
@@ -111,7 +113,7 @@ impl Rails {
                 }
             }
         }
-        Rails { rails, grid, moving: HashMap::new(), before: HashMap::new() }
+        Rails { rails, grid, moving: HashMap::new(), before: HashMap::new(), off: Default::default() }
     }
 
     /// Makes a spline's rail one a script moves (a RailModifier): the rail
@@ -152,6 +154,17 @@ impl Rails {
         }
     }
 
+    /// Turns the rails made of a spline off or back on (native 35).
+    pub fn set_off(&mut self, spline: (u8, u32), off: bool) {
+        for k in (0..self.rails.len()).filter(|&k| self.rails[k].spline == Some(spline)) {
+            if off {
+                self.off.insert(k);
+            } else {
+                self.off.remove(&k);
+            }
+        }
+    }
+
     /// The attached rail made of a spline, if one.
     pub fn attached(&self, spline: (u8, u32)) -> Option<usize> {
         self.moving.keys().copied().find(|&k| self.rails[k].spline == Some(spline))
@@ -164,13 +177,13 @@ impl Rails {
         for x in lo.0..=hi.0 {
             for y in lo.1..=hi.1 {
                 for &(r, i) in self.grid.get(&(x, y)).into_iter().flatten() {
-                    if !self.moving.contains_key(&(r as usize)) {
+                    if !self.moving.contains_key(&(r as usize)) && !self.off.contains(&(r as usize)) {
                         self.segment_hit(r as usize, i as usize, p, radius, &mut best);
                     }
                 }
             }
         }
-        for &r in self.moving.keys() {
+        for &r in self.moving.keys().filter(|r| !self.off.contains(r)) {
             for i in 0..self.rails[r].points.len().saturating_sub(1) {
                 self.segment_hit(r, i, p, radius, &mut best);
             }

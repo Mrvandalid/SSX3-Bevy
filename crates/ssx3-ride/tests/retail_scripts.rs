@@ -184,3 +184,35 @@ fn the_crowds_cheer_and_flash() {
     }
     assert!(flashes > 50, "{flashes} flashes in 10 s");
 }
+
+/// The falling trees' rails on location 32 (native 35): off at
+/// activation, back on once the trees have been set falling (here every
+/// instance is touched).
+#[test]
+fn the_fallen_trees_become_rails() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/DATA/WORLDS/BAM.BIG/data/worlds/bam");
+    let Ok(ssb) = std::fs::read(dir.with_extension("ssb")) else {
+        eprintln!("no extracted world: skipped");
+        return;
+    };
+    let names = Names::parse(&std::fs::read(dir.with_extension("psm")).unwrap(), &std::fs::read(dir.with_extension("phm")).unwrap()).unwrap();
+    let w = World::load(&ssb, |l| l == 32).unwrap();
+    let mut world = collide::from_world(&w, &names);
+    let mut scripts = Scripts::new(&w, |l| l == 32);
+    let everywhere: Vec<glam::Vec3> = w.instances.iter().map(|(_, i)| glam::Vec3::new(i.matrix[3][0], i.matrix[3][1], i.matrix[3][2])).collect();
+    scripts.step(&everywhere, Some(&mut world));
+    assert_eq!(scripts.runtimes[&32].splines_off, (64..=69).collect());
+    let k = world.rails.rails.iter().position(|r| r.spline == Some((32, 64))).unwrap();
+    let p = world.rails.rails[k].points[1];
+    assert!(world.rails.nearest(p, 10.0).is_none());
+    for (_, i) in &w.instances {
+        for part in 0..4 {
+            scripts.touch(collide::Source { instance: (32, i.id.1), part, block: None });
+        }
+    }
+    for _ in 0..600 {
+        scripts.step(&everywhere, Some(&mut world));
+    }
+    assert!(scripts.runtimes[&32].splines_off.is_empty());
+    assert_eq!(world.rails.nearest(p, 10.0).map(|h| world.rails.rails[h.rail].spline), Some(Some((32, 64))));
+}

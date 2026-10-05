@@ -19,6 +19,8 @@ pub struct Scripts {
     /// those posed elsewhere.
     off: HashSet<ObjectId>,
     posed: HashSet<ObjectId>,
+    /// The splines whose rails are off in the collision world (native 35).
+    rails_off: HashSet<(u8, u32)>,
     /// The rails RailModifiers made, by rail index: their instance and the
     /// model object they follow.
     rail_owners: HashMap<usize, (ObjectId, usize)>,
@@ -28,7 +30,7 @@ impl Scripts {
     /// The scripts of the locations `keep` takes, started.
     pub fn new(w: &World, keep: impl Fn(u8) -> bool) -> Self {
         let runtimes = w.scripts.iter().filter(|(l, _)| keep(*l)).filter_map(|(l, _)| Some((*l, Runtime::from_world(w, *l)?))).collect();
-        Scripts { runtimes, off: HashSet::new(), posed: HashSet::new(), rail_owners: HashMap::new() }
+        Scripts { runtimes, off: HashSet::new(), posed: HashSet::new(), rails_off: HashSet::new(), rail_owners: HashMap::new() }
     }
 
     /// A tick: activation near `players` and the objects; then, given the
@@ -105,6 +107,14 @@ impl Scripts {
             world.set_off(*id, false);
         }
         self.off = now;
+        let now: HashSet<(u8, u32)> = self.runtimes.iter().flat_map(|(l, rt)| rt.splines_off.iter().map(move |s| (*l, *s))).collect();
+        for s in now.difference(&self.rails_off) {
+            world.rails.set_off(*s, true);
+        }
+        for s in self.rails_off.difference(&now) {
+            world.rails.set_off(*s, false);
+        }
+        self.rails_off = now;
     }
 
     /// Calls the handler kept under `name` in each location's scripts (the
