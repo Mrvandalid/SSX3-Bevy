@@ -343,7 +343,7 @@ fn spawn_models(
                 (0..model.objects.len()).flat_map(|k| object_pieces(w, model, &model.objects[k], object_to_model(model, k), axes, meshes, materials, images, textures, &mut material_cache, lit)).collect()
             });
             let transform = Transform::from_matrix(axes * game_matrix(&inst.matrix) * axes_inv);
-            let root = commands.spawn((transform, Visibility::default(), ScriptInstance { location: inst.id.0, id: inst.id.1, model: inst.model })).id();
+            let root = commands.spawn((transform, Visibility::default(), ScriptInstance { location: inst.id.0, id: inst.id.1, model: inst.model, scale: inst.scale })).id();
             let mut entities = Vec::with_capacity(model.objects.len());
             for (k, obj) in model.objects.iter().enumerate() {
                 let local = obj.matrix.as_ref().map_or(Mat4::IDENTITY, game_matrix);
@@ -425,7 +425,7 @@ fn spawn_models(
             continue;
         }
         let transform = Transform::from_matrix(axes * game_matrix(&inst.matrix) * axes_inv);
-        let mut e = commands.spawn((transform, Visibility::default(), ScriptInstance { location: inst.id.0, id: inst.id.1, model: inst.model }));
+        let mut e = commands.spawn((transform, Visibility::default(), ScriptInstance { location: inst.id.0, id: inst.id.1, model: inst.model, scale: inst.scale }));
         e.with_children(|c| {
             for (mesh, material) in pieces.iter() {
                 c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone())));
@@ -528,6 +528,8 @@ pub struct ScriptInstance {
     pub location: u8,
     pub id: u32,
     pub model: world::model::ObjectId,
+    /// Its scale (`+0x84`), kept when a modifier sets its matrix.
+    pub scale: f32,
 }
 
 /// An object of an animated model's instance, moved by its track.
@@ -586,6 +588,7 @@ struct ScriptCopy {
     location: u8,
     id: u32,
     index: usize,
+    scale: f32,
 }
 
 /// The world scripts, with what drawing the copies needs.
@@ -647,13 +650,14 @@ fn apply_scripts(
         *t = Transform::from_matrix(axes * ssx3_script::world::object_matrix(track, time) * axes_inv);
     }
     for (inst, mut t) in &mut instances {
+        let scaled = |m: &[[f32; 4]; 4]| game_matrix(m) * Mat4::from_scale(Vec3::splat(inst.scale));
         if let Some(m) = scripts.runtimes.get(&inst.location).and_then(|rt| rt.spline_matrix(inst.id)) {
-            *t = Transform::from_matrix(axes * game_matrix(&m) * axes_inv);
+            *t = Transform::from_matrix(axes * scaled(&m) * axes_inv);
             continue;
         }
         let Some(list) = scripts.runtimes.get(&inst.location).and_then(|rt| rt.copies(inst.id)) else { continue };
         if let Some(first) = list.first() {
-            *t = Transform::from_matrix(axes * game_matrix(first) * axes_inv);
+            *t = Transform::from_matrix(axes * scaled(first) * axes_inv);
         }
         // The copies, spawned once, drawn as the model's rest pose.
         if spawned.insert((inst.location, inst.id))
@@ -661,7 +665,7 @@ fn apply_scripts(
         {
             for (index, m) in list.iter().enumerate().skip(1) {
                 commands
-                    .spawn((Transform::from_matrix(axes * game_matrix(m) * axes_inv), Visibility::default(), ScriptCopy { location: inst.location, id: inst.id, index }))
+                    .spawn((Transform::from_matrix(axes * scaled(m) * axes_inv), Visibility::default(), ScriptCopy { location: inst.location, id: inst.id, index, scale: inst.scale }))
                     .with_children(|c| {
                         for (mesh, material) in pieces {
                             c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone())));
@@ -672,7 +676,7 @@ fn apply_scripts(
     }
     for (c, mut t) in &mut copies {
         let Some(m) = scripts.runtimes.get(&c.location).and_then(|rt| rt.copies(c.id)).and_then(|l| l.get(c.index).copied()) else { continue };
-        *t = Transform::from_matrix(axes * game_matrix(&m) * axes_inv);
+        *t = Transform::from_matrix(axes * game_matrix(&m) * Mat4::from_scale(Vec3::splat(c.scale)) * axes_inv);
     }
 }
 

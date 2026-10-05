@@ -333,10 +333,15 @@ fn vif(codes: &[u8], on_unpack: &mut impl FnMut(u8, usize, &[u8])) -> Result<()>
 /// A placed model.
 #[derive(Debug, Clone)]
 pub struct Instance {
-    /// Its own id (the block's): a collision block (kind 12) with this id is its collision.
+    /// Its own id (the block's).
     pub id: ObjectId,
-    /// Row-major, translation in the last row.
+    /// Row-major, translation in the last row, with [`Instance::scale`]
+    /// applied (the stored rows are a pure rotation).
     pub matrix: [[f32; 4]; 4],
+    /// Its uniform scale (0x84), between the model and the stored matrix
+    /// (`instance_query`, `0x334350`; the instance's box at 0x60 fits the
+    /// scaled model). Half the instances have one, 0.6 to 1.5.
+    pub scale: f32,
     pub model: ObjectId,
     /// The word at 0x90: `0xFFFF` for 39,910 instances, `0x1FFFF` for 1,203.
     /// Bit 16 marks trees (the 1,203 use 90 models, textured with bark and pine).
@@ -354,9 +359,15 @@ pub fn parse_instance(data: &[u8]) -> Result<Instance> {
     let id = object_id(r.u32_le()?);
     r.seek(0x80)?;
     let model = object_id(r.u32_le()?);
+    let scale = r.f32_le()?;
+    for row in &mut matrix[..3] {
+        for x in &mut row[..3] {
+            *x *= scale;
+        }
+    }
     r.seek(0x90)?;
     let flags = r.u32_le()?;
-    Ok(Instance { id, matrix, model, flags })
+    Ok(Instance { id, matrix, scale, model, flags })
 }
 
 /// Texture ids that mark helper geometry, never drawn (`docs/formats/world.md`
