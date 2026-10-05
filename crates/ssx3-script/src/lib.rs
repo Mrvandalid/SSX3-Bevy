@@ -3,3 +3,4 @@
 //! dependency, so `cargo test` covers it. Spec: `docs/code/scripts.md`.
 
 pub mod vm;
+pub mod world;

@@ -27,12 +27,48 @@ pub struct Segment {
     pub coeffs: [Vec3; 4],
     /// The float at +0x0C; looks like the segment's length (cm).
     pub length: f32,
+    /// A cubic from distance into the segment to its parameter (`+0x50`:
+    /// t = ((a d + b) d + c) d + e for a, b, c, e), and the distance along
+    /// the spline where it starts (`+0x84`): the game moves things along
+    /// splines by distance (`0x344B10`, `docs/code/scripts.md`).
+    pub arc: [f32; 4],
+    pub start: f32,
 }
 
 impl Segment {
     pub fn eval(&self, t: f32) -> Vec3 {
         let [a, b, c, d] = self.coeffs;
         std::array::from_fn(|k| a[k] + t * (b[k] + t * (c[k] + t * d[k])))
+    }
+
+    /// dP/dt.
+    pub fn tangent(&self, t: f32) -> Vec3 {
+        let [_, b, c, d] = self.coeffs;
+        std::array::from_fn(|k| b[k] + t * (2.0 * c[k] + t * 3.0 * d[k]))
+    }
+
+    /// The parameter `distance` cm along the spline lies at in this segment.
+    pub fn param_at(&self, distance: f32) -> f32 {
+        let d = distance - self.start;
+        let [a, b, c, e] = self.arc;
+        ((a * d + b) * d + c) * d + e
+    }
+}
+
+impl Spline {
+    /// Its length: the last segment's start plus its length (`0x344FB0`).
+    pub fn length(&self) -> f32 {
+        self.segments.last().map_or(0.0, |s| s.start + s.length)
+    }
+
+    /// The point and the tangent (dP/dt) `distance` cm along it, wrapped to
+    /// its length (`0x344D10`, `0x344B10`).
+    pub fn at_distance(&self, distance: f32) -> Option<(Vec3, Vec3)> {
+        let len = self.length();
+        let d = if len > 0.0 { distance.rem_euclid(len) } else { distance };
+        let s = self.segments.iter().rev().find(|s| s.start <= d).or(self.segments.first())?;
+        let t = s.param_at(d);
+        Some((s.eval(t), s.tangent(t)))
     }
 }
 
@@ -57,7 +93,10 @@ pub fn parse(data: &[u8]) -> Result<Spline> {
             coeffs[3 - k] = [r.f32_le()?, r.f32_le()?, r.f32_le()?];
             r.f32_le()?;
         }
-        segments.push(Segment { coeffs, length });
+        let arc = [r.f32_le()?, r.f32_le()?, r.f32_le()?, r.f32_le()?];
+        r.seek(HEADER + i * SEGMENT + 0x84)?;
+        let start = r.f32_le()?;
+        segments.push(Segment { coeffs, length, arc, start });
     }
     Ok(Spline { bounds_min, bounds_max, segments, words })
 }

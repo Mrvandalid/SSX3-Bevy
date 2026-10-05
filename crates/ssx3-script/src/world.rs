@@ -1,0 +1,389 @@
+//! A location's world scripts running: instances activated near the players
+//! run their event-1 scripts (`world_activate`, `instance_activate`), and the
+//! natives make world objects that move them. Spec: `docs/code/scripts.md`.
+//!
+//! Ported natives: 3 AnimObject (an instance's model animation, its time
+//! here), 20 MultiSplineModifier (copies of an instance run along a spline);
+//! 0 Object makes a scripting wrapper with no visible effect, and the sound
+//! natives (30, 31, 73, 107) do nothing here. The rest are counted in
+//! [`Runtime::unported`] and return nil.
+
+use std::collections::HashMap;
+
+use glam::{Mat4, Vec3};
+use ssx3_formats::world::script::{Scripts, object_id};
+use ssx3_formats::world::spline::Spline;
+
+use crate::vm::{self, Arg, FuncRef, Host, Value};
+
+/// The game runs at 60 ticks a second (`[gp+0x2AF4]+0x10`).
+pub const TICK: f32 = 1.0 / 60.0;
+
+/// What the runtime needs of one instance: its id (the location's instance
+/// id), its matrix, its bounds, and its model's animation (length and start).
+#[derive(Debug, Clone)]
+pub struct InstanceInfo {
+    pub id: u32,
+    /// Row-major, translation last (`p' = p · M`).
+    pub matrix: [[f32; 4]; 4],
+    pub bounds: (Vec3, Vec3),
+    pub anim_length: f32,
+    pub anim_start: f32,
+}
+
+/// An AnimObject (`0x341568`, ticked by `0x341810`): it plays the instance's
+/// model animation, looping (mode 1), back and forth (2) or once (else).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AnimObject {
+    pub mode: u16,
+    pub start: f32,
+    pub end: f32,
+    pub time: f32,
+    /// Seconds of animation a tick (negative backwards).
+    pub rate: f32,
+    pub done: bool,
+}
+
+impl AnimObject {
+    /// A tick (`0x341910` loop, `0x341988` back and forth, `0x341A00` once).
+    pub fn tick(&mut self) {
+        if self.done {
+            return;
+        }
+        let (start, end) = (self.start, self.end);
+        match self.mode {
+            1 => {
+                self.time += self.rate;
+                if self.rate >= 0.0 {
+                    if self.time > end {
+                        self.time = start + (self.time - end);
+                    }
+                } else if self.time < start {
+                    self.time = end - (start - self.time);
+                }
+            }
+            2 => {
+                let t = self.time + self.rate;
+                self.time = t;
+                if self.rate >= 0.0 && t > end {
+                    self.time = end - (t - end);
+                    self.rate = -self.rate;
+                } else if self.rate < 0.0 && t < start {
+                    self.time = start + (start - t);
+                    self.rate = -self.rate;
+                }
+            }
+            _ => {
+                let at_end = if self.rate >= 0.0 { self.time == end } else { self.time == start };
+                if at_end {
+                    self.done = true;
+                }
+                self.time += self.rate;
+                if self.rate >= 0.0 && self.time > end {
+                    self.time = end;
+                } else if self.rate < 0.0 && self.time < start {
+                    self.time = start;
+                }
+            }
+        }
+    }
+}
+
+/// A MultiSplineModifier (`0x359A50`, ticked by `0x35A028` and placed by
+/// `0x35A6E8`): `count` copies of the instance, spaced evenly along a spline
+/// that the position wraps around, moving at `speed` cm/s.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MultiSpline {
+    pub spline: u32,
+    pub count: usize,
+    /// Facing: 1 pitch only, 2 yaw only, 3 both (parameter 2).
+    pub facing: i32,
+    /// A turn about the model's Z before the spline's (radians).
+    pub angle: f32,
+    pub speed: f32,
+    pub s: f32,
+    pub length: f32,
+}
+
+impl MultiSpline {
+    /// The copies' matrices (`0x35A6E8`): at s + k·L/N along the spline,
+    /// each turned by `angle` about its Z, then facing the tangent (yaw
+    /// −atan2(ty, tx), pitch atan2(tz, √(tx² + ty²))), at the point.
+    pub fn matrices(&self, spline: &Spline) -> Vec<[[f32; 4]; 4]> {
+        let n = self.count.max(1);
+        let (sa, ca) = self.angle.sin_cos();
+        (0..n)
+            .filter_map(|k| {
+                let s = self.s + k as f32 * self.length / n as f32;
+                let (p, t) = spline.at_distance(s)?;
+                let yaw = if matches!(self.facing, 2 | 3) { -t[1].atan2(t[0]) } else { 0.0 };
+                let pitch = if matches!(self.facing, 1 | 3) { t[2].atan2((t[0] * t[0] + t[1] * t[1]).sqrt()) } else { 0.0 };
+                let (s1, c1) = pitch.sin_cos();
+                let (s2, c2) = yaw.sin_cos();
+                let m = [[c1 * c2, -c1 * s2, s1, 0.0], [s2, c2, 0.0, 0.0], [-s1 * c2, s1 * s2, c1, 0.0], [p[0], p[1], p[2], 1.0]];
+                if self.angle == 0.0 {
+                    return Some(m);
+                }
+                // R · M with R the turn about Z (rows (c, −s, 0), (s, c, 0), (0, 0, 1)).
+                let row = |i: usize| m[i];
+                let mix = |a: [f32; 4], b: [f32; 4], x: f32, y: f32| std::array::from_fn(|j| a[j] * x + b[j] * y);
+                Some([mix(row(0), row(1), ca, -sa), mix(row(0), row(1), sa, ca), m[2], m[3]])
+            })
+            .collect()
+    }
+
+    /// A tick (`0x35A028`): the position moves and wraps.
+    pub fn tick(&mut self) {
+        self.s += self.speed * TICK;
+        if self.length > 0.0 {
+            self.s = self.s.rem_euclid(self.length);
+        }
+    }
+}
+
+/// One location's scripts, running.
+pub struct Runtime {
+    pub location: u8,
+    scripts: Scripts,
+    /// Register 0 of every script run (the manager's per-location table).
+    env: Value,
+    instances: Vec<InstanceInfo>,
+    index: HashMap<u32, usize>,
+    splines: HashMap<u32, Spline>,
+    /// Instances that have run their event-1 script (or have none).
+    activated: Vec<bool>,
+    active: Vec<bool>,
+    /// The activation pass's last positions and tick (`world_activate`).
+    last_query: Option<(Vec<Vec3>, u64)>,
+    tick: u64,
+    current: Option<u32>,
+    pub anims: HashMap<u32, AnimObject>,
+    pub splines_moving: HashMap<u32, MultiSpline>,
+    /// Calls to natives not ported yet, by index.
+    pub unported: HashMap<u8, usize>,
+    rng: u32,
+}
+
+/// The activation box's half-size (`0x4A5BE0`), the move that forces a new
+/// query, and the ticks between queries.
+const ACTIVATE_HALF: f32 = 15_000.0;
+const ACTIVATE_MOVE: f32 = 2000.0;
+const ACTIVATE_TICKS: u64 = 20;
+
+impl Runtime {
+    pub fn new(location: u8, scripts: Scripts, instances: Vec<InstanceInfo>, splines: HashMap<u32, Spline>) -> Self {
+        let index = instances.iter().enumerate().map(|(k, i)| (i.id, k)).collect();
+        let n = instances.len();
+        Runtime {
+            location,
+            scripts,
+            env: Value::new_table(),
+            instances,
+            index,
+            splines,
+            activated: vec![false; n],
+            active: vec![false; n],
+            last_query: None,
+            tick: 0,
+            current: None,
+            anims: HashMap::new(),
+            splines_moving: HashMap::new(),
+            unported: HashMap::new(),
+            rng: 0x1234_5678,
+        }
+    }
+
+    /// The startup scripts (`scripts_start`, `0x309C40`).
+    pub fn start(&mut self) {
+        for k in self.scripts.startup.clone() {
+            self.run(k, None);
+        }
+    }
+
+    fn run(&mut self, script: u32, instance: Option<u32>) {
+        let scripts = std::mem::take(&mut self.scripts);
+        let env = self.env.clone();
+        self.current = instance;
+        vm::call(&scripts.scripts, FuncRef { script: script as usize, func: 0 }, &env, Value::Nil, self);
+        self.current = None;
+        self.scripts = scripts;
+    }
+
+    /// A tick: activation near `players` (at most every 20 ticks unless one
+    /// has moved 20 m), new instances' event-1 scripts, then the objects.
+    pub fn step(&mut self, players: &[Vec3]) {
+        self.tick += 1;
+        let due = match &self.last_query {
+            None => true,
+            Some((at, tick)) => self.tick - tick >= ACTIVATE_TICKS || at.len() != players.len() || at.iter().zip(players).any(|(a, b)| a.distance(*b) >= ACTIVATE_MOVE),
+        };
+        if due {
+            self.last_query = Some((players.to_vec(), self.tick));
+            for k in 0..self.instances.len() {
+                let (lo, hi) = self.instances[k].bounds;
+                let inside = players.iter().any(|p| (0..3).all(|a| lo[a] <= p[a] + ACTIVATE_HALF && hi[a] >= p[a] - ACTIVATE_HALF));
+                if inside && !self.active[k] && !self.activated[k] {
+                    self.activated[k] = true;
+                    let id = self.instances[k].id;
+                    let script = self.scripts.instance_events.get(id as usize).copied().flatten().and_then(|e| self.scripts.events.get(e as usize)).and_then(|e| e[1]);
+                    if let Some(s) = script {
+                        self.run(s, Some(id));
+                    }
+                }
+                self.active[k] = inside;
+            }
+        }
+        for a in self.anims.values_mut() {
+            a.tick();
+        }
+        for m in self.splines_moving.values_mut() {
+            m.tick();
+        }
+    }
+
+    /// An instance's AnimObject time, if it has one.
+    pub fn anim_time(&self, instance: u32) -> Option<f32> {
+        self.anims.get(&instance).map(|a| a.time)
+    }
+
+    /// An instance's copies along its MultiSplineModifier, if it has one
+    /// (the first is the instance itself).
+    pub fn copies(&self, instance: u32) -> Option<Vec<[[f32; 4]; 4]>> {
+        let m = self.splines_moving.get(&instance)?;
+        Some(m.matrices(self.splines.get(&m.spline)?))
+    }
+
+    /// The instance a native's parameter 0 names: its id, or the current
+    /// instance when left at −1.
+    fn target(&self, args: &[Arg]) -> Option<u32> {
+        match args.iter().find(|a| a.tag == 0).and_then(|a| a.value.as_int()) {
+            Some(-1) | None => self.current,
+            Some(v) => {
+                let (loc, id) = object_id(v as u32);
+                (loc == self.location).then_some(id)
+            }
+        }
+    }
+
+    fn random(&mut self, lo: f32, hi: f32) -> f32 {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 17;
+        self.rng ^= self.rng << 5;
+        lo + (self.rng as f32 / u32::MAX as f32) * (hi - lo)
+    }
+}
+
+/// A native's parameter block: its defaults overwritten by the tagged
+/// arguments (`0x2FB9E0` and the rest: an integer for a float parameter is
+/// converted).
+fn params(defaults: &[Value], args: &[Arg]) -> Vec<Value> {
+    let mut p = defaults.to_vec();
+    for a in args {
+        if let Some(slot) = p.get_mut(usize::from(a.tag)) {
+            *slot = match (&*slot, &a.value) {
+                (Value::Float(_), v) => v.as_float().map_or(Value::Nil, Value::Float),
+                (_, v) => v.clone(),
+            };
+        }
+    }
+    p
+}
+
+fn f(p: &[Value], k: usize) -> f32 {
+    p.get(k).and_then(Value::as_float).unwrap_or(0.0)
+}
+
+fn i(p: &[Value], k: usize) -> i32 {
+    p.get(k).and_then(Value::as_int).unwrap_or(0)
+}
+
+impl Host for Runtime {
+    fn native(&mut self, index: u8, args: &[Arg]) -> Value {
+        match index {
+            // Object (`0x2FBDF8`): a wrapper for scripting; nothing to see.
+            0 => {}
+            // AnimObject (`0x2FB9E0`; defaults `0x4FAE98`): 1 the mode (1),
+            // 2 backwards if 1, 3 and 4 start and end (frames, −1: the
+            // animation's), 5 and 6 the rate (frames a second; a random one
+            // between them if 6 is set), 7 the time to start at (−1: the
+            // start), 8 a random start.
+            3 => {
+                let p = params(
+                    &[Value::Int(-1), Value::Int(1), Value::Int(0), Value::Float(-1.0), Value::Float(-1.0), Value::Float(30.0), Value::Float(0.0), Value::Float(-1.0), Value::Int(0)],
+                    args,
+                );
+                if let Some(id) = self.target(args)
+                    && let Some(&k) = self.index.get(&id)
+                {
+                    let info = &self.instances[k];
+                    let start = if f(&p, 3) >= 0.0 { f(&p, 3) / 30.0 } else { info.anim_start };
+                    let end = if f(&p, 4) < 0.0 { info.anim_length } else { f(&p, 4) / 30.0 };
+                    let mut time = if f(&p, 7) < 0.0 { start } else { f(&p, 7) / 30.0 };
+                    time = time.clamp(start.min(end), end.max(start));
+                    if i(&p, 8) != 0 {
+                        time = self.random(start, end);
+                    }
+                    let mut rate = if f(&p, 6) == 0.0 { f(&p, 5) / 30.0 } else { self.random(f(&p, 5) / 30.0, f(&p, 6) / 30.0) } * TICK;
+                    if i(&p, 2) == 1 {
+                        rate = -rate;
+                    }
+                    self.anims.insert(id, AnimObject { mode: i(&p, 1) as u16, start, end, time, rate, done: false });
+                }
+            }
+            // MultiSplineModifier (`0x2FDDE8`; defaults `0x4FB1A8`): 1 the
+            // spline (required), 2 the facing (3), 3 the speed (km/h; 20),
+            // 4 a turn (degrees), 5 a position to start at, 11 the copies (2).
+            20 => {
+                let p = params(
+                    &[
+                        Value::Int(-1),
+                        Value::Int(-1),
+                        Value::Int(3),
+                        Value::Float(20.0),
+                        Value::Float(0.0),
+                        Value::Float(0.0),
+                        Value::Float(1.0),
+                        Value::Float(0.0),
+                        Value::Float(0.0),
+                        Value::Float(0.0),
+                        Value::Int(1),
+                        Value::Int(2),
+                    ],
+                    args,
+                );
+                let spline_id = i(&p, 1);
+                if spline_id != -1
+                    && let Some(id) = self.target(args)
+                {
+                    let (loc, rid) = object_id(spline_id as u32);
+                    if loc == self.location
+                        && let Some(spline) = self.splines.get(&rid)
+                    {
+                        let length = spline.length();
+                        let speed = f(&p, 3) * 27.777_78;
+                        let mut s = if speed >= 0.0 { 0.0 } else { length };
+                        if f(&p, 5) != 0.0 {
+                            s = f(&p, 5);
+                        }
+                        if !(0.0..=length).contains(&s) {
+                            s = 0.0;
+                        }
+                        let m = MultiSpline { spline: rid, count: i(&p, 11).max(1) as usize, facing: i(&p, 2), angle: f(&p, 4).to_radians(), speed, s, length };
+                        self.splines_moving.insert(id, m);
+                    }
+                }
+            }
+            // Sounds: nothing yet.
+            30 | 31 | 73 | 107 => {}
+            _ => *self.unported.entry(index).or_default() += 1,
+        }
+        Value::Nil
+    }
+}
+
+/// An instance's object animation as a Bevy-free matrix helper: the track's
+/// matrix at `time` (`docs/code/scripts.md`), for the drawing.
+pub fn object_matrix(track: &ssx3_formats::world::model::Track, time: f32) -> Mat4 {
+    let m = ssx3_formats::world::model::track_matrix(track.sample(time));
+    Mat4::from_cols_array_2d(&m)
+}

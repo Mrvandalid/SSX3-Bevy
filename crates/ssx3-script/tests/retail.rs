@@ -55,4 +55,35 @@ fn retail_location_8_scripts_run() {
         }
     }
     assert!(log.0.len() > 100);
+
+    // Running it: near the cable car, its event 1 gives it an AnimObject
+    // (its sway, 2.667 s) and three copies along spline 6 at 35 km/h.
+    use ssx3_script::world::{InstanceInfo, Runtime};
+    let instances = w
+        .instances
+        .iter()
+        .filter(|(l, _)| *l == 8)
+        .map(|(_, inst)| {
+            let model = &w.models[&inst.model];
+            let at = glam::Vec3::new(inst.matrix[3][0], inst.matrix[3][1], inst.matrix[3][2]);
+            let start = model.objects.iter().find_map(|o| o.track.as_ref()).map_or(0.0, |t| t.start());
+            InstanceInfo { id: inst.id.1, matrix: inst.matrix, bounds: (at, at), anim_length: model.anim_length, anim_start: start }
+        })
+        .collect();
+    let splines = w.splines.iter().filter(|(l, _, _)| *l == 8).map(|(_, rid, s)| (*rid, s.clone())).collect();
+    let mut rt = Runtime::new(8, s.clone(), instances, splines);
+    rt.start();
+    rt.step(&[glam::Vec3::new(-139_919.0, 13_165.0, -230_501.0)]);
+    let anim = rt.anims[&1592];
+    assert!((anim.end - 8.0 / 3.0).abs() < 1e-4 && (anim.rate - 1.0 / 60.0).abs() < 1e-6 && anim.mode == 1);
+    let m = rt.splines_moving[&1592].clone();
+    assert_eq!(m.count, 3);
+    assert!((m.speed - 972.22).abs() < 0.1 && (rt.splines_moving[&2780].speed + 972.22).abs() < 0.1);
+    let copies = rt.copies(1592).unwrap();
+    assert_eq!(copies.len(), 3);
+    // A minute on, the cars have run 583 m: round the 316 m line and on.
+    for _ in 0..3600 {
+        rt.step(&[]);
+    }
+    assert!((rt.splines_moving[&1592].s - (972.22 * 60.0) % m.length).abs() < 50.0);
 }
