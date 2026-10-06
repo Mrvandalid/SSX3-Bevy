@@ -57,7 +57,7 @@ impl Default for Tuning {
             gravity_rise: 850.0,
             gravity_fall: 1900.0,
             air_drag: 0.2,
-            speed_cap: 3333.33,
+            speed_cap: 3333.3335,
             // The stick alone doesn't spin the board in the air; spins come with tricks.
             spin_rate: 0.0,
             stick: 3.0,
@@ -618,8 +618,8 @@ impl Gate {
     /// (time + 1), but at least 555.6 cm/s, which the formula can't pass
     /// (at most 507): every rider pushes off at 555.6.
     fn go(&mut self) {
-        let timed = if self.forward && self.time < 0.4 { (self.hi - self.lo) * 2027.778 * (1.0 - self.rock) / (self.time + 1.0) } else { 0.0 };
-        self.push = Some(timed.max(555.555_5));
+        let timed = if self.forward && self.time < 0.4 { (self.hi - self.lo) * 2027.7778 * (1.0 - self.rock) / (self.time + 1.0) } else { 0.0 };
+        self.push = Some(timed.max(555.555_54));
     }
 }
 
@@ -854,7 +854,7 @@ impl Board {
     /// (an instance's count as all set; the surface record's float 17, a
     /// reset surface, is never set in a race).
     fn orient_to_landing(&mut self, dt: f32) {
-        const CAP: f32 = 6.632_252;
+        const CAP: f32 = 6.632_251_7;
         let (Some(_), Some((n, d, _))) = (self.landing, self.predicted) else { return };
         if self.predictor.flags & 8 == 0 {
             return;
@@ -941,7 +941,7 @@ impl Board {
         let up = drawn.up;
         let (n, d) = if surface == 0x12 { (up, self.vel) } else { (n, d) };
         let fwd = drawn.forward;
-        if up.dot(n) < 0.0 || fwd.dot(self.vel) > 277.777_8 {
+        if up.dot(n) < 0.0 || fwd.dot(self.vel) > 277.777_77 {
             return false;
         }
         let g = fwd.dot(n);
@@ -982,7 +982,7 @@ impl Board {
             left += if left >= 0.0 { PI } else { -PI };
             self.ground_spin = if s > RATE * dt { s - RATE * dt } else if s < -RATE * dt { s + RATE * dt } else { 0.0 };
         }
-        if left.abs() < 0.261799 {
+        if left.abs() < 0.26179942 {
             self.ground_spin = 0.0;
             return turn;
         }
@@ -1079,7 +1079,7 @@ impl Board {
     pub fn place_on_path(&mut self, world: &CollisionWorld, point: Vec3, dir: Vec3) {
         let mut b = Board::placed(world, point, dir, 200.0);
         (b.goofy, b.character, b.time_scale, b.kick, b.launch, b.reset, b.human) = (self.goofy, self.character, self.time_scale, self.kick, self.launch, self.reset, self.human);
-        b.vel = Vec3::new(b.heading.x, b.heading.y, 0.0) * 833.333;
+        b.vel = Vec3::new(b.heading.x, b.heading.y, 0.0) * 833.3334;
         *self = b;
     }
 
@@ -1101,7 +1101,7 @@ impl Board {
         let speed = self.vel.length();
         match f.phase {
             0 => {
-                let backwards = self.ground_spin == 0.0 && self.grounded && self.brake.value == 0.0 && self.vel.dot(self.heading) <= -111.111;
+                let backwards = self.ground_spin == 0.0 && self.grounded && self.brake.value == 0.0 && self.vel.dot(self.heading) <= -111.111115;
                 if f.turning.is_some() || backwards {
                     if f.turning.is_none() {
                         self.switch_stance();
@@ -1113,7 +1113,7 @@ impl Board {
                     (self.boost, self.ground_spin) = (0.0, 0.0);
                     if self.normal.z >= 0.8 {
                         self.vel *= 0.97;
-                        if self.brake.value.abs() != 1.0 && speed >= 277.777_8 {
+                        if self.brake.value.abs() != 1.0 && speed >= 277.777_77 {
                             input.brake = 1.0;
                         } else {
                             f.phase = 1;
@@ -1272,7 +1272,7 @@ impl Board {
             };
             g.respawn = Some(Some(t));
             if !g.out && t / RESPAWN_PUSH_TIME > 0.5 {
-                self.vel = self.heading * 555.555_5;
+                self.vel = self.heading * 555.555_54;
                 self.ground_enter();
                 g.out = true;
             }
@@ -1351,7 +1351,7 @@ impl Board {
         // flatter than 0.8 without a ground spin).
         let mut finishing = false;
         if self.finished && self.finish.is_none() && self.grounded && self.rail.is_none() && self.wobble.is_none() && self.fight.is_none() && got_up.is_none() {
-            let settled = self.speed() <= 277.777_8 && self.ground_spin == 0.0 && self.normal.z >= 0.8;
+            let settled = self.speed() <= 277.777_77 && self.ground_spin == 0.0 && self.normal.z >= 0.8;
             self.finish = Some(Finish { phase: if settled { 1 } else { 0 }, turning: None, standing: 0.0 });
             finishing = true;
         }
@@ -1397,23 +1397,23 @@ impl Board {
             let planar = v - n * v.dot(n);
             let sp = planar.length();
             let mut k = su.friction.at(sp * KMH) * 3.0 + 1.5;
-            if sp < 1111.11 && crash.brakes() {
-                let a = (1.0 - sp * 0.0009).powi(4);
+            if sp < 1111.1111 && crash.brakes() {
+                let a = (1.0 - sp * 0.00090000004).powi(4);
                 k = a * 40.0 + (1.0 - a) * k;
             }
             let k = (k * (n.z + 0.3).clamp(0.0, 1.0)).min(1.0 / dt);
             let target = self.pos + v * dt;
             self.vel += (Vec3::NEG_Z * 1800.0 - planar * k) * dt;
             let speed = self.vel.length();
-            if speed > 3333.33 {
-                self.vel *= 3333.33 / speed;
+            if speed > 3333.3335 {
+                self.vel *= 3333.3335 / speed;
             }
             // `air_orient` toward the travel (the forward + 0.0036 × the
             // velocity), nose or tail, at min(2 × the angle, 6.63) rad/s.
-            if let (Some(fwd), Some(aim)) = (flatten(self.heading, n), flatten(self.heading + self.vel * 0.0036, n)) {
+            if let (Some(fwd), Some(aim)) = (flatten(self.heading, n), flatten(self.heading + self.vel * 0.0036000002, n)) {
                 let aim = if aim.dot(fwd) < 0.0 { -aim } else { aim };
                 let angle = fwd.cross(aim).dot(n).atan2(fwd.dot(aim));
-                let step = (2.0 * angle.abs()).min(6.632252) * dt;
+                let step = (2.0 * angle.abs()).min(6.6322517) * dt;
                 self.heading = Quat::from_axis_angle(n, step.min(angle.abs()) * angle.signum()) * fwd;
             }
             self.pos = target;
@@ -1519,7 +1519,7 @@ impl Board {
             // stance round (`0x114CC0`, from the riding and crouching states;
             // the riding state skips it while skating).
             // A press turns round only by its own switch (`press_switch`).
-            let switched = self.press == 0 && self.skate.is_none() && self.brake.value == 0.0 && self.vel.dot(fwd) <= -111.111;
+            let switched = self.press == 0 && self.skate.is_none() && self.brake.value == 0.0 && self.vel.dot(fwd) <= -111.111115;
             if switched {
                 self.switch_stance();
                 fwd = -fwd;
@@ -1596,7 +1596,7 @@ impl Board {
                     self.brake.aim(0.0, 1.0 / 30.0);
                 } else if self.flourish.is_some() {
                     self.brake.aim(0.0, 1.0 / 30.0);
-                } else if !charging && !braking && !switched && !self.landing_plays() && self.vel.length() < 833.333 && (crouch > 0.0 || steer.abs() > 0.2) {
+                } else if !charging && !braking && !switched && !self.landing_plays() && self.vel.length() < 833.3334 && (crouch > 0.0 || steer.abs() > 0.2) {
                     self.skate = Some(0.0);
                 }
                 self.crouch.step();
@@ -1650,14 +1650,14 @@ impl Board {
             // board at the surface) and the crouch's push (`ground_push`).
             let w = self.brake.value.abs();
             let m = (vf.abs() / 1666.67).min(1.0);
-            let soft = 1.0 / (1.0 + 0.319414 * STAT);
+            let soft = 1.0 / (1.0 + 0.31941402 * STAT);
             let steep = ((n.z - 0.1) / 0.1).clamp(0.0, 1.0);
-            let rising = if v0.z > 0.0 { 0.599958 } else { 1.0 };
+            let rising = if v0.z > 0.0 { 0.5999583 } else { 1.0 };
             // On powder by how deep the board sits: 0.5 − h / the second length.
             let depth = if surface::is_powder(self.surface) { 0.5 - h / l2 } else { 1.0 };
-            let mut friction = -vf * depth * (su.friction.at(vf.abs() * KMH) * (soft * (1.0 - m) + m) + steep * 3.000_421 * w * w * (1.0 + 0.462_186_93 * STAT)) * rising * if switched { 1.114_729 } else { 1.0 } - steep * w * 999.96;
+            let mut friction = -vf * depth * (su.friction.at(vf.abs() * KMH) * (soft * (1.0 - m) + m) + steep * 3.000_420_8 * w * w * (1.0 + 0.462_186_93 * STAT)) * rising * if switched { 1.114_728_9 } else { 1.0 } - steep * w * 999.96;
             if vf > 0.0 && v0.z > 0.0 && self.surface == 13 {
-                friction *= 34.8414;
+                friction *= 34.841446;
             }
             // Below the surface's push speed, a push toward it (at most
             // 1,111 cm/s short) by how near the board heads to the race
@@ -1667,7 +1667,7 @@ impl Board {
                 let (h, d) = (self.heading.truncate(), d.truncate());
                 (1.0 - h.perp_dot(d).atan2(h.dot(d)).abs() / std::f32::consts::FRAC_PI_2).max(0.0)
             });
-            let gap = (su.push_speed / KMH - v0.length()).min(1111.11);
+            let gap = (su.push_speed / KMH - v0.length()).min(1111.1111);
             let slope = if (11..=13).contains(&self.surface) { n.z.abs() } else { 1.0 };
             let skate = if gap > 0.0 { along.max(if self.skate.is_some() { 0.2001 } else { 0.0 }) * gap * slope } else { 0.0 };
             // The boost's thrust, only while riding nearly straight (|lean|
@@ -1678,7 +1678,7 @@ impl Board {
                 drive = drive.max(along * 5.5);
             }
             let thrust = drive * (0.08 - self.lean.value.abs()).max(0.0) * (2350.0 + 1052.77 * fwd.z.max(0.0));
-            let push = if w == 0.0 { su.push_gain * (skate + thrust) + self.crouch.value * 56.413 } else { 0.0 };
+            let push = if w == 0.0 { su.push_gain * (skate + thrust) + self.crouch.value * 56.41298 } else { 0.0 };
 
             // The side grip (`ground_side_grip`): against the side slip, when the lean opposes it.
             let grip = if (vs < 0.0 && l > 0.0) || (vs > 0.0 && l < 0.0) { -su.side_grip * SIDE_GRIP.at(vf.abs() * KMH) * l.abs() * vs } else { 0.0 };
@@ -1709,13 +1709,13 @@ impl Board {
             if speed > 1e-5 && !(input.jump && n.z <= 0.65) {
                 let slip = (v.cross(fwd) / speed).dot(n).clamp(-1.0, 1.0).asin();
                 let kmh = speed * KMH;
-                let mut yaw = -slip + (su.turn * (1.0 - l * l) * 0.4 + 1.1) * l * TURN_DEGREES.at(kmh).to_radians() / (self.crouch.value * 0.995568 + 1.0) * TURN_GAIN.at(kmh);
+                let mut yaw = -slip + (su.turn * (1.0 - l * l) * 0.4 + 1.1) * l * TURN_DEGREES.at(kmh).to_radians() / (self.crouch.value * 0.9955681 + 1.0) * TURN_GAIN.at(kmh);
                 if v.dot(fwd) < 0.0 {
                     yaw = -yaw;
                 }
                 let across = n.cross(Vec3::Z);
                 let e = if across.length() > 0.001 { n.cross(across / across.length()) } else { fwd };
-                let q = (su.grip[1] + ((speed / 555.556).min(1.0) * (0.5 - v.dot(e).abs() / speed) * 2.0 * su.grip[0]).max(0.0)).min(1.0);
+                let q = (su.grip[1] + ((speed / 555.55554).min(1.0) * (0.5 - v.dot(e).abs() / speed) * 2.0 * su.grip[0]).max(0.0)).min(1.0);
                 let floor = 0.9 * if yaw <= 0.0 { -l } else { l };
                 // No grip during a ground spin.
                 let grip = if self.ground_spin != 0.0 { 0.0 } else { (su.grip_growth * speed * speed * 1e-6 * dt).min(1.0) * if q <= floor { floor } else { q } };
@@ -1892,8 +1892,8 @@ impl Board {
     }
 
     fn ollie_kick_at(&self, c: f32, speed: f32) -> f32 {
-        let factor = if speed < 972.181 { speed * 0.357147 + 361.203 } else { 708.414 };
-        (c * c * factor).clamp(361.203, 708.414)
+        let factor = if speed < 972.18085 { speed * 0.35714668 + 361.20312 } else { 708.41425 };
+        (c * c * factor).clamp(361.20312, 708.41425)
     }
 
     /// [`Board::aim_crouch`], then both values step (`rider_smooth_values`).
@@ -1908,7 +1908,7 @@ impl Board {
     /// or riding backwards.
     fn aim_crouch(&mut self, crouch: f32, brake: f32, backward: bool) {
         if crouch > 0.0 && self.brake.value != 0.0 {
-            self.brake.aim(0.0, 0.0416624);
+            self.brake.aim(0.0, 0.041662414);
         } else if brake > 0.0 && self.crouch.value != 0.0 {
             self.crouch.aim(0.0, 0.100002);
         } else {
@@ -1919,7 +1919,7 @@ impl Board {
             let (w, lean) = (self.brake.value, self.lean.value);
             let positive = (w.abs() > 0.1 || lean >= 0.0) && (w >= -0.1 || lean >= 0.1);
             let brake = if positive { brake } else { -brake };
-            self.brake.aim(brake, (brake - w).abs().clamp(0.1, 1.0) * 0.0416624);
+            self.brake.aim(brake, (brake - w).abs().clamp(0.1, 1.0) * 0.041662414);
         }
     }
 
@@ -2106,11 +2106,11 @@ impl Board {
         }
         let n = self.normal;
         let fwd = flatten(self.heading, n).or_else(|| flatten(self.vel, n)).unwrap_or(self.heading);
-        if self.ground_spin == 0.0 && self.vel.dot(fwd) <= -111.111 {
+        if self.ground_spin == 0.0 && self.vel.dot(fwd) <= -111.111115 {
             return false;
         }
         let speed = self.vel.length();
-        if speed < 833.333 && (input.tuck > 0.0 || input.steer.abs() > 0.2) {
+        if speed < 833.3334 && (input.tuck > 0.0 || input.steer.abs() > 0.2) {
             return false;
         }
         self.surface != 4 && self.lean.anim.abs() > 0.6 && n.cross(fwd).normalize_or_zero().z.abs() > 0.7
@@ -2161,7 +2161,7 @@ impl Board {
                 self.pos += n * (c.depth * 1.1);
                 let into = -n.dot(self.vel);
                 if into >= 0.0 {
-                    self.vel += n * (into + (into * 0.5).clamp(27.777_78, 555.555_5));
+                    self.vel += n * (into + (into * 0.5).clamp(27.777_78, 555.555_54));
                 }
             }
         }
@@ -2354,7 +2354,7 @@ impl Board {
         let speed = self.vel.length();
         let along = self.vel.dot(tan);
         let d = if along < 0.0 { -tan } else { tan };
-        let keep = along.abs().max(555.556).min(speed);
+        let keep = along.abs().max(555.55554).min(speed);
         let before = self.vel;
         self.vel = d * keep;
         self.vel.z *= 0.1;
@@ -2426,7 +2426,7 @@ impl Board {
         let mut on = false;
         if let Some(hit) = world.rails.nearest(self.pos, 300.0) {
             let speed = self.vel.length();
-            let q = if speed >= 555.556 { speed * 0.0009 } else { 0.5 };
+            let q = if speed >= 555.55554 { speed * 0.00090000004 } else { 0.5 };
             if g.time < 0.6 {
                 self.reach.value = 2.0;
             }
@@ -2484,7 +2484,7 @@ impl Board {
                 }
                 self.pos += side * (drift * dt);
                 // The tilt by the offset, and the rider faced along the rail.
-                let (scale, tilt, yaw) = if sideways { (1.0 / 70.0, FRAC_PI_6, 0.698132) } else { (1.0 / 30.0, 0.349066, 0.349066) };
+                let (scale, tilt, yaw) = if sideways { (1.0 / 70.0, FRAC_PI_6, 0.6981318) } else { (1.0 / 30.0, 0.3490659, 0.3490659) };
                 g.share = (o * scale).clamp(-1.0, 1.0);
                 let aim = g.share * tilt * if up.z < 0.0 { -1.0 } else { 1.0 };
                 g.tilt = crate::lean::approach(g.tilt, aim, 300.0 * dt);
@@ -2510,7 +2510,7 @@ impl Board {
                         if w.length() > 0.001 { w.normalize() } else { self.vel / s }
                     };
                 }
-                self.vel += n * 277.778;
+                self.vel += n * 277.77777;
             }
         }
         if !on {
@@ -2610,7 +2610,7 @@ impl Board {
                 target += n * (c.depth * 1.1);
                 let into = self.vel.dot(n);
                 if into < 0.0 {
-                    self.vel += n * (-into + (-into * 0.05).max(27.777_8));
+                    self.vel += n * (-into + (-into * 0.05).max(27.777_779));
                     // On the ground the rider turns off it (`rider_wall_turn`).
                     if self.grounded {
                         self.wall_turn(n);
@@ -2651,7 +2651,7 @@ impl Board {
             target += n * (c.depth * 1.1);
             let into = self.vel.dot(n);
             if into < 0.0 {
-                self.vel += n * (-into + (-into * 0.05).max(27.777_8));
+                self.vel += n * (-into + (-into * 0.05).max(27.777_779));
                 if self.grounded {
                     self.wall_turn(n);
                 }
@@ -2705,11 +2705,11 @@ fn boost_level(boost: f32) -> usize {
 /// The share of its velocity an ollie keeps, by the seconds since the board
 /// touched down: 0.694 within 0.539 s, rising to all of it by 1.35 s (`rider_ollie`).
 fn ollie_keep(ground_time: f32) -> f32 {
-    if ground_time > 0.538887 {
-        let x = ((ground_time - 0.538887) * 1.23267).min(1.0);
-        x + (1.0 - x) * 0.693988
+    if ground_time > 0.53888726 {
+        let x = ((ground_time - 0.53888726) * 1.23267).min(1.0);
+        x + (1.0 - x) * 0.69398826
     } else {
-        0.693988
+        0.69398826
     }
 }
 
@@ -2805,7 +2805,7 @@ mod tests {
     /// no brake (`ground_friction`).
     fn snow_friction(v: f32) -> f32 {
         let m = (v / 1666.67).min(1.0);
-        let soft = 1.0 / (1.0 + 0.319414 * STAT);
+        let soft = 1.0 / (1.0 + 0.31941402 * STAT);
         v * surface::surface(0).friction.at(v * KMH) * (soft * (1.0 - m) + m)
     }
 
@@ -2852,7 +2852,7 @@ mod tests {
             if ev.placing {
                 b.place_on_path(&w, Vec3::new(5000.0, 0.0, 0.0), Vec3::Y);
                 assert!((b.pos - Vec3::new(5000.0, 0.0, 200.0)).length() < 1.0, "{:?}", b.pos);
-                assert!((b.vel - Vec3::Y * 833.333).length() < 0.1);
+                assert!((b.vel - Vec3::Y * 833.3334).length() < 0.1);
                 assert_eq!(b.reset.map(|r| r.kind), Some(2));
             }
         }
@@ -3103,7 +3103,7 @@ mod tests {
         let ev = b.step(&release, &w, &t, DT);
         assert!(ev.jumped && !b.grounded);
         // The kick from the crouch as it stood, at that speed.
-        assert!((b.kick - (361.203 + 0.357147 * speed)).abs() < 0.1, "{} at {speed}", b.kick);
+        assert!((b.kick - (361.20312 + 0.35714668 * speed)).abs() < 0.1, "{} at {speed}", b.kick);
         let (mut top, mut air) = (0f32, DT);
         while !b.grounded {
             top = top.max(b.pos.z);
@@ -3128,9 +3128,9 @@ mod tests {
         b.ground_time = 5.0;
         b.vel = b.heading * 1500.0;
         b.crouch.value = 1.0;
-        assert!((b.ollie_kick(1500.0) - 708.414).abs() < 0.01);
-        assert!((b.ollie_kick(500.0) - (500.0 * 0.357147 + 361.203)).abs() < 0.01);
-        assert_eq!(ollie_keep(0.3), 0.693988);
+        assert!((b.ollie_kick(1500.0) - 708.41425).abs() < 0.01);
+        assert!((b.ollie_kick(500.0) - (500.0 * 0.35714668 + 361.20312)).abs() < 0.01);
+        assert_eq!(ollie_keep(0.3), 0.69398826);
         assert_eq!(ollie_keep(2.0), 1.0);
     }
 
@@ -3349,7 +3349,7 @@ mod tests {
         assert_eq!(b.rail.map(|g| g.stance), Some(1));
         // Crossing it, the speed along it is the least the game allows.
         let (b, _) = drop_on(&w, Vec3::new(0.0, 1000.0, -200.0));
-        assert!(b.rail.is_some() && (b.speed() - 555.556).abs() < 60.0, "{b:?}");
+        assert!(b.rail.is_some() && (b.speed() - 555.55554).abs() < 60.0, "{b:?}");
     }
 
     #[test]

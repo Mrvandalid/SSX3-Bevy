@@ -171,7 +171,7 @@ fn air_get_up(anim: u16) -> u16 {
 /// The recover meter (`state+0x70`): it falls by 0.00417 a tick and each
 /// press of the recover button adds 17/60 (8/60 or 34/60 at the other
 /// difficulties, `Rider+0xB20`; a race plays at 1). At 1 the rider gets up.
-const RECOVER_DECAY: f32 = 0.00416986;
+const RECOVER_DECAY: f32 = 0.0041698627;
 const RECOVER_PRESS: f32 = 17.0 / 60.0;
 
 /// What the crash state reads of the board each step: whether the tumble is
@@ -332,7 +332,7 @@ impl Crash {
                 if self.impact.take().is_some() || !self.ended && !self.sliding() {
                     return Outcome::Down;
                 }
-                let stop = if self.category() == 28 { 1666.67 } else { 694.444 };
+                let stop = if self.category() == 28 { 1666.67 } else { 694.44446 };
                 if speed >= stop && !recovered {
                     if airborne {
                         self.play(to_air(self.anim));
@@ -350,7 +350,7 @@ impl Crash {
                         self.recovered = true;
                         return Outcome::Respawn;
                     }
-                    if speed < 277.778 {
+                    if speed < 277.77777 {
                         self.play(0x19A);
                         self.phase = Phase::Respawn;
                     }
@@ -423,7 +423,7 @@ pub fn landing_anim(axes: &Axes, n: Vec3, speed: f32, rand: &mut Rand) -> u16 {
         if u < 0.0 {
             0x15E
         } else {
-            match rand.draw() & if speed > 2222.22 { 3 } else { 1 } {
+            match rand.draw() & if speed > 2222.2222 { 3 } else { 1 } {
                 0 => 0x160,
                 1 => 0x161,
                 _ => 0x15F,
@@ -469,7 +469,7 @@ pub fn wall_anim(axes: &Axes, hit: &Hit, speed: f32, airborne: bool, grabbing: G
     let (s, f, u) = (axes.side.dot(n), axes.forward.dot(n), axes.up.dot(n));
     let forward = f.abs() > s.abs() && f.abs() > u.abs();
     let up = !forward && u.abs() > s.abs() && u.abs() > f.abs();
-    let fast = speed > 2222.22;
+    let fast = speed > 2222.2222;
     let pick = |r: u32, choices: [u16; 6]| choices[(r % if fast { 6 } else { 3 }) as usize];
     let anim = if airborne {
         if n.z > 0.8 {
@@ -494,7 +494,7 @@ pub fn wall_anim(axes: &Axes, hit: &Hit, speed: f32, airborne: bool, grabbing: G
             } else {
                 None
             }
-        } else if into > 833.338 {
+        } else if into > 833.33765 {
             Some(if s < 0.0 { 0x153 } else { 0x152 })
         } else {
             None
@@ -502,7 +502,7 @@ pub fn wall_anim(axes: &Axes, hit: &Hit, speed: f32, airborne: bool, grabbing: G
     } else {
         let k = (axes.up.z + 1.0 - n.z.abs()).clamp(0.2, 1.4);
         if forward {
-            if into <= k * 1388.88 {
+            if into <= k * 1388.8809 {
                 None
             } else if f >= 0.0 {
                 Some(if rand.draw() & 1 == 0 { 0x14A } else { 0x14B })
@@ -511,7 +511,7 @@ pub fn wall_anim(axes: &Axes, hit: &Hit, speed: f32, airborne: bool, grabbing: G
             } else {
                 Some(pick(rand.draw(), [0x14E, 0x14F, 0x151, 0x14D, 0x150, 0x150]))
             }
-        } else if !up && into > k * 2083.23 {
+        } else if !up && into > k * 2083.2273 {
             Some(if s < 0.0 { 0x149 } else { 0x148 })
         } else {
             None

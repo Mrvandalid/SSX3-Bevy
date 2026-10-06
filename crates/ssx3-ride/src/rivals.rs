@@ -19,7 +19,7 @@ pub const WEIGHTS: [f32; 10] = [75.0, 60.0, 60.0, 65.0, 65.0, 85.0, 70.0, 84.0, 
 /// A rider's mass (`rider_mass`, `0x11FF98`): its weight × (1 + 1.5 × the
 /// stat) × (10 × boost + 1).
 pub fn mass(b: &Board) -> f32 {
-    WEIGHTS[b.character.min(9)] * (1.0 + 1.500_335 * STAT) * (b.boost * 10.0 + 1.0)
+    WEIGHTS[b.character.min(9)] * (1.0 + 1.500_335_2 * STAT) * (b.boost * 10.0 + 1.0)
 }
 
 /// The event's rival character (`location_rival`, `0x145750`), by the peak
@@ -179,7 +179,7 @@ pub fn knock(board: &mut Board, p: f32, dir: Vec3, by: Option<usize>, rand: &mut
 /// from one too soft to count.
 fn knock_took(board: &mut Board, p: f32, dir: Vec3, by: Option<usize>, rand: &mut Rand) -> Option<bool> {
     let mut size = p.abs();
-    let push = dir * p.clamp(-555.556, 555.556);
+    let push = dir * p.clamp(-555.55554, 555.55554);
     if board.grounded {
         board.vel += push - board.normal * push.dot(board.normal);
     } else {
@@ -188,7 +188,7 @@ fn knock_took(board: &mut Board, p: f32, dir: Vec3, by: Option<usize>, rand: &mu
             size = 0.0;
         }
     }
-    if board.crash.is_some() || size < 39.9953 {
+    if board.crash.is_some() || size < 39.995327 {
         return None;
     }
     board.hit_by = by;
@@ -224,7 +224,7 @@ pub(crate) fn bump(board: &mut Board, n: Vec3, into: f32, rand: &mut Rand) {
     } else {
         let side = fwd.cross(board.normal);
         let s = if board.stance() { -n.dot(side) } else { n.dot(side) };
-        if into < 1111.11 && board.speed() > 1388.89 && board.rail.is_none() {
+        if into < 1111.1111 && board.speed() > 1388.8889 && board.rail.is_none() {
             let spin = board.ground_spin;
             if spin.abs() < TAU {
                 let r = rand.draw();

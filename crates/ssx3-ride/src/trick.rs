@@ -686,8 +686,8 @@ fn digital(x: f32) -> f32 {
 
 /// The meter accumulator per radian of spin and of flip (`0x119898`,
 /// `0x1198D8`): 0.1 and 0.18 a whole turn, 1,000 and 1,800 points.
-const SPIN_ACC: f32 = 0.015_915_5;
-const FLIP_ACC: f32 = 0.028_647_9;
+const SPIN_ACC: f32 = 0.015_915_493;
+const FLIP_ACC: f32 = 0.028_647_885;
 /// Per cm along a rail (`trick_tick`, `trick+0x24`): 50 points a metre.
 const RAIL_ACC: f32 = 5e-5;
 /// Per cm along a rail upside down, into the bonus `trick+0x1C`
@@ -817,7 +817,7 @@ impl Tricks {
             // The takeoff anim by the prewind's direction, at the prewound
             // rotation's pace (`state_air_enter`); out of a press, its own
             // (`press_ollie`).
-            let rate = if prewind == [0.0; 2] { 1.0 } else { (1.0 + 0.500259 * STAT) * self.rotation.rate[0].max(self.rotation.rate[1]) / 7.0 };
+            let rate = if prewind == [0.0; 2] { 1.0 } else { (1.0 + 0.50025916 * STAT) * self.rotation.rate[0].max(self.rotation.rate[1]) / 7.0 };
             let id = self.press.map_or_else(|| air::takeoff_anim(prewind, board.stance()), |p| p.anim);
             self.air_anim = Some(AirPlay::new(id, rate));
         }
@@ -1230,7 +1230,7 @@ impl Tricks {
         let landing = self.land_tricks(board);
         // Scored, then, landed backwards, the stance turns round (`0x114CC0`,
         // from the touchdown after `rider_land_tricks`).
-        if board.rail.is_none() && board.brake.value == 0.0 && board.vel.dot(board.heading) <= -111.111 {
+        if board.rail.is_none() && board.brake.value == 0.0 && board.vel.dot(board.heading) <= -111.111115 {
             board.switch_stance();
         }
         landing
@@ -1294,7 +1294,7 @@ impl Tricks {
         let ahead = (board.heading - n * board.heading.dot(n)).normalize_or(board.heading);
         let pitch = axes.up.dot(ahead);
         let upside = axes.up.dot(n) < 0.0;
-        let tipped = pitch.abs() > 0.699962 * (1.0 + 0.299991 * STAT);
+        let tipped = pitch.abs() > 0.6999623 * (1.0 + 0.299991 * STAT);
         let unsafe_grab = self.anim.filter(|a| a.crashes());
         if upside || tipped || unsafe_grab.is_some() {
             // The crash anim: an Uber's own; by the axis that meets the
@@ -1318,9 +1318,9 @@ impl Tricks {
         // ground spin past π rad/s its own (0x42, 0x43); past 1,250 one of
         // three (0x3E, drawn as `anim_pick_variant` draws: records 84–86,
         // weighted 100 each for every style); else the soft one (0x3D).
-        board.landing_clip = if board.charge > 0.0 && into <= 1388.89 {
+        board.landing_clip = if board.charge > 0.0 && into <= 1388.8889 {
             None
-        } else if into > 2222.22 {
+        } else if into > 2222.2222 {
             board.ground_spin = 0.0;
             Some(154)
         } else if board.ground_spin < -PI {

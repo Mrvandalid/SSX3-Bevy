@@ -180,7 +180,7 @@ pub fn pick_motion(s: RideState, current: &Playing) -> (Motion, f32) {
         clips::CROUCH
     } else if s.brake != 0.0 {
         let stopping = current.blend.is_none() && clips::STOP.iter().any(|(m, _)| m.pair(&Inputs::default()).0 == current.clip);
-        let slow = if stopping { 972.222 } else { 694.444 };
+        let slow = if stopping { 972.2222 } else { 694.44446 };
         if s.speed <= slow && s.brake.abs() >= 0.8 {
             clips::STOP[usize::from(s.brake < 0.0)]
         } else {

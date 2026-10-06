@@ -85,7 +85,7 @@ const EDGE_PITCH: [Curve; 3] = [
 const LAND_VOLUME: Curve = Curve::bits([0x42C80000, 0x43960000, 0x44480000, 0x44960000, 0x44FA0000, 0x41200000, 0x41E00000, 0x42080000, 0x42A00000, 0x42FE0000]);
 
 /// The speed that counts as full (cm/s, `0x49BAC4`): 120 km/h.
-const FULL_SPEED: f32 = 3333.333;
+const FULL_SPEED: f32 = 3333.3335;
 
 /// A sound's class by the surface under the board (`0x291438`): 1 → 2;
 /// 2, 3 and 13 → 1; 4 → 3; 7, 8 and 18 → 7; 9 → 5; 10 → 4; 11 → 8; the

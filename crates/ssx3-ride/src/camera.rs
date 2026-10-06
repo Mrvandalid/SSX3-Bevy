@@ -102,52 +102,52 @@ pub struct Params {
     pub height0: f32,
 }
 
-const SMOOTH: [f32; 8] = [0.271_361, 0.9, 0.294_207, 0.851_393, 0.85, 0.97, 0.1, 0.6];
+const SMOOTH: [f32; 8] = [0.271_361_35, 0.9, 0.294_207_22, 0.851_393, 0.85, 0.97, 0.1, 0.6];
 
 /// DEFAULT_2 (id 0x3C, `0x176B80`): the Near camera.
 pub const NEAR: Params = Params {
     id: 0x3C,
     smooth: SMOOTH,
-    dist: [222.846, 5.9164, 76.6866, 5.25, 1.766_84, 0.923_978, 0.907_415],
-    height: [5.748_74, 27.035, 8.820_35, 7.998_48, 0.978_392],
-    fov: [0.0, 0.965_179, 1.0, 0.95],
-    look: [57.041, 1.552_13, 10.3781, 10.0665, 0.924_191],
-    bump: [1.840_97, 2.494_72, 0.094_935_8, 0.854_659],
-    pivot: 1.526_91,
-    rail: [120.86, 0.970_698],
-    height0: 61.688,
+    dist: [222.84578, 5.916395, 76.68663, 5.25, 1.766_839_7, 0.923_978_03, 0.907_415],
+    height: [5.748_742, 27.034973, 8.820_35, 7.998_478, 0.978_391_77],
+    fov: [0.0, 0.965_179_4, 1.0, 0.95],
+    look: [57.041004, 1.552_131_2, 10.3781, 10.0665, 0.924_190_8],
+    bump: [1.840_97, 2.494_721, 0.094_935_82, 0.854_659],
+    pivot: 1.526_911_6,
+    rail: [120.86, 0.970_698_2],
+    height0: 61.68796,
 };
 
 /// DEFAULT_3 (id 0x3D, `0x176E80`): the Mid camera, the default.
 pub const MID: Params = Params {
     id: 0x3D,
     smooth: SMOOTH,
-    dist: [300.925, 11.5498, 76.6866, 10.7552, 1.766_84, 0.923_978, 0.907_415],
-    height: [11.6788, 31.2256, 11.3924, 9.334_69, 0.978_392],
-    fov: [0.0, 0.959_908, 1.0, 0.95],
-    look: [31.1026, 0.374_691, 12.3327, 10.5891, 0.924_191],
-    bump: [1.811_02, 2.494_72, 0.136_414, 0.853_668],
-    pivot: 1.526_91,
-    rail: [146.389, 0.970_698],
-    height0: 61.688,
+    dist: [300.92493, 11.5498, 76.68663, 10.755208, 1.766_839_7, 0.923_978_03, 0.907_415],
+    height: [11.678784, 31.225603, 11.392387, 9.334_69, 0.978_391_77],
+    fov: [0.0, 0.959_907_8, 1.0, 0.95],
+    look: [31.102573, 0.374_691_28, 12.3327, 10.5891, 0.924_190_8],
+    bump: [1.811_02, 2.494_721, 0.136_414, 0.853_668_3],
+    pivot: 1.526_911_6,
+    rail: [146.389, 0.970_698_2],
+    height0: 61.68796,
 };
 
 /// DEFAULT_4 (id 0x3E, `0x177180`): the Far camera.
 pub const FAR: Params = Params {
     id: 0x3E,
     smooth: SMOOTH,
-    dist: [505.798, 11.5498, 76.6866, 11.3819, 1.766_84, 0.923_978, 0.907_415],
-    height: [13.0212, 98.8478, 12.2936, 13.0583, 0.978_392],
+    dist: [505.79816, 11.5498, 76.68663, 11.3819, 1.766_839_7, 0.923_978_03, 0.907_415],
+    height: [13.021197, 98.84776, 12.2936, 13.058301, 0.978_391_77],
     fov: [0.0, 0.965_348, 1.0, 0.95],
-    look: [50.027, 2.578_11, 13.9774, 10.7488, 0.924_191],
-    bump: [1.878_63, 2.494_72, 0.102_134, 0.859_991],
-    pivot: 1.526_91,
-    rail: [167.947, 0.970_698],
-    height0: 61.688,
+    look: [50.02703, 2.578_11, 13.9774, 10.7488, 0.924_190_8],
+    bump: [1.878_63, 2.494_721, 0.102_133_89, 0.859_991_13],
+    pivot: 1.526_911_6,
+    rail: [167.947, 0.970_698_2],
+    height0: 61.68796,
 };
 
 /// The travel-direction filter's coefficients (`+0x380`, `+0x384`, `+0x388`).
-const FILTER: [f32; 3] = [0.011_394_5, 0.0, 0.001_278_51];
+const FILTER: [f32; 3] = [0.011_394_5, 0.0, 0.001_278_508_5];
 
 /// Stage 1 (`0x1625D8`, each algorithm's frame set-up): the camera's
 /// velocity, from the last velocity worth keeping (`+0x1B0`) and the
@@ -168,7 +168,7 @@ impl Velocity {
     /// the vertical part, the camera's velocity.
     fn step(&mut self, t: &Target, s: &[f32; 8]) -> Vec3 {
         let mut v = t.vel;
-        if v.length() < 27.777_8 {
+        if v.length() < 27.777_779 {
             v = self.saved;
         }
         self.saved = v;
@@ -178,7 +178,7 @@ impl Velocity {
         let (k0, k1, z0, z1) = if matches!(t.surface, 2 | 3 | 13) { (s[4], s[5], s[6], s[7]) } else { (s[0], s[1], s[2], s[3]) };
         let tz = ((vdir.z.abs() - z0) / (z1 - z0)).clamp(0.0, 1.0);
         let k = k0 + (k1 - k0) * tz;
-        if t.mode == Mode::Air && flat.length() < 27.777_8 {
+        if t.mode == Mode::Air && flat.length() < 27.777_779 {
             flat = self.flat;
         }
         self.flat = self.flat * k + flat * (1.0 - k);
@@ -303,31 +303,31 @@ const BUMP_LOOK: [(f32, f32); 13] = [
     (0.0, 0.0),
     (0.33, -121.135),
     (0.66, -217.74),
-    (0.998_885, -254.975),
+    (0.998_885_45, -254.975),
     (1.33, -250.592),
     (1.66, -193.382),
     (2.0, -63.0295),
     (2.33, 110.804),
-    (2.66, 307.468),
-    (3.0, 496.45),
-    (3.33, 689.65),
-    (3.66, 820.533),
-    (4.0, 849.392),
+    (2.66, 307.4677),
+    (3.0, 496.44952),
+    (3.33, 689.6501),
+    (3.66, 820.5334),
+    (4.0, 849.3922),
 ];
 const BUMP_EYE: [(f32, f32); 13] = [
     (0.0, 0.0),
     (0.33, -22.0637),
     (0.66, -34.6304),
     (1.0, 13.8233),
-    (1.329, 92.1285),
-    (1.6595, 213.191),
-    (2.000_07, 383.462),
-    (2.333_71, 624.283),
-    (2.660_39, 813.082),
-    (3.0, 977.659),
+    (1.3290001, 92.12851),
+    (1.6595, 213.19124),
+    (2.000_067_2, 383.46198),
+    (2.333_711_6, 624.283),
+    (2.660_39, 813.0821),
+    (3.0, 977.6587),
     (3.33, 1070.95),
-    (3.659_68, 1104.77),
-    (4.0, 1131.43),
+    (3.659_68, 1104.7699),
+    (4.0, 1131.4308),
 ];
 
 /// The bump curves scaled: x by `span` / 4, the values by `size`.
@@ -481,7 +481,7 @@ impl Chase {
             }
         }
         if b.takeoff {
-            b.takeoff_time = if b.takeoff_time < 3.983_33 { (b.takeoff_time + 1.0 / 60.0).min(4.0) } else { 4.0 };
+            b.takeoff_time = if b.takeoff_time < 3.983_333_3 { (b.takeoff_time + 1.0 / 60.0).min(4.0) } else { 4.0 };
             (b.takeoff_look, b.takeoff_eye) = (b.takeoff_curves.0.at(b.takeoff_time), b.takeoff_curves.1.at(b.takeoff_time));
         }
         if b.landing {
@@ -507,7 +507,7 @@ impl Chase {
             b.takeoff_eye *= b.decay;
         }
         let w = if b.landing { (b.landing_time / p[1]).min(1.0) } else { 0.0 };
-        let k = d0 * 0.003_333_33;
+        let k = d0 * 0.003_333_333_4;
         self.look.z += k * (w * b.landing_look + (1.0 - w) * b.takeoff_look);
         self.eye.z += k * (w * b.landing_eye + (1.0 - w) * b.takeoff_eye);
         self.sanity(t);
@@ -573,7 +573,7 @@ impl Chase {
                     pv.axis = l.cross(r).normalize_or_zero();
                     let m = (l.length_squared() * r.length_squared()).sqrt();
                     pv.angle = if m < 0.001 { 0.0 } else { (l.dot(r) / m).clamp(-1.0, 1.0).acos() };
-                    let ys = [0.0, 0.063_972_6, 0.307_853, 0.552_839, 0.657_743, 0.728_874, 0.827_087, 0.941_438, 1.0];
+                    let ys = [0.0, 0.063_972_59, 0.307_853, 0.552_838_5, 0.657_742_5, 0.728_873_6, 0.827_086_87, 0.941_438_44, 1.0];
                     let pts: Vec<(f32, f32)> = ys.iter().enumerate().map(|(i, &y)| (i as f32 * 0.125, y)).collect();
                     pv.curve = Spline::new(&pts, Some((0.0, 0.0)));
                     pv.ready = true;
@@ -661,7 +661,7 @@ impl Chase {
 
         // `0x162CE8`: the travel direction follows the camera's velocity,
         // faster the more it has been turning (a filtered angle).
-        if speed > 27.777_8 {
+        if speed > 27.777_779 {
             let mut v = t.vel;
             if v.length_squared() < 1.0 {
                 v = self.last_vel;
@@ -669,7 +669,7 @@ impl Chase {
             self.last_vel = v;
             let m = self.dir.length() * v.length();
             let theta = if m < 0.001 { 0.0 } else { std::f32::consts::FRAC_PI_2 - (self.dir.dot(v) / m).clamp(-1.0, 1.0).asin() };
-            let x = (theta - 0.190_825).max(0.0);
+            let x = (theta - 0.190_824_78).max(0.0);
             let i = self.slot;
             let (y_prev, x_prev) = (self.filtered[(i + 4) % 5], self.raw[(i + 4) % 5]);
             let sum: f32 = self.residual.iter().sum();
@@ -678,7 +678,7 @@ impl Chase {
             self.filtered[i] = y;
             self.residual[i] = x - y;
             self.slot = (i + 1) % 5;
-            let w = (1.0 - (y * 2.521_41).clamp(0.0, 1.0)) * 0.039_464_1 + 0.955_527;
+            let w = (1.0 - (y * 2.521_413).clamp(0.0, 1.0)) * 0.039_464_056 + 0.955_526_6;
             self.dir = self.dir * w + vel / speed * (1.0 - w);
         }
         let dir = self.dir.normalize_or(t.forward);
@@ -702,8 +702,8 @@ impl Chase {
         // `0x1632E0`: the height: up at low speed, down at speed, lower
         // tucked at speed or boosting.
         let h = &p.height;
-        let over = (speed - 1388.89).max(0.0);
-        let ramp = ((speed - 833.333) / 833.333).clamp(0.0, 1.0);
+        let over = (speed - 1388.8889).max(0.0);
+        let ramp = ((speed - 833.3334) / 833.3334).clamp(0.0, 1.0);
         let tuck = if !air { ramp * ramp * h[3] * (t.crouch - 0.5) } else { self.tuck };
         self.tuck = tuck;
         let boost = h[2] * t.boost.sqrt();
@@ -728,8 +728,8 @@ impl Chase {
         if !arc {
             if self.arc_time < 5.0 {
                 self.arc_time += 1.0 / 60.0;
-                if self.arc_time < 2.003_68 {
-                    let s = ease(self.arc_time / 2.003_68);
+                if self.arc_time < 2.003_680_7 {
+                    let s = ease(self.arc_time / 2.003_680_7);
                     self.eye = (self.look - self.arc_offset) * (1.0 - s) + self.eye * s;
                 }
             }
@@ -741,7 +741,7 @@ impl Chase {
 
         // `0x162C00`: the look-at above the hips.
         let l = &p.look;
-        let x = ((speed - 1388.89).max(0.0) * 0.000_514_286).min(1.0);
+        let x = ((speed - 1388.8889).max(0.0) * 0.000_514_285_7).min(1.0);
         let crouch = if !air { t.crouch } else { self.look_crouch };
         self.look_crouch = crouch;
         self.look_height = l[4] * self.look_height + (1.0 - l[4]) * (l[0] + x * l[1] + t.boost * l[3] + l[2] * crouch);

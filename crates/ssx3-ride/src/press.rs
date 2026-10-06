@@ -175,7 +175,7 @@ impl Press {
             }
             self.set_anim(if board.press == 2 { 0x24 } else { 0x1C });
         }
-        if !self.pivoting() && board.rail.is_none() && board.ground_spin == 0.0 && board.brake.value == 0.0 && board.vel.dot(board.heading) <= -111.111 {
+        if !self.pivoting() && board.rail.is_none() && board.ground_spin == 0.0 && board.brake.value == 0.0 && board.vel.dot(board.heading) <= -111.111115 {
             board.switch_stance();
             if board.press == 1 {
                 self.set_anim(0x17);
@@ -224,7 +224,7 @@ impl Press {
             };
             let a = self.pivot.value * PI;
             let d = wrap(theta - a);
-            if self.pivoting() || d.abs() < 0.471239 {
+            if self.pivoting() || d.abs() < 0.47123894 {
                 // Turned on by 2d a second, wrapped from the side it
                 // crosses.
                 let step = d * (1.0 / 60.0) * (2.0 * ticks);
@@ -373,7 +373,7 @@ impl Press {
             1.0
         } else {
             let h = self.hold.value;
-            let blend = (self.time * 0.200009).min(1.0);
+            let blend = (self.time * 0.20000896).min(1.0);
             curve(&HOLD_RATE_EARLY, h) * (1.0 - blend) + curve(&HOLD_RATE_LATE, h) * blend
         };
         self.hold.aim(target, rate * dt);

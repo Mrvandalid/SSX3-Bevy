@@ -125,6 +125,8 @@ A function looked at but not finished is marked partly read, with what's missing
 - Arguments of indirect calls: identify each one. The path's event query takes a range from the last tick's distance along, not a point ahead.
 - Float arguments: `$f12`/`$f13` loaded earlier (for a compare) and still live at a call don't show in the decompile; the junction query's second bound came that way.
 - The data behind a claim: check it against the numbers (path steps are unit only in x and y, which only measuring them showed).
+- Float constants: Ghidra shows six or seven digits, and the shortened decimal rounds to another float (833.333 is not the game's 833.33337; 555.556 not its 555.55554). Write the value the executable holds (`elf-words` on the gp slot), the shortest decimal that rounds to those bits. `crates/ssx3-ride/tests/literals.rs` fails on a literal a few ulps off one of the executable's.
+- The order of a product or sum: the EE evaluates as written, `b × (p × 180)` is not `(b × p) × 180` in floats. Keep the game's grouping where the FPU code shows it.
 
 **Rules for transcribing:**
 - Rewrite in idiomatic Rust, in our own words, structure and names. Never paste decompiler output into the repo.

@@ -10,9 +10,9 @@ pub const FULL_LEAN_SPEED: f32 = 694.5388;
 
 /// The lean's rate: the distance to its target times this, per second,
 /// within [`LEAN_RATE_MIN`, `LEAN_RATE_MAX`] (`0x113E80`).
-pub const LEAN_RATE_GAIN: f32 = 12.0024;
+pub const LEAN_RATE_GAIN: f32 = 12.002403;
 pub const LEAN_RATE_MIN: f32 = 0.1;
-pub const LEAN_RATE_MAX: f32 = 14.00121;
+pub const LEAN_RATE_MAX: f32 = 14.001209;
 
 /// How far the animation's lean moves per step (`0x131620`).
 pub const ANIM_LEAN_STEP: f32 = 1.0 / 30.0;

@@ -16,31 +16,31 @@ use crate::lean::{Smoothed, approach};
 use crate::surface::STAT;
 
 /// Spin and flip speeds (rad/s) of a rotation started in the air.
-const SPIN_SPEED: f32 = 4.49966;
+const SPIN_SPEED: f32 = 4.4996614;
 const FLIP_SPEED: f32 = 2.99977;
 /// Each half turn of spin beyond a whole one, and each flip beyond the first,
 /// slows the rotation by these, down to [`SLOWEST`].
-const SPIN_SLOWING: f32 = 0.799952;
-const FLIP_SLOWING: f32 = 0.639923;
-const SLOWEST: f32 = 2.99956;
+const SPIN_SLOWING: f32 = 0.79995173;
+const FLIP_SLOWING: f32 = 0.6399228;
+const SLOWEST: f32 = 2.9995594;
 /// From the takeoff (`0x133128`): the prewind's size × this, at least
 /// [`SPIN_SPEED`]; a flip turns at two thirds of it.
-const PREWIND_SPEED: f32 = 7.00038;
+const PREWIND_SPEED: f32 = 7.000385;
 const PREWIND_FLIP: f32 = 0.666667;
 /// Pressing against the rotation slows it to this (rad/s), less with the stat.
-const AGAINST: f32 = 2.00013;
+const AGAINST: f32 = 2.0001318;
 /// Let go (and nothing else held), a rotation finishes at least this fast:
 /// 7.5 rad/s near its end, 5 a whole turn away.
-const FINISH_NEAR: f32 = 7.50027;
-const FINISH_FAR: f32 = 4.99999;
+const FINISH_NEAR: f32 = 7.500269;
+const FINISH_FAR: f32 = 4.9999924;
 /// A rotation has started once it's turned 5° from its start.
-const STARTED: f32 = 0.0872665;
+const STARTED: f32 = 0.087266475;
 /// Holding the direction this long (s) adds a rotation on the other axis.
 const ADD_AFTER: f32 = 0.2;
 /// Let go this long (s), a rotation settles on the nearest whole step within 45°.
 const SETTLE_AFTER: f32 = 0.3;
 /// The stick's adjustment: up to 100° either way, a forward flip to 45°.
-const ADJUST: f32 = 1.74533;
+const ADJUST: f32 = 1.7453294;
 /// The stick's dead zone.
 const STICK_DEAD: f32 = 0.2;
 
@@ -259,8 +259,8 @@ impl Rotation {
     /// more, at the rotation's speed with the stat (`0x135CB0`, `0x135DB0`;
     /// halved while `Rider+0x2EC` runs).
     pub fn times(&self) -> [(f32, f32); 2] {
-        let fast = STAT * 0.500259 + 1.0;
-        let boost = if self.boosted { 0.500_062_5 } else { 1.0 };
+        let fast = STAT * 0.50025916 + 1.0;
+        let boost = if self.boosted { 0.500_062_47 } else { 1.0 };
         [(0, PI), (1, TAU)].map(|(i, step)| {
             let mut left = (self.angle[i] - self.target[i]).abs();
             if left > step {
@@ -405,8 +405,8 @@ impl Rotation {
         // finishes quicker, easing in over its last 45°. The rider's stat
         // speeds it up (× 2 more while `Rider+0x2EC` runs, which the port
         // doesn't have).
-        let slow = 1.0 / (STAT * 0.349496 + 1.0);
-        let fast = STAT * 0.500259 + 1.0;
+        let slow = 1.0 / (STAT * 0.34949553 + 1.0);
+        let fast = STAT * 0.50025916 + 1.0;
         for i in 0..2 {
             let (t, a) = (self.target[i], self.angle[i]);
             self.rate[i] = if t == a {
@@ -429,7 +429,7 @@ impl Rotation {
                 rate * fast
             };
             if c.boosted {
-                self.rate[i] *= 1.999_75;
+                self.rate[i] *= 1.999_750_3;
             }
         }
         self.boosted = c.boosted;
@@ -497,7 +497,7 @@ impl Rotation {
     /// timed to it, and back to the idle if the landing moves away.
     pub fn choose(&self, current: Option<&AirPlay>, landing_in: Option<f32>, switch: bool) -> Option<(u16, f32)> {
         let now = current.map(|a| a.id);
-        let fast = 1.0 + 0.500259 * STAT;
+        let fast = 1.0 + 0.50025916 * STAT;
         let toward = |spin: f32, flip: f32| flip.atan2(if switch { -spin } else { spin }).to_degrees();
         let (id, rate) = if self.adjust != [0.0; 2] {
             if current.is_some_and(|a| a.category() == 9) {

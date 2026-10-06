@@ -162,7 +162,7 @@ fn push(board: &mut Board, body: crate::collide::Body, moving: bool, c: &Contact
         if board.physics_mode() == crate::camera::Mode::Ground {
             board.wall_turn(n);
         }
-        closing + (e * closing).clamp(55.555_6, 1_388.889)
+        closing + (e * closing).clamp(55.555_557, 1_388.888_9)
     };
     let d = drawn_up.dot(n);
     let airborne = board.physics_mode() == crate::camera::Mode::Air;
@@ -173,7 +173,7 @@ fn push(board: &mut Board, body: crate::collide::Body, moving: bool, c: &Contact
     if airborne && LANDING_CATEGORIES.contains(&category) && d > 0.3 {
         let w = board.vel + n * closing;
         let len = w.length();
-        board.vel = w * ((len + 555.555_5) * 0.5 / len.max(27.777_8)) + n * (dv - closing).max(277.777_8);
+        board.vel = w * ((len + 555.555_54) * 0.5 / len.max(27.777_779)) + n * (dv - closing).max(277.777_77);
         board.predict();
         return Push::Landed(len);
     }

@@ -195,9 +195,9 @@ const JUNCTIONS: [u32; 2] = [18, 20];
 /// The look-ahead along the path (cm).
 const AHEAD: f32 = 796.0;
 /// km/h to cm/s.
-const KMH: f32 = 27.7778;
+const KMH: f32 = 27.77778;
 /// The AI's speed margin around its desired speed (cm/s; 5 km/h).
-const MARGIN: f32 = 138.889;
+const MARGIN: f32 = 138.8889;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Event {
@@ -360,7 +360,7 @@ pub struct Brain {
 
 /// The AI presets by grid slot (`ai_set_skill`, `0x10C4F8`): skill and trick
 /// skill (as a race leaves them in memory).
-const PRESETS: [(f32, f32); 5] = [(100.0, 0.869_154), (80.389_1, 0.795_998), (51.007_6, 0.689_012), (46.601_9, 0.568_431), (14.000_7, 0.424_41)];
+const PRESETS: [(f32, f32); 5] = [(100.0, 0.869_154), (80.389_145, 0.795_998), (51.007_576, 0.689_012), (46.601_9, 0.568_431), (14.000_701, 0.424_41)];
 
 /// The rubber band (`ai_time_scale`, `0x10DEF0`): with `left` and `player_left`
 /// the distances to the finish (`Rider+0x4D0`), for an AI with the band on
@@ -373,7 +373,7 @@ pub fn time_scale(banded: bool, left: f32, player_left: f32) -> f32 {
         return 1.0;
     }
     let lead = player_left - left;
-    if lead > 50_000.0 { 0.909_09 / ((lead - 50_000.0) / 50_000.0 + 1.0) } else { 1.0 }
+    if lead > 50_000.0 { 0.909_090_9 / ((lead - 50_000.0) / 50_000.0 + 1.0) } else { 1.0 }
 }
 
 impl Brain {
@@ -517,7 +517,7 @@ impl Brain {
         let fwd = board.heading;
         let right = fwd.cross(up);
         let angle = d.dot(right).atan2(d.dot(fwd));
-        let k = angle.abs() * 6.2897;
+        let k = angle.abs() * 6.2897024;
         if k < 0.02 { 0.0 } else { k.min(0.98) * angle.signum() }
     }
 
@@ -1008,8 +1008,8 @@ impl Brain {
             } else {
                 // 300 cm ahead of the rival along its travel.
                 let ahead = r.pos + r.vel.normalize_or_zero() * 300.0;
-                if off.abs() < 0.872_665 {
-                    if off.abs() >= 0.261_799 { self.tuck(input, speed) } else { Self::hurry(input, speed) }
+                if off.abs() < 0.872_664_7 {
+                    if off.abs() >= 0.261_799_42 { self.tuck(input, speed) } else { Self::hurry(input, speed) }
                 } else if speed < theirs {
                     self.tuck(input, speed);
                 } else if theirs < speed {
@@ -1064,13 +1064,13 @@ impl Brain {
     /// under 20).
     fn tuck(&self, input: &mut Input, speed: f32) {
         if self.skill >= 20.0 {
-            input.tuck = if speed < 833.333 { 1.0 } else { 0.97 };
+            input.tuck = if speed < 833.33344 { 1.0 } else { 0.97 };
         }
     }
 
     /// `0x10C140`: tuck and boost.
     fn hurry(input: &mut Input, speed: f32) {
-        input.tuck = if speed < 833.333 { 1.0 } else { 0.97 };
+        input.tuck = if speed < 833.33344 { 1.0 } else { 0.97 };
         input.boost = true;
     }
 }

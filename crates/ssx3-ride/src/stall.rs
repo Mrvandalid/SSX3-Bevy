@@ -25,18 +25,18 @@ pub struct Target {
 /// anim. The arc takes half of 1,388.9 / max(speed, 277.8), held to
 /// 0.5–1.5 s.
 pub fn find(world: &CollisionWorld, board: &Board, grabbing: bool) -> Option<Target> {
-    if !board.grounded && (board.vel.z < -555.555_5 || board.drawn[1].cos() < 0.0 || grabbing) {
+    if !board.grounded && (board.vel.z < -555.555_54 || board.drawn[1].cos() < 0.0 || grabbing) {
         return None;
     }
     let speed = board.vel.length();
-    let dir = if speed > 27.777_8 { board.vel / speed } else { board.heading };
+    let dir = if speed > 27.777_779 { board.vel / speed } else { board.heading };
     let probe = board.pos + dir * 300.0;
     let hit = world.stalls.nearest(probe, 300.0)?;
     let tangent = world.stalls.rails[hit.rail].tangent(hit.s);
     if tangent.z.abs() > 0.9 || board.vel.dot(hit.point - board.pos) < 0.0 {
         return None;
     }
-    let time = (1388.889 / speed.max(277.777_8)).clamp(0.5, 1.5) * 0.5;
+    let time = (1388.8889 / speed.max(277.777_77)).clamp(0.5, 1.5) * 0.5;
     let tangent = if tangent.dot(board.vel) < 0.0 { -tangent } else { tangent };
     Some(Target { point: hit.point, tangent, time })
 }
@@ -147,7 +147,7 @@ impl Stall {
             tilt: 0.0,
             time: 0.0,
             stick: 0.0,
-            fast: fast_from > 2222.222,
+            fast: fast_from > 2222.2222,
             flag: false,
             from: board.pos,
             to: target.point,
@@ -171,7 +171,7 @@ impl Stall {
     /// cm/s with 416.7 more upward. Flagged spots push harder (15 km/h
     /// across; upward 10 km/h for a Handspring, 5 off a side).
     fn launch(&self) -> Vec3 {
-        const KMH: f32 = 27.777_8;
+        const KMH: f32 = 27.777_779;
         let t = self.tangent.normalize_or(Vec3::X);
         let s = Vec3::Z.cross(t).normalize_or(Vec3::Y);
         let s = if s.dot(self.to - self.from) >= 0.0 { s } else { -s };
@@ -180,7 +180,7 @@ impl Stall {
             3 => t * (0.7 * self.along) - s * (if self.flag { 15.0 } else { 2.0 } * KMH) + Vec3::Z * if self.flag { 10.0 * KMH } else { 0.0 },
             4 => s * across + Vec3::Z * if self.flag { 5.0 * KMH } else { 0.0 },
             5 => -s * across + Vec3::Z * if self.flag { 5.0 * KMH } else { 0.0 },
-            6 => t * 833.333 + Vec3::Z * 416.667,
+            6 => t * 833.3334 + Vec3::Z * 416.6667,
             _ => Vec3::ZERO,
         }
     }
@@ -320,7 +320,7 @@ impl Stall {
             -1.0
         } else if self.stick > 0.0 {
             1.0
-        } else if self.time > 0.501_338 || self.tilt != 0.0 {
+        } else if self.time > 0.501_338_4 || self.tilt != 0.0 {
             if self.tilt < 0.0 { -1.0 } else { 1.0 }
         } else {
             0.0
@@ -432,6 +432,6 @@ mod tests {
         // Off the spot it's launched (`arc_launch`): across the spot (the
         // jump had no speed along it), back the way it came at 2 km/h.
         let v = launch.expect("off the spot");
-        assert!((v.x + 55.5556).abs() < 1.0 && v.y.abs() < 1e-3, "{v:?}");
+        assert!((v.x + 55.555557).abs() < 1.0 && v.y.abs() < 1e-3, "{v:?}");
     }
 }
