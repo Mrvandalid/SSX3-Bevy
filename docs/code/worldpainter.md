@@ -193,7 +193,7 @@ A debug view (`0x2BB3E0` → `0x2BB408`, from `0x38F350`) draws the current loca
 - What the audio does with the music pair, the mix and the ambience values (`0x28D6B0`, `0x2899C0`, `0x289720`), and the effects with theirs; the fields of Sun, Light glow, Lighting and Weather.
 - The location index gp+0x788 is one for both players: with two players, both query the location of whichever rider set it last.
 - The defaults (`0x4D3518`–`0x4D3894`, and the constants at `0x49E784` the Fog constructor reads) are not matched to types.
-- Whether the octree's insert (`0x3289F0`) can place an entry below level 11, where the gather never looks.
+- ~~Whether the octree's insert (`0x3289F0`) can place an entry below level 11, where the gather never looks.~~ It can't: the octree never goes below level 11 ([world.md](world.md)).
 - The kind-13 header float (1.24) and the entries' two hashes are not read by any code seen.
 
 ## Functions

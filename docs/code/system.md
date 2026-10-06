@@ -233,7 +233,7 @@ The cubic splines are read ([camera.md](camera.md): `spline_init`, `spline_init_
 | `0x3272D8`, `0x3272F0`, `0x327358` | — | skim | The patch grid cache ("AIFwdDiffCache", "AIFwdDiffHash"): clear, destroy, create. |
 | `0x327588`, `0x3275F8`, `0x327678`, `0x3276C8`, `0x327730`, `0x327790`, `0x327870` | — | skim | Its hash lookup, insert and eviction; a grid from a Bézier patch by forward differences; a sphere-tree instance copied; a buffer copy. |
 | `0x327AF8`, `0x327C38`, `0x327C98` | — | skim | A sphere tree against triangles; its debug drawing, recursive (the graphics manager's `+700`). |
-| `0x327F80` | — | skim | Inserts a segment into the rail grid, recursive ([scripts.md](scripts.md)). |
+| `0x327F80` | — | skim | The octree's removal ([world.md](world.md)). |
 | `0x268030`–`0x269BC8` (74) | — | skim | Online play: `NetEvent` records and `cSetupMan_Update` lists (constructors, `StlBlock` growth, handlers taken by pointer), the unit's static constructor. |
 | `0x269BE8`, `0x269C00` | — | read | The AI path's defaults (`+0x38` 46, `+0x3C` 1) and header items 100 and 101. |
 | `0x269C40` | `path_place_point` | read | The reset point on a path (above). |
