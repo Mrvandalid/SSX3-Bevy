@@ -135,7 +135,7 @@ Every record's data starts with a f32 **rate** word, then its values. Each type 
 |---|---|---|---|---|
 | 0 | MusicTrigger | 12 | two ints (location 8: (0, 9), (−1, 0), (1, 1), (0, 18), (2, 1)); reset −1, −1 | audio: `0x28D6B0` |
 | 1 | Mix | 8 | an int (0 in the records looked at) | audio: `0x2899C0` |
-| 2 | Ambience | 8 | an int (26, 28: probably watrig ids, `C_Gen_01`, `Birds_Falcon`) | audio: `0x289720` |
+| 2 | Ambience | 8 | an int: the ambient music's map, not the trigger ambiences (−1 nothing, 31 and 32 the Peak 1 and 2 ambient songs, 33 nothing, other values a cue to the playing song: the disc's 26 and 28 are cues; [sound.md](sound.md), *Zones*) | audio: `music_zone_ambience` `0x289720` |
 | 3 | Speech | 8 | an int (one record) | none found |
 | 4 | Camera | 8 | a float (20,000–30,000) | effects |
 | 5 | Fog | 28 | six floats (1.2–10, 3000, 7000–20,000, then a colour) | effects |

@@ -178,16 +178,7 @@ EA's PATH library ("V4.04.10", Bjaques, September 2003) plays a song as a graph 
 
 **The map**: nodes, events, routers, tracks and the sample table (layout below, to move to [ea-audio.md](../formats/ea-audio.md)). A node's kind (its first s16) says what it is: above 0 a **segment** (sample-table entry kind − 1); 0 a **part**, heading a section; −1 a **loop node**; −2 a random pick; −3 posts an event. Each node has its stream slot, its section, and up to 31 **branches** (min, max, target node).
 
-**The `.mpf` layout** as `path_load_map` and the engine read it (little-endian; "×4" offsets count 4-byte words from the file's start; checked with a parser over all 45 maps, which all end exactly at the last table):
-
-| Offset | Content |
-|---|---|
-| 0x00 | `xDFP`; 0x04 u8 version (4, checked), 0x05 u8 (0) |
-| 0x0C | u8 the map byte (the instance id's selector; 0 on the disc) |
-| 0x0D, 0x0E, 0x0F | u8 tracks, sections, events |
-| 0x10, 0x11 | u8 routers, variables (0 on the disc) |
-| 0x12 | u16 nodes |
-| 0x20 | u16 × nodes: each node's offset ×4 (instance `+0x38`; the nodes follow, `+0x3C`) |
+**The `.mpf` layout** is in [docs/formats/ea-audio.md](../formats/ea-audio.md), *The map's layout*.
 
 - **A node**: word 0 = s16 kind, bits 16–20 the stream slot, 21–26 the section, 28–31 a signed loop count (loop nodes: 0, 15 = forever, 6, 12, 13 on the disc); word 1 = byte 0 the router (0 none), byte 1 (0x10 on the disc), bits 12–16 the branch count, 17–19 1 = random choice (parts), 20–23 bars, 24–27 beats per bar (segments: 1 and 4, once 2 and 4); word 2 = bits 8–9 the sync mode, 10–14 an auto-fade (parts; it would post a made-up fade event, 0 on the disc), 20–31 the index of the segment's part node (for a part, its id); word 3 = bit 1 replay per beat, bits 2–13 (−3 nodes) the event. Then the branches, 4 bytes each: s8 min, s8 max, s16 target node. Size 16 + 4 × branches.
 - **The events** (`+0x40`): after the last node (its offset + 16 + 4 × branches, rounded up to 4), u16 × events: each event's offset ×4. An event: four header words (in the file 0, 0, 0, then its index in the low 16 bits and the action count in bits 16–21; bits 22–27 the cursor and bit 29 disabled at run time), then 16 bytes per action: word 0 = the stream slots (bits 0–23) and the instance bits (24–31: 0xF1 or 0x1F on the disc), word 1 the deadline (0 on the disc), word 2 = byte 1 the type (*Actions*), word 3 the argument.

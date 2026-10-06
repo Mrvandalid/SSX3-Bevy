@@ -52,6 +52,19 @@ A song is a map (`.mpf`, starting `xDFP`) of segments, plus a data file (`.mus`)
 - **The pairing is in `CONFIG/MUSIC.INF`:** per song, `PATHDATA` (map), `MUSDATA` (data) and `LOOPDATA` (loop bank). Four maps use a differently named data file (`mxpx.mpf` → `mxpxsong.mus`, `PeakNAmb.mpf` → `PeakN_Strm.mus`). `ssx3-extract audio` writes these pairs to a `.txtm` file in the map's folder, which vgmstream reads.
 - **`.mpf` is also the character model extension** (`CHAR/MDLPS2.BIG`). Tell them apart by the `xDFP` magic.
 
+## The map's layout (`xDFP`, from the code)
+
+As EA's PATH engine loads and plays a map (`path_load_map` `0x3D1EA0` and the engine: [docs/code/sound.md](../code/sound.md), *PATH*). as `path_load_map` and the engine read it (little-endian; "×4" offsets count 4-byte words from the file's start; checked with a parser over all 45 maps, which all end exactly at the last table):
+
+| Offset | Content |
+|---|---|
+| 0x00 | `xDFP`; 0x04 u8 version (4, checked), 0x05 u8 (0) |
+| 0x0C | u8 the map byte (the instance id's selector; 0 on the disc) |
+| 0x0D, 0x0E, 0x0F | u8 tracks, sections, events |
+| 0x10, 0x11 | u8 routers, variables (0 on the disc) |
+| 0x12 | u16 nodes |
+| 0x20 | u16 × nodes: each node's offset ×4 (instance `+0x38`; the nodes follow, `+0x3C`) |
+
 ## Movies (`MPCh`)
 
 `MOVIES/*.MPC` are EA chunk files wrapping MPEG-2 video, 512 × 448 at 25 fps. Most have no audio track; `THX`, `INTRO` and `EABIG` carry `SCHl`/`SCDl` audio ([docs/code/loading.md](../code/loading.md), *Movies*). ffmpeg's `ea` demuxer reads them, and `ssx3-extract audio` copies the video stream unchanged into `x.MPC.mpg`.
