@@ -2,7 +2,7 @@
 //! Handplant button held near a stall spot ahead, the rider is carried to it
 //! on a timed arc (physics mode 5), then plants on it, balanced on the stick
 //! while the button stays held (a Handplant), or springs off at once (a
-//! Handspring), and drops away from it.
+//! Handspring), and is launched off it (`arc_launch`).
 
 use glam::{Quat, Vec3};
 
@@ -112,6 +112,9 @@ pub struct Stall {
     /// The spot's tangent, the way the rider came (the camera's SPOKE
     /// stands back along it).
     pub tangent: Vec3,
+    /// The velocity along the tangent at the jump (`+0x8C`), for the
+    /// Handspring's launch.
+    along: f32,
 }
 
 /// An anim's length (s) from its frames.
@@ -154,6 +157,31 @@ impl Stall {
             turn: angle / target.time,
             off: false,
             tangent: target.tangent,
+            along: board.vel.dot(target.tangent.normalize_or(Vec3::X)),
+        }
+    }
+
+    /// The launch off the spot by the phase (`arc_launch`, `0x139548`,
+    /// given to the rider as its velocity by the mode's leave, `arc_leave`
+    /// `0x139178`), with t the spot's tangent and s the horizontal across it
+    /// signed toward the way the board came to the spot (`+0x40`): a
+    /// Handspring keeps 0.7 × the velocity along t at the jump and is pushed
+    /// back across by 2 km/h; off one way by 5 km/h across toward that side,
+    /// off the other away from it; off upright (a flagged spot) t × 833.3
+    /// cm/s with 416.7 more upward. Flagged spots push harder (15 km/h
+    /// across; upward 10 km/h for a Handspring, 5 off a side).
+    fn launch(&self) -> Vec3 {
+        const KMH: f32 = 27.777_8;
+        let t = self.tangent.normalize_or(Vec3::X);
+        let s = Vec3::Z.cross(t).normalize_or(Vec3::Y);
+        let s = if s.dot(self.to - self.from) >= 0.0 { s } else { -s };
+        let across = if self.flag { 15.0 } else { 5.0 } * KMH;
+        match self.phase {
+            3 => t * (0.7 * self.along) - s * (if self.flag { 15.0 } else { 2.0 } * KMH) + Vec3::Z * if self.flag { 10.0 * KMH } else { 0.0 },
+            4 => s * across + Vec3::Z * if self.flag { 5.0 * KMH } else { 0.0 },
+            5 => -s * across + Vec3::Z * if self.flag { 5.0 * KMH } else { 0.0 },
+            6 => t * 833.333 + Vec3::Z * 416.667,
+            _ => Vec3::ZERO,
         }
     }
 
@@ -232,10 +260,11 @@ impl Stall {
             }
             _ => {
                 if !self.off {
-                    // Off the spot: the sequence ends and the rider drops
-                    // (physics mode 1, at rest).
+                    // Off the spot: the sequence ends and the rider is
+                    // launched off it (physics mode 1, `arc_launch`).
                     self.off = true;
                     event = Event::Ended;
+                    board.vel = self.launch();
                     board.grounded = false;
                     board.air_time = 0.0;
                     board.predict_ahead(world, t, 8);
@@ -390,10 +419,18 @@ mod tests {
         let (w, t) = (world(), Tuning::default());
         let mut b = rider(&w);
         b.step(&Input { plant: true, ..Input::default() }, &w, &t, 1.0 / 60.0);
-        let mut planted = None;
-        for _ in 0..60 {
-            planted = planted.or(b.step(&Input::default(), &w, &t, 1.0 / 60.0).stall);
+        let (mut planted, mut launch) = (None, None);
+        for _ in 0..120 {
+            match b.step(&Input::default(), &w, &t, 1.0 / 60.0).stall {
+                Some(Event::Ended) => launch = launch.or(Some(b.vel)),
+                Some(e @ Event::Planted(_)) => planted = planted.or(Some(e)),
+                _ => {}
+            }
         }
         assert_eq!(planted, Some(Event::Planted(2)));
+        // Off the spot it's launched (`arc_launch`): across the spot (the
+        // jump had no speed along it), back the way it came at 2 km/h.
+        let v = launch.expect("off the spot");
+        assert!((v.x + 55.5556).abs() < 1.0 && v.y.abs() < 1e-3, "{v:?}");
     }
 }

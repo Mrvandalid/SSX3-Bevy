@@ -49,7 +49,7 @@ Its object at `machine+0x370`: `+0x00` time, `+0x04` the stick smoothed, `+0x08`
 
 ## The port
 
-`stall::find` and `Stall` transcribe the search, the arc, the phases, the balance and the drop; `Board::step` starts one with `Input::plant` and runs it; `Tricks` scores the plant, the time and the milestones and names the sequence at the end. Departures: the spots are chosen by name (the game's flag is unknown); no spot is flagged (phase 6 never happens); the rider drops from the spot at rest, where the game launches it (`arc_launch`); the arc turns the board's frame (heading and up) rather than the rider's quaternion, and the drop's turned anims flip the heading as they start; the AI never plants (its input for it isn't read).
+`stall::find` and `Stall` transcribe the search, the arc, the phases, the balance and the launch off the spot (`Stall::launch`); `Board::step` starts one with `Input::plant` and runs it; `Tricks` scores the plant, the time and the milestones and names the sequence at the end. Departures: the spots are chosen by name (the game's flag is unknown); no spot is flagged (phase 6 never happens); the rider leaves the spot as its phase starts, where the game may hold it there until the arc's mode is left (when, not read); the arc turns the board's frame (heading and up) rather than the rider's quaternion, and the drop's turned anims flip the heading as they start; the AI never plants (its input for it isn't read).
 
 ## Functions
 
