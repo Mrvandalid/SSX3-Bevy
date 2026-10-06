@@ -39,6 +39,17 @@ See also `docs/formats/rider.md` §6 (the `.afl` format) and §9 (which clip pla
 | `0x104110`, `0x104178`, `0x104238`, `0x1042A8`, `0x1046B0` | — | read | The handlers for update kinds 3, 4, 5, 6 and 15: each picks the clips by anim id and the blend parameter from the rider, then calls a lean blend. |
 | `0x124788` | — | skim | Scripted animation with root motion (an event `param_4`): plays a clip by name key (`0x280248`, `0x312708`), applies the clip's root translation and rotation to `Rider+0x110` / `+0x120`. |
 | `0x131428` | — | skim | A state step choosing anim 0x1C or 0x24 by whether |Rider+0x280| > 0.5, when layer 2 plays 0x1D/0x1E or 0x25/0x26. |
+| `0x103918` | `rider_anim_end` | read | The controller's callback when a layer's anim plays out, by its record's end behaviour (+8): 0 the instance goes (`0x104CA0`, the layer's id 0x1B6, none); 1 straight on to 0x11F (`0x104A40`); 2 the spin table (`0x104A60`); 3 straight on to 5 (`0x104B78`); 4 crossfade to 5 (`0x104C18`); 5 crossfade to 0x11F, or 0x1B4 with the owner `+0x64` set (`0x104B48`); 6 crossfade by the anim: 0x45 → 0x14, 0x46 → 0x13, else 0x12 (`0x104C38`); 7 straight on to 3 (`0x104B98`); 8 straight on to 0x13 (`0x104BB8`); 9 crossfade to 0x1C when the rider's `+0x330` is 1, else 0x24 (`0x104BD8`); 10 crossfade to 0x1B2 (`0x104C80`). The new id becomes the layer's. |
+| `0x104A60` | — | read | End behaviour 2: 0x10D, 0x116, 0x11B → 0x121; 0x10E, 0x117, 0x11C → 0x122; 0x10F, 0x11D → 0x123; 0x110, 0x118, 0x119, 0x11E → 0x124; 0x111–0x114 → 0x125–0x128; any other id: none (0x1B6), the instance left as it is. |
+| `0x104A40`, `0x104B48`, `0x104B78`, `0x104B98`, `0x104BB8`, `0x104BD8`, `0x104C18`, `0x104C38`, `0x104C80`, `0x104CA0` | — | read | The end behaviours' handlers (above): `0x312840` swaps the instance, `0x3128F8` crossfades. |
+| `0x103AA0` | `anim_marker_sounds` | read | For a track instance: each marker of its clip passed this step whose word has bit 0x8000 is cleared and sounds (`rider_anim_sound` with the low 15 bits). |
+| `0x104CC8` | `rider_anim_sound` | read | With a rider owner (`+0x60`), `0x289840(audio, rider, id)`. |
+| `0x104D38`, `0x104D50` | `anim_set_owner_rider`, `anim_set_owner_object` | read | The controller's owner: a rider (`+0x60`, the model `Rider+0x780`) or another object (`+0x64`, its model at `+0x08`). |
+| `0x104D68`, `0x104DE0` | — | skim | The controller to and from a stream: 0x50 bytes and its six layer tracks. |
+| `0x1048C0`, `0x104940`, `0x1049C0` | — | read | Update kinds 0, 1 and 2 (the same code): the sub-clip advances by the step × 1/60 (`0x3132D8`); the instance goes when that reports it, or when its fade-out completes (`0x313528`). |
+| `0x103FF8`, `0x1045B8` | `anim_kind_once_then_loop`, — | read (earlier) | Update kind 12 (*Update kinds*). |
+| `0x104358`, `0x1043F8`, `0x1045D8` | `anim_kind_prewind`, `anim_kind_tilt`, `anim_kind_gate_rock` | read (earlier) | Update kinds 7, 11 and 8 (*Update kinds*). |
+| `0x12B280` | `riders_load_anims` | read | The race's anim bank: `data/char/anm.big\|data/char/basic.afl` as an `AdfDataSource`, bank 0 in `[gp+0xD20]`, registered in the index table `[gp+0xDA4]`; `0x12B200` frees it. |
 
 ## Update kinds
 

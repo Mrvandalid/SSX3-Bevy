@@ -114,6 +114,22 @@ It returns whether a grab anim (categories 0x12–0x14) plays; while one does, n
 
 **Which Uber** (`grab_uber_index`, `0x14FF18`): six grabs have Uber lists (Method, Mute, Stalefish and Indy six; Nosegrab and Tailgrab eleven, ids 71–75 and 76–80, 3,000 points and 4,000 a second). The table at `0x5308C0` (0x1FE bytes a character, 6 a grab: two indices and two masks) gives each character one for trick levels up to 4 (index 0 or 1) and another above 4 (2–10): Moby's are Method 1/3, Mute 0/2, Stalefish 0/2, Indy 1/2, Nosegrab 0/7, Tailgrab 1/3, and so on (`ssx3_ride::trick`). Four unlockable characters (`0x14A0B0` = 20, 24, 25, 28) have their own anims for one grab.
 
+## Trick modifiers and the HUD feed (`trick_hud_tick`, `0x117FE0`)
+
+Each tick `trick_tick` calls `trick_hud_tick`, which does nothing for a rider without a HUD block (`trick+0x1B0`: only human riders get one, `trick_attach`, `0x1172E0`; the AI riders have none). Besides feeding the HUD's records (below), **it scores modifiers while the rider rotates in the air** (state 5):
+
+- r, the rotation's direction: atan2 of the signs of the flip and spin turned so far (the air state's `+0x18`, `+0x1C`; `air_rotation_dir`, `0x135F70`), one of eight; nothing while neither has turned.
+- p, the D-pad's direction, which `state_air_input` keeps at `air+0x50` from the snapped D-pad (1e30 when let go: no modifier); d = r − p wrapped to ±π.
+- |d| > 157.5° (holding against the rotation): **STALLED!**, worth 1, 2 off the pure axes (22.5° < |r| < 157.5°), 5 for a pure flip (67.5° < |r| < 112.5°).
+- 67.5° < |d| ≤ 157.5°, when d and r have the same sign with |r| > 90° or opposite signs with |r| < 90°: **OFF-AXIS!** (3) if the spin's sideways share exceeds 0.1 (`air_offaxis_share`, `0x136168`: the spin angle folded to 0–1, 1 at 90°, less 0.25, × 4/3), else **INVERTED!** (2) if the flip's share does (`air_inverted_share`, `0x136100`: 0 below 90° of flip, 1 at 180°).
+- 22.5° < |d| ≤ 67.5°: **LATE SPIN!** (1) when p lies within 45° of the spin axis, else **LATE FLIP!** (2).
+
+A modifier's value × 0.000833 is added to the bonus `trick+0x1C` every tick it holds (500 points a second per unit), with message 0xF showing the value and the HUD's points record refreshed when the modifier changes. While crouching (state 2) the same dial shows the prewind's direction (`crouch_prewind_dir`, `0x12F118`) wobbling by 0.03 sin(tick × π/30), and no modifier scores. The port has no modifiers.
+
+The rest of the feed: the counter-wrap message and sound for the points so far (`sound_counter_wrap`); the recover meter (record 0xB) in the crash; the eight rotation dial records 0x10–0x17 weighted by the shares; the meter gauges (records 5, 6), the trick level (8), the combo (10, with the trick loop sound started and stopped), the level's timer (9, `sound_trick_level` and `sound_level_lost`), the score (7, `trick+0x198`), the multiplier (3) and the money (0x19, `econ_rider_money`).
+
+**The trick object's other fields**: `+0x1AC` the rider; `+0x1B0` the HUD block, 0x2C records of 0x9C bytes (`+0x00` an id, 0x34 for none; `+0x04` the duration, −1 held; `+0x08` the time; `+0x0C` a value; `+0x18` a text; `+0x98` its index), `+0x1B4` their count; **`+0x1C4` the points scale** (1, or 0.5 with the player's handicap flag, bit 2 of its word at `0x5302B8` + slot × 0xC: every scored total, milestone and script award is multiplied by it); `+0x1C8` a base the run score follows (`trick_set_base`); `+0x1A4` the points banked by resets (`trick_reset_to_path`; read nowhere found); `+0x120` the reset count; `+0x128` the knockdowns.
+
 ## Functions
 
 | Address | Our name | Status | What it does |
@@ -159,6 +175,32 @@ It returns whether a grab anim (categories 0x12–0x14) plays; while one does, n
 | `0x1276F0` | `player_grab_index` | read | The grab index from the control map. |
 | `0x127998` | `player_make_input` | skim | Packs the player's pad words from the control map. |
 | `0x320710`, `0x320BD0` | — | read | Evaluates a control-map action. |
+| `0x117FE0` | `trick_hud_tick` | read | *Trick modifiers and the HUD feed*. |
+| `0x135F70`, `0x1360C8` | `air_rotation_dir`, `air_dpad_dir` | read | The rotation's direction (atan2 of the turned flip's and spin's signs; none when both are 0) and the D-pad's (`air+0x50`; none at 1e30). |
+| `0x136100`, `0x136168` | `air_inverted_share`, `air_offaxis_share` | read | The flip's and the spin's shares (*Trick modifiers*). |
+| `0x12F118` | `crouch_prewind_dir` | read | atan2 of the prewind (`+0x2B0`, `+0x2A4`), each zeroed under 0.1; none when both are 0. |
+| `0x135180` | `air_diagonal_share` | read | From the rates `Rider+0x2DC` (spin) and `+0x2E0` (flip): clamp(\|(spin, flip)\| / 7 − 0.3, 0, 0.7) / 0.7 × (1 − \|atan2(\|flip\|, \|spin\|) − 45°\| / 45°): 1 for a fast rotation along the diagonal. For `state_air_enter` and `air_apply_rotation`. |
+| `0x135EB0`, `0x135EF0`, `0x135F30` | — | read | Grabbing, tweaking, in an Uber: the grab state machine's state (`air+0x04`) 2, 4, 4 with a layer-2 anim of category 0x12, 0x13, 0x14. |
+| `0x12E980` | `state_crouch_enter` | read | State 2's entry: the anim lean aims at 0 at 1/30 a tick; the prewind's anim (`rider_anim_by_prewind`, table `0x43D388`). |
+| `0x117248`, `0x117290` | `trick_new`, `trick_delete` | read | The trick object (allocated as `RiderMetrix`, 0x1CC bytes, `rider_trick_new` `0x11BB98`): the rider and HUD block cleared, the points scale 1, then `trick_reset`. |
+| `0x1172E0` | `trick_attach` | read | `(trick, rider)`: a human rider (`+0x870` ≥ 0) gets the HUD block (`cHUDFX`, 0x2C × 0x9C bytes, all records cleared). |
+| `0x117540` | `trick_reset` | read | The statistics (`0x1175B8`), the HUD records, `+0xA8`–`+0xF7`, the sequence and the combo, `+0x1A8`; the combo timer −1; `+0x1C0` 1. |
+| `0x1175B8` | `trick_stats_reset` | read | 0xAC bytes from `+0xFC` cleared, `+0x18C` −1, the run score `+0x198` = the base `+0x1C8`. |
+| `0x117520` | `trick_set_base` | read | The run score moves with a new base: `+0x198` += base − `+0x1C8`; `+0x1C8` = base (the cheats' starting points). |
+| `0x1174B0`, `0x1174E8` | — | skim | The trick object to and from a stream (0x1AC bytes). |
+| `0x1176F8` | — | read | The combo timer −1 (none). |
+| `0x116FA8`, `0x116FB8`, `0x117008`, `0x117048`, `0x117138`, `0x1171A8`, `0x1173B8`, `0x1179E0`, `0x117AE8` | — | read | HUD records: clear (id 0x34), tick (time + 1/60, gone at its duration unless −1), set the text, set (id, duration, text, value), set held, set with a formatted text (`0x417418` into `0x4A5820`), clear all, clear by id (ids below 0x22 their own record; others every record from 0x23 holding it), and a message with a text in a free record (`0x117A58`). |
+| `0x119310` | `trick_rating` | read | The points' rating word: under 1,000 0, 2,500 1, 4,000 2, 7,500 3, 11,500 4, else 5. |
+| `0x119368` | `trick_reset_to_path` | read | At a reset to the path: the sequence banked (`trick_sequence_bank`) **into `+0x1A4`, not the run score**; the sequence and the combo reset; `+0x120` + 1; returns the meter × −0.7 for a reset by request (kind 0), × −0.1 otherwise. The port adds the points to the score. |
+| `0x11A7A8` | `trick_sequence_bank` | read | Messages for the sequence's points (0x25, 1.5 s), the combo pot (0x27) and their total (0x28); returns the scored points. |
+| `0x119608` | `trick_add_points` | read | A script's award: points × the scale, rounded; in game mode 4 (sub-mode 0) also `trick_reward(1, min(points / 500, 20))`, else messages 0x23 and 0x18; the run score + points. |
+| `0x119EF8` | `trick_reward` | read | `(trick, kind, count)`: outside race modes 1–9, the character credited (`0x1E37A8`, `0x159820`) and message 0x18, then by kind 0x2F, 0x2E, 0x30 (with the combo count) or 0x31. |
+| `0x118FF8` | `trick_name_message` | read | The trick's name spelled (`trick_name_spell`) and shown for 3 s, and posted to the world scripts (`wscript_post_trick`). |
+| `0x116E08`, `0x116938` | — | read | A named combination's name spelled (table `0x43D208`) and a string table (`0x43CD60`), for the menus. |
+| `0x1193E0`, `0x119400`, `0x1194C0`, `0x1195A8`, `0x1195D8`, `0x11A088`, `0x11A0C0`, `0x11A0D0`, `0x11A0E0`, `0x11A110` | — | read | Event handlers returning a meter gain: the combo ended (0); a punch's knockdown (`+0x128` + 1, message 0x2C, 1); a checkpoint the BE marks (`0x2383E8`: message 0x29 and a voice line for the player; 0); race results' messages 0x2A, 0x2B (5 s); "Wrong Way!" (0x33, from `rider_reset_to_path`); nothing (two); a mission started (0x1A); a mission done (0x1B and `trick_reward(4, n)`). |
+| `0x125958` | `rider_set_uber_levels` | read | `+0xB2C` (the meter can raise the trick level); off clears the level and its timer. |
+| `0x120D58` | `rider_meter_start` | read | The meter starts at `+0xB24` (1 with the player's flag bit 3), 0 in drain mode 3, 1 in drain mode 0. |
+| `0x10F2B8`, `0x10F2D8`, `0x10F338` | — | read | A mission started (message 0x1A), a mission done (message 0x1B, `trick_reward(4, n)` and `reward_challenge_done`), a collectible found (`trick_reward(3, n)` and `reward_collectible_found`): the rider's side of the script missions ([scripts.md](scripts.md), [backend.md](backend.md)). |
 
 ## In the port
 

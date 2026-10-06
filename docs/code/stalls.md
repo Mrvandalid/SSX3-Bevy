@@ -10,9 +10,21 @@ Called by the riding (`state_ride_input`), falling (`state_fall`) and air (`stat
 
 ## The arc (physics mode 5: `phys_arc_setup` `0x138BA0`, `phys_arc_step` `0x1391A8`)
 
-Its object at `machine+0x110`: the start (the root), a launch velocity (zero; nothing sets it in the paths read), the spot's tangent and point, the direction from the board bone to the spot, the time T/2 (`+0x84`) and time so far (`+0x88`), v · tangent, the spot's flag bit 0 (`+0x90`), and the turn: the rider's rotation is turned upright (its up onto Z), then about Z so that its forward lies along the spot's horizontal tangent, forward or back, whichever is nearer; `+0x94` = facing back, xor the stance flag (`Rider+0x320`). The turn is stored as an axis and a rate (the angle / T/2).
+Its object at `machine+0x110`: the start (the root), a launch velocity (`+0x10`, zero until the stall's way off is known: `arc_launch` below), the spot's tangent and point, the direction from the board bone to the spot, the time T/2 (`+0x84`) and time so far (`+0x88`), v · tangent, the spot's flag bit 0 (`+0x90`), and the turn: the rider's rotation is turned upright (its up onto Z), then about Z so that its forward lies along the spot's horizontal tangent, forward or back, whichever is nearer; `+0x94` = facing back, xor the stance flag (`Rider+0x320`). The turn is stored as an axis and a rate (the angle / T/2).
 
-Each step: the time advances by `Rider+0x300` / 60; until it reaches T/2, with f the fraction, the root = start + (start − spot) × f(f − 2) (eased out: fast first, arriving at rest) and the rotation turns by the rate; then the root sits on the spot with no velocity. While the launch velocity is zero, the flight predictor is set up from 5 cm above the spot at rest (`0x139548`, up to 8 searches) for the drop.
+Each step: the time advances by `Rider+0x300` / 60; until it reaches T/2, with f the fraction, the root = start + (start − spot) × f(f − 2) (eased out: fast first, arriving at rest) and the rotation turns by the rate; then the root sits on the spot with no velocity. While the launch velocity is zero, `arc_launch` (`0x139548`) is asked for one; once it gives one (phases 3–6), the flight predictor is set up from 5 cm above the spot with it (up to 8 searches) for the drop, and from then on, with a landing predicted whose normal points along the launch, the rider turns toward it (`air_orient`). The mode's entry (`arc_enter`, `0x138B48`) sets the velocity to (spot − root) / (T/2), the arc's average.
+
+**The launch** (`arc_launch`, `0x139548`; the mode's leave `arc_leave`, `0x139178`, computes it if still zero and **gives it to the rider as its velocity**). By the phase (`Rider+0x32C`), with t the spot's tangent, s = normalize(Z × t) (the horizontal across the spot) and 27.78 cm/s = 1 km/h:
+
+| Phase | Launch velocity |
+|---|---|
+| 3, Handspring | t × 0.7 × (v · t at the jump, `+0x8C`) − s × 2 km/h (15 on a flagged spot), s signed toward the board-to-spot direction (`+0x40`); upward 0 (10 km/h flagged) |
+| 4, off one way | s × 5 km/h (15 flagged), s signed toward that direction; upward 0 (5 km/h flagged) |
+| 5, off the other | the same with s signed away from it |
+| 6, off upright (flagged spot) | t × 833.3 cm/s, its upward part + 416.7 |
+| 1, 2 | none (the arc keeps waiting) |
+
+So a stall ends with a push off the spot, not a drop at rest; a Handspring carries 70% of the speed along the spot that the rider jumped in with.
 
 ## The stall state (0xB, `state_stall_input` `0x132A30`)
 
@@ -29,7 +41,7 @@ Its object at `machine+0x370`: `+0x00` time, `+0x04` the stick smoothed, `+0x08`
 
 - **Phase 1**: at the anim's end, `trick_stall_start` (`0x119BF0`) with kind 1 (phase 2) or 2 (phase 3): `trick+0x7C` the kind, `+0x30` −1, `+0x78` 0, the accumulator `+0x14` + 0.05 (500 points).
 - **Phase 2**: the time runs; with the button held and the tilt (`Rider+0x250`) under 1 either way, `HandplantBalance` (the stick, negated with the stance flag and when facing back) is the target of the balance `+0x244` at 5/s (it poses the anim), and the state's `+0x04` follows it at 3/s. The tilt aims at −1 or 1 by `+0x04`'s sign; with it at rest, after 0.5 s (or once the tilt has moved) toward its own sign; at ((5.5k + 1.5(1 − k)) × |tilt| + (4k + (1 − k)) × (1 − |tilt|)) a second, k = min(1, time × 0.2): the plant grows harder to hold over 5 s. Let go, or the tilt at ±1: phase 6 if the spot is flagged and |tilt| < 0.25, else 4 with the tilt below −0.05, else 5; the lean goes into the root (`rider_lean`) and the lean, pitch and tilt fields are cleared.
-- **Phases 3–6**: still in mode 5, the stall ends (`trick_stall_end`, `0x119C38`: `trick+0x80` + 1, `trick_sequence_end` with the stall, the sequence reset, `+0x30` 0; the meter gains what it returns) and physics mode 1: the rider drops from the spot at rest. Before the anim's marker 1, in the air with a landing predicted, the anim's rate is set so it ends at the landing (0.5–2). After it, `rider_catch_rail`, or on the snow anim 0x3D (the soft landing) and the riding state. At the anim's end: in the air the air idle (0x11F) and the fall (state 4), on the snow 0x3D and riding. The state never runs the air state's touchdown: no landing crash.
+- **Phases 3–6**: still in mode 5, the stall ends (`trick_stall_end`, `0x119C38`: `trick+0x80` + 1, `trick_sequence_end` with the stall, the sequence reset, `+0x30` 0; the meter gains what it returns) and physics mode 1: leaving mode 5 gives the rider the launch velocity (*The launch* above; an earlier reading had it drop at rest). Before the anim's marker 1, in the air with a landing predicted, the anim's rate is set so it ends at the landing (0.5–2). After it, `rider_catch_rail`, or on the snow anim 0x3D (the soft landing) and the riding state. At the anim's end: in the air the air idle (0x11F) and the fall (state 4), on the snow 0x3D and riding. The state never runs the air state's touchdown: no landing crash.
 
 **The camera**: the chase controller brings in SPOKE when the arc starts (physics mode 5) and the chosen camera back once the rider is faster than 35 km/h ([camera.md](camera.md)).
 
@@ -37,7 +49,7 @@ Its object at `machine+0x370`: `+0x00` time, `+0x04` the stick smoothed, `+0x08`
 
 ## The port
 
-`stall::find` and `Stall` transcribe the search, the arc, the phases, the balance and the drop; `Board::step` starts one with `Input::plant` and runs it; `Tricks` scores the plant, the time and the milestones and names the sequence at the end. Departures: the spots are chosen by name (the game's flag is unknown); no spot is flagged (phase 6 never happens); the arc turns the board's frame (heading and up) rather than the rider's quaternion, and the drop's turned anims flip the heading as they start; the AI never plants (its input for it isn't read).
+`stall::find` and `Stall` transcribe the search, the arc, the phases, the balance and the drop; `Board::step` starts one with `Input::plant` and runs it; `Tricks` scores the plant, the time and the milestones and names the sequence at the end. Departures: the spots are chosen by name (the game's flag is unknown); no spot is flagged (phase 6 never happens); the rider drops from the spot at rest, where the game launches it (`arc_launch`); the arc turns the board's frame (heading and up) rather than the rider's quaternion, and the drop's turned anims flip the heading as they start; the AI never plants (its input for it isn't read).
 
 ## Functions
 
@@ -52,3 +64,9 @@ Its object at `machine+0x370`: `+0x00` time, `+0x04` the stick smoothed, `+0x08`
 | `0x132FB8` | `stall_play_anim` | read | The table at `0x459BC8`. |
 | `0x119BF0`, `0x119C38` | `trick_stall_start`, `trick_stall_end` | read | Above. |
 | `0x104660` | `anim_kind_handplant` | read | Update kind 9. |
+| `0x138B48` | `arc_enter` | read | Mode 5's entry: the velocity (spot − root) / (T/2); returns T/2. |
+| `0x139548` | `arc_launch` | read | The launch velocity by the stall's phase, if still zero (*The launch*); 1 when it gives one. |
+| `0x139178` | `arc_leave` | read | Mode 5's leave: `arc_launch`, then the rider's velocity = the launch velocity. |
+| `0x139528` | — | read | Mode 5's post-step: `rider_bounds`. |
+| `0x1328B0` | `state_stall_enter` | read | State 0xB's entry: the lean and the anim lean aim at 0 at 0.05 a tick, phase 1, a sound (`0x29D970`), the reach anim played at the rate that makes it last the arc (its length / T/2), `+0x04` 0, layers 1 and 0 faded out over 0.33 s. |
+| `0x132F98` | — | read | State 0xB's leave: phase `+0x32C` 0, the balance `+0x244` aims at 0 at 0.05 a tick. |

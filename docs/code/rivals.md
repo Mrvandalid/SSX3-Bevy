@@ -4,7 +4,9 @@ Bumps between riders, punches and blocks, the knocks they give, the wobble or cr
 
 ## The other riders (`Rider+0x00`, 0x24 bytes each)
 
-Each rider keeps a row per rider index (0–5): `+0x00` the row is in use, `+0x08` the distance to that rider (cm), `+0x0C` the bearing to it (rad, atan2 in the ground plane), `+0x10` the tick of their last bump, `+0x14` the tick their contact was last tested, `+0x18` the tick of the last punch landed on it. `Rider+0x86C` is the rider's own index, `+0x878` set when it is out of the race. `+0xF0`/`+0xF8`: the last rider who hit this one (the revenge target), `+0xF4` the tick of its own last punch.
+Each rider keeps a row per rider index (0–5): `+0x00` the row is in use, `+0x08` the distance to that rider (cm), `+0x0C` the bearing to it (rad, atan2 in the ground plane), `+0x10` the tick of their last bump, `+0x14` the tick their contact was last tested, `+0x18` the tick of the last punch landed on it. `Rider+0x86C` is the rider's own index, `+0x878` set when it is out of the race. `+0xF0`/`+0xF8`: the revenge target, recomputed every 6 ticks (`riders_revenge`, `0x10F878`): cleared (0, −1), then set to the last other rider toward whom `ai_aggression` answers 4 (the rivalry events after a hit raise it: "the last rider who hit this one" in effect); `+0xFC` the last aggression asked. `+0xF4` the tick of its own last punch.
+
+**The rows' upkeep** (`riders_rows_tick`, `0x10F560`, the third call of `riders_tick`, every 6 ticks): the places (`rider_places`, [race.md](race.md)); with two riders or more racing (actors left out), every rider's rubber-band distances `+0xDC`/`+0xE0` are reset to −50,000/50,000 cm, and for every pair in use the distance (in the ground plane, between the `+0x6C0` vtable's `+0x2C` positions) and the bearing are stored both ways, with `+0x1C` = an aggression of 2 or more; then `riders_revenge` when there are AI riders. `riders_rows_reset` (`0x10F3B8`) starts them: row j in use for j ≠ the rider and set up, `+0x04` = j's player flag, the distance 10¹⁰, the rest 0; the course length `+0x4D8` = the distance to the finish now, `+0xE8` −1.
 
 ## Contact (`rider_contact`, `0x107888`)
 
@@ -66,3 +68,6 @@ Punches 0x143/0x144: clips 4 and 2 (22, 24 frames; markers 8/11/5 and 9/12/7), c
 | `0x155BC0` | `ai_aggression` | read | Above. |
 | `0x145750` | `location_rival` | read | By the peak (`0x144C78`) and the player's character (`0x147398`). |
 | `0x10D1A0` | `ai_wants_reset` | read | Above. |
+| `0x10F560` | `riders_rows_tick` | read | Above (*The other riders*). |
+| `0x10F878` | `riders_revenge` | read | Above. |
+| `0x10F3B8`, `0x10F398` | `riders_rows_reset` | read | Above. |

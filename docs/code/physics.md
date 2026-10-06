@@ -15,7 +15,26 @@ The rider's state machine (`Rider+0x77C`, built by `rider_machine_construct`, wh
 | 4 | `rail_step` `0x13AF28` | machine + 0xB0 | grinding |
 | 5 | `0x1391A8` | machine + 0x110 | the timed arc of `rider_jump_to_target` ([stalls.md](stalls.md)) |
 
-The ground step's object is the machine: `+0x00` the wobble phase, `+0x04` and `+0x08` the spring's two lengths, `+0x0C` a flag set when the board leaves the ground, `+0x18` the rider.
+The ground step's object is the machine: `+0x00` the wobble phase, `+0x04` and `+0x08` the spring's two lengths, `+0x0C` a flag set when the board leaves the ground, `+0x10` the tick it last touched down, `+0x14` the tick it last left mode 0, `+0x18` the rider.
+
+**The machine embeds the rider.** A player's or mission rider's machine is 0x1950 bytes with the rider at `+0xE10`; an AI or actor rider's 0x1A90 with it at `+0xF50` (`machine_new_player` `0x125C70`, `machine_new_ai` `0x108C80`, [race.md](race.md)). Each mode object derives from a base holding the rider (`+0x18` of the ground object, `+0x40` of the tumble's), built by its own constructor (`0x13C650` ground, `0x136980` tumble).
+
+**Entries, leaves and post-steps.** `rider_set_physics_mode` leaves the old mode (`phys_mode_leave`, `0x1112F8`) and enters the new with the old mode as an argument (`phys_mode_enter`). After the state's step, `phys_post_step` (`0x1114A0`, phase 7 of the riders' tick) runs the mode's post-step:
+
+| Mode | Entry | Leave | Post-step |
+|---|---|---|---|
+| 0 | `ground_enter` `0x13C7A8` | `ground_leave` `0x13F410` | `ground_post_step` `0x13F178` |
+| 1 | `air_enter` `0x1399E0`: `+0x00` = came from the arc (old mode 5); the predictor started from the root and velocity (time 3,333.3) | none (`0x139A18`) | `air_touchdown` |
+| 2 | `tumble_enter` `0x136C40` ([crash.md](crash.md)) | none (`0x136F28`) | `tumble_post` `0x136EE0` |
+| 3 | none | none | none (`0x136978`) |
+| 4 | `0x13AD20` | `rail_leave` `0x13C5A0` ([rails.md](rails.md)) | `rail_post_step` |
+| 5 | `arc_enter` `0x138B48` ([stalls.md](stalls.md)) | `arc_leave` `0x139178` | `0x139528`: `rider_bounds` only |
+
+**Touching down costs speed** (`ground_enter`, `0x13C7A8`). Entering mode 0 the machine's wobble phase is cleared, the spring lengths set (record floats 5 and 6 × the model's scale), the board's normal `+0x390` taken from the ground normal, the leave flag cleared and `+0x10` set to the tick; then **the velocity is multiplied by min(1, f)**: f = 0.7 when the rider left mode 0 (`+0x14`, set by `ground_leave`) 40 ticks ago or less, else 0.7 + 0.01 × (ticks − 40). So a hop or jump shorter than 0.67 s keeps 70% of the speed, and only after 1.17 s away from the ground is nothing lost. This applies to every return to mode 0 (landings, the end of a grind or a tumble), after `air_touchdown` has taken the speed into the ground. Not in the port (`Board::land`, `touch_ground`).
+
+**Leaving mode 0** (`ground_leave`, `0x13F410`): the board's alignment weight `+0x2BC` and lean a `+0x208` aim at 0 at 0.05 a tick, the root shift `+0x2C8` at 0 at 100 cm/s, and `+0x14` takes the tick (the tick − 500 the first time, when it held −1).
+
+**The ground post-step** (`ground_post_step`, `0x13F178`): still on the ground, surface 18 crashes (`rider_crash` with anim 0x168 and the position, the velocity's direction and the ground normal); a surface whose record word 17 is set, or a material flag 2 (`Rider+0x2D4`), resets to the path (`rider_reset_to_path(rider, 0, 1)`). Having left the ground (`+0x0C`), the fall-off kick `rider_ollie(−1)`. Then `rider_bounds`; the body collision with the sphere tree's mask at 3 (`ground_body_collide`, [crash.md](crash.md)); `rider_instance_contact`; `rider_contact` ([rivals.md](rivals.md)); having left the ground and still in mode 0, mode 1 and the take-off sound. Last: the board's normal `+0x390` = normalize(`+0x390` + 0.5 × the ground normal); the speed held to the cap `+0x2E4`; `+0x75C` = speed / 3,333.3 (0–1), `+0x754` = |lean|, `+0x750` = |brake| (for the sounds and effects).
 
 ## Data
 
@@ -149,3 +168,30 @@ The port (`board::Gate`): the race rocks the riders at the gate during the count
 | `0x1298C8` | `game_tick` | read | A tick counter: `[[[gp−0x848] + 0x84] + 0xC] + 8`. |
 | `0x106848` | `rider_catch_rail` | read | Called first by the riding states: finds a rail near the board (`0x108A48`), keeps the velocity's component along it (at least a minimum speed; its vertical part scaled), picks the grind stance `+0x328` (1–4) from the board root's orientation against the rail, sets physics mode 4 (grinding, `0x13AF28`) and state 0xD, then 7, or 1 with anim 0x1A or 0x22. |
 | `0x107578` | `rider_jump_to_target` | read | With the jump button: probes 300 ahead along the velocity (`0x334148`) for a target (a rail or lip, flags at the hit); if one is near and ahead, sets up a timed arc to it (0.5–1.5 s by speed, `0x138BA0`, `0x1329B0`), state 0xB and physics mode 5. In the air it needs vz above a minimum and the rider upright. |
+| `0x1112F8` | `phys_mode_leave` | read | The old mode's leave (table above). |
+| `0x1114A0` | `phys_post_step` | read | The mode's post-step (table above). |
+| `0x111578` | `rider_state_leave` | read | The old state's leave, with the new state as an argument: 0 `0x131C30`, 1 `0x12FE98`, 2 `0x12E9B0` (none), 4 `0x12FB68`, 5 `state_air_exit`, 7 `0x132048`, 8 `state_crash_leave`, 0xB `0x132F98`. |
+| `0x13C7A8` | `ground_enter` | read | Mode 0's entry; the touchdown's speed loss (above). |
+| `0x13F410` | `ground_leave` | read | Mode 0's leave (above). |
+| `0x13F178` | `ground_post_step` | read | Mode 0's post-step (above). |
+| `0x13C650` | `ground_new` | skim | The ground object's constructor (its rider pointer, `+0x10`, `+0x14` 0, `Rider+0x31C` 0). |
+| `0x1399E0`, `0x139A18` | `air_enter`, — | read | Mode 1's entry and (empty) leave. |
+| `0x136958`, `0x136978` | — | read | Mode 3's step (`rider_sync_frame`) and (empty) post-step. |
+| `0x13A968` | `rider_landing_anim` | read | From `air_touchdown`, the clean landing's anim by the impact speed into the ground: below −2,222.2 cm/s 0x3F (and the ground spin cleared); with a ground spin past −π 0x42, past π 0x43; below −1,250 0x3E; else 0x3D. |
+| `0x13A8F8` | — | read | The same while crouching: below −2,222.2 0x41 (spin cleared), else 0x40. |
+| `0x11E150` | `rider_bounds` | read | `(rider, position or null)`: the rider's box `+0x400`/`+0x410` over the eight corners at ±150 cm along its forward, ±100 across, −50 to +250 along its up, about the position (the root `+0x110` by default); a sphere `+0x420` = the position, radius 250. The near-instance query and the visibility test use them. From every post-step and `rider_place`. |
+| `0x106538` | `rider_move` | read | `(rider, d)`: the root `+0x110`, the anim override's position `+0x9D0`, the sphere tree (`0x329608`) and the box move by d; not the physics position (callers sync the frame). |
+| `0x1065B0` | `rider_wall_turn` | read | `(rider, hit)`: t = normalize(up × the hit's normal), w = up × t (into the wall), θ = atan2(forward · t, forward · w); the rider turns away from the wall about its up by up to 20° a call until its heading is 110° or more from w. From `ground_body_collide`, `rider_instance_push` and `rider_rail_obstacle`. |
+| `0x1250A8` | `rider_add_velocity` | read | The `+0x6C0` vtable's `+0x24`: the velocity gains a vector; in the air the predictor restarts. |
+| `0x1231A8`, `0x122CD0` | `rider_on_ground` | read | Physics mode 0, or tumbling on the ground (mode 2, `machine+0x30` = 0). |
+| `0x11B2C0` | `speed_cap_table_init` | read | Fills the cap table at `0x4A5D10` (Data): km/h = 120 − (5 for stat 0 + 20, 11 or 0 by surface row + 20, 15, 10 or 0 by boost level + 5 upright). |
+| `0x13FB20` | `riding_tables_init` | skim | The static constructor of the riding tables in `.sdata` (`0x4A5860`–`0x4A5D0C`: the speed curves and the cap table, `0x11B2C0`). |
+| `0x111830`, `0x111860`, `0x11FEA8`, `0x11FEF8` | — | read | The mode's and the state's names (tables `0x459970`, `0x4599C8`; debug). |
+| `0x11FEC8`, `0x11FF18` | — | read | `rider_set_state` on the rider's machine; the machine's controller's `+0xC` (fill the input). |
+| `0x12C558`/`0x12C590`, `0x12C9C0`/`0x12C9F8`, `0x12E708`/`0x12E740`, `0x12F5B0`/`0x12F5E8`, `0x12FBF0`/`0x12FC28`, `0x131598`/`0x1315D0`, `0x132840`/`0x132878`, `0x1330B8`/`0x1330F0`, `0x1361F8`/`0x136230`, `0x1368E8`/`0x136920`, `0x138AD8`/`0x138B10`, `0x139970`/`0x1399A8`, `0x13ACB0`/`0x13ACE8`, `0x13C5E0`/`0x13C618`, `0x13F848`/`0x13F880` | — | skim | Each state's and mode's object written to and read back from a stream (replays; `rider_machine_save`/`_restore`): 0x14, 4, 0x80, 8, 0x14, 0x14, 8, 0x14, 0x58, 8, 0x40, 0xA0, 4, 0x50, 0x18 bytes (by address: gate, finish, crash, reset, fall, riding/press, grind, stall, air, Uber grind, tumble, arc, air step, rail, ground). |
+| `0x111AC0` | `rider_machine_save` | read | The machine to a stream: the controller (`0x104D68`), the predictor (`0x113AA0`, 0xB0 bytes; read back by `0x113AD8`), the trick object, each state and mode (above), the paths, an effect and the model. The inverse of `rider_machine_restore`. |
+| `0x113138`, `0x113170` | `predictor_new`, — | read | The AirPredictor's constructor (`+0x30` −1, `predictor_clear`) and destructor. |
+| `0x113998` | `predictor_reset` | read | `+0x98` = 0. |
+
+| `0x113AA0`, `0x113AD8` | — | skim | The AirPredictor to and from a stream (0xB0 bytes). |
+| `0x12E9B0` | — | read | State 2's leave: nothing. |

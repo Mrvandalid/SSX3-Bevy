@@ -62,3 +62,5 @@ The press time `trick+0x2C` scores 100 points a second (`trick_tick`) with its m
 | `0x1047F0`, `0x104728`, `0x1046B0` | — | read | Update kinds 13, 14, 15 (above). |
 | `0x10AD78` | `ai_press` | read | The AI in state 1. |
 | `0x100680` | `ai_strategy_cruise` | read | Its side events press (above). |
+| `0x12FE98` | — | read | State 1's leave: the press side `+0x330` 0, `+0x274` (update kind 15's value) aims at 0 at 1/60 a tick, `+0x268` at 0 at 1/30. |
+| `0x131348` | `press_end_pivot` | read | From `rider_bump` and `rider_rail_jump`: the pivot settles and ends (`press_settle`, `press_pivot_end`); pressing (side 1 or 2), the piece's restart meter (`0x119A38`) is added. |
