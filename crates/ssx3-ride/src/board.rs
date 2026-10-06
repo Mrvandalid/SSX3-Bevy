@@ -332,6 +332,9 @@ pub struct Predictor {
     pub dir: Vec3,
     pub normal: Vec3,
     pub surface: u16,
+    /// The landing patch's flags (`+0x94`, [`CollisionWorld::patch_flags`]):
+    /// 0xFFFF on an instance, searching again, or with none.
+    pub flags: u16,
 }
 
 /// A step of the flight (`air_substep`, `0x1139A0`, 1/60 s): the position
@@ -353,7 +356,7 @@ impl Predictor {
     /// Started (`0x1135B8`: `0x113198` clears it, `0x113618` sets the
     /// search going from here).
     pub fn start(pos: Vec3, vel: Vec3) -> Self {
-        Predictor { pos, vel, normal: Vec3::Z, ..Predictor::default() }
+        Predictor { pos, vel, normal: Vec3::Z, flags: 0xFFFF, ..Predictor::default() }
     }
 
     /// The search again from here (`0x113618`): searching, its time now.
@@ -412,6 +415,7 @@ impl Predictor {
                 self.time -= steps * f / 60.0;
                 self.dir = v_start * f + self.vel * (1.0 - f);
                 (self.status, self.normal, self.surface) = if again { (3, Vec3::Z, 0xD) } else { (1, normal, world.tris[hit.tri as usize].surface) };
+                self.flags = if again { 0xFFFF } else { world.patch_flags(hit.tri) };
             }
         }
     }
@@ -750,10 +754,15 @@ impl Board {
     /// up onto the landing's direction (or its reverse, whichever is
     /// nearer), each at the rate that arrives at the landing (the angle /
     /// the time left), at most 6.63 rad/s; spinning (the adjustment past
-    /// 5°) only the up.
+    /// 5°) only the up. Only toward a landing whose patch flags have bit 3
+    /// (an instance's count as all set; the surface record's float 17, a
+    /// reset surface, is never set in a race).
     fn orient_to_landing(&mut self, dt: f32) {
         const CAP: f32 = 6.632_252;
         let (Some(_), Some((n, d, _))) = (self.landing, self.predicted) else { return };
+        if self.predictor.flags & 8 == 0 {
+            return;
+        }
         let left = self.predictor.time_left();
         if left <= 0.0 {
             return;

@@ -497,6 +497,23 @@ impl CollisionWorld {
     /// patch's own normal (the RAM snapshots' hits lie on the patch within
     /// 0.03 cm, normals within 0.02°). Hits on anything else are returned
     /// as they are.
+    /// The terrain patch a triangle belongs to, if it's terrain.
+    fn patch_of(&self, tri: u32) -> Option<&Patch> {
+        let tri = self.tris.get(tri as usize)?;
+        let k = self.patches.partition_point(|(base, _)| *base <= tri.v[0]);
+        let (base, patch) = self.patches.get(k.checked_sub(1)?)?;
+        let n = PATCH_CELLS as u32 + 1;
+        tri.v.iter().all(|&v| v >= *base && v < base + n * n).then_some(patch)
+    }
+
+    /// A terrain triangle's patch flags (the high half of the patch's header
+    /// word 2, the patch's `+0x0A` as the game keeps it: 1, 3, 9 or 0xB);
+    /// 0xFFFF for anything else, as the landing search records an instance
+    /// (`predictor_search`, `0x113200`).
+    pub fn patch_flags(&self, tri: u32) -> u16 {
+        self.patch_of(tri).map_or(0xFFFF, |p| (p.header[2] >> 16) as u16)
+    }
+
     pub fn on_surface(&self, hit: &Hit, origin: Vec3, dir: Vec3) -> Hit {
         let tri = &self.tris[hit.tri as usize];
         let k = self.patches.partition_point(|(base, _)| *base <= tri.v[0]);
