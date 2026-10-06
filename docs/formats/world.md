@@ -130,8 +130,8 @@ Strips alternate winding. Long meshes continue across packets without repeating 
 | 0x01 | 1,487 | 1,470 opaque | opaque: alpha ignored |
 | 0x03 | 522 | 480 all-or-nothing | **0x02: alpha test** (cut-outs: trees, crowds) |
 | 0x07 | 397 | 370 partial | **0x04: alpha blend** (fences, beams, glass) |
-| 0x19, 0x1B, 0x1F | 50 | | 0x18 unknown (glow?) |
-| 0x21, 0x27, 0x61, 0x79 | 120 | | **0x20: environment map** with the second texture |
+| 0x19, 0x1B, 0x1F | 50 | | **0x08, 0x10: the texture clamped** (the renderer's state word; `docs/code/render.md`) |
+| 0x21, 0x27, 0x61, 0x79 | 120 | | **0x20: environment map** with the second texture, added; **0x40** weights it by the frame's alpha (`docs/code/render.md`) |
 
 On an environment-mapped material without the alpha bits (0x61, the groomers' bodies) the alpha is the reflection mask, all or nothing, and the surface is solid; drawn as a cut-out, the groomer lost its cab and hull. The viewer takes models' alpha mode from these flags (`world::model::material_flag`) and doesn't draw the environment map yet. Survey a model with `ssx3-extract world-model <ssb> <name>`, its materials with `world-materials <ssb> <textures>`.
 
