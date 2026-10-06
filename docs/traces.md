@@ -1,0 +1,21 @@
+# Traces against the game
+
+How the port is checked against the game tick by tick (PLAN.md §4, *Verification*).
+
+## Recording
+
+`ssx3-probe trace <out.csv> <seconds>` reads a running PCSX2 over PINE (slot 28011) and writes one row per logic tick (the counter at `0x4509cc`), for `seconds` of host time. It only reads memory: PCSX2's window is left alone, so the run is ridden by hand on the pad or keyboard while it records. Start it with a race under way (it finds the player through the game's pointers and refuses otherwise).
+
+Each row holds:
+
+- `tick` and `torn`: the logic tick, and whether it changed while the row was read (the tick is read before and after; a torn row is replayed but not compared);
+- `pad0`–`pad23`, with `pressed`, `released` and `held` for each: pad 0's button states as the game keeps them (the game manager at `0x4A5564`, `+0xA8`, `InputPad`: 24 records of 28 bytes; the values are the pad's sample, `docs/code/system.md`);
+- the player rider (the GameModule at `[0x4A2228]`, its riders' manager `+0x0C`, the first player `+0x40`): `pos` (`+0x110`), `rot` (`+0x120`), `side`/`fwd`/`up` (`+0x1A0`–`+0x1C0`), `vel` (`+0x1E0`), `lean` (`+0x1F0`), `pitch` (`+0x208`), `brake` (`+0x214`), `flags` (`+0x2D4`, the ground patch's flags), `meter` (`+0x2F8`), `scale` (`+0x300`), `normal` (`+0x370`), `walls` (`+0x3F0`, `+0x3F4`), `surface` (`+0x438`), `height` (`+0x454`);
+- `mode` and `state`: the physics mode and the state (`Rider+0x77C` → `+0xDE0`, `+0xDE4`);
+- `rand0`–`rand5`: `rand`'s six words (`0x4FEA30`).
+
+## Replaying
+
+`cargo run --release -p ssx3-ride --bin ride-trace -- <bam.ssb> <location> <trace.csv> [--from TICK] [--ticks N] [--rider zoe] [--csv out.csv]` starts the port's player, alone, from the trace's state at `--from` (else the first tick riding on the snow): position, velocity, frame, ground normal, lean, time scale and the random state. Each later tick's pad goes through the game's button states and input map (`ssx3_ride::pad`, `data/config/input.map`) into the port, the location's scripts run, and the rider is compared with the game's. It prints the first tick off by more than 1 cm or 5 cm/s (or in another physics mode), and `--csv` writes both sides every tick.
+
+What it can't yet copy from the game at the start is the rider's hidden state (the spring, the smoothed crouch and brake, the speed cap, the predictor, the anims), so a trace started mid-run parts early from those; starting from a reset or the gate, which set them, avoids it. Other riders aren't replayed: a trace is clean until another rider touches the player.

@@ -8,6 +8,7 @@
 
 mod keys;
 mod pine;
+mod trace;
 
 use std::io::Write;
 use std::path::Path;
@@ -41,6 +42,8 @@ usage: ssx3-probe [--slot 28011] <command>
                                  plays a script of key presses into PCSX2 (SSX3-Keyboard profile),
                                  timed by the game's 60 Hz tick, logging the ranges every tick
   keys <button> [ticks]          one press, to check the profile (default 6 ticks)
+  trace <out.csv> <seconds>      a row per logic tick of the player's pad, rider and the
+                                 random state, for ride-trace to replay (reads only)
 
 Script lines (one step each; # starts a comment; times in 60 Hz game ticks):
   press <button> [ticks]   hold <button> <ticks>   down <button>   up <button>
@@ -85,6 +88,7 @@ fn run() -> Result<()> {
         ["peek", addr, rest @ ..] => peek(slot, parse_addr(addr)?, rest.first().map(|s| s.parse()).transpose()?.unwrap_or(16)),
         ["log", out, seconds, ranges @ ..] if !ranges.is_empty() => log(slot, Path::new(out), seconds.parse()?, ranges),
         ["run", script, out, ranges @ ..] if !ranges.is_empty() => run_script(slot, Path::new(script), Path::new(out), ranges),
+        ["trace", out, seconds] => trace::record(slot, Path::new(out), seconds.parse()?),
         ["keys", b, rest @ ..] => {
             let ticks = rest.first().map(|s| s.parse()).transpose()?.unwrap_or(6);
             let tmp = std::env::temp_dir();

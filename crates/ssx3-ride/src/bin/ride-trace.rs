@@ -1,0 +1,213 @@
+//! Replays a trace of the game (`ssx3-probe trace`) through the port and
+//! reports where they part (PLAN.md §4, *Verification*).
+//!
+//! ```text
+//! ride-trace <bam.ssb> <location> <trace.csv> [--from TICK] [--ticks N] [--rider zoe] [--csv out.csv]
+//! ```
+//! The port's player starts from the trace's state at `--from` (else the
+//! first tick riding on the snow): its position, velocity, frame, ground
+//! normal, lean, time scale and the random state. Each tick after it, the
+//! pad as the game sampled it goes through the game's button states and
+//! input map (`data/config/input.map`, `ssx3_ride::pad`) into the port, and
+//! the port's rider is compared with the game's. The first tick off by more
+//! than 1 cm or 5 cm/s names the code to look at. `--csv` writes both
+//! sides every tick.
+
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use glam::Vec3;
+use ssx3_formats::world::{World, names::Names};
+use ssx3_ride::{board::Tuning, collide, line, pad, race::Race};
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// A tick of the trace.
+struct Row {
+    tick: u32,
+    torn: bool,
+    pad: [f32; pad::VALUES],
+    held: [bool; pad::VALUES],
+    pos: Vec3,
+    vel: Vec3,
+    fwd: Vec3,
+    up: Vec3,
+    normal: Vec3,
+    lean: f32,
+    scale: f32,
+    mode: u32,
+    state: u32,
+    rand: [u32; 6],
+}
+
+fn parse(text: &str) -> Result<Vec<Row>, Box<dyn std::error::Error>> {
+    let mut lines = text.lines();
+    let header: HashMap<&str, usize> = lines.next().ok_or("empty trace")?.split(',').enumerate().map(|(i, n)| (n, i)).collect();
+    let col = |n: &str| header.get(n).copied().ok_or_else(|| format!("no column {n}"));
+    let mut rows = Vec::new();
+    for line in lines {
+        let f: Vec<&str> = line.split(',').collect();
+        let num = |n: &str| -> Result<f32, Box<dyn std::error::Error>> { Ok(f.get(col(n)?).ok_or("short row")?.parse()?) };
+        let int = |n: &str| -> Result<u32, Box<dyn std::error::Error>> { Ok(f.get(col(n)?).ok_or("short row")?.parse()?) };
+        let v3 = |n: &str| -> Result<Vec3, Box<dyn std::error::Error>> { Ok(Vec3::new(num(&format!("{n}0"))?, num(&format!("{n}1"))?, num(&format!("{n}2"))?)) };
+        let mut pad = [0.0; pad::VALUES];
+        let mut held = [false; pad::VALUES];
+        for k in 0..pad::VALUES {
+            pad[k] = num(&format!("pad{k}"))?;
+            held[k] = int(&format!("held{k}"))? != 0;
+        }
+        let mut rand = [0; 6];
+        for (w, r) in rand.iter_mut().enumerate() {
+            *r = int(&format!("rand{w}"))?;
+        }
+        rows.push(Row {
+            tick: int("tick")?,
+            torn: int("torn")? != 0,
+            pad,
+            held,
+            pos: v3("pos")?,
+            vel: v3("vel")?,
+            fwd: v3("fwd")?,
+            up: v3("up")?,
+            normal: v3("normal")?,
+            lean: num("lean0")?,
+            scale: num("scale0")?,
+            mode: int("mode")?,
+            state: int("state")?,
+            rand,
+        });
+    }
+    Ok(rows)
+}
+
+fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let usage = "usage: ride-trace <bam.ssb> <location> <trace.csv> [--from TICK] [--ticks N] [--rider zoe] [--csv out.csv]";
+    let mut args = std::env::args().skip(1);
+    let ssb = PathBuf::from(args.next().ok_or(usage)?);
+    let location: u8 = args.next().ok_or(usage)?.parse()?;
+    let trace = PathBuf::from(args.next().ok_or(usage)?);
+    let (mut from, mut ticks, mut rider, mut csv) = (None, usize::MAX, "zoe".to_string(), None);
+    while let Some(flag) = args.next() {
+        let value = args.next().ok_or(usage)?;
+        match flag.as_str() {
+            "--from" => from = Some(value.parse::<u32>()?),
+            "--ticks" => ticks = value.parse()?,
+            "--rider" => rider = value,
+            "--csv" => csv = Some(PathBuf::from(value)),
+            _ => return Err(usage.into()),
+        }
+    }
+    let rows = parse(&std::fs::read_to_string(&trace)?)?;
+    let start = match from {
+        Some(t) => rows.iter().position(|r| r.tick == t).ok_or("no such tick in the trace")?,
+        None => rows.iter().position(|r| !r.torn && r.mode == 0 && r.state == 0).ok_or("the trace never rides the snow")?,
+    };
+    let w = World::load(&std::fs::read(&ssb)?, |_| true)?;
+    let names = Names::parse(&std::fs::read(ssb.with_extension("psm"))?, &std::fs::read(ssb.with_extension("phm"))?)?;
+    let mut world = collide::from_world(&w, &names);
+    let mut scripts = ssx3_ride::scripted::Scripts::new(&w, |l| l == location);
+    let course = line::course(&w, location).ok_or("this location has no race line")?;
+    let map_path = ssb.ancestors().nth(5).ok_or("no DATA folder above the world")?.join("CONFIG/INPUT.MAP");
+    let map = pad::InputMap::parse(&std::fs::read_to_string(&map_path)?);
+    let anims = ssb.ancestors().nth(6).and_then(|x| ssx3_ride::anim::Library::load(&x.join("DATA/CHAR")));
+
+    // The player, alone, placed as the game had it.
+    let s = &rows[start];
+    let mut race = Race::new(&world, course, Tuning::default(), 1, true, 0.0);
+    race.anims = anims.map(std::sync::Arc::new);
+    race.clock = 1.0;
+    race.rand = ssx3_ride::rand::Rand { x: s.rand };
+    {
+        let b = &mut race.racers[0].board;
+        b.goofy = ssx3_ride::board::goofy(&rider);
+        b.character = ssx3_ride::board::character(&rider).unwrap_or(0);
+        b.gate = None;
+        b.pos = s.pos;
+        b.vel = s.vel;
+        b.normal = s.normal;
+        b.up = s.up;
+        b.heading = (s.fwd - s.normal * s.fwd.dot(s.normal)).normalize_or(s.fwd);
+        b.grounded = s.mode == 0 || s.mode == 4;
+        b.lean.value = s.lean;
+        b.time_scale = s.scale;
+    }
+    let mut buttons = pad::Buttons::settled(&s.held);
+    println!("from tick {} (state {}, mode {}) at {:.0?}", s.tick, s.state, s.mode, s.pos);
+
+    let mut out = match &csv {
+        Some(p) => {
+            let mut f = std::io::BufWriter::new(std::fs::File::create(p)?);
+            writeln!(f, "tick,game_x,game_y,game_z,port_x,port_y,port_z,game_vx,game_vy,game_vz,port_vx,port_vy,port_vz,game_mode,port_mode,game_state")?;
+            Some(f)
+        }
+        None => None,
+    };
+    let mut first: Option<u32> = None;
+    let mut worst = (0.0f32, 0u32);
+    let mut compared = 0;
+    for pair in rows[start..].windows(2).take(ticks) {
+        let (prev, row) = (&pair[0], &pair[1]);
+        if row.tick != prev.tick + 1 {
+            println!("the trace skips from tick {} to {}: stopped there", prev.tick, row.tick);
+            break;
+        }
+        buttons.update(&row.pad);
+        let (input, tricks) = map.controls(&buttons);
+        let ev = race.step(&world, &input, &tricks);
+        scripts.with_rand(&mut race.rand, |sc| {
+            for (k, src, touch) in &ev.touches {
+                sc.touch_with(*src, *k, true, *touch);
+            }
+        });
+        scripts.apply_effects(&mut race);
+        let at = race.racers[0].board.pos;
+        scripts.with_rand(&mut race.rand, |sc| sc.step_riders(&[at], &[at], Some(&mut world)));
+        let b = &race.racers[0].board;
+        let mode = b.physics_mode() as u32;
+        if let Some(f) = &mut out {
+            writeln!(
+                f,
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                row.tick, row.pos.x, row.pos.y, row.pos.z, b.pos.x, b.pos.y, b.pos.z, row.vel.x, row.vel.y, row.vel.z, b.vel.x, b.vel.y, b.vel.z, row.mode, mode, row.state
+            )?;
+        }
+        if row.torn {
+            continue;
+        }
+        compared += 1;
+        let (dp, dv) = (b.pos.distance(row.pos), b.vel.distance(row.vel));
+        if dp > worst.0 {
+            worst = (dp, row.tick);
+        }
+        if first.is_none() && (dp > 1.0 || dv > 5.0 || mode != row.mode) {
+            first = Some(row.tick);
+            println!(
+                "first apart at tick {} (+{}): position off {dp:.2} cm, velocity off {dv:.2} cm/s, mode game {} port {mode}, game state {}",
+                row.tick,
+                row.tick - s.tick,
+                row.mode,
+                row.state
+            );
+            println!("  game pos {:.1?} vel {:.1?}", row.pos, row.vel);
+            println!("  port pos {:.1?} vel {:.1?}", b.pos, b.vel);
+        }
+    }
+    if let Some(f) = &mut out {
+        f.flush()?;
+    }
+    match first {
+        None => println!("{compared} ticks compared, all within 1 cm and 5 cm/s"),
+        Some(_) => println!("{compared} ticks compared; furthest apart {:.1} cm at tick {}", worst.0, worst.1),
+    }
+    Ok(())
+}

@@ -36,6 +36,12 @@ pub struct Buttons {
 }
 
 impl Buttons {
+    /// States long settled, these buttons held (a trace's start: the edges
+    /// past their debounce).
+    pub fn settled(held: &[bool]) -> Self {
+        Buttons { buttons: held.iter().map(|&h| Button { held: h, debounce: 3, ..Button::default() }).collect() }
+    }
+
     /// A tick's sample (`inputpad_update`): new records start cleared; each
     /// value is stored; for 3 ticks after an edge none is seen, after that
     /// a change of (value > 0) against held is an edge (held takes it, and
