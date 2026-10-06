@@ -187,7 +187,7 @@ The rest of the feed: the counter-wrap message and sound for the points so far (
 | `0x117540` | `trick_reset` | read | The statistics (`0x1175B8`), the HUD records, `+0xA8`–`+0xF7`, the sequence and the combo, `+0x1A8`; the combo timer −1; `+0x1C0` 1. |
 | `0x1175B8` | `trick_stats_reset` | read | 0xAC bytes from `+0xFC` cleared, `+0x18C` −1, the run score `+0x198` = the base `+0x1C8`. |
 | `0x117520` | `trick_set_base` | read | The run score moves with a new base: `+0x198` += base − `+0x1C8`; `+0x1C8` = base (the cheats' starting points). |
-| `0x1174B0`, `0x1174E8` | — | skim | The trick object to and from a stream (0x1AC bytes). |
+| `0x1174B0`, `0x1174E8` | — | read | The trick object to and from a stream (0x1AC bytes). |
 | `0x1176F8` | — | read | The combo timer −1 (none). |
 | `0x116FA8`, `0x116FB8`, `0x117008`, `0x117048`, `0x117138`, `0x1171A8`, `0x1173B8`, `0x1179E0`, `0x117AE8` | — | read | HUD records: clear (id 0x34), tick (time + 1/60, gone at its duration unless −1), set the text, set (id, duration, text, value), set held, set with a formatted text (`0x417418` into `0x4A5820`), clear all, clear by id (ids below 0x22 their own record; others every record from 0x23 holding it), and a message with a text in a free record (`0x117A58`). |
 | `0x119310` | `trick_rating` | read | The points' rating word: under 1,000 0, 2,500 1, 4,000 2, 7,500 3, 11,500 4, else 5. |

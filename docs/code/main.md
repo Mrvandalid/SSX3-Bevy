@@ -178,8 +178,8 @@ The port (`Race::step`) follows the phases as its riding code splits them: every
 | `0x121700`, `0x121728` | — | read | Unless interface-driven: the anim time (`0x11EB60`), `rider_pose`. |
 | `0x121750` | — | read | `0x1114A0` on the machine; the anim override to the model. |
 | `0x1217F8` | — | read | `0x310118` on the model. |
-| `0x1218D0` | — | skim | Phase 9 (above). |
-| `0x121950` | — | skim | Phase 10 (above). |
+| `0x1218D0` | — | read | Phase 9 (above): with the location byte `+0x430` set, `+0x434` its record (`0x22E0D0`); the controller's `+0x3C` (vtable) into an effect with `+0x460`, `+0x464` (`0x2ED1B8`); `0x392868` on `machine+0xD30`. Effects only. |
+| `0x121950` | — | read | Phase 10 (above): the rider's sounds (`0x2895D0`); when `0x1231A8` allows, `+0x5B4` eases toward the ground's slope angle atan2(\|n_xy\|, n_z) (the difference wrapped to ±π, times a factor); `0x122CF0`. No riding state. |
 | `0x120E88`, `0x120ED8` | — | read | Phase 12; the paused step. |
 | `0x354A60`, `0x354AF0` | `objects_tick_group`, `objects_tick2_group` | read | The object manager's passes over a group. |
 | `0x354760` | `objects_join_group` | read | Objects made since join a group, by priority. |

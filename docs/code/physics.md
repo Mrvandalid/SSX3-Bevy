@@ -174,7 +174,7 @@ The port (`board::Gate`): the race rocks the riders at the gate during the count
 | `0x13C7A8` | `ground_enter` | read | Mode 0's entry; the touchdown's speed loss (above). |
 | `0x13F410` | `ground_leave` | read | Mode 0's leave (above). |
 | `0x13F178` | `ground_post_step` | read | Mode 0's post-step (above). |
-| `0x13C650` | `ground_new` | skim | The ground object's constructor (its rider pointer, `+0x10`, `+0x14` 0, `Rider+0x31C` 0). |
+| `0x13C650` | `ground_new` | read | The ground object's constructor (its rider pointer, `+0x10`, `+0x14` 0, `Rider+0x31C` 0). |
 | `0x1399E0`, `0x139A18` | `air_enter`, — | read | Mode 1's entry and (empty) leave. |
 | `0x136958`, `0x136978` | — | read | Mode 3's step (`rider_sync_frame`) and (empty) post-step. |
 | `0x13A968` | `rider_landing_anim` | read | From `air_touchdown`, the clean landing's anim by the impact speed into the ground: below −2,222.2 cm/s 0x3F (and the ground spin cleared); with a ground spin past −π 0x42, past π 0x43; below −1,250 0x3E; else 0x3D. |
@@ -185,13 +185,13 @@ The port (`board::Gate`): the race rocks the riders at the gate during the count
 | `0x1250A8` | `rider_add_velocity` | read | The `+0x6C0` vtable's `+0x24`: the velocity gains a vector; in the air the predictor restarts. |
 | `0x1231A8`, `0x122CD0` | `rider_on_ground` | read | Physics mode 0, or tumbling on the ground (mode 2, `machine+0x30` = 0). |
 | `0x11B2C0` | `speed_cap_table_init` | read | Fills the cap table at `0x4A5D10` (Data): km/h = 120 − (5 for stat 0 + 20, 11 or 0 by surface row + 20, 15, 10 or 0 by boost level + 5 upright). |
-| `0x13FB20` | `riding_tables_init` | skim | The static constructor of the riding tables in `.sdata` (`0x4A5860`–`0x4A5D0C`: the speed curves and the cap table, `0x11B2C0`). |
+| `0x13FB20` | `riding_tables_init` | read | The static constructor (`f(1, 0xFFFF)`) of the riding tables in `.sdata` (`0x4A5860`–`0x4A5D0C`): the second curve of each speed-curve pair (`gp−0x1FC4`, `−0x1FBC`, …: `0x4A5C50`, `0x4A5C70`, …, which the ground step doesn't read), the press's hold-rate curves, the cap table (`0x11B2C0`), all from the executable's constants. The first curves (`0x4FE3xx`, the ones read) come from `0x315748`. |
 | `0x111830`, `0x111860`, `0x11FEA8`, `0x11FEF8` | — | read | The mode's and the state's names (tables `0x459970`, `0x4599C8`; debug). |
 | `0x11FEC8`, `0x11FF18` | — | read | `rider_set_state` on the rider's machine; the machine's controller's `+0xC` (fill the input). |
-| `0x12C558`/`0x12C590`, `0x12C9C0`/`0x12C9F8`, `0x12E708`/`0x12E740`, `0x12F5B0`/`0x12F5E8`, `0x12FBF0`/`0x12FC28`, `0x131598`/`0x1315D0`, `0x132840`/`0x132878`, `0x1330B8`/`0x1330F0`, `0x1361F8`/`0x136230`, `0x1368E8`/`0x136920`, `0x138AD8`/`0x138B10`, `0x139970`/`0x1399A8`, `0x13ACB0`/`0x13ACE8`, `0x13C5E0`/`0x13C618`, `0x13F848`/`0x13F880` | — | skim | Each state's and mode's object written to and read back from a stream (replays; `rider_machine_save`/`_restore`): 0x14, 4, 0x80, 8, 0x14, 0x14, 8, 0x14, 0x58, 8, 0x40, 0xA0, 4, 0x50, 0x18 bytes (by address: gate, finish, crash, reset, fall, riding/press, grind, stall, air, Uber grind, tumble, arc, air step, rail, ground). |
+| `0x12C558`/`0x12C590`, `0x12C9C0`/`0x12C9F8`, `0x12E708`/`0x12E740`, `0x12F5B0`/`0x12F5E8`, `0x12FBF0`/`0x12FC28`, `0x131598`/`0x1315D0`, `0x132840`/`0x132878`, `0x1330B8`/`0x1330F0`, `0x1361F8`/`0x136230`, `0x1368E8`/`0x136920`, `0x138AD8`/`0x138B10`, `0x139970`/`0x1399A8`, `0x13ACB0`/`0x13ACE8`, `0x13C5E0`/`0x13C618`, `0x13F848`/`0x13F880` | — | read | Each state's and mode's object written to and read back from a stream (replays; `rider_machine_save`/`_restore`): 0x14, 4, 0x80, 8, 0x14, 0x14, 8, 0x14, 0x58, 8, 0x40, 0xA0, 4, 0x50, 0x18 bytes (by address: gate, finish, crash, reset, fall, riding/press, grind, stall, air, Uber grind, tumble, arc, air step, rail, ground). |
 | `0x111AC0` | `rider_machine_save` | read | The machine to a stream: the controller (`0x104D68`), the predictor (`0x113AA0`, 0xB0 bytes; read back by `0x113AD8`), the trick object, each state and mode (above), the paths, an effect and the model. The inverse of `rider_machine_restore`. |
 | `0x113138`, `0x113170` | `predictor_new`, — | read | The AirPredictor's constructor (`+0x30` −1, `predictor_clear`) and destructor. |
 | `0x113998` | `predictor_reset` | read | `+0x98` = 0. |
 
-| `0x113AA0`, `0x113AD8` | — | skim | The AirPredictor to and from a stream (0xB0 bytes). |
+| `0x113AA0`, `0x113AD8` | — | read | The AirPredictor to and from a stream (0xB0 bytes). |
 | `0x12E9B0` | — | read | State 2's leave: nothing. |

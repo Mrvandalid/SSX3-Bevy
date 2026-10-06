@@ -77,7 +77,7 @@ The port's race line (`line::race_line`) chains the pieces from the start slots'
 | `0x12A340` | `race_paths_load` | read | Reloads the path manager (`0x26AC28`, `0x26AA98`) on locations below 0x16, for path kind 0 or the kind the mode asks (locations 0x11–0x15: kind 1 in modes 5 and 0xB, 2 in mode 6), and restarts every rider's paths when racing. |
 | `0x12A490`, `0x12A4D0`, `0x12A4F0`, `0x12A2B0` | — | read | Path manager calls (`0x26AAC8` below location 0x16, `0x26AB10`); `rider_paths_start` for every rider. |
 | `0x12A768` | `riders_line_up` | read | No caller: lines the riders up 1,000 cm apart back from the first path's start, physics mode 0, `+0x47C` = (k + 1) × 3,600, facing along it. |
-| `0x12A998`, `0x12AA78`, `0x12AB20`, `0x12ABD0`, `0x12AC48`, `0x12ACF8`, `0x12ADC0`, `0x11C0E0` | — | skim | The AI riders' appear delays (`Rider+0x884`, `+0x888` against the renderer's frame count) and set-up checks for the game flow. |
+| `0x12A998`, `0x12AA78`, `0x12AB20`, `0x12ABD0`, `0x12AC48`, `0x12ACF8`, `0x12ADC0`, `0x11C0E0` | — | read | The AI riders' appear delays (`Rider+0x884`, `+0x888` against the renderer's frame count) and set-up checks for the game flow. |
 | `0x12B180` | — | read | A statistic per rider (`0x154AC8`) and its trick statistics reset (`0x1175B8`). |
 | `0x12B280`, `0x12B200` | `riders_load_anims`, — | read | The anim bank loaded ([anim.md](anim.md)) and freed. |
 | `0x12B340` | `race_retire_players` | read | Above. |
@@ -91,7 +91,7 @@ The port's race line (`line::race_line`) chains the pieces from the start slots'
 | `0x10E5D8`, `0x10E558` | `rider_track_event`, `rider_checkpoint` | read | Above. |
 | `0x10F998` | `rider_places` | read | Above. |
 | `0x113128` | — | read | The distance to the finish, `Rider+0x4D0`. |
-| `0x1125A8`, `0x1125B8` | — | skim | From `rider_ai_path_update`: the target copied (`+0x4A0` to `+0x4B0`); a check answering 0. |
+| `0x1125A8`, `0x1125B8` | — | read | From `rider_ai_path_update`: the target copied (`+0x4A0` to `+0x4B0`); a check answering 0. |
 | `0x12C078` | — | read | For the gate: the race in state 5, or the rider finished. |
 | `0x101310`, `0x101688` | `danger_new`, `danger_reset` | read | The DangerMan: 64 danger entries of 0x1C bytes from `+0x04` (state 2 when reset, count `+0x704`), the riders' slots (`+0x70C`, 12 bytes each) cleared, a free list of 63 touch nodes of 0x10 bytes (`+0x754`…, head `+0xB54`), the touch list `+0xB58` empty. |
 | `0x101900`, `0x101970`, `0x101A10` | `danger_touch_add`, `danger_touch_remove`, `danger_slot` | read | Natives 103 and 104: an instance into the touch list (or its count + 1), out of it (at count 0; an empty list clears the riders' slots); a rider's slot value (for `rider_danger_tick`). |

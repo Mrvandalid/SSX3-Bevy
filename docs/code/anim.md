@@ -90,7 +90,8 @@ See also `docs/formats/rider.md` §6 (the `.afl` format) and §9 (which clip pla
 | `0x30C548`, `0x30C598`, `0x30D070`, `0x30D090` | — | read | A ring of 16 records of 12 bytes (read index, write index, records): take the next, or look at it, none when empty; the script manager's at `+0x1C4` (scripts.md calls it the mission's statistics), from `gamemodule_tick` and the UI. |
 | `0x30D100`, `0x30D108`, `0x30D128`, `0x30D148`, `0x30D1A8` | — | read | The script manager's small methods (vtable words near `0x4894FC`, `0x489450`): 0; run a process; run a task (`+0x10`); a deleting destructor; 1. Between them, field getters and setters the map doesn't count. |
 | `0x30C5C0`, `0x314DE0` | — | read | Empty variadic stubs. |
-| `0x30D1C0`, `0x30C600`, `0x315728`, `0x314E20`, `0x3165A0`, `0x315748` | — | skim | Static constructors (`f(1, 0xFFFF)`) filling constant vectors (`0x4FBA90` on, and others). |
+| `0x30D1C0`, `0x30C600`, `0x315728`, `0x314E20`, `0x3165A0` | — | skim | Static constructors (`f(1, 0xFFFF)`) filling constant vectors (`0x4FBA90` on, and others). |
+| `0x315748` | — | read | A static constructor (`f(1, 0xFFFF)`): the riding speed curves the ground step reads (`0x4FE320`–`0x4FE3FF`: the press's early hold rate, the powder pitch, the side grip, the turn's degrees and gain, the extra turn), from the executable's constants ([physics.md](physics.md)). |
 | `0x315610`, `0x316770` | — | skim | Called by nothing: a sine-cosine helper's user; a `BlockManMem` set-up. |
 | `0x3165C0`, `0x3165D8`, `0x316610`, `0x316658`, `0x3166A0`, `0x316728`, `0x316748` | — | skim | A file holder (−1, 0; opened through `0x3DE968` with the file system's flag gp−0x298 set for the call; closed through `0x3DE910` with 100); a block allocator's set-up (granule 16) and its rounding up to the granule. |
 | `0x316A50` | — | read | The game manager's base destructor (vtable `0x48D558`, `[gp+0x2AF4]` cleared, [main.md](main.md)). |
