@@ -75,7 +75,7 @@ enum Base {
 /// The player's further fields, after the pad samples: (name, base,
 /// offset, words, integer). A smoothed value is the value, its rate, its
 /// target, so an aim is (rate, target).
-const MORE: [(&str, Base, u32, u32, bool); 27] = [
+const MORE: [(&str, Base, u32, u32, bool); 28] = [
     ("drawn", Base::Rider, 0x180, 3, false),
     ("rates", Base::Rider, 0x2dc, 2, false),
     ("lean_aim", Base::Rider, 0x1f4, 2, false),
@@ -103,11 +103,16 @@ const MORE: [(&str, Base, u32, u32, bool); 27] = [
     ("pred_times", Base::Predictor, 0x98, 3, false),
     ("pred_point", Base::Predictor, 0x00, 3, false),
     ("pred_normal", Base::Predictor, 0x20, 3, false),
+    ("glance", Base::Rider, 0x35c, 1, false),
 ];
 
 /// Each other rider's fields, as `r{slot}_{name}{word}` (its slot in the
-/// race's riders, `+0x28`).
-const OTHER: [(&str, Base, u32, u32, bool); 25] = [
+/// race's riders, `+0x28`). An AI rider's machine is its AI controller:
+/// `+0xDF0` the desired speed; `+0xE0C`… the grab, the plan, sloppy, the
+/// fall's first air step, hold-to-end, hold, Uber, tweak; `+0xE2C`… the
+/// grab's lead, the time left when chosen, the slack; `+0xE38`, `+0xE3C`
+/// the planned spin and flip.
+const OTHER: [(&str, Base, u32, u32, bool); 32] = [
     ("pos", Base::Rider, 0x110, 3, false),
     ("vel", Base::Rider, 0x1e0, 3, false),
     ("fwd", Base::Rider, 0x1b0, 3, false),
@@ -133,6 +138,13 @@ const OTHER: [(&str, Base, u32, u32, bool); 25] = [
     ("rock", Base::Machine, 0x2a0, 1, false),
     ("left", Base::Machine, 0x14, 1, true),
     ("anim", Base::Anim, 0x08, 1, true),
+    ("glance", Base::Rider, 0x35c, 1, false),
+    ("pred_status", Base::Predictor, 0xac, 1, true),
+    ("pred_times", Base::Predictor, 0x98, 3, false),
+    ("ai_desired", Base::Machine, 0xdf0, 1, false),
+    ("ai_flags", Base::Machine, 0xe0c, 8, true),
+    ("ai_times", Base::Machine, 0xe2c, 3, false),
+    ("ai_spin", Base::Machine, 0xe38, 2, false),
 ];
 
 /// The addresses of `fields` for a rider, and whether each word is an
