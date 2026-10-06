@@ -55,10 +55,16 @@ fn paths_near(paths: &[AiPath], p: Vec3, max: usize) -> Vec<usize> {
     inside
 }
 
+/// The heat (the event runner's `+0x00`, which `ai_init` reads). The port's
+/// race is a Quick Play race, which the races' handler (`0x239FE0`) puts
+/// straight into the final, heat 3, as it does every race outside World
+/// Circuit (the set-up's mode byte `0x535611` not 0); World Circuit runs
+/// heats 1 to 3.
+const HEAT: u32 = 3;
+
 /// An AI rider's lane class (`ai_path_class`, `0x10C450`) by its grid slot
-/// and the heat (the event runner's `+0x00`; the port's race is heat 1):
-/// slots 1–2 class 1 in heats 1 and 2, else 2; slot 3 class 0 in heat 1,
-/// else 1; slot 4 class 0 in heats 1 and 2, else 1; others 0.
+/// and the heat: slots 1–2 class 1 in heats 1 and 2, else 2; slot 3 class 0
+/// in heat 1, else 1; slot 4 class 0 in heats 1 and 2, else 1; others 0.
 fn lane_class(slot: u32, heat: u32) -> u32 {
     match slot {
         1 | 2 => if heat <= 2 { 1 } else { 2 },
@@ -83,10 +89,13 @@ fn lane_weight(class: u32, flags: u32) -> f32 {
 }
 
 /// What an AI rider's preference reads besides the path: its lane class,
-/// its speed, the probe 796 cm ahead, how many other AI riders are on the
-/// path, and whether it's the path its revenge target is on.
+/// whether it may take special paths (`machine+0xE04`: slot 1 in the
+/// final, `ai_init`), its speed, the probe 796 cm ahead, how many other AI
+/// riders are on the path, and whether it's the path its revenge target is
+/// on.
 struct Preference {
     class: u32,
+    special: bool,
     speed: f32,
     probe: Vec3,
     others: usize,
@@ -94,19 +103,20 @@ struct Preference {
 }
 
 /// An AI rider's preference for a path (`ai_path_score`, `0x10D410`):
-/// 0 failing its lane or a special path (bit 0; allowed only to the slot-1
-/// rider in a final, which the port's race isn't), or by its speed class c
+/// 0 failing its lane or a special path (bit 0) for a rider not allowed
+/// them, or by its speed class c
 /// (20, 40 … 120 km/h for 1–6, else 0) a kind-0 path when faster than it or
 /// a kind-3 path when slower; −1 with the probe more than 50 m off it (in x
 /// and y); 100 for the revenge target's path; else max(0, 100 − 1.6×10⁻⁵
 /// d²) / 4.4 + kind / 66 + the crowding (100 with no other AI rider on it,
-/// 25 with one, 0 with more) / 4.4 + the lane weight / 22. (Race modes 1, 5
-/// and 6 add a random 0–9; the port's race is mode 0.)
+/// 25 with one, 0 with more) / 4.4 + the lane weight / 22, + 100 / 4.4 on a
+/// special path allowed. (The set-up's kinds 1, 5 and 6 add a random 0–9;
+/// the port's race is kind 0.)
 fn path_score(path: &AiPath, p: &Preference) -> f32 {
     let flags = path.flags;
     let (c, k) = ((flags >> 7) & 7, (flags >> 4) & 7);
     let w = lane_weight(p.class, flags);
-    if w <= 0.0 || flags & 1 != 0 {
+    if w <= 0.0 || (flags & 1 != 0 && !p.special) {
         return 0.0;
     }
     let limit = match c {
@@ -134,7 +144,8 @@ fn path_score(path: &AiPath, p: &Preference) -> f32 {
         1 => 25.0,
         _ => 0.0,
     };
-    (100.0 - d * d * 1.6e-5).max(0.0) * 0.227_272_73 + k as f32 / 66.0 + crowd * 0.227_272_73 + w / 22.0
+    let special = if flags & 1 != 0 { 22.727_272 } else { 0.0 };
+    (100.0 - d * d * 1.6e-5).max(0.0) * 0.227_272_73 + k as f32 / 66.0 + crowd * 0.227_272_73 + w / 22.0 + special
 }
 
 impl Around<'_> {
@@ -436,7 +447,7 @@ impl Brain {
         let best = if (1..=5).contains(&self.slot) {
             // An AI rider: the highest preference, the current path's win
             // no change.
-            let pref = |i: usize| Preference { class: lane_class(self.slot, 1), speed: board.speed(), probe, others: self.others.iter().filter(|&&p| p == i).count(), revenge: self.revenge_path == Some(i) };
+            let pref = |i: usize| Preference { class: lane_class(self.slot, HEAT), special: self.slot == 1 && HEAT == 3, speed: board.speed(), probe, others: self.others.iter().filter(|&&p| p == i).count(), revenge: self.revenge_path == Some(i) };
             near.iter().map(|&(i, _)| (path_score(&paths[i], &pref(i)), i)).fold(None, |best: Option<(f32, usize)>, c| if best.is_none_or(|b| c.0 > b.0) { Some(c) } else { best }).map(|(_, i)| i)
         } else {
             near.iter()

@@ -506,7 +506,7 @@ What the luno area holds besides the VM:
 | `0x239978` | — | skim | The AI's trick scores for each heat (`newrace_ai_score`, [backend.md](backend.md)). |
 | `0x239BB8`–`0x239C28` (3) | — | skim | Handler 0's `+0x4C`, `+0x54`, `+0x5C`. |
 | `0x239C60`–`0x239F48` (3) | — | skim | Handler 9 (multiplayer trick events): set-up, results (`+0x44`), `+0x34`. |
-| `0x239FE0` | — | skim | Handler 1's set-up (races in heats; seats the rival and AI, `0x23A3C8`, `0x23A540`). |
+| `0x239FE0` | — | read | Handler 1's set-up (races in heats; seats the rival and AI, `0x23A3C8`, `0x23A540`): outside World Circuit (the set-up's mode byte `0x535611` not 0) the heat is set to 3, so a Quick Play or Multiplayer race is the final; heat 1 and 2 clear the results, heat 3 also seats the location's rival. |
 | `0x23A3C8`–`0x23A540` (2) | — | skim | Seating the rival and the AI characters for a race. |
 | `0x23AAE8`–`0x23AB28` (3) | — | skim | Handler 1's `+0x3C`, `+0x54`, `+0x5C`. |
 | `0x23AB60` | — | skim | Handler 8's set-up (multiplayer races; characters shuffled, `0x23AF80`). |
