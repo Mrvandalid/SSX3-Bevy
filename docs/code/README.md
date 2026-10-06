@@ -23,6 +23,8 @@ A catalogue of what the executable does, read in Ghidra (PLAN.md §5): one entry
 - [physics.md](physics.md): the board physics: the ground and air steps, the speed cap, the surface records, rider stats.
 - [race.md](race.md): the race's end, results and projected times, an event's heats.
 - [render.md](render.md): the renderer: the draw lists and the instance draw test, culling and occluders, the terrain's LOD and its two-pass lightmap, the models' vertex colours, render states and the GS.
+- [backend.md](backend.md): the back end: race set-up, player slots, characters and stats, the character save, results and medals, money, the career's paths, milestones and rewards.
+- [worldpainter.md](worldpainter.md): the world triggers (sound volumes by place, impact sounds) and the WorldPainter (settings painted on the map: music, mix, ambience, camera, fog, sky, weather…).
 - [world.md](world.md): world objects (their types, modifier blocks).
 - [sound.md](sound.md): the sound object, starting sounds, the 3D update, the riders' board loops and one-shots.
 - [scripts.md](scripts.md): the world scripts (Luno VM, the kind-16 blocks, events and activation, the natives) and model object animation.
@@ -71,51 +73,51 @@ The executable is linked a module at a time, so subsystems lie in runs of addres
 
 ## Coverage
 
-`code-map` on 2026-10-06 (regenerate it after reading; the full list with the most-called unread functions is `extracted/code-map.md`): 567 cited in the port's sources.
+`code-map` on 2026-10-06 (regenerate it after reading; the full list with the most-called unread functions is `extracted/code-map.md`): 571 cited in the port's sources.
 
 | Status | Functions |
 |---|---|
-| library | 1997 |
-| mentioned | 356 |
-| read | 879 |
-| skim | 67 |
+| library | 1993 |
+| mentioned | 379 |
+| read | 1234 |
+| skim | 848 |
 | to read | 2 |
-| unread | 9837 |
+| unread | 8682 |
 
 | Area | From | Functions | Read or skimmed | Mentioned |
 |---|---|---|---|---|
-| riding | `0x100008` | 666 | 290 | 47 |
-| backend | `0x140680` | 620 | 21 | 15 |
+| riding | `0x100008` | 666 | 290 | 50 |
+| backend | `0x140680` | 620 | 620 | 0 |
 | camera | `0x15c298` | 407 | 70 | 7 |
 | world-setup | `0x178030` | 86 | 3 | 4 |
 | ui-screens | `0x180010` | 2055 | 0 | 12 |
 | ui-screens2 | `0x200260` | 203 | 0 | 8 |
-| luno | `0x220108` | 167 | 35 | 8 |
-| gameflow | `0x22c068` | 268 | 18 | 21 |
-| saves | `0x23c1b0` | 254 | 1 | 6 |
+| luno | `0x220108` | 167 | 35 | 9 |
+| gameflow | `0x22c068` | 268 | 18 | 25 |
+| saves | `0x23c1b0` | 254 | 1 | 7 |
 | debug | `0x248338` | 148 | 0 | 1 |
 | network | `0x254290` | 411 | 0 | 5 |
 | paths-input | `0x268030` | 231 | 10 | 6 |
 | data | `0x270020` | 393 | 0 | 3 |
-| audio | `0x280118` | 905 | 85 | 35 |
-| worldpainter | `0x2b40b0` | 525 | 0 | 2 |
+| audio | `0x280118` | 905 | 85 | 52 |
+| worldpainter | `0x2b40b0` | 525 | 522 | 0 |
 | tools | `0x2c8070` | 171 | 0 | 1 |
 | slides | `0x2d00f8` | 177 | 33 | 12 |
-| effects | `0x2dc4d8` | 328 | 0 | 16 |
+| effects | `0x2dc4d8` | 328 | 0 | 20 |
 | scripts | `0x2f8008` | 285 | 60 | 22 |
 | models-anim | `0x30c0b8` | 163 | 37 | 8 |
-| system | `0x317030` | 154 | 13 | 10 |
+| system | `0x317030` | 154 | 13 | 11 |
 | splines | `0x31ce30` | 67 | 6 | 1 |
 | input-config | `0x320000` | 113 | 10 | 6 |
-| collision | `0x328128` | 121 | 23 | 12 |
+| collision | `0x328128` | 121 | 23 | 13 |
 | script-objects | `0x340438` | 829 | 120 | 52 |
 | render | `0x364080` | 235 | 50 | 7 |
-| render-world | `0x380058` | 196 | 45 | 7 |
-| ui | `0x394108` | 354 | 4 | 2 |
-| streaming | `0x3a42f8` | 325 | 4 | 7 |
+| render-world | `0x380058` | 196 | 45 | 8 |
+| ui | `0x394108` | 354 | 19 | 2 |
+| streaming | `0x3a42f8` | 325 | 4 | 10 |
 | movies | `0x3b0048` | 87 | 0 | 1 |
 | audio-low | `0x3b4090` | 183 | 4 | 2 |
-| library: EA | `0x3c00b4` | 1129 | 4 | 3 |
+| library: EA | `0x3c00b4` | 1129 | 4 | 7 |
 | library: Sony | `0x3fd708` | 882 | 0 | 7 |
 
 ## Conventions

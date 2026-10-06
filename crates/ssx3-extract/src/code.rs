@@ -310,6 +310,9 @@ pub struct Entry {
 #[derive(Debug, Default)]
 pub struct Catalogue {
     pub rows: HashMap<u32, Entry>,
+    /// Families catalogued as a run of addresses (`` `0xA`–`0xB` (n) `` in
+    /// a row's first cell): every function from A to B, both included.
+    pub row_ranges: Vec<(u32, u32, Entry)>,
     pub mentioned: HashMap<u32, String>,
     pub ranges: Vec<(u32, u32, String)>,
 }
@@ -346,9 +349,16 @@ impl Catalogue {
                     .map(|n| n.trim().trim_matches('`').to_string())
                     .map(|n| (!n.is_empty() && n != "—" && n != "-").then_some(n))
                     .collect();
+                let entry = |name| Entry { name, status: cells[3].to_string(), subsystem: file_stem.to_string() };
+                for piece in first.split(',') {
+                    let ends = hex_numbers(piece);
+                    if ends.len() == 2 && piece.contains('–') {
+                        cat.row_ranges.push((ends[0], ends[1], entry(None)));
+                    }
+                }
                 for (k, a) in addrs.iter().enumerate() {
                     let name = if names.len() == addrs.len() { names[k].clone() } else { names.first().cloned().flatten() };
-                    cat.rows.entry(*a).or_insert(Entry { name, status: cells[3].to_string(), subsystem: file_stem.to_string() });
+                    cat.rows.entry(*a).or_insert(entry(name));
                 }
             } else {
                 for a in hex_numbers(line) {
@@ -399,6 +409,8 @@ fn status(cat: &Catalogue, a: u32) -> (&str, &str, Option<&str>) {
     if let Some(e) = cat.rows.get(&a) {
         let s = if e.status.starts_with("read") { "read" } else { e.status.as_str() };
         (s, e.subsystem.as_str(), e.name.as_deref())
+    } else if let Some((_, _, e)) = cat.row_ranges.iter().find(|(lo, hi, _)| a >= *lo && a <= *hi) {
+        (if e.status.starts_with("read") { "read" } else { e.status.as_str() }, e.subsystem.as_str(), None)
     } else if let Some(sub) = cat.mentioned.get(&a) {
         ("mentioned", sub.as_str(), None)
     } else if cat.range_label(a).is_some_and(|l| l.starts_with("library")) {
@@ -689,6 +701,9 @@ mod tests {
         assert_eq!(cat.rows[&0x12F398], Entry { name: Some("b".into()), status: "skim".into(), subsystem: "crash".into() });
         assert_eq!(cat.mentioned.get(&0x116120).map(String::as_str), Some("crash"));
         assert!(!cat.rows.contains_key(&0x105D98), "only the first cell's addresses are rows");
+        Catalogue::parse("backend", "| `0x156BE0`–`0x156CC0` (8), `0x157B78` | — | skim | a family |", &mut cat);
+        assert_eq!(cat.row_ranges.len(), 1);
+        assert_eq!(status(&cat, 0x156C00).0, "skim");
         assert_eq!(cat.range_label(0x400000), Some("library: Sony"));
     }
 }
