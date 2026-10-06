@@ -393,6 +393,15 @@ pub struct TrickInput {
     pub press: [f32; 2],
 }
 
+impl TrickInput {
+    /// The analogue controls through the pad's fields
+    /// ([`crate::board::pad_field`]).
+    pub fn pad_fields(self) -> TrickInput {
+        use crate::board::pad_field;
+        TrickInput { spin: pad_field(self.spin), flip: pad_field(self.flip), adjust: self.adjust.map(pad_field), press: self.press.map(pad_field), ..self }
+    }
+}
+
 /// How a landing went.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Landing {
@@ -1766,12 +1775,13 @@ mod tests {
 
     #[test]
     fn a_prewound_flip_starts_at_takeoff() {
-        // An ollie's second of air nearly finishes it: it lands a little
-        // short of the whole turn, but upright.
-        let (landing, _, _) = jump(Tricks::default(), DOWN, |up| if up < 0.05 { DOWN } else { NONE });
+        // A full crouch's ollie at speed, 1.2 s of air, finishes it. Held for
+        // the first air steps (the step letting the jump go is the first),
+        // then let go.
+        let (landing, _, _) = jump(Tricks::default(), DOWN, |up| if up < 0.07 { DOWN } else { NONE });
         let Landing::Clean(points, name) = landing else { panic!("{landing:?}") };
         assert_eq!(name, "Back Flip");
-        assert!((1700..1800).contains(&points), "{points}");
+        assert!((1700..=1800).contains(&points), "{points}");
     }
 
     #[test]

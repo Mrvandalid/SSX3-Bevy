@@ -207,6 +207,7 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
         // anim is a plain one and the drawn up the board's.
         let drawn_up = if board.grounded { board.normal } else { board.up };
         let (touch, _) = crate::object::contact(&mut board, world, tuning, drawn_up, 9, &mut ev, &mut rand);
+        board.post_step();
         // Touching down upside down crashes, as the race's touchdown does
         // (`Tricks::touch_down`; no tricks here, so no flip): the board's
         // own up against the ground's normal.

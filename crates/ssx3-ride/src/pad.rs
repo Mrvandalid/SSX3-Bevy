@@ -212,6 +212,7 @@ pub mod action {
     pub const CRUISE_BRAKE: usize = 2;
     pub const BOARD_PRESS: usize = 3;
     pub const BOARD_PIVOT: usize = 4;
+    pub const PREWIND_TURN: usize = 7;
     pub const AIR_ADJ_ROT_FB: usize = 10;
     pub const AIR_ADJ_ROT_LR: usize = 11;
     pub const SPIN: usize = 14;
@@ -281,6 +282,7 @@ impl InputMap {
             jump: on(JUMP_HELD),
             boost: on(BOOST_HELD),
             plant: on(HANDPLANT),
+            charge_turn: Some(self.value(PREWIND_TURN, b)),
         };
         let held = |k: usize| b.buttons.get(k).is_some_and(|x| x.held);
         let grabs = [(12, L1), (14, L2), (13, R1), (15, R2)].iter().filter(|(k, _)| held(*k)).fold(0, |g, (_, bit)| g | bit);

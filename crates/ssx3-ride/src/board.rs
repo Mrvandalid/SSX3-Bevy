@@ -69,6 +69,14 @@ impl Default for Tuning {
     }
 }
 
+/// An analogue control as the states read it: every controller writes it
+/// into a 6-bit field of the pad words as (int)(v × 31), cut toward zero
+/// (the player's `player_make_input`, `0x127998`; the AI's alike, as
+/// `ai_strategy_cruise`), and the states take the field / 31.
+pub fn pad_field(v: f32) -> f32 {
+    (v * 31.0) as i32 as f32 / 31.0
+}
+
 /// One step's controls. `steer` and `tuck`/`brake` are analogue.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Input {
@@ -82,10 +90,21 @@ pub struct Input {
     pub brake: f32,
     /// Held to crouch, released to ollie.
     pub jump: bool,
+    /// The lean while crouching for an ollie (state 2 reads its own field:
+    /// the player's `PrewindTurn`, the stick without the D-pad, which spins
+    /// then); none, the steer (the AI writes its crouching steer there).
+    pub charge_turn: Option<f32>,
     /// Held to boost.
     pub boost: bool,
     /// `Handplant` held (Circle): a stall on a spot ahead ([`crate::stall`]).
     pub plant: bool,
+}
+
+impl Input {
+    /// The analogue controls through the pad's fields ([`pad_field`]).
+    pub fn pad_fields(self) -> Input {
+        Input { steer: pad_field(self.steer), tuck: pad_field(self.tuck), brake: pad_field(self.brake), charge_turn: self.charge_turn.map(pad_field), ..self }
+    }
 }
 
 /// What happened during a step.
@@ -173,8 +192,11 @@ pub struct Board {
     pub brake: Smoothed,
     /// The ground speed cap (`Rider+0x2E4`, cm/s), moving toward its target.
     pub cap: f32,
-    /// Skating: riding slowly and steering hard (the game's anim 0x16).
-    pub skating: bool,
+    /// Skating (the game's anim 0x16, clip 64 played once): the time into
+    /// it. The riding state starts it below 833.3 cm/s with the tuck or the
+    /// stick past 0.2 and no brake; while it plays the crouch and brake aim
+    /// at 0 and the push toward the race line is at least 0.2 of the gap.
+    pub skate: Option<f32>,
     /// The boost (`Rider+0x2FC`): 0, or the strength picked from the meter
     /// when the button went down ([`boost_strength`]), held while it stays down.
     pub boost: f32,
@@ -221,6 +243,12 @@ pub struct Board {
     /// height above the ground (`Rider+0x454`; negative pressed in).
     pub spring: [f32; 2],
     pub height: f32,
+    /// The step's physics ran on the ground (mode 0), so its post-step
+    /// holds the speed to the cap ([`Board::post_step`]).
+    ground_post: bool,
+    /// The boost as the last step left it (`Rider+0x2FC` at the tick's
+    /// start, which the speed cap reads).
+    boost_last: f32,
     /// The rider's time scale (`Rider+0x300`: its steps run dt × it), which
     /// the AI's rubber band moves (`ai::time_scale`) by at most 0.05/s.
     pub time_scale: f32,
@@ -283,12 +311,15 @@ pub struct Board {
     /// max(n.z, 0.2) (`rider_instance_push`, [`crate::object`]); past 5 in
     /// the air the rider goes back to its path.
     pub object_count: f32,
-    /// Steps taken, and the step the board last left the ground by a jump
+    /// The step count (`game_tick`, `0x1298C8`: the riders' manager's
+    /// `+0x08`, counting from the countdown's start, which the steps at the
+    /// gate count too), and the step the board last left the ground
     /// (physics mode 0; `ground_leave`, `0x13F410`, the machine's `+0x14`;
-    /// none, as after a fall, counts as 500 steps ago). Coming back to the
-    /// ground costs speed by how long it was away ([`Board::step`]).
-    pub ticks: u32,
-    pub left_ground: Option<u32>,
+    /// −1 after a fall, `rider_ollie(−1)`). Coming back to the ground costs
+    /// speed by how long it was away ([`Board::step`]); a leave step ahead
+    /// of the count, as the game's restart leaves it, counts as just now.
+    pub ticks: i32,
+    pub left_ground: i32,
     /// A crash under way (state 8): the board tumbles until the rider is up.
     pub crash: Option<Crash>,
     jump_held: bool,
@@ -515,6 +546,8 @@ pub struct Gate {
 
 /// Anim 2's length (clip 34, 53 frames): the push off after a reset.
 pub const RESPAWN_PUSH_TIME: f32 = 52.0 / 30.0;
+/// Anim 0x16's length (clip 64, 36 frames): skating ([`Board::skate`]).
+pub const SKATE_TIME: f32 = 35.0 / 30.0;
 
 impl Gate {
     fn new() -> Self {
@@ -652,7 +685,7 @@ impl Board {
             crouch: Smoothed::default(),
             brake: Smoothed::default(),
             cap: surface::cap_target(surface::surface(0), 0.0, 0),
-            skating: false,
+            skate: None,
             boost: 0.0,
             speed_boost: 0.0,
             trick_boost: 0.0,
@@ -679,7 +712,7 @@ impl Board {
             wall_count: 0.0,
             object_count: 0.0,
             ticks: 0,
-            left_ground: None,
+            left_ground: -1,
             crash: None,
             balance: Smoothed::default(),
             grind_lean: Smoothed::default(),
@@ -695,6 +728,8 @@ impl Board {
             time_scale: 1.0,
             spring: [0.425, 2.128_546],
             height: 0.0,
+            ground_post: false,
+            boost_last: 0.0,
             jump_held: false,
             gate: None,
             stall: None,
@@ -906,9 +941,29 @@ impl Board {
         self.brake.target = -self.brake.target;
     }
 
+    /// The end of the ground's post-step (`ground_post_step`, `0x13F178`),
+    /// after the step and the contacts with objects and riders: the speed
+    /// held to the cap again (the step's own hold comes before its forces).
+    pub fn post_step(&mut self) {
+        let speed = self.vel.length();
+        if self.ground_post && speed > self.cap {
+            self.vel *= self.cap / speed;
+        }
+    }
+
+    /// Coming on to the ground (physics mode 0, `ground_enter`, `0x13C7A8`):
+    /// the spring's lengths set to the surface's (× the model's scale), and
+    /// the speed lost by the steps since leaving it ([`Board::step`]).
+    fn ground_enter(&mut self) {
+        let su = surface::surface(self.surface);
+        self.spring = [MODEL_SCALE * su.spring[0], MODEL_SCALE * su.spring[1]];
+        self.vel *= ground_return_factor(self.ticks - self.left_ground);
+    }
+
     /// Waits at the start gate, rocking on the stick (forward positive).
     pub fn gate_wait(&mut self, stick: f32, dt: f32) {
         self.gate.get_or_insert_with(Gate::new).wait(stick, dt);
+        self.ticks += 1;
     }
 
     /// The race starts: the rider leaves the gate ([`Gate`]).
@@ -1020,7 +1075,7 @@ impl Board {
         self.lean = Lean::default();
         self.crouch = Smoothed::default();
         self.brake = Smoothed::default();
-        (self.boost, self.charge, self.ground_spin, self.skating) = (0.0, 0.0, 0.0, false);
+        (self.boost, self.charge, self.ground_spin, self.skate) = (0.0, 0.0, 0.0, None);
         self.landing_clip = None;
     }
 
@@ -1048,18 +1103,28 @@ impl Board {
         // (nothing lost from 70). A fall rather than a jump (off a lip, a
         // rail's end, a reset's end: `rider_ollie(−1)`) marks the step −1,
         // which `ground_leave` turns into 500 steps ago: only a jump's
-        // landing loses speed.
-        self.ticks += 1;
+        // landing loses speed (a fall off a rail, which isn't mode 0, leaves
+        // the −1 for the landing to count from). The steps count the step
+        // being taken as `game_tick` does, the riders' tick advancing after.
         let after = self.physics_mode();
         if ev.launched && !ev.jumped {
-            self.left_ground = None;
-        } else if before == crate::camera::Mode::Ground && after != crate::camera::Mode::Ground {
-            self.left_ground = Some(self.ticks);
+            self.left_ground = -1;
         }
-        if before != crate::camera::Mode::Ground && after == crate::camera::Mode::Ground {
-            let away = self.left_ground.map_or(500, |at| self.ticks - at);
-            self.vel *= ground_return_factor(away);
+        if before == crate::camera::Mode::Ground && after != crate::camera::Mode::Ground {
+            self.left_ground = if self.left_ground == -1 { self.ticks - 500 } else { self.ticks };
         }
+        // The push off the gate enters mode 0 in the state step, before
+        // the step's ground physics, and pays there.
+        let pushed = before == crate::camera::Mode::Frozen && self.gate.is_some();
+        if before != crate::camera::Mode::Ground && after == crate::camera::Mode::Ground && !pushed {
+            self.ground_enter();
+        }
+        self.ticks += 1;
+        self.boost_last = self.boost;
+        // The anims' time (after the physics): the skate ends when its clip
+        // has played out, after 70 steps, and goes with the riding state.
+        let riding = self.grounded && self.rail.is_none() && self.gate.is_none() && self.crash.is_none() && self.stall.is_none() && self.reset.is_none();
+        self.skate = self.skate.map(|s| s + dt).filter(|&s| riding && s < SKATE_TIME - 1e-4);
         if self.rail.is_some() || self.gate.is_some() || self.crash.is_some() || self.stall.is_some() || self.reset.is_some() {
             self.up = self.normal;
         }
@@ -1084,6 +1149,7 @@ impl Board {
 
     fn step_states(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
         self.drop = 0.0;
+        self.ground_post = false;
         // The boost pads' timers (`rider_meter_tick`).
         self.speed_boost = (self.speed_boost - dt).max(0.0);
         if self.trick_boost > 1.0 / 60.0 || !self.grounded {
@@ -1128,6 +1194,7 @@ impl Board {
             g.respawn = Some(Some(t));
             if !g.out && t / RESPAWN_PUSH_TIME > 0.5 {
                 self.vel = self.heading * 555.555_5;
+                self.ground_enter();
                 g.out = true;
             }
             self.gate = (t < RESPAWN_PUSH_TIME).then_some(g);
@@ -1141,10 +1208,14 @@ impl Board {
             g.rock = crate::lean::approach(g.rock, 1.0, 0.9 * dt);
             if !g.out && g.rock >= 0.62 {
                 self.vel = self.heading * g.push.unwrap_or(0.0);
+                self.ground_enter();
                 g.out = true;
             }
             self.gate = (g.rock < 1.0).then_some(g);
             if !g.out {
+                // The crouch aims at 1 from the first step of the rise
+                // (`rider_aim_crouch(1, 0)`); pushed off, the ride does it.
+                self.aim_crouch_and_brake(1.0, 0.0, false);
                 return Events::default();
             }
             let off = Input { tuck: 1.0, ..Input::default() };
@@ -1341,13 +1412,34 @@ impl Board {
             self.jump_held = input.jump;
             return ev;
         }
+        // The speed cap (`rider_speed_cap`, at the tick's start: the crouch,
+        // the boost and the stance as the last step left them): toward its
+        // target by 10% of the gap per 60 Hz step rising, 3% falling.
+        // Riding switch without boost: × 0.98.
         if self.grounded {
+            let su = surface::surface(self.surface);
+            let switched = self.switch && self.boost_last == 0.0;
+            let target = surface::cap_target(su, self.crouch.value, boost_level(self.boost_last)) * if switched { 0.98 } else { 1.0 };
+            let keep: f32 = if self.cap <= target { 0.9 } else { 0.97 };
+            let keep = keep.powf(dt * 60.0);
+            self.cap = (1.0 - keep) * target + keep * self.cap;
+        }
+        // Letting the jump go after crouching (or out of a press): the
+        // ollie, in the state step, so this step's physics is the air's.
+        if self.grounded && !input.jump && self.jump_held && self.wobble.is_none() {
+            self.ollie();
+            ev.jumped = true;
+        }
+        if self.grounded {
+            self.ground_post = true;
             let n = self.normal;
             let su = surface::surface(self.surface);
             let mut fwd = flatten(self.heading, n).or_else(|| flatten(self.vel, n)).unwrap_or(self.heading);
             // Riding backwards faster than 4 km/h without braking turns the
-            // stance round (`0x114CC0`, from the riding and crouching states).
-            if self.brake.value == 0.0 && self.vel.dot(fwd) <= -111.111 {
+            // stance round (`0x114CC0`, from the riding and crouching states;
+            // the riding state skips it while skating).
+            let switched = self.skate.is_none() && self.brake.value == 0.0 && self.vel.dot(fwd) <= -111.111;
+            if switched {
                 self.switch_stance();
                 fwd = -fwd;
             }
@@ -1363,21 +1455,52 @@ impl Board {
             } else {
                 steer
             };
-            self.lean.ride(steer, self.vel.length(), input.jump && !pressing && !wobbling);
-            if pressing || wobbling {
+            // The jump pressed while riding: the riding state hands over to
+            // the crouch (state 2, `rider_rail_jump`) before its aims, so
+            // this step the values move on toward the last ones.
+            let crouching = input.jump && !self.jump_held && !pressing && !wobbling;
+            // Crouching for an ollie (state 2) the lean follows its own
+            // field, and the state reads no brake.
+            let charging = input.jump && !pressing && !wobbling;
+            let steer = if charging { input.charge_turn.map_or(steer, |s| s.clamp(-1.0, 1.0)) } else { steer };
+            if crouching {
+                self.skate = None;
+                self.lean.coast();
+                self.crouch.step();
+                self.brake.step();
+            } else {
+                self.lean.ride(steer, self.vel.length(), input.jump && !pressing && !wobbling);
+            }
+            if crouching {
+            } else if pressing || wobbling {
+                // The press's and the wobble's anims take the skate's place.
+                self.skate = None;
                 self.aim_crouch_and_brake(0.0, 0.0, false);
             } else {
-                self.aim_crouch_and_brake(if input.jump { 1.0 } else { input.tuck.clamp(0.0, 1.0) }, input.brake.clamp(0.0, 1.0), self.vel.dot(fwd) < 0.0);
+                // `state_ride_input`: the aims, then by the anim playing:
+                // skating, the crouch and brake aim at 0 at 1/30 a step, the
+                // skate playing on; otherwise, with no brake (its value as
+                // the last step left it) below 833.3 cm/s and the tuck (or the
+                // jump) or the stick past 0.2, the skate starts, unless a
+                // landing's anim plays or the stance just turned round. The
+                // values move after (`rider_smooth_values`).
+                let crouch = if input.jump { 1.0 } else { input.tuck.clamp(0.0, 1.0) };
+                let braking = self.brake.value != 0.0;
+                let brake = if charging { 0.0 } else { input.brake.clamp(0.0, 1.0) };
+                self.aim_crouch(crouch, brake, self.vel.dot(fwd) < 0.0);
+                if self.skate.is_some() {
+                    self.crouch.aim(0.0, 1.0 / 30.0);
+                    self.brake.aim(0.0, 1.0 / 30.0);
+                } else if !charging && !braking && !switched && self.landing_clip.is_none() && self.vel.length() < 833.333 && (crouch > 0.0 || steer.abs() > 0.2) {
+                    self.skate = Some(0.0);
+                }
+                self.crouch.step();
+                self.brake.step();
             }
 
-            // The speed cap (`rider_speed_cap`): toward its target by 10% of the
-            // gap per 60 Hz step rising, 3% falling. The whole velocity is held to it.
-            // Riding switch without boost: × 0.98, and the friction × 1.115.
+            // The whole velocity held to the cap. Riding switch without
+            // boost, the friction × 1.1147.
             let switched = self.switch && self.boost == 0.0;
-            let target = surface::cap_target(su, self.crouch.value, boost_level(self.boost)) * if switched { 0.98 } else { 1.0 };
-            let keep: f32 = if self.cap <= target { 0.9 } else { 0.97 };
-            let keep = keep.powf(dt * 60.0);
-            self.cap = (1.0 - keep) * target + keep * self.cap;
             let speed = self.vel.length();
             if speed > self.cap {
                 self.vel *= self.cap / speed;
@@ -1426,23 +1549,21 @@ impl Board {
             let rising = if v0.z > 0.0 { 0.599958 } else { 1.0 };
             // On powder by how deep the board sits: 0.5 − h / the second length.
             let depth = if surface::is_powder(self.surface) { 0.5 - h / l2 } else { 1.0 };
-            let mut friction = -vf * depth * (su.friction.at(vf.abs() * KMH) * (soft * (1.0 - m) + m) + steep * 4.00864 * w * w * (1.0 + KMH * STAT)) * rising * if switched { 1.115 } else { 1.0 } - steep * w * 0.3;
+            let mut friction = -vf * depth * (su.friction.at(vf.abs() * KMH) * (soft * (1.0 - m) + m) + steep * 3.000_421 * w * w * (1.0 + 0.462_186_93 * STAT)) * rising * if switched { 1.114_729 } else { 1.0 } - steep * w * 999.96;
             if vf > 0.0 && v0.z > 0.0 && self.surface == 13 {
                 friction *= 34.8414;
             }
             // Below the surface's push speed, a push toward it (at most
             // 1,111 cm/s short) by how near the board heads to the race
             // line's direction: 1 − the angle / 90°, none beyond; at least
-            // 0.2 while skating (anim 0x16: riding slowly and steering hard,
-            // `state_ride_input`); on surfaces 11–13 × |n.z|.
-            self.skating = w == 0.0 && v0.length() < 833.333 && steer.abs() > 0.2;
+            // 0.2 while skating ([`Board::skate`]); on surfaces 11–13 × |n.z|.
             let along = self.line_dir.map_or(0.0, |d| {
                 let (h, d) = (self.heading.truncate(), d.truncate());
                 (1.0 - h.perp_dot(d).atan2(h.dot(d)).abs() / std::f32::consts::FRAC_PI_2).max(0.0)
             });
             let gap = (su.push_speed / KMH - v0.length()).min(1111.11);
             let slope = if (11..=13).contains(&self.surface) { n.z.abs() } else { 1.0 };
-            let skate = if gap > 0.0 { along.max(if self.skating { 0.2001 } else { 0.0 }) * gap * slope } else { 0.0 };
+            let skate = if gap > 0.0 { along.max(if self.skate.is_some() { 0.2001 } else { 0.0 }) * gap * slope } else { 0.0 };
             // The boost's thrust, only while riding nearly straight (|lean|
             // < 0.08); a speed boost pushes at least 5.5 × how near the
             // board heads to its push direction (`ground_push`).
@@ -1502,25 +1623,9 @@ impl Board {
 
             // No jump while wobbling.
             let input = &if wobbling { Input { jump: false, ..*input } } else { *input };
-            // Ollie: crouch while held, jump on release (`rider_ollie`): the
-            // kick along the normal tipped forward, then the speed cap, then
-            // the penalty for jumping soon after touching down.
+            // Crouching while held; let go, the ollie ([`Board::ollie`]).
             if input.jump {
                 self.charge += dt;
-            } else if self.jump_held {
-                // The ground still holds the board this step: kick from the ground plane.
-                v -= n * v.dot(n).min(0.0);
-                // Out of a press, a full crouch's kick (`press_ollie`).
-                let kick = if self.press != 0 { self.ollie_kick_at(1.0, v.length()) } else { self.ollie_kick(v.length()) };
-                v += (n + fwd * 0.2).normalize() * kick;
-                (self.kick, self.launch) = (kick, Vec3::new(n.x, n.y, 0.0).normalize_or(Vec3::X));
-                if v.length() > self.cap {
-                    v *= self.cap / v.length();
-                }
-                v *= ollie_keep(self.ground_time);
-                self.charge = 0.0;
-                self.grounded = false;
-                ev.jumped = true;
             }
             self.vel = v;
             let target = self.pos + moved * dt;
@@ -1563,10 +1668,13 @@ impl Board {
                     ev.fall_ended = true;
                 }
             } else {
-                self.lean.air();
-                self.aim_crouch_and_brake(0.0, 0.0, false);
+                // The air state aims nothing: the lean, crouch and brake
+                // move on toward their last aims (a jump's: 0).
+                self.lean.coast();
+                self.crouch.step();
+                self.brake.step();
             }
-            self.skating = false;
+            self.skate = None;
             self.cap = t.speed_cap;
             // The air's normal is the board's up (`ride_air_step` step 3):
             // the frame it took off with, which the turn toward the landing
@@ -1601,7 +1709,7 @@ impl Board {
         } else {
             self.ground_time = 0.0;
         }
-        if (ev.jumped || ev.launched) && !self.grounded {
+        if ev.launched && !ev.jumped && !self.grounded {
             self.predict();
         }
         let speed = self.vel.length();
@@ -1610,6 +1718,32 @@ impl Board {
         }
         self.jump_held = input.jump;
         ev
+    }
+
+    /// The ollie (`state_crouch_input` letting the jump go, or a press's
+    /// ollie out, `press_ollie`), in the state step before the physics:
+    /// `rider_ollie` with the crouch as it stands (a full one out of a
+    /// press): the kick along the normal tipped forward, the speed held to
+    /// the cap, the penalty for jumping soon after touching down; then, from
+    /// the crouch, the lean and the crouch aimed at 0 once (the air leaves
+    /// those aims be); the air's physics mode, the landing predicted.
+    fn ollie(&mut self) {
+        let n = self.normal;
+        let fwd = flatten(self.heading, n).or_else(|| flatten(self.vel, n)).unwrap_or(self.heading);
+        let mut v = self.vel;
+        let kick = if self.press != 0 { self.ollie_kick_at(1.0, v.length()) } else { self.ollie_kick(v.length()) };
+        v += (n + fwd * 0.2).normalize() * kick;
+        (self.kick, self.launch) = (kick, Vec3::new(n.x, n.y, 0.0).normalize_or(Vec3::X));
+        if v.length() > self.cap {
+            v *= self.cap / v.length();
+        }
+        self.vel = v * ollie_keep(self.ground_time);
+        if self.press == 0 {
+            self.lean.release();
+            self.aim_crouch(0.0, 0.0, false);
+        }
+        (self.charge, self.grounded) = (0.0, false);
+        self.predict();
     }
 
     /// The ollie's kick (`rider_ollie`, `0x114298`): crouch² × a factor
@@ -1623,10 +1757,17 @@ impl Board {
         (c * c * factor).clamp(361.203, 708.414)
     }
 
-    /// `rider_aim_crouch` (`0x113F88`): aims the crouch at `crouch` and the
-    /// brake at `brake`, each cancelling the other, then steps both. No brake
-    /// while crouching or riding backwards.
+    /// [`Board::aim_crouch`], then both values step (`rider_smooth_values`).
     fn aim_crouch_and_brake(&mut self, crouch: f32, brake: f32, backward: bool) {
+        self.aim_crouch(crouch, brake, backward);
+        self.crouch.step();
+        self.brake.step();
+    }
+
+    /// `rider_aim_crouch` (`0x113F88`): aims the crouch at `crouch` and the
+    /// brake at `brake`, each cancelling the other. No brake while crouching
+    /// or riding backwards.
+    fn aim_crouch(&mut self, crouch: f32, brake: f32, backward: bool) {
         if crouch > 0.0 && self.brake.value != 0.0 {
             self.brake.aim(0.0, 0.0416624);
         } else if brake > 0.0 && self.crouch.value != 0.0 {
@@ -1641,8 +1782,6 @@ impl Board {
             let brake = if positive { brake } else { -brake };
             self.brake.aim(brake, (brake - w).abs().clamp(0.1, 1.0) * 0.0416624);
         }
-        self.crouch.step();
-        self.brake.step();
     }
 
     /// The ground probe (`ground_probe`, step 11) and leaving the ground
@@ -2380,7 +2519,7 @@ pub fn character(name: &str) -> Option<usize> {
 /// What coming back to the ground keeps of the velocity after `away` steps
 /// off it (`ground_enter`, `0x13C7A8`; constants `0x49B97C`–`0x49B984`):
 /// 0.7 up to 40 steps, then 0.01 more a step, all of it from 70.
-pub fn ground_return_factor(away: u32) -> f32 {
+pub fn ground_return_factor(away: i32) -> f32 {
     if away <= 40 { 0.7 } else { (0.7 + 0.01 * (away - 40) as f32).min(1.0) }
 }
 
@@ -2393,6 +2532,8 @@ mod tests {
         assert!((super::ground_return_factor(55) - 0.85).abs() < 1e-6);
         assert_eq!(super::ground_return_factor(70), 1.0);
         assert_eq!(super::ground_return_factor(500), 1.0);
+        // A leave step ahead of the count (the game's restart): just now.
+        assert_eq!(super::ground_return_factor(-8000), 0.7);
     }
 
     use super::*;
@@ -2524,8 +2665,12 @@ mod tests {
             }
         }
         assert!(stopped.is_some_and(|t| t < 300), "{stopped:?} {:?} {}", b.finish, b.speed());
-        b.step(&Input::default(), &w, &t, DT);
-        assert!(b.speed() < 1.0, "{}", b.speed());
+        // Standing, once the brake has let go (what is left of it pushes
+        // back, `ground_friction`'s 1000 × the brake): within a second.
+        for _ in 0..60 {
+            b.step(&Input::default(), &w, &t, DT);
+        }
+        assert!(b.brake.value == 0.0 && b.speed() < 1.0, "{} {}", b.brake.value, b.speed());
     }
 
     #[test]
@@ -2722,13 +2867,16 @@ mod tests {
         let t = Tuning::default();
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
         let (press, release) = (Input { jump: true, ..Input::default() }, Input::default());
-        // A full crouch from a standstill (the kick's floor there), held long
-        // enough to escape the penalty for jumping just after touching down.
+        // A full crouch (its push moves the board on), held long enough to
+        // escape the penalty for jumping just after touching down.
         for _ in 0..120 {
             b.step(&press, &w, &t, DT);
         }
+        let speed = b.speed();
         let ev = b.step(&release, &w, &t, DT);
         assert!(ev.jumped && !b.grounded);
+        // The kick from the crouch as it stood, at that speed.
+        assert!((b.kick - (361.203 + 0.357147 * speed)).abs() < 0.1, "{} at {speed}", b.kick);
         let (mut top, mut air) = (0f32, DT);
         while !b.grounded {
             top = top.max(b.pos.z);
@@ -2737,7 +2885,7 @@ mod tests {
             assert!(air < 5.0);
         }
         // Along the normal tipped forward by 0.2: the vertical part.
-        let v = 361.203 / 1.04f32.sqrt();
+        let v = b.kick / 1.04f32.sqrt();
         // Stepped as the game steps (the position takes the old velocity), the
         // apex is half a step's rise above the continuous one.
         let h = v * v / (2.0 * t.gravity_rise) + v * DT / 2.0;

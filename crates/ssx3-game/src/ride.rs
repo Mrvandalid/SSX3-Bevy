@@ -331,6 +331,7 @@ fn read_input(
         boost: keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight),
         // The game's control map (`DATA/CONFIG/INPUT.MAP`): CruiseCrouch is the stick up.
         tuck: key(KeyCode::KeyW),
+        charge_turn: None,
     };
     // The stick, for the adjustment in the air (`AirAdjRotLR`, `AirAdjRotFB`).
     let mut stick = Vec2::new(key(KeyCode::KeyD) - key(KeyCode::KeyA), key(KeyCode::KeyW) - key(KeyCode::KeyS));
@@ -395,12 +396,11 @@ fn read_input(
     // `CruiseTurn` and the rest); crouching for a jump, only the stick turns
     // (`PrewindTurn`) and the D-pad prepares tricks; in the air it spins and flips.
     let dpad = dpad.clamp(Vec2::splat(-1.0), Vec2::ONE);
-    if !i.jump {
-        let (right, left) = (i.steer.max(0.0).max(dpad.x.max(0.0)), (-i.steer).max(0.0).max((-dpad.x).max(0.0)));
-        i.steer = right - left;
-        i.tuck = i.tuck.max(dpad.y.max(0.0));
-        i.brake = i.brake.max((-dpad.y).max(0.0));
-    }
+    i.charge_turn = Some(i.steer);
+    let (r, l) = (i.steer.max(0.0).max(dpad.x.max(0.0)), (-i.steer).max(0.0).max((-dpad.x).max(0.0)));
+    i.steer = r - l;
+    i.tuck = i.tuck.max(dpad.y.max(0.0));
+    i.brake = i.brake.max((-dpad.y).max(0.0));
     input.0 = i;
     let stick = stick.clamp(Vec2::splat(-1.0), Vec2::ONE);
     input.1 = TrickInput { spin: dpad.x, flip: dpad.y, adjust: [stick.x, stick.y], grabs, tweak: i.boost, press: [right.x.clamp(-1.0, 1.0), right.y.clamp(-1.0, 1.0)] };

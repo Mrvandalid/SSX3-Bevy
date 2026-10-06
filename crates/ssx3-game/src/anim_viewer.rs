@@ -192,7 +192,8 @@ fn viewer_input(
                     v.unstepped -= ssx3_ride::sim::DT;
                     let (stick, crouch, air) = (v.stick, v.crouch, v.air);
                     if air {
-                        v.lean.air();
+                        v.lean.release();
+                        v.lean.coast();
                     } else {
                         v.lean.ride(stick, VIEWER_SPEED, crouch);
                     }

@@ -58,8 +58,9 @@ pub mod clips {
     pub const TUCK_BOOST: (Motion, f32) = (Motion::Lean([50, 49, 48, 51, 52]), 0.23);
     pub const TUCK_FAST: (Motion, f32) = (Motion::Lean([42, 41, 40, 43, 44]), 0.23);
     pub const TUCK: (Motion, f32) = (Motion::Lean3([46, 45, 47]), 0.23);
-    /// Anim 0x16: skating, riding slowly and steering hard.
-    pub const SKATE: (Motion, f32) = (Motion::Clip { clip: 64, looping: true }, 0.23);
+    /// Anim 0x16: skating, riding slowly and steering hard (update kind 0,
+    /// played once; the board ends it, [`crate::board::Board::skate`]).
+    pub const SKATE: (Motion, f32) = (Motion::Clip { clip: 64, looping: false }, 0.23);
     /// Anim 0xB: braking, update kind 6 (clips 66, 65, 68 by the brake).
     pub const BRAKE: (Motion, f32) = (Motion::Brake([66, 65, 68]), 0.23);
     /// Anims 0xD and 0xC: stopping hard, by the brake's side (positive, negative).
@@ -672,7 +673,7 @@ pub fn choose(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32) {
         let state = RideState {
             air: !b.grounded && b.air_time > AIR_CLIP_AFTER,
             charging: b.grounded && b.charge > 0.0,
-            skating: b.skating,
+            skating: b.skate.is_some(),
             brake: b.brake.value,
             speed: b.speed(),
             crouch: b.crouch.value,
@@ -803,7 +804,7 @@ pub fn choose(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32) {
         let dt = crate::sim::DT * b.time_scale;
         if b.grounded && b.rail.is_none() && b.stall.is_none() && b.gate.is_none() && b.crash.is_none() {
             let crouch = b.crouch.value;
-            let still = landing || flourish || tricks.press.is_some() || b.skating;
+            let still = landing || flourish || tricks.press.is_some() || b.skate.is_some();
             let t = ((*body + 10.0 * b.drop) * (1.0 - 20.0 * dt)).clamp(-20.0 * (1.0 - crouch), 10.0 * crouch);
             *body_target = if still { 0.0 } else { t * crate::board::MODEL_SCALE };
         } else if !b.grounded {

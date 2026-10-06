@@ -225,7 +225,7 @@ impl Race {
                 ev.placed.push(k);
             }
         }
-        if self.clock < 0.0 {
+        if was_counting {
             // At the gate the riders rock on the stick. The AI's (`0x10B790`,
             // by its grid slot k and the ticks t to the start): slots 1 and 2
             // pull back from 72 ticks out, and slots 1–3 push forward from
@@ -235,7 +235,8 @@ impl Race {
             let wiggle = (t.round() as i64).rem_euclid(20) == 0;
             for (k, r) in self.racers.iter_mut().enumerate() {
                 let stick = match r.control {
-                    Control::Player => player.tuck - player.brake,
+                    // `GateAnticipate`: the crouch less the brake, one field.
+                    Control::Player => crate::board::pad_field(player.tuck - player.brake),
                     Control::Ai(_) => {
                         let slot = k as f32;
                         if k <= 3 && t < 33.0 - (slot - 1.0) * 10.0 {
@@ -253,14 +254,17 @@ impl Race {
                 };
                 r.board.gate_wait(stick, DT);
             }
+            // The step the race starts the riders still wait at the gate
+            // (state 6's sub-state 0, `0x12C230`), which then sees the race
+            // under way and takes the push; the rock rises from the next.
+            if self.clock >= 0.0 {
+                ev.started = true;
+                for r in &mut self.racers {
+                    r.board.start();
+                }
+            }
             self.pose();
             return ev;
-        }
-        if was_counting {
-            ev.started = true;
-            for r in &mut self.racers {
-                r.board.start();
-            }
         }
         let finish = self.course.finish;
         // The riders as the AI sees them (`Rider+0x00` rows).
@@ -298,15 +302,16 @@ impl Race {
                 r.board.time_scale = crate::lean::approach(r.board.time_scale, target, 0.000_833_33);
             }
             let dt = DT * r.board.time_scale;
-            // The direction the skating push heads along (`+0x4CC`): an AI
-            // rider's path's, the player's the race line's.
+            // The direction the push heads along (`+0x4CC`): every rider's
+            // along its AI path, the player's tracked as the AI's are.
             r.board.near_path = match &r.control {
                 Control::Ai(brain) => brain.near_path(&r.board),
                 Control::Player => false,
             };
-            r.board.line_dir = Some(match &r.control {
-                Control::Ai(brain) => brain.path_dir(&self.course.ai),
-                Control::Player => self.course.line.direction(r.progress),
+            r.board.line_dir = Some(match (&r.control, &r.track) {
+                (Control::Ai(brain), _) => brain.path_dir(),
+                (Control::Player, Some(track)) => track.path_dir(),
+                (Control::Player, None) => self.course.line.direction(r.progress),
             });
             let (input, trick_input) = match &mut r.control {
                 Control::Player => {
@@ -355,7 +360,8 @@ impl Race {
                 (true, 0.0) => crate::board::boost_strength(r.tricks.meter),
                 (true, b) => b,
             };
-            inputs.push((input, trick_input, dt));
+            // As the states read them, through the pad's 6-bit fields.
+            inputs.push((input.pad_fields(), trick_input.pad_fields(), dt));
         }
         // Then each rider's state and physics, its instance contact
         // (`rider_instance_contact`: a touch for the scripts, the push out of
@@ -384,6 +390,7 @@ impl Race {
                 let p = crate::rivals::Pair { a: &mut lo[k].board, b: &mut hi[0].board, ia: k, ib: j, cool: &mut self.cool[pair] };
                 ev.knocks.extend(crate::rivals::contact(p, &mut self.rand));
             }
+            self.racers[k].board.post_step();
             stepped.push((events, touch, phase));
         }
         // Then the touches and the tricks (`rider_step_touch_and_tick`), and

@@ -46,13 +46,16 @@ impl Lean {
         self.anim = approach(self.anim, anim_target, ANIM_LEAN_STEP);
     }
 
-    /// One step in the air. Leaving the ground, the game folds the lean into
-    /// the rider's root and zeroes it (`0x132A30`); the port has no root of
-    /// its own to keep it in, so the lean eases back to zero instead.
-    pub fn air(&mut self) {
-        self.aim(0.0);
+    /// One step with no new aim: on toward the last target.
+    pub fn coast(&mut self) {
+        let anim_target = self.value;
         self.value = approach(self.value, self.target, self.rate);
-        self.anim = approach(self.anim, self.value, ANIM_LEAN_STEP);
+        self.anim = approach(self.anim, anim_target, ANIM_LEAN_STEP);
+    }
+
+    /// Aimed at 0 (`rider_aim_lean(0)`), as the ollie does.
+    pub fn release(&mut self) {
+        self.aim(0.0);
     }
 
     /// `0x113E80` without the speed scale: the target, and a rate that grows

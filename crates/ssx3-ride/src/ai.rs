@@ -871,10 +871,11 @@ impl Brain {
         }
     }
 
-    /// Its path's direction here (`Rider+0x4CC`: the skating push heads
-    /// along it).
-    pub fn path_dir(&self, paths: &[AiPath]) -> Vec3 {
-        paths.get(self.path).map_or(Vec3::X, |p| p.line.direction(self.s))
+    /// The heading along its path (`Rider+0x4CC`, the push toward the
+    /// path heads along it): level, from the nearest point to the target
+    /// 796 cm on (`rider_ai_path_update`; +X when they coincide).
+    pub fn path_dir(&self) -> Vec3 {
+        (self.target - self.nearest).truncate().try_normalize().map_or(Vec3::X, |d| d.extend(0.0))
     }
 
     /// Within 50 cm of its path (`+0x4C8`) and of the nearest point's height
