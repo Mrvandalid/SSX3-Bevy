@@ -408,7 +408,7 @@ impl Race {
                     // Off the ground its fall or air controller (the crash,
                     // rail, stall and reset states have their own or none).
                     let b = &r.board;
-                    if !b.grounded && b.crash.is_none() && b.rail.is_none() && b.stall.is_none() && b.reset.is_none() && b.finish.is_none() {
+                    if !b.grounded && !b.crouch_air && b.crash.is_none() && b.rail.is_none() && b.stall.is_none() && b.reset.is_none() && b.finish.is_none() {
                         let before = self.rand;
                         let reset;
                         (trick_input, reset) = ai_air(brain, &r.board, &r.tricks, &mut self.rand);

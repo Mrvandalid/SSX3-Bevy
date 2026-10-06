@@ -655,6 +655,8 @@ fn take_state(b: &mut ssx3_ride::board::Board, r: &Seen) {
     (b.lean.value, b.crouch.value, b.brake.value, b.height) = (r.lean, r.crouch, r.brake, r.height);
     b.grounded = r.mode == 0;
     b.falling = r.state == 4;
+    // Off the ground still in the crouch state (2).
+    b.crouch_air = r.state == 2 && r.mode == 1;
     if !b.grounded {
         b.predict();
     }

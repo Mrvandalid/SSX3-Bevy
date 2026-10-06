@@ -150,6 +150,9 @@ pub struct Events {
     /// state (5) this step.
     pub falling: bool,
     pub fall_ended: bool,
+    /// The step was the crouch state's off the ground (state 2 in the air:
+    /// no air tricks, no touchdown's scoring).
+    pub crouching: bool,
     /// On the snow on surface 0x12 (the ground post-step, `0x13F178`): a
     /// crash, anim 0x168.
     pub surface_crash: bool,
@@ -336,6 +339,12 @@ pub struct Board {
     /// In the fall state (state 4, `state_fall`, `0x12F730`): off the ground
     /// without a jump, until the lean, crouch and brake have eased to 0.
     pub falling: bool,
+    /// Off the ground still crouching for a jump (state 2 in physics mode
+    /// 1): leaving the ground with the jump held doesn't end the crouch
+    /// state, which charges on in the air and, let go, takes off into the
+    /// air state with its prewind but no kick (`state_crouch_input` calls
+    /// `rider_ollie` only when not already in the air).
+    pub crouch_air: bool,
     /// The predicted landing's normal, direction and surface
     /// ([`Board::predict`]).
     pub predicted: Option<(Vec3, Vec3, u16)>,
@@ -761,6 +770,7 @@ impl Board {
             gate: None,
             stall: None,
             falling: false,
+            crouch_air: false,
             predicted: None,
             predictor: Predictor::default(),
             air_spinning: false,
@@ -1007,7 +1017,7 @@ impl Board {
     pub fn reset_to_path(&mut self, kind: u8) {
         self.leave_rail();
         (self.crash, self.stall, self.gate, self.fight, self.wobble) = (None, None, None, None, None);
-        (self.boost, self.charge, self.falling) = (0.0, 0.0, false);
+        (self.boost, self.charge, self.falling, self.crouch_air) = (0.0, 0.0, false, false);
         (self.speed_boost, self.trick_boost) = (0.0, 0.0);
         self.reset = Some(Reset { kind, progress: 0.0 });
     }
@@ -1104,7 +1114,7 @@ impl Board {
         self.crouch = Smoothed::default();
         self.brake = Smoothed::default();
         (self.boost, self.charge, self.ground_spin, self.skate) = (0.0, 0.0, 0.0, None);
-        self.landing_clip = None;
+        (self.landing_clip, self.crouch_air) = (None, false);
     }
 
     /// A step: while crashed, the crash state and the tumble; otherwise riding.
@@ -1680,8 +1690,14 @@ impl Board {
             if self.grounded {
                 if !self.probe(world, target) {
                     self.grounded = false;
-                    self.falling = true;
-                    ev.launched = true;
+                    if input.jump && self.press == 0 {
+                        // Crouching, the crouch state goes on in the air.
+                        self.crouch_air = true;
+                        ev.crouching = true;
+                    } else {
+                        self.falling = true;
+                        ev.launched = true;
+                    }
                 } else {
                     ev.surface_crash = self.surface == 0x12;
                     ev.reset_ground = self.ground_flags & 2 != 0;
@@ -1715,6 +1731,26 @@ impl Board {
                     self.falling = false;
                     ev.fall_ended = true;
                 }
+            } else if self.crouch_air {
+                // The crouch state in the air (`state_crouch_input`): held,
+                // the crouch aimed at 1 with no brake and the lean at its own
+                // field within ±0.5; let go, the takeoff into the air state
+                // with the prewind, the lean and crouch aimed at 0, no kick.
+                ev.crouching = true;
+                if input.jump {
+                    let turn = input.charge_turn.map_or(input.steer, |s| s.clamp(-1.0, 1.0));
+                    self.lean.ride(turn, self.vel.length(), true, crate::lean::AnimAim::Rest);
+                    self.aim_crouch(1.0, 0.0, false);
+                } else {
+                    self.crouch_air = false;
+                    ev.crouching = false;
+                    ev.jumped = true;
+                    self.lean.release();
+                    self.aim_crouch(0.0, 0.0, false);
+                    self.lean.coast();
+                }
+                self.crouch.step();
+                self.brake.step();
             } else {
                 // The air state aims nothing: the lean, crouch and brake
                 // move on toward their last aims (a jump's: 0).
@@ -1757,11 +1793,11 @@ impl Board {
             self.air_time = 0.0;
             self.ground_time += dt;
             self.landing = None;
-            self.falling = false;
+            (self.falling, self.crouch_air) = (false, false);
         } else {
             self.ground_time = 0.0;
         }
-        if ev.launched && !ev.jumped && !self.grounded {
+        if (ev.launched || ev.crouching && self.air_time == 0.0) && !ev.jumped && !self.grounded {
             self.predict();
         }
         let speed = self.vel.length();
