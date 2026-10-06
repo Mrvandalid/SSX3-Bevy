@@ -106,9 +106,6 @@ pub struct Racer {
     last_reset: (f32, u32),
     /// The race time and progress a 10 s window began at.
     window: (f32, f32),
-    /// The AI's stick at the gate (`+0xDF0`), drawn every 20 ticks and
-    /// packed into the pad's field each step.
-    gate_stick: f32,
     /// Its glances at the other riders ([`crate::glance`]).
     pub glance: crate::glance::Glance,
     /// Where a reset under way places it: the race line's progress (cm)
@@ -184,9 +181,11 @@ pub struct RaceEvents {
 /// slot and the ticks to the start (180 − `game_tick`, negative once the
 /// race is under way): slots 1–3 forward from 33 − 10 (slot − 1) ticks out,
 /// else slots 1 and 2 back from 72 out; otherwise on every 20th tick a new
-/// stick, a random number × 0.01 with a second draw its sign (`+0xDF0`),
-/// packed into the pad's 6-bit field each step, which in the EE's
-/// arithmetic (toward zero) mostly leaves it at rest.
+/// stick, a random number × 0.01 with a second draw its sign, kept in the
+/// AI's desired speed (`+0xDF0`, [`Brain::desired`], which the riding then
+/// reads until an event sets it) and packed into the pad's 6-bit field each
+/// step, which in the EE's arithmetic (toward zero) mostly leaves it at
+/// rest.
 fn ai_gate(slot: usize, to_start: i64, stick: &mut f32, rand: &mut crate::rand::Rand) -> f32 {
     let (t, k) = (to_start as f32, slot as f32);
     if slot <= 3 && t < 33.0 - (k - 1.0) * 10.0 {
@@ -214,7 +213,7 @@ impl Race {
             board.human = player && k == 0;
             let control = if player && k == 0 { Control::Player } else { Control::Ai(Box::new(Brain::new(&course.ai, &board, k as u32))) };
             let track = matches!(control, Control::Player).then(|| Box::new(Brain::new(&course.ai, &board, 0)));
-            racers.push(Racer { board, control, anim: crate::anim::Anim::default(), progress: 0.0, finished: None, resets: 0, tricks: Tricks::for_player(player && k == 0), slow: 0.0, lost: 0.0, last_reset: (f32::NEG_INFINITY, 0), reset_at: None, teleport_to: None, window: (0.0, 0.0), gate_stick: 0.0, glance: crate::glance::Glance::default(), track });
+            racers.push(Racer { board, control, anim: crate::anim::Anim::default(), progress: 0.0, finished: None, resets: 0, tricks: Tricks::for_player(player && k == 0), slow: 0.0, lost: 0.0, last_reset: (f32::NEG_INFINITY, 0), reset_at: None, teleport_to: None, window: (0.0, 0.0), glance: crate::glance::Glance::default(), track });
         }
         Race { course, tuning, trick_tuning: TrickTuning::default(), racers, clock: -countdown, counting: countdown > 0.0, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| crate::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, anims: None, autopilot: false, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default() }
     }
@@ -285,7 +284,7 @@ impl Race {
                 let stick = match r.control {
                     // `GateAnticipate`: the crouch less the brake, one field.
                     Control::Player => crate::board::pad_field(player.tuck - player.brake),
-                    Control::Ai(_) => ai_gate(k, to_start, &mut r.gate_stick, &mut self.rand),
+                    Control::Ai(ref mut brain) => ai_gate(k, to_start, &mut brain.desired, &mut self.rand),
                 };
                 r.board.gate_wait(stick, DT);
             }
@@ -362,7 +361,7 @@ impl Race {
                     // back after a reset the port pushes forward at once.
                     // The path is followed as every step.
                     brain.track(&self.course.ai, &r.board);
-                    ai_gate(k, to_start, &mut r.gate_stick, &mut self.rand);
+                    ai_gate(k, to_start, &mut brain.desired, &mut self.rand);
                     (Input { tuck: 1.0, ..Input::default() }, TrickInput::default())
                 }
                 Control::Ai(brain) => {

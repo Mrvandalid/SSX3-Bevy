@@ -335,6 +335,11 @@ pub struct Brain {
     /// The side event's counter (`+0xE40`): ticks of the first push left,
     /// −1 once on the second.
     side: i32,
+    /// The desired speed (`+0xDF0`, cm/s): set by the speed and jump events
+    /// found ahead (`ai_speed_event`, `ai_jump_event`), and left otherwise,
+    /// so from the start it holds the gate's last stick ([`crate::race`]'s
+    /// `ai_gate` keeps that here too); crouching, the AI boosts below it.
+    pub(crate) desired: f32,
     /// Ticks tumbling or riding 10 m or more off its path (`+0xE74`,
     /// [`Brain::wants_reset`]).
     off_count: u32,
@@ -394,6 +399,7 @@ impl Brain {
             hold: false,
             used: [[0; 15]; 3],
             side: 0,
+            desired: 0.0,
             off_count: 0,
         };
         b.choose(paths, board, None);
@@ -734,30 +740,39 @@ impl Brain {
             // writes matters only on a rail.)
             input.steer = Self::steer(board, aim);
             let path = &paths[self.path];
-            if let Some(e) = path.events_in(self.s + 50.0, self.s + 50.0).find(|e| e.kind == SIDE) {
+            if let Some(e) = path.events_in(self.s_prev, self.s + 50.0).find(|e| e.kind == SIDE) {
                 tricks.press[1] = if (e.value as i32) > 0 { -1.0 } else { 1.0 };
             }
             return (input, tricks);
         }
         if board.charge > 0.0 {
-            // Crouching (`0x10AA70`): hold while the jump lasts, aiming at its
-            // end, with the trick prepared; let go to jump.
+            // Crouching (`ai_crouch`, `0x10AA70`): the boost held below the
+            // desired speed by the margin; with the hold-to-end flag the jump
+            // held (nothing else) while short of the event's end by 50 cm;
+            // otherwise held while a jump event overlaps the last step's
+            // along to 50 cm ahead of this one, steering toward its end, and
+            // the planned spin and flip on the D-pad, held or let go. Let go
+            // to jump.
             let path = &paths[self.path];
+            if board.speed() < self.desired - MARGIN {
+                input.boost = true;
+            }
             let hold = match self.jump {
                 Some(j) if j.hold_to_end => {
                     let (a, b) = (path.line.at(j.event.start), path.line.at(j.event.end));
                     board.pos.distance(a) < a.distance(b) - 50.0
                 }
-                _ => path.events_in(self.s, self.s + 50.0).any(|e| e.kind == JUMP),
+                _ => {
+                    let e = path.events_in(self.s_prev, self.s + 50.0).find(|e| e.kind == JUMP);
+                    if let Some(e) = e {
+                        input.steer = Self::steer(board, path.line.at(e.end) - (self.nearest - board.pos) * 0.5);
+                    }
+                    (tricks.spin, tricks.flip) = self.jump.map_or(self.prepared, |j| (j.spin, j.flip));
+                    e.is_some()
+                }
             };
             if hold {
-                let end = path.events_in(self.s, self.s + 50.0).find(|e| e.kind == JUMP).map_or(aim, |e| path.line.at(e.end));
-                input.steer = Self::steer(board, end - (self.nearest - board.pos) * 0.5);
                 input.jump = true;
-                if let Some(j) = self.jump {
-                    tricks.spin = j.spin;
-                    tricks.flip = j.flip;
-                }
             } else {
                 // Let go: the plan's trick prepared, no grab yet, the hold
                 // flag (the sloppy roll was the plan's).
@@ -775,12 +790,13 @@ impl Brain {
         self.find_rival(board, around);
         let path = &paths[self.path];
         // The jump ahead (`0x10B980`): within 3 m, its approach speed and trick.
-        let jump_ahead = path.events_in(self.s, self.s + 300.0).find(|e| e.kind == JUMP).copied();
+        let jump_ahead = path.events_in(self.s_prev, self.s + 300.0).find(|e| e.kind == JUMP).copied();
         match (self.jump, jump_ahead) {
             (Some(mut j), Some(e)) => {
                 // Strategy "jump" (`0x1009E0`).
                 j.event = e;
-                let desired = (e.value >> 4) as f32 * KMH;
+                self.desired = (e.value >> 4) as f32 * KMH;
+                let desired = self.desired;
                 if e.start <= self.s && self.lateral < 10_000.0 && input.steer.abs() < 1.0 {
                     if !j.planned {
                         // `ai_plan_jump` (`0x10BFA8`): the sloppy roll
@@ -824,8 +840,9 @@ impl Brain {
                     Some((i, false)) if !around.riders.get(i).copied().flatten().is_some_and(|r| r.player) => Strategy::Chase,
                     _ => Strategy::Cruise,
                 };
-                if let Some(e) = path.events_in(self.s, self.s + 600.0).find(|e| e.kind == SPEED) {
-                    let (desired, started) = (e.value as f32 * KMH, e.start <= self.s);
+                if let Some(e) = path.events_in(self.s_prev, self.s + 600.0).find(|e| e.kind == SPEED) {
+                    self.desired = e.value as f32 * KMH;
+                    let (desired, started) = (self.desired, e.start <= self.s);
                     if speed > desired + MARGIN {
                         if started {
                             input.brake = 1.0;
@@ -833,7 +850,7 @@ impl Brain {
                     } else if speed < desired - MARGIN {
                         if started { Self::hurry(&mut input, speed) } else { self.tuck(&mut input, speed) }
                     }
-                } else if let Some(e) = path.events_in(self.s + 50.0, self.s + 50.0).find(|e| e.kind == SIDE) {
+                } else if let Some(e) = path.events_in(self.s_prev, self.s + 50.0).find(|e| e.kind == SIDE) {
                     // A side event 50 cm ahead (`ai_side_event`): the press
                     // stick (`BoardPress`) one way for 60 ticks, then the
                     // other, its sign by the event's; no tuck meanwhile.
@@ -859,7 +876,9 @@ impl Brain {
                     self.tuck(&mut input, speed);
                 }
                 if let Some(e) = jump {
-                    // A jump event: the jump strategy, the rival let go.
+                    // A jump event: the jump strategy, the rival let go;
+                    // its speed the desired one.
+                    self.desired = (e.value >> 4) as f32 * KMH;
                     self.jump = Some(Jump { event: e, spin: 0.0, flip: 0.0, hold_to_end: false, planned: false });
                     (self.rival, self.strategy) = (None, Strategy::Cruise);
                 }
