@@ -1,0 +1,348 @@
+# The back end: races, the career, money, rewards
+
+The game's state behind the menus, "BE" in the executable's tags (PLAN.md Phase A, first pass, 2026-10-06): what race is set up and who rides it, the ten characters' save data (money, stats, medals, outfits, unlocks), the prize money, and the career's unlock rules. The rules the player meets are read in full (prizes, prices, medals, unlock conditions, the AI's trick scores, the difficulty's drift); the menus' plumbing, the saves, the options and online play are skimmed.
+
+The area's real start is about `0x1448D8`. The functions before it (`0x140680`–`0x1448B8`) are the riding area's tail: the rider's construction pieces and effect destructors (listed at the end).
+
+## The library and its interfaces
+
+`be_library` (`0x14DC80`) returns the library, a singleton (gp−0x1F04, `0x4A0B6C`; tag `BELibrary`). Its first call runs `be_library_init` (`0x149860`): `chardb_load` (below), the default records table copied from `0x43F728` to `0x535618` (0xA28 bytes), and the fourteen interfaces created. It then makes three mode objects (8 bytes: an id and a vtable; `0x5302A8`[0..2]) and enters mode 0.
+
+**Everything else reaches the back end through `be_interface(library, id)`** (`0x14DD58`, 824 callers, none inside the area): it asks the current mode (gp−0x1EFC) for interface `id` (the mode's `+0x0C`, a switch over 0–13). All three modes return the same singletons. The interfaces' functions are plain functions that take the interface as `this`; only four methods are virtual.
+
+An interface is 0x10 bytes or more: `+0x08` editable (the modes set it), `+0x0C` the vtable: `+0x0C` commit (the working copy into the live one), `+0x14` revert (the live copy into the working one; also called to reload), `+0x1C` save to a stream, `+0x24` load from one. The defaults (`0x15BB70`–`0x15BB88`) do nothing. So the menus edit a working copy and the race reads the live one.
+
+| Id | Tag | Created by | Global | Data (working → live) |
+|---|---|---|---|---|
+| 0 | `BENewRaceInt` | `0x1448D8` | `0x4A0B34` | the race setup, `0x5355C8` → `0x52FFB0` (0x48 bytes) |
+| 1 | `BENewPlayerInt` | `0x145970` | `0x4A0B40` | the six player slots, `0x5349E0` → `0x535520` |
+| 2 | `BECharInt` | `0x14EDD8` | `0x4A0B88` | the character records (charDB, `0x530370`) |
+| 3 | `BECharInt` | `0x147F78` | `0x4A0B44` | the stats, `0x534F38` ↔ the profiles' `+0xBDF` |
+| 4 | `BEOptionInt` | `0x14F250` | `0x4A0B8C` | the options (`0x535010`, `0x535298`) |
+| 5 | `BESaveInt` | `0x1526A8` | `0x4A0B9C` | the save buffers |
+| 6 | `BEBAGTInt` | `0x14F970` | `0x4A0B90` | the trick assignments, `0x5308C0` ↔ the profiles' `+0xBE6` |
+| 7 | `BENetworkInt` | `0x14E0E0` | `0x4A0B84` | the setup sent to the other console |
+| 8 | `BEScoreInt` | `0x1549B8` | `0x4A0BC8` | results, records, career bests |
+| 9 | `BEBoltInt` | `0x14ABE0` | `0x4A0B48` | outfits ([rider.md](rider.md)) |
+| 10 | `BEMissionInt` | `0x153310` | `0x4A0BB8` | collectibles and big challenges |
+| 11 | `BEEconInt` | `0x150948` | `0x4A0B94` | money |
+| 12 | `BEAggressionInt` | `0x155AC0` | `0x4A0BCC` | rivalries |
+| 13 | `BERewardInt` | `0x156A30` | `0x4A0BE4` | unlocks; the rewards file (`0x4C3898`) |
+
+**Modes** (`be_set_mode`, `0x14DE68`, 18 callers in the front end and the GameModule: the old mode's `+0x1C` clears every interface's editable flag, the new mode's `+0x24` sets its own list). Mode 0 (tag `BEPreRace`, vtable `0x45A838`) makes everything editable except Score and Mission; mode 1 (`BERace`, `0x45A808`), during a race, only Option, Score, Bolt, Mission, Econ, Aggression, Reward and Save; mode 2 (`BEPreRace`, `0x45A7D8`) the same as mode 0 without NewRace. With NewPlayer not editable, its commit (`0x145A98`) passes on only each slot's name (12 bytes) and flag bit 1.
+
+`be_save` (`0x14DF08`) writes the current mode (4 bytes), then each interface's `+0x1C`; `be_load` (`0x14DFA8`) the reverse.
+
+## The race setup (NewRace, id 0)
+
+| Field (`0x5355C8`; live `0x52FFB0`) | |
+|---|---|
+| `+0x00` | int[6]: the slot at each position (`newrace_slot_at`, `0x147798`, reads the live one) |
+| `+0x18` | int[6]: the inverse |
+| `+0x30` | riders in all: `+0x34` + `+0x38` + `+0x3C` |
+| `+0x34`, `+0x38`, `+0x3C` | humans; an extra rider (1 in free ride); AI riders |
+| `+0x40` | the event (index into the events table) |
+| `+0x48`, `+0x49`, `+0x4A` | bytes: the kind (0–6), the mode (0 World Circuit, 1 Quick Play, 2 Multiplayer), the event type (0–13) |
+
+**Kinds** (names at `0x43E3CC`, 60 bytes each): 0 Race, 1 Slope Style, 2 Big Air, 3 Half Pipe, 4 Free Ride, 5 Time Challenge, 6 Points Challenge. Each mode allows kinds by seven flag bytes (`0x43E300`, 67-byte records with the mode's name): all for World Circuit and Quick Play; Multiplayer has no Free Ride.
+
+**Event types** (`0x43E578`, 84 bytes: the kind, then the name): 0 Race, 1 Slope Style, 2 Half Pipe, 3 Big Air, 4 Rival Time Chall., 5 Rival Points Chall., 6–8 Time Chall. Peak 1–3, 9–11 Points Chall. Peak 1–3, 12 Free Ride, 13 Mission. `newrace_type_of_event` (`0x145870`) maps an event to its type (events 0–4 race, 5–7 slope style, 8–10 big air, 11–13 half pipe, else free ride); `0x1458C8` a type to its kind.
+
+**The events** (`0x43D550`, 23 records of 100 bytes):
+
+| Offset | |
+|---|---|
+| `+0x00` | the id (0–21; 22 is the debug track) |
+| `+0x04`, `+0x24` | the name (32 bytes), the short name (16) |
+| `+0x34` | the code: the area letter A–E, the type (`RA` race, `SS` slope style, `BA` big air, `HP` half pipe, `BC` back country), a number (`ARA1` Snow Jam) |
+| `+0x44` | the world (`BAM`) |
+| `+0x54` | **the peak** (0–2): Snow Jam, Metro-City on peak 1; Ruthless Ridge, Intimidator on 2; Gravitude on 3 |
+| `+0x58` | 1 for the five stations (Green Base, Blue Base, Yellow Mid, Red Mid, Black Top) |
+| `+0x5C` | the order (`0x144CE0` finds an event by it; −1 for the debug track) |
+| `+0x60` | 0–2, unknown |
+
+Events 0–4 are the races, 5–7 slope style (R&B, Style Mile, Kick Doubt), 8–10 big air (Crow's Nest, Launch Time, Much-2-Much), 11–13 half pipe (The Junction, Schizophrenia, Perpendiculous), 14–16 back country (Happiness, Ruthless, The Throne), 17–21 the stations. A second table (`0x43DE54`, 24 bytes: a name of 16, a type, an id) lists the world's areas: the 17 events (type 0), the stations `A`–`E` (1), the gates between areas (`EBC3_E`, …; 2), `TRANSP` (3) and the skies `ASKY`–`ESKY` (4).
+
+**Who rides** (`newrace_set_kind`, `0x144DF0`, returns 0 when the mode doesn't allow the kind). One human, or two in Multiplayer. A race gets 5 AI (4 in Multiplayer). Slope style gets 1. Half pipe and the challenges get 1 for a rival challenge outside Multiplayer, else none. Big air leaves the count as it was. Free ride is one human, no AI and the extra rider, and turns slot 1 into a computer (`0x147828`); leaving it undoes that (`0x147898`). Choosing kind 5 sets type 4. `newrace_set_ai` (`0x144D98`) reports whether the count is within the mode's and kind's maximum (`0x43D4F8`: 5 for a race, 1 for the challenges, else 0; 0 in Multiplayer). `newrace_set_mode` (`0x145108`) and `newrace_set_type` (`0x1451E8`) reset the counts the same way.
+
+**The AI's scores in the trick events** (`newrace_ai_score`, `0x1453D0`, called by `0x239978` for every AI rider and heat). A table at `0x440738` (30 records of 16 bytes: event, heat 1–3, five scores ÷ 100, a time) gives AI rider k (0 the best) its score for the heat: the table's value × 100 × a factor, jittered by (rand % 200 − 100) × 0.0005 (±5%), rounded down to a multiple of 20. The factor is 1.0 for the best AI rider; for the others it is 0.9 at difficulty 0, 1.0 at 1 and 1.2 at 2 (the freestyle difficulty, `newplayer_difficulty(0)`, below). In World Circuit each heat is drawn on its own; elsewhere heats 2 and 3 copy heat 1. For R&B, heat 1: 250,000, 120,000, 50,000, 35,000 and 20,000.
+
+The record's last short is **the run's time limit in seconds** (`newrace_event_time`, `0x1454F8`): 90 s for R&B, 75 for Style Mile, 60 for Kick Doubt and big air, 120 for half pipe, 300 for back country. For the timed challenges it comes from their table instead.
+
+**Challenges** (`0x440918`, 18 records of 20 bytes, by type 6–11 and tier 1–3 = bronze, silver, gold): `+0x04` the target × 100 (`newrace_challenge_target`, `0x1455D0`; a time in ms or a score), `+0x06` the time limit in seconds (`0x145600`; × 60 into ticks), `+0x08`… four splits (`0x145668`), `+0x12` the prize ÷ 100 (`0x145630`). Time Challenge Peak 1: 80,000, 76,000 and 67,000 (80.0, 76.0 and 67.0 s if ms); Points Challenge Peak 1: 130,000, 350,000 and 700,000 points in 720 s. The game's setup (`0x23BFA8`) picks the tier above the best medal the character holds: bronze first, then silver, then gold.
+
+**The platinum targets** (`newrace_platinum_target`, `0x1456A0`, a short per event at `0x440A80`): a race's in seconds (Snow Jam and Metro-City 150, Ruthless Ridge 160, Intimidator 165, Gravitude 160), the trick events' × 100 (slope style 1,000,000, 1,000,000, 1,200,000; big air 200,000 each; half pipe 700,000, 800,000, 900,000); back country 165, 195 and 155 s for the rival time challenge and 400,000, 500,000 and 600,000 points for the rival points one.
+
+## Player slots (NewPlayer, id 1)
+
+Six records of 0x1C bytes (working `0x5349E0`, live `0x535520`, defaults from `chardb_load`: character 4, flag bit 1):
+
+| Offset | |
+|---|---|
+| `+0x00` | the name (12 bytes) |
+| `+0x0C` | the profile (−1: empty) (`0x1472C8` sets it, clearing the computer bit; `0x147318` reads it) |
+| `+0x10` | flags: bit 0 (`0x1477B0`), bit 1 (`0x1474E8`), bit 2 a computer (`player_slot_is_computer`, `0x1477E8`) |
+| `+0x11` | the character (`newplayer_character` `0x147398` by position, `0x147488` by slot; set by `0x147338`, `0x147448`) |
+| `+0x12` | a byte (`0x1473D0`/`0x147410`, `0x1474A8`/`0x1474C8`) |
+| `+0x13` | a byte cleared by `newplayer_init` (`0x145BD8`) and restored by the global save |
+
+`newplayer_nth_used_slot` (`0x146E98`, 87 callers) returns the first (or second) slot with a profile. The functions from `0x145C38` to `0x147BB0` read or change the character save of the slot's character.
+
+**The difficulty drifts.** Each character save holds two difficulties, 0–2 (1 after a reset): `+0x280` with its counter `+0x282`, and `+0x284` with `+0x286` (`newplayer_difficulty`, `0x147CB8`: 0 picks `+0x284`, used for the trick events' AI). `newplayer_difficulty_up` (`0x147D20`) adds one to the counter; at 2 the difficulty rises (at most 2) and the counter returns to 0. `newplayer_difficulty_down` (`0x147E18`) takes one off; at −2 it falls (at least 0). race.md's heats call them on a win by a margin and on a failed heat. Both read profile 0 only, whichever profile rides.
+
+## Characters and stats (ids 2 and 3)
+
+`chardb_load` (`0x149BB8`) builds the bolt manager (`0x14C6A0`), loads the rewards file, clears the live race setup (identity order) and the slots, and reads `data/be/charDB.dbl` (0x550 bytes) into `0x530370`: ten records of 0x88 bytes (0 Moby, 1 Kaori, 2 Allegra, 3 Mac, 4 Zoe, 5 Griff, 6 Elise, 7 Nate, 8 Psymon, 9 Viggo): the full name (32), first and last names (16 each), `+0x40` an int read as the weight (`character_weight`, [rivals.md](rivals.md); 60–85), `+0x44` the stance (1 goofy: Moby, Allegra, Elise, Psymon), `+0x48` an int, `+0x4C` the blood type (`A-`), `+0x5C` 1 for the women, `+0x60` the age, then height and nationality strings, `+0x84` the index. The id-2 functions (`0x14EE28`–`0x14F210`) read these fields for a rider.
+
+It also fills a 15-byte record per character at `0x5302D8`: the index, seven default stats (`0x440B00` + 5: all 5) and seven maxima (all 11). Then every character of the three profile banks is reset (`0x156828`), and a table of int pairs at `0x530000`–`0x5302A4` is set (200/400, 250/400, 300/400, 200/500, 1000/3000, 2000/3000, 2500/3000, 3000/4000, 5000; not traced).
+
+**Stats** (id 3): seven per character and profile, 5–55, bought one point at a time (`econ_buy_stat`, below). The working table `0x534F38` [3 profiles][10 characters][7] is loaded from the profiles by `stats_load` (`0x148098`, the revert; also run by the constructor) and stored back by the commit (`0x147FD8`). The getters give a rider's stat as level ÷ maximum, the level being `Rider+0xB34` when positive, else the stat ÷ 5; **a computer rider gets 0.5 for every stat** ([physics.md](physics.md)). By stat: 0 `0x1494C0` (speed), 1 `0x1493D8`, 2 `0x149690`, 3 `0x148D80`, `0x148E68` (edging), 4 `stats_level_4` `0x1495A8`, 5 `0x148F50`, `0x149038`, 6 `0x149120`, `0x149208`, `0x1492F0` (balance: [rails.md](rails.md), [crash.md](crash.md)). `stats_average_level` (`0x148950`) is the mean of the seven levels, at least 1.
+
+## The character save
+
+Three banks at `0x4A66A8` (profile 0, profile 1, and a third used for the other console's player), each ten records of 0xF88 bytes, one per character. **Money, stats, medals, outfits and unlocks are kept per character.** `charsave_reset` (`0x151670`, for a new career) sets:
+
+| Offset | |
+|---|---|
+| `+0x000` | 1 |
+| `+0x004` | 23 event records of 12 bytes: a byte, then a 64-bit mask of the event's collectibles at `+0x008` |
+| `+0x118` | 88 words, one per big challenge: bit 0 available and bit 4 from the challenge's table, bit 1 set, bit 3 done |
+| `+0x278` | 64 bits of flags: bits 6–19 set (notices still to show; bits 12 and 13 the peak 2 and 3 passes not yet given, `econ_set_flag` `0x150BF8`) |
+| `+0x280`–`+0x286` | the two difficulties and their counters (above) |
+| `+0x288`, `+0x28C`, `+0x290` | the outfit items: an index by item id, the count, then 0x20D states of 4 bytes (item id; flags 0x10 worn, 0x02 owned) (`charsave_bolts_init` `0x151AF8`, `charsave_outfit_defaults` `0x151428`) |
+| `+0xAC4` | **money** |
+| `+0xAC8` | money earned in all |
+| `+0xAD0` | 26 result records of 8 bytes (below) |
+| `+0xBA0` | per peak, 8 bytes: medals won in its races, and in its slope style, big air and half pipe |
+| `+0xBB8` | eight career-best levels, 0–3 (below) |
+| `+0xBC0` | the character |
+| `+0xBC1` | ten rivalry records of 3 bytes, one per other character (below) |
+| `+0xBDF` | the seven stats (from `0x5302D9` + character × 15) |
+| `+0xBE6` | the trick assignments, 0x1FE bytes (`bagt_defaults` `0x1505C8` fills the first 15 records of 6 bytes per character) |
+| `+0xDE4` | ten career bests of 8 bytes (value, event) |
+| `+0xE38`, `+0xF00`, `+0xF08`, `+0xF30`–`+0xF7F` | cleared; `+0xF28` the milestones granted (bits); `+0xF30` posters owned (43 bits), `+0xF36` cards (116), `+0xF45` art (100), `+0xF52` videos, `+0xF53` figures (28), `+0xF57` characters |
+
+`charsave_outfit_defaults` puts on the character's default outfit, and marks owned every item whose price is 0, and owned and worn every item whose price is −1. `charsave_reset_relations` (`0x151A50`) sets each rivalry to (1, 0, 0), except two characters from a table at `0x4402F8` (12 bytes per character): the first gets (0, 0), the second (3, 2).
+
+## Results and medals (Score, id 8)
+
+**A medal is 0 platinum, 1 gold, 2 silver, 3 bronze; 0xFF none.** `score_medal_for_place` (`0x155398`): first place gold, second silver, third bronze, else none. When an event is over (`score_event_finished`, `0x154F58`, from `0x238230` after the final heat): the place's medal; in a rival challenge gold for a win, else none. Only in World Circuit and outside free ride does the rest happen: **platinum replaces the medal when the run beats the platinum target** (a time at or under the target × 60 ticks in races and rival time challenges, a score at or over it elsewhere), then `reward_event_result` (below).
+
+`score_submit` (`0x154B28`, for every rider at the end): it keeps the rider's run stats (0xA8 bytes at Score `+0x20` + profile × 0xB0) and enters the run in the records (26 tables of five at `0x535618`, 20 bytes each: value, character, name; `records_row` `0x14AB20`). Lower is better in races and time challenges (the time scaled by the float at `0x49BC84`), higher elsewhere. With two humans, the other's rank moves down when overtaken. Then the career bests, and in World Circuit the character's best value for the event (`charsave_set_best`, `0x1524D0`).
+
+**Result records** (`charsave_result`, `0x152408`; the slot from `result_slot`, `0x14AB68`): slots 0–5 the challenges (types 6–11), 6–11 the rival challenges at the three back-country events (time, points), 12–16 the races, 17–19 slope style, 20–22 big air, 23–25 half pipe. A record: `+0` played, `+1` the best medal, `+2` how many times gold or platinum, `+4` the best value. `charsave_set_medal` (`0x152598`) counts the medal and keeps the better one; the first medal of a race or trick event also counts toward its peak (`+0xBA0`). `score_best_medal` (`0x155968`) reads a rider's best medal, 0xFF outside World Circuit.
+
+**Career bests** (`score_update_bests`, `0x155490`, in World Circuit): ten values kept from the run stats, the event noted. Eight have levels (`score_best_level`, `0x155400`; three thresholds at `0x440AD0`), the highest kept in `+0xBB8`:
+
+| Level slot | From the run stats | Thresholds |
+|---|---|---|
+| 0 | float `+0x58` | 2,500 / 12,000 / 30,000 |
+| 1 | float `+0x5C` | 3 / 5 / 8 |
+| 2 | float `+0x50` | 5 / 8 / 9 |
+| 3 | `+0x2C` | 3 / 6 / 10 |
+| 4 | `+0x20` | 5 / 8 / 10 |
+| 5 | `+0x1C` | 5 / 8 / 10 |
+| 6 | the best trick-event score ÷ 100 | 1,500 / 5,000 / 10,000 |
+| 7 | `+0x88` | 10 / 20 / 100 |
+
+The other two bests are the fastest race time and `+0x18`. What the run stats measure is not read yet.
+
+## Money (Econ, id 11)
+
+`econ_money` (`0x150998`) and `econ_earned` (`0x150A30`) read a character's money and lifetime earnings (`+0xAC4`, `+0xAC8`; the `_rider` forms `0x1509D0`, `0x150A68` go through the rider's profile and character). `econ_add_money` (`0x150B00`) adds to both, `econ_spend` (`0x150BB8`) takes from the money only.
+
+**Prize money** (`econ_prize`, `0x1510B0`): by event and medal, from `0x4401A0` (× 100):
+
+| Events | Platinum | Gold | Silver | Bronze |
+|---|---|---|---|---|
+| Snow Jam, R&B | 25,000 | 10,000 | 5,000 | 2,500 |
+| Metro-City | 25,000 | 15,000 | 10,000 | 5,000 |
+| Ruthless Ridge, Style Mile | 50,000 | 25,000 | 15,000 | 5,000 |
+| Intimidator | 50,000 | 40,000 | 20,000 | 10,000 |
+| Gravitude | 100,000 | 80,000 | 40,000 | 20,000 |
+| Kick Doubt | 100,000 | 50,000 | 25,000 | 10,000 |
+| Crow's Nest, The Junction | 25,000 | 7,500 | 5,000 | 2,500 |
+| Launch Time, Schizophrenia | 50,000 | 20,000 | 10,000 | 5,000 |
+| Much-2-Much, Perpendiculous | 100,000 | 40,000 | 20,000 | 10,000 |
+| Happiness | 25,000 | 10,000 | 5,100 | 2,600 |
+| Ruthless (back country) | 50,000 | 25,000 | 5,100 | 2,600 |
+| The Throne | 100,000 | 50,000 | 5,100 | 2,600 |
+
+A challenge pays its tier's prize (platinum and gold the gold one): Time Challenge 5,000 / 10,000 / 25,000 on peak 1, 20,000 / 40,000 / 75,000 on peak 2, 25,000 / 50,000 / 100,000 on peak 3; the points challenges the same. **A medal no better than the one already held pays half** (`reward_event_result`).
+
+**Stats cost** (`econ_buy_stat`, `0x150C90`: the stat must be under 55 and the money enough; the point is bought and the stats reloaded): by the stat's current value ÷ 5 − 1 (`econ_stat_cost`, `0x150EC0`, table `0x440150`): 250 for 5–9, then 500, 750, 1,000, 1,250, 1,500, 1,750, 2,000, 2,500, and 5,000 for 50–54.
+
+**Outfit items** cost their price field × 10 (the item's short `+0x0E`; `bolt_unlock`, `0x14B560`, spends it when buying, and also gives every item whose price is minus the bought item's id). Rewards and characters cost their record's price × 10 (below). `0x151220` maps a medal to 2,000, 4,000 or 6,000 (not traced).
+
+## The career: paths, milestones, rewards (Reward, id 13)
+
+**The rewards file** (`DATA/BE/RWRDPS2.DAT` on the disc, whose layout matches; the path string is not in the code read; `rewards_load` `0x15ADC8`: synchronously at start-up, into a block tagged `Rewards File`, or through the front end's loader; `rewards_parse` `0x15A888` into `0x4C3898`, `rewards_table` `0x15A4E8`). Nine sections, each a u32 type and a u32 count then the records; after them a u32 and the string pool, the records' string offsets counted from 1 (0 none):
+
+| Type | Records | Content |
+|---|---|---|
+| 0 | 12 × 12 bytes | trophies: name, icon, code (`Peak 1 Race Trophy`, …) |
+| 1 | 16 × 12 | medals: four kinds × platinum, gold, silver, bronze |
+| 2 | 30 × 8 | peak passes: label, icon (ten characters × three peaks) |
+| 3 | 43 × 16 | posters: name, picture, code, and a packed word: the peak (bits 16–23), the price ÷ 10 (bits 0–15) |
+| 4 | 116 × 16 | trading cards |
+| 5 | 100 × 16 | concept art |
+| 6 | 2 × 16 | videos (`data/movies/intro.mpc`, `mtnalive.mpc`) |
+| 7 | 28 × 16 | figures |
+| 8 | 20 × 16 | the extra characters: name, face, help text, the packed word with the character id in bits 24–31 |
+
+**Each peak has four paths**: race (0), freestyle (1), explore (2), earnings (3) (`reward_path_done`, `0x157C60`). The race and freestyle paths list events (`0x45A6F8`, pairs of type and event); the path is done when the character has any medal in each:
+
+| Peak | Race path | Freestyle path |
+|---|---|---|
+| 1 | Snow Jam, Metro-City, rival time at Happiness, Time Chall. Peak 1 | R&B, Crow's Nest, The Junction, rival points at Happiness, Points Chall. Peak 1 |
+| 2 | Ruthless Ridge, Intimidator, rival time at Ruthless, Time Chall. Peak 2 | Launch Time, Schizophrenia, Style Mile, rival points at Ruthless, Points Chall. Peak 2 |
+| 3 | Gravitude, rival time at The Throne, Time Chall. Peak 3 | Much-2-Much, Perpendiculous, Kick Doubt, rival points at The Throne, Points Chall. Peak 3 |
+
+The explore path needs a tier in both counts (index 0 the best, 3 the lowest): the collectibles found on the peak (`mission_collectibles`, `0x153778`: the bits set in the peak's events' masks) against 155/100/70/40 on peak 1, 148/100/80/60 on peak 2, 122/90/80/70 on peak 3 (`reward_collectible_tier`, `0x158A20`); and the big challenges done (`mission_big_challenges`, `0x154540`; 88 in the table at `0x43EA10`: 40 on peak 1, 27 on 2, 21 on 3) against 40/32/22/12, 27/24/18/12, 21/18/16/12 (`reward_challenge_tier`, `0x158AC0`). The earnings path needs lifetime earnings of 100,000, 250,000 and 1,000,000 for peaks 1–3 (`reward_earnings_tier`, `0x158B60`).
+
+A peak is **conquered** when its four paths are done (`reward_peak_conquered`, `0x157AE8`), **mastered** when every race and trick event on its paths has gold or platinum, every challenge on them a medal, and both explore counts the top tier (`reward_peak_mastered`, `0x157990`). The mountain is mastered when all three peaks are and all eight career-best levels are 3 (`reward_mountain_mastered`, `0x157850`).
+
+**Milestones** (`reward_grant_milestone`, `0x159D40`): 32, each granted once per character (bits at `+0xF28`, `0x15A350`/`0x15A3C8`), each logged for the results screen (`0x15A698` into `0x4C38F0`). After granting one it checks the cascade: mountain mastered → 0, all peaks conquered → 1, peak k conquered → 2 + k, each path done → its milestone.
+
+| Milestone | When | Grants |
+|---|---|---|
+| 0 | the mountain mastered | Far East Myth (character 29) |
+| 1 | all three peaks conquered | Gutless (24) |
+| 2, 3, 4 | peak 1, 2, 3 conquered | Jurgen (18), Snowballs (25), NW Legend (26) |
+| 5, 8, 11, 14 | peak 1's race, freestyle, explore, earnings path | four cards and a poster; **the Peak 2 pass** |
+| 6, 9, 12, 15 | the same on peak 2 | a figure and two pieces of art; **the Peak 3 pass** |
+| 7, 10, 13, 16 | the same on peak 3 | Unknown Rider (27), Churchill (23), Canhuck (28), Cudmore (21) |
+| 17–19 | first gold in a race or trick event on peak 1–3 | a random outfit item flagged for that peak |
+| 20–31 | first gold in a rival time, rival points, time or points challenge, by peak | a random bonus outfit item |
+
+The cards, posters, art and figures are picked at random among those not owned (`reward_pick_unowned`, `0x1570F0`). Owning all of a kind unlocks a character: all cards Hiro (17), all figures Svelte Luther (19), all posters Stretch (20), all art Bunny San (22). Brodi, JP and Marisol (10, 12, 14; peak 1) cost 20,000; Eddie, Luther, Marty and Seeiah (11, 13, 15, 16; peak 2) cost 40,000. Outfit items come from `reward_pick_peak_bolt` (`0x156CE0`; item flag `+0x34` bit 0x100, 0x200 or 0x400 by peak) and `reward_pick_bonus_bolt` (`0x156F50`; bit 0x800), given by `bolt_unlock`.
+
+**An event's result** (`reward_event_result`, `0x159258`): it finds the event's path and peak (`reward_path_of_event` `0x15A428`, `reward_event_peak` `0x15A408`; a challenge's peak from its type) and its prize. A first gold or platinum grants the event's milestone (17–31). A medal no better than the held one is recorded and pays half. A better one pays in full, is recorded, and grants the path's milestone when that makes the path done. Then the mastery check, the paid prize and medal kept at the interface's `+0x10` and `+0x14`, and the notice flags (`+0x278`) for the front end. Prize money goes through `reward_pay_prize` (`0x159888`): it adds to a session total and the character's money, and when lifetime earnings cross the next goal (gp `0x4A0BE0`, `reward_next_earnings_goal` `0x158C50`) grants the earnings paths now done.
+
+Picking up a collectible or finishing a big challenge (`reward_collectible_found` `0x159A10`, `reward_challenge_done` `0x159B78`, called from the riding area at `0x10F338`, `0x10F2D8`) recounts the peak against the next tier and grants the explore path and the mastery when due.
+
+## Rivalries (Aggression, id 12)
+
+A character's record for each other character (3 bytes at `+0xBC1` + other × 3): the relation (0 friend, 1 neutral, 2, 3 rival), the aggression level (read by `ai_aggression`, [rivals.md](rivals.md)) and points. `aggression_tally` (`0x155C60`, on each knock between riders) adds 1, 2, 4 or 6 points by the knock's kind; the level is points ÷ 5. When it rises (with a notice for the player in World Circuit), the relation caps it: a friend at 2 (10 points); a neutral rider past 3 becomes a rival at level 2 (10 points); relation 2 between 1 and 3; a rival between 1 and 4. `aggression_decay` (`0x155EC8`) takes 3 points from every record of every rider in the race, with the same caps; a rival that falls to level 0 turns neutral at level 3.
+
+## Skimmed
+
+- **Outfits** (Bolt, `0x14ABE0`–`0x14DC50`): the bolt manager (`0x4A6150`; `0x14BDB8` returns it, `0x14C6A0` builds it, `bolt_load` and the item tables in [rider.md](rider.md)); items for a character (`0x14D988` count, `0x14D998` list, `0x14D448` index by id); the character save's item states (`0x14AC30`–`0x14B478`); the in-game outfit list (`0x14C7A0`, tag `Game Bolts`); the characters' icon files (`0x14B700`).
+- **Trick assignments** (BAGT, `0x14F970`–`0x1505C8`): the working copy `0x5308C0` [3][10][0x1FE], committed by `bagt_commit` (`0x14F9D0`); the grab Uber lookups in [tricks.md](tricks.md).
+- **Saves** (`0x1526A8`–`0x1530C0`): a profile save (`save_profile_build`, `0x1529C0`) is the slot's name, the profile's 0x9B50 bytes, the character, and a checksum (`0x3E5EB8`, seed 0xFBEA) over the rest; the global save (`save_global_load`, `0x152C20`) holds the options block (`0x535298`, 0x288 bytes), the records (0xA28 bytes) and the six slots' flags, checked the same way.
+- **Options** (`0x14F250`–`0x14F908`): bit fields in `0x535010`; probably the language (`0x14DE28` calls `0x149A88`, which uses `kT_MEMPlayerName`, and `0x14FCB0`; the default names are `PLAYER %d`, `JOUEUR %d`, `SPIELER %d`).
+- **Network** (`0x14E0E0`–`0x14ECA0`): packs the race setup, slots and the characters' saves for the other console (`0x534530`, `0x534A88`) and unpacks them into the third bank.
+- **Missions** (`0x153310`–`0x154908`): counts and flags for collectibles and big challenges; in a race the counts are live (`0x153630`, `0x154450`).
+
+## Open questions
+
+- The units: prize money × 100, prices × 10 and stat costs as stored are all one currency in the code; how the front end displays it is not read.
+- The run stats block (0xA8 bytes) behind the career bests: what `+0x18`–`+0x2C`, `+0x50`–`+0x5C` and `+0x88` measure.
+- `0x238230` checks milestone 0 with the profile passed as the character (`reward_milestone_granted(…, profile, profile, 0)`); a bug in the game, to keep or note in the port.
+- The pairs table at `0x530000`, the event field `+0x60`, the slot byte `+0x12`, and the event fallback at gp−0x1F34 in `newrace_event_time`.
+- Mode 2's role (both 0 and 2 carry the tag `BEPreRace`).
+
+## Functions
+
+| Address | Name | Status | What it does |
+|---|---|---|---|
+| `0x14DC80` | `be_library` | read | The library singleton; the first call initialises. |
+| `0x149860` | `be_library_init` | read | `chardb_load`, the default records, the fourteen interfaces. |
+| `0x14DD58` | `be_interface` | read | `(library, id)`: the current mode's interface `id`. |
+| `0x1565E0`, `0x1530F8`, `0x1563A8` | `be_mode0_new`, `be_mode1_race_new`, `be_mode2_new` | read | The three modes. |
+| `0x156638`, `0x153150`, `0x156400` | `be_mode0_interface`, `be_mode1_interface`, `be_mode2_interface` | read | A mode's `+0x0C`: the interface by id. |
+| `0x156758`, `0x1567C0`, `0x153270`, `0x1532C8`, `0x156520`, `0x156580` | — | read | The modes' `+0x1C` and `+0x24`: clear and set the interfaces' editable flags. |
+| `0x14DE68` | `be_set_mode` | read | Leaves the current mode, enters another. |
+| `0x14DF08`, `0x14DFA8` | `be_save`, `be_load` | read, skim | The mode and each interface to and from a stream. |
+| `0x14DD98`, `0x14DE28`, `0x14DEE8`, `0x14E048`, `0x14E050`, `0x14E0C0` | — | skim | Library wrappers: destroy, language, network packing. |
+| `0x1448D8`, `0x145970`, `0x14EDD8`, `0x147F78`, `0x14F250`, `0x1526A8`, `0x14F970`, `0x14E0E0`, `0x1549B8`, `0x14ABE0`, `0x153310`, `0x150948`, `0x155AC0`, `0x156A30` | `newrace_int`, `newplayer_int`, —, `stats_int`, —, —, —, —, —, —, —, `econ_int`, —, `reward_int` | read | The interfaces' singletons (table above). |
+| `0x15BB70`, `0x15BB78`, `0x15BB80`, `0x15BB88`, `0x154A50`, `0x1553F0`, `0x1553F8`, `0x155B10`, `0x155B18` | — | read | Interface methods that do nothing (the defaults; Score's and Aggression's own). |
+| `0x144928`, `0x1449E8` | — | read, skim | NewRace commit, revert. |
+| `0x144AA8`, `0x144AF8`, `0x144D98` | `newrace_set_humans`, `newrace_set_extra`, `newrace_set_ai` | read | The rider counts (`set_humans` also resets the order). |
+| `0x144DF0`, `0x145108`, `0x1451E8` | `newrace_set_kind`, `newrace_set_mode`, `newrace_set_type` | read | Above. |
+| `0x144BC0`, `0x144BE0`, `0x144BF0`, `0x144C10` | `newrace_event_record`, `newrace_event`, — | read | The current event's record, index, name, short name. |
+| `0x144C30`, `0x144C48`, `0x144C60`, `0x144C78`, `0x144C98`, `0x144CC0`, `0x144D18` | `newrace_event_peak` (`0x144C78`) | read | An event's world, code, name, peak, the current event's peak, station flag, `+0x60`. |
+| `0x144CE0` | — | read | The event with a given order (22 if none). |
+| `0x144D38`, `0x144D50` | — | read | An area's name and type. |
+| `0x144D70` | — | read | Puts a slot at a position (both arrays). |
+| `0x144B20` | — | read | Copies the current event's names out. |
+| `0x145340`, `0x145360`, `0x145378`, `0x145398`, `0x1453B8` | — | read | Names: the current event type, a type, the mode, the kind, a kind. |
+| `0x1453D0` | `newrace_ai_score` | read | An AI rider's score for a heat. |
+| `0x1454F8` | `newrace_event_time` | read | The run's time limit. |
+| `0x1455D0`, `0x145600`, `0x145630`, `0x145668` | `newrace_challenge_target`, `_limit`, `_prize`, `_split` | read | The challenge table. |
+| `0x1456A0` | `newrace_platinum_target` | read | The platinum target. |
+| `0x145870`, `0x1458C8` | `newrace_type_of_event`, — | read | Event to type, type to kind. |
+| `0x145750` | `location_rival` | read | [rivals.md](rivals.md). |
+| `0x145930` | — | read | NewPlayer's base: vtable, `0x145B20`, `newplayer_init`. |
+| `0x1459B8`, `0x145A98`, `0x145B20` | `newplayer_commit`, —, `newplayer_revert` | read | Slots: commit (or the restricted commit), revert. |
+| `0x145BD8` | `newplayer_init` | read | Default slots, then revert. |
+| `0x146E98` | `newplayer_nth_used_slot` | read | First or second slot with a profile. |
+| `0x1472C8`, `0x147318`, `0x147338`, `0x147398`, `0x1473D0`, `0x147410`, `0x147448`, `0x147488`, `0x1474A8`, `0x1474C8`, `0x1474E8`, `0x1477B0` | `newplayer_character` (`0x147398`), `newplayer_slot_character` (`0x147488`) | read | Slot fields (above). |
+| `0x147798` | `newrace_slot_at` | read | The live order. |
+| `0x1477E8` | `player_slot_is_computer` | read | Flag bit 2. |
+| `0x147C40`, `0x147CB8`, `0x147D20`, `0x147E18` | `newplayer_set_difficulty`, `newplayer_difficulty`, `newplayer_difficulty_up`, `newplayer_difficulty_down` | read | The drifting difficulty. |
+| `0x145C38`–`0x146E10` (18), `0x146F40`, `0x146F88`, `0x147138`, `0x147170`, `0x147220`, `0x147290`, `0x147528`–`0x147758` (9), `0x147828`, `0x147898`, `0x147908`–`0x147BB0` (5), `0x147F10` | — | skim | Slot and character-save accessors; default names (`0x146F88`, `PLAYER %d`); the player's name (`0x147170`, `kT_MEMPlayerName`); free ride's computer slot (`0x147828`, `0x147898`). |
+| `0x147FD8`, `0x148098` | —, `stats_load` | read | Stats commit, revert. |
+| `0x1494C0`, `0x1493D8`, `0x149690`, `0x148D80`, `0x148E68`, `0x1495A8`, `0x148F50`, `0x149038`, `0x149120`, `0x149208`, `0x1492F0` | `stats_level_4` (`0x1495A8`) | read (`0x1495A8`), skim | A rider's stat 0–6 as level ÷ maximum; 0.5 for a computer. |
+| `0x148950` | `stats_average_level` | read | Mean level of the seven. |
+| `0x149778` | `stats_landing_cheers` | read | [rails.md](rails.md). |
+| `0x1483A0`–`0x1488F0` (14), `0x148AA8`, `0x148B78`–`0x148D58` (7), `0x148158`, `0x148328` | — | skim | Per-stat set and get by rider; set all; pairs of stats; the per-character stat records. |
+| `0x149BB8` | `chardb_load` | read | Above. |
+| `0x14A080`, `0x14A0E0` | `rider_character`, `rider_profile` | read | [physics.md](physics.md). |
+| `0x1499A8`, `0x149A88`, `0x14A078`, `0x14A0B0`, `0x14A130`, `0x14A188`, `0x14A5E0` | — | skim | Library helpers: destroy, localised names (`kT_MEMPlayerName`), a rider's class, a rider's peak, network packing. |
+| `0x14AB68`, `0x14AB20` | `result_slot`, `records_row` | read | An event and type's result slot (26 if none); its records table. |
+| `0x14B560` | `bolt_unlock` | read | Gives an item (and its bundle), paying if asked. |
+| `0x14BE70`, `0x14C068`, `0x14DB40` | `bolt_load`, `bolt_index_children`, `bolt_links_for` | read | [rider.md](rider.md). |
+| `0x14AC30`–`0x14B478` (18), `0x14B700`–`0x14BD98` (8), `0x14BDB8`, `0x14C2B0`–`0x14C6A0` (10), `0x14C7A0`, `0x14D068`, `0x14D240`, `0x14D448`–`0x14D9D0` (9), `0x14DAA0`, `0x14DAC0`, `0x14DC00`–`0x14DC50` (4) | — | skim | The bolt manager and outfit states (above). |
+| `0x14E130`, `0x14E1F8`, `0x14E2C0`, `0x14E2C8`, `0x14E5C8`, `0x14E9C0`–`0x14ECA0` (8) | — | skim | Network: commit, revert, pack, unpack. |
+| `0x14EE28`–`0x14F210` (13) | — | skim | charDB fields for a rider; `0x14EF30` `character_weight`, `0x14EF70` the stance ([rider.md](rider.md)). |
+| `0x14F2A8`, `0x14F360`, `0x14F418`–`0x14F908` (14) | — | skim | Options: commit, revert, bit fields, language. |
+| `0x14F9D0`, `0x14FB40`, `0x14FCB0` | `bagt_commit`, — | read, skim | Trick assignments: commit, revert, reload. |
+| `0x1505C8` | `bagt_defaults` | read | A character's default trick assignments. |
+| `0x14FDF0`–`0x1505B0` (17) | — | skim | Trick table lookups; the grab Uber ones in [tricks.md](tricks.md). |
+| `0x150998`, `0x1509D0`, `0x150A30`, `0x150A68` | `econ_money`, `econ_rider_money`, `econ_earned`, `econ_rider_earned` | read | Above. |
+| `0x150B00`, `0x150B50`, `0x150BB8`, `0x150BF8` | `econ_add_money`, `econ_rider_add_money`, `econ_spend`, `econ_set_flag` | read | Above; the flag sets `+0x278` bit 12 or 13. |
+| `0x150C90`, `0x150EC0` | `econ_buy_stat`, `econ_stat_cost` | read | Above. |
+| `0x1510B0`, `0x151220` | `econ_prize`, — | read | Prize money; a medal's 2,000/4,000/6,000. |
+| `0x151670`, `0x151A50`, `0x151AF8`, `0x151428` | `charsave_reset`, `charsave_reset_relations`, `charsave_bolts_init`, `charsave_outfit_defaults` | read | A new career for a character. |
+| `0x151D00`, `0x151F60` | `outfit_wear`, `outfit_run_links` | read | [rider.md](rider.md). |
+| `0x1511E8`, `0x1513D8`, `0x151628`, `0x151CB8`, `0x152158`, `0x152260`, `0x1523D8` | — | skim | Outfit state helpers (`0x151CB8` marks an item owned). |
+| `0x152408`, `0x1524D0`, `0x152598` | `charsave_result`, `charsave_set_best`, `charsave_set_medal` | read | Result records. |
+| `0x152458`, `0x1524A0` | — | skim | Result record fields. |
+| `0x1529C0`, `0x152C20` | `save_profile_build`, `save_global_load` | read | Above. |
+| `0x1526F8`, `0x152740`, `0x152770`, `0x152798`, `0x1527C8`, `0x1529B8`, `0x152C18`, `0x152E50`, `0x1530C0` | — | skim | Save buffers (`save file buffer`), sizes, the global save, a profile's load. |
+| `0x153778`, `0x154540` | `mission_collectibles`, `mission_big_challenges` | read | Counts per peak. |
+| `0x1533C0`–`0x154450` (34, less `0x153778`), `0x1545F8`–`0x154850` (9), `0x154858`, `0x154908` | — | skim | Missions: flags, counts, save and load. |
+| `0x154B28`, `0x154F58` | `score_submit`, `score_event_finished` | read | Above. |
+| `0x155398`, `0x155400`, `0x155490`, `0x155320` | `score_medal_for_place`, `score_best_level`, `score_update_bests`, `score_best_level_of` | read | Above. |
+| `0x155968` | `score_best_medal` | read | A rider's best medal for an event. |
+| `0x154A18`, `0x154A58`, `0x154AC8`, `0x155158`, `0x1551A0`, `0x155200`, `0x155278`, `0x1552E0`, `0x1552F8`, `0x155850`, `0x1558B8`, `0x155A18` | — | skim | Score accessors: run stats, career bests (`0x1552F8`), records allowed (`0x155850`). |
+| `0x155BC0` | `ai_aggression` | read | [rivals.md](rivals.md). |
+| `0x155C60`, `0x155EC8` | `aggression_tally`, `aggression_decay` | read | Above. |
+| `0x155B20`, `0x156110`, `0x156220`, `0x156328` | — | skim | A rivalry's relation; save, load. |
+| `0x156828`, `0x156880`, `0x1568C8`, `0x1569C0`, `0x1569F8` | — | skim | Reset a bank's characters (`charsave_reset`), their rivalries; bit helpers. |
+| `0x15ADC8`, `0x15A888`, `0x15A4E8` | `rewards_load`, `rewards_parse`, `rewards_table` | read | The rewards file. |
+| `0x156A80`, `0x156AA8` | — | read | Start loading it; whether it is loaded. |
+| `0x156AD0` | `reward_meets` | read | `(need, have)`: no result fails; any result meets "any"; else a better medal. |
+| `0x156B00`, `0x156B50`, `0x156B98` | — | read | A trophy, medal, pass record. |
+| `0x159D40` | `reward_grant_milestone` | read | Above. |
+| `0x157C60`, `0x157AE8`, `0x157910`, `0x157990`, `0x157850` | `reward_path_done`, `reward_peak_conquered`, `reward_all_conquered`, `reward_peak_mastered`, `reward_mountain_mastered` | read | Above. |
+| `0x158A20`, `0x158AC0`, `0x158B60`, `0x158C50` | `reward_collectible_tier`, `reward_challenge_tier`, `reward_earnings_tier`, `reward_next_earnings_goal` | read | Above. |
+| `0x158980` | `reward_medal` | read | A character's medal for (type, event). |
+| `0x159258`, `0x159888` | `reward_event_result`, `reward_pay_prize` | read | Above. |
+| `0x1590F0`, `0x1591E0` | `reward_path_milestone`, `reward_grant_path` | read | A path's milestone (5 + peak + 3 × path); grant it once. |
+| `0x15A350`, `0x15A390`, `0x15A3C8` | `reward_milestone_granted`, — | read | Milestone bits. |
+| `0x15A408`, `0x15A428` | `reward_event_peak`, `reward_path_of_event` | read | An event's peak; the path holding (type, event). |
+| `0x1570F0`, `0x156CE0`, `0x156F50` | `reward_pick_unowned`, `reward_pick_peak_bolt`, `reward_pick_bonus_bolt` | read | Random rewards not owned. |
+| `0x158688` | `reward_unlock_character` | read | A character's bit; pays if asked. |
+| `0x158040`, `0x158168`, `0x158290`, `0x1583B8` | `reward_grant_poster`, `_card`, `_art`, `_figure` | read (poster), skim | Own one (pay if asked); all owned unlocks a character. |
+| `0x158FD0` | `reward_grant_passes` | read | The peak 2 and 3 passes. |
+| `0x159A10`, `0x159B78` | `reward_collectible_found`, `reward_challenge_done` | read, skim | Explore-path checks from the riding area. |
+| `0x156BE0`–`0x156CC0` (8), `0x157280`–`0x157810` (19), `0x157B78`, `0x157BE0`, `0x157DD0`–`0x157F50` (6), `0x157F90`, `0x1584E0`, `0x1585C8`, `0x158770`–`0x158920` (10), `0x1589D0`, `0x158CF0`–`0x158FA0` (5), `0x159820`, `0x159CD8`, `0x15A4F8`–`0x15A7E8` (9), `0x15A840`, `0x15AE70`–`0x15B098` (5), `0x15BB90`–`0x15BDA0` (8) | — | skim | Reward accessors: counts and owned counts per kind, buying (`0x157F90` a character), the results log, the rewards file's front-end loading; `0x15B098` (2,776 bytes) not read. |
+| `0x140680`–`0x140CF0` (27, less `0x140738`) | — | skim | Riding tail: small methods taken by 34–37 vtables, and their neighbours. |
+| `0x140738`, `0x141480` | — | skim | Riding tail: called by `rider_construct` and `rider_machine_construct`. |
+| `0x140D80`–`0x1428F0` (20), `0x142A50` | — | skim | Riding tail: destructors of the rider's effect objects (multiple inheritance); `0x142A50` destroys the set. |
+| `0x144068`, `0x1441A0`, `0x1441B8`, `0x144610`, `0x144630` | — | skim | Riding tail; `0x1441B8` from the riders' tick and `slides_near`. |
+| `0x144368` | — | read | Octree box query ([scripts.md](scripts.md)). |
+| `0x144670`, `0x1446A0`, `0x1446B8` | — | read | A 64-bit pair of masks: move a bit from the first to the second; test the first; test the second. |
+| `0x1446D0`, `0x1446E0`, `0x1446E8`, `0x1446F8`, `0x1448A8`, `0x1448B8` | — | skim | Riding tail: a field pair `+0xDF0`/`+0xDF4`; a state test (`+0x70` = 3); a static constructor. |
