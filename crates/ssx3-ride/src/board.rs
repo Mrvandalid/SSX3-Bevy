@@ -20,7 +20,7 @@ use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, FRAC_PI_6, PI, TAU};
 
 use glam::{Quat, Vec3};
 
-use crate::collide::{CollisionWorld, Contact};
+use crate::collide::{CollisionWorld, Contact, Hit};
 use crate::crash::{Crash, Outcome, Under};
 use crate::lean::{Lean, Smoothed};
 use crate::rail::RailHit;
@@ -566,7 +566,48 @@ impl Board {
     /// As [`Board::spawn`], searching from `above` cm over `pos`: a start slot
     /// lies on the snow, often under a roof (Snow Jam's press tower is 10 m up).
     pub fn spawn_below(world: &CollisionWorld, pos: Vec3, heading: Vec3, above: f32) -> Self {
-        let mut b = Board {
+        let mut b = Board::fresh(pos, heading);
+        if let Some(hit) = world.raycast(pos + Vec3::Z * above, Vec3::NEG_Z, above + 10_000.0) {
+            b.pos = hit.point;
+            b.normal = hit.normal;
+            b.grounded = true;
+            b.surface = world.tris[hit.tri as usize].surface;
+            b.heading = flatten(b.heading, b.normal).unwrap_or(b.heading);
+        }
+        b
+    }
+
+    /// Placed (`rider_place`, `0x11D660`, with a height ≥ 0): the ground
+    /// from one segment up from 70 m below `point` to 2 m above it (query
+    /// kind 2, onto the curved patch), the hit nearest 0.979 of the way
+    /// (50 cm above `point`) winning, and the rider `height` over it, or
+    /// over `point` with no hit; its frame turned from upright onto the
+    /// ground's normal, the nose along `dir` seen from above.
+    pub fn placed(world: &CollisionWorld, point: Vec3, dir: Vec3, height: f32) -> Self {
+        const BELOW: f32 = 7000.0;
+        const LEN: f32 = BELOW + 200.0;
+        let mut hits = Vec::new();
+        world.raycast_all_surface(point - Vec3::Z * BELOW, Vec3::Z, LEN, &mut hits);
+        let off = |h: &Hit| (h.t / LEN - 0.979_166_7).abs();
+        // At equal distance an instance's hit beats the terrain's.
+        let hit = hits.iter().min_by(|a, b| off(a).total_cmp(&off(b)).then_with(|| world.source(b.tri).is_some().cmp(&world.source(a.tri).is_some())));
+        let flat = Vec3::new(dir.x, dir.y, 0.0).normalize_or(Vec3::X);
+        let mut b = Board::fresh(point, flat);
+        if let Some(hit) = hit {
+            (b.pos, b.normal, b.grounded) = (hit.point, hit.outward, true);
+            b.surface = world.tris[hit.tri as usize].surface;
+            b.heading = Quat::from_rotation_arc(Vec3::Z, hit.outward) * flat;
+        }
+        if height > 0.0 {
+            b.pos += Vec3::Z * height;
+            b.grounded = false;
+        }
+        b
+    }
+
+    /// A board at `pos`, at rest in the air, nose along `heading`.
+    fn fresh(pos: Vec3, heading: Vec3) -> Self {
+        Board {
             pos,
             vel: Vec3::ZERO,
             heading: heading.normalize_or(Vec3::X),
@@ -630,15 +671,7 @@ impl Board {
             grabbing: false,
             line_dir: None,
             bone: None,
-        };
-        if let Some(hit) = world.raycast(pos + Vec3::Z * above, Vec3::NEG_Z, above + 10_000.0) {
-            b.pos = hit.point;
-            b.normal = hit.normal;
-            b.grounded = true;
-            b.surface = world.tris[hit.tri as usize].surface;
-            b.heading = flatten(b.heading, b.normal).unwrap_or(b.heading);
         }
-        b
     }
 
     pub fn speed(&self) -> f32 {
@@ -824,8 +857,6 @@ impl Board {
         self.gate.get_or_insert_with(Gate::new).go();
     }
 
-    /// Back on the course after a reset, at rest, waiting for the stick
-    /// forward ([`Gate`]).
     /// Back to the path (`rider_reset_to_path`, `0x116120`): by request
     /// (kind 0: the reset button, or the AI's own) or for a reason (1 a
     /// reset surface, 2 a crash that ended lying still, …). The boost stops;
@@ -839,27 +870,24 @@ impl Board {
         self.reset = Some(Reset { kind, progress: 0.0 });
     }
 
-    /// Half way through the reset (`0x12F398` → `rider_place` with 200 cm,
-    /// then `0x11DF18`): on the ground under `point` (searched from 2 m
-    /// above), 2 m over it, facing `dir` along the slope, moving forward at
-    /// 833.3 cm/s level; everything else as new.
     /// A teleport (`rider_teleport`, `0x123210`, the phone booth and water
-    /// tower beams): onto the ground under `point` (`rider_place` with
-    /// height 0: from 2 m above, searching down), facing `dir`, moving
-    /// along it at the speed it had.
+    /// tower beams): onto the ground at `point` ([`Board::placed`] with
+    /// height 0), facing `dir`, moving along it at the speed it had.
     pub fn teleport(&mut self, world: &CollisionWorld, point: Vec3, dir: Vec3) {
         let speed = self.speed();
-        let mut b = Board::spawn_below(world, point, dir, 200.0);
+        let mut b = Board::placed(world, point, dir, 0.0);
         (b.goofy, b.character, b.time_scale, b.kick, b.launch, b.reset, b.human) = (self.goofy, self.character, self.time_scale, self.kick, self.launch, self.reset, self.human);
         b.vel = b.heading * speed;
         *self = b;
     }
 
+    /// Half way through the reset (`0x12F398` → `rider_place` with 200 cm,
+    /// then `0x11DF18`): 2 m over the ground at `point` ([`Board::placed`]),
+    /// facing `dir` along the slope, moving forward at 833.3 cm/s level;
+    /// everything else as new.
     pub fn place_on_path(&mut self, world: &CollisionWorld, point: Vec3, dir: Vec3) {
-        let mut b = Board::spawn_below(world, point, dir, 200.0);
+        let mut b = Board::placed(world, point, dir, 200.0);
         (b.goofy, b.character, b.time_scale, b.kick, b.launch, b.reset, b.human) = (self.goofy, self.character, self.time_scale, self.kick, self.launch, self.reset, self.human);
-        b.pos += Vec3::Z * 200.0;
-        b.grounded = false;
         b.vel = Vec3::new(b.heading.x, b.heading.y, 0.0) * 833.333;
         *self = b;
     }
@@ -2174,6 +2202,28 @@ mod tests {
         let mut b = Builder::default();
         b.add_mesh(&[p(-h, -h), p(h, -h), p(h, h), p(-h, h)], None, [[0, 1, 2], [0, 2, 3]], 0, 0, 0);
         b.build(2000.0)
+    }
+
+    #[test]
+    fn placing_takes_the_ground_nearest_half_a_metre_up() {
+        // On a slope: the ground under the point, 2 m over it, the nose
+        // turned down the slope with the frame.
+        let w = slope(20.0);
+        let b = Board::placed(&w, Vec3::new(0.0, 0.0, 100.0), Vec3::new(3.0, 0.0, 1.0), 200.0);
+        assert!((b.pos - Vec3::new(0.0, 0.0, 200.0)).length() < 0.5, "{:?}", b.pos);
+        assert!((b.heading - Vec3::new(20f32.to_radians().cos(), 0.0, -20f32.to_radians().sin())).length() < 1e-3, "{:?}", b.heading);
+        assert!(!b.grounded);
+        // A ledge 80 cm above the point beats the floor 1 m below it; with
+        // nothing in reach the point itself.
+        let mut bl = Builder::default();
+        let sq = |z: f32, h: f32| [Vec3::new(-h, -h, z), Vec3::new(h, -h, z), Vec3::new(h, h, z), Vec3::new(-h, h, z)];
+        bl.add_mesh(&sq(0.0, 5000.0), None, [[0, 1, 2], [0, 2, 3]], 0, 0, 0);
+        bl.add_mesh(&sq(180.0, 100.0), None, [[0, 1, 2], [0, 2, 3]], 0, 0, 0);
+        let w = bl.build(1000.0);
+        let b = Board::placed(&w, Vec3::new(0.0, 0.0, 100.0), Vec3::X, 0.0);
+        assert!((b.pos.z - 180.0).abs() < 0.5 && b.grounded, "{:?}", b.pos);
+        let b = Board::placed(&w, Vec3::new(0.0, 0.0, -300.0), Vec3::X, 0.0);
+        assert!((b.pos.z + 300.0).abs() < 0.5 && !b.grounded, "{:?}", b.pos);
     }
 
     /// Snow's forward deceleration at speed `v` (cm/s) along the board, no lean,
