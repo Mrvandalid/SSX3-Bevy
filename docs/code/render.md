@@ -2,6 +2,8 @@
 
 From the GameModule's draw down to the GS registers (PLAN.md Phase A, first pass, 2026-10-06). Area `render` and `render-world` (`0x364000`–`0x394000`), plus the world's draw-list code next to the GameModule (`0x229E10`–`0x22C820`) and the render-state code just below the area (`0x361F40`–`0x363D08`), which decide what is drawn. Read: what is culled, the terrain's LOD and its two passes, the model draw's material states, the render-state word and the draw order. Not read yet: most of the graphics manager's methods, the VU1 programs past the parts quoted, fog, the sky, the font and UI drawing.
 
+**Second pass** (2026-10-06, the rest of `0x3618F8`–`0x396C88`): which VU1 entry draws what (the tables are constants, and models get theirs at load), how models use their vertex colours and lights, the characters' skinning and lighting (a quadratic spherical-harmonic light set), the terrain's extra passes (environment map, projected shadows, sparkles), the full-screen passes (depth fog, light glow, screen tint), the sky, the frame's order and the render thread, the 2D drawing. The rest of the area is skimmed by family (*Functions*, second table).
+
 ## Objects
 
 | Object | Where | |
@@ -23,6 +25,19 @@ From the GameModule's draw down to the GS registers (PLAN.md Phase A, first pass
 | `+0x59C0` | the number of views (split screen) |
 | `+0x6AE0` | the background colour, RGB bytes (`vtable +0x7C`, `0x388BE8`, from floats × 255; black at start-up); the frame's clear (`0x382630`) fills the screen with sprites of it |
 | `+0x6B90` | set when the frame's packet is open; most draws call `0x37D4A8` first when it isn't |
+| `+0x10B0` | the environment-map textures by index (characters' `envN` materials; `+0x10A8` the terrain's default) |
+| `+0x10DC`, `+0x6D20` | the view stack: depth, then 0x230-byte saved views (vtable `+0xAC` pushes, `+0xB4` pops) |
+| `+0x13E8` | the bone palette (0x40 bytes a bone) the characters are drawn with |
+| `+0x13EC`, `+0x13F0` | the projected shadows this frame: count, then 0xA0-byte records (below, *Terrain: the extra passes*) |
+| `+0x5780`–`+0x5920` | the current view's matrices: `+0x5800` guard-band clip, `+0x58A0` view clip, `+0x58E0`/`+0x58F0` screen scale and offset, `+0x5900` the viewport (four u16), `+0x5920` the depth-key scale |
+| `+0x5930` + 0x40·v, `+0x59B0` + 8·v | each view's projection and rectangle (vtable `+0x3A4`, `0x3861D8`, adds a view) |
+| `+0x5A00`, `+0x5A14` | the VIF1 and GIF packets being built (double-buffered: 0xCCC80 and 0x26600 bytes) |
+| `+0x5A80`, `+0x5A84` | the Z buffer's and the frame buffer's base in GS memory (pages) |
+| `+0x5A8C` | the render thread's state (below, *The frame*); `+0x5AB8` the vertical blanks a frame waits for |
+| `+0x6B94` | the screen window: a mode and four floats (vtable `+0x144` the mode, `+0x14C` all five) |
+| `+0x6BB0` | the characters' light set (ten qwords) |
+| `+0x6C64` + 0x20·v, `+0x6CA4` + 0x18·v, `+0x6CD4` + 0x1C·v | each view's depth fog, screen tint and light glow settings (below, *Full-screen passes*) |
+| `+0x6D0C`, `+0x6D10` | the after-frame callback and its argument (vtable `+0x3AC`; the lens effects' depth read-back) |
 
 ## What is drawn: the world's draw lists
 
@@ -88,31 +103,31 @@ Patches pass the same streaming test from their own bytes (`world_patch_cull` `0
 
 **Patches past a list's limit are not drawn that frame.** The u16 at `+0x1A6`, `+0x1A8`, `+0x1AA` (three of the patch block's "6 × i16 unknown") is a slot in that level's vertex cache (`4x4VifCache`, `6x6VifCache`, `8x8VifCache`, set up by `0x3726B8` with 900, 220 and 140 records); negative means not cached, and the flush builds it (`0x3742E0`, then `0x38C2D8`).
 
-**The flush** (`bezier_man_flush`, `0x38AEC0`, partly read) pushes a render state (layer 2, kind 1, no sort key, ZTST GEQUAL, no alpha test, AREF 20, ALPHA_1 mode 1, ALPHA_2 mode 8: below), then draws the 8 × 8, 6 × 6 and 4 × 4 lists (`bezier_draw_cached_patch`, `0x38C5C0`) and the mixed list under kind 2 (`0x38C970`). It also builds two matrices from the camera's position before drawing: `+0x360` from the sine and cosine of the fractional part of the position × `[0x4A3DD8]` × `[0x4A03AC]` (a scrolling projection), and `+0x3E0` from three rotations by the position × `[0x4A3CDC]`, with `+0x420`–`+0x42C` = 128.0 and `+0x430`–`+0x438` from `0x4A3CE4`; probably the extra passes' texture projections (next paragraph), not read.
+**The flush** (`bezier_man_flush`, `0x38AEC0`, partly read) pushes a render state (layer 2, kind 1, no sort key, ZTST GEQUAL, no alpha test, AREF 20, ALPHA_1 mode 1, ALPHA_2 mode 8: below), then draws the 8 × 8, 6 × 6 and 4 × 4 lists (`bezier_draw_cached_patch`, `0x38C5C0`) and the mixed list under kind 2 (`0x38C970`). It also builds two matrices from the camera's position before drawing: `+0x360` from rotations by the camera's x and y × `[gp+0x1368]` (−0.0005 rad per cm, wrapped through 1/2π and 2π at `0x4A03AC`), the view and the clip-to-texture matrix `0x5043C0` ((x, y) → (x/2 + ½, −y/2 + ½)): **the environment pass's texture projection** (below); and `+0x3E0` from three rotations by the camera's position × `[gp+0x126C]` (the Detail System's "Sparkle Spin Scale", −0.0045), with `+0x420`–`+0x42C` = 128.0 and `+0x430`–`+0x438` from the sparkle sizes `[gp+0x1274]`–`[gp+0x127C]` (10, 0, 3): **the sparkles'** (below).
 
-**`bezier_draw_cached_patch`** works on a copy of the 432-byte patch (`0x38F258`). The state's textures are the patch's texture `+0x1A0` (first context) and lightmap `+0x1A2` (second context). **The patch's header word 3 (`+0x0C`, "unknown" in [world.md](../formats/world.md) §4) carries material flags in its high half**, read as a material's are (below): bits 19–20 (flags 0x08, 0x10) clamp the first context's texture, bits 21–22 (0x20, 0x40) ask for an extra pass. The DMA calls the patch's cached vertex block (cache base + slot × 0x100) and starts a VU1 routine (`MSCAL`, the address from a per-level table at `0x504240`/`0x5042A0`/`0x504300`, filled at run time by `0x392B98`). Patches with nothing special are queued (`+0x5368`, 16 bytes: texture, lightmap, level, cache address, record) and drawn at the end of the flush grouped by texture pair. Two extra passes go out at once: when the patch's flags have 0x20 or 0x40 (`0x38CCB8`, unless `[gp+0x1400]`; probably the environment map, as on models) and, for 8 × 8 patches that `0x38C558` accepts, `0x38CF98` (unless `[gp+0x1404]`); what they draw is not read.
+**`bezier_draw_cached_patch`** works on a copy of the 432-byte patch (`0x38F258`). The state's textures are the patch's texture `+0x1A0` (first context) and lightmap `+0x1A2` (second context). **The patch's header word 3 (`+0x0C`, "unknown" in [world.md](../formats/world.md) §4) carries material flags in its high half**, read as a material's are (below): bits 19–20 (flags 0x08, 0x10) clamp the first context's texture, bits 21–22 (0x20, 0x40) ask for an extra pass. The DMA calls the patch's cached vertex block (cache base + slot × 0x100) and starts a VU1 routine (`MSCAL`, entry 2 + the record's clipped flag of the patch's level table, `0x504240`/`0x5042A0`/`0x504300`: constants, below, *Which VU1 entry draws what*). Patches with nothing special are queued (`+0x5368`, 16 bytes: texture, lightmap, level, cache address, record) and drawn at the end of the flush grouped by texture pair (the same entries). Two extra passes go out at once: when the patch's flags have 0x20 or 0x40, the environment pass (`bezier_draw_env_pass` `0x38CCB8`, unless `[gp+0x1400]`) and, for 8 × 8 patches touched by a projected shadow (`bezier_patch_shadow_mask` `0x38C558`), the shadow pass (`bezier_draw_shadow_pass` `0x38CF98`, unless `[gp+0x1404]`): below, *Terrain: the extra passes*.
 
 ### Terrain lighting: how the lightmap combines (resolves the terrain-lighting deviation, pending a check)
 
-The kind-1 VU1 program (`0x42E1B4`) draws a patch **twice from one transformed vertex buffer**: routine 310 (pairs 310–358) emits the strips with the GIF tag in VU qword 7 (PRIM 0x5C: triangle strip, Gouraud, textured, blended, **context 1**; registers ST, RGBAQ, XYZF2) and every vertex colour the constant in qword 6, (0x80, 0x80, 0x80, 0x80); routine 390 then rewrites only the ST of the same packets with the lightmap coordinates (routine 861: the second UV set × Q) and kicks them again with the tag in qword 8 (the same primitive in **context 2**). Entries 214, 223, 232 (one per grid size) run both; 193, 200, 207 run only the first; 268 and 275 run the light set-up (routine 27) and lit variants. The static block that comes with the program (`0x44AC80`, 11 qwords to VU address 6) holds the colour and the four tags.
+The kind-1 VU1 program (`0x42E1B4`) draws a patch **twice from one transformed vertex buffer**: routine 310 (pairs 310–358) emits the strips with the GIF tag in VU qword 7 (PRIM 0x5C: triangle strip, Gouraud, textured, blended, **context 1**; registers ST, RGBAQ, XYZF2) and every vertex colour the constant in qword 6, (0x80, 0x80, 0x80, 0x80); routine 390 then rewrites only the ST of the same packets with the lightmap coordinates (routine 861: the second UV set × Q) and kicks them again with the tag in qword 8 (the same primitive in **context 2**). Entries 215, 224, 233 (one per grid size) run both; 194, 201, 208 run only the first; 269 and 276 run the light set-up (routine 27) and lit variants. (Corrected in the second pass: the first pass gave 214, 223, 232, 193, 200, 207, 268, 275, which are the `D`-flagged pairs just before each entry.) The static block that comes with the program (`0x44AC80`, 11 qwords to VU address 6) holds the colour and the four tags.
 
 Context 1 has the patch's texture, context 2 its lightmap (clamped both ways: state word 0 bits 4–5 = 3). Every texture is MODULATE with RGBA (`tex_register` `0x366F08` builds TEX0 with TFX 0, TCC 1), so with the vertex colour at 0x80 the first pass writes the texture as it is (ALPHA_1 mode 1: Cs), and the second blends with **ALPHA_2 mode 8: (Cd − Cs) × As**, Cs the lightmap's RGB and As its alpha (0x80 = 1.0):
 
 **pixel = clamp((T − L.rgb) × L.a / 128, 0, 255)**, per channel, T the terrain texture and L the lightmap, in 8-bit units.
 
-This fits the data's channels ([world.md](../formats/world.md) §10): R and G are high in shadow and A is low there (a sampled lightmap: (179, 144, 0, 50) beside (107, 85, 0, 80)), so shadows lose red and green more than blue and turn blue; where R is 0, A up to 151 brightens a little past the texture (the "sunlit snow just above 1.0"); B, at most 30, takes a little blue out. The port's `0.5·R + sky·A` is a fit to this. Open: which VU entry each patch uses (the `MSCAL` tables are filled at run time); lit patches (entries 268, 275) multiply both passes by their vertex light colour. A PCSX2 comparison of one patch would settle both.
+This fits the data's channels ([world.md](../formats/world.md) §10): R and G are high in shadow and A is low there (a sampled lightmap: (179, 144, 0, 50) beside (107, 85, 0, 80)), so shadows lose red and green more than blue and turn blue; where R is 0, A up to 151 brightens a little past the texture (the "sunlit snow just above 1.0"); B, at most 30, takes a little blue out. The port's `0.5·R + sky·A` is a fit to this. **Every terrain patch takes both passes**: the cached and queued draws always use entry 2 or 3 (texture, then lightmap; 3 the clipped variant of the lightmap pass), and mixed-LOD patches the kind-2 program's equivalents; the unlit-only and lit entries are not used by these paths (second pass, below). A PCSX2 comparison of one patch would still confirm the formula.
 
-The program's routine at pairs 101–190 is **point and spot lighting at the grid vertices**: up to three lights in structure-of-arrays form (positions VU 23–25, spot axes 26–28, then spot falloff, attenuation and colours to 38): per light the direction and distance to the vertex, a spot term a + b·cos + c·cos² (from the cosine with the spot axis, ≥ 0), an attenuation k₂/d² + k₁/d + k₀, the normal's cosine (≥ 0), and colour = ambient + Σ colourᵢ × those three, clamped to 255. The same model is in the kind-3 program (models). Who fills those constants is not read: not `LightMan` (below).
+The program's routine at pairs 101–190 is **point and spot lighting at the grid vertices**: up to three lights in structure-of-arrays form (positions VU 23–25, spot axes 26–28, then spot falloff, attenuation and colours to 38): per light the direction and distance to the vertex, a spot term a + b·cos + c·cos² (from the cosine with the spot axis, ≥ 0), an attenuation k₂/d² + k₁/d + k₀, the normal's cosine (≥ 0), and colour = ambient + Σ colourᵢ × those three, clamped to 255. The same model is in the kind-3 program (pairs 1–278). Who fills those constants is not read: not `LightMan` (below). The terrain's draws never take the lit entries (269, 276), and the models' paths use the quadratic light routine instead (below, *Models: the kind-3 program's paths*), so these point and spot routines look unused in this build.
 
 ## Models
 
 **`gfx_draw_model`** (`0x37DD78`, 8,520 bytes, partly read; `vtable +0x2FC`; arguments the fade, the instance, its material table, its matrix, and draw flags):
 - Nothing when `[gp+0x1418]` is set (a switch that hides models) or the fade is 0.
 - Without draw flag 0x400 it culls the instance's box itself (`vtable +0x2EC` against `gfx+0x58A0`, then `+0x5800`), setting 0x20 (clip) when it crosses. The world's lists always pass 0x400.
-- Instance flag 0x4000: draw flag 1 and `0x2F4E70` (an object's pose); the meshes' data base is then the model's (`model +0x24`), **otherwise the instance's own `+0x98`**: on disc that word is 0xA0, the offset of the instance's tail, turned into a pointer at load. So each world instance draws its meshes through its own DMA chains: per mesh a `ref` to the model's geometry and a `ref` to the instance's colour packet, an `UNPACK V4-5` (RGBA 5551, one per vertex, expanded to 8 bits a channel) to VU address 0x26 of the batch. The first instance of location 1 has 0xA4A4 for its four vertices: (32, 40, 72, 128). **These are the per-instance vertex colours** ([world.md](../formats/world.md) §8, "the tail"). How the kind-3 program uses them (straight as the GS colour, or with its lights) is not read.
+- Instance flag 0x4000: draw flag 1 (**lit**) and the instance's real-time light set from `0x2F4E70` (`rtl_instance_lights`, [effects.md](effects.md); the first pass called it "an object's pose", corrected); the meshes' data base is then the model's (`model +0x24`), **otherwise the instance's own `+0x98`**: on disc that word is 0xA0, the offset of the instance's tail, turned into a pointer at load. So each world instance draws its meshes through its own DMA chains: per mesh a `ref` to the model's geometry and a `ref` to the instance's colour packet, an `UNPACK V4-5` (RGBA 5551, one per vertex, expanded to 8 bits a channel) to VU address 0x26 of the batch. The first instance of location 1 has 0xA4A4 for its four vertices: (32, 40, 72, 128). **These are the per-instance vertex colours** ([world.md](../formats/world.md) §8, "the tail"). The kind-3 program takes them in place of lighting (below, *Models: the kind-3 program's paths*).
 - The scale is the instance's `+0x84` × the model's `+0x18`–`+0x20`; instance `+0x92` bit 0 applies `vtable +0x2F4` (`0x369D88`: multiplies the matrix by another, when `gfx+0xA4`) to the matrix.
 - Model flags `+0x10`: 2 turns the model about to face the camera (from its box's centre) and makes an environment-map matrix (draw flag 0x100); 8 pushes a state with Z writes off (word 1 bit 22) on layer 7.
-- Per mesh (the model's object table, `+0x04` objects, `+0x08` their records; each mesh 8 bytes: material index, flags, chain offset) it builds a VU header (`model_vu_header`, `0x37DC60`: a DMA `cnt` with `UNPACK` of the 4 × 4 matrix and a word of draw flags, then the environment matrix and the pose when set) and a draw record (below) per pass, and the DMA `call`s the mesh's chain. Render kind 3.
+- Per mesh (the model's object table, `+0x04` objects, `+0x08` their records; each mesh 8 bytes: material index, flags, chain offset) it builds a VU header (`model_vu_header`, `0x37DC60`: a DMA `cnt` with `UNPACK` of the 4 × 4 matrix and a word of draw flags to VU 0–4, then a second matrix to VU 5–8 when one is passed (`0x37DB80`), and with draw flag 1 the light set (`model_vu_lightset` `0x37DBD8`: three qwords to VU 9–11, the ten-qword set to VU 15–24); corrected from "the pose") and a draw record (below) per pass, and the DMA `call`s the mesh's chain. Render kind 3.
 - With a fade other than 1.0 each mesh is drawn twice: once with ALPHA_1 mode 3 (writes nothing: a Z pre-pass) and once with mode 11, (Cs − Cd) × FIX + Cd, FIX = fade × 128, sorted.
 
 **Material state** (the material's word at `+0x0C`, its flags in the high half; mesh flag 8 adds 0x04; `[gp+0x141C]` clears 0x20 and 0x40):
@@ -134,7 +149,7 @@ All with ZTST GEQUAL. So **0x20 is an additive environment map**, and **0x40 mas
 
 **Lights.** `LightMan` (`lightman_add_lights`, `0x38D7C0`, its vtable `+0x2C`) walks 0x70-byte light records (`+0x10` type: 0 directional, 1 spot, 2 point, 3 ambient; `+0x14` intensity; `+0x20`–`+0x28` colour; `+0x2C` direction; `+0x38` position; `+0x5C` the spot's angle, through `0x31BBF0` and `[gp−0x26B8]`; `+0x64`, `+0x65` bytes) and hands each to a setter, `0x38D7A0` (ambient), `0x38D7A8` (directional), `0x38D7B0` (point), `0x38D7B8` (spot). **All four setters are empty (`jr ra`) in this build**, as are the wrappers' targets (`0x38DA38`–`0x38DB58`), so these records light nothing through it. The world's kind-6 "lighting" blocks are probably these records (not checked).
 
-**`irr.dat`** (`DATA/WORLDS/IRR.DAT`, `irradiance_load` `0x38A820`, from the GameModule's load `0x22EBB8` and the front end `0x1A1EF8`): u32 count (45), then 45 eight-byte names, then 45 records of 0xA0 bytes: **nine RGB spherical-harmonic coefficients** (order 2, one per qword, w 0) and a tenth RGB. The names are lighting sets (`BPBR1`, `BPDK1`, `BPTN1`, `APBR1`, … `EPBR2`, `TRANSP`, `eraDYN`, `btopDK1`) and the front end's (`fe_dir`, `fe_map` and the riders' names: `kaori`, `viggo`, `elise`, `nate`, `allegra`, `moby`, `psymon`, `mac`, `zoe`, `griff`). An irradiance environment for lighting the riders by their normals, presumably picked by the course's set; the lookup is not read.
+**`irr.dat`** (`DATA/WORLDS/IRR.DAT`, `irradiance_load` `0x38A820`, from the GameModule's load `0x22EBB8` and the front end `0x1A1EF8`): u32 count (45), then 45 eight-byte names, then 45 records of 0xA0 bytes: **nine RGB spherical-harmonic coefficients** (order 2, one per qword, w 0) and a tenth RGB. The names are lighting sets (`BPBR1`, `BPDK1`, `BPTN1`, `APBR1`, … `EPBR2`, `TRANSP`, `eraDYN`, `btopDK1`) and the front end's (`fe_dir`, `fe_map` and the riders' names: `kaori`, `viggo`, `elise`, `nate`, `allegra`, `moby`, `psymon`, `mac`, `zoe`, `griff`). An irradiance environment for lighting the riders by their normals. The records are kept in an array at `0x5041F8` (count `+0x04`, records `+0x08`; `irradiance_get` `0x38A748` clamps the index, `0x38A770`/`0x38A7A0` find one by name) and turned into light sets (below, *Light sets*).
 
 ## Render states and the GS
 
@@ -160,19 +175,125 @@ A **render state** is 20 bytes (copied on the stack `gfx+0xE84`, sent by `render
 
 **ALPHA modes** (`gs_set_alpha`'s table `0x491920`; GS fields A, B, C, D of (A − B)·C + D): 0 → 0; 1 Cs; 2 Cs + Cd (FIX 0x80); 3 Cd; 4 Cd·As; 5 (Cs − Cd)·As + Cd; 6 Cd·(1 − As); 7 Cs·As + Cd; 8 (Cd − Cs)·As; 9 Cd − Cs·As; 10 and 21 Cd·As + Cd; 11 (Cs − Cd)·FIX + Cd; 12 Cs·FIX + Cd; 13, 14 Cs·As; 16 Cs·Ad; 17 Cs·Ad + Cd; 15, 18–20 leave the register unwritten. (The particles' blends 0, 1, 2 map to 2, 5, 9 through `0x44B020`: [scripts.md](scripts.md).)
 
-**Draw records** (0x80 bytes, at most 2,600 a frame in the draw list): the state, the packet address, a scissor index, a pass number. They are hashed by state and texture pair (`0x394A20`, `0x394B50`) and sorted by a key (`render_sort_key`, `0x363D08`), drawn ascending as the inverse of: (31 − layer) << 26 | the bucket's value (opaque 0x3FF, tested 0x3FE, sorted the depth key) << 16 | the kind's rank (4/8 → 1, 6/7 → 2, 3 → 3, 1 → 4, 2 → 5, 5 → 6) << 13 | the texture (and the second texture's low 4 bits) << 3. So: **by layer first, then opaque before alpha-tested before sorted-by-depth**, then by kind and texture. `renderer_build_lists` (`0x362F58`) sends the records in three layer groups (below 6, 6–8, 9 and up): after the first it runs `0x36A6C8` for each view (probably the projected shadows: `shadow_submit` hands them over through `vtable +0x21C`, `0x37D298`), after the last `0x36C2D0` and `0x38FFF0` for each view (not read). For each record it binds the texture pair (`tex_bind_pair` `0x368128`: GS memory allocated on demand, 8-bit textures (`type` 9) in the second pool, `tex_emit_gs_regs` `0x368438`: TEX0_1/2, TEX1, MIPTBP1/2), then `call`s the record's packet.
+**Draw records** (0x80 bytes, at most 2,600 a frame in the draw list): the state, the packet address, a scissor index, a pass number. They are hashed by state and texture pair (`0x394A20`, `0x394B50`) and sorted by a key (`render_sort_key`, `0x363D08`), drawn ascending as the inverse of: (31 − layer) << 26 | the bucket's value (opaque 0x3FF, tested 0x3FE, sorted the depth key) << 16 | the kind's rank (4/8 → 1, 6/7 → 2, 3 → 3, 1 → 4, 2 → 5, 5 → 6) << 13 | the texture (and the second texture's low 4 bits) << 3. So: **by layer first, then opaque before alpha-tested before sorted-by-depth**, then by kind and texture. `renderer_build_lists` (`0x362F58`) sends the records in three layer groups (below 6, 6–8, 9 and up): after the first it runs the **depth fog** for each view (`fog_draw_view`, `0x36A6C8`; the first pass guessed the shadows, corrected), after the second it closes the frame's first DMA part and runs the **light glow** (`glow_draw_view`, `0x36C2D0`) and the **screen tint** (`tint_draw_view`, `0x38FFF0`) for each view, then the third group (below, *The frame*). For each record it binds the texture pair (`tex_bind_pair` `0x368128`: GS memory allocated on demand, 8-bit textures (`type` 9) in the second pool, `tex_emit_gs_regs` `0x368438`: TEX0_1/2, TEX1, MIPTBP1/2), then `call`s the record's packet.
 
 **Textures** (`tex_register`, `0x366F08`): the type sets the pixel format: 2 → PSMCT16, 8 → PSMCT24, 9 and 10 → PSMT8 (stored as PSMT8H when resident), 11 and 12 → PSMT4, others PSMCT32 (the lightmaps); TEX0's TCC is 1, TFX 0 (MODULATE), CLD 1 for palettes; TEX1 with LCM 1 for a single level, else 5 levels and a K of −0xB9 (fixed point), MIPTBP for the mip levels.
 
-**GIF tags seen:** terrain (kind 1) and models (kind 3) both use PRIM 0x5C (strip) and 0x5D (fan) with ABE and TME and **FGE off**, in context 1 or 2 (CTXT, 0x25C/0x25D). No GS fog was seen in these paths; fog is not found yet.
+**GIF tags seen:** terrain (kind 1) and models (kind 3) both use PRIM 0x5C (strip) and 0x5D (fan) with ABE and TME and **FGE off**, in context 1 or 2 (CTXT, 0x25C/0x25D). No GS fog was seen in these paths, and none is used: the fog is a full-screen pass over the depth buffer (below, *Full-screen passes*).
+
+## Which VU1 entry draws what
+
+**Terrain.** The level tables (pointers at `0x44B5D0`: `0x504240` 4 × 4, `0x5042A0` 6 × 6, `0x504300` 8 × 8, `0x504360` mixed) are constants written by the render module's static initialiser (`render_static_init`, `0x392B98`, run at start-up), not filled at run time. Twelve 8-byte entries each; the first word is an `MSCAL` pair address:
+
+| Entry | 4 × 4 | 6 × 6 | 8 × 8 | Kind-1 routines | Used by |
+|---|---|---|---|---|---|
+| 0, 1 | 194 | 201 | 208 | transform (0, 9, 18), then 310: the texture pass | nothing seen |
+| 2 | 215 | 224 | 233 | + 390: the lightmap pass | every cached or queued patch, unclipped |
+| 3 | 242 | 251 | 260 | + 424: the lightmap pass, clipped | the same, clipped |
+| 4, 5 | 269 | 276 | (same) | 27 (light set-up) + 474 / 533 | nothing seen |
+| 6, 7 | 283 | 290 | (same) | 364 (texture coordinates from a matrix through the position) + 390 / 424 | the shadow pass |
+| 8, 9 (10, 11 repeat them) | 297 | 304 | (same) | 377 (the same into the second UV set) + 390 / 424 | the environment pass |
+
+The mixed table runs the kind-2 program the same way (entries 2 and 3 are its pairs 308 and 327). So the lightmap pass is on every terrain patch.
+
+**Models.** No `MSCAL` sits in a model's data on disc. When a model block is linked at load (`0x3ABB98`, the streaming area's model link), each mesh chain is relocated and the VIF word in the last qword of each packet is set to `MSCAL 1102` (the mesh's first packet) or `MSCAL 1113` (the others) of the kind-3 program; meshes with 0x60000 in their record's first word (or whose address had the scratchpad bit) also get `ref`s to 16-byte VIF snippets at `0x508E00`, `0x508E10`, `0x508E20` spliced in (not read). Both entries test `ITOP`. Model geometry packets set `ITOP 0`; an instance's colour packet (in its tail: a `next` tag carrying `ITOP 1`, then `STCYCL 1,1` and `UNPACK V4-5`) sets `ITOP 1` and unpacks the colours as a third input array after the batch's UVs (the first instance of location 1: positions at TOPS + 0x1E, UVs at + 0x4A, colours at + 0x76 for a 44-vertex batch). A mesh's first packet starts its data at TOPS + 27, after the mesh header (VU 0–26).
+
+**2D strips** (`gfx_draw_strip`, below) start the kind-3 program at pair 599 (598, a `D` pair, when the one-shot debug switch `[gp+0x12A8]` is set). **Characters** use kind 6 (below).
+
+### Models: the kind-3 program's paths
+
+| Path | When | What it does |
+|---|---|---|
+| 1124 / 1131 → 1157, 1192 | `ITOP` 0 (no instance colours) | 1157 (first packet) copies the header's matrices up; 1192 picks the UV routine by draw flags 0x02, 0x04, 0x08, 0x10 (routine 1000), runs the **light routine 279** when draw flag 1 is set (routine 1054), then the output routine by draw flags 0x20 (clipped) and 1: 1516, 1445, 1381 or 1313 |
+| 1137 / 1144 → 1250 | `ITOP` non-zero (instance colours) | picks the UV routine by draw flags 0x40, 0x80, 0x100, 0x200 (routine 1026), outputs by 1516 (clipped) or 1644; **never calls the light routine** |
+
+UV routines: 369 copies the UVs; 381 applies a 2 × 2 matrix and an offset (VU 10–13: a scrolling or animated texture); 413 projects the position through a 3 × 2 matrix and an offset; 1664 makes a reflection vector from the normal and the eye vector (the environment map). The clipped output (1516) transforms by the matrix that 1157 builds at VU 6–9 (the mesh's matrix times VU 0–3), writes ST × Q and XYZ and leaves the colour slot of each vertex to the path before it.
+
+**The light routine (279)** evaluates a quadratic in the vertex normal: the normal (V3-16 / 32768) is turned by the 3 × 3 at VU 25–27, then each channel = c₀ + c₁x² + c₂y² + c₃z² + c₄yz + c₅zx + c₆xy + c₇x + c₈y + c₉z (the ten qwords at VU 15–24), clamped to 0–255: the polynomial form of an order-2 spherical-harmonic irradiance (below, *Light sets*). Routine 1070 copies the set up from the header and scales its colours by 128, so 1.0 becomes the GS's 0x80.
+
+So: **world instances with a colour tail are drawn with those colours and no lighting**; instances with flag 0x4000 (draw flag 1) are drawn from the model's own data and lit per vertex by their real-time light set. On disc every instance's `+0x98` is 0xA0 ([world.md](../formats/world.md) §8), so which instances carry flag 0x4000 decides which are lit; not checked on the data. The colours are RGBA 5551 expanded by the `UNPACK` (a 5-bit channel × 8, so up to 248: under MODULATE that is up to 1.94 × the texture).
+
+## Characters (riders)
+
+`gfx_draw_character` (`0x37A150`, vtable `+0x31C`, from the model draw `0x310368` that `rider_draw` calls): nothing when `[gp+0x1438]` (a switch that hides characters). It pushes a state and calls vtable `+0x3E4` (`gfx_set_character_lights`, `0x396690`): render kind 6 and a packet that `UNPACK`s the characters' light set (`gfx+0x6BB0`, ten qwords) to VU 7. The second texture is the environment map of the part's `envN` index (`gfx+0x10B0`), clamped both ways. The depth key is the root bone's position (the palette's `+0x30`) through `gfx+0x58A0` × `gfx+0x5920`, plus 16, at most 0x400.
+
+| Part | Bucket | ALPHA_1 | ALPHA_2 | Alpha test |
+|---|---|---|---|---|
+| any, when the fourth argument is set | sorted | 7: Cs·As + Cd | 17 | none, AREF 20 |
+| flag 0x8000 (`alph`, `ea` materials) | sorted | 5 | 12: Cs·FIX + Cd, FIX = the part's byte `+0x0A` | GREATER than 92 |
+| others | opaque | 1 | 17: the environment map masked by the frame's alpha | none, AREF 20 |
+
+All with ZTST GEQUAL; `[gp+0x1458]` turns ALPHA_2 17 into 3 (no environment map). Parts are 0x14-byte records at the model's `+0x20` (`+0x48` of them); each part's texture is made resident first (`0x37C708`).
+
+**Skinning.** Part flag 1: the part's bone matrices, then one `call` of its first chunk. Flag 0x100 (skinned): for each batch a `cnt` with its bone matrices (4 qwords each, picked from the palette by the batch's bone list at the model's `+0x3C`) `UNPACK`ed to VU 17 on, the bone count to VU 0x3FF, then `MSCAL 16` and `MSCAL 14`; then each of the batch's chunks ([rider.md](../formats/rider.md)) is `call`ed with `FLUSH` and `MSCAL 115` between. When any morph weight (`+0x40`, `+0x50` of them) exceeds 0.01, each chunk is followed by the chunks of the morph targets above 0.01, each with its weight passed as an integer plus 12800.0 (`UNPACK` to TOPS + 0xB4). The kind-6 program (`0x4345B4`, pairs 0–13 a jump table) does: **16** multiplies the batch's bones (VU 17 on) by the view (VU 0–3); **14** ends at once; **115** skins with **two bones a vertex** and lights with the same quadratic as models, the coefficients at VU 7–16.
+
+**The palette** (`gfx_blend_bone_palette`, `0x386720`, vtable `+0x37C`, from both character draws): each bone a weighted sum of input matrices (i16 weights in hundredths), into `gfx+0x13E8`. The flat-colour draw into the shadow texture (vtable `+0x324`, `0x37B088`, from `0x310670`) builds the same packets without the material states (skimmed).
+
+## Light sets
+
+A **light set** is ten qwords (0xA0 bytes): the coefficients of the quadratic above, RGBA, in 0–1 units. The machinery (`0x388DB0`–`0x38A7A0`):
+- `lightset_add_directional` (`0x388E58`, via `0x389070`): adds a directional light of a colour × scale: its direction projected on the order-2 harmonics and convolved with the cosine lobe, written straight into the polynomial (constants at `0x4A033C`: 0.282095, 0.488603, 1.092548, 0.315392, 0.546274, and Ramamoorthi and Hanrahan's 0.429043, 0.743125, 0.886227, 0.247708).
+- `lightset_add_ambient` (`0x3890A8`): adds an RGB to the constant term. `lightset_scale` (`0x389360`) scales all ten. `lightset_add_scaled` (`0x3890E0`) adds another set × a colour × a scale.
+- `lightset_from_irradiance` (`0x389788`, from `0x122048`): clears the target (`0x388DB0`), adds the default record of `0x5041F8` (index `[gp+0x12EC]`) tinted by `0x504210` (white), then `lightset_add_rotated` (`0x389808`): the given set turned into the camera's frame (yaw from the camera's direction, pitch from its angle to up; `0x389390` rotates the quadratic form) and added (`0x389170`) × `[gp−0x26F0]`. So **the characters' lighting turns with the camera**.
+- `0x38A1F8` (from `rider_lighting` and `rtl`'s light picking, `0x2F5818`) adds a light by its position (probably a point light as a directional one: it calls `0x389070`; skimmed); `0x389280`, `0x3892F0` are `fx_view_step`'s blends of sets ([effects.md](effects.md), *The view records*).
+
+Since sets are added to one another without conversion and the VU reads the ten qwords as the polynomial's coefficients, the `irr.dat` records are probably the polynomial's ten coefficients rather than nine raw harmonics and a tenth RGB as the first pass read them (unconfirmed).
+
+**The machine's lights** (`+0xD30` of a rider's machine): `0x392868` clears (colour and count), `0x3928A8` adds an ambient RGB, `0x3928E0` adds a light (an RGB at `+0x10` + 12k, a qword at `+0x50` + 16k), `0x392930`, `0x392938` set `+0xA0`, `+0xA4` (the trick boost's double colour, [effects.md](effects.md)).
+
+## Terrain: the extra passes
+
+**The environment pass** (`bezier_draw_env_pass`, `0x38CCB8`, patches with flags 0x20 or 0x40): no first texture; second texture the patch's i16 `+0x1A4` (or the default `gfx+0x10A8` when negative), clamped both ways; ALPHA_2 mode 2 (Cs + Cd, additive) or, with flag 0x40, 17 (Cs·Ad + Cd: masked by the alpha the first pass left); the matrix `+0x360` sent with the packet; entry 8 + clipped (routine 377: texture coordinates projected from the vertex positions into the second UV set, then the second pass re-kicks the strips in context 2). So ice and other flagged surfaces get a reflection that slides as the camera moves.
+
+**The shadow pass** (`bezier_draw_shadow_pass`, `0x38CF98`, for 8 × 8 patches and mixed-LOD ones; the 4 × 4 and 6 × 6 levels never test): **the projected shadows on the terrain.** `shadow_submit` ([rider.md](rider.md)) hands each rider's shadow to vtable `+0x21C` (`gfx_add_shadow`, `0x37D298`), which appends a 0xA0-byte record at `gfx+0x13F0`: `+0x00` the centre, `+0x10` the shadow's clip matrix (the shadow's `+0x90`), `+0x50` its texture matrix (`+0xD0`), `+0x90` 1.0, `+0x94` the shadow's texture. `bezier_patch_shadow_mask` (`0x38C558` → `gfx_shadows_touching_box` `0x37DAC8`) tests the patch's box against each record's clip matrix (vtable `+0x2EC`) and returns a bit per shadow not wholly outside; for each set bit the pass draws the patch again with the shadow texture as the second texture (clamped), the record's texture matrix in the packet and entry 6 + clipped (routine 364: coordinates from the positions), under the flush's state (ALPHA_2 mode 8, (Cd − Cs)·As: the shadow texture's colour taken off the terrain by its alpha). So rider shadows fall only on the nearest terrain (8 × 8 and transition patches, within about 30 m), never on models.
+
+**Sparkles** (`bezier_draw_sparkles`, `0x38D1E0`, from the flush's end `0x38D4B8`; the debug menu's "Detail System"): for patches with header flag 0x80, a count of the patch's squared box diagonal × `[gp+0x1270]` (the "PS2 Sparkle Count", 8.0) × 1/3,000,000 (`[gp−0x26BC]`) × `gfx+0xC4`, halved below the 8 × 8 level; a packet with the patch's sixteen control points, the sparkle matrix `+0x3E0` and the count, then `MSCAL 652` of the kind-1 program, which scatters that many points over the patch (not read further). The "Enable" word `[gp+0x1268]` is read only by the debug menus.
+
+## Full-screen passes
+
+**Depth fog** (`fog_draw_view`, `0x36A6C8`, per view after layers 0–5; the debug "Depth Fog Menu": enable `[gp+0x124C]`, on in the race and off in the front end, override `[gp+0x1250]`). The settings, `gfx+0x6C64` + 0x20·view: near distance, far distance, mode, density, 1.0, colour RGB. In the race they come from the WorldPainter's fog layer each tick (`vfx_view_settings_apply`, [effects.md](effects.md)): value 0 the density (1.2–10 on the disc), 1 the near distance (3000 cm), 2 the far distance (7000–20,000 cm), 3–5 the colour, and the mode always 1; they pass through the globals `[gp+0x1254]`–`[gp+0x1260]` and `0x504120` and are copied in by vtable `+0x39C` (`gfx_apply_view_settings` → `fog_copy_settings` `0x36A668`). Debug defaults: near 8500, far 30,000, mode 1, density 5.
+
+`fog_build_clut` (`0x369EF0`) projects the near and far distances through the view's projection, takes z/w as an integer shifted right 8 and clamped to 0–255 (n for near, f for far; the Z test is GEQUAL, so nearer is larger), and when they, the colour, the mode or the density changed since the last frame (`[gp+0x29B8]`… per view), rebuilds a 256-entry CLUT (in the GS's CSM1 order: index bits 3 and 4 swapped): each entry the fog colour × 255 with alpha = the **visibility** × 128 for that depth index i:
+
+| Mode | Visibility for i < n (i ≥ n: 1) |
+|---|---|
+| 0, linear | (max(i, f) − f) / (n − f + 1) |
+| 1, exponential (the race's) | exp(−0.1 × density × t), t = (n − max(i, f) + 1) / (n − f + 1) |
+| 2, exponential squared | exp(−(0.1 × density × t)²) |
+
+(the exponential by a seven-term series, constants at `0x4A01CC`). So the fog grows from the near distance to the far one, measured in depth-buffer steps rather than in centimetres, and stays at 1 − exp(−0.1 × density) beyond (39 % at density 5, 63 % at 10). Then the draw: the CLUT goes to GS memory (`0x36A528`); `fog_copy_depth_to_alpha` (`0x36A960`, twice, for two bands of the screen) copies the Z buffer's high bits into the frame buffer's alpha (the Z buffer read as 16-bit texels in 16-pixel sprites offset by 8, written through a 16-bit view of the frame with a write mask); `fog_apply` (`0x36AC98`) draws the frame over itself as an 8-bit indexed texture of its alpha (PSMT8H) through the CLUT, with ALPHA (Cd − Cs)·As + Cs: **pixel = fog + (pixel − fog) × visibility**. The sky (Z writes off) keeps the cleared depth. The "Height Fog Menu" (`[gp+0x12DC]`–`[gp+0x12E4]`) and "XBox Skybox Density Scale" are read by nothing but the menus.
+
+**Light glow** (`glow_draw_view`, `0x36C2D0`, per view after layers 6–8; enable `[gp+0x12F0]`, override `[gp+0x12F4]`; settings `gfx+0x6CD4` + 0x1C·view from the WorldPainter's light-glow layer): skipped when its two strengths and `[gp+0x1310]`, `[gp+0x1314]` are all 0. A bloom: the frame shrunk into a buffer of 2^`[gp+0x12F8]` (`0x36B518`), the threshold subtracted and the rest scaled (`glow_threshold` `0x36BCC8`: a flat sprite with ALPHA (Cd − Cs)·FIX, Cs the threshold, value 0 × 127.5, FIX `[gp+0x1300]` × 127.5, into a 24-bit buffer), three rounds of halving and adding back (`0x36B518`, `0x36BED8`), then FRAME and XYOFFSET restored. The sub-passes are skimmed.
+
+**Screen tint** (`tint_draw_view`, `0x38FFF0`, per view after the glow; enable `[gp+0x1500]`, override `[gp+0x1504]`; settings `gfx+0x6CA4` + 0x18·view, six values from the WorldPainter's screen-tint layer through `[gp+0x150C]`–`[gp+0x1520]`, copied by `tint_copy_settings` `0x38FFA8`): skipped at (1, 1, 1, 0, 0, 0). `tint_apply` (`0x390138`): the frame drawn over itself as a texture with the vertex colour (v0, v1, v2) × 127.5 (MODULATE, no blending: **pixel × (v0, v1, v2)**), then, when any of v3–v5 is positive, flat sprites with ALPHA Cs·As + Cd adding (v3, v4, v5) × 127.5.
+
+**Lightning** (the `ScreenTint` toggle; `lightning_tick` `0x3907B0`, named before this pass): while `[gp+0x1534]`, a strike starts at random with chance (weather value 10)² a tick (`lightning_start` `0x390A18`, also script native 92) and runs through phases with their own colours and strengths (`0x4A3FB0`–`0x4A3FEC`); `0x390A48` tells the audio once per flash (the thunder, [sound.md](sound.md)); `0x390A70` draws the flash over the screen in 2D (skimmed).
+
+## The sky
+
+The `SkyBox` object (GameModule `+0x14`, [gameflow.md](gameflow.md)) draws one world instance (its `+0x14`) itself (`skybox_draw`, `0x3535D8`, in the script-objects area; unless `[gp+0x1454]`): the matrix is the identity moved to the camera's position (`0x2D1948(0x2D1980())`), the state pushed on **layer 0** with clamping both ways, **Z writes off and ZTST ALWAYS**, no alpha test; the instance's flag 2 is cleared and 4 set (so the world's draw test skips it) and it goes to `gfx_draw_model` with draw flags 0x5420. So the sky is a model around the camera, drawn first, behind everything. The WorldPainter's "sky box" value is not used for the sky ([main.md](main.md): the draw policy reads it).
+
+## The frame
+
+**Order** (`renderer_build_lists`, from `gfx_end_frame` `0x377550`, vtable `+0xA4`, which the GameModule's draw and the other modes call once a frame): the records sorted by layer, bucket, kind and texture (above), sent as
+1. layers 0–5 (the sky on 0, the terrain on 2, models), then the **depth fog** per view;
+2. layers 6–8, then the end of the frame's first DMA part, then the **light glow** and **screen tint** per view;
+3. layers 9 and up (not tinted, glowed or fogged).
+
+**The render thread** (`render_thread_loop`, `0x3822A0`, started by `gfx_init`): `gfx_end_frame` builds the VIF1 and GIF chains into the current half of the double-buffered packet memory, marks it ready and flips halves (then empties the draw list `0x362790`, the texture manager's frame `0x366E98`, and resets the state stack). The thread, woken by a semaphore, waits for the DMA and the GS to be idle, sends the first part (GIF chain, then VIF1 chain); the VIF1 end interrupt (`0x3821C8`) moves to state 2; the thread then calls the after-frame callback (the lens effects' depth read-back, [effects.md](effects.md)) and sends the second part; the next VIF1 end moves to 4; the vertical-blank handler (`0x382138`) counts blanks and once `gfx+0x5AB8` have passed moves to 5, and the thread swaps and clears (`0x382630`). So the lens flares' visibility is read from the depth of layers 0–8, and the frame rate is capped by `+0x5AB8` blanks a frame.
+
+## 2D and text
+
+The UI's rectangles and quads (`0x38DC68`–`0x38E8E0`, from the UI framework) fill four 0x30-byte vertices (a qword of position (x, y, 0, 1) at `+0x20`; the others texture coordinates and colour) and call vtable `+0x23C`, `gfx_draw_strip` (`0x3793A0`, 40 callers): a triangle strip of such vertices in batches of up to 72, under render kind 3 for the call, PRIM 0x5C (textured) or 0x4C (when the state has no texture), `UNPACK`ed to VU 0 and drawn by the kind-3 program's pair 599, one draw record per call. Text goes through the fonts (`0x391800`, `0x391980`) to vtable `+0x284` (`0x378348`) and `+0x28C` (`0x378B68`): glyph quads (skimmed). The view stack (vtable `+0xAC` push, `+0xB4` pop) brackets 2D drawing in the HUD, the front end and the debug screens.
 
 ## Open questions
 
-- Which VU1 entry each patch uses (with or without the lightmap pass, lit or not): the `MSCAL` tables `0x504240`–`0x504300` (filled by `0x392B98`). A PCSX2 GS dump of one patch would confirm the lightmap formula.
-- How the kind-3 program uses the instance's vertex colours; what fills the light constants (VU 23–38) of the kind-1 and kind-3 programs, given that `LightMan` stores nothing.
 - What writes the World table's states 6 and 3 (the streaming), and what clears flag 2 on emitter instances.
-- The terrain's extra passes (`0x38CCB8`, `0x38CF98`) and the two camera-driven matrices (`+0x360`, `+0x3E0`): probably a sparkle or a cloud shadow.
-- Fog, the sky, the shadows' pass (`0x36A6C8`), the frame clear (`0x382630`), and where the occluders come from.
+- Which instances carry flag 0x4000 (lit, no colour tail) on the disc; whether the `irr.dat` records are the polynomial's ten coefficients; what `0x389170` adds (only the fourth channel?) after rotating a set.
+- The kind-3 program's coloured path in detail: where the colours are copied into the GS packet (the clipped output leaves the colour slot alone).
+- The VIF snippets at `0x508E00`–`0x508E20` spliced into flagged meshes (built at run time, not read).
+- The glow's sub-passes (`0x36B518`, `0x36BED8`), the sparkles' VU routine (kind 1, pair 652), the frame clear (`0x382630`), and where the occluders come from.
+- Verify in PCSX2: one terrain patch's two passes; the fog's curve against depth; a rider's colour against its light set.
 
 ## Functions
 
@@ -209,7 +330,7 @@ A **render state** is 20 bytes (copied on the stack `gfx+0xE84`, sent by `render
 | `0x37D9C8` | — | skim | `vtable +0x2EC`: a box against a clip matrix: 0 inside, 1 outside, 2 crossing (from its callers). |
 | `0x369778` | `gfx_draw_instance` | read | `vtable +0x304`: `gfx_draw_model` with fade 1.0, the instance's materials `+0x94` and matrix `+0x10`. |
 | `0x37DD78` | `gfx_draw_model` | read | Partly: the cull, the data base (instance tail or model), scale, model flags, the material states, the passes and records (above); the matrix maths not followed. |
-| `0x37DC60` | `model_vu_header` | read | A mesh's VU header: matrix and draw flags; environment matrix (`0x37DB80`), pose (`0x37DBD8`). |
+| `0x37DC60` | `model_vu_header` | read | A mesh's VU header: matrix and draw flags; a second matrix (`0x37DB80`), the light set when lit (`0x37DBD8`; "pose" in the first pass, corrected). |
 | `0x369D88` | — | skim | `vtable +0x2F4`: multiplies a matrix by another (`0x38EDF8`) when `+0xA4` is set. |
 | `0x3636E8` | `renderer_set_state` | read | The state word to GS registers (table above) and the VU program and constants by kind. |
 | `0x364798` | — | read | By kind (table `0x4919B0`): kind 1 calls the program's DMA (`0x42E190`), its static block (`0x44AC80`) and 6 qwords of the view's constants (draw list `+0x69CD0 + 0x180·view`, `+0x80`); kind 3 the program `0x4357D0` and block `0x44AD40`; others not read. |
@@ -217,7 +338,7 @@ A **render state** is 20 bytes (copied on the stack `gfx+0xE84`, sent by `render
 | `0x362088` | `gs_set_clamp` | read | CLAMP_1/2: repeat, clamp T, clamp S, both. |
 | `0x3621A0` | `gs_set_test` | read | TEST_1/2: alpha test, AREF, AFAIL FB_ONLY, Z test. |
 | `0x362128` | `gs_set_zbuf` | read | ZBUF_1/2 with the Z-write mask. |
-| `0x362F58` | `renderer_build_lists` | read | Records in three layer groups, textures bound, packets called; shadows (`0x36A6C8`) after the first group, `0x36C2D0`/`0x38FFF0` after the last. |
+| `0x362F58` | `renderer_build_lists` | read | Records in three layer groups, textures bound, packets called; the depth fog (`0x36A6C8`) after the first group; the first DMA part closed, the glow (`0x36C2D0`) and the tint (`0x38FFF0`) after the second. |
 | `0x363D08` | `render_sort_key` | read | The draw order key (above). |
 | `0x394A20`, `0x394B50` | — | skim | The state-and-texture-pair hash: find or add a record list. |
 | `0x368128` | `tex_bind_pair` | read | Makes both textures resident (GS memory, `0x3667A8`), uploads (`0x367C38`, `0x367FB8`), registers. |
@@ -238,8 +359,10 @@ A **render state** is 20 bytes (copied on the stack `gfx+0xE84`, sent by `render
 | `0x38C5C0` | `bezier_draw_cached_patch` | read | One cached patch: state, DMA call, `MSCAL`; queued or drawn with its extra passes. |
 | `0x38C970` | — | skim | A mixed-LOD patch (kind 2). |
 | `0x3742E0` | — | skim | Builds a patch's vertex cache block (4 callers). |
-| `0x38CCB8`, `0x38CF98` | — | skim | The terrain's two extra passes (above). |
-| `0x38C2D8`, `0x38C558` | — | skim | After a cache build; whether an 8 × 8 patch gets the second extra pass. |
+| `0x38CCB8` | `bezier_draw_env_pass` | read | The terrain's environment pass (patch flags 0x20, 0x40): texture `+0x1A4`, matrix `+0x360`, entry 8 + clipped, ALPHA_2 2 or 17. |
+| `0x38CF98` | `bezier_draw_shadow_pass` | read | The terrain's shadow pass: per shadow touching the patch, its texture and texture matrix, entry 6 + clipped. |
+| `0x38C558` | `bezier_patch_shadow_mask` | read | The patch's box (`+0x158`–`+0x16C`) to `gfx_shadows_touching_box`. |
+| `0x38C2D8` | — | skim | After a cache build. |
 | `0x38D4B8` | — | skim | The flush's end (packet close). |
 | `0x37A080` | — | skim | `vtable +0x264`: a `cPS2GridMesh` (0x1CC bytes, `0x384C88`, `GridMeshMem`). |
 | `0x38D720` | `lightman_new` | read | The light manager (0x14 bytes); its base (`0x38A960`) stores it at `[gp+0x2B1C]`. |
@@ -254,3 +377,138 @@ A **render state** is 20 bytes (copied on the stack `gfx+0xE84`, sent by `render
 | `0x391800`, `0x391B00`, `0x391980`, `0x391D40`, `0x392458` | — | skim | Fonts: drawing and measuring strings (glyphs 12 bytes; `0x391B00` 60 callers). |
 | `0x391258`, `0x3912D8`, `0x391598` | — | skim | Font loading (`font:%24s`, `Glyphs`, `FontTemp`, `FontPalTemp`). |
 | `0x382280` | — | skim | The render thread (started by `gfx_init`). |
+
+### Second pass
+
+| Address | Name | Status | What it does |
+|---|---|---|---|
+| `0x392B98` | `render_static_init` | read | The module's static initialiser: the terrain's `MSCAL` tables (above), the default render state `0x500E20`, constant matrices (`0x5043C0` clip to texture), the fog colour `0x504120`, the light-set tint `0x504210`, a random state (`0x5041E0`), the packet stack (`0x38EE50`), the sine table (`0x392940`). |
+| `0x392940` | — | skim | Fills the 512-entry sine table `0x5049B8` (the snowfall's). |
+| `0x37D298` | `gfx_add_shadow` | read | vtable `+0x21C`: a 0xA0-byte shadow record (centre, clip matrix, texture matrix, 1.0, texture) at `gfx+0x13F0`. |
+| `0x37DAC8` | `gfx_shadows_touching_box` | read | A bit per shadow record whose clip matrix doesn't put the box wholly outside (vtable `+0x2EC`). |
+| `0x37DB80` | `model_vu_matrix2` | read | `UNPACK` of a second 4 × 4 to TOPS + 5. |
+| `0x37DBD8` | `model_vu_lightset` | read | `UNPACK` of three qwords to TOPS + 9 and the ten-qword light set to TOPS + 15. |
+| `0x37DA20`, `0x37DA80` | — | skim | A point through the view clip matrix (`gfx+0x58A0`) with the divide and the screen scale (`+0x58E0`, `+0x58F0`); the same without. |
+| `0x369EF0` | `fog_build_clut` | read | The fog's depth indices and its 256-entry CLUT by mode, rebuilt only on change. |
+| `0x36A528` | — | skim | Sends the fog CLUT to GS memory. |
+| `0x36A668` | `fog_copy_settings` | read | The fog globals (`[gp+0x1254]`–`[gp+0x1260]`, `0x504120`) into a view's settings. |
+| `0x36A6C8` | `fog_draw_view` | read | One view's depth fog: settings, CLUT, GS memory for it, the depth-to-alpha copies, the apply. |
+| `0x36A960` | `fog_copy_depth_to_alpha` | read | The Z buffer's high bits into the frame's alpha, in 16-pixel sprites. |
+| `0x36AC98` | `fog_apply` | read | The frame drawn over itself through the CLUT: fog + (pixel − fog) × visibility. |
+| `0x36B128` | — | skim | A full-screen pass like the glow's (width and height from vtable `+0x54`, `+0x5C`); no callers. |
+| `0x36B518`, `0x36BED8` | — | skim | The glow's shrink and add-back passes. |
+| `0x36BCC8` | `glow_threshold` | read | The glow buffer less the threshold, × FIX (a flat sprite, ALPHA (Cd − Cs)·FIX). |
+| `0x36C280` | — | skim | The glow globals into a view's settings (the override). |
+| `0x36C2D0` | `glow_draw_view` | read | One view's light glow: shrink, threshold, three halvings added back, registers restored. |
+| `0x38FFA8` | `tint_copy_settings` | read | The tint globals `[gp+0x150C]`–`[gp+0x1520]` into a view's settings. |
+| `0x38FFF0` | `tint_draw_view` | read | One view's screen tint, skipped at (1, 1, 1, 0, 0, 0). |
+| `0x390138` | `tint_apply` | read | The frame × (v0, v1, v2) as a modulated texture, then + (v3, v4, v5) additive. |
+| `0x3907B0` | `lightning_tick` | read | Random strikes (chance (weather value 10)²), the flash's phases and colours. |
+| `0x390A18`, `0x390A48`, `0x390A70` | — | skim | Start a flash; "a flash started" for the thunder; the flash's draw (the `ScreenTint` toggle's). |
+| `0x390770` | — | skim | A toggle's method (`[gp+0x13E8]`, `[gp+0x13F0]`, vtable `+0x84`); not read. |
+| `0x38D1E0` | `bezier_draw_sparkles` | read | Sparkles on a flagged patch: count from its size, control points and matrix to kind-1 pair 652. |
+| `0x3822A0` | `render_thread_loop` | read | The render thread's loop: swap and clear, send the first part, the after-frame callback, the second part. |
+| `0x382100`, `0x382138` | `render_vblank_handler` | read | Vertical blank: count, and after `+0x5AB8` blanks of a finished frame, wake the thread to swap. |
+| `0x382190`, `0x3821C8` | `render_vif1_handler` | read | VIF1 transfer end: first part done (1 → 2, wake the thread) or second (3 → 4). |
+| `0x382220`, `0x382270` | — | read | Whether the next packet buffer is free (marks it taken); whether the thread is idle. |
+| `0x377550` | `gfx_end_frame` | read | vtable `+0xA4`: `renderer_build_lists`, hand the chains to the thread, flip the packet buffers, reset the draw list, textures and state. |
+| `0x3793A0` | `gfx_draw_strip` | read | vtable `+0x23C`: a strip of 0x30-byte vertices in batches of 72, kind 3, pair 599. |
+| `0x38DC68` | `ui_draw_rect` | read | A rectangle (x, y, w, h) as four vertices to `gfx_draw_strip`. |
+| `0x37A150` | `gfx_draw_character` | read | vtable `+0x31C`: a rider's model: light set, material states, bone matrices, chunks, morph targets, kind 6. |
+| `0x396690` | `gfx_set_character_lights` | skim | vtable `+0x3E4`: render kind 6 and the light set `gfx+0x6BB0` to VU 7 (in the `ui` area). |
+| `0x386720` | `gfx_blend_bone_palette` | skim | vtable `+0x37C`: the bone palette as weighted sums of matrices. |
+| `0x388E58` | `lightset_add_directional` | read | A directional light into a light set (the harmonics' constants above). |
+| `0x3890A8` | `lightset_add_ambient` | read | An RGB onto the constant term. |
+| `0x3890E0` | `lightset_add_scaled` | read | Another set × a colour × a scale. |
+| `0x389360` | `lightset_scale` | read | All ten qwords × a float. |
+| `0x389788` | `lightset_from_irradiance` | read | Clear, the default set, the given one turned to the camera. |
+| `0x389808` | `lightset_add_rotated` | read | A set turned into the camera's frame (yaw and pitch) and added. |
+| `0x38A748` | `irradiance_get` | read | The irradiance array's record by index (clamped). |
+| `0x388DB0`, `0x389070`, `0x389170`, `0x389280`, `0x3892F0`, `0x389390` | — | skim | Clear a set; directional wrapper; add the fourth channels × a scale; `fx_view_step`'s two blends; rotate a set by a 3 × 3. |
+| `0x38A080`, `0x38A168`, `0x38A1F8` | — | skim | A point light into a set and its helpers (from `rider_lighting`, `0x2F5818`). |
+| `0x38A770`, `0x38A7A0` | — | skim | An irradiance record by name (`strcmp`). |
+| `0x388C68` | — | skim | vtable `+0x3BC` (from `0x228C00`): thread and semaphore calls; not read. |
+| `0x392868`, `0x3928E0`, `0x392938` | `machine_lights_clear`, `machine_lights_add`, — | read | The machine's light list (`+0xD30`): clear, add a light, set `+0xA4`. |
+| `0x369C58`, `0x369C78`, `0x369C88`, `0x369CB0`, `0x369D58` | `gfx_delete_later`, —, `gfx_delete_queue_add`, `gfx_delete_queue_step`, `gfx_delete_queue_flush` | read | Deferred deletes: objects queued on one of four frame lists (`0x53A540`, `[gp+0x2B18]`) and destroyed four frames later (vtable `+0xC`, 3); vtable `+0x26C`; all at once on leaving the race. |
+| `0x365908`–`0x365D98` (8) | — | skim | The GS memory pools: 0x1C-byte blocks (flags, size, owner, neighbours), allocate and split, list upkeep, per-frame scratch from `renderer_build_lists`. |
+| `0x365EA0` | `gsmem_free` | read | Frees a block, clears its texture's addresses, merges free neighbours. |
+| `0x366010`–`0x3664B8` (6) | — | skim | More of the pools: allocation by size and alignment for `0x3667A8`, pool resets. |
+| `0x3668F8` | — | skim | Frees a texture's GS memory. |
+| `0x366AA8`–`0x366BA8` (4) | — | skim | The texture manager: constructor (from `gfx_init`), pool reset on a video mode change, an accessor. |
+| `0x366C90`, `0x366CF8` | — | skim | Texture record helpers (allocate, clear). |
+| `0x366D88`–`0x366EA0` (6) | — | skim | Texture record helpers; free all (from shutdown); the frame's reset (`0x366E98`); the mode's buffers. |
+| `0x367628`–`0x367FB8` (9) | — | skim | Texture methods' workers: free, free memory (`+0x194`), `LockTex` render targets (`+0x1A4`), begin and end drawing into one (`+0x1AC`, `+0x1BC`), `+0x18C`; `0x367C00` after a pass that borrowed GS memory (5 callers); uploads for `tex_bind_pair` (`0x367C38`, `0x367FB8`). |
+| `0x368B60`, `0x368BF8`, `0x368C78` | — | skim | Release a texture; from `0x37CBD0`; make a texture resident (from `0x37C708`). |
+| `0x368CC0`, `0x3690A0` | — | skim | The base graphics manager's constructor (vtable `0x4932C0`) and destructor. |
+| `0x3690D8`, `0x369158` | — | skim | vtable `+0x1FC`; from the front end (`0x19EDB8`). |
+| `0x369190` | — | skim | A model's textures by name (from `charmodel_fixup`, `0x30D8F8`; vtable `+0x174`). |
+| `0x369358`, `0x369368`, `0x3693A8`, `0x369540` | — | skim | Model helpers: `BlendedMatrixHistory` (allocate, fill). |
+| `0x3696F0` | — | skim | vtable `+0x9C`: waits on the renderer (thread library calls). |
+| `0x3697C0`, `0x369B10` | — | skim | The base class's `+0x244`, `+0x25C`. |
+| `0x369AB8`–`0x369AE8` (3) | — | skim | A stub; wrappers of vtable `+0x3CC`, `+0x3C4` from the modes' enter and leave. |
+| `0x369E78`, `0x369EA8` | — | skim | Bit interleaving: a byte's bits spread; the Morton code of two 16-bit values. |
+| `0x36C9C0`–`0x36CAE8` (3), `0x36CD30` | — | skim | Particle emitter block setters (the sparks' velocity and spreads, [effects.md](effects.md)). |
+| `0x36FB58`, `0x370298` | — | skim | Particle emitter class (vtable `0x492AD0`): constructor helper, destructor. |
+| `0x3705E8`–`0x3708A0` (7), `0x370DF8`, `0x370E58` | — | skim | Dynamic emitter data classes (`DynEmitterData Positions`, `Velocities`; vtables `0x492A74`–`0x492AB4`). |
+| `0x370FF8`–`0x371140` (5) | — | skim | `mEmitter` (0x210 bytes) and its data (`DynEmitterData Colours`): constructors, the slides' emitters. |
+| `0x371480` | — | skim | A GS-to-memory transfer of a rectangle (the lens effects' depth read, the frame swap). |
+| `0x371850`, `0x371918` | — | skim | Packet-stack copies (from `0x38F258`, `0x38F288`). |
+| `0x371AD8`, `0x371CD8`, `0x371E88` | — | skim | Classes with vtables `0x492020`–`0x492060` (from `0x383358`; two with no callers); not read. |
+| `0x372040`–`0x3721A0` (4), `0x372208`, `0x3725E0` | — | skim | `VisualEffectsMan` toggles (vtables `0x4929A8`, `0x4929D8`); `0x372208` draws through vtable `+0x23C` and `+0x24C`. |
+| `0x372670` | — | skim | The vertex caches' object (from `bezier_man_construct`). |
+| `0x373310`–`0x374058` (6) | — | skim | The Bézier vertex caches: per level, a patch's grid evaluated into its cache block (`0x373CC0`–`0x374058` from `0x3742E0`); `0x373510` from the manager's `0x38ACA8`. |
+| `0x3745C8`–`0x374678` (3) | — | skim | The flush's cache upkeep. |
+| `0x3747D0`, `0x3747E8` | — | skim | The Bézier manager's base constructor (vtable `0x493190`) and destructor. |
+| `0x375438`, `0x375458` | — | skim | A rider's shadow object: constructor (from `rider_construct`), destructor (frees its texture). |
+| `0x375528`, `0x375540` | — | skim | A toggle's constructor (from `vfx_man_construct`) and a stub. |
+| `0x375DA8` | — | skim | vtable `+0x1C`: shutdown (threads, semaphores, packets, textures). |
+| `0x375E38`, `0x375FA8` | — | skim | vtable `+0x3DC`, `+0x3D4`: set a display mode by its parameters. |
+| `0x3760A0`, `0x3760B8` | — | skim | vtable `+0x34` (a view record, `+0x59CC` + 0xA4·i); `+0x44` (a 512 × 512 mode through `+0x3D4`). |
+| `0x3760F8` | `gfx_push_view` | read | vtable `+0xAC`: the view's matrices, viewport and projection saved on the view stack. |
+| `0x3762A8`, `0x364650` | — | skim | vtable `+0xB4`: pop the view; the viewport's GS registers. |
+| `0x376478`, `0x3765B0` | — | skim | The viewport's matrices; vtable `+0xBC`: set the viewport. |
+| `0x3766D0`, `0x376750`, `0x376768` | — | skim | vtable `+0xE4`, `+0xEC`, `+0xF4`: the view's rectangle and its floats for `rider_lod` and the lens effects. |
+| `0x376DB8` | `gfx_depth_pull` | read | vtable `+0xDC` (from `rider_draw`): the screen-depth difference of moving a point the given distance toward the camera, added to the Z offset (`+0x58F8`, `+0x5858`; base 8388467.5 for 24-bit Z, 32767.5 for 16-bit): draws the rider nearer than it is. |
+| `0x376F98` | — | skim | vtable `+0xD4`: the camera's view: view, clip and guard-band matrices (12 callers, the GameModule's draw among them). |
+| `0x377490`, `0x377520` | — | skim | vtable `+0x144`, `+0x14C`: the screen window's mode, all five values. |
+| `0x364080` | — | skim | Opens the frame's packets (from `0x37D4A8`): the frame's GS set-up. |
+| `0x378348`, `0x378B68` | — | skim | vtable `+0x284`, `+0x28C`: glyph quads (from the fonts). |
+| `0x379710` | — | skim | vtable `+0x244` (from the UI's `0x3A3548`). |
+| `0x379DA0`, `0x379F70` | — | skim | The boost streamer's two draws ([effects.md](effects.md)). |
+| `0x37B088` | — | skim | vtable `+0x324`: a rider's model into its shadow texture (from `0x310670`). |
+| `0x37B590` | — | skim | vtable `+0x32C` (from `rider_shadow`; not a Ghidra function): part of drawing into the shadow texture, not read. |
+| `0x37B780`, `0x37B878` | — | skim | The video mode table: fill, pick. |
+| `0x37BCD8`–`0x37D278` (21) | — | skim | `gfx_init`'s helpers (`0x37BCD8`, `0x37C0B0`, `0x37C260`) and the texture methods: `+0x164` begin loading, `+0x174` load by name, `+0x184` (`unpack`), `+0x194` free, `+0x1A4` render target, `+0x1AC`, `+0x1DC`–`+0x1EC` the transition's screen capture, `+0x3C4`, `+0x3CC`. |
+| `0x37D340`–`0x37D478` (3) | — | skim | vtable `+0x1BC` (the shadow's), `+0x1C4`, `+0x1CC` (from `hud_setup`). |
+| `0x37D728`, `0x37D860` | — | skim | vtable `+0x2DC`, `+0x2E4`: points to the screen for the sun, the glows, the halos and the billboards. |
+| `0x37FEC0` | — | skim | vtable `+0x30C` (script objects, the crowd); not read. |
+| `0x380E50`, `0x381230` | — | skim | vtable `+0x2AC`, `+0x2B4`: the snow boxes' flakes. |
+| `0x381610`, `0x383560` | — | skim | vtable `+0x24C`: a grid mesh drawn (11 callers: the avalanche, the WorldPainter's debug view, …); its 5000-byte worker. |
+| `0x381A50`, `0x381CB0` | — | skim | vtable `+0x25C` (from script objects); `+0x2BC` (no callers). |
+| `0x3832C0`, `0x383358` | — | skim | Not read (`0x3832C0` has no callers). |
+| `0x3848E8`–`0x384BF8` (5) | — | skim | The grid mesh draw's helpers. |
+| `0x384C88`–`0x385C78` (14) | — | skim | `cPS2GridMesh` (`GridMeshMem`, vtable `0x492B78`): constructor, destructor, methods, its draw through `model_vu_header` (`0x385760`, kind 3). |
+| `0x386138` | — | skim | Destroys a linked list of objects (vtable `+0xC`, 3); no callers. |
+| `0x386190` | `gfx_apply_view_settings` | read | vtable `+0x39C`: the fog, tint and glow globals into a view's settings. |
+| `0x3861D8` | `gfx_add_view` | read | vtable `+0x3A4`: a view's projection and rectangle; the view count. |
+| `0x386230` | `gfx_set_after_frame` | read | vtable `+0x3AC`: the after-frame callback. |
+| `0x386840`–`0x388130` (7) | — | skim | vtable `+0x3B4`; the trails' draw (`+0x2CC`, `0x3869C8`, and its helpers) and the wake's (`+0x2D4`, `0x387F08`, `0x388130`). |
+| `0x388540` | — | skim | vtable `+0x1D4`: a texel sampler (`fx_patch_colour_sample`). |
+| `0x38A900`, `0x38A960` | — | skim | Frees the irradiance arrays; `LightMan`'s base (stores `[gp+0x2B1C]`). |
+| `0x38AA00`, `0x38AC48`, `0x38ACA8` | — | skim | The Bézier manager's destructor and cache freeing; a method (`0x373510`). |
+| `0x38C0E0` | — | skim | Draws through vtable `+0x24C` (no callers): a debug view. |
+| `0x38D188`, `0x38D1B0` | — | skim | From `bezier_man_init`; frees a cache. |
+| `0x38DD50`–`0x38E8E0` (9) | — | skim | More 2D shapes for the UI (textured and rotated quads) through `gfx_draw_strip`. |
+| `0x38E9C8`, `0x38EDF8` | — | skim | The `Plants` toggle (probably): a swaying matrix at `0x504780` from sines of the clock (constants `[gp+0x1370]`–`[gp+0x1394]`); instances with `+0x92` bit 0 drawn through it (vtable `+0x2F4`). |
+| `0x38EE50`, `0x38F048`–`0x38F0E8` (3), `0x38F1F8`–`0x38F300` (5) | — | skim | The packet stack (`[gp+0x139C]`): reset, push, pop, copy. |
+| `0x38F348`, `0x38F350` | — | skim | A toggle's stub and draw (the WorldPainter's debug view, `0x2BB3E0`). |
+| `0x38F370`–`0x38FCE8` (6) | — | skim | Pixel swizzles between 32-bit and 8- or 4-bit layouts (tables `0x44B5E0`–`0x44BD60`), for `TempTex`. |
+| `0x390EB0`–`0x391048` (4) | — | skim | VU0: its microcode sent (from `gfx_init`); a 16-qword call (`VCALLMSR`) and its results read back (from `0x3276C8`). |
+| `0x391058` | — | skim | No callers; not read. |
+| `0x391138`, `0x391210`, `0x391538` | — | skim | Load a font (the modes' loads), free one, free its textures. |
+| `0x391798`, `0x391F80`, `0x3921D0` | — | skim | Formatted text (`vsprintf`, then `0x391800`); text helpers for the HUD and the front end. |
+| `0x3924D0`–`0x3927B0` (7) | — | skim | Text helpers: draw or measure centred or localised strings (`0x318EE8`), glyph widths. |
+| `0x392B58` | — | skim | An empty variadic print. |
+| `0x393AF8`–`0x393F10` (15) | — | skim | The base class's stubs and small methods (vtable `0x4932C0`): store two ints as floats (`+0x64`), read them back (`+0x6C`, `+0x74`), empty slots. |
+| `0x3ABB98` | `world_model_link_mscal` | read | (streaming area) A model's mesh chains relocated, `MSCAL 1102`/`1113` written into each packet's last VIF word, snippets spliced for flagged meshes. |
+| `0x3535D8` | `skybox_draw` | read | (script-objects area) The sky instance at the camera on layer 0, no Z (above). |
