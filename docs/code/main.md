@@ -85,7 +85,7 @@ Its vtable: `+0x0C` destroy `0x243710`, `+0x14` load `0x22EBB8`, `+0x1C` leave `
    - group 1's second pass (`0x354AF0`, unless flag 2);
    - **the riders**: the riders' manager at `+0x0C` (its vtable at `+0xCC`), `+0x1C`: `riders_tick` (below);
    - group 2 (unless flag 0x10) and 3 (unless flag 4);
-   - the scripts (`0x308F98` on `+0x30`), the crowds (`crowd_tick` on `+0x38`, `0x343B90` on `+0x3C`), the multi-particles (`0x3576C0` on `+0x40`);
+   - the scripts (`0x308F98` on `+0x30`), the crowds (`crowd_tick` on `+0x38`; `0x343B90` on `+0x3C`, the 3D crowd manager, always empty: no script makes 3D crowds, [scripts.md](scripts.md)), the multi-particles (`0x3576C0` on `+0x40`);
    - objects made this tick join group 1 (`0x354760`).
    Group 4 runs always.
 6. For each player, `0x2B7570` (the world triggers for its view).

@@ -60,9 +60,9 @@ The executable is linked a module at a time, so subsystems lie in runs of addres
 | `0x317000`–`0x31C000` | system | memory (the allocator `0x317A98`), random numbers (`rand`, `0x317538`), module loading |
 | `0x31C000`–`0x320000` | splines | cubic splines (`cCSICubicSpline`) |
 | `0x320000`–`0x328000` | input-config | the input map and its parser (`DATA/CONFIG/INPUT.MAP`), a text parser |
-| `0x328000`–`0x340000` | collision | sphere trees, the world's segment and sphere queries ([physics.md](physics.md), [world.md](world.md)) |
-| `0x340000`–`0x364000` | script-objects | the script objects: DeadNode, flex bridges, rails, fences, modifiers ([scripts.md](scripts.md)) |
-| `0x364000`–`0x380000` | render | textures, matrices, emitters, the graphics manager, VIF buffers, grid meshes |
+| `0x328000`–`0x340E30` | collision | sphere trees, the world's segment and sphere queries ([physics.md](physics.md), [world.md](world.md)) |
+| `0x340E30`–`0x3618F8` | script-objects | the script objects: DeadNode, flex bridges, rails, fences, modifiers ([scripts.md](scripts.md)) |
+| `0x3618F8`–`0x380000` | render | textures, matrices, emitters, the graphics manager, VIF buffers, grid meshes |
 | `0x380000`–`0x394000` | render-world | the terrain's grid meshes and Bézier patches (`PS2BezierMan`, `irr.dat`), lights, fonts |
 | `0x394000`–`0x3A4000` | ui | the UI framework: screens, animation, fonts, list boxes, text |
 | `0x3A4000`–`0x3B0000` | streaming | the world cache, the stream manager, hull pages, world script files, video buffers |
@@ -78,40 +78,40 @@ The executable is linked a module at a time, so subsystems lie in runs of addres
 | Status | Functions |
 |---|---|
 | library | 1982 |
-| mentioned | 413 |
-| read | 1652 |
-| skim | 1517 |
+| mentioned | 353 |
+| read | 1793 |
+| skim | 2319 |
 | to read | 2 |
-| unread | 7572 |
+| unread | 6689 |
 
 | Area | From | Functions | Read or skimmed | Mentioned |
 |---|---|---|---|---|
-| riding | `0x100008` | 666 | 291 | 52 |
+| riding | `0x100008` | 666 | 295 | 59 |
 | backend | `0x140680` | 640 | 640 | 0 |
 | camera | `0x15c9a0` | 407 | 396 | 1 |
 | world-setup | `0x1797c8` | 66 | 0 | 4 |
-| ui-screens | `0x180010` | 2055 | 0 | 17 |
+| ui-screens | `0x180010` | 2055 | 0 | 19 |
 | ui-screens2 | `0x200260` | 203 | 0 | 9 |
 | luno | `0x220108` | 167 | 35 | 9 |
-| gameflow | `0x22c068` | 268 | 19 | 30 |
+| gameflow | `0x22c068` | 268 | 19 | 32 |
 | saves | `0x23c1b0` | 254 | 1 | 7 |
 | debug | `0x248338` | 148 | 0 | 1 |
 | network | `0x254290` | 411 | 0 | 5 |
-| paths-input | `0x268030` | 231 | 10 | 11 |
+| paths-input | `0x268030` | 231 | 10 | 12 |
 | data | `0x270020` | 552 | 161 | 7 |
-| audio | `0x2848d8` | 746 | 487 | 54 |
+| audio | `0x2848d8` | 746 | 487 | 55 |
 | worldpainter | `0x2b40b0` | 525 | 522 | 0 |
 | tools | `0x2c8070` | 171 | 0 | 1 |
 | slides | `0x2d00f8` | 177 | 33 | 12 |
 | effects | `0x2dc4d8` | 328 | 0 | 21 |
-| scripts | `0x2f8008` | 285 | 60 | 22 |
-| models-anim | `0x30c0b8` | 163 | 37 | 8 |
+| scripts | `0x2f8008` | 285 | 285 | 0 |
+| models-anim | `0x30c0b8` | 163 | 42 | 8 |
 | system | `0x317030` | 154 | 13 | 13 |
 | splines | `0x31ce30` | 67 | 6 | 1 |
 | input-config | `0x320000` | 113 | 10 | 7 |
-| collision | `0x328128` | 121 | 23 | 13 |
-| script-objects | `0x340438` | 829 | 120 | 52 |
-| render | `0x364080` | 235 | 50 | 7 |
+| collision | `0x328128` | 132 | 34 | 14 |
+| script-objects | `0x340e30` | 789 | 789 | 0 |
+| render | `0x3618f8` | 264 | 79 | 7 |
 | render-world | `0x380058` | 196 | 45 | 9 |
 | ui | `0x394108` | 354 | 19 | 2 |
 | streaming | `0x3a42f8` | 325 | 4 | 12 |

@@ -97,7 +97,7 @@ One 60 Hz step on the ground, in order:
 - **2, placed by `rider_respawn_at`** (`0x1234D0`, a rider vtable method; resets go through state 9 instead, [rider.md](rider.md)) (`gate_respawn_wait`, `0x12C0C0`): anim 1 (clip 33, looping) until the stick goes forward, then anim 2 (clip 34, 53 frames) and sub-state 3.
 - **3** (`gate_respawn_push`, `0x12C130`): the crouch aims at 1; past the middle of anim 2 while frozen, the velocity becomes the forward × 555.6 and physics mode 0; when anim 2 has gone (its end crossfades to riding), the riding state.
 
-The port (`board::Gate`): the race rocks the riders at the gate during the countdown (the AI's stick at rest), and starts them together; sub-states 2 and 3 (`Board::respawn`) are kept for `rider_respawn_at`, which nothing in a race calls (resets go through state 9, [rider.md](rider.md)); the AI's stick at the gate is its own (`0x10B790`, [ai.md](ai.md)). Anim 6 is drawn as the riding blend.
+The port (`board::Gate`): the race rocks the riders at the gate during the countdown (the AI's stick at rest), and starts them together; sub-states 2 and 3 (`Board::respawn`) are kept for `rider_respawn_at`, which the world scripts' native 64 calls ([scripts.md](scripts.md); the race's own resets go through state 9, [rider.md](rider.md)); the AI's stick at the gate is its own (`0x10B790`, [ai.md](ai.md)). Anim 6 is drawn as the riding blend.
 
 ## Functions
 
