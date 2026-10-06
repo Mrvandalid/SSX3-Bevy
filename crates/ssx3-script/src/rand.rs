@@ -2,6 +2,8 @@
 //! `docs/code/system.md`, *Random numbers*): one generator for everything
 //! that decides play (crashes and knocks, the AI's choices, rail glances,
 //! anim variants, the scripts' `native_random`), never re-seeded after boot.
+//! The riding code keeps it in its race and lends it to the scripts
+//! (`Runtime::rand`).
 //! The camera's shake, the crowd and other show draw from a second
 //! generator seeded from the console's clock, which the port doesn't
 //! reproduce.

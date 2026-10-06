@@ -107,6 +107,8 @@ fn run_race(world: &mut collide::CollisionWorld, scripts: &mut ssx3_ride::script
     use ssx3_ride::race::Race;
     let started = std::time::Instant::now();
     let mut race = Race::new(world, course, Tuning::default(), 6, false, 3.0);
+    // The game's random numbers go on from where the start scripts left them.
+    race.rand = scripts.rand;
     race.anims = anims.map(std::sync::Arc::new);
     // The game's riders (the player's Zoe and its five AI), and the event's
     // rival, who punches.
@@ -116,21 +118,25 @@ fn run_race(world: &mut collide::CollisionWorld, scripts: &mut ssx3_ride::script
     }
     race.rival_character = ssx3_ride::rivals::course_code(world, location).map(|c| ssx3_ride::rivals::event_rival(&c, 4));
     let mut wipeouts = [0; 6];
-    scripts.fire("StartlightBegin");
+    // The scripts draw from the race's random numbers (`native_random`).
+    scripts.with_rand(&mut race.rand, |s| s.fire("StartlightBegin"));
     while !race.over() && race.clock < max_time {
         let ev = race.step(world, &ssx3_ride::board::Input::default(), &ssx3_ride::trick::TrickInput::default());
-        if ev.started {
-            scripts.fire("StartgateOpen");
-        }
-        for (k, src, touch) in &ev.touches {
-            scripts.touch_with(*src, *k, false, *touch);
-        }
+        scripts.with_rand(&mut race.rand, |s| {
+            if ev.started {
+                s.fire("StartgateOpen");
+            }
+            for (k, src, touch) in &ev.touches {
+                s.touch_with(*src, *k, false, *touch);
+            }
+        });
         scripts.apply_effects(&mut race);
         // The riders' weight on the scripts' rails, then activation around
         // rider 0, as around the player.
         scripts.rail_weights(world, race.racers.iter().filter_map(|r| r.board.rail.map(|g| (g.rail, g.s))));
         let riders: Vec<glam::Vec3> = race.racers.iter().map(|r| r.board.pos).collect();
-        scripts.step_riders(&[race.racers[0].board.pos], &riders, Some(world));
+        let you = race.racers[0].board.pos;
+        scripts.with_rand(&mut race.rand, |s| s.step_riders(&[you], &riders, Some(world)));
         for (k, landing) in ev.landings {
             wipeouts[k] += usize::from(landing == ssx3_ride::trick::Landing::Wipeout);
         }

@@ -5,6 +5,7 @@
 pub mod crowd;
 pub mod flag;
 pub mod particle;
+pub mod rand;
 pub mod roller;
 pub mod slide;
 pub mod vm;

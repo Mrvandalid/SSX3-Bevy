@@ -411,14 +411,23 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, scripts: Option<ResMut
     // The race's events to the course's scripts: the start lights as the
     // countdown begins (`0x2349A8`), the gates opening at the go (`0x234B40`).
     let mut scripts = scripts;
-    let mut fire = |name: &str| {
-        if let Some(rt) = scripts.as_mut().and_then(|s| s.scripts.runtimes.get_mut(&ride.location)) {
+    // The scripts draw from the race's random numbers (`native_random`).
+    let location = ride.location;
+    let fire = |scripts: &mut Option<ResMut<crate::world::WorldScripts>>, rand: &mut ssx3_ride::rand::Rand, name: &str| {
+        if let Some(rt) = scripts.as_mut().and_then(|s| s.scripts.runtimes.get_mut(&location)) {
+            rt.rand = *rand;
             rt.fire(name);
+            *rand = rt.rand;
         }
     };
     if !*lights {
         *lights = true;
-        fire("StartlightBegin");
+        // The game's random numbers go on from where the start scripts
+        // left them.
+        if let Some(s) = scripts.as_ref() {
+            ride.race.rand = s.scripts.rand;
+        }
+        fire(&mut scripts, &mut ride.race.rand, "StartlightBegin");
     }
     ride.prev = ride.race.racers.iter().map(|r| r.board.clone()).collect();
     ride.race.autopilot = ride.auto;
@@ -444,21 +453,25 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, scripts: Option<ResMut
     };
     let ev = ride.race.step(&ride.world, &input, &tricks);
     if ev.started {
-        fire("StartgateOpen");
+        fire(&mut scripts, &mut ride.race.rand, "StartgateOpen");
     }
     // What the riders touched raises its event 2; then the scripts' tick,
     // activation around your rider, with what they hide taken out of the
     // collision (`docs/code/scripts.md`, *Contact*).
     if let Some(s) = scripts.as_mut() {
-        for (k, src, touch) in &ev.touches {
-            let player = matches!(ride.race.racers[*k].control, ssx3_ride::race::Control::Player) || (*k == 0 && ride.auto);
-            s.scripts.touch_with(*src, *k, player, *touch);
-        }
+        let players: Vec<bool> = ev.touches.iter().map(|(k, _, _)| matches!(ride.race.racers[*k].control, ssx3_ride::race::Control::Player) || (*k == 0 && ride.auto)).collect();
+        s.scripts.with_rand(&mut ride.race.rand, |sc| {
+            for ((k, src, touch), player) in ev.touches.iter().zip(&players) {
+                sc.touch_with(*src, *k, *player, *touch);
+            }
+        });
         s.scripts.apply_effects(&mut ride.race);
         s.scripts.apply_boosts(&ride.world, ride.race.racers.iter_mut().map(|r| &mut r.board));
         s.scripts.rail_weights(&ride.world, ride.race.racers.iter().filter_map(|r| r.board.rail.map(|g| (g.rail, g.s))));
         let riders: Vec<_> = ride.race.racers.iter().map(|r| r.board.pos).collect();
-        s.scripts.step_riders(&[ride.race.racers[0].board.pos], &riders, Some(&mut ride.world));
+        let you = ride.race.racers[0].board.pos;
+        let world = &mut ride.world;
+        s.scripts.with_rand(&mut ride.race.rand, |sc| sc.step_riders(&[you], &riders, Some(world)));
     }
     let placed = ev.reset.contains(&0) || ev.placed.contains(&0);
     if placed

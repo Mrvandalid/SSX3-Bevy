@@ -28,6 +28,9 @@ pub struct Scripts {
     /// object moves (their rollers).
     boxed: HashSet<ObjectId>,
     rolling: HashSet<ObjectId>,
+    /// The game's random numbers as the scripts draw them, handed to each
+    /// runtime for its call ([`Scripts::with_rand`] lends the race's).
+    pub rand: crate::rand::Rand,
 }
 
 impl Scripts {
@@ -38,17 +41,30 @@ impl Scripts {
 
     /// [`Scripts::new`] in a game mode (`Runtime::modes`; a race is 0, 1, 0).
     pub fn new_in(w: &World, keep: impl Fn(u8) -> bool, modes: [i32; 3]) -> Self {
-        let runtimes = w.scripts.iter().filter(|(l, _)| keep(*l)).filter_map(|(l, _)| Some((*l, Runtime::from_world_in(w, *l, modes)?))).collect();
-        Scripts { runtimes, off: HashSet::new(), posed: HashSet::new(), rails_off: HashSet::new(), rail_owners: HashMap::new(), boxed: HashSet::new(), rolling: HashSet::new() }
+        // One generator through every location's start scripts.
+        let mut rand = crate::rand::Rand::default();
+        let runtimes = w.scripts.iter().filter(|(l, _)| keep(*l)).filter_map(|(l, _)| Some((*l, Runtime::from_world_with(w, *l, modes, &mut rand)?))).collect();
+        Scripts { runtimes, off: HashSet::new(), posed: HashSet::new(), rails_off: HashSet::new(), rail_owners: HashMap::new(), boxed: HashSet::new(), rolling: HashSet::new(), rand }
     }
 
     /// A tick: activation near `players` and the objects; then, given the
     /// collision world, what the scripts turned off or back on.
     pub fn step(&mut self, players: &[Vec3], world: Option<&mut CollisionWorld>) {
         for rt in self.runtimes.values_mut() {
+            rt.rand = self.rand;
             rt.step(players);
+            self.rand = rt.rand;
         }
         self.after_step(world);
+    }
+
+    /// Runs `f` with the scripts drawing from `rand` (the race's: one
+    /// generator for both, as the game has).
+    pub fn with_rand<R>(&mut self, rand: &mut crate::rand::Rand, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.rand = *rand;
+        let r = f(self);
+        *rand = self.rand;
+        r
     }
 
     /// The knocked crash bags' tick against the slope, then the sync.
@@ -81,7 +97,9 @@ impl Scripts {
     pub fn step_riders(&mut self, players: &[Vec3], riders: &[Vec3], world: Option<&mut CollisionWorld>) {
         for rt in self.runtimes.values_mut() {
             rt.riders = riders.to_vec();
+            rt.rand = self.rand;
             rt.step(players);
+            self.rand = rt.rand;
         }
         self.after_step(world);
     }
@@ -174,7 +192,9 @@ impl Scripts {
     /// race's `StartlightBegin` and `StartgateOpen`).
     pub fn fire(&mut self, name: &str) {
         for rt in self.runtimes.values_mut() {
+            rt.rand = self.rand;
             rt.fire(name);
+            self.rand = rt.rand;
         }
     }
 
@@ -250,7 +270,9 @@ impl Scripts {
     /// [`Scripts::touch_by`] with what the touch carries ([`touch_record`]).
     pub fn touch_with(&mut self, source: Source, rider: usize, player: bool, touch: Touch) {
         if let Some(rt) = self.runtimes.get_mut(&source.instance.0) {
+            rt.rand = self.rand;
             rt.touch_with(source.instance.1, rider, player, touch);
+            self.rand = rt.rand;
         }
     }
 }

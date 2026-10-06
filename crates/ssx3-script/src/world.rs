@@ -852,7 +852,9 @@ pub struct Runtime {
     /// The game mode bytes the mode tests read (`0x535610`–`0x535612`):
     /// 0, 1, 0 in a race (the race snapshots).
     pub modes: [i32; 3],
-    rng: u32,
+    /// The game's random numbers (`rand`), which `native_random` draws
+    /// from (`rand_range`): the race's, lent for each call.
+    pub rand: crate::rand::Rand,
 }
 
 /// The mode tests' tables (natives 43, 42, 108: `0x4461F8`, `0x4461E8`,
@@ -877,6 +879,12 @@ impl Runtime {
     /// [`Runtime::from_world`] in a game mode (the mode bytes the start
     /// scripts already read: the challenge group goes in a race).
     pub fn from_world_in(w: &World, location: u8, modes: [i32; 3]) -> Option<Self> {
+        Self::from_world_with(w, location, modes, &mut crate::rand::Rand::default())
+    }
+
+    /// [`Runtime::from_world_in`], its start scripts drawing from `rand`
+    /// (the game's one generator).
+    pub fn from_world_with(w: &World, location: u8, modes: [i32; 3], rand: &mut crate::rand::Rand) -> Option<Self> {
         let scripts = w.scripts.iter().find(|(l, _)| *l == location)?.1.clone();
         let splines = w.splines.iter().filter(|(l, _, _)| *l == location).map(|(_, rid, s)| (*rid, s.clone())).collect();
         let instances = instance_infos(w, location);
@@ -891,7 +899,9 @@ impl Runtime {
         rt.slides = crate::slide::Slides::new(w.avalanche.get(&location).cloned().unwrap_or_default());
         rt.anim_models = anim_models;
         rt.modes = modes;
+        rt.rand = *rand;
         rt.start();
+        *rand = rt.rand;
         Some(rt)
     }
 
@@ -943,7 +953,7 @@ impl Runtime {
             objects: HashMap::new(),
             unported: HashMap::new(),
             modes: [0, 1, 0],
-            rng: 0x1234_5678,
+            rand: crate::rand::Rand::default(),
         }
     }
 
@@ -1451,11 +1461,9 @@ impl Runtime {
         }
     }
 
+    /// `native_random` (`0x3032C0`): `rand_range(lo, hi)`.
     fn random(&mut self, lo: f32, hi: f32) -> f32 {
-        self.rng ^= self.rng << 13;
-        self.rng ^= self.rng >> 17;
-        self.rng ^= self.rng << 5;
-        lo + (self.rng as f32 / u32::MAX as f32) * (hi - lo)
+        self.rand.range(lo, hi)
     }
 }
 

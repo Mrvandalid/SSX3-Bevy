@@ -149,20 +149,23 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
         Some((pos, dir)) => Board::spawn_below(world, pos, dir, 50.0),
         None => place(world, &pilot.line, 0.0, 0.0),
     };
+    // The game's random numbers, which the scripts draw from too, going on
+    // from where their start left them.
+    let mut rand = scripts.as_deref().map_or_else(crate::rand::Rand::default, |s| s.rand);
     // Three seconds at the gate, then the start; the race's events to the
     // scripts (`docs/code/race.md`).
     if let Some(s) = scripts.as_deref_mut() {
-        s.fire("StartlightBegin");
+        s.with_rand(&mut rand, |s| s.fire("StartlightBegin"));
     }
     for _ in 0..180 {
         board.gate_wait(0.0, DT);
         if let Some(s) = scripts.as_deref_mut() {
-            s.step(&[board.pos], Some(world));
+            s.with_rand(&mut rand, |s| s.step(&[board.pos], Some(world)));
         }
     }
     board.start();
     if let Some(s) = scripts.as_deref_mut() {
-        s.fire("StartgateOpen");
+        s.with_rand(&mut rand, |s| s.fire("StartgateOpen"));
     }
     let ai = course.ai;
     let mut brain = Brain::new(&ai, &board, 0);
@@ -187,7 +190,6 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
     // A reset the scripts asked for this step.
     let mut script_reset = false;
     // The game's random numbers ([`crate::rand`]).
-    let mut rand = crate::rand::Rand::default();
     let (mut anim, mut tricks) = (crate::anim::Anim::default(), crate::trick::Tricks::default());
     while r.time < max_time {
         pilot.input(&board);
@@ -214,7 +216,8 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
         }
         if let Some(s) = scripts.as_deref_mut() {
             if let Some((src, c)) = touch {
-                s.touch_with(src, 0, true, crate::scripted::touch_record(&board, &c));
+                let record = crate::scripted::touch_record(&board, &c);
+                s.with_rand(&mut rand, |s| s.touch_with(src, 0, true, record));
             }
             for (k, e) in s.take_effects() {
                 use ssx3_script::world::RiderEffect;
@@ -229,7 +232,8 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
             }
             s.apply_boosts(world, std::iter::once(&mut board));
             s.rail_weights(world, board.rail.map(|g| (g.rail, g.s)));
-            s.step_riders(&[board.pos], &[board.pos], Some(world));
+            let at = board.pos;
+            s.with_rand(&mut rand, |s| s.step_riders(&[at], &[at], Some(world)));
         }
         if let Some(lib) = anims {
             crate::anim::choose(&mut anim, &board, &mut tricks, r.time);

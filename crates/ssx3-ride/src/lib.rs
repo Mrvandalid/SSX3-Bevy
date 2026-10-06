@@ -16,7 +16,8 @@ pub mod object;
 pub mod pose;
 pub mod press;
 pub mod race;
-pub mod rand;
+/// The game's random numbers, shared with the scripts (`native_random`).
+pub use ssx3_script::rand;
 pub mod rail;
 pub mod reaction;
 pub mod rivals;
