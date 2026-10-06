@@ -10,7 +10,6 @@ Add an entry with any new stand-in, and delete it with the change that removes i
 |---|---|---|---|
 | Trick modifiers | Not scored | STALLED, OFF-AXIS, INVERTED, LATE SPIN and LATE FLIP score 500 points a second per unit, for human riders only (`0x117FE0`, `docs/code/tricks.md`) | Port them |
 | The AI's path choice | The geometric score | The highest preference score: lanes, speed classes, crowding, the revenge target and noise (`ai_choose_path`, `0x10D410`; `docs/code/ai.md`) | Port the preference score |
-| The AI's rubber band | The skill presets' distances | Reset to ±50,000 cm every 6 ticks, so the presets' values never hold (`docs/code/ai.md`) | Follow the game |
 | Where the finish is | At the line's end (the last piece's distance to the finish) | A type-1 event on the track path (`docs/code/race.md`) | Check on the disc, then follow the game |
 | The landing search past 60 s | Searches terrain too | Meets objects only, never terrain (`0x337388`, `docs/code/physics.md`) | Follow the game |
 | Bumps between riders | To check against the port | The first touching pair of spheres wins, not the deepest, and masks are ignored (`0x329A60`, `docs/code/world.md`) | Check `rivals`, then follow the game |
