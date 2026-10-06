@@ -278,16 +278,22 @@ impl Rider {
     }
 
     /// The game's pose on the board after the clip (`rider_pose`): tilts the
-    /// rider by `lean` about the board's root bone (`rider_lean`), aligns the
-    /// board to the ground with weight `align`, and holds the feet to it with
-    /// the leg IK. Returns the tilt, a model-space matrix applied under the
+    /// rider by `pitch` (30° a unit about X) then `lean` (45° about Y) about
+    /// the board root's local translation in the root's frame (mirrored in
+    /// the model's when it's `turned` round), then by the handplant's tilt
+    /// `stand` (45° about X) about the root (`rider_lean`); aligns the board
+    /// to the ground with weight `align`, and holds the feet to it with the
+    /// leg IK. Returns the tilt, a model-space matrix applied under the
     /// root; the sideways shift that goes with it is world space, left to the caller.
-    pub fn pose_on_board(&self, board: &mut BoardPose, lean: f32, align: f32, ik: bool, locals: &mut Query<&mut Transform>) -> Mat4 {
+    #[allow(clippy::too_many_arguments)]
+    pub fn pose_on_board(&self, board: &mut BoardPose, lean: f32, pitch: f32, stand: f32, turned: bool, align: f32, ik: bool, locals: &mut Query<&mut Transform>) -> Mat4 {
         let p = board.root.0;
-        let r = Quat::from_rotation_y(lean * LEAN_DEGREES.to_radians());
-        let tilt = Mat4::from_translation(p) * Mat4::from_quat(r) * Mat4::from_translation(-p);
+        let pivot = if turned { Vec3::new(-p.x, -p.y, p.z) } else { p };
+        let r = Quat::from_rotation_x(pitch * 30f32.to_radians()) * Quat::from_rotation_y(lean * LEAN_DEGREES.to_radians());
+        let s = Quat::from_rotation_x(stand * LEAN_DEGREES.to_radians());
+        let tilt = Mat4::from_translation(pivot) * Mat4::from_quat(r) * Mat4::from_translation(-pivot) * Mat4::from_quat(s);
         // The ground normal, in the tilted model space.
-        board.align_to(r.inverse() * Vec3::Z, align);
+        board.align_to((r * s).inverse() * Vec3::Z, align);
         if ik {
             self.plant_feet(board, locals);
         }

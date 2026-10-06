@@ -236,6 +236,14 @@ pub struct Board {
     /// The grind anim's blend (`Rider+0x238`, −1 to 1): it follows the
     /// board's offset from the rail.
     pub grind_lean: Smoothed,
+    /// The rider's pitch (`Rider+0x208`, lean a: 30° a unit about the
+    /// side, `rider_lean`): back on powder by the speed (ground step 14),
+    /// else 0; and the board's ground-alignment weight (`+0x2BC`, ground
+    /// step 15: 1 riding, 0 in powder, landings, a flourish, the skate and
+    /// the gate's push off). Leaving the ground both ease to 0 at 0.05 a
+    /// tick (`ground_leave`); `rider_place` clears them.
+    pub pitch: Smoothed,
+    pub align: Smoothed,
     /// The rail reach (`Rider+0x25C`): how far the board reaches for a rail
     /// ([`Board::in_reach`]).
     pub reach: Smoothed,
@@ -771,6 +779,8 @@ impl Board {
             crash: None,
             balance: Smoothed::default(),
             grind_lean: Smoothed::default(),
+            pitch: Smoothed::default(),
+            align: Smoothed::default(),
             // `rider_place` (`0x11D660`): the reach at 1, held.
             reach: Smoothed { value: 1.0, target: 1.0, rate: 0.0 },
             drawn: [0.0; 2],
@@ -1022,9 +1032,15 @@ impl Board {
     pub fn switch_stance(&mut self) {
         self.heading = Quat::from_axis_angle(self.normal, PI) * self.heading;
         self.switch = !self.switch;
+        // `rider_switch_stance` (`0x115168`) negates the values and aims,
+        // not the rates, of the lean, the anim lean, the pitch, the brake
+        // and the press's pivot (the press's own, [`crate::press`]).
         self.lean.value = -self.lean.value;
         self.lean.target = -self.lean.target;
         self.lean.anim = -self.lean.anim;
+        self.lean.anim_target = -self.lean.anim_target;
+        self.pitch.value = -self.pitch.value;
+        self.pitch.target = -self.pitch.target;
         self.brake.value = -self.brake.value;
         self.brake.target = -self.brake.target;
     }
@@ -1165,6 +1181,7 @@ impl Board {
         self.lean = Lean::default();
         self.crouch = Smoothed::default();
         self.brake = Smoothed::default();
+        self.pitch = Smoothed::default();
         (self.boost, self.charge, self.ground_spin, self.skate) = (0.0, 0.0, 0.0, None);
         (self.landing_clip, self.crouch_air) = (None, false);
     }
@@ -1205,6 +1222,25 @@ impl Board {
         }
         if before == crate::camera::Mode::Ground && after != crate::camera::Mode::Ground {
             self.left_ground = if self.left_ground == -1 { self.ticks - 500 } else { self.ticks };
+            self.pitch.aim(0.0, 0.05);
+            self.align.aim(0.0, 0.05);
+        } else if after == crate::camera::Mode::Ground {
+            // Ground steps 14 and 15: on powder (surfaces 2 and 3, not in a
+            // press) the pitch aims at the powder curve by the speed in km/h
+            // at 3 × the gap a second and the board isn't aligned; otherwise
+            // the pitch aims at 0 and the alignment at 1, but at 0 while a
+            // landing, a flourish, the skate or the gate's push off plays,
+            // both at 3/s.
+            let powder = matches!(self.surface, 2 | 3) && self.press == 0;
+            if powder {
+                let target = surface::PITCH_POWDER.at(self.vel.length() * 0.036);
+                self.pitch.aim(target, 3.0 * dt * (self.pitch.value - target).abs());
+            } else {
+                self.pitch.aim(0.0, 3.0 * dt);
+            }
+            let pushing = self.gate.is_some_and(|g| g.respawn.is_some_and(|r| r.is_some()));
+            let aligned = !powder && !self.landing_plays() && self.flourish.is_none() && self.skate.is_none() && !pushing;
+            self.align.aim(if aligned { 1.0 } else { 0.0 }, 3.0 * dt);
         }
         // The push off the gate enters mode 0 in the state step, before
         // the step's ground physics, and pays there.
@@ -1501,6 +1537,8 @@ impl Board {
         self.balance.step();
         self.grind_lean.step();
         self.reach.step();
+        self.pitch.step();
+        self.align.step();
         // The wobble plays out (state 3), then riding again.
         if let Some((anim, t)) = &mut self.wobble {
             *t = crate::fpu::add(*t, dt);

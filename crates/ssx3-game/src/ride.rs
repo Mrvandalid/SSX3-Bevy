@@ -636,10 +636,17 @@ fn place_visuals(
         // ground, 0.7 in the air as in the RAM snapshots); the legs reach the board by IK.
         // The lean tilts in the board's own frame; with the stance flag the
         // model is turned round inside it, so in the model's frame the lean
-        // is the other way.
-        let lean = lean.map_or(0.0, |l| if l.mirror { -l.tilt } else { l.tilt });
-        let align = if ride.race.racers[index.0].board.grounded { 1.0 } else { 0.7 };
-        let tilt = rider.pose_on_board(&mut board, lean, align, true, &mut transforms);
+        // is the other way. The tilt takes the lean and the pitch less twice
+        // the brake, and the handplant's tilt; the board's alignment weight
+        // is the board's (`Rider+0x2BC`).
+        let b = &racer.board;
+        let turned = lean.is_some_and(|l| l.mirror);
+        let sign = if turned { -1.0 } else { 1.0 };
+        let less = |v: f32| v.signum() * (v.abs() - 2.0 * b.brake.value.abs()).max(0.0);
+        let raw = lean.map_or(0.0, |l| l.tilt);
+        let lean = sign * raw;
+        let (stand, pitch) = (sign * b.stall.map_or(0.0, |s| s.tilt), sign * less(b.pitch.value));
+        let tilt = rider.pose_on_board(&mut board, sign * less(raw), pitch, stand, turned, b.align.value, true, &mut transforms);
         // The lean's sideways shift, and the body's bump absorption along
         // the model's up (`Rider+0x2C8`, `ssx3_ride::anim::Anim::body`).
         let shift = -side * (0.01 * size * crate::rider::LEAN_SHIFT * lean) + up * (0.01 * racer.anim.body);

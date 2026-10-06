@@ -650,16 +650,24 @@ impl Library {
         let rest = crate::crash::Axes::drawn(b.heading, b.up, 0.0, 0.0, 0.0);
         let turn = if b.stance() { -1.0 } else { 1.0 };
         let tilt = anim.inputs.tilt;
+        // `rider_lean`: the lean and the pitch each less twice the brake
+        // (down to 0), and the handplant's tilt; in the model's frame,
+        // turned round with the stance flag, all three turn the other way.
+        let less = |v: f32| v.signum() * (v.abs() - 2.0 * b.brake.value.abs()).max(0.0);
+        let sign = if anim.inputs.mirror { -1.0 } else { 1.0 };
         let frame = crate::pose::BodyFrame {
             side: axes.side * turn,
             forward: axes.forward * turn,
             up: axes.up,
             rest: glam::Mat3::from_cols(rest.side * turn, rest.forward * turn, rest.up),
             root: -axes.side * (crate::pose::LEAN_SHIFT * b.size() * tilt) + axes.up * anim.body,
-            lean: if anim.inputs.mirror { -tilt } else { tilt },
+            lean: sign * less(tilt),
+            pitch: sign * less(b.pitch.value),
+            stand: sign * b.stall.map_or(0.0, |s| s.tilt),
+            turned: anim.inputs.mirror,
             scale: b.size(),
             normal: b.normal,
-            align: if b.grounded { 1.0 } else { 0.7 },
+            align: b.align.value,
         };
         skeleton.body(&self.bank(), &anim.clips, &anim.inputs, &frame)
     }

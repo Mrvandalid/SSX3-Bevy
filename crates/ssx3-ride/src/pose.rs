@@ -61,6 +61,8 @@ pub const COLLIDING: usize = 2;
 /// Degrees of tilt per unit of lean, and the root's sideways shift per unit
 /// (cm, times the model's size), from `rider_lean` (`docs/code/rider.md`).
 pub const LEAN_DEGREES: f32 = 45.0;
+/// Degrees of tilt about the side per unit of pitch (`Rider+0x208`).
+pub const PITCH_DEGREES: f32 = 30.0;
 pub const LEAN_SHIFT: f32 = 45.0;
 
 /// How a bone plays a clip mirrored (`anim_blend`, `docs/code/anim.md`):
@@ -397,8 +399,16 @@ impl Skeleton {
         let bones = self.spheres?;
         let mut pose = self.anim_pose(bank, clips, inputs)?;
         let mut board = pose.board;
-        let pivot = board.root.0;
-        let tilt = Quat::from_rotation_y(f.lean * LEAN_DEGREES.to_radians());
+        // `rider_lean` (`0x11FA10`): the root turns by the pitch × 30°
+        // about X then the lean × 45° about Y, about the board root's local
+        // translation taken in the root's frame (so, turned round with the
+        // stance flag, mirrored in the model's), then by the handplant's
+        // tilt × 45° about X about the root itself.
+        let p = board.root.0;
+        let pivot = if f.turned { Vec3::new(-p.x, -p.y, p.z) } else { p };
+        let lean = Quat::from_rotation_x(f.pitch * PITCH_DEGREES.to_radians()) * Quat::from_rotation_y(f.lean * LEAN_DEGREES.to_radians());
+        let stand = Quat::from_rotation_x(f.stand * LEAN_DEGREES.to_radians());
+        let tilt = lean * stand;
         let axes = Mat3::from_cols(f.side, f.forward, f.up);
         board.align_to(tilt.inverse() * (axes.transpose() * f.normal), f.align);
         self.plant_feet(&mut pose, &board);
@@ -406,7 +416,7 @@ impl Skeleton {
         // The drawn rotation turns the frame about the hips' point.
         let h = pose.hips * f.scale;
         let root = f.root + f.rest * h - axes * h;
-        let place = |p: Vec3| root + axes * ((pivot + tilt * (p - pivot)) * f.scale);
+        let place = |p: Vec3| root + axes * ((pivot + lean * (stand * p - pivot)) * f.scale);
         let hips = (place(model[0].0), (axes * (tilt * (model[0].1 * Vec3::Y))).normalize_or_zero());
         Some((bones.map(|b| place(model[b].0)), hips, h))
     }
@@ -427,7 +437,13 @@ pub struct BodyFrame {
     /// up), which turns the frame about the hips ([`Skeleton::body`]).
     pub rest: Mat3,
     pub root: Vec3,
+    /// The lean (less twice the brake), the pitch (likewise) and the
+    /// handplant's tilt, each negated with the stance flag; and whether the
+    /// model is turned round by it.
     pub lean: f32,
+    pub pitch: f32,
+    pub stand: f32,
+    pub turned: bool,
     pub scale: f32,
     pub normal: Vec3,
     pub align: f32,

@@ -80,6 +80,9 @@ pub const KMH: f32 = 0.036;
 
 /// The heading the board aims inside its travel, in degrees per unit of
 /// lean, by speed (km/h).
+/// The pitch's aim on powder by the speed (km/h; ground step 14, the curve
+/// at `gp−0x1FC8`, built by the static constructor `0x315748`).
+pub const PITCH_POWDER: Curve = Curve([(0.0, 0.2), (40.5176, 0.805553), (50.9451, 0.356078), (120.0, 0.250163)]);
 pub const TURN_DEGREES: Curve = Curve([(0.0, 40.9596), (20.8278, 10.0), (50.0837, 10.0), (120.0, 10.0)]);
 /// The turn's gain by speed.
 pub const TURN_GAIN: Curve = Curve([(0.0, 1.06141), (20.6548, 1.1026), (68.0, 1.02288), (120.0, 1.0)]);
