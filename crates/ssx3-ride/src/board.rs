@@ -380,18 +380,20 @@ impl Predictor {
         // landing if the flight meets its front. (Taking the normal on
         // whichever side the ray met it once turned a rider skimming a steep
         // slope upside down toward a far surface's back, so that it never
-        // touched down and fell through.)
+        // touched down and fell through.) Searching again, the query meets
+        // instances only (`0x337388`), never the terrain.
         let mut hits = Vec::new();
         let way = (self.pos - start).normalize_or_zero();
         world.raycast_all(from, (to - from) / len, len, &mut hits);
-        if let Some(hit) = hits.into_iter().filter(|h| way.dot(h.outward) <= 0.8).min_by(|a, b| a.t.total_cmp(&b.t)) {
+        let again = self.status == 2;
+        if let Some(hit) = hits.into_iter().filter(|h| way.dot(h.outward) <= 0.8 && (!again || world.source(h.tri).is_some())).min_by(|a, b| a.t.total_cmp(&b.t)) {
             let normal = hit.outward;
             if d.dot(normal) < 0.0 {
                 let f = hit.t / len;
                 self.point = hit.point;
                 self.time -= steps * f / 60.0;
                 self.dir = v_start * f + self.vel * (1.0 - f);
-                (self.status, self.normal, self.surface) = if self.status == 2 { (3, Vec3::Z, 0xD) } else { (1, normal, world.tris[hit.tri as usize].surface) };
+                (self.status, self.normal, self.surface) = if again { (3, Vec3::Z, 0xD) } else { (1, normal, world.tris[hit.tri as usize].surface) };
             }
         }
     }
