@@ -12,6 +12,7 @@ pub mod collide;
 pub mod crash;
 pub mod lean;
 pub mod line;
+pub mod object;
 pub mod pose;
 pub mod press;
 pub mod race;

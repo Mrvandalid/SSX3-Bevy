@@ -72,9 +72,13 @@ pub struct Entry {
 /// How one model object of an instance collides.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Part {
-    /// A float, set (1e30) on most solid parts: the rider's query prefers a
-    /// hit on a solid part with it set (`0x104E70`).
-    pub weight: f32,
+    /// Its mass (`+0x00`), 1e30 on most solid parts: the rider's query
+    /// prefers a hit on a solid part with it set (`0x104E70`), and a solid
+    /// part without one only bumps the rider (`rider_instance_push`,
+    /// `0x1057B8`).
+    pub mass: f32,
+    /// Its bounce (`+0x04`, held to 0–1 by the push; 0 in the data seen).
+    pub bounce: f32,
     /// Bit 0 pushes the rider out (`0x1057B8`), bit 1 a rider touching it
     /// fires the instance's event 2 (`0x105398`).
     pub flags: u16,
@@ -196,11 +200,11 @@ pub fn parse(data: &[u8]) -> Result<Scripts> {
         let mut parts = Vec::with_capacity((end - offset - 0x10) / 12);
         for k in 0..(end - offset - 0x10) / 12 {
             r.seek(at + 0x10 + 12 * k)?;
-            let weight = r.f32_le()?;
-            r.u32_le()?;
+            let mass = r.f32_le()?;
+            let bounce = r.f32_le()?;
             let flags = r.u16_le()?;
             let tag = r.u16_le()?;
-            parts.push(Part { weight, flags, tag: (tag != 0xFFFF).then_some(tag) });
+            parts.push(Part { mass, bounce, flags, tag: (tag != 0xFFFF).then_some(tag) });
         }
         entries.push(Entry { kind, collision: (block != u32::MAX).then_some(((block & 0xFF) as u8, block >> 8)), parts });
     }

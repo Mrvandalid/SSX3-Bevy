@@ -227,10 +227,10 @@ mod tests {
         assert!((bag.inertia[0][0] - 7384.3).abs() < 0.1 && (bag.inertia[0][0] * bag.inverse[0][0] - 1.0).abs() < 1e-4);
         let car = &s8.entries[s8.instance_entry[1592] as usize];
         assert_eq!((car.kind, car.collision, car.parts.len()), (1, Some((8, 0x17)), 2));
-        assert_eq!((car.parts[0].flags, car.parts[0].tag, car.parts[0].weight), (Part::SOLID | Part::TOUCH, None, 1e30));
+        assert_eq!((car.parts[0].flags, car.parts[0].tag, car.parts[0].mass), (Part::SOLID | Part::TOUCH, None, 1e30));
         assert_eq!(s8.entries[s8.instance_entry[2780] as usize].collision, car.collision);
         let sign = &s8.entries[s8.instance_entry[22] as usize];
-        assert_eq!((sign.kind, sign.collision, sign.parts[0].flags, sign.parts[0].weight), (2, None, Part::TOUCH, 0.0));
+        assert_eq!((sign.kind, sign.collision, sign.parts[0].flags, sign.parts[0].mass), (2, None, Part::TOUCH, 0.0));
         assert_eq!(s8.entries.len(), 1027);
         // Its model sways: object 1 turns about x, +6.8° to −7.9° and back over 2.667 s.
         let car = &w.models[&(8, 551)];

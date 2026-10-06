@@ -104,6 +104,10 @@ pub struct Events {
     /// The hardest hit was on ground the board could land on (the game
     /// touches down on such a bank before the body meets it).
     pub wall_landable: bool,
+    /// Come down on an object in the air and bounced off its top
+    /// ([`crate::object::Push::Landed`]), at this speed (cm/s): the jump
+    /// lands and a new one starts.
+    pub object_landed: Option<f32>,
     /// A crash ended: the rider got up (or was sent back), by the recover
     /// button if true.
     pub got_up: Option<bool>,
@@ -261,6 +265,11 @@ pub struct Board {
     /// `rider_hit_wall`, `docs/code/crash.md`).
     pub last_wall: Vec3,
     pub wall_count: f32,
+    /// The object count (`Rider+0x3F4`, fading by 0.97833 a tick): pushed
+    /// out of an object in the air below 833.3 cm/s adds (2.5 − up · n) ×
+    /// max(n.z, 0.2) (`rider_instance_push`, [`crate::object`]); past 5 in
+    /// the air the rider goes back to its path.
+    pub object_count: f32,
     /// Steps taken, and the step the board last left the ground by a jump
     /// (physics mode 0; `ground_leave`, `0x13F410`, the machine's `+0x14`;
     /// none, as after a fall, counts as 500 steps ago). Coming back to the
@@ -381,12 +390,17 @@ impl Predictor {
         // whichever side the ray met it once turned a rider skimming a steep
         // slope upside down toward a far surface's back, so that it never
         // touched down and fell through.) Searching again, the query meets
-        // instances only (`0x337388`), never the terrain.
+        // instances only, tagged parts and untagged (`0x337388`), never the
+        // terrain.
         let mut hits = Vec::new();
         let way = (self.pos - start).normalize_or_zero();
-        world.raycast_all(from, (to - from) / len, len, &mut hits);
         let again = self.status == 2;
-        if let Some(hit) = hits.into_iter().filter(|h| way.dot(h.outward) <= 0.8 && (!again || world.source(h.tri).is_some())).min_by(|a, b| a.t.total_cmp(&b.t)) {
+        if again {
+            world.raycast_all_instances(from, (to - from) / len, len, &mut hits);
+        } else {
+            world.raycast_all(from, (to - from) / len, len, &mut hits);
+        }
+        if let Some(hit) = hits.into_iter().filter(|h| way.dot(h.outward) <= 0.8).min_by(|a, b| a.t.total_cmp(&b.t)) {
             let normal = hit.outward;
             if d.dot(normal) < 0.0 {
                 let f = hit.t / len;
@@ -644,6 +658,7 @@ impl Board {
             human: false,
             last_wall: Vec3::ZERO,
             wall_count: 0.0,
+            object_count: 0.0,
             ticks: 0,
             left_ground: None,
             crash: None,
@@ -766,6 +781,26 @@ impl Board {
     /// with the rider's up on N's side, its forward along the velocity at
     /// most 277.8 cm/s and along N at most 0.9, and the forward in N's plane
     /// not along D's part in it.
+    /// `rider_wall_turn` (`0x1065B0`), on the ground against a wall or an
+    /// object with normal `n`: with t = up × n (normalised) and w = up × t
+    /// (into it), the heading's angle θ from w toward t; it turns about the
+    /// up away from the wall, at most 20° a call, until |θ| reaches 110°.
+    pub fn wall_turn(&mut self, n: Vec3) {
+        let up = self.normal;
+        let t = up.cross(n).normalize_or_zero();
+        if t == Vec3::ZERO {
+            return;
+        }
+        let w = up.cross(t);
+        let theta = self.heading.dot(t).atan2(self.heading.dot(w));
+        const TURNED: f32 = 1.919_862_4;
+        const STEP: f32 = 0.349_065_9;
+        let r = if theta > 0.0 { (TURNED - theta).clamp(0.0, STEP) } else { (-TURNED - theta).clamp(-STEP, 0.0) };
+        if r != 0.0 {
+            self.heading = (Quat::from_axis_angle(up, -r) * self.heading).normalize();
+        }
+    }
+
     pub fn wall_turn_check(&self) -> bool {
         let Some((n, d, surface)) = self.predicted else { return false };
         let up = self.normal;
@@ -968,12 +1003,17 @@ impl Board {
     /// A step: while crashed, the crash state and the tumble; otherwise riding.
     /// The jump button is the recover button while down.
     pub fn step(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
-        // The checks before the physics (`rider_tick_checks`): the last
-        // wall's normal and the wall count fade; past 4.5, back to the path
-        // (kind 2, as a crash lying still).
+        // The checks before the physics (`rider_tick_checks`, `0x1210B0`):
+        // the last wall's normal, the wall count and the object count fade;
+        // past 4.5 walls, back to the path (kind 2, as a crash lying still).
+        // In the air (or tumbling in it), so too past 5 objects, or with a
+        // landing found (or given up on) more than 45 s off.
         self.last_wall *= 0.98;
         self.wall_count *= 0.956;
-        let stuck = self.wall_count > 4.5 && self.reset.is_none();
+        self.object_count *= 0.978_33;
+        let airborne = self.physics_mode() == crate::camera::Mode::Air || self.crash.is_some_and(|c| c.phase == crate::crash::Phase::Air);
+        let far = matches!(self.predictor.status, 1 | 3) && self.predictor.time_left() > 45.0;
+        let stuck = (self.wall_count > 4.5 || (airborne && (self.object_count > 5.0 || far))) && self.reset.is_none();
         let before = self.physics_mode();
         let mut ev = self.step_states(input, world, t, dt);
         ev.respawn |= stuck;

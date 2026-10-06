@@ -338,7 +338,15 @@ impl Race {
             let (left, right) = if fighting { (trick_input.grabs & (L1 | L2) != 0, trick_input.grabs & (R1 | R2) != 0) } else { (false, false) };
             crate::rivals::fight_step(&mut r.board, left, right, dt);
             let phase = r.board.finish.map(|f| f.phase);
-            let events = r.board.step(&input, world, &self.tuning, dt);
+            let mut events = r.board.step(&input, world, &self.tuning, dt);
+            // The rider's instance contact (`rider_instance_contact`, after
+            // the step): a touch for the scripts, the push out of a solid
+            // object (`crate::object`).
+            let (drawn_up, category) = (r.tricks.drawn_up(&r.board), r.tricks.body_category());
+            let (touch, push) = crate::object::contact(&mut r.board, world, &self.tuning, drawn_up, category, &mut events, &mut self.rand);
+            if let crate::object::Push::Landed(speed) = push {
+                events.object_landed = Some(speed);
+            }
             ev.steps.push((k, events));
             if events.finishing {
                 r.tricks.finish();
@@ -392,11 +400,8 @@ impl Race {
             r.slow = if b.speed() < 150.0 && r.finished.is_none() { r.slow + DT } else { 0.0 };
             r.lost = if b.pos.distance(self.course.line.at(r.progress)) > 4000.0 { r.lost + DT } else { 0.0 };
             let touched = world.touches(b.pos + b.normal * 90.0, 50.0, RESET);
-            // The rider's instance contact (`rider_instance_contact`, not
-            // while being reset).
-            if b.reset.is_none()
-                && let Some((src, c)) = world.touched(b.pos + b.normal * 90.0, 50.0)
-            {
+            // Its touch fires the part's event 2 (`rider_step_touch_and_tick`).
+            if let Some((src, c)) = touch {
                 ev.touches.push((k, src, crate::scripted::touch_record(b, &c)));
             }
             // The AI's own reset (`ai_wants_reset`).

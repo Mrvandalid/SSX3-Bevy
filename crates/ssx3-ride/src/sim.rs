@@ -197,7 +197,11 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
             input.steer = board.ai_balance();
         }
         board.line_dir = Some(pilot.line.direction(pilot.s));
-        let ev = board.step(&input, world, tuning, DT);
+        let mut ev = board.step(&input, world, tuning, DT);
+        // The instance contact (`crate::object`); no tricks here, so the air
+        // anim is a plain one and the drawn up the board's.
+        let drawn_up = if board.grounded { board.normal } else { board.up };
+        let (touch, _) = crate::object::contact(&mut board, world, tuning, drawn_up, 9, &mut ev, &mut rand);
         // Touching down upside down crashes, as the race's touchdown does
         // (`Tricks::touch_down`; no tricks here, so no flip): the board's
         // own up against the ground's normal.
@@ -206,9 +210,7 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
             board.start_crash(crate::crash::landing_anim(&axes, board.normal, board.speed(), &mut rand));
         }
         if let Some(s) = scripts.as_deref_mut() {
-            if board.reset.is_none()
-                && let Some((src, c)) = world.touched(board.pos + board.normal * 90.0, 50.0)
-            {
+            if let Some((src, c)) = touch {
                 s.touch_with(src, 0, true, crate::scripted::touch_record(&board, &c));
             }
             for (k, e) in s.take_effects() {

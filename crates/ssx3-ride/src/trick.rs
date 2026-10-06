@@ -762,6 +762,35 @@ impl Tricks {
         if events.fall_ended {
             self.air_anim = Some(AirPlay::new(air::anim::IDLE, 1.0));
         }
+        // Come down on an object (`rider_instance_push`, `crate::object`):
+        // unless its bounce anim (0x10C) is still in its first 0.2 s, the
+        // jump lands, scored without the touchdown's checks, the sequence
+        // ends (`trick_takeoff_end`) and the air state starts again
+        // (states 0xD, then 5) with anim 0x10C.
+        if events.object_landed.is_some() && !self.air_anim.is_some_and(|a| a.id == air::anim::TAKEOFF && a.time <= 0.2) {
+            let landing = self.land_tricks(board);
+            let keep = (self.prewind, self.score, self.meter, std::mem::take(&mut self.history), self.level, self.level_timer, (self.combo, self.combo_timer), (self.reaction, self.player));
+            *self = Tricks {
+                prewind: keep.0,
+                score: keep.1,
+                meter: keep.2,
+                history: keep.3,
+                level: keep.4,
+                level_timer: keep.5,
+                combo: keep.6.0,
+                combo_timer: keep.6.1,
+                reaction: keep.7.0,
+                player: keep.7.1,
+                ..Tricks::default()
+            };
+            self.switched = board.switch;
+            self.rotation = Rotation::takeoff([0.0; 2]);
+            self.air_anim = Some(AirPlay::new(air::anim::TAKEOFF, 1.0));
+            self.last = Some(landing.clone());
+            board.drawn = [0.0; 2];
+            board.grabbing = false;
+            return Some(landing);
+        }
         let takeoff = events.jumped;
         if takeoff {
             self.switched = board.switch;
@@ -1169,11 +1198,15 @@ impl Tricks {
         if board.rail.is_none() && let Some(crashed) = self.touch_down(board, into, rand) {
             return crashed;
         }
+        self.land_tricks(board)
+    }
+
+    /// `rider_land_tricks`: the jump scored; the human player's landing
+    /// reacts, by what it raised: a combo paid (kind 3; combos end only in
+    /// `trick_tick`, so never here), an Uber, else enough points.
+    fn land_tricks(&mut self, board: &Board) -> Landing {
         let ubers = self.ubers;
         let landing = self.score_jump(board, None);
-        // `rider_land_tricks`: the human player's landing reacts, by what it
-        // raised: a combo paid (kind 3; combos end only in `trick_tick`, so
-        // never here), an Uber, else enough points.
         if self.player {
             if ubers > 0 {
                 self.ask(reaction::UBER);
@@ -1184,6 +1217,19 @@ impl Tricks {
             }
         }
         landing
+    }
+
+    /// The layer-2 anim's category (`anim_current_category(…, 2)`): a
+    /// grab's (0x12 on), else the air anim's; 0 with none.
+    pub fn body_category(&self) -> u8 {
+        if self.anim.is_some() { 0x12 } else { self.air_anim.map_or(0, |a| a.category()) }
+    }
+
+    /// The drawn rider's up (the model matrix's, `Rider+0x180`): the
+    /// board's frame turned by the drawn spin and flip in the air.
+    pub fn drawn_up(&self, board: &Board) -> glam::Vec3 {
+        let [spin, flip] = if board.grounded { [0.0; 2] } else { self.rotation.drawn() };
+        Axes::drawn(board.heading, board.normal, spin, flip).up
     }
 
     /// New tricks, the human player's if `player`.

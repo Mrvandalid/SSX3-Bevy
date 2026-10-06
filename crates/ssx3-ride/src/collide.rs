@@ -35,7 +35,12 @@ pub const TOUCH: u8 = 16;
 pub const OFF: u8 = 32;
 /// Triangles the board collides with: everything but triggers, reset planes
 /// and what is off.
-const NOT_SOLID: u8 = TRIGGER | RESET | OFF;
+/// An instance part without a tag: the world's queries (instances in mode 2,
+/// `instance_query` `0x334350`) skip it, and only the rider's own contact
+/// meets it (mode 1, `rider_instance_contact`, [`CollisionWorld::instance_hits`])
+/// and the landing search again ([`CollisionWorld::raycast_all_instances`]).
+pub const OBJECT: u8 = 128;
+const NOT_SOLID: u8 = TRIGGER | RESET | OFF | OBJECT;
 /// Its instance is posed elsewhere ([`CollisionWorld::set_pose`]): left out
 /// of the grid's queries, tested where its object is now.
 const MOVED: u8 = 64;
@@ -106,6 +111,16 @@ pub struct Builder {
     trees: Vec<Tree>,
     groups: Vec<u32>,
     patches: Vec<(u32, Patch)>,
+    parts: HashMap<(ObjectId, u8), Body>,
+}
+
+/// An instance part's record as the rider's push reads it
+/// (`rider_instance_push`, `0x1057B8`): its mass (1e30 on most solid parts;
+/// 0 only bumps the rider) and its bounce (0–1).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Body {
+    pub mass: f32,
+    pub bounce: f32,
 }
 
 /// A sphere tree an instance part placed: where it was built and is now,
@@ -170,7 +185,7 @@ impl Builder {
 
     /// Bins the triangles on a grid of `cell`-sized squares (cm) in the XY plane.
     pub fn build(self, cell: f32) -> CollisionWorld {
-        let Builder { positions, normals, tris, sources, rests, trees, mut groups, patches } = self;
+        let Builder { positions, normals, tris, sources, rests, trees, mut groups, patches, parts } = self;
         groups.dedup();
         let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
         for p in &positions {
@@ -230,7 +245,7 @@ impl Builder {
         for (k, t) in trees.iter().enumerate() {
             trees_by_instance.entry(t.source.instance).or_default().push(k);
         }
-        CollisionWorld { positions, normals, tris, sources, rests, bounds, by_instance, moving: HashMap::new(), trees, trees_by_instance, groups, grid, patches, rails: Rails::default(), stalls: Rails::default() }
+        CollisionWorld { positions, normals, tris, sources, rests, bounds, by_instance, moving: HashMap::new(), trees, trees_by_instance, groups, grid, patches, parts, rails: Rails::default(), stalls: Rails::default() }
     }
 }
 
@@ -293,6 +308,8 @@ pub struct CollisionWorld {
     pub rails: Rails,
     /// The stall spots (`crate::stall`), likewise.
     pub stalls: Rails,
+    /// The untagged instance parts' records, by instance and part.
+    parts: HashMap<(ObjectId, u8), Body>,
 }
 
 /// A part of a posed instance: its triangles, from where they were built to
@@ -404,17 +421,18 @@ impl CollisionWorld {
     /// The closest hit of the ray `origin + t·dir`, `0 ≤ t ≤ max_t`; `dir` must be unit length.
     pub fn raycast(&self, origin: Vec3, dir: Vec3, max_t: f32) -> Option<Hit> {
         let mut out = Vec::new();
-        self.ray_hits(origin, dir, max_t, &mut out);
+        self.ray_hits(origin, dir, max_t, |f| f & NOT_SOLID == 0, &mut out);
         out.into_iter().min_by(|a, b| a.t.total_cmp(&b.t).then(a.tri.cmp(&b.tri)))
     }
 
     /// The solid hits of a ray, in no order: the grid's, then each posed
     /// part's (the ray taken back to where the part was built, its hits
     /// brought to where it is).
-    fn ray_hits(&self, origin: Vec3, dir: Vec3, max_t: f32, out: &mut Vec<Hit>) {
+    fn ray_hits(&self, origin: Vec3, dir: Vec3, max_t: f32, keep: impl Fn(u8) -> bool, out: &mut Vec<Hit>) {
         let end = origin + dir * max_t;
         self.grid.for_each(origin.truncate().min(end.truncate()), origin.truncate().max(end.truncate()), |i| {
-            if self.tris[i as usize].flags & (NOT_SOLID | MOVED) != 0 {
+            let f = self.tris[i as usize].flags;
+            if f & MOVED != 0 || !keep(f) {
                 return;
             }
             let [a, b, c] = self.corners(i);
@@ -430,7 +448,7 @@ impl CollisionWorld {
             }
             let (o, d) = (p.to_built.transform_point3(origin), p.to_built.transform_vector3(dir));
             for i in p.first..p.end {
-                if self.tris[i as usize].flags & NOT_SOLID != 0 {
+                if !keep(self.tris[i as usize].flags) {
                     continue;
                 }
                 let [a, b, c] = self.corners(i);
@@ -448,9 +466,25 @@ impl CollisionWorld {
     /// Every hit of the ray `origin + t·dir`, `0 ≤ t ≤ max_t`, nearest first.
     pub fn raycast_all(&self, origin: Vec3, dir: Vec3, max_t: f32, out: &mut Vec<Hit>) {
         out.clear();
-        self.ray_hits(origin, dir, max_t, out);
+        self.ray_hits(origin, dir, max_t, |f| f & NOT_SOLID == 0, out);
         out.sort_unstable_by(|a, b| a.t.total_cmp(&b.t).then(a.tri.cmp(&b.tri)));
         out.dedup_by_key(|h| h.tri);
+    }
+
+    /// [`Self::raycast_all`] against the instances alone, tagged parts and
+    /// untagged (`world_query_instances`, `0x3369F8`, in mode 3: the
+    /// landing search again, `0x337388`); the terrain not at all.
+    pub fn raycast_all_instances(&self, origin: Vec3, dir: Vec3, max_t: f32, out: &mut Vec<Hit>) {
+        out.clear();
+        self.ray_hits(origin, dir, max_t, |f| f & HULL != 0 && f & (TRIGGER | RESET | OFF) == 0, out);
+        out.sort_unstable_by(|a, b| a.t.total_cmp(&b.t).then(a.tri.cmp(&b.tri)));
+        out.dedup_by_key(|h| h.tri);
+    }
+
+    /// An untagged instance part's record ([`Body`]); none for the terrain
+    /// and tagged parts.
+    pub fn body(&self, source: Source) -> Body {
+        self.parts.get(&(source.instance, source.part)).copied().unwrap_or_default()
     }
 
     /// `hit` moved onto the curved patch its triangle stands for, as the
@@ -551,7 +585,7 @@ impl CollisionWorld {
     /// ([`TOUCH`]). With the contact (its normal toward the sphere).
     pub fn touched(&self, centre: Vec3, radius: f32) -> Option<(Source, Contact)> {
         let mut out = Vec::new();
-        self.overlap(centre, radius, |f| f & HULL != 0 && f & OFF == 0, &mut out);
+        self.overlap(centre, radius, |f| f & OBJECT != 0 && f & OFF == 0, &mut out);
         let solid = |c: &Contact| self.flags(c.tri) & TRIGGER == 0;
         let best = out.iter().max_by(|a, b| solid(a).cmp(&solid(b)).then(a.depth.total_cmp(&b.depth)))?;
         if self.flags(best.tri) & TOUCH == 0 {
@@ -672,17 +706,31 @@ impl CollisionWorld {
     /// Instance sphere trees and moving parts too. Of the hits the deepest
     /// for the human player, the shallowest for an AI rider (`0x32F388`).
     pub fn body_contact(&self, spheres: &[(Vec3, f32)], bound: (Vec3, f32), reference: Vec3, human: bool) -> Option<Contact> {
-        let mut best: Option<Contact> = None;
-        let mut keep = |c: Contact| {
-            if best.is_none_or(|b| if human { c.depth > b.depth } else { c.depth < b.depth }) {
-                best = Some(c);
-            }
-        };
+        let mut hits = Vec::new();
+        self.tree_hits(spheres, bound, reference, |f| f & NOT_SOLID == 0, &mut hits);
+        hits.into_iter().reduce(|b, c| if (human && c.depth > b.depth) || (!human && c.depth < b.depth) { c } else { b })
+    }
+
+    /// The rider's sphere tree against the untagged instance parts, every
+    /// hit (`rider_instance_contact`, `0x105398`: the query `0x32F118`
+    /// through `instance_list_query` in mode 1, up to 64), as
+    /// [`Self::body_contact`] meets them, no floor left out.
+    pub fn instance_hits(&self, spheres: &[(Vec3, f32)], bound: (Vec3, f32), out: &mut Vec<Contact>) {
+        out.clear();
+        self.tree_hits(spheres, bound, Vec3::ZERO, |f| f & OBJECT != 0 && f & OFF == 0, out);
+        out.truncate(64);
+    }
+
+    /// A sphere tree's hits on the triangles and trees `keep` takes by their
+    /// flags ([`Self::body_contact`]).
+    fn tree_hits(&self, spheres: &[(Vec3, f32)], bound: (Vec3, f32), reference: Vec3, keep_flags: impl Fn(u8) -> bool, out: &mut Vec<Contact>) {
+        let mut keep = |c: Contact| out.push(c);
         let (centre, radius) = bound;
         let r = Vec2::splat(radius);
         let mut seen = Vec::new();
         self.grid.for_each(centre.truncate() - r, centre.truncate() + r, |i| {
-            if self.tris[i as usize].flags & (NOT_SOLID | MOVED) == 0 {
+            let f = self.tris[i as usize].flags;
+            if f & MOVED == 0 && keep_flags(f) {
                 seen.push(i);
             }
         });
@@ -701,7 +749,7 @@ impl CollisionWorld {
             let local_bound = (p.to_built.transform_point3(centre), radius);
             let local_reference = p.to_built.transform_vector3(reference).normalize_or_zero();
             for i in p.first..p.end {
-                if self.tris[i as usize].flags & NOT_SOLID == 0
+                if keep_flags(self.tris[i as usize].flags)
                     && let Some(c) = tree_triangle(self.corners(i), &local, local_bound, local_reference)
                 {
                     keep(Contact { point: p.to_now.transform_point3(c.point), normal: p.to_now.transform_vector3(c.normal).normalize_or_zero(), tri: i, ..c });
@@ -709,7 +757,7 @@ impl CollisionWorld {
             }
         }
         for (k, t) in self.trees.iter().enumerate() {
-            if t.flags & NOT_SOLID != 0 || t.placed.centre().distance(centre) >= t.placed.radius() + radius {
+            if !keep_flags(t.flags) || t.placed.centre().distance(centre) >= t.placed.radius() + radius {
                 continue;
             }
             for &(c, r) in spheres {
@@ -718,7 +766,6 @@ impl CollisionWorld {
                 }
             }
         }
-        best
     }
 
     /// A triangle's contact with a sphere, if they touch.
@@ -875,10 +922,12 @@ pub fn game_matrix(m: &[[f32; 4]; 4]) -> Mat4 {
 /// (0x20 or 0x40; the port leaves moving objects' collision where the
 /// instance stands). Per model object k: kind 1 the block's j-th mesh (j
 /// counting the objects with geometry), kind 2 the object's own meshes,
-/// kind 3 the block's j-th sphere tree. A part without flag bit 0 is passed
-/// through ([`TRIGGER`]); one with bit 1 is [`TOUCH`]; parts with a tag are
-/// left out, as the rider's query skips them. `role` names a block's
-/// [`hull_role`].
+/// kind 3 the block's j-th sphere tree. A part with a tag is ground and
+/// walls as the terrain is, the tag its surface (the world's queries take
+/// only tagged parts, mode 2); one without is an [`OBJECT`], met only by the
+/// rider's contact, which pushes the rider out of it (flag bit 0; else
+/// [`TRIGGER`]) and fires touches (bit 1, [`TOUCH`]). `role` names a
+/// block's [`hull_role`].
 pub fn add_instance(b: &mut Builder, w: &World, s: &Scripts, inst: &Instance, location: u8, role: impl Fn(ObjectId) -> u8) {
     let i = inst.id.1 as usize;
     let (Some(&e), Some(&flags)) = (s.instance_entry.get(i), s.instance_flags.get(i)) else { return };
@@ -905,15 +954,17 @@ pub fn add_instance(b: &mut Builder, w: &World, s: &Scripts, inst: &Instance, lo
         let tree = block.and_then(|c| c.trees.get(j));
         j += 1;
         let Some(part) = entry.parts.get(k) else { continue };
-        if part.tag.is_some() {
-            continue;
-        }
         let mut f = HULL | role;
-        if part.flags & Part::SOLID == 0 {
-            f |= TRIGGER;
-        }
-        if part.flags & Part::TOUCH != 0 && flags & 0x2000 == 0 {
-            f |= TOUCH;
+        let surface = part.tag.unwrap_or(0);
+        if part.tag.is_none() {
+            f |= OBJECT;
+            if part.flags & Part::SOLID == 0 {
+                f |= TRIGGER;
+            }
+            if part.flags & Part::TOUCH != 0 && flags & 0x2000 == 0 {
+                f |= TOUCH;
+            }
+            b.parts.insert((inst.id, k as u8), Body { mass: part.mass, bounce: part.bounce });
         }
         let to_world = m * ssx3_script::world::object_to_model(model, k);
         let source = Source { instance: inst.id, part: k as u8, block: entry.collision.filter(|_| block.is_some()) };
@@ -936,13 +987,13 @@ pub fn add_instance(b: &mut Builder, w: &World, s: &Scripts, inst: &Instance, lo
                     let [a, b, c] = t.map(u32::from);
                     if mirrored { [a, b, c] } else { [a, c, b] }
                 });
-                b.add_mesh(&positions, None, tris, 0, location, f);
+                b.add_mesh(&positions, None, tris, surface, location, f);
             }
             None => {
                 for mesh in &obj.meshes {
                     let positions: Vec<Vec3> = mesh.positions.iter().map(|&v| to_world.transform_point3(Vec3::from(v))).collect();
                     let tris = mesh.indices.chunks_exact(3).map(|t| if mirrored { [t[0], t[2], t[1]] } else { [t[0], t[1], t[2]] });
-                    b.add_mesh(&positions, None, tris, 0, location, f);
+                    b.add_mesh(&positions, None, tris, surface, location, f);
                 }
             }
         }
@@ -1111,24 +1162,26 @@ mod tests {
         let wall = |x: f32| [Vec3::new(x, -100.0, -100.0), Vec3::new(x, 100.0, -100.0), Vec3::new(x, 0.0, 400.0)];
         let tree = (8, 5);
         b.source(Source { instance: tree, part: 0, block: Some((8, 1)) }, Mat4::IDENTITY);
-        b.add_mesh(&wall(0.0), None, [[0, 1, 2]], 0, 0, HULL | TOUCH);
+        b.add_mesh(&wall(0.0), None, [[0, 1, 2]], 0, 0, HULL | OBJECT | TOUCH);
         b.source(Source { instance: tree, part: 1, block: Some((8, 1)) }, Mat4::IDENTITY);
-        b.add_mesh(&wall(60.0), None, [[0, 1, 2]], 0, 0, HULL | TRIGGER | TOUCH);
+        b.add_mesh(&wall(60.0), None, [[0, 1, 2]], 0, 0, HULL | OBJECT | TRIGGER | TOUCH);
         let mut w = b.build(300.0);
         let at = |x: f32| Vec3::new(x, 0.0, 100.0);
         assert_eq!(w.touched(at(90.0), 40.0).map(|s| s.0.part), Some(1));
         assert_eq!(w.touched(at(30.0), 40.0).map(|s| s.0.part), Some(0), "the solid part wins");
         assert!(w.touched(at(300.0), 40.0).is_none());
+        // Untagged parts are the rider's contact's alone, not the world's.
         let mut out = Vec::new();
         w.overlap_sphere(at(30.0), 40.0, &mut out);
-        assert_eq!(out.len(), 1, "the trunk only");
+        assert!(out.iter().all(|c| w.source(c.tri).is_none()), "objects aren't the world's");
+        w.instance_hits(&[(at(30.0), 40.0)], (at(30.0), 40.0), &mut out);
+        assert!(out.iter().any(|c| w.source(c.tri).is_some_and(|s| s.part == 0)), "{out:?}");
         w.set_off(tree, true);
         assert!(w.touched(at(30.0), 40.0).is_none());
-        w.overlap_sphere(at(30.0), 40.0, &mut out);
+        w.instance_hits(&[(at(30.0), 40.0)], (at(30.0), 40.0), &mut out);
         assert!(out.is_empty());
         w.set_off(tree, false);
-        w.overlap_sphere(at(30.0), 40.0, &mut out);
-        assert_eq!(out.len(), 1);
+        assert!(w.touched(at(30.0), 40.0).is_some());
     }
 
     /// A posed instance collides where its object is now, and no longer
