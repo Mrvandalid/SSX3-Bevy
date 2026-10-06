@@ -12,7 +12,7 @@ Built by the GameModule's load (`0x22EBB8`, at `0x22F3C8`): 0x70 bytes (`ui_engi
 | `+0x08` | the fonts (the game manager's `+0x88`; below) |
 | `+0x0C` | the input object (`OVUIInput`, 0x1C bytes, vtable `0x46CE10`): `+0x164` select a pad, `+0x16C` pad present, `+0x144`/`+0x14C` button tests, `+0x174` poll |
 | `+0x10` | the localised strings (the game manager's `+0x8C`; vtable at `+0x04`, `+0x24` looks a key's hash up, 0 if none) |
-| `+0x14` | the UI sounds (`OVUISound`, 8 bytes, `0x1A2F70`): `+0x14` plays a sound id (4 refused, 6 accepted) |
+| `+0x14` | the UI sounds (`OVUISound`, 8 bytes, `0x1A2F70`): `+0x14` plays a sound id (1 move, 2 move up or down, 3 back, 4 refused, 5 help, 6 accepted; [frontend-online.md](frontend-online.md)) |
 | `+0x18` | **the stack**: a list of states (below); `+0x34` the resident states (the HUD) |
 | `+0x50` | the anim section of the `.LUI` (`ui_anims_set`, `0x396C88`) |
 | `+0x58` | the texture table (`ui_textures_load`, below) |
