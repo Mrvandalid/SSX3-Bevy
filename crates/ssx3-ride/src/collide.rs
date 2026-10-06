@@ -663,13 +663,12 @@ impl CollisionWorld {
     /// The body's sphere tree against the world (`RiderSphereTree`, the
     /// query `0x32F118` through `0x333D98`; `docs/code/crash.md`): `spheres`
     /// (centre, radius) and the tree's `bound` (its centre the first
-    /// sphere's). Per triangle (`0x32A4F0`): skipped when its outward normal
-    /// lies within 0.8 of `reference` (the board's up in the air, the
-    /// ground's normal riding: floors aren't the body's; the patch test's
-    /// rule, `patch_segment_hit`), its normal turned toward the bound's
-    /// centre, the bound within reach; of the spheres touching it (the
-    /// centre's foot on the plane inside it, or an edge within reach), the
-    /// one least far in front, pushed out by its radius less that distance.
+    /// sphere's). Per triangle (`ridertree_triangle`, `0x329C88`; `tree_triangle`):
+    /// skipped when its front lies within 0.8 of `reference` (the board's up
+    /// in the air, the ground's normal riding: floors aren't the body's; the
+    /// patch test's rule, `patch_segment_hit`), the bound within reach; of
+    /// the spheres within reach of the plane that touch it, the one deepest
+    /// behind it, pushed out of the front.
     /// Instance sphere trees and moving parts too. Of the hits the deepest
     /// for the human player, the shallowest for an AI rider (`0x32F388`).
     pub fn body_contact(&self, spheres: &[(Vec3, f32)], bound: (Vec3, f32), reference: Vec3, human: bool) -> Option<Contact> {
@@ -764,26 +763,31 @@ fn ray_triangle(origin: Vec3, dir: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<(f
     (t >= 0.0).then_some((t, u, v))
 }
 
-/// A sphere tree against one triangle (`0x32A4F0`; see
-/// [`CollisionWorld::body_contact`]): the contact's point (the deepest
-/// sphere's centre on the plane), normal and depth; `tri` unset.
+/// A sphere tree against one triangle as the terrain's triangles and
+/// one-sided meshes take it (`ridertree_triangle`, `0x329C88`;
+/// `docs/code/world.md`; see [`CollisionWorld::body_contact`]). `n` is the
+/// triangle's front (the port winds every triangle so `(b − a) × (c − a)`
+/// is up on the snow and outward on a hull). The tree's bound must lie
+/// within its radius of the plane on either side and touch the triangle;
+/// then of the spheres within their radius of the plane, either side, that
+/// touch it, the one deepest behind the plane (the least signed distance
+/// along `n`) gives the contact: its centre's foot, the front, and depth
+/// its radius less that distance. **The push is always out of the front,**
+/// whichever side the sphere is on. (`0x32A4F0`, the two-sided test, turns
+/// the normal toward the bound's centre instead; the game uses it only when
+/// a mesh query asks.) `tri` unset.
 fn tree_triangle([a, b, c]: [Vec3; 3], spheres: &[(Vec3, f32)], (centre, radius): (Vec3, f32), reference: Vec3) -> Option<Contact> {
-    let face = (b - a).cross(c - a).normalize_or_zero();
-    if face == Vec3::ZERO || face.dot(reference) > 0.8 {
+    let n = (b - a).cross(c - a).normalize_or_zero();
+    if n == Vec3::ZERO || n.dot(reference) > 0.8 {
         return None;
     }
-    let d = face.dot(centre - a);
-    if d.abs() > radius {
-        return None;
-    }
-    let n = if d < 0.0 { -face } else { face };
-    if !touches([a, b, c], n, centre, radius) {
+    if n.dot(centre - a).abs() > radius || !touches([a, b, c], n, centre, radius) {
         return None;
     }
     let mut best: Option<(f32, f32, Vec3)> = None;
     for &(s, r) in spheres {
         let ds = n.dot(s - a);
-        if ds < r && best.is_none_or(|(bd, _, _)| ds < bd) && touches([a, b, c], n, s, r) {
+        if ds.abs() < r && best.is_none_or(|(bd, _, _)| ds < bd) && touches([a, b, c], n, s, r) {
             best = Some((ds, r, s));
         }
     }
@@ -791,14 +795,34 @@ fn tree_triangle([a, b, c]: [Vec3; 3], spheres: &[(Vec3, f32)], (centre, radius)
     Some(Contact { point: s - n * ds, normal: n, depth: r - ds, tri: 0 })
 }
 
-/// Whether a sphere touches triangle `abc` (normal `n`) as the game tests it
-/// (`0x32A4F0`): its centre's foot on the plane inside the triangle, or an
-/// edge within the radius.
+/// Whether a sphere touches triangle `abc` (front `n`) as `0x329C88` tests
+/// it: its centre's foot on the plane inside the triangle (within 0.0001 of
+/// the edges, gp−0x2DE8, in barycentric terms), or an edge reached: the
+/// centre's projection on the edge's line at or past the edge's start, its
+/// distance to the line within the radius, and the near crossing of the
+/// line and the sphere within the edge's length.
 fn touches([a, b, c]: [Vec3; 3], n: Vec3, s: Vec3, r: f32) -> bool {
+    const TOLERANCE: f32 = 0.0001;
     let q = s - n * n.dot(s - a);
-    let inside = [(a, b), (b, c), (c, a)].iter().all(|&(p0, p1)| (p1 - p0).cross(q - p0).dot(n) >= 0.0)
-        || [(a, b), (b, c), (c, a)].iter().all(|&(p0, p1)| (p1 - p0).cross(q - p0).dot(n) <= 0.0);
-    inside || [(a, b), (b, c), (c, a)].iter().any(|&(p0, p1)| closest_on_segment(s, p0, p1).distance_squared(s) <= r * r)
+    let (e0, e1, w) = (b - a, c - a, q - a);
+    let (d00, d01, d11, d20, d21) = (e0.dot(e0), e0.dot(e1), e1.dot(e1), w.dot(e0), w.dot(e1));
+    let den = d00 * d11 - d01 * d01;
+    if den != 0.0 {
+        let (v, u) = ((d11 * d20 - d01 * d21) / den, (d00 * d21 - d01 * d20) / den);
+        if v >= -TOLERANCE && u >= -TOLERANCE && u + v <= 1.0 + TOLERANCE {
+            return true;
+        }
+    }
+    [(a, b), (b, c), (c, a)].iter().any(|&(p0, p1)| {
+        let e = p1 - p0;
+        let len = e.length();
+        if len == 0.0 {
+            return false;
+        }
+        let along = (s - p0).dot(e / len);
+        let off = (s - p0).length_squared() - along * along;
+        along >= 0.0 && off <= r * r && along - (r * r - off).max(0.0).sqrt() <= len
+    })
 }
 
 /// The point of triangle `abc` closest to `p` (Ericson, *Real-Time Collision Detection* §5.1.5).
@@ -1045,6 +1069,11 @@ mod tests {
         assert!((c.depth - 15.0).abs() < 1e-3 && c.normal.z > 0.99, "{c:?}");
         let c = w.body_contact(&spheres, bound, Vec3::Y, false).unwrap();
         assert!((c.depth - 10.0).abs() < 1e-3 && c.normal.x > 0.99, "{c:?}");
+        // Behind the wall (its front is +x), still pushed out of the front:
+        // 10 cm behind with a 25 cm sphere is 35 cm deep.
+        let behind = [(Vec3::new(-10.0, 0.0, 300.0), 25.0)];
+        let c = w.body_contact(&behind, (behind[0].0, 78.0), Vec3::Z, true).unwrap();
+        assert!((c.depth - 35.0).abs() < 1e-3 && c.normal.x > 0.99, "{c:?}");
     }
 
     #[test]
