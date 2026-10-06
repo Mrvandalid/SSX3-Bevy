@@ -574,6 +574,10 @@ pub mod anim {
     pub const LANDING: u16 = 0x131;
     /// The wall turn (clip 117, `air_wall_turn`).
     pub const WALL_TURN: u16 = 0x120;
+    /// Out of a nose or tail press into the air (`press_ollie`, `press_air`;
+    /// clips 332 and 341, then the idle).
+    pub const PRESS_NOSE: u16 = 0x1B;
+    pub const PRESS_TAIL: u16 = 0x23;
 }
 
 /// An air anim's clip and frame count, its update kind, category and
@@ -604,6 +608,8 @@ fn air_clip(id: u16) -> Option<AirClip> {
     let i = |base: u16| usize::from(id - base);
     Some(match id {
         0x10C => one(96, 19, 0, 9, 0.1),
+        0x1B => one(332, 16, 0, 9, 0.23),
+        0x23 => one(341, 19, 0, 9, 0.23),
         0x10D..=0x114 => one(97 + i(0x10D), [23, 19, 13, 18, 15, 15, 15, 15][i(0x10D)], 0, 9, 0.1),
         0x11F => AirClip { clip: 115, frames: 91, kind: 12, category: 2, blend: 0.23, second: (116, 56) },
         0x120 => one(117, 10, 0, 2, 0.23),
@@ -652,7 +658,7 @@ fn octant(d: f32, ids: [u16; 8]) -> u16 {
 /// `0x4565E0`): 0x10D–0x114 → 0x121–0x128.
 fn follow_up(id: u16) -> Option<u16> {
     match id {
-        0x10C | 0x120 | 0x132..=0x139 => Some(anim::IDLE),
+        0x10C | 0x120 | 0x132..=0x139 | 0x1B | 0x23 => Some(anim::IDLE),
         0x10D..=0x114 => Some(0x121 + (id - 0x10D)),
         _ => None,
     }

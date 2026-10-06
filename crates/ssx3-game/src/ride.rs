@@ -12,7 +12,9 @@
 //! crouching to prepare a spin (left/right) or a flip (up front, down back) and
 //! keep it held in the air to turn on, or press one in the air; WASD (the
 //! stick) adjusts the rotation; Q/1/E/3 are L1/L2/R1/R2 and grab (let go
-//! before landing), and Shift in the air tweaks (an Uber with a full meter). On a gamepad the left stick steers
+//! before landing), and Shift in the air tweaks (an Uber with a full meter).
+//! I/K press the board's nose/tail and J/L pivot it (the right stick); O (R3)
+//! held and let go ollies out of a press, and Space ends one into the crouch. On a gamepad the left stick steers
 //! (forward tucks, back brakes), the D-pad does the same while cruising and
 //! does tricks while crouching and in the air (the game's control map), South jumps, West
 //! boosts and tweaks (Cross and Square on a PS2 pad, as the game's control map
@@ -339,6 +341,8 @@ fn read_input(
     let mut right = Vec2::new(key(KeyCode::KeyL) - key(KeyCode::KeyJ), key(KeyCode::KeyI) - key(KeyCode::KeyK));
     // The D-pad: tricks, and while cruising also steering (below).
     let mut dpad = Vec2::new(key(KeyCode::ArrowRight) - key(KeyCode::ArrowLeft), key(KeyCode::ArrowUp) - key(KeyCode::ArrowDown));
+    // R3 (`OllieHeld`): the ollie out of a press.
+    let mut ollie = keys.pressed(KeyCode::KeyO);
     let mut grabs = [(KeyCode::KeyQ, L1), (KeyCode::Digit1, L2), (KeyCode::KeyE, R1), (KeyCode::Digit3, R2)]
         .iter()
         .filter(|(k, _)| keys.pressed(*k))
@@ -357,6 +361,7 @@ fn read_input(
         i.jump |= p.pressed(button::SOUTH);
         i.plant |= p.pressed(button::EAST);
         i.boost |= p.pressed(button::WEST);
+        ollie |= p.pressed(button::RSTICK);
     }
     for (entity, pad, name) in &pads {
         // The Pro Controller read directly shows up here too, garbled.
@@ -390,6 +395,7 @@ fn read_input(
         i.jump |= pad.pressed(GamepadButton::South);
         i.plant |= pad.pressed(GamepadButton::East);
         i.boost |= pad.pressed(GamepadButton::West);
+        ollie |= pad.pressed(GamepadButton::RightThumb);
     }
     // The game's control map (`DATA/CONFIG/INPUT.MAP`): cruising, the D-pad
     // steers, tucks and brakes as the stick does (whichever is pushed further,
@@ -403,7 +409,7 @@ fn read_input(
     i.brake = i.brake.max((-dpad.y).max(0.0));
     input.0 = i;
     let stick = stick.clamp(Vec2::splat(-1.0), Vec2::ONE);
-    input.1 = TrickInput { spin: dpad.x, flip: dpad.y, adjust: [stick.x, stick.y], grabs, tweak: i.boost, press: [right.x.clamp(-1.0, 1.0), right.y.clamp(-1.0, 1.0)] };
+    input.1 = TrickInput { spin: dpad.x, flip: dpad.y, adjust: [stick.x, stick.y], grabs, tweak: i.boost, press: [right.x.clamp(-1.0, 1.0), right.y.clamp(-1.0, 1.0)], ollie };
 }
 
 /// Your rider back on the line where you've got to: the reset button

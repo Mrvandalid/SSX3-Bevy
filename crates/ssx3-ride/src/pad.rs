@@ -218,6 +218,7 @@ pub mod action {
     pub const SPIN: usize = 14;
     pub const FLIP: usize = 15;
     pub const JUMP_HELD: usize = 18;
+    pub const OLLIE_HELD: usize = 22;
     pub const BOOST_HELD: usize = 20;
     pub const TWEAK: usize = 21;
     pub const HANDPLANT: usize = 25;
@@ -293,6 +294,7 @@ impl InputMap {
             grabs,
             tweak: on(TWEAK),
             press: [self.value(BOARD_PIVOT, b), self.value(BOARD_PRESS, b)],
+            ollie: on(OLLIE_HELD),
         };
         (input, tricks)
     }

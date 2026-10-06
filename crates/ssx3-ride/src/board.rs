@@ -241,6 +241,14 @@ pub struct Board {
     /// go meanwhile.
     pub press: u8,
     pub press_lean: f32,
+    /// The press state's step (run before this one, `Tricks::press_input`)
+    /// asks for the ollie out (`press_ollie`: `rider_ollie` with a full
+    /// crouch, in the state step), or started a press from the riding state
+    /// (`rider_board_press` ends `state_ride_input` before its aims, so the
+    /// lean, crouch and brake move on toward their last aims; on a rail the
+    /// grind state's balance came first, at its full reach).
+    pub ollie_out: bool,
+    pub press_entered: bool,
     /// A punch or block (`crate::rivals`), a wobble after a knock (state 3:
     /// its anim and seconds into it), and the rider who last hit this one
     /// (`Rider+0xF8`).
@@ -333,7 +341,7 @@ pub struct Board {
     pub left_ground: i32,
     /// A crash under way (state 8): the board tumbles until the rider is up.
     pub crash: Option<Crash>,
-    jump_held: bool,
+    pub(crate) jump_held: bool,
     /// At the start gate (state 6), until the rider rides off.
     pub gate: Option<Gate>,
     /// In the fall state (state 4, `state_fall`, `0x12F730`): off the ground
@@ -755,6 +763,8 @@ impl Board {
             rail_block: false,
             press: 0,
             press_lean: 0.5,
+            ollie_out: false,
+            press_entered: false,
             fight: None,
             wobble: None,
             hit_by: None,
@@ -1158,6 +1168,7 @@ impl Board {
         let stuck = (self.wall_count > 4.5 || (airborne && (self.object_count > 5.0 || far))) && self.reset.is_none();
         let before = self.physics_mode();
         let mut ev = self.step_states(input, world, t, dt);
+        (self.ollie_out, self.press_entered) = (false, false);
         ev.respawn |= stuck;
         // Leaving physics mode 0 notes the step (`ground_leave`); coming
         // back to it (a landing, a grind's or a tumble's end) costs speed
@@ -1488,9 +1499,10 @@ impl Board {
             let keep = keep.powf(dt * 60.0);
             self.cap = (1.0 - keep) * target + keep * self.cap;
         }
-        // Letting the jump go after crouching (or out of a press): the
-        // ollie, in the state step, so this step's physics is the air's.
-        if self.grounded && !input.jump && self.jump_held && self.wobble.is_none() {
+        // Letting the jump go after crouching (or `OllieHeld` out of a
+        // press): the ollie, in the state step, so this step's physics is
+        // the air's.
+        if self.grounded && (!input.jump && self.jump_held || std::mem::take(&mut self.ollie_out)) && self.wobble.is_none() {
             self.ollie();
             ev.jumped = true;
         }
@@ -1502,7 +1514,8 @@ impl Board {
             // Riding backwards faster than 4 km/h without braking turns the
             // stance round (`0x114CC0`, from the riding and crouching states;
             // the riding state skips it while skating).
-            let switched = self.skate.is_none() && self.brake.value == 0.0 && self.vel.dot(fwd) <= -111.111;
+            // A press turns round only by its own switch (`press_switch`).
+            let switched = self.press == 0 && self.skate.is_none() && self.brake.value == 0.0 && self.vel.dot(fwd) <= -111.111;
             if switched {
                 self.switch_stance();
                 fwd = -fwd;
@@ -1511,6 +1524,7 @@ impl Board {
             // brake (`state_press`); wobbling (state 3) neither, and the lean
             // follows the stick the way the board travels.
             let pressing = self.press != 0;
+            let entered = std::mem::take(&mut self.press_entered);
             let wobbling = self.wobble.is_some();
             let steer = if pressing {
                 steer.clamp(-self.press_lean, self.press_lean)
@@ -1527,7 +1541,13 @@ impl Board {
             // field, and the state reads no brake.
             let charging = input.jump && !pressing && !wobbling;
             let steer = if charging { input.charge_turn.map_or(steer, |s| s.clamp(-1.0, 1.0)) } else { steer };
-            if crouching {
+            if entered {
+                // The press's start: the riding state's aims skipped.
+                self.skate = None;
+                self.lean.coast();
+                self.crouch.step();
+                self.brake.step();
+            } else if crouching {
                 // The crouch's entry aims the anim lean at 0.
                 self.skate = None;
                 self.lean.rest_anim();
@@ -1550,7 +1570,7 @@ impl Board {
                 };
                 self.lean.ride(steer, self.vel.length(), charging, anim);
             }
-            if crouching {
+            if crouching || entered {
             } else if pressing || wobbling {
                 // The press's and the wobble's anims take the skate's place.
                 self.skate = None;
@@ -1720,7 +1740,9 @@ impl Board {
                         self.crouch_air = true;
                         ev.crouching = true;
                     } else {
-                        self.falling = true;
+                        // Off the snow mid-press, the air state
+                        // (`press_air`), not the fall.
+                        self.falling = self.press == 0;
                         ev.launched = true;
                     }
                 } else {
@@ -2395,7 +2417,7 @@ impl Board {
         }
         // The player's balance is the stick (`RailBalance`), within ±0.5
         // during a press.
-        let reach = if self.press != 0 { 0.5 } else { 1.0 };
+        let reach = if self.press != 0 && !std::mem::take(&mut self.press_entered) { 0.5 } else { 1.0 };
         self.aim_balance(input.steer.clamp(-reach, reach));
         let mut on = false;
         if let Some(hit) = world.rails.nearest(self.pos, 300.0) {
@@ -2505,9 +2527,10 @@ impl Board {
         self.aim_crouch_and_brake(if input.jump { 1.0 } else { 0.0 }, 0.0, false);
         if input.jump {
             self.charge += dt;
-        } else if self.jump_held {
-            // On a rail the kick is along the rider's up (`rider_ollie`, mode 4).
-            self.kick = self.ollie_kick(self.vel.length());
+        } else if self.jump_held || std::mem::take(&mut self.ollie_out) {
+            // On a rail the kick is along the rider's up (`rider_ollie`, mode
+            // 4); out of a press, a full crouch's.
+            self.kick = if self.press != 0 { self.ollie_kick_at(1.0, self.vel.length()) } else { self.ollie_kick(self.vel.length()) };
             self.vel += self.normal * self.kick;
             self.leave_rail();
             ev.jumped = true;
@@ -3145,6 +3168,21 @@ mod tests {
         assert!((at.x - ramp_len).abs() < 30.0, "launched at x = {}", at.x);
         assert!(landed && (b.pos.z + 300.0).abs() < 1.0, "landed at {:?}", b.pos);
         assert!(b.pos.x > ramp_len + 300.0, "the jump carried {} cm", b.pos.x - ramp_len);
+    }
+
+    #[test]
+    fn off_a_ledge_mid_press_is_the_air_not_the_fall() {
+        let mut b = Builder::default();
+        let top = [Vec3::new(-5000.0, -2000.0, 0.0), Vec3::new(1000.0, -2000.0, 0.0), Vec3::new(1000.0, 2000.0, 0.0), Vec3::new(-5000.0, 2000.0, 0.0)];
+        b.add_mesh(&top, None, [[0, 1, 2], [0, 2, 3]], 0, 0, 0);
+        let floor = [Vec3::new(1000.0, -2000.0, -500.0), Vec3::new(20_000.0, -2000.0, -500.0), Vec3::new(20_000.0, 2000.0, -500.0), Vec3::new(1000.0, 2000.0, -500.0)];
+        b.add_mesh(&floor, None, [[0, 1, 2], [0, 2, 3]], 0, 0, 0);
+        let w = b.build(1000.0);
+        let t = Tuning::default();
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        (b.vel, b.press) = (Vec3::X * 1000.0, 1);
+        let launched = (0..120).find(|_| b.step(&Input::default(), &w, &t, DT).launched);
+        assert!(launched.is_some() && !b.grounded && !b.falling, "{launched:?}");
     }
 
     #[test]

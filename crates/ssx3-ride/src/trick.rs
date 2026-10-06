@@ -22,7 +22,7 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use glam::Quat;
 
 use crate::air::{self, AirControls, AirPlay, Prewind, Rotation};
-use crate::board::{Board, Events};
+use crate::board::{Board, Events, Input};
 use crate::crash::{self, Axes, Grabbing};
 use crate::press::{self, Press};
 use crate::reaction::{self, Pending};
@@ -392,6 +392,8 @@ pub struct TrickInput {
     /// The right stick (`BoardPivot`, `BoardPress`), −1 to 1: presses the
     /// nose (up) or tail (down) and pivots ([`crate::press`]).
     pub press: [f32; 2],
+    /// `OllieHeld` (R3): held then let go during a press, the ollie out.
+    pub ollie: bool,
 }
 
 impl TrickInput {
@@ -766,12 +768,14 @@ impl Tricks {
             self.prewind.crouch(input.spin, input.flip, dt);
         }
         // Off the ground without a jump: the fall state (4) first, no air
-        // tricks; once it gives way, the air state with its idle.
+        // tricks; once it gives way, the air state with its idle. Off the
+        // snow mid-press, the air state at once with the press's anim
+        // (`press_air`).
         if events.launched {
             self.switched = board.switch;
             self.prewind.release();
             self.rotation = Rotation::takeoff([0.0; 2]);
-            self.air_anim = None;
+            self.air_anim = self.press.map(|p| AirPlay::new(p.air_anim(board), 1.0));
         }
         if events.fall_ended {
             self.air_anim = Some(AirPlay::new(air::anim::IDLE, 1.0));
@@ -811,9 +815,11 @@ impl Tricks {
             let prewind = self.prewind.release();
             self.rotation = Rotation::takeoff(prewind);
             // The takeoff anim by the prewind's direction, at the prewound
-            // rotation's pace (`state_air_enter`).
+            // rotation's pace (`state_air_enter`); out of a press, its own
+            // (`press_ollie`).
             let rate = if prewind == [0.0; 2] { 1.0 } else { (1.0 + 0.500259 * STAT) * self.rotation.rate[0].max(self.rotation.rate[1]) / 7.0 };
-            self.air_anim = Some(AirPlay::new(air::takeoff_anim(prewind, board.stance()), rate));
+            let id = self.press.map_or_else(|| air::takeoff_anim(prewind, board.stance()), |p| p.anim);
+            self.air_anim = Some(AirPlay::new(id, rate));
         }
         // The air state steps from the tick after the takeoff, and before
         // the touchdown in the game's tick.
@@ -854,7 +860,7 @@ impl Tricks {
         if let Some(l) = self.uber_grind_step(board, input, dt) {
             landing = Some(l);
         } else if self.uber_grind.is_none()
-            && let Some(l) = self.press_step(board, events, input, dt)
+            && let Some(l) = self.press_step(board, events, dt)
         {
             landing = Some(l);
         }
@@ -1450,51 +1456,98 @@ impl Tricks {
         None
     }
 
-    /// A step of the press (`state_press`, `docs/code/presses.md`): starting
-    /// one with the right stick, its events, and its piece's score when it
-    /// ends (let go, or at a takeoff, a crash or leaving the snow).
-    fn press_step(&mut self, board: &mut Board, events: &Events, input: &TrickInput, dt: f32) -> Option<Landing> {
-        if let Some(mut p) = self.press.take() {
-            // Bumped (`rider_bump` ends a press first, `press_end_pivot`):
-            // the pivot settles and ends, and the piece ends, scored.
-            if board.wobble.is_some() {
-                if p.end_pivot(board) == press::Event::Pivoted
-                    && let Some(piece) = &mut self.press_piece
-                {
+    /// The press state's step (`state_press`, `docs/code/presses.md`) and a
+    /// press's start from the riding or grind state (`rider_board_press`),
+    /// in the state step: before the board's step, which this leaves the
+    /// press's lean, the ollie out ([`Board::ollie_out`]) or a crash to.
+    /// The jump pressed (`JumpPressed`, `rider_rail_jump`) takes the step
+    /// first: riding or grinding it's the crouch's, and in a press it ends
+    /// the press (`press_end_pivot`: the pivot settles and ends, the piece is
+    /// paid) into the crouch.
+    pub fn press_input(&mut self, board: &mut Board, input: &Input, tricks: &TrickInput, dt: f32) -> Option<Landing> {
+        if self.uber_grind.is_some() {
+            return None;
+        }
+        let Some(mut p) = self.press else {
+            let free = board.crash.is_none() && board.gate.is_none() && board.reset.is_none() && board.stall.is_none() && board.finish.is_none();
+            let grinding = free && board.rail.is_some() && !input.jump && !board.jump_held;
+            if tricks.press[1] != 0.0 && (board.riding(input) || grinding) && Press::may_start(board) && self.rail.is_none_or(|r| r.anim.is_none()) {
+                self.press = Some(Press::start(board, tricks.press[1] > 0.0));
+            }
+            return None;
+        };
+        if !board.grounded || board.crash.is_some() {
+            return None;
+        }
+        if input.jump && !board.jump_held {
+            if p.end_pivot(board) == press::Event::Pivoted
+                && let Some(piece) = &mut self.press_piece
+            {
+                piece.spin += PI;
+                piece.kind = board.press;
+            }
+            board.press = 0;
+            self.press = None;
+            return self.press_end(board, false);
+        }
+        let event = p.step(board, tricks.press, tricks.ollie, dt);
+        self.press = Some(p);
+        match event {
+            press::Event::Scoring => self.press_piece = Some(PressPiece { kind: board.press, on_rail: board.rail.is_some(), ..PressPiece::default() }),
+            press::Event::Pivoted | press::Event::Ollie(true) => {
+                if let Some(piece) = &mut self.press_piece {
                     piece.spin += PI;
                     piece.kind = board.press;
                 }
-                board.press = 0;
+            }
+            press::Event::Ended => {
+                self.press = None;
                 return self.press_end(board, false);
             }
-            if board.crash.is_some() || !board.grounded || events.jumped || events.launched {
-                board.press = 0;
-                return self.press_end(board, events.jumped || events.launched);
+            press::Event::Crash(anim) => {
+                (board.press, self.press, self.press_piece) = (0, None, None);
+                self.crash(board, anim);
+                return Some(Landing::Wipeout);
             }
-            match p.step(board, input.press, board.charge > 0.0, dt) {
-                press::Event::Scoring => self.press_piece = Some(PressPiece { kind: board.press, on_rail: board.rail.is_some(), ..PressPiece::default() }),
-                press::Event::Pivoted => {
-                    if let Some(piece) = &mut self.press_piece {
-                        piece.spin += PI;
-                        piece.kind = board.press;
-                    }
-                }
-                press::Event::Ended => return self.press_end(board, false),
-                press::Event::Crash(anim) => {
-                    board.press = 0;
-                    self.press_piece = None;
-                    self.crash(board, anim);
-                    return Some(Landing::Wipeout);
-                }
-                press::Event::None => {}
+            press::Event::Ollie(false) | press::Event::None => {}
+        }
+        if let press::Event::Ollie(_) = event {
+            board.ollie_out = true;
+        }
+        None
+    }
+
+    /// The press after the board's step: its piece's time (`trick_tick`),
+    /// and its end at a bump, a crash, a takeoff or leaving the snow.
+    fn press_step(&mut self, board: &mut Board, events: &Events, dt: f32) -> Option<Landing> {
+        let mut p = self.press?;
+        // Bumped (`rider_bump` ends a press first, `press_end_pivot`): the
+        // pivot settles and ends, and the piece ends, scored.
+        if board.wobble.is_some() {
+            if p.end_pivot(board) == press::Event::Pivoted
+                && let Some(piece) = &mut self.press_piece
+            {
+                piece.spin += PI;
+                piece.kind = board.press;
             }
-            if let Some(piece) = &mut self.press_piece {
-                piece.time += dt;
-                piece.bonus += milestones(piece.time, &PRESS_MILESTONES, &mut piece.next);
+            (board.press, self.press) = (0, None);
+            return self.press_end(board, false);
+        }
+        if board.crash.is_some() || !board.grounded || events.jumped || events.launched {
+            // Off the snow mid-pivot (`press_air`), the pivot settles round
+            // in the air and scores (here at once).
+            if events.launched
+                && p.pivoting()
+                && let Some(piece) = &mut self.press_piece
+            {
+                piece.spin += PI;
             }
-            self.press = Some(p);
-        } else if input.press[1] != 0.0 && Press::may_start(board) && self.rail.is_none_or(|r| r.anim.is_none()) {
-            self.press = Some(Press::start(board, input.press[1] > 0.0));
+            (board.press, self.press) = (0, None);
+            return self.press_end(board, events.jumped || events.launched);
+        }
+        if let Some(piece) = &mut self.press_piece {
+            piece.time += dt;
+            piece.bonus += milestones(piece.time, &PRESS_MILESTONES, &mut piece.next);
         }
         None
     }
@@ -1762,9 +1815,9 @@ mod tests {
     }
 
     const DT: f32 = 1.0 / 60.0;
-    const RIGHT: TrickInput = TrickInput { spin: 1.0, flip: 0.0, adjust: [0.0; 2], grabs: 0, tweak: false, press: [0.0; 2] };
-    const DOWN: TrickInput = TrickInput { spin: 0.0, flip: -1.0, adjust: [0.0; 2], grabs: 0, tweak: false, press: [0.0; 2] };
-    const NONE: TrickInput = TrickInput { spin: 0.0, flip: 0.0, adjust: [0.0; 2], grabs: 0, tweak: false, press: [0.0; 2] };
+    const RIGHT: TrickInput = TrickInput { spin: 1.0, flip: 0.0, adjust: [0.0; 2], grabs: 0, tweak: false, press: [0.0; 2], ollie: false };
+    const DOWN: TrickInput = TrickInput { spin: 0.0, flip: -1.0, adjust: [0.0; 2], grabs: 0, tweak: false, press: [0.0; 2], ollie: false };
+    const NONE: TrickInput = TrickInput { spin: 0.0, flip: 0.0, adjust: [0.0; 2], grabs: 0, tweak: false, press: [0.0; 2], ollie: false };
 
     #[test]
     fn a_clean_spin_scores_and_fills_the_meter() {
@@ -1843,6 +1896,7 @@ mod tests {
         let mut tricks = Tricks::default();
         let press = TrickInput { press: [0.0, 0.7], ..NONE };
         for _ in 0..90 {
+            tricks.press_input(&mut b, &Input::default(), &press, DT);
             let ev = b.step(&Input::default(), &w, &t, DT);
             tricks.step(&mut b, &ev, &press, &tt, DT, &mut rand);
         }
@@ -1853,6 +1907,28 @@ mod tests {
         let landing = tricks.step(&mut b, &ev, &press, &tt, DT, &mut rand);
         assert!(matches!(landing, Some(Landing::Clean(p, _)) if p > 0), "{landing:?}");
         assert!(tricks.press.is_none() && b.press == 0);
+    }
+
+    #[test]
+    fn the_jump_mid_press_ends_it_into_the_crouch() {
+        let mut rand = crate::rand::Rand::default();
+        let (w, t, tt) = (flat(), Tuning::default(), TrickTuning::default());
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        b.vel = Vec3::X * 1000.0;
+        let mut tricks = Tricks::default();
+        let press = TrickInput { press: [0.0, 0.7], ..NONE };
+        for _ in 0..90 {
+            tricks.press_input(&mut b, &Input::default(), &press, DT);
+            let ev = b.step(&Input::default(), &w, &t, DT);
+            tricks.step(&mut b, &ev, &press, &tt, DT, &mut rand);
+        }
+        assert!(tricks.press.is_some() && b.press != 0, "{:?}", tricks.press);
+        let jump = Input { jump: true, ..Input::default() };
+        let landing = tricks.press_input(&mut b, &jump, &press, DT);
+        assert!(matches!(landing, Some(Landing::Clean(p, _)) if p > 0), "{landing:?}");
+        assert!(tricks.press.is_none() && b.press == 0);
+        b.step(&jump, &w, &t, DT);
+        assert!(b.charge > 0.0 && b.grounded);
     }
 
     #[test]

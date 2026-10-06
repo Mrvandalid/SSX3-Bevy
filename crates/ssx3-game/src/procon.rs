@@ -33,6 +33,8 @@ pub mod button {
     pub const UP: (usize, u8) = (5, 0x02);
     pub const RIGHT: (usize, u8) = (5, 0x04);
     pub const LEFT: (usize, u8) = (5, 0x08);
+    /// The right stick pressed in (R3).
+    pub const RSTICK: (usize, u8) = (4, 0x04);
 }
 
 /// The left stick's calibration: centre and reach either side, raw units.
