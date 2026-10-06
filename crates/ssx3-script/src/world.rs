@@ -1209,6 +1209,17 @@ impl Runtime {
         Some(objects.iter().map(|o| base * *o).collect())
     }
 
+    /// The objects of an instance's copies k ≥ 1 on its
+    /// MultiSplineModifier, each set at its copy's matrix, its objects as
+    /// placed: the copies are pool instances, each colliding at its own
+    /// matrix like a placed one (`0x35A3E0`; `docs/code/scripts.md`).
+    pub fn copy_poses(&self, id: u32) -> Option<Vec<Vec<Mat4>>> {
+        let info = &self.instances[*self.index.get(&id)?];
+        let scale = Mat4::from_scale(Vec3::splat(info.scale));
+        let copies = self.copies(id)?;
+        Some(copies.iter().skip(1).map(|m| info.objects.iter().map(|o| Mat4::from_cols_array_2d(m) * scale * *o).collect()).collect())
+    }
+
     /// An instance's objects where it was placed (game space, its scale in).
     pub fn rest_poses(&self, id: u32) -> Option<Vec<Mat4>> {
         let info = &self.instances[*self.index.get(&id)?];

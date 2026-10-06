@@ -94,7 +94,10 @@ impl Scripts {
                 if world.has_instance((*l, id))
                     && let Some(poses) = rt.poses(id)
                 {
-                    world.set_pose((*l, id), &poses);
+                    // A MultiSplineModifier's copies collide too.
+                    let mut sets = vec![poses];
+                    sets.extend(rt.copy_poses(id).into_iter().flatten());
+                    world.set_poses((*l, id), &sets);
                     posed.insert((*l, id));
                 }
             }

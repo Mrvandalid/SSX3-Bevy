@@ -377,17 +377,28 @@ impl CollisionWorld {
     /// pose stays where it was built). Collision follows a moved object in
     /// the game (flag 0x40, `instance_list_query`).
     pub fn set_pose(&mut self, instance: ObjectId, poses: &[Mat4]) {
+        self.set_poses(instance, std::slice::from_ref(&poses.to_vec()));
+    }
+
+    /// [`Self::set_pose`] at several places at once: the instance's own
+    /// pose first, then its copies' (a MultiSplineModifier's, each colliding
+    /// as the instance does; hits on them count as the instance's). Sphere
+    /// trees follow the first.
+    pub fn set_poses(&mut self, instance: ObjectId, sets: &[Vec<Mat4>]) {
+        let Some(poses) = sets.first() else { return };
         for &k in self.trees_by_instance.get(&instance).into_iter().flatten() {
             let t = &mut self.trees[k];
             t.placed.matrix = poses.get(t.source.part as usize).copied().unwrap_or(t.rest);
         }
         let Some(sources) = self.by_instance.get(&instance) else { return };
-        let mut parts = Vec::with_capacity(sources.len());
-        for &k in sources {
-            let (first, end) = self.range(k);
-            let to_now = poses.get(self.sources[k].1.part as usize).map_or(Mat4::IDENTITY, |p| *p * self.rests[k].inverse());
-            let (c, r) = self.bounds[k];
-            parts.push(Moved { first, end, to_now, to_built: to_now.inverse(), centre: to_now.transform_point3(c), radius: r });
+        let mut parts = Vec::with_capacity(sources.len() * sets.len());
+        for poses in sets {
+            for &k in sources {
+                let (first, end) = self.range(k);
+                let to_now = poses.get(self.sources[k].1.part as usize).map_or(Mat4::IDENTITY, |p| *p * self.rests[k].inverse());
+                let (c, r) = self.bounds[k];
+                parts.push(Moved { first, end, to_now, to_built: to_now.inverse(), centre: to_now.transform_point3(c), radius: r });
+            }
         }
         if !self.moving.contains_key(&instance) {
             for p in &parts {
@@ -1331,6 +1342,14 @@ mod tests {
         w.clear_pose(gate);
         w.overlap_sphere(at(30.0), 40.0, &mut out);
         assert_eq!(out.len(), 1);
+        // Posed with copies, it collides at each place, the hits its own.
+        let copy = Mat4::from_translation(Vec3::new(1500.0, 0.0, 0.0));
+        w.set_poses(gate, &[vec![pose], vec![copy]]);
+        w.overlap_sphere(Vec3::new(500.0, 30.0, 100.0), 40.0, &mut out);
+        assert_eq!(out.len(), 1);
+        w.overlap_sphere(Vec3::new(1530.0, 0.0, 100.0), 40.0, &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(w.source(out[0].tri).map(|s| s.instance), Some(gate));
     }
 
     #[test]
