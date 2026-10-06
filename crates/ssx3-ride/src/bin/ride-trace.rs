@@ -63,6 +63,11 @@ struct Other {
     index: u32,
     /// The model's size (`[rider+0x780]+0x140`), when the trace has it.
     size: Option<f32>,
+    /// The glance timer (`+0x35C`) and the AI controller's recorded fields
+    /// (as [`ssx3_ride::ai::Brain::recorded`] names them), when the trace
+    /// has them.
+    glance: Option<f32>,
+    ai: Option<[f32; 13]>,
 }
 
 /// A tick of the trace.
@@ -218,6 +223,26 @@ fn parse(text: &str) -> Result<Vec<Row>, Box<dyn std::error::Error>> {
                         stance: int(&n("stance0"))?,
                         index: int(&n("index0"))?,
                         size: num(&n("size0")).ok(),
+                        glance: num(&n("glance0")).ok(),
+                        ai: (|| -> Result<[f32; 13], Box<dyn std::error::Error>> {
+                            let f = |s: &str| num(&n(s));
+                            Ok([
+                                f("ai_desired0")?,
+                                f("ai_flags0")?,
+                                f("ai_flags1")?,
+                                f("ai_flags2")?,
+                                f("ai_flags3")?,
+                                f("ai_flags5")?,
+                                f("ai_flags6")?,
+                                f("ai_flags7")?,
+                                f("ai_times0")?,
+                                f("ai_times1")?,
+                                f("ai_times2")?,
+                                f("ai_spin0")?,
+                                f("ai_spin1")?,
+                            ])
+                        })()
+                        .ok(),
                     })
                 })
                 .collect::<Result<_, _>>()?,
@@ -308,9 +333,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         r.board.goofy = o.stance != 0;
         seat(&mut r.board, &o.seen, s.tick, o.seen.left);
         r.board.outfit_size = o.size;
+        r.glance.timer = o.glance.unwrap_or(0.0);
         // The brain picks its path from where the rider now is, its grid
         // slot the race's index.
         r.control = ssx3_ride::race::Control::Ai(Box::new(ssx3_ride::ai::Brain::new(&race.course.ai, &r.board, o.index)));
+        // Its AI's own fields as the game had them (kept from the last race).
+        if let (Some(g), ssx3_ride::race::Control::Ai(brain)) = (o.ai, &mut r.control) {
+            brain.take_recorded(&g);
+        }
     }
     // Sizes the trace doesn't hold (`--size`: a rider in an outfit).
     for &(k, v) in &sizes {
@@ -332,7 +362,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut out = match &csv {
         Some(p) => {
             let mut f = std::io::BufWriter::new(std::fs::File::create(p)?);
-            writeln!(f, "tick,game_x,game_y,game_z,port_x,port_y,port_z,game_vx,game_vy,game_vz,port_vx,port_vy,port_vz,game_mode,port_mode,game_state,game_lean,port_lean,game_crouch,port_crouch,game_brake,port_brake,game_height,port_height,board_apart,game_aim,port_aim,game_pred_status,port_pred_status,game_pred_time,port_pred_time,game_pred_now,port_pred_now")?;
+            writeln!(f, "tick,game_x,game_y,game_z,port_x,port_y,port_z,game_vx,game_vy,game_vz,port_vx,port_vy,port_vz,game_mode,port_mode,game_state,game_lean,port_lean,game_crouch,port_crouch,game_brake,port_brake,game_height,port_height,board_apart,game_aim,port_aim,game_pred_status,port_pred_status,game_pred_time,port_pred_time,game_pred_now,port_pred_now,game_board_x,game_board_y,game_board_z,port_board_x,port_board_y,port_board_z,game_fwd_x,game_fwd_y,game_fwd_z,game_up_x,game_up_y,game_up_z,port_lean_anim")?;
             Some(f)
         }
         None => None,
@@ -400,7 +430,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(f) = &mut out {
             writeln!(
                 f,
-                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                 row.tick,
                 row.pos.x,
                 row.pos.y,
@@ -434,7 +464,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 row.pred.map_or(f32::NAN, |p| p.1),
                 b.predictor.time,
                 row.pred.map_or(f32::NAN, |p| p.2),
-                b.predictor.now
+                b.predictor.now,
+                row.board.map_or(f32::NAN, |v| v.x),
+                row.board.map_or(f32::NAN, |v| v.y),
+                row.board.map_or(f32::NAN, |v| v.z),
+                b.posed_board_root().map_or(f32::NAN, |v| v.x),
+                b.posed_board_root().map_or(f32::NAN, |v| v.y),
+                b.posed_board_root().map_or(f32::NAN, |v| v.z),
+                row.fwd.x,
+                row.fwd.y,
+                row.fwd.z,
+                row.up.x,
+                row.up.y,
+                row.up.z,
+                b.lean.anim
             )?;
         }
         if row.torn || lead(row) != offset {
@@ -513,6 +556,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             if apart && a.first.is_none() {
                 a.first = Some(format!("tick {}: {dp:.2} cm, {dv:.2} cm/s, mode game {} port {mode}, game state {}", row.tick, o.seen.mode, o.seen.state));
             }
+            // Its AI's own fields and its glance timer against the game's.
+            let racer = &race.racers[k + 1];
+            if let (Some(g), ssx3_ride::race::Control::Ai(brain)) = (o.ai, &racer.control) {
+                for (i, &(name, v)) in brain.recorded().iter().enumerate() {
+                    if a.fields[i].is_none() && (g[i] - v).abs() > 1e-3 * g[i].abs().max(1.0) {
+                        a.fields[i] = Some((row.tick, format!("{name} (game {} port {v})", g[i])));
+                    }
+                }
+            }
+            if let Some(g) = o.glance
+                && a.fields[13].is_none()
+                && (g - racer.glance.timer).abs() > 1e-4
+            {
+                a.fields[13] = Some((row.tick, format!("glance timer (game {g} port {})", racer.glance.timer)));
+            }
             let free = b.crash.is_none() && b.rail.is_none() && b.stall.is_none() && b.reset.is_none() && b.gate.is_none();
             if apart && resync && free && matches!(o.seen.state, 0 | 2 | 4 | 5) && matches!(o.seen.mode, 0 | 1) {
                 a.partings += 1;
@@ -538,6 +596,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             a.worst.1,
             if resync { format!(", {} partings resynced", a.partings) } else { String::new() }
         );
+        let mut fields: Vec<&(u32, String)> = a.fields.iter().flatten().collect();
+        fields.sort_by_key(|f| f.0);
+        if !fields.is_empty() {
+            println!("  first apart: {}", fields.iter().map(|(t, w)| format!("{w} at {t}")).collect::<Vec<_>>().join(", "));
+        }
     }
     match first {
         None => println!("{compared} ticks compared, all within 1 cm and 5 cm/s"),
@@ -553,6 +616,9 @@ struct Apart {
     first: Option<String>,
     worst: (f32, u32),
     partings: usize,
+    /// Where each recorded AI field, then the glance timer, first parted
+    /// from the game's: (tick, what).
+    fields: [Option<(u32, String)>; 14],
 }
 
 /// The game's state at a row into a board, to start from: position,

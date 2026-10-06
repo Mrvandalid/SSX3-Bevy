@@ -264,13 +264,12 @@ impl AiPath {
     }
 }
 
-/// A jump being ridden at (`0x10BFA8`): the trick to prepare, and whether to
-/// hold the crouch until near the event's end (`+0xE1C`, the event's bit 3).
+/// A jump being ridden at (`0x10BFA8`): its event, whether to hold the
+/// crouch until near its end (`+0xE1C`, the event's bit 3), and whether it
+/// has been planned.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Jump {
     event: Event,
-    spin: f32,
-    flip: f32,
     hold_to_end: bool,
     planned: bool,
 }
@@ -505,6 +504,40 @@ impl Brain {
         let angle = d.dot(right).atan2(d.dot(fwd));
         let k = angle.abs() * 6.2897;
         if k < 0.02 { 0.0 } else { k.min(0.98) * angle.signum() }
+    }
+
+    /// The fields a trace records of the game's AI controller, as this
+    /// brain has them (`+0xDF0`; `+0xE0C`… grab, plan, sloppy, first, hold,
+    /// Uber, tweak; `+0xE2C`… lead, chosen at, slack; `+0xE38`, `+0xE3C`),
+    /// by name, for comparing.
+    pub fn recorded(&self) -> [(&'static str, f32); 13] {
+        let b = |v: bool| f32::from(u8::from(v));
+        [
+            ("desired", self.desired),
+            ("grab", self.grab.map_or(-1.0, |g| g as f32)),
+            ("plan", b(self.plan)),
+            ("sloppy", b(self.sloppy)),
+            ("first", b(self.first)),
+            ("hold", b(self.hold)),
+            ("uber", b(self.uber)),
+            ("tweak", b(self.tweak)),
+            ("lead", self.release),
+            ("chosen_at", self.chosen_at),
+            ("slack", self.slack),
+            ("spin", self.prepared.0),
+            ("flip", self.prepared.1),
+        ]
+    }
+
+    /// The game's fields as a trace recorded them ([`Brain::recorded`]'s
+    /// order), to start from: AI controllers keep them from race to race.
+    pub fn take_recorded(&mut self, g: &[f32; 13]) {
+        let b = |v: f32| v != 0.0;
+        self.desired = g[0];
+        self.grab = (g[1] >= 0.0).then_some(g[1] as usize);
+        (self.plan, self.sloppy, self.first, self.hold, self.uber, self.tweak) = (b(g[2]), b(g[3]), b(g[4]), b(g[5]), b(g[6]), b(g[7]));
+        (self.release, self.chosen_at, self.slack) = (g[8], g[9], g[10]);
+        self.prepared = (g[11], g[12]);
     }
 
     /// The spin planned for the last jump (`+0xE38`): on a rail the AI
@@ -782,19 +815,15 @@ impl Brain {
                     if let Some(e) = e {
                         input.steer = Self::steer(board, path.line.at(e.end) - (self.nearest - board.pos) * 0.5);
                     }
-                    (tricks.spin, tricks.flip) = self.jump.map_or(self.prepared, |j| (j.spin, j.flip));
+                    (tricks.spin, tricks.flip) = self.prepared;
                     e.is_some()
                 }
             };
             if hold {
                 input.jump = true;
             } else {
-                // Let go: the plan's trick prepared, no grab yet (the
-                // sloppy roll, the plan and hold flags were the plan's).
-                if let Some(j) = self.jump.take() {
-                    self.prepared = (j.spin, j.flip);
-                }
-                (self.grab, self.first) = (None, false);
+                // Let go (the plan set the rest).
+                self.jump = None;
             }
             return (input, tricks);
         }
@@ -818,8 +847,9 @@ impl Brain {
                         // (`ai_sloppy`: a roll at or above the trick skill),
                         // then with any trick both signs, a draw each (an odd
                         // one turns its way round), set or not; with none the
-                        // spin and flip stay as they were. The hold flag
-                        // (`+0xE20`) is the event's bit 2.
+                        // spin and flip stay as they were. No grab, not a
+                        // fall's first air step; the hold flag (`+0xE20`) is
+                        // the event's bit 2.
                         self.sloppy = self.trick_skill * 100.0 <= percent(rand);
                         let (spin, flip) = (e.value >> 1 & 1 == 1, e.value & 1 == 1);
                         let (mut s, mut f) = (f32::from(u8::from(spin)), f32::from(u8::from(flip)));
@@ -831,7 +861,10 @@ impl Brain {
                                 f = -f;
                             }
                         }
-                        (j.spin, j.flip) = if spin || flip { (s, f) } else { self.prepared };
+                        if spin || flip {
+                            self.prepared = (s, f);
+                        }
+                        (self.grab, self.first) = (None, false);
                         (self.plan, self.hold) = (spin || flip, e.value >> 2 & 1 == 1);
                         j.hold_to_end = e.value >> 3 & 1 == 1;
                         j.planned = true;
@@ -897,7 +930,7 @@ impl Brain {
                     // A jump event: the jump strategy, the rival let go;
                     // its speed the desired one.
                     self.desired = (e.value >> 4) as f32 * KMH;
-                    self.jump = Some(Jump { event: e, spin: 0.0, flip: 0.0, hold_to_end: false, planned: false });
+                    self.jump = Some(Jump { event: e, hold_to_end: false, planned: false });
                     (self.rival, self.strategy) = (None, Strategy::Cruise);
                 }
             }
