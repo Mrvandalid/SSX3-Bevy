@@ -76,10 +76,9 @@ pub fn style(character: usize) -> u32 {
 }
 
 /// `anim_pick_variant` (`0x311438`): with more than one record, one draw,
-/// r = (signed) `rand` % the summed weight (100 each) of those covering the
-/// style; each covering record in turn takes 100 off and the first leaving
-/// r below 1 is the clip (a negative r the first). Returns the clip and
-/// its frames.
+/// r = `rand` % the summed weight (100 each) of those covering the style
+/// (unsigned); each covering record in turn takes 100 off and the first
+/// leaving r below 1 is the clip. Returns the clip and its frames.
 pub fn pick(id: u16, style: u32, rand: &mut crate::rand::Rand) -> Option<(usize, u16)> {
     let &(_, records, count) = VARIANTS.iter().find(|v| v.0 == id)?;
     let records = &records[..count];
@@ -87,7 +86,7 @@ pub fn pick(id: u16, style: u32, rand: &mut crate::rand::Rand) -> Option<(usize,
         return Some((records[0].0, records[0].1));
     }
     let covering: Vec<_> = records.iter().filter(|r| r.2 & style != 0).collect();
-    let mut r = (rand.draw() as i32) % (100 * covering.len().max(1) as i32);
+    let mut r = (rand.draw() % (100 * covering.len().max(1) as u32)) as i32;
     for c in &covering {
         r -= 100;
         if r < 1 {
@@ -106,19 +105,31 @@ pub struct Looker {
     pub style: u32,
 }
 
-/// A rider's glances: the timer while anim layer 1 is empty (`+0x35C`) and
-/// the glance playing (its anim, clip, seconds in and length).
+/// A rider's glances: the timer while anim layer 1 is empty (`+0x35C`),
+/// the glance playing (its anim, clip, seconds in and length), and whether
+/// the last step was the riding state's.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Glance {
     pub timer: f32,
     pub playing: Option<(u16, usize, f32, f32)>,
+    pub riding: bool,
 }
 
 impl Glance {
+    /// Each step, whether it is the riding state's: entering it clears the
+    /// timer (`state_ride_enter`, `0x131608`; `rider_place` too, which the
+    /// riding state always follows).
+    pub fn ride(&mut self, riding: bool) {
+        if riding && !self.riding {
+            self.timer = 0.0;
+        }
+        self.riding = riding;
+    }
+
     /// A step (`0x115D48`). With anim layer 1 busy (`busy`: a glance, a
     /// reaction, a punch or block) the timer is cleared. Otherwise it
     /// counts a second (in the EE's arithmetic); from then on each step
-    /// draws twice: on the first under 90 (of `rand` % 100, signed), a taunt
+    /// draws twice: on the first under 90 (of `rand` % 100), a taunt
     /// at an aggressive rider within 10 m more than 60° off the heading,
     /// not taunted for 600 ticks (0x13F past 135°, else 0x141 or 0x140 by
     /// its side against the stance); failing that, a head check at any
@@ -134,7 +145,7 @@ impl Glance {
             return;
         }
         let h = heading.y.atan2(heading.x);
-        if (rand.draw() as i32) % 100 < 90 {
+        if rand.draw() % 100 < 90 {
             for row in rows.iter_mut() {
                 if !row.used || !row.aggressive || row.taunted + 600 > tick {
                     continue;
@@ -167,10 +178,12 @@ impl Glance {
         }
     }
 
-    /// The anims' time (after the physics): a glance played out leaves
-    /// layer 1.
+    /// The anims' time (after the physics, `anim_track_advance`): a glance
+    /// leaves layer 1 once its time, summed in the EE's arithmetic, reaches
+    /// its length (an exact test, so 1/60 eighty times falls just short of
+    /// 40/30 and the clip holds a step more).
     pub fn advance(&mut self, dt: f32) {
-        self.playing = self.playing.map(|(id, clip, t, len)| (id, clip, t + dt, len)).filter(|&(_, _, t, len)| t < len - 1e-4);
+        self.playing = self.playing.map(|(id, clip, t, len)| (id, clip, crate::fpu::add(t, dt), len)).filter(|&(_, _, t, len)| t < len);
     }
 }
 
@@ -201,7 +214,7 @@ mod tests {
 
     #[test]
     fn a_rider_behind_gets_a_head_check() {
-        let mut g = Glance { timer: 1.0, playing: None };
+        let mut g = Glance { timer: 1.0, ..Glance::default() };
         let mut rows = [Row::default(); 6];
         rows[1] = Row { used: true, distance: 500.0, bearing: PI, ..Row::default() };
         let mut rand = crate::rand::Rand::default();

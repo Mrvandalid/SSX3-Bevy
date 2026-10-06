@@ -94,7 +94,7 @@ On Snow Jam (location 8) the 129 AI paths carry 103 jump events, 65 speed events
 | `0x10DEF0`, `0x120090` | `ai_time_scale`, `rider_ease_time_scale` | read | The rubber band. |
 | `0x10B590` | `ai_fall` | read | State 4: rotation by the air ahead. |
 | `0x10BD10`, `0x100B90`, `0x10D1A0`, `0x10DBF0`, `0x10DA10` | `ai_rival`, `ai_strategy_revenge`, `ai_wants_reset`, `ai_attack`, `ai_block` | read | Rivals, revenge, the AI's own reset, punches and blocks: [rivals.md](rivals.md). |
-| `0x10C1D0` | `ai_sloppy` | read | Sloppy when trick skill × 100 ≤ the roll. The AI's percentage rolls (this, `ai_may_grab`, `ai_block`) are (float)(unsigned)((signed) `rand` % 100): a negative remainder becomes huge, so it fails a roll under and passes a roll at or over; the grab's index takes the unsigned `rand` % 15. |
+| `0x10C1D0` | `ai_sloppy` | read | Sloppy when trick skill × 100 ≤ the roll. The AI's percentage rolls (this, `ai_may_uber`, `ai_may_tweak`, `ai_may_grab`, `ai_block`) are the unsigned `rand` % 100 (`divu`; the decompiler shows a signed one), the grab's index the unsigned `rand` % 15. |
 | `0x10D410` | `ai_path_score` | read | An AI rider's preference for a path (*Each tick*, 2): the `+0x6C0` vtable's `+0xA4` for AI riders. |
 | `0x10D870` | `ai_path_weight` | read | The lane weight by the lane class `+0xE00` and the path's lane flags. |
 | `0x10C450` | `ai_path_class` | read | The lane class by grid slot and the event's kind. |

@@ -157,11 +157,10 @@ fn wrap(a: f32) -> f32 {
     a - ((a / std::f32::consts::TAU) + 0.5).floor() * std::f32::consts::TAU
 }
 
-/// The AI's percentage rolls (`ai_sloppy`, `ai_may_grab`, `ai_block`, …):
-/// `rand()` as a signed int % 100, then taken unsigned, so a negative
-/// remainder (half the draws) is huge and fails every "under" test.
+/// The AI's percentage rolls (`ai_sloppy`, `ai_may_uber`, `ai_may_tweak`,
+/// `ai_may_grab`, `ai_block`): `rand()` % 100, unsigned (`divu`).
 fn percent(rand: &mut crate::rand::Rand) -> f32 {
-    ((rand.draw() as i32) % 100) as u32 as f32
+    (rand.draw() % 100) as f32
 }
 
 /// The bearing of `d` in the ground plane (atan2(y, x)).

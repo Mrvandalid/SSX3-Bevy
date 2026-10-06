@@ -1952,18 +1952,18 @@ impl Board {
     }
 
     /// Whether this step's state looks round at the other riders
-    /// (`0x115D48`, [`crate::glance`]): riding on the ground (not letting
-    /// the jump go into a crouch, nor crouching for one), pressing, or on a
-    /// rail.
+    /// (`0x115D48`, [`crate::glance`]): riding, pressing, or on a rail.
     pub fn glances(&self, input: &Input) -> bool {
         let free = self.crash.is_none() && self.gate.is_none() && self.reset.is_none() && self.stall.is_none() && self.finish.is_none();
-        if !free {
-            return false;
-        }
-        if self.rail.is_some() || (self.grounded && self.press != 0) {
-            return true;
-        }
-        self.grounded && self.wobble.is_none() && !input.jump && !self.jump_held
+        free && (self.rail.is_some() || (self.grounded && self.press != 0)) || self.riding(input)
+    }
+
+    /// Whether this step is the riding state's (state 0): on the ground,
+    /// not pressing, wobbling, on a rail, nor letting the jump go into a
+    /// crouch or crouching for one.
+    pub fn riding(&self, input: &Input) -> bool {
+        let free = self.crash.is_none() && self.gate.is_none() && self.reset.is_none() && self.stall.is_none() && self.finish.is_none();
+        free && self.rail.is_none() && self.grounded && self.press == 0 && self.wobble.is_none() && !input.jump && !self.jump_held
     }
 
     /// Whether this step's riding state tosses the flourish's coin
