@@ -369,7 +369,7 @@ impl Race {
                 ev.landings.push((k, landing));
             }
             r.progress = self.course.line.project(r.board.pos, r.progress, 5000.0);
-            if r.finished.is_none() && r.progress >= finish {
+            if self.course.finish_line && r.finished.is_none() && r.progress >= finish {
                 r.finished = Some(self.clock);
                 // `Rider+0x470`: the finish state comes at the next riding tick.
                 r.board.finished = true;

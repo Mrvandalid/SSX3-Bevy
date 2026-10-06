@@ -43,7 +43,7 @@ The race object (`ctx+0xC`) is the riders' manager built by the GameModule (`rid
 
 ## The port
 
-`Race::results` (`ssx3_ride::race`): over when the player has finished (with no player, when everyone has), riders still racing projected as above, fastest first; the HUD lists them, projected times starred. The port runs one race, not an event's heats.
+The port's race line (`line::race_line`) chains the pieces from the start slots' by the gap from one's end to the next's start in x and y (location 6's last piece starts 21 m below a drop); a rider finishes on passing the last piece's finish event (`Course::finish_line`), and where the pieces have none the race doesn't end, as in the game. `Race::results` (`ssx3_ride::race`): over when the player has finished (with no player, when everyone has), riders still racing projected as above, fastest first; the HUD lists them, projected times starred. The port runs one race, not an event's heats.
 
 ## Functions
 

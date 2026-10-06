@@ -83,7 +83,7 @@ On Snow Jam (location 8) the 129 AI paths carry 103 jump events, 65 speed events
 | `0x111D98` | `rider_machine_restore` | read | Reads a saved rider and machine back from a stream (replays): every sub-object, the state, the paths. |
 | `0x26A7A8` | `path_events_in` | read | The events overlapping a range, up to a maximum. |
 | `0x26A9B0` | `path_junction_in` | read | Whether a junction event (types 18 or 20) overlaps a range. |
-| `0x26A0A0` | `path_read_event` | read | Reads an event, converting its type. |
+| `0x26A0A0` | `path_read_event` | read | Reads an event (type, value, start, end), its type converted to its index in the table at `0x444FD0`: file −1, 0, 1, 10–18, 100–103, 110–113, 300 → 0–20 (so file 0 is type 1, the finish, and file 18 type 11), any other 0. |
 | `0x269EA8` | `path_read` | read | Reads a path: header items, steps, events. |
 | `0x26B138` | `paths_read` | read | Reads all of a block's paths. |
 | `0x10B250` | `ai_air` | read | Above. |

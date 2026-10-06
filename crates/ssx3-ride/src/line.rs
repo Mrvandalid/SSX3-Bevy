@@ -87,8 +87,14 @@ impl Line {
 #[derive(Debug, Clone)]
 pub struct Course {
     pub line: Line,
-    /// Distance along the line to the finish (cm). The line runs on past it.
+    /// Distance along the line to the finish (cm): where the last piece's
+    /// distance to the finish runs out. The line runs on past it.
     pub finish: f32,
+    /// Whether the finish is a line riders finish on: the last piece's
+    /// finish event (type 0 in the file, the game's type 1 through the
+    /// table at `0x444FD0`; `rider_track_event`, `0x10E5D8`). The trick and
+    /// challenge spots have none, and the track never finishes a run there.
+    pub finish_line: bool,
     /// Start slots: position and facing, in slot order (slot 0 is where the
     /// game put the player on Snow Jam).
     pub starts: Vec<(Vec3, Vec3)>,
@@ -103,19 +109,20 @@ impl Course {
     /// A course from a line alone (tests, locations without paths).
     pub fn from_line(line: Line, finish: f32) -> Self {
         let ai = vec![crate::ai::AiPath { line: line.clone(), events: Vec::new() }];
-        Course { line, finish, starts: Vec::new(), checkpoints: Vec::new(), ai }
+        Course { line, finish, finish_line: true, starts: Vec::new(), checkpoints: Vec::new(), ai }
     }
 }
 
 /// A location's race line as one polyline. It starts with the piece the start
 /// slots lie on (or, without slots, the piece farthest from the finish: the
 /// pieces before the start slots' are a lead-in); each next piece starts within 10 m of the last one's end
-/// (gaps reach 5.5 m) and is closer to the finish by at least half the last
+/// in x and y, as the game measures how far off a path a rider is (gaps
+/// reach 5.5 m; on location 6 the last piece starts 21 m below a drop) and is closer to the finish by at least half the last
 /// one's length. (A piece's distance to the finish drops by 75–95% of its 3D
 /// length to the next, not by all of it, so the distances are not exact
 /// enough to chain on.) Where the line branches near the finish, the nearest
 /// branch is taken. The finish lies on the last piece, at its distance to the
-/// finish from its start.
+/// finish from its start, where its finish event is if it has one.
 pub fn race_line(paths: &aip::Paths) -> Option<Course> {
     let pieces: Vec<(&aip::Path, Line)> =
         paths.track.iter().filter(|p| p.points.len() >= 2).map(|p| (p, Line::new(p.points.iter().map(|&q| Vec3::from(q)).collect()))).collect();
@@ -129,7 +136,7 @@ pub fn race_line(paths: &aip::Paths) -> Option<Course> {
         used[at] = true;
         let end = *points.last().unwrap();
         let limit = pieces[at].0.to_finish - pieces[at].1.length() * 0.5;
-        let gap = |i: usize| pieces[i].1.points[0].distance(end);
+        let gap = |i: usize| pieces[i].1.points[0].truncate().distance(end.truncate());
         let fits = |i: usize| !used[i] && gap(i) < 1000.0 && pieces[i].0.to_finish < limit;
         let Some(next) = (0..pieces.len()).filter(|&i| fits(i)).min_by(|&a, &b| gap(a).total_cmp(&gap(b))) else { break };
         offset = drawn;
@@ -141,6 +148,7 @@ pub fn race_line(paths: &aip::Paths) -> Option<Course> {
     }
     let line = Line::new(points);
     let finish = (offset + pieces[at].0.to_finish.min(pieces[at].1.length())).min(line.length());
+    let finish_line = pieces[at].0.events.iter().any(|e| e.0 == 0);
     let marker = |m: &aip::Marker| (Vec3::from(m.position), Vec3::from(m.direction));
     let mut starts = paths.starts.clone();
     starts.sort_by_key(|m| m.index);
@@ -148,7 +156,7 @@ pub fn race_line(paths: &aip::Paths) -> Option<Course> {
     if ai.is_empty() {
         ai.push(crate::ai::AiPath { line: line.clone(), events: Vec::new() });
     }
-    Some(Course { line, finish, starts: starts.iter().map(marker).collect(), checkpoints: paths.checkpoints.iter().map(marker).collect(), ai })
+    Some(Course { line, finish, finish_line, starts: starts.iter().map(marker).collect(), checkpoints: paths.checkpoints.iter().map(marker).collect(), ai })
 }
 
 /// The race of `location` (its path block with id 0), if it has one.

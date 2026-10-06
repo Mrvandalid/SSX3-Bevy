@@ -52,8 +52,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut scripts = ssx3_ride::scripted::Scripts::new(&w, |l| l == location);
     let course = line::course(&w, location).ok_or("this location has no race line")?;
     println!(
-        "location {location}: race line {:.0} m to the finish ({:.0} m drawn); {} triangles; loaded in {:.1?}",
+        "location {location}: race line {:.0} m to the finish{} ({:.0} m drawn); {} triangles; loaded in {:.1?}",
         course.finish / 100.0,
+        if course.finish_line { "" } else { " (no finish line: the race won't end)" },
         course.line.length() / 100.0,
         world.tris.len(),
         started.elapsed()
