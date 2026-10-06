@@ -1,16 +1,18 @@
 # Sound
 
-The sound object, how a sound is started and placed in 3D, and the riders' sounds: the board's loops, the takeoff, the landing and the wall hit. Ported in `crates/ssx3-ride/src/sound.rs` (the logic) and `crates/ssx3-game/src/audio.rs`, `ride_sound.rs` (the 3D update and the playing). The bank format is in [`docs/formats/ea-audio.md`](../formats/ea-audio.md).
+The sound object, how a sound is started and placed in 3D, and the riders' sounds: the board's loops, the takeoff, the landing and the wall hit. Since 2026-10-06 also the audio frame, the categories and mix, the music (songs, playlist, PATH, zones), the speech (DJ, rider lines, grunts, PA, announcer), the crowd and the audio's lifecycle (first pass over `0x280000`–`0x2B4000` and `0x3B4000`–`0x3C0000`). Ported in `crates/ssx3-ride/src/sound.rs` (the logic) and `crates/ssx3-game/src/audio.rs`, `ride_sound.rs` (the 3D update and the playing). The bank format is in [`docs/formats/ea-audio.md`](../formats/ea-audio.md).
 
 ## Banks
 
-**The world's banks** (`0x285FD0`, from `data/config/banks.inf`, section `WORLD`): MAIN 0 (`zbxsfx.bnk`), BOARD 1 (`zboard.bnk`), MOUNTAIN 2 (`mtn.bnk`), TRANSPORT 4, CROWD 5, AUX 6, TRICKY 7, LAND 10 (`land.bnk`), SPUBOARD 0x10 (`zboardSPU.bnk`); then two streams (`0x28BAD0`, 3 and 0xC). A sound is a bank and a slot (the bank's table index; vgmstream numbers only the filled slots). `data/config/snow.inf` (a small script language mapping Slip, Dig, Lean, Board and Bend to each surface's board sounds) is never named in the executable: a leftover. The other configs it reads: `crowd.inf`, `playlist.inf`, `mix.inf`, `speech.inf`, `music.inf`.
+**The world's banks** (`0x285FD0`, from `data/config/banks.inf`, section `WORLD`): MAIN 0 (`zbxsfx.bnk`), BOARD 1 (`zboard.bnk`), MOUNTAIN 2 (`mtn.bnk`), TRANSPORT 4, CROWD 5, AUX 6, TRICKY 7, LAND 10 (`land.bnk`), SPUBOARD 0x10 (`zboardSPU.bnk`); then two streams (`0x28BAD0`, 3 and 0xC). A sound is a bank and a slot (the bank's table index; vgmstream numbers only the filled slots). `data/config/snow.inf` (a small script language mapping Slip, Dig, Lean, Board and Bend to each surface's board sounds) is never named in the executable: a leftover. The other configs it reads: `crowd.inf`, `playlist.inf`, `mix.inf`, `speech.inf`, `music.inf` (one `.inf` reader for all, `0x2A7520`–`0x2A7E00`, below).
+
+**The other banks** (2026-10-06): the front end loads `[FE] MAIN` (`SSX3Menu.bnk`) into bank 0 (`audio_fe_enter`). The grunt banks (`grunt_banks_load`, `0x29F120`): bank 14 the first rider's character, `data/audio/GRNT_<x>.bnk` by its slot (0 `mob`, 1 `kao`, 2 `ari`, 3 `mac`, 4 `zoe`, 5 `grf`, 6 `eli`, 7 `nat`, 8 `psy`, 9 `vig`, else `none`), bank 15 `GRNT_AI.bnk` for everyone else. Bank 3 is a zone bank the WorldPainter swaps (`zone_bank_load`, `0x29B540`: `data/` + base path + name + `.bnk`, loaded asynchronously when the name changes; −1 while loading). Banks 8 and 9 are used by the thunder (8, slot 16), the zone loop (9, slot 0) and the slides; who loads them is still open. The bank manager keeps a 0x60-byte record per bank at its `+0xACC` (`+0` the state: 0 empty, 1 loaded, 2 loading; `+4` an id the voices carry). Leaving a race unloads banks 0–16 except 13 and the streams 3 and 12 (`audio_race_unload`).
 
 ## Starting a sound
 
 The sound object is `[gp+0x428]` (0x7780 bytes, built by `0x284990`; `0x28AEA8` returns it). A sound is described on a stack of parameter frames before it starts: `+0x1F4` the depth, then per depth: `+0x1F8` a 0x18-byte record (copied from the defaults at `+0x1DC`, which the library fills, `0x3B9B70`: byte 0 the volume 127, byte 1 0x40, byte 2 60, bytes 3–5 127, halves at `+0xC`–`+0x10` 0x1000, `+0x14` 0xFFFF), `+0x1FC` a position pointer (3D; 0 for none), `+0x20C` a flag (copy the position once instead of following it), `+0x210` the volume (0–127, clamped into the record), `+0x214` a pointer to the mix scalar (`0x287690(cat)`: `+0x62C8 + cat × 16`, the category's level × a fader × the options' volume), `+0x218` an 8-byte callback record (called every tick before the 3D update), `+0x238` the rider, `+0x23C` the listener (viewport), `+0x240`/`+0x244` the falloff and cutoff (m; `0x2A96B0(a, b)` sets both, b < 0 meaning b = a), `+0x248` four echo values (100, 0, 90, 50), `+0x24C` no attenuation if set, `+0x250` a reference volume (0x7F), `+0x254` a flag. The caller's own words: `param[1]` the bank, `param[2]` the slot. `sound_start` (`0x2903E0`) starts it (the library's `0x3B6370`) and pops the frame; the result is a voice of the voice manager.
 
-**Categories** (`sound_queue`, `0x295350`): a ring of five-word entries (category, voice, …); when full the oldest entry's voice is stopped. `0x294D50(cat, sub)` is true while an entry of that category still plays: the wall hit isn't started then.
+**Categories** (`sound_queue`, `0x295350`): a ring of five-word entries (category, voice, …); when full the oldest entry's voice is stopped. `0x294D50(cat, sub)` is true while an entry of that category still plays: the wall hit isn't started then. Each audio frame in a race `sound_queue_tick` (`0x294F30`) keeps the entries whose voice still plays (voice 0: always) and whose deadline (the third word, in the voice manager's frame count `+0x260`; −1 none) hasn't passed; a passed one with its fourth word set has its voice stopped. `sound_queue_set_deadline` (`0x295678`) rewrites the deadline of a category's entries.
 
 **Stopping**: `0x2AD318` stops a voice by handle, `0x2AB860` a voice record. Pitch is in SPU units (4096 the sample's own rate), set by `0x2ABBA0` (clamped to 0–0x3FFF, sent only when it moves by more than 0xFF); volume by `0x2ABC88`.
 
@@ -55,22 +57,22 @@ Each callback starts from volume 0, pitch 0x40, and ends silent in physics mode 
 
 ## One-shots
 
-- **Takeoff** (`0x293E98`): from `ground_post_step` (the board left the ground: mode 1 set), `state_crouch_input` (an ollie), `press_ollie` and `rail_post_step` (off a rail). The focused rider only (`0x285AC0`). Stops the last takeoff (`+0x5FBC`) if it still plays; LAND class × 8 + 2 (the class as the mode is already 1: the ground's), volume clamp(speed × 127, 64, 127), mix 6, at `Rider+0x110`, no distances set (falloff 30, no cutoff). Then `0x2943A0`: the landing predictor's kind (`+0x788 +0xAC`, 1 or 3) picks a crowd/music cue (`0x2945A8`, `0x29F9F0`; above 2 s of predicted air `0x2A7130`).
+- **Takeoff** (`0x293E98`): from `ground_post_step` (the board left the ground: mode 1 set), `state_crouch_input` (an ollie), `press_ollie` and `rail_post_step` (off a rail). The focused rider only (`0x285AC0`). Stops the last takeoff (`+0x5FBC`) if it still plays; LAND class × 8 + 2 (the class as the mode is already 1: the ground's), volume clamp(speed × 127, 64, 127), mix 6, at `Rider+0x110`, no distances set (falloff 30, no cutoff). Then `takeoff_cue` (`0x2943A0`): once the landing predictor has an answer (its state `+0x788 +0xAC` 1 or 3) it asks for the rider's takeoff line (`speech_takeoff_line`, below) and, for the focused rider of its view with more than 2 s of predicted air (`+0x98`), the crowd's anticipation (`crowd_anticipate`); with no answer yet it sets the player's retry flag (`0x2945A8`, `+0x59E8` + 4 × player), which the audio frame retries while racing (`takeoff_cue_retry`, race phase 4) and clears otherwise (`takeoff_cue_clear`).
 - **Landing** (`0x2945F8`, the air time or score as a float): from `rider_land_tricks` (`0x10EAF4`, every clean landing, on the snow or catching a rail) and the get-up (`0x12D8C0`, below). For the focused rider a crowd cue by that float (≤ 0, < 0.25, < 0.65, else). An AI rider is heard only within 100 m (`0x288868`). Volume = curve `0x4826A0`(`Rider+0x770`, the speed into the ground, set by `air_touchdown`), 0–127; LAND class × 8 + 1 (human) or + 5 (AI); stops the last landing (`+0x5FB8`, shared by all riders); falloff and cutoff 30 m.
 - **Wall hit** (`0x2986D0`, from `ground_body_collide` at `0x13F810`): the human rider only, not while a category-6 sound plays; MAIN 54, the default volume (127), mix 5, falloff and cutoff 100 m, at `Rider+0x110`; queued as category 6.
 
-- **Countdown** (`0x29C148(count)`, no position, skipped for a second viewport): MAIN 78 at the default volume, mix 5; as the countdown begins (`0x2349A8`, count 3) and from the per-tick countdown (`0x234B40`) whenever the timer's ticks left (`[gp−0x4A8] +0xC +0x1C`) are a multiple of 60 (count = ticks / 60). Count 3 and count 1 also cue the music (`0x2B3A70`; `0x28D1B0`, `0x28CCC0`, `0x2B3798`).
+- **Countdown** (`0x29C148(count)`, no position, skipped for a second viewport): MAIN 78 at the default volume, mix 5; as the countdown begins (`0x2349A8`, count 3) and from the per-tick countdown (`0x234B40`) whenever the timer's ticks left (`[gp−0x4A8] +0xC +0x1C`) are a multiple of 60 (count = ticks / 60). Count 3 and count 1 also cue the music (`0x2B3A70` `music_fade_out`; `0x28D1B0` `music_pick_race_song`, `0x28CCC0` `music_start_race`, `0x2B3798` `music_pause`).
 - **Go** (`0x29C4D8`, when the timer runs out and the gates open): MAIN 94 at 127, mix 9, no position; it also starts the race's music and crowd (`0x28DC30`, `0x2A2E98` or `0x2A3128`…, `0x295678`).
 
 - **Boost** (`0x298AB8(sound, rider, pressed)`, from `rider_boost` as a boost begins: held, meter left, no boost yet): the human rider only, no position, mix 9. First it cancels the timers of record `0x4A3040` (`0x2ADB08`; its callback `0x298AB0` just returns 1). The first boost of the race (`+0x59E4` = 0) starts MAIN 122, a loop (21,140–91,027 of 107,464 samples) kept at `+0x59E0`, which only the race's sound resets stop (`0x292870`, `0x286ED8`); `BoostPressed` (pad bit 16) adds MAIN 74; `+0x59E4` counts up. **Pressed with the meter empty** (`0x299090`): MAIN 108, the same way.
-- **Trick level** (`0x299360`, from the rider's messages `0x117FE0` as the level timer `+0x2F0` starts): the human rider, before the finish (`Rider+0x470` < 0): a timer (`0x2AD9C8`) plays MAIN 107 at 127, mix 9, 400 later (ms, taken); a crowd cue by the level (`0x2A3928`: 16 at level 10, 4 below 5, else 8); the `0x4A3040` timers cancelled, and with no boost yet this race one set for 3000 (it does nothing when it fires).
+- **Trick level** (`0x299360`, from the rider's messages `0x117FE0` as the level timer `+0x2F0` starts): the human rider, before the finish (`Rider+0x470` < 0): a timer (`0x2AD9C8`) plays MAIN 107 at 127, mix 9, 400 later (ms, taken); an announcer line by the level (`arcade_level_line`, `0x2A3928`, event `0x20A8` with 16 at level 10, 4 below 5, else 8; corrected 2026-10-06: not a crowd cue, see *Speech*); the `0x4A3040` timers cancelled, and with no boost yet this race one set for 3000 (it does nothing when it fires).
 
 - **Crash impact** (`0x296038`, from `rider_crash` at `0x10EBB8` as a crash starts, and from `crash_phase_air` at every hit, whether the rider then lies still or tumbles on): an AI rider's only within 100 m; volume by curve `0x482710` of `Rider+0x770` (127 throughout); on surfaces 2 and 3 LAND 9, elsewhere MAIN 48 + (r & 0x7FFF) × 3 / 0x7FFF with r from the sound object's generator (`0x2ADC88`); mix 5, at `Rider+0x110`, no distances.
 - **Tumble loops** (`0x296590`, `0x296BA8(sound, crash)`): as phase 2 begins, at the end of the crash anim on the ground (`crash_phase_anim`) or an air tumble's touchdown: by the tumble's category (`0x311810` on layer 2), sliding (0x1D) or boardless (0x19) MAIN 51 (a loop, 1,848–30,911), rolling (0x1C) MAIN 52 (a loop, 0–76,775); an AI rider's within 100 m; 127, mix 5, at the rider, a callback record that does nothing (`0x4A3048`, `0x4A3050`: for the stop-all); the voice at `Rider+0x774` / `+0x778`, none started while one is held. Every exit from phase 2 (`crash_phase_ground` at `0x12D484`: reset, lie still, get up, back to the air) stops both (`0x296B48`, `0x297160`; `0x2AD318` with 0.75 in f12, a fade), as do the reset to the course (`0x299F48`), two script natives (`0x29D408`, `0x29D8D8`) and the race's sound resets.
 - **Recover taps** (`0x29E2B8(meter, sound, rider)`, from `state_crash` when a press leaves the meter below 1): the human rider; MAIN 95 at 127, mix 9, no position, the record's pitch (`+0xC`) 0x1000 + (int)(min(meter, last) × 5) × 0x50, then last = meter (per player at `+0x6080`, cleared as the crash starts by `0x29E2A0` from `0x12CA68`). **Recovered** (`0x29E698`, a press that fills the meter): MAIN 96 at 127, mix 9, once (only if last ≠ 1; then last = 1).
 - **Got up** (`crash_phase_get_up` at `0x12D8C0`, at the get-up's end): the landing sound with 0 as its float (the crowd cue for ≤ 0), at the last impact's volume.
 
-- **Rider effects** (`0x29CC00(sound, kind, rider, amount)`): with a rider, the human one only; no position, mix 9, the default volume; kind 0 (`rider_speed_boost`, the speed boost pads) MAIN 112, 1 (`rider_trick_boost`) 113, 2 (`0x10E830`, a trick multiplier's meter gain) 117, with a crowd cue at amounts 2, 3, 5, 10 (`0x2A3BE0` 1, 2, 4, 8), 3 (`0x10E8B8`) 118, else 116 (kind 4, from `0x2308E8` and `0x244AC4`, no rider).
+- **Rider effects** (`0x29CC00(sound, kind, rider, amount)`): with a rider, the human one only; no position, mix 9, the default volume; kind 0 (`rider_speed_boost`, the speed boost pads) MAIN 112, 1 (`rider_trick_boost`) 113, 2 (`0x10E830`, a trick multiplier's meter gain) 117, with an announcer line at amounts 2, 3, 5, 10 (`arcade_effect_line`, `0x2A3BE0`, event `0x2145` with 1, 2, 4, 8; corrected 2026-10-06, was called a crowd cue), 3 (`0x10E8B8`) 118, else 116 (kind 4, from `0x2308E8` and `0x244AC4`, no rider).
 
 - **Tweak or Uber** (`0x29A258`, from `grab_state` at `0x13564C`, after it plays the tweak's anim, `0x1501A8`, or the Uber's, `0x150208`): the human rider, MAIN 119, mix 9, no position.
 - **Not used in a race**: the anim-marker sounds (`0x125448`, from `0x123E0C`): only for a rider driven by its interface (`Rider+0xAC4`, the cutscenes'): each of the anim's sound events (a list at the clip's `+0xC`: an id, a frame, a voice index 0–3, a volume) at its frame, the id resolved through the character's table (`0x280270`, `Rider+0x6D0`) to a bank and slot, mix 4, at the rider; the four voices at `Rider+0xB08`.
@@ -86,7 +88,139 @@ The world scripts' sound natives (`ssx3_script::world::ScriptSound`), parameters
 - **Native 73** (`0x2FFF88` → `0x297BE0`): stops the instance's slot holding that number.
 - **Native 107** (`0x306B90`): a gate test (`0x30BCE8` on three instances and the player's movement object, by distances × 1.5); when it gives 1, number 92 (MOUNTAIN 92) once at the second instance. The port's runtime doesn't run it.
 - **Slides** (`0x29DC18(sound, on)`, from the slides' start and end, `0x2D7F40`, `0x2D971C`): a count of slides under way (`+0x6040`); the first starts bank 8 slot 2, at a volume from `0x29E160` and a place between the slides nearest the focused rider (`slides_near`), mix 5, 100 m both ways, no attenuation flag (`+0x24C` = 1), callback record `0x4A3068`; the last stops it (a 2.0 fade) and the voices of that record. Not ported: bank 8 isn't in the world's list (nor is 9), so where it comes from is still to read.
-- **Ambient emitters** (`sound_emitter_update`, `0x2A4BB0`, from `0x2A6A70`; the manager at `[gp+0x620]`): weighted points blended into up to three voices; the banks of birds, animals and machines in `AUDIO.BIG`. Not read further.
+- **Ambient emitters** (`sound_emitter_update`, `0x2A4BB0`, from `0x2A6A70`; the manager at `[gp+0x620]`): weighted points blended into up to three voices; the banks of birds, animals and machines in `AUDIO.BIG`. Not read further. Correction (2026-10-06): the manager at `[gp+0x620]` is the crowd (built from `crowd.inf` by `crowd_create`, ticked by `crowd_tick` `0x2A6A40` = the `0x2A6A70` above), its 400-byte instances are what `sound_emitter_update` steps; the birds/animals/machines reading is to be rechecked against that (see *The crowd*).
+
+## The audio frame
+
+`audio_tick` (`0x285920`) runs **once per drawn frame**, from the GameModule's draw (`0x22AFF8`) and the front end's (`0x1A2240`, `0x22C820`), not per logic tick. Every timing below that counts frames (fades as rate × 1/60, the speech list's 180, the intensity ramp) therefore stretches when the game drops frames. In order:
+
+1. **Thunder**: when a lightning flash starts (`0x390A48`, true once per flash; [scripts.md](scripts.md), native 92), `sound_thunder` (`0x291160`) plays bank 8 slot 16, mix 5, no position (voice at `+0x5FCC`; the last one is stopped first if it still plays).
+2. `audio_tick_systems` (`0x2AB680`): the bank monitor (`0x28A820`), the crowd (`crowd_tick`), the voice manager's tick (its vtable `+0x2C`, `voice_manager_tick`), the music (`0x2B40B0` on `+0x118`), the speech (`speech_tick` on `+0x5560`), the streams (`0x2AA950`).
+3. **The duck's release**: while a duck is on (`+0x63D4` ≠ 3), once the speech stream has been seen playing (`+0x63E0`) its end restores all faders to 1.0 over 0.5 s (`mix_duck(0.5, 1.0, sound, 3)`).
+4. `mix_fade_tick`, `mix_option_ramp_tick` (below).
+5. With a GameModule: `music_air_tick`; then in audio state 6 (`+0x6474`, set by `audio_race_start_sounds`; `audio_set_state` `0x285908`): `music_intensity_tick` (unless paused, `+0x5FB4`), `sound_queue_tick`, the takeoff retries, the world sound slots (`0x297CC8`), `music_request_tick`, `zone_sound_tick`, `meter_sounds_tick`, `trick_level_max_tick`, `time_warning_tick`, `zone_loop_keep`, and `audio_resume` once the pause flag is set but the game's pause bit (`gp−0x6A0` bit 1) is clear.
+6. `music_envelope_tick` (`0x2893B0`): a byte table at `+0x6868` (count `+0x6C50`, written in the render area by `0x375580`) stepped two frames at a time into the music's fader; only in mode 2 of `0x29EDB0` do bytes ≥ 30 mute it. Skim.
+
+## Categories and the mix
+
+Eleven categories at the sound object's `+0x62BC` + 16 × cat: `+0` the level set (0–1), `+4` × the category's trim, `+8` × its fader (`+0x6394` + 4 × cat), `+0xC` × its option ramp (`+0x63E4` + 4 × cat). `+0xC` is the scalar `sound_mix_scalar` hands to a voice. `sound_set_category_level` (`0x287428`) recomputes one; category 0 also sends ×127 to the driver as the master volume (`0x3B7CB0`), category 4 also its ten sub-scalars (`+0x636C`…, × `gp+0x454`…`+0x478`, the sub-index being a character slot), category 1 also the song.
+
+**What they are**, from who uses them: 0 master; 1 music; 2 DJ; 3 PA (stadium announcer); 4 character speech (rider lines, grunts, anim-marker sounds); 5 effects (collisions, crashes, world sounds, wind, thunder, countdown, the pause click); 6 board (the loops, takeoff, landing); 7 not seen used; 8 ambient music (the peaks' ambient songs); 9 arcade effects (boost, trick level, meters); 10 arcade speech (the announcer). A speech stream picks its own by its sample's name (`speech_category_by_name`, `0x29EC08`): `DJ_` 2 (11 in the front end, whose scalar is `+0x5730`), `PA_` 3, `Arcade` 10, anything else 4. `mix.inf`'s nine names (MUSIC, DJ, PA, CHARACTER, BOARD, COLLISION, AMBIENT, ARCADESFX, ARCADESPEECH) don't map one to one onto these.
+
+**Trims** (`sound_set_trims`, `0x288A40`): set 1, in a race (from the world banks' load `0x285FD0`): cat 1 1.0, 2 0.55, 3 0.43, 4 0.8, 5 0.8, 6 0.75, 7 0.8, 8 0.5, 9 0.75, 10 0.75; cat 4's sub-scalars 0.9, 0.9, 0.9, 0.9, 0.8, 0.85, 0.9, 1, 1, 0.95. Set 0, the front end: all 1, except cat 4 at 0.6.
+
+**The options**: the sliders run 0–11 (`options_volume_to_level`, × 1/11, clamped; read back × 11 by `0x287398`–`0x2873F8`). Music (`options_set_music_volume`) sets cats 1 and 8, and 2 while the DJ is on and the radio mode isn't 2; effects (`options_set_sfx_volume`) 5, 3, 6, 7, and 9, 10 while arcade is on; speech (`options_set_speech_volume`) 4. The DJ switch (`options_set_dj`, `+0x62B8`) sets cat 2 to the music level or 0 (always 0 in radio modes 2 and 3); the arcade switch (`options_set_arcade`, `+0x62B4`) sets 9 and 10 to the effects level or 0. Presets (`sound_set_preset`, `+0x6470`, 0–5; callers not read) set every level to 10/11 or 0: 0 all; 1 without 2, 3, 4, 9, 10; 2 without 1; 3 without 1, 2, 3, 4, 9, 10; 4 only 1; 5 none.
+
+**Fades** (`mix_fade`, `0x287738(level, time, sound, mask)`): the mask's bits name categories (1 → 1, 2 → 5, 4 → 4, 8 → 2, 0x10 → 8, 0x20 → 6, 0x40 → 7, 0x80 → 3, 0x100 → 9, 0x200 → 10). With time 0 their faders are set at once; otherwise one shared value (`+0x63D0`) moves toward the level by (level − now) / time / 60 each audio frame and is copied into all of them (`mix_fade_tick`). The option ramps (`mix_option_ramp_tick`) move each category's `+0x63E4` toward its target (`+0x6440`) by a per-category step.
+
+**The duck** (`mix_duck`, `0x287C28(time, level, sound, mix)`): mix 0 is the mask 0x173 (`mix_duck_mask`): cats 1, 5, 6, 7, 8, 9, everything but the voices. A DJ line (its stream asking for cat 2, `speech_mix_scalar` `0x29ED28`) ducks them to 0.65 over 1.0 s; mix 3 restores 1.0 over 0.5 s (at the speech's end, above, and at the race's enter, its sound reset and the front end's enter).
+
+`mix.inf` is parsed (`mix_load_config`, `0x287CF0`) into up to 25 mixes at `+0x647C` (0x28 bytes: the nine levels, then TIME in ms × 0.001), but nothing found reads them: the duck's 0.65 and 1 s are constants in `.sdata`.
+
+## Music
+
+**The player** is at the sound object's `+0x118` (its first word the sound manager), with a listener interface at `+0x5558` (vtable `0x482FF8`, `this` − 0x118): `+0x14` `music_play_named(name, 0xC, mix scalar, flag)` (`0x28F1A0`: starts the song, and while the music is audible shows the HUD element `hud`), `+0x1C` `music_event(n)` (`0x28F050`), `+0x24` `music_cue(n)` (`0x28F0F0` → `music_cue_once`, sent only when it differs from the last, `+0x41C`).
+
+**Songs** (`music_load_config`, `0x2B25E8`, from `music.inf`, at most 64): a name at `+0x124` + 11 × i and a 0xAC-byte config each (`cSongConfiguration`): `+0x00` PATHDATA, `+0x20` MUSDATA, `+0x40`/`+0x44` the LOOPDATA count and names, `+0x64` BeatsPerMeasure, `+0x68` MeasuresPerBar, `+0x6C` PhrasesPerBank, `+0x70` BeatsPerPhrase, `+0x74` PhraseAlign, `+0x78` DelayCount, `+0x7C` DelayFeedback, `+0x80` DelayTime, `+0x84` DelayLevel, `+0x88` Pathlevel, `+0x8C` Asynclevel, `+0x90` BPM (float), `+0x94` DUCKTOLOOPS, `+0x98` SEDVALUE, `+0x9C` LOWPASS, `+0xA0` PREVIEW, `+0xA4` SONGBIG; per song five CATEGORY flags (`+0x420` + 20 × i) and TITLE, ARTIST, ALBUM (`+0x934`, `+0x2234`, `+0x3B34` + 100 × i, `music_song_title`/`artist`/`album`). `+0x3E4` the count, `+0x3EC` how many have ADDTOFE.
+
+**A playing song** (`song_create`, `0x2B1978`; `+0x408`): its PATH data from `audio/music.big` (SONGBIG 1) or `music2.big`; its volume the frame's × Pathlevel / 100. `song_tick` (`0x2B1F08`), once the data is in, opens PATH's main stream (MUSDATA, id 0x11000001, a 0x37000-byte buffer) and, with LOOPDATA, the loop stream (id 0x11000002), then sends any cue that came early (`+0x30`). Each tick after: the low-pass from LOWPASS (`song_set_lowpass`), and the main volume = the song's level byte `+0x40` (0–127) × 0.01 × Pathlevel × the mix scalar × cat 1's trim, sent to the stream's voice, unless it is fading (`+0x48`, `song_fade_out`: the voice faded to 0 over the given seconds) or `+0x54` is clear (the ambient songs). `+0x58` a tag: 1–3 the peak hubs, 0x65–0x67 the peak ambients, 0x12D `charsel`, 0x191 `pktrans` (`music_set_tag`, `music_get_tag`). `music_stop` (`0x2B37E8`) cancels the music timers, frees its banks and ends the song.
+
+**PATH** (EA's interactive music, `0x3CF780`–, not read): the game calls `0x3D2140` (open a stream), `0x3D1240(−1, n)` (an event: `song_event`; ignored while `+0x5C` locks it unless forced), `0x3D08C0(0x11000001, v)` (on the main stream, 0–127: `song_set_intensity`), `0x3D5058(0x11000002, v)` (on the loop stream, v × 100: `song_set_volume`), `0x3D0D08` (status; `song_path_status` −1 = not playing), `0x3D2948`, `0x3D2BA8`, `0x3D1EA0`. The names "intensity" and "loop volume" are guesses from the use.
+
+**The playlist**: `playlist_load` (`0x289248`) reads a `playlist.inf` section (`SSX Mix`) into a 64-bit mask (`+0x3F8`; its copy at `+0x400` is the full list); the profile's own list replaces it in radio modes 1 and 3 (`music_set_custom_playlist`, `+0x6098`, `playlist_set_mask`). `playlist_next` (`0x2B3FE0`) moves the current index (`+0x3F0`) to the next song in the mask, wrapping; given a category that has songs in the list, to the next of that category. There is no shuffle (`0x2B3D88` is empty).
+
+**The race's song** (`music_pick_race_song`, `0x28D1B0`): the index = r × (the ADDTOFE count) / 0x7FFF, then 1 to 11 steps (r × 10 / 0x7FFF + 1) of `playlist_next` by the event's category (`music_event_category`: race 0, slopestyle 1, big air 2, superpipe 3, else 4; game mode bytes `[0x535612]` 6–8 give 0, 9–11 give 1); landing on the last race's song (`+0x62A4`) costs one more step, then one ignoring the category. r is the sound object's generator (`0x2ADC88`).
+
+**Events** (`newrace_event_record`, `0x144BC0`: `0x43D550` + 100 × `[0x535608]`; its first word the kind): 0–4 race, 5–7 slopestyle, 8–10 big air, 11–13 superpipe, 14–16 another kind, 17+ free riding. The peak (`event_peak`, table `0x482980`, as 1, 2, 4): kinds 0, 1 → 1; 2, 3 → 2; 4 → 3; then 1, 2, 3 for each three from 5 to 16; 17, 18 → 1; 19, 20 → 2; 21 → 3.
+
+**Starting it** (`music_start_race`, `0x28CCC0(sound, cue, keep, peak, flag)`): nothing while `sound_game_blocked` (`0x288808`: the GameModule's `+0x28` record's state 1–9) unless `+0x6294`. In radio mode 2: `Peak1Amb`/`Peak2Amb`/`Peak3Amb` by the peak, at mix 8, tag 0x65–0x67, no tick volume, intensity 127. Otherwise an event of kind 17 or more (not in game modes 6–11, keep and flag clear) gets its peak's hub song (`Peak1`/`2`/`3`, mix 1, tag 1–3, cue 12, intensity 127); all others the playlist's current song at mix 1 (remembered as the last, its SEDVALUE at `+0x5778`), cue = the given one (0x24 when flag and kind > 16), and the intensity ramp restarts.
+
+**The intensity ramp** (`music_intensity_tick`, `0x28ED28`): for a hub song (tag 1–3) 127; otherwise a frame counter, restarted by `music_intensity_restart` (`0x28EE30`) at every race music start, every crash (`crowd_crash_reaction`) and every reset to the course (`0x299F48`), climbs to N = 800, 1000 or 1200 frames by the focused rider's average stat level (`sound_rider_level_class`: < 4, < 8, else); count / N × 127 goes to the main stream (`0x3D08C0`). So 13 to 20 s at 60 fps after each start or fall.
+
+**Big air** (`music_air_tick`, `0x28C5F0`): the focused rider in the air (physics mode 1) with the landing predictor's answer (state 1 or 3); T, the predicted air time (`+0x98`), is latched on the first frame. While T > 2 s and not blocked: elapsed = max(the predictor's `+0xA0`, the last); D = the starting elapsed + max((`+0x9C` − `+0xA0`) / 2, 0.5), fixed at the start; f = clamp((1 − T × 0.4213) × 127, 20, 127), so 20 for any T over 1.9 s; h = clamp(127 − (127 − f) × elapsed / D, f, 127). The wind (`sound_wind_start`, MAIN 32, mix 5, no position) plays at (127 − h) / 127 × cat 5's scalar (its own scalar `+0x5830`, `+0x5834` started). When the song allows it (T > 4.0 s, DUCKTOLOOPS set (`music_ducks_to_loops`), not a big-air event or game mode 2, not `0x2A3F00`, no section active): the song's level byte = h (the main stream fades to 20/127 by D) and the loop stream's level = (147 − g) / 127 × the music scalar with g = clamp(127 − elapsed / D × 107, 20, 127) (the loops come up from 20/127 to full); on the first frame PATH gets event 7. Back on the ground (or T ≤ 2 s, or blocked): the wind stops (`sound_wind_stop`), event 8 if the song's flag `+0x4C` is set and cues are allowed, the level byte back to 127 and the loops to the music scalar.
+
+**Zones** (`music_zone_rider_tick`, `0x2895D0`, from the rider's phase 10 for a local rider in view 0 or 1): the rider's position is looked up in WorldPainter layers bound at the race's enter (by names at runtime strings `gp+0x21F8`, `+0x2200`, `+0x2208`): `+0x625C` + 4 × view → `music_zone`; `+0x6C80` → `0x2899C0`; `+0x5FA0` (when `0x289710`) → `0x289720` (the last two not read). `music_zone` (`0x28D6B0`) by the region's kind A and value B:
+- A = 0, for the focused rider: B is a cue. 0: cue 0 (or the race music started if none plays). 11 (outside game modes 6–11): when armed (`+0x6270`) and new (`music_cue_changed`, `+0x629C`): cue 11, a 2 s `music_change_timer`, then, unless the region is the last one, a 1.5 s DJ timer (kind 0 or 1 by `+0x5790`); disarm. 13 when new: cue 13 and a DJ flag (`+0x5750`) for a new region. 14–17 when new in a new region: DJ flags (`+0x5758`, `+0x5740`, the value at `+0x575C`). 18 (in mode `0x2A3D68`) and 11 in modes 6–11: when armed and new in a new region, `music_change_song`. 42: event 42 in a new region. Anything else: cue B.
+- A = 1 / 2: a section's entry and exit (`music_section_enter`/`exit`): cue n starts it, n + 1 ends it; one owner at a time (`+0x62A0`, the player index of the focused rider that entered first); `+0x623C` the active section (it also blocks the big-air effect). A = −1 releases (`music_section_release`).
+- The region is remembered (`+0x6264`, `+0x6268`).
+
+**Changing song** (`music_change_song`, `0x28DC40`): unless channel 0's line belongs to speaker 10 (`speech_is_riders(10)`: the voice's `+0x80`; 10 is not a rider pointer, probably the DJ's id; then a retry in 100 ms, `music_change_retry`): a 2 s fade-out when the DJ is off, cue 18, the next race song picked, a 2 s `music_change_timer` (`0x28DDB0`: once PATH reports the old song stopped, it posts a request), and a 1.5 s DJ timer of kind 3 with the new song's SEDVALUE (the announcement). `music_next_song` (`0x28F808`, from the overlay at `0x208C70`) does the same at once when a hub song, `pktrans` or nothing plays.
+
+**Requests** (`music_request_tick`, `0x28DE28`, a pending `+0x6274` of kind `+0x6278`): 0 the peak's hub song (of the current event, or of `+0x6284` unless it is the marker 0x17), cue 12, intensity 127; 2 the same when `0x2A3D58` says no (its second argument isn't resolved), else a new race song with cue 0x24 (nothing when `+0x6284` is already 0x17; then 0x17); 3 the race music with cue 0x24; 4 and the rest the race music with cue 0.
+
+**Game events** (`music_game_event`, `0x28E5E8(sound, kind, flag)`, from `0x27A588`, which gameflow's `0x235978` and `0x2362F0` call): 19 (with flag, once `+0x627C`): an event's end: DJ lines (`dj_line_20e5` and a flag), song announcement timers, or by the peak a 2 s fade with a cue 11 / song change; 20 (with flag): back to the mountain: DJ flags, timers, the zone loop, the tumble and trick loops cleared; in events of kinds 14–16 the first time (`+0x579C` + 4 × kind), `pktrans` (tag 0x191, cue 2 or 3 by the peak, intensity 127, paused), else a new race song after 10 ms; the DJ's welcome (`dj_line_20e5(0, 1)`) when `0x2A4440`. 21–25: a new song after a 1 s fade (3 s timer). Others: cue = kind.
+
+**Radio modes** (`music_set_radio_mode`, `0x28BCA0`, `+0x608C`): 0 the full list and the profile's DJ switch (bit 17 of the word at `0x535010`); 1 and 3 the profile's list (3 without the DJ); 2 no songs: the peaks' ambient tracks, DJ off. A change during a race restarts the race music when the current track no longer fits.
+
+**Pause**: when the pause overlay opens the GameModule's tick calls `audio_pause` (`0x289898`: every voice paused (`voices_pause_all`), the song paused (`music_pause` → `0x2B1D40`)) and `sound_pause_click` (MAIN 0 at mix 5, `sound_play_simple`). `audio_resume` (`0x2898E0`), on the first audio frame after, resumes both and stops speech channel 0 if a line was cut (`+0x5828`). The countdown pauses the song (`sound_countdown`, at count 3 or 1) and Go resumes it (`sound_go`).
+
+**The front end** (`audio_fe_enter`, `0x285CD8`): trims set 0, audio state 1, bank 0 from `[FE]`, the `charsel` song (tag 0x12D); `fe_music_screen` (`0x28EE68`) sends a screen's number as the cue when the screen changes (0 → 9 once a cue has been sent, 2 and 9 → 2, 1–8 themselves). `audio_fe_leave` (`0x285F28`) stops the song (or fades it over 1 s), clears the timers and voices and unloads bank 0. `fe_music_stop`, `fe_music_restart` (the charsel song again, with the last screen cue).
+
+## Speech
+
+**The engine** is EA's speech library (SED, `0x3D7xxx`, not read): a line is an event id, requested by `0x3D7B58(1, 0, id)` and the function at `gp+0x1754(handle, count, arguments…)`, the first argument usually the speaker's code (`0x29F058` for a rider: its character and variant through `0x29EFD8`) or the language. Before asking, the game checks its anti-repeat list (`speech_queue`, `0x2B1180`): ten 0x20-byte entries at speech `+0x18` (in use, life, channel, event, rider, priority…); a request matching a live entry is refused (or its life refreshed when asked), a new one lives 180 audio frames (`speech_queue_tick`). Priorities passed: 10 the DJ, 11 the PA, 12 the announcer.
+
+**Channels** (`speech_tick`, `0x2B09A0`, two at speech `+4`): `speech_channel_tick` asks the speech interface's `+0x24` (`dj_next_line`) for the next DJ line whenever a channel is idle (`speech_channel_idle`: its stream stopped, or less than 500 left), then polls the library (`0x3D7B90`, `0x3D7A18`). Rider lines need channel 0 free (`speech_channel_free`). A line's stream starts through the interface's `+0x0C` (`speech_play_stream`, `0x285220`): falloff 100 m (30 for a local speaker, or as given), at the speaker's position, voice priority 3, volume 127. The interface is the vtable `0x483048` at the sound object's `+0x571C`.
+
+**Language** (`speech_set_language`, `0x29EAB8`): the profile's language (bits 22–24 of the word at `0x535010`, `speech_language_code`: 1 English, 2 French, 4 German, 8 Spanish) mounts `data/audio/<language>.big` and restarts the speech system with section `CHAR` of `speech.inf`; the same code is the DJ lines' first argument.
+
+**Rider lines** (cat 4): each needs the speech level on (`rider_speech_allowed`), not blocked, the rider before the finish, local or the focused one, channel 0 free, and within 30 m of a listener (`0x288868` with `gp+0x600` = 30). Events by the event's peak:
+
+| When | Peak 1 / 2 / 3 | From |
+|---|---|---|
+| A takeoff with ≥ 4.0 s predicted | `0x2084` / `0x2083` / `0x2091` | `speech_takeoff_line` (`0x29F9F0`) |
+| Reaction 1 (a scored landing) | `0x2082` / `0x209A` / `0x209C` | `speech_reaction_line` (`0x29FCA8`), from `rider_reaction` |
+| Reaction 2 (an Uber landed) | `0x2090` / `0x209B` / `0x209D` | the same |
+| Leaving a crash | `0x2088` / `0x20A0` / `0x20A1` (argument 1, or 3 outside two modes) | `speech_crash_leave_line` (`0x2A0000`) |
+| A bump (the rider, local, when the caller's flag is set; a grunt first) | `0x2077` | `speech_bump_line` (`0x2A0B98`), from `rider_bump` |
+| A press | `0x20B8` | `speech_press_line` (`0x2A1288`), from `press_depth` |
+
+**Knocks and passes** (both riders normal-outfit (`0x123168` = 0), before the finish, one of them local or focused, a game setting `[gp−0x84C]+0x550` = 2): the mood (`speech_rivalry_mood`, `0x2A1548`) is 2 with only two riders, both local, or either's aggression (`ai_aggression`) ≥ 2, else the rivalry level (`0x155B20`: 0, 1, 2). A knock (`speech_knock_lines`, `0x2A0758`; the knocked rider grunts first, forced): mood 2 the knocked says `0x208F`, 1 `0x207E`, 0 `0x2078` and the knocker `0x208E` (and nothing more); then the knocker `0x208A`. A pass (`speech_pass_lines`, `0x2A0288`, from `sound_place_change`, at least 600 ticks after the race's start (`+0x582C`), both near the same listener, the gap along the passed rider's heading between 670.56 and 1,788.16 cm, argument 2 from 1,341.12 cm): mood 2 the passer `0x2081` and the passed `0x207F`; else the passer `0x2080` (plus a code `0x2A1A70` | 0x1000) and the passed `0x207D`.
+
+**Grunts** (`sound_grunt`, `0x29F388(sound, rider, kind, force)`: from `rider_crash` (kind 0), `crash_phase_ground` (1), knocks (0, forced), `speech_bump_line` (2)): the speech level on, not blocked; another rider's grunt is skipped (unless forced) while channel 0 plays that character's line, a grunt stops its own character's line (`speech_cut_rider`); before the finish; not while a category-3 queue entry plays. The bank (`grunt_bank`): 14 for player index 0, else 15. In bank 14 the slot is random 0–2 (kind 1), random 3–5 (kind 0) or cycles 0–5 (kind 2, `+0x5734`); in bank 15 it is the character's slot × 2 (+1 for kind 1) (`grunt_character_slot`: the character for variant 0, 6 for variants 14, 16, 21, else 7). Volume by curve table 3 of the rider's speed (`grunt_volume`: xs 500, 1000, 1500, 2000, 2500, ys 60, 75, 90, 100, 127), mix 4 with the character as sub-index, the rider's listener (`sound_view_for_rider`), falloff 30 m for a local rider, 100 m for others (cutoff the same), at the rider; queued as category 3 for 50 frames.
+
+**The DJ** (cat 2; `dj_allowed`: not blocked and cat 2's level not 0; all priority 10). The lines: `0x20E5` (`dj_line_20e5(a, b)`, arguments 1/2 and 1/2: the welcome), `0x212B` and `0x20BA` (with the peak), `0x212C` (with `+0x5780`, then 1), `0x212D` and `0x20CC` (with an event code, `0x2A1900`), `0x20E6`, and the song announcement `0x20CF` (`dj_line_song`: SEDVALUE v as bit v of argument 5 when v < 100, bit v − 100 of argument 6 otherwise, none for 999 or < 0). Game code sets flags; `dj_next_line` (`0x2A40E0`) plays the first set one in this order and clears it: `+0x5768` welcome, `+0x5784` `0x212B`, `+0x576C` `0x20BA`, `+0x577C` `0x212C`, `+0x5770` `0x212D`, `+0x5788` (`0x2A0E60`), `+0x5774` the song, `+0x574C`/`+0x5750` banter, `+0x5754` short banter, `+0x5758` `0x20CC`, `+0x5740` `0x20E6`; then `+0x5744` a line about a rider (`0x2A1128`). **Banter** (`dj_banter`, `0x2A2B78`): eight topics (five when short), chosen at random among those not yet used (`+0x573C`), the set refilling once all are used (topic 3 then stays out when the backend reports both rewards 4 and 5 (`reward_medal`) for the player's character at this peak); the very first banter is topic 0 with topic 3 queued for the next (`+0x5798`, a pending topic goes first). Topics: 0 `0x2A1EB0`, 1 `0x2A20F8`, 2 `0x2A1D40`, 3 `0x2A2738`, 4 `dj_line_212c`, 5 `0x2A1F88`, 6 `0x2A2040`, 7 `0x2A1DF8` (not read). `0x2A4498` can veto a banter. The flags are set by the DJ timers (`dj_timer_fired`, `0x28E270`, record `0x4A2FE8`: kind 0 welcome + `+0x576C` (+ `+0x577C`, `+0x5780` = 2 on peak 1), 1/2 the welcome (two forms) + banter, 3–5 the song (`+0x5774`, with per-event first-time flags), 7 the welcome + song + `+0x5784`), by the zones, the game events and Go. At the race's enter `dj_race_intro` (`0x2A47A0`) sets a timer: the song's announcement (kind 4), or in a mode `0x2A3CB8` kind 2. At Go, `dj_go_lines` (`0x2A2E98`: the welcome, then the song) or the PA's `pa_go_line`.
+
+**The PA** (cat 3, `pa_allowed`, priority 11): `0x20C3` at Go (`pa_go_line`, with the event's code); `0x20C4` (`pa_rider_line`, `0x2A31F8`, from WorldPainter triggers at `0x2B6278`): a rider's name code (`0x2A1A70`) and a code by the rider's `+0xEC` (0–5 → 1, 2, 4, 8, 0x10, 0x200), or in a mode `0x2A3F70` a 1 s timer (record `0x4A3080`).
+
+**The announcer** (cat 10, `arcade_speech_allowed`, priority 12, the rider before the finish): `0x20A8` the trick level (`arcade_level_line`), `0x2145` the rider effects (`arcade_effect_line`), `0x2133` tricks (`arcade_trick_line`: argument 2 when the level reaches 10, 1 from `sound_trick_sequence_end`, 8 from `sound_trick_piece_end`).
+
+## The crowd
+
+`crowd_create` (`0x2A6AA0`, called twice from the world banks' load) reads `crowd.inf`'s `GLOBAL` section, then the track's (all empty in the shipped file): for levels 1–3, TRICKn, FALLn and ANTICIPATEn (`.eam` files: EA MIDI sequences played on the crowd's MIDI bank, `MIDIBANKS` `0x2A7E68`) and ATTACKn, DECAYn, MAXBENDn (floats; 1.0, 4.0 and 32.0 for all three levels). It holds 400-byte instances (the count passed in; indexed by the rider's view, `+0x870`); `crowd_tick` steps each (`sound_emitter_update`).
+- **Anticipation**: `crowd_anticipate` (state `+0x180` = 1) when the focused rider takes off with more than 2 s predicted (`takeoff_cue`); it ends (`crowd_anticipate_end`) at a landing whose float is ≤ 0 or a crash whose severity is 0.
+- **Cheers**: `crowd_cheer(level)` from `sound_landing` by its float: < 0.25 TRICK1, < 0.65 TRICK2, else TRICK3.
+- **Falls**: `crowd_crash_reaction` (`0x295F18`, from `rider_crash`) for the focused rider of its view: |severity| < 0.25 FALL1, < 0.65 FALL2, else FALL3; and the music's intensity ramp restarts.
+- `crowd_instance_cheer` (`0x2A61C8`; `crowd_instance_fall` the same for FALL) stops the instance's last sequence and plays the level's at the instance's place, at its volume (`+0x178`) and mix scalar (`+0x17C`), unattenuated, for its view; `+0x188` gets ATTACK + DECAY.
+
+## More one-shots (2026-10-06)
+
+All for a human rider only, not while blocked, no position, mix 9 unless said.
+- **Meters** (`meter_sounds_tick`, each human player): the boost meter (Rider `+0x790` → `+0x1B0` → `+0x3A8`: value / max) in tenths: climbing into a new tenth plays MAIN 101 at 127 after 150 ms, its pitch the player's value (`+0x5FE8`, set to 0x1000 by `meter_pitch_reset` from `rider_meter_add`), which then rises by 0x100. The trick level's timer (Rider `+0x2F0` × 2, floored) counting down through 12, 10, 8, 6, 4, 3, 2, 1: MAIN 104 at 127, while racing (GameModule `+0x214` = 4) and before the finish.
+- **Level 10** (`trick_level_max_tick`): the focused rider's level (`+0x2F4`) reaching 10 while racing: the announcer, argument 2.
+- **Time warning** (`time_warning_tick`): with the race timer (GameModule `+0xC0`) counting (`+0x88`, and bit 9 of `0x5302D0` clear), the whole seconds left (round(`+0x78` / 60) − the race world's ticks / 60, mod 3600) at 10, 8, 6, 4, 3, 2, 1: MAIN 78 after 450 ms.
+- **First place** (`sound_place_change`, `0x299B50`, from `0x10F998`, while racing with two riders or more): taking first place plays MAIN 109, queued as category 1 for 200 frames, unless one plays; a place gained or lost asks for the pass lines.
+- **Tricks**: `sound_trick_sequence_end` (from `trick_sequence_end`: MAIN 103; the announcer, argument 1, when the old level was below 4 and the new one is 4–8), `sound_trick_piece_end` (the announcer, argument 8), `sound_trick_loop_start` (MAIN 102, held at `+0x5FDC`, from the rider's messages at `0x118B78`; stopped by `sound_trick_loop_stop` at the race's resets and overlays), `sound_counter_wrap` (MAIN 77 when a counter mod 100 falls, from `0x118080`; the last at `+0x5FAC`), `sound_level_lost` (MAIN 105, from `0x118CD4`, racing, before the finish), `sound_rail_uber` (MAIN 108, from `rail_uber_check`), `sound_boost_end` (from `rider_boost`: the boost count `+0x59E4` falls, and at 0 the boost loop stops).
+- **The zone loop** (`zone_sound_tick`, mix 5): when the first rider's path record (`+0x430`, its low byte) changes: below progress 22 (`+0x434`) bank 9 slot 0 starts (`zone_loop_start`, when `+0x6C74`; voice `+0x5FC8`) and `zone_loop_keep` restarts it whenever it ends; from 22 on it stops (`zone_loop_stop`, a 5.03 s fade) and every voice of banks 8 and 9 fades out over 5.03 s (`voices_stop_by_bank`).
+
+## Lifecycle
+
+- **Load** (the GameModule's `+0x14`): `0x285FD0`, the world banks, trims set 1, the crowd.
+- **Enter** (`audio_race_enter`, `0x286510`, from `+0x2C`): the profile's radio mode and list; a race song started (cue 0, 0x24 in split screen `[0x535611]`) unless `pktrans` plays; the WorldPainter layers bound; the music requests cleared, `+0x5FC0` = 50; the mix restored; 23 per-event first-time flags from the backend (`+0x579C`, `0x145D38`) outside split screen; `music_cue_reset`; `audio_race_start_sounds` (`0x286B48`: audio state 6, `0x2B6628`, the board loops, the race world's tick into `+0x582C`, and `0x2A3708` in split screen); `dj_race_intro`.
+- **Restart** (`audio_race_restart`, from `0x230298`; `audio_race_restart_event`, from `0x230170`, for big-air-like events with the timer's `+0x70` ≤ `+0x5824`): `audio_race_sound_reset` (`0x286ED8`: the takeoff flags, the trick loop, the mix restored, `0x2B6628`, every rider's tumble loops, the boost loop) and a category-0 queue marker unless one is queued.
+- **Leave** (`+0x1C`): `audio_race_leave` (`0x2867A8`: resume, state 0, the song stopped, the zone loop, the DJ flags cleared (`0x2A4278`), `sounds_stop_all`, the layers released, the world slots cleared (`0x297DD8`), `0x2880D8`, the timers (`0x2ADAC8`), all voices, the speech) then `audio_race_unload` (`0x286928`: the crowd cleared, banks and streams unloaded, `0x289F58`, `0x29F308`).
+- **Overlays**: request 0x22 → `sound_overlay_stop` (`0x29EA40`: the first rider's tumble loops, the trick loop, the boost loop); a script's request 8 → `sound_rider_effect` kind 4.
+
+## Other code in the area
+
+- `0x280118`–`0x2848D0` belongs with the data area (its callers are `0x275000`–`0x27A000`): a script database (`BXScriptDatabase`, `InSeqHeap`), script sound bank records (`tScriptSoundBankInfo`), a video player (`VidEnginePlayer`), cue lists; it includes the character sound table `0x280270` (above) and `0x2A1700`'s caller. Skimmed.
+- `0x289D80`–`0x28BC00`: sound memory and banks (`CircFIFOBuff`, `AsyncSysBuffer`, `StaticSoundMem`, `DynamicSoundMem`, `BankInstances`); `0x28B980` loads a bank by path into a slot, `0x28BA38` asynchronously, `0x28BA10` unloads, `0x28BB08` unloads a stream. Skimmed.
+- `0x2A7520`–`0x2A7E00`: the `.inf` reader (open `0x2A7520`, close `0x2A75B8`, next section `0x2A7830`, find a section `0x2A7920`/`0x2A7990`, the key `0x2A7AC8`, the section's end `0x2A7CB8`, read a string `0x2A7D20`, a float `0x2A7D98`, an int `0x2A7E00`). Skimmed.
+- `0x2A7E68`–`0x2A8400`: the crowd's MIDI (`MIDIBANKS`; `0x2A8178` plays a sequence, `0x2A83E0` starts it). Skimmed.
+- `0x2A89D8`–`0x2AAF28`: the PS2 sound manager (`PS2SoundManager`, `mSoundHeap`) and streams (`Stream`, `StreamArray`, `StreamBuffer`; `0x2AAAA0` opens, `0x2AAB30` a stream's state, `0x2AABA0` time left, `0x2AAD50` playing). Skimmed.
+- `0x2ADCF0`–`0x2B0C70`: the speech system (`pathxSND`, `events.evt`, `headers.big`, `SpeechBank` `.hdr`, `.dat` files, `mSpeechInstance` on `audio/speech.big`, `SPCH_Init` `0x2B0A08`, `SpeechInstance` `0x2B0B88`). Skimmed.
+- `0x2B1798`–`0x2B4110`: the music player (above) and its PATH glue.
+- `0x3B4000`–`0x3C0000` (audio-low): EA's sound driver, host side, called mostly by the library: the driver lock (`0x3B53F0`/`0x3B5428`, a counter at `0x50A45E`), its default config (`0x3B4928`), its memory allocator (`0x3B57B0`, a list of 8-byte block records), voice controls (`0x3B79C0` volume, `0x3B7A00` a fade in ms, `0x3B7BF0` the low-pass, `0x3B7CB0` the master volume, `0x3B8608` true once a voice has ended), plus what is listed in the table. Library code: one line per family.
 
 ## The port
 
@@ -97,7 +231,11 @@ The world scripts' sound natives (`ssx3_script::world::ScriptSound`), parameters
 - Hear the pitch override in PCSX2 (the voices' `+0xB0` while riding).
 - The library's volume scale and stereo speaker angles.
 - The rails' surface; what the AI interface's `+0x3C` (player index) returns.
-- Banks 8 and 9 (the slides' and some world sounds'); the other events: native 107 and the ambient emitters (above), `0x29D608` (from `0x306FBC`), voice lines (`0x29FCA8` a reaction's, `0x2A0000` leaving a crash); music (`0x28D6B0`, zones `0x2895D0`).
+- Banks 8 and 9 (the slides' and some world sounds'); the other events: native 107 and the ambient emitters (above), `0x29D608` (from `0x306FBC`).
+- Music (2026-10-06): what PATH does with the main stream's 0–127 control (`0x3D08C0`, read as intensity) and the events 7, 8, 42 and the cues (0, 2, 3, 11–18, 30, 0x24, screen numbers): needs the PATH library and the `.mpf` data; who sets the song's air flag `+0x4C`; the two other WorldPainter layers (`0x2899C0`, `0x289720`); `sound_set_preset`'s callers; whether `mix.inf` is read anywhere; `sound_game_blocked`'s state record (GameModule `+0x28`).
+- Speech: the SED library (`0x3D7xxx`) and the event data (`events.evt`), which turn an event id and its arguments into a sample; the DJ's banter topics and `0x2A0E60`, `0x2A1128`; the speech `+0x5744`/`+0x5748` line; `0x29EFD8` (the speaker code).
+- The crowd's instance update (`sound_emitter_update` revisited as the crowd's), the anticipation's start in the instance, CROWDPATCH1–6 (named in `crowd.inf`'s comments, not seen in the code yet).
+- The audio frame runs per drawn frame: check in PCSX2 whether fades and the intensity ramp slow down when the game drops to 30 fps.
 
 ## Functions
 
@@ -126,7 +264,7 @@ The world scripts' sound natives (`ssx3_script::world::ScriptSound`), parameters
 | `0x293878`, `0x293898`, `0x2938B8` | — | read | Thunks to B's groups (the AI's). |
 | `0x2938D8`, `0x293AE8`, `0x293CF0` | `board_edge_g0/1/2` | read | C's groups. |
 | `0x293E98` | `sound_takeoff` | read | Above. |
-| `0x2943A0` | — | skim | The takeoff's crowd/music cue. |
+| `0x2943A0` | `takeoff_cue` | read | The takeoff's speech line and crowd anticipation, or the retry flag. |
 | `0x2945F8` | `sound_landing` | read | Above. |
 | `0x2986D0` | `sound_wall_hit` | read | Above. |
 | `0x29C148` | `sound_countdown` | read | Above. |
@@ -176,3 +314,143 @@ The world scripts' sound natives (`ssx3_script::world::ScriptSound`), parameters
 | `0x3B8750` | — | read | Library: azimuth and elevation into the voice; `0x3C3430` remakes its channel gains. |
 | `0x3BC010`, `0x3BBB50` | — | read | Library: gains from the per-speaker tables; sin/cos between speakers. |
 | `0x1242B0` | — | read | An interface-driven rider's ground probe; sets the sound readings. |
+| **2026-10-06** | | | **Audio, first pass** |
+| `0x2848D8` | `audio_system_create` | read | Allocates and builds the sound object once (`SSXAudioSystem`, 0x7780 bytes). |
+| `0x285920` | `audio_tick` | read | The audio frame (above). |
+| `0x2AB680` | `audio_tick_systems` | read | Bank monitor, crowd, voice manager, music, speech, streams. |
+| `0x285908` | `audio_set_state` | read | `+0x6474` (0 off, 1 front end, 6 race). |
+| `0x287428` | `sound_set_category_level` | read | A category's level × trim × fader × option. |
+| `0x288A40` | `sound_set_trims` | read | Trim sets 0 (front end) and 1 (race). |
+| `0x288C88` | `sound_set_preset` | read | Six level presets. |
+| `0x287738`, `0x287970` | `mix_fade`, `mix_fade_tick` | read | Category faders, at once or ramped. |
+| `0x287C28`, `0x2848C8` | `mix_duck`, `mix_duck_mask` | read | The duck (mix 0) and its release (mix 3). |
+| `0x288520` | `mix_option_ramp_tick` | read | Ramps the option levels. |
+| `0x289558` | `mix_set_music_fader` | read | Cat 1's fader at once, when it changes. |
+| `0x2893B0` | `music_envelope_tick` | skim | A byte table into the music's fader. |
+| `0x287CF0` | `mix_load_config` | read | Parses `mix.inf`. |
+| `0x287100` | `options_volume_to_level` | read | Slider 0–11 → 0–1. |
+| `0x287138`, `0x2871B0`, `0x287248` | `options_set_music_volume`, `options_set_sfx_volume`, `options_set_speech_volume` | read | The sliders' categories. |
+| `0x287280`, `0x2872F8` | `options_set_dj`, `options_set_arcade` | read | The DJ and arcade switches. |
+| `0x287398`, `0x2873C8`, `0x2873F8` | — | skim | The sliders read back (× 11). |
+| `0x291160` | `sound_thunder` | read | Bank 8 slot 16 per lightning flash. |
+| `0x290E08`, `0x291100` | `sound_wind_start`, `sound_wind_stop` | read | MAIN 32 during big air. |
+| `0x28C5F0` | `music_air_tick` | read | Big air: the music dips, loops and wind rise. |
+| `0x28ED28` | `music_intensity_tick` | read | The ramp 0–127 over 800/1000/1200 frames. |
+| `0x28EE30` | `music_intensity_restart` | read | Restarts the ramp. |
+| `0x289940` | `sound_rider_level_class` | read | Average stat level < 4, < 8, else. |
+| `0x294F30` | `sound_queue_tick` | read | Drops ended or expired queue entries. |
+| `0x295678` | `sound_queue_set_deadline` | read | A category's entries' deadline. |
+| `0x2944D8`, `0x2945C8` | `takeoff_cue_retry`, `takeoff_cue_clear` | read | The takeoff cue's per-player retry flags. |
+| `0x28F1A0`, `0x28F050`, `0x28F0F0` | `music_play_named`, `music_event`, `music_cue` | read | The music interface (vtable `0x482FF8`). |
+| `0x2B32C8`, `0x2B3560` | `music_start_song`, `music_start_song_frame` | read | A frame with the mix scalar; finds the song by name; `song_create`. |
+| `0x2B37E8` | `music_stop` | read | Timers cancelled, banks freed, song ended. |
+| `0x2B38B0`, `0x2B38E8` | `music_send_event`, `music_cue_once` | read | Events to the song; cues once per value. |
+| `0x2B3950`, `0x2B1E48` | `music_set_intensity`, `song_set_intensity` | read | PATH `0x3D08C0` on the main stream. |
+| `0x2B3A38`, `0x2B2110` | `music_set_volume`, `song_set_volume` | read | PATH `0x3D5058` on the loop stream (× 100). |
+| `0x2B39C0` | `music_set_air_byte` | read | The song's level byte `+0x40`. |
+| `0x2B39E8` | `music_set_tick_volume` | read | Song `+0x54`: the tick drives the volume. |
+| `0x2B4410`, `0x2B4430` | `music_air_flag`, `music_air_flag_clear` | read | Song `+0x4C`. |
+| `0x2B45A0` | `music_ducks_to_loops` | read | The song's DUCKTOLOOPS (1 without a song). |
+| `0x2B46E8`, `0x2B4708` | `music_set_tag`, `music_get_tag` | read | Song `+0x58`. |
+| `0x2B4630` | `music_current_sedvalue` | read | The current song's SEDVALUE. |
+| `0x2B3798`, `0x2B37C0` | `music_pause`, `music_resume` | read | The song paused, resumed. |
+| `0x2B3A70`, `0x2B2140` | `music_fade_out`, `song_fade_out` | read | The song's voice faded over seconds. |
+| `0x2B2278` | `song_path_status` | read | PATH's status; −1 not playing. |
+| `0x2B1DF0` | `song_event` | read | PATH event, held until playing. |
+| `0x2B1978` | `song_create` | read | A SongInstance: buffers, volume, music.big or music2.big. |
+| `0x2B1F08` | `song_tick` | read | Opens the streams; per tick low-pass and volume. |
+| `0x2B1E88` | `song_set_lowpass` | read | LOWPASS to the stream's voice. |
+| `0x2B25E8` | `music_load_config` | read | Parses `music.inf`. |
+| `0x2B3E18`, `0x2B3E48`, `0x2B3E78` | `music_song_title`, `music_song_artist`, `music_song_album` | read | A song's strings. |
+| `0x289248` | `playlist_load` | read | A `playlist.inf` section into the mask. |
+| `0x2B3C10`, `0x2B3D98` | `playlist_add`, `playlist_set_mask` | read | Songs into the playlist. |
+| `0x2B3FE0`, `0x2B3EA8` | `playlist_next`, `playlist_select` | read | The next song (by category); the n-th. |
+| `0x2B3D88` | `playlist_shuffle_empty` | read | Empty. |
+| `0x28D1B0` | `music_pick_race_song` | read | Random start, 1–11 steps, not the last song. |
+| `0x28D5C8` | `music_event_category` | read | The event's CATEGORY. |
+| `0x2A1B48` | `event_peak` | read | Peak by event kind. |
+| `0x2A3E08`, `0x2A3E80`, `0x2A3EF0`, `0x2A3F60`, `0x2A3D58` | `event_kind_is_race`, `_slopestyle`, `_bigair`, `_superpipe`, `_14_16` | read | Event kind ranges. |
+| `0x2A3E90`, `0x2A3D10` | `event_is_bigair_or_mode2`, `event_current_is_14_16` | read | On the current event. |
+| `0x2A4040`, `0x2A4090`, `0x2A3FF0` | `game_mode_is_6_8`, `_9_11`, `_6_11` | read | The byte `0x535612`. |
+| `0x28CCC0` | `music_start_race` | read | The race's music (above). |
+| `0x28DE28` | `music_request_tick` | read | Pending music requests. |
+| `0x2895D0`, `0x28D6B0` | `music_zone_rider_tick`, `music_zone` | read | Music regions. |
+| `0x28D358`, `0x28D468`, `0x28D500` | `music_section_enter`, `music_section_exit`, `music_section_release` | read | Sections and their owner. |
+| `0x28D5C0` | `music_section_active` | read | `+0x623C`. |
+| `0x28DC18`, `0x28DC30` | `music_cue_changed`, `music_cue_reset` | read | The last zone cue. |
+| `0x28DC40`, `0x28DD90` | `music_change_song`, `music_change_retry` | read | Next song with the DJ's announcement. |
+| `0x28DDB0` | `music_change_timer` | read | Waits for the old song, posts a request. |
+| `0x28D688` | `music_mode_allows_cues` | read | Radio mode 0, 1 or 3. |
+| `0x28E5E8` | `music_game_event` | read | Game events 19–25. |
+| `0x28F808` | `music_next_song` | read | Next song now (overlay). |
+| `0x28BCA0`, `0x28BFF8` | `music_set_radio_mode`, `music_set_custom_playlist` | read | Radio modes; the profile's list. |
+| `0x288808` | `sound_game_blocked` | read | GameModule `+0x28` record in state 1–9. |
+| `0x285CD8`, `0x285F28` | `audio_fe_enter`, `audio_fe_leave` | read | The front end's banks and music. |
+| `0x28EE68` | `fe_music_screen` | read | Screen number as the cue. |
+| `0x28F960`, `0x28F980` | `fe_music_stop`, `fe_music_restart` | read | The charsel song. |
+| `0x286510` | `audio_race_enter` | read | Above. |
+| `0x286B48` | `audio_race_start_sounds` | read | State 6, board loops. |
+| `0x2867A8`, `0x286928` | `audio_race_leave`, `audio_race_unload` | read | Above. |
+| `0x286DC8`, `0x286E30` | `audio_race_restart`, `audio_race_restart_event` | read | The sound reset and a queue marker. |
+| `0x286ED8` | `audio_race_sound_reset` | read | Above. |
+| `0x289898`, `0x2898E0` | `audio_pause`, `audio_resume` | read | Pause and resume voices, song, speech. |
+| `0x29CB50` | `voices_pause_all` | read | Every voice paused. |
+| `0x294C70` | `sound_pause_click` | read | MAIN 0 at mix 5. |
+| `0x2909E8` | `sound_play_simple` | read | (bank, slot), mix 5, no position. |
+| `0x29EA40` | `sound_overlay_stop` | read | Tumble, trick and boost loops stopped. |
+| `0x29CFB8`, `0x29D098`, `0x29D3A0`, `0x29D338` | `zone_sound_tick`, `zone_loop_start`, `zone_loop_stop`, `zone_loop_keep` | read | The zone loop. |
+| `0x2AD378` | `voices_stop_by_bank` | read | Stops or fades every voice of a bank. |
+| `0x29B540` | `zone_bank_load` | read | Bank 3 by name. |
+| `0x29A868` | `meter_sounds_tick` | read | Boost meter and level timer ticks. |
+| `0x29A830` | `meter_pitch_reset` | read | The meter tick's pitch to 0x1000. |
+| `0x29B460` | `trick_level_max_tick` | read | Level 10: the announcer. |
+| `0x29C9D0` | `time_warning_tick` | read | Beeps in the last 10 s. |
+| `0x299B50` | `sound_place_change` | read | First place; pass lines. |
+| `0x29B158`, `0x29B508` | `sound_trick_sequence_end`, `sound_trick_piece_end` | read | MAIN 103; announcer. |
+| `0x29AE08`, `0x29B0E8` | `sound_trick_loop_start`, `sound_trick_loop_stop` | read | MAIN 102. |
+| `0x29A500` | `sound_counter_wrap` | read | MAIN 77. |
+| `0x2994E0` | `sound_level_lost` | read | MAIN 105. |
+| `0x299898` | `sound_rail_uber` | read | MAIN 108. |
+| `0x299000` | `sound_boost_end` | read | The boost count; the loop stops at 0. |
+| `0x2A7190` | `sound_push_frame` | read | Pushes a default parameter frame. |
+| `0x2AD5B0` | `timer_init` | read | A timer's delay, record and five arguments (`+0x18`–`+0x28`). |
+| `0x2B1180`, `0x2B1448` | `speech_queue`, `speech_queue_tick` | read | The anti-repeat list. |
+| `0x2B09A0`, `0x2AF9B0`, `0x2AFFB8` | `speech_tick`, `speech_channel_tick`, `speech_channel_idle` | read | Channels; DJ lines when idle. |
+| `0x2B0B50`, `0x2B0ED8` | `speech_channel_free`, `speech_stop` | read | A channel's state; stop it. |
+| `0x2B1480` | — | skim | `0x2AFA38` on a channel, after a line is asked. |
+| `0x285220` | `speech_play_stream` | read | A line's stream as a voice. |
+| `0x29EC08`, `0x29ED28` | `speech_category_by_name`, `speech_mix_scalar` | read | The category by sample name; the DJ's duck. |
+| `0x29EAB8`, `0x29EEC0` | `speech_set_language`, `speech_language_code` | read | The language's big file and code. |
+| `0x29EE00`, `0x29EE50`, `0x29EDC8`, `0x29EE88` | `dj_allowed`, `pa_allowed`, `rider_speech_allowed`, `arcade_speech_allowed` | read | Cat 2, 3, 4, 10 levels not 0. |
+| `0x29F9F0`, `0x29FCA8`, `0x2A0000` | `speech_takeoff_line`, `speech_reaction_line`, `speech_crash_leave_line` | read | Rider lines. |
+| `0x2A0758`, `0x2A0B98`, `0x2A1288` | `speech_knock_lines`, `speech_bump_line`, `speech_press_line` | read | Rider lines. |
+| `0x2A0288`, `0x2A1548` | `speech_pass_lines`, `speech_rivalry_mood` | read | Passing lines; the mood. |
+| `0x2A0D50`, `0x2A0DE8` | `speech_cut_rider`, `speech_is_riders` | read | Channel 0's line by speaker. |
+| `0x29F388` | `sound_grunt` | read | Grunts. |
+| `0x29F0A0`, `0x29F348`, `0x290968` | `grunt_character_slot`, `grunt_bank`, `grunt_volume` | read | Grunt slot, bank, volume. |
+| `0x29F120` | `grunt_banks_load` | read | Banks 14 and 15. |
+| `0x288748` | `sound_view_for_rider` | read | A rider's listener. |
+| `0x2A47A0` | `dj_race_intro` | read | The intro timer. |
+| `0x28E270` | `dj_timer_fired` | read | DJ timer kinds → flags. |
+| `0x2A40E0` | `dj_next_line` | read | The DJ flags in order. |
+| `0x2A2B78` | `dj_banter` | read | Eight topics. |
+| `0x2A2418`, `0x2A27F8`, `0x2A2360`, `0x2A28B0`, `0x2A2958`, `0x2A2290`, `0x2A2500` | `dj_line_20e5`, `_212b`, `_20ba`, `_212c`, `_212d`, `_20cc`, `_20e6` | read | DJ lines by event id. |
+| `0x2A2588` | `dj_line_song` | read | The song announcement. |
+| `0x2A2E98` | `dj_go_lines` | read | At Go. |
+| `0x2A3128`, `0x2A31F8` | `pa_go_line`, `pa_rider_line` | read | PA lines. |
+| `0x2A3928`, `0x2A3BE0`, `0x2A3B08` | `arcade_level_line`, `arcade_effect_line`, `arcade_trick_line` | read | Announcer lines. |
+| `0x2A6AA0`, `0x2A6D68` | `crowd_create`, `crowd_load_levels` | read | `crowd.inf`. |
+| `0x2A6A40`, `0x2A6878` | `crowd_tick`, `crowd_destroy` | read | Instances stepped; torn down. |
+| `0x2A7130`, `0x2A6518` | `crowd_anticipate`, `crowd_instance_anticipate` | read | State 1. |
+| `0x2A7160`, `0x2A6530` | `crowd_anticipate_end`, `crowd_instance_anticipate_end` | read | Stops it. |
+| `0x2A70D0`, `0x2A61C8` | `crowd_cheer`, `crowd_instance_cheer` | read | TRICKn. |
+| `0x2A7100`, `0x2A6370` | `crowd_fall`, `crowd_instance_fall` | skim | FALLn (the instance side by symmetry). |
+| `0x295F18` | `crowd_crash_reaction` | read | Falls by severity. |
+| `0x2A6C60`, `0x2A4A90`, `0x2A4A20`, `0x2A4950`, `0x2A49C8` | — | skim | The crowd's clear, instance constructor and level records. |
+| `0x280118`–`0x2848D0` | — | skim | Script database, video player, cue lists (the data area's). |
+| `0x289D80`–`0x28BC00` | — | skim | Sound memory, bank loading. |
+| `0x2A7520`–`0x2A7E00` | — | skim | The `.inf` reader. |
+| `0x2A7E68`–`0x2A8400` | — | skim | The crowd's MIDI. |
+| `0x2A89D8`–`0x2AAF28` | — | skim | The PS2 sound manager, streams. |
+| `0x2ADCF0`–`0x2B0C70` | — | skim | The speech system's loading. |
+| `0x3B4000`–`0x3C0000` | — | skim | EA's sound driver, host side (library). |
