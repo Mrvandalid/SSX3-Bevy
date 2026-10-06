@@ -349,6 +349,15 @@ pub struct Board {
     /// by the race after each step), which the air touchdown tests; none
     /// without the anims, when the root stands in for it.
     pub bone: Option<Vec3>,
+    /// Where the last pose put the board root in the world, and the drawn
+    /// rider's up then (`Rider+0x180`), which the air's touchdown meets the
+    /// ground with ([`Board::pose_bone`]).
+    bone_at: Option<(Vec3, Vec3)>,
+    /// The drawn flip's axis's share of the forward ([`crate::air::Rotation::share`]).
+    pub drawn_share: f32,
+    /// The hips' place in the model (× its scale), from the last pose: the
+    /// point the air's drawn rotation turns the frame about.
+    pub hips_pivot: Vec3,
 }
 
 /// The landing predictor (the AirPredictor at `Rider+0x788`): from the
@@ -729,6 +738,9 @@ impl Board {
             spring: [0.425, 2.128_546],
             height: 0.0,
             ground_post: false,
+            bone_at: None,
+            drawn_share: 0.0,
+            hips_pivot: Vec3::ZERO,
             boost_last: 0.0,
             jump_held: false,
             gate: None,
@@ -1678,8 +1690,12 @@ impl Board {
             self.cap = t.speed_cap;
             // The air's normal is the board's up (`ride_air_step` step 3):
             // the frame it took off with, which the turn toward the landing
-            // then turns.
+            // then turns; its forward square to that up, as the rider's
+            // frame is (the heading rode square to the ground's normal).
             self.normal = self.up;
+            if let Some(h) = flatten(self.heading, self.normal) {
+                self.heading = h;
+            }
             self.heading = Quat::from_rotation_z(-steer * t.spin_rate * dt) * self.heading;
             // The game's flight (`air_substep`): the position takes the old
             // velocity; gravity is weaker while rising than falling, and a
@@ -1851,13 +1867,10 @@ impl Board {
     /// put on the surface. On a patch with flag bit 1 it's a reset instead
     /// (the surfaces' own reset float 17 is never set in a race).
     fn land(&mut self, world: &CollisionWorld, ev: &mut Events) {
-        let (up, at) = match self.bone {
-            Some(b) => {
-                let a = crate::crash::Axes::drawn(self.heading, self.normal, self.drawn[0], self.drawn[1]);
-                // `rider_lean`'s shift of the root, as the probe takes it.
-                let shift = self.normal.cross(self.heading) * (45.0 * MODEL_SCALE * self.lean.value);
-                (a.up, self.pos + shift + a.side * b.x + a.forward * b.y + a.up * b.z)
-            }
+        // Along the rider's up now, through the board root as the last
+        // pose left it.
+        let (up, at) = match self.bone_at {
+            Some((at, up)) => (up, at),
             None => (self.normal, self.pos),
         };
         // `air_contact`'s pick (`world_segment_pick`, `0x333D98`): of the
@@ -1920,6 +1933,33 @@ impl Board {
             self.heading = h;
         }
         ev.landed = Some(-into);
+    }
+
+    /// Where the last pose put the board root in the world, if posed.
+    pub fn posed_board_root(&self) -> Option<Vec3> {
+        self.bone_at.map(|(at, _)| at)
+    }
+
+    /// The pose's board root (`crate::anim`, after each step): its place in
+    /// the board's frame (X side, Y forward, Z up), and where that puts it
+    /// in the world now, with `rider_lean`'s shift of the root. The game's
+    /// model holds the bones the last pose left (`rider_pose`, after the
+    /// physics), so the next step's air touchdown meets the ground through
+    /// that point, a step behind the rider (`air_contact`, `0x13A7B0`).
+    pub fn pose_bone(&mut self, bone: Option<Vec3>) {
+        self.bone = bone;
+        self.bone_at = bone.map(|b| {
+            let a = crate::crash::Axes::drawn(self.heading, self.normal, self.drawn[0], self.drawn[1], self.drawn_share);
+            let shift = self.normal.cross(self.heading) * (45.0 * MODEL_SCALE * self.lean.value);
+            // The drawn rotation turns the frame about the hips (the model
+            // turned round with the stance flag).
+            let r = crate::crash::Axes::drawn(self.heading, self.normal, 0.0, 0.0, 0.0);
+            let turn = if self.stance() { -1.0 } else { 1.0 };
+            let h = self.hips_pivot;
+            let at = |a: &crate::crash::Axes, v: Vec3| (a.side * v.x + a.forward * v.y) * turn + a.up * v.z;
+            let pivot = at(&r, h) - at(&a, h);
+            (self.pos + shift + pivot + at(&a, b), a.up)
+        });
     }
 
     /// The tumble's body on the ground (`tumble_ground_post`, `0x138640`):
@@ -2005,8 +2045,8 @@ impl Board {
     /// up, Z = X × Y across it. In the air the frame is turned by the drawn
     /// spin and flip.
     fn board_axes(&self) -> (Vec3, Vec3, Vec3) {
-        let (spin, flip) = if self.grounded { (0.0, 0.0) } else { (self.drawn[0], self.drawn[1]) };
-        let axes = crate::crash::Axes::drawn(self.heading, self.normal, spin, flip);
+        let (spin, flip, share) = if self.grounded { (0.0, 0.0, 0.0) } else { (self.drawn[0], self.drawn[1], self.drawn_share) };
+        let axes = crate::crash::Axes::drawn(self.heading, self.normal, spin, flip, share);
         let mut x = if self.stance() { -axes.forward } else { axes.forward };
         match self.rail.map(|g| g.stance) {
             Some(3) => x = Quat::from_axis_angle(axes.up, FRAC_PI_2) * x,

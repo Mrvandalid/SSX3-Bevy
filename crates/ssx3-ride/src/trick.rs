@@ -747,7 +747,7 @@ impl Tricks {
             if landing.is_some() {
                 self.last.clone_from(&landing);
             }
-            board.drawn = [0.0; 2];
+            (board.drawn, board.drawn_share) = ([0.0; 2], 0.0);
             board.grabbing = false;
             return landing;
         }
@@ -796,7 +796,7 @@ impl Tricks {
             self.rotation = Rotation::takeoff([0.0; 2]);
             self.air_anim = Some(AirPlay::new(air::anim::TAKEOFF, 1.0));
             self.last = Some(landing.clone());
-            board.drawn = [0.0; 2];
+            (board.drawn, board.drawn_share) = ([0.0; 2], 0.0);
             board.grabbing = false;
             return Some(landing);
         }
@@ -952,7 +952,13 @@ impl Tricks {
         }
         // What the board needs of the tricks next step: the drawn rotation
         // (its axes in the air) and whether a grab forbids a rail.
+        // The share of the flip's axis eases toward the rates' diagonal as
+        // each pose in the air applies the rotation (`air_apply_rotation`).
+        if !board.grounded && !board.falling {
+            self.rotation.ease_share();
+        }
         board.drawn = if board.grounded { [0.0; 2] } else { self.rotation.drawn() };
+        board.drawn_share = if board.grounded { 0.0 } else { self.rotation.share };
         board.rail_block = self.anim.is_some_and(|a| a.crashes());
         board.grabbing = self.anim.is_some();
         board.air_spinning = self.rotation.adjust[0].abs() > 0.087_266;
@@ -1243,8 +1249,8 @@ impl Tricks {
     /// The drawn rider's up (the model matrix's, `Rider+0x180`): the
     /// board's frame turned by the drawn spin and flip in the air.
     pub fn drawn_up(&self, board: &Board) -> glam::Vec3 {
-        let [spin, flip] = if board.grounded { [0.0; 2] } else { self.rotation.drawn() };
-        Axes::drawn(board.heading, board.normal, spin, flip).up
+        let ([spin, flip], share) = if board.grounded { ([0.0; 2], 0.0) } else { (self.rotation.drawn(), self.rotation.share) };
+        Axes::drawn(board.heading, board.normal, spin, flip, share).up
     }
 
     /// New tricks, the human player's if `player`.
@@ -1269,7 +1275,7 @@ impl Tricks {
         // the ground past 0.7 × (1 + 0.3 × the stat) (pitched nose down or
         // up: anims 0x15C/0x15D; `air_touchdown`), or a grab's anim not
         // safe yet: a crash.
-        let axes = Axes::drawn(board.heading, board.up, 0.0, flip);
+        let axes = Axes::drawn(board.heading, board.up, 0.0, flip, self.rotation.share);
         let n = board.normal;
         let ahead = (board.heading - n * board.heading.dot(n)).normalize_or(board.heading);
         let pitch = axes.up.dot(ahead);
@@ -1574,8 +1580,8 @@ impl Tricks {
         if !board.grounded && events.wall_landable {
             return None;
         }
-        let [spin, flip] = if board.grounded { [0.0; 2] } else { self.rotation.drawn() };
-        let axes = Axes::drawn(board.heading, board.normal, spin, flip);
+        let ([spin, flip], share) = if board.grounded { ([0.0; 2], 0.0) } else { (self.rotation.drawn(), self.rotation.share) };
+        let axes = Axes::drawn(board.heading, board.normal, spin, flip, share);
         let grabbing = match self.anim {
             Some(a) if a.kind == GrabKind::Uber => Grabbing::Uber,
             Some(_) => Grabbing::Grab,

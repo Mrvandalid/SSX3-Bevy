@@ -512,13 +512,16 @@ impl Race {
     fn pose(&mut self) {
         for r in &mut self.racers {
             crate::anim::choose(&mut r.anim, &r.board, &mut r.tricks, self.clock);
-            r.board.bone = self.anims.as_ref().map(|lib| {
+            let bone = self.anims.as_ref().map(|lib| {
                 r.anim.advance(&lib.bank(), DT * r.board.time_scale);
                 r.anim.board_root(lib) * crate::board::MODEL_SCALE + Vec3::Z * r.anim.body
             });
-            // And the body's spheres on the pose (`crate::pose`).
+            // The body's spheres on the pose (`crate::pose`), and the hips
+            // the drawn rotation turns about.
             let body = self.anims.as_ref().and_then(|lib| lib.body(&r.anim, &r.board));
             (r.board.body, r.board.hips) = (body.map(|b| b.0), body.map(|b| b.1));
+            r.board.hips_pivot = body.map_or(Vec3::ZERO, |b| b.2);
+            r.board.pose_bone(bone);
         }
     }
 

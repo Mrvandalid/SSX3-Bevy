@@ -390,8 +390,10 @@ impl Skeleton {
     /// and scaled by the model's size, in the rider's frame at its root.
     /// The body's sphere centres, and the hips (bone 0, `Rider+0x89C`):
     /// where they are and their own Y axis, all in the world from the
-    /// board's position.
-    pub fn body(&self, bank: &afl::Bank, clips: &Clips, inputs: &Inputs, f: &BodyFrame) -> Option<([Vec3; 10], (Vec3, Vec3))> {
+    /// board's position; and the hips' place in the model (× the scale),
+    /// the point the air's drawn rotation turns the frame about
+    /// (`air_apply_rotation`, `0x134DD0`).
+    pub fn body(&self, bank: &afl::Bank, clips: &Clips, inputs: &Inputs, f: &BodyFrame) -> Option<([Vec3; 10], (Vec3, Vec3), Vec3)> {
         let bones = self.spheres?;
         let mut pose = self.anim_pose(bank, clips, inputs)?;
         let mut board = pose.board;
@@ -401,9 +403,12 @@ impl Skeleton {
         board.align_to(tilt.inverse() * (axes.transpose() * f.normal), f.align);
         self.plant_feet(&mut pose, &board);
         let model = self.model(&pose);
-        let place = |p: Vec3| f.root + axes * ((pivot + tilt * (p - pivot)) * f.scale);
+        // The drawn rotation turns the frame about the hips' point.
+        let h = pose.hips * f.scale;
+        let root = f.root + f.rest * h - axes * h;
+        let place = |p: Vec3| root + axes * ((pivot + tilt * (p - pivot)) * f.scale);
         let hips = (place(model[0].0), (axes * (tilt * (model[0].1 * Vec3::Y))).normalize_or_zero());
-        Some((bones.map(|b| place(model[b].0)), hips))
+        Some((bones.map(|b| place(model[b].0)), hips, h))
     }
 }
 
@@ -418,6 +423,9 @@ pub struct BodyFrame {
     pub side: Vec3,
     pub forward: Vec3,
     pub up: Vec3,
+    /// The frame's axes before the air's drawn rotation (side, forward,
+    /// up), which turns the frame about the hips ([`Skeleton::body`]).
+    pub rest: Mat3,
     pub root: Vec3,
     pub lean: f32,
     pub scale: f32,

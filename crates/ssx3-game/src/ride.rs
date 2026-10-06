@@ -606,7 +606,8 @@ fn place_visuals(
             Some(4) => -std::f32::consts::FRAC_PI_2,
             _ => 0.0,
         };
-        let (feet, nose, up) = trick_frame(feet, nose, up, &racer.tricks, racer.board.stance(), turn);
+        let hips = racer.board.hips_pivot * 0.01;
+        let (feet, nose, up) = trick_frame(feet, nose, up, &racer.tricks, racer.board.stance(), turn, hips);
         // Model space is cm with Z up. In the riding clips the left foot leads
         // along +Y (`ssx3-extract rider-stances`), so +Y is the nose and the
         // rider faces +X, the toe side of a regular stance.
@@ -640,18 +641,25 @@ fn place_visuals(
 }
 
 /// Spins and flips turn the drawn rider and board, not the physics
-/// (`ssx3_ride::trick`): the spin about the board's up axis, then the flip
-/// about the spun side axis (nose down for a front flip) through the rider's
-/// middle, so the feet swing round it. With the stance flag (goofy, or
-/// regular riding switch), the model is drawn turned round on the board, as
-/// the game turns its controller's root (`rider_switch_stance`,
-/// `rider_place`), with its clips mirrored.
-fn trick_frame(feet: Vec3, nose: Vec3, up: Vec3, tricks: &Tricks, stance: bool, turn: f32) -> (Vec3, Vec3, Vec3) {
-    const MIDDLE: f32 = 0.8;
-    let nose = Quat::from_axis_angle(up, tricks.spin + turn + if stance { std::f32::consts::PI } else { 0.0 }) * nose;
-    let flip = Quat::from_axis_angle(nose.cross(up).normalize_or(Vec3::X), -tricks.flip);
-    let middle = feet + up * MIDDLE;
-    (middle - flip * up * MIDDLE, flip * nose, flip * up)
+/// (`ssx3_ride::trick`), as `air_apply_rotation` turns the model's root: the
+/// spin about the board's up axis, then the flip about the spun side axis
+/// (nose down for a front flip) turned toward the nose by the air state's
+/// diagonal share, the whole frame about the hips (`hips`: their place in the
+/// model, in metres along the model's side, nose and up), so the feet swing
+/// round them. With the stance flag (goofy, or regular riding switch), the
+/// model is drawn turned round on the board, as the game turns its
+/// controller's root (`rider_switch_stance`, `rider_place`), with its clips
+/// mirrored.
+fn trick_frame(feet: Vec3, nose: Vec3, up: Vec3, tricks: &Tricks, stance: bool, turn: f32, hips: Vec3) -> (Vec3, Vec3, Vec3) {
+    let rest = Quat::from_axis_angle(up, turn + if stance { std::f32::consts::PI } else { 0.0 }) * nose;
+    let nose = Quat::from_axis_angle(up, tricks.spin) * rest;
+    let side = nose.cross(up).normalize_or(Vec3::X);
+    let share = tricks.rotation.share;
+    let flip = Quat::from_axis_angle((nose * share - side * (1.0 - share)).normalize_or(-side), tricks.flip);
+    // The hips in the model's axes (X side, Y nose, Z up), before and after.
+    let at = |nose: Vec3, up: Vec3| nose.cross(up) * hips.x + nose * hips.y + up * hips.z;
+    let (nose_d, up_d) = (flip * nose, flip * up);
+    (feet + at(rest, up) - at(nose_d, up_d), nose_d, up_d)
 }
 
 /// Your rider's hips as last drawn (game space), for the chase camera

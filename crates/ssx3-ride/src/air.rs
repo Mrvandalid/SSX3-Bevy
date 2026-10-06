@@ -110,6 +110,10 @@ pub struct Rotation {
     /// The adjustment's share of 100° by axis, smoothed (`Rider+0x298`,
     /// `+0x28C`): the anims' tilt.
     shares: [Smoothed; 2],
+    /// How far the drawn flip's axis has turned from the side toward the
+    /// forward (`+0x40`, [`crate::crash::Axes::drawn`]): set at the takeoff
+    /// from the rates, then eased toward their diagonal share.
+    pub share: f32,
 }
 
 impl Rotation {
@@ -150,13 +154,31 @@ impl Rotation {
             r.speed[1] = SPIN_SPEED.max(size * PREWIND_SPEED) * PREWIND_FLIP;
             r.rate[1] = r.speed[1];
         }
+        r.share = r.diagonal_share();
         r.start(prewind);
         r
     }
 
+    /// `air_diagonal_share` (`0x135180`): from the rates, clamp(|(spin,
+    /// flip)| / 7 − 0.3, 0, 0.7) / 0.7 × (1 − |atan2(|flip|, |spin|) − 45°| /
+    /// 45°): 1 for a fast rotation along the diagonal.
+    fn diagonal_share(&self) -> f32 {
+        let [s, f] = self.rate.map(f32::abs);
+        let size = ((s.hypot(f) / 7.0 - 0.3).clamp(0.0, 0.7)) / 0.7;
+        size * (1.0 - (f.atan2(s) - FRAC_PI_4).abs() / FRAC_PI_4)
+    }
+
+    /// Each pose in the air (`air_apply_rotation`): the share moves toward
+    /// the rates' diagonal by a thirtieth of the gap.
+    pub fn ease_share(&mut self) {
+        let target = self.diagonal_share();
+        self.share = crate::lean::approach(self.share, target, (self.share - target).abs() / 30.0);
+    }
+
     /// The drawn rotation: turned and adjusted. The game draws the spin about
     /// the board's up, clockwise from above for a positive one, and the flip
-    /// about its side (`0x134DD0`).
+    /// about its side turned toward the forward by [`Rotation::share`], the
+    /// frame about the hips (`0x134DD0`, [`crate::crash::Axes::drawn`]).
     pub fn drawn(&self) -> [f32; 2] {
         [self.turned[0] + self.adjust[0], self.turned[1] + self.adjust[1]]
     }

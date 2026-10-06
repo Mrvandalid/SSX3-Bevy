@@ -198,7 +198,7 @@ fn knock_took(board: &mut Board, p: f32, dir: Vec3, by: Option<usize>, rand: &mu
         bump(board, n, size, rand);
         return Some(false);
     }
-    let axes = Axes::drawn(board.heading, board.normal, 0.0, 0.0);
+    let axes = Axes::drawn(board.heading, board.normal, 0.0, 0.0, 0.0);
     let hit = crash::Hit { normal: n, into: f32::INFINITY, height: 90.0 };
     let anim = crash::wall_anim(&axes, &hit, board.speed(), false, crash::Grabbing::No, rand).unwrap_or(0x148);
     board.start_crash(anim);

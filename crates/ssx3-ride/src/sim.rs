@@ -212,7 +212,7 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
         // (`Tricks::touch_down`; no tricks here, so no flip): the board's
         // own up against the ground's normal.
         if ev.landed.is_some() && board.crash.is_none() && board.up.dot(board.normal) < 0.0 {
-            let axes = crate::crash::Axes::drawn(board.heading, board.up, 0.0, 0.0);
+            let axes = crate::crash::Axes::drawn(board.heading, board.up, 0.0, 0.0, 0.0);
             board.start_crash(crate::crash::landing_anim(&axes, board.normal, board.speed(), &mut rand));
         }
         if let Some(s) = scripts.as_deref_mut() {
@@ -239,9 +239,10 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
         if let Some(lib) = anims {
             crate::anim::choose(&mut anim, &board, &mut tricks, r.time);
             anim.advance(&lib.bank(), DT);
-            board.bone = Some(anim.board_root(lib) * crate::board::MODEL_SCALE + glam::Vec3::Z * anim.body);
             let body = lib.body(&anim, &board);
             (board.body, board.hips) = (body.map(|b| b.0), body.map(|b| b.1));
+            board.hips_pivot = body.map_or(glam::Vec3::ZERO, |b| b.2);
+            board.pose_bone(Some(anim.board_root(lib) * crate::board::MODEL_SCALE + glam::Vec3::Z * anim.body));
         }
         if ev.placing {
             pilot.s = reset_at;

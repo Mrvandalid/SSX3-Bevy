@@ -395,11 +395,17 @@ impl Axes {
     /// The board's frame (`heading`, `normal`) turned by the drawn spin about
     /// its up and the flip (positive: a front flip, the nose going down)
     /// about its side.
-    pub fn drawn(heading: Vec3, normal: Vec3, spin: f32, flip: f32) -> Self {
+    ///
+    /// The flip's axis is the side turned toward the forward by the air
+    /// state's diagonal `share` (`air_apply_rotation`, `0x134DD0`:
+    /// normalize(Y·share − X·(1 − share)) in the frame's X side, Y forward,
+    /// the flip about it): 0 flips about the side, 1 rolls about the forward.
+    pub fn drawn(heading: Vec3, normal: Vec3, spin: f32, flip: f32, share: f32) -> Self {
         let forward = Quat::from_axis_angle(normal, -spin) * heading;
         let side = forward.cross(normal).normalize_or(Vec3::X);
-        let q = Quat::from_axis_angle(side, -flip);
-        Axes { side, forward: q * forward, up: q * normal }
+        let axis = (forward * share - side * (1.0 - share)).normalize_or(-side);
+        let q = Quat::from_axis_angle(axis, flip);
+        Axes { side: q * side, forward: q * forward, up: q * normal }
     }
 }
 
@@ -571,7 +577,7 @@ mod tests {
     #[test]
     fn landing_anims_follow_the_axis_that_meets_the_ground() {
         let n = Vec3::Z;
-        let at = |flip: f32| landing_anim(&Axes::drawn(Vec3::X, n, 0.0, flip), n, 1000.0, &mut Rand::default());
+        let at = |flip: f32| landing_anim(&Axes::drawn(Vec3::X, n, 0.0, flip, 0.0), n, 1000.0, &mut Rand::default());
         assert_eq!(at(1.2), 0x162);
         assert_eq!(at(-1.2), 0x163);
         assert_eq!(at(3.0), 0x15E);
@@ -581,7 +587,7 @@ mod tests {
 
     #[test]
     fn hard_wall_hits_crash_and_soft_ones_bounce() {
-        let axes = Axes::drawn(Vec3::X, Vec3::Z, 0.0, 0.0);
+        let axes = Axes::drawn(Vec3::X, Vec3::Z, 0.0, 0.0, 0.0);
         let hit = |normal, into| Hit { normal, into, height: 90.0 };
         let wall = Vec3::NEG_X;
         // Upright on flat ground into an upright wall: f = 1.4.
