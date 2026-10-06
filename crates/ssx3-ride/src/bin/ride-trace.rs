@@ -11,7 +11,8 @@
 //! input map (`data/config/input.map`, `ssx3_ride::pad`) into the port, and
 //! the port's rider is compared with the game's. The first tick off by more
 //! than 1 cm or 5 cm/s names the code to look at. `--csv` writes both
-//! sides every tick.
+//! sides every tick; `--left` gives the step the board last left the ground
+//! for a trace without it.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -36,6 +37,8 @@ fn main() -> ExitCode {
 struct Row {
     tick: u32,
     torn: bool,
+    /// The pad cache's read index (one slot a step, of 30).
+    slot: u32,
     /// The pad samples the step took and the two before it (the pad
     /// cache's), the step's first.
     samples: [[f32; pad::VALUES]; 3],
@@ -47,12 +50,19 @@ struct Row {
     normal: Vec3,
     lean: f32,
     scale: f32,
+    /// The crouch and the brake (`+0x220`, `+0x214`), for the comparison.
+    crouch: f32,
+    brake: f32,
+    /// The board's height above the ground (`+0x454`).
+    height: f32,
     mode: u32,
     state: u32,
     /// The race's state (4 the countdown, 5 the race) and its countdown
     /// (ticks), and the gate's rock, when the trace has them.
     race: Option<(u32, i32)>,
     rock: f32,
+    /// The step the board last left the ground (the machine's `+0x14`).
+    left: Option<i32>,
     rand: [u32; 6],
 }
 
@@ -81,6 +91,7 @@ fn parse(text: &str) -> Result<Vec<Row>, Box<dyn std::error::Error>> {
         rows.push(Row {
             tick: int("tick")?,
             torn: int("torn")? != 0,
+            slot: int("slot")?,
             samples,
             held,
             pos: v3("pos")?,
@@ -90,6 +101,9 @@ fn parse(text: &str) -> Result<Vec<Row>, Box<dyn std::error::Error>> {
             normal: v3("normal")?,
             lean: num("lean0")?,
             scale: num("scale0")?,
+            crouch: num("crouch0").unwrap_or(0.0),
+            brake: num("brake0").unwrap_or(0.0),
+            height: num("height0").unwrap_or(0.0),
             mode: int("mode")?,
             state: int("state")?,
             race: match (int("race"), num("countdown")) {
@@ -97,6 +111,7 @@ fn parse(text: &str) -> Result<Vec<Row>, Box<dyn std::error::Error>> {
                 _ => None,
             },
             rock: num("rock").unwrap_or(0.0),
+            left: f.get(col("left").unwrap_or(usize::MAX)).and_then(|v| v.parse().ok()),
             rand,
         });
     }
@@ -104,12 +119,12 @@ fn parse(text: &str) -> Result<Vec<Row>, Box<dyn std::error::Error>> {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let usage = "usage: ride-trace <bam.ssb> <location> <trace.csv> [--from TICK] [--ticks N] [--rider zoe] [--csv out.csv]";
+    let usage = "usage: ride-trace <bam.ssb> <location> <trace.csv> [--from TICK] [--ticks N] [--rider zoe] [--csv out.csv] [--left STEP]";
     let mut args = std::env::args().skip(1);
     let ssb = PathBuf::from(args.next().ok_or(usage)?);
     let location: u8 = args.next().ok_or(usage)?.parse()?;
     let trace = PathBuf::from(args.next().ok_or(usage)?);
-    let (mut from, mut ticks, mut rider, mut csv) = (None, usize::MAX, "zoe".to_string(), None);
+    let (mut from, mut ticks, mut rider, mut csv, mut left) = (None, usize::MAX, "zoe".to_string(), None, None);
     while let Some(flag) = args.next() {
         let value = args.next().ok_or(usage)?;
         match flag.as_str() {
@@ -117,6 +132,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "--ticks" => ticks = value.parse()?,
             "--rider" => rider = value,
             "--csv" => csv = Some(PathBuf::from(value)),
+            "--left" => left = Some(value.parse::<i32>()?),
             _ => return Err(usage.into()),
         }
     }
@@ -158,15 +174,24 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         b.normal = s.normal;
         b.up = s.up;
         b.heading = (s.fwd - s.normal * s.fwd.dot(s.normal)).normalize_or(s.fwd);
-        b.grounded = s.mode == 0 || s.mode == 4;
+        // At the gate (mode 3) the board pushes off on to the ground.
+        b.grounded = s.mode == 0 || s.mode == 4 || s.state == 6;
         b.lean.value = s.lean;
         b.time_scale = s.scale;
+        b.height = s.height;
         // At the gate: the rock as the game has it, the race's clock below.
         if s.state == 6 {
             b.gate_wait(0.0, 0.0);
             if let Some(g) = b.gate.as_mut() {
                 g.rock = s.rock;
             }
+        }
+        // The step count (the next step's `game_tick`, the row's riders'
+        // tick) and the last leave step, which coming back to the ground
+        // reads (`ground_enter`).
+        b.ticks = s.tick as i32;
+        if let Some(left) = left.or(s.left) {
+            b.left_ground = left;
         }
     }
     let at_gate = s.state == 6;
@@ -176,23 +201,35 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut out = match &csv {
         Some(p) => {
             let mut f = std::io::BufWriter::new(std::fs::File::create(p)?);
-            writeln!(f, "tick,game_x,game_y,game_z,port_x,port_y,port_z,game_vx,game_vy,game_vz,port_vx,port_vy,port_vz,game_mode,port_mode,game_state")?;
+            writeln!(f, "tick,game_x,game_y,game_z,port_x,port_y,port_z,game_vx,game_vy,game_vz,port_vx,port_vy,port_vz,game_mode,port_mode,game_state,game_lean,port_lean,game_crouch,port_crouch,game_brake,port_brake")?;
             Some(f)
         }
         None => None,
     };
+    // The pad cache's slot runs a fixed number of steps ahead of the tick
+    // (the commonest lead); a row whose slot is further on was read in the
+    // middle of a step (the sample taken, the tick not yet advanced): its
+    // state isn't compared.
+    let lead = |r: &Row| (r.slot + 30 - r.tick % 30) % 30;
+    let mut leads = [0usize; 30];
+    for r in &rows {
+        leads[lead(r) as usize] += 1;
+    }
+    let offset = (0..30).max_by_key(|&k| leads[k]).unwrap_or(0) as u32;
     let mut first: Option<u32> = None;
     let mut worst = (0.0f32, 0u32);
     let mut compared = 0;
     for pair in rows[start..].windows(2).take(ticks) {
         let (prev, row) = (&pair[0], &pair[1]);
-        // The steps since the last row, each with the sample it took.
-        let steps = (row.tick - prev.tick) as usize;
-        if steps == 0 || steps > row.samples.len() {
-            println!("{} steps from tick {} to {}, their pads not all in the trace: stopped there", steps, prev.tick, row.tick);
+        // The steps since the last row, each with the sample it took (by
+        // its slot among the row's last three).
+        let sample = |t: u32| ((row.slot + 60 - (t + offset) % 30) % 30) as usize;
+        let steps: Vec<usize> = (prev.tick + 1..=row.tick).map(sample).collect();
+        if steps.is_empty() || steps.iter().any(|&j| j >= row.samples.len()) {
+            println!("{} steps from tick {} to {}, their pads not all in the trace: stopped there", steps.len(), prev.tick, row.tick);
             break;
         }
-        for j in (0..steps).rev() {
+        for j in steps {
             // From the gate the port's race clock follows the game's race:
             // counting down (state 4) its countdown, starting with the race
             // (state 5); before the countdown, far off.
@@ -223,11 +260,32 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(f) = &mut out {
             writeln!(
                 f,
-                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
-                row.tick, row.pos.x, row.pos.y, row.pos.z, b.pos.x, b.pos.y, b.pos.z, row.vel.x, row.vel.y, row.vel.z, b.vel.x, b.vel.y, b.vel.z, row.mode, mode, row.state
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                row.tick,
+                row.pos.x,
+                row.pos.y,
+                row.pos.z,
+                b.pos.x,
+                b.pos.y,
+                b.pos.z,
+                row.vel.x,
+                row.vel.y,
+                row.vel.z,
+                b.vel.x,
+                b.vel.y,
+                b.vel.z,
+                row.mode,
+                mode,
+                row.state,
+                row.lean,
+                b.lean.value,
+                row.crouch,
+                b.crouch.value,
+                row.brake,
+                b.brake.value
             )?;
         }
-        if row.torn {
+        if row.torn || lead(row) != offset {
             continue;
         }
         compared += 1;

@@ -35,7 +35,7 @@ const GAME: u32 = 0x004a2228;
 const RAND: u32 = 0x004fea30;
 
 /// The rider's fields a row holds: (name, offset, words, integer).
-const RIDER: [(&str, u32, u32, bool); 19] = [
+const RIDER: [(&str, u32, u32, bool); 23] = [
     ("pos", 0x110, 3, false),
     ("rot", 0x120, 4, false),
     ("side", 0x1a0, 3, false),
@@ -55,6 +55,10 @@ const RIDER: [(&str, u32, u32, bool); 19] = [
     ("crouch", 0x220, 1, false),
     ("boosts", 0x2e8, 2, false),
     ("boost", 0x2fc, 1, false),
+    ("cap", 0x2e4, 1, false),
+    ("nearest", 0x490, 3, false),
+    ("along", 0x4c4, 1, false),
+    ("aim", 0x4cc, 1, false),
 ];
 
 /// Records `seconds` of the game, a row per logic tick, to `out` (CSV).
@@ -97,6 +101,9 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
     // manager's `+0x04`, `+0x0C`, `+0x1C`), and the gate's rock (state 6's
     // object, `machine+0x290`, its `+0x10`).
     addrs.extend([riders + 0x04, riders + 0x0c, riders + 0x1c, machine + 0x290 + 0x10]);
+    // The ground's physics object (the machine's first): the step the board
+    // came on to the ground and last left it (`+0x10`, `+0x14`).
+    addrs.extend([machine + 0x10, machine + 0x14]);
     addrs.extend((0..6).map(|w| RAND + 4 * w));
     let mut f = std::io::BufWriter::new(std::fs::File::create(out)?);
     write!(f, "tick,torn,slot")?;
@@ -108,7 +115,7 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
             write!(f, ",{name}{w}")?;
         }
     }
-    write!(f, ",mode,state,race,elapsed,countdown,rock")?;
+    write!(f, ",mode,state,race,elapsed,countdown,rock,entered,left")?;
     for w in 0..6 {
         write!(f, ",rand{w}")?;
     }
@@ -156,8 +163,8 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
                 i += 1;
             }
         }
-        write!(f, ",{},{},{},{},{},{}", v[i], v[i + 1], v[i + 2], v[i + 3], v[i + 4] as i32, f32::from_bits(v[i + 5]))?;
-        i += 6;
+        write!(f, ",{},{},{},{},{},{},{},{}", v[i], v[i + 1], v[i + 2], v[i + 3], v[i + 4] as i32, f32::from_bits(v[i + 5]), v[i + 6] as i32, v[i + 7] as i32)?;
+        i += 8;
         for _ in 0..6 {
             write!(f, ",{}", v[i])?;
             i += 1;
