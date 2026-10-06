@@ -474,7 +474,8 @@ impl Race {
                 r.anim.board_root(lib) * crate::board::MODEL_SCALE + Vec3::Z * r.anim.body
             });
             // And the body's spheres on the pose (`crate::pose`).
-            r.board.body = self.anims.as_ref().and_then(|lib| lib.body(&r.anim, &r.board));
+            let body = self.anims.as_ref().and_then(|lib| lib.body(&r.anim, &r.board));
+            (r.board.body, r.board.hips) = (body.map(|b| b.0), body.map(|b| b.1));
         }
     }
 

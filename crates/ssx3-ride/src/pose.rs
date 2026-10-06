@@ -388,7 +388,10 @@ impl Skeleton {
     /// aligned to the ground by `align` (1 riding, 0.7 in the air) and the
     /// legs held to it, all tilted by the lean about the board's root bone
     /// and scaled by the model's size, in the rider's frame at its root.
-    pub fn body(&self, bank: &afl::Bank, clips: &Clips, inputs: &Inputs, f: &BodyFrame) -> Option<[Vec3; 10]> {
+    /// The body's sphere centres, and the hips (bone 0, `Rider+0x89C`):
+    /// where they are and their own Y axis, all in the world from the
+    /// board's position.
+    pub fn body(&self, bank: &afl::Bank, clips: &Clips, inputs: &Inputs, f: &BodyFrame) -> Option<([Vec3; 10], (Vec3, Vec3))> {
         let bones = self.spheres?;
         let mut pose = self.anim_pose(bank, clips, inputs)?;
         let mut board = pose.board;
@@ -398,7 +401,9 @@ impl Skeleton {
         board.align_to(tilt.inverse() * (axes.transpose() * f.normal), f.align);
         self.plant_feet(&mut pose, &board);
         let model = self.model(&pose);
-        Some(bones.map(|b| f.root + axes * ((pivot + tilt * (model[b].0 - pivot)) * f.scale)))
+        let place = |p: Vec3| f.root + axes * ((pivot + tilt * (p - pivot)) * f.scale);
+        let hips = (place(model[0].0), (axes * (tilt * (model[0].1 * Vec3::Y))).normalize_or_zero());
+        Some((bones.map(|b| place(model[b].0)), hips))
     }
 }
 

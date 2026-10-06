@@ -624,7 +624,7 @@ impl Library {
     /// stance flag), at the lean's shift and the body's bump absorption,
     /// tilted by the lean, the board aligned to the ground (weight 1
     /// riding, 0.7 in the air).
-    pub fn body(&self, anim: &Anim, b: &Board) -> Option<[Vec3; 10]> {
+    pub fn body(&self, anim: &Anim, b: &Board) -> Option<([Vec3; 10], (Vec3, Vec3))> {
         let skeleton = self.skeleton.as_ref()?;
         let axes = crate::crash::Axes::drawn(b.heading, b.up, b.drawn[0], b.drawn[1]);
         let turn = if b.stance() { -1.0 } else { 1.0 };

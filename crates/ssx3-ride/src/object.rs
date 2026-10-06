@@ -105,6 +105,8 @@ pub fn contact(board: &mut Board, world: &CollisionWorld, t: &Tuning, drawn_up: 
     if board.reset.is_some() {
         return (None, Push::None);
     }
+    // A rail it can't catch first (`rider_rail_obstacle`).
+    board.rail_obstacle(world, ev, rand);
     let (spheres, bound) = spheres(board, t);
     let mut hits = Vec::new();
     world.instance_hits(&spheres, bound, &mut hits);

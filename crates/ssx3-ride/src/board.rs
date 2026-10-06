@@ -255,6 +255,10 @@ pub struct Board {
     /// offsets from the root, from the last pose; without them the port's
     /// one sphere stands in.
     pub body: Option<[Vec3; 10]>,
+    /// The hips bone (`Rider+0x89C`) from the same pose: its offset from
+    /// the root and its own Y axis, which the rail posts test
+    /// ([`Board::rail_obstacle`]).
+    pub hips: Option<(Vec3, Vec3)>,
     /// The human player's: its body takes the deepest contact, an AI's the
     /// shallowest (`0x32F388`).
     pub human: bool,
@@ -655,6 +659,7 @@ impl Board {
             landing: None,
             drop: 0.0,
             body: None,
+            hips: None,
             human: false,
             last_wall: Vec3::ZERO,
             wall_count: 0.0,
@@ -1811,6 +1816,86 @@ impl Board {
         world.rails.nearest(q, 300.0).is_some_and(|h| h.point.distance(q) <= r)
     }
 
+    /// The rail to catch, if one (`rail_find`, `0x108A48`): the nearest
+    /// within 300 cm, not behind the board by more than 0.2 s of its travel,
+    /// not mid-grab ([`Board::rail_block`]), and in reach; and its tangent.
+    fn rail_to_catch(&self, world: &CollisionWorld) -> Option<(crate::rail::RailHit, Vec3)> {
+        if self.rail_block || self.crash.is_some() {
+            return None;
+        }
+        let hit = world.rails.nearest(self.pos, 300.0)?;
+        let speed = self.vel.length();
+        if speed > 0.001 && (hit.point - self.pos).dot(self.vel) < -0.2 * speed {
+            return None;
+        }
+        let tan = world.rails.rails[hit.rail].tangent(hit.s);
+        self.in_reach(world, &hit, tan).then_some((hit, tan))
+    }
+
+    /// A rail it can't catch is a post (`rider_rail_obstacle`, `0x106F78`;
+    /// first in the instance contact, not on a rail): the nearest rail
+    /// within 300 cm of the hips, not behind them by more than 0.2 s of
+    /// travel; the hips moved along their own Y axis toward it, by at most
+    /// 50 cm; within 50 cm of it, and with no catch to be had (`rail_find`,
+    /// only riding or in the air), the rider moves out to 50 cm square to
+    /// the rail (and to the ground's normal on the ground), the velocity
+    /// gains that way the closing speed plus 55.6 cm/s, on the ground it
+    /// turns off (`rider_wall_turn`), and it's a wall hit (`rider_hit_wall`)
+    /// at the speed along the rail. Without a pose (no hips), nothing.
+    pub fn rail_obstacle(&mut self, world: &CollisionWorld, ev: &mut Events, rand: &mut crate::rand::Rand) -> bool {
+        use crate::camera::Mode;
+        if self.rail.is_some() {
+            return false;
+        }
+        let Some((off, y)) = self.hips else { return false };
+        let hips = self.pos + off;
+        let Some(hit) = world.rails.nearest(hips, 300.0) else { return false };
+        let speed = self.vel.length();
+        if speed > 0.001 && (hit.point - hips).dot(self.vel) < -0.2 * speed {
+            return false;
+        }
+        let d = hips + y * y.dot(hit.point - hips).clamp(-50.0, 50.0) - hit.point;
+        if d.length() > 50.0 || (matches!(self.physics_mode(), Mode::Ground | Mode::Air) && self.rail_to_catch(world).is_some()) {
+            return false;
+        }
+        let mut t = world.rails.rails[hit.rail].tangent(hit.s);
+        if self.vel.dot(t) < 0.0 {
+            t = -t;
+        }
+        let along = self.vel.dot(t);
+        let mut p = (hips - hit.point) - t * (hips - hit.point).dot(t);
+        let on_ground = match self.crash {
+            Some(c) => c.phase == crate::crash::Phase::Ground,
+            None => self.grounded,
+        };
+        if on_ground {
+            p -= self.normal * p.dot(self.normal);
+        }
+        let p = if p.length() < 0.001 { t } else { p.normalize() };
+        let dist = d.dot(p);
+        if dist < 50.0 {
+            self.pos += p * (50.0 - dist);
+        }
+        let moving = world.rails.velocity(hit.rail, hit.s);
+        self.vel += p * ((moving - self.vel).dot(p).max(0.0) + 55.555_557);
+        if self.physics_mode() == Mode::Ground {
+            self.wall_turn(p);
+        }
+        // `rider_hit_wall`: the wall count, then a crash by the speed along
+        // the rail (`Events::wall`), or the bump.
+        self.wall_count += 1.0 - p.dot(self.last_wall).max(0.0);
+        self.last_wall = p;
+        if along <= 0.0 {
+            crate::rivals::bump(self, p, 0.0, rand);
+        } else if along >= ev.wall.unwrap_or(0.0) {
+            ev.wall = Some(along);
+            ev.wall_normal = p;
+            ev.wall_height = (hit.point - self.pos).dot(self.up);
+            ev.wall_landable = false;
+        }
+        true
+    }
+
     /// Catches a rail (`rider_catch_rail`, `0x106848`): the nearest within
     /// 300 cm, not behind the board by more than 0.2 s of its travel, not
     /// mid-grab, and in reach. The speed along it, at least 555.6 cm/s but
@@ -1818,18 +1903,8 @@ impl Board {
     /// grind stance by the board's angle to it; from the air the jump lands
     /// (`ev.landed`).
     fn catch_rail(&mut self, world: &CollisionWorld, ev: &mut Events) {
-        if self.rail_block || self.crash.is_some() {
-            return;
-        }
-        let Some(hit) = world.rails.nearest(self.pos, 300.0) else { return };
+        let Some((hit, tan)) = self.rail_to_catch(world) else { return };
         let speed = self.vel.length();
-        if speed > 0.001 && (hit.point - self.pos).dot(self.vel) < -0.2 * speed {
-            return;
-        }
-        let tan = world.rails.rails[hit.rail].tangent(hit.s);
-        if !self.in_reach(world, &hit, tan) {
-            return;
-        }
         let along = self.vel.dot(tan);
         let d = if along < 0.0 { -tan } else { tan };
         let keep = along.abs().max(555.556).min(speed);

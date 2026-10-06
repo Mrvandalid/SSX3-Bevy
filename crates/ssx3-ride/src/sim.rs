@@ -232,7 +232,8 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
             crate::anim::choose(&mut anim, &board, &mut tricks, r.time);
             anim.advance(&lib.bank(), DT);
             board.bone = Some(anim.board_root(lib) * crate::board::MODEL_SCALE + glam::Vec3::Z * anim.body);
-            board.body = lib.body(&anim, &board);
+            let body = lib.body(&anim, &board);
+            (board.body, board.hips) = (body.map(|b| b.0), body.map(|b| b.1));
         }
         if ev.placing {
             pilot.s = reset_at;
