@@ -2240,7 +2240,7 @@ impl Board {
     /// reset, a stall and the finish call it with nothing held.
     pub fn boosting(&self) -> bool {
         let free = self.crash.is_none() && self.gate.is_none() && self.reset.is_none() && self.stall.is_none() && self.finish.is_none();
-        free && !self.falling && (self.grounded || self.crouch_air || self.rail.is_some())
+        free && !self.falling && (self.grounded || self.crouch_air || self.rail.is_some() || self.press != 0)
     }
 
     /// Whether this step's state looks round at the other riders

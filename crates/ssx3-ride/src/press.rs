@@ -18,6 +18,9 @@ pub enum Phase {
     In,
     /// 1: held (`press_hold`, `0x1303E0`).
     Hold,
+    /// 2: off the snow mid-pivot, the pivot settling in the air
+    /// (`press_air`, `0x12FFF8`).
+    Air,
     /// 3: letting go (`press_out`, `0x1304E0`).
     Out,
 }
@@ -129,6 +132,8 @@ impl Press {
                 Event::None
             }
             Phase::Hold => self.holding(board, stick, ollie, dt),
+            // Settling off the snow runs as [`Press::air_step`].
+            Phase::Air => Event::None,
             Phase::Out => {
                 let releasing = matches!(self.anim, 0x19 | 0x21);
                 if !releasing || self.depth.value <= 0.0 {
@@ -416,6 +421,25 @@ pub enum PressClip {
 }
 
 impl Press {
+    /// A step settling a pivot off the snow (`press_air`, phase 2): the
+    /// pivot eases at 0.025 a tick to 0 in a tail pivot (0x25/0x26) or to
+    /// ±1 in a nose pivot; settled (|p| ≤ 0.15, or ≥ 0.85) it scores, with
+    /// the end it was pressing.
+    pub fn air_step(&mut self, board: &Board, dt: f32) -> Event {
+        let ticks = dt * 60.0;
+        self.pivot.step();
+        self.anim_time = crate::fpu::add(self.anim_time, dt);
+        let p = self.pivot.value;
+        let settled = if matches!(self.anim, 0x25 | 0x26) {
+            self.pivot.aim(0.0, ticks * 0.025);
+            p.abs() <= 0.15
+        } else {
+            self.pivot.aim(if p < 0.0 { -1.0 } else { 1.0 }, ticks * 0.025);
+            p.abs() >= 0.85
+        };
+        if settled { Event::Pivoted(board.press) } else { Event::None }
+    }
+
     /// The anim into the air from this press (`press_air`): out of the
     /// nose or tail (0x1B, 0x23), or after a pivot settles the air idle.
     pub fn air_anim(&self, board: &Board) -> u16 {
@@ -511,6 +535,18 @@ mod tests {
         assert_eq!(p.step(&mut b, [0.0, 0.7], true, 1.0 / 60.0), Event::None);
         assert_eq!(p.step(&mut b, [0.0, 0.7], false, 1.0 / 60.0), Event::Ollie(None));
         assert_eq!(p.anim, 0x1B);
+    }
+
+    #[test]
+    fn a_tail_pivot_off_the_snow_settles_then_scores() {
+        let w = flat();
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        let mut p = Press::start(&mut b, false);
+        (p.phase, p.anim) = (Phase::Air, 0x25);
+        p.pivot = Smoothed { value: 0.6, target: 0.6, rate: 0.0 };
+        // At 0.025 a tick from 0.6, past 0.15 on the 19th step's check.
+        let at = (1..60).find(|_| p.air_step(&b, 1.0 / 60.0) == Event::Pivoted(2));
+        assert_eq!(at, Some(20), "{p:?}");
     }
 
     #[test]

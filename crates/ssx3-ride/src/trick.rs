@@ -775,7 +775,8 @@ impl Tricks {
             self.switched = board.switch;
             self.prewind.release();
             self.rotation = Rotation::takeoff([0.0; 2]);
-            self.air_anim = self.press.map(|p| AirPlay::new(p.air_anim(board), 1.0));
+            // A pivot under way settles first, its own anim playing.
+            self.air_anim = self.press.filter(|p| !p.pivoting()).map(|p| AirPlay::new(p.air_anim(board), 1.0));
         }
         if events.fall_ended {
             self.air_anim = Some(AirPlay::new(air::anim::IDLE, 1.0));
@@ -823,7 +824,7 @@ impl Tricks {
         }
         // The air state steps from the tick after the takeoff, and before
         // the touchdown in the game's tick.
-        if !takeoff && !events.falling && !events.crouching && !events.launched && (!board.grounded || events.landed.is_some()) {
+        if !takeoff && !events.falling && !events.crouching && !events.launched && self.press.is_none() && (!board.grounded || events.landed.is_some()) {
             self.air_step(input, board, dt);
             // Idle or finishing a rotation, not grabbing nor already turning:
             // the wall turn (`air_wall_turn`) turns the rider round to come
@@ -1462,6 +1463,26 @@ impl Tricks {
             board.rail_spin = false;
             return None;
         }
+        // Off the snow mid-pivot (`press_air`, phase 2): the pivot settles,
+        // then scores in a sequence of its own (`trick_press_pivot`, paid by
+        // `0x119A38`, whose reset loses the jump's "Press To" and "Switch"),
+        // and the air state starts with its idle. Back on the snow first,
+        // it's scored then (landing into a press isn't ported).
+        if let Some(mut p) = self.press.filter(|p| p.phase == press::Phase::Air) {
+            board.rail_spin = false;
+            let side = board.press;
+            if p.air_step(board, dt) != press::Event::None || board.grounded || board.rail.is_some() {
+                self.press_piece = Some(PressPiece { kind: side, spin: PI, ..PressPiece::default() });
+                let landing = self.press_end(board, false);
+                (board.press, self.press) = (0, None);
+                (self.press_to, self.switched) = (0, false);
+                self.rotation = Rotation::takeoff([0.0; 2]);
+                self.air_anim = Some(AirPlay::new(air::anim::IDLE, 1.0));
+                return landing;
+            }
+            self.press = Some(p);
+            return None;
+        }
         let landing = self.press_input(board, input, tricks, dt);
         // On a rail in the grind state (not crouching on it, which is the
         // crouch state's): while a rail spin plays (category 14) nothing
@@ -1550,6 +1571,13 @@ impl Tricks {
     /// and its end at a bump, a crash, a takeoff or leaving the snow.
     fn press_step(&mut self, board: &mut Board, events: &Events, dt: f32) -> Option<Landing> {
         let mut p = self.press?;
+        // Settling off the snow: only a crash ends it.
+        if p.phase == press::Phase::Air {
+            if board.crash.is_some() {
+                (board.press, self.press) = (0, None);
+            }
+            return None;
+        }
         // Bumped (`rider_bump` ends a press first, `press_end_pivot`): the
         // pivot settles and ends, and the piece ends, scored.
         if board.wobble.is_some() {
@@ -1563,13 +1591,14 @@ impl Tricks {
             return self.press_end(board, false);
         }
         if board.crash.is_some() || !board.grounded || events.jumped || events.launched {
-            // Off the snow mid-pivot (`press_air`), the pivot settles round
-            // in the air and scores (here at once).
-            if events.launched
-                && p.pivoting()
-                && let Some(piece) = &mut self.press_piece
-            {
-                piece.spin += PI;
+            // The takeoff pays the piece as it stands (`trick_takeoff_end`);
+            // off the snow mid-pivot (`press_air`) the pivot goes on to
+            // settle in the air (phase 2).
+            if events.launched && p.pivoting() {
+                let landing = self.press_end(board, true);
+                p.phase = press::Phase::Air;
+                self.press = Some(p);
+                return landing;
             }
             (board.press, self.press) = (0, None);
             return self.press_end(board, events.jumped || events.launched);
