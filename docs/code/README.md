@@ -9,6 +9,7 @@ A catalogue of what the executable does, read in Ghidra (PLAN.md §5): one entry
 **Tools** (`ssx3-extract`, run from the repository's root): `code-map <exe> extracted/code-map.csv` writes every function found (its area, status, subsystem and name from these files, callers, callees, how many pointers take it, whether the port cites it) and a summary (`extracted/code-map.md`); `code-calls <exe> <address>` the function holding an address, its callers and callees; `code-refs <exe> <address>` what refers to an address (calls, jumps, data words, `lui` pairs, gp-relative accesses, which Ghidra misses); `code-strings <exe> <from> <to>` the strings each function in a range refers to; `elf-words <exe> <address> [count]` words in the image.
 
 **Files:**
+- [effects.md](effects.md): visual effects: each rider's eleven (wake, sparks, track, ribbons, glow, spray…), falling snow and weather, the sun, flares and glow, screen fades and lens splashes, and how the WorldPainter feeds them.
 - [main.md](main.md): the program's top: start-up, the 60 Hz tick, the main loop, the modes, the GameModule's tick, the riders' tick.
 - [anim.md](anim.md): the animation system (controllers, layers, blending, the anim database).
 - [rider.md](rider.md): the rider object: setup, per-frame update, pose, IK.
@@ -78,15 +79,16 @@ The executable is linked a module at a time, so subsystems lie in runs of addres
 | Status | Functions |
 |---|---|
 | library | 1982 |
-| mentioned | 353 |
-| read | 1793 |
-| skim | 2319 |
+| mentioned | 346 |
+| partly read | 4 |
+| read | 1960 |
+| skim | 2486 |
 | to read | 2 |
-| unread | 6689 |
+| unread | 6358 |
 
 | Area | From | Functions | Read or skimmed | Mentioned |
 |---|---|---|---|---|
-| riding | `0x100008` | 666 | 295 | 59 |
+| riding | `0x100008` | 666 | 295 | 66 |
 | backend | `0x140680` | 640 | 640 | 0 |
 | camera | `0x15c9a0` | 407 | 396 | 1 |
 | world-setup | `0x1797c8` | 66 | 0 | 4 |
@@ -98,12 +100,12 @@ The executable is linked a module at a time, so subsystems lie in runs of addres
 | debug | `0x248338` | 148 | 0 | 1 |
 | network | `0x254290` | 411 | 0 | 5 |
 | paths-input | `0x268030` | 231 | 10 | 12 |
-| data | `0x270020` | 552 | 161 | 7 |
+| data | `0x270020` | 552 | 161 | 11 |
 | audio | `0x2848d8` | 746 | 487 | 55 |
 | worldpainter | `0x2b40b0` | 525 | 522 | 0 |
 | tools | `0x2c8070` | 171 | 0 | 1 |
-| slides | `0x2d00f8` | 177 | 33 | 12 |
-| effects | `0x2dc4d8` | 328 | 0 | 21 |
+| slides | `0x2d00f8` | 177 | 43 | 11 |
+| effects | `0x2dc4d8` | 328 | 324 | 0 |
 | scripts | `0x2f8008` | 285 | 285 | 0 |
 | models-anim | `0x30c0b8` | 163 | 42 | 8 |
 | system | `0x317030` | 154 | 13 | 13 |
@@ -111,8 +113,8 @@ The executable is linked a module at a time, so subsystems lie in runs of addres
 | input-config | `0x320000` | 113 | 10 | 7 |
 | collision | `0x328128` | 132 | 34 | 14 |
 | script-objects | `0x340e30` | 789 | 789 | 0 |
-| render | `0x3618f8` | 264 | 79 | 7 |
-| render-world | `0x380058` | 196 | 45 | 9 |
+| render | `0x3618f8` | 264 | 79 | 9 |
+| render-world | `0x380058` | 196 | 45 | 11 |
 | ui | `0x394108` | 354 | 19 | 2 |
 | streaming | `0x3a42f8` | 325 | 4 | 12 |
 | movies | `0x3b0048` | 87 | 0 | 1 |

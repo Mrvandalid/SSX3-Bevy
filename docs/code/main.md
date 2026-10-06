@@ -126,7 +126,7 @@ Its vtable: `+0x0C` destroy `0x243710`, `+0x14` load `0x22EBB8`, `+0x1C` leave `
 8. `rider_step_touch_and_tick` (`0x121818`: [scripts.md](scripts.md), event 2).
 9. `0x1218D0`: the path's progress (`+0x430` → `+0x434`, `0x22E0D0`), the controller's `+0x3C` into an effect (`0x2ED1B8` on `+0x460`, `+0x464`), `0x392868` on `machine+0xD30`.
 10. `0x121950`: the rider's sounds (`0x2895D0`); when `0x1231A8` allows, `+0x5B4` eases toward the heading of the ground normal's horizontal part; `0x122CF0`.
-11. Each rider's effects: eleven objects at `Rider+0x3B0` … `+0xD20`, stepped by functions in the effects area (`0x2D4930`–`0x2F6240`).
+11. Each rider's effects: eleven objects in the rider's state machine (`*(Rider+0x77C)`, at `+0x3B0` … `+0xD20`; each points back at the rider), stepped by functions in the effects area (`0x2D4930`–`0x2F6240`): the carve wake, sparks and dust, the board's track, boost ribbons, the trick-boost glow, the air ribbon, the AI's anger, a marker beam, the spray, the punch glow and a button code ([effects.md](effects.md)).
 12. `0x120E88`: two more effects (`0x2F1730` on `+0x88C`, `0x2ECCA0` on `+0x890`).
 
 Paused (gp−0x6A0 bit 0), only `0x120ED8` runs for each rider: `rider_sync_frame`, and unless interface-driven the anim time and the pose. Then `world_activate` (`0x101B60`), `0x1013A8`, and the tick count at `+0x08`.
