@@ -421,7 +421,7 @@ impl Race {
                     }
                     // Down, the AI never taps the recover button (`0x10B750`).
                     if r.board.crash.is_some() {
-                        input.jump = false;
+                        input.boost = false;
                     }
                     // On a rail it balances by its tilt and, nose or tail first,
                     // rail-spins against its planned spin into a boardslide

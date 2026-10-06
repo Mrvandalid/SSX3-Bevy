@@ -14,7 +14,8 @@
 //! stick) adjusts the rotation; Q/1/E/3 are L1/L2/R1/R2 and grab (let go
 //! before landing), and Shift in the air tweaks (an Uber with a full meter).
 //! I/K press the board's nose/tail and J/L pivot it (the right stick); O (R3)
-//! held and let go ollies out of a press, and Space ends one into the crouch. On a gamepad the left stick steers
+//! held and let go ollies out of a press, and Space ends one into the crouch.
+//! Down after a crash, tap Shift (Square, `WipeoutRecover`) to get up sooner. On a gamepad the left stick steers
 //! (forward tucks, back brakes), the D-pad does the same while cruising and
 //! does tricks while crouching and in the air (the game's control map), South jumps, West
 //! boosts and tweaks (Cross and Square on a PS2 pad, as the game's control map
@@ -453,7 +454,7 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, scripts: Option<ResMut
             let (mut input, tricks) = p.input(&ride.race.course.ai, &you.board, &mut ride.pilot_rand);
             // Like the AI, the autopilot doesn't tap the recover button, and
             // balances on a rail by its tilt.
-            input.jump &= you.board.crash.is_none();
+            input.boost &= you.board.crash.is_none();
             if you.board.rail.is_some() {
                 input.steer = you.board.ai_balance();
             }

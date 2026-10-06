@@ -345,6 +345,9 @@ pub struct Board {
     /// A crash under way (state 8): the board tumbles until the rider is up.
     pub crash: Option<Crash>,
     pub(crate) jump_held: bool,
+    /// Boost (Square) held last step: pressed again while down, it's
+    /// `WipeoutRecover` (`Square.pressed` in `INPUT.MAP`).
+    boost_held: bool,
     /// At the start gate (state 6), until the rider rides off.
     pub gate: Option<Gate>,
     /// In the fall state (state 4, `state_fall`, `0x12F730`): off the ground
@@ -781,6 +784,7 @@ impl Board {
             hips_pivot: Vec3::ZERO,
             boost_last: 0.0,
             jump_held: false,
+            boost_held: false,
             gate: None,
             stall: None,
             falling: false,
@@ -1157,7 +1161,8 @@ impl Board {
     }
 
     /// A step: while crashed, the crash state and the tumble; otherwise riding.
-    /// The jump button is the recover button while down.
+    /// Square pressed (`WipeoutRecover`, boost's button) is the recover
+    /// button while down.
     pub fn step(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
         // The checks before the physics (`rider_tick_checks`, `0x1210B0`):
         // the last wall's normal, the wall count and the object count fade;
@@ -1173,6 +1178,7 @@ impl Board {
         let before = self.physics_mode();
         let mut ev = self.step_states(input, world, t, dt);
         (self.ollie_out, self.press_entered) = (false, false);
+        self.boost_held = input.boost;
         ev.respawn |= stuck;
         // Leaving physics mode 0 notes the step (`ground_leave`); coming
         // back to it (a landing, a grind's or a tumble's end) costs speed
@@ -1328,7 +1334,8 @@ impl Board {
         }
         let mut got_up = None;
         if let Some(mut crash) = self.crash.take() {
-            let press = input.jump && !self.jump_held;
+            // `WipeoutRecover`: Square pressed.
+            let press = input.boost && !self.boost_held;
             self.jump_held = input.jump;
             let mut vel = self.vel;
             let under = Under { airborne: !self.grounded, speed: self.vel.length(), normal: self.normal, surface: self.surface };
