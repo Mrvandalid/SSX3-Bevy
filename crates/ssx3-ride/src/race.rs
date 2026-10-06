@@ -18,11 +18,16 @@ use crate::sim::DT;
 use crate::trick::{Landing, TrickInput, TrickTuning, Tricks, L1, L2, R1, R2};
 use crate::ai;
 
-/// The AI's tricks in the air: the spin and flip held as the game's AI
-/// holds them ([`Brain::air`]); and, not the game's (its grab choice,
-/// `0x10CAD8`, isn't transcribed), a grab on air long enough, each rider with
-/// its own shoulder button, let go in time to land.
-pub fn ai_air(brain: &mut Brain, board: &Board, tricks: &Tricks, rand: &mut crate::rand::Rand) -> TrickInput {
+/// The AI's controller off the ground: in the fall state (4) `ai_fall`
+/// (`0x10B590`), which plans the rotation afresh each step from the air
+/// ahead; in the air state (5) `ai_air` (`0x10B250`), the spin and flip held
+/// as planned and the grab ([`Brain::air_tricks`]). The flag is `ai_air`'s
+/// `ResetPath`.
+pub fn ai_air(brain: &mut Brain, board: &Board, tricks: &Tricks, rand: &mut crate::rand::Rand) -> (TrickInput, bool) {
+    if board.falling {
+        brain.fall(time_to_land(board).unwrap_or(0.0), rand);
+        return (TrickInput::default(), false);
+    }
     brain.air_tricks(tricks, board, time_to_land(board), rand)
 }
 
@@ -70,10 +75,11 @@ fn reset_point(course: &Course, pos: Vec3, grounded: bool) -> (Vec3, Vec3) {
     }
 }
 
-/// Seconds until the board comes down, or until where the landing search
-/// has got (the predictor's `+0x98` − `+0xA0`, as the AI reads it).
-fn time_to_land(board: &Board) -> f32 {
-    board.predictor.time_left().max(0.0)
+/// Seconds until the board comes down as the AI reads them (`ai_air`,
+/// `ai_fall`): the predictor's `+0x98` − `+0xA0` once it has found the
+/// landing or given up (`+0xAC` 1 or 3); none while it searches.
+fn time_to_land(board: &Board) -> Option<f32> {
+    matches!(board.predictor.status, 1 | 3).then(|| board.predictor.time_left())
 }
 
 pub enum Control {
@@ -368,8 +374,17 @@ impl Race {
                         // Past the finish: coast to a stop.
                         input = Input { brake: 1.0, ..Input::default() };
                     }
-                    if !r.board.grounded {
-                        trick_input = ai_air(brain, &r.board, &r.tricks, &mut self.rand);
+                    // Off the ground its fall or air controller (the crash,
+                    // rail, stall and reset states have their own or none).
+                    let b = &r.board;
+                    if !b.grounded && b.crash.is_none() && b.rail.is_none() && b.stall.is_none() && b.reset.is_none() && b.finish.is_none() {
+                        let reset;
+                        (trick_input, reset) = ai_air(brain, &r.board, &r.tricks, &mut self.rand);
+                        // The air state takes its `ResetPath` (`state_air_input`).
+                        if reset {
+                            r.reset_at = None;
+                            r.board.reset_to_path(0);
+                        }
                     }
                     // Down, the AI never taps the recover button (`0x10B750`).
                     if r.board.crash.is_some() {
@@ -463,14 +478,6 @@ impl Race {
                 let mine = r.finished.unwrap_or(f32::INFINITY);
                 let place = finish_times.iter().enumerate().filter(|&(j, t)| t.is_some_and(|t| t < mine || (t == mine && j < k))).count();
                 r.tricks.ask(if place < 3 || !r.tricks.player { crate::reaction::CHEER } else { crate::reaction::SHRUG });
-            }
-            // Off a lip without a plan, the AI's fall state chooses its
-            // rotation by the air ahead (`ai_fall`).
-            if events.launched
-                && !events.jumped
-                && let Control::Ai(brain) = &mut r.control
-            {
-                brain.fall(time_to_land(&r.board), &mut self.rand);
             }
             if let Some(landing) = r.tricks.step(&mut r.board, &events, &trick_input, &self.trick_tuning, dt, &mut self.rand) {
                 ev.landings.push((k, landing));

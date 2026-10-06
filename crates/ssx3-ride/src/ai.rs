@@ -314,6 +314,9 @@ pub struct Brain {
     release: f32,
     chosen_at: f32,
     slack: f32,
+    /// The steps in a row the air state has seen a landing more than 15 s
+    /// off (`Rider+0x484`).
+    far: u32,
     sloppy: bool,
     first: bool,
     hold: bool,
@@ -374,6 +377,7 @@ impl Brain {
             release: 0.0,
             chosen_at: 0.0,
             slack: 0.0,
+            far: 0,
             sloppy: false,
             first: false,
             hold: false,
@@ -492,8 +496,13 @@ impl Brain {
     /// wouldn't finish before the landing, `left` seconds away (`0x10B0E8`):
     /// it holds on while the step under way can finish (0.1 s to spare) and
     /// either one more can too or this one still needs 0.4 s. Letting go of
-    /// the flip lets go of the spin as well.
+    /// the flip lets go of the spin as well; with the hold flag, both go
+    /// under 1 s.
     pub fn air(&mut self, rotation: &Rotation, left: f32) -> (f32, f32) {
+        if self.hold && left < 1.0 {
+            self.prepared = (0.0, 0.0);
+            return self.prepared;
+        }
         let [spin, flip] = rotation.times();
         let keep = |(now, next): (f32, f32)| now <= left + 0.1 && (next <= left + 0.1 || now >= 0.4);
         if self.prepared.0 != 0.0 && !keep(spin) {
@@ -521,8 +530,17 @@ impl Brain {
     /// slack (`ai_choose_grab`) and lets go early enough for the anim to be
     /// safe at the landing, or after 2 s; a sloppy one grabs at random,
     /// tweaked half the time, and holds on.
-    pub fn air_tricks(&mut self, tricks: &Tricks, board: &Board, left: f32, rand: &mut crate::rand::Rand) -> TrickInput {
-        let (spin, flip) = self.air(&tricks.rotation, left);
+    pub fn air_tricks(&mut self, tricks: &Tricks, board: &Board, found: Option<f32>, rand: &mut crate::rand::Rand) -> (TrickInput, bool) {
+        // The time to the landing (100 with none found yet); found more than
+        // 15 s off for over 30 steps, `ResetPath` and nothing else.
+        let left = found.unwrap_or(100.0);
+        self.far = if found.is_some_and(|t| t > 15.0) { self.far + 1 } else { 0 };
+        if self.far > 30 {
+            self.far = 0;
+            return (TrickInput::default(), true);
+        }
+        // A sloppy rider holds its rotation all the way.
+        let (spin, flip) = if self.sloppy { self.prepared } else { self.air(&tricks.rotation, left) };
         if !self.sloppy {
             if self.slack <= 0.0 {
                 self.slack = 15.0;
@@ -549,7 +567,7 @@ impl Brain {
                 self.tweak = true;
             }
         }
-        TrickInput { spin, flip, grabs: self.grab.map_or(0, grab_buttons), tweak: self.uber || self.tweak, ..TrickInput::default() }
+        (TrickInput { spin, flip, grabs: self.grab.map_or(0, grab_buttons), tweak: self.uber || self.tweak, ..TrickInput::default() }, false)
     }
 
     /// `ai_choose_grab` (`0x10CAD8`), with `left` seconds of air (more than
@@ -580,7 +598,11 @@ impl Brain {
             b.used[slot][i] += 1;
             Some(i)
         };
-        if timer && roll(rand, self.trick_skill * 100.0)
+        // The Uber's roll (`ai_may_uber`: Ubers allowed, as in a race, and
+        // the event not type 14) comes whatever the timer, which only its
+        // pick (`ai_pick_uber`) asks for.
+        if roll(rand, self.trick_skill * 100.0)
+            && timer
             && let Some(i) = pick(self, GrabKind::Uber, 2, 0)
         {
             (self.uber, self.tweak) = (true, false);

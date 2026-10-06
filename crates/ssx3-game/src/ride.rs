@@ -454,7 +454,15 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, scripts: Option<ResMut
             if you.board.gate.is_some() {
                 input.tuck = 1.0;
             }
-            (input, if you.board.grounded { tricks } else { ssx3_ride::race::ai_air(p, &you.board, &you.tricks, &mut ride.pilot_rand) })
+            if you.board.grounded {
+                (input, tricks)
+            } else {
+                let (tricks, reset) = ssx3_ride::race::ai_air(p, &you.board, &you.tricks, &mut ride.pilot_rand);
+                if reset {
+                    ride.race.reset(0);
+                }
+                (input, tricks)
+            }
         }
         None => (input.0, input.1),
     };
