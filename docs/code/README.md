@@ -25,6 +25,7 @@ A catalogue of what the executable does, read in Ghidra (PLAN.md §5): one entry
 - [camera.md](camera.md): the chase camera, its algorithms and controller, the ground clearance, the course camera triggers.
 - [stalls.md](stalls.md): handplants and handsprings on stall spots: the jump to the spot, the arc, the balance.
 - [rails.md](rails.md): catching rails, the grind state, the rail step.
+- [network.md](network.md): online play (lockstep with input delay, the random state shared, checksums, limits), the debug menus and their values, the Huffman codex.
 - [physics.md](physics.md): the board physics: the ground and air steps, the speed cap, the surface records, rider stats.
 - [race.md](race.md): the race's end, results and projected times, an event's heats.
 - [render.md](render.md): the renderer: the draw lists and the instance draw test, culling and occluders, the terrain's LOD and its two-pass lightmap, the models' vertex colours, render states and the GS.
@@ -53,13 +54,14 @@ The executable is linked a module at a time, so subsystems lie in runs of addres
 | `0x220000`–`0x22C000` | luno | the Luno VM's registration, tables and modules (`LunoVMRegister`, `GameModule`, `FEModule`; [scripts.md](scripts.md)) |
 | `0x22C000`–`0x23C000` | gameflow | loading screens, the race's start (start lights, the gate), the race ([race.md](race.md)) |
 | `0x23C000`–`0x248000` | saves | the memory card manager (`MCManager`), save names, match setup |
-| `0x248000`–`0x254000` | debug | debug menus: visual effects, plants, tubes, path arrows |
-| `0x254000`–`0x268000` | network | online play: the comm system, game packets, net events, the lobby |
+| `0x248000`–`0x251098` | debug | debug menus: visual effects, plants, tubes, path arrows ([network.md](network.md): none reachable in retail) |
+| `0x251098`–`0x255298` | heap-video | a block heap, the movie player and the video texture ([network.md](network.md)) |
+| `0x255298`–`0x268000` | network | online play: the comm system, game packets, net events, the lobby, the lockstep input sync ([network.md](network.md)) |
 | `0x268000`–`0x270000` | paths-input | the AI paths' queries ([ai.md](ai.md)), the pad (`cInputPad`), playback files |
 | `0x270000`–`0x2848D0` | data | loading data: blocks, script anim banks, data sources, heaps (`data/scripts/scdat.big`); up to `0x2848D0` by the audio pass |
 | `0x2848D0`–`0x2B4000` | audio | `SSXAudioSystem`: streams, banks, speech, the crowd, music and the duck ([sound.md](sound.md)) |
 | `0x2B4000`–`0x2C8000` | worldpainter | world triggers and the WorldPainter queries (music triggers) |
-| `0x2C8000`–`0x2D0000` | tools | a Huffman coder (`HuffEncodeContext`), debug menu callbacks |
+| `0x2C8000`–`0x2D0000` | tools | EA's Huffman codex (packs saved replays) and the debug menu framework ([network.md](network.md)) |
 | `0x2D0000`–`0x2DC000` | slides | the avalanches' and slides' nodes ([scripts.md](scripts.md)) |
 | `0x2DC000`–`0x2F8000` | effects | snow, lens flares, ambient effects, the avalanche's drawing, overlap lists |
 | `0x2F8000`–`0x30C000` | scripts | the script natives and runtime: tasks, tables, processes ([scripts.md](scripts.md)) |
@@ -84,48 +86,49 @@ The executable is linked a module at a time, so subsystems lie in runs of addres
 
 | Status | Functions |
 |---|---|
-| library | 1970 |
-| mentioned | 194 |
+| library | 1890 |
+| mentioned | 62 |
 | partly read | 8 |
-| read | 3340 |
-| skim | 6084 |
+| read | 3750 |
+| skim | 7114 |
 | to read | 2 |
-| unread | 1540 |
+| unread | 312 |
 
 | Area | From | Functions | Read or skimmed | Mentioned |
 |---|---|---|---|---|
 | riding | `0x100008` | 666 | 666 | 0 |
 | backend | `0x140680` | 640 | 640 | 0 |
-| camera | `0x15c9a0` | 407 | 396 | 1 |
+| camera | `0x15c9a0` | 407 | 407 | 0 |
 | debug-fe | `0x1797c8` | 66 | 66 | 0 |
 | ui-screens | `0x180010` | 2055 | 2053 | 0 |
 | ui-screens2 | `0x200260` | 203 | 203 | 0 |
 | luno | `0x220108` | 167 | 167 | 0 |
 | gameflow | `0x22c068` | 268 | 266 | 0 |
 | saves | `0x23c1b0` | 254 | 252 | 0 |
-| debug | `0x248338` | 148 | 0 | 9 |
-| network | `0x254290` | 411 | 0 | 26 |
+| debug | `0x248338` | 91 | 91 | 0 |
+| heap-video | `0x251098` | 68 | 68 | 0 |
+| network | `0x255298` | 400 | 400 | 0 |
 | paths-input | `0x268030` | 231 | 231 | 0 |
 | data | `0x270020` | 552 | 552 | 0 |
-| audio | `0x2848d8` | 746 | 487 | 61 |
+| audio | `0x2848d8` | 746 | 746 | 0 |
 | worldpainter | `0x2b40b0` | 525 | 522 | 0 |
-| tools | `0x2c8070` | 171 | 0 | 5 |
-| slides | `0x2d00f8` | 177 | 43 | 12 |
+| tools | `0x2c8070` | 171 | 171 | 0 |
+| slides | `0x2d00f8` | 177 | 177 | 0 |
 | effects | `0x2dc4d8` | 328 | 324 | 0 |
 | scripts | `0x2f8008` | 285 | 285 | 0 |
-| models-anim | `0x30c0b8` | 163 | 42 | 8 |
+| models-anim | `0x30c0b8` | 163 | 163 | 0 |
 | system | `0x317030` | 154 | 154 | 0 |
 | splines | `0x31ce30` | 67 | 67 | 0 |
 | input-config | `0x320000` | 96 | 96 | 0 |
-| collision | `0x3272d8` | 149 | 51 | 14 |
+| collision | `0x3272d8` | 149 | 149 | 0 |
 | script-objects | `0x340e30` | 789 | 789 | 0 |
-| render | `0x3618f8` | 264 | 79 | 10 |
-| render-world | `0x380058` | 306 | 155 | 11 |
+| render | `0x3618f8` | 264 | 79 | 16 |
+| render-world | `0x380058` | 306 | 155 | 16 |
 | ui | `0x396c88` | 244 | 239 | 0 |
 | streaming | `0x3a42f8` | 325 | 325 | 0 |
 | movies | `0x3b0048` | 87 | 87 | 0 |
 | library: EA sound | `0x3b4090` | 183 | 183 | 0 |
-| library: EA | `0x3c00b4` | 1129 | 4 | 29 |
+| library: EA | `0x3c00b4` | 1129 | 91 | 22 |
 | library: Sony | `0x3fd708` | 882 | 0 | 8 |
 
 ## Conventions

@@ -50,7 +50,7 @@ The base class (`0x3169F8`, vtable `0x48D558`, abstract: its `+0x1C`–`+0x3C` a
 4. **The draw** (the mode's `+0x3C`), by the policy: policy 0 draws after one tick or more, policy 1 after two or more. When it draws, the frame's tick count feeds the smoothed rate.
 5. The frame wait (the platform's `+0x24`, `exec_wait_frame` `0x31A520`: a semaphore, then the VU0 context).
 
-**The tick test** (`game_tick_due`, `0x227EE0`): with the pad cache and a sample taken, it runs the network's step (`0x2554F8`, online), the replay's (`0x266610`, playing back), and maps both pads' inputs for the tick (`0x320D60` on the button states, from `0x326768` and `0x326790`). The pad cache asks for four devices but gets at most two ([system.md](system.md)).
+**The tick test** (`game_tick_due`, `0x227EE0`): with the pad cache and a sample taken, it runs the network's step (`0x2554F8`, online), the USB keyboard's poll (`usbkb_poll` `0x266610`, when one is attached; [network.md](network.md)), and maps both pads' inputs for the tick (`0x320D60` on the button states, from `0x326768` and `0x326790`). The pad cache asks for four devices but gets at most two ([system.md](system.md)).
 
 ## The modes
 
