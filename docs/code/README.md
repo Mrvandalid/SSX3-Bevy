@@ -26,7 +26,7 @@ A catalogue of what the executable does, read in Ghidra (PLAN.md §5): one entry
 - [backend.md](backend.md): the back end: race set-up, player slots, characters and stats, the character save, results and medals, money, the career's paths, milestones and rewards.
 - [worldpainter.md](worldpainter.md): the world triggers (sound volumes by place, impact sounds) and the WorldPainter (settings painted on the map: music, mix, ambience, camera, fog, sky, weather…).
 - [world.md](world.md): world objects (their types, modifier blocks).
-- [sound.md](sound.md): the sound object, starting sounds, the 3D update, the riders' board loops and one-shots.
+- [sound.md](sound.md): the sound object, starting sounds, the 3D update, the riders' board loops and one-shots; the audio system's tick, volume categories and the duck, music (the playlist, PATH cues, big air), speech (the DJ, rider lines, the announcer) and the crowd.
 - [scripts.md](scripts.md): the world scripts (Luno VM, the kind-16 blocks, events and activation, the natives) and model object animation.
 
 **Progress:** see each file's table. Functions read so far: listed there with status (*read* = understood, *skim* = purpose known, details not). Coverage below.
@@ -49,8 +49,8 @@ The executable is linked a module at a time, so subsystems lie in runs of addres
 | `0x248000`–`0x254000` | debug | debug menus: visual effects, plants, tubes, path arrows |
 | `0x254000`–`0x268000` | network | online play: the comm system, game packets, net events, the lobby |
 | `0x268000`–`0x270000` | paths-input | the AI paths' queries ([ai.md](ai.md)), the pad (`cInputPad`), playback files |
-| `0x270000`–`0x280000` | data | loading data: blocks, script anim banks, data sources, heaps (`data/scripts/scdat.big`) |
-| `0x280000`–`0x2B4000` | audio | `SSXAudioSystem`: streams, banks, speech, the crowd ([sound.md](sound.md)) |
+| `0x270000`–`0x2848D0` | data | loading data: blocks, script anim banks, data sources, heaps (`data/scripts/scdat.big`); up to `0x2848D0` by the audio pass |
+| `0x2848D0`–`0x2B4000` | audio | `SSXAudioSystem`: streams, banks, speech, the crowd, music and the duck ([sound.md](sound.md)) |
 | `0x2B4000`–`0x2C8000` | worldpainter | world triggers and the WorldPainter queries (music triggers) |
 | `0x2C8000`–`0x2D0000` | tools | a Huffman coder (`HuffEncodeContext`), debug menu callbacks |
 | `0x2D0000`–`0x2DC000` | slides | the avalanches' and slides' nodes ([scripts.md](scripts.md)) |
@@ -67,7 +67,7 @@ The executable is linked a module at a time, so subsystems lie in runs of addres
 | `0x394000`–`0x3A4000` | ui | the UI framework: screens, animation, fonts, list boxes, text |
 | `0x3A4000`–`0x3B0000` | streaming | the world cache, the stream manager, hull pages, world script files, video buffers |
 | `0x3B0000`–`0x3B4000` | movies | the RCMP MPEG player |
-| `0x3B4000`–`0x3C0000` | audio-low | sound, lower level; not read |
+| `0x3B4000`–`0x3C0000` | library: EA sound | EA's sound driver code (the audio pass, [sound.md](sound.md)) |
 | `0x3C0000`–`0x3FD700` | library: EA | EA's platform code: the sound driver, PATH interactive music (behaviour the player hears: read it for Phase C), the file system (`bigfile`, `ASYNCFILE`), threads, online play (DirtySock, `EA Login`), memory card icons |
 | `0x3FD700`–`0x42E190` | library: Sony | Sony's libraries (`libdma`, `libpad`, `libcdvd`, `libmpeg`, `libmc`, `libusbkb`, TTY, the kernel's calls), the C library (newlib, `libm`) and the C++ runtime (`type_info`), the RCMP codec's sections |
 
@@ -77,29 +77,29 @@ The executable is linked a module at a time, so subsystems lie in runs of addres
 
 | Status | Functions |
 |---|---|
-| library | 1993 |
-| mentioned | 379 |
-| read | 1234 |
-| skim | 848 |
+| library | 1982 |
+| mentioned | 400 |
+| read | 1437 |
+| skim | 1385 |
 | to read | 2 |
-| unread | 8682 |
+| unread | 7932 |
 
 | Area | From | Functions | Read or skimmed | Mentioned |
 |---|---|---|---|---|
-| riding | `0x100008` | 666 | 290 | 50 |
+| riding | `0x100008` | 666 | 290 | 52 |
 | backend | `0x140680` | 620 | 620 | 0 |
 | camera | `0x15c298` | 407 | 70 | 7 |
 | world-setup | `0x178030` | 86 | 3 | 4 |
-| ui-screens | `0x180010` | 2055 | 0 | 12 |
-| ui-screens2 | `0x200260` | 203 | 0 | 8 |
+| ui-screens | `0x180010` | 2055 | 0 | 13 |
+| ui-screens2 | `0x200260` | 203 | 0 | 9 |
 | luno | `0x220108` | 167 | 35 | 9 |
-| gameflow | `0x22c068` | 268 | 18 | 25 |
+| gameflow | `0x22c068` | 268 | 18 | 29 |
 | saves | `0x23c1b0` | 254 | 1 | 7 |
 | debug | `0x248338` | 148 | 0 | 1 |
 | network | `0x254290` | 411 | 0 | 5 |
 | paths-input | `0x268030` | 231 | 10 | 6 |
-| data | `0x270020` | 393 | 0 | 3 |
-| audio | `0x280118` | 905 | 85 | 52 |
+| data | `0x270020` | 552 | 159 | 4 |
+| audio | `0x2848d8` | 746 | 487 | 54 |
 | worldpainter | `0x2b40b0` | 525 | 522 | 0 |
 | tools | `0x2c8070` | 171 | 0 | 1 |
 | slides | `0x2d00f8` | 177 | 33 | 12 |
@@ -112,12 +112,12 @@ The executable is linked a module at a time, so subsystems lie in runs of addres
 | collision | `0x328128` | 121 | 23 | 13 |
 | script-objects | `0x340438` | 829 | 120 | 52 |
 | render | `0x364080` | 235 | 50 | 7 |
-| render-world | `0x380058` | 196 | 45 | 8 |
+| render-world | `0x380058` | 196 | 45 | 9 |
 | ui | `0x394108` | 354 | 19 | 2 |
 | streaming | `0x3a42f8` | 325 | 4 | 10 |
 | movies | `0x3b0048` | 87 | 0 | 1 |
-| audio-low | `0x3b4090` | 183 | 4 | 2 |
-| library: EA | `0x3c00b4` | 1129 | 4 | 7 |
+| library: EA sound | `0x3b4090` | 183 | 183 | 0 |
+| library: EA | `0x3c00b4` | 1129 | 4 | 18 |
 | library: Sony | `0x3fd708` | 882 | 0 | 7 |
 
 ## Conventions
