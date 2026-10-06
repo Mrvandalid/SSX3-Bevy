@@ -855,6 +855,11 @@ pub struct Runtime {
     /// The game's random numbers (`rand`), which `native_random` draws
     /// from (`rand_range`): the race's, lent for each call.
     pub rand: crate::rand::Rand,
+    /// The show's random numbers (`rand_clock`, `0x317518`, seeded from the
+    /// console's clock at boot): the wind's walk (`flags_tick`), the
+    /// pieces a mesh breaks into (`meshanim_scatter`), the emitters' seeds.
+    /// Not the game's: these leave its draws alone. Its seed here is fixed.
+    pub show: crate::rand::Rand,
 }
 
 /// The mode tests' tables (natives 43, 42, 108: `0x4461F8`, `0x4461E8`,
@@ -954,6 +959,7 @@ impl Runtime {
             unported: HashMap::new(),
             modes: [0, 1, 0],
             rand: crate::rand::Rand::default(),
+            show: crate::rand::Rand::seeded(1),
         }
     }
 
@@ -1026,7 +1032,7 @@ impl Runtime {
             self.wind.t -= 1.0;
             self.wind.base += self.wind.step;
             let g = self.wind.gust;
-            let mut step = self.random(-g, g);
+            let mut step = self.show.range(-g, g);
             if self.wind.base + step < 0.0 {
                 step = -self.wind.base;
             }
@@ -1768,15 +1774,15 @@ impl Host for Runtime {
                         })
                         .collect();
                     for piece in &mut pieces {
-                        piece.rate = spin * (self.random(0.0, 1.0) * 0.5 + 0.5);
-                        let axis = Vec3::new(self.random(-1.0, 1.0), self.random(-1.0, 1.0), self.random(-1.0, 1.0));
+                        piece.rate = spin * (self.show.range(0.0, 1.0) * 0.5 + 0.5);
+                        let axis = Vec3::new(self.show.range(-1.0, 1.0), self.show.range(-1.0, 1.0), self.show.range(-1.0, 1.0));
                         piece.axis = axis.normalize_or(Vec3::Z);
                     }
                     for piece in &mut pieces {
                         let mut v = [0.0; 3];
                         for (a, x) in v.iter_mut().enumerate() {
-                            *x = spread[a] * self.random(0.0, 1.0) * TICK;
-                            if a < 2 && self.random(0.0, 1.0) < 0.5 {
+                            *x = spread[a] * self.show.range(0.0, 1.0) * TICK;
+                            if a < 2 && self.show.range(0.0, 1.0) < 0.5 {
                                 *x = -*x;
                             }
                         }
@@ -1956,7 +1962,7 @@ impl Host for Runtime {
                     }
                 }
                 if let Some(k) = usize::try_from(w[54] as i32).ok().filter(|&k| self.multi.get(k).is_some_and(|m| m.is_none())) {
-                    let seed = self.random(0.0, 1.0).to_bits();
+                    let seed = self.show.range(0.0, 1.0).to_bits();
                     let emitter = crate::particle::Emitter::new(crate::particle::ParticleParams::from_words(&w), Mat4::IDENTITY, seed);
                     self.multi[k] = Some(crate::particle::MultiParticle::new(emitter, capacity.max(0.0) as usize));
                 }
@@ -2163,7 +2169,7 @@ impl Host for Runtime {
                     && let Ok(object) = usize::try_from(object)
                     && self.rest_poses(id).is_some_and(|p| object < p.len())
                 {
-                    let seed = self.random(0.0, 1.0).to_bits();
+                    let seed = self.show.range(0.0, 1.0).to_bits();
                     self.dynamic_emitters.push((id, crate::particle::DynamicEmitter::new(crate::particle::ParticleParams::from_words(&w), object, offset, seed)));
                 }
             }
@@ -2189,7 +2195,7 @@ impl Host for Runtime {
                 {
                     let frame = self.poses(id).and_then(|p| p.first().copied()).unwrap_or_else(|| Mat4::from_cols_array_2d(&self.instances[k].matrix));
                     let frame = Mat4::from_cols(frame.x_axis.normalize_or_zero(), frame.y_axis.normalize_or_zero(), frame.z_axis.normalize_or_zero(), frame.w_axis);
-                    let seed = self.random(0.0, 1.0).to_bits();
+                    let seed = self.show.range(0.0, 1.0).to_bits();
                     self.emitters.push((id, crate::particle::Emitter::new(crate::particle::ParticleParams::from_words(&w), frame, seed)));
                     self.objects.entry(id).or_insert(ObjectKind::Particle);
                 }

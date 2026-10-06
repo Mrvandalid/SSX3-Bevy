@@ -10,6 +10,7 @@ pub mod board;
 pub mod camera;
 pub mod collide;
 pub mod crash;
+pub mod fpu;
 pub mod lean;
 pub mod line;
 pub mod object;

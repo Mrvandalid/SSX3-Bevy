@@ -100,7 +100,8 @@ pub struct Racer {
     last_reset: (f32, u32),
     /// The race time and progress a 10 s window began at.
     window: (f32, f32),
-    /// The AI's stick at the gate, chosen every 20 ticks (`+0xDF0`).
+    /// The AI's stick at the gate (`+0xDF0`), drawn every 20 ticks and
+    /// packed into the pad's field each step.
     gate_stick: f32,
     /// Where a reset under way places it: the race line's progress (cm)
     /// for the port's own resets, else its path where it is.
@@ -120,6 +121,8 @@ pub struct Race {
     pub racers: Vec<Racer>,
     /// Seconds since the start; negative during the countdown.
     pub clock: f32,
+    /// Waiting at the gate: the countdown runs, the race not yet started.
+    pub counting: bool,
     /// The event's rival character (`crate::rivals::event_rival`): the AI
     /// rider who punches everyone.
     pub rival_character: Option<usize>,
@@ -164,6 +167,28 @@ pub struct RaceEvents {
     pub knocks: Vec<crate::rivals::Knocked>,
 }
 
+/// `ai_gate` (`0x10B790`): the AI's stick in the gate's state, by its grid
+/// slot and the ticks to the start (180 − `game_tick`, negative once the
+/// race is under way): slots 1–3 forward from 33 − 10 (slot − 1) ticks out,
+/// else slots 1 and 2 back from 72 out; otherwise on every 20th tick a new
+/// stick, a random number × 0.01 with a second draw its sign (`+0xDF0`),
+/// packed into the pad's 6-bit field each step, which in the EE's
+/// arithmetic (toward zero) mostly leaves it at rest.
+fn ai_gate(slot: usize, to_start: i64, stick: &mut f32, rand: &mut crate::rand::Rand) -> f32 {
+    let (t, k) = (to_start as f32, slot as f32);
+    if slot <= 3 && t < 33.0 - (k - 1.0) * 10.0 {
+        1.0
+    } else if slot <= 2 && t < 72.0 {
+        -1.0
+    } else {
+        if to_start.rem_euclid(20) == 0 {
+            let v = crate::fpu::mul(crate::fpu::from_u32(rand.draw()), 0.01);
+            *stick = if rand.draw() & 1 == 0 { -v } else { v };
+        }
+        crate::fpu::pad_field(*stick)
+    }
+}
+
 impl Race {
     /// `riders` racers on the grid (slot 0 is the player if `player`), with a
     /// countdown of `countdown` seconds. Without start slots, everyone starts
@@ -178,7 +203,7 @@ impl Race {
             let track = matches!(control, Control::Player).then(|| Box::new(Brain::new(&course.ai, &board, 0)));
             racers.push(Racer { board, control, anim: crate::anim::Anim::default(), progress: 0.0, finished: None, resets: 0, tricks: Tricks::for_player(player && k == 0), slow: 0.0, lost: 0.0, last_reset: (f32::NEG_INFINITY, 0), reset_at: None, teleport_to: None, window: (0.0, 0.0), gate_stick: 0.0, track });
         }
-        Race { course, tuning, trick_tuning: TrickTuning::default(), racers, clock: -countdown, rival_character: None, anims: None, autopilot: false, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default() }
+        Race { course, tuning, trick_tuning: TrickTuning::default(), racers, clock: -countdown, counting: countdown > 0.0, rival_character: None, anims: None, autopilot: false, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default() }
     }
 
     /// A reset the world's scripts ask for (native 27 kind 5: a reset
@@ -217,7 +242,11 @@ impl Race {
     /// grabbing on big air and on rails.
     pub fn step(&mut self, world: &CollisionWorld, player: &Input, tricks: &TrickInput) -> RaceEvents {
         let mut ev = RaceEvents::default();
-        let was_counting = self.clock < 0.0;
+        // The ticks to the start as the game counts them (180 − `game_tick`
+        // in a step of the countdown: 180 the first, 0 the step the race
+        // starts), from the clock before this step.
+        let to_start = (-self.clock * 60.0).round() as i64;
+        let was_counting = self.counting && to_start >= 0;
         self.clock += DT;
         for (k, r) in self.racers.iter_mut().enumerate() {
             if let Some((point, dir)) = r.teleport_to.take() {
@@ -226,39 +255,21 @@ impl Race {
             }
         }
         if was_counting {
-            // At the gate the riders rock on the stick. The AI's (`0x10B790`,
-            // by its grid slot k and the ticks t to the start): slots 1 and 2
-            // pull back from 72 ticks out, and slots 1–3 push forward from
-            // 33 − 10 (k − 1) out; otherwise every 20 ticks a random stick
-            // (the game's random × 0.01 × 31 wraps to a random 6-bit value).
-            let t = -self.clock * 60.0;
-            let wiggle = (t.round() as i64).rem_euclid(20) == 0;
+            // At the gate the riders rock on the stick ([`ai_gate`] for the
+            // AI's).
             for (k, r) in self.racers.iter_mut().enumerate() {
                 let stick = match r.control {
                     // `GateAnticipate`: the crouch less the brake, one field.
                     Control::Player => crate::board::pad_field(player.tuck - player.brake),
-                    Control::Ai(_) => {
-                        let slot = k as f32;
-                        if k <= 3 && t < 33.0 - (slot - 1.0) * 10.0 {
-                            1.0
-                        } else if k <= 2 && t < 72.0 {
-                            -1.0
-                        } else {
-                            if wiggle {
-                                let field = ((self.rand.draw() >> 17) & 0x3F) as i32;
-                                r.gate_stick = (if field >= 32 { field - 64 } else { field }) as f32 / 31.0;
-                            }
-                            r.gate_stick
-                        }
-                    }
+                    Control::Ai(_) => ai_gate(k, to_start, &mut r.gate_stick, &mut self.rand),
                 };
                 r.board.gate_wait(stick, DT);
             }
             // The step the race starts the riders still wait at the gate
             // (state 6's sub-state 0, `0x12C230`), which then sees the race
             // under way and takes the push; the rock rises from the next.
-            if self.clock >= 0.0 {
-                ev.started = true;
+            if to_start == 0 {
+                (ev.started, self.counting) = (true, false);
                 for r in &mut self.racers {
                     r.board.start();
                 }
@@ -320,6 +331,16 @@ impl Race {
                     input.boost = input.boost && r.board.grounded && r.tricks.boost_free(&self.trick_tuning, DT, r.board.speed_boost > 0.0);
                     (input, *tricks)
                 }
+                Control::Ai(brain) if r.board.gate.is_some() => {
+                    // In the gate's state (6: pushing off, or back after a
+                    // reset) the AI's controller is `ai_gate`, drawing its
+                    // stick as at the gate; pushing off it isn't read, and
+                    // back after a reset the port pushes forward at once.
+                    // The path is followed as every step.
+                    brain.track(&self.course.ai, &r.board);
+                    ai_gate(k, to_start, &mut r.gate_stick, &mut self.rand);
+                    (Input { tuck: 1.0, ..Input::default() }, TrickInput::default())
+                }
                 Control::Ai(brain) => {
                     // The game's AI (`crate::ai`); its boost is paid for from the meter.
                     let around = ai::Around { me: k, riders: &riders, hit_by: r.board.hit_by, aggressive: rival == Some(r.board.character), meter: r.tricks.meter, level_timer: r.tricks.level_timer > 0.0 };
@@ -335,11 +356,6 @@ impl Race {
                     // Down, the AI never taps the recover button (`0x10B750`).
                     if r.board.crash.is_some() {
                         input.jump = false;
-                    }
-                    // Back after a reset it pushes the stick forward at once
-                    // (its input in state 6 isn't read).
-                    if r.board.gate.is_some() {
-                        input.tuck = 1.0;
                     }
                     // On a rail it balances by its tilt and, nose or tail first,
                     // rail-spins against its planned spin into a boardslide

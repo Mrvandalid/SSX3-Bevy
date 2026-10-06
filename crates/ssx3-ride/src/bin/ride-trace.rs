@@ -268,6 +268,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut race = Race::new(&world, course, Tuning::default(), 1 + others, true, 0.0);
     race.anims = anims.map(std::sync::Arc::new);
     race.clock = 1.0;
+    // The scripts' first tick, which draws (their set-up), the game ran
+    // before the trace began (the scripts tick through the pre-race); the
+    // random state is then the trace's.
+    let at: Vec<Vec3> = std::iter::once(s.pos).chain(s.others.iter().map(|o| o.seen.pos)).collect();
+    scripts.step_riders(&at[..1], &at, Some(&mut world));
     race.rand = ssx3_ride::rand::Rand { x: s.rand };
     {
         let b = &mut race.racers[0].board;
@@ -286,6 +291,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         r.control = ssx3_ride::race::Control::Ai(Box::new(ssx3_ride::ai::Brain::new(&race.course.ai, &r.board, o.index)));
     }
     let at_gate = s.state == 6;
+    // At the gate the race's clock follows the game's ticks: the riders'
+    // tick at which the race starts (a countdown row's tick and countdown;
+    // a step's own `game_tick` is its row's tick less one).
+    let go = rows[start..].iter().find(|r| r.race.is_some_and(|(state, _)| state == 4)).map(|r| r.tick as i64 + i64::from(r.race.map_or(0, |(_, c)| c)));
+    if at_gate && go.is_some() {
+        race.counting = true;
+    }
     let mut buttons = pad::Buttons::settled(&s.held);
     println!("from tick {} (state {}, mode {}) at {:.0?}, {others} other riders", s.tick, s.state, s.mode, s.pos);
 
@@ -310,6 +322,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut first: Option<u32> = None;
     let mut partings = 0;
     let mut ai: Vec<Apart> = (0..others).map(|_| Apart::default()).collect();
+    let mut rand_apart: Option<String> = None;
     let mut worst = (0.0f32, 0u32);
     let mut compared = 0;
     for pair in rows[start..].windows(2).take(ticks) {
@@ -317,24 +330,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // The steps since the last row, each with the sample it took (by
         // its slot among the row's last three).
         let sample = |t: u32| ((row.slot + 60 - (t + offset) % 30) % 30) as usize;
-        let steps: Vec<usize> = (prev.tick + 1..=row.tick).map(sample).collect();
-        if steps.is_empty() || steps.iter().any(|&j| j >= row.samples.len()) {
+        let steps: Vec<(u32, usize)> = (prev.tick + 1..=row.tick).map(|t| (t, sample(t))).collect();
+        if steps.is_empty() || steps.iter().any(|&(_, j)| j >= row.samples.len()) {
             println!("{} steps from tick {} to {}, their pads not all in the trace: stopped there", steps.len(), prev.tick, row.tick);
             break;
         }
-        for j in steps {
-            // From the gate the port's race clock follows the game's race:
-            // counting down (state 4) its countdown, starting with the race
-            // (state 5); before the countdown, far off.
-            if at_gate && let Some((state, countdown)) = row.race {
-                const DT: f32 = 1.0 / 60.0;
-                let started_before = prev.race.is_some_and(|r| r.0 >= 5);
-                match state {
-                    5.. if !started_before => race.clock = -DT * 0.5,
-                    5.. => {}
-                    4 => race.clock = -(countdown.max(1) as f32) / 60.0 - DT,
-                    _ => race.clock = -100.0,
-                }
+        for (t, j) in steps {
+            // From the gate the port's race clock is the game's ticks to
+            // the start, until the race has started.
+            if at_gate && race.counting && let Some(go) = go {
+                race.clock = -((go - (i64::from(t) - 1)) as f32) / 60.0;
             }
             buttons.update(&row.samples[j]);
             let (input, tricks) = map.controls(&buttons);
@@ -417,6 +422,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             take_state(&mut race.racers[0].board, &row.seen());
         }
+        // The random state against the game's: where it first parts, and
+        // how many draws each made since the last row.
+        if race.rand.x != row.rand && rand_apart.is_none() {
+            let count = |to: [u32; 6]| {
+                let mut r = ssx3_ride::rand::Rand { x: prev.rand };
+                (0..2000).find(|_| {
+                    let hit = r.x == to;
+                    r.draw();
+                    hit
+                })
+            };
+            rand_apart = Some(format!("tick {}: since the last row the port drew {}, the game {}", row.tick, count(race.rand.x).map_or("?".into(), |n| n.to_string()), count(row.rand).map_or("?".into(), |n| n.to_string())));
+        }
         // The other riders: the first parting of each, the furthest apart,
         // and with --resync each taking the game's state where they part.
         for (k, o) in row.others.iter().take(others).enumerate() {
@@ -444,6 +462,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if resync {
         println!("{partings} partings resynced");
     }
+    println!("random state: {}", rand_apart.as_deref().map_or("as the game's throughout".into(), |r| format!("first apart at {r}")));
     for (k, a) in ai.iter().enumerate() {
         let o = &rows[start].others[k];
         println!(
