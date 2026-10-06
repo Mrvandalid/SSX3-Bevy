@@ -1,0 +1,379 @@
+# Visual effects: the riders' effects, snowfall, the sun and lens flares, screen effects
+
+The effects area (`0x2DC000`–`0x2F8000`), first pass (PLAN.md Phase A, 2026-10-06), with the riders' effect steps that sit just below it (`0x2D4618`–`0x2DB1A0`, in the slides area). What the player sees that isn't the world or the riders' models: what each effect draws, when it starts and stops, what drives it and its numbers. The particle system the effects use (emitters, dynamic emitters, the VU1 program) is [scripts.md](scripts.md), *Particles*; the WorldPainter layers the effects read are [worldpainter.md](worldpainter.md); the renderer is [render.md](render.md).
+
+## Where the effects run
+
+| When | What | Where |
+|---|---|---|
+| Riders' tick phase 9 (`0x1218D0`) | the per-view effects step: the WorldPainter queries, the ground colour, the rider's light set | `fx_view_step` (below, *The view records*) |
+| Phase 11 | eleven effect objects of each rider (table below) | `riders_tick` |
+| Phase 12 (`0x120E88`) | the rider's attached emitters (`Rider+0x88C`), its outfit's emitters (`Rider+0x890`) | `fx_attached_emitters_step`, `fx_outfit_emitters_step` |
+| The riders' draw (the riders' manager `+0x24`, `0x1291E0`; also `0x1119F8`) | the effects' draws, after the riders | below |
+| Object group 2 | `SnowFall`, the screen splashes (the 0x1030-byte object) | *Snowfall*, *Screen splashes* |
+| Group 3 | `VisualEffectsMan`, the screen transition (the 0x84-byte object), `cCutSceneTransitionMan` | *Screen effects* |
+| Group 6 | `AIVisualEffectsMan`: the avalanches and slides ([scripts.md](scripts.md), *Slides*) | |
+| The world's draw | `LensFX` (`GameModule+0x1C`, the type-8 objects): light glows, the sun, lens flares | *The sun, glows and lens flares* |
+| The renderer, per instance | real-time lighting: each instance's light set | *Real-time lighting* |
+
+**The effect objects live in the rider's state machine, not in the rider.** `riders_tick` steps them on `*(Rider+0x77C) + offset` (the machine, [physics.md](physics.md)), so [main.md](main.md)'s "`Rider+0x3B0` … `+0xD20`" are machine offsets. Each is a C++ object built with the machine (`rider_machine_construct` calls its constructor with 0, the old GCC flag that leaves the shared base alone) whose first word points at the rider: the rider is a virtual base of the machine's effect classes, and each constructor sets the rider's vtables at `Rider+0x6C0`, `+0x6D0`, `+0x6E8` to its own copies. Below, **C** is the rider (`effect+0x00`).
+
+| Machine offset | Class (allocation tag) | Init | Step | Draw | What |
+|---|---|---|---|---|---|
+| `+0x3B0` | `cBoardWakeFX` | `0x2DC8B0` | `0x2DCDE0` | `0x2DD7E0` | the carve's wake ribbon |
+| `+0x470` | "Board Spark Emitter" | `0x2DA0B8` | `0x2DA8F0` | `0x2DB1A0` | rail sparks, grind flashes, board dust |
+| `+0x520` | `BoardTrailVertices` | `0x2E7F10` | `0x2E8660` | `0x2EA260` (all riders at once) | the board's track in the snow |
+| `+0x610` | `cSpeedBoostStreamerFX` | `0x2E6048` | `0x2E63E0` | `0x2E7738` | boost ribbons from the hands |
+| `+0x9C0` | — | `0x2EA808` | `0x2EAAF8` | `0x2EAEC0` | trick-boost glow and board ghosts |
+| `+0xAD0` | `cAirStreamerFX` | `0x2EF0D8` | `0x2EF3F8` | `0x2EF678` | the board's ribbon in the air |
+| `+0xAF0` | `cAngerFX` | `0x2D4618` | `0x2D4930` | `0x2D4D70` | an AI rider's anger at a player |
+| `+0xB00` | — | `0x2E33A8` | `0x2E3700` | `0x2E3820` | the marker beam over a rider |
+| `+0xB40` | `DynamicSprayEmitter` | `0x2DE1D0` | `0x2DF648` | `0x2E21F8` | snow spray, landing puffs, breath, falling clumps |
+| `+0xC70` | — | `0x2F0BB0` | `0x2F0E78` | `0x2F1238` | the glow at a charging fist |
+| `+0xD20` | — | `0x2F5F60` | `0x2F6240` | `0x2F6630` (empty) | a hidden button code (not visual) |
+
+The riders' draw calls them in this order, each for every rider: the trails (one call), `+0xB00`, `+0xD20`, `+0x3B0`, `+0xAD0`, `+0x610`, `+0x9C0`, `+0x470`, `+0xAF0`, `+0xB40`, `+0xC70`. The destructors (`0x2DCAC8`, `0x2DEEF0`, `0x2E34F8`, `0x2E61E8`, `0x2E8118`, `0x2EA988`, `0x2EF258`, `0x2F0D10`, `0x2F60B0`, each in two vtables) are called by the rider's constructors and destructor (`0x108FA8`, `0x125EB8`, `0x142A50`). The 40-byte functions `0x2F77E0`–`0x2F78D0` are this-adjusting thunks from the rider's vtables to the effects' resets.
+
+## Shared pieces
+
+- **The random numbers** (gp+0xA24, `0x4A3494`): a float whose bits step as bits × 0x18FCD + 0xE9507C, the mantissa kept and the exponent forced to that of 1.0: a value in [1, 2). Every effect below that says "r" takes the next one minus 1. (The splashes and the snowboxes' set-up use the game's `rand`, `0x317518`, as well.)
+- **Noise** (`fx_noise1d` `0x2D15D8`): a table of 161 floats at `0x4456B0` (a smooth curve within ±0.5, 0 at both ends), read at x × 160 with linear interpolation. `fx_noise_fractal(x, n)` (`0x2D1650`) sums n octaves (amplitude halving, frequency doubling) and adds the last octave once more.
+- **Textures**: the renderer's table at `gfx+0xF50` holds `data/textures/particle.ssh`'s textures in the order of the names at `0x488B20` (12 bytes each), so `gfx+0xF50 + 4k` is texture k. Those used here: 5 `spry`, 6 `impt`, 8 `sfal`, 14–21 `tmb1`–`tmb8`, 22 `sprk`, 25 `brth`, 43 `beam`, 45 `lens`, 46 `spec`, 47 `rim_`, 48 `glow`, 49 `pspc`, 51 `sun1`, 52 `sun2`, 53 `shal`, 54 `mhal`, 55 `btrl`, 56 `wake`, 57–61 `yrbn`, `orbn`, `rrbn`, `brbn`, `prbn`, 68 `gltr`.
+- **The ground colour**: each rider's view record (below) holds at `+0x28` an RGBA colour sampled from the lit ground under the rider (white by default). The wake, the dust, the trail and the spray take it × 2 (clamped to 1 where noted), so snow thrown up in shade is darker.
+- **Surface records** ([physics.md](physics.md), 0xB0 bytes per surface type `C+0x438`): the effects read these words (index, offset):
+
+| Word | | Use |
+|---|---|---|
+| 18 (`+0x48`) | float | the wake's strength (no wake below 0.05) |
+| 19 (`+0x4C`) | float | the wake's width scale |
+| 20, 21 (`+0x50`, `+0x54`) | int, float | the side curtain on (spray emitter 7), its height |
+| 22 (`+0x58`) | int | the powder plume (spray emitter 0) |
+| 23 (`+0x5C`) | float | how long snow clumps build on the board (emitter 8) |
+| 24, 25 (`+0x60`, `+0x64`) | int | landing puffs; big puffs and camera splashes (×0.4 on the carve's burst when 0) |
+| 26 (`+0x68`) | float | how fast a puff request decays |
+| 27 (`+0x6C`) | float | the light dust's chance (emitter 3) |
+| 28, 29 (`+0x70`, `+0x74`) | float | the carve spray's chance per emitter (2 and 1) |
+| 30–32 (`+0x78`–`+0x80`) | int, floats | the carve spray follows the wake; its velocity range |
+| 33 (`+0x84`) | int | the wake also throws spray |
+| 34, 35 (`+0x88`, `+0x8C`) | int | dust when grinding; sparks |
+
+The rider fields the effects read, beyond [rider.md](rider.md) and [physics.md](physics.md): `C+0x1F0` the lean, `C+0x214` the brake, `C+0x208` the pitch, `C+0x274` an unidentified 0–1 value treated like the brake (a slide?), `C+0x2E8` a speed boost's time left, `C+0x2EC` a trick boost's time left, `C+0x2F0` the trick level's timer, `C+0x2F4` the trick level, `C+0x2FC` the boost, `C+0x320` the stance flag, `C+0x330` a board press, `C+0x350` the punch's power, `C+0x438` the surface type, `C+0x460` the ground hit, `C+0x780` the model (bone matrices at `+0x30`, a second table at `+0x34`), `C+0x89C` hips, `C+0x8A4` the board bone (`board_childg`), `C+0x8A8` head, `C+0x8B0`/`+0x8B8` the hands. `C+0x6C0`'s vtable: `+0x14` the velocity, `+0x3C` the view index, `+0x44` true for a human player.
+
+## The board's wake (`cBoardWakeFX`, `+0x3B0`)
+
+A ribbon of lines trailing from the board's edge while it carves. **Set-up** (`fx_wake_init`, `fx_wake_reset`): a ring of segments (0x70 bytes each, tag `WakeLines_cBoardWakeFX`, 0xE00 bytes) and their vertices (0x30 bytes per line per segment, `WakeVerts_cBoardWakeFX`); a player (`C+0x870` ≥ 0) gets 5 lines, 32 segments and a life of 1.25 s, an AI rider 4 lines, 22 segments, 0.8 s. Line i's texture v starts at 0.99 − i × 0.98 / (n − 1) and scrolls by −25 i / (n − 1) per segment.
+
+**Each tick** (`fx_wake_step`): every live segment ages by 1/60 s, and those past the life drop off the tail. A segment's first line moves by its velocity × max(0, 1 − 3.33 × age) / 60; the others spread along the segment's fan vectors × ((1 − min(20 × age, 1)) × its spray + 1) / 60.
+
+The emitter, with speed s = |velocity| (at most 1666.7 cm/s, 60 km/h), e = |lean| × (1 − |brake|) and a = min(1, 0.8 × |board side · velocity direction| + 0.5 e):
+- the width term w = clamp(2a, 0, 0.25) + (s > 555.6 ? clamp(2.7 (a − 0.25), 0, 0.35) : 0); the intensity I = s × w × surface word 19;
+- spray = (surface word 33 set and s > 1111.1) ? clamp(35 (a − 0.54), 0, 4.5) : 0;
+- the emit point: the board bone's position + its X axis × (118 |pitch| − 40) × stance + its Z axis × 15 × the lean's sign × stance.
+
+It emits only on the ground (physics mode 0) with |`C+0x274`| ≤ 0.15, I ≥ 416.7, e ≥ 0.15 and surface word 18 ≥ 0.05. Starting, it takes the ground normal and the board's frame, notes which side it carves on, and lays two segments. Running: switching sides zeroes I; on the ground the frame vectors ease (0.8 old, 0.2 new), I eases the same way and the width (`+0x94`, from word 18) at 0.7/0.3; it stops when the width falls to 0.05 or I to 55.6. A new segment is laid when the point has moved 50 cm (`fx_wake_add_segment`: the texture phase advances by 1/30, wrapping at 4; the colour is the ground colour × 2, clamped, × 128; u is the segment count × 0.5 wrapped into ±32). The head segment (`fx_wake_set_head`) takes per line t = i / (n − 1) a fan vector (B t² × 0.75 + A t, the last line at 0.9 t) × I × (1 + 0.25 × noise(phase, 3 octaves)), the velocity (v − the frame's forward × s) × 0.85, the point 5 cm below the ground along the normal, and alpha = width × 128.
+
+**The draw** (`fx_wake_draw`), unless the debug toggle gp+0x1450 is set: texture 56 `wake`, the renderer's strip call (`gfx` vtable `+0x2D4`) with the fade (life − the oldest segment's age) / life, × 1.25 when at most 0.8.
+
+## Sparks, grind flashes and board dust (`+0x470`)
+
+Three emitters (`fx_sparks_init`): a dynamic emitter (`mEmitter`, 0x210 bytes, `0x370FF8`) set up from a particle record (`mEmitterData`, 0xD8 bytes) for **dust**, and an emitter block (21 quadwords, "Board Spark Emitter", `0x2F7790`) for **sparks**.
+
+- The dust record: one particle a slot, emitting for ever, time scale 1, size 6 (end 6, spread 4), velocity (0, 0, 600) with spreads 200, 200, 100, drift (0, 0, −800), colour at birth (1, 1, 1, 1) fading to alpha 0 and RGB (0.2156, 0.18, 0.137), alpha blend, the `tmb1`–`tmb8` flipbook at 27 frames a second.
+- The sparks block: 30 particles over a 0.4 s cycle, 8 trail copies 0.012 s apart, time scale 1.5, drift (0, 0, −3000); size 7.5 (spread 7.5, no change); lives 0.1 and 0.194; velocity (0, 0, 400) with spreads of 600 on each axis (`0x36CD30`).
+
+**Each tick** (`fx_sparks_step`): the sparks' clock slides by 1/60 (`emitter_slide`). Above 277.8 cm/s (10 km/h): surface word 35 turns sparks on; grinding (physics mode 4) with sparks also turns the flashes on; grinding on a surface with word 34, or riding surface 9, turns dust on. The place is the ground hit + velocity × 0.01.
+- **Dust**: on surface 9 brown (0.2156, 0.18, 0.137) with a cap of 0.1, otherwise the ground colour × 2 with a cap of 0.6; velocity = v × 1.2 + the rider's side axis × s × 0.25 × (1 − 2r); a slot emits when r < min(s / 1666.7 × 0.1, cap). Without dust the slot goes in empty.
+- **Sparks**: colours from (77, 77, 255, 153) to (255, 51, 51, 102) (RGBA, 0–255: blue-white cooling to red), or magenta (255, 0, 255) at both ends while the trick level's timer `C+0x2F0` runs (or the debug words gp+0x1650, gp+0x1654); the emitting parallelogram at the place spans the board's Z × 15 and X × 90 on the ground, 10 × 10 on a rail (`0x36CA38`).
+- **Flashes**: while grinding with sparks, when r > 0.7: three sprites at the place ± 4 cm on each axis, 20–30 in size.
+
+**The draw** (`fx_sparks_draw`): the dust's ring when it has live slots (`dynemitter_draw_coloured`), the sparks (`renderer_particles`, texture 22 `sprk`), and the three flashes (`renderer_sprite`, `sprk`, white). Render states from `fx_sparks_reset`.
+
+## The board's track (`BoardTrailVertices`, `+0x520`, partly read)
+
+A groove left in the snow: six vertex strips of 54 cross-sections (0x3CC0 bytes), u per strip 0.25, 0.75, 0, 0.375, 0.625, 1 and v alternating 0/1 (`fx_trail_reset`). **When** (`fx_trail_on_snow`): on the ground (or physics mode 2 unless the machine's `+0x30`, or interface-driven), not in anim 0x16 under two conditions on its layer, and only on snow: surfaces 0, 5, 6, 12 give a depth of 5, 1 gives 0, 2 and 13 (powder) −20, 3 −40; others none. The step (`fx_trail_step`, 6,984 bytes, read in outline) sets a level 9 − 0.2 × depth, builds the profile from the board's four corners (board bone ± X × 87.5 ± Z × 17.5; during a press with anims 0x17–0x1E shifted along X by up to 140), fades by the angle to the travel (a peak at 45°: clamp(4θ/π) below π/4, clamp(2 − 4θ/π) above) × min(1, speed × 0.0036), and colours it from the ground colour × 255. A new cross-section is laid (`fx_trail_section_due`) when the ground hit has moved 110 cm (30 when interface-driven), or the travel's direction turned past cos 0.999, with random widths 1 + 3r. Stopping collapses the head (back three sections). **The draw** (`fx_trails_draw`): up to 16 trails in one call to the renderer (`gfx` vtable `+0x2CC`), each with its newest 48 sections, step 1/16 (gp+0x14F0).
+
+## Boost ribbons (`cSpeedBoostStreamerFX`, `+0x610`)
+
+Ribbons streaming from the hands while boosting on the ground (`fx_boost_streamer_step`). **On** while not in the air and boost `C+0x2FC` > 0 or a speed boost `C+0x2E8` > 0; landing from the air empties it. **The colour is the trick level**: level 11 `prbn` (purple), a speed boost (> 0.01) `brbn` (blue), level 0–4 `yrbn` (yellow), 5–9 `orbn` (orange), 10 `rrbn` (red); their texture scroll rates 0.01, 0.01, 0.002, 0.005, 0.01. With w = clamp(max(boost, speed-boost time), 0, 1): length (400 + 400 w) × speed / 3333.3, width 6 + 9 w (50 at level 11), alpha 1; off, all three decay × 0.95 a tick. The ring (20 entries of two points, `cSpeedBoostStreamerFX`, 0x280 bytes; only while the debug toggle gp+0x1628 is on, its default) advances each tick on, copying the head, and every entry's two points spread apart by 1.4 cm along the rider's side axis; off, it shrinks by one a tick. The head's points come from the two hands relative to the hips (hand − 0.7 × hips, the outer hand by the side axis). The scroll moves by rate × speed / 60, wrapped to 0–1. The vertices are built by `0x2E6930` and drawn by `fx_boost_streamer_draw` (both skimmed).
+
+## Trick-boost glow and board ghosts (`+0x9C0`)
+
+While a trick boost runs (`C+0x2EC` > 0: script native 27 kind 2 and landing tricks, [scripts.md](scripts.md); or the debug gp+0x1648): **the rider's model is lit at double colour** (`0x392938` and `0x3928E0` on the machine's `+0xD30` with (2, 2, 2)), and in the air the board's outline is kept three deep (corners: board bone ± X × 70 ± Z × 18, and two points ∓ Z × 12), drawn as ghost copies by `fx_trick_glow_draw` (skimmed). Not in the air, no ghosts.
+
+## The air ribbon (`cAirStreamerFX`, `+0xAD0`)
+
+In the air (`fx_air_streamer_step`), a ribbon from the board: its head is the board bone's position less 0.7 × the hips' ± the board's X × 90; every second game tick (even) the ring of 25 advances, up to its length; on the ground it shrinks by two a tick. The texture scrolls by speed / 6000 a tick. Drawn by `fx_air_streamer_draw` (skimmed).
+
+## Anger (`cAngerFX`, `+0xAF0`)
+
+For **AI riders only**, a pulsing coloured glow per player watching (`fx_anger_step`): for each view k, the AI's aggression toward the view's rider (`ai_aggression`, [ai.md](ai.md)) picks a colour (four slots at `0x4D5530`, `0x4D5540`, `0x4D5550`, `0x4D5560` for aggression ≥ 4, 3, 2, below 2; RGBA with the first word overwritten by alpha × 0.8; filled by the area's static initialiser, `0x2F68B0`: (1, 1, x, x) and (1, 1, 0.5, x) for the first two, x not traced). At aggression 2 or more the alpha rises toward 1 by 0.1 a tick; below, it falls by 0.0667. Three flicker counters (41, 31 and 24 frames) start on a change of aggression and run to their end, and the two outputs are alpha × the product of three table values (`0x488810`, `0x488960`, `0x488A60` and `0x4888B8`, `0x4889E0`, `0x488AC0`; each starts at 1 and swings between about 0 and 6): bursts when the AI gets angrier. Off for an interface-driven rider and while the race state's first word is 1–9. Drawn by `fx_anger_draw` (skimmed).
+
+## The marker beam (`+0xB00`)
+
+A tall beam of light over a rider (`fx_beam_draw`): an 8-vertex strip with texture 43 `beam` from the head bone up the camera's up axis, 170 cm wide (± 85 along the camera's side): alpha 0 at the head, full at 130 cm, full at 201.3 m, 0 at 202.6 m. Its colour pulses once a second (`fx_beam_step`, players only; the rate gp+0x253C = 2π) between (alpha 0.7, RGB 1, 0.7, 0.7) and (0.5, 1, 0, 0) as t = 0.5 + 0.5 sin(phase). **Shown**: with one player, over AI riders when the mode byte `0x535612` is 4 or 5 and the event's kind (`GameModule+0x78`'s `+0x1BC`) is 14–16; with two or more, over the other player (not the one this view follows); with `0x534530` set, over riders without `C+0x87C`; never over an interface-driven rider.
+
+## Snow spray (`DynamicSprayEmitter`, `+0xB40`)
+
+The board's snow: ten dynamic emitters (tag `DynamicSprayEmitter`, 0x14B0 bytes) and ten records built in code (`DynamicSprayData`, 0x910 bytes: 0xE8 each, a 54-word particle record then four velocity factors: `+0xD8` × the rider's velocity V, `+0xDC` × the normal n, `+0xE0` × n × |v|, `+0xE4` × the side direction × |e| × |v|), and a list of 30 body bones (`BoneIndicies`, from `0x2DF1F8`'s names, `shinleft` …).
+
+| Rec | Count | Scale | Size, end | Life | Velocity spreads | Drift z | Alpha | Texture | Factors (V, n, n·v, side) | Used by |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | 2 | 2.5 | 10 → 35 | 0.6 | 50 (edge 5, 5, 5) | −150 | 0.4 | `spry` | 0.4 | powder plume |
+| 1 | 5 | 1 | 8 → (6) | 1 | 200 | −3000 | 1 | `tmb1` ×8, 30/s | 0.4, 1000, 0.02, 0.15 | carve |
+| 2 | 6 | 1 | 2.5 → 2.5 | 1 | 200 | −3000 | 1 | `tmb1` ×8, 45/s | 0.4, 1000, 0.02, 0.3 | carve |
+| 3 | 3 | 1 | 3.5 | 1 | 100 | −2500 | 1 (RGB 0.2) | `tmb1` ×8, 45/s | 1, 900, 0.12, 0.25 | dust |
+| 4 | 1 | 1.1 | 5 → 32 | 0.45 | 40 | +300 | 0.08 | `brth` | 1 | breath |
+| 5 | 2 | 4 | 55 → 170 | 1 | 500, 200 (edge 60, 60, 10; up 400) | −1800 | 0.6 | `impt` | — | big landing puff |
+| 6 | 1 | 4 | 30 → 60 | 1 | 60 (edge 10, 10; up 200) | −1250 | 0.5 | `impt` | — | landing puff |
+| 7 | 2 | 1.5 | 30 → 65 | 0.6 | 40 | −20 | 0.3 | `spry` | 0.65, 20 | side curtain |
+| 8 | 1 | 1.75 | 40 → 65 | 0.8 | — | — | 0.35 | `spry` | 0.3 | clumps off the board |
+| 9 | 2 | 1.5 | ~0 → 51.2 | 0.4 | 200 | — | 0.25 | `spry` | 0.8 | snow off the body |
+
+(All emit for ever, alpha blend, one texture frame unless noted; colours otherwise white. Each slot is coloured with the ground colour × 2.)
+
+**Each tick** (`fx_spray_step`): it measures e = −lean × (1 − |brake|) × stance, the speed (the movement object's velocity, `+0xB8`), the velocity's direction, whether the board is down (not physics modes 1, 2 or 4, not state 9, interface conditions), the board bone's frame and position, the surface record, and a press direction (`+0x12C`, ±1 from the press anims 0x17–0x1C, 0x25, 0x26 and the stance). **A landing**: when the speed dropped by more than 555.6 cm/s² between ticks while above 555.6 cm/s (not in state 9; 27.8 when interface-driven, else the drop is halved), a puff is requested (`fx_spray_request_puff`) at the board + 10 cm along the normal: it replaces a weaker pending one, if it's 180 cm or more from the last (100 with `+0x124`). Then each emitter that is set up runs:
+
+- **Carve** (`fx_spray_carve`, emitters 2 and 1). A pending puff above 55.6 from a non-landing request bursts both at its place (±55 cm when in mode 2): n × 1200 + (±500, ±500, 0–500), × the strength / 833.3 (≤ 1), × 0.4 without surface word 25, + 0.75 V. Otherwise, with surface word 28 or 29 above 0.01 and the board down: a = clamp(min(1, 1.5 × |side · direction|) + 0.8 (|e| + 0.2), 0, 1), b = max(3 (|brake| − 0.2), |`C+0x274`| − 0.4). Carving (b < a): k = a × clamp((speed − 555.6) / 1944.4, 0, 1.2); skidding: k = b × clamp((speed − 416.7) / 833.3, 0, 1.2). Each emitter emits when r < k × its surface word; the place is the board jittered (`0x2DE0C0`). Carving, the velocity is the record's four factors; on a surface with word 30 and a live wake, the wake's newest segment velocity × a random factor between words 31 and 32, plus side and forward terms and n × 0.84 × its speed. Skidding: 0.8 V + (n × 1100 + (±200, ±200, 0–200)) × min(1, speed / 1250).
+- **Powder plume** (`fx_spray_powder_plume`, emitter 0): on the ground above 222.2 cm/s on a surface with word 22, unless an attached board emitter runs (`Rider+0x88C`'s `+0xA0`): every slot, at the board + its Z × 15.
+- **Light dust** (`fx_spray_dust`, emitter 3): on the ground, when r < word 27: k = max(a, 0.3 × clamp(3 (|brake| − 0.2))), × clamp((km/h − 20) / 60, 0, 1), emitting when r < that.
+- **Breath** (`fx_spray_breath`, emitter 4): from the mouth (the head bone × (−3, 0, 4)), below 1111.1 cm/s. Exhaustion is 1 while the layer-2 anim's category is 0x1E, else falls by 1/600 a tick. Exhales last 0.4 s, inhales (1 − exhaustion) × 0.6 + 0.4 s; the strength is (exhaustion + 0.5) × (1 − 0.04 (T + 5)), clamped 0–2, with T the view's weather value 5 (`fx_view_temperature`; so probably degrees: no breath above 20). While exhaling with strength above 0.02, puffs at 18–24 a second, V + 150 cm/s forward from the head, colour (1, 1, 1, strength).
+- **Landing puffs** (`fx_spray_landing_puffs`, emitters 6 and 5): a pending strength above 27.8 on a surface with word 24: emitter 6 (or 5 when word 25 is set and the strength above 277.8, which also asks for **camera splashes**, `splash_request`, unless interface-driven) at the place + n × 20 (45), ±25 cm (±60 with `+0x124`); velocity = (v with 75% of its normal part removed) × 0.3 for a landing, 0.4 otherwise; alpha 0.5 for a landing, 1 otherwise, eased (0.8 old, 0.2 new) when falling. The body-snow timer grows by min(1, strength / 3333.3) (doubled in mode 2, halved for emitter 6, × 1.5 for other requests), up to 1–2. The pending strength then decays by word 26 (× 0.4) or ends below 83.3.
+- **Side curtain** (`fx_spray_side_curtain`, emitter 7): on the ground with word 20, no press: thrown sideways at the speed, from n × (r + 0.5) × word 21 above the board, with the chance ((|lean| + min(1, 2 |side · direction|)) − 0.1) × clamp((speed − 416.7) / 1250)² ≥ 0.4 r.
+- **Clumps** (`fx_spray_board_clumps`, emitter 8): a timer builds by 0.01 a tick (to word 23) while riding a surface with word 23; once off it (and not falling faster than 3333 cm/s, above 277.8), clumps fall from the board with alpha min(1, 1.25 × the timer) × the fall, the timer falling by 1/60.
+- **Body snow** (`fx_spray_body_snow`, emitter 9): while its timer runs and the speed is above 83.3, one of the 30 body bones in turn sheds snow (0.8 V, alpha min(1, 1.5 t)); the timer falls by 1/60 (not in mode 2).
+
+The draw (`fx_spray_draw`) draws the ten rings (`dynemitter_draw_coloured`).
+
+## The fist's glow (`+0xC70`) and the button code (`+0xD20`)
+
+**Punch glow** (`fx_punch_glow_step`): while the punch's power `C+0x350` is above 0 ([rivals.md](rivals.md)), in the wind-up (0x146, 0x147) or the punch (0x143, 0x144, between its markers), four sparkles at the punching hand (by the anim and the stance) × (8, 0, 0), jittered ± 3 × power, size 15 + 15 × power × r, colour (1, c, c, c), c = 0.9 × power × r.
+
+**The button code** (`fx_cheat_step`, `fx_cheat_read_code`): not an effect. Three in-game actions report to it (`0x2F67F0`): a boost press (`rider_boost`), `rider_rail_jump` and `rider_jump_to_target`. The boost presses counted between rail jumps must be 5, 1, 0, 4, 1, 0, 3, 1, 0 (table `0x445A30`); a wrong count locks it until a jump to a target. Entered, the rider is held at trick level 11 with a full meter, 60 s on the trick, trick-boost and speed-boost timers and no drain; at level 11 with boost its speed is pulled toward `C+0x30C` (by `C+0x314`) and its velocity toward the board's heading (by `C+0x310`). A jump to a target then toggles `C+0x308`; a rail jump and a jump to a target in the same tick switch it off (over the next ticks, gp+0xAE8). It runs only when the rider's `+0x6C0` vtable `+0x4C` says 0, and not with `0x534530` set. Level 11 is what turns the boost ribbons purple. Saved and restored with the rider's state (`0x2F6780`, `0x2F67B8`).
+
+## Attached and outfit emitters (`Rider+0x88C`, `+0x890`)
+
+**Attached emitters** (`cAttachedDynamicEmitter`; built by `rider_construct` through `fx_attached_emitters_new`, types from `AttachedEmitterTypeData` read by `0x2F80D8`): up to ten dynamic emitters on the rider's bones (`fx_attached_emitters_step`, phase 12). Each type gives a particle record, velocity factors (`+0xD8`–`+0xE0`, as the spray's), an offset (`+0xE4`) and a velocity (`+0xF0`) in the bone's axes, a speed window in km/h (`+0xFC`, `+0x100`), a chance (`+0x104`, below 0.99 a random gate) and a noise gate (`+0x108`, rate `+0x10C`). Bones 0x17 and 0x18 are the board's ends (± 75 cm), 0x19 anywhere along the board (170 × r − 85, ± 14). **Outfit emitters** (`fx_outfit_emitters_sync`, when marked dirty): the rider's outfit (the back end's character and outfit data) lists parts with up to two bones and emitter types; each is found or added (`0x2EC8E8` → `fx_attached_emitter_add`), and the rest of 15 slots removed (`0x2F1F40`). So some outfits carry particle effects.
+
+## The view records and the WorldPainter
+
+**Eight records** at `0x4F9D70` + 0xF0 × i (`fx_views_init`): 0–5 for riders, 6 and 7 for the two cameras (the snowfall and the sun read those). Each holds nine WorldPainter queries ([worldpainter.md](worldpainter.md), *The query*): `+0x00` camera, `+0x04` fog, `+0x08` light glow, `+0x0C` screen tint, `+0x10` sky box, `+0x14` sun, `+0x18` surface, `+0x1C` lighting, `+0x20` weather; then `+0x24` a shade fade, `+0x28` the ground colour (RGBA), `+0x38` a second colour, `+0x50` the rider's light set (0xA0 bytes).
+
+**`fx_view_step(x, y, f, view)`** (riders' tick phase 9): all nine queries at (x, y). For a rider (views 0–5): the WorldPainter location (gp+0x788) from the ground instance's id (`C+0x430`, its low byte; view 0, or the race state's track with gp+0xA84); the shade fade × 0.9, + 0.1 while `C+0x3FC` is set (set by `0x137138`, cleared each tick); **the ground colour**: in the air from the landing predictor's target patch, by height; on the ground from the patch under the board (`C+0xAAC`, `+0xAB0` its uv) when it's a terrain patch, else white. `fx_patch_colour_sample` samples the patch's two texture layers there through the renderer's texture sampler (layer mode 5 the lightmap at its rect, mode 1 the base texture at its corner uvs) and combines them (partly read). **The light set**: out of shade, the Lighting setting's two entry sets blended by the second colour's brightness × the setting's float (`0x2EED18`), then eased toward by 0.5 (gp+0xA98); in shade, eased toward a third set.
+
+**The getters** (`0x2EDD98`–`0x2EF000`, 72 bytes each): view → the query's setting object → its vtable slot → the value. The slot gives the value, 8 bytes apart in type order:
+
+| Setting | Slots | Getters | Read by |
+|---|---|---|---|
+| camera | `0x30` | `0x2EE0E0` | the camera (`0x15E6D8`), the view settings |
+| fog (6) | `0x38`–`0x60` | `0x2EE6E8`–`0x2EE850` | the view settings |
+| light glow (7) | `0x68`–`0x98` | `0x2EEAD8`–`0x2EEC88` | the view settings |
+| screen tint (6) | `0xA0`–`0xC8` | `0x2EE898`–`0x2EEA78` | the view settings |
+| sky box | `0xD0` | `0x2EE128` | `gamemodule_tick` |
+| sun (9) | `0xD8`–`0x118` | `0x2EDD98`–`0x2EDFD8` | `sun_update`, `sun_draw` |
+| surface | `0x120` | `0x2EED60` | the view settings |
+| lighting | `0x128`–`0x140` (4 entries), `0x148`, `0x150` | `0x2EEE10`–`0x2EEF18` (via `0x2EE040`–`0x2EE0B8`), `0x2EED18`, `0x2EECD0` | `fx_view_step`, `rtl_instance_lights`, the rider (`0x1220D8`) |
+| weather (19) | `0x158`–`0x1E8`, also `0x200`, `0x208` | `0x2EE170`, …, `0x2EE6A0`, `0x2EEDC8`, `0x2EEF70`, `0x2EF000` | the snowfall, `rider_wind`, the slides, the breath, `0x12B7F0`, `0x12B948` |
+
+Weather values by use: 3 and 4 the wind's strength and angle (`rider_wind`), 5 the breath's temperature, 10 to gp+0x153C, 12–14 the slides' dust colour (`slide_start`), and 0–3, 6–9 and 11–18 the snowfall (below).
+
+**`vfx_view_settings_apply(view)`** (from `VisualEffectsMan`'s tick, per view): unless their debug overrides (gp+0x1250, gp+0x1504, gp+0x12F4) are set, the fog's, the screen tint's and the light glow's values go to globals (gp+0x1254…, gp+0x150C…, gp+0x12FC…); and into the graphics manager's per-view arrays: `+0x8C` gp+0xA84, `+0xAC` the surface value, `+0xCC` the camera value, `+0xEC`–`+0x18C` the six fog values, `+0x1AC`–`+0x24C` the six tint values. The renderer then applies them (`gfx` vtable `+0x39C`); how fog, tint and glow are drawn is the render area's (`0x3907B0`, `0x390A70`).
+
+## Snowfall (`SnowFall`, group 2)
+
+`snowfall_new`: six boxes of falling snow per view (tag `SnowBox`, 0xC0 bytes, `snowbox_init`), a second set when there are two players: kind 0 with sizes 1500, 1500, 2000 and 3000 cm and a fall of −200, kind 1 with size 2000 and a fall of −100 twice (their other words, 3 and 1, or 600 and 0.06, are mostly replaced by weather values each tick). **Each tick** (`snowfall_tick`), per view, sixteen weather values from the camera's record (6 or 7; or the debug values at gp+0x1668 while gp+0x1664) — b0 … b15 = weather 0, 2, 8, 9, 1, 3, 6, 7, 11–18 — then each box (`snowbox_update`):
+- kind 0 takes b8 (`+0x18`, for the draw), the colour b9–b11, the flake count b0 × 500, the gust strength A = b1 × 500 and b4 (`+0x14`); kind 1 takes b12, the colour b13–b15, the count b2 × 6 and A = b3 × 250;
+- a gust lasts 1 + 4r s; each new target is A × (cos, sin) of the wind's angle b5 (degrees, through the 512-entry sine table `0x5049B8`) × (1 − b6) plus b6 × a random vector within ±A (z random only): b6 is the turbulence;
+- the box's offset moves by the velocity (the gust's target, eased from the previous one over the gust) / 60 plus the box's fall × b7 / 60 along a fixed axis (`0x4FEB60`, set at start-up; the falls are negative, so presumably +Z), and wraps into ±size / 2 on each axis.
+
+**The draw** (`snowfall_draw`, unless gp+0x144C): the boxes follow the camera's movement (`0x2E5158`) so the flakes stay in the world, and each box is drawn around the camera (`0x2E5300`, texture 8 `sfal`, alpha or additive by gp+0x1688). The flakes' layout inside a box is in `0x2E5300` (skimmed).
+
+## Screen splashes (group 2)
+
+Snow on the lens (`splash_new`, 0x1030 bytes, per view; on while gp+0x1174): 30 small drops and 30 big ones on the 640 × 480 screen. **Requests** (`splash_request` from the big landing puffs): within 450 cm of the camera, the pending count grows by (1 − d / 450) × clamp((km/h of the impact − 105) / 15, 0, 1) × 1.1. **Each tick** (`splash_tick`): the camera's speed (km/h); above 1000 (a cut) all drops clear; whole pending counts become drops at random screen points (`splash_spawn`: with chance 0.6 a cluster of 1–2 small ones, else one big one of size 6); big drops may drip small ones (chance 0.01, at most 2 each, while larger than 4). A camera cut clears the view's drops (`splash_clear_view`, from the camera at `0x15CCE0`, `0x15CD60`). Tunables at gp+0x1174–gp+0x11C0: 1, 1, 30, 24, 0.6, 0.01, 1, 3, 2, 450, 105, 1.0, 1.1, 1.5, 0.015, 50, 6, 9, 4, 6. The drops' motion and drawing (`0x2F2538`, `0x2F2958`, `0x2F2D58`, `0x2F3140`) are skimmed.
+
+## The sun, glows and lens flares (`LensFX`)
+
+`lensfx_new` (0x6820 bytes, tag `LensFX`, the GameModule's `+0x1C`): per view up to 256 queued glows and a sun object with its flare set; it registers an after-frame callback with the renderer. The world's draw hands it the type-8 octree objects ([render.md](render.md)): `0x2E2CC0`, then each object (`0x2E2D20`), then `lensfx_objects_end`, which per view updates (`lensfx_view_update`) and draws (`lensfx_view_draw`).
+
+**Visibility is read back from the depth buffer** (`lensfx_visibility`, the vtable's `+0x24`): after the frame (`lensfx_after_frame`), for the sun and each glow on screen, the GS's Z buffer over a small rectangle around it is transferred to memory and the fraction of pixels nearer than the point's depth is its visibility (when the rectangle is cut by the screen's edge, the fraction beyond half the area). A failed read keeps the last value.
+
+- **The sun** (`sun_update`, from the camera's record): sun value 6 = −1 means no sun. Its direction is (cos az cos el, sin az cos el, sin el) from elevation (value 0) and azimuth (value 1) in degrees (107° and 16° when both are 0), placed at the far plane less 500 cm from the camera. On screen, a 16 × 16 test rectangle. **Drawn** (`sun_draw`): an additive sprite, texture 51 + value 6 (`sun1`, `sun2`), size value 8 pixels (320 when it's 1), colour values 2–4, alpha visibility × value 5. Location 1's sun: elevation 10.57°, azimuth 124.9°, RGB 0.9, intensity 0.9, `sun1`, flare 0.91, size 284.7.
+- **Lens flares** (`sun_draw_flares`): nine sprites of texture 45 `lens` (a 2 × 2 atlas) along the line from the screen's centre through the sun, at centre + (sun − centre) × factor, size × 300 pixels, alpha × visibility × sun value 7 (`sun_flares_init`): (quadrant, factor, size) = (1, 1.3, 0.04), (3, 0.595, 0.035), (0, 0.5, 0.2), (2, 0.2, 0.025), (0, 0, 0.04), (0, −0.514, 0.07), (1, −0.401, 0.03), (3, −0.616, 0.04), (1, −1, 0.021). Their colours sit in `0x4FA580`… (filled at start-up, not traced).
+- **Light glows** (`lensfx_glow_update`, `lensfx_glow_draw`): a halo on each type-8 object: its kind (flags `+0xC` & 0x70) 0x10 → texture 53 `shal`, 180 cm, tested 100 cm toward the camera; 0x20 → 54 `mhal`, 100 cm, tested at 80; 0x40 → `shal`, 350 cm, tested at 200. The test rectangle grows with nearness (up to 16 × 8 pixels); the sprite turns with its screen x (± 90°); its alpha is the measured visibility.
+
+## Screen effects
+
+**The screen transition** (the 0x84-byte object, group 3, per view; `transition_new`): fades over the whole screen. `transition_start(in, hold, out, …)` takes up to two wipe objects (in and out, drawn with an alpha) and can capture the screen into a 256 × 256 texture at the hold; callers include the reset to the path (`state_reset_enter`, `0x12F230`) and the data area's script code (`0x2760B0`, `0x2776A8`). Its clock (`transition_tick`) runs at 1/60 a tick, or from a sound or stream clock. **The draw** (`transition_draw`): alpha t / in during the fade in, 1 through the hold, then 1 − (t − in − hold) / out, as a full-screen 640 × 480 quad; **whenever alpha reaches 0.93, `wp_queries_restart` snaps every WorldPainter setting**, so changes of fog and light happen behind the cover. Four wipe slots of 0x64 bytes (`0x537CC0`, `transition_slot_alloc`); the wipe kinds (`0x2EB8D0`, `0x2EBAB0`, `0x2EBB48`) are skimmed.
+
+**`cCutSceneTransitionMan`** (group 3): eases the renderer's screen window (`gfx` vtable `+0x154`/`+0x14C`: a mode and four floats) from where it is to (1, 0.125, 0.75, 0.75, 0.63) or, in mode 2, (2, 0, 1, 0.75, 0.63) over a duration, and back (`cutscene_trans_tick`, `cutscene_trans_targets`): presumably the cutscenes' letterbox. Started from script code (`0x2760B0`, `0x277560`, `0x277930`), the overlays and the GameModule.
+
+**`VisualEffectsMan`** (`vfx_man_new`, group 3 through a wrapper): seventeen toggle objects named for the debug menu (`RenderToggles`, `VisualEffectsTest`, `LightGlow`, `Plants`, `DepthFog`, `HeightFog`, `DetailSystem`, `ScreenTint`, `Shadow`, `SnowSurface`, `BoardTrail`, `Flags`, `PowerUpFXToggles`, `SnowfallToggles`, `SplashToggles`, `Tube`, `PathArrow`). Its tick (`vfx_man_tick`) runs each toggle's tick (most are empty; `Plants`, `ScreenTint`, `Tube`, `RenderToggles` and `VisualEffectsTest` have the render area's) and applies the view settings per view; its draw runs each toggle's draw (`ScreenTint`'s `0x390A70`, `Tube`'s, and `VisualEffectsTest`'s, the WorldPainter's debug view). Its base (`vfx_man_base_init`) also gives the renderer its effect textures: 46 `spec`, 49 `pspc`, 47 `rim_`, 68 `gltr`, and 48 `glow`, 55 `btrl` to globals. **`AIVisualEffectsMan`** (group 6) holds one object, `Avalanche`, whose tick and draw are `slides_update` and `slides_draw` ([scripts.md](scripts.md)).
+
+## Real-time lighting
+
+Each world instance the renderer draws gets a light set (`rtl_instance_lights`, from the renderer's `0x37DD78` via `0x2F4E70`; the list is built at load, `rtl_new`, with tag `RTLOverlapList`). Records for 32 instances (hashed by id, the least recently used replaced) are rebuilt when an instance is new or has moved more than 10 cm: the base set is the WorldPainter Lighting setting's named light set at the instance (looked up by name in the light manager at `0x5041F8`, else the default gp+0x12EC; an override name from script code, `0x2EF0A0`), and the four strongest point lights overlapping a 2000 cm box around it are added (`rtl_pick_lights`: lights of type 6 sorted by strength, `0x2F5A58`, whose falloff tables at `0x487660`/`0x487680` the decompiler loses). The rider's near-instance refresh (`0x122088`, [main.md](main.md) phase 1) picks lights the same way.
+
+## Open questions
+
+- The ground-colour combination in `0x2ED848` (which channel is which, the scale at `0x4FA500`) and the colours of the anger slots and the flare elements (bss, filled by the static initialiser `0x2F68B0`, partly read).
+- The trail's step (`fx_trail_step`) in detail: the air profile from the hands, the fade's use, the vertex layout the renderer's `+0x2CC` expects.
+- The boost ribbon's vertex build (`0x2E6930`) and the ribbons' and ghosts' draws.
+- `C+0x274`, `C+0x3FC` (who sets them: `0x137138` for the latter) and what the shade fade does beyond the light set.
+- The splash drops' motion and look; the snowbox's flake layout (`0x2E5300`).
+- Verify in PCSX2: the spark colours (blue-white to red; magenta while boosting), the boost ribbons' colour by trick level, the beam's events, breath only below 20 (weather value 5).
+
+## Functions
+
+| Address | Name | Status | What it does |
+|---|---|---|---|
+| `0x2DC8B0` | `fx_wake_init` | read | The wake's lines and vertices; reset. |
+| `0x2DCC50` | `fx_wake_reset` | read | Player or AI sizes and life; line v's and scrolls. |
+| `0x2DCDE0` | `fx_wake_step` | read | Ages the segments; the emitter's terms, start, run and stop. |
+| `0x2DDD80` | `fx_wake_add_segment` | read | A new head segment: phase, ground colour, u. |
+| `0x2DDA58` | `fx_wake_set_head` | read | The head's fan, velocity, point and alpha. |
+| `0x2DD7E0` | `fx_wake_draw` | read | The strip with its fade, texture `wake`. |
+| `0x2DE090` | — | skim | Clears the wake's frame. |
+| `0x2D15D8`, `0x2D1650` | `fx_noise1d`, `fx_noise_fractal` | read | Table noise; its octave sum. |
+| `0x2DA0B8` | `fx_sparks_init` | read | Dust emitter and record, sparks block. |
+| `0x2DA7A0` | `fx_sparks_reset` | read | Flags off; render states with texture `sprk`. |
+| `0x2DA8F0` | `fx_sparks_step` | read | Sparks, flashes and dust by surface, speed and grinding. |
+| `0x2DB1A0` | `fx_sparks_draw` | read | Dust ring, sparks, three flashes. |
+| `0x2F7790` | — | skim | An emitter block's constructor (also the particle system's). |
+| `0x2E7F10` | `fx_trail_init` | read | Six strips of 54 vertices. |
+| `0x2E8288` | `fx_trail_reset` | read | State, u and v. |
+| `0x2E8510` | `fx_trail_on_snow` | read | Whether the board marks the snow, and the depth by surface. |
+| `0x2E8418` | `fx_trail_section_due` | read | Distance or turn since the last section; cooldown. |
+| `0x2E8660` | `fx_trail_step` | partly read | Profile, fade, colour, sections (above). |
+| `0x2EA260` | `fx_trails_draw` | read | Up to 16 trails to the renderer. |
+| `0x2EA1A8` | — | skim | The trails' draw for the other caller (`0x1119F8`). |
+| `0x2E6048` | `fx_boost_streamer_init` | read | Ring of 20. |
+| `0x2E6368` | — | skim | Its reset. |
+| `0x2E63E0` | `fx_boost_streamer_step` | read | On/off, texture by trick level, length, width, ring. |
+| `0x2E6930` | — | skim | Builds the ribbon's vertices (uses the anim id). |
+| `0x2E7738` | `fx_boost_streamer_draw` | skim | Draws it (`0x379DA0`, `0x379F70`). |
+| `0x2EA808`, `0x2EAAE8` | `fx_trick_glow_init`, — | skim | Init, reset. |
+| `0x2EAAF8` | `fx_trick_glow_step` | read | Model glow ×2; board outlines in the air. |
+| `0x2EAEC0` | `fx_trick_glow_draw` | skim | The ghosts. |
+| `0x2EF0D8`, `0x2EF3C8` | `fx_air_streamer_init`, — | skim | Init, reset. |
+| `0x2EF3F8` | `fx_air_streamer_step` | read | The board's ribbon in the air. |
+| `0x2EF678` | `fx_air_streamer_draw` | skim | Draws it. |
+| `0x2D4618`, `0x2D4908` | `fx_anger_init`, — | skim | Init, reset. |
+| `0x2D4930` | `fx_anger_step` | read | Per view: aggression, colour, fade, flicker. |
+| `0x2D4D70` | `fx_anger_draw` | skim | Draws the glow. |
+| `0x2E33A8` | `fx_beam_init` | skim | Init. |
+| `0x2E3658` | `fx_beam_reset` | read | The two colours. |
+| `0x2E3700` | `fx_beam_step` | read | The pulse. |
+| `0x2E3820` | `fx_beam_draw` | read | When shown; the strip. |
+| `0x2DE1D0` | `fx_spray_init` | read | Ten emitters, ten records, the bone list. |
+| `0x2DF648` | `fx_spray_step` | read | Measures; landings; runs the sub-emitters. |
+| `0x2DF1F8` | — | skim | The body bones by name. |
+| `0x2DF0D8`, `0x2DF170`, `0x2E23E0`, `0x2E2278` | — | skim | Reset; re-setup; the emitters from the records; re-setup when `C+0x898` changes. |
+| `0x2DE0C0` | — | skim | Jitters a spray point. |
+| `0x2DFFE0` | `fx_spray_carve` | read | Carve and skid spray; non-landing bursts. |
+| `0x2E0C10` | `fx_spray_powder_plume` | read | Emitter 0. |
+| `0x2DFBB0` | `fx_spray_dust` | read | Emitter 3. |
+| `0x2E0E48` | `fx_spray_breath` | read | Emitter 4. |
+| `0x2E12C0` | `fx_spray_landing_puffs` | read | Landing puffs (emitters 5, 6), camera splashes, body-snow timer. |
+| `0x2E17A8` | `fx_spray_side_curtain` | read | Side curtain (emitter 7). |
+| `0x2E1C98` | `fx_spray_board_clumps` | read | Emitter 8. |
+| `0x2E1F88` | `fx_spray_body_snow` | read | Emitter 9. |
+| `0x2E2108` | `fx_spray_request_puff` | read | A puff request (also from `0x111AA0`). |
+| `0x2E21F8` | `fx_spray_draw` | read | The rings. |
+| `0x2F0BB0`, `0x2F0E70` | `fx_punch_glow_init`, — | skim | Init, reset. |
+| `0x2F0E78` | `fx_punch_glow_step` | read | Sparkles at the fist. |
+| `0x2F1238` | `fx_punch_glow_draw` | skim | Draws them. |
+| `0x2F5F60` | `fx_cheat_init` | skim | Init. |
+| `0x2F6240` | `fx_cheat_step` | read | The code's effect on the rider. |
+| `0x2F6638` | `fx_cheat_read_code` | read | The sequence. |
+| `0x2F67F0` | `fx_cheat_report_action` | read | An action (0 boost press, 1 rail jump, 2 jump to target) to bits 0x10, 0x20, 0x40. |
+| `0x2F6850`, `0x2F6860`, `0x2F6218` | — | read | Clear, read the action bits; clear the state. |
+| `0x2F6780`, `0x2F67B8` | — | read | Save, restore the state through a stream. |
+| `0x2F6630`, `0x2F6210` | — | read | Empty. |
+| `0x2F1730` | `fx_attached_emitters_step` | read | Phase 12: each attached emitter. |
+| `0x2F1578` | `fx_attached_emitters_new` | skim | From `rider_construct`. |
+| `0x2F1600`, `0x2F14F8`, `0x2F1538`, `0x2F15B8`, `0x2F1668` | — | skim | The emitter types (`AttachedEmitterTypeData`), their load and free. |
+| `0x2F1490`, `0x2F14D0` | — | skim | A dynamic emitter's construct and destroy. |
+| `0x2F1E58` | `fx_attached_emitter_add` | skim | Adds one (`cAttachedDynamicEmitter`). |
+| `0x2F1F40`, `0x2F1DB0`, `0x2F1FF0` | — | skim | Remove one; draw them; the bones by name. |
+| `0x2F1718`, `0x2F1728` | — | skim | Small accessors. |
+| `0x2ECCA0` | `fx_outfit_emitters_step` | read | Phase 12: sync when dirty. |
+| `0x2EC9E0` | `fx_outfit_emitters_sync` | read | The outfit's parts to attached emitters. |
+| `0x2EC8E8`, `0x2EC950` | — | skim | Find or add one. |
+| `0x2EC708`, `0x2EC790`, `0x2EC6F8`, `0x2EC818`, `0x2EC850` | — | skim | The outfit-emitter object: init (rider, front end), clear, destroy. |
+| `0x2DCAC8`, `0x2DEEF0`, `0x2E34F8`, `0x2E61E8`, `0x2E8118`, `0x2EA988`, `0x2EF258`, `0x2F0D10`, `0x2F60B0` | — | skim | The effects' destructors. |
+| `0x2F77E0`–`0x2F78D0` (7) | — | skim | Thunks to the effects' resets. |
+| `0x2ECD70` | `fx_views_init` | read | The eight view records' queries and colours. |
+| `0x2ECCC8` | — | skim | Frees them (GameModule's leave). |
+| `0x2ED1B8` | `fx_view_step` | read | Phase 9: queries, location, shade, ground colour, light set. |
+| `0x2ED848` | `fx_patch_colour_sample` | partly read | Samples a terrain patch's colour at (u, v) (also from `slide_precompute`). |
+| `0x2ED060`, `0x2ECEF8`, `0x2EDC28` | — | skim | The ground colour from the air, from the ground; a colour's brightness. |
+| `0x2EDCE0`, `0x2EDCF8`, `0x2EDD38` | — | skim | Light-set lookups (light manager `0x5041F8`). |
+| `0x2EE020`–`0x2EE0B8` (5) | — | skim | The lighting entry sets. |
+| `0x2EDD98`–`0x2EF000` (≈60) | — | read | The setting getters (table above). |
+| `0x2EE418` | `fx_view_temperature` | read | Weather value 5 (the breath's T; the name is a guess). |
+| `0x2EF090`, `0x2EF0A0` | — | read | Set gp+0xA84 (and gp+0x136C); a light-set name override (gp+0x2540, gp+0xA8C); from script code. |
+| `0x2EFDC8` | `vfx_view_settings_apply` | read | A view's settings to globals and the renderer. |
+| `0x2E5648` | `snowfall_new` | read | The boxes. |
+| `0x2E5AC8` | `snowfall_tick` | read | The weather block per view; each box. |
+| `0x2E4AB0` | `snowbox_init` | read | A box. |
+| `0x2E4C78` | `snowbox_update` | read | Count, colour, gusts, fall, wrap. |
+| `0x2E5D30` | `snowfall_draw` | read | Follow the camera; draw each box. |
+| `0x2E5158`, `0x2E5300` | — | skim | A box's camera follow; its draw. |
+| `0x2E5A40`, `0x2E5FF0`, `0x2E4C38`, `0x2E4C50`, `0x2F4058` | — | skim | Destroy; small box accessors; the camera's weather hand-off. |
+| `0x2F3278` | `splash_new` | read | 30 small, 30 big drops. |
+| `0x2F3708` | `splash_tick` | read | Camera speed, spawn, update, drip. |
+| `0x2F3538` | `splash_spawn` | read | Pending drops onto the screen. |
+| `0x2F3E40`, `0x2F3F88` | `splash_request`, `splash_request_view` | read | An impact near the camera. |
+| `0x2F3ED0` | `splash_clear_view` | read | A camera cut. |
+| `0x2F3340`, `0x2F3368`, `0x2F34D0`, `0x2F36F0`, `0x2F3B50` | — | skim | Destroy; a cluster; a big drop; reset; draw. |
+| `0x2F22B0`–`0x2F3140` (8) | — | skim | The small and big drops: init, start, update, draw. |
+| `0x2EC108` | `lensfx_new` | read | The object. |
+| `0x2EC140`, `0x2EC178` | — | skim | Constructor, destructor. |
+| `0x2E2B40` | `lensfx_base_construct` | read | Glow queues, sun objects, the after-frame callback. |
+| `0x2EC1A0` | `lensfx_visibility` | read | The Z-buffer read-back test. |
+| `0x2E2E58` | `lensfx_after_frame` | read | Visibility for the sun and each glow. |
+| `0x2E2E38` | — | skim | The callback's thunk. |
+| `0x2E32A0`, `0x2E3390` | — | read | Begin (push an additive state), end (pop); not Ghidra functions. |
+| `0x2E2CC0`, `0x2E2CD0`, `0x2E2D20` | — | skim | Queue the type-8 objects. |
+| `0x2E2DF8` | `lensfx_objects_end` | read | Per view: update, draw. |
+| `0x2E3060` | `lensfx_view_update` | read | Viewport, camera; the sun; each glow. |
+| `0x2E31A0` | `lensfx_view_draw` | read | Glows, then the sun. |
+| `0x2E2828` | `lensfx_glow_update` | read | Project, test rectangle, depth. |
+| `0x2E2590` | `lensfx_glow_draw` | read | The halo sprite. |
+| `0x2E2588`, `0x2E2D88`, `0x2E2510` | — | skim | Empty init; destroy; a streaming hook (`0x3ACD80`). |
+| `0x2F40A8` | — | skim | A sun object: init, flares. |
+| `0x2F4108` | `sun_flares_init` | read | The nine flare elements. |
+| `0x2F4AE0` | `sun_update` | read | Direction, placement, test rectangle. |
+| `0x2F4730` | `sun_draw` | read | The sun sprite. |
+| `0x2F43B8` | `sun_draw_flares` | read | The flares. |
+| `0x2E3F50` | `transition_new` | read | The screen transition. |
+| `0x2E4098` | `transition_start` | read | In, hold, out, wipes, capture. |
+| `0x2E43F0` | `transition_tick` | read | The clock; capture. |
+| `0x2E4510` | `transition_draw` | read | Alpha, the quad, the WorldPainter snap. |
+| `0x2E42A0`, `0x2E41F0`, `0x2E4218`, `0x2E4268`, `0x2E4360`, `0x2E43A0`, `0x2E48C0`, `0x2E4988`, `0x2E3FF8` | — | skim | Stop; start variants; small setters; the data-driven start and stop; destroy. |
+| `0x2E4A10` | `transition_slot_alloc` | read | Takes one of the four wipe slots. |
+| `0x2E49B8`, `0x2E49D8`, `0x2E4A58`, `0x2E4A98` | — | read | Capture pending; clear the slots; free one; the base wipe. |
+| `0x2EB618`–`0x2EBD88` (9) | — | skim | The wipe kinds and their drawing. |
+| `0x2EA398` | `cutscene_trans_new` | read | `cCutSceneTransitionMan`'s constructor. |
+| `0x2EA628` | `cutscene_trans_tick` | read | Eases the screen window. |
+| `0x2EA750` | `cutscene_trans_targets` | read | Current and target windows. |
+| `0x2EA3E0` | `cutscene_trans_start_out` | read | Start back, keeping progress. |
+| `0x2EA4A8`, `0x2EA548`, `0x2EA588`, `0x2EA5E0` | — | skim | Start in; stop; restart; pause. |
+| `0x2F0238`, `0x2F0270` | `vfx_man_new`, `vfx_man_construct` | read | The manager and its seventeen toggles. |
+| `0x2EFCC0` | `vfx_man_base_init` | read | Base; effect textures for the renderer. |
+| `0x2F07C0`, `0x2F09F8` | `vfx_man_tick`, `vfx_man_draw` | read | Toggles; the view settings. |
+| `0x2F0548` | — | skim | Destructor. |
+| `0x2F00B8`, `0x2F00F0` | `aivfx_man_new`, `aivfx_man_construct` | read | `AIVisualEffectsMan` and its `Avalanche` object. |
+| `0x2F0090`, `0x2F0160`, `0x2F01D8`, `0x2F0208` | — | skim | Base; destroy; tick and draw (the slides). |
+| `0x2F7B98`–`0x2F8008` (≈25) | — | skim | The toggles' destructors and the slides object's. |
+| `0x2F7948`, `0x2F7950`, `0x2F7958` | — | read | Empty methods. |
+| `0x2F7908`, `0x2F7918`, `0x2F7960` | — | skim | A race-state test; a destructor; the slides object's reset. |
+| `0x2F4EA8` | `rtl_new` | read | Overlap lists and a lighting query. |
+| `0x2F4FC0` | `rtl_overlap_list_init` | read | Lists and records. |
+| `0x2F5128` | `rtl_instance_lights` | read | An instance's light set. |
+| `0x2F5890` | `rtl_pick_lights` | read | The n strongest lights. |
+| `0x2F5A58` | — | partly read | A light's strength at a point. |
+| `0x2F4E70`, `0x2F4F58`, `0x2F50D8`, `0x2F56C0`, `0x2F56F8`, `0x2F5798`, `0x2F5818`, `0x2F5E90` | — | skim | Renderer hook; free; clear on unload; LRU record; overlap box; add lights; distance. |
+| `0x2F68B0` | — | partly read | The area's static initialiser: WorldPainter defaults and type words (its own copies), anger colours, the beam's rate, 64 slide dust emitters (`0x370FF8`). |
+| `0x2F6870` | — | skim | A varargs stub. |
+| `0x2DC4D8` | — | skim | Draws the type-7 effects manager's list (`0x2DBCC0`, [render.md](render.md)) as GS strips. |
