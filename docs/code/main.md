@@ -33,23 +33,24 @@ The base class (`0x3169F8`, vtable `0x48D558`, abstract: its `+0x1C`–`+0x3C` a
 | `+0x24`, `+0x28` | the step per interrupt (1.0), its accumulator |
 | `+0x2C`, `+0x30` | ticks per drawn frame, smoothed; the smoothing (0.9, gp−0x2F04) |
 | `+0x34` | the draw policy: 0 draw after a frame with a tick, 1 only after two (the GameModule sets it, below) |
-| `+0x38` | the switch's fade (`0x317258`, `0x3172C8`, `0x317328`) |
+| `+0x38` | the load's progress (its first float the percentage, 0–100; `0x317258`, `0x3172C8`, `0x317328`; [gameflow.md](gameflow.md)) |
 | `+0x58` | the switch phase: 0 running, 1 loading the next mode, 2 switching, 3 quitting |
 | `+0x5C` | the vtable |
-| `+0x60` | which front end to build (1: the full one) |
+| `+0x60` | which front end to build (1: the full one; set by `-realfe`) |
 | `+0x7C`, `+0x80`, `+0x84` | the FEModule (full, small), the GameModule |
-| `+0xA8`, `+0xAC` | the two players' input maps (`InputPad`, 0x2A4 bytes) |
+| `+0xA8`, `+0xAC` | the two players' button states (`InputPad`, 0x2A4 bytes) |
+| `+0xB0`, `+0xB4` | the two players' inputs; `+0xB8`, `+0xBC` their compiled input maps ([system.md](system.md)) |
 
 **`game_run`** (`0x316A88`): stores the platform and the rate (60), calls the platform's `+0x14` (`exec_start`) with it, then init (`+0x1C`, with argc and argv: the pad cache, the graphics manager, the input maps, the first mode). A boot loop runs until the platform's `+0x54` reports ready: the VU0 context back (`+0x5C`), a yield (`0x3E5510`), the VU0 context saved (`+0x64`), the frame wait (`+0x24`). Then the next mode becomes current and enters (its `+0x2C`), and `main_loop` runs. After it, shutdown (`+0x24`), the platform's `+0x1C`, and the platform destroyed.
 
 **`main_loop`** (`0x316C28`) starts with the manager's reset (`+0x2C`: the samples waiting dropped). Each pass:
 1. The VU0 context, a yield, the context saved.
-2. The switch, by phase. In phase 0 with a next mode set: the fade starts (10.0), the platform loads the next mode (`+0x4C`), and the phase moves to 1. In phase 1, once the platform's `+0x54` says the load is done, the phase moves to 2. In phase 2, once the current mode's `+0x24` lets it go: it leaves (`+0x1C`) and is destroyed, the next becomes current and enters (`+0x2C`), the manager resets, and the phase returns to 0. Phase 3 leaves and destroys the mode, then returns.
+2. The switch, by phase. In phase 0 with a next mode set: the load's progress starts (10.0), the platform loads the next mode (`+0x4C`), and the phase moves to 1. In phase 1, once the platform's `+0x54` says the load is done, the phase moves to 2. In phase 2, once the current mode's `+0x24` lets it go: it leaves (`+0x1C`) and is destroyed, the next becomes current and enters (`+0x2C`), the manager resets, and the phase returns to 0. Phase 3 leaves and destroys the mode, then returns.
 3. **The ticks:** while the manager's `+0x34` says a sample waits, it counts the tick. Past 12 in one frame, it resets (dropping the rest) and stops. Otherwise `+0x1C` gains one and the current mode's `+0x34` runs: **the mode's tick**.
 4. **The draw** (the mode's `+0x3C`), by the policy: policy 0 draws after one tick or more, policy 1 after two or more. When it draws, the frame's tick count feeds the smoothed rate.
 5. The frame wait (the platform's `+0x24`, `exec_wait_frame` `0x31A520`: a semaphore, then the VU0 context).
 
-**The tick test** (`game_tick_due`, `0x227EE0`): with the pad cache and a sample taken, it runs the network's step (`0x2554F8`, online), the replay's (`0x266610`, playing back), and maps both pads' inputs for the tick (`0x320D60` on the input maps, from `0x326768` and `0x326790`).
+**The tick test** (`game_tick_due`, `0x227EE0`): with the pad cache and a sample taken, it runs the network's step (`0x2554F8`, online), the replay's (`0x266610`, playing back), and maps both pads' inputs for the tick (`0x320D60` on the button states, from `0x326768` and `0x326790`). The pad cache asks for four devices but gets at most two ([system.md](system.md)).
 
 ## The modes
 
@@ -73,7 +74,7 @@ So the game runs PreStartScreen, InitLoadScreen, StartScreen, then the front end
 
 ## The GameModule
 
-Its vtable: `+0x0C` destroy `0x243710`, `+0x14` load `0x22EBB8`, `+0x1C` leave `0x22FA88`, `+0x24` may leave `0x230E88`, `+0x2C` enter `0x230040`, `+0x34` tick `0x2306A8`, `+0x3C` draw `0x22AFF8`, `+0x44` `0x231338`, `+0x4C` `0x2314C0`. Its constructor builds a dozen embedded state objects (vtables `0x47CBB8`–`0x47D0E0`, ids 3–11), not yet read.
+Its vtable: `+0x0C` destroy `0x243710`, `+0x14` load `0x22EBB8`, `+0x1C` leave `0x22FA88`, `+0x24` may leave `0x230E88`, `+0x2C` enter `0x230040`, `+0x34` tick `0x2306A8`, `+0x3C` draw `0x22AFF8`, `+0x44` `0x231338`, `+0x4C` `0x2314C0`. Its constructor builds the race's states: sixteen, numbered 1–16 (the numbers in the constructor are each state's next state); Quick Play runs the load, 10, 1, 2, 3 (the countdown), 4 (racing), 5, 7 and 14 ([gameflow.md](gameflow.md)).
 
 **Its tick** (`gamemodule_tick`, `0x2306A8`), in order, as read; most callees are not followed yet:
 1. **The draw policy.** With two players or more it is 1 (draw every second tick). With one, it is 1 when the measured load (`0x2EE128(6)`) exceeds `0x49D8B4`.

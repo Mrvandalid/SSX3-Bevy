@@ -2,7 +2,7 @@
 
 A catalogue of what the executable does, read in Ghidra (PLAN.md §5): one entry per function read, in our own words, with its address and the name we gave it in the Ghidra project. The port transcribes from these notes, not from decompiler output.
 
-**Scale:** the EE's code is `.text` (`0x100000`–`0x42DC20`) and 34 small C++ sections up to `0x42E190` (`.gnu.linkonce.t.*`, the RCMP movie codec's, the only names in the file: there is no symbol table); `.vutext` (`0x42E190`–`0x43C970`) is VU microcode (`docs/formats/vu.md`), then `.data`, `.rodata` (`0x456500`), `.lit4`, `.sdata` (`0x4A0800`), `.sbss` and `.bss` (to `0x53E4DC`). `ssx3-extract code-map` finds 13,138 functions (below). gp = `0x4A2A70` (set in `entry` at `0x100008`). Allocation tags (the string passed to the allocator `0x317A98`) name many objects: `RiderModel`, `RiderAnim`, `AirPredictor`, `LoadList`, `RiderSphereTree`.
+**Scale:** the EE's code is `.text` (`0x100000`–`0x42DC20`) and 34 small C++ sections up to `0x42E190` (`.gnu.linkonce.t.*`, the RCMP movie codec's, the only names in the file: there is no symbol table); `.vutext` (`0x42E190`–`0x43C970`) is VU microcode (`docs/formats/vu.md`), then `.data`, `.rodata` (`0x456500`), `.lit4`, `.sdata` (`0x4A0800`), `.sbss` and `.bss` (to `0x53E4DC`). `ssx3-extract code-map` finds 13,138 functions (below). gp = `0x4A2A70` (set in `entry` at `0x100008`). Allocation tags (the string passed to the allocator `0x317A98`; the retail allocator ignores it) name many objects: `RiderModel`, `RiderAnim`, `AirPredictor`, `LoadList`, `RiderSphereTree`.
 
 **Method** (PLAN.md §4): every function gets an area (below); the game's are read top down from where the frame calls them, each recorded here when read, even when it turns out to be unrelated, so nothing is read twice. Library code gets one line per family once identified.
 
@@ -12,6 +12,7 @@ A catalogue of what the executable does, read in Ghidra (PLAN.md §5): one entry
 - [effects.md](effects.md): visual effects: each rider's eleven (wake, sparks, track, ribbons, glow, spray…), falling snow and weather, the sun, flares and glow, screen fades and lens splashes, and how the WorldPainter feeds them.
 - [frontend-online.md](frontend-online.md): the front end's second half: online play (its flow only), the online leaderboards, the reward gallery and trophy rooms, the keyboard and popups, the memory-card dialogs, screen position.
 - [loading.md](loading.md): the world's streaming (locations on request, texture pages by distance, the paced reader, block memory), the script data and the NIS cinematics, the movies.
+- [gameflow.md](gameflow.md): game flow, saves and the Luno VM's set-up: the race's sixteen states, the start and the finish, pausing, the memory card and the saves' layout, the native table.
 - [main.md](main.md): the program's top: start-up, the 60 Hz tick, the main loop, the modes, the GameModule's tick, the riders' tick.
 - [anim.md](anim.md): the animation system (controllers, layers, blending, the anim database).
 - [rider.md](rider.md): the rider object: setup, per-frame update, pose, IK.
@@ -29,6 +30,7 @@ A catalogue of what the executable does, read in Ghidra (PLAN.md §5): one entry
 - [backend.md](backend.md): the back end: race set-up, player slots, characters and stats, the character save, results and medals, money, the career's paths, milestones and rewards.
 - [worldpainter.md](worldpainter.md): the world triggers (sound volumes by place, impact sounds) and the WorldPainter (settings painted on the map: music, mix, ambience, camera, fog, sky, weather…).
 - [ui.md](ui.md): the UI engine, its states and screens; the HUD (its 169 layout records, flags, update and draw, trick messages); the in-race overlays (pause menus, dialogs, what pausing allows).
+- [system.md](system.md): input (the pad, the input maps and their bytecode), the paths and their queries, random numbers (`rand` exactly), memory, MD5, the splines.
 - [world.md](world.md): world objects (their types, modifier blocks).
 - [sound.md](sound.md): the sound object, starting sounds, the 3D update, the riders' board loops and one-shots; the audio system's tick, volume categories and the duck, music (the playlist, PATH cues, big air), speech (the DJ, rider lines, the announcer) and the crowd.
 - [scripts.md](scripts.md): the world scripts (Luno VM, the kind-16 blocks, events and activation, the natives) and model object animation.
@@ -62,9 +64,9 @@ The executable is linked a module at a time, so subsystems lie in runs of addres
 | `0x2F8000`–`0x30C000` | scripts | the script natives and runtime: tasks, tables, processes ([scripts.md](scripts.md)) |
 | `0x30C000`–`0x317000` | models-anim | models and variants, animation channels and sequences, morphs ([anim.md](anim.md)) |
 | `0x317000`–`0x31C000` | system | memory (the allocator `0x317A98`), random numbers (`rand`, `0x317538`), module loading |
-| `0x31C000`–`0x320000` | splines | cubic splines (`cCSICubicSpline`) |
-| `0x320000`–`0x328000` | input-config | the input map and its parser (`DATA/CONFIG/INPUT.MAP`), a text parser |
-| `0x328000`–`0x340E30` | collision | sphere trees, the world's segment and sphere queries ([physics.md](physics.md), [world.md](world.md)) |
+| `0x31C000`–`0x320000` | splines | MD5, the cubic splines (`cCSICubicSpline`, `0x31D070`–`0x31DCA0`) and the heap ([system.md](system.md)) |
+| `0x320000`–`0x3272D8` | input-config | the input map and its parser (`DATA/CONFIG/INPUT.MAP`), a text parser |
+| `0x3272D8`–`0x340E30` | collision | sphere trees, the world's segment and sphere queries ([physics.md](physics.md), [world.md](world.md)) |
 | `0x340E30`–`0x3618F8` | script-objects | the script objects: DeadNode, flex bridges, rails, fences, modifiers ([scripts.md](scripts.md)) |
 | `0x3618F8`–`0x380000` | render | textures, matrices, emitters, the graphics manager, VIF buffers, grid meshes |
 | `0x380000`–`0x396C88` | render-world | the terrain's grid meshes and Bézier patches (`PS2BezierMan`, `irr.dat`), lights, fonts |

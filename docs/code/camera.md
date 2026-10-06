@@ -114,7 +114,7 @@ The kinds (`cam_script_base_new`, `0x169488`; vtable `0x45C4D8`; the look-at `+0
 - Subject (`cam_scriptsubject_compute`, `0x16A580`): the eye a point in the object's frame, the look-at a rider (by a byte id through `0x279C40`, else the race's first rider) offset along its forward and up by the data's numbers × the model's scale.
 - Algorithmic (`cam_scriptalgo_compute`, `0x16B1F0`): not read.
 
-Each adds **a jitter** of the data's strength (`cam_jitter_init`, `0x160060`, and the rest to `0x160460`): every 0.05 s new random targets in [−1, 1) (`rand`, `0x317518`) for side, up and roll; the offset is (t / 0.05) × (new − old) × 10 × the strength in cm along the view's side and up, and × 0.00785 rad of roll. The old target isn't added back, so the offset is a sawtooth that snaps to 0 every 0.05 s, not a blend.
+Each adds **a jitter** of the data's strength (`cam_jitter_init`, `0x160060`, and the rest to `0x160460`): every 0.05 s new random targets in [−1, 1) (`rand_clock`, `0x317518`: seeded from the clock, not the game's `rand`, so not reproducible; [system.md](system.md)) for side, up and roll; the offset is (t / 0.05) × (new − old) × 10 × the strength in cm along the view's side and up, and × 0.00785 rad of roll. The old target isn't added back, so the offset is a sawtooth that snaps to 0 every 0.05 s, not a blend.
 
 ## The players' cameras
 
