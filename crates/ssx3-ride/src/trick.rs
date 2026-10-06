@@ -474,6 +474,10 @@ pub struct Tricks {
     /// The last ten tricks landed, for the repeat penalty.
     history: std::collections::VecDeque<Descriptor>,
     pub score: u32,
+    /// The points of sequences cut short by a reset (`trick+0x1A4`,
+    /// `trick_reset_to_path`): banked here, not in the score, and read
+    /// nowhere found.
+    pub reset_banked: u32,
     /// 0 to 1.
     pub meter: f32,
     pub last: Option<Landing>,
@@ -1372,7 +1376,7 @@ impl Tricks {
     /// the combo end unpaid, and the meter loses a tenth of itself (seven
     /// tenths for a reset by request, kind 0).
     pub fn reset_to_path(&mut self, kind: u8) {
-        self.score += points_of(self.acc);
+        self.reset_banked += points_of(self.acc);
         (self.acc, self.bonus) = (0.0, 0);
         self.combo = (0, 0);
         self.combo_timer = -1.0;
