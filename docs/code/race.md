@@ -11,7 +11,7 @@ How a race ends and is scored, and how an event's heats follow one another. The 
 
 Every rider's `Rider+0x100` is set to 1 when it restarts (`rider_restart`, `0x11D390`); only the human player's is changed by the results, so the AI riders' stays 1 and their finish reaction is the cheer (kind 1). (An earlier reading had the AI riders' at 0; the port makes them shrug.)
 
-`0x23B7A0` is a race kind where only first place counts (`+0x100` = 1 for a win with no DNF), `0x23ACD8` another (not read). The score events: `0x239108` (heats ranked by the run score `trick+0x198`, banked when the rider finishes; summed across heats 1 and 2; the first three go through as above) and `0x23BC90`; a rider still on the course is projected (`rider_projected_score`, `0x122E50`): (score + 1) + max(0, distance left − 1,000) × (score + 1) / max(distance covered, 1).
+`0x23B7A0` is a race kind where only first place counts (`+0x100` = 1 for a win with no DNF), `0x23ACD8` the time race's (below). The score events: `0x239108` (heats ranked by the run score `trick+0x198`, banked when the rider finishes; summed across heats 1 and 2; the first three go through as above) and `0x23BC90`; a rider still on the course is projected (`rider_projected_score`, `0x122E50`): (score + 1) + max(0, distance left − 1,000) × (score + 1) / max(distance covered, 1).
 
 ## The riders' manager
 
@@ -56,7 +56,8 @@ The race object (`ctx+0xC`) is the riders' manager built by the GameModule (`rid
 | `0x23A638` | `race_results` | read | Heats. Above. |
 | `0x23B7A0` | `race_results_win` | skim | First place only. |
 | `0x239108` | `score_results` | read | Score heats. Above. |
-| `0x23ACD8`, `0x23BC90` | — | to read | Other event kinds' results. |
+| `0x23ACD8` | `race_result_time` | read | A time race's result for rider k (its slot `race+0x28` + 4k): unless the race is over and the rider's controller (`+0x6C0` vtable `+0x4C`) says otherwise, its finish time (`Rider+0x478`), or 360,000 ticks with the DNF flag `+0x480`, into the results (`0x536040`; the DNF marks `0x5360A8`). Once the race is over (`race_over`): every rider still racing (`+0x470` < 0) but k gets its projected time (`rider_projected_time`), the results are ranked (`0x238AD0(GameModeMan, 10)`), rider k placed past third (`0x536130[k]` > 2) has its cheer flag `+0x100` cleared, and the GameModeMan's `+0x9C` is set. |
+| `0x23BC90` | `race_result_score` | read | A score event's result for rider k: unless DNF, its run score (`trick+0x198`, from the trick object `Rider+0x790`'s block `+0xFC`–`+0x1A4`), else 0 and the DNF mark. Once the race is over: the back end's interface 0; in mode 2 (`0x535611`: two players) ranked (`0x238A48(GameModeMan, 2)`) and the loser's cheer flag cleared; else every rider still racing gets its projected score (`rider_projected_score`), the ranking, and the player (the first used slot) cheers (`+0x100` = 1) and goes through (`GameModeMan+0x84` = 1, `+0x74` takes `+0x70`, `+0x70` cleared) only with first place and no DNF; else its cheer flag is cleared. |
 | `0x238AD0`, `0x238A48` | — | skim | Rank the times (for 10 riders) and the scores. |
 | `0x1286A0`, `0x1287B8` | `riders_new`, `riders_delete` | read | The manager (*The riders' manager*): its state objects and vtable, the FocusMan and the DangerMan; deleting clears the riders first. |
 | `0x128818` | `riders_reset` | read | Above. |

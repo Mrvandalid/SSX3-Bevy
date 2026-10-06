@@ -82,17 +82,15 @@ The executable is linked a module at a time, so subsystems lie in runs of addres
 
 ## Coverage
 
-`code-map` on 2026-10-06 (regenerate it after reading; the full list with the most-called unread functions is `extracted/code-map.md`): 571 cited in the port's sources.
+`code-map` on 2026-10-06, after four rounds of reading (regenerate it after reading; the full list is `extracted/code-map.md`): **every game function has a row**; what is left is library code (EA's platform code apart from PATH, Sony's libraries, the C and C++ runtime), 30 library functions only mentioned, and 8 partly read. 571 cited in the port's sources.
 
 | Status | Functions |
 |---|---|
 | library | 1890 |
-| mentioned | 62 |
+| mentioned | 30 |
 | partly read | 8 |
-| read | 3750 |
-| skim | 7114 |
-| to read | 2 |
-| unread | 312 |
+| read | 3814 |
+| skim | 7396 |
 
 | Area | From | Functions | Read or skimmed | Mentioned |
 |---|---|---|---|---|
@@ -103,7 +101,7 @@ The executable is linked a module at a time, so subsystems lie in runs of addres
 | ui-screens | `0x180010` | 2055 | 2053 | 0 |
 | ui-screens2 | `0x200260` | 203 | 203 | 0 |
 | luno | `0x220108` | 167 | 167 | 0 |
-| gameflow | `0x22c068` | 268 | 266 | 0 |
+| gameflow | `0x22c068` | 268 | 268 | 0 |
 | saves | `0x23c1b0` | 254 | 252 | 0 |
 | debug | `0x248338` | 91 | 91 | 0 |
 | heap-video | `0x251098` | 68 | 68 | 0 |
@@ -111,7 +109,7 @@ The executable is linked a module at a time, so subsystems lie in runs of addres
 | paths-input | `0x268030` | 231 | 231 | 0 |
 | data | `0x270020` | 552 | 552 | 0 |
 | audio | `0x2848d8` | 746 | 746 | 0 |
-| worldpainter | `0x2b40b0` | 525 | 522 | 0 |
+| worldpainter | `0x2b40b0` | 525 | 525 | 0 |
 | tools | `0x2c8070` | 171 | 171 | 0 |
 | slides | `0x2d00f8` | 177 | 177 | 0 |
 | effects | `0x2dc4d8` | 328 | 324 | 0 |
@@ -122,9 +120,9 @@ The executable is linked a module at a time, so subsystems lie in runs of addres
 | input-config | `0x320000` | 96 | 96 | 0 |
 | collision | `0x3272d8` | 149 | 149 | 0 |
 | script-objects | `0x340e30` | 789 | 789 | 0 |
-| render | `0x3618f8` | 264 | 79 | 16 |
-| render-world | `0x380058` | 306 | 155 | 16 |
-| ui | `0x396c88` | 244 | 239 | 0 |
+| render | `0x3618f8` | 264 | 264 | 0 |
+| render-world | `0x380058` | 306 | 306 | 0 |
+| ui | `0x396c88` | 244 | 244 | 0 |
 | streaming | `0x3a42f8` | 325 | 325 | 0 |
 | movies | `0x3b0048` | 87 | 87 | 0 |
 | library: EA sound | `0x3b4090` | 183 | 183 | 0 |

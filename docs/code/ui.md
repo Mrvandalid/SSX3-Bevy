@@ -309,6 +309,10 @@ By the closing overlay's id and the choice its menu left (gp−0x9F0): the pre-r
 
 | Address | Name | Status | What it does |
 |---|---|---|---|
+| `0x397498` | `uilist_destroy_all` | read | Destroys every element of a list (vtable `+0x0C` with 3), then `uilist_reset`. |
+| `0x397510` | `uilist_count` | read | The number of elements. |
+| `0x397548`, `0x3975B8` | `uilist_dispatch_14`, `uilist_dispatch_1c` | read | Calls each element's vtable `+0x14` (or `+0x1C`) with the argument until one returns non-zero; returns that. |
+| `0x397628` | — | read | An ASCII string widened to 16-bit characters. |
 | `0x397658` | `ui_engine_new` | read | The engine's fields. |
 | `0x397790` | `ui_engine_load` | read | `<name>.lui` whole; its anims and textures. |
 | `0x397C88` | `ui_textures_load` | read | `<name>_1.ssh` uploaded; the texture records. |

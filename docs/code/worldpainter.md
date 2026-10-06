@@ -240,6 +240,8 @@ A debug view (`0x2BB3E0` → `0x2BB408`, from `0x38F350`) draws the current loca
 | `0x2C0780`, `0x2C0130`, `0x2C03E8` | `wp_query_new`, `wp_query_init`, `wp_query_delete` | read | A query and its setting object; unlinking. |
 | `0x2C04A0` | `wp_query_at` | read | The query (above). |
 | `0x2C0738`, `0x2BACB8` | `wp_layer_record`, `wp_layer_find` | read | A layer's record under (x, y). |
+| `0x2BB920` | — | read | Returns its argument (a stub). |
+| `0x2C1F38`, `0x2C1F90` | — | read | A C string to 16-bit characters (each through `0x2C2060`), and back (`0x2C2158`). |
 | `0x2C1A00`, `0x2C14E8` | `wp_quadtree_find`, `wp_quadtree_link` | read | The quadtree's lookup; its node pointers. |
 | `0x2BAC30`, `0x2BB318`, `0x2BB298` | `wp_layer_link`, `wp_block_link`, `wp_block_attach` | read | A kind-15 block's offsets to pointers. |
 | `0x2BB070`, `0x2BB2D0` | `wp_load_location`, `wp_block_detach` | read | From the stream's block loader and unloader. |
