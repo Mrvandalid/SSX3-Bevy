@@ -8,7 +8,6 @@ Add an entry with any new stand-in, and delete it with the change that removes i
 
 | Area | The port | The game | What removes it |
 |---|---|---|---|
-| Touching down soon after leaving the ground | No loss | Velocity × 0.7 when the rider left the ground at most 40 ticks before, the loss shrinking 1% a tick to none at 70 (`0x13C7A8`, `docs/code/physics.md`) | Port it |
 | The rail catch after a rail | The catch range shrinks after a landing | It shrinks after coming off a rail (`0x13C5A0` is the rail's leave; `docs/code/rails.md`) | Move the rule to the rail's leave |
 | A stall's end | The rider drops from the spot at rest | A push off the spot; a Handspring keeps 0.7 × the velocity along the tangent (`0x139548`, `docs/code/stalls.md`) | Port the push |
 | Trick modifiers | Not scored | STALLED, OFF-AXIS, INVERTED, LATE SPIN and LATE FLIP score 500 points a second per unit, for human riders only (`0x117FE0`, `docs/code/tricks.md`) | Port them |

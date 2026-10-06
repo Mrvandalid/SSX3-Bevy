@@ -261,6 +261,12 @@ pub struct Board {
     /// `rider_hit_wall`, `docs/code/crash.md`).
     pub last_wall: Vec3,
     pub wall_count: f32,
+    /// Steps taken, and the step the board last left the ground by a jump
+    /// (physics mode 0; `ground_leave`, `0x13F410`, the machine's `+0x14`;
+    /// none, as after a fall, counts as 500 steps ago). Coming back to the
+    /// ground costs speed by how long it was away ([`Board::step`]).
+    pub ticks: u32,
+    pub left_ground: Option<u32>,
     /// A crash under way (state 8): the board tumbles until the rider is up.
     pub crash: Option<Crash>,
     jump_held: bool,
@@ -595,6 +601,8 @@ impl Board {
             human: false,
             last_wall: Vec3::ZERO,
             wall_count: 0.0,
+            ticks: 0,
+            left_ground: None,
             crash: None,
             balance: Smoothed::default(),
             grind_lean: Smoothed::default(),
@@ -936,8 +944,28 @@ impl Board {
         self.last_wall *= 0.98;
         self.wall_count *= 0.956;
         let stuck = self.wall_count > 4.5 && self.reset.is_none();
+        let before = self.physics_mode();
         let mut ev = self.step_states(input, world, t, dt);
         ev.respawn |= stuck;
+        // Leaving physics mode 0 notes the step (`ground_leave`); coming
+        // back to it (a landing, a grind's or a tumble's end) costs speed
+        // (`ground_enter`, `0x13C7A8`): the velocity × min(1, f), f = 0.7
+        // when away 40 steps or less, else 0.7 + 0.01 a step past 40
+        // (nothing lost from 70). A fall rather than a jump (off a lip, a
+        // rail's end, a reset's end: `rider_ollie(−1)`) marks the step −1,
+        // which `ground_leave` turns into 500 steps ago: only a jump's
+        // landing loses speed.
+        self.ticks += 1;
+        let after = self.physics_mode();
+        if ev.launched && !ev.jumped {
+            self.left_ground = None;
+        } else if before == crate::camera::Mode::Ground && after != crate::camera::Mode::Ground {
+            self.left_ground = Some(self.ticks);
+        }
+        if before != crate::camera::Mode::Ground && after == crate::camera::Mode::Ground {
+            let away = self.left_ground.map_or(500, |at| self.ticks - at);
+            self.vel *= ground_return_factor(away);
+        }
         if self.rail.is_some() || self.gate.is_some() || self.crash.is_some() || self.stall.is_some() || self.reset.is_some() {
             self.up = self.normal;
         }
@@ -2105,8 +2133,24 @@ pub fn character(name: &str) -> Option<usize> {
     })
 }
 
+/// What coming back to the ground keeps of the velocity after `away` steps
+/// off it (`ground_enter`, `0x13C7A8`; constants `0x49B97C`–`0x49B984`):
+/// 0.7 up to 40 steps, then 0.01 more a step, all of it from 70.
+pub fn ground_return_factor(away: u32) -> f32 {
+    if away <= 40 { 0.7 } else { (0.7 + 0.01 * (away - 40) as f32).min(1.0) }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn coming_back_to_the_ground_costs_speed() {
+        assert_eq!(super::ground_return_factor(1), 0.7);
+        assert_eq!(super::ground_return_factor(40), 0.7);
+        assert!((super::ground_return_factor(55) - 0.85).abs() < 1e-6);
+        assert_eq!(super::ground_return_factor(70), 1.0);
+        assert_eq!(super::ground_return_factor(500), 1.0);
+    }
+
     use super::*;
     use crate::collide::Builder;
     use crate::surface::{KMH, STAT};
