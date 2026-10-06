@@ -117,6 +117,11 @@ pub struct Ride {
     /// The autopilot's own random numbers: it isn't the game's, so it
     /// doesn't draw from the race's generator.
     pilot_rand: ssx3_ride::rand::Rand,
+    /// The screen transition your rider's reset starts (`transition_start`
+    /// from `state_reset_enter`): its clock (s), 1/60 a tick, and whether
+    /// your rider was resetting last tick.
+    transition: Option<f32>,
+    was_resetting: bool,
     log: Option<std::io::BufWriter<std::fs::File>>,
     /// The game's camera on you (`ssx3_ride::camera`), stepped with the
     /// race: its view and look-at one step ago and now (game space), the
@@ -273,6 +278,8 @@ pub fn setup(
         auto: args.auto,
         pilot,
         pilot_rand: ssx3_ride::rand::Rand::default(),
+        transition: None,
+        was_resetting: false,
         log,
         camera: None,
         triggers: w.camera_triggers.iter().find(|(l, _)| *l == location).map(|(_, t)| camera::Triggers::new(t, 2)).filter(|t| !t.is_empty()),
@@ -452,6 +459,18 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, scripts: Option<ResMut
         None => (input.0, input.1),
     };
     let ev = ride.race.step(&ride.world, &input, &tricks);
+    // Your rider's reset starts the screen's transition (state 9's entry,
+    // for a human player); its clock runs a tick at a time.
+    let resetting = ride.race.racers[0].board.reset.is_some();
+    if resetting && !ride.was_resetting {
+        ride.transition = Some(0.0);
+    } else if let Some(t) = ride.transition.as_mut() {
+        *t += 1.0 / 60.0;
+        if *t >= TRANSITION.0 + TRANSITION.1 + TRANSITION.2 {
+            ride.transition = None;
+        }
+    }
+    ride.was_resetting = resetting;
     if ev.started {
         fire(&mut scripts, &mut ride.race.rand, "StartgateOpen");
     }
@@ -686,12 +705,26 @@ fn clock(t: f32) -> String {
     format!("{}:{:05.2}", (t / 60.0) as u32, t % 60.0)
 }
 
-/// White over the screen while your rider resets, fullest as it is placed
-/// on the path half way through. The game's fade has its own times (0.5 s
-/// out, 0.5 s in) and blend, not read; this one follows the reset.
+/// The reset's transition (`state_reset_enter`, `0x12F230`, through
+/// `transition_start`): in over 0.5 s, held 0, out over 0.5 s (s).
+const TRANSITION: (f32, f32, f32) = (0.5, 0.0, 0.5);
+
+/// The screen transition's white quad (`transition_draw`, `0x2E4510`): its
+/// alpha t / in coming in, 1 through the hold, then 1 − (t − in − hold) /
+/// out going out. (The WorldPainter's snap at 0.93 has nothing to snap in
+/// the port yet.)
 fn fade(ride: Option<Res<Ride>>, mut fades: Query<&mut BackgroundColor, With<Fade>>) {
     let Some(ride) = ride else { return };
-    let a = ride.race.racers[0].board.reset.map_or(0.0, |r| 1.0 - (2.0 * r.progress - 1.0).abs());
+    let (fade_in, hold, fade_out) = TRANSITION;
+    let a = ride.transition.map_or(0.0, |t| {
+        if t < fade_in {
+            t / fade_in
+        } else if t < fade_in + hold {
+            1.0
+        } else {
+            (1.0 - (t - fade_in - hold) / fade_out).max(0.0)
+        }
+    });
     for mut c in &mut fades {
         c.0 = Color::srgba(1.0, 1.0, 1.0, a);
     }
