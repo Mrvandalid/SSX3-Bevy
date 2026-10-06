@@ -8,7 +8,6 @@ Add an entry with any new stand-in, and delete it with the change that removes i
 
 | Area | The port | The game | What removes it |
 |---|---|---|---|
-| The AI's path choice | The geometric score | The highest preference score: lanes, speed classes, crowding, the revenge target and noise (`ai_choose_path`, `0x10D410`; `docs/code/ai.md`) | Port the preference score |
 | Objects that move | The push treats every object as standing still | A moving object (its vtable `+0x74`) changes the rider's speed by √max(0, (c q)² − (1 − e) q) − c q, q = 1/(100/m + 1), without the push-out, and its touch handler (`+0x154`) may change the hit (`rider_instance_push`, `rider_instance_query`) | Read the objects' `+0x74` and `+0x154`, then port the moving branch |
 | A bump while pressing | No bump | `rider_bump` ends a board press (`press_end_pivot`, `docs/code/presses.md`) and wobbles | Port `press_end_pivot` |
 | AI riders' resets | Stuck (under 1.5 m/s for 3 s), lost (40 m off the race line for 2 s), stalled (under 10 m on in 10 s) and 10 s in the air reset an AI rider, and a reset at the same place moves it on along the race line (`race.rs`, `hop`) | Only `ai_wants_reset`, reset hulls and materials, scripts, crashes | The AI riding as the game's (Phase B). Without these the port's races fall apart today (2026-10-06: course 32, no finisher) |

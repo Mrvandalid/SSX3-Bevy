@@ -24,6 +24,8 @@ pub struct Rider {
     pub player: bool,
     pub punching: bool,
     pub down: bool,
+    /// The AI path it is on (`Rider+0xAB8`; the player's tracked too).
+    pub path: Option<usize>,
 }
 
 /// What the AI knows of the race around it: the riders by index (its own
@@ -39,6 +41,100 @@ pub struct Around<'a> {
     /// (`+0x2F0`): cruising it boosts with the meter at 0.9 or more.
     pub meter: f32,
     pub level_timer: bool,
+}
+
+/// `paths_near` (`0x26ACE0`, all paths, as `ai_choose_path` asks): first
+/// every path whose box holds `p`, in order, then the rest by their box's
+/// distance, nearest first (ties to the lower index); at most `max`.
+fn paths_near(paths: &[AiPath], p: Vec3, max: usize) -> Vec<usize> {
+    let mut inside: Vec<usize> = (0..paths.len()).filter(|&i| paths[i].box_distance(p) == 0.0).collect();
+    let mut rest: Vec<(f32, usize)> = (0..paths.len()).filter(|&i| paths[i].box_distance(p) > 0.0).map(|i| (paths[i].box_distance(p), i)).collect();
+    rest.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    inside.extend(rest.into_iter().map(|r| r.1));
+    inside.truncate(max);
+    inside
+}
+
+/// An AI rider's lane class (`ai_path_class`, `0x10C450`) by its grid slot
+/// and the heat (the event runner's `+0x00`; the port's race is heat 1):
+/// slots 1–2 class 1 in heats 1 and 2, else 2; slot 3 class 0 in heat 1,
+/// else 1; slot 4 class 0 in heats 1 and 2, else 1; others 0.
+fn lane_class(slot: u32, heat: u32) -> u32 {
+    match slot {
+        1 | 2 => if heat <= 2 { 1 } else { 2 },
+        3 => u32::from(heat != 1),
+        4 => u32::from(heat > 2),
+        _ => 0,
+    }
+}
+
+/// The lane weight (`ai_path_weight`, `0x10D870`): class 0 needs the
+/// path's lane flag b3, 1 b2, 2 b1, others (b3 = b2) = b1; then
+/// (4 − b3 − b2 − b1) × 33.3, and 0 for a path failing its lane.
+fn lane_weight(class: u32, flags: u32) -> f32 {
+    let (b3, b2, b1) = ((flags >> 3) & 1, (flags >> 2) & 1, (flags >> 1) & 1);
+    let ok = match class {
+        0 => b3 != 0,
+        1 => b2 != 0,
+        2 => b1 != 0,
+        _ => (b3 == b2) == (b1 != 0),
+    };
+    if ok { (4 - b3 - b2 - b1) as f32 * 33.333_333 } else { 0.0 }
+}
+
+/// What an AI rider's preference reads besides the path: its lane class,
+/// its speed, the probe 796 cm ahead, how many other AI riders are on the
+/// path, and whether it's the path its revenge target is on.
+struct Preference {
+    class: u32,
+    speed: f32,
+    probe: Vec3,
+    others: usize,
+    revenge: bool,
+}
+
+/// An AI rider's preference for a path (`ai_path_score`, `0x10D410`):
+/// 0 failing its lane or a special path (bit 0; allowed only to the slot-1
+/// rider in a final, which the port's race isn't), or by its speed class c
+/// (20, 40 … 120 km/h for 1–6, else 0) a kind-0 path when faster than it or
+/// a kind-3 path when slower; −1 with the probe more than 50 m off it (in x
+/// and y); 100 for the revenge target's path; else max(0, 100 − 1.6×10⁻⁵
+/// d²) / 4.4 + kind / 66 + the crowding (100 with no other AI rider on it,
+/// 25 with one, 0 with more) / 4.4 + the lane weight / 22. (Race modes 1, 5
+/// and 6 add a random 0–9; the port's race is mode 0.)
+fn path_score(path: &AiPath, p: &Preference) -> f32 {
+    let flags = path.flags;
+    let (c, k) = ((flags >> 7) & 7, (flags >> 4) & 7);
+    let w = lane_weight(p.class, flags);
+    if w <= 0.0 || flags & 1 != 0 {
+        return 0.0;
+    }
+    let limit = match c {
+        1 => 20.0,
+        2 => 40.0,
+        3 => 60.0,
+        4 => 80.0,
+        5 => 100.0,
+        6 => 120.0,
+        _ => 0.0,
+    };
+    let kmh = p.speed * 0.036;
+    if (k == 0 && kmh > limit) || (k == 3 && kmh < limit) {
+        return 0.0;
+    }
+    let d = path.flat_distance(p.probe);
+    if d > 5000.0 {
+        return -1.0;
+    }
+    if p.revenge {
+        return 100.0;
+    }
+    let crowd = match p.others {
+        0 => 100.0,
+        1 => 25.0,
+        _ => 0.0,
+    };
+    (100.0 - d * d * 1.6e-5).max(0.0) * 0.227_272_73 + k as f32 / 66.0 + crowd * 0.227_272_73 + w / 22.0
 }
 
 impl Around<'_> {
@@ -94,6 +190,14 @@ pub struct Event {
 pub struct AiPath {
     pub line: Line,
     pub events: Vec<Event>,
+    /// The flags word (`+0x38`, header item 100; 46 when missing): a speed
+    /// class (bits 7–9), a kind (bits 4–6), three lane flags (bits 3–1)
+    /// and a special flag (bit 0), which the AI's preference reads
+    /// ([`path_score`]).
+    pub flags: u32,
+    /// The bounding box (`+0x1C`, `+0x28`), by which the paths near a
+    /// point are found ([`paths_near`]).
+    pub bounds: (Vec3, Vec3),
 }
 
 impl AiPath {
@@ -106,7 +210,35 @@ impl AiPath {
             .iter()
             .map(|&(t, value, start, end)| Event { kind: EVENT_TYPES.iter().position(|&k| k == i64::from(t as i32)).unwrap_or(0) as u32, value, start, end })
             .collect();
-        Some(AiPath { line: Line::new(p.points.iter().map(|&q| Vec3::from(q)).collect()), events })
+        let flags = p.items.iter().find(|i| i.0 == 100).map_or(46, |i| i.1);
+        let bounds = (Vec3::from(p.bounds[0]), Vec3::from(p.bounds[1]));
+        Some(AiPath { line: Line::new(p.points.iter().map(|&q| Vec3::from(q)).collect()), events, flags, bounds })
+    }
+
+    /// A path standing for a line alone (no AI paths): the default flags,
+    /// the line's box.
+    pub fn of_line(line: Line) -> Self {
+        let bounds = line.points.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), &p| (lo.min(p), hi.max(p)));
+        AiPath { line, events: Vec::new(), flags: 46, bounds }
+    }
+
+    /// `path_box_distance` (`0x26A6D8`): the largest of the three axis
+    /// distances from `p` to the box, 0 inside.
+    fn box_distance(&self, p: Vec3) -> f32 {
+        let (lo, hi) = self.bounds;
+        (lo - p).max(p - hi).max(Vec3::ZERO).max_element()
+    }
+
+    /// The distance from `p` to the path in x and y (`path_project` with
+    /// `flat`: the nearest segment and the distance off it both in x and y).
+    fn flat_distance(&self, p: Vec3) -> f32 {
+        let q = p.truncate();
+        self.line.points.windows(2).map(|w| {
+            let (a, b) = (w[0].truncate(), w[1].truncate());
+            let ab = b - a;
+            let t = if ab.length_squared() > 0.0 { ((q - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
+            (a + ab * t).distance(q)
+        }).fold(f32::MAX, f32::min)
     }
 
     /// Events overlapping `[s0, s1]` (`0x26A7A8`).
@@ -131,6 +263,14 @@ pub struct Brain {
     /// The AI path followed (`Rider+0xAB8`), the distance along it now and
     /// last step, the nearest point, how far off it the rider is, and the target.
     pub path: usize,
+    /// Its grid slot (1–5 for the race's AI riders, which choose paths by
+    /// their preference; 0, the autopilot and the player's tracking, by
+    /// the geometric score), and what it last knew of the other riders'
+    /// paths: the other AI riders' and its revenge target's.
+    slot: u32,
+    others: Vec<usize>,
+    revenge_path: Option<usize>,
+    placed: bool,
     pub s: f32,
     s_prev: f32,
     nearest: Vec3,
@@ -200,6 +340,10 @@ impl Brain {
     pub fn new(paths: &[AiPath], board: &Board, seed: u32) -> Self {
         let mut b = Brain {
             path: 0,
+            slot: seed,
+            others: Vec::new(),
+            revenge_path: None,
+            placed: false,
             s: 0.0,
             s_prev: 0.0,
             nearest: board.pos,
@@ -231,6 +375,15 @@ impl Brain {
         b
     }
 
+    /// Follows its path as a rider's path is tracked (`rider_path_update`),
+    /// without riding it: the player's.
+    pub fn track(&mut self, paths: &[AiPath], board: &Board) {
+        self.frame = self.frame.wrapping_add(1);
+        if !paths.is_empty() {
+            self.follow(paths, board);
+        }
+    }
+
     /// Put back on the course: its path chosen anew, no plan, grab or
     /// rival; its skills and counts kept.
     pub fn respawned(&mut self, paths: &[AiPath], board: &Board) {
@@ -238,6 +391,7 @@ impl Brain {
         (self.tweak, self.uber, self.sloppy, self.first) = (false, false, false, false);
         self.strategy = Strategy::Cruise;
         (self.off_count, self.side) = (0, 0);
+        self.placed = false;
         if !paths.is_empty() {
             self.choose(paths, board, None);
         }
@@ -258,26 +412,30 @@ impl Brain {
     /// `exclude`, the path being left).
     fn choose(&mut self, paths: &[AiPath], board: &Board, exclude: Option<usize>) {
         let probe = board.pos + board.vel.normalize_or_zero() * AHEAD;
-        let mut near: Vec<(f32, usize, f32)> = paths
-            .iter()
-            .enumerate()
-            .filter(|&(i, _)| Some(i) != exclude)
-            .map(|(i, p)| {
-                let s = p.line.project(probe, 0.0, f32::MAX);
-                (probe.distance_squared(p.line.at(s)), i, s)
-            })
+        let near: Vec<(usize, f32)> = paths_near(paths, probe, 6)
+            .into_iter()
+            .filter(|&i| Some(i) != exclude)
+            .map(|i| (i, paths[i].line.project(probe, 0.0, f32::MAX)))
+            .filter(|&(i, s)| s <= paths[i].line.length() - 200.0)
             .collect();
-        near.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let best = near
-            .iter()
-            .take(6)
-            .filter(|&&(_, i, s)| s <= paths[i].line.length() - 200.0)
-            .map(|&(_, i, s)| {
-                let line = &paths[i].line;
-                (probe.distance_squared(line.at(s + AHEAD)) + board.pos.distance_squared(line.at(s)), i)
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some((_, i)) = best {
+        let best = if (1..=5).contains(&self.slot) {
+            // An AI rider: the highest preference, the current path's win
+            // no change.
+            let pref = |i: usize| Preference { class: lane_class(self.slot, 1), speed: board.speed(), probe, others: self.others.iter().filter(|&&p| p == i).count(), revenge: self.revenge_path == Some(i) };
+            near.iter().map(|&(i, _)| (path_score(&paths[i], &pref(i)), i)).fold(None, |best: Option<(f32, usize)>, c| if best.is_none_or(|b| c.0 > b.0) { Some(c) } else { best }).map(|(_, i)| i)
+        } else {
+            near.iter()
+                .map(|&(i, s)| {
+                    let line = &paths[i].line;
+                    (probe.distance_squared(line.at(s + AHEAD)) + board.pos.distance_squared(line.at(s)), i)
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, i)| i)
+        };
+        // (Placed afresh, the projection is needed whichever wins.)
+        let same = best == Some(self.path) && exclude.is_none() && self.placed && (1..=5).contains(&self.slot);
+        if let Some(i) = best.filter(|_| !same) {
+            self.placed = true;
             self.path = i;
             self.s = paths[i].line.project(board.pos, 0.0, f32::MAX);
             self.s_prev = self.s;
@@ -509,6 +667,10 @@ impl Brain {
         if paths.is_empty() {
             return (input, tricks);
         }
+        // The other AI riders' paths and the revenge target's, as the
+        // preference reads them (`riders_on_path`, `Rider+0xF0`/`+0xF8`).
+        self.others = around.riders.iter().enumerate().filter(|&(i, r)| i != around.me && r.is_some_and(|r| !r.player)).filter_map(|(_, r)| r.and_then(|r| r.path)).collect();
+        self.revenge_path = around.hit_by.and_then(|i| around.riders.get(i).copied().flatten()).and_then(|r| r.path);
         self.follow(paths, board);
         if !board.grounded {
             // In the air, the tricks come from [`Brain::air`].

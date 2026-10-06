@@ -107,6 +107,10 @@ pub struct Racer {
     reset_at: Option<f32>,
     /// A teleport asked for (native 34): where to and facing which way.
     teleport_to: Option<(Vec3, Vec3)>,
+    /// The player's AI path, tracked as the game tracks every rider's
+    /// (`rider_path_update`, by the geometric score), which the AI's
+    /// preference reads (a revenge on the player).
+    track: Option<Box<Brain>>,
 }
 
 pub struct Race {
@@ -171,7 +175,8 @@ impl Race {
             let mut board = Board::spawn_below(world, pos, dir, 50.0);
             board.human = player && k == 0;
             let control = if player && k == 0 { Control::Player } else { Control::Ai(Box::new(Brain::new(&course.ai, &board, k as u32))) };
-            racers.push(Racer { board, control, anim: crate::anim::Anim::default(), progress: 0.0, finished: None, resets: 0, tricks: Tricks::for_player(player && k == 0), slow: 0.0, lost: 0.0, last_reset: (f32::NEG_INFINITY, 0), reset_at: None, teleport_to: None, window: (0.0, 0.0), gate_stick: 0.0 });
+            let track = matches!(control, Control::Player).then(|| Box::new(Brain::new(&course.ai, &board, 0)));
+            racers.push(Racer { board, control, anim: crate::anim::Anim::default(), progress: 0.0, finished: None, resets: 0, tricks: Tricks::for_player(player && k == 0), slow: 0.0, lost: 0.0, last_reset: (f32::NEG_INFINITY, 0), reset_at: None, teleport_to: None, window: (0.0, 0.0), gate_stick: 0.0, track });
         }
         Race { course, tuning, trick_tuning: TrickTuning::default(), racers, clock: -countdown, rival_character: None, anims: None, autopilot: false, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default() }
     }
@@ -262,7 +267,13 @@ impl Race {
         let riders: Vec<Option<ai::Rider>> = self
             .racers
             .iter()
-            .map(|r| Some(ai::Rider { pos: r.board.pos, vel: r.board.vel, player: matches!(r.control, Control::Player), punching: r.board.fight.is_some_and(|f| f.punching()), down: r.board.crash.is_some() }))
+            .map(|r| {
+                let path = match &r.control {
+                    Control::Ai(brain) => Some(brain.path),
+                    Control::Player => r.track.as_ref().map(|t| t.path),
+                };
+                Some(ai::Rider { pos: r.board.pos, vel: r.board.vel, player: matches!(r.control, Control::Player), punching: r.board.fight.is_some_and(|f| f.punching()), down: r.board.crash.is_some(), path })
+            })
             .collect();
         let rival = self.rival_character;
         let player_left = finish - self.racers[0].progress;
@@ -277,6 +288,9 @@ impl Race {
         let n = self.racers.len();
         let mut inputs = Vec::with_capacity(n);
         for (k, r) in self.racers.iter_mut().enumerate() {
+            if let Some(t) = &mut r.track {
+                t.track(&self.course.ai, &r.board);
+            }
             // The AI's rubber band against the player (rider 0): its time
             // scale eases toward the band's by 0.05/s (`0x120090`).
             if matches!(r.control, Control::Ai(_)) && k > 0 {
@@ -458,6 +472,9 @@ impl Race {
                 r.tricks.reset_to_path(kind);
                 if let Control::Ai(brain) = &mut r.control {
                     brain.respawned(&self.course.ai, &r.board);
+                }
+                if let Some(t) = &mut r.track {
+                    t.respawned(&self.course.ai, &r.board);
                 }
                 (r.slow, r.lost) = (0.0, 0.0);
                 r.resets += 1;

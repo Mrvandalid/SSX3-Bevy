@@ -50,6 +50,12 @@ pub struct Path {
     pub to_finish: f32,
     /// For track paths, the two header words after `kind`, not yet understood.
     pub words: [u32; 2],
+    /// For AI paths, the header items (`path_read`, `0x269EA8`): id and
+    /// value; id 100 the flags word (`+0x38`, 46 when missing), id 101 open
+    /// (`+0x3C`, 1 when missing).
+    pub items: Vec<(u32, u32)>,
+    /// The bounding box (min, max).
+    pub bounds: [[f32; 3]; 2],
     /// Absolute points: the start, then one per step.
     pub points: Vec<Vec3>,
     /// `(type, value, start, end)`; start and end are distances along the path (cm).
@@ -65,8 +71,17 @@ pub fn parse(data: &[u8]) -> Result<Paths> {
     r.u32_le()?; // 0x69696969
     let ai = r.u32_le()?;
     for _ in 0..ai {
-        r.bytes(28)?; // seven words, the same in every path seen
-        out.ai.push(path_body(&mut r, 0, 0.0)?);
+        let count = r.u32_le()?;
+        let mut items = Vec::with_capacity(count as usize);
+        for _ in 0..count {
+            let (id, size) = (r.u32_le()?, r.u32_le()? as usize);
+            if size == 4 {
+                items.push((id, r.u32_le()?));
+            } else {
+                r.bytes(size)?;
+            }
+        }
+        out.ai.push(Path { items, ..path_body(&mut r, 0, 0.0)? });
     }
     let track = r.u32_le()?;
     for _ in 0..track {
@@ -106,7 +121,7 @@ fn path_body(r: &mut Reader, kind: u32, to_finish: f32) -> Result<Path> {
         return Err(bad(FORMAT, format!("{steps} steps and {events} events cannot fit")));
     }
     let start = [r.f32_le()?, r.f32_le()?, r.f32_le()?];
-    r.bytes(24)?; // bounding box
+    let bounds = [[r.f32_le()?, r.f32_le()?, r.f32_le()?], [r.f32_le()?, r.f32_le()?, r.f32_le()?]];
     let mut points = Vec::with_capacity(steps + 1);
     points.push(start);
     let mut p = start;
@@ -116,7 +131,7 @@ fn path_body(r: &mut Reader, kind: u32, to_finish: f32) -> Result<Path> {
         points.push(p);
     }
     let events = (0..events).map(|_| Ok((r.u32_le()?, r.u32_le()?, r.f32_le()?, r.f32_le()?))).collect::<Result<_>>()?;
-    Ok(Path { kind, to_finish, words: [0; 2], points, events })
+    Ok(Path { kind, to_finish, words: [0; 2], items: Vec::new(), bounds, points, events })
 }
 
 #[cfg(test)]

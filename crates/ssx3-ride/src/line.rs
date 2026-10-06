@@ -108,7 +108,7 @@ pub struct Course {
 impl Course {
     /// A course from a line alone (tests, locations without paths).
     pub fn from_line(line: Line, finish: f32) -> Self {
-        let ai = vec![crate::ai::AiPath { line: line.clone(), events: Vec::new() }];
+        let ai = vec![crate::ai::AiPath::of_line(line.clone())];
         Course { line, finish, finish_line: true, starts: Vec::new(), checkpoints: Vec::new(), ai }
     }
 }
@@ -154,7 +154,7 @@ pub fn race_line(paths: &aip::Paths) -> Option<Course> {
     starts.sort_by_key(|m| m.index);
     let mut ai: Vec<crate::ai::AiPath> = paths.ai.iter().filter_map(crate::ai::AiPath::new).collect();
     if ai.is_empty() {
-        ai.push(crate::ai::AiPath { line: line.clone(), events: Vec::new() });
+        ai.push(crate::ai::AiPath::of_line(line.clone()));
     }
     Some(Course { line, finish, finish_line, starts: starts.iter().map(marker).collect(), checkpoints: paths.checkpoints.iter().map(marker).collect(), ai })
 }
