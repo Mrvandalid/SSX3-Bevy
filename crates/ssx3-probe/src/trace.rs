@@ -2,12 +2,22 @@
 //! each logic tick, the player's pad as the game's button states hold it,
 //! the player rider's state and the random state, one row per tick.
 //!
+//! A row is read once the riders' update has advanced the riders' tick
+//! (the manager's `+0x08`, at the end of `riders_tick`). On PAL the main
+//! loop draws 50 frames a second and runs one or two 60 Hz steps in each,
+//! so a second step can come and go before a read: the row then follows a
+//! gap, and the pad samples the steps took are read from the pad cache's
+//! ring (`[gp−0x850]` = `[0x4A2220]`: 30 slots of 400 bytes, pad 0 at each
+//! slot's `+0x04`, the read index at `+0x2EE0`, one slot taken per step),
+//! the last three of them in each row.
+//!
 //! The pointers are the game's (`docs/code/main.md`): the game manager at
 //! `0x4A5564`, its pad 0 button states at `+0xA8` (`InputPad`: a count,
 //! then 24 records of 28 bytes: value, pressed, released, held, …); the
-//! GameModule at `[gp−0x848]` = `[0x4A2228]`, its riders' manager at
-//! `+0x0C`, the first player at `+0x40`; the rider's state machine at
-//! `Rider+0x77C` (physics mode `+0xDE0`, state `+0xDE4`); `rand`'s six
+//! GameModule at `[[gp−0x848] + 0x84]` (`[gp−0x848]` = `[0x4A2228]`), its
+//! riders' manager at `+0x0C`, whose players' list at `+0x40` holds their
+//! state machines (physics mode `+0xDE0`, state `+0xDE4`), each with its
+//! rider at `+0x18` (and the rider's `+0x77C` back at it); `rand`'s six
 //! words at `0x4FEA30`.
 
 use std::io::Write;
@@ -16,10 +26,12 @@ use std::time::{Duration, Instant};
 
 use crate::pine::{Pine, Result};
 
-/// The logic tick counter (+1 per 60 Hz step).
-const TICK: u32 = 0x004509cc;
+/// The pad cache's pointer (`[gp−0x850]`).
+const PAD_CACHE: u32 = 0x004a2220;
+/// The samples of the pad cache a row holds: the step's and the two before.
+const SAMPLES: u32 = 3;
 const GAME_MANAGER: u32 = 0x004a5564;
-const GAME_MODULE: u32 = 0x004a2228;
+const GAME: u32 = 0x004a2228;
 const RAND: u32 = 0x004fea30;
 
 /// The rider's fields a row holds: (name, offset, words, integer).
@@ -50,18 +62,23 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
     let word = |p: &mut Pine, a: u32| -> Result<u32> { Ok(p.read_words(&[a])?[0]) };
     let manager = word(&mut p, GAME_MANAGER)?;
     let pad = word(&mut p, manager + 0xa8)?;
-    let module = word(&mut p, GAME_MODULE)?;
-    let riders = word(&mut p, module + 0x0c)?;
-    let rider = word(&mut p, riders + 0x40)?;
-    if pad == 0 || rider == 0 {
-        return Err(format!("no race under way (pad {pad:#x}, rider {rider:#x})").into());
+    let game = word(&mut p, GAME)?;
+    let module = word(&mut p, game + 0x84)?;
+    let riders = if module == 0 { 0 } else { word(&mut p, module + 0x0c)? };
+    let machine = if riders == 0 { 0 } else { word(&mut p, riders + 0x40)? };
+    let rider = if machine == 0 { 0 } else { word(&mut p, machine + 0x18)? };
+    if pad == 0 || rider == 0 || word(&mut p, rider + 0x77c)? != machine {
+        return Err(format!("no race under way (pad {pad:#x}, machine {machine:#x}, rider {rider:#x})").into());
     }
-    let machine = word(&mut p, rider + 0x77c)?;
-    eprintln!("pad states {pad:#x}, rider {rider:#x}, machine {machine:#x}");
-    // One message a tick: the tick, the pad's 24 records (value, pressed,
+    let cache = word(&mut p, PAD_CACHE)?;
+    eprintln!("pad states {pad:#x}, pad cache {cache:#x}, rider {rider:#x}, machine {machine:#x}");
+    // The riders' tick and the pad cache's read index, polled.
+    let poll = [riders + 0x08, cache + 0x2ee0];
+    // Then one message a step: the pad's 24 records (value, pressed,
     // released, held), the rider's fields, the machine's mode and state,
-    // rand, and the tick again (a row read across a tick boundary is torn).
-    let mut addrs = vec![TICK];
+    // rand; the last samples taken; and the poll again (a row read across
+    // a step is torn).
+    let mut addrs = Vec::new();
     for k in 0..24 {
         for w in 0..4 {
             addrs.push(pad + 4 + 28 * k + 4 * w);
@@ -74,9 +91,8 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
     }
     addrs.extend([machine + 0xde0, machine + 0xde4]);
     addrs.extend((0..6).map(|w| RAND + 4 * w));
-    addrs.push(TICK);
     let mut f = std::io::BufWriter::new(std::fs::File::create(out)?);
-    write!(f, "tick,torn")?;
+    write!(f, "tick,torn,slot")?;
     for k in 0..24 {
         write!(f, ",pad{k},pressed{k},released{k},held{k}")?;
     }
@@ -89,22 +105,34 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
     for w in 0..6 {
         write!(f, ",rand{w}")?;
     }
+    for j in 0..SAMPLES {
+        for k in 0..24 {
+            write!(f, ",s{j}_{k}")?;
+        }
+    }
     writeln!(f)?;
     let started = Instant::now();
     let mut last = u32::MAX;
     let mut rows = 0usize;
     let mut torn = 0usize;
     while started.elapsed().as_secs_f32() < seconds {
-        let tick = word(&mut p, TICK)?;
+        let polled = p.read_words(&poll)?;
+        let (tick, slot) = (polled[0], polled[1]);
         if tick == last {
             std::thread::sleep(Duration::from_micros(300));
             continue;
         }
-        let v = p.read_words(&addrs)?;
-        let is_torn = v[0] != v[v.len() - 1];
+        let mut all = addrs.clone();
+        for j in 0..SAMPLES {
+            let s = (slot + 30 - j) % 30;
+            all.extend((0..24).map(|k| cache + 400 * s + 4 + 4 * k));
+        }
+        all.extend(poll);
+        let v = p.read_words(&all)?;
+        let is_torn = v[v.len() - 2] != tick || v[v.len() - 1] != slot;
         torn += usize::from(is_torn);
-        write!(f, "{},{}", v[0], u8::from(is_torn))?;
-        let mut i = 1;
+        write!(f, "{tick},{},{slot}", u8::from(is_torn))?;
+        let mut i = 0;
         for _ in 0..24 {
             write!(f, ",{},{},{},{}", f32::from_bits(v[i]), v[i + 1], v[i + 2], v[i + 3])?;
             i += 4;
@@ -125,12 +153,16 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
             write!(f, ",{}", v[i])?;
             i += 1;
         }
+        for _ in 0..SAMPLES * 24 {
+            write!(f, ",{}", f32::from_bits(v[i]))?;
+            i += 1;
+        }
         writeln!(f)?;
         rows += 1;
-        if last != u32::MAX && v[0] > last + 1 {
-            eprintln!("skipped {} ticks at {}", v[0] - last - 1, last);
+        if last != u32::MAX && tick > last + SAMPLES {
+            eprintln!("{} steps passed unread after {last}: their pads are lost", tick - last - 1);
         }
-        last = v[0];
+        last = tick;
     }
     f.flush()?;
     println!("{rows} ticks in {:.1?}, {torn} torn", started.elapsed());

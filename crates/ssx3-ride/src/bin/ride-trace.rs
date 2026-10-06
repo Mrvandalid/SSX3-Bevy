@@ -5,7 +5,7 @@
 //! ride-trace <bam.ssb> <location> <trace.csv> [--from TICK] [--ticks N] [--rider zoe] [--csv out.csv]
 //! ```
 //! The port's player starts from the trace's state at `--from` (else the
-//! first tick riding on the snow): its position, velocity, frame, ground
+//! first tick riding after the gate or a reset, else the first riding): its position, velocity, frame, ground
 //! normal, lean, time scale and the random state. Each tick after it, the
 //! pad as the game sampled it goes through the game's button states and
 //! input map (`data/config/input.map`, `ssx3_ride::pad`) into the port, and
@@ -36,7 +36,9 @@ fn main() -> ExitCode {
 struct Row {
     tick: u32,
     torn: bool,
-    pad: [f32; pad::VALUES],
+    /// The pad samples the step took and the two before it (the pad
+    /// cache's), the step's first.
+    samples: [[f32; pad::VALUES]; 3],
     held: [bool; pad::VALUES],
     pos: Vec3,
     vel: Vec3,
@@ -60,11 +62,13 @@ fn parse(text: &str) -> Result<Vec<Row>, Box<dyn std::error::Error>> {
         let num = |n: &str| -> Result<f32, Box<dyn std::error::Error>> { Ok(f.get(col(n)?).ok_or("short row")?.parse()?) };
         let int = |n: &str| -> Result<u32, Box<dyn std::error::Error>> { Ok(f.get(col(n)?).ok_or("short row")?.parse()?) };
         let v3 = |n: &str| -> Result<Vec3, Box<dyn std::error::Error>> { Ok(Vec3::new(num(&format!("{n}0"))?, num(&format!("{n}1"))?, num(&format!("{n}2"))?)) };
-        let mut pad = [0.0; pad::VALUES];
+        let mut samples = [[0.0; pad::VALUES]; 3];
         let mut held = [false; pad::VALUES];
         for k in 0..pad::VALUES {
-            pad[k] = num(&format!("pad{k}"))?;
             held[k] = int(&format!("held{k}"))? != 0;
+            for (j, s) in samples.iter_mut().enumerate() {
+                s[k] = num(&format!("s{j}_{k}"))?;
+            }
         }
         let mut rand = [0; 6];
         for (w, r) in rand.iter_mut().enumerate() {
@@ -73,7 +77,7 @@ fn parse(text: &str) -> Result<Vec<Row>, Box<dyn std::error::Error>> {
         rows.push(Row {
             tick: int("tick")?,
             torn: int("torn")? != 0,
-            pad,
+            samples,
             held,
             pos: v3("pos")?,
             vel: v3("vel")?,
@@ -110,7 +114,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let rows = parse(&std::fs::read_to_string(&trace)?)?;
     let start = match from {
         Some(t) => rows.iter().position(|r| r.tick == t).ok_or("no such tick in the trace")?,
-        None => rows.iter().position(|r| !r.torn && r.mode == 0 && r.state == 0).ok_or("the trace never rides the snow")?,
+        // Best just after the gate or a reset (states 6 and 9), which set
+        // the rider's hidden state; else the first tick riding the snow.
+        None => {
+            let riding = |r: &Row| !r.torn && r.mode == 0 && r.state == 0;
+            let fresh = (1..rows.len()).find(|&i| riding(&rows[i]) && matches!(rows[i - 1].state, 6 | 9));
+            fresh.or_else(|| rows.iter().position(riding)).ok_or("the trace never rides the snow")?
+        }
     };
     let w = World::load(&std::fs::read(&ssb)?, |_| true)?;
     let names = Names::parse(&std::fs::read(ssb.with_extension("psm"))?, &std::fs::read(ssb.with_extension("phm"))?)?;
@@ -157,21 +167,25 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut compared = 0;
     for pair in rows[start..].windows(2).take(ticks) {
         let (prev, row) = (&pair[0], &pair[1]);
-        if row.tick != prev.tick + 1 {
-            println!("the trace skips from tick {} to {}: stopped there", prev.tick, row.tick);
+        // The steps since the last row, each with the sample it took.
+        let steps = (row.tick - prev.tick) as usize;
+        if steps == 0 || steps > row.samples.len() {
+            println!("{} steps from tick {} to {}, their pads not all in the trace: stopped there", steps, prev.tick, row.tick);
             break;
         }
-        buttons.update(&row.pad);
-        let (input, tricks) = map.controls(&buttons);
-        let ev = race.step(&world, &input, &tricks);
-        scripts.with_rand(&mut race.rand, |sc| {
-            for (k, src, touch) in &ev.touches {
-                sc.touch_with(*src, *k, true, *touch);
-            }
-        });
-        scripts.apply_effects(&mut race);
-        let at = race.racers[0].board.pos;
-        scripts.with_rand(&mut race.rand, |sc| sc.step_riders(&[at], &[at], Some(&mut world)));
+        for j in (0..steps).rev() {
+            buttons.update(&row.samples[j]);
+            let (input, tricks) = map.controls(&buttons);
+            let ev = race.step(&world, &input, &tricks);
+            scripts.with_rand(&mut race.rand, |sc| {
+                for (k, src, touch) in &ev.touches {
+                    sc.touch_with(*src, *k, true, *touch);
+                }
+            });
+            scripts.apply_effects(&mut race);
+            let at = race.racers[0].board.pos;
+            scripts.with_rand(&mut race.rand, |sc| sc.step_riders(&[at], &[at], Some(&mut world)));
+        }
         let b = &race.racers[0].board;
         let mode = b.physics_mode() as u32;
         if let Some(f) = &mut out {
