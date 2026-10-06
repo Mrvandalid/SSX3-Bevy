@@ -16,12 +16,16 @@ pub struct Line {
 }
 
 impl Line {
+    /// A path through `points`, measured in the ground plane: the file's
+    /// steps are a direction unit in x and y (its z the slope) and a length
+    /// along the ground, so the game's distances along a path (`path_length`,
+    /// `path_point_at`, the events' places) are horizontal.
     pub fn new(points: Vec<Vec3>) -> Self {
         let mut along = Vec::with_capacity(points.len());
         let mut d = 0.0;
         for (i, p) in points.iter().enumerate() {
             if i > 0 {
-                d += p.distance(points[i - 1]);
+                d += (*p - points[i - 1]).truncate().length();
             }
             along.push(d);
         }
@@ -66,6 +70,49 @@ impl Line {
 
     /// The distance along the line of the point closest to `p`, searching
     /// within `window` cm of `hint`.
+    /// `path_project_cached` (`0x26A360`) flat, as the riders follow their
+    /// AI paths each tick (`rider_ai_path_update`): on each step (its
+    /// direction d, unit in x and y, and its length along the ground) the
+    /// distance in is the point's offset in x and y dotted with d, clamped
+    /// to the step; the step whose point there lies nearest in x and y
+    /// wins. With a cache (the step last
+    /// found and its distance along) it starts there, stops at the first
+    /// step holding the projection unclamped, and gives up 3,000 cm past
+    /// the cached distance; without one it scans the whole line. Returns
+    /// the distance along, the point on the line and the distance off it
+    /// (x and y).
+    pub fn project_flat(&self, p: Vec3, cache: &mut Option<(usize, f32)>) -> (f32, Vec3, f32) {
+        let (mut i, mut at, limit) = match *cache {
+            Some((i, at)) => (i, at, at + 3000.0),
+            None => (0, 0.0, f32::MAX),
+        };
+        let mut best = (1e37f32, 0.0, self.points.first().copied().unwrap_or(p));
+        while i + 1 < self.points.len() {
+            let a = self.points[i];
+            let step = self.points[i + 1] - a;
+            let len = step.truncate().length();
+            let d = if len > 0.0 { step / len } else { Vec3::ZERO };
+            let o = p - a;
+            let t = o.x * d.x + o.y * d.y;
+            let inside = t.clamp(0.0, len);
+            let q = a + d * inside;
+            let off = (p - q).truncate().length_squared();
+            if off < best.0 {
+                best = (off, at + inside, q);
+                *cache = Some((i, at));
+                if limit < f32::MAX && inside == t {
+                    break;
+                }
+            }
+            if limit < at {
+                break;
+            }
+            at += len;
+            i += 1;
+        }
+        (best.1, best.2, best.0.sqrt())
+    }
+
     pub fn project(&self, p: Vec3, hint: f32, window: f32) -> f32 {
         let lo = self.along.partition_point(|&a| a < hint - window).saturating_sub(1);
         let hi = self.along.partition_point(|&a| a <= hint + window).min(self.points.len().saturating_sub(1));
@@ -118,9 +165,9 @@ impl Course {
 /// pieces before the start slots' are a lead-in); each next piece starts within 10 m of the last one's end
 /// in x and y, as the game measures how far off a path a rider is (gaps
 /// reach 5.5 m; on location 6 the last piece starts 21 m below a drop) and is closer to the finish by at least half the last
-/// one's length. (A piece's distance to the finish drops by 75–95% of its 3D
-/// length to the next, not by all of it, so the distances are not exact
-/// enough to chain on.) Where the line branches near the finish, the nearest
+/// one's length. (A piece's distance to the finish drops by its length along
+/// the ground to the next, 75–95% of its 3D length: the paths are measured
+/// in the ground plane, [`Line::new`].) Where the line branches near the finish, the nearest
 /// branch is taken. The finish lies on the last piece, at its distance to the
 /// finish from its start, where its finish event is if it has one.
 pub fn race_line(paths: &aip::Paths) -> Option<Course> {
@@ -141,7 +188,7 @@ pub fn race_line(paths: &aip::Paths) -> Option<Course> {
         let Some(next) = (0..pieces.len()).filter(|&i| fits(i)).min_by(|&a, &b| gap(a).total_cmp(&gap(b))) else { break };
         offset = drawn;
         for &p in pieces[next].1.points.iter().skip(1) {
-            drawn += p.distance(*points.last().unwrap());
+            drawn += (p - *points.last().unwrap()).truncate().length();
             points.push(p);
         }
         at = next;

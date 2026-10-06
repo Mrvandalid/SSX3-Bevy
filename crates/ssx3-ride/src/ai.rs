@@ -157,6 +157,13 @@ fn wrap(a: f32) -> f32 {
     a - ((a / std::f32::consts::TAU) + 0.5).floor() * std::f32::consts::TAU
 }
 
+/// The AI's percentage rolls (`ai_sloppy`, `ai_may_grab`, `ai_block`, …):
+/// `rand()` as a signed int % 100, then taken unsigned, so a negative
+/// remainder (half the draws) is huge and fails every "under" test.
+fn percent(rand: &mut crate::rand::Rand) -> f32 {
+    ((rand.draw() as i32) % 100) as u32 as f32
+}
+
 /// The bearing of `d` in the ground plane (atan2(y, x)).
 fn bearing(d: Vec3) -> f32 {
     d.y.atan2(d.x)
@@ -273,6 +280,9 @@ pub struct Brain {
     placed: bool,
     pub s: f32,
     s_prev: f32,
+    /// The projection's cache (the step last found and its distance along:
+    /// the "AI path intersect info", `Rider+0xABC`).
+    cache: Option<(usize, f32)>,
     nearest: Vec3,
     pub lateral: f32,
     pub target: Vec3,
@@ -346,6 +356,7 @@ impl Brain {
             placed: false,
             s: 0.0,
             s_prev: 0.0,
+            cache: None,
             nearest: board.pos,
             lateral: 0.0,
             target: board.pos,
@@ -397,12 +408,13 @@ impl Brain {
         }
     }
 
-    /// Projects onto the path near the last place.
+    /// Projects onto the path as the game does each tick (flat, from the
+    /// cached step: [`crate::line::Line::project_flat`]): the distance
+    /// along (`+0x4C4`), the nearest point (`+0x490`), the distance off it
+    /// in x and y (`+0x4C8`), and the target 796 cm on (`+0x4A0`).
     fn project(&mut self, paths: &[AiPath], pos: Vec3) {
         let line = &paths[self.path].line;
-        self.s = line.project(pos, self.s, 3000.0);
-        self.nearest = line.at(self.s);
-        self.lateral = pos.distance(self.nearest);
+        (self.s, self.nearest, self.lateral) = line.project_flat(pos, &mut self.cache);
         self.target = line.at(self.s + AHEAD);
     }
 
@@ -437,9 +449,9 @@ impl Brain {
         if let Some(i) = best.filter(|_| !same) {
             self.placed = true;
             self.path = i;
-            self.s = paths[i].line.project(board.pos, 0.0, f32::MAX);
-            self.s_prev = self.s;
+            self.cache = None;
             self.project(paths, board.pos);
+            self.s_prev = self.s;
         }
     }
 
@@ -551,7 +563,7 @@ impl Brain {
             return None;
         }
         let (character, level, timer) = (board.character, tricks.level, tricks.level_timer > 0.0);
-        let roll = |rand: &mut crate::rand::Rand, chance: f32| ((rand.draw() % 100) as f32) < chance;
+        let roll = |rand: &mut crate::rand::Rand, chance: f32| percent(rand) < chance;
         let pick = |b: &mut Self, kind: GrabKind, slot: usize, from: usize| -> Option<usize> {
             b.chosen_at = left;
             let mut best: Option<(usize, u32)> = None;
@@ -647,7 +659,7 @@ impl Brain {
         if self.block.0 > 0.0 {
             self.block.0 -= 1.0 / 60.0;
         } else if self.frame.is_multiple_of(6) && others().any(|r| r.player && r.punching) {
-            self.block = (2.0, rand.draw() % 100 < 25);
+            self.block = (2.0, percent(rand) < 25.0);
         } else {
             return;
         }
@@ -715,12 +727,11 @@ impl Brain {
                     tricks.flip = j.flip;
                 }
             } else {
-                // `ai_plan_jump`: no grab yet; sloppy unless the trick skill
-                // says otherwise (`0x10C1D0`); the hold flag.
+                // Let go: the plan's trick prepared, no grab yet, the hold
+                // flag (the sloppy roll was the plan's).
                 let j = self.jump.take();
                 self.prepared = j.map_or((0.0, 0.0), |j| (j.spin, j.flip));
                 self.hold = j.is_some_and(|j| j.hold_to_end);
-                self.sloppy = (rand.draw() % 100) as f32 >= self.trick_skill * 100.0;
                 (self.grab, self.first) = (None, false);
             }
             return (input, tricks);
@@ -740,9 +751,22 @@ impl Brain {
                 let desired = (e.value >> 4) as f32 * KMH;
                 if e.start <= self.s && self.lateral < 10_000.0 && input.steer.abs() < 1.0 {
                     if !j.planned {
+                        // `ai_plan_jump` (`0x10BFA8`): the sloppy roll
+                        // (`ai_sloppy`: a roll at or above the trick skill),
+                        // then with any trick both signs, a draw each (an odd
+                        // one turns its way round), set or not.
+                        self.sloppy = self.trick_skill * 100.0 <= percent(rand);
                         let (spin, flip) = (e.value >> 1 & 1 == 1, e.value & 1 == 1);
-                        j.spin = if spin { if rand.draw() & 1 == 1 { -1.0 } else { 1.0 } } else { 0.0 };
-                        j.flip = if flip { if rand.draw() & 1 == 1 { -1.0 } else { 1.0 } } else { 0.0 };
+                        let (mut s, mut f) = (f32::from(u8::from(spin)), f32::from(u8::from(flip)));
+                        if spin || flip {
+                            if rand.draw() & 1 == 1 {
+                                s = -s;
+                            }
+                            if rand.draw() & 1 == 1 {
+                                f = -f;
+                            }
+                        }
+                        (j.spin, j.flip) = (s, f);
                         j.hold_to_end = e.value >> 3 & 1 == 1;
                         j.planned = true;
                     }

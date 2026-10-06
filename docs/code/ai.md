@@ -73,7 +73,7 @@ On Snow Jam (location 8) the 129 AI paths carry 103 jump events, 65 speed events
 | `0x10B980` | `ai_jump_event` | read | A jump event within 300 cm: the desired speed, the flags, whether started, its start and end points. |
 | `0x10BB18` | `ai_speed_event` | read | A speed event within 600 cm: the desired speed and whether started. |
 | `0x10BBF8` | `ai_side_event` | read | A side event within 50 cm and its sign. |
-| `0x10BFA8` | `ai_plan_jump` | read | The jump plan: the spin and flip (random directions), hold-to-end, a trick choice (`0x10C1D0`). |
+| `0x10BFA8` | `ai_plan_jump` | read | The jump plan, made the tick the jump is pressed: first the sloppy roll (`ai_sloppy`), then, when the event asks for a spin or a flip (its value's bits 1 and 0), two draws, the spin's sign then the flip's (an odd draw negates; both drawn whichever axes are set), hold-to-end, a trick choice. |
 | `0x10C0A8` | `ai_tuck` | read | Above. |
 | `0x10C140` | `ai_hurry` | read | Above. |
 | `0x1125C0` | `rider_ai_path_update` | read | Above. |
@@ -94,7 +94,7 @@ On Snow Jam (location 8) the 129 AI paths carry 103 jump events, 65 speed events
 | `0x10DEF0`, `0x120090` | `ai_time_scale`, `rider_ease_time_scale` | read | The rubber band. |
 | `0x10B590` | `ai_fall` | read | State 4: rotation by the air ahead. |
 | `0x10BD10`, `0x100B90`, `0x10D1A0`, `0x10DBF0`, `0x10DA10` | `ai_rival`, `ai_strategy_revenge`, `ai_wants_reset`, `ai_attack`, `ai_block` | read | Rivals, revenge, the AI's own reset, punches and blocks: [rivals.md](rivals.md). |
-| `0x10C1D0` | `ai_sloppy` | read | A roll at or above the trick skill: a sloppy jump. |
+| `0x10C1D0` | `ai_sloppy` | read | Sloppy when trick skill × 100 ≤ the roll. The AI's percentage rolls (this, `ai_may_grab`, `ai_block`) are (float)(unsigned)((signed) `rand` % 100): a negative remainder becomes huge, so it fails a roll under and passes a roll at or over; the grab's index takes the unsigned `rand` % 15. |
 | `0x10D410` | `ai_path_score` | read | An AI rider's preference for a path (*Each tick*, 2): the `+0x6C0` vtable's `+0xA4` for AI riders. |
 | `0x10D870` | `ai_path_weight` | read | The lane weight by the lane class `+0xE00` and the path's lane flags. |
 | `0x10C450` | `ai_path_class` | read | The lane class by grid slot and the event's kind. |
@@ -112,4 +112,4 @@ On Snow Jam (location 8) the 129 AI paths carry 103 jump events, 65 speed events
 
 ## In the port
 
-`ssx3_ride::ai::Brain` follows the AI paths and events as above, with the jump and cruise strategies, the steering, tuck and hurry. Its departures: the projection searches near the last place instead of using the cached state. The paths near the probe are `paths_near`'s six (boxes holding it first, then by box distance); the race's AI riders (grid slots 1–5) take the highest preference (`ai::path_score`: lanes by the slot's class in heat 1, speed classes, the other AI riders on each path, the revenge target's path; no special paths and no noise, the port's race being heat 1 of game mode 0), the autopilot and the player's tracking (`Racer::track`, which the revenge reads) the geometric score. The rival strategies, side events, skills, grab choice, sloppy jumps and the rubber band are the game's (below and [rivals.md](rivals.md)). The race's AI riders, `ride-sim` and the game's autopilot (`--auto`, T) all use it.
+`ssx3_ride::ai::Brain` follows the AI paths and events as above, with the jump and cruise strategies, the steering, tuck and hurry. The projection is the game's cached flat one (`Line::project_flat`, horizontal lengths). The paths near the probe are `paths_near`'s six (boxes holding it first, then by box distance); the race's AI riders (grid slots 1–5) take the highest preference (`ai::path_score`: lanes by the slot's class in heat 1, speed classes, the other AI riders on each path, the revenge target's path; no special paths and no noise, the port's race being heat 1 of game mode 0), the autopilot and the player's tracking (`Racer::track`, which the revenge reads) the geometric score. The rival strategies, side events, skills, grab choice, sloppy jumps and the rubber band are the game's (below and [rivals.md](rivals.md)). The race's AI riders, `ride-sim` and the game's autopilot (`--auto`, T) all use it.
