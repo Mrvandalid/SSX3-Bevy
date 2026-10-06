@@ -254,6 +254,47 @@ pub struct Pair<'a> {
 const BODY_HEIGHT: f32 = 90.0;
 const BODY_RADIUS: f32 = 35.0;
 
+/// A rider's body for the bumps: its sphere tree's spheres (all ten, the
+/// masks ignored) and its bound, or the port's one sphere without a pose.
+fn body(b: &Board) -> (Vec<(Vec3, f32)>, (Vec3, f32)) {
+    match b.body {
+        Some(body) => {
+            let spheres: Vec<_> = body.iter().zip(crate::pose::SPHERES).map(|(o, (_, r))| (b.pos + *o, r)).collect();
+            let bound = (spheres[0].0, crate::pose::BOUND * crate::board::MODEL_SCALE);
+            (spheres, bound)
+        }
+        None => {
+            let c = b.pos + b.normal * BODY_HEIGHT;
+            (vec![(c, BODY_RADIUS)], (c, BODY_RADIUS))
+        }
+    }
+}
+
+/// Two riders' trees against each other (`0x329A60`): the bounds first,
+/// then each sphere of the first against the second's bound and then each
+/// of the second's spheres; the **first** pair touching, in that order, not
+/// the deepest, gives the push u × (r_i + r_j − d), u the unit direction
+/// from sphere i to j.
+fn bodies_touch(a: &Board, b: &Board) -> Option<Vec3> {
+    let ((sa, ba), (sb, bb)) = (body(a), body(b));
+    if ba.0.distance(bb.0) >= ba.1 + bb.1 {
+        return None;
+    }
+    for &(ci, ri) in &sa {
+        if ci.distance(bb.0) >= ri + bb.1 {
+            continue;
+        }
+        for &(cj, rj) in &sb {
+            let d = cj - ci;
+            let dist = d.length();
+            if dist < ri + rj && dist > 1e-3 {
+                return Some(d / dist * (ri + rj - dist));
+            }
+        }
+    }
+    None
+}
+
 /// Returns the knocks that took.
 pub fn contact(p: Pair, rand: &mut Rand) -> Vec<Knocked> {
     let Pair { a, b, ia, ib, cool } = p;
@@ -261,12 +302,8 @@ pub fn contact(p: Pair, rand: &mut Rand) -> Vec<Knocked> {
     for c in cool.iter_mut() {
         *c = c.saturating_sub(1);
     }
-    let (ca, cb) = (a.pos + a.normal * BODY_HEIGHT, b.pos + b.normal * BODY_HEIGHT);
-    let d = cb - ca;
-    let dist = d.length();
-    if dist < 2.0 * BODY_RADIUS && dist > 1e-3 {
-        let n = d / dist;
-        let push = n * (2.0 * BODY_RADIUS - dist);
+    if let Some(push) = bodies_touch(a, b) {
+        let n = push.normalize();
         let flat = |v: Vec3, board: &Board| if board.grounded { v - board.normal * v.dot(board.normal) } else { v };
         a.pos += flat(push * -0.55, a);
         b.pos += flat(push * 0.55, b);
