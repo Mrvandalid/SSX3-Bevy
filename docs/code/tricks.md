@@ -137,7 +137,7 @@ The rest of the feed: the counter-wrap message and sound for the points so far (
 | `0x10E098` | `rider_meter_add` | read | Above. |
 | `0x10E910` | `rider_land_tricks` | read | The landing: ends the sequence (`0x119D40`), raises the trick level by new Ubers, adds the meter, messages. |
 | `0x119D40` | `trick_land` | read | Ends the sequence, keeping a rail or handplant state. |
-| `0x119E38` | `trick_takeoff_end` | read | Ends a sequence at a take-off. |
+| `0x119E38` | `trick_takeoff_end` | read | `(trick, switched, flag)`, from every `rider_ollie` (the jumps and the falls off the ground or a rail): unless an Uber grind is on (`+0x70`), the sequence ends and is paid (`trick_sequence_end(…, 1)`) and reset; else its spin, distance and rail kind cleared. Then the old rail kind `+0x20` becomes the jump's "Rail To" (`+0x0C`), the old press kind `+0x28` its "Press To" (`+0x10`), `+0x04` the flag (`rider_ollie`'s steep-upslope case), `+0x00` the switch flag, `+0x30` (the air time) 0. |
 | `0x119C98` | `trick_air_start` | read | Starts a jump's sequence. |
 | `0x11A228` | `trick_sequence_end` | read | Above. |
 | `0x119708` | `trick_start` | read | Above. |
