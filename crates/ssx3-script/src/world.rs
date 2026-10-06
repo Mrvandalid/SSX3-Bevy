@@ -492,7 +492,9 @@ impl Teeter {
 /// on that rider's touches count, nobody else's.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Magnet {
-    /// Parameter 1 (400; kept at `+0x40`, not read).
+    /// Parameter 1 (400; kept at `+0x40`): the half-size of its moving
+    /// bounds, the box the rider's query meets in place of the model
+    /// (`magnet_query`, `0x357000`).
     pub reach: f32,
     /// cm/s (parameter 2, km/h; 30).
     pub speed: f32,

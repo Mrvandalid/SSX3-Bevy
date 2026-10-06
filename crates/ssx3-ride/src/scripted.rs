@@ -24,6 +24,8 @@ pub struct Scripts {
     /// The rails RailModifiers made, by rail index: their instance and the
     /// model object they follow.
     rail_owners: HashMap<usize, (ObjectId, usize)>,
+    /// The instances given a query box (their magnets).
+    boxed: HashSet<ObjectId>,
 }
 
 impl Scripts {
@@ -35,7 +37,7 @@ impl Scripts {
     /// [`Scripts::new`] in a game mode (`Runtime::modes`; a race is 0, 1, 0).
     pub fn new_in(w: &World, keep: impl Fn(u8) -> bool, modes: [i32; 3]) -> Self {
         let runtimes = w.scripts.iter().filter(|(l, _)| keep(*l)).filter_map(|(l, _)| Some((*l, Runtime::from_world_in(w, *l, modes)?))).collect();
-        Scripts { runtimes, off: HashSet::new(), posed: HashSet::new(), rails_off: HashSet::new(), rail_owners: HashMap::new() }
+        Scripts { runtimes, off: HashSet::new(), posed: HashSet::new(), rails_off: HashSet::new(), rail_owners: HashMap::new(), boxed: HashSet::new() }
     }
 
     /// A tick: activation near `players` and the objects; then, given the
@@ -141,6 +143,17 @@ impl Scripts {
             world.rails.set_off(*s, false);
         }
         self.rails_off = now;
+        // A MagnetModifier takes the rider's query over with its moving
+        // bounds, its place ± its reach (`magnet_query`, `0x357000`).
+        let boxes: HashMap<ObjectId, (Vec3, Vec3)> =
+            self.runtimes.iter().flat_map(|(l, rt)| rt.magnets.iter().map(move |(id, m)| ((*l, *id), (m.pos - Vec3::splat(m.reach), m.pos + Vec3::splat(m.reach))))).collect();
+        for id in self.boxed.iter().filter(|id| !boxes.contains_key(id)) {
+            world.set_query_box(*id, None);
+        }
+        for (id, corners) in &boxes {
+            world.set_query_box(*id, Some(*corners));
+        }
+        self.boxed = boxes.keys().copied().collect();
     }
 
     /// Calls the handler kept under `name` in each location's scripts (the

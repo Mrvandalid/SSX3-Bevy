@@ -121,6 +121,8 @@ pub struct Builder {
 pub struct Body {
     pub mass: f32,
     pub bounce: f32,
+    /// Its triangles' flags as built ([`OBJECT`], [`TOUCH`], …).
+    pub flags: u8,
 }
 
 /// A sphere tree an instance part placed: where it was built and is now,
@@ -245,7 +247,7 @@ impl Builder {
         for (k, t) in trees.iter().enumerate() {
             trees_by_instance.entry(t.source.instance).or_default().push(k);
         }
-        CollisionWorld { positions, normals, tris, sources, rests, bounds, by_instance, moving: HashMap::new(), trees, trees_by_instance, groups, grid, patches, parts, rails: Rails::default(), stalls: Rails::default() }
+        CollisionWorld { positions, normals, tris, sources, rests, bounds, by_instance, moving: HashMap::new(), trees, trees_by_instance, groups, grid, patches, parts, boxes: Default::default(), rails: Rails::default(), stalls: Rails::default() }
     }
 }
 
@@ -310,6 +312,9 @@ pub struct CollisionWorld {
     pub stalls: Rails,
     /// The untagged instance parts' records, by instance and part.
     parts: HashMap<(ObjectId, u8), Body>,
+    /// The instances whose object takes the rider's query over with a box
+    /// ([`CollisionWorld::set_query_box`]), its corners.
+    boxes: std::collections::BTreeMap<ObjectId, (Vec3, Vec3)>,
 }
 
 /// A part of a posed instance: its triangles, from where they were built to
@@ -339,7 +344,26 @@ impl CollisionWorld {
     pub fn flags(&self, tri: u32) -> u8 {
         match (tri as usize).checked_sub(self.tris.len()) {
             None => self.tris[tri as usize].flags,
-            Some(k) => self.trees.get(k).map_or(0, |t| t.flags),
+            Some(k) => match self.trees.get(k) {
+                Some(t) => t.flags,
+                None => self.source(tri).map_or(0, |s| self.body(s).flags),
+            },
+        }
+    }
+
+    /// An object that takes the rider's query over with a box (the
+    /// MagnetModifier's moving bounds, its place ± the reach: `magnet_query`
+    /// `0x357000`), or no longer: the rider's contact then meets that box
+    /// in place of the instance's own parts, as part 0
+    /// ([`Self::instance_hits`]).
+    pub fn set_query_box(&mut self, instance: ObjectId, corners: Option<(Vec3, Vec3)>) {
+        match corners {
+            Some(c) => {
+                self.boxes.insert(instance, c);
+            }
+            None => {
+                self.boxes.remove(&instance);
+            }
         }
     }
 
@@ -387,10 +411,14 @@ impl CollisionWorld {
         }
     }
 
-    /// Where a hull triangle (or a sphere tree) came from; `None` for terrain.
+    /// Where a hull triangle (or a sphere tree, or a query box) came from;
+    /// `None` for terrain.
     pub fn source(&self, tri: u32) -> Option<Source> {
         if let Some(k) = (tri as usize).checked_sub(self.tris.len()) {
-            return self.trees.get(k).map(|t| t.source);
+            return match self.trees.get(k) {
+                Some(t) => Some(t.source),
+                None => self.boxes.keys().nth(k - self.trees.len()).map(|&instance| Source { instance, part: 0, block: None }),
+            };
         }
         if self.tris[tri as usize].flags & HULL == 0 {
             return None;
@@ -732,9 +760,21 @@ impl CollisionWorld {
     /// hit (`rider_instance_contact`, `0x105398`: the query `0x32F118`
     /// through `instance_list_query` in mode 1, up to 64), as
     /// [`Self::body_contact`] meets them, no floor left out.
+    /// An object holding a query box ([`Self::set_query_box`]) is met as
+    /// that box: the tree's bound against it (`ridertree_box`, `0x32AD80`,
+    /// whose mask loop tests the bound each time; [`sphere_box`]).
     pub fn instance_hits(&self, spheres: &[(Vec3, f32)], bound: (Vec3, f32), out: &mut Vec<Contact>) {
         out.clear();
         self.tree_hits(spheres, bound, Vec3::ZERO, |f| f & OBJECT != 0 && f & OFF == 0, out);
+        if !self.boxes.is_empty() {
+            out.retain(|c| self.source(c.tri).is_none_or(|s| !self.boxes.contains_key(&s.instance)));
+            let first = (self.tris.len() + self.trees.len()) as u32;
+            for (k, (lo, hi)) in self.boxes.values().enumerate() {
+                if let Some((point, normal, depth)) = sphere_box(bound.1, *lo, *hi, bound.0) {
+                    out.push(Contact { point, normal, depth, tri: first + k as u32 });
+                }
+            }
+        }
         out.truncate(64);
     }
 
@@ -981,7 +1021,7 @@ pub fn add_instance(b: &mut Builder, w: &World, s: &Scripts, inst: &Instance, lo
             if part.flags & Part::TOUCH != 0 && flags & 0x2000 == 0 {
                 f |= TOUCH;
             }
-            b.parts.insert((inst.id, k as u8), Body { mass: part.mass, bounce: part.bounce });
+            b.parts.insert((inst.id, k as u8), Body { mass: part.mass, bounce: part.bounce, flags: f });
         }
         let to_world = m * ssx3_script::world::object_to_model(model, k);
         let source = Source { instance: inst.id, part: k as u8, block: entry.collision.filter(|_| block.is_some()) };
@@ -1015,6 +1055,40 @@ pub fn add_instance(b: &mut Builder, w: &World, s: &Scripts, inst: &Instance, lo
             }
         }
     }
+}
+
+/// A sphere against a box (`sphere_box`, `0x329058`): along each axis whose
+/// other two slabs hold the centre, the depth to clear each face (the
+/// centre's distance past it plus the radius, when not past the far side);
+/// the least wins, with the face's outward normal and the centre moved onto
+/// the face as the point.
+pub fn sphere_box(radius: f32, lo: Vec3, hi: Vec3, c: Vec3) -> Option<(Vec3, Vec3, f32)> {
+    let mut best: Option<(Vec3, Vec3, f32)> = None;
+    for axis in 0..3 {
+        let (j, k) = ((axis + 1) % 3, (axis + 2) % 3);
+        if c[j] < lo[j] || c[j] > hi[j] || c[k] < lo[k] || c[k] > hi[k] {
+            continue;
+        }
+        let (low, high) = (c[axis] - lo[axis] + radius, hi[axis] - c[axis] + radius);
+        if low < 0.0 || high < 0.0 {
+            continue;
+        }
+        let mut n = Vec3::ZERO;
+        if best.is_none_or(|b| low < b.2) {
+            let mut p = c;
+            p[axis] = lo[axis];
+            n[axis] = -1.0;
+            best = Some((p, n, low));
+        }
+        if best.is_none_or(|b| high < b.2) {
+            let mut p = c;
+            p[axis] = hi[axis];
+            n = Vec3::ZERO;
+            n[axis] = 1.0;
+            best = Some((p, n, high));
+        }
+    }
+    best
 }
 
 /// The cells along each side of a patch in the game's collision grid
@@ -1199,6 +1273,35 @@ mod tests {
         assert!(out.is_empty());
         w.set_off(tree, false);
         assert!(w.touched(at(30.0), 40.0).is_some());
+    }
+
+    /// A magnet's box stands in for its instance's own parts in the rider's
+    /// query: anywhere in its slabs it's met, as part 0, out through the
+    /// nearest face.
+    #[test]
+    fn a_query_box_takes_the_instance_over() {
+        let mut b = plane(0.0, 4000.0);
+        let gem = (8, 7);
+        let wall = [Vec3::new(0.0, -50.0, 0.0), Vec3::new(0.0, 50.0, 0.0), Vec3::new(0.0, 0.0, 100.0)];
+        b.source(Source { instance: gem, part: 1, block: None }, Mat4::IDENTITY);
+        b.add_mesh(&wall, None, [[0, 1, 2]], 0, 0, HULL | OBJECT | TOUCH);
+        let mut w = b.build(300.0);
+        let mut out = Vec::new();
+        let near = (Vec3::new(20.0, 0.0, 50.0), 30.0);
+        w.instance_hits(&[near], near, &mut out);
+        assert!(out.iter().any(|c| w.source(c.tri).is_some_and(|s| s.part == 1)));
+        w.set_query_box(gem, Some((Vec3::splat(-400.0), Vec3::splat(400.0))));
+        w.instance_hits(&[near], near, &mut out);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(w.source(out[0].tri), Some(Source { instance: gem, part: 0, block: None }));
+        // Out through the top, the nearest face: 350 to go plus the radius.
+        assert!((out[0].depth - 380.0).abs() < 1e-3 && out[0].normal == Vec3::Z, "{:?}", out[0]);
+        let far = (Vec3::new(600.0, 0.0, 50.0), 30.0);
+        w.instance_hits(&[far], far, &mut out);
+        assert!(out.is_empty());
+        w.set_query_box(gem, None);
+        w.instance_hits(&[near], near, &mut out);
+        assert!(out.iter().any(|c| w.source(c.tri).is_some_and(|s| s.part == 1)));
     }
 
     /// A posed instance collides where its object is now, and no longer
