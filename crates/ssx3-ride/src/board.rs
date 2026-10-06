@@ -90,9 +90,11 @@ pub struct Input {
     pub brake: f32,
     /// Held to crouch, released to ollie.
     pub jump: bool,
-    /// The lean while crouching for an ollie (state 2 reads its own field:
-    /// the player's `PrewindTurn`, the stick without the D-pad, which spins
-    /// then); none, the steer (the AI writes its crouching steer there).
+    /// The left stick's x without the D-pad: `PrewindTurn`, the lean while
+    /// crouching for an ollie (the D-pad prewinds then), and with the same
+    /// binding `RailBalance` and `HandplantBalance` (the D-pad spins on a
+    /// rail); none, the steer (the AI writes its crouching steer and its
+    /// balance there). See [`Input::stick`].
     pub charge_turn: Option<f32>,
     /// Held to boost.
     pub boost: bool,
@@ -101,6 +103,12 @@ pub struct Input {
 }
 
 impl Input {
+    /// The left stick's x (`PrewindTurn`, `RailBalance`,
+    /// `HandplantBalance`), else the steer.
+    pub fn stick(&self) -> f32 {
+        self.charge_turn.unwrap_or(self.steer)
+    }
+
     /// The analogue controls through the pad's fields ([`pad_field`]).
     pub fn pad_fields(self) -> Input {
         Input { steer: pad_field(self.steer), tuck: pad_field(self.tuck), brake: pad_field(self.brake), charge_turn: self.charge_turn.map(pad_field), ..self }
@@ -1551,7 +1559,7 @@ impl Board {
             // Crouching for an ollie (state 2) the lean follows its own
             // field, and the state reads no brake.
             let charging = input.jump && !pressing && !wobbling;
-            let steer = if charging { input.charge_turn.map_or(steer, |s| s.clamp(-1.0, 1.0)) } else { steer };
+            let steer = if charging { input.stick().clamp(-1.0, 1.0) } else { steer };
             if entered {
                 // The press's start: the riding state's aims skipped.
                 self.skate = None;
@@ -1796,7 +1804,7 @@ impl Board {
                 // with the prewind, the lean and crouch aimed at 0, no kick.
                 ev.crouching = true;
                 if input.jump {
-                    let turn = input.charge_turn.map_or(input.steer, |s| s.clamp(-1.0, 1.0));
+                    let turn = input.stick().clamp(-1.0, 1.0);
                     self.lean.ride(turn, self.vel.length(), true, crate::lean::AnimAim::Rest);
                     self.aim_crouch(1.0, 0.0, false);
                 } else {
@@ -2426,10 +2434,10 @@ impl Board {
         if speed > self.cap {
             self.vel *= self.cap / speed;
         }
-        // The player's balance is the stick (`RailBalance`), within ±0.5
-        // during a press.
+        // The player's balance is the stick (`RailBalance`, no D-pad), within
+        // ±0.5 during a press.
         let reach = if self.press != 0 && !std::mem::take(&mut self.press_entered) { 0.5 } else { 1.0 };
-        self.aim_balance(input.steer.clamp(-reach, reach));
+        self.aim_balance(input.stick().clamp(-reach, reach));
         let mut on = false;
         if let Some(hit) = world.rails.nearest(self.pos, 300.0) {
             let speed = self.vel.length();

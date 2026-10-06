@@ -241,7 +241,7 @@ impl Stall {
             2 => {
                 self.time += dt;
                 if input.plant && self.tilt.abs() < 1.0 {
-                    self.balance_step(board, input.steer, dt);
+                    self.balance_step(board, input.stick(), dt);
                     return (Events::default(), event, true);
                 }
                 // Let go or down: off by the way it leans (6 upright off a
