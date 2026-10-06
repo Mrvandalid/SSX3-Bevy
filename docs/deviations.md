@@ -24,7 +24,7 @@ Add an entry with any new stand-in, and delete it with the change that removes i
 | The camera's pitch | Follows the rider's tilt at once | Near, Mid, Far, SPOKE and the others tilt after the rider with a lag, at most about 6.7° behind going down and 16° going up (`docs/code/camera.md`) | Port the lag |
 | Clipping and draw distance | Bevy's default planes; the whole mountain in view | Near 30 cm; far at most 300 m (200 m in split screen), less where the WorldPainter's camera layer says; the field of view capped at π/4 (`docs/code/camera.md`) | Port the planes and the WorldPainter's camera layer |
 | The camera choice | Mid at each race's start | The player's choice is kept per player from race to race (`docs/code/camera.md`) | Keep it |
-| The HUD | The viewer's own readouts (speed, standings, trick level, `[autopilot]`) | The game's HUD | Phase C |
+| The HUD | The viewer's own readouts (speed, standings, trick level, `[autopilot]`) | The game's HUD: 169 static layout records in a 640×480 space, a flags word per event type, 52 trick-message handlers, the countdown, the clock and the pause menus (`docs/code/ui.md`) | Port it (Phase C) |
 
 ## Tools only
 

@@ -26,7 +26,7 @@ Survey done 2026-10-04 against the retail disc. The full file list is [retail-li
 | Animation `.afl` | `CHAR/ANM.BIG`, `SCRIPTS/ANIMDBG.BIG` | **Ours** ([rider.md](rider.md) §6): clips, segments, curve kinds, quaternion encoding; worked out from the game's decoder in Ghidra | SSX-Library reads only the header |
 | Character DB `BOLTPS2.DAT` | `CHAR/` | **Parsed** ([rider.md](rider.md) §8): items, links, default outfits | SSX-Library `SSX3/BoltHandler.cs` (store and item data) |
 | Rewards `RWRDPS2.DAT` | `BE/` | **Ours** ([rewards.md](rewards.md)): nine sections of trophies, medals, collectables, characters and outfits, from the back end's loader | none known |
-| UI `.lui` | `UI/` | Community-documented | SSX-Library `SSX3/LUIHandler.cs`; also [SSXModding/threeui](https://github.com/SSXModding/threeui). Phase 5 |
+| UI `.lui` | `UI/` | **Read from the code** ([lui.md](lui.md)); community-documented too | SSX-Library `SSX3/LUIHandler.cs`; also [SSXModding/threeui](https://github.com/SSXModding/threeui). Phase 5 (the HUD doesn't use it: `docs/code/ui.md`) |
 | Music config `MUSIC.INF` | `CONFIG/` | Plain text (also SSX-Library `MusicINFHandler.cs`) | |
 | `SCDAT.BIG` scripts | `SCRIPTS/` | Unknown | 187 nested `BIGF`s plus `scmaster.dat`. Phase 5 |
 | `.adb` / `.adl` | `CONFIG/WATRIG.*` | **Read from the code** ([worldpainter.md](../code/worldpainter.md)): the world triggers' infos (the falloff curves and sounds the kind-13 blocks refer to) | 3.4 KB, big-endian binary, floats |

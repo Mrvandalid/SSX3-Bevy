@@ -26,6 +26,7 @@ A catalogue of what the executable does, read in Ghidra (PLAN.md §5): one entry
 - [render.md](render.md): the renderer: the draw lists and the instance draw test, culling and occluders, the terrain's LOD and its two-pass lightmap, the models' vertex colours, render states and the GS.
 - [backend.md](backend.md): the back end: race set-up, player slots, characters and stats, the character save, results and medals, money, the career's paths, milestones and rewards.
 - [worldpainter.md](worldpainter.md): the world triggers (sound volumes by place, impact sounds) and the WorldPainter (settings painted on the map: music, mix, ambience, camera, fog, sky, weather…).
+- [ui.md](ui.md): the UI engine, its states and screens; the HUD (its 169 layout records, flags, update and draw, trick messages); the in-race overlays (pause menus, dialogs, what pausing allows).
 - [world.md](world.md): world objects (their types, modifier blocks).
 - [sound.md](sound.md): the sound object, starting sounds, the 3D update, the riders' board loops and one-shots; the audio system's tick, volume categories and the duck, music (the playlist, PATH cues, big air), speech (the DJ, rider lines, the announcer) and the crowd.
 - [scripts.md](scripts.md): the world scripts (Luno VM, the kind-16 blocks, events and activation, the natives) and model object animation.
@@ -64,8 +65,8 @@ The executable is linked a module at a time, so subsystems lie in runs of addres
 | `0x328000`–`0x340E30` | collision | sphere trees, the world's segment and sphere queries ([physics.md](physics.md), [world.md](world.md)) |
 | `0x340E30`–`0x3618F8` | script-objects | the script objects: DeadNode, flex bridges, rails, fences, modifiers ([scripts.md](scripts.md)) |
 | `0x3618F8`–`0x380000` | render | textures, matrices, emitters, the graphics manager, VIF buffers, grid meshes |
-| `0x380000`–`0x394000` | render-world | the terrain's grid meshes and Bézier patches (`PS2BezierMan`, `irr.dat`), lights, fonts |
-| `0x394000`–`0x3A4000` | ui | the UI framework: screens, animation, fonts, list boxes, text |
+| `0x380000`–`0x396C88` | render-world | the terrain's grid meshes and Bézier patches (`PS2BezierMan`, `irr.dat`), lights, fonts |
+| `0x396C88`–`0x3A4000` | ui | the UI framework: screens, animation, fonts, list boxes, text |
 | `0x3A4000`–`0x3B0000` | streaming | the world cache, the stream manager, hull pages, world script files, video buffers |
 | `0x3B0000`–`0x3B4000` | movies | the RCMP MPEG player |
 | `0x3B4000`–`0x3C0000` | library: EA sound | EA's sound driver code (the audio pass, [sound.md](sound.md)) |
@@ -78,48 +79,48 @@ The executable is linked a module at a time, so subsystems lie in runs of addres
 
 | Status | Functions |
 |---|---|
-| library | 1982 |
-| mentioned | 346 |
-| partly read | 4 |
-| read | 1960 |
-| skim | 2486 |
+| library | 1981 |
+| mentioned | 341 |
+| partly read | 5 |
+| read | 2130 |
+| skim | 3288 |
 | to read | 2 |
-| unread | 6358 |
+| unread | 5391 |
 
 | Area | From | Functions | Read or skimmed | Mentioned |
 |---|---|---|---|---|
-| riding | `0x100008` | 666 | 295 | 66 |
+| riding | `0x100008` | 666 | 298 | 69 |
 | backend | `0x140680` | 640 | 640 | 0 |
 | camera | `0x15c9a0` | 407 | 396 | 1 |
 | world-setup | `0x1797c8` | 66 | 0 | 4 |
-| ui-screens | `0x180010` | 2055 | 0 | 19 |
-| ui-screens2 | `0x200260` | 203 | 0 | 9 |
-| luno | `0x220108` | 167 | 35 | 9 |
-| gameflow | `0x22c068` | 268 | 19 | 32 |
+| ui-screens | `0x180010` | 2055 | 432 | 13 |
+| ui-screens2 | `0x200260` | 203 | 203 | 0 |
+| luno | `0x220108` | 167 | 38 | 8 |
+| gameflow | `0x22c068` | 268 | 20 | 36 |
 | saves | `0x23c1b0` | 254 | 1 | 7 |
 | debug | `0x248338` | 148 | 0 | 1 |
 | network | `0x254290` | 411 | 0 | 5 |
-| paths-input | `0x268030` | 231 | 10 | 12 |
-| data | `0x270020` | 552 | 161 | 11 |
+| paths-input | `0x268030` | 231 | 10 | 13 |
+| data | `0x270020` | 552 | 161 | 12 |
 | audio | `0x2848d8` | 746 | 487 | 55 |
 | worldpainter | `0x2b40b0` | 525 | 522 | 0 |
-| tools | `0x2c8070` | 171 | 0 | 1 |
+| tools | `0x2c8070` | 171 | 0 | 3 |
 | slides | `0x2d00f8` | 177 | 43 | 11 |
 | effects | `0x2dc4d8` | 328 | 324 | 0 |
 | scripts | `0x2f8008` | 285 | 285 | 0 |
 | models-anim | `0x30c0b8` | 163 | 42 | 8 |
 | system | `0x317030` | 154 | 13 | 13 |
 | splines | `0x31ce30` | 67 | 6 | 1 |
-| input-config | `0x320000` | 113 | 10 | 7 |
+| input-config | `0x320000` | 113 | 10 | 8 |
 | collision | `0x328128` | 132 | 34 | 14 |
 | script-objects | `0x340e30` | 789 | 789 | 0 |
 | render | `0x3618f8` | 264 | 79 | 9 |
-| render-world | `0x380058` | 196 | 45 | 11 |
-| ui | `0x394108` | 354 | 19 | 2 |
+| render-world | `0x380058` | 306 | 155 | 11 |
+| ui | `0x396c88` | 244 | 239 | 0 |
 | streaming | `0x3a42f8` | 325 | 4 | 12 |
 | movies | `0x3b0048` | 87 | 0 | 1 |
 | library: EA sound | `0x3b4090` | 183 | 183 | 0 |
-| library: EA | `0x3c00b4` | 1129 | 4 | 18 |
+| library: EA | `0x3c00b4` | 1129 | 4 | 19 |
 | library: Sony | `0x3fd708` | 882 | 0 | 7 |
 
 ## Conventions
