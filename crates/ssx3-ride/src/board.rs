@@ -1503,9 +1503,17 @@ impl Board {
                 // `state_ride_input`'s anim part aims the anim lean at the
                 // lean, or at 0 while skating (anim 0x16), braking (`+0x214`)
                 // or landing (category 10); crouching it stays at the
-                // entry's 0.
-                let rest = charging || self.skate.is_some() || self.brake.value != 0.0 || self.landing_plays();
-                self.lean.ride(steer, self.vel.length(), charging, rest);
+                // entry's 0; wobbling (`state_wobble`) only its rate goes to
+                // 1/15.
+                let anim = if wobbling {
+                    self.lean.anim_rate = 1.0 / 15.0;
+                    crate::lean::AnimAim::Keep
+                } else if charging || self.skate.is_some() || self.brake.value != 0.0 || self.landing_plays() {
+                    crate::lean::AnimAim::Rest
+                } else {
+                    crate::lean::AnimAim::Lean
+                };
+                self.lean.ride(steer, self.vel.length(), charging, anim);
             }
             if crouching {
             } else if pressing || wobbling {
@@ -1697,7 +1705,7 @@ impl Board {
                 let step = 3.0 * dt;
                 self.lean.target = 0.0;
                 self.lean.value = crate::lean::approach(self.lean.value, 0.0, step);
-                self.lean.anim_target = self.lean.value;
+                (self.lean.anim_target, self.lean.anim_rate) = (self.lean.value, step);
                 self.lean.anim = crate::lean::approach(self.lean.anim, self.lean.value, step);
                 self.crouch.aim(0.0, step);
                 self.brake.aim(0.0, step);
