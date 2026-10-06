@@ -1252,7 +1252,7 @@ impl Board {
                 k = a * 40.0 + (1.0 - a) * k;
             }
             let k = (k * (n.z + 0.3).clamp(0.0, 1.0)).min(1.0 / dt);
-            let target = self.walls(world, self.pos + v * dt, t, &mut ev);
+            let target = self.pos + v * dt;
             self.vel += (Vec3::NEG_Z * 1800.0 - planar * k) * dt;
             let speed = self.vel.length();
             if speed > 3333.33 {
@@ -1291,18 +1291,25 @@ impl Board {
                     }
                 }
             }
+            self.tumble_ground_post(world, t);
+            // Off the ground, the flight predicted.
+            if !self.grounded {
+                self.predict();
+            }
         } else {
+            // The flight (`phys_tumble_air`): the landing searched on and
+            // turned toward, as a jump's; the body's turn slows by 1.5/s.
             crash.spin *= 1.0 - 1.5 * dt;
             let g = if self.vel.z > 0.0 { t.gravity_rise } else { t.gravity_fall };
             let start = self.pos;
             let moved = self.vel;
             self.vel += Vec3::new(-self.vel.x * t.air_drag, -self.vel.y * t.air_drag, -g) * dt;
-            let target = self.walls(world, start + moved * dt, t, &mut ev);
-            self.pos = target;
+            self.predictor.step(dt, world, t, start, moved);
+            self.sync_prediction();
+            self.orient_to_landing(dt);
+            self.pos = start + moved * dt;
             let before = self.vel;
-            let mut landed = Events::default();
-            self.land_tumbling(world, start, target, t, &mut landed);
-            if landed.landed.is_some() {
+            if self.tumble_air_post(world, t) {
                 crash.impact = Some(before);
             }
         }
@@ -1776,40 +1783,81 @@ impl Board {
         ev.landed = Some(-into);
     }
 
-    /// The crash tumble's landing (the port's own: the tumble's collision
-    /// isn't the game's): the motion's ray, or just below its end.
-    fn land_tumbling(&mut self, world: &CollisionWorld, start: Vec3, end: Vec3, t: &Tuning, ev: &mut Events) {
-        let d = end - start;
-        let len = d.length();
-        // Also look a little below the end, so a board skimming the ground lands.
-        let probe = if len > 1e-3 { world.raycast(start + d / len * 0.5, d / len, len) } else { None };
-        let probe = probe.or_else(|| world.raycast(end + Vec3::Z * 5.0, Vec3::NEG_Z, 5.0 + t.stick));
-        let Some(hit) = probe else { return };
-        if hit.normal.z < t.land_min_nz {
-            return;
+    /// The tumble's body on the ground (`tumble_ground_post`, `0x138640`):
+    /// the sphere tree against the world, floors within 0.8 of the ground's
+    /// normal left out, the deepest hit; a hit pointing into the ground is
+    /// taken square to it (straight down, nothing); out by 1.1 × the depth,
+    /// and coming in (or still) the velocity gains n × (the speed in +
+    /// clamp(half of it, 27.8, 555.6)). Below 50 cm/s the velocity stops.
+    fn tumble_ground_post(&mut self, world: &CollisionWorld, t: &Tuning) {
+        let (spheres, bound) = crate::object::spheres(self, t);
+        if let Some(c) = world.body_contact(&spheres, bound, self.normal, true) {
+            let g = self.normal;
+            let along = c.normal.dot(g);
+            if along > -0.9999 {
+                let n = if along < 0.0 { (c.normal - g * along).normalize_or(c.normal) } else { c.normal };
+                self.pos += n * (c.depth * 1.1);
+                let into = -n.dot(self.vel);
+                if into >= 0.0 {
+                    self.vel += n * (into + (into * 0.5).clamp(27.777_78, 555.555_5));
+                }
+            }
         }
-        let into = self.vel.dot(hit.normal);
-        if into > 0.0 {
-            return;
+        if self.vel.length() < 50.0 {
+            self.vel = Vec3::ZERO;
         }
-        self.pos = hit.point;
-        self.surface = world.tris[hit.tri as usize].surface;
-        // The game's touchdown (`air_touchdown`): the surface takes away its
-        // share of the speed into the ground, and caps what's left (powder);
-        // none is given back along the slope.
-        let land = surface::surface(self.surface).land;
-        self.vel -= hit.normal * (into * land[0]);
-        let left = self.vel.dot(hit.normal);
-        if -left > land[1] {
-            self.vel -= hit.normal * (left + land[1]);
+    }
+
+    /// The tumble's body in the air (`tumble_air_post`, `0x137860`): the
+    /// sphere tree against the world (the human player's deepest hit, an AI
+    /// rider's shallowest); on a hit, the probe (`tumble_probe`,
+    /// `0x138960`: a segment from 200 cm behind the root to 200 cm before
+    /// it along the hit's normal, onto the curved patch, the hit nearest
+    /// 0.575 of the way) finding ground at 0.4 of the way or more, the
+    /// rider moving into it with its root within 10 cm of it: the
+    /// touchdown, the speed into the ground taken away and the root lifted
+    /// on to it (true). Otherwise out by 1.1 × the depth, and with no
+    /// ground found or ground steep to the hit (the two normals' dot under
+    /// 0.9) the speed into the hit goes; the flight is predicted again.
+    fn tumble_air_post(&mut self, world: &CollisionWorld, t: &Tuning) -> bool {
+        let (spheres, bound) = crate::object::spheres(self, t);
+        let Some(c) = world.body_contact(&spheres, bound, Vec3::ZERO, self.human) else { return false };
+        let nh = c.normal;
+        let mut hits = Vec::new();
+        world.raycast_all_surface(self.pos - nh * 200.0, nh, 400.0, &mut hits);
+        let ground = hits.into_iter().min_by(|a, b| (a.t / 400.0 - 0.575).abs().total_cmp(&(b.t / 400.0 - 0.575).abs()));
+        if let Some(g) = ground {
+            let flags = world.patch_flags(g.tri);
+            if flags != 0xFFFF {
+                self.ground_flags = flags;
+            }
+            let n = g.outward;
+            let into = self.vel.dot(n);
+            let h = (self.pos - g.point).dot(n);
+            if g.t >= 160.0 && into <= 0.0 && h <= 10.0 {
+                self.predictor = Predictor::start(self.pos, self.vel);
+                self.sync_prediction();
+                (self.normal, self.surface, self.height) = (n, world.tris[g.tri as usize].surface, h);
+                self.vel -= n * into;
+                if h < 0.0 {
+                    self.pos -= n * h;
+                }
+                self.grounded = true;
+                if let Some(f) = flatten(self.heading, n) {
+                    self.heading = f;
+                }
+                return true;
+            }
         }
-        self.normal = hit.normal;
-        self.grounded = true;
-        self.height = 0.0;
-        if let Some(h) = flatten(self.heading, hit.normal) {
-            self.heading = h;
+        self.pos += nh * (c.depth * 1.1);
+        if ground.is_none_or(|g| g.outward.dot(nh) < 0.9) {
+            let into = self.vel.dot(nh);
+            if into < 0.0 {
+                self.vel -= nh * into;
+            }
         }
-        ev.landed = Some(-into);
+        self.predict();
+        false
     }
 
     /// The board bone's axes (`docs/code/rails.md`): X along the board, its

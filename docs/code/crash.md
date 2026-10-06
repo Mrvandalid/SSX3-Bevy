@@ -57,7 +57,7 @@ Its object (machine + 0x30): `+0x00` in the air, `+0x04` left the ground this st
 
 ## The port
 
-`crash.rs` transcribes the choices, the phases, the recover meter, the anims and the pace; `Board::tumble` the physics (the spring at the surface's length × 0.85); `Tricks` the meter's −0.25 and +0.1 and the combo's end. The jump button is the recover button. Departures:
+`crash.rs` transcribes the choices, the phases, the recover meter, the anims and the pace; `Board::tumble` the physics (the spring at the surface's length × 0.85), the flight with the landing predictor stepped and turned toward, and the post-steps' body collision (`Board::tumble_ground_post`, `Board::tumble_air_post` with `tumble_probe`'s touchdown); `Tricks` the meter's −0.25 and +0.1 and the combo's end. The jump button is the recover button. Departures:
 
 - the tumble's start keeps the slide's velocity and sets the spin to the speed it settles to, where the game takes both from the root bone's motion over the crash anim (the port's ride crate has no anim data);
 - the port has one body sphere (90 cm up, 35 cm across), so in the air a bank the board could land on (n.z ≥ `land_min_nz`) does not crash it: the game's board touches down on it first;
