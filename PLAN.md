@@ -183,6 +183,14 @@ Reading and cataloguing suit unattended runs, because the exit can be checked: c
 
 **Scope for a run:** a named subsystem or address range from the coverage map. Stop at its exit, or at a function that can't be read (an indirect call that can't be resolved, missing data), and write up what was tried.
 
+**Reading in parallel** (used since 2026-10-06): several agents at once, one area each, from the areas table in `docs/code/README.md`.
+- Each agent works in its own git worktree, which it first fast-forwards to master.
+- Each writes one doc: a new `docs/code/<area>.md`, or the existing doc for its subsystem. No one else edits that file while it runs.
+- Each commits only that doc, and reports in under 200 words.
+- The brief gives the area and its strings, what's already catalogued there, the tools (the built `ssx3-extract` binary with absolute paths; `extracted/` isn't in a worktree), Ghidra's rules (one function at a time; shared server; rename only `FUN_` names), the definition of read, and a size for a first pass (150–250 functions).
+- The coordinating session reviews each doc (no decompiler output), cherry-picks the commit, and moves any file format into `docs/formats/`. It then links the doc from the README, regenerates the coverage, updates `docs/deviations.md`, and removes the worktree and branch.
+- One round of four agents cost about 1.7 M tokens and 40 minutes.
+
 **Rules for the run:**
 - Write only under `D:\Projects\Decomps\SSX3\` (the `crates/`, `docs/` and `extracted/` folders), apart from `cargo` and its caches. Read the ISOs; never modify them.
 - No asset bytes in the repo or in test fixtures.
