@@ -8,7 +8,6 @@ Add an entry with any new stand-in, and delete it with the change that removes i
 
 | Area | The port | The game | What removes it |
 |---|---|---|---|
-| The rail catch after a rail | The catch range shrinks after a landing | It shrinks after coming off a rail (`0x13C5A0` is the rail's leave; `docs/code/rails.md`) | Move the rule to the rail's leave |
 | A stall's end | The rider drops from the spot at rest | A push off the spot; a Handspring keeps 0.7 × the velocity along the tangent (`0x139548`, `docs/code/stalls.md`) | Port the push |
 | Trick modifiers | Not scored | STALLED, OFF-AXIS, INVERTED, LATE SPIN and LATE FLIP score 500 points a second per unit, for human riders only (`0x117FE0`, `docs/code/tricks.md`) | Port them |
 | The AI's path choice | The geometric score | The highest preference score: lanes, speed classes, crowding, the revenge target and noise (`ai_choose_path`, `0x10D410`; `docs/code/ai.md`) | Port the preference score |

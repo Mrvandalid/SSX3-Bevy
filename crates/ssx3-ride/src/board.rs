@@ -606,7 +606,8 @@ impl Board {
             crash: None,
             balance: Smoothed::default(),
             grind_lean: Smoothed::default(),
-            reach: Smoothed::default(),
+            // `rider_place` (`0x11D660`): the reach at 1, held.
+            reach: Smoothed { value: 1.0, target: 1.0, rate: 0.0 },
             drawn: [0.0; 2],
             rail_block: false,
             press: 0,
@@ -632,7 +633,6 @@ impl Board {
             b.pos = hit.point;
             b.normal = hit.normal;
             b.grounded = true;
-            b.touch_ground();
             b.surface = world.tris[hit.tri as usize].surface;
             b.heading = flatten(b.heading, b.normal).unwrap_or(b.heading);
         }
@@ -1122,9 +1122,7 @@ impl Board {
         ev.finishing = finishing;
         if got_up.is_some() {
             ev.got_up = got_up;
-            if self.grounded {
-                self.touch_ground();
-            } else {
+            if !self.grounded {
                 self.predict();
             }
         }
@@ -1660,7 +1658,6 @@ impl Board {
         self.normal = n;
         self.grounded = true;
         self.height = height;
-        self.touch_ground();
         if let Some(h) = flatten(self.heading, n) {
             self.heading = h;
         }
@@ -1697,7 +1694,6 @@ impl Board {
         self.normal = hit.normal;
         self.grounded = true;
         self.height = 0.0;
-        self.touch_ground();
         if let Some(h) = flatten(self.heading, hit.normal) {
             self.heading = h;
         }
@@ -1968,12 +1964,6 @@ impl Board {
         self.normal = (turn * self.normal).normalize();
     }
 
-    /// Physics mode 0's entry (`0x13C5A0`): the rail reach starts small and
-    /// grows over 0.6 s.
-    fn touch_ground(&mut self) {
-        self.reach = Smoothed { value: -0.25, target: 1.0, rate: 1.0 / 30.0 };
-    }
-
     /// The balance (`0x113F38`): `+0x22C` aims at the stick at
     /// clamp(7 × the gap, 0.1, 8) per second.
     fn aim_balance(&mut self, stick: f32) {
@@ -1994,6 +1984,9 @@ impl Board {
         if self.rail.take().is_some() {
             self.grounded = false;
             self.charge = 0.0;
+            // Mode 4's leave (`rail_leave`, `0x13C5A0`): the reach starts
+            // small and grows over 0.6 s; a landing leaves it alone.
+            self.reach = Smoothed { value: -0.25, target: 1.0, rate: 1.0 / 30.0 };
         }
     }
 
