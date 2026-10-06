@@ -54,4 +54,4 @@ A song is a map (`.mpf`, starting `xDFP`) of segments, plus a data file (`.mus`)
 
 ## Movies (`MPCh`)
 
-`MOVIES/*.MPC` are EA chunk files wrapping MPEG-2 video, 512 × 448 at 25 fps, with no audio track. ffmpeg's `ea` demuxer reads them, and `ssx3-extract audio` copies the video stream unchanged into `x.MPC.mpg`.
+`MOVIES/*.MPC` are EA chunk files wrapping MPEG-2 video, 512 × 448 at 25 fps. Most have no audio track; `THX`, `INTRO` and `EABIG` carry `SCHl`/`SCDl` audio ([docs/code/loading.md](../code/loading.md), *Movies*). ffmpeg's `ea` demuxer reads them, and `ssx3-extract audio` copies the video stream unchanged into `x.MPC.mpg`.

@@ -45,26 +45,7 @@ It also calls `0x32D6D8(10, 4, 2, 5)` (the collision area; not read). **`world_o
 
 ## The stream index (`bam.sdb`)
 
-Read from the code that walks it (`worldcache_open`, `zones_open` `0x3A8B50`, `zones_view_walk`, `hullpage_tick`) and checked on the disc's file: it parses to its exact length, 32,780 bytes.
-
-| Offset | |
-|---|---|
-| `+0x00` | u16 version, 0x3800 (`world_sdb_find_locations` checks it); u16 0x0100 |
-| `+0x04` | f32 0.8904 (not read by the code found) |
-| `+0x08` | u32 location count (49) |
-| `+0x0C` | u32 node count (183) |
-| `+0x10` | u32 page count (159, one per chunk group of `bam.ssb`) |
-| `+0x14` | a pointer slot (set to `+0x50` at load) |
-| `+0x18` | 28 × i16: the shared blocks (location 0xFF) by kind: 788 textures (kind 9), 623 lightmaps (kind 10), else 0 |
-| `+0x50` | the locations, 0x58 bytes each |
-| aligned to 16 | the nodes, 0x60 bytes each |
-| then | the pages, 0x44 bytes each |
-
-**Location** (0x58): `+0x00` the name, 16 bytes (`TRANSP`, `A`, `A_ABA1`, `ABA1`, `ASKY` …); `+0x10` its node count; `+0x14` its page count; `+0x18` **its base page** (the last of its pages, which are consecutive); `+0x1C` its root node (an index, made a pointer at load); `+0x20` 28 × i16, its blocks by kind (the counts its block table is sized by). The 49: `TRANSP` (0), the hubs `A` … `E`, the courses (`ABA1`, `ARA1`, `ASS1`, `ABC1`, `BHP1`, `BRA2`, `CBA2`, `CHP2`, `CRA3`, `DBC2`, `DRA4`, `DSS2`, `EBA3`, `EBC3`, `EHP3`, `ERA5`, `ESS3`), the links (`A_ABA1`, `ABC1_A`, `ARA1_B`, …) and the skies `ASKY` … `ESKY`.
-
-**Node** (0x60): `+0x00` the box's min (x, y, z, 1), `+0x10` its max; `+0x20`, `+0x30`, `+0x40` three planes (normal, d): the first bounds child a's side (`p·n + d < 0` inside), the second child b's, the third the split between them (not read by the walk); `+0x50`, `+0x54` children a and b (indices, −1 none; pointers at load); `+0x58` the page of a leaf (index, −1 none; a pointer at load); `+0x5C` 0. A kd-tree split on one axis at a time, the children overlapping by up to ≈10 m. The location's own root box (location 0's) is also kept as the world's bounds (zone manager `+0x220`, `+0x230`).
-
-**Page** (0x44): u16 the block count, u16 its own index, u32 **the offset of its chunk group in `bam.ssb`** (a multiple of 32 KB), u32 its decompressed size (up to 4.9 MB for a base page, 1.05 MB for a leaf), then 28 × u16 its blocks by kind, filled for kinds 0–12 only (a base page's 10–12 blocks of kinds 13–22 aren't in them). The 110 leaf pages hold **only textures and lightmaps** (kinds 9 and 10); the 49 base pages hold everything else (and some textures). On Snow Jam (`ARA1`, location 8): pages 25–32 are its leaves (59–80 blocks each), page 33 its base page (6,875 blocks).
+Its layout (the locations, the kd-tree's nodes, the pages and their chunk groups) is in [docs/formats/sdb.md](../formats/sdb.md).
 
 ## Locations and their states
 
@@ -207,22 +188,11 @@ Built inside the cache (`stream_man_new`, `0x3A68A0`):
 
 ### The files (`DATA/SCRIPTS/SCDAT.BIG`)
 
-| File | When | What |
-|---|---|---|
-| `scmaster.dat` | at the game's start, whole (`+0x52C`) | u32 the script count (167), then 167 × 12 bytes: u32 **a counter** (0 on disc; the choice prefers the lowest: presumably how often it has played, the increment not found), u32 a hash of its name, u32 its name's offset in `scmasterdbg.dat` |
-| `scmasterdbg.dat` | the same (`+0x534`); optional | the names, NUL-terminated: `bcchallenge\…` (29), `race\…` (50), `podium\…` (34), `transport\…` (54) |
-| `scdat_main.big` | at each race's setup (slot 0) | the shared scripts (149, 150), an anim bank and a sound bank |
-| `scfilter<event>.dat` | at the event's load (async, `+0x538`) | the choice table (below) |
-| `scdat_<event>.big` | the same (slot 1) | the event's scripts and sound bank (`sndscdat_ARA1.bnk`) |
-| `%08d.big` (167) | when a script is wanted (`scriptengine_load_nis_big` `0x2794F0`, a free slot of 10) | `scrNNNNNNNN.isb`, often `anmNNNNNNNN.afl`, sometimes a `.bnk` |
+Which files exist, when each loads, the filter file and the `.isb` header: [docs/formats/nis.md](../formats/nis.md).
 
 Every file in a BIG goes to `scriptengine_file_loaded` (`0x2795E8`) by its name's first three letters: `scr` a script (`.isb`, `0x27BDA0`, registered by `0x281E78`), `anm` an anim bank (`.afl`, `scriptanim_bank_add` `0x275228`: into the anim database's bank table at gp+0xD20, with the list of its non-empty clips; [rider.md](../formats/rider.md) §6 for the format), `snd` a sound bank (`0x2832A8`). The data slots (`+0x628` + 0x10·i, ten): the data source, its id, the async handle, owned. `scriptengine_poll_loads` (`0x278640`, from `gamemodule_tick` — **not an input recorder**, as main.md has it) attaches each finished file.
 
-**The filter file** (`scfilter<event>.dat`, parsed by `scriptengine_filter_loaded` `0x27B3D8`; checked on `scfilterARA1.dat`, 4,116 bytes = 4 + 28 × 8 + 81 × 48): u32 the situation count (28); per situation u32 a record count and u32 the offset of its records; records of 0x30 bytes: u32 the script's index in `scmaster.dat`, then **21 × u16 cast masks** (and 2 bytes pad).
-
 **The choice** (`nis_choose`, `0x27ADE8`, situation): the current cast is 21 words (`nis_cast_masks`, `0x27BAE0`): each is 1 << the character's index (`0x123128` on the rider; ten characters, the table `0x481520`) for the rider in that role, or 0: roles 0–2 three riders given by the caller, 3–4 the players (riders' manager `+0x40`), 5–9 the AI (`+0x48`), 10–14 others (`+0x5C`), 15–20 all riders (`+0x28`). A record qualifies when each of its nonzero masks shares a bit with its role's word. Among those with the **lowest play count**, one is taken at random (`rand` `0x317518`). So a podium script made for Zoe in role 0 plays only when Zoe won.
-
-**The `.isb` header** (accessors `0x274938`–`0x274A30`; partly read): u8, u8 the track count, u16 the header's size (a header of 13 bytes or more has an extension at `+0x0C`), u32 a hash, u32 the file's size (1,824 for script 0); tracks of 0x3C bytes. The length in frames is ⌈(the longest track's end − `+0x28`) / `+0x24`⌉. Four track kinds (vtables `0x481260`, `0x4812B8`, `0x481318`, `0x481378`: ten methods each) read keys of 8 or 0x24 bytes into caches (`nis_track_a_open` `0x273258`, `nis_track_b_open` `0x272F30`); not read further.
 
 **Kind-18 blocks** (the NIS table, one per location): `scriptengine_nis_block_attach` (`0x278738`) stores the block at `+0x558` + 4 × `0x22E0D0(race, location)`; detach clears it. Their layout isn't read.
 

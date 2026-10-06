@@ -77,7 +77,7 @@ Its vtable: `+0x0C` destroy `0x243710`, `+0x14` load `0x22EBB8`, `+0x1C` leave `
 
 **Its tick** (`gamemodule_tick`, `0x2306A8`), in order, as read; most callees are not followed yet:
 1. **The draw policy.** With two players or more it is 1 (draw every second tick). With one, it is 1 when the measured load (`0x2EE128(6)`) exceeds `0x49D8B4`.
-2. The online step (`0x256BB0`), the input recorder (`0x278640`), `0x231D08`.
+2. The online step (`0x256BB0`), the script engine's file poll (`0x278640`, [loading.md](loading.md)), `0x231D08`.
 3. **Streaming:** while the world streams in, the race waits (`0x22E910`, `0x3A6478`, `0x22E830`, `0x22D8C8`).
 4. **Pause and overlays:** the game-state word (`0x4A23D0`, with a history at `0x5360E8` indexed by `0x4A23D4`), overlay requests (`0x20AB98` with an id: 0x1D, 0x1E, 0x22), their sounds.
 5. **The world, in groups** (the object manager, below). While paused or not racing (state flag 1, or the race's `0x26FFA8`/`0x26CB78` say so), only groups 5 and 3 run (3 unless state flag 4). While racing:
