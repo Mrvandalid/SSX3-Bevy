@@ -103,6 +103,8 @@ pub struct Racer {
     /// The AI's stick at the gate (`+0xDF0`), drawn every 20 ticks and
     /// packed into the pad's field each step.
     gate_stick: f32,
+    /// Its glances at the other riders ([`crate::glance`]).
+    pub glance: crate::glance::Glance,
     /// Where a reset under way places it: the race line's progress (cm)
     /// for the port's own resets, else its path where it is.
     reset_at: Option<f32>,
@@ -123,6 +125,11 @@ pub struct Race {
     pub clock: f32,
     /// Waiting at the gate: the countdown runs, the race not yet started.
     pub counting: bool,
+    /// The riders' tick (`game_tick`: the riders' manager's `+0x08`), 0 as
+    /// the countdown starts.
+    pub tick: i64,
+    /// Each rider's rows for the others ([`crate::glance::Row`]).
+    pub rows: Vec<[crate::glance::Row; 6]>,
     /// The event's rival character (`crate::rivals::event_rival`): the AI
     /// rider who punches everyone.
     pub rival_character: Option<usize>,
@@ -201,9 +208,9 @@ impl Race {
             board.human = player && k == 0;
             let control = if player && k == 0 { Control::Player } else { Control::Ai(Box::new(Brain::new(&course.ai, &board, k as u32))) };
             let track = matches!(control, Control::Player).then(|| Box::new(Brain::new(&course.ai, &board, 0)));
-            racers.push(Racer { board, control, anim: crate::anim::Anim::default(), progress: 0.0, finished: None, resets: 0, tricks: Tricks::for_player(player && k == 0), slow: 0.0, lost: 0.0, last_reset: (f32::NEG_INFINITY, 0), reset_at: None, teleport_to: None, window: (0.0, 0.0), gate_stick: 0.0, track });
+            racers.push(Racer { board, control, anim: crate::anim::Anim::default(), progress: 0.0, finished: None, resets: 0, tricks: Tricks::for_player(player && k == 0), slow: 0.0, lost: 0.0, last_reset: (f32::NEG_INFINITY, 0), reset_at: None, teleport_to: None, window: (0.0, 0.0), gate_stick: 0.0, glance: crate::glance::Glance::default(), track });
         }
-        Race { course, tuning, trick_tuning: TrickTuning::default(), racers, clock: -countdown, counting: countdown > 0.0, rival_character: None, anims: None, autopilot: false, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default() }
+        Race { course, tuning, trick_tuning: TrickTuning::default(), racers, clock: -countdown, counting: countdown > 0.0, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| crate::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, anims: None, autopilot: false, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default() }
     }
 
     /// A reset the world's scripts ask for (native 27 kind 5: a reset
@@ -248,6 +255,17 @@ impl Race {
         let to_start = (-self.clock * 60.0).round() as i64;
         let was_counting = self.counting && to_start >= 0;
         self.clock += DT;
+        // The riders' tick this step, and the rows' upkeep every 6th
+        // (`riders_rows_tick`): an aggression of 2 or more is the event's
+        // rival's toward everyone (the save's relations aren't ported).
+        let tick = self.tick;
+        self.tick += 1;
+        if tick % 6 == 0 && self.racers.len() > 1 {
+            let pos: Vec<Vec3> = self.racers.iter().map(|r| r.board.pos).collect();
+            let characters: Vec<usize> = self.racers.iter().map(|r| r.board.character).collect();
+            let rival = self.rival_character;
+            crate::glance::update_rows(&mut self.rows, &pos, |i, _| rival == Some(characters[i]));
+        }
         for (k, r) in self.racers.iter_mut().enumerate() {
             if let Some((point, dir)) = r.teleport_to.take() {
                 r.board.teleport(world, point, dir);
@@ -369,6 +387,19 @@ impl Race {
                     (input, trick_input)
                 }
             };
+            // Its state step, after its controller as the game's state
+            // machine has it: riding, pressing or grinding, the glances
+            // (`0x115D48`), then riding the flourish's coin
+            // (`state_ride_input`).
+            let quantized = input.pad_fields();
+            if r.board.glances(&quantized) {
+                let busy = r.board.fight.is_some() || r.anim.clips.reaction.is_some();
+                let me = crate::glance::Looker { heading: r.board.heading, stance: r.board.stance(), style: crate::glance::style(r.board.character) };
+                r.glance.step(&mut self.rows[k], me, tick, busy, &mut self.rand);
+            }
+            if r.board.flourish_toss(&quantized) && self.rand.draw() & 1 == 0 {
+                r.board.flourish_by();
+            }
             // The boost's strength is picked from the meter as the button goes down.
             // No boost while resetting (state 9 has no controls).
             r.board.boost = match (input.boost && r.board.reset.is_none(), r.board.boost) {
@@ -527,6 +558,7 @@ impl Race {
     /// holds the board (`rider_pose`, which the next touchdown reads).
     fn pose(&mut self) {
         for r in &mut self.racers {
+            r.glance.advance(DT * r.board.time_scale);
             crate::anim::choose(&mut r.anim, &r.board, &mut r.tricks, self.clock);
             let bone = self.anims.as_ref().map(|lib| {
                 r.anim.advance(&lib.bank(), DT * r.board.time_scale);

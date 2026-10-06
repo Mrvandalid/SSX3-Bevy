@@ -14,6 +14,11 @@ pub fn mul(a: f32, b: f32) -> f32 {
     chop(f64::from(a) * f64::from(b))
 }
 
+/// `a + b` as the EE computes it.
+pub fn add(a: f32, b: f32) -> f32 {
+    chop(f64::from(a) + f64::from(b))
+}
+
 /// An unsigned word as a float (rounded toward zero).
 pub fn from_u32(v: u32) -> f32 {
     chop(f64::from(v))

@@ -218,7 +218,7 @@ fn parse(text: &str) -> Result<Vec<Row>, Box<dyn std::error::Error>> {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let usage = "usage: ride-trace <bam.ssb> <location> <trace.csv> [--from TICK] [--ticks N] [--rider zoe] [--csv out.csv] [--left STEP] [--resync] [--alone]";
+    let usage = "usage: ride-trace <bam.ssb> <location> <trace.csv> [--from TICK] [--ticks N] [--rider zoe] [--csv out.csv] [--left STEP] [--resync] [--alone] [--chop]";
     let mut args = std::env::args().skip(1);
     let ssb = PathBuf::from(args.next().ok_or(usage)?);
     let location: u8 = args.next().ok_or(usage)?.parse()?;
@@ -227,6 +227,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     while let Some(flag) = args.next() {
         if flag == "--resync" || flag == "--alone" {
             *(if flag == "--resync" { &mut resync } else { &mut alone }) = true;
+            continue;
+        }
+        if flag == "--chop" {
+            chop_rounding();
             continue;
         }
         let value = args.next().ok_or(usage)?;
@@ -274,6 +278,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let at: Vec<Vec3> = std::iter::once(s.pos).chain(s.others.iter().map(|o| o.seen.pos)).collect();
     scripts.step_riders(&at[..1], &at, Some(&mut world));
     race.rand = ssx3_ride::rand::Rand { x: s.rand };
+    // The riders' tick of the next step (the row's).
+    race.tick = i64::from(s.tick);
     {
         let b = &mut race.racers[0].board;
         let character = s.style.and_then(character_of).or_else(|| ssx3_ride::board::character(&rider));
@@ -529,4 +535,17 @@ fn take_state(b: &mut ssx3_ride::board::Board, r: &Seen) {
         b.predict();
     }
     b.pose_bone(b.bone);
+}
+
+/// `--chop`: this thread's float arithmetic rounds toward zero, as the EE's
+/// does (MXCSR's rounding control set to 11), to see how far the port's
+/// round-to-nearest takes it from the game.
+fn chop_rounding() {
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        let mut csr: u32 = 0;
+        std::arch::asm!("stmxcsr [{}]", in(reg) &mut csr);
+        csr |= 0x6000;
+        std::arch::asm!("ldmxcsr [{}]", in(reg) &csr);
+    }
 }

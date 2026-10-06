@@ -197,6 +197,11 @@ pub struct Board {
     /// stick past 0.2 and no brake; while it plays the crouch and brake aim
     /// at 0 and the push toward the race line is at least 0.2 of the gap.
     pub skate: Option<f32>,
+    /// The flourish (anims 0x10 and 0x11, clips 70 and 71, category 5,
+    /// played once): its anim and the time into it. The riding state starts
+    /// it on a coin toss ([`Board::flourish_toss`]); while it plays the
+    /// brake aims at 0 at 1/30 and no skate starts.
+    pub flourish: Option<(u16, f32)>,
     /// The boost (`Rider+0x2FC`): 0, or the strength picked from the meter
     /// when the button went down ([`boost_strength`]), held while it stays down.
     pub boost: f32,
@@ -557,6 +562,8 @@ pub struct Gate {
 pub const RESPAWN_PUSH_TIME: f32 = 52.0 / 30.0;
 /// Anim 0x16's length (clip 64, 36 frames): skating ([`Board::skate`]).
 pub const SKATE_TIME: f32 = 35.0 / 30.0;
+/// The flourish's length (clips 70 and 71, 21 frames).
+pub const FLOURISH_TIME: f32 = 20.0 / 30.0;
 
 impl Gate {
     fn new() -> Self {
@@ -695,6 +702,7 @@ impl Board {
             brake: Smoothed::default(),
             cap: surface::cap_target(surface::surface(0), 0.0, 0),
             skate: None,
+            flourish: None,
             boost: 0.0,
             speed_boost: 0.0,
             trick_boost: 0.0,
@@ -1137,6 +1145,7 @@ impl Board {
         // has played out, after 70 steps, and goes with the riding state.
         let riding = self.grounded && self.rail.is_none() && self.gate.is_none() && self.crash.is_none() && self.stall.is_none() && self.reset.is_none();
         self.skate = self.skate.map(|s| s + dt).filter(|&s| riding && s < SKATE_TIME - 1e-4);
+        self.flourish = self.flourish.map(|(id, s)| (id, s + dt)).filter(|&(_, s)| riding && s < FLOURISH_TIME - 1e-4);
         if self.rail.is_some() || self.gate.is_some() || self.crash.is_some() || self.stall.is_some() || self.reset.is_some() {
             self.up = self.normal;
         }
@@ -1502,6 +1511,8 @@ impl Board {
                 self.aim_crouch(crouch, brake, self.vel.dot(fwd) < 0.0);
                 if self.skate.is_some() {
                     self.crouch.aim(0.0, 1.0 / 30.0);
+                    self.brake.aim(0.0, 1.0 / 30.0);
+                } else if self.flourish.is_some() {
                     self.brake.aim(0.0, 1.0 / 30.0);
                 } else if !charging && !braking && !switched && self.landing_clip.is_none() && self.vel.length() < 833.333 && (crouch > 0.0 || steer.abs() > 0.2) {
                     self.skate = Some(0.0);
@@ -1938,6 +1949,53 @@ impl Board {
     /// Where the last pose put the board root in the world, if posed.
     pub fn posed_board_root(&self) -> Option<Vec3> {
         self.bone_at.map(|(at, _)| at)
+    }
+
+    /// Whether this step's state looks round at the other riders
+    /// (`0x115D48`, [`crate::glance`]): riding on the ground (not letting
+    /// the jump go into a crouch, nor crouching for one), pressing, or on a
+    /// rail.
+    pub fn glances(&self, input: &Input) -> bool {
+        let free = self.crash.is_none() && self.gate.is_none() && self.reset.is_none() && self.stall.is_none() && self.finish.is_none();
+        if !free {
+            return false;
+        }
+        if self.rail.is_some() || (self.grounded && self.press != 0) {
+            return true;
+        }
+        self.grounded && self.wobble.is_none() && !input.jump && !self.jump_held
+    }
+
+    /// Whether this step's riding state tosses the flourish's coin
+    /// (`state_ride_input`, its anim part): riding on the ground, not
+    /// pressing, wobbling or crouching for a jump, nor skating, landing or
+    /// already flourishing, nor turning the stance round; no brake, not
+    /// about to skate (below 833.3 cm/s with the tuck or the stick past
+    /// 0.2), off surface 4; and the anim lean past 0.6 with the board's side
+    /// steeper than 0.7 (carving hard across a steep slope). On heads (the
+    /// draw's low bit clear) the flourish plays ([`Board::flourish_by`]).
+    pub fn flourish_toss(&self, input: &Input) -> bool {
+        let riding = self.grounded && self.rail.is_none() && self.crash.is_none() && self.press == 0 && self.wobble.is_none() && self.gate.is_none() && self.reset.is_none() && self.stall.is_none() && self.finish.is_none();
+        if !riding || input.jump || self.jump_held || self.skate.is_some() || self.landing_clip.is_some() || self.flourish.is_some() || self.brake.value != 0.0 {
+            return false;
+        }
+        let n = self.normal;
+        let fwd = flatten(self.heading, n).or_else(|| flatten(self.vel, n)).unwrap_or(self.heading);
+        if self.ground_spin == 0.0 && self.vel.dot(fwd) <= -111.111 {
+            return false;
+        }
+        let speed = self.vel.length();
+        if speed < 833.333 && (input.tuck > 0.0 || input.steer.abs() > 0.2) {
+            return false;
+        }
+        self.surface != 4 && self.lean.anim.abs() > 0.6 && n.cross(fwd).normalize_or_zero().z.abs() > 0.7
+    }
+
+    /// The flourish started by the coin (anim 0x11 for an anim lean to the
+    /// right, the stance flag turning it round, else 0x10).
+    pub fn flourish_by(&mut self) {
+        let lean = if self.stance() { -self.lean.anim } else { self.lean.anim };
+        self.flourish = Some((if lean < 0.0 { 0x10 } else { 0x11 }, 0.0));
     }
 
     /// The pose's board root (`crate::anim`, after each step): its place in

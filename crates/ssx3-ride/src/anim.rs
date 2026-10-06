@@ -134,11 +134,9 @@ pub struct RideState {
     /// cm/s.
     pub speed: f32,
     /// The animation's lean (`Rider+0x1FC`, negated with the stance flag),
-    /// how steep the board's side lies (|z| of `+0x3B0`), and a coin toss
-    /// for the flourish.
+    /// and the flourish the riding state started ([`Board::flourish`]).
     pub anim_lean: f32,
-    pub cross_slope: f32,
-    pub coin: bool,
+    pub flourish: Option<u16>,
     /// The landing's clip and the seconds since the touchdown.
     pub landing: Option<(usize, f32)>,
 }
@@ -166,11 +164,9 @@ pub fn pick_motion(s: RideState, current: &Playing) -> (Motion, f32) {
         }
     } else if s.skating {
         clips::SKATE
-    } else if current.blend.is_none() && current.driven.is_none() && matches!(current.clip, 70 | 71) && current.time < 20.0 / 30.0 {
-        // A flourish plays out (the riding state leaves category 5 alone).
-        (Motion::Clip { clip: current.clip, looping: false }, 0.1)
-    } else if s.anim_lean.abs() > 0.6 && s.cross_slope > 0.7 && s.coin {
-        clips::FLOURISH[usize::from(s.anim_lean < 0.0)]
+    } else if let Some(id) = s.flourish {
+        // The flourish the riding state started plays out.
+        clips::FLOURISH[usize::from(id == 0x11)]
     } else if (1.0 - s.lean.abs()) * 0.5 < s.crouch {
         if s.boosting {
             clips::TUCK_BOOST
@@ -684,11 +680,7 @@ pub fn choose(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32) {
             powder: matches!(b.surface, 2 | 3),
             anim_lean: if b.stance() { -b.lean.anim } else { b.lean.anim },
             landing: b.landing_clip.filter(|_| b.grounded).map(|c| (c, b.ground_time)),
-            cross_slope: b.normal.cross(b.heading).normalize_or_zero().z.abs(),
-            coin: {
-                *coin = coin.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                *coin >> 63 == 0
-            },
+            flourish: b.flourish.map(|f| f.0),
         };
         // In the air the trick keeps the top layer's anim: a grab's
         // (`grab_state`), else the air state's (`state_air_input`). Crouching
