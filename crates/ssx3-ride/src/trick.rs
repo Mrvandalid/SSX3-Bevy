@@ -1509,11 +1509,11 @@ impl Tricks {
             return None;
         }
         if input.jump && !board.jump_held {
-            if p.end_pivot(board) == press::Event::Pivoted
+            if let press::Event::Pivoted(side) = p.end_pivot(board)
                 && let Some(piece) = &mut self.press_piece
             {
                 piece.spin += PI;
-                piece.kind = board.press;
+                piece.kind = side;
             }
             board.press = 0;
             self.press = None;
@@ -1523,10 +1523,10 @@ impl Tricks {
         self.press = Some(p);
         match event {
             press::Event::Scoring => self.press_piece = Some(PressPiece { kind: board.press, on_rail: board.rail.is_some(), ..PressPiece::default() }),
-            press::Event::Pivoted | press::Event::Ollie(true) => {
+            press::Event::Pivoted(side) | press::Event::Ollie(Some(side)) => {
                 if let Some(piece) = &mut self.press_piece {
                     piece.spin += PI;
-                    piece.kind = board.press;
+                    piece.kind = side;
                 }
             }
             press::Event::Ended => {
@@ -1538,7 +1538,7 @@ impl Tricks {
                 self.crash(board, anim);
                 return Some(Landing::Wipeout);
             }
-            press::Event::Ollie(false) | press::Event::None => {}
+            press::Event::Ollie(None) | press::Event::None => {}
         }
         if let press::Event::Ollie(_) = event {
             board.ollie_out = true;
@@ -1553,11 +1553,11 @@ impl Tricks {
         // Bumped (`rider_bump` ends a press first, `press_end_pivot`): the
         // pivot settles and ends, and the piece ends, scored.
         if board.wobble.is_some() {
-            if p.end_pivot(board) == press::Event::Pivoted
+            if let press::Event::Pivoted(side) = p.end_pivot(board)
                 && let Some(piece) = &mut self.press_piece
             {
                 piece.spin += PI;
-                piece.kind = board.press;
+                piece.kind = side;
             }
             (board.press, self.press) = (0, None);
             return self.press_end(board, false);

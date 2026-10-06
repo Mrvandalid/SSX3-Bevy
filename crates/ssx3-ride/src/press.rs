@@ -28,15 +28,18 @@ pub enum Event {
     None,
     /// Fully in: the press starts scoring (`trick_press_start`).
     Scoring,
-    /// A pivot finished, half a turn round (`trick_press_pivot`).
-    Pivoted,
+    /// A pivot finished, half a turn round (`trick_press_pivot`): the
+    /// piece's kind is the end it was pressing before (`trick+0x28`), π
+    /// more spin.
+    Pivoted(u8),
     /// The press let go: its piece ends (`0x119A38`).
     Ended,
     /// Held fully pressed too long: a crash with this anim.
     Crash(u16),
-    /// The ollie out (`press_ollie`): the pivot ended (`true` if it scored,
-    /// past half way), and the board kicks a full crouch's ollie.
-    Ollie(bool),
+    /// The ollie out (`press_ollie`): the pivot ended (scored, as
+    /// [`Event::Pivoted`], if past half way), and the board kicks a full
+    /// crouch's ollie.
+    Ollie(Option<u8>),
 }
 
 /// A press under way (`Tricks::press`; the board keeps its end in
@@ -196,7 +199,10 @@ impl Press {
         }
         if self.ollie && !ollie {
             let tail = self.pivot.value.abs() > 0.5;
-            let pivoted = self.pivot_end(board) == Event::Pivoted;
+            let pivoted = match self.pivot_end(board) {
+                Event::Pivoted(side) => Some(side),
+                _ => None,
+            };
             self.set_anim(if tail { 0x23 } else { 0x1B });
             return Event::Ollie(pivoted);
         }
@@ -313,7 +319,7 @@ impl Press {
     /// A pivot ends (`press_pivot_end`): past half way it scores and the
     /// press is now the other end; short of it, it flips back.
     fn pivot_end(&mut self, board: &mut Board) -> Event {
-        let p = self.pivot.value.abs();
+        let (p, side) = (self.pivot.value.abs(), board.press);
         match self.anim {
             0x25 | 0x26 => {
                 if p > 0.5 {
@@ -323,14 +329,14 @@ impl Press {
                 } else {
                     self.set_anim(0x1C);
                     board.press = 1;
-                    Event::Pivoted
+                    Event::Pivoted(side)
                 }
             }
             0x1D | 0x1E => {
                 if p >= 0.5 {
                     self.set_anim(0x24);
                     board.press = 2;
-                    Event::Pivoted
+                    Event::Pivoted(side)
                 } else {
                     self.flip(board);
                     self.set_anim(0x1C);
@@ -503,7 +509,7 @@ mod tests {
         }
         assert_eq!(p.phase, Phase::Hold);
         assert_eq!(p.step(&mut b, [0.0, 0.7], true, 1.0 / 60.0), Event::None);
-        assert_eq!(p.step(&mut b, [0.0, 0.7], false, 1.0 / 60.0), Event::Ollie(false));
+        assert_eq!(p.step(&mut b, [0.0, 0.7], false, 1.0 / 60.0), Event::Ollie(None));
         assert_eq!(p.anim, 0x1B);
     }
 
@@ -538,7 +544,7 @@ mod tests {
         let mut pivoted = false;
         for k in 0..240 {
             let a = (k as f32 / 60.0).min(1.0) * PI;
-            if p.step(&mut b, [a.sin() * 0.9, a.cos() * 0.9], false, 1.0 / 60.0) == Event::Pivoted {
+            if p.step(&mut b, [a.sin() * 0.9, a.cos() * 0.9], false, 1.0 / 60.0) == Event::Pivoted(1) {
                 pivoted = true;
                 break;
             }
