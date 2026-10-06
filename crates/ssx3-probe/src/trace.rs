@@ -126,7 +126,9 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
         let polled = p.read_words(&poll)?;
         let (tick, slot) = (polled[0], polled[1]);
         if tick == last {
-            std::thread::sleep(Duration::from_micros(300));
+            // Gently: PINE requests are served by the emulator, and polling
+            // hard slows it down (the riders' tick then runs under 60 Hz).
+            std::thread::sleep(Duration::from_micros(1500));
             continue;
         }
         let mut all = addrs.clone();
