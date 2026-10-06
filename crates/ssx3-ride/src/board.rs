@@ -1104,8 +1104,8 @@ impl Board {
     /// 277.8 cm/s (then 1); steeper, it lets go. Settling (1): no crouch,
     /// brake or lean, the velocity keeps 0.93 a tick until the brake is
     /// under 0.2 and the lean 0 (then 2, anim 4, the win or lose reaction).
-    /// The reaction (2) and standing (3): still. The reaction plays in the
-    /// drawing ([`crate::reaction`]), so here 2 gives way to 3 at once.
+    /// The reaction (2) and standing (3): still; `Race` moves 2 on to 3
+    /// once the reaction on layer 1 has played out.
     fn finish_controls(&mut self, dt: f32) -> Input {
         let Some(mut f) = self.finish else { return Input::default() };
         self.lean.anim = crate::lean::approach(self.lean.anim, self.lean.value, 1.0 / 30.0);
