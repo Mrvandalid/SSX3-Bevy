@@ -1587,10 +1587,11 @@ impl Board {
     }
 
     /// The touchdown (`air_touchdown`, `0x139C88`, after each air step).
-    /// The contact (`air_contact`, `0x13A7B0`) is the first hit up a
-    /// segment along the drawn up (`Rider+0x180`), 200 cm below the posed
-    /// `board_rootg` to 200 cm above it ([`Board::bone`], the last pose's;
-    /// radius 0.575); at or above the bone, with the board moving into the
+    /// The contact (`air_contact`, `0x13A7B0`) is the hit nearest 30 cm
+    /// above the posed `board_rootg` on a segment along the drawn up
+    /// (`Rider+0x180`), 200 cm below the bone to 200 cm above it
+    /// ([`Board::bone`], the last pose's; the pick value 0.575); at or above
+    /// the bone, with the board moving into the
     /// surface's outward side (the normal as the game's query reports it,
     /// so an overhang's underside met from below isn't landed on), it lands. A board the air anims hold up (the fall clips: 16–26
     /// cm over the root) lands with the root that far under the snow; the
@@ -1611,7 +1612,20 @@ impl Board {
             }
             None => (self.normal, self.pos),
         };
-        let Some(hit) = world.raycast_surface(at - up * 200.0, up, 400.0) else { return };
+        // `air_contact`'s pick (`world_segment_pick`, `0x333D98`): of the
+        // segment's hits, the one whose fraction from the bottom is nearest
+        // 0.575 (30 cm above the bone); on a tie an object's over the
+        // terrain's, then the lower id. Below the bone (a fraction under
+        // 0.5), no landing.
+        let mut hits = Vec::new();
+        world.raycast_all_surface(at - up * 200.0, up, 400.0, &mut hits);
+        let Some(hit) = hits.into_iter().min_by(|a, b| {
+            let key = |h: &crate::collide::Hit| ((h.t - 230.0).abs(), world.source(h.tri).is_none(), h.tri);
+            let (ka, kb) = (key(a), key(b));
+            ka.0.total_cmp(&kb.0).then(ka.1.cmp(&kb.1)).then(ka.2.cmp(&kb.2))
+        }) else {
+            return;
+        };
         if hit.t < 200.0 {
             return;
         }

@@ -16,7 +16,6 @@ Add an entry with any new stand-in, and delete it with the change that removes i
 | The AI at the finish | AI riders shrug | `Rider+0x100` is set at every restart, so AI riders cheer (`docs/code/race.md`) | Follow the game |
 | The AI's rubber band | The skill presets' distances | Reset to ±50,000 cm every 6 ticks, so the presets' values never hold (`docs/code/ai.md`) | Follow the game |
 | Where the finish is | At the line's end (the last piece's distance to the finish) | A type-1 event on the track path (`docs/code/race.md`) | Check on the disc, then follow the game |
-| The touchdown's hit | The first hit along the ±200 cm segment (`air_contact`) | The hit whose fraction is nearest 0.575; on a tie an object beats terrain, then the lower id (`docs/code/physics.md`) | Port the pick |
 | The landing search past 60 s | Searches terrain too | Meets objects only, never terrain (`0x337388`, `docs/code/physics.md`) | Follow the game |
 | Bumps between riders | To check against the port | The first touching pair of spheres wins, not the deepest, and masks are ignored (`0x329A60`, `docs/code/world.md`) | Check `rivals`, then follow the game |
 | Anim marker times | To check against the port | `anim_marker_time` draws a random variant of the anim each call (`docs/code/anim.md`) | Check, then draw it as the game does |
