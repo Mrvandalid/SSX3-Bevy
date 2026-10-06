@@ -24,8 +24,10 @@ pub struct Scripts {
     /// The rails RailModifiers made, by rail index: their instance and the
     /// model object they follow.
     rail_owners: HashMap<usize, (ObjectId, usize)>,
-    /// The instances given a query box (their magnets).
+    /// The instances given a query box (their magnets), and those whose
+    /// object moves (their rollers).
     boxed: HashSet<ObjectId>,
+    rolling: HashSet<ObjectId>,
 }
 
 impl Scripts {
@@ -37,7 +39,7 @@ impl Scripts {
     /// [`Scripts::new`] in a game mode (`Runtime::modes`; a race is 0, 1, 0).
     pub fn new_in(w: &World, keep: impl Fn(u8) -> bool, modes: [i32; 3]) -> Self {
         let runtimes = w.scripts.iter().filter(|(l, _)| keep(*l)).filter_map(|(l, _)| Some((*l, Runtime::from_world_in(w, *l, modes)?))).collect();
-        Scripts { runtimes, off: HashSet::new(), posed: HashSet::new(), rails_off: HashSet::new(), rail_owners: HashMap::new(), boxed: HashSet::new() }
+        Scripts { runtimes, off: HashSet::new(), posed: HashSet::new(), rails_off: HashSet::new(), rail_owners: HashMap::new(), boxed: HashSet::new(), rolling: HashSet::new() }
     }
 
     /// A tick: activation near `players` and the objects; then, given the
@@ -157,6 +159,15 @@ impl Scripts {
             world.set_query_box(*id, Some(*corners));
         }
         self.boxed = boxes.keys().copied().collect();
+        // The objects that move (the crash bags' RollerModifiers).
+        let rolling: HashSet<ObjectId> = self.runtimes.iter().flat_map(|(l, rt)| rt.rollers.keys().map(move |id| (*l, *id))).collect();
+        for id in self.rolling.difference(&rolling) {
+            world.set_rolling(*id, false);
+        }
+        for id in &rolling {
+            world.set_rolling(*id, true);
+        }
+        self.rolling = rolling;
     }
 
     /// Calls the handler kept under `name` in each location's scripts (the

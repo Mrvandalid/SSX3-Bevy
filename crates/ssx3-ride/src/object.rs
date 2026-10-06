@@ -121,7 +121,8 @@ pub fn contact(board: &mut Board, world: &CollisionWorld, t: &Tuning, drawn_up: 
     if flags & TRIGGER != 0 {
         return (touch, Push::None);
     }
-    (touch, push(board, world.body(source), &c, drawn_up, category, ev, rand))
+    let moving = world.is_rolling(source.instance);
+    (touch, push(board, world.body(source), moving, &c, drawn_up, category, ev, rand))
 }
 
 /// `rider_on_ground` (`0x1231A8`): riding the snow, or tumbling on it.
@@ -132,17 +133,20 @@ fn on_ground(board: &Board) -> bool {
     }
 }
 
-/// `rider_instance_push` against a part that doesn't move (the port's
-/// objects never do): out by 1.1 × the depth along n; the closing speed c
-/// (into it, 0 when parting) becomes a change Δv = c + clamp(e × c, 55.56,
-/// 1,388.9) along n; on the ground the rider turns off it
-/// (`rider_wall_turn`). In the air below 833.3 cm/s the object count grows
+/// `rider_instance_push`: against a part that doesn't move, out by 1.1 ×
+/// the depth along n; the closing speed c (into it, 0 when parting; the
+/// objects' own velocity in the hit is always zero, no object filling it
+/// in) becomes a change Δv = c + clamp(e × c, 55.56, 1,388.9) along n; on
+/// the ground the rider turns off it (`rider_wall_turn`). Against one that
+/// moves (`moving`, a kicked crash bag), no push out, and with q = 1/(100 /
+/// its mass + 1), Δv = √max(0, (c q)² − (1 − e) q) − c q. In the air below 833.3 cm/s the object count grows
 /// by (2.5 − d) × max(n.z, 0.2), d the drawn up · n. Then, coming down on it
 /// in the air in a plain air anim with d > 0.3, it lands on it: the
 /// velocity with n × c added keeps its direction at (its length + 555.6)/2
 /// (over at least 27.78), plus n × max(Δv − c, 277.8). Otherwise the
 /// velocity gains n × Δv and it's a wall hit (`rider_hit_wall`).
-fn push(board: &mut Board, body: crate::collide::Body, c: &Contact, drawn_up: Vec3, category: u8, ev: &mut Events, rand: &mut Rand) -> Push {
+#[allow(clippy::too_many_arguments)]
+fn push(board: &mut Board, body: crate::collide::Body, moving: bool, c: &Contact, drawn_up: Vec3, category: u8, ev: &mut Events, rand: &mut Rand) -> Push {
     let n = c.normal;
     let closing = (-n.dot(board.vel)).max(0.0);
     if body.mass == 0.0 {
@@ -150,11 +154,16 @@ fn push(board: &mut Board, body: crate::collide::Body, c: &Contact, drawn_up: Ve
         return Push::Bumped;
     }
     let e = body.bounce.clamp(0.0, 1.0);
-    board.pos += n * (c.depth * 1.1);
-    let dv = closing + (e * closing).clamp(55.555_6, 1_388.889);
-    if board.physics_mode() == crate::camera::Mode::Ground {
-        board.wall_turn(n);
-    }
+    let dv = if moving {
+        let q = 1.0 / (100.0 / body.mass + 1.0);
+        ((closing * q).powi(2) - (1.0 - e) * q).max(0.0).sqrt() - closing * q
+    } else {
+        board.pos += n * (c.depth * 1.1);
+        if board.physics_mode() == crate::camera::Mode::Ground {
+            board.wall_turn(n);
+        }
+        closing + (e * closing).clamp(55.555_6, 1_388.889)
+    };
     let d = drawn_up.dot(n);
     let airborne = board.physics_mode() == crate::camera::Mode::Air;
     let tumbling_in_air = board.crash.is_some_and(|k| k.phase == crate::crash::Phase::Air);
@@ -186,4 +195,45 @@ fn push(board: &mut Board, body: crate::collide::Body, c: &Contact, drawn_up: Ve
         board.predict();
     }
     Push::Pushed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::collide::{Body, Builder, HULL, OBJECT};
+    use glam::Mat4;
+
+    /// A rider running into a log on flat snow: pushed out and bounced off
+    /// it; once the object moves (a kicked crash bag), through it, its
+    /// speed all but kept.
+    #[test]
+    fn a_standing_object_pushes_and_a_moving_one_hardly() {
+        let run = |rolling: bool| {
+            let mut b = Builder::default();
+            let h = 5000.0;
+            b.add_mesh(&[Vec3::new(-h, -h, 0.0), Vec3::new(h, -h, 0.0), Vec3::new(h, h, 0.0), Vec3::new(-h, h, 0.0)], None, [[0, 1, 2], [0, 2, 3]], 0, 0, 0);
+            let log = (8, 3);
+            b.source(Source { instance: log, part: 0, block: None }, Mat4::IDENTITY);
+            let wall = [Vec3::new(100.0, -300.0, 0.0), Vec3::new(100.0, 300.0, 0.0), Vec3::new(100.0, 0.0, 400.0)];
+            b.add_mesh(&wall, None, [[0, 2, 1]], 0, 0, HULL | OBJECT);
+            let mass = 1e30;
+            b.body(log, 0, Body { mass, bounce: 0.0, flags: HULL | OBJECT });
+            let mut w = b.build(500.0);
+            w.set_rolling(log, rolling);
+            let t = Tuning::default();
+            let mut board = Board::spawn(&w, Vec3::new(80.0, 0.0, 0.0), Vec3::X);
+            board.vel = Vec3::new(1000.0, 0.0, 0.0);
+            let mut ev = Events::default();
+            let mut rand = Rand::default();
+            let before = board.pos;
+            let (_, push) = contact(&mut board, &w, &t, Vec3::Z, 0, &mut ev, &mut rand);
+            (push, board.pos - before, board.vel)
+        };
+        let (push, moved, vel) = run(false);
+        assert_eq!(push, Push::Pushed);
+        assert!(moved.x < -1.0 && vel.x <= -55.0, "{moved:?} {vel:?}");
+        let (push, moved, vel) = run(true);
+        assert_eq!(push, Push::Pushed);
+        assert!(moved.length() < 1e-3 && (vel.x - 1000.0).abs() < 1.0, "{moved:?} {vel:?}");
+    }
 }

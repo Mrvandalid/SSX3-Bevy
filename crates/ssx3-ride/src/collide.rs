@@ -179,6 +179,11 @@ impl Builder {
         self.groups.push(self.tris.len() as u32);
     }
 
+    /// An untagged part's record ([`Body`]), as [`add_instance`] keeps it.
+    pub fn body(&mut self, instance: ObjectId, part: u8, body: Body) {
+        self.parts.insert((instance, part), body);
+    }
+
     /// Adds a sphere tree for an instance part, placed by `matrix` (its
     /// object's space to world).
     pub fn add_tree(&mut self, source: Source, tree: Arc<ssx3_formats::world::collision::SphereTree>, matrix: Mat4, flags: u8) {
@@ -247,7 +252,7 @@ impl Builder {
         for (k, t) in trees.iter().enumerate() {
             trees_by_instance.entry(t.source.instance).or_default().push(k);
         }
-        CollisionWorld { positions, normals, tris, sources, rests, bounds, by_instance, moving: HashMap::new(), trees, trees_by_instance, groups, grid, patches, parts, boxes: Default::default(), rails: Rails::default(), stalls: Rails::default() }
+        CollisionWorld { positions, normals, tris, sources, rests, bounds, by_instance, moving: HashMap::new(), trees, trees_by_instance, groups, grid, patches, parts, boxes: Default::default(), rolling: Default::default(), rails: Rails::default(), stalls: Rails::default() }
     }
 }
 
@@ -315,6 +320,9 @@ pub struct CollisionWorld {
     /// The instances whose object takes the rider's query over with a box
     /// ([`CollisionWorld::set_query_box`]), its corners.
     boxes: std::collections::BTreeMap<ObjectId, (Vec3, Vec3)>,
+    /// The instances whose object moves, as the rider's push asks it
+    /// ([`CollisionWorld::set_rolling`]).
+    rolling: std::collections::HashSet<ObjectId>,
 }
 
 /// A part of a posed instance: its triangles, from where they were built to
@@ -356,6 +364,22 @@ impl CollisionWorld {
     /// `0x357000`), or no longer: the rider's contact then meets that box
     /// in place of the instance's own parts, as part 0
     /// ([`Self::instance_hits`]).
+    /// Whether an instance's object moves, as `rider_instance_push` asks it
+    /// (its vtable `+0x74`, through a wrapper its motion modifier's
+    /// `+0x44`): of the modifiers only the RollerModifier says so (a crash
+    /// bag once kicked).
+    pub fn set_rolling(&mut self, instance: ObjectId, rolling: bool) {
+        if rolling {
+            self.rolling.insert(instance);
+        } else {
+            self.rolling.remove(&instance);
+        }
+    }
+
+    pub fn is_rolling(&self, instance: ObjectId) -> bool {
+        self.rolling.contains(&instance)
+    }
+
     pub fn set_query_box(&mut self, instance: ObjectId, corners: Option<(Vec3, Vec3)>) {
         match corners {
             Some(c) => {
