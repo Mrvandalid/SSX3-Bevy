@@ -208,7 +208,7 @@ impl Stall {
     /// The arc's step (`0x1391A8`): eased out to the spot, turning at a
     /// steady rate; there, at rest.
     fn arc_step(&mut self, board: &mut Board, dt: f32) {
-        self.arc_time += dt;
+        self.arc_time = crate::fpu::add(self.arc_time, dt);
         if self.arc_time <= self.arc {
             let f = self.arc_time / self.arc;
             board.pos = self.from + (self.from - self.to) * (f * (f - 2.0));
@@ -229,7 +229,9 @@ impl Stall {
         }
         match self.phase {
             1 => {
-                self.anim_time += dt;
+                // The anim's time, summed as the EE sums it
+                // (`anim_track_advance`), on the exact test.
+                self.anim_time = crate::fpu::add(self.anim_time, dt);
                 if self.anim_time >= length(ANIMS[0][usize::from(self.backwards)].3) {
                     let (phase, kind) = if !input.plant || self.fast { (3, 2) } else { (2, 1) };
                     self.play(phase, board);
@@ -239,7 +241,7 @@ impl Stall {
                 (Events::default(), event, true)
             }
             2 => {
-                self.time += dt;
+                self.time = crate::fpu::add(self.time, dt);
                 if input.plant && self.tilt.abs() < 1.0 {
                     self.balance_step(board, input.stick(), dt);
                     return (Events::default(), event, true);
@@ -287,7 +289,7 @@ impl Stall {
                     }
                     return (ev, event, false);
                 }
-                self.anim_time += dt * self.rate;
+                self.anim_time = crate::fpu::add(self.anim_time, crate::fpu::mul(self.rate, dt));
                 if self.anim_time >= length(frames) {
                     // Played out: in the air the fall, on the snow riding.
                     if board.grounded && board.rail.is_none() {

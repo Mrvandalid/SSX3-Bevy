@@ -540,7 +540,8 @@ impl Anim {
         c.step(bank, dt, 1.0, &lean);
         if let Some(mut r) = c.reaction {
             let length = clip_length(bank, r.clip);
-            r.time += dt * r.rate;
+            // Summed as the EE sums it (`anim_track_advance`).
+            r.time = crate::fpu::add(r.time, crate::fpu::mul(r.rate, dt));
             r.age += dt;
             c.reaction = (r.time < length).then_some(r);
         }

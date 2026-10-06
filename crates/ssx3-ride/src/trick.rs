@@ -1398,8 +1398,8 @@ impl Tricks {
             self.uber_grind = Some(UberGrind { which, phase: 0, anim: 0xD5 + 8 * which as u16 + slot, anim_time: 0.0, from, held: 0.0 });
             return None;
         };
-        u.anim_time += dt;
-        u.held += dt;
+        u.anim_time = crate::fpu::add(u.anim_time, dt);
+        u.held = crate::fpu::add(u.held, dt);
         if let Some(g) = board.rail.as_mut() {
             g.yaw = 0.0;
         }

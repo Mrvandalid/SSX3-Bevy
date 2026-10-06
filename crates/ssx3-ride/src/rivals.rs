@@ -101,10 +101,10 @@ pub fn fight_step(board: &mut Board, left: bool, right: bool, dt: f32) {
     if let Some(mut f) = board.fight.take() {
         let was = f.time;
         if !f.frozen {
-            f.time += dt;
+            f.time = crate::fpu::add(f.time, dt);
         }
         if let Some((_, t)) = &mut f.hold {
-            *t += dt;
+            *t = crate::fpu::add(*t, dt);
         }
         let (frames, m) = shape(f.anim);
         let m2 = f32::from(m[2]) / 30.0;

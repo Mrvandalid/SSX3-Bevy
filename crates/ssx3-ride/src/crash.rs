@@ -241,7 +241,8 @@ impl Crash {
     fn advance(&mut self, dt: f32) {
         let c = self.clip();
         let len = c.length();
-        self.time += dt * self.rate;
+        // Summed as the EE sums it (`anim_track_advance`).
+        self.time = crate::fpu::add(self.time, crate::fpu::mul(self.rate, dt));
         self.ended = self.time >= len;
         if self.ended {
             self.time = if c.looping && len > 0.0 { self.time % len } else { len };

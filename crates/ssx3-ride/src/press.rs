@@ -280,7 +280,7 @@ impl Press {
         // pushed the other way, the hold aims at 0 and under half way lets
         // go; at 0 it lets go whatever the stick.
         if press_y == 0.0 && pivot_x.abs() < 0.5 {
-            self.idle += ticks * (1.0 / 60.0);
+            self.idle = crate::fpu::add(self.idle, ticks * (1.0 / 60.0));
         } else {
             self.idle = 0.0;
         }
@@ -358,8 +358,9 @@ impl Press {
     /// game's two curves; fully pressed for over a second, a crash.
     fn depth_step(&mut self, board: &Board, stick: [f32; 2], dt: f32) -> Option<u16> {
         let [pivot_x, press_y] = stick;
-        self.time += dt;
-        self.full = if self.hold.value == 1.0 { self.full + dt } else { 0.0 };
+        // The timers summed as the EE sums them.
+        self.time = crate::fpu::add(self.time, dt);
+        self.full = if self.hold.value == 1.0 { crate::fpu::add(self.full, dt) } else { 0.0 };
         let push = if board.press == 2 { -press_y } else { press_y }.max(0.0);
         let target = if self.time <= 1.0 {
             push.min(self.time * 0.5 + 0.5)

@@ -612,7 +612,7 @@ impl Gate {
         let rate = if gap >= 0.2 { gap * 4.5 } else { 0.9 };
         let old = self.rock;
         self.rock = crate::lean::approach(self.rock, target, rate * dt);
-        self.time += dt;
+        self.time = crate::fpu::add(self.time, dt);
         if self.rock != old {
             self.time = 0.0;
             if old < self.rock {
@@ -1496,7 +1496,7 @@ impl Board {
         self.reach.step();
         // The wobble plays out (state 3), then riding again.
         if let Some((anim, t)) = &mut self.wobble {
-            *t += dt;
+            *t = crate::fpu::add(*t, dt);
             if *t >= f32::from(crate::rivals::wobble_clip(*anim).1 - 1) / 30.0 {
                 self.wobble = None;
             }
@@ -2450,7 +2450,7 @@ impl Board {
                 on = true;
                 g.rail = hit.rail;
                 g.s = hit.s;
-                g.time += dt;
+                g.time = crate::fpu::add(g.time, dt);
                 // A moving rail (a script's) carries the rider: the rules
                 // below take the velocity relative to its point's, which is
                 // added back after (`rail_step`, `Rider+0x3D0`).

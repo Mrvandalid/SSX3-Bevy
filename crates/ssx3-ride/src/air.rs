@@ -712,26 +712,28 @@ impl AirPlay {
 
     fn step(&mut self, dt: f32) {
         let Some(c) = air_clip(self.id) else { return };
-        let step = self.rate * dt;
+        // Summed as the EE sums it (`anim_track_advance`).
+        let step = crate::fpu::mul(self.rate, dt);
+        let add = crate::fpu::add;
         self.ended = false;
         match c.kind {
             2 => {
-                self.time += step;
+                self.time = add(self.time, step);
                 if self.time >= c.length() {
                     self.time = self.time.rem_euclid(c.length());
                     self.ended = true;
                 }
             }
-            11 => self.second = (self.second + step).rem_euclid(f32::from(c.second.1 - 1) / 30.0),
-            12 if self.looping => self.time = (self.time + step).rem_euclid(f32::from(c.second.1 - 1) / 30.0),
+            11 => self.second = add(self.second, step).rem_euclid(f32::from(c.second.1 - 1) / 30.0),
+            12 if self.looping => self.time = add(self.time, step).rem_euclid(f32::from(c.second.1 - 1) / 30.0),
             12 => {
-                self.time += step;
+                self.time = add(self.time, step);
                 if self.time >= c.length() {
                     (self.time, self.looping) = (0.0, true);
                 }
             }
             _ => {
-                self.time = (self.time + step).clamp(0.0, c.length());
+                self.time = add(self.time, step).clamp(0.0, c.length());
                 self.ended = self.time >= c.length();
             }
         }
