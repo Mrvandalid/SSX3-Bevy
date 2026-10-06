@@ -344,15 +344,16 @@ impl Race {
             // Leaving the crash state, the player reacts on even ticks
             // (`0x12E690`); settled past the finish (state 10, phase 2) every
             // rider does, by whether it's through to the next heat
-            // (`Rider+0x100`: the race's results set it for the human player
-            // alone, placed in the first three; an AI rider's stays 0).
+            // (`Rider+0x100`: set to 1 at every restart, `rider_restart`
+            // `0x11D390`; the race's results change the human player's alone,
+            // 1 in the first three, so the AI riders always cheer).
             if events.got_up.is_some() && r.tricks.player && even_tick {
                 r.tricks.ask(crate::reaction::SHRUG);
             }
             if phase.is_some_and(|p| p < 2) && r.board.finish.is_some_and(|f| f.phase >= 2) {
                 let mine = r.finished.unwrap_or(f32::INFINITY);
                 let place = finish_times.iter().enumerate().filter(|&(j, t)| t.is_some_and(|t| t < mine || (t == mine && j < k))).count();
-                r.tricks.ask(if place < 3 && r.tricks.player { crate::reaction::CHEER } else { crate::reaction::SHRUG });
+                r.tricks.ask(if place < 3 || !r.tricks.player { crate::reaction::CHEER } else { crate::reaction::SHRUG });
             }
             // Off a lip without a plan, the AI's fall state chooses its
             // rotation by the air ahead (`ai_fall`).

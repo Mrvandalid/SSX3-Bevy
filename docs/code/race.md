@@ -9,7 +9,7 @@ How a race ends and is scored, and how an event's heats follow one another. The 
 - **Otherwise:** the same heat again (`+0x70` = heat; the results object's `+0x08`, `+0x0C` set), `Rider+0x100` = 0; a statistic (`0x147E18`) in heat 1, in heat 2 placed 5th or 6th, in the final placed last (6th).
 - After the final the event is done (`+0x9C` = 1). A reward value goes to the player's object (`+0x40` → `+0x18` → `+0x2F8`) for first or second place (`gp−0x5164`, `gp−0x5160`), else 0.
 
-Every rider's `Rider+0x100` is set to 1 when it restarts (`rider_restart`, `0x11D390`); only the human player's is changed by the results, so the AI riders' stays 1 and their finish reaction is the cheer (kind 1). (An earlier reading had the AI riders' at 0; the port makes them shrug.)
+Every rider's `Rider+0x100` is set to 1 when it restarts (`rider_restart`, `0x11D390`); only the human player's is changed by the results, so the AI riders' stays 1 and their finish reaction is the cheer (kind 1). (An earlier reading had the AI riders' at 0; the port follows the game.)
 
 `0x23B7A0` is a race kind where only first place counts (`+0x100` = 1 for a win with no DNF), `0x23ACD8` the time race's (below). The score events: `0x239108` (heats ranked by the run score `trick+0x198`, banked when the rider finishes; summed across heats 1 and 2; the first three go through as above) and `0x23BC90`; a rider still on the course is projected (`rider_projected_score`, `0x122E50`): (score + 1) + max(0, distance left − 1,000) × (score + 1) / max(distance covered, 1).
 
