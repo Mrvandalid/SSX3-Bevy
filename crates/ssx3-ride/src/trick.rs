@@ -17,7 +17,7 @@
 //! meter gaining the jump's points / 10,000, the repeat penalty, the combos
 //! and the trick levels.
 
-use std::f32::consts::{FRAC_PI_2, PI};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use glam::Quat;
 
@@ -454,6 +454,10 @@ pub struct Tricks {
     pub level_timer: f32,
     /// Milestone bonus points this jump (`trick+0x84`), and the next of each.
     bonus: u32,
+    /// The jump's other bonus (`trick+0x1C`), in 10,000s of points: the trick
+    /// modifiers' ([`modifier`]); added to the jump's points at the landing,
+    /// undivided by its repeats.
+    extra: f32,
     air_next: usize,
     hold_next: usize,
     air: f32,
@@ -592,6 +596,68 @@ pub fn rail_spin_clip(anim: u16) -> usize {
 }
 
 /// −1, 0 or 1: the D-pad is digital.
+/// The trick modifier the D-pad makes against the rotation, and its worth
+/// (`trick_hud_tick`, `0x117FE0`; `docs/code/tricks.md`). r is the
+/// rotation's direction, atan2 of the signs of the flip and the spin turned
+/// so far (`air_rotation_dir`, `0x135F70`); p the D-pad's, atan2(flip, spin)
+/// of the snapped D-pad (none while let go); d = r − p within ±π. Held
+/// against the rotation (|d| > 157.5°): STALLED!, worth 1, 2 off the pure
+/// axes, 5 for a pure flip. Across it (67.5° < |d| ≤ 157.5°, d and r of the
+/// same sign with |r| > 90° or opposite with |r| < 90°): OFF-AXIS! (3) when
+/// the spin's sideways share passes 0.1, else INVERTED! (2) when the flip's
+/// does. Nearly along it (22.5° < |d| ≤ 67.5°): LATE SPIN! (1) with p within
+/// 45° of the spin's axis, else LATE FLIP! (2).
+pub fn modifier(turned: [f32; 2], dpad: [f32; 2]) -> Option<(&'static str, u32)> {
+    let sign = |v: f32| if v > 0.0 { 1.0 } else if v < 0.0 { -1.0 } else { 0.0 };
+    let (s, f) = (sign(turned[0]), sign(turned[1]));
+    if (s, f) == (0.0, 0.0) || dpad == [0.0; 2] {
+        return None;
+    }
+    let r = f32::atan2(f, s);
+    let p = f32::atan2(dpad[1], dpad[0]);
+    let mut d = r - p;
+    if d > PI {
+        d -= TAU;
+    } else if d <= -PI {
+        d += TAU;
+    }
+    let (ad, ar, ap) = (d.abs().to_degrees(), r.abs().to_degrees(), p.abs().to_degrees());
+    if ad > 157.5 {
+        Some(("STALLED!", if ar > 67.5 && ar < 112.5 { 5 } else if ar > 22.5 && ar < 157.5 { 2 } else { 1 }))
+    } else if ad > 67.5 {
+        if (d * r > 0.0 && ar > 90.0) || (d * r < 0.0 && ar < 90.0) {
+            if offaxis_share(turned[0]) > 0.1 {
+                Some(("OFF-AXIS!", 3))
+            } else if inverted_share(turned[1]) > 0.1 {
+                Some(("INVERTED!", 2))
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else if ad > 22.5 {
+        Some(if !(45.0..=135.0).contains(&ap) { ("LATE SPIN!", 1) } else { ("LATE FLIP!", 2) })
+    } else {
+        None
+    }
+}
+
+/// The spin's sideways share (`air_offaxis_share`, `0x136168`): the spin
+/// folded to 0–1 (1 at 90° and 270°), less 0.25, × 4/3, at least 0.
+fn offaxis_share(spin: f32) -> f32 {
+    let a = (spin - (spin / TAU + 0.5).floor() * TAU).abs() * (2.0 / PI);
+    let a = if a > 1.0 { 2.0 - a } else { a };
+    (a - 0.25).max(0.0) * (4.0 / 3.0)
+}
+
+/// The flip's upside-down share (`air_inverted_share`, `0x136100`): 0 up to
+/// 90° of flip, 1 at 180°.
+fn inverted_share(flip: f32) -> f32 {
+    let a = (flip - (flip / TAU + 0.5).floor() * TAU).abs() / PI - 0.5;
+    a.max(0.0) * 2.0
+}
+
 fn digital(x: f32) -> f32 {
     if x > 0.5 {
         1.0
@@ -875,6 +941,14 @@ impl Tricks {
         }
         self.air += dt;
         self.bonus += milestones(self.air, &AIR_MILESTONES, &mut self.air_next);
+        // The trick modifiers (`trick_hud_tick`, `0x117FE0`): the human
+        // player's alone (only its trick object has a HUD block), worth
+        // 0.000833 × their value a tick (500 points a second per unit).
+        if self.player
+            && let Some((_, value)) = modifier(self.rotation.angle(), [controls.spin, controls.flip])
+        {
+            self.extra += value as f32 * 0.000_833 * dt * 60.0;
+        }
         if self.anim.is_none()
             && let Some((id, rate)) = self.rotation.choose(self.air_anim.as_ref(), landing_in, stance)
         {
@@ -1188,7 +1262,7 @@ impl Tricks {
         }
         let base = points_of(self.acc);
         let points = base / (repeats + 1);
-        let points = points - points % 10 + self.bonus;
+        let points = points - points % 10 + self.bonus + points_of(self.extra);
         self.score += points;
         self.combo_add(base / (repeats + 1));
         if self.acc > 0.0 || self.combo_timer < 0.0 {
@@ -1377,7 +1451,7 @@ impl Tricks {
     /// tenths for a reset by request, kind 0).
     pub fn reset_to_path(&mut self, kind: u8) {
         self.reset_banked += points_of(self.acc);
-        (self.acc, self.bonus) = (0.0, 0);
+        (self.acc, self.bonus, self.extra) = (0.0, 0, 0.0);
         self.combo = (0, 0);
         self.combo_timer = -1.0;
         let share = if kind != 0 { -0.1 } else { -0.7 };
@@ -1385,11 +1459,12 @@ impl Tricks {
     }
 
     /// Into the finish state (its entry calls `0x119368` too, its meter
-    /// share left unused): the sequence's points banked, the sequence and
-    /// the combo ended unpaid.
+    /// share left unused): the sequence's points banked apart, as a
+    /// reset's (`trick+0x1A4`, not the score), the sequence and the combo
+    /// ended unpaid.
     pub fn finish(&mut self) {
-        self.score += points_of(self.acc);
-        (self.acc, self.bonus) = (0.0, 0);
+        self.reset_banked += points_of(self.acc);
+        (self.acc, self.bonus, self.extra) = (0.0, 0, 0.0);
         self.combo = (0, 0);
         self.combo_timer = -1.0;
     }
@@ -1488,6 +1563,26 @@ impl Tricks {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_dpad_against_the_rotation_makes_modifiers() {
+        use super::modifier;
+        use std::f32::consts::FRAC_PI_2;
+        // Spinning right, the D-pad held left: STALLED!, 1 on the pure spin.
+        assert_eq!(modifier([1.0, 0.0], [-1.0, 0.0]), Some(("STALLED!", 1)));
+        // A pure front flip held down: STALLED!, 5.
+        assert_eq!(modifier([0.0, 1.0], [0.0, -1.0]), Some(("STALLED!", 5)));
+        // A spin of 90° with some flip, the D-pad across: OFF-AXIS!, 3.
+        assert_eq!(modifier([FRAC_PI_2, 0.5], [-1.0, 1.0]), Some(("OFF-AXIS!", 3)));
+        // Spin and flip together, the D-pad nearly along: LATE SPIN! on the
+        // spin's axis, LATE FLIP! on the flip's.
+        assert_eq!(modifier([1.0, 1.0], [1.0, 0.0]), Some(("LATE SPIN!", 1)));
+        assert_eq!(modifier([1.0, 1.0], [0.0, 1.0]), Some(("LATE FLIP!", 2)));
+        // Along the rotation, let go, or not rotating: none.
+        assert_eq!(modifier([1.0, 0.0], [1.0, 0.0]), None);
+        assert_eq!(modifier([1.0, 0.0], [0.0, 0.0]), None);
+        assert_eq!(modifier([0.0, 0.0], [1.0, 0.0]), None);
+    }
+
     use super::*;
     use crate::board::{Input, Tuning};
     use crate::collide::Builder;

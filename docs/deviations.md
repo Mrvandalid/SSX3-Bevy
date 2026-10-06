@@ -8,12 +8,12 @@ Add an entry with any new stand-in, and delete it with the change that removes i
 
 | Area | The port | The game | What removes it |
 |---|---|---|---|
-| Trick modifiers | Not scored | STALLED, OFF-AXIS, INVERTED, LATE SPIN and LATE FLIP score 500 points a second per unit, for human riders only (`0x117FE0`, `docs/code/tricks.md`) | Port them |
 | The AI's path choice | The geometric score | The highest preference score: lanes, speed classes, crowding, the revenge target and noise (`ai_choose_path`, `0x10D410`; `docs/code/ai.md`) | Port the preference score |
 | Where the finish is | At the line's end (the last piece's distance to the finish) | A type-1 event on the track path (`docs/code/race.md`) | Check on the disc, then follow the game |
 | The landing search past 60 s | Searches terrain too | Meets objects only, never terrain (`0x337388`, `docs/code/physics.md`) | Follow the game |
 | Bumps between riders | To check against the port | The first touching pair of spheres wins, not the deepest, and masks are ignored (`0x329A60`, `docs/code/world.md`) | Check `rivals`, then follow the game |
 | Anim marker times | To check against the port | `anim_marker_time` draws a random variant of the anim each call (`docs/code/anim.md`) | Check, then draw it as the game does |
+| The rail's upside-down bonus | Not scored | 2×10⁻⁴ of the bonus `trick+0x1C` a cm along a rail while a test (probably the board upside down) holds (`trick_tick`, `docs/code/tricks.md`) | Read the test, then port it |
 | The object count | Missing: the wall count is ported (`Board::wall_count`), the object count isn't | Being pushed out of a solid object in the air below 833 cm/s adds to `Rider+0x3F4`; past 5 in the air the rider goes back to its path (`rider_instance_push`, `docs/code/crash.md`) | Port the game's solid-object contact (`rider_instance_push`: push-out, bounce, landing on objects), which the port folds into its world collision |
 | AI riders' resets | Stuck (under 1.5 m/s for 3 s), lost (40 m off the race line for 2 s), stalled (under 10 m on in 10 s) and 10 s in the air reset an AI rider, and a reset at the same place moves it on along the race line (`race.rs`, `hop`) | Only `ai_wants_reset`, reset hulls and materials, scripts, crashes | The AI riding as the game's (Phase B). Without these the port's races fall apart today (2026-10-06: course 32, no finisher) |
 | Random numbers | `crash::random` (from the rider's position) and `rivals` stand in for `rand` (`0x317538`): crash anim variants, punches, reactions | One generator, drawn in the game's order | Port `rand` and its seed, then each call site in order |

@@ -117,6 +117,12 @@ impl Rotation {
     /// round, so the drawn spin gains a half turn and the flip runs the
     /// other way (its angle, target, turned and adjustment negated); the
     /// scored rotation is untouched.
+    /// How far the rotation under way has turned, [spin, flip] (the air
+    /// state's `+0x1C`, `+0x18`): what the trick modifiers read.
+    pub fn angle(&self) -> [f32; 2] {
+        self.angle
+    }
+
     pub fn wall_turn(&mut self) {
         let s = self.turned[0] + PI;
         self.turned[0] = s - ((s / TAU) + 0.5).floor() * TAU;
