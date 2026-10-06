@@ -238,6 +238,16 @@ impl Press {
         event
     }
 
+    /// Ended at once (`press_end_pivot`, `0x131348`, from a bump): the
+    /// pivot settles (`press_settle`: aimed at −1, 0 or 1, no time passing)
+    /// and a pivot under way ends ([`Press::pivot_end`]).
+    pub fn end_pivot(&mut self, board: &mut Board) -> Event {
+        let p = self.pivot.value;
+        let to = if p < -0.5 { -1.0 } else if p > 0.5 { 1.0 } else { 0.0 };
+        self.pivot.target = to;
+        self.pivot_end(board)
+    }
+
     /// A pivot ends (`press_pivot_end`): past half way it scores and the
     /// press is now the other end; short of it, it flips back.
     fn pivot_end(&mut self, board: &mut Board) -> Event {

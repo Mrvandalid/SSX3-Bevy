@@ -1430,6 +1430,18 @@ impl Tricks {
     /// ends (let go, or at a takeoff, a crash or leaving the snow).
     fn press_step(&mut self, board: &mut Board, events: &Events, input: &TrickInput, dt: f32) -> Option<Landing> {
         if let Some(mut p) = self.press.take() {
+            // Bumped (`rider_bump` ends a press first, `press_end_pivot`):
+            // the pivot settles and ends, and the piece ends, scored.
+            if board.wobble.is_some() {
+                if p.end_pivot(board) == press::Event::Pivoted
+                    && let Some(piece) = &mut self.press_piece
+                {
+                    piece.spin += PI;
+                    piece.kind = board.press;
+                }
+                board.press = 0;
+                return self.press_end(board, false);
+            }
             if board.crash.is_some() || !board.grounded || events.jumped || events.launched {
                 board.press = 0;
                 return self.press_end(board, events.jumped || events.launched);
@@ -1794,6 +1806,27 @@ mod tests {
         assert_eq!(big_air(Tricks::default(), method(0.1, 9.0)).0, Landing::Wipeout);
         // Let go before the hands got there: nothing.
         assert_eq!(big_air(Tricks::default(), method(0.1, 0.2)).0, Landing::Clean(0, "Air".into()));
+    }
+
+    #[test]
+    fn a_bump_mid_press_ends_it_scored() {
+        let mut rand = crate::rand::Rand::default();
+        let (w, t, tt) = (flat(), Tuning::default(), TrickTuning::default());
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        b.vel = Vec3::X * 1000.0;
+        let mut tricks = Tricks::default();
+        let press = TrickInput { press: [0.0, 0.7], ..NONE };
+        for _ in 0..90 {
+            let ev = b.step(&Input::default(), &w, &t, DT);
+            tricks.step(&mut b, &ev, &press, &tt, DT, &mut rand);
+        }
+        assert!(tricks.press.is_some() && b.press != 0, "{:?}", tricks.press);
+        crate::rivals::bump(&mut b, Vec3::Y, 0.0, &mut rand);
+        assert!(b.wobble.is_some());
+        let ev = b.step(&Input::default(), &w, &t, DT);
+        let landing = tricks.step(&mut b, &ev, &press, &tt, DT, &mut rand);
+        assert!(matches!(landing, Some(Landing::Clean(p, _)) if p > 0), "{landing:?}");
+        assert!(tricks.press.is_none() && b.press == 0);
     }
 
     #[test]
