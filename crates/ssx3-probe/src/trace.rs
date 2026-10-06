@@ -76,7 +76,7 @@ enum Base {
 /// The player's further fields, after the pad samples: (name, base,
 /// offset, words, integer). A smoothed value is the value, its rate, its
 /// target, so an aim is (rate, target).
-const MORE: [(&str, Base, u32, u32, bool); 29] = [
+const MORE: [(&str, Base, u32, u32, bool); 41] = [
     ("drawn", Base::Rider, 0x180, 3, false),
     ("rates", Base::Rider, 0x2dc, 2, false),
     ("lean_aim", Base::Rider, 0x1f4, 2, false),
@@ -106,6 +106,23 @@ const MORE: [(&str, Base, u32, u32, bool); 29] = [
     ("pred_normal", Base::Predictor, 0x20, 3, false),
     ("glance", Base::Rider, 0x35c, 1, false),
     ("size", Base::Model, 0x140, 1, false),
+    // The rail step's object (`machine+0xB0`: the direction, the tilt, the
+    // time on the rail, the offset share, the yaw, the rail's id), the
+    // grind stance, and the smoothed balance, reach and grind blend (value,
+    // rate, target), for resyncing on a rail; the pitch and the board's
+    // alignment weight likewise.
+    ("rail_dir", Base::Machine, 0xb0, 3, false),
+    ("rail_tilt", Base::Machine, 0xc0, 1, false),
+    ("rail_time", Base::Machine, 0xc4, 1, false),
+    ("rail_share", Base::Machine, 0xc8, 1, false),
+    ("rail_yaw", Base::Machine, 0xcc, 1, false),
+    ("rail_id", Base::Machine, 0xd4, 1, true),
+    ("grind", Base::Rider, 0x328, 1, true),
+    ("balance", Base::Rider, 0x22c, 3, false),
+    ("reach", Base::Rider, 0x25c, 3, false),
+    ("grind_blend", Base::Rider, 0x238, 3, false),
+    ("pitch", Base::Rider, 0x208, 3, false),
+    ("align", Base::Rider, 0x2bc, 3, false),
 ];
 
 /// Each other rider's fields, as `r{slot}_{name}{word}` (its slot in the

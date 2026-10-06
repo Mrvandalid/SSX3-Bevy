@@ -116,8 +116,28 @@ struct Row {
     /// The player's style mask and model size, when the trace has them.
     style: Option<u32>,
     size: Option<f32>,
+    /// The rail step's state, the pitch and the board's alignment weight,
+    /// when the trace has them.
+    rail: Option<RailRow>,
+    pitch: Option<f32>,
+    align: Option<f32>,
     /// The other riders, by their slot in the race.
     others: Vec<Other>,
+}
+
+/// The game's rail step (`machine+0xB0`) and the rail's smoothed values
+/// (value, rate, target), for resyncing on a rail.
+#[derive(Clone, Copy)]
+struct RailRow {
+    dir: Vec3,
+    tilt: f32,
+    time: f32,
+    share: f32,
+    yaw: f32,
+    stance: u32,
+    balance: [f32; 3],
+    reach: [f32; 3],
+    blend: [f32; 3],
 }
 
 impl Row {
@@ -211,6 +231,23 @@ fn parse(text: &str) -> Result<Vec<Row>, Box<dyn std::error::Error>> {
             rand,
             style: int("style0").ok(),
             size: num("size0").ok(),
+            rail: (|| -> Result<RailRow, Box<dyn std::error::Error>> {
+                let three = |n: &str| -> Result<[f32; 3], Box<dyn std::error::Error>> { Ok([num(&format!("{n}0"))?, num(&format!("{n}1"))?, num(&format!("{n}2"))?]) };
+                Ok(RailRow {
+                    dir: v3("rail_dir")?,
+                    tilt: num("rail_tilt0")?,
+                    time: num("rail_time0")?,
+                    share: num("rail_share0")?,
+                    yaw: num("rail_yaw0")?,
+                    stance: int("grind0")?,
+                    balance: three("balance")?,
+                    reach: three("reach")?,
+                    blend: three("grind_blend")?,
+                })
+            })()
+            .ok(),
+            pitch: num("pitch0").ok(),
+            align: num("align0").ok(),
             others: slots
                 .iter()
                 .map(|k| -> Result<Other, Box<dyn std::error::Error>> {
@@ -375,7 +412,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut out = match &csv {
         Some(p) => {
             let mut f = std::io::BufWriter::new(std::fs::File::create(p)?);
-            writeln!(f, "tick,game_x,game_y,game_z,port_x,port_y,port_z,game_vx,game_vy,game_vz,port_vx,port_vy,port_vz,game_mode,port_mode,game_state,game_lean,port_lean,game_crouch,port_crouch,game_brake,port_brake,game_height,port_height,board_apart,game_aim,port_aim,game_pred_status,port_pred_status,game_pred_time,port_pred_time,game_pred_now,port_pred_now,game_board_x,game_board_y,game_board_z,port_board_x,port_board_y,port_board_z,game_fwd_x,game_fwd_y,game_fwd_z,game_up_x,game_up_y,game_up_z,port_lean_anim")?;
+            writeln!(f, "tick,game_x,game_y,game_z,port_x,port_y,port_z,game_vx,game_vy,game_vz,port_vx,port_vy,port_vz,game_mode,port_mode,game_state,game_lean,port_lean,game_crouch,port_crouch,game_brake,port_brake,game_height,port_height,board_apart,game_aim,port_aim,game_pred_status,port_pred_status,game_pred_time,port_pred_time,game_pred_now,port_pred_now,game_board_x,game_board_y,game_board_z,port_board_x,port_board_y,port_board_z,game_fwd_x,game_fwd_y,game_fwd_z,game_up_x,game_up_y,game_up_z,port_lean_anim,game_pitch,port_pitch,game_align,port_align")?;
             Some(f)
         }
         None => None,
@@ -447,7 +484,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(f) = &mut out {
             writeln!(
                 f,
-                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                 row.tick,
                 row.pos.x,
                 row.pos.y,
@@ -494,7 +531,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 row.up.x,
                 row.up.y,
                 row.up.z,
-                b.lean.anim
+                b.lean.anim,
+                row.pitch.unwrap_or(f32::NAN),
+                b.pitch.value,
+                row.align.unwrap_or(f32::NAN),
+                b.align.value
             )?;
         }
         if row.torn || lead(row) != offset {
@@ -523,7 +564,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // the port free of a crash, rail, stall, reset or gate), to go on
         // checking what follows.
         let free = b.crash.is_none() && b.rail.is_none() && b.stall.is_none() && b.reset.is_none() && b.gate.is_none();
-        if apart && resync && free && matches!(row.state, 0 | 2 | 4 | 5) && matches!(row.mode, 0 | 1) {
+        // On a rail (grinding or crouching on it), with the trace's rail
+        // step: the port takes it too, on its nearest rail.
+        let on_rail = row.mode == 4 && matches!(row.state, 2 | 7) && b.crash.is_none() && b.stall.is_none() && b.reset.is_none() && b.gate.is_none() && race.racers[0].tricks.uber_grind.is_none();
+        if let (true, true, true, Some(r)) = (apart, resync, on_rail, row.rail) {
+            partings += 1;
+            if partings <= 40 {
+                println!("  {} apart: {dp:.1} cm, {dv:.1} cm/s, mode game 4 port {mode}, game state {}; resynced on the rail", row.tick, row.state);
+            }
+            take_state(&mut race.racers[0].board, &row.seen());
+            take_rail(&mut race.racers[0].board, &world, &r);
+        } else if apart && resync && free && matches!(row.state, 0 | 2 | 4 | 5) && matches!(row.mode, 0 | 1) {
             partings += 1;
             if partings <= 40 {
                 println!("  {} apart: {dp:.1} cm, {dv:.1} cm/s, mode game {} port {mode}, game state {}; resynced", row.tick, row.mode, row.state);
@@ -695,7 +746,7 @@ fn seat(b: &mut ssx3_ride::board::Board, s: &Seen, tick: u32, left: Option<i32>)
 fn take_state(b: &mut ssx3_ride::board::Board, r: &Seen) {
     // In the air the trace's normal is the drawn rider's up (`+0x180`, the
     // trick's turn in it); the port's air normal is the frame's up.
-    let normal = if r.mode == 0 { r.normal } else { r.up };
+    let normal = if matches!(r.mode, 0 | 4) { r.normal } else { r.up };
     (b.pos, b.vel, b.normal, b.up) = (r.pos, r.vel, normal, r.up);
     b.heading = (r.fwd - normal * r.fwd.dot(normal)).normalize_or(r.fwd);
     (b.lean.value, b.crouch.value, b.brake.value, b.height) = (r.lean, r.crouch, r.brake, r.height);
@@ -707,6 +758,19 @@ fn take_state(b: &mut ssx3_ride::board::Board, r: &Seen) {
         b.predict();
     }
     b.pose_bone(b.bone);
+}
+
+/// The game's rail step into the port's board (`--resync` on a rail): its
+/// direction, time, tilt, share, yaw and grind stance on the port's
+/// nearest rail, and the balance, reach and grind blend.
+fn take_rail(b: &mut ssx3_ride::board::Board, world: &collide::CollisionWorld, r: &RailRow) {
+    let Some(hit) = world.rails.nearest(b.pos, 300.0) else { return };
+    let from_air = b.rail.is_some_and(|g| g.from_air);
+    let stance = u8::try_from(r.stance).unwrap_or(1);
+    b.rail = Some(ssx3_ride::board::Grind { rail: hit.rail, s: hit.s, dir: r.dir, time: r.time, tilt: r.tilt, share: r.share, yaw: r.yaw, stance, from_air });
+    let smoothed = |v: [f32; 3]| ssx3_ride::lean::Smoothed { value: v[0], rate: v[1], target: v[2] };
+    (b.balance, b.reach, b.grind_lean) = (smoothed(r.balance), smoothed(r.reach), smoothed(r.blend));
+    (b.grounded, b.falling, b.crouch_air) = (true, false, false);
 }
 
 /// `--chop`: this thread's float arithmetic rounds toward zero, as the EE's
