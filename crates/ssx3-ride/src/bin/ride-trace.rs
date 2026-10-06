@@ -33,6 +33,36 @@ fn main() -> ExitCode {
     }
 }
 
+/// What the trace shows of a rider at a row.
+#[derive(Clone, Copy)]
+struct Seen {
+    pos: Vec3,
+    vel: Vec3,
+    fwd: Vec3,
+    up: Vec3,
+    normal: Vec3,
+    lean: f32,
+    crouch: f32,
+    brake: f32,
+    scale: f32,
+    height: f32,
+    rock: f32,
+    mode: u32,
+    state: u32,
+    left: Option<i32>,
+}
+
+/// Another rider at a row (`r{slot}_…`): what it shows, its character's
+/// style mask (`+0x364`), its own stance (`+0x324`) and its index in the
+/// race (`+0x86C`).
+#[derive(Clone, Copy)]
+struct Other {
+    seen: Seen,
+    style: u32,
+    stance: u32,
+    index: u32,
+}
+
 /// A tick of the trace.
 struct Row {
     tick: u32,
@@ -69,12 +99,46 @@ struct Row {
     /// The step the board last left the ground (the machine's `+0x14`).
     left: Option<i32>,
     rand: [u32; 6],
+    /// The player's style mask, when the trace has it.
+    style: Option<u32>,
+    /// The other riders, by their slot in the race.
+    others: Vec<Other>,
+}
+
+impl Row {
+    fn seen(&self) -> Seen {
+        Seen {
+            pos: self.pos,
+            vel: self.vel,
+            fwd: self.fwd,
+            up: self.up,
+            normal: self.normal,
+            lean: self.lean,
+            crouch: self.crouch,
+            brake: self.brake,
+            scale: self.scale,
+            height: self.height,
+            rock: self.rock,
+            mode: self.mode,
+            state: self.state,
+            left: self.left,
+        }
+    }
+}
+
+/// The character a style mask names (`+0x364`: one bit per character,
+/// set in the rider's setup from its index).
+fn character_of(style: u32) -> Option<usize> {
+    [1, 4, 0x20, 2, 8, 0x100, 0x200, 0x80, 0x10, 0x40].iter().position(|&m| m == style)
 }
 
 fn parse(text: &str) -> Result<Vec<Row>, Box<dyn std::error::Error>> {
     let mut lines = text.lines();
     let header: HashMap<&str, usize> = lines.next().ok_or("empty trace")?.split(',').enumerate().map(|(i, n)| (n, i)).collect();
     let col = |n: &str| header.get(n).copied().ok_or_else(|| format!("no column {n}"));
+    // The other riders' slots, from their columns (`r{slot}_pos0`).
+    let mut slots: Vec<u32> = header.keys().filter_map(|n| n.strip_prefix('r')?.strip_suffix("_pos0")?.parse().ok()).collect();
+    slots.sort_unstable();
     let mut rows = Vec::new();
     for line in lines {
         let f: Vec<&str> = line.split(',').collect();
@@ -120,21 +184,49 @@ fn parse(text: &str) -> Result<Vec<Row>, Box<dyn std::error::Error>> {
             rock: num("rock").unwrap_or(0.0),
             left: f.get(col("left").unwrap_or(usize::MAX)).and_then(|v| v.parse().ok()),
             rand,
+            style: int("style0").ok(),
+            others: slots
+                .iter()
+                .map(|k| -> Result<Other, Box<dyn std::error::Error>> {
+                    let n = |s: &str| format!("r{k}_{s}");
+                    Ok(Other {
+                        seen: Seen {
+                            pos: v3(&n("pos"))?,
+                            vel: v3(&n("vel"))?,
+                            fwd: v3(&n("fwd"))?,
+                            up: v3(&n("up"))?,
+                            normal: v3(&n("normal"))?,
+                            lean: num(&n("lean0"))?,
+                            crouch: num(&n("crouch0"))?,
+                            brake: num(&n("brake0"))?,
+                            scale: num(&n("scale0"))?,
+                            height: num(&n("height0"))?,
+                            rock: num(&n("rock0"))?,
+                            mode: int(&n("mode0"))?,
+                            state: int(&n("state0"))?,
+                            left: num(&n("left0")).ok().map(|v| v as i32),
+                        },
+                        style: int(&n("style0"))?,
+                        stance: int(&n("stance0"))?,
+                        index: int(&n("index0"))?,
+                    })
+                })
+                .collect::<Result<_, _>>()?,
         });
     }
     Ok(rows)
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let usage = "usage: ride-trace <bam.ssb> <location> <trace.csv> [--from TICK] [--ticks N] [--rider zoe] [--csv out.csv] [--left STEP] [--resync]";
+    let usage = "usage: ride-trace <bam.ssb> <location> <trace.csv> [--from TICK] [--ticks N] [--rider zoe] [--csv out.csv] [--left STEP] [--resync] [--alone]";
     let mut args = std::env::args().skip(1);
     let ssb = PathBuf::from(args.next().ok_or(usage)?);
     let location: u8 = args.next().ok_or(usage)?.parse()?;
     let trace = PathBuf::from(args.next().ok_or(usage)?);
-    let (mut from, mut ticks, mut rider, mut csv, mut left, mut resync) = (None, usize::MAX, "zoe".to_string(), None, None, false);
+    let (mut from, mut ticks, mut rider, mut csv, mut left, mut resync, mut alone) = (None, usize::MAX, "zoe".to_string(), None, None, false, false);
     while let Some(flag) = args.next() {
-        if flag == "--resync" {
-            resync = true;
+        if flag == "--resync" || flag == "--alone" {
+            *(if flag == "--resync" { &mut resync } else { &mut alone }) = true;
             continue;
         }
         let value = args.next().ok_or(usage)?;
@@ -169,45 +261,33 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let map = pad::InputMap::parse(&std::fs::read_to_string(&map_path)?);
     let anims = ssb.ancestors().nth(6).and_then(|x| ssx3_ride::anim::Library::load(&x.join("DATA/CHAR")));
 
-    // The player, alone, placed as the game had it.
+    // The player, and the other riders unless --alone, placed as the game
+    // had them.
     let s = &rows[start];
-    let mut race = Race::new(&world, course, Tuning::default(), 1, true, 0.0);
+    let others = if alone { 0 } else { s.others.len() };
+    let mut race = Race::new(&world, course, Tuning::default(), 1 + others, true, 0.0);
     race.anims = anims.map(std::sync::Arc::new);
     race.clock = 1.0;
     race.rand = ssx3_ride::rand::Rand { x: s.rand };
     {
         let b = &mut race.racers[0].board;
-        b.goofy = ssx3_ride::board::goofy(&rider);
-        b.character = ssx3_ride::board::character(&rider).unwrap_or(0);
-        b.gate = None;
-        b.pos = s.pos;
-        b.vel = s.vel;
-        b.normal = s.normal;
-        b.up = s.up;
-        b.heading = (s.fwd - s.normal * s.fwd.dot(s.normal)).normalize_or(s.fwd);
-        // At the gate (mode 3) the board pushes off on to the ground.
-        b.grounded = s.mode == 0 || s.mode == 4 || s.state == 6;
-        b.lean.value = s.lean;
-        b.time_scale = s.scale;
-        b.height = s.height;
-        // At the gate: the rock as the game has it, the race's clock below.
-        if s.state == 6 {
-            b.gate_wait(0.0, 0.0);
-            if let Some(g) = b.gate.as_mut() {
-                g.rock = s.rock;
-            }
-        }
-        // The step count (the next step's `game_tick`, the row's riders'
-        // tick) and the last leave step, which coming back to the ground
-        // reads (`ground_enter`).
-        b.ticks = s.tick as i32;
-        if let Some(left) = left.or(s.left) {
-            b.left_ground = left;
-        }
+        let character = s.style.and_then(character_of).or_else(|| ssx3_ride::board::character(&rider));
+        b.character = character.unwrap_or(0);
+        b.goofy = ssx3_ride::board::goofy(["moby", "kaori", "arielle", "mac", "zoe", "grommet", "elise", "rocco", "psymon", "deiter"][b.character]);
+        seat(b, &s.seen(), s.tick, left.or(s.left));
+    }
+    for (k, o) in s.others.iter().take(others).enumerate() {
+        let r = &mut race.racers[k + 1];
+        r.board.character = character_of(o.style).unwrap_or(0);
+        r.board.goofy = o.stance != 0;
+        seat(&mut r.board, &o.seen, s.tick, o.seen.left);
+        // The brain picks its path from where the rider now is, its grid
+        // slot the race's index.
+        r.control = ssx3_ride::race::Control::Ai(Box::new(ssx3_ride::ai::Brain::new(&race.course.ai, &r.board, o.index)));
     }
     let at_gate = s.state == 6;
     let mut buttons = pad::Buttons::settled(&s.held);
-    println!("from tick {} (state {}, mode {}) at {:.0?}", s.tick, s.state, s.mode, s.pos);
+    println!("from tick {} (state {}, mode {}) at {:.0?}, {others} other riders", s.tick, s.state, s.mode, s.pos);
 
     let mut out = match &csv {
         Some(p) => {
@@ -229,6 +309,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let offset = (0..30).max_by_key(|&k| leads[k]).unwrap_or(0) as u32;
     let mut first: Option<u32> = None;
     let mut partings = 0;
+    let mut ai: Vec<Apart> = (0..others).map(|_| Apart::default()).collect();
     let mut worst = (0.0f32, 0u32);
     let mut compared = 0;
     for pair in rows[start..].windows(2).take(ticks) {
@@ -264,8 +345,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             });
             scripts.apply_effects(&mut race);
-            let at = race.racers[0].board.pos;
-            scripts.with_rand(&mut race.rand, |sc| sc.step_riders(&[at], &[at], Some(&mut world)));
+            let (at, all): (Vec3, Vec<Vec3>) = (race.racers[0].board.pos, race.racers.iter().map(|r| r.board.pos).collect());
+            scripts.with_rand(&mut race.rand, |sc| sc.step_riders(&[at], &all, Some(&mut world)));
         }
         let b = &race.racers[0].board;
         let mode = b.physics_mode() as u32;
@@ -334,7 +415,27 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             if partings <= 40 {
                 println!("  {} apart: {dp:.1} cm, {dv:.1} cm/s, mode game {} port {mode}, game state {}; resynced", row.tick, row.mode, row.state);
             }
-            take_state(&mut race.racers[0].board, row);
+            take_state(&mut race.racers[0].board, &row.seen());
+        }
+        // The other riders: the first parting of each, the furthest apart,
+        // and with --resync each taking the game's state where they part.
+        for (k, o) in row.others.iter().take(others).enumerate() {
+            let b = &race.racers[k + 1].board;
+            let mode = b.physics_mode() as u32;
+            let (dp, dv) = (b.pos.distance(o.seen.pos), b.vel.distance(o.seen.vel));
+            let apart = dp > 1.0 || dv > 5.0 || mode != o.seen.mode;
+            let a = &mut ai[k];
+            if dp > a.worst.0 {
+                a.worst = (dp, row.tick);
+            }
+            if apart && a.first.is_none() {
+                a.first = Some(format!("tick {}: {dp:.2} cm, {dv:.2} cm/s, mode game {} port {mode}, game state {}", row.tick, o.seen.mode, o.seen.state));
+            }
+            let free = b.crash.is_none() && b.rail.is_none() && b.stall.is_none() && b.reset.is_none() && b.gate.is_none();
+            if apart && resync && free && matches!(o.seen.state, 0 | 2 | 4 | 5) && matches!(o.seen.mode, 0 | 1) {
+                a.partings += 1;
+                take_state(&mut race.racers[k + 1].board, &o.seen);
+            }
         }
     }
     if let Some(f) = &mut out {
@@ -343,6 +444,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if resync {
         println!("{partings} partings resynced");
     }
+    for (k, a) in ai.iter().enumerate() {
+        let o = &rows[start].others[k];
+        println!(
+            "rider {} (slot {k}, {}): first apart {}; furthest {:.1} cm at tick {}{}",
+            k + 1,
+            character_of(o.style).map_or("?", |c| ["moby", "kaori", "arielle", "mac", "zoe", "grommet", "elise", "rocco", "psymon", "deiter"][c]),
+            a.first.as_deref().unwrap_or("never"),
+            a.worst.0,
+            a.worst.1,
+            if resync { format!(", {} partings resynced", a.partings) } else { String::new() }
+        );
+    }
     match first {
         None => println!("{compared} ticks compared, all within 1 cm and 5 cm/s"),
         Some(_) => println!("{compared} ticks compared; furthest apart {:.1} cm at tick {}", worst.0, worst.1),
@@ -350,9 +463,41 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// How an other rider parted from the game's: the first parting, the
+/// furthest apart (cm, tick), and the partings resynced.
+#[derive(Default)]
+struct Apart {
+    first: Option<String>,
+    worst: (f32, u32),
+    partings: usize,
+}
+
+/// The game's state at a row into a board, to start from: position,
+/// velocity, frame, lean, time scale, height; at the gate (state 6, mode 3)
+/// on the ground, with the rock as the game has it; the step count (the
+/// next step's `game_tick`, the row's riders' tick) and the last leave
+/// step, which coming back to the ground reads (`ground_enter`).
+fn seat(b: &mut ssx3_ride::board::Board, s: &Seen, tick: u32, left: Option<i32>) {
+    b.gate = None;
+    (b.pos, b.vel, b.normal, b.up) = (s.pos, s.vel, s.normal, s.up);
+    b.heading = (s.fwd - s.normal * s.fwd.dot(s.normal)).normalize_or(s.fwd);
+    b.grounded = s.mode == 0 || s.mode == 4 || s.state == 6;
+    (b.lean.value, b.time_scale, b.height) = (s.lean, s.scale, s.height);
+    if s.state == 6 {
+        b.gate_wait(0.0, 0.0);
+        if let Some(g) = b.gate.as_mut() {
+            g.rock = s.rock;
+        }
+    }
+    b.ticks = tick as i32;
+    if let Some(left) = left {
+        b.left_ground = left;
+    }
+}
+
 /// The game's state at a row, as far as the trace shows it, into the port's
 /// board (`--resync`); the predictor starts again in the air.
-fn take_state(b: &mut ssx3_ride::board::Board, r: &Row) {
+fn take_state(b: &mut ssx3_ride::board::Board, r: &Seen) {
     // In the air the trace's normal is the drawn rider's up (`+0x180`, the
     // trick's turn in it); the port's air normal is the frame's up.
     let normal = if r.mode == 0 { r.normal } else { r.up };

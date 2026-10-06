@@ -61,6 +61,101 @@ const RIDER: [(&str, u32, u32, bool); 23] = [
     ("aim", 0x4cc, 1, false),
 ];
 
+/// Where a further field is read from: the rider, its state machine, its
+/// anim controller (`[rider+0x784]`) or its landing predictor
+/// (`[rider+0x788]`).
+#[derive(Clone, Copy)]
+enum Base {
+    Rider,
+    Machine,
+    Anim,
+    Predictor,
+}
+
+/// The player's further fields, after the pad samples: (name, base,
+/// offset, words, integer). A smoothed value is the value, its rate, its
+/// target, so an aim is (rate, target).
+const MORE: [(&str, Base, u32, u32, bool); 27] = [
+    ("drawn", Base::Rider, 0x180, 3, false),
+    ("rates", Base::Rider, 0x2dc, 2, false),
+    ("lean_aim", Base::Rider, 0x1f4, 2, false),
+    ("brake_aim", Base::Rider, 0x218, 2, false),
+    ("crouch_aim", Base::Rider, 0x224, 2, false),
+    ("friction", Base::Rider, 0x3f8, 1, false),
+    ("bnormal", Base::Rider, 0x390, 3, false),
+    ("path", Base::Rider, 0xab8, 1, true),
+    ("target", Base::Rider, 0x4a0, 3, false),
+    ("style", Base::Rider, 0x364, 1, true),
+    ("stance", Base::Rider, 0x324, 1, true),
+    ("index", Base::Rider, 0x86c, 1, true),
+    ("spring", Base::Machine, 0x04, 2, false),
+    ("air_sub", Base::Machine, 0x230, 1, true),
+    ("air_phase", Base::Machine, 0x23c, 1, true),
+    ("air_target", Base::Machine, 0x240, 2, false),
+    ("air_angle", Base::Machine, 0x248, 2, false),
+    ("air_turned", Base::Machine, 0x250, 2, false),
+    ("air_adjust", Base::Machine, 0x258, 2, false),
+    ("air_speed", Base::Machine, 0x268, 2, false),
+    ("air_share", Base::Machine, 0x270, 1, false),
+    ("anim", Base::Anim, 0x00, 6, true),
+    ("pred_status", Base::Predictor, 0xac, 1, true),
+    ("pred_flags", Base::Predictor, 0x94, 1, true),
+    ("pred_times", Base::Predictor, 0x98, 3, false),
+    ("pred_point", Base::Predictor, 0x00, 3, false),
+    ("pred_normal", Base::Predictor, 0x20, 3, false),
+];
+
+/// Each other rider's fields, as `r{slot}_{name}{word}` (its slot in the
+/// race's riders, `+0x28`).
+const OTHER: [(&str, Base, u32, u32, bool); 25] = [
+    ("pos", Base::Rider, 0x110, 3, false),
+    ("vel", Base::Rider, 0x1e0, 3, false),
+    ("fwd", Base::Rider, 0x1b0, 3, false),
+    ("up", Base::Rider, 0x1c0, 3, false),
+    ("normal", Base::Rider, 0x370, 3, false),
+    ("drawn", Base::Rider, 0x180, 3, false),
+    ("lean", Base::Rider, 0x1f0, 1, false),
+    ("crouch", Base::Rider, 0x220, 1, false),
+    ("brake", Base::Rider, 0x214, 1, false),
+    ("boost", Base::Rider, 0x2fc, 1, false),
+    ("meter", Base::Rider, 0x2f8, 1, false),
+    ("scale", Base::Rider, 0x300, 1, false),
+    ("height", Base::Rider, 0x454, 1, false),
+    ("surface", Base::Rider, 0x438, 1, true),
+    ("path", Base::Rider, 0xab8, 1, true),
+    ("along", Base::Rider, 0x4c4, 1, false),
+    ("aim", Base::Rider, 0x4cc, 1, false),
+    ("style", Base::Rider, 0x364, 1, true),
+    ("stance", Base::Rider, 0x324, 1, true),
+    ("index", Base::Rider, 0x86c, 1, true),
+    ("mode", Base::Machine, 0xde0, 1, true),
+    ("state", Base::Machine, 0xde4, 1, true),
+    ("rock", Base::Machine, 0x2a0, 1, false),
+    ("left", Base::Machine, 0x14, 1, true),
+    ("anim", Base::Anim, 0x08, 1, true),
+];
+
+/// The addresses of `fields` for a rider, and whether each word is an
+/// integer; the column names go to `names`.
+fn field_words(p: &mut Pine, fields: &[(&str, Base, u32, u32, bool)], rider: u32, machine: u32, prefix: &str, names: &mut Vec<String>) -> Result<Vec<(u32, bool)>> {
+    let anim = p.read_words(&[rider + 0x784])?[0];
+    let predictor = p.read_words(&[rider + 0x788])?[0];
+    let mut out = Vec::new();
+    for &(name, base, off, n, int) in fields {
+        let at = match base {
+            Base::Rider => rider,
+            Base::Machine => machine,
+            Base::Anim => anim,
+            Base::Predictor => predictor,
+        };
+        for w in 0..n {
+            out.push((at + off + 4 * w, int));
+            names.push(format!("{prefix}{name}{w}"));
+        }
+    }
+    Ok(out)
+}
+
 /// Records `seconds` of the game, a row per logic tick, to `out` (CSV).
 /// Reading only: PCSX2's window is left alone, so the run is ridden by
 /// hand (or by a script played separately).
@@ -113,6 +208,34 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
     addrs.extend((0..3).map(|w| bones + 0x20 * hips + 4 * w));
     addrs.extend((0..3).map(|w| bones + 0x20 * board + 4 * w));
     addrs.extend((0..6).map(|w| RAND + 4 * w));
+    // After the samples: the player's further fields, then each other
+    // rider's (the race's riders, `+0x28`, six slots of riders or their
+    // machines: the rider's `+0x77C` is its machine, the machine's `+0x18`
+    // its rider).
+    let mut names = Vec::new();
+    let mut more = field_words(&mut p, &MORE, rider, machine, "", &mut names)?;
+    let mut others = 0;
+    for k in 0..6u32 {
+        let e = word(&mut p, riders + 0x28 + 4 * k)?;
+        if e == 0 {
+            continue;
+        }
+        let (r, m) = {
+            let m = word(&mut p, e + 0x77c)?;
+            if m != 0 && m < 0x0200_0000 && word(&mut p, m + 0x18)? == e {
+                (e, m)
+            } else {
+                let r = word(&mut p, e + 0x18)?;
+                if r != 0 && r < 0x0200_0000 && word(&mut p, r + 0x77c)? == e { (r, e) } else { continue }
+            }
+        };
+        if r == rider {
+            continue;
+        }
+        more.extend(field_words(&mut p, &OTHER, r, m, &format!("r{k}_"), &mut names)?);
+        others += 1;
+    }
+    eprintln!("{others} other riders, {} words a row", addrs.len() + 3 * 24 + more.len() + 2);
     let mut f = std::io::BufWriter::new(std::fs::File::create(out)?);
     write!(f, "tick,torn,slot")?;
     for k in 0..24 {
@@ -131,6 +254,9 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
         for k in 0..24 {
             write!(f, ",s{j}_{k}")?;
         }
+    }
+    for n in &names {
+        write!(f, ",{n}")?;
     }
     writeln!(f)?;
     let started = Instant::now();
@@ -151,6 +277,7 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
             let s = (slot + 30 - j) % 30;
             all.extend((0..24).map(|k| cache + 400 * s + 4 + 4 * k));
         }
+        all.extend(more.iter().map(|m| m.0));
         all.extend(poll);
         let v = p.read_words(&all)?;
         let is_torn = v[v.len() - 2] != tick || v[v.len() - 1] != slot;
@@ -183,6 +310,14 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
         }
         for _ in 0..SAMPLES * 24 {
             write!(f, ",{}", f32::from_bits(v[i]))?;
+            i += 1;
+        }
+        for &(_, int) in &more {
+            if int {
+                write!(f, ",{}", v[i] as i32)?;
+            } else {
+                write!(f, ",{}", f32::from_bits(v[i]))?;
+            }
             i += 1;
         }
         writeln!(f)?;
