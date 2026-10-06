@@ -104,6 +104,14 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
     // The ground's physics object (the machine's first): the step the board
     // came on to the ground and last left it (`+0x10`, `+0x14`).
     addrs.extend([machine + 0x10, machine + 0x14]);
+    // The posed hips and board root in the world (the model's bone array,
+    // `[[rider+0x780]+0x2C]`, 0x20 bytes a bone, at the indices `+0x89C`
+    // and `+0x8A0`), as the last pose left them.
+    let model = word(&mut p, rider + 0x780)?;
+    let bones = word(&mut p, model + 0x2c)?;
+    let (hips, board) = (word(&mut p, rider + 0x89c)?, word(&mut p, rider + 0x8a0)?);
+    addrs.extend((0..3).map(|w| bones + 0x20 * hips + 4 * w));
+    addrs.extend((0..3).map(|w| bones + 0x20 * board + 4 * w));
     addrs.extend((0..6).map(|w| RAND + 4 * w));
     let mut f = std::io::BufWriter::new(std::fs::File::create(out)?);
     write!(f, "tick,torn,slot")?;
@@ -115,7 +123,7 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
             write!(f, ",{name}{w}")?;
         }
     }
-    write!(f, ",mode,state,race,elapsed,countdown,rock,entered,left")?;
+    write!(f, ",mode,state,race,elapsed,countdown,rock,entered,left,hips0,hips1,hips2,board0,board1,board2")?;
     for w in 0..6 {
         write!(f, ",rand{w}")?;
     }
@@ -165,6 +173,10 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
         }
         write!(f, ",{},{},{},{},{},{},{},{}", v[i], v[i + 1], v[i + 2], v[i + 3], v[i + 4] as i32, f32::from_bits(v[i + 5]), v[i + 6] as i32, v[i + 7] as i32)?;
         i += 8;
+        for _ in 0..6 {
+            write!(f, ",{}", f32::from_bits(v[i]))?;
+            i += 1;
+        }
         for _ in 0..6 {
             write!(f, ",{}", v[i])?;
             i += 1;

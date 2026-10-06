@@ -55,6 +55,8 @@ struct Row {
     brake: f32,
     /// The board's height above the ground (`+0x454`).
     height: f32,
+    /// The posed board root in the world, when the trace has it.
+    board: Option<Vec3>,
     mode: u32,
     state: u32,
     /// The race's state (4 the countdown, 5 the race) and its countdown
@@ -104,6 +106,7 @@ fn parse(text: &str) -> Result<Vec<Row>, Box<dyn std::error::Error>> {
             crouch: num("crouch0").unwrap_or(0.0),
             brake: num("brake0").unwrap_or(0.0),
             height: num("height0").unwrap_or(0.0),
+            board: v3("board").ok(),
             mode: int("mode")?,
             state: int("state")?,
             race: match (int("race"), num("countdown")) {
@@ -119,13 +122,17 @@ fn parse(text: &str) -> Result<Vec<Row>, Box<dyn std::error::Error>> {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let usage = "usage: ride-trace <bam.ssb> <location> <trace.csv> [--from TICK] [--ticks N] [--rider zoe] [--csv out.csv] [--left STEP]";
+    let usage = "usage: ride-trace <bam.ssb> <location> <trace.csv> [--from TICK] [--ticks N] [--rider zoe] [--csv out.csv] [--left STEP] [--resync]";
     let mut args = std::env::args().skip(1);
     let ssb = PathBuf::from(args.next().ok_or(usage)?);
     let location: u8 = args.next().ok_or(usage)?.parse()?;
     let trace = PathBuf::from(args.next().ok_or(usage)?);
-    let (mut from, mut ticks, mut rider, mut csv, mut left) = (None, usize::MAX, "zoe".to_string(), None, None);
+    let (mut from, mut ticks, mut rider, mut csv, mut left, mut resync) = (None, usize::MAX, "zoe".to_string(), None, None, false);
     while let Some(flag) = args.next() {
+        if flag == "--resync" {
+            resync = true;
+            continue;
+        }
         let value = args.next().ok_or(usage)?;
         match flag.as_str() {
             "--from" => from = Some(value.parse::<u32>()?),
@@ -201,7 +208,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut out = match &csv {
         Some(p) => {
             let mut f = std::io::BufWriter::new(std::fs::File::create(p)?);
-            writeln!(f, "tick,game_x,game_y,game_z,port_x,port_y,port_z,game_vx,game_vy,game_vz,port_vx,port_vy,port_vz,game_mode,port_mode,game_state,game_lean,port_lean,game_crouch,port_crouch,game_brake,port_brake")?;
+            writeln!(f, "tick,game_x,game_y,game_z,port_x,port_y,port_z,game_vx,game_vy,game_vz,port_vx,port_vy,port_vz,game_mode,port_mode,game_state,game_lean,port_lean,game_crouch,port_crouch,game_brake,port_brake,game_height,port_height,board_apart")?;
             Some(f)
         }
         None => None,
@@ -217,6 +224,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     let offset = (0..30).max_by_key(|&k| leads[k]).unwrap_or(0) as u32;
     let mut first: Option<u32> = None;
+    let mut partings = 0;
     let mut worst = (0.0f32, 0u32);
     let mut compared = 0;
     for pair in rows[start..].windows(2).take(ticks) {
@@ -260,7 +268,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(f) = &mut out {
             writeln!(
                 f,
-                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                 row.tick,
                 row.pos.x,
                 row.pos.y,
@@ -282,7 +290,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 row.crouch,
                 b.crouch.value,
                 row.brake,
-                b.brake.value
+                b.brake.value,
+                row.height,
+                b.height,
+                // How far the port's posed board root is from the game's.
+                row.board.zip(b.posed_board_root()).map_or(f32::NAN, |(g, q)| g.distance(q))
             )?;
         }
         if row.torn || lead(row) != offset {
@@ -293,7 +305,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if dp > worst.0 {
             worst = (dp, row.tick);
         }
-        if first.is_none() && (dp > 1.0 || dv > 5.0 || mode != row.mode) {
+        let apart = dp > 1.0 || dv > 5.0 || mode != row.mode;
+        if first.is_none() && apart {
             first = Some(row.tick);
             println!(
                 "first apart at tick {} (+{}): position off {dp:.2} cm, velocity off {dv:.2} cm/s, mode game {} port {mode}, game state {}",
@@ -305,13 +318,45 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             println!("  game pos {:.1?} vel {:.1?}", row.pos, row.vel);
             println!("  port pos {:.1?} vel {:.1?}", b.pos, b.vel);
         }
+        // With --resync, each parting is listed and the port takes the
+        // game's state there (riding, crouching, falling or in the air,
+        // the port free of a crash, rail, stall, reset or gate), to go on
+        // checking what follows.
+        let free = b.crash.is_none() && b.rail.is_none() && b.stall.is_none() && b.reset.is_none() && b.gate.is_none();
+        if apart && resync && free && matches!(row.state, 0 | 2 | 4 | 5) && matches!(row.mode, 0 | 1) {
+            partings += 1;
+            if partings <= 40 {
+                println!("  {} apart: {dp:.1} cm, {dv:.1} cm/s, mode game {} port {mode}, game state {}; resynced", row.tick, row.mode, row.state);
+            }
+            take_state(&mut race.racers[0].board, row);
+        }
     }
     if let Some(f) = &mut out {
         f.flush()?;
+    }
+    if resync {
+        println!("{partings} partings resynced");
     }
     match first {
         None => println!("{compared} ticks compared, all within 1 cm and 5 cm/s"),
         Some(_) => println!("{compared} ticks compared; furthest apart {:.1} cm at tick {}", worst.0, worst.1),
     }
     Ok(())
+}
+
+/// The game's state at a row, as far as the trace shows it, into the port's
+/// board (`--resync`); the predictor starts again in the air.
+fn take_state(b: &mut ssx3_ride::board::Board, r: &Row) {
+    // In the air the trace's normal is the drawn rider's up (`+0x180`, the
+    // trick's turn in it); the port's air normal is the frame's up.
+    let normal = if r.mode == 0 { r.normal } else { r.up };
+    (b.pos, b.vel, b.normal, b.up) = (r.pos, r.vel, normal, r.up);
+    b.heading = (r.fwd - normal * r.fwd.dot(normal)).normalize_or(r.fwd);
+    (b.lean.value, b.crouch.value, b.brake.value, b.height) = (r.lean, r.crouch, r.brake, r.height);
+    b.grounded = r.mode == 0;
+    b.falling = r.state == 4;
+    if !b.grounded {
+        b.predict();
+    }
+    b.pose_bone(b.bone);
 }
