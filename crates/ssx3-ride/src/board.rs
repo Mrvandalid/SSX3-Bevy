@@ -1166,7 +1166,7 @@ impl Board {
         // landing found (or given up on) more than 45 s off.
         self.last_wall *= 0.98;
         self.wall_count *= 0.956;
-        self.object_count *= 0.978_33;
+        self.object_count *= 0.978_333_35;
         let airborne = self.physics_mode() == crate::camera::Mode::Air || self.crash.is_some_and(|c| c.phase == crate::crash::Phase::Air);
         let far = matches!(self.predictor.status, 1 | 3) && self.predictor.time_left() > 45.0;
         let stuck = (self.wall_count > 4.5 || (airborne && (self.object_count > 5.0 || far))) && self.reset.is_none();
@@ -1649,7 +1649,7 @@ impl Board {
             // Forward: the friction (`ground_friction`; on powder at half, the
             // board at the surface) and the crouch's push (`ground_push`).
             let w = self.brake.value.abs();
-            let m = (vf.abs() / 1666.67).min(1.0);
+            let m = (vf.abs() / 1666.6667).min(1.0);
             let soft = 1.0 / (1.0 + 0.31941402 * STAT);
             let steep = ((n.z - 0.1) / 0.1).clamp(0.0, 1.0);
             let rising = if v0.z > 0.0 { 0.5999583 } else { 1.0 };
@@ -1673,11 +1673,11 @@ impl Board {
             // The boost's thrust, only while riding nearly straight (|lean|
             // < 0.08); a speed boost pushes at least 5.5 × how near the
             // board heads to its push direction (`ground_push`).
-            let mut drive = 0.169971 * self.boost;
+            let mut drive = 0.1699713 * self.boost;
             if self.speed_boost > 0.0 {
                 drive = drive.max(along * 5.5);
             }
-            let thrust = drive * (0.08 - self.lean.value.abs()).max(0.0) * (2350.0 + 1052.77 * fwd.z.max(0.0));
+            let thrust = drive * (0.08 - self.lean.value.abs()).max(0.0) * (2350.0 + 1052.7748 * fwd.z.max(0.0));
             let push = if w == 0.0 { su.push_gain * (skate + thrust) + self.crouch.value * 56.41298 } else { 0.0 };
 
             // The side grip (`ground_side_grip`): against the side slip, when the lean opposes it.
@@ -1910,10 +1910,10 @@ impl Board {
         if crouch > 0.0 && self.brake.value != 0.0 {
             self.brake.aim(0.0, 0.041662414);
         } else if brake > 0.0 && self.crouch.value != 0.0 {
-            self.crouch.aim(0.0, 0.100002);
+            self.crouch.aim(0.0, 0.10000183);
         } else {
             let gap = (crouch - self.crouch.value).abs();
-            self.crouch.aim(crouch, if gap >= 0.1 { gap * 0.100002 } else { 0.0100002 });
+            self.crouch.aim(crouch, if gap >= 0.1 { gap * 0.10000183 } else { 0.010000183 });
             let brake = if self.crouch.value > 0.0 || backward { 0.0 } else { brake };
             // Negative when braking starts while leaning left, and stays so.
             let (w, lean) = (self.brake.value, self.lean.value);
@@ -2517,8 +2517,8 @@ impl Board {
             // The post-step (`0x13BFA8`): the balance let go, `rider_ollie(−1)`
             // (0.163 cm/s along the up), and into the air.
             self.balance.aim(0.0, 1.0 / 30.0);
-            self.vel += self.normal * 0.163398;
-            self.kick = 0.163398;
+            self.vel += self.normal * 0.16339834;
+            self.kick = 0.16339834;
             self.leave_rail();
             ev.launched = true;
             return ev;
@@ -2706,7 +2706,7 @@ fn boost_level(boost: f32) -> usize {
 /// touched down: 0.694 within 0.539 s, rising to all of it by 1.35 s (`rider_ollie`).
 fn ollie_keep(ground_time: f32) -> f32 {
     if ground_time > 0.53888726 {
-        let x = ((ground_time - 0.53888726) * 1.23267).min(1.0);
+        let x = ((ground_time - 0.53888726) * 1.2326726).min(1.0);
         x + (1.0 - x) * 0.69398826
     } else {
         0.69398826
@@ -2804,7 +2804,7 @@ mod tests {
     /// Snow's forward deceleration at speed `v` (cm/s) along the board, no lean,
     /// no brake (`ground_friction`).
     fn snow_friction(v: f32) -> f32 {
-        let m = (v / 1666.67).min(1.0);
+        let m = (v / 1666.6667).min(1.0);
         let soft = 1.0 / (1.0 + 0.31941402 * STAT);
         v * surface::surface(0).friction.at(v * KMH) * (soft * (1.0 - m) + m)
     }

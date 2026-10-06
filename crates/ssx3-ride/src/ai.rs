@@ -747,7 +747,7 @@ impl Brain {
         if now.rem_euclid(6) == 0 && around.aggressive && self.last_punch.is_none_or(|f| now - f > 120) {
             for (_, row) in near() {
                 let d = wrap(heading - row.bearing);
-                if d.abs() > std::f32::consts::FRAC_PI_6 && d.abs() < 2.617_99 {
+                if d.abs() > std::f32::consts::FRAC_PI_6 && d.abs() < 2.617_994 {
                     tricks.grabs |= if d > 0.0 { R1 } else { L1 };
                     self.last_punch = Some(now);
                     return;

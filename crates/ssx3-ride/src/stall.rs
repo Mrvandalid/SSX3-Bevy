@@ -325,7 +325,7 @@ impl Stall {
         } else {
             0.0
         };
-        let k = (self.time * 0.199_991).min(1.0);
+        let k = (self.time * 0.199_991_32).min(1.0);
         let a = self.tilt.abs();
         let rate = ((k * 5.5 + (1.0 - k) * 1.5) * a + (k * 4.0 + (1.0 - k)) * (1.0 - a)) * dt;
         self.tilt = crate::lean::approach(self.tilt, side, rate);

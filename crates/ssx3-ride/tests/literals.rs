@@ -1,8 +1,8 @@
 //! The riding code's float constants are the game's own: a literal the
-//! executable doesn't hold, a few ulps from one it does, is a value copied
-//! from a decompiler's shortened display (Ghidra shows six or seven digits)
-//! and rounds to a different float. Runs when `extracted/SLES_516.97` is
-//! there (`AGENTS.md`), else passes.
+//! executable doesn't hold (either sign), within 64 ulps of one it does, is
+//! a value copied from a decompiler's shortened display (Ghidra shows six or
+//! seven digits) and rounds to a different float. Runs when
+//! `extracted/SLES_516.97` is there (`AGENTS.md`), else passes.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -63,6 +63,7 @@ fn float_constants_are_the_games() {
     let words = game_words(&exe);
     let mut files = Vec::new();
     sources(&root.join("src"), &mut files);
+    let held = |bits: u32| words.contains(&bits) || words.contains(&(bits | 0x8000_0000));
     let mut off = Vec::new();
     for path in files {
         let text = std::fs::read_to_string(&path).unwrap();
@@ -73,10 +74,10 @@ fn float_constants_are_the_games() {
                     continue;
                 }
                 let bits = v.to_bits();
-                if words.contains(&bits) {
+                if held(bits) {
                     continue;
                 }
-                if let Some(k) = (1..=16).flat_map(|k| [k, -k]).find(|&k| words.contains(&bits.wrapping_add_signed(k))) {
+                if let Some(k) = (1..=64).flat_map(|k| [k, -k]).find(|&k| held(bits.wrapping_add_signed(k))) {
                     let game = f32::from_bits(bits.wrapping_add_signed(k));
                     off.push(format!("{}:{}: {lit} (the game's {game:?}, {k:+} ulp)", path.strip_prefix(root).unwrap().display(), n + 1));
                 }

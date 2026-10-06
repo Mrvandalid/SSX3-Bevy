@@ -194,7 +194,7 @@ pub fn pick_motion(s: RideState, current: &Playing) -> (Motion, f32) {
     } else if (1.0 - s.lean.abs()) * 0.5 < s.crouch {
         if s.boosting {
             clips::TUCK_BOOST
-        } else if s.speed >= 1666.67 && !s.powder {
+        } else if s.speed >= 1666.6667 && !s.powder {
             clips::TUCK_FAST
         } else {
             clips::TUCK

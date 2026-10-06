@@ -968,7 +968,7 @@ impl Tricks {
         board.drawn_share = if board.grounded { 0.0 } else { self.rotation.share };
         board.rail_block = self.anim.is_some_and(|a| a.crashes());
         board.grabbing = self.anim.is_some();
-        board.air_spinning = self.rotation.adjust[0].abs() > 0.087_266;
+        board.air_spinning = self.rotation.adjust[0].abs() > 0.087_266_475;
         landing
     }
 

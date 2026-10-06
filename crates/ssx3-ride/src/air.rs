@@ -17,7 +17,7 @@ use crate::surface::STAT;
 
 /// Spin and flip speeds (rad/s) of a rotation started in the air.
 const SPIN_SPEED: f32 = 4.4996614;
-const FLIP_SPEED: f32 = 2.99977;
+const FLIP_SPEED: f32 = 2.9997745;
 /// Each half turn of spin beyond a whole one, and each flip beyond the first,
 /// slows the rotation by these, down to [`SLOWEST`].
 const SPIN_SLOWING: f32 = 0.79995173;

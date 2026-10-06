@@ -352,7 +352,7 @@ impl Race {
             // scale eases toward the band's by 0.05/s (`0x120090`).
             if matches!(r.control, Control::Ai(_)) && k > 0 {
                 let target = ai::time_scale(k > 1, finish - r.progress, player_left);
-                r.board.time_scale = crate::lean::approach(r.board.time_scale, target, 0.000_833_33);
+                r.board.time_scale = crate::lean::approach(r.board.time_scale, target, 0.000_833_333_4);
             }
             let dt = DT * r.board.time_scale;
             // The direction the push heads along (`+0x4CC`): every rider's

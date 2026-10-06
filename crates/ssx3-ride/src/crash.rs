@@ -332,7 +332,7 @@ impl Crash {
                 if self.impact.take().is_some() || !self.ended && !self.sliding() {
                     return Outcome::Down;
                 }
-                let stop = if self.category() == 28 { 1666.67 } else { 694.44446 };
+                let stop = if self.category() == 28 { 1666.6667 } else { 694.44446 };
                 if speed >= stop && !recovered {
                     if airborne {
                         self.play(to_air(self.anim));

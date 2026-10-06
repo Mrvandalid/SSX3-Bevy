@@ -357,7 +357,7 @@ fn punch(attacker: &Board, victim: &mut Board, i_att: usize, cool: &mut u32, ran
     if speed > 0.001 {
         along = along * 0.5 + attacker.vel / speed * 0.5;
     }
-    let impulse = (3.0001 * STAT + 1.0) * (f.power + 0.5) * 599.974;
+    let impulse = (3.0001144 * STAT + 1.0) * (f.power + 0.5) * 599.974;
     let took = knock_took(victim, impulse, along, Some(i_att), rand);
     *cool = 3;
     took
