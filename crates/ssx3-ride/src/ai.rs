@@ -41,6 +41,10 @@ pub struct Around<'a> {
     /// (`+0x2F0`): cruising it boosts with the meter at 0.9 or more.
     pub meter: f32,
     pub level_timer: bool,
+    /// Its rows for the other riders (`Rider+0x00`, [`crate::glance::Row`]:
+    /// the distance and bearing as `riders_rows_tick` last left them),
+    /// which the rival search, the punches and the blocks read.
+    pub rows: Option<&'a [crate::glance::Row; 6]>,
 }
 
 /// `paths_near` (`0x26ACE0`, all paths, as `ai_choose_path` asks): first
@@ -151,7 +155,7 @@ fn path_score(path: &AiPath, p: &Preference) -> f32 {
 impl Around<'_> {
     /// No one around.
     pub fn alone() -> Around<'static> {
-        Around { me: 0, riders: &[], hit_by: None, aggressive: false, meter: 0.0, level_timer: false }
+        Around { me: 0, riders: &[], hit_by: None, aggressive: false, meter: 0.0, level_timer: false, rows: None }
     }
 }
 
@@ -299,13 +303,19 @@ pub struct Brain {
     jump: Option<Jump>,
     /// The spin and flip prepared for the jump just taken.
     prepared: (f32, f32),
+    /// Its own count of steps, and the race's game tick when the race gives
+    /// it (`game_tick`, which the game's every-6, -12 and -60-tick checks
+    /// read), and whether it has passed the finish (`+0x4D4` no longer
+    /// positive: no more path choices).
     frame: u32,
+    pub tick: Option<i64>,
+    pub past_finish: bool,
     /// The strategy, the rival (`+0xE70`) and whether it's a revenge, the
     /// frame of its last punch (`Rider+0xF4`), and a block's time left
     /// (`+0xF30`).
     strategy: Strategy,
     rival: Option<(usize, bool)>,
-    last_punch: Option<u32>,
+    last_punch: Option<i64>,
     block: (f32, bool),
     /// Its skill (`+0xDF8`, 0–100) and trick skill (`+0xDFC`, 0–1), from its
     /// grid preset (`ai_set_skill`).
@@ -384,6 +394,8 @@ impl Brain {
             jump: None,
             prepared: (0.0, 0.0),
             frame: 0,
+            tick: None,
+            past_finish: false,
             strategy: Strategy::Cruise,
             rival: None,
             last_punch: None,
@@ -451,7 +463,7 @@ impl Brain {
         let near: Vec<(usize, f32)> = paths_near(paths, probe, 6)
             .into_iter()
             .filter(|&i| Some(i) != exclude)
-            .map(|i| (i, paths[i].line.project(probe, 0.0, f32::MAX)))
+            .map(|i| (i, paths[i].line.project_flat(probe, &mut None).0))
             .filter(|&(i, s)| s <= paths[i].line.length() - 200.0)
             .collect();
         let best = if (1..=5).contains(&self.slot) {
@@ -485,7 +497,10 @@ impl Brain {
         self.s_prev = self.s;
         self.project(paths, board.pos);
         let p = &paths[self.path];
-        if self.lateral > 500.0 && self.frame.is_multiple_of(60) {
+        // The game's path update runs after the physics, so on the last
+        // step's tick.
+        if self.past_finish {
+        } else if self.lateral > 500.0 && (self.now() - 1).rem_euclid(60) == 0 {
             self.choose(paths, board, None);
         } else if self.s > p.line.length() - 200.0 {
             self.choose(paths, board, Some(self.path));
@@ -626,7 +641,9 @@ impl Brain {
                 self.tweak = true;
             }
         }
-        (TrickInput { spin, flip, grabs: self.grab.map_or(0, grab_buttons), tweak: self.uber || self.tweak, ..TrickInput::default() }, false)
+        // With the hold flag the stick's `AirAdjRotLR` is held at −1.
+        let adjust = [if self.hold { -1.0 } else { 0.0 }, 0.0];
+        (TrickInput { spin, flip, adjust, grabs: self.grab.map_or(0, grab_buttons), tweak: self.uber || self.tweak, ..TrickInput::default() }, false)
     }
 
     /// `ai_choose_grab` (`0x10CAD8`), with `left` seconds of air (more than
@@ -686,31 +703,30 @@ impl Brain {
         None
     }
 
-    /// `ai_rival` (`0x10BD10`): the rival kept within 1,050 cm while within
-    /// 600 cm of its path; with none, within 540 cm of its path, every 12
-    /// frames, the rider within 700 cm with the least distance × (1 − cos
-    /// bearing), or for the one who last hit it distance × (|cos| + 1).
+    /// `ai_rival` (`0x10BD10`), from its rows: the rival kept within
+    /// 1,050 cm while within 600 cm of its path; with none, within 540 cm of
+    /// its path, every 12th game tick, the rider within 700 cm with the least
+    /// distance × (1 − cos bearing), or for the one who last hit it
+    /// distance × (|cos| + 1).
     fn find_rival(&mut self, board: &Board, around: &Around) {
-        if let Some((i, _)) = self.rival {
-            let far = around.riders.get(i).copied().flatten().is_none_or(|r| r.pos.distance(board.pos) > 1050.0);
-            if far || self.lateral > 600.0 {
-                self.rival = None;
-            }
+        let Some(rows) = around.rows else { return };
+        if let Some((i, _)) = self.rival
+            && (rows[i].distance > 1050.0 || self.lateral > 600.0)
+        {
+            self.rival = None;
         }
-        if self.rival.is_some() || self.lateral >= 540.0 || !self.frame.is_multiple_of(12) {
+        if self.rival.is_some() || self.lateral >= 540.0 || self.now().rem_euclid(12) != 0 {
             return;
         }
         let heading = bearing(board.heading);
         let mut best = 1e10;
-        for (i, r) in around.riders.iter().enumerate() {
-            let Some(r) = r.filter(|_| i != around.me) else { continue };
-            let dist = r.pos.distance(board.pos);
-            if dist > 700.0 {
+        for (i, row) in rows.iter().enumerate() {
+            if !row.used || i == around.me || row.distance > 700.0 {
                 continue;
             }
             let revenge = around.hit_by == Some(i);
-            let c = wrap(bearing(r.pos - board.pos) - heading).cos();
-            let score = dist * if revenge { c.abs() + 1.0 } else { 1.0 - c };
+            let c = wrap(row.bearing - heading).cos();
+            let score = row.distance * if revenge { c.abs() + 1.0 } else { 1.0 - c };
             if score <= best {
                 best = score;
                 self.rival = Some((i, revenge));
@@ -718,27 +734,30 @@ impl Brain {
         }
     }
 
-    /// `ai_attack` (`0x10DBF0`, every 6 frames): a rider within 200 cm
-    /// between 30° and 150° to either side, if this one is aggressive toward
-    /// it, and 2 s since its last punch: a punch its way (L1 left, R1 right).
-    /// `ai_block` (`0x10DA10`): the player punching within 200 cm, a block
-    /// for 2 s a quarter of the time.
+    /// `ai_attack` (`0x10DBF0`, every 6th game tick, from its rows): a
+    /// rider within 200 cm between 30° and 150° to either side, if this one
+    /// is aggressive toward it, and 2 s since its last punch: a punch its way
+    /// (L1 left, R1 right). `ai_block` (`0x10DA10`): the player punching
+    /// within 200 cm, a block for 2 s a quarter of the time.
     fn fight(&mut self, board: &Board, around: &Around, tricks: &mut TrickInput, rand: &mut crate::rand::Rand) {
+        let Some(rows) = around.rows else { return };
         let heading = bearing(board.heading);
-        let others = || around.riders.iter().enumerate().filter_map(|(i, r)| r.filter(|_| i != around.me)).filter(|r| r.pos.distance(board.pos) < 200.0);
-        if self.frame.is_multiple_of(6) && around.aggressive && self.last_punch.is_none_or(|f| self.frame.wrapping_sub(f) > 120) {
-            for r in others() {
-                let d = wrap(heading - bearing(r.pos - board.pos));
+        let now = self.now();
+        let near = || rows.iter().enumerate().filter(|&(i, row)| row.used && i != around.me && row.distance < 200.0);
+        if now.rem_euclid(6) == 0 && around.aggressive && self.last_punch.is_none_or(|f| now - f > 120) {
+            for (_, row) in near() {
+                let d = wrap(heading - row.bearing);
                 if d.abs() > std::f32::consts::FRAC_PI_6 && d.abs() < 2.617_99 {
                     tricks.grabs |= if d > 0.0 { R1 } else { L1 };
-                    self.last_punch = Some(self.frame);
+                    self.last_punch = Some(now);
                     return;
                 }
             }
         }
+        let punching = |i: usize| around.riders.get(i).copied().flatten().is_some_and(|r| r.player && r.punching);
         if self.block.0 > 0.0 {
             self.block.0 -= 1.0 / 60.0;
-        } else if self.frame.is_multiple_of(6) && others().any(|r| r.player && r.punching) {
+        } else if now.rem_euclid(6) == 0 && near().any(|(i, _)| punching(i)) {
             self.block = (2.0, percent(rand) < 25.0);
         } else {
             return;
@@ -746,6 +765,11 @@ impl Brain {
         if self.block.1 {
             tricks.grabs |= L1 | R1;
         }
+    }
+
+    /// The game tick its checks read: the race's, else its own count.
+    fn now(&self) -> i64 {
+        self.tick.unwrap_or(i64::from(self.frame))
     }
 
     pub fn input(&mut self, paths: &[AiPath], board: &Board, rand: &mut crate::rand::Rand) -> (Input, TrickInput) {
@@ -958,7 +982,9 @@ impl Brain {
                 if off.abs() <= window && theirs < speed {
                     // Overtaking an AI rider: another path if they share it.
                     if !r.player {
-                        self.choose(paths, board, None);
+                        if r.path == Some(self.path) {
+                            self.choose(paths, board, None);
+                        }
                         input.steer = Self::steer(board, self.target + (self.nearest - board.pos) * 0.1);
                         self.tuck(input, speed);
                     } else {
@@ -1012,25 +1038,26 @@ impl Brain {
     }
 
     /// `ai_wants_reset` (`0x10D1A0`, from the riding and crash states'
-    /// controls): ticks tumbling, or riding on the snow 10 m or more from
-    /// its path (`+0x4C8`), count up (riding nearer, or in the air, clears
-    /// them); past 222, riding, with no rival, it presses `ResetPath`. (Its
-    /// rail and long-flight cases sit in branches the riding state never
-    /// reaches.)
+    /// controls), by the physics mode: a counter (`+0xE74`) counts the ticks
+    /// tumbling (mode 2), clears in the air (1), and otherwise counts while
+    /// 10 m or more from its path (`+0x4C8`), clearing nearer; in the air a
+    /// flight past 30 s on the predictor's clock presses `ResetPath` at
+    /// once; else past 222 ticks, not crashed and with no rival, it does.
+    /// (The facing counter `+0xE78` acts only on a rail, mode 4, which
+    /// neither state reaches.)
     pub fn wants_reset(&mut self, board: &Board) -> bool {
-        if board.crash.is_some_and(|c| matches!(c.phase, crate::crash::Phase::Air | crate::crash::Phase::Ground)) {
-            self.off_count += 1;
-            return false;
+        use crate::camera::Mode;
+        match board.physics_mode() {
+            Mode::Tumble => self.off_count += 1,
+            Mode::Air => {
+                self.off_count = 0;
+                if board.predictor.now > 30.0 {
+                    return true;
+                }
+            }
+            _ => self.off_count = if self.lateral >= 1000.0 { self.off_count + 1 } else { 0 },
         }
-        if board.crash.is_some() || board.rail.is_some() {
-            return false;
-        }
-        if !board.grounded {
-            self.off_count = 0;
-            return false;
-        }
-        self.off_count = if self.lateral >= 1000.0 { self.off_count + 1 } else { 0 };
-        self.off_count > 222 && self.rival.is_none()
+        self.off_count > 222 && board.crash.is_none() && self.rival.is_none()
     }
 
     /// `0x10C0A8`: tuck, fully below 30 km/h, else at 0.97 (none with skill

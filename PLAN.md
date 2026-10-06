@@ -123,6 +123,7 @@ A function looked at but not finished is marked partly read, with what's missing
 - Signedness: Ghidra writes `x % n` on an int for both `div` and `divu`, and likewise for `mult`/`multu`. Every AI percentage roll is `divu` (unsigned) though the C showed a signed one. Check the instruction.
 - Branch-likely delay slots: a store in the delay slot of `beql`/`bnel` runs only when the branch is taken (`ai_make_input` clears the grab slack outside the air state that way), and the decompile can drop or misplace it.
 - Arguments of indirect calls: identify each one. The path's event query takes a range from the last tick's distance along, not a point ahead.
+- Float arguments: `$f12`/`$f13` loaded earlier (for a compare) and still live at a call don't show in the decompile; the junction query's second bound came that way.
 - The data behind a claim: check it against the numbers (path steps are unit only in x and y, which only measuring them showed).
 
 **Rules for transcribing:**

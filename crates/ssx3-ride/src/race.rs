@@ -37,10 +37,10 @@ pub fn ai_air(brain: &mut Brain, board: &Board, tricks: &Tricks, rand: &mut crat
 /// it; the game's take the rider's path where it is ([`reset_point`]),
 /// unless it reset near there last time (a port safety net against riders
 /// the port's physics or AI leave stuck).
-fn hop(r: &mut Racer, length: f32, own: bool) -> Option<f32> {
-    let again = if (r.progress - r.last_reset.0).abs() < 5000.0 { r.last_reset.1 + 1 } else { 0 };
-    r.last_reset = (r.progress, again);
-    (own || again > 0).then(|| (r.progress + 500.0 * (1 + again) as f32).min(length))
+fn hop(progress: f32, last_reset: &mut (f32, u32), length: f32, own: bool) -> Option<f32> {
+    let again = if (progress - last_reset.0).abs() < 5000.0 { last_reset.1 + 1 } else { 0 };
+    *last_reset = (progress, again);
+    (own || again > 0).then(|| (progress + 500.0 * (1 + again) as f32).min(length))
 }
 
 /// Where a reset puts a rider at `pos` (`rider_path_update`, `0x112D58`,
@@ -62,7 +62,7 @@ fn reset_point(course: &Course, pos: Vec3, grounded: bool) -> (Vec3, Vec3) {
         .take(6)
         .filter_map(|&(_, i)| {
             let line = &course.ai[i].line;
-            let s = line.project(pos, 0.0, f32::MAX);
+            let s = line.project_flat(pos, &mut None).0;
             (grounded || s <= line.length() - 200.0).then(|| (pos.distance_squared(line.at(s)) + pos.distance_squared(line.at(s + 796.0)), i, s))
         })
         .min_by(|a, b| a.0.total_cmp(&b.0));
@@ -260,7 +260,7 @@ impl Race {
             // For the AI and the autopilot, a game reset near the last one
             // moves on (`hop`), as the other game resets do.
             let port = autopilot || !matches!(r.control, Control::Player);
-            r.reset_at = if port { hop(r, length, false) } else { None };
+            r.reset_at = if port { hop(r.progress, &mut r.last_reset, length, false) } else { None };
             r.board.reset_to_path(4);
         }
     }
@@ -281,6 +281,8 @@ impl Race {
         // rival's toward everyone (the save's relations aren't ported).
         let tick = self.tick;
         self.tick += 1;
+        // The riders' rows (`riders_rows_tick`, every 6th tick): `riders_tick`
+        // runs it before any rider's controller (trace 5's glances agree).
         if tick % 6 == 0 && self.racers.len() > 1 {
             let pos: Vec<Vec3> = self.racers.iter().map(|r| r.board.pos).collect();
             let characters: Vec<usize> = self.racers.iter().map(|r| r.board.character).collect();
@@ -343,6 +345,7 @@ impl Race {
         let mut inputs = Vec::with_capacity(n);
         for (k, r) in self.racers.iter_mut().enumerate() {
             if let Some(t) = &mut r.track {
+                (t.tick, t.past_finish) = (Some(tick), r.finished.is_some());
                 t.track(&self.course.ai, &r.board);
             }
             // The AI's rubber band against the player (rider 0): its time
@@ -376,16 +379,27 @@ impl Race {
                     // stick as at the gate; pushing off it isn't read, and
                     // back after a reset the port pushes forward at once.
                     // The path is followed as every step.
+                    (brain.tick, brain.past_finish) = (Some(tick), r.finished.is_some());
                     brain.track(&self.course.ai, &r.board);
                     ai_gate(k, to_start, &mut brain.desired, &mut self.rand);
                     (Input { tuck: 1.0, ..Input::default() }, TrickInput::default())
                 }
                 Control::Ai(brain) => {
                     // The game's AI (`crate::ai`); its boost is paid for from the meter.
-                    let around = ai::Around { me: k, riders: &riders, hit_by: r.board.hit_by, aggressive: rival == Some(r.board.character), meter: r.tricks.meter, level_timer: r.tricks.level_timer > 0.0 };
+                    let around = ai::Around { me: k, riders: &riders, hit_by: r.board.hit_by, aggressive: rival == Some(r.board.character), meter: r.tricks.meter, level_timer: r.tricks.level_timer > 0.0 , rows: Some(&self.rows[k]) };
+                    (brain.tick, brain.past_finish) = (Some(tick), r.finished.is_some());
                     let before = self.rand;
                     let (mut input, mut trick_input) = brain.input_around(&self.course.ai, &r.board, &around, &mut self.rand);
                     note(&mut self.draws, tick, k, "ai", before, self.rand);
+                    // Its own reset (`ai_wants_reset`), from the riding and
+                    // crash states' controls: `ResetPath`, which this step's
+                    // state takes. Resetting again near the same place, the
+                    // port moves it on (`hop`).
+                    if (r.board.crash.is_some() || r.board.riding(&Input::default())) && r.board.reset.is_none() && brain.wants_reset(&r.board) {
+                        r.reset_at = hop(r.progress, &mut r.last_reset, self.course.line.length(), false);
+                        r.board.reset_to_path(0);
+                        (r.slow, r.lost) = (0.0, 0.0);
+                    }
                     input.boost = input.boost && r.board.grounded && r.tricks.boost_free(&self.trick_tuning, DT, r.board.speed_boost > 0.0);
                     if r.finished.is_some() {
                         // Past the finish: coast to a stop.
@@ -547,11 +561,6 @@ impl Race {
             if let Some((src, c)) = touch {
                 ev.touches.push((k, src, crate::scripted::touch_record(b, &c)));
             }
-            // The AI's own reset (`ai_wants_reset`).
-            let wants = match &mut r.control {
-                Control::Ai(brain) => brain.wants_reset(b),
-                Control::Player => false,
-            };
             // A crash that ends lying still goes back to the course where
             // the rider is (`rider_reset_to_path`, kind 2); a reset hull
             // sends it (kind 1); the AI's own and the port's ask (kind 0).
@@ -578,17 +587,16 @@ impl Race {
                 r.resets += 1;
                 ev.reset.push(k);
             } else if r.board.reset.is_none() && events.respawn {
-                r.reset_at = if port { hop(r, self.course.line.length(), false) } else { None };
+                r.reset_at = if port { hop(r.progress, &mut r.last_reset, self.course.line.length(), false) } else { None };
                 r.board.reset_to_path(2);
-            } else if r.board.reset.is_none() && (touched || wants || (port && (b.air_time > 10.0 || stalled || r.slow > 3.0 || r.lost > 2.0))) {
+            } else if r.board.reset.is_none() && (touched || (port && (b.air_time > 10.0 || stalled || r.slow > 3.0 || r.lost > 2.0))) {
                 // An AI rider or the autopilot goes further on each time it
                 // resets at the same place, so a gap the race line can't
                 // clear doesn't hold it; a human goes where the game puts it.
                 // The game's (a reset hull, kind 1: a material with flag 2 in
-                // the ground post-step; the AI's own, kind 0) take the path
-                // where the rider is; the port's (kind 0) move on along the
-                // race line.
-                r.reset_at = if port { hop(r, self.course.line.length(), !(touched || wants)) } else { None };
+                // the ground post-step) take the path where the rider is; the
+                // port's (kind 0) move on along the race line.
+                r.reset_at = if port { hop(r.progress, &mut r.last_reset, self.course.line.length(), !touched) } else { None };
                 r.board.reset_to_path(if touched { 1 } else { 0 });
                 (r.slow, r.lost) = (0.0, 0.0);
             }
