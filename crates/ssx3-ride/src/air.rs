@@ -286,7 +286,7 @@ impl Rotation {
             Phase::Turning if input == [0.0; 2] => {
                 // Let go: on to the target, or, once let go a while, to the
                 // nearest whole step ahead within 45°.
-                self.idle += dt;
+                self.idle = crate::fpu::add(self.idle, dt);
                 let mut nearest = self.target;
                 for (i, step) in [(0, PI), (1, TAU)] {
                     if (nearest[i] - self.angle[i]).abs() > step {
@@ -308,7 +308,7 @@ impl Rotation {
                 // a direction held on the other axis adds a rotation there.
                 self.idle = 0.0;
                 for (held, d) in self.held.iter_mut().zip(input) {
-                    *held = if d == 0.0 { 0.0 } else { *held + dt };
+                    *held = if d == 0.0 { 0.0 } else { crate::fpu::add(*held, dt) };
                 }
                 for (i, step, slowing) in [(0, PI, SPIN_SLOWING), (1, TAU, FLIP_SLOWING)] {
                     let t = self.target[i];
