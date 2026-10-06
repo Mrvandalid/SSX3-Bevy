@@ -49,6 +49,10 @@ struct Row {
     scale: f32,
     mode: u32,
     state: u32,
+    /// The race's state (4 the countdown, 5 the race) and its countdown
+    /// (ticks), and the gate's rock, when the trace has them.
+    race: Option<(u32, i32)>,
+    rock: f32,
     rand: [u32; 6],
 }
 
@@ -88,6 +92,11 @@ fn parse(text: &str) -> Result<Vec<Row>, Box<dyn std::error::Error>> {
             scale: num("scale0")?,
             mode: int("mode")?,
             state: int("state")?,
+            race: match (int("race"), num("countdown")) {
+                (Ok(r), Ok(c)) => Some((r, c as i32)),
+                _ => None,
+            },
+            rock: num("rock").unwrap_or(0.0),
             rand,
         });
     }
@@ -116,6 +125,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Some(t) => rows.iter().position(|r| r.tick == t).ok_or("no such tick in the trace")?,
         // Best just after the gate or a reset (states 6 and 9), which set
         // the rider's hidden state; else the first tick riding the snow.
+        // At the gate, if the trace starts there and has the countdown.
+        None if rows.first().is_some_and(|r| r.state == 6 && r.race.is_some()) => 0,
         None => {
             let riding = |r: &Row| !r.torn && r.mode == 0 && r.state == 0;
             let fresh = (1..rows.len()).find(|&i| riding(&rows[i]) && matches!(rows[i - 1].state, 6 | 9));
@@ -150,7 +161,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         b.grounded = s.mode == 0 || s.mode == 4;
         b.lean.value = s.lean;
         b.time_scale = s.scale;
+        // At the gate: the rock as the game has it, the race's clock below.
+        if s.state == 6 {
+            b.gate_wait(0.0, 0.0);
+            if let Some(g) = b.gate.as_mut() {
+                g.rock = s.rock;
+            }
+        }
     }
+    let at_gate = s.state == 6;
     let mut buttons = pad::Buttons::settled(&s.held);
     println!("from tick {} (state {}, mode {}) at {:.0?}", s.tick, s.state, s.mode, s.pos);
 
@@ -174,6 +193,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             break;
         }
         for j in (0..steps).rev() {
+            // From the gate the port's race clock follows the game's race:
+            // counting down (state 4) its countdown, starting with the race
+            // (state 5); before the countdown, far off.
+            if at_gate && let Some((state, countdown)) = row.race {
+                const DT: f32 = 1.0 / 60.0;
+                let started_before = prev.race.is_some_and(|r| r.0 >= 5);
+                match state {
+                    5.. if !started_before => race.clock = -DT * 0.5,
+                    5.. => {}
+                    4 => race.clock = -(countdown.max(1) as f32) / 60.0 - DT,
+                    _ => race.clock = -100.0,
+                }
+            }
             buttons.update(&row.samples[j]);
             let (input, tricks) = map.controls(&buttons);
             let ev = race.step(&world, &input, &tricks);
