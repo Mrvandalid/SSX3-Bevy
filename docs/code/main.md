@@ -63,7 +63,7 @@ A mode's vtable: `+0x0C` destroy, `+0x14` load, `+0x1C` leave, `+0x24` may leave
 | `0x2324C0` | `StartScreen` |
 | `0x232940` | `FELoad` |
 | `0x228280` | `FEModule`: the full front end (0xB5AE0 bytes, `0x1A1D20`) when the manager's `+0x60` is set, else a small one (0x238 bytes, `0x17F828`) |
-| `0x17B550`, `0x17DB88`, `0x18FB28`, `0x1A0868`, `0x1A16F8`, `0x212550`, `0x263A18` (front-end states) | `cPreGameLoadScreen`, `cPreFELoadScreen` |
+| `0x17B550`, `0x17DB88` (the debug menus, [frontend.md](frontend.md)), `0x18FB28`, `fe_flow_next` `0x1A0868`, `fe_flow_back` `0x1A16F8`, `0x212550`, `0x263A18` (front-end states) | `cPreGameLoadScreen`, `cPreFELoadScreen` |
 | `0x230478` | `PreGameLoadScreen`, `PreFELoad` |
 | `0x232868` | `cGameLoadScreen` |
 | `0x228220` | `GameModule` (0x22C bytes, `gamemodule_new` `0x22E958`, vtable `0x47CB60`) |

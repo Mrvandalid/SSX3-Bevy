@@ -10,6 +10,7 @@ A catalogue of what the executable does, read in Ghidra (PLAN.md §5): one entry
 
 **Files:**
 - [effects.md](effects.md): visual effects: each rider's eleven (wake, sparks, track, ribbons, glow, spray…), falling snow and weather, the sun, flares and glow, screen fades and lens splashes, and how the WorldPainter feeds them.
+- [frontend.md](frontend.md): the front end's first half: the menu flow (`fe_flow_next`, `fe_flow_back`), the title and boot movies, options, profiles, rider select, the shop and outfits, the radio, cheats, the debug front end.
 - [frontend-online.md](frontend-online.md): the front end's second half: online play (its flow only), the online leaderboards, the reward gallery and trophy rooms, the keyboard and popups, the memory-card dialogs, screen position.
 - [loading.md](loading.md): the world's streaming (locations on request, texture pages by distance, the paced reader, block memory), the script data and the NIS cinematics, the movies.
 - [gameflow.md](gameflow.md): game flow, saves and the Luno VM's set-up: the race's sixteen states, the start and the finish, pausing, the memory card and the saves' layout, the native table.
@@ -46,7 +47,7 @@ The executable is linked a module at a time, so subsystems lie in runs of addres
 | `0x100000`–`0x140000` | riding | the rider: its update, physics, anims, tricks, rails, presses, stalls, crashes; the AI ([rider.md](rider.md), [physics.md](physics.md), [ai.md](ai.md), …) |
 | `0x140000`–`0x15C9A0` | backend | the game's state behind the menus, "BE": races and events (`BENewRaceInt`), the economy (`BEEconInt`), the rider database (`data/be/charDB.dbl`), outfits (`Game Bolts`), rewards |
 | `0x15C9A0`–`0x1797C8` | camera | the camera's algorithms, triggers and script cameras ([camera.md](camera.md); bounds from its second pass) |
-| `0x1797C8`–`0x180000` | world-setup | world paths and a host address (`data/worlds/`, `Game Path:`, `10.10.53.35`); not read |
+| `0x1797C8`–`0x180000` | debug-fe | the debug front end (`DebugMenu`, `LobbyMenu`, the small FEModule, reached from the title's choice 1) and `FEUIInput` ([frontend.md](frontend.md)) |
 | `0x180000`–`0x200000` | ui-screens | the front end's states (`cFEState…`: title, options, profiles, rider select, the shop, the radio, memory card, online lobby and accounts) and in-game overlays (`cOVState…`: pause, results, messages) |
 | `0x200000`–`0x220000` | ui-screens2 | more overlays: rewards, sessions, replays, private messages, the finish |
 | `0x220000`–`0x22C000` | luno | the Luno VM's registration, tables and modules (`LunoVMRegister`, `GameModule`, `FEModule`; [scripts.md](scripts.md)) |
@@ -83,49 +84,49 @@ The executable is linked a module at a time, so subsystems lie in runs of addres
 
 | Status | Functions |
 |---|---|
-| library | 1981 |
-| mentioned | 341 |
-| partly read | 5 |
-| read | 2130 |
-| skim | 3288 |
+| library | 1970 |
+| mentioned | 289 |
+| partly read | 8 |
+| read | 3045 |
+| skim | 6011 |
 | to read | 2 |
-| unread | 5391 |
+| unread | 1813 |
 
 | Area | From | Functions | Read or skimmed | Mentioned |
 |---|---|---|---|---|
-| riding | `0x100008` | 666 | 298 | 69 |
+| riding | `0x100008` | 666 | 298 | 97 |
 | backend | `0x140680` | 640 | 640 | 0 |
 | camera | `0x15c9a0` | 407 | 396 | 1 |
-| world-setup | `0x1797c8` | 66 | 0 | 4 |
-| ui-screens | `0x180010` | 2055 | 432 | 13 |
+| debug-fe | `0x1797c8` | 66 | 66 | 0 |
+| ui-screens | `0x180010` | 2055 | 2053 | 0 |
 | ui-screens2 | `0x200260` | 203 | 203 | 0 |
-| luno | `0x220108` | 167 | 38 | 8 |
-| gameflow | `0x22c068` | 268 | 20 | 36 |
-| saves | `0x23c1b0` | 254 | 1 | 7 |
-| debug | `0x248338` | 148 | 0 | 1 |
-| network | `0x254290` | 411 | 0 | 5 |
-| paths-input | `0x268030` | 231 | 10 | 13 |
-| data | `0x270020` | 552 | 161 | 12 |
-| audio | `0x2848d8` | 746 | 487 | 55 |
+| luno | `0x220108` | 167 | 167 | 0 |
+| gameflow | `0x22c068` | 268 | 266 | 0 |
+| saves | `0x23c1b0` | 254 | 252 | 0 |
+| debug | `0x248338` | 148 | 0 | 9 |
+| network | `0x254290` | 411 | 0 | 23 |
+| paths-input | `0x268030` | 231 | 231 | 0 |
+| data | `0x270020` | 552 | 552 | 0 |
+| audio | `0x2848d8` | 746 | 487 | 61 |
 | worldpainter | `0x2b40b0` | 525 | 522 | 0 |
-| tools | `0x2c8070` | 171 | 0 | 3 |
-| slides | `0x2d00f8` | 177 | 43 | 11 |
+| tools | `0x2c8070` | 171 | 0 | 5 |
+| slides | `0x2d00f8` | 177 | 43 | 12 |
 | effects | `0x2dc4d8` | 328 | 324 | 0 |
 | scripts | `0x2f8008` | 285 | 285 | 0 |
 | models-anim | `0x30c0b8` | 163 | 42 | 8 |
-| system | `0x317030` | 154 | 13 | 13 |
-| splines | `0x31ce30` | 67 | 6 | 1 |
-| input-config | `0x320000` | 113 | 10 | 8 |
-| collision | `0x328128` | 132 | 34 | 14 |
+| system | `0x317030` | 154 | 154 | 0 |
+| splines | `0x31ce30` | 67 | 67 | 0 |
+| input-config | `0x320000` | 96 | 96 | 0 |
+| collision | `0x3272d8` | 149 | 51 | 15 |
 | script-objects | `0x340e30` | 789 | 789 | 0 |
-| render | `0x3618f8` | 264 | 79 | 9 |
+| render | `0x3618f8` | 264 | 79 | 10 |
 | render-world | `0x380058` | 306 | 155 | 11 |
 | ui | `0x396c88` | 244 | 239 | 0 |
-| streaming | `0x3a42f8` | 325 | 4 | 12 |
-| movies | `0x3b0048` | 87 | 0 | 1 |
+| streaming | `0x3a42f8` | 325 | 325 | 0 |
+| movies | `0x3b0048` | 87 | 87 | 0 |
 | library: EA sound | `0x3b4090` | 183 | 183 | 0 |
-| library: EA | `0x3c00b4` | 1129 | 4 | 19 |
-| library: Sony | `0x3fd708` | 882 | 0 | 7 |
+| library: EA | `0x3c00b4` | 1129 | 4 | 29 |
+| library: Sony | `0x3fd708` | 882 | 0 | 8 |
 
 ## Conventions
 
