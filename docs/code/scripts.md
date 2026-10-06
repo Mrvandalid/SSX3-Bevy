@@ -459,6 +459,27 @@ Contact: `ssx3_ride::collide::from_world` places each instance's collision by it
 | `0x2D97A8` | `slides_reset` | read | Every slot stopped, the paths freed. |
 | `0x2D99D8`, `0x2D9A90` | `slides_save_state`, `slides_restore_state` | read | The playing groups and clocks, for replays. |
 | `0x2D9EE8` | `slides_near` | read | The pieces near a point: their mean place, the nearest. |
+| `0x2D9868` | `slides_free` | read | `slides_reset`, then every group's entries and the groups freed (`[gp+0x9D8]`), the instance → entry table (`0x537E50`, 0x400 bytes) cleared, the paths freed when owned (`[gp+0x9DC]`, owned flag `[gp+0x9E0]`), unbound (`[gp+0x9E4]`). From the block unload, `slides_set_data`, the scripts' start, the managers. |
+| `0x2D6138`, `0x2D60A0`, `0x2D53D8` | `slides_man_new`, — | read | The slides' manager (from `aivfx_man_construct`): cleared, `[gp+0x9E8]` 0; its destructor (`slides_free`, the pieces' emitters released, `0x3710F0`); a piece's (its dynamic emitter, `0x3710F0`, `0x371038`). |
+| `0x2D7F80`, `0x2D80E0`, `0x2D7FC8` | `slides_save_all`, `slides_save_sav`, — | read | The debug precompute's output: the paths written three times, as `.xav` and `.sav` as they are and `.gav` byte-swapped (presumably the Xbox's, the PS2's and the GameCube's), each named `%s.%s` from the race's event, in the kind-22 block's layout: the magic `0x02BEEF00`, the length, then per group and member the marker `0xBEEF`, the member's size (records × 10 + 12), its start (`+0xE0`) and its records (`+0xFC`, ⌊`+0x100`⌋ of them), then the group's two event counts and events (the 4-byte ones: `+0x10` a tick, the instance's id from `+0x14` → `+0x78`; the pairs at `+0x110`/`+0x112`). `0x2D7FC8` writes n elements of 1, 2 or 4 bytes, swapped when asked. It clears `[gp+0x970]`. |
+| `0x2D52C0`, `0x2D52E8`, `0x2D5380` | `slide_pack_step`, `slide_pack_colour`, `slide_pack_turn` | read | How the precompute packs a record: bytes 0–2 the step, truncated to signed bytes (the caller halves it: × 2 cm on reading); 3–5 the colour, each × 1.3 (`[gp+0x960]`) held to [0, 1] × 255; 6–8 the axis × 127 and 9 the turn × 255. |
+| `0x2D9460` | `slide_group_add_sound` | read | `(group, tick, piece)`: a 4-byte event (u16 tick at `+0x110`, u16 the piece's place in the member list at `+0x112`), up to 64 (`+0xE`). |
+| `0x2D6200` | `slide_clamp_vector` | read | The precompute's guard: a vector's length held at most `[gp+0x9BC]` (70), and a vector with an infinite or NaN component replaced by (10, 10, 10, 0). |
+| `0x2D5440`, `0x2D5478` | — | read | Sort comparators: floats, u16s. |
+| `0x2D8728` | — | skim | The debug lines behind `[gp+0x980]` (paths and pieces). |
+| `0x2D4798`, `0x2DA610` | — | skim | Destructors of two machine classes (vtables `0x488430`/`0x488478` and `0x488620`/`0x488668`, the third's `0x2E8118`): their embedded rider (`rider_destruct`) and buffers; not the slides'. |
+| `0x2D00F8`–`0x2D1518` (14) | — | skim | Debug menu items (vtables near `0x486228`, built on the tools area's widgets, `0x2C9F80`, `0x2CA780`): float triples printed `%.2f, %.2f, %.2f`, `9.999,9.999`, a `Hello there!` test, two windows (`0x2D1468`, `0x2D1518`). |
+| `0x2D1758`, `0x2D17A0`, `0x2D17F0`, `0x2D1858`, `0x2D1900`, `0x2D1908`, `0x2D1918`, `0x2D1948`, `0x2D1980`, `0x2D1998`, `0x2D19C0`, `0x2D19E8`, `0x2D1A08` | — | read | The script objects' links to the game (the context `[gp−0x848]+0x84`): run an instance's event script if the manager has one (true if so); two manager calls; an object's `+0x3C` through its vtable; the world's location table (`[gp+0x16E0]`); the context's `+0x20`, `+0x88`; mark the focus (`focus_mark`); a player slot's place (`+0x84` → slot + 0x20) and two of its fields; the game clock (the context's `+0x14`, and `+0x10` as a float); the context's riders' `+0x08`; `deadnode_by_mode`. |
+| `0x2D1818`, `0x2D1830`, `0x2D1880`, `0x2D19D8`, `0x2D1A18` | — | read | More of the same: the race's rider count (riders `+0x78`); rider k's movement object (its `+0x6C0`, 0 with no rider); rider k's movement object's `+0x2C` method (its place); the flag manager (the context's `+0x70`); `slide_instance_matrix`. |
+| `0x2D1E28` | — | read | `SSXStatsMan` made (from `gamemodule_load`: allocated, `0x2D1EE8`, its three axis vectors from `0x4FEB20`). |
+| `0x2D1D80` | — | read | Whether a point lies in any enabled volume of the context's `+0x8C` list (count `+0x10C`, enable bits `+0x110`, each volume's matrix at its `+0x50`), by a VU0 microprogram (`VCALLMSR` 0x105). |
+| `0x2D1ED8`, `0x2D1EE0`, `0x2D1EE8` | — | read | `SSXStatsMan`'s empty slots and its constructor (registered at `[gp+0x928]`). |
+| `0x2D1EF8`–`0x2D2590` (18) | — | skim | Byte cursors for the comm data (`Comm String`, `Comm Data Block`, `Comm Data`): write a float, a word, a byte, vectors; read the same (`0x2D2238` a word, also used by the camera's bound reader). |
+| `0x2D2670`, `0x2D3DA8` | — | read | Empty variadic stubs. |
+| `0x2D3D88`, `0x2D26B0`, `0x2D45F8`, `0x2D3DE8` | — | skim | Static constructors (`f(1, 0xFFFF)`) filling constant vectors. |
+| `0x2D34B0`–`0x2D3D58` (47) | — | skim | Small virtual methods of the debug menus' item classes (vtables `0x4861BC`–`0x486C2C`): accessors, deleting destructors, stubs returning 0 or 1, one empty method shared by 15 classes (`0x2D3720`), a few calling `0x2C9FA8`. |
+| `0x2DB400`, `0x2DB428`, `0x2DB5B8`, `0x2DB6A8` | — | skim | The crowd's 2-D animations (`cCrowdAnim2D`): load (`texanim_load`), free, upload its pages, a player (`texanim_player_init`). |
+| `0x2DBCA8`, `0x2DBC08`, `0x2DBCC0`, `0x2DBE90`, `0x2DBEB8` | — | skim | The type-7 effects manager (`GameModule+0x18`, [render.md](render.md)): constructor, destructor, its list sorted (`0x2DBE90` compares `+4`) and drawn, a slot of its class (vtable word `0x487C64`). |
 | `0x371300` | `dynemitter_tick_coloured` | read | A colour for the slot, then `dynemitter_tick`. |
 | `0x3711C8` | `dynemitter_draw_coloured` | read | Blend, texture, the renderer's tinted dynamic particles. |
 | `0x380820` | `renderer_dynamic_particles_coloured` | read | Batches of 43 slots with a colour each down VIF1, `MSCAL 320` (or 482). |
@@ -474,7 +495,7 @@ Contact: `ssx3_ride::collide::from_world` places each instance's collision by it
 | `0x320018` | — | read | Start-up constants, among them the unit vectors at `0x4FEB30`–`0x4FEB60`. |
 | `0x2FEEF0` | `native_rail` | read | Native 48: a RailModifier on an object that takes modifiers. |
 | `0x355900` | — | read | The RailModifier unless the object has one for that spline (`0x352EE0`). |
-| `0x35B1D0` | `railmod_new` | read | The spline's segments into the rail grid (`0x327F80`), with the object's bounds. |
+| `0x35B1D0` | `railmod_new` | read | The spline's segments into the world octree's spline list (`octree_insert` `0x3286E8`; `0x327F80` is `octree_remove`, not an insert, [world.md](world.md)), with the object's bounds. |
 | `0x3021B8` | `native_modifiers` | read | Native 69: each modifier's `+0x1C` (a reset: the magnet back to its start) for parameter 1 = 0, or a step (`+0x14`, those done destroyed) for 1. |
 | `0x34F5C8` | `object_base_new` | read | The object base: its instance, vtable `0x4915F0`; an inactive instance is told (`0x2D1918`). |
 | `0x3051A0` | `native_magnet` | read | Native 90: a MagnetModifier (`0x3554C0` → `0x356DA8`; 1 a reach, 400; 2 a speed, 30 km/h). |
