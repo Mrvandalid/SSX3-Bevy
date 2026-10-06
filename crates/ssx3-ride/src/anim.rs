@@ -507,13 +507,11 @@ pub fn frame_at(bank: &afl::Bank, clip: usize, time: f32, looping: bool) -> Opti
     Some(if looping && last > 0.0 { frame.rem_euclid(last) } else { frame.min(last) })
 }
 
-/// A rider's animation: its clips, what the blends read, and the coin its
-/// choices toss.
+/// A rider's animation: its clips and what the blends read.
 #[derive(Default, Clone, Debug, PartialEq)]
 pub struct Anim {
     pub clips: Clips,
     pub inputs: Inputs,
-    coin: u64,
     /// The body's bump absorption (`Rider+0x2C8`, cm, the model's scale
     /// in it): `rider_pose` moves the root along its Z by it, the board bone
     /// with it; and the target it eases to at 100 cm/s (`+0x2D0`).
@@ -685,12 +683,42 @@ impl Library {
     }
 }
 
+/// A reaction (`rider_reaction`, `0x115B58`), from the riding, press,
+/// grind and finish (phase 2) states' step, before the glances: unless
+/// layer 2 plays a flourish (category 5) or a landing (10), or layer 1 is
+/// busy (a grab's overlay, a punch, a reaction), one asked for within 179
+/// ticks starts on layer 1, its clip drawn from the game's random numbers
+/// (`anim_pick_variant`, [`pick_variant`]), and either way it's done with.
+/// Kinds 5 and 6 only while riding with the anim lean under 0.75.
+pub fn react(anim: &mut Anim, b: &Board, tricks: &mut Tricks, rand: &mut crate::rand::Rand) {
+    let c = &mut anim.clips;
+    let charging = b.grounded && b.charge > 0.0;
+    let riding = b.grounded && b.rail.is_none() && b.crash.is_none() && b.gate.is_none() && b.reset.is_none() && b.stall.is_none() && b.wobble.is_none() && !charging;
+    let calling = (riding || b.rail.is_some() && tricks.uber_grind.is_none()) && b.finish.is_none_or(|f| f.phase >= 2 && f.turning.is_none());
+    let flourish = c.current.blend.is_none() && c.current.driven.is_none() && matches!(c.current.clip, 70 | 71);
+    let landing = b.landing_clip.filter(|_| b.grounded).is_some_and(|clip| c.current.clip == clip && b.ground_time < f32::from(if clip == 151 { 25u8 } else { 30 }) / 30.0);
+    let busy = tricks.overlay.is_some() || b.fight.is_some() || c.reaction.is_some();
+    let plain = riding && b.press == 0 && b.finish.is_none() && b.lean.anim.abs() < 0.75;
+    if calling && !flourish && !landing && !busy
+        && let Some(p) = tricks.reaction.take()
+        && p.age <= crate::reaction::WINDOW
+        && (p.kind < crate::reaction::METER || plain)
+    {
+        let (records, upper) = crate::reaction::records(p.kind);
+        let masks: Vec<(u32, u32)> = records.iter().map(|r| (100, r.1)).collect();
+        if !records.is_empty() {
+            let clip = records[pick_variant(&masks, crate::glance::style(b.character), rand)].0;
+            let rate = if b.finish.is_some() { crate::reaction::FINISH_RATE } else { 1.0 };
+            c.reaction = Some(Reaction::new(clip, rate, upper));
+        }
+    }
+}
+
 /// Picks a rider's motion from its board ([`pick_motion`] and the states
 /// that keep their own anims) and hands the blends the lean the race keeps
-/// (`crate::lean`); a reaction asked for starts on layer 1. Once a step,
-/// after it.
+/// (`crate::lean`). Once a step, after it.
 pub fn choose(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32) {
-    let Anim { clips: c, inputs, coin, body, body_target } = anim;
+    let Anim { clips: c, inputs, body, body_target } = anim;
     {
         let state = RideState {
             air: !b.grounded && b.air_time > AIR_CLIP_AFTER,
@@ -802,14 +830,6 @@ pub fn choose(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32) {
                 }
             }
         }
-        // A reaction (`rider_reaction`), from the riding, press, grind and
-        // finish (phase 2) states: unless layer 2 plays a flourish (category
-        // 5) or a landing (10), or layer 1 is busy (a grab's overlay, a
-        // punch, a reaction), one asked for within 179 ticks starts, and
-        // either way it's done with. Kinds 5 and 6 only while riding with the
-        // anim lean under 0.75.
-        let riding = b.grounded && b.rail.is_none() && b.crash.is_none() && b.gate.is_none() && b.reset.is_none() && b.stall.is_none() && b.wobble.is_none() && !state.charging;
-        let calling = (riding || b.rail.is_some() && tricks.uber_grind.is_none()) && b.finish.is_none_or(|f| f.phase >= 2 && f.turning.is_none());
         let flourish = c.current.blend.is_none() && c.current.driven.is_none() && matches!(c.current.clip, 70 | 71);
         let landing = state.landing.is_some_and(|(clip, t)| c.current.clip == clip && t < f32::from(if clip == 151 { 25u8 } else { 30 }) / 30.0);
         // The body's bump absorption (`ride_ground_step` step 8): each step
@@ -829,9 +849,6 @@ pub fn choose(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32) {
             *body_target = 0.0;
         }
         *body = crate::lean::approach(*body, *body_target, 100.0 * dt);
-        let busy = tricks.overlay.is_some() || b.fight.is_some() || c.reaction.is_some();
-        let plain = riding && b.press == 0 && b.finish.is_none() && b.lean.anim.abs() < 0.75;
-        let (character, finishing) = (b.character, b.finish.is_some());
         {
             *inputs = Inputs {
                 tilt: b.lean.value,
@@ -853,18 +870,6 @@ pub fn choose(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32) {
                     _ => 0.0,
                 },
             };
-        }
-        if calling && !flourish && !landing && !busy
-            && let Some(p) = tricks.reaction.take()
-            && p.age <= crate::reaction::WINDOW
-            && (p.kind < crate::reaction::METER || plain)
-        {
-            let (clips, upper) = crate::reaction::clips(p.kind, character);
-            *coin = coin.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            if let Some(&clip) = clips.get((*coin >> 33) as usize % clips.len().max(1)) {
-                let rate = if finishing { crate::reaction::FINISH_RATE } else { 1.0 };
-                c.reaction = Some(Reaction::new(clip, rate, upper));
-            }
         }
     }
 }

@@ -426,6 +426,9 @@ impl Race {
             // (`0x115D48`), then riding the flourish's coin
             // (`state_ride_input`).
             let quantized = input.pad_fields();
+            let before = self.rand;
+            crate::anim::react(&mut r.anim, &r.board, &mut r.tricks, &mut self.rand);
+            note(&mut self.draws, tick, k, "reaction", before, self.rand);
             r.glance.ride(r.board.riding(&quantized));
             if r.board.glances(&quantized) {
                 let busy = r.board.fight.is_some() || r.anim.clips.reaction.is_some();

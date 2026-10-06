@@ -53,17 +53,18 @@ pub const FADE_OUT: f32 = 0.33;
 /// (the controller's `+0x1C`, copied to the instance's rate).
 pub const FINISH_RATE: f32 = 0.75;
 
-/// What a kind plays: its clips (variants drawn at random, all weighted 100,
-/// among those for the character: anim 0x13B's clip 26 has the style mask
-/// 0xFFFFFDFB, leaving out Kaori and Elise) and whether only the upper body
-/// takes it (the bone mask `Rider+0x8C8`: upperspine, neck, head, both
-/// clavicles and arms); anim 0x13E covers the whole body.
-pub fn clips(kind: u8, character: usize) -> (Vec<usize>, bool) {
+/// What a kind plays: its anim's variant records (clip, style mask; records
+/// at `0x449560`, each weighted 100; anim 0x13B's clip 26 has the mask
+/// 0xFFFFFDFB, leaving out Kaori and Elise), drawn by
+/// [`crate::anim::pick_variant`], and whether only the upper body takes it
+/// (the bone mask `Rider+0x8C8`: upperspine, neck, head, both clavicles and
+/// arms); anim 0x13E covers the whole body.
+pub fn records(kind: u8) -> (&'static [(usize, u32)], bool) {
     match kind {
-        CHEER | UBER | COMBO => ((23..=27).filter(|&c| c != 26 || !matches!(character, 1 | 6)).collect(), true),
-        SHRUG => ((18..=22).collect(), true),
-        METER | LEVEL_OVER => (vec![72], false),
-        _ => (Vec::new(), false),
+        CHEER | UBER | COMBO => (&[(23, !0), (24, !0), (25, !0), (26, 0xFFFF_FDFB), (27, !0)], true),
+        SHRUG => (&[(18, !0), (19, !0), (20, !0), (21, !0), (22, !0)], true),
+        METER | LEVEL_OVER => (&[(72, !0)], false),
+        _ => (&[], false),
     }
 }
 
@@ -79,9 +80,11 @@ mod tests {
 
     #[test]
     fn kaori_and_elise_skip_clip_26() {
-        assert_eq!(clips(CHEER, 1).0, vec![23, 24, 25, 27]);
-        assert_eq!(clips(UBER, 0).0, vec![23, 24, 25, 26, 27]);
-        assert_eq!(clips(SHRUG, 6), ((18..=22).collect(), true));
-        assert_eq!(clips(METER, 3), (vec![72], false));
+        // The clips a character's style covers.
+        let covered = |kind, character| records(kind).0.iter().filter(|r| r.1 & crate::glance::style(character) != 0).map(|r| r.0).collect::<Vec<_>>();
+        assert_eq!(covered(CHEER, 1), vec![23, 24, 25, 27]);
+        assert_eq!(covered(UBER, 0), vec![23, 24, 25, 26, 27]);
+        assert_eq!(covered(SHRUG, 6), (18..=22).collect::<Vec<_>>());
+        assert_eq!(records(METER), (&[(72, !0)][..], false));
     }
 }
