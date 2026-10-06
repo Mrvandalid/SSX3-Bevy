@@ -13,6 +13,7 @@ pub mod crash;
 pub mod lean;
 pub mod line;
 pub mod object;
+pub mod pad;
 pub mod pose;
 pub mod press;
 pub mod race;
