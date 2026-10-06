@@ -19,6 +19,9 @@ Add an entry with any new stand-in, and delete it with the change that removes i
 | The reset's fade | White, following the reset's progress | The game's own fade, times and blend unread | Read state 9's fade and the screen fade |
 | The reset's ground search | From 2 m above the path point | A segment up from 70 m below | Port the game's segment |
 | Riders' update order | Each rider is stepped whole, one after another (`race.rs`) | Each phase (smoothing, physics, contacts, effects…) runs for every rider before the next (`riders_tick`, `docs/code/main.md`) | Follow the phases (Phase B), then step them in the game's order |
+| The camera's pitch | Follows the rider's tilt at once | Near, Mid, Far, SPOKE and the others tilt after the rider with a lag, at most about 6.7° behind going down and 16° going up (`docs/code/camera.md`) | Port the lag |
+| Clipping and draw distance | Bevy's default planes; the whole mountain in view | Near 30 cm; far at most 300 m (200 m in split screen), less where the WorldPainter's camera layer says; the field of view capped at π/4 (`docs/code/camera.md`) | Port the planes and the WorldPainter's camera layer |
+| The camera choice | Mid at each race's start | The player's choice is kept per player from race to race (`docs/code/camera.md`) | Keep it |
 | The HUD | The viewer's own readouts (speed, standings, trick level, `[autopilot]`) | The game's HUD | Phase C |
 
 ## Tools only

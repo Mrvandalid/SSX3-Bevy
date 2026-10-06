@@ -38,9 +38,9 @@ The executable is linked a module at a time, so subsystems lie in runs of addres
 | Range | Area | What's there (evidence) |
 |---|---|---|
 | `0x100000`–`0x140000` | riding | the rider: its update, physics, anims, tricks, rails, presses, stalls, crashes; the AI ([rider.md](rider.md), [physics.md](physics.md), [ai.md](ai.md), …) |
-| `0x140000`–`0x15C000` | backend | the game's state behind the menus, "BE": races and events (`BENewRaceInt`), the economy (`BEEconInt`), the rider database (`data/be/charDB.dbl`), outfits (`Game Bolts`), rewards |
-| `0x15C000`–`0x178000` | camera | the camera's algorithms, triggers and script cameras ([camera.md](camera.md)) |
-| `0x178000`–`0x180000` | world-setup | world paths and a host address (`data/worlds/`, `Game Path:`, `10.10.53.35`); not read |
+| `0x140000`–`0x15C9A0` | backend | the game's state behind the menus, "BE": races and events (`BENewRaceInt`), the economy (`BEEconInt`), the rider database (`data/be/charDB.dbl`), outfits (`Game Bolts`), rewards |
+| `0x15C9A0`–`0x1797C8` | camera | the camera's algorithms, triggers and script cameras ([camera.md](camera.md); bounds from its second pass) |
+| `0x1797C8`–`0x180000` | world-setup | world paths and a host address (`data/worlds/`, `Game Path:`, `10.10.53.35`); not read |
 | `0x180000`–`0x200000` | ui-screens | the front end's states (`cFEState…`: title, options, profiles, rider select, the shop, the radio, memory card, online lobby and accounts) and in-game overlays (`cOVState…`: pause, results, messages) |
 | `0x200000`–`0x220000` | ui-screens2 | more overlays: rewards, sessions, replays, private messages, the finish |
 | `0x220000`–`0x22C000` | luno | the Luno VM's registration, tables and modules (`LunoVMRegister`, `GameModule`, `FEModule`; [scripts.md](scripts.md)) |
@@ -78,43 +78,43 @@ The executable is linked a module at a time, so subsystems lie in runs of addres
 | Status | Functions |
 |---|---|
 | library | 1982 |
-| mentioned | 400 |
-| read | 1437 |
-| skim | 1385 |
+| mentioned | 413 |
+| read | 1652 |
+| skim | 1517 |
 | to read | 2 |
-| unread | 7932 |
+| unread | 7572 |
 
 | Area | From | Functions | Read or skimmed | Mentioned |
 |---|---|---|---|---|
-| riding | `0x100008` | 666 | 290 | 52 |
-| backend | `0x140680` | 620 | 620 | 0 |
-| camera | `0x15c298` | 407 | 70 | 7 |
-| world-setup | `0x178030` | 86 | 3 | 4 |
-| ui-screens | `0x180010` | 2055 | 0 | 13 |
+| riding | `0x100008` | 666 | 291 | 52 |
+| backend | `0x140680` | 640 | 640 | 0 |
+| camera | `0x15c9a0` | 407 | 396 | 1 |
+| world-setup | `0x1797c8` | 66 | 0 | 4 |
+| ui-screens | `0x180010` | 2055 | 0 | 17 |
 | ui-screens2 | `0x200260` | 203 | 0 | 9 |
 | luno | `0x220108` | 167 | 35 | 9 |
-| gameflow | `0x22c068` | 268 | 18 | 29 |
+| gameflow | `0x22c068` | 268 | 19 | 30 |
 | saves | `0x23c1b0` | 254 | 1 | 7 |
 | debug | `0x248338` | 148 | 0 | 1 |
 | network | `0x254290` | 411 | 0 | 5 |
-| paths-input | `0x268030` | 231 | 10 | 6 |
-| data | `0x270020` | 552 | 159 | 4 |
+| paths-input | `0x268030` | 231 | 10 | 11 |
+| data | `0x270020` | 552 | 161 | 7 |
 | audio | `0x2848d8` | 746 | 487 | 54 |
 | worldpainter | `0x2b40b0` | 525 | 522 | 0 |
 | tools | `0x2c8070` | 171 | 0 | 1 |
 | slides | `0x2d00f8` | 177 | 33 | 12 |
-| effects | `0x2dc4d8` | 328 | 0 | 20 |
+| effects | `0x2dc4d8` | 328 | 0 | 21 |
 | scripts | `0x2f8008` | 285 | 60 | 22 |
 | models-anim | `0x30c0b8` | 163 | 37 | 8 |
-| system | `0x317030` | 154 | 13 | 11 |
+| system | `0x317030` | 154 | 13 | 13 |
 | splines | `0x31ce30` | 67 | 6 | 1 |
-| input-config | `0x320000` | 113 | 10 | 6 |
+| input-config | `0x320000` | 113 | 10 | 7 |
 | collision | `0x328128` | 121 | 23 | 13 |
 | script-objects | `0x340438` | 829 | 120 | 52 |
 | render | `0x364080` | 235 | 50 | 7 |
 | render-world | `0x380058` | 196 | 45 | 9 |
 | ui | `0x394108` | 354 | 19 | 2 |
-| streaming | `0x3a42f8` | 325 | 4 | 10 |
+| streaming | `0x3a42f8` | 325 | 4 | 12 |
 | movies | `0x3b0048` | 87 | 0 | 1 |
 | library: EA sound | `0x3b4090` | 183 | 183 | 0 |
 | library: EA | `0x3c00b4` | 1129 | 4 | 18 |
