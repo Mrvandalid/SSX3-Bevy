@@ -136,7 +136,7 @@ The first cut is done: environment, extraction, the mountain, riders and riding 
   - the object system: classes, vtables, update lists, and the allocator tags already seen.
 - Give every function a subsystem, or "unknown".
 - **Exit:** every function labelled; coverage per subsystem in `docs/code/README.md`; the frame update documented down to each subsystem's entry point.
-- **Exit met 2026-10-06**, and more than met: four rounds of agents reading in parallel (§8) gave every game function a row. Of the 13,138 functions, 3,814 are read, 7,396 skimmed (by families, mostly boilerplate, online code and debug menus) and 8 partly read; 1,890 are library code. The findings that differ from the port are in `docs/deviations.md` (about 40 rows), ready for Phases B and C.
+- **Exit met 2026-10-06**, and more than met: four rounds of agents reading in parallel (§8) gave every game function a row. Of the 13,138 functions, 3,814 are read, 7,396 skimmed (by families, mostly boilerplate, online code and debug menus) and 8 partly read; 1,890 are library code. The findings that differ from the port are in `docs/deviations.md` (33 rows), ready for Phases B and C.
 
 ### Phase B: The riding game, complete (months)
 Read to the end everything the first cut ported:
