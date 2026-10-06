@@ -90,6 +90,9 @@ struct Row {
     /// The heading along the rider's AI path (`+0x4CC`, rad), when the
     /// trace has it.
     aim: Option<f32>,
+    /// The landing predictor's status (`+0xAC`), its search's or landing's
+    /// time (`+0x98`) and the time now (`+0xA0`), when the trace has them.
+    pred: Option<(u32, f32, f32)>,
     mode: u32,
     state: u32,
     /// The race's state (4 the countdown, 5 the race) and its countdown
@@ -175,6 +178,7 @@ fn parse(text: &str) -> Result<Vec<Row>, Box<dyn std::error::Error>> {
             height: num("height0").unwrap_or(0.0),
             board: v3("board").ok(),
             aim: num("aim0").ok(),
+            pred: int("pred_status0").and_then(|s| Ok((s, num("pred_times0")?, num("pred_times2")?))).ok(),
             mode: int("mode")?,
             state: int("state")?,
             race: match (int("race"), num("countdown")) {
@@ -310,7 +314,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut out = match &csv {
         Some(p) => {
             let mut f = std::io::BufWriter::new(std::fs::File::create(p)?);
-            writeln!(f, "tick,game_x,game_y,game_z,port_x,port_y,port_z,game_vx,game_vy,game_vz,port_vx,port_vy,port_vz,game_mode,port_mode,game_state,game_lean,port_lean,game_crouch,port_crouch,game_brake,port_brake,game_height,port_height,board_apart,game_aim,port_aim")?;
+            writeln!(f, "tick,game_x,game_y,game_z,port_x,port_y,port_z,game_vx,game_vy,game_vz,port_vx,port_vy,port_vz,game_mode,port_mode,game_state,game_lean,port_lean,game_crouch,port_crouch,game_brake,port_brake,game_height,port_height,board_apart,game_aim,port_aim,game_pred_status,port_pred_status,game_pred_time,port_pred_time,game_pred_now,port_pred_now")?;
             Some(f)
         }
         None => None,
@@ -329,6 +333,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut partings = 0;
     let mut ai: Vec<Apart> = (0..others).map(|_| Apart::default()).collect();
     let mut rand_apart: Option<String> = None;
+    let mut rand_partings = 0;
     let mut worst = (0.0f32, 0u32);
     let mut compared = 0;
     for pair in rows[start..].windows(2).take(ticks) {
@@ -364,7 +369,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(f) = &mut out {
             writeln!(
                 f,
-                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                 row.tick,
                 row.pos.x,
                 row.pos.y,
@@ -392,7 +397,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 // How far the port's posed board root is from the game's.
                 row.board.zip(b.posed_board_root()).map_or(f32::NAN, |(g, q)| g.distance(q)),
                 row.aim.unwrap_or(f32::NAN),
-                b.line_dir.map_or(f32::NAN, |d| d.y.atan2(d.x))
+                b.line_dir.map_or(f32::NAN, |d| d.y.atan2(d.x)),
+                row.pred.map_or(-1, |p| p.0 as i64),
+                b.predictor.status,
+                row.pred.map_or(f32::NAN, |p| p.1),
+                b.predictor.time,
+                row.pred.map_or(f32::NAN, |p| p.2),
+                b.predictor.now
             )?;
         }
         if row.torn || lead(row) != offset {
@@ -429,8 +440,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             take_state(&mut race.racers[0].board, &row.seen());
         }
         // The random state against the game's: where it first parts, and
-        // how many draws each made since the last row.
-        if race.rand.x != row.rand && rand_apart.is_none() {
+        // how many draws each made since the last row; with --resync each
+        // parting is listed and the port takes the game's state.
+        if race.rand.x != row.rand {
             let count = |to: [u32; 6]| {
                 let mut r = ssx3_ride::rand::Rand { x: prev.rand };
                 (0..2000).find(|_| {
@@ -439,7 +451,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     hit
                 })
             };
-            rand_apart = Some(format!("tick {}: since the last row the port drew {}, the game {}", row.tick, count(race.rand.x).map_or("?".into(), |n| n.to_string()), count(row.rand).map_or("?".into(), |n| n.to_string())));
+            let at = format!("tick {}: since the last row the port drew {}, the game {}", row.tick, count(race.rand.x).map_or("?".into(), |n| n.to_string()), count(row.rand).map_or("?".into(), |n| n.to_string()));
+            if resync {
+                rand_partings += 1;
+                if rand_partings <= 40 {
+                    println!("  random state apart at {at}; resynced");
+                }
+                race.rand = ssx3_ride::rand::Rand { x: row.rand };
+            }
+            rand_apart.get_or_insert(at);
         }
         // The other riders: the first parting of each, the furthest apart,
         // and with --resync each taking the game's state where they part.
@@ -466,7 +486,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         f.flush()?;
     }
     if resync {
-        println!("{partings} partings resynced");
+        println!("{partings} partings resynced, {rand_partings} of the random state");
     }
     println!("random state: {}", rand_apart.as_deref().map_or("as the game's throughout".into(), |r| format!("first apart at {r}")));
     for (k, a) in ai.iter().enumerate() {
