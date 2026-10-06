@@ -2085,6 +2085,10 @@ impl Board {
                 let into = self.vel.dot(n);
                 if into < 0.0 {
                     self.vel += n * (-into + (-into * 0.05).max(27.777_8));
+                    // On the ground the rider turns off it (`rider_wall_turn`).
+                    if self.grounded {
+                        self.wall_turn(n);
+                    }
                     // `rider_hit_wall`'s wall count.
                     self.wall_count += 1.0 - n.dot(self.last_wall).max(0.0);
                     self.last_wall = n;
@@ -2122,6 +2126,9 @@ impl Board {
             let into = self.vel.dot(n);
             if into < 0.0 {
                 self.vel += n * (-into + (-into * 0.05).max(27.777_8));
+                if self.grounded {
+                    self.wall_turn(n);
+                }
                 if -into > ev.wall.unwrap_or(0.0) {
                     ev.wall = Some(-into);
                     ev.wall_normal = n;

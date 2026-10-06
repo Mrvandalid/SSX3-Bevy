@@ -171,7 +171,10 @@ fn push(board: &mut Board, body: crate::collide::Body, c: &Contact, drawn_up: Ve
     // into it (`Events::wall`); in the air the landing predictor restarts.
     board.wall_count += 1.0 - n.dot(board.last_wall).max(0.0);
     board.last_wall = n;
-    if closing >= ev.wall.unwrap_or(0.0) {
+    // (Parting, nothing can crash: the bump at once.)
+    if closing == 0.0 {
+        crate::rivals::bump(board, n, 0.0, rand);
+    } else if closing >= ev.wall.unwrap_or(0.0) {
         ev.wall = Some(closing);
         ev.wall_normal = n;
         ev.wall_height = (c.point - board.pos).dot(board.up);

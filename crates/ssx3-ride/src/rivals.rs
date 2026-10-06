@@ -209,7 +209,11 @@ fn knock_took(board: &mut Board, p: f32, dir: Vec3, by: Option<usize>, rand: &mu
 /// where the knock came from; from the side, slow into it but riding fast
 /// off a rail, a stumble that kicks the ground spin.
 pub(crate) fn bump(board: &mut Board, n: Vec3, into: f32, rand: &mut Rand) {
-    if !board.grounded || board.press != 0 {
+    // Riding, crouching or grinding (states 0, 2, 7; a press, state 1, is
+    // ended first in the game, `press_end_pivot`, which the port doesn't
+    // do: no bump while pressing), not already wobbling (state 3).
+    let riding = board.crash.is_none() && board.stall.is_none() && board.gate.is_none() && board.reset.is_none() && board.finish.is_none() && !board.falling;
+    if !board.grounded || !riding || board.wobble.is_some() || board.press != 0 {
         return;
     }
     let fwd = board.heading;

@@ -828,6 +828,12 @@ impl Tricks {
         {
             self.crash(board, anim);
             landing = Some(Landing::Wipeout);
+        } else if landing.is_none()
+            && let Some(into) = events.wall
+            && board.crash.is_none()
+        {
+            // No crash anim: `rider_hit_wall` bumps the rider instead.
+            crate::rivals::bump(board, events.wall_normal, into, rand);
         }
         // An Uber grind (state 0xC), else a board press (`state_press`).
         if let Some(l) = self.uber_grind_step(board, input, dt) {
