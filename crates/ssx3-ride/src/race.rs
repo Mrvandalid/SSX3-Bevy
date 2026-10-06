@@ -194,10 +194,15 @@ impl Race {
     }
 
     pub fn script_reset(&mut self, k: usize) {
+        let length = self.course.line.length();
+        let autopilot = self.autopilot;
         if let Some(r) = self.racers.get_mut(k)
             && r.board.reset.is_none()
         {
-            r.reset_at = None;
+            // For the AI and the autopilot, a game reset near the last one
+            // moves on (`hop`), as the other game resets do.
+            let port = autopilot || !matches!(r.control, Control::Player);
+            r.reset_at = if port { hop(r, length, false) } else { None };
             r.board.reset_to_path(4);
         }
     }
@@ -266,6 +271,11 @@ impl Race {
         let finish_times: Vec<Option<f32>> = self.racers.iter().map(|r| r.finished).collect();
         let autopilot = self.autopilot;
         let even_tick = (self.clock * 60.0).round() as i64 % 2 == 0;
+        // The game runs each phase of a rider's tick for every rider before
+        // the next (`riders_tick`, `docs/code/main.md`). First the
+        // controllers, every one reading the riders as they stood.
+        let n = self.racers.len();
+        let mut inputs = Vec::with_capacity(n);
         for (k, r) in self.racers.iter_mut().enumerate() {
             // The AI's rubber band against the player (rider 0): its time
             // scale eases toward the band's by 0.05/s (`0x120090`).
@@ -331,6 +341,16 @@ impl Race {
                 (true, 0.0) => crate::board::boost_strength(r.tricks.meter),
                 (true, b) => b,
             };
+            inputs.push((input, trick_input, dt));
+        }
+        // Then each rider's state and physics, its instance contact
+        // (`rider_instance_contact`: a touch for the scripts, the push out of
+        // a solid object, `crate::object`), and in the same post-step the
+        // riders against it (`rider_contact`, each pair once a tick: the
+        // riders before it have moved this tick, those after not yet).
+        let mut stepped = Vec::with_capacity(n);
+        for (k, &(input, trick_input, dt)) in inputs.iter().enumerate() {
+            let r = &mut self.racers[k];
             // Punches and blocks with the shoulder buttons, on the snow in the
             // riding states (`rider_attack`).
             let b = &r.board;
@@ -339,14 +359,24 @@ impl Race {
             crate::rivals::fight_step(&mut r.board, left, right, dt);
             let phase = r.board.finish.map(|f| f.phase);
             let mut events = r.board.step(&input, world, &self.tuning, dt);
-            // The rider's instance contact (`rider_instance_contact`, after
-            // the step): a touch for the scripts, the push out of a solid
-            // object (`crate::object`).
             let (drawn_up, category) = (r.tricks.drawn_up(&r.board), r.tricks.body_category());
             let (touch, push) = crate::object::contact(&mut r.board, world, &self.tuning, drawn_up, category, &mut events, &mut self.rand);
             if let crate::object::Push::Landed(speed) = push {
                 events.object_landed = Some(speed);
             }
+            for j in k + 1..n {
+                let pair = k * n - k * (k + 1) / 2 + (j - k - 1);
+                let (lo, hi) = self.racers.split_at_mut(j);
+                let p = crate::rivals::Pair { a: &mut lo[k].board, b: &mut hi[0].board, ia: k, ib: j, cool: &mut self.cool[pair] };
+                ev.knocks.extend(crate::rivals::contact(p, &mut self.rand));
+            }
+            stepped.push((events, touch, phase));
+        }
+        // Then the touches and the tricks (`rider_step_touch_and_tick`), and
+        // the race's own book-keeping.
+        for (k, r) in self.racers.iter_mut().enumerate() {
+            let (_, trick_input, dt) = inputs[k];
+            let (events, touch, phase) = stepped[k];
             ev.steps.push((k, events));
             if events.finishing {
                 r.tricks.finish();
@@ -445,18 +475,6 @@ impl Race {
                 r.reset_at = if port { hop(r, self.course.line.length(), !(touched || wants)) } else { None };
                 r.board.reset_to_path(if touched { 1 } else { 0 });
                 (r.slow, r.lost) = (0.0, 0.0);
-            }
-        }
-        // Riders against riders (`rider_contact`): bumps and punches, each
-        // pair once a tick.
-        let n = self.racers.len();
-        let mut pair = 0;
-        for i in 0..n {
-            for j in i + 1..n {
-                let (lo, hi) = self.racers.split_at_mut(j);
-                let p = crate::rivals::Pair { a: &mut lo[i].board, b: &mut hi[0].board, ia: i, ib: j, cool: &mut self.cool[pair] };
-                ev.knocks.extend(crate::rivals::contact(p, &mut self.rand));
-                pair += 1;
             }
         }
         self.pose();

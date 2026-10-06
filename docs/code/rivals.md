@@ -45,7 +45,7 @@ Punches 0x143/0x144: clips 4 and 2 (22, 24 frames; markers 8/11/5 and 9/12/7), c
 
 ## The port
 
-`rivals::contact` runs the bumps and punches after each step for every pair, the two sphere trees against each other as `0x329A60` does (all ten spheres, the first touching pair; one sphere, 35 cm across at 90 cm up, for a rider without a pose); `rivals::knock` the knocks, wobbles and crashes; `Board::wobble` state 3; the punch and block state with the shoulder buttons on the snow. The AI chooses its rival, chases or takes revenge, punches and blocks; the location's rival character is the only one with aggression 3 (the career table's values are left at 0). Departures: no rivalry events beyond the last hitter. The AI's own reset is the game's (`Brain::wants_reset`), alongside the race's own fallbacks.
+`rivals::contact` runs the bumps and punches in each rider's post-step against the riders after it (each pair once a tick, as `riders_tick` orders it, [main.md](main.md)), the two sphere trees against each other as `0x329A60` does (all ten spheres, the first touching pair; one sphere, 35 cm across at 90 cm up, for a rider without a pose); `rivals::knock` the knocks, wobbles and crashes; `Board::wobble` state 3; the punch and block state with the shoulder buttons on the snow. The AI chooses its rival, chases or takes revenge, punches and blocks; the location's rival character is the only one with aggression 3 (the career table's values are left at 0). Departures: no rivalry events beyond the last hitter. The AI's own reset is the game's (`Brain::wants_reset`), alongside the race's own fallbacks.
 
 ## Functions
 
