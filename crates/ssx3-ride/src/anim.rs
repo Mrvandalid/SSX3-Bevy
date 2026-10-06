@@ -685,7 +685,7 @@ impl Library {
 }
 
 /// A reaction (`rider_reaction`, `0x115B58`), from the riding, press,
-/// grind and finish (phase 2) states' step, before the glances: unless
+/// grind and finish (phase 2 only) states' step, before the glances: unless
 /// layer 2 plays a flourish (category 5) or a landing (10), or layer 1 is
 /// busy (a grab's overlay, a punch, a reaction), one asked for within 179
 /// ticks starts on layer 1, its clip drawn from the game's random numbers
@@ -695,7 +695,7 @@ pub fn react(anim: &mut Anim, b: &Board, tricks: &mut Tricks, rand: &mut crate::
     let c = &mut anim.clips;
     let charging = b.grounded && b.charge > 0.0;
     let riding = b.grounded && b.rail.is_none() && b.crash.is_none() && b.gate.is_none() && b.reset.is_none() && b.stall.is_none() && b.wobble.is_none() && !charging;
-    let calling = (riding || b.rail.is_some() && tricks.uber_grind.is_none()) && b.finish.is_none_or(|f| f.phase >= 2 && f.turning.is_none());
+    let calling = (riding || b.rail.is_some() && tricks.uber_grind.is_none()) && b.finish.is_none_or(|f| f.phase == 2);
     let flourish = c.current.blend.is_none() && c.current.driven.is_none() && matches!(c.current.clip, 70 | 71);
     let landing = b.landing_clip.filter(|_| b.grounded).is_some_and(|clip| c.current.clip == clip && b.ground_time < f32::from(if clip == 151 { 25u8 } else { 30 }) / 30.0);
     let busy = tricks.overlay.is_some() || b.fight.is_some() || c.reaction.is_some();

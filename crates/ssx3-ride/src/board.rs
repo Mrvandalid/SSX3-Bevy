@@ -1118,7 +1118,7 @@ impl Board {
                     if f.turning.is_none() {
                         self.switch_stance();
                     }
-                    let t = f.turning.unwrap_or(0.0) + dt;
+                    let t = crate::fpu::add(f.turning.unwrap_or(0.0), dt);
                     f.turning = (t < FINISH_TURN_TIME).then_some(t);
                 } else if self.grounded {
                     input.steer = if self.lean.value > 0.0 { 0.1 } else { -0.1 };
@@ -1139,10 +1139,11 @@ impl Board {
                     f.phase = 2;
                 }
             }
+            // 2: still, the reaction playing (phase 3 once layer 1 is empty,
+            // `Race`); 3: still.
             _ => {
                 self.vel = Vec3::ZERO;
-                f.standing += dt;
-                f.phase = 3;
+                f.standing = crate::fpu::add(f.standing, dt);
             }
         }
         self.finish = Some(f);
@@ -1480,9 +1481,9 @@ impl Board {
         }
         if self.grounded {
             self.air_time = 0.0;
-            self.ground_time += dt;
+            self.ground_time = crate::fpu::add(self.ground_time, dt);
         } else {
-            self.air_time += dt;
+            self.air_time = crate::fpu::add(self.air_time, dt);
             self.ground_time = 0.0;
         }
         ev
@@ -1775,7 +1776,7 @@ impl Board {
                 self.pos = target;
             }
         } else {
-            self.air_time += dt;
+            self.air_time = crate::fpu::add(self.air_time, dt);
             self.charge = 0.0;
             if self.falling {
                 // The fall state (`state_fall`): the lean, its anim blend,
@@ -1857,7 +1858,7 @@ impl Board {
         }
         if self.grounded {
             self.air_time = 0.0;
-            self.ground_time += dt;
+            self.ground_time = crate::fpu::add(self.ground_time, dt);
             self.landing = None;
             (self.falling, self.crouch_air) = (false, false);
         } else {
@@ -2901,7 +2902,8 @@ mod tests {
         let mut stopped = None;
         for tick in 0..600 {
             b.step(&Input { tuck: 1.0, ..Input::default() }, &w, &t, DT);
-            if b.finish.is_some_and(|f| f.phase == 3) {
+            // Phase 2, stopped (phase 3 follows the reaction, `Race`).
+            if b.finish.is_some_and(|f| f.phase >= 2) {
                 stopped = Some(tick);
                 break;
             }

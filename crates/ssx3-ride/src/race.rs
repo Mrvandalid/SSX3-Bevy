@@ -443,6 +443,14 @@ impl Race {
             let before = self.rand;
             crate::anim::react(&mut r.anim, &r.board, &mut r.tricks, &mut self.rand);
             note(&mut self.draws, tick, k, "reaction", before, self.rand);
+            // The finish's phase 2 waits for layer 1 to empty (its reaction
+            // played out), then phase 3, which plays no more (`state_finish`).
+            if let Some(f) = &mut r.board.finish
+                && f.phase == 2
+                && r.anim.clips.reaction.is_none()
+            {
+                f.phase = 3;
+            }
             r.glance.ride(r.board.riding(&quantized));
             if r.board.glances(&quantized) {
                 let busy = r.board.fight.is_some() || r.anim.clips.reaction.is_some();
