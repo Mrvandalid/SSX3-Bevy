@@ -4,7 +4,7 @@ How the game scores tricks and fills the adrenaline meter, read from the code an
 
 ## Controls
 
-`DATA/CONFIG/INPUT.MAP` (and `INPUT2.MAP`, the second control configuration) define every control as an expression over the pad, which the game evaluates (`0x320710` → `0x320BD0`, a small expression interpreter). The riding ones (configuration 1):
+`DATA/CONFIG/INPUT.MAP` (and `INPUT2.MAP`, the second control configuration) define every control as an expression over the pad, which the game compiles to bytecode and runs (`0x320710` → `0x320BD0`; [system.md](system.md)); a `.held` input is debounced over 3 ticks, not the raw button. `LateSpin` is 0 (never) in `INPUT.MAP` but Cross in `INPUT2.MAP`; in configuration 2 `Spin` and `Flip` are 0 and the stick works through `PrewindSpin`, `PrewindFlip` and `RailSpin`. The riding ones (configuration 1):
 
 | Action | Expression |
 |---|---|

@@ -85,16 +85,16 @@ The executable is linked a module at a time, so subsystems lie in runs of addres
 | Status | Functions |
 |---|---|
 | library | 1970 |
-| mentioned | 289 |
+| mentioned | 194 |
 | partly read | 8 |
-| read | 3045 |
-| skim | 6011 |
+| read | 3340 |
+| skim | 6084 |
 | to read | 2 |
-| unread | 1813 |
+| unread | 1540 |
 
 | Area | From | Functions | Read or skimmed | Mentioned |
 |---|---|---|---|---|
-| riding | `0x100008` | 666 | 298 | 97 |
+| riding | `0x100008` | 666 | 666 | 0 |
 | backend | `0x140680` | 640 | 640 | 0 |
 | camera | `0x15c9a0` | 407 | 396 | 1 |
 | debug-fe | `0x1797c8` | 66 | 66 | 0 |
@@ -104,7 +104,7 @@ The executable is linked a module at a time, so subsystems lie in runs of addres
 | gameflow | `0x22c068` | 268 | 266 | 0 |
 | saves | `0x23c1b0` | 254 | 252 | 0 |
 | debug | `0x248338` | 148 | 0 | 9 |
-| network | `0x254290` | 411 | 0 | 23 |
+| network | `0x254290` | 411 | 0 | 26 |
 | paths-input | `0x268030` | 231 | 231 | 0 |
 | data | `0x270020` | 552 | 552 | 0 |
 | audio | `0x2848d8` | 746 | 487 | 61 |
@@ -117,7 +117,7 @@ The executable is linked a module at a time, so subsystems lie in runs of addres
 | system | `0x317030` | 154 | 154 | 0 |
 | splines | `0x31ce30` | 67 | 67 | 0 |
 | input-config | `0x320000` | 96 | 96 | 0 |
-| collision | `0x3272d8` | 149 | 51 | 15 |
+| collision | `0x3272d8` | 149 | 51 | 14 |
 | script-objects | `0x340e30` | 789 | 789 | 0 |
 | render | `0x3618f8` | 264 | 79 | 10 |
 | render-world | `0x380058` | 306 | 155 | 11 |

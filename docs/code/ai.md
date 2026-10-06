@@ -4,7 +4,7 @@ How the game drives its AI riders, read from the code. The AI writes the same pa
 
 ## Paths and events
 
-A location's AI paths come from its path block (`docs/formats/world.md` §6), one runtime path object of 0x40 bytes each (built by `0x26B138`, parsed by `0x269EA8`): `+0x00` event count, `+0x04` events, `+0x08` step count, `+0x0C` start, `+0x1C`/`+0x28` bounding box, `+0x18` steps, `+0x34` its virtual table (`0x480DE8`: `+0x0C` the event query `0x26A7A8`, `+0x14` the junction check `0x26A9B0`). The path manager is a global at `0x4D2DA0`.
+A location's AI paths come from its path block (`docs/formats/world.md` §7), one runtime path object of 0x40 bytes each (built by `0x26B138`, parsed by `0x269EA8`): `+0x00` event count, `+0x04` events, `+0x08` step count, `+0x0C` start, `+0x1C`/`+0x28` bounding box, `+0x18` steps, `+0x34` its virtual table (`0x480DE8`: `+0x0C` the event query `0x26A7A8`, `+0x14` the junction check `0x26A9B0`). The path manager is a global at `0x4D2DA0`.
 
 **Event types** are converted when read (`0x26A0A0`): a file type's index in the table at `0x444FD0` — −1, 0, 1, 10, 11, 12, 13, 14, 15, 16, 17, 18, 100, 101, 102, 103, 110, 111, 112, 113, 300 — is its runtime type (0–20). The AI reads:
 

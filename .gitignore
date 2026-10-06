@@ -16,3 +16,5 @@ SLUS_*
 
 # Rust
 target/
+# Agents' git worktrees (the Agent tool)
+.claude/worktrees/
