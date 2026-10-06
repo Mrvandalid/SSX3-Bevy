@@ -334,6 +334,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut ai: Vec<Apart> = (0..others).map(|_| Apart::default()).collect();
     let mut rand_apart: Option<String> = None;
     let mut rand_partings = 0;
+    // With --resync, who drew and where, shown at each parting.
+    if resync {
+        race.draws = Some(Vec::new());
+    }
     let mut worst = (0.0f32, 0u32);
     let mut compared = 0;
     for pair in rows[start..].windows(2).take(ticks) {
@@ -355,6 +359,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             buttons.update(&row.samples[j]);
             let (input, tricks) = map.controls(&buttons);
             let ev = race.step(&world, &input, &tricks);
+            let before = race.rand;
             scripts.with_rand(&mut race.rand, |sc| {
                 for (k, src, touch) in &ev.touches {
                     sc.touch_with(*src, *k, true, *touch);
@@ -363,6 +368,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             scripts.apply_effects(&mut race);
             let (at, all): (Vec3, Vec<Vec3>) = (race.racers[0].board.pos, race.racers.iter().map(|r| r.board.pos).collect());
             scripts.with_rand(&mut race.rand, |sc| sc.step_riders(&[at], &all, Some(&mut world)));
+            if let Some(log) = race.draws.as_mut().filter(|_| race.rand.x != before.x) {
+                let mut r = before;
+                let n = (1..=256).find(|_| {
+                    r.draw();
+                    r.x == race.rand.x
+                });
+                log.push((race.tick - 1, usize::MAX, "scripts", n.unwrap_or(0)));
+            }
         }
         let b = &race.racers[0].board;
         let mode = b.physics_mode() as u32;
@@ -455,11 +468,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             if resync {
                 rand_partings += 1;
                 if rand_partings <= 40 {
-                    println!("  random state apart at {at}; resynced");
+                    let drawn: Vec<String> = race.draws.iter().flatten().map(|&(t, k, site, n)| if k == usize::MAX { format!("{t} {site} {n}") } else { format!("{t} rider {k} {site} {n}") }).collect();
+                    // The riders whose physics mode isn't the game's.
+                    let seen = std::iter::once(row.seen()).chain(row.others.iter().take(others).map(|o| o.seen));
+                    let off: Vec<String> = seen.zip(&race.racers).enumerate().filter(|(_, (g, r))| r.board.physics_mode() as u32 != g.mode).map(|(k, (g, r))| format!("rider {k} state {} mode {} port {}", g.state, g.mode, r.board.physics_mode() as u32)).collect();
+                    println!("  random state apart at {at}; resynced (the port's: {}){}", drawn.join(", "), if off.is_empty() { String::new() } else { format!("; {}", off.join(", ")) });
                 }
                 race.rand = ssx3_ride::rand::Rand { x: row.rand };
             }
             rand_apart.get_or_insert(at);
+        }
+        if let Some(log) = race.draws.as_mut() {
+            log.clear();
         }
         // The other riders: the first parting of each, the furthest apart,
         // and with --resync each taking the game's state where they part.

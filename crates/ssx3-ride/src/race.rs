@@ -153,6 +153,22 @@ pub struct Race {
     /// the race's start is the boot state advanced by every draw since, so
     /// a trace sets it from the game's memory (`0x4FEA30`).
     pub rand: crate::rand::Rand,
+    /// When kept (`Some`), who drew from `rand` each step and where:
+    /// (tick, racer, site, draws). For checking the order against a trace.
+    pub draws: Option<Vec<(i64, usize, &'static str, u32)>>,
+}
+
+/// Notes in the log, if kept, the draws a site made between two states.
+fn note(log: &mut Option<Vec<(i64, usize, &'static str, u32)>>, tick: i64, racer: usize, site: &'static str, before: crate::rand::Rand, after: crate::rand::Rand) {
+    let Some(log) = log else { return };
+    if before.x != after.x {
+        let mut r = before;
+        let n = (1..=256).find(|_| {
+            r.draw();
+            r.x == after.x
+        });
+        log.push((tick, racer, site, n.unwrap_or(0)));
+    }
 }
 
 /// What happened to whom during a step.
@@ -215,7 +231,7 @@ impl Race {
             let track = matches!(control, Control::Player).then(|| Box::new(Brain::new(&course.ai, &board, 0)));
             racers.push(Racer { board, control, anim: crate::anim::Anim::default(), progress: 0.0, finished: None, resets: 0, tricks: Tricks::for_player(player && k == 0), slow: 0.0, lost: 0.0, last_reset: (f32::NEG_INFINITY, 0), reset_at: None, teleport_to: None, window: (0.0, 0.0), glance: crate::glance::Glance::default(), track });
         }
-        Race { course, tuning, trick_tuning: TrickTuning::default(), racers, clock: -countdown, counting: countdown > 0.0, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| crate::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, anims: None, autopilot: false, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default() }
+        Race { course, tuning, trick_tuning: TrickTuning::default(), racers, clock: -countdown, counting: countdown > 0.0, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| crate::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, anims: None, autopilot: false, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default(), draws: None }
     }
 
     /// A reset the world's scripts ask for (native 27 kind 5: a reset
@@ -367,7 +383,9 @@ impl Race {
                 Control::Ai(brain) => {
                     // The game's AI (`crate::ai`); its boost is paid for from the meter.
                     let around = ai::Around { me: k, riders: &riders, hit_by: r.board.hit_by, aggressive: rival == Some(r.board.character), meter: r.tricks.meter, level_timer: r.tricks.level_timer > 0.0 };
+                    let before = self.rand;
                     let (mut input, mut trick_input) = brain.input_around(&self.course.ai, &r.board, &around, &mut self.rand);
+                    note(&mut self.draws, tick, k, "ai", before, self.rand);
                     input.boost = input.boost && r.board.grounded && r.tricks.boost_free(&self.trick_tuning, DT, r.board.speed_boost > 0.0);
                     if r.finished.is_some() {
                         // Past the finish: coast to a stop.
@@ -377,8 +395,10 @@ impl Race {
                     // rail, stall and reset states have their own or none).
                     let b = &r.board;
                     if !b.grounded && b.crash.is_none() && b.rail.is_none() && b.stall.is_none() && b.reset.is_none() && b.finish.is_none() {
+                        let before = self.rand;
                         let reset;
                         (trick_input, reset) = ai_air(brain, &r.board, &r.tricks, &mut self.rand);
+                        note(&mut self.draws, tick, k, "air", before, self.rand);
                         // The air state takes its `ResetPath` (`state_air_input`).
                         if reset {
                             r.reset_at = None;
@@ -410,10 +430,17 @@ impl Race {
             if r.board.glances(&quantized) {
                 let busy = r.board.fight.is_some() || r.anim.clips.reaction.is_some();
                 let me = crate::glance::Looker { heading: r.board.heading, stance: r.board.stance(), style: crate::glance::style(r.board.character) };
+                let before = self.rand;
                 r.glance.step(&mut self.rows[k], me, tick, busy, &mut self.rand);
+                note(&mut self.draws, tick, k, "glance", before, self.rand);
             }
-            if r.board.flourish_toss(&quantized) && self.rand.draw() & 1 == 0 {
-                r.board.flourish_by();
+            if r.board.flourish_toss(&quantized) {
+                let before = self.rand;
+                let heads = self.rand.draw() & 1 == 0;
+                note(&mut self.draws, tick, k, "flourish", before, self.rand);
+                if heads {
+                    r.board.flourish_by();
+                }
             }
             // The boost's strength is picked from the meter as the button goes down.
             // No boost while resetting (state 9 has no controls).
@@ -442,7 +469,9 @@ impl Race {
             let phase = r.board.finish.map(|f| f.phase);
             let mut events = r.board.step(&input, world, &self.tuning, dt);
             let (drawn_up, category) = (r.tricks.drawn_up(&r.board), r.tricks.body_category());
+            let before = self.rand;
             let (touch, push) = crate::object::contact(&mut r.board, world, &self.tuning, drawn_up, category, &mut events, &mut self.rand);
+            note(&mut self.draws, tick, k, "object", before, self.rand);
             if let crate::object::Push::Landed(speed) = push {
                 events.object_landed = Some(speed);
             }
@@ -450,7 +479,9 @@ impl Race {
                 let pair = k * n - k * (k + 1) / 2 + (j - k - 1);
                 let (lo, hi) = self.racers.split_at_mut(j);
                 let p = crate::rivals::Pair { a: &mut lo[k].board, b: &mut hi[0].board, ia: k, ib: j, cool: &mut self.cool[pair] };
+                let before = self.rand;
                 ev.knocks.extend(crate::rivals::contact(p, &mut self.rand));
+                note(&mut self.draws, tick, k, "contact", before, self.rand);
             }
             self.racers[k].board.post_step();
             stepped.push((events, touch, phase));
@@ -478,7 +509,10 @@ impl Race {
                 let place = finish_times.iter().enumerate().filter(|&(j, t)| t.is_some_and(|t| t < mine || (t == mine && j < k))).count();
                 r.tricks.ask(if place < 3 || !r.tricks.player { crate::reaction::CHEER } else { crate::reaction::SHRUG });
             }
-            if let Some(landing) = r.tricks.step(&mut r.board, &events, &trick_input, &self.trick_tuning, dt, &mut self.rand) {
+            let before = self.rand;
+            let landing = r.tricks.step(&mut r.board, &events, &trick_input, &self.trick_tuning, dt, &mut self.rand);
+            note(&mut self.draws, tick, k, "tricks", before, self.rand);
+            if let Some(landing) = landing {
                 ev.landings.push((k, landing));
             }
             r.progress = self.course.line.project(r.board.pos, r.progress, 5000.0);
