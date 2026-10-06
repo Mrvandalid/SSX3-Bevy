@@ -282,11 +282,13 @@ impl Rider {
     /// the board root's local translation in the root's frame (mirrored in
     /// the model's when it's `turned` round), then by the handplant's tilt
     /// `stand` (45° about X) about the root (`rider_lean`); aligns the board
-    /// to the ground with weight `align`, and holds the feet to it with the
-    /// leg IK. Returns the tilt, a model-space matrix applied under the
-    /// root; the sideways shift that goes with it is world space, left to the caller.
+    /// to the ground with weight `align` and raises it along the ground's
+    /// normal by `raise` (model units: the chatter's, times the weight, when
+    /// positive), and holds the feet to it with the leg IK. Returns the
+    /// tilt, a model-space matrix applied under the root; the sideways shift
+    /// that goes with it is world space, left to the caller.
     #[allow(clippy::too_many_arguments)]
-    pub fn pose_on_board(&self, board: &mut BoardPose, lean: f32, pitch: f32, stand: f32, turned: bool, align: f32, ik: bool, locals: &mut Query<&mut Transform>) -> Mat4 {
+    pub fn pose_on_board(&self, board: &mut BoardPose, lean: f32, pitch: f32, stand: f32, turned: bool, align: f32, raise: f32, ik: bool, locals: &mut Query<&mut Transform>) -> Mat4 {
         let p = board.root.0;
         let pivot = if turned { Vec3::new(-p.x, -p.y, p.z) } else { p };
         let r = Quat::from_rotation_x(pitch * 30f32.to_radians()) * Quat::from_rotation_y(lean * LEAN_DEGREES.to_radians());
@@ -294,6 +296,7 @@ impl Rider {
         let tilt = Mat4::from_translation(pivot) * Mat4::from_quat(r) * Mat4::from_translation(-pivot) * Mat4::from_quat(s);
         // The ground normal, in the tilted model space.
         board.align_to((r * s).inverse() * Vec3::Z, align);
+        board.root.0 += (r * s).inverse() * Vec3::Z * raise;
         if ik {
             self.plant_feet(board, locals);
         }

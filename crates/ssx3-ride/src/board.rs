@@ -247,6 +247,12 @@ pub struct Board {
     /// tick (`ground_leave`); `rider_place` clears them.
     pub pitch: Smoothed,
     pub align: Smoothed,
+    /// The board's chatter (ground step 16): its phase (the ground object's
+    /// `+0x00`, cleared by `ground_enter`) and the raise it gives
+    /// (`Rider+0x31C`, cm), which the pose moves the board root by along
+    /// the ground normal, times the alignment weight, while it's positive.
+    pub chatter: f32,
+    pub raise: f32,
     /// The rail reach (`Rider+0x25C`): how far the board reaches for a rail
     /// ([`Board::in_reach`]).
     pub reach: Smoothed,
@@ -796,6 +802,8 @@ impl Board {
             grind_lean: Smoothed::default(),
             pitch: Smoothed::default(),
             align: Smoothed::default(),
+            chatter: 0.0,
+            raise: 0.0,
             // `rider_place` (`0x11D660`): the reach at 1, held.
             reach: Smoothed { value: 1.0, target: 1.0, rate: 0.0 },
             drawn: [0.0; 2],
@@ -1074,7 +1082,7 @@ impl Board {
     /// the spring's lengths set to the surface's (× the model's scale), and
     /// the speed lost by the steps since leaving it ([`Board::step`]).
     fn ground_enter(&mut self) {
-        self.touched = self.ticks;
+        (self.touched, self.chatter) = (self.ticks, 0.0);
         let su = surface::surface(self.surface);
         let size = self.size();
         self.spring = [size * su.spring[0], size * su.spring[1]];
@@ -1236,11 +1244,7 @@ impl Board {
         if ev.launched && !ev.jumped {
             self.left_ground = -1;
         }
-        if before == crate::camera::Mode::Ground && after != crate::camera::Mode::Ground {
-            self.left_ground = if self.left_ground == -1 { self.ticks - 500 } else { self.ticks };
-            self.pitch.aim(0.0, 0.05);
-            self.align.aim(0.0, 0.05);
-        } else if after == crate::camera::Mode::Ground {
+        if before == crate::camera::Mode::Ground && !ev.jumped {
             // Ground steps 14 and 15: on powder (surfaces 2 and 3, not in a
             // press) the pitch aims at the powder curve by the speed in km/h
             // at 3 × the gap a second and the board isn't aligned; otherwise
@@ -1257,6 +1261,20 @@ impl Board {
             let pushing = self.gate.is_some_and(|g| g.respawn.is_some_and(|r| r.is_some()));
             let aligned = !powder && !self.landing_plays() && self.flourish.is_none() && self.skate.is_none() && !pushing;
             self.align.aim(if aligned { 1.0 } else { 0.0 }, 3.0 * dt);
+            // Step 16, the chatter: w = min(speed × 0.00036, 1) × (|lean| +
+            // |brake| + 0.1); the phase on by 2.65·w (wrapped at 2π); the
+            // raise w × 7.5 × cos(phase).
+            let w = (self.vel.length() * 0.000_36).min(1.0) * (self.lean.value.abs() + self.brake.value.abs() + 0.1);
+            self.chatter += w * 2.65;
+            if TAU <= self.chatter {
+                self.chatter -= TAU;
+            }
+            self.raise = w * (self.chatter.cos() * 7.5);
+        }
+        if before == crate::camera::Mode::Ground && after != crate::camera::Mode::Ground {
+            self.left_ground = if self.left_ground == -1 { self.ticks - 500 } else { self.ticks };
+            self.pitch.aim(0.0, 0.05);
+            self.align.aim(0.0, 0.05);
         }
         // The push off the gate enters mode 0 in the state step, before
         // the step's ground physics, and pays there.
@@ -2308,7 +2326,9 @@ impl Board {
             let h = self.hips_pivot;
             let at = |a: &crate::crash::Axes, v: Vec3| (a.side * v.x + a.forward * v.y) * turn + a.up * v.z;
             let pivot = at(&r, h) - at(&a, h);
-            (self.pos + shift + pivot + at(&a, b), a.up)
+            // The chatter's raise along the ground normal (`rider_pose`).
+            let raise = self.normal * (self.raise.max(0.0) * self.align.value);
+            (self.pos + shift + pivot + at(&a, b) + raise, a.up)
         });
     }
 
