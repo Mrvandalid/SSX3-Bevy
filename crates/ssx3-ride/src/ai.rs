@@ -265,7 +265,7 @@ impl AiPath {
 }
 
 /// A jump being ridden at (`0x10BFA8`): the trick to prepare, and whether to
-/// hold the crouch until near the event's end.
+/// hold the crouch until near the event's end (`+0xE1C`, the event's bit 3).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Jump {
     event: Event,
@@ -331,6 +331,10 @@ pub struct Brain {
     sloppy: bool,
     first: bool,
     hold: bool,
+    /// A rotation planned (`+0xE10`: the jump's event asked for a spin or a
+    /// flip, or the fall chose one); without one the air leaves the D-pad's
+    /// spin and flip as they are.
+    plan: bool,
     used: [[u32; 15]; 3],
     /// The side event's counter (`+0xE40`): ticks of the first push left,
     /// −1 once on the second.
@@ -397,6 +401,7 @@ impl Brain {
             sloppy: false,
             first: false,
             hold: false,
+            plan: false,
             used: [[0; 15]; 3],
             side: 0,
             desired: 0.0,
@@ -520,6 +525,9 @@ impl Brain {
             self.prepared = (0.0, 0.0);
             return self.prepared;
         }
+        if !self.plan {
+            return self.prepared;
+        }
         let [spin, flip] = rotation.times();
         let keep = |(now, next): (f32, f32)| now <= left + 0.1 && (next <= left + 0.1 || now >= 0.4);
         if self.prepared.0 != 0.0 && !keep(spin) {
@@ -539,6 +547,7 @@ impl Brain {
         let spin = if left > 1.0 { if rand.draw() & 1 == 1 { -1.0 } else { 1.0 } } else { 0.0 };
         let flip = if left > 3.0 { if rand.draw() & 1 == 1 { -1.0 } else { 1.0 } } else { 0.0 };
         self.prepared = (spin, flip);
+        self.plan = spin != 0.0 || flip != 0.0;
     }
 
     /// The AI's tricks in the air (`ai_air`, `0x10B250`): the rotation
@@ -712,6 +721,12 @@ impl Brain {
 
     pub fn input_around(&mut self, paths: &[AiPath], board: &Board, around: &Around, rand: &mut crate::rand::Rand) -> (Input, TrickInput) {
         self.frame = self.frame.wrapping_add(1);
+        // Outside the air state the grab's slack is cleared, so each air
+        // starts from 15 s (`ai_make_input`, `0x10A768`).
+        let in_air = !board.grounded && !board.falling && board.crash.is_none() && board.rail.is_none() && board.stall.is_none() && board.reset.is_none();
+        if !in_air {
+            self.slack = 0.0;
+        }
         let mut input = Input::default();
         let mut tricks = TrickInput::default();
         if paths.is_empty() {
@@ -774,11 +789,11 @@ impl Brain {
             if hold {
                 input.jump = true;
             } else {
-                // Let go: the plan's trick prepared, no grab yet, the hold
-                // flag (the sloppy roll was the plan's).
-                let j = self.jump.take();
-                self.prepared = j.map_or((0.0, 0.0), |j| (j.spin, j.flip));
-                self.hold = j.is_some_and(|j| j.hold_to_end);
+                // Let go: the plan's trick prepared, no grab yet (the
+                // sloppy roll, the plan and hold flags were the plan's).
+                if let Some(j) = self.jump.take() {
+                    self.prepared = (j.spin, j.flip);
+                }
                 (self.grab, self.first) = (None, false);
             }
             return (input, tricks);
@@ -802,7 +817,9 @@ impl Brain {
                         // `ai_plan_jump` (`0x10BFA8`): the sloppy roll
                         // (`ai_sloppy`: a roll at or above the trick skill),
                         // then with any trick both signs, a draw each (an odd
-                        // one turns its way round), set or not.
+                        // one turns its way round), set or not; with none the
+                        // spin and flip stay as they were. The hold flag
+                        // (`+0xE20`) is the event's bit 2.
                         self.sloppy = self.trick_skill * 100.0 <= percent(rand);
                         let (spin, flip) = (e.value >> 1 & 1 == 1, e.value & 1 == 1);
                         let (mut s, mut f) = (f32::from(u8::from(spin)), f32::from(u8::from(flip)));
@@ -814,7 +831,8 @@ impl Brain {
                                 f = -f;
                             }
                         }
-                        (j.spin, j.flip) = (s, f);
+                        (j.spin, j.flip) = if spin || flip { (s, f) } else { self.prepared };
+                        (self.plan, self.hold) = (spin || flip, e.value >> 2 & 1 == 1);
                         j.hold_to_end = e.value >> 3 & 1 == 1;
                         j.planned = true;
                     }
