@@ -22,8 +22,8 @@ use crate::ai;
 /// holds them ([`Brain::air`]); and, not the game's (its grab choice,
 /// `0x10CAD8`, isn't transcribed), a grab on air long enough, each rider with
 /// its own shoulder button, let go in time to land.
-pub fn ai_air(brain: &mut Brain, board: &Board, tricks: &Tricks) -> TrickInput {
-    brain.air_tricks(tricks, board, time_to_land(board))
+pub fn ai_air(brain: &mut Brain, board: &Board, tricks: &Tricks, rand: &mut crate::rand::Rand) -> TrickInput {
+    brain.air_tricks(tricks, board, time_to_land(board), rand)
 }
 
 /// Where a reset is to put racer `r` on the race line, if anywhere: the
@@ -130,9 +130,12 @@ pub struct Race {
     /// script, a crash, the reset button.
     pub autopilot: bool,
     /// Per pair of racers, the ticks before they may bump and punch again
-    /// (`crate::rivals::contact`); and the race's random numbers.
+    /// (`crate::rivals::contact`).
     cool: Vec<[u32; 3]>,
-    rng: u32,
+    /// The game's random numbers (`rand`, [`crate::rand`]): its state at
+    /// the race's start is the boot state advanced by every draw since, so
+    /// a trace sets it from the game's memory (`0x4FEA30`).
+    pub rand: crate::rand::Rand,
 }
 
 /// What happened to whom during a step.
@@ -170,7 +173,7 @@ impl Race {
             let control = if player && k == 0 { Control::Player } else { Control::Ai(Box::new(Brain::new(&course.ai, &board, k as u32))) };
             racers.push(Racer { board, control, anim: crate::anim::Anim::default(), progress: 0.0, finished: None, resets: 0, tricks: Tricks::for_player(player && k == 0), slow: 0.0, lost: 0.0, last_reset: (f32::NEG_INFINITY, 0), reset_at: None, teleport_to: None, window: (0.0, 0.0), gate_stick: 0.0 });
         }
-        Race { course, tuning, trick_tuning: TrickTuning::default(), racers, clock: -countdown, rival_character: None, anims: None, autopilot: false, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rng: 0x2545_F491 }
+        Race { course, tuning, trick_tuning: TrickTuning::default(), racers, clock: -countdown, rival_character: None, anims: None, autopilot: false, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default() }
     }
 
     /// A reset the world's scripts ask for (native 27 kind 5: a reset
@@ -231,8 +234,7 @@ impl Race {
                             -1.0
                         } else {
                             if wiggle {
-                                self.rng = self.rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                                let field = ((self.rng >> 17) & 0x3F) as i32;
+                                let field = ((self.rand.draw() >> 17) & 0x3F) as i32;
                                 r.gate_stick = (if field >= 32 { field - 64 } else { field }) as f32 / 31.0;
                             }
                             r.gate_stick
@@ -292,14 +294,14 @@ impl Race {
                 Control::Ai(brain) => {
                     // The game's AI (`crate::ai`); its boost is paid for from the meter.
                     let around = ai::Around { me: k, riders: &riders, hit_by: r.board.hit_by, aggressive: rival == Some(r.board.character), meter: r.tricks.meter, level_timer: r.tricks.level_timer > 0.0 };
-                    let (mut input, mut trick_input) = brain.input_around(&self.course.ai, &r.board, &around);
+                    let (mut input, mut trick_input) = brain.input_around(&self.course.ai, &r.board, &around, &mut self.rand);
                     input.boost = input.boost && r.board.grounded && r.tricks.boost_free(&self.trick_tuning, DT, r.board.speed_boost > 0.0);
                     if r.finished.is_some() {
                         // Past the finish: coast to a stop.
                         input = Input { brake: 1.0, ..Input::default() };
                     }
                     if !r.board.grounded {
-                        trick_input = ai_air(brain, &r.board, &r.tricks);
+                        trick_input = ai_air(brain, &r.board, &r.tricks, &mut self.rand);
                     }
                     // Down, the AI never taps the recover button (`0x10B750`).
                     if r.board.crash.is_some() {
@@ -361,9 +363,9 @@ impl Race {
                 && !events.jumped
                 && let Control::Ai(brain) = &mut r.control
             {
-                brain.fall(time_to_land(&r.board));
+                brain.fall(time_to_land(&r.board), &mut self.rand);
             }
-            if let Some(landing) = r.tricks.step(&mut r.board, &events, &trick_input, &self.trick_tuning, dt) {
+            if let Some(landing) = r.tricks.step(&mut r.board, &events, &trick_input, &self.trick_tuning, dt, &mut self.rand) {
                 ev.landings.push((k, landing));
             }
             r.progress = self.course.line.project(r.board.pos, r.progress, 5000.0);
@@ -446,10 +448,9 @@ impl Race {
         let mut pair = 0;
         for i in 0..n {
             for j in i + 1..n {
-                self.rng = self.rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                 let (lo, hi) = self.racers.split_at_mut(j);
                 let p = crate::rivals::Pair { a: &mut lo[i].board, b: &mut hi[0].board, ia: i, ib: j, cool: &mut self.cool[pair] };
-                ev.knocks.extend(crate::rivals::contact(p, self.rng >> 8));
+                ev.knocks.extend(crate::rivals::contact(p, &mut self.rand));
                 pair += 1;
             }
         }

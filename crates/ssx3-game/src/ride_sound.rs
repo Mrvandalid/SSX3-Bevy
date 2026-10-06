@@ -231,7 +231,7 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
         let (was_phase, phase) = (before.crash.map(|c| c.phase), b.crash.map(|c| c.phase));
         let hit = was_phase == Some(Phase::Air) && matches!(phase, Some(Phase::Ground | Phase::Respawn));
         if heard && ((was_phase.is_none() && phase.is_some()) || hit) {
-            let i = sound::crash_impact(b, ssx3_ride::crash::random(b.pos));
+            let i = sound::crash_impact(b, impact_variant(b.pos));
             rs.crashes.push(Playing::start(&mut audio, i.bank, i.slot, k, Spatial::new(i.falloff, i.cutoff), i.volume));
         }
         if phase == Some(Phase::Ground) && was_phase != Some(Phase::Ground) && s.tumble.is_none() && heard {
@@ -381,4 +381,11 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
             }
         }
     }
+}
+
+/// Which crash impact sound plays: bits from where the rider is, so a run
+/// repeats. A stand-in: the game's choice (`docs/code/sound.md`) isn't
+/// ported.
+fn impact_variant(at: bevy::math::Vec3) -> u32 {
+    (at.x.to_bits() ^ at.y.to_bits().rotate_left(13) ^ at.z.to_bits().rotate_left(7)).wrapping_mul(0x9E37_79B9) >> 16
 }

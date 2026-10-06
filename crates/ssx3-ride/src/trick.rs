@@ -678,7 +678,7 @@ const RAIL_ACC: f32 = 5e-5;
 impl Tricks {
     /// Follows the board through a step and returns how a landing went, if it
     /// landed. Call after [`Board::step`] with that step's events.
-    pub fn step(&mut self, board: &mut Board, events: &Events, input: &TrickInput, t: &TrickTuning, dt: f32) -> Option<Landing> {
+    pub fn step(&mut self, board: &mut Board, events: &Events, input: &TrickInput, t: &TrickTuning, dt: f32, rand: &mut crate::rand::Rand) -> Option<Landing> {
         if let Some(p) = &mut self.reaction {
             p.age += dt;
         }
@@ -785,14 +785,14 @@ impl Tricks {
             }
         }
         // Landing from the fall state: no touchdown, nothing scored.
-        let mut landing = events.landed.filter(|_| !events.falling).map(|into| self.land(board, into));
+        let mut landing = events.landed.filter(|_| !events.falling).map(|into| self.land(board, into, rand));
         // On surface 0x12 (the ground post-step, `0x13F178`): anim 0x168.
         if events.surface_crash && board.crash.is_none() {
             self.crash(board, 0x168);
             landing = Some(Landing::Wipeout);
         } else if landing.is_none()
             && let Some(into) = events.wall
-            && let Some(anim) = self.wall_crash(board, events, into)
+            && let Some(anim) = self.wall_crash(board, events, into, rand)
         {
             self.crash(board, anim);
             landing = Some(Landing::Wipeout);
@@ -1151,10 +1151,10 @@ impl Tricks {
     /// the score its points (rounded down to tens) plus the milestones, both
     /// divided by one more than the times the same trick was landed among the
     /// last ten.
-    fn land(&mut self, board: &mut Board, into: f32) -> Landing {
+    fn land(&mut self, board: &mut Board, into: f32, rand: &mut crate::rand::Rand) -> Landing {
         // On to a rail (`rider_catch_rail`): the jump lands, scored, without
         // the touchdown's checks; the rail faces the rider.
-        if board.rail.is_none() && let Some(crashed) = self.touch_down(board, into) {
+        if board.rail.is_none() && let Some(crashed) = self.touch_down(board, into, rand) {
             return crashed;
         }
         let ubers = self.ubers;
@@ -1186,7 +1186,7 @@ impl Tricks {
 
     /// The touchdown (`air_touchdown`): the drawn spin turns the board, the
     /// crash checks, switching if backwards, the landing anim. A crash ends it.
-    fn touch_down(&mut self, board: &mut Board, into: f32) -> Option<Landing> {
+    fn touch_down(&mut self, board: &mut Board, into: f32, rand: &mut crate::rand::Rand) -> Option<Landing> {
         let [spin, flip] = self.rotation.drawn();
         board.heading = Quat::from_axis_angle(board.normal, -spin) * board.heading;
         board.ground_spin = self.rotation.landing_spin();
@@ -1210,7 +1210,7 @@ impl Tricks {
             let anim = if unsafe_grab.is_some_and(|a| a.kind == GrabKind::Uber) {
                 0x169
             } else if upside || unsafe_grab.is_some() {
-                crash::landing_anim(&axes, n, board.speed(), crash::random(board.pos))
+                crash::landing_anim(&axes, n, board.speed(), rand)
             } else if pitch > 0.0 {
                 0x15C
             } else {
@@ -1485,7 +1485,7 @@ impl Tricks {
     /// the rider's frame as drawn. In the air, a bank the board could land on
     /// doesn't count: the game's board touches down on it before its body
     /// spheres meet it, where the port's one body sphere meets it first.
-    fn wall_crash(&self, board: &Board, events: &Events, into: f32) -> Option<u16> {
+    fn wall_crash(&self, board: &Board, events: &Events, into: f32, rand: &mut crate::rand::Rand) -> Option<u16> {
         if !board.grounded && events.wall_landable {
             return None;
         }
@@ -1497,7 +1497,7 @@ impl Tricks {
             None => Grabbing::No,
         };
         let hit = crash::Hit { normal: events.wall_normal, into, height: events.wall_height };
-        crash::wall_anim(&axes, &hit, board.speed(), !board.grounded, grabbing, crash::random(board.pos))
+        crash::wall_anim(&axes, &hit, board.speed(), !board.grounded, grabbing, rand)
     }
 
     /// Takes meter for a step of boost (`rider_boost`; none at trick level
@@ -1590,6 +1590,7 @@ mod tests {
 
     #[test]
     fn an_uber_grind_holds_while_its_button_does_and_raises_the_level() {
+        let mut rand = crate::rand::Rand::default();
         use crate::rail::{Rail, Rails};
         let h = 100_000.0;
         let mut b = Builder::default();
@@ -1606,7 +1607,7 @@ mod tests {
             let ev = board.step(&Input::default(), &w, &t, DT);
             let held = board.rail.is_some() && k < 150;
             let input = TrickInput { grabs: if held { L1 } else { 0 }, ..TrickInput::default() };
-            if let Some(Landing::Clean(_, name)) = tricks.step(&mut board, &ev, &input, &tt, DT) {
+            if let Some(Landing::Clean(_, name)) = tricks.step(&mut board, &ev, &input, &tt, DT, &mut rand) {
                 names.push(name);
             }
         }
@@ -1624,6 +1625,7 @@ mod tests {
     /// A fully charged ollie on flat ground: `crouch` is held for the second of
     /// charging, then `air(seconds up)` each step until the landing.
     fn jump(tricks: Tricks, crouch: TrickInput, air: impl Fn(f32) -> TrickInput) -> (Landing, Tricks, Board) {
+        let mut rand = crate::rand::Rand::default();
         let (w, t, tt) = (flat(), Tuning::default(), TrickTuning::default());
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
         b.vel = Vec3::X * 1500.0;
@@ -1631,7 +1633,7 @@ mod tests {
         let charge = Input { jump: true, ..Input::default() };
         for _ in 0..60 {
             let ev = b.step(&charge, &w, &t, DT);
-            tricks.step(&mut b, &ev, &crouch, &tt, DT);
+            tricks.step(&mut b, &ev, &crouch, &tt, DT, &mut rand);
         }
         fly(&w, b, tricks, air)
     }
@@ -1645,12 +1647,13 @@ mod tests {
     }
 
     fn fly(w: &crate::collide::CollisionWorld, mut b: Board, mut tricks: Tricks, air: impl Fn(f32) -> TrickInput) -> (Landing, Tricks, Board) {
+        let mut rand = crate::rand::Rand::default();
         let (t, tt) = (Tuning::default(), TrickTuning::default());
         for _ in 0..600 {
             let up = b.air_time;
             let ev = b.step(&Input::default(), w, &t, DT);
             let input = if b.grounded && ev.landed.is_none() { TrickInput::default() } else { air(up + DT) };
-            if let Some(l) = tricks.step(&mut b, &ev, &input, &tt, DT) {
+            if let Some(l) = tricks.step(&mut b, &ev, &input, &tt, DT, &mut rand) {
                 return (l, tricks, b);
             }
         }
@@ -1731,13 +1734,14 @@ mod tests {
 
     #[test]
     fn a_held_grab_lays_its_overlay_over_the_pose() {
+        let mut rand = crate::rand::Rand::default();
         let (w, t, tt) = (flat(), Tuning::default(), TrickTuning::default());
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
         (b.pos.z, b.grounded, b.vel) = (4000.0, false, Vec3::new(1500.0, 0.0, 500.0));
         let mut tricks = Tricks::default();
         let mut step = |tricks: &mut Tricks, grabs: u8| {
             let ev = b.step(&Input::default(), &w, &t, DT);
-            tricks.step(&mut b, &ev, &TrickInput { grabs, ..NONE }, &tt, DT);
+            tricks.step(&mut b, &ev, &TrickInput { grabs, ..NONE }, &tt, DT, &mut rand);
         };
         // Method held a second: its pose reached, the hold loop (clip 178) faded in.
         for _ in 0..60 {

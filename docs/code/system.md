@@ -21,7 +21,7 @@ Four areas of the executable read together (PLAN.md Phase A, 2026-10-06): `0x317
 4. Then a counter: x5 += 1; if it wrapped to 0, x4 += 1; if that wrapped, x3 += 1, then x2, then x1; if x1 wrapped too, x0 += 1.
 5. Return x0.
 
-**The seed** (`rand_seed`, `0x317680`, `(state, s)`): x0 = s + 0xF22D0E56, then each next word adds a constant to the one before: x1 = x0 + 0x96041893, x2 = x1 + 0x3DF3B646, x3 = x2 + 0x40DDE76D, x4 = x3 + 0x97327AE1, x5 = x4 + 0xD1A9FBE7 (64-bit adds in the code, of which only the low words are kept, so plain wrapping u32 adds). **The default state at `0x48D620` is `rand_seed(0)`**: F22D0E56 883126E9 C624DD2F 0702C49C 9E353F7D 6FDF3B64. By this reading its first four draws are 559A51ED, 274EA7F5, E827F7E0, 76B65632 (a test vector for the port, still to be checked against PCSX2 right after boot).
+**The seed** (`rand_seed`, `0x317680`, `(state, s)`): x0 = s + 0xF22D0E56, then each next word adds a constant to the one before: x1 = x0 + 0x96041893, x2 = x1 + 0x3DF3B646, x3 = x2 + 0x40DDE76D, x4 = x3 + 0x97327AE1, x5 = x4 + 0xD1A9FBE7 (64-bit adds in the code, of which only the low words are kept, so plain wrapping u32 adds). **The default state at `0x48D620` is `rand_seed(0)`**: F22D0E56 883126E9 C624DD2F 0702C49C 9E353F7D 6FDF3B64. By this reading its first four draws are 559A51ED, 274EA7F5, E827F7E0, 76B65632 (a test vector for the port, `ssx3_ride::rand`, still to be checked against PCSX2 right after boot).
 
 **The clock seed** (`rand_clock_seed`, `0x3174F0`, called once from `system_init` at `0x31A95C`): `sceCdReadClock` (`0x402110`, its debug strings "Libcdvd call Clock read") fills 8 bytes (status, second, minute, hour, pad, day, month, year, BCD); the seed is word 0 XOR (word 1 << 3).
 

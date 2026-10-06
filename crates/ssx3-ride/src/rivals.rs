@@ -2,6 +2,7 @@
 //! punches and blocks with the shoulder buttons on the snow, the knocks they
 //! give and the wobble or crash that follows.
 
+use crate::rand::Rand;
 use std::f32::consts::{PI, TAU};
 
 use glam::Vec3;
@@ -169,14 +170,14 @@ pub struct Knocked {
 
 /// A knock (`rider_knock`, `0x107E70`): the impulse `p` (cm/s, held within
 /// ±555.6) along `dir`; from 40 the rider wobbles, beyond 600 it crashes.
-/// `rand` stands in for the game's. Returns whether it crashed.
-pub fn knock(board: &mut Board, p: f32, dir: Vec3, by: Option<usize>, rand: u32) -> bool {
+/// `rand` is the game's generator ([`crate::rand`]). Returns whether it crashed.
+pub fn knock(board: &mut Board, p: f32, dir: Vec3, by: Option<usize>, rand: &mut Rand) -> bool {
     knock_took(board, p, dir, by, rand).unwrap_or(false)
 }
 
 /// [`knock`], telling apart a knock that took (`Some`, whether it crashed)
 /// from one too soft to count.
-fn knock_took(board: &mut Board, p: f32, dir: Vec3, by: Option<usize>, rand: u32) -> Option<bool> {
+fn knock_took(board: &mut Board, p: f32, dir: Vec3, by: Option<usize>, rand: &mut Rand) -> Option<bool> {
     let mut size = p.abs();
     let push = dir * p.clamp(-555.556, 555.556);
     if board.grounded {
@@ -207,7 +208,7 @@ fn knock_took(board: &mut Board, p: f32, dir: Vec3, by: Option<usize>, rand: u32
 /// The wobble (`rider_bump`, `0x108388`), only on the snow or a rail: by
 /// where the knock came from; from the side, slow into it but riding fast
 /// off a rail, a stumble that kicks the ground spin.
-fn bump(board: &mut Board, n: Vec3, into: f32, rand: u32) {
+fn bump(board: &mut Board, n: Vec3, into: f32, rand: &mut Rand) {
     if !board.grounded || board.press != 0 {
         return;
     }
@@ -222,7 +223,8 @@ fn bump(board: &mut Board, n: Vec3, into: f32, rand: u32) {
         if into < 1111.11 && board.speed() > 1388.89 && board.rail.is_none() {
             let spin = board.ground_spin;
             if spin.abs() < TAU {
-                let k = if spin < 0.0 { -((rand % 3) as f32) } else if spin > 0.0 { (rand % 3) as f32 } else { (rand % 5) as f32 - 2.0 };
+                let r = rand.draw();
+                let k = if spin < 0.0 { -((r % 3) as f32) } else if spin > 0.0 { (r % 3) as f32 } else { (r % 5) as f32 - 2.0 };
                 board.ground_spin = spin + k * PI;
             }
             if s < 0.0 { 0x3A } else { 0x3C }
@@ -253,7 +255,7 @@ const BODY_HEIGHT: f32 = 90.0;
 const BODY_RADIUS: f32 = 35.0;
 
 /// Returns the knocks that took.
-pub fn contact(p: Pair, rand: u32) -> Vec<Knocked> {
+pub fn contact(p: Pair, rand: &mut Rand) -> Vec<Knocked> {
     let Pair { a, b, ia, ib, cool } = p;
     let mut knocks = Vec::new();
     for c in cool.iter_mut() {
@@ -274,17 +276,17 @@ pub fn contact(p: Pair, rand: u32) -> Vec<Knocked> {
             if let Some(crashed) = knock_took(a, mb * k, n, Some(ib), rand) {
                 knocks.push(Knocked { rider: ia, by: ib, punch: false, crashed });
             }
-            if let Some(crashed) = knock_took(b, -ma * k, n, Some(ia), rand.rotate_left(7)) {
+            if let Some(crashed) = knock_took(b, -ma * k, n, Some(ia), rand) {
                 knocks.push(Knocked { rider: ib, by: ia, punch: false, crashed });
             }
             cool[0] = 3;
         }
     }
     let [_, ref mut cab, ref mut cba] = *cool;
-    if let Some(crashed) = punch(a, b, ia, cab, rand.rotate_left(13)) {
+    if let Some(crashed) = punch(a, b, ia, cab, rand) {
         knocks.push(Knocked { rider: ib, by: ia, punch: true, crashed });
     }
-    if let Some(crashed) = punch(b, a, ib, cba, rand.rotate_left(17)) {
+    if let Some(crashed) = punch(b, a, ib, cba, rand) {
         knocks.push(Knocked { rider: ia, by: ib, punch: true, crashed });
     }
     knocks
@@ -294,7 +296,7 @@ pub fn contact(p: Pair, rand: u32) -> Vec<Knocked> {
 /// rider 150 cm or nearer on the punch's side, not blocking, a knock of
 /// (1 + 3 × the stat) × (power + 0.5) × 600 toward it (half the attacker's
 /// travel when moving).
-fn punch(attacker: &Board, victim: &mut Board, i_att: usize, cool: &mut u32, rand: u32) -> Option<bool> {
+fn punch(attacker: &Board, victim: &mut Board, i_att: usize, cool: &mut u32, rand: &mut Rand) -> Option<bool> {
     let f = attacker.fight.filter(|f| f.hitting())?;
     if *cool > 0 || victim.fight.is_some_and(|f| f.blocking()) {
         return None;
@@ -359,10 +361,10 @@ mod tests {
         };
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
         b.vel = Vec3::X * 1000.0;
-        assert!(!knock(&mut b, 300.0, Vec3::Y, Some(1), 0));
+        assert!(!knock(&mut b, 300.0, Vec3::Y, Some(1), &mut Rand::default()));
         assert!(b.wobble.is_some() && b.crash.is_none());
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
-        assert!(knock(&mut b, 900.0, Vec3::Y, Some(1), 0));
+        assert!(knock(&mut b, 900.0, Vec3::Y, Some(1), &mut Rand::default()));
         assert!(b.crash.is_some() && b.hit_by == Some(1));
     }
 }

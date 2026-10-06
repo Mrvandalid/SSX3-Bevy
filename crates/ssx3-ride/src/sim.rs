@@ -183,10 +183,12 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
     let mut reset_at = 0.0;
     // A reset the scripts asked for this step.
     let mut script_reset = false;
+    // The game's random numbers ([`crate::rand`]).
+    let mut rand = crate::rand::Rand::default();
     let (mut anim, mut tricks) = (crate::anim::Anim::default(), crate::trick::Tricks::default());
     while r.time < max_time {
         pilot.input(&board);
-        let (mut input, _) = brain.input(&ai, &board);
+        let (mut input, _) = brain.input(&ai, &board, &mut rand);
         if board.gate.is_some() {
             input.tuck = 1.0;
         }
@@ -201,7 +203,7 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
         // own up against the ground's normal.
         if ev.landed.is_some() && board.crash.is_none() && board.up.dot(board.normal) < 0.0 {
             let axes = crate::crash::Axes::drawn(board.heading, board.up, 0.0, 0.0);
-            board.start_crash(crate::crash::landing_anim(&axes, board.normal, board.speed(), crate::crash::random(board.pos)));
+            board.start_crash(crate::crash::landing_anim(&axes, board.normal, board.speed(), &mut rand));
         }
         if let Some(s) = scripts.as_deref_mut() {
             if board.reset.is_none()

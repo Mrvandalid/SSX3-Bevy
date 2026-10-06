@@ -114,6 +114,9 @@ pub struct Ride {
     /// The game's AI drives your rider while on (T, `--auto`).
     auto: bool,
     pilot: Option<Brain>,
+    /// The autopilot's own random numbers: it isn't the game's, so it
+    /// doesn't draw from the race's generator.
+    pilot_rand: ssx3_ride::rand::Rand,
     log: Option<std::io::BufWriter<std::fs::File>>,
     /// The game's camera on you (`ssx3_ride::camera`), stepped with the
     /// race: its view and look-at one step ago and now (game space), the
@@ -269,6 +272,7 @@ pub fn setup(
         location,
         auto: args.auto,
         pilot,
+        pilot_rand: ssx3_ride::rand::Rand::default(),
         log,
         camera: None,
         triggers: w.camera_triggers.iter().find(|(l, _)| *l == location).map(|(_, t)| camera::Triggers::new(t, 2)).filter(|t| !t.is_empty()),
@@ -424,7 +428,7 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, scripts: Option<ResMut
     let (input, tricks) = match ride.pilot.as_mut() {
         Some(p) => {
             let you = &ride.race.racers[0];
-            let (mut input, tricks) = p.input(&ride.race.course.ai, &you.board);
+            let (mut input, tricks) = p.input(&ride.race.course.ai, &you.board, &mut ride.pilot_rand);
             // Like the AI, the autopilot doesn't tap the recover button, and
             // balances on a rail by its tilt.
             input.jump &= you.board.crash.is_none();
@@ -434,7 +438,7 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, scripts: Option<ResMut
             if you.board.gate.is_some() {
                 input.tuck = 1.0;
             }
-            (input, if you.board.grounded { tricks } else { ssx3_ride::race::ai_air(p, &you.board, &you.tricks) })
+            (input, if you.board.grounded { tricks } else { ssx3_ride::race::ai_air(p, &you.board, &you.tricks, &mut ride.pilot_rand) })
         }
         None => (input.0, input.1),
     };

@@ -141,7 +141,6 @@ pub struct Brain {
     /// The spin and flip prepared for the jump just taken.
     prepared: (f32, f32),
     frame: u32,
-    rng: u32,
     /// The strategy, the rival (`+0xE70`) and whether it's a revenge, the
     /// frame of its last punch (`Rider+0xF4`), and a block's time left
     /// (`+0xF30`).
@@ -209,7 +208,6 @@ impl Brain {
             jump: None,
             prepared: (0.0, 0.0),
             frame: 0,
-            rng: seed.wrapping_mul(2_654_435_761) | 1,
             strategy: Strategy::Cruise,
             rival: None,
             last_punch: None,
@@ -243,13 +241,6 @@ impl Brain {
         if !paths.is_empty() {
             self.choose(paths, board, None);
         }
-    }
-
-    fn random_bit(&mut self) -> bool {
-        self.rng ^= self.rng << 13;
-        self.rng ^= self.rng >> 17;
-        self.rng ^= self.rng << 5;
-        self.rng & 1 == 1
     }
 
     /// Projects onto the path near the last place.
@@ -348,10 +339,10 @@ impl Brain {
     /// Off a lip without a jump event (`ai_fall`, `0x10B590`, state 4): no
     /// plan; a spin (either way) with more than 1 s of air, a flip with more
     /// than 3 s.
-    pub fn fall(&mut self, left: f32) {
+    pub fn fall(&mut self, left: f32, rand: &mut crate::rand::Rand) {
         (self.grab, self.sloppy, self.first, self.hold) = (None, false, true, false);
-        let spin = if left > 1.0 { if self.random_bit() { -1.0 } else { 1.0 } } else { 0.0 };
-        let flip = if left > 3.0 { if self.random_bit() { -1.0 } else { 1.0 } } else { 0.0 };
+        let spin = if left > 1.0 { if rand.draw() & 1 == 1 { -1.0 } else { 1.0 } } else { 0.0 };
+        let flip = if left > 3.0 { if rand.draw() & 1 == 1 { -1.0 } else { 1.0 } } else { 0.0 };
         self.prepared = (spin, flip);
     }
 
@@ -361,7 +352,7 @@ impl Brain {
     /// slack (`ai_choose_grab`) and lets go early enough for the anim to be
     /// safe at the landing, or after 2 s; a sloppy one grabs at random,
     /// tweaked half the time, and holds on.
-    pub fn air_tricks(&mut self, tricks: &Tricks, board: &Board, left: f32) -> TrickInput {
+    pub fn air_tricks(&mut self, tricks: &Tricks, board: &Board, left: f32, rand: &mut crate::rand::Rand) -> TrickInput {
         let (spin, flip) = self.air(&tricks.rotation, left);
         if !self.sloppy {
             if self.slack <= 0.0 {
@@ -372,7 +363,7 @@ impl Brain {
             } else {
                 let mut chose = false;
                 if self.grab.is_none() && left > 0.5 && left < self.slack && !tricks.anim.is_some_and(|a| a.kind == GrabKind::Uber) {
-                    self.grab = self.choose_grab(left, tricks, board);
+                    self.grab = self.choose_grab(left, tricks, board, rand);
                     chose = true;
                 }
                 if !chose {
@@ -384,8 +375,8 @@ impl Brain {
                 }
             }
         } else if self.prepared.1 == 0.0 && self.grab.is_none() {
-            self.grab = Some((self.random() % 15) as usize);
-            if self.random_bit() {
+            self.grab = Some((rand.draw() % 15) as usize);
+            if rand.draw() & 1 == 1 {
                 self.tweak = true;
             }
         }
@@ -397,12 +388,12 @@ impl Brain {
     /// trick skill says), else a tweak (trick skill × 70 + 30 in 100), else a
     /// plain grab (× 40 + 60): the least chosen tweak or Uber whose anim is
     /// safe again in time, or a grab at random if its start is.
-    fn choose_grab(&mut self, left: f32, tricks: &Tricks, board: &Board) -> Option<usize> {
+    fn choose_grab(&mut self, left: f32, tricks: &Tricks, board: &Board, rand: &mut crate::rand::Rand) -> Option<usize> {
         if (self.hold && left < 1.0) || left <= 0.75 || left == 100.0 {
             return None;
         }
         let (character, level, timer) = (board.character, tricks.level, tricks.level_timer > 0.0);
-        let roll = |b: &mut Self, chance: f32| ((b.random() % 100) as f32) < chance;
+        let roll = |rand: &mut crate::rand::Rand, chance: f32| ((rand.draw() % 100) as f32) < chance;
         let pick = |b: &mut Self, kind: GrabKind, slot: usize, from: usize| -> Option<usize> {
             b.chosen_at = left;
             let mut best: Option<(usize, u32)> = None;
@@ -420,21 +411,21 @@ impl Brain {
             b.used[slot][i] += 1;
             Some(i)
         };
-        if timer && roll(self, self.trick_skill * 100.0)
+        if timer && roll(rand, self.trick_skill * 100.0)
             && let Some(i) = pick(self, GrabKind::Uber, 2, 0)
         {
             (self.uber, self.tweak) = (true, false);
             return Some(i);
         }
-        if roll(self, self.trick_skill * 70.0 + 30.0)
+        if roll(rand, self.trick_skill * 70.0 + 30.0)
             && let Some(i) = pick(self, GrabKind::Tweak, 1, 1)
         {
             (self.uber, self.tweak) = (false, true);
             return Some(i);
         }
-        if roll(self, self.trick_skill * 40.0 + 60.0) {
+        if roll(rand, self.trick_skill * 40.0 + 60.0) {
             self.chosen_at = left;
-            let i = (self.random() % 15) as usize;
+            let i = (rand.draw() % 15) as usize;
             let (m1, m2) = grab_markers(i, GrabKind::Start, character, level)?;
             if m2 <= left {
                 (self.uber, self.tweak, self.release, self.slack) = (false, false, m2 - m1, left - m2);
@@ -443,12 +434,6 @@ impl Brain {
             }
         }
         None
-    }
-
-    /// The AI's controls for this step (`0x10A768`, by the rider's state).
-    fn random(&mut self) -> u32 {
-        self.random_bit();
-        self.rng
     }
 
     /// `ai_rival` (`0x10BD10`): the rival kept within 1,050 cm while within
@@ -488,7 +473,7 @@ impl Brain {
     /// it, and 2 s since its last punch: a punch its way (L1 left, R1 right).
     /// `ai_block` (`0x10DA10`): the player punching within 200 cm, a block
     /// for 2 s a quarter of the time.
-    fn fight(&mut self, board: &Board, around: &Around, tricks: &mut TrickInput) {
+    fn fight(&mut self, board: &Board, around: &Around, tricks: &mut TrickInput, rand: &mut crate::rand::Rand) {
         let heading = bearing(board.heading);
         let others = || around.riders.iter().enumerate().filter_map(|(i, r)| r.filter(|_| i != around.me)).filter(|r| r.pos.distance(board.pos) < 200.0);
         if self.frame.is_multiple_of(6) && around.aggressive && self.last_punch.is_none_or(|f| self.frame.wrapping_sub(f) > 120) {
@@ -504,7 +489,7 @@ impl Brain {
         if self.block.0 > 0.0 {
             self.block.0 -= 1.0 / 60.0;
         } else if self.frame.is_multiple_of(6) && others().any(|r| r.player && r.punching) {
-            self.block = (2.0, self.random() % 100 < 25);
+            self.block = (2.0, rand.draw() % 100 < 25);
         } else {
             return;
         }
@@ -513,11 +498,11 @@ impl Brain {
         }
     }
 
-    pub fn input(&mut self, paths: &[AiPath], board: &Board) -> (Input, TrickInput) {
-        self.input_around(paths, board, &Around::alone())
+    pub fn input(&mut self, paths: &[AiPath], board: &Board, rand: &mut crate::rand::Rand) -> (Input, TrickInput) {
+        self.input_around(paths, board, &Around::alone(), rand)
     }
 
-    pub fn input_around(&mut self, paths: &[AiPath], board: &Board, around: &Around) -> (Input, TrickInput) {
+    pub fn input_around(&mut self, paths: &[AiPath], board: &Board, around: &Around, rand: &mut crate::rand::Rand) -> (Input, TrickInput) {
         self.frame = self.frame.wrapping_add(1);
         let mut input = Input::default();
         let mut tricks = TrickInput::default();
@@ -573,14 +558,14 @@ impl Brain {
                 let j = self.jump.take();
                 self.prepared = j.map_or((0.0, 0.0), |j| (j.spin, j.flip));
                 self.hold = j.is_some_and(|j| j.hold_to_end);
-                self.sloppy = (self.random() % 100) as f32 >= self.trick_skill * 100.0;
+                self.sloppy = (rand.draw() % 100) as f32 >= self.trick_skill * 100.0;
                 (self.grab, self.first) = (None, false);
             }
             return (input, tricks);
         }
         input.steer = Self::steer(board, aim);
         if board.crash.is_none() && board.rail.is_none() {
-            self.fight(board, around, &mut tricks);
+            self.fight(board, around, &mut tricks, rand);
         }
         self.find_rival(board, around);
         let path = &paths[self.path];
@@ -594,8 +579,8 @@ impl Brain {
                 if e.start <= self.s && self.lateral < 10_000.0 && input.steer.abs() < 1.0 {
                     if !j.planned {
                         let (spin, flip) = (e.value >> 1 & 1 == 1, e.value & 1 == 1);
-                        j.spin = if spin { if self.random_bit() { -1.0 } else { 1.0 } } else { 0.0 };
-                        j.flip = if flip { if self.random_bit() { -1.0 } else { 1.0 } } else { 0.0 };
+                        j.spin = if spin { if rand.draw() & 1 == 1 { -1.0 } else { 1.0 } } else { 0.0 };
+                        j.flip = if flip { if rand.draw() & 1 == 1 { -1.0 } else { 1.0 } } else { 0.0 };
                         j.hold_to_end = e.value >> 3 & 1 == 1;
                         j.planned = true;
                     }

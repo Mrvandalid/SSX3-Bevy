@@ -15,6 +15,7 @@ pub mod line;
 pub mod pose;
 pub mod press;
 pub mod race;
+pub mod rand;
 pub mod rail;
 pub mod reaction;
 pub mod rivals;
