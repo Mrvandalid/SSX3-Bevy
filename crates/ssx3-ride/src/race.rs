@@ -429,7 +429,8 @@ impl Race {
             let port = autopilot || !matches!(r.control, Control::Player);
             r.slow = if b.speed() < 150.0 && r.finished.is_none() { r.slow + DT } else { 0.0 };
             r.lost = if b.pos.distance(self.course.line.at(r.progress)) > 4000.0 { r.lost + DT } else { 0.0 };
-            let touched = world.touches(b.pos + b.normal * 90.0, 50.0, RESET);
+            // A reset hull, or ground whose patch flags have bit 1 (kind 1).
+            let touched = world.touches(b.pos + b.normal * 90.0, 50.0, RESET) || events.reset_ground;
             // Its touch fires the part's event 2 (`rider_step_touch_and_tick`).
             if let Some((src, c)) = touch {
                 ev.touches.push((k, src, crate::scripted::touch_record(b, &c)));

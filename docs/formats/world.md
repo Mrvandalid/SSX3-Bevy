@@ -56,7 +56,7 @@ One 432-byte block per patch (SSX-Library describes 436 bytes; from 0x150 on, ev
 
 | Offset | Content |
 |---|---|
-| 0x000 | 4 × u32. Word 0 takes one value per location; word 1 is the same in every patch; word 2's low half is probably the **surface type** (13 values seen: 0, 2, 3 and 13 are mostly the main snow texture; 7 and 18 are steep, mean normal Z 0.2, with tree-line backdrop textures; 8 is near vertical, mean normal Z −0.06) and its high half flags (1, 3, 9 or 0xB; the game reads them at the patch's `+0x0A`, the record being used in place: bit 3 lets the air turn the rider toward a landing on the patch, `docs/code/physics.md` step 4); word 3 is unknown. Meanings unconfirmed; survey with `ssx3-extract world-patches` |
+| 0x000 | 4 × u32. Word 0 takes one value per location; word 1 is the same in every patch; word 2's low half is probably the **surface type** (13 values seen: 0, 2, 3 and 13 are mostly the main snow texture; 7 and 18 are steep, mean normal Z 0.2, with tree-line backdrop textures; 8 is near vertical, mean normal Z −0.06) and its high half flags (1, 3, 9 or 0xB; the game reads them at the patch's `+0x0A`, the record being used in place: bit 1 sends a rider on it back to its path, riding or landing; bit 3 lets the air turn the rider toward a landing on the patch, `docs/code/physics.md` step 4; seen 1 × 1,513, 3 × 1,017, 8 × 35, 9 × 24,626, 10 × 37, 11 × 3,220, 17, 25 × 18, 41 × 177); word 3 is unknown. Meanings unconfirmed; survey with `ssx3-extract world-patches` |
 | 0x010 | lightmap rectangle `[x, y, w, h]` in UV units |
 | 0x020 | texture UVs at the four corners (4 × 2 floats) |
 | 0x040 | 16 coefficients as `(x, y, z, 1)`, **highest power first**: slot `k` holds coefficient `15 − k` |

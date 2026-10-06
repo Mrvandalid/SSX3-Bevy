@@ -134,6 +134,10 @@ pub struct Events {
     /// On the snow on surface 0x12 (the ground post-step, `0x13F178`): a
     /// crash, anim 0x168.
     pub surface_crash: bool,
+    /// On ground whose patch flags have bit 1 (the ground post-step, the
+    /// touchdown, the tumble on the ground: `rider_reset_to_path(…, 1)`):
+    /// back to the path, as a reset hull sends it.
+    pub reset_ground: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -182,6 +186,11 @@ pub struct Board {
     pub trick_boost: f32,
     /// The surface type under the board (see [`crate::collide::Tri::surface`]).
     pub surface: u16,
+    /// The ground patch's flags (`Rider+0x2D4`, the patch's `+0x0A`, which
+    /// the ground probe, the touchdown and the tumble's probe copy; left as
+    /// they were on anything but a patch): bit 1 sends the rider back to its
+    /// path ([`Events::reset_ground`]).
+    pub ground_flags: u16,
     /// The rail being ground, if any; the board counts as grounded on it.
     pub rail: Option<Grind>,
     /// The rail balance (`Rider+0x22C`, −1 to 1): the stick on a rail.
@@ -648,6 +657,7 @@ impl Board {
             speed_boost: 0.0,
             trick_boost: 0.0,
             surface: 0,
+            ground_flags: 0,
             rail: None,
             goofy: false,
             switch: false,
@@ -1265,6 +1275,11 @@ impl Board {
                     let d = (target - hit.point).dot(m);
                     self.normal = m;
                     self.surface = world.tris[hit.tri as usize].surface;
+                    let flags = world.patch_flags(hit.tri);
+                    if flags != 0xFFFF {
+                        self.ground_flags = flags;
+                    }
+                    ev.reset_ground = self.ground_flags & 2 != 0;
                     if d < -depth {
                         self.vel -= m * self.vel.dot(m).min(0.0);
                         self.pos -= m * (d + depth);
@@ -1510,6 +1525,7 @@ impl Board {
                     ev.launched = true;
                 } else {
                     ev.surface_crash = self.surface == 0x12;
+                    ev.reset_ground = self.ground_flags & 2 != 0;
                     self.align_up();
                     // Riding on to a rail.
                     self.catch_rail(world, &mut ev);
@@ -1653,6 +1669,10 @@ impl Board {
         self.height = h;
         self.normal = hit.outward;
         self.surface = surface;
+        let flags = world.patch_flags(hit.tri);
+        if flags != 0xFFFF {
+            self.ground_flags = flags;
+        }
         if !surface::is_powder(surface) && surface != 13 {
             let speed = self.vel.length();
             let mut lost = hit.outward * (-0.4 * self.vel.dot(hit.outward));
@@ -1682,8 +1702,8 @@ impl Board {
     /// surface takes away its share of the speed into the ground and caps
     /// what's left (powder); none is given back along the slope. No slope is
     /// too steep. Without the anims the root stands in for the bone and is
-    /// put on the surface. (The surfaces' reset flag and the hit object's
-    /// flag 2, a reset here, aren't in the port's collision.)
+    /// put on the surface. On a patch with flag bit 1 it's a reset instead
+    /// (the surfaces' own reset float 17 is never set in a race).
     fn land(&mut self, world: &CollisionWorld, ev: &mut Events) {
         let (up, at) = match self.bone {
             Some(b) => {
@@ -1717,6 +1737,14 @@ impl Board {
         let n = hit.outward;
         let into = self.vel.dot(n);
         if into >= 0.0 {
+            return;
+        }
+        // On a patch whose flags have bit 1 it's no landing but a fall back
+        // to the path (`rider_reset_to_path(…, 1)`).
+        let flags = world.patch_flags(hit.tri);
+        if flags != 0xFFFF && flags & 2 != 0 {
+            self.ground_flags = flags;
+            ev.reset_ground = true;
             return;
         }
         self.surface = world.tris[hit.tri as usize].surface;
