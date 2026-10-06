@@ -57,6 +57,9 @@ struct Row {
     height: f32,
     /// The posed board root in the world, when the trace has it.
     board: Option<Vec3>,
+    /// The heading along the rider's AI path (`+0x4CC`, rad), when the
+    /// trace has it.
+    aim: Option<f32>,
     mode: u32,
     state: u32,
     /// The race's state (4 the countdown, 5 the race) and its countdown
@@ -107,6 +110,7 @@ fn parse(text: &str) -> Result<Vec<Row>, Box<dyn std::error::Error>> {
             brake: num("brake0").unwrap_or(0.0),
             height: num("height0").unwrap_or(0.0),
             board: v3("board").ok(),
+            aim: num("aim0").ok(),
             mode: int("mode")?,
             state: int("state")?,
             race: match (int("race"), num("countdown")) {
@@ -208,7 +212,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut out = match &csv {
         Some(p) => {
             let mut f = std::io::BufWriter::new(std::fs::File::create(p)?);
-            writeln!(f, "tick,game_x,game_y,game_z,port_x,port_y,port_z,game_vx,game_vy,game_vz,port_vx,port_vy,port_vz,game_mode,port_mode,game_state,game_lean,port_lean,game_crouch,port_crouch,game_brake,port_brake,game_height,port_height,board_apart")?;
+            writeln!(f, "tick,game_x,game_y,game_z,port_x,port_y,port_z,game_vx,game_vy,game_vz,port_vx,port_vy,port_vz,game_mode,port_mode,game_state,game_lean,port_lean,game_crouch,port_crouch,game_brake,port_brake,game_height,port_height,board_apart,game_aim,port_aim")?;
             Some(f)
         }
         None => None,
@@ -268,7 +272,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(f) = &mut out {
             writeln!(
                 f,
-                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                 row.tick,
                 row.pos.x,
                 row.pos.y,
@@ -294,7 +298,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 row.height,
                 b.height,
                 // How far the port's posed board root is from the game's.
-                row.board.zip(b.posed_board_root()).map_or(f32::NAN, |(g, q)| g.distance(q))
+                row.board.zip(b.posed_board_root()).map_or(f32::NAN, |(g, q)| g.distance(q)),
+                row.aim.unwrap_or(f32::NAN),
+                b.line_dir.map_or(f32::NAN, |d| d.y.atan2(d.x))
             )?;
         }
         if row.torn || lead(row) != offset {
