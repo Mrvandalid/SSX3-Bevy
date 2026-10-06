@@ -304,6 +304,9 @@ pub struct Board {
     /// The human player's: its body takes the deepest contact, an AI's the
     /// shallowest (`0x32F388`).
     pub human: bool,
+    /// The size an outfit gives the rider (`rider_size` by the slot's
+    /// outfit kind: 1.0 for kind 13, …), for a rider not in its own.
+    pub outfit_size: Option<f32>,
     /// The last wall's normal (`Rider+0x3E0`, fading by 0.98 a tick) and
     /// the wall count (`+0x3F0`, by 0.956): each wall hit adds
     /// 1 − max(0, n · the last normal), and past 4.5 the rider goes back to
@@ -623,9 +626,12 @@ pub struct Grind {
     pub from_air: bool,
 }
 
-/// The models' scale (`docs/formats/rider.md` §6): the spring's lengths are
-/// the surface's × it.
-pub const MODEL_SCALE: f32 = 0.85;
+/// Each character's size in hundredths (the character table `charDB.dbl`'s
+/// `+0x48`), Moby to Viggo: the model's scale (`+0x140`, `rider_size`
+/// `0x14EFA8`) is it × 0.01, for the AI riders as for the player (trace 6's
+/// six riders all held their character's). It scales the pose, the
+/// spring's lengths and the lean's shift.
+pub const SIZES: [u8; 10] = [94, 80, 83, 85, 85, 70, 96, 100, 92, 89];
 
 /// The catch anims' length (anims 0x44–0x46, 26 frames), after which the
 /// grind anims play.
@@ -725,6 +731,7 @@ impl Board {
             body: None,
             hips: None,
             human: false,
+            outfit_size: None,
             last_wall: Vec3::ZERO,
             wall_count: 0.0,
             object_count: 0.0,
@@ -976,7 +983,8 @@ impl Board {
     /// the speed lost by the steps since leaving it ([`Board::step`]).
     fn ground_enter(&mut self) {
         let su = surface::surface(self.surface);
-        self.spring = [MODEL_SCALE * su.spring[0], MODEL_SCALE * su.spring[1]];
+        let size = self.size();
+        self.spring = [size * su.spring[0], size * su.spring[1]];
         self.vel *= ground_return_factor(self.ticks - self.left_ground);
     }
 
@@ -1539,8 +1547,9 @@ impl Board {
             // P[7] (above the ground only while rising): above it a weak pull
             // (h × P[0] / 30), pressed in up to the first length P[0] × −h /
             // it, deeper rising to 3 × P[0] at the second (held there).
-            self.spring[0] = crate::lean::approach(self.spring[0], MODEL_SCALE * su.spring[0], 100.0 * dt);
-            self.spring[1] = crate::lean::approach(self.spring[1], MODEL_SCALE * su.spring[1], 100.0 * dt);
+            let size = self.size();
+            self.spring[0] = crate::lean::approach(self.spring[0], size * su.spring[0], 100.0 * dt);
+            self.spring[1] = crate::lean::approach(self.spring[1], size * su.spring[1], 100.0 * dt);
             let (l1, l2) = (self.spring[0], self.spring[1]);
             let h = self.height;
             let vn = v0.dot(n);
@@ -1821,7 +1830,7 @@ impl Board {
     fn probe(&mut self, world: &CollisionWorld, target: Vec3) -> bool {
         let n = self.normal;
         let side = n.cross(self.heading);
-        let at = target + side * (45.0 * MODEL_SCALE * self.lean.value);
+        let at = target + side * (45.0 * self.size() * self.lean.value);
         self.pos = target;
         // From 200 above to 100 below: those within 73° of the old normal
         // first, then the one nearest 50 above.
@@ -1946,6 +1955,12 @@ impl Board {
         ev.landed = Some(-into);
     }
 
+    /// The model's size (`+0x140`, `rider_size` `0x14EFA8`): an outfit's,
+    /// else its character's ([`SIZES`] × 0.01 in the EE's arithmetic).
+    pub fn size(&self) -> f32 {
+        self.outfit_size.unwrap_or_else(|| crate::fpu::mul(f32::from(SIZES.get(self.character).copied().unwrap_or(85)), 0.01))
+    }
+
     /// Where the last pose put the board root in the world, if posed.
     pub fn posed_board_root(&self) -> Option<Vec3> {
         self.bone_at.map(|(at, _)| at)
@@ -2008,7 +2023,7 @@ impl Board {
         self.bone = bone;
         self.bone_at = bone.map(|b| {
             let a = crate::crash::Axes::drawn(self.heading, self.normal, self.drawn[0], self.drawn[1], self.drawn_share);
-            let shift = self.normal.cross(self.heading) * (45.0 * MODEL_SCALE * self.lean.value);
+            let shift = self.normal.cross(self.heading) * (45.0 * self.size() * self.lean.value);
             // The drawn rotation turns the frame about the hips (the model
             // turned round with the stance flag).
             let r = crate::crash::Axes::drawn(self.heading, self.normal, 0.0, 0.0, 0.0);
@@ -2468,7 +2483,7 @@ impl Board {
             // up (in the air) or the ground's normal (riding) left out.
             let reference = if self.grounded { self.normal } else { self.up };
             let spheres: [(Vec3, f32); crate::pose::COLLIDING] = std::array::from_fn(|k| (target + body[k], crate::pose::SPHERES[k].1));
-            let bound = (spheres[0].0, crate::pose::BOUND * MODEL_SCALE);
+            let bound = (spheres[0].0, crate::pose::BOUND * self.size());
             if let Some(c) = world.body_contact(&spheres, bound, reference, self.human) {
                 // Riding, a wall leaning over is taken square to the ground;
                 // pushed out by 1.1 × the depth, the speed into it replaced

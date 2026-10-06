@@ -61,6 +61,8 @@ struct Other {
     style: u32,
     stance: u32,
     index: u32,
+    /// The model's size (`[rider+0x780]+0x140`), when the trace has it.
+    size: Option<f32>,
 }
 
 /// A tick of the trace.
@@ -102,8 +104,9 @@ struct Row {
     /// The step the board last left the ground (the machine's `+0x14`).
     left: Option<i32>,
     rand: [u32; 6],
-    /// The player's style mask, when the trace has it.
+    /// The player's style mask and model size, when the trace has them.
     style: Option<u32>,
+    size: Option<f32>,
     /// The other riders, by their slot in the race.
     others: Vec<Other>,
 }
@@ -189,6 +192,7 @@ fn parse(text: &str) -> Result<Vec<Row>, Box<dyn std::error::Error>> {
             left: f.get(col("left").unwrap_or(usize::MAX)).and_then(|v| v.parse().ok()),
             rand,
             style: int("style0").ok(),
+            size: num("size0").ok(),
             others: slots
                 .iter()
                 .map(|k| -> Result<Other, Box<dyn std::error::Error>> {
@@ -213,6 +217,7 @@ fn parse(text: &str) -> Result<Vec<Row>, Box<dyn std::error::Error>> {
                         style: int(&n("style0"))?,
                         stance: int(&n("stance0"))?,
                         index: int(&n("index0"))?,
+                        size: num(&n("size0")).ok(),
                     })
                 })
                 .collect::<Result<_, _>>()?,
@@ -222,12 +227,13 @@ fn parse(text: &str) -> Result<Vec<Row>, Box<dyn std::error::Error>> {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let usage = "usage: ride-trace <bam.ssb> <location> <trace.csv> [--from TICK] [--ticks N] [--rider zoe] [--csv out.csv] [--left STEP] [--resync] [--alone] [--chop]";
+    let usage = "usage: ride-trace <bam.ssb> <location> <trace.csv> [--from TICK] [--ticks N] [--rider zoe] [--csv out.csv] [--left STEP] [--resync] [--alone] [--chop] [--size K=SIZE]...";
     let mut args = std::env::args().skip(1);
     let ssb = PathBuf::from(args.next().ok_or(usage)?);
     let location: u8 = args.next().ok_or(usage)?.parse()?;
     let trace = PathBuf::from(args.next().ok_or(usage)?);
     let (mut from, mut ticks, mut rider, mut csv, mut left, mut resync, mut alone) = (None, usize::MAX, "zoe".to_string(), None, None, false, false);
+    let mut sizes: Vec<(usize, f32)> = Vec::new();
     while let Some(flag) = args.next() {
         if flag == "--resync" || flag == "--alone" {
             *(if flag == "--resync" { &mut resync } else { &mut alone }) = true;
@@ -244,6 +250,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "--rider" => rider = value,
             "--csv" => csv = Some(PathBuf::from(value)),
             "--left" => left = Some(value.parse::<i32>()?),
+            "--size" => {
+                let (k, v) = value.split_once('=').ok_or(usage)?;
+                sizes.push((k.parse()?, v.parse()?));
+            }
             _ => return Err(usage.into()),
         }
     }
@@ -290,15 +300,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         b.character = character.unwrap_or(0);
         b.goofy = ssx3_ride::board::goofy(["moby", "kaori", "arielle", "mac", "zoe", "grommet", "elise", "rocco", "psymon", "deiter"][b.character]);
         seat(b, &s.seen(), s.tick, left.or(s.left));
+        b.outfit_size = s.size;
     }
     for (k, o) in s.others.iter().take(others).enumerate() {
         let r = &mut race.racers[k + 1];
         r.board.character = character_of(o.style).unwrap_or(0);
         r.board.goofy = o.stance != 0;
         seat(&mut r.board, &o.seen, s.tick, o.seen.left);
+        r.board.outfit_size = o.size;
         // The brain picks its path from where the rider now is, its grid
         // slot the race's index.
         r.control = ssx3_ride::race::Control::Ai(Box::new(ssx3_ride::ai::Brain::new(&race.course.ai, &r.board, o.index)));
+    }
+    // Sizes the trace doesn't hold (`--size`: a rider in an outfit).
+    for &(k, v) in &sizes {
+        if let Some(r) = race.racers.get_mut(k) {
+            r.board.outfit_size = Some(v);
+        }
     }
     let at_gate = s.state == 6;
     // At the gate the race's clock follows the game's ticks: the riders'

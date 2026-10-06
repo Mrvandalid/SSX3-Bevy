@@ -41,7 +41,7 @@ pub fn spheres(board: &Board, t: &Tuning) -> (Vec<(Vec3, f32)>, (Vec3, f32)) {
     match board.body {
         Some(body) => {
             let spheres: Vec<_> = body.iter().zip(crate::pose::SPHERES).map(|(o, (_, r))| (board.pos + *o, r)).collect();
-            let bound = (spheres[0].0, crate::pose::BOUND * crate::board::MODEL_SCALE);
+            let bound = (spheres[0].0, crate::pose::BOUND * board.size());
             (spheres, bound)
         }
         None => {

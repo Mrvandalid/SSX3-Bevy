@@ -70,12 +70,13 @@ enum Base {
     Machine,
     Anim,
     Predictor,
+    Model,
 }
 
 /// The player's further fields, after the pad samples: (name, base,
 /// offset, words, integer). A smoothed value is the value, its rate, its
 /// target, so an aim is (rate, target).
-const MORE: [(&str, Base, u32, u32, bool); 28] = [
+const MORE: [(&str, Base, u32, u32, bool); 29] = [
     ("drawn", Base::Rider, 0x180, 3, false),
     ("rates", Base::Rider, 0x2dc, 2, false),
     ("lean_aim", Base::Rider, 0x1f4, 2, false),
@@ -104,6 +105,7 @@ const MORE: [(&str, Base, u32, u32, bool); 28] = [
     ("pred_point", Base::Predictor, 0x00, 3, false),
     ("pred_normal", Base::Predictor, 0x20, 3, false),
     ("glance", Base::Rider, 0x35c, 1, false),
+    ("size", Base::Model, 0x140, 1, false),
 ];
 
 /// Each other rider's fields, as `r{slot}_{name}{word}` (its slot in the
@@ -112,7 +114,7 @@ const MORE: [(&str, Base, u32, u32, bool); 28] = [
 /// fall's first air step, hold-to-end, hold, Uber, tweak; `+0xE2C`… the
 /// grab's lead, the time left when chosen, the slack; `+0xE38`, `+0xE3C`
 /// the planned spin and flip.
-const OTHER: [(&str, Base, u32, u32, bool); 32] = [
+const OTHER: [(&str, Base, u32, u32, bool); 33] = [
     ("pos", Base::Rider, 0x110, 3, false),
     ("vel", Base::Rider, 0x1e0, 3, false),
     ("fwd", Base::Rider, 0x1b0, 3, false),
@@ -145,6 +147,7 @@ const OTHER: [(&str, Base, u32, u32, bool); 32] = [
     ("ai_flags", Base::Machine, 0xe0c, 8, true),
     ("ai_times", Base::Machine, 0xe2c, 3, false),
     ("ai_spin", Base::Machine, 0xe38, 2, false),
+    ("size", Base::Model, 0x140, 1, false),
 ];
 
 /// The addresses of `fields` for a rider, and whether each word is an
@@ -152,6 +155,7 @@ const OTHER: [(&str, Base, u32, u32, bool); 32] = [
 fn field_words(p: &mut Pine, fields: &[(&str, Base, u32, u32, bool)], rider: u32, machine: u32, prefix: &str, names: &mut Vec<String>) -> Result<Vec<(u32, bool)>> {
     let anim = p.read_words(&[rider + 0x784])?[0];
     let predictor = p.read_words(&[rider + 0x788])?[0];
+    let model = p.read_words(&[rider + 0x780])?[0];
     let mut out = Vec::new();
     for &(name, base, off, n, int) in fields {
         let at = match base {
@@ -159,6 +163,7 @@ fn field_words(p: &mut Pine, fields: &[(&str, Base, u32, u32, bool)], rider: u32
             Base::Machine => machine,
             Base::Anim => anim,
             Base::Predictor => predictor,
+            Base::Model => model,
         };
         for w in 0..n {
             out.push((at + off + 4 * w, int));

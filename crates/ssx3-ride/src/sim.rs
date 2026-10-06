@@ -242,7 +242,7 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
             let body = lib.body(&anim, &board);
             (board.body, board.hips) = (body.map(|b| b.0), body.map(|b| b.1));
             board.hips_pivot = body.map_or(glam::Vec3::ZERO, |b| b.2);
-            board.pose_bone(Some(anim.board_root(lib) * crate::board::MODEL_SCALE + glam::Vec3::Z * anim.body));
+            board.pose_bone(Some(anim.board_root(lib) * board.size() + glam::Vec3::Z * anim.body));
         }
         if ev.placing {
             pilot.s = reset_at;

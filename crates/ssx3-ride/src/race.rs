@@ -603,7 +603,7 @@ impl Race {
             crate::anim::choose(&mut r.anim, &r.board, &mut r.tricks, self.clock);
             let bone = self.anims.as_ref().map(|lib| {
                 r.anim.advance(&lib.bank(), DT * r.board.time_scale);
-                r.anim.board_root(lib) * crate::board::MODEL_SCALE + Vec3::Z * r.anim.body
+                r.anim.board_root(lib) * r.board.size() + Vec3::Z * r.anim.body
             });
             // The body's spheres on the pose (`crate::pose`), and the hips
             // the drawn rotation turns about.

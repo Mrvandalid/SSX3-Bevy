@@ -80,8 +80,8 @@ pub const AI_RIDERS: [&str; 5] = ["mac", "kaori", "moby", "elise", "psymon"];
 /// Seconds of countdown before the start.
 const COUNTDOWN: f32 = 3.0;
 
-/// The game draws riders and boards at 0.85 of their files' size (measured on
-/// its bone palette in RAM, `docs/formats/rider.md` §6).
+/// The animation viewer's scale for its rider (Zoe's size); the race draws
+/// each rider at its own (`Board::size`, the character's).
 pub const SCALE: f32 = 0.85;
 
 impl Plugin for RidePlugin {
@@ -620,7 +620,8 @@ fn place_visuals(
         // along +Y (`ssx3-extract rider-stances`), so +Y is the nose and the
         // rider faces +X, the toe side of a regular stance.
         let side = nose.cross(up);
-        let axes = Mat3::from_cols(side, nose, up) * (0.01 * SCALE);
+        let size = racer.board.size();
+        let axes = Mat3::from_cols(side, nose, up) * (0.01 * size);
         // As the game poses a rider (`docs/code/rider.md`, `rider_pose`): the
         // root is the board's frame at the physics position; the lean tilts the
         // rider about the board's root bone and shifts it sideways; the board
@@ -634,7 +635,7 @@ fn place_visuals(
         let tilt = rider.pose_on_board(&mut board, lean, align, true, &mut transforms);
         // The lean's sideways shift, and the body's bump absorption along
         // the model's up (`Rider+0x2C8`, `ssx3_ride::anim::Anim::body`).
-        let shift = -side * (0.01 * SCALE * crate::rider::LEAN_SHIFT * lean) + up * (0.01 * racer.anim.body);
+        let shift = -side * (0.01 * size * crate::rider::LEAN_SHIFT * lean) + up * (0.01 * racer.anim.body);
         let base = Mat4::from_cols(axes.x_axis.extend(0.0), axes.y_axis.extend(0.0), axes.z_axis.extend(0.0), (feet + shift).extend(1.0)) * tilt;
         if let Ok(mut t) = transforms.get_mut(root) {
             *t = Transform::from_matrix(base);

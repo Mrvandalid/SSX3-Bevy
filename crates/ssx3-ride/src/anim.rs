@@ -656,9 +656,9 @@ impl Library {
             forward: axes.forward * turn,
             up: axes.up,
             rest: glam::Mat3::from_cols(rest.side * turn, rest.forward * turn, rest.up),
-            root: -axes.side * (crate::pose::LEAN_SHIFT * crate::board::MODEL_SCALE * tilt) + axes.up * anim.body,
+            root: -axes.side * (crate::pose::LEAN_SHIFT * b.size() * tilt) + axes.up * anim.body,
             lean: if anim.inputs.mirror { -tilt } else { tilt },
-            scale: crate::board::MODEL_SCALE,
+            scale: b.size(),
             normal: b.normal,
             align: if b.grounded { 1.0 } else { 0.7 },
         };
@@ -824,7 +824,7 @@ pub fn choose(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32) {
             let crouch = b.crouch.value;
             let still = landing || flourish || tricks.press.is_some() || b.skate.is_some();
             let t = ((*body + 10.0 * b.drop) * (1.0 - 20.0 * dt)).clamp(-20.0 * (1.0 - crouch), 10.0 * crouch);
-            *body_target = if still { 0.0 } else { t * crate::board::MODEL_SCALE };
+            *body_target = if still { 0.0 } else { t * b.size() };
         } else if !b.grounded {
             *body_target = 0.0;
         }
