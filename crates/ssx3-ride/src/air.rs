@@ -117,6 +117,61 @@ pub struct Rotation {
 }
 
 impl Rotation {
+    /// Whether this step's phase allows the wall turn (`state_air_input`):
+    /// idle from the step's start (the check comes before the phases), or
+    /// settling with the targets not yet reached (reached, they clear to
+    /// idle and the check waits for the next step).
+    pub fn wall_turn_due(&self) -> bool {
+        self.before == Phase::Idle || (self.before == Phase::Settling && self.phase == Phase::Settling)
+    }
+
+    /// The game's air state as a trace recorded it ([`Rotation::recorded`]'s
+    /// order), to resync from (the rest kept).
+    pub fn take_recorded(&mut self, g: &[f32; 13]) {
+        self.phase = match g[1] as i32 {
+            0 => Phase::Starting,
+            1 => Phase::Turning,
+            2 => Phase::Settling,
+            _ => Phase::default(),
+        };
+        if g[0] < 2.0 {
+            self.stick_turns = g[0] == 1.0;
+        }
+        (self.target, self.angle) = ([g[3], g[2]], [g[5], g[4]]);
+        (self.turned, self.adjust, self.speed) = ([g[6], g[7]], [g[8], g[9]], [g[10], g[11]]);
+        self.share = g[12];
+    }
+
+    /// The air state's fields as a trace records them (`machine+0x230`:
+    /// the sub-state as far as the rotation holds it, 1 with the stick
+    /// turning, else 0; the phase, 0 starting, 1 turning, 2 settling, 3
+    /// idle; the targets and angles flip then spin, `+0x10`–`+0x1C`; turned,
+    /// the adjustment and the speeds spin then flip, `+0x20`–`+0x3C`; the
+    /// diagonal share, `+0x40`), by name, for comparing.
+    pub fn recorded(&self) -> [(&'static str, f32); 13] {
+        let phase = match self.phase {
+            Phase::Starting => 0.0,
+            Phase::Turning => 1.0,
+            Phase::Settling => 2.0,
+            _ => 3.0,
+        };
+        [
+            ("sub", f32::from(u8::from(self.stick_turns))),
+            ("phase", phase),
+            ("target flip", self.target[1]),
+            ("target spin", self.target[0]),
+            ("angle flip", self.angle[1]),
+            ("angle spin", self.angle[0]),
+            ("turned spin", self.turned[0]),
+            ("turned flip", self.turned[1]),
+            ("adjust spin", self.adjust[0]),
+            ("adjust flip", self.adjust[1]),
+            ("speed spin", self.speed[0]),
+            ("speed flip", self.speed[1]),
+            ("share", self.share),
+        ]
+    }
+
     /// The wall turn (`air_wall_turn`, `0x135BE0`): the rider's frame turns
     /// round, so the drawn spin gains a half turn and the flip runs the
     /// other way (its angle, target, turned and adjustment negated); the

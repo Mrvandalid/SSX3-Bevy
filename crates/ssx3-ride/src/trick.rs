@@ -318,7 +318,8 @@ impl GrabAnim {
     /// count less one, over 30).
     fn advance(&mut self, dt: f32) {
         let length = f32::from(self.clip.frames - 1) / 30.0;
-        let (from, to) = (self.time, (self.time + self.rate * dt).clamp(0.0, length));
+        // As `anim_track_advance` sums it, in the EE's arithmetic.
+        let (from, to) = (self.time, crate::fpu::add(self.time, crate::fpu::mul(self.rate, dt)).clamp(0.0, length));
         for (i, &m) in self.clip.markers.iter().enumerate() {
             let at = f32::from(m) / 30.0;
             if from < at && at <= to || to <= at && at < from {
@@ -429,6 +430,10 @@ pub struct Tricks {
     phase: u8,
     grab: Option<usize>,
     pub anim: Option<GrabAnim>,
+    /// Whether a grab's anim was current when the grab state machine had
+    /// run this step (`grab_state`'s answer: layer 2 in categories
+    /// 0x12–0x14, before the anims move on), which the wall turn reads.
+    grab_layer: bool,
     /// A grab's overlay on layer 1, if one plays (it fades out through the
     /// landing).
     pub overlay: Option<Overlay>,
@@ -817,10 +822,11 @@ impl Tricks {
             // Idle or finishing a rotation, not grabbing nor already turning:
             // the wall turn (`air_wall_turn`) turns the rider round to come
             // down facing the landing, with anim 0x120.
-            let settled = matches!(self.rotation.phase, air::Phase::Idle | air::Phase::Settling);
+            // Not while a grab's anim plays on layer 2 (categories 0x12–0x14,
+            // its release included: `grab_state`'s answer).
             let turning = self.air_anim.is_some_and(|a| a.id == air::anim::WALL_TURN);
-            if !board.grounded && settled && !turning && !self.grabbing() && board.wall_turn_check() {
-                board.switch_stance();
+            if !board.grounded && self.rotation.wall_turn_due() && !turning && !self.grab_layer && board.wall_turn_check() {
+                board.wall_turn_round();
                 self.rotation.wall_turn();
                 self.air_anim = Some(AirPlay::new(air::anim::WALL_TURN, 1.0));
             }
@@ -971,6 +977,7 @@ impl Tricks {
     fn air_step(&mut self, input: &TrickInput, board: &Board, dt: f32) {
         let (landing_in, stance) = (board.landing.map(|at| at - board.air_time), board.stance());
         self.grab_step(grab_index(input.grabs), input.tweak, board.character);
+        self.grab_layer = self.anim.is_some();
         let before = self.rotation.piece;
         let controls = AirControls { spin: digital(input.spin), flip: digital(input.flip), adjust: input.adjust, boosted: board.trick_boost > 0.0 };
         let before = if self.rotation.step(&controls, self.anim.is_some(), dt) {
@@ -1219,7 +1226,13 @@ impl Tricks {
         if board.rail.is_none() && let Some(crashed) = self.touch_down(board, into, rand) {
             return crashed;
         }
-        self.land_tricks(board)
+        let landing = self.land_tricks(board);
+        // Scored, then, landed backwards, the stance turns round (`0x114CC0`,
+        // from the touchdown after `rider_land_tricks`).
+        if board.rail.is_none() && board.brake.value == 0.0 && board.vel.dot(board.heading) <= -111.111 {
+            board.switch_stance();
+        }
+        landing
     }
 
     /// `rider_land_tricks`: the jump scored; the human player's landing
@@ -1297,10 +1310,6 @@ impl Tricks {
             };
             self.crash(board, anim);
             return Some(Landing::Wipeout);
-        }
-        // Landed backwards: the stance turns round (`0x114CC0`, from the touchdown).
-        if board.brake.value == 0.0 && board.vel.dot(board.heading) <= -111.111 {
-            board.switch_stance();
         }
         // The landing's anim (`0x13A968`; while crouching only a hard one,
         // landing faster than 1,388.9 cm/s): past 2,222.2 cm/s into the

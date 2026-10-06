@@ -897,11 +897,36 @@ impl Board {
         }
     }
 
+    /// The wall turn on the frame (`rider_wall_turn_check` turning): the root
+    /// moves by twice the hips' offset in the model's ground plane (its
+    /// local translation × the size, the height dropped) turned into the
+    /// frame, the frame turns round (`rider_switch_stance`) and the
+    /// predictor starts again from there.
+    pub fn wall_turn_round(&mut self) {
+        let r = crate::crash::Axes::drawn(self.heading, self.normal, 0.0, 0.0, 0.0);
+        let turn = if self.stance() { -1.0 } else { 1.0 };
+        let h = self.hips_pivot;
+        // (The side reversed against the pose's mapping: so the move agrees
+        // with trace 6's two wall turns, 35.6 cm to the side and −2.4 cm
+        // along, in both stances.)
+        self.pos += (-r.side * h.x + r.forward * h.y) * (2.0 * turn);
+        self.switch_stance();
+        self.predict();
+    }
+
+    /// `rider_wall_turn_check` (`0x114DB8`): with a landing predicted (N
+    /// its normal, D its direction; on surface 0x12 the drawn up and the
+    /// velocity), whether the drawn rider (`Rider+0x180` up, `+0x170`
+    /// forward: the last pose's, the trick's rotation in it) would come down
+    /// facing against the landing: up on N's side, forward along the
+    /// velocity at most 277.8 cm/s and along N at most 0.9, and its part in
+    /// N's plane not along D's.
     pub fn wall_turn_check(&self) -> bool {
         let Some((n, d, surface)) = self.predicted else { return false };
-        let up = self.normal;
+        let drawn = crate::crash::Axes::drawn(self.heading, self.normal, self.drawn[0], self.drawn[1], self.drawn_share);
+        let up = drawn.up;
         let (n, d) = if surface == 0x12 { (up, self.vel) } else { (n, d) };
-        let fwd = self.heading;
+        let fwd = drawn.forward;
         if up.dot(n) < 0.0 || fwd.dot(self.vel) > 277.777_8 {
             return false;
         }

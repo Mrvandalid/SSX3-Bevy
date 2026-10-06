@@ -100,6 +100,10 @@ struct Row {
     /// The landing predictor's status (`+0xAC`), its search's or landing's
     /// time (`+0x98`) and the time now (`+0xA0`), when the trace has them.
     pred: Option<(u32, f32, f32)>,
+    /// The air state's fields (`machine+0x230`, as
+    /// [`ssx3_ride::air::Rotation::recorded`] orders them), when the trace
+    /// has them.
+    air: Option<[f32; 13]>,
     mode: u32,
     state: u32,
     /// The race's state (4 the countdown, 5 the race) and its countdown
@@ -187,6 +191,15 @@ fn parse(text: &str) -> Result<Vec<Row>, Box<dyn std::error::Error>> {
             board: v3("board").ok(),
             aim: num("aim0").ok(),
             pred: int("pred_status0").and_then(|s| Ok((s, num("pred_times0")?, num("pred_times2")?))).ok(),
+            air: (|| -> Result<[f32; 13], Box<dyn std::error::Error>> {
+                let names = ["air_sub0", "air_phase0", "air_target0", "air_target1", "air_angle0", "air_angle1", "air_turned0", "air_turned1", "air_adjust0", "air_adjust1", "air_speed0", "air_speed1", "air_share0"];
+                let mut v = [0.0; 13];
+                for (o, n) in v.iter_mut().zip(names) {
+                    *o = num(n)?;
+                }
+                Ok(v)
+            })()
+            .ok(),
             mode: int("mode")?,
             state: int("state")?,
             race: match (int("race"), num("countdown")) {
@@ -382,6 +395,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut ai: Vec<Apart> = (0..others).map(|_| Apart::default()).collect();
     let mut rand_apart: Option<String> = None;
     let mut rand_partings = 0;
+    // Where each of the player's air state fields first parts from the
+    // game's while both are in the air state, and how many air ticks do.
+    let mut air_apart: [(Option<(u32, String)>, usize); 13] = Default::default();
+    let mut air_ticks = 0;
     // With --resync, who drew and where, shown at each parting.
     if resync {
         race.draws = Some(Vec::new());
@@ -511,7 +528,31 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             if partings <= 40 {
                 println!("  {} apart: {dp:.1} cm, {dv:.1} cm/s, mode game {} port {mode}, game state {}; resynced", row.tick, row.mode, row.state);
             }
+            // Put in the air state without its takeoff, the rotation the
+            // game has too.
+            let b = &race.racers[0].board;
+            let missed = b.grounded || b.falling || b.crouch_air;
             take_state(&mut race.racers[0].board, &row.seen());
+            if let Some(g) = row.air.filter(|_| row.state == 5 && missed) {
+                race.racers[0].tricks.rotation.take_recorded(&g);
+            }
+        }
+        // The player's air state against the game's (state 5, the port in
+        // the air and not falling).
+        let b = &race.racers[0].board;
+        if let Some(g) = row.air.filter(|_| row.state == 5 && !b.grounded && !b.falling && b.crash.is_none()) {
+            air_ticks += 1;
+            for (i, &(name, v)) in race.racers[0].tricks.rotation.recorded().iter().enumerate() {
+                // The game's sub-state 3 (a grab playing) isn't the rotation's.
+                if i == 0 && g[0] >= 2.0 {
+                    continue;
+                }
+                if (g[i] - v).abs() > 2e-3 * g[i].abs().max(1.0) {
+                    let a = &mut air_apart[i];
+                    a.1 += 1;
+                    a.0.get_or_insert_with(|| (row.tick, format!("{name} (game {} port {v})", g[i])));
+                }
+            }
         }
         // The random state against the game's: where it first parts, and
         // how many draws each made since the last row; with --resync each
@@ -585,6 +626,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         println!("{partings} partings resynced, {rand_partings} of the random state");
     }
     println!("random state: {}", rand_apart.as_deref().map_or("as the game's throughout".into(), |r| format!("first apart at {r}")));
+    if air_ticks > 0 {
+        let mut firsts: Vec<(u32, String, usize)> = air_apart.iter().filter_map(|(f, n)| f.as_ref().map(|(t, w)| (*t, w.clone(), *n))).collect();
+        firsts.sort_by_key(|f| f.0);
+        println!("air state, {air_ticks} ticks: {}", if firsts.is_empty() { "as the game's".into() } else { firsts.iter().map(|(t, w, n)| format!("{w} first at {t}, {n} ticks apart")).collect::<Vec<_>>().join("; ") });
+    }
     for (k, a) in ai.iter().enumerate() {
         let o = &rows[start].others[k];
         println!(
