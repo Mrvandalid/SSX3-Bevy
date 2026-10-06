@@ -750,6 +750,11 @@ fn take_state(b: &mut ssx3_ride::board::Board, r: &Seen) {
     (b.pos, b.vel, b.normal, b.up) = (r.pos, r.vel, normal, r.up);
     b.heading = (r.fwd - normal * r.fwd.dot(normal)).normalize_or(r.fwd);
     (b.lean.value, b.crouch.value, b.brake.value, b.height) = (r.lean, r.crouch, r.brake, r.height);
+    // Put on the ground from the air: touched down now (the machine's
+    // `+0x10`, which the traces don't hold).
+    if r.mode == 0 && !b.grounded {
+        b.touched = b.ticks;
+    }
     b.grounded = r.mode == 0;
     b.falling = r.state == 4;
     // Off the ground still in the crouch state (2).

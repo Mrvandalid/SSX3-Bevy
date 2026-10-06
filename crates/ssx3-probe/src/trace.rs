@@ -76,7 +76,7 @@ enum Base {
 /// The player's further fields, after the pad samples: (name, base,
 /// offset, words, integer). A smoothed value is the value, its rate, its
 /// target, so an aim is (rate, target).
-const MORE: [(&str, Base, u32, u32, bool); 41] = [
+const MORE: [(&str, Base, u32, u32, bool); 42] = [
     ("drawn", Base::Rider, 0x180, 3, false),
     ("rates", Base::Rider, 0x2dc, 2, false),
     ("lean_aim", Base::Rider, 0x1f4, 2, false),
@@ -123,6 +123,8 @@ const MORE: [(&str, Base, u32, u32, bool); 41] = [
     ("grind_blend", Base::Rider, 0x238, 3, false),
     ("pitch", Base::Rider, 0x208, 3, false),
     ("align", Base::Rider, 0x2bc, 3, false),
+    // The step the board last came on to the ground (`ground_enter`).
+    ("touched", Base::Machine, 0x10, 1, true),
 ];
 
 /// Each other rider's fields, as `r{slot}_{name}{word}` (its slot in the

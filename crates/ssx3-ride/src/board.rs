@@ -190,7 +190,7 @@ pub struct Board {
     pub grounded: bool,
     /// Seconds since the board left the ground; 0 while grounded.
     pub air_time: f32,
-    /// Seconds since the board touched down (the game's `machine+0x10`).
+    /// Seconds on the ground since touching down (a rail counts as ground).
     pub ground_time: f32,
     /// Seconds the jump button has been held on the ground.
     pub charge: f32,
@@ -222,8 +222,11 @@ pub struct Board {
     /// over a tick or off the ground.
     pub speed_boost: f32,
     pub trick_boost: f32,
-    /// The surface type under the board (see [`crate::collide::Tri::surface`]).
+    /// The surface type under the board (see [`crate::collide::Tri::surface`]),
+    /// and the world section its ground lies in (`Rider+0x434`, from the
+    /// ground instance's id `+0x430`, `0x22E0D0`).
     pub surface: u16,
+    pub location: u8,
     /// The ground patch's flags (`Rider+0x2D4`, the patch's `+0x0A`, which
     /// the ground probe, the touchdown and the tumble's probe copy; left as
     /// they were on anything but a patch): bit 1 sends the rider back to its
@@ -298,9 +301,10 @@ pub struct Board {
     /// positive clockwise from above): the board turns on with it, without
     /// grip, to the next way it lines up with its travel.
     pub ground_spin: f32,
-    /// The last ollie's kick (`Rider+0x5A4`, cm/s; 0.163 for rolling off a
-    /// rail) and the ground normal's horizontal direction then (`+0x3C0`,
-    /// X when flat): the camera's takeoff bump and quarter-pipe pivot.
+    /// The last ollie's `+0x5A4` (cm/s: the velocity after it along the
+    /// normal, by how square it runs to it; near 0 for a fall) and the old
+    /// ground normal's horizontal direction (`+0x3C0`, X when flat): the
+    /// camera's takeoff bump and quarter-pipe pivot.
     pub kick: f32,
     pub launch: Vec3,
     /// A reset to the path under way (state 9, [`Board::reset_to_path`]).
@@ -358,6 +362,14 @@ pub struct Board {
     /// of the count, as the game's restart leaves it, counts as just now.
     pub ticks: i32,
     pub left_ground: i32,
+    /// The step the board last came on to the ground (physics mode 0,
+    /// `ground_enter`, the machine's `+0x10`; a rail's catch doesn't
+    /// count): the ollie keeps less of its speed within 0.81 s of it.
+    pub touched: i32,
+    /// The ground normal before the last probe or touchdown (`Rider+0x380`,
+    /// which `ground_probe` and `air_touchdown` copy from `+0x370` before
+    /// they set it): the ollie's launch direction and wall test read it.
+    pub prev_normal: Vec3,
     /// A crash under way (state 8): the board tumbles until the rider is up.
     pub crash: Option<Crash>,
     pub(crate) jump_held: bool,
@@ -752,6 +764,7 @@ impl Board {
             speed_boost: 0.0,
             trick_boost: 0.0,
             surface: 0,
+            location: 0,
             ground_flags: 0,
             rail: None,
             goofy: false,
@@ -776,6 +789,8 @@ impl Board {
             object_count: 0.0,
             ticks: 0,
             left_ground: -1,
+            touched: 0,
+            prev_normal: Vec3::Z,
             crash: None,
             balance: Smoothed::default(),
             grind_lean: Smoothed::default(),
@@ -1059,6 +1074,7 @@ impl Board {
     /// the spring's lengths set to the surface's (× the model's scale), and
     /// the speed lost by the steps since leaving it ([`Board::step`]).
     fn ground_enter(&mut self) {
+        self.touched = self.ticks;
         let su = surface::surface(self.surface);
         let size = self.size();
         self.spring = [size * su.spring[0], size * su.spring[1]];
@@ -1483,6 +1499,7 @@ impl Board {
                     let d = (target - hit.point).dot(m);
                     self.normal = m;
                     self.surface = world.tris[hit.tri as usize].surface;
+                    self.location = world.tris[hit.tri as usize].location;
                     let flags = world.patch_flags(hit.tri);
                     if flags != 0xFFFF {
                         self.ground_flags = flags;
@@ -1799,6 +1816,8 @@ impl Board {
             if self.grounded {
                 if !self.probe(world, target) {
                     self.grounded = false;
+                    // The ground post-step off the ground: `rider_ollie(−1)`.
+                    self.rider_ollie(-1.0);
                     if input.jump && self.press == 0 {
                         // Crouching, the crouch state goes on in the air.
                         self.crouch_air = true;
@@ -1927,16 +1946,8 @@ impl Board {
     /// the crouch, the lean and the crouch aimed at 0 once (the air leaves
     /// those aims be); the air's physics mode, the landing predicted.
     fn ollie(&mut self) {
-        let n = self.normal;
-        let fwd = flatten(self.heading, n).or_else(|| flatten(self.vel, n)).unwrap_or(self.heading);
-        let mut v = self.vel;
-        let kick = if self.press != 0 { self.ollie_kick_at(1.0, v.length()) } else { self.ollie_kick(v.length()) };
-        v += (n + fwd * 0.2).normalize() * kick;
-        (self.kick, self.launch) = (kick, Vec3::new(n.x, n.y, 0.0).normalize_or(Vec3::X));
-        if v.length() > self.cap {
-            v *= self.cap / v.length();
-        }
-        self.vel = v * ollie_keep(self.ground_time);
+        let crouch = if self.press != 0 { 1.0 } else { self.crouch.value };
+        self.rider_ollie(crouch);
         if self.press == 0 {
             self.lean.release();
             self.aim_crouch(0.0, 0.0, false);
@@ -1945,12 +1956,95 @@ impl Board {
         self.predict();
     }
 
-    /// The ollie's kick (`rider_ollie`, `0x114298`): crouch² × a factor
-    /// growing with speed up to 35 km/h, within [361.2, 708.4] cm/s.
-    fn ollie_kick(&self, speed: f32) -> f32 {
-        self.ollie_kick_at(self.crouch.value, speed)
+    /// `rider_ollie` (`0x114298`) with the crouch as it stands, or −1 for a
+    /// fall off the ground or a rail. The kick: crouch² × the speed factor
+    /// within 361.2–708.4 cm/s, a fall's 0.163 cm/s (and the step it left
+    /// the ground −1, so the next landing costs nothing). On a rail it goes
+    /// along the rider's up; otherwise along normalize(n + 0.2 × forward),
+    /// but on ground steeper than 50° when moving up it with the board
+    /// pointing up it: there, by how steep (to 70°) and how far the board
+    /// points up, up to 0.95 of the velocity turns along the slope and half
+    /// the kick goes along a blend toward the board's forward. Then, on
+    /// ground flatter than about 69°, a kick that slowed the ride across
+    /// gives some of that back by the speed against the cap (none below
+    /// half of it, all of it from 0.7); the launch direction (the normal
+    /// made level, X when flat); off a near-vertical wall the velocity into
+    /// it goes, the rider moves 4 cm out and slows to 0.8 (not on material
+    /// flag 0x20); the speed is held to the cap; a jump keeps the share of
+    /// its velocity for how soon after touching down it comes, but in
+    /// world sections 11–13; and `+0x5A4`, the camera's kick: the velocity
+    /// along the normal by how square it runs to it.
+    fn rider_ollie(&mut self, crouch: f32) {
+        let n = self.normal;
+        let v0 = self.vel;
+        let speed = v0.length();
+        let kick = if crouch < 0.0 {
+            self.left_ground = -1;
+            0.163_398_34
+        } else {
+            self.ollie_kick_at(crouch, speed)
+        };
+        let (cos_50, cos_70) = (0.872_664_7f32.cos(), 1.221_730_6f32.cos());
+        let mut v = if self.rail.is_some() {
+            v0 + self.up * kick
+        } else {
+            let fwd = flatten(self.heading, n).or_else(|| flatten(self.vel, n)).unwrap_or(self.heading);
+            let dir = (n + fwd * 0.2).normalize();
+            let steep = (n.z - cos_50) * (1.0 / (cos_70 - cos_50));
+            if fwd.z < 0.0 || steep < 0.0 || v0.z < 0.0 {
+                v0 + dir * kick
+            } else {
+                let level = Vec3::new(n.x, n.y, 0.0).normalize_or_zero();
+                let along = (fwd - level * fwd.dot(level)).normalize_or_zero();
+                let turned = (v0 - level * v0.dot(level)).normalize_or_zero();
+                let (sin_0, sin_20) = (0.0f32.sin(), 0.349_065_9f32.sin());
+                let share = (steep * (along.z - sin_0) * (1.0 / (sin_20 - sin_0))).clamp(0.0, 0.95);
+                let up = (dir * (1.0 - share) + along * share).normalize_or_zero();
+                v0 * (1.0 - share) + turned * (share * speed) + up * kick * 0.5
+            }
+        };
+        if n.z > cos_70 + 0.02 {
+            let d = v - v0;
+            let (across, was) = (Vec3::new(d.x, d.y, 0.0), Vec3::new(v0.x, v0.y, 0.0));
+            if was.dot(across) < 0.0 {
+                let (lo, hi) = (self.cap * 0.5, self.cap * 0.7);
+                let back = if speed < lo {
+                    0.0
+                } else if speed <= hi {
+                    (speed - lo) / (hi - lo)
+                } else {
+                    1.0
+                };
+                v -= across * back;
+            }
+        }
+        // The launch direction and the wall test take the normal before the
+        // last probe (`+0x380`).
+        let old = self.prev_normal;
+        let level = Vec3::new(old.x, old.y, 0.0);
+        self.launch = if level.x != 0.0 || level.y != 0.0 { level * (1.0 / level.length()) } else { Vec3::X };
+        if old.z < 0.05 && old.z > -0.05 {
+            let l = self.launch;
+            v -= l * (v.dot(l) / l.dot(l));
+            self.pos += l * 4.0;
+            if self.ground_flags & 0x20 == 0 {
+                v *= 0.799_975_6;
+            }
+        }
+        let s = v.length();
+        if self.cap < s {
+            v *= self.cap / s;
+        }
+        if crouch >= 0.0 && !(11..=13).contains(&self.location) {
+            v *= ollie_keep((self.ticks - self.touched) as f32 * (1.0 / 60.0));
+        }
+        self.vel = v;
+        let side = Vec3::Z.cross(v);
+        self.kick = if side.length() > 0.0 { v.dot(n) * (side / side.length()).cross(n).length() } else { 0.0 };
     }
 
+    /// The ollie's kick (`rider_ollie`, `0x114298`): crouch² × a factor
+    /// growing with speed up to 35 km/h, within [361.2, 708.4] cm/s.
     fn ollie_kick_at(&self, c: f32, speed: f32) -> f32 {
         let factor = if speed < 972.18085 { speed * 0.35714668 + 361.20312 } else { 708.41425 };
         (c * c * factor).clamp(361.20312, 708.41425)
@@ -1991,6 +2085,7 @@ impl Board {
     /// loses 40% of its part along the normal (the change at most 40 cm/s
     /// down) and keeps its speed.
     fn probe(&mut self, world: &CollisionWorld, target: Vec3) -> bool {
+        self.prev_normal = self.normal;
         let n = self.normal;
         let side = n.cross(self.heading);
         let at = target + side * (45.0 * self.size() * self.lean.value);
@@ -2014,6 +2109,7 @@ impl Board {
         self.height = h;
         self.normal = hit.outward;
         self.surface = surface;
+        self.location = world.tris[hit.tri as usize].location;
         let flags = world.patch_flags(hit.tri);
         if flags != 0xFFFF {
             self.ground_flags = flags;
@@ -2050,6 +2146,7 @@ impl Board {
     /// put on the surface. On a patch with flag bit 1 it's a reset instead
     /// (the surfaces' own reset float 17 is never set in a race).
     fn land(&mut self, world: &CollisionWorld, ev: &mut Events) {
+        self.prev_normal = self.normal;
         // Along the rider's up now, through the board root as the last
         // pose left it.
         let (up, at) = match self.bone_at {
@@ -2090,6 +2187,7 @@ impl Board {
             return;
         }
         self.surface = world.tris[hit.tri as usize].surface;
+        self.location = world.tris[hit.tri as usize].location;
         let s = surface::surface(self.surface);
         let height = match self.bone {
             Some(_) => {
@@ -2586,8 +2684,7 @@ impl Board {
             // The post-step (`0x13BFA8`): the balance let go, `rider_ollie(−1)`
             // (0.163 cm/s along the up), and into the air.
             self.balance.aim(0.0, 1.0 / 30.0);
-            self.vel += self.normal * 0.16339834;
-            self.kick = 0.16339834;
+            self.rider_ollie(-1.0);
             self.leave_rail();
             ev.launched = true;
             return ev;
@@ -2606,8 +2703,8 @@ impl Board {
         } else if self.jump_held || std::mem::take(&mut self.ollie_out) {
             // On a rail the kick is along the rider's up (`rider_ollie`, mode
             // 4); out of a press, a full crouch's.
-            self.kick = if self.press != 0 { self.ollie_kick_at(1.0, self.vel.length()) } else { self.ollie_kick(self.vel.length()) };
-            self.vel += self.normal * self.kick;
+            let crouch = if self.press != 0 { 1.0 } else { self.crouch.value };
+            self.rider_ollie(crouch);
             self.leave_rail();
             ev.jumped = true;
         }
@@ -3173,7 +3270,9 @@ mod tests {
         let ev = b.step(&release, &w, &t, DT);
         assert!(ev.jumped && !b.grounded);
         // The kick from the crouch as it stood, at that speed.
-        assert!((b.kick - (361.20312 + 0.35714668 * speed)).abs() < 0.1, "{} at {speed}", b.kick);
+        // The camera's kick (`+0x5A4`): the velocity along the normal, the
+        // kick along normalize(n + 0.2 × forward).
+        assert!((b.kick - (361.20312 + 0.35714668 * speed) / 1.04f32.sqrt()).abs() < 0.1, "{} at {speed}", b.kick);
         let (mut top, mut air) = (0f32, DT);
         while !b.grounded {
             top = top.max(b.pos.z);
@@ -3198,8 +3297,8 @@ mod tests {
         b.ground_time = 5.0;
         b.vel = b.heading * 1500.0;
         b.crouch.value = 1.0;
-        assert!((b.ollie_kick(1500.0) - 708.41425).abs() < 0.01);
-        assert!((b.ollie_kick(500.0) - (500.0 * 0.35714668 + 361.20312)).abs() < 0.01);
+        assert!((b.ollie_kick_at(1.0, 1500.0) - 708.41425).abs() < 0.01);
+        assert!((b.ollie_kick_at(1.0, 500.0) - (500.0 * 0.35714668 + 361.20312)).abs() < 0.01);
         assert_eq!(ollie_keep(0.3), 0.69398826);
         assert_eq!(ollie_keep(2.0), 1.0);
     }
@@ -3398,6 +3497,9 @@ mod tests {
         let (w, t) = (railed(0.0), Tuning::default());
         let (mut b, _) = drop_on(&w, Vec3::new(1000.0, 0.0, -200.0));
         assert!(b.rail.is_some());
+        // Last on the snow long before (a rail's catch isn't a touchdown,
+        // so the ollie's keep counts from the snow).
+        b.touched = b.ticks - 100;
         b.step(&Input { jump: true, ..Input::default() }, &w, &t, DT);
         let ev = b.step(&Input::default(), &w, &t, DT);
         assert!(ev.jumped && b.rail.is_none() && b.vel.z > 300.0, "{ev:?} {:?}", b.vel);
