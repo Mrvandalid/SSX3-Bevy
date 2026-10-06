@@ -369,8 +369,10 @@ impl Race {
             let (input, trick_input) = match &mut r.control {
                 Control::Player => {
                     let mut input = *player;
-                    // Boost works on the ground; in the air the button tweaks grabs.
-                    input.boost = input.boost && r.board.grounded && r.tricks.boost_free(&self.trick_tuning, DT, r.board.speed_boost > 0.0);
+                    // Boost works in the states that boost (in the air the
+                    // button tweaks grabs); down, it's the recover button.
+                    let boosting = r.board.boosting() && r.tricks.uber_grind.is_none();
+                    input.boost = input.boost && (r.board.crash.is_some() || boosting && r.tricks.boost_free(&self.trick_tuning, DT, r.board.speed_boost > 0.0));
                     (input, *tricks)
                 }
                 Control::Ai(brain) if r.board.gate.is_some() => {
@@ -400,7 +402,8 @@ impl Race {
                         r.board.reset_to_path(0);
                         (r.slow, r.lost) = (0.0, 0.0);
                     }
-                    input.boost = input.boost && r.board.grounded && r.tricks.boost_free(&self.trick_tuning, DT, r.board.speed_boost > 0.0);
+                    let boosting = r.board.boosting() && r.tricks.uber_grind.is_none();
+                    input.boost = input.boost && boosting && r.tricks.boost_free(&self.trick_tuning, DT, r.board.speed_boost > 0.0);
                     if r.finished.is_some() {
                         // Past the finish: coast to a stop.
                         input = Input { brake: 1.0, ..Input::default() };
@@ -468,8 +471,9 @@ impl Race {
                 }
             }
             // The boost's strength is picked from the meter as the button goes down.
-            // No boost while resetting (state 9 has no controls).
-            r.board.boost = match (input.boost && r.board.reset.is_none(), r.board.boost) {
+            // No boost while resetting (state 9 has no controls) or down
+            // (`state_crash` calls `rider_boost` with nothing held).
+            r.board.boost = match (input.boost && r.board.reset.is_none() && r.board.crash.is_none(), r.board.boost) {
                 (false, _) => 0.0,
                 (true, 0.0) => crate::board::boost_strength(r.tricks.meter),
                 (true, b) => b,
@@ -485,17 +489,19 @@ impl Race {
         let mut stepped = Vec::with_capacity(n);
         for (k, &(input, trick_input, dt)) in inputs.iter().enumerate() {
             let r = &mut self.racers[k];
-            // Punches and blocks with the shoulder buttons, on the snow in the
-            // riding states (`rider_attack`).
-            let b = &r.board;
-            let fighting = b.grounded && b.rail.is_none() && b.crash.is_none() && b.press == 0 && b.wobble.is_none() && b.gate.is_none();
-            let (left, right) = if fighting { (trick_input.grabs & (L1 | L2) != 0, trick_input.grabs & (R1 | R2) != 0) } else { (false, false) };
-            crate::rivals::fight_step(&mut r.board, left, right, dt);
             let phase = r.board.finish.map(|f| f.phase);
             // The press state, its start and the rail spins, in the state step.
             if let Some(landing) = r.tricks.state_input(&mut r.board, &input, &trick_input, dt) {
                 ev.landings.push((k, landing));
             }
+            // Punches and blocks with the shoulder buttons, on the snow in the
+            // riding state (`rider_attack`, last in `state_ride_input`: not
+            // once the jump has handed over to the crouch, which has no attack
+            // bits, nor once a press has started).
+            let b = &r.board;
+            let fighting = b.grounded && b.rail.is_none() && b.crash.is_none() && b.press == 0 && b.wobble.is_none() && b.gate.is_none() && b.reset.is_none() && b.stall.is_none() && b.finish.is_none() && !input.jump;
+            let (left, right) = if fighting { (trick_input.grabs & (L1 | L2) != 0, trick_input.grabs & (R1 | R2) != 0) } else { (false, false) };
+            crate::rivals::fight_step(&mut r.board, left, right, dt);
             let mut events = r.board.step(&input, world, &self.tuning, dt);
             let (drawn_up, category) = (r.tricks.drawn_up(&r.board), r.tricks.body_category());
             let before = self.rand;

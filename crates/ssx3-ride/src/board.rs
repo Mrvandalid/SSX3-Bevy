@@ -1335,6 +1335,12 @@ impl Board {
             && self.rail.is_none()
             && self.press == 0
             && self.wobble.is_none()
+            // The crouch state has no Handplant bit (the riding state's
+            // plant comes before its jump, so a fresh jump doesn't stop it).
+            && !(self.crouch_air || self.grounded && self.jump_held)
+            && self.finish.is_none()
+            && self.gate.is_none()
+            && self.reset.is_none()
             && let Some(target) = crate::stall::find(world, self, self.grabbing)
         {
             self.stall = Some(crate::stall::Stall::start(self, target, self.vel.length()));
@@ -2090,6 +2096,15 @@ impl Board {
     /// Where the last pose put the board root in the world, if posed.
     pub fn posed_board_root(&self) -> Option<Vec3> {
         self.bone_at.map(|(at, _)| at)
+    }
+
+    /// Whether this step's state boosts (`rider_boost` given the button):
+    /// riding, pressing, crouching for a jump (off the ground too) and
+    /// grinding, and wobbling; the air, the fall, a crash, the gate, a
+    /// reset, a stall and the finish call it with nothing held.
+    pub fn boosting(&self) -> bool {
+        let free = self.crash.is_none() && self.gate.is_none() && self.reset.is_none() && self.stall.is_none() && self.finish.is_none();
+        free && !self.falling && (self.grounded || self.crouch_air || self.rail.is_some())
     }
 
     /// Whether this step's state looks round at the other riders
