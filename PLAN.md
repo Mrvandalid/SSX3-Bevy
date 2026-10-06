@@ -80,17 +80,22 @@ Most of the riding logic is already transcribed from the code.
 2. **Read.** Read every function until it counts as read (below). Go top down from where the frame calls it, so each function is read knowing what its caller set up.
 3. **Document.** `docs/code/<subsystem>.md` gives, per function: its address, our name, its status and what it does, in our own words. Structs and fields go in as they're found (`Rider+0x…`). Formats go in `docs/formats/`, and constants in `docs/tuning/`, marked as read from the code. Rename the function in Ghidra.
 4. **Port.** The logic goes in plain-Rust crates (no Bevy), shaped like the game's code where that helps checking: one Rust function per game function where sensible, with its address in the doc comment. Bevy draws, reads input, plays audio and loads files.
-5. **Verify.** Compare the port with the game (below). When they differ, fix the reading, not the numbers.
-6. **Retire deviations.** Delete each stand-in the reading replaced, and its entry in `docs/deviations.md`.
+5. **Audit.** Check the port against its doc entries clause by clause: every branch, condition, constant, timing and side effect the doc names is in the port, or in `docs/deviations.md`. Most of what the AI's first trace comparisons found (2026-10) was already written down correctly and simply not ported; an audit finds that without a recording.
+6. **Verify.** Compare the port with the game (below). When they differ, fix the reading, not the numbers.
+7. **Retire deviations.** Delete each stand-in the reading replaced, and its entry in `docs/deviations.md`.
 
 **A function counts as read when:**
 - it is decompiled, and every branch, loop and early return is understood, not just the common path;
 - its constants are resolved: float literals, tables, gp-relative words (Ghidra misses those; scan the ELF), and data it reads from the disc;
 - its indirect calls are followed (vtables, function tables, natives);
 - its callers are read for the state they set around the call (the caller setting the sphere tree's mask to 3 is what turned ten collision spheres into two);
+- where the decompile can mislead, the disassembly is checked (§5, *Decompiler pitfalls*);
+- every value it reads that is set at run time (a heat, a rider's size, a difficulty, a mode byte) is traced to its writer, or read from PCSX2's memory, before the port assumes one;
 - it is written up in `docs/code/` and named in Ghidra.
 
 A function looked at but not finished is marked partly read, with what's missing.
+
+**Random numbers.** The game's AI choices hang on the order of its draws, so every caller of `rand` (`0x317538`; `ssx3-extract code-calls` lists them, 36 in all) that runs in a race is read, not skimmed, and ported to draw at the same point of the tick and in the same order. A caller left skimmed (the glances, `0x115D48`) or replaced by a stand-in (the landing clip's pick) throws every later draw off.
 
 **The coverage map** is a generated list of every function: address, size, callers and callees, subsystem, and status (unread, library, partly read, read, ported). It is built from the ELF (call targets, pointer tables into the code, gp-relative references) and from `docs/code/`. The full list goes to `extracted/code-map.csv` (out of git), with a summary per subsystem in `docs/code/README.md`. The headline number is how many of the functions reachable from the game's frame update are read.
 
@@ -113,6 +118,12 @@ A function looked at but not finished is marked partly read, with what's missing
 - PCSX2's memory, read over PINE, confirms values at run time.
 
 `ssx3-extract code-map`, `code-calls`, `code-refs`, `code-strings` and `elf-words` do these scans (`docs/code/README.md`, *Tools*).
+
+**Decompiler pitfalls** (each cost a wrong reading here):
+- Signedness: Ghidra writes `x % n` on an int for both `div` and `divu`, and likewise for `mult`/`multu`. Every AI percentage roll is `divu` (unsigned) though the C showed a signed one. Check the instruction.
+- Branch-likely delay slots: a store in the delay slot of `beql`/`bnel` runs only when the branch is taken (`ai_make_input` clears the grab slack outside the air state that way), and the decompile can drop or misplace it.
+- Arguments of indirect calls: identify each one. The path's event query takes a range from the last tick's distance along, not a point ahead.
+- The data behind a claim: check it against the numbers (path steps are unit only in x and y, which only measuring them showed).
 
 **Rules for transcribing:**
 - Rewrite in idiomatic Rust, in our own words, structure and names. Never paste decompiler output into the repo.
