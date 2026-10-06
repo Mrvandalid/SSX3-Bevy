@@ -874,19 +874,14 @@ impl Tricks {
                 self.extra += board.speed() * dt * RAIL_UPSIDE_DOWN;
             }
             piece.bonus += milestones(piece.dist, &RAIL_MILESTONES, &mut piece.next);
-            // A rail spin plays out (its end behaviour 6: the grind anim).
+            // A rail spin plays out (its end behaviour 6: the grind anim; in
+            // the anim update, its time summed as the EE sums it). Spins
+            // start in the state step ([`Tricks::state_input`]).
             if let Some((anim, t)) = &mut piece.anim {
-                *t += dt;
+                *t = crate::fpu::add(*t, dt);
                 if *t >= f32::from(RAIL_SPIN_FRAMES[usize::from(*anim - 0x31)].0 - 1) / 30.0 {
                     piece.anim = None;
                 }
-            }
-            // `RailSpin` turns the stance a quarter, again once the last
-            // spin's anim has passed its marker 0.
-            let busy = piece.anim.is_some_and(|(anim, t)| t < f32::from(RAIL_SPIN_FRAMES[usize::from(anim - 0x31)].1) / 30.0);
-            let spin = digital(input.spin);
-            if !busy && spin != 0.0 && self.press.is_none() && self.uber_grind.is_none() {
-                self.rail_spin(board, spin < 0.0);
             }
         }
         // Leaving it (`trick_takeoff_end`, through `trick_sequence_end`): it
@@ -1456,22 +1451,56 @@ impl Tricks {
         None
     }
 
-    /// The press state's step (`state_press`, `docs/code/presses.md`) and a
-    /// press's start from the riding or grind state (`rider_board_press`),
-    /// in the state step: before the board's step, which this leaves the
-    /// press's lean, the ollie out ([`Board::ollie_out`]) or a crash to.
-    /// The jump pressed (`JumpPressed`, `rider_rail_jump`) takes the step
-    /// first: riding or grinding it's the crouch's, and in a press it ends
-    /// the press (`press_end_pivot`: the pivot settles and ends, the piece is
-    /// paid) into the crouch.
-    pub fn press_input(&mut self, board: &mut Board, input: &Input, tricks: &TrickInput, dt: f32) -> Option<Landing> {
+    /// The state step's part that `Tricks` keeps, before the board's step:
+    /// the press state (`state_press`, `docs/code/presses.md`), a press's
+    /// start from the riding or grind state (`rider_board_press`), and the
+    /// grind state's rail spins (`state_grind`, step 6). The board's step
+    /// is left the press's lean, the ollie out ([`Board::ollie_out`]), a
+    /// crash, and whether a rail spin plays ([`Board::rail_spin`]).
+    pub fn state_input(&mut self, board: &mut Board, input: &Input, tricks: &TrickInput, dt: f32) -> Option<Landing> {
         if self.uber_grind.is_some() {
+            board.rail_spin = false;
             return None;
         }
+        let landing = self.press_input(board, input, tricks, dt);
+        // On a rail in the grind state (not crouching on it, which is the
+        // crouch state's): while a rail spin plays (category 14) nothing
+        // until its marker 0, then `BoardPress` may press and `RailSpin`
+        // spins again; otherwise `BoardPress` presses (stance 1 or 2) or,
+        // with `RailSpin` (or `BoardPress` alone), spins, the grind blend
+        // aimed at 0.
+        let free = board.crash.is_none() && board.gate.is_none() && board.reset.is_none() && board.stall.is_none() && board.finish.is_none();
+        if free && board.rail.is_some() && !input.jump && !board.jump_held && self.press.is_none()
+            && let Some(piece) = &self.rail
+        {
+            if let Some((anim, t)) = piece.anim {
+                if t >= f32::from(RAIL_SPIN_FRAMES[usize::from(anim - 0x31)].1) / 30.0 && tricks.spin != 0.0 {
+                    self.rail_spin(board, tricks.spin < 0.0);
+                }
+            } else {
+                let spin = if tricks.spin != 0.0 { tricks.spin } else { tricks.press[1] };
+                if spin != 0.0 {
+                    board.grind_lean.aim(0.0, 1.0 / 15.0);
+                    self.rail_spin(board, spin < 0.0);
+                }
+            }
+        }
+        board.rail_spin = board.rail.is_some() && self.rail.is_some_and(|r| r.anim.is_some());
+        landing
+    }
+
+    /// The press state's step and a press's start (in the state step). The
+    /// jump pressed (`JumpPressed`, `rider_rail_jump`) takes the step first:
+    /// riding or grinding it's the crouch's, and in a press it ends the
+    /// press (`press_end_pivot`: the pivot settles and ends, the piece is
+    /// paid) into the crouch.
+    fn press_input(&mut self, board: &mut Board, input: &Input, tricks: &TrickInput, dt: f32) -> Option<Landing> {
         let Some(mut p) = self.press else {
             let free = board.crash.is_none() && board.gate.is_none() && board.reset.is_none() && board.stall.is_none() && board.finish.is_none();
             let grinding = free && board.rail.is_some() && !input.jump && !board.jump_held;
-            if tricks.press[1] != 0.0 && (board.riding(input) || grinding) && Press::may_start(board) && self.rail.is_none_or(|r| r.anim.is_none()) {
+            // On a rail, not while a rail spin plays short of its marker 0.
+            let spinning = self.rail.is_some_and(|r| r.anim.is_some_and(|(anim, t)| t < f32::from(RAIL_SPIN_FRAMES[usize::from(anim - 0x31)].1) / 30.0));
+            if tricks.press[1] != 0.0 && (board.riding(input) || grinding) && Press::may_start(board) && !spinning {
                 self.press = Some(Press::start(board, tricks.press[1] > 0.0));
             }
             return None;
@@ -1896,7 +1925,7 @@ mod tests {
         let mut tricks = Tricks::default();
         let press = TrickInput { press: [0.0, 0.7], ..NONE };
         for _ in 0..90 {
-            tricks.press_input(&mut b, &Input::default(), &press, DT);
+            tricks.state_input(&mut b, &Input::default(), &press, DT);
             let ev = b.step(&Input::default(), &w, &t, DT);
             tricks.step(&mut b, &ev, &press, &tt, DT, &mut rand);
         }
@@ -1918,17 +1947,37 @@ mod tests {
         let mut tricks = Tricks::default();
         let press = TrickInput { press: [0.0, 0.7], ..NONE };
         for _ in 0..90 {
-            tricks.press_input(&mut b, &Input::default(), &press, DT);
+            tricks.state_input(&mut b, &Input::default(), &press, DT);
             let ev = b.step(&Input::default(), &w, &t, DT);
             tricks.step(&mut b, &ev, &press, &tt, DT, &mut rand);
         }
         assert!(tricks.press.is_some() && b.press != 0, "{:?}", tricks.press);
         let jump = Input { jump: true, ..Input::default() };
-        let landing = tricks.press_input(&mut b, &jump, &press, DT);
+        let landing = tricks.state_input(&mut b, &jump, &press, DT);
         assert!(matches!(landing, Some(Landing::Clean(p, _)) if p > 0), "{landing:?}");
         assert!(tricks.press.is_none() && b.press == 0);
         b.step(&jump, &w, &t, DT);
         assert!(b.charge > 0.0 && b.grounded);
+    }
+
+    #[test]
+    fn across_a_rail_the_press_stick_spins_but_not_crouching() {
+        let spun = |jump: bool| {
+            let mut rand = crate::rand::Rand::default();
+            let (w, tt) = (flat(), TrickTuning::default());
+            let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+            let grind = crate::board::Grind { rail: 0, s: 0.0, dir: Vec3::X, time: 0.0, tilt: 0.0, share: 0.0, yaw: 0.0, stance: 3, from_air: false };
+            (b.rail, b.grounded, b.vel) = (Some(grind), true, Vec3::new(1000.0, 0.0, 0.0));
+            let mut tricks = Tricks::default();
+            tricks.step(&mut b, &Events::default(), &NONE, &tt, DT, &mut rand);
+            let input = Input { jump, ..Input::default() };
+            tricks.state_input(&mut b, &input, &TrickInput { press: [0.0, 1.0], ..NONE }, DT);
+            (b.rail.map(|g| g.stance), b.rail_spin)
+        };
+        // Stance 3 can't press: `BoardPress` alone spins it, to 1.
+        assert_eq!(spun(false), (Some(1), true));
+        // Crouching on the rail (state 2) neither presses nor spins.
+        assert_eq!(spun(true), (Some(3), false));
     }
 
     #[test]

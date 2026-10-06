@@ -484,8 +484,8 @@ impl Race {
             let (left, right) = if fighting { (trick_input.grabs & (L1 | L2) != 0, trick_input.grabs & (R1 | R2) != 0) } else { (false, false) };
             crate::rivals::fight_step(&mut r.board, left, right, dt);
             let phase = r.board.finish.map(|f| f.phase);
-            // The press state's step (and a press's start) in the state step.
-            if let Some(landing) = r.tricks.press_input(&mut r.board, &input, &trick_input, dt) {
+            // The press state, its start and the rail spins, in the state step.
+            if let Some(landing) = r.tricks.state_input(&mut r.board, &input, &trick_input, dt) {
                 ev.landings.push((k, landing));
             }
             let mut events = r.board.step(&input, world, &self.tuning, dt);

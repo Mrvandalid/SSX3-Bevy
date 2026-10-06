@@ -249,6 +249,9 @@ pub struct Board {
     /// grind state's balance came first, at its full reach).
     pub ollie_out: bool,
     pub press_entered: bool,
+    /// A rail spin's anim plays (category 14, set by `Tricks`): the grind
+    /// state leaves the grind blend's aim be.
+    pub rail_spin: bool,
     /// A punch or block (`crate::rivals`), a wobble after a knock (state 3:
     /// its anim and seconds into it), and the rider who last hit this one
     /// (`Rider+0xF8`).
@@ -765,6 +768,7 @@ impl Board {
             press_lean: 0.5,
             ollie_out: false,
             press_entered: false,
+            rail_spin: false,
             fight: None,
             wobble: None,
             hit_by: None,
@@ -2470,15 +2474,15 @@ impl Board {
                 } else {
                     let k: f32 = if sideways { 1.8 } else { 0.3 };
                     let k = if o.abs() < 2.5 { k.min(-1.0) } else { k };
-                    k / (1.65 * STAT + 1.0)
+                    k * (1.0 / (STAT * 1.650_076_2 + 1.0))
                 };
                 let o2 = if k >= 0.0 { o.clamp(-20.0, 20.0) } else { o };
                 let m = (1.0 / (q * q)).clamp(1.0, 4.0);
-                let mut drift = b * p * 180.0 - o2 * k * m;
+                let mut drift = b * (p * 180.0) - o2 * (k * m);
                 if up.z < 0.0 && o.abs() < 20.0 {
                     drift = if o > 0.0 { drift.min(-360.0) } else { drift.max(360.0) };
                 }
-                self.pos += side * drift * dt;
+                self.pos += side * (drift * dt);
                 // The tilt by the offset, and the rider faced along the rail.
                 let (scale, tilt, yaw) = if sideways { (1.0 / 70.0, FRAC_PI_6, 0.698132) } else { (1.0 / 30.0, 0.349066, 0.349066) };
                 g.share = (o * scale).clamp(-1.0, 1.0);
@@ -2520,9 +2524,12 @@ impl Board {
             return ev;
         }
         // The grind anim's blend follows the offset × 1.2 (to 0 during the
-        // catch anim, category 10), at 1/15 a tick (`state_grind`).
-        let aim = if g.from_air && g.time < CATCH_TIME { 0.0 } else { (1.2 * g.share).clamp(-1.0, 1.0) };
-        self.grind_lean.aim(aim, 1.0 / 15.0);
+        // catch anim, category 10), at 1/15 a tick (`state_grind`); a rail
+        // spin aims it at 0 as it starts and leaves it while it plays.
+        if !self.rail_spin {
+            let aim = if g.from_air && g.time < CATCH_TIME { 0.0 } else { (1.2 * g.share).clamp(-1.0, 1.0) };
+            self.grind_lean.aim(aim, 1.0 / 15.0);
+        }
         self.rail = Some(g);
         self.aim_crouch_and_brake(if input.jump { 1.0 } else { 0.0 }, 0.0, false);
         if input.jump {
