@@ -85,6 +85,30 @@ pub const AIR_CLIP_AFTER: f32 = 0.15;
 pub const FLAP_CLIPS: [usize; 3] = [476, 483, 490];
 /// The flap anims' blend time (their records' default).
 pub const FLAP_BLEND: f32 = 0.23;
+/// `anim_pick_variant` (`0x311438`): which of an anim's variant records
+/// (weight, style mask; at `0x449560`) plays for a rider of `style`. With
+/// one, it; with more, one draw even if one alone covers the style: r =
+/// `rand` % the summed weight of those covering it (unsigned), then each
+/// covering record in turn takes its weight off and the first leaving r
+/// below 1 is the one.
+pub fn pick_variant(records: &[(u32, u32)], style: u32, rand: &mut crate::rand::Rand) -> usize {
+    if records.len() <= 1 {
+        return 0;
+    }
+    let covers = |m: u32| m & style == style;
+    let total: u32 = records.iter().filter(|r| covers(r.1)).map(|r| r.0).sum();
+    let mut r = (rand.draw() % total.max(1)) as i64;
+    for (i, &(weight, mask)) in records.iter().enumerate() {
+        if covers(mask) {
+            r -= i64::from(weight);
+            if r < 1 {
+                return i;
+            }
+        }
+    }
+    records.len() - 1
+}
+
 /// The game picks the flaps every sixth tick, each rider on its own
 /// (the tick mod 6 against the character index).
 pub const FLAP_EVERY: f32 = 6.0 / 60.0;

@@ -75,25 +75,14 @@ pub fn style(character: usize) -> u32 {
     [1, 4, 0x20, 2, 8, 0x100, 0x200, 0x80, 0x10, 0x40].get(character).copied().unwrap_or(1)
 }
 
-/// `anim_pick_variant` (`0x311438`): with more than one record, one draw,
-/// r = `rand` % the summed weight (100 each) of those covering the style
-/// (unsigned); each covering record in turn takes 100 off and the first
-/// leaving r below 1 is the clip. Returns the clip and its frames.
+/// The clip a glance plays and its frames ([`crate::anim::pick_variant`],
+/// every record weighted 100).
 pub fn pick(id: u16, style: u32, rand: &mut crate::rand::Rand) -> Option<(usize, u16)> {
     let &(_, records, count) = VARIANTS.iter().find(|v| v.0 == id)?;
     let records = &records[..count];
-    if count == 1 {
-        return Some((records[0].0, records[0].1));
-    }
-    let covering: Vec<_> = records.iter().filter(|r| r.2 & style != 0).collect();
-    let mut r = (rand.draw() % (100 * covering.len().max(1) as u32)) as i32;
-    for c in &covering {
-        r -= 100;
-        if r < 1 {
-            return Some((c.0, c.1));
-        }
-    }
-    covering.last().map(|c| (c.0, c.1))
+    let weights: Vec<(u32, u32)> = records.iter().map(|r| (100, r.2)).collect();
+    let r = records[crate::anim::pick_variant(&weights, style, rand)];
+    Some((r.0, r.1))
 }
 
 /// The rider looking: its frame's forward (`+0x1B0`), its stance flag

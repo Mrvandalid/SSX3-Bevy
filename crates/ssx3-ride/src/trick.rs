@@ -1306,7 +1306,8 @@ impl Tricks {
         // landing faster than 1,388.9 cm/s): past 2,222.2 cm/s into the
         // ground the hard landing (0x3F, which stops the ground spin); with a
         // ground spin past π rad/s its own (0x42, 0x43); past 1,250 one of
-        // three (0x3E); else the soft one (0x3D).
+        // three (0x3E, drawn as `anim_pick_variant` draws: records 84–86,
+        // weighted 100 each for every style); else the soft one (0x3D).
         board.landing_clip = if board.charge > 0.0 && into <= 1388.89 {
             None
         } else if into > 2222.22 {
@@ -1317,7 +1318,7 @@ impl Tricks {
         } else if board.ground_spin > PI {
             Some(161)
         } else if into > 1250.0 {
-            Some(151 + (self.history.len() + self.score as usize / 10) % 3)
+            Some(151 + crate::anim::pick_variant(&[(100, !0); 3], crate::glance::style(board.character), rand))
         } else {
             Some(151)
         };
