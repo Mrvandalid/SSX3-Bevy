@@ -455,8 +455,8 @@ pub struct Tricks {
     /// Milestone bonus points this jump (`trick+0x84`), and the next of each.
     bonus: u32,
     /// The jump's other bonus (`trick+0x1C`), in 10,000s of points: the trick
-    /// modifiers' ([`modifier`]); added to the jump's points at the landing,
-    /// undivided by its repeats.
+    /// modifiers' ([`modifier`]) and a rail ridden upside down; added to the
+    /// jump's or the rail's points at its end, undivided by its repeats.
     extra: f32,
     air_next: usize,
     hold_next: usize,
@@ -674,6 +674,9 @@ const SPIN_ACC: f32 = 0.015_915_5;
 const FLIP_ACC: f32 = 0.028_647_9;
 /// Per cm along a rail (`trick_tick`, `trick+0x24`): 50 points a metre.
 const RAIL_ACC: f32 = 5e-5;
+/// Per cm along a rail upside down, into the bonus `trick+0x1C`
+/// (`trick_tick`): 200 points a metre.
+const RAIL_UPSIDE_DOWN: f32 = 2e-4;
 
 impl Tricks {
     /// Follows the board through a step and returns how a landing went, if it
@@ -805,10 +808,15 @@ impl Tricks {
         {
             landing = Some(l);
         }
-        // On a rail (`state_grind`): its distance, milestones and rail spins.
+        // On a rail (`state_grind`): its distance, milestones and rail spins;
+        // with the rider's up pointing down (`Rider+0x1C8` < 0, caught
+        // upside down), the bonus `trick+0x1C` gains 2×10⁻⁴ a cm.
         if let Some(g) = board.rail {
             let piece = self.rail.get_or_insert(RailPiece { kind: g.stance, switched: board.switch, ..RailPiece::default() });
             piece.dist += board.speed() * dt;
+            if board.normal.z < 0.0 {
+                self.extra += board.speed() * dt * RAIL_UPSIDE_DOWN;
+            }
             piece.bonus += milestones(piece.dist, &RAIL_MILESTONES, &mut piece.next);
             // A rail spin plays out (its end behaviour 6: the grind anim).
             if let Some((anim, t)) = &mut piece.anim {
@@ -825,15 +833,16 @@ impl Tricks {
                 self.rail_spin(board, spin < 0.0);
             }
         }
-        // Leaving it (`trick_takeoff_end`): it scores by its length and rail
-        // spins, named by its stance and spins (`Descriptor::rail`); the
-        // combo goes on without its timer; the next jump is "Rail To".
+        // Leaving it (`trick_takeoff_end`, through `trick_sequence_end`): it
+        // scores by its length and rail spins, plus the bonus `trick+0x1C`,
+        // named by its stance and spins (`Descriptor::rail`); the combo goes
+        // on without its timer; the next jump is "Rail To".
         if board.rail.is_none()
             && let Some(piece) = self.rail.take()
         {
             let acc = piece.dist * RAIL_ACC + piece.spin.abs() * SPIN_ACC;
             let base = points_of(acc);
-            let points = base - base % 10 + piece.bonus;
+            let points = base - base % 10 + piece.bonus + points_of(std::mem::take(&mut self.extra));
             self.score += points;
             self.combo_add(base);
             self.meter_add(acc);
@@ -870,6 +879,8 @@ impl Tricks {
                 self.rail,
                 (self.press, self.press_piece, self.uber_grind),
                 (self.reaction, self.player),
+                // The rail's share of the bonus waits for its end.
+                if board.rail.is_some() { self.extra } else { 0.0 },
             );
             *self = Tricks {
                 prewind: keep.0,
@@ -887,6 +898,7 @@ impl Tricks {
                 uber_grind: keep.9.2,
                 reaction: keep.10.0,
                 player: keep.10.1,
+                extra: keep.11,
                 overlay,
                 ..Tricks::default()
             };
@@ -1730,6 +1742,26 @@ mod tests {
         assert_eq!(big_air(Tricks::default(), method(0.1, 9.0)).0, Landing::Wipeout);
         // Let go before the hands got there: nothing.
         assert_eq!(big_air(Tricks::default(), method(0.1, 0.2)).0, Landing::Clean(0, "Air".into()));
+    }
+
+    #[test]
+    fn a_rail_ridden_upside_down_earns_its_bonus() {
+        let rail = |up: Vec3| {
+            let mut rand = crate::rand::Rand::default();
+            let (w, tt) = (flat(), TrickTuning::default());
+            let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+            let grind = crate::board::Grind { rail: 0, s: 0.0, dir: Vec3::X, time: 0.0, tilt: 0.0, share: 0.0, yaw: 0.0, stance: 1, from_air: false };
+            (b.rail, b.grounded, b.normal, b.vel) = (Some(grind), true, up, Vec3::new(1000.0, 0.0, 0.0));
+            let mut tricks = Tricks::default();
+            for _ in 0..60 {
+                tricks.step(&mut b, &Events::default(), &NONE, &tt, DT, &mut rand);
+            }
+            (b.rail, b.grounded) = (None, false);
+            tricks.step(&mut b, &Events::default(), &NONE, &tt, DT, &mut rand)
+        };
+        // 10 m: 50 points a metre, and 200 more upside down.
+        assert!(matches!(rail(Vec3::Z), Some(Landing::Clean(500, _))), "{:?}", rail(Vec3::Z));
+        assert!(matches!(rail(Vec3::NEG_Z), Some(Landing::Clean(2500, _))), "{:?}", rail(Vec3::NEG_Z));
     }
 
     #[test]
