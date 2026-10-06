@@ -27,30 +27,37 @@ pub struct Lean {
     /// What it moves toward (`+0x1F8`), and by at most how much per step (`+0x1F4`).
     pub target: f32,
     pub rate: f32,
-    /// The riding animation's lean (`+0x1FC`): it follows `value` at
-    /// [`ANIM_LEAN_STEP`] per step and picks the blend of carving clips.
+    /// The riding animation's lean (`+0x1FC`): it moves toward its aim
+    /// (`+0x204`) at [`ANIM_LEAN_STEP`] per step and picks the blend of
+    /// carving clips. Riding aims it at `value`, or at 0; the crouch's entry
+    /// at 0; the air aims nothing.
     pub anim: f32,
+    pub anim_target: f32,
 }
 
 impl Lean {
     /// One 60 Hz step on the ground. `steer` is the stick, −1 to 1, and
-    /// `speed` is in cm/s.
-    pub fn ride(&mut self, steer: f32, speed: f32, charging: bool) {
+    /// `speed` is in cm/s; the anim lean is aimed at the lean as it stands,
+    /// or with `anim_rest` at 0.
+    pub fn ride(&mut self, steer: f32, speed: f32, charging: bool, anim_rest: bool) {
         let mut target = steer.clamp(-1.0, 1.0);
         if charging {
             target = target.clamp(-CHARGING_LEAN, CHARGING_LEAN);
         }
         self.aim(target * (speed / FULL_LEAN_SPEED).min(1.0));
-        let anim_target = self.value;
-        self.value = approach(self.value, self.target, self.rate);
-        self.anim = approach(self.anim, anim_target, ANIM_LEAN_STEP);
+        self.anim_target = if anim_rest { 0.0 } else { self.value };
+        self.coast();
     }
 
-    /// One step with no new aim: on toward the last target.
+    /// One step with no new aim: on toward the last targets.
     pub fn coast(&mut self) {
-        let anim_target = self.value;
         self.value = approach(self.value, self.target, self.rate);
-        self.anim = approach(self.anim, anim_target, ANIM_LEAN_STEP);
+        self.anim = approach(self.anim, self.anim_target, ANIM_LEAN_STEP);
+    }
+
+    /// The anim lean aimed at 0 (the crouch's entry, `state_crouch_enter`).
+    pub fn rest_anim(&mut self) {
+        self.anim_target = 0.0;
     }
 
     /// Aimed at 0 (`rider_aim_lean(0)`), as the ollie does.
@@ -107,14 +114,14 @@ mod tests {
     #[test]
     fn the_lean_closes_a_fifth_of_the_gap_per_step() {
         let mut l = Lean::default();
-        l.ride(1.0, 2000.0, false);
+        l.ride(1.0, 2000.0, false, false);
         assert!((l.value - 0.2).abs() < 1e-3, "{}", l.value);
         // The animation's lean trails by a step and moves 1/30 per step.
         assert_eq!(l.anim, 0.0);
-        l.ride(1.0, 2000.0, false);
+        l.ride(1.0, 2000.0, false, false);
         assert!((l.anim - 1.0 / 30.0).abs() < 1e-6);
         for _ in 0..60 {
-            l.ride(1.0, 2000.0, false);
+            l.ride(1.0, 2000.0, false, false);
         }
         assert_eq!(l.value, 1.0);
         assert!(l.anim > 0.9);
@@ -124,12 +131,12 @@ mod tests {
     fn slow_riders_and_charging_jumps_lean_less() {
         let mut l = Lean::default();
         for _ in 0..200 {
-            l.ride(-1.0, FULL_LEAN_SPEED / 2.0, false);
+            l.ride(-1.0, FULL_LEAN_SPEED / 2.0, false, false);
         }
         assert!((l.value + 0.5).abs() < 1e-4);
         let mut l = Lean::default();
         for _ in 0..200 {
-            l.ride(1.0, 2000.0, true);
+            l.ride(1.0, 2000.0, true, false);
         }
         assert!((l.value - CHARGING_LEAN).abs() < 1e-4);
     }

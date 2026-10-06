@@ -195,7 +195,7 @@ fn viewer_input(
                         v.lean.release();
                         v.lean.coast();
                     } else {
-                        v.lean.ride(stick, VIEWER_SPEED, crouch);
+                        v.lean.ride(stick, VIEWER_SPEED, crouch, crouch);
                     }
                 }
                 let state = crate::ride::RideState { air: v.air, charging: v.crouch && !v.air, speed: VIEWER_SPEED, anim_lean: v.lean.anim, ..default() };

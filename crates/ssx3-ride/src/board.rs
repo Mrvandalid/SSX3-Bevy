@@ -1493,12 +1493,19 @@ impl Board {
             let charging = input.jump && !pressing && !wobbling;
             let steer = if charging { input.charge_turn.map_or(steer, |s| s.clamp(-1.0, 1.0)) } else { steer };
             if crouching {
+                // The crouch's entry aims the anim lean at 0.
                 self.skate = None;
+                self.lean.rest_anim();
                 self.lean.coast();
                 self.crouch.step();
                 self.brake.step();
             } else {
-                self.lean.ride(steer, self.vel.length(), input.jump && !pressing && !wobbling);
+                // `state_ride_input`'s anim part aims the anim lean at the
+                // lean, or at 0 while skating (anim 0x16), braking (`+0x214`)
+                // or landing (category 10); crouching it stays at the
+                // entry's 0.
+                let rest = charging || self.skate.is_some() || self.brake.value != 0.0 || self.landing_plays();
+                self.lean.ride(steer, self.vel.length(), charging, rest);
             }
             if crouching {
             } else if pressing || wobbling {
@@ -1522,7 +1529,7 @@ impl Board {
                     self.brake.aim(0.0, 1.0 / 30.0);
                 } else if self.flourish.is_some() {
                     self.brake.aim(0.0, 1.0 / 30.0);
-                } else if !charging && !braking && !switched && self.landing_clip.is_none() && self.vel.length() < 833.333 && (crouch > 0.0 || steer.abs() > 0.2) {
+                } else if !charging && !braking && !switched && !self.landing_plays() && self.vel.length() < 833.333 && (crouch > 0.0 || steer.abs() > 0.2) {
                     self.skate = Some(0.0);
                 }
                 self.crouch.step();
@@ -1690,6 +1697,7 @@ impl Board {
                 let step = 3.0 * dt;
                 self.lean.target = 0.0;
                 self.lean.value = crate::lean::approach(self.lean.value, 0.0, step);
+                self.lean.anim_target = self.lean.value;
                 self.lean.anim = crate::lean::approach(self.lean.anim, self.lean.value, step);
                 self.crouch.aim(0.0, step);
                 self.brake.aim(0.0, step);
@@ -1961,6 +1969,13 @@ impl Board {
         self.outfit_size.unwrap_or_else(|| crate::fpu::mul(f32::from(SIZES.get(self.character).copied().unwrap_or(85)), 0.01))
     }
 
+    /// Whether a landing's anim plays (category 10, on the ground: clip 151
+    /// for 25 frames, the others 30), which keeps the skate and the
+    /// flourish from starting and the anim lean at 0.
+    pub fn landing_plays(&self) -> bool {
+        self.landing_clip.is_some_and(|clip| self.grounded && self.ground_time < f32::from(if clip == 151 { 25u8 } else { 30 }) / 30.0)
+    }
+
     /// Where the last pose put the board root in the world, if posed.
     pub fn posed_board_root(&self) -> Option<Vec3> {
         self.bone_at.map(|(at, _)| at)
@@ -1991,7 +2006,7 @@ impl Board {
     /// draw's low bit clear) the flourish plays ([`Board::flourish_by`]).
     pub fn flourish_toss(&self, input: &Input) -> bool {
         let riding = self.grounded && self.rail.is_none() && self.crash.is_none() && self.press == 0 && self.wobble.is_none() && self.gate.is_none() && self.reset.is_none() && self.stall.is_none() && self.finish.is_none();
-        if !riding || input.jump || self.jump_held || self.skate.is_some() || self.landing_clip.is_some() || self.flourish.is_some() || self.brake.value != 0.0 {
+        if !riding || input.jump || self.jump_held || self.skate.is_some() || self.landing_plays() || self.flourish.is_some() || self.brake.value != 0.0 {
             return false;
         }
         let n = self.normal;
