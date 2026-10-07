@@ -1433,14 +1433,18 @@ impl Board {
         let axes = crate::crash::Axes::drawn(self.rail_model_heading(), self.up, self.drawn[0], self.drawn[1], self.drawn_share);
         let now = Quat::from_mat3(&glam::Mat3::from_cols(axes.side * turn, axes.forward * turn, axes.up)).normalize();
         let change = now * f.axes.inverse();
-        (f.at, f.rot, f.lift) = (change * f.at, (change * f.rot).normalize(), change * f.lift);
-        let hips_at = self.pos + f.at + f.rot * (f.hips.0 * f.scale);
-        let rot = (f.rot * f.hips.1 * s.1.inverse()).normalize();
-        let pos = hips_at - rot * (s.0 * f.scale);
-        let absorb = f.lift.dot(f.rot * Vec3::Z);
-        let lift = rot * Vec3::Z * absorb;
-        let inv = rot.inverse();
-        let keep = crate::anim::Root { offset: inv * (self.pos + f.at + f.lift - pos - lift) / f.scale, rot: (inv * f.rot).normalize() };
+        (f.at, f.rot) = (change * f.at, (change * f.rot).normalize());
+        // D = H ∘ S⁻¹, H's translation × the model's scale (`+0x140`), S's
+        // as `anim_sample_part_root` gives it, unscaled: the root goes the
+        // crash anim's hips' translation below the hips, not that × the
+        // scale (the hips, drawn with the scale, drop by the difference).
+        let q_d = (f.hips.1 * s.1.inverse()).normalize();
+        let t_d = f.hips.0 * f.scale - q_d * s.0;
+        let pos = self.pos + f.at + f.rot * t_d;
+        let rot = (f.rot * q_d).normalize();
+        // What plays takes D⁻¹ as it stands (`anim_transform_roots`).
+        let inv = q_d.inverse();
+        let keep = crate::anim::Root { offset: -(inv * t_d), rot: inv };
         // The frame: its up the rotation's Z; the heading its Y, turned
         // round with the stance flag as the model is.
         self.posed_at += pos - self.pos;
@@ -1455,6 +1459,11 @@ impl Board {
     }
 
     pub fn start_crash(&mut self, anim: u16) {
+        // `rider_crash` first leaves the state (`0x11FEC8(rider, 0xD)`):
+        // from the air's, its rotation into the frame (`state_air_exit`).
+        if self.physics_mode() == crate::camera::Mode::Air && !self.falling && !self.crouch_air {
+            self.air_exit();
+        }
         // `tumble_enter` (`0x136C40`) by the mode the crash came from.
         let from_ground = self.physics_mode() == crate::camera::Mode::Ground;
         self.crash_move = true;
