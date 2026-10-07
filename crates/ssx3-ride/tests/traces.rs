@@ -21,14 +21,17 @@ use ssx3_ride::replay::{self, Options};
 /// reset and riding switch) holds what the replay took then; trace 8
 /// adds the trick level and its timer, and an Uber grind; traces 9 and 10
 /// the bones and crash fields through air crashes into trees, and an Uber
-/// grind started during a rail spin (10, at 5396).
-const TRACES: [(&str, &[(usize, f32)]); 6] = [
+/// grind started during a rail spin (10, at 5396); trace 11 the drawn
+/// rider's whole matrix and the last wall's normal, through carves, wall
+/// hits and crashes.
+const TRACES: [(&str, &[(usize, f32)]); 7] = [
     ("snowjam-zoe-5.csv", &[(2, 1.0)]),
     ("snowjam-zoe-6.csv", &[(2, 1.0)]),
     ("snowjam-zoe-7.csv", &[]),
     ("snowjam-zoe-8.csv", &[]),
     ("snowjam-zoe-9.csv", &[]),
     ("snowjam-zoe-10.csv", &[]),
+    ("snowjam-zoe-11.csv", &[]),
 ];
 
 #[test]
