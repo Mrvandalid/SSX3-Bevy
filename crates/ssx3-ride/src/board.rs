@@ -2209,7 +2209,9 @@ impl Board {
     /// (step 12): from the board at `target` moved sideways by the lean
     /// (45 × the scale × the lean, as `rider_lean` moves the root), down the
     /// old normal; the height above what it finds; off the ground with no
-    /// contact or higher than P[4]. Off powder (and surface 13) the velocity
+    /// contact or higher than P[4]. The probe sets the ground's fields
+    /// before that test, so the board leaves with them: the hit's, or with
+    /// none the normal +Z and surface 0. Off powder (and surface 13) the velocity
     /// loses 40% of its part along the normal (the change at most 40 cm/s
     /// down) and keeps its speed.
     fn probe(&mut self, world: &CollisionWorld, target: Vec3) -> bool {
@@ -2227,13 +2229,11 @@ impl Board {
             let (ka, kb) = (key(a), key(b));
             ka.0.cmp(&kb.0).then(ka.1.total_cmp(&kb.1))
         }) else {
+            (self.normal, self.surface) = (Vec3::Z, 0);
             return false;
         };
         let h = (at - hit.point).dot(hit.outward);
         let surface = world.tris[hit.tri as usize].surface;
-        if h > surface::surface(surface).leave_height {
-            return false;
-        }
         self.height = h;
         self.normal = hit.outward;
         self.surface = surface;
@@ -2241,6 +2241,9 @@ impl Board {
         let flags = world.patch_flags(hit.tri);
         if flags != 0xFFFF {
             self.ground_flags = flags;
+        }
+        if h > surface::surface(surface).leave_height {
+            return false;
         }
         if !surface::is_powder(surface) && surface != 13 {
             let speed = self.vel.length();
