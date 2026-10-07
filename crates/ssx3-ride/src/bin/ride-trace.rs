@@ -12,7 +12,10 @@
 //! the port's rider is compared with the game's. The first tick off by more
 //! than 1 cm or 5 cm/s names the code to look at. `--csv` writes both
 //! sides every tick; `--left` gives the step the board last left the ground
-//! for a trace without it. The replay itself is `ssx3_ride::replay`.
+//! for a trace without it. `--show FROM-TO` prints, each compared tick in
+//! that range, the game's state, mode and layer-2 anim beside the port's
+//! board flags and air anim (id, time). The replay itself is
+//! `ssx3_ride::replay`.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -34,12 +37,13 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let usage = "usage: ride-trace <bam.ssb> <location> <trace.csv> [--from TICK] [--ticks N] [--rider zoe] [--csv out.csv] [--left STEP] [--resync] [--alone] [--chop] [--size K=SIZE]...";
+    let usage = "usage: ride-trace <bam.ssb> <location> <trace.csv> [--from TICK] [--ticks N] [--rider zoe] [--csv out.csv] [--left STEP] [--resync] [--alone] [--chop] [--size K=SIZE]... [--show FROM-TO]";
     let mut args = std::env::args().skip(1);
     let ssb = PathBuf::from(args.next().ok_or(usage)?);
     let location: u8 = args.next().ok_or(usage)?.parse()?;
     let trace = PathBuf::from(args.next().ok_or(usage)?);
     let (mut opts, mut ticks, mut csv) = (Options::default(), usize::MAX, None);
+    let mut show = 1..=0;
     while let Some(flag) = args.next() {
         if flag == "--resync" || flag == "--alone" {
             *(if flag == "--resync" { &mut opts.resync } else { &mut opts.alone }) = true;
@@ -56,6 +60,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "--rider" => opts.rider = value,
             "--csv" => csv = Some(PathBuf::from(value)),
             "--left" => opts.left = Some(value.parse::<i32>()?),
+            "--show" => {
+                let (a, b) = value.split_once('-').ok_or(usage)?;
+                show = a.parse::<u32>()?..=b.parse::<u32>()?;
+            }
             "--size" => {
                 let (k, v) = value.split_once('=').ok_or(usage)?;
                 opts.sizes.push((k.parse()?, v.parse()?));
@@ -236,6 +244,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // The player's air state against the game's (state 5, the port in
         // the air and not falling).
         let b = &race.racers[0].board;
+        if show.contains(&row.tick) {
+            let t = &race.racers[0].tricks;
+            let flags = [(b.grounded, "ground"), (b.falling, "falling"), (b.crouch_air, "crouch"), (b.rail.is_some(), "rail"), (b.rail_off.is_some(), "rail_off"), (b.wobble.is_some(), "wobble"), (b.crash.is_some(), "crash"), (t.anim.is_some(), "grab"), (t.uber_grind.is_some(), "uber")];
+            let on: Vec<&str> = flags.iter().filter(|f| f.0).map(|f| f.1).collect();
+            println!(
+                "  {} game state {} mode {} anim {} | port {} anim {}",
+                row.tick,
+                row.state,
+                row.mode,
+                row.layer2.map_or("?".into(), |a| format!("{a:#X}")),
+                on.join(","),
+                t.air_anim.map_or("-".into(), |a| format!("{:#X} {:.3}", a.id, a.time))
+            );
+        }
         if let Some(g) = row.air.filter(|_| row.state == 5 && !b.grounded && !b.falling && b.crash.is_none()) {
             air_ticks += 1;
             if let (Some(game), Some(port)) = (row.layer2, race.racers[0].tricks.air_anim.filter(|_| race.racers[0].tricks.anim.is_none())) {

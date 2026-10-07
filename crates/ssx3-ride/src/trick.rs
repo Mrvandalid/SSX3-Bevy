@@ -1554,6 +1554,20 @@ impl Tricks {
                 board.crouch_air = true;
             }
         }
+        // The fall's grab capture (`state_fall`): its entry leaves it
+        // pending; its first step takes the grab combination held (none:
+        // over at once), and it holds until that changes or is let go.
+        if board.falling {
+            if board.fall_wait == 2 {
+                board.fall_grab = (true, None);
+            } else if board.fall_grab.0 {
+                let held = grab_index(tricks.grabs).map_or(-1, |g| g as i8);
+                let taken = *board.fall_grab.1.get_or_insert(held);
+                if held != taken || held == -1 {
+                    board.fall_grab.0 = false;
+                }
+            }
+        }
         // Off the snow mid-pivot (`press_air`, phase 2): the pivot settles,
         // then scores in a sequence of its own (`trick_press_pivot`, paid by
         // `0x119A38`, whose reset loses the jump's "Press To" and "Switch"),

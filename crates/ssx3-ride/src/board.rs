@@ -396,6 +396,10 @@ pub struct Board {
     /// aims, its anim and the AI's fall controller (`ai_make_input` picks
     /// the controller by the state before the state's step).
     pub fall_wait: u8,
+    /// The fall's grab capture (`state_fall`'s `+0x0C`, `+0x10`): pending,
+    /// and the grab combination taken at its first step; while pending the
+    /// fall doesn't end (`Tricks::state_input` keeps it).
+    pub fall_grab: (bool, Option<i8>),
     /// Off the ground still crouching for a jump (state 2 in physics mode
     /// 1): leaving the ground with the jump held doesn't end the crouch
     /// state, which charges on in the air and, let go, takes off into the
@@ -883,6 +887,7 @@ impl Board {
             from_arc: false,
             rail_off: None,
             grind_kept: 0,
+            fall_grab: (false, None),
             grabbing: false,
             line_dir: None,
             bone: None,
@@ -2044,13 +2049,13 @@ impl Board {
                 // The fall state (`state_fall`): the lean, its anim blend,
                 // the crouch and the brake ease to 0 at 0.05 a tick (the
                 // stick's direction from the start holds them only with a
-                // grab combination held, not ported); then the air state
-                // with its idle.
+                // grab combination held, not ported); then, the grab
+                // capture over, the air state with its idle.
                 ev.falling = true;
                 self.fall_wait = 0;
                 // Its end is checked before `rider_smooth_values` steps the
                 // values after the state: on the last step's values.
-                let eased = self.lean.value == 0.0 && self.crouch.value == 0.0 && self.brake.value == 0.0;
+                let eased = self.lean.value == 0.0 && self.crouch.value == 0.0 && self.brake.value == 0.0 && !self.fall_grab.0;
                 let step = 3.0 * dt;
                 self.lean.target = 0.0;
                 self.lean.value = crate::lean::approach(self.lean.value, 0.0, step);
