@@ -1006,7 +1006,10 @@ impl Tricks {
     /// the rotation's and the held trick's points, the milestones, the grab
     /// anim playing on.
     fn air_step(&mut self, input: &TrickInput, board: &Board, dt: f32) {
-        let (landing_in, stance) = (board.landing.map(|at| at - board.air_time), board.stance());
+        // The landing's time left as the predictor counts it (`+0x98` less
+        // `+0xA0`), with a landing found (status 1 or 3).
+        let landing_in = matches!(board.predictor.status, 1 | 3).then(|| board.predictor.time_left());
+        let stance = board.stance();
         self.grab_step(grab_index(input.grabs), input.tweak, board.character);
         self.grab_layer = self.anim.is_some();
         let before = self.rotation.piece;
