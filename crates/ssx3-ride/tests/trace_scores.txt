@@ -37,7 +37,7 @@ snowjam-zoe-5.csv	value: brake	113	1
 snowjam-zoe-5.csv	value: crouch	156	9
 snowjam-zoe-5.csv	value: height	799	70
 snowjam-zoe-5.csv	value: lean	746	60
-snowjam-zoe-5.csv	value: meter	400	14
+snowjam-zoe-5.csv	value: meter	399	14
 snowjam-zoe-5.csv	value: pitch	688	10
 snowjam-zoe-5.csv	value: speed cap	1367	39
 snowjam-zoe-5.csv	value: spring	128	13
@@ -76,11 +76,11 @@ snowjam-zoe-6.csv	player: within 10 cm, in state 7	55	2
 snowjam-zoe-6.csv	random state	2149	169
 snowjam-zoe-6.csv	value: board root	5295	240
 snowjam-zoe-6.csv	value: crouch	92	4
-snowjam-zoe-6.csv	value: height	658	64
+snowjam-zoe-6.csv	value: height	655	64
 snowjam-zoe-6.csv	value: lean	505	38
-snowjam-zoe-6.csv	value: meter	449	10
+snowjam-zoe-6.csv	value: meter	447	10
 snowjam-zoe-6.csv	value: pitch	151	5
-snowjam-zoe-6.csv	value: speed cap	1981	40
+snowjam-zoe-6.csv	value: speed cap	1979	40
 snowjam-zoe-6.csv	value: spring	141	7
 snowjam-zoe-7.csv	others: in another physics mode	1826	111
 snowjam-zoe-7.csv	others: over 10 cm	2321	64
@@ -119,10 +119,10 @@ snowjam-zoe-7.csv	value: align	426	37
 snowjam-zoe-7.csv	value: board root	6670	293
 snowjam-zoe-7.csv	value: body	8295	188
 snowjam-zoe-7.csv	value: crouch	107	7
-snowjam-zoe-7.csv	value: height	456	86
+snowjam-zoe-7.csv	value: height	455	85
 snowjam-zoe-7.csv	value: lean	1062	90
-snowjam-zoe-7.csv	value: meter	474	20
+snowjam-zoe-7.csv	value: meter	473	19
 snowjam-zoe-7.csv	value: pitch	6	6
 snowjam-zoe-7.csv	value: speed cap	1319	47
-snowjam-zoe-7.csv	value: spring	67	16
-snowjam-zoe-7.csv	value: stance	157	12
+snowjam-zoe-7.csv	value: spring	66	16
+snowjam-zoe-7.csv	value: stance	156	11

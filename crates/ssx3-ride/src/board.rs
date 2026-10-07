@@ -1405,17 +1405,18 @@ impl Board {
             self.trick_boost = (self.trick_boost - dt).max(0.0);
         }
         // The reset (state 9, `0x12F398`): its progress goes to 1 by 0.025 a
-        // tick (× the time scale): past 0.5 (the 20th tick) the rider is
-        // placed on its path; at 1 (the 41st) it falls (state 4, physics
-        // mode 1).
+        // tick (× the time scale), summed as the EE sums (toward zero, so
+        // 0.49999973 at the 20th): past 0.5 (the 21st tick, as trace 7's
+        // reset) the rider is placed on its path; at 1 it falls (state 4,
+        // physics mode 1).
         if let Some(mut r) = self.reset {
             let mut ev = Events::default();
-            let rate = 0.025 * self.time_scale;
+            let rate = crate::fpu::mul(0.025, self.time_scale);
             let before = r.progress;
-            r.progress = if before > 1.0 + rate {
-                before - rate
-            } else if before < 1.0 - rate {
-                before + rate
+            r.progress = if crate::fpu::add(1.0, rate) < before {
+                crate::fpu::add(before, -rate)
+            } else if before < crate::fpu::add(1.0, -rate) {
+                crate::fpu::add(before, rate)
             } else {
                 1.0
             };
@@ -3133,12 +3134,14 @@ mod tests {
         let start = b.pos;
         for tick in 1..=41 {
             let ev = b.step(&Input::default(), &w, &t, DT);
-            assert_eq!(ev.placing, tick == 20, "{tick}");
+            // Summed toward zero, the progress passes 0.5 on the 21st tick
+            // (trace 7's reset: 0.49999973, then 0.5249997).
+            assert_eq!(ev.placing, tick == 21, "{tick}");
             assert_eq!(ev.reset_over, tick == 41, "{tick}");
             if tick < 41 {
                 assert!(b.reset.is_some());
             }
-            if tick < 20 {
+            if tick < 21 {
                 assert_eq!(b.pos, start);
             }
             if ev.placing {
