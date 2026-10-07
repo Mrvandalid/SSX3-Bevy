@@ -34,6 +34,9 @@ pub struct Seen {
     pub mode: u32,
     pub state: u32,
     pub left: Option<i32>,
+    /// The stance flag (`+0x320`: the model turned round, its clips
+    /// mirrored; riding switch toggles it), when the trace has it.
+    pub flag: Option<bool>,
 }
 
 /// Another rider at a row (`r{slot}_…`): what it shows, its character's
@@ -97,6 +100,8 @@ pub struct Row {
     pub rock: f32,
     /// The step the board last left the ground (the machine's `+0x14`).
     pub left: Option<i32>,
+    /// The stance flag (`+0x320`), when the trace has it.
+    pub flag: Option<bool>,
     pub rand: [u32; 6],
     /// The player's style mask and model size, when the trace has them.
     pub style: Option<u32>,
@@ -147,6 +152,7 @@ impl Row {
             mode: self.mode,
             state: self.state,
             left: self.left,
+            flag: self.flag,
         }
     }
 }
@@ -245,6 +251,7 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
             },
             rock: num("rock").unwrap_or(0.0),
             left: f.get(col("left").unwrap_or(usize::MAX)).and_then(|v| v.parse().ok()),
+            flag: int("stance_flag0").ok().map(|v| v != 0),
             rand,
             style: int("style0").ok(),
             size: num("size0").ok(),
@@ -292,6 +299,7 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
                             mode: int(&n("mode0"))?,
                             state: int(&n("state0"))?,
                             left: num(&n("left0")).ok().map(|v| v as i32),
+                            flag: int(&n("stance_flag0")).ok().map(|v| v != 0),
                         },
                         style: int(&n("style0"))?,
                         stance: int(&n("stance0"))?,
@@ -656,6 +664,10 @@ fn lead(r: &Row) -> u32 {
 /// step, which coming back to the ground reads (`ground_enter`).
 fn seat(b: &mut Board, s: &Seen, tick: u32, left: Option<i32>) {
     b.gate = None;
+    // Riding switch when the stance flag isn't the rider's own stance.
+    if let Some(flag) = s.flag {
+        b.switch = flag != b.goofy;
+    }
     (b.pos, b.vel, b.normal, b.up) = (s.pos, s.vel, s.normal, s.up);
     b.heading = (s.fwd - s.normal * s.fwd.dot(s.normal)).normalize_or(s.fwd);
     b.grounded = s.mode == 0 || s.mode == 4 || s.state == 6;

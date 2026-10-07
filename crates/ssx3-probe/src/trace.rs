@@ -76,7 +76,7 @@ enum Base {
 /// The player's further fields, after the pad samples: (name, base,
 /// offset, words, integer). A smoothed value is the value, its rate, its
 /// target, so an aim is (rate, target).
-const MORE: [(&str, Base, u32, u32, bool); 42] = [
+const MORE: [(&str, Base, u32, u32, bool); 43] = [
     ("drawn", Base::Rider, 0x180, 3, false),
     ("rates", Base::Rider, 0x2dc, 2, false),
     ("lean_aim", Base::Rider, 0x1f4, 2, false),
@@ -88,6 +88,7 @@ const MORE: [(&str, Base, u32, u32, bool); 42] = [
     ("target", Base::Rider, 0x4a0, 3, false),
     ("style", Base::Rider, 0x364, 1, true),
     ("stance", Base::Rider, 0x324, 1, true),
+    ("stance_flag", Base::Rider, 0x320, 1, true),
     ("index", Base::Rider, 0x86c, 1, true),
     ("spring", Base::Machine, 0x04, 2, false),
     ("air_sub", Base::Machine, 0x230, 1, true),
@@ -133,7 +134,7 @@ const MORE: [(&str, Base, u32, u32, bool); 42] = [
 /// fall's first air step, hold-to-end, hold, Uber, tweak; `+0xE2C`… the
 /// grab's lead, the time left when chosen, the slack; `+0xE38`, `+0xE3C`
 /// the planned spin and flip.
-const OTHER: [(&str, Base, u32, u32, bool); 33] = [
+const OTHER: [(&str, Base, u32, u32, bool); 34] = [
     ("pos", Base::Rider, 0x110, 3, false),
     ("vel", Base::Rider, 0x1e0, 3, false),
     ("fwd", Base::Rider, 0x1b0, 3, false),
@@ -153,6 +154,7 @@ const OTHER: [(&str, Base, u32, u32, bool); 33] = [
     ("aim", Base::Rider, 0x4cc, 1, false),
     ("style", Base::Rider, 0x364, 1, true),
     ("stance", Base::Rider, 0x324, 1, true),
+    ("stance_flag", Base::Rider, 0x320, 1, true),
     ("index", Base::Rider, 0x86c, 1, true),
     ("mode", Base::Machine, 0xde0, 1, true),
     ("state", Base::Machine, 0xde4, 1, true),
