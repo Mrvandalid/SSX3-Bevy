@@ -182,6 +182,8 @@ pub(crate) struct Under {
     pub speed: f32,
     pub normal: Vec3,
     pub surface: u16,
+    /// Past the finish (`Rider+0x470` running): counts as recovered.
+    pub finished: bool,
 }
 
 /// A crash under way (`Board::crash`).
@@ -206,12 +208,18 @@ pub struct Crash {
     ended: bool,
     /// The velocity of a touchdown in the air tumble, for the next step.
     pub(crate) impact: Option<Vec3>,
+    /// The board has flown off on its own (`Rider+0x150`,
+    /// `lost_board_launch`): at once in a category 0x16 crash (0x169), at
+    /// the crash anim's end in a category 0x17 one (0x168). Its flight
+    /// isn't ported (deviations.md); the rider's crash goes on without it.
+    pub board_lost: bool,
 }
 
 impl Crash {
     /// A crash starting with anim `anim` (`0x10EB30`).
     pub fn new(anim: u16) -> Self {
-        Crash { phase: Phase::Crash, anim, time: 0.0, rate: 1.0, fade: clip(anim).map_or(0.1, |c| c.blend), recover: 0.0, spin: 0.0, recovered: false, ended: false, impact: None }
+        let board_lost = clip(anim).is_some_and(|c| c.category == 0x16);
+        Crash { phase: Phase::Crash, anim, time: 0.0, rate: 1.0, fade: clip(anim).map_or(0.1, |c| c.blend), recover: 0.0, spin: 0.0, recovered: false, ended: false, impact: None, board_lost }
     }
 
     /// The anim's record.
@@ -267,7 +275,7 @@ impl Crash {
     /// physics): the recover meter, the anim, and the phase. The touchdown's
     /// response may set the velocity `vel`.
     pub(crate) fn step(&mut self, press: bool, under: &Under, vel: &mut Vec3, dt: f32) -> Outcome {
-        let Under { airborne, speed, normal, surface } = *under;
+        let Under { airborne, speed, normal, surface, finished } = *under;
         let ticks = dt * 60.0;
         if self.phase != Phase::GetUp {
             self.recover = (self.recover - RECOVER_DECAY * ticks).max(0.0);
@@ -276,7 +284,10 @@ impl Crash {
             }
         }
         self.advance(dt);
-        let recovered = self.recover >= 1.0;
+        // Recovered: the meter full, or past the finish (`+0x470` ≥ 0).
+        let recovered = self.recover >= 1.0 || finished;
+        // Lying still: anim 0x19A, 0x199 without the board (`crash_lie_still`).
+        let still = if self.board_lost { 0x199 } else { 0x19A };
         match self.phase {
             Phase::Crash => {
                 // The game takes the tumble's velocity and spin from the
@@ -284,6 +295,8 @@ impl Crash {
                 // port keeps the slide's velocity and starts the body turning
                 // at the speed it will settle to.
                 if self.ended {
+                    // A category 0x17 crash (0x168) loses the board now.
+                    self.board_lost |= self.category() == 0x17;
                     self.spin = speed * 0.0125;
                     let next = tumble(self.anim, airborne);
                     self.play(next);
@@ -298,7 +311,7 @@ impl Crash {
                         // Straight down on to flat ground: lie still and go
                         // back to the course.
                         if normal.z > 0.9 && imp.dot(normal) < -0.9 * imp.length() {
-                            self.play(0x19A);
+                            self.play(still);
                             *vel = normal * vel.dot(normal);
                             self.phase = Phase::Respawn;
                         } else {
@@ -330,11 +343,20 @@ impl Crash {
             }
             Phase::Ground => {
                 self.pace();
-                if self.impact.take().is_some() || !self.ended && !self.sliding() {
+                if self.impact.take().is_some() {
+                    return Outcome::Down;
+                }
+                // Without the board, slow: lie still (`crash_phase_ground`).
+                if self.board_lost && speed < 27.777779 {
+                    self.play(still);
+                    self.phase = Phase::Respawn;
+                    return Outcome::Down;
+                }
+                if !self.ended && !self.sliding() {
                     return Outcome::Down;
                 }
                 let stop = if self.category() == 28 { 1666.6667 } else { 694.44446 };
-                if speed >= stop && !recovered {
+                if (self.board_lost || speed >= stop) && !recovered {
                     if airborne {
                         self.play(to_air(self.anim));
                         self.phase = Phase::Air;
@@ -345,14 +367,15 @@ impl Crash {
                     }
                     return Outcome::Down;
                 }
-                // Surface 18: no getting up there.
-                if surface == 18 {
+                // Surface 18, or without the board: no getting up, back to
+                // the path once recovered (`rider_reset_to_path`, kind 3).
+                if surface == 18 || self.board_lost {
                     if recovered {
                         self.recovered = true;
                         return Outcome::Respawn;
                     }
                     if speed < 277.77777 {
-                        self.play(0x19A);
+                        self.play(still);
                         self.phase = Phase::Respawn;
                     }
                     return Outcome::Down;
@@ -542,7 +565,7 @@ mod tests {
 
     fn ground_step(c: &mut Crash, press: bool, speed: f32) -> Outcome {
         let mut v = Vec3::X * speed;
-        c.step(press, &Under { airborne: false, speed, normal: Vec3::Z, surface: 0 }, &mut v, 1.0 / 60.0)
+        c.step(press, &Under { airborne: false, speed, normal: Vec3::Z, surface: 0, finished: false }, &mut v, 1.0 / 60.0)
     }
 
     #[test]

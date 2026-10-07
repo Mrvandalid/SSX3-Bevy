@@ -1519,7 +1519,7 @@ impl Board {
             let press = input.boost && !self.boost_held;
             self.jump_held = input.jump;
             let mut vel = self.vel;
-            let under = Under { airborne: !self.grounded, speed: self.vel.length(), normal: self.normal, surface: self.surface };
+            let under = Under { airborne: !self.grounded, speed: self.vel.length(), normal: self.normal, surface: self.surface, finished: self.finished };
             let out = crash.step(press, &under, &mut vel, dt);
             self.vel = vel;
             match out {
