@@ -1100,6 +1100,11 @@ fn take_state(b: &mut Board, r: &Seen) {
     if let Some(flag) = r.flag {
         b.switch = flag != b.goofy;
     }
+    // The ground's side, which the trace doesn't hold, from its frame on
+    // the ground (in the air the game's is the last ground's).
+    if matches!(r.mode, 0 | 4) {
+        b.set_ground_side();
+    }
     // Put on the ground from the air: touched down now (the machine's
     // `+0x10`, which the traces don't hold).
     if r.mode == 0 && !b.grounded {

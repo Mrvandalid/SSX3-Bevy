@@ -226,6 +226,12 @@ pub struct Board {
     pub heading: Vec3,
     /// The ground normal while grounded; the last one in the air.
     pub normal: Vec3,
+    /// The board's side in the ground's plane (`Rider+0x3B0`): the ground
+    /// normal × the frame's forward made square to it, set by each ground
+    /// probe once it has the normal, at a placement, and negated by a
+    /// stance switch; held in the air. The lean moves the root along it
+    /// (`rider_lean`: 45 × the scale × the lean), and the probe's point.
+    pub ground_side: Vec3,
     /// The board's own up (`Rider+0x1C0`, the drawn rider's): riding, it
     /// turns toward the ground normal step by step ([`Board::align_up`]);
     /// in the air it is the air's normal (`ride_air_step` step 3): it takes
@@ -843,6 +849,7 @@ impl Board {
             b.grounded = true;
             b.surface = world.tris[hit.tri as usize].surface;
             b.heading = flatten(b.heading, b.normal).unwrap_or(b.heading);
+            b.set_ground_side();
         }
         b
     }
@@ -868,6 +875,7 @@ impl Board {
             b.surface = world.tris[hit.tri as usize].surface;
             b.heading = Quat::from_rotation_arc(Vec3::Z, hit.outward) * flat;
         }
+        b.set_ground_side();
         if height > 0.0 {
             b.pos += Vec3::Z * height;
             b.grounded = false;
@@ -879,6 +887,7 @@ impl Board {
     fn fresh(pos: Vec3, heading: Vec3) -> Self {
         Board {
             pos,
+            ground_side: Vec3::Z.cross(heading).normalize_or(Vec3::Y),
             vel: Vec3::ZERO,
             heading: heading.normalize_or(Vec3::X),
             normal: Vec3::Z,
@@ -1241,7 +1250,16 @@ impl Board {
     /// frame turns 180° about the ground's normal, so its nose leads again,
     /// while the drawn rider stays as it was (the game turns the model's root
     /// round and mirrors its anims); the lean and brake change sides with it.
+    /// The ground's frame from the normal and the frame's forward
+    /// (`ground_probe`, `rider_place`: `+0x3A0` the forward made square to
+    /// the normal, `+0x3B0` the normal × it).
+    pub fn set_ground_side(&mut self) {
+        let fwd = (self.heading - self.normal * self.heading.dot(self.normal)).normalize_or(self.heading);
+        self.ground_side = self.normal.cross(fwd).normalize_or(self.ground_side);
+    }
+
     pub fn switch_stance(&mut self) {
+        self.ground_side = -self.ground_side;
         self.heading = Quat::from_axis_angle(self.normal, PI) * self.heading;
         self.switch = !self.switch;
         // `rider_switch_stance` (`0x115168`) negates the values and aims,
@@ -2498,8 +2516,7 @@ impl Board {
     fn probe(&mut self, world: &CollisionWorld, target: Vec3) -> bool {
         self.prev_normal = self.normal;
         let n = self.normal;
-        let side = n.cross(self.heading);
-        let at = target + side * (45.0 * self.size() * self.lean.value);
+        let at = target + self.ground_side * (45.0 * self.size() * self.lean.value);
         self.pos = target;
         // From 200 above to 100 below: those within 73° of the old normal
         // first, then the one nearest 50 above.
@@ -2511,12 +2528,14 @@ impl Board {
             ka.0.cmp(&kb.0).then(ka.1.total_cmp(&kb.1))
         }) else {
             (self.normal, self.surface) = (Vec3::Z, 0);
+            self.set_ground_side();
             return false;
         };
         let h = (at - hit.point).dot(hit.outward);
         let surface = world.tris[hit.tri as usize].surface;
         self.height = h;
         self.normal = hit.outward;
+        self.set_ground_side();
         self.surface = surface;
         self.location = world.tris[hit.tri as usize].location;
         let flags = world.patch_flags(hit.tri);
@@ -2728,7 +2747,7 @@ impl Board {
         let heading = self.rail_model_heading();
         self.bone_at = bone.map(|b| {
             let a = crate::crash::Axes::drawn(heading, self.normal, self.drawn[0], self.drawn[1], self.drawn_share);
-            let shift = self.normal.cross(self.heading) * (45.0 * self.size() * self.lean.value);
+            let shift = self.ground_side * (45.0 * self.size() * self.lean.value);
             // The drawn rotation turns the frame about the hips (the model
             // turned round with the stance flag).
             let r = crate::crash::Axes::drawn(heading, self.normal, 0.0, 0.0, 0.0);

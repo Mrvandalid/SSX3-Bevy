@@ -801,7 +801,9 @@ impl Library {
             forward: axes.forward * turn,
             up: axes.up,
             rest: glam::Mat3::from_cols(rest.side * turn, rest.forward * turn, rest.up),
-            root: -axes.side * (crate::pose::LEAN_SHIFT * b.size() * tilt),
+            // Along the board's side in the ground's plane (`+0x3B0`), not
+            // the frame's.
+            root: b.ground_side * (crate::pose::LEAN_SHIFT * b.size() * tilt),
             absorb: anim.body,
             lean: sign * less(tilt),
             pitch: sign * less(b.pitch.value),

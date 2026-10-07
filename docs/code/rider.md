@@ -27,7 +27,7 @@ The object behind each rider (player and AI); the physics record (`docs/tuning/b
 | +0x324 | the rider's own stance, 1 goofy: the character's profile flag (`0x14EF70`, the int at `0x5303B4` + character × 0x88, set in `rider_setup` state 7, `0x11D390`). Moby, Allegra, Elise and Psymon are goofy |
 | +0x370 | the ground normal (from the ray cast in `0x11D660`) |
 | +0x390 | the normal the board aligns to: the ground normal at `ground_enter`, then eased toward it each ground post-step (normalize(+0x390 + 0.5 × +0x370)); the bump absorption's drop and `rider_pose`'s board alignment read it |
-| +0x3B0 | a vector the root moves along by 45 × model scale × +0x1F0 (`rider_lean`) |
+| +0x3B0 | the board's side in the ground's plane: the ground normal `+0x370` × the frame's forward `+0x1B0` made square to it (`+0x3A0`), set by each ground probe once it has the new normal (`0x13D3F0`, `0x13D724`), by `rider_place`, negated by `rider_switch_stance`, held in the air; the root moves along it by 45 × model scale × +0x1F0 (`rider_lean`), and the ground probe's point (with the value before the probe). Ported: `Board::ground_side` (the pose had used the frame's side, which follows the board's own up and lags the ground's on a changing slope: trace 14's carve at 2645, the model 17 cm low) |
 | +0x280 | a signed value compared with ±0.5 when choosing anims (`0x131428`): likely the lean |
 | +0x364 | the style mask for anim variants: one bit per character (set in setup from the character index: 0→1, 1→4, 2→0x20, 3→2, 4→8, 5→0x100, 6→0x200, 7→0x80, 8→0x10, 9→0x40) |
 | +0x438 | a sub-state; in 2, 3 or 0xD the lean's rate is × 0.756 (`rider_aim_lean`) |
