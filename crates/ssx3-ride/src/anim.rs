@@ -79,8 +79,6 @@ pub mod clips {
     pub const FLOURISH: [(Motion, f32); 2] = [(Motion::Clip { clip: 70, looping: false }, 0.1), (Motion::Clip { clip: 71, looping: false }, 0.1)];
 }
 
-/// Air shorter than this (s) keeps the ground clip: small bumps don't jump.
-pub const AIR_CLIP_AFTER: f32 = 0.15;
 
 /// The flap anims (`rider_cloth_flap`, `0x120378`; anim ids 0x19B–0x1AF,
 /// update kind 2, looping, blended in over [`FLAP_BLEND`]): seven clips for
@@ -765,7 +763,7 @@ pub fn choose(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32) {
     let Anim { clips: c, inputs, body, body_target } = anim;
     {
         let state = RideState {
-            air: !b.grounded && !b.crouch_air && b.air_time > AIR_CLIP_AFTER,
+            air: !b.grounded && !b.crouch_air,
             charging: b.grounded && b.charge > 0.0 || b.crouch_air,
             skating: b.skate.is_some(),
             brake: b.brake.value,

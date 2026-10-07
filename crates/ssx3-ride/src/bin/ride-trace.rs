@@ -91,6 +91,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // game's while both are in the air state, and how many air ticks do.
     let mut air_apart: [(Option<(u32, String)>, usize); 13] = Default::default();
     let mut air_ticks = 0;
+    // The air state's anim (layer 2) against the game's: the ticks alike,
+    // and the pairs (game, port) where they differ.
+    let mut air_anims = (0, std::collections::BTreeMap::<(u16, u16), (usize, u32)>::new());
     let mut worst = (0.0f32, 0u32);
     let mut compared = 0;
     let mut score = ssx3_ride::replay::Score::default();
@@ -235,6 +238,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let b = &race.racers[0].board;
         if let Some(g) = row.air.filter(|_| row.state == 5 && !b.grounded && !b.falling && b.crash.is_none()) {
             air_ticks += 1;
+            if let (Some(game), Some(port)) = (row.layer2, race.racers[0].tricks.air_anim.filter(|_| race.racers[0].tricks.anim.is_none())) {
+                if game == port.id {
+                    air_anims.0 += 1;
+                } else {
+                    air_anims.1.entry((game, port.id)).or_insert((0, row.tick)).0 += 1;
+                }
+            }
             for (i, &(name, v)) in race.racers[0].tricks.rotation.recorded().iter().enumerate() {
                 // The game's sub-state 3 (a grab playing) isn't the rotation's.
                 if i == 0 && g[0] >= 2.0 {
@@ -303,6 +313,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let mut firsts: Vec<(u32, String, usize)> = air_apart.iter().filter_map(|(f, n)| f.as_ref().map(|(t, w)| (*t, w.clone(), *n))).collect();
         firsts.sort_by_key(|f| f.0);
         println!("air state, {air_ticks} ticks: {}", if firsts.is_empty() { "as the game's".into() } else { firsts.iter().map(|(t, w, n)| format!("{w} first at {t}, {n} ticks apart")).collect::<Vec<_>>().join("; ") });
+        let mut pairs: Vec<_> = air_anims.1.iter().collect();
+        pairs.sort_by_key(|(_, (n, _))| std::cmp::Reverse(*n));
+        let apart: usize = pairs.iter().map(|(_, (n, _))| n).sum();
+        let top: Vec<String> = pairs.iter().take(8).map(|((g, p), (n, t))| format!("game {g:#X} port {p:#X} {n} (first {t})")).collect();
+        println!("  its anim (no grab): {} ticks as the game's, {apart} not; {}", air_anims.0, top.join(", "));
     }
     for (k, a) in ai.iter().enumerate() {
         let o = &rows[start].others[k];

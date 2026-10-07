@@ -161,6 +161,9 @@ pub struct Row {
     /// The surface type (`+0x438`: the ground's, a rail's on one), when the
     /// trace has it.
     pub surface: Option<u16>,
+    /// The anim layer 2 plays (its id, the anim controller's third word),
+    /// when the trace has it.
+    pub layer2: Option<u16>,
     /// The posed board root in the world, when the trace has it.
     pub board: Option<Vec3>,
     /// The heading along the rider's AI path (`+0x4CC`, rad), when the
@@ -351,6 +354,7 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
             brake: num("brake0").unwrap_or(0.0),
             height: num("height0").unwrap_or(0.0),
             surface: int("surface0").ok().map(|s| s as u16),
+            layer2: int("anim2").ok().map(|a| a as u16),
             board: v3("board").ok(),
             aim: num("aim0").ok(),
             pred: int("pred_status0").and_then(|s| Ok((s, num("pred_times0")?, num("pred_times2")?))).ok(),
