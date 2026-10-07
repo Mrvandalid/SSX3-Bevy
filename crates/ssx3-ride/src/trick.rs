@@ -823,8 +823,9 @@ impl Tricks {
             self.air_anim = Some(AirPlay::new(id, rate));
         }
         // The air state steps from the tick after the takeoff, and before
-        // the touchdown in the game's tick.
-        if !takeoff && !events.falling && !events.crouching && !events.launched && self.press.is_none() && (!board.grounded || events.landed.is_some()) {
+        // the touchdown in the game's tick; not in an Uber grind (state
+        // 0xC), off the rail too, whose rotation holds.
+        if !takeoff && !events.falling && !events.crouching && !events.launched && self.press.is_none() && self.uber_grind.is_none() && (!board.grounded || events.landed.is_some()) {
             self.air_step(input, board, dt);
             // Idle or finishing a rotation, not grabbing nor already turning:
             // the wall turn (`air_wall_turn`) turns the rider round to come
@@ -1454,6 +1455,11 @@ impl Tricks {
                 }
             }
             let name = Descriptor::uber_grind(u.from, u.which as u8 + 1).name();
+            // Ended in the air: the air state (`state_air_enter`, no
+            // prewind: everything cleared, nothing turning).
+            if board.rail.is_none() && !board.grounded {
+                self.rotation = Rotation::takeoff([0.0; 2]);
+            }
             return Some(Landing::Clean(points, name));
         }
         self.uber_grind = Some(u);
