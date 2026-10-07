@@ -428,19 +428,23 @@ impl Skeleton {
         let tilt = lean * stand;
         let axes = Mat3::from_cols(f.side, f.forward, f.up);
         board.align_to(tilt.inverse() * (axes.transpose() * f.normal), f.align);
+        // The board below the body by the absorption, in the model's space,
+        // for the legs to reach; every bone is then lifted by it.
+        board.root.0.z -= f.absorb / f.scale;
         self.plant_feet(&mut pose, &board, f.ik);
         let model = self.model(&pose);
         // The drawn rotation turns the frame about the hips' point.
         let h = pose.hips * f.scale;
         let root = f.root + f.rest * h - axes * h;
         let place = |p: Vec3| root + axes * ((pivot + lean * (stand * p - pivot)) * f.scale);
+        let lift = axes * (lean * (stand * Vec3::Z)) * f.absorb;
         let hips_y = (axes * (tilt * (model[0].1 * Vec3::Y))).normalize_or_zero();
         let board_rot = (Quat::from_mat3(&axes) * tilt * board.root.1).normalize();
         // The game turns the model round (the stance flag) and across a rail
         // (grind stance 3, 4) in its roots (`anim_turn_roots`), not in the
         // drawn matrix: turned back.
         let model_rot = (Quat::from_mat3(&axes) * tilt * Quat::from_rotation_z(-f.root_turn)).normalize();
-        Some(Posed { places: model.iter().map(|m| place(m.0)).collect(), hips_y, pivot: h, board: board_rot, model: model_rot, at: place(Vec3::ZERO) })
+        Some(Posed { places: model.iter().map(|m| place(m.0) + lift).collect(), hips_y, pivot: h, board: board_rot, model: model_rot, at: place(Vec3::ZERO) })
     }
 }
 
@@ -494,6 +498,11 @@ pub struct BodyFrame {
     /// up), which turns the frame about the hips ([`Skeleton::body`]).
     pub rest: Mat3,
     pub root: Vec3,
+    /// The body's bump absorption (`+0x2C8`, cm): `rider_pose` moves the
+    /// body's root along the leaned root's Z by it; the board's root stays
+    /// (`model_fk` takes a second root without it), so the legs reach down
+    /// to the board and the world matrix (`+0x190`) leaves it out.
+    pub absorb: f32,
     /// The lean (less twice the brake), the pitch (likewise) and the
     /// handplant's tilt, each negated with the stance flag; and whether the
     /// model is turned round by it.

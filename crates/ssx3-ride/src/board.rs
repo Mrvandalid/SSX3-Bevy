@@ -408,6 +408,12 @@ pub struct Board {
     /// held from before starts the crouch, `rider_rail_jump`).
     snow_last: bool,
     ride_first: bool,
+    /// The normal the board aligns to (`Rider+0x390`): the ground's as the
+    /// board comes on to the snow (`ground_enter`), then eased toward it
+    /// each ground post-step (half the ground normal added, normalised);
+    /// the bump absorption's drop and the pose's board alignment read it.
+    pub board_normal: Vec3,
+    board_normal_set: bool,
     /// Off the ground still crouching for a jump (state 2 in physics mode
     /// 1): leaving the ground with the jump held doesn't end the crouch
     /// state, which charges on in the air and, let go, takes off into the
@@ -903,6 +909,8 @@ impl Board {
             turning: None,
             snow_last: false,
             ride_first: false,
+            board_normal: Vec3::Z,
+            board_normal_set: false,
             grabbing: false,
             line_dir: None,
             bone: None,
@@ -1374,6 +1382,9 @@ impl Board {
         if self.ground_post && !self.near_path {
             self.pos = self.walls(world, self.pos, t, false, ev);
         }
+        if self.ground_post {
+            self.board_normal = (self.board_normal + self.normal * 0.5).normalize_or(self.normal);
+        }
     }
 
     /// The air's post-step (`air_touchdown`, which `phys_post_step` runs at
@@ -1509,6 +1520,9 @@ impl Board {
 
     fn step_states(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
         self.ride_first = !std::mem::take(&mut self.snow_last);
+        if !self.grounded || self.rail.is_some() || self.crash.is_some() {
+            self.board_normal_set = false;
+        }
         self.drop = 0.0;
         self.ground_post = false;
         // The boost pads' timers (`rider_meter_tick`, `0x1200D0`), down by a
@@ -2009,7 +2023,12 @@ impl Board {
                 acc = Vec3::ZERO;
             }
             let moved = v;
-            self.drop = -moved.dot(n) * dt;
+            // Along the board's normal (`+0x390`), the ground's as it came on.
+            if !std::mem::take(&mut self.board_normal_set) {
+                self.board_normal = n;
+            }
+            self.board_normal_set = true;
+            self.drop = -moved.dot(self.board_normal) * dt;
             v += acc * dt;
 
             // The turn (step 9), from the velocity after the step: the heading

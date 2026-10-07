@@ -235,6 +235,8 @@ pub struct Row {
     /// The drawn rider's matrix's translation (`+0x190`), when the trace
     /// has it.
     pub model_pos: Option<Vec3>,
+    /// The body's bump absorption (`+0x2C8`), when the trace has it.
+    pub absorb: Option<f32>,
     /// The game's sphere tree's spheres in the world (`RiderSphereTree`,
     /// in [`crate::pose::SPHERES`]' order), when the trace has them.
     pub tree: Vec<Vec3>,
@@ -438,6 +440,7 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
             drawn: v3("drawn").ok(),
             model: v3("model_side").and_then(|s| Ok((s, v3("model_fwd")?))).ok(),
             model_pos: v3("model_pos").ok(),
+            absorb: num("absorb0").ok(),
             tree: (0..10).map_while(|k| v3(&format!("tree{k}_")).ok()).collect(),
             pred_hit: v3("pred_point").ok().zip(v3("pred_normal").ok()),
             bones: bones

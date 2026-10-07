@@ -693,7 +693,7 @@ impl Race {
         for r in &mut self.racers {
             let bone = self.anims.as_ref().map(|lib| {
                 r.anim.advance(&lib.bank(), DT * r.board.time_scale);
-                r.anim.board_root(lib) * r.board.size() + Vec3::Z * r.anim.body
+                r.anim.board_root(lib) * r.board.size()
             });
             // The body's spheres on the pose (`crate::pose`), and the hips
             // the drawn rotation turns about.
