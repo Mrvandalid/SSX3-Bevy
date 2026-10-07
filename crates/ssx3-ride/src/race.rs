@@ -315,7 +315,8 @@ impl Race {
                     r.board.start();
                 }
             }
-            self.pose();
+            self.pose_all();
+            self.choose_all();
             return ev;
         }
         let finish = self.course.finish;
@@ -483,12 +484,16 @@ impl Race {
             // As the states read them, through the pad's 6-bit fields.
             inputs.push((input.pad_fields(), trick_input.pad_fields(), dt));
         }
-        // Then each rider's state and physics, its instance contact
+        // Then each rider's state and physics (`riders_tick`'s phases, each
+        // for every rider before the next); every rider's anim time and pose
+        // (`rider_pose`, with the anims chosen at the end of the last step,
+        // as the game's state step chooses them before the physics); then
+        // each one's post-step (`phys_post_step`, `0x121750`): the air's
+        // touchdown and body walls (`air_touchdown`), its instance contact
         // (`rider_instance_contact`: a touch for the scripts, the push out of
-        // a solid object, `crate::object`), and in the same post-step the
-        // riders against it (`rider_contact`, each pair once a tick: the
-        // riders before it have moved this tick, those after not yet).
-        let mut stepped = Vec::with_capacity(n);
+        // a solid object, `crate::object`) and the riders against it
+        // (`rider_contact`, each pair once a tick, every rider moved).
+        let mut physics = Vec::with_capacity(n);
         for (k, &(input, trick_input, dt)) in inputs.iter().enumerate() {
             let r = &mut self.racers[k];
             let phase = r.board.finish.map(|f| f.phase);
@@ -504,7 +509,14 @@ impl Race {
             let fighting = b.grounded && b.rail.is_none() && b.crash.is_none() && b.press == 0 && b.wobble.is_none() && b.gate.is_none() && b.reset.is_none() && b.stall.is_none() && b.finish.is_none() && !input.jump;
             let (left, right) = if fighting { (trick_input.grabs & (L1 | L2) != 0, trick_input.grabs & (R1 | R2) != 0) } else { (false, false) };
             crate::rivals::fight_step(&mut r.board, left, right, dt);
-            let mut events = r.board.step(&input, world, &self.tuning, dt);
+            physics.push((r.board.step_physics(&input, world, &self.tuning, dt), phase));
+        }
+        self.pose_all();
+        let mut stepped = Vec::with_capacity(n);
+        for (k, (mut events, phase)) in physics.into_iter().enumerate() {
+            let dt = inputs[k].2;
+            let r = &mut self.racers[k];
+            r.board.air_post_step(world, &self.tuning, dt, &mut events);
             let (drawn_up, category) = (r.tricks.drawn_up(&r.board), r.tricks.body_category());
             let before = self.rand;
             let (touch, push) = crate::object::contact(&mut r.board, world, &self.tuning, drawn_up, category, &mut events, &mut self.rand);
@@ -522,6 +534,9 @@ impl Race {
             }
             self.racers[k].board.post_step();
             stepped.push((events, touch, phase));
+        }
+        for r in &mut self.racers {
+            r.board.follow_pose();
         }
         // Then the touches and the tricks (`rider_step_touch_and_tick`), and
         // the race's own book-keeping.
@@ -621,17 +636,25 @@ impl Race {
                 (r.slow, r.lost) = (0.0, 0.0);
             }
         }
-        self.pose();
+        self.choose_all();
         ev
     }
 
-    /// The anims (`crate::anim`), after every step, the countdown's too:
-    /// each rider's pick, stepped by its own time, and where the pose now
-    /// holds the board (`rider_pose`, which the next touchdown reads).
-    fn pose(&mut self) {
+    /// The anims' picks for the next step (`crate::anim`), after every step,
+    /// the countdown's too, as the states choose them before the physics;
+    /// and the glances' time.
+    fn choose_all(&mut self) {
         for r in &mut self.racers {
             r.glance.advance(DT * r.board.time_scale);
             crate::anim::choose(&mut r.anim, &r.board, &mut r.tricks, self.clock);
+        }
+    }
+
+    /// The anims' time and the pose (`rider_pose`, after the physics and
+    /// before the post-step, whose touchdown and contacts read it): where
+    /// the board root and the body's spheres now stand.
+    fn pose_all(&mut self) {
+        for r in &mut self.racers {
             let bone = self.anims.as_ref().map(|lib| {
                 r.anim.advance(&lib.bank(), DT * r.board.time_scale);
                 r.anim.board_root(lib) * r.board.size() + Vec3::Z * r.anim.body

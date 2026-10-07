@@ -169,6 +169,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         // The comparison, and with --resync the game's state taken where
         // they part (`Replay::compare`).
+        if std::env::var("CONTACT_DEBUG").is_ok() && replay.at > 0 && row.bones.len() > 22 {
+            let prev = &rows[replay.at - 1];
+            if prev.mode == 1 {
+                let up = row.drawn.unwrap_or(row.up);
+                // The touchdown's lift, which moved the bones after the test.
+                let lift = row.pos - (prev.pos + prev.vel / 60.0);
+                let mut hits = Vec::new();
+                world.raycast_all_surface(row.bones[22] - lift - up * 200.0, up, 400.0, &mut hits);
+                let t = hits.iter().map(|h| h.t).min_by(|a, b| (a - 230.0).abs().total_cmp(&(b - 230.0).abs()));
+                println!("CONTACT {} {:?} {}", row.tick, t, row.mode);
+            }
+        }
         let Some(c) = replay.compare(&mut race, &world) else { continue };
         compared += 1;
         score.add(row, &c);

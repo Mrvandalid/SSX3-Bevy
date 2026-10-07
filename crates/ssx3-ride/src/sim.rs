@@ -202,12 +202,23 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
             input.steer = board.ai_balance();
         }
         board.line_dir = Some(pilot.line.direction(pilot.s));
-        let mut ev = board.step(&input, world, tuning, DT);
+        let mut ev = board.step_physics(&input, world, tuning, DT);
+        // The pose (the anim chosen at the last step's end), then the air's
+        // post-step, as the race orders them.
+        if let Some(lib) = anims {
+            anim.advance(&lib.bank(), DT);
+            let body = lib.body(&anim, &board);
+            (board.body, board.hips) = (body.map(|b| b.0), body.map(|b| b.1));
+            board.hips_pivot = body.map_or(glam::Vec3::ZERO, |b| b.2);
+            board.pose_bone(Some(anim.board_root(lib) * board.size() + glam::Vec3::Z * anim.body));
+        }
+        board.air_post_step(world, tuning, DT, &mut ev);
         // The instance contact (`crate::object`); no tricks here, so the air
         // anim is a plain one and the drawn up the board's.
         let drawn_up = if board.grounded { board.normal } else { board.up };
         let (touch, _) = crate::object::contact(&mut board, world, tuning, drawn_up, 9, &mut ev, &mut rand);
         board.post_step();
+        board.follow_pose();
         // Touching down upside down crashes, as the race's touchdown does
         // (`Tricks::touch_down`; no tricks here, so no flip): the board's
         // own up against the ground's normal.
@@ -236,13 +247,8 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
             let at = board.pos;
             s.with_rand(&mut rand, |s| s.step_riders(&[at], &[at], Some(world)));
         }
-        if let Some(lib) = anims {
+        if anims.is_some() {
             crate::anim::choose(&mut anim, &board, &mut tricks, r.time);
-            anim.advance(&lib.bank(), DT);
-            let body = lib.body(&anim, &board);
-            (board.body, board.hips) = (body.map(|b| b.0), body.map(|b| b.1));
-            board.hips_pivot = body.map_or(glam::Vec3::ZERO, |b| b.2);
-            board.pose_bone(Some(anim.board_root(lib) * board.size() + glam::Vec3::Z * anim.body));
         }
         if ev.placing {
             pilot.s = reset_at;

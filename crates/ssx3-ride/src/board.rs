@@ -409,6 +409,10 @@ pub struct Board {
     /// runs before the physics, the drawn rider being the last pose's),
     /// where the port's tricks step after it: the wall turn's check.
     pub before_physics: (Vec3, Vec3, Vec3, Option<(Vec3, Vec3, u16)>),
+    /// The air's post-step is due ([`Board::air_post_step`]).
+    pub air_post: bool,
+    /// Where the board was as the pose was made ([`Board::follow_pose`]).
+    pub posed_at: Vec3,
     /// The landing predictor ([`Predictor`]).
     pub predictor: Predictor,
     /// The air state's spin adjustment is past 5° (`machine+0x258`; set by
@@ -846,6 +850,8 @@ impl Board {
             crouch_air: false,
             predicted: None,
             before_physics: (Vec3::X, Vec3::Z, Vec3::ZERO, None),
+            air_post: false,
+            posed_at: Vec3::ZERO,
             predictor: Predictor::default(),
             air_spinning: false,
             grabbing: false,
@@ -1231,7 +1237,54 @@ impl Board {
     /// A step: while crashed, the crash state and the tumble; otherwise riding.
     /// Square pressed (`WipeoutRecover`, boost's button) is the recover
     /// button while down.
+    /// A whole step for callers that pose nothing between (the tests,
+    /// the tools): the physics, then at once the air's post-step, which the
+    /// race runs after the tick's pose ([`Board::step_physics`],
+    /// [`Board::air_post_step`]).
     pub fn step(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
+        let mut ev = self.step_physics(input, world, t, dt);
+        self.air_post_step(world, t, dt, &mut ev);
+        ev
+    }
+
+    /// The pose moved with the rider by what the post-step moved it (the
+    /// touchdown's lift, the walls', objects' and riders' pushes): the
+    /// anim override, which `rider_move` gathers and `0x121750` applies to
+    /// the model (`model_translate`). The body's spheres, offsets from the
+    /// board, follow on their own; the board root's place is the world's.
+    pub fn follow_pose(&mut self) {
+        let d = self.pos - self.posed_at;
+        if let Some((at, _)) = &mut self.bone_at {
+            *at += d;
+        }
+        self.posed_at = self.pos;
+    }
+
+    /// The air's post-step (`air_touchdown`, which `phys_post_step` runs at
+    /// `0x121750`, after the tick's pose): the touchdown through the board
+    /// root as this tick posed it (`air_contact`), then the body's walls
+    /// (`air_body_collide`, the air's response even when just down), and
+    /// on a rail's reach the catch.
+    pub fn air_post_step(&mut self, world: &CollisionWorld, t: &Tuning, dt: f32, ev: &mut Events) {
+        if !std::mem::take(&mut self.air_post) {
+            return;
+        }
+        self.land(world, ev);
+        self.pos = self.walls(world, self.pos, t, true, ev);
+        if !self.grounded {
+            self.catch_rail(world, ev);
+        } else {
+            // Down: as the step's end leaves a board on the ground.
+            self.air_time = 0.0;
+            self.ground_time = crate::fpu::add(self.ground_time, dt);
+            self.landing = None;
+            (self.falling, self.crouch_air, self.fall_wait) = (false, false, 0);
+        }
+    }
+
+    /// The step's state and physics, up to the physics mode's post-step
+    /// ([`Board::air_post_step`]).
+    pub fn step_physics(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
         self.before_physics = (self.heading, self.normal, self.vel, self.predicted);
         // The checks before the physics (`rider_tick_checks`, `0x1210B0`):
         // the last wall's normal, the wall count and the object count fade;
@@ -1849,7 +1902,7 @@ impl Board {
             }
             self.vel = v;
             let target = self.pos + moved * dt;
-            let target = if self.near_path { target } else { self.walls(world, target, t, &mut ev) };
+            let target = if self.near_path { target } else { self.walls(world, target, t, false, &mut ev) };
             if self.grounded {
                 if !self.probe(world, target) {
                     self.grounded = false;
@@ -1962,12 +2015,10 @@ impl Board {
             self.sync_prediction();
             self.orient_to_landing(dt);
             self.up = self.normal;
-            let target = self.walls(world, start + moved * dt, t, &mut ev);
-            self.pos = target;
-            self.land(world, &mut ev);
-            if !self.grounded {
-                self.catch_rail(world, &mut ev);
-            }
+            // The flight's move; the touchdown, the body's walls and a
+            // rail's catch come in the post-step, after the tick's pose.
+            self.pos = start + moved * dt;
+            self.air_post = true;
         }
         if self.grounded {
             self.air_time = 0.0;
@@ -2348,6 +2399,7 @@ impl Board {
     /// that point, a step behind the rider (`air_contact`, `0x13A7B0`).
     pub fn pose_bone(&mut self, bone: Option<Vec3>) {
         self.bone = bone;
+        self.posed_at = self.pos;
         self.bone_at = bone.map(|b| {
             let a = crate::crash::Axes::drawn(self.heading, self.normal, self.drawn[0], self.drawn[1], self.drawn_share);
             let shift = self.normal.cross(self.heading) * (45.0 * self.size() * self.lean.value);
@@ -2807,13 +2859,13 @@ impl Board {
     /// Pushes the body sphere at `target` out of walls (contacts that don't
     /// face the way the ground does) and takes the into-wall speed away.
     /// Returns the corrected position.
-    fn walls(&mut self, world: &CollisionWorld, mut target: Vec3, t: &Tuning, ev: &mut Events) -> Vec3 {
+    fn walls(&mut self, world: &CollisionWorld, mut target: Vec3, t: &Tuning, air: bool, ev: &mut Events) -> Vec3 {
         if let Some(body) = self.body {
             // The body's sphere tree (`air_body_collide`, `0x13AA48`;
             // `ground_body_collide`, `0x13F488`): its one contact a step
             // ([`CollisionWorld::body_contact`]), floors near the board's
             // up (in the air) or the ground's normal (riding) left out.
-            let reference = if self.grounded { self.normal } else { self.up };
+            let reference = if air { self.up } else { self.normal };
             let spheres: [(Vec3, f32); crate::pose::COLLIDING] = std::array::from_fn(|k| (target + body[k], crate::pose::SPHERES[k].1));
             let bound = (spheres[0].0, crate::pose::BOUND * self.size());
             if let Some(c) = world.body_contact(&spheres, bound, reference, self.human) {
@@ -2822,7 +2874,7 @@ impl Board {
                 // by a bounce of max(5% of it, 27.8 cm/s).
                 let mut n = c.normal;
                 let lean = n.dot(self.normal);
-                if self.grounded && (-0.9999..0.0).contains(&lean) {
+                if !air && (-0.9999..0.0).contains(&lean) {
                     n = (n - self.normal * lean).normalize_or(n);
                 }
                 target += n * (c.depth * 1.1);
@@ -2830,7 +2882,7 @@ impl Board {
                 if into < 0.0 {
                     self.vel += n * (-into + (-into * 0.05).max(27.777_779));
                     // On the ground the rider turns off it (`rider_wall_turn`).
-                    if self.grounded {
+                    if !air {
                         self.wall_turn(n);
                     }
                     // `rider_hit_wall`'s wall count; in the air the hit

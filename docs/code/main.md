@@ -123,7 +123,7 @@ Its vtable: `+0x0C` destroy `0x243710`, `+0x14` load `0x22EBB8`, `+0x1C` leave `
 4. `rider_smooth_values` (`0x1211F8`).
 5. **The physics** (`0x1216E0` → `rider_physics_step`).
 6. Unless interface-driven, the anim controller's time (`0x11EB60` on `+0x300`) and the pose (`rider_pose`).
-7. The state's post-step (`0x1114A0`), and the anim override applied to the model when set (`0x310258` on `+0x780`), then the model's update (`0x310118`).
+7. The physics mode's post-step (`phys_post_step`, `0x1114A0`, from `0x121750`: `air_touchdown` in the air, `ground_post_step` on the ground, with the body's collisions and `rider_contact`), so after the pose; then the anim override (what `rider_move` gathered in the post-step) applied to the model when set (`model_translate`, `0x310258` on `+0x780`), then the model's update (`0x310118`).
 8. `rider_step_touch_and_tick` (`0x121818`: [scripts.md](scripts.md), event 2).
 9. `0x1218D0`: the path's progress (`+0x430` → `+0x434`, `0x22E0D0`), the controller's `+0x3C` into an effect (`0x2ED1B8` on `+0x460`, `+0x464`), `0x392868` on `machine+0xD30`.
 10. `0x121950`: the rider's sounds (`0x2895D0`); when `0x1231A8` allows, `+0x5B4` eases toward the heading of the ground normal's horizontal part; `0x122CF0`.
