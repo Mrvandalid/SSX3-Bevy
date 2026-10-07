@@ -3018,9 +3018,18 @@ impl Board {
     /// The model's forward in the world before its drawn turns: the rail's
     /// model heading, turned round with the stance flag.
     pub fn model_forward(&self) -> Vec3 {
-        let h = self.rail_model_heading();
-        let f = (h - self.up * h.dot(self.up)).normalize_or(h);
+        let f = self.frame_forward();
         if self.stance() { -f } else { f }
+    }
+
+    /// The frame's forward (`Rider+0x1B0`): the heading square to the
+    /// frame's up (the port keeps the heading in the ground's plane, the
+    /// game's frame pitches with its up), on a rail turned by the grind
+    /// stance's quarter. What the glances and the AI's rows take their
+    /// bearing from (atan2 of its y and x).
+    pub fn frame_forward(&self) -> Vec3 {
+        let h = self.rail_model_heading();
+        (h - self.up * h.dot(self.up)).normalize_or(h)
     }
 
     /// The posed board bone's place (`Rider+0x8A0`, which `rail_find`

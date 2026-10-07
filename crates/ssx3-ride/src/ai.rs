@@ -718,7 +718,7 @@ impl Brain {
         if self.rival.is_some() || self.lateral >= 540.0 || self.now().rem_euclid(12) != 0 {
             return;
         }
-        let heading = bearing(board.heading);
+        let heading = bearing(board.frame_forward());
         let mut best = 1e10;
         for (i, row) in rows.iter().enumerate() {
             if !row.used || i == around.me || row.distance > 700.0 {
@@ -741,7 +741,7 @@ impl Brain {
     /// within 200 cm, a block for 2 s a quarter of the time.
     fn fight(&mut self, board: &Board, around: &Around, tricks: &mut TrickInput, rand: &mut crate::rand::Rand) {
         let Some(rows) = around.rows else { return };
-        let heading = bearing(board.heading);
+        let heading = bearing(board.frame_forward());
         let now = self.now();
         let near = || rows.iter().enumerate().filter(|&(i, row)| row.used && i != around.me && row.distance < 200.0);
         if now.rem_euclid(6) == 0 && around.aggressive && self.last_punch.is_none_or(|f| now - f > 120) {

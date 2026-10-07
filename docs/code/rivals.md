@@ -49,6 +49,8 @@ Punches 0x143/0x144: clips 4 and 2 (22, 24 frames; markers 8/11/5 and 9/12/7), c
 
 ## The port
 
+The glances, `ai_rival` and `ai_attack` take the rider's own bearing from the frame's forward (`+0x1B0`: atan2 of `+0x1B4` and `+0x1B0`), which pitches with the frame's up; the port's heading lies in the ground's plane, so on a slope with the frame tilted (forward · normal 0.19 for trace 14's rider 5 at 492) it read up to 3° off and a head check came three ticks early. Ported (`Board::frame_forward`, the heading square to the frame's up, within 0.5° of the game's there).
+
 `rivals::contact` runs the bumps and punches in each rider's post-step against the riders after it (each pair once a tick, as `riders_tick` orders it, [main.md](main.md)), the two sphere trees against each other as `0x329A60` does (all ten spheres, the first touching pair; one sphere, 35 cm across at 90 cm up, for a rider without a pose); `rivals::knock` the knocks, wobbles and crashes; `Board::wobble` state 3; the punch and block state with the shoulder buttons on the snow. The AI chooses its rival, chases or takes revenge, punches and blocks, from its rows and on the game tick, as the game does; the location's rival character is the only one with aggression 3 (the career table's values are left at 0). The rows and glances are `glance::update_rows` (every 6th race tick) and `glance::Glance` (each racer's state step: the draws and the anims' times; the anims aren't drawn on the pose). Departures: no rivalry events beyond the last hitter. The AI's own reset is the game's (`Brain::wants_reset`), alongside the race's own fallbacks.
 
 ## Functions

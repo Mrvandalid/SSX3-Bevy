@@ -504,7 +504,7 @@ impl Race {
             r.glance.ride(r.board.riding(&quantized));
             if r.board.glances(&quantized) {
                 let busy = r.board.fight.is_some() || r.anim.clips.reaction.is_some();
-                let me = crate::glance::Looker { heading: r.board.heading, stance: r.board.stance(), style: crate::glance::style(r.board.character) };
+                let me = crate::glance::Looker { heading: r.board.frame_forward(), stance: r.board.stance(), style: crate::glance::style(r.board.character) };
                 let before = self.rand;
                 if let Some(g) = r.glance.step(&mut self.rows[k], me, tick, busy, &mut self.rand) {
                     r.anim.clips.reaction = Some(crate::anim::Reaction::new(g.clip, 1.0, g.mask));
