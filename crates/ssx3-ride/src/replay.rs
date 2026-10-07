@@ -969,6 +969,7 @@ fn seat(b: &mut Board, s: &Seen, tick: u32, left: Option<i32>) {
 /// already in the air goes on, as the game's does).
 fn take_state(b: &mut Board, r: &Seen) {
     let was_grounded = b.grounded;
+    b.rail_off = None;
     // In the air the trace's normal is the drawn rider's up (`+0x180`, the
     // trick's turn in it); the port's air normal is the frame's up.
     let normal = if matches!(r.mode, 0 | 4) { r.normal } else { r.up };

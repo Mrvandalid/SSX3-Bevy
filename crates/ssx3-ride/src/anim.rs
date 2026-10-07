@@ -783,6 +783,7 @@ pub fn choose(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32) {
         let crouch = crate::air::crouch_clip(tricks.prewind.0, b.stance());
         // A board press (`crate::press`): its anim on the top layer.
         let press = tricks.press.map(|p| p.clip());
+        let takeoff_plays = tricks.air_anim.is_some_and(|a| a.category() == 9);
         // At the gate (state 6): anim 0 (clip 32, 35 frames) posed at the
         // rock; after a reset anim 1 (clip 33, looping) until the stick goes
         // forward, then anim 2 (clip 34), the push off.
@@ -855,12 +856,22 @@ pub fn choose(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32) {
                     let t = b.finish.map_or(0.0, |f| f.standing).min(14.0 / 30.0);
                     c.drive(0xB_0004, 31, t, None, 0.23);
                 }
+                // Let go by the rail, until the grind state's next step takes
+                // it off: what plays goes on, a rail spin's anim to its
+                // marker 0.
+                _ if b.rail_off.is_some() && !b.grounded => {
+                    if let Some((_, Some((anim, t)))) = b.rail_off {
+                        let clip = crate::trick::rail_spin_clip(anim);
+                        c.drive(0x5_0000 | clip as u32, clip, t, None, 0.23);
+                    }
+                }
                 // Off the ground, until the fall state's own step the
-                // riding state's anim goes on (its hand-over plays none).
-                _ if b.falling && b.fall_wait > 0 && !b.grounded => {}
+                // riding state's anim goes on (its hand-over plays none);
+                // a category-9 anim (a rail's way off) plays on through it.
+                _ if b.falling && b.fall_wait > 0 && !b.grounded && !takeoff_plays => {}
                 // Falling off a lip (state 4, `state_fall`): anim 9, or 10
                 // crouched past (1 − |lean|) / 2, the three-clip lean blends.
-                _ if b.falling && !b.grounded => {
+                _ if b.falling && !b.grounded && !takeoff_plays => {
                     let clips = if b.crouch.value <= (1.0 - b.lean.value.abs()) * 0.5 { [55, 54, 56] } else { [55, 53, 56] };
                     c.start(Motion::Lean3(clips), 0.23);
                 }

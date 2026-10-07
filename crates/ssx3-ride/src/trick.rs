@@ -443,6 +443,9 @@ pub struct Tricks {
     /// takeoff, a spin's start, loop and finish, a tilt, the landing
     /// ([`Rotation::choose`]).
     pub air_anim: Option<AirPlay>,
+    /// The air state was entered in this tick's state step (off a rail with
+    /// `RailSpin` held): its first step is the next tick's.
+    air_entered: bool,
     /// The trick being held (its id), and for how long (s): from its start,
     /// on through a tweak, to its end (`trick+0x40`).
     pub held: Option<usize>,
@@ -778,7 +781,9 @@ impl Tricks {
             // A pivot under way settles first, its own anim playing.
             self.air_anim = self.press.filter(|p| !p.pivoting()).map(|p| AirPlay::new(p.air_anim(board), 1.0));
         }
-        if events.fall_ended {
+        // The fall gives way to the air state with its idle, unless the idle
+        // or a category-9 anim (a takeoff, a rail's way off) plays.
+        if events.fall_ended && !self.air_anim.is_some_and(|a| a.id == air::anim::IDLE || a.category() == 9) {
             self.air_anim = Some(AirPlay::new(air::anim::IDLE, 1.0));
         }
         // Come down on an object (`rider_instance_push`, `crate::object`):
@@ -825,7 +830,8 @@ impl Tricks {
         // The air state steps from the tick after the takeoff, and before
         // the touchdown in the game's tick; not in an Uber grind (state
         // 0xC), off the rail too, whose rotation holds.
-        if !takeoff && !events.falling && !events.crouching && !events.launched && self.press.is_none() && self.uber_grind.is_none() && (!board.grounded || events.landed.is_some()) {
+        let entered = std::mem::take(&mut self.air_entered);
+        if !takeoff && !entered && !events.falling && !events.crouching && !events.launched && board.rail_off.is_none() && self.press.is_none() && self.uber_grind.is_none() && (!board.grounded || events.landed.is_some()) {
             self.air_step(input, board, dt);
             // Idle or finishing a rotation, not grabbing nor already turning:
             // the wall turn (`air_wall_turn`) turns the rider round to come
@@ -838,6 +844,11 @@ impl Tricks {
                 self.rotation.wall_turn();
                 self.air_anim = Some(AirPlay::new(air::anim::WALL_TURN, 1.0));
             }
+        } else if events.falling && board.fall_wait == 0 && !board.grounded
+            && let Some(a) = &mut self.air_anim
+        {
+            // The fall's own steps: an anim from the rail's way off plays on.
+            a.advance(dt);
         }
         // The touchdown (`air_touchdown`) checks no state: from the fall as
         // from the air, its crash checks, the jump scored, switched round if
@@ -892,9 +903,17 @@ impl Tricks {
         // scores by its length and rail spins, plus the bonus `trick+0x1C`,
         // named by its stance and spins (`Descriptor::rail`); the combo goes
         // on without its timer; the next jump is "Rail To".
+        if let Some((_, Some((_, t)))) = &mut board.rail_off
+            && self.rail.is_none()
+        {
+            *t = crate::fpu::add(*t, dt);
+        }
         if board.rail.is_none()
             && let Some(piece) = self.rail.take()
         {
+            if let Some(off) = &mut board.rail_off {
+                off.1 = piece.anim;
+            }
             let acc = piece.dist * RAIL_ACC + piece.spin.abs() * SPIN_ACC;
             let base = points_of(acc);
             let points = base - base % 10 + piece.bonus + points_of(std::mem::take(&mut self.extra));
@@ -1459,6 +1478,10 @@ impl Tricks {
             // prewind: everything cleared, nothing turning).
             if board.rail.is_none() && !board.grounded {
                 self.rotation = Rotation::takeoff([0.0; 2]);
+                // `rail_off_stance`'s anim by the grind stance.
+                if let Some(id) = board.rail_off.take().and_then(|(stance, _)| air::rail_off_anim(stance)) {
+                    self.air_anim = Some(AirPlay::new(id, 1.0));
+                }
             }
             return Some(Landing::Clean(points, name));
         }
@@ -1484,6 +1507,26 @@ impl Tricks {
             if was || self.uber_grind.is_some() {
                 board.rail_spin = false;
                 return landing;
+            }
+        }
+        // Off the rail in the air (`0x132770`, the grind state's step once
+        // the rail step has let go): once a rail spin's anim has passed its
+        // marker 0, `rail_off_stance` plays the grind stance's anim and the
+        // rider falls: the air state with `RailSpin` held, else the fall
+        // (state 4), whose hand-over is this step.
+        if let Some((stance, spin)) = board.rail_off {
+            if board.grounded || board.rail.is_some() || !free || self.press.is_some() {
+                board.rail_off = None;
+            } else if !spin.is_some_and(|(anim, t)| t < f32::from(RAIL_SPIN_FRAMES[usize::from(anim - 0x31)].1) / 30.0) {
+                board.rail_off = None;
+                if let Some(id) = air::rail_off_anim(stance) {
+                    self.air_anim = Some(AirPlay::new(id, 1.0));
+                }
+                if tricks.spin == 0.0 {
+                    (board.falling, board.fall_wait) = (true, 2);
+                } else {
+                    self.air_entered = true;
+                }
             }
         }
         // Off the snow mid-pivot (`press_air`, phase 2): the pivot settles,

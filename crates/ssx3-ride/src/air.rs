@@ -611,6 +611,8 @@ fn air_clip(id: u16) -> Option<AirClip> {
         0x1B => one(332, 16, 0, 9, 0.23),
         0x23 => one(341, 19, 0, 9, 0.23),
         0x10D..=0x114 => one(97 + i(0x10D), [23, 19, 13, 18, 15, 15, 15, 15][i(0x10D)], 0, 9, 0.1),
+        0x115 => one(105, 15, 0, 9, 0.1),
+        0x11A => one(110, 15, 0, 9, 0.1),
         0x11F => AirClip { clip: 115, frames: 91, kind: 12, category: 2, blend: 0.23, second: (116, 56) },
         0x120 => one(117, 10, 0, 2, 0.23),
         0x121..=0x124 => one(118 + i(0x121), [72, 72, 24, 18][i(0x121)], 2, 2, 0.23),
@@ -658,7 +660,7 @@ fn octant(d: f32, ids: [u16; 8]) -> u16 {
 /// `0x4565E0`): 0x10D–0x114 → 0x121–0x128.
 fn follow_up(id: u16) -> Option<u16> {
     match id {
-        0x10C | 0x120 | 0x132..=0x139 | 0x1B | 0x23 => Some(anim::IDLE),
+        0x10C | 0x115 | 0x11A | 0x120 | 0x132..=0x139 | 0x1B | 0x23 => Some(anim::IDLE),
         0x10D..=0x114 => Some(0x121 + (id - 0x10D)),
         _ => None,
     }
@@ -761,6 +763,18 @@ fn prewind_group(prewind: [f32; 2], switch: bool) -> usize {
     }
     let d = (-prewind[1]).atan2(if switch { -prewind[0] } else { prewind[0] }).to_degrees();
     1 + usize::from(octant(d, [0, 1, 2, 3, 4, 5, 6, 7]))
+}
+
+/// Off a rail in the air, the grind stance's anim (`rail_off_stance`,
+/// `0x115640`): 0x11A for stance 3, 0x115 for 4, else 0x10C; none with no
+/// grind stance.
+pub fn rail_off_anim(stance: u8) -> Option<u16> {
+    match stance {
+        0 => None,
+        3 => Some(0x11A),
+        4 => Some(0x115),
+        _ => Some(anim::TAKEOFF),
+    }
 }
 
 /// The takeoff anim by the prewind (`0x12EE30` with the table at

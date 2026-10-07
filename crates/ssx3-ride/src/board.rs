@@ -433,6 +433,10 @@ pub struct Board {
     /// The flight left a stall's arc (`air_enter`'s `+0x00`, the old mode 5):
     /// the turn toward the landing turns the forward too.
     pub from_arc: bool,
+    /// Let go by the rail step in the air, still in the grind state
+    /// (`0x132770`'s wait): the grind stance (`+0x328`), and the rail spin's
+    /// anim and time if one plays on (`Tricks` steps it and takes the exit).
+    pub rail_off: Option<(u8, Option<(u16, f32)>)>,
     /// A stall on a spot (state 0xB, [`crate::stall`]).
     pub stall: Option<crate::stall::Stall>,
     /// A grab's anim plays (categories 0x12–0x14; set by `Tricks`): no
@@ -873,6 +877,7 @@ impl Board {
             predictor: Predictor::default(),
             air_spinning: false,
             from_arc: false,
+            rail_off: None,
             grabbing: false,
             line_dir: None,
             bone: None,
@@ -1206,6 +1211,7 @@ impl Board {
     /// 41 ticks, placed on its path half way ([`Events::placing`]).
     pub fn reset_to_path(&mut self, kind: u8) {
         self.leave_rail();
+        self.rail_off = None;
         (self.crash, self.stall, self.gate, self.fight, self.wobble) = (None, None, None, None, None);
         (self.boost, self.charge, self.falling, self.crouch_air, self.fall_wait) = (0.0, 0.0, false, false, 0);
         (self.speed_boost, self.trick_boost) = (0.0, 0.0);
@@ -1299,6 +1305,7 @@ impl Board {
     /// lean, crouch, brake, boost and ground spin let go.
     pub fn start_crash(&mut self, anim: u16) {
         self.leave_rail();
+        self.rail_off = None;
         (self.fight, self.wobble) = (None, None);
         self.crash = Some(Crash::new(anim));
         self.lean = Lean::default();
@@ -2912,6 +2919,9 @@ impl Board {
             self.balance.aim(0.0, 1.0 / 30.0);
             self.rider_ollie(-1.0);
             self.leave_rail();
+            // The grind state's next step takes the rider off the rail
+            // (`Tricks::state_input`).
+            self.rail_off = Some((g.stance, None));
             // Mode 1's entry (`air_enter`) starts the landing's search.
             self.predict();
             ev.launched = true;
