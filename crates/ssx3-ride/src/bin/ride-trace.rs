@@ -199,8 +199,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         if let Some(body) = race.racers[0].board.body.filter(|_| row.tree.len() == 10) {
             let s = spheres.entry(row.state).or_insert(([0.0; 10], 0));
-            for k in 0..10 {
-                s.0[k] += (row.tree[k] - row.pos).distance(body[k]);
+            for ((sum, game), port) in s.0.iter_mut().zip(&row.tree).zip(body) {
+                *sum += (*game - row.pos).distance(port);
             }
             s.1 += 1;
         }
