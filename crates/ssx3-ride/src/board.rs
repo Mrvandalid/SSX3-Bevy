@@ -1478,10 +1478,14 @@ impl Board {
     fn step_states(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
         self.drop = 0.0;
         self.ground_post = false;
-        // The boost pads' timers (`rider_meter_tick`).
-        self.speed_boost = (self.speed_boost - dt).max(0.0);
-        if self.trick_boost > 1.0 / 60.0 || !self.grounded {
-            self.trick_boost = (self.trick_boost - dt).max(0.0);
+        // The boost pads' timers (`rider_meter_tick`, `0x1200D0`), down by a
+        // step as the EE subtracts (to 0 within a step); the trick boost
+        // only above a tick or out of physics mode 1, so a jump holds it
+        // just under a tick (and the rotation doubled) until it ends.
+        let down = |t: f32| if dt < t { crate::fpu::add(t, -dt) } else { 0.0 };
+        self.speed_boost = down(self.speed_boost);
+        if self.trick_boost > 1.0 / 60.0 || self.physics_mode() != crate::camera::Mode::Air {
+            self.trick_boost = down(self.trick_boost);
         }
         // The reset (state 9, `0x12F398`): its progress goes to 1 by 0.025 a
         // tick (× the time scale), summed as the EE sums (toward zero, so
