@@ -142,7 +142,7 @@ mod tests {
         let mut d = Vec::new();
         let mut put = |v: &[u32]| v.iter().for_each(|x| d.extend_from_slice(&x.to_le_bytes()));
         put(&[0x6969_6969, 1]);
-        put(&[0; 7]);
+        put(&[2, 100, 4, 44, 101, 4, 0]); // header items: flags 44, closed
         put(&[2, 1]); // two steps, one event
         let f = |x: f32| x.to_bits();
         put(&[f(10.0), f(0.0), f(5.0)]); // start
@@ -162,6 +162,7 @@ mod tests {
     #[test]
     fn accumulates_steps() {
         let p = parse(&build()).unwrap();
+        assert_eq!(p.ai[0].items, [(100, 44), (101, 0)]);
         assert_eq!(p.ai[0].points, [[10.0, 0.0, 5.0], [13.0, 0.0, 5.0], [13.0, 0.0, 3.0]]);
         assert_eq!(p.ai[0].events, [(300, 0, 1.0, 1.0)]);
         assert_eq!((p.track[0].kind, p.track[0].to_finish), (1, 4.0));
