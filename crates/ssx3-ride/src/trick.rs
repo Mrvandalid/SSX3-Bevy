@@ -1588,7 +1588,7 @@ impl Tricks {
         if board.falling {
             if board.fall_wait == 2 {
                 board.fall_grab = (true, None);
-            } else if board.fall_grab.0 {
+            } else if board.fall_grab.0 && !board.attacking {
                 let held = grab_index(tricks.grabs).map_or(-1, |g| g as i8);
                 let taken = *board.fall_grab.1.get_or_insert(held);
                 if held != taken || held == -1 {
@@ -1665,6 +1665,19 @@ impl Tricks {
         landing
     }
 
+    /// Whether this step's riding or grind state starts a press
+    /// (`rider_board_press`): the press stick off centre, not while a rail
+    /// spin plays short of its marker 0.
+    pub fn press_starts(&self, board: &Board, input: &Input, tricks: &TrickInput) -> bool {
+        if self.press.is_some() {
+            return false;
+        }
+        let free = board.crash.is_none() && board.gate.is_none() && board.reset.is_none() && board.stall.is_none() && board.finish.is_none();
+        let grinding = free && board.rail.is_some() && !input.jump && !board.jump_held;
+        let spinning = self.rail.is_some_and(|r| r.anim.is_some_and(|(anim, t)| t < f32::from(RAIL_SPIN_FRAMES[usize::from(anim - 0x31)].1) / 30.0));
+        tricks.press[1] != 0.0 && (board.riding(input) || grinding) && Press::may_start(board) && !spinning
+    }
+
     /// The press state's step and a press's start (in the state step). The
     /// jump pressed (`JumpPressed`, `rider_rail_jump`) takes the step first:
     /// riding or grinding it's the crouch's, and in a press it ends the
@@ -1672,11 +1685,7 @@ impl Tricks {
     /// paid) into the crouch.
     fn press_input(&mut self, board: &mut Board, input: &Input, tricks: &TrickInput, dt: f32) -> Option<Landing> {
         let Some(mut p) = self.press else {
-            let free = board.crash.is_none() && board.gate.is_none() && board.reset.is_none() && board.stall.is_none() && board.finish.is_none();
-            let grinding = free && board.rail.is_some() && !input.jump && !board.jump_held;
-            // On a rail, not while a rail spin plays short of its marker 0.
-            let spinning = self.rail.is_some_and(|r| r.anim.is_some_and(|(anim, t)| t < f32::from(RAIL_SPIN_FRAMES[usize::from(anim - 0x31)].1) / 30.0));
-            if tricks.press[1] != 0.0 && (board.riding(input) || grinding) && Press::may_start(board) && !spinning {
+            if self.press_starts(board, input, tricks) {
                 self.press = Some(Press::start(board, tricks.press[1] > 0.0));
             }
             return None;

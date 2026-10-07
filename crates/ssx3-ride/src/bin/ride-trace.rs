@@ -287,7 +287,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(i1) = row.inst1 {
                 let r = c.reaction.map_or("-".into(), |r| format!("{} {:.3}", r.clip, r.time));
                 let r = match b.fight {
-                    Some(f) => format!("{r} fight {:#X} {:.3}{}{}", f.anim, f.time, if f.frozen { " held" } else { "" }, f.hold.map_or(String::new(), |h| format!(" over {:#X} {:.3}", h.0, h.1))),
+                    Some(f) => format!("{r} fight {:#X} {:.3} w {:.2}{}{}", f.anim, f.time, f.weight(), if f.frozen { " held" } else { "" }, f.hold.map_or(String::new(), |h| format!(" over {:#X} {:.3} w {:.2}", h.anim, h.time, h.weight))),
                     None => r,
                 };
                 let asked = t.reaction.map_or("-".into(), |p| format!("{} {:.3}", p.kind, p.age));
@@ -330,7 +330,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 Some((_, before)) => before.map(|clip| (clip, f32::NAN)),
                 None => r.anim.clips.reaction.map(|x| (x.clip, x.time)),
             }
-            .or(r.anim.inputs.overlay.map(|o| (o.0, o.1)));
+            .or(r.anim.inputs.overlay.map(|o| (o.0, o.1)))
+            .or(r.anim.inputs.fight[0].map(|f| (f.0, f.1)));
             let k = match (game, port) {
                 (None, None) => 0,
                 (Some(g), Some(p)) if g.0 == p.0 => {

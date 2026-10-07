@@ -788,6 +788,17 @@ pub fn animate(
                 };
             }
         }
+        // A punch or block on layer 1 and its hold on layer 0 over it, over
+        // the spine and arms.
+        let spine = &rider.masks[ssx3_ride::pose::BoneMask::Spine.index().unwrap_or(0)];
+        for (layer, looping) in lean.fight.iter().zip([false, true]) {
+            if let Some((clip, time, w)) = *layer
+                && let Some(over) = frame_at(&bank, clip, time, looping).and_then(|f| clip_pose(&bank, rider, clip, f, lean.mirror))
+            {
+                let w = if w < 0.03 { 0.0 } else if w >= 0.97 { 1.0 } else { w };
+                pose = pose.blend_masked(&over, w, spine);
+            }
+        }
         if let Some(mut b) = board {
             *b = pose.board;
         }

@@ -341,7 +341,8 @@ impl Skeleton {
 
     /// The pose a rider's anims make: layer 2's motions averaged by weight
     /// ([`average`]), the layer-1 overlay over it by its weight, then a
-    /// reaction or glance over the bones of its mask.
+    /// reaction or glance over the bones of its mask, then a punch or
+    /// block and its hold over the spine and arms.
     pub fn anim_pose(&self, bank: &afl::Bank, clips: &Clips, inputs: &Inputs) -> Option<Pose> {
         let layer = clips.layer().filter(|(w, _)| *w > 0.0).filter_map(|(w, p)| Some((w, self.playing_pose(bank, p, inputs)?)));
         let mut pose = average(layer, |a, b, k| a.blend(&b, k)).or_else(|| self.playing_pose(bank, &clips.current, inputs))?;
@@ -358,6 +359,14 @@ impl Skeleton {
                 Some(m) => pose.blend_masked(&over, w, &self.masks[m]),
                 None => pose.blend(&over, w),
             };
+        }
+        let spine = &self.masks[BoneMask::Spine.index().unwrap_or(0)];
+        for (layer, looping) in inputs.fight.iter().zip([false, true]) {
+            if let Some((clip, time, w)) = *layer
+                && let Some(over) = frame_at(bank, clip, time, looping).and_then(|f| self.clip_pose(bank, clip, f, inputs.mirror))
+            {
+                pose = pose.blend_masked(&over, snap(w), spine);
+            }
         }
         Some(pose)
     }

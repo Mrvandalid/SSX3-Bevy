@@ -59,23 +59,63 @@ fn shape(anim: u16) -> (u16, [u16; 3]) {
 /// A punch or block on the rider's layer 1 (`rider_attack`, `0x1163B0`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Fight {
-    /// The block 0x142 or a punch 0x143/0x144, seconds into it, and held
-    /// there (its rate 0) while wound up or blocking.
+    /// The block 0x142 or a punch 0x143/0x144, seconds into it (the anim
+    /// update's, [`fight_advance`]), and held there (its rate 0) while wound
+    /// up or blocking.
     pub anim: u16,
     pub time: f32,
     pub frozen: bool,
-    /// Over it on layer 0 while held: the held block 0x145 or a wind-up
-    /// 0x146/0x147, and seconds into it.
-    pub hold: Option<(u16, f32)>,
+    /// Its time before the last anim update (a marker just passed is one
+    /// that update crossed), and the seconds since it started (its weight
+    /// `+0x94` fades in from 0 over the record's 0.23 s).
+    pub prev: f32,
+    pub age: f32,
+    /// Over it on layer 0 while held, and fading out once let go.
+    pub hold: Option<Hold>,
     /// The punch's power (`+0x350`, 0–1) and its side: the left punch
     /// (`+0x340` = −the side axis), else the right.
     pub power: f32,
     pub left: bool,
 }
 
+/// Over a punch wound up or a block held, on layer 0 (`rider_attack`): the
+/// held block 0x145 or a wind-up 0x146/0x147 (looping; their records have
+/// no fade-in or fade-out times), seconds into it, its weight (`+0x94`:
+/// the wind-up's the punch's power, the held block's the block's own as
+/// it fades in, whose fade it copies), and once let go the seconds left
+/// of its stop (`anim_layer_stop`, 0.1 s).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hold {
+    pub anim: u16,
+    pub time: f32,
+    pub weight: f32,
+    pub out: Option<f32>,
+}
+
+/// The blend time of the anims' records 0x142–0x147, and the punches' and
+/// block's fade-in and fade-out (`+0x14`, `+0x18`).
+const FIGHT_BLEND: f32 = 0.23;
+const FIGHT_FADE_OUT: f32 = 0.33;
+
+/// What lets a wind-up or held block go (`rider_attack`, `state_ride_leave`:
+/// `anim_layer_stop` on layer 0).
+const HOLD_STOP: f32 = 0.1;
+
 impl Fight {
+    fn new(anim: u16, left: bool, hold: Option<Hold>) -> Self {
+        // A wind-up still stopping fades on on its own layer.
+        Fight { anim, time: 0.0, frozen: false, prev: 0.0, age: 0.0, hold: hold.filter(|h| h.out.is_some()), power: 0.0, left }
+    }
+
     fn passed(&self, k: usize) -> bool {
         self.time >= f32::from(shape(self.anim).1[k]) / 30.0
+    }
+
+    /// Marker `k` crossed by the last anim update (`0x1446A0` and
+    /// `0x1446B8` on the instance's marker bits).
+    fn just_passed(&self, k: usize) -> bool {
+        let m = f32::from(shape(self.anim).1[k]) / 30.0;
+        self.prev < m && self.time >= m
     }
 
     /// A punch between its markers 0 and 1: it lands.
@@ -92,61 +132,130 @@ impl Fight {
     pub fn punching(&self) -> bool {
         self.anim != 0x142
     }
+
+    /// Its length (s): its frames less one, / 30.
+    fn length(&self) -> f32 {
+        f32::from(shape(self.anim).0 - 1) / 30.0
+    }
+
+    /// Its weight on layer 1 (`anim_sub_weight`): its fade in, held under
+    /// time / 0.23 and (length − time) / 0.33, so a punch wound up at its
+    /// marker 2 stands at 0.8.
+    pub fn weight(&self) -> f32 {
+        (self.age / FIGHT_BLEND).min(self.time / FIGHT_BLEND).min((self.length() - self.time) / FIGHT_FADE_OUT).clamp(0.0, 1.0)
+    }
+
+    /// Its clip, and its hold's: the block 0x142 clip 0 (held, 0x145, clip
+    /// 1), the punches 0x143 and 0x144 clips 4 and 2 (their wind-ups 0x146
+    /// and 0x147 clips 5 and 3).
+    pub fn clip(anim: u16) -> usize {
+        [0, 4, 2, 1, 5, 3][usize::from(anim.clamp(0x142, 0x147) - 0x142)]
+    }
+
+    /// Let go: the punch or block plays on (rate 1) and its hold stops,
+    /// over 0.1 s or what is left of a stop already under way (`0x313748`).
+    pub fn let_go(&mut self) {
+        self.frozen = false;
+        if let Some(h) = &mut self.hold {
+            h.out = Some(h.out.map_or(HOLD_STOP, |o| o.min(HOLD_STOP)));
+        }
+    }
 }
 
-/// A step of the punches and blocks (`rider_attack`): `left` and `right`
-/// the attack buttons (L1/L2, R1/R2), on the snow.
-pub fn fight_step(board: &mut Board, left: bool, right: bool, dt: f32) {
-    let flag = board.stance();
-    if let Some(mut f) = board.fight.take() {
-        let was = f.time;
-        if !f.frozen {
-            f.time = crate::fpu::add(f.time, dt);
-        }
-        if let Some((_, t)) = &mut f.hold {
-            *t = crate::fpu::add(*t, dt);
-        }
-        let (frames, m) = shape(f.anim);
-        let m2 = f32::from(m[2]) / 30.0;
-        let just_m2 = was < m2 && f.time >= m2;
+/// `rider_attack` (`0x1163B0`), from the riding state's step (late, before
+/// the reaction and the glances) and the fall's (first), with the attack
+/// buttons `left` (`AttackLeft`, L1/L2) and `right` (R1/R2). A block held
+/// past its marker 2 holds (rate 0) under the held block, let go it plays
+/// on; a punch held by its own button past its marker 2 holds under its
+/// wind-up, the power rising, let go it plays on. Then one button alone
+/// punches (not while punching short of marker 1 or blocking between
+/// markers 0 and 1), both block (not while hitting or blocking short of
+/// marker 1). Whether a punch or block plays (layer 1's category 0xD or
+/// 3), which its callers read.
+pub fn attack(board: &mut Board, left: bool, right: bool) -> bool {
+    let (flag, scale) = (board.stance(), board.time_scale);
+    if let Some(f) = &mut board.fight {
         if f.anim == 0x142 {
             if !(left && right) {
-                (f.frozen, f.hold) = (false, None);
-            } else if just_m2 {
-                (f.frozen, f.hold) = (true, Some((0x145, 0.0)));
+                f.let_go();
+            } else if f.just_passed(2) {
+                f.frozen = true;
+                f.hold = Some(Hold { anim: 0x145, time: 0.0, weight: (f.age / FIGHT_BLEND).min(1.0), out: None });
             }
         } else {
             let held = (right && !left && !f.left) || (left && !right && f.left);
             if held {
-                if just_m2 {
-                    (f.frozen, f.hold) = (true, Some((if f.anim == 0x143 { 0x146 } else { 0x147 }, 0.0)));
+                if f.just_passed(2) {
+                    f.frozen = true;
+                    f.hold = Some(Hold { anim: if f.anim == 0x143 { 0x146 } else { 0x147 }, time: 0.0, weight: 0.0, out: None });
                 }
-                if f.hold.is_some() {
-                    f.power = approach(f.power, 1.0, 0.011_111 * dt * 60.0);
+                // While the wind-up is layer 0's anim (category 0xD) the
+                // power rises (`+0x300` × 0.0111 a step) and is its weight.
+                if let Some(h) = &mut f.hold
+                    && h.anim != 0x145
+                    && h.out.is_none()
+                {
+                    f.power = approach(f.power, 1.0, 0.011_111_112 * scale);
+                    h.weight = f.power;
                 }
             } else {
-                (f.frozen, f.hold) = (false, None);
+                f.let_go();
             }
-        }
-        if f.frozen || f.time < f32::from(frames - 1) / 30.0 {
-            board.fight = Some(f);
         }
     }
     let f = board.fight;
     if left != right {
         if f.is_some_and(|f| f.blocking() || f.punching() && !f.passed(1)) {
-            return;
+            return true;
         }
         // The right button punches right (0x143), the left left (0x144),
         // swapped with the stance flag.
         let anim = if right != flag { 0x143 } else { 0x144 };
-        board.fight = Some(Fight { anim, time: 0.0, frozen: false, hold: None, power: 0.0, left });
+        board.fight = Some(Fight::new(anim, left, f.and_then(|f| f.hold)));
     } else if left && right {
         if f.is_some_and(|f| f.hitting() || f.anim == 0x142 && !f.passed(1)) {
-            return;
+            return true;
         }
-        board.fight = Some(Fight { anim: 0x142, time: 0.0, frozen: false, hold: None, power: 0.0, left: false });
+        board.fight = Some(Fight::new(0x142, false, f.and_then(|f| f.hold)));
     }
+    board.fight.is_some()
+}
+
+/// The anim update for a punch or block (`anim_track_advance`, after the
+/// physics, before the pose): its time at its rate (none while held), its
+/// hold's time, the held block's weight following the block's fade in, a
+/// stopping hold's fade to 0 (gone there), and the punch gone at its end.
+pub fn fight_advance(board: &mut Board, dt: f32) {
+    let Some(f) = &mut board.fight else { return };
+    f.prev = f.time;
+    if !f.frozen {
+        f.time = crate::fpu::add(f.time, dt);
+    }
+    f.age += dt;
+    let age = f.age;
+    if let Some(h) = &mut f.hold {
+        h.time = crate::fpu::add(h.time, dt);
+        match &mut h.out {
+            Some(left) => {
+                if crate::anim::fade_step(&mut h.weight, left, 0.0, dt) {
+                    f.hold = None;
+                }
+            }
+            None if h.anim == 0x145 => h.weight = (age / FIGHT_BLEND).min(1.0),
+            None => {}
+        }
+    }
+    if !f.frozen && f.time >= f.length() {
+        board.fight = None;
+    }
+}
+
+/// The punch or block's layers for the pose: layer 1's (clip, time,
+/// weight), and over it layer 0's hold (looping); both over the spine and
+/// arms (`Rider+0x8C0`).
+pub fn fight_layers(fight: Option<Fight>) -> [Option<(usize, f32, f32)>; 2] {
+    let Some(f) = fight else { return [None, None] };
+    [Some((Fight::clip(f.anim), f.time, f.weight())), f.hold.map(|h| (Fight::clip(h.anim), h.time, h.weight))]
 }
 
 /// The wobble's anims (state 3): (anim, clip, frames). 0x37 knocked from
@@ -378,20 +487,32 @@ mod tests {
             b.build(2000.0)
         };
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
-        fight_step(&mut b, false, true, 1.0 / 60.0);
+        let tick = |b: &mut Board, left, right| {
+            attack(b, left, right);
+            fight_advance(b, 1.0 / 60.0);
+        };
+        tick(&mut b, false, true);
         let mut window = false;
         for _ in 0..50 {
-            fight_step(&mut b, false, false, 1.0 / 60.0);
+            tick(&mut b, false, false);
             window |= b.fight.is_some_and(|f| f.hitting());
         }
         assert!(window && b.fight.is_none());
-        // Held, it winds up and powers up.
-        fight_step(&mut b, true, false, 1.0 / 60.0);
-        for _ in 0..90 {
-            fight_step(&mut b, true, false, 1.0 / 60.0);
+        // Held, the left punch (0x144) winds up past its marker 2 (frame 7)
+        // and powers up.
+        for _ in 0..91 {
+            tick(&mut b, true, false);
         }
         let f = b.fight.expect("still winding up");
-        assert!(f.frozen && f.power > 0.8, "{f:?}");
+        assert!(f.anim == 0x144 && f.frozen && f.power > 0.8 && (f.time - 15.0 / 60.0).abs() < 1e-5, "{f:?}");
+        assert!(f.hold.is_some_and(|h| h.anim == 0x147 && h.weight == f.power), "{f:?}");
+        // Let go, it plays on and the wind-up stops over 0.1 s (six steps
+        // and the float's leftover).
+        for _ in 0..7 {
+            tick(&mut b, false, false);
+        }
+        let f = b.fight.expect("playing on");
+        assert!(!f.frozen && f.hold.is_none() && f.weight() > 0.5, "{f:?}");
     }
 
     #[test]

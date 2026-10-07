@@ -467,6 +467,27 @@ impl Race {
             // (`0x115D48`), then riding the flourish's coin
             // (`state_ride_input`).
             let quantized = input.pad_fields();
+            // Punches and blocks (`rider_attack`): late in the riding
+            // state's input step, before its reaction and glances (not once
+            // the jump hands over to the crouch or a press starts, which end
+            // the step first), and first in the fall's own steps, with the
+            // attack buttons while either has stayed held since the fall
+            // began (its entry's flag, `state_fall`'s `+0x08`; the AI's fall
+            // controller, `ai_fall`, writes none). Leaving the riding state
+            // lets a held one go.
+            let (left, right) = (trick_input.grabs & (L1 | L2) != 0, trick_input.grabs & (R1 | R2) != 0);
+            let b = &mut r.board;
+            b.leave_riding(b.riding(&quantized) && !r.tricks.press_starts(b, &quantized, &trick_input.pad_fields()));
+            b.attacking = if b.riding_state {
+                crate::rivals::attack(b, left, right)
+            } else if b.falling && b.fall_wait < 2 && !b.grounded {
+                b.fall_attacks &= matches!(r.control, Control::Player) && (left || right);
+                let attacks = b.fall_attacks;
+                crate::rivals::attack(b, left && attacks, right && attacks)
+            } else {
+                b.fall_attacks |= b.falling && b.fall_wait == 2;
+                false
+            };
             let before = self.rand;
             crate::anim::react(&mut r.anim, &r.board, &mut r.tricks, &mut self.rand);
             note(&mut self.draws, tick, k, "reaction", before, self.rand);
@@ -529,19 +550,15 @@ impl Race {
             // them in the state step: after the tricks' part of it, before
             // the physics and the pose.
             crate::anim::choose_in_state_step(&mut r.anim, &r.board, &mut r.tricks, self.clock);
-            // Punches and blocks with the shoulder buttons, on the snow in the
-            // riding state (`rider_attack`, last in `state_ride_input`: not
-            // once the jump has handed over to the crouch, which has no attack
-            // bits, nor once a press has started).
-            let b = &r.board;
-            let fighting = b.grounded && b.rail.is_none() && b.crash.is_none() && b.press == 0 && b.wobble.is_none() && b.gate.is_none() && b.reset.is_none() && b.stall.is_none() && b.finish.is_none() && !input.jump;
-            let (left, right) = if fighting { (trick_input.grabs & (L1 | L2) != 0, trick_input.grabs & (R1 | R2) != 0) } else { (false, false) };
-            crate::rivals::fight_step(&mut r.board, left, right, dt);
             // The tick's checks: the leg IK's weight by layer 2's anim.
             let category = body_layer_category(&r.board, &r.tricks);
             let ik = if (0x14..=0x1A).contains(&category) { 0.0 } else { 1.0 };
             r.board.ik_weight = crate::lean::approach(r.board.ik_weight, ik, 0.05);
             physics.push((r.board.step_physics(&input, world, &self.tuning, dt), phase));
+            // Out of the riding state in the physics (a crash, a rail, the
+            // ground left for the fall, which keeps it).
+            let riding = r.board.riding(&input);
+            r.board.leave_riding(riding);
         }
         self.pose_all();
         let mut stepped = Vec::with_capacity(n);
@@ -571,6 +588,10 @@ impl Race {
                 note(&mut self.draws, tick, k, "contact", before, self.rand);
             }
             self.racers[k].board.post_step();
+            // Out of the riding state in the post-step (a knock's wobble or
+            // crash, a hard landing).
+            let b = &mut self.racers[k].board;
+            b.leave_riding(b.riding(&inputs[k].0));
             stepped.push((events, touch, phase));
         }
         for r in &mut self.racers {
@@ -692,6 +713,10 @@ impl Race {
     /// the board root and the body's spheres now stand.
     fn pose_all(&mut self) {
         for r in &mut self.racers {
+            // A punch's or block's time, and its layers for the pose.
+            let dt = DT * r.board.time_scale;
+            crate::rivals::fight_advance(&mut r.board, dt);
+            r.anim.inputs.fight = crate::rivals::fight_layers(r.board.fight);
             let bone = self.anims.as_ref().map(|lib| {
                 r.anim.advance(&lib.bank(), DT * r.board.time_scale);
                 r.anim.board_root(lib) * r.board.size()

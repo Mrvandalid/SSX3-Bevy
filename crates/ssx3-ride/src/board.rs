@@ -281,6 +281,15 @@ pub struct Board {
     /// its anim and seconds into it), and the rider who last hit this one
     /// (`Rider+0xF8`).
     pub fight: Option<crate::rivals::Fight>,
+    /// This step's `rider_attack` found a punch or block playing (its
+    /// return): the riding state then holds the stick within ±0.5, the
+    /// fall does nothing more that step.
+    pub attacking: bool,
+    /// The fall's attack flag (`state_fall`'s `+0x08`): set on its entry,
+    /// kept while either attack button stays held.
+    pub fall_attacks: bool,
+    /// In the riding state as of the last check ([`Board::leave_riding`]).
+    pub riding_state: bool,
     pub wobble: Option<(u16, f32)>,
     pub hit_by: Option<usize>,
     /// The spring's two lengths (`machine+0x04`, `+0x08`) and the board's
@@ -875,6 +884,9 @@ impl Board {
             press_entered: false,
             rail_spin: false,
             fight: None,
+            attacking: false,
+            fall_attacks: false,
+            riding_state: false,
             wobble: None,
             hit_by: None,
             time_scale: 1.0,
@@ -1844,6 +1856,10 @@ impl Board {
                 steer.clamp(-self.press_lean, self.press_lean)
             } else if wobbling && self.vel.dot(fwd) < 0.0 {
                 -steer
+            } else if self.attacking {
+                // Punching or blocking, the riding state holds the stick
+                // within ±0.5 (`state_ride_input` after `rider_attack`).
+                steer.clamp(-0.5, 0.5)
             } else {
                 steer
             };
@@ -2100,6 +2116,15 @@ impl Board {
                 // smoothed values on toward their last ones.
                 ev.falling = true;
                 self.fall_wait = 1;
+                self.lean.coast();
+                self.crouch.step();
+                self.brake.step();
+            } else if self.falling && self.attacking {
+                // A punch or block playing, the fall state does nothing
+                // more (`rider_attack` returned 1): no aims, no end; the
+                // smoothed values on toward their last ones.
+                ev.falling = true;
+                self.fall_wait = 0;
                 self.lean.coast();
                 self.crouch.step();
                 self.brake.step();
@@ -2521,6 +2546,19 @@ impl Board {
         free && (self.rail.is_some() || (self.grounded && self.press != 0)) || self.riding(input)
     }
 
+    /// Whether the rider is in the riding state now, as a step's parts
+    /// change it: leaving it (`state_ride_leave`, `0x131C30`), unless into
+    /// the fall, lets a held punch or block go (its hold stopped over 0.1 s,
+    /// it at rate 1 again).
+    pub fn leave_riding(&mut self, riding: bool) {
+        if self.riding_state && !riding && !self.falling
+            && let Some(f) = &mut self.fight
+        {
+            f.let_go();
+        }
+        self.riding_state = riding;
+    }
+
     /// Whether this step is the riding state's (state 0): on the ground,
     /// not pressing, wobbling, on a rail, nor letting the jump go into a
     /// crouch or crouching for one.
@@ -2548,7 +2586,8 @@ impl Board {
             return false;
         }
         let speed = self.vel.length();
-        if speed < 833.3334 && (input.tuck > 0.0 || input.steer.abs() > 0.2) {
+        let steer = if self.attacking { input.steer.clamp(-0.5, 0.5) } else { input.steer };
+        if speed < 833.3334 && (input.tuck > 0.0 || steer.abs() > 0.2) {
             return false;
         }
         self.surface != 4 && self.lean.anim.abs() > 0.6 && n.cross(fwd).normalize_or_zero().z.abs() > 0.7

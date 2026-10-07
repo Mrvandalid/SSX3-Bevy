@@ -29,6 +29,10 @@ pub struct Inputs {
     /// A clip laid over the rest by its weight (a grab's layer-1 overlay):
     /// (clip, time, weight).
     pub overlay: Option<(usize, f32, f32)>,
+    /// A punch or block on layer 1 and its hold on layer 0 over it, each
+    /// (clip, time, weight), over the spine and arms
+    /// ([`crate::rivals::fight_layers`]).
+    pub fight: [Option<(usize, f32, f32)>; 2],
     /// The grind anim's blend (`Rider+0x238`), and a press hold's
     /// (clamp(2 × `+0x274` − 1, ±1)).
     pub grind: f32,
@@ -289,7 +293,7 @@ const MAX_FADING: usize = 8;
 
 /// `anim_fade_step` (`0x313528`): `weight` moved toward `goal` by `dt` over
 /// the `left` seconds still to go; true when it gets there this step.
-fn fade_step(weight: &mut f32, left: &mut f32, goal: f32, dt: f32) -> bool {
+pub(crate) fn fade_step(weight: &mut f32, left: &mut f32, goal: f32, dt: f32) -> bool {
     if *left <= 0.0 {
         return false;
     }
@@ -930,6 +934,9 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
                 // riding state's anim goes on (its hand-over plays none);
                 // a category-9 anim (a rail's way off) plays on through it.
                 _ if b.falling && b.fall_wait > 0 && !b.grounded && !takeoff_plays => {}
+                // A punch or block playing, the fall's step stops short of
+                // its anim (`rider_attack` returned 1).
+                _ if b.falling && b.attacking && !b.grounded && !takeoff_plays => {}
                 // Falling off a lip (state 4, `state_fall`): anim 9, or 10
                 // crouched past (1 − |lean|) / 2, the three-clip lean blends.
                 _ if b.falling && !b.grounded && !takeoff_plays => {
@@ -981,15 +988,10 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
                 anim: b.lean.anim,
                 brake: b.brake.value,
                 mirror: b.stance(),
-                // A grab's layer-1 overlay; on the snow a punch or block
-                // (`rider_attack`), its hold on layer 0 over it.
-                overlay: tricks.overlay.map(|o| (o.clip, o.time, o.weight)).or(b.fight.map(|f| {
-                    let clip = |anim: u16| [0, 4, 2, 1, 5, 3][usize::from(anim.clamp(0x142, 0x147) - 0x142)];
-                    match f.hold {
-                        Some((anim, t)) => (clip(anim), t, 1.0),
-                        None => (clip(f.anim), f.time, 1.0),
-                    }
-                })),
+                // A grab's layer-1 overlay; a punch or block (`rider_attack`)
+                // and its hold.
+                overlay: tricks.overlay.map(|o| (o.clip, o.time, o.weight)),
+                fight: crate::rivals::fight_layers(b.fight),
                 grind: b.grind_lean.value,
                 press: match tricks.press.map(|p| p.clip()) {
                     Some(crate::press::PressClip::Blend(_, v)) => v,
