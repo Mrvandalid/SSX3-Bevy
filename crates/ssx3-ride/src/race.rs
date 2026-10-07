@@ -8,7 +8,7 @@
 //! something in its AI holds back that isn't read yet.)
 
 
-use glam::Vec3;
+use glam::{Quat, Vec3};
 
 use crate::board::{Board, Input, Tuning};
 use crate::collide::{CollisionWorld, RESET};
@@ -545,8 +545,17 @@ impl Race {
             let r = &mut self.racers[k];
             let phase = r.board.finish.map(|f| f.phase);
             // The press state, its start and the rail spins, in the state step.
+            let (uber, forward) = (r.tricks.uber_grind.is_some(), r.board.model_forward());
             if let Some(landing) = r.tricks.state_input(&mut r.board, &input, &trick_input, dt) {
                 ev.landings.push((k, landing));
+            }
+            // An Uber grind's start turns the controller's root alone
+            // (`state_uber_grind_enter`): what plays keeps facing as it did
+            // while the frame turns across the rail.
+            if !uber && r.tricks.uber_grind.is_some() {
+                let (up, now) = (r.board.up, r.board.model_forward());
+                let turn = forward.cross(now).dot(up).atan2(forward.dot(now));
+                r.anim.clips.transform_roots(crate::anim::Root { offset: Vec3::ZERO, rot: Quat::from_rotation_z(-turn) });
             }
             // The anims' picks again (`crate::anim`), as the states make
             // them in the state step: after the tricks' part of it, before

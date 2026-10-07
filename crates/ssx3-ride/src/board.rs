@@ -2901,6 +2901,14 @@ impl Board {
         Quat::from_axis_angle(self.up, turn) * self.heading
     }
 
+    /// The model's forward in the world before its drawn turns: the rail's
+    /// model heading, turned round with the stance flag.
+    pub fn model_forward(&self) -> Vec3 {
+        let h = self.rail_model_heading();
+        let f = (h - self.up * h.dot(self.up)).normalize_or(h);
+        if self.stance() { -f } else { f }
+    }
+
     /// The posed board bone's place (`Rider+0x8A0`, which `rail_find`
     /// searches from), the board's position without a pose.
     fn board_place(&self) -> Vec3 {
