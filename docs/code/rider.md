@@ -136,7 +136,7 @@ The object behind each rider (player and AI); the physics record (`docs/tuning/b
 | `0x122088`, `0x1220D8`, `0x1225C0`, `0x122658` | `rider_pick_lights`, `rider_lighting`, —, — | read | The eight lights nearest the hips (`rtl_pick_lights`); the rider's light set from the world's lights, those eight and the machine's own (`+0xD30`); lit only when visible; the eight cleared. |
 | `0x122278` | `rider_visible` | read | Set up and not hidden (`+0xAD0`): the box against the view (the renderer's `+0x2EC`), and the lost board's too; then the occluders (VU1, against the sphere `+0x420`). Into `+0xB18`. |
 | `0x122448`, `0x121F30` | `rider_draw`, `rider_lod` | read | Visible: the glows (the trick-glow effect, trick level 11 and up), the level of detail (depth × tan(fov) × 0.01: under 6 0, under 10 1, else 2), the light set, the model drawn (`0x310368`); then `+0xB1C`. |
-| `0x122638`, `0x122048` | — | skim | An effect's draw (`0x2F1DB0` on `+0x88C`); a render call. |
+| `0x122638`, `0x122048` | — | skim | An effect's draw (`0x2F1DB0` on `+0x88C`); `lightset_from_irradiance` into the characters' set, but nothing calls it (dead code, [render.md](render.md), *Light sets*). |
 | `0x122CF0`, `0x122C98` | `rider_danger_tick`, — | read | Phase 10: the danger flag `+0x5B0` = the DangerMan's slot, else 1 on the ground with \|`+0x5B4`\| ≥ 0.925 (`0x122C98`). |
 | `0x123128`, `0x123168` | `rider_character_id`, `rider_profile_id` | read | The BE's character and profile for the slot (`+0x86C`). |
 | `0x11FF48` | — | read (earlier) | The hips bone's world position ([camera.md](camera.md)). |
