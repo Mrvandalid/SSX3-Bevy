@@ -19,7 +19,6 @@
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
-use glam::Quat;
 
 use crate::air::{self, AirControls, AirPlay, Prewind, Rotation};
 use crate::board::{Board, Events, Input};
@@ -1013,6 +1012,13 @@ impl Tricks {
         let drawn = !board.grounded && board.crash.is_none();
         board.drawn = if drawn { self.rotation.drawn() } else { [0.0; 2] };
         board.drawn_share = if drawn { self.rotation.share } else { 0.0 };
+        board.exit_share = if drawn {
+            let mut r = self.rotation.clone();
+            r.ease_share();
+            r.share
+        } else {
+            0.0
+        };
         board.rail_block = self.anim.is_some_and(|a| a.crashes());
         board.grabbing = self.anim.is_some();
         board.air_spinning = self.rotation.adjust[0].abs() > 0.087_266_475;
@@ -1339,16 +1345,14 @@ impl Tricks {
     /// The touchdown (`air_touchdown`): the drawn spin turns the board, the
     /// crash checks, switching if backwards, the landing anim. A crash ends it.
     fn touch_down(&mut self, board: &mut Board, into: f32, crouching: bool, rand: &mut crate::rand::Rand) -> Option<Landing> {
-        let [spin, flip] = self.rotation.drawn();
-        board.heading = Quat::from_axis_angle(board.normal, -spin) * board.heading;
         board.ground_spin = self.rotation.landing_spin();
-        // The rider's frame as it comes down: the board's own up (the air's
-        // frame, `Board::up`) turned by the drawn flip. Its up against the
-        // ground's normal (upside down), or along the board's forward in
-        // the ground past 0.7 × (1 + 0.3 × the stat) (pitched nose down or
-        // up: anims 0x15C/0x15D; `air_touchdown`), or a grab's anim not
-        // safe yet: a crash.
-        let axes = Axes::drawn(board.heading, board.up, 0.0, flip, self.rotation.share);
+        // The rider's frame as it comes down, the drawn spin and flip in it
+        // (`Board::air_exit`), its axes against the ground's normal
+        // (`+0x1A0`–`+0x1C0` · `+0x370`): its up against it (upside down),
+        // or along the board's forward in the ground (`+0x3A0`) past 0.7 ×
+        // (1 + 0.3 × the stat) (pitched nose down or up: anims 0x15C/0x15D;
+        // `air_touchdown`), or a grab's anim not safe yet: a crash.
+        let axes = Axes::drawn(board.heading, board.up, 0.0, 0.0, 0.0);
         let n = board.normal;
         let ahead = (board.heading - n * board.heading.dot(n)).normalize_or(board.heading);
         let pitch = axes.up.dot(ahead);
@@ -1368,9 +1372,13 @@ impl Tricks {
             } else {
                 0x15D
             };
+            // In the air's mode still: the ground's (`rider_set_physics_mode(0)`)
+            // is the clean landing's, so the tumble starts in the air.
+            board.grounded = false;
             self.crash(board, anim);
             return Some(Landing::Wipeout);
         }
+        board.flatten_heading();
         // The landing's anim (`air_touchdown` after `rider_land_tricks`).
         // Crouching (state 2), the table below only if harder than 1,388.9
         // cm/s, which plays out (the crouch leaves a category-10 anim

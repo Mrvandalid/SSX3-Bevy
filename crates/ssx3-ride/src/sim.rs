@@ -226,7 +226,10 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
         // own up against the ground's normal.
         if ev.landed.is_some() && board.crash.is_none() && board.up.dot(board.normal) < 0.0 {
             let axes = crate::crash::Axes::drawn(board.heading, board.up, 0.0, 0.0, 0.0);
+            board.grounded = false;
             board.start_crash(crate::crash::landing_anim(&axes, board.normal, board.speed(), &mut rand));
+        } else if ev.landed.is_some() && board.rail.is_none() {
+            board.flatten_heading();
         }
         if let Some(s) = scripts.as_deref_mut() {
             if let Some((src, c)) = touch {

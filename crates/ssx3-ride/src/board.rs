@@ -553,6 +553,9 @@ pub struct Board {
     bone_at: Option<(Vec3, Vec3)>,
     /// The drawn flip's axis's share of the forward ([`crate::air::Rotation::share`]).
     pub drawn_share: f32,
+    /// The share as the air state's exit applies the rotation, eased once
+    /// more (`air_apply_rotation` eases it each call).
+    pub exit_share: f32,
     /// The hips' place in the model (× its scale), from the last pose: the
     /// point the air's drawn rotation turns the frame about.
     pub hips_pivot: Vec3,
@@ -964,6 +967,7 @@ impl Board {
             ground_post: false,
             bone_at: None,
             drawn_share: 0.0,
+            exit_share: 0.0,
             hips_pivot: Vec3::ZERO,
             boost_last: 0.0,
             jump_held: false,
@@ -1440,12 +1444,15 @@ impl Board {
         (self.up, self.heading) = (rot * Vec3::Z, rot * Vec3::Y * turn);
         if !self.grounded {
             self.normal = self.up;
+            self.predict();
         }
         (self.drawn, self.drawn_share) = ([0.0; 2], 0.0);
         Some(keep)
     }
 
     pub fn start_crash(&mut self, anim: u16) {
+        // `tumble_enter` (`0x136C40`) by the mode the crash came from.
+        let from_ground = self.physics_mode() == crate::camera::Mode::Ground;
         self.crash_move = true;
         self.leave_rail();
         (self.rail_off, self.grind_kept) = (None, 0);
@@ -1457,6 +1464,16 @@ impl Board {
         self.pitch = Smoothed::default();
         (self.boost, self.charge, self.ground_spin, self.skate) = (0.0, 0.0, 0.0, None);
         (self.landing_clip, self.crouch_air, self.falling, self.fall_wait) = (None, false, false, 0);
+        // From the ground's mode on the ground, the velocity's part along
+        // the normal taken away; from any other in the air, the flight
+        // predicted (again from where the crash's move puts the rider).
+        if from_ground {
+            self.vel -= self.normal * self.vel.dot(self.normal);
+        } else {
+            self.grounded = false;
+            self.normal = self.up;
+            self.predict();
+        }
     }
 
     /// A whole step for callers that pose nothing between (the tests,
@@ -2609,6 +2626,11 @@ impl Board {
         if into >= 0.0 {
             return;
         }
+        // Out of the air state (`state_air_exit`, from `air_touchdown` in
+        // state 5): the drawn rotation into the frame, before the lift.
+        if !self.falling && !self.crouch_air {
+            self.air_exit();
+        }
         // On a patch whose flags have bit 1 it's no landing but a fall back
         // to the path (`rider_reset_to_path(…, 1)`).
         let flags = world.patch_flags(hit.tri);
@@ -2641,10 +2663,44 @@ impl Board {
         self.normal = n;
         self.grounded = true;
         self.height = height;
-        if let Some(h) = flatten(self.heading, n) {
+        ev.landed = Some(-into);
+    }
+
+    /// `state_air_exit`'s `air_apply_rotation` on the root (`0x134DD0`,
+    /// then `rider_sync_frame`): the frame takes the drawn spin and flip for
+    /// good, turned about the hips as the pose turns the model, so the
+    /// root moves by the pivot's change; what the last pose placed stays
+    /// where it is in the world (the model isn't moved: no `rider_move`).
+    pub fn air_exit(&mut self) {
+        let [spin, flip] = self.drawn;
+        let rest = crate::crash::Axes::drawn(self.heading, self.up, 0.0, 0.0, 0.0);
+        let a = crate::crash::Axes::drawn(self.heading, self.up, spin, flip, self.exit_share);
+        let turn = if self.stance() { -1.0 } else { 1.0 };
+        let h = self.hips_pivot;
+        let at = |a: &crate::crash::Axes, v: Vec3| (a.side * v.x + a.forward * v.y) * turn + a.up * v.z;
+        let d = at(&rest, h) - at(&a, h);
+        self.pos += d;
+        self.posed_at += d;
+        if let Some(body) = &mut self.body {
+            body.iter_mut().for_each(|s| *s -= d);
+        }
+        if let Some((hips, _)) = &mut self.hips {
+            *hips -= d;
+        }
+        if let Some(f) = &mut self.last_frame {
+            f.at -= d;
+        }
+        (self.heading, self.up, self.normal) = (a.forward, a.up, a.up);
+        (self.drawn, self.drawn_share) = ([0.0; 2], 0.0);
+    }
+
+    /// The heading made square to the ground, as the port rides it, after
+    /// a clean landing (the game's frame is left as the air's exit made it
+    /// and eases on the ground).
+    pub fn flatten_heading(&mut self) {
+        if let Some(h) = flatten(self.heading, self.normal) {
             self.heading = h;
         }
-        ev.landed = Some(-into);
     }
 
     /// The model's size (`+0x140`, `rider_size` `0x14EFA8`): an outfit's,
