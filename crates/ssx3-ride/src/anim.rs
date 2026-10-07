@@ -726,7 +726,8 @@ impl Library {
             stand: sign * b.stall.map_or(0.0, |s| s.tilt),
             turned: anim.inputs.mirror,
             scale: b.size(),
-            normal: b.normal,
+            // The board aligns to the board's normal (`+0x390`) on the snow.
+            normal: if b.grounded && b.rail.is_none() && b.crash.is_none() { b.board_normal } else { b.normal },
             align: b.align.value,
             ik: b.ik_weight,
             root_turn,
