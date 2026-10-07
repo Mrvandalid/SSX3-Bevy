@@ -945,7 +945,7 @@ mod tests {
     fn a_full_prewind_starts_a_fast_flip_at_takeoff() {
         let mut p = Prewind::default();
         for _ in 0..60 {
-            p.crouch(0.0, -1.0, DT);
+            p.crouch(0.0, -1.0, false, DT);
         }
         let mut r = Rotation::takeoff(p.release());
         assert_eq!(p, Prewind::default());
