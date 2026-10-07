@@ -108,6 +108,10 @@ pub struct Row {
     pub align: Option<f32>,
     /// The other riders, by their slot in the race.
     pub others: Vec<Other>,
+    /// The player's posed bones in the world, as the last pose left them
+    /// (the model's `+0x2C`, by its bone indices; [`bone_parents`] gives
+    /// their tree), when the trace has them.
+    pub bones: Vec<Vec3>,
 }
 
 /// The game's rail step (`machine+0xB0`) and the rail's smoothed values
@@ -156,10 +160,33 @@ pub fn character_of(style: u32) -> Option<usize> {
     [1, 4, 0x20, 2, 8, 0x100, 0x200, 0x80, 0x10, 0x40].iter().position(|&m| m == style)
 }
 
+/// The posed bones' columns (`bone{i}p{parent}_{w}`, the parent −1 for a
+/// root), by bone: its parent and its three coordinates' columns.
+fn bone_columns(header: &HashMap<&str, usize>) -> Vec<(Option<usize>, [usize; 3])> {
+    let mut bones: Vec<(usize, Option<usize>, [usize; 3])> = header
+        .iter()
+        .filter_map(|(n, &x)| {
+            let (i, parent) = n.strip_prefix("bone")?.strip_suffix("_0")?.split_once('p')?;
+            let c = |w: usize| header.get(format!("bone{i}p{parent}_{w}").as_str()).copied();
+            Some((i.parse().ok()?, parent.parse().ok(), [x, c(1)?, c(2)?]))
+        })
+        .collect();
+    bones.sort_unstable_by_key(|b| b.0);
+    bones.into_iter().map(|(_, parent, c)| (parent, c)).collect()
+}
+
+/// Each of the player's posed bones' parent (`None` for a root), as a
+/// trace's [`Row::bones`] hold them; empty for a trace without them.
+pub fn bone_parents(text: &str) -> Vec<Option<usize>> {
+    let header: HashMap<&str, usize> = text.lines().next().unwrap_or("").split(',').enumerate().map(|(i, n)| (n, i)).collect();
+    bone_columns(&header).into_iter().map(|(parent, _)| parent).collect()
+}
+
 /// The trace's rows, from its CSV.
 pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
     let mut lines = text.lines();
     let header: HashMap<&str, usize> = lines.next().ok_or("empty trace")?.split(',').enumerate().map(|(i, n)| (n, i)).collect();
+    let bones = bone_columns(&header);
     let col = |n: &str| header.get(n).copied().ok_or_else(|| format!("no column {n}"));
     // The other riders' slots, from their columns (`r{slot}_pos0`).
     let mut slots: Vec<u32> = header.keys().filter_map(|n| n.strip_prefix('r')?.strip_suffix("_pos0")?.parse().ok()).collect();
@@ -238,6 +265,13 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
             .ok(),
             pitch: num("pitch0").ok(),
             align: num("align0").ok(),
+            bones: bones
+                .iter()
+                .map(|(_, c)| -> Result<Vec3, Box<dyn Error>> {
+                    let at = |c: usize| -> Result<f32, Box<dyn Error>> { Ok(f.get(c).ok_or("short row")?.parse()?) };
+                    Ok(Vec3::new(at(c[0])?, at(c[1])?, at(c[2])?))
+                })
+                .collect::<Result<_, _>>()?,
             others: slots
                 .iter()
                 .map(|k| -> Result<Other, Box<dyn Error>> {

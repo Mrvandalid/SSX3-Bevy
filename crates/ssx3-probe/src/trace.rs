@@ -192,6 +192,31 @@ fn field_words(p: &mut Pine, fields: &[(&str, Base, u32, u32, bool)], rider: u32
     Ok(out)
 }
 
+/// Each bone of a model with its parent's index (`None` for a root), in
+/// the order of the model's posed bones (`Model+0x2C`): part by part
+/// (`Model+0x0C`, `+0x08` of them, 0x58 bytes: the first bone `+0x04`, the
+/// bone records `+0x38`, 0x50 bytes each, their count `+0x44`), a record's
+/// parent the index of its posed bone (`+0x12`, 0xFFFF for none; `+0x10`
+/// is the parent's part id), as `model_fk` reads it.
+fn bone_parents(p: &mut Pine, model: u32) -> Result<Vec<Option<u32>>> {
+    let head = p.read_words(&[model + 0x08, model + 0x0c])?;
+    let (count, parts) = (head[0].min(64), head[1]);
+    let part = |k: u32| [parts + 0x58 * k + 0x04, parts + 0x58 * k + 0x38, parts + 0x58 * k + 0x44];
+    let parts = p.read_words(&(0..count).flat_map(part).collect::<Vec<_>>())?;
+    let mut out = Vec::new();
+    for w in parts.chunks(3) {
+        let (start, records, n) = (w[0] as usize, w[1], w[2].min(64));
+        let links = p.read_words(&(0..n).map(|j| records + 0x50 * j + 0x10).collect::<Vec<_>>())?;
+        for (j, &link) in links.iter().enumerate() {
+            if out.len() <= start + j {
+                out.resize(start + j + 1, None);
+            }
+            out[start + j] = Some(link >> 16).filter(|&b| b != 0xffff);
+        }
+    }
+    Ok(out)
+}
+
 /// Records `seconds` of the game, a row per logic tick, to `out` (CSV).
 /// Reading only: PCSX2's window is left alone, so the run is ridden by
 /// hand (or by a script played separately).
@@ -270,6 +295,15 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
         }
         more.extend(field_words(&mut p, &OTHER, r, m, &format!("r{k}_"), &mut names)?);
         others += 1;
+    }
+    // Last, the player's posed bones in the world (position first), each
+    // column naming the bone and its parent (`bone{i}p{parent}_{w}`, −1
+    // for a root).
+    for (i, parent) in bone_parents(&mut p, model)?.into_iter().enumerate() {
+        for w in 0..3 {
+            more.push((bones + 0x20 * i as u32 + 4 * w, false));
+            names.push(format!("bone{i}p{}_{w}", parent.map_or(-1, |p| p as i64)));
+        }
     }
     eprintln!("{others} other riders, {} words a row", addrs.len() + 3 * 24 + more.len() + 2);
     let mut f = std::io::BufWriter::new(std::fs::File::create(out)?);

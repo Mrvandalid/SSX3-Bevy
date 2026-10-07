@@ -909,7 +909,9 @@ fn accessory_locals(a: &Accessory, values: &[f32], mirror: bool) -> Vec<(Option<
 }
 
 /// Skeleton lines (parent to child, on top of everything) for every rider, from
-/// the live joint transforms.
+/// the live joint transforms: the skeleton's, the accessories' hung off it,
+/// and the board's (`board_rootg` to `board_childg`, from its [`BoardPose`]
+/// in the model's space).
 #[derive(Default, Reflect, bevy::gizmos::config::GizmoConfigGroup)]
 pub struct SkeletonGizmos;
 
@@ -927,14 +929,17 @@ pub fn toggle_skeleton(keys: Res<ButtonInput<KeyCode>>, mut store: ResMut<bevy::
     }
 }
 
-pub fn draw_skeleton(riders: Query<&Rider>, parents: Query<&ChildOf>, globals: Query<&GlobalTransform>, mut gizmos: Gizmos<SkeletonGizmos>) {
-    for rider in &riders {
-        for &joint in &rider.joints {
+pub fn draw_skeleton(riders: Query<(&Rider, &BoardPose, &GlobalTransform)>, parents: Query<&ChildOf>, globals: Query<&GlobalTransform>, mut gizmos: Gizmos<SkeletonGizmos>) {
+    let red = Color::srgb(1.0, 0.2, 0.2);
+    for (rider, board, model) in &riders {
+        let joints: Vec<Entity> = rider.joints.iter().chain(rider.accessories.iter().flat_map(|a| &a.joints)).copied().collect();
+        for &joint in &joints {
             let (Ok(parent), Ok(here)) = (parents.get(joint), globals.get(joint)) else { continue };
-            if let (true, Ok(there)) = (rider.joints.contains(&parent.parent()), globals.get(parent.parent())) {
-                gizmos.line(there.translation(), here.translation(), Color::srgb(1.0, 0.2, 0.2));
+            if let (true, Ok(there)) = (joints.contains(&parent.parent()), globals.get(parent.parent())) {
+                gizmos.line(there.translation(), here.translation(), red);
             }
         }
+        gizmos.line(model.transform_point(board.root.0), model.transform_point(board.child_model().0), red);
     }
 }
 

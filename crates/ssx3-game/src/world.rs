@@ -151,9 +151,9 @@ fn load(
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
     let you = args.rider.clone().unwrap_or_else(|| "zoe".into());
     // A trace's riders are the game's (`crate::trace_view`).
-    let trace = args.ride.and(args.trace.as_ref()).and_then(|p| crate::trace_view::load_rows(p).map_err(|e| error!("trace {p}: {e}")).ok());
+    let trace = args.ride.and(args.trace.as_ref()).and_then(|p| crate::trace_view::load(p).map_err(|e| error!("trace {p}: {e}")).ok());
     let names: Vec<String> = match &trace {
-        Some(rows) => crate::trace_view::racer_names(rows, &you),
+        Some(t) => crate::trace_view::racer_names(&t.rows, &you),
         None => std::iter::once(you.clone()).chain(crate::ride::AI_RIDERS.iter().map(|s| s.to_string())).collect(),
     };
     let racers: Vec<&str> = names.iter().map(String::as_str).collect();

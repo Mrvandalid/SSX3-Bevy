@@ -213,7 +213,7 @@ pub fn setup(
     args: &Args,
     location: u8,
     riders: &[&str],
-    trace: Option<std::sync::Arc<Vec<ssx3_ride::replay::Row>>>,
+    trace: Option<crate::trace_view::Trace>,
 ) -> Result<Vec<(Vec3, Vec3)>, String> {
     let ssb = std::path::Path::new(&args.world);
     let read = |ext: &str| std::fs::read(ssb.with_extension(ext)).map_err(|e| format!("bam.{ext}: {e}"));
@@ -222,7 +222,7 @@ pub fn setup(
     let pilot = None;
     // A trace's replay makes the race and its world itself (`crate::trace_view`).
     let (world, race) = match trace {
-        Some(rows) => crate::trace_view::start(commands, w, names, args, location, rows)?,
+        Some(trace) => crate::trace_view::start(commands, w, names, args, location, trace)?,
         None => {
             let world = collide::from_world(w, &names);
             let course = ssx3_ride::line::course(w, location).ok_or(format!("location {location} has no race line"))?;

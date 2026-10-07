@@ -10,7 +10,9 @@
 //! the port parted from the game: the player on the top lane (red, bright
 //! beyond 10 cm, orange in another physics mode), the random state on the
 //! middle one (yellow), the other riders below (blue); the white cursor is
-//! where the replay stands.
+//! where the replay stands. With the bones shown (B, or `--bones`), the
+//! player's skeleton as the game posed it (from a trace that records it)
+//! is drawn in green over the port's riders' (red).
 //!
 //! Keys: Space plays and pauses; Right/Left step a row (with Shift a
 //! second); PageDown/PageUp jump to the player's next or last parting;
@@ -36,7 +38,7 @@ pub struct TraceViewPlugin;
 
 impl Plugin for TraceViewPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(FixedUpdate, step_trace).add_systems(Update, (keys, timeline, ghosts, hud));
+        app.add_systems(FixedUpdate, step_trace).add_systems(Update, (keys, timeline, ghosts, skeleton, hud));
     }
 }
 
@@ -44,11 +46,19 @@ impl Plugin for TraceViewPlugin {
 #[derive(Resource)]
 pub struct KeptWorld(pub World);
 
+/// A trace's rows, and its posed bones' tree ([`replay::bone_parents`]).
+#[derive(Clone)]
+pub struct Trace {
+    pub rows: Arc<Vec<Row>>,
+    pub parents: Vec<Option<usize>>,
+}
+
 /// A trace being watched.
 #[derive(Resource)]
 pub struct TraceView {
     replay: Replay,
     rows: Arc<Vec<Row>>,
+    parents: Vec<Option<usize>>,
     names: Names,
     map: pad::InputMap,
     anims: Option<Arc<ssx3_ride::anim::Library>>,
@@ -85,10 +95,10 @@ const TRAIL: usize = 240;
 /// How many columns the timeline's lanes have.
 const COLUMNS: usize = 480;
 
-/// The trace's rows.
-pub fn load_rows(path: &str) -> Result<Arc<Vec<Row>>, String> {
+/// A trace, from its CSV.
+pub fn load(path: &str) -> Result<Trace, String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    replay::parse(&text).map(Arc::new).map_err(|e| e.to_string())
+    Ok(Trace { rows: replay::parse(&text).map(Arc::new).map_err(|e| e.to_string())?, parents: replay::bone_parents(&text) })
 }
 
 /// The riders a trace holds, the player first: their characters from the
@@ -102,7 +112,8 @@ pub fn racer_names(rows: &[Row], you: &str) -> Vec<String> {
 /// Sets a trace view up: the replay run through once for the timeline's
 /// marks, then from the start again to watch; its race and world are the
 /// ride's.
-pub fn start(commands: &mut Commands, w: &World, names: Names, args: &Args, location: u8, rows: Arc<Vec<Row>>) -> Result<(CollisionWorld, Race), String> {
+pub fn start(commands: &mut Commands, w: &World, names: Names, args: &Args, location: u8, trace: Trace) -> Result<(CollisionWorld, Race), String> {
+    let Trace { rows, parents } = trace;
     let ssb = std::path::Path::new(&args.world);
     let map_path = ssb.ancestors().nth(5).ok_or("no DATA folder above the world")?.join("CONFIG/INPUT.MAP");
     let map = pad::InputMap::parse(&std::fs::read_to_string(&map_path).map_err(|e| format!("{}: {e}", map_path.display()))?);
@@ -136,6 +147,7 @@ pub fn start(commands: &mut Commands, w: &World, names: Names, args: &Args, loca
     commands.insert_resource(TraceView {
         replay,
         rows,
+        parents,
         names,
         map,
         anims,
@@ -377,8 +389,50 @@ fn ghosts(view: Option<Res<TraceView>>, ride: Option<Res<Ride>>, mut gizmos: Giz
     gizmos.linestrip(view.trails.1.iter().map(|&p| at(p)), red);
 }
 
+/// The player's skeleton as the game posed it, with the port's
+/// (`crate::rider::draw_skeleton`).
+fn skeleton(view: Option<Res<TraceView>>, mut gizmos: Gizmos<crate::rider::SkeletonGizmos>) {
+    let Some(view) = view else { return };
+    let bones = &view.replay.row().bones;
+    for (here, parent) in bones.iter().zip(&view.parents) {
+        if let Some(there) = parent.and_then(|p| bones.get(p)) {
+            gizmos.line(at(*there), at(*here), Color::srgb(0.2, 1.0, 0.3));
+        }
+    }
+}
+
+/// How far the port's drawn pose is from the game's: the skeleton bone
+/// furthest from its place in the game's, each bone's place taken from the
+/// hips, so the riders' own distance doesn't count.
+fn pose_apart(view: &TraceView, rider: &crate::rider::Rider, joints: &Query<(&GlobalTransform, &Name)>) -> String {
+    let bones = &view.replay.row().bones;
+    let n = rider.joints.len();
+    if bones.len() < n {
+        return "pose: the trace has no bones (traces from October 2026 on record them)
+".into();
+    }
+    // The game's bones by the model's indices, the skeleton's first.
+    if view.parents[..n] != rider.parents[..] {
+        return "pose: the trace's skeleton isn't the port's
+".into();
+    }
+    let Ok(port) = rider.joints.iter().map(|&j| joints.get(j).map(|(g, name)| (g.translation(), name.as_str()))).collect::<Result<Vec<_>, _>>() else { return String::new() };
+    let game: Vec<Vec3> = bones[..n].iter().map(|&b| at(b)).collect();
+    let apart = |i: usize| ((game[i] - game[0]) - (port[i].0 - port[0].0)).length() * 100.0;
+    let Some(k) = (1..n).max_by(|&a, &b| apart(a).total_cmp(&apart(b))) else { return String::new() };
+    format!("pose: furthest from the game's {}, {:.0} cm (each bone from the hips)
+", port[k].1, apart(k))
+}
+
 /// The row, the replay's state, and the player against the game's.
-fn hud(view: Option<Res<TraceView>>, ride: Option<Res<Ride>>, mut text: Query<&mut Text, With<crate::ride::Hud>>) {
+#[allow(clippy::type_complexity)]
+fn hud(
+    view: Option<Res<TraceView>>,
+    ride: Option<Res<Ride>>,
+    riders: Query<(&crate::rider::Rider, &crate::ride::RacerIndex)>,
+    joints: Query<(&GlobalTransform, &Name)>,
+    mut text: Query<&mut Text, With<crate::ride::Hud>>,
+) {
     let (Some(view), Some(ride)) = (view, ride) else { return };
     let row = view.replay.row();
     let b = &ride.race.racers[0].board;
@@ -419,6 +473,9 @@ fn hud(view: Option<Res<TraceView>>, ride: Option<Res<Ride>>, mut text: Query<&m
         row.vel.length() * 0.036,
         b.speed() * 0.036
     );
+    if let Some((rider, _)) = riders.iter().find(|(_, k)| k.0 == 0) {
+        s += &pose_apart(&view, rider, &joints);
+    }
     s += "Space play   Left/Right a row (Shift: a second)   PgDn/PgUp next/last parting   Home start   Up/Down speed   click: go there";
     for mut t in &mut text {
         t.0.clone_from(&s);
