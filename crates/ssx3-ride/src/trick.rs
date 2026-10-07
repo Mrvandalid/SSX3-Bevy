@@ -860,10 +860,9 @@ impl Tricks {
             // No crash anim: `rider_hit_wall` bumps the rider instead.
             crate::rivals::bump(board, events.wall_normal, into, rand);
         }
-        // An Uber grind (state 0xC), else a board press (`state_press`).
-        if let Some(l) = self.uber_grind_step(board, input, dt) {
-            landing = Some(l);
-        } else if self.uber_grind.is_none()
+        // A board press (`state_press`; an Uber grind runs in the state
+        // step, `Tricks::state_input`).
+        if self.uber_grind.is_none()
             && let Some(l) = self.press_step(board, events, dt)
         {
             landing = Some(l);
@@ -1414,46 +1413,49 @@ impl Tricks {
         }
         let UberGrindClips { start, end, .. } = UBER_GRINDS[u.which];
         let base = 0xD5 + 8 * u.which as u16;
-        // The grind blend: 0 while starting and ending, else the offset at 3.5/s.
+        // The grind blend (`+0x238`), aimed in the state step after the
+        // phase's change: 0 starting and ending, the rail step's offset share
+        // holding on a rail (else 0), at 3.5/s. The phases follow on in one
+        // tick, as `state_uber_grind` runs them.
         let share = board.rail.map_or(0.0, |g| g.share);
-        board.grind_lean.aim(if u.phase == 1 && board.rail.is_some() { share } else { 0.0 }, 0.058333);
-        match u.phase {
-            0 => {
-                let frames = start[usize::from(u.anim - base)].1;
-                if u.anim_time >= f32::from(frames - 1) / 30.0 {
-                    (u.phase, u.anim, u.anim_time) = (1, base + 4, 0.0);
+        let mut aim = 0.0;
+        if u.phase == 0 {
+            let frames = start[usize::from(u.anim - base)].1;
+            if u.anim_time >= f32::from(frames - 1) / 30.0 {
+                (u.phase, u.anim, u.anim_time) = (1, base + 4, 0.0);
+            }
+        }
+        if u.phase == 1 {
+            if button != Some(u.which) || (board.rail.is_none() && board.grounded) {
+                (u.phase, u.anim, u.anim_time) = (2, base + 7, 0.0);
+            } else {
+                aim = if board.rail.is_some() { share } else { 0.0 };
+                let high = board.grind_lean.value.abs() >= 0.1;
+                let anim = if high { base + 5 } else { base + 4 };
+                if anim != u.anim {
+                    (u.anim, u.anim_time) = (anim, 0.0);
                 }
             }
-            1 => {
-                if button != Some(u.which) || (board.rail.is_none() && board.grounded) {
-                    (u.phase, u.anim, u.anim_time) = (2, base + 7, 0.0);
-                } else {
-                    let high = board.grind_lean.value.abs() >= 0.1;
-                    let anim = if high { base + 5 } else { base + 4 };
-                    if anim != u.anim {
-                        (u.anim, u.anim_time) = (anim, 0.0);
+        }
+        board.grind_lean.aim(aim, 0.058333);
+        if u.phase == 2 {
+            if u.anim_time >= f32::from(end.2) / 30.0 {
+                // Back to the grind (anim 0x13: its end behaviour 8),
+                // riding or the air; scored; an Uber more.
+                let acc = u.held * UBER_GRIND_ACC;
+                let base_points = points_of(acc);
+                let points = base_points - base_points % 10;
+                self.score += points;
+                self.combo_add(base_points);
+                self.meter_add(acc);
+                if self.level < 10 {
+                    self.level += 1;
+                    if self.level == 10 {
+                        self.level_timer = 60.0;
                     }
                 }
-            }
-            _ => {
-                if u.anim_time >= f32::from(end.2) / 30.0 {
-                    // Back to the grind (anim 0x13: its end behaviour 8),
-                    // riding or the air; scored; an Uber more.
-                    let acc = u.held * UBER_GRIND_ACC;
-                    let base_points = points_of(acc);
-                    let points = base_points - base_points % 10;
-                    self.score += points;
-                    self.combo_add(base_points);
-                    self.meter_add(acc);
-                    if self.level < 10 {
-                        self.level += 1;
-                        if self.level == 10 {
-                            self.level_timer = 60.0;
-                        }
-                    }
-                    let name = Descriptor::uber_grind(u.from, u.which as u8 + 1).name();
-                    return Some(Landing::Clean(points, name));
-                }
+                let name = Descriptor::uber_grind(u.from, u.which as u8 + 1).name();
+                return Some(Landing::Clean(points, name));
             }
         }
         self.uber_grind = Some(u);
@@ -1467,9 +1469,18 @@ impl Tricks {
     /// is left the press's lean, the ollie out ([`Board::ollie_out`]), a
     /// crash, and whether a rail spin plays ([`Board::rail_spin`]).
     pub fn state_input(&mut self, board: &mut Board, input: &Input, tricks: &TrickInput, dt: f32) -> Option<Landing> {
-        if self.uber_grind.is_some() {
-            board.rail_spin = false;
-            return None;
+        // The Uber grind (state 0xC, `state_uber_grind`), and its start from
+        // the grind state (`rail_uber_check`, step 4: after the jump's hand
+        // over to the crouch, before the press and the rail spins).
+        let free = board.crash.is_none() && board.gate.is_none() && board.reset.is_none() && board.stall.is_none() && board.finish.is_none();
+        let grinding = free && board.rail.is_some() && !input.jump && !board.jump_held && self.press.is_none();
+        if self.uber_grind.is_some() || grinding {
+            let was = self.uber_grind.is_some();
+            let landing = self.uber_grind_step(board, tricks, dt);
+            if was || self.uber_grind.is_some() {
+                board.rail_spin = false;
+                return landing;
+            }
         }
         // Off the snow mid-pivot (`press_air`, phase 2): the pivot settles,
         // then scores in a sequence of its own (`trick_press_pivot`, paid by
@@ -1821,9 +1832,13 @@ mod tests {
         let tt = TrickTuning::default();
         let mut names = Vec::new();
         for k in 0..240 {
-            let ev = board.step(&Input::default(), &w, &t, DT);
+            // The state step (the Uber grind's), the board's, then the rest.
             let held = board.rail.is_some() && k < 150;
             let input = TrickInput { grabs: if held { L1 } else { 0 }, ..TrickInput::default() };
+            if let Some(Landing::Clean(_, name)) = tricks.state_input(&mut board, &Input::default(), &input, DT) {
+                names.push(name);
+            }
+            let ev = board.step(&Input::default(), &w, &t, DT);
             if let Some(Landing::Clean(_, name)) = tricks.step(&mut board, &ev, &input, &tt, DT, &mut rand) {
                 names.push(name);
             }
