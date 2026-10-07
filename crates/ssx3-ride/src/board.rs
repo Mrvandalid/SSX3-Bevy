@@ -1697,10 +1697,12 @@ impl Board {
             let su = surface::surface(self.surface);
             let mut fwd = flatten(self.heading, n).or_else(|| flatten(self.vel, n)).unwrap_or(self.heading);
             // Riding backwards faster than 4 km/h without braking turns the
-            // stance round (`0x114CC0`, from the riding and crouching states;
-            // the riding state skips it while skating).
-            // A press turns round only by its own switch (`press_switch`).
-            let switched = self.press == 0 && self.skate.is_none() && self.brake.value == 0.0 && self.vel.dot(fwd) <= -111.111115;
+            // stance round (`0x114CC0`, from the riding and crouching states,
+            // each only with no ground spin, `+0x2DC`; the riding state skips
+            // it while skating, the crouch on a rail's stance; the wobble,
+            // state 3, never calls it). A press turns round only by its own
+            // switch (`press_switch`).
+            let switched = self.press == 0 && self.skate.is_none() && self.wobble.is_none() && self.ground_spin == 0.0 && self.brake.value == 0.0 && self.vel.dot(fwd) <= -111.111115;
             if switched {
                 self.switch_stance();
                 fwd = -fwd;
