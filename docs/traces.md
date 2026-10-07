@@ -49,3 +49,9 @@ The timeline along the bottom comes from a first run through the trace at the st
 The values are measured on their own so that a fix shows where it acts: a correct change to the lean shows as fewer lean partings even while the position parts more, until whatever it was hiding is fixed too.
 
 `crates/ssx3-ride/tests/traces.rs` replays the reference traces with resyncing and compares their score with `crates/ssx3-ride/tests/trace_scores.txt`. Any change, better or worse, fails the test until it's accepted (`TRACE_SCORES=accept cargo test --release -p ssx3-ride --test traces`), so each change is seen and its commit says why. A change that follows the game's code stays even when a count rises. The test skips without `extracted/` or `reference/traces/`.
+
+## Where the partings point (October 2026)
+
+- **The pose.** The player's body spheres sit 2–11 cm from the game's bones riding, about 20 cm crouching and 30–130 cm in the air (the score's `value: body`), and the board root parts on most rows. Two of trace 7's first partings hang on it: the random state at tick 295 (two AI riders' thighs touching by 0.1 cm in the port, their roots 3.8 cm nearer than the game's, a bump and a wobble the game hasn't), and the wall turn at 413 (the game's player and rider 2 touch every fourth tick through the flight, each knock starting the landing's search again; the port's bodies don't touch). The traces don't hold the anim layers' times and weights (reading them would follow pointers each tick), so the pose can't be resynced; reading the pose (`rider_pose` and the blend) against the recorded bones is the way in.
+- **The AI's controls.** `ai_make_input` fills a buffer on the stack each tick (`rider_tick_state`, `0x121068`), which the probe can't read, so an AI rider's one-step error mixes its choices with its physics.
+- **The stance.** Trace 7 has 12 stretches where the port's riding switch (or wall turn) parts from the game's (`value: stance`).
