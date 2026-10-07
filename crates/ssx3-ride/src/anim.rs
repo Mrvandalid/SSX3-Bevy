@@ -758,8 +758,21 @@ pub fn react(anim: &mut Anim, b: &Board, tricks: &mut Tricks, rand: &mut crate::
 
 /// Picks a rider's motion from its board ([`pick_motion`] and the states
 /// that keep their own anims) and hands the blends the lean the race keeps
-/// (`crate::lean`). Once a step, after it.
+/// (`crate::lean`). Once a step, after it; the body's bump absorption
+/// moves on here.
 pub fn choose(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32) {
+    pick(anim, b, tricks, clock, true);
+}
+
+/// [`choose`] again after the tricks' state step, so what that step starts
+/// (the air state's anims, a rail's way off) is drawn this tick, as the
+/// game's state step chooses before the physics and the pose; the bump
+/// absorption has moved already.
+pub fn choose_in_state_step(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32) {
+    pick(anim, b, tricks, clock, false);
+}
+
+fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: bool) {
     let Anim { clips: c, inputs, body, body_target } = anim;
     {
         let state = RideState {
@@ -906,7 +919,8 @@ pub fn choose(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32) {
         // Off the ground it aims at 0 (`0x13F410`); either way it moves at
         // 100 cm/s (`rider_smooth_values`).
         let dt = crate::sim::DT * b.time_scale;
-        if b.grounded && b.rail.is_none() && b.stall.is_none() && b.gate.is_none() && b.crash.is_none() {
+        if !absorb {
+        } else if b.grounded && b.rail.is_none() && b.stall.is_none() && b.gate.is_none() && b.crash.is_none() {
             let crouch = b.crouch.value;
             let still = landing || flourish || tricks.press.is_some() || b.skate.is_some();
             let t = ((*body + 10.0 * b.drop) * (1.0 - 20.0 * dt)).clamp(-20.0 * (1.0 - crouch), 10.0 * crouch);
@@ -914,7 +928,9 @@ pub fn choose(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32) {
         } else if !b.grounded {
             *body_target = 0.0;
         }
-        *body = crate::lean::approach(*body, *body_target, 100.0 * dt);
+        if absorb {
+            *body = crate::lean::approach(*body, *body_target, 100.0 * dt);
+        }
         {
             *inputs = Inputs {
                 tilt: b.lean.value,

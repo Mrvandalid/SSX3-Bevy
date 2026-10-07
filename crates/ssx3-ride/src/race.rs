@@ -507,8 +507,9 @@ impl Race {
         }
         // Then each rider's state and physics (`riders_tick`'s phases, each
         // for every rider before the next); every rider's anim time and pose
-        // (`rider_pose`, with the anims chosen at the end of the last step,
-        // as the game's state step chooses them before the physics); then
+        // (`rider_pose`, with the anims chosen at the end of the last step
+        // and again after the tricks' state step, as the game's state step
+        // chooses them before the physics); then
         // each one's post-step (`phys_post_step`, `0x121750`): the air's
         // touchdown and body walls (`air_touchdown`), its instance contact
         // (`rider_instance_contact`: a touch for the scripts, the push out of
@@ -522,6 +523,10 @@ impl Race {
             if let Some(landing) = r.tricks.state_input(&mut r.board, &input, &trick_input, dt) {
                 ev.landings.push((k, landing));
             }
+            // The anims' picks again (`crate::anim`), as the states make
+            // them in the state step: after the tricks' part of it, before
+            // the physics and the pose.
+            crate::anim::choose_in_state_step(&mut r.anim, &r.board, &mut r.tricks, self.clock);
             // Punches and blocks with the shoulder buttons, on the snow in the
             // riding state (`rider_attack`, last in `state_ride_input`: not
             // once the jump has handed over to the crouch, which has no attack
@@ -667,8 +672,8 @@ impl Race {
     }
 
     /// The anims' picks for the next step (`crate::anim`), after every step,
-    /// the countdown's too, as the states choose them before the physics;
-    /// and the glances' time.
+    /// the countdown's too, as the states choose them before the physics
+    /// (racing, again after the tricks' state step); and the glances' time.
     fn choose_all(&mut self) {
         for r in &mut self.racers {
             r.glance.advance(DT * r.board.time_scale);
