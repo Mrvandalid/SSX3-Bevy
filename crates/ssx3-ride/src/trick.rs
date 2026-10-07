@@ -1438,25 +1438,23 @@ impl Tricks {
             }
         }
         board.grind_lean.aim(aim, 0.058333);
-        if u.phase == 2 {
-            if u.anim_time >= f32::from(end.2) / 30.0 {
-                // Back to the grind (anim 0x13: its end behaviour 8),
-                // riding or the air; scored; an Uber more.
-                let acc = u.held * UBER_GRIND_ACC;
-                let base_points = points_of(acc);
-                let points = base_points - base_points % 10;
-                self.score += points;
-                self.combo_add(base_points);
-                self.meter_add(acc);
-                if self.level < 10 {
-                    self.level += 1;
-                    if self.level == 10 {
-                        self.level_timer = 60.0;
-                    }
+        if u.phase == 2 && u.anim_time >= f32::from(end.2) / 30.0 {
+            // Back to the grind (anim 0x13: its end behaviour 8),
+            // riding or the air; scored; an Uber more.
+            let acc = u.held * UBER_GRIND_ACC;
+            let base_points = points_of(acc);
+            let points = base_points - base_points % 10;
+            self.score += points;
+            self.combo_add(base_points);
+            self.meter_add(acc);
+            if self.level < 10 {
+                self.level += 1;
+                if self.level == 10 {
+                    self.level_timer = 60.0;
                 }
-                let name = Descriptor::uber_grind(u.from, u.which as u8 + 1).name();
-                return Some(Landing::Clean(points, name));
             }
+            let name = Descriptor::uber_grind(u.from, u.which as u8 + 1).name();
+            return Some(Landing::Clean(points, name));
         }
         self.uber_grind = Some(u);
         None
