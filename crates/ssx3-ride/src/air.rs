@@ -485,8 +485,9 @@ impl Rotation {
     /// flag (`Rider+0x320`, [`crate::board::Board::stance`]), which mirrors
     /// the spin's side.
     ///
-    /// With the stick's adjustment, the tilt toward it (0x129–0x130), unless
-    /// a takeoff or spin start plays. Otherwise: a rotation just started,
+    /// None while the wall turn's anim (0x120) plays. With the stick's
+    /// adjustment, the tilt toward it (0x129–0x130), unless a takeoff or
+    /// spin start plays. Otherwise: a rotation just started,
     /// its start (0x10D–0x114 by the D-pad's direction, at (1 + 0.5·stat) ×
     /// the faster rate / 7); a rotation let go before it began, the idle
     /// (0x11F); turning on with a second axis or a grab, once the idle or a
@@ -497,6 +498,10 @@ impl Rotation {
     /// timed to it, and back to the idle if the landing moves away.
     pub fn choose(&self, current: Option<&AirPlay>, landing_in: Option<f32>, switch: bool) -> Option<(u16, f32)> {
         let now = current.map(|a| a.id);
+        // Nothing while the wall turn's anim plays (`0x1343E0`).
+        if now == Some(anim::WALL_TURN) {
+            return None;
+        }
         let fast = 1.0 + 0.50025916 * STAT;
         let toward = |spin: f32, flip: f32| flip.atan2(if switch { -spin } else { spin }).to_degrees();
         let (id, rate) = if self.adjust != [0.0; 2] {
