@@ -150,8 +150,14 @@ fn load(
     let (mut from, mut to) = args.follow.and_then(|t| follow_view(&w, t)).unwrap_or(overview);
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
     let you = args.rider.clone().unwrap_or_else(|| "zoe".into());
-    let racers: Vec<&str> = std::iter::once(you.as_str()).chain(crate::ride::AI_RIDERS).collect();
-    let riding = args.ride.and_then(|location| match crate::ride::setup(&mut commands, &mut meshes, &mut materials, &mut images, &w, &args, location, &racers) {
+    // A trace's riders are the game's (`crate::trace_view`).
+    let trace = args.ride.and(args.trace.as_ref()).and_then(|p| crate::trace_view::load_rows(p).map_err(|e| error!("trace {p}: {e}")).ok());
+    let names: Vec<String> = match &trace {
+        Some(rows) => crate::trace_view::racer_names(rows, &you),
+        None => std::iter::once(you.clone()).chain(crate::ride::AI_RIDERS.iter().map(|s| s.to_string())).collect(),
+    };
+    let racers: Vec<&str> = names.iter().map(String::as_str).collect();
+    let riding = args.ride.and_then(|location| match crate::ride::setup(&mut commands, &mut meshes, &mut materials, &mut images, &w, &args, location, &racers, trace.clone()) {
         Ok(start) => Some(start),
         Err(e) => {
             error!("ride: {e}");
@@ -222,6 +228,10 @@ fn load(
         commands.insert_resource(GlobalAmbientLight { brightness: 1_500.0, ..default() });
     }
     info!("bounds {lo} .. {hi}; {vertices} vertices; {masked} masked materials; loaded in {:.1?}", started.elapsed());
+    // A trace view restarts its replay from the world.
+    if trace.is_some() && riding.is_some() {
+        commands.insert_resource(crate::trace_view::KeptWorld(w));
+    }
 }
 
 /// What a texture's alpha channel looks like (`docs/formats/world.md` §5).

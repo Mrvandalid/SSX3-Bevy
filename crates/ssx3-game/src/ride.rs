@@ -102,7 +102,7 @@ impl Plugin for RidePlugin {
 
 #[derive(Resource)]
 pub struct Ride {
-    world: CollisionWorld,
+    pub(crate) world: CollisionWorld,
     pub(crate) race: Race,
     /// The location raced, whose world scripts hear the race's events.
     pub(crate) location: u8,
@@ -184,7 +184,7 @@ pub struct ChaseCam;
 struct BoardVisual(usize);
 
 #[derive(Component)]
-struct Hud;
+pub(crate) struct Hud;
 
 /// The screen's fade while your rider resets (state 9, `0x12F230`: a
 /// viewport fade with two full-screen effects in (1, 1, 1), `0x2EB838`).
@@ -213,26 +213,34 @@ pub fn setup(
     args: &Args,
     location: u8,
     riders: &[&str],
+    trace: Option<std::sync::Arc<Vec<ssx3_ride::replay::Row>>>,
 ) -> Result<Vec<(Vec3, Vec3)>, String> {
     let ssb = std::path::Path::new(&args.world);
     let read = |ext: &str| std::fs::read(ssb.with_extension(ext)).map_err(|e| format!("bam.{ext}: {e}"));
     let names = Names::parse(&read("psm")?, &read("phm")?).map_err(|e| e.to_string())?;
     let started = std::time::Instant::now();
-    let world = collide::from_world(w, &names);
-    let course = ssx3_ride::line::course(w, location).ok_or(format!("location {location} has no race line"))?;
-    info!("collision: {} triangles in {:.1?}; race line {:.0} m to the finish", world.tris.len(), started.elapsed(), course.finish / 100.0);
     let pilot = None;
-    let mut race = Race::new(&world, course, Tuning::default(), 1 + AI_RIDERS.len(), true, COUNTDOWN);
-    // The anims, which the race picks and the touchdown reads.
-    race.anims = std::path::Path::new(&args.world).ancestors().nth(6).and_then(|x| ssx3_ride::anim::Library::load(&x.join("DATA/CHAR"))).map(std::sync::Arc::new);
-    // Each rider's own stance, from its character.
-    for (r, name) in race.racers.iter_mut().zip(riders) {
-        r.board.goofy = ssx3_ride::board::goofy(name);
-        r.board.character = ssx3_ride::board::character(name).unwrap_or(0);
-    }
-    // The event's rival character punches everyone (`rivals::event_rival`).
-    let you = race.racers[0].board.character;
-    race.rival_character = ssx3_ride::rivals::course_code(&world, location).map(|c| ssx3_ride::rivals::event_rival(&c, you));
+    // A trace's replay makes the race and its world itself (`crate::trace_view`).
+    let (world, race) = match trace {
+        Some(rows) => crate::trace_view::start(commands, w, names, args, location, rows)?,
+        None => {
+            let world = collide::from_world(w, &names);
+            let course = ssx3_ride::line::course(w, location).ok_or(format!("location {location} has no race line"))?;
+            info!("collision: {} triangles in {:.1?}; race line {:.0} m to the finish", world.tris.len(), started.elapsed(), course.finish / 100.0);
+            let mut race = Race::new(&world, course, Tuning::default(), 1 + AI_RIDERS.len(), true, COUNTDOWN);
+            // The anims, which the race picks and the touchdown reads.
+            race.anims = std::path::Path::new(&args.world).ancestors().nth(6).and_then(|x| ssx3_ride::anim::Library::load(&x.join("DATA/CHAR"))).map(std::sync::Arc::new);
+            // Each rider's own stance, from its character.
+            for (r, name) in race.racers.iter_mut().zip(riders) {
+                r.board.goofy = ssx3_ride::board::goofy(name);
+                r.board.character = ssx3_ride::board::character(name).unwrap_or(0);
+            }
+            // The event's rival character punches everyone (`rivals::event_rival`).
+            let you = race.racers[0].board.character;
+            race.rival_character = ssx3_ride::rivals::course_code(&world, location).map(|c| ssx3_ride::rivals::event_rival(&c, you));
+            (world, race)
+        }
+    };
     let log = match &args.ride_log {
         Some(p) => {
             let mut f = std::io::BufWriter::new(std::fs::File::create(p).map_err(|e| format!("{p}: {e}"))?);
@@ -419,7 +427,11 @@ fn respawn(ride: &mut Ride) {
     ride.race.reset(0);
 }
 
-fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, scripts: Option<ResMut<crate::world::WorldScripts>>, mut lights: Local<bool>) {
+fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, scripts: Option<ResMut<crate::world::WorldScripts>>, trace: Option<Res<crate::trace_view::TraceView>>, mut lights: Local<bool>) {
+    // A trace view steps its replay instead (`crate::trace_view`).
+    if trace.is_some() {
+        return;
+    }
     let Some(mut ride) = ride else { return };
     let ride = &mut *ride;
     // The race's events to the course's scripts: the start lights as the
@@ -513,10 +525,23 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, scripts: Option<ResMut
     {
         *p = Brain::new(&ride.race.course.ai, &ride.race.racers[0].board, 0);
     }
-    // The camera, a tick with the race (its algorithms reset when your
-    // rider is placed anew, `rider_place`): the course's triggers at your
-    // rider's position first (`0x16D390`, from the rider's post-step), then
-    // the controller.
+    step_camera(ride, placed);
+    if ride.race.clock >= 0.0
+        && let Some(f) = ride.log.as_mut()
+    {
+        let r = &ride.race.racers[0];
+        let sample = Sample { time: ride.race.clock, s: r.progress, board: &r.board, input, events: Default::default(), world: &ride.world };
+        let _ = writeln!(f, "{}", sample.csv());
+    }
+    ride.last = ev;
+    ride.last_input = input;
+}
+
+/// The camera, a tick with the race (its algorithms reset when your rider
+/// is placed anew, `rider_place`): the course's triggers at your rider's
+/// position first (`0x16D390`, from the rider's post-step), then the
+/// controller.
+pub(crate) fn step_camera(ride: &mut Ride, placed: bool) {
     let target = camera_target(ride, 0);
     let params = CAMERAS[ride.cam_choice].1;
     let r = &mut *ride;
@@ -540,23 +565,16 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, scripts: Option<ResMut
             r.camera = Some(c);
         }
     }
-    if ride.race.clock >= 0.0
-        && let Some(f) = ride.log.as_mut()
-    {
-        let r = &ride.race.racers[0];
-        let sample = Sample { time: ride.race.clock, s: r.progress, board: &r.board, input, events: Default::default(), world: &ride.world };
-        let _ = writeln!(f, "{}", sample.csv());
-    }
-    ride.last = ev;
-    ride.last_input = input;
 }
 
-fn toggles(mut commands: Commands, keys: Res<ButtonInput<KeyCode>>, ride: Option<ResMut<Ride>>, cams: Query<(Entity, &Transform, Has<ChaseCam>), With<Camera3d>>) {
+fn toggles(mut commands: Commands, keys: Res<ButtonInput<KeyCode>>, ride: Option<ResMut<Ride>>, cams: Query<(Entity, &Transform, Has<ChaseCam>), With<Camera3d>>, trace: Option<Res<crate::trace_view::TraceView>>) {
     let Some(mut ride) = ride else { return };
-    if keys.just_pressed(KeyCode::KeyR) {
+    // A trace view's race follows the trace: no reset or autopilot.
+    let racing = trace.is_none();
+    if racing && keys.just_pressed(KeyCode::KeyR) {
         respawn(&mut ride);
     }
-    if keys.just_pressed(KeyCode::KeyT) {
+    if racing && keys.just_pressed(KeyCode::KeyT) {
         ride.auto = !ride.auto;
         ride.pilot = None;
     }
@@ -762,8 +780,12 @@ fn fade(ride: Option<Res<Ride>>, mut fades: Query<&mut BackgroundColor, With<Fad
     }
 }
 
-fn hud(ride: Option<Res<Ride>>, mut text: Query<&mut Text, With<Hud>>) {
+fn hud(ride: Option<Res<Ride>>, mut text: Query<&mut Text, With<Hud>>, trace: Option<Res<crate::trace_view::TraceView>>) {
     let Some(ride) = ride else { return };
+    // A trace view writes its own (`crate::trace_view`).
+    if trace.is_some() {
+        return;
+    }
     let race = &ride.race;
     let you = &race.racers[0];
     let place = race.standings().iter().position(|&k| k == 0).unwrap_or(0) + 1;

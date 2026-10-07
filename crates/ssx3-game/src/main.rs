@@ -6,7 +6,7 @@
 //!           [--follow <track>] [--at x,y,z] [--look x,y,z] [--screenshot out.png] [--frames 60]
 //!           [--plain] [--no-models] [--rider arielle] [--clip 0] [--bones]
 //!           [--ride <location>] [--auto] [--ride-log out.csv] [--no-pad]
-//!           [--anim <rider>]
+//!           [--anim <rider>] [--ride <location> --trace <trace.csv> [--trace-at <tick>] [--trace-free] [--size K=SIZE]]
 //! ```
 //! Coordinates for `--at`/`--look` are Bevy metres (Y up). Controls: hold the
 //! right mouse button to look, WASD to move, Q/E down/up, Shift ×10, Ctrl ×0.1;
@@ -15,7 +15,9 @@
 //! Space pauses (P when riding), B shows bones. Riding controls are in `ride.rs`;
 //! `--auto` starts with the autopilot on, `--ride-log` writes one CSV row per step,
 //! `--no-pad` ignores gamepads. `--anim <rider>` opens the animation viewer
-//! (`anim_viewer.rs`) without loading the mountain.
+//! (`anim_viewer.rs`) without loading the mountain. `--trace` with `--ride`
+//! replays a trace of the game through the port, the game's riders drawn
+//! beside the port's, with a timeline of where they part (`trace_view.rs`).
 //! `--screenshot` saves frame `--frames` and exits.
 
 mod anim_viewer;
@@ -25,6 +27,7 @@ mod procon;
 mod ride;
 mod ride_sound;
 mod rider;
+mod trace_view;
 mod world;
 
 use bevy::image::{ImageAddressMode, ImageSamplerDescriptor};
@@ -66,10 +69,21 @@ pub struct Args {
     pub anim: Option<String>,
     /// The frame `--screenshot` captures.
     pub frames: u32,
+    /// With `--ride`, replay this trace (`ssx3-probe trace`) instead of
+    /// racing: the game's riders beside the port's, and a timeline of where
+    /// they part (`crate::trace_view`).
+    pub trace: Option<String>,
+    /// The trace's tick the view starts at.
+    pub trace_at: Option<u32>,
+    /// The replay doesn't take the game's state where the port parts.
+    pub trace_free: bool,
+    /// Model sizes a trace doesn't hold (`--size K=SIZE`: racer K in an
+    /// outfit), as `ride-trace` takes them.
+    pub sizes: Vec<(usize, f32)>,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, subdiv: 6, at: None, look: None, screenshot: None, plain: false, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60 };
+    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, subdiv: 6, at: None, look: None, screenshot: None, plain: false, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new() };
     let vec3 = |s: &str| -> Result<Vec3, String> {
         let v: Vec<f32> = s.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|e| format!("{s}: {e}"))?;
         match v[..] {
@@ -104,6 +118,10 @@ fn parse_args() -> Result<Args, String> {
                 args.no_pad = true;
                 continue;
             }
+            "--trace-free" => {
+                args.trace_free = true;
+                continue;
+            }
             _ => {}
         }
         let value = it.next().ok_or_else(|| format!("{flag} needs a value"))?;
@@ -123,6 +141,12 @@ fn parse_args() -> Result<Args, String> {
             "--ride-log" => args.ride_log = Some(value),
             "--anim" => args.anim = Some(value),
             "--frames" => args.frames = value.parse().map_err(|e| format!("--frames: {e}"))?,
+            "--trace" => args.trace = Some(value),
+            "--trace-at" => args.trace_at = Some(value.parse().map_err(|e| format!("--trace-at: {e}"))?),
+            "--size" => {
+                let (k, v) = value.split_once('=').ok_or("--size: expected K=SIZE")?;
+                args.sizes.push((k.parse().map_err(|e| format!("--size: {e}"))?, v.parse().map_err(|e| format!("--size: {e}"))?));
+            }
             _ => return Err(format!("unknown option {flag}")),
         }
     }
@@ -155,6 +179,6 @@ fn main() -> AppExit {
         )
         .insert_resource(ClearColor(Color::srgb(0.55, 0.7, 0.9)))
         .insert_resource(args)
-        .add_plugins((world::WorldPlugin, flycam::FlyCamPlugin, ride::RidePlugin, anim_viewer::AnimViewerPlugin, audio::SoundPlugin))
+        .add_plugins((world::WorldPlugin, flycam::FlyCamPlugin, ride::RidePlugin, anim_viewer::AnimViewerPlugin, audio::SoundPlugin, trace_view::TraceViewPlugin))
         .run()
 }
