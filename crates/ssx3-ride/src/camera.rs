@@ -66,6 +66,65 @@ pub fn vertical_fov(fov: f32) -> f32 {
     2.0 * (0.75 * fov.tan()).atan()
 }
 
+/// The yaw and pitch of a view along `d` (`cam_algo_yaw_pitch`, `0x1666B0`):
+/// the pitch −atan(dz / the horizontal length), positive looking down; the
+/// yaw the horizontal direction's angle from +X, 0 to 2π (2π less it when
+/// its y isn't positive; 0 with no horizontal length, and its angle taken
+/// as 0 under 0.001).
+fn yaw_pitch(d: Vec3) -> (f32, f32) {
+    let h = Vec3::new(d.x, d.y, 0.0);
+    let len = h.length();
+    let pitch = -(d.z / len).atan();
+    if len > 0.0 {
+        let angle = if len < 0.001 { 0.0 } else { std::f32::consts::FRAC_PI_2 - (h.x / len).clamp(-1.0, 1.0).asin() };
+        (if h.y > 0.0 { angle } else { std::f32::consts::TAU - angle }, pitch)
+    } else {
+        (0.0, pitch)
+    }
+}
+
+/// The view direction for a yaw and pitch (`cam_dir_from_angles`,
+/// `0x166928`): +X turned down by the pitch about Y, then by the yaw about Z.
+fn dir_from_angles(yaw: f32, pitch: f32) -> Vec3 {
+    let (sp, cp) = pitch.sin_cos();
+    let (sy, cy) = yaw.sin_cos();
+    Vec3::new(cp * cy, cp * sy, -sp)
+}
+
+/// The pitch lag's numbers (each algorithm's slot `+0x38`: DEFAULT_2, 3
+/// and 4 at `0x176B50`, `0x176E50`, `0x177150`, SPOKE at `0x177F38`, all the
+/// same): tilting up (or level) the weight kept of last tick's pitch and the
+/// most it may trail (°), then tilting down.
+const LAG_UP: (f32, f32) = (0.926_426_3, 16.140_757);
+const LAG_DOWN: (f32, f32) = (0.842_568_76, 6.654_887_7);
+/// Degrees to radians, as the lag has it (`gp−0x68B8`: a bit over π/180).
+const DEG: f32 = 0.017_453_294;
+
+/// The pitch lag (`cam_pitch_lag`, `0x166310`), on an algorithm's camera
+/// `eye` and look-at `look` with its pitch kept from last tick (`+0x1D8`):
+/// the pitch toward the look-at p is drawn from the kept one s, k s +
+/// (1 − k) p, with k and a limit by which way it tilts ([`LAG_UP`],
+/// [`LAG_DOWN`]); when that view trails the true one by more than the
+/// limit, k is scaled down by limit / the angle. The kept pitch becomes the
+/// result, and the look-at moves onto the new view line at the hips' depth
+/// (the hips projected onto it), which is how the lag outlives the camera
+/// object rebuilding its orientation from the eye and the look-at.
+fn pitch_lag(kept: &mut f32, eye: Vec3, look: &mut Vec3, hips: Vec3) {
+    let to = *look - eye;
+    let (yaw, p) = yaw_pitch(to);
+    let s = *kept;
+    let (mut k, limit) = if s < p { LAG_DOWN } else { LAG_UP };
+    let view = dir_from_angles(yaw, k * s + (1.0 - k) * p);
+    let m = (to.length_squared() * view.length_squared()).sqrt();
+    let angle = if m < 0.001 { 0.0 } else { std::f32::consts::FRAC_PI_2 - (to.dot(view) / m).clamp(-1.0, 1.0).asin() };
+    if limit * DEG < angle {
+        k /= angle / (limit * DEG);
+    }
+    *kept = k * s + (1.0 - k) * p;
+    let d = dir_from_angles(yaw, *kept);
+    *look = eye + d * ((hips - eye).dot(d) / d.dot(d));
+}
+
 /// One chase algorithm's numbers (its method `+0x28`, e.g. `0x176E80` for
 /// DEFAULT_3), by the stage that takes them.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -236,6 +295,9 @@ pub struct Chase {
     pivot: Pivot,
     /// The sanity check fired: reset before the next tick (`+0x2F0`).
     reset: bool,
+    /// The pitch the lag keeps from tick to tick (`+0x1D8`; 0 from the
+    /// constructor, kept through resets).
+    pitch: f32,
 }
 
 /// A cubic spline through points (`0x31D1C8`, or `0x31D200` with end
@@ -397,11 +459,17 @@ fn ease(t: f32) -> f32 {
 }
 
 impl Chase {
+    /// A new algorithm (its pitch level) activated on a target.
+    pub fn new(params: Params, target: &Target) -> Self {
+        Chase::reset_on(params, target, 0.0)
+    }
+
     /// Activates the algorithm on a target (`0x166CD0`, then DEFAULT_3's
     /// `0x177050`): the direction tilted down behind the rider (559.7 cm
     /// along the forward, 300 down), the stopped camera half faded in on an
-    /// offset 250 cm along the forward, then one step.
-    pub fn new(params: Params, target: &Target) -> Self {
+    /// offset 250 cm along the forward, then one compute and the
+    /// orientation. The lag's pitch is the one thing kept.
+    fn reset_on(params: Params, target: &Target, pitch: f32) -> Self {
         let f = target.forward;
         let mut c = Chase {
             params,
@@ -435,9 +503,20 @@ impl Chase {
             bumps: Bumps::default(),
             pivot: Pivot::default(),
             reset: false,
+            pitch,
         };
-        c.step(target);
+        c.compute(target);
+        c.orient(target);
         c
+    }
+
+    /// The orientation (`cam_algo_orient`, `0x166298`): the pitch lag (these
+    /// algorithms ask for it), then the sanity check (`cam_orient_sanity`,
+    /// `0x1665A0`; the lag ends in the same check, and a second finds
+    /// nothing more to do).
+    fn orient(&mut self, t: &Target) {
+        pitch_lag(&mut self.pitch, self.eye, &mut self.look, t.hips);
+        self.sanity(t);
     }
 
     /// Stage 11 (`0x163668`): in the air the look-at and camera rise and
@@ -618,12 +697,19 @@ impl Chase {
         }
     }
 
-    /// A tick (`0x162558` → the method `+0x28`): the stages of DEFAULT_3's
-    /// `0x176E80` (the others differ only in their numbers).
+    /// A tick (`cam_algo_tick`, `0x162558`): the reset if the sanity check
+    /// asked for one, the compute and the orientation.
     pub fn step(&mut self, t: &Target) {
         if self.reset {
-            *self = Chase::new(self.params, t);
+            *self = Chase::reset_on(self.params, t, self.pitch);
         }
+        self.compute(t);
+        self.orient(t);
+    }
+
+    /// The compute (the method `+0x28`): the stages of DEFAULT_3's
+    /// `0x176E80` (the others differ only in their numbers).
+    fn compute(&mut self, t: &Target) {
         let p = self.params;
         let (air, arc, rail) = (t.mode == Mode::Air, t.mode == Mode::Arc, t.mode == Mode::Rail);
 
@@ -815,17 +901,43 @@ pub struct Spoke {
     vel: Velocity,
     /// The smoothed direction the camera stands back along (`+0x390`).
     dir: Vec3,
+    /// The pitch lag's kept pitch (`+0x1D8`) and the sanity check's reset
+    /// (`+0x2F0`), as the chase algorithms'.
+    pitch: f32,
+    reset: bool,
 }
 
 impl Spoke {
-    /// `0x178450`: the direction the forward, the camera at its aim (by
-    /// the target's velocity), the look-at 37 cm over the rider, then a tick.
+    /// A new SPOKE (its pitch level) activated on a target.
     pub fn new(t: &Target) -> Self {
-        let mut s = Spoke { eye: Vec3::ZERO, look: Vec3::ZERO, fov: std::f32::consts::FRAC_PI_4, vel: Velocity::new(t), dir: t.forward };
+        Spoke::reset_on(t, 0.0)
+    }
+
+    /// `0x178450`: the direction the forward, the camera at its aim (by
+    /// the target's velocity), the look-at 37 cm over the rider, then a
+    /// compute and the orientation (the chase reset's end, `0x166CD0`).
+    fn reset_on(t: &Target, pitch: f32) -> Self {
+        let mut s = Spoke { eye: Vec3::ZERO, look: Vec3::ZERO, fov: std::f32::consts::FRAC_PI_4, vel: Velocity::new(t), dir: t.forward, pitch, reset: false };
         s.eye = s.aim(t, t.vel);
         s.look = Self::point(t) + Vec3::Z * 37.0;
-        s.step(t);
+        s.compute(t);
+        s.orient(t);
         s
+    }
+
+    /// The orientation (`cam_algo_orient`, `0x166298`): the pitch lag (SPOKE
+    /// asks for it, `0x177F38`), then the chase base's sanity check
+    /// (`0x1681C0`): within 20 cm of the look-at or lost, the camera goes
+    /// 200 cm behind the hips and 50 up, looking at them, and is reset
+    /// before its next tick.
+    fn orient(&mut self, t: &Target) {
+        pitch_lag(&mut self.pitch, self.eye, &mut self.look, t.hips);
+        let d = self.look.distance(self.eye);
+        if !(20.0..=1e20).contains(&d) {
+            self.eye = t.hips - t.forward * 200.0 + Vec3::Z * 50.0;
+            self.look = t.hips;
+            self.reset = true;
+        }
     }
 
     /// The rider's point (`0x177F68`): 0.2 of the root and 0.8 of the hips.
@@ -845,10 +957,21 @@ impl Spoke {
         Self::point(t) + Vec3::Z * 30.0 - self.dir * 250.0
     }
 
-    /// A tick (`0x178278`): the camera keeps 0.988 of where it was while
-    /// within 150 cm of the look-at, less the farther it is, none from 15 m
-    /// (the square root of that in the arc: slower), the rest its aim.
+    /// A tick (`cam_algo_tick`, `0x162558`): the reset if asked for, the
+    /// compute and the orientation.
     pub fn step(&mut self, t: &Target) {
+        if self.reset {
+            *self = Spoke::reset_on(t, self.pitch);
+        }
+        self.compute(t);
+        self.orient(t);
+    }
+
+    /// The compute (`cam_spoke_compute`, `0x178278`): the camera keeps 0.988
+    /// of where it was while within 150 cm of the look-at (last tick's,
+    /// after the lag moved it), less the farther it is, none from 15 m (the
+    /// square root of that in the arc: slower), the rest its aim.
+    fn compute(&mut self, t: &Target) {
         let vel = self.vel.step(t, &SMOOTH);
         self.fov = std::f32::consts::FRAC_PI_4;
         let d = self.look.distance(self.eye);
@@ -896,6 +1019,15 @@ impl Algo {
             Algo::Chase(c) => c.step(t),
             Algo::Spoke(s) => s.step(t),
         }
+    }
+
+    /// Reset on the rider's current state (slot `+0x20`,
+    /// `cam_algo_rereset`): the lag's pitch kept.
+    fn reset(&mut self, t: &Target) {
+        *self = match self {
+            Algo::Chase(c) => Algo::Chase(Box::new(Chase::reset_on(c.params, t, c.pitch))),
+            Algo::Spoke(s) => Algo::Spoke(Spoke::reset_on(t, s.pitch)),
+        };
     }
 
     /// The camera, its look-at and field of view.
@@ -967,11 +1099,12 @@ impl Camera {
     }
 
     /// The rider placed anew (`rider_place` → the controller's `0x15CD60`):
-    /// every algorithm on the stack reset on the target, the stack and its
-    /// weights kept; the camera object's view reset (the shake with it).
+    /// every algorithm on the stack reset on the target (its lag's pitch
+    /// kept), the stack and its weights kept; the camera object's view reset
+    /// (the shake with it).
     pub fn reset(&mut self, t: &Target) {
         for e in &mut self.entries {
-            e.algo = Algo::new(e.id, t);
+            e.algo.reset(t);
         }
         self.shake = Shake { seed: self.shake.seed, ..Shake::default() };
     }
@@ -1458,9 +1591,11 @@ mod tests {
         }
         assert_eq!(c.stack(), [0x42]);
         // SPOKE stands 250 cm back along the spot's tangent, 30 cm up
-        // (turning 4% a tick), looking 37 cm over the rider's point.
+        // (turning 4% a tick), looking 37 cm over the rider's point: its
+        // look-at on that line at the hips' depth, the pitch's lag gone.
         let p = t.root * 0.2 + t.hips * 0.8;
-        assert!((c.look - (p + Vec3::Z * 37.0)).length() < 1e-3);
+        let d = (p + Vec3::Z * 37.0 - c.eye).normalize();
+        assert!((c.look - (c.eye + d * (t.hips - c.eye).dot(d))).length() < 0.5, "{:?}", c.look);
         assert!((c.fov - std::f32::consts::FRAC_PI_4).abs() < 1e-6);
         // Off the spot and slow: it stays; past 35 km/h Mid returns over 2.5 s.
         t.mode = Mode::Ground;
@@ -1598,6 +1733,35 @@ mod tests {
             most = most.max((la.y - lb.y).abs());
         }
         assert!(most > 0.1 && most <= 0.09 * 15.0 + 1e-3, "{most}");
+    }
+
+    /// The pitch trails: at most 6.65° when the view must tilt down, 16.14°
+    /// up, a share of the way within those; the look-at on the lagged line
+    /// at the hips' depth.
+    #[test]
+    fn the_pitch_lags() {
+        let eye = Vec3::new(0.0, 0.0, 0.0);
+        let at = |deg: f32| Vec3::new(deg.to_radians().cos(), 0.0, -deg.to_radians().sin()) * 300.0;
+        let lag = |kept: f32, look: Vec3| {
+            let (mut kept, hips) = (kept.to_radians(), look);
+            let mut look = look;
+            pitch_lag(&mut kept, eye, &mut look, hips);
+            (kept.to_degrees(), look)
+        };
+        let (down, _) = lag(0.0, at(30.0));
+        assert!((down - (30.0 - 6.654_887_7)).abs() < 1e-3, "{down}");
+        let (up, _) = lag(30.0, at(0.0));
+        assert!((up - 16.140_757).abs() < 1e-3, "{up}");
+        let (small, _) = lag(0.0, at(2.0));
+        assert!((small - 2.0 * (1.0 - 0.842_568_76)).abs() < 1e-4, "{small}");
+        // The hips 30 cm under the look-at: the look-at on the lagged view
+        // line, square to the hips from it.
+        let hips = Vec3::new(300.0, 100.0, -30.0);
+        let (mut kept, mut look) = (0.0, Vec3::new(300.0, 100.0, 0.0));
+        pitch_lag(&mut kept, eye, &mut look, hips);
+        let d = dir_from_angles(yaw_pitch(Vec3::new(3.0, 1.0, 0.0)).0, kept);
+        assert!(((look - eye).normalize() - d).length() < 1e-5 && (hips - look).dot(d).abs() < 1e-2, "{look:?}");
+        assert_eq!(yaw_pitch(Vec3::new(1.0, -1e-9, 0.0)).0, std::f32::consts::TAU);
     }
 
     #[test]
