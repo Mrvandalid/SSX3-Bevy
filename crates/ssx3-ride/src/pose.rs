@@ -14,23 +14,50 @@ use crate::anim::{Clips, Inputs, Playing, average, clip_length, frame_at, snap};
 /// feet sit on the board: anim 5, riding.
 pub const SETUP_CLIP: usize = 35;
 
-/// The bones of the mask at `Rider+0x8C8` (the game builds it from this list
-/// of names, `0x310A10`): what an upper-body reaction covers.
-pub const UPPER_BODY: [&str; 13] = [
-    "upperspine",
-    "neck",
-    "head",
-    "clavicleleft",
-    "bicepleft",
-    "biceptwistleft",
-    "forearmleft",
-    "handleft",
-    "clavicleright",
-    "bicepright",
-    "biceptwistright",
-    "forearmright",
-    "handright",
-];
+/// The bones a layer-1 anim covers: every one, or a mask `rider_setup`
+/// builds from a list of names (`0x310A10`; with part 7's `morph` bones,
+/// which riding never drives) and the anim's start hands the controller
+/// (`+0x20`) for that one anim.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoneMask {
+    All,
+    /// `Rider+0x8C0` (`0x457690`): lowerspine and up, both arms. The
+    /// taunts (`rider_glances`).
+    Spine,
+    /// `Rider+0x8C8` (`0x457738`): upperspine and up, both arms. The
+    /// reactions 0x13A and 0x13B (`rider_reaction`).
+    Upper,
+    /// `Rider+0x8D0` (`0x4577C8`): the neck, the head and both clavicles.
+    /// The head checks (`rider_glances`).
+    Head,
+}
+
+impl BoneMask {
+    /// The masks with a list, in order (index [`BoneMask::index`]).
+    pub const LISTED: [BoneMask; 3] = [BoneMask::Spine, BoneMask::Upper, BoneMask::Head];
+
+    /// Its bones' names (none for [`BoneMask::All`]).
+    pub fn names(self) -> &'static [&'static str] {
+        const ARMS: [&str; 10] = ["clavicleleft", "bicepleft", "biceptwistleft", "forearmleft", "handleft", "clavicleright", "bicepright", "biceptwistright", "forearmright", "handright"];
+        const SPINE: [&str; 15] = ["lowerspine", "middlespine", "upperspine", "neck", "head", ARMS[0], ARMS[1], ARMS[2], ARMS[3], ARMS[4], ARMS[5], ARMS[6], ARMS[7], ARMS[8], ARMS[9]];
+        match self {
+            BoneMask::All => &[],
+            BoneMask::Spine => &SPINE,
+            BoneMask::Upper => &SPINE[2..],
+            BoneMask::Head => &["neck", "head", "clavicleleft", "clavicleright"],
+        }
+    }
+
+    /// Its place in [`BoneMask::LISTED`] (none for [`BoneMask::All`]).
+    pub fn index(self) -> Option<usize> {
+        BoneMask::LISTED.iter().position(|&m| m == self)
+    }
+
+    /// Each bone's membership, by the bones' names.
+    pub fn of<'a>(self, names: impl IntoIterator<Item = &'a str>) -> Vec<bool> {
+        names.into_iter().map(|n| self == BoneMask::All || self.names().iter().any(|m| n.eq_ignore_ascii_case(m))).collect()
+    }
+}
 
 /// The body's collision spheres (`RiderSphereTree`, `rider_setup` state 6,
 /// `0x329490`): each on a bone's joint, its radius in cm (not scaled by the
@@ -197,7 +224,7 @@ impl Pose {
 
 /// The skeleton every rider shares (the top part's, file 0: the same 22
 /// bones for all ten), with the board bones' rest and mirroring, the
-/// upper-body mask, the feet's setup places on the board and the sphere
+/// layer-1 masks, the feet's setup places on the board and the sphere
 /// tree's bones.
 #[derive(Clone, Debug)]
 pub struct Skeleton {
@@ -206,7 +233,8 @@ pub struct Skeleton {
     pub mirror: Vec<Mirror>,
     pub board_bind: [(Vec3, Quat); 2],
     pub board_mirror: [Mirror; 2],
-    pub upper_body: Vec<bool>,
+    /// Each [`BoneMask::LISTED`] mask by bone.
+    pub masks: [Vec<bool>; 3],
     /// The left and right foot bones.
     pub feet: Option<(usize, usize)>,
     /// Each foot's transform in `board_childg`'s frame (left, right): where
@@ -237,9 +265,9 @@ impl Skeleton {
                 None => all = false,
             }
         }
-        let upper_body = bones.iter().map(|b| UPPER_BODY.iter().any(|n| b.name.eq_ignore_ascii_case(n))).collect();
+        let masks = BoneMask::LISTED.map(|m| m.of(bones.iter().map(|b| b.name.as_str())));
         let mirror = bones.iter().map(Mirror::of).collect();
-        let mut s = Skeleton { bones, parents, mirror, board_bind, board_mirror, upper_body, feet, foot_on_board: None, spheres: all.then_some(sphere_bones) };
+        let mut s = Skeleton { bones, parents, mirror, board_bind, board_mirror, masks, feet, foot_on_board: None, spheres: all.then_some(sphere_bones) };
         // As the game's setup does: pose the riding clip's first frame and
         // record each foot in board_childg's frame.
         if let (Some(bank), Some((left, right))) = (bank, feet)
@@ -313,7 +341,7 @@ impl Skeleton {
 
     /// The pose a rider's anims make: layer 2's motions averaged by weight
     /// ([`average`]), the layer-1 overlay over it by its weight, then a
-    /// reaction, over the upper body or all of it.
+    /// reaction or glance over the bones of its mask.
     pub fn anim_pose(&self, bank: &afl::Bank, clips: &Clips, inputs: &Inputs) -> Option<Pose> {
         let layer = clips.layer().filter(|(w, _)| *w > 0.0).filter_map(|(w, p)| Some((w, self.playing_pose(bank, p, inputs)?)));
         let mut pose = average(layer, |a, b, k| a.blend(&b, k)).or_else(|| self.playing_pose(bank, &clips.current, inputs))?;
@@ -326,7 +354,10 @@ impl Skeleton {
             && let Some(over) = frame_at(bank, r.clip, r.time, false).and_then(|f| self.clip_pose(bank, r.clip, f, inputs.mirror))
         {
             let w = snap(r.weight(clip_length(bank, r.clip)));
-            pose = if r.upper { pose.blend_masked(&over, w, &self.upper_body) } else { pose.blend(&over, w) };
+            pose = match r.mask.index() {
+                Some(m) => pose.blend_masked(&over, w, &self.masks[m]),
+                None => pose.blend(&over, w),
+            };
         }
         Some(pose)
     }

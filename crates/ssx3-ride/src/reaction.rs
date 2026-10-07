@@ -5,6 +5,8 @@
 //! `+0x354`); the drawing plays it (`ssx3-game`), since whether it may start
 //! depends on what the body plays.
 
+use crate::pose::BoneMask;
+
 /// A reaction asked for and not yet started: its kind and the seconds
 /// since it was asked. Asking again replaces it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -56,15 +58,14 @@ pub const FINISH_RATE: f32 = 0.75;
 /// What a kind plays: its anim's variant records (clip, style mask; records
 /// at `0x449560`, each weighted 100; anim 0x13B's clip 26 has the mask
 /// 0xFFFFFDFB, leaving out Kaori and Elise), drawn by
-/// [`crate::anim::pick_variant`], and whether only the upper body takes it
-/// (the bone mask `Rider+0x8C8`: upperspine, neck, head, both clavicles and
-/// arms); anim 0x13E covers the whole body.
-pub fn records(kind: u8) -> (&'static [(usize, u32)], bool) {
+/// [`crate::anim::pick_variant`], and the bones it covers: the upper body
+/// (the mask `Rider+0x8C8`), or for anim 0x13E the whole body.
+pub fn records(kind: u8) -> (&'static [(usize, u32)], BoneMask) {
     match kind {
-        CHEER | UBER | COMBO => (&[(23, !0), (24, !0), (25, !0), (26, 0xFFFF_FDFB), (27, !0)], true),
-        SHRUG => (&[(18, !0), (19, !0), (20, !0), (21, !0), (22, !0)], true),
-        METER | LEVEL_OVER => (&[(72, !0)], false),
-        _ => (&[], false),
+        CHEER | UBER | COMBO => (&[(23, !0), (24, !0), (25, !0), (26, 0xFFFF_FDFB), (27, !0)], BoneMask::Upper),
+        SHRUG => (&[(18, !0), (19, !0), (20, !0), (21, !0), (22, !0)], BoneMask::Upper),
+        METER | LEVEL_OVER => (&[(72, !0)], BoneMask::All),
+        _ => (&[], BoneMask::All),
     }
 }
 
@@ -85,6 +86,6 @@ mod tests {
         assert_eq!(covered(CHEER, 1), vec![23, 24, 25, 27]);
         assert_eq!(covered(UBER, 0), vec![23, 24, 25, 26, 27]);
         assert_eq!(covered(SHRUG, 6), (18..=22).collect::<Vec<_>>());
-        assert_eq!(records(METER), (&[(72, !0)][..], false));
+        assert_eq!(records(METER), (&[(72, !0)][..], BoneMask::All));
     }
 }

@@ -188,6 +188,11 @@ pub struct Row {
     /// Layer 2's newest instance and the one before it, when the trace has
     /// them (from 13 on).
     pub inst2: [Option<Instance>; 2],
+    /// The glance timer (`+0x35C`), when the trace has it.
+    pub glance: Option<f32>,
+    /// Layer 1's newest instance (an overlay, a reaction, a glance), when
+    /// the trace has the layers: None inside if the layer is empty.
+    pub inst1: Option<Option<Instance>>,
     /// The posed board root in the world, when the trace has it.
     pub board: Option<Vec3>,
     /// The heading along the rider's AI path (`+0x4CC`, rad), when the
@@ -367,6 +372,21 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
         for (w, r) in rand.iter_mut().enumerate() {
             *r = int(&format!("rand{w}"))?;
         }
+        // A layer's instance (`layer<L>_<i>_…`), when it holds one.
+        let instance = |p: &str| -> Option<Instance> {
+            let p = |n: &str| format!("{p}_{n}");
+            let clip = |s: usize| -> Result<SubClip, Box<dyn Error>> {
+                Ok((int(&p(&format!("clip{s}_0")))? >> 8, num(&p(&format!("time{s}_0")))?, num(&p(&format!("time{s}_1")))?, num(&p(&format!("weight{s}_0")))?, int(&p(&format!("active{s}_0")))? != 0))
+            };
+            (|| -> Result<Instance, Box<dyn Error>> {
+                // Before trace 13 no rate, and the fade's first two only.
+                // An unused sub-clip may hold leftovers that don't parse
+                // (a negative key): inactive.
+                let unused = |s: usize| clip(s).unwrap_or((0, 0.0, 0.0, 0.0, false));
+                Ok(Instance { clips: [clip(0)?, unused(1), unused(2)], rate: num(&p("rate0")).unwrap_or(1.0), fade: [num(&p("fade0"))?, num(&p("fade1"))?, num(&p("fade2")).unwrap_or(0.0)] })
+            })()
+            .ok()
+        };
         rows.push(Row {
             tick: int("tick")?,
             torn: int("torn")? != 0,
@@ -385,16 +405,9 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
             height: num("height0").unwrap_or(0.0),
             surface: int("surface0").ok().map(|s| s as u16),
             layer2: int("anim2").ok().map(|a| a as u16),
-            inst2: [0, 1].map(|i| {
-                let p = |n: &str| format!("layer2_{i}_{n}");
-                let clip = |s: usize| -> Result<SubClip, Box<dyn Error>> {
-                    Ok((int(&p(&format!("clip{s}_0")))? >> 8, num(&p(&format!("time{s}_0")))?, num(&p(&format!("time{s}_1")))?, num(&p(&format!("weight{s}_0")))?, int(&p(&format!("active{s}_0")))? != 0))
-                };
-                (|| -> Result<Instance, Box<dyn Error>> {
-                    Ok(Instance { clips: [clip(0)?, clip(1)?, clip(2)?], rate: num(&p("rate0"))?, fade: [num(&p("fade0"))?, num(&p("fade1"))?, num(&p("fade2"))?] })
-                })()
-                .ok()
-            }),
+            glance: num("glance0").ok(),
+            inst1: col("layer1_0_clip0_0").ok().map(|_| instance("layer1_0")),
+            inst2: [0, 1].map(|i| instance(&format!("layer2_{i}"))),
             board: v3("board").ok(),
             aim: num("aim0").ok(),
             pred: int("pred_status0").and_then(|s| Ok((s, num("pred_times0")?, num("pred_times2")?))).ok(),
@@ -582,6 +595,9 @@ pub struct Compared {
     /// The player's values parted from the game's beyond their thresholds
     /// ([`Score`]), before any resync.
     pub fields: Vec<&'static str>,
+    /// Layer 1's reaction or glance taken from the game's, as (the game's
+    /// clip, the port's before), when they differed ([`take_layer1`]).
+    pub layer1: Option<(Option<usize>, Option<usize>)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -796,6 +812,14 @@ impl Replay {
                 race.racers[0].tricks.rotation.take_recorded(&g);
             }
         }
+        // Layer 1's reactions and glances, and the glance timer: resyncing,
+        // the game's.
+        if self.resync && let Some(game) = row.inst1 {
+            out.layer1 = take_layer1(&mut race.racers[0], game);
+        }
+        if self.resync && let Some(t) = row.glance {
+            race.racers[0].glance.timer = t;
+        }
         // The random state: how many draws each made since the last row;
         // resyncing, the port takes the game's.
         if race.rand.x != row.rand {
@@ -833,6 +857,37 @@ impl Replay {
         }
         Some(out)
     }
+}
+
+/// The game's layer-1 reaction or glance (its newest instance, `game`) into
+/// a racer's anims where the port's differs: another clip, or one playing
+/// and not the other. What starts them (a reaction asked for at a crash's
+/// end, a glance's timer) may hang on state a resync took, and the pose
+/// is compared on the game's. The punches and blocks (clips 0–5) stay the
+/// port's. The game's clip and the port's before, when taken.
+fn take_layer1(r: &mut crate::race::Racer, game: Option<Instance>) -> Option<(Option<usize>, Option<usize>)> {
+    use crate::pose::BoneMask;
+    // The bones by clip: the reactions 0x13A and 0x13B (18–27) the upper
+    // body, 0x13E (72) all of it; the head checks (28, 29) the neck, head
+    // and clavicles; the taunts (6–17) the spine and arms.
+    let mask = |clip: usize| match clip {
+        18..=27 => Some(BoneMask::Upper),
+        72 => Some(BoneMask::All),
+        28 | 29 => Some(BoneMask::Head),
+        6..=17 => Some(BoneMask::Spine),
+        _ => None,
+    };
+    let game = game.map(|i| (i.clips[0].0 as usize, i.clips[0].1, i.rate)).filter(|g| mask(g.0).is_some());
+    let port = &mut r.anim.clips.reaction;
+    let before = port.map(|p| p.clip);
+    if game.map(|g| g.0) == before {
+        return None;
+    }
+    *port = game.map(|(clip, time, rate)| {
+        let rate = if rate > 0.0 { rate } else { 1.0 };
+        crate::anim::Reaction { clip, time, rate, age: time / rate, mask: mask(clip).unwrap_or(BoneMask::All) }
+    });
+    Some((game.map(|g| g.0), before))
 }
 
 /// The game's meter, trick level and its timer into a racer's tricks, as

@@ -105,6 +105,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Layer 2 against the game's newest instance, by the game's state: rows,
     // the clip alike, and over those the time's and the weight's gaps.
     let mut layer2: std::collections::BTreeMap<u32, (usize, usize, f32, f32)> = std::collections::BTreeMap::new();
+    // Layer 1 (overlays, reactions, glances) against the game's newest
+    // instance: rows both empty, the clip alike (and the time's gap over
+    // those), only the game's, only the port's, two clips; and where a
+    // run of them apart starts (tick, game, port).
+    let mut layer1 = ([0usize; 5], 0.0f32, Vec::<(u32, Option<usize>, Option<usize>)>::new(), true);
     let mut worst = (0.0f32, 0u32);
     let mut compared = 0;
     let mut score = ssx3_ride::replay::Score::default();
@@ -197,7 +202,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // After the resync: the frame, lean and pitch are the game's, the
         // anims' pose the port's.
         if let Some(port) = race.anims.as_ref().and_then(|lib| lib.bones(&race.racers[0].anim, &race.racers[0].board)).filter(|p| row.bones.len() >= p.len()) {
-            let (sums, rows, hips) = pose.entry(row.state).or_insert_with(|| (vec![0.0; port.len()], 0, glam::Vec3::ZERO));
+            // Riding, split by whether the game's layer 1 plays (an overlay).
+            let key = if row.state == 0 && row.inst1.is_some_and(|i| i.is_some()) { 100 } else { row.state };
+            let (sums, rows, hips) = pose.entry(key).or_insert_with(|| (vec![0.0; port.len()], 0, glam::Vec3::ZERO));
             for (i, o) in port.iter().enumerate() {
                 sums[i] += (row.bones[i] - row.pos).distance(*o);
             }
@@ -270,11 +277,22 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let inst = |i: Option<replay::Instance>| i.map_or("-".into(), |i| format!("{} {:.3} {:.2}", i.clips[0].0, i.clips[0].1, i.fade[0]));
             let c = &race.racers[0].anim.clips;
             let fading: Vec<String> = c.fading.iter().map(|f| format!("{} {:.2}", f.playing.clip, f.weight)).collect();
-            let layers = if row.inst2[0].is_some() {
+            let mut layers = if row.inst2[0].is_some() {
                 format!(" | game L2 [{}] [{}] port [{} {:.3} {:.2}] [{}]", inst(row.inst2[0]), inst(row.inst2[1]), c.current.clip, c.current.time, c.weight, fading.join(", "))
             } else {
                 String::new()
             };
+            // Layer 1: the game's newest instance; the port's reaction or
+            // glance, and the reaction asked for (kind, seconds since).
+            if let Some(i1) = row.inst1 {
+                let r = c.reaction.map_or("-".into(), |r| format!("{} {:.3}", r.clip, r.time));
+                let r = match b.fight {
+                    Some(f) => format!("{r} fight {:#X} {:.3}{}{}", f.anim, f.time, if f.frozen { " held" } else { "" }, f.hold.map_or(String::new(), |h| format!(" over {:#X} {:.3}", h.0, h.1))),
+                    None => r,
+                };
+                let asked = t.reaction.map_or("-".into(), |p| format!("{} {:.3}", p.kind, p.age));
+                layers += &format!(" | game L1 [{}] port [{r}] asked [{asked}] timer {:.3}", inst(i1), race.racers[0].glance.timer);
+            }
             if std::env::var_os("AIR_DEBUG").is_some() && let Some(g) = row.air {
                 let p: Vec<String> = race.racers[0].tricks.rotation.recorded().iter().map(|(_, v)| format!("{v:.3}")).collect();
                 let gs: Vec<String> = g.iter().map(|v| format!("{v:.3}")).collect();
@@ -303,6 +321,32 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 e.2 += (t - game.clips[0].1).abs();
                 e.3 += (c.weight - game.fade[0]).abs();
             }
+        }
+        if let Some(inst) = row.inst1 {
+            let game = inst.map(|i| (i.clips[0].0 as usize, i.clips[0].1));
+            let r = &race.racers[0];
+            // The port's before the resync took the game's.
+            let port = match c.layer1 {
+                Some((_, before)) => before.map(|clip| (clip, f32::NAN)),
+                None => r.anim.clips.reaction.map(|x| (x.clip, x.time)),
+            }
+            .or(r.anim.inputs.overlay.map(|o| (o.0, o.1)));
+            let k = match (game, port) {
+                (None, None) => 0,
+                (Some(g), Some(p)) if g.0 == p.0 => {
+                    layer1.1 += (g.1 - p.1).abs();
+                    1
+                }
+                (Some(g), Some(p)) if p.1.is_nan() && g.0 == p.0 => 1,
+                (Some(_), None) => 2,
+                (None, Some(_)) => 3,
+                _ => 4,
+            };
+            layer1.0[k] += 1;
+            if k >= 2 && layer1.3 && layer1.2.len() < 16 {
+                layer1.2.push((row.tick, game.map(|g| g.0), port.map(|p| p.0)));
+            }
+            layer1.3 = k < 2;
         }
         if let Some(g) = row.air.filter(|_| row.state == 5 && !b.grounded && !b.falling && b.crash.is_none()) {
             air_ticks += 1;
@@ -383,6 +427,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let n = (*alike).max(1) as f32;
             println!("  state {state:2}, {rows:5} rows: clip alike {:5.1}%, time {:.3} s, weight {:.3}", 100.0 * *alike as f32 / *rows as f32, dt / n, dw / n);
         }
+    }
+    if layer1.0.iter().sum::<usize>() > 0 {
+        let [none, alike, game, port, other] = layer1.0;
+        let runs = layer1.2.iter().map(|(t, g, p)| format!("{t} ({}/{})", g.map_or("-".into(), |c| c.to_string()), p.map_or("-".into(), |c| c.to_string()))).collect::<Vec<_>>().join(", ");
+        println!("layer 1 against the game's newest instance: {none} rows both empty, {alike} the clip alike (time {:.3} s), {game} only the game's, {port} only the port's, {other} two clips; apart from (game/port clip) {runs}", layer1.1 / alike.max(1) as f32);
     }
     if air_ticks > 0 {
         let mut firsts: Vec<(u32, String, usize)> = air_apart.iter().filter_map(|(f, n)| f.as_ref().map(|(t, w)| (*t, w.clone(), *n))).collect();

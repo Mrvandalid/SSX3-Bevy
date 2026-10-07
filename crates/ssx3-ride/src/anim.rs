@@ -248,7 +248,7 @@ pub fn clip_name(clip: usize) -> Option<&'static str> {
 }
 
 /// A rider's animation (layer 2, [`choose`] picks it): what plays, and
-/// what it is fading from; and a reaction on layer 1. As the game's layer
+/// what it is fading from; and a reaction or glance on layer 1. As the game's layer
 /// track holds its instances (`anim_start_clip`, `0x311C28`): a new motion
 /// fades in from 0 over its blend time while every one already on the
 /// layer fades out to 0 on its own from where it stands (`0x313748`: one
@@ -264,7 +264,8 @@ pub struct Clips {
     pub fade_in: f32,
     /// The motions it fades from, newest first.
     pub fading: Vec<Fading>,
-    /// A reaction playing on layer 1 (`crate::reaction`).
+    /// A reaction (`crate::reaction`) or glance (`crate::glance`) playing
+    /// on layer 1.
     pub reaction: Option<Reaction>,
 }
 
@@ -321,25 +322,29 @@ pub fn average<T>(layer: impl IntoIterator<Item = (f32, T)>, lerp: impl Fn(T, T,
     acc
 }
 
-/// A reaction on layer 1: its clip, its time (s) and rate, the seconds since
-/// it started, and whether only the upper body takes it. It goes at its end
-/// (end behaviour 0).
+/// A reaction or glance on layer 1: its clip, its time (s) and rate, the
+/// seconds since it started, and the bones it covers. It goes at its end
+/// (end behaviour 0), once its time, summed a step at a time in the EE's
+/// arithmetic, reaches its length by an exact test (`anim_track_advance`,
+/// `0x3132D8`): 1/60 eighty times falls just short of 40/30, so a 41-frame
+/// clip holds 81 steps.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Reaction {
     pub clip: usize,
     pub time: f32,
     pub rate: f32,
     pub age: f32,
-    pub upper: bool,
+    pub mask: crate::pose::BoneMask,
 }
 
 impl Reaction {
-    pub fn new(clip: usize, rate: f32, upper: bool) -> Self {
-        Reaction { clip, time: 0.0, rate, age: 0.0, upper }
+    pub fn new(clip: usize, rate: f32, mask: crate::pose::BoneMask) -> Self {
+        Reaction { clip, time: 0.0, rate, age: 0.0, mask }
     }
 
     /// Its weight (`anim_fade_step`, `anim_sub_weight`): faded in from 0 over
-    /// 0.23 s, held under (length − time) / 0.33 near the end.
+    /// 0.23 s, held under (length − time) / 0.33 near the end (every
+    /// layer-1 anim's record has these, 0x13A–0x147).
     pub fn weight(&self, length: f32) -> f32 {
         use crate::reaction::{FADE_IN, FADE_OUT};
         (self.age / FADE_IN).min((length - self.time) / FADE_OUT).clamp(0.0, 1.0)
@@ -632,7 +637,7 @@ impl Anim {
         {
             t = t.lerp(at(clip, f), snap(w));
         }
-        if let Some(r) = c.reaction.filter(|r| !r.upper)
+        if let Some(r) = c.reaction.filter(|r| r.mask == crate::pose::BoneMask::All)
             && let Some(f) = frame_at(&bank, r.clip, r.time, false)
         {
             t = t.lerp(at(r.clip, f), snap(r.weight(clip_length(&bank, r.clip))));
@@ -757,7 +762,7 @@ impl Library {
 /// A reaction (`rider_reaction`, `0x115B58`), from the riding, press,
 /// grind and finish (phase 2 only) states' step, before the glances: unless
 /// layer 2 plays a flourish (category 5) or a landing (10), or layer 1 is
-/// busy (a grab's overlay, a punch, a reaction), one asked for within 179
+/// busy (a grab's overlay, a punch, a reaction or glance), one asked for within 179
 /// ticks starts on layer 1, its clip drawn from the game's random numbers
 /// (`anim_pick_variant`, [`pick_variant`]), and either way it's done with.
 /// Kinds 5 and 6 only while riding with the anim lean under 0.75.
@@ -775,12 +780,12 @@ pub fn react(anim: &mut Anim, b: &Board, tricks: &mut Tricks, rand: &mut crate::
         && p.age <= crate::reaction::WINDOW
         && (p.kind < crate::reaction::METER || plain)
     {
-        let (records, upper) = crate::reaction::records(p.kind);
+        let (records, mask) = crate::reaction::records(p.kind);
         let masks: Vec<(u32, u32)> = records.iter().map(|r| (100, r.1)).collect();
         if !records.is_empty() {
             let clip = records[pick_variant(&masks, crate::glance::style(b.character), rand)].0;
             let rate = if b.finish.is_some() { crate::reaction::FINISH_RATE } else { 1.0 };
-            c.reaction = Some(Reaction::new(clip, rate, upper));
+            c.reaction = Some(Reaction::new(clip, rate, mask));
         }
     }
 }

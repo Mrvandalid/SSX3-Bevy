@@ -56,18 +56,18 @@ fn wrap(x: f32) -> f32 {
     x - (x / TAU + 0.5).floor() * TAU
 }
 
-/// The anims, by id: the variants' clips, frames and style masks
+/// The anims, by id: the variants' clips and style masks
 /// (`anim_pick_variant`'s records at `0x449560`, through the anim names at
 /// `0x48C930`: HEADCHECK_TS/HS, TAUNT_BWD, TAUNT_TS, TAUNT_HS).
-/// A variant: its clip, frames and style mask.
-type Variant = (usize, u16, u32);
+/// A variant: its clip and style mask.
+type Variant = (usize, u32);
 
 const VARIANTS: [(u16, [Variant; 4], usize); 5] = [
-    (0x13C, [(29, 41, !0), (0, 0, 0), (0, 0, 0), (0, 0, 0)], 1),
-    (0x13D, [(28, 41, !0), (0, 0, 0), (0, 0, 0), (0, 0, 0)], 1),
-    (0x13F, [(6, 41, !0), (7, 47, !0), (8, 47, 0xFFFF_FFFB), (9, 43, !0)], 4),
-    (0x140, [(14, 53, 0xFFFF_FDFB), (15, 47, !0), (16, 43, !0), (17, 41, !0)], 4),
-    (0x141, [(10, 35, 0xFFFF_FFFB), (11, 45, !0), (12, 41, !0), (13, 39, !0)], 4),
+    (0x13C, [(29, !0), (0, 0), (0, 0), (0, 0)], 1),
+    (0x13D, [(28, !0), (0, 0), (0, 0), (0, 0)], 1),
+    (0x13F, [(6, !0), (7, !0), (8, 0xFFFF_FFFB), (9, !0)], 4),
+    (0x140, [(14, 0xFFFF_FDFB), (15, !0), (16, !0), (17, !0)], 4),
+    (0x141, [(10, 0xFFFF_FFFB), (11, !0), (12, !0), (13, !0)], 4),
 ];
 
 /// A character's style bit (`Rider+0x364`, set from its index at setup).
@@ -75,14 +75,24 @@ pub fn style(character: usize) -> u32 {
     [1, 4, 0x20, 2, 8, 0x100, 0x200, 0x80, 0x10, 0x40].get(character).copied().unwrap_or(1)
 }
 
-/// The clip a glance plays and its frames ([`crate::anim::pick_variant`],
-/// every record weighted 100).
-pub fn pick(id: u16, style: u32, rand: &mut crate::rand::Rand) -> Option<(usize, u16)> {
+/// The clip a glance plays ([`crate::anim::pick_variant`], every record
+/// weighted 100).
+pub fn pick(id: u16, style: u32, rand: &mut crate::rand::Rand) -> Option<usize> {
     let &(_, records, count) = VARIANTS.iter().find(|v| v.0 == id)?;
     let records = &records[..count];
-    let weights: Vec<(u32, u32)> = records.iter().map(|r| (100, r.2)).collect();
-    let r = records[crate::anim::pick_variant(&weights, style, rand)];
-    Some((r.0, r.1))
+    let weights: Vec<(u32, u32)> = records.iter().map(|r| (100, r.1)).collect();
+    Some(records[crate::anim::pick_variant(&weights, style, rand)].0)
+}
+
+/// A glance started: its anim, its clip and the bones it covers (the head
+/// checks the neck, head and clavicles, `Rider+0x8D0`; the taunts the spine
+/// and arms, `+0x8C0`). It plays on layer 1 as a reaction does
+/// ([`crate::anim::Reaction`]), at the rate 1.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Started {
+    pub id: u16,
+    pub clip: usize,
+    pub mask: crate::pose::BoneMask,
 }
 
 /// The rider looking: its frame's forward (`+0x1B0`), its stance flag
@@ -95,12 +105,10 @@ pub struct Looker {
 }
 
 /// A rider's glances: the timer while anim layer 1 is empty (`+0x35C`),
-/// the glance playing (its anim, clip, seconds in and length), and whether
-/// the last step was the riding state's.
+/// and whether the last step was the riding state's.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Glance {
     pub timer: f32,
-    pub playing: Option<(u16, usize, f32, f32)>,
     pub riding: bool,
 }
 
@@ -122,17 +130,20 @@ impl Glance {
     /// at an aggressive rider within 10 m more than 60° off the heading,
     /// not taunted for 600 ticks (0x13F past 135°, else 0x141 or 0x140 by
     /// its side against the stance); failing that, a head check at any
-    /// rider within 10 m more than 120° off (0x13D or 0x13C).
-    pub fn step(&mut self, rows: &mut [Row; 6], me: Looker, tick: i64, busy: bool, rand: &mut crate::rand::Rand) {
+    /// rider within 10 m more than 120° off (0x13D or 0x13C). The glance
+    /// it starts, if any.
+    pub fn step(&mut self, rows: &mut [Row; 6], me: Looker, tick: i64, busy: bool, rand: &mut crate::rand::Rand) -> Option<Started> {
+        use crate::pose::BoneMask;
         let Looker { heading, stance, style } = me;
-        if busy || self.playing.is_some() {
+        if busy {
             self.timer = 0.0;
-            return;
+            return None;
         }
         self.timer = crate::fpu::add(self.timer, 1.0 / 60.0);
         if self.timer < 1.0 {
-            return;
+            return None;
         }
+        let play = |id: u16, mask, rand: &mut crate::rand::Rand| pick(id, style, rand).map(|clip| Started { id, clip, mask });
         let h = heading.y.atan2(heading.x);
         if rand.draw() % 100 < 90 {
             for row in rows.iter_mut() {
@@ -143,8 +154,7 @@ impl Glance {
                 if row.distance < 1000.0 && d.abs() > 1.047_197_7 {
                     row.taunted = tick;
                     let id = if d.abs() > 2.356_194_7 { 0x13F } else if (d < 0.0) == stance { 0x141 } else { 0x140 };
-                    self.play(id, style, rand);
-                    return;
+                    return play(id, BoneMask::Spine, rand);
                 }
             }
         }
@@ -155,24 +165,10 @@ impl Glance {
             }
             let d = wrap(row.bearing - h);
             if row.distance < 1000.0 && d.abs() > 2.094_395_4 {
-                self.play(if (d < 0.0) == stance { 0x13D } else { 0x13C }, style, rand);
-                return;
+                return play(if (d < 0.0) == stance { 0x13D } else { 0x13C }, BoneMask::Head, rand);
             }
         }
-    }
-
-    fn play(&mut self, id: u16, style: u32, rand: &mut crate::rand::Rand) {
-        if let Some((clip, frames)) = pick(id, style, rand) {
-            self.playing = Some((id, clip, 0.0, f32::from(frames.max(2) - 1) / 30.0));
-        }
-    }
-
-    /// The anims' time (after the physics, `anim_track_advance`): a glance
-    /// leaves layer 1 once its time, summed in the EE's arithmetic, reaches
-    /// its length (an exact test, so 1/60 eighty times falls just short of
-    /// 40/30 and the clip holds a step more).
-    pub fn advance(&mut self, dt: f32) {
-        self.playing = self.playing.map(|(id, clip, t, len)| (id, clip, crate::fpu::add(t, dt), len)).filter(|&(_, _, t, len)| t < len);
+        None
     }
 }
 
@@ -188,7 +184,7 @@ mod tests {
         let mut draws = Vec::new();
         for tick in 0..70 {
             let before = rand;
-            g.step(&mut rows, Looker { heading: Vec3::X, stance: false, style: 1 }, tick, false, &mut rand);
+            let _ = g.step(&mut rows, Looker { heading: Vec3::X, stance: false, style: 1 }, tick, false, &mut rand);
             let mut r = before;
             draws.push((0..5).find(|_| {
                 let hit = r.x == rand.x;
@@ -207,7 +203,7 @@ mod tests {
         let mut rows = [Row::default(); 6];
         rows[1] = Row { used: true, distance: 500.0, bearing: PI, ..Row::default() };
         let mut rand = crate::rand::Rand::default();
-        g.step(&mut rows, Looker { heading: Vec3::X, stance: false, style: 1 }, 0, false, &mut rand);
-        assert!(g.playing.is_some_and(|p| p.0 == 0x13C || p.0 == 0x13D), "{:?}", g.playing);
+        let started = g.step(&mut rows, Looker { heading: Vec3::X, stance: false, style: 1 }, 0, false, &mut rand);
+        assert!(started.is_some_and(|s| (s.id == 0x13C || s.id == 0x13D) && s.mask == crate::pose::BoneMask::Head), "{started:?}");
     }
 }

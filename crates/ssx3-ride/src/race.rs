@@ -483,7 +483,9 @@ impl Race {
                 let busy = r.board.fight.is_some() || r.anim.clips.reaction.is_some();
                 let me = crate::glance::Looker { heading: r.board.heading, stance: r.board.stance(), style: crate::glance::style(r.board.character) };
                 let before = self.rand;
-                r.glance.step(&mut self.rows[k], me, tick, busy, &mut self.rand);
+                if let Some(g) = r.glance.step(&mut self.rows[k], me, tick, busy, &mut self.rand) {
+                    r.anim.clips.reaction = Some(crate::anim::Reaction::new(g.clip, 1.0, g.mask));
+                }
                 note(&mut self.draws, tick, k, "glance", before, self.rand);
             }
             if r.board.flourish_toss(&quantized) {
@@ -678,10 +680,9 @@ impl Race {
 
     /// The anims' picks for the next step (`crate::anim`), after every step,
     /// the countdown's too, as the states choose them before the physics
-    /// (racing, again after the tricks' state step); and the glances' time.
+    /// (racing, again after the tricks' state step).
     fn choose_all(&mut self) {
         for r in &mut self.racers {
-            r.glance.advance(DT * r.board.time_scale);
             crate::anim::choose(&mut r.anim, &r.board, &mut r.tricks, self.clock);
         }
     }

@@ -55,9 +55,9 @@ The object behind each rider (player and AI); the physics record (`docs/tuning/b
 | +0x8AC | middlespine |
 | +0x8B0, +0x8B4 | handleft, forearmleft |
 | +0x8B8, +0x8BC | handright, forearmright |
-| +0x8C0 | bone mask: lowerspine and up, both arms (plus the `morph` bones of part 7) |
-| +0x8C8 | bone mask: upperspine and up, both arms (plus `morph`) |
-| +0x8D0 | bone mask: neck, head, clavicles |
+| +0x8C0 | bone mask: lowerspine and up, both arms (the names at `0x457690`, plus the `morph` bones of part 7): the taunts, punches, blocks and wind-ups |
+| +0x8C8 | bone mask: upperspine and up, both arms (`0x457738`, plus `morph`): the reactions 0x13A, 0x13B |
+| +0x8D0 | bone mask: neck, head, clavicles (`0x4577C8`): the head checks |
 | +0x8E0, +0x8E4, +0x8E8 | thighright, shinright, footright |
 | +0x910, +0x914, +0x918 | thighleft, shinleft, footleft |
 | +0x8F0, +0x900 | from setup: footright's position and rotation in `board_childg`'s frame, from anim 5 (riding, clip 35) at time 0: the leg IK target |

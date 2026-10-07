@@ -53,9 +53,9 @@ pub struct Rider {
     /// ([`Mirror`]).
     pub mirror: Vec<Mirror>,
     pub board_mirror: [Mirror; 2],
-    /// The joints the reactions' bone mask covers (`Rider+0x8C8`, by name:
-    /// upperspine, neck, head, both clavicles and arms).
-    pub upper_body: Vec<bool>,
+    /// The joints each layer-1 mask covers
+    /// (`ssx3_ride::pose::BoneMask::LISTED`).
+    pub masks: [Vec<bool>; 3],
     /// The parts with bones of their own (hair, antennae, backpacks), hung
     /// off the skeleton and posed by the flap anims ([`Flap`]).
     pub accessories: Vec<Accessory>,
@@ -95,24 +95,6 @@ pub struct FlapLayer {
     pub pick: Option<usize>,
     pub clips: ssx3_ride::anim::Clips,
 }
-
-/// The bones of the mask at `Rider+0x8C8` (the game builds it from this list
-/// of names, `0x310A10`).
-const UPPER_BODY: [&str; 13] = [
-    "upperspine",
-    "neck",
-    "head",
-    "clavicleleft",
-    "bicepleft",
-    "biceptwistleft",
-    "forearmleft",
-    "handleft",
-    "clavicleright",
-    "bicepright",
-    "biceptwistright",
-    "forearmright",
-    "handright",
-];
 
 /// How a bone plays a clip mirrored (`anim_blend`, `docs/code/anim.md`):
 /// it takes its partner's channels (the bone record's u16 at +0x16, itself
@@ -604,9 +586,9 @@ pub fn spawn(
         }
         commands.insert_resource(Animation { data, clip: 0, time: 0.0, paused: false });
     }
-    let upper_body = skeleton.iter().map(|b| UPPER_BODY.iter().any(|n| b.name.eq_ignore_ascii_case(n))).collect();
+    let masks = ssx3_ride::pose::BoneMask::LISTED.map(|m| m.of(skeleton.iter().map(|b| b.name.as_str())));
     commands.entity(root).insert((
-        Rider { joints, parents, feet, board_bind, foot_on_board, mirror, board_mirror, upper_body, accessories, flap_bones, flap_rest },
+        Rider { joints, parents, feet, board_bind, foot_on_board, mirror, board_mirror, masks, accessories, flap_bones, flap_rest },
         BoardPose { root: board_bind[0], child: board_bind[1] },
         Flap::default(),
     ));
@@ -787,7 +769,7 @@ pub fn animate(
             let w = if w < 0.03 { 0.0 } else if w >= 0.97 { 1.0 } else { w };
             pose = pose.blend(&over, w);
         }
-        // A reaction on layer 1, over the upper body or all of it.
+        // A reaction or glance on layer 1, over the bones of its mask.
         if let Some(c) = clips.as_deref_mut()
             && let Some(mut r) = c.reaction
         {
@@ -800,7 +782,10 @@ pub fn animate(
             if let Some(over) = frame_at(&bank, r.clip, r.time, false).and_then(|f| clip_pose(&bank, rider, r.clip, f, lean.mirror)) {
                 let w = r.weight(length);
                 let w = if w < 0.03 { 0.0 } else if w >= 0.97 { 1.0 } else { w };
-                pose = if r.upper { pose.blend_masked(&over, w, &rider.upper_body) } else { pose.blend(&over, w) };
+                pose = match r.mask.index() {
+                    Some(m) => pose.blend_masked(&over, w, &rider.masks[m]),
+                    None => pose.blend(&over, w),
+                };
             }
         }
         if let Some(mut b) = board {
