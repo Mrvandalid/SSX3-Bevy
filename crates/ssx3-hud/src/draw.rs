@@ -1,0 +1,802 @@
+//! What `hud_draw` (`0x1EC440`) draws for one player, as quads in the
+//! 640 × 480 space (`docs/code/ui.md`, *The draw*), in the order the game
+//! submits them; each carries the render layer the game had set (bits 5–9
+//! of the render state), which sorts them on screen.
+
+use crate::feed;
+use crate::font::Metrics;
+use crate::place::{self, place, rgba};
+use crate::{Assets, Hud, Player, Race, BIG_GO, BIG_NONE, flags};
+use ssx3_formats::hud_layout::Record;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FontId {
+    /// `fefont` (`hud+0x428`).
+    Fe,
+    /// `hudfont` (`hud+0x42C`).
+    Hud,
+}
+
+/// Where a quad's texels come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// An image of `OV_1.SSH`, by its index.
+    Overlay(u8),
+    /// A font's atlas.
+    Font(FontId),
+    /// The renderer's first particle texture, `part` of `particle.ssh` (the
+    /// graphics manager's `+0xF50`), which the panels stretch.
+    Particle,
+}
+
+/// A textured quad.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Quad {
+    pub source: Source,
+    /// Left, top, right, bottom, as fractions of the source image.
+    pub uv: [f32; 4],
+    /// Top-left and size in the 640 × 480 space.
+    pub pos: [f32; 2],
+    pub size: [f32; 2],
+    /// What the texture is multiplied by, red, green, blue, alpha; 1 leaves
+    /// it as it is (the GS's 0x80). Alpha can exceed 1 (GO's first 0.6 s).
+    pub rgba: [f32; 4],
+    /// The render layer: higher draws over lower, ties in order.
+    pub layer: i32,
+}
+
+/// The meter's piece sets (`hud+0x4FC`, three textures each: top, the
+/// stacking middle, bottom), by the names `hud_setup` (`0x1E9B18`) finds.
+const PIECES: [&str; 5] = ["Empty Coil", "Empty Stem BG", "White Coil", "White Stem BG", "White Stem Fill"];
+/// The meter's pieces' heights (`hud_draw_stack_meter`): bottom and middle
+/// 23, top 31.
+const PIECE: f32 = 23.0;
+const TOP_PIECE: f32 = 31.0;
+/// The place textures (`hud+0x444`…) and their suffixes (`+0x45C`…).
+const SUFFIXES: [&str; 4] = ["st_w", "nd_w", "rd_w", "th_w"];
+/// The trick level's letters (`0x46E690`), one a pip.
+const LETTERS: &[u8; 9] = b"UBERSUPER";
+
+/// The meter's colours (`0x4C7EA8` while the trick level runs, else the coil
+/// by its fill: `0x4C7EC8`, `0x4C7EE8`, `0x4C7F08`), ARGB.
+const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+const COIL_COLOURS: [[f32; 4]; 3] = [[1.0, 1.0, 0.798826, 0.0], [0.988671, 0.92305, 0.343117, 0.0], [1.0, 0.782812, 0.061719, 0.039844]];
+/// The coil's colour steps by its fill (`0x49D378`…`0x49D39C`).
+const COIL_STEPS: [f32; 8] = [0.35004237, 0.45003298, 0.40003768, 0.049995296, 0.74995935, 0.84994996, 0.79995465, 10.000941];
+/// The low-time colour (`0x4C8088`) and the finish time's (`0x4C8208`).
+const LOW_TIME: [f32; 4] = [1.0, 1.0, 0.0, 0.0];
+const FINISH_TIME: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+/// Glyphs take the colour × 204 where quads take × 128 (`0x378348`): text
+/// is drawn at 204/255 of its colour.
+const TEXT_RGB: f32 = 204.0 / 255.0;
+/// The fonts' drop shadow while the HUD draws (`+0x28`, set each draw).
+const SHADOW: [f32; 2] = [2.0, 2.0];
+const BLACK: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
+
+/// The big message's and countdown's shape (`0x49D4C8`…): size 0.4 + 0.6 p,
+/// alpha 1 − (p − 0.6) × 1.6666666.
+const GROW: [f32; 2] = [0.6, 0.4];
+const FADE: f32 = 1.6666666;
+const COUNT_FADE_IN: f32 = 0.1;
+
+/// The coil section's numbers (`0x49D490`…): the sphere's panel margin,
+/// the panels' sizes and alphas.
+const SPHERE_MARGIN: [f32; 2] = [17.000978, 34.001957];
+const PANEL_ALPHA: [f32; 2] = [0.26035488, 0.49998537];
+const COIL_PANEL: [f32; 2] = [1.5807327, 1.0296714];
+const STEM_PANEL: [f32; 2] = [3.895826, 1.1872449];
+
+/// The race position's (`0x21E1F8`, `0x49D708`…): first place's pop, its
+/// panels' size.
+const POP: [f32; 3] = [12.566371, 81.48733, 0.19963631];
+const PLACE_PANEL: f32 = 1.8101751;
+
+/// The pips' (`0x21ED90`, `0x49D718`…): an unlit letter's alpha, a letter's
+/// scale per pixel of its box, a lit pip's panel's alpha and size; and
+/// message 8's pop (`0x49D3B4`, `0x49D3B8`).
+const DIM: f32 = 0.4;
+const PER_PIXEL: f32 = 0.055555556;
+const PIP_PANEL_ALPHA: [f32; 2] = [0.26035488, 0.23963049];
+const PIP_PANEL: f32 = 2.4;
+const PIP_SHARE: f32 = 0.11111111;
+const PIP_POP: f32 = 1.8001313;
+
+/// The speedometer's (`0x220108`, `0x49D750`…): cm/s to km/h, to mph, the
+/// number's scale for up to two digits and for more, its lift.
+const KMH: f32 = 0.036;
+const MPH: f32 = 0.621;
+const SPEED_SCALE: [f32; 2] = [1.3623675, 1.121412];
+const SPEED_LIFT: f32 = 14.003287;
+
+/// The finish time's scale (`0x49D730`).
+const FINISH_SCALE: f32 = 1.9075785;
+/// The switch icon's alpha when riding the natural stance (`0x49D4C0`).
+const SWITCH_DIM: f32 = 0.2;
+
+/// What a player's options say that the HUD reads: the speed's unit (bit
+/// 19 of `0x535010`, set for km/h).
+#[derive(Debug, Clone, Copy)]
+pub struct Options {
+    pub kmh: bool,
+}
+
+struct Painter<'a> {
+    a: &'a Assets,
+    out: Vec<Quad>,
+    /// The render state's layer as last set.
+    layer: i32,
+    /// The fonts' shadow offset (`+0x28`) and colour (`+0x50`), ARGB.
+    shadow: [[f32; 2]; 2],
+    shadow_colour: [[f32; 4]; 2],
+    /// The clock's metrics (`hud+0x16C`…, `hud_setup`): the separator's,
+    /// a digit pair's and the sign's widths, a narrow 1's shift.
+    clock: [f32; 4],
+}
+
+fn rec(a: &Assets, i: usize) -> &Record {
+    &a.layout[i]
+}
+
+impl<'a> Painter<'a> {
+    fn new(a: &'a Assets) -> Painter<'a> {
+        // `hud_setup`: measured at scale 1 with the font as loaded (no shadow).
+        let m = |s: &[u8]| a.hudfont.measure(s, [1.0, 1.0], [0.0, 0.0], false)[2];
+        let pair = m(b"00");
+        Painter { a, out: Vec::new(), layer: 0, shadow: [SHADOW; 2], shadow_colour: [BLACK; 2], clock: [m(b":"), pair, m(b"-"), (pair - m(b"11")) * 0.25] }
+    }
+
+    fn font(&self, f: FontId) -> &'a Metrics {
+        match f {
+            FontId::Fe => &self.a.fefont,
+            FontId::Hud => &self.a.hudfont,
+        }
+    }
+
+    fn set_layer(&mut self, layer: i32) {
+        self.layer = layer & 0x1F;
+    }
+
+    /// `hud_draw_quad` (`0x1F11D8`): an overlay texture by name, nothing if
+    /// it isn't there.
+    fn quad(&mut self, name: &str, pos: [f32; 2], size: [f32; 2], scale: [f32; 2], argb: [f32; 4]) {
+        let Some(t) = self.a.textures.texture(name) else { return };
+        self.out.push(Quad { source: Source::Overlay(t.image), uv: t.uv, pos, size: [size[0] * scale[0], size[1] * scale[1]], rgba: rgba(argb), layer: self.layer });
+    }
+
+    /// `0x391800`: a string with its pen at (x, y): the shadow first, a
+    /// layer down, then the text.
+    fn string(&mut self, f: FontId, x: f32, y: f32, text: &[u8], scale: [f32; 2], argb: [f32; 4]) {
+        let m = self.font(f);
+        let (x, y) = (x + f32::from(m.origin[0]) * scale[0], y + f32::from(m.origin[1]) * scale[1]);
+        let k = f as usize;
+        let sh = self.shadow[k];
+        if sh != [0.0, 0.0] {
+            let layer = (self.layer - 1).max(0);
+            self.glyphs(f, [x + sh[0], y + sh[1]], text, scale, self.shadow_colour[k], layer);
+        }
+        self.glyphs(f, [x, y], text, scale, argb, self.layer);
+    }
+
+    fn glyphs(&mut self, f: FontId, [x, y]: [f32; 2], text: &[u8], scale: [f32; 2], argb: [f32; 4], layer: i32) {
+        let m = self.font(f);
+        let [aw, ah] = [m.atlas[0] as f32, m.atlas[1] as f32];
+        let colour = [argb[1] * TEXT_RGB, argb[2] * TEXT_RGB, argb[3] * TEXT_RGB, argb[0]];
+        for (pos, size, g) in m.layout(text, x, y, scale) {
+            let uv = [f32::from(g.x) / aw, f32::from(g.y) / ah, (f32::from(g.x) + f32::from(g.width)) / aw, (f32::from(g.y) + f32::from(g.height)) / ah];
+            self.out.push(Quad { source: Source::Font(f), uv, pos, size, rgba: colour, layer });
+        }
+    }
+
+    fn measure(&self, f: FontId, text: &[u8], scale: [f32; 2]) -> [f32; 4] {
+        self.font(f).measure(text, scale, self.shadow[f as usize], false)
+    }
+
+    /// `hud_draw_text` (`0x1F1B78`): a string at a layout record, measured
+    /// and aligned, in the record's colour (or `colour`) and layer, its
+    /// shadow in black at the text's alpha.
+    fn text(&mut self, f: FontId, r: usize, text: &[u8], colour: Option<[f32; 4]>) {
+        let rc = *rec(self.a, r);
+        let scale = rc.scale;
+        let box_ = self.measure(f, text, scale);
+        let p = place(place::pos(&rc), [box_[2], box_[3]], [1.0, 1.0], rc.align, 0);
+        let argb = colour.unwrap_or(rc.argb);
+        self.set_layer(i32::from(rc.layer));
+        let k = f as usize;
+        self.shadow_colour[k] = [argb[0], 0.0, 0.0, 0.0];
+        self.string(f, p[0], p[1], text, scale, argb);
+        self.shadow_colour[k] = BLACK;
+    }
+
+    /// `hud_draw_text_wrapped` (`0x1F2AE8`): a string wrapped to the
+    /// record's width (lines of up to 49 bytes), the lines stacked by its
+    /// vertical alignment, each aligned on its own.
+    fn wrapped(&mut self, r: usize, text: &[u8]) {
+        let rc = *rec(self.a, r);
+        let size = place::size(&rc, None);
+        let scale = rc.scale;
+        let fe = FontId::Fe;
+        let mut lines = Vec::new();
+        let mut rest = Some(text);
+        while let Some(t) = rest {
+            let (line, next) = self.a.fefont.wrap(t, scale[0], size[0], self.shadow[fe as usize][0], 0x32);
+            lines.push(line);
+            rest = next;
+        }
+        self.set_layer(i32::from(rc.layer));
+        let line_h = self.a.fefont.line as f32 * scale[1];
+        let total = line_h * lines.len() as f32;
+        let mut y = f32::from(rc.y);
+        match rc.align[1] {
+            0 => y -= total * 0.5,
+            a if a > 0 => y -= total,
+            _ => {}
+        }
+        for line in lines {
+            let w = self.measure(fe, &line, scale)[2];
+            let mut x = f32::from(rc.x);
+            match rc.align[0] {
+                0 => x -= w * 0.5,
+                a if a > 0 => x -= w,
+                _ => {}
+            }
+            self.string(fe, x, y, &line, scale, rc.argb);
+            y += line_h;
+        }
+    }
+
+    /// `hud_draw_stack_meter` (`0x21D1E8`): a vertical meter of a piece set
+    /// at a record, filled `p` from the bottom (the cut piece's texture cut
+    /// with it); its filled box.
+    fn stack_meter(&mut self, p: f32, mul: [f32; 2], r: usize, set: usize, counts: (f32, i32), argb: [f32; 4]) -> [f32; 4] {
+        let rc = *rec(self.a, r);
+        let size = place::size(&rc, None);
+        let (sx, sy) = (rc.scale[0] * mul[0], rc.scale[1] * mul[1]);
+        let (w, h, piece_scale) = (size[0] * sx, size[1] * sy, sy * counts.0);
+        let [x, y] = place(place::pos(&rc), [w, h], [1.0, 1.0], rc.align, 0);
+        self.set_layer(i32::from(rc.layer));
+        let names = ["Top", "Mid Stacker", "Bottom"].map(|part| format!("{} {part}", PIECES[set]));
+        let tex = names.each_ref().map(|n| self.a.textures.texture(n).copied());
+        let (colour, layer) = (rgba(argb), self.layer);
+        let push = |t: Option<ssx3_formats::lui::Texture>, top: f32, bottom: f32, v0: f32, out: &mut Vec<Quad>| {
+            if let Some(t) = t {
+                out.push(Quad { source: Source::Overlay(t.image), uv: [t.uv[0], v0, t.uv[2], t.uv[3]], pos: [x, top], size: [w, bottom - top], rgba: colour, layer });
+            }
+        };
+        let v0 = |t: Option<ssx3_formats::lui::Texture>| t.map_or(0.0, |t| t.uv[1]);
+        let bottom = y + h;
+        if p == 1.0 {
+            let mut at = bottom;
+            push(tex[2], at - piece_scale * PIECE, at, v0(tex[2]), &mut self.out);
+            at -= piece_scale * PIECE;
+            for _ in 0..counts.1.max(0) {
+                push(tex[1], at - piece_scale * PIECE, at, v0(tex[1]), &mut self.out);
+                at -= piece_scale * PIECE;
+            }
+            push(tex[0], at - piece_scale * TOP_PIECE, at, v0(tex[0]), &mut self.out);
+            return [x, y, w, h];
+        }
+        let fill = y + h * (1.0 - p);
+        // Each piece up from the bottom, the one the fill's edge crosses cut.
+        let cut = |t: Option<ssx3_formats::lui::Texture>, top: f32, tall: f32| -> (f32, f32, bool) {
+            let v = v0(t);
+            if top <= fill {
+                let v1 = t.map_or(0.0, |t| t.uv[3]);
+                (fill, v + (v1 - v) * (fill - top) / tall, true)
+            } else {
+                (top, v, false)
+            }
+        };
+        let (top, v, done) = cut(tex[2], bottom - piece_scale * PIECE, piece_scale * PIECE);
+        push(tex[2], top, bottom, v, &mut self.out);
+        if !done {
+            let mut at = top;
+            for _ in 0..counts.1.max(0) {
+                let (top, v, done) = cut(tex[1], at - piece_scale * PIECE, piece_scale * PIECE);
+                push(tex[1], top, at, v, &mut self.out);
+                if done {
+                    return [x, fill, w, bottom - fill];
+                }
+                at = top;
+            }
+            let (top, v, _) = cut(tex[0], at - piece_scale * TOP_PIECE, piece_scale * TOP_PIECE);
+            push(tex[0], top, at, v, &mut self.out);
+        }
+        [x, fill, w, bottom - fill]
+    }
+
+    /// `hud_draw_panel` (`0x21E828`): a glow box of `part` round a box, scaled
+    /// about its centre, its alpha pulsing between `alpha` with `p` (0 to 2).
+    fn panel(&mut self, p: f32, scale: [f32; 2], alpha: [f32; 2], argb: [f32; 4], pos: [f32; 2], size: [f32; 2]) {
+        let p = if p > 1.0 { 2.0 - p } else { p };
+        let mut colour = argb;
+        colour[0] *= alpha[0] + (alpha[1] - alpha[0]) * p;
+        let (dw, dh) = (size[0] * (scale[0] - 1.0), size[1] * (scale[1] - 1.0));
+        self.panel_pieces([pos[0] - dw * 0.5, pos[1] - dh * 0.5], [size[0] + dw, size[1] + dh], colour);
+    }
+
+    /// The panel's three columns: 36-pixel caps on the texture's halves when
+    /// wider than 72 (`hud_draw_panel`, as the pips' panel too).
+    fn panel_pieces(&mut self, pos: [f32; 2], size: [f32; 2], argb: [f32; 4]) {
+        // The HUD's `+0x480`…`+0x48C`: the whole texture.
+        let (u0, v0, u1, v1) = (0.0, 0.0, 1.0, 1.0);
+        if size[0] > 72.0 {
+            let mid = (u0 + u1) * 0.5;
+            self.panel_piece(pos, [36.0, size[1]], [u0, v0, mid, v1], argb);
+            self.panel_piece([pos[0] + 36.0, pos[1]], [size[0] - 72.0, size[1]], [mid, v0, mid, v1], argb);
+            self.panel_piece([pos[0] + size[0] - 36.0, pos[1]], [36.0, size[1]], [mid, v0, u1, v1], argb);
+        } else {
+            self.panel_piece(pos, size, [u0, v0, u1, v1], argb);
+        }
+    }
+
+    /// `hud_draw_panel_piece` (`0x21EA48`): a column, in three rows with
+    /// 36-pixel ends when taller than 72.
+    fn panel_piece(&mut self, pos: [f32; 2], size: [f32; 2], uv: [f32; 4], argb: [f32; 4]) {
+        let rows = if size[1] > 72.0 {
+            let mid = (uv[1] + uv[3]) * 0.5;
+            vec![(pos[1], 36.0, uv[1], mid), (pos[1] + 36.0, size[1] - 72.0, mid, mid), (pos[1] + size[1] - 36.0, 36.0, mid, uv[3])]
+        } else {
+            vec![(pos[1], size[1], uv[1], uv[3])]
+        };
+        for (y, h, v0, v1) in rows {
+            self.out.push(Quad { source: Source::Particle, uv: [uv[0], v0, uv[2], v1], pos: [pos[0], y], size: [size[0], h], rgba: rgba(argb), layer: self.layer });
+        }
+    }
+
+    /// `hud_draw_clock`, `hud_draw_time` (`0x1F1708`, `0x1F1888`): "%02d"
+    /// fields in fixed cells with the separator between, a field's 1s
+    /// shifted to sit centred; with flag 1 ".%02d" after; flags 2 and 4 a
+    /// sign before (− or +). The layer is left as it was.
+    fn time(&mut self, r: usize, fields: [i32; 4], time_flags: u32, colour: Option<[f32; 4]>) {
+        let rc = *rec(self.a, r);
+        let scale = rc.scale;
+        let argb = colour.unwrap_or(rc.argb);
+        let [sep, pair, sign, shift] = self.clock;
+        let n = if time_flags & 1 != 0 { 4.0 } else { 3.0 };
+        let size = [pair * n + (sep + 2.0 + 2.0) * (n - 1.0), self.a.hudfont.line as f32];
+        let [mut x, y] = place(place::pos(&rc), size, scale, rc.align, 0);
+        let hud = FontId::Hud;
+        let (cell, one) = ((pair + 2.0) * scale[0], shift * scale[0]);
+        if time_flags & 6 != 0 {
+            self.string(hud, x, y, if time_flags & 2 != 0 { b"-" } else { b"+" }, scale, argb);
+            x += sign;
+        }
+        for (i, v) in fields[..3].iter().enumerate() {
+            if i > 0 {
+                self.string(hud, x, y, b":", scale, argb);
+                x += (sep + 2.0) * scale[0];
+            }
+            let digits = format!("{v:02}");
+            let ones = digits.bytes().take(2).filter(|&c| c == b'1').count() as f32;
+            self.string(hud, x + one * ones, y, digits.as_bytes(), scale, argb);
+            x += cell;
+        }
+        if time_flags & 1 != 0 {
+            self.string(hud, x, y, format!(".{:02}", fields[3]).as_bytes(), scale, argb);
+        }
+    }
+
+    /// `0x21ED90`: one of the trick level's letters (pip `i`): unlit, a dim
+    /// white letter; lit, the record's colour, its box (texture record 0,
+    /// which isn't loaded: nothing drawn) and, while the level runs, a panel.
+    #[allow(clippy::too_many_arguments)]
+    fn pip(&mut self, i: usize, lit: bool, layer_up: i32, text_scale: [f32; 2], box_scale: [f32; 2], level_pulse: f32, level_colour: [f32; 4]) {
+        let r = 2 * i + 30;
+        let rc = *rec(self.a, r);
+        let argb = if lit { rc.argb } else { [DIM, 1.0, 1.0, 1.0] };
+        let size = place::size(&rc, None);
+        let p = place(place::pos(&rc), size, text_scale, rc.align, 0);
+        let font_scale = [text_scale[0] * PER_PIXEL * size[0], text_scale[1] * PER_PIXEL * size[1]];
+        self.set_layer(i32::from(rc.layer) + layer_up);
+        self.string(FontId::Hud, p[0], p[1], &LETTERS[i..=i], font_scale, argb);
+        if !lit {
+            return;
+        }
+        let rb = *rec(self.a, r + 1);
+        let bs = place::size(&rb, None);
+        let bs = [bs[0] * box_scale[0], bs[1] * box_scale[1]];
+        let bp = place(place::pos(&rb), bs, [1.0, 1.0], rc.align, 0);
+        self.set_layer(i32::from(rb.layer) + layer_up);
+        if level_pulse >= 0.0 {
+            self.set_layer(i32::from(rb.layer) + layer_up - 1);
+            let t = if level_pulse > 1.0 { 2.0 - level_pulse } else { level_pulse };
+            let mut c = level_colour;
+            c[0] *= t * PIP_PANEL_ALPHA[1] + PIP_PANEL_ALPHA[0];
+            let grow = [bs[0] * PIP_PANEL, bs[1] * PIP_PANEL];
+            self.panel_pieces([bp[0] - grow[0] * 0.5, bp[1] - grow[1] * 0.5], [bs[0] + grow[0], bs[1] + grow[1]], c);
+        }
+    }
+}
+
+impl Hud {
+    /// The meter's piece count and scale for a record (`hud_setup`, from
+    /// records 4 and 84): as many 23-pixel middles as fit the height less
+    /// the 54 of the ends (rounding at a half), then the scale that makes
+    /// them fill it.
+    pub fn meter_counts(r: &Record) -> (f32, i32) {
+        let h = place::size(r, None)[1];
+        let room = h - 54.0;
+        let mut n = 1;
+        if PIECE < room {
+            n = (room * 0.04347826) as i32;
+            if (n as f32 + 0.5) * PIECE < room {
+                n += 1;
+            }
+        }
+        (h / (n as f32 * PIECE + 54.0), n)
+    }
+
+    /// `hud_draw` for the first view: the quads to put on screen.
+    pub fn draw(&self, a: &Assets, race: &Race, you: &Player, options: Options) -> Vec<Quad> {
+        let mut d = Painter::new(a);
+        let vf = self.view_flags();
+        let v = &self.view;
+        let counts = Hud::meter_counts(rec(a, 4));
+        // The finish display (`hud_draw_finished`, `0x21F6A8`).
+        if vf & flags::FINISH != 0 && (v.finish == 1 || v.finish == 2) {
+            self.draw_finished(&mut d, you);
+        }
+        // The pop of message 24 (a points award) isn't fed: scale 1.
+        let pop = 1.0;
+        // The trick messages, in their records' order.
+        if let Some(r) = self.feed.get(feed::NAME)
+            && vf & flags::NAMES != 0
+        {
+            d.wrapped(29, r.text.as_bytes());
+        }
+        if vf & flags::METER != 0 {
+            if let Some(r) = self.feed.get(feed::STEM) {
+                let c = if v.level_pulse >= 0.0 { WHITE } else { rec(a, 7).argb };
+                d.stack_meter(r.progress(), [pop, 1.0], 7, 4, counts, c);
+            }
+            if let Some(r) = self.feed.get(feed::COIL) {
+                let p = r.progress();
+                d.stack_meter(p, [pop, 1.0], 6, 2, counts, if v.level_pulse >= 0.0 { WHITE } else { coil_colour(p) });
+            }
+        }
+        if let Some(r) = self.feed.get(feed::SCORE)
+            && vf & (flags::SCORE | flags::SCORE_CHALLENGE) != 0
+        {
+            d.text(FontId::Hud, 17, r.points.to_string().as_bytes(), None);
+        }
+        let mut lit = 0;
+        if let Some(r) = self.feed.get(feed::LEVEL)
+            && vf & flags::METER != 0
+            && r.value != 0
+        {
+            // The letters lit up to the level, each as the gauge reaches it,
+            // the newest popping in a layer up.
+            d.shadow[FontId::Hud as usize] = [0.0, 0.0];
+            let p = r.progress();
+            let mut from = 0.0f32;
+            let mut to = PIP_SHARE;
+            if p >= from {
+                loop {
+                    let mut scale = [1.0f32, 1.0];
+                    let mut up = 0;
+                    if p < to && from <= p {
+                        let s = (to - p) * PIP_POP + 1.0;
+                        scale = [s, s];
+                        up = 2;
+                    }
+                    d.pip(lit, true, up, scale, scale, v.level_pulse, v.level_colour);
+                    lit += 1;
+                    if lit as i32 >= r.value {
+                        break;
+                    }
+                    from = to;
+                    to = from + PIP_SHARE;
+                    if p < from {
+                        break;
+                    }
+                }
+            }
+            d.shadow[FontId::Hud as usize] = SHADOW;
+        }
+        if vf & flags::METER != 0 {
+            self.draw_meter_frame(&mut d, counts, pop, lit);
+        }
+        if vf & flags::POSITION != 0 && v.last_place >= 0 {
+            self.draw_position(&mut d, race, you);
+        }
+        if vf & flags::SPEED != 0 {
+            draw_speed(&mut d, you, options);
+        }
+        if vf & flags::SWITCH != 0 {
+            let rc = *rec(a, 79);
+            let size = place::size(&rc, a.textures.texture("switch").map(|_| [1.0, 1.0]));
+            let p = place(place::pos(&rc), size, rc.scale, rc.align, 0);
+            let mut c = rc.argb;
+            if !you.switch {
+                c[0] *= SWITCH_DIM;
+            }
+            d.set_layer(i32::from(rc.layer));
+            d.quad("switch", p, size, rc.scale, c);
+        }
+        // The big message, or the countdown.
+        if self.big == BIG_GO {
+            let rc = *rec(a, 8);
+            let s = self.big_progress * GROW[0] + GROW[1];
+            let size = place::size(&rc, Some([1.0, 1.0]));
+            let size = [size[0] * s, size[1] * s];
+            let p = place(place::pos(&rc), size, rc.scale, rc.align, 0);
+            let mut c = rc.argb;
+            c[0] = 1.0 - (self.big_progress - GROW[0]) * FADE;
+            d.set_layer(i32::from(rc.layer));
+            d.quad("go", p, size, rc.scale, c);
+        } else if self.big == BIG_NONE && race.to_start > 0 {
+            let n = race.to_start / 60 + i32::from(race.to_start % 60 != 0);
+            let f = (race.to_start % 60) as f32 * 0.016666668;
+            let alpha = if f < COUNT_FADE_IN {
+                f * 10.0
+            } else if GROW[0] < f {
+                1.0 - (f - GROW[0]) * FADE
+            } else {
+                1.0
+            };
+            let rc = *rec(a, 8 + n as usize);
+            let s = f * GROW[0] + GROW[1];
+            let size = place::size(&rc, Some([1.0, 1.0]));
+            let size = [size[0] * s, size[1] * s];
+            let p = place(place::pos(&rc), size, rc.scale, rc.align, 0);
+            let mut c = rc.argb;
+            c[0] = alpha;
+            d.set_layer(i32::from(rc.layer));
+            d.quad(&format!("nm{n}w"), p, size, rc.scale, c);
+        }
+        // The clock, red in the low-time blink's second half.
+        if self.flags & flags::CLOCK != 0 {
+            let colour = (self.blink >= 0.5).then_some(LOW_TIME);
+            d.time(26, self.clock, (self.flags >> 3) & 1, colour);
+        }
+        d.out
+    }
+
+    /// `hud_draw_finished` (`0x21F6A8`): `fini` and the finish time under it,
+    /// or `timeup`.
+    fn draw_finished(&self, d: &mut Painter, you: &Player) {
+        let time_up = self.view.finish == 2;
+        let (r, name) = if time_up { (27, "timeup") } else { (66, "fini") };
+        let rc = *rec(d.a, r);
+        let size = place::size(&rc, Some([1.0, 1.0]));
+        let size = [size[0] * rc.scale[0], size[1] * rc.scale[1]];
+        let p = place(place::pos(&rc), size, [1.0, 1.0], rc.align, 0);
+        d.set_layer(i32::from(rc.layer));
+        d.quad(name, p, size, [1.0, 1.0], rc.argb);
+        if time_up {
+            return;
+        }
+        let t = (you.finished.unwrap_or(0) as f32 * 0.016666668) as i32;
+        let text = format!("{:02}:{:02}:{:02}", t / 3600, t % 3600 / 60, t % 3600 % 60);
+        let scale = [rc.scale[0] * FINISH_SCALE, rc.scale[1] * FINISH_SCALE];
+        let w = d.measure(FontId::Hud, text.as_bytes(), scale)[2];
+        d.string(FontId::Hud, p[0] + size[0] * 0.5 - w * 0.5, p[1] + size[1], text.as_bytes(), scale, FINISH_TIME);
+    }
+
+    /// The coil section (flag 0x200000): the sphere, the empty coil and the
+    /// stem's background, glowing while the trick level runs; then the
+    /// letters not lit.
+    fn draw_meter_frame(&self, d: &mut Painter, counts: (f32, i32), pop: f32, lit: usize) {
+        let v = &self.view;
+        let running = v.level_pulse >= 0.0;
+        let panel_layer = i32::from(rec(d.a, 5).layer) - 1;
+        let rc = *rec(d.a, 3);
+        let mut size = place::size(&rc, Some([1.0, 1.0]));
+        let colour = if running {
+            size[0] *= if v.level_pulse < 1.0 { v.level_pulse } else { 2.0 - v.level_pulse };
+            v.level_colour
+        } else {
+            rc.argb
+        };
+        let p = place(place::pos(&rc), size, [1.0, 1.0], rc.align, 0);
+        d.set_layer(i32::from(rc.layer));
+        d.quad("Sphere", p, size, [1.0, 1.0], colour);
+        if running {
+            d.set_layer(panel_layer);
+            let pos = [p[0] - SPHERE_MARGIN[0], p[1] - SPHERE_MARGIN[0]];
+            let sz = [size[0] + SPHERE_MARGIN[1], size[1] + SPHERE_MARGIN[1]];
+            d.panel(v.level_pulse, [1.0, 1.0], PANEL_ALPHA, v.level_colour, pos, sz);
+        }
+        let c = if running { v.level_colour } else { rec(d.a, 4).argb };
+        let b = d.stack_meter(1.0, [pop, 1.0], 4, 0, counts, c);
+        if running {
+            d.set_layer(panel_layer);
+            d.panel(v.level_pulse, COIL_PANEL, PANEL_ALPHA, v.level_colour, [b[0], b[1]], [b[2], b[3]]);
+        }
+        let (c, set) = if running { (v.level_colour, 3) } else { (rec(d.a, 5).argb, 1) };
+        let b = d.stack_meter(1.0, [pop, 1.0], 5, set, counts, c);
+        if running {
+            d.set_layer(panel_layer);
+            d.panel(v.level_pulse, STEM_PANEL, PANEL_ALPHA, v.level_colour, [b[0], b[1]], [b[2], b[3]]);
+        }
+        d.shadow[FontId::Hud as usize] = [0.0, 0.0];
+        for i in lit..9 {
+            d.pip(i, false, 0, [1.0, 1.0], [1.0, 1.0], v.level_pulse, v.level_colour);
+        }
+        d.shadow[FontId::Hud as usize] = SHADOW;
+    }
+
+    /// The race position (`0x21E1F8`): the place's digit and suffix in its
+    /// colour (gold first, else blue), "/" and the rider count; a new place
+    /// flashes in (first pops), and first place glows.
+    fn draw_position(&self, d: &mut Painter, race: &Race, you: &Player) {
+        let v = &self.view;
+        let a = d.a;
+        let place_i = you.place.min(5);
+        let mut colour = rec(a, 160 + place_i).argb;
+        let mut pop = 1.0;
+        if v.flash >= 0.0 {
+            if place_i == 0 {
+                let k = (v.flash * POP[0] * POP[1]) as i32 & 0x1FF;
+                pop = (k as f32 * 0.012271846).sin() * POP[2] * (1.0 - v.flash * v.flash) + 1.0;
+            } else {
+                colour[0] *= v.flash * 0.5 + 0.5;
+            }
+        }
+        let r24 = *rec(a, 24);
+        let scale = r24.scale;
+        let digit = format!("nm{}w", place_i + 1);
+        let own = a.textures.texture(&digit).map(|_| [1.0, 1.0]);
+        let s = place::size(rec(a, 166), None);
+        let mut suffix = [s[0] * scale[0], s[1] * scale[1]];
+        let n = place::size(rec(a, 160 + place_i), own);
+        let mut number = [n[0] * scale[0], n[1] * scale[1]];
+        let mut total = [number[0] + suffix[0], number[1]];
+        let mut p = place(place::pos(&r24), total, [1.0, 1.0], r24.align, 0);
+        p[0] += number[0];
+        p[1] += suffix[1];
+        d.set_layer(i32::from(r24.layer));
+        let r167 = *rec(a, 167);
+        let slash = place::size(&r167, None);
+        let slash = [slash[0] * scale[0], slash[1] * scale[1]];
+        d.quad("slash", p, slash, [1.0, 1.0], r167.argb);
+        p[0] += slash[0];
+        let r168 = *rec(a, 168);
+        d.quad(&format!("nm{}w", race.riders.clamp(1, 6)), p, place::size(&r168, None), scale, r168.argb);
+        if pop != 1.0 {
+            number = [number[0] * pop, number[1] * pop];
+            suffix = [suffix[0] * pop, suffix[1] * pop];
+            total = [total[0] * pop, total[1] * pop];
+        }
+        let p = place(place::pos(&r24), total, [1.0, 1.0], r24.align, 0);
+        d.set_layer(i32::from(r24.layer));
+        d.quad(&digit, p, number, [1.0, 1.0], colour);
+        let after = [p[0] + number[0], p[1]];
+        d.quad(SUFFIXES[place_i.min(3)], after, suffix, [1.0, 1.0], colour);
+        if v.pulse >= 0.0 {
+            d.set_layer(i32::from(r24.layer) - 1);
+            d.panel(v.pulse, [PLACE_PANEL, PLACE_PANEL], [0.5, 1.0], colour, p, number);
+            d.panel(v.pulse, [PLACE_PANEL, PLACE_PANEL], [0.5, 1.0], colour, after, suffix);
+        }
+    }
+}
+
+/// The coil's colour by its fill (`hud_draw`'s message 6): yellow to 0.35,
+/// to orange over 0.35–0.45, orange to 0.75, to red over 0.75–0.85.
+fn coil_colour(p: f32) -> [f32; 4] {
+    let [a, b, c] = COIL_COLOURS;
+    let mix = |x: [f32; 4], y: [f32; 4], t: f32| -> [f32; 4] { std::array::from_fn(|i| x[i] + (y[i] - x[i]) * t) };
+    if p <= COIL_STEPS[0] {
+        a
+    } else if p < COIL_STEPS[1] {
+        mix(a, b, (p - COIL_STEPS[2] + COIL_STEPS[3]) * COIL_STEPS[7])
+    } else if p <= COIL_STEPS[4] {
+        b
+    } else if p < COIL_STEPS[5] {
+        mix(b, c, (p - COIL_STEPS[6] + COIL_STEPS[3]) * COIL_STEPS[7])
+    } else {
+        c
+    }
+}
+
+/// The speedometer (`0x220108`, flag 0x8000): the unit at record 25, the
+/// speed centred over it, larger for up to two digits.
+fn draw_speed(d: &mut Painter, you: &Player, options: Options) {
+    let rc = *rec(d.a, 25);
+    let scale = rc.scale;
+    let (unit, speed): (&[u8], f32) = if options.kmh { (b"KM/H", you.speed * KMH) } else { (b"MPH", you.speed * KMH * MPH) };
+    let b = d.measure(FontId::Hud, unit, scale);
+    let p = place(place::pos(&rc), [b[2], b[3]], [1.0, 1.0], rc.align, 0);
+    d.string(FontId::Hud, p[0], p[1], unit, scale, rc.argb);
+    let n = ((speed + 0.5) as i32).to_string();
+    let k = if n.len() > 2 { SPEED_SCALE[1] } else { SPEED_SCALE[0] };
+    let scale = [scale[0] * k, scale[1] * k];
+    let x = p[0] + b[2] * 0.5;
+    let y = p[1] - (d.a.hudfont.line as f32 * scale[1] * 0.5 + SPEED_LIFT);
+    let w = d.measure(FontId::Hud, n.as_bytes(), scale)[2];
+    d.string(FontId::Hud, x - w * 0.5, y, n.as_bytes(), scale, rc.argb);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_meter_fits_eight_middles_in_242() {
+        let r = Record { x: 582, y: 392, width: 50, height: 242, scale: [1.0, 1.0], argb: [1.0; 4], align: [0, 1], layer: 13 };
+        let (scale, n) = Hud::meter_counts(&r);
+        assert_eq!(n, 8);
+        assert!((scale - 242.0 / 238.0).abs() < 1e-6);
+    }
+
+    /// The dump at the repository's root (`AGENTS.md`), if it's there.
+    fn assets() -> Option<Assets> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted");
+        root.join("SLES_516.97").is_file().then(|| Assets::load(&root).unwrap())
+    }
+
+    #[test]
+    fn retail_textures_are_there() {
+        let Some(a) = assets() else { return };
+        let mut names: Vec<String> = ["go", "slash", "switch", "fini", "timeup", "Sphere", "st_w", "nd_w", "rd_w", "th_w"].map(String::from).to_vec();
+        names.extend((1..=6).map(|n| format!("nm{n}w")));
+        for set in PIECES {
+            names.extend(["Top", "Mid Stacker", "Bottom"].map(|p| format!("{set} {p}")));
+        }
+        for n in names {
+            assert!(a.textures.texture(&n).is_some(), "{n}");
+        }
+        assert_eq!(Hud::meter_counts(&a.layout[4]).1, 8);
+    }
+
+    #[test]
+    fn retail_countdown_and_race() {
+        use crate::{Phase, Player, Race};
+        let Some(a) = assets() else { return };
+        let options = Options { kmh: true };
+        let mut h = Hud::default();
+        let you = Player { speed: 2000.0, ..Default::default() };
+        // 2.5 s to go: the 3, centred under the top at 120, and the clock.
+        let race = Race { phase: Phase::Countdown, to_start: 150, elapsed: 0, riders: 6, over: false };
+        h.feed.tick(&feed::Rider { meter: 0.5, ..Default::default() });
+        h.update(&race, &you);
+        let q = h.draw(&a, &race, &you, options);
+        let digit = q.iter().find(|q| q.source == Source::Overlay(3) && q.pos[1] == 120.0).expect("the countdown's digit");
+        assert!((digit.pos[0] + digit.size[0] * 0.5 - 320.0).abs() < 1e-3);
+        let glyphs = q.iter().filter(|q| q.source == Source::Font(FontId::Hud)).count();
+        // "00:00:00" and its shadow, the score's "0", "KM/H", "72", and nine letters.
+        assert_eq!(glyphs, 16 + 2 + 8 + 4 + 9);
+        // Racing in third: the place, its suffix, "/", "6".
+        let race = Race { phase: Phase::Race, to_start: 0, elapsed: 600, riders: 6, over: false };
+        let you = Player { place: 2, ..you };
+        h.update(&race, &you);
+        let q = h.draw(&a, &race, &you, options);
+        let top_left: Vec<_> = q.iter().filter(|q| q.pos[0] < 120.0 && q.pos[1] < 80.0).collect();
+        assert_eq!(top_left.len(), 4, "{top_left:?}");
+        for q in &q {
+            assert!(q.pos[0] >= 0.0 && q.pos[0] + q.size[0] <= 640.0 && q.pos[1] >= 0.0 && q.pos[1] + q.size[1] <= 480.0, "{q:?}");
+        }
+    }
+
+    #[test]
+    fn retail_trick_level() {
+        use crate::{Phase, Player, Race};
+        let Some(a) = assets() else { return };
+        let mut h = Hud::default();
+        let race = Race { phase: Phase::Race, to_start: 0, elapsed: 600, riders: 6, over: false };
+        let you = Player { place: 0, ..Default::default() };
+        let rider = feed::Rider { meter: 1.0, level: 3, level_timer: 10.0, ..Default::default() };
+        for _ in 0..120 {
+            h.feed.tick(&rider);
+            h.update(&race, &you);
+        }
+        assert!(h.view.level_pulse >= 0.0);
+        let q = h.draw(&a, &race, &you, Options { kmh: true });
+        // Panels round the sphere (one piece), the coil (3 × 3), the stem (3
+        // rows), the two lit letters (one each), first place's digit (3 rows)
+        // and its suffix (3 columns).
+        assert_eq!(q.iter().filter(|q| q.source == Source::Particle).count(), 1 + 9 + 3 + 2 + 3 + 3);
+        // The two lit letters ("UB") in the records' blue, the rest dim.
+        let lit = q.iter().filter(|q| q.source == Source::Font(FontId::Hud) && q.rgba[3] == 1.0 && q.rgba[2] > q.rgba[0] + 0.3).count();
+        assert_eq!(lit, 2);
+    }
+
+    #[test]
+    fn the_coil_reddens_as_it_fills() {
+        assert_eq!(coil_colour(0.2), COIL_COLOURS[0]);
+        assert_eq!(coil_colour(0.6), COIL_COLOURS[1]);
+        assert_eq!(coil_colour(1.0), COIL_COLOURS[2]);
+        let half = coil_colour(0.4);
+        assert!(half[2] < COIL_COLOURS[0][2] && half[2] > COIL_COLOURS[1][2]);
+    }
+}

@@ -97,7 +97,7 @@ impl Plugin for RidePlugin {
             .add_systems(Update, sync_clips.before(crate::rider::animate))
             .add_systems(Update, (read_input, toggles, place_visuals, track_hips, chase_camera, hud, fade).chain().after(crate::rider::animate))
             .init_resource::<crate::ride_sound::RideSounds>()
-            .add_systems(FixedUpdate, (step, crate::ride_sound::tick).chain());
+            .add_systems(FixedUpdate, (step, crate::ride_sound::tick, crate::hud::tick).chain());
     }
 }
 
@@ -806,10 +806,21 @@ fn fade(ride: Option<Res<Ride>>, mut fades: Query<&mut BackgroundColor, With<Fad
     }
 }
 
-fn hud(ride: Option<Res<Ride>>, mut text: Query<&mut Text, With<Hud>>, trace: Option<Res<crate::trace_view::TraceView>>) {
+/// The viewer's own readouts, off unless H shows them (the game's HUD is
+/// `crate::hud`); the autopilot's mark always.
+fn hud(ride: Option<Res<Ride>>, keys: Res<ButtonInput<KeyCode>>, mut readouts: Local<bool>, mut text: Query<&mut Text, With<Hud>>, trace: Option<Res<crate::trace_view::TraceView>>) {
     let Some(ride) = ride else { return };
     // A trace view writes its own (`crate::trace_view`).
     if trace.is_some() {
+        return;
+    }
+    if keys.just_pressed(KeyCode::KeyH) {
+        *readouts = !*readouts;
+    }
+    if !*readouts {
+        for mut t in &mut text {
+            t.0 = if ride.auto { "[autopilot]".into() } else { String::new() };
+        }
         return;
     }
     let race = &ride.race;

@@ -284,7 +284,7 @@ The `SkyBox` object (GameModule `+0x14`, [gameflow.md](gameflow.md)) draws one w
 
 ## 2D and text
 
-The UI's rectangles and quads (`0x38DC68`–`0x38E8E0`, from the UI framework) fill four 0x30-byte vertices (a qword of position (x, y, 0, 1) at `+0x20`; the others texture coordinates and colour) and call vtable `+0x23C`, `gfx_draw_strip` (`0x3793A0`, 40 callers): a triangle strip of such vertices in batches of up to 72, under render kind 3 for the call, PRIM 0x5C (textured) or 0x4C (when the state has no texture), `UNPACK`ed to VU 0 and drawn by the kind-3 program's pair 599, one draw record per call. Text goes through the fonts (`0x391800`, `0x391980`) to vtable `+0x284` (`0x378348`) and `+0x28C` (`0x378B68`): glyph quads (skimmed). The view stack (vtable `+0xAC` push, `+0xB4` pop) brackets 2D drawing in the HUD, the front end and the debug screens.
+The UI's rectangles and quads (`0x38DC68`–`0x38E8E0`, from the UI framework) fill four 0x30-byte vertices (a qword of position (x, y, 0, 1) at `+0x20`; the others texture coordinates and colour) and call vtable `+0x23C`, `gfx_draw_strip` (`0x3793A0`, 40 callers): a triangle strip of such vertices in batches of up to 72, under render kind 3 for the call, PRIM 0x5C (textured) or 0x4C (when the state has no texture), `UNPACK`ed to VU 0 and drawn by the kind-3 program's pair 599, one draw record per call. Text goes through the fonts (`0x391800`, `0x391980`) to vtable `+0x284` (`gfx_draw_glyphs`, `0x378348`, read: [ui.md](ui.md), *Fonts*) and `+0x28C` (`0x378B68`, skimmed): glyph quads. The view stack (vtable `+0xAC` push, `+0xB4` pop) brackets 2D drawing in the HUD, the front end and the debug screens.
 
 ## Open questions
 
@@ -374,8 +374,10 @@ The UI's rectangles and quads (`0x38DC68`–`0x38E8E0`, from the UI framework) f
 | `0x386240` | `charmodel_fixup` | skim | `vtable +0x36C`: a rider model's pointers fixed up; material names `alph`, `ea`, `envN`; matrix history (`0x3693A8`, `BlendedMatrixHistory`). |
 | `0x38DBF8` | — | skim | A matrix-times-vector helper (16 callers). |
 | `0x38EFB0`, `0x38F1B8` | — | skim | A stack allocator for packet memory (`[0x4A3E0C]`; 30 and 26 callers). |
-| `0x391800`, `0x391B00`, `0x391980`, `0x391D40`, `0x392458` | — | skim | Fonts: drawing and measuring strings (glyphs 12 bytes; `0x391B00` 60 callers). |
-| `0x391258`, `0x3912D8`, `0x391598` | — | skim | Font loading (`font:%24s`, `Glyphs`, `FontTemp`, `FontPalTemp`). |
+| `0x391800`, `0x391B00`, `0x392458` | `font_draw`, `font_measure`, `font_draw_centred` | read | Drawing (with the drop shadow), measuring, centring a string: [ui.md](ui.md), *Fonts*. |
+| `0x391980`, `0x391D40` | — | skim | Companions of `font_draw` and `font_measure` (not followed; perhaps for 16-bit strings). |
+| `0x3912D8`, `0x391598` | `font_load_glyphs`, `font_upload_atlas` | read | The glyphs and the atlas: [ui.md](ui.md), *Fonts*. |
+| `0x391258` | — | skim | Font loading (`font:%24s`, `Glyphs`, `FontTemp`, `FontPalTemp`). |
 | `0x382280` | — | skim | The render thread (started by `gfx_init`). |
 
 ### Second pass
@@ -472,7 +474,8 @@ The UI's rectangles and quads (`0x38DC68`–`0x38E8E0`, from the UI framework) f
 | `0x376F98` | — | skim | vtable `+0xD4`: the camera's view: view, clip and guard-band matrices (12 callers, the GameModule's draw among them). |
 | `0x377490`, `0x377520` | — | skim | vtable `+0x144`, `+0x14C`: the screen window's mode, all five values. |
 | `0x364080` | — | skim | Opens the frame's packets (from `0x37D4A8`): the frame's GS set-up. |
-| `0x378348`, `0x378B68` | — | skim | vtable `+0x284`, `+0x28C`: glyph quads (from the fonts). |
+| `0x378348` | `gfx_draw_glyphs` | read | vtable `+0x284`: glyph sprites ([ui.md](ui.md), *Fonts*). |
+| `0x378B68` | — | skim | vtable `+0x28C`: glyph sprites for `0x391980` (not followed). |
 | `0x379710` | — | skim | vtable `+0x244` (from the UI's `0x3A3548`). |
 | `0x379DA0`, `0x379F70` | — | skim | The boost streamer's two draws ([effects.md](effects.md)). |
 | `0x37B088` | — | skim | vtable `+0x324`: a rider's model into its shadow texture (from `0x310670`). |
@@ -505,8 +508,10 @@ The UI's rectangles and quads (`0x38DC68`–`0x38E8E0`, from the UI framework) f
 | `0x38F370`–`0x38FCE8` (6) | — | skim | Pixel swizzles between 32-bit and 8- or 4-bit layouts (tables `0x44B5E0`–`0x44BD60`), for `TempTex`. |
 | `0x390EB0`–`0x391048` (4) | — | skim | VU0: its microcode sent (from `gfx_init`); a 16-qword call (`VCALLMSR`) and its results read back (from `0x3276C8`). |
 | `0x391058` | — | skim | No callers; not read. |
-| `0x391138`, `0x391210`, `0x391538` | — | skim | Load a font (the modes' loads), free one, free its textures. |
-| `0x391798`, `0x391F80`, `0x3921D0` | — | skim | Formatted text (`vsprintf`, then `0x391800`); text helpers for the HUD and the front end. |
+| `0x391138` | `font_new` | read | A font's defaults, then its load ([ui.md](ui.md), *Fonts*). |
+| `0x391210`, `0x391538` | — | skim | Free a font, free its textures. |
+| `0x391F80` | `font_wrap` | read | A string's first line that fits a width ([ui.md](ui.md), *Fonts*). |
+| `0x391798`, `0x3921D0` | — | skim | Formatted text (`vsprintf`, then `0x391800`); a text helper for the HUD and the front end. |
 | `0x3924D0`–`0x3927B0` (7) | — | skim | Text helpers: draw or measure centred or localised strings (`0x318EE8`), glyph widths. |
 | `0x392B58` | — | skim | An empty variadic print. |
 | `0x393AF8`–`0x393F10` (15) | — | skim | The base class's stubs and small methods (vtable `0x4932C0`): store two ints as floats (`+0x64`), read them back (`+0x6C`, `+0x74`), empty slots. |

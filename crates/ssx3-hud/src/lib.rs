@@ -1,0 +1,374 @@
+//! SSX 3's race HUD (`cOVStateHUD1P`, `docs/code/ui.md`, *The HUD*) as plain
+//! Rust: its state, updated each tick as `hud_update` (`0x1EA978`) does,
+//! and what `hud_draw` (`0x1EC440`) draws, as quads in the game's 640 × 480
+//! space for the game to put on screen. The fonts' metrics, the layout
+//! records and the overlay textures come from the disc and the executable
+//! ([`Assets`]).
+//!
+//! What a race shows is ported for one player (the first view): the
+//! countdown and GO, the clock, the race position, the score, the trick's
+//! name, the meter (its coil, stem and the trick level's letters), the
+//! speedometer, the switch icon and the finish. What isn't is listed in
+//! `docs/deviations.md` (*The HUD*).
+
+pub mod draw;
+pub mod feed;
+pub mod font;
+pub mod place;
+
+use ssx3_formats::hud_layout::Record;
+use ssx3_formats::lui::Lui;
+
+pub use draw::{FontId, Quad, Source};
+pub use feed::Feed;
+pub use font::Metrics;
+
+/// What the HUD draws from: the layout records (all 169), the overlay's
+/// texture table (`OV.LUI`, its images in `OV_1.SSH`) and the two fonts.
+pub struct Assets {
+    pub layout: Vec<Record>,
+    pub textures: Lui,
+    pub fefont: Metrics,
+    pub hudfont: Metrics,
+}
+
+impl Assets {
+    /// From a dump of the disc (`ssx3-extract extract`): the executable,
+    /// `DATA/UI/OV.LUI` and the fonts in `DATA/FONTS`.
+    pub fn load(extracted: &std::path::Path) -> Result<Assets, String> {
+        let read = |p: &str| std::fs::read(extracted.join(p)).map_err(|e| format!("{p}: {e}"));
+        let exe = ssx3_formats::elf::Image::parse(&read("SLES_516.97")?).map_err(|e| e.to_string())?;
+        let layout = ssx3_formats::hud_layout::records(&exe).ok_or("the HUD's layout records aren't in the executable")?;
+        let textures = ssx3_formats::lui::parse(&read("DATA/UI/OV.LUI")?).map_err(|e| e.to_string())?;
+        let font = |name: &str| -> Result<Metrics, String> { Ok(Metrics::new(&ssx3_formats::sfn::parse(&read(&format!("DATA/FONTS/{name}.SFN"))?).map_err(|e| e.to_string())?)) };
+        Ok(Assets { layout, textures, fefont: font("FEFONT")?, hudfont: font("HUDFONT")? })
+    }
+}
+
+/// The riders' manager's phase (`docs/code/race.md`): 4 Countdown, 5 Race,
+/// 6 EndRace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    Countdown,
+    Race,
+    EndRace,
+}
+
+/// What the HUD reads of the race each tick.
+#[derive(Debug, Clone)]
+pub struct Race {
+    pub phase: Phase,
+    /// Ticks to the start (the riders' manager's `+0x1C`).
+    pub to_start: i32,
+    /// The race's elapsed ticks (`+0x0C`).
+    pub elapsed: i32,
+    /// The riders racing (`0x5355F8`).
+    pub riders: usize,
+    /// `race_over` (`0x12A250`): every human player past the line.
+    pub over: bool,
+}
+
+/// What the HUD reads of the view's rider.
+#[derive(Debug, Clone, Default)]
+pub struct Player {
+    /// Its place, 0 first (`Rider+0xEC`).
+    pub place: usize,
+    /// Its time at the finish in ticks (the results' `0x536040`), once over
+    /// the line (its finish timer `Rider+0x470` running).
+    pub finished: Option<i32>,
+    /// Out of time (`Rider+0x480`).
+    pub time_up: bool,
+    /// Its speed, cm/s (the machine's velocity's length).
+    pub speed: f32,
+    /// Riding switch (`Rider+0x320` ≠ `+0x324`).
+    pub switch: bool,
+}
+
+/// The HUD flags (`+0x3CC`, `docs/code/ui.md`, *The HUD flags*) read here.
+pub mod flags {
+    pub const POSITION: u32 = 0x1;
+    pub const SCORE: u32 = 0x2;
+    pub const CLOCK: u32 = 0x4;
+    pub const HUNDREDTHS: u32 = 0x8;
+    pub const RECORDS: u32 = 0x10;
+    pub const GOAL: u32 = 0x20;
+    pub const PERCENT: u32 = 0x40;
+    pub const COUNT: u32 = 0x80;
+    pub const SCORE_CHALLENGE: u32 = 0x400;
+    pub const NAMES: u32 = 0x4000;
+    pub const SPEED: u32 = 0x8000;
+    pub const FINISH: u32 = 0x100000;
+    pub const METER: u32 = 0x200000;
+    pub const UBER_HINT: u32 = 0x2000000;
+    pub const PANELS: u32 = 0x4000000;
+    pub const SWITCH: u32 = 0x10000000;
+    /// Kept from tick to tick: the song box and the two message texts.
+    pub const CARRIED: u32 = 0x70000;
+    /// What stays once the race is over (`race_over`).
+    pub const AFTER_RACE: u32 = 0x170000;
+    /// The word for a race (`0x477CB8`, by the game mode byte `0x535612`; 0
+    /// races, rival time and rival points).
+    pub const RACE_EVENT: u32 = 0x1530C047;
+}
+
+/// The big message (`+0x3C0`, `+0x3C4`).
+pub const BIG_NONE: u32 = 0x50;
+pub const BIG_GO: u32 = 8;
+/// Its progress a tick (`0x49D32C`) and the clock's ticks to seconds
+/// (`0x49D338`).
+const BIG_STEP: f32 = 0.016666668;
+const TICK_SECONDS: f32 = 0.016666668;
+/// The race position's flash a tick, for a place other than first and for
+/// first (`0x49D348`, `0x49D34C`), and first place's pulse (`0x49D350`).
+const FLASH_STEP: f32 = 0.14841716;
+const FLASH_STEP_FIRST: f32 = 0.026456889;
+const PULSE_STEP: f32 = 0.026782159;
+/// The trick level's pulse: 0.033333335 / ((1 − p) 0.9104144 + 0.02997256)
+/// a tick, p the level timer's gauge (`0x49D354`…`0x49D35C`).
+const LEVEL_PULSE: [f32; 3] = [0.02997256, 0.9104144, 0.033333335];
+/// The trick level's colours (`0x4C7E28`, `0x4C7E48`, `0x4C7E68`,
+/// `0x4C7E88`, set by the module's static constructor `0x212830`), ARGB:
+/// below level 5, below 10, 10, above.
+pub const LEVEL_COLOURS: [[f32; 4]; 4] = [[1.0, 1.0, 0.797643, 0.0], [1.0, 0.922267, 0.341797, 0.0], [1.0, 0.784764, 0.060547, 0.040625], [1.0, 0.8, 0.45, 1.0]];
+
+/// A view's state (`+0x48`, 0x8C bytes).
+#[derive(Debug, Clone)]
+pub struct View {
+    /// `+0x44`, `+0x48`, `+0x4C`: the last place, its change flash (0 to 1,
+    /// −1 none) and first place's pulse (0 to 2, −1 none).
+    pub last_place: i32,
+    pub flash: f32,
+    pub pulse: f32,
+    /// `+0x54`: the trick level's colour (ARGB); `+0x64` its pulse (−1 none).
+    pub level_colour: [f32; 4],
+    pub level_pulse: f32,
+    /// `+0x80`, `+0x84`: flags cleared and set for this view.
+    pub clear: u32,
+    pub set: u32,
+    /// `+0x88`: what replaces the HUD: 1 finished, 2 time up.
+    pub finish: u8,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        View { last_place: -1, flash: -1.0, pulse: -1.0, level_colour: [0.0; 4], level_pulse: -1.0, clear: 0, set: 0, finish: 0 }
+    }
+}
+
+/// The HUD's state.
+#[derive(Debug, Clone)]
+pub struct Hud {
+    /// `+0x3CC`.
+    pub flags: u32,
+    /// The big message: `+0x3C4` its id ([`BIG_NONE`], [`BIG_GO`]) and
+    /// `+0x3C0` its progress.
+    pub big: u32,
+    pub big_progress: f32,
+    /// `+0x17C`…`+0x188`: hours, minutes, seconds, hundredths.
+    pub clock: [i32; 4],
+    /// `+0x3D0`: the low-time blink (−1 off).
+    pub blink: f32,
+    pub view: View,
+    /// The player's trick object's records.
+    pub feed: Feed,
+}
+
+impl Default for Hud {
+    fn default() -> Self {
+        Hud { flags: 0, big: BIG_NONE, big_progress: 0.0, clock: [0; 4], blink: -1.0, view: View::default(), feed: Feed::default() }
+    }
+}
+
+impl Hud {
+    /// Message 6 (`hud_message`, `0x1EC3C0`): GO, which the countdown's
+    /// last tick sends (`gamestate_countdown_tick`, `0x234B40`).
+    pub fn go(&mut self) {
+        self.big = BIG_GO;
+        self.big_progress = 0.0;
+    }
+
+    /// `hud_update` (`0x1EA978`) for a race with one human player: the
+    /// flags, the big message, the clock and the view.
+    pub fn update(&mut self, race: &Race, you: &Player) {
+        use flags::*;
+        self.flags = RACE_EVENT | (self.flags & CARRIED);
+        // More than one rider: the position, no records board or goal.
+        if race.riders > 1 {
+            self.flags = (self.flags & !(RECORDS | GOAL)) | POSITION;
+        }
+        // By the riders' phase: positions only while racing; no clock once
+        // the race has ended.
+        let clock_wanted = match race.phase {
+            Phase::EndRace => {
+                self.flags &= !(RECORDS | GOAL);
+                false
+            }
+            Phase::Race => true,
+            Phase::Countdown => {
+                self.flags &= !POSITION;
+                true
+            }
+        };
+        // The big message runs a second.
+        if self.big != BIG_NONE {
+            if self.big_progress >= 1.0 {
+                self.big = BIG_NONE;
+                self.big_progress = 0.0;
+            } else {
+                self.big_progress = (self.big_progress + BIG_STEP).min(1.0);
+            }
+        }
+        // The clock: the race's ticks (a race has no time limit).
+        if clock_wanted {
+            self.flags |= CLOCK;
+            let ticks = race.elapsed;
+            if ticks < 1 {
+                self.clock = [0; 4];
+            } else {
+                let s = (ticks as f32 * TICK_SECONDS) as i32;
+                let hundredths = if self.flags & HUNDREDTHS != 0 { ((ticks as f32 * TICK_SECONDS - s as f32) * 100.0) as i32 } else { 0 };
+                self.clock = [s / 3600, s % 3600 / 60, s % 3600 % 60, hundredths];
+            }
+            // Counting up: no low-time blink.
+            self.blink = -1.0;
+        }
+        if race.over {
+            self.flags &= AFTER_RACE;
+        }
+        self.update_view(you);
+        if self.big != BIG_NONE {
+            self.flags &= !FINISH;
+        }
+    }
+
+    /// The view's part of the update.
+    fn update_view(&mut self, you: &Player) {
+        let v = &mut self.view;
+        v.clear = 0;
+        v.set = 0;
+        v.finish = 0;
+        // Over the line: the finish display and nothing else.
+        if you.finished.is_some() {
+            v.finish = if you.time_up { 2 } else { 1 };
+            v.clear = !flags::FINISH;
+            return;
+        }
+        // The race position: a flash when it changes (fast unless now first),
+        // a pulse while first.
+        if self.flags & flags::POSITION == 0 {
+            if v.last_place >= 0 {
+                v.flash = -1.0;
+                v.last_place = -1;
+                v.pulse = -1.0;
+            }
+        } else {
+            let place = you.place as i32;
+            if v.last_place >= 0 {
+                if v.flash >= 0.0 {
+                    let step = if place != 0 { FLASH_STEP } else { FLASH_STEP_FIRST };
+                    v.flash = if v.flash >= 1.0 { -1.0 } else { (v.flash + step).min(1.0) };
+                }
+                if v.last_place != place {
+                    v.flash = 0.0;
+                }
+            }
+            v.last_place = place;
+            if place != 0 {
+                v.pulse = -1.0;
+            } else if v.pulse < 0.0 {
+                v.pulse = 0.0;
+            } else {
+                v.pulse += PULSE_STEP;
+                while v.pulse > 2.0 {
+                    v.pulse -= 2.0;
+                }
+            }
+        }
+        // The trick level's colour by its level, and its pulse, quicker as
+        // its timer runs out.
+        match self.feed.get(feed::LEVEL_TIMER) {
+            None => v.level_pulse = -1.0,
+            Some(r) => {
+                v.level_colour = LEVEL_COLOURS[match r.value {
+                    ..5 => 0,
+                    5..10 => 1,
+                    10 => 2,
+                    _ => 3,
+                }];
+                let p = r.progress();
+                if p == 1.0 {
+                    v.level_pulse = -1.0;
+                } else {
+                    if v.level_pulse < 0.0 {
+                        v.level_pulse = 1.0;
+                    } else {
+                        v.level_pulse += LEVEL_PULSE[2] / ((1.0 - p) * LEVEL_PULSE[1] + LEVEL_PULSE[0]);
+                        while v.level_pulse > 2.0 {
+                            v.level_pulse -= 2.0;
+                        }
+                    }
+                    if self.feed.get(feed::NAME).is_none() {
+                        v.set |= flags::UBER_HINT;
+                    }
+                }
+            }
+        }
+    }
+
+    /// The flags as the view draws with them.
+    pub fn view_flags(&self) -> u32 {
+        (self.flags & !self.view.clear) | self.view.set
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn race(phase: Phase, elapsed: i32) -> Race {
+        Race { phase, to_start: 0, elapsed, riders: 6, over: false }
+    }
+
+    #[test]
+    fn the_clock_counts_the_race() {
+        let mut h = Hud::default();
+        h.update(&race(Phase::Race, 3723 * 60 + 59), &Player::default());
+        assert_eq!(h.clock, [1, 2, 3, 0]);
+        assert_ne!(h.flags & flags::CLOCK, 0);
+        assert_ne!(h.flags & flags::POSITION, 0);
+        // No positions in the countdown; nothing but the finish once over.
+        h.update(&race(Phase::Countdown, 0), &Player::default());
+        assert_eq!(h.flags & flags::POSITION, 0);
+        h.update(&Race { over: true, ..race(Phase::EndRace, 100) }, &Player { finished: Some(100), ..Default::default() });
+        assert_eq!(h.view_flags() & !flags::CARRIED, flags::FINISH);
+        assert_eq!(h.view.finish, 1);
+    }
+
+    #[test]
+    fn go_lasts_a_second() {
+        let mut h = Hud::default();
+        h.go();
+        let mut ticks = 0;
+        while h.big == BIG_GO {
+            h.update(&race(Phase::Race, ticks), &Player::default());
+            ticks += 1;
+        }
+        // 60 ticks to reach 1 (or 61, by the sum's rounding), one more to end.
+        assert!((61..=62).contains(&ticks), "{ticks}");
+    }
+
+    #[test]
+    fn a_new_place_flashes() {
+        let mut h = Hud::default();
+        let r = race(Phase::Race, 10);
+        h.update(&r, &Player { place: 2, ..Default::default() });
+        assert_eq!((h.view.last_place, h.view.flash), (2, -1.0));
+        h.update(&r, &Player { place: 1, ..Default::default() });
+        assert_eq!(h.view.flash, 0.0);
+        h.update(&r, &Player { place: 1, ..Default::default() });
+        assert_eq!(h.view.flash, FLASH_STEP);
+        // First: the pulse starts.
+        h.update(&r, &Player { place: 0, ..Default::default() });
+        assert_eq!(h.view.pulse, 0.0);
+    }
+}

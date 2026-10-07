@@ -4787,8 +4787,16 @@ dependencies = [
  "bevy",
  "hidapi",
  "ssx3-formats",
+ "ssx3-hud",
  "ssx3-ride",
  "ssx3-script",
+]
+
+[[package]]
+name = "ssx3-hud"
+version = "0.1.0"
+dependencies = [
+ "ssx3-formats",
 ]
 
 [[package]]

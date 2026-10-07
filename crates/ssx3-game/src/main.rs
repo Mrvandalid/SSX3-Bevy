@@ -13,6 +13,7 @@
 //! 1, 2 and 3 toggle race lines (red), AI lines (yellow) and other splines;
 //! with a rider, Left/Right step through animation clips (`,`/`.` when riding),
 //! Space pauses (P when riding), B shows bones. Riding controls are in `ride.rs`;
+//! a race shows the game's HUD (`hud.rs`), H the viewer's own readouts;
 //! `--auto` starts with the autopilot on, `--ride-log` writes one CSV row per step,
 //! `--no-pad` ignores gamepads. `--anim <rider>` opens the animation viewer
 //! (`anim_viewer.rs`) without loading the mountain. `--trace` with `--ride`
@@ -23,6 +24,7 @@
 mod anim_viewer;
 mod audio;
 mod flycam;
+mod hud;
 mod procon;
 mod projection;
 mod ride;
@@ -180,6 +182,6 @@ fn main() -> AppExit {
         )
         .insert_resource(ClearColor(Color::srgb(0.55, 0.7, 0.9)))
         .insert_resource(args)
-        .add_plugins((world::WorldPlugin, flycam::FlyCamPlugin, ride::RidePlugin, anim_viewer::AnimViewerPlugin, audio::SoundPlugin, trace_view::TraceViewPlugin))
+        .add_plugins((world::WorldPlugin, flycam::FlyCamPlugin, ride::RidePlugin, hud::HudPlugin, anim_viewer::AnimViewerPlugin, audio::SoundPlugin, trace_view::TraceViewPlugin))
         .run()
 }

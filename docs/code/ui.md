@@ -73,6 +73,33 @@ A screen (`UIScreen`, 0xD4 bytes, vtable `0x493FE0`; `ui_screen_load`, `0x397810
 
 **Text** (`UIText`, vtable `0x493EF8`): `ui_text_set_id` (`0x3A0B50`) sets a string key's hash (`+0xB0`) and refreshes; `ui_text_set_raw` (`0x3A07A0`) sets the text itself. The pause menu shows how a label is chosen: the key's localised string when the strings object has it, else the key itself (`0x1F81B0`).
 
+## Fonts
+
+The UI's fonts (`UI Font`, 0x84 bytes; the `.SFN` files, [docs/formats/sfn.md](../formats/sfn.md)), read 2026-10-08 for the HUD:
+
+| Field | |
+|---|---|
+| `+0x00`, `+0x04` | the glyph count, the glyphs (12 bytes each, as in the file; the advance read signed) |
+| `+0x08` | the glyph a missing code takes: code 0xAC's, else none |
+| `+0x0C`, `+0x10` | the first code and the last of the consecutive run from it |
+| `+0x14` | the lowest glyph bottom (height + top over the glyphs): the line height the HUD stacks lines and sizes the clock by |
+| `+0x18`, `+0x1C` | the file's offset (bytes 0x10, 0x11), times the scale, added where a string is drawn |
+| `+0x20`, `+0x24` | 1 / the atlas's width, 1 / its height rounded up to a power of two above it |
+| `+0x28`, `+0x2C` | **the drop shadow's offset** (0 at first; the HUD sets (2, 2) at the start of each draw) |
+| `+0x30`, `+0x34` | the base scale (1); `+0x38`, `+0x3C` the scale drawn at (callers set base × theirs) |
+| `+0x40`–`+0x4C` | the text's colour, A, R, G, B; `+0x50`–`+0x5C` the shadow's (1, 0, 0, 0: opaque black) |
+| `+0x60` | the atlas's texture |
+
+`font_new` (`0x391138`) sets those defaults and loads; `font_load_glyphs` (`0x3912D8`) copies the glyphs, finds the run (each glyph whose code is the run's last + 1 extends it), keeps code 0xAC's as the default, gives code 0xA0 the last space's metrics, and takes the line height; `font_upload_atlas` (`0x391598`) uploads the 4-bit atlas with its own palette: grey 0x80 (the GS's 1.0) and alpha i × 128 / 15 (integer) for coverage i.
+
+**Looking a glyph up** (`font_measure`, `gfx_draw_glyphs`, `font_wrap`, each by itself): a byte below the first code has none (skipped, no advance); within the run it's found by index; above it, by a binary search of the glyphs from the run's last on, else the default.
+
+**Measuring** (`font_measure`, `0x391B00(sx, sy, font, text, box, to_advance)`): from a pen at 0, each glyph widens the box to its ink: left min(pen + left·sx), top min(top·sy), bottom max((top + height)·sy), right max(pen + (left + width)·sx) (with `to_advance`, pen + advance·sx); the pen moves by advance·sx. Then right += left and bottom += top (the R5900's `max.s`/`min.s`; both start at 0), and the shadow's offset is added on its side (a negative one moves the left or top edge instead). It returns the width (`box[2]`). **Kerning is never read.**
+
+**Drawing** (`font_draw`, `0x391800(x, y, font, text)`): the origin offset × the scale added; with a shadow offset other than (0, 0), the string is first drawn at (x, y) + the offset in the shadow colour, one render layer down (not below 0), then in the text colour at the layer set. `gfx_draw_glyphs` (`0x378348`, the graphics manager's vtable `+0x284`) emits one sprite per glyph: in 2D, from (pen + left·sx, y + top·sy), its size × the scale, the pen moving by advance·sx; **the colour goes to the GS as R, G, B × 204 and A × 128** (quads use × 128 for all four), so text shows at 204/255 of its colour (the atlas being grey 0x80). `font_draw_centred` (`0x392458`) draws at x − width / 2.
+
+**Wrapping** (`font_wrap`, `0x391F80(sx, width, font, text, line, max)`): the width less |shadow x|; the extent grows by each glyph's ink right edge plus the last glyph's advance beyond its ink; at a space, a line already as wide as the width ends after the last word (the last non-space before a space) and the rest starts at the next non-space; a first word that doesn't fit is cut where it overflows; at most `max` − 1 bytes; it returns the rest, or nothing when the text is done.
+
 ## The HUD (`cOVStateHUD1P`)
 
 A resident state (0xC98 bytes, `hud_new` `0x1E9A78`, vtable `0x473DA0`, id hash `hud`), built by the GameModule's load with its phase set to 5 and added as a resident (`uistack_add_resident`), so it updates every tick and draws over the stack. Its own methods: `+0x0C` destroy `0x21CC88`, `+0x24` **setup** `hud_setup` (`0x1E9B18`), `+0x64` **update** `hud_update` (`0x1EA978`), `+0x7C` **draw** `hud_draw` (`0x1EC440`), `+0xC4` **messages** `hud_message` (`0x1EC238`). It draws everything itself from **static layout records** in the executable, not from the `.LUI`'s `hud` screen.
@@ -108,24 +135,25 @@ A resident state (0xC98 bytes, `hud_new` `0x1E9A78`, vtable `0x473DA0`, id hash 
 
 ### Layout records
 
-**169 records of 0x24 bytes at `0x4764F0`** (to `0x477CB4`): records 0–79 are the one-player layout, 80–159 the same elements for split screen, 160–168 more for split screen only. The draw picks the table by the number of views (GameModule `+0x84`'s `+0x10` = 1: `0x4764F0`, else `0x477030`) and addresses an element by its index.
+**169 records of 0x24 bytes at `0x4764F0`** (to `0x477CB4`): records 0–79 are the one-player layout, 80–159 the same elements for split screen, 160–168 the race position's pieces, which the position addresses directly (`0x477B70`…) in both. The draw picks the table by the number of views (GameModule `+0x84`'s `+0x10` = 1: `0x4764F0`, else `0x477030`) and addresses an element by its index. Parser: `ssx3_formats::hud_layout`.
 
 | Offset | |
 |---|---|
 | `+0x00`, `+0x02` | i16 x, y (640 × 480) |
-| `+0x04`, `+0x06` | i16 width, height (−1: the drawn thing's own) |
+| `+0x04`, `+0x06` | i16 width, height (−1: the texture record's `+0x04`/`+0x08`, which `ui_textures_load` leaves at 1.0, or 0 with no texture; every quad the race HUD draws has its size given) |
 | `+0x08`, `+0x0C` | float scale x, y |
-| `+0x10`–`+0x1C` | float colour **A, R, G, B** (0–1; vertices take them × 128) |
+| `+0x10`–`+0x1C` | float colour **A, R, G, B** (0–1; vertices take them × 128). `hudlayout_colour` copies them as they are, the order quads and fonts take; `hudlayout_colour_argb` turns them to R, G, B, A |
 | `+0x20`, `+0x21` | i8 alignment x, y: −1 left/top, 0 centre, 1 right/bottom (`hud_align_x` `0x21E798`, `hud_align_y` `0x21E7F0`) |
-| `+0x22` | the render layer (state word 2 bits 5–9) |
+| `+0x22` | the render layer (state word 2 bits 5–9): later layers draw over earlier. The draw sets it before each element; what doesn't set it (the clock, the speedometer, the finish time) draws at the one left set |
 
 The second view mirrors x (640 − x, alignment flipped unless told not to). The indices met in the draw, with the one-player record:
 
 | Index | Record (x, y, size, scale, ARGB, align) | Shows |
 |---|---|---|
 | 0, 70 | 270,164 / 370,164; 0.6 | texts with flag 0x4000000, one view (70: message 14) |
+| 3 | 582,127, 32 × 32 | the meter's sphere (`Sphere`, `hud+0x538`) |
 | 2 | 320,80; 0.9; bottom | combo results (messages 38, 48) |
-| 4, 6, 7 | 582,392, 50 × 242 (7: 4 × 242); bottom | the coil meters (6 green at 70 %, 7 red) |
+| 4, 5, 6, 7 | 582,392, 50 × 242 (5: 8 × 242, 7: 4 × 242); bottom | the meter: 4 the empty coil, 5 the stem's background, 6 the coil's fill, 7 the stem's fill (red) |
 | 8 | 320,120, 164 × 64; top | GO |
 | 9–11 | | the countdown's 1, 2, 3 |
 | 13, 14 | 320,65 / 320,150; 0.7 | the combo (message 3), "+points" (message 2) |
@@ -133,10 +161,13 @@ The second view mirrors x (640 − x, alignment flipped unless told not to). The
 | 18 | 320,100; 1.2 | message 1, and messages 46–47 |
 | 21 | 320,100; 1.2 | messages 35–36 |
 | 23 | 20,20; top left | the records board, "GOAL: %d" |
+| 24 | 20,20; top left | the race position's anchor and scale |
+| 25 | 20,460; bottom left | the speedometer |
 | 26 | 320,20; top | the clock |
 | 27, 66 | 320,180, 240 × 41 / 320,190 | time up / finished |
 | 28 | 320,110 | the multiplier (message 4) |
 | 29 | 320,450, 360 wide; 0.7; yellow; bottom | the trick name (message 0) |
+| 30–47 | 558–606,90 and 550–614,68 | the trick level's nine letters, "UBER" below and "SUPER" above (even: the letter's 12 × 18 box, blue; odd: a 14 × 20 frame) |
 | 48, 50 | 20,100 / 20,132; 0.7 | challenge goal, count, height |
 | 52 | 60,230, 80 × 240; red | the views' widget rectangle (`0x476C40`) |
 | 53 | 320,435; 0.8 | RECOVERED! (message 33) |
@@ -147,6 +178,9 @@ The second view mirrors x (640 − x, alignment flipped unless told not to). The
 | 62, 63 | 320,450 / 320,270, 360 wide; 0.7 | message texts 12 and 14 (with a panel behind) |
 | 67, 68, 71 | | online: waiting, resuming, time left |
 | 74, 75 | 20,65 / 20,78; 0.7 | "OPPONENT" and the gap |
+| 79 | 583,408, 24 × 22 | the switch icon (`switch`) |
+| 160–165 | 26 × 42 (first), 40 × 42 | each place's digit: first gold (1, 0.8, 0), the rest blue |
+| 166, 167, 168 | 40 × 22, 20 × 20, 20 × 20 | the place's suffix, "/" and the rider count |
 
 ### The HUD flags (`+0x3CC`)
 
@@ -161,13 +195,18 @@ Rebuilt each tick from a word per event type (`0x477CB8`, by `0x535612`): race, 
 | 0x20 | "GOAL: %d" (with the mode object's `+0x8C`) |
 | 0x80, 0x100, 0x200 | free ride's (not followed) |
 | 0x400, 0x800, 0x1000, 0x2000 | a challenge's score and "Goal: %d", "Count: %d / %d", "Height: %d.%02dm", the trick it asks for |
+| 0x40 | the race's progress bar (`0x20EDE8`, two views `0x20FB88`; partly read): a vertical line in the view's rectangle (record 52: 60,230, 80 × 240) with a marker per rider by its distance (`0x4C85D0`, 24 bytes a rider, each marker eased toward it), the checkpoints and "%d%%" done (`0x4A2010`) at its top; its draw needs this bit, which `hud_update` copies to gp−0x994 at its end; `hud_draw` calls it unless `0x534530` and the rider's `+0x87C` are both set with the bit clear |
+| 0x80 | "%d/%d" (`0x21F9F8`) |
 | 0x4000 | trick names (cleared for a view while messages 0xB or 0x21 show) |
+| 0x8000 | the speedometer (`hud_draw_speed`) |
 | 0x10000, 0x20000, 0x40000 | the song box, message texts 1 and 2 |
 | 0x80000 | the mail icon flashing |
 | 0x100000 | the finish displays and trick-message icons |
 | 0x200000 | the coil meters |
 | 0x400000 | a challenge is running |
-| 0x1000000, 0x4000000, 0x10000000 | not followed (0x10000000 draws `switch` and the percent and count widgets) |
+| 0x1000000, 0x2000000 | with both, the Uber hint at record 73; the update sets 0x2000000 for a view while message 9 runs with none of 0, 0xB, 0x21 showing |
+| 0x4000000 | a text of one view (record 0) |
+| 0x10000000 | the switch icon (record 79) |
 | 0x8000000 | versus: the opponent's score (two riders, not Multiplayer offline, not a race or time challenge) |
 
 **The HUD option** (bits 30–31 of the options word `0x535010`, the options overlay's `kT_CMNHUDFull`/`kT_CMNHUDMinimal`): 1 makes the update clear `0x07104040` (and 0x8000 unless 0x2000 is set); 2 makes the draw skip each view's trick messages and widgets, the clock and the mail icon (the finish displays, the big messages and the countdown stay). **Once the race is over** (`race_over`) only the song box and the message texts stay.
@@ -222,6 +261,35 @@ Too large for the decompiler (19.7 KB); read from the disassembly by sections. N
 | others | nothing |
 
 **The drawing helpers:** `hud_draw_text` (`0x1F1B78`: a text at a layout record, measured, aligned, in the record's colour and layer), `hud_draw_text_wrapped` (`0x1F2AE8`: wrapped to the record's width, lines stacked by its vertical alignment), `hud_draw_quad` (`0x1F11D8`: a textured quad), `hud_draw_stack_meter` (`0x21D1E8`: a vertical meter built from a piece set, a 23 px bottom, n stacked 23 px pieces, a 31 px top, filled from the bottom with the partial piece's UV cut), `hud_draw_panel` (`0x21E828`: a box in three pieces with 36 px caps when wider than 72, pulsing), `hud_draw_clock`/`hud_draw_time` (`0x1F1708`, `0x1F1888`: two-digit fields "%02d" with fixed cells, the separator between, a narrow `1` shifted to sit centred, an optional sign and ".%02d"), `hud_glyph_text_layout` (`0x1E92F0`: a UTF-16 text whose `@name` words become button glyphs).
+
+### The race's elements in detail (read 2026-10-08)
+
+A race's flags are `0x1530C047`: the position, the score, the clock, the progress bar, trick names, the speedometer, the finish displays, the meter, the switch icon and the one-view text; with more than one rider the records and goal go. Ported in `ssx3_hud` (`crates/ssx3-hud`).
+
+**The update's parts.** The big message's progress rises 1/60 a tick, held at 1 for a tick, then the id goes back to 0x50: GO shows from 1/60 to 1 (61 ticks); message 6 sets id 8 and progress 0. **The clock** (counting up) is (int)(ticks × 0.016666668) seconds split into hours, minutes, seconds; the low-time blink is −1. **The position** (flag 1, by `Rider+0xEC`): the view's last place (`+0x44`, −1 none); while one is kept, its flash (`+0x48`, −1 none) steps 0.14841716 a tick (0.026456889 when now first) to 1, then −1; a changed place restarts it at 0; first place keeps a pulse (`+0x4C`) running 0 to 2 by 0.026782159 a tick, any other place −1. Without flag 1 all three go to −1. **The trick level** (message 9): the view's colour (`+0x54`) by the message's value (the level, at most 11): below 5 `0x4C7E28` (1, 1, 0.797643, 0), below 10 `0x4C7E48` (1, 0.922267, 0.341797, 0), 10 `0x4C7E68` (1, 0.784764, 0.060547, 0.040625), above `0x4C7E88` (1, 0.8, 0.45, 1), ARGB, filled in by the module's static constructor; its pulse (`+0x64`) starts at 1 and runs to 2 (wrapping) by 0.033333335 / ((1 − p) × 0.9104144 + 0.02997256) a tick, p the message's gauge, so it quickens as the timer runs out; at p = 1, −1 (and the Uber hint swaps L1 and R1). A view whose rider is over the line (finish timer ≥ 0, outside free ride) gets `+0x88` = 1 (2 when `Rider+0x480`, time up) and clears every flag but 0x100000.
+
+**The messages the race shows**, held by `trick_hud_tick` (`0x117FE0`) each tick through `trickmsg_hold` (`0x1171A8`: id, duration −1, time −p so that time / duration is the gauge p, value `+0x0C`, points `+0x14`), each gauge moving toward its target by at most a step a tick (from `0x49B000`):
+- 5: min(meter + the jump's points so far (`trick+0x14`, left out with drain mode 3), 1), by 1/60 (the meter alone when first posted); 6: the meter (`Rider+0x2F8`), by 1/60.
+- 7: the run score (`trick+0x198`) in its points.
+- 8: while the trick level is above 0, min((level − 1) / 9, 1) by 0.0066666673, value min(level, 10) − 1.
+- 9: while the level's timer runs (posted at 0 when it starts), 1 − timer × 0.05 by 1/60, value min(level, 11); gone once it reads 1 with the timer at 0.
+- 0: the trick's name (`trick_name_message`, `0x118FF8`, from `trick_piece_end` and `trick_sequence_end`): `trick_name_spell`'s words for 3 s.
+
+**The draw, per view, in order:** the finish display; message 24's pop scale (1 + 0.2·sin(4πp)·(1 − p²)); the messages in their records' order: 0 the name (`hud_draw_text_wrapped` with `fefont` at record 29, flag 0x4000); 5 and 6 (flag 0x200000) `hud_draw_stack_meter` at records 7 (piece set 4, `White Stem Fill`, the record's red) and 6 (set 2, `White Coil`), both white (`0x4C7EA8`) while the level's pulse runs, else 6 yellow `0x4C7EC8` (1, 1, 0.798826, 0) to p = 0.35004237, blending to orange `0x4C7EE8` (0.988671, 0.92305, 0.343117, 0) by (p − 0.40003768 + 0.049995296) × 10.000941 below 0.45003298, orange to 0.74995935, to red `0x4C7F08` (1, 0.782812, 0.061719, 0.039844) by (p − 0.79995465 + 0.049995296) × 10.000941 below 0.84994996, red above; the pop scales their width; 7 the score "%d" (`hudfont`, record 17; flags 0x402); 8 the letters lit (below). Then **the meter's frame** (flag 0x200000): the sphere at record 3 (while the level's pulse runs, in the view's colour and its width × the pulse folded to 0–1–0: it spins), a panel round it 17.000978 out each side (scale 1, alpha 0.26035488–0.49998537) a layer under record 5's; the empty coil (record 4, set 0) and the stem's background (record 5, set 1 `Empty Stem BG`, or set 3 `White Stem BG` while the level runs), in the view's colour while it runs, each with its panel (scales (1.5807327, 1.0296714) and (3.895826, 1.1872449)); the letters not lit, dim; the Uber hint. Then **the position** (flag 1, a last place kept), the speedometer (flag 0x8000), **the switch icon** (flag 0x10000000: `switch` at record 79, alpha × 0.2 unless riding switch), the percent and count widgets, the challenge texts.
+
+**The trick level's letters** (`hud_draw_pip`, `0x21ED90(…, i, text scale, box scale, lit, layer up)`): letter i of "UBERSUPER" (`0x46E690`) at record 30 + 2i: its box placed by the record and the text scale, the letter in `hudfont` at the box's top-left, scaled by the text scale × (width, height) / 18 (so 0.667 by 1), at the record's layer + the layer up, no shadow (the callers set the offset to 0); unlit (A, R, G, B) = (0.4, 1, 1, 1), lit the record's blue. A lit letter also draws its frame (record 31 + 2i) with texture record 0, which `hud_setup` doesn't resolve, so nothing; and while the level's pulse runs, a panel 2.4 × the frame larger, alpha × (0.26035488 + 0.23963049 × the pulse folded), a layer down. **Message 8** lights letters 0 to its value − 1, each only once the gauge has reached i / 9; the newest (the gauge between i/9 and (i + 1)/9) pops by 1 + ((i + 1)/9 − p) × 1.8001313 two layers up. The frame's loop draws the rest dim.
+
+**The position** (`hud_draw_position`, `0x21E1F8`): the place's colour from record 160 + place; with the flash running, first place pops (scale 1 + sin_table[(int)(flash × 12.566371 × 81.48733) & 0x1FF] × 0.19963631 × (1 − flash²); the table, `0x5049B8`, is sin(k × 2π/512), `sine_table_fill` `0x392940`), other places fade in (alpha × (0.5 + flash / 2)). Record 24 gives the anchor and the scale: the digit (`nm<place+1>w`, record 160 + place's size) and the suffix (record 166's) side by side placed by record 24's alignment; "/" (record 167, `slash`) at the suffix's bottom-left corner, then the rider count (`nm<riders>w`, record 168) after it, both in their records' white; then the digit and the suffix (`st_w`, `nd_w`, `rd_w`, `th_w` by the place, at most the fourth) placed again with the pop applied. While first place's pulse runs, a panel round each (scale 1.8101751, alpha 0.5–1, a layer under record 24's).
+
+**The speedometer** (`hud_draw_speed`, `0x220108`): the speed is the machine's velocity's length × 0.036 (km/h), × 0.621 more for mph (bit 19 of the options word clear); the unit ("KM/H" or "MPH") in `hudfont` at record 25 (bottom left), the number (rounded) centred over it, scaled 1.3623675 (1.121412 from three digits), raised by half its line height + 14.003287.
+
+**The finish display** (`hud_draw_finished`, `0x21F6A8`): `fini` (texture record 8) at record 66 or `timeup` (2) at record 27, its size × the record's scale; under `fini`, in race events (types 0 and 5), the time from the results (`0x536040`, ticks × 1/60) as "%02d:%02d:%02d", `hudfont` at the record's scale × 1.9075785, white, centred under it (in points events the score).
+
+**The clock** (`hud_draw_time`): the box is (pair × n + (separator + 4) × (n − 1)) wide by the line height (n = 3, or 4 with hundredths), placed by record 26 at its scale; each field "%02d" (hours, minutes, seconds) drawn at its cell's start plus the narrow-1 shift for each 1 in it, the cell (pair + 2) × the scale wide, the separator between (then (separator + 2) × the scale); ".%02d" after with hundredths. The metrics (`hud_setup`, `hudfont` at scale 1): the separator ":" (`'` in French and Spanish, language bits 22–24 of `0x535010` = 1 or 3), the pair "00", the sign "-", the shift (width("00") − width("11")) / 4. In red (`0x4C8088`) while the low-time blink is ≥ 0.5.
+
+**The meter's pieces** (`hud_draw_stack_meter`, `0x21D1E8(p, x scale, y scale, …, record, set, counts, colour, …, box)`): the record's box (× its scale and the two factors) placed by its alignment; from its bottom up a 23-pixel bottom piece, n 23-pixel middles and a 31-pixel top, each × the piece scale, the full width; filled to p (< 1), the piece the fill's edge (y + height × (1 − p)) crosses is cut there, its texture's top moved down in proportion, and nothing above it is drawn. `hud_setup` counts the middles for records 4 and 84 (n = (height − 54) / 23, plus one if (n + 0.5) × 23 is still short; 1 when the room is 23 or less) and the piece scale height / (23n + 54): 8 and 1.0168 for the race's 242. Records 54 and 134 (the crash's recover bar) get their own.
+
+**Panels** (`hud_draw_panel`, `0x21E828(p, sx, sy, a0, a1, …, colour, pos, size)`): `part` (the first of `particle.ssh`'s textures, the graphics manager's `+0xF50`; UV 0–1, `hud_new`) round a box scaled by (sx, sy) about its centre, alpha × (a0 + (a1 − a0) × p folded to 0–1–0); wider than 72, three columns (36-pixel caps on the texture's halves); each column (`0x21EA48`) taller than 72 in three rows likewise.
 
 ### HUD messages (`hud_message`, `+0xC4`)
 
@@ -363,7 +431,7 @@ By the closing overlay's id and the choice its menu left (gp−0x9F0): the pre-r
 | `0x1E9A78` | `hud_new` | read | The HUD's constructor. |
 | `0x1E9B18` | `hud_setup` | read | Textures, fonts, the meters' pieces and counts, the hint texts. |
 | `0x1EA978` | `hud_update` | read | Above. |
-| `0x1EC440` | `hud_draw` | partly read | Above: each element's condition, layout and text; the individual widgets not all followed. |
+| `0x1EC440` | `hud_draw` | partly read | Above: each element's condition, layout and text; the race's elements in full (*The race's elements in detail*); messages 1–4, 10, 14, 25–51, the online texts, the mail icon and the widgets marked skim not followed. |
 | `0x1EC238` | `hud_message` | read | The HUD's messages. |
 | `0x1E9240`, `0x1E9268`, `0x1E92D8`, `0x1E91F0`, `0x1E9218` | `hudlayout_pos`, `hudlayout_size`, `hudlayout_scale`, `hudlayout_colour`, `hudlayout_colour_argb` | read | A layout record's fields (the last turns ARGB into RGBA). |
 | `0x1E9528`, `0x1E92F0` | `hud_glyph_text_set`, `hud_glyph_text_layout` | read | A text with button glyphs. |
@@ -374,8 +442,13 @@ By the closing overlay's id and the choice its menu left (gp−0x9F0): the pre-r
 | `0x21F6A8` | `hud_draw_finished` | read | Above. |
 | `0x21D1E8`, `0x21E828`, `0x21EA48` | `hud_draw_stack_meter`, `hud_draw_panel`, `hud_draw_panel_piece` | read | Above. |
 | `0x1F1380`, `0x1F14F8`, `0x1F1E70`, `0x1F2330`, `0x1F2628`, `0x1F2DF8` | — | skim | Text-and-panel widgets (message texts use `0x1F2DF8`, panels `0x1F1380`). |
-| `0x21D9E8`, `0x21E1F8`, `0x21ED90`, `0x21F380`, `0x21F9F8`, `0x21FD80`, `0x2204E8`, `0x220B18`, `0x220108` | — | skim | HUD widgets: `0x2204E8` the song box, `0x21F9F8` "%d/%d", `0x220B18` the replay blink; the rest not followed. |
-| `0x20EDE8`, `0x20FB88` | — | skim | The percent widget ("%d%%") and its companion (flag 0x10000000). |
+| `0x21E1F8`, `0x21ED90`, `0x220108` | `hud_draw_position`, `hud_draw_pip`, `hud_draw_speed` | read | Above (*The race's elements in detail*). |
+| `0x21D9E8`, `0x21F380`, `0x21F9F8`, `0x21FD80`, `0x2204E8`, `0x220B18` | — | skim | HUD widgets: `0x21D9E8` the recover bar, `0x2204E8` the song box, `0x21F9F8` "%d/%d", `0x220B18` the replay blink; the rest not followed. |
+| `0x391138`, `0x3912D8`, `0x391598`, `0x391800`, `0x391B00`, `0x391F80`, `0x392458` | `font_new`, `font_load_glyphs`, `font_upload_atlas`, `font_draw`, `font_measure`, `font_wrap`, `font_draw_centred` | read | *Fonts* (render area). |
+| `0x378348` | `gfx_draw_glyphs` | read | *Fonts*: the glyph sprites (the 2D path read; the 3D one projects the same). |
+| `0x1171A8`, `0x118FF8` | `trickmsg_hold`, `trick_name_message` | read | *The race's elements in detail*. |
+| `0x392940` | `sine_table_fill` | read | The 640-entry table `0x5049B8`: sin(k × 2π/512). |
+| `0x20EDE8`, `0x20FB88` | — | partly read | The race's progress bar (flag 0x40), one view and two: the riders' markers, the checkpoints, the percent; its setup (`0x20EAE8`), the markers' textures and the distances' writer not read. |
 | `0x20AB98` | `ov_open` | read | Above. |
 | `0x20BB00` | — | skim | An unused copy of `ov_open`. |
 | `0x20CA58` | `ov_open_pause` | read | Which pause menu. |
