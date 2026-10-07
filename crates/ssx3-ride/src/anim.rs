@@ -440,8 +440,23 @@ impl Clips {
             f.left = f.left.min(blend);
         }
         self.fading.insert(0, Fading { playing: self.current, weight: self.weight, left: blend });
+        // One fading out that is the same motion (`anim_start_clip`: the
+        // same anim, clip and placement; the oldest found) comes back in
+        // the new one's place: its times and its weight, faded in over the
+        // blend × what it lacks; the old instance goes.
+        let same = |p: &Playing| p.driven == next.driven && match (p.blend, next.blend) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => p.clip == next.clip,
+            _ => false,
+        };
+        if let Some(k) = self.fading.iter().rposition(|f| same(&f.playing)) {
+            let old = self.fading.remove(k);
+            let playing = if next.driven.is_some() { next } else { old.playing };
+            (self.current, self.weight, self.fade_in) = (playing, old.weight, if old.weight < 1.0 { blend * (1.0 - old.weight) } else { 0.0 });
+        } else {
+            (self.current, self.weight, self.fade_in) = (next, 0.0, blend);
+        }
         self.fading.truncate(MAX_FADING);
-        (self.current, self.weight, self.fade_in) = (next, 0.0, blend);
     }
 
     /// The layer's motions and their weights, newest first.
