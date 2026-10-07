@@ -43,7 +43,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let location: u8 = args.next().ok_or(usage)?.parse()?;
     let trace = PathBuf::from(args.next().ok_or(usage)?);
     let (mut opts, mut ticks, mut csv) = (Options::default(), usize::MAX, None);
-    let mut show = 1..=0;
+    let mut show = None;
     while let Some(flag) = args.next() {
         if flag == "--resync" || flag == "--alone" {
             *(if flag == "--resync" { &mut opts.resync } else { &mut opts.alone }) = true;
@@ -62,7 +62,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "--left" => opts.left = Some(value.parse::<i32>()?),
             "--show" => {
                 let (a, b) = value.split_once('-').ok_or(usage)?;
-                show = a.parse::<u32>()?..=b.parse::<u32>()?;
+                show = Some(a.parse::<u32>()?..=b.parse::<u32>()?);
             }
             "--size" => {
                 let (k, v) = value.split_once('=').ok_or(usage)?;
@@ -244,7 +244,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // The player's air state against the game's (state 5, the port in
         // the air and not falling).
         let b = &race.racers[0].board;
-        if show.contains(&row.tick) {
+        if show.as_ref().is_some_and(|s| s.contains(&row.tick)) {
             let t = &race.racers[0].tricks;
             let flags = [(b.grounded, "ground"), (b.falling, "falling"), (b.crouch_air, "crouch"), (b.rail.is_some(), "rail"), (b.rail_off.is_some(), "rail_off"), (b.wobble.is_some(), "wobble"), (b.crash.is_some(), "crash"), (t.anim.is_some(), "grab"), (t.uber_grind.is_some(), "uber")];
             let on: Vec<&str> = flags.iter().filter(|f| f.0).map(|f| f.1).collect();
