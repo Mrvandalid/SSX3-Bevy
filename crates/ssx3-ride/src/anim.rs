@@ -678,7 +678,9 @@ impl Library {
         let axes = crate::crash::Axes::drawn(heading, b.up, b.drawn[0], b.drawn[1], b.drawn_share);
         let rest = crate::crash::Axes::drawn(heading, b.up, 0.0, 0.0, 0.0);
         let turn = if b.stance() { -1.0 } else { 1.0 };
-        let tilt = anim.inputs.tilt;
+        // `rider_lean` reads the lean as the pose is made (`+0x1F0`, this
+        // tick's), not as the anims were chosen.
+        let tilt = b.lean.value;
         // `rider_lean`: the lean and the pitch each less twice the brake
         // (down to 0), and the handplant's tilt; in the model's frame,
         // turned round with the stance flag, all three turn the other way.
