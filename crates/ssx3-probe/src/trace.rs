@@ -76,7 +76,7 @@ enum Base {
 /// The player's further fields, after the pad samples: (name, base,
 /// offset, words, integer). A smoothed value is the value, its rate, its
 /// target, so an aim is (rate, target).
-const MORE: [(&str, Base, u32, u32, bool); 63] = [
+const MORE: [(&str, Base, u32, u32, bool); 64] = [
     ("drawn", Base::Rider, 0x180, 3, false),
     ("rates", Base::Rider, 0x2dc, 2, false),
     ("lean_aim", Base::Rider, 0x1f4, 2, false),
@@ -161,6 +161,8 @@ const MORE: [(&str, Base, u32, u32, bool); 63] = [
     // the rail's reach adds to the board bone).
     ("model_pos", Base::Rider, 0x190, 3, false),
     ("override", Base::Rider, 0x9d0, 3, false),
+    // The body's bump absorption: its value, rate and target (`+0x2C8`–`+0x2D0`).
+    ("absorb", Base::Rider, 0x2c8, 3, false),
 ];
 
 /// Each other rider's fields, as `r{slot}_{name}{word}` (its slot in the
@@ -230,10 +232,11 @@ const LAYERS: u32 = 6;
 /// An anim layer instance's fields (`anim_track_instances`, `0x314140`):
 /// three sub-clips from `+0x04`, 28 bytes each (the clip key, `clip << 8 |
 /// bank`; the time and length in seconds, `time…_0` and `_1`; the weight;
-/// whether active), then
-/// `+0x90`, `+0x94` (its fade, as `state_uber_grind` sets `+0x90` to 1) and
-/// `+0xC0` (at its end): (name, integer, words), read in this order.
-const INSTANCE: [(&str, bool, u32); 14] = [
+/// whether active), then the playback rate (`+0x90`), the fade
+/// (`anim_fade_step`: the weight `+0x94`, its goal `+0x98`, the time left
+/// `+0x9C`, a fade-out `+0xA0`) and `+0xC0` (at its end): (name, integer,
+/// words), read in this order.
+const INSTANCE: [(&str, bool, u32); 16] = [
     ("clip0_", true, 1),
     ("time0_", false, 2),
     ("weight0_", false, 1),
@@ -246,7 +249,9 @@ const INSTANCE: [(&str, bool, u32); 14] = [
     ("time2_", false, 2),
     ("weight2_", false, 1),
     ("active2_", true, 1),
-    ("fade", false, 2),
+    ("rate", false, 1),
+    ("fade", false, 3),
+    ("out", true, 1),
     ("end", true, 1),
 ];
 
@@ -256,7 +261,7 @@ const INSTANCE: [(&str, bool, u32); 14] = [
 type Instances = (Vec<Option<Vec<u32>>>, Vec<u32>);
 fn instances(p: &mut Pine, at: &[u32], poll: [u32; 2], (tick, slot): (u32, u32), torn: &mut bool) -> Result<Instances> {
     let live = |a: u32| a != 0 && a < 0x0200_0000;
-    let offsets: Vec<u32> = (0..3).flat_map(|s| [4 + 28 * s, 8 + 28 * s, 0x10 + 28 * s, 0x14 + 28 * s, 0x18 + 28 * s]).chain([0x90, 0x94, 0xc0, 0xc8]).collect();
+    let offsets: Vec<u32> = (0..3).flat_map(|s| [4 + 28 * s, 8 + 28 * s, 0x10 + 28 * s, 0x14 + 28 * s, 0x18 + 28 * s]).chain([0x90, 0x94, 0x98, 0x9c, 0xa0, 0xc0, 0xc8]).collect();
     let mut addrs: Vec<u32> = at.iter().filter(|&&a| live(a)).flat_map(|&a| offsets.iter().map(move |o| a + o)).collect();
     addrs.extend(poll);
     let v = p.read_words(&addrs)?;
@@ -266,7 +271,8 @@ fn instances(p: &mut Pine, at: &[u32], poll: [u32; 2], (tick, slot): (u32, u32),
     for &a in at {
         if live(a) {
             let w = &v[k..k + offsets.len()];
-            // The clip key, time, length, weight, active (×3), the fade and the end.
+            // The clip key, time, length, weight, active (×3), the rate, the
+            // fade and the end.
             words.push(Some(w[..offsets.len() - 1].to_vec()));
             next.push(w[offsets.len() - 1]);
             k += offsets.len();
