@@ -411,7 +411,9 @@ impl Crash {
 }
 
 /// The rider's axes as `air_touchdown` and the wall hit read them: side,
-/// forward and up (the model's X, Y, Z; `Rider+0x1A0`, `+0x1B0`, `+0x1C0`).
+/// forward and up. The wall hit (`rider_hit_wall`) reads the drawn rider's
+/// matrix (`Rider+0x160`–`+0x180`, the lean's tilt in it); the port gives it
+/// the frame turned by the air's rotation (`docs/deviations.md`).
 #[derive(Clone, Copy, Debug)]
 pub struct Axes {
     pub side: Vec3,
@@ -435,6 +437,7 @@ impl Axes {
         let q = Quat::from_axis_angle(axis, flip);
         Axes { side: q * side, forward: q * forward, up: q * normal }
     }
+
 }
 
 /// The crash anim for a landing that crashes (`air_touchdown`), with the
@@ -486,13 +489,13 @@ pub struct Hit {
 /// The crash anim, if any, for a hit on a wall (`0x105D98`, the collision
 /// response; none below the thresholds, when the rider bounces off,
 /// `0x108388`), at the rider's `speed`. On the ground (by the dominant axis, the threshold scaled by
-/// f = up.z + 1 − |n.z| within 0.2–1.4): forward beyond 1,388.9·f, backing
+/// f = up.z + 1 − |n.z| within 0.2–1.4, the frame's up, `up_z`, `+0x1C8`): forward beyond 1,388.9·f, backing
 /// into it 0x14A/0x14B, nose first 0x14C low and fast, else 0x14D–0x151 at
 /// random; side beyond 2,083.2·f 0x148/0x149. In the air (walls with
 /// n.z ≤ 0.8): forward beyond 416.5 likewise (0x154/0x155; 0x156; 0x157–0x15B);
 /// up: on its head 0x15E, upright in a grab 0x15F; side beyond 833.3
 /// 0x152/0x153.
-pub fn wall_anim(axes: &Axes, hit: &Hit, speed: f32, airborne: bool, grabbing: Grabbing, rand: &mut Rand) -> Option<u16> {
+pub fn wall_anim(axes: &Axes, up_z: f32, hit: &Hit, speed: f32, airborne: bool, grabbing: Grabbing, rand: &mut Rand) -> Option<u16> {
     let Hit { normal: n, into, height } = *hit;
     let (s, f, u) = (axes.side.dot(n), axes.forward.dot(n), axes.up.dot(n));
     let forward = f.abs() > s.abs() && f.abs() > u.abs();
@@ -543,7 +546,7 @@ pub fn wall_anim(axes: &Axes, hit: &Hit, speed: f32, airborne: bool, grabbing: G
             None
         }
     } else {
-        let k = (axes.up.z + 1.0 - n.z.abs()).clamp(0.2, 1.4);
+        let k = (up_z + 1.0 - n.z.abs()).clamp(0.2, 1.4);
         if forward {
             if into <= k * 1388.8809 {
                 None
@@ -635,13 +638,13 @@ mod tests {
         let wall = Vec3::NEG_X;
         // Upright on flat ground into an upright wall: f = 1.4.
         let r = &mut Rand::default();
-        assert_eq!(wall_anim(&axes, &hit(wall, 1900.0), 2000.0, false, Grabbing::No, r), None);
+        assert_eq!(wall_anim(&axes, 1.0, &hit(wall, 1900.0), 2000.0, false, Grabbing::No, r), None);
         // Nose first: one of the forward crashes at random.
-        assert!(wall_anim(&axes, &hit(wall, 2000.0), 2000.0, false, Grabbing::No, r).is_some_and(|a| [0x14E, 0x14F, 0x151, 0x14D, 0x150].contains(&a)));
-        assert_eq!(wall_anim(&axes, &hit(Vec3::Y, 2000.0), 2000.0, false, Grabbing::No, r), None);
+        assert!(wall_anim(&axes, 1.0, &hit(wall, 2000.0), 2000.0, false, Grabbing::No, r).is_some_and(|a| [0x14E, 0x14F, 0x151, 0x14D, 0x150].contains(&a)));
+        assert_eq!(wall_anim(&axes, 1.0, &hit(Vec3::Y, 2000.0), 2000.0, false, Grabbing::No, r), None);
         // The wall on the right (the side axis points right).
-        assert_eq!(wall_anim(&axes, &hit(Vec3::Y, 3000.0), 2000.0, false, Grabbing::No, r), Some(0x149));
+        assert_eq!(wall_anim(&axes, 1.0, &hit(Vec3::Y, 3000.0), 2000.0, false, Grabbing::No, r), Some(0x149));
         // In the air far less is enough, and an Uber has its own.
-        assert_eq!(wall_anim(&axes, &hit(wall, 500.0), 1000.0, true, Grabbing::Uber, r), Some(0x169));
+        assert_eq!(wall_anim(&axes, 1.0, &hit(wall, 500.0), 1000.0, true, Grabbing::Uber, r), Some(0x169));
     }
 }

@@ -669,7 +669,7 @@ impl Library {
     /// offsets from its board's position.
     pub fn bones(&self, anim: &Anim, b: &Board) -> Option<Vec<Vec3>> {
         let skeleton = self.skeleton.as_ref()?;
-        skeleton.posed(&self.bank(), &anim.clips, &anim.inputs, &self.frame(anim, b)).map(|p| p.0)
+        skeleton.posed(&self.bank(), &anim.clips, &anim.inputs, &self.frame(anim, b)).map(|p| p.places)
     }
 
     /// Where and how a rider's model stands ([`crate::pose::BodyFrame`]).

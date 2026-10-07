@@ -417,6 +417,9 @@ pub struct Board {
     /// The posed board bone's rotation in the world (`board_rootg`, X
     /// along the board, Y its up), from the last pose.
     pub board_rot: Option<Quat>,
+    /// The drawn rider's matrix (`Rider+0x160`–`+0x180`, as `rider_pose`
+    /// writes it), from the last pose: X the side, Y forward, Z up.
+    pub model_rot: Option<Quat>,
     /// The leg IK's weight (`Rider+0x318`, `rider_ik_weight`, in the tick's
     /// checks): to 0 at 0.05 a tick while layer 2 plays a category
     /// 0x14–0x1A anim (the Ubers, the Uber grind, the crashes without the
@@ -865,6 +868,7 @@ impl Board {
             air_post: false,
             posed_at: Vec3::ZERO,
             board_rot: None,
+            model_rot: None,
             ik_weight: 1.0,
             predictor: Predictor::default(),
             air_spinning: false,

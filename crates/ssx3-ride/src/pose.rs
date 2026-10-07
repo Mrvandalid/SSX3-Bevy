@@ -404,8 +404,8 @@ impl Skeleton {
     /// (`air_apply_rotation`, `0x134DD0`).
     pub fn body(&self, bank: &afl::Bank, clips: &Clips, inputs: &Inputs, f: &BodyFrame) -> Option<Body> {
         let bones = self.spheres?;
-        let (places, hips_y, h, board) = self.posed(bank, clips, inputs, f)?;
-        Some(Body { spheres: bones.map(|b| places[b]), hips: (places[0], hips_y), pivot: h, board })
+        let p = self.posed(bank, clips, inputs, f)?;
+        Some(Body { spheres: bones.map(|b| p.places[b]), hips: (p.places[0], p.hips_y), pivot: p.pivot, board: p.board, model: p.model })
     }
 
     /// Every bone of the model posed as [`Skeleton::body`] poses it (cm,
@@ -413,7 +413,7 @@ impl Skeleton {
     /// place in the model × the scale, and `board_rootg`'s rotation in the
     /// world (aligned to the ground and tilted with the model: X along the
     /// board, Y its up).
-    pub fn posed(&self, bank: &afl::Bank, clips: &Clips, inputs: &Inputs, f: &BodyFrame) -> Option<(Vec<Vec3>, Vec3, Vec3, Quat)> {
+    pub fn posed(&self, bank: &afl::Bank, clips: &Clips, inputs: &Inputs, f: &BodyFrame) -> Option<Posed> {
         let mut pose = self.anim_pose(bank, clips, inputs)?;
         let mut board = pose.board;
         // `rider_lean` (`0x11FA10`): the root turns by the pitch × 30°
@@ -436,7 +436,8 @@ impl Skeleton {
         let place = |p: Vec3| root + axes * ((pivot + lean * (stand * p - pivot)) * f.scale);
         let hips_y = (axes * (tilt * (model[0].1 * Vec3::Y))).normalize_or_zero();
         let board_rot = (Quat::from_mat3(&axes) * tilt * board.root.1).normalize();
-        Some((model.iter().map(|m| place(m.0)).collect(), hips_y, h, board_rot))
+        let model_rot = (Quat::from_mat3(&axes) * tilt).normalize();
+        Some(Posed { places: model.iter().map(|m| place(m.0)).collect(), hips_y, pivot: h, board: board_rot, model: model_rot })
     }
 }
 
@@ -450,6 +451,24 @@ pub struct Body {
     pub hips: (Vec3, Vec3),
     pub pivot: Vec3,
     pub board: Quat,
+    /// The model root's rotation in the world (the drawn rider's matrix,
+    /// `Rider+0x160`–`+0x180`: the frame, its air rotation and the lean's
+    /// tilt; X the side, Y forward, Z up).
+    pub model: Quat,
+}
+
+/// The model posed ([`Skeleton::posed`]).
+pub struct Posed {
+    /// Every bone's place (cm, world, from the board's position).
+    pub places: Vec<Vec3>,
+    /// The hips' own Y axis.
+    pub hips_y: Vec3,
+    /// The hips' place in the model × the scale.
+    pub pivot: Vec3,
+    /// `board_rootg`'s rotation in the world.
+    pub board: Quat,
+    /// The model root's rotation in the world ([`Body::model`]).
+    pub model: Quat,
 }
 
 /// Where and how the model stands, for [`Skeleton::body`]: its axes in the

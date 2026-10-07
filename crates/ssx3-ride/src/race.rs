@@ -689,6 +689,7 @@ impl Race {
             // the drawn rotation turns about.
             let body = self.anims.as_ref().and_then(|lib| lib.body(&r.anim, &r.board));
             (r.board.body, r.board.hips, r.board.board_rot) = (body.map(|b| b.spheres), body.map(|b| b.hips), body.map(|b| b.board));
+            r.board.model_rot = body.map(|b| b.model);
             r.board.hips_pivot = body.map_or(Vec3::ZERO, |b| b.pivot);
             r.board.pose_bone(bone);
         }

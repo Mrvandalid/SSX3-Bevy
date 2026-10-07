@@ -209,6 +209,7 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
             anim.advance(&lib.bank(), DT);
             let body = lib.body(&anim, &board);
             (board.body, board.hips, board.board_rot) = (body.map(|b| b.spheres), body.map(|b| b.hips), body.map(|b| b.board));
+            board.model_rot = body.map(|b| b.model);
             board.hips_pivot = body.map_or(glam::Vec3::ZERO, |b| b.pivot);
             board.pose_bone(Some(anim.board_root(lib) * board.size() + glam::Vec3::Z * anim.body));
         }

@@ -1723,7 +1723,10 @@ impl Tricks {
             None => Grabbing::No,
         };
         let hit = crash::Hit { normal: events.wall_normal, into, height: events.wall_height };
-        crash::wall_anim(&axes, &hit, board.speed(), !board.grounded, grabbing, rand)
+        // The air's rules in physics mode 1 only (a rail's hits take the
+        // ground's); the ground's factor from the frame's up (`+0x1C8`).
+        let airborne = board.physics_mode() == crate::camera::Mode::Air;
+        crash::wall_anim(&axes, board.up.z, &hit, board.speed(), airborne, grabbing, rand)
     }
 
     /// Takes meter for a step of boost (`rider_boost`; none at trick level
