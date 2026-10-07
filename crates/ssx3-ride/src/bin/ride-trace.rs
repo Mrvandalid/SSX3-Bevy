@@ -122,6 +122,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // The body's spheres against the game's sphere tree, by state: each
     // sphere's summed distance (cm, from each rider's place) and the rows.
     let mut spheres: std::collections::BTreeMap<u32, ([f32; 10], usize)> = std::collections::BTreeMap::new();
+    // Riding, the drawn matrix's place off the game's in the board's frame
+    // (side, forward, up), by the game's lean in eighths and the stance
+    // flag: summed, and the rows.
+    let mut places: std::collections::BTreeMap<(bool, i32), (glam::Vec3, usize)> = std::collections::BTreeMap::new();
     for _ in 0..ticks {
         match replay.advance(&mut race, &mut world) {
             Ok(true) => {}
@@ -227,14 +231,26 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             (m.0, m.1, m.2) = (m.0 + angle(up, q * glam::Vec3::Z), m.1 + angle(fwd, q * glam::Vec3::Y), m.2 + 1);
             if let (Some(p), Some(at)) = (row.model_pos, race.racers[0].board.model_at) {
                 m.3 += p.distance(at);
+                let bd = &race.racers[0].board;
+                let off = at - p;
+                if row.state == 0 && off.length() < 100.0 {
+                    let side = bd.heading.cross(bd.normal).normalize_or_zero();
+                    let e = places.entry((row.flag == Some(true), ((row.lean * 4.0).floor() as i32).clamp(-4, 3))).or_insert((glam::Vec3::ZERO, 0));
+                    (e.0, e.1) = (e.0 + glam::Vec3::new(off.dot(side), off.dot(bd.heading), off.dot(bd.normal)), e.1 + 1);
+                }
             }
         }
         if let Some(body) = race.racers[0].board.body.filter(|_| row.tree.len() == 10) {
-            let s = spheres.entry(row.state).or_insert(([0.0; 10], 0));
-            for ((sum, game), port) in s.0.iter_mut().zip(&row.tree).zip(body) {
-                *sum += (*game - row.pos).distance(port);
+            // Riding, also by the game's lean in quarters (keys 200–203).
+            let lean = 200 + ((row.lean.abs() * 4.0) as u32).min(3);
+            let keys = if row.state == 0 { vec![row.state, lean] } else { vec![row.state] };
+            for key in keys {
+                let s = spheres.entry(key).or_insert(([0.0; 10], 0));
+                for ((sum, game), port) in s.0.iter_mut().zip(&row.tree).zip(body) {
+                    *sum += (*game - row.pos).distance(port);
+                }
+                s.1 += 1;
             }
-            s.1 += 1;
         }
         let (dp, dv, mode) = (c.player.dp, c.player.dv, c.player.mode);
         if dp > worst.0 {
@@ -275,10 +291,28 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             if b.falling {
                 on.push(format!("wait {} capture {:?} lead {:?}", b.fall_wait, b.fall_grab, b.fall_lead));
             }
+            // The playing motion's mirror against the stance flag, when apart.
+            let mirror = race.racers[0].anim.clips.current.mirror;
+            if mirror != b.stance() {
+                on.push(format!("mirror {} stance {}", u8::from(mirror), u8::from(b.stance())));
+            }
+            // The last wall's normal (`+0x3E0`, fading), the port's and the
+            // game's, while either is fresh.
+            let game_wall = row.last_wall.unwrap_or(glam::Vec3::ZERO);
+            if b.last_wall.length() > 0.5 || game_wall.length() > 0.5 {
+                on.push(format!("wall port ({:.2}, {:.2}, {:.2}) game ({:.2}, {:.2}, {:.2})", b.last_wall.x, b.last_wall.y, b.last_wall.z, game_wall.x, game_wall.y, game_wall.z));
+            }
             // The drawn matrix's up and forward against the game's (°).
             let angle = |a: glam::Vec3, b: glam::Vec3| a.dot(b).clamp(-1.0, 1.0).acos().to_degrees();
             let matrix = match (row.drawn, row.model, b.model_rot) {
-                (Some(up), Some((_, fwd)), Some(q)) => format!(" | matrix {:.1}° {:.1}°", angle(up, q * glam::Vec3::Z), angle(fwd, q * glam::Vec3::Y)),
+                (Some(up), Some((_, fwd)), Some(q)) => {
+                    let side = b.heading.cross(b.normal).normalize_or_zero();
+                    let place = row.model_pos.zip(b.model_at).map_or(String::new(), |(g, p)| {
+                        let o = p - g;
+                        format!(" place {:.1} cm ({:.1}, {:.1}, {:.1})", g.distance(p), o.dot(side), o.dot(b.heading), o.dot(b.normal))
+                    });
+                    format!(" | matrix {:.1}° {:.1}°{place}", angle(up, q * glam::Vec3::Z), angle(fwd, q * glam::Vec3::Y))
+                }
                 _ => String::new(),
             };
             // Layer 2: the game's newest instance and the one before (clip
@@ -301,6 +335,42 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 };
                 let asked = t.reaction.map_or("-".into(), |p| format!("{} {:.3}", p.kind, p.age));
                 layers += &format!(" | game L1 [{}] port [{r}] asked [{asked}] timer {:.3}", inst(i1), race.racers[0].glance.timer);
+            }
+            // With SPHERES set: the two colliding spheres (lower spine and
+            // head), the game's (its tree) and the port's, in the world.
+            if std::env::var_os("SPHERES").is_some() && let Some(body) = b.body && row.tree.len() >= 2 {
+                let tree = &row.tree;
+                for k in 0..2 {
+                    let p = b.pos + body[k];
+                    println!("    sphere {k}: game ({:.1}, {:.1}, {:.1}) port ({:.1}, {:.1}, {:.1}) off {:.1} cm", tree[k].x, tree[k].y, tree[k].z, p.x, p.y, p.z, p.distance(tree[k]));
+                }
+            }
+            // The riders near the player (within 4 m in the game): the
+            // distance between the positions in the game and the port, the
+            // port's rider off the game's, its state, and the gap between
+            // the port's two bodies (nearest spheres, less their radii; a
+            // contact below 0).
+            for (k, o) in row.others.iter().enumerate() {
+                let Some(r) = race.racers.get(k + 1) else { continue };
+                let gd = row.pos.distance(o.seen.pos);
+                if gd > 400.0 {
+                    continue;
+                }
+                let spheres = |bd: &ssx3_ride::board::Board| -> Vec<(glam::Vec3, f32)> {
+                    bd.body.map_or_else(Vec::new, |body| body.iter().zip(ssx3_ride::pose::SPHERES).map(|(c, (_, rad))| (bd.pos + *c, rad)).collect())
+                };
+                let (sa, sb) = (spheres(b), spheres(&r.board));
+                let gap = sa.iter().flat_map(|&(ca, ra)| sb.iter().map(move |&(cb, rb)| ca.distance(cb) - ra - rb)).fold(f32::INFINITY, f32::min);
+                println!(
+                    "    rider {}: game {:.0} cm port {:.0} cm, off {:.0} cm, game state {} port {}, bodies' gap {:.1} cm",
+                    k + 1,
+                    gd,
+                    b.pos.distance(r.board.pos),
+                    r.board.pos.distance(o.seen.pos),
+                    o.seen.state,
+                    if r.board.crash.is_some() { "crash" } else if r.board.grounded { "ground" } else { "air" },
+                    gap
+                );
             }
             // With SUBCLIPS set: the game's newest layer-2 instance's
             // sub-clips (clip time weight, active ones) and the port's blend
@@ -497,6 +567,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         println!("the drawn rider's matrix against the game's (`+0x160`–`+0x190`; mean degrees, its place mean cm), by the game's state:");
         for (state, (up, fwd, rows, at)) in &matrix {
             println!("  state {state:>2}, {rows:>5} rows: up {:.1}, forward {:.1}, place {:.1}", up / *rows as f32, fwd / *rows as f32, at / *rows as f32);
+        }
+    }
+    if !places.is_empty() {
+        println!("riding, the drawn matrix's place off the game's in the board's frame (side, forward, up; cm), by the stance flag and the game's lean:");
+        for ((turned, q), (sum, rows)) in &places {
+            let m = *sum / *rows as f32;
+            println!("  stance flag {} lean {:+.2}..{:+.2}, {rows:>5} rows: ({:.1}, {:.1}, {:.1})", u8::from(*turned), *q as f32 / 4.0, (*q + 1) as f32 / 4.0, m.x, m.y, m.z);
         }
     }
     if !spheres.is_empty() {

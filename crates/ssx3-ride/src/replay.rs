@@ -190,6 +190,8 @@ pub struct Row {
     pub inst2: [Option<Instance>; 2],
     /// The glance timer (`+0x35C`), when the trace has it.
     pub glance: Option<f32>,
+    /// The last wall's normal (`+0x3E0`, fading), when the trace has it.
+    pub last_wall: Option<Vec3>,
     /// Layer 1's newest instance (an overlay, a reaction, a glance), when
     /// the trace has the layers: None inside if the layer is empty.
     pub inst1: Option<Option<Instance>>,
@@ -406,6 +408,7 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
             surface: int("surface0").ok().map(|s| s as u16),
             layer2: int("anim2").ok().map(|a| a as u16),
             glance: num("glance0").ok(),
+            last_wall: v3("last_wall").ok(),
             inst1: col("layer1_0_clip0_0").ok().map(|_| instance("layer1_0")),
             inst2: [0, 1].map(|i| instance(&format!("layer2_{i}"))),
             board: v3("board").ok(),
