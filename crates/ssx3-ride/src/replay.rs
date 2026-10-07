@@ -769,11 +769,17 @@ fn take_meter(r: &mut crate::race::Racer, h: &Hidden) {
     }
 }
 
+/// The bones the body's spheres sit on ([`crate::pose::SPHERES`]: lower
+/// spine, head, the biceps and forearms, thighs and shins), by their index
+/// in the model's skeleton, as a trace's bones hold them.
+const SPHERE_BONES: [usize; 10] = [1, 5, 7, 9, 12, 14, 16, 17, 19, 20];
+
 /// The player's values parted from the game's, each beyond its own
 /// threshold: the lean, crouch, brake, pitch and board alignment by 0.01,
 /// the height by 0.5 cm, the posed board root by 2 cm, the speed cap by
-/// 1 cm/s, the spring by 0.5 cm, the meter by 0.005, each when the trace
-/// has it.
+/// 1 cm/s, the spring by 0.5 cm, the meter by 0.005, the stance flag, and
+/// the body (a sphere's bone over 5 cm from the game's, both from the
+/// rider's place), each when the trace has it.
 fn fields(race: &Race, row: &Row) -> Vec<&'static str> {
     let r = &race.racers[0];
     let b = &r.board;
@@ -790,6 +796,8 @@ fn fields(race: &Race, row: &Row) -> Vec<&'static str> {
         ("speed cap", h.cap.map(|c| off(b.cap, c, 1.0))),
         ("spring", h.spring.map(|s| off(b.spring[0], s[0], 0.5) || off(b.spring[1], s[1], 0.5))),
         ("meter", h.meter.map(|m| off(r.tricks.meter, m, 0.005))),
+        ("stance", row.flag.map(|f| f != b.stance())),
+        ("body", b.body.filter(|_| row.bones.len() > SPHERE_BONES[9]).map(|body| SPHERE_BONES.iter().zip(body).any(|(&i, o)| (row.bones[i] - row.pos).distance(o) > 5.0))),
     ]
     .into_iter()
     .filter_map(|(name, apart)| apart.filter(|&a| a).map(|_| name))
@@ -927,6 +935,9 @@ fn take_state(b: &mut Board, r: &Seen) {
     (b.pos, b.vel, b.normal, b.up) = (r.pos, r.vel, normal, r.up);
     b.heading = (r.fwd - normal * r.fwd.dot(normal)).normalize_or(r.fwd);
     (b.lean.value, b.crouch.value, b.brake.value, b.height) = (r.lean, r.crouch, r.brake, r.height);
+    if let Some(flag) = r.flag {
+        b.switch = flag != b.goofy;
+    }
     // Put on the ground from the air: touched down now (the machine's
     // `+0x10`, which the traces don't hold).
     if r.mode == 0 && !b.grounded {
