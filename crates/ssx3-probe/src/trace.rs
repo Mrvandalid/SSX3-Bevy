@@ -76,7 +76,7 @@ enum Base {
 /// The player's further fields, after the pad samples: (name, base,
 /// offset, words, integer). A smoothed value is the value, its rate, its
 /// target, so an aim is (rate, target).
-const MORE: [(&str, Base, u32, u32, bool); 58] = [
+const MORE: [(&str, Base, u32, u32, bool); 61] = [
     ("drawn", Base::Rider, 0x180, 3, false),
     ("rates", Base::Rider, 0x2dc, 2, false),
     ("lean_aim", Base::Rider, 0x1f4, 2, false),
@@ -149,6 +149,13 @@ const MORE: [(&str, Base, u32, u32, bool); 58] = [
     // The trick level and its timer (Ubers start while it runs).
     ("level", Base::Rider, 0x2f4, 1, true),
     ("level_timer", Base::Rider, 0x2f0, 1, false),
+    // The drawn rider's matrix's side and forward rows (`+0x160`, `+0x170`,
+    // as `rider_pose` writes it; its up is `drawn`), which `rider_hit_wall`
+    // judges a hit by, and the last wall's normal (`+0x3E0`, the wall
+    // count's), the normal of the last hit it took.
+    ("model_side", Base::Rider, 0x160, 3, false),
+    ("model_fwd", Base::Rider, 0x170, 3, false),
+    ("last_wall", Base::Rider, 0x3e0, 3, false),
 ];
 
 /// Each other rider's fields, as `r{slot}_{name}{word}` (its slot in the
