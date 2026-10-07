@@ -76,7 +76,7 @@ enum Base {
 /// The player's further fields, after the pad samples: (name, base,
 /// offset, words, integer). A smoothed value is the value, its rate, its
 /// target, so an aim is (rate, target).
-const MORE: [(&str, Base, u32, u32, bool); 44] = [
+const MORE: [(&str, Base, u32, u32, bool); 56] = [
     ("drawn", Base::Rider, 0x180, 3, false),
     ("rates", Base::Rider, 0x2dc, 2, false),
     ("lean_aim", Base::Rider, 0x1f4, 2, false),
@@ -127,6 +127,25 @@ const MORE: [(&str, Base, u32, u32, bool); 44] = [
     ("align", Base::Rider, 0x2bc, 3, false),
     // The step the board last came on to the ground (`ground_enter`).
     ("touched", Base::Machine, 0x10, 1, true),
+    // The states' objects, for resyncing in them: the crash's
+    // (`machine+0x2C0`: the phase, the anim time saved, the hit flag and
+    // its velocity, the recover meter), the reset's (`+0x350`: the kind
+    // wasn't 0, the progress), the finish's phase (`+0x360`), the stall's
+    // phase (`Rider+0x32C`) and object (`+0x370`: time, stick; fast, the
+    // spot's flag, facing back), and the arc's T/2 and time (`+0x110`'s
+    // `+0x84`, `+0x88`).
+    ("crash", Base::Machine, 0x2c0, 1, true),
+    ("crash_time", Base::Machine, 0x310, 1, false),
+    ("crash_hit", Base::Machine, 0x314, 1, true),
+    ("crash_hit_vel", Base::Machine, 0x320, 3, false),
+    ("recover", Base::Machine, 0x330, 1, false),
+    ("reset_kind", Base::Machine, 0x350, 1, true),
+    ("reset_progress", Base::Machine, 0x354, 1, false),
+    ("finish", Base::Machine, 0x360, 1, true),
+    ("stall_phase", Base::Rider, 0x32c, 1, true),
+    ("stall", Base::Machine, 0x370, 2, false),
+    ("stall_flags", Base::Machine, 0x378, 3, true),
+    ("arc_time", Base::Machine, 0x194, 2, false),
 ];
 
 /// Each other rider's fields, as `r{slot}_{name}{word}` (its slot in the
@@ -135,7 +154,7 @@ const MORE: [(&str, Base, u32, u32, bool); 44] = [
 /// fall's first air step, hold-to-end, hold, Uber, tweak; `+0xE2C`… the
 /// grab's lead, the time left when chosen, the slack; `+0xE38`, `+0xE3C`
 /// the planned spin and flip.
-const OTHER: [(&str, Base, u32, u32, bool); 45] = [
+const OTHER: [(&str, Base, u32, u32, bool); 48] = [
     ("pos", Base::Rider, 0x110, 3, false),
     ("vel", Base::Rider, 0x1e0, 3, false),
     ("fwd", Base::Rider, 0x1b0, 3, false),
@@ -182,6 +201,10 @@ const OTHER: [(&str, Base, u32, u32, bool); 45] = [
     ("boosts", Base::Rider, 0x2e8, 2, false),
     ("rates", Base::Rider, 0x2dc, 2, false),
     ("touched", Base::Machine, 0x10, 1, true),
+    // The crash's phase and recover meter, the reset's progress.
+    ("crash", Base::Machine, 0x2c0, 1, true),
+    ("recover", Base::Machine, 0x330, 1, false),
+    ("reset_progress", Base::Machine, 0x354, 1, false),
 ];
 
 /// The addresses of `fields` for a rider, and whether each word is an
