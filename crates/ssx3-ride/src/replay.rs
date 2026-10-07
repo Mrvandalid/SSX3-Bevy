@@ -71,6 +71,49 @@ pub struct Hidden {
     pub touched: Option<i32>,
 }
 
+impl Hidden {
+    /// Into a board (the meter is the tricks', `take_meter`).
+    fn apply(&self, b: &mut Board) {
+        let smoothed = |v: [f32; 3]| crate::lean::Smoothed { value: v[0], rate: v[1], target: v[2] };
+        if let Some([rate, target]) = self.lean {
+            (b.lean.rate, b.lean.target) = (rate, target);
+        }
+        if let Some([rate, target]) = self.brake {
+            (b.brake.rate, b.brake.target) = (rate, target);
+        }
+        if let Some([rate, target]) = self.crouch {
+            (b.crouch.rate, b.crouch.target) = (rate, target);
+        }
+        if let Some([value, rate, target]) = self.lean_anim {
+            (b.lean.anim, b.lean.anim_rate, b.lean.anim_target) = (value, rate, target);
+        }
+        if let Some(v) = self.pitch {
+            b.pitch = smoothed(v);
+        }
+        if let Some(v) = self.align {
+            b.align = smoothed(v);
+        }
+        if let Some(s) = self.spring {
+            b.spring = s;
+        }
+        if let Some(c) = self.cap {
+            b.cap = c;
+        }
+        if let Some(v) = self.boost {
+            b.boost = v;
+        }
+        if let Some([speed, trick]) = self.boosts {
+            (b.speed_boost, b.trick_boost) = (speed, trick);
+        }
+        if let Some(s) = self.ground_spin {
+            b.ground_spin = s;
+        }
+        if let Some(t) = self.touched {
+            b.touched = t;
+        }
+    }
+}
+
 /// Another rider at a row (`r{slot}_…`): what it shows, its character's
 /// style mask (`+0x364`), its own stance (`+0x324`) and its index in the
 /// race (`+0x86C`).
@@ -530,12 +573,14 @@ impl Replay {
             seat(b, &s.seen(), s.tick, opts.left.or(s.left));
             b.outfit_size = s.size;
         }
+        take_meter(&mut race.racers[0], &s.hidden);
         for (k, o) in s.others.iter().take(others).enumerate() {
             let r = &mut race.racers[k + 1];
             r.board.character = character_of(o.style).unwrap_or(0);
             r.board.goofy = o.stance != 0;
             seat(&mut r.board, &o.seen, s.tick, o.seen.left);
             r.board.outfit_size = o.size;
+            take_meter(r, &o.seen.hidden);
             r.glance.timer = o.glance.unwrap_or(0.0);
             // The brain picks its path from where the rider now is, its grid
             // slot the race's index.
@@ -665,6 +710,7 @@ impl Replay {
             out.on_rail = true;
             take_state(&mut race.racers[0].board, &row.seen());
             take_rail(&mut race.racers[0].board, world, &r);
+            take_meter(&mut race.racers[0], &row.hidden);
         } else if apart && self.resync && free && matches!(row.state, 0 | 2 | 4 | 5) && matches!(row.mode, 0 | 1) {
             out.player.resynced = true;
             // Put in the air state without its takeoff, the rotation the
@@ -672,6 +718,7 @@ impl Replay {
             let b = &race.racers[0].board;
             let missed = b.grounded || b.falling || b.crouch_air;
             take_state(&mut race.racers[0].board, &row.seen());
+            take_meter(&mut race.racers[0], &row.hidden);
             if let Some(g) = row.air.filter(|_| row.state == 5 && missed) {
                 race.racers[0].tricks.rotation.take_recorded(&g);
             }
@@ -707,10 +754,18 @@ impl Replay {
             let resynced = apart && self.resync && free && matches!(o.seen.state, 0 | 2 | 4 | 5) && matches!(o.seen.mode, 0 | 1);
             if resynced {
                 take_state(&mut race.racers[k + 1].board, &o.seen);
+                take_meter(&mut race.racers[k + 1], &o.seen.hidden);
             }
             out.others.push(Apart { dp, dv, mode, apart, resynced });
         }
         Some(out)
+    }
+}
+
+/// The game's meter into a racer's tricks, when the trace has it.
+fn take_meter(r: &mut crate::race::Racer, h: &Hidden) {
+    if let Some(m) = h.meter {
+        r.tricks.meter = m;
     }
 }
 
@@ -860,6 +915,7 @@ fn seat(b: &mut Board, s: &Seen, tick: u32, left: Option<i32>) {
     if let Some(left) = left {
         b.left_ground = left;
     }
+    s.hidden.apply(b);
 }
 
 /// The game's state at a row, as far as the trace shows it, into the port's
@@ -880,6 +936,7 @@ fn take_state(b: &mut Board, r: &Seen) {
     b.falling = r.state == 4;
     // Off the ground still in the crouch state (2).
     b.crouch_air = r.state == 2 && r.mode == 1;
+    r.hidden.apply(b);
     if !b.grounded {
         b.predict();
     }

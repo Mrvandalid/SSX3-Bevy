@@ -76,10 +76,11 @@ enum Base {
 /// The player's further fields, after the pad samples: (name, base,
 /// offset, words, integer). A smoothed value is the value, its rate, its
 /// target, so an aim is (rate, target).
-const MORE: [(&str, Base, u32, u32, bool); 43] = [
+const MORE: [(&str, Base, u32, u32, bool); 44] = [
     ("drawn", Base::Rider, 0x180, 3, false),
     ("rates", Base::Rider, 0x2dc, 2, false),
     ("lean_aim", Base::Rider, 0x1f4, 2, false),
+    ("lean_anim", Base::Rider, 0x1fc, 3, false),
     ("brake_aim", Base::Rider, 0x218, 2, false),
     ("crouch_aim", Base::Rider, 0x224, 2, false),
     ("friction", Base::Rider, 0x3f8, 1, false),
@@ -134,7 +135,7 @@ const MORE: [(&str, Base, u32, u32, bool); 43] = [
 /// fall's first air step, hold-to-end, hold, Uber, tweak; `+0xE2C`… the
 /// grab's lead, the time left when chosen, the slack; `+0xE38`, `+0xE3C`
 /// the planned spin and flip.
-const OTHER: [(&str, Base, u32, u32, bool); 34] = [
+const OTHER: [(&str, Base, u32, u32, bool); 45] = [
     ("pos", Base::Rider, 0x110, 3, false),
     ("vel", Base::Rider, 0x1e0, 3, false),
     ("fwd", Base::Rider, 0x1b0, 3, false),
@@ -169,6 +170,18 @@ const OTHER: [(&str, Base, u32, u32, bool); 34] = [
     ("ai_times", Base::Machine, 0xe2c, 3, false),
     ("ai_spin", Base::Machine, 0xe38, 2, false),
     ("size", Base::Model, 0x140, 1, false),
+    // The hidden state a resync takes (`replay::Hidden`), as the player's.
+    ("lean_aim", Base::Rider, 0x1f4, 2, false),
+    ("lean_anim", Base::Rider, 0x1fc, 3, false),
+    ("brake_aim", Base::Rider, 0x218, 2, false),
+    ("crouch_aim", Base::Rider, 0x224, 2, false),
+    ("pitch", Base::Rider, 0x208, 3, false),
+    ("align", Base::Rider, 0x2bc, 3, false),
+    ("spring", Base::Machine, 0x04, 2, false),
+    ("cap", Base::Rider, 0x2e4, 1, false),
+    ("boosts", Base::Rider, 0x2e8, 2, false),
+    ("rates", Base::Rider, 0x2dc, 2, false),
+    ("touched", Base::Machine, 0x10, 1, true),
 ];
 
 /// The addresses of `fields` for a rider, and whether each word is an
