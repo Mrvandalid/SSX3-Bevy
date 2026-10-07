@@ -773,6 +773,7 @@ impl Replay {
             out.player.resynced = true;
             out.on_rail = true;
             take_state(&mut race.racers[0].board, &row.seen());
+            take_landing(&mut race.racers[0].board, row);
             take_rail(&mut race.racers[0].board, world, &r);
             take_meter(&mut race.racers[0], &row.hidden);
         } else if apart && self.resync && free && matches!(row.state, 0 | 2 | 4 | 5) && matches!(row.mode, 0 | 1) {
@@ -782,6 +783,7 @@ impl Replay {
             let b = &race.racers[0].board;
             let missed = b.grounded || b.falling || b.crouch_air;
             take_state(&mut race.racers[0].board, &row.seen());
+            take_landing(&mut race.racers[0].board, row);
             take_meter(&mut race.racers[0], &row.hidden);
             if let Some(g) = row.air.filter(|_| row.state == 5 && missed) {
                 race.racers[0].tricks.rotation.take_recorded(&g);
@@ -997,6 +999,14 @@ fn seat(b: &mut Board, s: &Seen, tick: u32, left: Option<i32>) {
         b.left_ground = left;
     }
     s.hidden.apply(b);
+}
+
+/// The landing anim kept through a resync only while the game's layer 2
+/// plays one (0x3D–0x43): else a landing of the port's own would play again.
+fn take_landing(b: &mut Board, row: &Row) {
+    if row.layer2.is_some_and(|a| !(0x3D..=0x43).contains(&a)) {
+        b.landing_clip = None;
+    }
 }
 
 /// The game's state at a row, as far as the trace shows it, into the port's
