@@ -1715,8 +1715,10 @@ impl Tricks {
     /// first in the post-step (`air_touchdown`), so the body meets only what
     /// the board didn't land on.
     fn wall_crash(&self, board: &Board, events: &Events, into: f32, rand: &mut crate::rand::Rand) -> Option<u16> {
+        // `rider_hit_wall` judges by the drawn rider's matrix (without a
+        // pose, the frame turned by the air's rotation).
         let ([spin, flip], share) = if board.grounded { ([0.0; 2], 0.0) } else { (self.rotation.drawn(), self.rotation.share) };
-        let axes = Axes::drawn(board.heading, board.normal, spin, flip, share);
+        let axes = board.model_rot.map_or_else(|| Axes::drawn(board.heading, board.normal, spin, flip, share), Axes::model);
         let grabbing = match self.anim {
             Some(a) if a.kind == GrabKind::Uber => Grabbing::Uber,
             Some(_) => Grabbing::Grab,

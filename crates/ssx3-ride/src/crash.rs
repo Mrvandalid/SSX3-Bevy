@@ -412,8 +412,7 @@ impl Crash {
 
 /// The rider's axes as `air_touchdown` and the wall hit read them: side,
 /// forward and up. The wall hit (`rider_hit_wall`) reads the drawn rider's
-/// matrix (`Rider+0x160`–`+0x180`, the lean's tilt in it); the port gives it
-/// the frame turned by the air's rotation (`docs/deviations.md`).
+/// matrix (`Rider+0x160`–`+0x180`, the lean's tilt in it, [`Axes::model`]).
 #[derive(Clone, Copy, Debug)]
 pub struct Axes {
     pub side: Vec3,
@@ -440,6 +439,12 @@ impl Axes {
         let axis = (forward * share - side * (1.0 - share)).normalize_or(-side);
         let q = Quat::from_axis_angle(axis, flip);
         Axes { side: q * side, forward: q * forward, up: q * normal }
+    }
+
+    /// The drawn rider's matrix (`Rider+0x160`–`+0x180`,
+    /// [`crate::board::Board::model_rot`]).
+    pub fn model(q: Quat) -> Self {
+        Axes { side: q * Vec3::X, forward: q * Vec3::Y, up: q * Vec3::Z }
     }
 }
 
