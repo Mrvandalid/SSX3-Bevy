@@ -516,7 +516,13 @@ pub fn advance(bank: &afl::Bank, p: &mut Playing, dt: f32, lean: &Inputs) {
             p.clip = first;
         }
     }
-    p.time += dt;
+    // Summed as the EE sums it, a loop wrapped at its length
+    // (`anim_track_advance`), so a clip plays out on the game's step.
+    p.time = crate::fpu::add(p.time, dt);
+    let length = clip_length(bank, p.clip);
+    if p.looping && length > 0.0 && p.time >= length {
+        p.time = crate::fpu::add(p.time, -length);
+    }
 }
 
 /// A clip's frame at `time` seconds, looped or held at its end.
@@ -744,7 +750,7 @@ pub fn react(anim: &mut Anim, b: &Board, tricks: &mut Tricks, rand: &mut crate::
     let riding = b.grounded && b.rail.is_none() && b.crash.is_none() && b.gate.is_none() && b.reset.is_none() && b.stall.is_none() && b.wobble.is_none() && !charging;
     let calling = (riding || b.rail.is_some() && tricks.uber_grind.is_none()) && b.finish.is_none_or(|f| f.phase == 2);
     let flourish = c.current.blend.is_none() && c.current.driven.is_none() && matches!(c.current.clip, 70 | 71);
-    let landing = b.landing_clip.filter(|_| b.grounded).is_some_and(|clip| c.current.clip == clip && b.ground_time < landing_length(clip));
+    let landing = b.landing_clip.filter(|_| b.grounded).is_some_and(|clip| c.current.clip == clip && c.current.time < landing_length(clip));
     let busy = tricks.overlay.is_some() || b.fight.is_some() || c.reaction.is_some();
     let plain = riding && b.press == 0 && b.finish.is_none() && b.lean.anim.abs() < 0.75;
     if calling && !flourish && !landing && !busy
@@ -793,7 +799,12 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
             powder: matches!(b.surface, 2 | 3),
             surface_4: b.surface == 4,
             anim_lean: if b.stance() { -b.lean.anim } else { b.lean.anim },
-            landing: b.landing_clip.filter(|_| b.grounded).map(|c| (c, b.ground_time)),
+            // The landing's own time once it plays (it ends as its clip
+            // plays out), till then the time since the touchdown.
+            landing: b.landing_clip.filter(|_| b.grounded).map(|clip| {
+                let own = c.current.clip == clip && c.current.blend.is_none() && c.current.driven.is_none();
+                (clip, if own { c.current.time } else { b.ground_time })
+            }),
             flourish: b.flourish.map(|f| f.0),
         };
         // In the air the trick keeps the top layer's anim: a grab's
