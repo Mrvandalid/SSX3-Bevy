@@ -184,6 +184,8 @@ pub(crate) struct Under {
     pub surface: u16,
     /// Past the finish (`Rider+0x470` running): counts as recovered.
     pub finished: bool,
+    /// The root bone's rotation in the world as the last pose had it.
+    pub root: Option<Quat>,
 }
 
 /// A crash under way (`Board::crash`).
@@ -213,13 +215,17 @@ pub struct Crash {
     /// the crash anim's end in a category 0x17 one (0x168). Its flight
     /// isn't ported (deviations.md); the rider's crash goes on without it.
     pub board_lost: bool,
+    /// The crash anim's share played and the root bone's rotation in the
+    /// world, saved while short of 0.95 of it (`crash_phase_anim`), which
+    /// the tumble's spin is launched from.
+    pub saved: Option<(f32, Quat)>,
 }
 
 impl Crash {
     /// A crash starting with anim `anim` (`0x10EB30`).
     pub fn new(anim: u16) -> Self {
         let board_lost = clip(anim).is_some_and(|c| c.category == 0x16);
-        Crash { phase: Phase::Crash, anim, time: 0.0, rate: 1.0, fade: clip(anim).map_or(0.1, |c| c.blend), recover: 0.0, spin: 0.0, recovered: false, ended: false, impact: None, board_lost }
+        Crash { phase: Phase::Crash, anim, time: 0.0, rate: 1.0, fade: clip(anim).map_or(0.1, |c| c.blend), recover: 0.0, spin: 0.0, recovered: false, ended: false, impact: None, board_lost, saved: None }
     }
 
     /// The anim's record.
@@ -275,7 +281,7 @@ impl Crash {
     /// physics): the recover meter, the anim, and the phase. The touchdown's
     /// response may set the velocity `vel`.
     pub(crate) fn step(&mut self, press: bool, under: &Under, vel: &mut Vec3, dt: f32) -> Outcome {
-        let Under { airborne, speed, normal, surface, finished } = *under;
+        let Under { airborne, speed, normal, surface, finished, root } = *under;
         let ticks = dt * 60.0;
         if self.phase != Phase::GetUp {
             self.recover = (self.recover - RECOVER_DECAY * ticks).max(0.0);
@@ -290,14 +296,33 @@ impl Crash {
         let still = if self.board_lost { 0x199 } else { 0x19A };
         match self.phase {
             Phase::Crash => {
-                // The game takes the tumble's velocity and spin from the
-                // root bone's motion over the crash anim's last part; the
-                // port keeps the slide's velocity and starts the body turning
-                // at the speed it will settle to.
-                if self.ended {
+                // The tumble keeps the slide's velocity (`phys_tumble_launch`
+                // takes the rider's own) and turns at the root bone's turn
+                // over the crash anim's last part (`crash_phase_anim`: its
+                // rotation saved while short of 0.95 of the clip, then the
+                // spin 2 × vec((q − q_saved) ⊗ q*) × rate / the time between;
+                // its length is what the tumble reads).
+                if !self.ended {
+                    let phase = self.time / self.clip().length();
+                    if phase < 0.95 && let Some(q) = root {
+                        self.saved = Some((phase, q));
+                    }
+                } else {
                     // A category 0x17 crash (0x168) loses the board now.
                     self.board_lost |= self.category() == 0x17;
-                    self.spin = speed * 0.0125;
+                    self.spin = match (self.saved, root) {
+                        (Some((phase, was)), Some(q)) if phase < 1.0 => {
+                            // The game's rotations run on unbroken from its
+                            // pose; the port's come from a matrix each tick,
+                            // so the saved one is taken in the same half.
+                            let was = if q.dot(was) < 0.0 { -was } else { was };
+                            let d = q - was;
+                            let w = d * q.conjugate();
+                            let f = self.rate / ((1.0 - phase) * self.clip().length());
+                            Vec3::new(w.x, w.y, w.z).length() * 2.0 * f
+                        }
+                        _ => speed * 0.0125,
+                    };
                     let next = tumble(self.anim, airborne);
                     self.play(next);
                     self.phase = if airborne { Phase::Air } else { Phase::Ground };
@@ -606,7 +631,7 @@ mod tests {
 
     fn ground_step(c: &mut Crash, press: bool, speed: f32) -> Outcome {
         let mut v = Vec3::X * speed;
-        c.step(press, &Under { airborne: false, speed, normal: Vec3::Z, surface: 0, finished: false }, &mut v, 1.0 / 60.0)
+        c.step(press, &Under { airborne: false, speed, normal: Vec3::Z, surface: 0, finished: false, root: None }, &mut v, 1.0 / 60.0)
     }
 
     #[test]
