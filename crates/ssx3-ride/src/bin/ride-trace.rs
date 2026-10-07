@@ -487,6 +487,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             if p.apart && a.first.is_none() {
                 a.first = Some(format!("tick {}: {dp:.2} cm, {dv:.2} cm/s, mode game {} port {mode}, game state {}", row.tick, o.seen.mode, o.seen.state));
             }
+            // With OTHER=k, rider k at each row of the shown span.
+            if show.as_ref().is_some_and(|s| s.contains(&row.tick)) && std::env::var("OTHER").ok().and_then(|v| v.parse::<usize>().ok()) == Some(k + 1) {
+                let b = &race.racers[k + 1].board;
+                let port = if b.crash.is_some() { "crash" } else if b.rail.is_some() { "rail" } else if b.grounded { "ground" } else { "air" };
+                let (d, anim) = (b.pos - o.seen.pos, b.crash.map(|c| c.anim));
+                let drawn = ssx3_ride::crash::Axes::drawn(b.rail_model_heading(), b.up, b.drawn[0], b.drawn[1], b.drawn_share).up;
+                println!("    other {}: drawn up {drawn:.3} ({:.2}, {:.2}, share {:.2}) heading {:.3} game fwd {:.3}", k + 1, b.drawn[0], b.drawn[1], b.drawn_share, b.heading, o.seen.fwd);
+                println!("    other {}: {} game state {} mode {} | port {port} mode {mode} anim {anim:?} up {:.3} | off {dp:.1} cm ({:.1}, {:.1}, {:.1}), {dv:.1} cm/s{}", k + 1, row.tick, o.seen.state, o.seen.mode, b.up, d.x, d.y, d.z, if p.resynced { "; resynced" } else { "" });
+            }
             // Its AI's own fields and its glance timer against the game's.
             let racer = &race.racers[k + 1];
             if let (Some(g), ssx3_ride::race::Control::Ai(brain)) = (o.ai, &racer.control) {
