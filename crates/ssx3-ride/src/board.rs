@@ -414,6 +414,9 @@ pub struct Board {
     pub air_post: bool,
     /// Where the board was as the pose was made ([`Board::follow_pose`]).
     pub posed_at: Vec3,
+    /// The posed board bone's rotation in the world (`board_rootg`, X
+    /// along the board, Y its up), from the last pose.
+    pub board_rot: Option<Quat>,
     /// The landing predictor ([`Predictor`]).
     pub predictor: Predictor,
     /// The air state's spin adjustment is past 5° (`machine+0x258`; set by
@@ -853,6 +856,7 @@ impl Board {
             before_physics: (Vec3::X, Vec3::Z, Vec3::ZERO, None),
             air_post: false,
             posed_at: Vec3::ZERO,
+            board_rot: None,
             predictor: Predictor::default(),
             air_spinning: false,
             grabbing: false,
@@ -2516,6 +2520,11 @@ impl Board {
     /// up, Z = X × Y across it. In the air the frame is turned by the drawn
     /// spin and flip.
     fn board_axes(&self) -> (Vec3, Vec3, Vec3) {
+        // The posed board bone's axes, as `rail_find` and the catch read
+        // them (`Rider+0x8A0`); without a pose, the board's frame.
+        if let Some(q) = self.board_rot.filter(|_| self.bone_at.is_some()) {
+            return (q * Vec3::X, q * Vec3::Y, q * Vec3::Z);
+        }
         let (spin, flip, share) = if self.grounded { (0.0, 0.0, 0.0) } else { (self.drawn[0], self.drawn[1], self.drawn_share) };
         let axes = crate::crash::Axes::drawn(self.heading, self.normal, spin, flip, share);
         let mut x = if self.stance() { -axes.forward } else { axes.forward };
@@ -2536,7 +2545,7 @@ impl Board {
         let r = 50.0 * c + 30.0 * (1.0 - c);
         let half = 170.0 * c + if self.press != 0 { 50.0 } else { 100.0 } * (1.0 - c) - r;
         let (x, _, _) = self.board_axes();
-        let p = self.pos;
+        let p = self.board_place();
         let along = (hit.point - p).dot(x).clamp(-half, half);
         if (p + x * along).distance(hit.point) <= r {
             return true;
@@ -2558,13 +2567,20 @@ impl Board {
         if self.rail_block || self.crash.is_some() {
             return None;
         }
-        let hit = world.rails.nearest(self.pos, 300.0)?;
+        let at = self.board_place();
+        let hit = world.rails.nearest(at, 300.0)?;
         let speed = self.vel.length();
-        if speed > 0.001 && (hit.point - self.pos).dot(self.vel) < -0.2 * speed {
+        if speed > 0.001 && (hit.point - at).dot(self.vel) < -0.2 * speed {
             return None;
         }
         let tan = world.rails.rails[hit.rail].tangent(hit.s);
         self.in_reach(world, &hit, tan).then_some((hit, tan))
+    }
+
+    /// The posed board bone's place (`Rider+0x8A0`, which `rail_find`
+    /// searches from), the board's position without a pose.
+    fn board_place(&self) -> Vec3 {
+        self.bone_at.map_or(self.pos, |(at, _)| at)
     }
 
     /// A rail it can't catch is a post (`rider_rail_obstacle`, `0x106F78`;
@@ -2712,7 +2728,8 @@ impl Board {
         let reach = if self.press != 0 && !std::mem::take(&mut self.press_entered) { 0.5 } else { 1.0 };
         self.aim_balance(input.stick().clamp(-reach, reach));
         let mut on = false;
-        if let Some(hit) = world.rails.nearest(self.pos, 300.0) {
+        // The nearest rail point within 300 cm of the board bone.
+        if let Some(hit) = world.rails.nearest(self.board_place(), 300.0) {
             let speed = self.vel.length();
             let q = if speed >= 555.55554 { speed * 0.00090000004 } else { 0.5 };
             if g.time < 0.6 {
