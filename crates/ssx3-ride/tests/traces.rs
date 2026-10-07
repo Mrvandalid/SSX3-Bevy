@@ -18,8 +18,9 @@ use ssx3_ride::replay::{self, Options};
 
 /// The traces (Snow Jam, location 8), each with the model sizes it doesn't
 /// hold (`--size`). Trace 7 (from the gate, with grinding, crashes, a
-/// reset and riding switch) holds everything the replay takes.
-const TRACES: [(&str, &[(usize, f32)]); 3] = [("snowjam-zoe-5.csv", &[(2, 1.0)]), ("snowjam-zoe-6.csv", &[(2, 1.0)]), ("snowjam-zoe-7.csv", &[])];
+/// reset and riding switch) holds what the replay took then; trace 8
+/// adds the trick level and its timer, and an Uber grind.
+const TRACES: [(&str, &[(usize, f32)]); 4] = [("snowjam-zoe-5.csv", &[(2, 1.0)]), ("snowjam-zoe-6.csv", &[(2, 1.0)]), ("snowjam-zoe-7.csv", &[]), ("snowjam-zoe-8.csv", &[])];
 
 #[test]
 fn reference_traces_keep_their_score() {
