@@ -50,7 +50,7 @@ Its object (machine + 0xB0): `+0x00` the rail direction, `+0x10` the tilt, `+0x1
 4. **The tilt**: the offset share s = o/70 (stance 3, 4) or o/30, within ±1, kept at `+0x18`; the tilt aims at s × 30° (or 20°), negated upside down, at up to 300 rad/s (at once); the yaw is held within ±40° (or ±20°). The rail's up (`rail_up`, `0x13BD80`): the world up made square to d (flipped to the rider's side), or on a rail steeper than 0.92 one from the rider's up; it becomes the ground normal `+0x370`. The rider turns (`air_orient`, at a fraction 15·w + (1 − w) with w = (forward target · forward)/2 + 1/2, uncapped) toward that up tilted about d by the tilt, and a forward along d turned by the yaw.
 5. Out of reach: a pop of 277.8 cm/s away from the rail (the board bone less the rail point; along d when that lies mostly along it, or when moving toward the rail, square to the velocity).
 
-**The post-step** (`0x13BFA8`): off the rail, the balance aims at 0 (1/30 a tick) and `rider_ollie(−1)`: no kick but 0.163 cm/s along the up, the jump's start (`trick_takeoff_end`); the body's collisions (`0x13C140`); then still in mode 4, mode 1 (the air). The speed is held to the cap.
+**The post-step** (`0x13BFA8`): off the rail, the balance aims at 0 (1/30 a tick) and `rider_ollie(−1)`: no kick but 0.163 cm/s along the up, the jump's start (`trick_takeoff_end`); the body's collisions (`0x13C140`); then still in mode 4, mode 1 (the air), whose entry starts the landing's search (`air_enter`; the port's leave and its jump off a rail, `Board::predict`). The speed is held to the cap.
 
 **On the rail, the ollie** (`rider_ollie` in mode 4): the kick (crouch² × the speed factor, 361.2–708.4 cm/s) along the rider's up.
 

@@ -2856,6 +2856,8 @@ impl Board {
             self.balance.aim(0.0, 1.0 / 30.0);
             self.rider_ollie(-1.0);
             self.leave_rail();
+            // Mode 1's entry (`air_enter`) starts the landing's search.
+            self.predict();
             ev.launched = true;
             return ev;
         }
@@ -2876,6 +2878,7 @@ impl Board {
             let crouch = if self.press != 0 { 1.0 } else { self.crouch.value };
             self.rider_ollie(crouch);
             self.leave_rail();
+            self.predict();
             ev.jumped = true;
         }
         ev
