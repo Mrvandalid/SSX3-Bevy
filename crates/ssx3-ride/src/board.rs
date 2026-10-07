@@ -427,6 +427,9 @@ pub struct Board {
     /// The air state's spin adjustment is past 5° (`machine+0x258`; set by
     /// `Tricks`): the turn toward the landing leaves the forward alone.
     pub air_spinning: bool,
+    /// The flight left a stall's arc (`air_enter`'s `+0x00`, the old mode 5):
+    /// the turn toward the landing turns the forward too.
+    pub from_arc: bool,
     /// A stall on a spot (state 0xB, [`crate::stall`]).
     pub stall: Option<crate::stall::Stall>,
     /// A grab's anim plays (categories 0x12–0x14; set by `Tricks`): no
@@ -865,6 +868,7 @@ impl Board {
             ik_weight: 1.0,
             predictor: Predictor::default(),
             air_spinning: false,
+            from_arc: false,
             grabbing: false,
             line_dir: None,
             bone: None,
@@ -922,45 +926,69 @@ impl Board {
         (self.landing, self.predicted) = if p.status == 1 { (Some(p.time), Some((p.normal, p.dir, p.surface))) } else { (None, None) };
     }
 
-    /// Turning toward the landing (`ride_air_step` step 4, `air_orient`,
-    /// `0x121AA0`): with a landing predicted, the rider's up turns onto the
-    /// landing's normal by the shortest rotation, then its forward about the
-    /// up onto the landing's direction (or its reverse, whichever is
-    /// nearer), each at the rate that arrives at the landing (the angle /
-    /// the time left), at most 6.63 rad/s; spinning (the adjustment past
-    /// 5°) only the up. Only toward a landing whose patch flags have bit 3
-    /// (an instance's count as all set; the surface record's float 17, a
-    /// reset surface, is never set in a race).
+    /// Turning toward the landing (`ride_air_step` step 4): with a landing
+    /// predicted on a patch whose flags have bit 3, not on surface 0x12 nor
+    /// an instance (flags 0xFFFF; the surface record's float 17, a reset
+    /// surface, is never set in a race), [`Board::air_orient`] at most
+    /// 1.396 rad/s. Only the up turns, unless the landing is steep (its
+    /// normal's z under 0.3) or the flight left a stall's arc, and never
+    /// while spinning (the adjustment past 5°); then the forward also turns
+    /// onto the landing's direction (or its reverse, whichever is nearer).
     fn orient_to_landing(&mut self, dt: f32) {
-        const CAP: f32 = 6.632_251_7;
-        let (Some(_), Some((n, d, _))) = (self.landing, self.predicted) else { return };
-        if self.predictor.flags & 8 == 0 {
+        let p = &self.predictor;
+        if !matches!(p.status, 1 | 3) || p.surface == 0x12 || p.flags == 0xFFFF || p.flags & 8 == 0 {
             return;
         }
+        let (n, d) = (p.normal, p.dir);
+        let dir = (!self.air_spinning && (n.z < 0.3 || self.from_arc)).then(|| if d.dot(self.heading) < 0.0 { -d } else { d });
+        self.air_orient(n, dir, self.landing_fraction(), 1.396_263_6, dt);
+    }
+
+    /// The tumble's turn toward the landing (`phys_tumble_air`, `0x137750`):
+    /// [`Board::air_orient`] onto its normal and direction, at most 6.63
+    /// rad/s, whatever the surface.
+    fn tumble_orient(&mut self, dt: f32) {
+        let p = &self.predictor;
+        if !matches!(p.status, 1 | 3) {
+            return;
+        }
+        let (n, d) = (p.normal, p.dir);
+        self.air_orient(n, Some(d), self.landing_fraction(), 6.632_251_7, dt);
+    }
+
+    /// The share of the turn left a second: 1 / the time to the landing, 60
+    /// once less than a tick is left (or it's past).
+    fn landing_fraction(&self) -> f32 {
         let left = self.predictor.time_left();
-        if left <= 0.0 {
+        if left >= 1.0 / 60.0 { 1.0 / left } else { 60.0 }
+    }
+
+    /// `air_orient` (`0x121AA0`): the frame's target is the shortest
+    /// rotation that brings its up onto `n`, then, given a direction, the
+    /// turn about `n` that brings its forward onto it; the frame turns
+    /// toward that target, as one rotation, by min(`cap`, `f` × its angle)
+    /// × `dt`.
+    fn air_orient(&mut self, n: Vec3, dir: Option<Vec3>, f: f32, cap: f32, dt: f32) {
+        let frame = |fwd: Vec3, up: Vec3| {
+            let fwd = (fwd - up * fwd.dot(up)).normalize_or(up.any_orthonormal_vector());
+            Quat::from_mat3(&glam::Mat3::from_cols(fwd.cross(up), fwd, up))
+        };
+        let now = frame(self.heading, self.normal);
+        let mut target = Quat::from_rotation_arc(self.normal, n) * now;
+        if let Some(d) = dir {
+            let fwd = target * Vec3::Y;
+            let (fp, dp) = (fwd - n * fwd.dot(n), d - n * d.dot(n));
+            if fp.length() > 1e-6 && dp.length() > 1e-6 {
+                target = Quat::from_axis_angle(n, fp.cross(dp).dot(n).atan2(fp.dot(dp))) * target;
+            }
+        }
+        let (axis, angle) = (target * now.inverse()).to_axis_angle();
+        let (axis, angle) = if angle > PI { (-axis, TAU - angle) } else { (axis, angle) };
+        if angle < 1e-5 {
             return;
         }
-        let up = self.normal;
-        let angle = up.angle_between(n);
-        let axis = up.cross(n).normalize_or_zero();
-        if angle > 1e-5 && axis != Vec3::ZERO {
-            let q = Quat::from_axis_angle(axis, ((angle / left).min(CAP) * dt).min(angle));
-            (self.normal, self.heading) = ((q * up).normalize(), (q * self.heading).normalize());
-        }
-        if self.air_spinning {
-            return;
-        }
-        let up = self.normal;
-        let (f, d) = (self.heading - up * self.heading.dot(up), d - up * d.dot(up));
-        if f.length() < 1e-3 || d.length() < 1e-3 {
-            return;
-        }
-        let f = f.normalize();
-        let d = if d.dot(f) < 0.0 { -d.normalize() } else { d.normalize() };
-        let a = f.cross(d).dot(up).atan2(f.dot(d));
-        let step = ((a.abs() / left).min(CAP) * dt).min(a.abs());
-        self.heading = (Quat::from_axis_angle(up, step * a.signum()) * self.heading).normalize();
+        let q = Quat::from_axis_angle(axis, (f * angle).min(cap) * dt);
+        (self.normal, self.heading) = ((q * self.normal).normalize(), (q * self.heading).normalize());
     }
 
     /// `rider_wall_turn_check` (`0x114DB8`): with a landing predicted, the
@@ -1309,6 +1337,11 @@ impl Board {
     /// button) is the recover button while down.
     pub fn step_physics(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
         self.before_physics = (self.heading, self.normal, self.vel, self.predicted);
+        // A flight off a stall's arc ends with the air (a touchdown, a
+        // rail, a crash, a reset).
+        if self.grounded || self.rail.is_some() || self.crash.is_some() || self.reset.is_some() {
+            self.from_arc = false;
+        }
         // The checks before the physics (`rider_tick_checks`, `0x1210B0`):
         // the last wall's normal, the wall count and the object count fade;
         // past 4.5 walls, back to the path (kind 2, as a crash lying still).
@@ -1645,7 +1678,7 @@ impl Board {
             self.vel += Vec3::new(-self.vel.x * t.air_drag, -self.vel.y * t.air_drag, -g) * dt;
             self.predictor.step(dt, world, t, start, moved);
             self.sync_prediction();
-            self.orient_to_landing(dt);
+            self.tumble_orient(dt);
             self.pos = start + moved * dt;
             let before = self.vel;
             if self.tumble_air_post(world, t) {
