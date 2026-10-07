@@ -26,6 +26,10 @@ pub struct Glyph {
 pub struct Font {
     /// The byte at 0x13; most likely the line height (not yet checked against glyph sizes).
     pub line_height: u8,
+    /// The bytes at 0x10 and 0x11: an offset (x, y) the game adds, times the
+    /// scale, to where a string is drawn (the font's `+0x18`, set by the
+    /// loader `0x3912D8`, read by `0x391800`). 0 in the retail fonts.
+    pub origin: [i8; 2],
     pub glyphs: Vec<Glyph>,
     /// `(left, right, adjustment)` kerning pairs, when the font has them.
     pub kerning: Vec<(u16, u16, i8)>,
@@ -42,7 +46,9 @@ pub fn parse(data: &[u8]) -> Result<Font> {
     }
     r.seek(0x0A)?;
     let count = r.u16_le()? as usize;
-    r.seek(0x13)?;
+    r.seek(0x10)?;
+    let origin = [r.u8()? as i8, r.u8()? as i8];
+    r.u8()?;
     let line_height = r.u8()?;
     let glyph_table = r.u32_le()? as usize;
     let kerning_table = r.u32_le()? as usize;
@@ -87,7 +93,7 @@ pub fn parse(data: &[u8]) -> Result<Font> {
     r.seek(atlas + 16)?;
     let packed = r.bytes((w * h).div_ceil(2))?;
     let coverage = (0..w * h).map(|i| ((packed[i / 2] >> (4 * (i % 2))) & 0x0F) * 17).collect();
-    Ok(Font { line_height, glyphs, kerning, atlas_width: w as u32, atlas_height: h as u32, coverage })
+    Ok(Font { line_height, origin, glyphs, kerning, atlas_width: w as u32, atlas_height: h as u32, coverage })
 }
 
 #[cfg(test)]
@@ -97,7 +103,8 @@ mod tests {
     #[test]
     fn parses_synthetic_font() {
         let mut d = b"FNTS".to_vec();
-        d.resize(0x13, 0);
+        d.resize(0x10, 0);
+        d.extend_from_slice(&[0xFE, 3, 0]); // origin (-2, 3)
         d.push(12); // line height
         d.extend_from_slice(&0x20u32.to_le_bytes()); // glyph table
         d.extend_from_slice(&0u32.to_le_bytes()); // no kerning
@@ -111,6 +118,7 @@ mod tests {
         d.push(0xF0); // pixel 0 = 0, pixel 1 = 15
         let f = parse(&d).unwrap();
         assert_eq!(f.line_height, 12);
+        assert_eq!(f.origin, [-2, 3]);
         assert_eq!(f.glyphs, [Glyph { code: 65, x: 0, y: 0, width: 2, height: 1, advance: 3, left: -1, top: 1 }]);
         assert_eq!(f.coverage, [0, 255]);
     }

@@ -28,7 +28,7 @@ Survey done 2026-10-04 against the retail disc. The full file list is [retail-li
 | Rewards `RWRDPS2.DAT` | `BE/` | **Ours** ([rewards.md](rewards.md)): nine sections of trophies, medals, collectables, characters and outfits, from the back end's loader | none known |
 | Stream index `bam.sdb` | `WORLDS/BAM.BIG` | **Ours** ([sdb.md](sdb.md)): 49 locations, a kd-tree of 183 nodes, 159 pages of `bam.ssb` chunk groups; from the streaming code, checked to the file's length | none known |
 | NIS scripts `scmaster.dat`, `scfilter*.dat`, `.isb` | `SCRIPTS/SCDAT.BIG` | **Ours**, partly ([nis.md](nis.md)): the script list and counters, the choice tables per situation, the script header | none known |
-| UI `.lui` | `UI/` | **Read from the code** ([lui.md](lui.md)); community-documented too | SSX-Library `SSX3/LUIHandler.cs`; also [SSXModding/threeui](https://github.com/SSXModding/threeui). Phase 5 (the HUD doesn't use it: `docs/code/ui.md`) |
+| UI `.lui` | `UI/` | **Read from the code** ([lui.md](lui.md)); **ours** for the header, textures and fonts; community-documented too | SSX-Library `SSX3/LUIHandler.cs`; also [SSXModding/threeui](https://github.com/SSXModding/threeui). The HUD takes only its textures; its layout is in the executable (`ssx3_formats::hud_layout`, `docs/code/ui.md`) |
 | Music config `MUSIC.INF` | `CONFIG/` | Plain text (also SSX-Library `MusicINFHandler.cs`) | |
 | `SCDAT.BIG` scripts | `SCRIPTS/` | Unknown | 187 nested `BIGF`s plus `scmaster.dat`. Phase 5 |
 | `.adb` / `.adl` | `CONFIG/WATRIG.*` | **Read from the code** ([worldpainter.md](../code/worldpainter.md)): the world triggers' infos (the falloff curves and sounds the kind-13 blocks refer to) | 3.4 KB, big-endian binary, floats |

@@ -18,6 +18,7 @@ Parser: `ssx3_formats::sfn`. **Our own reading of the bytes; no community source
 | 0x0A | u16 | glyph count |
 | 0x0C | u16 | unknown, always 9 |
 | 0x0E | u16 | 1 if the font has kerning, else 0 (inferred) |
+| 0x10, 0x11 | i8 × 2 | an offset (x, y) the game adds, times the text's scale, to where a string is drawn (the loader `0x3912D8` keeps it at the font's `+0x18`; the draw `0x391800`); 0 in every retail font |
 | 0x13 | u8 | line height (inferred, not yet checked against glyph sizes: 18, 25 or 34) |
 | 0x14 | u32 | glyph table offset (0x20, or 0x80 when extra header data is present) |
 | 0x18 | u32 | kerning table offset, 0 if none |
@@ -32,6 +33,10 @@ u16 character code, u8 width, u8 height, u16 x, u16 y (position in the atlas), u
 ## Kerning table
 
 u32 pair count, then 4-byte pairs: u8 left char, u8 0, i8 adjustment, u8 right char (e.g. `A`, −2, `T`).
+
+## How the game uses the glyphs
+
+From the loader (`0x3912D8`) and the drawing and measuring code (`0x391800`, `0x378348`, `0x391B00`; [docs/code/ui.md](../code/ui.md), *Fonts*): a string is bytes; codes from the first glyph's up the run of consecutive codes after it are found by index, codes above by a binary search of the rest, codes below have no glyph (nothing drawn, no advance); a code above the run that isn't there takes the glyph of code 0xAC when the font has one, else nothing. Code 0xA0 takes the space's metrics. Each glyph is drawn at the pen plus (left, top) × the scale, its rectangle × the scale, and the pen moves on by the advance × the scale. **Kerning is never applied.** The atlas is uploaded with a palette of grey 0x80 (the GS's 1.0) and alpha i × 128 / 15 for coverage i.
 
 ## Atlas
 
