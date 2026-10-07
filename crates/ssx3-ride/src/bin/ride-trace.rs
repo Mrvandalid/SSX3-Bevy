@@ -100,6 +100,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // The drawn rider's matrix against the game's, by state: the summed
     // angles (degrees) of the up and the forward, and the rows.
     let mut matrix: std::collections::BTreeMap<u32, (f32, f32, usize)> = std::collections::BTreeMap::new();
+    // The body's spheres against the game's sphere tree, by state: each
+    // sphere's summed distance (cm, from each rider's place) and the rows.
+    let mut spheres: std::collections::BTreeMap<u32, ([f32; 10], usize)> = std::collections::BTreeMap::new();
     for _ in 0..ticks {
         match replay.advance(&mut race, &mut world) {
             Ok(true) => {}
@@ -193,6 +196,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let angle = |a: glam::Vec3, b: glam::Vec3| a.dot(b).clamp(-1.0, 1.0).acos().to_degrees();
             let m = matrix.entry(row.state).or_default();
             (m.0, m.1, m.2) = (m.0 + angle(up, q * glam::Vec3::Z), m.1 + angle(fwd, q * glam::Vec3::Y), m.2 + 1);
+        }
+        if let Some(body) = race.racers[0].board.body.filter(|_| row.tree.len() == 10) {
+            let s = spheres.entry(row.state).or_insert(([0.0; 10], 0));
+            for k in 0..10 {
+                s.0[k] += (row.tree[k] - row.pos).distance(body[k]);
+            }
+            s.1 += 1;
         }
         let (dp, dv, mode) = (c.player.dp, c.player.dv, c.player.mode);
         if dp > worst.0 {
@@ -327,6 +337,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         println!("the drawn rider's matrix against the game's (`+0x160`–`+0x180`; mean degrees), by the game's state:");
         for (state, (up, fwd, rows)) in &matrix {
             println!("  state {state:>2}, {rows:>5} rows: up {:.1}, forward {:.1}", up / *rows as f32, fwd / *rows as f32);
+        }
+    }
+    if !spheres.is_empty() {
+        println!("the body's spheres against the game's sphere tree (mean cm from the rider's place: lower spine, head, arms, legs), by the game's state:");
+        for (state, (sums, rows)) in &spheres {
+            let means: Vec<String> = sums.iter().map(|s| format!("{:.1}", s / *rows as f32)).collect();
+            println!("  state {state:>2}, {rows:>5} rows: {}", means.join(" "));
         }
     }
     print!("partings by kind (`replay::Score`):

@@ -205,6 +205,9 @@ pub struct Row {
     /// The drawn rider's matrix's side and forward (`+0x160`, `+0x170`;
     /// `drawn` its up), when the trace has them.
     pub model: Option<(Vec3, Vec3)>,
+    /// The game's sphere tree's spheres in the world (`RiderSphereTree`,
+    /// in [`crate::pose::SPHERES`]' order), when the trace has them.
+    pub tree: Vec<Vec3>,
     /// The predicted landing's point and normal (the predictor's `+0x00`,
     /// `+0x20`): where the game's own query met the world.
     pub pred_hit: Option<(Vec3, Vec3)>,
@@ -392,6 +395,7 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
             align: num("align0").ok(),
             drawn: v3("drawn").ok(),
             model: v3("model_side").and_then(|s| Ok((s, v3("model_fwd")?))).ok(),
+            tree: (0..10).map_while(|k| v3(&format!("tree{k}_")).ok()).collect(),
             pred_hit: v3("pred_point").ok().zip(v3("pred_normal").ok()),
             bones: bones
                 .iter()
