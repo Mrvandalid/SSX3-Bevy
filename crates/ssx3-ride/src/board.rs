@@ -502,6 +502,9 @@ pub struct Board {
     pub before_physics: (Vec3, Vec3, Vec3, Option<(Vec3, Vec3, u16)>),
     /// The air's post-step is due ([`Board::air_post_step`]).
     pub air_post: bool,
+    /// The tumble's post-step is due, with the step's time
+    /// ([`Board::air_post_step`]).
+    pub tumble_post: Option<f32>,
     /// Where the board was as the pose was made ([`Board::follow_pose`]).
     pub posed_at: Vec3,
     /// The posed board bone's rotation in the world (`board_rootg`, X
@@ -980,6 +983,7 @@ impl Board {
             predicted: None,
             before_physics: (Vec3::X, Vec3::Z, Vec3::ZERO, None),
             air_post: false,
+            tumble_post: None,
             posed_at: Vec3::ZERO,
             board_rot: None,
             model_rot: None,
@@ -1520,6 +1524,9 @@ impl Board {
     /// (`air_body_collide`, the air's response even when just down), and
     /// on a rail's reach the catch.
     pub fn air_post_step(&mut self, world: &CollisionWorld, t: &Tuning, dt: f32, ev: &mut Events) {
+        if let Some(dt) = self.tumble_post.take() {
+            self.tumble_post_step(world, t, dt);
+        }
         if !std::mem::take(&mut self.air_post) {
             return;
         }
@@ -1879,7 +1886,6 @@ impl Board {
                     }
                 }
             }
-            self.tumble_ground_post(world, t);
             // Off the ground, the flight predicted.
             if !self.grounded {
                 self.predict();
@@ -1898,9 +1904,25 @@ impl Board {
             self.sync_prediction();
             self.tumble_orient(dt);
             self.pos = start + moved * dt;
+        }
+        // The body against the world comes in the post-step, after the
+        // tick's pose (`tumble_post`).
+        self.tumble_post = Some(dt);
+        ev
+    }
+
+    /// `tumble_post` (`0x136EE0`), after the tick's pose: the body against
+    /// the world on the ground (`tumble_ground_post`) or in the air
+    /// (`tumble_air_post`, an impact for the crash state when it lands).
+    fn tumble_post_step(&mut self, world: &CollisionWorld, t: &Tuning, dt: f32) {
+        if self.grounded {
+            self.tumble_ground_post(world, t);
+        } else {
             let before = self.vel;
-            if self.tumble_air_post(world, t) {
-                crash.impact = Some(before);
+            if self.tumble_air_post(world, t)
+                && let Some(c) = &mut self.crash
+            {
+                c.impact = Some(before);
             }
         }
         if self.grounded {
@@ -1910,7 +1932,6 @@ impl Board {
             self.air_time = crate::fpu::add(self.air_time, dt);
             self.ground_time = 0.0;
         }
-        ev
     }
 
     pub(crate) fn ride_step(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
