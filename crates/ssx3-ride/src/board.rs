@@ -2778,7 +2778,8 @@ impl Board {
                 g.dir = d;
                 let up = self.normal;
                 let side = self.heading.cross(up).normalize_or(d.cross(up));
-                let off = hit.point - self.pos;
+                // The offsets from the posed board bone, as the search's.
+                let off = hit.point - self.board_place();
                 let o = side.dot(off);
                 // Drawn up to the rail along the rider's up, at most 1,000 cm/s.
                 self.pos += up * up.dot(off).clamp(-1000.0 * dt, 1000.0 * dt);
@@ -2834,7 +2835,7 @@ impl Board {
                 self.orient(tilted, aim, (w * 15.0 + (1.0 - w)) * dt);
             } else {
                 // Out of reach: a pop of 277.8 cm/s away from the rail.
-                let off = self.pos - hit.point;
+                let off = self.board_place() - hit.point;
                 let mut n = if off.length() >= 0.001 && (off / off.length()).dot(tan).abs() <= 0.5 { off / off.length() } else { tan };
                 let into = self.vel.dot(n);
                 if into < 0.0 {
