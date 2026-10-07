@@ -41,8 +41,19 @@ impl Image {
     }
 }
 
-/// Decodes every image in an `SHPS` file.
+/// Decodes every image in an `SHPS` file for display: alpha scaled from the
+/// GS's 0–0x80 to 0–255 ([`scale_alpha`]).
 pub fn decode(data: &[u8]) -> Result<Vec<Image>> {
+    decode_as(data, false)
+}
+
+/// Decodes every image in an `SHPS` file with its values as the GS reads
+/// them: alpha as stored, 0x80 meaning 1.0.
+pub fn decode_raw(data: &[u8]) -> Result<Vec<Image>> {
+    decode_as(data, true)
+}
+
+fn decode_as(data: &[u8], raw: bool) -> Result<Vec<Image>> {
     let mut r = Reader::new(data, FORMAT);
     if &r.array::<4>()? != b"SHPS" {
         return Err(bad(FORMAT, "missing SHPS magic"));
@@ -59,7 +70,7 @@ pub fn decode(data: &[u8]) -> Result<Vec<Image>> {
         dir.push((name, r.u32_le()? as usize));
     }
     dir.into_iter()
-        .map(|(name, offset)| decode_image(data, offset, name).map_err(|e| bad(FORMAT, format!("image at {offset:#x}: {e}"))))
+        .map(|(name, offset)| decode_image(data, offset, name, raw).map_err(|e| bad(FORMAT, format!("image at {offset:#x}: {e}"))))
         .collect()
 }
 
@@ -97,7 +108,7 @@ fn blocks(data: &[u8], mut pos: usize) -> Result<Vec<Block<'_>>> {
     }
 }
 
-fn decode_image(data: &[u8], offset: usize, short_name: String) -> Result<Image> {
+fn decode_image(data: &[u8], offset: usize, short_name: String, raw: bool) -> Result<Image> {
     let chain = blocks(data, offset)?;
     let pixels = &chain[0];
     let (w, h) = (usize::from(pixels.width), usize::from(pixels.height));
@@ -113,7 +124,7 @@ fn decode_image(data: &[u8], offset: usize, short_name: String) -> Result<Image>
             .iter()
             .find(|b| b.kind == block::PALETTE)
             .ok_or_else(|| bad(FORMAT, "indexed image without a palette"))?;
-        Ok(read_palette(p))
+        Ok(read_palette(p, raw))
     };
     let rgba: Vec<u8> = match pixels.kind {
         block::INDEXED4 => {
@@ -136,7 +147,9 @@ fn decode_image(data: &[u8], offset: usize, short_name: String) -> Result<Image>
         block::RGBA32 => {
             let src = take(pixels.body, n * 4)?;
             let mut out = src.to_vec();
-            scale_alpha(&mut out);
+            if !raw {
+                scale_alpha(&mut out);
+            }
             out
         }
         other => return Err(bad(FORMAT, format!("unsupported pixel format {other:#04x}"))),
@@ -150,7 +163,7 @@ fn take(src: &[u8], n: usize) -> Result<&[u8]> {
 
 /// Reads up to 256 RGBA entries; with the swizzle flag they are stored in the
 /// GS's CSM1 order, which swaps entries 8–15 and 16–23 of every 32.
-fn read_palette(p: &Block) -> [[u8; 4]; 256] {
+fn read_palette(p: &Block, raw: bool) -> [[u8; 4]; 256] {
     let count = (usize::from(p.width) * usize::from(p.height.max(1))).min(256).min(p.body.len() / 4);
     let mut stored = [[0u8; 4]; 256];
     for (i, c) in p.body.chunks_exact(4).take(count).enumerate() {
@@ -163,6 +176,9 @@ fn read_palette(p: &Block) -> [[u8; 4]; 256] {
     }
     // About a fifth of the character textures have every palette alpha at 0–2.
     // They are opaque in game (suits, boots), so the alpha can't be opacity there.
+    if raw {
+        return pal;
+    }
     if pal.iter().all(|c| c[3] <= 2) {
         pal.iter_mut().for_each(|c| c[3] = 255);
     } else {

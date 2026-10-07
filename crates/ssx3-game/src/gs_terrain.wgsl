@@ -29,7 +29,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let clamped = clamp(in.uv, half, 1.0 - half);
     let uv = select(in.uv, clamped, params.clamp.xy != vec2<u32>(0u));
     let t = round(textureSample(base_texture, base_sampler, uv) * 255.0);
-    let l = round(textureSample(lightmap, lightmap_sampler, in.uv_b) * 255.0);
+    // CLAMP_2: the lightmap is clamped both ways.
+    let lm_half = 0.5 / vec2<f32>(textureDimensions(lightmap));
+    let l = round(textureSample(lightmap, lightmap_sampler, clamp(in.uv_b, lm_half, 1.0 - lm_half)) * 255.0);
     // Pass 1: MODULATE by 0x80 (t * 0x80 >> 7 = t), written as is.
     // Pass 2: ((Cd - Cs) * As >> 7), clamped to 0..255 (COLCLAMP 1).
     let c = clamp(floor((t.rgb - l.rgb) * l.a / 128.0), vec3<f32>(0.0), vec3<f32>(255.0));

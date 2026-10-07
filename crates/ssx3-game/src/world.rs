@@ -47,12 +47,14 @@ struct Lines {
     show: [bool; 3],
 }
 
+#[allow(clippy::too_many_arguments)]
 fn load(
     mut commands: Commands,
     args: Res<Args>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut terrain_materials: ResMut<Assets<crate::gs::TerrainMaterial>>,
+    mut model_materials: ResMut<Assets<crate::gs::ModelMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut bindposes: ResMut<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
 ) {
@@ -90,14 +92,14 @@ fn load(
             commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(material)));
         }
     } else {
-        vertices = spawn_terrain(&w, args.subdiv, &mut commands, &mut meshes, &mut terrain_materials, &mut images);
+        vertices = spawn_terrain(&w, args.subdiv, &mut commands, &mut meshes, &mut terrain_materials, &mut images, &mut textures);
     }
 
     if !args.no_models {
         let ssb = std::path::Path::new(&args.world);
         let read = |ext: &str| std::fs::read(ssb.with_extension(ext)).ok();
         let _names = read("psm").zip(read("phm")).and_then(|(psm, phm)| Names::parse(&psm, &phm).ok());
-        let bounds = spawn_models(&w, &mut commands, &mut meshes, &mut materials, &mut images, &mut textures, lit, args.ride.is_some());
+        let bounds = spawn_models(&w, &mut commands, &mut meshes, &mut model_materials, &mut images, &mut textures, args.ride.is_some());
         commands.insert_resource(bounds);
     }
 
@@ -210,34 +212,29 @@ fn load(
     }
 }
 
-/// Decoded world textures as Bevy images, each made once.
+/// World textures and lightmaps as Bevy images with the GS's raw values
+/// ([`crate::gs::raw_image`]), each made once.
 #[derive(Default)]
 struct TextureCache {
-    images: std::collections::HashMap<i16, Option<Handle<Image>>>,
+    images: std::collections::HashMap<(bool, i16), Option<Handle<Image>>>,
 }
 
 impl TextureCache {
-    /// The image and how to blend it on a model, from the material's flags
-    /// ([`world::model::material_flag`]): blended, alpha-tested or opaque.
-    fn get_for_material(&mut self, id: i16, flags: u16, w: &world::World, images: &mut Assets<Image>) -> Option<(Handle<Image>, AlphaMode)> {
-        use world::model::material_flag::{ALPHA_BLEND, ALPHA_TEST};
-        let handle = self.image(id, w, images)?;
-        let mode = if flags & ALPHA_BLEND != 0 {
-            AlphaMode::Blend
-        } else if flags & ALPHA_TEST != 0 {
-            AlphaMode::Mask(0.5)
-        } else {
-            AlphaMode::Opaque
-        };
-        Some((handle, mode))
+    fn image(&mut self, id: i16, w: &world::World, images: &mut Assets<Image>) -> Option<Handle<Image>> {
+        self.get(false, id, w, images)
     }
 
-    fn image(&mut self, id: i16, w: &world::World, images: &mut Assets<Image>) -> Option<Handle<Image>> {
+    fn lightmap(&mut self, id: i16, w: &world::World, images: &mut Assets<Image>) -> Option<Handle<Image>> {
+        self.get(true, id, w, images)
+    }
+
+    fn get(&mut self, lightmap: bool, id: i16, w: &world::World, images: &mut Assets<Image>) -> Option<Handle<Image>> {
         self.images
-            .entry(id)
+            .entry((lightmap, id))
             .or_insert_with(|| {
-                let t = texture::decode(w.textures.get(&u32::try_from(id).ok()?)?).ok()?;
-                Some(images.add(to_image(t)))
+                let blocks = if lightmap { &w.lightmaps } else { &w.textures };
+                let t = texture::decode_raw(blocks.get(&u32::try_from(id).ok()?)?).ok()?;
+                Some(images.add(crate::gs::raw_image(t)))
             })
             .clone()
     }
@@ -254,28 +251,18 @@ fn spawn_terrain(
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<crate::gs::TerrainMaterial>,
     images: &mut Assets<Image>,
+    textures: &mut TextureCache,
 ) -> usize {
-    use crate::gs::{TerrainMaterial, TerrainParams, raw_image};
-    use std::collections::{BTreeMap, HashMap};
-    let mut raw: HashMap<(bool, i16), Option<Handle<Image>>> = HashMap::new();
-    let mut image = |lightmap: bool, id: i16| {
-        raw.entry((lightmap, id))
-            .or_insert_with(|| {
-                let blocks = if lightmap { &w.lightmaps } else { &w.textures };
-                let t = texture::decode_raw(blocks.get(&u32::try_from(id).ok()?)?).ok()?;
-                Some(images.add(raw_image(t, lightmap)))
-            })
-            .clone()
-    };
-    let mut groups: BTreeMap<(i16, i16, u32), Vec<&world::patch::Patch>> = BTreeMap::new();
+    use crate::gs::{TerrainMaterial, TerrainParams};
+    let mut groups: std::collections::BTreeMap<(i16, i16, u32), Vec<&world::patch::Patch>> = Default::default();
     for (_, p) in &w.patches {
         groups.entry((p.texture, p.lightmap, p.header[3] >> 16 & 0x18)).or_default().push(p);
     }
     let mut vertices = 0;
     for ((texture, lightmap, _), patches) in groups {
-        let (Some(texture_image), Some(lightmap_image)) = (image(false, texture), image(true, lightmap)) else { continue };
+        let (Some(texture), Some(lightmap)) = (textures.image(texture, w, images), textures.lightmap(lightmap, w, images)) else { continue };
         let params = TerrainParams::from_header(patches[0].header[3]);
-        let material = materials.add(TerrainMaterial { params, texture: texture_image, lightmap: lightmap_image });
+        let material = materials.add(TerrainMaterial { params, texture, lightmap });
         for m in mesh::tessellate(patches.iter().copied(), subdiv) {
             vertices += m.positions.len();
             let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
@@ -300,51 +287,146 @@ fn game_matrix(m: &[[f32; 4]; 4]) -> Mat4 {
     Mat4::from_cols(Vec4::from_array(m[0]), Vec4::from_array(m[1]), Vec4::from_array(m[2]), Vec4::from_array(m[3]))
 }
 
+/// A mesh of a model, ready to spawn, and its material.
+type ModelPiece = (Handle<Mesh>, Handle<crate::gs::ModelMaterial>);
+
 /// A model's meshes, ready to spawn: one entry per mesh.
-type ModelPieces = Vec<(Handle<Mesh>, Handle<StandardMaterial>)>;
+type ModelPieces = Vec<ModelPiece>;
+
+/// Which meshes a model's pieces are built for: the model, and the
+/// instance's colours (one list per mesh), or `None` for a lit instance,
+/// drawn from the model's own data.
+type PiecesKey = (world::model::ObjectId, Option<Vec<Vec<u16>>>);
+
+/// What building a model's pieces needs, shared across instances.
+struct PieceBuilder<'a> {
+    w: &'a world::World,
+    meshes: &'a mut Assets<Mesh>,
+    materials: &'a mut Assets<crate::gs::ModelMaterial>,
+    images: &'a mut Assets<Image>,
+    textures: &'a mut TextureCache,
+    /// By texture, material flags and mesh flags.
+    cache: std::collections::HashMap<(i16, u16, u16), Handle<crate::gs::ModelMaterial>>,
+}
+
+impl PieceBuilder<'_> {
+    /// One object's meshes in the space `to_model` maps it into (then Bevy
+    /// axes), skipping helper geometry; `colours` are the instance's for the
+    /// whole model, `first` this object's first mesh among them. Each entry
+    /// also gives its mesh's material slot.
+    fn object(&mut self, model: &world::model::Model, obj: &world::model::Object, to_model: Mat4, colours: Option<&[Vec<u16>]>, first: usize) -> Vec<(ModelPiece, usize)> {
+        let to_bevy_space = axes() * to_model;
+        let normal_matrix = Mat3::from_mat4(to_bevy_space).inverse().transpose();
+        let mut out = Vec::new();
+        for (j, m) in obj.meshes.iter().enumerate().filter(|(_, m)| !m.indices.is_empty()) {
+            let material_id = model.materials.get(m.material);
+            let tex_id = material_id.and_then(|id| self.w.materials.get(id)).copied().unwrap_or(-1);
+            let flags = material_id.and_then(|id| self.w.material_flags.get(id)).copied().unwrap_or(1);
+            if world::model::HELPER_TEXTURES.contains(&tex_id) {
+                continue;
+            }
+            let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
+            let pos: Vec<[f32; 3]> = m.positions.iter().map(|&p| to_bevy_space.transform_point3(Vec3::from(p)).to_array()).collect();
+            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
+            match colours.and_then(|c| c.get(first + j)).filter(|c| c.len() == m.positions.len()) {
+                Some(c) => {
+                    let rgba: Vec<[f32; 4]> = c.iter().map(|&v| world::model::unpack_rgba5551(v).map(|x| f32::from(x) / 255.0)).collect();
+                    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, rgba);
+                }
+                None => {
+                    let nrm: Vec<[f32; 3]> = m.normals.iter().map(|&n| (normal_matrix * Vec3::from(n)).normalize_or_zero().to_array()).collect();
+                    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, nrm);
+                }
+            }
+            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, m.uvs.clone());
+            mesh.insert_indices(Indices::U32(m.indices.clone()));
+            let key = (tex_id, flags, m.flags & 8);
+            let material = match self.cache.get(&key) {
+                Some(h) => h.clone(),
+                None => {
+                    let texture = self.textures.image(tex_id, self.w, self.images);
+                    let h = self.materials.add(crate::gs::ModelMaterial::new(texture, flags, m.flags));
+                    self.cache.insert(key, h.clone());
+                    h
+                }
+            };
+            out.push(((self.meshes.add(mesh), material), m.material));
+        }
+        out
+    }
+
+    /// The whole model with its object hierarchy baked in, in model space;
+    /// each piece with its object and material slot.
+    fn baked(&mut self, model: &world::model::Model, colours: Option<&[Vec<u16>]>) -> (ModelPieces, Vec<usize>, Vec<usize>) {
+        let (mut pieces, mut objects, mut slots) = (Vec::new(), Vec::new(), Vec::new());
+        let mut first = 0;
+        for (k, obj) in model.objects.iter().enumerate() {
+            for (piece, slot) in self.object(model, obj, object_to_model(model, k), colours, first) {
+                pieces.push(piece);
+                objects.push(k);
+                slots.push(slot);
+            }
+            first += obj.meshes.len();
+        }
+        (pieces, objects, slots)
+    }
+}
 
 /// Spawns every instance of the loaded locations, except helper geometry
-/// ([`world::model::HELPER_TEXTURES`]). Each model's meshes are built once,
-/// with the object hierarchy baked in, in Bevy axes; an instance is an entity
-/// whose transform is the game matrix moved into Bevy axes.
-/// Models whose objects animate are spawned as a tree of object entities
-/// (meshes in their object's space) so their tracks can move them; the
-/// rest have the hierarchy baked in. Returns the world scripts, one runtime
-/// per loaded location that has them.
+/// ([`world::model::HELPER_TEXTURES`]). An instance is an entity whose
+/// transform is the game matrix moved into Bevy axes. Its meshes carry its
+/// own vertex colours ([`world::model::Instance::colours`]), except a lit
+/// instance's (flag 0x4000 from its scripts entry, `gfx_draw_model`), which
+/// is drawn from the model's own data; meshes are built once per model and
+/// set of colours. Models whose objects animate are spawned as a tree of
+/// object entities (meshes in their object's space) so their tracks can
+/// move them; the rest have the hierarchy baked in. Returns the world
+/// scripts, one runtime per loaded location that has them.
 #[allow(clippy::too_many_arguments)]
 fn spawn_models(
     w: &world::World,
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
+    materials: &mut Assets<crate::gs::ModelMaterial>,
     images: &mut Assets<Image>,
     textures: &mut TextureCache,
-    lit: bool,
     race: bool,
 ) -> WorldScripts {
     use std::collections::HashMap;
     let (axes, axes_inv) = (axes(), axes().inverse());
-    let mut built: HashMap<world::model::ObjectId, ModelPieces> = HashMap::new();
-    let mut by_object: HashMap<world::model::ObjectId, Vec<ModelPieces>> = HashMap::new();
-    // The model object each static piece belongs to.
-    let mut piece_objects: HashMap<world::model::ObjectId, Vec<usize>> = HashMap::new();
-    // And the model material slot each static piece uses.
-    let mut piece_slots: HashMap<world::model::ObjectId, Vec<usize>> = HashMap::new();
-    let mut material_cache: HashMap<(i16, u16), Handle<StandardMaterial>> = HashMap::new();
+    let mut builder = PieceBuilder { w, meshes, materials, images, textures, cache: HashMap::new() };
+    // Static models' pieces baked, with each piece's object and slot.
+    let mut baked: HashMap<PiecesKey, (ModelPieces, Vec<usize>, Vec<usize>)> = HashMap::new();
+    // Animated models' pieces per object, in the object's own space.
+    let mut by_object: HashMap<PiecesKey, Vec<ModelPieces>> = HashMap::new();
+    // Each instance's rest pose, for its copies.
+    let mut built: HashMap<(u8, u32), ModelPieces> = HashMap::new();
+    let entry_flags: HashMap<u8, &[u16]> = w.scripts.iter().map(|(l, s)| (*l, s.instance_flags.as_slice())).collect();
     let (mut spawned, mut parts) = (0, 0);
     for (_, inst) in &w.instances {
         let Some(model) = w.models.get(&inst.model) else { continue };
+        let lit = entry_flags.get(&inst.id.0).and_then(|f| f.get(inst.id.1 as usize)).is_some_and(|f| f & 0x4000 != 0);
+        let key: PiecesKey = (inst.model, (!lit).then(|| inst.colours.clone()));
+        let colours = (!lit).then_some(inst.colours.as_slice());
+        let rest = baked.entry(key.clone()).or_insert_with(|| builder.baked(model, colours));
+        built.insert(inst.id, rest.0.clone());
         let animated = model.objects.iter().any(|o| o.track.is_some());
+        let script_instance = ScriptInstance { location: inst.id.0, id: inst.id.1, scale: inst.scale, rest: game_matrix(&inst.matrix) };
+        let transform = Transform::from_matrix(axes * game_matrix(&inst.matrix) * axes_inv);
         if animated {
-            let objects = by_object.entry(inst.model).or_insert_with(|| {
-                model.objects.iter().map(|obj| object_pieces(w, model, obj, Mat4::IDENTITY, axes, meshes, materials, images, textures, &mut material_cache, lit)).collect()
+            let objects = by_object.entry(key).or_insert_with(|| {
+                let mut first = 0;
+                model
+                    .objects
+                    .iter()
+                    .map(|obj| {
+                        let pieces = builder.object(model, obj, Mat4::IDENTITY, colours, first).into_iter().map(|(p, _)| p).collect();
+                        first += obj.meshes.len();
+                        pieces
+                    })
+                    .collect()
             });
-            // Copies draw the rest pose: every object under its matrices, baked.
-            built.entry(inst.model).or_insert_with(|| {
-                (0..model.objects.len()).flat_map(|k| object_pieces(w, model, &model.objects[k], object_to_model(model, k), axes, meshes, materials, images, textures, &mut material_cache, lit)).collect()
-            });
-            let transform = Transform::from_matrix(axes * game_matrix(&inst.matrix) * axes_inv);
-            let root = commands.spawn((transform, Visibility::default(), ScriptInstance { location: inst.id.0, id: inst.id.1, model: inst.model, scale: inst.scale, rest: game_matrix(&inst.matrix) })).id();
+            let root = commands.spawn((transform, Visibility::default(), script_instance)).id();
             let mut entities = Vec::with_capacity(model.objects.len());
             for (k, obj) in model.objects.iter().enumerate() {
                 let local = obj.matrix.as_ref().map_or(Mat4::IDENTITY, game_matrix);
@@ -367,88 +449,21 @@ fn spawn_models(
             parts += objects.iter().map(Vec::len).sum::<usize>();
             continue;
         }
-        let mut objects_of = Vec::new();
-        let mut slots_of = Vec::new();
-        let pieces = built.entry(inst.model).or_insert_with(|| {
-            let mut out = Vec::new();
-            for (k, obj) in model.objects.iter().enumerate() {
-                // Object to model space: this object's matrix, then each parent's.
-                let mut to_model = Mat4::IDENTITY;
-                let mut at = Some(k);
-                for _ in 0..model.objects.len() {
-                    let Some(i) = at else { break };
-                    if let Some(m) = &model.objects[i].matrix {
-                        to_model = game_matrix(m) * to_model;
-                    }
-                    at = model.objects[i].parent;
-                }
-                let to_bevy_space = axes * to_model;
-                let normal_matrix = Mat3::from_mat4(to_bevy_space).inverse().transpose();
-                for m in obj.meshes.iter().filter(|m| !m.indices.is_empty()) {
-                    let material_id = model.materials.get(m.material);
-                    let tex_id = material_id.and_then(|id| w.materials.get(id)).copied().unwrap_or(-1);
-                    let flags = material_id.and_then(|id| w.material_flags.get(id)).copied().unwrap_or(1);
-                    if world::model::HELPER_TEXTURES.contains(&tex_id) {
-                        continue;
-                    }
-                    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
-                    let pos: Vec<[f32; 3]> = m.positions.iter().map(|&p| to_bevy_space.transform_point3(Vec3::from(p)).to_array()).collect();
-                    let nrm: Vec<[f32; 3]> = m.normals.iter().map(|&n| (normal_matrix * Vec3::from(n)).normalize_or_zero().to_array()).collect();
-                    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
-                    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, nrm);
-                    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, m.uvs.clone());
-                    mesh.insert_indices(Indices::U32(m.indices.clone()));
-                    let material = material_cache
-                        .entry((tex_id, flags))
-                        .or_insert_with(|| {
-                            let (base_color_texture, alpha_mode) = match textures.get_for_material(tex_id, flags, w, images) {
-                                Some((h, a)) => (Some(h), a),
-                                None => (None, AlphaMode::Opaque),
-                            };
-                            materials.add(StandardMaterial {
-                                base_color_texture,
-                                alpha_mode,
-                                // Unlit at full brightness: a stand-in for the per-instance
-                                // vertex lighting, not decoded yet. Matches the brighter
-                                // terrain lighting better than a darker grey did.
-                                base_color: Color::WHITE,
-                                unlit: !lit,
-                                cull_mode: None,
-                                double_sided: true,
-                                ..default()
-                            })
-                        })
-                        .clone();
-                    out.push((meshes.add(mesh), material));
-                    objects_of.push(k);
-                    slots_of.push(m.material);
-                }
-            }
-            out
-        });
-        if !objects_of.is_empty() {
-            piece_objects.insert(inst.model, objects_of);
-            piece_slots.insert(inst.model, slots_of);
-        }
+        let (pieces, objects_of, slots_of) = &*rest;
         if pieces.is_empty() {
             continue;
         }
-        let transform = Transform::from_matrix(axes * game_matrix(&inst.matrix) * axes_inv);
-        let mut e = commands.spawn((transform, Visibility::default(), ScriptInstance { location: inst.id.0, id: inst.id.1, model: inst.model, scale: inst.scale, rest: game_matrix(&inst.matrix) }));
-        let objects_of = piece_objects.get(&inst.model);
-        let slots_of = piece_slots.get(&inst.model);
-        e.with_children(|c| {
+        commands.spawn((transform, Visibility::default(), script_instance)).with_children(|c| {
             for (n, (mesh, material)) in pieces.iter().enumerate() {
-                let object = objects_of.and_then(|o| o.get(n)).copied().unwrap_or(0);
-                let slot = slots_of.and_then(|o| o.get(n)).copied().unwrap_or(usize::MAX);
+                let object = objects_of[n];
                 let from_model = ssx3_script::world::object_to_model(model, object).inverse();
-                c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()), Piece { object, slot, from_model }));
+                c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()), Piece { object, slot: slots_of[n], from_model }));
             }
         });
         spawned += 1;
         parts += pieces.len();
     }
-    info!("{spawned} instances of {} models, {parts} mesh entities", built.len() + by_object.len());
+    info!("{spawned} instances, {} sets of pieces, {parts} mesh entities", baked.len());
     // The world scripts of each loaded location (`docs/code/scripts.md`).
     // In a race the mode bytes say so (the challenge group, the collectables,
     // goes); looking round the mountain is free ride.
@@ -496,59 +511,11 @@ fn object_to_model(model: &world::model::Model, k: usize) -> Mat4 {
     to_model
 }
 
-/// One object's meshes in its own space (Bevy axes), for an animated model.
-#[allow(clippy::too_many_arguments)]
-fn object_pieces(
-    w: &world::World,
-    model: &world::model::Model,
-    obj: &world::model::Object,
-    to_model: Mat4,
-    axes: Mat4,
-    meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
-    images: &mut Assets<Image>,
-    textures: &mut TextureCache,
-    material_cache: &mut std::collections::HashMap<(i16, u16), Handle<StandardMaterial>>,
-    lit: bool,
-) -> ModelPieces {
-    let to_bevy_space = axes * to_model;
-    let normal_matrix = Mat3::from_mat4(to_bevy_space).inverse().transpose();
-    let mut out = Vec::new();
-    for m in obj.meshes.iter().filter(|m| !m.indices.is_empty()) {
-        let material_id = model.materials.get(m.material);
-        let tex_id = material_id.and_then(|id| w.materials.get(id)).copied().unwrap_or(-1);
-        let flags = material_id.and_then(|id| w.material_flags.get(id)).copied().unwrap_or(1);
-        if world::model::HELPER_TEXTURES.contains(&tex_id) {
-            continue;
-        }
-        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
-        let pos: Vec<[f32; 3]> = m.positions.iter().map(|&p| to_bevy_space.transform_point3(Vec3::from(p)).to_array()).collect();
-        let nrm: Vec<[f32; 3]> = m.normals.iter().map(|&n| (normal_matrix * Vec3::from(n)).normalize_or_zero().to_array()).collect();
-        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, nrm);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, m.uvs.clone());
-        mesh.insert_indices(Indices::U32(m.indices.clone()));
-        let material = material_cache
-            .entry((tex_id, flags))
-            .or_insert_with(|| {
-                let (base_color_texture, alpha_mode) = match textures.get_for_material(tex_id, flags, w, images) {
-                    Some((h, a)) => (Some(h), a),
-                    None => (None, AlphaMode::Opaque),
-                };
-                materials.add(StandardMaterial { base_color_texture, alpha_mode, base_color: Color::WHITE, unlit: !lit, cull_mode: None, double_sided: true, ..default() })
-            })
-            .clone();
-        out.push((meshes.add(mesh), material));
-    }
-    out
-}
-
-/// An instance the world scripts may move: its location, instance id and model.
+/// An instance the world scripts may move: its location and instance id.
 #[derive(Component)]
 pub struct ScriptInstance {
     pub location: u8,
     pub id: u32,
-    pub model: world::model::ObjectId,
     /// Its scale (`+0x84`), kept when a modifier sets its matrix.
     pub scale: f32,
     /// Where it was placed (game space): it goes back there when its object
@@ -569,7 +536,7 @@ struct Piece {
 
 /// A piece showing the crowds' flipbook: its own material, kept.
 #[derive(Component)]
-struct CrowdPiece(Handle<StandardMaterial>);
+struct CrowdPiece(Handle<crate::gs::ModelMaterial>);
 
 /// An object of an animated model's instance, moved by its track.
 #[derive(Component)]
@@ -582,7 +549,7 @@ pub struct ScriptObject {
 
 /// An instance whose textures scroll: its own copies of its materials.
 #[derive(Component)]
-struct Scrolled(Vec<Handle<StandardMaterial>>);
+struct Scrolled(Vec<Handle<crate::gs::ModelMaterial>>);
 
 /// UVScrollModifiers drawn: a scrolling instance's materials are copied for
 /// it once, then their texture offset follows the script's.
@@ -591,8 +558,8 @@ fn scroll_textures(
     scripts: Option<Res<WorldScripts>>,
     instances: Query<(Entity, &ScriptInstance, Option<&Scrolled>)>,
     children: Query<&Children>,
-    mut mesh_materials: Query<&mut MeshMaterial3d<StandardMaterial>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut mesh_materials: Query<&mut MeshMaterial3d<crate::gs::ModelMaterial>>,
+    mut materials: ResMut<Assets<crate::gs::ModelMaterial>>,
 ) {
     let Some(scripts) = scripts else { return };
     for (e, inst, scrolled) in &instances {
@@ -615,7 +582,7 @@ fn scroll_textures(
         };
         for h in &handles {
             if let Some(mut m) = materials.get_mut(h) {
-                m.uv_transform = bevy::math::Affine2::from_translation(Vec2::new(u, v));
+                m.params.uv_offset = Vec2::new(u, v);
             }
         }
     }
@@ -635,7 +602,8 @@ struct ScriptCopy {
 pub struct WorldScripts {
     /// Kept in step with the race's collision while riding (`crate::ride`).
     pub scripts: ssx3_ride::scripted::Scripts,
-    built: std::collections::HashMap<world::model::ObjectId, ModelPieces>,
+    /// Each instance's rest pose, by (location, id), for its copies.
+    built: std::collections::HashMap<(u8, u32), ModelPieces>,
     models: std::collections::HashMap<world::model::ObjectId, world::model::Model>,
     /// The four-cornered models (a flag's quad): corners in model space, UVs.
     quads: std::collections::HashMap<world::model::ObjectId, ([Vec3; 4], [Vec2; 4])>,
@@ -947,11 +915,11 @@ fn animate_crowds(
     args: Res<Args>,
     scripts: Option<Res<WorldScripts>>,
     instances: Query<(&ScriptInstance, &Children)>,
-    mut pieces: Query<(Entity, &Piece, &mut MeshMaterial3d<StandardMaterial>, Option<&CrowdPiece>)>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut pieces: Query<(Entity, &Piece, &mut MeshMaterial3d<crate::gs::ModelMaterial>, Option<&CrowdPiece>)>,
+    mut materials: ResMut<Assets<crate::gs::ModelMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut frames: Local<Option<Vec<Option<Handle<Image>>>>>,
-    mut cache: Local<std::collections::HashMap<(AssetId<StandardMaterial>, usize), Handle<StandardMaterial>>>,
+    mut cache: Local<std::collections::HashMap<(AssetId<crate::gs::ModelMaterial>, usize), Handle<crate::gs::ModelMaterial>>>,
 ) {
     let Some(scripts) = scripts else { return };
     // Which slots of which instances show it.
@@ -971,7 +939,7 @@ fn animate_crowds(
         return;
     }
     let frames = frames.get_or_insert_with(|| {
-        let names = ssh_images(&args, "CRWD.SSH", &mut images);
+        let names = ssh_images(&args, "CRWD.SSH", true, &mut images);
         (0..ssx3_script::crowd::FRAMES).map(|k| names.get(&format!("an{k:02}")).cloned()).collect()
     });
     for (inst, children) in &instances {
@@ -991,8 +959,8 @@ fn animate_crowds(
             let target = cache
                 .entry((own.id(), frame))
                 .or_insert_with(|| {
-                    let mut m = materials.get(&own).cloned().unwrap_or_default();
-                    m.base_color_texture = frames.get(frame).cloned().flatten();
+                    let mut m = materials.get(&own).cloned().unwrap_or_else(|| crate::gs::ModelMaterial::new(None, 1, 0));
+                    m.texture = frames.get(frame).cloned().flatten();
                     materials.add(m)
                 })
                 .clone();
@@ -1022,7 +990,7 @@ fn draw_crowd_flashes(
     let Some(camera) = cameras.iter().next() else { return };
     let (right, up) = (camera.right().as_vec3(), camera.up().as_vec3());
     let (material, clouds) = art.get_or_insert_with(|| {
-        let flash = ssh_images(&args, "PARTICLE.SSH", &mut images).get("flsh").cloned();
+        let flash = ssh_images(&args, "PARTICLE.SSH", false, &mut images).get("flsh").cloned();
         let m = materials.add(StandardMaterial { base_color_texture: flash, alpha_mode: AlphaMode::Add, unlit: true, cull_mode: None, double_sided: true, ..default() });
         (m, std::collections::HashMap::new())
     });
@@ -1069,15 +1037,18 @@ fn draw_crowd_flashes(
     }
 }
 
-/// An `.ssh` file's images from `DATA/TEXTURES`, by short name.
-fn ssh_images(args: &Args, file: &str, images: &mut Assets<Image>) -> std::collections::HashMap<String, Handle<Image>> {
+/// An `.ssh` file's images from `DATA/TEXTURES`, by short name: `raw` with
+/// the GS's values for the GS materials ([`crate::gs`]), else for display.
+fn ssh_images(args: &Args, file: &str, raw: bool, images: &mut Assets<Image>) -> std::collections::HashMap<String, Handle<Image>> {
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
     let Ok(data) = std::fs::read(extracted.join("DATA/TEXTURES").join(file)) else { return Default::default() };
-    ssx3_formats::ssh::decode(&data)
+    let decoded = if raw { ssx3_formats::ssh::decode_raw(&data) } else { ssx3_formats::ssh::decode(&data) };
+    decoded
         .unwrap_or_default()
         .into_iter()
         .map(|img| {
-            let image = Image::new(Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }, TextureDimension::D2, img.rgba, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD);
+            let format = if raw { TextureFormat::Rgba8Unorm } else { TextureFormat::Rgba8UnormSrgb };
+            let image = Image::new(Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }, TextureDimension::D2, img.rgba, format, RenderAssetUsages::RENDER_WORLD);
             (img.short_name, images.add(image))
         })
         .collect()
@@ -1100,7 +1071,7 @@ fn wave_flags(
     mut commands: Commands,
     scripts: Option<Res<WorldScripts>>,
     instances: Query<(Entity, &ScriptInstance, &Children)>,
-    mut pieces: Query<(&MeshMaterial3d<StandardMaterial>, &mut Visibility), (With<Piece>, Without<FlagGrid>)>,
+    mut pieces: Query<(&MeshMaterial3d<crate::gs::ModelMaterial>, &mut Visibility), (With<Piece>, Without<FlagGrid>)>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut grids: Local<std::collections::HashMap<(u8, usize), Handle<Mesh>>>,
     mut drawn: Local<std::collections::HashSet<(u8, u32)>>,
@@ -1239,7 +1210,7 @@ fn apply_scripts(
         }
         // The copies, spawned once, drawn as the model's rest pose.
         if spawned.insert((inst.location, inst.id))
-            && let Some(pieces) = scripts.built.get(&inst.model)
+            && let Some(pieces) = scripts.built.get(&(inst.location, inst.id))
         {
             for (index, m) in list.iter().enumerate().skip(1) {
                 commands
@@ -1277,18 +1248,6 @@ fn follow_view(w: &world::World, track: u8) -> Option<(Vec3, Vec3)> {
     let ahead = points.iter().copied().find(|p| p.distance(start) > 40.0).or(points.last().copied())?;
     let dir = (ahead - start).normalize_or(Vec3::NEG_Z);
     Some((start - dir * 25.0 + Vec3::Y * 12.0, ahead))
-}
-
-// The repeating sampler is the app-wide default (see `main`): one sampler per
-// image, ~800 of them, silently stopped the terrain from drawing.
-fn to_image(t: texture::Texture) -> Image {
-    Image::new(
-        Extent3d { width: t.width, height: t.height, depth_or_array_layers: 1 },
-        TextureDimension::D2,
-        t.rgba,
-        TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::RENDER_WORLD,
-    )
 }
 
 fn configure_gizmos(mut store: ResMut<GizmoConfigStore>) {

@@ -69,6 +69,9 @@ pub struct Segment {
 pub struct Mesh {
     /// Index into [`Model::materials`].
     pub material: usize,
+    /// The record's second half-word: flag 8 makes the renderer treat the
+    /// mesh as alpha-blended (adds material flag 0x04, `gfx_draw_model`).
+    pub flags: u16,
     pub positions: Vec<Vec3>,
     pub normals: Vec<Vec3>,
     pub uvs: Vec<[f32; 2]>,
@@ -213,9 +216,11 @@ fn meshes_of(data: &[u8], at: usize, data_base: usize, scale: Vec3) -> Result<Ve
         let header = r.u32_le()? as usize;
         r.seek(header)?;
         let material = r.u16_le()? as usize;
-        r.u16_le()?;
+        let flags = r.u16_le()?;
         let chain = r.u24_le()? as usize;
-        meshes.push(mesh(data, data_base + chain, data_base, scale, material)?);
+        let mut m = mesh(data, data_base + chain, data_base, scale, material)?;
+        m.flags = flags;
+        meshes.push(m);
     }
     Ok(meshes)
 }
@@ -360,6 +365,11 @@ pub struct Instance {
     /// The word at 0x90: `0xFFFF` for 39,910 instances, `0x1FFFF` for 1,203.
     /// Bit 16 marks trees (the 1,203 use 90 models, textured with bark and pine).
     pub flags: u32,
+    /// Its own vertex colours, RGBA 5551 ([`unpack_rgba5551`]), one list per
+    /// mesh of its model in object and mesh order, from its tail
+    /// ([`instance_colours`]). Drawn in place of lighting unless the
+    /// instance is lit (`docs/code/render.md`, *Models*).
+    pub colours: Vec<Vec<u16>>,
 }
 
 pub fn parse_instance(data: &[u8]) -> Result<Instance> {
@@ -381,7 +391,94 @@ pub fn parse_instance(data: &[u8]) -> Result<Instance> {
     }
     r.seek(0x90)?;
     let flags = r.u32_le()?;
-    Ok(Instance { id, matrix, scale, model, flags })
+    r.seek(0x98)?;
+    let tail = r.u32_le()? as usize;
+    let colours = instance_colours(data, tail)?;
+    Ok(Instance { id, matrix, scale, model, flags, colours })
+}
+
+/// The vertex colours in an instance's tail (at `tail`, the word at 0x98,
+/// 0xA0 on the disc), one list per DMA chain, so per mesh of its model in
+/// object and mesh order: the instance link (`0x3ABDF8` → `0x3ABEA8`) walks
+/// the model's meshes and relocates one chain each (`0x3AC058`).
+///
+/// A chain mirrors the model's own: per batch a `ref` to the model's
+/// geometry packet (relative to the model's data base) and a `ref` to the
+/// instance's colour packet (relative to the tail) in place of the model's
+/// normals packet; the colours are one `UNPACK V4-5` to the normals' address,
+/// and the kind-3 program's unlit outputs (pairs 1313, 1445) send that slot
+/// as each vertex's colour. When the geometry address has bit 31 (the
+/// scratchpad flag), the group holds more: with a `ret` at its fourth tag,
+/// geometry, colours and a model packet the link moves behind a VIF snippet
+/// (the ret becomes a fifth tag over a spare qword); otherwise six tags, two
+/// batches' geometry and colours and two model packets. The chains end where
+/// the first packet starts.
+pub fn instance_colours(data: &[u8], tail: usize) -> Result<Vec<Vec<u16>>> {
+    const FORMAT: &str = "instance tail";
+    let tag = |at: usize| -> Result<(u32, usize, u32)> {
+        let mut r = Reader::new(data, FORMAT);
+        r.seek(at)?;
+        let lo = r.u32_le()?;
+        let addr = r.u32_le()?;
+        Ok(((lo >> 28) & 7, (lo & 0xFFFF) as usize, addr))
+    };
+    let mut chains = Vec::new();
+    let mut at = tail;
+    let mut first_packet = data.len();
+    while at < first_packet {
+        let mut colours = Vec::new();
+        loop {
+            let (id, _, addr) = tag(at)?;
+            match id {
+                3 => {
+                    let mut packets = vec![at + 16];
+                    let step = if addr & 0x8000_0000 == 0 {
+                        0x20
+                    } else if tag(at + 0x30)?.0 == 6 {
+                        // Geometry, colours, a model packet, then the ret
+                        // the link rewrites into the qword after it.
+                        0x40
+                    } else {
+                        packets.push(at + 0x30);
+                        0x60
+                    };
+                    for p in packets {
+                        let (pid, qwc, paddr) = tag(p)?;
+                        if pid != 3 {
+                            return Err(bad(FORMAT, format!("tag at {p:#x} is not a ref")));
+                        }
+                        let start = tail + (paddr & 0x7FFF_FFFF) as usize;
+                        first_packet = first_packet.min(start);
+                        let packet = data.get(start..start + 16 * qwc).ok_or_else(|| bad(FORMAT, "colour packet out of range"))?;
+                        vif(packet, &mut |cmd, num, bytes| {
+                            if cmd & 0x6F == 0x6F {
+                                colours.extend(bytes.chunks_exact(2).take(num).map(|c| u16::from_le_bytes([c[0], c[1]])));
+                            }
+                        })?;
+                    }
+                    at += step;
+                    if step == 0x40 {
+                        at += 0x10;
+                        break;
+                    }
+                }
+                6 => {
+                    at += 0x10;
+                    break;
+                }
+                id => return Err(bad(FORMAT, format!("unexpected DMA tag id {id} at {at:#x}"))),
+            }
+        }
+        chains.push(colours);
+    }
+    Ok(chains)
+}
+
+/// An RGBA 5551 colour as VIF's `UNPACK V4-5` expands it: each 5-bit
+/// channel shifted up 3, the 1-bit alpha up 7 (so 0x80 or 0).
+pub fn unpack_rgba5551(v: u16) -> [u8; 4] {
+    let c = |shift: u16| ((v >> shift & 0x1F) << 3) as u8;
+    [c(0), c(5), c(10), ((v >> 15) << 7) as u8]
 }
 
 /// Texture ids that mark helper geometry, never drawn (`docs/formats/world.md`
@@ -429,6 +526,30 @@ mod tests {
         b.flush(&mut out);
         assert_eq!(out.indices, [0, 1, 2, 2, 1, 3]);
         assert_eq!(out.uvs.len(), 4);
+    }
+
+    #[test]
+    fn rgba5551_expands_as_the_vif_does() {
+        assert_eq!(unpack_rgba5551(0xA4A4), [32, 40, 72, 128]);
+        assert_eq!(unpack_rgba5551(0x7FFF), [248, 248, 248, 0]);
+    }
+
+    #[test]
+    fn instance_tail_has_a_colour_list_per_chain() {
+        // Two chains of one batch each, then their colour packets (STCYCL,
+        // UNPACK V4-5 at the normals' address, the colours).
+        let mut d = vec![0u8; 0x20];
+        let qword = |d: &mut Vec<u8>, words: [u32; 4]| words.iter().for_each(|w| d.extend_from_slice(&w.to_le_bytes()));
+        qword(&mut d, [0x3000_000C, 0x30, 0, 0]); // ref the model's geometry
+        qword(&mut d, [0x3000_0001, 0x60, 0, 0]); // ref the colours (from the tail)
+        qword(&mut d, [0x6000_0000, 0, 0, 0]); // ret
+        qword(&mut d, [0x3000_000C, 0x30, 0, 0]);
+        qword(&mut d, [0x3000_0001, 0x70, 0, 0]);
+        qword(&mut d, [0x6000_0000, 0, 0, 0]);
+        qword(&mut d, [0x0100_0101, 0x6F02_8026, 0x8000_A4A4, 0]);
+        qword(&mut d, [0x0100_0101, 0x6F01_8026, 0x0000_7FFF, 0]);
+        let chains = instance_colours(&d, 0x20).unwrap();
+        assert_eq!(chains, [vec![0xA4A4, 0x8000], vec![0x7FFF]]);
     }
 
     #[test]

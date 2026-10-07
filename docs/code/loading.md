@@ -368,7 +368,7 @@ The Replay object is built by the GameModule's load (`0x26ECE0`, the paths-input
 | `0x3AA990`, `0x3AA9B0` | — | read | Its init (World, octree, 788); an empty method. |
 | `0x3AA9B8` | `chunkresolve_block_loaded` | read | By kind (above). |
 | `0x3AAFE8` | `chunkresolve_block_unloaded` | read | By kind (above). |
-| `0x3AB990`–`0x3AC058` (8) | — | skim | Models' and instances' link methods (`0x3AB990`, `0x3ABDF8`) and their helpers. |
+| `0x3AB990`–`0x3AC058` (8) | — | skim | Models' and instances' link methods (`0x3AB990`, `0x3ABDF8`) and their helpers; the instance's (`0x3ABDF8`, `0x3ABEA8`, `0x3AC058`) read in [render.md](render.md). |
 | `0x3AC318` | — | skim | `cWScriptCache`'s constructor. |
 | `0x3AC350` | `wscache_set_locations` | read | |
 | `0x3AC440`–`0x3AC530` (3) | — | skim | Its destroy; poll all; open a location's file. |

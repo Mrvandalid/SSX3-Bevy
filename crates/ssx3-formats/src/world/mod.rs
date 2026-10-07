@@ -246,4 +246,27 @@ mod tests {
         assert!((track.sample(0.0)[3] - 6.788).abs() < 1e-2 && (track.sample(car.anim_length - 1e-3)[3] - 6.788).abs() < 0.2);
         assert!(w.models.values().flat_map(|m| &m.objects).filter(|o| o.track.is_some()).count() > 900);
     }
+
+    /// Every instance's tail has a chain per mesh of its model, and a colour
+    /// per vertex of each mesh.
+    #[test]
+    fn retail_instance_colours() {
+        let Some(path) = crate::test_data::iso_path() else { return };
+        let files = super::Files::from_iso(&path).unwrap();
+        let w = super::World::load(&files.ssb, |_| true).unwrap();
+        let (mut meshes, mut wrong) = (0, Vec::new());
+        for (_, inst) in &w.instances {
+            let model = &w.models[&inst.model];
+            let counts: Vec<usize> = model.objects.iter().flat_map(|o| &o.meshes).map(|m| m.positions.len()).collect();
+            let got: Vec<usize> = inst.colours.iter().map(Vec::len).collect();
+            meshes += counts.len();
+            if counts != got {
+                wrong.push((inst.id, counts, got));
+            }
+        }
+        assert!(wrong.is_empty(), "{} of {meshes} meshes' instances differ, e.g. {:?}", wrong.len(), &wrong[..wrong.len().min(3)]);
+        // Location 1's first instance: four vertices of (32, 40, 72, 128).
+        let first = w.instances.iter().find(|(l, i)| *l == 1 && i.id.1 == 0).unwrap();
+        assert_eq!(first.1.colours, [vec![0xA4A4; 4]]);
+    }
 }

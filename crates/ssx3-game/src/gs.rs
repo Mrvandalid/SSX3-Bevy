@@ -10,10 +10,12 @@
 //! [`texture::decode_raw`]: ssx3_formats::world::texture::decode_raw
 
 use bevy::asset::{RenderAssetUsages, embedded_asset};
-use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::mesh::MeshVertexBufferLayoutRef;
+use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
-use bevy::render::render_resource::{AsBindGroup, Extent3d, ShaderType, TextureDimension, TextureFormat};
+use bevy::render::render_resource::{AsBindGroup, Extent3d, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError, TextureDimension, TextureFormat};
 use bevy::shader::ShaderRef;
+use ssx3_formats::world::model::material_flag;
 use ssx3_formats::world::texture::Texture;
 
 pub struct GsPlugin;
@@ -21,25 +23,32 @@ pub struct GsPlugin;
 impl Plugin for GsPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "gs_terrain.wgsl");
-        app.add_plugins(MaterialPlugin::<TerrainMaterial>::default());
+        embedded_asset!(app, "gs_model.wgsl");
+        app.add_plugins((MaterialPlugin::<TerrainMaterial>::default(), MaterialPlugin::<ModelMaterial>::default()));
     }
 }
 
-/// A raw texture as an image: the GS's values, unconverted.
-pub fn raw_image(t: Texture, clamp: bool) -> Image {
-    let mut image = Image::new(
+/// The GS draws both faces of everything, and its depth writes stay on for
+/// blended draws too (render state word 1 bit 22 clear).
+fn gs_pipeline(descriptor: &mut RenderPipelineDescriptor) {
+    descriptor.primitive.cull_mode = None;
+    if let Some(depth) = descriptor.depth_stencil.as_mut() {
+        depth.depth_write_enabled = Some(true);
+    }
+}
+
+/// A raw texture as an image: the GS's values, unconverted. It keeps the
+/// app's default sampler (linear, repeating; see `main`): a sampler per
+/// image, hundreds of them, once stopped the terrain from drawing, so the
+/// shaders clamp where the GS's CLAMP registers do.
+pub fn raw_image(t: Texture) -> Image {
+    Image::new(
         Extent3d { width: t.width, height: t.height, depth_or_array_layers: 1 },
         TextureDimension::D2,
         t.rgba,
         TextureFormat::Rgba8Unorm,
         RenderAssetUsages::RENDER_WORLD,
-    );
-    if clamp {
-        let mut s = ImageSamplerDescriptor::linear();
-        s.set_address_mode(ImageAddressMode::ClampToEdge);
-        image.sampler = ImageSampler::Descriptor(s);
-    }
-    image
+    )
 }
 
 /// A terrain patch's two passes (`bezier_draw_cached_patch` `0x38C5C0`, the
@@ -83,5 +92,113 @@ impl TerrainParams {
 impl Material for TerrainMaterial {
     fn fragment_shader() -> ShaderRef {
         "embedded://ssx3_game/gs_terrain.wgsl".into()
+    }
+
+    fn specialize(_: &MaterialPipeline, descriptor: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, _: MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
+        gs_pipeline(descriptor);
+        Ok(())
+    }
+}
+
+/// A world model's mesh as `gfx_draw_model` (`0x37DD78`) draws it: its
+/// texture MODULATEd by the vertex colour (TEX0 TFX 0, TCC 1: per channel
+/// `min(T × C >> 7, 255)`, alpha `T.a × C.a >> 7`), C the instance's own
+/// colours ([`ssx3_formats::world::model::instance_colours`], which the
+/// kind-3 program's unlit outputs send as they are) or the lit colours, under
+/// the material's state ([`ModelState`]). A mesh without colours takes 0x80:
+/// the texture as it is.
+#[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
+pub struct ModelMaterial {
+    #[uniform(0)]
+    pub params: ModelParams,
+    #[texture(1)]
+    #[sampler(2)]
+    pub texture: Option<Handle<Image>>,
+    /// Blended (ALPHA_1 mode 5) rather than written as is (mode 1).
+    pub blend: bool,
+}
+
+#[derive(ShaderType, Clone, Copy, Debug, Default)]
+pub struct ModelParams {
+    /// The texture's offset (a UVScrollModifier's, `ssx3_script`).
+    pub uv_offset: Vec2,
+    /// The alpha test: drawn only where the alpha is greater (ATST GREATER);
+    /// negative for none.
+    pub aref: f32,
+    pub pad: f32,
+    /// 1 where the texture is clamped (x: S, y: T; material flags 0x08, 0x10).
+    pub clamp: UVec4,
+}
+
+/// The render state a model's material asks for (`gfx_draw_model`, the
+/// table in `docs/code/render.md`, *Models*), from its flags' alpha bits
+/// (0x02 tested, 0x04 sorted; mesh flag 8 adds 0x04) and environment bits
+/// (0x20 the map added, 0x40 it masked by the frame's alpha). Every state
+/// tests depth GEQUAL and writes it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ModelState {
+    /// ALPHA_1 mode 5, (Cs − Cd) × As + Cd; else mode 1, Cs.
+    pub blend: bool,
+    /// ATST GREATER this; `None` for no test.
+    pub aref: Option<u8>,
+}
+
+impl ModelState {
+    pub fn of(material_flags: u16, mesh_flags: u16) -> Self {
+        let f = (material_flags | if mesh_flags & 8 != 0 { material_flag::ALPHA_BLEND } else { 0 }) & 0x66;
+        let alpha = f & (material_flag::ALPHA_TEST | material_flag::ALPHA_BLEND);
+        let masked_env = f & 0x40 != 0 && f & material_flag::ENV_MAP == 0;
+        if alpha == 0 && !masked_env {
+            // Opaque: mode 1, no test.
+            ModelState { blend: false, aref: None }
+        } else if f == material_flag::ALPHA_TEST {
+            // The alpha-tested bucket: mode 5, GREATER than 92.
+            ModelState { blend: true, aref: Some(92) }
+        } else {
+            // Sorted by depth: mode 5, GREATER than 20.
+            ModelState { blend: true, aref: Some(20) }
+        }
+    }
+}
+
+impl ModelMaterial {
+    pub fn new(texture: Option<Handle<Image>>, material_flags: u16, mesh_flags: u16) -> Self {
+        let state = ModelState::of(material_flags, mesh_flags);
+        let clamp = UVec4::new(u32::from(material_flags >> 3 & 1), u32::from(material_flags >> 4 & 1), 0, 0);
+        let params = ModelParams { uv_offset: Vec2::ZERO, aref: state.aref.map_or(-1.0, f32::from), pad: 0.0, clamp };
+        ModelMaterial { params, texture, blend: state.blend }
+    }
+}
+
+impl Material for ModelMaterial {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://ssx3_game/gs_model.wgsl".into()
+    }
+
+    fn alpha_mode(&self) -> AlphaMode {
+        if self.blend { AlphaMode::Blend } else { AlphaMode::Opaque }
+    }
+
+    fn specialize(_: &MaterialPipeline, descriptor: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, _: MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
+        gs_pipeline(descriptor);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_states_follow_the_table() {
+        let s = ModelState::of;
+        assert_eq!(s(0x01, 0), ModelState { blend: false, aref: None });
+        assert_eq!(s(0x03, 0), ModelState { blend: true, aref: Some(92) });
+        assert_eq!(s(0x07, 0), ModelState { blend: true, aref: Some(20) });
+        assert_eq!(s(0x03, 8), ModelState { blend: true, aref: Some(20) });
+        assert_eq!(s(0x61, 0), ModelState { blend: false, aref: None });
+        assert_eq!(s(0x27, 0), ModelState { blend: true, aref: Some(20) });
+        assert_eq!(s(0x41, 0), ModelState { blend: true, aref: Some(20) });
+        assert_eq!(s(0x19, 0), ModelState { blend: false, aref: None });
     }
 }
