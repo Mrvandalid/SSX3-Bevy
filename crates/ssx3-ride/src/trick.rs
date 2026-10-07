@@ -987,6 +987,14 @@ impl Tricks {
         if landing.is_some() {
             self.last.clone_from(&landing);
         }
+        // An air anim started this tick outside the air state's step (the
+        // takeoff, the wall turn, a rail's way off, the fall's idle) plays
+        // its first step now, as the anim update follows the state step.
+        if let Some(a) = &mut self.air_anim
+            && a.fresh()
+        {
+            a.advance(dt);
+        }
         // What the board needs of the tricks next step: the drawn rotation
         // (its axes in the air) and whether a grab forbids a rail.
         // The share of the flip's axis eases toward the rates' diagonal as

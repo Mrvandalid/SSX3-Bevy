@@ -690,11 +690,20 @@ pub struct AirPlay {
     /// The tilt's looping clip's time; whether the idle is on its loop.
     second: f32,
     looping: bool,
+    /// Started and not yet stepped ([`AirPlay::fresh`]).
+    fresh: bool,
 }
 
 impl AirPlay {
     pub fn new(id: u16, rate: f32) -> Self {
-        AirPlay { id, fade: air_clip(id).map_or(0.23, |c| c.blend), time: 0.0, rate, ended: false, second: 0.0, looping: false }
+        AirPlay { id, fade: air_clip(id).map_or(0.23, |c| c.blend), time: 0.0, rate, ended: false, second: 0.0, looping: false, fresh: true }
+    }
+
+    /// Started and not yet stepped: the anim update steps an anim on the
+    /// tick a state starts it (`Tricks::step` does so for those started
+    /// outside the air state's step).
+    pub fn fresh(&self) -> bool {
+        self.fresh
     }
 
     pub fn category(&self) -> u8 {
@@ -712,12 +721,13 @@ impl AirPlay {
     /// its second looping; 11 its second clip looping (the first is scrubbed
     /// by the tilt, [`AirPlay::clips`]).
     pub fn advance(&mut self, dt: f32) {
+        self.fresh = false;
         let was_ended = self.ended && matches!(air_clip(self.id).map(|c| c.kind), Some(0 | 1));
         self.step(dt);
         if self.ended && !was_ended
             && let Some(next) = follow_up(self.id)
         {
-            *self = AirPlay { fade: 0.0, ..AirPlay::new(next, 1.0) };
+            *self = AirPlay { fade: 0.0, fresh: false, ..AirPlay::new(next, 1.0) };
         }
     }
 
