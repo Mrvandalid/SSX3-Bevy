@@ -474,8 +474,23 @@ pub fn wall_anim(axes: &Axes, hit: &Hit, speed: f32, airborne: bool, grabbing: G
     let pick = |r: u32, choices: [u16; 6]| choices[(r % if fast { 6 } else { 3 }) as usize];
     let anim = if airborne {
         if n.z > 0.8 {
-            // A floor: the touchdown's to judge.
-            return None;
+            // A floor (`rider_hit_wall`, `0x106414`; no speed needed): an
+            // Uber 0x169; else by the dominant axis, forward 0x163 (0x162
+            // against it), up 0x15E upside down or 0x15F in a grab's start
+            // or tweak (none upright otherwise), side 0x164 (0x165).
+            return if grabbing == Grabbing::Uber {
+                Some(0x169)
+            } else if forward {
+                Some(if f < 0.0 { 0x162 } else { 0x163 })
+            } else if up {
+                if u < 0.0 {
+                    Some(0x15E)
+                } else {
+                    (grabbing == Grabbing::Grab).then_some(0x15F)
+                }
+            } else {
+                Some(if s < 0.0 { 0x165 } else { 0x164 })
+            };
         }
         if forward {
             if into <= 416.532 {

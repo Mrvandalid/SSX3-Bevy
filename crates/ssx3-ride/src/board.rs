@@ -866,11 +866,12 @@ impl Board {
     }
 
     /// The physics mode (`rider_physics_mode`, `0x11FE98`): tumbling in a
-    /// crash's air and ground phases, held at the gate or in a reset, a
-    /// stall's arc, on a rail, in the air, else on the ground.
+    /// crash, every phase (`rider_crash` sets mode 2; trace 7 has it through
+    /// phases 0–3), held at the gate or in a reset, a stall's arc, on a
+    /// rail, in the air, else on the ground.
     pub fn physics_mode(&self) -> crate::camera::Mode {
         use crate::camera::Mode;
-        if self.crash.is_some_and(|c| matches!(c.phase, crate::crash::Phase::Air | crate::crash::Phase::Ground)) {
+        if self.crash.is_some() {
             Mode::Tumble
         } else if self.gate.is_some_and(|g| !g.out) || self.reset.is_some() {
             Mode::Frozen
@@ -1235,9 +1236,6 @@ impl Board {
         (self.landing_clip, self.crouch_air) = (None, false);
     }
 
-    /// A step: while crashed, the crash state and the tumble; otherwise riding.
-    /// Square pressed (`WipeoutRecover`, boost's button) is the recover
-    /// button while down.
     /// A whole step for callers that pose nothing between (the tests,
     /// the tools): the physics, then at once the air's post-step, which the
     /// race runs after the tick's pose ([`Board::step_physics`],
@@ -1296,7 +1294,9 @@ impl Board {
     }
 
     /// The step's state and physics, up to the physics mode's post-step
-    /// ([`Board::air_post_step`]).
+    /// ([`Board::air_post_step`]): while crashed, the crash state and the
+    /// tumble; otherwise riding. Square pressed (`WipeoutRecover`, boost's
+    /// button) is the recover button while down.
     pub fn step_physics(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
         self.before_physics = (self.heading, self.normal, self.vel, self.predicted);
         // The checks before the physics (`rider_tick_checks`, `0x1210B0`):
@@ -2879,7 +2879,10 @@ impl Board {
             // `ground_body_collide`, `0x13F488`): its one contact a step
             // ([`CollisionWorld::body_contact`]), floors near the board's
             // up (in the air) or the ground's normal (riding) left out.
-            let reference = if air { self.up } else { self.normal };
+            // In the air the drawn rider's up (`Rider+0x180`, the trick's
+            // spin and flip in it: upside down the snow isn't a floor to
+            // the body), riding the ground's normal.
+            let reference = if air { crate::crash::Axes::drawn(self.heading, self.up, self.drawn[0], self.drawn[1], self.drawn_share).up } else { self.normal };
             let spheres: [(Vec3, f32); crate::pose::COLLIDING] = std::array::from_fn(|k| (target + body[k], crate::pose::SPHERES[k].1));
             let bound = (spheres[0].0, crate::pose::BOUND * self.size());
             if let Some(c) = world.body_contact(&spheres, bound, reference, self.human) {

@@ -1697,13 +1697,10 @@ impl Tricks {
     }
 
     /// The crash a wall hit starts, if it's hard enough (`0x105D98`), with
-    /// the rider's frame as drawn. In the air, a bank the board could land on
-    /// doesn't count: the game's board touches down on it before its body
-    /// spheres meet it, where the port's one body sphere meets it first.
+    /// the rider's frame as drawn. In the air the board's touchdown comes
+    /// first in the post-step (`air_touchdown`), so the body meets only what
+    /// the board didn't land on.
     fn wall_crash(&self, board: &Board, events: &Events, into: f32, rand: &mut crate::rand::Rand) -> Option<u16> {
-        if !board.grounded && events.wall_landable {
-            return None;
-        }
         let ([spin, flip], share) = if board.grounded { ([0.0; 2], 0.0) } else { (self.rotation.drawn(), self.rotation.share) };
         let axes = Axes::drawn(board.heading, board.normal, spin, flip, share);
         let grabbing = match self.anim {

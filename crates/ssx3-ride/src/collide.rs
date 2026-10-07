@@ -778,8 +778,8 @@ impl CollisionWorld {
     /// query `0x32F118` through `0x333D98`; `docs/code/crash.md`): `spheres`
     /// (centre, radius) and the tree's `bound` (its centre the first
     /// sphere's). Per triangle (`ridertree_triangle`, `0x329C88`; `tree_triangle`):
-    /// skipped when its front lies within 0.8 of `reference` (the board's up
-    /// in the air, the ground's normal riding: floors aren't the body's; the
+    /// skipped when its front lies within 0.8 of `reference` (the drawn
+    /// rider's up in the air, the ground's normal riding: floors aren't the body's; the
     /// patch test's rule, `patch_segment_hit`), the bound within reach; of
     /// the spheres within reach of the plane that touch it, the one deepest
     /// behind it, pushed out of the front.
