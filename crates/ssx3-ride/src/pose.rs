@@ -397,6 +397,14 @@ impl Skeleton {
     /// (`air_apply_rotation`, `0x134DD0`).
     pub fn body(&self, bank: &afl::Bank, clips: &Clips, inputs: &Inputs, f: &BodyFrame) -> Option<([Vec3; 10], (Vec3, Vec3), Vec3)> {
         let bones = self.spheres?;
+        let (places, hips_y, h) = self.posed(bank, clips, inputs, f)?;
+        Some((bones.map(|b| places[b]), (places[0], hips_y), h))
+    }
+
+    /// Every bone of the model posed as [`Skeleton::body`] poses it (cm,
+    /// world, from the board's position), the hips' own Y axis, and the
+    /// hips' place in the model × the scale.
+    pub fn posed(&self, bank: &afl::Bank, clips: &Clips, inputs: &Inputs, f: &BodyFrame) -> Option<(Vec<Vec3>, Vec3, Vec3)> {
         let mut pose = self.anim_pose(bank, clips, inputs)?;
         let mut board = pose.board;
         // `rider_lean` (`0x11FA10`): the root turns by the pitch × 30°
@@ -417,8 +425,8 @@ impl Skeleton {
         let h = pose.hips * f.scale;
         let root = f.root + f.rest * h - axes * h;
         let place = |p: Vec3| root + axes * ((pivot + lean * (stand * p - pivot)) * f.scale);
-        let hips = (place(model[0].0), (axes * (tilt * (model[0].1 * Vec3::Y))).normalize_or_zero());
-        Some((bones.map(|b| place(model[b].0)), hips, h))
+        let hips_y = (axes * (tilt * (model[0].1 * Vec3::Y))).normalize_or_zero();
+        Some((model.iter().map(|m| place(m.0)).collect(), hips_y, h))
     }
 }
 

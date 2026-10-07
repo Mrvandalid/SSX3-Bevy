@@ -119,7 +119,7 @@ An anim record's second word (+4) says how its track instance is updated each fr
 
 Sub-clip 1 weighs the rest. Sub-clip 0 loops and its time advances; when its clip changes, the time is rescaled to keep the phase (new length × time / old length). Sub-clip 1's time is set to the same phase of its own length. A clip's length is its frame count less one, over 30.
 
-Kind 4's handler (`0x104178`) takes p = `Rider+0x1FC`, negated when `Rider+0x320` is set (goofy), and the clips by anim id: id 6 → indices (14, 13, 10, 11, 12); 8 → (22, 21, 18, 19, 20); 14 → (32, 31, 27, 29, 30); 15 → (32, 31, 28, 29, 30); any other (id 5, riding) → (9, 8, 5, 6, 7), which are clips 37, 36, 35, 38, 39.
+Kind 4's handler (`0x104178`) takes p = `Rider+0x1FC`, negated when `Rider+0x320` is set (goofy), and the clips by anim id: id 6 → indices (14, 13, 10, 11, 12); 8 → (22, 21, 18, 19, 20); 14 → (32, 31, 27, 29, 30); 15 → (32, 31, 28, 29, 30); any other (id 5, riding) → (9, 8, 5, 6, 7), which are clips 37, 36, 35, 38, 39. An index is a clip key at `[gp+0xDA4] + 0x1030 + index × 4` (built in RAM; the key is the clip × 0x100): id 14 (0xE, surface 4's riding) is clips 62, 61, 57, 59, 60 and id 15 (0xF, its crouch) 62, 61, 58, 59, 60.
 
 **Three-clip lean blend** (`anim_kind_lean3`), with (negative, centre, positive): sub-clip 0 is the centre, weight 1 − |p|; sub-clip 1 is the positive clip if p > 0, else the negative one, weight |p|. Times as above. Its callers:
 

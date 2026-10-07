@@ -94,6 +94,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut worst = (0.0f32, 0u32);
     let mut compared = 0;
     let mut score = ssx3_ride::replay::Score::default();
+    // The pose against the game's bones, by the game's state: each bone's
+    // summed distance (cm, both from the rider's place) and the rows.
+    let mut pose: std::collections::BTreeMap<u32, (Vec<f32>, usize, glam::Vec3)> = std::collections::BTreeMap::new();
     for _ in 0..ticks {
         match replay.advance(&mut race, &mut world) {
             Ok(true) => {}
@@ -169,6 +172,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let Some(c) = replay.compare(&mut race, &world) else { continue };
         compared += 1;
         score.add(row, &c);
+        // After the resync: the frame, lean and pitch are the game's, the
+        // anims' pose the port's.
+        if let Some(port) = race.anims.as_ref().and_then(|lib| lib.bones(&race.racers[0].anim, &race.racers[0].board)).filter(|p| row.bones.len() >= p.len()) {
+            let (sums, rows, hips) = pose.entry(row.state).or_insert_with(|| (vec![0.0; port.len()], 0, glam::Vec3::ZERO));
+            for (i, o) in port.iter().enumerate() {
+                sums[i] += (row.bones[i] - row.pos).distance(*o);
+            }
+            *rows += 1;
+            // The hips' miss in the board's frame: side, forward, up.
+            let b = &race.racers[0].board;
+            let miss = port[0] - (row.bones[0] - row.pos);
+            let side = b.heading.cross(b.normal).normalize_or_zero();
+            *hips += glam::Vec3::new(miss.dot(side), miss.dot(b.heading), miss.dot(b.normal));
+        }
         let (dp, dv, mode) = (c.player.dp, c.player.dv, c.player.mode);
         if dp > worst.0 {
             worst = (dp, row.tick);
@@ -289,6 +306,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     match first {
         None => println!("{compared} ticks compared, all within 1 cm and 5 cm/s"),
         Some(_) => println!("{compared} ticks compared; furthest apart {:.1} cm at tick {}", worst.0, worst.1),
+    }
+    if !pose.is_empty() {
+        println!("the pose against the game's bones (mean cm from the rider's place, after the resync), by the game's state:");
+        for (state, (sums, rows, hips)) in &pose {
+            let means: Vec<String> = sums.iter().map(|s| format!("{:.0}", s / *rows as f32)).collect();
+            let h = *hips / *rows as f32;
+            println!("  state {state:>2}, {rows:>5} rows: {}   hips off by side {:.1} forward {:.1} up {:.1}", means.join(" "), h.x, h.y, h.z);
+        }
     }
     print!("partings by kind (`replay::Score`):
 {score}");

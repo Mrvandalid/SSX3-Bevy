@@ -58,6 +58,12 @@ pub mod clips {
     pub const TUCK_BOOST: (Motion, f32) = (Motion::Lean([50, 49, 48, 51, 52]), 0.23);
     pub const TUCK_FAST: (Motion, f32) = (Motion::Lean([42, 41, 40, 43, 44]), 0.23);
     pub const TUCK: (Motion, f32) = (Motion::Lean3([46, 45, 47]), 0.23);
+    /// On surface 4 (`state_ride_input`): riding is anim 0xE, past the
+    /// crouch's (1 − |lean|)/2 anim 0xF, both five-clip lean blends (kind
+    /// 4's indices (32, 31, 27, 29, 30) and (32, 31, 28, 29, 30) through the
+    /// clip-key table at `[gp+0xDA4] + 0x1030`, read in RAM).
+    pub const RIDE_0E: (Motion, f32) = (Motion::Lean([62, 61, 57, 59, 60]), 0.23);
+    pub const RIDE_0F: (Motion, f32) = (Motion::Lean([62, 61, 58, 59, 60]), 0.23);
     /// Anim 0x16: skating, riding slowly and steering hard (update kind 0,
     /// played once; the board ends it, [`crate::board::Board::skate`]).
     pub const SKATE: (Motion, f32) = (Motion::Clip { clip: 64, looping: false }, 0.23);
@@ -155,6 +161,8 @@ pub struct RideState {
     pub lean: f32,
     pub boosting: bool,
     pub powder: bool,
+    /// On surface 4 (`Rider+0x438`), which has riding anims of its own.
+    pub surface_4: bool,
     /// cm/s.
     pub speed: f32,
     /// The animation's lean (`Rider+0x1FC`, negated with the stance flag),
@@ -191,6 +199,14 @@ pub fn pick_motion(s: RideState, current: &Playing) -> (Motion, f32) {
     } else if let Some(id) = s.flourish {
         // The flourish the riding state started plays out.
         clips::FLOURISH[usize::from(id == 0x11)]
+    } else if s.surface_4 {
+        // Surface 4's own riding and crouch; boosting with the lean within
+        // 0.3, the boost's tuck (anim 8).
+        if (1.0 - s.lean.abs()) * 0.5 < s.crouch {
+            if s.boosting && s.lean.abs() < 0.3 { clips::TUCK_BOOST } else { clips::RIDE_0F }
+        } else {
+            clips::RIDE_0E
+        }
     } else if (1.0 - s.lean.abs()) * 0.5 < s.crouch {
         if s.boosting {
             clips::TUCK_BOOST
@@ -646,6 +662,18 @@ impl Library {
     /// riding, 0.7 in the air).
     pub fn body(&self, anim: &Anim, b: &Board) -> Option<([Vec3; 10], (Vec3, Vec3), Vec3)> {
         let skeleton = self.skeleton.as_ref()?;
+        skeleton.body(&self.bank(), &anim.clips, &anim.inputs, &self.frame(anim, b))
+    }
+
+    /// Every bone of a rider's model as [`Library::body`] poses it, as
+    /// offsets from its board's position.
+    pub fn bones(&self, anim: &Anim, b: &Board) -> Option<Vec<Vec3>> {
+        let skeleton = self.skeleton.as_ref()?;
+        skeleton.posed(&self.bank(), &anim.clips, &anim.inputs, &self.frame(anim, b)).map(|p| p.0)
+    }
+
+    /// Where and how a rider's model stands ([`crate::pose::BodyFrame`]).
+    fn frame(&self, anim: &Anim, b: &Board) -> crate::pose::BodyFrame {
         let axes = crate::crash::Axes::drawn(b.heading, b.up, b.drawn[0], b.drawn[1], b.drawn_share);
         let rest = crate::crash::Axes::drawn(b.heading, b.up, 0.0, 0.0, 0.0);
         let turn = if b.stance() { -1.0 } else { 1.0 };
@@ -655,7 +683,7 @@ impl Library {
         // turned round with the stance flag, all three turn the other way.
         let less = |v: f32| v.signum() * (v.abs() - 2.0 * b.brake.value.abs()).max(0.0);
         let sign = if anim.inputs.mirror { -1.0 } else { 1.0 };
-        let frame = crate::pose::BodyFrame {
+        crate::pose::BodyFrame {
             side: axes.side * turn,
             forward: axes.forward * turn,
             up: axes.up,
@@ -668,8 +696,7 @@ impl Library {
             scale: b.size(),
             normal: b.normal,
             align: b.align.value,
-        };
-        skeleton.body(&self.bank(), &anim.clips, &anim.inputs, &frame)
+        }
     }
 
     pub fn bank(&self) -> afl::Bank<'_> {
@@ -739,6 +766,7 @@ pub fn choose(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32) {
             lean: b.lean.value,
             boosting: b.boost > 0.0,
             powder: matches!(b.surface, 2 | 3),
+            surface_4: b.surface == 4,
             anim_lean: if b.stance() { -b.lean.anim } else { b.lean.anim },
             landing: b.landing_clip.filter(|_| b.grounded).map(|c| (c, b.ground_time)),
             flourish: b.flourish.map(|f| f.0),

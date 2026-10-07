@@ -193,6 +193,12 @@ pub struct Row {
     /// (the model's `+0x2C`, by its bone indices; [`bone_parents`] gives
     /// their tree), when the trace has them.
     pub bones: Vec<Vec3>,
+    /// The drawn rider's up (`+0x180`: the model's, the trick's rotation
+    /// in it), which the air's touchdown looks along.
+    pub drawn: Option<Vec3>,
+    /// The predicted landing's point and normal (the predictor's `+0x00`,
+    /// `+0x20`): where the game's own query met the world.
+    pub pred_hit: Option<(Vec3, Vec3)>,
 }
 
 /// The game's rail step (`machine+0xB0`) and the rail's smoothed values
@@ -372,6 +378,8 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
             .ok(),
             pitch: num("pitch0").ok(),
             align: num("align0").ok(),
+            drawn: v3("drawn").ok(),
+            pred_hit: v3("pred_point").ok().zip(v3("pred_normal").ok()),
             bones: bones
                 .iter()
                 .map(|(_, c)| -> Result<Vec3, Box<dyn Error>> {
