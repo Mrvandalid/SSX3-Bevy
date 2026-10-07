@@ -333,6 +333,10 @@ impl Crash {
                 }
                 if recovered {
                     self.recovered = true;
+                    // Without the board no getting up: back to the path.
+                    if self.board_lost {
+                        return Outcome::Respawn;
+                    }
                     self.play(air_get_up(self.anim));
                     self.phase = Phase::GetUp;
                 } else if !airborne {
