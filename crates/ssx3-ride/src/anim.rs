@@ -985,7 +985,10 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
             let still = landing || flourish || tricks.press.is_some() || b.skate.is_some();
             let t = ((*body + 10.0 * b.drop) * (1.0 - 20.0 * dt)).clamp(-20.0 * (1.0 - crouch), 10.0 * crouch);
             *body_target = if still { 0.0 } else { t * b.size() };
-        } else if !b.grounded {
+        } else {
+            // Out of physics mode 0 (`ground_leave`, `0x13F410`: the air, a
+            // rail, a stall, a tumble) it aims at 0 until the ground step
+            // sets it again.
             *body_target = 0.0;
         }
         if absorb {
