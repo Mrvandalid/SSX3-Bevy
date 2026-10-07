@@ -25,7 +25,7 @@ use ssx3_ride::replay::{self, Options};
 /// rider's whole matrix and the last wall's normal, through carves, wall
 /// hits and crashes; trace 12 the sphere tree and the anim layers, with an
 /// Uber grind and a long boosted spin.
-const TRACES: [(&str, &[(usize, f32)]); 8] = [
+const TRACES: [(&str, &[(usize, f32)]); 9] = [
     ("snowjam-zoe-5.csv", &[(2, 1.0)]),
     ("snowjam-zoe-6.csv", &[(2, 1.0)]),
     ("snowjam-zoe-7.csv", &[]),
@@ -34,6 +34,7 @@ const TRACES: [(&str, &[(usize, f32)]); 8] = [
     ("snowjam-zoe-10.csv", &[]),
     ("snowjam-zoe-11.csv", &[]),
     ("snowjam-zoe-12.csv", &[]),
+    ("snowjam-zoe-13.csv", &[]),
 ];
 
 #[test]
