@@ -8,7 +8,7 @@
 //! Game space throughout: cm, Z up.
 
 use glam::{Mat3, Vec3};
-use ssx3_formats::world::camtrig;
+use ssx3_formats::world::{camtrig, painter};
 
 use crate::collide::CollisionWorld;
 
@@ -123,6 +123,106 @@ fn pitch_lag(kept: &mut f32, eye: Vec3, look: &mut Vec3, hips: Vec3) {
     *kept = k * s + (1.0 - k) * p;
     let d = dir_from_angles(yaw, *kept);
     *look = eye + d * ((hips - eye).dot(d) / d.dot(d));
+}
+
+/// What every algorithm here asks for besides its field of view (the root
+/// class, `cam_algo_base_new`, `0x162320`: near 10 cm, far 300 m); the
+/// camera object holds them to its set-up ([`Planes`]).
+const ALGO_NEAR: f32 = 10.0;
+const ALGO_FAR: f32 = 30_000.0;
+
+/// A camera object's planes as set up (`cam_list_players_new`, `0x22E3A8`,
+/// through the view's `cam_view_setup`, `0x15D770`): the field of view (the
+/// horizontal half-angle) and the near and far planes (cm), which also
+/// bound what the algorithms ask for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Planes {
+    pub fov: f32,
+    pub near: f32,
+    pub far: f32,
+}
+
+/// One player's: π/4, 30 cm and 300 m (`gp−0x51CC`, `gp−0x51D4`).
+pub const ONE_PLAYER: Planes = Planes { fov: std::f32::consts::FRAC_PI_4, near: 30.0, far: 30_000.0 };
+/// Split screen's: the far plane at 200 m (`gp−0x51D0`).
+pub const TWO_PLAYERS: Planes = Planes { far: 20_000.0, ..ONE_PLAYER };
+
+/// The WorldPainter's camera setting (type 4) as the camera object queries
+/// it, each tick at its eye's (x, y) (`fx_view_step`, `0x2ED1B8`, on the
+/// camera's own slot, then `0x2EE0E0` reads it): a `WorldPainterQuery`
+/// (`wp_query_at`, `0x2C04A0`) on a far plane (`wp_camera_new`, `0x2BC4C8`:
+/// 300 m, a first query to come).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FarQuery {
+    /// How far the query has moved (cm, horizontally) since its value last
+    /// matched a record; [`FIRST`] before its first query.
+    moved: f32,
+    last: (f32, f32),
+    /// The far plane (cm; the setting's current value, `+0x08`).
+    pub far: f32,
+}
+
+/// A query's distance before its first query (`wp_query_init`, and what
+/// `wp_queries_restart`, `0x2C0110`, puts back): the next query snaps.
+const FIRST: f32 = -99_999.0;
+/// The camera setting's default (`0x2BDE20`, `gp−0x42B0`): 300 m.
+const PAINTED_FAR: f32 = 30_000.0;
+
+impl Default for FarQuery {
+    fn default() -> Self {
+        FarQuery { moved: FIRST, last: (0.0, 0.0), far: PAINTED_FAR }
+    }
+}
+
+impl FarQuery {
+    /// Every query snaps at its next (`wp_queries_restart`, `0x2C0110`): a
+    /// rider's machine reset (`machine_reset`, `0x111890`: a respawn, a
+    /// restart, a teleport) or the screen transition nearly opaque
+    /// (`transition_draw`, `0x2E4510`, at 0.93).
+    pub fn restart(&mut self) {
+        self.moved = FIRST;
+    }
+
+    /// `wp_query_at` (`0x2C04A0`) with no factor of its own (−99999), on the
+    /// location's WorldPainter: the distance moved since the last query is
+    /// added (but not before the first); with the camera layer and a record
+    /// of its type under (x, y), the far plane matching the record's resets
+    /// the distance, then the first query snaps to it, a rate r ≥ 0 snaps
+    /// once the query has moved r (the distance back to 0), and otherwise it
+    /// blends by r²: far += (value − far) r². A record of another type
+    /// leaves it; no block, layer or record puts back the default (and the
+    /// distance to 0).
+    pub fn at(&mut self, painter: Option<&painter::Painter>, x: f32, y: f32) -> f32 {
+        let first = self.moved == FIRST;
+        if !first {
+            self.moved += ((self.last.0 - x) * (self.last.0 - x) + (self.last.1 - y) * (self.last.1 - y)).sqrt();
+        }
+        self.last = (x, y);
+        let record = painter.and_then(|p| p.layer(painter::setting::CAMERA)).and_then(|l| l.record(x, y));
+        let Some((kind, rate, value)) = record.and_then(|r| Some((r.kind, r.rate()?, r.value(1)?))) else {
+            (self.moved, self.far) = (0.0, PAINTED_FAR);
+            return self.far;
+        };
+        if kind != painter::setting::CAMERA as u32 {
+            return self.far;
+        }
+        if self.far == value {
+            self.moved = 0.0;
+        }
+        let f = if first {
+            self.moved = 0.0;
+            -1.0
+        } else if rate >= 0.0 && rate <= self.moved {
+            self.moved = 0.0;
+            1.0
+        } else {
+            -rate
+        };
+        // `wp_camera_blend` (`0x2BCBD0`; the value also becomes the
+        // target, which nothing reads).
+        self.far = f * f * value + (1.0 - f * f) * self.far;
+        self.far
+    }
 }
 
 /// One chase algorithm's numbers (its method `+0x28`, e.g. `0x176E80` for
@@ -1030,6 +1130,12 @@ impl Algo {
         };
     }
 
+    /// The near and far planes it asks for (the root class's: none of these
+    /// sets its own).
+    fn planes(&self) -> (f32, f32) {
+        (ALGO_NEAR, ALGO_FAR)
+    }
+
     /// The camera, its look-at and field of view.
     fn view(&self) -> (Vec3, Vec3, f32) {
         match self {
@@ -1071,9 +1177,18 @@ pub struct Camera {
     pub look: Vec3,
     pub fov: f32,
     pub view: Vec3,
+    /// The near and far planes drawn with (cm): what the algorithms ask
+    /// for, the far plane no farther than the WorldPainter's, both held to
+    /// the set-up's (and the field of view to its).
+    pub near: f32,
+    pub far: f32,
+    /// The camera object's set-up planes and its WorldPainter query.
+    pub planes: Planes,
+    painted: FarQuery,
 }
 
 impl Camera {
+    /// One player's camera ([`ONE_PLAYER`]), on the camera chosen.
     pub fn new(chosen: Params, t: &Target) -> Self {
         let mut c = Camera {
             chosen,
@@ -1086,11 +1201,21 @@ impl Camera {
             look: Vec3::ZERO,
             fov: 0.0,
             view: Vec3::ZERO,
+            near: 0.0,
+            far: 0.0,
+            planes: ONE_PLAYER,
+            painted: FarQuery::default(),
         };
         c.create(chosen.id, 1.0, t);
         c.blend();
         c.view = c.eye;
+        c.clip(PAINTED_FAR);
         c
+    }
+
+    /// The next WorldPainter query snaps ([`FarQuery::restart`]).
+    pub fn restart_painter(&mut self) {
+        self.painted.restart();
     }
 
     /// The ids on the stack, top first.
@@ -1144,9 +1269,11 @@ impl Camera {
         self.entries.insert(0, Entry { id, algo, weight, rate, smooth: ease(weight) });
     }
 
-    /// A tick: the controller (`0x161B20`, `0x161C28`), the blend, then the
-    /// ground clearance.
-    pub fn step(&mut self, t: &Target, world: &CollisionWorld) {
+    /// A tick: the controller (`0x161B20`, `0x161C28`), the blend, the
+    /// ground clearance and the shake, then the planes, with `painter` the
+    /// WorldPainter of the location your rider is in (gp+0x788, which the
+    /// effects set from the rider's ground, `fx_view_step`).
+    pub fn step(&mut self, t: &Target, world: &CollisionWorld, painter: Option<&painter::Painter>) {
         // `0x161B20`: a stall's arc brings in SPOKE over 0.83 s; once faster
         // than 35 km/h the chosen camera comes back over 2.5 s.
         if !self.stalled {
@@ -1200,12 +1327,16 @@ impl Camera {
         self.blend();
         self.view = self.clearance.apply(self.eye, self.look, world);
         self.shake.step(t, self.view, &mut self.look);
+        // `fx_view_step` on the camera's queries at the eye, then `0x2EE0E0`.
+        let painted = self.painted.at(painter, self.view.x, self.view.y);
+        self.clip(painted);
     }
 
-    /// `0x15E6D8`: the camera and look-at averaged by the smoothed weights,
-    /// the field of view by the weights.
+    /// `0x15E6D8`: the camera and look-at averaged by the smoothed weights
+    /// (one entry's taken as it is); the field of view and the near and far
+    /// planes by the weights, from 0, over the entries with any.
     fn blend(&mut self) {
-        let (mut eye, mut look, mut fov) = self.entries[0].algo.view();
+        let (mut eye, mut look, _) = self.entries[0].algo.view();
         if self.entries.len() > 1 {
             let mut sum = 0.0;
             for e in self.entries.iter().filter(|e| e.smooth > 1e-4) {
@@ -1215,14 +1346,32 @@ impl Camera {
                 eye = a * f + eye * (1.0 - f);
                 look = b * f + look * (1.0 - f);
             }
-            let mut sum = 0.0;
-            for e in self.entries.iter().filter(|e| e.weight != 0.0) {
-                sum += e.weight;
-                let f = e.weight / sum;
-                fov = e.algo.view().2 * f + fov * (1.0 - f);
-            }
         }
-        (self.eye, self.look, self.fov) = (eye, look, fov);
+        let (mut fov, mut near, mut far, mut sum) = (0.0, 0.0, 0.0, 0.0);
+        for e in self.entries.iter().filter(|e| e.weight != 0.0) {
+            sum += e.weight;
+            let f = e.weight / sum;
+            let ((n, r), a) = (e.algo.planes(), e.algo.view().2);
+            fov = a * f + fov * (1.0 - f);
+            near = n * f + near * (1.0 - f);
+            far = r * f + far * (1.0 - f);
+        }
+        (self.eye, self.look, self.fov, self.near, self.far) = (eye, look, fov, near, far);
+    }
+
+    /// `0x15E6D8`'s end: the far plane held between the set-up's near plane
+    /// and the WorldPainter's `painted` (kept in gp+0xA90); then the field of
+    /// view to [0, the set-up's], the near and far planes to the set-up's
+    /// [near, far]. So no camera is wider than π/4, the near plane is 30 cm
+    /// (the algorithms ask for 10), and the far plane at most 300 m, nearer
+    /// where the WorldPainter says.
+    fn clip(&mut self, painted: f32) {
+        let p = self.planes;
+        let held = |x: f32, lo: f32, hi: f32| if lo <= x { if x < hi { x } else { hi } } else { lo };
+        let far = held(self.far, p.near, painted);
+        self.fov = held(self.fov, 0.0, p.fov);
+        self.near = held(self.near, p.near, p.far);
+        self.far = held(far, p.near, p.far);
     }
 }
 
@@ -1530,7 +1679,7 @@ mod tests {
         for _ in 0..ticks {
             t.hips += t.vel / 60.0;
             t.root += t.vel / 60.0;
-            c.step(t, w);
+            c.step(t, w, None);
         }
     }
 
@@ -1584,10 +1733,10 @@ mod tests {
         t.mode = Mode::Arc;
         t.vel = Vec3::ZERO;
         t.tangent = Vec3::Y;
-        c.step(&t, &w);
+        c.step(&t, &w, None);
         assert_eq!(c.stack(), [0x42, 0x3D]);
         for _ in 0..60 {
-            c.step(&t, &w);
+            c.step(&t, &w, None);
         }
         assert_eq!(c.stack(), [0x42]);
         // SPOKE stands 250 cm back along the spot's tangent, 30 cm up
@@ -1679,7 +1828,7 @@ mod tests {
             for _ in 0..240 {
                 t.hips += t.vel / 60.0;
                 t.root += t.vel / 60.0;
-                c.step(&t, &w);
+                c.step(&t, &w, None);
                 looks.push(c.look.z);
             }
             looks
@@ -1707,7 +1856,7 @@ mod tests {
         t.kick = 700.0;
         (t.landing, t.flight_time) = (Some(2.5), 2.5);
         for _ in 0..150 {
-            c.step(&t, &w);
+            c.step(&t, &w, None);
         }
         let off = c.eye - t.hips;
         assert!(off.y.abs() > 150.0 && off.x.abs() < 150.0 && off.z > 0.0, "{off:?}");
@@ -1762,6 +1911,50 @@ mod tests {
         let d = dir_from_angles(yaw_pitch(Vec3::new(3.0, 1.0, 0.0)).0, kept);
         assert!(((look - eye).normalize() - d).length() < 1e-5 && (hips - look).dot(d).abs() < 1e-2, "{look:?}");
         assert_eq!(yaw_pitch(Vec3::new(1.0, -1e-9, 0.0)).0, std::f32::consts::TAU);
+    }
+
+    /// A WorldPainter whose camera layer covers x, y in 0–32,767 cm with
+    /// one record: a far plane at `far`, its rate `rate`.
+    fn painted(far: f32, rate: f32) -> painter::Painter {
+        let data = [rate.to_le_bytes(), far.to_le_bytes()].concat();
+        let tree = painter::QuadTree { scale: 1.0, origin: [0.0, 0.0], root: 0, outside: -1, nodes: vec![[0, 0, 0, 0]] };
+        let layer = painter::Layer { tree, records: vec![painter::Record { kind: 4, data: Some(data) }] };
+        let mut layers = vec![None; 14];
+        layers[painter::setting::CAMERA] = Some(layer);
+        painter::Painter { version: 0x10, layers }
+    }
+
+    /// The near plane 30 cm (the algorithms ask for 10), the far 300 m
+    /// unless the WorldPainter says less: its first query snaps, later ones
+    /// blend by the rate's square, off its map it's 300 m again, and after
+    /// a restart it snaps.
+    #[test]
+    fn the_planes_and_the_painters_far() {
+        let w = flat_world();
+        let mut t = riding(Vec3::new(1000.0, 1000.0, 0.0), 1000.0);
+        let p = painted(20_000.0, -0.1);
+        let mut c = Camera::new(MID, &t);
+        c.step(&t, &w, Some(&p));
+        assert_eq!((c.near, c.far), (30.0, 20_000.0));
+        ride(&mut t, &mut c, &w, 10);
+        assert_eq!((c.near, c.far), (30.0, 30_000.0));
+        c.step(&t, &w, Some(&p));
+        assert!((c.far - (30_000.0 - 10_000.0 * 0.01)).abs() < 0.01, "{}", c.far);
+        c.restart_painter();
+        c.step(&t, &w, Some(&p));
+        assert_eq!(c.far, 20_000.0);
+        // Nothing past 300 m; a rate of 50 blends by 2500 until the camera
+        // has gone 50 cm, then snaps.
+        let mut c = Camera::new(MID, &t);
+        c.step(&t, &w, Some(&painted(40_000.0, 0.0)));
+        assert_eq!(c.far, 30_000.0);
+        let mut q = FarQuery::default();
+        let snap = painted(25_000.0, 50.0);
+        assert_eq!(q.at(Some(&snap), 100.0, 100.0), 25_000.0);
+        assert_eq!(q.at(Some(&painted(20_000.0, 50.0)), 120.0, 100.0), 25_000.0 + (20_000.0 - 25_000.0) * 2500.0);
+        assert_eq!(q.at(Some(&painted(20_000.0, 50.0)), 160.0, 100.0), 20_000.0);
+        // SPOKE's π/4 is the widest; Mid is narrower.
+        assert!(c.fov < ONE_PLAYER.fov && c.near == 30.0);
     }
 
     #[test]

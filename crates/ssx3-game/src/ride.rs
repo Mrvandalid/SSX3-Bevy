@@ -133,6 +133,9 @@ pub struct Ride {
     /// triggers live in play.
     pub(crate) camera: Option<camera::Camera>,
     triggers: Option<camera::Triggers>,
+    /// Each location's WorldPainter, which the camera asks for its far
+    /// plane.
+    painters: std::collections::HashMap<u8, ssx3_formats::world::painter::Painter>,
     cam_prev: (Vec3, Vec3),
     cam_choice: usize,
     hips: Option<Vec3>,
@@ -294,6 +297,7 @@ pub fn setup(
         log,
         camera: None,
         triggers: w.camera_triggers.iter().find(|(l, _)| *l == location).map(|(_, t)| camera::Triggers::new(t, 2)).filter(|t| !t.is_empty()),
+        painters: w.painters.iter().cloned().collect(),
         cam_prev: (Vec3::ZERO, Vec3::ZERO),
         cam_choice: 0,
         hips: None,
@@ -525,7 +529,10 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, scripts: Option<ResMut
     {
         *p = Brain::new(&ride.race.course.ai, &ride.race.racers[0].board, 0);
     }
-    step_camera(ride, placed);
+    // Any rider's reset or placing resets its machine (`machine_reset`,
+    // `0x111890`), which restarts every WorldPainter query.
+    let restart = !ev.reset.is_empty() || !ev.placed.is_empty();
+    step_camera(ride, placed, restart);
     if ride.race.clock >= 0.0
         && let Some(f) = ride.log.as_mut()
     {
@@ -540,11 +547,14 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, scripts: Option<ResMut
 /// The camera, a tick with the race (its algorithms reset when your rider
 /// is placed anew, `rider_place`): the course's triggers at your rider's
 /// position first (`0x16D390`, from the rider's post-step), then the
-/// controller.
-pub(crate) fn step_camera(ride: &mut Ride, placed: bool) {
+/// controller and the camera object, which asks the WorldPainter of the
+/// location your rider's ground is in for its far plane (afresh after
+/// `restart`, or while the screen's transition is nearly opaque).
+pub(crate) fn step_camera(ride: &mut Ride, placed: bool, restart: bool) {
     let target = camera_target(ride, 0);
     let params = CAMERAS[ride.cam_choice].1;
     let r = &mut *ride;
+    let painter = r.painters.get(&r.race.racers[0].board.location);
     match r.camera.as_mut() {
         Some(c) => {
             if placed {
@@ -556,8 +566,13 @@ pub(crate) fn step_camera(ride: &mut Ride, placed: bool) {
             for (id, rate) in r.triggers.as_mut().map(|t| t.step(target.root)).unwrap_or_default() {
                 c.request(id, rate, &target);
             }
+            // `transition_draw` (`0x2E4510`) restarts the queries while its
+            // quad is at least 0.93 opaque.
+            if restart || transition_alpha(r.transition) >= 0.93 {
+                c.restart_painter();
+            }
             r.cam_prev = (c.view, c.look);
-            c.step(&target, &r.world);
+            c.step(&target, &r.world, painter);
         }
         None => {
             let c = camera::Camera::new(params, &target);
@@ -586,7 +601,7 @@ fn toggles(mut commands: Commands, keys: Res<ButtonInput<KeyCode>>, ride: Option
         for (e, t, chasing) in &cams {
             if chasing {
                 let (cam, _) = FlyCam::looking_at(t.translation, t.translation + t.forward().as_vec3());
-                commands.entity(e).remove::<ChaseCam>().insert(cam);
+                commands.entity(e).remove::<ChaseCam>().insert((cam, crate::projection::viewer()));
             } else {
                 commands.entity(e).remove::<FlyCam>().insert(ChaseCam);
             }
@@ -714,8 +729,8 @@ fn track_hips(ride: Option<ResMut<Ride>>, riders: Query<(&RacerIndex, &crate::ri
 }
 
 /// The chase camera between its last two steps: the game's view and
-/// look-at, and its field of view (the game's is the horizontal half-angle
-/// on a 4:3 picture: `camera::vertical_fov`).
+/// look-at, its field of view (the game's is the horizontal half-angle on a
+/// 4:3 picture: `camera::vertical_fov`) and its near and far planes.
 fn chase_camera(fixed: Res<Time<Fixed>>, ride: Option<Res<Ride>>, mut cams: Query<(&mut Transform, &mut Projection), With<ChaseCam>>) {
     let Some(ride) = ride else { return };
     let Some(c) = &ride.camera else { return };
@@ -724,9 +739,7 @@ fn chase_camera(fixed: Res<Time<Fixed>>, ride: Option<Res<Ride>>, mut cams: Quer
     let (eye, look) = (crate::world::to_bevy(eye.to_array()), crate::world::to_bevy(look.to_array()));
     for (mut t, mut projection) in &mut cams {
         *t = Transform::from_translation(eye).looking_at(look, Vec3::Y);
-        if let Projection::Perspective(p) = projection.as_mut() {
-            p.fov = camera::vertical_fov(c.fov);
-        }
+        crate::projection::set(&mut projection, camera::vertical_fov(c.fov), c.near / 100.0, c.far / 100.0);
     }
 }
 
@@ -763,12 +776,10 @@ const TRANSITION: (f32, f32, f32) = (0.5, 0.0, 0.5);
 
 /// The screen transition's white quad (`transition_draw`, `0x2E4510`): its
 /// alpha t / in coming in, 1 through the hold, then 1 − (t − in − hold) /
-/// out going out. (The WorldPainter's snap at 0.93 has nothing to snap in
-/// the port yet.)
-fn fade(ride: Option<Res<Ride>>, mut fades: Query<&mut BackgroundColor, With<Fade>>) {
-    let Some(ride) = ride else { return };
+/// out going out.
+fn transition_alpha(transition: Option<f32>) -> f32 {
     let (fade_in, hold, fade_out) = TRANSITION;
-    let a = ride.transition.map_or(0.0, |t| {
+    transition.map_or(0.0, |t| {
         if t < fade_in {
             t / fade_in
         } else if t < fade_in + hold {
@@ -776,7 +787,12 @@ fn fade(ride: Option<Res<Ride>>, mut fades: Query<&mut BackgroundColor, With<Fad
         } else {
             (1.0 - (t - fade_in - hold) / fade_out).max(0.0)
         }
-    });
+    })
+}
+
+fn fade(ride: Option<Res<Ride>>, mut fades: Query<&mut BackgroundColor, With<Fade>>) {
+    let Some(ride) = ride else { return };
+    let a = transition_alpha(ride.transition);
     for mut c in &mut fades {
         c.0 = Color::srgba(1.0, 1.0, 1.0, a);
     }

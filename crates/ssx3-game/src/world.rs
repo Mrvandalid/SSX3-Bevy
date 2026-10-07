@@ -206,7 +206,7 @@ fn load(
     }
     let camera = (
         Camera3d::default(),
-        Projection::Perspective(PerspectiveProjection { far: 40_000.0, near: 0.2, ..default() }),
+        crate::projection::viewer(),
         // Unlit colours are final; tonemapping would shift them.
         if lit { Tonemapping::default() } else { Tonemapping::None },
     );
@@ -776,7 +776,7 @@ fn draw_particles(
     let Some((camera, projection)) = cameras.iter().next() else { return };
     let art = art.get_or_insert_with(|| particle_art(&args, &mut images));
     let (right, up, forward, eye) = (camera.right().as_vec3(), camera.up().as_vec3(), camera.forward().as_vec3(), camera.translation());
-    let (fov, aspect) = if let Projection::Perspective(p) = projection { (p.fov, p.aspect_ratio) } else { (std::f32::consts::FRAC_PI_4, 1.0) };
+    let (fov, aspect) = crate::projection::fov_aspect(projection).unwrap_or((std::f32::consts::FRAC_PI_4, 1.0));
     // The VU caps a sprite at 64 pixels from its centre each way: a quarter
     // of the 512-pixel frame's half height and half width, in metres at a
     // depth of 1.

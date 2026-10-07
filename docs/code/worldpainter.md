@@ -123,7 +123,7 @@ On the disc the impact ids are MOUNTAIN infos (ids 2–25, 44, 47, 50, 79, 80; t
 
 `wp_block_link` (`0x2BB318`): u32 the version, 0x10 (else the block is dropped), u32 the layer count (14), then an offset per layer, one per setting type in order (−1 none). A **layer** (`wp_layer_link`): `+0x00` the offset of its quadtree, `+0x04` the record count, `+0x08` the offset of its records, 8 bytes each: u32 the type, u32 the offset of its data (−1 none). Offsets are from the block or the layer and become pointers.
 
-**The quadtree** (a 0x28-byte header, then 8-byte nodes; `wp_quadtree_find` `0x2C1A00`): `+0x00` the scale, `+0x04`, `+0x08` the origin (x, y), `+0x0C` the node count, `+0x14` u16 the root, `+0x18` a leaf used outside the map, `+0x20` the nodes (linked to `+0x28`). A point gives u = (x − x₀) × scale and v = (y − y₀) × scale, which must both lie in 0–0x7FFF; from the root, a node whose first u16 has bit 0 set is a branch: the child is u16[(u's bit 14) × 2 + v's bit 14] >> 1, and u and v shift left by one; a node with bit 0 clear is a leaf, its `+0x04` the record's index (−1 none). On location 8 the music layer's map is 3.2 km square, the others 2.1 km; leaves run to depth 8.
+**The quadtree** (a 0x28-byte header, then 8-byte nodes; `wp_quadtree_find` `0x2C1A00`): `+0x00` the scale, `+0x04`, `+0x08` the origin (x, y), `+0x0C` the node count, `+0x14` u16 the root, `+0x18` a leaf used outside the map, `+0x20` the nodes (`wp_quadtree_link`, `0x2C14E8`, points `+0x20` and `+0x24` at `+0x28`). A point gives u = (x − x₀) × scale and v = (y − y₀) × scale, truncated (`cvt.w.s`), which must both lie in 0–0x7FFF as unsigned numbers (a negative one is off the map; −0.5 truncates to 0 and is on it); from the root, a node whose first u16 has bit 0 set is a branch: the child is u16[(u's bit 14) × 2 + v's bit 14] >> 1, and u and v shift left by one (kept to 15 bits); a node with bit 0 clear is a leaf, its `+0x04` the record's index (−1 none). On location 8 the music layer's map is 3.2 km square, the others 2.1 km; leaves run to depth 8. `wp_layer_find` returns the leaf's index, `wp_layer_record` the record (null for −1). The layers' offsets are from the block, the quadtree's, the records' and each record's data from the layer (`wp_layer_link`; a data offset of −1 becomes null). Parsed by `ssx3_formats::world::painter` (`World::painters`, every location's).
 
 On the disc 43 blocks hold layers (the other six are 8 bytes of zeros, the same six locations as kind 13): music, fog, screen tint, sun, lighting and weather on all 43, mix and ambience on 41, light glow 16, camera 8, surface 5, speech 1, sky box 1, danger none.
 
@@ -137,7 +137,7 @@ Every record's data starts with a f32 **rate** word, then its values. Each type 
 | 1 | Mix | 8 | an int (0 in the records looked at) | audio: `0x2899C0` |
 | 2 | Ambience | 8 | an int: the ambient music's map, not the trigger ambiences (−1 nothing, 31 and 32 the Peak 1 and 2 ambient songs, 33 nothing, other values a cue to the playing song: the disc's 26 and 28 are cues; [sound.md](sound.md), *Zones*) | audio: `music_zone_ambience` `0x289720` |
 | 3 | Speech | 8 | an int (one record) | none found |
-| 4 | Camera | 8 | a float (20,000–30,000) | effects |
+| 4 | Camera | 8 | a float, the far plane (16,000–30,000) | the camera (*The camera setting*) |
 | 5 | Fog | 28 | six floats (1.2–10, 3000, 7000–20,000, then a colour) | effects |
 | 6 | LightGlow | 32 | seven floats | effects |
 | 7 | ScreenTint | 28 | six floats (a colour to multiply, one to add) | effects |
@@ -162,7 +162,12 @@ Every record's data starts with a f32 **rate** word, then its values. Each type 
    - with an explicit f (anything but −99999), a blend by f;
    - else by the record's rate word r: r ≥ 0 and the distance moved ≥ r, a snap and the distance 0; otherwise a blend by −r. The disc's rates are 0 (music, mix, ambience, speech, sky box, some camera and sun records: a snap at once) or −0.03 to −0.18 (the rest: each query closes r² of the gap, 0.0009 to 0.032).
    - A record of another type leaves the object as it is.
-3. Anything missing (no block, no layer, a leaf with −1) resets the object to its defaults.
+   - In order: the equality test zeroes the distance first; then the first query snaps (whatever the rate); then an explicit f; then the rate: r ≥ 0 and r ≤ the distance a snap (blend by 1.0) and the distance 0, else (r < 0, or r > 0 not yet covered) a blend by −r. A positive rate not yet covered would blend by −r, f² = r²; the disc has none.
+3. Anything missing (no block, no layer, a leaf with −1) resets the object to its defaults, which for the camera setting also zeroes the distance (so the first query is spent: a later record is blended into, not snapped to, until a restart).
+
+### The camera setting
+
+Type 4's class (vtable `0x484B88`, the tenth of the fourteen, which aren't in type order; object 0x10 bytes): `wp_camera_new` (`0x2BC4C8`): the current and target values 30,000 (`gp−0x42F4`), the distance −99999 (`gp−0x42F0`: a first query to come). Blend (`wp_camera_blend`, `0x2BCBD0`): current = f² × the record's value + (1 − f²) × current, target = the value (read by nothing found). Equality (`0x2BD838`): current == the record's value. Reset (`0x2BDE20`): the distance 0, current 30,000 (`gp−0x42B0`; the target left). Value (`+0x34`, `0x2C11E0`, shared with the base class): a pointer to current. The camera object asks it each tick at its eye for its far plane ([camera.md](camera.md), *The clipping rules*). On the disc: location 1 22,500 (rate 0, a snap), 8 20,000 (−0.1) in a patch round (−2,396 m, 299 m) and 30,000 (−0.05) over the rest of its map, 12 16,000 (−0.18), 18 22,500 (0), 27 18,000 (−0.16), 32 30,000 (−0.08, three records), 36 23,000 (0), 42 20,000 and 21,000 (−0.1) and 30,000 (−0.08). The single-record locations' maps are one leaf.
 
 **Who asks.** The audio (`0x286510`) makes two queries each (one per view) for music (sound object `+0x625C`), ambience (`+0x5FA0`) and mix (`+0x6C80`); the riders' sounds step (`0x2895D0`, riders' tick phase 10) asks them for each player (`Rider+0x870` < 2) at the rider's (x, y), with f = −99999, and hands the objects to `0x28D6B0` (music) and `0x2899C0` (mix) when `0x28D688` allows, and to `0x289720` (ambience) when `0x289710` allows. The effects (`0x2ECD70`, its object at gp+0xA7C) make one query each for camera, fog, light glow, screen tint, sky box, sun, surface, lighting and weather (`+0x00`–`+0x20`); `0x2F4EA8` one for lighting. **After a respawn** (`0x111890`, called from `rider_respawn_at` among others), a state restore (`0x26D918`) and `0x2E4510`, `wp_queries_restart` (`0x2C0110`) sets every query's distance to −99999: the next query snaps.
 
@@ -253,6 +258,7 @@ A debug view (`0x2BB3E0` → `0x2BB408`, from `0x38F350`) draws the current loca
 | `0x2BC450`–`0x2BC8F8` | `wp_mix_new` … `wp_danger_new` | skim | The other twelve constructors (vtables above). |
 | `0x2BC928`, `0x2BCBD0`, `0x2BCC60`, `0x2BD010`, `0x2BD2D0`, `0x2BD690` | `wp_music_blend`, `wp_camera_blend`, `wp_fog_blend`, `wp_skybox_blend`, `wp_lighting_blend`, `wp_danger_blend` | read | The blends (f²). |
 | `0x2BC9F0`–`0x2BD3C0` | `wp_mix_blend` … `wp_weather_blend` | skim | The other eight (value counts in the table). |
+| `0x2BC4C8`, `0x2BD838`, `0x2BDE20`, `0x2C11E0` | `wp_camera_new`, —, —, — | read | The camera setting's constructor, equality, reset and value (*The camera setting*). |
 | `0x2BD750`–`0x2BD7B8` | — | read | The 14 hooks: `jr ra`. |
 | `0x2BD7C0`–`0x2BDDA0` | — | read (Music), skim | "Equals a record" (`+0x224`); Lighting's (`0x2BDB58`) compares its four entries with `0x2BAE28`. |
 | `0x2BDDD8`–`0x2BDFF0` | — | read (Music), skim | Resets (`+0x22C`). |

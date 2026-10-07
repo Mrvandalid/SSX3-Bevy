@@ -8,6 +8,7 @@ pub mod collision;
 pub mod mesh;
 pub mod model;
 pub mod names;
+pub mod painter;
 pub mod patch;
 pub mod script;
 pub mod ssb;
@@ -34,6 +35,8 @@ pub struct World {
     pub camera_triggers: Vec<(u8, camtrig::Triggers)>,
     /// `(location, world scripts)` (`docs/code/scripts.md`).
     pub scripts: Vec<(u8, script::Scripts)>,
+    /// `(location, WorldPainter)`: the settings' 2D maps (kind 15).
+    pub painters: Vec<(u8, painter::Painter)>,
     /// Models and material texture ids by `(location, id)`.
     pub models: HashMap<model::ObjectId, model::Model>,
     pub materials: HashMap<model::ObjectId, i16>,
@@ -69,6 +72,9 @@ impl World {
                     ssb::kind::INSTANCES if keep(b.track) => w.instances.push((b.track, model::parse_instance(b.data)?)),
                     ssb::kind::CAMERA_TRIGGERS if keep(b.track) => w.camera_triggers.push((b.track, camtrig::parse(b.data)?)),
                     ssb::kind::SCRIPTS if keep(b.track) => w.scripts.push((b.track, script::parse(b.data)?)),
+                    // Every location's: the camera and effects ask the one
+                    // their rider is in.
+                    ssb::kind::WORLD_PAINTER => w.painters.push((b.track, painter::parse(b.data)?)),
                     // Models and materials are kept for every location: instances may refer across.
                     ssb::kind::MODELS => match model::parse_model(b.data) {
                         Ok(m) => {

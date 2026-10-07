@@ -24,6 +24,7 @@ mod anim_viewer;
 mod audio;
 mod flycam;
 mod procon;
+mod projection;
 mod ride;
 mod ride_sound;
 mod rider;

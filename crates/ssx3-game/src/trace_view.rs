@@ -260,7 +260,7 @@ fn step_trace(view: Option<ResMut<TraceView>>, ride: Option<ResMut<Ride>>, kept:
             }
         }
     }
-    crate::ride::step_camera(ride, placed);
+    crate::ride::step_camera(ride, placed, placed);
 }
 
 /// The replay on a row, compared; the players' trails.
