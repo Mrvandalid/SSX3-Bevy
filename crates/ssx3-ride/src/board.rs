@@ -900,6 +900,35 @@ impl Board {
         }
     }
 
+    /// The speed cap (`rider_speed_cap`, `0x11B3F8`, at the tick's start,
+    /// by the physics mode, crouch, boost and stance the last tick left):
+    /// in the air 3,333.3 cm/s; otherwise toward its target by 10% of the
+    /// gap a 60 Hz step rising, 3% falling. Riding the target is the
+    /// surface's row and the crouch's; in the other modes (a crash, a rail,
+    /// the gate or a reset, a stall's arc) the fastest row, crouched. Switch
+    /// without boost × 0.98. (Past trick level 10 with boost it would be at
+    /// least `+0x30C`; the level stops at 10.)
+    fn speed_cap_step(&mut self, t: &Tuning, dt: f32) {
+        if self.physics_mode() == crate::camera::Mode::Air {
+            self.cap = t.speed_cap;
+        } else {
+            self.speed_cap_toward(dt);
+        }
+    }
+
+    /// [`Board::speed_cap_step`] off the air: the cap toward its target.
+    fn speed_cap_toward(&mut self, dt: f32) {
+        use crate::camera::Mode;
+        let mode = self.physics_mode();
+        let level = boost_level(self.boost_last);
+        let target = if mode == Mode::Ground { surface::cap_target(surface::surface(self.surface), self.crouch.value, level) } else { surface::cap_off_ground(level) };
+        let switched = self.switch && self.boost_last <= 0.0;
+        let target = target * if switched { 0.98 } else { 1.0 };
+        let keep: f32 = if self.cap <= target { 0.9 } else { 0.97 };
+        let keep = keep.powf(dt * 60.0);
+        self.cap = (1.0 - keep) * target + keep * self.cap;
+    }
+
     /// The landing predictor started from here (`0x1135B8`: at every
     /// takeoff and change of physics mode), nothing searched yet.
     pub fn predict(&mut self) {
@@ -1155,6 +1184,8 @@ impl Board {
 
     /// Waits at the start gate, rocking on the stick (forward positive).
     pub fn gate_wait(&mut self, stick: f32, dt: f32) {
+        // The speed cap goes on (physics mode 3).
+        self.speed_cap_toward(dt);
         self.gate.get_or_insert_with(Gate::new).wait(stick, dt);
         self.ticks += 1;
     }
@@ -1354,6 +1385,7 @@ impl Board {
         let far = matches!(self.predictor.status, 1 | 3) && self.predictor.time_left() > 45.0;
         let stuck = (self.wall_count > 4.5 || (airborne && (self.object_count > 5.0 || far))) && self.reset.is_none();
         let before = self.physics_mode();
+        self.speed_cap_step(t, dt);
         let mut ev = self.step_states(input, world, t, dt);
         (self.ollie_out, self.press_entered) = (false, false);
         self.boost_held = input.boost;
@@ -1715,18 +1747,6 @@ impl Board {
             self.jump_held = input.jump;
             return ev;
         }
-        // The speed cap (`rider_speed_cap`, at the tick's start: the crouch,
-        // the boost and the stance as the last step left them): toward its
-        // target by 10% of the gap per 60 Hz step rising, 3% falling.
-        // Riding switch without boost: × 0.98.
-        if self.grounded {
-            let su = surface::surface(self.surface);
-            let switched = self.switch && self.boost_last == 0.0;
-            let target = surface::cap_target(su, self.crouch.value, boost_level(self.boost_last)) * if switched { 0.98 } else { 1.0 };
-            let keep: f32 = if self.cap <= target { 0.9 } else { 0.97 };
-            let keep = keep.powf(dt * 60.0);
-            self.cap = (1.0 - keep) * target + keep * self.cap;
-        }
         // Letting the jump go after crouching (or `OllieHeld` out of a
         // press): the ollie, in the state step, so this step's physics is
         // the air's.
@@ -2052,7 +2072,6 @@ impl Board {
                 self.brake.step();
             }
             self.skate = None;
-            self.cap = t.speed_cap;
             // The air's normal is the board's up (`ride_air_step` step 3):
             // the frame it took off with, which the turn toward the landing
             // then turns; its forward square to that up, as the rider's
@@ -2771,10 +2790,6 @@ impl Board {
     /// the air. Jump to crouch, let go to ollie off along the rider's up.
     fn grind(&mut self, mut g: Grind, input: &Input, world: &CollisionWorld, dt: f32) -> Events {
         let mut ev = Events::default();
-        let target = surface::cap_off_ground(boost_level(self.boost));
-        let keep: f32 = if self.cap <= target { 0.9 } else { 0.97 };
-        let keep = keep.powf(dt * 60.0);
-        self.cap = (1.0 - keep) * target + keep * self.cap;
         let speed = self.vel.length();
         if speed > self.cap {
             self.vel *= self.cap / speed;
