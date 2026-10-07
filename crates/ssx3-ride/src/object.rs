@@ -188,7 +188,7 @@ fn push(board: &mut Board, body: crate::collide::Body, moving: bool, c: &Contact
     } else if closing >= ev.wall.unwrap_or(0.0) {
         ev.wall = Some(closing);
         ev.wall_normal = n;
-        ev.wall_height = (c.point - board.pos).dot(board.up);
+        ev.wall_height = board.hit_height(c.point, board.pos);
         ev.wall_landable = false;
     }
     if airborne {

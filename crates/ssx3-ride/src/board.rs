@@ -424,6 +424,9 @@ pub struct Board {
     /// The drawn rider's matrix (`Rider+0x160`–`+0x180`, as `rider_pose`
     /// writes it), from the last pose: X the side, Y forward, Z up.
     pub model_rot: Option<Quat>,
+    /// The drawn model's place in the world as the last pose left it
+    /// (`+0x190`: the feet a hit's height is measured from).
+    pub model_at: Option<Vec3>,
     /// The leg IK's weight (`Rider+0x318`, `rider_ik_weight`, in the tick's
     /// checks): to 0 at 0.05 a tick while layer 2 plays a category
     /// 0x14–0x1A anim (the Ubers, the Uber grind, the crashes without the
@@ -881,6 +884,7 @@ impl Board {
             posed_at: Vec3::ZERO,
             board_rot: None,
             model_rot: None,
+            model_at: None,
             ik_weight: 1.0,
             predictor: Predictor::default(),
             air_spinning: false,
@@ -2668,6 +2672,16 @@ impl Board {
     /// 3 and 4) the frame faces along the rail and the model's root is
     /// turned back a quarter, +90° or −90° about the up (`rail_face`), so
     /// the board stays across; otherwise the board's.
+    /// A hit's height (`rider_hit_wall`): along the drawn model's up above
+    /// its place (`+0x180`, `+0x190`, the last pose's); without a pose,
+    /// along the board's up above `from`.
+    pub fn hit_height(&self, point: Vec3, from: Vec3) -> f32 {
+        match (self.model_at, self.model_rot) {
+            (Some(at), Some(q)) => (point - at).dot(q * Vec3::Z),
+            _ => (point - from).dot(self.up),
+        }
+    }
+
     /// The grind stance (`Rider+0x328`): the rail's, else as kept off it.
     pub fn grind_stance(&self) -> u8 {
         self.rail.map_or(self.grind_kept, |g| g.stance)
@@ -2746,7 +2760,7 @@ impl Board {
         } else if along >= ev.wall.unwrap_or(0.0) {
             ev.wall = Some(along);
             ev.wall_normal = p;
-            ev.wall_height = (hit.point - self.pos).dot(self.up);
+            ev.wall_height = self.hit_height(hit.point, self.pos);
             ev.wall_landable = false;
         }
         true
@@ -3057,7 +3071,7 @@ impl Board {
                         ev.wall = Some(-into);
                         ev.wall_normal = n;
                         // The contact's height along the up above the feet.
-                        ev.wall_height = (c.point - target).dot(self.up);
+                        ev.wall_height = self.hit_height(c.point, target);
                         ev.wall_landable = c.normal.z >= t.land_min_nz;
                     }
                 }

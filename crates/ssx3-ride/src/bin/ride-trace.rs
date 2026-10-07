@@ -113,7 +113,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut pose: std::collections::BTreeMap<u32, (Vec<f32>, usize, glam::Vec3)> = std::collections::BTreeMap::new();
     // The drawn rider's matrix against the game's, by state: the summed
     // angles (degrees) of the up and the forward, and the rows.
-    let mut matrix: std::collections::BTreeMap<u32, (f32, f32, usize)> = std::collections::BTreeMap::new();
+    let mut matrix: std::collections::BTreeMap<u32, (f32, f32, usize, f32)> = std::collections::BTreeMap::new();
     // The body's spheres against the game's sphere tree, by state: each
     // sphere's summed distance (cm, from each rider's place) and the rows.
     let mut spheres: std::collections::BTreeMap<u32, ([f32; 10], usize)> = std::collections::BTreeMap::new();
@@ -210,6 +210,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let angle = |a: glam::Vec3, b: glam::Vec3| a.dot(b).clamp(-1.0, 1.0).acos().to_degrees();
             let m = matrix.entry(row.state).or_default();
             (m.0, m.1, m.2) = (m.0 + angle(up, q * glam::Vec3::Z), m.1 + angle(fwd, q * glam::Vec3::Y), m.2 + 1);
+            if let (Some(p), Some(at)) = (row.model_pos, race.racers[0].board.model_at) {
+                m.3 += p.distance(at);
+            }
         }
         if let Some(body) = race.racers[0].board.body.filter(|_| row.tree.len() == 10) {
             let s = spheres.entry(row.state).or_insert(([0.0; 10], 0));
@@ -250,7 +253,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if show.as_ref().is_some_and(|s| s.contains(&row.tick)) {
             let t = &race.racers[0].tricks;
             let flags = [(b.grounded, "ground"), (b.falling, "falling"), (b.crouch_air, "crouch"), (b.rail.is_some(), "rail"), (b.rail_off.is_some(), "rail_off"), (b.wobble.is_some(), "wobble"), (b.crash.is_some(), "crash"), (t.anim.is_some(), "grab"), (t.uber_grind.is_some(), "uber")];
-            let on: Vec<&str> = flags.iter().filter(|f| f.0).map(|f| f.1).collect();
+            let mut on: Vec<String> = flags.iter().filter(|f| f.0).map(|f| f.1.to_string()).collect();
+            if let Some(k) = b.crash {
+                on.push(format!("{:#X}", k.anim));
+            }
             // The drawn matrix's up and forward against the game's (°).
             let angle = |a: glam::Vec3, b: glam::Vec3| a.dot(b).clamp(-1.0, 1.0).acos().to_degrees();
             let matrix = match (row.drawn, row.model, b.model_rot) {
@@ -410,9 +416,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     if !matrix.is_empty() {
-        println!("the drawn rider's matrix against the game's (`+0x160`–`+0x180`; mean degrees), by the game's state:");
-        for (state, (up, fwd, rows)) in &matrix {
-            println!("  state {state:>2}, {rows:>5} rows: up {:.1}, forward {:.1}", up / *rows as f32, fwd / *rows as f32);
+        println!("the drawn rider's matrix against the game's (`+0x160`–`+0x190`; mean degrees, its place mean cm), by the game's state:");
+        for (state, (up, fwd, rows, at)) in &matrix {
+            println!("  state {state:>2}, {rows:>5} rows: up {:.1}, forward {:.1}, place {:.1}", up / *rows as f32, fwd / *rows as f32, at / *rows as f32);
         }
     }
     if !spheres.is_empty() {
