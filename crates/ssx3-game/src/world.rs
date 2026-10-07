@@ -1,6 +1,7 @@
-//! Loads `bam.ssb` and spawns the terrain (one mesh per texture), the models
-//! (not helper geometry; the world scripts move some, `ssx3_script`) and the lines
-//! (drawn as gizmos every frame): race lines thick, AI lines and other splines
+//! Loads `bam.ssb` and spawns the terrain (one mesh per texture and lightmap,
+//! drawn with the GS's two passes, `gs.rs`), the models (not helper geometry;
+//! the world scripts move some, `ssx3_script`) and the lines (drawn as gizmos
+//! every frame): race lines thick, AI lines and other splines
 //! thin. Keys 1, 2 and 3 toggle race lines, AI lines and splines.
 
 use bevy::asset::RenderAssetUsages;
@@ -51,6 +52,7 @@ fn load(
     args: Res<Args>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut terrain_materials: ResMut<Assets<crate::gs::TerrainMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut bindposes: ResMut<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
 ) {
@@ -73,48 +75,22 @@ fn load(
         }
     }
 
-    // Lightmaps decoded once; patches index them by resource id.
-    let lightmaps: std::collections::HashMap<i16, texture::Texture> = w
-        .lightmaps
-        .iter()
-        .filter_map(|(&rid, b)| Some((i16::try_from(rid).ok()?, texture::decode(b).ok()?)))
-        .collect();
     let lit = args.plain;
-
     let mut textures = TextureCache::default();
-    let (mut vertices, mut masked) = (0, 0);
-    for m in mesh::tessellate(w.patches.iter().map(|(_, p)| p), args.subdiv) {
-        vertices += m.positions.len();
-        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, m.positions.iter().map(|&p| to_bevy(p).to_array()).collect::<Vec<_>>());
-        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, m.normals.iter().map(|&n| (to_bevy(n) * 100.0).to_array()).collect::<Vec<_>>());
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, m.uvs.clone());
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, m.lightmap_uvs.clone());
-        if !lit {
-            let colours: Vec<[f32; 4]> =
-                m.lightmaps.iter().zip(&m.lightmap_uvs).map(|(id, &uv)| lightmap_colour(lightmaps.get(id), uv)).collect();
-            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colours);
+    let mut vertices = 0;
+    if lit {
+        // Plain: untextured, under Bevy's lights.
+        for m in mesh::tessellate(w.patches.iter().map(|(_, p)| p), args.subdiv) {
+            vertices += m.positions.len();
+            let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
+            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, m.positions.iter().map(|&p| to_bevy(p).to_array()).collect::<Vec<_>>());
+            mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, m.normals.iter().map(|&n| (to_bevy(n) * 100.0).to_array()).collect::<Vec<_>>());
+            mesh.insert_indices(Indices::U32(m.indices.clone()));
+            let material = materials.add(StandardMaterial { perceptual_roughness: 0.95, cull_mode: None, double_sided: true, ..default() });
+            commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(material)));
         }
-        mesh.insert_indices(Indices::U32(m.indices.clone()));
-
-        let (base_color_texture, alpha_mode) = match textures.get(m.texture, &w, &mut images).filter(|_| !args.plain) {
-            Some((handle, alpha)) => {
-                masked += usize::from(matches!(alpha, AlphaMode::Mask(_)));
-                (Some(handle), alpha)
-            }
-            None => (None, AlphaMode::Opaque),
-        };
-        let material = materials.add(StandardMaterial {
-            base_color_texture,
-            alpha_mode,
-            perceptual_roughness: 0.95,
-            // The PS2 draws terrain as texture × lightmap, with no dynamic light.
-            unlit: !lit,
-            cull_mode: None,
-            double_sided: true,
-            ..default()
-        });
-        commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(material)));
+    } else {
+        vertices = spawn_terrain(&w, args.subdiv, &mut commands, &mut meshes, &mut terrain_materials, &mut images);
     }
 
     if !args.no_models {
@@ -227,45 +203,25 @@ fn load(
         ));
         commands.insert_resource(GlobalAmbientLight { brightness: 1_500.0, ..default() });
     }
-    info!("bounds {lo} .. {hi}; {vertices} vertices; {masked} masked materials; loaded in {:.1?}", started.elapsed());
+    info!("bounds {lo} .. {hi}; {vertices} terrain vertices; loaded in {:.1?}", started.elapsed());
     // A trace view restarts its replay from the world.
     if trace.is_some() && riding.is_some() {
         commands.insert_resource(crate::trace_view::KeptWorld(w));
     }
 }
 
-/// What a texture's alpha channel looks like (`docs/formats/world.md` §5).
-#[derive(Clone, Copy, PartialEq)]
-enum Alpha {
-    /// At least 95% of the pixels opaque.
-    Opaque,
-    /// Between 5% and 95% of the pixels opaque: on terrain, the one cut-out.
-    Cutout,
-    /// Low alpha all over. On 100 terrain textures (thousands of patches,
-    /// jumps among them) it isn't opacity: the game draws them solid.
-    Soft,
-}
-
 /// Decoded world textures as Bevy images, each made once.
 #[derive(Default)]
 struct TextureCache {
-    images: std::collections::HashMap<i16, Option<(Handle<Image>, Alpha)>>,
+    images: std::collections::HashMap<i16, Option<Handle<Image>>>,
 }
 
 impl TextureCache {
-
-    /// The image and how to blend it on terrain, which has no material
-    /// flags: cut-outs are masked and any other alpha is ignored.
-    fn get(&mut self, id: i16, w: &world::World, images: &mut Assets<Image>) -> Option<(Handle<Image>, AlphaMode)> {
-        let (handle, alpha) = self.image(id, w, images)?;
-        Some((handle, if alpha == Alpha::Cutout { AlphaMode::Mask(0.5) } else { AlphaMode::Opaque }))
-    }
-
     /// The image and how to blend it on a model, from the material's flags
     /// ([`world::model::material_flag`]): blended, alpha-tested or opaque.
     fn get_for_material(&mut self, id: i16, flags: u16, w: &world::World, images: &mut Assets<Image>) -> Option<(Handle<Image>, AlphaMode)> {
         use world::model::material_flag::{ALPHA_BLEND, ALPHA_TEST};
-        let (handle, _) = self.image(id, w, images)?;
+        let handle = self.image(id, w, images)?;
         let mode = if flags & ALPHA_BLEND != 0 {
             AlphaMode::Blend
         } else if flags & ALPHA_TEST != 0 {
@@ -276,23 +232,61 @@ impl TextureCache {
         Some((handle, mode))
     }
 
-    fn image(&mut self, id: i16, w: &world::World, images: &mut Assets<Image>) -> Option<(Handle<Image>, Alpha)> {
+    fn image(&mut self, id: i16, w: &world::World, images: &mut Assets<Image>) -> Option<Handle<Image>> {
         self.images
             .entry(id)
             .or_insert_with(|| {
                 let t = texture::decode(w.textures.get(&u32::try_from(id).ok()?)?).ok()?;
-                let opaque = t.rgba.chunks_exact(4).filter(|px| px[3] > 240).count() as f32 / (t.rgba.len() / 4).max(1) as f32;
-                let alpha = if opaque >= 0.95 {
-                    Alpha::Opaque
-                } else if opaque > 0.05 {
-                    Alpha::Cutout
-                } else {
-                    Alpha::Soft
-                };
-                Some((images.add(to_image(t)), alpha))
+                Some(images.add(to_image(t)))
             })
             .clone()
     }
+}
+
+/// Spawns the terrain as the game draws it: one mesh per texture, lightmap
+/// and clamp, the way the Bézier manager's flush groups its queued patches
+/// by texture pair (`bezier_man_flush` `0x38AEC0`), each drawn with both
+/// passes ([`crate::gs::TerrainMaterial`]). Returns the vertex count.
+fn spawn_terrain(
+    w: &world::World,
+    subdiv: usize,
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<crate::gs::TerrainMaterial>,
+    images: &mut Assets<Image>,
+) -> usize {
+    use crate::gs::{TerrainMaterial, TerrainParams, raw_image};
+    use std::collections::{BTreeMap, HashMap};
+    let mut raw: HashMap<(bool, i16), Option<Handle<Image>>> = HashMap::new();
+    let mut image = |lightmap: bool, id: i16| {
+        raw.entry((lightmap, id))
+            .or_insert_with(|| {
+                let blocks = if lightmap { &w.lightmaps } else { &w.textures };
+                let t = texture::decode_raw(blocks.get(&u32::try_from(id).ok()?)?).ok()?;
+                Some(images.add(raw_image(t, lightmap)))
+            })
+            .clone()
+    };
+    let mut groups: BTreeMap<(i16, i16, u32), Vec<&world::patch::Patch>> = BTreeMap::new();
+    for (_, p) in &w.patches {
+        groups.entry((p.texture, p.lightmap, p.header[3] >> 16 & 0x18)).or_default().push(p);
+    }
+    let mut vertices = 0;
+    for ((texture, lightmap, _), patches) in groups {
+        let (Some(texture_image), Some(lightmap_image)) = (image(false, texture), image(true, lightmap)) else { continue };
+        let params = TerrainParams::from_header(patches[0].header[3]);
+        let material = materials.add(TerrainMaterial { params, texture: texture_image, lightmap: lightmap_image });
+        for m in mesh::tessellate(patches.iter().copied(), subdiv) {
+            vertices += m.positions.len();
+            let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
+            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, m.positions.iter().map(|&p| to_bevy(p).to_array()).collect::<Vec<_>>());
+            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, m.uvs);
+            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, m.lightmap_uvs);
+            mesh.insert_indices(Indices::U32(m.indices));
+            commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(material.clone())));
+        }
+    }
+    vertices
 }
 
 /// Game axes and units to Bevy's, as a matrix: `(x, y, z)` cm to `(x, z, -y)` m.
@@ -1263,36 +1257,6 @@ fn apply_scripts(
         let Some(m) = scripts.scripts.runtimes.get(&c.location).and_then(|rt| rt.copies(c.id)).and_then(|l| l.get(c.index).copied()) else { continue };
         *t = Transform::from_matrix(axes * game_matrix(&m) * Mat4::from_scale(Vec3::splat(c.scale)) * axes_inv);
     }
-}
-
-/// The light at `uv` (bilinear) as a vertex colour.
-///
-/// The lightmap channels are not RGB: R and G carry the same sun shadows (R ≈
-/// 1.25 G), B is a sparse mask and A a soft ambient term (`docs/formats/world.md`).
-/// The game's exact combination is unknown. This one, tuned against a PCSX2
-/// screenshot of location 8, adds the two: `sun · R + sky · A`, with 0x80 as
-/// 1.0 as in PS2 modulation, half-strength sun and a slightly blue sky. Sunlit
-/// snow lands just above 1.0 (white, texture still visible) and shadows near
-/// 0.7 (light bluish grey), as in the game. Converted from
-/// gamma to linear (`^2.2`); no lightmap means 1.0.
-fn lightmap_colour(lm: Option<&texture::Texture>, uv: [f32; 2]) -> [f32; 4] {
-    const SUN: [f32; 3] = [0.5, 0.5, 0.5];
-    const SKY: [f32; 3] = [0.80, 0.88, 1.0];
-    let Some(lm) = lm else { return [1.0; 4] };
-    let (w, h) = (lm.width as usize, lm.height as usize);
-    let texel = |x: isize, y: isize| -> [f32; 2] {
-        let (x, y) = (x.clamp(0, w as isize - 1) as usize, y.clamp(0, h as isize - 1) as usize);
-        let i = (y * w + x) * 4;
-        [f32::from(lm.rgba[i]), f32::from(lm.rgba[i + 3])]
-    };
-    let (fx, fy) = (uv[0] * w as f32 - 0.5, uv[1] * h as f32 - 0.5);
-    let (x0, y0) = (fx.floor() as isize, fy.floor() as isize);
-    let (tx, ty) = (fx - fx.floor(), fy - fy.floor());
-    let (a, b, c, d) = (texel(x0, y0), texel(x0 + 1, y0), texel(x0, y0 + 1), texel(x0 + 1, y0 + 1));
-    let mix = |k: usize| (a[k] * (1.0 - tx) + b[k] * tx) * (1.0 - ty) + (c[k] * (1.0 - tx) + d[k] * tx) * ty;
-    let (sun, sky) = (mix(0) / 128.0, mix(1) / 128.0);
-    let l = |k: usize| (SUN[k] * sun + SKY[k] * sky).powf(2.2);
-    [l(0), l(1), l(2), 1.0]
 }
 
 /// A view along a location's race line: from above the start of the piece

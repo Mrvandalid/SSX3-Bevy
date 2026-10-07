@@ -18,7 +18,25 @@ pub struct Texture {
     pub rgba: Vec<u8>,
 }
 
+/// Decodes a texture for display: alpha scaled from the GS's 0–0x80 to
+/// 0–255 when no pixel is above 0x80 (`ssh::scale_alpha`).
 pub fn decode(block: &[u8]) -> Result<Texture> {
+    decode_as(block, true)
+}
+
+/// Decodes a texture with its values as the GS reads them: alpha as
+/// stored, 0x80 meaning 1.0 in the blend and the texture function
+/// (`docs/code/render.md`, *Render states and the GS*).
+pub fn decode_raw(block: &[u8]) -> Result<Texture> {
+    decode_as(block, false)
+}
+
+fn decode_as(block: &[u8], scale: bool) -> Result<Texture> {
+    let scale_alpha = |px: &mut [u8]| {
+        if scale {
+            ssh::scale_alpha(px);
+        }
+    };
     let mut r = Reader::new(block, FORMAT);
     let kind = r.u8()?;
     let next = r.u24_le()? as usize;
@@ -31,17 +49,19 @@ pub fn decode(block: &[u8]) -> Result<Texture> {
             let src = pixels(n.div_ceil(2))?;
             let indices = gs::unswizzle4(src, w, h)
                 .unwrap_or_else(|| (0..n).map(|i| (src[i / 2] >> (4 * (i % 2))) & 0x0F).collect());
-            let pal = palette(block, next, false)?;
+            let mut pal = palette(block, next, false)?;
+            scale_alpha(pal.as_flattened_mut());
             indices.iter().flat_map(|&i| pal[usize::from(i)]).collect()
         }
         0x02 => {
             let indices = gs::unswizzle8(pixels(n)?, w, h);
-            let pal = palette(block, next, true)?;
+            let mut pal = palette(block, next, true)?;
+            scale_alpha(pal.as_flattened_mut());
             indices.iter().flat_map(|&i| pal[usize::from(i)]).collect()
         }
         0x05 => {
             let mut out = pixels(n * 4)?.to_vec();
-            ssh::scale_alpha(&mut out);
+            scale_alpha(&mut out);
             out
         }
         other => return Err(bad(FORMAT, format!("unsupported format {other:#04x}"))),
@@ -68,7 +88,6 @@ fn palette(block: &[u8], at: usize, csm1: bool) -> Result<[[u8; 4]; 256]> {
     for (i, slot) in pal.iter_mut().enumerate() {
         *slot = stored[if csm1 { gs::csm1(i) } else { i }];
     }
-    ssh::scale_alpha(pal.as_flattened_mut());
     Ok(pal)
 }
 

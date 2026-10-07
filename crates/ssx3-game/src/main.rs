@@ -24,6 +24,7 @@
 mod anim_viewer;
 mod audio;
 mod flycam;
+mod gs;
 mod hud;
 mod procon;
 mod projection;
@@ -182,6 +183,6 @@ fn main() -> AppExit {
         )
         .insert_resource(ClearColor(Color::srgb(0.55, 0.7, 0.9)))
         .insert_resource(args)
-        .add_plugins((world::WorldPlugin, flycam::FlyCamPlugin, ride::RidePlugin, hud::HudPlugin, anim_viewer::AnimViewerPlugin, audio::SoundPlugin, trace_view::TraceViewPlugin))
+        .add_plugins((gs::GsPlugin, world::WorldPlugin, flycam::FlyCamPlugin, ride::RidePlugin, hud::HudPlugin, anim_viewer::AnimViewerPlugin, audio::SoundPlugin, trace_view::TraceViewPlugin))
         .run()
 }
