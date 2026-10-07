@@ -938,9 +938,10 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
                 // On a rail (`state_grind`): from the air the catch anim (0x44,
                 // 0x46, 0x45 by stance 1/2, 3, 4), then the grind anim's three
                 // clips by its blend (0x12, 0x13, 0x14; update kind 5).
-                // An Uber grind (state 0xC): its start, hold, held pose (by the
-                // grind blend's sign, scrubbed by its size) and end.
-                (_, _, None, Some(_), None, Some(u)) => {
+                // An Uber grind (state 0xC, on the rail or off it in the air):
+                // its start, hold, held pose (by the grind blend's sign,
+                // scrubbed by its size) and end.
+                (_, _, None, _, None, Some(u)) => {
                     let crate::trick::UberGrindClips { start, hold, pose, end } = crate::trick::UBER_GRINDS[u.which];
                     let k = usize::from(u.anim - (0xD5 + 8 * u.which as u16));
                     let (clip, t) = match k {
