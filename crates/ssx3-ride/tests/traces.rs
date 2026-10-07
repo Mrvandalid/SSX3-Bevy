@@ -1,0 +1,81 @@
+//! The reference traces replayed through the port with resyncing, each
+//! scored by kind (`replay::Score`) against `trace_scores.txt`. Any change,
+//! better or worse, fails until it's accepted (`TRACE_SCORES=accept`), so
+//! each one is seen and explained in its commit. A change that follows the
+//! game's code stays even when a count rises (a second bug may have hidden
+//! behind the first); its commit accepts the new score and says why.
+//! Skips without the extraction (`extracted/`) or the traces
+//! (`reference/traces/`), which stay out of the repository.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
+use std::path::Path;
+use std::sync::Arc;
+
+use ssx3_formats::world::{World, names::Names};
+use ssx3_ride::pad;
+use ssx3_ride::replay::{self, Options};
+
+/// The traces (Snow Jam, location 8), each with the model sizes it doesn't
+/// hold (`--size`).
+const TRACES: [(&str, &[(usize, f32)]); 2] = [("snowjam-zoe-5.csv", &[(2, 1.0)]), ("snowjam-zoe-6.csv", &[(2, 1.0)])];
+
+#[test]
+fn reference_traces_keep_their_score() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let ssb = root.join("extracted/DATA/WORLDS/BAM.BIG/data/worlds/bam.ssb");
+    let traces = root.join("reference/traces");
+    if !ssb.is_file() || !traces.is_dir() {
+        eprintln!("no extraction or no traces; skipping");
+        return;
+    }
+    let w = World::load(&std::fs::read(&ssb).unwrap(), |_| true).unwrap();
+    let names = Names::parse(&std::fs::read(ssb.with_extension("psm")).unwrap(), &std::fs::read(ssb.with_extension("phm")).unwrap()).unwrap();
+    let map = pad::InputMap::parse(&std::fs::read_to_string(root.join("extracted/DATA/CONFIG/INPUT.MAP")).unwrap());
+    let anims = ssx3_ride::anim::Library::load(&root.join("extracted/DATA/CHAR")).map(Arc::new);
+    let mut now = String::new();
+    let mut present = BTreeSet::new();
+    for (name, sizes) in TRACES {
+        let Ok(text) = std::fs::read_to_string(traces.join(name)) else {
+            eprintln!("{name} missing; not scored");
+            continue;
+        };
+        present.insert(name.to_string());
+        let rows = Arc::new(replay::parse(&text).unwrap());
+        let opts = Options { resync: true, sizes: sizes.to_vec(), ..Options::default() };
+        let score = replay::score(&w, &names, 8, rows, map.clone(), anims.clone(), &opts).unwrap();
+        for (kind, k) in &score.kinds {
+            writeln!(now, "{name}\t{kind}\t{}\t{}", k.rows, k.stretches).unwrap();
+        }
+    }
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/trace_scores.txt");
+    if std::env::var_os("TRACE_SCORES").is_some_and(|v| v == "accept") {
+        std::fs::write(&file, &now).unwrap();
+        return;
+    }
+    // Each trace's kinds: (rows, stretches).
+    let read = |s: &str| -> BTreeMap<(String, String), (usize, usize)> {
+        s.lines()
+            .filter_map(|l| {
+                let f: Vec<&str> = l.split('\t').collect();
+                Some(((f.first()?.to_string(), f.get(1)?.to_string()), (f.get(2)?.parse().ok()?, f.get(3)?.parse().ok()?)))
+            })
+            .filter(|((name, _), _)| present.contains(name))
+            .collect()
+    };
+    let (was, now) = (read(&std::fs::read_to_string(&file).unwrap_or_default()), read(&now));
+    let show = |v: Option<&(usize, usize)>| v.map_or("-".into(), |(rows, stretches)| format!("{rows} rows, {stretches} stretches"));
+    let changes: Vec<String> = was
+        .keys()
+        .chain(now.keys())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter(|k| was.get(k) != now.get(k))
+        .map(|k| format!("  {} {}: {} -> {}", k.0, k.1, show(was.get(k)), show(now.get(k))))
+        .collect();
+    assert!(
+        changes.is_empty(),
+        "the traces' score changed; if the change follows the game's code, accept it (TRACE_SCORES=accept cargo test --release -p ssx3-ride --test traces) and say why in the commit:\n{}",
+        changes.join("\n")
+    );
+}

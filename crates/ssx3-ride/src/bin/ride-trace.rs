@@ -93,12 +93,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut air_ticks = 0;
     let mut worst = (0.0f32, 0u32);
     let mut compared = 0;
+    let mut score = ssx3_ride::replay::Score::default();
     for _ in 0..ticks {
         match replay.advance(&mut race, &mut world) {
             Ok(true) => {}
             Ok(false) => break,
             Err(e) => {
                 println!("{e}: stopped there");
+                score.stopped(replay.row().tick);
                 break;
             }
         }
@@ -166,6 +168,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // they part (`Replay::compare`).
         let Some(c) = replay.compare(&mut race, &world) else { continue };
         compared += 1;
+        score.add(row, &c);
         let (dp, dv, mode) = (c.player.dp, c.player.dv, c.player.mode);
         if dp > worst.0 {
             worst = (dp, row.tick);
@@ -287,6 +290,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         None => println!("{compared} ticks compared, all within 1 cm and 5 cm/s"),
         Some(_) => println!("{compared} ticks compared; furthest apart {:.1} cm at tick {}", worst.0, worst.1),
     }
+    print!("partings by kind (`replay::Score`):
+{score}");
     Ok(())
 }
 

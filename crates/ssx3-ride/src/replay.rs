@@ -2,10 +2,11 @@
 //! (`docs/traces.md`): the trace's rows, the riders seated as the game had
 //! them at its start, each row's steps with the pads the game sampled, and
 //! the comparison with the game's riders where the port parts from them
-//! (with `resync`, the port taking the game's state there). `ride-trace`
-//! reports on it; the game crate's trace view draws it.
+//! (with `resync`, the port taking the game's state there), and the
+//! partings counted by kind ([`Score`]). `ride-trace` reports on it, the
+//! trace test keeps its score, the game crate's trace view draws it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::error::Error;
 use std::sync::Arc;
 
@@ -37,6 +38,37 @@ pub struct Seen {
     /// The stance flag (`+0x320`: the model turned round, its clips
     /// mirrored; riding switch toggles it), when the trace has it.
     pub flag: Option<bool>,
+    pub hidden: Hidden,
+}
+
+/// What the trace holds of a rider's state beyond what it shows, which
+/// seating and resyncing take with it, each part when the trace has it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Hidden {
+    /// The lean's, the brake's and the crouch's rate and target (`+0x1F4`,
+    /// `+0x218`, `+0x224`), and the riding anim's lean, its rate and its
+    /// aim (`+0x1FC`).
+    pub lean: Option<[f32; 2]>,
+    pub brake: Option<[f32; 2]>,
+    pub crouch: Option<[f32; 2]>,
+    pub lean_anim: Option<[f32; 3]>,
+    /// The pitch's and the board alignment's value, rate and target
+    /// (`+0x208`, `+0x2BC`).
+    pub pitch: Option<[f32; 3]>,
+    pub align: Option<[f32; 3]>,
+    /// The spring's two lengths (`machine+0x04`).
+    pub spring: Option<[f32; 2]>,
+    /// The speed cap (`+0x2E4`), the boost (`+0x2FC`), the meter
+    /// (`+0x2F8`), and the pads' speed and trick boosts' time left
+    /// (`+0x2E8`, `+0x2EC`).
+    pub cap: Option<f32>,
+    pub boost: Option<f32>,
+    pub meter: Option<f32>,
+    pub boosts: Option<[f32; 2]>,
+    /// The spin carried onto the ground (`+0x2DC`).
+    pub ground_spin: Option<f32>,
+    /// The step the board last came on to the ground (`machine+0x10`).
+    pub touched: Option<i32>,
 }
 
 /// Another rider at a row (`r{slot}_…`): what it shows, its character's
@@ -102,6 +134,7 @@ pub struct Row {
     pub left: Option<i32>,
     /// The stance flag (`+0x320`), when the trace has it.
     pub flag: Option<bool>,
+    pub hidden: Hidden,
     pub rand: [u32; 6],
     /// The player's style mask and model size, when the trace has them.
     pub style: Option<u32>,
@@ -153,6 +186,7 @@ impl Row {
             state: self.state,
             left: self.left,
             flag: self.flag,
+            hidden: self.hidden,
         }
     }
 }
@@ -203,6 +237,28 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
         let num = |n: &str| -> Result<f32, Box<dyn Error>> { Ok(f.get(col(n)?).ok_or("short row")?.parse()?) };
         let int = |n: &str| -> Result<u32, Box<dyn Error>> { Ok(f.get(col(n)?).ok_or("short row")?.parse()?) };
         let v3 = |n: &str| -> Result<Vec3, Box<dyn Error>> { Ok(Vec3::new(num(&format!("{n}0"))?, num(&format!("{n}1"))?, num(&format!("{n}2"))?)) };
+        // A rider's hidden state, by its columns' prefix.
+        let hidden = |p: &str| {
+            let words = |n: &str, k: usize| (0..k).map(|w| num(&format!("{p}{n}{w}")).ok()).collect::<Option<Vec<f32>>>();
+            let two = |n: &str| words(n, 2).map(|v| [v[0], v[1]]);
+            let three = |n: &str| words(n, 3).map(|v| [v[0], v[1], v[2]]);
+            let one = |n: &str| words(n, 1).map(|v| v[0]);
+            Hidden {
+                lean: two("lean_aim"),
+                brake: two("brake_aim"),
+                crouch: two("crouch_aim"),
+                lean_anim: three("lean_anim"),
+                pitch: three("pitch"),
+                align: three("align"),
+                spring: two("spring"),
+                cap: one("cap"),
+                boost: one("boost"),
+                meter: one("meter"),
+                boosts: two("boosts"),
+                ground_spin: one("rates"),
+                touched: one("touched").map(|t| t as i32),
+            }
+        };
         let mut samples = [[0.0; pad::VALUES]; 3];
         let mut held = [false; pad::VALUES];
         for k in 0..pad::VALUES {
@@ -252,6 +308,7 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
             rock: num("rock").unwrap_or(0.0),
             left: f.get(col("left").unwrap_or(usize::MAX)).and_then(|v| v.parse().ok()),
             flag: int("stance_flag0").ok().map(|v| v != 0),
+            hidden: hidden(""),
             rand,
             style: int("style0").ok(),
             size: num("size0").ok(),
@@ -300,6 +357,7 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
                             state: int(&n("state0"))?,
                             left: num(&n("left0")).ok().map(|v| v as i32),
                             flag: int(&n("stance_flag0")).ok().map(|v| v != 0),
+                            hidden: hidden(&n("")),
                         },
                         style: int(&n("style0"))?,
                         stance: int(&n("stance0"))?,
@@ -407,6 +465,9 @@ pub struct Compared {
     /// port's mode).
     pub rand: Option<RandApart>,
     pub others: Vec<Apart>,
+    /// The player's values parted from the game's beyond their thresholds
+    /// ([`Score`]), before any resync.
+    pub fields: Vec<&'static str>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -594,6 +655,7 @@ impl Replay {
         let apart = dp > 1.0 || dv > 5.0 || mode != row.mode;
         (out.port_pos, out.port_vel) = (b.pos, b.vel);
         out.player = Apart { dp, dv, mode, apart, resynced: false };
+        out.fields = fields(race, row);
         let free = b.crash.is_none() && b.rail.is_none() && b.stall.is_none() && b.reset.is_none() && b.gate.is_none();
         // On a rail (grinding or crouching on it), with the trace's rail
         // step: the port takes it too, on its nearest rail.
@@ -650,6 +712,122 @@ impl Replay {
         }
         Some(out)
     }
+}
+
+/// The player's values parted from the game's, each beyond its own
+/// threshold: the lean, crouch, brake, pitch and board alignment by 0.01,
+/// the height by 0.5 cm, the posed board root by 2 cm, the speed cap by
+/// 1 cm/s, the spring by 0.5 cm, the meter by 0.005, each when the trace
+/// has it.
+fn fields(race: &Race, row: &Row) -> Vec<&'static str> {
+    let r = &race.racers[0];
+    let b = &r.board;
+    let h = &row.hidden;
+    let off = |a: f32, b: f32, by: f32| (a - b).abs() > by;
+    [
+        ("lean", Some(off(b.lean.value, row.lean, 0.01))),
+        ("crouch", Some(off(b.crouch.value, row.crouch, 0.01))),
+        ("brake", Some(off(b.brake.value, row.brake, 0.01))),
+        ("height", Some(off(b.height, row.height, 0.5))),
+        ("pitch", row.pitch.map(|p| off(b.pitch.value, p, 0.01))),
+        ("align", row.align.map(|a| off(b.align.value, a, 0.01))),
+        ("board root", row.board.zip(b.posed_board_root()).map(|(g, p)| g.distance(p) > 2.0)),
+        ("speed cap", h.cap.map(|c| off(b.cap, c, 1.0))),
+        ("spring", h.spring.map(|s| off(b.spring[0], s[0], 0.5) || off(b.spring[1], s[1], 0.5))),
+        ("meter", h.meter.map(|m| off(r.tricks.meter, m, 0.005))),
+    ]
+    .into_iter()
+    .filter_map(|(name, apart)| apart.filter(|&a| a).map(|_| name))
+    .collect()
+}
+
+/// A replay's partings by kind, the scoreboard (`ride-trace`, the trace
+/// test): the player apart (in another physics mode, else over 10 cm, else
+/// within, by the game's state), each of its values apart
+/// ([`Compared::fields`]), the random state, the other riders, and a
+/// replay that stopped early. For each kind, the compared rows it parts
+/// at, the stretches of consecutive ones, and the first tick.
+#[derive(Clone, Debug, Default)]
+pub struct Score {
+    pub kinds: BTreeMap<String, Kind>,
+    last: BTreeSet<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Kind {
+    pub rows: usize,
+    pub stretches: usize,
+    pub first: u32,
+}
+
+impl Score {
+    /// A compared row's partings.
+    pub fn add(&mut self, row: &Row, c: &Compared) {
+        let mut now = BTreeSet::new();
+        let p = c.player;
+        if p.mode != row.mode {
+            now.insert(format!("player: game mode {}, port {}, in state {}", row.mode, p.mode, row.state));
+        } else if p.dp > 10.0 {
+            now.insert(format!("player: over 10 cm, in state {}", row.state));
+        } else if p.apart {
+            now.insert(format!("player: within 10 cm, in state {}", row.state));
+        }
+        now.extend(c.fields.iter().map(|f| format!("value: {f}")));
+        if c.rand.is_some() {
+            now.insert("random state".into());
+        }
+        for (o, g) in c.others.iter().zip(&row.others) {
+            if o.mode != g.seen.mode {
+                now.insert("others: in another physics mode".into());
+            } else if o.dp > 10.0 {
+                now.insert("others: over 10 cm".into());
+            } else if o.apart {
+                now.insert("others: within 10 cm".into());
+            }
+        }
+        for k in &now {
+            let kind = self.kinds.entry(k.clone()).or_insert(Kind { first: row.tick, ..Kind::default() });
+            kind.rows += 1;
+            kind.stretches += usize::from(!self.last.contains(k));
+        }
+        self.last = now;
+    }
+
+    /// A replay stopped before the trace's end.
+    pub fn stopped(&mut self, tick: u32) {
+        self.kinds.insert("replay stopped early".into(), Kind { rows: 1, stretches: 1, first: tick });
+    }
+}
+
+impl std::fmt::Display for Score {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        writeln!(f, "{:>6} {:>9} {:>6}  kind", "rows", "stretches", "first")?;
+        for (k, v) in &self.kinds {
+            writeln!(f, "{:>6} {:>9} {:>6}  {k}", v.rows, v.stretches, v.first)?;
+        }
+        Ok(())
+    }
+}
+
+/// A trace replayed to its end and scored.
+#[allow(clippy::too_many_arguments)]
+pub fn score(w: &World, names: &Names, location: u8, rows: Arc<Vec<Row>>, map: pad::InputMap, anims: Option<Arc<crate::anim::Library>>, opts: &Options) -> Result<Score, Box<dyn Error>> {
+    let (mut replay, mut race, mut world) = Replay::new(w, names, location, rows, map, anims, opts)?;
+    let mut score = Score::default();
+    loop {
+        match replay.advance(&mut race, &mut world) {
+            Ok(true) => {}
+            Ok(false) => break,
+            Err(_) => {
+                score.stopped(replay.row().tick);
+                break;
+            }
+        }
+        if let Some(c) = replay.compare(&mut race, &world) {
+            score.add(replay.row(), &c);
+        }
+    }
+    Ok(score)
 }
 
 /// The pad cache's slot's lead over the row's tick.
