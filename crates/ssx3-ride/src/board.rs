@@ -1438,7 +1438,7 @@ impl Board {
         self.brake = Smoothed::default();
         self.pitch = Smoothed::default();
         (self.boost, self.charge, self.ground_spin, self.skate) = (0.0, 0.0, 0.0, None);
-        (self.landing_clip, self.crouch_air) = (None, false);
+        (self.landing_clip, self.crouch_air, self.falling, self.fall_wait) = (None, false, false, 0);
     }
 
     /// A whole step for callers that pose nothing between (the tests,

@@ -1008,8 +1008,11 @@ impl Tricks {
     /// the air), whether a grab forbids a rail or grabs, and whether the
     /// spin's adjustment is past 5°.
     fn tell_board(&self, board: &mut Board) {
-        board.drawn = if board.grounded { [0.0; 2] } else { self.rotation.drawn() };
-        board.drawn_share = if board.grounded { 0.0 } else { self.rotation.share };
+        // The air's rotation is posed in the air state alone (`rider_pose`:
+        // `air_apply_rotation` in state 5); crashed, the frame holds it all.
+        let drawn = !board.grounded && board.crash.is_none();
+        board.drawn = if drawn { self.rotation.drawn() } else { [0.0; 2] };
+        board.drawn_share = if drawn { self.rotation.share } else { 0.0 };
         board.rail_block = self.anim.is_some_and(|a| a.crashes());
         board.grabbing = self.anim.is_some();
         board.air_spinning = self.rotation.adjust[0].abs() > 0.087_266_475;

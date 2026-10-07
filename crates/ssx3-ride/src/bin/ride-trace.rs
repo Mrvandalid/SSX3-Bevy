@@ -217,7 +217,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             if show.as_ref().is_some_and(|s| s.contains(&row.tick)) {
                 let d: Vec<f32> = port.iter().enumerate().map(|(i, o)| (row.bones[i] - row.pos).distance(*o)).collect();
                 let worst = d.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map_or((0, 0.0), |(i, v)| (i, *v));
-                println!("    pose: mean {:.1} cm, hips (side, forward, up) ({:.1}, {:.1}, {:.1}), worst bone {} {:.1} cm", d.iter().sum::<f32>() / d.len() as f32, miss.dot(side), miss.dot(b.heading), miss.dot(b.normal), worst.0, worst.1);
+                let world = b.pos + port[0] - row.bones[0];
+                println!("    pose: mean {:.1} cm, hips (side, forward, up) ({:.1}, {:.1}, {:.1}), worst bone {} {:.1} cm, hips in the world {:.1} cm", d.iter().sum::<f32>() / d.len() as f32, miss.dot(side), miss.dot(b.heading), miss.dot(b.normal), worst.0, worst.1, world.length());
             }
         }
         if let (Some(up), Some((_, fwd)), Some(q)) = (row.drawn, row.model, race.racers[0].board.model_rot) {
