@@ -129,7 +129,7 @@ On the disc 43 blocks hold layers (the other six are 8 bytes of zeros, the same 
 
 ### The settings
 
-Every record's data starts with a f32 **rate** word, then its values. Each type is a class (14 vtables 0x238 bytes apart from `0x483790` to `0x485468`) whose object (`+0x00` the distance moved since its values last matched, `+0x04` the vtable) keeps each value twice, current then target. Type-specific slots: `+0x204` and `+0x20C` pass its fields, 4 bytes at a time, to a stream object's `+0x0C` and `+0x14` (probably write and read; no caller found), `+0x214` **blend** toward a record, `+0x21C` a hook around the blend (empty in all 14), `+0x224` whether the current values equal a record's, `+0x22C` reset to the defaults (`wp_static_init_defaults` `0x2B8540` fills tables of defaults at `0x4D3518`–`0x4D3894`; not tied to the types yet).
+Every record's data starts with a f32 **rate** word, then its values. Each type is a class (14 vtables 0x238 bytes apart from `0x483790` to `0x485468`) whose object (`+0x00` the distance moved since its values last matched, `+0x04` the vtable) keeps each value twice, current then target. The vtables run in reverse type order (`0x483790` is Danger's, `0x485468` MusicTrigger's: type k's at `0x485468` − 0x238 k). Type-specific slots: `+0x204` and `+0x20C` pass its fields, 4 bytes at a time, to a stream object's `+0x0C` and `+0x14` (probably write and read; no caller found), `+0x214` **blend** toward a record, `+0x21C` a hook around the blend (empty in all 14), `+0x224` whether the current values equal a record's, `+0x22C` reset to the defaults (`wp_static_init_defaults` `0x2B8540` fills tables of defaults at `0x4D3518`–`0x4D3894`; not tied to the types yet).
 
 | Type | Name | Record | Values (on the disc) | Asked by |
 |---|---|---|---|---|
@@ -144,7 +144,7 @@ Every record's data starts with a f32 **rate** word, then its values. Each type 
 | 8 | SkyBox | 8 | an int (0, 1), blended as a float: only the target copy is meaningful | effects |
 | 9 | Sun | 40 | nine values, one an int (location 1: 10.57, 124.9, 0.9 four times, 0, 0.91, 284.7) | effects |
 | 10 | Surface | 8 | a float (1.8, 2, 4) | effects |
-| 11 | Lighting | 44 | four 8-byte entries copied as they are, two floats blended | effects; `0x2F4EA8` |
+| 11 | Lighting | 44 | four 8-byte light-set names of `IRR.DAT` copied as they are (record `+0x04`, `+0x0C`, `+0x14`, `+0x1C`, to the object's `+0x08`, `+0x18`, `+0x28`, `+0x38`; getters `+0x12C`, `+0x134`, `+0x13C`, `+0x144`), two floats blended (`+0x24`, `+0x28` to `+0x48`, `+0x50`; getters `+0x14C`, `+0x154`) (`wp_lighting_blend` `0x2BD2D0`). On the disc the names are the bright, dark, `TN` and objects' sets of a peak (`APBR1`, `APDK1`, `APTN1`, `AOBR1`; `BPBRG`/`R`/`B`/`Y` coloured variants), the floats 0.6–1.0 and 0.45–0.75 | effects; `rtl_instance_lights` (the fourth name, else the first: [render.md](render.md), *Light sets*) |
 | 12 | Weather | 80 | nineteen floats | effects |
 | 13 | Danger | 12 | an int and a float | none found |
 

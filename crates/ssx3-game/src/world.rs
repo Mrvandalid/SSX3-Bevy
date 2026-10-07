@@ -99,7 +99,8 @@ fn load(
         let ssb = std::path::Path::new(&args.world);
         let read = |ext: &str| std::fs::read(ssb.with_extension(ext)).ok();
         let _names = read("psm").zip(read("phm")).and_then(|(psm, phm)| Names::parse(&psm, &phm).ok());
-        let bounds = spawn_models(&w, &mut commands, &mut meshes, &mut model_materials, &mut images, &mut textures, args.ride.is_some());
+        let irr = ssb.ancestors().nth(4).and_then(|worlds| std::fs::read(worlds.join("IRR.DAT")).ok()).and_then(|d| ssx3_formats::irradiance::Irradiance::parse(&d).ok());
+        let bounds = spawn_models(&w, &mut commands, &mut meshes, &mut model_materials, &mut images, &mut textures, irr.as_ref(), args.ride.is_some());
         commands.insert_resource(bounds);
     }
 
@@ -293,10 +294,34 @@ type ModelPiece = (Handle<Mesh>, Handle<crate::gs::ModelMaterial>);
 /// A model's meshes, ready to spawn: one entry per mesh.
 type ModelPieces = Vec<ModelPiece>;
 
-/// Which meshes a model's pieces are built for: the model, and the
-/// instance's colours (one list per mesh), or `None` for a lit instance,
-/// drawn from the model's own data.
-type PiecesKey = (world::model::ObjectId, Option<Vec<Vec<u16>>>);
+/// How an instance's meshes are coloured (`gfx_draw_model`).
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Shade {
+    /// Its own vertex colours, one list per mesh of its model.
+    Colours(Vec<Vec<u16>>),
+    /// Lit (flag 0x4000): the model's own data, lit by this light set of
+    /// `IRR.DAT` ([`lit_set`]).
+    Lit(usize),
+}
+
+/// Which meshes a model's pieces are built for: the model and the shade.
+type PiecesKey = (world::model::ObjectId, Shade);
+
+/// A lit instance's light set (`rtl_instance_lights` `0x2F5128`): the
+/// WorldPainter Lighting record at its (x, y), its fourth name (the
+/// objects' set, `xOBR1` on the disc) or else its first, looked up by name
+/// (`irradiance_find`, 0 when missing); with neither, the default set
+/// (gp+0x12EC, `0x22E170`). The game reads the player's location's
+/// WorldPainter (gp+0x788) and adds the four strongest point lights near the
+/// instance (`rtl_pick_lights` `0x2F5890`); here the instance's own location,
+/// and no point lights (`docs/deviations.md`).
+fn lit_set(w: &world::World, irr: &ssx3_formats::irradiance::Irradiance, inst: &world::model::Instance) -> usize {
+    let at = inst.matrix[3];
+    let record = w.painter(inst.id.0).and_then(|p| p.lighting_at(at[0], at[1]));
+    let name = record.as_ref().and_then(|l| [&l.names[3], &l.names[0]].into_iter().find(|n| !n.is_empty()));
+    // gp+0x12EC holds 0 until a section's load picks the event's set.
+    name.map_or(0, |n| irr.find(n))
+}
 
 /// What building a model's pieces needs, shared across instances.
 struct PieceBuilder<'a> {
@@ -305,18 +330,27 @@ struct PieceBuilder<'a> {
     materials: &'a mut Assets<crate::gs::ModelMaterial>,
     images: &'a mut Assets<Image>,
     textures: &'a mut TextureCache,
-    /// By texture, material flags and mesh flags.
-    cache: std::collections::HashMap<(i16, u16, u16), Handle<crate::gs::ModelMaterial>>,
+    /// The light sets lit instances use.
+    irr: Option<&'a ssx3_formats::irradiance::Irradiance>,
+    /// By texture, material flags, mesh flags and light set.
+    cache: std::collections::HashMap<(i16, u16, u16, Option<usize>), Handle<crate::gs::ModelMaterial>>,
 }
 
 impl PieceBuilder<'_> {
     /// One object's meshes in the space `to_model` maps it into (then Bevy
-    /// axes), skipping helper geometry; `colours` are the instance's for the
-    /// whole model, `first` this object's first mesh among them. Each entry
-    /// also gives its mesh's material slot.
-    fn object(&mut self, model: &world::model::Model, obj: &world::model::Object, to_model: Mat4, colours: Option<&[Vec<u16>]>, first: usize) -> Vec<(ModelPiece, usize)> {
+    /// axes), skipping helper geometry; `shade` covers the whole model,
+    /// `first` is this object's first mesh in it. Each entry also gives its
+    /// mesh's material slot.
+    fn object(&mut self, model: &world::model::Model, obj: &world::model::Object, to_model: Mat4, shade: &Shade, first: usize) -> Vec<(ModelPiece, usize)> {
         let to_bevy_space = axes() * to_model;
-        let normal_matrix = Mat3::from_mat4(to_bevy_space).inverse().transpose();
+        // A lit mesh's normals as the light routine takes them: turned by the
+        // object's matrix (here into Bevy axes too), not renormalised; the
+        // shader turns them by the instance's rotation.
+        let turn = Mat3::from_mat4(to_bevy_space) * 100.0;
+        let set = match shade {
+            Shade::Lit(k) => self.irr.and_then(|irr| irr.get(*k)).map(|s| (*k, *s)),
+            Shade::Colours(_) => None,
+        };
         let mut out = Vec::new();
         for (j, m) in obj.meshes.iter().enumerate().filter(|(_, m)| !m.indices.is_empty()) {
             let material_id = model.materials.get(m.material);
@@ -328,24 +362,29 @@ impl PieceBuilder<'_> {
             let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
             let pos: Vec<[f32; 3]> = m.positions.iter().map(|&p| to_bevy_space.transform_point3(Vec3::from(p)).to_array()).collect();
             mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
-            match colours.and_then(|c| c.get(first + j)).filter(|c| c.len() == m.positions.len()) {
-                Some(c) => {
-                    let rgba: Vec<[f32; 4]> = c.iter().map(|&v| world::model::unpack_rgba5551(v).map(|x| f32::from(x) / 255.0)).collect();
-                    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, rgba);
-                }
-                None => {
-                    let nrm: Vec<[f32; 3]> = m.normals.iter().map(|&n| (normal_matrix * Vec3::from(n)).normalize_or_zero().to_array()).collect();
-                    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, nrm);
-                }
+            let colours = match shade {
+                Shade::Colours(c) => c.get(first + j).filter(|c| c.len() == m.positions.len()),
+                Shade::Lit(_) => None,
+            };
+            if let Some(c) = colours {
+                let rgba: Vec<[f32; 4]> = c.iter().map(|&v| world::model::unpack_rgba5551(v).map(|x| f32::from(x) / 255.0)).collect();
+                mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, rgba);
+            } else if set.is_some() {
+                let nrm: Vec<[f32; 3]> = m.normals.iter().map(|&n| (turn * Vec3::from(n)).to_array()).collect();
+                mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, nrm);
             }
             mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, m.uvs.clone());
             mesh.insert_indices(Indices::U32(m.indices.clone()));
-            let key = (tex_id, flags, m.flags & 8);
+            let key = (tex_id, flags, m.flags & 8, set.map(|(k, _)| k));
             let material = match self.cache.get(&key) {
                 Some(h) => h.clone(),
                 None => {
                     let texture = self.textures.image(tex_id, self.w, self.images);
-                    let h = self.materials.add(crate::gs::ModelMaterial::new(texture, flags, m.flags));
+                    let mut material = crate::gs::ModelMaterial::new(texture, flags, m.flags);
+                    if let Some((_, s)) = &set {
+                        material = material.lit(s);
+                    }
+                    let h = self.materials.add(material);
                     self.cache.insert(key, h.clone());
                     h
                 }
@@ -357,11 +396,11 @@ impl PieceBuilder<'_> {
 
     /// The whole model with its object hierarchy baked in, in model space;
     /// each piece with its object and material slot.
-    fn baked(&mut self, model: &world::model::Model, colours: Option<&[Vec<u16>]>) -> (ModelPieces, Vec<usize>, Vec<usize>) {
+    fn baked(&mut self, model: &world::model::Model, shade: &Shade) -> (ModelPieces, Vec<usize>, Vec<usize>) {
         let (mut pieces, mut objects, mut slots) = (Vec::new(), Vec::new(), Vec::new());
         let mut first = 0;
         for (k, obj) in model.objects.iter().enumerate() {
-            for (piece, slot) in self.object(model, obj, object_to_model(model, k), colours, first) {
+            for (piece, slot) in self.object(model, obj, object_to_model(model, k), shade, first) {
                 pieces.push(piece);
                 objects.push(k);
                 slots.push(slot);
@@ -377,8 +416,8 @@ impl PieceBuilder<'_> {
 /// transform is the game matrix moved into Bevy axes. Its meshes carry its
 /// own vertex colours ([`world::model::Instance::colours`]), except a lit
 /// instance's (flag 0x4000 from its scripts entry, `gfx_draw_model`), which
-/// is drawn from the model's own data; meshes are built once per model and
-/// set of colours. Models whose objects animate are spawned as a tree of
+/// is drawn from the model's own data and lit by its light set
+/// ([`lit_set`]); meshes are built once per model and shade. Models whose objects animate are spawned as a tree of
 /// object entities (meshes in their object's space) so their tracks can
 /// move them; the rest have the hierarchy baked in. Returns the world
 /// scripts, one runtime per loaded location that has them.
@@ -390,11 +429,12 @@ fn spawn_models(
     materials: &mut Assets<crate::gs::ModelMaterial>,
     images: &mut Assets<Image>,
     textures: &mut TextureCache,
+    irr: Option<&ssx3_formats::irradiance::Irradiance>,
     race: bool,
 ) -> WorldScripts {
     use std::collections::HashMap;
     let (axes, axes_inv) = (axes(), axes().inverse());
-    let mut builder = PieceBuilder { w, meshes, materials, images, textures, cache: HashMap::new() };
+    let mut builder = PieceBuilder { w, meshes, materials, images, textures, irr, cache: HashMap::new() };
     // Static models' pieces baked, with each piece's object and slot.
     let mut baked: HashMap<PiecesKey, (ModelPieces, Vec<usize>, Vec<usize>)> = HashMap::new();
     // Animated models' pieces per object, in the object's own space.
@@ -406,9 +446,13 @@ fn spawn_models(
     for (_, inst) in &w.instances {
         let Some(model) = w.models.get(&inst.model) else { continue };
         let lit = entry_flags.get(&inst.id.0).and_then(|f| f.get(inst.id.1 as usize)).is_some_and(|f| f & 0x4000 != 0);
-        let key: PiecesKey = (inst.model, (!lit).then(|| inst.colours.clone()));
-        let colours = (!lit).then_some(inst.colours.as_slice());
-        let rest = baked.entry(key.clone()).or_insert_with(|| builder.baked(model, colours));
+        let shade = match irr {
+            Some(irr) if lit => Shade::Lit(lit_set(w, irr, inst)),
+            _ if lit => Shade::Lit(usize::MAX),
+            _ => Shade::Colours(inst.colours.clone()),
+        };
+        let key: PiecesKey = (inst.model, shade.clone());
+        let rest = baked.entry(key.clone()).or_insert_with(|| builder.baked(model, &shade));
         built.insert(inst.id, rest.0.clone());
         let animated = model.objects.iter().any(|o| o.track.is_some());
         let script_instance = ScriptInstance { location: inst.id.0, id: inst.id.1, scale: inst.scale, rest: game_matrix(&inst.matrix) };
@@ -420,7 +464,7 @@ fn spawn_models(
                     .objects
                     .iter()
                     .map(|obj| {
-                        let pieces = builder.object(model, obj, Mat4::IDENTITY, colours, first).into_iter().map(|(p, _)| p).collect();
+                        let pieces = builder.object(model, obj, Mat4::IDENTITY, &shade, first).into_iter().map(|(p, _)| p).collect();
                         first += obj.meshes.len();
                         pieces
                     })

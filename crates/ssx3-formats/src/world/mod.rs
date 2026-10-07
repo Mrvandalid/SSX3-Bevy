@@ -56,6 +56,11 @@ pub struct World {
 }
 
 impl World {
+    /// A location's WorldPainter, if its block is there.
+    pub fn painter(&self, location: u8) -> Option<&painter::Painter> {
+        self.painters.iter().find(|(l, _)| *l == location).map(|(_, p)| p)
+    }
+
     /// Parses a whole `.ssb`. `keep` filters locations (the block header's track byte).
     pub fn load(ssb: &[u8], keep: impl Fn(u8) -> bool) -> Result<Self> {
         let mut w = World::default();
@@ -265,6 +270,12 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{} of {meshes} meshes' instances differ, e.g. {:?}", wrong.len(), &wrong[..wrong.len().min(3)]);
+        // The WorldPainter: 43 locations have a map; every Lighting record
+        // under an instance names an objects' set (`xOBR1`, `BOBR2`) fourth.
+        // (Six locations' blocks are eight zero bytes, which the game drops.)
+        assert_eq!(w.painters.iter().filter(|(_, p)| !p.layers.is_empty()).count(), 43);
+        let lighting: Vec<_> = w.instances.iter().filter_map(|(l, i)| w.painter(*l)?.lighting_at(i.matrix[3][0], i.matrix[3][1])).collect();
+        assert!(lighting.len() > 41_000 && lighting.iter().all(|r| r.names[3].contains("OBR")), "{}", lighting.len());
         // Location 1's first instance: four vertices of (32, 40, 72, 128).
         let first = w.instances.iter().find(|(l, i)| *l == 1 && i.id.1 == 0).unwrap();
         assert_eq!(first.1.colours, [vec![0xA4A4; 4]]);

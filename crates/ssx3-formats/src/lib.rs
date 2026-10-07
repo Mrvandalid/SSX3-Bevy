@@ -9,6 +9,7 @@ pub mod ea_audio;
 pub mod elf;
 pub mod gs;
 pub mod hud_layout;
+pub mod irradiance;
 pub mod iso;
 pub mod loc;
 pub mod lui;

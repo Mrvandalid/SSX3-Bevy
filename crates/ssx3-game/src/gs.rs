@@ -15,6 +15,7 @@ use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, Extent3d, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError, TextureDimension, TextureFormat};
 use bevy::shader::ShaderRef;
+use ssx3_formats::irradiance::LightSet;
 use ssx3_formats::world::model::material_flag;
 use ssx3_formats::world::texture::Texture;
 
@@ -102,11 +103,12 @@ impl Material for TerrainMaterial {
 
 /// A world model's mesh as `gfx_draw_model` (`0x37DD78`) draws it: its
 /// texture MODULATEd by the vertex colour (TEX0 TFX 0, TCC 1: per channel
-/// `min(T × C >> 7, 255)`, alpha `T.a × C.a >> 7`), C the instance's own
-/// colours ([`ssx3_formats::world::model::instance_colours`], which the
-/// kind-3 program's unlit outputs send as they are) or the lit colours, under
-/// the material's state ([`ModelState`]). A mesh without colours takes 0x80:
-/// the texture as it is.
+/// `min(T × C >> 7, 255)`, alpha `T.a × C.a >> 7`), under the material's
+/// state ([`ModelState`]). C is the instance's own colours
+/// ([`ssx3_formats::world::model::instance_colours`], which the kind-3
+/// program's unlit outputs send as they are), or on a lit instance its light
+/// set evaluated at each vertex's normal ([`LightSet::colour`], in the
+/// vertex shader); a mesh with neither takes 0x80, the texture as it is.
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 pub struct ModelMaterial {
     #[uniform(0)]
@@ -125,9 +127,12 @@ pub struct ModelParams {
     /// The alpha test: drawn only where the alpha is greater (ATST GREATER);
     /// negative for none.
     pub aref: f32,
-    pub pad: f32,
+    /// 1: lit by [`ModelParams::light`] (draw flag 1).
+    pub lit: u32,
     /// 1 where the texture is clamped (x: S, y: T; material flags 0x08, 0x10).
     pub clamp: UVec4,
+    /// The light set's ten coefficients ([`LightSet`]).
+    pub light: [Vec4; 10],
 }
 
 /// The render state a model's material asks for (`gfx_draw_model`, the
@@ -165,12 +170,23 @@ impl ModelMaterial {
     pub fn new(texture: Option<Handle<Image>>, material_flags: u16, mesh_flags: u16) -> Self {
         let state = ModelState::of(material_flags, mesh_flags);
         let clamp = UVec4::new(u32::from(material_flags >> 3 & 1), u32::from(material_flags >> 4 & 1), 0, 0);
-        let params = ModelParams { uv_offset: Vec2::ZERO, aref: state.aref.map_or(-1.0, f32::from), pad: 0.0, clamp };
+        let params = ModelParams { uv_offset: Vec2::ZERO, aref: state.aref.map_or(-1.0, f32::from), lit: 0, clamp, light: [Vec4::ZERO; 10] };
         ModelMaterial { params, texture, blend: state.blend }
+    }
+
+    /// Lit by `set` (draw flag 1: the kind-3 program's light routine).
+    pub fn lit(mut self, set: &LightSet) -> Self {
+        self.params.lit = 1;
+        self.params.light = set.0.map(Vec4::from_array);
+        self
     }
 }
 
 impl Material for ModelMaterial {
+    fn vertex_shader() -> ShaderRef {
+        "embedded://ssx3_game/gs_model.wgsl".into()
+    }
+
     fn fragment_shader() -> ShaderRef {
         "embedded://ssx3_game/gs_model.wgsl".into()
     }

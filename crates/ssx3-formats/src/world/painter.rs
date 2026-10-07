@@ -127,6 +127,33 @@ impl Painter {
     pub fn layer(&self, setting: usize) -> Option<&Layer> {
         self.layers.get(setting)?.as_ref()
     }
+
+    /// The Lighting record under (x, y), if any.
+    pub fn lighting_at(&self, x: f32, y: f32) -> Option<Lighting> {
+        Lighting::parse(self.layer(setting::LIGHTING)?.record(x, y)?.data.as_deref()?)
+    }
+}
+
+/// A Lighting record (type 11, 44 bytes; `wp_lighting_blend` `0x2BD2D0`):
+/// its rate, four light-set names (8 bytes each, copied as they are) and two
+/// floats (blended).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Lighting {
+    pub rate: f32,
+    pub names: [String; 4],
+    pub values: [f32; 2],
+}
+
+impl Lighting {
+    fn parse(data: &[u8]) -> Option<Self> {
+        let f = |at: usize| Some(f32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?));
+        let name = |i: usize| -> Option<String> {
+            let raw = data.get(4 + i * 8..12 + i * 8)?;
+            let len = raw.iter().position(|&c| c == 0).unwrap_or(8);
+            Some(String::from_utf8_lossy(&raw[..len]).into_owned())
+        };
+        Some(Lighting { rate: f(0)?, names: [name(0)?, name(1)?, name(2)?, name(3)?], values: [f(36)?, f(40)?] })
+    }
 }
 
 pub fn parse(data: &[u8]) -> Result<Painter> {
