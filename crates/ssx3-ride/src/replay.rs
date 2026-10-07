@@ -927,8 +927,10 @@ fn seat(b: &mut Board, s: &Seen, tick: u32, left: Option<i32>) {
 }
 
 /// The game's state at a row, as far as the trace shows it, into the port's
-/// board (resyncing); the predictor starts again in the air.
+/// board (resyncing); the predictor starts again when put in the air (one
+/// already in the air goes on, as the game's does).
 fn take_state(b: &mut Board, r: &Seen) {
+    let was_grounded = b.grounded;
     // In the air the trace's normal is the drawn rider's up (`+0x180`, the
     // trick's turn in it); the port's air normal is the frame's up.
     let normal = if matches!(r.mode, 0 | 4) { r.normal } else { r.up };
@@ -953,7 +955,7 @@ fn take_state(b: &mut Board, r: &Seen) {
     // Off the ground still in the crouch state (2).
     b.crouch_air = r.state == 2 && r.mode == 1;
     r.hidden.apply(b);
-    if !b.grounded {
+    if !b.grounded && (was_grounded || b.predicted.is_none()) {
         b.predict();
     }
     b.pose_bone(b.bone);

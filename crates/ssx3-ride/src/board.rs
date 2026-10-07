@@ -404,6 +404,11 @@ pub struct Board {
     /// The predicted landing's normal, direction and surface
     /// ([`Board::predict`]).
     pub predicted: Option<(Vec3, Vec3, u16)>,
+    /// The frame (heading, normal), the velocity and the predicted landing
+    /// before this step's physics, which the game's state step reads (it
+    /// runs before the physics, the drawn rider being the last pose's),
+    /// where the port's tricks step after it: the wall turn's check.
+    pub before_physics: (Vec3, Vec3, Vec3, Option<(Vec3, Vec3, u16)>),
     /// The landing predictor ([`Predictor`]).
     pub predictor: Predictor,
     /// The air state's spin adjustment is past 5° (`machine+0x258`; set by
@@ -840,6 +845,7 @@ impl Board {
             fall_wait: 0,
             crouch_air: false,
             predicted: None,
+            before_physics: (Vec3::X, Vec3::Z, Vec3::ZERO, None),
             predictor: Predictor::default(),
             air_spinning: false,
             grabbing: false,
@@ -988,14 +994,17 @@ impl Board {
     /// forward: the last pose's, the trick's rotation in it) would come down
     /// facing against the landing: up on N's side, forward along the
     /// velocity at most 277.8 cm/s and along N at most 0.9, and its part in
-    /// N's plane not along D's.
+    /// N's plane not along D's. The game's air state checks before the
+    /// physics, so the frame, velocity and landing are those before this
+    /// step's ([`Board::before_physics`]).
     pub fn wall_turn_check(&self) -> bool {
-        let Some((n, d, surface)) = self.predicted else { return false };
-        let drawn = crate::crash::Axes::drawn(self.heading, self.normal, self.drawn[0], self.drawn[1], self.drawn_share);
+        let (heading, normal, vel, predicted) = self.before_physics;
+        let Some((n, d, surface)) = predicted else { return false };
+        let drawn = crate::crash::Axes::drawn(heading, normal, self.drawn[0], self.drawn[1], self.drawn_share);
         let up = drawn.up;
-        let (n, d) = if surface == 0x12 { (up, self.vel) } else { (n, d) };
+        let (n, d) = if surface == 0x12 { (up, vel) } else { (n, d) };
         let fwd = drawn.forward;
-        if up.dot(n) < 0.0 || fwd.dot(self.vel) > 277.777_77 {
+        if up.dot(n) < 0.0 || fwd.dot(vel) > 277.777_77 {
             return false;
         }
         let g = fwd.dot(n);
@@ -1223,6 +1232,7 @@ impl Board {
     /// Square pressed (`WipeoutRecover`, boost's button) is the recover
     /// button while down.
     pub fn step(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
+        self.before_physics = (self.heading, self.normal, self.vel, self.predicted);
         // The checks before the physics (`rider_tick_checks`, `0x1210B0`):
         // the last wall's normal, the wall count and the object count fade;
         // past 4.5 walls, back to the path (kind 2, as a crash lying still).
@@ -2823,9 +2833,14 @@ impl Board {
                     if self.grounded {
                         self.wall_turn(n);
                     }
-                    // `rider_hit_wall`'s wall count.
+                    // `rider_hit_wall`'s wall count; in the air the hit
+                    // starts the landing's search again (`predictor_start`).
                     self.wall_count += 1.0 - n.dot(self.last_wall).max(0.0);
                     self.last_wall = n;
+                    if !self.grounded {
+                        self.predictor = Predictor::start(target, self.vel);
+                        self.sync_prediction();
+                    }
                     if -into > ev.wall.unwrap_or(0.0) {
                         ev.wall = Some(-into);
                         ev.wall_normal = n;
@@ -3168,6 +3183,8 @@ mod tests {
         b.predict();
         let (mut found_at, mut turned_at) = (None, None);
         for i in 0..120 {
+            // What `Board::step` keeps before the physics, which the check reads.
+            b.before_physics = (b.heading, b.normal, b.vel, b.predicted);
             b.ride_step(&Input::default(), &w, &t, DT);
             if b.grounded {
                 break;

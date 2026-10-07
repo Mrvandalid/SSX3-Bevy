@@ -183,7 +183,9 @@ fn knock_took(board: &mut Board, p: f32, dir: Vec3, by: Option<usize>, rand: &mu
     if board.grounded {
         board.vel += push - board.normal * push.dot(board.normal);
     } else {
+        // In the air the landing's search starts again (`predictor_start`).
         board.vel += push;
+        board.predict();
         if dir.dot(Vec3::Z) * p > 0.0 {
             size = 0.0;
         }
