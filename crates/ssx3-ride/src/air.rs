@@ -850,7 +850,9 @@ pub fn crouch_clip(prewind: [f32; 2], switch: bool, grind: u8) -> (usize, Option
 pub struct Prewind(pub [f32; 2]);
 
 impl Prewind {
-    pub fn crouch(&mut self, spin: f32, flip: f32, dt: f32) {
+    pub fn crouch(&mut self, spin: f32, flip: f32, on_rail: bool, dt: f32) {
+        // 5.00009 × the gap a second on a rail, 5.000027 off it.
+        let pace = if on_rail { 5.00009 } else { 5.000027 };
         for (v, d) in self.0.iter_mut().zip([spin, flip]) {
             let target = if d < -0.2 {
                 -1.0
@@ -859,7 +861,15 @@ impl Prewind {
             } else {
                 0.0
             };
-            *v = approach(*v, target, 5.0 * (target - *v).abs() * dt);
+            *v = approach(*v, target, pace * (target - *v).abs() * dt);
+        }
+    }
+
+    /// While a landing (category 10) or the turn round (0x15) plays, the
+    /// crouch lets the prewind go: toward 0 by 0.0833 a step.
+    pub fn settle(&mut self) {
+        for v in &mut self.0 {
+            *v = approach(*v, 0.0, 0.083_333_79);
         }
     }
 

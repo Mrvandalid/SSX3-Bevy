@@ -400,6 +400,14 @@ pub struct Board {
     /// and the grab combination taken at its first step; while pending the
     /// fall doesn't end (`Tricks::state_input` keeps it).
     pub fall_grab: (bool, Option<i8>),
+    /// Turning round after riding switch (anim 0x15, clip 63, played once
+    /// from the switch: `state_ride_input`, `state_crouch_input`): its time.
+    pub turning: Option<f32>,
+    /// The last step was the riding or crouching state's on the snow, and
+    /// this one is the riding state's first (`Rider+0x360` still 0: a jump
+    /// held from before starts the crouch, `rider_rail_jump`).
+    snow_last: bool,
+    ride_first: bool,
     /// Off the ground still crouching for a jump (state 2 in physics mode
     /// 1): leaving the ground with the jump held doesn't end the crouch
     /// state, which charges on in the air and, let go, takes off into the
@@ -892,6 +900,9 @@ impl Board {
             rail_off: None,
             grind_kept: 0,
             fall_grab: (false, None),
+            turning: None,
+            snow_last: false,
+            ride_first: false,
             grabbing: false,
             line_dir: None,
             bone: None,
@@ -1497,6 +1508,7 @@ impl Board {
     }
 
     fn step_states(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
+        self.ride_first = !std::mem::take(&mut self.snow_last);
         self.drop = 0.0;
         self.ground_post = false;
         // The boost pads' timers (`rider_meter_tick`, `0x1200D0`), down by a
@@ -1794,10 +1806,19 @@ impl Board {
             // it while skating, the crouch on a rail's stance; the wobble,
             // state 3, never calls it). A press turns round only by its own
             // switch (`press_switch`).
-            let switched = self.press == 0 && self.skate.is_none() && self.wobble.is_none() && self.ground_spin == 0.0 && self.brake.value == 0.0 && self.vel.dot(fwd) <= -111.111115;
+            // Not while the turn round (anim 0x15) plays, which the riding
+            // and crouching states hold, nor on the step the riding state
+            // hands over to the crouch (before its anim part); switched, it
+            // starts.
+            // (`rider_rail_jump`: a press, or on the riding state's first
+            // step the jump still held; a crouched landing stays crouching.)
+            let first = self.ride_first && !self.crouch_air;
+            let handing_over = input.jump && (!self.jump_held || first);
+            let switched = self.press == 0 && self.skate.is_none() && self.wobble.is_none() && self.turning.is_none() && !handing_over && self.ground_spin == 0.0 && self.brake.value == 0.0 && self.vel.dot(fwd) <= -111.111115;
             if switched {
                 self.switch_stance();
                 fwd = -fwd;
+                self.turning = Some(0.0);
             }
             // During a press the lean is held in and there's no crouch or
             // brake (`state_press`); wobbling (state 3) neither, and the lean
@@ -1815,7 +1836,8 @@ impl Board {
             // The jump pressed while riding: the riding state hands over to
             // the crouch (state 2, `rider_rail_jump`) before its aims, so
             // this step the values move on toward the last ones.
-            let crouching = input.jump && !self.jump_held && !pressing && !wobbling;
+            let crouching = handing_over && !pressing && !wobbling;
+            self.snow_last = !pressing && !wobbling;
             // Crouching for an ollie (state 2) the lean follows its own
             // field, and the state reads no brake.
             let charging = input.jump && !pressing && !wobbling;
@@ -1848,6 +1870,16 @@ impl Board {
                     crate::lean::AnimAim::Lean
                 };
                 self.lean.ride(steer, self.vel.length(), charging, anim);
+                // While the turn round plays: riding, the anim lean and the
+                // brake aim at 0 at 1/30 a step (after the state's aims);
+                // crouching, the lean aims at 0.
+                if self.turning.is_some() {
+                    if charging {
+                        self.lean.target = 0.0;
+                    } else {
+                        (self.lean.anim_target, self.lean.anim_rate) = (0.0, 1.0 / 30.0);
+                    }
+                }
             }
             if crouching || entered {
             } else if pressing || wobbling {
@@ -1866,6 +1898,9 @@ impl Board {
                 let braking = self.brake.value != 0.0;
                 let brake = if charging { 0.0 } else { input.brake.clamp(0.0, 1.0) };
                 self.aim_crouch(crouch, brake, self.vel.dot(fwd) < 0.0);
+                if self.turning.is_some() && !charging {
+                    self.brake.aim(0.0, 1.0 / 30.0);
+                }
                 if self.skate.is_some() {
                     self.crouch.aim(0.0, 1.0 / 30.0);
                     self.brake.aim(0.0, 1.0 / 30.0);
@@ -2127,6 +2162,11 @@ impl Board {
             // rail's catch come in the post-step, after the tick's pose.
             self.pos = start + moved * dt;
             self.air_post = true;
+        }
+        // The turn round plays on, once, on the snow (riding or crouching).
+        if let Some(t) = self.turning {
+            let t = crate::fpu::add(t, dt);
+            self.turning = (self.grounded && self.rail.is_none() && self.crash.is_none() && self.press == 0 && t < FINISH_TURN_TIME).then_some(t);
         }
         if self.grounded {
             self.air_time = 0.0;

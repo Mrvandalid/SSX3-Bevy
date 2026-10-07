@@ -778,7 +778,11 @@ impl Tricks {
             self.air_anim = Some(AirPlay::new(air::anim::IDLE, 1.0));
         }
         if board.grounded && board.charge > 0.0 || events.crouching {
-            self.prewind.crouch(input.spin, input.flip, dt);
+            if board.turning.is_some() || board.landing_plays() {
+                self.prewind.settle();
+            } else {
+                self.prewind.crouch(input.spin, input.flip, board.rail.is_some(), dt);
+            }
         }
         // Off the ground without a jump: the fall state (4) first, no air
         // tricks; once it gives way, the air state with its idle. Off the
@@ -1366,8 +1370,8 @@ impl Tricks {
         }
         // The landing's anim (`air_touchdown` after `rider_land_tricks`).
         // Crouching (state 2), the table below only if harder than 1,388.9
-        // cm/s, which the crouch's own anim replaces at its next step (its
-        // draw and its stopping the spin stand). Landed backwards, it rides
+        // cm/s, which plays out (the crouch leaves a category-10 anim
+        // alone, `state_crouch_input`). Landed backwards, it rides
         // switch with its own (`0x13A8F8`): past 2,222.2 cm/s 0x41 (clip
         // 156), which stops the ground spin, else 0x40 (clip 155). Otherwise
         // the table (`0x13A968`): past 2,222.2 cm/s into the ground the hard
@@ -1396,7 +1400,7 @@ impl Tricks {
         } else {
             Some(151)
         };
-        board.landing_clip = clip.filter(|_| !crouching);
+        board.landing_clip = clip;
         None
     }
 

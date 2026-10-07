@@ -901,6 +901,9 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
                         c.drive(0x5_0000 | clip as u32, clip, t, None, 0.23);
                     }
                 }
+                // Turning round after riding switch (anim 0x15, clip 63): the
+                // riding and crouching states hold it as it plays.
+                _ if b.turning.is_some() && b.grounded => c.drive(0xB_0015, 63, b.turning.unwrap_or(0.0), None, 0.23),
                 // Off the ground, until the fall state's own step the
                 // riding state's anim goes on (its hand-over plays none);
                 // a category-9 anim (a rail's way off) plays on through it.
@@ -916,7 +919,9 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
                     let (clip, time, second) = play.clips(tricks.rotation.tilt());
                     c.drive(u32::from(play.id), clip, time, second, play.blend());
                 }
-                _ if state.charging && crouch.1.is_some() => c.drive(0x2_0000 | crouch.0 as u32, crouch.0, crouch.1.unwrap_or(0.0), None, 0.23),
+                // Crouching with a prewind, its anim, unless a landing plays
+                // (`state_crouch_input` leaves a category-10 anim alone).
+                _ if state.charging && crouch.1.is_some() && !state.landing.is_some_and(|(clip, t)| t < landing_length(clip)) => c.drive(0x2_0000 | crouch.0 as u32, crouch.0, crouch.1.unwrap_or(0.0), None, 0.23),
                 // Crouching in the air off a rail across it: its looping
                 // crouch (0x107, 0x102).
                 _ if state.charging && crouch.0 != 73 => c.start(Motion::Clip { clip: crouch.0, looping: true }, 0.23),
