@@ -133,6 +133,9 @@ struct Tree {
     placed: Placed,
     rest: Mat4,
     flags: u8,
+    /// A model's own part as the rider's contact meets it: its box in the
+    /// object's space (`ridertree_box`), in place of a tree.
+    boxed: Option<(Vec3, Vec3)>,
 }
 
 /// Where a hull triangle came from.
@@ -187,7 +190,16 @@ impl Builder {
     /// Adds a sphere tree for an instance part, placed by `matrix` (its
     /// object's space to world).
     pub fn add_tree(&mut self, source: Source, tree: Arc<ssx3_formats::world::collision::SphereTree>, matrix: Mat4, flags: u8) {
-        self.trees.push(Tree { source, placed: Placed { tree, matrix }, rest: matrix, flags: flags | HULL });
+        self.trees.push(Tree { source, placed: Placed { tree, matrix }, rest: matrix, flags: flags | HULL, boxed: None });
+    }
+
+    /// Adds a model object's box (min, max in its space) for an instance's
+    /// untagged part of the model's own collision, placed by `matrix`: the
+    /// rider's contact meets the part as that box (`instance_query`, kind 2:
+    /// the query's own test, the rider tree's `ridertree_box`).
+    pub fn add_box(&mut self, source: Source, lo: Vec3, hi: Vec3, matrix: Mat4, flags: u8) {
+        let placed = Placed { tree: Arc::new(ssx3_formats::world::collision::SphereTree::default()), matrix };
+        self.trees.push(Tree { source, placed, rest: matrix, flags: flags | HULL, boxed: Some((lo, hi)) });
     }
 
     /// Bins the triangles on a grid of `cell`-sized squares (cm) in the XY plane.
@@ -393,7 +405,7 @@ impl CollisionWorld {
 
     /// The sphere tree an instance part placed, where it is now.
     pub fn tree(&self, instance: ObjectId, part: u8) -> Option<&Placed> {
-        self.trees_by_instance.get(&instance)?.iter().map(|&k| &self.trees[k]).find(|t| t.source.part == part).map(|t| &t.placed)
+        self.trees_by_instance.get(&instance)?.iter().map(|&k| &self.trees[k]).find(|t| t.source.part == part && t.boxed.is_none()).map(|t| &t.placed)
     }
 
     /// Poses an instance's parts: object k's triangles move with `poses[k]`
@@ -849,7 +861,21 @@ impl CollisionWorld {
             }
         }
         for (k, t) in self.trees.iter().enumerate() {
-            if !keep_flags(t.flags) || t.placed.centre().distance(centre) >= t.placed.radius() + radius {
+            if !keep_flags(t.flags) {
+                continue;
+            }
+            // A model's own part: the tree's bound against its box, in the
+            // object's space (`ridertree_box`, `0x32AD80`: each sphere's
+            // turn tests the bound again, so the bound's hit is the one).
+            if let Some((lo, hi)) = t.boxed {
+                let m = t.placed.matrix;
+                let scale = m.x_axis.truncate().length();
+                if let Some((p, n, d)) = sphere_box(radius / scale, lo, hi, m.inverse().transform_point3(centre)) {
+                    keep(Contact { point: m.transform_point3(p), normal: m.transform_vector3(n).normalize_or_zero(), depth: d * scale, tri: (self.tris.len() + k) as u32 });
+                }
+                continue;
+            }
+            if t.placed.centre().distance(centre) >= t.placed.radius() + radius {
                 continue;
             }
             for &(c, r) in spheres {
@@ -1013,8 +1039,9 @@ pub fn game_matrix(m: &[[f32; 4]; 4]) -> Mat4 {
 /// `0x334350`; `docs/code/scripts.md`, *Contact*), if its flags let it collide
 /// (0x20 or 0x40; the port leaves moving objects' collision where the
 /// instance stands). Per model object k: kind 1 the block's j-th mesh (j
-/// counting the objects with geometry), kind 2 the object's own meshes,
-/// kind 3 the block's j-th sphere tree. A part with a tag is ground and
+/// counting the objects with geometry), kind 2 the object's own meshes
+/// (untagged, its box: [`Builder::add_box`]), kind 3 the block's j-th
+/// sphere tree. A part with a tag is ground and
 /// walls as the terrain is, the tag its surface (the world's queries take
 /// only tagged parts, mode 2); one without is an [`OBJECT`], met only by the
 /// rider's contact, which pushes the rider out of it (flag bit 0; else
@@ -1063,6 +1090,14 @@ pub fn add_instance(b: &mut Builder, w: &World, s: &Scripts, inst: &Instance, lo
         if entry.kind == 3 {
             if let Some(tree) = tree {
                 b.add_tree(source, Arc::new(tree.clone()), to_world, f);
+            }
+            continue;
+        }
+        // The model's own collision, untagged: only the rider's contact
+        // meets it, and as the object's box.
+        if entry.kind == 2 && part.tag.is_none() {
+            if let Some((lo, hi)) = obj.bounds {
+                b.add_box(source, Vec3::from(lo), Vec3::from(hi), to_world, f);
             }
             continue;
         }

@@ -37,6 +37,9 @@ pub struct Object {
     /// Row-major, translation in the last row (`p' = p · M`); `None` is identity.
     pub matrix: Option<[[f32; 4]; 4]>,
     pub meshes: Vec<Mesh>,
+    /// Its mesh table's bounding box (min, max; object space, cm), which the
+    /// rider's contact meets for a model's own collision (`ridertree_box`).
+    pub bounds: Option<([f32; 3], [f32; 3])>,
     /// Its animation track (the object record's `+0x08`), played by an
     /// AnimObject.
     pub track: Option<Track>,
@@ -106,8 +109,19 @@ pub fn parse_model(data: &[u8]) -> Result<Model> {
             None
         };
         let meshes = if meshes_at == 0 { Vec::new() } else { meshes_of(data, meshes_at, data_base, scale)? };
+        let bounds = if meshes_at == 0 {
+            None
+        } else {
+            let mut r = Reader::new(data, FORMAT);
+            r.seek(meshes_at)?;
+            let mut v = [0.0; 6];
+            for x in &mut v {
+                *x = r.f32_le()?;
+            }
+            Some(([v[0], v[1], v[2]], [v[3], v[4], v[5]]))
+        };
         let track = if track_at == 0 { None } else { Some(track(data, track_at)?) };
-        objects.push(Object { parent: usize::try_from(parent).ok().filter(|&p| p < object_count), matrix, meshes, track });
+        objects.push(Object { parent: usize::try_from(parent).ok().filter(|&p| p < object_count), matrix, meshes, bounds, track });
     }
     Ok(Model { materials, objects, anim_length })
 }

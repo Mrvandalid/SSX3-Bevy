@@ -273,6 +273,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 String::new()
             };
+            if std::env::var_os("AIR_DEBUG").is_some() && let Some(g) = row.air {
+                let p: Vec<String> = race.racers[0].tricks.rotation.recorded().iter().map(|(_, v)| format!("{v:.3}")).collect();
+                let gs: Vec<String> = g.iter().map(|v| format!("{v:.3}")).collect();
+                println!("    AIR game [{}]
+        port [{}] trick_boost {} speed_boost {}", gs.join(" "), p.join(" "), b.trick_boost, b.speed_boost);
+            }
             println!(
                 "  {} game state {} mode {} anim {} | port {} anim {}{matrix}{layers}",
                 row.tick,
