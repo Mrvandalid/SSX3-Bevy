@@ -586,7 +586,11 @@ impl Race {
             note(&mut self.draws, tick, k, "touchdown", before, self.rand);
             let (drawn_up, category) = (r.tricks.drawn_up(&r.board), r.tricks.body_category());
             let before = self.rand;
+            let wall = (events.wall, events.wall_normal);
             let (touch, push) = crate::object::contact(&mut r.board, world, &self.tuning, drawn_up, category, &mut events, &mut self.rand);
+            if (events.wall, events.wall_normal) != wall {
+                r.tricks.object_wall(&mut r.board, &events, &mut self.rand);
+            }
             note(&mut self.draws, tick, k, "object", before, self.rand);
             if let crate::object::Push::Landed(speed) = push {
                 events.object_landed = Some(speed);

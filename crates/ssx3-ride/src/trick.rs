@@ -449,8 +449,10 @@ pub struct Tricks {
     /// ([`Rotation::choose`]).
     pub air_anim: Option<AirPlay>,
     /// The landing the touchdown made in the post-step ([`Tricks::touchdown`]),
-    /// for this step to take.
+    /// or the crash a surface or a wall started there, for this step to take.
     touched_down: Option<Landing>,
+    /// The post-step's checks ran this tick ([`Tricks::touchdown`]).
+    post_checked: bool,
     /// The air state was entered in this tick's state step (off a rail with
     /// `RailSpin` held): its first step is the next tick's.
     air_entered: bool,
@@ -853,23 +855,11 @@ impl Tricks {
         // The touchdown (`air_touchdown`) checks no state: from the fall as
         // from the air, its crash checks, the jump scored, switched round if
         // backwards; crouching (state 2) it keeps the crouch, unswitched.
-        let mut landing = self.touched_down.take().or_else(|| events.landed.map(|into| self.land(board, into, events.crouching, rand)));
-        // On surface 0x12 (the ground post-step, `0x13F178`): anim 0x168.
-        if events.surface_crash && board.crash.is_none() {
-            self.crash(board, 0x168);
-            landing = Some(Landing::Wipeout);
-        } else if landing.is_none()
-            && let Some(into) = events.wall
-            && let Some(anim) = self.wall_crash(board, events, into, rand)
-        {
-            self.crash(board, anim);
-            landing = Some(Landing::Wipeout);
-        } else if landing.is_none()
-            && let Some(into) = events.wall
-            && board.crash.is_none()
-        {
-            // No crash anim: `rider_hit_wall` bumps the rider instead.
-            crate::rivals::bump(board, events.wall_normal, into, rand);
+        // (In a race the post-step made them, [`Tricks::touchdown`].)
+        let mut landing = self.touched_down.take();
+        if !std::mem::take(&mut self.post_checked) {
+            landing = events.landed.map(|into| self.land(board, into, events.crouching, rand));
+            landing = self.post_crash(board, events, landing, rand);
         }
         // A board press (`state_press`; an Uber grind runs in the state
         // step, `Tricks::state_input`).
@@ -1276,6 +1266,46 @@ impl Tricks {
         if let Some(into) = events.landed {
             self.touched_down = Some(self.land(board, into, events.crouching, rand));
         }
+        let landed = self.touched_down.take();
+        self.touched_down = self.post_crash(board, events, landed, rand);
+        self.post_checked = true;
+    }
+
+    /// A solid object's push met as a wall (`rider_instance_push` calls
+    /// `rider_hit_wall`, in `rider_instance_contact` after the body's
+    /// collision): its crash or bump, unless the rider has landed or
+    /// crashed already this post-step.
+    pub fn object_wall(&mut self, board: &mut Board, events: &Events, rand: &mut crate::rand::Rand) {
+        if self.touched_down.is_none() && board.crash.is_none() {
+            let surface = Events { surface_crash: false, ..*events };
+            self.touched_down = self.post_crash(board, &surface, None, rand);
+        }
+    }
+
+    /// The post-step's crashes after the touchdown's `landing`: on surface
+    /// 0x12, anim 0x168 (`ground_post_step`, `0x13F178`); not landed, a wall
+    /// the body met (`rider_hit_wall`, from the body's collision in the air
+    /// and on the ground) crashes the rider by its own rules, or bumps it.
+    /// They come in the post-step, so the crash's move is this tick's and
+    /// its draws come before the contacts'.
+    fn post_crash(&mut self, board: &mut Board, events: &Events, landing: Option<Landing>, rand: &mut crate::rand::Rand) -> Option<Landing> {
+        if events.surface_crash && board.crash.is_none() {
+            self.crash(board, 0x168);
+            return Some(Landing::Wipeout);
+        }
+        if landing.is_none()
+            && let Some(into) = events.wall
+        {
+            if let Some(anim) = self.wall_crash(board, events, into, rand) {
+                self.crash(board, anim);
+                return Some(Landing::Wipeout);
+            }
+            if board.crash.is_none() {
+                // No crash anim: `rider_hit_wall` bumps the rider instead.
+                crate::rivals::bump(board, events.wall_normal, into, rand);
+            }
+        }
+        landing
     }
 
     /// A landing (`air_touchdown`, then `trick_sequence_end`, `0x11A228`).
