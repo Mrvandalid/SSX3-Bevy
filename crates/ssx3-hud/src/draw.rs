@@ -792,6 +792,24 @@ mod tests {
     }
 
     #[test]
+    fn retail_finish() {
+        use crate::{Phase, Player, Race};
+        let Some(a) = assets() else { return };
+        let mut h = Hud::default();
+        let race = Race { phase: Phase::EndRace, to_start: 0, elapsed: 7600, riders: 6, over: true };
+        let you = Player { finished: Some(125 * 60 + 30), ..Default::default() };
+        h.update(&race, &you);
+        let q = h.draw(&a, &race, &you, Options { kmh: true });
+        // `fini` at record 66 (213 × 41 centred on 320,190), "00:02:05" and
+        // its shadow under it, nothing else.
+        let fini = a.textures.texture("fini").unwrap();
+        assert_eq!(q[0].source, Source::Overlay(fini.image));
+        assert_eq!((q[0].pos, q[0].size), ([213.5, 169.5], [213.0, 41.0]));
+        assert_eq!(q.len(), 1 + 16);
+        assert!(q[1..].iter().all(|g| g.source == Source::Font(FontId::Hud) && g.pos[1] >= 210.0));
+    }
+
+    #[test]
     fn the_coil_reddens_as_it_fills() {
         assert_eq!(coil_colour(0.2), COIL_COLOURS[0]);
         assert_eq!(coil_colour(0.6), COIL_COLOURS[1]);
