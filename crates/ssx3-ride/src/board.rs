@@ -77,6 +77,25 @@ pub fn pad_field(v: f32) -> f32 {
     (v * 31.0) as i32 as f32 / 31.0
 }
 
+
+/// The direction of a (lean, crouch) pair as `state_fall` takes it:
+/// atan(crouch / lean) turned into the quadrant, ±π/2 along the crouch,
+/// 0 for none.
+fn fall_angle(x: f32, y: f32) -> f32 {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    if x == 0.0 {
+        return if y == 0.0 { 0.0 } else if y < 0.0 { -FRAC_PI_2 } else { FRAC_PI_2 };
+    }
+    let a = (y / x).atan();
+    if x >= 0.0 {
+        a
+    } else if y > 0.0 {
+        a + PI
+    } else {
+        a - PI
+    }
+}
+
 /// One step's controls. `steer` and `tuck`/`brake` are analogue.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Input {
@@ -288,8 +307,10 @@ pub struct Board {
     /// The fall's attack flag (`state_fall`'s `+0x08`): set on its entry,
     /// kept while either attack button stays held.
     pub fall_attacks: bool,
-    /// In the riding state as of the last check ([`Board::leave_riding`]).
+    /// In the riding state, and in the fall, as of the last check
+    /// ([`Board::leave_riding`]).
     pub riding_state: bool,
+    pub fall_state: bool,
     pub wobble: Option<(u16, f32)>,
     pub hit_by: Option<usize>,
     /// The spring's two lengths (`machine+0x04`, `+0x08`) and the board's
@@ -409,6 +430,10 @@ pub struct Board {
     /// and the grab combination taken at its first step; while pending the
     /// fall doesn't end (`Tricks::state_input` keeps it).
     pub fall_grab: (bool, Option<i8>),
+    /// The fall's lead (`state_fall`'s `+0x00`, `+0x04`): the direction and
+    /// size of (lean, crouch) at its entry, which the stick must keep to
+    /// lead them; none once it hasn't (`+0x04` −1).
+    pub fall_lead: Option<(f32, f32)>,
     /// Turning round after riding switch (anim 0x15, clip 63, played once
     /// from the switch: `state_ride_input`, `state_crouch_input`): its time.
     pub turning: Option<f32>,
@@ -887,6 +912,7 @@ impl Board {
             attacking: false,
             fall_attacks: false,
             riding_state: false,
+            fall_state: false,
             wobble: None,
             hit_by: None,
             time_scale: 1.0,
@@ -918,6 +944,7 @@ impl Board {
             rail_off: None,
             grind_kept: 0,
             fall_grab: (false, None),
+            fall_lead: None,
             turning: None,
             snow_last: false,
             ride_first: false,
@@ -2123,9 +2150,13 @@ impl Board {
             self.charge = 0.0;
             if self.falling && self.fall_wait == 2 {
                 // The riding state's hand-over to the fall: no aims, the
-                // smoothed values on toward their last ones.
+                // smoothed values on toward their last ones. The fall's
+                // entry (`0x12F620`) takes (lean, crouch)'s direction and
+                // size for its lead.
                 ev.falling = true;
                 self.fall_wait = 1;
+                let (x, y) = (self.lean.value, self.crouch.value);
+                self.fall_lead = Some((fall_angle(x, y), x.abs().max(y)));
                 self.lean.coast();
                 self.crouch.step();
                 self.brake.step();
@@ -2149,12 +2180,30 @@ impl Board {
                 // Its end is checked before `rider_smooth_values` steps the
                 // values after the state: on the last step's values.
                 let eased = self.lean.value == 0.0 && self.crouch.value == 0.0 && self.brake.value == 0.0 && !self.fall_grab.0;
+                // The stick leads the lean (`CruiseTurn`) and the crouch
+                // (`CruiseCrouch`, 1 with `Handplant` held) while it keeps
+                // within 90° of the entry's direction and past its size less
+                // 0.5, and a grab taken at the first step stays held (none
+                // taken, −1, is the capture's "not yet" too, and never ends
+                // the lead); otherwise, and from then on, both aim at 0.
+                if !self.fall_grab.0 && self.fall_grab.1.is_some_and(|g| g >= 0) {
+                    self.fall_lead = None;
+                }
+                let (x, y) = (input.steer, if input.plant { 1.0 } else { input.tuck });
+                let turn = |d: f32| d - (d * 0.159_154_94 + 0.5).floor() * std::f32::consts::TAU;
+                let led = self.fall_lead.is_some_and(|(d, size)| (size - 0.5).max(0.0) < x.abs().max(y) && turn(fall_angle(x, y) - d).abs() <= 1.570_796_5);
+                let (x, y) = if led { (x, y) } else { (0.0, 0.0) };
+                if !led {
+                    self.fall_lead = None;
+                }
+                // 0.05 a step; the anim lean follows the lean as it was.
                 let step = 3.0 * dt;
-                self.lean.target = 0.0;
-                self.lean.value = crate::lean::approach(self.lean.value, 0.0, step);
-                (self.lean.anim_target, self.lean.anim_rate) = (self.lean.value, step);
-                self.lean.anim = crate::lean::approach(self.lean.anim, self.lean.value, step);
-                self.crouch.aim(0.0, step);
+                let was = self.lean.value;
+                self.lean.target = x;
+                self.lean.value = crate::lean::approach(self.lean.value, x, step);
+                (self.lean.anim_target, self.lean.anim_rate) = (was, step);
+                self.lean.anim = crate::lean::approach(self.lean.anim, was, step);
+                self.crouch.aim(y, step);
                 self.brake.aim(0.0, step);
                 self.crouch.step();
                 self.brake.step();
@@ -2557,16 +2606,16 @@ impl Board {
     }
 
     /// Whether the rider is in the riding state now, as a step's parts
-    /// change it: leaving it (`state_ride_leave`, `0x131C30`), unless into
-    /// the fall, lets a held punch or block go (its hold stopped over 0.1 s,
-    /// it at rate 1 again).
+    /// change it: leaving it for any but the fall (`state_ride_leave`,
+    /// `0x131C30`), or the fall for any but riding (`0x12FB68`), lets a held
+    /// punch or block go (its hold stopped over 0.1 s, it at rate 1 again).
     pub fn leave_riding(&mut self, riding: bool) {
-        if self.riding_state && !riding && !self.falling
+        if (self.riding_state || self.fall_state) && !riding && !self.falling
             && let Some(f) = &mut self.fight
         {
             f.let_go();
         }
-        self.riding_state = riding;
+        (self.riding_state, self.fall_state) = (riding, self.falling);
     }
 
     /// Whether this step is the riding state's (state 0): on the ground,
@@ -3733,7 +3782,10 @@ mod tests {
         let (mut launched_at, mut landed, mut fall_ticks, mut fall_ended) = (None, false, 0, false);
         b.crouch.value = 0.6;
         for _ in 0..600 {
-            let ev = b.step(&Input { tuck: 0.6, ..Input::default() }, &w, &t, DT);
+            // Crouched up the ramp, the stick let go at the lip (held, it
+            // would lead the crouch through the fall, `state_fall`).
+            let tuck = if launched_at.is_some() { 0.0 } else { 0.6 };
+            let ev = b.step(&Input { tuck, ..Input::default() }, &w, &t, DT);
             if ev.launched {
                 launched_at = Some(b.pos);
             }

@@ -214,6 +214,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let miss = port[0] - (row.bones[0] - row.pos);
             let side = b.heading.cross(b.normal).normalize_or_zero();
             *hips += glam::Vec3::new(miss.dot(side), miss.dot(b.heading), miss.dot(b.normal));
+            if show.as_ref().is_some_and(|s| s.contains(&row.tick)) {
+                let d: Vec<f32> = port.iter().enumerate().map(|(i, o)| (row.bones[i] - row.pos).distance(*o)).collect();
+                let worst = d.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map_or((0, 0.0), |(i, v)| (i, *v));
+                println!("    pose: mean {:.1} cm, hips (side, forward, up) ({:.1}, {:.1}, {:.1}), worst bone {} {:.1} cm", d.iter().sum::<f32>() / d.len() as f32, miss.dot(side), miss.dot(b.heading), miss.dot(b.normal), worst.0, worst.1);
+            }
         }
         if let (Some(up), Some((_, fwd)), Some(q)) = (row.drawn, row.model, race.racers[0].board.model_rot) {
             let angle = |a: glam::Vec3, b: glam::Vec3| a.dot(b).clamp(-1.0, 1.0).acos().to_degrees();
@@ -266,6 +271,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(k) = b.crash {
                 on.push(format!("{:#X}", k.anim));
             }
+            if b.falling {
+                on.push(format!("wait {} capture {:?} lead {:?}", b.fall_wait, b.fall_grab, b.fall_lead));
+            }
             // The drawn matrix's up and forward against the game's (°).
             let angle = |a: glam::Vec3, b: glam::Vec3| a.dot(b).clamp(-1.0, 1.0).acos().to_degrees();
             let matrix = match (row.drawn, row.model, b.model_rot) {
@@ -293,6 +301,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let asked = t.reaction.map_or("-".into(), |p| format!("{} {:.3}", p.kind, p.age));
                 layers += &format!(" | game L1 [{}] port [{r}] asked [{asked}] timer {:.3}", inst(i1), race.racers[0].glance.timer);
             }
+            // With SUBCLIPS set: the game's newest layer-2 instance's
+            // sub-clips (clip time weight, active ones) and the port's blend
+            // pair (first, second, first's weight).
+            if std::env::var_os("SUBCLIPS").is_some() && let Some(i) = row.inst2[0] {
+                let g: Vec<String> = i.clips.iter().filter(|c| c.4).map(|c| format!("{} {:.3} {:.2}", c.0, c.1, c.3)).collect();
+                let p = c.current.blend.map(|m| m.pair(&race.racers[0].anim.inputs));
+                println!("    sub-clips game [{}] port {:?} anim lean {:.3} game {:.3}", g.join(", "), p, race.racers[0].anim.inputs.anim, row.hidden.lean_anim.map_or(f32::NAN, |l| l[0]));
+            }
             if std::env::var_os("AIR_DEBUG").is_some() && let Some(g) = row.air {
                 let p: Vec<String> = race.racers[0].tricks.rotation.recorded().iter().map(|(_, v)| format!("{v:.3}")).collect();
                 let gs: Vec<String> = g.iter().map(|v| format!("{v:.3}")).collect();
@@ -310,16 +326,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             );
         }
         if let (Some(game), Some(lib)) = (row.inst2[0], race.anims.as_ref()) {
-            let c = &race.racers[0].anim.clips;
+            // After the step's end has chosen: an anim started in the
+            // post-step shows at the game's row, one the next state step
+            // starts a row early.
+            let (current, weight) = (race.racers[0].anim.clips.current, race.racers[0].anim.clips.weight);
             let e = layer2.entry(row.state).or_default();
             e.0 += 1;
-            if game.clips[0].0 as usize == c.current.clip {
+            if game.clips[0].0 as usize == current.clip {
                 // The port's time from its start, wrapped for a loop.
-                let length = ssx3_ride::anim::clip_length(&lib.bank(), c.current.clip);
-                let t = if c.current.looping && length > 0.0 { c.current.time.rem_euclid(length) } else { c.current.time };
+                let length = ssx3_ride::anim::clip_length(&lib.bank(), current.clip);
+                let t = if current.looping && length > 0.0 { current.time.rem_euclid(length) } else { current.time };
                 e.1 += 1;
                 e.2 += (t - game.clips[0].1).abs();
-                e.3 += (c.weight - game.fade[0]).abs();
+                e.3 += (weight - game.fade[0]).abs();
             }
         }
         if let Some(inst) = row.inst1 {

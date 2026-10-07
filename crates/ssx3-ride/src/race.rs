@@ -481,9 +481,11 @@ impl Race {
             b.attacking = if b.riding_state {
                 crate::rivals::attack(b, left, right)
             } else if b.falling && b.fall_wait < 2 && !b.grounded {
-                b.fall_attacks &= matches!(r.control, Control::Player) && (left || right);
-                let attacks = b.fall_attacks;
-                crate::rivals::attack(b, left && attacks, right && attacks)
+                // With the flag down its return is ignored.
+                let had = b.fall_attacks;
+                let (left, right) = if matches!(r.control, Control::Player) { (left, right) } else { (false, false) };
+                b.fall_attacks = had && (left || right);
+                crate::rivals::attack(b, left && had, right && had) && had
             } else {
                 b.fall_attacks |= b.falling && b.fall_wait == 2;
                 false

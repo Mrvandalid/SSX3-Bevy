@@ -938,10 +938,11 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
                 // Turning round after riding switch (anim 0x15, clip 63): the
                 // riding and crouching states hold it as it plays.
                 _ if b.turning.is_some() && b.grounded => c.drive(0xB_0015, 63, b.turning.unwrap_or(0.0), None, 0.23),
-                // Off the ground, until the fall state's own step the
-                // riding state's anim goes on (its hand-over plays none);
-                // a category-9 anim (a rail's way off) plays on through it.
-                _ if b.falling && b.fall_wait > 0 && !b.grounded && !takeoff_plays => {}
+                // Off the ground, through the riding state's hand-over its
+                // anim goes on (the hand-over plays none; `fall_wait` 1
+                // stands for the fall's first step); a category-9 anim (a
+                // rail's way off) plays on through it.
+                _ if b.falling && b.fall_wait > 1 && !b.grounded && !takeoff_plays => {}
                 // A punch or block playing, the fall's step stops short of
                 // its anim (`rider_attack` returned 1).
                 _ if b.falling && b.attacking && !b.grounded && !takeoff_plays => {}
