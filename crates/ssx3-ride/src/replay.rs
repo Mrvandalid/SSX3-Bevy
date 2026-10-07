@@ -41,13 +41,16 @@ pub struct Seen {
     pub hidden: Hidden,
 }
 
+/// A sub-clip of an instance: its clip (the key's high bits), time and
+/// length (s), weight, and whether it is active.
+pub type SubClip = (u32, f32, f32, f32, bool);
+
 /// An anim layer's instance as the trace holds it (`anim_track_instances`,
 /// traces from 13 on).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Instance {
-    /// Each sub-clip's clip (the key's high bits), time and length (s),
-    /// weight, and whether it is active.
-    pub clips: [(u32, f32, f32, f32, bool); 3],
+    /// Its three sub-clips.
+    pub clips: [SubClip; 3],
     /// The playback rate (`+0x90`).
     pub rate: f32,
     /// The fade (`anim_fade_step`): the weight, its goal, the seconds left.
@@ -379,7 +382,7 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
             layer2: int("anim2").ok().map(|a| a as u16),
             inst2: [0, 1].map(|i| {
                 let p = |n: &str| format!("layer2_{i}_{n}");
-                let clip = |s: usize| -> Result<(u32, f32, f32, f32, bool), Box<dyn Error>> {
+                let clip = |s: usize| -> Result<SubClip, Box<dyn Error>> {
                     Ok((int(&p(&format!("clip{s}_0")))? >> 8, num(&p(&format!("time{s}_0")))?, num(&p(&format!("time{s}_1")))?, num(&p(&format!("weight{s}_0")))?, int(&p(&format!("active{s}_0")))? != 0))
                 };
                 (|| -> Result<Instance, Box<dyn Error>> {
