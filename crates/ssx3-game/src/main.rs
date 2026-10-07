@@ -171,7 +171,8 @@ fn main() -> AppExit {
             return AppExit::from_code(2);
         }
     };
-    App::new()
+    let mut app = App::new();
+    app
         .add_plugins(
             DefaultPlugins
                 .set(WindowPlugin {
@@ -183,6 +184,10 @@ fn main() -> AppExit {
         )
         .insert_resource(ClearColor(Color::srgb(0.55, 0.7, 0.9)))
         .insert_resource(args)
-        .add_plugins((gs::GsPlugin, world::WorldPlugin, flycam::FlyCamPlugin, ride::RidePlugin, hud::HudPlugin, anim_viewer::AnimViewerPlugin, audio::SoundPlugin, trace_view::TraceViewPlugin))
-        .run()
+        .add_plugins((gs::GsPlugin, world::WorldPlugin, flycam::FlyCamPlugin, ride::RidePlugin, hud::HudPlugin, anim_viewer::AnimViewerPlugin, audio::SoundPlugin, trace_view::TraceViewPlugin));
+    // With `SSX3_FPS` set, the frame time logged each second.
+    if std::env::var_os("SSX3_FPS").is_some() {
+        app.add_plugins((bevy::diagnostic::FrameTimeDiagnosticsPlugin::default(), bevy::diagnostic::LogDiagnosticsPlugin::default()));
+    }
+    app.run()
 }
