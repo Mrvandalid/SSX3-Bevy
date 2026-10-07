@@ -1469,10 +1469,10 @@ impl Tricks {
                 g.stance = 3;
                 g.yaw = 0.0;
             }
-            self.uber_grind = Some(UberGrind { which, phase: 0, anim: 0xD5 + 8 * which as u16 + slot, anim_time: 0.0, from, held: 0.0 });
+            // Its start anim, stepped by this tick's anim update.
+            self.uber_grind = Some(UberGrind { which, phase: 0, anim: 0xD5 + 8 * which as u16 + slot, anim_time: dt, from, held: 0.0 });
             return None;
         };
-        u.anim_time = crate::fpu::add(u.anim_time, dt);
         u.held = crate::fpu::add(u.held, dt);
         if let Some(g) = board.rail.as_mut() {
             g.yaw = 0.0;
@@ -1532,6 +1532,9 @@ impl Tricks {
             }
             return Some(Landing::Clean(points, name));
         }
+        // The anim update after the state step: the anim's time (one the
+        // step started stepped at once), whose end the next step reads.
+        u.anim_time = crate::fpu::add(u.anim_time, dt);
         self.uber_grind = Some(u);
         None
     }

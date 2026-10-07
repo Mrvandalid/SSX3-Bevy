@@ -671,7 +671,7 @@ fn clip_pose(bank: &afl::Bank, rider: &Rider, clip: usize, frame: f32, mirror: b
 fn playing_pose(bank: &afl::Bank, rider: &Rider, p: &Playing, lean: &Lean) -> Option<Pose> {
     let snap = |w: f32| if w < 0.03 { 0.0 } else if w >= 0.97 { 1.0 } else { w };
     let Some(blend) = p.blend else {
-        let a = clip_pose(bank, rider, p.clip, frame_at(bank, p.clip, p.time, p.looping)?, lean.mirror);
+        let a = clip_pose(bank, rider, p.clip, frame_at(bank, p.clip, p.time, p.looping)?, p.mirror);
         // A driven pair (update kind 11): the weights snapped and renormalised as the blender does.
         return match p.second {
             Some((clip, time, w)) => {
@@ -679,7 +679,7 @@ fn playing_pose(bank: &afl::Bank, rider: &Rider, p: &Playing, lean: &Lean) -> Op
                 if w1 == 0.0 {
                     return a;
                 }
-                let b = clip_pose(bank, rider, clip, frame_at(bank, clip, time, true)?, lean.mirror)?;
+                let b = clip_pose(bank, rider, clip, frame_at(bank, clip, time, true)?, p.mirror)?;
                 match a {
                     Some(a) if w0 > 0.0 => Some(a.blend(&b, w1 / (w0 + w1))),
                     _ => Some(b),
@@ -691,11 +691,11 @@ fn playing_pose(bank: &afl::Bank, rider: &Rider, p: &Playing, lean: &Lean) -> Op
     let (first, second, w) = blend.pair(lean);
     let (w0, w1) = (snap(w), snap(1.0 - w));
     let phase = (p.time / clip_length(bank, first)).rem_euclid(1.0);
-    let a = clip_pose(bank, rider, first, phase * clip_length(bank, first) * afl::FPS, lean.mirror)?;
+    let a = clip_pose(bank, rider, first, phase * clip_length(bank, first) * afl::FPS, p.mirror)?;
     if w1 == 0.0 {
         return Some(a);
     }
-    let b = clip_pose(bank, rider, second, phase * clip_length(bank, second) * afl::FPS, lean.mirror)?;
+    let b = clip_pose(bank, rider, second, phase * clip_length(bank, second) * afl::FPS, p.mirror)?;
     Some(a.blend(&b, w1 / (w0 + w1)))
 }
 

@@ -271,11 +271,14 @@ pub struct Clips {
     /// A reaction (`crate::reaction`) or glance (`crate::glance`) playing
     /// on layer 1.
     pub reaction: Option<Reaction>,
+    /// The controller's mirror flag, which a motion started takes
+    /// ([`Playing::mirror`]).
+    pub mirror: bool,
 }
 
 impl Default for Clips {
     fn default() -> Self {
-        Clips { current: Playing::default(), weight: 1.0, fade_in: 0.0, fading: Vec::new(), reaction: None }
+        Clips { current: Playing::default(), weight: 1.0, fade_in: 0.0, fading: Vec::new(), reaction: None, mirror: false }
     }
 }
 
@@ -417,14 +420,18 @@ pub struct Playing {
     /// A second clip blended under it at its own time and weight (the
     /// game's update kind 11), when driven.
     pub second: Option<(usize, f32, f32)>,
+    /// Played mirrored: the controller's flag when it started (`+0x18`,
+    /// the stance flag; `anim_start_clip` copies it into the instance,
+    /// `+0x80`), kept as it plays and fades.
+    pub mirror: bool,
 }
 
 impl Clips {
     /// Starts `motion`, crossfading over `fade_time` seconds; nothing if it's already playing.
     pub fn start(&mut self, motion: Motion, fade_time: f32) {
         let next = match motion {
-            Motion::Clip { clip, looping } => Playing { clip, time: 0.0, looping, blend: None, driven: None, second: None },
-            m => Playing { clip: m.centre(), time: 0.0, looping: true, blend: Some(m), driven: None, second: None },
+            Motion::Clip { clip, looping } => Playing { clip, time: 0.0, looping, blend: None, driven: None, second: None, mirror: self.mirror },
+            m => Playing { clip: m.centre(), time: 0.0, looping: true, blend: Some(m), driven: None, second: None, mirror: self.mirror },
         };
         let same = match next.blend {
             Some(_) => self.current.blend == next.blend,
@@ -440,6 +447,7 @@ impl Clips {
     /// `blend` seconds while what's there fades out; at once (the layer
     /// cleared) with no blend.
     pub fn switch(&mut self, next: Playing, blend: f32) {
+        let next = Playing { mirror: self.mirror, ..next };
         if blend <= 0.0 {
             self.fading.clear();
             (self.current, self.weight, self.fade_in) = (next, 1.0, 0.0);
@@ -453,7 +461,7 @@ impl Clips {
         // same anim, clip and placement; the oldest found) comes back in
         // the new one's place: its times and its weight, faded in over the
         // blend × what it lacks; the old instance goes.
-        let same = |p: &Playing| p.driven == next.driven && match (p.blend, next.blend) {
+        let same = |p: &Playing| p.driven == next.driven && p.mirror == next.mirror && match (p.blend, next.blend) {
             (Some(a), Some(b)) => a == b,
             (None, None) => p.clip == next.clip,
             _ => false,
@@ -499,7 +507,7 @@ impl Clips {
     /// `crate::trick`), crossfading over `fade_time` when `key` (the
     /// anim) changes.
     pub fn drive(&mut self, key: u32, clip: usize, time: f32, second: Option<(usize, f32, f32)>, fade_time: f32) {
-        let next = Playing { clip, time, looping: false, blend: None, driven: Some(key), second };
+        let next = Playing { clip, time, looping: false, blend: None, driven: Some(key), second, mirror: self.current.mirror };
         if self.current.driven != Some(key) {
             self.switch(next, fade_time);
         } else {
@@ -613,9 +621,8 @@ impl Anim {
     /// root bone, its local place is its model place.
     pub fn board_root(&self, lib: &Library) -> Vec3 {
         let bank = lib.bank();
-        let mirror = self.inputs.mirror;
-        let at = |clip: usize, frame: f32| lib.board_at(&bank, clip, frame, mirror);
         let playing = |p: &Playing| -> Vec3 {
+            let at = |clip: usize, frame: f32| lib.board_at(&bank, clip, frame, p.mirror);
             let Some(blend) = p.blend else {
                 let Some(f) = frame_at(&bank, p.clip, p.time, p.looping) else { return lib.rest };
                 let a = at(p.clip, f);
@@ -644,6 +651,7 @@ impl Anim {
         let c = &self.clips;
         let layer = c.layer().filter(|(w, _)| *w > 0.0).map(|(w, p)| (w, playing(p)));
         let mut t = average(layer, Vec3::lerp).unwrap_or_else(|| playing(&c.current));
+        let at = |clip: usize, frame: f32| lib.board_at(&bank, clip, frame, self.inputs.mirror);
         if let Some((clip, time, w)) = self.inputs.overlay
             && let Some(f) = frame_at(&bank, clip, time, true)
         {
@@ -820,6 +828,8 @@ pub fn choose_in_state_step(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clo
 
 fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: bool) {
     let Anim { clips: c, inputs, body, body_target } = anim;
+    // What a motion started now plays mirrored by (the controller's flag).
+    c.mirror = b.stance();
     {
         let state = RideState {
             air: !b.grounded && !b.crouch_air,

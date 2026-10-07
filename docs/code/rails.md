@@ -90,7 +90,7 @@ In the port the rail spins (`Tricks::rail_spin`, in the state step before the bo
 | `0x13BFA8` | `rail_post_step` | read | Mode 4's post-step. |
 | `0x10AED8` | `ai_grind` | read | The AI's controls on a rail. |
 | `0x136508` | `state_uber_grind` | read | State 0xC. |
-| `0x136268` | `state_uber_grind_enter` | read | Its entry. |
+| `0x136268` | `state_uber_grind_enter` | read | By the grind stance `+0x328`: 4, the controller's root offset 0 and rotation a turn about Z (gp−0x72E8), its start anim; 3, its start anim alone; 2, the stance flag `+0x320` and the controller's mirror `+0x18` 0, the root a turn (gp−0x72E4); 1 or 0, the root a turn (gp−0x72E0); only the controller's root (new instances), not the playing ones. Then `trick_uber_grind_start`, the meter, stance 3, layers 1 and 0 stopped. |
 | `0x119938` | `trick_uber_grind_start` | read | The piece's start. |
 | `0x119958` | `trick_uber_grind_end` | read | The piece's end. |
 | `0x1042E0`, `0x103BE0` | `anim_kind_pose`, `anim_kind_signed_scrub` | read | Update kind 10: one of two clips by a value's sign, scrubbed by its size. |

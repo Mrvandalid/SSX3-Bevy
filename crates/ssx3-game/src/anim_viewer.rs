@@ -160,6 +160,13 @@ fn viewer_input(
         v.speed = (v.speed * 2.0).min(4.0);
     }
     for (mut c, mut lean) in &mut riders {
+        // The viewer's mirror takes what plays at once (a viewer's aid: in
+        // the game a motion keeps the flag it started with).
+        c.mirror = v.mirror;
+        c.current.mirror = v.mirror;
+        for f in &mut c.fading {
+            f.playing.mirror = v.mirror;
+        }
         match v.mode {
             Mode::Clip => {
                 let step = [(KeyCode::ArrowRight, 1), (KeyCode::ArrowLeft, -1), (KeyCode::ArrowUp, 10), (KeyCode::ArrowDown, -10)]
@@ -169,7 +176,7 @@ fn viewer_input(
                     .sum::<isize>();
                 if step != 0 || keys.just_pressed(KeyCode::Home) {
                     let clip = (c.current.clip as isize + step).rem_euclid(count) as usize;
-                    *c = Clips { anim: ssx3_ride::anim::Clips { current: Playing { clip, looping: true, ..Playing::default() }, ..Default::default() }, external: false };
+                    *c = Clips { anim: ssx3_ride::anim::Clips { current: Playing { clip, looping: true, mirror: v.mirror, ..Playing::default() }, mirror: v.mirror, ..Default::default() }, external: false };
                 }
                 // Frame steps while paused (Space pauses: `speed` 0 keeps the time).
                 let frame = 1.0 / ssx3_formats::rider::afl::FPS;

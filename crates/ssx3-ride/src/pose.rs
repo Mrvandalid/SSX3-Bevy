@@ -306,12 +306,13 @@ impl Skeleton {
         Some(Pose { hips: Vec3::new(v[0], v[1], v[2]) * rule(0).scale, rotations, board })
     }
 
-    /// What `p` shows now. A lean blend samples sub-clip 0 at its time and
-    /// sub-clip 1 at the same phase of its own length, and weighs them as
-    /// the blender does ([`snap`]); a driven pair the same.
+    /// What `p` shows now, mirrored as it started. A lean blend samples
+    /// sub-clip 0 at its time and sub-clip 1 at the same phase of its own
+    /// length, and weighs them as the blender does ([`snap`]); a driven
+    /// pair the same.
     pub fn playing_pose(&self, bank: &afl::Bank, p: &Playing, inputs: &Inputs) -> Option<Pose> {
         let Some(blend) = p.blend else {
-            let a = self.clip_pose(bank, p.clip, frame_at(bank, p.clip, p.time, p.looping)?, inputs.mirror);
+            let a = self.clip_pose(bank, p.clip, frame_at(bank, p.clip, p.time, p.looping)?, p.mirror);
             // A driven pair (update kind 11): the weights snapped and renormalised as the blender does.
             return match p.second {
                 Some((clip, time, w)) => {
@@ -319,7 +320,7 @@ impl Skeleton {
                     if w1 == 0.0 {
                         return a;
                     }
-                    let b = self.clip_pose(bank, clip, frame_at(bank, clip, time, true)?, inputs.mirror)?;
+                    let b = self.clip_pose(bank, clip, frame_at(bank, clip, time, true)?, p.mirror)?;
                     match a {
                         Some(a) if w0 > 0.0 => Some(a.blend(&b, w1 / (w0 + w1))),
                         _ => Some(b),
@@ -331,11 +332,11 @@ impl Skeleton {
         let (first, second, w) = blend.pair(inputs);
         let (w0, w1) = (snap(w), snap(1.0 - w));
         let phase = (p.time / clip_length(bank, first)).rem_euclid(1.0);
-        let a = self.clip_pose(bank, first, phase * clip_length(bank, first) * afl::FPS, inputs.mirror)?;
+        let a = self.clip_pose(bank, first, phase * clip_length(bank, first) * afl::FPS, p.mirror)?;
         if w1 == 0.0 {
             return Some(a);
         }
-        let b = self.clip_pose(bank, second, phase * clip_length(bank, second) * afl::FPS, inputs.mirror)?;
+        let b = self.clip_pose(bank, second, phase * clip_length(bank, second) * afl::FPS, p.mirror)?;
         Some(a.blend(&b, w1 / (w0 + w1)))
     }
 
