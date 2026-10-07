@@ -823,6 +823,13 @@ impl Replay {
         if self.resync && let Some(t) = row.glance {
             race.racers[0].glance.timer = t;
         }
+        // The other riders' glance timers too, when the trace has them:
+        // whether a glance draws this tick hangs on them.
+        for (k, o) in row.others.iter().take(self.others).enumerate() {
+            if self.resync && let Some(t) = o.glance {
+                race.racers[k + 1].glance.timer = t;
+            }
+        }
         // The random state: how many draws each made since the last row;
         // resyncing, the port takes the game's.
         if race.rand.x != row.rand {

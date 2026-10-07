@@ -494,6 +494,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let (d, anim) = (b.pos - o.seen.pos, b.crash.map(|c| c.anim));
                 let drawn = ssx3_ride::crash::Axes::drawn(b.rail_model_heading(), b.up, b.drawn[0], b.drawn[1], b.drawn_share).up;
                 println!("    other {}: drawn up {drawn:.3} ({:.2}, {:.2}, share {:.2}) heading {:.3} game fwd {:.3}", k + 1, b.drawn[0], b.drawn[1], b.drawn_share, b.heading, o.seen.fwd);
+                println!("    other {}: riding {} glance timer port {:.4} game {:?} layer 1 {:?} crouch_air {} press {}", k + 1, b.riding_state, racer_glance(&race.racers[k + 1]), o.glance, race.racers[k + 1].anim.clips.reaction.as_ref().map(|r| r.clip), b.crouch_air, b.press);
                 println!("    other {}: {} game state {} mode {} | port {port} mode {mode} anim {anim:?} up {:.3} | off {dp:.1} cm ({:.1}, {:.1}, {:.1}), {dv:.1} cm/s{}", k + 1, row.tick, o.seen.state, o.seen.mode, b.up, d.x, d.y, d.z, if p.resynced { "; resynced" } else { "" });
             }
             // Its AI's own fields and its glance timer against the game's.
@@ -620,4 +621,9 @@ fn chop_rounding() {
         csr |= 0x6000;
         std::arch::asm!("ldmxcsr [{}]", in(reg) &csr);
     }
+}
+
+/// A racer's glance timer (`Rider+0x35C`).
+fn racer_glance(r: &ssx3_ride::race::Racer) -> f32 {
+    r.glance.timer
 }
