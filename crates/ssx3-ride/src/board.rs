@@ -437,6 +437,10 @@ pub struct Board {
     /// (`0x132770`'s wait): the grind stance (`+0x328`), and the rail spin's
     /// anim and time if one plays on (`Tricks` steps it and takes the exit).
     pub rail_off: Option<(u8, Option<(u16, f32)>)>,
+    /// The grind stance kept off the rail (`Rider+0x328`), until the
+    /// takeoff, the rail's way off or the touchdown clears it: the crouch's
+    /// and the takeoff's anims take their column by it ([`Board::grind_stance`]).
+    pub grind_kept: u8,
     /// A stall on a spot (state 0xB, [`crate::stall`]).
     pub stall: Option<crate::stall::Stall>,
     /// A grab's anim plays (categories 0x12–0x14; set by `Tricks`): no
@@ -878,6 +882,7 @@ impl Board {
             air_spinning: false,
             from_arc: false,
             rail_off: None,
+            grind_kept: 0,
             grabbing: false,
             line_dir: None,
             bone: None,
@@ -1211,7 +1216,7 @@ impl Board {
     /// 41 ticks, placed on its path half way ([`Events::placing`]).
     pub fn reset_to_path(&mut self, kind: u8) {
         self.leave_rail();
-        self.rail_off = None;
+        (self.rail_off, self.grind_kept) = (None, 0);
         (self.crash, self.stall, self.gate, self.fight, self.wobble) = (None, None, None, None, None);
         (self.boost, self.charge, self.falling, self.crouch_air, self.fall_wait) = (0.0, 0.0, false, false, 0);
         (self.speed_boost, self.trick_boost) = (0.0, 0.0);
@@ -1305,7 +1310,7 @@ impl Board {
     /// lean, crouch, brake, boost and ground spin let go.
     pub fn start_crash(&mut self, anim: u16) {
         self.leave_rail();
-        self.rail_off = None;
+        (self.rail_off, self.grind_kept) = (None, 0);
         (self.fight, self.wobble) = (None, None);
         self.crash = Some(Crash::new(anim));
         self.lean = Lean::default();
@@ -2658,6 +2663,11 @@ impl Board {
     /// 3 and 4) the frame faces along the rail and the model's root is
     /// turned back a quarter, +90° or −90° about the up (`rail_face`), so
     /// the board stays across; otherwise the board's.
+    /// The grind stance (`Rider+0x328`): the rail's, else as kept off it.
+    pub fn grind_stance(&self) -> u8 {
+        self.rail.map_or(self.grind_kept, |g| g.stance)
+    }
+
     pub fn rail_model_heading(&self) -> Vec3 {
         let turn = match self.rail.map(|g| g.stance) {
             Some(3) => FRAC_PI_2,
@@ -2919,12 +2929,18 @@ impl Board {
             self.balance.aim(0.0, 1.0 / 30.0);
             self.rider_ollie(-1.0);
             self.leave_rail();
-            // The grind state's next step takes the rider off the rail
-            // (`Tricks::state_input`).
-            self.rail_off = Some((g.stance, None));
             // Mode 1's entry (`air_enter`) starts the landing's search.
             self.predict();
-            ev.launched = true;
+            if input.jump {
+                // Crouching on it (state 2), the crouch goes on in the air.
+                self.crouch_air = true;
+                ev.crouching = true;
+            } else {
+                // The grind state's next step takes the rider off the rail
+                // (`Tricks::state_input`).
+                self.rail_off = Some((g.stance, None));
+                ev.launched = true;
+            }
             return ev;
         }
         // The grind anim's blend follows the offset × 1.2 (to 0 during the
@@ -2982,7 +2998,8 @@ impl Board {
 
     /// Drops off the rail being ground, into the air.
     pub fn leave_rail(&mut self) {
-        if self.rail.take().is_some() {
+        if let Some(g) = self.rail.take() {
+            self.grind_kept = g.stance;
             self.grounded = false;
             self.charge = 0.0;
             // Mode 4's leave (`rail_leave`, `0x13C5A0`): the reach starts

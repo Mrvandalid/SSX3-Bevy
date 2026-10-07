@@ -780,7 +780,7 @@ pub fn choose(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32) {
         // In the air the trick keeps the top layer's anim: a grab's
         // (`grab_state`), else the air state's (`state_air_input`). Crouching
         // with a prewind, the crouch's clip leans its way (`0x12EE30`).
-        let crouch = crate::air::crouch_clip(tricks.prewind.0, b.stance());
+        let crouch = crate::air::crouch_clip(tricks.prewind.0, b.stance(), b.grind_stance());
         // A board press (`crate::press`): its anim on the top layer.
         let press = tricks.press.map(|p| p.clip());
         let takeoff_plays = tricks.air_anim.is_some_and(|a| a.category() == 9);
@@ -824,6 +824,12 @@ pub fn choose(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32) {
                     };
                     c.drive(0x7_0000 | clip as u32, clip, t, None, 0.23);
                 }
+                // Crouching on a rail (state 2): the crouch's anim, its
+                // column the grind stance (`rider_anim_by_prewind`).
+                (_, _, None, Some(_), None, None) if b.charge > 0.0 => match crouch.1 {
+                    Some(t) => c.drive(0x2_0000 | crouch.0 as u32, crouch.0, t, None, 0.23),
+                    None => c.start(Motion::Clip { clip: crouch.0, looping: true }, 0.23),
+                },
                 (_, _, None, Some(g), None, None) => {
                     let (catch, grind) = match g.stance {
                         3 => (159, [215, 213, 214]),
@@ -881,6 +887,9 @@ pub fn choose(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32) {
                     c.drive(u32::from(play.id), clip, time, second, play.blend());
                 }
                 _ if state.charging && crouch.1.is_some() => c.drive(0x2_0000 | crouch.0 as u32, crouch.0, crouch.1.unwrap_or(0.0), None, 0.23),
+                // Crouching in the air off a rail across it: its looping
+                // crouch (0x107, 0x102).
+                _ if state.charging && crouch.0 != 73 => c.start(Motion::Clip { clip: crouch.0, looping: true }, 0.23),
                 _ => {
                     let (motion, fade) = pick_motion(state, &c.current);
                     c.start(motion, fade);

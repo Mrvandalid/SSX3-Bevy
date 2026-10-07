@@ -611,8 +611,7 @@ fn air_clip(id: u16) -> Option<AirClip> {
         0x1B => one(332, 16, 0, 9, 0.23),
         0x23 => one(341, 19, 0, 9, 0.23),
         0x10D..=0x114 => one(97 + i(0x10D), [23, 19, 13, 18, 15, 15, 15, 15][i(0x10D)], 0, 9, 0.1),
-        0x115 => one(105, 15, 0, 9, 0.1),
-        0x11A => one(110, 15, 0, 9, 0.1),
+        0x115..=0x11E => one(105 + i(0x115), [15, 16, 16, 15, 17, 15, 16, 16, 17, 17][i(0x115)], 0, 9, 0.1),
         0x11F => AirClip { clip: 115, frames: 91, kind: 12, category: 2, blend: 0.23, second: (116, 56) },
         0x120 => one(117, 10, 0, 2, 0.23),
         0x121..=0x124 => one(118 + i(0x121), [72, 72, 24, 18][i(0x121)], 2, 2, 0.23),
@@ -662,6 +661,11 @@ fn follow_up(id: u16) -> Option<u16> {
     match id {
         0x10C | 0x115 | 0x11A | 0x120 | 0x132..=0x139 | 0x1B | 0x23 => Some(anim::IDLE),
         0x10D..=0x114 => Some(0x121 + (id - 0x10D)),
+        // The rail's takeoffs (`anim_end_spin_loop`, `0x104A60`).
+        0x116 | 0x11B => Some(0x121),
+        0x117 | 0x11C => Some(0x122),
+        0x11D => Some(0x123),
+        0x118 | 0x119 | 0x11E => Some(0x124),
         _ => None,
     }
 }
@@ -778,23 +782,50 @@ pub fn rail_off_anim(stance: u8) -> Option<u16> {
 }
 
 /// The takeoff anim by the prewind (`0x12EE30` with the table at
-/// `0x43D440`, in the riding mode): 0x10C with none, else the spin start
-/// of its direction. With a prewind the air state's entry plays it at
-/// (1 + 0.5·stat) × the faster rate / 7.
-pub fn takeoff_anim(prewind: [f32; 2], switch: bool) -> u16 {
-    [anim::TAKEOFF, 0x10E, 0x114, 0x10F, 0x113, 0x112, 0x110, 0x111, 0x10D][prewind_group(prewind, switch)]
+/// `0x43D440`), its column the grind stance (`Rider+0x328`: 0 off a rail,
+/// 1 and 2 a 50/50, 3 and 4 across): 0x10C with none, else the spin start
+/// of its direction; across a rail 0x11A or 0x115 with none, else the
+/// rail's own starts (0x116–0x11E). With a prewind the air state's entry
+/// plays it at (1 + 0.5·stat) × the faster rate / 7.
+pub fn takeoff_anim(prewind: [f32; 2], switch: bool, grind: u8) -> u16 {
+    const TAKEOFFS: [[u16; 5]; 9] = [
+        [0x10C, 0x10C, 0x10C, 0x11A, 0x115],
+        [0x10E, 0x10E, 0x10E, 0x11C, 0x117],
+        [0x114, 0x114, 0x114, 0x11C, 0x117],
+        [0x10F, 0x10F, 0x10F, 0x11D, 0x119],
+        [0x113, 0x113, 0x113, 0x11B, 0x116],
+        [0x112, 0x112, 0x112, 0x11C, 0x117],
+        [0x110, 0x110, 0x110, 0x11E, 0x118],
+        [0x111, 0x111, 0x111, 0x11B, 0x116],
+        [0x10D, 0x10D, 0x10D, 0x11B, 0x116],
+    ];
+    TAKEOFFS[prewind_group(prewind, switch)][usize::from(grind.min(4))]
 }
 
 /// The crouch's clip by the prewind (`0x12EE30` with `0x43D388`): with
 /// none, anim 0xF5 (clip 73, looping); else one of eight by its direction
 /// (anims 0xF6–0xFD), at the prewind's size × its length (update kind 7,
 /// `0x104358`): the clip and that time.
-pub fn crouch_clip(prewind: [f32; 2], switch: bool) -> (usize, Option<f32>) {
-    const CLIPS: [(usize, u16); 9] = [(73, 41), (75, 10), (81, 11), (76, 11), (80, 12), (79, 11), (77, 12), (78, 11), (74, 11)];
+pub fn crouch_clip(prewind: [f32; 2], switch: bool, grind: u8) -> (usize, Option<f32>) {
+    // The table at `0x43D388`, its column the grind stance as the
+    // takeoff's: anims 0xF5–0x10B are clips 73–95; with no prewind they
+    // loop (0xF5, on a rail across 0x107 and 0x102).
+    const CROUCHES: [[u16; 5]; 9] = [
+        [0xF5, 0xF5, 0xF5, 0x107, 0x102],
+        [0xF7, 0xFF, 0xFF, 0x109, 0x104],
+        [0xFD, 0xFD, 0xFD, 0x109, 0x104],
+        [0xF8, 0x100, 0x100, 0x10A, 0x106],
+        [0xFC, 0xFC, 0xFC, 0x108, 0x103],
+        [0xFB, 0xFB, 0xFB, 0x109, 0x104],
+        [0xF9, 0x101, 0x101, 0x10B, 0x105],
+        [0xFA, 0xFA, 0xFA, 0x108, 0x103],
+        [0xF6, 0xFE, 0xFE, 0x108, 0x103],
+    ];
+    const FRAMES: [u16; 23] = [41, 11, 10, 11, 12, 11, 11, 12, 11, 10, 10, 10, 11, 31, 9, 9, 9, 9, 30, 10, 10, 10, 10];
     let group = prewind_group(prewind, switch);
-    let (clip, frames) = CLIPS[group];
+    let k = usize::from(CROUCHES[group][usize::from(grind.min(4))] - 0xF5);
     let size = prewind[0].abs().max(prewind[1].abs());
-    (clip, (group > 0).then(|| size * f32::from(frames - 1) / 30.0))
+    (73 + k, (group > 0).then(|| size * f32::from(FRAMES[k] - 1) / 30.0))
 }
 
 /// The prewind (`Rider+0x2A4`, `+0x2B0`): while crouching, the D-pad's
@@ -980,14 +1011,20 @@ mod tests {
 
     #[test]
     fn the_prewind_picks_the_crouch_and_takeoff() {
-        assert_eq!(takeoff_anim([0.0; 2], false), anim::TAKEOFF);
-        assert_eq!(takeoff_anim([1.0, 0.0], false), 0x10D);
+        assert_eq!(takeoff_anim([0.0; 2], false, 0), anim::TAKEOFF);
+        assert_eq!(takeoff_anim([1.0, 0.0], false, 0), 0x10D);
         // Down, a back flip: the same start as one begun in the air.
-        assert_eq!(takeoff_anim([0.0, -1.0], false), 0x10F);
-        assert_eq!(crouch_clip([0.0; 2], false), (73, None));
-        let (clip, at) = crouch_clip([0.5, 0.0], false);
+        assert_eq!(takeoff_anim([0.0, -1.0], false, 0), 0x10F);
+        // Across a rail, the rail's own.
+        assert_eq!(takeoff_anim([0.0; 2], false, 3), 0x11A);
+        assert_eq!(takeoff_anim([1.0, 0.0], false, 4), 0x116);
+        assert_eq!(crouch_clip([0.0; 2], false, 0), (73, None));
+        assert_eq!(crouch_clip([0.0; 2], false, 4), (86, None));
+        let (clip, at) = crouch_clip([0.5, 0.0], false, 0);
         assert_eq!(clip, 74);
         assert!((at.unwrap() - 0.5 * 10.0 / 30.0).abs() < 1e-6);
+        // On a 50/50, a straight prewind has its own (0xFE, clip 82).
+        assert_eq!(crouch_clip([0.5, 0.0], false, 1).0, 82);
     }
 
     #[test]

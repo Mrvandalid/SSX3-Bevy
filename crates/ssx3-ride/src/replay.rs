@@ -72,6 +72,8 @@ pub struct Hidden {
     /// The trick level (`+0x2F4`) and its timer (`+0x2F0`), the tricks'.
     pub level: Option<u8>,
     pub level_timer: Option<f32>,
+    /// The grind stance (`+0x328`), which a rail's crouch and takeoff read.
+    pub grind: Option<u8>,
 }
 
 impl Hidden {
@@ -113,6 +115,9 @@ impl Hidden {
         }
         if let Some(t) = self.touched {
             b.touched = t;
+        }
+        if let Some(g) = self.grind {
+            b.grind_kept = g;
         }
     }
 }
@@ -323,6 +328,7 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
                 touched: one("touched").map(|t| t as i32),
                 level: one("level").map(|l| l as u8),
                 level_timer: one("level_timer"),
+                grind: one("grind").map(|g| g as u8),
             }
         };
         let mut samples = [[0.0; pad::VALUES]; 3];

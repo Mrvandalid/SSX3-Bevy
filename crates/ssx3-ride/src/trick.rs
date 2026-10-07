@@ -824,7 +824,9 @@ impl Tricks {
             // rotation's pace (`state_air_enter`); out of a press, its own
             // (`press_ollie`).
             let rate = if prewind == [0.0; 2] { 1.0 } else { (1.0 + 0.50025916 * STAT) * self.rotation.rate[0].max(self.rotation.rate[1]) / 7.0 };
-            let id = self.press.map_or_else(|| air::takeoff_anim(prewind, board.stance()), |p| p.anim);
+            let id = self.press.map_or_else(|| air::takeoff_anim(prewind, board.stance(), board.grind_stance()), |p| p.anim);
+            // The grind stance has had its say.
+            board.grind_kept = 0;
             self.air_anim = Some(AirPlay::new(id, rate));
         }
         // The air state steps from the tick after the takeoff, and before
@@ -931,6 +933,11 @@ impl Tricks {
             if self.combo_timer <= 0.0 {
                 landing = self.combo_end();
             }
+        }
+        // On the snow the grind stance is gone (the touchdown's
+        // `rail_off_stance`).
+        if board.grounded && board.rail.is_none() {
+            board.grind_kept = 0;
         }
         if board.grounded {
             // The air state's exit fades layer 1 out over 0.33 s.
@@ -1479,9 +1486,10 @@ impl Tricks {
             if board.rail.is_none() && !board.grounded {
                 self.rotation = Rotation::takeoff([0.0; 2]);
                 // `rail_off_stance`'s anim by the grind stance.
-                if let Some(id) = board.rail_off.take().and_then(|(stance, _)| air::rail_off_anim(stance)) {
+                if let Some(id) = air::rail_off_anim(board.grind_stance()) {
                     self.air_anim = Some(AirPlay::new(id, 1.0));
                 }
+                (board.rail_off, board.grind_kept) = (None, 0);
             }
             return Some(Landing::Clean(points, name));
         }
@@ -1518,7 +1526,7 @@ impl Tricks {
             if board.grounded || board.rail.is_some() || !free || self.press.is_some() {
                 board.rail_off = None;
             } else if !spin.is_some_and(|(anim, t)| t < f32::from(RAIL_SPIN_FRAMES[usize::from(anim - 0x31)].1) / 30.0) {
-                board.rail_off = None;
+                (board.rail_off, board.grind_kept) = (None, 0);
                 if let Some(id) = air::rail_off_anim(stance) {
                     self.air_anim = Some(AirPlay::new(id, 1.0));
                 }
@@ -1527,6 +1535,12 @@ impl Tricks {
                 } else {
                     self.air_entered = true;
                 }
+            } else if input.jump && !board.jump_held {
+                // Waiting on the spin, the grind state goes on to its jump
+                // (`rider_rail_jump`): pressed, the crouch, in the air, the
+                // grind stance kept for its anims.
+                board.rail_off = None;
+                board.crouch_air = true;
             }
         }
         // Off the snow mid-pivot (`press_air`, phase 2): the pivot settles,
