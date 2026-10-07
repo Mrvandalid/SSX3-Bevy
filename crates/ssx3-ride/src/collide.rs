@@ -136,6 +136,17 @@ struct Tree {
     /// A model's own part as the rider's contact meets it: its box in the
     /// object's space (`ridertree_box`), in place of a tree.
     boxed: Option<(Vec3, Vec3)>,
+    /// The box's bounding sphere in the world, where it's placed now.
+    reach: (Vec3, f32),
+}
+
+impl Tree {
+    fn place(&mut self, matrix: Mat4) {
+        self.placed.matrix = matrix;
+        if let Some((lo, hi)) = self.boxed {
+            self.reach = (matrix.transform_point3((lo + hi) * 0.5), (hi - lo).length() * 0.5 * matrix.x_axis.truncate().length());
+        }
+    }
 }
 
 /// Where a hull triangle came from.
@@ -190,7 +201,7 @@ impl Builder {
     /// Adds a sphere tree for an instance part, placed by `matrix` (its
     /// object's space to world).
     pub fn add_tree(&mut self, source: Source, tree: Arc<ssx3_formats::world::collision::SphereTree>, matrix: Mat4, flags: u8) {
-        self.trees.push(Tree { source, placed: Placed { tree, matrix }, rest: matrix, flags: flags | HULL, boxed: None });
+        self.trees.push(Tree { source, placed: Placed { tree, matrix }, rest: matrix, flags: flags | HULL, boxed: None, reach: (Vec3::ZERO, 0.0) });
     }
 
     /// Adds a model object's box (min, max in its space) for an instance's
@@ -199,7 +210,9 @@ impl Builder {
     /// the query's own test, the rider tree's `ridertree_box`).
     pub fn add_box(&mut self, source: Source, lo: Vec3, hi: Vec3, matrix: Mat4, flags: u8) {
         let placed = Placed { tree: Arc::new(ssx3_formats::world::collision::SphereTree::default()), matrix };
-        self.trees.push(Tree { source, placed, rest: matrix, flags: flags | HULL, boxed: Some((lo, hi)) });
+        let mut t = Tree { source, placed, rest: matrix, flags: flags | HULL, boxed: Some((lo, hi)), reach: (Vec3::ZERO, 0.0) };
+        t.place(matrix);
+        self.trees.push(t);
     }
 
     /// Bins the triangles on a grid of `cell`-sized squares (cm) in the XY plane.
@@ -261,10 +274,17 @@ impl Builder {
             bounds.push((centre, points().map(|p| p.distance(centre)).fold(0.0, f32::max)));
         }
         let mut trees_by_instance: HashMap<ObjectId, Vec<usize>> = HashMap::new();
+        let mut box_grid: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
         for (k, t) in trees.iter().enumerate() {
             trees_by_instance.entry(t.source.instance).or_default().push(k);
+            if t.boxed.is_some() {
+                let (c, r) = t.reach;
+                for cell in box_cells(c, r) {
+                    box_grid.entry(cell).or_default().push(k as u32);
+                }
+            }
         }
-        CollisionWorld { positions, normals, tris, sources, rests, bounds, by_instance, moving: HashMap::new(), trees, trees_by_instance, groups, grid, patches, parts, boxes: Default::default(), rolling: Default::default(), rails: Rails::default(), stalls: Rails::default() }
+        CollisionWorld { positions, normals, tris, sources, rests, bounds, by_instance, moving: HashMap::new(), trees, trees_by_instance, box_grid, moved_boxes: Default::default(), groups, grid, patches, parts, boxes: Default::default(), rolling: Default::default(), rails: Rails::default(), stalls: Rails::default() }
     }
 }
 
@@ -320,6 +340,10 @@ pub struct CollisionWorld {
     /// The sphere trees, and each instance's.
     trees: Vec<Tree>,
     trees_by_instance: HashMap<ObjectId, Vec<usize>>,
+    /// The box parts by where they were built ([`BOX_CELL`] squares), and
+    /// those posed elsewhere since, which every query looks at.
+    box_grid: HashMap<(i32, i32), Vec<u32>>,
+    moved_boxes: std::collections::BTreeSet<u32>,
     /// Where each group of triangles starts ([`Builder::group`]).
     groups: Vec<u32>,
     grid: Grid,
@@ -424,7 +448,15 @@ impl CollisionWorld {
         let Some(poses) = sets.first() else { return };
         for &k in self.trees_by_instance.get(&instance).into_iter().flatten() {
             let t = &mut self.trees[k];
-            t.placed.matrix = poses.get(t.source.part as usize).copied().unwrap_or(t.rest);
+            let m = poses.get(t.source.part as usize).copied().unwrap_or(t.rest);
+            t.place(m);
+            if t.boxed.is_some() {
+                if m == t.rest {
+                    self.moved_boxes.remove(&(k as u32));
+                } else {
+                    self.moved_boxes.insert(k as u32);
+                }
+            }
         }
         let Some(sources) = self.by_instance.get(&instance) else { return };
         let mut parts = Vec::with_capacity(sources.len() * sets.len());
@@ -449,7 +481,9 @@ impl CollisionWorld {
     /// Puts a posed instance back where it was built.
     pub fn clear_pose(&mut self, instance: ObjectId) {
         for &k in self.trees_by_instance.get(&instance).into_iter().flatten() {
-            self.trees[k].placed.matrix = self.trees[k].rest;
+            let rest = self.trees[k].rest;
+            self.trees[k].place(rest);
+            self.moved_boxes.remove(&(k as u32));
         }
         for p in self.moving.remove(&instance).into_iter().flatten() {
             for t in &mut self.tris[p.first as usize..p.end as usize] {
@@ -860,19 +894,28 @@ impl CollisionWorld {
                 }
             }
         }
-        for (k, t) in self.trees.iter().enumerate() {
-            if !keep_flags(t.flags) {
+        // The box parts near the bound (from the grid, and those moved),
+        // in their order.
+        let mut near: Vec<u32> = box_cells(centre, radius).filter_map(|cell| self.box_grid.get(&cell)).flatten().copied().chain(self.moved_boxes.iter().copied()).collect();
+        near.sort_unstable();
+        near.dedup();
+        for k in near {
+            let t = &self.trees[k as usize];
+            let Some((lo, hi)) = t.boxed else { continue };
+            if !keep_flags(t.flags) || t.reach.0.distance(centre) >= t.reach.1 + radius {
                 continue;
             }
             // A model's own part: the tree's bound against its box, in the
             // object's space (`ridertree_box`, `0x32AD80`: each sphere's
             // turn tests the bound again, so the bound's hit is the one).
-            if let Some((lo, hi)) = t.boxed {
-                let m = t.placed.matrix;
-                let scale = m.x_axis.truncate().length();
-                if let Some((p, n, d)) = sphere_box(radius / scale, lo, hi, m.inverse().transform_point3(centre)) {
-                    keep(Contact { point: m.transform_point3(p), normal: m.transform_vector3(n).normalize_or_zero(), depth: d * scale, tri: (self.tris.len() + k) as u32 });
-                }
+            let m = t.placed.matrix;
+            let scale = m.x_axis.truncate().length();
+            if let Some((p, n, d)) = sphere_box(radius / scale, lo, hi, m.inverse().transform_point3(centre)) {
+                keep(Contact { point: m.transform_point3(p), normal: m.transform_vector3(n).normalize_or_zero(), depth: d * scale, tri: self.tris.len() as u32 + k });
+            }
+        }
+        for (k, t) in self.trees.iter().enumerate() {
+            if t.boxed.is_some() || !keep_flags(t.flags) {
                 continue;
             }
             if t.placed.centre().distance(centre) >= t.placed.radius() + radius {
@@ -1125,6 +1168,16 @@ pub fn add_instance(b: &mut Builder, w: &World, s: &Scripts, inst: &Instance, lo
             }
         }
     }
+}
+
+/// The grid squares (cm) the box parts are binned on.
+const BOX_CELL: f32 = 2000.0;
+
+/// The [`BOX_CELL`] squares a sphere's reach overlaps in XY.
+fn box_cells(c: Vec3, r: f32) -> impl Iterator<Item = (i32, i32)> {
+    let cell = |v: f32| (v / BOX_CELL).floor() as i32;
+    let (x0, x1, y0, y1) = (cell(c.x - r), cell(c.x + r), cell(c.y - r), cell(c.y + r));
+    (x0..=x1).flat_map(move |x| (y0..=y1).map(move |y| (x, y)))
 }
 
 /// A sphere against a box (`sphere_box`, `0x329058`): along each axis whose
