@@ -838,8 +838,11 @@ impl Tricks {
                 self.air_anim = Some(AirPlay::new(air::anim::WALL_TURN, 1.0));
             }
         }
-        // Landing from the fall state: no touchdown, nothing scored.
-        let mut landing = events.landed.filter(|_| !events.falling && !events.crouching).map(|into| self.land(board, into, rand));
+        // The touchdown (`air_touchdown`) checks no state: from the fall as
+        // from the air, its crash checks, the jump scored, switched round if
+        // backwards. Crouching (state 2) it keeps the crouch, with only a
+        // hard landing's anim (`docs/deviations.md`: not ported).
+        let mut landing = events.landed.filter(|_| !events.crouching).map(|into| self.land(board, into, rand));
         // On surface 0x12 (the ground post-step, `0x13F178`): anim 0x168.
         if events.surface_crash && board.crash.is_none() {
             self.crash(board, 0x168);

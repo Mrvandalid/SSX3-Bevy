@@ -821,6 +821,9 @@ pub fn choose(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32) {
                     let t = b.finish.map_or(0.0, |f| f.standing).min(14.0 / 30.0);
                     c.drive(0xB_0004, 31, t, None, 0.23);
                 }
+                // Off the ground, until the fall state's own step the
+                // riding state's anim goes on (its hand-over plays none).
+                _ if b.falling && b.fall_wait > 0 && !b.grounded => {}
                 // Falling off a lip (state 4, `state_fall`): anim 9, or 10
                 // crouched past (1 − |lean|) / 2, the three-clip lean blends.
                 _ if b.falling && !b.grounded => {

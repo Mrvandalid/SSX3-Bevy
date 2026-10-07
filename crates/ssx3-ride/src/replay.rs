@@ -933,7 +933,12 @@ fn take_state(b: &mut Board, r: &Seen) {
         b.touched = b.ticks;
     }
     b.grounded = r.mode == 0;
-    b.falling = r.state == 4;
+    // Falling, or just off the ground in the riding state: its post-step
+    // put it in physics mode 1 (`rider_ollie(-1)`), and the next step's
+    // riding state moves it into the fall, which the port's board enters
+    // as it leaves the ground.
+    b.falling = r.state == 4 || r.state == 0 && r.mode == 1;
+    b.fall_wait = if r.state == 0 && r.mode == 1 { 2 } else { 0 };
     // Off the ground still in the crouch state (2).
     b.crouch_air = r.state == 2 && r.mode == 1;
     r.hidden.apply(b);

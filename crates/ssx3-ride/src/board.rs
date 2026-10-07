@@ -154,8 +154,8 @@ pub struct Events {
     pub stall: Option<crate::stall::Event>,
     pub stalled: bool,
     /// The step was the fall state's (state 4: off the ground without a
-    /// jump; no air tricks, no touchdown), and the fall gave way to the air
-    /// state (5) this step.
+    /// jump; no air tricks), or the riding state's hand-over to it, and the
+    /// fall gave way to the air state (5) this step.
     pub falling: bool,
     pub fall_ended: bool,
     /// The step was the crouch state's off the ground (state 2 in the air:
@@ -387,6 +387,14 @@ pub struct Board {
     /// In the fall state (state 4, `state_fall`, `0x12F730`): off the ground
     /// without a jump, until the lean, crouch and brake have eased to 0.
     pub falling: bool,
+    /// Steps until the fall state's own step: 2 as the board leaves the
+    /// ground in the riding state's step; 1 after the next, in which the
+    /// riding state only hands over to the fall (`0x131CC0`, early in
+    /// `state_ride_input`, which then returns) and the smoothed values
+    /// step on toward their last aims; 0 once `state_fall` has run, its
+    /// aims, its anim and the AI's fall controller (`ai_make_input` picks
+    /// the controller by the state before the state's step).
+    pub fall_wait: u8,
     /// Off the ground still crouching for a jump (state 2 in physics mode
     /// 1): leaving the ground with the jump held doesn't end the crouch
     /// state, which charges on in the air and, let go, takes off into the
@@ -829,6 +837,7 @@ impl Board {
             gate: None,
             stall: None,
             falling: false,
+            fall_wait: 0,
             crouch_air: false,
             predicted: None,
             predictor: Predictor::default(),
@@ -1108,7 +1117,7 @@ impl Board {
     pub fn reset_to_path(&mut self, kind: u8) {
         self.leave_rail();
         (self.crash, self.stall, self.gate, self.fight, self.wobble) = (None, None, None, None, None);
-        (self.boost, self.charge, self.falling, self.crouch_air) = (0.0, 0.0, false, false);
+        (self.boost, self.charge, self.falling, self.crouch_air, self.fall_wait) = (0.0, 0.0, false, false, 0);
         (self.speed_boost, self.trick_boost) = (0.0, 0.0);
         self.reset = Some(Reset { kind, progress: 0.0 });
     }
@@ -1844,6 +1853,7 @@ impl Board {
                         // Off the snow mid-press, the air state
                         // (`press_air`), not the fall.
                         self.falling = self.press == 0;
+                        self.fall_wait = 2;
                         ev.launched = true;
                     }
                 } else {
@@ -1859,13 +1869,25 @@ impl Board {
         } else {
             self.air_time = crate::fpu::add(self.air_time, dt);
             self.charge = 0.0;
-            if self.falling {
+            if self.falling && self.fall_wait == 2 {
+                // The riding state's hand-over to the fall: no aims, the
+                // smoothed values on toward their last ones.
+                ev.falling = true;
+                self.fall_wait = 1;
+                self.lean.coast();
+                self.crouch.step();
+                self.brake.step();
+            } else if self.falling {
                 // The fall state (`state_fall`): the lean, its anim blend,
                 // the crouch and the brake ease to 0 at 0.05 a tick (the
                 // stick's direction from the start holds them only with a
                 // grab combination held, not ported); then the air state
                 // with its idle.
                 ev.falling = true;
+                self.fall_wait = 0;
+                // Its end is checked before `rider_smooth_values` steps the
+                // values after the state: on the last step's values.
+                let eased = self.lean.value == 0.0 && self.crouch.value == 0.0 && self.brake.value == 0.0;
                 let step = 3.0 * dt;
                 self.lean.target = 0.0;
                 self.lean.value = crate::lean::approach(self.lean.value, 0.0, step);
@@ -1875,7 +1897,7 @@ impl Board {
                 self.brake.aim(0.0, step);
                 self.crouch.step();
                 self.brake.step();
-                if self.lean.value == 0.0 && self.crouch.value == 0.0 && self.brake.value == 0.0 {
+                if eased {
                     self.falling = false;
                     ev.fall_ended = true;
                 }
@@ -1941,7 +1963,7 @@ impl Board {
             self.air_time = 0.0;
             self.ground_time = crate::fpu::add(self.ground_time, dt);
             self.landing = None;
-            (self.falling, self.crouch_air) = (false, false);
+            (self.falling, self.crouch_air, self.fall_wait) = (false, false, 0);
         } else {
             self.ground_time = 0.0;
         }
