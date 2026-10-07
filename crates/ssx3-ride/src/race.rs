@@ -548,6 +548,11 @@ impl Race {
             let r = &mut self.racers[k];
             r.board.air_post_step(world, &self.tuning, dt, &mut events);
             r.board.ground_post_step(world, &self.tuning, &mut events);
+            // The touchdown's tricks, before the contacts (their draws among
+            // the tick's in the game's order).
+            let before = self.rand;
+            r.tricks.touchdown(&mut r.board, &events, &mut self.rand);
+            note(&mut self.draws, tick, k, "touchdown", before, self.rand);
             let (drawn_up, category) = (r.tricks.drawn_up(&r.board), r.tricks.body_category());
             let before = self.rand;
             let (touch, push) = crate::object::contact(&mut r.board, world, &self.tuning, drawn_up, category, &mut events, &mut self.rand);

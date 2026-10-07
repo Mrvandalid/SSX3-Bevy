@@ -1003,17 +1003,20 @@ fn seat(b: &mut Board, s: &Seen, tick: u32, left: Option<i32>) {
 
 /// The landing anim through a resync as the game's layer 2 has it: none
 /// unless it plays one (0x3D–0x43; else a landing of the port's own would
-/// play again), and the game's when the port has none (seated on the snow
-/// without a touchdown of its own): its clip as the trace has it, else the
-/// anim's first.
+/// play again), else the game's: its clip as the trace has it (13 on), or
+/// without it, when the port has none (seated on the snow without a
+/// touchdown of its own), the anim's first.
 fn take_landing(b: &mut Board, row: &Row) {
     let Some(anim) = row.layer2 else { return };
     if !(0x3D..=0x43).contains(&anim) {
         b.landing_clip = None;
-    } else if b.landing_clip.is_none() && row.mode == 0 {
+    } else if row.mode == 0 {
         let first = [151, 151, 154, 155, 156, 160, 161][usize::from(anim - 0x3D)];
-        let clip = row.inst2[0].map(|i| i.clips[0].0 as usize).filter(|c| matches!(c, 151..=156 | 160 | 161));
-        b.landing_clip = Some(clip.unwrap_or(first));
+        match row.inst2[0].map(|i| i.clips[0].0 as usize).filter(|c| matches!(c, 151..=156 | 160 | 161)) {
+            Some(clip) => b.landing_clip = Some(clip),
+            None if b.landing_clip.is_none() => b.landing_clip = Some(first),
+            None => {}
+        }
     }
 }
 

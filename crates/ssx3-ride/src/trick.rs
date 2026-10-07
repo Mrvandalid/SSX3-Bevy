@@ -449,6 +449,9 @@ pub struct Tricks {
     /// takeoff, a spin's start, loop and finish, a tilt, the landing
     /// ([`Rotation::choose`]).
     pub air_anim: Option<AirPlay>,
+    /// The landing the touchdown made in the post-step ([`Tricks::touchdown`]),
+    /// for this step to take.
+    touched_down: Option<Landing>,
     /// The air state was entered in this tick's state step (off a rail with
     /// `RailSpin` held): its first step is the next tick's.
     air_entered: bool,
@@ -715,7 +718,8 @@ impl Tricks {
         if events.got_up == Some(true) {
             self.meter_add(0.1);
         }
-        if board.crash.is_some() {
+        // (A wipeout at this step's touchdown is taken below first.)
+        if board.crash.is_some() && self.touched_down.is_none() {
             // Down: no tricks; the crash ended the sequence and the combo.
             let keep = (self.score, self.meter, self.last.take(), std::mem::take(&mut self.history), self.level, self.level_timer, (self.reaction, self.player));
             *self = Tricks { score: keep.0, meter: keep.1, last: keep.2, history: keep.3, level: keep.4, level_timer: keep.5, combo_timer: -1.0, reaction: keep.6.0, player: keep.6.1, ..Tricks::default() };
@@ -798,6 +802,7 @@ impl Tricks {
         // ends (`trick_takeoff_end`) and the air state starts again
         // (states 0xD, then 5) with anim 0x10C.
         if events.object_landed.is_some() && !self.air_anim.is_some_and(|a| a.id == air::anim::TAKEOFF && a.time <= 0.2) {
+            self.touched_down = None;
             let landing = self.land_tricks(board);
             let keep = (self.prewind, self.score, self.meter, std::mem::take(&mut self.history), self.level, self.level_timer, (self.combo, self.combo_timer), (self.reaction, self.player));
             *self = Tricks {
@@ -845,7 +850,7 @@ impl Tricks {
         // The touchdown (`air_touchdown`) checks no state: from the fall as
         // from the air, its crash checks, the jump scored, switched round if
         // backwards; crouching (state 2) it keeps the crouch, unswitched.
-        let mut landing = events.landed.map(|into| self.land(board, into, events.crouching, rand));
+        let mut landing = self.touched_down.take().or_else(|| events.landed.map(|into| self.land(board, into, events.crouching, rand)));
         // On surface 0x12 (the ground post-step, `0x13F178`): anim 0x168.
         if events.surface_crash && board.crash.is_none() {
             self.crash(board, 0x168);
@@ -1248,6 +1253,16 @@ impl Tricks {
             self.score += pot;
             Landing::Combo(pot, tricks)
         })
+    }
+
+    /// The touchdown's part (`air_touchdown`, in the rider's post-step after
+    /// the pose, before its contacts): the crash checks, the landing scored
+    /// and its anim, with their draws in that place among the tick's; the
+    /// step after the contacts takes the result.
+    pub fn touchdown(&mut self, board: &mut Board, events: &Events, rand: &mut crate::rand::Rand) {
+        if let Some(into) = events.landed {
+            self.touched_down = Some(self.land(board, into, events.crouching, rand));
+        }
     }
 
     /// A landing (`air_touchdown`, then `trick_sequence_end`, `0x11A228`).
