@@ -829,27 +829,11 @@ impl Tricks {
             board.grind_kept = 0;
             self.air_anim = Some(AirPlay::new(id, rate));
         }
-        // The air state steps from the tick after the takeoff, and before
-        // the touchdown in the game's tick; not in an Uber grind (state
-        // 0xC), off the rail too, whose rotation holds.
-        let entered = std::mem::take(&mut self.air_entered);
-        if !takeoff && !entered && !events.falling && !events.crouching && !events.launched && board.rail_off.is_none() && self.press.is_none() && self.uber_grind.is_none() && (!board.grounded || events.landed.is_some()) {
-            self.air_step(input, board, dt);
-            // Idle or finishing a rotation, not grabbing nor already turning:
-            // the wall turn (`air_wall_turn`) turns the rider round to come
-            // down facing the landing, with anim 0x120.
-            // Not while a grab's anim plays on layer 2 (categories 0x12–0x14,
-            // its release included: `grab_state`'s answer).
-            let turning = self.air_anim.is_some_and(|a| a.id == air::anim::WALL_TURN);
-            if !board.grounded && self.rotation.wall_turn_due() && !turning && !self.grab_layer && board.wall_turn_check() {
-                board.wall_turn_round();
-                self.rotation.wall_turn();
-                self.air_anim = Some(AirPlay::new(air::anim::WALL_TURN, 1.0));
-            }
-        } else if events.falling && board.fall_wait == 0 && !board.grounded
+        // The air state steps in the state step (`Tricks::state_input`).
+        // The fall's own steps: an anim from the rail's way off plays on.
+        if events.falling && board.fall_wait == 0 && !board.grounded
             && let Some(a) = &mut self.air_anim
         {
-            // The fall's own steps: an anim from the rail's way off plays on.
             a.advance(dt);
         }
         // The touchdown (`air_touchdown`) checks no state: from the fall as
@@ -1002,12 +986,19 @@ impl Tricks {
         if !board.grounded && !board.falling {
             self.rotation.ease_share();
         }
+        self.tell_board(board);
+        landing
+    }
+
+    /// What the board reads of the tricks: the drawn rotation (its axes in
+    /// the air), whether a grab forbids a rail or grabs, and whether the
+    /// spin's adjustment is past 5°.
+    fn tell_board(&self, board: &mut Board) {
         board.drawn = if board.grounded { [0.0; 2] } else { self.rotation.drawn() };
         board.drawn_share = if board.grounded { 0.0 } else { self.rotation.share };
         board.rail_block = self.anim.is_some_and(|a| a.crashes());
         board.grabbing = self.anim.is_some();
         board.air_spinning = self.rotation.adjust[0].abs() > 0.087_266_475;
-        landing
     }
 
     /// A step of the air state (`state_air_input`): the grab, the rotation,
@@ -1568,6 +1559,28 @@ impl Tricks {
                 }
             }
         }
+        // The air state (5, `state_air_input`), in the state step before the
+        // physics and the pose, on this tick's pad and the board as the last
+        // tick left it: from the tick after the takeoff (or the state's
+        // entry) to the touchdown's, not falling, crouching, off a rail
+        // still in the grind state, pressing nor in an Uber grind.
+        let entered = std::mem::take(&mut self.air_entered);
+        let in_air = free && !board.grounded && !board.falling && !board.crouch_air && board.rail.is_none() && board.rail_off.is_none() && board.wobble.is_none();
+        if in_air && !entered && self.press.is_none() && self.uber_grind.is_none() {
+            self.air_step(tricks, board, dt);
+            // Idle or finishing a rotation, not grabbing nor already turning:
+            // the wall turn (`air_wall_turn`) turns the rider round to come
+            // down facing the landing, with anim 0x120.
+            // Not while a grab's anim plays on layer 2 (categories 0x12–0x14,
+            // its release included: `grab_state`'s answer).
+            let turning = self.air_anim.is_some_and(|a| a.id == air::anim::WALL_TURN);
+            if self.rotation.wall_turn_due() && !turning && !self.grab_layer && board.wall_turn_check() {
+                board.wall_turn_round();
+                self.rotation.wall_turn();
+                self.air_anim = Some(AirPlay::new(air::anim::WALL_TURN, 1.0));
+            }
+            self.tell_board(board);
+        }
         // Off the snow mid-pivot (`press_air`, phase 2): the pivot settles,
         // then scores in a sequence of its own (`trick_press_pivot`, paid by
         // `0x119A38`, whose reset loses the jump's "Press To" and "Switch"),
@@ -1974,6 +1987,11 @@ mod tests {
         let (t, tt) = (Tuning::default(), TrickTuning::default());
         for _ in 0..600 {
             let up = b.air_time;
+            // The state step (the air state's), then the physics and the rest.
+            let input = if b.grounded { TrickInput::default() } else { air(up + DT) };
+            if let Some(l) = tricks.state_input(&mut b, &Input::default(), &input, DT) {
+                return (l, tricks, b);
+            }
             let ev = b.step(&Input::default(), w, &t, DT);
             let input = if b.grounded && ev.landed.is_none() { TrickInput::default() } else { air(up + DT) };
             if let Some(l) = tricks.step(&mut b, &ev, &input, &tt, DT, &mut rand) {
@@ -2148,8 +2166,10 @@ mod tests {
         (b.pos.z, b.grounded, b.vel) = (4000.0, false, Vec3::new(1500.0, 0.0, 500.0));
         let mut tricks = Tricks::default();
         let mut step = |tricks: &mut Tricks, grabs: u8| {
+            let input = TrickInput { grabs, ..NONE };
+            tricks.state_input(&mut b, &Input::default(), &input, DT);
             let ev = b.step(&Input::default(), &w, &t, DT);
-            tricks.step(&mut b, &ev, &TrickInput { grabs, ..NONE }, &tt, DT, &mut rand);
+            tricks.step(&mut b, &ev, &input, &tt, DT, &mut rand);
         };
         // Method held a second: its pose reached, the hold loop (clip 178) faded in.
         for _ in 0..60 {

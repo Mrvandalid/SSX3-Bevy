@@ -248,8 +248,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let t = &race.racers[0].tricks;
             let flags = [(b.grounded, "ground"), (b.falling, "falling"), (b.crouch_air, "crouch"), (b.rail.is_some(), "rail"), (b.rail_off.is_some(), "rail_off"), (b.wobble.is_some(), "wobble"), (b.crash.is_some(), "crash"), (t.anim.is_some(), "grab"), (t.uber_grind.is_some(), "uber")];
             let on: Vec<&str> = flags.iter().filter(|f| f.0).map(|f| f.1).collect();
+            // The drawn matrix's up and forward against the game's (°).
+            let angle = |a: glam::Vec3, b: glam::Vec3| a.dot(b).clamp(-1.0, 1.0).acos().to_degrees();
+            let matrix = match (row.drawn, row.model, b.model_rot) {
+                (Some(up), Some((_, fwd)), Some(q)) => format!(" | matrix {:.1}° {:.1}°", angle(up, q * glam::Vec3::Z), angle(fwd, q * glam::Vec3::Y)),
+                _ => String::new(),
+            };
             println!(
-                "  {} game state {} mode {} anim {} | port {} anim {}",
+                "  {} game state {} mode {} anim {} | port {} anim {}{matrix}",
                 row.tick,
                 row.state,
                 row.mode,
