@@ -1248,6 +1248,12 @@ impl Runtime {
         self.splines.get(&id)
     }
 
+    /// What the location's scripts give a spline: its flags (1 a rail, 2 a
+    /// stall spot) and surface (`scripts_block_link`).
+    pub fn spline_flags(&self, id: u32) -> ssx3_formats::world::script::SplineFlags {
+        self.scripts.splines.get(id as usize).copied().unwrap_or_default()
+    }
+
     /// An instance's pieces while its MeshAnim runs ([`MeshAnim::matrices`]).
     pub fn pieces(&self, instance: u32) -> Option<Vec<Mat4>> {
         self.mesh_anims.get(&instance).filter(|m| m.flying()).map(MeshAnim::matrices)

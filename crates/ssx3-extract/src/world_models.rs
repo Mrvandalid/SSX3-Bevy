@@ -183,11 +183,23 @@ pub fn splines(ssb_path: &Path, location: u8) -> Result {
     for (p, n) in top.iter().take(400) {
         println!("  {n:>5}  {p}");
     }
+    // The flags and surfaces the scripts give, over the whole world.
+    let flags: std::collections::HashMap<(u8, u32), _> = w.scripts.iter().flat_map(|(l, s)| s.splines.iter().enumerate().map(move |(k, f)| ((*l, k as u32), *f))).collect();
+    let mut tally = std::collections::BTreeMap::<(u16, i16), usize>::new();
+    for (t, rid, _) in &w.splines {
+        let f = flags.get(&(*t, *rid)).copied().unwrap_or_default();
+        *tally.entry((f.flags, f.surface)).or_default() += 1;
+    }
+    println!("flags and surface over every location's splines:");
+    for ((f, s), n) in &tally {
+        println!("  flags {f:#x} surface {s:>3}: {n}");
+    }
     println!("location {location}:");
     for (t, rid, s) in w.splines.iter().filter(|(t, _, _)| *t == location) {
+        let f = flags.get(&(*t, *rid)).copied().unwrap_or_default();
         let len: f32 = s.segments.iter().map(|g| g.length).sum();
         let (a, b) = (s.segments.first().map(|g| g.eval(0.0)), s.segments.last().map(|g| g.eval(1.0)));
-        println!("  {rid:>5} {:<40} {:>3} segs {:>8.0} cm  {a:?} -> {b:?}", by_id.get(&(*t, *rid)).copied().unwrap_or("?"), s.segments.len(), len);
+        println!("  {rid:>5} {:<40} flags {:#x} surface {:>3} {:>3} segs {:>8.0} cm  {a:?} -> {b:?}", by_id.get(&(*t, *rid)).copied().unwrap_or("?"), f.flags, f.surface, s.segments.len(), len);
     }
     Ok(())
 }

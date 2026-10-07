@@ -1189,8 +1189,8 @@ pub fn from_world(w: &World, names: &names::Names) -> CollisionWorld {
         }
     }
     let mut world = b.build(800.0);
-    world.rails = crate::rail::from_world(w, names);
-    world.stalls = crate::rail::from_world_by(w, names, crate::rail::is_stall_spot);
+    world.rails = crate::rail::from_world(w, names, crate::rail::RAIL);
+    world.stalls = crate::rail::from_world(w, names, crate::rail::STALL_SPOT);
     world
 }
 

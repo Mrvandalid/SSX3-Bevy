@@ -158,6 +158,9 @@ pub struct Row {
     pub brake: f32,
     /// The board's height above the ground (`+0x454`).
     pub height: f32,
+    /// The surface type (`+0x438`: the ground's, a rail's on one), when the
+    /// trace has it.
+    pub surface: Option<u16>,
     /// The posed board root in the world, when the trace has it.
     pub board: Option<Vec3>,
     /// The heading along the rider's AI path (`+0x4CC`, rad), when the
@@ -341,6 +344,7 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
             crouch: num("crouch0").unwrap_or(0.0),
             brake: num("brake0").unwrap_or(0.0),
             height: num("height0").unwrap_or(0.0),
+            surface: int("surface0").ok().map(|s| s as u16),
             board: v3("board").ok(),
             aim: num("aim0").ok(),
             pred: int("pred_status0").and_then(|s| Ok((s, num("pred_times0")?, num("pred_times2")?))).ok(),
@@ -811,6 +815,7 @@ fn fields(race: &Race, row: &Row) -> Vec<&'static str> {
         ("crouch", Some(off(b.crouch.value, row.crouch, 0.01))),
         ("brake", Some(off(b.brake.value, row.brake, 0.01))),
         ("height", Some(off(b.height, row.height, 0.5))),
+        ("surface", row.surface.map(|s| s != b.surface)),
         ("pitch", row.pitch.map(|p| off(b.pitch.value, p, 0.01))),
         ("align", row.align.map(|a| off(b.align.value, a, 0.01))),
         ("board root", row.board.zip(b.posed_board_root()).map(|(g, p)| g.distance(p) > 2.0)),

@@ -127,26 +127,35 @@ impl Scripts {
         }
         self.posed = posed;
         // RailModifiers: each spline a rail that follows its model object
-        // (the root if none is named).
+        // (the root if none is named), found by the queries whose mask its
+        // flags meet (`0x35C160`): the rails' and the stall spots'.
         for (l, rt) in &self.runtimes {
             for (id, splines) in &rt.rail_mods {
                 let (Some(rest), now) = (rt.rest_poses(*id), rt.poses(*id)) else { continue };
                 for &(rid, object) in splines {
                     let object = usize::try_from(object).ok().filter(|&k| k < rest.len()).unwrap_or(0);
                     let to_now = now.as_ref().and_then(|p| p.get(object)).map_or(Mat4::IDENTITY, |m| *m * rest[object].inverse());
-                    let k = match world.rails.attached((*l, rid)) {
-                        Some(k) => k,
-                        None => {
-                            let Some(s) = rt.spline(rid) else { continue };
-                            let points = crate::rail::sample(s);
-                            if points.len() < 2 {
-                                continue;
-                            }
-                            world.rails.attach((*l, rid), &format!("spline {l}:{rid}"), points)
+                    let f = rt.spline_flags(rid);
+                    for (rails, mask) in [(&mut world.rails, crate::rail::RAIL), (&mut world.stalls, crate::rail::STALL_SPOT)] {
+                        if f.flags & mask == 0 {
+                            continue;
                         }
-                    };
-                    world.rails.move_rail(k, to_now);
-                    self.rail_owners.insert(k, ((*l, *id), object));
+                        let k = match rails.attached((*l, rid)) {
+                            Some(k) => k,
+                            None => {
+                                let Some(s) = rt.spline(rid) else { continue };
+                                let points = crate::rail::sample(s);
+                                if points.len() < 2 {
+                                    continue;
+                                }
+                                rails.attach((*l, rid), &format!("spline {l}:{rid}"), points, f)
+                            }
+                        };
+                        rails.move_rail(k, to_now);
+                        if mask == crate::rail::RAIL {
+                            self.rail_owners.insert(k, ((*l, *id), object));
+                        }
+                    }
                 }
             }
         }
@@ -159,11 +168,14 @@ impl Scripts {
         }
         self.off = now;
         let now: HashSet<(u8, u32)> = self.runtimes.iter().flat_map(|(l, rt)| rt.splines_off.iter().map(move |s| (*l, *s))).collect();
+        // Off takes the spline's segments out of the grid, from every query.
         for s in now.difference(&self.rails_off) {
             world.rails.set_off(*s, true);
+            world.stalls.set_off(*s, true);
         }
         for s in self.rails_off.difference(&now) {
             world.rails.set_off(*s, false);
+            world.stalls.set_off(*s, false);
         }
         self.rails_off = now;
         // A MagnetModifier takes the rider's query over with its moving

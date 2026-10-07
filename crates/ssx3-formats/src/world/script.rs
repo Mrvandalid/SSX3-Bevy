@@ -35,6 +35,22 @@ pub struct Scripts {
     pub entries: Vec<Entry>,
     /// The challenges (`+0x20`/`+0x24`): the location's Big Challenges.
     pub challenges: Vec<Challenge>,
+    /// Per spline id (the location's splines, `+0x54`/`+0x58`, a word
+    /// each): what `scripts_block_link` (`0x3AC828`) gives the spline at
+    /// load.
+    pub splines: Vec<SplineFlags>,
+}
+
+/// A spline's settings from its location's scripts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SplineFlags {
+    /// Its flags (the word's low half, into both halves of the spline's
+    /// `+0x1C`): 1 a rail (the rail queries' mask), 2 a stall spot (the
+    /// handplants'), 4 a rail whose drift is doubled (`rail_step`).
+    pub flags: u16,
+    /// Its surface type (the high half, to the spline's `+0x28`): a rail's
+    /// `Rider+0x438` while on it.
+    pub surface: i16,
 }
 
 /// A challenge (0x54 bytes): `+0x00` its id (a name's hash), `+0x04` and
@@ -148,7 +164,8 @@ pub fn parse(data: &[u8]) -> Result<Scripts> {
     let instance_index_at = word(&mut r, 0x48)? as usize;
     let (entry_count, entries_at) = table(&mut r, 0x4C)?;
     let (challenge_count, challenges_at) = table(&mut r, 0x20)?;
-    if [startup_count, event_count, script_count, instance_count, entry_count, challenge_count].iter().any(|&n| n > data.len() / 2) {
+    let (spline_count, splines_at) = table(&mut r, 0x54)?;
+    if [startup_count, event_count, script_count, instance_count, entry_count, challenge_count, spline_count].iter().any(|&n| n > data.len() / 2) {
         return Err(bad(FORMAT, "table counts cannot fit"));
     }
 
@@ -216,7 +233,10 @@ pub fn parse(data: &[u8]) -> Result<Scripts> {
         let off = index_of(word(&mut r, at + 0x4C)?);
         challenges.push(Challenge { id, scripts, off });
     }
-    Ok(Scripts { startup, events, scripts, instance_events, instance_flags, instance_entry, entries, challenges })
+    let splines = (0..spline_count)
+        .map(|k| word(&mut r, splines_at + 4 * k).map(|w| SplineFlags { flags: w as u16, surface: (w >> 16) as i16 }))
+        .collect::<Result<_>>()?;
+    Ok(Scripts { startup, events, scripts, instance_events, instance_flags, instance_entry, entries, challenges, splines })
 }
 
 /// A Luno blob at `at`: `LUN\0`, the function table's offset, the code from

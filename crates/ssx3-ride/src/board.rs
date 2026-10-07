@@ -2750,6 +2750,8 @@ impl Board {
         let mut on = false;
         // The nearest rail point within 300 cm of the board bone.
         if let Some(hit) = world.rails.nearest(self.board_place(), 300.0) {
+            // The surface is the rail's (`Rider+0x438`), in reach or not.
+            self.surface = world.rails.rails[hit.rail].surface;
             let speed = self.vel.length();
             let q = if speed >= 555.55554 { speed * 0.00090000004 } else { 0.5 };
             if g.time < 0.6 {
@@ -2798,7 +2800,13 @@ impl Board {
                     -5.0
                 } else {
                     let k: f32 = if sideways { 1.8 } else { 0.3 };
-                    let k = if o.abs() < 2.5 { k.min(-1.0) } else { k };
+                    let k = if world.rails.rails[hit.rail].flags & crate::rail::PUSHED != 0 {
+                        k + k
+                    } else if o.abs() < 2.5 {
+                        k.min(-1.0)
+                    } else {
+                        k
+                    };
                     k * (1.0 / (STAT * 1.650_076_2 + 1.0))
                 };
                 let o2 = if k >= 0.0 { o.clamp(-20.0, 20.0) } else { o };
