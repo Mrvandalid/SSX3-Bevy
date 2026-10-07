@@ -504,7 +504,7 @@ impl Skeleton {
         // (grind stance 3, 4) in its roots (`anim_turn_roots`), not in the
         // drawn matrix: turned back.
         let model_rot = (Quat::from_mat3(&axes) * tilt * Quat::from_rotation_z(-f.root_turn)).normalize();
-        let frame = Frame { at: place(Vec3::ZERO), rot: (Quat::from_mat3(&axes) * tilt).normalize(), lift, scale: f.scale, hips: model[0] };
+        let frame = Frame { at: place(Vec3::ZERO), rot: (Quat::from_mat3(&axes) * tilt).normalize(), lift, scale: f.scale, hips: model[0], axes: Quat::from_mat3(&axes).normalize() };
         Some(Posed { places: model.iter().map(|m| place(m.0) + lift).collect(), hips_y, pivot: h, board: board_rot, model: model_rot, at: place(Vec3::ZERO), frame })
     }
 }
@@ -559,6 +559,9 @@ pub struct Frame {
     pub lift: Vec3,
     pub scale: f32,
     pub hips: (Vec3, Quat),
+    /// The frame's axes without the lean's tilt (the board's frame turned
+    /// round with the stance flag, the drawn turns in it).
+    pub axes: Quat,
 }
 
 /// Where and how the model stands, for [`Skeleton::body`]: its axes in the

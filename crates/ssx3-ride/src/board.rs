@@ -1398,7 +1398,16 @@ impl Board {
     /// drawn turns none. The transform that keeps what plays where it was
     /// (`anim_transform_roots`), in the model's units.
     pub fn move_for_crash(&mut self, s: (Vec3, Quat)) -> Option<crate::anim::Root> {
-        let f = self.last_frame?;
+        let mut f = self.last_frame?;
+        // The pose taken with the rider's root as it is now (`rider_crash`
+        // reads the root, `+0x110` and `+0x120`, and the model's local
+        // transforms): carried by whatever turned the frame since the pose
+        // (a touchdown's), the lean's tilt kept.
+        let turn = if self.stance() { -1.0 } else { 1.0 };
+        let axes = crate::crash::Axes::drawn(self.rail_model_heading(), self.up, self.drawn[0], self.drawn[1], self.drawn_share);
+        let now = Quat::from_mat3(&glam::Mat3::from_cols(axes.side * turn, axes.forward * turn, axes.up)).normalize();
+        let change = now * f.axes.inverse();
+        (f.at, f.rot, f.lift) = (change * f.at, (change * f.rot).normalize(), change * f.lift);
         let hips_at = self.pos + f.at + f.rot * (f.hips.0 * f.scale);
         let rot = (f.rot * f.hips.1 * s.1.inverse()).normalize();
         let pos = hips_at - rot * (s.0 * f.scale);
@@ -1408,7 +1417,6 @@ impl Board {
         let keep = crate::anim::Root { offset: inv * (self.pos + f.at + f.lift - pos - lift) / f.scale, rot: (inv * f.rot).normalize() };
         // The frame: its up the rotation's Z; the heading its Y, turned
         // round with the stance flag as the model is.
-        let turn = if self.stance() { -1.0 } else { 1.0 };
         self.posed_at += pos - self.pos;
         self.pos = pos;
         (self.up, self.heading) = (rot * Vec3::Z, rot * Vec3::Y * turn);
