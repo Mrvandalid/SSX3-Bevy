@@ -91,6 +91,7 @@ impl Plugin for RidePlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Time::<Fixed>::from_hz((1.0 / f64::from(sim::DT)).round()))
             .init_resource::<PadInput>()
+            .init_resource::<CameraChoices>()
             .add_systems(Startup, crate::procon::connect)
             .add_systems(PreUpdate, crate::procon::poll)
             .add_systems(Update, sync_clips.before(crate::rider::animate))
@@ -127,22 +128,26 @@ pub struct Ride {
     was_resetting: bool,
     log: Option<std::io::BufWriter<std::fs::File>>,
     /// The game's camera on you (`ssx3_ride::camera`), stepped with the
-    /// race: its view and look-at one step ago and now (game space), the
-    /// camera chosen (Mid, Far, Near; V, standing in for the pause menu's
-    /// option), your rider's hips as last drawn, and the course's camera
-    /// triggers live in play.
+    /// race: its view and look-at one step ago and now (game space), your
+    /// rider's hips as last drawn, and the course's camera triggers live in
+    /// play.
     pub(crate) camera: Option<camera::Camera>,
     triggers: Option<camera::Triggers>,
     /// Each location's WorldPainter, which the camera asks for its far
     /// plane.
     painters: std::collections::HashMap<u8, ssx3_formats::world::painter::Painter>,
     cam_prev: (Vec3, Vec3),
-    cam_choice: usize,
     hips: Option<Vec3>,
 }
 
-/// The game's three chase cameras, Mid first (its default, id 0x3D).
-const CAMERAS: [(&str, camera::Params); 3] = [("Mid", camera::MID), ("Far", camera::FAR), ("Near", camera::NEAR)];
+/// The players' chosen cameras (`camera::Choices`), outside any race as the
+/// console keeps them: Mid from start-up, each race's camera made on yours,
+/// V cycling Mid, Far, Near in place of the pause menu's option.
+#[derive(Resource, Default)]
+pub(crate) struct CameraChoices(pub camera::Choices);
+
+/// V's order, with the names it logs.
+const CAMERAS: [(&str, u32); 3] = [("Mid", camera::MID.id), ("Far", camera::FAR.id), ("Near", camera::NEAR.id)];
 
 /// What the camera reads of racer `k` (`RiderCameraTarget`): the hips as
 /// drawn (or 90 cm over the board), its motion and mode.
@@ -299,7 +304,6 @@ pub fn setup(
         triggers: w.camera_triggers.iter().find(|(l, _)| *l == location).map(|(_, t)| camera::Triggers::new(t, 2)).filter(|t| !t.is_empty()),
         painters: w.painters.iter().cloned().collect(),
         cam_prev: (Vec3::ZERO, Vec3::ZERO),
-        cam_choice: 0,
         hips: None,
     });
     Ok(starts)
@@ -431,7 +435,7 @@ fn respawn(ride: &mut Ride) {
     ride.race.reset(0);
 }
 
-fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, scripts: Option<ResMut<crate::world::WorldScripts>>, trace: Option<Res<crate::trace_view::TraceView>>, mut lights: Local<bool>) {
+fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraChoices>, scripts: Option<ResMut<crate::world::WorldScripts>>, trace: Option<Res<crate::trace_view::TraceView>>, mut lights: Local<bool>) {
     // A trace view steps its replay instead (`crate::trace_view`).
     if trace.is_some() {
         return;
@@ -532,7 +536,7 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, scripts: Option<ResMut
     // Any rider's reset or placing resets its machine (`machine_reset`,
     // `0x111890`), which restarts every WorldPainter query.
     let restart = !ev.reset.is_empty() || !ev.placed.is_empty();
-    step_camera(ride, placed, restart);
+    step_camera(ride, placed, restart, choices.0.0[0]);
     if ride.race.clock >= 0.0
         && let Some(f) = ride.log.as_mut()
     {
@@ -549,10 +553,12 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, scripts: Option<ResMut
 /// position first (`0x16D390`, from the rider's post-step), then the
 /// controller and the camera object, which asks the WorldPainter of the
 /// location your rider's ground is in for its far plane (afresh after
-/// `restart`, or while the screen's transition is nearly opaque).
-pub(crate) fn step_camera(ride: &mut Ride, placed: bool, restart: bool) {
+/// `restart`, or while the screen's transition is nearly opaque). The
+/// race's camera is made on your `chosen` camera (`cam_ctrl_init`), and
+/// takes a new choice at once (`cam_ctrl_choose`).
+pub(crate) fn step_camera(ride: &mut Ride, placed: bool, restart: bool, chosen: u32) {
     let target = camera_target(ride, 0);
-    let params = CAMERAS[ride.cam_choice].1;
+    let params = camera::chase(chosen);
     let r = &mut *ride;
     let painter = r.painters.get(&r.race.racers[0].board.location);
     match r.camera.as_mut() {
@@ -582,7 +588,7 @@ pub(crate) fn step_camera(ride: &mut Ride, placed: bool, restart: bool) {
     }
 }
 
-fn toggles(mut commands: Commands, keys: Res<ButtonInput<KeyCode>>, ride: Option<ResMut<Ride>>, cams: Query<(Entity, &Transform, Has<ChaseCam>), With<Camera3d>>, trace: Option<Res<crate::trace_view::TraceView>>) {
+fn toggles(mut commands: Commands, keys: Res<ButtonInput<KeyCode>>, ride: Option<ResMut<Ride>>, mut choices: ResMut<CameraChoices>, cams: Query<(Entity, &Transform, Has<ChaseCam>), With<Camera3d>>, trace: Option<Res<crate::trace_view::TraceView>>) {
     let Some(mut ride) = ride else { return };
     // A trace view's race follows the trace: no reset or autopilot.
     let racing = trace.is_none();
@@ -594,8 +600,10 @@ fn toggles(mut commands: Commands, keys: Res<ButtonInput<KeyCode>>, ride: Option
         ride.pilot = None;
     }
     if keys.just_pressed(KeyCode::KeyV) {
-        ride.cam_choice = (ride.cam_choice + 1) % CAMERAS.len();
-        info!("{} camera", CAMERAS[ride.cam_choice].0);
+        let choice = &mut choices.0.0[0];
+        let next = CAMERAS[(CAMERAS.iter().position(|c| c.1 == *choice).unwrap_or(0) + 1) % CAMERAS.len()];
+        *choice = next.1;
+        info!("{} camera", next.0);
     }
     if keys.just_pressed(KeyCode::KeyC) {
         for (e, t, chasing) in &cams {

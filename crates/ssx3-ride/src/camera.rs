@@ -1092,6 +1092,32 @@ impl Spoke {
     }
 }
 
+/// The chase algorithm the factory makes for an id (`cam_algo_create`,
+/// `0x15D0E8`): 1 and 0x3E DEFAULT_4 (Far), 2 and 0x3C DEFAULT_2 (Near), 0
+/// and most others DEFAULT_3 (Mid).
+pub fn chase(id: u32) -> Params {
+    match id {
+        1 | 0x3E => FAR,
+        2 | 0x3C => NEAR,
+        _ => MID,
+    }
+}
+
+/// The players' chosen cameras (`gp+0x1D60`, player 2's `+0x1D64`): Mid
+/// (0x3D) from start-up (`cam_static_init`, `0x167468`), changed only by the
+/// pause menu's camera option (`0x1FA280` → `cam_ctrl_choose`), and taken by
+/// each race's chase controller when it's made (`cam_ctrl_init`,
+/// `0x1619C0`): a choice carries over from race to race until the console
+/// is reset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Choices(pub [u32; 2]);
+
+impl Default for Choices {
+    fn default() -> Self {
+        Choices([MID.id; 2])
+    }
+}
+
 /// An algorithm on the controller's stack, by the factory's id
 /// (`cam_algo_create`, `0x15D0E8`).
 #[derive(Debug, Clone, PartialEq)]
@@ -1108,9 +1134,7 @@ impl Algo {
     fn new(id: u32, t: &Target) -> Self {
         match id {
             0x42 => Algo::Spoke(Spoke::new(t)),
-            1 | 0x3E => Algo::Chase(Box::new(Chase::new(FAR, t))),
-            2 | 0x3C => Algo::Chase(Box::new(Chase::new(NEAR, t))),
-            _ => Algo::Chase(Box::new(Chase::new(MID, t))),
+            _ => Algo::Chase(Box::new(Chase::new(chase(id), t))),
         }
     }
 
@@ -1955,6 +1979,13 @@ mod tests {
         assert_eq!(q.at(Some(&painted(20_000.0, 50.0)), 160.0, 100.0), 20_000.0);
         // SPOKE's π/4 is the widest; Mid is narrower.
         assert!(c.fov < ONE_PLAYER.fov && c.near == 30.0);
+    }
+
+    /// Both players start on Mid; the options' ids make their cameras.
+    #[test]
+    fn the_choice_starts_on_mid() {
+        assert_eq!(Choices::default(), Choices([0x3D, 0x3D]));
+        assert_eq!([0x3C, 0x3D, 0x3E, 1, 2, 0].map(|id| chase(id).id), [0x3C, 0x3D, 0x3E, 0x3E, 0x3C, 0x3D]);
     }
 
     #[test]

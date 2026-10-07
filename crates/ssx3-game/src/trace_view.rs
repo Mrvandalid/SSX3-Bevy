@@ -235,7 +235,7 @@ fn spawn_timeline(commands: &mut Commands, marks: &[u8], dps: &[f32], start: usi
 
 /// The replay with the ride's steps: playing, a row a step at its speed; or
 /// going to a row, running the replay from the start first to go back.
-fn step_trace(view: Option<ResMut<TraceView>>, ride: Option<ResMut<Ride>>, kept: Option<Res<KeptWorld>>) {
+fn step_trace(view: Option<ResMut<TraceView>>, ride: Option<ResMut<Ride>>, kept: Option<Res<KeptWorld>>, choices: Res<crate::ride::CameraChoices>) {
     let (Some(mut view), Some(mut ride), Some(kept)) = (view, ride, kept) else { return };
     let (view, ride) = (&mut *view, &mut *ride);
     ride.prev = ride.race.racers.iter().map(|r| r.board.clone()).collect();
@@ -260,7 +260,7 @@ fn step_trace(view: Option<ResMut<TraceView>>, ride: Option<ResMut<Ride>>, kept:
             }
         }
     }
-    crate::ride::step_camera(ride, placed, placed);
+    crate::ride::step_camera(ride, placed, placed, choices.0.0[0]);
 }
 
 /// The replay on a row, compared; the players' trails.
