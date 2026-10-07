@@ -2434,7 +2434,7 @@ impl Board {
     /// for 25 frames, the others 30), which keeps the skate and the
     /// flourish from starting and the anim lean at 0.
     pub fn landing_plays(&self) -> bool {
-        self.landing_clip.is_some_and(|clip| self.grounded && self.ground_time < f32::from(if clip == 151 { 25u8 } else { 30 }) / 30.0)
+        self.landing_clip.is_some_and(|clip| self.grounded && self.ground_time < crate::anim::landing_length(clip))
     }
 
     /// Where the last pose put the board root in the world, if posed.

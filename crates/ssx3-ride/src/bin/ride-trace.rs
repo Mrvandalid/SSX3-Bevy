@@ -102,6 +102,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // The air state's anim (layer 2) against the game's: the ticks alike,
     // and the pairs (game, port) where they differ.
     let mut air_anims = (0, std::collections::BTreeMap::<(u16, u16), (usize, u32)>::new());
+    // Layer 2 against the game's newest instance, by the game's state: rows,
+    // the clip alike, and over those the time's and the weight's gaps.
+    let mut layer2: std::collections::BTreeMap<u32, (usize, usize, f32, f32)> = std::collections::BTreeMap::new();
     let mut worst = (0.0f32, 0u32);
     let mut compared = 0;
     let mut score = ssx3_ride::replay::Score::default();
@@ -254,8 +257,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 (Some(up), Some((_, fwd)), Some(q)) => format!(" | matrix {:.1}° {:.1}°", angle(up, q * glam::Vec3::Z), angle(fwd, q * glam::Vec3::Y)),
                 _ => String::new(),
             };
+            // Layer 2: the game's newest instance and the one before (clip
+            // time weight), the port's current clip and the fading ones.
+            let inst = |i: Option<replay::Instance>| i.map_or("-".into(), |i| format!("{} {:.3} {:.2}", i.clips[0].0, i.clips[0].1, i.fade[0]));
+            let c = &race.racers[0].anim.clips;
+            let fading: Vec<String> = c.fading.iter().map(|f| format!("{} {:.2}", f.playing.clip, f.weight)).collect();
+            let layers = if row.inst2[0].is_some() {
+                format!(" | game L2 [{}] [{}] port [{} {:.3} {:.2}] [{}]", inst(row.inst2[0]), inst(row.inst2[1]), c.current.clip, c.current.time, c.weight, fading.join(", "))
+            } else {
+                String::new()
+            };
             println!(
-                "  {} game state {} mode {} anim {} | port {} anim {}{matrix}",
+                "  {} game state {} mode {} anim {} | port {} anim {}{matrix}{layers}",
                 row.tick,
                 row.state,
                 row.mode,
@@ -263,6 +276,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 on.join(","),
                 t.air_anim.map_or("-".into(), |a| format!("{:#X} {:.3}", a.id, a.time))
             );
+        }
+        if let (Some(game), Some(lib)) = (row.inst2[0], race.anims.as_ref()) {
+            let c = &race.racers[0].anim.clips;
+            let e = layer2.entry(row.state).or_default();
+            e.0 += 1;
+            if game.clips[0].0 as usize == c.current.clip {
+                // The port's time from its start, wrapped for a loop.
+                let length = ssx3_ride::anim::clip_length(&lib.bank(), c.current.clip);
+                let t = if c.current.looping && length > 0.0 { c.current.time.rem_euclid(length) } else { c.current.time };
+                e.1 += 1;
+                e.2 += (t - game.clips[0].1).abs();
+                e.3 += (c.weight - game.fade[0]).abs();
+            }
         }
         if let Some(g) = row.air.filter(|_| row.state == 5 && !b.grounded && !b.falling && b.crash.is_none()) {
             air_ticks += 1;
@@ -337,6 +363,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         println!("{partings} partings resynced, {rand_partings} of the random state");
     }
     println!("random state: {}", rand_apart.as_deref().map_or("as the game's throughout".into(), |r| format!("first apart at {r}")));
+    if !layer2.is_empty() {
+        println!("layer 2 against the game's newest instance (clip alike; over those the mean time and weight gaps), by the game's state:");
+        for (state, (rows, alike, dt, dw)) in &layer2 {
+            let n = (*alike).max(1) as f32;
+            println!("  state {state:2}, {rows:5} rows: clip alike {:5.1}%, time {:.3} s, weight {:.3}", 100.0 * *alike as f32 / *rows as f32, dt / n, dw / n);
+        }
+    }
     if air_ticks > 0 {
         let mut firsts: Vec<(u32, String, usize)> = air_apart.iter().filter_map(|(f, n)| f.as_ref().map(|(t, w)| (*t, w.clone(), *n))).collect();
         firsts.sort_by_key(|f| f.0);

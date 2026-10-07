@@ -95,6 +95,12 @@ fn grab_index(buttons: u8) -> Option<usize> {
     ORDER.iter().position(|&b| b == buttons & 15)
 }
 
+/// Landed backwards (`rider_switch_if_backwards`, `0x114CC0`): no brake,
+/// and the velocity along the board's forward −111.1 cm/s or less.
+fn landed_backwards(board: &Board) -> bool {
+    board.brake.value == 0.0 && board.vel.dot(board.heading) <= -111.111115
+}
+
 /// Each grab's trick id (`0x45AADC`, 20 bytes per grab): L1 Method, L2 Mute,
 /// R1 Stalefish, R2 Indy, … all four Shifty. Tweaked, the id is 16 more.
 const GRAB_TRICKS: [usize; 15] = [4, 5, 6, 3, 7, 12, 9, 11, 17, 8, 16, 13, 10, 15, 14];
@@ -838,9 +844,8 @@ impl Tricks {
         }
         // The touchdown (`air_touchdown`) checks no state: from the fall as
         // from the air, its crash checks, the jump scored, switched round if
-        // backwards. Crouching (state 2) it keeps the crouch, with only a
-        // hard landing's anim (`docs/deviations.md`: not ported).
-        let mut landing = events.landed.filter(|_| !events.crouching).map(|into| self.land(board, into, rand));
+        // backwards; crouching (state 2) it keeps the crouch, unswitched.
+        let mut landing = events.landed.map(|into| self.land(board, into, events.crouching, rand));
         // On surface 0x12 (the ground post-step, `0x13F178`): anim 0x168.
         if events.surface_crash && board.crash.is_none() {
             self.crash(board, 0x168);
@@ -1253,16 +1258,16 @@ impl Tricks {
     /// the score its points (rounded down to tens) plus the milestones, both
     /// divided by one more than the times the same trick was landed among the
     /// last ten.
-    fn land(&mut self, board: &mut Board, into: f32, rand: &mut crate::rand::Rand) -> Landing {
+    fn land(&mut self, board: &mut Board, into: f32, crouching: bool, rand: &mut crate::rand::Rand) -> Landing {
         // On to a rail (`rider_catch_rail`): the jump lands, scored, without
         // the touchdown's checks; the rail faces the rider.
-        if board.rail.is_none() && let Some(crashed) = self.touch_down(board, into, rand) {
+        if board.rail.is_none() && let Some(crashed) = self.touch_down(board, into, crouching, rand) {
             return crashed;
         }
         let landing = self.land_tricks(board);
         // Scored, then, landed backwards, the stance turns round (`0x114CC0`,
-        // from the touchdown after `rider_land_tricks`).
-        if board.rail.is_none() && board.brake.value == 0.0 && board.vel.dot(board.heading) <= -111.111115 {
+        // from the touchdown after `rider_land_tricks`; not crouching).
+        if board.rail.is_none() && !crouching && landed_backwards(board) {
             board.switch_stance();
         }
         landing
@@ -1311,7 +1316,7 @@ impl Tricks {
 
     /// The touchdown (`air_touchdown`): the drawn spin turns the board, the
     /// crash checks, switching if backwards, the landing anim. A crash ends it.
-    fn touch_down(&mut self, board: &mut Board, into: f32, rand: &mut crate::rand::Rand) -> Option<Landing> {
+    fn touch_down(&mut self, board: &mut Board, into: f32, crouching: bool, rand: &mut crate::rand::Rand) -> Option<Landing> {
         let [spin, flip] = self.rotation.drawn();
         board.heading = Quat::from_axis_angle(board.normal, -spin) * board.heading;
         board.ground_spin = self.rotation.landing_spin();
@@ -1344,14 +1349,26 @@ impl Tricks {
             self.crash(board, anim);
             return Some(Landing::Wipeout);
         }
-        // The landing's anim (`0x13A968`; while crouching only a hard one,
-        // landing faster than 1,388.9 cm/s): past 2,222.2 cm/s into the
-        // ground the hard landing (0x3F, which stops the ground spin); with a
-        // ground spin past π rad/s its own (0x42, 0x43); past 1,250 one of
-        // three (0x3E, drawn as `anim_pick_variant` draws: records 84–86,
-        // weighted 100 each for every style); else the soft one (0x3D).
-        board.landing_clip = if board.charge > 0.0 && into <= 1388.8889 {
+        // The landing's anim (`air_touchdown` after `rider_land_tricks`).
+        // Crouching (state 2), the table below only if harder than 1,388.9
+        // cm/s, which the crouch's own anim replaces at its next step (its
+        // draw and its stopping the spin stand). Landed backwards, it rides
+        // switch with its own (`0x13A8F8`): past 2,222.2 cm/s 0x41 (clip
+        // 156), which stops the ground spin, else 0x40 (clip 155). Otherwise
+        // the table (`0x13A968`): past 2,222.2 cm/s into the ground the hard
+        // landing (0x3F, which stops the ground spin); with a ground spin past
+        // π rad/s its own (0x42, 0x43); past 1,250 one of three (0x3E, drawn
+        // as `anim_pick_variant` draws: records 84–86, weighted 100 each for
+        // every style); else the soft one (0x3D).
+        let clip = if crouching && into <= 1388.8889 {
             None
+        } else if !crouching && landed_backwards(board) {
+            if into > 2222.2222 {
+                board.ground_spin = 0.0;
+                Some(156)
+            } else {
+                Some(155)
+            }
         } else if into > 2222.2222 {
             board.ground_spin = 0.0;
             Some(154)
@@ -1364,6 +1381,7 @@ impl Tricks {
         } else {
             Some(151)
         };
+        board.landing_clip = clip.filter(|_| !crouching);
         None
     }
 

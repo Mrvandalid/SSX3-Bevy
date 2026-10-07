@@ -171,6 +171,12 @@ pub struct RideState {
     pub landing: Option<(usize, f32)>,
 }
 
+/// A landing anim's length (s): clips 151 and 155 have 26 frames, the
+/// others (152–154, 156, 160, 161) 31.
+pub fn landing_length(clip: usize) -> f32 {
+    if matches!(clip, 151 | 155) { 25.0 / 30.0 } else { 1.0 }
+}
+
 /// The motion for a rider's state: the air, the crouch while charging an
 /// ollie, braking (a hard stop when slow, with some hysteresis while
 /// stopping), skating, otherwise riding (whose lean blend carves). As the
@@ -179,7 +185,7 @@ pub struct RideState {
 pub fn pick_motion(s: RideState, current: &Playing) -> (Motion, f32) {
     if s.air {
         clips::AIR
-    } else if let Some((clip, _)) = s.landing.filter(|&(c, t)| t < f32::from(if c == 151 { 25u8 } else { 30 }) / 30.0) {
+    } else if let Some((clip, _)) = s.landing.filter(|&(c, t)| t < landing_length(c)) {
         // The landing anim plays out (category 10, then riding: end 4).
         (Motion::Clip { clip, looping: false }, 0.1)
     } else if s.charging {
@@ -738,7 +744,7 @@ pub fn react(anim: &mut Anim, b: &Board, tricks: &mut Tricks, rand: &mut crate::
     let riding = b.grounded && b.rail.is_none() && b.crash.is_none() && b.gate.is_none() && b.reset.is_none() && b.stall.is_none() && b.wobble.is_none() && !charging;
     let calling = (riding || b.rail.is_some() && tricks.uber_grind.is_none()) && b.finish.is_none_or(|f| f.phase == 2);
     let flourish = c.current.blend.is_none() && c.current.driven.is_none() && matches!(c.current.clip, 70 | 71);
-    let landing = b.landing_clip.filter(|_| b.grounded).is_some_and(|clip| c.current.clip == clip && b.ground_time < f32::from(if clip == 151 { 25u8 } else { 30 }) / 30.0);
+    let landing = b.landing_clip.filter(|_| b.grounded).is_some_and(|clip| c.current.clip == clip && b.ground_time < landing_length(clip));
     let busy = tricks.overlay.is_some() || b.fight.is_some() || c.reaction.is_some();
     let plain = riding && b.press == 0 && b.finish.is_none() && b.lean.anim.abs() < 0.75;
     if calling && !flourish && !landing && !busy
@@ -910,7 +916,7 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
             }
         }
         let flourish = c.current.blend.is_none() && c.current.driven.is_none() && matches!(c.current.clip, 70 | 71);
-        let landing = state.landing.is_some_and(|(clip, t)| c.current.clip == clip && t < f32::from(if clip == 151 { 25u8 } else { 30 }) / 30.0);
+        let landing = state.landing.is_some_and(|(clip, t)| c.current.clip == clip && t < landing_length(clip));
         // The body's bump absorption (`ride_ground_step` step 8): each step
         // on the ground the target is (the shift + 10 × the root's drop
         // along the normal) × (1 − 20·dt), within [−20(1 − crouch),

@@ -41,6 +41,19 @@ pub struct Seen {
     pub hidden: Hidden,
 }
 
+/// An anim layer's instance as the trace holds it (`anim_track_instances`,
+/// traces from 13 on).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Instance {
+    /// Each sub-clip's clip (the key's high bits), time and length (s),
+    /// weight, and whether it is active.
+    pub clips: [(u32, f32, f32, f32, bool); 3],
+    /// The playback rate (`+0x90`).
+    pub rate: f32,
+    /// The fade (`anim_fade_step`): the weight, its goal, the seconds left.
+    pub fade: [f32; 3],
+}
+
 /// What the trace holds of a rider's state beyond what it shows, which
 /// seating and resyncing take with it, each part when the trace has it.
 #[derive(Clone, Copy, Debug, Default)]
@@ -169,6 +182,9 @@ pub struct Row {
     /// The anim layer 2 plays (its id, the anim controller's third word),
     /// when the trace has it.
     pub layer2: Option<u16>,
+    /// Layer 2's newest instance and the one before it, when the trace has
+    /// them (from 13 on).
+    pub inst2: [Option<Instance>; 2],
     /// The posed board root in the world, when the trace has it.
     pub board: Option<Vec3>,
     /// The heading along the rider's AI path (`+0x4CC`, rad), when the
@@ -361,6 +377,16 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
             height: num("height0").unwrap_or(0.0),
             surface: int("surface0").ok().map(|s| s as u16),
             layer2: int("anim2").ok().map(|a| a as u16),
+            inst2: [0, 1].map(|i| {
+                let p = |n: &str| format!("layer2_{i}_{n}");
+                let clip = |s: usize| -> Result<(u32, f32, f32, f32, bool), Box<dyn Error>> {
+                    Ok((int(&p(&format!("clip{s}_0")))? >> 8, num(&p(&format!("time{s}_0")))?, num(&p(&format!("time{s}_1")))?, num(&p(&format!("weight{s}_0")))?, int(&p(&format!("active{s}_0")))? != 0))
+                };
+                (|| -> Result<Instance, Box<dyn Error>> {
+                    Ok(Instance { clips: [clip(0)?, clip(1)?, clip(2)?], rate: num(&p("rate0"))?, fade: [num(&p("fade0"))?, num(&p("fade1"))?, num(&p("fade2"))?] })
+                })()
+                .ok()
+            }),
             board: v3("board").ok(),
             aim: num("aim0").ok(),
             pred: int("pred_status0").and_then(|s| Ok((s, num("pred_times0")?, num("pred_times2")?))).ok(),
