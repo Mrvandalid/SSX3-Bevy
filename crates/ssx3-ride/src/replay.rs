@@ -1,0 +1,676 @@
+//! Replaying a trace of the game (`ssx3-probe trace`) through the port
+//! (`docs/traces.md`): the trace's rows, the riders seated as the game had
+//! them at its start, each row's steps with the pads the game sampled, and
+//! the comparison with the game's riders where the port parts from them
+//! (with `resync`, the port taking the game's state there). `ride-trace`
+//! reports on it; the game crate's trace view draws it.
+
+use std::collections::HashMap;
+use std::error::Error;
+use std::sync::Arc;
+
+use glam::Vec3;
+use ssx3_formats::world::{World, names::Names};
+
+use crate::board::{Board, Tuning};
+use crate::collide::{self, CollisionWorld};
+use crate::race::Race;
+use crate::{line, pad};
+
+/// What the trace shows of a rider at a row.
+#[derive(Clone, Copy, Debug)]
+pub struct Seen {
+    pub pos: Vec3,
+    pub vel: Vec3,
+    pub fwd: Vec3,
+    pub up: Vec3,
+    pub normal: Vec3,
+    pub lean: f32,
+    pub crouch: f32,
+    pub brake: f32,
+    pub scale: f32,
+    pub height: f32,
+    pub rock: f32,
+    pub mode: u32,
+    pub state: u32,
+    pub left: Option<i32>,
+}
+
+/// Another rider at a row (`r{slot}_…`): what it shows, its character's
+/// style mask (`+0x364`), its own stance (`+0x324`) and its index in the
+/// race (`+0x86C`).
+#[derive(Clone, Copy, Debug)]
+pub struct Other {
+    pub seen: Seen,
+    pub style: u32,
+    pub stance: u32,
+    pub index: u32,
+    /// The model's size (`[rider+0x780]+0x140`), when the trace has it.
+    pub size: Option<f32>,
+    /// The glance timer (`+0x35C`) and the AI controller's recorded fields
+    /// (as [`crate::ai::Brain::recorded`] names them), when the trace has
+    /// them.
+    pub glance: Option<f32>,
+    pub ai: Option<[f32; 13]>,
+}
+
+/// A tick of the trace.
+#[derive(Clone, Debug)]
+pub struct Row {
+    pub tick: u32,
+    pub torn: bool,
+    /// The pad cache's read index (one slot a step, of 30).
+    pub slot: u32,
+    /// The pad samples the step took and the two before it (the pad
+    /// cache's), the step's first.
+    pub samples: [[f32; pad::VALUES]; 3],
+    pub held: [bool; pad::VALUES],
+    pub pos: Vec3,
+    pub vel: Vec3,
+    pub fwd: Vec3,
+    pub up: Vec3,
+    pub normal: Vec3,
+    pub lean: f32,
+    pub scale: f32,
+    /// The crouch and the brake (`+0x220`, `+0x214`), for the comparison.
+    pub crouch: f32,
+    pub brake: f32,
+    /// The board's height above the ground (`+0x454`).
+    pub height: f32,
+    /// The posed board root in the world, when the trace has it.
+    pub board: Option<Vec3>,
+    /// The heading along the rider's AI path (`+0x4CC`, rad), when the
+    /// trace has it.
+    pub aim: Option<f32>,
+    /// The landing predictor's status (`+0xAC`), its search's or landing's
+    /// time (`+0x98`) and the time now (`+0xA0`), when the trace has them.
+    pub pred: Option<(u32, f32, f32)>,
+    /// The air state's fields (`machine+0x230`, as
+    /// [`crate::air::Rotation::recorded`] orders them), when the trace has
+    /// them.
+    pub air: Option<[f32; 13]>,
+    pub mode: u32,
+    pub state: u32,
+    /// The race's state (4 the countdown, 5 the race) and its countdown
+    /// (ticks), and the gate's rock, when the trace has them.
+    pub race: Option<(u32, i32)>,
+    pub rock: f32,
+    /// The step the board last left the ground (the machine's `+0x14`).
+    pub left: Option<i32>,
+    pub rand: [u32; 6],
+    /// The player's style mask and model size, when the trace has them.
+    pub style: Option<u32>,
+    pub size: Option<f32>,
+    /// The rail step's state, the pitch and the board's alignment weight,
+    /// when the trace has them.
+    pub rail: Option<RailRow>,
+    pub pitch: Option<f32>,
+    pub align: Option<f32>,
+    /// The other riders, by their slot in the race.
+    pub others: Vec<Other>,
+}
+
+/// The game's rail step (`machine+0xB0`) and the rail's smoothed values
+/// (value, rate, target), for resyncing on a rail.
+#[derive(Clone, Copy, Debug)]
+pub struct RailRow {
+    pub dir: Vec3,
+    pub tilt: f32,
+    pub time: f32,
+    pub share: f32,
+    pub yaw: f32,
+    pub stance: u32,
+    pub balance: [f32; 3],
+    pub reach: [f32; 3],
+    pub blend: [f32; 3],
+}
+
+impl Row {
+    /// The player as the trace shows it.
+    pub fn seen(&self) -> Seen {
+        Seen {
+            pos: self.pos,
+            vel: self.vel,
+            fwd: self.fwd,
+            up: self.up,
+            normal: self.normal,
+            lean: self.lean,
+            crouch: self.crouch,
+            brake: self.brake,
+            scale: self.scale,
+            height: self.height,
+            rock: self.rock,
+            mode: self.mode,
+            state: self.state,
+            left: self.left,
+        }
+    }
+}
+
+/// The characters by index, as [`crate::board::character`] numbers them.
+pub const CHARACTERS: [&str; 10] = ["moby", "kaori", "arielle", "mac", "zoe", "grommet", "elise", "rocco", "psymon", "deiter"];
+
+/// The character a style mask names (`+0x364`: one bit per character,
+/// set in the rider's setup from its index).
+pub fn character_of(style: u32) -> Option<usize> {
+    [1, 4, 0x20, 2, 8, 0x100, 0x200, 0x80, 0x10, 0x40].iter().position(|&m| m == style)
+}
+
+/// The trace's rows, from its CSV.
+pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
+    let mut lines = text.lines();
+    let header: HashMap<&str, usize> = lines.next().ok_or("empty trace")?.split(',').enumerate().map(|(i, n)| (n, i)).collect();
+    let col = |n: &str| header.get(n).copied().ok_or_else(|| format!("no column {n}"));
+    // The other riders' slots, from their columns (`r{slot}_pos0`).
+    let mut slots: Vec<u32> = header.keys().filter_map(|n| n.strip_prefix('r')?.strip_suffix("_pos0")?.parse().ok()).collect();
+    slots.sort_unstable();
+    let mut rows = Vec::new();
+    for line in lines {
+        let f: Vec<&str> = line.split(',').collect();
+        let num = |n: &str| -> Result<f32, Box<dyn Error>> { Ok(f.get(col(n)?).ok_or("short row")?.parse()?) };
+        let int = |n: &str| -> Result<u32, Box<dyn Error>> { Ok(f.get(col(n)?).ok_or("short row")?.parse()?) };
+        let v3 = |n: &str| -> Result<Vec3, Box<dyn Error>> { Ok(Vec3::new(num(&format!("{n}0"))?, num(&format!("{n}1"))?, num(&format!("{n}2"))?)) };
+        let mut samples = [[0.0; pad::VALUES]; 3];
+        let mut held = [false; pad::VALUES];
+        for k in 0..pad::VALUES {
+            held[k] = int(&format!("held{k}"))? != 0;
+            for (j, s) in samples.iter_mut().enumerate() {
+                s[k] = num(&format!("s{j}_{k}"))?;
+            }
+        }
+        let mut rand = [0; 6];
+        for (w, r) in rand.iter_mut().enumerate() {
+            *r = int(&format!("rand{w}"))?;
+        }
+        rows.push(Row {
+            tick: int("tick")?,
+            torn: int("torn")? != 0,
+            slot: int("slot")?,
+            samples,
+            held,
+            pos: v3("pos")?,
+            vel: v3("vel")?,
+            fwd: v3("fwd")?,
+            up: v3("up")?,
+            normal: v3("normal")?,
+            lean: num("lean0")?,
+            scale: num("scale0")?,
+            crouch: num("crouch0").unwrap_or(0.0),
+            brake: num("brake0").unwrap_or(0.0),
+            height: num("height0").unwrap_or(0.0),
+            board: v3("board").ok(),
+            aim: num("aim0").ok(),
+            pred: int("pred_status0").and_then(|s| Ok((s, num("pred_times0")?, num("pred_times2")?))).ok(),
+            air: (|| -> Result<[f32; 13], Box<dyn Error>> {
+                let names = ["air_sub0", "air_phase0", "air_target0", "air_target1", "air_angle0", "air_angle1", "air_turned0", "air_turned1", "air_adjust0", "air_adjust1", "air_speed0", "air_speed1", "air_share0"];
+                let mut v = [0.0; 13];
+                for (o, n) in v.iter_mut().zip(names) {
+                    *o = num(n)?;
+                }
+                Ok(v)
+            })()
+            .ok(),
+            mode: int("mode")?,
+            state: int("state")?,
+            race: match (int("race"), num("countdown")) {
+                (Ok(r), Ok(c)) => Some((r, c as i32)),
+                _ => None,
+            },
+            rock: num("rock").unwrap_or(0.0),
+            left: f.get(col("left").unwrap_or(usize::MAX)).and_then(|v| v.parse().ok()),
+            rand,
+            style: int("style0").ok(),
+            size: num("size0").ok(),
+            rail: (|| -> Result<RailRow, Box<dyn Error>> {
+                let three = |n: &str| -> Result<[f32; 3], Box<dyn Error>> { Ok([num(&format!("{n}0"))?, num(&format!("{n}1"))?, num(&format!("{n}2"))?]) };
+                Ok(RailRow {
+                    dir: v3("rail_dir")?,
+                    tilt: num("rail_tilt0")?,
+                    time: num("rail_time0")?,
+                    share: num("rail_share0")?,
+                    yaw: num("rail_yaw0")?,
+                    stance: int("grind0")?,
+                    balance: three("balance")?,
+                    reach: three("reach")?,
+                    blend: three("grind_blend")?,
+                })
+            })()
+            .ok(),
+            pitch: num("pitch0").ok(),
+            align: num("align0").ok(),
+            others: slots
+                .iter()
+                .map(|k| -> Result<Other, Box<dyn Error>> {
+                    let n = |s: &str| format!("r{k}_{s}");
+                    Ok(Other {
+                        seen: Seen {
+                            pos: v3(&n("pos"))?,
+                            vel: v3(&n("vel"))?,
+                            fwd: v3(&n("fwd"))?,
+                            up: v3(&n("up"))?,
+                            normal: v3(&n("normal"))?,
+                            lean: num(&n("lean0"))?,
+                            crouch: num(&n("crouch0"))?,
+                            brake: num(&n("brake0"))?,
+                            scale: num(&n("scale0"))?,
+                            height: num(&n("height0"))?,
+                            rock: num(&n("rock0"))?,
+                            mode: int(&n("mode0"))?,
+                            state: int(&n("state0"))?,
+                            left: num(&n("left0")).ok().map(|v| v as i32),
+                        },
+                        style: int(&n("style0"))?,
+                        stance: int(&n("stance0"))?,
+                        index: int(&n("index0"))?,
+                        size: num(&n("size0")).ok(),
+                        glance: num(&n("glance0")).ok(),
+                        ai: (|| -> Result<[f32; 13], Box<dyn Error>> {
+                            let f = |s: &str| num(&n(s));
+                            Ok([
+                                f("ai_desired0")?,
+                                f("ai_flags0")?,
+                                f("ai_flags1")?,
+                                f("ai_flags2")?,
+                                f("ai_flags3")?,
+                                f("ai_flags5")?,
+                                f("ai_flags6")?,
+                                f("ai_flags7")?,
+                                f("ai_times0")?,
+                                f("ai_times1")?,
+                                f("ai_times2")?,
+                                f("ai_spin0")?,
+                                f("ai_spin1")?,
+                            ])
+                        })()
+                        .ok(),
+                    })
+                })
+                .collect::<Result<_, _>>()?,
+        });
+    }
+    Ok(rows)
+}
+
+/// How to replay.
+#[derive(Clone, Debug)]
+pub struct Options {
+    /// The tick to start from (else just after the gate or a reset, else
+    /// the first riding the snow).
+    pub from: Option<u32>,
+    /// The player alone, without the other riders.
+    pub alone: bool,
+    /// Take the game's state where the port parts from it.
+    pub resync: bool,
+    /// The player's character when the trace has no style mask.
+    pub rider: String,
+    /// The step the board last left the ground, for a trace without it.
+    pub left: Option<i32>,
+    /// Model sizes the trace doesn't hold (a rider in an outfit), by racer.
+    pub sizes: Vec<(usize, f32)>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options { from: None, alone: false, resync: false, rider: "zoe".into(), left: None, sizes: Vec::new() }
+    }
+}
+
+/// A replay under way: the rows, where it stands, and what steps it.
+pub struct Replay {
+    pub rows: Arc<Vec<Row>>,
+    /// The row the race was seated at, and the row it now stands at.
+    pub start: usize,
+    pub at: usize,
+    /// How many other riders race with the player.
+    pub others: usize,
+    pub resync: bool,
+    scripts: crate::scripted::Scripts,
+    map: pad::InputMap,
+    buttons: pad::Buttons,
+    /// The pad cache's commonest lead over the tick: a row read in the
+    /// middle of a step leads by more, and isn't compared.
+    offset: u32,
+    at_gate: bool,
+    /// The riders' tick the race starts at, from the countdown.
+    go: Option<i64>,
+}
+
+/// How a rider at a compared row stands against the game's.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Apart {
+    /// The distance (cm), the velocity's difference (cm/s) and the port's
+    /// physics mode, before any resync.
+    pub dp: f32,
+    pub dv: f32,
+    pub mode: u32,
+    /// Over 1 cm, over 5 cm/s, or in another physics mode.
+    pub apart: bool,
+    /// The port took the game's state.
+    pub resynced: bool,
+}
+
+/// What a compared row found.
+#[derive(Clone, Debug, Default)]
+pub struct Compared {
+    pub player: Apart,
+    /// The player's place and velocity before any resync.
+    pub port_pos: Vec3,
+    pub port_vel: Vec3,
+    /// Resynced on a rail (with the trace's rail step).
+    pub on_rail: bool,
+    /// The random state parted: how many draws each made since the last
+    /// row (when found), who drew in the port (step, racer or `usize::MAX`
+    /// for the scripts, where, how many; when logged), and the riders then
+    /// in another physics mode (racer, the game's state and mode, the
+    /// port's mode).
+    pub rand: Option<RandApart>,
+    pub others: Vec<Apart>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct RandApart {
+    pub port: Option<usize>,
+    pub game: Option<usize>,
+    pub draws: Vec<(i64, usize, &'static str, u32)>,
+    pub off: Vec<(usize, u32, u32, u32)>,
+}
+
+impl Replay {
+    /// A replay of `rows` on location `location`: the start row chosen, the
+    /// collision world built, the race made and its riders seated as the
+    /// game had them, the scripts' first tick run.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        w: &World,
+        names: &Names,
+        location: u8,
+        rows: Arc<Vec<Row>>,
+        map: pad::InputMap,
+        anims: Option<Arc<crate::anim::Library>>,
+        opts: &Options,
+    ) -> Result<(Replay, Race, CollisionWorld), Box<dyn Error>> {
+        let start = match opts.from {
+            Some(t) => rows.iter().position(|r| r.tick == t).ok_or("no such tick in the trace")?,
+            // Best just after the gate or a reset (states 6 and 9), which set
+            // the rider's hidden state; else the first tick riding the snow.
+            // At the gate, if the trace starts there and has the countdown.
+            None if rows.first().is_some_and(|r| r.state == 6 && r.race.is_some()) => 0,
+            None => {
+                let riding = |r: &Row| !r.torn && r.mode == 0 && r.state == 0;
+                let fresh = (1..rows.len()).find(|&i| riding(&rows[i]) && matches!(rows[i - 1].state, 6 | 9));
+                fresh.or_else(|| rows.iter().position(riding)).ok_or("the trace never rides the snow")?
+            }
+        };
+        let mut world = collide::from_world(w, names);
+        let mut scripts = crate::scripted::Scripts::new(w, |l| l == location);
+        let course = line::course(w, location).ok_or("this location has no race line")?;
+        // The player, and the other riders unless alone, placed as the game
+        // had them.
+        let s = &rows[start];
+        let others = if opts.alone { 0 } else { s.others.len() };
+        let mut race = Race::new(&world, course, Tuning::default(), 1 + others, true, 0.0);
+        race.anims = anims;
+        race.clock = 1.0;
+        // The scripts' first tick, which draws (their set-up), the game ran
+        // before the trace began (the scripts tick through the pre-race); the
+        // random state is then the trace's.
+        let at: Vec<Vec3> = std::iter::once(s.pos).chain(s.others.iter().map(|o| o.seen.pos)).collect();
+        scripts.step_riders(&at[..1], &at, Some(&mut world));
+        race.rand = crate::rand::Rand { x: s.rand };
+        // The riders' tick of the next step (the row's).
+        race.tick = i64::from(s.tick);
+        {
+            let b = &mut race.racers[0].board;
+            let character = s.style.and_then(character_of).or_else(|| crate::board::character(&opts.rider));
+            b.character = character.unwrap_or(0);
+            b.goofy = crate::board::goofy(CHARACTERS[b.character]);
+            seat(b, &s.seen(), s.tick, opts.left.or(s.left));
+            b.outfit_size = s.size;
+        }
+        for (k, o) in s.others.iter().take(others).enumerate() {
+            let r = &mut race.racers[k + 1];
+            r.board.character = character_of(o.style).unwrap_or(0);
+            r.board.goofy = o.stance != 0;
+            seat(&mut r.board, &o.seen, s.tick, o.seen.left);
+            r.board.outfit_size = o.size;
+            r.glance.timer = o.glance.unwrap_or(0.0);
+            // The brain picks its path from where the rider now is, its grid
+            // slot the race's index.
+            r.control = crate::race::Control::Ai(Box::new(crate::ai::Brain::new(&race.course.ai, &r.board, o.index)));
+            // Its AI's own fields as the game had them (kept from the last race).
+            if let (Some(g), crate::race::Control::Ai(brain)) = (o.ai, &mut r.control) {
+                brain.take_recorded(&g);
+            }
+        }
+        // Sizes the trace doesn't hold (a rider in an outfit).
+        for &(k, v) in &opts.sizes {
+            if let Some(r) = race.racers.get_mut(k) {
+                r.board.outfit_size = Some(v);
+            }
+        }
+        let at_gate = s.state == 6;
+        // At the gate the race's clock follows the game's ticks: the riders'
+        // tick at which the race starts (a countdown row's tick and countdown;
+        // a step's own `game_tick` is its row's tick less one).
+        let go = rows[start..].iter().find(|r| r.race.is_some_and(|(state, _)| state == 4)).map(|r| r.tick as i64 + i64::from(r.race.map_or(0, |(_, c)| c)));
+        if at_gate && go.is_some() {
+            race.counting = true;
+        }
+        let buttons = pad::Buttons::settled(&s.held);
+        // The pad cache's slot runs a fixed number of steps ahead of the
+        // tick (the commonest lead); a row whose slot is further on was read
+        // in the middle of a step (the sample taken, the tick not yet
+        // advanced): its state isn't compared.
+        let mut leads = [0usize; 30];
+        for r in rows.iter() {
+            leads[lead(r) as usize] += 1;
+        }
+        let offset = (0..30).max_by_key(|&k| leads[k]).unwrap_or(0) as u32;
+        // Resyncing, who drew and where, for the report at each parting.
+        if opts.resync {
+            race.draws = Some(Vec::new());
+        }
+        let replay = Replay { rows, start, at: start, others, resync: opts.resync, scripts, map, buttons, offset, at_gate, go };
+        Ok((replay, race, world))
+    }
+
+    /// The row the race stands at.
+    pub fn row(&self) -> &Row {
+        &self.rows[self.at]
+    }
+
+    /// Whether the replay has reached the trace's last row.
+    pub fn done(&self) -> bool {
+        self.at + 1 >= self.rows.len()
+    }
+
+    /// The race through the next row's steps, each with the pad the game
+    /// sampled (by its slot among the row's last three) and the scripts'
+    /// tick. `Ok(false)` at the trace's end; an error where the row's pads
+    /// aren't all in the trace.
+    pub fn advance(&mut self, race: &mut Race, world: &mut CollisionWorld) -> Result<bool, String> {
+        if self.done() {
+            return Ok(false);
+        }
+        let rows = Arc::clone(&self.rows);
+        let (prev, row) = (&rows[self.at], &rows[self.at + 1]);
+        let offset = self.offset;
+        let sample = |t: u32| ((row.slot + 60 - (t + offset) % 30) % 30) as usize;
+        let steps: Vec<(u32, usize)> = (prev.tick + 1..=row.tick).map(|t| (t, sample(t))).collect();
+        if steps.is_empty() || steps.iter().any(|&(_, j)| j >= row.samples.len()) {
+            return Err(format!("{} steps from tick {} to {}, their pads not all in the trace", steps.len(), prev.tick, row.tick));
+        }
+        for (t, j) in steps {
+            // From the gate the port's race clock is the game's ticks to
+            // the start, until the race has started.
+            if self.at_gate
+                && race.counting
+                && let Some(go) = self.go
+            {
+                race.clock = -((go - (i64::from(t) - 1)) as f32) / 60.0;
+            }
+            self.buttons.update(&row.samples[j]);
+            let (input, tricks) = self.map.controls(&self.buttons);
+            let ev = race.step(world, &input, &tricks);
+            let before = race.rand;
+            self.scripts.with_rand(&mut race.rand, |sc| {
+                for (k, src, touch) in &ev.touches {
+                    sc.touch_with(*src, *k, true, *touch);
+                }
+            });
+            self.scripts.apply_effects(race);
+            let (at, all): (Vec3, Vec<Vec3>) = (race.racers[0].board.pos, race.racers.iter().map(|r| r.board.pos).collect());
+            self.scripts.with_rand(&mut race.rand, |sc| sc.step_riders(&[at], &all, Some(world)));
+            if let Some(log) = race.draws.as_mut().filter(|_| race.rand.x != before.x) {
+                let mut r = before;
+                let n = (1..=256).find(|_| {
+                    r.draw();
+                    r.x == race.rand.x
+                });
+                log.push((race.tick - 1, usize::MAX, "scripts", n.unwrap_or(0)));
+            }
+        }
+        self.at += 1;
+        Ok(true)
+    }
+
+    /// The port against the game at the row the race stands at, and with
+    /// `resync` the game's state taken where they part: the player
+    /// (riding, crouching, falling or in the air, or on a rail with the
+    /// trace's rail step), the random state, the other riders. `None` for a
+    /// row that isn't compared (torn, or read in the middle of a step).
+    pub fn compare(&mut self, race: &mut Race, world: &CollisionWorld) -> Option<Compared> {
+        let rows = Arc::clone(&self.rows);
+        let (prev, row) = (&rows[self.at - 1], &rows[self.at]);
+        if self.at == self.start || row.torn || lead(row) != self.offset {
+            return None;
+        }
+        let mut out = Compared::default();
+        let b = &race.racers[0].board;
+        let mode = b.physics_mode() as u32;
+        let (dp, dv) = (b.pos.distance(row.pos), b.vel.distance(row.vel));
+        let apart = dp > 1.0 || dv > 5.0 || mode != row.mode;
+        (out.port_pos, out.port_vel) = (b.pos, b.vel);
+        out.player = Apart { dp, dv, mode, apart, resynced: false };
+        let free = b.crash.is_none() && b.rail.is_none() && b.stall.is_none() && b.reset.is_none() && b.gate.is_none();
+        // On a rail (grinding or crouching on it), with the trace's rail
+        // step: the port takes it too, on its nearest rail.
+        let on_rail = row.mode == 4 && matches!(row.state, 2 | 7) && b.crash.is_none() && b.stall.is_none() && b.reset.is_none() && b.gate.is_none() && race.racers[0].tricks.uber_grind.is_none();
+        if let (true, true, true, Some(r)) = (apart, self.resync, on_rail, row.rail) {
+            out.player.resynced = true;
+            out.on_rail = true;
+            take_state(&mut race.racers[0].board, &row.seen());
+            take_rail(&mut race.racers[0].board, world, &r);
+        } else if apart && self.resync && free && matches!(row.state, 0 | 2 | 4 | 5) && matches!(row.mode, 0 | 1) {
+            out.player.resynced = true;
+            // Put in the air state without its takeoff, the rotation the
+            // game has too.
+            let b = &race.racers[0].board;
+            let missed = b.grounded || b.falling || b.crouch_air;
+            take_state(&mut race.racers[0].board, &row.seen());
+            if let Some(g) = row.air.filter(|_| row.state == 5 && missed) {
+                race.racers[0].tricks.rotation.take_recorded(&g);
+            }
+        }
+        // The random state: how many draws each made since the last row;
+        // resyncing, the port takes the game's.
+        if race.rand.x != row.rand {
+            let count = |to: [u32; 6]| {
+                let mut r = crate::rand::Rand { x: prev.rand };
+                (0..2000).find(|_| {
+                    let hit = r.x == to;
+                    r.draw();
+                    hit
+                })
+            };
+            let seen = std::iter::once(row.seen()).chain(row.others.iter().take(self.others).map(|o| o.seen));
+            let off = seen.zip(&race.racers).enumerate().filter(|(_, (g, r))| r.board.physics_mode() as u32 != g.mode).map(|(k, (g, r))| (k, g.state, g.mode, r.board.physics_mode() as u32)).collect();
+            out.rand = Some(RandApart { port: count(race.rand.x), game: count(row.rand), draws: race.draws.clone().unwrap_or_default(), off });
+            if self.resync {
+                race.rand = crate::rand::Rand { x: row.rand };
+            }
+        }
+        if let Some(log) = race.draws.as_mut() {
+            log.clear();
+        }
+        // The other riders, each taking the game's state where it parts.
+        for (k, o) in row.others.iter().take(self.others).enumerate() {
+            let b = &race.racers[k + 1].board;
+            let mode = b.physics_mode() as u32;
+            let (dp, dv) = (b.pos.distance(o.seen.pos), b.vel.distance(o.seen.vel));
+            let apart = dp > 1.0 || dv > 5.0 || mode != o.seen.mode;
+            let free = b.crash.is_none() && b.rail.is_none() && b.stall.is_none() && b.reset.is_none() && b.gate.is_none();
+            let resynced = apart && self.resync && free && matches!(o.seen.state, 0 | 2 | 4 | 5) && matches!(o.seen.mode, 0 | 1);
+            if resynced {
+                take_state(&mut race.racers[k + 1].board, &o.seen);
+            }
+            out.others.push(Apart { dp, dv, mode, apart, resynced });
+        }
+        Some(out)
+    }
+}
+
+/// The pad cache's slot's lead over the row's tick.
+fn lead(r: &Row) -> u32 {
+    (r.slot + 30 - r.tick % 30) % 30
+}
+
+/// The game's state at a row into a board, to start from: position,
+/// velocity, frame, lean, time scale, height; at the gate (state 6, mode 3)
+/// on the ground, with the rock as the game has it; the step count (the
+/// next step's `game_tick`, the row's riders' tick) and the last leave
+/// step, which coming back to the ground reads (`ground_enter`).
+fn seat(b: &mut Board, s: &Seen, tick: u32, left: Option<i32>) {
+    b.gate = None;
+    (b.pos, b.vel, b.normal, b.up) = (s.pos, s.vel, s.normal, s.up);
+    b.heading = (s.fwd - s.normal * s.fwd.dot(s.normal)).normalize_or(s.fwd);
+    b.grounded = s.mode == 0 || s.mode == 4 || s.state == 6;
+    (b.lean.value, b.time_scale, b.height) = (s.lean, s.scale, s.height);
+    if s.state == 6 {
+        b.gate_wait(0.0, 0.0);
+        if let Some(g) = b.gate.as_mut() {
+            g.rock = s.rock;
+        }
+    }
+    b.ticks = tick as i32;
+    if let Some(left) = left {
+        b.left_ground = left;
+    }
+}
+
+/// The game's state at a row, as far as the trace shows it, into the port's
+/// board (resyncing); the predictor starts again in the air.
+fn take_state(b: &mut Board, r: &Seen) {
+    // In the air the trace's normal is the drawn rider's up (`+0x180`, the
+    // trick's turn in it); the port's air normal is the frame's up.
+    let normal = if matches!(r.mode, 0 | 4) { r.normal } else { r.up };
+    (b.pos, b.vel, b.normal, b.up) = (r.pos, r.vel, normal, r.up);
+    b.heading = (r.fwd - normal * r.fwd.dot(normal)).normalize_or(r.fwd);
+    (b.lean.value, b.crouch.value, b.brake.value, b.height) = (r.lean, r.crouch, r.brake, r.height);
+    // Put on the ground from the air: touched down now (the machine's
+    // `+0x10`, which the traces don't hold).
+    if r.mode == 0 && !b.grounded {
+        b.touched = b.ticks;
+    }
+    b.grounded = r.mode == 0;
+    b.falling = r.state == 4;
+    // Off the ground still in the crouch state (2).
+    b.crouch_air = r.state == 2 && r.mode == 1;
+    if !b.grounded {
+        b.predict();
+    }
+    b.pose_bone(b.bone);
+}
+
+/// The game's rail step into the port's board (resyncing on a rail): its
+/// direction, time, tilt, share, yaw and grind stance on the port's
+/// nearest rail, and the balance, reach and grind blend.
+fn take_rail(b: &mut Board, world: &CollisionWorld, r: &RailRow) {
+    let Some(hit) = world.rails.nearest(b.pos, 300.0) else { return };
+    let from_air = b.rail.is_some_and(|g| g.from_air);
+    let stance = u8::try_from(r.stance).unwrap_or(1);
+    b.rail = Some(crate::board::Grind { rail: hit.rail, s: hit.s, dir: r.dir, time: r.time, tilt: r.tilt, share: r.share, yaw: r.yaw, stance, from_air });
+    let smoothed = |v: [f32; 3]| crate::lean::Smoothed { value: v[0], rate: v[1], target: v[2] };
+    (b.balance, b.reach, b.grind_lean) = (smoothed(r.balance), smoothed(r.reach), smoothed(r.blend));
+    (b.grounded, b.falling, b.crouch_air) = (true, false, false);
+}

@@ -23,6 +23,7 @@ pub mod race;
 pub use ssx3_script::rand;
 pub mod rail;
 pub mod reaction;
+pub mod replay;
 pub mod rivals;
 pub mod scripted;
 pub mod spheretree;
