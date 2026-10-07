@@ -810,13 +810,15 @@ impl CollisionWorld {
             }
         }
         for (k, t) in self.trees.iter().enumerate() {
-            if !keep(t.flags) || t.placed.centre().distance(centre) >= t.placed.radius() + radius {
+            if t.boxed.is_some() || !keep(t.flags) || t.placed.centre().distance(centre) >= t.placed.radius() + radius {
                 continue;
             }
             if let Some(h) = t.placed.sphere_contact(centre, radius) {
                 out.push(Contact { point: h.point, normal: h.normal, depth: h.depth, tri: (self.tris.len() + k) as u32 });
             }
         }
+        // The model boxes, met as the rider's query meets them.
+        self.box_hits(centre, radius, keep, out);
         out.sort_by(|a, b| b.depth.total_cmp(&a.depth));
     }
 
@@ -894,25 +896,13 @@ impl CollisionWorld {
                 }
             }
         }
-        // The box parts near the bound (from the grid, and those moved),
-        // in their order.
-        let mut near: Vec<u32> = box_cells(centre, radius).filter_map(|cell| self.box_grid.get(&cell)).flatten().copied().chain(self.moved_boxes.iter().copied()).collect();
-        near.sort_unstable();
-        near.dedup();
-        for k in near {
-            let t = &self.trees[k as usize];
-            let Some((lo, hi)) = t.boxed else { continue };
-            if !keep_flags(t.flags) || t.reach.0.distance(centre) >= t.reach.1 + radius {
-                continue;
-            }
-            // A model's own part: the tree's bound against its box, in the
-            // object's space (`ridertree_box`, `0x32AD80`: each sphere's
-            // turn tests the bound again, so the bound's hit is the one).
-            let m = t.placed.matrix;
-            let scale = m.x_axis.truncate().length();
-            if let Some((p, n, d)) = sphere_box(radius / scale, lo, hi, m.inverse().transform_point3(centre)) {
-                keep(Contact { point: m.transform_point3(p), normal: m.transform_vector3(n).normalize_or_zero(), depth: d * scale, tri: self.tris.len() as u32 + k });
-            }
+        // A model's own part: the tree's bound against its box
+        // (`ridertree_box`, `0x32AD80`: each sphere's turn tests the bound
+        // again, so the bound's hit is the one).
+        let mut boxed = Vec::new();
+        self.box_hits(centre, radius, &keep_flags, &mut boxed);
+        for c in boxed {
+            keep(c);
         }
         for (k, t) in self.trees.iter().enumerate() {
             if t.boxed.is_some() || !keep_flags(t.flags) {
@@ -1165,6 +1155,29 @@ pub fn add_instance(b: &mut Builder, w: &World, s: &Scripts, inst: &Instance, lo
                     let tris = mesh.indices.chunks_exact(3).map(|t| if mirrored { [t[0], t[2], t[1]] } else { [t[0], t[1], t[2]] });
                     b.add_mesh(&positions, None, tris, surface, location, f);
                 }
+            }
+        }
+    }
+}
+
+impl CollisionWorld {
+    /// The model boxes a sphere meets (near it on the grid, and those
+    /// moved), in their order: the sphere taken into each object's space
+    /// against its box (`sphere_box`).
+    fn box_hits(&self, centre: Vec3, radius: f32, keep: impl Fn(u8) -> bool, out: &mut Vec<Contact>) {
+        let mut near: Vec<u32> = box_cells(centre, radius).filter_map(|cell| self.box_grid.get(&cell)).flatten().copied().chain(self.moved_boxes.iter().copied()).collect();
+        near.sort_unstable();
+        near.dedup();
+        for k in near {
+            let t = &self.trees[k as usize];
+            let Some((lo, hi)) = t.boxed else { continue };
+            if !keep(t.flags) || t.reach.0.distance(centre) >= t.reach.1 + radius {
+                continue;
+            }
+            let m = t.placed.matrix;
+            let scale = m.x_axis.truncate().length();
+            if let Some((p, n, d)) = sphere_box(radius / scale, lo, hi, m.inverse().transform_point3(centre)) {
+                out.push(Contact { point: m.transform_point3(p), normal: m.transform_vector3(n).normalize_or_zero(), depth: d * scale, tri: self.tris.len() as u32 + k });
             }
         }
     }

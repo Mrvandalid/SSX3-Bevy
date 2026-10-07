@@ -665,11 +665,13 @@ fn place_visuals(
         let lean = sign * raw;
         let (stand, pitch) = (sign * b.stall.map_or(0.0, |s| s.tilt), sign * less(b.pitch.value));
         let raise = b.raise.max(0.0) * b.align.value / size;
-        let tilt = rider.pose_on_board(&mut board, sign * less(raw), pitch, stand, turned, b.align.value, raise, b.ik_weight, &mut transforms);
-        // The lean's sideways shift, and the body's bump absorption along
-        // the model's up (`Rider+0x2C8`, `ssx3_ride::anim::Anim::body`).
-        let shift = -side * (0.01 * size * crate::rider::LEAN_SHIFT * lean) + up * (0.01 * racer.anim.body);
-        let base = Mat4::from_cols(axes.x_axis.extend(0.0), axes.y_axis.extend(0.0), axes.z_axis.extend(0.0), (feet + shift).extend(1.0)) * tilt;
+        // The body's bump absorption (`Rider+0x2C8`, `ssx3_ride::anim::Anim::body`)
+        // along the leaned model's up, the board left where it is.
+        let absorb = racer.anim.body / size;
+        let tilt = rider.pose_on_board(&mut board, sign * less(raw), pitch, stand, turned, b.align.value, raise, absorb, b.ik_weight, &mut transforms);
+        // The lean's sideways shift.
+        let shift = -side * (0.01 * size * crate::rider::LEAN_SHIFT * lean);
+        let base = Mat4::from_cols(axes.x_axis.extend(0.0), axes.y_axis.extend(0.0), axes.z_axis.extend(0.0), (feet + shift).extend(1.0)) * tilt * Mat4::from_translation(Vec3::Z * absorb);
         if let Ok(mut t) = transforms.get_mut(root) {
             *t = Transform::from_matrix(base);
         }

@@ -288,7 +288,7 @@ impl Rider {
     /// tilt, a model-space matrix applied under the root; the sideways shift
     /// that goes with it is world space, left to the caller.
     #[allow(clippy::too_many_arguments)]
-    pub fn pose_on_board(&self, board: &mut BoardPose, lean: f32, pitch: f32, stand: f32, turned: bool, align: f32, raise: f32, ik: f32, locals: &mut Query<&mut Transform>) -> Mat4 {
+    pub fn pose_on_board(&self, board: &mut BoardPose, lean: f32, pitch: f32, stand: f32, turned: bool, align: f32, raise: f32, absorb: f32, ik: f32, locals: &mut Query<&mut Transform>) -> Mat4 {
         let p = board.root.0;
         let pivot = if turned { Vec3::new(-p.x, -p.y, p.z) } else { p };
         let r = Quat::from_rotation_x(pitch * 30f32.to_radians()) * Quat::from_rotation_y(lean * LEAN_DEGREES.to_radians());
@@ -297,6 +297,10 @@ impl Rider {
         // The ground normal, in the tilted model space.
         board.align_to((r * s).inverse() * Vec3::Z, align);
         board.root.0 += (r * s).inverse() * Vec3::Z * raise;
+        // The body's bump absorption lifts the body, not the board
+        // (`rider_pose`'s two roots): the board sits that much lower in the
+        // model, which the caller lifts by it.
+        board.root.0.z -= absorb;
         if ik > 0.0 {
             self.plant_feet(board, ik, locals);
         }
