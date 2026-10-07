@@ -76,7 +76,7 @@ enum Base {
 /// The player's further fields, after the pad samples: (name, base,
 /// offset, words, integer). A smoothed value is the value, its rate, its
 /// target, so an aim is (rate, target).
-const MORE: [(&str, Base, u32, u32, bool); 61] = [
+const MORE: [(&str, Base, u32, u32, bool); 63] = [
     ("drawn", Base::Rider, 0x180, 3, false),
     ("rates", Base::Rider, 0x2dc, 2, false),
     ("lean_aim", Base::Rider, 0x1f4, 2, false),
@@ -156,6 +156,11 @@ const MORE: [(&str, Base, u32, u32, bool); 61] = [
     ("model_side", Base::Rider, 0x160, 3, false),
     ("model_fwd", Base::Rider, 0x170, 3, false),
     ("last_wall", Base::Rider, 0x3e0, 3, false),
+    // The drawn matrix's translation (`+0x190`, the feet a wall hit's height
+    // is measured from) and the anim override's position (`+0x9D0`, which
+    // the rail's reach adds to the board bone).
+    ("model_pos", Base::Rider, 0x190, 3, false),
+    ("override", Base::Rider, 0x9d0, 3, false),
 ];
 
 /// Each other rider's fields, as `r{slot}_{name}{word}` (its slot in the
@@ -218,6 +223,60 @@ const OTHER: [(&str, Base, u32, u32, bool); 50] = [
     ("level", Base::Rider, 0x2f4, 1, true),
     ("level_timer", Base::Rider, 0x2f0, 1, false),
 ];
+
+/// The anim controller's layers (`Controller+0x50`).
+const LAYERS: u32 = 6;
+
+/// An anim layer instance's fields (`anim_track_instances`, `0x314140`):
+/// three sub-clips from `+0x04`, 28 bytes each (the clip key, `clip << 8 |
+/// bank`; the time and length in seconds, `time…_0` and `_1`; the weight;
+/// whether active), then
+/// `+0x90`, `+0x94` (its fade, as `state_uber_grind` sets `+0x90` to 1) and
+/// `+0xC0` (at its end): (name, integer, words), read in this order.
+const INSTANCE: [(&str, bool, u32); 14] = [
+    ("clip0_", true, 1),
+    ("time0_", false, 2),
+    ("weight0_", false, 1),
+    ("active0_", true, 1),
+    ("clip1_", true, 1),
+    ("time1_", false, 2),
+    ("weight1_", false, 1),
+    ("active1_", true, 1),
+    ("clip2_", true, 1),
+    ("time2_", false, 2),
+    ("weight2_", false, 1),
+    ("active2_", true, 1),
+    ("fade", false, 2),
+    ("end", true, 1),
+];
+
+/// Each instance's [`INSTANCE`] words (`None` for none), and the instance
+/// before each (`+0xC8`), in one read; a read that ends on another tick
+/// marks the row torn.
+type Instances = (Vec<Option<Vec<u32>>>, Vec<u32>);
+fn instances(p: &mut Pine, at: &[u32], poll: [u32; 2], (tick, slot): (u32, u32), torn: &mut bool) -> Result<Instances> {
+    let live = |a: u32| a != 0 && a < 0x0200_0000;
+    let offsets: Vec<u32> = (0..3).flat_map(|s| [4 + 28 * s, 8 + 28 * s, 0x10 + 28 * s, 0x14 + 28 * s, 0x18 + 28 * s]).chain([0x90, 0x94, 0xc0, 0xc8]).collect();
+    let mut addrs: Vec<u32> = at.iter().filter(|&&a| live(a)).flat_map(|&a| offsets.iter().map(move |o| a + o)).collect();
+    addrs.extend(poll);
+    let v = p.read_words(&addrs)?;
+    *torn |= v[v.len() - 2] != tick || v[v.len() - 1] != slot;
+    let (mut words, mut next) = (Vec::new(), Vec::new());
+    let mut k = 0;
+    for &a in at {
+        if live(a) {
+            let w = &v[k..k + offsets.len()];
+            // The clip key, time, length, weight, active (×3), the fade and the end.
+            words.push(Some(w[..offsets.len() - 1].to_vec()));
+            next.push(w[offsets.len() - 1]);
+            k += offsets.len();
+        } else {
+            words.push(None);
+            next.push(0);
+        }
+    }
+    Ok((words, next))
+}
 
 /// The addresses of `fields` for a rider, and whether each word is an
 /// integer; the column names go to `names`.
@@ -355,6 +414,38 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
             names.push(format!("bone{i}p{}_{w}", parent.map_or(-1, |p| p as i64)));
         }
     }
+    // The rider's sphere tree (`[rider+0xAA0]`, `RiderSphereTree`): its
+    // bound's centre (`+0x10`) and each sphere's centre (`+0x30`, 0x20
+    // each: centre, radius `+0x40`, bone `+0x44`), as the last pose left
+    // them: the spheres the contacts test.
+    let tree = word(&mut p, rider + 0xaa0)?;
+    if tree != 0 && tree < 0x0200_0000 {
+        let count = word(&mut p, tree + 0x2c)?.min(16);
+        for w in 0..3 {
+            more.push((tree + 0x10 + 4 * w, false));
+            names.push(format!("tree_bound{w}"));
+        }
+        for k in 0..count {
+            for w in 0..3 {
+                more.push((tree + 0x30 + 0x20 * k + 4 * w, false));
+                names.push(format!("tree{k}_{w}"));
+            }
+        }
+    }
+    // The anim layers' tracks (`[[rider+0x784]+0x50]`, 8 bytes a layer,
+    // `+4` its newest instance): read each row, then their instances.
+    let anim = word(&mut p, rider + 0x784)?;
+    let tracks = word(&mut p, anim + 0x50)?;
+    let heads: Vec<u32> = (0..LAYERS).map(|l| tracks + 8 * l + 4).collect();
+    for l in 0..LAYERS {
+        for i in 0..2 {
+            for &(field, _, n) in &INSTANCE {
+                for w in 0..n {
+                    names.push(format!("layer{l}_{i}_{field}{w}"));
+                }
+            }
+        }
+    }
     eprintln!("{others} other riders, {} words a row", addrs.len() + 3 * 24 + more.len() + 2);
     let mut f = std::io::BufWriter::new(std::fs::File::create(out)?);
     write!(f, "tick,torn,slot")?;
@@ -398,9 +489,14 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
             all.extend((0..24).map(|k| cache + 400 * s + 4 + 4 * k));
         }
         all.extend(more.iter().map(|m| m.0));
+        all.extend(&heads);
         all.extend(poll);
         let v = p.read_words(&all)?;
-        let is_torn = v[v.len() - 2] != tick || v[v.len() - 1] != slot;
+        let mut is_torn = v[v.len() - 2] != tick || v[v.len() - 1] != slot;
+        // Each layer's newest instance and the one before it (`+0xC8`).
+        let newest: Vec<u32> = v[v.len() - 2 - heads.len()..v.len() - 2].to_vec();
+        let (first, firsts_next) = instances(&mut p, &newest, poll, (tick, slot), &mut is_torn)?;
+        let (second, _) = instances(&mut p, &firsts_next, poll, (tick, slot), &mut is_torn)?;
         torn += usize::from(is_torn);
         write!(f, "{tick},{},{slot}", u8::from(is_torn))?;
         let mut i = 0;
@@ -439,6 +535,21 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
                 write!(f, ",{}", f32::from_bits(v[i]))?;
             }
             i += 1;
+        }
+        for l in 0..LAYERS as usize {
+            for words in [&first[l], &second[l]] {
+                let mut j = 0;
+                for &(_, int, n) in &INSTANCE {
+                    for _ in 0..n {
+                        match words {
+                            Some(w) if int => write!(f, ",{}", w[j] as i32)?,
+                            Some(w) => write!(f, ",{}", f32::from_bits(w[j]))?,
+                            None => write!(f, ",")?,
+                        }
+                        j += 1;
+                    }
+                }
+            }
         }
         writeln!(f)?;
         rows += 1;
