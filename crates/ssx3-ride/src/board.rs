@@ -3007,6 +3007,7 @@ impl Board {
             self.balance.aim(0.0, 1.0 / 30.0);
             self.rider_ollie(-1.0);
             self.leave_rail();
+            self.hold_to_cap();
             // Mode 1's entry (`air_enter`) starts the landing's search.
             self.predict();
             if input.jump {
@@ -3041,7 +3042,18 @@ impl Board {
             self.predict();
             ev.jumped = true;
         }
+        // The post-step (`0x13BFA8`) holds the speed to the cap, after the
+        // step's pull and boost.
+        self.hold_to_cap();
         ev
+    }
+
+    /// The speed held to the cap (`+0x2E4`).
+    fn hold_to_cap(&mut self) {
+        let speed = self.vel.length();
+        if speed > self.cap {
+            self.vel *= self.cap / speed;
+        }
     }
 
     /// Turns the frame (`heading`, `normal`) toward `up` and `forward` by
