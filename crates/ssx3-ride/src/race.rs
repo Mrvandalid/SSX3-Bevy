@@ -517,6 +517,7 @@ impl Race {
             let dt = inputs[k].2;
             let r = &mut self.racers[k];
             r.board.air_post_step(world, &self.tuning, dt, &mut events);
+            r.board.ground_post_step(world, &self.tuning, &mut events);
             let (drawn_up, category) = (r.tricks.drawn_up(&r.board), r.tricks.body_category());
             let before = self.rand;
             let (touch, push) = crate::object::contact(&mut r.board, world, &self.tuning, drawn_up, category, &mut events, &mut self.rand);

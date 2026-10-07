@@ -288,7 +288,8 @@ pub struct Board {
     pub spring: [f32; 2],
     pub height: f32,
     /// The step's physics ran on the ground (mode 0), so its post-step
-    /// holds the speed to the cap ([`Board::post_step`]).
+    /// collides the body ([`Board::ground_post_step`]) and holds the speed
+    /// to the cap ([`Board::post_step`]).
     ground_post: bool,
     /// The boost as the last step left it (`Rider+0x2FC` at the tick's
     /// start, which the speed cap reads).
@@ -1244,6 +1245,7 @@ impl Board {
     pub fn step(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
         let mut ev = self.step_physics(input, world, t, dt);
         self.air_post_step(world, t, dt, &mut ev);
+        self.ground_post_step(world, t, &mut ev);
         ev
     }
 
@@ -1258,6 +1260,17 @@ impl Board {
             *at += d;
         }
         self.posed_at = self.pos;
+    }
+
+    /// The ground's post-step (`ground_post_step`, which `phys_post_step`
+    /// runs after the tick's pose), its body part: the walls through the
+    /// sphere tree as this tick posed it (`ground_body_collide`, with the
+    /// ground's normal, also on the step that leaves the ground, before the
+    /// air's mode), skipped for an AI rider near its path.
+    pub fn ground_post_step(&mut self, world: &CollisionWorld, t: &Tuning, ev: &mut Events) {
+        if self.ground_post && !self.near_path {
+            self.pos = self.walls(world, self.pos, t, false, ev);
+        }
     }
 
     /// The air's post-step (`air_touchdown`, which `phys_post_step` runs at
@@ -1901,8 +1914,9 @@ impl Board {
                 self.charge += dt;
             }
             self.vel = v;
+            // The move and the ground's probe; the body's walls come in the
+            // post-step, after the tick's pose ([`Board::ground_post_step`]).
             let target = self.pos + moved * dt;
-            let target = if self.near_path { target } else { self.walls(world, target, t, false, &mut ev) };
             if self.grounded {
                 if !self.probe(world, target) {
                     self.grounded = false;
@@ -2889,7 +2903,7 @@ impl Board {
                     // starts the landing's search again (`predictor_start`).
                     self.wall_count += 1.0 - n.dot(self.last_wall).max(0.0);
                     self.last_wall = n;
-                    if !self.grounded {
+                    if air && !self.grounded {
                         self.predictor = Predictor::start(target, self.vel);
                         self.sync_prediction();
                     }

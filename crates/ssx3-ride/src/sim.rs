@@ -213,6 +213,7 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
             board.pose_bone(Some(anim.board_root(lib) * board.size() + glam::Vec3::Z * anim.body));
         }
         board.air_post_step(world, tuning, DT, &mut ev);
+        board.ground_post_step(world, tuning, &mut ev);
         // The instance contact (`crate::object`); no tricks here, so the air
         // anim is a plain one and the drawn up the board's.
         let drawn_up = if board.grounded { board.normal } else { board.up };
