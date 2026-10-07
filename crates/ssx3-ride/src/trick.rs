@@ -1383,11 +1383,16 @@ impl Tricks {
     fn uber_grind_step(&mut self, board: &mut Board, input: &TrickInput, dt: f32) -> Option<Landing> {
         let button = grab_index(input.grabs).filter(|&i| i < 4);
         let Some(mut u) = self.uber_grind.take() else {
-            // `rail_uber_check`, from the grind state.
+            // `rail_uber_check`, from the grind state (step 4, before its
+            // rail spins: a spin playing doesn't stop it, and its anim gives
+            // way to the start's).
             let g = board.rail?;
             let which = button?;
-            if self.level_timer <= 0.0 || self.press.is_some() || self.rail.is_some_and(|r| r.anim.is_some()) {
+            if self.level_timer <= 0.0 || self.press.is_some() {
                 return None;
+            }
+            if let Some(r) = self.rail.as_mut() {
+                r.anim = None;
             }
             let from = g.stance;
             let slot = match from { 4 => 0, 3 => 1, 2 => 2, _ => 3 };

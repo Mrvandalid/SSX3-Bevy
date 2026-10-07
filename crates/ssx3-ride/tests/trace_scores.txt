@@ -115,11 +115,11 @@ snowjam-zoe-7.csv	value: body	7516	221
 snowjam-zoe-7.csv	value: crouch	81	8
 snowjam-zoe-7.csv	value: height	441	73
 snowjam-zoe-7.csv	value: lean	990	87
-snowjam-zoe-7.csv	value: meter	301	12
+snowjam-zoe-7.csv	value: meter	322	12
 snowjam-zoe-7.csv	value: pitch	6	6
 snowjam-zoe-7.csv	value: speed cap	239	20
 snowjam-zoe-7.csv	value: spring	137	16
-snowjam-zoe-7.csv	value: stance	105	8
+snowjam-zoe-7.csv	value: stance	90	7
 snowjam-zoe-7.csv	value: surface	400	19
 snowjam-zoe-8.csv	others: in another physics mode	1353	109
 snowjam-zoe-8.csv	others: over 10 cm	2099	91

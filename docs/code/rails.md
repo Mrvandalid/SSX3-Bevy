@@ -38,7 +38,7 @@ A trick button on a rail while the trick level's timer runs (`rail_uber_check`) 
 | R1 | Butt Stand | 0xE5–0xE8: 365, 368, 367, 366 | 0xE9: 369 (35) | 0xEA: 370, 371 | 0xEC: 372 (15) |
 | R2 | Foot Surf | 0xED–0xF0: 374, 377, 376, 375 | 0xF1: 378 (54) | 0xF2: 379, 380 | 0xF4: 381 (14) |
 
-All category 21 (0x15), blend 0.23; the ends' end behaviour 8 (to anim 0x13). The port's `Tricks::uber_grind_step` runs them for the player (the AI never presses a trick button on a rail).
+All category 21 (0x15), blend 0.23; the ends' end behaviour 8 (to anim 0x13). The port's `Tricks::uber_grind_step` runs them for the player (the AI never presses a trick button on a rail), starting one during a rail spin too (step 4 comes before the spins; the spin's anim gives way to the start's), as trace 10 does at 5396 ten ticks into a spin.
 
 ## The rail step (`rail_step`, `0x13AF28`, physics mode 4)
 
