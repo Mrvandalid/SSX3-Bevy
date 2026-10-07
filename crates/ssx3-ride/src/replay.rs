@@ -69,6 +69,9 @@ pub struct Hidden {
     pub ground_spin: Option<f32>,
     /// The step the board last came on to the ground (`machine+0x10`).
     pub touched: Option<i32>,
+    /// The trick level (`+0x2F4`) and its timer (`+0x2F0`), the tricks'.
+    pub level: Option<u8>,
+    pub level_timer: Option<f32>,
 }
 
 impl Hidden {
@@ -306,6 +309,8 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
                 boosts: two("boosts"),
                 ground_spin: one("rates"),
                 touched: one("touched").map(|t| t as i32),
+                level: one("level").map(|l| l as u8),
+                level_timer: one("level_timer"),
             }
         };
         let mut samples = [[0.0; pad::VALUES]; 3];
@@ -770,10 +775,18 @@ impl Replay {
     }
 }
 
-/// The game's meter into a racer's tricks, when the trace has it.
+/// The game's meter, trick level and its timer into a racer's tricks, as
+/// far as the trace has them (copying the meter skips the fill that
+/// raises the level and starts its timer).
 fn take_meter(r: &mut crate::race::Racer, h: &Hidden) {
     if let Some(m) = h.meter {
         r.tricks.meter = m;
+    }
+    if let Some(l) = h.level {
+        r.tricks.level = l;
+    }
+    if let Some(t) = h.level_timer {
+        r.tricks.level_timer = t;
     }
 }
 
