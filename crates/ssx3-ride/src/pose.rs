@@ -436,7 +436,10 @@ impl Skeleton {
         let place = |p: Vec3| root + axes * ((pivot + lean * (stand * p - pivot)) * f.scale);
         let hips_y = (axes * (tilt * (model[0].1 * Vec3::Y))).normalize_or_zero();
         let board_rot = (Quat::from_mat3(&axes) * tilt * board.root.1).normalize();
-        let model_rot = (Quat::from_mat3(&axes) * tilt).normalize();
+        // The game turns the model round (the stance flag) and across a rail
+        // (grind stance 3, 4) in its roots (`anim_turn_roots`), not in the
+        // drawn matrix: turned back.
+        let model_rot = (Quat::from_mat3(&axes) * tilt * Quat::from_rotation_z(-f.root_turn)).normalize();
         Some(Posed { places: model.iter().map(|m| place(m.0)).collect(), hips_y, pivot: h, board: board_rot, model: model_rot })
     }
 }
@@ -498,4 +501,8 @@ pub struct BodyFrame {
     pub align: f32,
     /// The leg IK's weight (`Rider+0x318`, [`crate::board::Board::ik_weight`]).
     pub ik: f32,
+    /// How far the frame is turned about its up from the board's (the
+    /// stance flag's half turn, a rail's quarter): the turn the game makes
+    /// in the model's roots instead (rad).
+    pub root_turn: f32,
 }

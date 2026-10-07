@@ -202,6 +202,9 @@ pub struct Row {
     /// The drawn rider's up (`+0x180`: the model's, the trick's rotation
     /// in it), which the air's touchdown looks along.
     pub drawn: Option<Vec3>,
+    /// The drawn rider's matrix's side and forward (`+0x160`, `+0x170`;
+    /// `drawn` its up), when the trace has them.
+    pub model: Option<(Vec3, Vec3)>,
     /// The predicted landing's point and normal (the predictor's `+0x00`,
     /// `+0x20`): where the game's own query met the world.
     pub pred_hit: Option<(Vec3, Vec3)>,
@@ -388,6 +391,7 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
             pitch: num("pitch0").ok(),
             align: num("align0").ok(),
             drawn: v3("drawn").ok(),
+            model: v3("model_side").and_then(|s| Ok((s, v3("model_fwd")?))).ok(),
             pred_hit: v3("pred_point").ok().zip(v3("pred_normal").ok()),
             bones: bones
                 .iter()

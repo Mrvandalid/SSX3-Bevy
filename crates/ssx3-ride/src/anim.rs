@@ -684,6 +684,9 @@ impl Library {
         // turned round with the stance flag, all three turn the other way.
         let less = |v: f32| v.signum() * (v.abs() - 2.0 * b.brake.value.abs()).max(0.0);
         let sign = if anim.inputs.mirror { -1.0 } else { 1.0 };
+        let plain = crate::crash::Axes::drawn(b.heading, b.up, 0.0, 0.0, 0.0).forward;
+        let turned = rest.forward * turn;
+        let root_turn = plain.cross(turned).dot(rest.up).atan2(plain.dot(turned));
         crate::pose::BodyFrame {
             side: axes.side * turn,
             forward: axes.forward * turn,
@@ -698,6 +701,7 @@ impl Library {
             normal: b.normal,
             align: b.align.value,
             ik: b.ik_weight,
+            root_turn,
         }
     }
 
