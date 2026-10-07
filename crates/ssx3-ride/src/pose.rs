@@ -348,12 +348,19 @@ impl Skeleton {
     /// `rider_leg_ik`): each foot's target is `board_childg`'s model
     /// transform combined with the foot's setup place; the legs' local
     /// rotations in `pose` take the IK's.
-    pub fn plant_feet(&self, pose: &mut Pose, board: &BoardPose) {
+    pub fn plant_feet(&self, pose: &mut Pose, board: &BoardPose, weight: f32) {
         let (Some((left, right)), Some(on_board)) = (self.feet, self.foot_on_board) else { return };
+        if weight <= 0.0 {
+            return;
+        }
         let (cp, cq) = board.child_model();
         for (foot, (op, oq)) in [(left, on_board[0]), (right, on_board[1])] {
             let model = self.model(pose);
-            if let Some((thigh, [t, s, f])) = self.leg_ik(&model, foot, cp + cq * op, cq * oq) {
+            // Under weight 1 the foot goes only part way from the anim's
+            // (`rider_leg_ik`, its rotation by `0x31B778`'s slerp).
+            let (target, rot) = (cp + cq * op, cq * oq);
+            let (target, rot) = if weight < 1.0 { (model[foot].0.lerp(target, weight), model[foot].1.slerp(rot, weight)) } else { (target, rot) };
+            if let Some((thigh, [t, s, f])) = self.leg_ik(&model, foot, target, rot) {
                 let shin = self.parents[foot].unwrap_or(foot);
                 (pose.rotations[thigh], pose.rotations[shin], pose.rotations[foot]) = (t, s, f);
             }
@@ -421,7 +428,7 @@ impl Skeleton {
         let tilt = lean * stand;
         let axes = Mat3::from_cols(f.side, f.forward, f.up);
         board.align_to(tilt.inverse() * (axes.transpose() * f.normal), f.align);
-        self.plant_feet(&mut pose, &board);
+        self.plant_feet(&mut pose, &board, f.ik);
         let model = self.model(&pose);
         // The drawn rotation turns the frame about the hips' point.
         let h = pose.hips * f.scale;
@@ -470,4 +477,6 @@ pub struct BodyFrame {
     pub scale: f32,
     pub normal: Vec3,
     pub align: f32,
+    /// The leg IK's weight (`Rider+0x318`, [`crate::board::Board::ik_weight`]).
+    pub ik: f32,
 }

@@ -665,7 +665,7 @@ fn place_visuals(
         let lean = sign * raw;
         let (stand, pitch) = (sign * b.stall.map_or(0.0, |s| s.tilt), sign * less(b.pitch.value));
         let raise = b.raise.max(0.0) * b.align.value / size;
-        let tilt = rider.pose_on_board(&mut board, sign * less(raw), pitch, stand, turned, b.align.value, raise, true, &mut transforms);
+        let tilt = rider.pose_on_board(&mut board, sign * less(raw), pitch, stand, turned, b.align.value, raise, b.ik_weight, &mut transforms);
         // The lean's sideways shift, and the body's bump absorption along
         // the model's up (`Rider+0x2C8`, `ssx3_ride::anim::Anim::body`).
         let shift = -side * (0.01 * size * crate::rider::LEAN_SHIFT * lean) + up * (0.01 * racer.anim.body);

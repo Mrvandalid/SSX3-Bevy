@@ -417,6 +417,11 @@ pub struct Board {
     /// The posed board bone's rotation in the world (`board_rootg`, X
     /// along the board, Y its up), from the last pose.
     pub board_rot: Option<Quat>,
+    /// The leg IK's weight (`Rider+0x318`, `rider_ik_weight`, in the tick's
+    /// checks): to 0 at 0.05 a tick while layer 2 plays a category
+    /// 0x14–0x1A anim (the Ubers, the Uber grind, the crashes without the
+    /// board), else to 1; at 0 the pose holds no foot to the board.
+    pub ik_weight: f32,
     /// The landing predictor ([`Predictor`]).
     pub predictor: Predictor,
     /// The air state's spin adjustment is past 5° (`machine+0x258`; set by
@@ -857,6 +862,7 @@ impl Board {
             air_post: false,
             posed_at: Vec3::ZERO,
             board_rot: None,
+            ik_weight: 1.0,
             predictor: Predictor::default(),
             air_spinning: false,
             grabbing: false,
@@ -2421,12 +2427,13 @@ impl Board {
     pub fn pose_bone(&mut self, bone: Option<Vec3>) {
         self.bone = bone;
         self.posed_at = self.pos;
+        let heading = self.rail_model_heading();
         self.bone_at = bone.map(|b| {
-            let a = crate::crash::Axes::drawn(self.heading, self.normal, self.drawn[0], self.drawn[1], self.drawn_share);
+            let a = crate::crash::Axes::drawn(heading, self.normal, self.drawn[0], self.drawn[1], self.drawn_share);
             let shift = self.normal.cross(self.heading) * (45.0 * self.size() * self.lean.value);
             // The drawn rotation turns the frame about the hips (the model
             // turned round with the stance flag).
-            let r = crate::crash::Axes::drawn(self.heading, self.normal, 0.0, 0.0, 0.0);
+            let r = crate::crash::Axes::drawn(heading, self.normal, 0.0, 0.0, 0.0);
             let turn = if self.stance() { -1.0 } else { 1.0 };
             let h = self.hips_pivot;
             let at = |a: &crate::crash::Axes, v: Vec3| (a.side * v.x + a.forward * v.y) * turn + a.up * v.z;
@@ -2575,6 +2582,19 @@ impl Board {
         }
         let tan = world.rails.rails[hit.rail].tangent(hit.s);
         self.in_reach(world, &hit, tan).then_some((hit, tan))
+    }
+
+    /// The heading the model faces by: on a rail across it (grind stances
+    /// 3 and 4) the frame faces along the rail and the model's root is
+    /// turned back a quarter, +90° or −90° about the up (`rail_face`), so
+    /// the board stays across; otherwise the board's.
+    pub fn rail_model_heading(&self) -> Vec3 {
+        let turn = match self.rail.map(|g| g.stance) {
+            Some(3) => FRAC_PI_2,
+            Some(4) => -FRAC_PI_2,
+            _ => return self.heading,
+        };
+        Quat::from_axis_angle(self.up, turn) * self.heading
     }
 
     /// The posed board bone's place (`Rider+0x8A0`, which `rail_find`

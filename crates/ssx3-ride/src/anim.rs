@@ -674,8 +674,9 @@ impl Library {
 
     /// Where and how a rider's model stands ([`crate::pose::BodyFrame`]).
     fn frame(&self, anim: &Anim, b: &Board) -> crate::pose::BodyFrame {
-        let axes = crate::crash::Axes::drawn(b.heading, b.up, b.drawn[0], b.drawn[1], b.drawn_share);
-        let rest = crate::crash::Axes::drawn(b.heading, b.up, 0.0, 0.0, 0.0);
+        let heading = b.rail_model_heading();
+        let axes = crate::crash::Axes::drawn(heading, b.up, b.drawn[0], b.drawn[1], b.drawn_share);
+        let rest = crate::crash::Axes::drawn(heading, b.up, 0.0, 0.0, 0.0);
         let turn = if b.stance() { -1.0 } else { 1.0 };
         let tilt = anim.inputs.tilt;
         // `rider_lean`: the lean and the pitch each less twice the brake
@@ -696,6 +697,7 @@ impl Library {
             scale: b.size(),
             normal: b.normal,
             align: b.align.value,
+            ik: b.ik_weight,
         }
     }
 

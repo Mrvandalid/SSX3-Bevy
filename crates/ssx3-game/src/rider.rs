@@ -288,7 +288,7 @@ impl Rider {
     /// tilt, a model-space matrix applied under the root; the sideways shift
     /// that goes with it is world space, left to the caller.
     #[allow(clippy::too_many_arguments)]
-    pub fn pose_on_board(&self, board: &mut BoardPose, lean: f32, pitch: f32, stand: f32, turned: bool, align: f32, raise: f32, ik: bool, locals: &mut Query<&mut Transform>) -> Mat4 {
+    pub fn pose_on_board(&self, board: &mut BoardPose, lean: f32, pitch: f32, stand: f32, turned: bool, align: f32, raise: f32, ik: f32, locals: &mut Query<&mut Transform>) -> Mat4 {
         let p = board.root.0;
         let pivot = if turned { Vec3::new(-p.x, -p.y, p.z) } else { p };
         let r = Quat::from_rotation_x(pitch * 30f32.to_radians()) * Quat::from_rotation_y(lean * LEAN_DEGREES.to_radians());
@@ -297,8 +297,8 @@ impl Rider {
         // The ground normal, in the tilted model space.
         board.align_to((r * s).inverse() * Vec3::Z, align);
         board.root.0 += (r * s).inverse() * Vec3::Z * raise;
-        if ik {
-            self.plant_feet(board, locals);
+        if ik > 0.0 {
+            self.plant_feet(board, ik, locals);
         }
         tilt
     }
@@ -306,11 +306,11 @@ impl Rider {
     /// Holds both feet to the board as the game does (`rider_pose` step 6,
     /// `rider_leg_ik`, `docs/code/rider.md`): each foot's target is
     /// `board_childg`'s model transform combined with the foot's setup offset.
-    pub fn plant_feet(&self, board: &BoardPose, locals: &mut Query<&mut Transform>) {
+    pub fn plant_feet(&self, board: &BoardPose, weight: f32, locals: &mut Query<&mut Transform>) {
         let (Some((left, right)), Some(on_board)) = (self.feet, self.foot_on_board) else { return };
         let (cp, cq) = board.child_model();
         for (foot, (op, oq)) in [(left, on_board[0]), (right, on_board[1])] {
-            self.leg_ik(foot, cp + cq * op, cq * oq, locals);
+            self.leg_ik(foot, cp + cq * op, cq * oq, weight, locals);
         }
     }
 
@@ -319,11 +319,20 @@ impl Rider {
     /// knee bends about the animated thigh's local Z by −acos of the law of
     /// cosines, then the thigh swings by the smallest rotation that points the
     /// foot at the target. The foot takes the target's rotation.
-    fn leg_ik(&self, foot: usize, target: Vec3, target_rot: Quat, locals: &mut Query<&mut Transform>) {
+    fn leg_ik(&self, foot: usize, target: Vec3, target_rot: Quat, weight: f32, locals: &mut Query<&mut Transform>) {
         let Some(shin) = self.parents[foot] else { return };
         let Some(thigh) = self.parents[shin] else { return };
         let Some(mt) = self.model_matrix(thigh, locals) else { return };
         let (_, mut thigh_rot, hip) = mt.to_scale_rotation_translation();
+        // Under weight 1 the foot goes only part way from the anim's
+        // (`rider_leg_ik`, its rotation by `0x31B778`'s slerp).
+        let (target, target_rot) = match self.model_matrix(foot, locals).filter(|_| weight < 1.0) {
+            Some(m) => {
+                let (_, r, p) = m.to_scale_rotation_translation();
+                (p.lerp(target, weight), r.slerp(target_rot, weight))
+            }
+            None => (target, target_rot),
+        };
         let (Ok(ts), Ok(tf)) = (locals.get(self.joints[shin]), locals.get(self.joints[foot])) else { return };
         let (l1, l2) = (ts.translation.x, tf.translation.x);
         let c = ((target.distance_squared(hip) - l1 * l1 - l2 * l2) * 0.5 / (l1 * l2)).clamp(-1.0, 1.0);

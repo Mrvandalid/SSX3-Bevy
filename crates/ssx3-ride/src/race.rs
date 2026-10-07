@@ -31,6 +31,26 @@ pub fn ai_air(brain: &mut Brain, board: &Board, tricks: &Tricks, rand: &mut crat
     brain.air_tricks(tricks, board, time_to_land(board), rand)
 }
 
+/// Layer 2's anim's category as the port plays it
+/// (`anim_current_category(…, 2)`): the crash's clip's, an Uber grind's
+/// (0x15), a grab's (0x12 its start, 0x13 a tweak, 0x14 an Uber), else the
+/// air anim's; the riding anims' (none of them 0x14–0x1A) as 0.
+fn body_layer_category(b: &Board, t: &Tricks) -> u8 {
+    if let Some(c) = b.crash {
+        c.clip().category
+    } else if t.uber_grind.is_some() {
+        0x15
+    } else if let Some(a) = t.anim {
+        match a.kind {
+            crate::trick::GrabKind::Start => 0x12,
+            crate::trick::GrabKind::Tweak => 0x13,
+            crate::trick::GrabKind::Uber => 0x14,
+        }
+    } else {
+        t.air_anim.map_or(0, |a| a.category())
+    }
+}
+
 /// Where a reset is to put racer `r` on the race line, if anywhere: the
 /// port's own resets (`own`) move on 5 m, further each time it resets
 /// within 50 m of the last, so a gap the race line can't clear doesn't hold
@@ -510,6 +530,10 @@ impl Race {
             let fighting = b.grounded && b.rail.is_none() && b.crash.is_none() && b.press == 0 && b.wobble.is_none() && b.gate.is_none() && b.reset.is_none() && b.stall.is_none() && b.finish.is_none() && !input.jump;
             let (left, right) = if fighting { (trick_input.grabs & (L1 | L2) != 0, trick_input.grabs & (R1 | R2) != 0) } else { (false, false) };
             crate::rivals::fight_step(&mut r.board, left, right, dt);
+            // The tick's checks: the leg IK's weight by layer 2's anim.
+            let category = body_layer_category(&r.board, &r.tricks);
+            let ik = if (0x14..=0x1A).contains(&category) { 0.0 } else { 1.0 };
+            r.board.ik_weight = crate::lean::approach(r.board.ik_weight, ik, 0.05);
             physics.push((r.board.step_physics(&input, world, &self.tuning, dt), phase));
         }
         self.pose_all();
