@@ -486,6 +486,14 @@ impl Clips {
 }
 
 impl Clips {
+    /// The time of a driven motion playing under `key`, as its owner's
+    /// timer moves in the anim update.
+    pub fn set_driven_time(&mut self, key: u32, time: f32) {
+        if self.current.driven == Some(key) {
+            self.current.time = time;
+        }
+    }
+
     /// Plays `clip` at `time` seconds (with `second` blended under it), as
     /// something else keeps the time (a grab's or the air state's anim,
     /// `crate::trick`), crossfading over `fade_time` when `key` (the

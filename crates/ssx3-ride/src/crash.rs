@@ -448,6 +448,32 @@ impl Axes {
     }
 }
 
+/// The crash anim for a knock past 600 cm/s (`rider_knock`, `0x107E70`, its
+/// own choice): by which of the drawn rider's axes (`Rider+0x160`–`+0x180`)
+/// the knock's direction lies along most. Forward: along it 0x14A or 0x14B
+/// on the draw's low bit; against it 0x14E, 0x14F, 0x151, 0x14D, 0x150 by
+/// the draw % 6 above 2,222.2 cm/s, else % 3. Up: 0x14B. Side: 0x148, or
+/// 0x149 against it.
+pub fn knock_anim(axes: &Axes, dir: Vec3, speed: f32, rand: &mut Rand) -> u16 {
+    let (s, f, u) = (axes.side.dot(dir), axes.forward.dot(dir), axes.up.dot(dir));
+    if s.abs() < f.abs() && u.abs() < f.abs() {
+        if f < 0.0 {
+            let r = rand.draw() % if speed > 2222.2222 { 6 } else { 3 };
+            [0x14E, 0x14F, 0x151, 0x14D, 0x150, 0x150][r as usize]
+        } else if rand.draw() & 1 == 0 {
+            0x14A
+        } else {
+            0x14B
+        }
+    } else if s.abs() < u.abs() && f.abs() < u.abs() {
+        0x14B
+    } else if s < 0.0 {
+        0x149
+    } else {
+        0x148
+    }
+}
+
 /// The crash anim for a landing that crashes (`air_touchdown`), with the
 /// ground normal `n`, at `speed`: by which of the rider's axes meets the
 /// ground most. Its forward: 0x162 nose first, 0x163 tail first; its up:

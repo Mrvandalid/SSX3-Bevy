@@ -1795,6 +1795,27 @@ impl Board {
     }
 
     pub(crate) fn ride_step(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
+        // The wobble (state 3) ends at the state step after its anim reaches
+        // its end in the anim update ([`Board::wobble_advance`]): its aims
+        // that step, then `anim_layer_at_end` and riding again
+        // (`state_wobble`).
+        let over = self.wobble.is_some_and(|(anim, t)| t >= f32::from(crate::rivals::wobble_clip(anim).1 - 1) / 30.0);
+        let ev = self.ride_step_aims(input, world, t, dt);
+        if over {
+            self.wobble = None;
+        }
+        ev
+    }
+
+    /// The wobble's anim time, the anim update's (after the physics, before
+    /// the pose); its end and its pose read it.
+    pub fn wobble_advance(&mut self, dt: f32) {
+        if let Some((_, t)) = &mut self.wobble {
+            *t = crate::fpu::add(*t, dt);
+        }
+    }
+
+    fn ride_step_aims(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
         let mut ev = Events::default();
         let steer = input.steer.clamp(-1.0, 1.0);
         self.balance.step();
@@ -1802,13 +1823,6 @@ impl Board {
         self.reach.step();
         self.pitch.step();
         self.align.step();
-        // The wobble plays out (state 3), then riding again.
-        if let Some((anim, t)) = &mut self.wobble {
-            *t = crate::fpu::add(*t, dt);
-            if *t >= f32::from(crate::rivals::wobble_clip(*anim).1 - 1) / 30.0 {
-                self.wobble = None;
-            }
-        }
         if let Some(g) = self.rail {
             let ev = self.grind(g, input, world, dt);
             self.jump_held = input.jump;
@@ -1889,12 +1903,8 @@ impl Board {
                 // `state_ride_input`'s anim part aims the anim lean at the
                 // lean, or at 0 while skating (anim 0x16), braking (`+0x214`)
                 // or landing (category 10); crouching it stays at the
-                // entry's 0; wobbling (`state_wobble`) only its rate goes to
-                // 1/15.
-                let anim = if wobbling {
-                    self.lean.anim_rate = 1.0 / 15.0;
-                    crate::lean::AnimAim::Keep
-                } else if charging || self.skate.is_some() || self.brake.value != 0.0 || self.landing_plays() {
+                // entry's 0; wobbling (`state_wobble`) it aims at 0 at 1/30.
+                let anim = if charging || wobbling || self.skate.is_some() || self.brake.value != 0.0 || self.landing_plays() {
                     crate::lean::AnimAim::Rest
                 } else {
                     crate::lean::AnimAim::Lean

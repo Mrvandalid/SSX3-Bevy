@@ -716,6 +716,11 @@ impl Race {
             // A punch's or block's time, and its layers for the pose.
             let dt = DT * r.board.time_scale;
             crate::rivals::fight_advance(&mut r.board, dt);
+            // The wobble's time, its driven clip's too.
+            r.board.wobble_advance(dt);
+            if let Some((anim, t)) = r.board.wobble {
+                r.anim.clips.set_driven_time(0x8_0000 | crate::rivals::wobble_clip(anim).0 as u32, t);
+            }
             r.anim.inputs.fight = crate::rivals::fight_layers(r.board.fight);
             let bone = self.anims.as_ref().map(|lib| {
                 r.anim.advance(&lib.bank(), DT * r.board.time_scale);

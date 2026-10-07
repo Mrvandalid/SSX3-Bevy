@@ -295,7 +295,8 @@ fn knock_took(board: &mut Board, p: f32, dir: Vec3, by: Option<usize>, rand: &mu
         // In the air the landing's search starts again (`predictor_start`).
         board.vel += push;
         board.predict();
-        if dir.dot(Vec3::Z) * p > 0.0 {
+        // Lifting the rider (along the frame's up, `+0x1C0`) counts as none.
+        if dir.dot(board.up) * p > 0.0 {
             size = 0.0;
         }
     }
@@ -303,16 +304,15 @@ fn knock_took(board: &mut Board, p: f32, dir: Vec3, by: Option<usize>, rand: &mu
         return None;
     }
     board.hit_by = by;
-    // The push's direction, as a wall's normal faces the rider it pushes.
-    let n = dir * p.signum();
+    // The wobble and the crash read the direction as given, unsigned (both
+    // riders of a bump get the same, `rider_contact`), and the wobble the
+    // clamped impulse (`rider_knock`'s record for `rider_bump`: +0x20, +0x30).
     if size <= 599.974 {
-        bump(board, n, size, rand);
+        bump(board, dir, p.clamp(-555.55554, 555.55554), rand);
         return Some(false);
     }
-    let axes = Axes::drawn(board.heading, board.normal, 0.0, 0.0, 0.0);
-    let hit = crash::Hit { normal: n, into: f32::INFINITY, height: 90.0 };
-    let anim = crash::wall_anim(&axes, board.up.z, &hit, board.speed(), false, crash::Grabbing::No, rand).unwrap_or(0x148);
-    board.start_crash(anim);
+    let axes = board.model_rot.map_or_else(|| Axes::drawn(board.heading, board.normal, 0.0, 0.0, 0.0), Axes::model);
+    board.start_crash(crash::knock_anim(&axes, dir, board.speed(), rand));
     Some(true)
 }
 
