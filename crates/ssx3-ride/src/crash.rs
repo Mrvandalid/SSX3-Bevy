@@ -431,13 +431,16 @@ impl Axes {
     /// normalize(Y·share − X·(1 − share)) in the frame's X side, Y forward,
     /// the flip about it): 0 flips about the side, 1 rolls about the forward.
     pub fn drawn(heading: Vec3, normal: Vec3, spin: f32, flip: f32, share: f32) -> Self {
+        // Square to the up, as the game's frame (one rotation, `+0x120`)
+        // always is: the heading rides square to the ground's normal, which
+        // the board's up only eases toward.
+        let heading = (heading - normal * heading.dot(normal)).normalize_or(heading);
         let forward = Quat::from_axis_angle(normal, -spin) * heading;
         let side = forward.cross(normal).normalize_or(Vec3::X);
         let axis = (forward * share - side * (1.0 - share)).normalize_or(-side);
         let q = Quat::from_axis_angle(axis, flip);
         Axes { side: q * side, forward: q * forward, up: q * normal }
     }
-
 }
 
 /// The crash anim for a landing that crashes (`air_touchdown`), with the
