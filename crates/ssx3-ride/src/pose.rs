@@ -214,6 +214,21 @@ impl Pose {
         }
     }
 
+    /// Through a motion's root transform (its root bones: the hips and the
+    /// board root).
+    pub fn rooted(self, root: crate::anim::Root) -> Pose {
+        if root == crate::anim::Root::IDENTITY {
+            return self;
+        }
+        let (hips, r0) = root.apply(self.hips, self.rotations.first().copied().unwrap_or(Quat::IDENTITY));
+        let mut rotations = self.rotations;
+        if let Some(r) = rotations.first_mut() {
+            *r = r0;
+        }
+        let board = BoardPose { root: root.apply(self.board.root.0, self.board.root.1), child: self.board.child };
+        Pose { hips, rotations, board }
+    }
+
     /// As [`Pose::blend`], only the bones in `mask` (their rotations; the
     /// hips' translation and the board stay).
     pub fn blend_masked(&self, other: &Pose, w: f32, mask: &[bool]) -> Pose {
@@ -311,6 +326,10 @@ impl Skeleton {
     /// length, and weighs them as the blender does ([`snap`]); a driven
     /// pair the same.
     pub fn playing_pose(&self, bank: &afl::Bank, p: &Playing, inputs: &Inputs) -> Option<Pose> {
+        self.unrooted_pose(bank, p, inputs).map(|pose| pose.rooted(p.root))
+    }
+
+    fn unrooted_pose(&self, bank: &afl::Bank, p: &Playing, inputs: &Inputs) -> Option<Pose> {
         let Some(blend) = p.blend else {
             let a = self.clip_pose(bank, p.clip, frame_at(bank, p.clip, p.time, p.looping)?, p.mirror);
             // A driven pair (update kind 11): the weights snapped and renormalised as the blender does.
@@ -446,7 +465,7 @@ impl Skeleton {
     pub fn body(&self, bank: &afl::Bank, clips: &Clips, inputs: &Inputs, f: &BodyFrame) -> Option<Body> {
         let bones = self.spheres?;
         let p = self.posed(bank, clips, inputs, f)?;
-        Some(Body { spheres: bones.map(|b| p.places[b]), hips: (p.places[0], p.hips_y), pivot: p.pivot, board: p.board, model: p.model, at: p.at })
+        Some(Body { spheres: bones.map(|b| p.places[b]), hips: (p.places[0], p.hips_y), pivot: p.pivot, board: p.board, model: p.model, at: p.at, frame: p.frame })
     }
 
     /// Every bone of the model posed as [`Skeleton::body`] poses it (cm,
@@ -485,7 +504,8 @@ impl Skeleton {
         // (grind stance 3, 4) in its roots (`anim_turn_roots`), not in the
         // drawn matrix: turned back.
         let model_rot = (Quat::from_mat3(&axes) * tilt * Quat::from_rotation_z(-f.root_turn)).normalize();
-        Some(Posed { places: model.iter().map(|m| place(m.0) + lift).collect(), hips_y, pivot: h, board: board_rot, model: model_rot, at: place(Vec3::ZERO) })
+        let frame = Frame { at: place(Vec3::ZERO), rot: (Quat::from_mat3(&axes) * tilt).normalize(), lift, scale: f.scale, hips: model[0] };
+        Some(Posed { places: model.iter().map(|m| place(m.0) + lift).collect(), hips_y, pivot: h, board: board_rot, model: model_rot, at: place(Vec3::ZERO), frame })
     }
 }
 
@@ -506,6 +526,8 @@ pub struct Body {
     /// The model root's place, from the board's position (the matrix's
     /// translation, `+0x190`, less the position).
     pub at: Vec3,
+    /// The model's frame as posed.
+    pub frame: Frame,
 }
 
 /// The model posed ([`Skeleton::posed`]).
@@ -522,6 +544,21 @@ pub struct Posed {
     pub model: Quat,
     /// The model root's place, from the board's position ([`Body::at`]).
     pub at: Vec3,
+    /// The model's frame as posed ([`Frame`]).
+    pub frame: Frame,
+}
+
+/// The model's frame as posed: a bone's world place (from the board's
+/// position) is `at + rot · (p × scale) + lift` for its model place p
+/// (`lift` the bump absorption's); and the hips' (the root bone's) model
+/// transform, before the scale.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frame {
+    pub at: Vec3,
+    pub rot: Quat,
+    pub lift: Vec3,
+    pub scale: f32,
+    pub hips: (Vec3, Quat),
 }
 
 /// Where and how the model stands, for [`Skeleton::body`]: its axes in the

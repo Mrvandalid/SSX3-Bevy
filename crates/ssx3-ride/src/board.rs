@@ -78,6 +78,34 @@ pub fn pad_field(v: f32) -> f32 {
 }
 
 
+/// `air_orient` (`0x121AA0`) on a frame (its up and forward): the target is
+/// the shortest rotation that brings the up onto `n`, then, given a
+/// direction, the turn about `n` that brings the forward onto it; the
+/// frame turns toward it, as one rotation, by min(`cap`, `f` × its angle)
+/// × `dt`. The new (up, forward).
+fn turn_frame(up: Vec3, heading: Vec3, n: Vec3, dir: Option<Vec3>, f: f32, cap: f32, dt: f32) -> (Vec3, Vec3) {
+    let frame = |fwd: Vec3, up: Vec3| {
+        let fwd = (fwd - up * fwd.dot(up)).normalize_or(up.any_orthonormal_vector());
+        Quat::from_mat3(&glam::Mat3::from_cols(fwd.cross(up), fwd, up))
+    };
+    let now = frame(heading, up);
+    let mut target = Quat::from_rotation_arc(up, n) * now;
+    if let Some(d) = dir {
+        let fwd = target * Vec3::Y;
+        let (fp, dp) = (fwd - n * fwd.dot(n), d - n * d.dot(n));
+        if fp.length() > 1e-6 && dp.length() > 1e-6 {
+            target = Quat::from_axis_angle(n, fp.cross(dp).dot(n).atan2(fp.dot(dp))) * target;
+        }
+    }
+    let (axis, angle) = (target * now.inverse()).to_axis_angle();
+    let (axis, angle) = if angle > PI { (-axis, TAU - angle) } else { (axis, angle) };
+    if angle < 1e-5 {
+        return (up, heading);
+    }
+    let q = Quat::from_axis_angle(axis, (f * angle).min(cap) * dt);
+    ((q * up).normalize(), (q * heading).normalize())
+}
+
 /// The direction of a (lean, crouch) pair as `state_fall` takes it:
 /// atan(crouch / lean) turned into the quadrant, ±π/2 along the crouch,
 /// 0 for none.
@@ -300,6 +328,10 @@ pub struct Board {
     /// its anim and seconds into it), and the rider who last hit this one
     /// (`Rider+0xF8`).
     pub fight: Option<crate::rivals::Fight>,
+    /// A crash started whose frame move ([`Board::move_for_crash`]) is
+    /// still to come, and the model's frame as the last pose had it.
+    pub crash_move: bool,
+    pub last_frame: Option<crate::pose::Frame>,
     /// This step's `rider_attack` found a punch or block playing (its
     /// return): the riding state then holds the stick within ±0.5, the
     /// fall does nothing more that step.
@@ -909,6 +941,8 @@ impl Board {
             press_entered: false,
             rail_spin: false,
             fight: None,
+            crash_move: false,
+            last_frame: None,
             attacking: false,
             fall_attacks: false,
             riding_state: false,
@@ -1079,26 +1113,7 @@ impl Board {
     /// toward that target, as one rotation, by min(`cap`, `f` × its angle)
     /// × `dt`.
     fn air_orient(&mut self, n: Vec3, dir: Option<Vec3>, f: f32, cap: f32, dt: f32) {
-        let frame = |fwd: Vec3, up: Vec3| {
-            let fwd = (fwd - up * fwd.dot(up)).normalize_or(up.any_orthonormal_vector());
-            Quat::from_mat3(&glam::Mat3::from_cols(fwd.cross(up), fwd, up))
-        };
-        let now = frame(self.heading, self.normal);
-        let mut target = Quat::from_rotation_arc(self.normal, n) * now;
-        if let Some(d) = dir {
-            let fwd = target * Vec3::Y;
-            let (fp, dp) = (fwd - n * fwd.dot(n), d - n * d.dot(n));
-            if fp.length() > 1e-6 && dp.length() > 1e-6 {
-                target = Quat::from_axis_angle(n, fp.cross(dp).dot(n).atan2(fp.dot(dp))) * target;
-            }
-        }
-        let (axis, angle) = (target * now.inverse()).to_axis_angle();
-        let (axis, angle) = if angle > PI { (-axis, TAU - angle) } else { (axis, angle) };
-        if angle < 1e-5 {
-            return;
-        }
-        let q = Quat::from_axis_angle(axis, (f * angle).min(cap) * dt);
-        (self.normal, self.heading) = ((q * self.normal).normalize(), (q * self.heading).normalize());
+        (self.normal, self.heading) = turn_frame(self.normal, self.heading, n, dir, f, cap, dt);
     }
 
     /// `rider_wall_turn_check` (`0x114DB8`): with a landing predicted, the
@@ -1375,7 +1390,37 @@ impl Board {
     /// Advances `dt` seconds.
     /// Crashes with the game's anim `anim` (`0x10EB30`): off any rail, the
     /// lean, crouch, brake, boost and ground spin let go.
+    /// `rider_crash`'s move of the rider's frame (`0x10EB30`): with the
+    /// hips as the last pose had them (H, without the absorption's lift)
+    /// and the crash anim's first frame's (S, in the model), the rider's
+    /// frame becomes H ∘ S⁻¹, so the crash anim starts with its hips where
+    /// they were; the lean is in it (`rider_lean` on the root first), the
+    /// drawn turns none. The transform that keeps what plays where it was
+    /// (`anim_transform_roots`), in the model's units.
+    pub fn move_for_crash(&mut self, s: (Vec3, Quat)) -> Option<crate::anim::Root> {
+        let f = self.last_frame?;
+        let hips_at = self.pos + f.at + f.rot * (f.hips.0 * f.scale);
+        let rot = (f.rot * f.hips.1 * s.1.inverse()).normalize();
+        let pos = hips_at - rot * (s.0 * f.scale);
+        let absorb = f.lift.dot(f.rot * Vec3::Z);
+        let lift = rot * Vec3::Z * absorb;
+        let inv = rot.inverse();
+        let keep = crate::anim::Root { offset: inv * (self.pos + f.at + f.lift - pos - lift) / f.scale, rot: (inv * f.rot).normalize() };
+        // The frame: its up the rotation's Z; the heading its Y, turned
+        // round with the stance flag as the model is.
+        let turn = if self.stance() { -1.0 } else { 1.0 };
+        self.posed_at += pos - self.pos;
+        self.pos = pos;
+        (self.up, self.heading) = (rot * Vec3::Z, rot * Vec3::Y * turn);
+        if !self.grounded {
+            self.normal = self.up;
+        }
+        (self.drawn, self.drawn_share) = ([0.0; 2], 0.0);
+        Some(keep)
+    }
+
     pub fn start_crash(&mut self, anim: u16) {
+        self.crash_move = true;
         self.leave_rail();
         (self.rail_off, self.grind_kept) = (None, 0);
         (self.fight, self.wobble) = (None, None);
@@ -1535,7 +1580,10 @@ impl Board {
         let riding = self.grounded && self.rail.is_none() && self.gate.is_none() && self.crash.is_none() && self.stall.is_none() && self.reset.is_none();
         self.skate = self.skate.map(|s| s + dt).filter(|&s| riding && s < SKATE_TIME - 1e-4);
         self.flourish = self.flourish.map(|(id, s)| (id, s + dt)).filter(|&(_, s)| riding && s < FLOURISH_TIME - 1e-4);
-        if self.rail.is_some() || self.gate.is_some() || self.crash.is_some() || self.stall.is_some() || self.reset.is_some() {
+        // On rails, stalled, at the gate and resetting the frame's up is the
+        // normal; tumbling in the air the air's normal is the frame, on the
+        // ground the frame turns toward the ground's (`phys_tumble_ground`).
+        if self.rail.is_some() || self.gate.is_some() || self.crash.is_some() && !self.grounded || self.stall.is_some() || self.reset.is_some() {
             self.up = self.normal;
         }
         ev
@@ -1755,14 +1803,12 @@ impl Board {
             if speed > 3333.3335 {
                 self.vel *= 3333.3335 / speed;
             }
-            // `air_orient` toward the travel (the forward + 0.0036 × the
-            // velocity), nose or tail, at min(2 × the angle, 6.63) rad/s.
-            if let (Some(fwd), Some(aim)) = (flatten(self.heading, n), flatten(self.heading + self.vel * 0.0036000002, n)) {
-                let aim = if aim.dot(fwd) < 0.0 { -aim } else { aim };
-                let angle = fwd.cross(aim).dot(n).atan2(fwd.dot(aim));
-                let step = (2.0 * angle.abs()).min(6.6322517) * dt;
-                self.heading = Quat::from_axis_angle(n, step.min(angle.abs()) * angle.signum()) * fwd;
-            }
+            // `air_orient` of the rider's frame (its own up, not the
+            // ground's) onto the ground's normal and toward the travel (the
+            // forward + 0.0036 × the velocity, normalised), at min(2 × the
+            // angle, 6.63) rad/s.
+            let aim = (self.heading + self.vel * 0.0036000002).normalize_or(self.heading);
+            (self.up, self.heading) = turn_frame(self.up, self.heading, n, Some(aim), 2.0, 6.6322517, dt);
             self.pos = target;
             match world.raycast(target + n * REACH_UP, -n, REACH_UP + REACH_DOWN) {
                 None => self.grounded = false,
@@ -1797,6 +1843,8 @@ impl Board {
         } else {
             // The flight (`phys_tumble_air`): the landing searched on and
             // turned toward, as a jump's; the body's turn slows by 1.5/s.
+            // The air's normal is the rider's frame, as it went up.
+            self.normal = self.up;
             crash.spin *= 1.0 - 1.5 * dt;
             let g = if self.vel.z > 0.0 { t.gravity_rise } else { t.gravity_fall };
             let start = self.pos;

@@ -557,6 +557,7 @@ impl Race {
             let ik = if (0x14..=0x1A).contains(&category) { 0.0 } else { 1.0 };
             r.board.ik_weight = crate::lean::approach(r.board.ik_weight, ik, 0.05);
             physics.push((r.board.step_physics(&input, world, &self.tuning, dt), phase));
+            crash_move(r, self.anims.as_deref());
             // Out of the riding state in the physics (a crash, a rail, the
             // ground left for the fall, which keeps it).
             let riding = r.board.riding(&input);
@@ -590,6 +591,7 @@ impl Race {
                 note(&mut self.draws, tick, k, "contact", before, self.rand);
             }
             self.racers[k].board.post_step();
+            crash_move(&mut self.racers[k], self.anims.as_deref());
             // Out of the riding state in the post-step (a knock's wobble or
             // crash, a hard landing).
             let b = &mut self.racers[k].board;
@@ -733,6 +735,7 @@ impl Race {
             let body = self.anims.as_ref().and_then(|lib| lib.body(&r.anim, &r.board));
             (r.board.body, r.board.hips, r.board.board_rot) = (body.map(|b| b.spheres), body.map(|b| b.hips), body.map(|b| b.board));
             (r.board.model_rot, r.board.model_at) = (body.map(|b| b.model), body.map(|b| r.board.pos + b.at));
+            r.board.last_frame = body.map(|b| b.frame);
             r.board.hips_pivot = body.map_or(Vec3::ZERO, |b| b.pivot);
             r.board.pose_bone(bone);
         }
@@ -795,6 +798,20 @@ impl Race {
     /// True once every racer has finished.
     pub fn over(&self) -> bool {
         self.racers.iter().all(|r| r.finished.is_some())
+    }
+}
+
+/// A crash just started (`rider_crash`): the rider's frame moved under its
+/// crash anim's first frame, what plays kept in place
+/// ([`Board::move_for_crash`]); without the anims, none.
+fn crash_move(r: &mut Racer, anims: Option<&crate::anim::Library>) {
+    if !std::mem::take(&mut r.board.crash_move) {
+        return;
+    }
+    let (Some(lib), Some(crash)) = (anims, r.board.crash) else { return };
+    let Some(clip) = crate::crash::clip(crash.anim) else { return };
+    if let Some(keep) = lib.root_at(clip.clip, 0.0, r.board.stance()).and_then(|s| r.board.move_for_crash(s)) {
+        r.anim.clips.transform_roots(keep);
     }
 }
 

@@ -669,6 +669,22 @@ fn clip_pose(bank: &afl::Bank, rider: &Rider, clip: usize, frame: f32, mirror: b
 /// sub-clip 1 at the same phase of its own length, and weighs them as the
 /// blender does: below 0.03 counts as 0 and from 0.97 as 1.
 fn playing_pose(bank: &afl::Bank, rider: &Rider, p: &Playing, lean: &Lean) -> Option<Pose> {
+    // Through the motion's root transform (its root bones: the hips and the
+    // board root), as the blender puts it.
+    let mut pose = unrooted_pose(bank, rider, p, lean)?;
+    if p.root != ssx3_ride::anim::Root::IDENTITY {
+        let r0 = pose.rotations.first().copied().unwrap_or(Quat::IDENTITY);
+        let (hips, r0) = p.root.apply(pose.hips, r0);
+        pose.hips = hips;
+        if let Some(r) = pose.rotations.first_mut() {
+            *r = r0;
+        }
+        pose.board.root = p.root.apply(pose.board.root.0, pose.board.root.1);
+    }
+    Some(pose)
+}
+
+fn unrooted_pose(bank: &afl::Bank, rider: &Rider, p: &Playing, lean: &Lean) -> Option<Pose> {
     let snap = |w: f32| if w < 0.03 { 0.0 } else if w >= 0.97 { 1.0 } else { w };
     let Some(blend) = p.blend else {
         let a = clip_pose(bank, rider, p.clip, frame_at(bank, p.clip, p.time, p.looping)?, p.mirror);

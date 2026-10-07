@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use glam::Vec3;
+use glam::{Quat, Vec3};
 use ssx3_formats::rider::{afl, mpf};
 
 use crate::board::Board;
@@ -274,11 +274,14 @@ pub struct Clips {
     /// The controller's mirror flag, which a motion started takes
     /// ([`Playing::mirror`]).
     pub mirror: bool,
+    /// The controller's root transform, which a motion started takes
+    /// ([`Playing::root`]).
+    pub root: Root,
 }
 
 impl Default for Clips {
     fn default() -> Self {
-        Clips { current: Playing::default(), weight: 1.0, fade_in: 0.0, fading: Vec::new(), reaction: None, mirror: false }
+        Clips { current: Playing::default(), weight: 1.0, fade_in: 0.0, fading: Vec::new(), reaction: None, mirror: false, root: Root::IDENTITY }
     }
 }
 
@@ -424,14 +427,47 @@ pub struct Playing {
     /// the stance flag; `anim_start_clip` copies it into the instance,
     /// `+0x80`), kept as it plays and fades.
     pub mirror: bool,
+    /// Its root transform: the controller's when it started (`+0x30`,
+    /// `+0x40` into the instance's `+0x60`, `+0x70`), then as
+    /// `anim_transform_roots` turns the playing ones ([`Root`]).
+    pub root: Root,
+}
+
+/// A transform put before a motion's root bones (the blender: t′ = q·t +
+/// offset, r′ = q ⊗ r, after mirroring), the offset in the model's units
+/// (before its scale).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Root {
+    pub offset: Vec3,
+    pub rot: Quat,
+}
+
+impl Default for Root {
+    fn default() -> Self {
+        Root::IDENTITY
+    }
+}
+
+impl Root {
+    pub const IDENTITY: Root = Root { offset: Vec3::ZERO, rot: Quat::IDENTITY };
+
+    /// `self` with `before` put before it (`anim_transform_roots`).
+    pub fn after(self, before: Root) -> Root {
+        Root { offset: before.rot * self.offset + before.offset, rot: (before.rot * self.rot).normalize() }
+    }
+
+    /// A root bone's translation and rotation through it.
+    pub fn apply(&self, t: Vec3, r: Quat) -> (Vec3, Quat) {
+        (self.rot * t + self.offset, self.rot * r)
+    }
 }
 
 impl Clips {
     /// Starts `motion`, crossfading over `fade_time` seconds; nothing if it's already playing.
     pub fn start(&mut self, motion: Motion, fade_time: f32) {
         let next = match motion {
-            Motion::Clip { clip, looping } => Playing { clip, time: 0.0, looping, blend: None, driven: None, second: None, mirror: self.mirror },
-            m => Playing { clip: m.centre(), time: 0.0, looping: true, blend: Some(m), driven: None, second: None, mirror: self.mirror },
+            Motion::Clip { clip, looping } => Playing { clip, time: 0.0, looping, blend: None, driven: None, second: None, mirror: self.mirror, root: self.root },
+            m => Playing { clip: m.centre(), time: 0.0, looping: true, blend: Some(m), driven: None, second: None, mirror: self.mirror, root: self.root },
         };
         let same = match next.blend {
             Some(_) => self.current.blend == next.blend,
@@ -447,7 +483,7 @@ impl Clips {
     /// `blend` seconds while what's there fades out; at once (the layer
     /// cleared) with no blend.
     pub fn switch(&mut self, next: Playing, blend: f32) {
-        let next = Playing { mirror: self.mirror, ..next };
+        let next = Playing { mirror: self.mirror, root: self.root, ..next };
         if blend <= 0.0 {
             self.fading.clear();
             (self.current, self.weight, self.fade_in) = (next, 1.0, 0.0);
@@ -461,7 +497,7 @@ impl Clips {
         // same anim, clip and placement; the oldest found) comes back in
         // the new one's place: its times and its weight, faded in over the
         // blend × what it lacks; the old instance goes.
-        let same = |p: &Playing| p.driven == next.driven && p.mirror == next.mirror && match (p.blend, next.blend) {
+        let same = |p: &Playing| p.driven == next.driven && p.mirror == next.mirror && p.root == next.root && match (p.blend, next.blend) {
             (Some(a), Some(b)) => a == b,
             (None, None) => p.clip == next.clip,
             _ => false,
@@ -494,6 +530,16 @@ impl Clips {
 }
 
 impl Clips {
+    /// `xf` put before every playing motion's root (`anim_transform_roots`,
+    /// `0x311918`), not the controller's: what plays stays where it is as
+    /// the rider's frame moves under it.
+    pub fn transform_roots(&mut self, xf: Root) {
+        self.current.root = self.current.root.after(xf);
+        for f in &mut self.fading {
+            f.playing.root = f.playing.root.after(xf);
+        }
+    }
+
     /// The time of a driven motion playing under `key`, as its owner's
     /// timer moves in the anim update.
     pub fn set_driven_time(&mut self, key: u32, time: f32) {
@@ -507,7 +553,7 @@ impl Clips {
     /// `crate::trick`), crossfading over `fade_time` when `key` (the
     /// anim) changes.
     pub fn drive(&mut self, key: u32, clip: usize, time: f32, second: Option<(usize, f32, f32)>, fade_time: f32) {
-        let next = Playing { clip, time, looping: false, blend: None, driven: Some(key), second, mirror: self.current.mirror };
+        let next = Playing { clip, time, looping: false, blend: None, driven: Some(key), second, mirror: self.current.mirror, root: self.current.root };
         if self.current.driven != Some(key) {
             self.switch(next, fade_time);
         } else {
@@ -622,7 +668,8 @@ impl Anim {
     pub fn board_root(&self, lib: &Library) -> Vec3 {
         let bank = lib.bank();
         let playing = |p: &Playing| -> Vec3 {
-            let at = |clip: usize, frame: f32| lib.board_at(&bank, clip, frame, p.mirror);
+            // Through its root transform, a root bone.
+            let at = |clip: usize, frame: f32| p.root.apply(lib.board_at(&bank, clip, frame, p.mirror), Quat::IDENTITY).0;
             let Some(blend) = p.blend else {
                 let Some(f) = frame_at(&bank, p.clip, p.time, p.looping) else { return lib.rest };
                 let a = at(p.clip, f);
@@ -713,6 +760,16 @@ impl Library {
     pub fn body(&self, anim: &Anim, b: &Board) -> Option<crate::pose::Body> {
         let skeleton = self.skeleton.as_ref()?;
         skeleton.body(&self.bank(), &anim.clips, &anim.inputs, &self.frame(anim, b))
+    }
+
+    /// The hips' (the root bone's) model transform, before the scale, in
+    /// `clip` at `time` (`anim_pose_once`, `anim_sample_part_root`: the
+    /// controller's root the identity).
+    pub fn root_at(&self, clip: usize, time: f32, mirror: bool) -> Option<(Vec3, Quat)> {
+        let skeleton = self.skeleton.as_ref()?;
+        let bank = self.bank();
+        let pose = skeleton.clip_pose(&bank, clip, frame_at(&bank, clip, time, false)?, mirror)?;
+        skeleton.model(&pose).first().copied()
     }
 
     /// Every bone of a rider's model as [`Library::body`] poses it, as
