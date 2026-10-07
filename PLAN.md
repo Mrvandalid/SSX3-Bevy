@@ -200,6 +200,8 @@ Reading and cataloguing suit unattended runs, because the exit can be checked: c
 
 **Reading in parallel** (used since 2026-10-06): several agents at once, one area each, from the areas table in `docs/code/README.md`.
 - Each agent works in its own git worktree, which it first fast-forwards to master.
+- Never link `extracted/` into a worktree: on Windows `git worktree remove --force` deletes through a junction, and twice emptied the main dump (2026-10-08). Agents read it by absolute paths from the main checkout.
+- Each agent builds into a target directory of its own (`CARGO_TARGET_DIR`), with `-j 2` while others build: worktrees sharing one link each other's copies of the workspace crates (same names and versions), so a build can silently use another agent's sources.
 - Each writes one doc: a new `docs/code/<area>.md`, or the existing doc for its subsystem. No one else edits that file while it runs.
 - Each commits only that doc, and reports in under 200 words.
 - The brief gives the area and its strings, what's already catalogued there, the tools (the built `ssx3-extract` binary with absolute paths; `extracted/` isn't in a worktree), Ghidra's rules (one function at a time; shared server; rename only `FUN_` names), the definition of read, and a size for a first pass (150–250 functions).
