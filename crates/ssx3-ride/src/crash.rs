@@ -278,9 +278,17 @@ impl Crash {
     }
 
     /// A step of the crash state (`state_crash`, before the tumble's
-    /// physics): the recover meter, the anim, and the phase. The touchdown's
-    /// response may set the velocity `vel`.
+    /// physics): the recover meter and the phase, on the anim as the last
+    /// pose left it; then the anim plays on, as the tick's pose plays it (so
+    /// a crash started in a post-step first plays on the next tick). The
+    /// touchdown's response may set the velocity `vel`.
     pub(crate) fn step(&mut self, press: bool, under: &Under, vel: &mut Vec3, dt: f32) -> Outcome {
+        let out = self.step_phase(press, under, vel, dt);
+        self.advance(dt);
+        out
+    }
+
+    fn step_phase(&mut self, press: bool, under: &Under, vel: &mut Vec3, dt: f32) -> Outcome {
         let Under { airborne, speed, normal, surface, finished, root } = *under;
         let ticks = dt * 60.0;
         if self.phase != Phase::GetUp {
@@ -289,7 +297,6 @@ impl Crash {
                 self.recover += RECOVER_PRESS;
             }
         }
-        self.advance(dt);
         // Recovered: the meter full, or past the finish (`+0x470` ≥ 0).
         let recovered = self.recover >= 1.0 || finished;
         // Lying still: anim 0x19A, 0x199 without the board (`crash_lie_still`).
@@ -643,7 +650,7 @@ mod tests {
             assert_eq!(ground_step(&mut c, false, 2000.0), Outcome::Down);
             steps += 1;
         }
-        assert!((28..=29).contains(&steps), "{steps}");
+        assert!((29..=30).contains(&steps), "{steps}");
         assert_eq!((c.phase, c.anim), (Phase::Ground, 0x170));
         // A sliding tumble gets up as soon as it's below 694 cm/s.
         assert_eq!(ground_step(&mut c, false, 800.0), Outcome::Down);
