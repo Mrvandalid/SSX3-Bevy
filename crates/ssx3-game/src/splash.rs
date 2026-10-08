@@ -1,0 +1,234 @@
+//! Snow on the lens (`docs/code/effects.md`, *Screen splashes*;
+//! [`ssx3_fx::splash`]): each tick the big landing puffs' requests
+//! (`crate::spray`), the snowfall at the camera (its weather 0, the query
+//! the falling snow makes, `crate::snow`) and the drops' step with the
+//! camera's eye; each frame the drops as quads on the 640 × 480 screen
+//! (stretched over the window), after the effects' strips on layer 8
+//! (`crate::ribbon`) and before the light glow, blended by ALPHA_1 mode 5
+//! without a depth test.
+
+use bevy::asset::{RenderAssetUsages, embedded_asset, load_embedded_asset};
+use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
+use bevy::mesh::VertexBufferLayout;
+use bevy::prelude::*;
+use bevy::render::render_asset::RenderAssets;
+use bevy::render::render_resource::binding_types::{sampler, texture_2d};
+use bevy::render::render_resource::{
+    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent, BlendFactor, BlendOperation, BlendState, BufferInitDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites,
+    Extent3d, FragmentState, MultisampleState, PipelineCache, PrimitiveState, RenderPassDescriptor, RenderPipelineDescriptor, SamplerBindingType, ShaderStages, SpecializedRenderPipeline, SpecializedRenderPipelines,
+    TextureDimension, TextureFormat, TextureSampleType, VertexAttribute, VertexFormat, VertexState, VertexStepMode,
+};
+use bevy::render::renderer::{RenderContext, ViewQuery};
+use bevy::render::texture::GpuImage;
+use bevy::render::view::{ExtractedView, ViewTarget};
+use bevy::render::{Extract, ExtractSchedule, GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::shader::Shader;
+use ssx3_fx::snow::WeatherQuery;
+use ssx3_fx::splash::{SCREEN, Splash, TEXTURES};
+use std::collections::HashMap;
+use std::ops::Range;
+
+use crate::fog::{Painters, camera_place};
+use crate::glow::GlowPass;
+
+pub struct SplashPlugin;
+
+impl Plugin for SplashPlugin {
+    fn build(&self, app: &mut App) {
+        embedded_asset!(app, "splash.wgsl");
+        app.init_resource::<SplashRequests>().add_systems(Startup, setup).add_systems(FixedLast, tick);
+        let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
+        render_app
+            .init_resource::<ExtractedSplash>()
+            .init_gpu_resource::<SpecializedRenderPipelines<SplashPipeline>>()
+            .add_systems(ExtractSchedule, extract)
+            .add_systems(RenderStartup, init_pipeline)
+            .add_systems(Render, prepare_pipelines.in_set(RenderSystems::Prepare))
+            .add_systems(Core3d, splash_pass.in_set(Core3dSystems::PostProcess).after(crate::ribbon::RibbonPass).before(GlowPass));
+    }
+}
+
+/// The big landing puffs' requests this tick (`splash_request(strength,
+/// place)`, from `crate::spray`).
+#[derive(Resource, Default)]
+pub(crate) struct SplashRequests(pub Vec<(f32, Vec3)>);
+
+/// The view's lens, the camera's weather query, `rand_clock` (seeded from
+/// the console's clock) and the drops' textures (`effects.ssh`'s `ices`
+/// and `icel`, the renderer's 66 and 67).
+#[derive(Resource)]
+struct Lens {
+    splash: Splash,
+    query: WeatherQuery,
+    clock: ssx3_script::rand::Rand,
+    art: HashMap<u8, Handle<Image>>,
+}
+
+fn setup(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Assets<Image>>) {
+    if args.plain || args.anim.is_some() {
+        return;
+    }
+    let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
+    let Ok(data) = std::fs::read(extracted.join("DATA/TEXTURES/EFFECTS.SSH")) else { return };
+    let decoded = ssx3_formats::ssh::decode_raw(&data).unwrap_or_default();
+    let mut art = HashMap::new();
+    for (index, name) in TEXTURES {
+        let Some(img) = decoded.iter().find(|i| i.short_name == name) else { continue };
+        art.insert(index, images.add(Image::new(Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }, TextureDimension::D2, img.rgba.clone(), TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD)));
+    }
+    let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u32);
+    commands.insert_resource(Lens { splash: Splash::default(), query: WeatherQuery::default(), clock: ssx3_script::rand::Rand::seeded(clock), art });
+}
+
+/// After the riders' effects (`FixedLast`): the requests as the riders'
+/// tick made them, then object group 2's snowfall (its weather 0 for the
+/// lens, `0x2F4058`) and `splash_tick` with the camera's eye as drawn, the
+/// effects' generator shared with the trails and the spray.
+fn tick(
+    ride: Option<Res<crate::ride::Ride>>,
+    painters: Option<Res<Painters>>,
+    cameras: Query<&Transform, With<Camera3d>>,
+    args: Res<crate::Args>,
+    lens: Option<ResMut<Lens>>,
+    mut requests: ResMut<SplashRequests>,
+    mut trails: ResMut<crate::trail::Trails>,
+) {
+    let asked = std::mem::take(&mut requests.0);
+    let (Some(mut lens), Some(eye)) = (lens, ride.as_ref().and_then(|r| r.camera.as_ref()).map(|c| c.view)) else { return };
+    let lens = &mut *lens;
+    for (strength, place) in asked {
+        lens.splash.request(strength, place);
+    }
+    if let (Some(painters), Some((at, location))) = (painters, camera_place(&ride, &cameras, &args)) {
+        let weather = lens.query.at(painters.0.get(&location), at.0, at.1);
+        lens.splash.snowfall(weather[0]);
+    }
+    let clock = &mut lens.clock;
+    lens.splash.tick(eye, &mut trails.rand, &mut || clock.draw());
+}
+
+/// A corner as the pass takes it: the screen place (normalised device
+/// coordinates), (S, T), the colour (the GS's 0–255, 128 as 1.0).
+type SplashVertex = [f32; 8];
+
+/// This frame's drops as triangle lists, one range per texture run.
+#[derive(Resource, Default)]
+struct ExtractedSplash {
+    vertices: Vec<SplashVertex>,
+    draws: Vec<(u8, Range<u32>)>,
+    textures: HashMap<u8, AssetId<Image>>,
+}
+
+fn extract(lens: Extract<Option<Res<Lens>>>, mut out: ResMut<ExtractedSplash>) {
+    out.vertices.clear();
+    out.draws.clear();
+    let Some(lens) = lens.as_ref() else { return };
+    out.textures = lens.art.iter().map(|(&k, h)| (k, h.id())).collect();
+    const ST: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
+    for sprite in lens.splash.sprites() {
+        let start = out.vertices.len() as u32;
+        let c = sprite.rgba.map(f32::from);
+        let corner = |k: usize| -> SplashVertex {
+            let p = sprite.corners[k] / SCREEN * 2.0 - 1.0;
+            [p.x, -p.y, ST[k][0], ST[k][1], c[0], c[1], c[2], c[3]]
+        };
+        // The strip's triangles: 0 1 2, 1 2 3.
+        out.vertices.extend([0, 1, 2, 1, 2, 3].map(corner));
+        let end = out.vertices.len() as u32;
+        match out.draws.last_mut() {
+            Some((t, r)) if *t == sprite.texture && r.end == start => r.end = end,
+            _ => out.draws.push((sprite.texture, start..end)),
+        }
+    }
+}
+
+fn bytes(floats: &[f32]) -> Vec<u8> {
+    floats.iter().flat_map(|f| f.to_le_bytes()).collect()
+}
+
+#[derive(Resource)]
+struct SplashPipeline {
+    layout: BindGroupLayoutDescriptor,
+    shader: Handle<Shader>,
+}
+
+fn init_pipeline(mut commands: Commands, asset_server: Res<AssetServer>) {
+    commands.insert_resource(SplashPipeline {
+        layout: BindGroupLayoutDescriptor::new("splash_layout", &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (texture_2d(TextureSampleType::Float { filterable: true }), sampler(SamplerBindingType::Filtering)))),
+        shader: load_embedded_asset!(asset_server.as_ref(), "splash.wgsl"),
+    });
+}
+
+impl SpecializedRenderPipeline for SplashPipeline {
+    type Key = TextureFormat;
+
+    fn specialize(&self, format: Self::Key) -> RenderPipelineDescriptor {
+        // Mode 5, (Cs − Cd) × As + Cd; the frame's alpha kept.
+        let color = BlendComponent { src_factor: BlendFactor::SrcAlpha, dst_factor: BlendFactor::OneMinusSrcAlpha, operation: BlendOperation::Add };
+        let keep = BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::One, operation: BlendOperation::Add };
+        RenderPipelineDescriptor {
+            label: Some("splash_pipeline".into()),
+            layout: vec![self.layout.clone()],
+            vertex: VertexState {
+                shader: self.shader.clone(),
+                entry_point: Some("vertex".into()),
+                buffers: vec![VertexBufferLayout {
+                    array_stride: std::mem::size_of::<SplashVertex>() as u64,
+                    step_mode: VertexStepMode::Vertex,
+                    attributes: vec![
+                        VertexAttribute { format: VertexFormat::Float32x2, offset: 0, shader_location: 0 },
+                        VertexAttribute { format: VertexFormat::Float32x2, offset: 8, shader_location: 1 },
+                        VertexAttribute { format: VertexFormat::Float32x4, offset: 16, shader_location: 2 },
+                    ],
+                }],
+                shader_defs: Vec::new(),
+            },
+            fragment: Some(FragmentState {
+                shader: self.shader.clone(),
+                entry_point: Some("fragment".into()),
+                shader_defs: Vec::new(),
+                targets: vec![Some(ColorTargetState { format, blend: Some(BlendState { color, alpha: keep }), write_mask: ColorWrites::ALL })],
+            }),
+            primitive: PrimitiveState { cull_mode: None, ..default() },
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            ..default()
+        }
+    }
+}
+
+#[derive(Component)]
+struct SplashPipelineId(CachedRenderPipelineId);
+
+fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>, mut pipelines: ResMut<SpecializedRenderPipelines<SplashPipeline>>, pipeline: Res<SplashPipeline>, views: Query<(Entity, &ExtractedView), With<Camera3d>>) {
+    for (entity, view) in &views {
+        let id = pipelines.specialize(&pipeline_cache, &pipeline, view.target_format);
+        commands.entity(entity).insert(SplashPipelineId(id));
+    }
+}
+
+fn splash_pass(view: ViewQuery<(&'static ViewTarget, &'static SplashPipelineId)>, splash: Res<ExtractedSplash>, splash_pipeline: Res<SplashPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, mut ctx: RenderContext) {
+    if splash.vertices.is_empty() {
+        return;
+    }
+    let (target, id) = view.into_inner();
+    let Some(pipeline) = pipeline_cache.get_render_pipeline(id.0) else { return };
+    let device = ctx.render_device().clone();
+    let vertices = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("splash_vertices"), contents: &bytes(splash.vertices.as_flattened()), usage: BufferUsages::VERTEX });
+    let layout = pipeline_cache.get_bind_group_layout(&splash_pipeline.layout);
+    let groups: Vec<_> = splash
+        .draws
+        .iter()
+        .filter_map(|(texture, range)| {
+            let image = splash.textures.get(texture).and_then(|id| images.get(*id))?;
+            Some((device.create_bind_group(Some("splash_texture"), &layout, &BindGroupEntries::sequential((&image.texture_view, &image.sampler))), range.clone()))
+        })
+        .collect();
+    let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor { label: Some("splash"), color_attachments: &[Some(target.get_unsampled_color_attachment())], ..default() });
+    pass.set_render_pipeline(pipeline);
+    pass.set_vertex_buffer(0, vertices.slice(..));
+    for (group, range) in &groups {
+        pass.set_bind_group(0, group, &[]);
+        pass.draw(range.clone(), 0..1);
+    }
+}

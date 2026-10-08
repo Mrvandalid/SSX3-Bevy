@@ -530,6 +530,7 @@ The UI's rectangles and quads (`0x38DC68`–`0x38E8E0`, from the UI framework) f
 | `0x376F98` | — | skim | vtable `+0xD4`: the camera's view: view, clip and guard-band matrices (12 callers, the GameModule's draw among them). |
 | `0x377490`, `0x377520` | — | skim | vtable `+0x144`, `+0x14C`: the screen window's mode, all five values. |
 | `0x364080` | — | skim | Opens the frame's packets (from `0x37D4A8`): the frame's GS set-up. |
+| `0x377CE0` | `renderer_billboards` | read | Vtable `+0x27C`: n turned quads round a centre, half-sizes and two (S, T) corners, a flat colour (its first word the alpha), a GIF packet of PRIM 0x54 and a draw record each call ([effects.md](effects.md), *Screen splashes*). |
 | `0x378348` | `gfx_draw_glyphs` | read | vtable `+0x284`: glyph sprites ([ui.md](ui.md), *Fonts*). |
 | `0x378B68` | — | skim | vtable `+0x28C`: glyph sprites for `0x391980` (not followed). |
 | `0x379710` | — | skim | vtable `+0x244` (from the UI's `0x3A3548`). |

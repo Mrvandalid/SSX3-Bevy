@@ -54,9 +54,13 @@ impl Plugin for RibbonPlugin {
             .add_systems(ExtractSchedule, extract)
             .add_systems(RenderStartup, init_pipeline)
             .add_systems(Render, prepare_pipelines.in_set(RenderSystems::Prepare))
-            .add_systems(Core3d, ribbon_pass.in_set(Core3dSystems::PostProcess).after(FogPass).after(crate::snow::SnowPass).before(GlowPass));
+            .add_systems(Core3d, ribbon_pass.in_set(Core3dSystems::PostProcess).in_set(RibbonPass).after(FogPass).after(crate::snow::SnowPass).before(GlowPass));
     }
 }
+
+/// The effects' strips' pass in the render schedule.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RibbonPass;
 
 /// Each racer's posed bones as last drawn and its effects (the boost and
 /// air ribbons with what their draws read of the tick).

@@ -22,6 +22,7 @@ pub mod ribbon;
 pub mod shadow;
 pub mod sky;
 pub mod snow;
+pub mod splash;
 pub mod sparkle;
 pub mod sparks;
 pub mod spray;

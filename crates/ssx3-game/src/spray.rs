@@ -172,6 +172,7 @@ struct Joints {
 fn step(
     ride: Option<Res<crate::ride::Ride>>,
     mut trails: ResMut<crate::trail::Trails>,
+    mut lens: ResMut<crate::splash::SplashRequests>,
     painters: Option<Res<Painters>>,
     mut sprays: ResMut<Sprays>,
     art: Option<Res<SprayArt>>,
@@ -258,7 +259,8 @@ fn step(
             temperature,
             lod,
         };
-        spray.step(&input, rand);
+        // A big puff asks for snow on the lens (`crate::splash`).
+        lens.0.extend(spray.step(&input, rand).splash);
     }
 }
 
