@@ -248,6 +248,12 @@ impl Scripts {
         }
     }
 
+    /// The camera shakes the scripts asked since the last call (native 91):
+    /// the player's index and the distance, for its camera's row 0.
+    pub fn take_cam_shakes(&mut self) -> Vec<(usize, f32)> {
+        self.runtimes.values_mut().flat_map(|rt| std::mem::take(&mut rt.cam_shakes)).collect()
+    }
+
     /// What the scripts did to riders since the last call (native 27).
     pub fn take_effects(&mut self) -> Vec<(usize, ssx3_script::world::RiderEffect)> {
         self.runtimes.values_mut().flat_map(|rt| std::mem::take(&mut rt.rider_effects)).collect()

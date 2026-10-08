@@ -188,7 +188,8 @@ The `.ctors` table (`0x43CA40`…) holds the camera's static constructors, `0x16
 | `0x177EC0`, `0x178278`, `0x178030`, `0x177F68`, `0x178450` | SPOKE: constructor, `cam_spoke_compute`, `cam_spoke_aim`, `cam_spoke_point`, `cam_spoke_reset` | read | |
 | `0x174200`, `0x174270`, `0x174520`, `0x173358`, `0x16FC28` | the Bounded camera: constructor, `cam_bounded_update`, `cam_bounded_reset`, its placing, the line bound | read | |
 | `0x15DCE0`, `0x15E6D8`, `0x15EE70`, `0x1666B0`, `0x167000` | the camera object (`cam_object_update`, …) | read | |
-| `0x15E4D0`, `0x15E3D0`, `0x165720`, `0x1659A8` | `cam_boost_shake`, `cam_shake_ask`, `cam_shake_start`, `cam_shake_run` | read | |
+| `0x15E4D0`, `0x15E3D0`, `0x165720`, `0x1659A8` | `cam_boost_shake`, `cam_shake_ask`, `cam_shake_start`, `cam_shake_run` | read | **The shake requests.** `cam_shake_ask(amp, dist, camera, row)`: unless the event kind (`[[ctx+0x28]]`) is 1–9 and the row 1–4, the strength amp × fade × the row's size, fade = clamp(2 − 2 dist / range, 0, 1) with a distance and a range, else 1; the strongest of a tick sets the level (`+0x450`) and strength (`+0x454`), any sets `+0x458`. The camera's tick (`cam_boost_shake`): boosting past 0.1, a request at row 3 past 0.7, 1 up to 0.4, else 2, of the speed's share between 60 and 120 km/h; then by the level's row, `cam_shake_start` on the first tick asked, `cam_shake_run` (with the row's flag, `0x4C4E30`), and the strength and asked flag cleared. Askers: the boost, `crash_phase_ground` (each tick tumbling along the ground, a player's view, row 4 at min(km/h / 100, 1)) and native 91 (row 0). Ported (`camera::Shake`, `Camera::ask_shake`). |
+| `0x15E318` | `cam_shake_rows_init` | read | The rows (`0x4C4DE0`, 16 bytes each: the period's base and spread, the size, the range): 0 (0.05, 0.01, 0.4, 20,000), 1–3 (0.02, 0.01366, 0.07/0.08/0.09, −1), 4 (0.1, 0.03, 1.4, −1); flags (`0x4C4E30`) 0 for row 0, 1 for the rest. |
 | `0x376798` | `render_set_projection` | read | The fov is the horizontal half-angle. |
 | `0x15DED0`, `0x15F5D8`… | the target | read | |
 | `0x16C298`, `0x16C498`, `0x172E88`, `0x171320`, `0x171700`, `0x171DC8` | the trigger reader | read | |
@@ -206,7 +207,7 @@ The `.ctors` table (`0x43CA40`…) holds the camera's static constructors, `0x16
 | `0x15D708`, `0x15D770`, `0x15D998`, `0x1680D0` | `cam_view_new`, `cam_view_setup`, `cam_view_matrix`, `cam_view_rebuild` | read | The view. |
 | `0x1680A0`, `0x15D7F0`, `0x15D8F0`, `0x15DB50` | — | skim | The view's destructor; three functions nothing calls (an atan and an asin of the view's quaternion; a reset of both players' chase controllers). |
 | `0x15DB30`, `0x15DBC8`, `0x15DC88`, `0x15E008`, `0x15E048`, `0x15E0A0`, `0x15E0C0`, `0x15ED08`, `0x15EE38` | `cam_p1_set_los_first`, `cam_race_start`, `cam_clear_holds_all`, `cam_object_tick`, `cam_object_select`, `cam_object_view_reset`, `cam_object_look_at`, `cam_stream_prefetch`, `cam_object_set_rider` | read | The camera object and the players' cameras. |
-| `0x15DDF8`, `0x15E318` | `cam_object_delete`, `cam_shake_rows_init` | skim | |
+| `0x15DDF8` | `cam_object_delete` | skim | |
 | `0x15F608`–`0x15F998` (25) | — | read | The target's slots: `+0x14`…`+0xC4` as listed above; `+0xCC` and `+0xD4` the landing predictor's `+0x20` and `+0x10` (`Rider+0x788`). |
 | `0x15F9A8`, `0x15FA28`, `0x15FD78`, `0x15FDB8`, `0x15FDC0`, `0x160020` | `cam_free_base_new`, `cam_free_eye_quat`, `cam_free_manual_new`, —, `cam_free_fly`, `cam_free_editor_new` | skim | The debug free cameras. |
 | `0x160060`, `0x160098`, `0x160298` | `cam_jitter_init`, `cam_jitter_step_xy`, `cam_jitter_offset` | read | The script cameras' jitter. |

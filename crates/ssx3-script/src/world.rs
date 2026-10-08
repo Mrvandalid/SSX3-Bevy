@@ -867,8 +867,16 @@ pub struct Runtime {
     /// The flags' wind (Peak 1's unless set: which peak a location is on
     /// isn't read).
     pub wind: Wind,
-    /// The riders' places this tick (the magnets pull toward them).
+    /// The riders' places this tick (the magnets pull toward them), and
+    /// the players' (the human riders, rider 0 first).
     pub riders: Vec<Vec3>,
+    pub players: Vec<Vec3>,
+    /// The camera shakes asked since the last take (native 91): the
+    /// player's index and the distance, for its camera's row 0
+    /// (`cam_shake_ask`).
+    pub cam_shakes: Vec<(usize, f32)>,
+    /// Whether the rider touching is a player (its interface's `+0x44`).
+    toucher_player: bool,
     /// The rider whose touch is being handled (the manager's first word,
     /// `script_event_touch`), and what scripts did to riders, by rider.
     toucher: Option<usize>,
@@ -988,6 +996,9 @@ impl Runtime {
             halos: Vec::new(),
             wind: Wind::for_peak(1),
             riders: Vec::new(),
+            players: Vec::new(),
+            cam_shakes: Vec::new(),
+            toucher_player: false,
             toucher: None,
             touch: Touch::default(),
             rider_effects: Vec::new(),
@@ -1027,6 +1038,7 @@ impl Runtime {
     /// has moved 20 m), new instances' event-1 scripts, then the objects.
     pub fn step(&mut self, players: &[Vec3]) {
         self.tick += 1;
+        self.players = players.to_vec();
         let due = match &self.last_query {
             None => true,
             Some((at, tick)) => self.tick - tick >= ACTIVATE_TICKS || at.len() != players.len() || at.iter().zip(players).any(|(a, b)| a.distance(*b) >= ACTIVATE_MOVE),
@@ -1453,6 +1465,7 @@ impl Runtime {
         }
         if let Some(s) = self.event_script(id, 2) {
             self.toucher = Some(rider);
+            self.toucher_player = player;
             self.touch = touch;
             self.run(s, Some(id));
             self.toucher = None;
@@ -1869,6 +1882,35 @@ impl Host for Runtime {
                     let (loc, id) = object_id(v as u32);
                     (loc == self.location && self.index.contains_key(&id)).then_some(id)
                 });
+            }
+            // Camera shakes (`native_cam_shake` `0x304E18`; defaults
+            // `0x4FB740`: 0 a mode (0, the only one that acts), 1 by an
+            // instance (1), 2 the instance (−1: the current one), 3 a
+            // scale on the distance (1)): by an instance, each player's
+            // camera asked row 0 at its rider's distance from the
+            // instance's object × the scale; else the touching player's at
+            // no distance.
+            91 => {
+                let p = params(&[Value::Float(0.0), Value::Int(1), Value::Int(-1), Value::Float(1.0)], args);
+                if f(&p, 0) == 0.0 {
+                    if i(&p, 1) != 0 {
+                        let id = match i(&p, 2) {
+                            -1 => self.current,
+                            v => {
+                                let (loc, id) = object_id(v as u32);
+                                (loc == self.location).then_some(id)
+                            }
+                        };
+                        let at = id.and_then(|id| self.poses_at(id, FOLLOW_DEPTH).and_then(|p| p.first().map(|m| m.w_axis.truncate())).or_else(|| self.instance_place(id)));
+                        if let Some(at) = at {
+                            for (k, pos) in self.players.iter().enumerate() {
+                                self.cam_shakes.push((k, pos.distance(at) * f(&p, 3)));
+                            }
+                        }
+                    } else if let Some(k) = self.toucher.filter(|_| self.toucher_player) {
+                        self.cam_shakes.push((k, 0.0));
+                    }
+                }
             }
             // Whether the instance's animation passed a frame on its last
             // step (`native_object_at` `0x3016F0`, defaults `0x4FB600`: the

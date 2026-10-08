@@ -1258,6 +1258,16 @@ impl Camera {
         self.shake = Shake { seed: self.shake.seed, ..Shake::default() };
     }
 
+    /// A shake asked of this camera for this tick (`cam_shake_ask`):
+    /// `amp` of row `row`'s size, faded by `dist` where the row has a
+    /// range; the strongest of the tick shakes. The race's tumbles along
+    /// the ground ask row 4, the scripts' native 91 row 0.
+    pub fn ask_shake(&mut self, amp: f32, dist: f32, row: usize) {
+        if row < SHAKE.len() {
+            self.shake.ask(amp, dist, row);
+        }
+    }
+
     /// The options' camera changed (`0x161F60`): taken at once unless a
     /// trigger's or the stall's camera holds.
     pub fn choose(&mut self, chosen: Params, t: &Target) {
@@ -1399,9 +1409,11 @@ impl Camera {
     }
 }
 
-/// The boost shake's rows by level (`0x4C4DE0`): the period's base and
-/// spread (s) and the size; levels 1–3 by the boost.
-const SHAKE: [[f32; 3]; 4] = [[0.05, 0.01, 0.4], [0.02, 0.0137, 0.07], [0.02, 0.0137, 0.08], [0.02, 0.0137, 0.09]];
+/// The shake's rows (`cam_shake_rows_init`, `0x15E318`, into `0x4C4DE0`):
+/// the period's base and spread (s), the size, and the distance over which
+/// a request fades (cm; none below 0). Row 0 the scripts' (native 91), 1–3
+/// the boost's by its level, 4 a tumble along the ground.
+const SHAKE: [[f32; 4]; 5] = [[0.05, 0.01, 0.4, 20000.0], [0.02, 0.01366, 0.07, -1.0], [0.02, 0.01366, 0.08, -1.0], [0.02, 0.01366, 0.09, -1.0], [0.1, 0.03, 1.4, -1.0]];
 
 /// The boost shake (`0x15E4D0`, started by `0x165720`, run by `0x1659A8`):
 /// the look-at wanders, on each axis from one random offset to the next
@@ -1414,6 +1426,10 @@ const SHAKE: [[f32; 3]; 4] = [[0.05, 0.01, 0.4], [0.02, 0.0137, 0.07], [0.02, 0.
 #[derive(Debug, Clone, PartialEq, Default)]
 struct Shake {
     level: usize,
+    /// This tick's strongest request and whether any came (`+0x454`,
+    /// `+0x458`); shaking last tick (`+0x45C`).
+    strength: f32,
+    asked: bool,
     was: bool,
     fade: f32,
     period: [f32; 3],
@@ -1440,25 +1456,39 @@ impl Shake {
         -s + 2.0 * s * self.random()
     }
 
-    /// A tick, after the ground clearance: boosting past 0.1, at level 3
-    /// past 0.7, 2 past 0.4, else 1, with a size by the speed (none at
-    /// 60 km/h, all from 120 km/h). The look-at moves 15 × the offset (or
-    /// a tenth of the distance × it within 1.5 m); after the boost it fades
-    /// over 2 s.
+    /// A request (`cam_shake_ask`, `0x15E3D0`): `amp` × the row's size,
+    /// faded to nothing from half the row's range to all of it at `dist`
+    /// (rows with a range); the strongest of a tick takes the level.
+    fn ask(&mut self, amp: f32, dist: f32, row: usize) {
+        let range = SHAKE[row][3];
+        let fade = if dist <= 0.0 || range <= 0.0 { 1.0 } else { (2.0 - 2.0 * dist / range).clamp(0.0, 1.0) };
+        let strength = amp * fade * SHAKE[row][2];
+        if self.strength < strength {
+            (self.level, self.strength) = (row, strength);
+        }
+        self.asked = true;
+    }
+
+    /// A tick, after the ground clearance (`cam_boost_shake`, `0x15E4D0`):
+    /// boosting past 0.1, a request at level 3 past 0.7, 2 past 0.4, else
+    /// 1, by the speed (none at 60 km/h, all from 120 km/h); then the
+    /// strongest of the tick's requests shakes, started on the first tick
+    /// asked. The look-at moves 15 × the offset (or, at levels from 1, a
+    /// tenth of the distance × it within 1.5 m); unasked it fades over 2 s.
     fn step(&mut self, t: &Target, eye: Vec3, look: &mut Vec3) {
-        let (mut on, mut size) = (false, 0.0);
         if t.boost > 0.1 {
             let f = ((t.vel.length() * 0.036 - 60.0) / 60.0).clamp(0.0, 1.0);
-            self.level = if t.boost > 0.7 {
+            let level = if t.boost > 0.7 {
                 3
             } else if t.boost > 0.4 {
                 2
             } else {
                 1
             };
-            (on, size) = (true, f * SHAKE[self.level][2]);
+            self.ask(f, 0.0, level);
         }
-        let [base, spread, _] = SHAKE[self.level];
+        let (on, size) = (std::mem::take(&mut self.asked), std::mem::take(&mut self.strength));
+        let [base, spread, _, _] = SHAKE[self.level];
         if on && !self.was {
             for i in 0..3 {
                 self.period[i] = base + spread * self.random();

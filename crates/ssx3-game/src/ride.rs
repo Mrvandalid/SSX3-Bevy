@@ -129,6 +129,9 @@ pub struct Ride {
     /// The last step's events and your input to it (for the sounds,
     /// `crate::ride_sound`).
     pub(crate) last: RaceEvents,
+    /// The scripts' camera shakes this tick for your view (native 91: the
+    /// distances).
+    pub(crate) shakes: Vec<f32>,
     pub(crate) last_input: Input,
     /// The drawn up vector per racer (Bevy space), eased so triangle edges don't jitter the riders.
     ups: Vec<Vec3>,
@@ -305,6 +308,7 @@ pub fn setup(
         prev_inputs: race.racers.iter().map(|r| r.anim.inputs).collect(),
         prev_turns: race.racers.iter().map(|r| turns(&r.board)).collect(),
         last: RaceEvents::default(),
+        shakes: Vec::new(),
         last_input: Input::default(),
         ups: race.racers.iter().map(|r| dir_to_bevy(r.board.normal)).collect(),
         world,
@@ -559,6 +563,9 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
     // Any rider's reset or placing resets its machine (`machine_reset`,
     // `0x111890`), which restarts every WorldPainter query.
     let restart = !ev.reset.is_empty() || !ev.placed.is_empty();
+    // The scripts' camera shakes for your view (native 91, row 0).
+    let shakes: Vec<f32> = scripts.as_mut().map(|s| s.scripts.take_cam_shakes()).unwrap_or_default().into_iter().filter(|&(k, _)| k == 0).map(|(_, d)| d).collect();
+    ride.shakes = shakes;
     step_camera(ride, placed, restart, choices.0.0[0]);
     if ride.race.clock >= 0.0
         && let Some(f) = ride.log.as_mut()
@@ -599,6 +606,16 @@ pub(crate) fn step_camera(ride: &mut Ride, placed: bool, restart: bool, chosen: 
             // quad is at least 0.93 opaque.
             if restart || transition_alpha(r.transition) >= 0.93 {
                 c.restart_painter();
+            }
+            // A tumble along the ground shakes your camera, by the speed
+            // (`crash_phase_ground`: row 4, all of it from 100 km/h); and
+            // the scripts' shakes (native 91: row 0 at the distance).
+            let you = &r.race.racers[0].board;
+            if you.crash.is_some_and(|c| c.phase == ssx3_ride::crash::Phase::Ground) {
+                c.ask_shake((you.vel.length() * 0.036 / 100.0).clamp(0.0, 1.0), 0.0, 4);
+            }
+            for d in std::mem::take(&mut r.shakes) {
+                c.ask_shake(1.0, d, 0);
             }
             r.cam_prev = (c.view, c.look);
             c.step(&target, &r.world, painter);
