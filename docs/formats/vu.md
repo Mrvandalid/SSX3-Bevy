@@ -25,7 +25,7 @@ The retail PAL executable holds 7 programs, all loaded at pair 0. Each sits behi
 | `0x4306A4` | 2,005 | 7 | kind 2 | |
 | `0x4345B4` | 576 | 9 | kinds 6, 7 | |
 | `0x4357F4` | 1,985 | 13 | kind 3 | |
-| `0x439664` | 804 | 9 | kind 4 | particles: routine 0 the emitters, routine 162 the dynamic emitters, routine 320 the tinted dynamic emitters (the slides' dust; 482 its variant for another flag) (`docs/code/scripts.md`, *Particles*, *Slides*) |
+| `0x439664` | 804 | 9 | kind 4 | particles: routine 0 the emitters, routine 162 the dynamic emitters, routine 320 the tinted dynamic emitters (the slides' dust; 482 its variant for another flag) (`docs/code/scripts.md`, *Particles*, *Slides*), routine 652 the terrain's sparkles (`docs/code/render.md`, *Sparkles*) |
 | `0x43B014` | 275 | 2 | kind 5 | |
 | `0x43B934` | 488 | 17 | VU0 (`0x390DF8`, VIF0) | |
 

@@ -84,6 +84,26 @@ impl Ground {
         best.map(|(k, u, v, _)| (k, u, v))
     }
 
+    /// Every patch whose box comes within `reach` (cm, across the ground)
+    /// of `p`, once each.
+    pub fn patches_near(&self, p: Vec3, reach: f32) -> Vec<&Patch> {
+        let (lo, hi) = (cell(p.x - reach, p.y - reach), cell(p.x + reach, p.y + reach));
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for x in lo.0..=hi.0 {
+            for y in lo.1..=hi.1 {
+                for &k in self.grid.get(&(x, y)).into_iter().flatten() {
+                    let patch = &self.patches[k as usize].patch;
+                    let near = p.x >= patch.bounds_min[0] - reach && p.x <= patch.bounds_max[0] + reach && p.y >= patch.bounds_min[1] - reach && p.y <= patch.bounds_max[1] + reach;
+                    if near && seen.insert(k) {
+                        out.push(patch);
+                    }
+                }
+            }
+        }
+        out
+    }
+
     fn texture(&mut self, lightmap: bool, id: i16) -> Option<&Texture> {
         let id = u32::try_from(id).ok()?;
         let blocks = if lightmap { &self.lightmaps } else { &self.textures };

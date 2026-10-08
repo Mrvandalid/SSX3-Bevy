@@ -49,9 +49,13 @@ impl Plugin for TrailPlugin {
             .add_systems(ExtractSchedule, extract_trails)
             .add_systems(RenderStartup, init_pipeline)
             .add_systems(Render, prepare_pipelines.in_set(RenderSystems::Prepare))
-            .add_systems(Core3d, trail_pass.after(main_transparent_pass_3d).in_set(Core3dSystems::MainPass));
+            .add_systems(Core3d, trail_pass.after(main_transparent_pass_3d).in_set(Core3dSystems::MainPass).in_set(TrailPass));
     }
 }
+
+/// The trails' passes in the render schedule (the sparkles, layer 4, come after).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TrailPass;
 
 /// Each racer's track and ground colour, the effects' random numbers and
 /// the ground colours' shared snap (gp+0xA80, 1 at boot).
