@@ -117,7 +117,11 @@ While a trick boost runs (`C+0x2EC` > 0: script native 27 kind 2 and landing tri
 
 ## The air ribbon (`cAirStreamerFX`, `+0xAD0`)
 
-In the air (`fx_air_streamer_step`), a ribbon from the board: its head is the board bone's position less 0.7 × the hips' ± the board's X × 90; every second game tick (even) the ring of 25 advances, up to its length; on the ground it shrinks by two a tick. The texture scrolls by speed / 6000 a tick. Drawn by `fx_air_streamer_draw` (skimmed).
+In the air, a thin ribbon from each end of the board streaming back as the rider moves, added onto the frame; during a trick boost, wide, purple and scrolling (ported: [ssx3_fx::air_ribbon](../../crates/ssx3-fx/src/air_ribbon.rs), drawn by `ssx3-game`'s `ribbon.rs`). **The object** (`fx_air_streamer_init`, its reset `0x2EF3C8`): `+0x04` a ring of 25 entries of two points (800 bytes), `+0x08` its head, `+0x0C` its count, `+0x10` the texture's scroll, `+0x14` the most (25 for a player, `C+0x870` ≥ 0; 18 for an AI rider).
+
+**Each tick** (`fx_air_streamer_step`): in the air (physics mode 1) the head's points are the board bone's place less 0.7 × the hips' ± the second table's X (scaled) × 90 (the draw adds 0.7 × the hips back); on even game ticks the ring advances, the count + 1 up to the most, the head copied into the new one (which the next tick sets again). Not in the air, the count goes down by two a tick. The scroll moves by −speed / 6000 a tick, wrapped to 0–1.
+
+**The draw** (`fx_air_streamer_draw`), with more than one entry: the default state, Z writes off, ZTST GREATER, ATST ALWAYS (AREF 20), the opaque bucket, layer 8, ALPHA_1 mode 7 (Cs × As + Cd). During a trick boost (`C+0x2EC` > 0, or "Test Trick Boost" gp+0x1648, off) texture 61 `prbn` repeated, the width 37.5, the colour 0.5 (gp+0xA9C, a constant) × 255, alpha scale 1 and T from the scroll; otherwise texture 63 `strm` clamped both ways, the width 15, the colour 255, alpha scale 0.3 and T from 0. A strip from each end (`gfx_draw_strip` twice): per entry k from the head, its point + 0.7 × the hips ± the board bone's Z (second table) × width / 2 (S 0 and 1), T advancing by 1 / count, alpha the scale × (1 − k² / (most − 1)²) × 128.
 
 ## Anger (`cAngerFX`, `+0xAF0`)
 
@@ -278,9 +282,9 @@ Each world instance the renderer draws gets a light set (`rtl_instance_lights`, 
 | `0x2EA808`, `0x2EAAE8` | `fx_trick_glow_init`, — | skim | Init, reset. |
 | `0x2EAAF8` | `fx_trick_glow_step` | read | Model glow ×2; board outlines in the air. |
 | `0x2EAEC0` | `fx_trick_glow_draw` | skim | The ghosts. |
-| `0x2EF0D8`, `0x2EF3C8` | `fx_air_streamer_init`, — | skim | Init, reset. |
+| `0x2EF0D8`, `0x2EF3C8` | `fx_air_streamer_init`, — | read | Init (the rider's vtables, the ring: 800 bytes); reset (the most 25 or 18). |
 | `0x2EF3F8` | `fx_air_streamer_step` | read | The board's ribbon in the air. |
-| `0x2EF678` | `fx_air_streamer_draw` | skim | Draws it. |
+| `0x2EF678` | `fx_air_streamer_draw` | read | The render state, plain or trick-boosted; two strips (`gfx_draw_strip`). |
 | `0x2D4618`, `0x2D4908` | `fx_anger_init`, — | skim | Init, reset. |
 | `0x2D4930` | `fx_anger_step` | read | Per view: aggression, colour, fade, flicker. |
 | `0x2D4D70` | `fx_anger_draw` | skim | Draws the glow. |

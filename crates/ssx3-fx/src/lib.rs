@@ -5,6 +5,7 @@
 //! the riders' ribbons (the board's wake, the boost ribbons, the air ribbon). No Bevy dependency,
 //! so `cargo test` covers it. Spec: `docs/code/render.md` and `docs/code/effects.md`.
 
+pub mod air_ribbon;
 pub mod boost;
 pub mod fog;
 pub mod glow;
