@@ -688,7 +688,7 @@ Contact: `ssx3_ride::collide::from_world` places each instance's collision by it
 | `0x352570`–`0x352700` (6) | — | skim | The ModifierBlock: constructor, destructor, the motion modifier's bounds, set bounds, half-size, set. |
 | `0x352738` | `modblock_tick` | read | Motion, UV scroll, TexFlip, BoostModifier. |
 | `0x3527E8`–`0x352F10` (20) | — | skim | The ModifierBlock's other passes: reset, draw, moved, slots' setters, every modifier's reset and tick (native 69), set property, rails' questions, particles, save. |
-| `0x353588`, `0x3535B0`, `0x3535D8` | — | skim | A managed object from the GameModule (`0x22F6A0`; tick reads `[gp+0x1454]`); not read. |
+| `0x353588`, `0x3535B0`, `0x3535D8` | `skybox_new`, —, `skybox_draw` | read | The SkyBox, a managed object from the GameModule (`0x22F6A0`): constructor, destructor, draw (`[gp+0x1454]` hides it): [render.md](render.md), *The sky*. |
 | `0x3537B8`, `0x353860` | — | skim | From `0x22DE88`; not read. |
 | `0x353870`–`0x3540A0` (7) | — | skim | FlexBridge's helpers (`SpringNodes`; the spring step `0x353A88`) (unused). |
 | `0x3544A8` | `objects_new` | skim | The object manager (`Buckets`). |

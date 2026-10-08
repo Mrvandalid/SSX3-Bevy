@@ -11,6 +11,7 @@ pub mod names;
 pub mod painter;
 pub mod patch;
 pub mod script;
+pub mod sdb;
 pub mod ssb;
 pub mod spline;
 pub mod texture;

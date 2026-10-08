@@ -55,6 +55,7 @@ fn load(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut terrain_materials: ResMut<Assets<crate::gs::TerrainMaterial>>,
     mut model_materials: ResMut<Assets<crate::gs::ModelMaterial>>,
+    mut sky_materials: ResMut<Assets<crate::gs::SkyMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut bindposes: ResMut<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
 ) {
@@ -100,8 +101,17 @@ fn load(
         let read = |ext: &str| std::fs::read(ssb.with_extension(ext)).ok();
         let _names = read("psm").zip(read("phm")).and_then(|(psm, phm)| Names::parse(&psm, &phm).ok());
         let irr = ssb.ancestors().nth(4).and_then(|worlds| std::fs::read(worlds.join("IRR.DAT")).ok()).and_then(|d| ssx3_formats::irradiance::Irradiance::parse(&d).ok());
-        let bounds = spawn_models(&w, &mut commands, &mut meshes, &mut model_materials, &mut images, &mut textures, irr.as_ref(), args.ride.is_some());
+        // The skies' instances are drawn only as the sky (`crate::sky`).
+        let locations = read("sdb").and_then(|d| world::sdb::location_names(&d).ok()).unwrap_or_default();
+        let skies = ssx3_fx::sky::sky_locations(&locations);
+        let bounds = spawn_models(&w, &mut commands, &mut meshes, &mut model_materials, &mut images, &mut textures, irr.as_ref(), args.ride.is_some(), &skies);
         commands.insert_resource(bounds);
+        // The sky of the event riding the location (Snow Jam's when the
+        // viewer is given none).
+        let at = args.ride.or(args.follow).unwrap_or(8);
+        if let Some(sky) = ssx3_fx::sky::sky_location(&locations, at) {
+            crate::sky::spawn(&mut commands, &mut meshes, &mut sky_materials, &mut images, &mut textures, &w, sky);
+        }
     }
 
     let mut lines = Lines { show: [true, false, true], ..default() };
@@ -216,12 +226,12 @@ fn load(
 /// World textures and lightmaps as Bevy images with the GS's raw values
 /// ([`crate::gs::raw_image`]), each made once.
 #[derive(Default)]
-struct TextureCache {
+pub(crate) struct TextureCache {
     images: std::collections::HashMap<(bool, i16), Option<Handle<Image>>>,
 }
 
 impl TextureCache {
-    fn image(&mut self, id: i16, w: &world::World, images: &mut Assets<Image>) -> Option<Handle<Image>> {
+    pub(crate) fn image(&mut self, id: i16, w: &world::World, images: &mut Assets<Image>) -> Option<Handle<Image>> {
         self.get(false, id, w, images)
     }
 
@@ -278,7 +288,7 @@ fn spawn_terrain(
 }
 
 /// Game axes and units to Bevy's, as a matrix: `(x, y, z)` cm to `(x, z, -y)` m.
-fn axes() -> Mat4 {
+pub(crate) fn axes() -> Mat4 {
     Mat4::from_cols(Vec4::new(0.01, 0.0, 0.0, 0.0), Vec4::new(0.0, 0.0, -0.01, 0.0), Vec4::new(0.0, 0.01, 0.0, 0.0), Vec4::W)
 }
 
@@ -419,7 +429,8 @@ impl PieceBuilder<'_> {
 /// is drawn from the model's own data and lit by its light set
 /// ([`lit_set`]); meshes are built once per model and shade. Models whose objects animate are spawned as a tree of
 /// object entities (meshes in their object's space) so their tracks can
-/// move them; the rest have the hierarchy baked in. Returns the world
+/// move them; the rest have the hierarchy baked in. The instances of the
+/// `skies` locations are left to the sky (`crate::sky`). Returns the world
 /// scripts, one runtime per loaded location that has them.
 #[allow(clippy::too_many_arguments)]
 fn spawn_models(
@@ -431,6 +442,7 @@ fn spawn_models(
     textures: &mut TextureCache,
     irr: Option<&ssx3_formats::irradiance::Irradiance>,
     race: bool,
+    skies: &[u8],
 ) -> WorldScripts {
     use std::collections::HashMap;
     let (axes, axes_inv) = (axes(), axes().inverse());
@@ -443,7 +455,10 @@ fn spawn_models(
     let mut built: HashMap<(u8, u32), ModelPieces> = HashMap::new();
     let entry_flags: HashMap<u8, &[u16]> = w.scripts.iter().map(|(l, s)| (*l, s.instance_flags.as_slice())).collect();
     let (mut spawned, mut parts) = (0, 0);
-    for (_, inst) in &w.instances {
+    for (location, inst) in &w.instances {
+        if skies.contains(location) {
+            continue;
+        }
         let Some(model) = w.models.get(&inst.model) else { continue };
         let lit = entry_flags.get(&inst.id.0).and_then(|f| f.get(inst.id.1 as usize)).is_some_and(|f| f & 0x4000 != 0);
         let shade = match irr {
@@ -542,7 +557,7 @@ fn spawn_models(
 }
 
 /// Object to model space: the object's matrix, then each parent's.
-fn object_to_model(model: &world::model::Model, k: usize) -> Mat4 {
+pub(crate) fn object_to_model(model: &world::model::Model, k: usize) -> Mat4 {
     let mut to_model = Mat4::IDENTITY;
     let mut at = Some(k);
     for _ in 0..model.objects.len() {

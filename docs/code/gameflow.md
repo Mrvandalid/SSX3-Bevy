@@ -378,7 +378,8 @@ What the luno area holds besides the VM:
 | `0x22D268`–`0x22D658` (7) | — | skim | Section requests: `0x22D268` whether an event's sections are all in (the load loops on it); `0x22D468` queues a blocking load, `0x22D3C8` a streamed one; `0x22D588` an unload; `0x22D630`, `0x22D658` the start point. |
 | `0x22D6B8` | section_enter_event | read | Native 67 (`RaceRideState`, [scripts.md](scripts.md)): in World Circuit free ride with the GameModule racing (state 4), the event's race kind and type come from the ride state (2 race; 3 slope style; 4 big air; 5 half pipe; 6 rival time challenge; a back-country event stays free ride, type 12), the game mode is selected, and the GameModule goes to state 1 (an event's start). |
 | `0x22D8C8` | section_tick | read | Streams the queued sections (below) and sets the stream budget. |
-| `0x22DE48`–`0x22DE88` (2) | — | skim | Section bookkeeping for the event's own sections (from `section_tick`). |
+| `0x22DE48` | — | read | A sky section loaded (area type 4): it becomes the pending sky (`+0x1AC`), flagged (`+0x1A8`), and is asked for (`0x22D468`) if it isn't already the pending one. |
+| `0x22DE88` | — | read | With a pending sky and the start's leave (`+0x1A4`): every other sky section (44–48) unloaded (`0x22D588`), the SkyBox given the sky's location unless it shows it ([render.md](render.md), *The sky*); the three fields cleared. |
 | `0x22DF40` | section_event_ready | read | An event's sections are in: the GameModule goes to state 11 at once, the race setup's event becomes `+0x1BC`, gp−0x1F38 = 1, the setup is committed, and state 10's start sequence runs beside it (`gamemodule_request_side_state`). |
 | `0x22DFC0` | — | read | `gamemodule_side_state_done` on the GameModule. |
 | `0x22DFE0` | — | skim | The section manager's restart: the event's codes (`0x22E170`), the riders' manager `+0x2C`(3) once, then state 10. |

@@ -13,7 +13,7 @@ use bevy::asset::{RenderAssetUsages, embedded_asset};
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
-use bevy::render::render_resource::{AsBindGroup, Extent3d, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError, TextureDimension, TextureFormat};
+use bevy::render::render_resource::{AsBindGroup, CompareFunction, Extent3d, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError, TextureDimension, TextureFormat};
 use bevy::shader::ShaderRef;
 use ssx3_formats::irradiance::LightSet;
 use ssx3_formats::world::model::material_flag;
@@ -25,7 +25,7 @@ impl Plugin for GsPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "gs_terrain.wgsl");
         embedded_asset!(app, "gs_model.wgsl");
-        app.add_plugins((MaterialPlugin::<TerrainMaterial>::default(), MaterialPlugin::<ModelMaterial>::default()));
+        app.add_plugins((MaterialPlugin::<TerrainMaterial>::default(), MaterialPlugin::<ModelMaterial>::default(), MaterialPlugin::<SkyMaterial>::default()));
     }
 }
 
@@ -197,6 +197,97 @@ impl Material for ModelMaterial {
 
     fn specialize(_: &MaterialPipeline, descriptor: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, _: MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
         gs_pipeline(descriptor);
+        Ok(())
+    }
+}
+
+/// The sky's meshes (`skybox_draw` `0x3535D8`, `crate::sky`): drawn as
+/// [`ModelMaterial`]s are, but under the state the `SkyBox` pushes first:
+/// layer 0, Z writes off and ZTST ALWAYS, so the sky goes down first and
+/// everything after draws over it. Here it is drawn at the far plane where
+/// nothing has been drawn yet (depth still cleared), first among the
+/// blended draws, in the game's order among its own meshes ([`SkyMaterial::order`]).
+/// The same picture: the opaque draws before it hide it where they are,
+/// and the blended draws after it blend over it.
+#[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
+#[bind_group_data(SkyKey)]
+pub struct SkyMaterial {
+    #[uniform(0)]
+    pub params: ModelParams,
+    #[texture(1)]
+    #[sampler(2)]
+    pub texture: Option<Handle<Image>>,
+    /// Blended (ALPHA_1 mode 5) rather than written as is (mode 1).
+    pub blend: bool,
+    /// Its place in the sky's draw order (the draw records' sort,
+    /// `render_sort_key` `0x363D08`; `crate::sky`).
+    pub order: u32,
+}
+
+/// What a [`SkyMaterial`]'s pipeline depends on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SkyKey {
+    blend: bool,
+}
+
+impl From<&SkyMaterial> for SkyKey {
+    fn from(m: &SkyMaterial) -> Self {
+        SkyKey { blend: m.blend }
+    }
+}
+
+impl SkyMaterial {
+    pub fn new(texture: Option<Handle<Image>>, material_flags: u16, mesh_flags: u16, order: u32) -> Self {
+        let ModelMaterial { params, texture, blend } = ModelMaterial::new(texture, material_flags, mesh_flags);
+        SkyMaterial { params, texture, blend, order }
+    }
+}
+
+impl Material for SkyMaterial {
+    fn vertex_shader() -> ShaderRef {
+        "embedded://ssx3_game/gs_model.wgsl".into()
+    }
+
+    fn fragment_shader() -> ShaderRef {
+        "embedded://ssx3_game/gs_model.wgsl".into()
+    }
+
+    /// The blended phase, whatever the sky's own state: it runs after the
+    /// opaque draws, and sorts by distance plus [`Material::depth_bias`].
+    fn alpha_mode(&self) -> AlphaMode {
+        AlphaMode::Blend
+    }
+
+    /// Far behind anything else blended, the sky's meshes in their order.
+    fn depth_bias(&self) -> f32 {
+        -1.0e6 + 10.0 * self.order as f32
+    }
+
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn enable_shadows() -> bool {
+        false
+    }
+
+    fn specialize(_: &MaterialPipeline, descriptor: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, key: MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
+        descriptor.primitive.cull_mode = None;
+        descriptor.vertex.shader_defs.push("SKY".into());
+        if let Some(fragment) = descriptor.fragment.as_mut() {
+            fragment.shader_defs.push("SKY".into());
+            if !key.bind_group_data.blend {
+                for target in fragment.targets.iter_mut().flatten() {
+                    target.blend = None;
+                }
+            }
+        }
+        if let Some(depth) = descriptor.depth_stencil.as_mut() {
+            // Only where the depth is still the cleared far plane, and
+            // leaving it so: the GS's Z writes off.
+            depth.depth_write_enabled = Some(false);
+            depth.depth_compare = Some(CompareFunction::GreaterEqual);
+        }
         Ok(())
     }
 }

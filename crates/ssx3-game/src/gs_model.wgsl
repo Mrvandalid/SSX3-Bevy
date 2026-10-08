@@ -56,6 +56,11 @@ fn vertex(vertex: Vertex) -> ModelVertexOutput {
     let world_from_local = mesh_functions::get_world_from_local(vertex.instance_index);
     let world = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
     out.position = position_world_to_clip(world.xyz);
+#ifdef SKY
+    // The sky at the far plane (reversed depth: 0), drawn only where the
+    // depth is still cleared (`gs.rs`, `SkyMaterial`).
+    out.position.z = 0.0;
+#endif
 #ifdef VERTEX_UVS_A
     out.uv = vertex.uv;
 #endif

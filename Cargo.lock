@@ -4788,6 +4788,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ssx3-fx"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "ssx3-formats",
+]
+
+[[package]]
 name = "ssx3-game"
 version = "0.1.0"
 dependencies = [
@@ -4795,6 +4803,7 @@ dependencies = [
  "hidapi",
  "ssx3-audio",
  "ssx3-formats",
+ "ssx3-fx",
  "ssx3-hud",
  "ssx3-ride",
  "ssx3-script",

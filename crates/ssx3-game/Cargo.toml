@@ -10,6 +10,7 @@ publish.workspace = true
 bevy.workspace = true
 hidapi.workspace = true
 ssx3-formats.workspace = true
+ssx3-fx.workspace = true
 ssx3-hud.workspace = true
 ssx3-ride.workspace = true
 ssx3-script.workspace = true

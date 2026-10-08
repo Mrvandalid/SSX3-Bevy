@@ -240,5 +240,6 @@ SSX3/
     ssx3-script/                     # the Luno VM and its natives (plain Rust)
     ssx3-probe/                      # reads the running game through PCSX2's PINE
     ssx3-hud/                        # the race HUD: state, fonts, quads (plain Rust)
+    ssx3-fx/                         # screen and world effects: sky, fog, trails (plain Rust)
     ssx3-game/                       # the Bevy app
 ```
