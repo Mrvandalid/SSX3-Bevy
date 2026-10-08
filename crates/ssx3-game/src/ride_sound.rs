@@ -195,6 +195,10 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
             flat(&mut audio, sound::grab_tweak(), gain(cat::ARCADE));
         }
         rs.grab = grab;
+        // A reset to the course begun (`rider_reset_to_path` → `0x299F48`).
+        if before.reset.is_none() && you.board.reset.is_some() {
+            flat(&mut audio, reset_sound(), gain(cat::EFFECTS));
+        }
         if rs.level_timer <= 0.0 && you.tricks.level_timer > 0.0 && !you.board.finished {
             rs.delayed.push((sound::LEVEL_DELAY, sound::level_up()));
         }
@@ -388,6 +392,15 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
             }
         }
     }
+}
+
+/// A reset to the course (`0x299F48`, from `rider_reset_to_path` `0x116198`,
+/// every kind): for a local human rider MAIN 123 at the default volume,
+/// mix 5, no position; it also stops the rider's tumble loops (the port's
+/// stop with the crash's phase), ends a boost when boosts are counted, and
+/// restarts the music's intensity for the focused rider (`race_music`).
+fn reset_sound() -> OneShot {
+    OneShot { bank: crate::audio::bank::MAIN, slot: 123, volume: 127, falloff: 0.0, cutoff: 0.0 }
 }
 
 /// Which crash impact sound plays: bits from where the rider is, so a run
