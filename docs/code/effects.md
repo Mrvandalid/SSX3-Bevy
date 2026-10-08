@@ -171,7 +171,9 @@ The board's snow: ten dynamic emitters (tag `DynamicSprayEmitter`, 0x14B0 bytes)
 
 ## The fist's glow (`+0xC70`) and the button code (`+0xD20`)
 
-**Punch glow** (`fx_punch_glow_step`): while the punch's power `C+0x350` is above 0 ([rivals.md](rivals.md)), in the wind-up (0x146, 0x147) or the punch (0x143, 0x144, between its markers), four sparkles at the punching hand (by the anim and the stance) × (8, 0, 0), jittered ± 3 × power, size 15 + 15 × power × r, colour (1, c, c, c), c = 0.9 × power × r.
+**Punch glow** (`fx_punch_glow_step`, read again 2026-10-08): on (`+0xA0`) while the punch's power `C+0x350` is above 0 ([rivals.md](rivals.md)) and either layer 0's anim is the wind-up 0x146, or layer 1's is the punch 0x143 with its category 0xD and its marker 0 passed but not marker 1 (`0x311848`, `0x1446A0` on the instance's `+0xB0`): the hand is handright `C+0x8B8` (handleft `+0x8B0` with the stance flag `C+0x320`); or the wind-up 0x147 or the punch 0x144 likewise: handleft (handright with the stance flag); otherwise off. On, the point is the hand's matrix (the first bone table, `C+0x780`→`+0x30`) × (8, 0, 0, 0) + its place: 8 cm along the hand's X axis. Four sparkles, each from five draws of the effects' generator: the point + (−3p + 6p r) on each axis (p the power), the size (half the side) ((15p + 15) − 15) r + 15, the colour (A, R, G, B) = (1, c, c, c) with c = 0.9 p r (gp−0x3938), at `+0x10` + 16k, `+0x90` + 4k, `+0x50` + 16k.
+
+**The draw** (`fx_punch_glow_draw`, while on): a state from the default `0x500E20` with texture 24 **`ospk`** (`gfx+0xFB0`), CLAMP_1 both ways, ZTST GREATER, ATST ALWAYS, AREF 20, the depth-sorted bucket with key 0, layer 7, ALPHA_1 mode 7 (Cs·As + Cd), Z writes off; then the four sparkles through `renderer_sprite` (size (s, s), texture coordinates (0, 0) to (1, 1)). Ported: `ssx3_fx::punch`, drawn by `ssx3-game`'s `punch.rs` through the spray's pass.
 
 **The button code** (`fx_cheat_step`, `fx_cheat_read_code`): not an effect. Three in-game actions report to it (`0x2F67F0`): a boost press (`rider_boost`), `rider_rail_jump` and `rider_jump_to_target`. The boost presses counted between rail jumps must be 5, 1, 0, 4, 1, 0, 3, 1, 0 (table `0x445A30`); a wrong count locks it until a jump to a target. Entered, the rider is held at trick level 11 with a full meter, 60 s on the trick, trick-boost and speed-boost timers and no drain; at level 11 with boost its speed is pulled toward `C+0x30C` (by `C+0x314`) and its velocity toward the board's heading (by `C+0x310`). A jump to a target then toggles `C+0x308`; a rail jump and a jump to a target in the same tick switch it off (over the next ticks, gp+0xAE8). It runs only when the rider's `+0x6C0` vtable `+0x4C` says 0, and not with `0x534530` set. Level 11 is what turns the boost ribbons purple. Saved and restored with the rider's state (`0x2F6780`, `0x2F67B8`).
 
@@ -315,7 +317,7 @@ Each world instance the renderer draws gets a light set (`rtl_instance_lights`, 
 | `0x2E21F8` | `fx_spray_draw` | read | The rings, while `C+0xB18`: those on with live slots, layer 7. |
 | `0x2F0BB0`, `0x2F0E70` | `fx_punch_glow_init`, — | skim | Init, reset. |
 | `0x2F0E78` | `fx_punch_glow_step` | read | Sparkles at the fist. |
-| `0x2F1238` | `fx_punch_glow_draw` | skim | Draws them. |
+| `0x2F1238` | `fx_punch_glow_draw` | read | Four `renderer_sprite`s of `ospk`, additive, layer 7. |
 | `0x2F5F60` | `fx_cheat_init` | skim | Init. |
 | `0x2F6240` | `fx_cheat_step` | read | The code's effect on the rider. |
 | `0x2F6638` | `fx_cheat_read_code` | read | The sequence. |

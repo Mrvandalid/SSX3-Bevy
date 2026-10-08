@@ -7,7 +7,7 @@
 //! frame's pixels from their centre (routine 320), MODULATEd by the
 //! particle's colour, blended (Cs − Cd) × As + Cd, depth-tested GREATER
 //! without writing it. The pass draws the riders' other layer-7 sprites
-//! too ([`MoreSprites`]: the sparks' dust, the sparks and flashes, added
+//! too ([`MoreSprites`]: the sparks' dust, the sparks and flashes and the fist's glow, added
 //! Cs × As + Cd), the alpha-blended first.
 
 use bevy::asset::{RenderAssetUsages, embedded_asset, load_embedded_asset};

@@ -1,0 +1,93 @@
+//! The fist's glow (`docs/code/effects.md`, *The fist's glow*;
+//! [`ssx3_fx::punch`]): each racer's stepped every tick in phase 11 after
+//! the spray (`riders_tick` steps every rider's glow after every rider's
+//! spray, on the effects' shared generator), from its punch and its posed
+//! hands (as last drawn); drawn on the game's layer 7 by the spray's pass
+//! (`crate::spray`) as `fx_punch_glow_draw` sets the GS up: four
+//! `renderer_sprite` squares of `ospk` (no size bound, the texture
+//! clamped), added to the frame (Cs × As + Cd), depth tested GREATER
+//! without writing it.
+
+use bevy::prelude::*;
+use ssx3_fx::punch::{Glow, Input, TEXTURE};
+
+use crate::ride::RacerIndex;
+use crate::rider::Rider;
+use crate::spray::{MoreSprites, Sprite, UNBOUNDED, bone};
+
+pub struct PunchPlugin;
+
+impl Plugin for PunchPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Glows>()
+            .add_systems(FixedPostUpdate, step.after(crate::spray::SprayStep))
+            .add_systems(PostUpdate, lay_out.after(bevy::transform::TransformSystems::Propagate));
+    }
+}
+
+/// Each racer's glow.
+#[derive(Resource, Default)]
+struct Glows(Vec<Glow>);
+
+/// The riders' tick phase 11's glow step (`fx_punch_glow_step`).
+fn step(
+    ride: Option<Res<crate::ride::Ride>>,
+    mut trails: ResMut<crate::trail::Trails>,
+    mut glows: ResMut<Glows>,
+    riders: Query<(Entity, &Rider, &RacerIndex)>,
+    joints: Query<(&Name, &GlobalTransform)>,
+    mut found: Local<std::collections::HashMap<Entity, [Option<Entity>; 2]>>,
+) {
+    let Some(ride) = ride else { return };
+    let racers = &ride.race.racers;
+    if glows.0.len() != racers.len() {
+        glows.0 = vec![Glow::default(); racers.len()];
+    }
+    // Each racer's hands (handleft `C+0x8B0`, handright `C+0x8B8`) as last
+    // drawn.
+    let mut hands = vec![None; racers.len()];
+    for (entity, rider, index) in &riders {
+        let j = found.entry(entity).or_insert_with(|| {
+            let named = |name: &str| rider.joints.iter().copied().find(|&e| joints.get(e).is_ok_and(|(n, _)| n.as_str().eq_ignore_ascii_case(name)));
+            [named("handleft"), named("handright")]
+        });
+        let at = |e: Option<Entity>| e.and_then(|e| joints.get(e).ok()).map(|(_, g)| bone(g, Quat::IDENTITY, Vec3::ZERO));
+        if let (Some(left), Some(right), Some(slot)) = (at(j[0]), at(j[1]), hands.get_mut(index.0)) {
+            *slot = Some((left, right));
+        }
+    }
+    let rand = &mut trails.rand;
+    for (k, racer) in racers.iter().enumerate() {
+        let Some((left, right)) = hands[k] else { continue };
+        let b = &racer.board;
+        let fight = b.fight;
+        let input = Input {
+            power: fight.map_or(0.0, |f| f.power),
+            layer0: fight.and_then(|f| f.hold).map(|h| h.anim),
+            layer1: fight.map(|f| f.anim),
+            landing: fight.is_some_and(|f| f.hitting()),
+            stance: b.stance(),
+            left,
+            right,
+        };
+        glows.0[k].step(&input, rand);
+    }
+}
+
+/// This frame's sprites (`fx_punch_glow_draw`): each glow that is on, its
+/// colour × 128 as integers.
+fn lay_out(glows: Res<Glows>, mut more: ResMut<MoreSprites>) {
+    let sprites = more.0.entry("punch").or_default();
+    sprites.clear();
+    for g in glows.0.iter().filter(|g| g.on) {
+        sprites.extend(g.sparkles.iter().map(|s| Sprite {
+            centre: crate::world::to_bevy(s.place.to_array()),
+            half: s.size / 100.0,
+            rgba: (s.colour * 128.0).to_array().map(|c| c as u8),
+            texture: TEXTURE,
+            cap: UNBOUNDED,
+            additive: true,
+            clamp: true,
+        }));
+    }
+}
