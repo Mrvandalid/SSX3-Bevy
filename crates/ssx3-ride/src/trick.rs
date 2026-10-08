@@ -2061,9 +2061,12 @@ impl Tricks {
     }
 
     /// Another rider punched into a crash (`0x119400`, from
-    /// `rivalry_punch_crash`, on the puncher's tricks): its message, 1.5 s.
+    /// `rivalry_punch_crash`, on the puncher's tricks): its message, 1.5 s,
+    /// and its return, 1.0, to the meter (`rider_meter_add` with kind 2,
+    /// which a race's mask 0x1F takes): a knockdown fills the meter.
     pub fn knockdown(&mut self) {
         self.show(msg::KNOCKDOWN, 1.5, 0, 0);
+        self.meter_add(1.0);
     }
 
     /// What the HUD's feed (`trick_hud_tick`) reads of the sequence: its
