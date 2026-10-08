@@ -393,7 +393,7 @@ pub fn spawn(
         let Some(path) = files.get(name) else { continue };
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let models = mpf::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-        let Some(model) = models.into_iter().next() else { continue };
+        let Some(model) = highest_with_shadow(models) else { continue };
         if skeleton.is_none() && model.file_id == 0 && !model.bones.is_empty() {
             skeleton = Some(model.bones.clone());
         }
@@ -410,7 +410,7 @@ pub fn spawn(
             let Ok(bytes) = std::fs::read(&path) else { break };
             let models = mpf::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
             // The first level of detail is the highest.
-            let Some(model) = models.into_iter().next() else { continue };
+            let Some(model) = highest_with_shadow(models) else { continue };
             // The skeleton lives in the first top, placeholder or not.
             if skeleton.is_none() && model.file_id == 0 && !model.bones.is_empty() {
                 skeleton = Some(model.bones.clone());
@@ -475,7 +475,7 @@ pub fn spawn(
         accessories.push(Accessory { file_id: file, joints: own, bones: model.bones.clone() });
     }
     let inverse: Vec<Mat4> = binds.iter().map(|m| m.inverse()).collect();
-    let inverse_bindposes = bindposes.add(SkinnedMeshInverseBindposes::from(inverse));
+    let inverse_bindposes = bindposes.add(SkinnedMeshInverseBindposes::from(inverse.clone()));
     // Up to four influences per vertex, by (part file, bone): the
     // skeleton's or an accessory's (a bone not found falls to the hips).
     let skin_of = |influences: &[Vec<mpf::Influence>]| -> (Vec<[u16; 4]>, Vec<[f32; 4]>) {
@@ -582,7 +582,23 @@ pub fn spawn(
         commands.insert_resource(Animation { data, clip: 0, time: 0.0, paused: false });
     }
     let masks = ssx3_ride::pose::BoneMask::LISTED.map(|m| m.of(skeleton.iter().map(|b| b.name.as_str())));
+    // The shadow meshes and the bones that bound the shadow
+    // (`shadow_set_bones` `0x374820`: head, hands, feet, hips).
+    let shadow = crate::shadow::ShadowCaster {
+        parts: parts
+            .iter()
+            .flat_map(|model| model.shadow.iter().map(move |m| (model.file_id, m)))
+            .map(|(part_id, m)| {
+                let (joints, weights) = skin_of(&m.influences);
+                crate::shadow::ShadowPart { part_id, positions: m.positions.iter().map(|&p| Vec3::from(p)).collect(), joints, weights, indices: m.indices.clone() }
+            })
+            .collect(),
+        joints: skin_joints.clone(),
+        inverse_binds: inverse,
+        bones: ["head", "handleft", "handright", "footleft", "footright", "hips"].map(named),
+    };
     commands.entity(root).insert((
+        shadow,
         RiderMaterials(slot_materials.into_values().collect()),
         Rider { joints, parents, feet, board_bind, foot_on_board, mirror, board_mirror, masks, accessories, flap_bones, flap_rest },
         BoardPose { root: board_bind[0], child: board_bind[1] },
@@ -1004,6 +1020,31 @@ pub fn board(
         }
     }
     Ok(out)
+}
+
+/// A part file's highest level of detail (its first), carrying the part's
+/// shadow meshes (its `_Shdw` level's).
+fn highest_with_shadow(models: Vec<mpf::Model>) -> Option<mpf::Model> {
+    let shadow: Vec<mpf::Mesh> = models.iter().flat_map(|m| m.shadow.iter().cloned()).collect();
+    let mut first = models.into_iter().next()?;
+    first.shadow = shadow;
+    Some(first)
+}
+
+/// The board's shadow meshes (`board_BoardFlexA`, `board_BindingsA`'s
+/// `_Shdw` levels), unskinned in the board's own space as [`board`]'s
+/// meshes are.
+pub fn board_shadow(extracted: &Path) -> Vec<crate::shadow::ShadowPart> {
+    let mut out = Vec::new();
+    for file in ["board_BoardFlexA", "board_BindingsA"] {
+        let Ok(bytes) = std::fs::read(extracted.join("DATA/CHAR/MDLPS2.BIG").join(format!("{file}.mpf"))) else { continue };
+        let Some(model) = mpf::parse(&bytes).ok().and_then(highest_with_shadow) else { continue };
+        for m in &model.shadow {
+            let n = m.positions.len();
+            out.push(crate::shadow::ShadowPart { part_id: model.file_id, positions: m.positions.iter().map(|&p| Vec3::from(p)).collect(), joints: vec![[0; 4]; n], weights: vec![[1.0, 0.0, 0.0, 0.0]; n], indices: m.indices.clone() });
+        }
+    }
+    out
 }
 
 /// The part files of `rider`'s default outfit, lower case. Head and hands come

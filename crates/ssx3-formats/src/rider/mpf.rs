@@ -24,6 +24,11 @@ pub struct Model {
     pub materials: Vec<String>,
     pub bones: Vec<Bone>,
     pub meshes: Vec<Mesh>,
+    /// The shadow meshes (material groups of type 17, in the `_Shdw`
+    /// level): positions only (no normals or texture coordinates), drawn
+    /// flat into the rider's shadow texture (`gfx_draw_character_flat`
+    /// `0x37B088`, the kind-6 program's pair 407).
+    pub shadow: Vec<Mesh>,
     /// The triangle count the header states; meshes match it after dropping degenerate triangles.
     pub stated_triangles: usize,
 }
@@ -178,6 +183,7 @@ fn model(file: &[u8], header: usize, data_base: usize) -> Result<Model> {
     }
 
     let mut meshes = Vec::new();
+    let mut shadow = Vec::new();
     let mut entry_index = 0;
     for (kind, material, entries) in groups {
         let mut mesh = Mesh { material, ..Default::default() };
@@ -187,26 +193,31 @@ fn model(file: &[u8], header: usize, data_base: usize) -> Result<Model> {
             // Type 1 is an ordinary skinned mesh and 256 a morphing one (hands, faces):
             // its base shape uses the same batches, and the morph packets are skipped.
             // Type 17 (shadow meshes) stores positions differently.
-            if kind != 1 && kind != 256 {
+            if kind != 1 && kind != 256 && kind != SHADOW {
                 continue;
             }
             for start in starts {
-                chunk(d, start, &weight_list, &weights, &mut mesh)?;
+                chunk(d, start, &weight_list, &weights, &mut mesh, kind == SHADOW)?;
             }
         }
         if !mesh.indices.is_empty() {
-            meshes.push(mesh);
+            if kind == SHADOW { shadow.push(mesh) } else { meshes.push(mesh) }
         }
     }
-    Ok(Model { name, file_id, materials, bones, meshes, stated_triangles: triangles })
+    Ok(Model { name, file_id, materials, bones, meshes, shadow, stated_triangles: triangles })
 }
+
+/// The material group type of shadow meshes.
+const SHADOW: u32 = 17;
 
 /// Walks one chunk: a DMA chain of `cnt` tags (id 1), each followed by its packet,
 /// ending at the first tag of another kind. VIF codes sit in each tag's upper
 /// 8 bytes and in the packet. A batch is: V4-32 header (GIF tag; strip count,
 /// weight address base, —, vertex count; then one strip length per quadword),
 /// V4-16 UVs (4096 = 1.0) with the weight address in Z, V3-16 normals, V3-32 positions.
-fn chunk(d: &[u8], start: usize, weight_list: &[usize], weights: &[Vec<Influence>], out: &mut Mesh) -> Result<()> {
+/// A shadow mesh's batch is the header, then V4-32 positions at TOPS + 9 with
+/// the weight address as the integer in W (`MSCAL 4`: pair 407).
+fn chunk(d: &[u8], start: usize, weight_list: &[usize], weights: &[Vec<Influence>], out: &mut Mesh, shadow: bool) -> Result<()> {
     let mut batches: Vec<Batch> = Vec::new();
     let mut tag = start;
     for _ in 0..4096 {
@@ -218,7 +229,7 @@ fn chunk(d: &[u8], start: usize, weight_list: &[usize], weights: &[Vec<Influence
         let qwc = (lo & 0xFFFF) as usize * 16;
         let packet = d.get(tag + 16..tag + 16 + qwc).ok_or_else(|| bad(FORMAT, "packet overruns the model"))?;
         for codes in [&head[8..16], packet] {
-            vif(codes, &mut batches)?;
+            vif(codes, &mut batches, shadow)?;
         }
         tag += 16 + qwc;
     }
@@ -228,7 +239,7 @@ fn chunk(d: &[u8], start: usize, weight_list: &[usize], weights: &[Vec<Influence
     Ok(())
 }
 
-fn vif(codes: &[u8], batches: &mut Vec<Batch>) -> Result<()> {
+fn vif(codes: &[u8], batches: &mut Vec<Batch>, shadow: bool) -> Result<()> {
     let mut p = 0;
     while p + 4 <= codes.len() {
         let code = u32::from_le_bytes(codes[p..p + 4].try_into().unwrap());
@@ -245,6 +256,17 @@ fn vif(codes: &[u8], batches: &mut Vec<Batch>) -> Result<()> {
                 let words = |i: usize| u32::from_le_bytes(data[4 * i..4 * i + 4].try_into().unwrap());
                 let i16s = |i: usize| f32::from(i16::from_le_bytes([data[2 * i], data[2 * i + 1]]));
                 match cmd & 0x6F {
+                    0x6C if shadow && code & 0x3FF != 0 => {
+                        if let Some(b) = batches.last_mut() {
+                            let f = |i: usize| f32::from_le_bytes(data[4 * i..4 * i + 4].try_into().unwrap());
+                            for i in 0..n {
+                                b.positions.push([f(4 * i), f(4 * i + 1), f(4 * i + 2)]);
+                                b.weight_addr.push(words(4 * i + 3) as i32);
+                                b.normals.push([0.0; 3]);
+                                b.uvs.push([0.0; 2]);
+                            }
+                        }
+                    }
                     0x6C => {
                         let strips = words(4) as usize;
                         let lengths = (0..strips).filter(|k| 8 + 4 * k < 4 * n).map(|k| words(8 + 4 * k) as usize).collect();
@@ -341,6 +363,7 @@ mod tests {
         let index = crate::big::parse_index(&big).unwrap();
         let (mut ok, mut bad) = (0, Vec::new());
         let (mut vertices, mut unweighted) = (0usize, 0usize);
+        let (mut shadows, mut shadow_ok, mut shadow_unweighted) = (0usize, 0usize, 0usize);
         for m in index.members.iter().filter(|m| m.name.ends_with(".mpf")) {
             let raw = crate::big::unpack(big[m.offset as usize..(m.offset + m.size) as usize].to_vec()).unwrap();
             if !raw.starts_with(b"\x0d\0\0\0") {
@@ -348,6 +371,11 @@ mod tests {
             }
             for model in parse(&raw).unwrap_or_else(|e| panic!("{}: {e}", m.name)) {
                 if model.name.contains("_Shd") {
+                    // The shadow level: its type-17 meshes alone.
+                    let tris: usize = model.shadow.iter().map(|x| x.indices.len() / 3).sum();
+                    shadows += usize::from(!model.shadow.is_empty());
+                    shadow_ok += usize::from(tris == model.stated_triangles);
+                    shadow_unweighted += model.shadow.iter().flat_map(|x| &x.influences).filter(|i| i.is_empty()).count();
                     continue;
                 }
                 for mesh in &model.meshes {
@@ -363,5 +391,7 @@ mod tests {
         // batch header once left 166,000 vertices unweighted; they tore when animated.
         assert_eq!(unweighted, 0, "vertices without bones, of {vertices}");
         assert!(bad.len() * 50 < ok, "{} of {} mismatch, e.g. {:?}", bad.len(), ok + bad.len(), &bad[..bad.len().min(5)]);
+        // The shadow levels parse into positions with their bones.
+        assert!(shadows > 300 && shadow_ok * 10 > shadows * 9 && shadow_unweighted == 0, "{shadows} shadow levels, {shadow_ok} matching, {shadow_unweighted} unweighted");
     }
 }

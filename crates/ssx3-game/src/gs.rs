@@ -26,11 +26,13 @@ impl Plugin for GsPlugin {
         embedded_asset!(app, "gs_terrain.wgsl");
         embedded_asset!(app, "gs_model.wgsl");
         embedded_asset!(app, "gs_rider.wgsl");
+        embedded_asset!(app, "gs_terrain_shadow.wgsl");
         app.add_plugins((
             MaterialPlugin::<TerrainMaterial>::default(),
             MaterialPlugin::<ModelMaterial>::default(),
             MaterialPlugin::<SkyMaterial>::default(),
             MaterialPlugin::<RiderMaterial>::default(),
+            MaterialPlugin::<TerrainShadowMaterial>::default(),
         ));
     }
 }
@@ -103,6 +105,79 @@ impl Material for TerrainMaterial {
 
     fn specialize(_: &MaterialPipeline, descriptor: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, _: MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
         gs_pipeline(descriptor);
+        Ok(())
+    }
+}
+
+/// Terrain patches drawn once more per rider shadow reaching them
+/// (`bezier_draw_shadow_pass` `0x38CF98`, `crate::shadow`): the same
+/// geometry as the patches' [`TerrainMaterial`], whose two passes this
+/// repeats, then for each shadow in `mask` the pass the game adds: the
+/// shadow texture (clamped, at the shadow's texture matrix applied to the
+/// position, the kind-1 program's routine 364) MODULATEd by 0x80 and
+/// blended with ALPHA_2 mode 8 at As = 0x80, so `pixel − texel` held to 0.
+/// The six riders' shadow textures sit side by side in one image. Drawn
+/// where the depth equals the terrain's, over it.
+#[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
+pub struct TerrainShadowMaterial {
+    #[uniform(0)]
+    pub params: TerrainShadowParams,
+    #[texture(1)]
+    #[sampler(2)]
+    pub texture: Handle<Image>,
+    #[texture(3)]
+    #[sampler(4)]
+    pub lightmap: Handle<Image>,
+    #[texture(5)]
+    #[sampler(6)]
+    pub shadows: Handle<Image>,
+}
+
+#[derive(ShaderType, Clone, Copy, Debug, Default)]
+pub struct TerrainShadowParams {
+    /// The patches' CLAMP_1 ([`TerrainParams::clamp`]).
+    pub clamp: UVec4,
+    /// x: a bit per shadow drawn over these patches, in the records' order.
+    pub mask: UVec4,
+    /// Each shadow's texture matrix (game axes, cm, on column vectors).
+    pub texture: [Mat4; 6],
+}
+
+impl Material for TerrainShadowMaterial {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://ssx3_game/gs_terrain_shadow.wgsl".into()
+    }
+
+    /// The blended phase, so it comes after the terrain it lies on.
+    fn alpha_mode(&self) -> AlphaMode {
+        AlphaMode::Blend
+    }
+
+    /// Behind anything else blended but the sky.
+    fn depth_bias(&self) -> f32 {
+        -9.0e5
+    }
+
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn enable_shadows() -> bool {
+        false
+    }
+
+    fn specialize(_: &MaterialPipeline, descriptor: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, _: MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
+        descriptor.primitive.cull_mode = None;
+        if let Some(fragment) = descriptor.fragment.as_mut() {
+            for target in fragment.targets.iter_mut().flatten() {
+                target.blend = None;
+            }
+        }
+        if let Some(depth) = descriptor.depth_stencil.as_mut() {
+            // Only on the terrain's own depth (GEQUAL, reversed), leaving it.
+            depth.depth_write_enabled = Some(false);
+            depth.depth_compare = Some(CompareFunction::GreaterEqual);
+        }
         Ok(())
     }
 }

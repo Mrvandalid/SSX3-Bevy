@@ -43,12 +43,7 @@ pub fn flagged(patch: &Patch) -> bool {
 /// lists of all-8 patches and of mixed ones with an 8 get sparkles, at the
 /// full count.
 pub fn finest(patch: &Patch, eye: Vec3) -> bool {
-    const NEAR: f32 = 3000.0;
-    const FAR: f32 = 15000.0;
-    let a = (1.0 - 3.0) / (2.0 * FAR * FAR - 2.0 * NEAR * NEAR);
-    let b = 3.0 - a * (2.0 * NEAR * NEAR);
-    let d2: [f32; 4] = patch.corners.map(|c| Vec3::from(c).distance_squared(eye));
-    [(0, 1), (2, 3), (0, 2), (1, 3)].iter().any(|&(i, j)| (b + a * (d2[i] + d2[j])).clamp(1.0, 3.0) as i32 == 3)
+    crate::shadow::edge_levels(patch, eye).contains(&3)
 }
 
 /// The sparkles on a patch: its box's diagonal squared × 8 × 1/3,000,000 ×

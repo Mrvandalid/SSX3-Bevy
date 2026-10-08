@@ -290,12 +290,14 @@ fn spawn_terrain(
     use crate::gs::{TerrainMaterial, TerrainParams};
     let mut groups: std::collections::BTreeMap<(i16, i16, u32), Vec<&world::patch::Patch>> = Default::default();
     for (_, p) in &w.patches {
-        groups.entry((p.texture, p.lightmap, p.header[3] >> 16 & 0x18)).or_default().push(p);
+        groups.entry(TerrainLooks::key(p)).or_default().push(p);
     }
     let mut vertices = 0;
-    for ((texture, lightmap, _), patches) in groups {
-        let (Some(texture), Some(lightmap)) = (textures.image(texture, w, images), textures.lightmap(lightmap, w, images)) else { continue };
+    let mut looks = TerrainLooks { groups: Default::default(), subdiv };
+    for ((texture_id, lightmap_id, clamp), patches) in groups {
+        let (Some(texture), Some(lightmap)) = (textures.image(texture_id, w, images), textures.lightmap(lightmap_id, w, images)) else { continue };
         let params = TerrainParams::from_header(patches[0].header[3]);
+        looks.groups.insert((texture_id, lightmap_id, clamp), (texture.clone(), lightmap.clone(), params));
         let material = materials.add(TerrainMaterial { params, texture, lightmap });
         for m in mesh::tessellate(patches.iter().copied(), subdiv) {
             vertices += m.positions.len();
@@ -307,7 +309,26 @@ fn spawn_terrain(
             commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(material.clone())));
         }
     }
+    commands.insert_resource(looks);
     vertices
+}
+
+/// A terrain draw group's texture, lightmap and parameters.
+pub(crate) type TerrainGroup = (Handle<Image>, Handle<Image>, crate::gs::TerrainParams);
+
+/// The terrain's draw groups (texture, lightmap, clamp) with their images
+/// and the tessellation, for drawing patches again (`crate::shadow`).
+#[derive(Resource)]
+pub(crate) struct TerrainLooks {
+    pub groups: std::collections::HashMap<(i16, i16, u32), TerrainGroup>,
+    pub subdiv: usize,
+}
+
+impl TerrainLooks {
+    /// A patch's group key, as [`spawn_terrain`] groups them.
+    pub fn key(p: &world::patch::Patch) -> (i16, i16, u32) {
+        (p.texture, p.lightmap, p.header[3] >> 16 & 0x18)
+    }
 }
 
 /// Game axes and units to Bevy's, as a matrix: `(x, y, z)` cm to `(x, z, -y)` m.

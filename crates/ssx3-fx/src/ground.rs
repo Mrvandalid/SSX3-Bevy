@@ -94,6 +94,11 @@ impl Ground {
     /// Every patch whose box comes within `reach` (cm, across the ground)
     /// of `p`, once each.
     pub fn patches_near(&self, p: Vec3, reach: f32) -> Vec<&Patch> {
+        self.indices_near(p, reach).into_iter().map(|k| &self.patches[k].patch).collect()
+    }
+
+    /// The same, as indices in the order the patches were given.
+    pub fn indices_near(&self, p: Vec3, reach: f32) -> Vec<usize> {
         let (lo, hi) = (cell(p.x - reach, p.y - reach), cell(p.x + reach, p.y + reach));
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
@@ -103,12 +108,17 @@ impl Ground {
                     let patch = &self.patches[k as usize].patch;
                     let near = p.x >= patch.bounds_min[0] - reach && p.x <= patch.bounds_max[0] + reach && p.y >= patch.bounds_min[1] - reach && p.y <= patch.bounds_max[1] + reach;
                     if near && seen.insert(k) {
-                        out.push(patch);
+                        out.push(k as usize);
                     }
                 }
             }
         }
         out
+    }
+
+    /// Patch `k`, in the order they were given.
+    pub fn patch(&self, k: usize) -> Option<&Patch> {
+        self.patches.get(k).map(|i| &i.patch)
     }
 
     fn texture(&mut self, lightmap: bool, id: i16) -> Option<&Texture> {

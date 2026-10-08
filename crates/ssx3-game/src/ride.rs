@@ -285,7 +285,8 @@ pub fn setup(
             Vec::new()
         });
         let lit = crate::rider::RiderMaterials(pieces.iter().map(|(_, m)| m.clone()).collect());
-        commands.spawn((Transform::default(), Visibility::default(), BoardVisual(k), lit, crate::rider_light::BoardOf(k))).with_children(|c| {
+        let shadow = crate::shadow::BoardShadow(crate::rider::board_shadow(extracted));
+        commands.spawn((Transform::default(), Visibility::default(), BoardVisual(k), lit, shadow, crate::rider_light::BoardOf(k))).with_children(|c| {
             for (mesh, material) in pieces {
                 // The meshes are in the board part's model space (cm), skinned by `BoardPose::board_matrix`.
                 c.spawn((Mesh3d(mesh), MeshMaterial3d(material)));

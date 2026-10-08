@@ -65,6 +65,8 @@ Positions are in model space: cm, Z up, hips at the origin. A rider stands 1.69 
 
 **Morph models** (type 256: hands with 18 morph keys, cutscene faces with 27) store the base shape in the same batches; their morph packets are skipped.
 
+**Shadow meshes** (type 17, the `_Shdw` level; `Model::shadow`): batches of a header as above (`UNPACK V4-32` to TOPS + 0: the GIF tag, then the strip count, 17, —, the vertex count, then the strip lengths) and the positions as `UNPACK V4-32` to TOPS + 9, x, y, z floats with the weight address (17 + 4k) as the integer in w, ending in `MSCAL 4`: the kind-6 program's pair 407 draws them as positions only, in the colour the packet before sets ([render.md](../code/render.md), *Characters*); the same strip rule. They are what the game draws into a rider's shadow texture ([rider.md](../code/rider.md), `rider_shadow`).
+
 ## 5. Textures
 
 A material is a 32-byte record whose first 4 bytes name a **texture slot**: `head`, `suit`, `boot`, `alph`, …. A slot is filled from `<rider>_<slot>_<variant>.ssh` (e.g. `arielle_suit_a01_a01.ssh`), using the image in it whose short name is the slot. The variant naming suggests outfit (`a01`, `b02`, …) and colour (`_a01`…); which variant each outfit uses is presumably in `BOLTPS2.DAT`. The viewer takes the first file per slot.
