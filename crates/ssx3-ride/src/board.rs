@@ -3275,6 +3275,8 @@ impl Board {
         let caught_in_air = !self.grounded;
         self.rail = Some(Grind { rail: hit.rail, s: hit.s, dir: d, time: 0.0, tilt: 0.0, share: 0.0, yaw, stance, from_air: caught_in_air });
         self.grounded = true;
+        // The state is the grind's now (state 7): a fall caught is over.
+        (self.falling, self.fall_wait) = (false, 0);
         // Across the rail the frame turns a quarter to face along it, the
         // model turned back (the rail step then turns the rider on to it).
         if stance >= 3 {
