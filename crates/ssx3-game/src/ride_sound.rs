@@ -241,6 +241,7 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
                 Post::Sound(TrickSound::Ubers { .. }) => _ = flat(&mut audio, sound::ubers_landed(), gain(cat::ARCADE)),
                 Post::Sound(TrickSound::RailRefused) => _ = flat(&mut audio, sound::rail_refused(), gain(cat::ARCADE)),
                 Post::Sound(TrickSound::MeterChanged) => rs.meter_pitch = 0x1000,
+                Post::Sound(TrickSound::Effect { kind, .. }) => _ = flat(&mut audio, sound::rider_effect(*kind), gain(cat::ARCADE)),
                 _ => {}
             }
         }

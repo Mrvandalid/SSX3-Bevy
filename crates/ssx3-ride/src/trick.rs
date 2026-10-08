@@ -364,7 +364,7 @@ pub enum Post {
 
 /// The trick object's calls to the sound object (each plays for a local
 /// human rider only: `docs/code/sound.md`, *More one-shots*).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TrickSound {
     /// `sound_trick_sequence_end` (`0x29B158`, from `trick_sequence_end`
     /// for a scored jump that landed Ubers): the jump's Ubers (`trick+0x54`)
@@ -379,10 +379,15 @@ pub enum TrickSound {
     /// `meter_pitch_reset` (`0x29A830`, from `rider_meter_add`): the meter
     /// gained or lost, so the next tenth's sound starts at 0x1000 again.
     MeterChanged,
+    /// `sound_rider_effect` (`0x29CC00`) of a pickup: kind 2 a multiplier
+    /// (its amount the multiplier), kind 3 points.
+    Effect { kind: u8, amount: f32 },
 }
 
 /// The message ids posted here (`docs/code/ui.md`, *Trick messages drawn*).
 pub mod msg {
+    /// The sequence's multiplier, held (`trick_multiplier`).
+    pub const MULTIPLIER: u8 = 4;
     /// The milestones: big air, long rail, long press, long plant, long grab.
     pub const BIG_AIR: u8 = 0x1C;
     pub const LONG_RAIL: u8 = 0x1D;
@@ -560,6 +565,9 @@ pub struct Tricks {
     ubers_total: u32,
     /// The trick button last seen by `rail_uber_check` (its `+0x04`).
     rail_button: Option<usize>,
+    /// The sequence's multiplier from pickups (`trick+0x18`, 1 at each
+    /// sequence's reset `0x117838`: held here as 0 for 1).
+    multiplier: f32,
     /// Riding switch when the jump (or its late rotation) started, and a
     /// late rotation (`trick+0x00`, `+0x08`).
     switched: bool,
@@ -1608,7 +1616,11 @@ impl Tricks {
             self.remember(*d);
         }
         let base = points_of(self.acc);
-        let points = base / (repeats + 1);
+        // The score's points by the multiplier (`0x117990`: the points
+        // scale, 1 here, × the multiplier × the accumulator × 10,000,
+        // down to tens); the combo's without it.
+        let scored = points_of(self.acc * self.multiplier.max(1.0));
+        let points = scored / (repeats + 1);
         let points = points - points % 10 + self.bonus + points_of(self.extra);
         // The landing's points with their rating, 2.5 s (a repeat's own
         // id), and the pop.
@@ -2172,6 +2184,37 @@ impl Tricks {
     /// `rider_meter_add` (`0x10E098`): the meter within 0–1. Filled by a
     /// gain, the trick level is at least 1 and, below 10, its timer runs at
     /// least 20 s more; a loss below level 10 stops the timer.
+    /// A trick multiplier picked up (native 27 kind 3, `0x10E830`, in the
+    /// air or on a rail: `trick_multiplier` `0x119448`, which also counts
+    /// it at `+0x130`, read by nothing ported): above the
+    /// sequence's multiplier it becomes it, message 4 held with it; the
+    /// meter gains nothing (`rider_meter_add` of 0); the sound either way.
+    pub fn multiplier_pickup(&mut self, value: f32) {
+        if self.multiplier.max(1.0) < value {
+            self.posts.push(Post::Hold { id: msg::MULTIPLIER, p: 0.0, points: Some(value as i32), value: 0 });
+            self.multiplier = value;
+        }
+        self.posts.push(Post::Sound(TrickSound::Effect { kind: 2, amount: value }));
+    }
+
+    /// Points picked up (native 27 kind 6, `0x10E8B8` → `trick_add_points`
+    /// `0x119608`): the value × the points scale (1 here), rounded, into
+    /// the score with the landing's message (0x23, 2.5 s) and the pop (0.7
+    /// s); the meter gains nothing; the sound.
+    pub fn add_points(&mut self, value: f32) {
+        let points = (value + 0.5) as i32;
+        self.show(msg::LANDED, 2.5, points, 0);
+        self.show(msg::POP, 0.7, points, 0);
+        self.score = self.score.saturating_add_signed(points);
+        self.posts.push(Post::Sound(TrickSound::Effect { kind: 3, amount: 1.0 }));
+    }
+
+    /// A meter gain from the world (native 27 kind 4: `rider_meter_add`
+    /// with kind 8, which a race's mask takes).
+    pub fn world_meter(&mut self, amount: f32) {
+        self.meter_add(amount);
+    }
+
     fn meter_add(&mut self, amount: f32) {
         if amount == 0.0 {
             return;
@@ -2621,5 +2664,21 @@ mod tests {
         let expected = (0.5 / tt.boost_drain * 60.0).round() as usize;
         assert!(boosted.abs_diff(expected) <= 1, "{boosted} vs {expected}");
         assert_eq!(tricks.meter, 0.0);
+    }
+
+    #[test]
+    fn pickups_score_and_hold_the_highest_multiplier() {
+        let mut tricks = Tricks::default();
+        tricks.add_points(3000.0);
+        assert_eq!(tricks.score, 3000);
+        assert!(tricks.posts.contains(&Post::Sound(TrickSound::Effect { kind: 3, amount: 1.0 })));
+        // `trick_multiplier` takes a multiplier only above the one held,
+        // with the sound either way.
+        for value in [2.0, 2.0, 3.0] {
+            tricks.multiplier_pickup(value);
+        }
+        let held = tricks.posts.iter().filter(|p| matches!(p, Post::Hold { id: msg::MULTIPLIER, .. })).count();
+        let sounds = tricks.posts.iter().filter(|p| matches!(p, Post::Sound(TrickSound::Effect { kind: 2, .. }))).count();
+        assert_eq!((held, sounds, tricks.multiplier), (2, 3, 3.0));
     }
 }
