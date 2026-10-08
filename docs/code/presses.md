@@ -58,7 +58,7 @@ The press time `trick+0x2C` scores 100 points a second (`trick_tick`) with its m
 | `0x131428` | `press_pivot_end` | read | A pivot ends: from a tail pivot (0x25/0x26) at \|p\| ≤ 0.5, or a nose pivot (0x1D/0x1E) at \|p\| ≥ 0.5, `trick_press_pivot` with the side as it was and the meter added, the hold anim of the other end (0x1C with side 1, or 0x24 with 2); otherwise `press_flip` and the hold anim it came from. |
 | `0x116378` | `rider_finished` | read | `+0x470` ≥ 0: state 10. |
 | `0x1199F8` | `trick_press_start` | read | `trick+0x28`, `+0x10`, the press time. |
-| `0x119AD8` | `trick_press_pivot` | read | `(trick, side)`: `trick+0x28` the side pressed before the pivot (so the piece keeps the end it started from), π more spin (`trick_set_spin`, whose return the caller adds to the meter at once). |
+| `0x119AD8` | `trick_press_pivot` | read | `(trick, side)`: `trick+0x28` the side pressed before the pivot (so the piece keeps the end it started from), π more spin (`trick_set_spin`, whose return the caller adds to the meter at once: 0.0, so the pivot's share waits in the accumulator for the piece's end, as the port's does). |
 | `0x1047F0`, `0x104728`, `0x1046B0` | — | read | Update kinds 13, 14, 15 (above). |
 | `0x10AD78` | `ai_press` | read | The AI in state 1. |
 | `0x100680` | `ai_strategy_cruise` | read | Its side events press (above). |

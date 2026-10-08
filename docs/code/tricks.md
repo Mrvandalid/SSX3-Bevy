@@ -142,7 +142,7 @@ The rest of the feed ([ui.md](ui.md), *The trick messages*, gives each message; 
 | `0x11A228` | `trick_sequence_end` | read | Above. |
 | `0x119708` | `trick_start` | read | Above. |
 | `0x1197D8` | `trick_end` | read | Counts the trick (grab, tweaked, Uber), its hold time. |
-| `0x119898`, `0x1198D8` | `trick_set_spin`, `trick_set_flip` | read | Above. |
+| `0x119898`, `0x1198D8` | `trick_set_spin`, `trick_set_flip` | read | Above. `trick_set_spin` returns 0.0 (`$f0` cleared; the accumulator held at 0 or more by the EE's `max.s`), so what its callers add to the meter is nothing (`rider_meter_add` returns at once on 0). |
 | `0x117C28` | `trick_tick` | read | Each tick: the combo timer, air time, hold, rail and other rates, milestones, statistics. |
 | `0x117718` | `trick_combo_end` | read | Above. |
 | `0x117838` | `trick_sequence_reset` | read | Clears the sequence; multiplier 1. |
