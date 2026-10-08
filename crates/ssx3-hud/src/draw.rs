@@ -27,13 +27,16 @@ pub enum Source {
     /// The renderer's first particle texture, `part` of `particle.ssh` (the
     /// graphics manager's `+0xF50`), which the panels stretch.
     Particle,
+    /// No texture (page 0xFFFF): the colour alone.
+    Solid,
 }
 
 /// A textured quad.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Quad {
     pub source: Source,
-    /// Left, top, right, bottom, as fractions of the source image.
+    /// Left, top, right, bottom, as fractions of the source image (top below
+    /// bottom: drawn upside down).
     pub uv: [f32; 4],
     /// Top-left and size in the 640 × 480 space.
     pub pos: [f32; 2],
@@ -113,6 +116,29 @@ const FINISH_SCALE: f32 = 1.9075785;
 /// The switch icon's alpha when riding the natural stance (`0x49D4C0`).
 const SWITCH_DIM: f32 = 0.2;
 
+/// The progress bar's pieces (`0x4C8658`, 16 bytes each: the name's hash,
+/// width, height, the texture; set by the module's static constructor
+/// `0x212830`, the textures found by `0x20EB98`): the line; the markers for
+/// the view's rider, a CPU rider and another player; the arrow for a rider
+/// out of the window; by checkpoint kind (entries 5–10).
+const LINE: &str = "radarline";
+const MARKERS: [(&str, [f32; 2]); 3] = [("radar1P ply", [43.0, 23.0]), ("radar1P encpu", [30.0, 18.0]), ("radar1P enply", [24.0, 15.0])];
+const OFF: (&str, [f32; 2]) = ("offup", [20.0, 12.0]);
+const CHECKPOINTS: [(&str, [f32; 2]); 6] = [("chkstart", [40.0, 8.0]), ("chkpt", [40.0, 8.0]), ("chkstart", [40.0, 8.0]), ("radar2P ply", [17.0, 24.0]), ("radar2P encpu", [14.0, 19.0]), ("radar2P enply", [14.0, 19.0])];
+/// The window the bar shows: from 50 m behind the view's rider, 100 m
+/// long (`0x49D58C`, `0x49D590`), 20 px more each end for the markers.
+const BEHIND: f32 = 5000.0;
+const SPAN: f32 = 10000.0;
+const MARGIN: f32 = 20.0;
+/// Half the line's width and the fill's (`0x49D59C`, `0x49D5A0`); pixels a
+/// centimetre of a rider's side (`0x49D598`, `0x49D5A4`).
+const LINE_HALF: f32 = 5.499532;
+const FILL_HALF: f32 = 2.749766;
+const SIDE_PX: f32 = 0.0050000004;
+/// The fill's colour (R, G, B, A: 0x80, 0, 0, 0x80) and the rest's.
+const FILL: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+const OPAQUE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+
 /// What a player's options say that the HUD reads: the speed's unit (bit
 /// 19 of `0x535010`, set for km/h).
 #[derive(Debug, Clone, Copy)]
@@ -161,6 +187,18 @@ impl<'a> Painter<'a> {
     fn quad(&mut self, name: &str, pos: [f32; 2], size: [f32; 2], scale: [f32; 2], argb: [f32; 4]) {
         let Some(t) = self.a.textures.texture(name) else { return };
         self.out.push(Quad { source: Source::Overlay(t.image), uv: t.uv, pos, size: [size[0] * scale[0], size[1] * scale[1]], rgba: rgba(argb), layer: self.layer });
+    }
+
+    /// An overlay texture by name over a box, its texture rectangle given by
+    /// `uv` from the texture's, at the layer set.
+    fn sprite(&mut self, name: &str, pos: [f32; 2], size: [f32; 2], uv: impl FnOnce([f32; 4]) -> [f32; 4], rgba: [f32; 4]) {
+        let Some(t) = self.a.textures.texture(name) else { return };
+        self.out.push(Quad { source: Source::Overlay(t.image), uv: uv(t.uv), pos, size, rgba, layer: self.layer });
+    }
+
+    /// An untextured box.
+    fn solid(&mut self, pos: [f32; 2], size: [f32; 2], rgba: [f32; 4]) {
+        self.out.push(Quad { source: Source::Solid, uv: [0.0, 0.0, 1.0, 1.0], pos, size, rgba, layer: self.layer });
     }
 
     /// `0x391800`: a string with its pen at (x, y): the shadow first, a
@@ -513,6 +551,9 @@ impl Hud {
             d.set_layer(i32::from(rc.layer));
             d.quad("switch", p, size, rc.scale, c);
         }
+        if self.progress_drawn() {
+            self.draw_progress(&mut d, race, 0);
+        }
         // The big message, or the countdown.
         if self.big == BIG_GO {
             let rc = *rec(a, 8);
@@ -616,6 +657,81 @@ impl Hud {
         d.shadow[FontId::Hud as usize] = SHADOW;
     }
 
+    /// The progress bar (`0x20EDE8`, after its easing, `Progress::ease`): the
+    /// percent done, an arrow at the end for each rider out of the window,
+    /// the line (shorter where the window runs past the start or the
+    /// finish) with the share done filled red from its bottom, a marker for
+    /// each rider by its distance and its side of the line, the checkpoints.
+    fn draw_progress(&self, d: &mut Painter, race: &Race, you: usize) {
+        let p = &self.progress;
+        let Some(radar) = &p.radar else { return };
+        let w = crate::progress::Widget::new(rec(d.a, 52), &d.a.fefont, OFF.1[1]);
+        let count = race.racers.len().min(crate::progress::RIDERS);
+        let done = p.riders[you].done;
+        let lo = done - BEHIND;
+        let share = done / radar.length;
+        let hi = lo + SPAN;
+        // "%d%%" in `fefont`, centred.
+        let text = format!("{}%", (share * 100.0 + 0.5) as i32);
+        let scale = [crate::progress::TEXT_SCALE; 2];
+        d.set_layer(10);
+        let width = d.measure(FontId::Fe, text.as_bytes(), scale)[2];
+        d.string(FontId::Fe, w.text[0] - width * 0.5, w.text[1], text.as_bytes(), scale, WHITE);
+        // Riders out of the window: the arrow at the top pointing up, or at
+        // the bottom upside down.
+        let (name, [aw, ah]) = OFF;
+        for t in &p.riders[..count] {
+            if t.done < lo || hi < t.done {
+                let ahead = hi < t.done;
+                let x = w.x - t.eased * SIDE_PX;
+                let (x0, x1) = (x - aw * 0.5, x + aw * 0.5);
+                d.sprite(name, [x0, if ahead { w.ahead } else { w.behind }], [x1 - x0, ah], |uv| if ahead { uv } else { [uv[0], uv[3], uv[2], uv[1]] }, OPAQUE);
+            }
+        }
+        // The line, its texture upside down, and the fill.
+        let (mut top, mut bottom) = (w.top, w.bottom);
+        if radar.length < hi {
+            top += (hi - radar.length) * w.scale;
+        }
+        if lo < 0.0 {
+            bottom += lo * w.scale;
+        }
+        d.set_layer(9);
+        let (x0, x1) = (w.x - LINE_HALF, w.x + LINE_HALF);
+        d.sprite(LINE, [x0, top], [x1 - x0, bottom - top], |uv| [uv[0], uv[3], uv[2], uv[1]], OPAQUE);
+        let fill = bottom + (top - bottom) * share;
+        d.set_layer(10);
+        let (x0, x1) = (w.x - FILL_HALF, w.x + FILL_HALF);
+        d.solid([x0, fill], [x1 - x0, bottom - fill], FILL);
+        // The markers: the view's rider at the middle; the others by their
+        // distance and their eased side, over it.
+        let (from, to) = (lo - MARGIN / w.scale, hi + MARGIN / w.scale);
+        for (k, t) in p.riders[..count].iter().enumerate() {
+            if t.done < from || to < t.done {
+                continue;
+            }
+            let y = w.bottom - (t.done - lo) * w.scale;
+            let (marker, x, layer) = match (k == you, race.racers[k].human) {
+                (true, _) => (0, w.x, 12),
+                (false, false) => (1, w.x - t.eased * SIDE_PX, 14),
+                (false, true) => (2, w.x - t.eased * SIDE_PX, 13),
+            };
+            d.set_layer(layer);
+            clipped(d, MARKERS[marker].0, x, y, MARKERS[marker].1, w.top, w.bottom);
+        }
+        // The checkpoints (kind 1 is hidden with bit 9 of `0x5302D0` and a
+        // time limit, which a race hasn't).
+        d.set_layer(11);
+        for &(kind, at) in &radar.checkpoints {
+            if at < from || to < at {
+                continue;
+            }
+            let Some(&(name, size)) = usize::try_from(kind).ok().and_then(|k| CHECKPOINTS.get(k)) else { continue };
+            let y = w.bottom - (at - lo) * w.scale;
+            clipped(d, name, w.x, y, size, w.top, w.bottom);
+        }
+    }
+
     /// The race position (`0x21E1F8`): the place's digit and suffix in its
     /// colour (gold first, else blue), "/" and the rider count; a new place
     /// flashes in (first pops), and first place glows.
@@ -671,6 +787,27 @@ impl Hud {
     }
 }
 
+/// A marker or checkpoint of the progress bar centred on (x, y), cut (its
+/// texture with it) to the bar's top and bottom (`0x20EDE8`).
+fn clipped(d: &mut Painter, name: &str, x: f32, y: f32, size: [f32; 2], top: f32, bottom: f32) {
+    let half = size[1] * 0.5;
+    let (mut y0, mut y1) = (y - half, y + half);
+    if !(y0 < bottom && top < y1) {
+        return;
+    }
+    let Some(t) = d.a.textures.texture(name) else { return };
+    let (mut v0, mut v1) = (t.uv[1], t.uv[3]);
+    if y0 < top {
+        v0 = v1 + (v0 - v1) * (y1 - top) / size[1];
+        y0 = top;
+    } else if bottom < y1 {
+        v1 = v0 + (v1 - v0) * (bottom - y0) / size[1];
+        y1 = bottom;
+    }
+    let (x0, x1) = (x - size[0] * 0.5, x + size[0] * 0.5);
+    d.sprite(name, [x0, y0], [x1 - x0, y1 - y0], |uv| [uv[0], v0, uv[2], v1], OPAQUE);
+}
+
 /// The coil's colour by its fill (`hud_draw`'s message 6): yellow to 0.35,
 /// to orange over 0.35–0.45, orange to 0.75, to red over 0.75–0.85.
 fn coil_colour(p: f32) -> [f32; 4] {
@@ -719,10 +856,58 @@ mod tests {
         assert!((scale - 242.0 / 238.0).abs() < 1e-6);
     }
 
-    /// The dump at the repository's root (`AGENTS.md`), if it's there.
+    /// The dump at `SSX3_EXTRACTED`, else at the repository's root
+    /// (`AGENTS.md`), if it's there.
     fn assets() -> Option<Assets> {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted");
+        let root = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted"));
         root.join("SLES_516.97").is_file().then(|| Assets::load(&root).unwrap())
+    }
+
+    #[test]
+    fn retail_progress_bar() {
+        use crate::progress::Racer;
+        use crate::{Phase, Player, Race};
+        use ssx3_formats::world::radar::{Node, Radar};
+        let Some(a) = assets() else { return };
+        // A straight kilometre; you 30% down it, one rider 20 m ahead and
+        // 30 m to the left, one 200 m ahead.
+        let nodes = (0..=100).map(|i| Node { normal: [0.0, 1.0], point: [i as f32 * 1000.0, 0.0], along: i as f32 * 1000.0 }).collect();
+        let mut h = Hud::default();
+        h.progress.load(Radar { nodes, checkpoints: vec![(0, 0.0), (2, 100_000.0)], length: 100_000.0 });
+        let racers = vec![Racer { to_finish: 70_000.0, pos: [30_000.0, 0.0], human: true }, Racer { to_finish: 68_000.0, pos: [32_000.0, 3000.0], human: false }, Racer { to_finish: 50_000.0, pos: [50_000.0, 0.0], human: false }];
+        let race = Race { phase: Phase::Race, to_start: 0, elapsed: 600, riders: 3, over: false, racers };
+        let you = Player::default();
+        h.update(&race, &you);
+        h.update(&race, &you);
+        let q = h.draw(&a, &race, &you, Options { kmh: true });
+        let with = |name: &str| {
+            let t = a.textures.texture(name).unwrap();
+            q.iter().filter(|q| q.source == Source::Overlay(t.image) && (q.uv[0] == t.uv[0] || q.uv[2] == t.uv[2])).cloned().collect::<Vec<_>>()
+        };
+        // The line from 122 down to the bottom arrow's top, upside down.
+        let line = with(LINE);
+        assert_eq!(line.len(), 1);
+        assert_eq!(line[0].pos[1], 122.0);
+        assert!(line[0].uv[1] > line[0].uv[3]);
+        let w = crate::progress::Widget::new(&a.layout[52], &a.fefont, 12.0);
+        assert!((line[0].pos[1] + line[0].size[1] - w.bottom).abs() < 1e-3);
+        // You at the middle, the rider ahead above you and to the left; the
+        // one beyond the window an arrow at the top.
+        let you_q = with("radar1P ply");
+        assert_eq!(you_q.len(), 1);
+        assert!((you_q[0].pos[1] + you_q[0].size[1] * 0.5 - (w.bottom - 5000.0 * w.scale)).abs() < 1e-3);
+        assert!((you_q[0].pos[0] + you_q[0].size[0] * 0.5 - 60.0).abs() < 1e-3);
+        let cpu = with("radar1P encpu");
+        assert_eq!(cpu.len(), 1);
+        // Its side held to 20 m: 10 px left.
+        assert!(cpu[0].pos[1] < you_q[0].pos[1] && (cpu[0].pos[0] + cpu[0].size[0] * 0.5 - 50.0).abs() < 1e-3);
+        let arrow = with("offup");
+        assert_eq!((arrow.len(), arrow[0].pos[1]), (1, 110.0));
+        // The fill: 30% of the line, red.
+        let fill: Vec<_> = q.iter().filter(|q| q.source == Source::Solid).collect();
+        assert_eq!(fill.len(), 1);
+        assert!((fill[0].size[1] - line[0].size[1] * 0.3).abs() < 1e-2);
+        assert_eq!(fill[0].rgba, FILL);
     }
 
     #[test]
@@ -747,7 +932,7 @@ mod tests {
         let mut h = Hud::default();
         let you = Player { speed: 2000.0, ..Default::default() };
         // 2.5 s to go: the 3, centred under the top at 120, and the clock.
-        let race = Race { phase: Phase::Countdown, to_start: 150, elapsed: 0, riders: 6, over: false };
+        let race = Race { phase: Phase::Countdown, to_start: 150, elapsed: 0, riders: 6, over: false, racers: Vec::new() };
         h.feed.tick(&feed::Rider { meter: 0.5, ..Default::default() });
         h.update(&race, &you);
         let q = h.draw(&a, &race, &you, options);
@@ -757,7 +942,7 @@ mod tests {
         // "00:00:00" and its shadow, the score's "0", "KM/H", "72", and nine letters.
         assert_eq!(glyphs, 16 + 2 + 8 + 4 + 9);
         // Racing in third: the place, its suffix, "/", "6".
-        let race = Race { phase: Phase::Race, to_start: 0, elapsed: 600, riders: 6, over: false };
+        let race = Race { phase: Phase::Race, to_start: 0, elapsed: 600, riders: 6, over: false, racers: Vec::new() };
         let you = Player { place: 2, ..you };
         h.update(&race, &you);
         let q = h.draw(&a, &race, &you, options);
@@ -773,7 +958,7 @@ mod tests {
         use crate::{Phase, Player, Race};
         let Some(a) = assets() else { return };
         let mut h = Hud::default();
-        let race = Race { phase: Phase::Race, to_start: 0, elapsed: 600, riders: 6, over: false };
+        let race = Race { phase: Phase::Race, to_start: 0, elapsed: 600, riders: 6, over: false, racers: Vec::new() };
         let you = Player { place: 0, ..Default::default() };
         let rider = feed::Rider { meter: 1.0, level: 3, level_timer: 10.0, ..Default::default() };
         for _ in 0..120 {
@@ -796,7 +981,7 @@ mod tests {
         use crate::{Phase, Player, Race};
         let Some(a) = assets() else { return };
         let mut h = Hud::default();
-        let race = Race { phase: Phase::EndRace, to_start: 0, elapsed: 7600, riders: 6, over: true };
+        let race = Race { phase: Phase::EndRace, to_start: 0, elapsed: 7600, riders: 6, over: true, racers: Vec::new() };
         let you = Player { finished: Some(125 * 60 + 30), ..Default::default() };
         h.update(&race, &you);
         let q = h.draw(&a, &race, &you, Options { kmh: true });

@@ -195,7 +195,7 @@ Rebuilt each tick from a word per event type (`0x477CB8`, by `0x535612`): race, 
 | 0x20 | "GOAL: %d" (with the mode object's `+0x8C`) |
 | 0x80, 0x100, 0x200 | free ride's (not followed) |
 | 0x400, 0x800, 0x1000, 0x2000 | a challenge's score and "Goal: %d", "Count: %d / %d", "Height: %d.%02dm", the trick it asks for |
-| 0x40 | the race's progress bar (`0x20EDE8`, two views `0x20FB88`; partly read): a vertical line in the view's rectangle (record 52: 60,230, 80 × 240) with a marker per rider by its distance (`0x4C85D0`, 24 bytes a rider, each marker eased toward it), the checkpoints and "%d%%" done (`0x4A2010`) at its top; its draw needs this bit, which `hud_update` copies to gp−0x994 at its end; `hud_draw` calls it unless `0x534530` and the rider's `+0x87C` are both set with the bit clear |
+| 0x40 | the race's progress bar (*The progress bar*, below); its draw needs this bit, which `hud_update` copies to gp−0x994 at its end; `hud_draw` calls it unless `0x534530` (networked) and the rider's `+0x87C` are both set with the bit clear |
 | 0x80 | "%d/%d" (`0x21F9F8`) |
 | 0x4000 | trick names (cleared for a view while messages 0xB or 0x21 show) |
 | 0x8000 | the speedometer (`hud_draw_speed`) |
@@ -290,6 +290,31 @@ A race's flags are `0x1530C047`: the position, the score, the clock, the progres
 **The meter's pieces** (`hud_draw_stack_meter`, `0x21D1E8(p, x scale, y scale, …, record, set, counts, colour, …, box)`): the record's box (× its scale and the two factors) placed by its alignment; from its bottom up a 23-pixel bottom piece, n 23-pixel middles and a 31-pixel top, each × the piece scale, the full width; filled to p (< 1), the piece the fill's edge (y + height × (1 − p)) crosses is cut there, its texture's top moved down in proportion, and nothing above it is drawn. `hud_setup` counts the middles for records 4 and 84 (n = (height − 54) / 23, plus one if (n + 0.5) × 23 is still short; 1 when the room is 23 or less) and the piece scale height / (23n + 54): 8 and 1.0168 for the race's 242. Records 54 and 134 (the crash's recover bar) get their own.
 
 **Panels** (`hud_draw_panel`, `0x21E828(p, sx, sy, a0, a1, …, colour, pos, size)`): `part` (the first of `particle.ssh`'s textures, the graphics manager's `+0xF50`; UV 0–1, `hud_new`) round a box scaled by (sx, sy) about its centre, alpha × (a0 + (a1 − a0) × p folded to 0–1–0); wider than 72, three columns (36-pixel caps on the texture's halves); each column (`0x21EA48`) taller than 72 in three rows likewise.
+
+### The progress bar (flag 0x40, read 2026-10-08)
+
+The vertical bar at the left of a race: a 100 m window of the course round the view's rider, the riders in it as markers by their distance and their side of the line, arrows at its ends for riders beyond, the checkpoints, and the whole race's share done as a red fill and "%d%%" under it. Ported in `ssx3_hud::progress` and `draw.rs`.
+
+**The radar** (`.ssb` kind 21, one per race location; [world.md](../formats/world.md) §2): `radar_load` (`0x210618`, from `chunkresolve_block_loaded`) keeps the block at gp−0x9A0, its nodes at gp−0x99C, its checkpoints at gp−0x998, then `progress_reset` (`0x210940`) marks every rider record placed, zeroes the rest and sets gp−0x990 (nothing is drawn while it's set); `radar_unload` (`0x210650`) clears the pointers.
+
+**The riders' records** (`0x4C85C8`, six of 24 bytes, by the rider's index in the race, `race+0x28`): `+0x00` placed, `+0x04` the node at or behind its distance, `+0x08` its distance along the radar, `+0x0C` its side, `+0x10` its side less the view's rider's as drawn, `+0x14` that set. `rider_place` marks its rider placed (`0x2105F8`, from `0x11DD08`), so a respawn or a teleport jumps rather than slides.
+
+**Each tick** (`progress_tick`, `0x20ED68`, at the very end of `hud_update`, so not while paused), with a radar loaded, for each rider of the race (`race+0x78`), `progress_rider_update` (`0x210660`): the distance is the radar's length less the rider's distance to the finish (`Rider+0x4D0`, `0x113128`), moved at most 138.8889 cm (`0x49D5C4`) from the last unless placed; at or below 0 it is 0 at node 0; at or past the last node's distance, the radar's length at the last node; else the node is found from the last one, forward past each node at or behind the distance, then back to the last such. The side (`progress_rider_side`, `0x210868`): the rider's position (its interface's `+0x2C`) less the node's point, dotted with the node's normal, in x and y; a placed rider's eased side is unset. Then the placed mark is cleared, and after the loop gp−0x990.
+
+**The widget** (at each view's `+0x08`; built by `0x20EAE8`; `0x20EB98` from `hud_setup` finds the pieces' textures in the overlay engine's texture table (`ui_texture_find`) and the font `fefont` (gp−0x98C) once, then `0x20EC60` lays it out in a rectangle): `hud_setup` places record 52 (60,230, 80 × 240, centred: the box 20,110 to 100,350) by its alignment, its size × its scale. With l = `fefont`'s line height (`+0x14`) × its scale (`+0x34`) × 0.6667 (`0x49D57C`; 30 before the font is found) and a = 12 (piece 4's height): `+0x00` the percent's centre (x + w/2, y + h − l), `+0x08` the top arrow's top (y), `+0x0C` the bottom arrow's top (y + h − l − a), `+0x10` the bar's centre (x + w/2), `+0x14` its top (y + a), `+0x18` its bottom (the bottom arrow's top), `+0x1C` pixels a centimetre ((bottom − y − a) × 0.0001, `0x49D580`: the bar spans 100 m), `+0x20` the rectangle, `+0x30` h × 0.0001, `+0x34` the view's rider last drawn, `+0x38` `0x473E70`.
+
+**The pieces** (`0x4C8658`, eleven of 16 bytes: the name's hash, width, height, the texture record; named and sized by the static constructor `0x212830` at `0x21C2A4`–`0x21C630`): 0 `radarline` (8 × 8, its size unused), 1 `radar1P ply` 43 × 23 (the view's rider), 2 `radar1P encpu` 30 × 18 (an AI rider), 3 `radar1P enply` 24 × 15 (another human: the rider interface's `+0x44`, `Rider+0x874`), 4 `offup` 20 × 12, 5–7 the checkpoints of kinds 0–2, `chkstart`, `chkpt`, `chkstart`, each 40 × 8, 8–10 `radar2P ply` 17 × 24, `radar2P encpu` and `radar2P enply` 14 × 19 (what kinds 3–5 would take; the disc's radars have kinds 0–2).
+
+**The draw** (`hud_draw_progress`, `0x20EDE8(widget, rider)`, from `hud_draw` after the switch icon with one view; `0x20FB88` with two): nothing unless gp−0x990 is clear, the flag copy gp−0x994 set, a rider and a radar. With d the view's rider's distance (its index from its interface's `+0x3C`, `Rider+0x86C`), the window runs from lo = d − 5000 (`0x49D58C`) to hi = lo + 10000 (`0x49D590`).
+1. **The sides eased:** each record unset when the view's rider changed (`+0x34`); for each rider of the race, its side less the view's rider's, held to ±2000, set outright when unset, else moved toward it by at most 46.2963 (`0x49D588`, `0x49D584`), then marked set. The game draws once a tick, so the port eases with each tick's update.
+2. A render state pushed (the default `0x500E20`, 2D).
+3. **The percent:** "%d%%" (`0x4A2010`) of (int)(d / length × 100 + 0.5) in `fefont` at its scale × 0.6667 (`0x49D594`), white (1, 1, 1, 1), its shadow (2, 2) opaque black, layer 10, centred on `+0x00` (`font_draw_centred`).
+4. **The arrows:** each rider outside [lo, hi] gets `offup` at layer 10, white, 20 × 12, centred across on the bar's centre less its eased side × 0.005 (`0x49D598`): one ahead (beyond hi) with its top at `+0x08`, the texture upright; one behind at `+0x0C`, upside down.
+5. **The line:** `radarline` at layer 9, white, 5.499532 (`0x49D59C`) each side of the centre, from the top (`+0x14`, lowered by (hi − length) × the scale where the window runs past the finish) to the bottom (`+0x18`, raised by −lo × the scale where it starts before 0), its texture upside down.
+6. **The fill:** untextured (page 0xFFFF), red (vertex colours R, G, B, A = 0x80, 0, 0, 0x80), layer 10, 2.749766 (`0x49D5A0`) each side, from the line's bottom up by (top − bottom) × d / length.
+7. **The markers:** the window widened by 20 px each end (20 / the scale); each rider in it at y = `+0x18` − (its distance − lo) × the scale: the view's rider, piece 1 at the centre, layer 12; another, at the centre less its eased side × 0.005 (`0x49D5A4`), piece 3 at layer 13 for a human, piece 2 at layer 14 for an AI; each its piece's size centred there, white, cut at the bar's unmoved top and bottom (`+0x14`, `+0x18`) with its texture's v cut in proportion (the top first: v0 = v1 + (v0 − v1) × (bottom edge − top) / height).
+8. **The checkpoints** (when the radar has any): each in the widened window, kind 1 skipped when bit 9 of `0x5302D0` and the mode object's `+0x88` (a time limit) are both set, gets its piece (5 + kind) centred on the bar at its distance, layer 11, cut the same way.
+9. The render state popped; `+0x34` = the view's rider.
 
 ### HUD messages (`hud_message`, `+0xC4`)
 
@@ -448,7 +473,11 @@ By the closing overlay's id and the choice its menu left (gp−0x9F0): the pre-r
 | `0x378348` | `gfx_draw_glyphs` | read | *Fonts*: the glyph sprites (the 2D path read; the 3D one projects the same). |
 | `0x1171A8`, `0x118FF8` | `trickmsg_hold`, `trick_name_message` | read | *The race's elements in detail*. |
 | `0x392940` | `sine_table_fill` | read | The 640-entry table `0x5049B8`: sin(k × 2π/512). |
-| `0x20EDE8`, `0x20FB88` | — | partly read | The race's progress bar (flag 0x40), one view and two: the riders' markers, the checkpoints, the percent; its setup (`0x20EAE8`), the markers' textures and the distances' writer not read. |
+| `0x20EDE8` | `hud_draw_progress` | read | The race's progress bar (*The progress bar*). |
+| `0x20FB88` | — | skim | The same for two views. |
+| `0x20EAE8`, `0x20EB98`, `0x20EC60` | — | read | The bar's widget: built; its pieces and font found, then laid out; laid out in a rectangle. |
+| `0x20ED68`, `0x210660`, `0x210868` | `progress_tick`, `progress_rider_update`, `progress_rider_side` | read | Each tick: the riders' distances along the radar and their sides. |
+| `0x210618`, `0x210940`, `0x210650`, `0x2105F8` | `radar_load`, `progress_reset`, `radar_unload` | read | The radar block kept; the records reset; dropped; a rider placed (`0x2105F8`). |
 | `0x20AB98` | `ov_open` | read | Above. |
 | `0x20BB00` | — | skim | An unused copy of `ov_open`. |
 | `0x20CA58` | `ov_open_pause` | read | Which pause menu. |

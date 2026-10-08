@@ -117,6 +117,8 @@ pub struct Ride {
     pub(crate) race: Race,
     /// The location raced, whose world scripts hear the race's events.
     pub(crate) location: u8,
+    /// Its radar (`.ssb` kind 21), which the HUD's progress bar reads.
+    pub(crate) radar: Option<ssx3_formats::world::radar::Radar>,
     /// Every racer's board one step ago, for drawing between steps.
     pub(crate) prev: Vec<Board>,
     /// Each racer's anim inputs at the last step, which the drawn pose
@@ -308,6 +310,7 @@ pub fn setup(
         world,
         race,
         location,
+        radar: w.radars.iter().find(|(l, _)| *l == location).map(|(_, r)| r.clone()),
         auto: args.auto,
         pilot,
         pilot_rand: ssx3_ride::rand::Rand::default(),

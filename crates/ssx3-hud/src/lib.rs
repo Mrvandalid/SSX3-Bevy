@@ -8,13 +8,14 @@
 //! What a race shows is ported for one player (the first view): the
 //! countdown and GO, the clock, the race position, the score, the trick's
 //! name, the meter (its coil, stem and the trick level's letters), the
-//! speedometer, the switch icon and the finish. What isn't is listed in
-//! `docs/deviations.md` (*The HUD*).
+//! speedometer, the switch icon, the progress bar and the finish. What
+//! isn't is listed in `docs/deviations.md` (*The HUD*).
 
 pub mod draw;
 pub mod feed;
 pub mod font;
 pub mod place;
+pub mod progress;
 
 use ssx3_formats::hud_layout::Record;
 use ssx3_formats::lui::Lui;
@@ -66,6 +67,8 @@ pub struct Race {
     pub riders: usize,
     /// `race_over` (`0x12A250`): every human player past the line.
     pub over: bool,
+    /// Each rider racing (the riders' manager's `+0x28`), the view's first.
+    pub racers: Vec<progress::Racer>,
 }
 
 /// What the HUD reads of the view's rider.
@@ -171,11 +174,13 @@ pub struct Hud {
     pub view: View,
     /// The player's trick object's records.
     pub feed: Feed,
+    /// The race's progress bar.
+    pub progress: progress::Progress,
 }
 
 impl Default for Hud {
     fn default() -> Self {
-        Hud { flags: 0, big: BIG_NONE, big_progress: 0.0, clock: [0; 4], blink: -1.0, view: View::default(), feed: Feed::default() }
+        Hud { flags: 0, big: BIG_NONE, big_progress: 0.0, clock: [0; 4], blink: -1.0, view: View::default(), feed: Feed::default(), progress: progress::Progress::default() }
     }
 }
 
@@ -239,6 +244,19 @@ impl Hud {
         if self.big != BIG_NONE {
             self.flags &= !FINISH;
         }
+        // The riders' distances along the radar, then (as the bar's draw
+        // does, once a tick) their sides eased.
+        self.progress.update(&race.racers);
+        if self.progress_drawn() {
+            self.progress.ease(0, race.racers.len());
+        }
+    }
+
+    /// Whether the progress bar is drawn: its flag (copied to gp−0x994 at
+    /// the end of `hud_update`), a radar loaded and updated since
+    /// (`0x20EDE8`'s own test; `hud_draw` calls it offline).
+    pub fn progress_drawn(&self) -> bool {
+        self.flags & flags::PERCENT != 0 && !self.progress.fresh && self.progress.radar.is_some()
     }
 
     /// The view's part of the update.
@@ -326,7 +344,7 @@ mod tests {
     use super::*;
 
     fn race(phase: Phase, elapsed: i32) -> Race {
-        Race { phase, to_start: 0, elapsed, riders: 6, over: false }
+        Race { phase, to_start: 0, elapsed, riders: 6, over: false, racers: Vec::new() }
     }
 
     #[test]
