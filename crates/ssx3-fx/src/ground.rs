@@ -1,0 +1,215 @@
+//! The ground colour each rider's effects take (the rider's view record
+//! `+0x28`; `docs/code/effects.md`, *The view records*): the lit terrain
+//! under the board, sampled from the patch's texture and lightmap the way
+//! the GS's two passes combine them (`fx_patch_colour_sample` `0x2ED848`),
+//! eased toward each tick (`fx_view_step` `0x2ED1B8`, `0x2ECEF8`).
+//!
+//! Colours here are (A, R, G, B), 0–1, as the record keeps them.
+
+use std::collections::HashMap;
+
+use glam::Vec3;
+use ssx3_formats::world::patch::Patch;
+use ssx3_formats::world::texture::{self, Texture};
+
+/// The record's colour off a terrain patch (`fx_view_step`'s default):
+/// alpha 0, white.
+pub const OFF_TERRAIN: [f32; 4] = [0.0, 1.0, 1.0, 1.0];
+
+/// The channel scales the sample is multiplied by (`0x4FA500`, filled from
+/// `0x4D5270` by the effects' static set-up `0x2F68B0`): A 1, R 0.55,
+/// G 0.535, B 0.55.
+const SCALE: [f32; 4] = [1.0, 0.55, 0.535, 0.55];
+
+/// How far the record moves toward a sample each tick (gp−0x3980, 0.9),
+/// unless a snap is due.
+const EASE: f32 = 0.9;
+
+/// What the sampler needs of a patch.
+#[derive(Debug, Clone)]
+struct PatchInfo {
+    patch: Patch,
+}
+
+/// The loaded terrain, for finding the patch under a point and sampling it.
+#[derive(Default)]
+pub struct Ground {
+    patches: Vec<PatchInfo>,
+    /// Patches by 10 m cell of their box.
+    grid: HashMap<(i32, i32), Vec<u32>>,
+    /// The texture and lightmap blocks, decoded on first use.
+    textures: HashMap<u32, Vec<u8>>,
+    lightmaps: HashMap<u32, Vec<u8>>,
+    decoded: HashMap<(bool, u32), Option<Texture>>,
+}
+
+const CELL: f32 = 1000.0;
+
+fn cell(x: f32, y: f32) -> (i32, i32) {
+    ((x / CELL).floor() as i32, (y / CELL).floor() as i32)
+}
+
+impl Ground {
+    pub fn new<'a>(patches: impl IntoIterator<Item = &'a Patch>, textures: HashMap<u32, Vec<u8>>, lightmaps: HashMap<u32, Vec<u8>>) -> Self {
+        let mut g = Ground { textures, lightmaps, ..Default::default() };
+        for p in patches {
+            let k = g.patches.len() as u32;
+            let (lo, hi) = (cell(p.bounds_min[0], p.bounds_min[1]), cell(p.bounds_max[0], p.bounds_max[1]));
+            for x in lo.0..=hi.0 {
+                for y in lo.1..=hi.1 {
+                    g.grid.entry((x, y)).or_default().push(k);
+                }
+            }
+            g.patches.push(PatchInfo { patch: p.clone() });
+        }
+        g
+    }
+
+    /// The patch whose surface passes within `reach` (cm) of `p`, and its
+    /// (u, v) there (the port's `Patch::eval` parameters): the ground the
+    /// board stands on when it is terrain (`Rider+0x430`, `+0xAAC`).
+    pub fn find(&self, p: Vec3, reach: f32) -> Option<(usize, f32, f32)> {
+        let mut best: Option<(usize, f32, f32, f32)> = None;
+        for &k in self.grid.get(&cell(p.x, p.y))? {
+            let patch = &self.patches[k as usize].patch;
+            if p.x < patch.bounds_min[0] - 1.0 || p.x > patch.bounds_max[0] + 1.0 || p.y < patch.bounds_min[1] - 1.0 || p.y > patch.bounds_max[1] + 1.0 {
+                continue;
+            }
+            let Some((u, v)) = solve_uv(patch, p) else { continue };
+            let gap = (patch.eval(u, v)[2] - p.z).abs();
+            if gap <= reach && best.is_none_or(|b| gap < b.3) {
+                best = Some((k as usize, u, v, gap));
+            }
+        }
+        best.map(|(k, u, v, _)| (k, u, v))
+    }
+
+    fn texture(&mut self, lightmap: bool, id: i16) -> Option<&Texture> {
+        let id = u32::try_from(id).ok()?;
+        let blocks = if lightmap { &self.lightmaps } else { &self.textures };
+        let block = blocks.get(&id);
+        self.decoded.entry((lightmap, id)).or_insert_with(|| block.and_then(|b| texture::decode_raw(b).ok())).as_ref()
+    }
+
+    /// `fx_patch_colour_sample` at the patch's (u, v): the lightmap L at its
+    /// rectangle and the texture T at its corner coordinates (wrapped), each
+    /// channel / 255 as the renderer's sampler gives them; the colour is
+    /// (T − L) × 2 L.a, scaled by [`SCALE`], with alpha 0.5. The game's
+    /// (s, t) on a patch are the port's (v, u). `None` when either texture
+    /// is missing.
+    pub fn sample(&mut self, k: usize, u: f32, v: f32) -> Option<[f32; 4]> {
+        let patch = self.patches.get(k)?.patch.clone();
+        let (s, t) = (v, u);
+        let [x, y, w, h] = patch.lightmap_rect;
+        let l = texel(self.texture(true, patch.lightmap)?, x + w * s.clamp(0.0, 1.0), y + h * t.clamp(0.0, 1.0));
+        let uv = patch.uvs;
+        let a = uv[0][0] + (uv[2][0] - uv[0][0]) * s;
+        let b = uv[0][1] + (uv[1][1] - uv[0][1]) * t;
+        let a = a + ((uv[1][0] + (uv[3][0] - uv[1][0]) * s) - a) * t + 1000.0;
+        let b = b + ((uv[2][1] + (uv[3][1] - uv[2][1]) * t) - b) * s + 1000.0;
+        let tex = texel(self.texture(false, patch.texture)?, a - a.trunc(), b - b.trunc());
+        let shade = l[0] + l[0];
+        Some([0.5, (tex[1] - l[1]) * SCALE[1] * shade, (tex[2] - l[2]) * SCALE[2] * shade, (tex[3] - l[3]) * SCALE[3] * shade])
+    }
+}
+
+/// The texel at (u, v) (0–1 across the image), as (A, R, G, B) / 255.
+fn texel(t: &Texture, u: f32, v: f32) -> [f32; 4] {
+    let x = ((u * t.width as f32) as i64).clamp(0, i64::from(t.width) - 1) as usize;
+    let y = ((v * t.height as f32) as i64).clamp(0, i64::from(t.height) - 1) as usize;
+    let p = &t.rgba[(y * t.width as usize + x) * 4..][..4];
+    [f32::from(p[3]) / 255.0, f32::from(p[0]) / 255.0, f32::from(p[1]) / 255.0, f32::from(p[2]) / 255.0]
+}
+
+/// The (u, v) where the patch passes over `p`'s (x, y): Newton's method on
+/// the horizontal gap from the patch's middle; `None` if it doesn't settle
+/// inside the patch.
+fn solve_uv(patch: &Patch, p: Vec3) -> Option<(f32, f32)> {
+    let (mut u, mut v) = (0.5f32, 0.5f32);
+    for _ in 0..12 {
+        let q = patch.eval(u, v);
+        let (du, dv) = patch.tangents(u, v);
+        let (ex, ey) = (p.x - q[0], p.y - q[1]);
+        let det = du[0] * dv[1] - du[1] * dv[0];
+        if det.abs() < 1e-6 {
+            return None;
+        }
+        let su = (ex * dv[1] - ey * dv[0]) / det;
+        let sv = (du[0] * ey - du[1] * ex) / det;
+        u = (u + su).clamp(-0.5, 1.5);
+        v = (v + sv).clamp(-0.5, 1.5);
+        if su.abs() < 1e-5 && sv.abs() < 1e-5 {
+            break;
+        }
+    }
+    let q = patch.eval(u, v);
+    let inside = (-1e-3..=1.0 + 1e-3).contains(&u) && (-1e-3..=1.0 + 1e-3).contains(&v);
+    (inside && (q[0] - p.x).abs() < 1.0 && (q[1] - p.y).abs() < 1.0).then_some((u.clamp(0.0, 1.0), v.clamp(0.0, 1.0)))
+}
+
+/// A rider's ground colour (the view record's `+0x28`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GroundColour(pub [f32; 4]);
+
+impl Default for GroundColour {
+    fn default() -> Self {
+        GroundColour(OFF_TERRAIN)
+    }
+}
+
+impl GroundColour {
+    /// `0x2ECEF8`: toward `sample` by 0.9, or all the way when `snap`.
+    pub fn ease(&mut self, sample: [f32; 4], snap: bool) {
+        let f = if snap { 1.0 } else { EASE };
+        for (c, s) in self.0.iter_mut().zip(sample) {
+            *c = *c * (1.0 - f) + s * f;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A flat patch over (0..1000, 0..1000) at height 50.
+    fn flat() -> Patch {
+        let mut coeffs = [[0.0; 3]; 16];
+        coeffs[0] = [0.0, 0.0, 50.0];
+        coeffs[4] = [1000.0, 0.0, 0.0]; // u along x
+        coeffs[1] = [0.0, 1000.0, 0.0]; // v along y
+        let corners = [[0.0, 0.0, 50.0], [1000.0, 0.0, 50.0], [0.0, 1000.0, 50.0], [1000.0, 1000.0, 50.0]];
+        Patch {
+            header: [0; 4],
+            lightmap_rect: [0.0, 0.0, 1.0, 1.0],
+            uvs: [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]],
+            coeffs,
+            sphere: [500.0, 500.0, 50.0, 800.0],
+            bounds_min: [0.0, 0.0, 50.0],
+            bounds_max: [1000.0, 1000.0, 50.0],
+            corners,
+            texture: 1,
+            lightmap: 2,
+            tail: [0; 6],
+        }
+    }
+
+    #[test]
+    fn the_patch_under_a_point_and_its_parameters() {
+        let p = flat();
+        let g = Ground::new([&p], HashMap::new(), HashMap::new());
+        let (k, u, v) = g.find(Vec3::new(250.0, 750.0, 52.0), 10.0).unwrap();
+        assert_eq!(k, 0);
+        assert!((u - 0.25).abs() < 1e-4 && (v - 0.75).abs() < 1e-4);
+        assert!(g.find(Vec3::new(250.0, 750.0, 90.0), 10.0).is_none());
+        assert!(g.find(Vec3::new(-250.0, 750.0, 50.0), 10.0).is_none());
+    }
+
+    #[test]
+    fn the_colour_eases_by_nine_tenths() {
+        let mut c = GroundColour::default();
+        c.ease([0.5, 0.0, 0.0, 0.0], false);
+        assert!((c.0[1] - 0.1).abs() < 1e-6 && (c.0[0] - 0.45).abs() < 1e-6);
+        c.ease([0.5, 0.2, 0.2, 0.2], true);
+        assert_eq!(c.0, [0.5, 0.2, 0.2, 0.2]);
+    }
+}

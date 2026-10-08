@@ -66,7 +66,7 @@ fn load(
     let started = std::time::Instant::now();
     let bytes = std::fs::read(&args.world).unwrap_or_else(|e| panic!("{}: {e} (run ssx3-extract first, or pass --world)", args.world));
     let tracks = args.tracks.clone();
-    let w = world::World::load(&bytes, |t| tracks.as_ref().is_none_or(|ts| ts.contains(&t))).expect("bam.ssb parses");
+    let mut w = world::World::load(&bytes, |t| tracks.as_ref().is_none_or(|ts| ts.contains(&t))).expect("bam.ssb parses");
     info!("{} patches, {} splines, {} textures", w.patches.len(), w.splines.len(), w.textures.len());
 
     let mut lo = Vec3::splat(f32::MAX);
@@ -218,6 +218,10 @@ fn load(
         ));
         commands.insert_resource(GlobalAmbientLight { brightness: 1_500.0, ..default() });
     }
+    // The terrain and its texture blocks, for the riders' ground colours
+    // (`crate::trail`); the GPU's copies are made.
+    let blocks = (std::mem::take(&mut w.textures), std::mem::take(&mut w.lightmaps));
+    commands.insert_resource(crate::trail::Terrain(ssx3_fx::ground::Ground::new(w.patches.iter().map(|(_, p)| p), blocks.0, blocks.1)));
     info!("bounds {lo} .. {hi}; {vertices} terrain vertices; loaded in {:.1?}", started.elapsed());
     // A trace view restarts its replay from the world.
     if trace.is_some() && riding.is_some() {
