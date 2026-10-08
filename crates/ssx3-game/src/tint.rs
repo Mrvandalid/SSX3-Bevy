@@ -41,9 +41,13 @@ impl Plugin for TintPlugin {
             .init_gpu_resource::<SpecializedRenderPipelines<TintPipeline>>()
             .add_systems(RenderStartup, init_pipeline)
             .add_systems(Render, prepare_pipelines.in_set(RenderSystems::Prepare))
-            .add_systems(Core3d, tint_pass.in_set(Core3dSystems::PostProcess).after(GlowPass).before(tonemapping));
+            .add_systems(Core3d, tint_pass.in_set(Core3dSystems::PostProcess).in_set(TintPass).after(GlowPass).before(tonemapping));
     }
 }
+
+/// The tint's pass; the lightning's flash follows it.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TintPass;
 
 /// The camera's screen-tint query (effects record 6's `+0x0C`).
 #[derive(Resource, Default)]
