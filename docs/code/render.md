@@ -521,7 +521,7 @@ The UI's rectangles and quads (`0x38DC68`–`0x38E8E0`, from the UI framework) f
 | `0x3762A8`, `0x364650` | — | skim | vtable `+0xB4`: pop the view; the viewport's GS registers. |
 | `0x376478`, `0x3765B0` | — | skim | The viewport's matrices; vtable `+0xBC`: set the viewport. |
 | `0x3766D0`, `0x376750`, `0x376768` | — | skim | vtable `+0xE4`, `+0xEC`, `+0xF4`: the view's rectangle and its floats for `rider_lod` and the lens effects. |
-| `0x376DB8` | `gfx_depth_pull` | read | vtable `+0xDC` (from `rider_draw`): the screen-depth difference of moving a point the given distance toward the camera, added to the Z offset (`+0x58F8`, `+0x5858`; base 8388467.5 for 24-bit Z, 32767.5 for 16-bit): draws the rider nearer than it is. |
+| `0x376DB8` | `gfx_depth_pull` | read | vtable `+0xDC` (from `rider_draw`): the screen-depth difference of moving a point the given distance toward the camera, added to the Z offset (`+0x58F8`, `+0x5858`; base 8388467.5 for 24-bit Z, 32767.5 for 16-bit). `rider_draw` calls it at the rider's place before the model and at `0x4FEB20` after, both with a distance of 0.0 (`$f12` from `$f20`, cleared at `0x1224BC`): the riders aren't pulled at all. |
 | `0x376F98` | — | skim | vtable `+0xD4`: the camera's view: view, clip and guard-band matrices (12 callers, the GameModule's draw among them). |
 | `0x377490`, `0x377520` | — | skim | vtable `+0x144`, `+0x14C`: the screen window's mode, all five values. |
 | `0x364080` | — | skim | Opens the frame's packets (from `0x37D4A8`): the frame's GS set-up. |
