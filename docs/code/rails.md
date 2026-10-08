@@ -69,7 +69,7 @@ In the port the rail spins (`Tricks::rail_spin`, in the state step before the bo
 | `0x106848` | `rider_catch_rail` | read | Above. |
 | `0x108A48` | `rail_find` | read | The nearest rail in reach, not behind, not mid-grab. |
 | `0x1086B8` | `rail_in_reach` | read | The board's capsule against the rail. |
-| `0x115358` | `rail_face` | read | Faces the rider along the rail by stance. |
+| `0x115358` | `rail_face` | read | Faces the rider along the rail by stance: in stance 2 with the stance flag clear, and in 1, 3 or 4 with it set, the root turned 180° about the up (`+0x1C0`) and the stance switched; then in stance 3 `rider_rotate(−π/2)` about the up with the anim roots turned back +90° (layer roots `anim_turn_roots`, the controller's `+0x40` the quaternion of half-angle π/4), in 4 `rider_rotate(+π/2)` and −90°; last the rider faced anew (`0x116930`). |
 | `0x1326C8` | `state_grind_enter` | read | The catch or grind anim. |
 | `0x13ADC0` | `rail_step_enter` | read | The yaw at the catch. |
 | `0x131D08` | — | read | State 7's entry. |

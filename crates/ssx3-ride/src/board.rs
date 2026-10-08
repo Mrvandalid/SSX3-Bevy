@@ -3280,11 +3280,14 @@ impl Board {
         self.grounded = true;
         // The state is the grind's now (state 7): a fall caught is over.
         (self.falling, self.fall_wait) = (false, 0);
-        // Across the rail the frame turns a quarter to face along it, the
-        // model turned back (the rail step then turns the rider on to it).
-        if stance >= 3 {
-            let (a, b) = (Quat::from_axis_angle(self.normal, FRAC_PI_2) * self.heading, Quat::from_axis_angle(self.normal, -FRAC_PI_2) * self.heading);
-            self.heading = if a.dot(d) > b.dot(d) { a } else { b };
+        // Across the rail the frame turns a quarter about the board's up
+        // (`rail_face`: `rider_rotate` by −π/2 in stance 3, +π/2 in 4), the
+        // model turned back (+90°, −90°: [`Board::rail_model_heading`]); the
+        // rail step then turns the rider on to it.
+        match stance {
+            3 => self.heading = Quat::from_axis_angle(self.up, -FRAC_PI_2) * self.heading,
+            4 => self.heading = Quat::from_axis_angle(self.up, FRAC_PI_2) * self.heading,
+            _ => {}
         }
         // Physics mode 4's entry (`0x13AD20`): the lean, brake and crouch
         // let go, the reach aimed at 0.
