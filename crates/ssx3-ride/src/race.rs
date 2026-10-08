@@ -302,6 +302,7 @@ impl Race {
             && r.board.reset.is_none()
         {
             r.board.reset_to_path(4);
+            r.tricks.wrong_way();
         }
     }
 
@@ -640,6 +641,7 @@ impl Race {
                 let (lo, hi) = self.racers.split_at_mut(j);
                 let p = crate::rivals::Pair { a: &mut lo[k].board, b: &mut hi[0].board, ia: k, ib: j, cool: &mut self.cool[pair] };
                 let before = self.rand;
+                let from = ev.knocks.len();
                 let knocks = crate::rivals::contact(p, &mut self.rand);
                 // `rider_knock`'s rivalry events: the hitter's record about
                 // the knocked rider (`aggression_tally`, by bump or punch,
@@ -651,6 +653,13 @@ impl Race {
                 }
                 ev.knocks.extend(knocks);
                 note(&mut self.draws, tick, k, "contact", before, self.rand);
+                // A punch that crashes (`rivalry_punch_crash`, `0x10E468`):
+                // the puncher's knockdown message.
+                for kn in &ev.knocks[from..] {
+                    if kn.punch && kn.crashed {
+                        self.racers[kn.by].tricks.knockdown();
+                    }
+                }
             }
             self.racers[k].board.post_step();
             crash_move(&mut self.racers[k], self.anims.as_deref());
@@ -734,8 +743,9 @@ impl Race {
                 r.board.reset_to_path(2);
             } else if r.board.reset.is_none() && touched {
                 // A reset hull, or a material with flag 2 in the ground
-                // post-step (kind 1).
+                // post-step (kind 1): "Wrong Way!".
                 r.board.reset_to_path(1);
+                r.tricks.wrong_way();
             }
         }
         self.choose_all();

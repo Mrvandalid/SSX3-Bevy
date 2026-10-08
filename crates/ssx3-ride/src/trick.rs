@@ -352,6 +352,10 @@ pub enum Post {
     /// An id with its duration (s) and its two values (the slot's `+0x14`
     /// and `+0x0C`).
     Show { id: u8, duration: f32, points: i32, value: i32 },
+    /// An id's own slot held (`trickmsg_hold`, `0x1171A8`: no duration) at
+    /// progress `p`; `points: None` keeps the points it shows (0 when not
+    /// showing), as `trick_combo_add` does.
+    Hold { id: u8, p: f32, points: Option<i32>, value: i32 },
     Clear(u8),
 }
 
@@ -375,7 +379,28 @@ pub mod msg {
     pub const NAMED_COMBO: u8 = 0x32;
     /// The points' pop.
     pub const POP: u8 = 0x18;
+    /// The combo under way (held while it lasts).
+    pub const COMBO_RUN: u8 = 3;
+    /// Another rider punched into a crash (`0x119400`, the puncher's).
+    pub const KNOCKDOWN: u8 = 0x2C;
+    /// "Wrong Way!" (`0x11A088`): sent back to the path off the course
+    /// (`rider_reset_to_path` kinds 1 and 4), shown as `Off Limits`.
+    pub const WRONG_WAY: u8 = 0x33;
 }
+
+/// What `trick_hud_tick` (`0x117FE0`) reads of the air state for the HUD's
+/// modifier message (0xE), as the air state's step left it: whether the
+/// rotation has turned (`air_rotation_dir`), whether the D-pad is held
+/// (`air_dpad_dir`), and the modifier they make ([`modifier`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AirHud {
+    pub turning: bool,
+    pub dpad: bool,
+    pub modifier: Option<(&'static str, u32)>,
+}
+
+/// The first Uber's trick id (`trick_start`, `trick_end`: ids from 0x23).
+const FIRST_UBER: usize = 0x23;
 
 /// `trick_rating` (`0x119310`): the points' rating word (under 1,000 0,
 /// 2,500 1, 4,000 2, 7,500 3, 11,500 4, else 5).
@@ -518,6 +543,9 @@ pub struct Tricks {
     combo: (u32, u32),
     /// The HUD's messages posted since they were last drained ([`Post`]).
     pub posts: Vec<Post>,
+    /// The air state as the HUD's feed reads it, set by its step (none
+    /// outside it).
+    pub air_hud: Option<AirHud>,
     combo_timer: f32,
     /// The game's trick accumulator (`trick+0x14`): the jump's points /
     /// 10,000, which the meter gains at a clean landing.
@@ -1113,11 +1141,14 @@ impl Tricks {
         // The trick modifiers (`trick_hud_tick`, `0x117FE0`): the human
         // player's alone (only its trick object has a HUD block), worth
         // 0.000833 × their value a tick (500 points a second per unit).
+        let dpad = [controls.spin, controls.flip];
+        let found = modifier(self.rotation.angle(), dpad);
         if self.player
-            && let Some((_, value)) = modifier(self.rotation.angle(), [controls.spin, controls.flip])
+            && let Some((_, value)) = found
         {
             self.extra += value as f32 * 0.000_833 * dt * 60.0;
         }
+        self.air_hud = Some(AirHud { turning: self.rotation.angle().iter().any(|&a| a != 0.0), dpad: dpad != [0.0; 2], modifier: found });
         if self.anim.is_none()
             && let Some((id, rate)) = self.rotation.choose(self.air_anim.as_ref(), landing_in, stance)
         {
@@ -1270,7 +1301,7 @@ impl Tricks {
         if self.grabs.last() != Some(&id) && self.grabs.len() < 3 {
             self.grabs.push(id);
         }
-        if id >= 35 {
+        if id >= FIRST_UBER {
             self.ubers += 1;
         }
         (self.held, self.held_for, self.hold_next) = (None, None, 0);
@@ -1291,28 +1322,39 @@ impl Tricks {
         }
     }
 
-    /// A scored landing joins the combo (`0x117638`): its points / (repeats
-    /// + 1), × (tricks + 10) × 0.05 within 0.5–2, go in the pot.
+    /// A scored landing joins the combo (`0x117638`): its points over the
+    /// repeats plus one, × (tricks + 10) × 0.05 within 0.5–2, go in the pot,
+    /// and the combo's message pops again with the new count.
     fn combo_add(&mut self, points: u32) {
         if points > 0 {
             self.combo.0 += 1;
             let factor = ((self.combo.0 as f32 + 10.0) * 0.05).clamp(0.5, 2.0);
             self.combo.1 += (points as f32 * factor) as u32;
             self.combo_timer = -1.0;
+            self.posts.push(Post::Hold { id: msg::COMBO_RUN, p: 0.0, points: None, value: self.combo.0 as i32 });
         }
     }
 
-    /// `trick_combo_end` (`0x117718`): with more than one trick, the pot pays.
-    fn combo_end(&mut self) -> Option<Landing> {
-        let (tricks, pot) = std::mem::take(&mut self.combo);
+    /// `trick_combo_reset` (`0x1175F8`): the combo's message off.
+    fn combo_reset(&mut self) {
+        self.combo = (0, 0);
         self.combo_timer = -1.0;
-        (tricks > 1 && pot > 0).then(|| {
+        self.posts.push(Post::Clear(msg::COMBO_RUN));
+    }
+
+    /// `trick_combo_end` (`0x117718`): with more than one trick, the pot
+    /// pays; then the combo resets.
+    fn combo_end(&mut self) -> Option<Landing> {
+        let (tricks, pot) = self.combo;
+        let paid = (tricks > 1 && pot > 0).then(|| {
             self.score += pot;
             // Its message, 1.5 s, and the pop.
             self.show(msg::COMBO, 1.5, pot as i32, tricks as i32);
             self.show(msg::POP, 0.7, pot as i32, 0);
             Landing::Combo(pot, tricks)
-        })
+        });
+        self.combo_reset();
+        paid
     }
 
     /// The touchdown's part (`air_touchdown`, in the rider's post-step after
@@ -1658,6 +1700,7 @@ impl Tricks {
     /// is left the press's lean, the ollie out ([`Board::ollie_out`]), a
     /// crash, and whether a rail spin plays ([`Board::rail_spin`]).
     pub fn state_input(&mut self, board: &mut Board, input: &Input, tricks: &TrickInput, dt: f32) -> Option<Landing> {
+        self.air_hud = None;
         // The Uber grind (state 0xC, `state_uber_grind`), and its start from
         // the grind state (`rail_uber_check`, step 4: after the jump's hand
         // over to the crouch, before the press and the rail spins).
@@ -1941,6 +1984,36 @@ impl Tricks {
         self.posts.push(Post::Show { id, duration, points, value });
     }
 
+    /// "Wrong Way!" for 1.5 s (`0x11A088`, from `rider_reset_to_path`
+    /// with kind 1 or 4: off the course).
+    pub fn wrong_way(&mut self) {
+        self.show(msg::WRONG_WAY, 1.5, 0, 0);
+    }
+
+    /// Another rider punched into a crash (`0x119400`, from
+    /// `rivalry_punch_crash`, on the puncher's tricks): its message, 1.5 s.
+    pub fn knockdown(&mut self) {
+        self.show(msg::KNOCKDOWN, 1.5, 0, 0);
+    }
+
+    /// What the HUD's feed (`trick_hud_tick`) reads of the sequence: its
+    /// points so far (`0x117948`), its bonus (`trick+0x1C`, `0x117908`) and
+    /// milestones (`+0x84`).
+    pub fn hud_points(&self) -> (u32, u32, u32) {
+        (points_of(self.acc), points_of(self.extra), self.bonus)
+    }
+
+    /// The combo (`trick+0x9C`, `+0xA0`, `+0xA4`): tricks, pot and timer.
+    pub fn hud_combo(&self) -> (u32, u32, f32) {
+        (self.combo.0, self.combo.1, self.combo_timer)
+    }
+
+    /// The Ubers ended this sequence (`trick+0x54`) and whether one is under
+    /// way (`+0x5C`: an Uber's trick held, or an Uber grind).
+    pub fn hud_ubers(&self) -> (u8, bool) {
+        (self.ubers, self.held.is_some_and(|id| id >= FIRST_UBER) || self.uber_grind.is_some())
+    }
+
     /// `trick_sequence_bank`'s messages (`0x11A7A8`), each for 1.5 s in
     /// place of what it sums: the sequence's points, the combo's pot, and
     /// the bonuses (the milestones' and the rail's).
@@ -1970,8 +2043,7 @@ impl Tricks {
         self.bank_messages();
         self.reset_banked += points_of(self.acc);
         (self.acc, self.bonus, self.extra) = (0.0, 0, 0.0);
-        self.combo = (0, 0);
-        self.combo_timer = -1.0;
+        self.combo_reset();
         let share = if kind != 0 { -0.1 } else { -0.7 };
         self.meter_add(self.meter * share);
     }
@@ -1984,8 +2056,7 @@ impl Tricks {
         self.bank_messages();
         self.reset_banked += points_of(self.acc);
         (self.acc, self.bonus, self.extra) = (0.0, 0, 0.0);
-        self.combo = (0, 0);
-        self.combo_timer = -1.0;
+        self.combo_reset();
     }
 
     /// A crash (`0x10EB30`, its trick side `0x119B08`): the meter loses a
@@ -1997,8 +2068,7 @@ impl Tricks {
         if self.acc > 0.0 {
             self.meter_add(-0.25);
         }
-        self.combo = (0, 0);
-        self.combo_timer = -1.0;
+        self.combo_reset();
         board.start_crash(anim);
     }
 
@@ -2470,8 +2540,12 @@ mod tests {
         assert_eq!(tricks.combo_end(), Some(Landing::Combo(1200, 3)));
         assert_eq!(
             tricks.posts,
-            [Post::Show { id: msg::COMBO, duration: 1.5, points: 1200, value: 3 }, Post::Show { id: msg::POP, duration: 0.7, points: 1200, value: 0 }]
+            [Post::Show { id: msg::COMBO, duration: 1.5, points: 1200, value: 3 }, Post::Show { id: msg::POP, duration: 0.7, points: 1200, value: 0 }, Post::Clear(msg::COMBO_RUN)]
         );
+        // A landing joins a combo: its message held again, the count new.
+        tricks.posts.clear();
+        tricks.combo_add(500);
+        assert_eq!(tricks.posts, [Post::Hold { id: msg::COMBO_RUN, p: 0.0, points: None, value: 1 }]);
         assert_eq!(rating(999), 0);
         assert_eq!(rating(4000), 3);
         assert_eq!(rating(20000), 5);
