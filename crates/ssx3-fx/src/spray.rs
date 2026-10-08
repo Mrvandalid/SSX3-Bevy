@@ -322,7 +322,7 @@ impl Spray {
             .iter()
             .enumerate()
             .map(|(k, rec)| {
-                let mut ring = DynamicEmitter::coloured(rec.params, seed.wrapping_mul(0x9E37_79B9).wrapping_add(k as u32 * 0x6F4A_7C15));
+                let mut ring = DynamicEmitter::coloured(rec.params, seed.wrapping_mul(0x9E37_79B9).wrapping_add((k as u32).wrapping_mul(0x6F4A_7C15)));
                 // A flipbook starts on a random frame (`dynemitter_setup`).
                 if rec.params.frames >= 2.0 {
                     ring.flip = (rec.params.frames as i32) as f32 * f32::from_bits(0x3F80_0000 | (ring.seed & 0x7F_FFFF)).fract();

@@ -43,9 +43,14 @@ impl Plugin for SnowPlugin {
             .add_systems(ExtractSchedule, extract)
             .add_systems(RenderStartup, init_pipeline)
             .add_systems(Render, prepare_pipelines.in_set(RenderSystems::Prepare))
-            .add_systems(Core3d, snow_pass.in_set(Core3dSystems::PostProcess).after(FogPass).before(GlowPass));
+            .add_systems(Core3d, snow_pass.in_set(Core3dSystems::PostProcess).in_set(SnowPass).after(FogPass).before(GlowPass));
     }
 }
+
+/// The falling snow's pass in the render schedule (the spray, on the same
+/// layer, comes before it).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SnowPass;
 
 /// The camera's weather query (effects record 6's `+0x20`), the boxes, the
 /// effects' generator their gusts draw from (a copy of the game's

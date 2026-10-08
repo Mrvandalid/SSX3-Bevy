@@ -65,7 +65,9 @@ pub(crate) struct Trails {
     /// Each racer's ground colours (the riders' light sets read the second,
     /// `crate::rider_light`).
     pub(crate) colours: Vec<GroundColour>,
-    rand: FxRand,
+    /// The effects' generator (gp+0xA24), which the spray draws from too
+    /// (`crate::spray`).
+    pub(crate) rand: FxRand,
     snap: bool,
 }
 

@@ -1,0 +1,393 @@
+//! The boards' snow spray (`docs/code/effects.md`, *Snow spray*;
+//! [`ssx3_fx::spray`]): each racer's ten rings stepped every tick after the
+//! trails (phase 11), from the racer's state, its posed bones (as last
+//! drawn) and its ground colour; drawn the way `dynemitter_draw_coloured`
+//! hands them to the GS on the game's layer 7 (after the depth fog, with the
+//! falling snow): sprites facing the screen, at most 128 of the 512 × 512
+//! frame's pixels from their centre (routine 320), MODULATEd by the
+//! particle's colour, blended (Cs − Cd) × As + Cd, depth-tested GREATER
+//! without writing it.
+
+use bevy::asset::{RenderAssetUsages, embedded_asset, load_embedded_asset};
+use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
+use bevy::mesh::VertexBufferLayout;
+use bevy::prelude::*;
+use bevy::render::render_asset::RenderAssets;
+use bevy::render::render_resource::binding_types::{sampler, texture_2d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer_sized};
+use bevy::render::render_resource::{
+    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent, BlendFactor, BlendOperation, BlendState, BufferInitDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites,
+    Extent3d, FragmentState, MultisampleState, PipelineCache, PrimitiveState, RenderPassDescriptor, RenderPipelineDescriptor, SamplerBindingType, ShaderStages, SpecializedRenderPipeline, SpecializedRenderPipelines,
+    TextureDimension, TextureFormat, TextureSampleType, TextureUsages, VertexAttribute, VertexFormat, VertexState, VertexStepMode,
+};
+use bevy::render::renderer::{RenderContext, ViewQuery};
+use bevy::render::texture::GpuImage;
+use bevy::render::view::{ExtractedView, Msaa, ViewDepthTexture, ViewTarget};
+use bevy::render::{Extract, ExtractSchedule, GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::shader::{Shader, ShaderDefVal};
+use ssx3_fx::snow::WeatherQuery;
+use ssx3_fx::spray::{BODY_BONES, Bone, Input, Mode, Spray};
+
+use crate::fog::{FogPass, Painters};
+use crate::glow::GlowPass;
+use crate::ride::RacerIndex;
+use crate::rider::{BoardPose, Rider};
+
+pub struct SprayPlugin;
+
+impl Plugin for SprayPlugin {
+    fn build(&self, app: &mut App) {
+        embedded_asset!(app, "spray.wgsl");
+        app.init_resource::<Sprays>()
+            .add_systems(Startup, load_art)
+            .add_systems(FixedPostUpdate, step.after(crate::trail::step_trails))
+            .add_systems(PostUpdate, (depth_usages, lay_out.after(bevy::transform::TransformSystems::Propagate)));
+        let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
+        render_app
+            .init_resource::<ExtractedSpray>()
+            .init_gpu_resource::<SpecializedRenderPipelines<SprayPipeline>>()
+            .add_systems(ExtractSchedule, extract)
+            .add_systems(RenderStartup, init_pipeline)
+            .add_systems(Render, prepare_pipelines.in_set(RenderSystems::Prepare))
+            .add_systems(Core3d, spray_pass.in_set(Core3dSystems::PostProcess).after(FogPass).before(crate::snow::SnowPass).before(GlowPass));
+    }
+}
+
+/// Each racer's spray and its view record's weather query (`fx_view_step`
+/// asks it at the rider), and this frame's sprites.
+#[derive(Resource, Default)]
+struct Sprays {
+    riders: Vec<(Spray, WeatherQuery)>,
+    sprites: Vec<Sprite>,
+}
+
+/// A sprite to draw: its centre (Bevy metres), half its side (metres), its
+/// GS colour and its texture (`particle.ssh`'s index).
+#[derive(Clone, Copy)]
+struct Sprite {
+    centre: Vec3,
+    half: f32,
+    rgba: [u8; 4],
+    texture: u32,
+}
+
+/// The rings' textures (`data/textures/particle.ssh`: `spry`, `impt`,
+/// `tmb1`–`tmb8`, `brth`), with the GS's values, by index.
+#[derive(Resource)]
+struct SprayArt(Vec<(u32, Handle<Image>)>);
+
+fn load_art(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Assets<Image>>) {
+    if args.plain || args.anim.is_some() {
+        return;
+    }
+    let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
+    let Ok(data) = std::fs::read(extracted.join("DATA/TEXTURES/PARTICLE.SSH")) else { return };
+    let decoded = ssx3_formats::ssh::decode_raw(&data).unwrap_or_default();
+    let mut art = Vec::new();
+    for index in [5u32, 6, 14, 15, 16, 17, 18, 19, 20, 21, 25] {
+        let name = ssx3_script::particle::TEXTURES[index as usize];
+        let Some(img) = decoded.iter().find(|i| i.short_name == name) else { continue };
+        let image = Image::new(Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }, TextureDimension::D2, img.rgba.clone(), TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD);
+        art.push((index, images.add(image)));
+    }
+    commands.insert_resource(SprayArt(art));
+}
+
+/// A Bevy vector in game axes (x, y, z) = Bevy (x, −z, y).
+fn game(v: Vec3) -> Vec3 {
+    Vec3::new(v.x, -v.z, v.y)
+}
+
+/// A bone's matrix in the game's axes as the game keeps it: its axes in cm
+/// (the model's scale in them) and its place.
+fn bone(m: &GlobalTransform, rotation: Quat, place: Vec3) -> Bone {
+    let a = m.affine();
+    let axis = |v: Vec3| game(a.transform_vector3(rotation * v)) * 100.0;
+    [axis(Vec3::X), axis(Vec3::Y), axis(Vec3::Z), game(a.transform_point3(place)) * 100.0]
+}
+
+/// A rider's bones as the step reads them: `board_childg`, the head, the
+/// hips' place and the body bones' places.
+type Posed = (Bone, Bone, Vec3, [Vec3; 30]);
+
+/// The bones the spray reads of each rider, found by name once.
+#[derive(Clone)]
+struct Joints {
+    head: Option<Entity>,
+    hips: Option<Entity>,
+    body: [Option<Entity>; 30],
+}
+
+/// The riders' tick phase 11's spray step (`fx_spray_step`), after the
+/// trails, which share the effects' generator.
+#[allow(clippy::too_many_arguments)]
+fn step(
+    ride: Option<Res<crate::ride::Ride>>,
+    mut trails: ResMut<crate::trail::Trails>,
+    painters: Option<Res<Painters>>,
+    mut sprays: ResMut<Sprays>,
+    art: Option<Res<SprayArt>>,
+    riders: Query<(Entity, &Rider, &RacerIndex, &BoardPose, &GlobalTransform)>,
+    joints: Query<(&Name, &GlobalTransform)>,
+    mut found: Local<std::collections::HashMap<Entity, Joints>>,
+) {
+    let (Some(ride), Some(_)) = (ride, art) else { return };
+    let racers = &ride.race.racers;
+    if sprays.riders.len() != racers.len() {
+        // A player's rider (`C+0x870` ≥ 0): your racer.
+        sprays.riders = (0..racers.len()).map(|k| (Spray::new(k == 0, 0x5EED_0000 + k as u32), WeatherQuery::default())).collect();
+    }
+    // Each racer's bones as last drawn.
+    let mut posed: Vec<Option<Posed>> = vec![None; racers.len()];
+    for (entity, rider, index, board, model) in &riders {
+        let j = found.entry(entity).or_insert_with(|| {
+            let named = |name: &str| rider.joints.iter().copied().find(|&e| joints.get(e).is_ok_and(|(n, _)| n.as_str().eq_ignore_ascii_case(name)));
+            Joints { head: named("head"), hips: named("hips"), body: BODY_BONES.map(named) }
+        });
+        let (p, q) = board.child_model();
+        let board_bone = bone(model, q, p);
+        let at = |e: Option<Entity>| e.and_then(|e| joints.get(e).ok()).map(|(_, g)| g);
+        let Some(head) = at(j.head).map(|g| bone(g, Quat::IDENTITY, Vec3::ZERO)) else { continue };
+        let hips = at(j.hips).map_or(board_bone[3], |g| game(g.translation()) * 100.0);
+        let body = j.body.map(|e| at(e).map_or(hips, |g| game(g.translation()) * 100.0));
+        if let Some(slot) = posed.get_mut(index.0) {
+            *slot = Some((board_bone, head, hips, body));
+        }
+    }
+    let crate::trail::Trails { colours, rand, .. } = &mut *trails;
+    for (k, racer) in racers.iter().enumerate() {
+        let Some((board_bone, head, hips, body)) = posed[k] else { continue };
+        let b = &racer.board;
+        let (spray, weather) = &mut sprays.riders[k];
+        // A clean touchdown asks for a puff of its speed at the contact
+        // (`rider_land_tricks` → `0x111AA0`); the speed before this step
+        // stands for the touchdown's.
+        if ride.last.steps.iter().any(|(j, e)| *j == k && e.landed.is_some()) && b.crash.is_none() {
+            let speed = ride.prev.get(k).map_or(b.vel.length(), |p| p.vel.length());
+            spray.request_puff(speed, b.ground_point, b.normal, b.surface, false);
+        }
+        // The view record's weather at the rider (`fx_view_step`).
+        let temperature = weather.at(painters.as_ref().and_then(|p| p.0.get(&b.location)), b.pos.x, b.pos.y)[5];
+        // `rider_lod`: the depth in the view × tan(fov) × 0.01.
+        let lod = ride.camera.as_ref().map_or(0, |c| {
+            let depth = (b.pos - c.view).dot((c.look - c.view).normalize_or_zero()) * c.fov.tan() * 0.01;
+            if depth < 6.0 {
+                0
+            } else if depth < 10.0 {
+                1
+            } else {
+                2
+            }
+        });
+        use ssx3_ride::camera::Mode as M;
+        let mode = match b.physics_mode() {
+            M::Ground => Mode::Ground,
+            M::Air => Mode::Air,
+            M::Tumble => Mode::Tumble,
+            M::Frozen => Mode::Frozen,
+            M::Rail => Mode::Rail,
+            M::Arc => Mode::Arc,
+        };
+        let press = racer.tricks.press.filter(|_| b.press != 0);
+        let input = Input {
+            velocity: b.vel,
+            lean: b.lean.value,
+            brake: b.brake.value,
+            hold: racer.tricks.press.map_or(0.0, |p| p.hold.value),
+            stance: b.stance(),
+            press: press.map(|p| p.anim),
+            mode,
+            resetting: b.reset.is_some(),
+            normal: b.normal,
+            side: b.ground_side,
+            surface: b.surface,
+            board: board_bone,
+            head,
+            hips,
+            body,
+            ground: colours.get(k).map_or(ssx3_fx::ground::OFF_TERRAIN, |c| c.0),
+            getting_up: b.crash.as_ref().is_some_and(|c| (0x185..=0x198).contains(&c.anim)),
+            temperature,
+            lod,
+        };
+        spray.step(&input, rand);
+    }
+}
+
+/// This frame's sprites from every ring that runs.
+fn lay_out(mut sprays: ResMut<Sprays>) {
+    let Sprays { riders, sprites } = &mut *sprays;
+    sprites.clear();
+    for (spray, _) in riders.iter() {
+        for (texture, particles) in spray.particles() {
+            sprites.extend(particles.into_iter().map(|p| Sprite {
+                centre: crate::world::to_bevy(p.pos.to_array()),
+                half: p.size / 100.0,
+                // The VU's colour × 128 as integers.
+                rgba: (p.colour * 128.0).to_array().map(|c| c.clamp(0.0, 255.0) as u8),
+                texture,
+            }));
+        }
+    }
+}
+
+/// The pass reads the scene's depth for its test.
+fn depth_usages(mut cameras: Query<&mut Camera3d>, art: Option<Res<SprayArt>>) {
+    if art.is_none() {
+        return;
+    }
+    for mut camera in &mut cameras {
+        if camera.depth_texture_usages.0 & TextureUsages::TEXTURE_BINDING.bits() == 0 {
+            camera.depth_texture_usages.0 |= TextureUsages::TEXTURE_BINDING.bits();
+        }
+    }
+}
+
+/// A sprite corner: the centre, the corner (±1, ±1), its (u, v), its colour
+/// (R, G, B, A as the GS's bytes) and half its side.
+type SprayVertex = [f32; 12];
+
+/// This frame's sprites as triangles, a run per texture.
+#[derive(Resource, Default)]
+struct ExtractedSpray {
+    vertices: Vec<SprayVertex>,
+    runs: Vec<(AssetId<Image>, std::ops::Range<u32>)>,
+}
+
+fn extract(sprays: Extract<Res<Sprays>>, art: Extract<Option<Res<SprayArt>>>, mut out: ResMut<ExtractedSpray>) {
+    out.vertices.clear();
+    out.runs.clear();
+    let Some(art) = art.as_ref() else { return };
+    for (texture, image) in &art.0 {
+        let start = out.vertices.len() as u32;
+        for s in sprays.sprites.iter().filter(|s| s.texture == *texture) {
+            let p = s.centre;
+            let [r, g, b, a] = s.rgba.map(f32::from);
+            // (0, 0) of the texture at the corner left and up.
+            let v = |cx: f32, cy: f32, u: f32, w: f32| [p.x, p.y, p.z, cx, cy, u, w, r, g, b, a, s.half];
+            let (a0, a1, b0, b1) = (v(-1.0, 1.0, 0.0, 0.0), v(1.0, 1.0, 1.0, 0.0), v(-1.0, -1.0, 0.0, 1.0), v(1.0, -1.0, 1.0, 1.0));
+            out.vertices.extend_from_slice(&[a0, a1, b0, a1, b1, b0]);
+        }
+        let end = out.vertices.len() as u32;
+        if end > start {
+            out.runs.push((image.id(), start..end));
+        }
+    }
+}
+
+fn bytes(floats: &[f32]) -> Vec<u8> {
+    floats.iter().flat_map(|f| f.to_le_bytes()).collect()
+}
+
+#[derive(Resource)]
+struct SprayPipeline {
+    view_layout: BindGroupLayoutDescriptor,
+    texture_layout: BindGroupLayoutDescriptor,
+    texture_layout_msaa: BindGroupLayoutDescriptor,
+    shader: Handle<Shader>,
+}
+
+fn init_pipeline(mut commands: Commands, asset_server: Res<AssetServer>) {
+    let textures = |depth| BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (texture_2d(TextureSampleType::Float { filterable: true }), sampler(SamplerBindingType::Filtering), depth));
+    commands.insert_resource(SprayPipeline {
+        view_layout: BindGroupLayoutDescriptor::new("spray_view_layout", &BindGroupLayoutEntries::single(ShaderStages::VERTEX, uniform_buffer_sized(false, Some(std::num::NonZeroU64::new(80).unwrap())))),
+        texture_layout: BindGroupLayoutDescriptor::new("spray_texture_layout", &textures(texture_depth_2d())),
+        texture_layout_msaa: BindGroupLayoutDescriptor::new("spray_texture_layout_msaa", &textures(texture_depth_2d_multisampled())),
+        shader: load_embedded_asset!(asset_server.as_ref(), "spray.wgsl"),
+    });
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct SprayKey {
+    format: TextureFormat,
+    /// The depth texture's samples (the pass draws into the resolved frame).
+    samples: u32,
+}
+
+impl SpecializedRenderPipeline for SprayPipeline {
+    type Key = SprayKey;
+
+    fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
+        // (Cs − Cd) × As + Cd; the frame's alpha kept.
+        let blend = BlendState {
+            color: BlendComponent { src_factor: BlendFactor::SrcAlpha, dst_factor: BlendFactor::OneMinusSrcAlpha, operation: BlendOperation::Add },
+            alpha: BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
+        };
+        let (texture_layout, shader_defs): (_, Vec<ShaderDefVal>) =
+            if key.samples > 1 { (self.texture_layout_msaa.clone(), vec!["MULTISAMPLED".into()]) } else { (self.texture_layout.clone(), Vec::new()) };
+        RenderPipelineDescriptor {
+            label: Some("spray_pipeline".into()),
+            layout: vec![self.view_layout.clone(), texture_layout],
+            vertex: VertexState {
+                shader: self.shader.clone(),
+                entry_point: Some("vertex".into()),
+                buffers: vec![VertexBufferLayout {
+                    array_stride: std::mem::size_of::<SprayVertex>() as u64,
+                    step_mode: VertexStepMode::Vertex,
+                    attributes: vec![
+                        VertexAttribute { format: VertexFormat::Float32x3, offset: 0, shader_location: 0 },
+                        VertexAttribute { format: VertexFormat::Float32x2, offset: 12, shader_location: 1 },
+                        VertexAttribute { format: VertexFormat::Float32x2, offset: 20, shader_location: 2 },
+                        VertexAttribute { format: VertexFormat::Float32x4, offset: 28, shader_location: 3 },
+                        VertexAttribute { format: VertexFormat::Float32, offset: 44, shader_location: 4 },
+                    ],
+                }],
+                shader_defs: shader_defs.clone(),
+            },
+            fragment: Some(FragmentState {
+                shader: self.shader.clone(),
+                entry_point: Some("fragment".into()),
+                shader_defs,
+                targets: vec![Some(ColorTargetState { format: key.format, blend: Some(blend), write_mask: ColorWrites::ALL })],
+            }),
+            primitive: PrimitiveState { cull_mode: None, ..default() },
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            ..default()
+        }
+    }
+}
+
+#[derive(Component)]
+struct SprayPipelineId(CachedRenderPipelineId);
+
+fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>, mut pipelines: ResMut<SpecializedRenderPipelines<SprayPipeline>>, pipeline: Res<SprayPipeline>, views: Query<(Entity, &ExtractedView, &Msaa), With<Camera3d>>) {
+    for (entity, view, msaa) in &views {
+        let id = pipelines.specialize(&pipeline_cache, &pipeline, SprayKey { format: view.target_format, samples: msaa.samples() });
+        commands.entity(entity).insert(SprayPipelineId(id));
+    }
+}
+
+/// What the pass reads of a view.
+type SprayView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static SprayPipelineId, &'static Msaa);
+
+fn spray_pass(view: ViewQuery<SprayView>, spray: Res<ExtractedSpray>, spray_pipeline: Res<SprayPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, mut ctx: RenderContext) {
+    if spray.vertices.is_empty() {
+        return;
+    }
+    let (extracted, target, depth, id, msaa) = view.into_inner();
+    let Some(pipeline) = pipeline_cache.get_render_pipeline(id.0) else { return };
+    let clip_from_world = extracted.clip_from_world.unwrap_or_else(|| extracted.clip_from_view * extracted.world_from_view.to_matrix().inverse());
+    // The view's matrix, its projection's x and y scales, and the sprites'
+    // bound: 128 of the 512-pixel frame's pixels each way (NDC).
+    let p = extracted.clip_from_view;
+    let mut uniform = clip_from_world.to_cols_array().to_vec();
+    uniform.extend_from_slice(&[p.x_axis.x, p.y_axis.y, 128.0 / 256.0, 0.0]);
+    let device = ctx.render_device().clone();
+    let view_buffer = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("spray_view"), contents: &bytes(&uniform), usage: BufferUsages::UNIFORM });
+    let vertices = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("spray_vertices"), contents: &bytes(spray.vertices.as_flattened()), usage: BufferUsages::VERTEX });
+    let view_group = device.create_bind_group(Some("spray_view"), &pipeline_cache.get_bind_group_layout(&spray_pipeline.view_layout), &BindGroupEntries::single(view_buffer.as_entire_binding()));
+    let layout = pipeline_cache.get_bind_group_layout(if msaa.samples() > 1 { &spray_pipeline.texture_layout_msaa } else { &spray_pipeline.texture_layout });
+    let groups: Vec<_> = spray
+        .runs
+        .iter()
+        .filter_map(|(image, range)| images.get(*image).map(|t| (device.create_bind_group(Some("spray_texture"), &layout, &BindGroupEntries::sequential((&t.texture_view, &t.sampler, depth.view()))), range.clone())))
+        .collect();
+    let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor { label: Some("spray"), color_attachments: &[Some(target.get_unsampled_color_attachment())], ..default() });
+    pass.set_vertex_buffer(0, vertices.slice(..));
+    pass.set_bind_group(0, &view_group, &[]);
+    pass.set_render_pipeline(pipeline);
+    for (group, range) in &groups {
+        pass.set_bind_group(1, group, &[]);
+        pass.draw(range.clone(), 0..1);
+    }
+}
