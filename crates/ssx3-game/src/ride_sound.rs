@@ -111,6 +111,12 @@ pub struct RideSounds {
     tenth: i32,
     meter_pitch: i32,
     half: u32,
+    /// The trick loop while message 10 shows (`+0x5FDC`); the points so
+    /// far mod 100 last heard and the last wrap's voice (`+0x5FA8`,
+    /// `+0x5FAC`).
+    trick_loop: Option<Voice>,
+    wrap: u32,
+    wrap_voice: Option<Voice>,
     /// Your last recover tap's meter (the sound object's `+0x6080`).
     recover_last: f32,
     /// Your grab anim's kind last tick.
@@ -159,6 +165,9 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
         }
         rs.delayed.clear();
         (rs.level_msg, rs.coil, rs.tenth, rs.meter_pitch, rs.half) = (None, None, 0, 0x1000, 0);
+        if let Some(v) = rs.trick_loop.take() {
+            v.stop();
+        }
         rs.riders = racers.iter().enumerate().map(|(k, r)| RiderSounds { logic: BoardSounds::start(&r.board, k == 0), loops: Vec::new(), impact: 0.0, tumble: None }).collect();
     }
     // The countdown: a beep as it begins and at each whole second left,
@@ -257,6 +266,27 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
             flat(&mut audio, sound::level_tick(), gain(cat::ARCADE));
         }
         rs.half = half;
+        // `trick_hud_tick`: message 10 shown while an Uber is under way or
+        // the sequence has ended some, with room in the level (the feed's
+        // letters), the trick loop with it; the points so far past another
+        // hundred (`sound_counter_wrap`).
+        let (ubers, uber) = you.tricks.hud_ubers();
+        let letters = (uber || ubers > 0) && you.tricks.level < 10;
+        if letters && rs.trick_loop.is_none() {
+            rs.trick_loop = flat(&mut audio, sound::trick_loop(), gain(cat::ARCADE));
+        } else if !letters && let Some(v) = rs.trick_loop.take() {
+            v.stop();
+        }
+        let points = you.tricks.hud_points().0;
+        if points > 0 {
+            if points % 100 < rs.wrap {
+                if let Some(v) = rs.wrap_voice.take() {
+                    v.stop();
+                }
+                rs.wrap_voice = flat(&mut audio, sound::counter_wrap(), gain(cat::ARCADE));
+            }
+            rs.wrap = points % 100;
+        }
     }
     rs.delayed.retain_mut(|(t, s, pitch)| {
         *t -= sim::DT;

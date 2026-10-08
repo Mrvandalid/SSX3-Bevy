@@ -455,6 +455,23 @@ pub fn level_lost() -> OneShot {
     OneShot { bank: bank::MAIN, slot: 105, volume: 127, falloff: 0.0, cutoff: 0.0 }
 }
 
+/// The trick loop (`sound_trick_loop_start` `0x29AE08`, yours): MAIN 102
+/// at 127, mix 9, no position, started as `trick_hud_tick` shows message
+/// 10 (the letters the Ubers under way would light) and stopped as it
+/// takes it off (`sound_trick_loop_stop` `0x29B0E8`), and at the race's
+/// sound resets.
+pub fn trick_loop() -> OneShot {
+    OneShot { bank: bank::MAIN, slot: 102, volume: 127, falloff: 0.0, cutoff: 0.0 }
+}
+
+/// The points so far past another hundred (`sound_counter_wrap`
+/// `0x29A500`, from `trick_hud_tick` while there are points; yours): their
+/// value mod 100 below the last heard (`+0x5FA8`) plays MAIN 77 at 127,
+/// mix 9, no position, the last such voice (`+0x5FAC`) stopped first.
+pub fn counter_wrap() -> OneShot {
+    OneShot { bank: bank::MAIN, slot: 77, volume: 127, falloff: 0.0, cutoff: 0.0 }
+}
+
 /// A scored jump that landed Ubers (`sound_trick_sequence_end`
 /// `0x29B158`): MAIN 103 at 127, mix 9, no position, yours alone.
 pub fn ubers_landed() -> OneShot {
