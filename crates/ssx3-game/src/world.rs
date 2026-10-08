@@ -290,23 +290,40 @@ fn spawn_terrain(
     textures: &mut TextureCache,
 ) -> usize {
     use crate::gs::{TerrainMaterial, TerrainParams};
-    let mut groups: std::collections::BTreeMap<(i16, i16, u32), Vec<&world::patch::Patch>> = Default::default();
+    // Grouped by texture, lightmap, the clamp and environment flags and the
+    // environment pass's texture (the patch's `+0x1A4`; -1 without the pass).
+    let mut groups: std::collections::BTreeMap<(i16, i16, u32, i16), Vec<&world::patch::Patch>> = Default::default();
     for (_, p) in &w.patches {
-        groups.entry(TerrainLooks::key(p)).or_default().push(p);
+        let env = if TerrainParams::has_env(p.header[3]) { p.tail[0] } else { -1 };
+        groups.entry((p.texture, p.lightmap, p.header[3] >> 16 & 0x78, env)).or_default().push(p);
     }
     let mut vertices = 0;
     let mut looks = TerrainLooks { groups: Default::default(), subdiv };
-    for ((texture_id, lightmap_id, clamp), patches) in groups {
+    for ((texture_id, lightmap_id, flags, env), patches) in groups {
         let (Some(texture), Some(lightmap)) = (textures.image(texture_id, w, images), textures.lightmap(lightmap_id, w, images)) else { continue };
-        let params = TerrainParams::from_header(patches[0].header[3]);
-        looks.groups.insert((texture_id, lightmap_id, clamp), (texture.clone(), lightmap.clone(), params));
-        let material = materials.add(TerrainMaterial { params, texture, lightmap });
+        let mut params = TerrainParams::from_header(patches[0].header[3]);
+        // The shadows' draw groups go by texture, lightmap and clamp alone.
+        looks.groups.insert((texture_id, lightmap_id, flags & 0x18), (texture.clone(), lightmap.clone(), TerrainParams { env: UVec4::ZERO, ..params }));
+        // A negative `+0x1A4` takes the renderer's default, `gfx+0x10A8`:
+        // effect texture 46 (`spec`, set by `vfx_man_base_init`); no patch on
+        // the disc asks for it, so it isn't loaded here.
+        let env = if params.env.x != 0 { textures.image(env, w, images) } else { None };
+        if env.is_none() {
+            params.env = UVec4::ZERO;
+        }
+        let with_normals = env.is_some();
+        let material = materials.add(TerrainMaterial { params, texture, lightmap, env });
         for m in mesh::tessellate(patches.iter().copied(), subdiv) {
             vertices += m.positions.len();
             let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
             mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, m.positions.iter().map(|&p| to_bevy(p).to_array()).collect::<Vec<_>>());
             mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, m.uvs);
             mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, m.lightmap_uvs);
+            if with_normals {
+                // The environment pass's input, ∂P/∂u × ∂P/∂v normalised as
+                // the game's cache builds it (`0x374058`), in Bevy's axes.
+                mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, m.normals.iter().map(|n| [n[0], n[2], -n[1]]).collect::<Vec<_>>());
+            }
             mesh.insert_indices(Indices::U32(m.indices));
             commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(material.clone())));
         }

@@ -368,7 +368,7 @@ Each world instance the renderer draws gets a light set (`rtl_instance_lights`, 
 | `0x2EA3E0` | `cutscene_trans_start_out` | read | Start back, keeping progress. |
 | `0x2EA4A8`, `0x2EA548`, `0x2EA588`, `0x2EA5E0` | — | skim | Start in; stop; restart; pause. |
 | `0x2F0238`, `0x2F0270` | `vfx_man_new`, `vfx_man_construct` | read | The manager and its seventeen toggles. |
-| `0x2EFCC0` | `vfx_man_base_init` | read | Base; effect textures for the renderer. |
+| `0x2EFCC0` | `vfx_man_base_init` | read | Base; effect textures for the renderer: `gfx+0x24` = 46 (`spec`, the environment map: [render.md](render.md), *The environment pass*), `+0x44` = 49 (`pspc`), `+0x84` = 47 (`rim_`), `+0x64` = 68 (`gltr`). |
 | `0x2F07C0`, `0x2F09F8` | `vfx_man_tick`, `vfx_man_draw` | read | Toggles; the view settings. |
 | `0x2F0548` | — | skim | Destructor. |
 | `0x2F00B8`, `0x2F00F0` | `aivfx_man_new`, `aivfx_man_construct` | read | `AIVisualEffectsMan` and its `Avalanche` object. |

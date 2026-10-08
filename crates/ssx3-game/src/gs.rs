@@ -90,6 +90,15 @@ pub fn raw_image(t: Texture) -> Image {
 /// COLCLAMP 1 (the frame's draw environment, `0x382630`): per channel
 /// `clamp((T − L.rgb) × L.a >> 7, 0, 255)`. No alpha test: every patch is
 /// solid, whatever its texture's alpha.
+///
+/// A patch with flag 0x20 or 0x40 takes a third pass right after its own,
+/// the environment pass (`bezier_draw_env_pass` `0x38CCB8`): `env`,
+/// clamped both ways, at coordinates the kind-1 program's routine 377 makes
+/// from the vertex normals (the shader, from the camera's position, as
+/// `bezier_man_flush` builds the matrix), added with ALPHA_2 mode 17,
+/// `Cs × Ad >> 7 + Cd` (flag 0x40; Ad the lightmap's alpha, which the pass
+/// before left in the frame), or mode 2, `Cs + Cd`. Its meshes carry the
+/// normals (Bevy's axes).
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 pub struct TerrainMaterial {
     #[uniform(0)]
@@ -102,6 +111,10 @@ pub struct TerrainMaterial {
     #[texture(3)]
     #[sampler(4)]
     pub lightmap: Handle<Image>,
+    /// The environment pass's texture (`+0x1A4`), none without the pass.
+    #[texture(5)]
+    #[sampler(6)]
+    pub env: Option<Handle<Image>>,
 }
 
 #[derive(ShaderType, Clone, Copy, Debug, Default)]
@@ -109,14 +122,23 @@ pub struct TerrainParams {
     /// 1 where the first context's texture is clamped (x: S, y: T), from the
     /// patch's flags 0x08 and 0x10 (header word 3's high half; CLAMP_1).
     pub clamp: UVec4,
+    /// x: 1 when the patch takes the environment pass (flags 0x20, 0x40);
+    /// y: 1 when it blends by the destination alpha (flag 0x40, mode 17).
+    pub env: UVec4,
 }
 
 impl TerrainParams {
     /// From the patch's header word 3: its high half holds material flags,
-    /// 0x08 clamping S and 0x10 clamping T (`docs/code/render.md`).
+    /// 0x08 clamping S and 0x10 clamping T, 0x20 and 0x40 asking for the
+    /// environment pass (`docs/code/render.md`).
     pub fn from_header(word3: u32) -> Self {
         let flags = word3 >> 16;
-        TerrainParams { clamp: UVec4::new(flags >> 3 & 1, flags >> 4 & 1, 0, 0) }
+        TerrainParams { clamp: UVec4::new(flags >> 3 & 1, flags >> 4 & 1, 0, 0), env: UVec4::new(u32::from(flags & 0x60 != 0), flags >> 6 & 1, 0, 0) }
+    }
+
+    /// Whether the patch with this header word 3 takes the environment pass.
+    pub fn has_env(word3: u32) -> bool {
+        word3 >> 16 & 0x60 != 0
     }
 }
 
