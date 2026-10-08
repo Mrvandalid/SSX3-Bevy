@@ -186,10 +186,10 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
         // reset to the course begun (`sound_reset_to_path` ends one too):
         // the count back to none stops the loop.
         let reset = before.reset.is_none() && you.board.reset.is_some();
-        if (before.boost > 0.0 && you.board.boost == 0.0) || reset {
-            if let Some(v) = rs.boost_loop.take() {
-                v.stop();
-            }
+        if ((before.boost > 0.0 && you.board.boost == 0.0) || reset)
+            && let Some(v) = rs.boost_loop.take()
+        {
+            v.stop();
         }
         // The world's boost pads (native 27's speed and trick boosts).
         if you.board.speed_boost > before.speed_boost {
