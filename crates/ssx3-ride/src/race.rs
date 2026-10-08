@@ -53,19 +53,20 @@ fn body_layer_category(b: &Board, t: &Tricks) -> u8 {
 
 /// Where a reset puts a rider at `pos` (`rider_path_update`, `0x112D58`,
 /// in state 9): of the six open paths nearest ([`ai::paths_near_open`]),
-/// those it is on the ground for or short of their last 2 m, the one with
+/// any for a player (`human`: `Rider+0x874`, the movement object's
+/// `+0x44`), else those it is short of their last 2 m on, the one with
 /// the least sum of squared distances from the rider to its nearest point
 /// and to its place point 796 cm on (`path_place_point`) becomes its path
 /// (`current`, its path now, kept when it wins or none does); projected onto
 /// that afresh, the place point there and the direction of the path's
 /// segment at the distance placed (`0x26A5E0`). Returns the path and that
 /// distance, the point and the direction.
-fn reset_point(course: &Course, pos: Vec3, grounded: bool, current: usize) -> ((usize, f32), Vec3, Vec3) {
+fn reset_point(course: &Course, pos: Vec3, human: bool, current: usize) -> ((usize, f32), Vec3, Vec3) {
     let mut best = (1e37f32, current.min(course.ai.len().saturating_sub(1)));
     for i in ai::paths_near_open(&course.ai, pos, 6) {
         let p = &course.ai[i];
         let (s, at, _) = p.line.project_flat(pos, &mut None);
-        if grounded || s <= p.line.length() - 200.0 {
+        if human || s <= p.line.length() - 200.0 {
             let aim = p.place_point(&mut (s + 796.0));
             let score = pos.distance_squared(at) + pos.distance_squared(aim);
             if score < best.0 {
@@ -686,7 +687,7 @@ impl Race {
                     (Control::Player, Some(t)) => t.path,
                     (Control::Player, None) => 0,
                 };
-                let (on, point, dir) = reset_point(&self.course, r.board.pos, r.board.grounded, current);
+                let (on, point, dir) = reset_point(&self.course, r.board.pos, r.board.human, current);
                 r.board.place_on_path(world, point, dir);
                 r.progress = self.course.line.project(point, r.progress, 20_000.0);
                 r.tricks.reset_to_path(kind);

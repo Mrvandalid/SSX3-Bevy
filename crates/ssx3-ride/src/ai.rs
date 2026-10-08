@@ -493,13 +493,11 @@ impl Brain {
     }
 
     /// Put back on the course on `path` at distance `s` (the reset's,
-    /// `rider_path_update`: `race::reset_point`), its cache cleared: no
-    /// plan, grab or rival; its skills and counts kept.
+    /// `rider_path_update`: `race::reset_point`), its cache cleared. The
+    /// rest of the controller is kept as it was: nothing in the game clears
+    /// it at a reset (`ai_reset`, `0x108E88`, runs only as the machine is
+    /// made).
     pub fn respawned(&mut self, paths: &[AiPath], board: &Board, (path, s): (usize, f32)) {
-        (self.jump, self.grab, self.rival, self.prepared) = (None, None, None, (0.0, 0.0));
-        (self.tweak, self.uber, self.sloppy, self.first) = (false, false, false, false);
-        self.strategy = Strategy::Cruise;
-        (self.off_count, self.side) = (0, 0);
         if path < paths.len() {
             (self.path, self.placed, self.cache) = (path, true, None);
             self.project(paths, board.pos);
