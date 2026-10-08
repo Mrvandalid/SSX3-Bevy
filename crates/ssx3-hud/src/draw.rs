@@ -48,6 +48,26 @@ pub struct Quad {
     pub layer: i32,
 }
 
+/// A vertex of a [`Prim`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Vertex {
+    pub pos: [f32; 2],
+    /// Fractions of the source image.
+    pub uv: [f32; 2],
+    /// What the texture is multiplied by (red, green, blue, alpha), or the
+    /// colour itself when untextured.
+    pub rgba: [f32; 4],
+}
+
+/// Triangles of any shape (the UI's icons, turned in 3D, and vectors), each
+/// three vertices, at a render layer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Prim {
+    pub source: Source,
+    pub verts: Vec<Vertex>,
+    pub layer: i32,
+}
+
 /// The meter's piece sets (`hud+0x4FC`, three textures each: top, the
 /// stacking middle, bottom), by the names `hud_setup` (`0x1E9B18`) finds.
 const PIECES: [&str; 5] = ["Empty Coil", "Empty Stem BG", "White Coil", "White Stem BG", "White Stem Fill"];
@@ -467,6 +487,10 @@ impl Hud {
     /// `hud_draw` for the first view: the quads to put on screen.
     pub fn draw(&self, a: &Assets, race: &Race, you: &Player, options: Options) -> Vec<Quad> {
         let mut d = Painter::new(a);
+        // Step 3: the hide count up (an overlay open), nothing more.
+        if self.hide > 0 {
+            return d.out;
+        }
         let vf = self.view_flags();
         let v = &self.view;
         let counts = Hud::meter_counts(rec(a, 4));
@@ -875,7 +899,7 @@ mod tests {
         let mut h = Hud::default();
         h.progress.load(Radar { nodes, checkpoints: vec![(0, 0.0), (2, 100_000.0)], length: 100_000.0 });
         let racers = vec![Racer { to_finish: 70_000.0, pos: [30_000.0, 0.0], human: true }, Racer { to_finish: 68_000.0, pos: [32_000.0, 3000.0], human: false }, Racer { to_finish: 50_000.0, pos: [50_000.0, 0.0], human: false }];
-        let race = Race { phase: Phase::Race, to_start: 0, elapsed: 600, riders: 3, over: false, racers };
+        let race = Race { phase: Phase::Race, to_start: 0, elapsed: 600, riders: 3, over: false, paused: false, racers };
         let you = Player::default();
         h.update(&race, &you);
         h.update(&race, &you);
@@ -932,7 +956,7 @@ mod tests {
         let mut h = Hud::default();
         let you = Player { speed: 2000.0, ..Default::default() };
         // 2.5 s to go: the 3, centred under the top at 120, and the clock.
-        let race = Race { phase: Phase::Countdown, to_start: 150, elapsed: 0, riders: 6, over: false, racers: Vec::new() };
+        let race = Race { phase: Phase::Countdown, to_start: 150, elapsed: 0, riders: 6, over: false, paused: false, racers: Vec::new() };
         h.feed.tick(&feed::Rider { meter: 0.5, ..Default::default() });
         h.update(&race, &you);
         let q = h.draw(&a, &race, &you, options);
@@ -942,7 +966,7 @@ mod tests {
         // "00:00:00" and its shadow, the score's "0", "KM/H", "72", and nine letters.
         assert_eq!(glyphs, 16 + 2 + 8 + 4 + 9);
         // Racing in third: the place, its suffix, "/", "6".
-        let race = Race { phase: Phase::Race, to_start: 0, elapsed: 600, riders: 6, over: false, racers: Vec::new() };
+        let race = Race { phase: Phase::Race, to_start: 0, elapsed: 600, riders: 6, over: false, paused: false, racers: Vec::new() };
         let you = Player { place: 2, ..you };
         h.update(&race, &you);
         let q = h.draw(&a, &race, &you, options);
@@ -958,7 +982,7 @@ mod tests {
         use crate::{Phase, Player, Race};
         let Some(a) = assets() else { return };
         let mut h = Hud::default();
-        let race = Race { phase: Phase::Race, to_start: 0, elapsed: 600, riders: 6, over: false, racers: Vec::new() };
+        let race = Race { phase: Phase::Race, to_start: 0, elapsed: 600, riders: 6, over: false, paused: false, racers: Vec::new() };
         let you = Player { place: 0, ..Default::default() };
         let rider = feed::Rider { meter: 1.0, level: 3, level_timer: 10.0, ..Default::default() };
         for _ in 0..120 {
@@ -981,7 +1005,7 @@ mod tests {
         use crate::{Phase, Player, Race};
         let Some(a) = assets() else { return };
         let mut h = Hud::default();
-        let race = Race { phase: Phase::EndRace, to_start: 0, elapsed: 7600, riders: 6, over: true, racers: Vec::new() };
+        let race = Race { phase: Phase::EndRace, to_start: 0, elapsed: 7600, riders: 6, over: true, paused: false, racers: Vec::new() };
         let you = Player { finished: Some(125 * 60 + 30), ..Default::default() };
         h.update(&race, &you);
         let q = h.draw(&a, &race, &you, Options { kmh: true });

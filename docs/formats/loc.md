@@ -10,7 +10,7 @@ Files are `<group><lang>.LOC`: groups `CMN` (common), `CR`, `FE` (front end), `O
 
 ## `LOCT` key table (optional, right after the header)
 
-`LOCT`, u32 header size (16), two u32 unknowns, then `(hash u32, string index u32)` pairs up to `LOCL`. Pairs are sorted by hash. The game finds a string by hashing its identifier and binary-searching this table. The hash function isn't known, so the identifiers themselves aren't recovered.
+`LOCT`, u32 header size (16), two u32 unknowns, then `(hash u32, string index u32)` pairs up to `LOCL`. Pairs are sorted by hash. The game finds a string by hashing its identifier and binary-searching this table. The hash is the UI's `name_hash` ([lui.md](lui.md): `kT_OVRCMNReturn` → "Return" in `OVAMER.LOC`, `kT_BTNOptions` → "Options" in `CMNAMER.LOC`), so an identifier the executable names (`kT_…`) finds its string; `Loc::get` looks one up. In a race the strings object holds the common table and the overlays' (`CMN`, `OV`); the front end's locale (`0x228AC0`, `0x195C18`) loads `FE`, `CR` and `TOS` (the file table `0x440D38`).
 
 ## `LOCL` strings
 

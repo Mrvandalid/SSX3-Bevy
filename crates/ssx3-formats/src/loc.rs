@@ -10,8 +10,17 @@ pub struct Loc {
     /// Every string, in table order.
     pub strings: Vec<String>,
     /// `(hash, string index)` pairs from the `LOCT` table, sorted by hash as stored.
-    /// The game looks strings up by a hash of their identifier; the hash function is not known yet.
+    /// The game looks strings up by their identifier's hash, the UI's
+    /// `name_hash` (`crate::lui::name_hash`: `kT_OVRCMNReturn` is "Return").
     pub hashes: Vec<(u32, u32)>,
+}
+
+impl Loc {
+    /// The string of an identifier's hash, by a binary search of the table.
+    pub fn get(&self, hash: u32) -> Option<&str> {
+        let i = self.hashes.binary_search_by_key(&hash, |&(h, _)| h).ok()?;
+        self.strings.get(self.hashes[i].1 as usize).map(String::as_str)
+    }
 }
 
 pub fn parse(data: &[u8]) -> Result<Loc> {

@@ -451,7 +451,8 @@ fn respawn(ride: &mut Ride) {
     ride.race.reset(0);
 }
 
-fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraChoices>, scripts: Option<ResMut<crate::world::WorldScripts>>, trace: Option<Res<crate::trace_view::TraceView>>, mut lights: Local<bool>) {
+#[allow(clippy::too_many_arguments)]
+fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraChoices>, scripts: Option<ResMut<crate::world::WorldScripts>>, trace: Option<Res<crate::trace_view::TraceView>>, hud: Option<Res<crate::hud::GameHud>>, mut lights: Local<bool>) {
     // A trace view steps its replay instead (`crate::trace_view`).
     if trace.is_some() {
         return;
@@ -482,6 +483,11 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
     ride.prev = ride.race.racers.iter().map(|r| r.board.clone()).collect();
     ride.prev_inputs = ride.race.racers.iter().map(|r| r.anim.inputs).collect();
     ride.prev_turns = ride.race.racers.iter().map(|r| turns(&r.board)).collect();
+    // The pause menu up: the game-state word holds the riders (`crate::hud`).
+    if hud.is_some_and(|h| h.paused()) {
+        ride.last = RaceEvents::default();
+        return;
+    }
     if ride.auto && ride.pilot.is_none() && ride.race.clock >= 0.0 {
         ride.pilot = Some(Brain::new(&ride.race.course.ai, &ride.race.racers[0].board, 0));
     }

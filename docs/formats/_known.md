@@ -18,7 +18,7 @@ Survey done 2026-10-04 against the retail disc. The full file list is [retail-li
 | `BIGF` archive | 31 `.BIG` files, nested inside some | **Ours** ([big.md](big.md)) | All archives are `BIGF`; none are `BIG4`, `C0FB` or "new big" |
 | RefPack | inside BIG members and `0x82` texture blocks | **Ours** ([refpack.md](refpack.md)) | |
 | `SHPS` texture (`.ssh`) | `CHAR/*TXP.BIG`, `UI`, `TEXTURES`, `FONTS` | **Ours** ([ssh.md](ssh.md)) | 10,558 images decode to PNG |
-| `LOCH` strings (`.loc`) | `LOCALE/` | **Ours** ([loc.md](loc.md)) | 20 tables, 4 languages. Hash function of the `LOCT` keys unknown |
+| `LOCH` strings (`.loc`) | `LOCALE/` | **Ours** ([loc.md](loc.md)) | 20 tables, 4 languages; the `LOCT` keys hashed by the UI's `name_hash` |
 | `FNTS` font (`.sfn`) | `FONTS/` | **Ours** ([sfn.md](sfn.md)) | Atlas to PNG, metrics to JSON |
 | `.inf`, `.map` | `CONFIG/` | Plain text | INI-style; readable as-is |
 | World: `.ssb`, `.psm`, `.phm`, `.sdb` | `WORLDS/BAM.BIG` (one world, 107 MB) | Community-documented | SSX-Library `FileHandlers/LevelFiles/SSX3PS2/`: patches, splines, instances, collision, AIP paths, vis curtains, camera triggers. Phase 2 |

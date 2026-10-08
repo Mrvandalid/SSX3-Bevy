@@ -8,19 +8,23 @@
 //! What a race shows is ported for one player (the first view): the
 //! countdown and GO, the clock, the race position, the score, the trick's
 //! name, the meter (its coil, stem and the trick level's letters), the
-//! speedometer, the switch icon, the progress bar and the finish. What
-//! isn't is listed in `docs/deviations.md` (*The HUD*).
+//! speedometer, the switch icon, the progress bar and the finish. The UI
+//! engine's screens ([`ui`]) carry the in-race overlays ([`overlay`]): the
+//! pause menu and its dialogs. What isn't ported is listed in
+//! `docs/deviations.md` (*The HUD*).
 
 pub mod draw;
 pub mod feed;
 pub mod font;
+pub mod overlay;
 pub mod place;
 pub mod progress;
+pub mod ui;
 
 use ssx3_formats::hud_layout::Record;
 use ssx3_formats::lui::Lui;
 
-pub use draw::{FontId, Quad, Source};
+pub use draw::{FontId, Prim, Quad, Source, Vertex};
 pub use feed::Feed;
 pub use font::Metrics;
 
@@ -67,6 +71,9 @@ pub struct Race {
     pub riders: usize,
     /// `race_over` (`0x12A250`): every human player past the line.
     pub over: bool,
+    /// The game paused (the game-state word's bit 0): the update keeps only
+    /// its flags.
+    pub paused: bool,
     /// Each rider racing (the riders' manager's `+0x28`), the view's first.
     pub racers: Vec<progress::Racer>,
 }
@@ -176,11 +183,14 @@ pub struct Hud {
     pub feed: Feed,
     /// The race's progress bar.
     pub progress: progress::Progress,
+    /// `+0x3D8`: the hide count (messages 3 and 4: each open overlay
+    /// raises it); while up, the draw stops before the HUD's elements.
+    pub hide: u32,
 }
 
 impl Default for Hud {
     fn default() -> Self {
-        Hud { flags: 0, big: BIG_NONE, big_progress: 0.0, clock: [0; 4], blink: -1.0, view: View::default(), feed: Feed::default(), progress: progress::Progress::default() }
+        Hud { flags: 0, big: BIG_NONE, big_progress: 0.0, clock: [0; 4], blink: -1.0, view: View::default(), feed: Feed::default(), progress: progress::Progress::default(), hide: 0 }
     }
 }
 
@@ -214,6 +224,16 @@ impl Hud {
                 true
             }
         };
+        if clock_wanted {
+            self.flags |= CLOCK;
+        }
+        if race.over {
+            self.flags &= AFTER_RACE;
+        }
+        // Paused (the game-state word's bit 0): nothing more.
+        if race.paused {
+            return;
+        }
         // The big message runs a second.
         if self.big != BIG_NONE {
             if self.big_progress >= 1.0 {
@@ -225,7 +245,6 @@ impl Hud {
         }
         // The clock: the race's ticks (a race has no time limit).
         if clock_wanted {
-            self.flags |= CLOCK;
             let ticks = race.elapsed;
             if ticks < 1 {
                 self.clock = [0; 4];
@@ -236,9 +255,6 @@ impl Hud {
             }
             // Counting up: no low-time blink.
             self.blink = -1.0;
-        }
-        if race.over {
-            self.flags &= AFTER_RACE;
         }
         self.update_view(you);
         if self.big != BIG_NONE {
@@ -256,7 +272,7 @@ impl Hud {
     /// the end of `hud_update`), a radar loaded and updated since
     /// (`0x20EDE8`'s own test; `hud_draw` calls it offline).
     pub fn progress_drawn(&self) -> bool {
-        self.flags & flags::PERCENT != 0 && !self.progress.fresh && self.progress.radar.is_some()
+        self.hide == 0 && self.flags & flags::PERCENT != 0 && !self.progress.fresh && self.progress.radar.is_some()
     }
 
     /// The view's part of the update.
@@ -344,7 +360,7 @@ mod tests {
     use super::*;
 
     fn race(phase: Phase, elapsed: i32) -> Race {
-        Race { phase, to_start: 0, elapsed, riders: 6, over: false, racers: Vec::new() }
+        Race { phase, to_start: 0, elapsed, riders: 6, over: false, paused: false, racers: Vec::new() }
     }
 
     #[test]

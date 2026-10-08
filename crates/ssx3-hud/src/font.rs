@@ -68,7 +68,12 @@ impl Metrics {
     /// run, by a binary search above it (the default when not there), none
     /// below it.
     pub fn lookup(&self, code: u8) -> Option<&Glyph> {
-        let c = u16::from(code);
+        self.lookup_code(u16::from(code))
+    }
+
+    /// The same for a 16-bit character (the UI's texts, `0x391D40`,
+    /// `0x391980`).
+    pub fn lookup_code(&self, c: u16) -> Option<&Glyph> {
         if c < self.first {
             None
         } else if c > self.last {
@@ -88,11 +93,16 @@ impl Metrics {
     /// drop shadow's offset added on its side. `to_advance` measures each
     /// glyph's right edge at its advance instead of its ink.
     pub fn measure(&self, text: &[u8], scale: [f32; 2], shadow: [f32; 2], to_advance: bool) -> [f32; 4] {
+        self.measure_codes(text.iter().map(|&c| u16::from(c)), scale, shadow, to_advance)
+    }
+
+    /// [`Metrics::measure`] over 16-bit characters (`0x391D40`).
+    pub fn measure_codes(&self, text: impl IntoIterator<Item = u16>, scale: [f32; 2], shadow: [f32; 2], to_advance: bool) -> [f32; 4] {
         let [sx, sy] = scale;
         let mut r = [0.0f32; 4];
         let mut pen = 0.0f32;
-        for &c in text.iter().take_while(|&&c| c != 0) {
-            let Some(g) = self.lookup(c) else { continue };
+        for c in text.into_iter().take_while(|&c| c != 0) {
+            let Some(g) = self.lookup_code(c) else { continue };
             let advance = f32::from(g.advance) * sx;
             r[0] = (pen + f32::from(g.left) * sx).min(r[0]);
             r[1] = (f32::from(g.top) * sy).min(r[1]);
@@ -165,10 +175,15 @@ impl Metrics {
     /// string drawn with its pen at (x, y): the pen plus (left, top) × the
     /// scale, the glyph's size × the scale; the pen moves by the advance.
     pub fn layout(&self, text: &[u8], x: f32, y: f32, scale: [f32; 2]) -> Vec<([f32; 2], [f32; 2], Glyph)> {
+        self.layout_codes(text.iter().map(|&c| u16::from(c)), x, y, scale)
+    }
+
+    /// [`Metrics::layout`] over 16-bit characters (`0x391980`).
+    pub fn layout_codes(&self, text: impl IntoIterator<Item = u16>, x: f32, y: f32, scale: [f32; 2]) -> Vec<([f32; 2], [f32; 2], Glyph)> {
         let mut pen = x;
         let mut out = Vec::new();
-        for &c in text.iter().take_while(|&&c| c != 0) {
-            let Some(g) = self.lookup(c) else { continue };
+        for c in text.into_iter().take_while(|&c| c != 0) {
+            let Some(g) = self.lookup_code(c) else { continue };
             out.push(([pen + f32::from(g.left) * scale[0], y + f32::from(g.top) * scale[1]], [f32::from(g.width) * scale[0], f32::from(g.height) * scale[1]], *g));
             pen += f32::from(g.advance) * scale[0];
         }

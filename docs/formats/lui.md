@@ -1,6 +1,6 @@
 # Menus and screens (`.LUI`)
 
-The UI engine's screen files (`DATA/UI/`), as the game's loader reads them ([docs/code/ui.md](../code/ui.md), *The UI engine*). Community notes: SSX-Library `SSX3/LUIHandler.cs`, [SSXModding/threeui](https://github.com/SSXModding/threeui). Parser: `ssx3_formats::lui` (the header, the texture and font tables, and `name_hash`); the screens, objects, threads and anims below aren't parsed yet.
+The UI engine's screen files (`DATA/UI/`), as the game's loader reads them ([docs/code/ui.md](../code/ui.md), *The UI engine*). Community notes: SSX-Library `SSX3/LUIHandler.cs`, [SSXModding/threeui](https://github.com/SSXModding/threeui). Parser: `ssx3_formats::lui` (the header, the texture and font tables, the anims, the screens unpacked into their objects and threads' frames, and `name_hash`); what the engine does with them is in [docs/code/ui.md](../code/ui.md), *The screen engine at run time*.
 
 `OV.LUI` (426,648 bytes) holds every in-race screen; `FE.LUI`, `FL.LUI`, `GL.LUI`, `SU.LUI` the others. Each has its textures in `<name>_1.SSH`. Little-endian; offsets from the file's start unless said.
 
@@ -21,7 +21,7 @@ The UI engine's screen files (`DATA/UI/`), as the game's loader reads them ([doc
 - **Fonts:** a count, then (u32 hash, u32 length, `length` bytes holding the NUL-terminated name, padding after the NUL): OV names `fefont` and `hudfont` (the files in `DATA/FONTS`). The font manager (the game manager's `+0x88`) holds up to four (`+0x34` the count, 12 bytes each: hash, name, font); `ui_fonts_from_lui` (`0x398038`) reads the table, `ui_fonts_load` (`0x3980B8`) loads each (`UI Font`, 0x84 bytes, `0x391138`), `ui_font_find` (`0x397F40`) finds one by hash.
 - **Anims:** a count (OV: 353), then records: `+0x02` u16 the frame count, `+0x04` the channel count, `+0x08` the anim's id, `+0x0C` the record's size, `+0x10` the channels. A channel: `+0x00` u16 0x51, `+0x02` u16 the channel id, `+0x04` u16 its size, `+0x06` u16 the key count, `+0x0A` s16 the first value, then (u16 frames, s16 value) per key; the value is interpolated linearly across each key's frames (`ui_anim_channel_value`, `0x396D18`).
 
-**Objects** (in a screen's data, at its objects offset): a count, then records, each `+0x00` u16 the type, `+0x02` u16 the record's size, `+0x04` the object's hash, `+0x08` a flags word (bits 0–4 → the element's flags 8–12, bit 6 visible, bit 7, bit 9 enabled), `+0x0C`… per type (`ui_element_load`, `0x39F950`, keeps a pointer to `+0x0C`). By type (`ui_object_new`, `0x39CBC8`; each tag is its allocation tag):
+**Objects** (in a screen's data, at its objects offset): a count, then records, each `+0x00` u16 the type, `+0x02` u16 the record's size, `+0x04` the object's hash, `+0x08` a flags word (bits 0–4 → the element's flags 8–12, its layer less 9; bit 6 → flag bit 0, a menu running down; bit 7 → flag bit 7, wrap; bit 9 → flag bit 6, drawn), `+0x0C` ten u16 thread frames, one per event (0xFFFF none: focus, focus lost, chosen, back, option, misc, then a menu's moves), `+0x20`… per type (`ui_element_load`, `0x39F950`, keeps a pointer to `+0x0C`). By type (`ui_object_new`, `0x39CBC8`; each tag is its allocation tag):
 
 | Type | Tag | Size | Its record |
 |---|---|---|---|
@@ -31,8 +31,8 @@ The UI engine's screen files (`DATA/UI/`), as the game's loader reads them ([doc
 | 0x13 | `UIMenu` | 0xA8 | `+0x20` a byte count, `+0x24` the items' hashes; `+0x95` the selected item |
 | 0x15 | `UIPair` | 0x80 | two children's hashes at `+0x20`, `+0x24` |
 | 0x16 | `cUISlider` | 0x90 | two children at `+0x24`, `+0x28` |
-| 0x17 | `UIText` | 0xBC | `+0x20` 2 bits, the alignment; `+0x22` bit 0; `+0x24` the string key's hash; `+0x28`–`+0x2B` a colour, bytes / 255 (`ui_text_load`, `0x39FF40`) |
-| 0x18 | `UIVector` | 0x90 | (`0x3A2DD0`, not read) |
+| 0x17 | `UIText` | 0xBC | `+0x20` 2 bits, the font (the engine's list: `fefont`, `hudfont`); `+0x22` bit 0 a drop shadow; `+0x24` the string key's hash; `+0x28`–`+0x2B` the shadow's colour (its last three bytes, R, G, B / 255) (`ui_text_load`, `0x39FF40`) |
+| 0x18 | `UIVector` | 0x90 | `+0x20` s8 the vertex count, `+0x21` s8 the triangle count, `+0x22` bit 0 indexed (else a strip), `+0x24` three byte indices a triangle; the vertices' places and colours come from channels (`ui_vector_load`, `0x3A3010`) |
 | 0x19 | `cUIProgress` | 0x88 | two children at `+0x20`, `+0x24` |
 | 0x20 | `cUITextScroll` | 0xD0 | `+0x22` a byte count, `+0x2C` children |
 | 0x21 | `cUIScroll` | 0xCC | two children at `+0x20`, `+0x24` |
