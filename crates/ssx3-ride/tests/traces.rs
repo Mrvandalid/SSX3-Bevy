@@ -5,7 +5,8 @@
 //! game's code stays even when a count rises (a second bug may have hidden
 //! behind the first); its commit accepts the new score and says why.
 //! Skips without the extraction (`extracted/`) or the traces
-//! (`reference/traces/`), which stay out of the repository.
+//! (`reference/traces/`), which stay out of the repository; `SSX3_ROOT`
+//! names the checkout that has them (from a worktree).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -41,7 +42,9 @@ const TRACES: [(&str, &[(usize, f32)]); 10] = [
 
 #[test]
 fn reference_traces_keep_their_score() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // The checkout holding `extracted/` and `reference/` (`SSX3_ROOT`, for a
+    // worktree without them), else this one.
+    let root = std::env::var_os("SSX3_ROOT").map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."), std::path::PathBuf::from);
     let ssb = root.join("extracted/DATA/WORLDS/BAM.BIG/data/worlds/bam.ssb");
     let traces = root.join("reference/traces");
     if !ssb.is_file() || !traces.is_dir() {

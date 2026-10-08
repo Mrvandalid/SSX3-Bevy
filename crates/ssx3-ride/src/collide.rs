@@ -7,7 +7,7 @@
 //! Sphere trees (collision kind 3: crash bags, collectables, air gates) sit
 //! beside the triangles: contacts and touches meet them, rays don't.
 
-use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
+use glam::{Mat3, Mat4, UVec2, Vec2, Vec3, Vec4};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -620,16 +620,6 @@ impl CollisionWorld {
         self.parts.get(&(source.instance, source.part)).copied().unwrap_or_default()
     }
 
-    /// `hit` moved onto the curved patch its triangle stands for, as the
-    /// game's ground queries do (query kind 2: the probe, `0x13D1B8`, and
-    /// the touchdown's contact, `0x13A7B0`): the patch test
-    /// (`patch_segment_hit`, `0x32B1A8`) finds the flat triangle, then the
-    /// query's refine (`0x32E468`, the query's method table at
-    /// `0x48E018` + 0x44) solves for where the ray meets the Bézier patch
-    /// itself, from the triangle's (u, v); the hit is that point, with the
-    /// patch's own normal (the RAM snapshots' hits lie on the patch within
-    /// 0.03 cm, normals within 0.02°). Hits on anything else are returned
-    /// as they are.
     /// The terrain patch a triangle belongs to, if it's terrain.
     fn patch_of(&self, tri: u32) -> Option<&Patch> {
         let tri = self.tris.get(tri as usize)?;
@@ -659,6 +649,21 @@ impl CollisionWorld {
         self.patch_of(tri).map_or(0xFFFF, |p| (p.header[2] >> 16) as u16)
     }
 
+    /// `hit` moved onto the curved patch its triangle stands for, as the
+    /// game's ground queries do (query kind 2: the probe, `0x13D1B8`, the
+    /// touchdown's contact, `0x13A7B0`, `rider_place` and the tumble's
+    /// probe): the patch test (`patch_segment_hit`, `0x32B1A8`) finds the
+    /// flat triangle, then the query's refine (`0x32E468`, the query's
+    /// method table at `0x48E018` + 0x44) solves for where the ray meets the
+    /// Bézier patch itself, from the triangle's (u, v); the hit is that
+    /// point, with the patch's own normal (the RAM snapshots' hits lie on
+    /// the patch within 0.03 cm, normals within 0.02°). The refine writes
+    /// back the point and normal (`sq` through its fifth and sixth
+    /// arguments, its last instructions) but not the fraction, whose
+    /// pointer, its seventh argument, it drops at its start (`t2` taken for
+    /// the query): the hit keeps the flat triangle's distance `t`, which
+    /// the picks and the touchdown's "at or above the board" compare. Hits
+    /// on anything else are returned as they are.
     pub fn on_surface(&self, hit: &Hit, origin: Vec3, dir: Vec3) -> Hit {
         self.patch_hit(hit, origin, dir).map_or(*hit, |(_, _, _, h)| h)
     }
@@ -679,24 +684,19 @@ impl CollisionWorld {
         if tri.v.iter().any(|&v| v < *base || v >= base + n * n) {
             return None;
         }
-        // The hit's (u, v) by its place in the triangle.
-        let [a, b, c] = self.corners(hit.tri);
-        let uv = tri.v.map(|v| Vec2::new(((v - base) % n) as f32, ((v - base) / n) as f32) / PATCH_CELLS as f32);
-        let (e0, e1, e2) = (b - a, c - a, hit.point - a);
-        let (d00, d01, d11, d20, d21) = (e0.dot(e0), e0.dot(e1), e1.dot(e1), e2.dot(e0), e2.dot(e1));
-        let den = d00 * d11 - d01 * d01;
-        if den.abs() < 1e-12 {
-            return None;
-        }
-        let (wb, wc) = ((d11 * d20 - d01 * d21) / den, (d00 * d21 - d01 * d20) / den);
-        let start = uv[0] * (1.0 - wb - wc) + uv[1] * wb + uv[2] * wc;
-        let (u, v, t) = ray_patch(patch, origin, dir, start.x, start.y, hit.t)?;
+        // The refine starts from the centre of the grid cell the triangle
+        // halves (`patch_segment_hit`: (i + 0.5) / 9 each way).
+        let cell = tri.v.iter().map(|&v| UVec2::new((v - base) % n, (v - base) / n)).fold(UVec2::MAX, UVec2::min);
+        let start = (cell.as_vec2() + 0.5) / PATCH_CELLS as f32;
+        let (u, v, _) = ray_patch(patch, origin, dir, start.x, start.y, hit.t)?;
         let outward = Vec3::from(patch.normal(u, v));
         if outward == Vec3::ZERO {
             return None;
         }
         let normal = if outward.dot(dir) > 0.0 { -outward } else { outward };
-        Some((patch.id, u, v, Hit { t, point: Vec3::from(patch.eval(u, v)), normal, face_normal: normal, outward, tri: hit.tri }))
+        // The flat triangle's distance stays: the refine doesn't write the
+        // fraction ([`Self::on_surface`]).
+        Some((patch.id, u, v, Hit { t: hit.t, point: Vec3::from(patch.eval(u, v)), normal, face_normal: normal, outward, tri: hit.tri }))
     }
 
     /// The first hit of a ray, on the curved patch ([`Self::on_surface`]).
@@ -1350,25 +1350,28 @@ fn add_patch(b: &mut Builder, p: &Patch, location: u8) {
     b.add_mesh(&positions, None, tris, (p.header[2] & 0xFFFF) as u16, location, 0);
 }
 
-/// Where the ray `origin + t·dir` meets the patch, by Newton's method on
-/// P(u, v) − (origin + t·dir) from (`u`, `v`, `t`), (u, v) held to the
-/// patch: none if it doesn't settle within 0.1 cm.
+/// Where the ray `origin + t·dir` meets the patch, as the game's refine
+/// (`0x32E468`) finds it: from (`u`, `v`, `t`) four Newton steps on
+/// P(u, v) − (origin + t·dir), with no test of how near they came; a step
+/// that takes u or v outside [0, 1] gives up (none: the game leaves the
+/// flat triangle's point and normal).
 fn ray_patch(p: &Patch, origin: Vec3, dir: Vec3, mut u: f32, mut v: f32, mut t: f32) -> Option<(f32, f32, f32)> {
-    for _ in 0..8 {
+    for _ in 0..4 {
         let f = Vec3::from(p.eval(u, v)) - (origin + dir * t);
-        if f.length_squared() < 1e-6 {
-            return Some((u, v, t));
-        }
         let (pu, pv) = p.tangents(u, v);
         let m = Mat3::from_cols(Vec3::from(pu), Vec3::from(pv), -dir);
         if m.determinant().abs() < 1e-9 {
             return None;
         }
         let step = m.inverse() * -f;
-        (u, v, t) = ((u + step.x).clamp(0.0, 1.0), (v + step.y).clamp(0.0, 1.0), t + step.z);
+        (u, v, t) = (u + step.x, v + step.y, t + step.z);
+        // The game's four `c.olt.s` tests, which a NaN passes.
+        #[allow(clippy::manual_range_contains)]
+        if u < 0.0 || 1.0 < u || v < 0.0 || 1.0 < v {
+            return None;
+        }
     }
-    let f = Vec3::from(p.eval(u, v)) - (origin + dir * t);
-    (f.length_squared() < 0.01).then_some((u, v, t))
+    Some((u, v, t))
 }
 
 /// The collision world for the loaded locations: every patch as the game's

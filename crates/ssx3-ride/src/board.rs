@@ -2694,11 +2694,16 @@ impl Board {
     /// old normal; the height above what it finds; off the ground with no
     /// contact or higher than P[4]. The probe sets the ground's fields
     /// before that test, so the board leaves with them: the hit's, or with
-    /// none the normal +Z and surface 0. Off powder (and surface 13) the velocity
-    /// loses 40% of its part along the normal (the change at most 40 cm/s
-    /// down) and keeps its speed.
+    /// none the normal +Z and surface 0. Then, before the test (`0x13EBF4`),
+    /// off powder (and surface 13) by the new surface the velocity loses
+    /// 40% of its part along the new normal (the change at most 40 cm/s
+    /// down) and keeps its speed, whether the board stays or leaves. P[4]
+    /// is from the surface record the step started with (`+0x438` as it
+    /// was, `0x13D8F4`), not the probe's: riding from powder (30 cm) on to
+    /// snow (2.7 cm), the board stays on for that step.
     fn probe(&mut self, world: &CollisionWorld, target: Vec3) -> bool {
         self.prev_normal = self.normal;
+        let leave = surface::surface(self.surface).leave_height;
         let n = self.normal;
         let at = target + self.ground_side * (45.0 * self.size() * self.lean.value);
         self.pos = target;
@@ -2714,6 +2719,7 @@ impl Board {
         }) else {
             (self.normal, self.surface, self.ground_patch) = (Vec3::Z, 0, None);
             self.set_ground_side();
+            self.ground_bounce();
             return false;
         };
         self.ground_patch = world.patch_hit(&hit, at + n * 200.0, -n).map(|(id, u, v, _)| (id, u, v));
@@ -2728,22 +2734,32 @@ impl Board {
         if flags != 0xFFFF {
             self.ground_flags = flags;
         }
-        if h > surface::surface(surface).leave_height {
+        self.ground_bounce();
+        if h > leave {
             return false;
-        }
-        if !surface::is_powder(surface) && surface != 13 {
-            let speed = self.vel.length();
-            let mut lost = hit.outward * (-0.4 * self.vel.dot(hit.outward));
-            lost.z = lost.z.max(-40.0);
-            self.vel += lost;
-            if self.vel.length() > 0.0 {
-                self.vel *= speed / self.vel.length();
-            }
         }
         if let Some(h) = flatten(self.heading, hit.outward) {
             self.heading = h;
         }
         true
+    }
+
+    /// After the probe (`0x13EBF4`), on the ground's new surface unless
+    /// powder or 13: the velocity loses 40% of its part along the new
+    /// normal (the change's Z at least −40 cm/s) and is put back to its
+    /// speed.
+    fn ground_bounce(&mut self) {
+        if surface::is_powder(self.surface) || self.surface == 13 {
+            return;
+        }
+        let n = self.normal;
+        let speed = self.vel.length();
+        let mut lost = n * (-0.4 * self.vel.dot(n));
+        lost.z = lost.z.max(-40.0);
+        self.vel += lost;
+        if self.vel.length() > 0.0 {
+            self.vel *= speed / self.vel.length();
+        }
     }
 
     /// The touchdown (`air_touchdown`, `0x139C88`, after each air step).
@@ -2774,7 +2790,10 @@ impl Board {
         // segment's hits, the one whose fraction from the bottom is nearest
         // 0.575 (30 cm above the bone); on a tie an object's over the
         // terrain's, then the lower id. Below the bone (a fraction under
-        // 0.5), no landing.
+        // 0.5), no landing. On a patch the fraction is the flat triangle's,
+        // which the refine onto the curved patch leaves as it was
+        // ([`CollisionWorld::on_surface`]): the board lands where the grid
+        // reaches it, up to a few cm before the curved snow does.
         let mut hits = Vec::new();
         world.segment_hits(at - up * 200.0, up, 400.0, &mut hits);
         let Some(hit) = hits.into_iter().min_by(|a, b| {
@@ -2830,6 +2849,10 @@ impl Board {
             self.vel -= n * (left + s.land[1]);
         }
         self.normal = n;
+        // The ground's forward and side (`+0x3A0`, `+0x3B0`) from the frame
+        // as the air's exit left it and the hit's normal, which the first
+        // ground step's probe moves sideways along by the lean.
+        self.set_ground_side();
         self.grounded = true;
         self.height = height;
         ev.landed = Some(-into);
