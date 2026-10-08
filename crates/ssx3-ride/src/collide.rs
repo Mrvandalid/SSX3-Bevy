@@ -124,6 +124,9 @@ pub struct Body {
     pub bounce: f32,
     /// Its triangles' flags as built ([`OBJECT`], [`TOUCH`], …).
     pub flags: u8,
+    /// Its instance's flag 0x2000: the rider's contact makes no impact
+    /// sound on it (nor a touch).
+    pub quiet: bool,
 }
 
 /// A sphere tree an instance part placed: where it was built and is now,
@@ -1210,7 +1213,7 @@ pub fn add_instance(b: &mut Builder, w: &World, s: &Scripts, inst: &Instance, lo
             if part.flags & Part::TOUCH != 0 && flags & 0x2000 == 0 {
                 f |= TOUCH;
             }
-            b.parts.insert((inst.id, k as u8), Body { mass: part.mass, bounce: part.bounce, flags: f });
+            b.parts.insert((inst.id, k as u8), Body { mass: part.mass, bounce: part.bounce, flags: f, quiet: flags & 0x2000 != 0 });
         }
         let to_world = m * ssx3_script::world::object_to_model(model, k);
         let source = Source { instance: inst.id, part: k as u8, block: entry.collision.filter(|_| block.is_some()) };

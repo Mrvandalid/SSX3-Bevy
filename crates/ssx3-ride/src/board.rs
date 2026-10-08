@@ -250,6 +250,9 @@ pub struct Events {
     /// touchdown, the tumble on the ground: `rider_reset_to_path(…, 1)`):
     /// back to the path, as a reset hull sends it.
     pub reset_ground: bool,
+    /// The instance part the contact took, for its impact sound
+    /// ([`crate::object::contact`]).
+    pub impact: Option<crate::object::Impact>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

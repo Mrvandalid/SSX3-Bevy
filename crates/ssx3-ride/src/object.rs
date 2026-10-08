@@ -5,7 +5,9 @@
 //! (`rider_instance_contact`, `0x105398`), one hit is taken
 //! (`rider_instance_query`, `0x104E70`), a touch part fires its instance's
 //! event 2 and a solid one pushes the rider out (`rider_instance_push`,
-//! `0x1057B8`). Not resetting (state 9).
+//! `0x1057B8`); then any hit on an instance without flag 0x2000 asks the
+//! sound for its impact (`0x295DB0`, [`Events::impact`]). Not resetting
+//! (state 9).
 
 use glam::Vec3;
 
@@ -96,7 +98,9 @@ pub fn pick(world: &CollisionWorld, hits: &[Contact], centre: Vec3) -> Option<(S
 }
 
 /// `rider_instance_contact` after a step: the touch it found, if its part
-/// fires touches (the scripts' event 2), and what the push did. On the
+/// fires touches (the scripts' event 2), and what the push did; the part
+/// taken, after the push, in [`Events::impact`] when its instance lacks
+/// flag 0x2000 (whatever the part's own flags). On the
 /// ground the contact's normal is taken square to the ground's (the ground
 /// itself if nothing is left). `drawn_up` is the drawn rider's up (the
 /// model matrix's, `+0x180`, the air rotation included) and `category` the
@@ -118,11 +122,27 @@ pub fn contact(board: &mut Board, world: &CollisionWorld, t: &Tuning, drawn_up: 
     }
     let flags = world.flags(c.tri);
     let touch = (flags & TOUCH != 0).then_some((source, c));
-    if flags & TRIGGER != 0 {
-        return (touch, Push::None);
+    let body = world.body(source);
+    let pushed = if flags & TRIGGER != 0 {
+        Push::None
+    } else {
+        let moving = world.is_rolling(source.instance);
+        push(board, body, moving, &c, drawn_up, category, ev, rand)
+    };
+    if !body.quiet {
+        ev.impact = Some(Impact { source, at: board.pos, speed: board.vel.length() });
     }
-    let moving = world.is_rolling(source.instance);
-    (touch, push(board, world.body(source), moving, &c, drawn_up, category, ev, rand))
+    (touch, pushed)
+}
+
+/// An impact for the sound (`0x295DB0(sound, rider, instance, part)`): the
+/// part, and the rider's place and speed after the push (its movement
+/// object's `+0x2C` and `+0x14`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Impact {
+    pub source: Source,
+    pub at: Vec3,
+    pub speed: f32,
 }
 
 /// `rider_on_ground` (`0x1231A8`): riding the snow, or tumbling on it.
@@ -217,7 +237,7 @@ mod tests {
             let wall = [Vec3::new(100.0, -300.0, 0.0), Vec3::new(100.0, 300.0, 0.0), Vec3::new(100.0, 0.0, 400.0)];
             b.add_mesh(&wall, None, [[0, 2, 1]], 0, 0, HULL | OBJECT);
             let mass = 1e30;
-            b.body(log, 0, Body { mass, bounce: 0.0, flags: HULL | OBJECT });
+            b.body(log, 0, Body { mass, bounce: 0.0, flags: HULL | OBJECT, quiet: false });
             let mut w = b.build(500.0);
             w.set_rolling(log, rolling);
             let t = Tuning::default();

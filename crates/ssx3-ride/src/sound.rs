@@ -570,6 +570,18 @@ pub fn grab_tweak() -> OneShot {
     OneShot { bank: bank::MAIN, slot: 119, volume: 127, falloff: 0.0, cutoff: 0.0 }
 }
 
+/// The curve an impact's volume follows (`0x290938` table 0, `0x445498`),
+/// by the rider's speed (cm/s).
+const IMPACT_VOLUME: Curve = Curve::bits([0x43480000, 0x43C80000, 0x44098000, 0x44480000, 0x44480000, 0x42040000, 0x428C0000, 0x42C80000, 0x42FE0000, 0x42FE0000]);
+
+/// A rider touching an instance's part (`0x295DB0`, from the rider's
+/// contact): the volume of the part's impact sound by the rider's speed
+/// (not truncated: the VU's square root goes straight in), 0–127. Which
+/// sound, and the rest, is the world triggers' (`ssx3_audio::wtrig`).
+pub fn impact_volume(speed: f32) -> i32 {
+    (IMPACT_VOLUME.at(speed) as i32).clamp(0, 127)
+}
+
 /// The curve a bump's volume follows (`0x290938` table 1, `0x4454C0`),
 /// by the size of the two riders' velocities added (cm/s).
 const BUMP_VOLUME: Curve = Curve::bits([0x42C80000, 0x447A0000, 0x44FA0000, 0x457A0000, 0x457A0000, 0x41A00000, 0x428C0000, 0x42C80000, 0x42FE0000, 0x42FE0000]);
@@ -686,6 +698,12 @@ pub fn grunt(kind: u8, first_player: bool, character: usize, variant: u32, speed
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An impact's volume: 33 up to 200 cm/s, 127 from 800.
+    #[test]
+    fn impact_volumes() {
+        assert_eq!([0.0, 200.0, 300.0, 799.0, 800.0, 5000.0].map(impact_volume), [33, 33, 51, 126, 127, 127]);
+    }
 
     /// The lookup as the game does it, out-of-order xs included.
     #[test]

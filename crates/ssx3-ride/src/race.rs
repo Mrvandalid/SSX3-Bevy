@@ -224,7 +224,8 @@ pub struct RaceEvents {
     /// Instance parts touched (racer index), with the touch: each raises
     /// its instance's event 2 ([`crate::scripted::Scripts::touch_with`]).
     pub touches: Vec<(usize, crate::collide::Source, ssx3_script::world::Touch)>,
-    /// Each board step's own events (racer index), for the sounds.
+    /// Each board step's own events (racer index), for the sounds; the
+    /// contacts' impacts among them ([`crate::board::Events::impact`]).
     pub steps: Vec<(usize, crate::board::Events)>,
     /// Knocks between riders that took (bumps and punches).
     pub knocks: Vec<crate::rivals::Knocked>,
