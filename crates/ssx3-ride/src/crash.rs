@@ -169,10 +169,13 @@ fn air_get_up(anim: u16) -> u16 {
 }
 
 /// The recover meter (`state+0x70`): it falls by 0.00417 a tick and each
-/// press of the recover button adds 17/60 (8/60 or 34/60 at the other
-/// difficulties, `Rider+0xB20`; a race plays at 1). At 1 the rider gets up.
+/// press of the recover button adds 17.002617 × 0.016666668 (`0x49B29C`,
+/// `0x49B2A8`; 8.001495 or 34.002766 at the other difficulties,
+/// `Rider+0xB20`; a race plays at 1), a little over 17/60: a rider
+/// tapping it to get up stays at 1 or more a few ticks longer. At 1 the
+/// rider gets up.
 const RECOVER_DECAY: f32 = 0.0041698627;
-const RECOVER_PRESS: f32 = 17.0 / 60.0;
+const RECOVER_PRESS: (f32, f32) = (17.002617, 0.016666668);
 
 /// What the crash state reads of the board each step: whether the tumble is
 /// off the ground, the rider's speed (cm/s), the ground's normal and surface.
@@ -306,9 +309,9 @@ impl Crash {
         let Under { airborne, speed, normal, surface, finished, root, board } = *under;
         let ticks = dt * 60.0;
         if self.phase != Phase::GetUp {
-            self.recover = (self.recover - RECOVER_DECAY * ticks).max(0.0);
+            self.recover = crate::fpu::add(self.recover, -RECOVER_DECAY * ticks).max(0.0);
             if press {
-                self.recover += RECOVER_PRESS;
+                self.recover = crate::fpu::add(self.recover, crate::fpu::mul(RECOVER_PRESS.0, RECOVER_PRESS.1));
             }
         }
         // Recovered: the meter full, or past the finish (`+0x470` ≥ 0).

@@ -436,9 +436,10 @@ impl Race {
                     let mut input = *player;
                     // Boost works in the states that boost (in the air the
                     // button tweaks grabs; the Uber grind boosts each tick,
-                    // `state_uber_grind`); down, it's the recover button.
+                    // `state_uber_grind`); down, the recover button is its
+                    // own action ([`Input::recover`]).
                     let boosting = r.board.boosting();
-                    input.boost = input.boost && (r.board.crash.is_some() || boosting && r.tricks.boost_free(&self.trick_tuning, DT, r.board.speed_boost > 0.0));
+                    input.boost = input.boost && boosting && r.tricks.boost_free(&self.trick_tuning, DT, r.board.speed_boost > 0.0);
                     (input, *tricks)
                 }
                 Control::Ai(brain) if r.board.gate.is_some() => {
@@ -486,9 +487,11 @@ impl Race {
                             r.board.reset_to_path(0);
                         }
                     }
-                    // Down, the AI never taps the recover button (`0x10B750`).
+                    // Down, the AI's controller (`ai_crash_input`, `0x10B750`)
+                    // gives only `ResetPath`: no boost, never the recover
+                    // button.
                     if r.board.crash.is_some() {
-                        input.boost = false;
+                        (input.boost, input.recover) = (false, false);
                     }
                     // On a rail it balances by its tilt and, nose or tail first,
                     // rail-spins against its planned spin into a boardslide

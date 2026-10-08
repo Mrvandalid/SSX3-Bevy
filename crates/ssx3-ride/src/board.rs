@@ -145,6 +145,12 @@ pub struct Input {
     pub charge_turn: Option<f32>,
     /// Held to boost.
     pub boost: bool,
+    /// `WipeoutRecover` (Square pressed: the pad's edge, which waits 3
+    /// ticks after the last one, `inputpad_update`), the crash state's
+    /// recover button (`state_crash`'s bit 13). Not the boost's own edge:
+    /// tapped fast, the button's value comes on a tick or more before its
+    /// press does (trace 14 at 8201, 9926).
+    pub recover: bool,
     /// `Handplant` held (Circle): a stall on a spot ahead ([`crate::stall`]).
     pub plant: bool,
 }
@@ -493,9 +499,6 @@ pub struct Board {
     /// A crash under way (state 8): the board tumbles until the rider is up.
     pub crash: Option<Crash>,
     pub(crate) jump_held: bool,
-    /// Boost (Square) held last step: pressed again while down, it's
-    /// `WipeoutRecover` (`Square.pressed` in `INPUT.MAP`).
-    boost_held: bool,
     /// At the start gate (state 6), until the rider rides off.
     pub gate: Option<Gate>,
     /// In the fall state (state 4, `state_fall`, `0x12F730`): off the ground
@@ -525,6 +528,11 @@ pub struct Board {
     /// held from before starts the crouch, `rider_rail_jump`).
     snow_last: bool,
     ride_first: bool,
+    /// This step the crash state got up on the ground (`crash_phase_get_up`:
+    /// state 0 and physics mode 0 set from the crash's own step): the
+    /// ground's physics runs, the riding state's step (its aims, the
+    /// ollie, the turn round, the skate) only from the next.
+    got_up: bool,
     /// The normal the board aligns to (`Rider+0x390`): the ground's as the
     /// board comes on to the snow (`ground_enter`), then eased toward it
     /// each ground post-step (half the ground normal added, normalised);
@@ -885,11 +893,6 @@ pub const SIZES: [u8; 10] = [94, 80, 83, 85, 85, 70, 96, 100, 92, 89];
 /// grind anims play.
 pub const CATCH_TIME: f32 = 25.0 / 30.0;
 
-/// The ground probe starts this far above the board's path (cm) and reaches
-/// this far below it.
-const REACH_UP: f32 = 50.0;
-const REACH_DOWN: f32 = 40.0;
-
 impl Board {
     /// A board at rest on the ground below `pos` (searched from 10 m above to
     /// 100 m below), nose along `heading`. In the air if there is no ground.
@@ -1029,7 +1032,6 @@ impl Board {
             hips_pivot: Vec3::ZERO,
             boost_last: 0.0,
             jump_held: false,
-            boost_held: false,
             gate: None,
             stall: None,
             falling: false,
@@ -1056,6 +1058,7 @@ impl Board {
             turning: None,
             snow_last: false,
             ride_first: false,
+            got_up: false,
             board_normal: Vec3::Z,
             board_normal_set: false,
             grabbing: false,
@@ -1637,8 +1640,8 @@ impl Board {
 
     /// The step's state and physics, up to the physics mode's post-step
     /// ([`Board::air_post_step`]): while crashed, the crash state and the
-    /// tumble; otherwise riding. Square pressed (`WipeoutRecover`, boost's
-    /// button) is the recover button while down.
+    /// tumble; otherwise riding. `WipeoutRecover` ([`Input::recover`]) is
+    /// the recover button while down.
     pub fn step_physics(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
         self.before_physics = (self.heading, self.normal, self.vel, self.predicted);
         // A flight off a stall's arc ends with the air (a touchdown, a
@@ -1661,7 +1664,6 @@ impl Board {
         self.speed_cap_step(t, dt);
         let mut ev = self.step_states(input, world, t, dt);
         (self.ollie_out, self.press_entered) = (false, false);
-        self.boost_held = input.boost;
         ev.respawn |= stuck;
         // Leaving physics mode 0 notes the step (`ground_leave`); coming
         // back to it (a landing, a grind's or a tumble's end) costs speed
@@ -1865,7 +1867,7 @@ impl Board {
         let mut got_up = None;
         if let Some(mut crash) = self.crash.take() {
             // `WipeoutRecover`: Square pressed.
-            let press = input.boost && !self.boost_held;
+            let press = input.recover;
             self.jump_held = input.jump;
             let mut vel = self.vel;
             let root = self.last_frame.map(|f| (f.rot * f.hips.1).normalize());
@@ -1883,8 +1885,12 @@ impl Board {
                     return ev;
                 }
                 Outcome::Respawn => return Events { respawn: true, got_up: Some(crash.recovered), ..Events::default() },
-                // Up: this step rides (or flies) as usual.
-                Outcome::Ride | Outcome::Air => got_up = Some(crash.recovered),
+                // Up: this step's physics is the ground's (or the air's);
+                // the riding state steps from the next.
+                Outcome::Ride | Outcome::Air => {
+                    got_up = Some(crash.recovered);
+                    self.got_up = out == Outcome::Ride;
+                }
             }
         }
         // Past the finish, a riding state (0, 1 or 2) gives way to the finish
@@ -1922,7 +1928,9 @@ impl Board {
     /// in a step; a sliding tumble below 1,111 cm/s drags toward 40/s as it
     /// slows ((1 − 0.0009 × speed)⁴ of the way). The position takes the old
     /// velocity; the speed is held to 3,333 cm/s; the body turns toward its
-    /// travel. Then the ground probe: below the ground by more than the
+    /// travel. Then the ground probe ([`Board::tumble_probe`], onto the
+    /// curved patch) and the height above it (`+0x454`): below the ground
+    /// by more than the
     /// surface's spring length (× 0.85) the board is put back to it, the speed
     /// into the ground taken away; less, a spring of 2,700 cm/s² at that depth
     /// pushes it out; more than 10 cm above, it's in the air. In the air
@@ -1961,12 +1969,17 @@ impl Board {
             let aim = (self.heading + self.vel * 0.0036000002).normalize_or(self.heading);
             (self.up, self.heading) = turn_frame(self.up, self.heading, n, Some(aim), 2.0, 6.6322517, dt);
             self.pos = target;
-            match world.raycast(target + n * REACH_UP, -n, REACH_UP + REACH_DOWN) {
+            // The probe (`tumble_probe`) along the ground's normal as it was.
+            match self.tumble_probe(world, n) {
                 None => self.grounded = false,
                 Some(hit) => {
-                    let m = hit.normal;
+                    let m = hit.outward;
                     let depth = 0.85 * su.spring[1];
                     let d = (target - hit.point).dot(m);
+                    // The height (`+0x454`), before the depth's correction:
+                    // what the ground step's spring reads when the get-up
+                    // hands over to riding.
+                    self.height = d;
                     self.normal = m;
                     self.surface = world.tris[hit.tri as usize].surface;
                     self.ground_point = hit.point;
@@ -2107,6 +2120,8 @@ impl Board {
 
     fn ride_step_aims(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
         let mut ev = Events::default();
+        // Got up this step, the crash state's: none of the riding state's.
+        let up = std::mem::take(&mut self.got_up);
         let steer = input.steer.clamp(-1.0, 1.0);
         self.balance.step();
         self.grind_lean.step();
@@ -2130,7 +2145,7 @@ impl Board {
         // Letting the jump go after crouching (or `OllieHeld` out of a
         // press): the ollie, in the state step, so this step's physics is
         // the air's.
-        if self.grounded && (!input.jump && self.jump_held || std::mem::take(&mut self.ollie_out)) && self.wobble.is_none() {
+        if self.grounded && !up && (!input.jump && self.jump_held || std::mem::take(&mut self.ollie_out)) && self.wobble.is_none() {
             self.ollie();
             ev.jumped = true;
         }
@@ -2153,7 +2168,7 @@ impl Board {
             // step the jump still held; a crouched landing stays crouching.)
             let first = self.ride_first && !self.crouch_air;
             let handing_over = input.jump && (!self.jump_held || first);
-            let switched = self.press == 0 && self.skate.is_none() && self.wobble.is_none() && self.turning.is_none() && !handing_over && self.ground_spin == 0.0 && self.brake.value == 0.0 && self.vel.dot(fwd) <= -111.111115;
+            let switched = !up && self.press == 0 && self.skate.is_none() && self.wobble.is_none() && self.turning.is_none() && !handing_over && self.ground_spin == 0.0 && self.brake.value == 0.0 && self.vel.dot(fwd) <= -111.111115;
             if switched {
                 self.turn_round();
                 fwd = -fwd;
@@ -2179,14 +2194,15 @@ impl Board {
             // The jump pressed while riding: the riding state hands over to
             // the crouch (state 2, `rider_rail_jump`) before its aims, so
             // this step the values move on toward the last ones.
-            let crouching = handing_over && !pressing && !wobbling;
-            self.snow_last = !pressing && !wobbling;
+            let crouching = handing_over && !pressing && !wobbling && !up;
+            self.snow_last = !pressing && !wobbling && !up;
             // Crouching for an ollie (state 2) the lean follows its own
             // field, and the state reads no brake.
             let charging = input.jump && !pressing && !wobbling;
             let steer = if charging { input.stick().clamp(-1.0, 1.0) } else { steer };
-            if entered {
-                // The press's start: the riding state's aims skipped.
+            if entered || up {
+                // The press's start, or the get-up's end: the riding
+                // state's aims skipped.
                 self.skate = None;
                 self.lean.coast();
                 self.crouch.step();
@@ -2220,7 +2236,7 @@ impl Board {
                     }
                 }
             }
-            if crouching || entered {
+            if crouching || entered || up {
             } else if pressing || wobbling {
                 // The press's and the wobble's anims take the skate's place.
                 self.skate = None;
@@ -3049,6 +3065,18 @@ impl Board {
         }
     }
 
+    /// `tumble_probe` (`0x138960`), the tumble's ground probe on the ground
+    /// (along the ground's normal) and at a hit in the air (along the hit's):
+    /// a segment from 200 cm behind the root to 200 cm before it along
+    /// `dir`, type 2, onto the curved patch, its hit by `world_segment_pick`
+    /// (the fraction nearest 0.575, the flat triangle's, then an instance's
+    /// over a patch's and the lower id).
+    fn tumble_probe(&self, world: &CollisionWorld, dir: Vec3) -> Option<crate::collide::Hit> {
+        let mut hits = Vec::new();
+        world.segment_hits(self.pos - dir * 200.0, dir, 400.0, &mut hits);
+        hits.into_iter().min_by(|a, b| (a.t / 400.0 - 0.575).abs().total_cmp(&(b.t / 400.0 - 0.575).abs()).then(world.pick_rank(a.tri).cmp(&world.pick_rank(b.tri))))
+    }
+
     /// The tumble's body in the air (`tumble_air_post`, `0x137860`): the
     /// sphere tree against the world (the human player's deepest hit, an AI
     /// rider's shallowest); on a hit, the probe (`tumble_probe`,
@@ -3064,11 +3092,7 @@ impl Board {
         let (spheres, bound) = crate::object::spheres(self, t);
         let Some(c) = world.body_contact(&spheres, bound, Vec3::ZERO, self.human) else { return false };
         let nh = c.normal;
-        let mut hits = Vec::new();
-        world.segment_hits(self.pos - nh * 200.0, nh, 400.0, &mut hits);
-        // `world_segment_pick`: nearest 0.575, then an instance's over a
-        // patch's and the lower id.
-        let ground = hits.into_iter().min_by(|a, b| (a.t / 400.0 - 0.575).abs().total_cmp(&(b.t / 400.0 - 0.575).abs()).then(world.pick_rank(a.tri).cmp(&world.pick_rank(b.tri))));
+        let ground = self.tumble_probe(world, nh);
         if let Some(g) = ground {
             let flags = world.patch_flags(g.tri);
             if flags != 0xFFFF {

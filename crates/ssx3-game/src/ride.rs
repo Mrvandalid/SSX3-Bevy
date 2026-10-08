@@ -370,6 +370,8 @@ fn read_input(
         jump: keys.pressed(KeyCode::Space),
         plant: keys.pressed(KeyCode::KeyF),
         boost: keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight),
+        // Set by the step, from the boost button's edge.
+        recover: false,
         // The game's control map (`DATA/CONFIG/INPUT.MAP`): CruiseCrouch is the stick up.
         tuck: key(KeyCode::KeyW),
         charge_turn: None,
@@ -458,7 +460,7 @@ fn respawn(ride: &mut Ride) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraChoices>, scripts: Option<ResMut<crate::world::WorldScripts>>, trace: Option<Res<crate::trace_view::TraceView>>, hud: Option<Res<crate::hud::GameHud>>, mut lights: Local<bool>) {
+fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraChoices>, scripts: Option<ResMut<crate::world::WorldScripts>>, trace: Option<Res<crate::trace_view::TraceView>>, hud: Option<Res<crate::hud::GameHud>>, mut lights: Local<bool>, mut boost_was: Local<bool>) {
     // A trace view steps its replay instead (`crate::trace_view`).
     if trace.is_some() {
         return;
@@ -504,6 +506,7 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
             // Like the AI, the autopilot doesn't tap the recover button, and
             // balances on a rail by its tilt.
             input.boost &= you.board.crash.is_none();
+            input.recover = false;
             if you.board.rail.is_some() {
                 input.steer = you.board.ai_balance();
             }
@@ -520,8 +523,10 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
                 (input, tricks)
             }
         }
-        None => (input.0, input.1),
+        // `WipeoutRecover` is Square pressed: the boost button's edge.
+        None => (Input { recover: input.0.boost && !*boost_was, ..input.0 }, input.1),
     };
+    *boost_was = input.boost;
     let ev = ride.race.step(&ride.world, &input, &tricks);
     // Your rider's reset starts the screen's transition (state 9's entry,
     // for a human player); its clock runs a tick at a time.

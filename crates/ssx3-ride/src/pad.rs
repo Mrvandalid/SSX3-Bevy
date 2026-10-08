@@ -217,6 +217,7 @@ pub mod action {
     pub const AIR_ADJ_ROT_LR: usize = 11;
     pub const SPIN: usize = 14;
     pub const FLIP: usize = 15;
+    pub const WIPEOUT_RECOVER: usize = 16;
     pub const JUMP_HELD: usize = 18;
     pub const OLLIE_HELD: usize = 22;
     pub const BOOST_HELD: usize = 20;
@@ -282,6 +283,7 @@ impl InputMap {
             brake: self.value(CRUISE_BRAKE, b),
             jump: on(JUMP_HELD),
             boost: on(BOOST_HELD),
+            recover: on(WIPEOUT_RECOVER),
             plant: on(HANDPLANT),
             charge_turn: Some(self.value(PREWIND_TURN, b)),
         };
