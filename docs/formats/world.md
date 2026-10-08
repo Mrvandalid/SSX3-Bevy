@@ -111,7 +111,7 @@ The props, rocks, cliffs, trees, signs, rails and jumps around the courses. Inst
 
 **Object** (16 bytes): i32 parent (−1 for root), mesh table offset (0 for none), the offset of its **animation track** (0 for none; 930 objects have one: [scripts.md](../code/scripts.md), *Model object animation*), matrix offset (−1 for identity; same matrix layout as instances).
 
-**Mesh table:** bounding box, a word, u32 mesh count, offset of an array of pointers. Each points to 8 bytes: i16 material index, i16, u24 offset of the mesh's DMA chain from the data base, u8.
+**Mesh table:** bounding box, a flags word (bit 0, on 3,996 of 12,682 objects: the rider's sphere tree meets the object's collision two-sided, [world.md](../code/world.md) *The mesh query*; the other bits 0 in the data), u32 mesh count, offset of an array of pointers. Each points to 8 bytes: i16 material index, i16, u24 offset of the mesh's DMA chain from the data base, u8.
 
 **Mesh data** is a PS2 DMA chain of `ref` tags (id 3, data at data base + address) ending in `ret` (id 6). **Addresses are relative to the model's data base, not the mesh's chain**, and bit 31 of an address (the scratchpad flag) is masked off. Each packet is a VIF code stream. Four UNPACK formats carry the geometry in batches:
 

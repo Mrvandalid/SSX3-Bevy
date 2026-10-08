@@ -107,6 +107,7 @@ pub struct Builder {
     normals: Vec<Vec3>,
     tris: Vec<Tri>,
     sources: Vec<(u32, Source)>,
+    sided: Vec<bool>,
     rests: Vec<Mat4>,
     trees: Vec<Tree>,
     groups: Vec<u32>,
@@ -182,8 +183,18 @@ impl Builder {
     /// placed by `rest` (object space to world).
     pub fn source(&mut self, source: Source, rest: Mat4) {
         self.sources.push((self.tris.len() as u32, source));
+        self.sided.push(false);
         self.rests.push(rest);
         self.group();
+    }
+
+    /// Marks the last source's triangles two-sided for the rider's sphere
+    /// tree (its model object's mesh flag bit 0: `instance_query` asks
+    /// `mesh_query` for the class's two-sided test, `0x32A4F0`).
+    pub fn two_sided(&mut self) {
+        if let Some(s) = self.sided.last_mut() {
+            *s = true;
+        }
     }
 
     /// Starts a group: the triangles added from now on are tested together,
@@ -217,7 +228,7 @@ impl Builder {
 
     /// Bins the triangles on a grid of `cell`-sized squares (cm) in the XY plane.
     pub fn build(self, cell: f32) -> CollisionWorld {
-        let Builder { positions, normals, tris, sources, rests, trees, mut groups, patches, parts } = self;
+        let Builder { positions, normals, tris, sources, sided, rests, trees, mut groups, patches, parts } = self;
         groups.dedup();
         let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
         for p in &positions {
@@ -284,7 +295,7 @@ impl Builder {
                 }
             }
         }
-        CollisionWorld { positions, normals, tris, sources, rests, bounds, by_instance, moving: HashMap::new(), trees, trees_by_instance, box_grid, moved_boxes: Default::default(), groups, grid, patches, parts, boxes: Default::default(), rolling: Default::default(), rails: Rails::default(), stalls: Rails::default() }
+        CollisionWorld { positions, normals, tris, sources, sided, rests, bounds, by_instance, moving: HashMap::new(), trees, trees_by_instance, box_grid, moved_boxes: Default::default(), groups, grid, patches, parts, boxes: Default::default(), rolling: Default::default(), rails: Rails::default(), stalls: Rails::default() }
     }
 }
 
@@ -327,8 +338,11 @@ pub struct CollisionWorld {
     /// Per vertex; zero where the triangles are not [`SMOOTH`].
     pub normals: Vec<Vec3>,
     pub tris: Vec<Tri>,
-    /// `(first triangle, source)`, in triangle order, for hull triangles.
+    /// `(first triangle, source)`, in triangle order, for hull triangles,
+    /// and per source whether the rider's tree meets it two-sided
+    /// ([`Builder::two_sided`]).
     sources: Vec<(u32, Source)>,
+    sided: Vec<bool>,
     /// Per source: the matrix that placed its triangles, and a sphere round
     /// them.
     rests: Vec<Mat4>,
@@ -490,6 +504,16 @@ impl CollisionWorld {
                 t.flags &= !MOVED;
             }
         }
+    }
+
+    /// Whether the rider's tree meets a hull triangle two-sided
+    /// ([`Builder::two_sided`]); terrain never.
+    fn two_sided(&self, tri: u32) -> bool {
+        if self.tris.get(tri as usize).is_none_or(|t| t.flags & HULL == 0) {
+            return false;
+        }
+        let i = self.sources.partition_point(|&(first, _)| first <= tri);
+        i.checked_sub(1).and_then(|k| self.sided.get(k)).copied().unwrap_or(false)
     }
 
     /// Where a hull triangle (or a sphere tree, or a query box) came from;
@@ -898,7 +922,7 @@ impl CollisionWorld {
         seen.sort_unstable();
         seen.dedup();
         for i in seen {
-            if let Some(c) = tree_triangle(self.corners(i), spheres, bound, reference) {
+            if let Some(c) = tree_triangle(self.corners(i), spheres, bound, reference, self.two_sided(i)) {
                 keep(Contact { tri: i, ..c });
             }
         }
@@ -911,7 +935,7 @@ impl CollisionWorld {
             let local_reference = p.to_built.transform_vector3(reference).normalize_or_zero();
             for i in p.first..p.end {
                 if keep_flags(self.tris[i as usize].flags)
-                    && let Some(c) = tree_triangle(self.corners(i), &local, local_bound, local_reference)
+                    && let Some(c) = tree_triangle(self.corners(i), &local, local_bound, local_reference, self.two_sided(i))
                 {
                     keep(Contact { point: p.to_now.transform_point3(c.point), normal: p.to_now.transform_vector3(c.normal).normalize_or_zero(), tri: i, ..c });
                 }
@@ -992,13 +1016,35 @@ fn ray_triangle(origin: Vec3, dir: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<(f
 /// touch it, the one deepest behind the plane (the least signed distance
 /// along `n`) gives the contact: its centre's foot, the front, and depth
 /// its radius less that distance. **The push is always out of the front,**
-/// whichever side the sphere is on. (`0x32A4F0`, the two-sided test, turns
-/// the normal toward the bound's centre instead; the game uses it only when
-/// a mesh query asks.) `tri` unset.
-fn tree_triangle([a, b, c]: [Vec3; 3], spheres: &[(Vec3, f32)], (centre, radius): (Vec3, f32), reference: Vec3) -> Option<Contact> {
+/// whichever side the sphere is on. `two_sided` (a mesh query asking for
+/// it, [`Builder::two_sided`]) takes the class's other test (`0x32A4F0`):
+/// the front turned toward the bound's centre, then of the spheres that
+/// touch the triangle, the one least far in front of it, under its radius
+/// (however far behind), gives the contact, so the push keeps the rider on
+/// its bound's side. `tri` unset.
+fn tree_triangle([a, b, c]: [Vec3; 3], spheres: &[(Vec3, f32)], (centre, radius): (Vec3, f32), reference: Vec3, two_sided: bool) -> Option<Contact> {
     let n = (b - a).cross(c - a).normalize_or_zero();
     if n == Vec3::ZERO || n.dot(reference) > 0.8 {
         return None;
+    }
+    if two_sided {
+        let d = n.dot(centre - a);
+        if d.abs() > radius {
+            return None;
+        }
+        let n = if d < 0.0 { -n } else { n };
+        if !touches_two_sided([a, b, c], n, centre, radius) {
+            return None;
+        }
+        let mut best: Option<(f32, f32, Vec3)> = None;
+        for &(s, r) in spheres {
+            let ds = n.dot(s - a);
+            if ds < r && best.is_none_or(|(bd, _, _)| ds < bd) && touches_two_sided([a, b, c], n, s, r) {
+                best = Some((ds, r, s));
+            }
+        }
+        let (ds, r, s) = best?;
+        return Some(Contact { point: s - n * ds, normal: n, depth: r - ds, tri: 0 });
     }
     if n.dot(centre - a).abs() > radius || !touches([a, b, c], n, centre, radius) {
         return None;
@@ -1014,6 +1060,12 @@ fn tree_triangle([a, b, c]: [Vec3; 3], spheres: &[(Vec3, f32)], (centre, radius)
     Some(Contact { point: s - n * ds, normal: n, depth: r - ds, tri: 0 })
 }
 
+/// [`touches`] as `0x32A4F0` takes it: the foot inside, else corner a
+/// within the sphere, else its edges a→b, a→c and b→c.
+fn touches_two_sided([a, b, c]: [Vec3; 3], n: Vec3, s: Vec3, r: f32) -> bool {
+    foot_inside([a, b, c], n, s) || (s - a).length_squared() < r * r || [(a, b), (a, c), (b, c)].iter().any(|&(p0, p1)| edge_reached(p0, p1, s, r))
+}
+
 /// Whether a sphere touches triangle `abc` (front `n`) as `0x329C88` tests
 /// it: its centre's foot on the plane inside the triangle (within 0.0001 of
 /// the edges, gp−0x2DE8, in barycentric terms), or an edge reached: the
@@ -1021,27 +1073,36 @@ fn tree_triangle([a, b, c]: [Vec3; 3], spheres: &[(Vec3, f32)], (centre, radius)
 /// distance to the line within the radius, and the near crossing of the
 /// line and the sphere within the edge's length.
 fn touches([a, b, c]: [Vec3; 3], n: Vec3, s: Vec3, r: f32) -> bool {
+    foot_inside([a, b, c], n, s) || [(a, b), (b, c), (c, a)].iter().any(|&(p0, p1)| edge_reached(p0, p1, s, r))
+}
+
+/// The foot of `s` on the plane of `abc` (front `n`) inside it, within
+/// 0.0001 of the edges in barycentric terms.
+fn foot_inside([a, b, c]: [Vec3; 3], n: Vec3, s: Vec3) -> bool {
     const TOLERANCE: f32 = 0.0001;
     let q = s - n * n.dot(s - a);
     let (e0, e1, w) = (b - a, c - a, q - a);
     let (d00, d01, d11, d20, d21) = (e0.dot(e0), e0.dot(e1), e1.dot(e1), w.dot(e0), w.dot(e1));
     let den = d00 * d11 - d01 * d01;
-    if den != 0.0 {
-        let (v, u) = ((d11 * d20 - d01 * d21) / den, (d00 * d21 - d01 * d20) / den);
-        if v >= -TOLERANCE && u >= -TOLERANCE && u + v <= 1.0 + TOLERANCE {
-            return true;
-        }
+    if den == 0.0 {
+        return false;
     }
-    [(a, b), (b, c), (c, a)].iter().any(|&(p0, p1)| {
-        let e = p1 - p0;
-        let len = e.length();
-        if len == 0.0 {
-            return false;
-        }
-        let along = (s - p0).dot(e / len);
-        let off = (s - p0).length_squared() - along * along;
-        along >= 0.0 && off <= r * r && along - (r * r - off).max(0.0).sqrt() <= len
-    })
+    let (v, u) = ((d11 * d20 - d01 * d21) / den, (d00 * d21 - d01 * d20) / den);
+    v >= -TOLERANCE && u >= -TOLERANCE && u + v <= 1.0 + TOLERANCE
+}
+
+/// The sphere reaching the edge from `p0` to `p1`: its centre's projection
+/// at or past `p0`, within `r` of the line, and the near crossing within
+/// the edge's length.
+fn edge_reached(p0: Vec3, p1: Vec3, s: Vec3, r: f32) -> bool {
+    let e = p1 - p0;
+    let len = e.length();
+    if len == 0.0 {
+        return false;
+    }
+    let along = (s - p0).dot(e / len);
+    let off = (s - p0).length_squared() - along * along;
+    along >= 0.0 && off <= r * r && along - (r * r - off).max(0.0).sqrt() <= len
 }
 
 /// The point of triangle `abc` closest to `p` (Ericson, *Real-Time Collision Detection* §5.1.5).
@@ -1157,6 +1218,9 @@ pub fn add_instance(b: &mut Builder, w: &World, s: &Scripts, inst: &Instance, lo
         }
         let mirrored = glam::Mat3::from_mat4(to_world).determinant() < 0.0;
         b.source(source, to_world);
+        if obj.mesh_flags & 1 != 0 {
+            b.two_sided();
+        }
         match hull {
             // Stored normals point against `(b − a) × (c − a)`: reverse the
             // winding so the face normal is the outward one, and again if the
