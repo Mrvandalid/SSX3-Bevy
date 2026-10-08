@@ -1326,7 +1326,7 @@ impl Tricks {
         // Scored, then, landed backwards, the stance turns round (`0x114CC0`,
         // from the touchdown after `rider_land_tricks`; not crouching).
         if board.rail.is_none() && !crouching && landed_backwards(board) {
-            board.switch_stance();
+            board.turn_round();
         }
         landing
     }

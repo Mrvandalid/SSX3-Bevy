@@ -185,7 +185,7 @@ impl Press {
         }
         if !self.pivoting() && board.rail.is_none() && board.ground_spin == 0.0 && board.brake.value == 0.0 && board.vel.dot(board.heading) <= -111.111115 {
             // `rider_switch_stance` negates the pivot with the rest.
-            board.switch_stance();
+            board.turn_round();
             (self.pivot.value, self.pivot.target) = (-self.pivot.value, -self.pivot.target);
             if board.press == 1 {
                 self.set_anim(0x17);

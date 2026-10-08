@@ -1162,8 +1162,10 @@ impl Board {
     /// The wall turn on the frame (`rider_wall_turn_check` turning): the root
     /// moves by twice the hips' offset in the model's ground plane (its
     /// local translation × the size, the height dropped) turned into the
-    /// frame, the frame turns round (`rider_switch_stance`) and the
-    /// predictor starts again from there.
+    /// frame, the stance switches (`rider_switch_stance`; the root itself
+    /// doesn't turn, so with the π the air adds to the drawn spin the drawn
+    /// rider turns round to face the landing) and the predictor starts
+    /// again from there.
     pub fn wall_turn_round(&mut self) {
         let r = crate::crash::Axes::drawn(self.heading, self.normal, 0.0, 0.0, 0.0);
         let turn = if self.stance() { -1.0 } else { 1.0 };
@@ -1266,9 +1268,20 @@ impl Board {
         self.ground_side = self.normal.cross(fwd).normalize_or(self.ground_side);
     }
 
+    /// Riding switch (`rider_switch_if_backwards`, `0x114CC0`): the root
+    /// turns 180° about the up, then the stance switches.
+    pub fn turn_round(&mut self) {
+        self.heading = Quat::from_axis_angle(self.normal, PI) * self.heading;
+        self.switch_stance();
+    }
+
+    /// `rider_switch_stance` (`0x115168`): the stance flag toggled (the
+    /// model turned round in the frame, its clips mirrored), the ground's
+    /// forward and side negated, and the values below. The root stays: the
+    /// riding switch turns it first ([`Board::turn_round`]), the air's wall
+    /// turn doesn't.
     pub fn switch_stance(&mut self) {
         self.ground_side = -self.ground_side;
-        self.heading = Quat::from_axis_angle(self.normal, PI) * self.heading;
         self.switch = !self.switch;
         // `rider_switch_stance` (`0x115168`) negates the values and aims,
         // not the rates, of the lean, the anim lean, the pitch, the brake
@@ -1374,7 +1387,7 @@ impl Board {
                 let backwards = self.ground_spin == 0.0 && self.grounded && self.brake.value == 0.0 && self.vel.dot(self.heading) <= -111.111115;
                 if f.turning.is_some() || backwards {
                     if f.turning.is_none() {
-                        self.switch_stance();
+                        self.turn_round();
                     }
                     let t = crate::fpu::add(f.turning.unwrap_or(0.0), dt);
                     f.turning = (t < FINISH_TURN_TIME).then_some(t);
@@ -2005,7 +2018,7 @@ impl Board {
             let handing_over = input.jump && (!self.jump_held || first);
             let switched = self.press == 0 && self.skate.is_none() && self.wobble.is_none() && self.turning.is_none() && !handing_over && self.ground_spin == 0.0 && self.brake.value == 0.0 && self.vel.dot(fwd) <= -111.111115;
             if switched {
-                self.switch_stance();
+                self.turn_round();
                 fwd = -fwd;
                 self.turning = Some(0.0);
             }
@@ -3134,7 +3147,7 @@ impl Board {
         // Facing along the rail (`rail_face`): the stance flag set in 2,
         // cleared otherwise.
         if self.stance() != (stance == 2) {
-            self.switch_stance();
+            self.turn_round();
         }
         // The rail step's yaw: the rider's forward against the rail (`0x13ADC0`).
         // The frame faces the board's nose, tail, or across it by stance.
