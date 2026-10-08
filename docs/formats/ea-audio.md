@@ -41,7 +41,9 @@ A **patch** starts `PT` and two bytes, then tags: a tag byte, a length byte and 
 | 0x85 | sample count |
 | 0x86 | loop start (sample; 0 if absent) |
 | 0x87 | loop end, inclusive (present only on loops) |
-| 0x88 | the data's offset |
+| 0x88 | the data's offset, from the bank's start |
+
+The samples follow the patches: in `Mtn.bnk` the first at 0x8C0, the header's `+0x08`, with `+0x0C` the samples' size (the two add to the file's); in banks whose `+0x0C` is zero, `+0x08` is mostly the whole file's size (`Alleyway_1.bnk`: 0x72D0, its samples at 0x50, right after its one patch).
 
 ### Regions
 
@@ -64,6 +66,8 @@ The library reads a patch as **regions**: the tags up to each `0xFE` (or the `0x
 | 0x1D, 0x1E, 0x1F | a volume table (signed bytes, at the value bytes + the value), its entries, the range of its random first entry | none |
 | 0x20, 0x21, 0x22, 0x23 | a pitch table (likewise), its entries, its depth (cents × 64 per step from 64), a random first entry | none |
 | 0x80 on | the stream's (above) | |
+
+**Regions on samples of their own.** vgmstream's subsong is a sound's first region only (it reads the patch up to the first `0xFE`: `Mtn.bnk` slot 1's WAV holds the first region's 17,584 samples, not the others' 16,800 and 23,856). In `AUDIO.BIG`, 53 later regions (in 42 sounds) have a stream other than the first region's (`Patch::own_samples`; no region shares the first one's `0x88` with other stream tags). `ssx3-extract audio` decodes each from a copy of its bank cut to that region alone (`Bank::region_bank`: the slot count 1, the one slot's patch at 0x18 = the patch's four bytes, the region's tags as they are, `0xFF`; the header's sizes and the samples untouched) into `x.bnk.<n>.r<k>.wav` (`n` the sound's subsong, `k` the region's place in the patch; the cut bank is written beside it as `x.bnk.<n>.r<k>.tmp.bnk` and deleted). Checked (2026-10-08): cut to its second region (on slot 0's samples), `Mtn.bnk` slot 2 decodes byte for byte as slot 0's WAV, and slot 5's third region as slot 5's own; all 53 WAVs hold their stream's sample count, and the 35 whose stream is another sound's first are byte for byte that sound's WAV.
 
 **Codecs** (by bank): EA MicroTalk 117, EA-XA 17, PS-ADPCM 7, PCM8 1. vgmstream's WAVs (`-i`) are one pass without the loop; the port loops from the header's 0x86 to 0x87 + 1. All 202 non-looping sounds match their WAV's length.
 

@@ -1,7 +1,10 @@
 //! `audio`: converts the extracted sound and movie files with external tools.
 //!
 //! - `*.asf` (split speech lines) → `x.asf.wav`, with vgmstream
-//! - `*.bnk` sound banks → one `x.bnk.<n>.wav` per subsong, with vgmstream
+//! - `*.bnk` sound banks → one `x.bnk.<n>.wav` per subsong, with vgmstream; it
+//!   gives a sound's first region only, so each region on samples of its own
+//!   → `x.bnk.<n>.r<k>.wav` (`k` its place in the patch), from a temporary
+//!   `x.bnk.<n>.r<k>.tmp.bnk` holding that region alone
 //! - music maps (`*.mpf` starting `xDFP`; character models share the extension)
 //!   → one `x.mpf.<n>.wav` per segment, read from the `.mus` that `MUSIC.INF` names
 //! - loop banks (`*.mus` starting `BNKl`) → hard-linked as `x.mus.bnk`, then as banks
@@ -14,6 +17,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+use ssx3_formats::ea_audio::Bank;
 
 use crate::Result;
 
@@ -51,7 +56,27 @@ enum Job {
     Single(PathBuf),
     /// Every subsong → `x.bnk.<n>.wav`.
     Subsongs(PathBuf),
+    /// A bank's region on samples of its own → `out`, through `tmp`.
+    Region { bank: PathBuf, slot: usize, region: usize, tmp: PathBuf, out: PathBuf },
     Movie(PathBuf),
+}
+
+/// A bank's regions on samples other than their sound's first region's
+/// (`Patch::own_samples`), each as a job unless its WAV is there.
+fn region_jobs(bank: &Path, files: &BTreeSet<PathBuf>) -> Result<Vec<Job>> {
+    let Ok(b) = Bank::parse(&std::fs::read(bank)?) else { return Ok(Vec::new()) };
+    let mut jobs = Vec::new();
+    for (slot, patch) in b.slots.iter().enumerate() {
+        let (Some(patch), Some(n)) = (patch, b.subsong(slot)) else { continue };
+        for region in (0..patch.regions.len()).filter(|&k| patch.own_samples(k)) {
+            let out = suffixed(bank, &format!(".{n}.r{region}.wav"));
+            if !files.contains(&out) {
+                let tmp = suffixed(bank, &format!(".{n}.r{region}.tmp.bnk"));
+                jobs.push(Job::Region { bank: bank.to_path_buf(), slot, region, tmp, out });
+            }
+        }
+    }
+    Ok(jobs)
 }
 
 pub fn run(dir: &Path, tools: &Tools, jobs: usize) -> Result {
@@ -65,8 +90,16 @@ pub fn run(dir: &Path, tools: &Tools, jobs: usize) -> Result {
     for f in &files {
         let job = match lower(f).as_deref() {
             Some("asf") => (!has(f, ".wav")).then(|| Job::Single(f.clone())),
+            // A region's bank left behind by an interrupted run.
+            Some("bnk") if f.to_string_lossy().to_ascii_lowercase().ends_with(".tmp.bnk") => {
+                std::fs::remove_file(f)?;
+                continue;
+            }
             // Subsong numbering starts at 1.
-            Some("bnk") => (!has(f, ".1.wav")).then(|| Job::Subsongs(f.clone())),
+            Some("bnk") => {
+                todo.extend(region_jobs(f, &files)?);
+                (!has(f, ".1.wav")).then(|| Job::Subsongs(f.clone()))
+            }
             Some("mpf") if magic(f)? == *b"xDFP" => (!has(f, ".1.wav")).then(|| Job::Subsongs(f.clone())),
             // vgmstream only opens banks with a bank extension; a hard link costs no space.
             Some("mus") if magic(f)? == *b"BNKl" => {
@@ -77,6 +110,7 @@ pub fn run(dir: &Path, tools: &Tools, jobs: usize) -> Result {
                 if std::fs::hard_link(f, &link).is_err() {
                     std::fs::copy(f, &link)?;
                 }
+                todo.extend(region_jobs(&link, &files)?);
                 Some(Job::Subsongs(link))
             }
             Some("mpc") if tools.ffmpeg.is_some() => (!has(f, ".mpg")).then(|| Job::Movie(f.clone())),
@@ -134,17 +168,30 @@ fn convert(job: &Job, tools: &Tools) -> std::result::Result<(), String> {
             c.args(["-i", "-S", "0", "-o", "?f.?s.wav"]).arg(f);
             (f, c)
         }
+        Job::Region { bank, slot, region, tmp, out } => {
+            let failed = |e: &dyn std::fmt::Display| format!("{} slot {slot} region {region}: {e}", bank.display());
+            let data = std::fs::read(bank).map_err(|e| failed(&e))?;
+            std::fs::write(tmp, Bank::region_bank(&data, *slot, *region).map_err(|e| failed(&e))?).map_err(|e| failed(&e))?;
+            let mut c = Command::new(&tools.vgmstream);
+            c.arg("-i").arg("-o").arg(out).arg(tmp);
+            (bank, c)
+        }
         Job::Movie(f) => {
             let mut c = Command::new(tools.ffmpeg.as_ref().expect("movies are queued only with ffmpeg"));
             c.args(["-hide_banner", "-v", "error", "-n", "-i"]).arg(f).args(["-c:v", "copy"]).arg(suffixed(f, ".mpg"));
             (f, c)
         }
     };
-    let out = cmd.output().map_err(|e| format!("{}: {e}", input.display()))?;
+    let out = cmd.output();
+    if let Job::Region { tmp, .. } = job {
+        let _ = std::fs::remove_file(tmp);
+    }
+    let out = out.map_err(|e| format!("{}: {e}", input.display()))?;
     // vgmstream exits 0 even when it can't write its output, so check for the file.
     let expected = match job {
         Job::Single(f) => suffixed(f, ".wav"),
         Job::Subsongs(f) => suffixed(f, ".1.wav"),
+        Job::Region { out, .. } => out.clone(),
         Job::Movie(f) => suffixed(f, ".mpg"),
     };
     if out.status.success() && expected.is_file() {

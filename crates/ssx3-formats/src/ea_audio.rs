@@ -199,6 +199,36 @@ impl Bank {
         self.slots.get(slot)?.as_ref()?;
         Some(self.slots[..=slot].iter().filter(|s| s.is_some()).count())
     }
+
+    /// The bank `data` cut to one sound: region `region` of slot `slot`'s
+    /// patch (its place in [`Patch::regions`]) as the whole patch of the only
+    /// slot, its tag bytes as they are, the header's sizes and the sample
+    /// data untouched (`0x88` counts from the bank's start). A decoder that
+    /// gives a sound's first region only (vgmstream) gives that region's
+    /// samples from it. The region's table tags point elsewhere once moved.
+    pub fn region_bank(data: &[u8], slot: usize, region: usize) -> Result<Vec<u8>> {
+        let bank = Bank::parse(data)?;
+        if bank.slots.get(slot).is_none_or(Option::is_none) {
+            return Err(bad("BNKl", format!("slot {slot} is empty")));
+        }
+        let word = 0x14 + 4 * slot;
+        let patch = word + u32::from_le_bytes(data[word..word + 4].try_into().unwrap()) as usize;
+        let (_, span) = regions(data, patch + 4)?.into_iter().nth(region).ok_or_else(|| bad("BNKl", format!("slot {slot} has no region {region}")))?;
+        // The patch starts after the slot table, so the cut one, no longer
+        // than the region with its terminator and the patch's four bytes,
+        // ends where the region did: before the samples.
+        if patch < 0x18 {
+            return Err(bad("BNKl", "a patch inside the slot table"));
+        }
+        let mut cut = data[patch..patch + 4].to_vec();
+        cut.extend_from_slice(&data[span]);
+        cut.push(0xFF);
+        let mut out = data.to_vec();
+        out[6..8].copy_from_slice(&1u16.to_le_bytes());
+        out[0x14..0x18].copy_from_slice(&4u32.to_le_bytes());
+        out[0x18..0x18 + cut.len()].copy_from_slice(&cut);
+        Ok(out)
+    }
 }
 
 impl Patch {
@@ -230,8 +260,15 @@ impl Patch {
             }
         }
         p.streams.extend(stream);
-        p.regions = regions(data, at + 4)?;
+        p.regions = regions(data, at + 4)?.into_iter().map(|(r, _)| r).collect();
         Ok(p)
+    }
+
+    /// Whether region `k` sounds other samples than the first region's,
+    /// the only ones a decoder of the bank as such gives (vgmstream's
+    /// subsong): a stream of its own.
+    pub fn own_samples(&self, k: usize) -> bool {
+        k > 0 && self.regions.get(k).zip(self.regions.first()).is_some_and(|(r, first)| r.stream != first.stream)
     }
 }
 
@@ -282,13 +319,15 @@ impl Tables {
 
 /// The patch's regions from its first tag (`0x3BA610` over the tag walker
 /// `0x3C6ED8`: `0xFC` skipped, `0xFD` passed, `0xFE` ends a region, `0xFF`
-/// the patch; a length byte of `0xFF` takes a 4-byte length).
-fn regions(data: &[u8], mut pos: usize) -> Result<Vec<Region>> {
+/// the patch; a length byte of `0xFF` takes a 4-byte length), each with the
+/// bytes it was read from (its terminator not included).
+fn regions(data: &[u8], mut pos: usize) -> Result<Vec<(Region, Range<usize>)>> {
     let truncated = || bad("BNKl", "truncated tag");
     let mut out = Vec::new();
     let mut r = Region::default();
     let mut tables = Tables::default();
     let mut any = false;
+    let mut start = pos;
     loop {
         let tag = *data.get(pos).ok_or_else(truncated)?;
         pos += 1;
@@ -297,9 +336,10 @@ fn regions(data: &[u8], mut pos: usize) -> Result<Vec<Region>> {
             0xFE | 0xFF => {
                 if any {
                     std::mem::take(&mut tables).read(&mut r, data)?;
-                    out.push(std::mem::take(&mut r));
+                    out.push((std::mem::take(&mut r), start..pos - 1));
                 }
                 any = false;
+                start = pos;
                 if tag == 0xFF {
                     return Ok(out);
                 }
@@ -386,7 +426,8 @@ mod tests {
 
     /// Every bank in `AUDIO.BIG` parses; the world's MAIN bank has 124 slots,
     /// 42 of them sounds, slot 54 (the wall hit) its 13th; the board's first
-    /// sound loops from sample 5 to 115,300.
+    /// sound loops from sample 5 to 115,300; 53 regions sound samples of
+    /// their own.
     #[test]
     fn retail_banks_parse() {
         let Some(path) = crate::test_data::iso_path() else { return };
@@ -395,11 +436,21 @@ mod tests {
         let first = iso.read_range(&e, 0, 16).unwrap();
         let header = iso.read_range(&e, 0, crate::big::header_len(&first).unwrap()).unwrap();
         let index = crate::big::parse_index(&header).unwrap();
-        let mut banks = 0;
+        let (mut banks, mut own) = (0, 0);
         for m in index.members.iter().filter(|m| m.name.to_ascii_lowercase().ends_with(".bnk")) {
             let data = iso.read_range(&e, m.offset.into(), m.size as usize).unwrap();
             let b = Bank::parse(&data).unwrap_or_else(|err| panic!("{}: {err}", m.name));
             assert!(b.slots.iter().flatten().all(|p| !p.streams.is_empty() && p.streams[0].samples() > 0), "{}", m.name);
+            // Each region on samples of its own cuts into a bank whose one
+            // sound is its stream.
+            for (slot, p) in b.slots.iter().enumerate() {
+                for k in (0..p.as_ref().map_or(0, |p| p.regions.len())).filter(|&k| p.as_ref().unwrap().own_samples(k)) {
+                    let one = Bank::parse(&Bank::region_bank(&data, slot, k).unwrap()).unwrap();
+                    assert_eq!(one.slots.len(), 1);
+                    assert_eq!(one.slots[0].as_ref().unwrap().streams[0], p.as_ref().unwrap().regions[k].stream, "{} slot {slot}", m.name);
+                    own += 1;
+                }
+            }
             if m.name.ends_with("zBxsfx.bnk") {
                 assert_eq!((b.slots.len(), b.slots.iter().flatten().count(), b.subsong(54)), (124, 42, Some(13)));
             }
@@ -410,6 +461,39 @@ mod tests {
             banks += 1;
         }
         assert!(banks > 100, "{banks}");
+        assert_eq!(own, 53, "regions on samples of their own");
+    }
+
+    /// A slot of two regions, each on samples of its own: cut to the second,
+    /// the bank's one sound is that region, the samples where they were.
+    #[test]
+    fn cuts_a_region_into_a_bank_of_its_own() {
+        // The patch at 0x18: a region at root key 72 on the 16 samples at
+        // 0x40, then one at volume 60 on the 8 at 0x48.
+        #[rustfmt::skip]
+        let patch = [
+            b'P', b'T', 5, 0,
+            7, 1, 72, 0xFD, 0x85, 2, 0, 16, 0x88, 4, 0, 0, 0, 0x40, 0xFE,
+            0x0E, 1, 60, 0xFD, 0x85, 1, 8, 0x88, 4, 0, 0, 0, 0x48, 0xFF,
+        ];
+        let mut data = b"BNKl\x05\x00".to_vec();
+        data.extend(1u16.to_le_bytes());
+        for word in [0x40u32, 16, 0, 4] {
+            data.extend(word.to_le_bytes());
+        }
+        data.extend(patch);
+        data.resize(0x40, 0);
+        data.extend(0..16u8);
+        let p = Bank::parse(&data).unwrap().slots[0].clone().unwrap();
+        assert_eq!((p.regions.len(), p.regions[0].root_key, p.regions[1].volume), (2, 72, 60));
+        assert!(!p.own_samples(0) && p.own_samples(1) && !p.own_samples(2));
+        let cut = Bank::region_bank(&data, 0, 1).unwrap();
+        let one = Bank::parse(&cut).unwrap();
+        assert_eq!(one.slots.len(), 1);
+        let q = one.slots[0].as_ref().unwrap();
+        assert_eq!((&q.regions[..], &q.streams[..]), (&p.regions[1..], std::slice::from_ref(&p.regions[1].stream)));
+        assert_eq!(cut[0x40..], data[0x40..]);
+        assert!(Bank::region_bank(&data, 0, 2).is_err() && Bank::region_bank(&data, 1, 0).is_err());
     }
 
     /// Every speech file splits cleanly; the first one holds 30 streams.

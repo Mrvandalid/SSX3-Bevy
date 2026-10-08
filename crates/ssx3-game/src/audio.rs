@@ -288,24 +288,34 @@ impl Source for VoiceDecoder {
     }
 }
 
-/// A slot's sound: its samples (the first stream's WAV) and the regions a
-/// request plays that sound them (the others, on samples of their own, the
-/// WAVs don't hold: `docs/deviations.md`).
+/// A slot's sound: the regions a request plays, each with its samples.
 pub struct Slot {
-    pcm: Arc<Pcm>,
-    regions: Vec<Region>,
+    regions: Vec<(Region, Arc<Pcm>)>,
 }
 
 impl Slot {
-    /// Slot `slot` of `bank` from its WAV.
-    fn load(bank: &Bank, slot: usize, wav: impl Fn(usize) -> Option<PathBuf>) -> Option<Arc<Slot>> {
+    /// Slot `slot` of `bank` from its WAVs, by their names after the bank's
+    /// (`<n>.wav` the first region's samples, `<n>.r<k>.wav` region `k`'s
+    /// own: `ssx3-extract audio`), each looped as its region's stream says.
+    /// A region whose WAV is missing stays silent.
+    fn load(bank: &Bank, slot: usize, wav: impl Fn(&str) -> Option<PathBuf>) -> Option<Arc<Slot>> {
         let n = bank.subsong(slot)?;
         let patch = bank.slots[slot].as_ref()?;
-        let first = patch.streams.first()?;
-        let pcm = Arc::new(Pcm::from_wav(&std::fs::read(wav(n)?).ok()?, first.looping())?);
-        let data = first.tags.get(&0x88);
-        let regions = patch.regions.iter().filter(|r| r.plays(snd::VELOCITY, snd::KEY) && r.stream.tags.get(&0x88) == data).cloned().collect();
-        Some(Arc::new(Slot { pcm, regions }))
+        let mut first: Option<Arc<Pcm>> = None;
+        let mut regions = Vec::new();
+        for (k, r) in patch.regions.iter().enumerate().filter(|(_, r)| r.plays(snd::VELOCITY, snd::KEY)) {
+            let read = |name: &str| Some(Arc::new(Pcm::from_wav(&std::fs::read(wav(name)?).ok()?, r.stream.looping())?));
+            let pcm = if patch.own_samples(k) {
+                read(&format!("{n}.r{k}.wav"))
+            } else {
+                if first.is_none() {
+                    first = read(&format!("{n}.wav"));
+                }
+                first.clone()
+            };
+            regions.extend(pcm.map(|p| (r.clone(), p)));
+        }
+        (!regions.is_empty()).then(|| Arc::new(Slot { regions }))
     }
 }
 
@@ -329,7 +339,7 @@ impl Sounds {
         for (index, name) in WORLD_BANKS {
             let Some(path) = files.get(name) else { continue };
             let Some(bank) = std::fs::read(path).ok().and_then(|d| Bank::parse(&d).ok()) else { continue };
-            let slots = (0..bank.slots.len()).map(|slot| Slot::load(&bank, slot, |n| files.get(&format!("{name}.{n}.wav")).cloned())).collect();
+            let slots = (0..bank.slots.len()).map(|slot| Slot::load(&bank, slot, |wav| files.get(&format!("{name}.{wav}")).cloned())).collect();
             banks.insert(index, slots);
         }
         Sounds { banks }
@@ -340,7 +350,7 @@ impl Sounds {
     /// false if the file isn't there.
     pub fn load_bank(&mut self, index: u8, path: &Path) -> bool {
         let Some(bank) = std::fs::read(path).ok().and_then(|d| Bank::parse(&d).ok()) else { return false };
-        let slots = (0..bank.slots.len()).map(|slot| Slot::load(&bank, slot, |n| Some(PathBuf::from(format!("{}.{n}.wav", path.display()))))).collect();
+        let slots = (0..bank.slots.len()).map(|slot| Slot::load(&bank, slot, |wav| Some(PathBuf::from(format!("{}.{wav}", path.display()))))).collect();
         self.banks.insert(index, slots);
         true
     }
@@ -553,10 +563,10 @@ impl Audio<'_, '_> {
         voice.0.level.store(level, Ordering::Relaxed);
         voice.0.pan.store(pan.clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed);
         voice.set_pitch(pitch);
-        for r in &sound.regions {
+        for (r, pcm) in &sound.regions {
             let v = snd::Voice::start(r, &mut self.rand.0, snd::VELOCITY, snd::KEY, level);
             voice.0.alive.fetch_add(1, Ordering::Relaxed);
-            let handle = self.sources.add(VoiceSource { pcm: sound.pcm.clone(), ctrl: voice.0.clone(), snd: Mutex::new(Some(v)) });
+            let handle = self.sources.add(VoiceSource { pcm: pcm.clone(), ctrl: voice.0.clone(), snd: Mutex::new(Some(v)) });
             self.commands.spawn((AudioPlayer(handle), PlaybackSettings::DESPAWN));
         }
         voice.playing().then_some(voice)
@@ -660,35 +670,45 @@ mod tests {
     }
 
     /// Every world bank's sounds through the library's voices, a second
-    /// each, when the dump's converted banks are there: no voice blows past
-    /// the output's full scale, and the regions the slots keep play.
+    /// each, when the dump's converted banks are there: each slot keeps every
+    /// region the game's request plays, those on samples of their own (49)
+    /// with their own (as long as their stream says), and no voice blows past the
+    /// output's full scale (the dump at `SSX3_EXTRACTED`, else at the
+    /// repository's root).
     #[test]
     fn the_world_banks_play() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/DATA/AUDIO/AUDIO.BIG/data/audio");
+        let root = std::env::var_os("SSX3_EXTRACTED").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted"));
+        let dir = root.join("DATA/AUDIO/AUDIO.BIG/data/audio");
         let sounds = Sounds::load(&dir);
         if sounds.is_empty() {
             return;
         }
         let mut rand = snd::Rand::default();
-        let (mut played, mut regions) = (0, 0);
-        for slots in sounds.banks.values() {
-            for slot in slots.iter().flatten() {
+        let (mut played, mut regions, mut own) = (0, 0, 0);
+        for (index, name) in WORLD_BANKS {
+            let Some(bank) = std::fs::read(dir.join(name)).ok().and_then(|d| Bank::parse(&d).ok()) else { continue };
+            for (k, patch) in bank.slots.iter().enumerate() {
+                let Some(patch) = patch else { continue };
+                let slot = sounds.get(index, k).unwrap_or_else(|| panic!("{name} slot {k}"));
                 played += 1;
-                assert!(!slot.regions.is_empty());
-                for r in &slot.regions {
+                let plays: Vec<_> = (0..patch.regions.len()).filter(|&r| patch.regions[r].plays(snd::VELOCITY, snd::KEY)).collect();
+                assert_eq!(slot.regions.len(), plays.len(), "{name} slot {k}");
+                own += plays.iter().filter(|&&r| patch.own_samples(r)).count();
+                for (r, pcm) in &slot.regions {
                     regions += 1;
+                    assert_eq!(pcm.frames(), r.stream.samples() as usize, "{name} slot {k}");
                     let ctrl = Arc::new(VoiceCtrl::default());
                     ctrl.level.store(127, Ordering::Relaxed);
                     ctrl.master.store(115, Ordering::Relaxed);
                     ctrl.alive.store(1, Ordering::Relaxed);
                     let v = snd::Voice::start(r, &mut rand, snd::VELOCITY, snd::KEY, 127);
-                    let d = VoiceSource { pcm: slot.pcm.clone(), ctrl, snd: Mutex::new(Some(v)) }.decoder();
+                    let d = VoiceSource { pcm: pcm.clone(), ctrl, snd: Mutex::new(Some(v)) }.decoder();
                     let peak = d.take(OUT_RATE as usize * 2).fold(0f32, |m, x| m.max(x.abs()));
                     assert!(peak <= 1.0, "peak {peak}");
                 }
             }
         }
-        assert!(played > 100 && regions >= played, "{played} sounds, {regions} regions");
+        assert!(played > 100 && regions >= played && own == 49, "{played} sounds, {regions} regions, {own} on samples of their own");
     }
 
     /// The listener sits 1 m ahead of the eye and 25 cm up; the falloff is quadratic,
