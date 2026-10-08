@@ -1,8 +1,8 @@
 //! SSX 3's screen and world effects as plain Rust, for the Bevy app to draw:
 //! which sky a race shows, the depth fog's setting and CLUT, the board
 //! trails and the ground colour they take, the snow's sparkles, the
-//! riders' light sets and shadows. No Bevy dependency, so `cargo test`
-//! covers it. Spec: `docs/code/render.md` and `docs/code/effects.md`.
+//! riders' light sets and shadows, the falling snow. No Bevy dependency,
+//! so `cargo test` covers it. Spec: `docs/code/render.md` and `docs/code/effects.md`.
 
 pub mod fog;
 pub mod glow;
@@ -10,6 +10,7 @@ pub mod ground;
 pub mod light;
 pub mod shadow;
 pub mod sky;
+pub mod snow;
 pub mod sparkle;
 pub mod tint;
 pub mod trail;

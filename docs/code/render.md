@@ -371,7 +371,7 @@ The UI's rectangles and quads (`0x38DC68`–`0x38E8E0`, from the UI framework) f
 | `0x375580` | `gfx_init` | read | VU0 microcode, DMA and VIF reset, packet buffers (0x199940 and 0x4CC40 bytes), a semaphore pair, the render thread (`0x382280`) and the GS and VIF1 interrupt handlers (`0x382100`, `0x382190`), video modes, the draw list (`0x3948A0`, `0x362480`), the texture manager (`0x366AB0`), the default state (`0x500E20`), the background black, constants at `0x504130`–`0x507DCC` (not followed). |
 | `0x388BE8` | — | read | `vtable +0x7C`: the background colour (RGB floats × 255) into `+0x6AE0`. |
 | `0x382630` | — | partly read | The frame's clear: sprites in the background colour (reads `+0x6AE0`); its draw environment (COLCLAMP 1, PRMODECONT 1, TEXA, PABE 0, FBA 0, dithering from `+0x59E0`: *Terrain lighting*). |
-| `0x37D4A8` | — | skim | Opens the frame's packet when `+0x6B90` is 0 (35 callers). |
+| `0x37D4A8` | — | read | Opens the frame's packet when `+0x6B90` is 0 (35 callers): sets it, builds the view's matrices (`+0x6B30` = `+0x6AF0` × the camera's `[+0x13E4]`, `+0x5780` the camera's, `+0x5800` = `+0x57C0` × it, `+0x58A0` the clip matrix `+0x5860` × it), then `0x364080`. |
 | `0x37D9C8` | — | read | `vtable +0x2EC` (not a Ghidra function): a box against a clip matrix on VU0 (pair 174): 0 inside, 1 outside, 2 crossing. |
 | `0x369778` | `gfx_draw_instance` | read | `vtable +0x304`: `gfx_draw_model` with fade 1.0, the instance's materials `+0x94` and matrix `+0x10`. |
 | `0x37DD78` | `gfx_draw_model` | read | Partly: the cull, the data base (instance tail or model), scale, model flags, the material states, the passes and records (above); the matrix maths not followed. |
@@ -432,7 +432,7 @@ The UI's rectangles and quads (`0x38DC68`–`0x38E8E0`, from the UI framework) f
 | Address | Name | Status | What it does |
 |---|---|---|---|
 | `0x392B98` | `render_static_init` | read | The module's static initialiser: the terrain's `MSCAL` tables (above), the default render state `0x500E20`, constant matrices (`0x5043C0` clip to texture), the fog colour `0x504120`, the light-set tint `0x504210`, a random state (`0x5041E0`), the packet stack (`0x38EE50`), the sine table (`0x392940`). |
-| `0x392940` | — | skim | Fills the 512-entry sine table `0x5049B8` (the snowfall's). |
+| `0x392940` | `sine_table_fill` | read | The sine table `0x5049B8`: 640 entries, sin(k × 2π/512) (`0x31BA28`), so entry k + 128 is the cosine (the snowfall's gusts). |
 | `0x37D298` | `gfx_add_shadow` | read | vtable `+0x21C`: a 0xA0-byte shadow record (centre, clip matrix, texture matrix, 1.0, texture) at `gfx+0x13F0`. |
 | `0x37DAC8` | `gfx_shadows_touching_box` | read | A bit per shadow record whose clip matrix doesn't put the box wholly outside (vtable `+0x2EC`). |
 | `0x37DB80` | `model_vu_matrix2` | read | `UNPACK` of a second 4 × 4 to TOPS + 5. |
@@ -536,7 +536,7 @@ The UI's rectangles and quads (`0x38DC68`–`0x38E8E0`, from the UI framework) f
 | `0x37D340`–`0x37D478` (3) | — | skim | vtable `+0x1BC` (the shadow's), `+0x1C4`, `+0x1CC` (from `hud_setup`). |
 | `0x37D728`, `0x37D860` | — | skim | vtable `+0x2DC`, `+0x2E4`: points to the screen for the sun, the glows, the halos and the billboards. |
 | `0x37FEC0` | — | skim | vtable `+0x30C` (script objects, the crowd); not read. |
-| `0x380E50`, `0x381230` | — | skim | vtable `+0x2AC`, `+0x2B4`: the snow boxes' flakes. |
+| `0x380E50`, `0x381230` | `gfx_snow_draw`, `gfx_snow_haze_draw` | read | vtable `+0x2AC`, `+0x2B4`: a snow box's flakes, kind 5, `MSCAL` 0 or 129 ([effects.md](effects.md), *Snowfall*). |
 | `0x381610`, `0x383560` | — | skim | vtable `+0x24C`: a grid mesh drawn (11 callers: the avalanche, the WorldPainter's debug view, …); its 5000-byte worker. |
 | `0x381A50`, `0x381CB0` | — | skim | vtable `+0x25C` (from script objects); `+0x2BC` (no callers). |
 | `0x3832C0`, `0x383358` | — | skim | Not read (`0x3832C0` has no callers). |

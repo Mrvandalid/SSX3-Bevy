@@ -70,11 +70,11 @@ fn vmul(a: f32, b: f32) -> f32 {
 /// The VU's random generator as PCSX2 models it: `RINIT` takes a value's
 /// mantissa under the exponent of 1.0, `RNEXT` shifts a 23-bit register
 /// left feeding back bits 4 and 22.
-fn rinit(v: f32) -> u32 {
+pub(crate) fn rinit(v: f32) -> u32 {
     0x3F80_0000 | (v.to_bits() & 0x7F_FFFF)
 }
 
-fn rnext(r: &mut u32) -> f32 {
+pub(crate) fn rnext(r: &mut u32) -> f32 {
     let feed = ((*r >> 4) ^ (*r >> 22)) & 1;
     *r = ((*r << 1) ^ feed) & 0x7F_FFFF | 0x3F80_0000;
     f32::from_bits(*r)

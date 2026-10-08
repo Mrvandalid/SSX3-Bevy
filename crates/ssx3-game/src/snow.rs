@@ -1,0 +1,278 @@
+//! The falling snow (`docs/code/effects.md`, *Snowfall*; [`ssx3_fx::snow`]):
+//! each tick the camera's weather query at the eye and the six boxes'
+//! wind and fall; each frame the boxes follow the camera and lay out their
+//! flakes, drawn the way the kind-5 VU routine hands them to the GS: `sfal`
+//! sprites facing the screen, half a side the box's half-size (cm) at the
+//! flake's depth, MODULATEd by the flake's colour, blended (Cs − Cd) × As +
+//! Cd, depth-tested GREATER without writing it, on the game's layer 7:
+//! after the depth fog, before the light glow and the screen tint.
+
+use bevy::asset::{RenderAssetUsages, embedded_asset, load_embedded_asset};
+use bevy::camera::Projection;
+use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
+use bevy::mesh::VertexBufferLayout;
+use bevy::prelude::*;
+use bevy::render::render_asset::RenderAssets;
+use bevy::render::render_resource::binding_types::{sampler, texture_2d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer_sized};
+use bevy::render::render_resource::{
+    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent, BlendFactor, BlendOperation, BlendState, BufferInitDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites,
+    Extent3d, FragmentState, MultisampleState, PipelineCache, PrimitiveState, RenderPassDescriptor, RenderPipelineDescriptor, SamplerBindingType, ShaderStages, SpecializedRenderPipeline, SpecializedRenderPipelines,
+    TextureDimension, TextureFormat, TextureSampleType, TextureUsages, VertexAttribute, VertexFormat, VertexState, VertexStepMode,
+};
+use bevy::render::renderer::{RenderContext, ViewQuery};
+use bevy::render::texture::GpuImage;
+use bevy::render::view::{ExtractedView, Msaa, ViewDepthTexture, ViewTarget};
+use bevy::render::{Extract, ExtractSchedule, GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::shader::{Shader, ShaderDefVal};
+use ssx3_fx::snow::{Snowfall, View, WeatherQuery};
+use ssx3_fx::trail::FxRand;
+
+use crate::fog::{FogPass, Painters, camera_place};
+use crate::glow::GlowPass;
+
+pub struct SnowPlugin;
+
+impl Plugin for SnowPlugin {
+    fn build(&self, app: &mut App) {
+        embedded_asset!(app, "snow.wgsl");
+        app.add_systems(Startup, setup).add_systems(FixedUpdate, tick).add_systems(PostUpdate, (depth_usages, lay_out.after(bevy::transform::TransformSystems::Propagate)));
+        let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
+        render_app
+            .init_resource::<ExtractedSnow>()
+            .init_gpu_resource::<SpecializedRenderPipelines<SnowPipeline>>()
+            .add_systems(ExtractSchedule, extract)
+            .add_systems(RenderStartup, init_pipeline)
+            .add_systems(Render, prepare_pipelines.in_set(RenderSystems::Prepare))
+            .add_systems(Core3d, snow_pass.in_set(Core3dSystems::PostProcess).after(FogPass).before(GlowPass));
+    }
+}
+
+/// The camera's weather query (effects record 6's `+0x20`), the boxes, the
+/// effects' generator their gusts draw from (a copy of the game's
+/// gp+0xA24, which the trails keep their own of), the eye last frame (cm;
+/// `snowfall_new` starts it at the origin) and this frame's flakes.
+#[derive(Resource)]
+struct Snow {
+    query: WeatherQuery,
+    fall: Snowfall,
+    rand: FxRand,
+    last_eye: Vec3,
+    flakes: Vec<SnowFlake>,
+}
+
+/// A flake to draw: its centre (Bevy metres), half its side (metres), its
+/// GS colour and whether its centre must lie in the view.
+#[derive(Clone, Copy)]
+struct SnowFlake {
+    centre: Vec3,
+    half: f32,
+    rgba: [u8; 4],
+    clipped: bool,
+}
+
+/// `sfal` (`data/textures/particle.ssh`, the renderer's texture 8), with
+/// the GS's values.
+#[derive(Resource)]
+struct SnowArt(Handle<Image>);
+
+fn setup(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Assets<Image>>) {
+    if args.plain || args.anim.is_some() {
+        return;
+    }
+    // The boxes' seeds are `rand_clock`'s, seeded from the console's clock.
+    let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u32);
+    let mut rand = ssx3_script::rand::Rand::seeded(clock);
+    commands.insert_resource(Snow { query: WeatherQuery::default(), fall: Snowfall::new(|| rand.draw()), rand: FxRand::default(), last_eye: Vec3::ZERO, flakes: Vec::new() });
+    let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
+    let Ok(data) = std::fs::read(extracted.join("DATA/TEXTURES/PARTICLE.SSH")) else { return };
+    let Some(img) = ssx3_formats::ssh::decode_raw(&data).unwrap_or_default().into_iter().find(|i| i.short_name == "sfal") else { return };
+    let image = Image::new(Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }, TextureDimension::D2, img.rgba, TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD);
+    commands.insert_resource(SnowArt(images.add(image)));
+}
+
+/// `snowfall_tick`: the camera's weather at the eye, on the location your
+/// rider's ground is in, then each box's step.
+fn tick(ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, With<Camera3d>>, snow: Option<ResMut<Snow>>, args: Res<crate::Args>) {
+    let (Some(painters), Some(mut snow)) = (painters, snow) else { return };
+    let Some((eye, location)) = camera_place(&ride, &cameras, &args) else { return };
+    let snow = &mut *snow;
+    let weather = snow.query.at(painters.0.get(&location), eye.0, eye.1);
+    snow.fall.tick(&weather, &mut snow.rand);
+}
+
+/// A Bevy vector in game axes (x, y, z) = Bevy (x, −z, y).
+fn game(v: Vec3) -> Vec3 {
+    Vec3::new(v.x, -v.z, v.y)
+}
+
+/// `snowfall_draw`: the boxes follow the camera's movement and lay out
+/// their flakes around its eye.
+fn lay_out(cameras: Query<(&GlobalTransform, &Projection), With<Camera3d>>, snow: Option<ResMut<Snow>>) {
+    let Some(mut snow) = snow else { return };
+    snow.flakes.clear();
+    let Some((camera, projection)) = cameras.iter().next() else { return };
+    let (near, far) = match projection {
+        Projection::Custom(c) => c.get::<crate::projection::Clipped>().map_or((30.0, 30000.0), |p| (p.near * 100.0, p.far * 100.0)),
+        _ => (30.0, 30000.0),
+    };
+    let eye = game(camera.translation()) * 100.0;
+    let moved = eye - snow.last_eye;
+    snow.last_eye = eye;
+    let view = View { forward: game(camera.forward().into()), near, far };
+    let flakes = snow.fall.draw(moved, &view);
+    snow.flakes = flakes
+        .into_iter()
+        .map(|f| SnowFlake { centre: crate::world::to_bevy((eye + f.pos).to_array()), half: f.half / 100.0, rgba: f.rgba, clipped: f.clipped })
+        .collect();
+}
+
+/// The pass reads the scene's depth for its test.
+fn depth_usages(mut cameras: Query<&mut Camera3d>, snow: Option<Res<Snow>>) {
+    if snow.is_none() {
+        return;
+    }
+    for mut camera in &mut cameras {
+        if camera.depth_texture_usages.0 & TextureUsages::TEXTURE_BINDING.bits() == 0 {
+            camera.depth_texture_usages.0 |= TextureUsages::TEXTURE_BINDING.bits();
+        }
+    }
+}
+
+/// A sprite corner: the flake's centre, the corner (±1, ±1), its (u, v),
+/// its colour (R, G, B, A as the GS's bytes), half its side and whether it
+/// is clipped by its centre.
+type SnowVertex = [f32; 13];
+
+#[derive(Resource, Default)]
+struct ExtractedSnow {
+    vertices: Vec<SnowVertex>,
+    texture: Option<AssetId<Image>>,
+}
+
+fn extract(snow: Extract<Option<Res<Snow>>>, art: Extract<Option<Res<SnowArt>>>, mut out: ResMut<ExtractedSnow>) {
+    out.vertices.clear();
+    out.texture = art.as_ref().map(|a| a.0.id());
+    let Some(snow) = snow.as_ref() else { return };
+    for f in &snow.flakes {
+        let p = f.centre;
+        let [r, g, b, a] = f.rgba.map(f32::from);
+        // From the corner right and up with (0, 0) to the one left and down
+        // with (1, 1), as the routine's sprite.
+        let v = |cx: f32, cy: f32, u: f32, w: f32| [p.x, p.y, p.z, cx, cy, u, w, r, g, b, a, f.half, f32::from(u8::from(f.clipped))];
+        let (a0, a1, b0, b1) = (v(1.0, 1.0, 0.0, 0.0), v(-1.0, 1.0, 1.0, 0.0), v(1.0, -1.0, 0.0, 1.0), v(-1.0, -1.0, 1.0, 1.0));
+        out.vertices.extend_from_slice(&[a0, a1, b0, a1, b1, b0]);
+    }
+}
+
+fn bytes(floats: &[f32]) -> Vec<u8> {
+    floats.iter().flat_map(|f| f.to_le_bytes()).collect()
+}
+
+#[derive(Resource)]
+struct SnowPipeline {
+    view_layout: BindGroupLayoutDescriptor,
+    texture_layout: BindGroupLayoutDescriptor,
+    texture_layout_msaa: BindGroupLayoutDescriptor,
+    shader: Handle<Shader>,
+}
+
+fn init_pipeline(mut commands: Commands, asset_server: Res<AssetServer>) {
+    let textures = |depth| BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (texture_2d(TextureSampleType::Float { filterable: true }), sampler(SamplerBindingType::Filtering), depth));
+    commands.insert_resource(SnowPipeline {
+        view_layout: BindGroupLayoutDescriptor::new("snow_view_layout", &BindGroupLayoutEntries::single(ShaderStages::VERTEX, uniform_buffer_sized(false, Some(std::num::NonZeroU64::new(80).unwrap())))),
+        texture_layout: BindGroupLayoutDescriptor::new("snow_texture_layout", &textures(texture_depth_2d())),
+        texture_layout_msaa: BindGroupLayoutDescriptor::new("snow_texture_layout_msaa", &textures(texture_depth_2d_multisampled())),
+        shader: load_embedded_asset!(asset_server.as_ref(), "snow.wgsl"),
+    });
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct SnowKey {
+    format: TextureFormat,
+    /// The depth texture's samples (the pass draws into the resolved frame).
+    samples: u32,
+}
+
+impl SpecializedRenderPipeline for SnowPipeline {
+    type Key = SnowKey;
+
+    fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
+        // (Cs − Cd) × As + Cd; the frame's alpha kept.
+        let blend = BlendState {
+            color: BlendComponent { src_factor: BlendFactor::SrcAlpha, dst_factor: BlendFactor::OneMinusSrcAlpha, operation: BlendOperation::Add },
+            alpha: BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
+        };
+        let (texture_layout, shader_defs): (_, Vec<ShaderDefVal>) =
+            if key.samples > 1 { (self.texture_layout_msaa.clone(), vec!["MULTISAMPLED".into()]) } else { (self.texture_layout.clone(), Vec::new()) };
+        RenderPipelineDescriptor {
+            label: Some("snow_pipeline".into()),
+            layout: vec![self.view_layout.clone(), texture_layout],
+            vertex: VertexState {
+                shader: self.shader.clone(),
+                entry_point: Some("vertex".into()),
+                buffers: vec![VertexBufferLayout {
+                    array_stride: std::mem::size_of::<SnowVertex>() as u64,
+                    step_mode: VertexStepMode::Vertex,
+                    attributes: vec![
+                        VertexAttribute { format: VertexFormat::Float32x3, offset: 0, shader_location: 0 },
+                        VertexAttribute { format: VertexFormat::Float32x2, offset: 12, shader_location: 1 },
+                        VertexAttribute { format: VertexFormat::Float32x2, offset: 20, shader_location: 2 },
+                        VertexAttribute { format: VertexFormat::Float32x4, offset: 28, shader_location: 3 },
+                        VertexAttribute { format: VertexFormat::Float32, offset: 44, shader_location: 4 },
+                        VertexAttribute { format: VertexFormat::Float32, offset: 48, shader_location: 5 },
+                    ],
+                }],
+                shader_defs: shader_defs.clone(),
+            },
+            fragment: Some(FragmentState {
+                shader: self.shader.clone(),
+                entry_point: Some("fragment".into()),
+                shader_defs,
+                targets: vec![Some(ColorTargetState { format: key.format, blend: Some(blend), write_mask: ColorWrites::ALL })],
+            }),
+            primitive: PrimitiveState { cull_mode: None, ..default() },
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            ..default()
+        }
+    }
+}
+
+#[derive(Component)]
+struct SnowPipelineId(CachedRenderPipelineId);
+
+fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>, mut pipelines: ResMut<SpecializedRenderPipelines<SnowPipeline>>, pipeline: Res<SnowPipeline>, views: Query<(Entity, &ExtractedView, &Msaa), With<Camera3d>>) {
+    for (entity, view, msaa) in &views {
+        let id = pipelines.specialize(&pipeline_cache, &pipeline, SnowKey { format: view.target_format, samples: msaa.samples() });
+        commands.entity(entity).insert(SnowPipelineId(id));
+    }
+}
+
+/// What the pass reads of a view.
+type SnowView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static SnowPipelineId, &'static Msaa);
+
+fn snow_pass(view: ViewQuery<SnowView>, snow: Res<ExtractedSnow>, snow_pipeline: Res<SnowPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, mut ctx: RenderContext) {
+    if snow.vertices.is_empty() {
+        return;
+    }
+    let (extracted, target, depth, id, msaa) = view.into_inner();
+    let Some(pipeline) = pipeline_cache.get_render_pipeline(id.0) else { return };
+    let Some(texture) = snow.texture.and_then(|id| images.get(id)) else { return };
+    let clip_from_world = extracted.clip_from_world.unwrap_or_else(|| extracted.clip_from_view * extracted.world_from_view.to_matrix().inverse());
+    // The view's matrix and its projection's x and y scales.
+    let p = extracted.clip_from_view;
+    let mut uniform = clip_from_world.to_cols_array().to_vec();
+    uniform.extend_from_slice(&[p.x_axis.x, p.y_axis.y, 0.0, 0.0]);
+    let device = ctx.render_device().clone();
+    let view_buffer = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("snow_view"), contents: &bytes(&uniform), usage: BufferUsages::UNIFORM });
+    let vertices = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("snow_vertices"), contents: &bytes(snow.vertices.as_flattened()), usage: BufferUsages::VERTEX });
+    let view_group = device.create_bind_group(Some("snow_view"), &pipeline_cache.get_bind_group_layout(&snow_pipeline.view_layout), &BindGroupEntries::single(view_buffer.as_entire_binding()));
+    let layout = if msaa.samples() > 1 { &snow_pipeline.texture_layout_msaa } else { &snow_pipeline.texture_layout };
+    let texture_group = device.create_bind_group(Some("snow_texture"), &pipeline_cache.get_bind_group_layout(layout), &BindGroupEntries::sequential((&texture.texture_view, &texture.sampler, depth.view())));
+    let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor { label: Some("snowfall"), color_attachments: &[Some(target.get_unsampled_color_attachment())], ..default() });
+    pass.set_vertex_buffer(0, vertices.slice(..));
+    pass.set_bind_group(0, &view_group, &[]);
+    pass.set_bind_group(1, &texture_group, &[]);
+    pass.set_render_pipeline(pipeline);
+    pass.draw(0..snow.vertices.len() as u32, 0..1);
+}

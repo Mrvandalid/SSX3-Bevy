@@ -81,7 +81,7 @@ impl Default for FxRand {
 }
 
 impl FxRand {
-    fn step(bits: u32) -> u32 {
+    pub(crate) fn step(bits: u32) -> u32 {
         bits.wrapping_mul(0x18FCD).wrapping_add(0xE9_507C) & 0x7F_FFFF | 0x3F80_0000
     }
 }
