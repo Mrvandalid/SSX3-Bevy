@@ -9,6 +9,8 @@
 //!   → one `x.mpf.<n>.wav` per segment, read from the `.mus` that `MUSIC.INF` names
 //! - loop banks (`*.mus` starting `BNKl`) → hard-linked as `x.mus.bnk`, then as banks
 //! - `*.mpc` movies → `x.mpc.mpg` (the MPEG-2 video copied as-is), with ffmpeg
+//! - each world's location banks (`.ssb` kind 20, `BNKl`, rid 0 and 1: the
+//!   game's banks 8 and 9) → `x.ssb.l<location>r<rid>.bnk`, then as banks
 //!
 //! Existing outputs are skipped, so the command can be re-run after a failure.
 
@@ -82,6 +84,10 @@ fn region_jobs(bank: &Path, files: &BTreeSet<PathBuf>) -> Result<Vec<Job>> {
 pub fn run(dir: &Path, tools: &Tools, jobs: usize) -> Result {
     let mut files = BTreeSet::new();
     collect(dir, &mut files)?;
+    if write_world_banks(&files)? {
+        files.clear();
+        collect(dir, &mut files)?;
+    }
     write_music_maps(&files)?;
     let lower = |p: &Path| p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase());
     let has = |p: &Path, suffix: &str| files.contains(&suffixed(p, suffix));
@@ -244,6 +250,31 @@ fn write_music_maps(files: &BTreeSet<PathBuf>) -> Result {
 ")?;
     }
     Ok(())
+}
+
+/// Each `.ssb` world's location banks (kind 20, `BNKl`; `0x2869D0` loads
+/// rid r into bank 8 + r) written beside it as `x.ssb.l<location>r<rid>.bnk`
+/// for the bank conversion, where missing or changed. True when it wrote one.
+fn write_world_banks(files: &BTreeSet<PathBuf>) -> Result<bool> {
+    use ssx3_formats::world::ssb;
+    let mut wrote = false;
+    for f in files.iter().filter(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("ssb"))) {
+        let data = std::fs::read(f)?;
+        let mut seen = BTreeSet::new();
+        for group in ssb::groups(&data)? {
+            for b in ssb::blocks(&group)? {
+                if b.kind != ssb::kind::AUDIO_BANK || !b.data.starts_with(b"BNKl") || !seen.insert((b.track, b.rid)) {
+                    continue;
+                }
+                let out = suffixed(f, &format!(".l{:02}r{}.bnk", b.track, b.rid));
+                if std::fs::read(&out).ok().as_deref() != Some(b.data) {
+                    std::fs::write(&out, b.data)?;
+                    wrote = true;
+                }
+            }
+        }
+    }
+    Ok(wrote)
 }
 
 fn suffixed(p: &Path, suffix: &str) -> PathBuf {

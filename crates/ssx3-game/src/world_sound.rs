@@ -69,6 +69,7 @@ struct Zone {
 /// 3D) and its mix category; stopped ones fade out still placed.
 struct Playing {
     voice: Voice,
+    bank: u8,
     spatial: Spatial,
     volume: i32,
     at: Option<Vec3>,
@@ -96,6 +97,45 @@ pub struct WorldSounds {
     zone: Zone,
     queue: Vec<Queued>,
     frame: u64,
+    /// The location whose banks 8 and 9 are loaded, and which are.
+    banks_of: Option<u8>,
+    banks: [bool; 2],
+    /// The zone loop (`zone_sound_tick` `0x29CFB8`): the first rider's
+    /// location last seen (`+0x5FC0`), the loop's on flag (`+0x5FC4`) and
+    /// voice (`+0x5FC8`).
+    zone_location: Option<u8>,
+    zone_on: bool,
+    zone_voice: Option<Voice>,
+}
+
+/// `zone_sound_tick`'s fades (`gp−0x459C`…`gp−0x4594`): the loop's stop and
+/// banks 8 and 9's voices, 5.03 s.
+const ZONE_FADE: f32 = 5.029984;
+
+/// Sections below this (the events' own, 0–21: `0x22E0D0`'s index of the
+/// location among the section records `0x441D68`) keep the zone loop.
+const ZONE_SECTIONS: u8 = 22;
+
+impl WorldSounds {
+    /// `zone_loop_start` (`0x29D098`): with bank 9 loaded (`+0x6C74`), its
+    /// slot 0 at the default volume, mix 5, no place; the loop on either way.
+    fn zone_start(&mut self, audio: &mut Audio, mixer: &Mixer) {
+        if self.banks[1] {
+            self.zone_voice = audio.play(crate::audio::bank::LOCATION + 1, 0, mixer.voice(ssx3_audio::mix::cat::EFFECTS), 127, 0.0, 1.0);
+        }
+        self.zone_on = true;
+    }
+
+    /// `zone_loop_stop` (`0x29D3A0`): the loop's voice stopped over `fade`
+    /// seconds, the loop off.
+    fn zone_stop(&mut self, fade: f32) {
+        if self.zone_on {
+            if let Some(v) = self.zone_voice.take() {
+                v.stop_over(fade);
+            }
+            self.zone_on = false;
+        }
+    }
 }
 
 /// A positioned voice starts silent; its first 3D update (this tick's) sets it.
@@ -122,7 +162,7 @@ impl Player for Out<'_, '_, '_> {
         };
         let spatial = if s.attenuate { Spatial::new(0.0, 0.0) } else { Spatial::unattenuated() };
         *self.next += 1;
-        self.voices.insert(*self.next, Playing { voice, spatial, volume: s.volume, at, cat: s.cat, stopped: false });
+        self.voices.insert(*self.next, Playing { voice, bank, spatial, volume: s.volume, at, cat: s.cat, stopped: false });
         Some(*self.next)
     }
 
@@ -192,12 +232,66 @@ fn load_zone(args: Res<Args>, mut ws: ResMut<WorldSounds>, mut sounds: ResMut<So
     (z.loading, z.loaded) = (false, true);
 }
 
+/// The location's banks 8 and 9 (`0x2869D0`: its kind-20 blocks, rid r
+/// into bank 8 + r, as `ssx3-extract audio` writes them beside the world:
+/// `<world>.l<location>r<rid>.bnk`), for the first rider's location as it
+/// changes; a location without them leaves the last ones. Replacing one
+/// unloads the last (`0x286A40`: the zone loop and the bank's voices
+/// stopped).
+fn load_location_banks(args: Res<Args>, ride: Option<Res<Ride>>, mut ws: ResMut<WorldSounds>, mut sounds: ResMut<Sounds>) {
+    let Some(ride) = ride else { return };
+    // Location 0 is the board's before its first ground (the game's −1).
+    let Some(location) = ride.race.racers.first().map(|r| r.board.location).filter(|&l| l != 0) else { return };
+    if ws.banks_of == Some(location) {
+        return;
+    }
+    ws.banks_of = Some(location);
+    for rid in 0..2u8 {
+        let path = PathBuf::from(format!("{}.l{location:02}r{rid}.bnk", args.world));
+        if !path.is_file() {
+            continue;
+        }
+        let bank = crate::audio::bank::LOCATION + rid;
+        if ws.banks[usize::from(rid)] {
+            ws.zone_stop(0.0);
+            for p in ws.voices.values_mut().filter(|p| p.bank == bank) {
+                p.voice.stop();
+                p.stopped = true;
+            }
+        }
+        ws.banks[usize::from(rid)] = sounds.load_bank(bank, &path);
+    }
+}
+
 /// Run after the race's sounds (`crate::ride_sound::tick`).
 fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>, mut ws: ResMut<WorldSounds>, mut audio: Audio, mixer: Res<Mixer>, scripts: Option<Res<crate::world::WorldScripts>>) {
     let (Some(ride), Some(triggers)) = (ride, triggers) else { return };
     let Some(infos) = triggers.infos.as_ref() else { return };
     let Some(cam) = ride.camera.as_ref() else { return };
     let ws = &mut *ws;
+    // The zone loop (`zone_sound_tick`, then `zone_loop_keep` later in the
+    // audio frame): a new location for the first rider starts it in an
+    // event's own section, else stops it and fades banks 8 and 9's voices.
+    if let Some(location) = ride.race.racers.first().map(|r| r.board.location).filter(|&l| l != 0)
+        && ws.zone_location != Some(location)
+    {
+        ws.zone_location = Some(location);
+        if location < ZONE_SECTIONS {
+            ws.zone_start(&mut audio, &mixer);
+        } else {
+            ws.zone_stop(ZONE_FADE);
+            for p in ws.voices.values_mut().filter(|p| p.bank == crate::audio::bank::LOCATION || p.bank == crate::audio::bank::LOCATION + 1) {
+                p.voice.stop_over(ZONE_FADE);
+                p.stopped = true;
+            }
+        }
+    }
+    // `zone_loop_keep` (`0x29D338`): the loop on and its voice ended (or
+    // none), stopped and started again.
+    if ws.zone_on && !ws.zone_voice.as_ref().is_some_and(Voice::playing) {
+        ws.zone_stop(0.0);
+        ws.zone_start(&mut audio, &mixer);
+    }
     let mut out = Out { audio: &mut audio, mixer: &mixer, voices: &mut ws.voices, next: &mut ws.next, zone: &mut ws.zone };
     // A race begun (the GameModule's enter, `wtrig_reset`).
     if ride.is_added() {
@@ -256,6 +350,6 @@ pub struct WorldSoundPlugin;
 
 impl Plugin for WorldSoundPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<WorldSounds>().add_systems(FixedUpdate, (load_zone, tick).chain().after(crate::ride_sound::tick));
+        app.init_resource::<WorldSounds>().add_systems(FixedUpdate, (load_location_banks, load_zone, tick).chain().after(crate::ride_sound::tick));
     }
 }

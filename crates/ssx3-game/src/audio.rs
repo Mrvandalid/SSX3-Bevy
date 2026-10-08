@@ -34,6 +34,9 @@ pub mod bank {
     /// The ambience a world trigger names (`zone_bank_load`: `<name>.bnk`).
     pub const ZONE: u8 = 3;
     pub const CROWD: u8 = 5;
+    /// The location's own banks (its `.ssb` kind-20 blocks, rid 0 and 1,
+    /// `0x2869D0`): 8 and 9.
+    pub const LOCATION: u8 = 8;
     pub const LAND: u8 = 10;
     pub const SPUBOARD: u8 = 0x10;
 }
@@ -114,6 +117,9 @@ struct VoiceCtrl {
     azimuth: AtomicU32,
     pitch: AtomicU32,
     stop: AtomicBool,
+    /// The stop's fade (library ticks): `voice_pause`'s 25, or a stop with
+    /// a fade time's (`0x2AC8A8`: the seconds × 100).
+    stop_ticks: AtomicI32,
     /// The regions' voices still sounding.
     alive: AtomicU32,
 }
@@ -127,6 +133,7 @@ impl Default for VoiceCtrl {
             azimuth: AtomicU32::new(0),
             pitch: AtomicU32::new(1f32.to_bits()),
             stop: AtomicBool::new(false),
+            stop_ticks: AtomicI32::new(snd::STOP_TICKS),
             alive: AtomicU32::new(0),
         }
     }
@@ -156,6 +163,15 @@ impl Voice {
     /// `voice_pause`: the library fades it out over 25 ticks.
     pub fn stop(&self) {
         self.0.stop.store(true, Ordering::Relaxed);
+    }
+
+    /// A stop with a fade time (`0x2AD318` → `0x2AC8A8`): the library fades
+    /// it out over (int)(seconds × 100) ticks; 0 is `voice_pause`'s.
+    pub fn stop_over(&self, seconds: f32) {
+        if seconds != 0.0 {
+            self.0.stop_ticks.store((seconds * 100.0) as i32, Ordering::Relaxed);
+        }
+        self.stop();
     }
 
     /// Whether it's still sounding (a one-shot ends by itself).
@@ -221,7 +237,7 @@ impl VoiceDecoder {
         let Some(v) = self.snd.as_mut() else { return false };
         if !self.stopping && self.ctrl.stop.load(Ordering::Relaxed) {
             self.stopping = true;
-            v.stop();
+            v.fade(self.ctrl.stop_ticks.load(Ordering::Relaxed), -1);
         } else if !self.stopping {
             let level = self.ctrl.level.load(Ordering::Relaxed);
             if level != self.applied {
