@@ -320,6 +320,16 @@ pub struct Board {
     /// where the effects sample the ground colour); `None` on anything else
     /// or no ground.
     pub ground_patch: Option<(u32, f32, f32)>,
+    /// The ground point (`Rider+0x460`): the point of the hit the ground
+    /// was last taken from, with its normal and surface (the probe's,
+    /// `ground_probe`; the touchdown's, `air_touchdown`; the tumble's,
+    /// `tumble_air_post` and `phys_tumble_ground`; the rail point,
+    /// `rail_step`), or the rider's place (`rider_place`); it stays through
+    /// the air. (`0x1242B0`, not read, sets it with the normal and surface
+    /// too.) The effects ask the WorldPainter at its (x, y)
+    /// (`rider_tick_effects` `0x1218D0`), and the trail lays its marks on
+    /// the plane through it.
+    pub ground_point: Vec3,
     /// The rail being ground, if any; the board counts as grounded on it.
     pub rail: Option<Grind>,
     /// The rail balance (`Rider+0x22C`, −1 to 1): the stick on a rail.
@@ -928,6 +938,7 @@ impl Board {
             b.pos += Vec3::Z * height;
             b.grounded = false;
         }
+        b.ground_point = b.pos;
         b
     }
 
@@ -957,6 +968,7 @@ impl Board {
             location: 0,
             ground_flags: 0,
             ground_patch: None,
+            ground_point: pos,
             rail: None,
             goofy: false,
             switch: false,
@@ -1957,6 +1969,7 @@ impl Board {
                     let d = (target - hit.point).dot(m);
                     self.normal = m;
                     self.surface = world.tris[hit.tri as usize].surface;
+                    self.ground_point = hit.point;
                     self.location = world.tris[hit.tri as usize].location;
                     let flags = world.patch_flags(hit.tri);
                     if flags != 0xFFFF {
@@ -2727,6 +2740,7 @@ impl Board {
         let surface = world.tris[hit.tri as usize].surface;
         self.height = h;
         self.normal = hit.outward;
+        self.ground_point = hit.point;
         self.set_ground_side();
         self.surface = surface;
         self.location = world.tris[hit.tri as usize].location;
@@ -2828,6 +2842,7 @@ impl Board {
             return;
         }
         self.surface = world.tris[hit.tri as usize].surface;
+        self.ground_point = hit.point;
         self.location = world.tris[hit.tri as usize].location;
         let s = surface::surface(self.surface);
         let height = match self.bone {
@@ -3065,7 +3080,7 @@ impl Board {
             if g.t >= 160.0 && into <= 0.0 && h <= 10.0 {
                 self.predictor = Predictor::start(self.pos, self.vel);
                 self.sync_prediction();
-                (self.normal, self.surface, self.height) = (n, world.tris[g.tri as usize].surface, h);
+                (self.normal, self.surface, self.height, self.ground_point) = (n, world.tris[g.tri as usize].surface, h, g.point);
                 self.vel -= n * into;
                 if h < 0.0 {
                     self.pos -= n * h;
@@ -3352,6 +3367,7 @@ impl Board {
         if let Some(hit) = world.rails.nearest(self.board_place(), 300.0) {
             // The surface is the rail's (`Rider+0x438`), in reach or not.
             self.surface = world.rails.rails[hit.rail].surface;
+            self.ground_point = hit.point;
             let speed = self.vel.length();
             let q = if speed >= 555.55554 { speed * 0.00090000004 } else { 0.5 };
             if g.time < 0.6 {

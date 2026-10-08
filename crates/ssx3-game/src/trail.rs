@@ -137,7 +137,7 @@ pub(crate) fn step_trails(ride: Option<Res<crate::ride::Ride>>, terrain: Option<
             corners: Input::board_corners(b.pos, b.heading, b.ground_side, b.press),
             velocity: b.vel,
             normal: b.normal,
-            ground: b.pos,
+            ground: b.ground_point,
             height: b.height,
             colour: colour.0,
         };

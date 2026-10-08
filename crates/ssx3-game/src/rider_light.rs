@@ -79,7 +79,9 @@ fn step_views(ride: Option<Res<crate::ride::Ride>>, lighting: Option<Res<Lightin
     let Views { views, picked } = &mut *views;
     for (k, (view, racer)) in views.iter_mut().zip(racers).enumerate() {
         let b = &racer.board;
-        view.query(painter, b.pos.x, b.pos.y, false);
+        // At the ground point (`Rider+0x460`), which stays at the takeoff
+        // through a jump.
+        view.query(painter, b.ground_point.x, b.ground_point.y, false);
         let second = trails.colours.get(k).map_or(ssx3_fx::ground::WHITE, |c| c.1);
         view.step_set(second, &lighting.irr, lighting.default);
         if ride.race.tick.rem_euclid(3) == (k as i64) % 3 {
