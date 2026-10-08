@@ -151,6 +151,7 @@ mod tests {
     fn the_textures_are_named() {
         assert_eq!(texture_name(56), Some("wake"));
         assert_eq!(texture_name(63), Some("strm"));
-        assert_eq!(texture_name(62), None);
+        assert_eq!(texture_name(62), Some("psmr"));
+        assert_eq!(texture_name(64), None);
     }
 }
