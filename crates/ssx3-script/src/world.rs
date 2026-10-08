@@ -170,6 +170,9 @@ pub fn instance_infos(w: &World, location: u8) -> Vec<InstanceInfo> {
         .collect()
 }
 
+/// What an animation's step leaves when it didn't step (`gp−0x2B88`).
+const UNSTEPPED: f32 = 1e10;
+
 /// An AnimObject (`0x341568`, ticked by `0x341810`): it plays the instance's
 /// model animation, looping (mode 1), back and forth (2) or once (else).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -181,14 +184,48 @@ pub struct AnimObject {
     /// Seconds of animation a tick (negative backwards).
     pub rate: f32,
     pub done: bool,
+    /// Ticks before it steps (`+0x0C`, native 28's key 100): it steps at 0,
+    /// counts down above it, holds below it.
+    pub delay: i32,
+    /// The last tick's step: the time before it and the time it reached
+    /// before any wrap, turn or hold (`+0x24`, `+0x28`); both [`UNSTEPPED`]
+    /// on a tick it didn't step.
+    pub prev: f32,
+    pub now: f32,
 }
 
 impl AnimObject {
-    /// A tick (`0x341910` loop, `0x341988` back and forth, `0x341A00` once).
-    pub fn tick(&mut self) {
-        if self.done {
-            return;
+    pub fn new(mode: u16, start: f32, end: f32, time: f32, rate: f32) -> Self {
+        AnimObject { mode, start, end, time, rate, done: false, delay: 0, prev: UNSTEPPED, now: UNSTEPPED }
+    }
+
+    /// Whether its last step passed `t` seconds (`anim_passed`, `0x34E6A8`,
+    /// its vtable's `+0x104`): none on a tick it didn't step; otherwise `t`
+    /// in [the earlier, the later) of the step's two times.
+    pub fn passed(&self, t: f32) -> bool {
+        if self.prev == UNSTEPPED {
+            false
+        } else if self.prev < self.now {
+            self.prev <= t && t < self.now
+        } else {
+            self.now <= t && t < self.prev
         }
+    }
+
+    /// A tick (`0x341810`; the steps `0x341910` loop, `0x341988` back and
+    /// forth, `0x341A00` once). Returns whether it stepped, which raises
+    /// its instance's event 5.
+    pub fn tick(&mut self) -> bool {
+        (self.prev, self.now) = (UNSTEPPED, UNSTEPPED);
+        if self.done || self.delay < 0 {
+            return false;
+        }
+        if self.delay > 0 {
+            self.delay -= 1;
+            return false;
+        }
+        self.prev = self.time;
+        self.now = self.time + self.rate;
         let (start, end) = (self.start, self.end);
         match self.mode {
             1 => {
@@ -225,6 +262,7 @@ impl AnimObject {
                 }
             }
         }
+        true
     }
 }
 
@@ -1009,8 +1047,15 @@ impl Runtime {
                 self.active[k] = inside;
             }
         }
-        for a in self.anims.values_mut() {
-            a.tick();
+        // Each AnimObject's tick; one that steps raises its instance's
+        // event 5 (`0x34E668` → `0x30A3B0`, the instance current), whose
+        // script reads the step (native 55) to fire things at a frame.
+        let mut stepped: Vec<u32> = self.anims.iter_mut().filter_map(|(&id, a)| a.tick().then_some(id)).collect();
+        stepped.sort_unstable();
+        for id in stepped {
+            if let Some(s) = self.event_script(id, 5) {
+                self.run(s, Some(id));
+            }
         }
         for m in self.splines_moving.values_mut() {
             m.tick();
@@ -1635,7 +1680,7 @@ impl Host for Runtime {
                     if i(&p, 2) == 1 {
                         rate = -rate;
                     }
-                    self.anims.insert(id, AnimObject { mode: i(&p, 1) as u16, start, end, time, rate, done: false });
+                    self.anims.insert(id, AnimObject::new(i(&p, 1) as u16, start, end, time, rate));
                 }
             }
             // MultiSplineModifier (`0x2FDDE8`; defaults `0x4FB1A8`): 1 the
@@ -1824,6 +1869,15 @@ impl Host for Runtime {
                     let (loc, id) = object_id(v as u32);
                     (loc == self.location && self.index.contains_key(&id)).then_some(id)
                 });
+            }
+            // Whether the instance's animation passed a frame on its last
+            // step (`native_object_at` `0x3016F0`, defaults `0x4FB600`: the
+            // instance −1, the frame −1; its object's `+0x104` with the
+            // frame / 30: an AnimObject's `anim_passed`); 0 without one.
+            55 => {
+                let p = params(&[Value::Int(-1), Value::Float(-1.0)], args);
+                let passed = self.target(args).and_then(|id| self.anims.get(&id)).is_some_and(|a| a.passed(f(&p, 1) * 0.033_333_335));
+                return Value::Int(i32::from(passed));
             }
             // Whether the instance (parameter 0, else the current one) has
             // an object (`0x302E58`).
@@ -2373,6 +2427,7 @@ impl Host for Runtime {
                                 a.start = v.min(length).max(0.0);
                                 a.time = a.time.max(a.start);
                             }
+                            100 => a.delay = (f(&p, 2) * 60.0) as i32,
                             105 => a.mode = 0,
                             _ => {}
                         }

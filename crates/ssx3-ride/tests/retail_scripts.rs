@@ -289,7 +289,9 @@ fn the_blimp_carries_its_ad() {
 
 /// The fireworks' trails on Snow Jam (native 26): set off by touch, each
 /// rocket gets a dynamic emitter riding its model object, whose particles
-/// stretch out behind it as it flies.
+/// stretch out behind it as it flies; eight from the touches, five more
+/// from the fireworks' timers as their animations pass the frames their
+/// event 5 scripts wait for (native 55).
 #[test]
 fn rockets_leave_trails() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/DATA/WORLDS/BAM.BIG/data/worlds/bam");
@@ -310,11 +312,17 @@ fn rockets_leave_trails() {
     for _ in 0..60 {
         scripts.step(&everywhere, None);
     }
+    assert_eq!(scripts.runtimes[&8].dynamic_emitters.len(), 13);
+    // The timers' rockets went up later: let them fill their trails too.
+    for _ in 0..120 {
+        scripts.step(&everywhere, None);
+    }
     let rt = &scripts.runtimes[&8];
-    assert_eq!(rt.dynamic_emitters.len(), 8);
     for (_, e) in &rt.dynamic_emitters {
+        // A rocket's slot holds the rocket and its trail; the timers'
+        // bursts one particle a slot.
         let ps = e.particles();
-        assert_eq!(ps.len(), e.slots.len() * 2);
+        assert!(ps.len() == e.slots.len() * 2 || ps.len() == e.slots.len(), "{} particles in {} slots", ps.len(), e.slots.len());
         let lo = ps.iter().fold(glam::Vec3::splat(f32::MAX), |a, p| a.min(p.pos));
         let hi = ps.iter().fold(glam::Vec3::splat(f32::MIN), |a, p| a.max(p.pos));
         assert!((hi - lo).length() > 100.0);
