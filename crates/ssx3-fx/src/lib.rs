@@ -6,6 +6,7 @@
 
 pub mod fog;
 pub mod glow;
+pub mod instance_light;
 pub mod ground;
 pub mod light;
 pub mod shadow;

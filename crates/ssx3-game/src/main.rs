@@ -28,6 +28,7 @@ mod fog;
 mod glow;
 mod gs;
 mod hud;
+mod instance_light;
 mod procon;
 mod projection;
 mod race_music;

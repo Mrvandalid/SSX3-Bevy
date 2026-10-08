@@ -25,6 +25,7 @@ impl Plugin for WorldPlugin {
             .init_gizmo_group::<crate::rider::SkeletonGizmos>()
             .add_systems(Startup, (load, configure_gizmos, crate::rider::configure_skeleton_gizmos))
             .add_systems(FixedUpdate, step_scripts)
+            .add_systems(PostUpdate, crate::instance_light::light_instances.after(bevy::camera::visibility::VisibilitySystems::CheckVisibility))
             .add_systems(Update, (toggle_lines, draw_lines, screenshot, apply_scripts, hide_scripted, shatter, wave_flags, draw_particles, draw_halos, animate_crowds, draw_crowd_flashes, scroll_textures, crate::rider::toggle_skeleton, crate::rider::draw_skeleton, crate::rider::animate));
     }
 }
@@ -380,19 +381,26 @@ enum Shade {
 /// Which meshes a model's pieces are built for: the model and the shade.
 type PiecesKey = (world::model::ObjectId, Shade);
 
-/// A lit instance's light set (`rtl_instance_lights` `0x2F5128`): the
+/// A lit instance's base light set (`rtl_instance_lights` `0x2F5128`): the
 /// WorldPainter Lighting record at its (x, y), its fourth name (the
 /// objects' set, `xOBR1` on the disc) or else its first, looked up by name
 /// (`irradiance_find`, 0 when missing); with neither, the default set
 /// (gp+0x12EC, the event's, `0x22E170`). The game reads the player's
-/// location's WorldPainter (gp+0x788) and adds the four strongest point
-/// lights near the instance (`rtl_pick_lights` `0x2F5890`); here the
-/// instance's own location, and no point lights (`docs/deviations.md`).
-fn lit_set(w: &world::World, irr: &ssx3_formats::irradiance::Irradiance, inst: &world::model::Instance, default: usize) -> usize {
-    let at = inst.matrix[3];
-    let record = w.painter(inst.id.0).and_then(|p| p.lighting_at(at[0], at[1]));
+/// location's WorldPainter (gp+0x788); here the instance's own location
+/// (`docs/deviations.md`). The lights near it are added as it is drawn
+/// (`crate::instance_light`).
+pub(crate) fn lit_set(painter: Option<&world::painter::Painter>, irr: &ssx3_formats::irradiance::Irradiance, x: f32, y: f32, default: usize) -> usize {
+    let record = painter.and_then(|p| p.lighting_at(x, y));
     let name = record.as_ref().and_then(|l| [&l.names[3], &l.names[0]].into_iter().find(|n| !n.is_empty()));
     name.map_or(default, |n| irr.find(n))
+}
+
+/// `material` itself, or with `own` a copy of it.
+fn own_material(materials: &mut Assets<crate::gs::ModelMaterial>, material: &Handle<crate::gs::ModelMaterial>, own: bool) -> Handle<crate::gs::ModelMaterial> {
+    match materials.get(material).filter(|_| own).cloned() {
+        Some(copy) => materials.add(copy),
+        None => material.clone(),
+    }
 }
 
 /// A mesh's material and, alpha-tested, its failing pixels'
@@ -535,9 +543,10 @@ fn spawn_models(
             continue;
         }
         let Some(model) = w.models.get(&inst.model) else { continue };
-        let lit = entry_flags.get(&inst.id.0).and_then(|f| f.get(inst.id.1 as usize)).is_some_and(|f| f & 0x4000 != 0);
+        let entry_flag = entry_flags.get(&inst.id.0).and_then(|f| f.get(inst.id.1 as usize)).copied().unwrap_or(0);
+        let lit = entry_flag & 0x4000 != 0;
         let shade = match irr {
-            Some(irr) if lit => Shade::Lit(lit_set(w, irr, inst, default_set)),
+            Some(irr) if lit => Shade::Lit(lit_set(w.painter(inst.id.0), irr, inst.matrix[3][0], inst.matrix[3][1], default_set)),
             _ if lit => Shade::Lit(usize::MAX),
             _ => Shade::Colours(inst.colours.clone()),
         };
@@ -545,6 +554,10 @@ fn spawn_models(
         let rest = baked.entry(key.clone()).or_insert_with(|| builder.baked(model, &shade));
         built.insert(inst.id, rest.0.clone());
         let animated = model.objects.iter().any(|o| o.track.is_some());
+        // A lit instance's set is its own (`crate::instance_light`), so are
+        // its materials.
+        let own_set = matches!(shade, Shade::Lit(k) if k != usize::MAX);
+        let follows = entry_flag & 0x1000 != 0;
         let script_instance = ScriptInstance { location: inst.id.0, id: inst.id.1, scale: inst.scale, rest: game_matrix(&inst.matrix) };
         let transform = Transform::from_matrix(axes * game_matrix(&inst.matrix) * axes_inv);
         if animated {
@@ -560,6 +573,7 @@ fn spawn_models(
                     })
                     .collect()
             });
+            let objects: Vec<ModelPieces> = objects.iter().map(|ps| ps.iter().map(|(m, mat)| (m.clone(), own_material(builder.materials, mat, own_set))).collect()).collect();
             let root = commands.spawn((transform, Visibility::default(), script_instance)).id();
             let mut entities = Vec::with_capacity(model.objects.len());
             for (k, obj) in model.objects.iter().enumerate() {
@@ -579,6 +593,10 @@ fn spawn_models(
                 let parent = obj.parent.and_then(|p| entities.get(p).copied()).unwrap_or(root);
                 commands.entity(parent).add_child(entities[k]);
             }
+            if own_set {
+                let object0 = entities.first().map_or(crate::instance_light::Object0::Placed(Vec3::ZERO), |&e| crate::instance_light::Object0::Entity(e));
+                commands.entity(root).insert(crate::instance_light::LitInstance::new(inst.id, follows, object0));
+            }
             spawned += 1;
             parts += objects.iter().map(Vec::len).sum::<usize>();
             continue;
@@ -587,13 +605,19 @@ fn spawn_models(
         if pieces.is_empty() {
             continue;
         }
-        commands.spawn((transform, Visibility::default(), script_instance)).with_children(|c| {
+        let mut root = commands.spawn((transform, Visibility::default(), script_instance));
+        root.with_children(|c| {
             for (n, (mesh, material)) in pieces.iter().enumerate() {
                 let object = objects_of[n];
                 let from_model = ssx3_script::world::object_to_model(model, object).inverse();
-                c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()), Piece { object, slot: slots_of[n], from_model }));
+                c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(own_material(builder.materials, material, own_set)), Piece { object, slot: slots_of[n], from_model }));
             }
         });
+        if own_set {
+            // Object 0's origin in the instance's space (Bevy axes).
+            let object0 = (axes * object_to_model(model, 0)).w_axis.truncate();
+            root.insert(crate::instance_light::LitInstance::new(inst.id, follows, crate::instance_light::Object0::Placed(object0)));
+        }
         spawned += 1;
         parts += pieces.len();
     }

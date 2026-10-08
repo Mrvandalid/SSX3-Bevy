@@ -333,8 +333,13 @@ impl ModelMaterial {
     /// Lit by `set` (draw flag 1: the kind-3 program's light routine).
     pub fn lit(mut self, set: &LightSet) -> Self {
         self.params.lit = 1;
-        self.params.light = set.0.map(Vec4::from_array);
+        self.set_light(set);
         self
+    }
+
+    /// Its light set now `set` (a lit instance's, `crate::instance_light`).
+    pub fn set_light(&mut self, set: &LightSet) {
+        self.params.light = set.0.map(Vec4::from_array);
     }
 }
 
