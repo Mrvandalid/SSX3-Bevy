@@ -120,8 +120,25 @@ fn run_race(world: &mut collide::CollisionWorld, scripts: &mut ssx3_ride::script
     let mut wipeouts = [0; 6];
     // The scripts draw from the race's random numbers (`native_random`).
     scripts.with_rand(&mut race.rand, |s| s.fire("StartlightBegin"));
+    let mut bs: Vec<ssx3_ride::sound::BoardSounds> = race.racers.iter().enumerate().map(|(k, r)| ssx3_ride::sound::BoardSounds::start(&r.board, k == 0)).collect();
+    let mut restarts = vec![std::collections::BTreeMap::<(u8, u16), u32>::new(); 6];
+    let mut silent_runs = vec![0u32; 6];
+    let mut last_vol = vec![0i32; 6];
+    let mut flips = vec![0u32; 6];
+    let mut was_ground = vec![false; 6];
     while !race.over() && race.clock < max_time {
         let ev = race.step(world, &ssx3_ride::board::Input::default(), &ssx3_ride::trick::TrickInput::default());
+        for (k, r) in race.racers.iter().enumerate() {
+            if r.board.physics_mode() == ssx3_ride::camera::Mode::Ground { bs[k].felt(&r.board); }
+            bs[k].tick(&r.board, false);
+            for l in &bs[k].loops { if l.restart { *restarts[k].entry((l.bank, l.slot)).or_default() += 1; } }
+            let v = bs[k].loops.iter().map(|l| l.volume).max().unwrap_or(0);
+            let ground = r.board.physics_mode() == ssx3_ride::camera::Mode::Ground;
+            if (v == 0) != (last_vol[k] == 0) && ground && was_ground[k] { flips[k] += 1; if k == 1 && flips[k] < 12 { println!("  rider 1 tick {:.2}: vol {} -> {v}, press {:.3} lean {:.3} brake {:.3} speed {:.3}", race.clock, last_vol[k], bs[k].feel.press, bs[k].feel.lean, bs[k].feel.brake, bs[k].feel.speed); } }
+            was_ground[k] = ground;
+            if v == 0 { silent_runs[k] += 1; }
+            last_vol[k] = v;
+        }
         scripts.with_rand(&mut race.rand, |s| {
             if ev.started {
                 s.fire("StartgateOpen");
@@ -141,6 +158,7 @@ fn run_race(world: &mut collide::CollisionWorld, scripts: &mut ssx3_ride::script
             wipeouts[k] += usize::from(landing == ssx3_ride::trick::Landing::Wipeout);
         }
     }
+    for k in 0..6 { let total: u32 = restarts[k].values().sum(); println!("rider {k}: {total} loop restarts over {:.0} s ({:?}); silent ticks {}, silent/sounding flips {}", race.clock, restarts[k].iter().take(6).collect::<Vec<_>>(), silent_runs[k], flips[k]); }
     for (place, k) in race.standings().into_iter().enumerate() {
         let r = &race.racers[k];
         let time = r.finished.map_or("did not finish".to_string(), |t| format!("{}:{:05.2}", (t / 60.0) as u32, t % 60.0));

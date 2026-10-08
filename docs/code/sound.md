@@ -324,7 +324,7 @@ What the sound object hands EA's sound library becomes one or more of its voices
 ## Open
 
 - Hear the pitch override in PCSX2 (the voices' `+0xB0` while riding).
-- The library's volume scale and stereo speaker angles.
+- The stereo speaker angles (the library's tables at `0x3BC010`, filled at run time). The volume scale is read: linear, the library's byte × 129 into the SPU (*The library's voices*). The SPU's sweep for steps of 4 and more (`volramplut`: rates 55 down to 32 by half the step, linear; re-checked at each of the EE's tag buffers, `SNDIOP_processtagbuf` → `SNDIOP_updatevoices`, about 94 a second) takes a few milliseconds by the SPU's sweep rule, not ported.
 - The rails' surface; what the AI interface's `+0x3C` (player index) returns.
 - Banks 8 and 9 (the slides' and some world sounds'); the other events: native 107 and the ambient emitters (above), `0x29D608` (from `0x306FBC`).
 - Music (2026-10-06): the cues and events are the maps' events (*PATH*), parsed by `ssx3_formats::path_map` (the playlist songs share a plan: 0 the intro, 0x24 a pre-race loop that saves register 3, 0x25 back to it, 7/8 the loops in and out, 9 a section, 10, 11 and 18 the ending, 19 a 3 s fade and stop); `sound_set_preset`'s callers; the finish camera's record (GameModule `+0xC0`, word 6 + `[0x536108]`: the character?); the music timers (`timer_sound` `0x2AD9C8`, `music_change_timer`'s record arguments) and `music_change_song`'s path; the song's `+0x5C` lock; `0x2B4410`'s flag at gp+0x548 is the big air's last frame (`music_air_tick`'s copy).
