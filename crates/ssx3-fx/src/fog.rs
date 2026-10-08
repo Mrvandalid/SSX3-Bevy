@@ -16,7 +16,7 @@
 use ssx3_formats::world::painter::{self, Painter};
 
 /// `wp_query_at`'s marker for a query never made (−99999).
-const FIRST: f32 = -99999.0;
+pub(crate) const FIRST: f32 = -99999.0;
 
 /// The fog setting a query keeps (type 5, `wp_fog_new` `0x2BC4F0`): the
 /// density, the near and far distances (cm) and the colour (0–1), current
@@ -45,52 +45,61 @@ impl FogQuery {
     }
 
     /// `wp_query_at` (`0x2C04A0`) with the record's own rate (f −99999),
-    /// on the location's WorldPainter: the distance moved is added (not on
-    /// the first query); with a fog record under (x, y), values equal to it
-    /// zero the distance, the first query snaps, a rate r ≥ 0 snaps once
-    /// the query has moved r, else it blends by r² (`wp_fog_blend`
-    /// `0x2BCC60`: value += (record − value) × r², each value); a record of
-    /// another type leaves it. No block, layer or record resets it
-    /// (`0x2BDE30`): near, far and the colour to their defaults, the
-    /// distance to 0, the density kept.
+    /// on the location's WorldPainter ([`query_six`], `wp_fog_blend`
+    /// `0x2BCC60`). No block, layer or record resets it (`0x2BDE30`): near,
+    /// far and the colour to their defaults, the distance to 0, the density
+    /// kept.
     pub fn at(&mut self, painter: Option<&Painter>, x: f32, y: f32) -> [f32; 6] {
-        let first = self.moved == FIRST;
-        if !first {
-            self.moved += ((self.last.0 - x) * (self.last.0 - x) + (self.last.1 - y) * (self.last.1 - y)).sqrt();
-        }
-        self.last = (x, y);
-        let record = painter.and_then(|p| p.layer(painter::setting::FOG)).and_then(|l| l.record(x, y));
-        let Some(record) = record else {
+        if !query_six(&mut self.values, &mut self.moved, &mut self.last, painter, painter::setting::FOG, x, y) {
             let density = self.values[0];
             self.values = FogQuery::default().values;
             self.values[0] = density;
             self.moved = 0.0;
-            return self.values;
-        };
-        if record.kind != painter::setting::FOG as u32 {
-            return self.values;
-        }
-        let (Some(rate), Some(v)) = (record.rate(), (1..=6).map(|i| record.value(i)).collect::<Option<Vec<f32>>>()) else {
-            return self.values;
-        };
-        if self.values[..] == v[..] {
-            self.moved = 0.0;
-        }
-        let f = if first {
-            self.moved = 0.0;
-            -1.0
-        } else if rate >= 0.0 && rate <= self.moved {
-            self.moved = 0.0;
-            1.0
-        } else {
-            -rate
-        };
-        let f2 = f * f;
-        for (value, target) in self.values.iter_mut().zip(v) {
-            *value = f2 * target + (1.0 - f2) * *value;
         }
         self.values
     }
+}
+
+/// `wp_query_at` (`0x2C04A0`) with the record's own rate (f −99999) for a
+/// setting of six floats (the fog's and the screen tint's, whose blends are
+/// the same: `0x2BCC60`, `0x2BCEE0`): the distance moved is added to
+/// `moved` (not on the first query, `moved` −99999); with a record of the
+/// setting under (x, y), values equal to it zero the distance, the first
+/// query snaps, a rate r ≥ 0 snaps once the query has moved r, else it
+/// blends by r² (each value = r² × the record's + (1 − r²) × its own); a
+/// record of another type leaves them. False when there is no block,
+/// layer or record there, for the caller's reset.
+pub(crate) fn query_six(values: &mut [f32; 6], moved: &mut f32, last: &mut (f32, f32), painter: Option<&Painter>, setting: usize, x: f32, y: f32) -> bool {
+    let first = *moved == FIRST;
+    if !first {
+        *moved += ((last.0 - x) * (last.0 - x) + (last.1 - y) * (last.1 - y)).sqrt();
+    }
+    *last = (x, y);
+    let record = painter.and_then(|p| p.layer(setting)).and_then(|l| l.record(x, y));
+    let Some(record) = record else { return false };
+    if record.kind != setting as u32 {
+        return true;
+    }
+    let (Some(rate), Some(v)) = (record.rate(), (1..=6).map(|i| record.value(i)).collect::<Option<Vec<f32>>>()) else {
+        return true;
+    };
+    if values[..] == v[..] {
+        *moved = 0.0;
+    }
+    let f = if first {
+        *moved = 0.0;
+        -1.0
+    } else if rate >= 0.0 && rate <= *moved {
+        *moved = 0.0;
+        1.0
+    } else {
+        -rate
+    };
+    let f2 = f * f;
+    for (value, target) in values.iter_mut().zip(v) {
+        *value = f2 * target + (1.0 - f2) * *value;
+    }
+    true
 }
 
 /// The view's projection as the fog reads it (`render_set_projection`

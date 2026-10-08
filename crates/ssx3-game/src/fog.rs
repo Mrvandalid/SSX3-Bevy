@@ -44,9 +44,13 @@ impl Plugin for FogPlugin {
                 Render,
                 (prepare_pipelines.in_set(RenderSystems::Prepare), depth_usages.in_set(RenderSystems::PrepareViews).after(prepare_view_targets).ambiguous_with_all()),
             )
-            .add_systems(Core3d, fog_pass.in_set(Core3dSystems::PostProcess).before(tonemapping));
+            .add_systems(Core3d, fog_pass.in_set(Core3dSystems::PostProcess).in_set(FogPass).before(tonemapping));
     }
 }
+
+/// The fog's pass, which the screen tint follows.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct FogPass;
 
 /// Each location's WorldPainter (`world.rs` hands them over at load).
 #[derive(Resource, Default)]
@@ -70,21 +74,26 @@ pub struct DepthFog {
     finite: bool,
 }
 
-/// The game's eye and location for the query: your rider's camera and
-/// ground, riding; else the free camera, on Snow Jam's map.
-fn query_fog(ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, With<Camera3d>>, mut fog: ResMut<CameraFog>, args: Res<crate::Args>) {
-    let Some(painters) = painters else { return };
-    let (eye, location) = match &ride {
+/// The game's eye and location for the camera's queries (effects record
+/// 6): your rider's camera and ground, riding; else the free camera, on
+/// Snow Jam's map.
+pub fn camera_place(ride: &Option<Res<crate::ride::Ride>>, cameras: &Query<&Transform, With<Camera3d>>, args: &crate::Args) -> Option<((f32, f32), u8)> {
+    match ride {
         // The race's camera asks once it is made.
         Some(r) => {
-            let Some(c) = &r.camera else { return };
-            ((c.view.x, c.view.y), r.race.racers[0].board.location)
+            let c = r.camera.as_ref()?;
+            Some(((c.view.x, c.view.y), r.race.racers[0].board.location))
         }
         None => {
-            let Some(t) = cameras.iter().next() else { return };
-            ((t.translation.x * 100.0, -t.translation.z * 100.0), args.follow.unwrap_or(8))
+            let t = cameras.iter().next()?;
+            Some(((t.translation.x * 100.0, -t.translation.z * 100.0), args.follow.unwrap_or(8)))
         }
-    };
+    }
+}
+
+fn query_fog(ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, With<Camera3d>>, mut fog: ResMut<CameraFog>, args: Res<crate::Args>) {
+    let Some(painters) = painters else { return };
+    let Some((eye, location)) = camera_place(&ride, &cameras, &args) else { return };
     fog.0.at(painters.0.get(&location), eye.0, eye.1);
 }
 

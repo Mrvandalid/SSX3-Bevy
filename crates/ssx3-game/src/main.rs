@@ -38,6 +38,7 @@ mod shadow;
 mod sky;
 mod sparkle;
 mod speech;
+mod tint;
 mod trail;
 mod trace_view;
 mod world;
@@ -193,7 +194,7 @@ fn main() -> AppExit {
         .insert_resource(ClearColor(Color::srgb(0.55, 0.7, 0.9)))
         .insert_resource(args)
         .add_plugins((gs::GsPlugin, world::WorldPlugin, flycam::FlyCamPlugin, ride::RidePlugin, hud::HudPlugin, anim_viewer::AnimViewerPlugin, audio::SoundPlugin, race_music::RaceMusicPlugin, speech::SpeechPlugin, trace_view::TraceViewPlugin))
-        .add_plugins((sky::SkyPlugin, fog::FogPlugin, trail::TrailPlugin, sparkle::SparklePlugin, rider_light::RiderLightPlugin, shadow::ShadowPlugin));
+        .add_plugins((sky::SkyPlugin, fog::FogPlugin, tint::TintPlugin, trail::TrailPlugin, sparkle::SparklePlugin, rider_light::RiderLightPlugin, shadow::ShadowPlugin));
     // With `SSX3_FPS` set, the frame time logged each second.
     if std::env::var_os("SSX3_FPS").is_some() {
         app.add_plugins((bevy::diagnostic::FrameTimeDiagnosticsPlugin::default(), bevy::diagnostic::LogDiagnosticsPlugin::default()));

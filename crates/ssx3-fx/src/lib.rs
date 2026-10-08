@@ -10,4 +10,5 @@ pub mod light;
 pub mod shadow;
 pub mod sky;
 pub mod sparkle;
+pub mod tint;
 pub mod trail;

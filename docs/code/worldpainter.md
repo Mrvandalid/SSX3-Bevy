@@ -259,6 +259,7 @@ A debug view (`0x2BB3E0` → `0x2BB408`, from `0x38F350`) draws the current loca
 | `0x2BC928`, `0x2BCBD0`, `0x2BCC60`, `0x2BD010`, `0x2BD2D0`, `0x2BD690` | `wp_music_blend`, `wp_camera_blend`, `wp_fog_blend`, `wp_skybox_blend`, `wp_lighting_blend`, `wp_danger_blend` | read | The blends (f²). |
 | `0x2BC9F0`–`0x2BD3C0` | `wp_mix_blend` … `wp_weather_blend` | skim | The other eight (value counts in the table). |
 | `0x2BC4C8`, `0x2BD838`, `0x2BDE20`, `0x2C11E0` | `wp_camera_new`, —, —, — | read | The camera setting's constructor, equality, reset and value (*The camera setting*). |
+| `0x2BC5B8`, `0x2BCEE0`, `0x2BD9A0`, `0x2BDE98`, `0x2C1250`–`0x2C1278` | `wp_screentint_new`, `wp_screentint_blend`, —, —, — | read | The screen tint (type 7, vtable `0x4844E0`, slots `+0x214` blend, `+0x224` equality, `+0x22C` reset): six values from (1, 1, 1, 0, 0, 0) (the distance −99999, `0x49E7A0`), blended as the fog's (value = f² × the record's + (1 − f²) × value, the target the record's), equal when all six are, reset to the defaults with the distance 0 (none kept); the getters give the current values. Ported: `ssx3_fx::tint::TintQuery`. |
 | `0x2BD750`–`0x2BD7B8` | — | read | The 14 hooks: `jr ra`. |
 | `0x2BD7C0`–`0x2BDDA0` | — | read (Music), skim | "Equals a record" (`+0x224`); Lighting's (`0x2BDB58`) compares its four entries with `0x2BAE28`. |
 | `0x2BDDD8`–`0x2BDFF0` | — | read (Music), skim | Resets (`+0x22C`). |
