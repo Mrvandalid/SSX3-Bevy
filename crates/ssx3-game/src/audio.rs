@@ -105,9 +105,11 @@ struct VoiceCtrl {
     level: AtomicI32,
     sent: AtomicI32,
     master: AtomicI32,
-    /// The pan (−1 left … 1 right, equal power) and the request's pitch (1
-    /// the sound's own), as f32 bits.
-    pan: AtomicU32,
+    /// The azimuth the game sets (radians, 0 ahead, π/2 right:
+    /// `voice_set_azimuth`), to which each region adds its own pan's
+    /// (`0x3B8750`), and the request's pitch (1 the sound's own), as f32
+    /// bits.
+    azimuth: AtomicU32,
     pitch: AtomicU32,
     stop: AtomicBool,
     /// The regions' voices still sounding.
@@ -120,7 +122,7 @@ impl Default for VoiceCtrl {
             level: AtomicI32::new(0),
             sent: AtomicI32::new(-1),
             master: AtomicI32::new(127),
-            pan: AtomicU32::new(0),
+            azimuth: AtomicU32::new(0),
             pitch: AtomicU32::new(1f32.to_bits()),
             stop: AtomicBool::new(false),
             alive: AtomicU32::new(0),
@@ -134,14 +136,14 @@ pub struct Voice(Arc<VoiceCtrl>);
 
 impl Voice {
     /// A level (0–127) sent as the sound object sends one (`0x2ABC88`):
-    /// only when it moves by more than 4 from the last; and the pan.
-    pub fn send(&self, level: i32, pan: f32) {
+    /// only when it moves by more than 4 from the last; and the azimuth.
+    pub fn send(&self, level: i32, azimuth: f32) {
         let level = level.clamp(0, 127);
         if snd::level_moves(self.0.sent.load(Ordering::Relaxed), level) {
             self.0.sent.store(level, Ordering::Relaxed);
             self.0.level.store(level, Ordering::Relaxed);
         }
-        self.0.pan.store(pan.clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.0.azimuth.store(azimuth.to_bits(), Ordering::Relaxed);
     }
 
     /// The playback rate, 1 for the sound's own.
@@ -178,7 +180,8 @@ impl Decodable for VoiceSource {
         let (factor, pitch) = snd.as_ref().map_or((0.0, 1.0), |v| (v.factor(master), v.pitch() as f32 / 4096.0));
         let applied = self.ctrl.level.load(Ordering::Relaxed);
         let ended = snd.is_none();
-        VoiceDecoder { pcm: self.pcm.clone(), ctrl: self.ctrl.clone(), snd, pos: 0.0, right: None, until_tick: OUT_RATE / snd::TICK_HZ, applied, stopping: false, factor, pitch, ended }
+        let region = snd.as_ref().map_or(0.0, snd::Voice::azimuth);
+        VoiceDecoder { pcm: self.pcm.clone(), ctrl: self.ctrl.clone(), snd, region, pos: 0.0, right: None, until_tick: OUT_RATE / snd::TICK_HZ, applied, stopping: false, factor, pitch, ended }
     }
 }
 
@@ -190,6 +193,8 @@ pub struct VoiceDecoder {
     pcm: Arc<Pcm>,
     ctrl: Arc<VoiceCtrl>,
     snd: Option<snd::Voice>,
+    /// The region's own azimuth (radians).
+    region: f32,
     pos: f64,
     right: Option<f32>,
     until_tick: u32,
@@ -265,7 +270,10 @@ impl Iterator for VoiceDecoder {
         };
         let sample = |c| p.at(i, c) * (1.0 - f) + p.at(next, c) * f;
         let bits = |g: &AtomicU32| f32::from_bits(g.load(Ordering::Relaxed));
-        let a = (bits(&self.ctrl.pan) + 1.0) * std::f32::consts::FRAC_PI_4;
+        // The pan the stand-in law takes: the sine of the azimuth, the game's
+        // and the region's together.
+        let pan = (bits(&self.ctrl.azimuth) + self.region).sin();
+        let a = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
         let (left, right) = (LEVEL * snd::channel(self.factor, a.cos()), LEVEL * snd::channel(self.factor, a.sin()));
         self.pos += f64::from(p.rate) * f64::from(self.pitch * bits(&self.ctrl.pitch)) / f64::from(OUT_RATE);
         self.right = Some(sample(1) * right);
@@ -398,8 +406,8 @@ impl Listener {
 pub struct Heard {
     /// 0–127, before the mix's scalar.
     pub volume: i32,
-    /// −1 left … 1 right.
-    pub pan: f32,
+    /// The direction (radians, 0 ahead, π/2 right).
+    pub azimuth: f32,
     /// SPU units, 4096 the sample's own rate.
     pub pitch: i32,
     /// Past the cutoff the voice is stopped (`Some(true)`), back within it
@@ -453,7 +461,7 @@ impl Spatial {
             cut = self.culled.then_some(true);
             !self.culled
         };
-        let mut heard = Heard { volume: 0, pan: dir.sin(), pitch: 4096, cut };
+        let mut heard = Heard { volume: 0, azimuth: dir, pitch: 4096, cut };
         if audible {
             let doppler = match self.last {
                 Some(last) if dt > 0.0 => (8000.0 + ((last - d) / dt).clamp(-894.08, 894.08)) * 0.000125,
@@ -527,7 +535,7 @@ impl Voice {
     /// clamped as `0x2ABBA0` does, below 0x4000.
     pub fn hear(&self, h: &Heard, gain: Gain) {
         self.0.master.store(i32::from(gain.master), Ordering::Relaxed);
-        self.send(gain.level(h.volume), h.pan);
+        self.send(gain.level(h.volume), h.azimuth);
         self.set_pitch(h.pitch.clamp(0, 0x3FFF) as f32 / 4096.0);
     }
 }
@@ -547,10 +555,10 @@ pub struct Audio<'w, 's> {
 
 impl Audio<'_, '_> {
     /// Starts a bank's sound at a volume (0–127, sent at `gain`'s level),
-    /// pan and pitch: a voice for each of its regions the request takes
+    /// azimuth (radians) and pitch: a voice for each of its regions the request takes
     /// (`0x3BB0D8`); none if the slot holds nothing or the banks aren't
     /// loaded.
-    pub fn play(&mut self, bank: u8, slot: usize, gain: Gain, volume: i32, pan: f32, pitch: f32) -> Option<Voice> {
+    pub fn play(&mut self, bank: u8, slot: usize, gain: Gain, volume: i32, azimuth: f32, pitch: f32) -> Option<Voice> {
         if log_on() {
             info!("sound: bank {bank} slot {slot} at {volume}");
         }
@@ -561,7 +569,7 @@ impl Audio<'_, '_> {
         let level = gain.level(volume);
         voice.0.master.store(i32::from(gain.master), Ordering::Relaxed);
         voice.0.level.store(level, Ordering::Relaxed);
-        voice.0.pan.store(pan.clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed);
+        voice.0.azimuth.store(azimuth.to_bits(), Ordering::Relaxed);
         voice.set_pitch(pitch);
         for (r, pcm) in &sound.regions {
             let v = snd::Voice::start(r, &mut self.rand.0, snd::VELOCITY, snd::KEY, level);
@@ -727,7 +735,7 @@ mod tests {
         let h = s.update((50.4, 0.0), 127, 1.0 / 60.0);
         assert_eq!(h.pitch, (4096.0 * (1.0 + 6.0 / 8000.0_f64)) as i32);
         assert_eq!(s.update((101.0, 0.0), 127, 1.0 / 60.0).cut, Some(true));
-        assert_eq!(s.update((100.5, 0.0), 127, 1.0 / 60.0), Heard { volume: 0, pan: 0.0, pitch: 4096, cut: None });
+        assert_eq!(s.update((100.5, 0.0), 127, 1.0 / 60.0), Heard { volume: 0, azimuth: 0.0, pitch: 4096, cut: None });
         assert_eq!(s.update((99.0, 0.0), 127, 1.0 / 60.0).cut, Some(false));
         // No falloff set: 30 m.
         assert_eq!(Spatial::new(0.0, 0.0).update((30.5, 0.0), 127, 1.0 / 60.0).volume, 0);

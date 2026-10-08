@@ -556,7 +556,7 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         match h.seg.rider.and_then(|k| racers.get(k)) {
             Some(r) => {
                 let heard = h.spatial.update(listener.place(r.board.pos), 127, sim::DT);
-                let a = (heard.pan.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
+                let a = (heard.azimuth.sin() + 1.0) * std::f32::consts::FRAC_PI_4;
                 let v = heard.volume as f32 / 127.0 * gain;
                 (q.left, q.right, q.pitch) = (v * a.cos(), v * a.sin(), heard.pitch.clamp(0, 0x3FFF) as f32 / 4096.0);
             }

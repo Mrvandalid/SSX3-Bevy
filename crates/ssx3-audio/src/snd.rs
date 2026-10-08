@@ -74,6 +74,18 @@ fn octave_fraction(i: usize) -> i32 {
     ((256.0 * 2f64.powf((i as f64 + 1.0) / 256.0)).floor() as i32 - 256).min(255)
 }
 
+/// A region's pan (0–127) as an azimuth (`0x44C190`, through `0x3BC0C0`
+/// at the voice's start): 0x4000 a quarter turn right, 0xC000 left, 0 at
+/// 64, along a sine (16,384 × sin(π/2 × (pan − 64)/64), over 63 above the
+/// middle, truncated, held below 0x4000). The game's table, a constant with
+/// no code to make it, lies within 6 of that, nearer the middle between
+/// the ends (`docs/deviations.md`, *Sound effects*).
+pub fn pan_azimuth(pan: i32) -> i32 {
+    let p = pan.clamp(0, 127);
+    let x = f64::from(p - 64) / if p >= 64 { 63.0 } else { 64.0 };
+    ((16384.0 * (x * std::f64::consts::FRAC_PI_2).sin()) as i32).min(0x3FFF)
+}
+
 /// `0x3BA3D8`: cents as a 4.12 pitch ratio: whole octaves by shifts, the
 /// rest in 256ths of an octave (cents × 0x369D >> 16) through the table.
 pub fn cents_ratio(mut cents: i32) -> i32 {
@@ -245,6 +257,12 @@ impl Voice {
         f * master as f32 / 127.0
     }
 
+    /// The region's azimuth (radians, a quarter turn right π/2), which
+    /// `0x3B8750` adds to the azimuth the game sets.
+    pub fn azimuth(&self) -> f32 {
+        pan_azimuth(self.pan) as f32 * std::f32::consts::FRAC_PI_2 / 16384.0
+    }
+
     /// The pitch ratio (4.12, `0x3BA488`): the offset in cents, plus the
     /// vibrato's entry less 64 × its depth >> 6.
     pub fn pitch(&self) -> i32 {
@@ -275,8 +293,8 @@ mod tests {
 
     #[test]
     fn cents_as_ratios() {
-        assert_eq!(cents_ratio(0), 0x1000 * (octave_fraction(0) + 0x100) >> 8);
-        assert_eq!(cents_ratio(1200), 0x2000 * (octave_fraction(0) + 0x100) >> 8);
+        assert_eq!(cents_ratio(0), (0x1000 * (octave_fraction(0) + 0x100)) >> 8);
+        assert_eq!(cents_ratio(1200), (0x2000 * (octave_fraction(0) + 0x100)) >> 8);
         // −400 cents: 2^(−1/3) of 4096 is 3251; a race's voice at −400 held 0xCB0.
         assert_eq!(cents_ratio(-400), 0xCB0);
     }
@@ -290,6 +308,20 @@ mod tests {
         let table = elf.read(0x44C080, 256).unwrap();
         for (i, &b) in table.iter().enumerate() {
             assert_eq!(octave_fraction(i), i32::from(b), "entry {i}");
+        }
+    }
+
+    /// The pan table against the executable's (`0x44C190`), within 6.
+    #[test]
+    fn the_pan_table_is_near_the_games() {
+        assert_eq!((pan_azimuth(0), pan_azimuth(64), pan_azimuth(127)), (-0x4000, 0, 0x3FFF));
+        let exe = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/SLES_516.97");
+        let Ok(data) = std::fs::read(exe) else { return };
+        let elf = ssx3_formats::elf::Image::parse(&data).unwrap();
+        let table = elf.read(0x44C190, 256).unwrap();
+        for p in 0..128 {
+            let game = i32::from(i16::from_le_bytes([table[2 * p], table[2 * p + 1]]));
+            assert!((pan_azimuth(p as i32) - game).abs() <= 6, "pan {p}: {} vs {game}", pan_azimuth(p as i32));
         }
     }
 
