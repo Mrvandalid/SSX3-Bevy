@@ -109,6 +109,8 @@ pub mod flags {
     pub const SPEED: u32 = 0x8000;
     pub const FINISH: u32 = 0x100000;
     pub const METER: u32 = 0x200000;
+    /// The hints (a save's hint flag; a new profile's has it).
+    pub const HINTS: u32 = 0x1000000;
     pub const UBER_HINT: u32 = 0x2000000;
     pub const PANELS: u32 = 0x4000000;
     pub const SWITCH: u32 = 0x10000000;
@@ -197,11 +199,15 @@ pub struct Hud {
     /// `+0x3D8`: the hide count (messages 3 and 4: each open overlay
     /// raises it); while up, the draw stops before the HUD's elements.
     pub hide: u32,
+    /// `+0x55C`: which of the two Uber hints (L1 or R1 with Square):
+    /// `rand_clock() & 1` at `hud_setup`, the other each time the trick
+    /// level's message reaches its end.
+    pub uber_hint: usize,
 }
 
 impl Default for Hud {
     fn default() -> Self {
-        Hud { flags: 0, big: BIG_NONE, big_progress: 0.0, clock: [0; 4], blink: -1.0, view: View::default(), feed: Feed::default(), progress: progress::Progress::default(), hide: 0 }
+        Hud { flags: 0, big: BIG_NONE, big_progress: 0.0, clock: [0; 4], blink: -1.0, view: View::default(), feed: Feed::default(), progress: progress::Progress::default(), hide: 0, uber_hint: 0 }
     }
 }
 
@@ -361,6 +367,7 @@ impl Hud {
                 let p = r.progress();
                 if p == 1.0 {
                     v.level_pulse = -1.0;
+                    self.uber_hint = 1 - self.uber_hint;
                 } else {
                     if v.level_pulse < 0.0 {
                         v.level_pulse = 1.0;

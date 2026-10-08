@@ -251,8 +251,8 @@ struct Painter<'a> {
 /// slots (`hud_draw`'s registers and stack): the points' pop (its scale,
 /// and whether it runs), the letters lit so far, a milestone's word, the
 /// recover bar's time (RECOVERED!'s progress, 0 while down, −1 none) and
-/// fill. (Whether RECOVERED! showed, `+0x34C`, only hides the bar's hint,
-/// which isn't drawn.)
+/// fill, and whether RECOVERED! showed (`+0x34C`, which hides the bar's
+/// hint).
 struct Messages {
     pop: f32,
     popping: bool,
@@ -260,6 +260,29 @@ struct Messages {
     milestone: Option<&'static str>,
     recover: f32,
     fill: f32,
+    recovered: bool,
+}
+
+/// The glyph texts' buttons (`0x4C8380`, filled by the HUD module's static
+/// constructor `0x212830`, each texture's rectangle by `hud_setup` from the
+/// overlay atlas): the name after an '@', the texture, its size (px). (Of
+/// the others, cross, circle, tri, l2, r2, skip and offup, no race text
+/// names any.)
+const BUTTONS: [(&str, &str, [f32; 2]); 3] = [("square", "square NML", [21.0, 20.0]), ("l1", "bsl1", [28.0, 16.0]), ("r1", "bsr1", [28.0, 16.0])];
+
+/// The glyph texts' scale (`gp+0x1EE0`, 0.7 from the static constructor);
+/// their font is `fefont` (`hud+0x428`).
+const GLYPH_SCALE: f32 = 0.7;
+
+/// The Uber hints (`gp−0xF20`, which by [`Hud::uber_hint`]) and the
+/// recover bar's (`gp−0xF18`), as the executable holds them.
+const UBER_HINTS: [&str; 2] = ["UBER TRICK = @l1 + @square", "UBER TRICK = @r1 + @square"];
+const RECOVER_HINT: &str = "RECOVER = @square";
+
+/// A glyph text's piece: a run of text and its width, or a button.
+enum Run<'t> {
+    Text(&'t str, f32),
+    Button(&'static str, [f32; 2]),
 }
 
 /// 1 + sin(4πx) × `amp` × (1 − x²), the sine from the game's table
@@ -453,10 +476,79 @@ impl<'a> Painter<'a> {
         self.quad(name, p, size, rc.scale, rc.argb);
     }
 
+    /// `hud_glyph_text_layout` (`0x1E92F0`): `text` in pieces, each '@'
+    /// and the name after it (to a space or the end) a button, the runs
+    /// between measured in `fefont` at the glyph texts' scale (to their
+    /// advance before a button: `0x391D40`'s flag), the buttons at their
+    /// own size; the width their sum, the height the larger of the font's
+    /// line and the tallest button, the runs a half of the difference down.
+    fn glyph_layout<'t>(&self, text: &'t str) -> (Vec<Run<'t>>, [f32; 2], f32) {
+        let s = [GLYPH_SCALE, GLYPH_SCALE];
+        let sh = self.shadow[FontId::Fe as usize];
+        let fe = self.font(FontId::Fe);
+        let mut runs = Vec::new();
+        let mut rest = text;
+        while let Some(at) = rest.find('@') {
+            let run = &rest[..at];
+            if !run.is_empty() {
+                runs.push(Run::Text(run, fe.measure(run.as_bytes(), s, sh, true)[2]));
+            }
+            let name_end = rest[at + 1..].find(' ').map_or(rest.len(), |k| at + 1 + k);
+            let name = &rest[at + 1..name_end];
+            if let Some(&(_, texture, size)) = BUTTONS.iter().find(|(n, ..)| *n == name) {
+                runs.push(Run::Button(texture, size));
+            }
+            rest = &rest[name_end..];
+        }
+        if !rest.is_empty() {
+            runs.push(Run::Text(rest, fe.measure(rest.as_bytes(), s, sh, false)[2]));
+        }
+        let width = runs.iter().map(|r| match r { Run::Text(_, w) => *w, Run::Button(_, size) => size[0] }).sum();
+        let line = fe.line as f32 * GLYPH_SCALE;
+        let tallest = runs.iter().map(|r| if let Run::Button(_, size) = r { size[1] } else { 0.0 }).fold(0.0, f32::max);
+        let height = tallest.max(line);
+        (runs, [width, height], (height - line) * 0.5)
+    }
+
+    /// Drawing a glyph text (`0x1E95E8`) at record `r`'s place, scale,
+    /// colour and alignment (centred at 0, from the right or bottom above
+    /// it): the runs in `fefont` at the glyph scale × the record's, each
+    /// button a quad of its size × the record's scale centred on the line,
+    /// at the layer the last draw left.
+    fn glyph_text(&mut self, r: usize, text: &str) {
+        let rc = *rec(self.a, r);
+        let (runs, [w, h], down) = self.glyph_layout(text);
+        let [sx, sy] = rc.scale;
+        let [mut x, mut y] = place::pos(&rc);
+        match rc.align[0] {
+            0 => x -= w * sx * 0.5,
+            a if a > 0 => x -= w * sx,
+            _ => {}
+        }
+        match rc.align[1] {
+            0 => y -= h * sy * 0.5,
+            a if a > 0 => y -= h * sy,
+            _ => {}
+        }
+        let middle = y + h * sy * 0.5;
+        for run in runs {
+            match run {
+                Run::Button(texture, size) => {
+                    self.sprite(texture, [x, middle - size[1] * sy * 0.5], [size[0] * sx, size[1] * sy], |uv| uv, rgba(rc.argb));
+                    x += size[0] * sx;
+                }
+                Run::Text(t, width) => {
+                    self.string(FontId::Fe, x, y + down * sy, t.as_bytes(), [GLYPH_SCALE * sx, GLYPH_SCALE * sy], rc.argb);
+                    x += width * sx;
+                }
+            }
+        }
+    }
+
     /// The crash's recover bar (`0x21D9E8`, record 54): the recover button
     /// at its left, then the bar of two caps and a middle, filled red to
-    /// `fill` a layer up; `scale` × the record's, everything × `alpha`. (Its
-    /// hint, "RECOVER = @square" at record 55, isn't drawn.)
+    /// `fill` a layer up; `scale` × the record's, everything × `alpha`. Its
+    /// hint, "RECOVER = @square" at record 55, follows it ([`Self::glyph_text`]).
     fn recover_bar(&mut self, fill: f32, alpha: f32, scale: [f32; 2]) {
         let rc = *rec(self.a, 54);
         let s = [rc.scale[0] * scale[0], rc.scale[1] * scale[1]];
@@ -728,7 +820,7 @@ impl Hud {
         // The pop of message 0x18 (points awarded): the meters' width, the
         // score's size and colour.
         let popping = self.feed.get(id::POP).map(Slot::progress);
-        let mut m = Messages { pop: popping.map_or(1.0, |p| wobble(p, WOBBLE)), popping: popping.is_some(), lit: 0, milestone: None, recover: -1.0, fill: 0.0 };
+        let mut m = Messages { pop: popping.map_or(1.0, |p| wobble(p, WOBBLE)), popping: popping.is_some(), lit: 0, milestone: None, recover: -1.0, fill: 0.0, recovered: false };
         // Each slot in turn, by its id (the jump table `0x46E8B0`).
         for s in self.feed.slots.iter().flatten() {
             self.draw_message(&mut d, s, &mut m, vf, counts);
@@ -750,6 +842,14 @@ impl Hud {
                 1.0
             };
             d.recover_bar(m.fill, alpha, [s, s]);
+            // Its hint, at record 55 as the record has it.
+            if !m.recovered && vf & flags::HINTS != 0 {
+                d.glyph_text(55, RECOVER_HINT);
+            }
+        }
+        // The Uber hint (`hud_draw`, `0x1F0228`) at record 73.
+        if vf & (flags::HINTS | flags::UBER_HINT) == flags::HINTS | flags::UBER_HINT {
+            d.glyph_text(73, UBER_HINTS[self.uber_hint]);
         }
         if vf & flags::METER != 0 {
             self.draw_meter_frame(&mut d, counts, m.pop, m.lit);
@@ -921,7 +1021,7 @@ impl Hud {
             id::BIG_AIR..=id::LONG_GRAB => m.milestone = Some(MILESTONES[usize::from(s.id - id::BIG_AIR)]),
             id::RECOVERED => {
                 d.text(FontId::Fe, 53, b"RECOVERED!", None);
-                (m.recover, m.fill) = (p, 1.0);
+                (m.recover, m.fill, m.recovered) = (p, 1.0, true);
             }
             // A landing's points flying to the score, with their stars:
             // popping first, green (red for a repeat).
@@ -1458,6 +1558,8 @@ mod tests {
         let q = h.draw(&a, &race, &you, Options { kmh: true });
         let fill: Vec<_> = q.iter().filter(|q| q.source == Source::Solid).collect();
         assert_eq!(fill.len(), 1);
+        // The bar's button and its hint's, "RECOVER = @square".
+        assert_eq!(count(&q, "square NML"), 2);
         assert!(on_screen(&q));
     }
 

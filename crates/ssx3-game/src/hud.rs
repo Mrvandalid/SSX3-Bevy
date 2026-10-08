@@ -148,7 +148,10 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
         // The HUD's colours are final.
         Tonemapping::None,
     ));
-    let mut hud = ssx3_hud::Hud::default();
+    // Which Uber hint first: `rand_clock() & 1` (`hud_setup`), a bit of the
+    // clock here too.
+    let uber_hint = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() as usize & 1);
+    let mut hud = ssx3_hud::Hud { uber_hint, ..Default::default() };
     // The location's radar, loaded with its blocks (`0x210618`).
     if let Some(radar) = ride.as_ref().and_then(|r| r.radar.clone()) {
         hud.progress.load(radar);
