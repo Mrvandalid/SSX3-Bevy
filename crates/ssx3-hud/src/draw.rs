@@ -514,28 +514,28 @@ impl Hud {
         // The pop of message 24 (a points award) isn't fed: scale 1.
         let pop = 1.0;
         // The trick messages, in their records' order.
-        if let Some(r) = self.feed.get(feed::NAME)
+        if let Some(r) = self.feed.get(feed::id::NAME)
             && vf & flags::NAMES != 0
         {
             d.wrapped(29, r.text.as_bytes());
         }
         if vf & flags::METER != 0 {
-            if let Some(r) = self.feed.get(feed::STEM) {
+            if let Some(r) = self.feed.get(feed::id::STEM) {
                 let c = if v.level_pulse >= 0.0 { WHITE } else { rec(a, 7).argb };
                 d.stack_meter(r.progress(), [pop, 1.0], 7, 4, counts, c);
             }
-            if let Some(r) = self.feed.get(feed::COIL) {
+            if let Some(r) = self.feed.get(feed::id::COIL) {
                 let p = r.progress();
                 d.stack_meter(p, [pop, 1.0], 6, 2, counts, if v.level_pulse >= 0.0 { WHITE } else { coil_colour(p) });
             }
         }
-        if let Some(r) = self.feed.get(feed::SCORE)
+        if let Some(r) = self.feed.get(feed::id::SCORE)
             && vf & (flags::SCORE | flags::SCORE_CHALLENGE) != 0
         {
             d.text(FontId::Hud, 17, r.points.to_string().as_bytes(), None);
         }
         let mut lit = 0;
-        if let Some(r) = self.feed.get(feed::LEVEL)
+        if let Some(r) = self.feed.get(feed::id::LEVEL)
             && vf & flags::METER != 0
             && r.value != 0
         {

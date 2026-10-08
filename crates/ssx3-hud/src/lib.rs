@@ -136,6 +136,9 @@ const PULSE_STEP: f32 = 0.026782159;
 /// The trick level's pulse: 0.033333335 / ((1 − p) 0.9104144 + 0.02997256)
 /// a tick, p the level timer's gauge (`0x49D354`…`0x49D35C`).
 const LEVEL_PULSE: [f32; 3] = [0.02997256, 0.9104144, 0.033333335];
+/// Message 10's pulse a tick (`0x49D360`) and message 1's (`0x49D364`).
+const LETTERS_PULSE: f32 = 0.087916344;
+const STARS_PULSE: f32 = 0.020833334;
 /// The trick level's colours (`0x4C7E28`, `0x4C7E48`, `0x4C7E68`,
 /// `0x4C7E88`, set by the module's static constructor `0x212830`), ARGB:
 /// below level 5, below 10, 10, above.
@@ -155,13 +158,21 @@ pub struct View {
     /// `+0x80`, `+0x84`: flags cleared and set for this view.
     pub clear: u32,
     pub set: u32,
-    /// `+0x88`: what replaces the HUD: 1 finished, 2 time up.
+    /// `+0x88`: the finish display (1 finished, 2 time up), or which of the
+    /// trick messages' icons shows (4 `Off Limits` for message 0x33, 5
+    /// `monster trick` for 0x32, 6 `knkd` for 0x2C).
     pub finish: u8,
+    /// `+0x68`: message 10's pulse (0.5 to 1, wrapping; −1 none).
+    pub letters_pulse: f32,
+    /// `+0x6C`, `+0x70`: message 1's stars as last seen (−1 none), and the
+    /// pulse when they change (0 to 1; −1 none).
+    pub stars: i32,
+    pub stars_pulse: f32,
 }
 
 impl Default for View {
     fn default() -> Self {
-        View { last_place: -1, flash: -1.0, pulse: -1.0, level_colour: [0.0; 4], level_pulse: -1.0, clear: 0, set: 0, finish: 0 }
+        View { last_place: -1, flash: -1.0, pulse: -1.0, level_colour: [0.0; 4], level_pulse: -1.0, clear: 0, set: 0, finish: 0, letters_pulse: -1.0, stars: -1, stars_pulse: -1.0 }
     }
 }
 
@@ -287,6 +298,24 @@ impl Hud {
             v.clear = !flags::FINISH;
             return;
         }
+        // The trick messages' icons, one at a time: off the course, a named
+        // combination (while names show), another rider punched down. (The
+        // checkpoint and results messages, 0x29–0x2B, which a race's clock
+        // would hide them for, aren't posted in a race.)
+        let msgs = &self.feed;
+        if self.flags & flags::FINISH != 0 {
+            if msgs.active(feed::id::WRONG_WAY) {
+                v.finish = 4;
+            } else if self.flags & flags::NAMES != 0 && msgs.active(feed::id::NAMED_COMBO) {
+                v.finish = 5;
+            } else if msgs.active(feed::id::KNOCKDOWN) {
+                v.finish = 6;
+            }
+        }
+        // No trick names while down or just recovered.
+        if msgs.active(feed::id::RECOVER) || msgs.active(feed::id::RECOVERED) {
+            v.clear |= flags::NAMES;
+        }
         // The race position: a flash when it changes (fast unless now first),
         // a pulse while first.
         if self.flags & flags::POSITION == 0 {
@@ -320,7 +349,7 @@ impl Hud {
         }
         // The trick level's colour by its level, and its pulse, quicker as
         // its timer runs out.
-        match self.feed.get(feed::LEVEL_TIMER) {
+        match self.feed.get(feed::id::LEVEL_TIMER) {
             None => v.level_pulse = -1.0,
             Some(r) => {
                 v.level_colour = LEVEL_COLOURS[match r.value {
@@ -341,9 +370,38 @@ impl Hud {
                             v.level_pulse -= 2.0;
                         }
                     }
-                    if self.feed.get(feed::NAME).is_none() {
+                    if ![feed::id::NAME, feed::id::RECOVERED, feed::id::RECOVER].iter().any(|&m| self.feed.active(m)) {
                         v.set |= flags::UBER_HINT;
                     }
+                }
+            }
+        }
+        // Message 10's pulse: from a half, round and round while it shows.
+        if self.feed.get(feed::id::LETTERS).is_none() {
+            v.letters_pulse = -1.0;
+        } else if v.letters_pulse < 0.0 {
+            v.letters_pulse = 0.5;
+        } else {
+            v.letters_pulse += LETTERS_PULSE;
+            while 1.0 < v.letters_pulse {
+                v.letters_pulse -= 1.0;
+            }
+        }
+        // Message 1's stars: a pulse each time their count changes.
+        match self.feed.get(feed::id::POINTS) {
+            Some(s) => {
+                if v.stars_pulse >= 0.0 {
+                    v.stars_pulse = if 1.0 <= v.stars_pulse { -1.0 } else { (v.stars_pulse + STARS_PULSE).min(1.0) };
+                }
+                if v.stars >= 0 && v.stars != s.value {
+                    v.stars_pulse = 0.0;
+                }
+                v.stars = s.value;
+            }
+            None => {
+                if v.stars >= 0 {
+                    v.stars_pulse = -1.0;
+                    v.stars = -1;
                 }
             }
         }

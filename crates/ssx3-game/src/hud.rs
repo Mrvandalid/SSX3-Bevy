@@ -26,7 +26,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::sprite::Anchor;
 use ssx3_hud::ui::{self, Item};
 use ssx3_hud::{FontId, Quad, Source};
-use ssx3_ride::trick::Landing;
+use ssx3_ride::trick::{Landing, Post};
 
 pub struct HudPlugin;
 
@@ -234,6 +234,43 @@ fn race_now(race: &ssx3_ride::race::Race) -> (ssx3_hud::Race, ssx3_hud::Player) 
     (r, p)
 }
 
+/// What `trick_hud_tick` (`0x117FE0`) reads of the player's rider: the
+/// meter, the level, the sequence's points and combo, the Ubers, and the
+/// state (`rider_state`: 8 down, 5 the air state, 2 crouching for a jump
+/// on the ground or off it).
+fn feed_rider(you: &ssx3_ride::race::Racer) -> ssx3_hud::feed::Rider {
+    use ssx3_hud::feed::{Air, MODIFIERS, State};
+    let (t, b) = (&you.tricks, &you.board);
+    let (points, bonus, milestones) = t.hud_points();
+    let (tricks, pot, timer) = t.hud_combo();
+    let (ubers, uber) = t.hud_ubers();
+    let state = if let Some(c) = &b.crash {
+        State::Crash { recover: c.recover, getting_up: c.phase == ssx3_ride::crash::Phase::GetUp }
+    } else if let Some(a) = t.air_hud {
+        let modifier = a.modifier.and_then(|(word, worth)| MODIFIERS.iter().position(|&m| m == word).map(|k| (k as u8 + 1, worth)));
+        State::Air(Air { turning: a.turning, dpad: a.dpad, modifier })
+    } else if (b.grounded && b.charge > 0.0) || b.crouch_air {
+        State::Crouch
+    } else {
+        State::Other
+    };
+    ssx3_hud::feed::Rider {
+        meter: t.meter,
+        pending: t.acc,
+        drain_mode: 1,
+        level: t.level,
+        level_timer: t.level_timer,
+        score: t.score,
+        points: points as i32,
+        bonus: bonus as i32,
+        milestones: milestones as i32,
+        combo: (tricks as i32, pot as i32, timer),
+        ubers: i32::from(ubers),
+        uber,
+        state,
+    }
+}
+
 /// One game tick, after the race's step: the pause (the GameModule's
 /// `0x230A24`: Start, when the menu may open), the UI engine's tick
 /// (`ui_engine_tick`: the overlays, then the residents, the HUD's update
@@ -286,14 +323,22 @@ pub fn tick(ride: Option<Res<crate::ride::Ride>>, hud: Option<ResMut<GameHud>>, 
     if !paused {
         let you = &race.racers[0];
         let feed = &mut hud.hud.feed;
-        feed.tick_timers();
+        // The step's messages into the player's slots, then the end of its
+        // `trick_tick` (`trick_hud_tick` and the slots' clock).
         for (k, landing) in &ride.last.landings {
             if let (0, Landing::Clean(_, name)) = (k, landing) {
                 feed.post_name(name);
             }
         }
-        let t = &you.tricks;
-        feed.tick(&ssx3_hud::feed::Rider { meter: t.meter, pending: t.acc, drain_mode: 1, level: t.level, level_timer: t.level_timer, score: t.score });
+        for post in &you.tricks.posts {
+            match *post {
+                Post::Show { id, duration, points, value } => feed.message(id, duration, points, value),
+                Post::Hold { id, p, points: Some(points), value } => feed.hold(id, p, points, value),
+                Post::Hold { id, p, points: None, value } => feed.hold_keeping_points(id, p, value),
+                Post::Clear(id) => feed.clear(id),
+            }
+        }
+        feed.tick(&feed_rider(you));
         if ride.last.started {
             hud.hud.go();
         }
