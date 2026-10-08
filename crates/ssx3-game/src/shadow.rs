@@ -16,7 +16,7 @@ use ssx3_formats::world::mesh;
 use ssx3_fx::shadow::{self, Frame, SIZE};
 
 use crate::gs::{TerrainShadowMaterial, TerrainShadowParams};
-use crate::world::{TerrainLooks, to_bevy};
+use crate::world::{TerrainKey, TerrainLooks, to_bevy};
 
 pub struct ShadowPlugin;
 
@@ -74,7 +74,7 @@ fn game(v: Vec3) -> Vec3 {
 }
 
 /// A patch drawn again: its group and the shadows on it.
-type OverlayKey = ((i16, i16, u32), u32);
+type OverlayKey = (TerrainKey, u32);
 
 /// The overlays drawn last frame, and each patch's tessellation.
 #[derive(Default)]
@@ -179,7 +179,7 @@ fn cast(
     let texture = std::array::from_fn(|k| frames[k].map_or(Mat4::ZERO, |f| f.texture));
     let mut seen = Vec::new();
     for (key, patches) in groups {
-        let Some((tex, lightmap, params)) = looks.groups.get(&key.0) else { continue };
+        let Some((tex, lightmap, params, env)) = looks.groups.get(&key.0) else { continue };
         let mut m = mesh::MeshData::default();
         for &i in &patches {
             let Some(p) = terrain.0.patch(i) else { continue };
@@ -188,14 +188,19 @@ fn cast(
             m.positions.extend_from_slice(&t.positions);
             m.uvs.extend_from_slice(&t.uvs);
             m.lightmap_uvs.extend_from_slice(&t.lightmap_uvs);
+            m.normals.extend_from_slice(&t.normals);
             m.indices.extend(t.indices.iter().map(|&j| base + j));
         }
         let mut bevy_mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
         bevy_mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, m.positions.iter().map(|&p| to_bevy(p).to_array()).collect::<Vec<_>>());
         bevy_mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, m.uvs);
         bevy_mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, m.lightmap_uvs);
+        if env.is_some() {
+            // As the terrain's mesh: the environment pass's normals.
+            bevy_mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, m.normals.iter().map(|n| [n[0], n[2], -n[1]]).collect::<Vec<_>>());
+        }
         bevy_mesh.insert_indices(Indices::U32(m.indices));
-        let params = TerrainShadowParams { clamp: params.clamp, mask: UVec4::new(key.1, 0, 0, 0), texture };
+        let params = TerrainShadowParams { clamp: params.clamp, env: params.env, mask: UVec4::new(key.1, 0, 0, 0), texture };
         match overlays.entities.get(&key) {
             Some((_, mesh_handle, material)) => {
                 let _ = meshes.insert(mesh_handle, bevy_mesh);
@@ -205,7 +210,7 @@ fn cast(
             }
             None => {
                 let mesh_handle = meshes.add(bevy_mesh);
-                let material = materials.add(TerrainShadowMaterial { params, texture: tex.clone(), lightmap: lightmap.clone(), shadows: atlas.0.clone() });
+                let material = materials.add(TerrainShadowMaterial { params, texture: tex.clone(), lightmap: lightmap.clone(), shadows: atlas.0.clone(), env: env.clone() });
                 let entity = commands.spawn((Mesh3d(mesh_handle.clone()), MeshMaterial3d(material.clone()))).id();
                 overlays.entities.insert(key, (entity, mesh_handle, material));
             }

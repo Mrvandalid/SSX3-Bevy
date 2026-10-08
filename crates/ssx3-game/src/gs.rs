@@ -175,12 +175,19 @@ pub struct TerrainShadowMaterial {
     #[texture(5)]
     #[sampler(6)]
     pub shadows: Handle<Image>,
+    /// The patches' environment pass texture ([`TerrainMaterial::env`]).
+    #[texture(7)]
+    #[sampler(8)]
+    pub env: Option<Handle<Image>>,
 }
 
 #[derive(ShaderType, Clone, Copy, Debug, Default)]
 pub struct TerrainShadowParams {
     /// The patches' CLAMP_1 ([`TerrainParams::clamp`]).
     pub clamp: UVec4,
+    /// Their environment pass ([`TerrainParams::env`]): the shadows are
+    /// taken off the pixel it has left.
+    pub env: UVec4,
     /// x: a bit per shadow drawn over these patches, in the records' order.
     pub mask: UVec4,
     /// Each shadow's texture matrix (game axes, cm, on column vectors).

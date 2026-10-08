@@ -1,12 +1,15 @@
 // Terrain patches with the riders' shadows on them (`gs.rs`,
 // `TerrainShadowMaterial`; docs/code/render.md, "Terrain: the extra passes"):
-// the patch's two GS passes as `gs_terrain.wgsl` draws them, then for each
-// shadow reaching it the shadow pass: the texel taken off the pixel.
+// the patch's GS passes as `gs_terrain.wgsl` draws them (the environment
+// pass's too), then for each shadow reaching it the shadow pass: the texel
+// taken off the pixel.
 
 #import bevy_pbr::forward_io::VertexOutput
+#import bevy_pbr::mesh_view_bindings::view
 
 struct TerrainShadowParams {
     clamp: vec4<u32>,
+    env: vec4<u32>,
     mask: vec4<u32>,
     texture: array<mat4x4<f32>, 6>,
 }
@@ -18,11 +21,19 @@ struct TerrainShadowParams {
 @group(#{MATERIAL_BIND_GROUP}) @binding(4) var lightmap_sampler: sampler;
 @group(#{MATERIAL_BIND_GROUP}) @binding(5) var shadows: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(6) var shadow_sampler: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(7) var env_texture: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(8) var env_sampler: sampler;
 
 fn to_linear(c: vec3<f32>) -> vec3<f32> {
     let lo = c / 12.92;
     let hi = pow((c + 0.055) / 1.055, vec3<f32>(2.4));
     return select(hi, lo, c <= vec3<f32>(0.04045));
+}
+
+// As `gs_terrain.wgsl`'s.
+fn env_angle(cm: f32) -> f32 {
+    let turns = cm * -0.0005 * 0.15915494;
+    return (turns - trunc(turns)) * 6.2831855;
 }
 
 @fragment
@@ -36,6 +47,20 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let lm_half = 0.5 / vec2<f32>(textureDimensions(lightmap));
     let l = round(textureSample(lightmap, lightmap_sampler, clamp(in.uv_b, lm_half, 1.0 - lm_half)) * 255.0);
     var c = clamp(floor((t.rgb - l.rgb) * l.a / 128.0), vec3<f32>(0.0), vec3<f32>(255.0));
+    if params.env.x != 0u {
+        let eye = view.world_position * 100.0;
+        let a = env_angle(-eye.z);
+        let b = env_angle(eye.x);
+        let n = vec3<f32>(in.world_normal.x, -in.world_normal.z, in.world_normal.y);
+        let qx = n.x * sin(b) + n.z * cos(b);
+        let mz = n.z * sin(b) - n.x * cos(b);
+        let qy = n.y * sin(a) - mz * cos(a);
+        let env_uv = vec2<f32>(qx * 0.5 + 0.5, qy * -0.5 + 0.5);
+        let env_half = 0.5 / vec2<f32>(textureDimensions(env_texture));
+        let e = round(textureSample(env_texture, env_sampler, clamp(env_uv, env_half, 1.0 - env_half)) * 255.0);
+        let ad = select(128.0, l.a, params.env.y != 0u);
+        c = min(c + floor(e.rgb * ad / 128.0), vec3<f32>(255.0));
+    }
     // The position in game axes and units: Bevy's (x, y, z) m is the game's
     // (x, -z, y) / 100.
     let p = vec4<f32>(in.world_position.x * 100.0, -in.world_position.z * 100.0, in.world_position.y * 100.0, 1.0);

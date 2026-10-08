@@ -293,26 +293,24 @@ fn spawn_terrain(
     use crate::gs::{TerrainMaterial, TerrainParams};
     // Grouped by texture, lightmap, the clamp and environment flags and the
     // environment pass's texture (the patch's `+0x1A4`; -1 without the pass).
-    let mut groups: std::collections::BTreeMap<(i16, i16, u32, i16), Vec<&world::patch::Patch>> = Default::default();
+    let mut groups: std::collections::BTreeMap<TerrainKey, Vec<&world::patch::Patch>> = Default::default();
     for (_, p) in &w.patches {
-        let env = if TerrainParams::has_env(p.header[3]) { p.tail[0] } else { -1 };
-        groups.entry((p.texture, p.lightmap, p.header[3] >> 16 & 0x78, env)).or_default().push(p);
+        groups.entry(TerrainLooks::key(p)).or_default().push(p);
     }
     let mut vertices = 0;
     let mut looks = TerrainLooks { groups: Default::default(), subdiv };
-    for ((texture_id, lightmap_id, flags, env), patches) in groups {
+    for ((texture_id, lightmap_id, flags, env_id), patches) in groups {
         let (Some(texture), Some(lightmap)) = (textures.image(texture_id, w, images), textures.lightmap(lightmap_id, w, images)) else { continue };
         let mut params = TerrainParams::from_header(patches[0].header[3]);
-        // The shadows' draw groups go by texture, lightmap and clamp alone.
-        looks.groups.insert((texture_id, lightmap_id, flags & 0x18), (texture.clone(), lightmap.clone(), TerrainParams { env: UVec4::ZERO, ..params }));
         // A negative `+0x1A4` takes the renderer's default, `gfx+0x10A8`:
         // effect texture 46 (`spec`, set by `vfx_man_base_init`); no patch on
         // the disc asks for it, so it isn't loaded here.
-        let env = if params.env.x != 0 { textures.image(env, w, images) } else { None };
+        let env = if params.env.x != 0 { textures.image(env_id, w, images) } else { None };
         if env.is_none() {
             params.env = UVec4::ZERO;
         }
         let with_normals = env.is_some();
+        looks.groups.insert((texture_id, lightmap_id, flags, env_id), (texture.clone(), lightmap.clone(), params, env.clone()));
         let material = materials.add(TerrainMaterial { params, texture, lightmap, env });
         for m in mesh::tessellate(patches.iter().copied(), subdiv) {
             vertices += m.positions.len();
@@ -333,21 +331,27 @@ fn spawn_terrain(
     vertices
 }
 
-/// A terrain draw group's texture, lightmap and parameters.
-pub(crate) type TerrainGroup = (Handle<Image>, Handle<Image>, crate::gs::TerrainParams);
+/// A terrain draw group's texture, lightmap, parameters and environment
+/// pass texture.
+pub(crate) type TerrainGroup = (Handle<Image>, Handle<Image>, crate::gs::TerrainParams, Option<Handle<Image>>);
 
-/// The terrain's draw groups (texture, lightmap, clamp) with their images
-/// and the tessellation, for drawing patches again (`crate::shadow`).
+/// A terrain draw group's key: texture, lightmap, the clamp and environment
+/// flags, and the environment pass's texture (-1 without the pass).
+pub(crate) type TerrainKey = (i16, i16, u32, i16);
+
+/// The terrain's draw groups with their images and the tessellation, for
+/// drawing patches again (`crate::shadow`).
 #[derive(Resource)]
 pub(crate) struct TerrainLooks {
-    pub groups: std::collections::HashMap<(i16, i16, u32), TerrainGroup>,
+    pub groups: std::collections::HashMap<TerrainKey, TerrainGroup>,
     pub subdiv: usize,
 }
 
 impl TerrainLooks {
     /// A patch's group key, as [`spawn_terrain`] groups them.
-    pub fn key(p: &world::patch::Patch) -> (i16, i16, u32) {
-        (p.texture, p.lightmap, p.header[3] >> 16 & 0x18)
+    pub fn key(p: &world::patch::Patch) -> TerrainKey {
+        let env = if crate::gs::TerrainParams::has_env(p.header[3]) { p.tail[0] } else { -1 };
+        (p.texture, p.lightmap, p.header[3] >> 16 & 0x78, env)
     }
 }
 
