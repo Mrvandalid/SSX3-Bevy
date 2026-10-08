@@ -79,6 +79,34 @@ fn reset_point(course: &Course, pos: Vec3, grounded: bool, current: usize) -> ((
     ((best.1, s), point, p.line.segment_direction(s))
 }
 
+/// The indices of `keys`, largest key first, as the game's Shell sort
+/// (`0x3E5F10`) orders them: Knuth's gaps (1, 4, 13, …, `0x450E18`) from
+/// the largest below the count down to 1, each an insertion sort over that
+/// stride moving an element up only past smaller keys.
+fn shell_sort_desc(mut keys: Vec<i32>) -> Vec<usize> {
+    let n = keys.len();
+    let mut idx: Vec<usize> = (0..n).collect();
+    let mut gaps = vec![1usize];
+    while *gaps.last().unwrap() * 3 + 1 < n {
+        let g = *gaps.last().unwrap() * 3 + 1;
+        gaps.push(g);
+    }
+    for &gap in gaps.iter().rev() {
+        for i in gap..n {
+            let (key, id) = (keys[i], idx[i]);
+            let mut j = i;
+            while j >= gap && key > keys[j - gap] {
+                keys[j] = keys[j - gap];
+                idx[j] = idx[j - gap];
+                j -= gap;
+            }
+            keys[j] = key;
+            idx[j] = id;
+        }
+    }
+    idx
+}
+
 /// Seconds until the board comes down as the AI reads them (`ai_air`,
 /// `ai_fall`): the predictor's `+0x98` − `+0xA0` once it has found the
 /// landing or given up (`+0xAC` 1 or 3); none while it searches.
@@ -104,6 +132,10 @@ pub struct Racer {
     /// Its place on the race pieces as the game tracks it
     /// ([`crate::track`]): the distance to the finish, and the finish.
     pub tracking: crate::track::Tracking,
+    /// Its place (`Rider+0xEC`, 0 first), as `rider_places` ranks it every
+    /// 6th tick ([`Race::rank`]); its grid slot at the start
+    /// (`race_set_ranking`).
+    pub place: usize,
     /// The course's length along its pieces: the distance to the finish at
     /// the start (`Rider+0x4D8`, `riders_rows_reset`).
     pub length: f32,
@@ -186,6 +218,9 @@ pub struct RaceEvents {
     pub steps: Vec<(usize, crate::board::Events)>,
     /// Knocks between riders that took (bumps and punches).
     pub knocks: Vec<crate::rivals::Knocked>,
+    /// Places changed (`rider_places`): racer index, its place before and
+    /// now (0 first).
+    pub places: Vec<(usize, usize, usize)>,
 }
 
 /// `ai_gate` (`0x10B790`): the AI's stick in the gate's state, by its grid
@@ -226,7 +261,7 @@ impl Race {
             let track = matches!(control, Control::Player).then(|| Box::new(Brain::new(&course.ai, &board, 0)));
             let tracking = crate::track::Tracking::start(&course.pieces, course.start_pieces.get(k).copied().unwrap_or(0), board.pos);
             let length = tracking.left;
-            racers.push(Racer { board, control, anim: crate::anim::Anim::default(), progress: 0.0, tracking, length, finished: None, resets: 0, tricks: Tricks::for_player(player && k == 0), teleport_to: None, glance: crate::glance::Glance::default(), track });
+            racers.push(Racer { board, control, anim: crate::anim::Anim::default(), progress: 0.0, tracking, place: k, length, finished: None, resets: 0, tricks: Tricks::for_player(player && k == 0), teleport_to: None, glance: crate::glance::Glance::default(), track });
         }
         Race { course, tuning, trick_tuning: TrickTuning::default(), racers, clock: -countdown, counting: countdown > 0.0, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| crate::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, anims: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default(), draws: None }
     }
@@ -280,6 +315,10 @@ impl Race {
         self.tick += 1;
         // The riders' rows (`riders_rows_tick`, every 6th tick): `riders_tick`
         // runs it before any rider's controller (trace 5's glances agree).
+        // First the places.
+        if tick % 6 == 0 {
+            ev.places = self.rank();
+        }
         if tick % 6 == 0 && self.racers.len() > 1 {
             let pos: Vec<Vec3> = self.racers.iter().map(|r| r.board.pos).collect();
             let characters: Vec<usize> = self.racers.iter().map(|r| r.board.character).collect();
@@ -709,6 +748,26 @@ impl Race {
         }
     }
 
+    /// `rider_places` (`0x10F998`) in a race (ranking mode 1, by distance:
+    /// `race_set_ranking` from the set-up for event kinds 0 and 5): each
+    /// rider's key is −(its distance to the finish + its place × 20 cm),
+    /// truncated, so a rider must be 20 cm a place ahead to pass; sorted
+    /// largest first by the game's Shell sort (`0x3E5F10`), each rider's
+    /// place is where it lands. Returns the changes (racer, before, now).
+    pub fn rank(&mut self) -> Vec<(usize, usize, usize)> {
+        let keys: Vec<i32> = self.racers.iter().map(|r| -((r.tracking.left + (r.place as i32 * 20) as f32) as i32)).collect();
+        let order = shell_sort_desc(keys);
+        let mut changes = Vec::new();
+        for (place, k) in order.into_iter().enumerate() {
+            let r = &mut self.racers[k];
+            if r.place != place {
+                changes.push((k, r.place, place));
+            }
+            r.place = place;
+        }
+        changes
+    }
+
     /// Racer indices in race order: finishers by time, then by the distance
     /// to the finish.
     pub fn standings(&self) -> Vec<usize> {
@@ -822,6 +881,24 @@ mod tests {
         assert!(times.windows(2).all(|w| w[0] <= w[1]), "{times:?}");
         // Rubber-banding keeps the field together.
         assert!(times[5] - times[0] < 20.0, "spread {:?}", times);
+    }
+
+    /// The places: 20 cm a place to pass, and the Shell sort's order.
+    #[test]
+    fn places_go_by_distance_with_a_margin() {
+        assert_eq!(shell_sort_desc(vec![-5, 3, 9, 3, -1, 7]), vec![2, 5, 3, 1, 4, 0]);
+        let mut b = Builder::default();
+        b.add_mesh(&[Vec3::new(-1e5, -1e5, 0.0), Vec3::new(1e5, -1e5, 0.0), Vec3::new(1e5, 1e5, 0.0), Vec3::new(-1e5, 1e5, 0.0)], None, [[0, 1, 2], [0, 2, 3]], 0, 0, 0);
+        let w = b.build(4000.0);
+        let line = Line::new((0..=100).map(|i| Vec3::new(i as f32 * 1000.0, 0.0, 0.0)).collect());
+        let mut race = Race::new(&w, Course::from_line(line, 100_000.0), Tuning::default(), 2, true, 0.0);
+        // Rider 1, second, 10 cm ahead: not enough to pass.
+        race.racers[0].tracking.left = 5_000.0;
+        race.racers[1].tracking.left = 4_990.0;
+        assert!(race.rank().is_empty());
+        // 30 cm ahead passes.
+        race.racers[1].tracking.left = 4_970.0;
+        assert_eq!(race.rank(), vec![(1, 1, 0), (0, 0, 1)]);
     }
 
     /// Once the player is past the line the race is over: a rider still on

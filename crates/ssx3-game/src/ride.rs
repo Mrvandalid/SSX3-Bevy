@@ -870,7 +870,7 @@ fn hud(ride: Option<Res<Ride>>, keys: Res<ButtonInput<KeyCode>>, mut readouts: L
     }
     let race = &ride.race;
     let you = &race.racers[0];
-    let place = race.standings().iter().position(|&k| k == 0).unwrap_or(0) + 1;
+    let place = you.place + 1;
     for mut t in &mut text {
         t.0 = if race.clock < 0.0 {
             format!("{}", (-race.clock).ceil() as u32)

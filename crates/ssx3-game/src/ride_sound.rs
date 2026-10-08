@@ -199,6 +199,10 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
         if before.reset.is_none() && you.board.reset.is_some() {
             flat(&mut audio, reset_sound(), gain(cat::EFFECTS));
         }
+        // Taking first place (`rider_places` → `sound_place_change`).
+        if ride.race.racers.len() > 1 && !ride.race.counting && ride.last.places.iter().any(|&(k, _, now)| k == 0 && now == 0) {
+            flat(&mut audio, sound::first_place(), gain(cat::ARCADE));
+        }
         if rs.level_timer <= 0.0 && you.tricks.level_timer > 0.0 && !you.board.finished {
             rs.delayed.push((sound::LEVEL_DELAY, sound::level_up()));
         }

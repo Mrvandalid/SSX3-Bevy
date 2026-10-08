@@ -472,6 +472,15 @@ pub fn recovered() -> OneShot {
     OneShot { bank: bank::MAIN, slot: 96, volume: 127, falloff: 0.0, cutoff: 0.0 }
 }
 
+/// Taking first place (`sound_place_change`, `0x299B50`, from
+/// `rider_places`, for the local or focused rider while racing with two
+/// riders or more): MAIN 109 at 127, mix 9, no position, queued as category
+/// 1 for 200 frames unless a category-1 sound plays or the game is blocked.
+/// A place gained or lost also asks for the pass lines (speech, not ported).
+pub fn first_place() -> OneShot {
+    OneShot { bank: bank::MAIN, slot: 109, volume: 127, falloff: 0.0, cutoff: 0.0 }
+}
+
 /// A rider effect's sound (`0x29CC00(sound, kind, rider, amount)`): yours
 /// alone (when a rider is given), no position, mix 9, MAIN 112 for a speed
 /// boost (kind 0, `rider_speed_boost` `0x10E770`), 113 a trick boost (1,

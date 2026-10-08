@@ -107,7 +107,7 @@ fn race_now(race: &ssx3_ride::race::Race) -> (ssx3_hud::Race, ssx3_hud::Player) 
         ssx3_hud::Phase::Race
     };
     let r = ssx3_hud::Race { phase, to_start: if race.counting { ticks(-race.clock).max(0) } else { 0 }, elapsed: ticks(race.clock).max(0), riders: race.racers.len(), over };
-    let place = race.standings().iter().position(|&k| k == 0).unwrap_or(0);
+    let place = you.place;
     let p = ssx3_hud::Player { place, finished: you.finished.map(ticks), time_up: false, speed: you.board.speed(), switch: you.board.switch };
     (r, p)
 }
