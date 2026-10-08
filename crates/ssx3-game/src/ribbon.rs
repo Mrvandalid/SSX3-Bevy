@@ -1,5 +1,5 @@
-//! The riders' ribbons (`docs/code/effects.md`, *The board's wake*;
-//! [`ssx3_fx::wake`]): each racer's effects stepped every tick from its
+//! The riders' ribbons (`docs/code/effects.md`, *The board's wake*, *Boost
+//! ribbons*; [`ssx3_fx::wake`], [`ssx3_fx::boost`]): each racer's effects stepped every tick from its
 //! state and its bones as last posed, and drawn the way the renderer's strip
 //! routines hand them to the GS: textured Gouraud strips from
 //! `data/textures/effects.ssh`, MODULATEd by the vertex colour, depth tested
@@ -24,6 +24,7 @@ use bevy::render::texture::GpuImage;
 use bevy::render::view::{ExtractedView, Msaa, ViewDepthTexture, ViewTarget};
 use bevy::render::{Extract, ExtractSchedule, GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::{Shader, ShaderDefVal};
+use ssx3_fx::boost::{self, BoostRibbons};
 use ssx3_fx::ribbon::{Blend, Bones, Draw, Strip, TEXTURES, Vertex};
 use ssx3_fx::wake::{self, Wake};
 use std::collections::HashMap;
@@ -52,11 +53,13 @@ impl Plugin for RibbonPlugin {
     }
 }
 
-/// Each racer's posed bones as last drawn and its effects.
+/// Each racer's posed bones as last drawn and its effects (the boost
+/// ribbons with what their draw reads of the tick).
 #[derive(Resource, Default)]
 struct Ribbons {
     bones: Vec<Option<Bones>>,
     wakes: Vec<Wake>,
+    boosts: Vec<(BoostRibbons, boost::Input)>,
 }
 
 /// The effects' textures (`data/textures/effects.ssh`, the renderer's 56–63)
@@ -135,7 +138,8 @@ fn placed(offsets: Bones, at: Vec3) -> Bones {
 }
 
 /// The riders' tick phase 11: each racer's wake (`fx_wake_step`), after
-/// its ground colour (phase 9, `crate::trail`).
+/// its ground colour (phase 9, `crate::trail`), and its boost ribbons
+/// (`fx_boost_streamer_step`).
 fn step_ribbons(ride: Option<Res<crate::ride::Ride>>, trails: Option<Res<crate::trail::Trails>>, mut ribbons: ResMut<Ribbons>) {
     use ssx3_ride::camera::Mode;
     let Some(ride) = ride else { return };
@@ -143,6 +147,7 @@ fn step_ribbons(ride: Option<Res<crate::ride::Ride>>, trails: Option<Res<crate::
     let ribbons = &mut *ribbons;
     if ribbons.wakes.len() != racers.len() {
         ribbons.wakes = racers.iter().map(|r| Wake::new(r.board.human)).collect();
+        ribbons.boosts = racers.iter().map(|r| (BoostRibbons::new(r.board.human), boost::Input::default())).collect();
     }
     for (k, racer) in racers.iter().enumerate() {
         let b = &racer.board;
@@ -163,6 +168,26 @@ fn step_ribbons(ride: Option<Res<crate::ride::Ride>>, trails: Option<Res<crate::
             colour,
         };
         ribbons.wakes[k].step(&input);
+        let press = racer.tricks.press.as_ref();
+        let input = boost::Input {
+            air: b.physics_mode() == Mode::Air,
+            boost: b.boost,
+            speed_boost: b.speed_boost,
+            level: racer.tricks.level,
+            velocity: b.vel,
+            // The frame's X (`Rider+0x1A0`): its forward × its up.
+            side: b.frame_forward().cross(b.up),
+            pos: b.pos,
+            normal: b.normal,
+            ground: b.ground_point,
+            press: b.press != 0,
+            press_anim: press.map_or(0, |p| p.anim),
+            stance: b.stance(),
+            bones,
+        };
+        let (ribbon, last) = &mut ribbons.boosts[k];
+        ribbon.step(&input);
+        *last = input;
     }
 }
 
@@ -210,6 +235,7 @@ fn extract(ribbons: Extract<Res<Ribbons>>, art: Extract<Option<Res<RibbonArt>>>,
     out.draws.clear();
     out.textures = art.as_ref().map(|a| a.0.iter().map(|(&k, h)| (k, h.id())).collect()).unwrap_or_default();
     let mut draws: Vec<Draw> = ribbons.wakes.iter().filter_map(Wake::draw).collect();
+    draws.extend(ribbons.boosts.iter().filter_map(|(r, input)| r.draw(input)));
     draws.sort_by_key(|d| (d.layer, std::cmp::Reverse(d.texture)));
     for d in draws {
         let start = out.vertices.len() as u32;
