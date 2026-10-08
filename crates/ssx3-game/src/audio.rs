@@ -9,7 +9,7 @@
 //! runs silent.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -235,6 +235,23 @@ impl Sounds {
         Sounds { banks }
     }
 
+    /// One more bank into an index from its file (`BANKS.INF`'s or a
+    /// grunt bank, `DATA/AUDIO/GRNT_<x>.BNK`) and the WAVs beside it;
+    /// false if the file isn't there.
+    pub fn load_bank(&mut self, index: u8, path: &Path) -> bool {
+        let Some(bank) = std::fs::read(path).ok().and_then(|d| Bank::parse(&d).ok()) else { return false };
+        let slots = (0..bank.slots.len())
+            .map(|slot| {
+                let n = bank.subsong(slot)?;
+                let looping = bank.slots[slot].as_ref()?.streams.first()?.looping();
+                let wav = PathBuf::from(format!("{}.{n}.wav", path.display()));
+                Some(Arc::new(Pcm::from_wav(&std::fs::read(wav).ok()?, looping)?))
+            })
+            .collect();
+        self.banks.insert(index, slots);
+        true
+    }
+
     pub fn get(&self, bank: u8, slot: usize) -> Option<Arc<Pcm>> {
         self.banks.get(&bank)?.get(slot)?.clone()
     }
@@ -371,6 +388,12 @@ impl Mixer {
     /// × 127 → 0–127).
     pub fn gain(&self, category: usize) -> f32 {
         LEVEL * self.0.scalar(category) * f32::from(self.0.master()) / 127.0
+    }
+
+    /// The same with a sub-index (category 4's character slots,
+    /// [`Mix::scalar_for`]).
+    pub fn gain_for(&self, category: usize, sub: i32) -> f32 {
+        LEVEL * self.0.scalar_for(category, sub) * f32::from(self.0.master()) / 127.0
     }
 }
 

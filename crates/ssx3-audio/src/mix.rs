@@ -75,6 +75,36 @@ pub struct Mix {
     /// `+0x646C` the mix applied (−1 none yet).
     current: i32,
     pub mixes: Vec<MixRecord>,
+    /// The fade (`+0x63C0` on, `+0x63C4` its mask, `+0x63C8` its step per
+    /// audio frame, `+0x63CC` its target, `+0x63D0` the one value it moves,
+    /// 1 at first).
+    fading: bool,
+    fade_mask: u32,
+    fade_step: f32,
+    fade_target: f32,
+    fade_value: f32,
+    /// The duck (`+0x63D4` its kind, 3 none or released; `+0x63D8` its
+    /// level; `+0x63DC` on; `+0x63E0` the speech stream seen sounding).
+    duck_kind: i32,
+    duck_level: f32,
+    ducked: bool,
+    duck_seen: bool,
+}
+
+/// The categories a fade's mask names (`mix_fade`'s bits, in order): 1
+/// music, 2 effects, 4 characters, 8 DJ, 0x10 ambient, 0x20 board, 0x40
+/// impacts, 0x80 PA, 0x100 arcade effects, 0x200 announcer.
+const FADE_BITS: [(u32, usize); 10] = [(1, 1), (2, 5), (4, 4), (8, 2), (0x10, 8), (0x20, 6), (0x40, 7), (0x80, 3), (0x100, 9), (0x200, 10)];
+
+/// What a fade's step is per audio frame of its time (gp−0x4628,
+/// `0x49E448`: 1/60).
+const FADE_FRAME: f32 = f32::from_bits(0x3C88_8889);
+
+/// `mix_duck_mask` (`0x2848C8`): kind 0's categories, everything but the
+/// voices (music, effects, ambient, board, impacts, arcade effects); none
+/// for any other kind.
+pub fn duck_mask(kind: i32) -> u32 {
+    if kind == 0 { 0x173 } else { 0 }
 }
 
 impl Default for Mix {
@@ -89,6 +119,15 @@ impl Default for Mix {
             ramping: false,
             current: -1,
             mixes: Vec::new(),
+            fading: false,
+            fade_mask: 0,
+            fade_step: 0.0,
+            fade_target: 0.0,
+            fade_value: 1.0,
+            duck_kind: 3,
+            duck_level: 1.0,
+            ducked: false,
+            duck_seen: false,
         }
     }
 }
@@ -104,6 +143,14 @@ impl Mix {
     /// (clamped to 0–1) × trim × fader × ramp.
     pub fn scalar(&self, c: usize) -> f32 {
         self.level[c].clamp(0.0, 1.0) * self.trim[c] * self.fader[c] * self.ramp[c]
+    }
+
+    /// `sound_mix_scalar` (`0x287690`) with a sub-index: category 4 with a
+    /// character slot below 10 has the slot's own scalar (`+0x636C` + 4 ×
+    /// slot: category 4's × the slot's trim, [`RACE_CHARACTER_TRIMS`]);
+    /// anything else the category's.
+    pub fn scalar_for(&self, c: usize, sub: i32) -> f32 {
+        if c == cat::CHARACTER && (0..10).contains(&sub) { self.scalar(c) * RACE_CHARACTER_TRIMS[sub as usize] } else { self.scalar(c) }
     }
 
     /// The driver's master volume (0–127): category 0's scalar × 127
@@ -182,6 +229,83 @@ impl Mix {
     }
 }
 
+impl Mix {
+    /// A category's fader (`+0x6394` + 4 × cat).
+    pub fn fader(&self, c: usize) -> f32 {
+        self.fader[c]
+    }
+
+    fn set_faders(&mut self, mask: u32, v: f32) {
+        for (bit, c) in FADE_BITS {
+            if mask & bit != 0 {
+                self.fader[c] = v;
+            }
+        }
+    }
+
+    /// `mix_fade` (`0x287738(level, time, sound, mask)`): with no time the
+    /// mask's faders are set at once; otherwise the fade's one value is to
+    /// move to the level, (level − value) / time × 1/60 an audio frame,
+    /// carrying the mask's faders with it ([`Mix::fade_tick`]).
+    pub fn fade(&mut self, level: f32, time: f32, mask: u32) {
+        if time == 0.0 {
+            self.set_faders(mask, level);
+        } else {
+            self.fade_mask = mask;
+            self.fade_target = level;
+            self.fade_step = (level - self.fade_value) / time * FADE_FRAME;
+            if self.fade_step != 0.0 {
+                self.fading = true;
+            }
+        }
+    }
+
+    /// `mix_fade_tick` (`0x287970`, each audio frame): the fade's value
+    /// steps, stopping at its target, and every fader of its mask takes it.
+    pub fn fade_tick(&mut self) {
+        if !self.fading {
+            return;
+        }
+        self.fade_value += self.fade_step;
+        let past = if self.fade_step < 0.0 { self.fade_value < self.fade_target } else { self.fade_target < self.fade_value };
+        if past {
+            self.fade_value = self.fade_target;
+            self.fading = false;
+        }
+        self.set_faders(self.fade_mask, self.fade_value);
+    }
+
+    /// `mix_duck` (`0x287C28(time, level, sound, kind)`): kind 3 releases a
+    /// duck that is on (its mask's faders back to 1 over `time`); any other
+    /// kind, with none on, fades its mask ([`duck_mask`]) to `level` over
+    /// `time`.
+    pub fn duck(&mut self, time: f32, level: f32, kind: i32) {
+        if kind == 3 {
+            if self.ducked {
+                self.fade(1.0, time, duck_mask(self.duck_kind));
+                (self.duck_level, self.duck_kind, self.ducked) = (level, 3, false);
+            }
+        } else if !self.ducked {
+            self.fade(level, time, duck_mask(kind));
+            (self.duck_kind, self.ducked, self.duck_level, self.duck_seen) = (kind, true, level, false);
+        }
+    }
+
+    /// The duck's release in the audio frame (`audio_tick` `0x285920`):
+    /// while a duck isn't released, once the speech stream has been seen
+    /// sounding, its stopping lets the duck go over half a second.
+    pub fn duck_tick(&mut self, speech_sounding: bool) {
+        if self.duck_kind == 3 {
+            return;
+        }
+        if !self.duck_seen {
+            self.duck_seen = speech_sounding;
+        } else if !speech_sounding {
+            self.duck(0.5, 1.0, 3);
+        }
+    }
+}
+
 /// `MIX.INF`'s `[Mix n]` sections in order, at most 25.
 pub fn load_mixes(sections: &[Section]) -> Vec<MixRecord> {
     const KEYS: [&str; 9] = ["MUSIC", "DJ", "PA", "CHARACTER", "BOARD", "COLLISION", "AMBIENT", "ARCADESFX", "ARCADESPEECH"];
@@ -207,6 +331,35 @@ mod tests {
         let m = Mix::default();
         assert!((m.scalar(cat::BOARD) - DEFAULT_LEVEL * 0.75).abs() < 1e-6);
         assert_eq!(m.master(), 115);
+    }
+
+    /// A DJ line's duck: everything but the voices down to 0.65 over a
+    /// second, back to 1 over half a second once the speech has sounded
+    /// and stopped.
+    #[test]
+    fn the_duck_comes_and_goes() {
+        let mut m = Mix::default();
+        m.duck(f32::from_bits(0x3F7F_F99C), f32::from_bits(0x3F26_665C), 0);
+        for _ in 0..30 {
+            m.fade_tick();
+        }
+        assert!((m.fader(cat::MUSIC) - 0.825).abs() < 0.01, "{}", m.fader(cat::MUSIC));
+        assert_eq!((m.fader(cat::DJ), m.fader(cat::CHARACTER)), (1.0, 1.0));
+        for _ in 0..40 {
+            m.fade_tick();
+        }
+        assert_eq!(m.fader(cat::BOARD), f32::from_bits(0x3F26_665C));
+        // A second duck while on does nothing; the release waits for the
+        // speech to be seen sounding, then stopping.
+        m.duck(1.0, 0.1, 0);
+        m.duck_tick(false);
+        m.duck_tick(true);
+        assert_eq!(m.fader(cat::EFFECTS), f32::from_bits(0x3F26_665C));
+        m.duck_tick(false);
+        for _ in 0..31 {
+            m.fade_tick();
+        }
+        assert_eq!((m.fader(cat::MUSIC), m.fader(cat::ARCADE)), (1.0, 1.0));
     }
 
     /// Mix 1 brings the board to 0.7 over 3 s of audio frames (180 at 60).

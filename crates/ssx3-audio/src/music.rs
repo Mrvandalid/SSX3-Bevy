@@ -312,6 +312,12 @@ impl Music {
         self.song.as_ref().map(|s| s.index)
     }
 
+    /// `music_current_sedvalue` (`0x2B4630`): the playing song's SEDVALUE,
+    /// the DJ's name for it (−1, none, with no song).
+    pub fn sed_value(&self) -> i32 {
+        self.song().and_then(|s| self.songs.get(s)).map_or(-1, |s| s.sed_value)
+    }
+
     /// The intensity sent last (0–127).
     pub fn intensity(&self) -> Option<u8> {
         self.intensity

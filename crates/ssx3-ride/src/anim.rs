@@ -844,8 +844,9 @@ impl Library {
 /// busy (a grab's overlay, a punch, a reaction or glance), one asked for within 179
 /// ticks starts on layer 1, its clip drawn from the game's random numbers
 /// (`anim_pick_variant`, [`pick_variant`]), and either way it's done with.
-/// Kinds 5 and 6 only while riding with the anim lean under 0.75.
-pub fn react(anim: &mut Anim, b: &Board, tricks: &mut Tricks, rand: &mut crate::rand::Rand) {
+/// Kinds 5 and 6 only while riding with the anim lean under 0.75. The kind
+/// started comes back: kinds 1 and 2 also speak (`speech_reaction_line`).
+pub fn react(anim: &mut Anim, b: &Board, tricks: &mut Tricks, rand: &mut crate::rand::Rand) -> Option<u8> {
     let c = &mut anim.clips;
     let charging = b.grounded && b.charge > 0.0;
     let riding = b.grounded && b.rail.is_none() && b.crash.is_none() && b.gate.is_none() && b.reset.is_none() && b.stall.is_none() && b.wobble.is_none() && !charging;
@@ -865,8 +866,10 @@ pub fn react(anim: &mut Anim, b: &Board, tricks: &mut Tricks, rand: &mut crate::
             let clip = records[pick_variant(&masks, crate::glance::style(b.character), rand)].0;
             let rate = if b.finish.is_some() { crate::reaction::FINISH_RATE } else { 1.0 };
             c.reaction = Some(Reaction::new(clip, rate, mask));
+            return Some(p.kind);
         }
     }
+    None
 }
 
 /// Picks a rider's motion from its board ([`pick_motion`] and the states

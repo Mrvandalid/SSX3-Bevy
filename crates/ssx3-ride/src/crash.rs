@@ -251,6 +251,12 @@ impl Crash {
         matches!(self.category(), 29 | 25)
     }
 
+    /// A rolling tumble (category 0x1C), whose get-up grunts
+    /// (`crash_phase_ground` at `0x12D42C`).
+    pub fn rolling(&self) -> bool {
+        self.category() == 28
+    }
+
     /// Starts `anim` from its beginning with its default blend.
     fn play(&mut self, anim: u16) {
         if anim != self.anim {

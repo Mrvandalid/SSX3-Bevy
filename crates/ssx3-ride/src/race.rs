@@ -231,6 +231,12 @@ pub struct RaceEvents {
     /// Places changed (`rider_places`): racer index, its place before and
     /// now (0 first).
     pub places: Vec<(usize, usize, usize)>,
+    /// Reactions begun on layer 1 (racer index, kind; `rider_reaction`,
+    /// whose kinds 1 and 2 speak).
+    pub reactions: Vec<(usize, u8)>,
+    /// Racers leaving the crash state on an even game tick
+    /// (`state_crash_leave`, which speaks).
+    pub crash_left: Vec<usize>,
 }
 
 /// `ai_gate` (`0x10B790`): the AI's stick in the gate's state, by its grid
@@ -525,7 +531,9 @@ impl Race {
                 false
             };
             let before = self.rand;
-            crate::anim::react(&mut r.anim, &r.board, &mut r.tricks, &mut self.rand);
+            if let Some(kind) = crate::anim::react(&mut r.anim, &r.board, &mut r.tricks, &mut self.rand) {
+                ev.reactions.push((k, kind));
+            }
             note(&mut self.draws, tick, k, "reaction", before, self.rand);
             // The finish's phase 2 waits for layer 1 to empty (its reaction
             // played out), then phase 3, which plays no more (`state_finish`).
@@ -687,8 +695,11 @@ impl Race {
             // (`Rider+0x100`: set to 1 at every restart, `rider_restart`
             // `0x11D390`; the race's results change the human player's alone,
             // 1 in the first three, so the AI riders always cheer).
-            if events.got_up.is_some() && r.tricks.player && even_tick {
-                r.tricks.ask(crate::reaction::SHRUG);
+            if events.got_up.is_some() && even_tick {
+                if r.tricks.player {
+                    r.tricks.ask(crate::reaction::SHRUG);
+                }
+                ev.crash_left.push(k);
             }
             if phase.is_some_and(|p| p < 2) && r.board.finish.is_some_and(|f| f.phase >= 2) {
                 let mine = r.finished.unwrap_or(f32::INFINITY);

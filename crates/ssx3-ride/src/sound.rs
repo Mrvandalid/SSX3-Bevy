@@ -558,6 +558,66 @@ pub fn world_sound(n: i32, held: bool, location: u8) -> (OneShot, i32) {
 /// The board loops' 3D distances (`0x2A96B0(100, −1)`).
 pub const LOOP_DISTANCE: f32 = 100.0;
 
+/// The grunt banks (`grunt_banks_load`, `0x29F120`): 14 holds the first
+/// player's character's (`GRNT_<x>.BNK`, by its slot), 15 everyone else's
+/// (`GRNT_AI.BNK`, two a character).
+pub const GRUNT_PLAYER: u8 = 14;
+pub const GRUNT_AI: u8 = 15;
+
+/// The curve a grunt's volume follows (`0x290938` table 3, `0x445510`), by
+/// the rider's speed (cm/s).
+const GRUNT_VOLUME: Curve = Curve::bits([0x43FA0000, 0x447A0000, 0x44BB8000, 0x44FA0000, 0x451C4000, 0x42700000, 0x42960000, 0x42B40000, 0x42C80000, 0x42FE0000]);
+
+/// A grunt's kind (`sound_grunt`'s third argument): 0 a crash or a knock,
+/// 1 getting up from a rolling tumble, 2 a bump's.
+pub mod grunt {
+    pub const CRASH: u8 = 0;
+    pub const GET_UP: u8 = 1;
+    pub const BUMP: u8 = 2;
+}
+
+/// The grunt's slot in AI bank 15 (`grunt_character_slot`, `0x29F0A0`): the
+/// character's for the normal outfit, 6 for variants 14, 16 and 21, else 7.
+fn grunt_character_slot(character: usize, variant: u32) -> u16 {
+    match variant {
+        0 => character as u16,
+        14 | 16 | 21 => 6,
+        _ => 7,
+    }
+}
+
+/// A grunt (`sound_grunt`, `0x29F388`, its gates in `ssx3_audio::speech`):
+/// the first player's (`grunt_bank` `0x29F348`: player index 0) from bank
+/// 14, slot random 0–2 getting up, 3–5 for a crash, and the next of 0–5 in
+/// turn (`cycle`, the sound object's `+0x5734`) for a bump; anyone else's
+/// from bank 15, the character's slot × 2 (+1 getting up). `draw` is the
+/// sound object's generator (`0x2ADC88`), whose low 15 bits × 3 / 0x7FFF
+/// pick among three. The volume by [`GRUNT_VOLUME`] of the speed, 0–127;
+/// the falloff and cutoff 29.998 m (gp−0x457C) for a local human rider,
+/// 100 m for others; mix 4 with the character's sub-scalar, at the rider;
+/// queued as category 3 for 50 frames.
+#[allow(clippy::too_many_arguments)]
+pub fn grunt(kind: u8, first_player: bool, character: usize, variant: u32, speed: f32, local: bool, draw: impl FnOnce() -> u32, cycle: &mut u32) -> OneShot {
+    let (bank, slot) = if first_player {
+        let slot = match kind {
+            grunt::GET_UP => (draw() & 0x7FFF) * 3 / 0x7FFF,
+            grunt::CRASH => (draw() & 0x7FFF) * 3 / 0x7FFF + 3,
+            _ => {
+                let s = *cycle;
+                *cycle = if s + 1 > 5 { 0 } else { s + 1 };
+                s
+            }
+        };
+        (GRUNT_PLAYER, slot as u16)
+    } else {
+        let s = grunt_character_slot(character, variant) * 2;
+        (GRUNT_AI, if kind == grunt::GET_UP { s + 1 } else { s })
+    };
+    let volume = (GRUNT_VOLUME.at(speed) as i32).clamp(0, 127);
+    let distance = if local { f32::from_bits(0x41EF_FB51) } else { 100.0 };
+    OneShot { bank, slot, volume, falloff: distance, cutoff: distance }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

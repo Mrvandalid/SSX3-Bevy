@@ -217,6 +217,13 @@ struct Io<'a> {
 }
 
 /// A converted WAV, if there.
+impl RaceMusic {
+    /// The playing song's SEDVALUE (the DJ's song announcement).
+    pub fn sed_value(&self) -> i32 {
+        self.music.as_ref().map_or(-1, Music::sed_value)
+    }
+}
+
 fn wav(path: &Path) -> Option<Arc<Pcm>> {
     Pcm::from_wav(&std::fs::read(path).ok()?, None).map(Arc::new)
 }

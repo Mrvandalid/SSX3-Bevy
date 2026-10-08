@@ -8,3 +8,4 @@ pub mod mix;
 pub mod music;
 pub mod path;
 pub mod sed;
+pub mod speech;

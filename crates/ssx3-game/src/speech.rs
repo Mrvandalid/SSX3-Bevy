@@ -1,0 +1,497 @@
+//! The race's speech (`ssx3_audio::speech` around EA's library
+//! `ssx3_audio::sed`; `docs/code/speech.md`): the riders' lines, the
+//! announcer's and the grunts, from the race's events, through channel 0's
+//! stream: a deck of our own that plays the segments the game queues back
+//! to back, each heard as the game's 3D update places its speaker
+//! (`audio::Spatial`) at its mix category's scalar. The segments are the
+//! WAVs `ssx3-extract audio` writes per line (`<bank>.dat.<line>.asf.wav`).
+//!
+//! Clocks: the library's on the race's 60 Hz tick (the console's timer
+//! interrupt); the game's audio frame, in which the speech ticks, at 50 a
+//! second (PAL's display) counted off the same ticks, as `race_music` does.
+//! Without an audio output (`--screenshot`) the deck is moved by the tick,
+//! so the choices can be logged (`SSX3_SOUND_LOG`).
+
+use std::collections::VecDeque;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use bevy::audio::{AddAudioSource, ChannelCount, Decodable, PlaybackSettings, SampleRate, Source};
+use bevy::prelude::*;
+use ssx3_audio::mix::cat;
+use ssx3_audio::music::Setup;
+use ssx3_audio::speech::{self, Segment, Speaker, Speech, StreamState};
+use ssx3_ride::camera::Mode;
+use ssx3_ride::crash::Phase;
+use ssx3_ride::sim;
+use ssx3_ride::sound::{self as ride_sound, grunt};
+
+use crate::Args;
+use crate::audio::{self, Audio, Listener, Mixer, OUT_RATE, Pcm, Spatial, Voice};
+use crate::ride::Ride;
+
+/// A segment on the stream: its samples (none when not converted: then
+/// just its length), its gains and pitch as the last tick heard it, and
+/// who is speaking.
+struct Queued {
+    pcm: Option<Arc<Pcm>>,
+    frames: usize,
+    rate: u32,
+    left: f32,
+    right: f32,
+    pitch: f32,
+    speaker: i32,
+}
+
+/// Channel 0's stream, shared with the mixer thread.
+#[derive(Default)]
+pub struct Deck {
+    queue: VecDeque<Queued>,
+    /// Frames into the front segment (its own rate).
+    pos: f64,
+}
+
+impl Deck {
+    /// Renders stereo frames at [`OUT_RATE`] (`out` interleaved), moving
+    /// the queue on.
+    fn render(&mut self, out: &mut [f32]) {
+        for frame in out.chunks_exact_mut(2) {
+            let (mut l, mut r) = (0.0, 0.0);
+            if let Some(seg) = self.queue.front() {
+                let i = self.pos as usize;
+                if let Some(p) = &seg.pcm {
+                    let s = p.at(i, 0);
+                    l = s * seg.left;
+                    r = s * seg.right;
+                }
+                self.pos += f64::from(seg.rate) * f64::from(seg.pitch) / f64::from(OUT_RATE);
+                while let Some(seg) = self.queue.front() {
+                    if self.pos < seg.frames as f64 {
+                        break;
+                    }
+                    self.pos -= seg.frames as f64;
+                    self.queue.pop_front();
+                }
+                if self.queue.is_empty() {
+                    self.pos = 0.0;
+                }
+            }
+            frame[0] = l;
+            frame[1] = r;
+        }
+    }
+
+    /// The time left (ms) of everything queued.
+    fn time_queued(&self) -> f32 {
+        self.queue.iter().enumerate().map(|(k, s)| (s.frames as f64 - if k == 0 { self.pos } else { 0.0 }) as f32 / s.rate as f32 * 1000.0).sum()
+    }
+
+    /// What the game asks of the stream.
+    fn state(&self) -> StreamState {
+        let queued = !self.queue.is_empty();
+        StreamState { queued, playing: queued, left_ms: self.time_queued(), speaker: self.queue.front().map(|s| s.speaker) }
+    }
+
+    /// `speech_stop` (`0x2B0ED8` → the stream stopped): everything dropped.
+    fn stop(&mut self) {
+        self.queue.clear();
+        self.pos = 0.0;
+    }
+}
+
+/// The deck as a sound source (one for the app's life).
+#[derive(Asset, TypePath)]
+pub struct SpeechSource(Arc<Mutex<Deck>>);
+
+impl Decodable for SpeechSource {
+    type Decoder = SpeechDecoder;
+    fn decoder(&self) -> SpeechDecoder {
+        SpeechDecoder { deck: self.0.clone(), buf: vec![0.0; 1024], at: 1024 }
+    }
+}
+
+/// Pulls 512 frames at a time from the deck.
+pub struct SpeechDecoder {
+    deck: Arc<Mutex<Deck>>,
+    buf: Vec<f32>,
+    at: usize,
+}
+
+impl Iterator for SpeechDecoder {
+    type Item = f32;
+    fn next(&mut self) -> Option<f32> {
+        if self.at >= self.buf.len() {
+            if let Ok(mut d) = self.deck.lock() {
+                d.render(&mut self.buf);
+            }
+            self.at = 0;
+        }
+        self.at += 1;
+        Some(self.buf[self.at - 1])
+    }
+}
+
+impl Source for SpeechDecoder {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+    fn channels(&self) -> ChannelCount {
+        ChannelCount::new(2).unwrap()
+    }
+    fn sample_rate(&self) -> SampleRate {
+        SampleRate::new(OUT_RATE).unwrap()
+    }
+    fn total_duration(&self) -> Option<std::time::Duration> {
+        None
+    }
+}
+
+/// A segment's 3D state, beside the deck's copy (same order).
+struct Heard {
+    seg: Segment,
+    spatial: Spatial,
+    /// It has come up (its category's scalar taken).
+    begun: bool,
+}
+
+/// The last grunt (the category-3 queue's entry): its voice, rider, 3D
+/// state, volume and character slot.
+struct Grunt {
+    voice: Voice,
+    rider: usize,
+    spatial: Spatial,
+    volume: i32,
+    character: i32,
+}
+
+/// The speech's half of the sound object, as a resource.
+#[derive(Resource)]
+pub struct RaceSpeech {
+    speech: Option<Speech>,
+    deck: Arc<Mutex<Deck>>,
+    heard: VecDeque<Heard>,
+    audible: bool,
+    /// The library's clock (the 60 Hz timer's count), the audio frames due
+    /// and counted.
+    ticks: u64,
+    frames: f32,
+    audio_frame: u64,
+    /// The sound object's generator (`0x2ADC88`, `rand_clock`): the
+    /// grunts' picks.
+    rand: ssx3_script::rand::Rand,
+    /// The first player's grunt cycle (`+0x5734`), the last grunt and the
+    /// audio frame its category-3 entry gives way at.
+    grunt_cycle: u32,
+    grunt: Option<Grunt>,
+    grunt_until: u64,
+    /// Your takeoff cue waits for the predictor (`+0x59E8`).
+    takeoff_retry: bool,
+    /// Your trick level's timer last tick, and each racer's press hold.
+    level_timer: f32,
+    holds: Vec<f32>,
+}
+
+pub struct SpeechPlugin;
+
+impl Plugin for SpeechPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_audio_source::<SpeechSource>()
+            .init_resource::<GruntBanks>()
+            .add_systems(Startup, load)
+            .add_systems(FixedUpdate, (load_grunts, tick).chain().after(crate::ride_sound::tick));
+    }
+}
+
+/// Reads the event database and the headers (`SPEECH.BIG` and
+/// `ENGLISH.BIG`, the profile's language taken as English), and starts the
+/// deck's stream.
+fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<SpeechSource>>) {
+    let root = audio::extracted(&args).join("DATA/AUDIO");
+    // The library is seeded from the sound object's generator
+    // (`SPCH_Init` `0x2B0A08`), itself from the console's clock.
+    let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u32);
+    let speech = Speech::load(&root, "ENGLISH", seed);
+    let audible = args.screenshot.is_none() && speech.as_ref().is_some_and(|s| (0..s.dats.len()).any(|b| s.wav(b, 0).is_some_and(|p| p.is_file())));
+    match &speech {
+        Some(s) => info!("speech: {} events, {} banks{}", s.lib.db.events.len(), s.dats.len(), if audible { "" } else { " (silent: no converted speech or no output)" }),
+        None => info!("speech: no event database: silent"),
+    }
+    let deck = Arc::new(Mutex::new(Deck::default()));
+    if audible {
+        let handle = sources.add(SpeechSource(deck.clone()));
+        commands.spawn((AudioPlayer(handle), PlaybackSettings::ONCE));
+    }
+    commands.insert_resource(RaceSpeech {
+        speech,
+        deck,
+        heard: VecDeque::new(),
+        audible,
+        ticks: 1000,
+        frames: 0.0,
+        audio_frame: 0,
+        rand: ssx3_script::rand::Rand::seeded(seed.rotate_left(7)),
+        grunt_cycle: 0,
+        grunt: None,
+        grunt_until: 0,
+        takeoff_retry: false,
+        level_timer: 0.0,
+        holds: Vec::new(),
+    });
+}
+
+/// The PAL display's rate, at which the game's audio frame runs.
+const AUDIO_FRAMES_PER_SECOND: f32 = 50.0;
+
+/// The grunt banks' file codes by character slot (`grunt_banks_load`).
+const GRUNT_CODES: [&str; 10] = ["MOB", "KAO", "ARI", "MAC", "ZOE", "GRF", "ELI", "NAT", "PSY", "VIG"];
+
+/// The character whose grunts bank 14 holds.
+#[derive(Resource, Default)]
+struct GruntBanks(Option<usize>);
+
+/// `grunt_banks_load` (`0x29F120`): bank 14 your character's grunts, bank
+/// 15 the AI's, as a race begins.
+fn load_grunts(ride: Option<Res<Ride>>, mut loaded: ResMut<GruntBanks>, mut sounds: ResMut<audio::Sounds>, args: Res<Args>) {
+    let Some(you) = ride.as_ref().and_then(|r| r.race.racers.first()) else { return };
+    if loaded.0 == Some(you.board.character) || args.screenshot.is_some() {
+        return;
+    }
+    let dir = audio::extracted(&args).join("DATA/AUDIO");
+    let code = GRUNT_CODES.get(you.board.character).copied().unwrap_or("MOB");
+    sounds.load_bank(ride_sound::GRUNT_PLAYER, &dir.join(format!("GRNT_{code}.BNK")));
+    sounds.load_bank(ride_sound::GRUNT_AI, &dir.join("GRNT_AI.BNK"));
+    loaded.0 = Some(you.board.character);
+}
+
+/// A converted WAV, if there.
+fn wav(path: &Path) -> Option<Arc<Pcm>> {
+    Pcm::from_wav(&std::fs::read(path).ok()?, None).map(Arc::new)
+}
+
+/// Each race tick, after the sounds: the race's events to the lines and
+/// grunts, the audio frames due (the speech tick, the takeoff retry), the
+/// stream's segments heard where their speakers are.
+fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResMut<Mixer>, music: Option<Res<crate::race_music::RaceMusic>>, mut audio: Audio) {
+    let (Some(ride), Some(mut rs)) = (ride, rs) else { return };
+    let rs = &mut *rs;
+    let Some(sp) = rs.speech.as_mut() else { return };
+    let Some(cam) = ride.camera.as_ref() else { return };
+    let listener = Listener::new(cam.view, cam.look);
+    let racers = &ride.race.racers;
+    let Some(you) = racers.first() else { return };
+    let setup = Setup::default();
+    let deck = rs.deck.clone();
+    let mut deck = deck.lock().expect("speech deck");
+    if ride.is_added() {
+        // A new race (`audio_race_leave` stopped the speech).
+        deck.stop();
+        rs.heard.clear();
+        rs.takeoff_retry = false;
+    }
+    rs.ticks += 1;
+    let now = rs.ticks as u32;
+    // The riders as the speech sees them: you are racer 0, the human and
+    // the focus; near is within 30 m of the chase camera's listener.
+    let speaker = |k: usize| -> Speaker {
+        let r = &racers[k];
+        Speaker { index: k, character: r.board.character, variant: 0, local: k == 0, focused: k == 0, finished: r.board.finished, near: listener.place(r.board.pos).0 < speech::LINE_REACH }
+    };
+    let stream = deck.state();
+    let racing = !ride.race.counting && ride.race.clock >= 0.0;
+
+    // Grunts (`sound_grunt` `0x29F388`): from a crash's start
+    // (`rider_crash`), the get-up after a rolling tumble
+    // (`crash_phase_ground`), and the knocked rider of a knock, forced
+    // (`speech_knock_lines` `0x2A0758`, when neither rider is past the
+    // finish and one is local or the focus).
+    // A wobble begun by a wall or a massless part (`rider_bump` with its
+    // flag: any wobble but a knock's) speaks (`speech_bump_line`): its
+    // grunt, then for a stumble (anims 0x3A, 0x3C) your line.
+    let mut grunts: Vec<(usize, u8, bool, Option<bool>)> = Vec::new();
+    let mut took_off = false;
+    for &(k, _) in &ride.last.steps {
+        let (Some(before), Some(r)) = (ride.prev.get(k), racers.get(k)) else { continue };
+        let (was, phase) = (before.crash.map(|c| c.phase), r.board.crash.map(|c| c.phase));
+        if was.is_none() && phase.is_some() {
+            grunts.push((k, grunt::CRASH, false, None));
+        }
+        if was == Some(Phase::Ground) && phase == Some(Phase::GetUp) && before.crash.is_some_and(|c| c.rolling()) {
+            grunts.push((k, grunt::GET_UP, false, None));
+        }
+        if before.wobble.is_none()
+            && let Some((anim, _)) = r.board.wobble
+            && !ride.last.knocks.iter().any(|kn| kn.rider == k)
+            && Speech::bump_heard(&speaker(k), &stream)
+        {
+            grunts.push((k, grunt::BUMP, false, Some(matches!(anim, 0x3A | 0x3C))));
+        }
+        took_off |= k == 0 && matches!(before.physics_mode(), Mode::Ground | Mode::Rail) && r.board.physics_mode() == Mode::Air;
+    }
+    for kn in &ride.last.knocks {
+        let (a, b) = (speaker(kn.by), speaker(kn.rider));
+        if !a.finished && !b.finished && (a.local || b.local || a.focused || b.focused) {
+            grunts.push((kn.rider, grunt::CRASH, true, None));
+        }
+    }
+    for (k, kind, force, bump) in grunts {
+        if let Some(stumble) = bump {
+            sp.bump_line(&speaker(k), stumble, now);
+        }
+        let s = speaker(k);
+        // Another rider's grunt waits while channel 0 speaks for its
+        // character (unless forced); none past the finish, nor while the
+        // last grunt's category-3 entry lasts (its voice, 50 frames).
+        if (!s.local && !force && Speech::is_speaking(&deck.state(), s.character as i32)) || s.finished {
+            continue;
+        }
+        let sounding = rs.grunt.as_ref().is_none_or(|g| g.voice.playing());
+        if sounding && rs.audio_frame < rs.grunt_until {
+            continue;
+        }
+        // A grunt cuts its character's line (`speech_cut_rider`).
+        if Speech::is_speaking(&deck.state(), s.character as i32) {
+            deck.stop();
+            rs.heard.clear();
+            sp.log.push(format!("cut rider {k}'s line"));
+        }
+        let rand = &mut rs.rand;
+        let g = ride_sound::grunt(kind, k == 0, s.character, 0, racers[k].board.vel.length(), s.local, || rand.draw(), &mut rs.grunt_cycle);
+        rs.grunt = audio.play(g.bank, usize::from(g.slot), 0.0, 0.0, 1.0).map(|voice| Grunt { voice, rider: k, spatial: Spatial::new(g.falloff, g.cutoff), volume: g.volume, character: s.character as i32 });
+        rs.grunt_until = rs.audio_frame + 50;
+        sp.log.push(format!("grunt rider {k} kind {kind}: bank {} slot {} at {}", g.bank, g.slot, g.volume));
+    }
+    // Your takeoff (`0x293E98` → `takeoff_cue` `0x2943A0`): the line once
+    // the landing predictor answers (found or none), else a retry each
+    // audio frame.
+    let p = &you.board.predictor;
+    if took_off {
+        if matches!(p.status, 1 | 3) {
+            sp.takeoff_line(&speaker(0), p.time, setup.event_kind, &stream, now);
+        } else {
+            rs.takeoff_retry = true;
+        }
+    }
+    // Reactions of kinds 1 and 2 (`rider_reaction` → `speech_reaction_line`).
+    for &(k, kind) in &ride.last.reactions {
+        if matches!(kind, ssx3_ride::reaction::CHEER | ssx3_ride::reaction::UBER) {
+            sp.reaction_line(&speaker(k), kind == ssx3_ride::reaction::UBER, setup.event_kind, now);
+        }
+    }
+    // A press held over 0.8 (`press_depth` → `speech_press_line`), the
+    // hold as the step found it (last tick's).
+    rs.holds.resize(racers.len(), 0.0);
+    for (k, r) in racers.iter().enumerate() {
+        if r.tricks.press.is_some() && rs.holds[k] > 0.8 {
+            sp.press_line(&speaker(k), &stream, now);
+        }
+        rs.holds[k] = r.tricks.press.map_or(0.0, |p| p.hold.value);
+    }
+    // Leaving the crash state on an even tick (`state_crash_leave`).
+    for &k in &ride.last.crash_left {
+        sp.crash_leave_line(&speaker(k), setup.event_kind, setup.game_mode.into(), &stream, now);
+    }
+    // The trick level's timer starting (`sound_trick_level` `0x299360`,
+    // yours before the finish): the announcer by the level (16 at 10, 4
+    // below 5, else 8).
+    if rs.level_timer <= 0.0 && you.tricks.level_timer > 0.0 && !you.board.finished {
+        let arg = match you.tricks.level {
+            10 => 0x10,
+            l if l < 5 => 4,
+            _ => 8,
+        };
+        sp.level_line(&speaker(0), arg, now);
+    }
+    rs.level_timer = you.tricks.level_timer;
+
+    // Go (`sound_go` `0x29C4D8`): in Quick Play the DJ's welcome and the
+    // song's announcement (`dj_go_lines`), unless a category-0 entry
+    // plays (none in the port's race).
+    if ride.last.started {
+        sp.dj_go_lines(music.as_ref().map_or(-1, |m| m.sed_value()), now);
+        if std::mem::take(&mut sp.stop_stream) {
+            deck.stop();
+            rs.heard.clear();
+        }
+    }
+
+    // The audio frames due.
+    rs.frames += AUDIO_FRAMES_PER_SECOND / 60.0;
+    while rs.frames >= 1.0 {
+        rs.frames -= 1.0;
+        rs.audio_frame += 1;
+        // `speech_tick` (in `audio_tick_systems`).
+        let state = deck.state();
+        let segs = sp.tick(&state, now, |k| k == 0);
+        if std::mem::take(&mut sp.stop_stream) {
+            deck.stop();
+            rs.heard.clear();
+        }
+        for seg in segs {
+            let pcm = sp.wav(seg.bank, seg.line).as_deref().and_then(wav);
+            let (frames, rate) = pcm.as_ref().map_or((0, 22050), |p| (p.frames(), p.rate));
+            deck.queue.push_back(Queued { pcm: if rs.audible { pcm } else { None }, frames, rate, left: 0.0, right: 0.0, pitch: 1.0, speaker: seg.speaker });
+            rs.heard.push_back(Heard { spatial: Spatial::new(seg.falloff, seg.falloff), seg, begun: false });
+        }
+        // A segment coming up takes its category's scalar
+        // (`speech_mix_scalar`): a DJ's ducks the rest (`mix_duck`).
+        while rs.heard.len() > deck.queue.len() {
+            rs.heard.pop_front();
+        }
+        if let Some(h) = rs.heard.front_mut()
+            && !std::mem::replace(&mut h.begun, true)
+            && h.seg.category == cat::DJ
+        {
+            mixer.0.duck(speech::DUCK_TIME, speech::DUCK_LEVEL, 0);
+            sp.log.push("a DJ segment comes up: the duck".into());
+        }
+        // `audio_tick`: the duck let go once the speech stream has sounded
+        // and stopped; the fades and ramps.
+        mixer.0.duck_tick(deck.state().queued);
+        mixer.0.fade_tick();
+        // `takeoff_cue_retry` while racing, `takeoff_cue_clear` otherwise.
+        if rs.takeoff_retry {
+            if !racing {
+                rs.takeoff_retry = false;
+            } else if matches!(p.status, 1 | 3) {
+                rs.takeoff_retry = false;
+                sp.takeoff_line(&speaker(0), p.time, setup.event_kind, &deck.state(), now);
+            }
+        }
+    }
+    // The stream's segments heard: those on a rider by the 3D update
+    // against the chase camera, the others flat; each at its category's
+    // scalar (category 4 by the speaker's character slot).
+    while rs.heard.len() > deck.queue.len() {
+        rs.heard.pop_front();
+    }
+    for (h, q) in rs.heard.iter_mut().zip(deck.queue.iter_mut()) {
+        let gain = mixer.gain_for(h.seg.category, h.seg.speaker);
+        match h.seg.rider.and_then(|k| racers.get(k)) {
+            Some(r) => {
+                let heard = h.spatial.update(listener.place(r.board.pos), 127, sim::DT);
+                let a = (heard.pan.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
+                let v = heard.volume as f32 / 127.0 * gain;
+                (q.left, q.right, q.pitch) = (v * a.cos(), v * a.sin(), heard.pitch.clamp(0, 0x3FFF) as f32 / 4096.0);
+            }
+            None => (q.left, q.right) = (gain * std::f32::consts::FRAC_1_SQRT_2, gain * std::f32::consts::FRAC_1_SQRT_2),
+        }
+    }
+    // The last grunt, placed on its rider.
+    if let Some(g) = rs.grunt.as_mut()
+        && let Some(r) = racers.get(g.rider)
+    {
+        let heard = g.spatial.update(listener.place(r.board.pos), g.volume, sim::DT);
+        g.voice.hear(&heard, mixer.gain_for(cat::CHARACTER, g.character));
+    }
+    if !rs.audible {
+        let mut scratch = vec![0.0; (OUT_RATE / 60 * 2) as usize];
+        deck.render(&mut scratch);
+    }
+    if audio::log_on() {
+        for l in sp.log.drain(..) {
+            info!("speech: {l}");
+        }
+    } else {
+        sp.log.clear();
+    }
+}
