@@ -231,7 +231,7 @@ The Replay object is built by the GameModule's load (`0x26ECE0`, the paths-input
 - How a location request finds its location (the table's −1 entries), and what the request object's `+0x1C0` and `+0x1B4` states are (gameflow).
 - Who turns the views on (`+0x240`); whether split screen gets two views.
 - The NIS players, the `.isb` tracks' contents and the kind-18 block: a pass of their own.
-- The renderer's handling of a texture page arriving after the geometry (`gfx` `+0x174`), and what patch flag 0x40 changes.
+- The renderer's handling of a texture page arriving after the geometry (`gfx` `+0x174`). (Patch flag 0x40 is the environment pass's blend by the frame's alpha, [render.md](render.md), *Terrain: the extra passes*; its texture `+0x1A4` is left as it is here, a world texture's id, which is its renderer id: textures register under their own ids.)
 - `0x3A6330`, `0x3A8518`, `zones_box_loaded`: their callers.
 
 ## Functions
