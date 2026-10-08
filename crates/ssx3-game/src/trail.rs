@@ -202,6 +202,10 @@ enum Pass {
     Punch,
     /// The faces.
     Faces,
+    /// The faces' depth, written where they pass GEQUAL, so that the fog
+    /// takes the ground's depth there and not the punched far plane's
+    /// (`docs/deviations.md`, *Board trails*).
+    Depth,
 }
 
 #[derive(Resource)]
@@ -240,6 +244,7 @@ impl SpecializedRenderPipeline for TrailPipeline {
             Pass::Mark => ("mark", CompareFunction::GreaterEqual, false, vec![Some(ColorTargetState { format: key.format, blend: None, write_mask: ColorWrites::ALPHA })], None),
             Pass::Punch => ("punch", CompareFunction::Always, true, Vec::new(), Some(self.mask_layout.clone())),
             Pass::Faces => ("face", CompareFunction::GreaterEqual, false, vec![Some(ColorTargetState { format: key.format, blend: Some(BlendState::ALPHA_BLENDING), write_mask: ColorWrites::ALL })], Some(self.texture_layout.clone())),
+            Pass::Depth => ("", CompareFunction::GreaterEqual, true, Vec::new(), None),
         };
         let mut layout = vec![self.view_layout.clone()];
         layout.extend(extra);
@@ -265,7 +270,7 @@ impl SpecializedRenderPipeline for TrailPipeline {
                 }],
                 shader_defs: shader_defs.clone(),
             },
-            fragment: Some(FragmentState { shader: self.shader.clone(), entry_point: Some(entry.into()), targets, shader_defs }),
+            fragment: (key.pass != Pass::Depth).then(|| FragmentState { shader: self.shader.clone(), entry_point: Some(entry.into()), targets, shader_defs }),
             primitive: PrimitiveState { cull_mode: None, ..default() },
             depth_stencil: Some(DepthStencilState { format: CORE_3D_DEPTH_FORMAT, depth_write_enabled: Some(write), depth_compare: Some(compare), stencil: StencilState::default(), bias: DepthBiasState::default() }),
             multisample: MultisampleState { count: key.samples, ..default() },
@@ -275,11 +280,11 @@ impl SpecializedRenderPipeline for TrailPipeline {
 }
 
 #[derive(Component)]
-struct TrailPipelines([CachedRenderPipelineId; 4]);
+struct TrailPipelines([CachedRenderPipelineId; 5]);
 
 fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>, mut pipelines: ResMut<SpecializedRenderPipelines<TrailPipeline>>, pipeline: Res<TrailPipeline>, views: Query<(Entity, &ExtractedView, &Msaa), With<Camera3d>>) {
     for (entity, view, msaa) in &views {
-        let ids = [Pass::Clear, Pass::Mark, Pass::Punch, Pass::Faces].map(|pass| pipelines.specialize(&pipeline_cache, &pipeline, TrailKey { pass, format: view.target_format, samples: msaa.samples() }));
+        let ids = [Pass::Clear, Pass::Mark, Pass::Punch, Pass::Faces, Pass::Depth].map(|pass| pipelines.specialize(&pipeline_cache, &pipeline, TrailKey { pass, format: view.target_format, samples: msaa.samples() }));
         commands.entity(entity).insert(TrailPipelines(ids));
     }
 }
@@ -293,7 +298,7 @@ fn trail_pass(view: ViewQuery<TrailView>, trails: Res<ExtractedTrails>, trail_pi
     }
     let (extracted, target, depth, ids) = view.into_inner();
     let get = |k: usize| pipeline_cache.get_render_pipeline(ids.0[k]);
-    let (Some(clear), Some(mark), Some(punch), Some(faces)) = (get(0), get(1), get(2), get(3)) else { return };
+    let (Some(clear), Some(mark), Some(punch), Some(faces), Some(face_depth)) = (get(0), get(1), get(2), get(3), get(4)) else { return };
     let Some(texture) = trails.texture.and_then(|id| images.get(id)) else { return };
     let clip_from_world = extracted.clip_from_world.unwrap_or_else(|| extracted.clip_from_view * extracted.world_from_view.to_matrix().inverse());
     let device = ctx.render_device().clone();
@@ -338,6 +343,13 @@ fn trail_pass(view: ViewQuery<TrailView>, trails: Res<ExtractedTrails>, trail_pi
         pass.set_bind_group(0, &view_group, &[]);
         pass.set_bind_group(1, &texture_group, &[]);
         pass.set_render_pipeline(faces);
+        pass.draw(trails.footprint..all.end, 0..1);
+    }
+    {
+        let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor { label: Some("trail_depth"), color_attachments: &[], depth_stencil_attachment: Some(depth.get_attachment(StoreOp::Store)), ..default() });
+        pass.set_vertex_buffer(0, vertices.slice(..));
+        pass.set_bind_group(0, &view_group, &[]);
+        pass.set_render_pipeline(face_depth);
         pass.draw(trails.footprint..all.end, 0..1);
     }
 }

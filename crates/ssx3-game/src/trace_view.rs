@@ -155,7 +155,8 @@ pub fn start(commands: &mut Commands, w: &World, names: Names, args: &Args, loca
         location,
         marks,
         end,
-        playing: false,
+        // A screenshot catches the replay running.
+        playing: args.screenshot.is_some(),
         speed: 1.0,
         owed: 0.0,
         seek,
