@@ -31,6 +31,8 @@ pub mod bank {
     pub const BOARD: u8 = 1;
     pub const MOUNTAIN: u8 = 2;
     pub const TRANSPORT: u8 = 4;
+    /// The ambience a world trigger names (`zone_bank_load`: `<name>.bnk`).
+    pub const ZONE: u8 = 3;
     pub const CROWD: u8 = 5;
     pub const LAND: u8 = 10;
     pub const SPUBOARD: u8 = 0x10;
@@ -428,11 +430,20 @@ pub struct Spatial {
     pub reference: i32,
     last: Option<f32>,
     pub culled: bool,
+    /// No attenuation (`+0x94`, the request's `+0x24C`): no cutoff, no
+    /// falloff, the callback's volume as it is (clamped); the direction
+    /// and the doppler still.
+    pub flat: bool,
 }
 
 impl Spatial {
     pub fn new(falloff: f32, cutoff: f32) -> Self {
-        Spatial { falloff, cutoff, reference: 127, last: None, culled: false }
+        Spatial { falloff, cutoff, reference: 127, last: None, culled: false, flat: false }
+    }
+
+    /// Unattenuated (the world triggers' volumes, the crowd's voices).
+    pub fn unattenuated() -> Self {
+        Spatial { flat: true, ..Spatial::new(0.0, 0.0) }
     }
 
     /// With a reference volume other than 127.
@@ -450,7 +461,7 @@ impl Spatial {
     /// on), out of range silence.
     pub fn update(&mut self, (d, dir): (f32, f32), volume: i32, dt: f32) -> Heard {
         let mut cut = None;
-        let audible = if self.cutoff == 0.0 {
+        let audible = if self.flat || self.cutoff == 0.0 {
             true
         } else if self.culled {
             self.culled = d >= self.cutoff;
@@ -468,6 +479,10 @@ impl Spatial {
                 _ => 1.0,
             };
             heard.pitch = (doppler * 4096.0) as i32;
+            if self.flat {
+                self.last = Some(d);
+                return Heard { volume: volume.clamp(0, 127), ..heard };
+            }
             let r = if self.falloff == 0.0 { 30.0 } else { self.falloff };
             let near = (d - 0.5).max(0.0);
             if near < r && r > 0.0 {
@@ -739,5 +754,8 @@ mod tests {
         assert_eq!(s.update((99.0, 0.0), 127, 1.0 / 60.0).cut, Some(false));
         // No falloff set: 30 m.
         assert_eq!(Spatial::new(0.0, 0.0).update((30.5, 0.0), 127, 1.0 / 60.0).volume, 0);
+        // Unattenuated: the volume as given at any distance, clamped.
+        let mut flat = Spatial::unattenuated();
+        assert_eq!((flat.update((500.0, 0.0), 90, 1.0 / 60.0).volume, flat.update((500.0, 0.0), 140, 1.0 / 60.0).volume), (90, 127));
     }
 }

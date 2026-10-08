@@ -423,7 +423,7 @@ Contact: `ssx3_ride::collide::from_world` places each instance's collision by it
 | `0x2DB730` | `texanim_next_frame` | read | The next frame by mode. |
 | `0x2DB7E8` | `texanim_step` | read | Every 3 ticks: a frame, or a transition. |
 | `0x2A74F0` | `sound_emitter_state` | read | An ambient sound emitter's word `+0x18C`. |
-| `0x2A4BB0` | `sound_emitter_update` | read | An ambient emitter's place and stream; its state from the stream. |
+| `0x2A4BB0` | `sound_emitter_update` | read | The crowd instance's update (corrected 2026-10-08): its sources blended into its voices, the cheers' sequences ([worldpainter.md](worldpainter.md), *The crowd's sources*). |
 | `0x316C28` | `main_loop` | read | Fixed-step ticks; `+0x1C` counts them. |
 | `0x377830` | `renderer_sprite` | read | A screen-facing sprite `size` from its centre. |
 | `0x2FBBF0` | `native_boost` | read | Native 7: a Boost. |

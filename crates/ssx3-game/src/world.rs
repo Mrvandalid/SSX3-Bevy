@@ -79,6 +79,8 @@ fn load(
         }
     }
 
+    // The sound triggers' entries and infos (`crate::world_sound`).
+    commands.insert_resource(crate::world_sound::WorldTriggers::new(&w, &args));
     // The depth fog asks the WorldPainter each tick (`crate::fog`).
     commands.insert_resource(crate::fog::Painters(w.painters.iter().cloned().collect()));
     // The riders' lighting (`crate::rider_light`): the light sets, the
