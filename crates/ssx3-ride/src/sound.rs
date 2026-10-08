@@ -422,6 +422,19 @@ pub fn boost_empty() -> OneShot {
     OneShot { bank: bank::MAIN, slot: 108, volume: 127, falloff: 0.0, cutoff: 0.0 }
 }
 
+/// A scored jump that landed Ubers (`sound_trick_sequence_end`
+/// `0x29B158`): MAIN 103 at 127, mix 9, no position, yours alone.
+pub fn ubers_landed() -> OneShot {
+    OneShot { bank: bank::MAIN, slot: 103, volume: 127, falloff: 0.0, cutoff: 0.0 }
+}
+
+/// A trick button refused on a rail (`sound_rail_uber` `0x299898`, from
+/// `rail_uber_check` without the trick level's timer): MAIN 108 at 127,
+/// mix 9, no position, yours alone.
+pub fn rail_refused() -> OneShot {
+    OneShot { bank: bank::MAIN, slot: 108, volume: 127, falloff: 0.0, cutoff: 0.0 }
+}
+
 /// A trick level reached (`0x299360`, from the rider's message 9 as the
 /// level's timer starts; yours, before the finish): MAIN 107 at 127, mix
 /// 9, no position, played [`LEVEL_DELAY`] s later (a timer, `0x2AD9C8`;

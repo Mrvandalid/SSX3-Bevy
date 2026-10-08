@@ -12,7 +12,7 @@ use ssx3_ride::camera::Mode;
 use ssx3_ride::crash::Phase;
 use ssx3_ride::sim;
 use ssx3_ride::sound::{self, BoardSounds, OneShot};
-use ssx3_ride::trick::GrabKind;
+use ssx3_ride::trick::{GrabKind, Post, TrickSound};
 use ssx3_script::world::ScriptSound;
 
 use crate::audio::{Audio, Heard, Listener, Mixer, Spatial, Voice};
@@ -214,6 +214,15 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
         }
         if rs.level_timer <= 0.0 && you.tricks.level_timer > 0.0 && !you.board.finished {
             rs.delayed.push((sound::LEVEL_DELAY, sound::level_up()));
+        }
+        // The trick object's calls: a jump that landed Ubers, a trick
+        // button refused on a rail.
+        for post in &you.tricks.posts {
+            match post {
+                Post::Sound(TrickSound::Ubers { .. }) => _ = flat(&mut audio, sound::ubers_landed(), gain(cat::ARCADE)),
+                Post::Sound(TrickSound::RailRefused) => _ = flat(&mut audio, sound::rail_refused(), gain(cat::ARCADE)),
+                _ => {}
+            }
         }
         rs.level_timer = you.tricks.level_timer;
     }

@@ -346,7 +346,8 @@ impl GrabAnim {
 
 /// A message for the HUD's queue (`trick_message`, `0x117B88`: the slots on
 /// the trick object, `docs/code/ui.md`, *The trick messages*), or one taken
-/// off (`0x1179E0`). Posted in a step; whoever draws the HUD drains them.
+/// off (`0x1179E0`), or a call to the sound object. Posted in a step;
+/// whoever draws the HUD or plays the sounds drains them.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Post {
     /// An id with its duration (s) and its two values (the slot's `+0x14`
@@ -357,6 +358,24 @@ pub enum Post {
     /// showing), as `trick_combo_add` does.
     Hold { id: u8, p: f32, points: Option<i32>, value: i32 },
     Clear(u8),
+    /// A call to the sound object ([`TrickSound`]).
+    Sound(TrickSound),
+}
+
+/// The trick object's calls to the sound object (each plays for a local
+/// human rider only: `docs/code/sound.md`, *More one-shots*).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrickSound {
+    /// `sound_trick_sequence_end` (`0x29B158`, from `trick_sequence_end`
+    /// for a scored jump that landed Ubers): the jump's Ubers (`trick+0x54`)
+    /// and those landed before it (`trick+0x114`).
+    Ubers { jump: u32, before: u32 },
+    /// `sound_trick_piece_end` (`0x29B508`): a named combination posted
+    /// (`trick_piece_end`, `trick_sequence_end`).
+    NamedCombo,
+    /// `sound_rail_uber` (`0x299898`, from `rail_uber_check`): a new trick
+    /// button on a rail without the trick level's timer.
+    RailRefused,
 }
 
 /// The message ids posted here (`docs/code/ui.md`, *Trick messages drawn*).
@@ -534,6 +553,10 @@ pub struct Tricks {
     used: u128,
     grabs: Vec<usize>,
     ubers: u8,
+    /// The Ubers landed so far (`trick+0x114`, each scored jump's added).
+    ubers_total: u32,
+    /// The trick button last seen by `rail_uber_check` (its `+0x04`).
+    rail_button: Option<usize>,
     /// Riding switch when the jump (or its late rotation) started, and a
     /// late rotation (`trick+0x00`, `+0x08`).
     switched: bool,
@@ -799,7 +822,7 @@ impl Tricks {
             // Down: no tricks; the crash ended the sequence and the combo.
             let keep = (self.score, self.meter, self.last.take(), std::mem::take(&mut self.history), self.level, self.level_timer, (self.reaction, self.player));
             let posts = std::mem::take(&mut self.posts);
-            *self = Tricks { posts, score: keep.0, meter: keep.1, last: keep.2, history: keep.3, level: keep.4, level_timer: keep.5, combo_timer: -1.0, reaction: keep.6.0, player: keep.6.1, ..Tricks::default() };
+            *self = Tricks { posts, ubers_total: self.ubers_total, rail_button: self.rail_button, score: keep.0, meter: keep.1, last: keep.2, history: keep.3, level: keep.4, level_timer: keep.5, combo_timer: -1.0, reaction: keep.6.0, player: keep.6.1, ..Tricks::default() };
             return None;
         }
         // A stall (state 0xB): planted, it scores 500 and then 500 a second
@@ -821,6 +844,8 @@ impl Tricks {
                         let posts = std::mem::take(&mut self.posts);
                         *self = Tricks {
                             posts,
+                            ubers_total: self.ubers_total,
+                            rail_button: self.rail_button,
                             prewind: keep.0,
                             score: keep.1,
                             meter: keep.2,
@@ -891,6 +916,8 @@ impl Tricks {
             let posts = std::mem::take(&mut self.posts);
             *self = Tricks {
                 posts,
+                ubers_total: self.ubers_total,
+                rail_button: self.rail_button,
                 prewind: keep.0,
                 score: keep.1,
                 meter: keep.2,
@@ -1033,6 +1060,8 @@ impl Tricks {
             let posts = std::mem::take(&mut self.posts);
             *self = Tricks {
                 posts,
+                ubers_total: self.ubers_total,
+                rail_button: self.rail_button,
                 prewind: keep.0,
                 score: keep.1,
                 meter: keep.2,
@@ -1114,7 +1143,14 @@ impl Tricks {
             // points already the new one is a late trick: its own stance,
             // spin, flips and grabs (what the last scored stays).
             if let Some(mut d) = self.descriptor(before, board, false) {
-                self.acc += d.named_combo() as f32 * 1e-4;
+                // `trick_piece_end` (`0x11A168`): a named combination's
+                // bonus, its message for 1.5 s and the announcer.
+                let named = d.named_combo();
+                if named > 0 {
+                    self.acc += named as f32 * 1e-4;
+                    self.posts.push(Post::Show { id: msg::NAMED_COMBO, duration: 1.5, points: named as i32, value: 0 });
+                    self.posts.push(Post::Sound(TrickSound::NamedCombo));
+                }
                 self.remember(d);
             }
             if self.acc > 0.0 {
@@ -1563,6 +1599,7 @@ impl Tricks {
             self.acc += named as f32 * 1e-4;
             if scoring && named > 0 {
                 self.posts.push(Post::Show { id: msg::NAMED_COMBO, duration: 1.5, points: named as i32, value: 0 });
+                self.posts.push(Post::Sound(TrickSound::NamedCombo));
             }
             repeats = self.history.iter().filter(|&&h| h == *d).count() as u32;
             self.remember(*d);
@@ -1578,6 +1615,13 @@ impl Tricks {
         }
         self.score += points;
         self.combo_add(base / (repeats + 1));
+        // The jump's Ubers to the sound object, then into the total.
+        if scoring {
+            if self.ubers > 0 {
+                self.posts.push(Post::Sound(TrickSound::Ubers { jump: u32::from(self.ubers), before: self.ubers_total }));
+            }
+            self.ubers_total += u32::from(self.ubers);
+        }
         if self.acc > 0.0 || self.combo_timer < 0.0 {
             self.combo_timer = self.combo_timer.max(1.5);
         }
@@ -1606,10 +1650,21 @@ impl Tricks {
             // rail spins: a spin playing doesn't stop it, and its anim gives
             // way to the start's).
             let g = board.rail?;
-            let which = button?;
+            // Without the timer a trick button new since the last check
+            // sounds the refusal (`sound_rail_uber`); the button is noted
+            // unless an Uber starts.
+            let index = grab_index(input.grabs);
             if self.level_timer <= 0.0 || self.press.is_some() {
+                if self.level_timer <= 0.0 && index.is_some() && index != self.rail_button {
+                    self.posts.push(Post::Sound(TrickSound::RailRefused));
+                }
+                self.rail_button = index;
                 return None;
             }
+            let Some(which) = button else {
+                self.rail_button = index;
+                return None;
+            };
             if let Some(r) = self.rail.as_mut() {
                 r.anim = None;
             }

@@ -25,6 +25,7 @@ use ssx3_ride::camera::Mode;
 use ssx3_ride::crash::Phase;
 use ssx3_ride::sim;
 use ssx3_ride::sound::{self as ride_sound, grunt};
+use ssx3_ride::trick::{Post, TrickSound};
 
 use crate::Args;
 use crate::audio::{self, Audio, Listener, Mixer, OUT_RATE, Pcm, Spatial, Voice};
@@ -452,6 +453,17 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         sp.level_line(&speaker(0), arg, now);
     }
     rs.level_timer = you.tricks.level_timer;
+    // The trick object's calls (yours): a jump that landed Ubers, when
+    // those before were under 4 and now come to 4–8
+    // (`sound_trick_sequence_end`), and a named combination
+    // (`sound_trick_piece_end`): the announcer, 1 and 8.
+    for post in &you.tricks.posts {
+        match *post {
+            Post::Sound(TrickSound::Ubers { jump, before }) if before < 4 && (4..=8).contains(&(before + jump)) => sp.trick_line(&speaker(0), 1, now),
+            Post::Sound(TrickSound::NamedCombo) => sp.trick_line(&speaker(0), 8, now),
+            _ => {}
+        }
+    }
 
     // Go (`sound_go` `0x29C4D8`): in Quick Play the DJ's welcome and the
     // song's announcement (`dj_go_lines`), unless a category-0 entry

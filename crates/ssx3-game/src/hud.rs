@@ -336,6 +336,7 @@ pub fn tick(ride: Option<Res<crate::ride::Ride>>, hud: Option<ResMut<GameHud>>, 
                 Post::Hold { id, p, points: Some(points), value } => feed.hold(id, p, points, value),
                 Post::Hold { id, p, points: None, value } => feed.hold_keeping_points(id, p, value),
                 Post::Clear(id) => feed.clear(id),
+                Post::Sound(_) => {}
             }
         }
         feed.tick(&feed_rider(you));
