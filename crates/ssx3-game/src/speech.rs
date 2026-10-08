@@ -189,6 +189,8 @@ pub struct RaceSpeech {
     /// Your trick level's timer last tick, and each racer's press hold.
     level_timer: f32,
     holds: Vec<f32>,
+    /// The focused rider's trick level last audio frame (`+0x581C`).
+    last_level: Option<u8>,
 }
 
 pub struct SpeechPlugin;
@@ -236,6 +238,7 @@ fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<Spee
         takeoff_retry: false,
         level_timer: 0.0,
         holds: Vec::new(),
+        last_level: None,
     });
 }
 
@@ -311,6 +314,7 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         deck.stop();
         rs.heard.clear();
         rs.takeoff_retry = false;
+        rs.last_level = None;
     }
     rs.ticks += 1;
     let now = rs.ticks as u32;
@@ -500,6 +504,14 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         // and stopped; the fades and ramps.
         mixer.0.duck_tick(deck.state().queued);
         mixer.0.fade_tick();
+        // `trick_level_max_tick` (`0x29B460`): the focused rider's trick
+        // level come to 10 while racing: the announcer (`arcade_trick_line`,
+        // 2). The first frame (a new focus) only notes the level.
+        let level = you.tricks.level;
+        if level == 10 && rs.last_level.is_some_and(|l| l != 10) && racing {
+            sp.trick_line(&speaker(0), 2, now);
+        }
+        rs.last_level = Some(level);
         // `takeoff_cue_retry` while racing, `takeoff_cue_clear` otherwise.
         if rs.takeoff_retry {
             if !racing {
