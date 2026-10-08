@@ -27,6 +27,7 @@ use bevy::render::{Extract, ExtractSchedule, GpuResourceAppExt, Render, RenderAp
 use bevy::shader::{Shader, ShaderDefVal};
 use ssx3_fx::air_ribbon::{self, AirRibbon};
 use ssx3_fx::boost::{self, BoostRibbons};
+use ssx3_fx::ghost::{self, Ghosts};
 use ssx3_fx::ribbon::{Blend, Bones, Draw, Strip, TEXTURES, Vertex};
 use ssx3_fx::wake::{self, Wake};
 use std::collections::HashMap;
@@ -63,6 +64,8 @@ struct Ribbons {
     wakes: Vec<Wake>,
     boosts: Vec<(BoostRibbons, boost::Input)>,
     airs: Vec<(AirRibbon, air_ribbon::Input)>,
+    /// The trick boost's board ghosts (`+0x9C0`).
+    ghosts: Vec<Ghosts>,
 }
 
 /// The effects' textures (`data/textures/effects.ssh`, the renderer's 56–63)
@@ -152,6 +155,7 @@ fn step_ribbons(ride: Option<Res<crate::ride::Ride>>, trails: Option<Res<crate::
         ribbons.wakes = racers.iter().map(|r| Wake::new(r.board.human)).collect();
         ribbons.boosts = racers.iter().map(|r| (BoostRibbons::new(r.board.human), boost::Input::default())).collect();
         ribbons.airs = racers.iter().map(|r| (AirRibbon::new(r.board.human), air_ribbon::Input::default())).collect();
+        ribbons.ghosts = vec![Ghosts::default(); racers.len()];
     }
     for (k, racer) in racers.iter().enumerate() {
         let b = &racer.board;
@@ -177,6 +181,9 @@ fn step_ribbons(ride: Option<Res<crate::ride::Ride>>, trails: Option<Res<crate::
         let (ribbon, last) = &mut ribbons.airs[k];
         ribbon.step(&input);
         *last = input;
+        // The trick boost's outline (`fx_trick_glow_step`, its machine
+        // `+0xD30` part in `crate::rider_light`).
+        ribbons.ghosts[k].step(&ghost::Input { trick_boost: b.trick_boost, air: b.physics_mode() == Mode::Air, board: bones.board, board_x: bones.board_x, board_z: bones.board_z });
         let press = racer.tricks.press.as_ref();
         let input = boost::Input {
             air: b.physics_mode() == Mode::Air,
@@ -246,6 +253,7 @@ fn extract(ribbons: Extract<Res<Ribbons>>, art: Extract<Option<Res<RibbonArt>>>,
     let mut draws: Vec<Draw> = ribbons.wakes.iter().filter_map(Wake::draw).collect();
     draws.extend(ribbons.airs.iter().filter_map(|(r, input)| r.draw(input)));
     draws.extend(ribbons.boosts.iter().filter_map(|(r, input)| r.draw(input)));
+    draws.extend(ribbons.ghosts.iter().filter_map(Ghosts::draw));
     draws.sort_by_key(|d| (d.layer, std::cmp::Reverse(d.texture)));
     for d in draws {
         let start = out.vertices.len() as u32;

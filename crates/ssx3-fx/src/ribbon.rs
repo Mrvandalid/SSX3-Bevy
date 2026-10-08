@@ -63,7 +63,7 @@ pub struct Draw {
 
 /// The renderer's effect textures these draw with (`data/textures/effects.ssh`;
 /// the names at `0x488B20`, 12 bytes each, in the table's order).
-pub const TEXTURES: [(u8, &str); 7] = [(56, "wake"), (57, "yrbn"), (58, "orbn"), (59, "rrbn"), (60, "brbn"), (61, "prbn"), (63, "strm")];
+pub const TEXTURES: [(u8, &str); 8] = [(56, "wake"), (57, "yrbn"), (58, "orbn"), (59, "rrbn"), (60, "brbn"), (61, "prbn"), (62, "psmr"), (63, "strm")];
 
 /// The name of renderer texture `index`, if it is one of [`TEXTURES`].
 pub fn texture_name(index: u8) -> Option<&'static str> {

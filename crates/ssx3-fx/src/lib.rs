@@ -8,6 +8,7 @@
 pub mod air_ribbon;
 pub mod boost;
 pub mod fog;
+pub mod ghost;
 pub mod glow;
 pub mod instance_light;
 pub mod ground;

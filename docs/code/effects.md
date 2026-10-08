@@ -113,7 +113,7 @@ Then **the board's ring** (`boost_board_ring`, `0x2E6930`), while the length or 
 
 ## Trick-boost glow and board ghosts (`+0x9C0`)
 
-While a trick boost runs (`C+0x2EC` > 0: script native 27 kind 2 and landing tricks, [scripts.md](scripts.md); or the debug gp+0x1648): **the rider's model is lit at double colour** (`0x392938` and `0x3928E0` on the machine's `+0xD30` with (2, 2, 2)), and in the air the board's outline is kept three deep (corners: board bone ± X × 70 ± Z × 18, and two points ∓ Z × 12), drawn as ghost copies by `fx_trick_glow_draw` (skimmed). Not in the air, no ghosts.
+While a trick boost runs (`C+0x2EC` > 0: script native 27 kind 2 and landing tricks, [scripts.md](scripts.md); or the debug gp+0x1648): **the rider's model is lit at double colour** (`0x392938` and `0x3928E0` on the machine's `+0xD30` with (2, 2, 2)), and in the air the board's outline is kept three deep (corners: board bone ± X × 70 ± Z × 18, and two points ∓ Z × 12), drawn by `fx_trick_glow_draw` (read 2026-10-08) with two outlines or more as four strips round the hull (corners 0–1; the second end, then 1–2; 2–3; the first end, then 3–0), each outline a pair of vertices grey at half (127, alpha 64), S 0 or 1 across, T from 1 at the newest to 0 at the oldest, an end white at full (255, alpha 128) at S ½, T 0; texture 62 `psmr` (`gfx+0x1048`) clamped both ways, ALPHA_1 mode 7, no alpha test, ZTST GREATER without Z writes, sorted, layer 7. The outline's matrix is the board bone's unscaled one (`Model+0x30`). Not in the air, no ghosts. Ported: `ssx3_fx::ghost`, drawn with the ribbons (`ribbon.rs`); the additive board through `RiderMaterial::set_additive` ([render.md](render.md), *The machine's lights*).
 
 ## The air ribbon (`cAirStreamerFX`, `+0xAD0`)
 
@@ -281,7 +281,7 @@ Each world instance the renderer draws gets a light set (`rtl_instance_lights`, 
 | `0x2E7738` | `fx_boost_streamer_draw` | read | The render state; the hands' two strips (`gfx_draw_strip`) and the board's (`gfx_strip_begin` `0x379DA0`, `0x379F70`). |
 | `0x2EA808`, `0x2EAAE8` | `fx_trick_glow_init`, — | skim | Init, reset. |
 | `0x2EAAF8` | `fx_trick_glow_step` | read | Model glow ×2; board outlines in the air. |
-| `0x2EAEC0` | `fx_trick_glow_draw` | skim | The ghosts. |
+| `0x2EAEC0` | `fx_trick_glow_draw` | read | The ghosts' hull (above). |
 | `0x2EF0D8`, `0x2EF3C8` | `fx_air_streamer_init`, — | read | Init (the rider's vtables, the ring: 800 bytes); reset (the most 25 or 18). |
 | `0x2EF3F8` | `fx_air_streamer_step` | read | The board's ribbon in the air. |
 | `0x2EF678` | `fx_air_streamer_draw` | read | The render state, plain or trick-boosted; two strips (`gfx_draw_strip`). |
