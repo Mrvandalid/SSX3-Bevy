@@ -29,7 +29,7 @@ Survey done 2026-10-04 against the retail disc. The full file list is [retail-li
 | Stream index `bam.sdb` | `WORLDS/BAM.BIG` | **Ours** ([sdb.md](sdb.md)): 49 locations, a kd-tree of 183 nodes, 159 pages of `bam.ssb` chunk groups; from the streaming code, checked to the file's length | none known |
 | NIS scripts `scmaster.dat`, `scfilter*.dat`, `.isb` | `SCRIPTS/SCDAT.BIG` | **Ours**, partly ([nis.md](nis.md)): the script list and counters, the choice tables per situation, the script header | none known |
 | UI `.lui` | `UI/` | **Read from the code** ([lui.md](lui.md)); **ours** for the header, textures and fonts; community-documented too | SSX-Library `SSX3/LUIHandler.cs`; also [SSXModding/threeui](https://github.com/SSXModding/threeui). The HUD takes only its textures; its layout is in the executable (`ssx3_formats::hud_layout`, `docs/code/ui.md`) |
-| Music config `MUSIC.INF` | `CONFIG/` | Plain text (also SSX-Library `MusicINFHandler.cs`) | |
+| Configs `MUSIC.INF`, `PLAYLIST.INF`, `MIX.INF`, … | `CONFIG/` | **Ours** ([inf.md](inf.md)); plain text (also SSX-Library `MusicINFHandler.cs`) | `ssx3_formats::inf` |
 | `SCDAT.BIG` scripts | `SCRIPTS/` | Unknown | 187 nested `BIGF`s plus `scmaster.dat`. Phase 5 |
 | `IRR.DAT` | `WORLDS/` | **Read from the code** ([render.md](../code/render.md), *Light sets*): 45 named light sets, each the ten RGBA coefficients of the quadratic in the normal that lights models and riders | 7.5 KB; `ssx3_formats::irradiance` |
 | WorldPainter (`.ssb` kind 15) | `WORLDS/BAM.BIG` | **Read from the code** ([worldpainter.md](../code/worldpainter.md)): per location a quadtree per setting type naming records; `ssx3_formats::world::painter` reads the layers and the Lighting records | |

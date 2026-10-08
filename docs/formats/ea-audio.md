@@ -65,6 +65,10 @@ As EA's PATH engine loads and plays a map (`path_load_map` `0x3D1EA0` and the en
 | 0x12 | u16 nodes |
 | 0x20 | u16 × nodes: each node's offset ×4 (instance `+0x38`; the nodes follow, `+0x3C`) |
 
+The nodes, events, routers, tracks and sample table that follow are described in [sound.md](../code/sound.md), *PATH* (*A node*, *The events*, *The routers*, *The tracks*, *The sample table*). Parsed by `ssx3_formats::path_map` (all 45 maps, `SSX3_EXTRACTED` test).
+
+**Tracks and the converted files** (checked over all 45 maps, 2026-10-08): track 0 is the main stream's (slot 0) and its entries are `.mus` ranges; vgmstream numbers exactly those, so entry *i* of track 0 is `<map>.<i + 1>.wav` (go.mpf: 465 entries, 465 WAVs; entry 0 1,777 ms against its WAV's 1,777.75). Track 1, present in the 35 songs with a `LOOPDATA` bank, is the loop stream's (slot 1): each entry is bank << 16 | the first sample of a run in that bank (0 or 4, or 0 and 1 in the ambient songs), whose sounds are `<loops>.mus.bnk.<n>.wav` by the bank's slot numbering. Every slot-0 segment lies in track 0 and every slot-1 segment in track 1.
+
 ## Movies (`MPCh`)
 
 `MOVIES/*.MPC` are EA chunk files wrapping MPEG-2 video, 512 × 448 at 25 fps. Most have no audio track; `THX`, `INTRO` and `EABIG` carry `SCHl`/`SCDl` audio ([docs/code/loading.md](../code/loading.md), *Movies*). ffmpeg's `ea` demuxer reads them, and `ssx3-extract audio` copies the video stream unchanged into `x.MPC.mpg`.
