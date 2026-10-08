@@ -77,10 +77,12 @@ struct Orbit {
 }
 
 /// Spawns the plane, the rider on a board, the camera, the HUD.
+#[allow(clippy::too_many_arguments)]
 pub fn setup(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
+    rider_materials: &mut Assets<crate::gs::RiderMaterial>,
     images: &mut Assets<Image>,
     bindposes: &mut Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>,
     args: &Args,
@@ -97,14 +99,14 @@ pub fn setup(
         MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::srgb(0.9, 0.3, 0.2), unlit: true, ..default() })),
         Transform::from_xyz(0.0, 0.001, 0.0),
     ));
-    match crate::rider::spawn(commands, meshes, materials, images, bindposes, extracted, rider, Vec3::ZERO, Vec3::Z) {
+    match crate::rider::spawn(commands, meshes, rider_materials, images, bindposes, extracted, rider, Vec3::ZERO, Vec3::Z) {
         Ok((root, _)) => {
             let start = Playing { clip: args.clip.unwrap_or(0), looping: true, ..Playing::default() };
             commands.entity(root).insert((ViewerRider, Clips { anim: ssx3_ride::anim::Clips { current: start, ..Default::default() }, external: false }, Lean::default()));
         }
         Err(e) => error!("rider {rider}: {e}"),
     }
-    if let Ok(pieces) = crate::rider::board(meshes, materials, images, extracted, rider) {
+    if let Ok(pieces) = crate::rider::board(meshes, rider_materials, images, extracted, rider) {
         // Placed with the rider in `plant`.
         commands.spawn((Transform::default(), Visibility::default(), ViewerBoard)).with_children(|c| {
             for (mesh, material) in pieces {

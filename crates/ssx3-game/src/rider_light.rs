@@ -1,0 +1,132 @@
+//! The riders' lighting (`docs/code/render.md`, *Light sets*;
+//! [`ssx3_fx::light`]): each tick every racer's effects record eases its
+//! light set toward the WorldPainter Lighting setting's at the rider
+//! (`fx_view_step` `0x2ED1B8`) and, one tick in three, picks the eight
+//! lights reaching the hips most strongly (`rider_pick_lights` `0x122088`);
+//! each frame the rider's set is built from it (`rider_lighting`
+//! `0x1220D8`: the rim seen from the camera, the picked lights, the board's)
+//! and handed to the rider's and the board's materials.
+
+use bevy::prelude::*;
+use ssx3_formats::irradiance::{Irradiance, LightSet};
+use ssx3_formats::world::light::{Light, kind};
+use ssx3_fx::light::{self, ViewLighting};
+
+use crate::gs::RiderMaterial;
+use crate::rider::{Rider, RiderMaterials};
+
+pub struct RiderLightPlugin;
+
+impl Plugin for RiderLightPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Views>()
+            .add_systems(FixedPostUpdate, step_views.after(crate::trail::step_trails))
+            .add_systems(PostUpdate, light_riders.after(bevy::transform::TransformSystems::Propagate));
+    }
+}
+
+/// The board of racer `k`, lit with its rider.
+#[derive(Component)]
+pub struct BoardOf(pub usize);
+
+/// What the riders are lit by, handed over at load: the light sets of
+/// `IRR.DAT`, the default set (`0x22E170`, by the event raced) and the
+/// world's lights.
+#[derive(Resource)]
+pub struct Lighting {
+    pub irr: Irradiance,
+    pub default: usize,
+    pub lights: Vec<Light>,
+}
+
+/// How many lights a rider takes (`rider_pick_lights`'s 8, into
+/// `Rider+0x794`).
+const PICKED: usize = 8;
+
+/// Each racer's effects record's lighting and its picked lights (indices
+/// into [`Lighting::lights`]).
+#[derive(Resource, Default)]
+struct Views {
+    views: Vec<ViewLighting>,
+    picked: Vec<Vec<usize>>,
+}
+
+/// The set a rider is drawn with before any is built, and in the tools:
+/// 0x80 every channel, the texture as it is.
+pub fn neutral() -> LightSet {
+    let mut s = light::clear();
+    s.0[0] = [128.5 / 255.0; 4];
+    s
+}
+
+fn game(v: Vec3) -> Vec3 {
+    Vec3::new(v.x, -v.z, v.y) * 100.0
+}
+
+/// The riders' tick phase 9 for the lighting (`fx_view_step` after the
+/// ground colour, `crate::trail`) and phase 1's light picking
+/// (`rider_tick_begin` `0x120F20`: when the tick and the rider's index agree
+/// modulo 3).
+fn step_views(ride: Option<Res<crate::ride::Ride>>, lighting: Option<Res<Lighting>>, trails: Res<crate::trail::Trails>, mut views: ResMut<Views>) {
+    let (Some(ride), Some(lighting)) = (ride, lighting) else { return };
+    let racers = &ride.race.racers;
+    if views.views.len() != racers.len() {
+        views.views = vec![ViewLighting::default(); racers.len()];
+        views.picked = vec![Vec::new(); racers.len()];
+    }
+    // Every view asks the WorldPainter of gp+0x788: the player's location.
+    let painter = racers.first().and_then(|r| ride.painters.get(&r.board.location));
+    let Views { views, picked } = &mut *views;
+    for (k, (view, racer)) in views.iter_mut().zip(racers).enumerate() {
+        let b = &racer.board;
+        view.query(painter, b.pos.x, b.pos.y, false);
+        let second = trails.colours.get(k).map_or(ssx3_fx::ground::WHITE, |c| c.1);
+        view.step_set(second, &lighting.irr, lighting.default);
+        if ride.race.tick.rem_euclid(3) == (k as i64) % 3 {
+            let hips = b.hips.map_or(b.pos + b.normal * 90.0, |(h, _)| b.pos + h);
+            // The world's directional lights (one a location) would take a
+            // slot each but add nothing; they aren't candidates here.
+            let candidates = lighting.lights.iter().filter(|l| l.kind != kind::DIRECTIONAL);
+            let chosen = light::pick(candidates, hips, PICKED);
+            picked[k] = chosen.iter().filter_map(|c| lighting.lights.iter().position(|l| std::ptr::eq(l, *c))).collect();
+        }
+    }
+}
+
+/// `rider_lighting` (`0x1220D8`) each frame for each racer, at the hips as
+/// drawn, seen from the camera; the set to the racer's materials.
+#[allow(clippy::too_many_arguments)]
+fn light_riders(
+    ride: Option<Res<crate::ride::Ride>>,
+    lighting: Option<Res<Lighting>>,
+    views: Res<Views>,
+    cameras: Query<&GlobalTransform, With<Camera3d>>,
+    riders: Query<(&Rider, &crate::ride::RacerIndex, &RiderMaterials)>,
+    boards: Query<(&BoardOf, &RiderMaterials)>,
+    globals: Query<&GlobalTransform>,
+    mut materials: ResMut<Assets<RiderMaterial>>,
+) {
+    let (Some(ride), Some(lighting)) = (ride, lighting) else { return };
+    let Some(eye) = cameras.iter().next().map(|c| game(c.translation())) else { return };
+    let mut sets: Vec<Option<LightSet>> = vec![None; views.views.len()];
+    for (rider, index, mats) in &riders {
+        let (Some(view), Some(racer)) = (views.views.get(index.0), ride.race.racers.get(index.0)) else { continue };
+        let Some(hips) = rider.flap_bones[2].and_then(|j| rider.joints.get(j)).and_then(|&e| globals.get(e).ok()).map(|g| game(g.translation())) else { continue };
+        let lights: Vec<&Light> = views.picked[index.0].iter().filter_map(|&i| lighting.lights.get(i)).collect();
+        let set = light::rider_set(view, eye, hips, &lights, racer.board.trick_boost > 0.0);
+        for h in &mats.0 {
+            if let Some(mut m) = materials.get_mut(h) {
+                m.set_light(&set);
+            }
+        }
+        sets[index.0] = Some(set);
+    }
+    for (board, mats) in &boards {
+        let Some(Some(set)) = sets.get(board.0) else { continue };
+        for h in &mats.0 {
+            if let Some(mut m) = materials.get_mut(h) {
+                m.set_light(set);
+            }
+        }
+    }
+}

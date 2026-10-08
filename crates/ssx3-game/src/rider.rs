@@ -13,6 +13,8 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use ssx3_formats::rider::{afl, bolt, mpf};
 use ssx3_formats::ssh;
 
+use crate::gs::RiderMaterial;
+
 /// The texture archive for each rider's file-name prefix.
 const TEXTURE_ARCHIVES: [(&str, &str); 10] = [
     ("arielle", "ALLEGTXP"),
@@ -368,7 +370,7 @@ fn bind_pose(bones: &[mpf::Bone]) -> Vec<Mat4> {
 pub fn spawn(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
+    materials: &mut Assets<RiderMaterial>,
     images: &mut Assets<Image>,
     bindposes: &mut Assets<SkinnedMeshInverseBindposes>,
     extracted: &Path,
@@ -474,8 +476,30 @@ pub fn spawn(
     }
     let inverse: Vec<Mat4> = binds.iter().map(|m| m.inverse()).collect();
     let inverse_bindposes = bindposes.add(SkinnedMeshInverseBindposes::from(inverse));
+    // Up to four influences per vertex, by (part file, bone): the
+    // skeleton's or an accessory's (a bone not found falls to the hips).
+    let skin_of = |influences: &[Vec<mpf::Influence>]| -> (Vec<[u16; 4]>, Vec<[f32; 4]>) {
+        let (mut idx, mut wts) = (Vec::with_capacity(influences.len()), Vec::with_capacity(influences.len()));
+        for infl in influences {
+            let mut i = [0u16; 4];
+            let mut w = [0f32; 4];
+            for (k, inf) in infl.iter().take(4).enumerate() {
+                i[k] = skin.get(&(inf.file_id, inf.bone)).and_then(|&(j, _)| u16::try_from(j).ok()).unwrap_or(0);
+                w[k] = inf.weight;
+            }
+            let sum: f32 = w.iter().sum();
+            if sum > 0.0 {
+                w.iter_mut().for_each(|x| *x /= sum);
+            } else {
+                w[0] = 1.0;
+            }
+            idx.push(i);
+            wts.push(w);
+        }
+        (idx, wts)
+    };
 
-    let mut slot_materials: std::collections::HashMap<String, Handle<StandardMaterial>> = Default::default();
+    let mut slot_materials: std::collections::HashMap<String, Handle<RiderMaterial>> = Default::default();
     let outfit_textures = default_textures(&char_dir, rider);
     for model in &parts {
         for m in &model.meshes {
@@ -483,40 +507,11 @@ pub fn spawn(
             let material = slot_materials
                 .entry(slot.clone())
                 .or_insert_with(|| {
-                    let (texture, alpha) = slot_texture(&textures_dir, rider, &slot, outfit_textures.get(&slot.to_ascii_lowercase()).map(String::as_str))
-                        .map(|(img, alpha)| (Some(images.add(img)), alpha))
-                        .unwrap_or((None, AlphaMode::Opaque));
-                    materials.add(StandardMaterial {
-                        base_color_texture: texture,
-                        alpha_mode: alpha,
-                        // Riders are lit by the game's lights; until those are known,
-                        // draw them unlit like the rest of the scene.
-                        unlit: true,
-                        cull_mode: None,
-                        double_sided: true,
-                        ..default()
-                    })
+                    let texture = slot_texture(&textures_dir, rider, &slot, outfit_textures.get(&slot.to_ascii_lowercase()).map(String::as_str)).map(|img| images.add(img));
+                    materials.add(RiderMaterial::new(texture, &slot).lit(&crate::rider_light::neutral()))
                 })
                 .clone();
-            // Up to four influences per vertex, by (part file, bone): the
-            // skeleton's or an accessory's (a bone not found falls to the hips).
-            let (mut idx, mut wts) = (Vec::with_capacity(m.influences.len()), Vec::with_capacity(m.influences.len()));
-            for infl in &m.influences {
-                let mut i = [0u16; 4];
-                let mut w = [0f32; 4];
-                for (k, inf) in infl.iter().take(4).enumerate() {
-                    i[k] = skin.get(&(inf.file_id, inf.bone)).and_then(|&(j, _)| u16::try_from(j).ok()).unwrap_or(0);
-                    w[k] = inf.weight;
-                }
-                let sum: f32 = w.iter().sum();
-                if sum > 0.0 {
-                    w.iter_mut().for_each(|x| *x /= sum);
-                } else {
-                    w[0] = 1.0;
-                }
-                idx.push(i);
-                wts.push(w);
-            }
+            let (idx, wts) = skin_of(&m.influences);
             let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
             mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, m.positions.clone());
             mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, m.normals.clone());
@@ -588,6 +583,7 @@ pub fn spawn(
     }
     let masks = ssx3_ride::pose::BoneMask::LISTED.map(|m| m.of(skeleton.iter().map(|b| b.name.as_str())));
     commands.entity(root).insert((
+        RiderMaterials(slot_materials.into_values().collect()),
         Rider { joints, parents, feet, board_bind, foot_on_board, mirror, board_mirror, masks, accessories, flap_bones, flap_rest },
         BoardPose { root: board_bind[0], child: board_bind[1] },
         Flap::default(),
@@ -969,14 +965,19 @@ pub fn draw_skeleton(riders: Query<(&Rider, &BoardPose, &GlobalTransform)>, pare
 }
 
 /// Meshes with their materials, ready to spawn as children.
-pub type Pieces = Vec<(Handle<Mesh>, Handle<StandardMaterial>)>;
+pub type Pieces = Vec<(Handle<Mesh>, Handle<RiderMaterial>)>;
+
+/// The materials a rider's model or board is drawn with, which take its
+/// light set each frame (`crate::rider_light`).
+#[derive(Component)]
+pub struct RiderMaterials(pub Vec<Handle<RiderMaterial>>);
 
 /// A rider's board: the deck (`board_BoardFlexA`) and bindings
 /// (`board_BindingsA`), drawn unskinned in the board's own space (cm, Z up,
 /// the deck along X), with the rider's first board graphic (`{rider}_bord_…`).
 pub fn board(
     meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
+    materials: &mut Assets<RiderMaterial>,
     images: &mut Assets<Image>,
     extracted: &Path,
     rider: &str,
@@ -986,8 +987,8 @@ pub fn board(
     // Opaque: the board graphic's alpha (0–99 of 255, mean 13 on Zoe's) isn't
     // transparency; with `board_enviro.ssh` beside it, probably a reflection mask.
     let chosen = default_textures(&char_dir, rider).remove("bord");
-    let texture = slot_texture(&char_dir.join(format!("{archive}.BIG")), rider, "bord", chosen.as_deref()).map(|(img, _)| images.add(img));
-    let material = materials.add(StandardMaterial { base_color_texture: texture, alpha_mode: AlphaMode::Opaque, unlit: true, cull_mode: None, double_sided: true, ..default() });
+    let texture = slot_texture(&char_dir.join(format!("{archive}.BIG")), rider, "bord", chosen.as_deref()).map(|img| images.add(img));
+    let material = materials.add(RiderMaterial::new(texture, "bord").lit(&crate::rider_light::neutral()));
     let mut out = Vec::new();
     for file in ["board_BoardFlexA", "board_BindingsA"] {
         let path = char_dir.join("MDLPS2.BIG").join(format!("{file}.mpf"));
@@ -1057,10 +1058,11 @@ fn default_textures(char_dir: &Path, rider: &str) -> std::collections::HashMap<S
     out
 }
 
-/// The texture file for `slot`, decoded, with the image whose name is the
-/// slot: `chosen` (the outfit's, [`default_textures`]) if on disc, else the
-/// first `{rider}_{slot}_….ssh`, sorted.
-fn slot_texture(dir: &Path, rider: &str, slot: &str, chosen: Option<&str>) -> Option<(Image, AlphaMode)> {
+/// The texture file for `slot`, decoded with the GS's values (alpha 0x80
+/// for 1.0; [`ssh::decode_raw`]), with the image whose name is the slot:
+/// `chosen` (the outfit's, [`default_textures`]) if on disc, else the first
+/// `{rider}_{slot}_….ssh`, sorted.
+fn slot_texture(dir: &Path, rider: &str, slot: &str, chosen: Option<&str>) -> Option<Image> {
     let prefix = format!("{rider}_{slot}_").to_ascii_lowercase();
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
         .ok()?
@@ -1069,17 +1071,7 @@ fn slot_texture(dir: &Path, rider: &str, slot: &str, chosen: Option<&str>) -> Op
         .collect();
     files.sort();
     let pick = files.iter().find(|p| chosen.is_some_and(|c| p.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(c)))).or(files.first());
-    let images = ssh::decode(&std::fs::read(pick?).ok()?).ok()?;
+    let images = ssh::decode_raw(&std::fs::read(pick?).ok()?).ok()?;
     let img = images.iter().find(|i| i.short_name == slot).or(images.first())?;
-    let alpha = if img.rgba.chunks_exact(4).any(|p| p[3] < 250) { AlphaMode::Mask(0.5) } else { AlphaMode::Opaque };
-    Some((
-        Image::new(
-            Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 },
-            TextureDimension::D2,
-            img.rgba.clone(),
-            TextureFormat::Rgba8UnormSrgb,
-            RenderAssetUsages::RENDER_WORLD,
-        ),
-        alpha,
-    ))
+    Some(Image::new(Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }, TextureDimension::D2, img.rgba.clone(), TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD))
 }

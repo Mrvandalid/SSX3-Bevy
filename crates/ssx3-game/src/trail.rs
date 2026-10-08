@@ -33,7 +33,7 @@ use bevy::render::texture::GpuImage;
 use bevy::render::view::{ExtractedView, Msaa, ViewDepthTexture, ViewTarget};
 use bevy::render::{Extract, ExtractSchedule, GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::Shader;
-use ssx3_fx::ground::{Ground, GroundColour, OFF_TERRAIN};
+use ssx3_fx::ground::{Ground, GroundColour, OFF_TERRAIN, WHITE};
 use ssx3_fx::trail::{FACES, FOOTPRINT, FxRand, Input, SECTIONS, Trail, U};
 
 pub struct TrailPlugin;
@@ -60,9 +60,11 @@ pub struct TrailPass;
 /// Each racer's track and ground colour, the effects' random numbers and
 /// the ground colours' shared snap (gp+0xA80, 1 at boot).
 #[derive(Resource)]
-struct Trails {
+pub(crate) struct Trails {
     trails: Vec<Trail>,
-    colours: Vec<GroundColour>,
+    /// Each racer's ground colours (the riders' light sets read the second,
+    /// `crate::rider_light`).
+    pub(crate) colours: Vec<GroundColour>,
     rand: FxRand,
     snap: bool,
 }
@@ -97,7 +99,7 @@ const ON_PATCH: f32 = 10.0;
 
 /// The riders' tick phase 9 (each racer's ground colour, `fx_view_step`)
 /// and 11 (its track, `fx_trail_step`).
-fn step_trails(ride: Option<Res<crate::ride::Ride>>, terrain: Option<ResMut<Terrain>>, mut trails: ResMut<Trails>) {
+pub(crate) fn step_trails(ride: Option<Res<crate::ride::Ride>>, terrain: Option<ResMut<Terrain>>, mut trails: ResMut<Trails>) {
     use ssx3_ride::camera::Mode;
     let Some(ride) = ride else { return };
     let racers = &ride.race.racers;
@@ -122,7 +124,7 @@ fn step_trails(ride: Option<Res<crate::ride::Ride>>, terrain: Option<ResMut<Terr
                     }
                 }
                 None => {
-                    colour.ease(OFF_TERRAIN, false);
+                    colour.ease((OFF_TERRAIN, WHITE), false);
                     *snap = true;
                 }
             },

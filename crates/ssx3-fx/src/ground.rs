@@ -2,7 +2,9 @@
 //! `+0x28`; `docs/code/effects.md`, *The view records*): the lit terrain
 //! under the board, sampled from the patch's texture and lightmap the way
 //! the GS's two passes combine them (`fx_patch_colour_sample` `0x2ED848`),
-//! eased toward each tick (`fx_view_step` `0x2ED1B8`, `0x2ECEF8`).
+//! eased toward each tick (`fx_view_step` `0x2ED1B8`, `0x2ECEF8`); with it
+//! the second colour (`+0x38`), the first over the texture, whose
+//! brightness picks the rider's light set (`crate::light`).
 //!
 //! Colours here are (A, R, G, B), 0–1, as the record keeps them.
 
@@ -15,6 +17,11 @@ use ssx3_formats::world::texture::{self, Texture};
 /// The record's colour off a terrain patch (`fx_view_step`'s default):
 /// alpha 0, white.
 pub const OFF_TERRAIN: [f32; 4] = [0.0, 1.0, 1.0, 1.0];
+
+/// The second colour's target off a terrain patch (`0x4FA540`, copied from
+/// `0x4D5290`, which the effects' static set-up `0x2F68B0` fills with 1.0),
+/// and both colours' start (`fx_views_init` `0x2ECD70`).
+pub const WHITE: [f32; 4] = [1.0; 4];
 
 /// The channel scales the sample is multiplied by (`0x4FA500`, filled from
 /// `0x4D5270` by the effects' static set-up `0x2F68B0`): A 1, R 0.55,
@@ -114,10 +121,11 @@ impl Ground {
     /// `fx_patch_colour_sample` at the patch's (u, v): the lightmap L at its
     /// rectangle and the texture T at its corner coordinates (wrapped), each
     /// channel / 255 as the renderer's sampler gives them; the colour is
-    /// (T − L) × 2 L.a, scaled by [`SCALE`], with alpha 0.5. The game's
-    /// (s, t) on a patch are the port's (v, u). `None` when either texture
-    /// is missing.
-    pub fn sample(&mut self, k: usize, u: f32, v: f32) -> Option<[f32; 4]> {
+    /// (T − L) × 2 L.a, scaled by [`SCALE`], with alpha 0.5, and the second
+    /// colour that over T, channel by channel, also with alpha 0.5. The
+    /// game's (s, t) on a patch are the port's (v, u). `None` when either
+    /// texture is missing.
+    pub fn sample(&mut self, k: usize, u: f32, v: f32) -> Option<([f32; 4], [f32; 4])> {
         let patch = self.patches.get(k)?.patch.clone();
         let (s, t) = (v, u);
         let [x, y, w, h] = patch.lightmap_rect;
@@ -129,7 +137,19 @@ impl Ground {
         let b = b + ((uv[2][1] + (uv[3][1] - uv[2][1]) * t) - b) * s + 1000.0;
         let tex = texel(self.texture(false, patch.texture)?, a - a.trunc(), b - b.trunc());
         let shade = l[0] + l[0];
-        Some([0.5, (tex[1] - l[1]) * SCALE[1] * shade, (tex[2] - l[2]) * SCALE[2] * shade, (tex[3] - l[3]) * SCALE[3] * shade])
+        let first = [0.5, (tex[1] - l[1]) * SCALE[1] * shade, (tex[2] - l[2]) * SCALE[2] * shade, (tex[3] - l[3]) * SCALE[3] * shade];
+        let second = [0.5, ee_div(first[1], tex[1]), ee_div(first[2], tex[2]), ee_div(first[3], tex[3])];
+        Some((first, second))
+    }
+}
+
+/// The EE FPU's division: by zero it gives the largest float of the
+/// quotient's sign rather than an infinity.
+fn ee_div(a: f32, b: f32) -> f32 {
+    if b == 0.0 {
+        if a.is_sign_negative() != b.is_sign_negative() { -f32::MAX } else { f32::MAX }
+    } else {
+        a / b
     }
 }
 
@@ -167,22 +187,25 @@ fn solve_uv(patch: &Patch, p: Vec3) -> Option<(f32, f32)> {
     (inside && (q[0] - p.x).abs() < 1.0 && (q[1] - p.y).abs() < 1.0).then_some((u.clamp(0.0, 1.0), v.clamp(0.0, 1.0)))
 }
 
-/// A rider's ground colour (the view record's `+0x28`).
+/// A rider's ground colour (the view record's `+0x28`) and second colour
+/// (`+0x38`).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct GroundColour(pub [f32; 4]);
+pub struct GroundColour(pub [f32; 4], pub [f32; 4]);
 
 impl Default for GroundColour {
     fn default() -> Self {
-        GroundColour(OFF_TERRAIN)
+        GroundColour(OFF_TERRAIN, WHITE)
     }
 }
 
 impl GroundColour {
-    /// `0x2ECEF8`: toward `sample` by 0.9, or all the way when `snap`.
-    pub fn ease(&mut self, sample: [f32; 4], snap: bool) {
+    /// `0x2ECEF8`: both toward `sample` by 0.9, or all the way when `snap`.
+    pub fn ease(&mut self, sample: ([f32; 4], [f32; 4]), snap: bool) {
         let f = if snap { 1.0 } else { EASE };
-        for (c, s) in self.0.iter_mut().zip(sample) {
-            *c = *c * (1.0 - f) + s * f;
+        for (colour, target) in [(&mut self.0, sample.0), (&mut self.1, sample.1)] {
+            for (c, s) in colour.iter_mut().zip(target) {
+                *c = *c * (1.0 - f) + s * f;
+            }
         }
     }
 }
@@ -228,9 +251,11 @@ mod tests {
     #[test]
     fn the_colour_eases_by_nine_tenths() {
         let mut c = GroundColour::default();
-        c.ease([0.5, 0.0, 0.0, 0.0], false);
+        c.ease(([0.5, 0.0, 0.0, 0.0], [0.5, 0.0, 0.0, 0.0]), false);
         assert!((c.0[1] - 0.1).abs() < 1e-6 && (c.0[0] - 0.45).abs() < 1e-6);
-        c.ease([0.5, 0.2, 0.2, 0.2], true);
-        assert_eq!(c.0, [0.5, 0.2, 0.2, 0.2]);
+        assert!((c.1[1] - 0.1).abs() < 1e-6 && (c.1[0] - 0.55).abs() < 1e-6);
+        c.ease(([0.5, 0.2, 0.2, 0.2], [0.5, 0.4, 0.4, 0.4]), true);
+        assert_eq!((c.0, c.1), ([0.5, 0.2, 0.2, 0.2], [0.5, 0.4, 0.4, 0.4]));
+        assert_eq!(ee_div(-1.0, 0.0), -f32::MAX);
     }
 }

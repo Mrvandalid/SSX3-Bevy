@@ -56,11 +56,12 @@ fn load(
     mut terrain_materials: ResMut<Assets<crate::gs::TerrainMaterial>>,
     mut model_materials: ResMut<Assets<crate::gs::ModelMaterial>>,
     mut sky_materials: ResMut<Assets<crate::gs::SkyMaterial>>,
+    mut rider_materials: ResMut<Assets<crate::gs::RiderMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut bindposes: ResMut<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
 ) {
     if let Some(rider) = &args.anim {
-        crate::anim_viewer::setup(&mut commands, &mut meshes, &mut materials, &mut images, &mut bindposes, &args, rider);
+        crate::anim_viewer::setup(&mut commands, &mut meshes, &mut materials, &mut rider_materials, &mut images, &mut bindposes, &args, rider);
         return;
     }
     let started = std::time::Instant::now();
@@ -80,6 +81,22 @@ fn load(
 
     // The depth fog asks the WorldPainter each tick (`crate::fog`).
     commands.insert_resource(crate::fog::Painters(w.painters.iter().cloned().collect()));
+    // The riders' lighting (`crate::rider_light`): the light sets, the
+    // default set of the event raced (`0x22E170`; Snow Jam's when none) and
+    // the world's lights.
+    let mut default_set = 0;
+    {
+        let ssb = std::path::Path::new(&args.world);
+        let irr = ssb.ancestors().nth(4).and_then(|worlds| std::fs::read(worlds.join("IRR.DAT")).ok()).and_then(|d| ssx3_formats::irradiance::Irradiance::parse(&d).ok());
+        let locations = std::fs::read(ssb.with_extension("sdb")).ok().and_then(|d| world::sdb::location_names(&d).ok()).unwrap_or_default();
+        let at = usize::from(args.ride.or(args.follow).unwrap_or(8));
+        let event = locations.get(at).and_then(|n| ssx3_fx::sky::section(n)).and_then(ssx3_fx::sky::event_of).unwrap_or(0);
+        if let Some(irr) = irr {
+            let default = irr.find(ssx3_fx::light::default_set_name(event));
+            default_set = default;
+            commands.insert_resource(crate::rider_light::Lighting { irr, default, lights: w.lights.iter().map(|(_, l)| l.clone()).collect() });
+        }
+    }
     let lit = args.plain;
     let mut textures = TextureCache::default();
     let mut vertices = 0;
@@ -106,7 +123,7 @@ fn load(
         // The skies' instances are drawn only as the sky (`crate::sky`).
         let locations = read("sdb").and_then(|d| world::sdb::location_names(&d).ok()).unwrap_or_default();
         let skies = ssx3_fx::sky::sky_locations(&locations);
-        let bounds = spawn_models(&w, &mut commands, &mut meshes, &mut model_materials, &mut images, &mut textures, irr.as_ref(), args.ride.is_some(), &skies);
+        let bounds = spawn_models(&w, &mut commands, &mut meshes, &mut model_materials, &mut images, &mut textures, irr.as_ref(), default_set, args.ride.is_some(), &skies);
         commands.insert_resource(bounds);
         // The sky of the event riding the location (Snow Jam's when the
         // viewer is given none).
@@ -148,7 +165,7 @@ fn load(
         None => std::iter::once(you.clone()).chain(crate::ride::AI_RIDERS.iter().map(|s| s.to_string())).collect(),
     };
     let racers: Vec<&str> = names.iter().map(String::as_str).collect();
-    let riding = args.ride.and_then(|location| match crate::ride::setup(&mut commands, &mut meshes, &mut materials, &mut images, &w, &args, location, &racers, trace.clone()) {
+    let riding = args.ride.and_then(|location| match crate::ride::setup(&mut commands, &mut meshes, &mut rider_materials, &mut images, &w, &args, location, &racers, trace.clone()) {
         Ok(start) => Some(start),
         Err(e) => {
             error!("ride: {e}");
@@ -165,7 +182,7 @@ fn load(
         // The ride systems pose the riders every frame. You ride `--rider` (Zoe
         // by default, as in the race measured in PCSX2), then the AI riders.
         for (k, (name, &(feet, facing))) in racers.iter().copied().zip(starts).enumerate() {
-            match crate::rider::spawn(&mut commands, &mut meshes, &mut materials, &mut images, &mut bindposes, extracted, name, feet, facing) {
+            match crate::rider::spawn(&mut commands, &mut meshes, &mut rider_materials, &mut images, &mut bindposes, extracted, name, feet, facing) {
                 Ok((root, _)) => {
                     commands.entity(root).insert(crate::ride::RacerIndex(k));
                     // Each rider plays the game's riding clips, unless `--clip` asks for one.
@@ -181,7 +198,7 @@ fn load(
         // Stand the rider where the follow view looks, and frame them up close.
         let dir = (to - from).with_y(0.0).normalize_or(Vec3::NEG_Z);
         let feet = from + dir * 25.0 - Vec3::Y * 12.0;
-        match crate::rider::spawn(&mut commands, &mut meshes, &mut materials, &mut images, &mut bindposes, extracted, rider, feet, -dir) {
+        match crate::rider::spawn(&mut commands, &mut meshes, &mut rider_materials, &mut images, &mut bindposes, extracted, rider, feet, -dir) {
             Ok((_, height)) => {
                 info!("{rider}: {height:.2} m tall");
                 commands.queue(set_clip);
@@ -327,16 +344,15 @@ type PiecesKey = (world::model::ObjectId, Shade);
 /// WorldPainter Lighting record at its (x, y), its fourth name (the
 /// objects' set, `xOBR1` on the disc) or else its first, looked up by name
 /// (`irradiance_find`, 0 when missing); with neither, the default set
-/// (gp+0x12EC, `0x22E170`). The game reads the player's location's
-/// WorldPainter (gp+0x788) and adds the four strongest point lights near the
-/// instance (`rtl_pick_lights` `0x2F5890`); here the instance's own location,
-/// and no point lights (`docs/deviations.md`).
-fn lit_set(w: &world::World, irr: &ssx3_formats::irradiance::Irradiance, inst: &world::model::Instance) -> usize {
+/// (gp+0x12EC, the event's, `0x22E170`). The game reads the player's
+/// location's WorldPainter (gp+0x788) and adds the four strongest point
+/// lights near the instance (`rtl_pick_lights` `0x2F5890`); here the
+/// instance's own location, and no point lights (`docs/deviations.md`).
+fn lit_set(w: &world::World, irr: &ssx3_formats::irradiance::Irradiance, inst: &world::model::Instance, default: usize) -> usize {
     let at = inst.matrix[3];
     let record = w.painter(inst.id.0).and_then(|p| p.lighting_at(at[0], at[1]));
     let name = record.as_ref().and_then(|l| [&l.names[3], &l.names[0]].into_iter().find(|n| !n.is_empty()));
-    // gp+0x12EC holds 0 until a section's load picks the event's set.
-    name.map_or(0, |n| irr.find(n))
+    name.map_or(default, |n| irr.find(n))
 }
 
 /// What building a model's pieces needs, shared across instances.
@@ -447,6 +463,7 @@ fn spawn_models(
     images: &mut Assets<Image>,
     textures: &mut TextureCache,
     irr: Option<&ssx3_formats::irradiance::Irradiance>,
+    default_set: usize,
     race: bool,
     skies: &[u8],
 ) -> WorldScripts {
@@ -468,7 +485,7 @@ fn spawn_models(
         let Some(model) = w.models.get(&inst.model) else { continue };
         let lit = entry_flags.get(&inst.id.0).and_then(|f| f.get(inst.id.1 as usize)).is_some_and(|f| f & 0x4000 != 0);
         let shade = match irr {
-            Some(irr) if lit => Shade::Lit(lit_set(w, irr, inst)),
+            Some(irr) if lit => Shade::Lit(lit_set(w, irr, inst, default_set)),
             _ if lit => Shade::Lit(usize::MAX),
             _ => Shade::Colours(inst.colours.clone()),
         };

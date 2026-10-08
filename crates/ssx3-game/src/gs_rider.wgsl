@@ -1,0 +1,105 @@
+// A rider's part as the kind-6 VU1 program draws it (`gs.rs`, `RiderMaterial`;
+// docs/code/render.md, "Characters" and "Light sets"): the vertex colour is the
+// rider's light set evaluated at the normal turned into world axes by its
+// bone, each channel x 255 (pair 554) clamped and truncated, alpha included;
+// the texture MODULATEd by it.
+
+#import bevy_pbr::{mesh_functions, view_transformations::position_world_to_clip}
+#ifdef SKINNED
+#import bevy_pbr::skinning
+#endif
+
+struct RiderParams {
+    // ATST GREATER this when blended; negative for no test.
+    aref: f32,
+    blend: u32,
+    light: array<vec4<f32>, 10>,
+}
+
+@group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> params: RiderParams;
+@group(#{MATERIAL_BIND_GROUP}) @binding(1) var base_texture: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(2) var base_sampler: sampler;
+
+struct Vertex {
+    @builtin(instance_index) instance_index: u32,
+    @location(0) position: vec3<f32>,
+#ifdef VERTEX_NORMALS
+    @location(1) normal: vec3<f32>,
+#endif
+#ifdef VERTEX_UVS_A
+    @location(2) uv: vec2<f32>,
+#endif
+#ifdef SKINNED
+    @location(6) joint_indices: vec4<u32>,
+    @location(7) joint_weights: vec4<f32>,
+#endif
+}
+
+struct RiderVertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    // The GS's vertex colour, 0-255 a channel: Gouraud, linear on the screen.
+    @location(1) @interpolate(linear) color: vec4<f32>,
+}
+
+// Pair 115's lighting: c0 + c1 x^2 + c2 y^2 + c3 z^2 + c4 xy + c5 zx + c6 yz +
+// c7 x + c8 y + c9 z with the coefficients x 255, every channel, held to
+// 0-255 and truncated (FTOI0).
+fn light(n: vec3<f32>) -> vec4<f32> {
+    let t = array<f32, 10>(1.0, n.x * n.x, n.y * n.y, n.z * n.z, n.x * n.y, n.z * n.x, n.y * n.z, n.x, n.y, n.z);
+    var sum = vec4<f32>(0.0);
+    for (var k = 0u; k < 10u; k++) {
+        sum = sum + params.light[k] * 255.0 * t[k];
+    }
+    return trunc(clamp(sum, vec4<f32>(0.0), vec4<f32>(255.0)));
+}
+
+@vertex
+fn vertex(vertex: Vertex) -> RiderVertexOutput {
+    var out: RiderVertexOutput;
+    let mesh_from_local = mesh_functions::get_world_from_local(vertex.instance_index);
+#ifdef SKINNED
+    let world_from_local = skinning::skin_model(vertex.joint_indices, vertex.joint_weights, vertex.instance_index);
+#else
+    let world_from_local = mesh_from_local;
+#endif
+    let world = world_from_local * vec4<f32>(vertex.position, 1.0);
+    out.position = position_world_to_clip(world.xyz);
+#ifdef VERTEX_UVS_A
+    out.uv = vertex.uv;
+#endif
+    out.color = vec4<f32>(128.0);
+#ifdef VERTEX_NORMALS
+    // The normal by the bone's rows as they stand (blended, not
+    // renormalised: pair 115 reads the rows routine 16 keeps at VU 117 on),
+    // without the model's placing scale, in game axes: Bevy's (x, y, z) is
+    // the game's (x, z, -y).
+    let m = mat3x3<f32>(world_from_local[0].xyz, world_from_local[1].xyz, world_from_local[2].xyz);
+    let n = m * vertex.normal / length(mesh_from_local[0].xyz);
+    out.color = light(vec3<f32>(n.x, -n.z, n.y));
+#endif
+    return out;
+}
+
+// The 8-bit value the frame buffer would hold, as linear light for Bevy's
+// sRGB target (which encodes it back to the same value).
+fn to_linear(c: vec3<f32>) -> vec3<f32> {
+    let lo = c / 12.92;
+    let hi = pow((c + 0.055) / 1.055, vec3<f32>(2.4));
+    return select(hi, lo, c <= vec3<f32>(0.04045));
+}
+
+@fragment
+fn fragment(in: RiderVertexOutput) -> @location(0) vec4<f32> {
+    let t = round(textureSample(base_texture, base_sampler, in.uv) * 255.0);
+    let c = in.color;
+    // MODULATE: (T * C) >> 7 per channel, at most 255.
+    let rgb = min(floor(t.rgb * c.rgb / 128.0), vec3<f32>(255.0));
+    let a = min(floor(t.a * c.a / 128.0), 255.0);
+    // ATST GREATER: kept only where the alpha is above the reference.
+    if (params.aref >= 0.0 && a <= params.aref) {
+        discard;
+    }
+    // Blending (ALPHA_1 mode 5) reads alpha 0x80 as 1.0; mode 1 writes Cs.
+    return vec4<f32>(to_linear(rgb / 255.0), select(1.0, a / 128.0, params.blend != 0u));
+}

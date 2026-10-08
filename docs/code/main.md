@@ -172,13 +172,13 @@ The port (`Race::step`) follows the phases as its riding code splits them: every
 | `0x2306A8` | `gamemodule_tick` | read | Above (the order; callees not followed). |
 | `0x128AF0` | `riders_tick` | read | Above (the order; most phases not followed). |
 | `0x1216E0` | — | read | `rider_physics_step(rider)`. |
-| `0x120F20` | `rider_tick_begin` | read | Phase 1 (above); the near-instance refresh and `0x1242B0` not followed. |
+| `0x120F20` | `rider_tick_begin` | read | Phase 1 (above): the near set (`world_collect_near` `0x332880`) and the eight lights (`rider_pick_lights`) refreshed when `game_tick` and `Rider+0x86C` agree modulo 3, or else when the near set's `+4` is the world's `+0xA0` and `0x1448A8` or the race state's `+0x70` is 1 (not followed); `0x1242B0` not followed. |
 | `0x121068` | `rider_tick_state` | read | Phase 2: the controller's input, `rider_state_step`. |
 | `0x1210B0` | `rider_tick_checks` | read | Phase 3: the decays and the game's stuck reset. |
 | `0x121700`, `0x121728` | — | read | Unless interface-driven: the anim time (`0x11EB60`), `rider_pose`. |
 | `0x121750` | — | read | `0x1114A0` on the machine; the anim override to the model. |
 | `0x1217F8` | — | read | `0x310118` on the model. |
-| `0x1218D0` | — | read | Phase 9 (above): with the location byte `+0x430` set, `+0x434` its record (`0x22E0D0`); the controller's `+0x3C` (vtable) into an effect with `+0x460`, `+0x464` (`0x2ED1B8`); `0x392868` on `machine+0xD30`. Effects only. |
+| `0x1218D0` | `rider_tick_effects` | read | Phase 9 (above): with the location byte `+0x430` set, `+0x434` its record (`0x22E0D0`); the controller's `+0x3C` (vtable) into an effect with `+0x460`, `+0x464` (`0x2ED1B8`) (the ground point, written by `ground_probe`, `air_touchdown`, `rail_step`, `rider_place`); `0x392868` on `machine+0xD30`. Effects only. |
 | `0x121950` | — | read | Phase 10 (above): the rider's sounds (`0x2895D0`); when `0x1231A8` allows, `+0x5B4` eases toward the ground's slope angle atan2(\|n_xy\|, n_z) (the difference wrapped to ±π, times a factor); `0x122CF0`. No riding state. |
 | `0x120E88`, `0x120ED8` | — | read | Phase 12; the paused step. |
 | `0x354A60`, `0x354AF0` | `objects_tick_group`, `objects_tick2_group` | read | The object manager's passes over a group. |

@@ -5,6 +5,7 @@
 pub mod aip;
 pub mod camtrig;
 pub mod collision;
+pub mod light;
 pub mod mesh;
 pub mod model;
 pub mod names;
@@ -42,6 +43,8 @@ pub struct World {
     /// `(location, radar)`: the line the HUD's progress bar measures along
     /// (kind 21).
     pub radars: Vec<(u8, radar::Radar)>,
+    /// `(location, light)`: the lights (kind 6).
+    pub lights: Vec<(u8, light::Light)>,
     /// Models and material texture ids by `(location, id)`.
     pub models: HashMap<model::ObjectId, model::Model>,
     pub materials: HashMap<model::ObjectId, i16>,
@@ -83,6 +86,7 @@ impl World {
                     ssb::kind::CAMERA_TRIGGERS if keep(b.track) => w.camera_triggers.push((b.track, camtrig::parse(b.data)?)),
                     ssb::kind::SCRIPTS if keep(b.track) => w.scripts.push((b.track, script::parse(b.data)?)),
                     ssb::kind::RADAR if keep(b.track) => w.radars.push((b.track, radar::parse(b.data)?)),
+                    ssb::kind::LIGHTING if keep(b.track) => w.lights.push((b.track, light::parse(b.data)?)),
                     // Every location's: the camera and effects ask the one
                     // their rider is in.
                     ssb::kind::WORLD_PAINTER => w.painters.push((b.track, painter::parse(b.data)?)),

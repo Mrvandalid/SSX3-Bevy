@@ -25,7 +25,13 @@ impl Plugin for GsPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "gs_terrain.wgsl");
         embedded_asset!(app, "gs_model.wgsl");
-        app.add_plugins((MaterialPlugin::<TerrainMaterial>::default(), MaterialPlugin::<ModelMaterial>::default(), MaterialPlugin::<SkyMaterial>::default()));
+        embedded_asset!(app, "gs_rider.wgsl");
+        app.add_plugins((
+            MaterialPlugin::<TerrainMaterial>::default(),
+            MaterialPlugin::<ModelMaterial>::default(),
+            MaterialPlugin::<SkyMaterial>::default(),
+            MaterialPlugin::<RiderMaterial>::default(),
+        ));
     }
 }
 
@@ -189,6 +195,75 @@ impl Material for ModelMaterial {
 
     fn fragment_shader() -> ShaderRef {
         "embedded://ssx3_game/gs_model.wgsl".into()
+    }
+
+    fn alpha_mode(&self) -> AlphaMode {
+        if self.blend { AlphaMode::Blend } else { AlphaMode::Opaque }
+    }
+
+    fn specialize(_: &MaterialPipeline, descriptor: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, _: MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
+        gs_pipeline(descriptor);
+        Ok(())
+    }
+}
+
+/// A rider's part as `gfx_draw_character` (`0x37A150`) draws it with the
+/// kind-6 VU1 program: its texture MODULATEd by the rider's light set
+/// evaluated at each vertex's normal in world axes, every channel × 255
+/// (pair 554) and clamped, the alpha too ([`ssx3_fx::light::colour`], in the
+/// vertex shader). A part whose material is named `alph…` or `ea…`
+/// (`charmodel_fixup` `0x386240`: flag 0x8000) is blended (ALPHA_1 mode 5)
+/// where its alpha passes GREATER 92, sorted; any other is written as it is
+/// (mode 1) with no test. The set is the rider's of this frame
+/// (`crate::rider_light`).
+#[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
+pub struct RiderMaterial {
+    #[uniform(0)]
+    pub params: RiderParams,
+    #[texture(1)]
+    #[sampler(2)]
+    pub texture: Option<Handle<Image>>,
+    pub blend: bool,
+}
+
+#[derive(ShaderType, Clone, Copy, Debug, Default)]
+pub struct RiderParams {
+    /// ATST GREATER this; negative for no test.
+    pub aref: f32,
+    /// 1: blended (ALPHA_1 mode 5).
+    pub blend: u32,
+    /// The light set's ten coefficients ([`LightSet`]).
+    pub light: [Vec4; 10],
+}
+
+impl RiderMaterial {
+    /// A part of material slot `slot` (its 4-character name).
+    pub fn new(texture: Option<Handle<Image>>, slot: &str) -> Self {
+        let slot = slot.to_ascii_lowercase();
+        let blend = slot.starts_with("alph") || slot.starts_with("ea");
+        let params = RiderParams { aref: if blend { 92.0 } else { -1.0 }, blend: u32::from(blend), light: [Vec4::ZERO; 10] };
+        RiderMaterial { params, texture, blend }
+    }
+
+    /// Lit by `set`.
+    pub fn set_light(&mut self, set: &LightSet) {
+        self.params.light = set.0.map(Vec4::from_array);
+    }
+
+    /// The same, lit by `set`.
+    pub fn lit(mut self, set: &LightSet) -> Self {
+        self.set_light(set);
+        self
+    }
+}
+
+impl Material for RiderMaterial {
+    fn vertex_shader() -> ShaderRef {
+        "embedded://ssx3_game/gs_rider.wgsl".into()
+    }
+
+    fn fragment_shader() -> ShaderRef {
+        "embedded://ssx3_game/gs_rider.wgsl".into()
     }
 
     fn alpha_mode(&self) -> AlphaMode {
