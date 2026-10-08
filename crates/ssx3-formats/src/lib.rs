@@ -21,6 +21,7 @@ pub mod sfn;
 pub mod speech;
 pub mod ssh;
 pub mod vu;
+pub mod watrig;
 pub mod world;
 
 /// Errors from every parser in this crate.

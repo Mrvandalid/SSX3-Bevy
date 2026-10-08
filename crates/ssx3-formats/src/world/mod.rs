@@ -14,6 +14,7 @@ pub mod patch;
 pub mod radar;
 pub mod script;
 pub mod sdb;
+pub mod sndtrig;
 pub mod ssb;
 pub mod spline;
 pub mod texture;
@@ -36,6 +37,8 @@ pub struct World {
     pub instances: Vec<(u8, model::Instance)>,
     /// `(location, camera triggers)`.
     pub camera_triggers: Vec<(u8, camtrig::Triggers)>,
+    /// `(location, sound triggers)`: the volumes and impact sounds (kind 13).
+    pub sound_triggers: Vec<(u8, sndtrig::SoundTriggers)>,
     /// `(location, world scripts)` (`docs/code/scripts.md`).
     pub scripts: Vec<(u8, script::Scripts)>,
     /// `(location, WorldPainter)`: the settings' 2D maps (kind 15).
@@ -84,6 +87,7 @@ impl World {
                     ssb::kind::AI_PATHS if keep(b.track) => w.paths.push((b.track, b.rid, aip::parse(b.data)?)),
                     ssb::kind::INSTANCES if keep(b.track) => w.instances.push((b.track, model::parse_instance(b.data)?)),
                     ssb::kind::CAMERA_TRIGGERS if keep(b.track) => w.camera_triggers.push((b.track, camtrig::parse(b.data)?)),
+                    ssb::kind::SOUND_TRIGGERS if keep(b.track) => w.sound_triggers.push((b.track, sndtrig::parse(b.data)?)),
                     ssb::kind::SCRIPTS if keep(b.track) => w.scripts.push((b.track, script::parse(b.data)?)),
                     ssb::kind::RADAR if keep(b.track) => w.radars.push((b.track, radar::parse(b.data)?)),
                     ssb::kind::LIGHTING if keep(b.track) => w.lights.push((b.track, light::parse(b.data)?)),
@@ -260,6 +264,37 @@ mod tests {
         assert_eq!((track.channels.len(), track.channels[0].0, track.channels[0].1.len()), (1, 3, 4));
         assert!((track.sample(0.0)[3] - 6.788).abs() < 1e-2 && (track.sample(car.anim_length - 1e-3)[3] - 6.788).abs() < 0.2);
         assert!(w.models.values().flat_map(|m| &m.objects).filter(|o| o.track.is_some()).count() > 900);
+    }
+
+    /// The sound triggers: a block per location (six empty), 29,804
+    /// entries, 300 volumes (299 spheres, the PartyLodge's ellipsoid), at
+    /// most three on an entry; an impact info per part of the instance's
+    /// model, nearly always.
+    #[test]
+    fn retail_sound_triggers() {
+        use super::sndtrig::Shape;
+        let Some(path) = crate::test_data::iso_path() else { return };
+        let files = super::Files::from_iso(&path).unwrap();
+        let w = super::World::load(&files.ssb, |_| true).unwrap();
+        assert_eq!(w.sound_triggers.len(), 49);
+        assert_eq!(w.sound_triggers.iter().filter(|(_, t)| t.entries.is_empty() && t.value == -1.0).count(), 6);
+        let entries: Vec<_> = w.sound_triggers.iter().flat_map(|(_, t)| &t.entries).collect();
+        assert_eq!(entries.len(), 29_804);
+        let volumes: Vec<_> = entries.iter().flat_map(|e| &e.volumes).collect();
+        let spheres = volumes.iter().filter(|v| matches!(v.shape, Shape::Sphere { .. })).count();
+        assert_eq!((volumes.len(), spheres), (300, 299));
+        assert!(entries.iter().all(|e| e.volumes.len() <= 3));
+        let lodge = volumes.iter().find(|v| matches!(v.shape, Shape::Ellipsoid { .. })).unwrap();
+        let Shape::Ellipsoid { radii, .. } = lodge.shape else { unreachable!() };
+        assert_eq!((lodge.info, radii.map(|r| (r / 10.0).round() / 10.0)), (90, [39.5, 74.5, 51.8]));
+        let instances: std::collections::HashMap<_, _> = w.instances.iter().map(|(_, i)| (i.id, i)).collect();
+        // All but 40 (mostly a part short) have an impact per model object,
+        // and none has none (the game reads part 0's past an empty list).
+        let named: Vec<_> = entries.iter().filter(|e| e.instance.is_some()).collect();
+        let parts_match = named.iter().filter(|e| w.models[&instances[&e.instance.unwrap()].model].objects.len() == e.impacts.len()).count();
+        assert_eq!((named.len(), parts_match), (29_013, 28_973));
+        assert!(named.iter().all(|e| !e.impacts.is_empty()));
+        assert_eq!(entries.iter().filter(|e| e.instance.is_none() && !e.volumes.is_empty()).count(), 10);
     }
 
     /// Every instance's tail has a chain per mesh of its model, and a colour
