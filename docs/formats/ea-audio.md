@@ -30,7 +30,7 @@ Sound effect banks, with one subsong per sound (EA MicroTalk, 16–22 kHz mono).
 | 0x10 | u32 |
 | 0x14 | per slot, a u32 offset to its patch from that word itself; 0 for an empty slot |
 
-A **slot** is what the game asks for (bank, slot; `docs/code/sound.md`). vgmstream numbers only the filled slots, from 1: slot k is subsong (filled slots up to k), so `zBxsfx.bnk`'s slot 54 (the wall hit) is `zBxsfx.bnk.26.wav` (its 124 slots hold 42 sounds).
+A **slot** is what the game asks for (bank, slot; `docs/code/sound.md`). vgmstream numbers only the filled slots, from 1: slot k is subsong (filled slots up to k), so `zBxsfx.bnk`'s slot 54 (the wall hit) is `zBxsfx.bnk.13.wav` (its 124 slots hold 42 sounds).
 
 A **patch** starts `PT` and two bytes, then tags: a tag byte, a length byte and that many bytes of big-endian value; `0xFC` is padding, `0xFD` starts a stream's tags, `0xFE` ends them, `0xFF` ends the patch. Before the first `0xFD` the sound's own values (the region's: *Regions*, below); after it, the stream's:
 
