@@ -276,18 +276,12 @@ enum After {
 }
 
 /// The knock and pass lines' mood between two racers
-/// (`speech_rivalry_mood`). HOOK(relations): `ai_aggression` and the
-/// relation `0x155B20` read the career records' relations, which this
-/// branch doesn't keep: every pair is taken as a new career's neutral
-/// relation (relation 1, aggression 0) except the event's rival character,
-/// whose aggression is 3 and relation 2 toward everyone. Wire to
-/// `Race::relations` (`ssx3_ride::rivals::Relations::aggression`, and the
-/// relation byte beside it) at the merge.
+/// (`speech_rivalry_mood`): `ai_aggression` both ways and the relation
+/// (`0x155B20`) from the race's rivalries (`Race::relations`).
 fn mood(race: &ssx3_ride::race::Race, a: usize, b: usize) -> u8 {
-    let rival = |k: usize| race.rival_character == Some(race.racers[k].board.character);
-    let aggression = |x: usize| if rival(x) { 3 } else { 0 };
-    let relation = if rival(a) { 2 } else { 1 };
-    speech::rivalry_mood(race.racers.len(), a == 0 && b == 0, aggression(a), aggression(b), relation)
+    let (wa, wb, rival) = (race.who(a), race.who(b), race.rival_character);
+    let r = &race.relations;
+    speech::rivalry_mood(race.racers.len(), a == 0 && b == 0, r.aggression(wa, wb, rival).max(0) as u8, r.aggression(wb, wa, rival).max(0) as u8, r.relation(wa, wb, rival).max(0) as u8)
 }
 
 /// A converted WAV, if there.

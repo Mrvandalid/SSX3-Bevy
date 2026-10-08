@@ -68,6 +68,13 @@ impl Relations {
         if rival == Some(a.1) { 3 } else { self.banks[b.0][b.1][a.1].level }
     }
 
+    /// The relation of rider `b` toward rider `a` (`0x155B20`, as
+    /// [`Relations::aggression`] reads its level): 2 when `a` is the event's
+    /// rival.
+    pub fn relation(&self, a: (usize, usize), b: (usize, usize), rival: Option<usize>) -> i8 {
+        if rival == Some(a.1) { 2 } else { self.banks[b.0][b.1][a.1].relation }
+    }
+
     /// `aggression_tally` (`0x155C60`, `rider_knock`'s rivalry events): the
     /// hitter's record about the knocked rider gains 1, 2, 4 or 6 points by
     /// `kind` (a bump that wobbles, one that crashes, a punch that wobbles,

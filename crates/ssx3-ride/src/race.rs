@@ -846,6 +846,12 @@ impl Race {
         }
     }
 
+    /// Racer `k`'s save bank and character, as the relations take them
+    /// ([`crate::rivals::Relations`]).
+    pub fn who(&self, k: usize) -> (usize, usize) {
+        (bank(&self.racers[k]), self.racers[k].board.character)
+    }
+
     /// The results once the game counts the race over (`0x12A250`: every
     /// human player past the line; with none, every rider): each racer's
     /// time and whether it's projected, fastest first. A rider still racing
