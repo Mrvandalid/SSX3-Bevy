@@ -35,6 +35,7 @@ A catalogue of what the executable does, read in Ghidra (PLAN.md §5): one entry
 - [system.md](system.md): input (the pad, the input maps and their bytecode), the paths and their queries, random numbers (`rand` exactly), memory, MD5, the splines.
 - [world.md](world.md): world objects (their types, modifier blocks).
 - [sound.md](sound.md): the sound object, starting sounds, the 3D update, the riders' board loops and one-shots; the audio system's tick, volume categories and the duck, music (the playlist, PATH cues, big air), speech (the DJ, rider lines, the announcer) and the crowd.
+- [speech.md](speech.md): EA's speech library (the request queue, rules, lines and their histories, its random numbers) and the game's speech around it: the anti-repeat list, channel 0's stream, the riders' lines, grunts, the announcer, the DJ at Go and its duck.
 - [scripts.md](scripts.md): the world scripts (Luno VM, the kind-16 blocks, events and activation, the natives) and model object animation.
 
 **Progress:** see each file's table. Functions read so far: listed there with status (*read* = understood, *skim* = purpose known, details not). Coverage below.
@@ -77,7 +78,7 @@ The executable is linked a module at a time, so subsystems lie in runs of addres
 | `0x3A4000`–`0x3B0000` | streaming | the world cache, the stream manager, hull pages, world script files, video buffers |
 | `0x3B0000`–`0x3B4000` | movies | the RCMP MPEG player |
 | `0x3B4000`–`0x3C0000` | library: EA sound | EA's sound driver code (the audio pass, [sound.md](sound.md)) |
-| `0x3C0000`–`0x3FD700` | library: EA | EA's platform code: the sound driver, PATH interactive music (behaviour the player hears: read it for Phase C), the file system (`bigfile`, `ASYNCFILE`), threads, online play (DirtySock, `EA Login`), memory card icons |
+| `0x3C0000`–`0x3FD700` | library: EA | EA's platform code: the sound driver, PATH interactive music (behaviour the player hears: read it for Phase C), the speech library (`0x3D5FE8`–`0x3DB520`, [speech.md](speech.md)), the file system (`bigfile`, `ASYNCFILE`), threads, online play (DirtySock, `EA Login`), memory card icons |
 | `0x3FD700`–`0x42E190` | library: Sony | Sony's libraries (`libdma`, `libpad`, `libcdvd`, `libmpeg`, `libmc`, `libusbkb`, TTY, the kernel's calls), the C library (newlib, `libm`) and the C++ runtime (`type_info`), the RCMP codec's sections |
 
 ## Coverage

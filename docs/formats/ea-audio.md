@@ -13,7 +13,7 @@ A stream is a run of blocks. Each block has a 4-byte tag and a u32 LE size that 
 | `SCDl` | sample data, repeated |
 | `SCEl` | end |
 
-**Speech files join many streams.** Each `.dat` in `SPEECH.BIG` and the four language archives holds one stream per voice line, back to back, separated by zero padding. That's 410 files and 13,024 lines in all. vgmstream reads only the first stream of a file, and only with an EA extension, so `ssx3-extract extract` writes each stream as `x.dat.NNN.asf`. The 410 `.hdr` files next to them probably index the lines; not examined.
+**Speech files join many streams.** Each `.dat` in `SPEECH.BIG` and the four language archives holds one stream per voice line, back to back, separated by zero padding. That's 410 files and 13,024 lines in all. vgmstream reads only the first stream of a file, and only with an EA extension, so `ssx3-extract extract` writes each stream as `x.dat.NNN.asf`. Their `.hdr` headers index the lines (offsets and attributes, [speech.md](speech.md)), and the speech library picks among them.
 
 ## Banks (`BNKl`)
 

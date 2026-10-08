@@ -18,6 +18,7 @@ pub mod path_map;
 pub mod refpack;
 pub mod rider;
 pub mod sfn;
+pub mod speech;
 pub mod ssh;
 pub mod vu;
 pub mod world;

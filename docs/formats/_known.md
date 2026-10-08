@@ -34,7 +34,8 @@ Survey done 2026-10-04 against the retail disc. The full file list is [retail-li
 | `IRR.DAT` | `WORLDS/` | **Read from the code** ([render.md](../code/render.md), *Light sets*): 45 named light sets, each the ten RGBA coefficients of the quadratic in the normal that lights models and riders | 7.5 KB; `ssx3_formats::irradiance` |
 | WorldPainter (`.ssb` kind 15) | `WORLDS/BAM.BIG` | **Read from the code** ([worldpainter.md](../code/worldpainter.md)): per location a quadtree per setting type naming records; `ssx3_formats::world::painter` reads the layers and the Lighting records | |
 | `.adb` / `.adl` | `CONFIG/WATRIG.*` | **Read from the code** ([worldpainter.md](../code/worldpainter.md)): the world triggers' infos (the falloff curves and sounds the kind-13 blocks refer to) | 3.4 KB, big-endian binary, floats |
-| `.isb`, `.hdr`, `.evt`, `.dbl` | audio and `BE/` | Unknown | Small; probably sound and event metadata |
+| Speech `Events.evt`, `.hdr` | `AUDIO/SPEECH.BIG`, `AUDIO/<language>.BIG` | **Read from the code** ([speech.md](speech.md)): the speech library's events, rules and parts; each `.dat`'s lines and their attributes; `ssx3_formats::speech` | |
+| `.isb`, `.dbl` | audio and `BE/` | Unknown | Small; probably sound and event metadata |
 | `.eam` | `AUDIO.BIG` | Unknown | Starts `MIDx`: crowd MIDI data (see `CONFIG/CROWD.INF`) |
 | VU microcode | `SLES_516.97` (VIF `MPG` packets) | **Ours** ([vu.md](vu.md)): a disassembler; 7 VU1 programs | ps2tek's VU and VIF pages |
 | EA audio: `SCHl`, `BNKl`, `xDFP` music, `MPCh` movies | `AUDIO/`, `MOVIES/` | **Ours** (containers, [ea-audio.md](ea-audio.md)); vgmstream and ffmpeg decode | See §3 |
