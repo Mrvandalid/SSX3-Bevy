@@ -76,7 +76,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let env_lod = gs_lod(depth, textureNumLevels(env_texture));
         let env_half = 0.5 / vec2<f32>(textureDimensions(env_texture, u32(ceil(env_lod))));
         let e = round(textureSampleLevel(env_texture, env_sampler, clamp(env_uv, env_half, 1.0 - env_half), env_lod) * 255.0);
-        let ad = select(128.0, l.a, params.env.y != 0u);
+        let ad = select(128.0, t.a, params.env.y != 0u);
         c = min(c + floor(e.rgb * ad / 128.0), vec3<f32>(255.0));
     }
     // The position in game axes and units: Bevy's (x, y, z) m is the game's

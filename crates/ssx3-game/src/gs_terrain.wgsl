@@ -65,7 +65,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let l = round(textureSample(lightmap, lightmap_sampler, clamp(in.uv_b, lm_half, 1.0 - lm_half)) * 255.0);
     // Pass 1: MODULATE by 0x80 (t * 0x80 >> 7 = t), written as is.
     // Pass 2: ((Cd - Cs) * As >> 7), clamped to 0..255 (COLCLAMP 1); the
-    // frame's alpha becomes As, the lightmap's (alpha isn't blended).
+    // frame's alpha stays pass 1's, the texture's (context 2's FRAME masks
+    // it, `0x382F14`).
     var c = clamp(floor((t.rgb - l.rgb) * l.a / 128.0), vec3<f32>(0.0), vec3<f32>(255.0));
     if params.off.x != 0u {
         c = t.rgb;
@@ -89,7 +90,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let env_half = 0.5 / vec2<f32>(textureDimensions(env_texture, u32(ceil(env_lod))));
         let e = round(textureSampleLevel(env_texture, env_sampler, clamp(env_uv, env_half, 1.0 - env_half), env_lod) * 255.0);
         // ALPHA_2 mode 17: Cs * Ad >> 7 + Cd (flag 0x40), or mode 2: Cs + Cd.
-        let ad = select(128.0, l.a, params.env.y != 0u);
+        // Ad is the texture's alpha, which the first pass wrote: context 2's
+        // FRAME masks the alpha (FBMSK 0xFF000000), so the lightmap pass
+        // left it.
+        let ad = select(128.0, t.a, params.env.y != 0u);
         c = min(c + floor(e.rgb * ad / 128.0), vec3<f32>(255.0));
     }
     return vec4<f32>(to_linear(c / 255.0), 1.0);

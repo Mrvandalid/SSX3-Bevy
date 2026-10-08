@@ -98,8 +98,9 @@ pub fn raw_image(t: Texture) -> Image {
 /// clamped both ways, at coordinates the kind-1 program's routine 377 makes
 /// from the vertex normals (the shader, from the camera's position, as
 /// `bezier_man_flush` builds the matrix), added with ALPHA_2 mode 17,
-/// `Cs × Ad >> 7 + Cd` (flag 0x40; Ad the lightmap's alpha, which the pass
-/// before left in the frame), or mode 2, `Cs + Cd`. Its meshes carry the
+/// `Cs × Ad >> 7 + Cd` (flag 0x40; Ad the texture's alpha, which the first
+/// pass left in the frame: the second context's FRAME masks the alpha, so
+/// the lightmap pass doesn't write it), or mode 2, `Cs + Cd`. Its meshes carry the
 /// normals (Bevy's axes).
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 pub struct TerrainMaterial {
