@@ -78,6 +78,8 @@ fn load(
         }
     }
 
+    // The depth fog asks the WorldPainter each tick (`crate::fog`).
+    commands.insert_resource(crate::fog::Painters(w.painters.iter().cloned().collect()));
     let lit = args.plain;
     let mut textures = TextureCache::default();
     let mut vertices = 0;

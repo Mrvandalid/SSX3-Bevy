@@ -1,0 +1,258 @@
+//! The depth fog (`docs/code/render.md`, *Full-screen passes*;
+//! [`ssx3_fx::fog`]): each tick the camera's WorldPainter fog query at the
+//! eye, on the location your rider's ground is in; each frame a full-screen
+//! pass after the 3D draws that pulls every pixel whose depth lies past the
+//! Z buffer's step 0xFFFF toward the fog colour by the CLUT's visibility at
+//! its depth: pixel = fog + (pixel − fog) × visibility, in the GS's 8-bit
+//! values (`fog_apply` `0x36AC98`).
+
+use bevy::asset::{embedded_asset, load_embedded_asset};
+use bevy::camera::Projection;
+use bevy::core_pipeline::FullscreenShader;
+use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
+use bevy::core_pipeline::tonemapping::tonemapping;
+use bevy::ecs::query::QueryItem;
+use bevy::prelude::*;
+use bevy::render::extract_component::{ComponentUniforms, DynamicUniformIndex, ExtractComponent, ExtractComponentPlugin, UniformComponentPlugin};
+use bevy::render::render_resource::binding_types::{texture_2d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer};
+use bevy::render::render_resource::{
+    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, CachedRenderPipelineId, ColorTargetState, ColorWrites, FragmentState, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
+    RenderPipelineDescriptor, ShaderStages, ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines, TextureFormat, TextureSampleType, TextureUsages,
+};
+use bevy::render::renderer::{RenderContext, ViewQuery};
+use bevy::render::view::{ExtractedView, Msaa, ViewDepthTexture, ViewTarget, prepare_view_targets};
+use bevy::render::sync_component::SyncComponent;
+use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::shader::{Shader, ShaderDefVal};
+use ssx3_formats::world::painter::Painter;
+use ssx3_fx::fog::{Clut, FogQuery, Projection as FogProjection};
+
+pub struct FogPlugin;
+
+impl Plugin for FogPlugin {
+    fn build(&self, app: &mut App) {
+        embedded_asset!(app, "fog.wgsl");
+        app.init_resource::<CameraFog>()
+            .add_plugins((ExtractComponentPlugin::<DepthFog>::default(), UniformComponentPlugin::<FogUniform>::default()))
+            .add_systems(FixedUpdate, query_fog)
+            .add_systems(PostUpdate, (attach_fog, update_fog).chain());
+        let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
+        render_app
+            .init_gpu_resource::<SpecializedRenderPipelines<FogPipeline>>()
+            .add_systems(RenderStartup, init_pipeline)
+            .add_systems(
+                Render,
+                (prepare_pipelines.in_set(RenderSystems::Prepare), depth_usages.in_set(RenderSystems::PrepareViews).after(prepare_view_targets).ambiguous_with_all()),
+            )
+            .add_systems(Core3d, fog_pass.in_set(Core3dSystems::PostProcess).before(tonemapping));
+    }
+}
+
+/// Each location's WorldPainter (`world.rs` hands them over at load).
+#[derive(Resource, Default)]
+pub struct Painters(pub std::collections::HashMap<u8, Painter>);
+
+/// The camera's fog query (effects record 6's `+0x04`).
+#[derive(Resource, Default)]
+struct CameraFog(FogQuery);
+
+/// The fog a 3D camera draws: its CLUT (none: no fog) and how its depth
+/// buffer maps to the game's Z.
+#[derive(Component, Clone, Default)]
+pub struct DepthFog {
+    clut: Option<Clut>,
+    /// The game's projection for the fog (cm).
+    projection: Option<FogProjection>,
+    /// Bevy's planes (cm) and whether the far one is finite
+    /// (`crate::projection::Clipped`) or at infinity (Bevy's perspective).
+    near: f32,
+    far: f32,
+    finite: bool,
+}
+
+/// The game's eye and location for the query: your rider's camera and
+/// ground, riding; else the free camera, on Snow Jam's map.
+fn query_fog(ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, With<Camera3d>>, mut fog: ResMut<CameraFog>, args: Res<crate::Args>) {
+    let Some(painters) = painters else { return };
+    let (eye, location) = match &ride {
+        // The race's camera asks once it is made.
+        Some(r) => {
+            let Some(c) = &r.camera else { return };
+            ((c.view.x, c.view.y), r.race.racers[0].board.location)
+        }
+        None => {
+            let Some(t) = cameras.iter().next() else { return };
+            ((t.translation.x * 100.0, -t.translation.z * 100.0), args.follow.unwrap_or(8))
+        }
+    };
+    fog.0.at(painters.0.get(&location), eye.0, eye.1);
+}
+
+/// Gives every 3D camera a [`DepthFog`].
+fn attach_fog(mut commands: Commands, cameras: Query<Entity, (With<Camera3d>, Without<DepthFog>)>, args: Res<crate::Args>) {
+    if args.plain || args.anim.is_some() {
+        return;
+    }
+    for e in &cameras {
+        commands.entity(e).insert(DepthFog::default());
+    }
+}
+
+/// The CLUT for the query's values through the camera's planes (riding,
+/// the game's camera's near and far; looking round, 30 and 30,000, the
+/// game's set-up).
+fn update_fog(fog: Res<CameraFog>, mut cameras: Query<(&mut DepthFog, &Projection)>) {
+    for (mut depth_fog, projection) in &mut cameras {
+        let (near, far, finite) = match projection {
+            Projection::Custom(c) => match c.get::<crate::projection::Clipped>() {
+                Some(p) => (p.near * 100.0, p.far * 100.0, true),
+                None => continue,
+            },
+            Projection::Perspective(p) => (p.near * 100.0, p.far * 100.0, false),
+            _ => continue,
+        };
+        let game = if finite { FogProjection::new(near, far) } else { FogProjection::new(30.0, 30000.0) };
+        depth_fog.clut = Clut::build(&fog.0.values, &game);
+        depth_fog.projection = Some(game);
+        (depth_fog.near, depth_fog.far, depth_fog.finite) = (near, far, finite);
+    }
+}
+
+/// The pass's uniform: the CLUT's alphas one to a word, the fog colour (0–255),
+/// the game's projection and Bevy's planes.
+#[derive(Component, ShaderType, Clone)]
+pub struct FogUniform {
+    colour: Vec4,
+    m22: f32,
+    m32: f32,
+    near: f32,
+    far: f32,
+    finite: u32,
+    enabled: u32,
+    pad: UVec2,
+    alpha: [UVec4; 64],
+}
+
+impl SyncComponent for DepthFog {
+    type Target = FogUniform;
+}
+
+impl ExtractComponent for DepthFog {
+    type QueryData = &'static DepthFog;
+    type QueryFilter = With<Camera3d>;
+    type Out = FogUniform;
+
+    fn extract_component(item: QueryItem<'_, '_, Self::QueryData>) -> Option<Self::Out> {
+        let mut alpha = [UVec4::ZERO; 64];
+        let (colour, enabled) = match &item.clut {
+            Some(clut) => {
+                for (i, a) in clut.alpha.iter().enumerate() {
+                    alpha[i / 4][i % 4] = u32::from(*a);
+                }
+                (Vec4::new(f32::from(clut.colour[0]), f32::from(clut.colour[1]), f32::from(clut.colour[2]), 0.0), 1)
+            }
+            None => (Vec4::ZERO, 0),
+        };
+        let p = item.projection.unwrap_or(FogProjection { m22: 0.0, m32: 0.0 });
+        Some(FogUniform { colour, m22: p.m22, m32: p.m32, near: item.near, far: item.far, finite: u32::from(item.finite), enabled, pad: UVec2::ZERO, alpha })
+    }
+}
+
+#[derive(Resource)]
+struct FogPipeline {
+    layout: BindGroupLayoutDescriptor,
+    layout_msaa: BindGroupLayoutDescriptor,
+    fullscreen_shader: FullscreenShader,
+    fragment_shader: Handle<Shader>,
+}
+
+fn init_pipeline(mut commands: Commands, fullscreen_shader: Res<FullscreenShader>, asset_server: Res<AssetServer>) {
+    let entries = |depth| BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (texture_2d(TextureSampleType::Float { filterable: false }), depth, uniform_buffer::<FogUniform>(true)));
+    commands.insert_resource(FogPipeline {
+        layout: BindGroupLayoutDescriptor::new("depth_fog_layout", &entries(texture_depth_2d())),
+        layout_msaa: BindGroupLayoutDescriptor::new("depth_fog_layout_msaa", &entries(texture_depth_2d_multisampled())),
+        fullscreen_shader: fullscreen_shader.clone(),
+        fragment_shader: load_embedded_asset!(asset_server.as_ref(), "fog.wgsl"),
+    });
+}
+
+#[derive(PartialEq, Eq, Hash, Clone, Copy)]
+struct FogPipelineKey {
+    target_format: TextureFormat,
+    samples: u32,
+}
+
+impl SpecializedRenderPipeline for FogPipeline {
+    type Key = FogPipelineKey;
+
+    fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
+        let (layout, shader_defs): (_, Vec<ShaderDefVal>) = if key.samples > 1 { (self.layout_msaa.clone(), vec!["MULTISAMPLED".into()]) } else { (self.layout.clone(), Vec::new()) };
+        RenderPipelineDescriptor {
+            label: Some("depth_fog_pipeline".into()),
+            layout: vec![layout],
+            vertex: self.fullscreen_shader.to_vertex_state(),
+            fragment: Some(FragmentState {
+                shader: self.fragment_shader.clone(),
+                shader_defs,
+                targets: vec![Some(ColorTargetState { format: key.target_format, blend: None, write_mask: ColorWrites::ALL })],
+                ..default()
+            }),
+            ..default()
+        }
+    }
+}
+
+#[derive(Component)]
+struct FogPipelineId(CachedRenderPipelineId);
+
+fn prepare_pipelines(
+    mut commands: Commands,
+    pipeline_cache: Res<PipelineCache>,
+    mut pipelines: ResMut<SpecializedRenderPipelines<FogPipeline>>,
+    pipeline: Res<FogPipeline>,
+    cameras: Query<(Entity, &ExtractedView, &Msaa), With<FogUniform>>,
+) {
+    for (entity, view, msaa) in &cameras {
+        let id = pipelines.specialize(&pipeline_cache, &pipeline, FogPipelineKey { target_format: view.target_format, samples: msaa.samples() });
+        commands.entity(entity).insert(FogPipelineId(id));
+    }
+}
+
+/// The pass reads the depth buffer.
+fn depth_usages(mut cameras: Query<&mut Camera3d, With<FogUniform>>) {
+    for mut camera in &mut cameras {
+        camera.depth_texture_usages.0 |= TextureUsages::TEXTURE_BINDING.bits();
+    }
+}
+
+/// What the pass reads of a view.
+type FogView = (&'static ViewTarget, &'static FogPipelineId, &'static ViewDepthTexture, &'static DynamicUniformIndex<FogUniform>, &'static FogUniform, &'static Msaa);
+
+fn fog_pass(
+    view: ViewQuery<FogView>,
+    fog_pipeline: Res<FogPipeline>,
+    pipeline_cache: Res<PipelineCache>,
+    uniforms: Res<ComponentUniforms<FogUniform>>,
+    mut ctx: RenderContext,
+) {
+    let (target, pipeline_id, depth, index, uniform, msaa) = view.into_inner();
+    if uniform.enabled == 0 {
+        return;
+    }
+    let Some(pipeline) = pipeline_cache.get_render_pipeline(pipeline_id.0) else { return };
+    let Some(binding) = uniforms.uniforms().binding() else { return };
+    let post_process = target.post_process_write();
+    let layout = if msaa.samples() > 1 { &fog_pipeline.layout_msaa } else { &fog_pipeline.layout };
+    let bind_group = ctx.render_device().create_bind_group(Some("depth_fog_bind_group"), &pipeline_cache.get_bind_group_layout(layout), &BindGroupEntries::sequential((post_process.source, depth.view(), binding)));
+    let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
+        label: Some("depth_fog"),
+        color_attachments: &[Some(RenderPassColorAttachment { view: post_process.destination, depth_slice: None, resolve_target: None, ops: Operations::default() })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, &bind_group, &[index.index()]);
+    pass.draw(0..3, 0..1);
+}
