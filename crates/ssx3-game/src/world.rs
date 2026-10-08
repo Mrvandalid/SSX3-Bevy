@@ -84,6 +84,8 @@ fn load(
     commands.insert_resource(crate::world_sound::WorldTriggers::new(&w, &args));
     // The depth fog asks the WorldPainter each tick (`crate::fog`).
     commands.insert_resource(crate::fog::Painters(w.painters.iter().cloned().collect()));
+    // The light glows sit on the halos (`crate::lens`).
+    commands.insert_resource(crate::lens::Halos(w.halos.iter().map(|(_, h)| *h).collect()));
     // The riders' lighting (`crate::rider_light`): the light sets, the
     // default set of the event raced (`0x22E170`; Snow Jam's when none) and
     // the world's lights.

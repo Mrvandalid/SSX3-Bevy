@@ -1,0 +1,336 @@
+//! The sun, its lens flares and the light glows (`docs/code/effects.md`,
+//! *The sun, glows and lens flares*; [`ssx3_fx::lens`]): each tick the
+//! camera's Sun query at the eye; each frame the sun, its nine flares and
+//! the glows on the world's halos laid out on the game's 512 × 512 frame,
+//! drawn additively (Cs × As + Cd) after the falling snow (the glows are
+//! layer 7's last, the sun layer 8) and before the light glow and the screen
+//! tint. The sun's and the near glows' alphas take the fraction of their
+//! test rectangles where the scene's depth lies no nearer than them, read in
+//! the shader from the port's depth buffer (`lensfx_visibility` reads the
+//! GS's after the frame); a far glow is drawn where it is no farther than
+//! the scene.
+
+use bevy::asset::{RenderAssetUsages, embedded_asset, load_embedded_asset};
+use bevy::camera::Projection;
+use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
+use bevy::mesh::VertexBufferLayout;
+use bevy::prelude::*;
+use bevy::render::render_asset::RenderAssets;
+use bevy::render::render_resource::binding_types::{sampler, texture_2d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer_sized};
+use bevy::render::render_resource::{
+    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent, BlendFactor, BlendOperation, BlendState, BufferInitDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites,
+    Extent3d, FragmentState, MultisampleState, PipelineCache, PrimitiveState, RenderPassDescriptor, RenderPipelineDescriptor, SamplerBindingType, ShaderStages, SpecializedRenderPipeline, SpecializedRenderPipelines,
+    TextureDimension, TextureFormat, TextureSampleType, TextureUsages, VertexAttribute, VertexFormat, VertexState, VertexStepMode,
+};
+use bevy::render::renderer::{RenderContext, ViewQuery};
+use bevy::render::texture::GpuImage;
+use bevy::render::view::{ExtractedView, Msaa, ViewDepthTexture, ViewTarget};
+use bevy::render::{Extract, ExtractSchedule, GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::shader::{Shader, ShaderDefVal};
+use ssx3_formats::world::halo::Halo;
+use ssx3_fx::lens::{self, Sprite, SunQuery};
+
+use crate::fog::{FogPass, Painters, camera_place};
+use crate::glow::GlowPass;
+use crate::snow::SnowPass;
+
+pub struct LensPlugin;
+
+impl Plugin for LensPlugin {
+    fn build(&self, app: &mut App) {
+        embedded_asset!(app, "lens.wgsl");
+        app.add_systems(Startup, setup).add_systems(FixedUpdate, query_sun).add_systems(PostUpdate, (depth_usages, lay_out.after(bevy::transform::TransformSystems::Propagate)));
+        let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
+        render_app
+            .init_resource::<ExtractedLens>()
+            .init_gpu_resource::<SpecializedRenderPipelines<LensPipeline>>()
+            .add_systems(ExtractSchedule, extract)
+            .add_systems(RenderStartup, init_pipeline)
+            .add_systems(Render, prepare_pipelines.in_set(RenderSystems::Prepare))
+            .add_systems(Core3d, lens_pass.in_set(Core3dSystems::PostProcess).after(FogPass).after(SnowPass).before(GlowPass));
+    }
+}
+
+/// The world's halos (kind-7 blocks), the points the glows sit on.
+#[derive(Resource, Default)]
+pub struct Halos(pub Vec<Halo>);
+
+/// The camera's Sun query (effects record 6's `+0x14`) and this frame's
+/// sprites.
+#[derive(Resource, Default)]
+struct Lens {
+    query: SunQuery,
+    sprites: Vec<LensSprite>,
+}
+
+/// A sprite to draw: the fx crate's, its corners on the frame, and how its
+/// alpha comes: read back over `test` at `point` (Bevy metres), or depth
+/// tested at `point`.
+#[derive(Clone, Copy)]
+struct LensSprite {
+    sprite: Sprite,
+    test: Option<lens::DepthTest>,
+    point: Vec3,
+}
+
+/// The textures `LensFX` draws with (`data/textures/effects.ssh`), in the
+/// shader's order.
+const TEXTURES: [&str; 5] = ["lens", "sun1", "sun2", "shal", "mhal"];
+
+#[derive(Resource)]
+struct LensArt([Handle<Image>; 5]);
+
+fn setup(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Assets<Image>>) {
+    if args.plain || args.anim.is_some() {
+        return;
+    }
+    commands.init_resource::<Lens>();
+    let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
+    let Ok(data) = std::fs::read(extracted.join("DATA/TEXTURES/EFFECTS.SSH")) else { return };
+    let decoded = ssx3_formats::ssh::decode_raw(&data).unwrap_or_default();
+    let mut handles = Vec::new();
+    for name in TEXTURES {
+        let Some(img) = decoded.iter().find(|i| i.short_name == name) else { return };
+        let image = Image::new(Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }, TextureDimension::D2, img.rgba.clone(), TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD);
+        handles.push(images.add(image));
+    }
+    if let Ok(handles) = handles.try_into() {
+        commands.insert_resource(LensArt(handles));
+    }
+}
+
+/// The camera's Sun query at its eye, on the location your rider's ground
+/// is in, as the fog's.
+fn query_sun(ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, With<Camera3d>>, lens: Option<ResMut<Lens>>, args: Res<crate::Args>) {
+    let (Some(painters), Some(mut lens)) = (painters, lens) else { return };
+    let Some((eye, location)) = camera_place(&ride, &cameras, &args) else { return };
+    lens.query.at(painters.0.get(&location), eye.0, eye.1);
+}
+
+/// A Bevy vector in game axes (x, y, z) = Bevy (x, −z, y).
+fn game(v: Vec3) -> Vec3 {
+    Vec3::new(v.x, -v.z, v.y)
+}
+
+/// `lensfx_view_update`: the sun and the glows of the halos on the screen
+/// (the first [`lens::GLOWS`]), on the camera's planes (the game's near
+/// plane, 30 cm, and its far one; 30,000 cm for the free camera).
+fn lay_out(cameras: Query<(&Camera, &GlobalTransform, &Projection), With<Camera3d>>, lens_state: Option<ResMut<Lens>>, halos: Option<Res<Halos>>) {
+    let Some(mut state) = lens_state else { return };
+    state.sprites.clear();
+    let Some((camera, transform, projection)) = cameras.iter().next() else { return };
+    let far = match projection {
+        Projection::Custom(c) => c.get::<crate::projection::Clipped>().map_or(30000.0, |p| p.far * 100.0),
+        _ => 30000.0,
+    };
+    let clip_from_world = camera.clip_from_view() * transform.to_matrix().inverse();
+    let view = lens::Camera {
+        eye: game(transform.translation()) * 100.0,
+        right: game(transform.right().into()),
+        up: game(transform.up().into()),
+        forward: game(transform.forward().into()),
+        near: 30.0,
+        far,
+        to_clip: |p: Vec3| clip_from_world * crate::world::to_bevy(p.to_array()).extend(1.0),
+    };
+    let mut sprites = Vec::new();
+    if let Some(sun) = lens::sun(&state.query.sun, state.query.sun.flare, &view) {
+        let point = crate::world::to_bevy(sun.point.to_array());
+        sprites.extend(sun.sprites.into_iter().map(|sprite| LensSprite { sprite, test: Some(sun.test), point }));
+    }
+    if let Some(halos) = halos {
+        for g in halos.0.iter().filter_map(|h| lens::glow(h, &view)).take(lens::GLOWS) {
+            let s = LensSprite { sprite: g.sprite, test: g.test, point: crate::world::to_bevy(g.point.to_array()) };
+            // `renderer_billboards` with a count of 2: the quad twice.
+            sprites.extend([s, s]);
+        }
+    }
+    state.sprites = sprites;
+}
+
+/// The pass reads the scene's depth.
+fn depth_usages(mut cameras: Query<&mut Camera3d>, lens: Option<Res<Lens>>) {
+    if lens.is_none() {
+        return;
+    }
+    for mut camera in &mut cameras {
+        if camera.depth_texture_usages.0 & TextureUsages::TEXTURE_BINDING.bits() == 0 {
+            camera.depth_texture_usages.0 |= TextureUsages::TEXTURE_BINDING.bits();
+        }
+    }
+}
+
+/// A sprite corner: its place (NDC), (u, v), R, G, B as the GS's bytes, the
+/// alpha's two factors, the texture, whether it is read back, the test and
+/// read rectangles (frame pixels) and its point (Bevy metres).
+type LensVertex = [f32; 22];
+
+#[derive(Resource, Default)]
+struct ExtractedLens {
+    vertices: Vec<LensVertex>,
+    textures: Option<[AssetId<Image>; 5]>,
+}
+
+fn extract(state: Extract<Option<Res<Lens>>>, art: Extract<Option<Res<LensArt>>>, mut out: ResMut<ExtractedLens>) {
+    out.vertices.clear();
+    out.textures = art.as_ref().map(|a| a.0.each_ref().map(|h| h.id()));
+    let Some(state) = state.as_ref() else { return };
+    for s in &state.sprites {
+        let sp = &s.sprite;
+        let texture = TEXTURES.iter().position(|&t| t == sp.texture).unwrap_or(0) as f32;
+        let [r, g, b] = sp.rgb.map(f32::from);
+        let (mode, test, read) = match s.test {
+            Some(t) => (1.0, t.test, t.read),
+            None => (0.0, [0.0; 4], [0.0; 4]),
+        };
+        let uv = [sp.uv[0], Vec2::new(sp.uv[1].x, sp.uv[0].y), Vec2::new(sp.uv[0].x, sp.uv[1].y), sp.uv[1]];
+        let v = |k: usize| {
+            // Frame pixels (y down) to NDC.
+            let c = sp.corners[k];
+            [
+                c.x / 256.0 - 1.0,
+                1.0 - c.y / 256.0,
+                uv[k].x,
+                uv[k].y,
+                r,
+                g,
+                b,
+                sp.alpha[0],
+                sp.alpha[1],
+                texture,
+                mode,
+                test[0],
+                test[1],
+                test[2],
+                test[3],
+                read[0],
+                read[1],
+                read[2],
+                read[3],
+                s.point.x,
+                s.point.y,
+                s.point.z,
+            ]
+        };
+        out.vertices.extend_from_slice(&[v(0), v(1), v(2), v(1), v(3), v(2)]);
+    }
+}
+
+fn bytes(floats: &[f32]) -> Vec<u8> {
+    floats.iter().flat_map(|f| f.to_le_bytes()).collect()
+}
+
+#[derive(Resource)]
+struct LensPipeline {
+    view_layout: BindGroupLayoutDescriptor,
+    texture_layout: BindGroupLayoutDescriptor,
+    texture_layout_msaa: BindGroupLayoutDescriptor,
+    shader: Handle<Shader>,
+}
+
+fn init_pipeline(mut commands: Commands, asset_server: Res<AssetServer>) {
+    let tex = || texture_2d(TextureSampleType::Float { filterable: true });
+    let textures = |depth| BindGroupLayoutEntries::sequential(ShaderStages::VERTEX_FRAGMENT, (tex(), tex(), tex(), tex(), tex(), sampler(SamplerBindingType::Filtering), depth));
+    commands.insert_resource(LensPipeline {
+        view_layout: BindGroupLayoutDescriptor::new("lens_view_layout", &BindGroupLayoutEntries::single(ShaderStages::VERTEX, uniform_buffer_sized(false, Some(std::num::NonZeroU64::new(64).unwrap())))),
+        texture_layout: BindGroupLayoutDescriptor::new("lens_texture_layout", &textures(texture_depth_2d())),
+        texture_layout_msaa: BindGroupLayoutDescriptor::new("lens_texture_layout_msaa", &textures(texture_depth_2d_multisampled())),
+        shader: load_embedded_asset!(asset_server.as_ref(), "lens.wgsl"),
+    });
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct LensKey {
+    format: TextureFormat,
+    /// The depth texture's samples (the pass draws into the resolved frame).
+    samples: u32,
+}
+
+impl SpecializedRenderPipeline for LensPipeline {
+    type Key = LensKey;
+
+    fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
+        // Cs × As + Cd (the shader gives Cs × As); the frame's alpha kept.
+        let add = BlendState {
+            color: BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
+            alpha: BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
+        };
+        let (texture_layout, shader_defs): (_, Vec<ShaderDefVal>) =
+            if key.samples > 1 { (self.texture_layout_msaa.clone(), vec!["MULTISAMPLED".into()]) } else { (self.texture_layout.clone(), Vec::new()) };
+        let attribute = |format, offset: usize, shader_location| VertexAttribute { format, offset: offset as u64 * 4, shader_location };
+        RenderPipelineDescriptor {
+            label: Some("lens_pipeline".into()),
+            layout: vec![self.view_layout.clone(), texture_layout],
+            vertex: VertexState {
+                shader: self.shader.clone(),
+                entry_point: Some("vertex".into()),
+                buffers: vec![VertexBufferLayout {
+                    array_stride: std::mem::size_of::<LensVertex>() as u64,
+                    step_mode: VertexStepMode::Vertex,
+                    attributes: vec![
+                        attribute(VertexFormat::Float32x2, 0, 0),
+                        attribute(VertexFormat::Float32x2, 2, 1),
+                        attribute(VertexFormat::Float32x3, 4, 2),
+                        attribute(VertexFormat::Float32x2, 7, 3),
+                        attribute(VertexFormat::Float32, 9, 4),
+                        attribute(VertexFormat::Float32, 10, 5),
+                        attribute(VertexFormat::Float32x4, 11, 6),
+                        attribute(VertexFormat::Float32x4, 15, 7),
+                        attribute(VertexFormat::Float32x3, 19, 8),
+                    ],
+                }],
+                shader_defs: shader_defs.clone(),
+            },
+            fragment: Some(FragmentState {
+                shader: self.shader.clone(),
+                entry_point: Some("fragment".into()),
+                shader_defs,
+                targets: vec![Some(ColorTargetState { format: key.format, blend: Some(add), write_mask: ColorWrites::ALL })],
+            }),
+            primitive: PrimitiveState { cull_mode: None, ..default() },
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            ..default()
+        }
+    }
+}
+
+#[derive(Component)]
+struct LensPipelineId(CachedRenderPipelineId);
+
+fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>, mut pipelines: ResMut<SpecializedRenderPipelines<LensPipeline>>, pipeline: Res<LensPipeline>, views: Query<(Entity, &ExtractedView, &Msaa), With<Camera3d>>) {
+    for (entity, view, msaa) in &views {
+        let id = pipelines.specialize(&pipeline_cache, &pipeline, LensKey { format: view.target_format, samples: msaa.samples() });
+        commands.entity(entity).insert(LensPipelineId(id));
+    }
+}
+
+/// What the pass reads of a view.
+type LensView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static LensPipelineId, &'static Msaa);
+
+fn lens_pass(view: ViewQuery<LensView>, state: Res<ExtractedLens>, lens_pipeline: Res<LensPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, mut ctx: RenderContext) {
+    if state.vertices.is_empty() {
+        return;
+    }
+    let (extracted, target, depth, id, msaa) = view.into_inner();
+    let Some(pipeline) = pipeline_cache.get_render_pipeline(id.0) else { return };
+    let Some(ids) = state.textures else { return };
+    let Some(t) = ids.iter().map(|&id| images.get(id)).collect::<Option<Vec<_>>>() else { return };
+    let clip_from_world = extracted.clip_from_world.unwrap_or_else(|| extracted.clip_from_view * extracted.world_from_view.to_matrix().inverse());
+    let device = ctx.render_device().clone();
+    let view_buffer = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("lens_view"), contents: &bytes(&clip_from_world.to_cols_array()), usage: BufferUsages::UNIFORM });
+    let vertices = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("lens_vertices"), contents: &bytes(state.vertices.as_flattened()), usage: BufferUsages::VERTEX });
+    let view_group = device.create_bind_group(Some("lens_view"), &pipeline_cache.get_bind_group_layout(&lens_pipeline.view_layout), &BindGroupEntries::single(view_buffer.as_entire_binding()));
+    let layout = if msaa.samples() > 1 { &lens_pipeline.texture_layout_msaa } else { &lens_pipeline.texture_layout };
+    let texture_group = device.create_bind_group(
+        Some("lens_texture"),
+        &pipeline_cache.get_bind_group_layout(layout),
+        &BindGroupEntries::sequential((&t[0].texture_view, &t[1].texture_view, &t[2].texture_view, &t[3].texture_view, &t[4].texture_view, &t[0].sampler, depth.view())),
+    );
+    let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor { label: Some("lens"), color_attachments: &[Some(target.get_unsampled_color_attachment())], ..default() });
+    pass.set_vertex_buffer(0, vertices.slice(..));
+    pass.set_bind_group(0, &view_group, &[]);
+    pass.set_bind_group(1, &texture_group, &[]);
+    pass.set_render_pipeline(pipeline);
+    pass.draw(0..state.vertices.len() as u32, 0..1);
+}

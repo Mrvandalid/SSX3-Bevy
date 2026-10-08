@@ -361,7 +361,7 @@ The UI's rectangles and quads (`0x38DC68`–`0x38E8E0`, from the UI framework) f
 | `0x22A260` | `world_object7_cull` | read | The type-7 object test: VU0 box test only. |
 | `0x22C068` | `world_draw_instance_list` | read | State set-up; each instance to `gfx_draw_instance` with flags 0xC00/0x400, \|0x20 when clipped. |
 | `0x22C6F8` | `world_draw_object7_list` | skim | Both type-7 lists to `GameModule+0x18`'s vtable `+0x14` (0, 2), then `0x2DBCC0`. |
-| `0x22C780` | `world_draw_object8_list` | skim | Type-8 lists to `GameModule+0x1C` (`0x2E2CC0`, `0x2E2D20`, `0x2E2DF8`). |
+| `0x22C780` | `world_draw_object8_list` | read | Both type-8 lists (unclipped, clipped) to `GameModule+0x1C`: `0x2E2CC0`, `0x2E2D20` each, `lensfx_objects_end`, with `+0x6494` set meanwhile ([effects.md](effects.md), *The sun, glows and lens flares*). |
 | `0x22C610` | `world_draw_patch_list` | read | LOD begin, each patch submitted, the manager's `+0x2C`, LOD end. |
 | `0x22C1A0` | `patch_lod_begin` | read | Camera position, the line through (2 near², 3) and (2 far², 1), the manager's `+0x8C`. |
 | `0x22C400` | `patch_lod_submit` | read | Per-edge vertex counts from the corners' squared distances (table `0x4A2390`); to the manager's `+0xAC`. |
@@ -537,7 +537,7 @@ The UI's rectangles and quads (`0x38DC68`–`0x38E8E0`, from the UI framework) f
 | `0x37B780`, `0x37B878` | — | skim | The video mode table: fill, pick. |
 | `0x37BCD8`–`0x37D278` (21) | — | skim | `gfx_init`'s helpers (`0x37BCD8`, `0x37C0B0`, `0x37C260`) and the texture methods: `+0x164` begin loading, `+0x174` load by name, `+0x184` (`unpack`), `+0x194` free, `+0x1A4` render target, `+0x1AC`, `+0x1DC`–`+0x1EC` the transition's screen capture, `+0x3C4`, `+0x3CC`. |
 | `0x37D340`–`0x37D478` (3) | — | skim | vtable `+0x1BC` (the shadow's), `+0x1C4`, `+0x1CC` (from `hud_setup`). |
-| `0x37D728`, `0x37D860` | — | skim | vtable `+0x2DC`, `+0x2E4`: points to the screen for the sun, the glows, the halos and the billboards. |
+| `0x37D728`, `0x37D860` | — | read | vtable `+0x2DC`: a point's clip codes (x and y against the viewport's edges `+0x6B70`–`+0x6B84`, z against `+0x6B78`, `+0x6B88`, w < 0 flips them; 0 on screen); `+0x2E4`: its frame pixel from the top left, truncated to whole pixels, and its Z held to 0–0xFFFFFF (through `0x37DA20`, the clip matrix `+0x58A0` with the point's w). For the sun, the glows, the halos and the billboards. |
 | `0x37FEC0` | — | skim | vtable `+0x30C` (script objects, the crowd); not read. |
 | `0x380E50`, `0x381230` | `gfx_snow_draw`, `gfx_snow_haze_draw` | read | vtable `+0x2AC`, `+0x2B4`: a snow box's flakes, kind 5, `MSCAL` 0 or 129 ([effects.md](effects.md), *Snowfall*). |
 | `0x381610`, `0x383560` | — | skim | vtable `+0x24C`: a grid mesh drawn (11 callers: the avalanche, the WorldPainter's debug view, …); its 5000-byte worker. |

@@ -5,6 +5,7 @@
 pub mod aip;
 pub mod camtrig;
 pub mod collision;
+pub mod halo;
 pub mod light;
 pub mod mesh;
 pub mod model;
@@ -48,6 +49,8 @@ pub struct World {
     pub radars: Vec<(u8, radar::Radar)>,
     /// `(location, light)`: the lights (kind 6).
     pub lights: Vec<(u8, light::Light)>,
+    /// `(location, halo)`: the light glows' points (kind 7).
+    pub halos: Vec<(u8, halo::Halo)>,
     /// Models and material texture ids by `(location, id)`.
     pub models: HashMap<model::ObjectId, model::Model>,
     pub materials: HashMap<model::ObjectId, i16>,
@@ -91,6 +94,7 @@ impl World {
                     ssb::kind::SCRIPTS if keep(b.track) => w.scripts.push((b.track, script::parse(b.data)?)),
                     ssb::kind::RADAR if keep(b.track) => w.radars.push((b.track, radar::parse(b.data)?)),
                     ssb::kind::LIGHTING if keep(b.track) => w.lights.push((b.track, light::parse(b.data)?)),
+                    ssb::kind::HALOS if keep(b.track) => w.halos.push((b.track, halo::parse(b.data)?)),
                     // Every location's: the camera and effects ask the one
                     // their rider is in.
                     ssb::kind::WORLD_PAINTER => w.painters.push((b.track, painter::parse(b.data)?)),

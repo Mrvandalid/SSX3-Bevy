@@ -372,7 +372,7 @@ Contact: `ssx3_ride::collide::from_world` places each instance's collision by it
 | `0x376000` | `renderer_pick_video_mode` | read | Switches to a mode from the table. |
 | `0x37B8D8` | `renderer_set_video_mode` | read | Frame and display sizes (renderer `+0x5A30`, `+0x5A34`, `+0x5A54`, `+0x5A58`), GS memory, then `sceGsResetGraph` (PAL, or 480p). |
 | `0x3FD500` | `sceGsResetGraph` | read | Sony's library: GS reset and `SetGsCrt`. |
-| `0x377CE0` | `renderer_billboards` | read | Sprites built on the EE, centred at 2048 − half the frame on each axis. |
+| `0x377CE0` | `renderer_billboards` | read | (angle, gfx, place, size (2), uv0, uv1, colour (A, R, G, B), count): the camera's right and up axes (the matrix stack's top's first two columns) turned by the angle, the place moved along each by its size (w set back to 1) and both put on the frame (`+0x2E4`, whole pixels); a strip c − d1 − d2, c + d1 − d2, c − d1 + d2, c + d1 + d2 with (u0, v0), (u1, v0), (u0, v1), (u1, v1) at the centre's Z, centred at 2048 − half the frame on each axis, sent `count` times; no view test. |
 | `0x2FEBC0` | `native_dynamic_particle` | read | Native 26: a DynamicParticleModifier on a model object. |
 | `0x3557D8` | `dynparticle_add` | read | The modifier, if the model object exists. |
 | `0x345758` | `dynparticlemod_new` | read | The record's velocity moved out, the dynamic emitter. |

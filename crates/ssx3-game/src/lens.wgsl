@@ -1,0 +1,138 @@
+// The sun, its lens flares and the light glows (`lens.rs`;
+// docs/code/effects.md, "The sun, glows and lens flares"): sprites laid out
+// on the CPU in the game's 512 x 512 frame. A sprite read back
+// (`lensfx_visibility`) takes its alpha x the fraction of its test
+// rectangle's frame pixels where the scene's depth is no nearer than its
+// point; one not read back (a far glow) is drawn where it is no farther
+// than the scene (ZTST GEQUAL). The texture MODULATEd by the vertex colour
+// (texel * colour >> 7), added Cs * As >> 7 + Cd (ALPHA_1 mode 7).
+
+struct View {
+    clip_from_world: mat4x4<f32>,
+}
+
+@group(0) @binding(0) var<uniform> view: View;
+@group(1) @binding(0) var lens_texture: texture_2d<f32>;
+@group(1) @binding(1) var sun1_texture: texture_2d<f32>;
+@group(1) @binding(2) var sun2_texture: texture_2d<f32>;
+@group(1) @binding(3) var shal_texture: texture_2d<f32>;
+@group(1) @binding(4) var mhal_texture: texture_2d<f32>;
+@group(1) @binding(5) var art_sampler: sampler;
+#ifdef MULTISAMPLED
+@group(1) @binding(6) var depth_texture: texture_depth_multisampled_2d;
+#else
+@group(1) @binding(6) var depth_texture: texture_depth_2d;
+#endif
+
+struct Vertex {
+    @location(0) ndc: vec2<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) rgb: vec3<f32>,
+    // The alpha's two factors, around the visibility.
+    @location(3) alpha: vec2<f32>,
+    @location(4) texture: f32,
+    // 1: read back; 0: depth-tested at its point.
+    @location(5) mode: f32,
+    // The test and read rectangles (x, y, w, h) in frame pixels.
+    @location(6) test: vec4<f32>,
+    @location(7) read: vec4<f32>,
+    @location(8) point: vec3<f32>,
+}
+
+struct Out {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) rgb: vec3<f32>,
+    @location(2) alpha: f32,
+    @location(3) texture: f32,
+    // The point's depth for the GEQUAL test; below 0 none.
+    @location(4) depth: f32,
+}
+
+// The 8-bit value the frame buffer would hold, back to linear (`gs.rs`).
+fn to_linear(c: vec3<f32>) -> vec3<f32> {
+    let lo = c / 12.92;
+    let hi = pow((c + 0.055) / 1.055, vec3<f32>(2.4));
+    return select(hi, lo, c <= vec3<f32>(0.04045));
+}
+
+// The scene's depth under a frame pixel: the port's texel at its centre.
+fn scene_depth(x: i32, y: i32) -> f32 {
+    let size = vec2<f32>(textureDimensions(depth_texture));
+    let texel = vec2<i32>((vec2<f32>(f32(x), f32(y)) + 0.5) / 512.0 * size);
+    return textureLoad(depth_texture, texel, 0);
+}
+
+// `lensfx_visibility`: the read rectangle's pixels inside the test one are
+// counted, those where the scene is no nearer than the point seen; all of
+// the test rectangle on the screen gives seen / total, else what lies beyond
+// half its area, held at 0.
+fn visibility(test: vec4<f32>, read: vec4<f32>, depth: f32) -> f32 {
+    let t = vec4<i32>(test);
+    let r = vec4<i32>(read);
+    var total = 0.0;
+    var seen = 0.0;
+    for (var y = r.y; y < r.y + r.w; y++) {
+        for (var x = r.x; x < r.x + r.z; x++) {
+            if (x >= t.x && x < t.x + t.z && y >= t.y && y < t.y + t.w) {
+                total += 1.0;
+                if (scene_depth(x, y) <= depth) {
+                    seen += 1.0;
+                }
+            }
+        }
+    }
+    let area = test.z * test.w;
+    if (total == area) {
+        return seen / total;
+    }
+    let half = area * 0.5;
+    return max((seen - half) / half, 0.0);
+}
+
+@vertex
+fn vertex(v: Vertex) -> Out {
+    var out: Out;
+    out.position = vec4<f32>(v.ndc, 0.0, 1.0);
+    out.uv = v.uv;
+    out.rgb = v.rgb;
+    out.texture = v.texture;
+    let clip = view.clip_from_world * vec4<f32>(v.point, 1.0);
+    let depth = clip.z / clip.w;
+    var a = v.alpha.x * v.alpha.y;
+    out.depth = depth;
+    if (v.mode > 0.5) {
+        a = v.alpha.x * visibility(v.test, v.read, depth) * v.alpha.y;
+        out.depth = -1.0;
+    }
+    // The renderer's byte: x 128 truncated, the low byte kept.
+    out.alpha = f32(u32(max(a * 128.0, 0.0)) & 255u);
+    return out;
+}
+
+fn texel(index: u32, uv: vec2<f32>) -> vec4<f32> {
+    var t: vec4<f32>;
+    switch index {
+        case 0u: { t = textureSampleLevel(lens_texture, art_sampler, uv, 0.0); }
+        case 1u: { t = textureSampleLevel(sun1_texture, art_sampler, uv, 0.0); }
+        case 2u: { t = textureSampleLevel(sun2_texture, art_sampler, uv, 0.0); }
+        case 3u: { t = textureSampleLevel(shal_texture, art_sampler, uv, 0.0); }
+        default: { t = textureSampleLevel(mhal_texture, art_sampler, uv, 0.0); }
+    }
+    return t;
+}
+
+@fragment
+fn fragment(in: Out) -> @location(0) vec4<f32> {
+    if (in.depth >= 0.0) {
+        let scene = textureLoad(depth_texture, vec2<i32>(in.position.xy), 0);
+        if (in.depth < scene) {
+            discard;
+        }
+    }
+    let t = round(texel(u32(in.texture), in.uv) * 255.0);
+    let rgb = min(floor(t.rgb * in.rgb / 128.0), vec3<f32>(255.0));
+    let a = min(floor(t.a * in.alpha / 128.0), 255.0);
+    let add = min(floor(rgb * a / 128.0), vec3<f32>(255.0));
+    return vec4<f32>(to_linear(add / 255.0), 0.0);
+}

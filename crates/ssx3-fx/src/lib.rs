@@ -12,6 +12,7 @@ pub mod fog;
 pub mod ghost;
 pub mod glow;
 pub mod instance_light;
+pub mod lens;
 pub mod lightning;
 pub mod ground;
 pub mod light;
