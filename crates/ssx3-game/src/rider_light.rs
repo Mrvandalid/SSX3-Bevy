@@ -110,24 +110,33 @@ fn light_riders(
 ) {
     let (Some(ride), Some(lighting)) = (ride, lighting) else { return };
     let Some(eye) = cameras.iter().next().map(|c| game(c.translation())) else { return };
-    let mut sets: Vec<Option<LightSet>> = vec![None; views.views.len()];
+    let mut sets: Vec<Option<(LightSet, bool)>> = vec![None; views.views.len()];
     for (rider, index, mats) in &riders {
         let (Some(view), Some(racer)) = (views.views.get(index.0), ride.race.racers.get(index.0)) else { continue };
         let Some(hips) = rider.flap_bones[2].and_then(|j| rider.joints.get(j)).and_then(|&e| globals.get(e).ok()).map(|g| game(g.translation())) else { continue };
         let lights: Vec<&Light> = views.picked[index.0].iter().filter_map(|&i| lighting.lights.get(i)).collect();
         let set = light::rider_set(view, eye, hips, &lights, racer.board.trick_boost > 0.0);
+        // `rider_draw`'s arguments to `model_draw`: the fourth (machine
+        // `+0xA0`, set by nothing in a race, or the trick level over 10) for
+        // every part but the board's flex.
+        let level_up = racer.tricks.level > 10;
         for h in &mats.0 {
             if let Some(mut m) = materials.get_mut(h) {
                 m.set_light(&set);
+                m.set_additive(level_up);
             }
         }
-        sets[index.0] = Some(set);
+        sets[index.0] = Some((set, racer.board.trick_boost > 0.0 || level_up));
     }
     for (board, mats) in &boards {
-        let Some(Some(set)) = sets.get(board.0) else { continue };
+        let Some(Some((set, added))) = sets.get(board.0) else { continue };
         for h in &mats.0 {
             if let Some(mut m) = materials.get_mut(h) {
                 m.set_light(set);
+                // The third (the trick boost's `+0xA4`, `fx_trick_glow_step`
+                // `0x2EAAF8`, or the level over 10) for the board's flex
+                // (part id 2).
+                m.set_additive(*added);
             }
         }
     }

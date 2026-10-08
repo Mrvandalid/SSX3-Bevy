@@ -13,7 +13,7 @@ use bevy::asset::{RenderAssetUsages, embedded_asset};
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
-use bevy::render::render_resource::{AsBindGroup, CompareFunction, Extent3d, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError, TextureDimension, TextureFormat};
+use bevy::render::render_resource::{AsBindGroup, BlendComponent, BlendFactor, BlendOperation, BlendState, CompareFunction, Extent3d, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError, TextureDimension, TextureFormat};
 use bevy::shader::ShaderRef;
 use ssx3_formats::irradiance::LightSet;
 use ssx3_formats::world::model::material_flag;
@@ -380,9 +380,12 @@ impl Material for ModelMaterial {
 /// (ALPHA_1 mode 5) where its alpha passes GREATER 92, sorted; any other is
 /// written as it is (mode 1) with no test. The set is the rider's of this frame
 /// (`crate::rider_light`). A blended part is drawn a second time with
-/// [`RiderMaterial::failing`] ([`fb_only_pipeline`]).
+/// [`RiderMaterial::failing`] ([`fb_only_pipeline`]). With `model_draw`'s
+/// third or fourth argument set ([`RiderMaterial::set_additive`]) a part is
+/// drawn sorted with ALPHA_1 mode 7, Cs × As + Cd: added by the texture's
+/// alpha.
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
-#[bind_group_data(FbOnlyKey)]
+#[bind_group_data(RiderKey)]
 pub struct RiderMaterial {
     #[uniform(0)]
     pub params: RiderParams,
@@ -392,13 +395,29 @@ pub struct RiderMaterial {
     pub blend: bool,
     /// Draws the pixels failing the alpha test, without depth writes.
     pub failing: bool,
+    /// Drawn additively (ALPHA_1 mode 7).
+    pub additive: bool,
+}
+
+/// What specialises a rider part's pipeline.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RiderKey {
+    failing: bool,
+    additive: bool,
+}
+
+impl From<&RiderMaterial> for RiderKey {
+    fn from(m: &RiderMaterial) -> Self {
+        RiderKey { failing: m.failing, additive: m.additive }
+    }
 }
 
 #[derive(ShaderType, Clone, Copy, Debug, Default)]
 pub struct RiderParams {
     /// ATST GREATER this; negative for no test.
     pub aref: f32,
-    /// 1: blended (ALPHA_1 mode 5).
+    /// 1: blended (ALPHA_1 mode 5); 2: added (mode 7); either passes the
+    /// texture's alpha / 128 to the blend.
     pub blend: u32,
     /// The light set's ten coefficients ([`LightSet`]).
     pub light: [Vec4; 10],
@@ -410,7 +429,19 @@ impl RiderMaterial {
         let slot = slot.to_ascii_lowercase();
         let blend = slot.starts_with("alph") || slot.starts_with("ea");
         let params = RiderParams { aref: if blend { 92.0 } else { -1.0 }, blend: u32::from(blend), light: [Vec4::ZERO; 10] };
-        RiderMaterial { params, texture, blend, failing: false }
+        RiderMaterial { params, texture, blend, failing: false, additive: false }
+    }
+
+    /// `model_draw`'s argument for the part (`0x310368`: the third for the
+    /// board's flex, part id 2, the fourth for the others): set, the part is
+    /// added (mode 7); clear, its own blend. True when it changed.
+    pub fn set_additive(&mut self, on: bool) -> bool {
+        if self.additive == on {
+            return false;
+        }
+        self.additive = on;
+        self.params.blend = if on { 2 } else { u32::from(self.blend) };
+        true
     }
 
     /// The second draw of a blended part: the pixels failing its alpha test,
@@ -441,7 +472,7 @@ impl Material for RiderMaterial {
     }
 
     fn alpha_mode(&self) -> AlphaMode {
-        if self.blend { AlphaMode::Blend } else { AlphaMode::Opaque }
+        if self.blend || self.additive { AlphaMode::Blend } else { AlphaMode::Opaque }
     }
 
     fn depth_bias(&self) -> f32 {
@@ -452,6 +483,15 @@ impl Material for RiderMaterial {
         gs_pipeline(descriptor);
         if key.bind_group_data.failing {
             fb_only_pipeline(descriptor);
+        }
+        if key.bind_group_data.additive
+            && let Some(target) = descriptor.fragment.as_mut().and_then(|f| f.targets.first_mut()).and_then(|t| t.as_mut())
+        {
+            // Mode 7: Cs × As + Cd; the frame's alpha kept.
+            target.blend = Some(BlendState {
+                color: BlendComponent { src_factor: BlendFactor::SrcAlpha, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
+                alpha: BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
+            });
         }
         Ok(())
     }
@@ -579,5 +619,20 @@ mod tests {
         assert_eq!(rider("bord"), None);
         assert_eq!(rider("alph"), Some((true, 92.0)));
         assert_eq!(rider("EA01"), Some((true, 92.0)));
+    }
+
+    #[test]
+    fn a_rider_part_added_and_back() {
+        // The board under a trick boost: added (mode 7, blend 2), sorted;
+        // back to its own state after, a blended part to mode 5.
+        let mut board = RiderMaterial::new(None, "bord");
+        assert!(board.set_additive(true) && !board.set_additive(true));
+        assert_eq!((board.params.blend, board.alpha_mode()), (2, AlphaMode::Blend));
+        assert!(board.set_additive(false));
+        assert_eq!((board.params.blend, board.alpha_mode()), (0, AlphaMode::Opaque));
+        let mut hair = RiderMaterial::new(None, "alph");
+        hair.set_additive(true);
+        hair.set_additive(false);
+        assert_eq!(hair.params.blend, 1);
     }
 }
