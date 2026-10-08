@@ -4793,6 +4793,7 @@ version = "0.1.0"
 dependencies = [
  "glam",
  "ssx3-formats",
+ "ssx3-script",
 ]
 
 [[package]]

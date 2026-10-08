@@ -9,3 +9,4 @@ publish.workspace = true
 [dependencies]
 glam.workspace = true
 ssx3-formats.workspace = true
+ssx3-script.workspace = true
