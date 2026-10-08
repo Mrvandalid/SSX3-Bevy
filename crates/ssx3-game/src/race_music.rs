@@ -1,0 +1,563 @@
+//! The race's music (`ssx3_audio::music`, EA's PATH engine `ssx3_audio::path`)
+//! played through a stream of our own: the game's platform layer
+//! (`pathxSND`, `0x2ADCF0`–`0x2AF5D0`) as a deck of segments played back to
+//! back for the main stream, and the loop bank's samples started one per
+//! beat for the loops. The segments are the WAVs `ssx3-extract audio`
+//! writes per map (`<map>.<entry + 1>.wav`, `docs/formats/ea-audio.md`),
+//! read as PATH queues them.
+//!
+//! Clocks: PATH's on the race's 60 Hz tick (its main pass every 5 ticks, the
+//! driver's every tick); the game's audio frame, which runs per drawn frame,
+//! at 50 a second (PAL's display), counted off the same ticks; the deck by
+//! the sound card. Without an audio output (`--screenshot`) the deck is
+//! moved by the tick instead, so the choices can be logged
+//! (`SSX3_SOUND_LOG`).
+
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use bevy::audio::{AddAudioSource, ChannelCount, Decodable, PlaybackSettings, SampleRate, Source};
+use bevy::prelude::*;
+use ssx3_audio::music::{Focus, Music, Output, Setup};
+use ssx3_audio::path::{Pass, Platform, Queue};
+use ssx3_formats::ea_audio::Bank;
+use ssx3_formats::path_map;
+use ssx3_formats::world::painter::setting;
+use ssx3_ride::camera::Mode;
+
+use crate::Args;
+use crate::audio::{self, Audio, LEVEL, Mixer, OUT_RATE, Pcm, Voice};
+use crate::ride::Ride;
+
+/// A segment on the main stream: its samples (none when silent or not
+/// converted: then just its length) and whether its start is held.
+struct Segment {
+    pcm: Option<Arc<Pcm>>,
+    frames: usize,
+    rate: u32,
+    held: bool,
+}
+
+/// A loop-bank sample playing.
+struct Shot {
+    pcm: Arc<Pcm>,
+    pos: f64,
+    gain: f32,
+}
+
+/// The music's output: the main stream's queue and the loops' samples,
+/// shared with the mixer thread.
+#[derive(Default)]
+pub struct Deck {
+    main: VecDeque<Segment>,
+    /// Frames into the front segment (its own rate).
+    pos: f64,
+    paused: bool,
+    /// The main voice's gain, and its fade per output frame.
+    gain: f32,
+    fade: f32,
+    shots: Vec<Shot>,
+}
+
+impl Deck {
+    /// Renders stereo frames at [`OUT_RATE`] (`out` interleaved), moving
+    /// the queue on.
+    fn render(&mut self, out: &mut [f32]) {
+        for frame in out.chunks_exact_mut(2) {
+            let (mut l, mut r) = (0.0, 0.0);
+            if !self.paused {
+                if let Some(seg) = self.main.front().filter(|s| !s.held) {
+                    let i = self.pos as usize;
+                    let f = (self.pos - i as f64) as f32;
+                    if let Some(p) = &seg.pcm {
+                        let next = |c| if i + 1 < p.frames() { p.at(i + 1, c) } else { self.main.get(1).and_then(|s| s.pcm.as_ref()).map_or(0.0, |q| q.at(0, c)) };
+                        l = (p.at(i, 0) * (1.0 - f) + next(0) * f) * self.gain;
+                        r = (p.at(i, 1) * (1.0 - f) + next(1) * f) * self.gain;
+                    }
+                    self.pos += f64::from(seg.rate) / f64::from(OUT_RATE);
+                    while let Some(seg) = self.main.front() {
+                        if self.pos < seg.frames as f64 || seg.held {
+                            break;
+                        }
+                        self.pos -= seg.frames as f64;
+                        self.main.pop_front();
+                        if self.main.front().is_some_and(|s| s.held) {
+                            self.pos = 0.0;
+                        }
+                    }
+                    if self.fade != 0.0 {
+                        self.gain = (self.gain + self.fade).max(0.0);
+                    }
+                }
+                for s in &mut self.shots {
+                    let i = s.pos as usize;
+                    l += s.pcm.at(i, 0) * s.gain;
+                    r += s.pcm.at(i, 1) * s.gain;
+                    s.pos += f64::from(s.pcm.rate) / f64::from(OUT_RATE);
+                }
+                self.shots.retain(|s| (s.pos as usize) < s.pcm.frames());
+            }
+            frame[0] = l;
+            frame[1] = r;
+        }
+    }
+
+    /// The time left (ms) of everything on the main stream.
+    fn time_queued(&self) -> f32 {
+        self.main.iter().enumerate().map(|(k, s)| (s.frames as f64 - if k == 0 { self.pos } else { 0.0 }) as f32 / s.rate as f32 * 1000.0).sum()
+    }
+
+    /// The playing segment's elapsed time and time left (ms).
+    fn position(&self) -> (f32, f32) {
+        match self.main.front().filter(|s| !s.held) {
+            Some(s) => (self.pos as f32 / s.rate as f32 * 1000.0, (s.frames as f64 - self.pos) as f32 / s.rate as f32 * 1000.0),
+            None => (0.0, 0.0),
+        }
+    }
+}
+
+/// The deck as a sound source (one for the app's life).
+#[derive(Asset, TypePath)]
+pub struct MusicSource(Arc<Mutex<Deck>>);
+
+impl Decodable for MusicSource {
+    type Decoder = MusicDecoder;
+    fn decoder(&self) -> MusicDecoder {
+        MusicDecoder { deck: self.0.clone(), buf: vec![0.0; 1024], at: 1024 }
+    }
+}
+
+/// Pulls 512 frames at a time from the deck.
+pub struct MusicDecoder {
+    deck: Arc<Mutex<Deck>>,
+    buf: Vec<f32>,
+    at: usize,
+}
+
+impl Iterator for MusicDecoder {
+    type Item = f32;
+    fn next(&mut self) -> Option<f32> {
+        if self.at >= self.buf.len() {
+            if let Ok(mut d) = self.deck.lock() {
+                d.render(&mut self.buf);
+            }
+            self.at = 0;
+        }
+        self.at += 1;
+        Some(self.buf[self.at - 1])
+    }
+}
+
+impl Source for MusicDecoder {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+    fn channels(&self) -> ChannelCount {
+        ChannelCount::new(2).unwrap()
+    }
+    fn sample_rate(&self) -> SampleRate {
+        SampleRate::new(OUT_RATE).unwrap()
+    }
+    fn total_duration(&self) -> Option<std::time::Duration> {
+        None
+    }
+}
+
+/// Where a song's files are: its map's folder and name, and its loop bank's
+/// samples by slot.
+#[derive(Default)]
+struct SongFiles {
+    dir: PathBuf,
+    map: String,
+    loops: Vec<Option<Arc<Pcm>>>,
+    cache: HashMap<usize, Arc<Pcm>>,
+}
+
+/// The music's half of the sound object, as a resource.
+#[derive(Resource)]
+pub struct RaceMusic {
+    music: Option<Music>,
+    /// The songs (`MUSIC.INF`), which the platform reads as a song starts.
+    songs: Vec<ssx3_audio::music::SongConfig>,
+    deck: Arc<Mutex<Deck>>,
+    files: SongFiles,
+    /// Each song's folder (MUSIC.BIG or MUSIC2.BIG's) and name, by index.
+    folders: HashMap<usize, (PathBuf, String)>,
+    /// The PATH volume each slot was given (the platform's).
+    volumes: [u8; 2],
+    /// The last loop sample's end (ms on PATH's clock).
+    shot_end: u32,
+    /// Converted audio found: without it nothing is read.
+    audible: bool,
+    /// Ticks since the race began (PATH's clock), the audio frames due.
+    ticks: u64,
+    frames: f32,
+    entered: bool,
+    clock: Option<f32>,
+    rand: ssx3_script::rand::Rand,
+    /// Your rider's crash and reset last tick, and whether it finished.
+    crashed: bool,
+    resetting: bool,
+    finished: bool,
+    wind: Option<Voice>,
+}
+
+/// The platform PATH and the music play through, for one call.
+struct Io<'a> {
+    deck: &'a mut Deck,
+    files: &'a mut SongFiles,
+    volumes: &'a mut [u8; 2],
+    shot_end: &'a mut u32,
+    now: u32,
+    master: f32,
+    folders: &'a HashMap<usize, (PathBuf, String)>,
+    songs: &'a [ssx3_audio::music::SongConfig],
+    audible: bool,
+}
+
+/// A converted WAV, if there.
+fn wav(path: &Path) -> Option<Arc<Pcm>> {
+    Pcm::from_wav(&std::fs::read(path).ok()?, None).map(Arc::new)
+}
+
+impl Platform for Io<'_> {
+    fn time_queued(&self, slot: usize) -> i32 {
+        match slot {
+            0 => self.deck.time_queued() as i32,
+            _ => self.shot_end.saturating_sub(self.now) as i32,
+        }
+    }
+    fn position(&self, slot: usize) -> (f32, f32) {
+        if slot == 0 { self.deck.position() } else { (0.0, 0.0) }
+    }
+    fn queue(&mut self, slot: usize, q: Queue) -> i32 {
+        if audio::log_on() {
+            info!("music: slot {slot} entry {} ({} ms){}", q.sample, q.ms, if q.immediate { ", held" } else { "" });
+        }
+        if slot == 0 {
+            let pcm = if self.audible {
+                match self.files.cache.get(&q.sample) {
+                    Some(p) => Some(p.clone()),
+                    None => {
+                        let p = wav(&self.files.dir.join(format!("{}.{}.wav", self.files.map, q.sample + 1)));
+                        if let Some(p) = &p {
+                            self.files.cache.insert(q.sample, p.clone());
+                        }
+                        p
+                    }
+                }
+            } else {
+                None
+            };
+            let (frames, rate) = pcm.as_ref().map_or((q.ms as usize * 32, 32_000), |p| (p.frames(), p.rate));
+            self.deck.main.push_back(Segment { pcm, frames, rate, held: q.immediate });
+            if let Some(v) = q.volume {
+                self.set_volume(0, v);
+            }
+            return 0;
+        }
+        // A bank stream plays its sample at once at the queued volume
+        // (`pathx_queue`: the bank's sample offset + beat − 1).
+        let sample = (q.offset & 0xFFFF) as i32 + q.beat.max(0) - 1;
+        let Some(pcm) = usize::try_from(sample).ok().and_then(|s| self.files.loops.get(s).cloned().flatten()) else { return 0 };
+        let gain = f32::from(q.volume.unwrap_or(self.volumes[1])) / 127.0 * self.master;
+        *self.shot_end = self.now + (pcm.frames() as u64 * 1000 / u64::from(pcm.rate.max(1))) as u32;
+        self.deck.shots.push(Shot { pcm, pos: 0.0, gain });
+        0
+    }
+    fn play(&mut self, slot: usize) {
+        if slot == 0
+            && let Some(s) = self.deck.main.front_mut()
+        {
+            s.held = false;
+        }
+    }
+    fn flush(&mut self, slot: usize) {
+        if slot == 0 {
+            self.deck.main.clear();
+            self.deck.pos = 0.0;
+        }
+    }
+    fn set_volume(&mut self, slot: usize, v: u8) {
+        // `pathx_set_volume` does nothing unless an ambient song plays
+        // (`+0x6280`): for the playlist's songs only remembered.
+        if let Some(s) = self.volumes.get_mut(slot) {
+            *s = v;
+        }
+    }
+    fn volume(&self, slot: usize) -> u8 {
+        self.volumes.get(slot).copied().unwrap_or(127)
+    }
+    fn pause(&mut self, slot: usize, on: bool) {
+        if slot == 0 {
+            self.deck.paused = on;
+        }
+    }
+}
+
+impl Output for Io<'_> {
+    fn start_song(&mut self, song: usize) {
+        self.deck.main.clear();
+        self.deck.pos = 0.0;
+        self.deck.fade = 0.0;
+        self.deck.shots.clear();
+        *self.volumes = [127, 127];
+        let Some((dir, map)) = self.folders.get(&song) else { return };
+        let cfg = &self.songs[song];
+        let loops = if self.audible { cfg.loop_data.as_ref().map(|l| load_loops(dir, l)).unwrap_or_default() } else { Vec::new() };
+        *self.files = SongFiles { dir: dir.clone(), map: map.clone(), loops, cache: HashMap::new() };
+    }
+    fn stop_song(&mut self) {
+        self.deck.main.clear();
+        self.deck.pos = 0.0;
+    }
+    fn set_main_volume(&mut self, v: u8) {
+        if self.deck.fade == 0.0 {
+            self.deck.gain = f32::from(v) / 127.0 * self.master;
+        }
+    }
+    fn fade_main(&mut self, secs: f32) {
+        self.deck.fade = -self.deck.gain / (secs.max(0.001) * OUT_RATE as f32);
+    }
+    fn set_paused(&mut self, on: bool) {
+        self.deck.paused = on;
+    }
+}
+
+/// A loop bank's samples by slot (`<name>.bnk` and its WAVs).
+fn load_loops(dir: &Path, name: &str) -> Vec<Option<Arc<Pcm>>> {
+    let bnk = find(dir, &format!("{name}.bnk"));
+    let Some(bank) = bnk.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|d| Bank::parse(&d).ok()) else { return Vec::new() };
+    let base = bnk.expect("found").to_string_lossy().into_owned();
+    (0..bank.slots.len()).map(|s| wav(Path::new(&format!("{base}.{}.wav", bank.subsong(s)?)))).collect()
+}
+
+/// A file in `dir` by name, whatever its case.
+fn find(dir: &Path, name: &str) -> Option<PathBuf> {
+    std::fs::read_dir(dir).ok()?.flatten().find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(name)).map(|e| e.path())
+}
+
+pub struct RaceMusicPlugin;
+
+impl Plugin for RaceMusicPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_audio_source::<MusicSource>().add_systems(Startup, load).add_systems(FixedUpdate, tick.after(crate::ride_sound::tick));
+    }
+}
+
+/// Reads `MUSIC.INF`, `PLAYLIST.INF` and every song's map, and starts the
+/// deck's stream.
+fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<MusicSource>>) {
+    let extracted = audio::extracted(&args).to_path_buf();
+    let music_inf = audio::config(&args, "MUSIC.INF");
+    let playlist_inf = audio::config(&args, "PLAYLIST.INF");
+    let dirs = ["DATA/AUDIO/MUSIC.BIG/data/audio", "DATA/AUDIO/MUSIC2.BIG/data/audio"].map(|d| extracted.join(d));
+    let songs = ssx3_audio::music::load_songs(&music_inf);
+    let mut maps = HashMap::new();
+    let mut folders = HashMap::new();
+    for (i, s) in songs.iter().enumerate() {
+        let Some(path) = dirs.iter().find_map(|d| find(d, &s.path_data)) else { continue };
+        let Some(map) = std::fs::read(&path).ok().and_then(|d| path_map::parse(&d).ok()) else { continue };
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        folders.insert(i, (path.parent().map(Path::to_path_buf).unwrap_or_default(), name));
+        maps.insert(i, map);
+    }
+    let audible = args.screenshot.is_none() && folders.values().any(|(d, m)| d.join(format!("{m}.1.wav")).is_file());
+    let music = (!songs.is_empty()).then(|| Music::new(&music_inf, &playlist_inf, maps, Setup::default()));
+    let songs = music.as_ref().map(|m| m.songs.clone()).unwrap_or_default();
+    info!("music: {} songs, {} maps{}", songs.len(), folders.len(), if audible { "" } else { " (silent: no converted music or no output)" });
+    let deck = Arc::new(Mutex::new(Deck::default()));
+    if audible {
+        let handle = sources.add(MusicSource(deck.clone()));
+        commands.spawn((AudioPlayer(handle), PlaybackSettings::ONCE));
+    }
+    // The sound object's generator is `rand_clock`, seeded from the
+    // console's clock at boot: never the same twice.
+    let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u32);
+    commands.insert_resource(RaceMusic {
+        music,
+        songs,
+        deck,
+        files: SongFiles::default(),
+        folders,
+        volumes: [127, 127],
+        shot_end: 0,
+        audible,
+        ticks: 0,
+        frames: 0.0,
+        entered: false,
+        clock: None,
+        rand: ssx3_script::rand::Rand::seeded(seed),
+        crashed: false,
+        resetting: false,
+        finished: false,
+        wind: None,
+    });
+}
+
+/// The PAL display's rate, at which the game's audio frame runs when the
+/// game keeps up.
+const AUDIO_FRAMES_PER_SECOND: f32 = 50.0;
+
+/// Each race tick, after the sounds: the race's music events, the music
+/// zones, PATH's service, and the audio frames due.
+fn tick(ride: Option<Res<Ride>>, rm: Option<ResMut<RaceMusic>>, mut mixer: ResMut<Mixer>, mut audio: Audio) {
+    let (Some(ride), Some(mut rm)) = (ride, rm) else { return };
+    let rm = &mut *rm;
+    let Some(music) = rm.music.as_mut() else { return };
+    let Some(you) = ride.race.racers.first() else { return };
+    let deck = rm.deck.clone();
+    let mut deck = deck.lock().expect("deck");
+    // PATH's clock from the 60 Hz timer (count × 1000 / 60), which has run
+    // since boot: never 0, which means "none" to a held start.
+    let now = (rm.ticks * 1000 / 60) as u32 + 1000;
+    let master = LEVEL * f32::from(mixer.0.master()) / 127.0;
+    let mut io = Io { deck: &mut deck, files: &mut rm.files, volumes: &mut rm.volumes, shot_end: &mut rm.shot_end, now, master, folders: &rm.folders, songs: &rm.songs, audible: rm.audible };
+    let mut draw = || rm.rand.draw();
+    // The race's enter (`audio_race_enter`): a song picked and started (a
+    // new race, a new enter).
+    if ride.is_added() {
+        rm.entered = false;
+        rm.finished = false;
+    }
+    if !rm.entered {
+        rm.entered = true;
+        music.race_enter(&mut draw, &mut io);
+    }
+    // The countdown's counts 3, 2, 1 and Go, as `ride_sound` hears them.
+    let clock = ride.race.clock;
+    let count = match rm.clock {
+        None => (clock < 0.0).then_some(3),
+        Some(prev) if clock < prev => (clock < 0.0).then_some(3),
+        Some(prev) => [2.0f32, 1.0].into_iter().find(|&n| prev < -n && clock >= -n).map(|n| n as i32),
+    };
+    rm.clock = Some(clock);
+    if let Some(c) = count {
+        music.countdown(c, &mut draw, &mut io);
+    }
+    if ride.last.started {
+        music.go(&mut io);
+    }
+    // Your finish (`audio_rider_finish`), a crash begun
+    // (`crowd_crash_reaction`) and a reset to the course (`0x299F48`).
+    if ride.last.finished.contains(&0) && !rm.finished {
+        rm.finished = true;
+        music.rider_finish(false);
+    }
+    let crashed = you.board.crash.is_some();
+    let resetting = you.board.reset.is_some();
+    if (crashed && !rm.crashed) || (resetting && !rm.resetting) {
+        music.intensity_restart();
+    }
+    (rm.crashed, rm.resetting) = (crashed, resetting);
+    // The music and mix zones under you (`music_zone_rider_tick`, the
+    // rider's phase 10): the WorldPainter's records at your (x, y), −1s
+    // off the map.
+    if let Some(p) = ride.painters.get(&you.board.location) {
+        let (x, y) = (you.board.pos.x, you.board.pos.y);
+        let rec = p.layer(setting::MUSIC).and_then(|l| l.record(x, y));
+        let (a, b) = rec.and_then(|r| Some((r.int(1)?, r.int(2)?))).unwrap_or((-1, -1));
+        music.zone(a, b, &mut io);
+        let mix = p.layer(setting::MIX).and_then(|l| l.record(x, y)).and_then(|r| r.int(1)).unwrap_or(0);
+        mixer.0.apply(mix);
+    }
+    // PATH's passes.
+    rm.ticks += 1;
+    let now = (rm.ticks * 1000 / 60) as u32 + 1000;
+    io.now = now;
+    if rm.ticks % 5 == 0 {
+        music.service(now, Pass::Main, &mut io);
+    }
+    music.service(now, Pass::Driver, &mut io);
+    // The audio frames due.
+    let focus = focus(you);
+    rm.frames += AUDIO_FRAMES_PER_SECOND / 60.0;
+    while rm.frames >= 1.0 {
+        rm.frames -= 1.0;
+        music.frame(&focus, &mut mixer.0, &mut io);
+    }
+    if !rm.audible {
+        let mut scratch = vec![0.0; (OUT_RATE / 60 * 2) as usize];
+        io.deck.render(&mut scratch);
+    }
+    // The wind of big air (`sound_wind_start`: MAIN 32, its own scalar).
+    let wind_gain = music.wind * LEVEL * f32::from(mixer.0.master()) / 127.0;
+    match (&rm.wind, music.wind_on) {
+        (None, true) => rm.wind = audio.play(audio::bank::MAIN, 32, wind_gain, 0.0, 1.0),
+        (Some(v), true) => v.set(wind_gain, 0.0),
+        (Some(v), false) => {
+            v.stop();
+            rm.wind = None;
+        }
+        (None, false) => {}
+    }
+    if audio::log_on() {
+        for l in music.log.drain(..) {
+            info!("music: {l}");
+        }
+        if rm.ticks % 300 == 0 {
+            info!("music: tick {} intensity {:?} node {} queued {:.0} ms", rm.ticks, music.intensity(), music.node(), io.deck.time_queued());
+        }
+    } else {
+        music.log.clear();
+    }
+}
+
+/// Your rider as the big-air code reads it: the landing predictor's status
+/// and times; its highest point's time (`+0x9C`, which `ssx3-ride` keeps to
+/// itself) as now + the rise left at the rising gravity.
+fn focus(r: &ssx3_ride::race::Racer) -> Focus {
+    let b = &r.board;
+    let p = &b.predictor;
+    let rise = ssx3_ride::board::Tuning::default().gravity_rise;
+    Focus { air: b.physics_mode() == Mode::Air, predictor: p.status, landing: p.time, now: p.now, apex: p.now + b.vel.z.max(0.0) / rise }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stereo 32 kHz segment of `n` frames, each sample 1000.
+    fn seg(n: usize, held: bool) -> Segment {
+        let mut b = b"RIFF".to_vec();
+        let data: Vec<u8> = (0..n * 2).flat_map(|_| 1000i16.to_le_bytes()).collect();
+        b.extend(((36 + data.len()) as u32).to_le_bytes());
+        b.extend(b"WAVEfmt ");
+        b.extend(16u32.to_le_bytes());
+        b.extend([1, 0, 2, 0]);
+        b.extend(32_000u32.to_le_bytes());
+        b.extend((32_000u32 * 4).to_le_bytes());
+        b.extend([4, 0, 16, 0]);
+        b.extend(b"data");
+        b.extend((data.len() as u32).to_le_bytes());
+        b.extend(data);
+        let pcm = Arc::new(Pcm::from_wav(&b, None).unwrap());
+        Segment { frames: pcm.frames(), rate: pcm.rate, pcm: Some(pcm), held }
+    }
+
+    /// Segments play back to back; a held one waits for its start; the
+    /// time queued counts down with what's rendered; no gap at the joins.
+    #[test]
+    fn the_deck_plays_back_to_back() {
+        let mut d = Deck { gain: 1.0, ..Deck::default() };
+        d.main.push_back(seg(3200, true));
+        d.main.push_back(seg(3200, false));
+        assert!((d.time_queued() - 200.0).abs() < 0.01);
+        let mut out = vec![0.0; 2 * 441];
+        d.render(&mut out);
+        assert!((d.time_queued() - 200.0).abs() < 0.01, "held: nothing moves");
+        assert!(out.iter().all(|&s| s == 0.0));
+        d.main[0].held = false;
+        d.render(&mut out);
+        assert!((d.time_queued() - 190.0).abs() < 0.1, "{}", d.time_queued());
+        // 150 ms more: into the second segment, sounding throughout.
+        let mut out = vec![0.0; 2 * 441 * 15];
+        d.render(&mut out);
+        assert_eq!(d.main.len(), 1);
+        assert!((d.time_queued() - 40.0).abs() < 0.1, "{}", d.time_queued());
+        assert!(out.iter().all(|&s| (s - 1000.0 / 32768.0).abs() < 1e-4));
+        let (el, left) = d.position();
+        assert!((el - 60.0).abs() < 0.1 && (left - 40.0).abs() < 0.1, "{el} {left}");
+    }
+}

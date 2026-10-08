@@ -8,7 +8,7 @@
 - A key may repeat: a song's `CATEGORY` lines each set one of its five category flags; `PLAYLIST.INF`'s `SONG` lines each add a song.
 - A line without `=` is a switch (`MUSIC.INF`'s `Whole`, `Quarter`, `Eighth`, `Sixteenth`; none is used on the disc).
 
-**`MUSIC.INF`**: `[GLOBAL]` (`BASEPATH`), then one section per song, the song's index being its place among them (46 on the disc: the 35 playlist songs, `charsel`, `chartune`, the three peaks' hub songs, their three ambient songs, `pktrans`, `mapsel`). The keys are listed in the file's own header comment and in [sound.md](../code/sound.md), *Music* (`cSongConfiguration`).
+**`MUSIC.INF`**: `[GLOBAL]` (`BASEPATH`), then one section per song, the song's index being its place among them (45 on the disc: the 35 playlist songs, `charsel`, `chartune`, the three peaks' hub songs, their three ambient songs, `pktrans`, `mapsel`). The keys are listed in the file's own header comment and in [sound.md](../code/sound.md), *Music* (`cSongConfiguration`).
 
 **`PLAYLIST.INF`**: `[SSX Mix]`, 35 `SONG` lines. Each adds the first song whose section name *contains* it (`playlist_add` `0x2B3C10` compares with `strstr`, `0x41A970`, case-sensitive).
 

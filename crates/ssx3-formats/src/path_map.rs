@@ -286,7 +286,7 @@ mod tests {
         assert_eq!((m.nodes[1].kind(), m.nodes[1].bars(), m.nodes[1].beats()), (1, 1, 4));
         assert_eq!(m.events[0].actions[0].kind(), 2);
         assert_eq!(m.events[0].actions[0].arg(), 3100);
-        assert_eq!((m.tracks.clone(), m.samples.clone()), (vec![0..1], vec![Sample { offset: 0, ms: 1777 }]));
+        assert_eq!((m.tracks.len(), m.tracks[0].clone(), m.samples.clone()), (1, 0..1, vec![Sample { offset: 0, ms: 1777 }]));
     }
 
     /// Every map in the extracted dump parses and ends at its last table

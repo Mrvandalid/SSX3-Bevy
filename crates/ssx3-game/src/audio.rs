@@ -44,28 +44,28 @@ const WORLD_BANKS: [(u8, &str); 7] = [
 ];
 
 /// Voices are mixed at this rate (stereo); rodio converts to the device's.
-const OUT_RATE: u32 = 44_100;
+pub(crate) const OUT_RATE: u32 = 44_100;
 
 /// A sound's samples (−1..1, interleaved) and its loop, in frames.
 pub struct Pcm {
     data: Vec<f32>,
     channels: usize,
-    rate: u32,
+    pub(crate) rate: u32,
     looping: Option<(usize, usize)>,
 }
 
 impl Pcm {
-    fn frames(&self) -> usize {
+    pub(crate) fn frames(&self) -> usize {
         self.data.len() / self.channels
     }
 
     /// Channel `c` of frame `i` (the last channel for a mono sound's right).
-    fn at(&self, i: usize, c: usize) -> f32 {
+    pub(crate) fn at(&self, i: usize, c: usize) -> f32 {
         self.data.get(i * self.channels + c.min(self.channels - 1)).copied().unwrap_or(0.0)
     }
 
     /// A 16-bit PCM WAV, as vgmstream writes it.
-    fn from_wav(bytes: &[u8], looping: Option<(u32, u32)>) -> Option<Self> {
+    pub(crate) fn from_wav(bytes: &[u8], looping: Option<(u32, u32)>) -> Option<Self> {
         if bytes.get(..4)? != b"RIFF" || bytes.get(8..12)? != b"WAVE" {
             return None;
         }
@@ -395,6 +395,9 @@ impl Audio<'_, '_> {
     /// Starts a bank's sound at a volume (0–1), pan and pitch; none if the
     /// slot holds nothing or the banks aren't loaded.
     pub fn play(&mut self, bank: u8, slot: usize, volume: f32, pan: f32, pitch: f32) -> Option<Voice> {
+        if log_on() {
+            info!("sound: bank {bank} slot {slot} at {volume:.3}");
+        }
         let pcm = self.sounds.get(bank, slot)?;
         let voice = Voice(Arc::new(VoiceCtrl::default()));
         voice.set(volume, pan);
@@ -411,6 +414,13 @@ impl Plugin for SoundPlugin {
     fn build(&self, app: &mut App) {
         app.add_audio_source::<VoiceSource>().init_resource::<Sounds>().init_resource::<Mixer>().add_systems(Startup, load_sounds);
     }
+}
+
+/// With `SSX3_SOUND_LOG` set, every sound started (bank, slot, volume) and
+/// the music's choices are logged.
+pub fn log_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("SSX3_SOUND_LOG").is_some())
 }
 
 /// The extracted dump's root, from the world's path.

@@ -1,0 +1,1175 @@
+//! The game's music in a race (`docs/code/sound.md`, *Music*): the songs of
+//! `MUSIC.INF`, the playlist, which song a race plays and the cues it gets
+//! (the race's start, Go, the finish, the WorldPainter's music zones), the
+//! intensity that steers its branches, and the big-air dip into the loops.
+//! The song itself plays through [`crate::path`].
+//!
+//! The functions run where the game runs theirs: [`Music::frame`] once per
+//! audio frame (`audio_tick` `0x285920`, per drawn frame), [`Music::zone`]
+//! from the focused rider's tick (phase 10), [`Music::service`] on PATH's
+//! clock.
+
+use std::collections::HashMap;
+
+use ssx3_formats::inf::{self, Section};
+use ssx3_formats::path_map::Map;
+
+use crate::mix::{Mix, cat};
+use crate::path::{self, Engine, Pass};
+
+/// A song (`cSongConfiguration`, `music_load_config` `0x2B25E8`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SongConfig {
+    /// Its section's name (at most 10 characters in the game's table).
+    pub name: String,
+    /// PATHDATA, MUSDATA, LOOPDATA (the map, its data, the loop bank).
+    pub path_data: String,
+    pub mus_data: String,
+    pub loop_data: Option<String>,
+    /// Pathlevel (%; 100 by default): the main stream's level.
+    pub path_level: i32,
+    /// DUCKTOLOOPS (1 by default): big air dips the song into the loops.
+    pub duck_to_loops: bool,
+    /// SEDVALUE (−1 by default): the DJ's name for it.
+    pub sed_value: i32,
+    /// LOWPASS (0–65535) on the stream.
+    pub lowpass: i32,
+    /// ADDTOFE: one of the playlist's.
+    pub add_to_fe: bool,
+    /// The five CATEGORY flags: race, slopestyle, big air, superpipe,
+    /// backcountry.
+    pub categories: [bool; 5],
+    /// SONGBIG: 1 `music.big`, 2 `music2.big`.
+    pub song_big: i32,
+}
+
+/// Every song section of `MUSIC.INF` in order (the `[GLOBAL]` section
+/// aside; at most 64): a song's index is its place here.
+pub fn load_songs(sections: &[Section]) -> Vec<SongConfig> {
+    sections
+        .iter()
+        .filter(|s| !s.name.eq_ignore_ascii_case("GLOBAL"))
+        .take(64)
+        .map(|s| {
+            let mut categories = [false; 5];
+            for c in s.all("CATEGORY").map(inf::atoi) {
+                if let Some(f) = usize::try_from(c).ok().and_then(|c| categories.get_mut(c)) {
+                    *f = true;
+                }
+            }
+            SongConfig {
+                name: s.name.clone(),
+                path_data: s.get("PATHDATA").unwrap_or_default().to_string(),
+                mus_data: s.get("MUSDATA").unwrap_or_default().to_string(),
+                loop_data: s.get("LOOPDATA").filter(|l| !l.is_empty()).map(str::to_string),
+                path_level: s.int("Pathlevel").unwrap_or(100),
+                duck_to_loops: s.int("DUCKTOLOOPS").unwrap_or(1) == 1,
+                sed_value: s.int("SEDVALUE").unwrap_or(-1),
+                lowpass: s.int("LOWPASS").unwrap_or(0),
+                add_to_fe: s.int("ADDTOFE").unwrap_or(0) != 0,
+                categories,
+                song_big: s.int("SONGBIG").unwrap_or(1),
+            }
+        })
+        .collect()
+}
+
+/// The playlist (`+0x3F8`, a bit per song) and how many of its songs carry
+/// each category (`+0x920`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Playlist {
+    pub mask: u64,
+    pub category_counts: [u32; 5],
+}
+
+impl Playlist {
+    /// A `PLAYLIST.INF` section's songs (`playlist_load` `0x289248`): each
+    /// `SONG` adds the first song whose name contains it (`playlist_add`
+    /// `0x2B3C10`, by `strstr`).
+    pub fn load(sections: &[Section], name: &str, songs: &[SongConfig]) -> Self {
+        let mut p = Playlist::default();
+        if let Some(s) = inf::section(sections, name) {
+            for song in s.all("SONG") {
+                p.add(song, songs);
+            }
+        }
+        p
+    }
+
+    fn add(&mut self, name: &str, songs: &[SongConfig]) {
+        if self.mask.count_ones() >= 64 {
+            return;
+        }
+        if let Some(i) = songs.iter().position(|s| s.name.contains(name)) {
+            self.mask |= 1 << i;
+            for (c, &on) in songs[i].categories.iter().enumerate() {
+                if on {
+                    self.category_counts[c] += 1;
+                }
+            }
+        }
+    }
+}
+
+/// The game's set-up as the music reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Setup {
+    /// The radio mode (`+0x608C`, from the profile; 0 by default).
+    pub radio_mode: u32,
+    /// The race set-up's mode (`[0x535611]`: 0 World Circuit, 1 Quick
+    /// Play, 2 two players).
+    pub setup_mode: u8,
+    /// The game mode (`[0x535610]`).
+    pub game_mode: u8,
+    /// The event's kind (`newrace_event_record`'s first word): 0–4 race.
+    pub event_kind: u32,
+}
+
+impl Default for Setup {
+    /// A race as the port runs it: Quick Play (the scripts' mode bytes 0,
+    /// 1, 0), radio mode 0, a race event.
+    fn default() -> Self {
+        Setup { radio_mode: 0, setup_mode: 1, game_mode: 0, event_kind: 0 }
+    }
+}
+
+impl Setup {
+    /// `music_event_category`: race 0, slopestyle 1, big air 2, superpipe
+    /// 3, else 4.
+    fn category(&self) -> usize {
+        match self.event_kind {
+            0..=4 => 0,
+            5..=7 => 1,
+            8..=10 => 2,
+            11..=13 => 3,
+            _ => 4,
+        }
+    }
+
+    /// `music_mode_allows_cues` (`0x28D688`): radio modes 0, 1 and 3.
+    fn allows_cues(&self) -> bool {
+        matches!(self.radio_mode, 0 | 1 | 3)
+    }
+}
+
+/// What the music plays through beyond PATH's streams: the song's main
+/// voice.
+pub trait Output: path::Platform {
+    /// A song started (`song_create`): its streams' files from now on.
+    fn start_song(&mut self, song: usize);
+    /// The song ended (`music_stop` `0x2B37E8`).
+    fn stop_song(&mut self);
+    /// The main stream's voice volume (0–127, `0x3B79C0`), set each frame.
+    fn set_main_volume(&mut self, volume: u8);
+    /// The main stream's voice faded to 0 over `secs` (`song_fade_out`).
+    fn fade_main(&mut self, secs: f32);
+    /// Everything paused or resumed (`music_pause`, `0x2B1D40`).
+    fn set_paused(&mut self, on: bool);
+}
+
+/// The focused rider as the big-air code reads it.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Focus {
+    /// In the air (physics mode 1).
+    pub air: bool,
+    /// The landing predictor's status (`+0xAC`: 1 found, 3 none).
+    pub predictor: u8,
+    /// Its time (`+0x98`: the landing's), the time now (`+0xA0`) and the
+    /// time of the highest point (`+0x9C`), from the takeoff.
+    pub landing: f32,
+    pub now: f32,
+    pub apex: f32,
+}
+
+/// A playing song (`song_create` `0x2B1978`, a `SongInstance`).
+#[derive(Debug, Clone)]
+struct Song {
+    index: usize,
+    engine: Option<Engine>,
+    /// `+0x40` the level byte (127; the big air dips it).
+    level: u8,
+    /// `+0x54` the tick sets the volume (the ambient songs' doesn't).
+    tick_volume: bool,
+    /// `+0x48` fading out.
+    fading: bool,
+    /// `+0x30` a cue that came before the streams opened.
+    early: i32,
+    /// `+0x4C` the loops' bank is in (set once the song has one).
+    loops: bool,
+    /// `+0x58` its tag (−1 for a playlist song).
+    tag: i32,
+    /// The mix category its scalar is (1, or 8 for an ambient song).
+    category: usize,
+}
+
+/// The intensity ramp's lengths (frames) by the focused rider's average
+/// stat level (`sound_rider_level_class` `0x289940`: below 4, below 8,
+/// else).
+pub const INTENSITY_FRAMES: [i32; 3] = [800, 1000, 1200];
+
+/// Big air: the predicted air time above which the song dips into the
+/// loops (`0x49E494`), the dip's slope (`0x49E498` × 0.5) and 1/127
+/// (`0x49E49C`).
+pub const LOOPS_AIR: f32 = 3.999_498_6;
+const DIP: f32 = 0.842_519_7;
+const BY_127: f32 = 0.007_874_016;
+
+/// The music's state on the sound object.
+#[derive(Debug, Clone)]
+pub struct Music {
+    pub songs: Vec<SongConfig>,
+    maps: HashMap<usize, Map>,
+    pub playlist: Playlist,
+    pub setup: Setup,
+    /// `+0x3EC` the ADDTOFE count, `+0x3F0` the current index.
+    add_to_fe: usize,
+    pub current: usize,
+    /// `+0x62A4` the last race's song.
+    last_race_song: usize,
+    song: Option<Song>,
+    /// `+0x418` cues allowed (set by a song's start), `+0x41C` the last.
+    cues_on: bool,
+    last_cue: i32,
+    /// `+0x627C` (set by the world's load): Go cues 0, else 0x25.
+    go_cue_zero: bool,
+    /// `+0x6288`, `+0x628C` the intensity ramp and its frame count; the
+    /// focused rider's level class.
+    ramp_on: bool,
+    ramp: i32,
+    pub level_class: usize,
+    intensity: Option<u8>,
+    /// `+0x6270` armed, `+0x6264`/`+0x6268` the last region, `+0x629C`
+    /// the last zone cue; `+0x623C` the section, `+0x6240` its exit,
+    /// `+0x62A0` its owner.
+    armed: bool,
+    region: (i32, i32),
+    zone_cue: i32,
+    section: i32,
+    section_exit: i32,
+    owner: i32,
+    /// Big air: `DAT_004a2fb4` this frame, `DAT_004a2fb8` the last; `+0x6244`
+    /// the air time latched, `+0x6248` the elapsed, `+0x624C` the dip's
+    /// end; `+0x60A0` the loops' scalar.
+    air: bool,
+    air_last: bool,
+    air_time: f32,
+    air_elapsed: f32,
+    air_end: f32,
+    loop_scalar: f32,
+    /// The wind (`+0x5830` its scalar, `+0x5834` started).
+    pub wind: f32,
+    pub wind_on: bool,
+    /// `+0x5FB4` paused.
+    paused: bool,
+    /// What the frame's code asked for, for the log.
+    pub log: Vec<String>,
+}
+
+impl Music {
+    /// The music from `MUSIC.INF`, `PLAYLIST.INF`'s `[SSX Mix]` and the
+    /// songs' maps (by song index).
+    pub fn new(music_inf: &[Section], playlist_inf: &[Section], maps: HashMap<usize, Map>, setup: Setup) -> Self {
+        let songs = load_songs(music_inf);
+        let playlist = Playlist::load(playlist_inf, "SSX Mix", &songs);
+        let add_to_fe = songs.iter().filter(|s| s.add_to_fe).count();
+        Music {
+            songs,
+            maps,
+            playlist,
+            setup,
+            add_to_fe,
+            current: 0,
+            last_race_song: usize::MAX,
+            song: None,
+            cues_on: false,
+            last_cue: -1,
+            go_cue_zero: true,
+            ramp_on: false,
+            ramp: 0,
+            level_class: 0,
+            intensity: None,
+            armed: true,
+            region: (-1, -1),
+            zone_cue: -1,
+            section: 0,
+            section_exit: 0,
+            owner: -1,
+            air: false,
+            air_last: false,
+            air_time: 0.0,
+            air_elapsed: 0.0,
+            air_end: 0.0,
+            loop_scalar: 0.0,
+            wind: 0.0,
+            wind_on: false,
+            paused: false,
+            log: Vec::new(),
+        }
+    }
+
+    /// The song playing (its index), if any.
+    pub fn song(&self) -> Option<usize> {
+        self.song.as_ref().map(|s| s.index)
+    }
+
+    /// The intensity sent last (0–127).
+    pub fn intensity(&self) -> Option<u8> {
+        self.intensity
+    }
+
+    /// `playlist_next` (`0x2B3FE0`): the next song in the playlist,
+    /// wrapping; by category, the next that also carries it, when the
+    /// playlist has any.
+    fn playlist_next(&mut self, by_category: bool, c: usize) {
+        let n = self.songs.len();
+        if n == 0 || self.playlist.mask == 0 {
+            return;
+        }
+        let in_list = |i: usize| self.playlist.mask >> i & 1 != 0;
+        let by_category = by_category && self.playlist.category_counts[c] != 0;
+        loop {
+            self.current = if self.current + 1 >= n { 0 } else { self.current + 1 };
+            if in_list(self.current) && (!by_category || self.songs[self.current].categories[c]) {
+                return;
+            }
+        }
+    }
+
+    /// `music_pick_race_song` (`0x28D1B0`): a random start among the
+    /// ADDTOFE songs, then 1 to 11 steps by the event's category; landing
+    /// on the last race's song costs one more step, then one ignoring the
+    /// category. `draw` is the sound object's generator (`0x2ADC88`:
+    /// `rand_clock`).
+    pub fn pick_race_song(&mut self, draw: &mut dyn FnMut() -> u32) {
+        let last = self.last_race_song;
+        self.current = ((draw() & 0x7FFF) as usize * self.add_to_fe) / 0x7FFF;
+        let steps = ((draw() & 0x7FFF) * 10) / 0x7FFF + 1;
+        let c = self.setup.category();
+        for _ in 0..steps {
+            self.playlist_next(true, c);
+        }
+        if last == self.current {
+            self.playlist_next(true, c);
+            if last == self.current {
+                self.playlist_next(false, 0);
+            }
+        }
+    }
+
+    /// `music_start_race` (`0x28CCC0`), for a race event in radio modes 0,
+    /// 1 and 3: the playlist's current song at the music category's scalar,
+    /// remembered as the last race's, then the cue (0x24 when `flag` and
+    /// the event is past kind 16) and the intensity ramp from 0.
+    pub fn start_race(&mut self, cue: i32, flag: bool, out: &mut dyn Output) {
+        self.owner = -1;
+        self.section = 0;
+        self.section_exit = 0;
+        let index = self.current;
+        self.play(index, out);
+        self.last_race_song = self.current;
+        let cue = if flag && self.setup.event_kind > 16 { 0x24 } else { cue };
+        self.cue(cue);
+        self.ramp = 0;
+    }
+
+    /// `music_start_song_frame` (`0x2B3560`): the old song stopped, the new
+    /// one created; its streams open on the next tick.
+    fn play(&mut self, index: usize, out: &mut dyn Output) {
+        self.stop(out);
+        let Some(cfg) = self.songs.get(index) else { return };
+        self.log.push(format!("song {} ({})", cfg.name, cfg.path_data));
+        self.song = Some(Song { index, engine: None, level: 127, tick_volume: true, fading: false, early: -1, loops: false, tag: -1, category: cat::MUSIC });
+        self.cues_on = true;
+        self.last_cue = -1;
+        out.start_song(index);
+    }
+
+    /// `music_stop` (`0x2B37E8`).
+    pub fn stop(&mut self, out: &mut dyn Output) {
+        if self.song.take().is_some() {
+            out.stop_song();
+        }
+    }
+
+    /// `music_cue` → `music_cue_once` (`0x2B38E8`): sent when cues are on
+    /// and it isn't the last one sent.
+    pub fn cue(&mut self, n: i32) {
+        if self.cues_on && n != self.last_cue {
+            self.event(n);
+            self.last_cue = n;
+        }
+    }
+
+    /// `music_event` (`0x28F050`): the event to the song (`music_send_event`
+    /// `0x2B38B0` → `song_event` `0x2B1DF0`: held until the streams open);
+    /// for a playlist song 10, 11 or 18 (its ending) also turn the cues
+    /// off, after event 8 if the last frame was in big air.
+    pub fn event(&mut self, n: i32) {
+        if self.cues_on
+            && let Some(s) = self.song.as_mut()
+        {
+            self.log.push(format!("event {n}"));
+            match s.engine.as_mut() {
+                Some(e) => {
+                    let _ = e.post(n);
+                }
+                None if s.early == -1 => s.early = n,
+                None => {}
+            }
+        }
+        if self.song.as_ref().is_some_and(|s| s.tag == -1) && matches!(n, 10 | 11 | 18) {
+            if self.air_last {
+                self.event(8);
+            }
+            self.cues_on = false;
+        }
+    }
+
+    /// `audio_race_enter` (`0x286510`)'s music: a race song picked and
+    /// started with cue 0 (0x24 outside World Circuit); the zone state
+    /// reset (`+0x6264`, `+0x6268` −1, armed); the intensity ramp's mode
+    /// cleared (`+0x6288`).
+    pub fn race_enter(&mut self, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
+        self.pick_race_song(draw);
+        let cue = if self.setup.setup_mode == 0 { 0 } else { 0x24 };
+        self.start_race(cue, false, out);
+        self.region = (-1, -1);
+        self.armed = true;
+        self.ramp_on = false;
+        self.zone_cue = -1;
+    }
+
+    /// `sound_countdown` (`0x29C148`)'s music: at count 3 a hub or the
+    /// finish camera's song fades out over 2 s; at count 1, with no song
+    /// taking cues or one of those, a race song starts paused. Only when
+    /// Go's cue would be 0 (`+0x627C`).
+    pub fn countdown(&mut self, count: i32, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
+        let tag = self.song.as_ref().map_or(-1, |s| s.tag);
+        let special = tag == 0xC9 || (1..=3).contains(&tag);
+        if count == 3 && special && self.go_cue_zero {
+            self.fade_out(2.0, out);
+        }
+        if count == 1 && (!self.cues_on || special) && self.go_cue_zero {
+            self.pick_race_song(draw);
+            self.start_race(0, false, out);
+            self.set_paused(true, out);
+        }
+    }
+
+    /// `sound_go` (`0x29C4D8`)'s music: resumed, the zone cue forgotten
+    /// (`music_cue_reset` `0x28DC30`: −1), then cue 0, or the first time (`+0x627C`
+    /// clear) cue 0x25.
+    pub fn go(&mut self, out: &mut dyn Output) {
+        self.set_paused(false, out);
+        self.zone_cue = -1;
+        if self.go_cue_zero {
+            self.cue(0);
+        } else {
+            self.go_cue_zero = true;
+            self.cue(0x25);
+        }
+    }
+
+    /// `audio_rider_finish` (`0x286BC8`) for the focused rider: cue 10
+    /// (0x24 in game modes 2 and 3 with heats to go, which also clears
+    /// `+0x627C`), when the radio mode allows cues.
+    pub fn rider_finish(&mut self, heats_to_go: bool) {
+        if !self.setup.allows_cues() {
+            return;
+        }
+        if (2..=3).contains(&self.setup.game_mode) && heats_to_go {
+            self.cue(0x24);
+            self.go_cue_zero = false;
+        } else {
+            self.cue(10);
+        }
+    }
+
+    /// `music_intensity_restart` (`0x28EE30`): from every race music start,
+    /// a crash of the focused rider (`crowd_crash_reaction`) and its reset
+    /// to the course (`0x299F48`).
+    pub fn intensity_restart(&mut self) {
+        self.ramp = 0;
+    }
+
+    /// `music_fade_out` (`0x2B3A70`) → `song_fade_out` (`0x2B2140`).
+    pub fn fade_out(&mut self, secs: f32, out: &mut dyn Output) {
+        if let Some(s) = self.song.as_mut() {
+            s.fading = true;
+            out.fade_main(secs);
+        }
+    }
+
+    /// `music_pause` / `music_resume` (`0x2B3798`, `0x2B37C0`).
+    pub fn set_paused(&mut self, on: bool, out: &mut dyn Output) {
+        if let Some(e) = self.song.as_mut().and_then(|s| s.engine.as_mut()) {
+            e.set_paused(on);
+        }
+        out.set_paused(on);
+    }
+
+    /// The audio's own pause (`+0x5FB4`, `audio_pause`): the intensity
+    /// holds.
+    pub fn set_audio_paused(&mut self, on: bool) {
+        self.paused = on;
+    }
+
+    /// One audio frame in a race (`audio_tick` `0x285920`, audio state 6):
+    /// the song's tick (in `audio_tick_systems`), the mix's ramps
+    /// (`mix_option_ramp_tick`), then the big air and the intensity.
+    pub fn frame(&mut self, focus: &Focus, mix: &mut Mix, out: &mut dyn Output) {
+        self.song_tick(mix, out);
+        mix.tick();
+        self.air_tick(focus, mix, out);
+        if !self.paused {
+            self.intensity_tick(out);
+        }
+    }
+
+    /// `song_tick` (`0x2B1F08`) and `0x2B4348`: once the data is in (the
+    /// tick after the start), the streams open (the main one, lookahead
+    /// 500 ms; with a loop bank the loops', 10 ms) and an early cue is
+    /// sent; then each frame the main voice's volume: the level byte × 0.01
+    /// × Pathlevel × the category's scalar × the music trim (1), unless
+    /// fading or an ambient song.
+    fn song_tick(&mut self, mix: &Mix, out: &mut dyn Output) {
+        let Some(s) = self.song.as_mut() else { return };
+        let cfg = &self.songs[s.index];
+        match s.engine.as_mut() {
+            None => {
+                let Some(map) = self.maps.get(&s.index) else { return };
+                let mut e = Engine::new(map.clone());
+                e.open(0, 500);
+                if cfg.loop_data.is_some() {
+                    e.open(1, 10);
+                }
+                if let Some(v) = self.intensity {
+                    e.set_control(0, v);
+                }
+                if s.early != -1 {
+                    let _ = e.post(s.early);
+                    s.early = -1;
+                }
+                s.engine = Some(e);
+            }
+            Some(_) => {
+                if !s.fading && s.tick_volume {
+                    let v = f32::from(s.level) * 0.01 * cfg.path_level as f32 * mix.scalar(s.category) * crate::mix::RACE_TRIMS[cat::MUSIC];
+                    out.set_main_volume(v.clamp(0.0, 127.0) as u8);
+                }
+            }
+        }
+        if cfg.loop_data.is_some() {
+            s.loops = true;
+        }
+    }
+
+    /// `music_set_intensity` (`0x2B3950` → `song_set_intensity`): PATH's
+    /// control value on the main stream.
+    fn set_intensity(&mut self, v: u8) {
+        self.intensity = Some(v);
+        if let Some(e) = self.song.as_mut().and_then(|s| s.engine.as_mut()) {
+            e.set_control(0, v);
+        }
+    }
+
+    /// `music_intensity_tick` (`0x28ED28`): a hub song 127; otherwise
+    /// count / N × 127 (count before this frame's step), the count climbing
+    /// to N = 800, 1000 or 1200 frames by the focused rider's level class.
+    fn intensity_tick(&mut self, _out: &mut dyn Output) {
+        let tag = self.song.as_ref().map_or(-1, |s| s.tag);
+        if (1..=3).contains(&tag) {
+            self.set_intensity(127);
+            return;
+        }
+        if !self.ramp_on {
+            self.ramp_on = true;
+            self.ramp = 0;
+        }
+        let n = INTENSITY_FRAMES[self.level_class.min(2)];
+        let f = (self.ramp as f32 / n as f32).clamp(0.0, 1.0);
+        self.ramp = (self.ramp + 1).min(n);
+        self.set_intensity((f * 127.0) as u8);
+    }
+
+    /// `music_air_tick` (`0x28C5F0`): with more than 2 s of predicted air
+    /// the wind rises as the song dips; past [`LOOPS_AIR`], when the song
+    /// allows it, its level falls toward f = clamp((1 − T × 0.4213) × 127,
+    /// 20, 127) and the loops come in (event 7 on the first frame) as the
+    /// time passes toward the dip's end; back on the snow the wind stops,
+    /// event 8 takes the loops out, and the level returns to 127.
+    fn air_tick(&mut self, focus: &Focus, mix: &Mix, out: &mut dyn Output) {
+        let answered = matches!(focus.predictor, 1 | 3);
+        let t = if focus.air && answered {
+            if self.air {
+                self.air_time
+            } else {
+                self.air_elapsed = 0.0;
+                self.air_time = focus.landing;
+                focus.landing
+            }
+        } else if focus.air && self.air {
+            self.air_time
+        } else {
+            0.0
+        };
+        self.loop_scalar = mix.scalar(cat::MUSIC);
+        self.air_last = self.air;
+        self.air = false;
+        let s = self.song.as_ref();
+        let dips = LOOPS_AIR < t
+            && s.is_none_or(|s| self.songs[s.index].duck_to_loops)
+            && !matches!(self.setup.event_kind, 8..=10)
+            && self.setup.game_mode != 2
+            && !matches!(self.setup.event_kind, 11..=13)
+            && self.section == 0;
+        if t <= 2.0 {
+            if self.air_last {
+                self.wind_on = false;
+                self.log.push("wind stop".into());
+                if self.song.as_ref().is_some_and(|s| s.loops) {
+                    if self.setup.allows_cues() {
+                        self.event(8);
+                    }
+                    if let Some(s) = self.song.as_mut() {
+                        s.loops = false;
+                    }
+                }
+            }
+            self.set_level(127);
+            self.set_loop_master((self.loop_scalar * 100.0) as i32, out);
+            return;
+        }
+        self.air = true;
+        let elapsed = self.air_elapsed.max(focus.now);
+        self.air_elapsed = elapsed;
+        let end = if !self.air_last {
+            self.air_end = elapsed + ((focus.apex - focus.now) * 0.5).max(0.5);
+            self.air_end
+        } else {
+            self.air_end
+        };
+        let f = ((1.0 - t * DIP * 0.5) * 127.0).clamp(20.0, 127.0);
+        if elapsed < end {
+            let g = (127.0 - elapsed / end * 107.0).min(127.0);
+            if dips {
+                let g = g.max(20.0) as i32 as i8 as i32;
+                self.loop_scalar = (127 - (g - 20)) as f32 * mix.scalar(cat::MUSIC) * BY_127;
+                self.set_loop_master((self.loop_scalar * 100.0) as i32, out);
+            }
+            let h = (127.0 - (127.0 - f) * (elapsed / end)).min(127.0).max(f) as i32 as i8 as i32;
+            self.wind = (127 - h) as f32 * BY_127;
+            if dips {
+                self.set_level(h as u8);
+            }
+        } else {
+            self.wind = (127.0 - f) * BY_127;
+            if dips {
+                self.set_level(f as i32 as u8);
+                self.loop_scalar = mix.scalar(cat::MUSIC);
+                self.set_loop_master((self.loop_scalar * 100.0) as i32, out);
+            }
+        }
+        self.wind *= mix.scalar(cat::EFFECTS);
+        if !self.air_last {
+            self.wind_on = true;
+            self.log.push(format!("wind start, air {t:.2} s"));
+            if dips && self.song.as_ref().is_some_and(|s| s.loops) && self.setup.allows_cues() {
+                self.event(7);
+            }
+        }
+    }
+
+    /// `music_set_air_byte` (`0x2B39C0`): the song's level byte.
+    fn set_level(&mut self, v: u8) {
+        if let Some(s) = self.song.as_mut() {
+            s.level = v;
+        }
+    }
+
+    /// `music_set_volume` (`0x2B3A38` → `song_set_volume`): PATH's master
+    /// on the loop stream (0–100).
+    fn set_loop_master(&mut self, v: i32, out: &mut dyn Output) {
+        if let Some(e) = self.song.as_mut().and_then(|s| s.engine.as_mut())
+            && e.is_open(1)
+        {
+            e.set_master(1, v as i8 as u8, out);
+        }
+    }
+
+    /// PATH's service at `now` ms.
+    pub fn service(&mut self, now: u32, pass: Pass, out: &mut dyn Output) {
+        if let Some(e) = self.song.as_mut().and_then(|s| s.engine.as_mut()) {
+            e.service(now, pass, out);
+        }
+    }
+
+    /// The node the main stream last queued (for the log).
+    pub fn node(&self) -> i32 {
+        self.song.as_ref().and_then(|s| s.engine.as_ref()).map_or(-1, |e| e.node(0))
+    }
+
+    /// `music_zone` (`0x28D6B0`), from the focused rider's tick with the
+    /// WorldPainter's music record under it (kind A, value B; −1, −1 off
+    /// the map), when the radio mode allows cues. A = 0: B is a cue (0
+    /// starts the race music if none takes cues; 11 and 18 lead to a song
+    /// change, 13–17 set the DJ's flags, 42 an event in a new region);
+    /// A = 1 / 2 a section's entry and exit; A = −1 releases a section.
+    pub fn zone(&mut self, a: i32, b: i32, out: &mut dyn Output) {
+        if !self.setup.allows_cues() {
+            return;
+        }
+        let new_region = self.region != (a, b);
+        let mut remember = true;
+        match a {
+            -1 => {
+                if (1..=2).contains(&self.region.0) {
+                    remember = self.section_release();
+                }
+                self.armed = true;
+            }
+            1 => self.section_enter(b),
+            2 => self.section_exit(b),
+            0 => match b {
+                0 if !self.cues_on => self.start_race(0, false, out),
+                11 if !self.game_mode_6_11() => {
+                    if self.armed && self.zone_cue_changed(11) {
+                        self.cue(11);
+                        // The 2 s change timer (`music_change_timer`) and
+                        // the DJ's 1.5 s timer aren't ported.
+                        self.armed = false;
+                    }
+                }
+                11 | 18 => {
+                    let ok = b == 11 || (self.setup.game_mode == 4 && !self.game_mode_6_11());
+                    if ok && self.armed && self.zone_cue_changed(b) {
+                        // `music_change_song` in a new region: not ported.
+                        self.armed = false;
+                    }
+                }
+                13 => {
+                    if self.zone_cue_changed(13) {
+                        self.cue(13);
+                    }
+                }
+                14..=17 => {
+                    let _ = self.zone_cue_changed(b);
+                }
+                42 => {
+                    if new_region {
+                        self.event(42);
+                    }
+                }
+                _ => self.cue(b),
+            },
+            _ => {}
+        }
+        if remember {
+            self.region = (a, b);
+        }
+    }
+
+    fn game_mode_6_11(&self) -> bool {
+        false
+    }
+
+    /// `music_cue_changed` (`0x28DC18`).
+    fn zone_cue_changed(&mut self, n: i32) -> bool {
+        let old = self.zone_cue;
+        self.zone_cue = n;
+        old != n
+    }
+
+    /// `music_section_enter` (`0x28D358`) for the focused rider (player
+    /// 0): a new section ends the old (its cue + 1) and starts with its
+    /// cue; one owner at a time.
+    fn section_enter(&mut self, n: i32) {
+        if self.section == n {
+            return;
+        }
+        if self.owner == -1 {
+            self.owner = 0;
+        } else if self.owner != 0 {
+            return;
+        }
+        if self.section != 0 {
+            let end = self.section + 1;
+            self.cue(end);
+        }
+        self.section = n;
+        self.section_exit = 0;
+        self.cue(n);
+    }
+
+    /// `music_section_exit` (`0x28D468`): the active section is only marked
+    /// left; another releases.
+    fn section_exit(&mut self, n: i32) {
+        if self.section_exit == n || self.owner != 0 {
+            return;
+        }
+        if self.section == n {
+            self.section_exit = n;
+        } else {
+            self.section_release();
+        }
+    }
+
+    /// `music_section_release` (`0x28D500`): the owner lets go and the
+    /// section ends (its cue + 1).
+    fn section_release(&mut self) -> bool {
+        if self.owner != 0 {
+            return false;
+        }
+        self.owner = -1;
+        if self.section != 0 {
+            let end = self.section + 1;
+            self.cue(end);
+            self.section_exit = 0;
+            self.section = 0;
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::path::{Platform, Queue};
+
+    #[derive(Default)]
+    struct Out {
+        started: Vec<usize>,
+        volume: u8,
+        paused: bool,
+        loop_volume: u8,
+    }
+
+    impl Platform for Out {
+        fn time_queued(&self, _: usize) -> i32 {
+            0
+        }
+        fn position(&self, _: usize) -> (f32, f32) {
+            (0.0, 0.0)
+        }
+        fn queue(&mut self, _: usize, _: Queue) -> i32 {
+            0
+        }
+        fn play(&mut self, _: usize) {}
+        fn flush(&mut self, _: usize) {}
+        fn set_volume(&mut self, slot: usize, v: u8) {
+            if slot == 1 {
+                self.loop_volume = v;
+            }
+        }
+        fn volume(&self, _: usize) -> u8 {
+            127
+        }
+        fn pause(&mut self, _: usize, _: bool) {}
+    }
+
+    impl Output for Out {
+        fn start_song(&mut self, song: usize) {
+            self.started.push(song);
+        }
+        fn stop_song(&mut self) {}
+        fn set_main_volume(&mut self, v: u8) {
+            self.volume = v;
+        }
+        fn fade_main(&mut self, _: f32) {}
+        fn set_paused(&mut self, on: bool) {
+            self.paused = on;
+        }
+    }
+
+    fn inf_text() -> (Vec<Section>, Vec<Section>) {
+        let music = "[GLOBAL]\nBASEPATH = \"x\"\n[Deep]\nADDTOFE = 1\nPATHDATA = \"deepend.mpf\"\nLOOPDATA = \"deloops0.mus\"\nPathlevel = 80\nCATEGORY = 1\nCATEGORY = 0\n[Night]\nADDTOFE = 1\nPATHDATA = \"allnight.mpf\"\nPathlevel = 80\nCATEGORY = 3\n[Go]\nADDTOFE = 1\nPATHDATA = \"go.mpf\"\nCATEGORY = 0\n[Good]\nADDTOFE = 1\nPATHDATA = \"good.mpf\"\n[charsel]\nPATHDATA = \"charsel.mpf\"\n";
+        let playlist = "[SSX Mix]\nSONG = \"Deep\"\nSONG = \"Night\"\nSONG = \"Go\"\nSONG = \"Good\"\n";
+        (inf::parse(music), inf::parse(playlist))
+    }
+
+    fn music() -> Music {
+        let (m, p) = inf_text();
+        Music::new(&m, &p, HashMap::new(), Setup::default())
+    }
+
+    #[test]
+    fn songs_and_playlist() {
+        let m = music();
+        assert_eq!(m.songs.len(), 5);
+        assert_eq!((m.songs[0].path_level, m.songs[0].categories), (80, [true, true, false, false, false]));
+        assert_eq!(m.songs[2].path_level, 100);
+        // "Go" is the first name containing "Go", not "Good".
+        assert_eq!(m.playlist.mask, 0b1111);
+        assert_eq!(m.playlist.category_counts, [2, 1, 0, 1, 0]);
+        assert_eq!(m.add_to_fe, 4);
+    }
+
+    /// The pick: draws 0x4000 (start at 4 × 0x4000 / 0x7FFF = 2) and 0
+    /// (one step): from Go, the next race-category song wraps to Deep.
+    #[test]
+    fn the_race_song_pick() {
+        let mut m = music();
+        let mut draws = [0x4000u32, 0].into_iter();
+        m.pick_race_song(&mut || draws.next().unwrap());
+        assert_eq!(m.current, 0);
+        // The same song again costs a step: Go.
+        m.last_race_song = 0;
+        let mut draws = [0x4000u32, 0].into_iter();
+        m.pick_race_song(&mut || draws.next().unwrap());
+        assert_eq!(m.current, 2);
+    }
+
+    /// Quick Play starts with cue 0x24 (held until the streams open); Go
+    /// sends 0 (`+0x627C` set by the world's load); the finish 10, after
+    /// which cues are off.
+    #[test]
+    fn the_races_cues() {
+        let mut m = music();
+        let mut out = Out::default();
+        let mut draws = [0u32, 0].into_iter();
+        m.race_enter(&mut || draws.next().unwrap(), &mut out);
+        assert_eq!(out.started, vec![2]);
+        assert_eq!(m.song.as_ref().unwrap().early, 0x24);
+        m.go(&mut out);
+        assert_eq!(m.last_cue, 0);
+        m.rider_finish(false);
+        assert_eq!((m.last_cue, m.cues_on), (10, false));
+        m.cue(9);
+        assert_eq!(m.last_cue, 10);
+    }
+
+    /// The ramp: 800 frames to 127 at level class 0, restarted by a crash.
+    #[test]
+    fn the_intensity_ramp() {
+        let mut m = music();
+        let mut out = Out::default();
+        for _ in 0..400 {
+            m.intensity_tick(&mut out);
+        }
+        assert_eq!(m.intensity, Some(63));
+        for _ in 0..500 {
+            m.intensity_tick(&mut out);
+        }
+        assert_eq!(m.intensity, Some(127));
+        m.intensity_restart();
+        m.intensity_tick(&mut out);
+        assert_eq!(m.intensity, Some(0));
+    }
+
+    /// The main voice: 127 × 0.01 × 80 × the music scalar (10/11).
+    #[test]
+    fn the_song_volume() {
+        let mut m = music();
+        let mut out = Out::default();
+        m.play(0, &mut out);
+        m.maps.insert(0, Map::default());
+        let mix = Mix::default();
+        m.song_tick(&mix, &mut out);
+        m.song_tick(&mix, &mut out);
+        assert_eq!(out.volume, 92);
+    }
+
+    /// Sections: entering 1 cues 1; the exit only marks it; a −1 region
+    /// releases it with cue 2.
+    #[test]
+    fn music_sections() {
+        let mut m = music();
+        let mut out = Out::default();
+        m.play(0, &mut out);
+        m.zone(1, 1, &mut out);
+        assert_eq!((m.section, m.last_cue), (1, 1));
+        m.zone(2, 1, &mut out);
+        assert_eq!((m.section, m.section_exit), (1, 1));
+        m.zone(-1, 0, &mut out);
+        assert_eq!((m.section, m.last_cue, m.owner), (0, 2, -1));
+        m.zone(0, 9, &mut out);
+        assert_eq!(m.last_cue, 9);
+    }
+
+    /// Big air past 4 s: the level dips toward f and the wind rises; event
+    /// 7 on the first frame; back down, event 8 and the level back.
+    #[test]
+    fn big_air() {
+        let mut m = music();
+        let mut out = Out::default();
+        m.play(0, &mut out);
+        m.maps.insert(0, Map::default());
+        let mix = Mix::default();
+        m.song_tick(&mix, &mut out);
+        m.song_tick(&mix, &mut out);
+        let mut f = Focus { air: true, predictor: 1, landing: 5.0, now: 0.1, apex: 2.1 };
+        m.air_tick(&f, &mix, &mut out);
+        assert!(m.wind_on && m.log.iter().any(|l| l == "event 7"));
+        // The dip ends at 0.1 + 1.0: level f = 127 × (1 − 5 × 0.42126) → 20.
+        f.now = 1.2;
+        m.air_tick(&f, &mix, &mut out);
+        assert_eq!(m.song.as_ref().unwrap().level, 20);
+        f.air = false;
+        m.air_tick(&f, &mix, &mut out);
+        assert!(!m.wind_on && m.log.iter().any(|l| l == "event 8"));
+        assert_eq!(m.song.as_ref().unwrap().level, 127);
+    }
+}
+
+/// A race's music on the disc's own songs (skipped without
+/// `SSX3_EXTRACTED`, the extracted dump's root).
+#[cfg(test)]
+mod disc_tests {
+    use super::*;
+    use crate::path::{Platform, Queue};
+
+    /// Plays the main stream's segments back to back on PATH's clock.
+    #[derive(Default)]
+    struct Deck {
+        now: u32,
+        /// (entry, ms, start) per queued segment; a held one has no start.
+        queue: Vec<(usize, u32, Option<u32>)>,
+        played: Vec<(usize, u32)>,
+        song: Option<usize>,
+    }
+
+    impl Deck {
+        fn advance(&mut self, now: u32) {
+            self.now = now;
+            while let Some(&(_, ms, Some(at))) = self.queue.first() {
+                if at + ms > now {
+                    break;
+                }
+                self.queue.remove(0);
+                if let Some(next) = self.queue.first_mut()
+                    && next.2.is_none()
+                {
+                    next.2 = Some(at + ms);
+                    self.played.push((next.0, at + ms));
+                }
+            }
+        }
+    }
+
+    impl Platform for Deck {
+        fn time_queued(&self, slot: usize) -> i32 {
+            if slot != 0 {
+                return 0;
+            }
+            self.queue.iter().map(|&(_, ms, at)| at.map_or(ms as i32, |at| (at + ms) as i32 - self.now as i32)).sum()
+        }
+        fn position(&self, slot: usize) -> (f32, f32) {
+            match self.queue.first() {
+                Some(&(_, ms, Some(at))) if slot == 0 => ((self.now - at) as f32, (at + ms - self.now) as f32),
+                _ => (0.0, 0.0),
+            }
+        }
+        fn queue(&mut self, slot: usize, q: Queue) -> i32 {
+            if slot == 0 {
+                let start = (!q.immediate && self.queue.is_empty()).then_some(self.now);
+                if start.is_some() {
+                    self.played.push((q.sample, self.now));
+                }
+                self.queue.push((q.sample, q.ms, start));
+            }
+            0
+        }
+        fn play(&mut self, slot: usize) {
+            if slot == 0
+                && let Some(f) = self.queue.first_mut()
+                && f.2.is_none()
+            {
+                f.2 = Some(self.now);
+                self.played.push((f.0, self.now));
+            }
+        }
+        fn flush(&mut self, slot: usize) {
+            if slot == 0 {
+                self.queue.clear();
+            }
+        }
+        fn set_volume(&mut self, _: usize, _: u8) {}
+        fn volume(&self, _: usize) -> u8 {
+            127
+        }
+        fn pause(&mut self, _: usize, _: bool) {}
+    }
+
+    impl Output for Deck {
+        fn start_song(&mut self, song: usize) {
+            self.queue.clear();
+            self.song = Some(song);
+        }
+        fn stop_song(&mut self) {
+            self.queue.clear();
+        }
+        fn set_main_volume(&mut self, _: u8) {}
+        fn fade_main(&mut self, _: f32) {}
+        fn set_paused(&mut self, _: bool) {}
+    }
+
+    fn load() -> Option<Music> {
+        let root = std::path::PathBuf::from(std::env::var_os("SSX3_EXTRACTED")?);
+        let read = |n: &str| inf::parse(&String::from_utf8_lossy(&std::fs::read(root.join("DATA/CONFIG").join(n)).ok()?)).into();
+        let (music_inf, playlist_inf): (Option<Vec<Section>>, Option<Vec<Section>>) = (read("MUSIC.INF"), read("PLAYLIST.INF"));
+        let (music_inf, playlist_inf) = (music_inf?, playlist_inf?);
+        let songs = load_songs(&music_inf);
+        let mut maps = HashMap::new();
+        for (i, s) in songs.iter().enumerate() {
+            for d in ["DATA/AUDIO/MUSIC.BIG/data/audio", "DATA/AUDIO/MUSIC2.BIG/data/audio"] {
+                if let Ok(b) = std::fs::read(root.join(d).join(&s.path_data)) {
+                    maps.insert(i, ssx3_formats::path_map::parse(&b).unwrap());
+                }
+            }
+        }
+        Some(Music::new(&music_inf, &playlist_inf, maps, Setup::default()))
+    }
+
+    /// Go in Quick Play: the pre-race loop (event 0x24: go.mpf's node 439,
+    /// segments 61 on) from the race's enter, the song's intro (event 0:
+    /// node 3, segment 86 on) once Go has been heard; the segments
+    /// back to back, choices by the climbing intensity; the finish's cue 10
+    /// takes it to its ending (node 379).
+    #[test]
+    fn go_in_a_quick_play_race() {
+        let Some(mut m) = load() else { return };
+        assert_eq!(m.songs.len(), 45);
+        assert_eq!(m.playlist.mask.count_ones(), 35);
+        let go = m.songs.iter().position(|s| s.name == "Go").unwrap();
+        let mut d = Deck::default();
+        let mut mix = Mix::default();
+        // Draws that land on Go: start 0, then (r × 10 / 0x7FFF + 1) steps.
+        m.current = 0;
+        m.last_race_song = usize::MAX;
+        m.start_race(0x24, false, &mut d);
+        m.current = go;
+        m.start_race(0x24, false, &mut d);
+        assert_eq!(d.song, Some(go));
+        let focus = Focus::default();
+        let mut frames = 0.0;
+        for tick in 1..60 * 90 {
+            let now = 1000 + tick * 1000 / 60;
+            d.advance(now);
+            if tick == 180 {
+                m.go(&mut d);
+            }
+            if tick == 60 * 80 {
+                m.rider_finish(false);
+            }
+            if tick % 5 == 0 {
+                m.service(now, Pass::Main, &mut d);
+            }
+            m.service(now, Pass::Driver, &mut d);
+            frames += 50.0 / 60.0;
+            while frames >= 1.0 {
+                frames -= 1.0;
+                m.frame(&focus, &mut mix, &mut d);
+            }
+        }
+        let segs: Vec<usize> = d.played.iter().map(|p| p.0).collect();
+        assert_eq!(&segs[..2], &[61, 62], "{segs:?}");
+        // After Go (3 s) the intro follows the segment playing.
+        let intro = segs.iter().position(|&s| s == 86).unwrap();
+        assert!(intro <= 3, "{segs:?}");
+        assert_eq!(&segs[intro..intro + 3], &[86, 87, 88]);
+        // Gapless.
+        assert!(d.played.windows(2).all(|w| w[1].1 - w[0].1 >= 1776 && w[1].1 - w[0].1 <= 1778), "{:?}", d.played);
+        assert_eq!(m.intensity(), Some(127));
+        assert!(m.log.iter().any(|l| l == "event 10"));
+    }
+}

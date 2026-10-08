@@ -150,7 +150,7 @@ pub struct Ride {
     triggers: Option<camera::Triggers>,
     /// Each location's WorldPainter, which the camera asks for its far
     /// plane.
-    painters: std::collections::HashMap<u8, ssx3_formats::world::painter::Painter>,
+    pub(crate) painters: std::collections::HashMap<u8, ssx3_formats::world::painter::Painter>,
     cam_prev: (Vec3, Vec3),
 }
 

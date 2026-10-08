@@ -72,6 +72,13 @@ impl Record {
         let b = self.data.as_ref()?.get(i * 4..i * 4 + 4)?;
         Some(f32::from_le_bytes(b.try_into().ok()?))
     }
+
+    /// The `i`th word of the data as an int (the Music, Mix, Ambience and
+    /// Speech settings' values).
+    pub fn int(&self, i: usize) -> Option<i32> {
+        let b = self.data.as_ref()?.get(i * 4..i * 4 + 4)?;
+        Some(i32::from_le_bytes(b.try_into().ok()?))
+    }
 }
 
 /// A layer's map (a 0x28-byte header, then 8-byte nodes).
