@@ -85,7 +85,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut out = match &csv {
         Some(p) => {
             let mut f = std::io::BufWriter::new(std::fs::File::create(p)?);
-            writeln!(f, "tick,game_x,game_y,game_z,port_x,port_y,port_z,game_vx,game_vy,game_vz,port_vx,port_vy,port_vz,game_mode,port_mode,game_state,game_lean,port_lean,game_crouch,port_crouch,game_brake,port_brake,game_height,port_height,board_apart,game_aim,port_aim,game_pred_status,port_pred_status,game_pred_time,port_pred_time,game_pred_now,port_pred_now,game_board_x,game_board_y,game_board_z,port_board_x,port_board_y,port_board_z,game_fwd_x,game_fwd_y,game_fwd_z,game_up_x,game_up_y,game_up_z,port_lean_anim,game_pitch,port_pitch,game_align,port_align,game_absorb,port_absorb")?;
+            writeln!(f, "tick,game_x,game_y,game_z,port_x,port_y,port_z,game_vx,game_vy,game_vz,port_vx,port_vy,port_vz,game_mode,port_mode,game_state,game_lean,port_lean,game_crouch,port_crouch,game_brake,port_brake,game_height,port_height,board_apart,game_aim,port_aim,game_pred_status,port_pred_status,game_pred_time,port_pred_time,game_pred_now,port_pred_now,game_board_x,game_board_y,game_board_z,port_board_x,port_board_y,port_board_z,game_fwd_x,game_fwd_y,game_fwd_z,game_up_x,game_up_y,game_up_z,port_lean_anim,game_pitch,port_pitch,game_align,port_align,game_absorb,port_absorb,game_surface,port_surface")?;
             Some(f)
         }
         None => None,
@@ -142,7 +142,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(f) = &mut out {
             writeln!(
                 f,
-                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                 row.tick,
                 row.pos.x,
                 row.pos.y,
@@ -195,7 +195,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 row.align.unwrap_or(f32::NAN),
                 b.align.value,
                 row.absorb.unwrap_or(f32::NAN),
-                race.racers[0].anim.body
+                race.racers[0].anim.body,
+                row.surface.map_or(-1, i32::from),
+                b.surface
             )?;
         }
         // The comparison, and with --resync the game's state taken where
