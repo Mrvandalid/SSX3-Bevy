@@ -188,10 +188,8 @@ pub struct RaceSpeech {
     grunt_until: u64,
     /// Your takeoff cue waits for the predictor (`+0x59E8`).
     takeoff_retry: bool,
-    /// Message 9 as `trick_hud_tick` keeps it (its progress; `None` idle),
-    /// and each racer's press hold.
+    /// Message 9 as `trick_hud_tick` keeps it (its progress; `None` idle).
     level_msg: Option<f32>,
-    holds: Vec<f32>,
     /// The focused rider's trick level last audio frame (`+0x581C`).
     last_level: Option<u8>,
 }
@@ -240,7 +238,6 @@ fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<Spee
         grunt_until: 0,
         takeoff_retry: false,
         level_msg: None,
-        holds: Vec::new(),
         last_level: None,
     });
 }
@@ -430,14 +427,12 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
             sp.reaction_line(&speaker(k), kind == ssx3_ride::reaction::UBER, setup.event_kind, now);
         }
     }
-    // A press held over 0.8 (`press_depth` → `speech_press_line`), the
-    // hold as the step found it (last tick's).
-    rs.holds.resize(racers.len(), 0.0);
+    // A press held over 0.8 with its aim past half way, on a step that
+    // reaches `press_depth` (→ `speech_press_line`).
     for (k, r) in racers.iter().enumerate() {
-        if r.tricks.press.is_some() && rs.holds[k] > 0.8 {
+        if r.tricks.press.is_some_and(|p| p.line) {
             sp.press_line(&speaker(k), &stream, now);
         }
-        rs.holds[k] = r.tricks.press.map_or(0.0, |p| p.hold.value);
     }
     // Leaving the crash state on an even tick (`state_crash_leave`).
     for &k in &ride.last.crash_left {

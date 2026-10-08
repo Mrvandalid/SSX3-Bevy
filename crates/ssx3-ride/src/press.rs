@@ -68,6 +68,9 @@ pub struct Press {
     /// `OllieHeld` seen held while holding the press (`+0x10`): let go, the
     /// ollie out; meanwhile the pivot settles.
     ollie: bool,
+    /// This step's `press_depth` asked for the rider's press line
+    /// (`speech_press_line`): the hold over 0.8 and its aim above half way.
+    pub line: bool,
 }
 
 impl Press {
@@ -78,7 +81,7 @@ impl Press {
         board.press_entered = true;
         let mut depth = Smoothed::default();
         depth.aim(1.0, 2.0 / 60.0);
-        Press { phase: Phase::In, depth, hold: Smoothed::default(), pivot: Smoothed::default(), anim: if nose { 0x18 } else { 0x20 }, anim_time: 0.0, time: 0.0, full: 0.0, idle: 0.0, ollie: false }
+        Press { phase: Phase::In, depth, hold: Smoothed::default(), pivot: Smoothed::default(), anim: if nose { 0x18 } else { 0x20 }, anim_time: 0.0, time: 0.0, full: 0.0, idle: 0.0, ollie: false, line: false }
     }
 
     /// Whether the rider may press now: on the snow or a rail (not across
@@ -106,6 +109,7 @@ impl Press {
     /// (pivot, press), `ollie` the `OllieHeld` button.
     pub fn step(&mut self, board: &mut Board, stick: [f32; 2], ollie: bool, dt: f32) -> Event {
         let ticks = dt * 60.0;
+        self.line = false;
         self.depth.step();
         self.hold.step();
         self.pivot.step();
@@ -383,6 +387,9 @@ impl Press {
             0.0
         };
         let crossing = (target <= 0.5 && self.hold.value > 0.5) || (target >= 0.5 && self.hold.value < 0.5);
+        // Past the crossing's test, the line for a hold over 0.8 (as the
+        // state step finds it, before this tick's smoothing).
+        self.line = !crossing && self.hold.value > 0.8;
         let rate = if crossing {
             1.0
         } else {
