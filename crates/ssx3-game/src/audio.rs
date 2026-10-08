@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use bevy::audio::{AddAudioSource, ChannelCount, Decodable, PlaybackSettings, SampleRate, Source};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
+use ssx3_audio::mix::Mix;
 use ssx3_formats::ea_audio::Bank;
 
 use crate::Args;
@@ -359,11 +360,25 @@ impl Spatial {
 /// volume scale and the SPU's output aren't read; linear below it).
 pub const LEVEL: f32 = 0.7;
 
+/// The sound object's mix (`ssx3_audio::mix`): the categories' scalars, from
+/// `MIX.INF` and the race's trims.
+#[derive(Resource, Default)]
+pub struct Mixer(pub Mix);
+
+impl Mixer {
+    /// What a category's volume 127 comes out at: the port's [`LEVEL`] ×
+    /// the category's scalar × the driver's master volume (category 0's,
+    /// × 127 → 0–127).
+    pub fn gain(&self, category: usize) -> f32 {
+        LEVEL * self.0.scalar(category) * f32::from(self.0.master()) / 127.0
+    }
+}
+
 impl Voice {
-    /// Applies the 3D update's result (volume 0–127 × the mix's scalar,
-    /// taken as 1; the pitch clamped as `0x2ABBA0` does, below 0x4000).
-    pub fn hear(&self, h: &Heard) {
-        self.set(h.volume as f32 / 127.0 * LEVEL, h.pan);
+    /// Applies the 3D update's result (volume 0–127 × `gain`, the mix's
+    /// [`Mixer::gain`]; the pitch clamped as `0x2ABBA0` does, below 0x4000).
+    pub fn hear(&self, h: &Heard, gain: f32) {
+        self.set(h.volume as f32 / 127.0 * gain, h.pan);
         self.set_pitch(h.pitch.clamp(0, 0x3FFF) as f32 / 4096.0);
     }
 }
@@ -394,15 +409,27 @@ pub struct SoundPlugin;
 
 impl Plugin for SoundPlugin {
     fn build(&self, app: &mut App) {
-        app.add_audio_source::<VoiceSource>().init_resource::<Sounds>().add_systems(Startup, load_sounds);
+        app.add_audio_source::<VoiceSource>().init_resource::<Sounds>().init_resource::<Mixer>().add_systems(Startup, load_sounds);
     }
 }
 
-fn load_sounds(args: Res<Args>, mut sounds: ResMut<Sounds>) {
+/// The extracted dump's root, from the world's path.
+pub fn extracted(args: &Args) -> &Path {
+    Path::new(&args.world).ancestors().nth(6).unwrap_or(Path::new("extracted"))
+}
+
+/// A config file of `DATA/CONFIG` as `.inf` sections (none if missing).
+pub fn config(args: &Args, name: &str) -> Vec<ssx3_formats::inf::Section> {
+    std::fs::read(extracted(args).join("DATA/CONFIG").join(name)).map(|b| ssx3_formats::inf::parse(&String::from_utf8_lossy(&b))).unwrap_or_default()
+}
+
+fn load_sounds(args: Res<Args>, mut sounds: ResMut<Sounds>, mut mixer: ResMut<Mixer>) {
+    // The race's mix (the world banks' load sets the race's trims).
+    mixer.0 = Mix::race(&config(&args, "MIX.INF"));
     if args.screenshot.is_some() {
         return;
     }
-    let extracted = Path::new(&args.world).ancestors().nth(6).unwrap_or(Path::new("extracted"));
+    let extracted = extracted(&args);
     let started = std::time::Instant::now();
     *sounds = Sounds::load(&extracted.join("DATA/AUDIO/AUDIO.BIG/data/audio"));
     if sounds.is_empty() {

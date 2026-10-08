@@ -29,7 +29,7 @@ Each tick (`0x2AB4C8`, dt 0 while paused) every voice runs `0x2AB3D8`: its callb
 5. **The volume** (`0x2AB940`): the callback's × ((R − d′)/R)², d′ = max(d − 0.5, 0), R the falloff (30 if 0), 0 from R on; × 127 / the reference volume if that isn't 127; clamped to 0–127; × the mix scalar.
 6. The distance is kept for the next tick.
 
-The mix: `mix.inf` sets every category to 100 in mix 0; the port takes the scalar as 1.
+The mix scalar a voice carries is its category's (below, *Categories and the mix*); the port applies it (`ssx3_audio::mix`, `audio::Mixer`).
 
 ## The riders' board loops
 
@@ -103,7 +103,9 @@ The world scripts' sound natives (`ssx3_script::world::ScriptSound`), parameters
 
 ## Categories and the mix
 
-Eleven categories at the sound object's `+0x62BC` + 16 × cat: `+0` the level set (0–1), `+4` × the category's trim, `+8` × its fader (`+0x6394` + 4 × cat), `+0xC` × its option ramp (`+0x63E4` + 4 × cat). `+0xC` is the scalar `sound_mix_scalar` hands to a voice. `sound_set_category_level` (`0x287428`) recomputes one; category 0 also sends ×127 to the driver as the master volume (`0x3B7CB0`), category 4 also its ten sub-scalars (`+0x636C`…, × `gp+0x454`…`+0x478`, the sub-index being a character slot), category 1 also the song.
+Eleven categories at the sound object's `+0x62BC` + 16 × cat: `+0` the level set (0–1), `+4` × the category's trim, `+8` × its fader (`+0x6394` + 4 × cat), `+0xC` × its option ramp (`+0x63E4` + 4 × cat). `+0xC` is the scalar `sound_mix_scalar` hands to a voice. `sound_set_category_level` (`0x287428`) recomputes one (the level clamped to 0–1 first); category 0 also sends ×127 to the driver as the master volume (`0x3B7CB0`), category 4 also its ten sub-scalars (`+0x636C`…, × `gp+0x454`…`+0x478`, the sub-index being a character slot), category 1 also the song.
+
+**The levels a race starts with** (read 2026-10-08): the constructor (`0x284990`) sets the master (category 0) to 10/11 (`0x49E408`, 0.90909094), clears `+0x6470` and applies preset 0 (`sound_set_preset`, every level 10/11); the options' defaults (`0x14F458`: the options word's low half 0x0AAA and bits 16–18 set, so music, speech and effects at 10 of 11, stereo, arcade and DJ on) then give every slider's categories 10/11 again. So in a race every category's level is 10/11, the driver's master 115 of 127, and a scalar is 10/11 × the race's trim (fader and ramp 1 until a fade or mix moves them).
 
 **What they are**, from who uses them: 0 master; 1 music; 2 DJ; 3 PA (stadium announcer); 4 character speech (rider lines, grunts, anim-marker sounds); 5 effects (collisions, crashes, world sounds, wind, thunder, countdown, the pause click); 6 board (the loops, takeoff, landing); 7 not seen used; 8 ambient music (the peaks' ambient songs); 9 arcade effects (boost, trick level, meters); 10 arcade speech (the announcer). A speech stream picks its own by its sample's name (`speech_category_by_name`, `0x29EC08`): `DJ_` 2 (11 in the front end, whose scalar is `+0x5730`), `PA_` 3, `Arcade` 10, anything else 4. `mix.inf`'s nine names (MUSIC, DJ, PA, CHARACTER, BOARD, COLLISION, AMBIENT, ARCADESFX, ARCADESPEECH) don't map one to one onto these.
 
@@ -133,7 +135,7 @@ Eleven categories at the sound object's `+0x62BC` + 16 × cat: `+0` the level se
 
 **Events** (`newrace_event_record`, `0x144BC0`: `0x43D550` + 100 × `[0x535608]`; its first word the kind): 0–4 race, 5–7 slopestyle, 8–10 big air, 11–13 superpipe, 14–16 another kind, 17+ free riding. The peak (`event_peak`, table `0x482980`, as 1, 2, 4): kinds 0, 1 → 1; 2, 3 → 2; 4 → 3; then 1, 2, 3 for each three from 5 to 16; 17, 18 → 1; 19, 20 → 2; 21 → 3.
 
-**Starting it** (`music_start_race`, `0x28CCC0(sound, cue, keep, peak, flag)`): nothing while `sound_game_blocked` (`0x288808`: the GameModule's `+0x28` record's state 1–9) unless `+0x6294`. In radio mode 2: `Peak1Amb`/`Peak2Amb`/`Peak3Amb` by the peak, at mix 8, tag 0x65–0x67, no tick volume, intensity 127. Otherwise an event of kind 17 or more (not in game modes 6–11, keep and flag clear) gets its peak's hub song (`Peak1`/`2`/`3`, mix 1, tag 1–3, cue 12, intensity 127); all others the playlist's current song at mix 1 (remembered as the last, its SEDVALUE at `+0x5778`), cue = the given one (0x24 when flag and kind > 16), and the intensity ramp restarts.
+**Starting it** (`music_start_race`, `0x28CCC0(sound, cue, keep, peak, flag)`): nothing while `sound_game_blocked` (`0x288808`: the GameModule's `+0x28` record, the `Replay` ([gameflow.md](gameflow.md)), in state 1–9: a replay plays; so "blocked" means "in a replay" throughout this doc) unless `+0x6294`. In radio mode 2: `Peak1Amb`/`Peak2Amb`/`Peak3Amb` by the peak, at mix 8, tag 0x65–0x67, no tick volume, intensity 127. Otherwise an event of kind 17 or more (not in game modes 6–11, keep and flag clear) gets its peak's hub song (`Peak1`/`2`/`3`, mix 1, tag 1–3, cue 12, intensity 127); all others the playlist's current song at mix 1 (remembered as the last, its SEDVALUE at `+0x5778`), cue = the given one (0x24 when flag and kind > 16), and the intensity ramp restarts.
 
 **The intensity ramp** (`music_intensity_tick`, `0x28ED28`): for a hub song (tag 1–3) 127; otherwise a frame counter, restarted by `music_intensity_restart` (`0x28EE30`) at every race music start, every crash (`crowd_crash_reaction`) and every reset to the course (`0x299F48`), climbs to N = 800, 1000 or 1200 frames by the focused rider's average stat level (`sound_rider_level_class`: < 4, < 8, else); count / N × 127 goes to the main stream (`0x3D08C0`). So 13 to 20 s at 60 fps after each start or fall.
 
@@ -280,7 +282,7 @@ All for a human rider only, not while blocked, no position, mix 9 unless said.
 
 ## The port
 
-`ssx3_ride::sound::BoardSounds` keeps the readings, classes and smoothed values and gives each loop's bank, slot, volume and pitch per tick; `ride_sound.rs` starts and restarts the voices and runs `audio::Spatial` (the 3D update) against the chase camera. Its choices: the sound tick runs with the race at 60 Hz (the game's runs once a frame); the camera space is taken as x right, y down, z ahead (the listener 25 cm above and 1 m ahead of the eye); stereo pan = sin(azimuth), equal power; volume linear to 0.7 at 127; the mix scalar 1; the countdown 3 s (beeps at 3, 2 and 1 s left); a rail's surface 4 (the port's rails carry none); the smoothing per rider; rider 0 is the human and the focus; the crash impacts' variant comes from a hash of the rider's position (the game's from the sound object's generator, `0x2ADC88`); the tumble loops stop at once.
+`ssx3_ride::sound::BoardSounds` keeps the readings, classes and smoothed values and gives each loop's bank, slot, volume and pitch per tick; `ride_sound.rs` starts and restarts the voices and runs `audio::Spatial` (the 3D update) against the chase camera. Each sound carries its category (above, *What they are*), and its volume is × that category's scalar × the driver's master (`ssx3_audio::mix::Mix`, `audio::Mixer::gain`): a positioned voice each tick, one without a position as it starts. Its choices: the sound tick runs with the race at 60 Hz (the game's runs once a frame); the camera space is taken as x right, y down, z ahead (the listener 25 cm above and 1 m ahead of the eye); stereo pan = sin(azimuth), equal power; volume linear, the driver's 127 at 0.7; the countdown 3 s (beeps at 3, 2 and 1 s left); a rail's surface 4 (the port's rails carry none); the smoothing per rider; rider 0 is the human and the focus; the crash impacts' variant comes from a hash of the rider's position (the game's from the sound object's generator, `0x2ADC88`, which is `rand_clock`); the tumble loops stop at once.
 
 ## Open
 
@@ -441,7 +443,7 @@ All for a human rider only, not while blocked, no position, mix 9 unless said.
 | `0x28E5E8` | `music_game_event` | read | Game events 19–25. |
 | `0x28F808` | `music_next_song` | read | Next song now (overlay). |
 | `0x28BCA0`, `0x28BFF8` | `music_set_radio_mode`, `music_set_custom_playlist` | read | Radio modes; the profile's list. |
-| `0x288808` | `sound_game_blocked` | read | GameModule `+0x28` record in state 1–9. |
+| `0x288808` | `sound_game_blocked` | read | GameModule `+0x28` (the `Replay`) in state 1–9: a replay plays. |
 | `0x285CD8`, `0x285F28` | `audio_fe_enter`, `audio_fe_leave` | read | The front end's banks and music. |
 | `0x28EE68` | `fe_music_screen` | read | Screen number as the cue. |
 | `0x28F960`, `0x28F980` | `fe_music_stop`, `fe_music_restart` | read | The charsel song. |

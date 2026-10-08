@@ -4764,6 +4764,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ssx3-audio"
+version = "0.1.0"
+dependencies = [
+ "ssx3-formats",
+]
+
+[[package]]
 name = "ssx3-extract"
 version = "0.1.0"
 dependencies = [
@@ -4786,6 +4793,7 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "hidapi",
+ "ssx3-audio",
  "ssx3-formats",
  "ssx3-hud",
  "ssx3-ride",

@@ -66,8 +66,8 @@ pub struct Event {
 pub struct Action(pub [u32; 4]);
 
 impl Node {
-    /// > 0 a segment (sample entry kind − 1); 0 a part; −1 a loop node; −2 a
-    /// random pick; −3 posts an event.
+    /// Above 0 a segment (sample entry kind − 1); 0 a part; −1 a loop node;
+    /// −2 a random pick; −3 posts an event.
     pub fn kind(&self) -> i16 {
         self.words[0] as u16 as i16
     }

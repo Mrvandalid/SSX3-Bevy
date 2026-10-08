@@ -1,10 +1,13 @@
 //! The race's sounds: the countdown, every rider's board loops, your
 //! takeoffs and wall hits, and the landings (`ssx3_ride::sound`), each tick after the race's
 //! step, placed by the game's 3D update (`audio::Spatial`) against the
-//! chase camera and played through `audio`. The game runs its sound tick
-//! once a frame; here it runs with the race, 60 times a second.
+//! chase camera and played through `audio`, each at its mix category's
+//! scalar (`audio::Mixer`; the categories are `docs/code/sound.md`'s). The
+//! game runs its sound tick once a frame; here it runs with the race, 60
+//! times a second.
 
 use bevy::prelude::*;
+use ssx3_audio::mix::cat;
 use ssx3_ride::camera::Mode;
 use ssx3_ride::crash::Phase;
 use ssx3_ride::sim;
@@ -12,7 +15,7 @@ use ssx3_ride::sound::{self, BoardSounds, OneShot};
 use ssx3_ride::trick::GrabKind;
 use ssx3_script::world::ScriptSound;
 
-use crate::audio::{Audio, Heard, LEVEL, Listener, Spatial, Voice};
+use crate::audio::{Audio, Heard, Listener, Mixer, Spatial, Voice};
 use crate::ride::Ride;
 
 /// A sound playing on a rider: its voice (none while the cutoff has it
@@ -27,16 +30,18 @@ struct Playing {
     spatial: Spatial,
     /// The callback's volume (a one-shot's stays as started).
     volume: i32,
+    /// Its mix category (the voice's scalar, `+0x214` of its frame).
+    cat: usize,
 }
 
 impl Playing {
-    fn start(audio: &mut Audio, bank: u8, slot: u16, rider: usize, spatial: Spatial, volume: i32) -> Self {
+    fn start(audio: &mut Audio, bank: u8, slot: u16, rider: usize, spatial: Spatial, volume: i32, cat: usize) -> Self {
         let voice = audio.play(bank, usize::from(slot), 0.0, 0.0, 1.0);
-        Playing { voice, bank, slot, rider, at: None, spatial, volume }
+        Playing { voice, bank, slot, rider, at: None, spatial, volume, cat }
     }
 
     /// The 3D update for this tick; false once a one-shot has ended.
-    fn update(&mut self, audio: &mut Audio, listener: &Listener, pos: Vec3) -> bool {
+    fn update(&mut self, audio: &mut Audio, listener: &Listener, pos: Vec3, mixer: &Mixer) -> bool {
         let h: Heard = self.spatial.update(listener.place(pos), self.volume, sim::DT);
         match h.cut {
             Some(true) => {
@@ -49,7 +54,7 @@ impl Playing {
         }
         match &self.voice {
             Some(v) if v.playing() => {
-                v.hear(&h);
+                v.hear(&h, mixer.gain(self.cat));
                 true
             }
             Some(_) => false,
@@ -107,27 +112,29 @@ pub struct RideSounds {
     world_held: Vec<(u32, i32, i32, Playing)>,
 }
 
-/// A sound with no position (no 3D update): at its volume, centred, at
-/// its own rate.
-fn flat(audio: &mut Audio, s: OneShot) -> Option<Voice> {
-    flat_at(audio, s, 0x1000)
+/// A sound with no position (no 3D update): at its volume × its
+/// category's gain as it starts, centred, at its own rate.
+fn flat(audio: &mut Audio, s: OneShot, gain: f32) -> Option<Voice> {
+    flat_at(audio, s, 0x1000, gain)
 }
 
 /// The same at a pitch (SPU units).
-fn flat_at(audio: &mut Audio, s: OneShot, pitch: i32) -> Option<Voice> {
-    audio.play(s.bank, usize::from(s.slot), s.volume as f32 / 127.0 * LEVEL, 0.0, pitch as f32 / 4096.0)
+fn flat_at(audio: &mut Audio, s: OneShot, pitch: i32, gain: f32) -> Option<Voice> {
+    audio.play(s.bank, usize::from(s.slot), s.volume as f32 / 127.0 * gain, 0.0, pitch as f32 / 4096.0)
 }
 
-fn one_shot(slot: &mut Option<Playing>, audio: &mut Audio, s: OneShot, rider: usize) {
+fn one_shot(slot: &mut Option<Playing>, audio: &mut Audio, s: OneShot, rider: usize, cat: usize) {
     if let Some(p) = slot.as_mut() {
         p.stop();
     }
-    *slot = Some(Playing::start(audio, s.bank, s.slot, rider, Spatial::new(s.falloff, s.cutoff), s.volume));
+    *slot = Some(Playing::start(audio, s.bank, s.slot, rider, Spatial::new(s.falloff, s.cutoff), s.volume, cat));
 }
 
 /// Run right after the race's step (`ride::RidePlugin`).
-pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audio: Audio, scripts: Option<ResMut<crate::world::WorldScripts>>) {
+pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audio: Audio, mixer: Res<Mixer>, scripts: Option<ResMut<crate::world::WorldScripts>>) {
     let Some(ride) = ride else { return };
+    let mixer = &*mixer;
+    let gain = |c: usize| mixer.gain(c);
     let Some(cam) = ride.camera.as_ref() else { return };
     let listener = Listener::new(cam.view, cam.look);
     let racers = &ride.race.racers;
@@ -154,10 +161,10 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
         Some(prev) => [2.0f32, 1.0].into_iter().any(|n| prev < -n && clock >= -n),
     };
     if beeps {
-        flat(&mut audio, sound::countdown_beep());
+        flat(&mut audio, sound::countdown_beep(), gain(cat::EFFECTS));
     }
     if ride.last.started {
-        flat(&mut audio, sound::go());
+        flat(&mut audio, sound::go(), gain(cat::ARCADE));
     }
     rs.clock = Some(clock);
     // Your boost (`rider_boost`'s sounds) and trick level.
@@ -167,25 +174,25 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
         rs.held = held;
         if before.boost == 0.0 && you.board.boost > 0.0 {
             if rs.boost_loop.is_none() {
-                rs.boost_loop = flat(&mut audio, sound::boost_loop());
+                rs.boost_loop = flat(&mut audio, sound::boost_loop(), gain(cat::ARCADE));
             }
             if pressed {
-                flat(&mut audio, sound::boost_press());
+                flat(&mut audio, sound::boost_press(), gain(cat::ARCADE));
             }
         } else if pressed && you.board.boost == 0.0 && you.tricks.meter <= 0.0 {
-            flat(&mut audio, sound::boost_empty());
+            flat(&mut audio, sound::boost_empty(), gain(cat::ARCADE));
         }
         // The world's boost pads (native 27's speed and trick boosts).
         if you.board.speed_boost > before.speed_boost {
-            flat(&mut audio, sound::rider_effect(0));
+            flat(&mut audio, sound::rider_effect(0), gain(cat::ARCADE));
         }
         if you.board.trick_boost > before.trick_boost {
-            flat(&mut audio, sound::rider_effect(1));
+            flat(&mut audio, sound::rider_effect(1), gain(cat::ARCADE));
         }
         // A tweak or an Uber begun.
         let grab = you.tricks.anim.map(|a| a.kind);
         if matches!(grab, Some(GrabKind::Tweak | GrabKind::Uber)) && grab != rs.grab {
-            flat(&mut audio, sound::grab_tweak());
+            flat(&mut audio, sound::grab_tweak(), gain(cat::ARCADE));
         }
         rs.grab = grab;
         if rs.level_timer <= 0.0 && you.tricks.level_timer > 0.0 && !you.board.finished {
@@ -196,7 +203,7 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
     rs.delayed.retain_mut(|(t, s)| {
         *t -= sim::DT;
         if *t <= 0.0 {
-            flat(&mut audio, *s);
+            flat(&mut audio, *s, gain(cat::ARCADE));
         }
         *t > 0.0
     });
@@ -209,7 +216,7 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
         // Takeoff: off the snow or a rail into the air, yours alone, with
         // the readings from before this step.
         if k == 0 && matches!(was, Mode::Ground | Mode::Rail) && now == Mode::Air {
-            one_shot(&mut rs.takeoff, &mut audio, sound::takeoff(b, &s.logic.feel), k);
+            one_shot(&mut rs.takeoff, &mut audio, sound::takeoff(b, &s.logic.feel), k, cat::BOARD);
         }
         if was == Mode::Ground {
             s.logic.felt(b);
@@ -222,7 +229,7 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
         if (e.landed.is_some() && b.crash.is_none()) || caught {
             let human = k == 0;
             if human || listener.place(b.pos).0 < 100.0 {
-                one_shot(&mut rs.landing, &mut audio, sound::landing(b, s.impact, human), k);
+                one_shot(&mut rs.landing, &mut audio, sound::landing(b, s.impact, human), k, cat::BOARD);
             }
         }
         // Crashes: the impact as one starts and at the air tumble's hits;
@@ -232,11 +239,11 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
         let hit = was_phase == Some(Phase::Air) && matches!(phase, Some(Phase::Ground | Phase::Respawn));
         if heard && ((was_phase.is_none() && phase.is_some()) || hit) {
             let i = sound::crash_impact(b, impact_variant(b.pos));
-            rs.crashes.push(Playing::start(&mut audio, i.bank, i.slot, k, Spatial::new(i.falloff, i.cutoff), i.volume));
+            rs.crashes.push(Playing::start(&mut audio, i.bank, i.slot, k, Spatial::new(i.falloff, i.cutoff), i.volume, cat::EFFECTS));
         }
         if phase == Some(Phase::Ground) && was_phase != Some(Phase::Ground) && s.tumble.is_none() && heard {
             let sliding = b.crash.is_some_and(|c| c.sliding());
-            one_shot(&mut s.tumble, &mut audio, sound::tumble_loop(sliding), k);
+            one_shot(&mut s.tumble, &mut audio, sound::tumble_loop(sliding), k, cat::EFFECTS);
         } else if phase != Some(Phase::Ground)
             && let Some(mut p) = s.tumble.take()
         {
@@ -251,24 +258,24 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
             {
                 if c.recover >= 1.0 {
                     if rs.recover_last != 1.0 {
-                        flat(&mut audio, sound::recovered());
+                        flat(&mut audio, sound::recovered(), gain(cat::ARCADE));
                         rs.recover_last = 1.0;
                     }
                 } else {
                     let (tap, pitch) = sound::recover_tap(c.recover, rs.recover_last);
-                    flat_at(&mut audio, tap, pitch);
+                    flat_at(&mut audio, tap, pitch, gain(cat::ARCADE));
                     rs.recover_last = c.recover;
                 }
             }
         }
         // Up from a crash on the snow: the landing's sound.
         if e.got_up.is_some() && !e.respawn && heard {
-            one_shot(&mut rs.landing, &mut audio, sound::landing(b, s.impact, k == 0), k);
+            one_shot(&mut rs.landing, &mut audio, sound::landing(b, s.impact, k == 0), k, cat::BOARD);
         }
         // A wall met on the snow (the ground's body collision), yours alone,
         // not while the last still plays.
         if k == 0 && before.grounded && e.wall.is_some() && !rs.wall.as_ref().is_some_and(|p| p.voice.as_ref().is_some_and(Voice::playing)) {
-            one_shot(&mut rs.wall, &mut audio, sound::wall_hit(), k);
+            one_shot(&mut rs.wall, &mut audio, sound::wall_hit(), k, cat::EFFECTS);
         }
     }
     // Riders knocking riders: the bump's thud, the punch's smack, the
@@ -281,13 +288,13 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
         }
         if kn.punch {
             if !sounding(&rs.punch) {
-                one_shot(&mut rs.punch, &mut audio, sound::punch_hit(), kn.by);
+                one_shot(&mut rs.punch, &mut audio, sound::punch_hit(), kn.by, cat::EFFECTS);
             }
             if kn.crashed && kn.by == 0 {
                 rs.delayed.push((sound::KNOCKOUT_DELAY, sound::knockout()));
             }
         } else if listener.place(v.board.pos).0 < 100.0 && !sounding(&rs.bump) {
-            one_shot(&mut rs.bump, &mut audio, sound::bump((v.board.vel + h.board.vel).length()), kn.rider);
+            one_shot(&mut rs.bump, &mut audio, sound::bump((v.board.vel + h.board.vel).length()), kn.rider, cat::EFFECTS);
         }
     }
     // The world scripts' sounds (natives 30, 31, 73).
@@ -299,7 +306,7 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
                     let busy = rs.world_once.iter().any(|(i, p)| *i == instance && p.voice.as_ref().is_some_and(Voice::playing));
                     if let (false, Some(at)) = (busy, place(rt, instance)) {
                         let (s, reference) = sound::world_sound(sound, false, ride.location);
-                        let mut p = Playing::start(&mut audio, s.bank, s.slot, usize::MAX, Spatial::new(s.falloff, s.cutoff).with_reference(reference), s.volume);
+                        let mut p = Playing::start(&mut audio, s.bank, s.slot, usize::MAX, Spatial::new(s.falloff, s.cutoff).with_reference(reference), s.volume, cat::EFFECTS);
                         p.at = Some(at);
                         rs.world_once.push((instance, p));
                     }
@@ -314,7 +321,7 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
                     });
                     if rs.world_held.len() < 30 {
                         let (s, reference) = sound::world_sound(sound, true, ride.location);
-                        let mut p = Playing::start(&mut audio, s.bank, s.slot, usize::MAX, Spatial::new(s.falloff, s.cutoff).with_reference(reference), s.volume);
+                        let mut p = Playing::start(&mut audio, s.bank, s.slot, usize::MAX, Spatial::new(s.falloff, s.cutoff).with_reference(reference), s.volume, cat::EFFECTS);
                         p.at = place(rt, instance);
                         rs.world_held.push((instance, object, sound, p));
                     }
@@ -337,11 +344,11 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
     }
     rs.world_once.retain_mut(|(_, p)| {
         let at = p.at.unwrap_or(Vec3::ZERO);
-        p.update(&mut audio, &listener, at)
+        p.update(&mut audio, &listener, at, mixer)
     });
     for (_, _, _, p) in rs.world_held.iter_mut() {
         let at = p.at.unwrap_or(Vec3::ZERO);
-        p.update(&mut audio, &listener, at);
+        p.update(&mut audio, &listener, at, mixer);
     }
     // The loops: their callbacks, then the 3D update.
     for (k, s) in rs.riders.iter_mut().enumerate() {
@@ -353,30 +360,30 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
                 if let Some(p) = playing.as_mut() {
                     p.stop();
                 }
-                *playing = Some(Playing::start(&mut audio, l.bank, l.slot, k, Spatial::new(sound::LOOP_DISTANCE, sound::LOOP_DISTANCE), 0));
+                *playing = Some(Playing::start(&mut audio, l.bank, l.slot, k, Spatial::new(sound::LOOP_DISTANCE, sound::LOOP_DISTANCE), 0, cat::BOARD));
             }
             if let Some(p) = playing.as_mut() {
                 p.volume = l.volume;
-                p.update(&mut audio, &listener, b.pos);
+                p.update(&mut audio, &listener, b.pos, mixer);
             }
         }
     }
     for s in rs.riders.iter_mut() {
         if let Some(p) = s.tumble.as_mut() {
             let pos = racers.get(p.rider).map_or(Vec3::ZERO, |r| r.board.pos);
-            if !p.update(&mut audio, &listener, pos) {
+            if !p.update(&mut audio, &listener, pos, mixer) {
                 s.tumble = None;
             }
         }
     }
     rs.crashes.retain_mut(|p| {
         let pos = racers.get(p.rider).map_or(Vec3::ZERO, |r| r.board.pos);
-        p.update(&mut audio, &listener, pos)
+        p.update(&mut audio, &listener, pos, mixer)
     });
     for slot in [&mut rs.takeoff, &mut rs.landing, &mut rs.wall, &mut rs.punch, &mut rs.bump] {
         if let Some(p) = slot.as_mut() {
             let pos = racers.get(p.rider).map_or(Vec3::ZERO, |r| r.board.pos);
-            if !p.update(&mut audio, &listener, pos) {
+            if !p.update(&mut audio, &listener, pos, mixer) {
                 *slot = None;
             }
         }
