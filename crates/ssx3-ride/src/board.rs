@@ -2699,7 +2699,7 @@ impl Board {
         // first, then the one nearest 50 above, then an instance's over a
         // patch's and the lower id.
         let mut hits = Vec::new();
-        world.raycast_all_surface(at + n * 200.0, -n, 300.0, &mut hits);
+        world.segment_hits(at + n * 200.0, -n, 300.0, &mut hits);
         let Some(hit) = hits.into_iter().min_by(|a, b| {
             let key = |h: &crate::collide::Hit| (h.outward.dot(n) < 0.3, (h.t - 150.0).abs(), world.pick_rank(h.tri));
             let (ka, kb) = (key(a), key(b));
@@ -2768,7 +2768,7 @@ impl Board {
         // terrain's, then the lower id. Below the bone (a fraction under
         // 0.5), no landing.
         let mut hits = Vec::new();
-        world.raycast_all_surface(at - up * 200.0, up, 400.0, &mut hits);
+        world.segment_hits(at - up * 200.0, up, 400.0, &mut hits);
         let Some(hit) = hits.into_iter().min_by(|a, b| {
             let key = |h: &crate::collide::Hit| ((h.t - 230.0).abs(), world.pick_rank(h.tri));
             let (ka, kb) = (key(a), key(b));
@@ -3019,7 +3019,7 @@ impl Board {
         let Some(c) = world.body_contact(&spheres, bound, Vec3::ZERO, self.human) else { return false };
         let nh = c.normal;
         let mut hits = Vec::new();
-        world.raycast_all_surface(self.pos - nh * 200.0, nh, 400.0, &mut hits);
+        world.segment_hits(self.pos - nh * 200.0, nh, 400.0, &mut hits);
         // `world_segment_pick`: nearest 0.575, then an instance's over a
         // patch's and the lower id.
         let ground = hits.into_iter().min_by(|a, b| (a.t / 400.0 - 0.575).abs().total_cmp(&(b.t / 400.0 - 0.575).abs()).then(world.pick_rank(a.tri).cmp(&world.pick_rank(b.tri))));

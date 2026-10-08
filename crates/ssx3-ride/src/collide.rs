@@ -677,6 +677,15 @@ impl CollisionWorld {
         }
     }
 
+    /// A rider's segment query (`world_segment_hits`, `0x3339C0`, under the
+    /// ground probe and `world_segment_pick`): [`Self::raycast_all_surface`]
+    /// with only the patches whose flags have bit 0 (flags 8 and 0xA never
+    /// pass; 0x40, a loaded location's, every patch here has).
+    pub fn segment_hits(&self, origin: Vec3, dir: Vec3, max_t: f32, out: &mut Vec<Hit>) {
+        self.raycast_all_surface(origin, dir, max_t, out);
+        out.retain(|h| self.patch_flags(h.tri) & 1 != 0);
+    }
+
     fn hit(&self, origin: Vec3, dir: Vec3, t: f32, i: u32, u: f32, v: f32) -> Hit {
         let [a, b, c] = self.corners(i);
         let face = (b - a).cross(c - a).normalize();
