@@ -467,7 +467,7 @@ mod tests {
         b.flakes(&VIEW, &mut again);
         for (a, f) in out.iter().zip(&again) {
             let dz = (f.pos.z - a.pos.z + 100.0).rem_euclid(2000.0);
-            assert!(dz < 0.1 || dz > 1999.9, "{} {}", a.pos, f.pos);
+            assert!(!(0.1..=1999.9).contains(&dz), "{} {}", a.pos, f.pos);
             assert!((f.pos.x - a.pos.x).abs() < 0.01);
         }
     }
