@@ -376,6 +376,10 @@ fn lit_set(w: &world::World, irr: &ssx3_formats::irradiance::Irradiance, inst: &
     name.map_or(default, |n| irr.find(n))
 }
 
+/// A mesh's material and, alpha-tested, its failing pixels'
+/// ([`crate::gs::ModelMaterial::failing`]).
+type PieceMaterials = (Handle<crate::gs::ModelMaterial>, Option<Handle<crate::gs::ModelMaterial>>);
+
 /// What building a model's pieces needs, shared across instances.
 struct PieceBuilder<'a> {
     w: &'a world::World,
@@ -386,7 +390,7 @@ struct PieceBuilder<'a> {
     /// The light sets lit instances use.
     irr: Option<&'a ssx3_formats::irradiance::Irradiance>,
     /// By texture, material flags, mesh flags and light set.
-    cache: std::collections::HashMap<(i16, u16, u16, Option<usize>), Handle<crate::gs::ModelMaterial>>,
+    cache: std::collections::HashMap<(i16, u16, u16, Option<usize>), PieceMaterials>,
 }
 
 impl PieceBuilder<'_> {
@@ -429,7 +433,7 @@ impl PieceBuilder<'_> {
             mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, m.uvs.clone());
             mesh.insert_indices(Indices::U32(m.indices.clone()));
             let key = (tex_id, flags, m.flags & 8, set.map(|(k, _)| k));
-            let material = match self.cache.get(&key) {
+            let (material, failing) = match self.cache.get(&key) {
                 Some(h) => h.clone(),
                 None => {
                     let texture = self.textures.image(tex_id, self.w, self.images);
@@ -437,12 +441,20 @@ impl PieceBuilder<'_> {
                     if let Some((_, s)) = &set {
                         material = material.lit(s);
                     }
-                    let h = self.materials.add(material);
+                    let failing = material.failing().map(|f| self.materials.add(f));
+                    let h = (self.materials.add(material), failing);
                     self.cache.insert(key, h.clone());
                     h
                 }
             };
-            out.push(((self.meshes.add(mesh), material), m.material));
+            let mesh = self.meshes.add(mesh);
+            // An alpha-tested mesh twice: its failing pixels drawn after it.
+            if let Some(failing) = failing {
+                out.push(((mesh.clone(), material), m.material));
+                out.push(((mesh, failing), m.material));
+            } else {
+                out.push(((mesh, material), m.material));
+            }
         }
         out
     }
@@ -1237,18 +1249,21 @@ fn wave_flags(
         if !drawn.insert(key) {
             continue;
         }
-        let mut material = None;
+        // The quad's material, and its failing pixels' when alpha-tested.
+        let mut materials: Vec<Handle<crate::gs::ModelMaterial>> = Vec::new();
         for c in children {
             if let Ok((m, mut v)) = pieces.get_mut(*c) {
-                material.get_or_insert_with(|| m.0.clone());
+                if !materials.contains(&m.0) {
+                    materials.push(m.0.clone());
+                }
                 *v = Visibility::Hidden;
             }
         }
-        if let Some(material) = material {
-            commands.entity(e).with_children(|c| {
+        commands.entity(e).with_children(|c| {
+            for material in materials {
                 c.spawn((Mesh3d(handle.clone()), MeshMaterial3d(material), FlagGrid));
-            });
-        }
+            }
+        });
     }
 }
 

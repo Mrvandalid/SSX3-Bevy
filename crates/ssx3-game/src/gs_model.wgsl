@@ -100,10 +100,24 @@ fn fragment(in: ModelVertexOutput) -> @location(0) vec4<f32> {
     // MODULATE: (T * C) >> 7 per channel, at most 255.
     let rgb = min(floor(t.rgb * c.rgb / 128.0), vec3<f32>(255.0));
     let a = min(floor(t.a * c.a / 128.0), 255.0);
-    // ATST GREATER: kept only where the alpha is above the reference.
+    // ATST GREATER: a pixel passes where the alpha is above the reference.
+    // One failing is drawn all the same, only without its depth (AFAIL
+    // FB_ONLY): the mesh's first draw keeps the passing pixels, writing their
+    // depth, its second (FB_ONLY, `gs.rs`, `fb_only_pipeline`) the failing
+    // ones, without; of those, one of alpha 0 would leave the pixel as it
+    // was (mode 5 at As 0 is Cd), so it is skipped. The sky writes no depth,
+    // so it draws every pixel.
+#ifdef FB_ONLY
+    if (a > params.aref || a == 0.0) {
+        discard;
+    }
+#else
+#ifndef SKY
     if (params.aref >= 0.0 && a <= params.aref) {
         discard;
     }
+#endif
+#endif
     // Blending reads alpha 0x80 as 1.0.
     return vec4<f32>(to_linear(rgb / 255.0), a / 128.0);
 }

@@ -46,6 +46,28 @@ fn gs_pipeline(descriptor: &mut RenderPipelineDescriptor) {
     }
 }
 
+/// The GS's alpha test fails a pixel but still draws it: AFAIL is FB_ONLY
+/// (`gs_set_test` `0x3621A0`), so the pixel is blended into the frame buffer
+/// as a passing one is, only its depth isn't written. A pipeline can't drop
+/// the depth write per pixel, so an alpha-tested mesh is drawn twice: once
+/// keeping the passing pixels with their depth, then (this pipeline, the
+/// shader's `FB_ONLY`) the failing ones without it, blended, still tested
+/// against the depth. The second draw sorts just after the first
+/// ([`FB_ONLY_BIAS`]).
+fn fb_only_pipeline(descriptor: &mut RenderPipelineDescriptor) {
+    if let Some(fragment) = descriptor.fragment.as_mut() {
+        fragment.shader_defs.push("FB_ONLY".into());
+    }
+    if let Some(depth) = descriptor.depth_stencil.as_mut() {
+        depth.depth_write_enabled = Some(false);
+    }
+}
+
+/// How much nearer (metres) a mesh's failing pixels' draw sorts than its
+/// passing ones' (Bevy sorts the blended draws by distance plus this), so it
+/// comes straight after them.
+const FB_ONLY_BIAS: f32 = 0.01;
+
 /// A raw texture as an image: the GS's values, unconverted. It keeps the
 /// app's default sampler (linear, repeating; see `main`): a sampler per
 /// image, hundreds of them, once stopped the terrain from drawing, so the
@@ -190,7 +212,10 @@ impl Material for TerrainShadowMaterial {
 /// program's unlit outputs send as they are), or on a lit instance its light
 /// set evaluated at each vertex's normal ([`LightSet::colour`], in the
 /// vertex shader); a mesh with neither takes 0x80, the texture as it is.
+/// An alpha-tested mesh is drawn a second time with [`ModelMaterial::failing`]
+/// ([`fb_only_pipeline`]).
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
+#[bind_group_data(FbOnlyKey)]
 pub struct ModelMaterial {
     #[uniform(0)]
     pub params: ModelParams,
@@ -199,6 +224,27 @@ pub struct ModelMaterial {
     pub texture: Option<Handle<Image>>,
     /// Blended (ALPHA_1 mode 5) rather than written as is (mode 1).
     pub blend: bool,
+    /// Draws the pixels failing the alpha test, without depth writes.
+    pub failing: bool,
+}
+
+/// What a [`ModelMaterial`]'s or [`RiderMaterial`]'s pipeline depends on:
+/// whether it draws the pixels failing its alpha test ([`fb_only_pipeline`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FbOnlyKey {
+    failing: bool,
+}
+
+impl From<&ModelMaterial> for FbOnlyKey {
+    fn from(m: &ModelMaterial) -> Self {
+        FbOnlyKey { failing: m.failing }
+    }
+}
+
+impl From<&RiderMaterial> for FbOnlyKey {
+    fn from(m: &RiderMaterial) -> Self {
+        FbOnlyKey { failing: m.failing }
+    }
 }
 
 #[derive(ShaderType, Clone, Copy, Debug, Default)]
@@ -220,7 +266,8 @@ pub struct ModelParams {
 /// table in `docs/code/render.md`, *Models*), from its flags' alpha bits
 /// (0x02 tested, 0x04 sorted; mesh flag 8 adds 0x04) and environment bits
 /// (0x20 the map added, 0x40 it masked by the frame's alpha). Every state
-/// tests depth GEQUAL and writes it.
+/// tests depth GEQUAL and writes it, except for the pixels failing the alpha
+/// test, which are drawn without it (AFAIL FB_ONLY, [`fb_only_pipeline`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ModelState {
     /// ALPHA_1 mode 5, (Cs − Cd) × As + Cd; else mode 1, Cs.
@@ -252,7 +299,13 @@ impl ModelMaterial {
         let state = ModelState::of(material_flags, mesh_flags);
         let clamp = UVec4::new(u32::from(material_flags >> 3 & 1), u32::from(material_flags >> 4 & 1), 0, 0);
         let params = ModelParams { uv_offset: Vec2::ZERO, aref: state.aref.map_or(-1.0, f32::from), lit: 0, clamp, light: [Vec4::ZERO; 10] };
-        ModelMaterial { params, texture, blend: state.blend }
+        ModelMaterial { params, texture, blend: state.blend, failing: false }
+    }
+
+    /// The second draw of an alpha-tested mesh: the pixels failing the test,
+    /// blended without depth writes ([`fb_only_pipeline`]). `None` with no test.
+    pub fn failing(&self) -> Option<Self> {
+        (self.params.aref >= 0.0).then(|| ModelMaterial { failing: true, ..self.clone() })
     }
 
     /// Lit by `set` (draw flag 1: the kind-3 program's light routine).
@@ -276,8 +329,15 @@ impl Material for ModelMaterial {
         if self.blend { AlphaMode::Blend } else { AlphaMode::Opaque }
     }
 
-    fn specialize(_: &MaterialPipeline, descriptor: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, _: MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
+    fn depth_bias(&self) -> f32 {
+        if self.failing { FB_ONLY_BIAS } else { 0.0 }
+    }
+
+    fn specialize(_: &MaterialPipeline, descriptor: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, key: MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
         gs_pipeline(descriptor);
+        if key.bind_group_data.failing {
+            fb_only_pipeline(descriptor);
+        }
         Ok(())
     }
 }
@@ -292,8 +352,10 @@ impl Material for ModelMaterial {
 /// `alph…` or `ea…` (`charmodel_fixup` `0x386240`: flag 0x8000) is blended
 /// (ALPHA_1 mode 5) where its alpha passes GREATER 92, sorted; any other is
 /// written as it is (mode 1) with no test. The set is the rider's of this frame
-/// (`crate::rider_light`).
+/// (`crate::rider_light`). A blended part is drawn a second time with
+/// [`RiderMaterial::failing`] ([`fb_only_pipeline`]).
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
+#[bind_group_data(FbOnlyKey)]
 pub struct RiderMaterial {
     #[uniform(0)]
     pub params: RiderParams,
@@ -301,6 +363,8 @@ pub struct RiderMaterial {
     #[sampler(2)]
     pub texture: Option<Handle<Image>>,
     pub blend: bool,
+    /// Draws the pixels failing the alpha test, without depth writes.
+    pub failing: bool,
 }
 
 #[derive(ShaderType, Clone, Copy, Debug, Default)]
@@ -319,7 +383,13 @@ impl RiderMaterial {
         let slot = slot.to_ascii_lowercase();
         let blend = slot.starts_with("alph") || slot.starts_with("ea");
         let params = RiderParams { aref: if blend { 92.0 } else { -1.0 }, blend: u32::from(blend), light: [Vec4::ZERO; 10] };
-        RiderMaterial { params, texture, blend }
+        RiderMaterial { params, texture, blend, failing: false }
+    }
+
+    /// The second draw of a blended part: the pixels failing its alpha test,
+    /// blended without depth writes ([`fb_only_pipeline`]). `None` with no test.
+    pub fn failing(&self) -> Option<Self> {
+        (self.params.aref >= 0.0).then(|| RiderMaterial { failing: true, ..self.clone() })
     }
 
     /// Lit by `set`.
@@ -347,8 +417,15 @@ impl Material for RiderMaterial {
         if self.blend { AlphaMode::Blend } else { AlphaMode::Opaque }
     }
 
-    fn specialize(_: &MaterialPipeline, descriptor: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, _: MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
+    fn depth_bias(&self) -> f32 {
+        if self.failing { FB_ONLY_BIAS } else { 0.0 }
+    }
+
+    fn specialize(_: &MaterialPipeline, descriptor: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, key: MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
         gs_pipeline(descriptor);
+        if key.bind_group_data.failing {
+            fb_only_pipeline(descriptor);
+        }
         Ok(())
     }
 }
@@ -360,7 +437,9 @@ impl Material for RiderMaterial {
 /// nothing has been drawn yet (depth still cleared), first among the
 /// blended draws, in the game's order among its own meshes ([`SkyMaterial::order`]).
 /// The same picture: the opaque draws before it hide it where they are,
-/// and the blended draws after it blend over it.
+/// and the blended draws after it blend over it. With Z writes off an alpha
+/// test changes nothing (its failing pixels are drawn all the same, AFAIL
+/// FB_ONLY: [`fb_only_pipeline`]), so every pixel is drawn.
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 #[bind_group_data(SkyKey)]
 pub struct SkyMaterial {
@@ -390,7 +469,7 @@ impl From<&SkyMaterial> for SkyKey {
 
 impl SkyMaterial {
     pub fn new(texture: Option<Handle<Image>>, material_flags: u16, mesh_flags: u16, order: u32) -> Self {
-        let ModelMaterial { params, texture, blend } = ModelMaterial::new(texture, material_flags, mesh_flags);
+        let ModelMaterial { params, texture, blend, .. } = ModelMaterial::new(texture, material_flags, mesh_flags);
         SkyMaterial { params, texture, blend, order }
     }
 }
@@ -459,5 +538,19 @@ mod tests {
         assert_eq!(s(0x27, 0), ModelState { blend: true, aref: Some(20) });
         assert_eq!(s(0x41, 0), ModelState { blend: true, aref: Some(20) });
         assert_eq!(s(0x19, 0), ModelState { blend: false, aref: None });
+    }
+
+    #[test]
+    fn alpha_tested_draws_have_a_failing_pixels_draw() {
+        // Every alpha test's failing pixels are drawn (AFAIL FB_ONLY), so
+        // every tested state has a second draw; opaque ones have none.
+        let failing = |flags| ModelMaterial::new(None, flags, 0).failing().map(|m| (m.failing, m.params.aref));
+        assert_eq!(failing(0x01), None);
+        assert_eq!(failing(0x03), Some((true, 92.0)));
+        assert_eq!(failing(0x07), Some((true, 20.0)));
+        let rider = |slot| RiderMaterial::new(None, slot).failing().map(|m| (m.failing, m.params.aref));
+        assert_eq!(rider("bord"), None);
+        assert_eq!(rider("alph"), Some((true, 92.0)));
+        assert_eq!(rider("EA01"), Some((true, 92.0)));
     }
 }

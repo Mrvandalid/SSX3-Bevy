@@ -98,12 +98,21 @@ fn fragment(in: RiderVertexOutput) -> @location(0) vec4<f32> {
     // HIGHLIGHT2: (T * C) >> 7 + Av per channel, at most 255; the alpha At.
     let rgb = min(floor(t.rgb * c.rgb / 128.0) + c.a, vec3<f32>(255.0));
     let a = t.a;
-    // ATST GREATER: kept only where the alpha is above the reference. (The
-    // game's AFAIL is FB_ONLY, which blends the rest without a depth write:
-    // docs/deviations.md.)
+    // ATST GREATER: a pixel passes where the alpha is above the reference.
+    // One failing is drawn all the same, only without its depth (AFAIL
+    // FB_ONLY): the part's first draw keeps the passing pixels, writing their
+    // depth, its second (FB_ONLY, `gs.rs`, `fb_only_pipeline`) the failing
+    // ones, without; of those, one of alpha 0 would leave the pixel as it
+    // was (mode 5 at As 0 is Cd), so it is skipped.
+#ifdef FB_ONLY
+    if (a > params.aref || a == 0.0) {
+        discard;
+    }
+#else
     if (params.aref >= 0.0 && a <= params.aref) {
         discard;
     }
+#endif
     // Blending (ALPHA_1 mode 5) reads alpha 0x80 as 1.0; mode 1 writes Cs.
     return vec4<f32>(to_linear(rgb / 255.0), select(1.0, a / 128.0, params.blend != 0u));
 }

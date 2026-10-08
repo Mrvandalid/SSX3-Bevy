@@ -499,16 +499,19 @@ pub fn spawn(
         (idx, wts)
     };
 
-    let mut slot_materials: std::collections::HashMap<String, Handle<RiderMaterial>> = Default::default();
+    // Each slot's material and, blended, its failing pixels' (`RiderMaterial::failing`).
+    let mut slot_materials: std::collections::HashMap<String, (Handle<RiderMaterial>, Option<Handle<RiderMaterial>>)> = Default::default();
     let outfit_textures = default_textures(&char_dir, rider);
     for model in &parts {
         for m in &model.meshes {
             let slot = model.materials.get(m.material).cloned().unwrap_or_default();
-            let material = slot_materials
+            let (material, failing) = slot_materials
                 .entry(slot.clone())
                 .or_insert_with(|| {
                     let texture = slot_texture(&textures_dir, rider, &slot, outfit_textures.get(&slot.to_ascii_lowercase()).map(String::as_str)).map(|img| images.add(img));
-                    materials.add(RiderMaterial::new(texture, &slot).lit(&crate::rider_light::neutral()))
+                    let material = RiderMaterial::new(texture, &slot).lit(&crate::rider_light::neutral());
+                    let failing = material.failing().map(|f| materials.add(f));
+                    (materials.add(material), failing)
                 })
                 .clone();
             let (idx, wts) = skin_of(&m.influences);
@@ -519,13 +522,14 @@ pub fn spawn(
             mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_INDEX, VertexAttributeValues::Uint16x4(idx));
             mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, wts);
             mesh.insert_indices(Indices::U32(m.indices.clone()));
-            let child = commands
-                .spawn((
-                    Mesh3d(meshes.add(mesh)),
-                    MeshMaterial3d(material),
-                    SkinnedMesh { inverse_bindposes: inverse_bindposes.clone(), joints: skin_joints.clone() },
-                ))
-                .id();
+            let mesh = meshes.add(mesh);
+            let skin = SkinnedMesh { inverse_bindposes: inverse_bindposes.clone(), joints: skin_joints.clone() };
+            // A blended part twice: its failing pixels drawn after it.
+            if let Some(failing) = failing {
+                let child = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(failing), skin.clone())).id();
+                commands.entity(root).add_child(child);
+            }
+            let child = commands.spawn((Mesh3d(mesh), MeshMaterial3d(material), skin)).id();
             commands.entity(root).add_child(child);
         }
     }
@@ -599,7 +603,7 @@ pub fn spawn(
     };
     commands.entity(root).insert((
         shadow,
-        RiderMaterials(slot_materials.into_values().collect()),
+        RiderMaterials(slot_materials.into_values().flat_map(|(m, f)| std::iter::once(m).chain(f)).collect()),
         Rider { joints, parents, feet, board_bind, foot_on_board, mirror, board_mirror, masks, accessories, flap_bones, flap_rest },
         BoardPose { root: board_bind[0], child: board_bind[1] },
         Flap::default(),
