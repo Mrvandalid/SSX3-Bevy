@@ -39,7 +39,7 @@ use ssx3_ride::collide::{self, CollisionWorld};
 use ssx3_ride::ai::Brain;
 use ssx3_ride::race::{Race, RaceEvents};
 use ssx3_ride::sim::{self, Sample};
-use ssx3_ride::trick::{L1, L2, Landing, R1, R2, TrickInput, Tricks};
+use ssx3_ride::trick::{L1, L2, Landing, R1, R2, TrickInput};
 
 use crate::Args;
 use crate::flycam::FlyCam;
@@ -301,7 +301,7 @@ pub fn setup(
     commands.insert_resource(Ride {
         prev: race.racers.iter().map(|r| r.board.clone()).collect(),
         prev_inputs: race.racers.iter().map(|r| r.anim.inputs).collect(),
-        prev_turns: race.racers.iter().map(|r| turns(&r.tricks)).collect(),
+        prev_turns: race.racers.iter().map(|r| turns(&r.board)).collect(),
         last: RaceEvents::default(),
         last_input: Input::default(),
         ups: race.racers.iter().map(|r| dir_to_bevy(r.board.normal)).collect(),
@@ -478,7 +478,7 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
     }
     ride.prev = ride.race.racers.iter().map(|r| r.board.clone()).collect();
     ride.prev_inputs = ride.race.racers.iter().map(|r| r.anim.inputs).collect();
-    ride.prev_turns = ride.race.racers.iter().map(|r| turns(&r.tricks)).collect();
+    ride.prev_turns = ride.race.racers.iter().map(|r| turns(&r.board)).collect();
     ride.race.autopilot = ride.auto;
     if ride.auto && ride.pilot.is_none() && ride.race.clock >= 0.0 {
         ride.pilot = Some(Brain::new(&ride.race.course.ai, &ride.race.racers[0].board, 0));
@@ -634,9 +634,12 @@ fn toggles(mut commands: Commands, keys: Res<ButtonInput<KeyCode>>, ride: Option
 
 /// Racer `k`'s pose between the last two steps, in Bevy space: feet, nose
 /// direction and up.
-/// The drawn spin, flip and flip-axis share.
-fn turns(t: &Tricks) -> [f32; 3] {
-    [t.spin, t.flip, t.rotation.share]
+/// The drawn spin, flip and flip-axis share: the board's, as the step left
+/// them (`Board::drawn`: what the race poses with, cleared as the air's exit
+/// or a crash puts them into the frame, and turned with a wall turn), not
+/// the tricks' copy, a step behind at those.
+fn turns(b: &Board) -> [f32; 3] {
+    [-b.drawn[0], b.drawn[1], b.drawn_share]
 }
 
 /// A racer as drawn between its last two steps: the feet (Bevy space) and
@@ -669,7 +672,7 @@ fn pose(ride: &Ride, k: usize, alpha: f32) -> (Vec3, Vec3, Vec3) {
         (feet, Quat::from_mat3(&Mat3::from_cols(nose.cross(up).normalize_or(Vec3::X), nose, up)).normalize())
     };
     let (fa, qa) = frame(a, ride.prev_turns.get(k).copied().unwrap_or_default());
-    let (fb, qb) = frame(b, turns(&racer.tricks));
+    let (fb, qb) = frame(b, turns(b));
     let qa = if qa.dot(qb) < 0.0 { -qa } else { qa };
     let q = qa.slerp(qb, alpha);
     (fa.lerp(fb, alpha), q * Vec3::Y, q * Vec3::Z)
