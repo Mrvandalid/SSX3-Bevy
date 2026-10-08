@@ -114,8 +114,15 @@ pub struct Racer {
     /// What the rider plays (`crate::anim`), picked and stepped after each
     /// step; its pose puts the board for the touchdown.
     pub anim: crate::anim::Anim,
-    /// Progress along the race line (cm).
+    /// Progress along the race line (cm), the port's stand-in, by which its
+    /// own resets go on.
     pub progress: f32,
+    /// Its place on the race pieces as the game tracks it
+    /// ([`crate::track`]): the distance to the finish, and the finish.
+    pub tracking: crate::track::Tracking,
+    /// The course's length along its pieces: the distance to the finish at
+    /// the start (`Rider+0x4D8`, `riders_rows_reset`).
+    pub length: f32,
     /// Race time at the finish.
     pub finished: Option<f32>,
     pub resets: usize,
@@ -249,7 +256,9 @@ impl Race {
             board.human = player && k == 0;
             let control = if player && k == 0 { Control::Player } else { Control::Ai(Box::new(Brain::new(&course.ai, &board, k as u32))) };
             let track = matches!(control, Control::Player).then(|| Box::new(Brain::new(&course.ai, &board, 0)));
-            racers.push(Racer { board, control, anim: crate::anim::Anim::default(), progress: 0.0, finished: None, resets: 0, tricks: Tricks::for_player(player && k == 0), slow: 0.0, lost: 0.0, last_reset: (f32::NEG_INFINITY, 0), reset_at: None, teleport_to: None, window: (0.0, 0.0), glance: crate::glance::Glance::default(), track });
+            let tracking = crate::track::Tracking::start(&course.pieces, course.start_pieces.get(k).copied().unwrap_or(0), board.pos);
+            let length = tracking.left;
+            racers.push(Racer { board, control, anim: crate::anim::Anim::default(), progress: 0.0, tracking, length, finished: None, resets: 0, tricks: Tricks::for_player(player && k == 0), slow: 0.0, lost: 0.0, last_reset: (f32::NEG_INFINITY, 0), reset_at: None, teleport_to: None, window: (0.0, 0.0), glance: crate::glance::Glance::default(), track });
         }
         Race { course, tuning, trick_tuning: TrickTuning::default(), racers, clock: -countdown, counting: countdown > 0.0, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| crate::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, anims: None, autopilot: false, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default(), draws: None }
     }
@@ -345,7 +354,6 @@ impl Race {
             self.choose_all();
             return ev;
         }
-        let finish = self.course.finish;
         // The riders as the AI sees them (`Rider+0x00` rows).
         let riders: Vec<Option<ai::Rider>> = self
             .racers
@@ -359,7 +367,7 @@ impl Race {
             })
             .collect();
         let rival = self.rival_character;
-        let player_left = finish - self.racers[0].progress;
+        let player_left = self.racers[0].tracking.left;
         // For the reactions: the finish times so far (places), and the
         // game tick's parity.
         let finish_times: Vec<Option<f32>> = self.racers.iter().map(|r| r.finished).collect();
@@ -372,13 +380,13 @@ impl Race {
         let mut inputs = Vec::with_capacity(n);
         for (k, r) in self.racers.iter_mut().enumerate() {
             if let Some(t) = &mut r.track {
-                (t.tick, t.past_finish) = (Some(tick), r.finished.is_some());
+                (t.tick, t.past_finish) = (Some(tick), r.tracking.least <= 0.0);
                 t.track(&self.course.ai, &r.board);
             }
             // The AI's rubber band against the player (rider 0): its time
             // scale eases toward the band's by 0.05/s (`0x120090`).
             if matches!(r.control, Control::Ai(_)) && k > 0 {
-                let target = ai::time_scale(k > 1, finish - r.progress, player_left);
+                let target = ai::time_scale(k > 1, r.tracking.left, player_left);
                 r.board.time_scale = crate::lean::approach(r.board.time_scale, target, 0.000_833_333_4);
             }
             let dt = DT * r.board.time_scale;
@@ -409,7 +417,7 @@ impl Race {
                     // stick as at the gate; pushing off it isn't read, and
                     // back after a reset the port pushes forward at once.
                     // The path is followed as every step.
-                    (brain.tick, brain.past_finish) = (Some(tick), r.finished.is_some());
+                    (brain.tick, brain.past_finish) = (Some(tick), r.tracking.least <= 0.0);
                     brain.track(&self.course.ai, &r.board);
                     ai_gate(k, to_start, &mut brain.desired, &mut self.rand);
                     (Input { tuck: 1.0, ..Input::default() }, TrickInput::default())
@@ -417,7 +425,7 @@ impl Race {
                 Control::Ai(brain) => {
                     // The game's AI (`crate::ai`); its boost is paid for from the meter.
                     let around = ai::Around { me: k, riders: &riders, hit_by: r.board.hit_by, aggressive: rival == Some(r.board.character), meter: r.tricks.meter, level_timer: r.tricks.level_timer > 0.0 , rows: Some(&self.rows[k]) };
-                    (brain.tick, brain.past_finish) = (Some(tick), r.finished.is_some());
+                    (brain.tick, brain.past_finish) = (Some(tick), r.tracking.least <= 0.0);
                     let before = self.rand;
                     let (mut input, mut trick_input) = brain.input_around(&self.course.ai, &r.board, &around, &mut self.rand);
                     note(&mut self.draws, tick, k, "ai", before, self.rand);
@@ -657,7 +665,8 @@ impl Race {
                 ev.landings.push((k, landing));
             }
             r.progress = self.course.line.project(r.board.pos, r.progress, 5000.0);
-            if self.course.finish_line && r.finished.is_none() && r.progress >= finish {
+            let at_finish = r.tracking.update(&self.course.pieces, r.board.pos, r.board.vel, tick);
+            if at_finish && r.finished.is_none() {
                 r.finished = Some(self.clock);
                 // `Rider+0x470`: the finish state comes at the next riding tick.
                 r.board.finished = true;
@@ -767,7 +776,8 @@ impl Race {
         }
     }
 
-    /// Racer indices in race order: finishers by time, then by progress.
+    /// Racer indices in race order: finishers by time, then by the distance
+    /// to the finish.
     pub fn standings(&self) -> Vec<usize> {
         let mut order: Vec<usize> = (0..self.racers.len()).collect();
         order.sort_by(|&a, &b| {
@@ -776,7 +786,7 @@ impl Race {
                 (Some(x), Some(y)) => x.total_cmp(&y),
                 (Some(_), None) => std::cmp::Ordering::Less,
                 (None, Some(_)) => std::cmp::Ordering::Greater,
-                (None, None) => rb.progress.total_cmp(&ra.progress),
+                (None, None) => ra.tracking.left.total_cmp(&rb.tracking.left),
             }
         });
         order
@@ -795,9 +805,10 @@ impl Race {
     /// The results once the game counts the race over (`0x12A250`: every
     /// human player past the line; with none, every rider): each racer's
     /// time and whether it's projected, fastest first. A rider still racing
-    /// is given (`0x122D78`) the time so far plus the distance left at its
-    /// average speed so far, or at (30 − its grid slot) cm a tick if that's
-    /// faster (`race_results`, `0x23A638`, which then ranks them).
+    /// is given (`0x122D78`) the ticks so far plus the distance left (whole
+    /// ticks) at its average speed so far (the course's length less the
+    /// distance left, over the ticks), or at (30 − its grid slot) cm a tick
+    /// if that's faster (`race_results`, `0x23A638`, which then ranks them).
     pub fn results(&self) -> Option<Vec<(usize, f32, bool)>> {
         let players: Vec<&Racer> = self.racers.iter().filter(|r| matches!(r.control, Control::Player)).collect();
         let over = if players.is_empty() { self.over() } else { players.iter().all(|r| r.finished.is_some()) };
@@ -811,9 +822,12 @@ impl Race {
             .map(|(k, r)| match r.finished {
                 Some(t) => (k, t, false),
                 None => {
-                    let elapsed = self.clock.max(DT);
-                    let speed = (r.progress / elapsed).max((30.0 - k as f32) * 60.0);
-                    (k, elapsed + (self.course.finish - r.progress).max(0.0) / speed, true)
+                    let elapsed = (self.clock * 60.0).round().max(1.0);
+                    let mut speed = (r.length - r.tracking.left) / elapsed;
+                    if speed < 30.0 - k as f32 {
+                        speed = 30.0 - k as f32;
+                    }
+                    (k, (elapsed + (r.tracking.left / speed).trunc()) / 60.0, true)
                 }
             })
             .collect();
@@ -891,12 +905,12 @@ mod tests {
         race.clock = 100.0;
         assert!(race.results().is_none());
         race.racers[0].finished = Some(90.0);
-        race.racers[1].progress = 50_000.0; // 500 cm/s so far: (30 − 1) cm a tick is faster
-        race.racers[2].progress = 99_000.0; // 990 cm/s: (30 − 2) × 60 = 1,680 is faster
+        race.racers[1].tracking.left = 50_000.0; // 500 cm/s so far: (30 − 1) cm a tick is faster
+        race.racers[2].tracking.left = 1_000.0; // 990 cm/s: (30 − 2) cm a tick is faster
         let r = race.results().unwrap();
         assert_eq!(r[0], (0, 90.0, false));
         assert_eq!(r[1].0, 2);
-        assert!((r[1].1 - (100.0 + 1000.0 / 1680.0)).abs() < 1e-3);
-        assert!((r[2].1 - (100.0 + 50_000.0 / 1740.0)).abs() < 1e-3, "{r:?}");
+        assert!((r[1].1 - (6000.0 + (1000.0f32 / 28.0).trunc()) / 60.0).abs() < 1e-3);
+        assert!((r[2].1 - (6000.0 + (50_000.0f32 / 29.0).trunc()) / 60.0).abs() < 1e-3, "{r:?}");
     }
 }

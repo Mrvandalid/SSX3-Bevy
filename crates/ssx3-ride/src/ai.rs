@@ -51,8 +51,13 @@ pub struct Around<'a> {
 /// every path whose box holds `p`, in order, then the rest by their box's
 /// distance, nearest first (ties to the lower index); at most `max`.
 fn paths_near(paths: &[AiPath], p: Vec3, max: usize) -> Vec<usize> {
-    let mut inside: Vec<usize> = (0..paths.len()).filter(|&i| paths[i].box_distance(p) == 0.0).collect();
-    let mut rest: Vec<(f32, usize)> = (0..paths.len()).filter(|&i| paths[i].box_distance(p) > 0.0).map(|i| (paths[i].box_distance(p), i)).collect();
+    nearest_boxes(paths.len(), |i| paths[i].box_distance(p), max)
+}
+
+/// The order `paths_near` takes, of `n` paths by their box distances.
+pub(crate) fn nearest_boxes(n: usize, distance: impl Fn(usize) -> f32, max: usize) -> Vec<usize> {
+    let mut inside: Vec<usize> = (0..n).filter(|&i| distance(i) == 0.0).collect();
+    let mut rest: Vec<(f32, usize)> = (0..n).filter(|&i| distance(i) > 0.0).map(|i| (distance(i), i)).collect();
     rest.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     inside.extend(rest.into_iter().map(|r| r.1));
     inside.truncate(max);
@@ -245,7 +250,7 @@ impl AiPath {
 
     /// `path_box_distance` (`0x26A6D8`): the largest of the three axis
     /// distances from `p` to the box, 0 inside.
-    fn box_distance(&self, p: Vec3) -> f32 {
+    pub(crate) fn box_distance(&self, p: Vec3) -> f32 {
         let (lo, hi) = self.bounds;
         (lo - p).max(p - hi).max(Vec3::ZERO).max_element()
     }
@@ -263,8 +268,13 @@ impl AiPath {
     }
 
     /// Events overlapping `[s0, s1]` (`0x26A7A8`).
-    fn events_in(&self, s0: f32, s1: f32) -> impl Iterator<Item = &Event> {
+    pub(crate) fn events_in(&self, s0: f32, s1: f32) -> impl Iterator<Item = &Event> {
         self.events.iter().filter(move |e| e.start <= s1 && e.end >= s0)
+    }
+
+    /// Whether a junction overlaps `[s0, s1]` (`path_junction_in`, `0x26A9B0`).
+    pub(crate) fn junction_in(&self, s0: f32, s1: f32) -> bool {
+        self.events_in(s0, s1).any(|e| JUNCTIONS.contains(&e.kind))
     }
 }
 
@@ -504,7 +514,7 @@ impl Brain {
             self.choose(paths, board, None);
         } else if self.s > p.line.length() - 200.0 {
             self.choose(paths, board, Some(self.path));
-        } else if p.events_in(self.s_prev, self.s).any(|e| JUNCTIONS.contains(&e.kind)) {
+        } else if p.junction_in(self.s_prev, self.s) {
             self.choose(paths, board, None);
         }
     }

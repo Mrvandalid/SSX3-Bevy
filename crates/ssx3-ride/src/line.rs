@@ -150,13 +150,21 @@ pub struct Course {
     /// The paths the AI follows (`crate::ai`); the race line alone where the
     /// location has none.
     pub ai: Vec<crate::ai::AiPath>,
+    /// The race pieces each rider is tracked on ([`crate::track`]), and
+    /// each start slot's piece (the start record's `+0x20`), in slot order.
+    pub pieces: Vec<crate::track::Piece>,
+    pub start_pieces: Vec<usize>,
 }
 
 impl Course {
     /// A course from a line alone (tests, locations without paths).
     pub fn from_line(line: Line, finish: f32) -> Self {
         let ai = vec![crate::ai::AiPath::of_line(line.clone())];
-        Course { line, finish, finish_line: true, starts: Vec::new(), checkpoints: Vec::new(), ai }
+        // One piece, finishing on a finish event from the finish on.
+        let mut path = crate::ai::AiPath::of_line(line.clone());
+        path.events.push(crate::ai::Event { kind: crate::track::FINISH, value: 0, start: finish, end: line.length() });
+        let pieces = vec![crate::track::Piece { path, to_finish: finish }];
+        Course { line, finish, finish_line: true, starts: Vec::new(), checkpoints: Vec::new(), ai, pieces, start_pieces: Vec::new() }
     }
 }
 
@@ -203,7 +211,17 @@ pub fn race_line(paths: &aip::Paths) -> Option<Course> {
     if ai.is_empty() {
         ai.push(crate::ai::AiPath::of_line(line.clone()));
     }
-    Some(Course { line, finish, finish_line, starts: starts.iter().map(marker).collect(), checkpoints: paths.checkpoints.iter().map(marker).collect(), ai })
+    // The pieces with a line, and where each of the file's went.
+    let mut index = Vec::with_capacity(paths.track.len());
+    let mut track = Vec::new();
+    for p in &paths.track {
+        index.push(track.len());
+        if let Some(path) = crate::ai::AiPath::new(p) {
+            track.push(crate::track::Piece { path, to_finish: p.to_finish });
+        }
+    }
+    let start_pieces = starts.iter().map(|m| index.get(m.piece as usize).copied().unwrap_or(0).min(track.len().saturating_sub(1))).collect();
+    Some(Course { line, finish, finish_line, starts: starts.iter().map(marker).collect(), checkpoints: paths.checkpoints.iter().map(marker).collect(), ai, pieces: track, start_pieces })
 }
 
 /// The race of `location` (its path block with id 0), if it has one.
