@@ -64,6 +64,91 @@ pub struct Bank {
 pub struct Patch {
     pub params: BTreeMap<u8, u32>,
     pub streams: Vec<Stream>,
+    /// The regions the library reads ([`Region`]).
+    pub regions: Vec<Region>,
+}
+
+/// One region of a patch as the EA sound library reads it into its patch
+/// record (`0x3BA610`, from the voice start's caller `0x3BB0D8`): the tags
+/// up to an `0xFE` (or the patch's end), each region starting from the
+/// library's defaults. A play request plays every region whose ranges take
+/// its velocity and key (the game's requests: 127 and 60). Values are the
+/// tags' big-endian bytes sign-extended by their length, then cut to the
+/// record's field. Tables (envelope, tremolo, vibrato) are at the tag's
+/// value bytes plus its value. `docs/formats/ea-audio.md`, *Regions*.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Region {
+    /// Tags 1-2 and 3-4: the velocities and keys it plays for (0-127).
+    pub velocity: (i8, i8),
+    pub key: (i8, i8),
+    /// Tag 6 (`+0x0C`): its priority for a voice.
+    pub priority: i8,
+    /// Tag 7 (`+0x0D`): the key the sample sounds at its own rate (60); a
+    /// request's key plays it (key - this) x 100 cents up.
+    pub root_key: i8,
+    /// Tag 9 (`+0x0F`): the envelope's segments (1).
+    pub env_count: u8,
+    /// Tag 0x0C (`+0x11`): its pan (64 the middle), and tag 0x0D's spread.
+    pub pan: i8,
+    pub pan_spread: i8,
+    /// Tag 0x0E (`+0x14`): its volume (127), and tag 0x0F's spread.
+    pub volume: i8,
+    pub volume_spread: i8,
+    /// Tag 0x10 (`+0x04`, cents) and tag 0x11's spread (`+0x06`).
+    pub fine_tune: i16,
+    pub pitch_spread: i16,
+    /// Tag 0x19 (`+0x28`): the envelope, (ticks of 10 ms, level 0-127) per
+    /// segment (a negative time: for ever); without one, 127 for ever
+    /// (`0x44C180`). Tag 0x1C (`+0x1A`): the level it starts from (127).
+    pub envelope: Vec<(i32, i32)>,
+    pub env_start: i8,
+    /// Tag 0x1D (`+0x2C`): a volume table stepped a tick at a time (tag
+    /// 0x1E's entries, `+0x1B`), from a random entry below tag 0x1F's
+    /// (`+0x1C`).
+    pub tremolo: Vec<i8>,
+    pub tremolo_start: u8,
+    /// Tag 0x20 (`+0x30`): a pitch table stepped likewise (tag 0x21's
+    /// entries, `+0x1D`; from a random one when tag 0x23 `+0x1E` is set), each
+    /// entry's offset from 64 x tag 0x22 (`+0x54`) / 64 cents.
+    pub vibrato: Vec<i8>,
+    pub vibrato_depth: i16,
+    pub vibrato_random: bool,
+    /// The stream's tags (`0x80` on).
+    pub stream: Stream,
+}
+
+impl Default for Region {
+    /// The library's defaults (`0x3BA610`).
+    fn default() -> Self {
+        Region {
+            velocity: (0, 127),
+            key: (0, 127),
+            priority: 0,
+            root_key: 60,
+            env_count: 1,
+            pan: 64,
+            pan_spread: 0,
+            volume: 127,
+            volume_spread: 0,
+            fine_tune: 0,
+            pitch_spread: 0,
+            envelope: vec![(i32::MAX, 127)],
+            env_start: 127,
+            tremolo: Vec::new(),
+            tremolo_start: 0,
+            vibrato: Vec::new(),
+            vibrato_depth: 0,
+            vibrato_random: false,
+            stream: Stream::default(),
+        }
+    }
+}
+
+impl Region {
+    /// Whether a request of `velocity` and `key` plays it (`0x3BB0D8`).
+    pub fn plays(&self, velocity: i8, key: i8) -> bool {
+        (self.velocity.0..=self.velocity.1).contains(&velocity) && (self.key.0..=self.key.1).contains(&key)
+    }
 }
 
 /// A stream's description: `0x82` channels (1 if absent), `0x84` the sample
@@ -145,7 +230,124 @@ impl Patch {
             }
         }
         p.streams.extend(stream);
+        p.regions = regions(data, at + 4)?;
         Ok(p)
+    }
+}
+
+/// A tag's value as the library reads it (`0x3C6E48`): big-endian,
+/// sign-extended for lengths 1-3.
+fn signed(bytes: &[u8]) -> i32 {
+    let v = bytes.iter().fold(0u32, |v, &b| v << 8 | u32::from(b));
+    match bytes.len() {
+        1 => i32::from(v as u8 as i8),
+        2 => i32::from(v as u16 as i16),
+        3 => ((v << 8) as i32) >> 8,
+        _ => v as i32,
+    }
+}
+
+/// The table tags' places in a region, read once its counts are known.
+#[derive(Default)]
+struct Tables {
+    envelope: Option<usize>,
+    tremolo: Option<usize>,
+    vibrato: Option<usize>,
+}
+
+impl Tables {
+    /// The region's tables from the data: the envelope's segments as pairs
+    /// of little-endian words, the others' entries as signed bytes.
+    fn read(self, r: &mut Region, data: &[u8]) -> Result<()> {
+        if let Some(at) = self.envelope {
+            r.envelope = (0..usize::from(r.env_count))
+                .map(|k| {
+                    let e = data.get(at + 8 * k..at + 8 * k + 8).ok_or_else(|| bad("BNKl", "envelope off the end"))?;
+                    Ok((i32::from_le_bytes(e[..4].try_into().unwrap()), i32::from_le_bytes(e[4..].try_into().unwrap())))
+                })
+                .collect::<Result<_>>()?;
+        }
+        for (at, table) in [(self.tremolo, &mut r.tremolo), (self.vibrato, &mut r.vibrato)] {
+            if let Some(at) = at {
+                let n = table.len();
+                let bytes = data.get(at..at + n).ok_or_else(|| bad("BNKl", "table off the end"))?;
+                *table = bytes.iter().map(|&b| b as i8).collect();
+            } else {
+                table.clear();
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The patch's regions from its first tag (`0x3BA610` over the tag walker
+/// `0x3C6ED8`: `0xFC` skipped, `0xFD` passed, `0xFE` ends a region, `0xFF`
+/// the patch; a length byte of `0xFF` takes a 4-byte length).
+fn regions(data: &[u8], mut pos: usize) -> Result<Vec<Region>> {
+    let truncated = || bad("BNKl", "truncated tag");
+    let mut out = Vec::new();
+    let mut r = Region::default();
+    let mut tables = Tables::default();
+    let mut any = false;
+    loop {
+        let tag = *data.get(pos).ok_or_else(truncated)?;
+        pos += 1;
+        match tag {
+            0xFC | 0xFD => continue,
+            0xFE | 0xFF => {
+                if any {
+                    std::mem::take(&mut tables).read(&mut r, data)?;
+                    out.push(std::mem::take(&mut r));
+                }
+                any = false;
+                if tag == 0xFF {
+                    return Ok(out);
+                }
+                continue;
+            }
+            _ => {}
+        }
+        let mut n = usize::from(*data.get(pos).ok_or_else(truncated)?);
+        pos += 1;
+        if n == 0xFF {
+            n = u32::from_be_bytes(data.get(pos..pos + 4).ok_or_else(truncated)?.try_into().unwrap()) as usize;
+            pos += 4;
+        }
+        let bytes = data.get(pos..pos + n).ok_or_else(truncated)?;
+        let at = pos;
+        pos += n;
+        any = true;
+        let v = if n < 5 { signed(bytes) } else { 0 };
+        let place = |v: i32| at.checked_add_signed(v as isize);
+        match tag {
+            1 => r.velocity.0 = v as i8,
+            2 => r.velocity.1 = v as i8,
+            3 => r.key.0 = v as i8,
+            4 => r.key.1 = v as i8,
+            6 => r.priority = v as i8,
+            7 => r.root_key = v as i8,
+            9 => r.env_count = v as u8,
+            0x0C => r.pan = v as i8,
+            0x0D => r.pan_spread = v as i8,
+            0x0E => r.volume = v as i8,
+            0x0F => r.volume_spread = v as i8,
+            0x10 => r.fine_tune = v as i16,
+            0x11 => r.pitch_spread = v as i16,
+            0x19 => tables.envelope = place(v),
+            0x1C => r.env_start = v as i8,
+            // The tables' lengths ride in their vectors until they're read.
+            0x1D => tables.tremolo = place(v),
+            0x1E => r.tremolo.resize(usize::from(v as u8), 0),
+            0x1F => r.tremolo_start = v as u8,
+            0x20 => tables.vibrato = place(v),
+            0x21 => r.vibrato.resize(usize::from(v as u8), 0),
+            0x22 => r.vibrato_depth = v as i16,
+            0x23 => r.vibrato_random = v as u8 != 0,
+            t if t >= 0x80 => {
+                r.stream.tags.insert(t, bytes.iter().fold(0u32, |v, &b| v << 8 | u32::from(b)));
+            }
+            _ => {}
+        }
     }
 }
 

@@ -16,7 +16,7 @@ use ssx3_hud::feed::{coil_step, LevelTimer};
 use ssx3_ride::trick::{GrabKind, Post, TrickSound};
 use ssx3_script::world::ScriptSound;
 
-use crate::audio::{Audio, Heard, Listener, Mixer, Spatial, Voice};
+use crate::audio::{Audio, Gain, Heard, Listener, Mixer, Spatial, Voice};
 use crate::ride::Ride;
 
 /// A sound playing on a rider: its voice (none while the cutoff has it
@@ -37,7 +37,7 @@ struct Playing {
 
 impl Playing {
     fn start(audio: &mut Audio, bank: u8, slot: u16, rider: usize, spatial: Spatial, volume: i32, cat: usize) -> Self {
-        let voice = audio.play(bank, usize::from(slot), 0.0, 0.0, 1.0);
+        let voice = audio.play(bank, usize::from(slot), SILENT, 0, 0.0, 1.0);
         Playing { voice, bank, slot, rider, at: None, spatial, volume, cat }
     }
 
@@ -50,12 +50,12 @@ impl Playing {
                     v.stop();
                 }
             }
-            Some(false) => self.voice = audio.play(self.bank, usize::from(self.slot), 0.0, 0.0, 1.0),
+            Some(false) => self.voice = audio.play(self.bank, usize::from(self.slot), SILENT, 0, 0.0, 1.0),
             None => {}
         }
         match &self.voice {
             Some(v) if v.playing() => {
-                v.hear(&h, mixer.gain(self.cat));
+                v.hear(&h, mixer.voice(self.cat));
                 true
             }
             Some(_) => false,
@@ -127,15 +127,18 @@ pub struct RideSounds {
     world_held: Vec<(u32, i32, i32, Playing)>,
 }
 
-/// A sound with no position (no 3D update): at its volume × its
-/// category's gain as it starts, centred, at its own rate.
-fn flat(audio: &mut Audio, s: OneShot, gain: f32) -> Option<Voice> {
+/// A positioned sound's start: silent until its first 3D update.
+const SILENT: Gain = Gain { scalar: 0.0, master: 0 };
+
+/// A sound with no position (no 3D update): at its volume at its
+/// category's level as it starts, centred, at its own rate.
+fn flat(audio: &mut Audio, s: OneShot, gain: Gain) -> Option<Voice> {
     flat_at(audio, s, 0x1000, gain)
 }
 
 /// The same at a pitch (SPU units).
-fn flat_at(audio: &mut Audio, s: OneShot, pitch: i32, gain: f32) -> Option<Voice> {
-    audio.play(s.bank, usize::from(s.slot), s.volume as f32 / 127.0 * gain, 0.0, pitch as f32 / 4096.0)
+fn flat_at(audio: &mut Audio, s: OneShot, pitch: i32, gain: Gain) -> Option<Voice> {
+    audio.play(s.bank, usize::from(s.slot), gain, s.volume, 0.0, pitch as f32 / 4096.0)
 }
 
 fn one_shot(slot: &mut Option<Playing>, audio: &mut Audio, s: OneShot, rider: usize, cat: usize) {
@@ -149,7 +152,7 @@ fn one_shot(slot: &mut Option<Playing>, audio: &mut Audio, s: OneShot, rider: us
 pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audio: Audio, mixer: Res<Mixer>, scripts: Option<ResMut<crate::world::WorldScripts>>) {
     let Some(ride) = ride else { return };
     let mixer = &*mixer;
-    let gain = |c: usize| mixer.gain(c);
+    let gain = |c: usize| mixer.voice(c);
     let Some(cam) = ride.camera.as_ref() else { return };
     let listener = Listener::new(cam.view, cam.look);
     let racers = &ride.race.racers;

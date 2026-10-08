@@ -489,10 +489,11 @@ fn tick(ride: Option<Res<Ride>>, rm: Option<ResMut<RaceMusic>>, mut mixer: ResMu
         io.deck.render(&mut scratch);
     }
     // The wind of big air (`sound_wind_start`: MAIN 32, its own scalar).
-    let wind_gain = music.wind * LEVEL * f32::from(mixer.0.master()) / 127.0;
+    // Its level the scalar × 127, sent as the sound object sends one.
+    let wind = audio::Gain { scalar: music.wind, master: mixer.0.master() };
     match (&rm.wind, music.wind_on) {
-        (None, true) => rm.wind = audio.play(audio::bank::MAIN, 32, wind_gain, 0.0, 1.0),
-        (Some(v), true) => v.set(wind_gain, 0.0),
+        (None, true) => rm.wind = audio.play(audio::bank::MAIN, 32, wind, 127, 0.0, 1.0),
+        (Some(v), true) => v.send(wind.level(127), 0.0),
         (Some(v), false) => {
             v.stop();
             rm.wind = None;

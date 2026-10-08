@@ -32,7 +32,7 @@ Sound effect banks, with one subsong per sound (EA MicroTalk, 16–22 kHz mono).
 
 A **slot** is what the game asks for (bank, slot; `docs/code/sound.md`). vgmstream numbers only the filled slots, from 1: slot k is subsong (filled slots up to k), so `zBxsfx.bnk`'s slot 54 (the wall hit) is `zBxsfx.bnk.26.wav` (its 124 slots hold 42 sounds).
 
-A **patch** starts `PT` and two bytes, then tags: a tag byte, a length byte and that many bytes of big-endian value; `0xFC` is padding, `0xFD` starts a stream's tags, `0xFE` ends them, `0xFF` ends the patch. Before the first `0xFD` the sound's own values (`0x06` its priority and others, not read); after it, the stream's:
+A **patch** starts `PT` and two bytes, then tags: a tag byte, a length byte and that many bytes of big-endian value; `0xFC` is padding, `0xFD` starts a stream's tags, `0xFE` ends them, `0xFF` ends the patch. Before the first `0xFD` the sound's own values (the region's: *Regions*, below); after it, the stream's:
 
 | Tag | Value |
 |---|---|
@@ -42,6 +42,28 @@ A **patch** starts `PT` and two bytes, then tags: a tag byte, a length byte and 
 | 0x86 | loop start (sample; 0 if absent) |
 | 0x87 | loop end, inclusive (present only on loops) |
 | 0x88 | the data's offset |
+
+### Regions
+
+The library reads a patch as **regions**: the tags up to each `0xFE` (or the `0xFF`), each region from the defaults, its own values and its stream's (`0x3BA610`; [sound.md](../code/sound.md), *The library's voices*). Values are signed by their length. A request plays every region whose ranges take it. Parsed as `ssx3_formats::ea_audio::Region`.
+
+| Tag | Field | Default |
+|---|---|---|
+| 1, 2 | the velocities it plays for | 0, 127 |
+| 3, 4 | the keys it plays for | 0, 127 |
+| 6 | its priority for a voice (84 sounds: 85–100) | 0 |
+| 7 | the root key: the request's key plays it (key − root) × 100 cents up (84 sounds: 40–72) | 60 |
+| 8 | the envelope's release segment, for a MIDI note-off | −1 |
+| 9 | the envelope's segments | 1 |
+| 0x0A | the bend range (semitones) | 0 |
+| 0x0C, 0x0D | the pan (64 the middle; 8 sounds) and its spread | 64, 0 |
+| 0x0E, 0x0F | the volume (82 sounds: 40–108) and its spread | 127, 0 |
+| 0x10, 0x11 | the fine tune and the pitch's spread (cents; 69 sounds spread 20–600) | 0, 0 |
+| 0x19 | the envelope: at the tag's value bytes + its value, a little-endian (time in 10 ms ticks, level) per segment (29 sounds, an attack, decay and sustain, and a release) | 127 for ever |
+| 0x1C | the envelope's starting level | 127 |
+| 0x1D, 0x1E, 0x1F | a volume table (signed bytes, at the value bytes + the value), its entries, the range of its random first entry | none |
+| 0x20, 0x21, 0x22, 0x23 | a pitch table (likewise), its entries, its depth (cents × 64 per step from 64), a random first entry | none |
+| 0x80 on | the stream's (above) | |
 
 **Codecs** (by bank): EA MicroTalk 117, EA-XA 17, PS-ADPCM 7, PCM8 1. vgmstream's WAVs (`-i`) are one pass without the loop; the port loops from the header's 0x86 to 0x87 + 1. All 202 non-looping sounds match their WAV's length.
 

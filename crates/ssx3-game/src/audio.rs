@@ -2,22 +2,25 @@
 //!
 //! The banks (`AUDIO.BIG`, `docs/formats/ea-audio.md`) are decoded offline
 //! by vgmstream (`ssx3-extract audio`: one WAV per sound, numbered among the
-//! slots that aren't empty); their headers give each sound's slot and loop.
-//! A voice plays a sound once or, if it has a loop, round its loop until
-//! stopped, at the volume, pan and pitch the game's logic sets each frame
-//! (`docs/code/world.md`, *Sound*). Without the converted files the game
-//! runs silent.
+//! slots that aren't empty); their headers give each sound's slot, loop and
+//! regions. A play starts a voice for each region the game's request takes,
+//! each run by EA's library as the game's is (`ssx3_audio::snd`: the patch's
+//! volume, pitch, envelope and tables, ticked at 100 Hz, and a stop's fade),
+//! at the level, pan and pitch the game's logic sets each frame
+//! (`docs/code/sound.md`). Without the converted files the game runs silent.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 
 use bevy::audio::{AddAudioSource, ChannelCount, Decodable, PlaybackSettings, SampleRate, Source};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use ssx3_audio::mix::Mix;
-use ssx3_formats::ea_audio::Bank;
+use ssx3_audio::snd;
+use ssx3_formats::ea_audio::{Bank, Region};
 
 use crate::Args;
 
@@ -94,14 +97,35 @@ impl Pcm {
     }
 }
 
-/// A playing voice's controls, shared with the mixer thread.
-#[derive(Default)]
+/// A playing sound's controls, shared with the mixer thread by each of its
+/// regions' voices.
 struct VoiceCtrl {
-    left: AtomicU32,
-    right: AtomicU32,
+    /// The game's level (0–127, the volume × the mix's scalar), the last
+    /// it sent (−1 none: the hysteresis, `0x2ABC88`) and the master.
+    level: AtomicI32,
+    sent: AtomicI32,
+    master: AtomicI32,
+    /// The pan (−1 left … 1 right, equal power) and the request's pitch (1
+    /// the sound's own), as f32 bits.
+    pan: AtomicU32,
     pitch: AtomicU32,
     stop: AtomicBool,
-    done: AtomicBool,
+    /// The regions' voices still sounding.
+    alive: AtomicU32,
+}
+
+impl Default for VoiceCtrl {
+    fn default() -> Self {
+        VoiceCtrl {
+            level: AtomicI32::new(0),
+            sent: AtomicI32::new(-1),
+            master: AtomicI32::new(127),
+            pan: AtomicU32::new(0),
+            pitch: AtomicU32::new(1f32.to_bits()),
+            stop: AtomicBool::new(false),
+            alive: AtomicU32::new(0),
+        }
+    }
 }
 
 /// A handle on a playing sound.
@@ -109,11 +133,15 @@ struct VoiceCtrl {
 pub struct Voice(Arc<VoiceCtrl>);
 
 impl Voice {
-    /// The volume (0–1) and pan (−1 left … 1 right, equal power).
-    pub fn set(&self, volume: f32, pan: f32) {
-        let a = (pan.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
-        self.0.left.store((volume.max(0.0) * a.cos()).to_bits(), Ordering::Relaxed);
-        self.0.right.store((volume.max(0.0) * a.sin()).to_bits(), Ordering::Relaxed);
+    /// A level (0–127) sent as the sound object sends one (`0x2ABC88`):
+    /// only when it moves by more than 4 from the last; and the pan.
+    pub fn send(&self, level: i32, pan: f32) {
+        let level = level.clamp(0, 127);
+        if snd::level_moves(self.0.sent.load(Ordering::Relaxed), level) {
+            self.0.sent.store(level, Ordering::Relaxed);
+            self.0.level.store(level, Ordering::Relaxed);
+        }
+        self.0.pan.store(pan.clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed);
     }
 
     /// The playback rate, 1 for the sound's own.
@@ -121,38 +149,86 @@ impl Voice {
         self.0.pitch.store(pitch.max(0.0).to_bits(), Ordering::Relaxed);
     }
 
+    /// `voice_pause`: the library fades it out over 25 ticks.
     pub fn stop(&self) {
         self.0.stop.store(true, Ordering::Relaxed);
     }
 
     /// Whether it's still sounding (a one-shot ends by itself).
     pub fn playing(&self) -> bool {
-        !self.0.done.load(Ordering::Relaxed)
+        self.0.alive.load(Ordering::Relaxed) > 0
     }
 }
 
-/// One play of a sound: an asset rodio decodes through [`VoiceDecoder`].
+/// One region's voice of a play: an asset rodio decodes through
+/// [`VoiceDecoder`].
 #[derive(Asset, TypePath)]
 pub struct VoiceSource {
     pcm: Arc<Pcm>,
     ctrl: Arc<VoiceCtrl>,
+    snd: Mutex<Option<snd::Voice>>,
 }
 
 impl Decodable for VoiceSource {
     type Decoder = VoiceDecoder;
 
     fn decoder(&self) -> VoiceDecoder {
-        VoiceDecoder { pcm: self.pcm.clone(), ctrl: self.ctrl.clone(), pos: 0.0, right: None }
+        let snd = self.snd.lock().ok().and_then(|mut s| s.take());
+        let master = self.ctrl.master.load(Ordering::Relaxed);
+        let (factor, pitch) = snd.as_ref().map_or((0.0, 1.0), |v| (v.factor(master), v.pitch() as f32 / 4096.0));
+        let applied = self.ctrl.level.load(Ordering::Relaxed);
+        let ended = snd.is_none();
+        VoiceDecoder { pcm: self.pcm.clone(), ctrl: self.ctrl.clone(), snd, pos: 0.0, right: None, until_tick: OUT_RATE / snd::TICK_HZ, applied, stopping: false, factor, pitch, ended }
     }
 }
 
-/// Steps through the sound at its rate × the pitch, interpolating, round its
-/// loop if it has one; stereo out.
+/// Steps through the sound at its rate × the pitches, interpolating, round
+/// its loop if it has one; stereo out. Every 10 ms the library's tick runs
+/// (the level the game set, a stop's fade, the envelope and tables), and
+/// the output takes the voice's factor through the library's byte.
 pub struct VoiceDecoder {
     pcm: Arc<Pcm>,
     ctrl: Arc<VoiceCtrl>,
+    snd: Option<snd::Voice>,
     pos: f64,
     right: Option<f32>,
+    until_tick: u32,
+    applied: i32,
+    stopping: bool,
+    factor: f32,
+    pitch: f32,
+    ended: bool,
+}
+
+impl VoiceDecoder {
+    fn end(&mut self) -> Option<f32> {
+        if !std::mem::replace(&mut self.ended, true) {
+            self.ctrl.alive.fetch_sub(1, Ordering::Relaxed);
+        }
+        None
+    }
+
+    /// The library's tick: the game's level or a stop taken in, the voice
+    /// stepped; false once the library has stopped it.
+    fn tick(&mut self) -> bool {
+        let Some(v) = self.snd.as_mut() else { return false };
+        if !self.stopping && self.ctrl.stop.load(Ordering::Relaxed) {
+            self.stopping = true;
+            v.stop();
+        } else if !self.stopping {
+            let level = self.ctrl.level.load(Ordering::Relaxed);
+            if level != self.applied {
+                self.applied = level;
+                v.set_level(level);
+            }
+        }
+        if !v.tick() {
+            return false;
+        }
+        self.factor = v.factor(self.ctrl.master.load(Ordering::Relaxed));
+        self.pitch = v.pitch() as f32 / 4096.0;
+        true
+    }
 }
 
 impl Iterator for VoiceDecoder {
@@ -162,16 +238,25 @@ impl Iterator for VoiceDecoder {
         if let Some(r) = self.right.take() {
             return Some(r);
         }
-        let p = &self.pcm;
+        if self.ended {
+            return None;
+        }
+        if self.until_tick == 0 {
+            self.until_tick = OUT_RATE / snd::TICK_HZ;
+            if !self.tick() {
+                return self.end();
+            }
+        }
+        self.until_tick -= 1;
+        let p = self.pcm.clone();
         if let Some((a, b)) = p.looping {
             while self.pos >= b as f64 {
                 self.pos -= (b - a) as f64;
             }
         }
         let i = self.pos as usize;
-        if self.ctrl.stop.load(Ordering::Relaxed) || i + 1 >= p.frames() {
-            self.ctrl.done.store(true, Ordering::Relaxed);
-            return None;
+        if i + 1 >= p.frames() {
+            return self.end();
         }
         let f = (self.pos - i as f64) as f32;
         let next = match p.looping {
@@ -179,11 +264,12 @@ impl Iterator for VoiceDecoder {
             _ => i + 1,
         };
         let sample = |c| p.at(i, c) * (1.0 - f) + p.at(next, c) * f;
-        let gain = |g: &AtomicU32| f32::from_bits(g.load(Ordering::Relaxed));
-        let pitch = gain(&self.ctrl.pitch);
-        self.pos += f64::from(p.rate) * f64::from(pitch) / f64::from(OUT_RATE);
-        self.right = Some(sample(1) * gain(&self.ctrl.right));
-        Some(sample(0) * gain(&self.ctrl.left))
+        let bits = |g: &AtomicU32| f32::from_bits(g.load(Ordering::Relaxed));
+        let a = (bits(&self.ctrl.pan) + 1.0) * std::f32::consts::FRAC_PI_4;
+        let (left, right) = (LEVEL * snd::channel(self.factor, a.cos()), LEVEL * snd::channel(self.factor, a.sin()));
+        self.pos += f64::from(p.rate) * f64::from(self.pitch * bits(&self.ctrl.pitch)) / f64::from(OUT_RATE);
+        self.right = Some(sample(1) * right);
+        Some(sample(0) * left)
     }
 }
 
@@ -202,10 +288,31 @@ impl Source for VoiceDecoder {
     }
 }
 
+/// A slot's sound: its samples (the first stream's WAV) and the regions a
+/// request plays that sound them (the others, on samples of their own, the
+/// WAVs don't hold: `docs/deviations.md`).
+pub struct Slot {
+    pcm: Arc<Pcm>,
+    regions: Vec<Region>,
+}
+
+impl Slot {
+    /// Slot `slot` of `bank` from its WAV.
+    fn load(bank: &Bank, slot: usize, wav: impl Fn(usize) -> Option<PathBuf>) -> Option<Arc<Slot>> {
+        let n = bank.subsong(slot)?;
+        let patch = bank.slots[slot].as_ref()?;
+        let first = patch.streams.first()?;
+        let pcm = Arc::new(Pcm::from_wav(&std::fs::read(wav(n)?).ok()?, first.looping())?);
+        let data = first.tags.get(&0x88);
+        let regions = patch.regions.iter().filter(|r| r.plays(snd::VELOCITY, snd::KEY) && r.stream.tags.get(&0x88) == data).cloned().collect();
+        Some(Arc::new(Slot { pcm, regions }))
+    }
+}
+
 /// The loaded banks: each slot's sound.
 #[derive(Resource, Default)]
 pub struct Sounds {
-    banks: HashMap<u8, Vec<Option<Arc<Pcm>>>>,
+    banks: HashMap<u8, Vec<Option<Arc<Slot>>>>,
 }
 
 impl Sounds {
@@ -222,14 +329,7 @@ impl Sounds {
         for (index, name) in WORLD_BANKS {
             let Some(path) = files.get(name) else { continue };
             let Some(bank) = std::fs::read(path).ok().and_then(|d| Bank::parse(&d).ok()) else { continue };
-            let slots = (0..bank.slots.len())
-                .map(|slot| {
-                    let n = bank.subsong(slot)?;
-                    let looping = bank.slots[slot].as_ref()?.streams.first()?.looping();
-                    let wav = files.get(&format!("{name}.{n}.wav"))?;
-                    Some(Arc::new(Pcm::from_wav(&std::fs::read(wav).ok()?, looping)?))
-                })
-                .collect();
+            let slots = (0..bank.slots.len()).map(|slot| Slot::load(&bank, slot, |n| files.get(&format!("{name}.{n}.wav")).cloned())).collect();
             banks.insert(index, slots);
         }
         Sounds { banks }
@@ -240,19 +340,12 @@ impl Sounds {
     /// false if the file isn't there.
     pub fn load_bank(&mut self, index: u8, path: &Path) -> bool {
         let Some(bank) = std::fs::read(path).ok().and_then(|d| Bank::parse(&d).ok()) else { return false };
-        let slots = (0..bank.slots.len())
-            .map(|slot| {
-                let n = bank.subsong(slot)?;
-                let looping = bank.slots[slot].as_ref()?.streams.first()?.looping();
-                let wav = PathBuf::from(format!("{}.{n}.wav", path.display()));
-                Some(Arc::new(Pcm::from_wav(&std::fs::read(wav).ok()?, looping)?))
-            })
-            .collect();
+        let slots = (0..bank.slots.len()).map(|slot| Slot::load(&bank, slot, |n| Some(PathBuf::from(format!("{}.{n}.wav", path.display()))))).collect();
         self.banks.insert(index, slots);
         true
     }
 
-    pub fn get(&self, bank: u8, slot: usize) -> Option<Arc<Pcm>> {
+    pub fn get(&self, bank: u8, slot: usize) -> Option<Arc<Slot>> {
         self.banks.get(&bank)?.get(slot)?.clone()
     }
 
@@ -383,28 +476,55 @@ pub const LEVEL: f32 = 0.7;
 pub struct Mixer(pub Mix);
 
 impl Mixer {
-    /// What a category's volume 127 comes out at: the port's [`LEVEL`] ×
-    /// the category's scalar × the driver's master volume (category 0's,
-    /// × 127 → 0–127).
-    pub fn gain(&self, category: usize) -> f32 {
-        LEVEL * self.0.scalar(category) * f32::from(self.0.master()) / 127.0
-    }
-
-    /// The same with a sub-index (category 4's character slots,
-    /// [`Mix::scalar_for`]).
+    /// What a category's volume 127 comes out at on a stream (the speech's
+    /// deck), by a sub-index (category 4's character slots,
+    /// [`Mix::scalar_for`]): the port's [`LEVEL`] × the scalar × the
+    /// driver's master volume (category 0's, × 127 → 0–127).
     pub fn gain_for(&self, category: usize, sub: i32) -> f32 {
         LEVEL * self.0.scalar_for(category, sub) * f32::from(self.0.master()) / 127.0
+    }
+
+    /// What a bank voice of a category takes: its scalar and the master.
+    pub fn voice(&self, category: usize) -> Gain {
+        Gain { scalar: self.0.scalar(category), master: self.0.master() }
+    }
+
+    /// The same with a sub-index.
+    pub fn voice_for(&self, category: usize, sub: i32) -> Gain {
+        Gain { scalar: self.0.scalar_for(category, sub), master: self.0.master() }
+    }
+}
+
+/// A bank voice's mix: the category's scalar, which makes the level the
+/// sound object sends (`0x2ABC88`: the volume × it, truncated), and the
+/// master (the library's `[0x50A45D]`, category 0's level).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Gain {
+    pub scalar: f32,
+    pub master: u8,
+}
+
+impl Gain {
+    /// The level a volume (0–127) is sent at.
+    pub fn level(self, volume: i32) -> i32 {
+        ((volume as f32 * self.scalar) as i32).clamp(0, 127)
     }
 }
 
 impl Voice {
-    /// Applies the 3D update's result (volume 0–127 × `gain`, the mix's
-    /// [`Mixer::gain`]; the pitch clamped as `0x2ABBA0` does, below 0x4000).
-    pub fn hear(&self, h: &Heard, gain: f32) {
-        self.set(h.volume as f32 / 127.0 * gain, h.pan);
+    /// Applies the 3D update's result: its volume (0–127) at the mix's level
+    /// ([`Gain::level`], sent past the hysteresis), the pan, and the pitch
+    /// clamped as `0x2ABBA0` does, below 0x4000.
+    pub fn hear(&self, h: &Heard, gain: Gain) {
+        self.0.master.store(i32::from(gain.master), Ordering::Relaxed);
+        self.send(gain.level(h.volume), h.pan);
         self.set_pitch(h.pitch.clamp(0, 0x3FFF) as f32 / 4096.0);
     }
 }
+
+/// The library's random numbers, which every voice start draws from.
+#[derive(Resource, Default)]
+pub struct SndRand(snd::Rand);
 
 /// Starting sounds from a system.
 #[derive(SystemParam)]
@@ -412,22 +532,34 @@ pub struct Audio<'w, 's> {
     commands: Commands<'w, 's>,
     sources: ResMut<'w, Assets<VoiceSource>>,
     sounds: Res<'w, Sounds>,
+    rand: ResMut<'w, SndRand>,
 }
 
 impl Audio<'_, '_> {
-    /// Starts a bank's sound at a volume (0–1), pan and pitch; none if the
-    /// slot holds nothing or the banks aren't loaded.
-    pub fn play(&mut self, bank: u8, slot: usize, volume: f32, pan: f32, pitch: f32) -> Option<Voice> {
+    /// Starts a bank's sound at a volume (0–127, sent at `gain`'s level),
+    /// pan and pitch: a voice for each of its regions the request takes
+    /// (`0x3BB0D8`); none if the slot holds nothing or the banks aren't
+    /// loaded.
+    pub fn play(&mut self, bank: u8, slot: usize, gain: Gain, volume: i32, pan: f32, pitch: f32) -> Option<Voice> {
         if log_on() {
-            info!("sound: bank {bank} slot {slot} at {volume:.3}");
+            info!("sound: bank {bank} slot {slot} at {volume}");
         }
-        let pcm = self.sounds.get(bank, slot)?;
+        let sound = self.sounds.get(bank, slot)?;
         let voice = Voice(Arc::new(VoiceCtrl::default()));
-        voice.set(volume, pan);
+        // The start's level, nothing sent yet: the first 3D update's goes
+        // through whatever it is.
+        let level = gain.level(volume);
+        voice.0.master.store(i32::from(gain.master), Ordering::Relaxed);
+        voice.0.level.store(level, Ordering::Relaxed);
+        voice.0.pan.store(pan.clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed);
         voice.set_pitch(pitch);
-        let handle = self.sources.add(VoiceSource { pcm, ctrl: voice.0.clone() });
-        self.commands.spawn((AudioPlayer(handle), PlaybackSettings::DESPAWN));
-        Some(voice)
+        for r in &sound.regions {
+            let v = snd::Voice::start(r, &mut self.rand.0, snd::VELOCITY, snd::KEY, level);
+            voice.0.alive.fetch_add(1, Ordering::Relaxed);
+            let handle = self.sources.add(VoiceSource { pcm: sound.pcm.clone(), ctrl: voice.0.clone(), snd: Mutex::new(Some(v)) });
+            self.commands.spawn((AudioPlayer(handle), PlaybackSettings::DESPAWN));
+        }
+        voice.playing().then_some(voice)
     }
 }
 
@@ -435,7 +567,7 @@ pub struct SoundPlugin;
 
 impl Plugin for SoundPlugin {
     fn build(&self, app: &mut App) {
-        app.add_audio_source::<VoiceSource>().init_resource::<Sounds>().init_resource::<Mixer>().add_systems(Startup, load_sounds);
+        app.add_audio_source::<VoiceSource>().init_resource::<Sounds>().init_resource::<Mixer>().init_resource::<SndRand>().add_systems(Startup, load_sounds);
     }
 }
 
@@ -495,9 +627,11 @@ mod tests {
     fn run(pcm: Pcm, n: usize, stop_after: Option<usize>) -> (Vec<f32>, bool) {
         let ctrl = Arc::new(VoiceCtrl::default());
         let voice = Voice(ctrl.clone());
-        voice.set(1.0, 0.0);
+        voice.send(127, 0.0);
         voice.set_pitch(1.0);
-        let mut d = VoiceSource { pcm: Arc::new(pcm), ctrl }.decoder();
+        ctrl.alive.store(1, Ordering::Relaxed);
+        let snd = snd::Voice::start(&Region::default(), &mut snd::Rand::default(), snd::VELOCITY, snd::KEY, 127);
+        let mut d = VoiceSource { pcm: Arc::new(pcm), ctrl, snd: Mutex::new(Some(snd)) }.decoder();
         let mut out = Vec::new();
         for k in 0..n {
             if stop_after == Some(k) {
@@ -519,8 +653,42 @@ mod tests {
         assert!(!playing && (3990..=4000).contains(&out.len()), "{}", out.len());
         let (out, playing) = run(Pcm::from_wav(&wav(&samples), Some((100, 900))).unwrap(), 10_000, None);
         assert!(playing && out.len() == 10_000);
-        let (out, playing) = run(Pcm::from_wav(&wav(&samples), Some((100, 900))).unwrap(), 10_000, Some(500));
-        assert!(!playing && out.len() == 500);
+        // A stop fades out over 25 of the library's ticks (10 ms each).
+        let (out, playing) = run(Pcm::from_wav(&wav(&samples), Some((100, 900))).unwrap(), 100_000, Some(500));
+        let ticks = (OUT_RATE / snd::TICK_HZ * 2) as usize;
+        assert!(!playing && (500 + 23 * ticks..=500 + 26 * ticks).contains(&out.len()), "{}", out.len());
+    }
+
+    /// Every world bank's sounds through the library's voices, a second
+    /// each, when the dump's converted banks are there: no voice blows past
+    /// the output's full scale, and the regions the slots keep play.
+    #[test]
+    fn the_world_banks_play() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/DATA/AUDIO/AUDIO.BIG/data/audio");
+        let sounds = Sounds::load(&dir);
+        if sounds.is_empty() {
+            return;
+        }
+        let mut rand = snd::Rand::default();
+        let (mut played, mut regions) = (0, 0);
+        for slots in sounds.banks.values() {
+            for slot in slots.iter().flatten() {
+                played += 1;
+                assert!(!slot.regions.is_empty());
+                for r in &slot.regions {
+                    regions += 1;
+                    let ctrl = Arc::new(VoiceCtrl::default());
+                    ctrl.level.store(127, Ordering::Relaxed);
+                    ctrl.master.store(115, Ordering::Relaxed);
+                    ctrl.alive.store(1, Ordering::Relaxed);
+                    let v = snd::Voice::start(r, &mut rand, snd::VELOCITY, snd::KEY, 127);
+                    let d = VoiceSource { pcm: slot.pcm.clone(), ctrl, snd: Mutex::new(Some(v)) }.decoder();
+                    let peak = d.take(OUT_RATE as usize * 2).fold(0f32, |m, x| m.max(x.abs()));
+                    assert!(peak <= 1.0, "peak {peak}");
+                }
+            }
+        }
+        assert!(played > 100 && regions >= played, "{played} sounds, {regions} regions");
     }
 
     /// The listener sits 1 m ahead of the eye and 25 cm up; the falloff is quadratic,

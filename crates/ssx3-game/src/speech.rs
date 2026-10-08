@@ -386,7 +386,7 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
             }
             let rand = &mut rs.rand;
             let g = ride_sound::grunt(kind, k == 0, s.character, 0, racers[k].board.vel.length(), s.local, || rand.draw(), &mut rs.grunt_cycle);
-            rs.grunt = audio.play(g.bank, usize::from(g.slot), 0.0, 0.0, 1.0).map(|voice| Grunt { voice, rider: k, spatial: Spatial::new(g.falloff, g.cutoff), volume: g.volume, character: s.character as i32 });
+            rs.grunt = audio.play(g.bank, usize::from(g.slot), audio::Gain { scalar: 0.0, master: 0 }, 0, 0.0, 1.0).map(|voice| Grunt { voice, rider: k, spatial: Spatial::new(g.falloff, g.cutoff), volume: g.volume, character: s.character as i32 });
             rs.grunt_until = rs.audio_frame + 50;
             sp.log.push(format!("grunt rider {k} kind {kind}: bank {} slot {} at {}", g.bank, g.slot, g.volume));
         }
@@ -554,7 +554,7 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         && let Some(r) = racers.get(g.rider)
     {
         let heard = g.spatial.update(listener.place(r.board.pos), g.volume, sim::DT);
-        g.voice.hear(&heard, mixer.gain_for(cat::CHARACTER, g.character));
+        g.voice.hear(&heard, mixer.voice_for(cat::CHARACTER, g.character));
     }
     if !rs.audible {
         let mut scratch = vec![0.0; (OUT_RATE / 60 * 2) as usize];
