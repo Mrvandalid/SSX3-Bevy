@@ -11,6 +11,8 @@ struct ModelParams {
     lit: u32,
     clamp: vec4<u32>,
     light: array<vec4<f32>, 10>,
+    // The viewer's switch (`passes.rs`): x 1 hides the model.
+    off: vec4<u32>,
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> params: ModelParams;
@@ -91,6 +93,9 @@ fn to_linear(c: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fragment(in: ModelVertexOutput) -> @location(0) vec4<f32> {
+    if params.off.x != 0u {
+        discard;
+    }
     var uv = in.uv + params.uv_offset;
     // CLAMP_1: a clamped axis keeps its taps inside the texture.
     let half = 0.5 / vec2<f32>(textureDimensions(base_texture));

@@ -47,7 +47,7 @@ impl Plugin for LensPlugin {
             .add_systems(ExtractSchedule, extract)
             .add_systems(RenderStartup, init_pipeline)
             .add_systems(Render, prepare_pipelines.in_set(RenderSystems::Prepare))
-            .add_systems(Core3d, lens_pass.in_set(Core3dSystems::PostProcess).after(FogPass).after(SnowPass).before(GlowPass));
+            .add_systems(Core3d, lens_pass.in_set(Core3dSystems::PostProcess).after(FogPass).after(SnowPass).before(GlowPass).run_if(crate::passes::on(crate::passes::Pass::Lens)));
     }
 }
 

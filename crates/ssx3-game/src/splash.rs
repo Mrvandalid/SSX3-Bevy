@@ -44,7 +44,7 @@ impl Plugin for SplashPlugin {
             .add_systems(ExtractSchedule, extract)
             .add_systems(RenderStartup, init_pipeline)
             .add_systems(Render, prepare_pipelines.in_set(RenderSystems::Prepare))
-            .add_systems(Core3d, splash_pass.in_set(Core3dSystems::PostProcess).after(crate::ribbon::RibbonPass).before(GlowPass));
+            .add_systems(Core3d, splash_pass.in_set(Core3dSystems::PostProcess).after(crate::ribbon::RibbonPass).before(GlowPass).run_if(crate::passes::on(crate::passes::Pass::Splash)));
     }
 }
 

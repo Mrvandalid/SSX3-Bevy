@@ -43,7 +43,7 @@ impl Plugin for LightningPlugin {
             .init_gpu_resource::<SpecializedRenderPipelines<FlashPipeline>>()
             .add_systems(RenderStartup, init_pipeline)
             .add_systems(Render, prepare_pipelines.in_set(RenderSystems::Prepare))
-            .add_systems(Core3d, flash_pass.in_set(Core3dSystems::PostProcess).after(TintPass).before(tonemapping));
+            .add_systems(Core3d, flash_pass.in_set(Core3dSystems::PostProcess).after(TintPass).before(tonemapping).run_if(crate::passes::on(crate::passes::Pass::Lightning)));
     }
 }
 

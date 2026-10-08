@@ -4,7 +4,7 @@
 //! ```text
 //! ssx3-game [--world <bam.ssb>] [--tracks 6,8] [--subdiv 6]
 //!           [--follow <track>] [--at x,y,z] [--look x,y,z] [--screenshot out.png] [--frames 60]
-//!           [--plain] [--no-models] [--rider arielle] [--clip 0] [--bones]
+//!           [--plain] [--no-models] [--rider arielle] [--clip 0] [--bones] [--off env,fog]
 //!           [--ride <location>] [--auto] [--ride-log out.csv] [--no-pad]
 //!           [--anim <rider>] [--ride <location> --trace <trace.csv> [--trace-at <tick>] [--trace-free] [--size K=SIZE]]
 //! ```
@@ -14,6 +14,8 @@
 //! with a rider, Left/Right step through animation clips (`,`/`.` when riding),
 //! Space pauses (P when riding), B shows bones. Riding controls are in `ride.rs`;
 //! a race shows the game's HUD (`hud.rs`), H the viewer's own readouts;
+//! F1 lists the drawing passes, F2–F12 and Shift+F2–F6 switch them off and
+//! on, and `--off` starts with those it names off (`passes.rs`);
 //! `--auto` starts with the autopilot on, `--ride-log` writes one CSV row per step,
 //! `--no-pad` ignores gamepads. `--anim <rider>` opens the animation viewer
 //! (`anim_viewer.rs`) without loading the mountain. `--trace` with `--ride`
@@ -32,6 +34,7 @@ mod hud;
 mod instance_light;
 mod lens;
 mod lightning;
+mod passes;
 mod procon;
 mod punch;
 mod projection;
@@ -70,6 +73,8 @@ pub struct Args {
     pub screenshot: Option<String>,
     /// Untextured grey terrain, for checking geometry.
     pub plain: bool,
+    /// The passes `--off` switches off at the start (`passes.rs`).
+    pub off: u32,
     /// Start the camera on the longest spline of this location.
     pub follow: Option<u8>,
     /// Terrain only: skip models and instances.
@@ -108,7 +113,7 @@ pub struct Args {
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, subdiv: 6, at: None, look: None, screenshot: None, plain: false, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new() };
+    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, subdiv: 6, at: None, look: None, screenshot: None, plain: false, off: 0, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new() };
     let vec3 = |s: &str| -> Result<Vec3, String> {
         let v: Vec<f32> = s.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|e| format!("{s}: {e}"))?;
         match v[..] {
@@ -165,6 +170,7 @@ fn parse_args() -> Result<Args, String> {
             "--ride" => args.ride = Some(value.parse().map_err(|e| format!("--ride: {e}"))?),
             "--ride-log" => args.ride_log = Some(value),
             "--anim" => args.anim = Some(value),
+            "--off" => args.off = passes::Passes::parse(&value)?,
             "--frames" => args.frames = value.parse().map_err(|e| format!("--frames: {e}"))?,
             "--trace" => args.trace = Some(value),
             "--trace-at" => args.trace_at = Some(value.parse().map_err(|e| format!("--trace-at: {e}"))?),
@@ -207,7 +213,7 @@ fn main() -> AppExit {
         .insert_resource(args)
         .add_plugins((gs::GsPlugin, world::WorldPlugin, flycam::FlyCamPlugin, ride::RidePlugin, hud::HudPlugin, anim_viewer::AnimViewerPlugin, audio::SoundPlugin, race_music::RaceMusicPlugin, speech::SpeechPlugin, trace_view::TraceViewPlugin, world_sound::WorldSoundPlugin))
         .add_plugins((sky::SkyPlugin, fog::FogPlugin, glow::GlowPlugin, tint::TintPlugin, lightning::LightningPlugin, trail::TrailPlugin, sparkle::SparklePlugin, snow::SnowPlugin, spray::SprayPlugin, sparks::SparksPlugin, punch::PunchPlugin, ribbon::RibbonPlugin, rider_light::RiderLightPlugin, shadow::ShadowPlugin, lens::LensPlugin))
-        .add_plugins((anger::AngerPlugin, splash::SplashPlugin));
+        .add_plugins((anger::AngerPlugin, splash::SplashPlugin, passes::PassesPlugin));
     // With `SSX3_FPS` set, the frame time logged each second.
     if std::env::var_os("SSX3_FPS").is_some() {
         app.add_plugins((bevy::diagnostic::FrameTimeDiagnosticsPlugin::default(), bevy::diagnostic::LogDiagnosticsPlugin::default()));

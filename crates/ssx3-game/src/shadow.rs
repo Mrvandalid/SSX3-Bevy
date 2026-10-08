@@ -98,8 +98,15 @@ fn cast(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<TerrainShadowMaterial>>,
     mut overlays: Local<Overlays>,
+    passes: Res<crate::passes::Passes>,
 ) {
     let (Some(ride), Some(atlas), Some(terrain), Some(looks)) = (ride, atlas, terrain, looks) else { return };
+    if !passes.on(crate::passes::Pass::Shadows) {
+        for (_, (entity, _, _)) in overlays.entities.drain() {
+            commands.entity(entity).despawn();
+        }
+        return;
+    }
     let Some(eye) = cameras.iter().next().map(|c| game(c.translation())) else { return };
     let mut texels = vec![0u8; MOST * SIZE * SIZE];
     let mut frames: [Option<Frame>; MOST] = [None; MOST];
@@ -200,7 +207,8 @@ fn cast(
             bevy_mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, m.normals.iter().map(|n| [n[0], n[2], -n[1]]).collect::<Vec<_>>());
         }
         bevy_mesh.insert_indices(Indices::U32(m.indices));
-        let params = TerrainShadowParams { clamp: params.clamp, env: params.env, mask: UVec4::new(key.1, 0, 0, 0), texture };
+        let off = UVec4::new(u32::from(!passes.on(crate::passes::Pass::Lightmap)), u32::from(!passes.on(crate::passes::Pass::Env)), 0, 0);
+        let params = TerrainShadowParams { clamp: params.clamp, env: params.env, off, mask: UVec4::new(key.1, 0, 0, 0), texture };
         match overlays.entities.get(&key) {
             Some((_, mesh_handle, material)) => {
                 let _ = meshes.insert(mesh_handle, bevy_mesh);

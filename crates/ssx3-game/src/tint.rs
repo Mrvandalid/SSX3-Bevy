@@ -41,7 +41,7 @@ impl Plugin for TintPlugin {
             .init_gpu_resource::<SpecializedRenderPipelines<TintPipeline>>()
             .add_systems(RenderStartup, init_pipeline)
             .add_systems(Render, prepare_pipelines.in_set(RenderSystems::Prepare))
-            .add_systems(Core3d, tint_pass.in_set(Core3dSystems::PostProcess).in_set(TintPass).after(GlowPass).before(tonemapping));
+            .add_systems(Core3d, tint_pass.in_set(Core3dSystems::PostProcess).in_set(TintPass).after(GlowPass).before(tonemapping).run_if(crate::passes::on(crate::passes::Pass::Tint)));
     }
 }
 

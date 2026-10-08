@@ -9,6 +9,9 @@
 struct TerrainParams {
     clamp: vec4<u32>,
     env: vec4<u32>,
+    // The viewer's switches (`passes.rs`): x the lightmap off, y the
+    // environment pass off.
+    off: vec4<u32>,
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> params: TerrainParams;
@@ -51,7 +54,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Pass 2: ((Cd - Cs) * As >> 7), clamped to 0..255 (COLCLAMP 1); the
     // frame's alpha becomes As, the lightmap's (alpha isn't blended).
     var c = clamp(floor((t.rgb - l.rgb) * l.a / 128.0), vec3<f32>(0.0), vec3<f32>(255.0));
-    if params.env.x != 0u {
+    if params.off.x != 0u {
+        c = t.rgb;
+    }
+    if params.env.x != 0u && params.off.y == 0u {
         // Pass 3 (`bezier_draw_env_pass` `0x38CCB8`, routine 377): the matrix
         // RotY(eye.x) * RotX(eye.y) * clip-to-texture (row vectors; sincos
         // gives (s, c)) applied to (n, 1), n the vertex normal dP/du x dP/dv;

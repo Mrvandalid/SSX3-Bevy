@@ -859,7 +859,7 @@ struct ParticleArt {
 
 /// An emitter's particles, drawn as quads facing the camera.
 #[derive(Component)]
-struct ParticleCloud;
+pub(crate) struct ParticleCloud;
 
 /// Loads `particle.ssh` once.
 fn particle_art(args: &Args, images: &mut Assets<Image>) -> ParticleArt {

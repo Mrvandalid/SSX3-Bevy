@@ -44,7 +44,7 @@ impl Plugin for FogPlugin {
                 Render,
                 (prepare_pipelines.in_set(RenderSystems::Prepare), depth_usages.in_set(RenderSystems::PrepareViews).after(prepare_view_targets).ambiguous_with_all()),
             )
-            .add_systems(Core3d, fog_pass.in_set(Core3dSystems::PostProcess).in_set(FogPass).before(tonemapping));
+            .add_systems(Core3d, fog_pass.in_set(Core3dSystems::PostProcess).in_set(FogPass).before(tonemapping).run_if(crate::passes::on(crate::passes::Pass::Fog)));
     }
 }
 

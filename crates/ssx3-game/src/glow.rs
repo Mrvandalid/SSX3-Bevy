@@ -41,7 +41,7 @@ impl Plugin for GlowPlugin {
             .init_gpu_resource::<SpecializedRenderPipelines<GlowPipeline>>()
             .add_systems(RenderStartup, init_pipeline)
             .add_systems(Render, prepare_pipelines.in_set(RenderSystems::Prepare))
-            .add_systems(Core3d, glow_pass.in_set(Core3dSystems::PostProcess).in_set(GlowPass).after(FogPass).before(tonemapping));
+            .add_systems(Core3d, glow_pass.in_set(Core3dSystems::PostProcess).in_set(GlowPass).after(FogPass).before(tonemapping).run_if(crate::passes::on(crate::passes::Pass::Glow)));
     }
 }
 

@@ -43,7 +43,7 @@ impl Plugin for SnowPlugin {
             .add_systems(ExtractSchedule, extract)
             .add_systems(RenderStartup, init_pipeline)
             .add_systems(Render, prepare_pipelines.in_set(RenderSystems::Prepare))
-            .add_systems(Core3d, snow_pass.in_set(Core3dSystems::PostProcess).in_set(SnowPass).after(FogPass).before(GlowPass));
+            .add_systems(Core3d, snow_pass.in_set(Core3dSystems::PostProcess).in_set(SnowPass).after(FogPass).before(GlowPass).run_if(crate::passes::on(crate::passes::Pass::Snow)));
     }
 }
 

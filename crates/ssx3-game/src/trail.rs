@@ -49,7 +49,7 @@ impl Plugin for TrailPlugin {
             .add_systems(ExtractSchedule, extract_trails)
             .add_systems(RenderStartup, init_pipeline)
             .add_systems(Render, prepare_pipelines.in_set(RenderSystems::Prepare))
-            .add_systems(Core3d, trail_pass.after(main_transparent_pass_3d).in_set(Core3dSystems::MainPass).in_set(TrailPass));
+            .add_systems(Core3d, trail_pass.after(main_transparent_pass_3d).in_set(Core3dSystems::MainPass).in_set(TrailPass).run_if(crate::passes::on(crate::passes::Pass::Trails)));
     }
 }
 

@@ -10,6 +10,7 @@
 struct TerrainShadowParams {
     clamp: vec4<u32>,
     env: vec4<u32>,
+    off: vec4<u32>,
     mask: vec4<u32>,
     texture: array<mat4x4<f32>, 6>,
 }
@@ -47,7 +48,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let lm_half = 0.5 / vec2<f32>(textureDimensions(lightmap));
     let l = round(textureSample(lightmap, lightmap_sampler, clamp(in.uv_b, lm_half, 1.0 - lm_half)) * 255.0);
     var c = clamp(floor((t.rgb - l.rgb) * l.a / 128.0), vec3<f32>(0.0), vec3<f32>(255.0));
-    if params.env.x != 0u {
+    if params.off.x != 0u {
+        c = t.rgb;
+    }
+    if params.env.x != 0u && params.off.y == 0u {
         let eye = view.world_position * 100.0;
         let a = env_angle(-eye.z);
         let b = env_angle(eye.x);

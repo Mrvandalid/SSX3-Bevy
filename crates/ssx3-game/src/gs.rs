@@ -125,6 +125,9 @@ pub struct TerrainParams {
     /// x: 1 when the patch takes the environment pass (flags 0x20, 0x40);
     /// y: 1 when it blends by the destination alpha (flag 0x40, mode 17).
     pub env: UVec4,
+    /// The viewer's switches (`crate::passes`): x the lightmap pass off, y
+    /// the environment pass off.
+    pub off: UVec4,
 }
 
 impl TerrainParams {
@@ -133,7 +136,7 @@ impl TerrainParams {
     /// environment pass (`docs/code/render.md`).
     pub fn from_header(word3: u32) -> Self {
         let flags = word3 >> 16;
-        TerrainParams { clamp: UVec4::new(flags >> 3 & 1, flags >> 4 & 1, 0, 0), env: UVec4::new(u32::from(flags & 0x60 != 0), flags >> 6 & 1, 0, 0) }
+        TerrainParams { clamp: UVec4::new(flags >> 3 & 1, flags >> 4 & 1, 0, 0), env: UVec4::new(u32::from(flags & 0x60 != 0), flags >> 6 & 1, 0, 0), off: UVec4::ZERO }
     }
 
     /// Whether the patch with this header word 3 takes the environment pass.
@@ -188,6 +191,8 @@ pub struct TerrainShadowParams {
     /// Their environment pass ([`TerrainParams::env`]): the shadows are
     /// taken off the pixel it has left.
     pub env: UVec4,
+    /// The viewer's switches ([`TerrainParams::off`]).
+    pub off: UVec4,
     /// x: a bit per shadow drawn over these patches, in the records' order.
     pub mask: UVec4,
     /// Each shadow's texture matrix (game axes, cm, on column vectors).
@@ -289,6 +294,8 @@ pub struct ModelParams {
     pub clamp: UVec4,
     /// The light set's ten coefficients ([`LightSet`]).
     pub light: [Vec4; 10],
+    /// The viewer's switch (`crate::passes`): x 1 hides the model.
+    pub off: UVec4,
 }
 
 /// The render state a model's material asks for (`gfx_draw_model`, the
@@ -327,7 +334,7 @@ impl ModelMaterial {
     pub fn new(texture: Option<Handle<Image>>, material_flags: u16, mesh_flags: u16) -> Self {
         let state = ModelState::of(material_flags, mesh_flags);
         let clamp = UVec4::new(u32::from(material_flags >> 3 & 1), u32::from(material_flags >> 4 & 1), 0, 0);
-        let params = ModelParams { uv_offset: Vec2::ZERO, aref: state.aref.map_or(-1.0, f32::from), lit: 0, clamp, light: [Vec4::ZERO; 10] };
+        let params = ModelParams { uv_offset: Vec2::ZERO, aref: state.aref.map_or(-1.0, f32::from), lit: 0, clamp, light: [Vec4::ZERO; 10], off: UVec4::ZERO };
         ModelMaterial { params, texture, blend: state.blend, failing: false }
     }
 
