@@ -332,7 +332,7 @@ fn draw(
         let ctx = ui::Ctx { lui: &hud.assets.textures, strings: &hud.strings, fonts: [&hud.assets.fefont, &hud.assets.hudfont] };
         let mut out = ui::Output::default();
         hud.overlays.draw(&ctx, &mut out);
-        items.extend(hud.hud.draw(&hud.assets, &r, &p, ssx3_hud::draw::Options { kmh: true }).into_iter().map(Item::Quad));
+        items.extend(hud.hud.draw(&hud.assets, &r, &p, ssx3_hud::draw::Options::from_word(ssx3_hud::draw::OPTIONS_START)).into_iter().map(Item::Quad));
         items.extend(out.items);
     }
     let mut quads = Vec::new();
@@ -433,9 +433,12 @@ fn sprite_quad(hud: &GameHud, q: &Quad, sprite: &mut Sprite) -> bool {
     }
     sprite.custom_size = Some(Vec2::new(q.size[0], q.size[1]));
     // The GS multiplies in its own (gamma) space, as an sRGB colour does
-    // here; alpha above 1 is clamped.
+    // here. An alpha above 1 (GO's first 0.6 s) goes through, and the
+    // target holds the source's (the texel's coverage × it) to 1: the soft
+    // edges blend as the GS's As = At × Av does; past 1, where the GS
+    // blends beyond the texel's colour, they don't.
     let [cr, cg, cb, ca] = q.rgba;
-    sprite.color = Color::srgba(cr.min(1.0), cg.min(1.0), cb.min(1.0), ca.clamp(0.0, 1.0));
+    sprite.color = Color::srgba(cr.min(1.0), cg.min(1.0), cb.min(1.0), ca.max(0.0));
     true
 }
 

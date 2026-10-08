@@ -166,6 +166,19 @@ pub struct Options {
     pub kmh: bool,
 }
 
+impl Options {
+    /// From the options word (`0x535010`).
+    pub fn from_word(word: u32) -> Options {
+        Options { kmh: word & (1 << 19) != 0 }
+    }
+}
+
+/// The options word's first value (`0x14F4F8`, from the console's
+/// settings): bits 19 (km/h), 25 and 28 set, `0x12080000`; the screen mode
+/// (bits 20–21) and the language (bits 22–24) from the console's screen and
+/// language, here 4:3 and American English (0).
+pub const OPTIONS_START: u32 = 0x1208_0000;
+
 struct Painter<'a> {
     a: &'a Assets,
     out: Vec<Quad>,
@@ -1016,6 +1029,12 @@ mod tests {
         assert_eq!((q[0].pos, q[0].size), ([213.5, 169.5], [213.0, 41.0]));
         assert_eq!(q.len(), 1 + 16);
         assert!(q[1..].iter().all(|g| g.source == Source::Font(FontId::Hud) && g.pos[1] >= 210.0));
+    }
+
+    #[test]
+    fn the_options_start_in_kmh() {
+        assert!(Options::from_word(OPTIONS_START).kmh);
+        assert!(!Options::from_word(OPTIONS_START & !(1 << 19)).kmh);
     }
 
     #[test]
