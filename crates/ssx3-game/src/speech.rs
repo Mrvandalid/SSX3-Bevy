@@ -263,6 +263,30 @@ fn load_grunts(ride: Option<Res<Ride>>, mut loaded: ResMut<GruntBanks>, mut soun
     loaded.0 = Some(you.board.character);
 }
 
+/// What follows a grunt: a bump's line (for a stumble or not), a knock's
+/// lines (the knocker), or nothing.
+#[derive(Clone, Copy)]
+enum After {
+    Nothing,
+    Bump(bool),
+    Knock(usize),
+}
+
+/// The knock and pass lines' mood between two racers
+/// (`speech_rivalry_mood`). HOOK(relations): `ai_aggression` and the
+/// relation `0x155B20` read the career records' relations, which this
+/// branch doesn't keep: every pair is taken as a new career's neutral
+/// relation (relation 1, aggression 0) except the event's rival character,
+/// whose aggression is 3 and relation 2 toward everyone. Wire to
+/// `Race::relations` (`ssx3_ride::rivals::Relations::aggression`, and the
+/// relation byte beside it) at the merge.
+fn mood(race: &ssx3_ride::race::Race, a: usize, b: usize) -> u8 {
+    let rival = |k: usize| race.rival_character == Some(race.racers[k].board.character);
+    let aggression = |x: usize| if rival(x) { 3 } else { 0 };
+    let relation = if rival(a) { 2 } else { 1 };
+    speech::rivalry_mood(race.racers.len(), a == 0 && b == 0, aggression(a), aggression(b), relation)
+}
+
 /// A converted WAV, if there.
 fn wav(path: &Path) -> Option<Arc<Pcm>> {
     Pcm::from_wav(&std::fs::read(path).ok()?, None).map(Arc::new)
@@ -307,58 +331,86 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
     // A wobble begun by a wall or a massless part (`rider_bump` with its
     // flag: any wobble but a knock's) speaks (`speech_bump_line`): its
     // grunt, then for a stumble (anims 0x3A, 0x3C) your line.
-    let mut grunts: Vec<(usize, u8, bool, Option<bool>)> = Vec::new();
+    let mut grunts: Vec<(usize, u8, bool, After)> = Vec::new();
     let mut took_off = false;
     for &(k, _) in &ride.last.steps {
         let (Some(before), Some(r)) = (ride.prev.get(k), racers.get(k)) else { continue };
         let (was, phase) = (before.crash.map(|c| c.phase), r.board.crash.map(|c| c.phase));
         if was.is_none() && phase.is_some() {
-            grunts.push((k, grunt::CRASH, false, None));
+            grunts.push((k, grunt::CRASH, false, After::Nothing));
         }
         if was == Some(Phase::Ground) && phase == Some(Phase::GetUp) && before.crash.is_some_and(|c| c.rolling()) {
-            grunts.push((k, grunt::GET_UP, false, None));
+            grunts.push((k, grunt::GET_UP, false, After::Nothing));
         }
         if before.wobble.is_none()
             && let Some((anim, _)) = r.board.wobble
             && !ride.last.knocks.iter().any(|kn| kn.rider == k)
             && Speech::bump_heard(&speaker(k), &stream)
         {
-            grunts.push((k, grunt::BUMP, false, Some(matches!(anim, 0x3A | 0x3C))));
+            grunts.push((k, grunt::BUMP, false, After::Bump(matches!(anim, 0x3A | 0x3C))));
         }
         took_off |= k == 0 && matches!(before.physics_mode(), Mode::Ground | Mode::Rail) && r.board.physics_mode() == Mode::Air;
     }
     for kn in &ride.last.knocks {
         let (a, b) = (speaker(kn.by), speaker(kn.rider));
         if !a.finished && !b.finished && (a.local || b.local || a.focused || b.focused) {
-            grunts.push((kn.rider, grunt::CRASH, true, None));
+            // Only a punch that wobbled speaks (the four rivalry events'
+            // flags).
+            let after = if kn.punch && !kn.crashed { After::Knock(kn.by) } else { After::Nothing };
+            grunts.push((kn.rider, grunt::CRASH, true, after));
         }
     }
-    for (k, kind, force, bump) in grunts {
-        if let Some(stumble) = bump {
+    for (k, kind, force, after) in grunts {
+        if let After::Bump(stumble) = after {
             sp.bump_line(&speaker(k), stumble, now);
         }
         let s = speaker(k);
-        // Another rider's grunt waits while channel 0 speaks for its
-        // character (unless forced); none past the finish, nor while the
-        // last grunt's category-3 entry lasts (its voice, 50 frames).
-        if (!s.local && !force && Speech::is_speaking(&deck.state(), s.character as i32)) || s.finished {
-            continue;
+        'grunt: {
+            // Another rider's grunt waits while channel 0 speaks for its
+            // character (unless forced); none past the finish, nor while
+            // the last grunt's category-3 entry lasts (its voice, 50
+            // frames).
+            if (!s.local && !force && Speech::is_speaking(&deck.state(), s.character as i32)) || s.finished {
+                break 'grunt;
+            }
+            let sounding = rs.grunt.as_ref().is_none_or(|g| g.voice.playing());
+            if sounding && rs.audio_frame < rs.grunt_until {
+                break 'grunt;
+            }
+            // A grunt cuts its character's line (`speech_cut_rider`).
+            if Speech::is_speaking(&deck.state(), s.character as i32) {
+                deck.stop();
+                rs.heard.clear();
+                sp.log.push(format!("cut rider {k}'s line"));
+            }
+            let rand = &mut rs.rand;
+            let g = ride_sound::grunt(kind, k == 0, s.character, 0, racers[k].board.vel.length(), s.local, || rand.draw(), &mut rs.grunt_cycle);
+            rs.grunt = audio.play(g.bank, usize::from(g.slot), 0.0, 0.0, 1.0).map(|voice| Grunt { voice, rider: k, spatial: Spatial::new(g.falloff, g.cutoff), volume: g.volume, character: s.character as i32 });
+            rs.grunt_until = rs.audio_frame + 50;
+            sp.log.push(format!("grunt rider {k} kind {kind}: bank {} slot {} at {}", g.bank, g.slot, g.volume));
         }
-        let sounding = rs.grunt.as_ref().is_none_or(|g| g.voice.playing());
-        if sounding && rs.audio_frame < rs.grunt_until {
-            continue;
+        // A punch that wobbled: the knock lines after the knocked rider's
+        // grunt, by the riders' mood.
+        if let After::Knock(by) = after {
+            let mood = mood(&ride.race, by, k);
+            sp.knock_lines(&speaker(by), &s, mood, &deck.state(), now);
         }
-        // A grunt cuts its character's line (`speech_cut_rider`).
-        if Speech::is_speaking(&deck.state(), s.character as i32) {
-            deck.stop();
-            rs.heard.clear();
-            sp.log.push(format!("cut rider {k}'s line"));
+    }
+    // Places changed (`sound_place_change` `0x299B50`, from `rider_places`):
+    // yours (the local rider and focus), while racing, in game mode 0, with
+    // two riders or more: a place gained, the pass lines with the rider now
+    // behind; lost, with the rider now ahead as the passer.
+    if racing && setup.game_mode == 0 && racers.len() > 1 {
+        let at = |place: usize| racers.iter().position(|r| r.place == place);
+        for &(k, before, place) in ride.last.places.iter().filter(|p| p.0 == 0) {
+            let pair = if place < before { at(place + 1).map(|b| (k, b)) } else { place.checked_sub(1).and_then(at).map(|a| (a, k)) };
+            if let Some((a, b)) = pair {
+                let dir = racers[b].board.line_dir.map_or(Vec3::ZERO, |d| d.with_z(0.0).normalize_or_zero());
+                let closing = (racers[a].board.vel - racers[b].board.vel).dot(dir);
+                let since_go = (ride.race.clock * 60.0).round() as i64;
+                sp.pass_lines(&speaker(a), &speaker(b), closing, since_go, mood(&ride.race, a, b), &deck.state(), now);
+            }
         }
-        let rand = &mut rs.rand;
-        let g = ride_sound::grunt(kind, k == 0, s.character, 0, racers[k].board.vel.length(), s.local, || rand.draw(), &mut rs.grunt_cycle);
-        rs.grunt = audio.play(g.bank, usize::from(g.slot), 0.0, 0.0, 1.0).map(|voice| Grunt { voice, rider: k, spatial: Spatial::new(g.falloff, g.cutoff), volume: g.volume, character: s.character as i32 });
-        rs.grunt_until = rs.audio_frame + 50;
-        sp.log.push(format!("grunt rider {k} kind {kind}: bank {} slot {} at {}", g.bank, g.slot, g.volume));
     }
     // Your takeoff (`0x293E98` → `takeoff_cue` `0x2943A0`): the line once
     // the landing predictor answers (found or none), else a retry each

@@ -64,6 +64,31 @@ pub fn speaker_code(character: usize, variant: u32) -> u32 {
     if variant != 0 { 0 } else { CODES.get(character).copied().unwrap_or(0) }
 }
 
+/// `speech_name_code` (`0x2A1A70` → `0x2A1AC8`, its table at `0x482950`): a
+/// rider's name as the lines' arguments carry it, the speaker codes with
+/// Nate's and Viggo's swapped; 0x1000 for another outfit.
+pub fn name_code(character: usize, variant: u32) -> u32 {
+    const CODES: [u32; 10] = [4, 0x10, 0x200, 2, 0x20, 0x100, 1, 0x80, 8, 0x40];
+    if variant != 0 { 0x1000 } else { CODES.get(character).copied().unwrap_or(0x1000) }
+}
+
+/// `speech_rivalry_mood` (`0x2A1548(sound, a, b)`): 2 with exactly two
+/// riders (the riders manager's `+0x78`), both riders local, or an
+/// aggression (`ai_aggression`) of 2 or more either way; else by the
+/// relation (`0x155B20(a, b)`: 2 for the event's rival, else the career
+/// records'): 0 stays 0, 1 stays 1, anything else 2.
+pub fn rivalry_mood(riders: usize, both_local: bool, aggression_ab: u8, aggression_ba: u8, relation_ab: u8) -> u8 {
+    if riders == 2 || both_local || aggression_ab >= 2 || aggression_ba >= 2 {
+        2
+    } else {
+        match relation_ab {
+            0 => 0,
+            1 => 1,
+            _ => 2,
+        }
+    }
+}
+
 /// `speech_category_by_name` (`0x29EC08`): a segment's mix category by its
 /// bank's name: `DJ_` the DJ's (11, the front end's own scalar, outside a
 /// race), `PA_` the PA's, `Arcade` the announcer's, anything else the
@@ -401,6 +426,66 @@ impl Speech {
         self.line(event, Some(r.index), r.character as i32, &[speaker_code(r.character, r.variant), second], now);
     }
 
+    /// `speech_knock_lines` (`0x2A0758`)'s lines, for a punch that wobbled
+    /// (the caller has checked the riders' gate and played the knocked
+    /// rider's grunt): channel 0 free, either rider near; by the mood
+    /// ([`rivalry_mood`]): 2 the knocked `0x208F`, 1 `0x207E`, each then the
+    /// knocker `0x208A`; 0 the knocked `0x2078` and the knocker `0x208E`;
+    /// each [its speaker code, 3].
+    pub fn knock_lines(&mut self, knocker: &Speaker, knocked: &Speaker, mood: u8, stream: &StreamState, now: u32) {
+        if !stream.idle() || !(knocker.near || knocked.near) {
+            return;
+        }
+        let (a, b) = (speaker_code(knocker.character, knocker.variant), speaker_code(knocked.character, knocked.variant));
+        let knocked_line = match mood {
+            2 => 0x208F,
+            1 => 0x207E,
+            0 => {
+                self.line(0x2078, Some(knocked.index), knocked.character as i32, &[b, 3], now);
+                self.line(0x208E, Some(knocker.index), knocker.character as i32, &[a, 3], now);
+                return;
+            }
+            _ => return,
+        };
+        self.line(knocked_line, Some(knocked.index), knocked.character as i32, &[b, 3], now);
+        self.line(0x208A, Some(knocker.index), knocker.character as i32, &[a, 3], now);
+    }
+
+    /// `speech_pass_lines` (`0x2A0288(sound, passer, passed)`, from
+    /// `sound_place_change`): both riders in the normal outfit and before
+    /// the finish, more than 599 ticks since Go, one local or the focus,
+    /// channel 0 free, both near the same listener, and the passer closing
+    /// on the passed rider along the passed rider's line direction at
+    /// between 670.56 and 1,788.16 cm/s (15 and 40 mph); the second
+    /// argument 2 from 1,341.12 (30 mph), else 1. Mood 2: the passer
+    /// `0x2081`, the passed `0x207F`; below: the passer `0x2080` (with the
+    /// passed rider's name code | 0x1000) and the passed `0x207D`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn pass_lines(&mut self, passer: &Speaker, passed: &Speaker, closing: f32, since_go: i64, mood: u8, stream: &StreamState, now: u32) {
+        const SLOW: f32 = f32::from_bits(0x4427_A3D7);
+        const FAST: f32 = f32::from_bits(0x44DF_851E);
+        const QUICK: f32 = f32::from_bits(0x44A7_A3D7);
+        if passer.variant != 0 || passed.variant != 0 || since_go <= 599 || passer.finished || passed.finished {
+            return;
+        }
+        if !(passer.may_speak() || passed.may_speak()) || !stream.idle() || !passer.near || !passed.near {
+            return;
+        }
+        if !(SLOW < closing && closing < FAST) {
+            return;
+        }
+        let second = if QUICK <= closing { 2 } else { 1 };
+        let (a, b) = (speaker_code(passer.character, passer.variant), speaker_code(passed.character, passed.variant));
+        if mood == 2 {
+            self.line(0x2081, Some(passer.index), passer.character as i32, &[a, second], now);
+            self.line(0x207F, Some(passed.index), passed.character as i32, &[b, second], now);
+        } else if mood < 2 {
+            let name = name_code(passed.character, passed.variant) | 0x1000;
+            self.line(0x2080, Some(passer.index), passer.character as i32, &[a, second, name], now);
+            self.line(0x207D, Some(passed.index), passed.character as i32, &[b, second], now);
+        }
+    }
+
     /// `speech_press_line` (`0x2A1288`, from `press_depth` each step while
     /// the press's hold, before the step moves it, is over 0.8): the rider
     /// local or the focus (the finish not checked), channel 0 free, near a
@@ -514,6 +599,14 @@ mod tests {
         assert_eq!(category_by_name("Arcadia", true), cat::CHARACTER);
         assert_eq!(category_by_name("Char_Silence_500", true), cat::CHARACTER);
         assert_eq!((speaker_code(8, 0), speaker_code(8, 14), event_peak(0), event_peak(4), event_peak(22)), (8, 0, 1, 4, 0));
+    }
+
+    #[test]
+    fn moods_and_names() {
+        // Six riders, no one aggressive: by the relation.
+        assert_eq!((rivalry_mood(6, false, 1, 0, 0), rivalry_mood(6, false, 0, 1, 1), rivalry_mood(6, false, 0, 0, 3)), (0, 1, 2));
+        assert_eq!((rivalry_mood(2, false, 0, 0, 0), rivalry_mood(6, true, 0, 0, 0), rivalry_mood(6, false, 0, 2, 0)), (2, 2, 2));
+        assert_eq!((name_code(7, 0), name_code(9, 0), speaker_code(7, 0), name_code(2, 14)), (0x80, 0x40, 0x40, 0x1000));
     }
 
     #[test]
