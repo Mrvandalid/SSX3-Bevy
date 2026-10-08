@@ -1,5 +1,6 @@
 //! A free-flying camera: hold the right mouse button to look, WASD to move,
-//! Q/E down/up, Shift for ×10 speed, Ctrl for ×0.1.
+//! Q/E down/up, Shift for ×10 speed, Ctrl for ×0.1; `-` and `=` halve and
+//! double the far plane ([`ViewerFar`]).
 
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
@@ -8,7 +9,32 @@ pub struct FlyCamPlugin;
 
 impl Plugin for FlyCamPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, fly);
+        let far = crate::projection::viewer_far(app.world().resource::<crate::Args>());
+        app.insert_resource(ViewerFar(far)).add_systems(Update, (fly, adjust_far));
+    }
+}
+
+/// The free camera's far plane (metres): nothing past it is drawn, and the
+/// meshes wholly beyond it are culled.
+#[derive(Resource)]
+pub struct ViewerFar(pub f32);
+
+/// `-` and `=` halve and double the far plane, from 25 m to the whole
+/// mountain.
+fn adjust_far(keys: Res<ButtonInput<KeyCode>>, mut far: ResMut<ViewerFar>, mut cameras: Query<&mut Projection, With<FlyCam>>) {
+    let halve = keys.any_just_pressed([KeyCode::Minus, KeyCode::NumpadSubtract]);
+    let double = keys.any_just_pressed([KeyCode::Equal, KeyCode::NumpadAdd]);
+    if !(halve || double) {
+        return;
+    }
+    far.0 = (if halve { far.0 / 2.0 } else { far.0 * 2.0 }).clamp(25.0, 40_000.0);
+    info!("far plane {:.0} m", far.0);
+    for mut projection in &mut cameras {
+        if let Projection::Custom(c) = &mut *projection
+            && let Some(p) = c.get_mut::<crate::projection::Clipped>()
+        {
+            p.far = far.0;
+        }
     }
 }
 

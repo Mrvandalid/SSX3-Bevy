@@ -48,10 +48,18 @@ impl CameraProjection for Clipped {
     }
 }
 
-/// The viewer's own projection, for the free camera: near 20 cm, the whole
-/// mountain.
-pub fn viewer() -> Projection {
-    Projection::Perspective(PerspectiveProjection { far: 40_000.0, near: 0.2, ..Default::default() })
+/// The viewer's own projection, for the free camera: near 20 cm, far at
+/// `far` metres ([`crate::flycam::ViewerFar`]), clipped there and the meshes
+/// wholly beyond it culled.
+pub fn viewer(far: f32) -> Projection {
+    Projection::custom(Clipped { fov: std::f32::consts::FRAC_PI_4, aspect_ratio: 1.0, near: 0.2, far })
+}
+
+/// The far plane the viewer starts with: `--far`, else the game's (300 m,
+/// `ssx3_ride::camera::ONE_PLAYER`) for a view of a course (`--follow`,
+/// `--at`, `--ride`), else the whole mountain.
+pub fn viewer_far(args: &crate::Args) -> f32 {
+    args.far.unwrap_or(if args.follow.is_some() || args.at.is_some() || args.ride.is_some() { ssx3_ride::camera::ONE_PLAYER.far / 100.0 } else { 40_000.0 })
 }
 
 /// The vertical field of view and aspect ratio of either.

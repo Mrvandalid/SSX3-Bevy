@@ -635,7 +635,15 @@ pub(crate) fn step_camera(ride: &mut Ride, placed: bool, restart: bool, chosen: 
     }
 }
 
-fn toggles(mut commands: Commands, keys: Res<ButtonInput<KeyCode>>, ride: Option<ResMut<Ride>>, mut choices: ResMut<CameraChoices>, cams: Query<(Entity, &Transform, Has<ChaseCam>), With<Camera3d>>, trace: Option<Res<crate::trace_view::TraceView>>) {
+fn toggles(
+    mut commands: Commands,
+    keys: Res<ButtonInput<KeyCode>>,
+    ride: Option<ResMut<Ride>>,
+    mut choices: ResMut<CameraChoices>,
+    cams: Query<(Entity, &Transform, Has<ChaseCam>), With<Camera3d>>,
+    trace: Option<Res<crate::trace_view::TraceView>>,
+    far: Res<crate::flycam::ViewerFar>,
+) {
     let Some(mut ride) = ride else { return };
     // A trace view's race follows the trace: no reset or autopilot.
     let racing = trace.is_none();
@@ -656,7 +664,7 @@ fn toggles(mut commands: Commands, keys: Res<ButtonInput<KeyCode>>, ride: Option
         for (e, t, chasing) in &cams {
             if chasing {
                 let (cam, _) = FlyCam::looking_at(t.translation, t.translation + t.forward().as_vec3());
-                commands.entity(e).remove::<ChaseCam>().insert((cam, crate::projection::viewer()));
+                commands.entity(e).remove::<ChaseCam>().insert((cam, crate::projection::viewer(far.0)));
             } else {
                 commands.entity(e).remove::<FlyCam>().insert(ChaseCam);
             }

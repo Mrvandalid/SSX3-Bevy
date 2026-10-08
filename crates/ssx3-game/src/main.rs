@@ -4,12 +4,14 @@
 //! ```text
 //! ssx3-game [--world <bam.ssb>] [--tracks 6,8] [--subdiv 6]
 //!           [--follow <track>] [--at x,y,z] [--look x,y,z] [--screenshot out.png] [--frames 60]
-//!           [--plain] [--no-models] [--rider arielle] [--clip 0] [--bones] [--off env,fog]
+//!           [--plain] [--no-models] [--rider arielle] [--clip 0] [--bones] [--off env,fog] [--far 300]
 //!           [--ride <location>] [--auto] [--ride-log out.csv] [--no-pad]
 //!           [--anim <rider>] [--ride <location> --trace <trace.csv> [--trace-at <tick>] [--trace-free] [--size K=SIZE]]
 //! ```
 //! Coordinates for `--at`/`--look` are Bevy metres (Y up). Controls: hold the
-//! right mouse button to look, WASD to move, Q/E down/up, Shift ×10, Ctrl ×0.1;
+//! right mouse button to look, WASD to move, Q/E down/up, Shift ×10, Ctrl ×0.1,
+//! `-`/`=` halve and double the far plane (`--far`, metres: by default the
+//! game's 300 m for a course's view, the whole mountain for the overview);
 //! 1, 2 and 3 toggle race lines (red), AI lines (yellow) and other splines;
 //! with a rider, Left/Right step through animation clips (`,`/`.` when riding),
 //! Space pauses (P when riding), B shows bones. Riding controls are in `ride.rs`;
@@ -75,6 +77,8 @@ pub struct Args {
     pub plain: bool,
     /// The passes `--off` switches off at the start (`passes.rs`).
     pub off: u32,
+    /// The free camera's far plane (metres; `--far`, `flycam.rs`).
+    pub far: Option<f32>,
     /// Start the camera on the longest spline of this location.
     pub follow: Option<u8>,
     /// Terrain only: skip models and instances.
@@ -113,7 +117,7 @@ pub struct Args {
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, subdiv: 6, at: None, look: None, screenshot: None, plain: false, off: 0, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new() };
+    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, subdiv: 6, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new() };
     let vec3 = |s: &str| -> Result<Vec3, String> {
         let v: Vec<f32> = s.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|e| format!("{s}: {e}"))?;
         match v[..] {
@@ -171,6 +175,7 @@ fn parse_args() -> Result<Args, String> {
             "--ride-log" => args.ride_log = Some(value),
             "--anim" => args.anim = Some(value),
             "--off" => args.off = passes::Passes::parse(&value)?,
+            "--far" => args.far = Some(value.parse().map_err(|e| format!("--far: {e}"))?),
             "--frames" => args.frames = value.parse().map_err(|e| format!("--frames: {e}"))?,
             "--trace" => args.trace = Some(value),
             "--trace-at" => args.trace_at = Some(value.parse().map_err(|e| format!("--trace-at: {e}"))?),

@@ -219,7 +219,7 @@ fn load(
     }
     let camera = (
         Camera3d::default(),
-        crate::projection::viewer(),
+        crate::projection::viewer(crate::projection::viewer_far(&args)),
         // Unlit colours are final; tonemapping would shift them.
         if lit { Tonemapping::default() } else { Tonemapping::None },
     );
@@ -299,7 +299,7 @@ fn spawn_terrain(
     for (_, p) in &w.patches {
         groups.entry(TerrainLooks::key(p)).or_default().push(p);
     }
-    let mut vertices = 0;
+    let (mut vertices, mut meshes_spawned) = (0, 0);
     let mut looks = TerrainLooks { groups: Default::default(), subdiv };
     for ((texture_id, lightmap_id, flags, env_id), patches) in groups {
         let (Some(texture), Some(lightmap)) = (textures.image(texture_id, w, images), textures.lightmap(lightmap_id, w, images)) else { continue };
@@ -314,7 +314,16 @@ fn spawn_terrain(
         let with_normals = env.is_some();
         looks.groups.insert((texture_id, lightmap_id, flags, env_id), (texture.clone(), lightmap.clone(), params, env.clone()));
         let material = materials.add(TerrainMaterial { params, texture, lightmap, env });
-        for m in mesh::tessellate(patches.iter().copied(), subdiv) {
+        // One mesh per cell of the group's patches, so that those past the
+        // far plane or out of view are culled whole (the game culls each
+        // patch against the frustum).
+        let mut cells: std::collections::BTreeMap<(i32, i32), Vec<&world::patch::Patch>> = Default::default();
+        for p in patches {
+            let centre = |a: usize| (p.bounds_min[a] + p.bounds_max[a]) * 0.5;
+            cells.entry(((centre(0) / TERRAIN_CELL).floor() as i32, (centre(1) / TERRAIN_CELL).floor() as i32)).or_default().push(p);
+        }
+        meshes_spawned += cells.len();
+        for m in cells.values().flat_map(|c| mesh::tessellate(c.iter().copied(), subdiv)) {
             vertices += m.positions.len();
             let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
             mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, m.positions.iter().map(|&p| to_bevy(p).to_array()).collect::<Vec<_>>());
@@ -330,8 +339,12 @@ fn spawn_terrain(
         }
     }
     commands.insert_resource(looks);
+    info!("terrain: {meshes_spawned} meshes");
     vertices
 }
+
+/// The side of the terrain's mesh cells (cm, game x and y): 200 m.
+const TERRAIN_CELL: f32 = 20_000.0;
 
 /// A terrain draw group's texture, lightmap, parameters and environment
 /// pass texture.
