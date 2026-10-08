@@ -479,7 +479,6 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
     ride.prev = ride.race.racers.iter().map(|r| r.board.clone()).collect();
     ride.prev_inputs = ride.race.racers.iter().map(|r| r.anim.inputs).collect();
     ride.prev_turns = ride.race.racers.iter().map(|r| turns(&r.board)).collect();
-    ride.race.autopilot = ride.auto;
     if ride.auto && ride.pilot.is_none() && ride.race.clock >= 0.0 {
         ride.pilot = Some(Brain::new(&ride.race.course.ai, &ride.race.racers[0].board, 0));
     }

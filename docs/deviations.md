@@ -8,7 +8,6 @@ Add an entry with any new stand-in, and delete it with the change that removes i
 
 | Area | The port | The game | What removes it |
 |---|---|---|---|
-| AI riders' resets | Stuck (under 1.5 m/s for 3 s), lost (40 m off the race line for 2 s), stalled (under 10 m on in 10 s) and 10 s in the air reset an AI rider, and a reset at the same place moves it on along the race line (`race.rs`, `hop`) | Only `ai_wants_reset`, reset hulls and materials, scripts, crashes | The AI riding as the game's (Phase B). Without these the port's races fall apart today (2026-10-06: course 32, no finisher) |
 | Random numbers | `rand` (`0x317538`) is ported (`ssx3_script::rand`): one generator from `rand_seed(0)` through the scripts' start (`Scripts::new_in`), then the race's, lent to the scripts' `native_random` for each call (`Scripts::with_rand`); but the order of the draws across riders, phases, the scripts' tick and call sites is unchecked, every anim with several variants a race plays draws as the game's (`anim_pick_variant`: the reactions' 0x13A and 0x13B, the taunts' 0x13F–0x141, the landing's 0x3E; 0x1B2 and 0x1B3 play only in the front end), but the lost board's bounces (`lost_board_collide`, kicked by up to three draws when slow) aren't modelled, and a race starts from the boot state where the game's has advanced by every draw since power-on | One generator, drawn in the game's order | Check the order against a trace started from the six words at `0x4FEA30` |
 | Anims the riding reads | The board tracks the skate (anim 0x16), the flourish (0x10, 0x11) and the landings (category 10), but not the stance's turn (0x15: the riding state aims the brake and the anim lean at 0 at 1/30 while it plays, and starts no skate) | `state_ride_input` (`0x131620`) reads layer 2's current anim, which the anims' time ends (`docs/code/anim.md`) | Track 0x15 in the board by its clip's length, as the skate |
 | The riders' AI path heading | Each rider's path is tracked by `ai::Brain` (the player's too) with the game's cached flat projection and choices (heat 3); from the game's own state the choices come out as the game's at 105 of trace 5's 109 path changes (the rest end-of-path cases the check didn't flag), but the replayed riders drift from the game's places and so choose at other ticks | `rider_ai_path_update` and `ai_choose_path` ([ai.md](code/ai.md)) | The riders' physics and anims as the game's |
@@ -40,7 +39,7 @@ Add an entry with any new stand-in, and delete it with the change that removes i
 
 | Area | The port | Why it stays for now |
 |---|---|---|
-| The autopilot | The player's rider driven by an AI brain (T, `--auto`), with the AI's port resets | A test driver; not in the game |
+| The autopilot | The player's rider driven by an AI brain (T, `--auto`) | A test driver; not in the game |
 | The viewer's readouts | Speed, standings, progress, trick level and the results as text (H; off at first), and the `[autopilot]` mark | For looking at a ride; the game's HUD draws what the game does (`crate::hud`) |
 | `ride-sim` | Its own reset rules and a stand-in race line (`sim.rs`) | Course-wide smoke tests |
 | The body without anims | One sphere (35 cm, 90 cm up) when no animation bank is loaded (`board.rs` `walls`) | Unit tests and tools without the disc's `DATA/CHAR`; the game always has the bank |

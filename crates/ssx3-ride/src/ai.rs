@@ -54,6 +54,33 @@ fn paths_near(paths: &[AiPath], p: Vec3, max: usize) -> Vec<usize> {
     nearest_boxes(paths.len(), |i| paths[i].box_distance(p), max)
 }
 
+/// `paths_near` asking for open paths only (through `0x26ACC0`, as
+/// `rider_path_update` does): a closed path (`+0x3C` 0) counts as 10³⁷ off,
+/// and so does one already taken, so when the open ones run out the list is
+/// filled with the lowest index again and again.
+pub(crate) fn paths_near_open(paths: &[AiPath], p: Vec3, max: usize) -> Vec<usize> {
+    let n = max.min(paths.len());
+    let mut out = Vec::with_capacity(n);
+    let mut d: Vec<f32> = Vec::with_capacity(paths.len());
+    for q in paths {
+        let i = d.len();
+        d.push(if q.open { q.box_distance(p) } else { 1e37 });
+        if d[i] == 0.0 {
+            d[i] = 1e37;
+            out.push(i);
+            if out.len() == n {
+                return out;
+            }
+        }
+    }
+    while out.len() < n {
+        let i = (1..d.len()).fold(0, |b, i| if d[b] <= d[i] { b } else { i });
+        out.push(i);
+        d[i] = 1e37;
+    }
+    out
+}
+
 /// The order `paths_near` takes, of `n` paths by their box distances.
 pub(crate) fn nearest_boxes(n: usize, distance: impl Fn(usize) -> f32, max: usize) -> Vec<usize> {
     let mut inside: Vec<usize> = (0..n).filter(|&i| distance(i) == 0.0).collect();
@@ -221,6 +248,9 @@ pub struct AiPath {
     /// and a special flag (bit 0), which the AI's preference reads
     /// ([`path_score`]).
     pub flags: u32,
+    /// Open (`+0x3C`, header item 101; 1 when missing): only open paths are
+    /// near for `rider_path_update` ([`paths_near_open`]).
+    pub open: bool,
     /// The bounding box (`+0x1C`, `+0x28`), by which the paths near a
     /// point are found ([`paths_near`]).
     pub bounds: (Vec3, Vec3),
@@ -237,15 +267,16 @@ impl AiPath {
             .map(|&(t, value, start, end)| Event { kind: EVENT_TYPES.iter().position(|&k| k == i64::from(t as i32)).unwrap_or(0) as u32, value, start, end })
             .collect();
         let flags = p.items.iter().find(|i| i.0 == 100).map_or(46, |i| i.1);
+        let open = p.items.iter().find(|i| i.0 == 101).is_none_or(|i| i.1 != 0);
         let bounds = (Vec3::from(p.bounds[0]), Vec3::from(p.bounds[1]));
-        Some(AiPath { line: Line::new(p.points.iter().map(|&q| Vec3::from(q)).collect()), events, flags, bounds })
+        Some(AiPath { line: Line::new(p.points.iter().map(|&q| Vec3::from(q)).collect()), events, flags, open, bounds })
     }
 
     /// A path standing for a line alone (no AI paths): the default flags,
     /// the line's box.
     pub fn of_line(line: Line) -> Self {
         let bounds = line.points.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), &p| (lo.min(p), hi.max(p)));
-        AiPath { line, events: Vec::new(), flags: 46, bounds }
+        AiPath { line, events: Vec::new(), flags: 46, open: true, bounds }
     }
 
     /// `path_box_distance` (`0x26A6D8`): the largest of the three axis
@@ -270,6 +301,26 @@ impl AiPath {
     /// Events overlapping `[s0, s1]` (`0x26A7A8`).
     pub(crate) fn events_in(&self, s0: f32, s1: f32) -> impl Iterator<Item = &Event> {
         self.events.iter().filter(move |e| e.start <= s1 && e.end >= s0)
+    }
+
+    /// `path_place_point` (`0x269C40`): where to put a rider back at
+    /// distance `d`. Both bounds start 50 cm on; over the events covering
+    /// `d`, a jump (file type 110) raises the first to its end, a type-100
+    /// event lowers the second to its start and a type-102 event raises it
+    /// to its end; `d` becomes the first if the second came down to `d`,
+    /// else the second, and the point there.
+    pub(crate) fn place_point(&self, d: &mut f32) -> Vec3 {
+        let (mut a, mut b) = (*d + 50.0, *d + 50.0);
+        for e in self.events.iter().filter(|e| e.start <= *d && *d <= e.end) {
+            match e.kind {
+                16 => a = a.max(e.end),
+                12 => b = b.min(e.start),
+                14 => b = b.max(e.end),
+                _ => {}
+            }
+        }
+        *d = if b == *d { a } else { b };
+        self.line.at(*d)
     }
 
     /// Whether a junction overlaps `[s0, s1]` (`path_junction_in`, `0x26A9B0`).
@@ -441,16 +492,18 @@ impl Brain {
         }
     }
 
-    /// Put back on the course: its path chosen anew, no plan, grab or
-    /// rival; its skills and counts kept.
-    pub fn respawned(&mut self, paths: &[AiPath], board: &Board) {
+    /// Put back on the course on `path` at distance `s` (the reset's,
+    /// `rider_path_update`: `race::reset_point`), its cache cleared: no
+    /// plan, grab or rival; its skills and counts kept.
+    pub fn respawned(&mut self, paths: &[AiPath], board: &Board, (path, s): (usize, f32)) {
         (self.jump, self.grab, self.rival, self.prepared) = (None, None, None, (0.0, 0.0));
         (self.tweak, self.uber, self.sloppy, self.first) = (false, false, false, false);
         self.strategy = Strategy::Cruise;
         (self.off_count, self.side) = (0, 0);
-        self.placed = false;
-        if !paths.is_empty() {
-            self.choose(paths, board, None);
+        if path < paths.len() {
+            (self.path, self.placed, self.cache) = (path, true, None);
+            self.project(paths, board.pos);
+            (self.s, self.s_prev) = (s, s);
         }
     }
 
