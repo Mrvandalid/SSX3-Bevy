@@ -3,8 +3,12 @@
 //! shapes as meshes by a 2D camera over the 3D view (`docs/code/ui.md`, *The
 //! HUD*, *The overlays*).
 //!
-//! The game draws in a 640 × 480 space stretched over a 4:3 screen; here
-//! that space keeps its shape, as tall as the window and centred across it.
+//! The game draws in a 640 × 480 space over its 4:3 frame. Its widescreen
+//! modes (the screen mode, `0x377490`: 16:9 squeezes the frame into a
+//! letterbox band, anamorphic leaves it whole) both give, on the 16:9
+//! display they are for, that space stretched across the screen; so in a
+//! window wider than 4:3 the space spans it, and in a narrower one it keeps
+//! its shape.
 //!
 //! The pause menu opens on Start (Escape, a gamepad's Start, a Pro
 //! Controller's +); in the menus the D-pad or the arrows move, Cross or
@@ -28,7 +32,27 @@ pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, (load, read_ui, draw).chain().after(crate::rider::animate));
+        app.add_systems(Update, (load, read_ui, fit, draw).chain().after(crate::rider::animate));
+    }
+}
+
+/// The HUD's camera.
+#[derive(Component)]
+struct HudCamera;
+
+/// The 640 × 480 space over the window: stretched across one wider than
+/// 4:3 (the game's widescreen modes on a 16:9 display), its shape kept in a
+/// narrower one.
+fn fit(windows: Query<&Window, With<bevy::window::PrimaryWindow>>, mut cameras: Query<&mut Projection, With<HudCamera>>) {
+    let Ok(window) = windows.single() else { return };
+    let wide = window.width() * 3.0 >= window.height() * 4.0;
+    let mode = if wide { ScalingMode::Fixed { width: 640.0, height: 480.0 } } else { ScalingMode::FixedHorizontal { viewport_width: 640.0 } };
+    for mut p in &mut cameras {
+        if let Projection::Orthographic(o) = &mut *p
+            && matches!(o.scaling_mode, ScalingMode::Fixed { .. }) != wide
+        {
+            o.scaling_mode = mode;
+        }
     }
 }
 
@@ -118,6 +142,7 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
     let strings = ui::Strings(["CMNAMER", "OVAMER"].iter().filter_map(|t| std::fs::read(extracted.join(format!("DATA/LOCALE/{t}.LOC"))).ok().and_then(|d| ssx3_formats::loc::parse(&d).ok())).collect());
     commands.spawn((
         Camera2d,
+        HudCamera,
         Camera { order: 1, clear_color: ClearColorConfig::None, ..default() },
         Projection::Orthographic(OrthographicProjection { scaling_mode: ScalingMode::FixedVertical { viewport_height: 480.0 }, ..OrthographicProjection::default_2d() }),
         // The HUD's colours are final.

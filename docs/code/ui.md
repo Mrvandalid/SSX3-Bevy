@@ -21,6 +21,8 @@ Built by the GameModule's load (`0x22EBB8`, at `0x22F3C8`): 0x70 bytes (`ui_engi
 
 **The draw** (`ui_engine_draw`, `0x397948`, from the GameModule's draw at `0x22BFB8`): a render state pushed (the default `0x500E20`), the 2D mode, an orthographic view **0, 0 to 640 × 480** (depth −1 to 1), Z writes off and ZTST always, ATST always, AREF 0x14, ALPHA_1 mode 5 ((Cs − Cd)·As + Cd, plain alpha blending), both clamps (`render.md`, the render state); then `uistack_draw` (`0x39E730`): **the stack's states first, then the residents**, each drawn (`+0x7C`) when its flag bit 3 is set.
 
+**Widescreen** (read 2026-10-08). The orthographic view (the graphics manager's `+0xD4`, `0x376F98`) maps 640 × 480 onto the current view's viewport, and just before `ui_engine_draw` the GameModule's draw (`0x22BCAC`) sets the viewport to the whole screen (`+0xBC`, `0x3765B0`), which the screen window clamps: y at least `+0x6B98` × the height, the height at most `+0x6B9C` × it. The screen window comes from the screen mode (`+0x144`, `0x377490`; from the options word's bits 20–21 by `0x228C50`; the options' first value from the console's screen setting, `0x14F4F8`: its 1 gives mode 2, its 2 mode 1): **mode 0** (4:3) the whole frame, projections × 1; **mode 1** (16:9) a band from 0.125 to 0.875 of the height, and the 3D projection's x and y × 0.75 (`+0x6BA0`, `+0x6BA4`, read by `render_set_projection`), so the HUD's 640 × 480 is squeezed into the band with the picture, which a 16:9 set zooms to fill; **mode 2** (anamorphic) the whole frame, the 3D projection's x × 0.75, the HUD as in 4:3, which a 16:9 set stretches across. Either way, on the display they're for, the HUD's space spans the 16:9 screen, 4/3 wider than its shape: the port stretches it across a window wider than 4:3 (`crate::hud`).
+
 ## The `.LUI` file
 
 Its layout (sections, the compressed screen data, the 11 object types, the thread commands, the animation channels) is in [docs/formats/lui.md](../formats/lui.md).
@@ -546,6 +548,8 @@ By the closing overlay's id and the choice its menu left (gp−0x9F0): the pre-r
 | `0x379710`, `0x381610`, `0x384B20` | — | read | The graphics manager's indexed Gouraud triangles (`+0x244`) and clipped strip (`+0x24C`), a strip vertex. |
 | `0x17FE60`–`0x17FF50` | — | read | The UI input's queries: directions 0x72–0x79, `UIStart`, `UISelect`, `UINext`. |
 | `0x228AC0`, `0x195C18`, `0x195BA8`, `0x1959E0` | — | read | The front end's locale and its tables; the common table; a locale file by index (`0x440D38`). |
+| `0x376F98`, `0x3765B0`, `0x376478`, `0x377490`, `0x377520` | — | read | The orthographic view onto the viewport (`+0xD4`); the viewport held to the screen window (`+0xBC`); the scissor; the screen mode (`+0x144`); the window's five values (`+0x14C`) (*Widescreen*). |
+| `0x228C50`, `0x14F4F8` | — | read | The screen mode from the options; the options' first values from the console's settings (screen, language) and `0x12080000` (km/h, …). |
 | `0x1E0008`–`0x1E1318` (144) | — | skim | The front end's tail (`86multiplayermode`) and small state methods; for the front end's round. |
 | `0x1E1338`–`0x1E3AC0` (47) | — | skim | The message center's data: messages, characters' names (`kT_CHAR…`). |
 | `0x1E3C48`–`0x1E5AE8` (32) | — | skim | The message center overlay (34) and the message view (`cOVState_ViewPopup`, `113ViewMessage`). |
