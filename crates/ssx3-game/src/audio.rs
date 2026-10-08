@@ -401,6 +401,13 @@ impl Listener {
         let (x, y, z) = (r.dot(self.right) * 0.01, (r.dot(self.down) + 25.0) * 0.01, (r.dot(self.ahead) - 100.0) * 0.01);
         ((x * x + y * y + z * z).sqrt(), x.atan2(z))
     }
+
+    /// Whether a point lies within `m` metres of the camera's eye: the
+    /// sound code's reach test (`0x288868`, the view's camera object
+    /// `+0x20`), not the listener's shifted point.
+    pub fn within(&self, p: Vec3, m: f32) -> bool {
+        (p - self.eye).length_squared() < m * 100.0 * m * 100.0
+    }
 }
 
 /// What the 3D update makes of a voice this tick.

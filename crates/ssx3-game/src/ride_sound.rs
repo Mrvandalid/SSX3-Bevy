@@ -320,13 +320,13 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
         }
         if (e.landed.is_some() && b.crash.is_none()) || caught {
             let human = k == 0;
-            if human || listener.place(b.pos).0 < 100.0 {
+            if human || listener.within(b.pos, 100.0) {
                 one_shot(&mut rs.landing, &mut audio, sound::landing(b, s.impact, human), k, cat::BOARD);
             }
         }
         // Crashes: the impact as one starts and at the air tumble's hits;
         // the tumble's loop through phase 2; your recover taps.
-        let heard = k == 0 || listener.place(b.pos).0 < 100.0;
+        let heard = k == 0 || listener.within(b.pos, 100.0);
         let (was_phase, phase) = (before.crash.map(|c| c.phase), b.crash.map(|c| c.phase));
         let hit = was_phase == Some(Phase::Air) && matches!(phase, Some(Phase::Ground | Phase::Respawn));
         if heard && ((was_phase.is_none() && phase.is_some()) || hit) {
@@ -385,7 +385,7 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
             if kn.crashed && kn.by == 0 {
                 rs.delayed.push((sound::KNOCKOUT_DELAY, sound::knockout(), 0x1000));
             }
-        } else if listener.place(v.board.pos).0 < 100.0 && !sounding(&rs.bump) {
+        } else if listener.within(v.board.pos, 100.0) && !sounding(&rs.bump) {
             one_shot(&mut rs.bump, &mut audio, sound::bump((v.board.vel + h.board.vel).length()), kn.rider, cat::EFFECTS);
         }
     }

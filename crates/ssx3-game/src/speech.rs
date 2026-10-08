@@ -316,7 +316,7 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
     // the focus; near is within 30 m of the chase camera's listener.
     let speaker = |k: usize| -> Speaker {
         let r = &racers[k];
-        Speaker { index: k, character: r.board.character, variant: 0, local: k == 0, focused: k == 0, finished: r.board.finished, near: listener.place(r.board.pos).0 < speech::LINE_REACH }
+        Speaker { index: k, character: r.board.character, variant: 0, local: k == 0, focused: k == 0, finished: r.board.finished, near: listener.within(r.board.pos, speech::LINE_REACH) }
     };
     let stream = deck.state();
     let racing = !ride.race.counting && ride.race.clock >= 0.0;
