@@ -5,7 +5,7 @@
 //! Jump events set the speed to approach at, where to crouch and what trick to
 //! prepare; speed events cap its speed. Between them it rides tucked. Near
 //! other riders it picks a rival to chase or take revenge on, and punches
-//! and blocks (`docs/code/rivals.md`). Not transcribed yet: side events.
+//! and blocks (`docs/code/rivals.md`). Side events press the board.
 
 use glam::Vec3;
 use ssx3_formats::world::aip;

@@ -30,7 +30,7 @@ The press time `trick+0x2C` scores 100 points a second (`trick_tick`) with its m
 
 ## The AI
 
-`ai_strategy_cruise`'s side events (`ai_side_event`, `0x10BBF8`) press: `BoardPress` against the event's side for 60 ticks, then with it; in state 1 (`ai_press`, `0x10AD78`) it steers, presses by the side event and balances by twice its side axis's z. The port has no side events yet, so its AI doesn't press.
+`ai_strategy_cruise`'s side events (`ai_side_event`, `0x10BBF8`) press: `BoardPress` against the event's side for 60 ticks, then with it; in state 1 (`ai_press`, `0x10AD78`) it steers, presses by the side event and balances by twice its side axis's z. Ported (`ai::Brain`: the side event's counter and the press stick in the cruise, `ai_press` in state 1); the AI riders press on the courses with side events (locations 6, 11, 30, 35, 42, 48; Snow Jam has none).
 
 ## The port
 
