@@ -1,10 +1,9 @@
 //! The screen tint (`docs/code/render.md`, *Full-screen passes*;
 //! [`ssx3_fx::tint`]): each tick the camera's WorldPainter screen-tint
 //! query at the eye, on the location your rider's ground is in (as the
-//! fog's); each frame a full-screen pass after the fog that multiplies
-//! every pixel by one colour and adds another, in the GS's 8-bit values
-//! (`tint_apply` `0x390138`). The light glow the game draws between the
-//! two isn't ported.
+//! fog's); each frame a full-screen pass after the fog and the light glow
+//! (`glow.rs`) that multiplies every pixel by one colour and adds another,
+//! in the GS's 8-bit values (`tint_apply` `0x390138`).
 
 use bevy::asset::{embedded_asset, load_embedded_asset};
 use bevy::core_pipeline::FullscreenShader;
@@ -25,7 +24,8 @@ use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSy
 use bevy::shader::Shader;
 use ssx3_fx::tint::{Tint, TintQuery};
 
-use crate::fog::{FogPass, Painters, camera_place};
+use crate::fog::{Painters, camera_place};
+use crate::glow::GlowPass;
 
 pub struct TintPlugin;
 
@@ -41,7 +41,7 @@ impl Plugin for TintPlugin {
             .init_gpu_resource::<SpecializedRenderPipelines<TintPipeline>>()
             .add_systems(RenderStartup, init_pipeline)
             .add_systems(Render, prepare_pipelines.in_set(RenderSystems::Prepare))
-            .add_systems(Core3d, tint_pass.in_set(Core3dSystems::PostProcess).after(FogPass).before(tonemapping));
+            .add_systems(Core3d, tint_pass.in_set(Core3dSystems::PostProcess).after(GlowPass).before(tonemapping));
     }
 }
 

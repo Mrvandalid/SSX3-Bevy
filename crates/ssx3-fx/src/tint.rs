@@ -15,7 +15,7 @@
 
 use ssx3_formats::world::painter::{self, Painter};
 
-use crate::fog::{FIRST, query_six};
+use crate::fog::{FIRST, query_values};
 
 /// The screen-tint setting a query keeps (type 7, `wp_screentint_new`
 /// `0x2BC5B8`, vtable `0x4844E0`): a colour to multiply and one to add, the
@@ -48,7 +48,7 @@ impl TintQuery {
     /// `0x2BD9A0`: the six values). No block, layer or record resets it
     /// (`0x2BDE98`): the values to (1, 1, 1, 0, 0, 0), the distance 0.
     pub fn at(&mut self, painter: Option<&Painter>, x: f32, y: f32) -> [f32; 6] {
-        if !query_six(&mut self.values, &mut self.moved, &mut self.last, painter, painter::setting::SCREEN_TINT, x, y) {
+        if !query_values(&mut self.values, &mut self.moved, &mut self.last, painter, painter::setting::SCREEN_TINT, x, y) {
             self.values = DEFAULT;
             self.moved = 0.0;
         }

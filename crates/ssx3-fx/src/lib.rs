@@ -5,6 +5,7 @@
 //! covers it. Spec: `docs/code/render.md` and `docs/code/effects.md`.
 
 pub mod fog;
+pub mod glow;
 pub mod ground;
 pub mod light;
 pub mod shadow;
