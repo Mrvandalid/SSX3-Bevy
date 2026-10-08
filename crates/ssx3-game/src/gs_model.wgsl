@@ -3,7 +3,7 @@
 // "Models"). The colour is the instance's own, or on a lit instance the light
 // routine's quadratic in the normal.
 
-#import bevy_pbr::{mesh_functions, view_transformations::position_world_to_clip}
+#import bevy_pbr::{mesh_functions, view_transformations::{position_world_to_clip, position_world_to_view}}
 
 struct ModelParams {
     uv_offset: vec2<f32>,
@@ -38,6 +38,8 @@ struct ModelVertexOutput {
     @location(0) uv: vec2<f32>,
     // The GS's vertex colour, 0-255 a channel: Gouraud, linear on the screen.
     @location(1) @interpolate(linear) color: vec4<f32>,
+    // The depth (cm), for the mipmap level.
+    @location(2) depth: f32,
 }
 
 // The kind-3 program's light routine (VU pair 279, the set scaled by 128 by
@@ -58,6 +60,7 @@ fn vertex(vertex: Vertex) -> ModelVertexOutput {
     let world_from_local = mesh_functions::get_world_from_local(vertex.instance_index);
     let world = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
     out.position = position_world_to_clip(world.xyz);
+    out.depth = -position_world_to_view(world.xyz).z * 100.0;
 #ifdef SKY
     // The sky at the far plane (reversed depth: 0), drawn only where the
     // depth is still cleared (`gs.rs`, `SkyMaterial`).
@@ -83,6 +86,14 @@ fn vertex(vertex: Vertex) -> ModelVertexOutput {
     return out;
 }
 
+// The GS's mipmap level for a pixel `depth` cm away (TEX1 as `tex_register`
+// `0x366F08` builds it for a texture with levels: LCM 0, L 0, K -0xB9 / 16,
+// MMIN 5, trilinear): log2(1/Q) + K, Q the perspective divisor 1/w, w the
+// depth; held to the texture's levels.
+fn gs_lod(depth: f32, levels: u32) -> f32 {
+    return clamp(log2(max(depth, 1.0)) - 11.5625, 0.0, f32(levels - 1u));
+}
+
 // The 8-bit value the frame buffer would hold, as linear light for Bevy's
 // sRGB target (which encodes it back to the same value).
 fn to_linear(c: vec3<f32>) -> vec3<f32> {
@@ -98,9 +109,10 @@ fn fragment(in: ModelVertexOutput) -> @location(0) vec4<f32> {
     }
     var uv = in.uv + params.uv_offset;
     // CLAMP_1: a clamped axis keeps its taps inside the texture.
-    let half = 0.5 / vec2<f32>(textureDimensions(base_texture));
+    let lod = gs_lod(in.depth, textureNumLevels(base_texture));
+    let half = 0.5 / vec2<f32>(textureDimensions(base_texture, u32(ceil(lod))));
     uv = select(uv, clamp(uv, half, 1.0 - half), params.clamp.xy != vec2<u32>(0u));
-    let t = round(textureSample(base_texture, base_sampler, uv) * 255.0);
+    let t = round(textureSampleLevel(base_texture, base_sampler, uv, lod) * 255.0);
     let c = in.color;
     // MODULATE: (T * C) >> 7 per channel, at most 255.
     let rgb = min(floor(t.rgb * c.rgb / 128.0), vec3<f32>(255.0));

@@ -47,11 +47,12 @@ pub fn dump(ssb_path: &Path, kind: u8, count: usize, dir: &Path) -> Result {
     Ok(())
 }
 
-/// `world-textures <ssb> <dir> [limit]`: decodes texture and lightmap blocks to PNG.
+/// `world-textures <ssb> <dir> [limit]`: decodes texture and lightmap blocks
+/// to PNG, their mipmap levels beside them.
 pub fn textures(ssb_path: &Path, dir: &Path, limit: usize) -> Result {
     let file = std::fs::read(ssb_path)?;
     std::fs::create_dir_all(dir)?;
-    let (mut written, mut failed) = (0, Vec::new());
+    let (mut written, mut mipped, mut failed) = (0, 0, Vec::new());
     let mut seen = std::collections::HashSet::new();
     for g in ssb::groups(&file)? {
         for b in ssb::blocks(&g)? {
@@ -67,13 +68,19 @@ pub fn textures(ssb_path: &Path, dir: &Path, limit: usize) -> Result {
             match texture::decode(b.data) {
                 Ok(t) => {
                     crate::convert::write_png(&dir.join(format!("{prefix}_{:04}.png", b.rid)), t.width, t.height, &t.rgba)?;
+                    // The mipmap levels, each half the last.
+                    for (k, m) in t.mips.iter().enumerate() {
+                        let (w, h) = ((t.width >> (k + 1)).max(1), (t.height >> (k + 1)).max(1));
+                        crate::convert::write_png(&dir.join(format!("{prefix}_{:04}_m{}.png", b.rid, k + 1)), w, h, m)?;
+                    }
+                    mipped += usize::from(!t.mips.is_empty());
                     written += 1;
                 }
                 Err(e) => failed.push(format!("{prefix} {}: {e}", b.rid)),
             }
         }
     }
-    println!("wrote {written} PNGs, {} failures", failed.len());
+    println!("wrote {written} PNGs ({mipped} with mipmap levels, written beside them as _m1, _m2…), {} failures", failed.len());
     failed.iter().take(10).for_each(|f| println!("  {f}"));
     Ok(())
 }

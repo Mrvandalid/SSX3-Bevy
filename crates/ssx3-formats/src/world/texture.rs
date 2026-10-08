@@ -3,6 +3,12 @@
 //! A shape-style block with a 128-byte header (16 shape bytes, then GS register
 //! data) and pixels from 0x80. Indexed formats have a palette block at the
 //! next-block offset, with its colours also 0x80 into it.
+//!
+//! **Mipmaps:** the header word at +0x0C carries the count of levels after
+//! the first in its top four bits (`0x37C400` hands it to `tex_register`
+//! `0x366F08` as the TEX1's MXL); each level follows the last, half its
+//! size, taking at least 256 bytes (`tex_register`'s sizes), swizzled as
+//! the first is, with the same palette.
 
 use crate::bytes::Reader;
 use crate::{Result, bad, gs, ssh};
@@ -16,6 +22,13 @@ pub struct Texture {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+    /// The mipmap levels after the first, each half the last's size.
+    pub mips: Vec<Vec<u8>>,
+}
+
+/// The count of mipmap levels after the first (header +0x0C's top bits).
+pub fn mip_count(block: &[u8]) -> usize {
+    block.get(0x0C..0x10).map_or(0, |b| (u32::from_le_bytes([b[0], b[1], b[2], b[3]]) >> 28) as usize)
 }
 
 /// Decodes a texture for display: alpha scaled from the GS's 0–0x80 to
@@ -42,31 +55,53 @@ fn decode_as(block: &[u8], scale: bool) -> Result<Texture> {
     let next = r.u24_le()? as usize;
     let w = usize::from(r.u16_le()?);
     let h = usize::from(r.u16_le()?);
-    let n = w * h;
-    let pixels = |len: usize| block.get(DATA..DATA + len).ok_or_else(|| bad(FORMAT, format!("{w}x{h} pixels overrun the block")));
-    let rgba = match kind {
-        0x01 => {
-            let src = pixels(n.div_ceil(2))?;
-            let indices = gs::unswizzle4(src, w, h)
-                .unwrap_or_else(|| (0..n).map(|i| (src[i / 2] >> (4 * (i % 2))) & 0x0F).collect());
-            let mut pal = palette(block, next, false)?;
-            scale_alpha(pal.as_flattened_mut());
-            indices.iter().flat_map(|&i| pal[usize::from(i)]).collect()
-        }
-        0x02 => {
-            let indices = gs::unswizzle8(pixels(n)?, w, h);
-            let mut pal = palette(block, next, true)?;
-            scale_alpha(pal.as_flattened_mut());
-            indices.iter().flat_map(|&i| pal[usize::from(i)]).collect()
-        }
-        0x05 => {
-            let mut out = pixels(n * 4)?.to_vec();
-            scale_alpha(&mut out);
-            out
-        }
+    let bits = match kind {
+        0x01 => 4,
+        0x02 => 8,
+        0x05 => 32,
         other => return Err(bad(FORMAT, format!("unsupported format {other:#04x}"))),
     };
-    Ok(Texture { width: w as u32, height: h as u32, rgba })
+    let pal = match kind {
+        0x01 | 0x02 => {
+            let mut pal = palette(block, next, kind == 0x02)?;
+            scale_alpha(pal.as_flattened_mut());
+            Some(pal)
+        }
+        _ => None,
+    };
+    // One level at `at`, `w` × `h`.
+    let level = |at: usize, w: usize, h: usize| -> Result<Vec<u8>> {
+        let n = w * h;
+        let src = block.get(at..at + (n * bits).div_ceil(8)).ok_or_else(|| bad(FORMAT, format!("{w}x{h} pixels overrun the block")))?;
+        Ok(match (kind, &pal) {
+            (0x01, Some(pal)) => {
+                let indices = gs::unswizzle4(src, w, h).unwrap_or_else(|| (0..n).map(|i| (src[i / 2] >> (4 * (i % 2))) & 0x0F).collect());
+                indices.iter().flat_map(|&i| pal[usize::from(i)]).collect()
+            }
+            (0x02, Some(pal)) => gs::unswizzle8(src, w, h).iter().flat_map(|&i| pal[usize::from(i)]).collect(),
+            _ => {
+                let mut out = src.to_vec();
+                scale_alpha(&mut out);
+                out
+            }
+        })
+    };
+    let rgba = level(DATA, w, h)?;
+    // The levels after the first, each at least 256 bytes; one that runs
+    // past the block (or into the palette) ends them.
+    let size = |w: usize, h: usize| (w * h * bits / 8).max(0x100);
+    let end = if pal.is_some() { next } else { block.len() };
+    let mut mips = Vec::new();
+    let mut at = DATA + size(w, h);
+    for k in 1..=mip_count(block) {
+        let (lw, lh) = ((w >> k).max(1), (h >> k).max(1));
+        if at + size(lw, lh) > end {
+            break;
+        }
+        mips.push(level(at, lw, lh)?);
+        at += size(lw, lh);
+    }
+    Ok(Texture { width: w as u32, height: h as u32, rgba, mips })
 }
 
 /// The palette block at `at`: 0x21, then its entry count at +4, colours at +0x80.
@@ -124,5 +159,22 @@ mod tests {
         }
         let t = decode(&block).unwrap();
         assert_eq!(&t.rgba[..8], &[1, 0, 0, 255, 2, 0, 0, 255]);
+    }
+
+    #[test]
+    fn reads_the_mipmap_levels_after_the_first() {
+        // 32-bit 16x16 with one level after it (8x8, 256 bytes).
+        let mut block = vec![0u8; DATA];
+        block[0] = 0x05;
+        block[4] = 16;
+        block[6] = 16;
+        block[0x0C..0x10].copy_from_slice(&0x1000_0000u32.to_le_bytes());
+        block.extend(std::iter::repeat_n(1, 16 * 16 * 4));
+        block.extend(std::iter::repeat_n(2, 8 * 8 * 4));
+        let t = decode_raw(&block).unwrap();
+        assert_eq!((t.mips.len(), t.mips[0].len(), t.mips[0][0]), (1, 8 * 8 * 4, 2));
+        // A count past the data stops at the last whole level.
+        block[0x0C..0x10].copy_from_slice(&0x3000_0000u32.to_le_bytes());
+        assert_eq!(decode_raw(&block).unwrap().mips.len(), 1);
     }
 }

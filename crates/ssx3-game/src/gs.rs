@@ -68,18 +68,20 @@ fn fb_only_pipeline(descriptor: &mut RenderPipelineDescriptor) {
 /// comes straight after them.
 const FB_ONLY_BIAS: f32 = 0.01;
 
-/// A raw texture as an image: the GS's values, unconverted. It keeps the
-/// app's default sampler (linear, repeating; see `main`): a sampler per
-/// image, hundreds of them, once stopped the terrain from drawing, so the
-/// shaders clamp where the GS's CLAMP registers do.
+/// A raw texture as an image: the GS's values, unconverted, with its
+/// mipmap levels, which the shaders pick by depth as the GS does (`gs_lod`).
+/// It keeps the app's default sampler (linear, repeating, trilinear between
+/// levels; see `main`): a sampler per image, hundreds of them, once stopped
+/// the terrain from drawing, so the shaders clamp where the GS's CLAMP
+/// registers do.
 pub fn raw_image(t: Texture) -> Image {
-    Image::new(
-        Extent3d { width: t.width, height: t.height, depth_or_array_layers: 1 },
-        TextureDimension::D2,
-        t.rgba,
-        TextureFormat::Rgba8Unorm,
-        RenderAssetUsages::RENDER_WORLD,
-    )
+    let levels = 1 + t.mips.len() as u32;
+    let mut data = t.rgba;
+    t.mips.into_iter().for_each(|m| data.extend(m));
+    let mut image = Image::new_uninit(Extent3d { width: t.width, height: t.height, depth_or_array_layers: 1 }, TextureDimension::D2, TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD);
+    image.texture_descriptor.mip_level_count = levels;
+    image.data = Some(data);
+    image
 }
 
 /// A terrain patch's two passes (`bezier_draw_cached_patch` `0x38C5C0`, the

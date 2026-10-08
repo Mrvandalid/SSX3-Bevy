@@ -6,6 +6,7 @@
 
 #import bevy_pbr::forward_io::VertexOutput
 #import bevy_pbr::mesh_view_bindings::view
+#import bevy_pbr::view_transformations::position_world_to_view
 
 struct TerrainShadowParams {
     clamp: vec4<u32>,
@@ -37,14 +38,26 @@ fn env_angle(cm: f32) -> f32 {
     return (turns - trunc(turns)) * 6.2831855;
 }
 
+// The GS's mipmap level for a pixel `depth` cm away (TEX1 as `tex_register`
+// `0x366F08` builds it for a texture with levels: LCM 0, L 0, K -0xB9 / 16,
+// MMIN 5, trilinear): log2(1/Q) + K, Q the perspective divisor 1/w, w the
+// depth; held to the texture's levels.
+fn gs_lod(depth: f32, levels: u32) -> f32 {
+    return clamp(log2(max(depth, 1.0)) - 11.5625, 0.0, f32(levels - 1u));
+}
+
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // The patch as `gs_terrain.wgsl` draws it.
-    let size = vec2<f32>(textureDimensions(base_texture));
+    // The level by the depth (cm), the half texel the coarser of the two
+    // blended.
+    let depth = -position_world_to_view(in.world_position.xyz).z * 100.0;
+    let lod = gs_lod(depth, textureNumLevels(base_texture));
+    let size = vec2<f32>(textureDimensions(base_texture, u32(ceil(lod))));
     let half = 0.5 / size;
     let clamped = clamp(in.uv, half, 1.0 - half);
     let uv = select(in.uv, clamped, params.clamp.xy != vec2<u32>(0u));
-    let t = round(textureSample(base_texture, base_sampler, uv) * 255.0);
+    let t = round(textureSampleLevel(base_texture, base_sampler, uv, lod) * 255.0);
     let lm_half = 0.5 / vec2<f32>(textureDimensions(lightmap));
     let l = round(textureSample(lightmap, lightmap_sampler, clamp(in.uv_b, lm_half, 1.0 - lm_half)) * 255.0);
     var c = clamp(floor((t.rgb - l.rgb) * l.a / 128.0), vec3<f32>(0.0), vec3<f32>(255.0));
@@ -60,8 +73,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let mz = n.z * sin(b) - n.x * cos(b);
         let qy = n.y * sin(a) - mz * cos(a);
         let env_uv = vec2<f32>(qx * 0.5 + 0.5, qy * -0.5 + 0.5);
-        let env_half = 0.5 / vec2<f32>(textureDimensions(env_texture));
-        let e = round(textureSample(env_texture, env_sampler, clamp(env_uv, env_half, 1.0 - env_half)) * 255.0);
+        let env_lod = gs_lod(depth, textureNumLevels(env_texture));
+        let env_half = 0.5 / vec2<f32>(textureDimensions(env_texture, u32(ceil(env_lod))));
+        let e = round(textureSampleLevel(env_texture, env_sampler, clamp(env_uv, env_half, 1.0 - env_half), env_lod) * 255.0);
         let ad = select(128.0, l.a, params.env.y != 0u);
         c = min(c + floor(e.rgb * ad / 128.0), vec3<f32>(255.0));
     }
