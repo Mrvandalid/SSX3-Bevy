@@ -403,10 +403,11 @@ pub fn go() -> OneShot {
 
 /// The boost (`0x298AB8`, from `rider_boost` as a boost begins: the button
 /// held, meter left, no boost yet), yours alone, no position, mix 9: the
-/// first of the race starts MAIN 122, a loop nothing stops until the race's
-/// sounds are reset (the sound object's `+0x59E4` counts the boosts,
-/// `+0x59E0` holds the voice); a boost begun by the press itself
-/// (`BoostPressed`) adds MAIN 74.
+/// boost begun with none running starts MAIN 122, a loop (the sound
+/// object's `+0x59E4` counts the boosts, `+0x59E0` holds the voice) that
+/// `sound_boost_end` (`0x299000`, from `rider_boost` as the boost ends and
+/// `sound_reset_to_path`) stops when the count comes back to none; a boost
+/// begun by the press itself (`BoostPressed`) adds MAIN 74.
 pub fn boost_loop() -> OneShot {
     OneShot { bank: bank::MAIN, slot: 122, volume: 127, falloff: 0.0, cutoff: 0.0 }
 }

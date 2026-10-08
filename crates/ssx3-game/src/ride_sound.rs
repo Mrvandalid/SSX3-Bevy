@@ -94,10 +94,10 @@ pub struct RideSounds {
     crashes: Vec<Playing>,
     /// The race clock last tick (none before the first).
     clock: Option<f32>,
-    /// The boost loop once started (`+0x59E0`; the count of boosts
-    /// `+0x59E4` matters only as none or some), the boost button last
-    /// tick, your trick level's timer last tick, and sounds waiting on a
-    /// timer (seconds left).
+    /// The boost loop while a boost runs (`+0x59E0`; the count of boosts
+    /// `+0x59E4`, up as each begins and down as each ends, matters only as
+    /// none or some), the boost button last tick, your trick level's timer
+    /// last tick, and sounds waiting on a timer (seconds left).
     boost_loop: Option<Voice>,
     held: bool,
     level_timer: f32,
@@ -181,6 +181,15 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
             }
         } else if pressed && you.board.boost == 0.0 && you.tricks.meter <= 0.0 {
             flat(&mut audio, sound::boost_empty(), gain(cat::ARCADE));
+        }
+        // A boost ended (`rider_boost` → `sound_boost_end` `0x299000`), or a
+        // reset to the course begun (`sound_reset_to_path` ends one too):
+        // the count back to none stops the loop.
+        let reset = before.reset.is_none() && you.board.reset.is_some();
+        if (before.boost > 0.0 && you.board.boost == 0.0) || reset {
+            if let Some(v) = rs.boost_loop.take() {
+                v.stop();
+            }
         }
         // The world's boost pads (native 27's speed and trick boosts).
         if you.board.speed_boost > before.speed_boost {
