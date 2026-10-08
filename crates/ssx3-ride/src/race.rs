@@ -290,6 +290,12 @@ impl Race {
     /// grabbing on big air and on rails.
     pub fn step(&mut self, world: &CollisionWorld, player: &Input, tricks: &TrickInput) -> RaceEvents {
         let mut ev = RaceEvents::default();
+        // The HUD's messages are the last step's, drained after it (only
+        // the human player's trick object has the slots: `trick_message`
+        // drops the others').
+        for r in &mut self.racers {
+            r.tricks.posts.clear();
+        }
         // The ticks to the start as the game counts them (180 − `game_tick`
         // in a step of the countdown: 180 the first, 0 the step the race
         // starts), from the clock before this step.

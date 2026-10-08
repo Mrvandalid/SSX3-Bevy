@@ -344,6 +344,45 @@ impl GrabAnim {
     }
 }
 
+/// A message for the HUD's queue (`trick_message`, `0x117B88`: the slots on
+/// the trick object, `docs/code/ui.md`, *The trick messages*), or one taken
+/// off (`0x1179E0`). Posted in a step; whoever draws the HUD drains them.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Post {
+    /// An id with its duration (s) and its two values (the slot's `+0x14`
+    /// and `+0x0C`).
+    Show { id: u8, duration: f32, points: i32, value: i32 },
+    Clear(u8),
+}
+
+/// The message ids posted here (`docs/code/ui.md`, *Trick messages drawn*).
+pub mod msg {
+    /// The milestones: big air, long rail, long press, long plant, long grab.
+    pub const BIG_AIR: u8 = 0x1C;
+    pub const LONG_RAIL: u8 = 0x1D;
+    pub const LONG_PRESS: u8 = 0x1E;
+    pub const LONG_PLANT: u8 = 0x1F;
+    pub const LONG_GRAB: u8 = 0x20;
+    pub const RECOVERED: u8 = 0x21;
+    /// A landed jump's points (0x24 when the trick was a repeat).
+    pub const LANDED: u8 = 0x23;
+    pub const LANDED_REPEAT: u8 = 0x24;
+    /// The sequence's points, the combo's pot and the bonuses, banked.
+    pub const BANKED: u8 = 0x25;
+    pub const COMBO: u8 = 0x26;
+    pub const BANKED_COMBO: u8 = 0x27;
+    pub const BANKED_BONUS: u8 = 0x28;
+    pub const NAMED_COMBO: u8 = 0x32;
+    /// The points' pop.
+    pub const POP: u8 = 0x18;
+}
+
+/// `trick_rating` (`0x119310`): the points' rating word (under 1,000 0,
+/// 2,500 1, 4,000 2, 7,500 3, 11,500 4, else 5).
+fn rating(points: u32) -> i32 {
+    [1000, 2500, 4000, 7500, 11500].iter().take_while(|&&t| points >= t).count() as i32
+}
+
 /// Milestones (`0x119210`): (threshold, bonus points).
 const AIR_MILESTONES: [(f32, u32); 3] = [(6.0, 5000), (8.0, 5000), (10.0, 10000)];
 const HOLD_MILESTONES: [(f32, u32); 3] = [(3.0, 4000), (6.0, 2000), (9.0, 1000)];
@@ -353,8 +392,10 @@ const RAIL_MILESTONES: [(f32, u32); 11] = [
     (28000.0, 40000), (30000.0, 50000),
 ];
 
-/// The milestones `value` has passed since `next`, as bonus points.
-fn milestones(value: f32, table: &[(f32, u32)], next: &mut usize) -> u32 {
+/// The milestones `value` has passed since `next`, as bonus points; each
+/// one's message (`trick_milestone`, `0x119210`: those showing taken off,
+/// this one's `id` for 1.5 s with its bonus and threshold).
+fn milestones(value: f32, table: &[(f32, u32)], next: &mut usize, posts: &mut Vec<Post>, id: u8) -> u32 {
     let mut bonus = 0;
     while let Some(&(at, points)) = table.get(*next) {
         if value < at {
@@ -362,6 +403,8 @@ fn milestones(value: f32, table: &[(f32, u32)], next: &mut usize) -> u32 {
         }
         bonus += points;
         *next += 1;
+        posts.extend((msg::BIG_AIR..=msg::LONG_GRAB).map(Post::Clear));
+        posts.push(Post::Show { id, duration: 1.5, points: points as i32, value: at as i32 });
     }
     bonus
 }
@@ -473,6 +516,8 @@ pub struct Tricks {
     /// The combo (`trick+0x9C`, `+0xA0`, `+0xA4`): tricks in it, its pot,
     /// and the seconds left on the ground to keep it going (negative: none).
     combo: (u32, u32),
+    /// The HUD's messages posted since they were last drained ([`Post`]).
+    pub posts: Vec<Post>,
     combo_timer: f32,
     /// The game's trick accumulator (`trick+0x14`): the jump's points /
     /// 10,000, which the meter gains at a clean landing.
@@ -718,12 +763,15 @@ impl Tricks {
         // Up by the recover button: the meter gains 0.1 (`0x10F280`).
         if events.got_up == Some(true) {
             self.meter_add(0.1);
+            // `trick_recover_bonus` (`0x119BB0`): "RECOVERED!" for 1.5 s.
+            self.show(msg::RECOVERED, 1.5, 0, 0);
         }
         // (A wipeout at this step's touchdown is taken below first.)
         if board.crash.is_some() && self.touched_down.is_none() {
             // Down: no tricks; the crash ended the sequence and the combo.
             let keep = (self.score, self.meter, self.last.take(), std::mem::take(&mut self.history), self.level, self.level_timer, (self.reaction, self.player));
-            *self = Tricks { score: keep.0, meter: keep.1, last: keep.2, history: keep.3, level: keep.4, level_timer: keep.5, combo_timer: -1.0, reaction: keep.6.0, player: keep.6.1, ..Tricks::default() };
+            let posts = std::mem::take(&mut self.posts);
+            *self = Tricks { posts, score: keep.0, meter: keep.1, last: keep.2, history: keep.3, level: keep.4, level_timer: keep.5, combo_timer: -1.0, reaction: keep.6.0, player: keep.6.1, ..Tricks::default() };
             return None;
         }
         // A stall (state 0xB): planted, it scores 500 and then 500 a second
@@ -742,7 +790,9 @@ impl Tricks {
                         self.bonus += piece.bonus;
                         let l = self.score_jump(board, Some(piece.kind));
                         let keep = (self.prewind, self.score, self.meter, std::mem::take(&mut self.history), self.level, self.level_timer, (self.combo, self.combo_timer), (self.reaction, self.player));
+                        let posts = std::mem::take(&mut self.posts);
                         *self = Tricks {
+                            posts,
                             prewind: keep.0,
                             score: keep.1,
                             meter: keep.2,
@@ -763,7 +813,7 @@ impl Tricks {
             if let Some(piece) = &mut self.stall {
                 piece.time += dt;
                 self.acc += 0.05 * dt;
-                piece.bonus += milestones(piece.time, &STALL_MILESTONES, &mut piece.next);
+                piece.bonus += milestones(piece.time, &STALL_MILESTONES, &mut piece.next, &mut self.posts, msg::LONG_PLANT);
             }
             if landing.is_some() {
                 self.last.clone_from(&landing);
@@ -810,7 +860,9 @@ impl Tricks {
             self.touched_down = None;
             let landing = self.land_tricks(board);
             let keep = (self.prewind, self.score, self.meter, std::mem::take(&mut self.history), self.level, self.level_timer, (self.combo, self.combo_timer), (self.reaction, self.player));
+            let posts = std::mem::take(&mut self.posts);
             *self = Tricks {
+                posts,
                 prewind: keep.0,
                 score: keep.1,
                 meter: keep.2,
@@ -877,7 +929,7 @@ impl Tricks {
             if board.normal.z < 0.0 {
                 self.extra += board.speed() * dt * RAIL_UPSIDE_DOWN;
             }
-            piece.bonus += milestones(piece.dist, &RAIL_MILESTONES, &mut piece.next);
+            piece.bonus += milestones(piece.dist, &RAIL_MILESTONES, &mut piece.next, &mut self.posts, msg::LONG_RAIL);
             // A rail spin plays out (its end behaviour 6: the grind anim; in
             // the anim update, its time summed as the EE sums it). Spins
             // start in the state step ([`Tricks::state_input`]).
@@ -950,7 +1002,9 @@ impl Tricks {
                 // The rail's share of the bonus waits for its end.
                 if board.rail.is_some() { self.extra } else { 0.0 },
             );
+            let posts = std::mem::take(&mut self.posts);
             *self = Tricks {
+                posts,
                 prewind: keep.0,
                 score: keep.1,
                 meter: keep.2,
@@ -1052,10 +1106,10 @@ impl Tricks {
         if let (Some(id), Some(held_for)) = (self.held, &mut self.held_for) {
             *held_for += dt;
             self.acc += TRICKS[id].1 as f32 * 1e-4 * dt;
-            self.bonus += milestones(*held_for, &HOLD_MILESTONES, &mut self.hold_next);
+            self.bonus += milestones(*held_for, &HOLD_MILESTONES, &mut self.hold_next, &mut self.posts, msg::LONG_GRAB);
         }
         self.air += dt;
-        self.bonus += milestones(self.air, &AIR_MILESTONES, &mut self.air_next);
+        self.bonus += milestones(self.air, &AIR_MILESTONES, &mut self.air_next, &mut self.posts, msg::BIG_AIR);
         // The trick modifiers (`trick_hud_tick`, `0x117FE0`): the human
         // player's alone (only its trick object has a HUD block), worth
         // 0.000833 × their value a tick (500 points a second per unit).
@@ -1254,6 +1308,9 @@ impl Tricks {
         self.combo_timer = -1.0;
         (tricks > 1 && pot > 0).then(|| {
             self.score += pot;
+            // Its message, 1.5 s, and the pop.
+            self.show(msg::COMBO, 1.5, pot as i32, tricks as i32);
+            self.show(msg::POP, 0.7, pot as i32, 0);
             Landing::Combo(pot, tricks)
         })
     }
@@ -1454,15 +1511,29 @@ impl Tricks {
         if let Some(kind) = stall {
             descriptor = Some(descriptor.unwrap_or_default().with_stall(kind));
         }
+        // `trick_sequence_end` (`0x11A228`) takes off the jump's messages
+        // and, with points, posts the named combination's bonus.
+        self.posts.extend([1, 2, 4].into_iter().chain(msg::BIG_AIR..=msg::LONG_GRAB).map(Post::Clear));
+        let scoring = points_of(self.acc) > 0;
         let mut repeats = 0;
         if let Some(d) = &mut descriptor {
-            self.acc += d.named_combo() as f32 * 1e-4;
+            let named = d.named_combo();
+            self.acc += named as f32 * 1e-4;
+            if scoring && named > 0 {
+                self.posts.push(Post::Show { id: msg::NAMED_COMBO, duration: 1.5, points: named as i32, value: 0 });
+            }
             repeats = self.history.iter().filter(|&&h| h == *d).count() as u32;
             self.remember(*d);
         }
         let base = points_of(self.acc);
         let points = base / (repeats + 1);
         let points = points - points % 10 + self.bonus + points_of(self.extra);
+        // The landing's points with their rating, 2.5 s (a repeat's own
+        // id), and the pop.
+        if scoring {
+            self.show(if repeats > 0 { msg::LANDED_REPEAT } else { msg::LANDED }, 2.5, points as i32, rating(base));
+            self.show(msg::POP, 0.7, points as i32, 0);
+        }
         self.score += points;
         self.combo_add(base / (repeats + 1));
         if self.acc > 0.0 || self.combo_timer < 0.0 {
@@ -1813,7 +1884,7 @@ impl Tricks {
         }
         if let Some(piece) = &mut self.press_piece {
             piece.time += dt;
-            piece.bonus += milestones(piece.time, &PRESS_MILESTONES, &mut piece.next);
+            piece.bonus += milestones(piece.time, &PRESS_MILESTONES, &mut piece.next, &mut self.posts, msg::LONG_PRESS);
         }
         None
     }
@@ -1865,11 +1936,38 @@ impl Tricks {
         }
     }
 
+    /// A message for the HUD ([`Post::Show`]).
+    fn show(&mut self, id: u8, duration: f32, points: i32, value: i32) {
+        self.posts.push(Post::Show { id, duration, points, value });
+    }
+
+    /// `trick_sequence_bank`'s messages (`0x11A7A8`), each for 1.5 s in
+    /// place of what it sums: the sequence's points, the combo's pot, and
+    /// the bonuses (the milestones' and the rail's).
+    fn bank_messages(&mut self) {
+        let points = points_of(self.acc);
+        if points > 0 {
+            self.posts.push(Post::Clear(1));
+            self.show(msg::BANKED, 1.5, points as i32, 0);
+        }
+        if self.combo.1 > 0 {
+            self.posts.push(Post::Clear(3));
+            self.show(msg::BANKED_COMBO, 1.5, self.combo.1 as i32, 0);
+        }
+        let bonus = self.bonus + points_of(self.extra);
+        if bonus > 0 {
+            self.posts.extend([2].into_iter().chain(msg::BIG_AIR..=msg::LONG_GRAB).map(Post::Clear));
+            self.show(msg::BANKED_BONUS, 1.5, bonus as i32, 0);
+        }
+        self.posts.push(Post::Clear(4));
+    }
+
     /// Placed on the path after a reset (`0x119368`, from `0x12F398`): the
     /// sequence's points so far are banked (`0x11A7A8`), the sequence and
     /// the combo end unpaid, and the meter loses a tenth of itself (seven
     /// tenths for a reset by request, kind 0).
     pub fn reset_to_path(&mut self, kind: u8) {
+        self.bank_messages();
         self.reset_banked += points_of(self.acc);
         (self.acc, self.bonus, self.extra) = (0.0, 0, 0.0);
         self.combo = (0, 0);
@@ -1883,6 +1981,7 @@ impl Tricks {
     /// reset's (`trick+0x1A4`, not the score), the sequence and the combo
     /// ended unpaid.
     pub fn finish(&mut self) {
+        self.bank_messages();
         self.reset_banked += points_of(self.acc);
         (self.acc, self.bonus, self.extra) = (0.0, 0, 0.0);
         self.combo = (0, 0);
@@ -1893,6 +1992,8 @@ impl Tricks {
     /// quarter if the jump had points, and the sequence and the combo end
     /// unpaid.
     fn crash(&mut self, board: &mut Board, anim: u16) {
+        // `trick_crash` banks the sequence's points as lost (`0x11A7A8`).
+        self.bank_messages();
         if self.acc > 0.0 {
             self.meter_add(-0.25);
         }
@@ -2351,11 +2452,29 @@ mod tests {
 
     #[test]
     fn milestones_pay_for_long_air() {
-        let mut next = 0;
-        assert_eq!(milestones(5.9, &AIR_MILESTONES, &mut next), 0);
-        assert_eq!(milestones(8.1, &AIR_MILESTONES, &mut next), 10_000);
-        assert_eq!(milestones(12.0, &AIR_MILESTONES, &mut next), 10_000);
+        let (mut next, mut posts) = (0, Vec::new());
+        assert_eq!(milestones(5.9, &AIR_MILESTONES, &mut next, &mut posts, msg::BIG_AIR), 0);
+        assert!(posts.is_empty());
+        assert_eq!(milestones(8.1, &AIR_MILESTONES, &mut next, &mut posts, msg::BIG_AIR), 10_000);
+        // Each crossing's message: those showing off, then "BIG AIR" with its
+        // bonus and threshold.
+        let shown: Vec<_> = posts.iter().filter_map(|p| match p { Post::Show { id, points, value, .. } => Some((*id, *points, *value)), _ => None }).collect();
+        assert_eq!(shown, [(msg::BIG_AIR, 5000, 6), (msg::BIG_AIR, 5000, 8)]);
+        assert_eq!(milestones(12.0, &AIR_MILESTONES, &mut next, &mut posts, msg::BIG_AIR), 10_000);
         assert_eq!(grab_index(L1 | R2).map(|g| NAMES[GRAB_TRICKS[g]]), Some("Stiffy"));
+    }
+
+    #[test]
+    fn a_combo_posts_its_message_and_the_pop() {
+        let mut tricks = Tricks { combo: (3, 1200), ..Tricks::default() };
+        assert_eq!(tricks.combo_end(), Some(Landing::Combo(1200, 3)));
+        assert_eq!(
+            tricks.posts,
+            [Post::Show { id: msg::COMBO, duration: 1.5, points: 1200, value: 3 }, Post::Show { id: msg::POP, duration: 0.7, points: 1200, value: 0 }]
+        );
+        assert_eq!(rating(999), 0);
+        assert_eq!(rating(4000), 3);
+        assert_eq!(rating(20000), 5);
     }
 
     #[test]
