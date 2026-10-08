@@ -37,15 +37,15 @@ The riders' draw calls them in this order, each for every rider: the trails (one
 ## Shared pieces
 
 - **The random numbers** (gp+0xA24, `0x4A3494`): a float whose bits step as bits × 0x18FCD + 0xE9507C, the mantissa kept and the exponent forced to that of 1.0: a value in [1, 2). Every effect below that says "r" takes the next one minus 1. (The splashes and the snowboxes' set-up use the game's `rand`, `0x317518`, as well.)
-- **Noise** (`fx_noise1d` `0x2D15D8`): a table of 161 floats at `0x4456B0` (a smooth curve within ±0.5, 0 at both ends), read at x × 160 with linear interpolation. `fx_noise_fractal(x, n)` (`0x2D1650`) sums n octaves (amplitude halving, frequency doubling) and adds the last octave once more.
-- **Textures**: the renderer's table at `gfx+0xF50` holds `data/textures/particle.ssh`'s textures in the order of the names at `0x488B20` (12 bytes each), so `gfx+0xF50 + 4k` is texture k. Those used here: 5 `spry`, 6 `impt`, 8 `sfal`, 14–21 `tmb1`–`tmb8`, 22 `sprk`, 25 `brth`, 43 `beam`, 45 `lens`, 46 `spec`, 47 `rim_`, 48 `glow`, 49 `pspc`, 51 `sun1`, 52 `sun2`, 53 `shal`, 54 `mhal`, 55 `btrl`, 56 `wake`, 57–61 `yrbn`, `orbn`, `rrbn`, `brbn`, `prbn`, 68 `gltr`.
+- **Noise** (`fx_noise1d` `0x2D15D8`): a table of 161 floats at `0x4456B0` (a smooth curve within ±0.5, 0 at both ends), read at x × 160 with linear interpolation. `fx_noise_fractal(x, n)` (`0x2D1650`) sums n octaves (amplitude halving, frequency doubling) and adds the last octave once more (Ported: `ssx3_fx::ribbon::noise`; the entry is the truncated x × 160 mod 160.)
+- **Textures**: the renderer's table at `gfx+0xF50` holds `data/textures/particle.ssh`'s textures in the order of the names at `0x488B20` (12 bytes each), so `gfx+0xF50 + 4k` is texture k. Those used here: 5 `spry`, 6 `impt`, 8 `sfal`, 14–21 `tmb1`–`tmb8`, 22 `sprk`, 25 `brth`, 43 `beam`, 45 `lens`, 46 `spec`, 47 `rim_`, 48 `glow`, 49 `pspc`, 51 `sun1`, 52 `sun2`, 53 `shal`, 54 `mhal`, 55 `btrl`, 56 `wake`, 57–61 `yrbn`, `orbn`, `rrbn`, `brbn`, `prbn`, 63 `strm`, 68 `gltr` (55–64 are `data/textures/effects.ssh`'s).
 - **The ground colour**: each rider's view record (below) holds at `+0x28` an RGBA colour sampled from the lit ground under the rider (white by default). The wake, the dust, the trail and the spray take it × 2 (clamped to 1 where noted), so snow thrown up in shade is darker.
-- **Surface records** ([physics.md](physics.md), 0xB0 bytes per surface type `C+0x438`): the effects read these words (index, offset):
+- **Surface records** ([physics.md](physics.md), 0xB0 bytes per surface type `C+0x438`): the effects read these words (index, offset; the values from a Snow Jam race's memory, `reference/ram`):
 
 | Word | | Use |
 |---|---|---|
-| 18 (`+0x48`) | float | the wake's strength (no wake below 0.05) |
-| 19 (`+0x4C`) | float | the wake's width scale |
+| 18 (`+0x48`) | float | the wake's strength (no wake below 0.05; 1 on surfaces 0–3 and 13, 0.75 on 6, else 0) |
+| 19 (`+0x4C`) | float | the wake's width scale (0.5, 0.78, 1, 1.05 on 0–3, 1.05 on 13, 0.5 on 5, 0.4 on 6, 0 on 4 and 8–12, else 1) |
 | 20, 21 (`+0x50`, `+0x54`) | int, float | the side curtain on (spray emitter 7), its height |
 | 22 (`+0x58`) | int | the powder plume (spray emitter 0) |
 | 23 (`+0x5C`) | float | how long snow clumps build on the board (emitter 8) |
@@ -54,25 +54,28 @@ The riders' draw calls them in this order, each for every rider: the trails (one
 | 27 (`+0x6C`) | float | the light dust's chance (emitter 3) |
 | 28, 29 (`+0x70`, `+0x74`) | float | the carve spray's chance per emitter (2 and 1) |
 | 30–32 (`+0x78`–`+0x80`) | int, floats | the carve spray follows the wake; its velocity range |
-| 33 (`+0x84`) | int | the wake also throws spray |
+| 33 (`+0x84`) | int | the wake also throws spray (surfaces 2, 3, 13) |
 | 34, 35 (`+0x88`, `+0x8C`) | int | dust when grinding; sparks |
 
 The rider fields the effects read, beyond [rider.md](rider.md) and [physics.md](physics.md): `C+0x1F0` the lean, `C+0x214` the brake, `C+0x208` the pitch, `C+0x274` an unidentified 0–1 value treated like the brake (a slide?), `C+0x2E8` a speed boost's time left, `C+0x2EC` a trick boost's time left, `C+0x2F0` the trick level's timer, `C+0x2F4` the trick level, `C+0x2FC` the boost, `C+0x320` the stance flag, `C+0x330` a board press, `C+0x350` the punch's power, `C+0x438` the surface type, `C+0x460` the ground hit, `C+0x780` the model (bone matrices at `+0x30`, a second table at `+0x34`), `C+0x89C` hips, `C+0x8A4` the board bone (`board_childg`), `C+0x8A8` head, `C+0x8B0`/`+0x8B8` the hands. `C+0x6C0`'s vtable: `+0x14` the velocity, `+0x3C` the view index, `+0x44` true for a human player.
 
 ## The board's wake (`cBoardWakeFX`, `+0x3B0`)
 
-A ribbon of lines trailing from the board's edge while it carves. **Set-up** (`fx_wake_init`, `fx_wake_reset`): a ring of segments (0x70 bytes each, tag `WakeLines_cBoardWakeFX`, 0xE00 bytes) and their vertices (0x30 bytes per line per segment, `WakeVerts_cBoardWakeFX`); a player (`C+0x870` ≥ 0) gets 5 lines, 32 segments and a life of 1.25 s, an AI rider 4 lines, 22 segments, 0.8 s. Line i's texture v starts at 0.99 − i × 0.98 / (n − 1) and scrolls by −25 i / (n − 1) per segment.
+A fan of lines thrown off the board's edge while it carves (ported: [ssx3_fx::wake](../../crates/ssx3-fx/src/wake.rs), drawn by `ssx3-game`'s `ribbon.rs`). **Set-up** (`fx_wake_init`, `fx_wake_reset`): a ring of segments (0x70 bytes each, tag `WakeLines_cBoardWakeFX`, 0xE00 bytes: `+0x00` + 0x10 × i line i's fan vector, `+0x50` the first line's velocity, `+0x60` the spray, `+0x64` the age) and their vertices (0x30 bytes per line per segment, `WakeVerts_cBoardWakeFX`: (u, v, 1) as S, T and Q, R, G, B, A as words, the place); a player (`C+0x870` ≥ 0) gets 5 lines, 32 segments and a life of 1.25 s, an AI rider 4 lines, 22 segments, 0.8 s. Line i's v is 0.99 − i × 0.98 / (n − 1) for good, and its fan falls by 25.000002 × i / (n − 1) cm/s a tick (`+0x24` + 4i; the first pass read these as a scroll). The object: `+0x04` the count, `+0x08` the head (the newest; the live segments run from it), `+0x0C` the segments, `+0x10`–`+0x20` the lines' vertices, `+0x38` the noise's phase, `+0x3C` running, `+0x40` the segments laid, `+0x50` where the last was laid, `+0x60`, `+0x70`, `+0x80` the eased ground normal, carve side and board X, `+0x90` the eased intensity, `+0x94` the width (the alpha), `+0xA0` the ground colour × 2, `+0xB0` the side it started on, `+0xB4` the lines, `+0xB8` the segments, `+0xBC` the life.
 
-**Each tick** (`fx_wake_step`): every live segment ages by 1/60 s, and those past the life drop off the tail. A segment's first line moves by its velocity × max(0, 1 − 3.33 × age) / 60; the others spread along the segment's fan vectors × ((1 − min(20 × age, 1)) × its spray + 1) / 60.
+**Each tick** (`fx_wake_step`): every live segment from the head ages by 1/60 s; the first past the life and all after it drop off. A segment's first line moves by its velocity × max(0, 1 − 3.33 × age) / 60; the others by that and their fan × ((1 − min(20 × age, 1)) × its spray + 1) / 60, each fan's z then falling by its line's step.
 
-The emitter, with speed s = |velocity| (at most 1666.7 cm/s, 60 km/h), e = |lean| × (1 − |brake|) and a = min(1, 0.8 × |board side · velocity direction| + 0.5 e):
+The emitter, with speed s = |velocity| (at most 1666.7 cm/s, 60 km/h), e = |lean| × (1 − |brake|) and a = min(1, 0.8 × |`C+0x3B0` · the velocity's direction| + 0.5 e) (`+0x3B0` the board's side in the ground's plane):
 - the width term w = clamp(2a, 0, 0.25) + (s > 555.6 ? clamp(2.7 (a − 0.25), 0, 0.35) : 0); the intensity I = s × w × surface word 19;
 - spray = (surface word 33 set and s > 1111.1) ? clamp(35 (a − 0.54), 0, 4.5) : 0;
-- the emit point: the board bone's position + its X axis × (118 |pitch| − 40) × stance + its Z axis × 15 × the lean's sign × stance.
+- the emit point P: the board bone's place + its X axis × (118 |pitch| − 40) × stance + its Z axis × 15 × stance, the last negated for a positive lean (stance −1 with the flag `C+0x320`; the first bone table, unit axes);
+- the frame: X₂ the second table's X (scaled by the model's scale) × stance, the carve's side S = X₂ × the ground normal, negated for a positive lean.
 
-It emits only on the ground (physics mode 0) with |`C+0x274`| ≤ 0.15, I ≥ 416.7, e ≥ 0.15 and surface word 18 ≥ 0.05. Starting, it takes the ground normal and the board's frame, notes which side it carves on, and lays two segments. Running: switching sides zeroes I; on the ground the frame vectors ease (0.8 old, 0.2 new), I eases the same way and the width (`+0x94`, from word 18) at 0.7/0.3; it stops when the width falls to 0.05 or I to 55.6. A new segment is laid when the point has moved 50 cm (`fx_wake_add_segment`: the texture phase advances by 1/30, wrapping at 4; the colour is the ground colour × 2, clamped, × 128; u is the segment count × 0.5 wrapped into ±32). The head segment (`fx_wake_set_head`) takes per line t = i / (n − 1) a fan vector (B t² × 0.75 + A t, the last line at 0.9 t) × I × (1 + 0.25 × noise(phase, 3 octaves)), the velocity (v − the frame's forward × s) × 0.85, the point 5 cm below the ground along the normal, and alpha = width × 128.
+It emits only on the ground (physics mode 0) with |`C+0x274`| ≤ 0.15, I ≥ 416.7, e ≥ 0.15 and surface word 18 ≥ 0.05; otherwise I is 0. **Starting**: the eased intensity 0, the frame (the ground normal, S, X₂) as it is, the last point P, none laid, the side (lean < 0), the width 0: a segment and its head with spray 0 (so alpha 0); then the width word 18, a second segment and head; running. **Running**: switching sides zeroes I and the eased intensity; on the ground the frame vectors ease (0.8 old, 0.19999999 new), the width toward word 18 (0.7, 0.3) and the intensity toward I (0.8, 0.19999999); while the width is above 0.05 and the intensity above 55.6, a new segment once P lies more than 50 cm from the last, and the head set from P with the spray, every tick, so the head follows the board until the next is laid; otherwise, or off the ground, the width 0, stopped, and the head set once more with spray 0.
 
-**The draw** (`fx_wake_draw`), unless the debug toggle gp+0x1450 is set: texture 56 `wake`, the renderer's strip call (`gfx` vtable `+0x2D4`) with the fade (life − the oldest segment's age) / life, × 1.25 when at most 0.8.
+`fx_wake_add_segment`: the phase + 1/30, wrapping at 4; the count + 1 up to the ring; the head one back round the ring; the colour the view record's ground colour × 2, each held to 0–1; every line's head vertex u = the segments laid × 0.5, wrapped into [−32, 32) (u − 64 × trunc(u / 64) − 32), and R, G, B the colour × 128; one more laid. `fx_wake_set_head(spray, P)`: per line, with t = i / (n − 1), the fan (S × t² × 0.75 + the normal × t′) × the intensity × (1 + 0.25 × the noise at the phase, 3 octaves), t′ = t but 0.9 t for the last line; the velocity (v − X × |v|) × 0.85 (the eased X); every line's vertex at P − 5 × the rider's ground normal (`+0x370`), alpha the width × 128; the age 0; the spray.
+
+**The draw** (`fx_wake_draw`), unless the debug toggle gp+0x1450 is set, with any live segment: the default state with texture 56 `wake` (`gfx+0x1030`) repeated, Z writes off, ZTST GREATER, ATST ALWAYS (AREF 20), sorted by depth, layer 7, ALPHA_1 mode 5; with d = min(count, ring − 2) above 1, the renderer's line-pair strips (`gfx` vtable `+0x2D4`, `wake_strips_draw` `0x387F08`, [render.md](render.md)) with fade start 1.25 and step (f − 1.25) / count: a strip between each pair of neighbouring lines over the d segments from the head, each pair's alpha × clamp(1.25 + k × step, 0, 1), where f is the oldest segment's life left over the life, × 1.25 when at most 0.8, else 1: the newest full, the tail fading with its age.
 
 ## Sparks, grind flashes and board dust (`+0x470`)
 
@@ -242,11 +245,11 @@ Each world instance the renderer draws gets a light set (`rtl_instance_lights`, 
 | Address | Name | Status | What it does |
 |---|---|---|---|
 | `0x2DC8B0` | `fx_wake_init` | read | The wake's lines and vertices; reset. |
-| `0x2DCC50` | `fx_wake_reset` | read | Player or AI sizes and life; line v's and scrolls. |
-| `0x2DCDE0` | `fx_wake_step` | read | Ages the segments; the emitter's terms, start, run and stop. |
+| `0x2DCC50` | `fx_wake_reset` | read | Player or AI sizes and life; each line's v and its fan's fall. |
+| `0x2DCDE0` | `fx_wake_step` | read | Ages and moves the segments; the emitter's terms, start, run and stop. |
 | `0x2DDD80` | `fx_wake_add_segment` | read | A new head segment: phase, ground colour, u. |
-| `0x2DDA58` | `fx_wake_set_head` | read | The head's fan, velocity, point and alpha. |
-| `0x2DD7E0` | `fx_wake_draw` | read | The strip with its fade, texture `wake`. |
+| `0x2DDA58` | `fx_wake_set_head` | read | `(spray, wake, P)`: the head's fan, velocity, point and alpha. |
+| `0x2DD7E0` | `fx_wake_draw` | read | The render state; the line-pair strips with the fade, texture `wake`. |
 | `0x2DE090` | — | skim | Clears the wake's frame. |
 | `0x2D15D8`, `0x2D1650` | `fx_noise1d`, `fx_noise_fractal` | read | Table noise; its octave sum. |
 | `0x2DA0B8` | `fx_sparks_init` | read | Dust emitter and record, sparks block. |

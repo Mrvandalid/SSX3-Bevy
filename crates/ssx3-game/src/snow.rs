@@ -47,8 +47,8 @@ impl Plugin for SnowPlugin {
     }
 }
 
-/// The falling snow's pass in the render schedule (the spray, on the same
-/// layer, comes before it).
+/// The falling snow's pass in the render schedule (layer 7's kind-5 draw;
+/// the spray, on the same layer, comes before it).
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SnowPass;
 

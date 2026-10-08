@@ -1,0 +1,347 @@
+//! The riders' ribbons (`docs/code/effects.md`, *The board's wake*;
+//! [`ssx3_fx::wake`]): each racer's effects stepped every tick from its
+//! state and its bones as last posed, and drawn the way the renderer's strip
+//! routines hand them to the GS: textured Gouraud strips from
+//! `data/textures/effects.ssh`, MODULATEd by the vertex colour, depth tested
+//! GREATER without writing Z, blended by the effect's ALPHA_1 mode, on the
+//! game's layers 7 and 8: after the depth fog and the falling snow (layer 7's
+//! kind 5 draws before its kind 3), before the light glow.
+
+use bevy::asset::{RenderAssetUsages, embedded_asset, load_embedded_asset};
+use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
+use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::mesh::VertexBufferLayout;
+use bevy::prelude::*;
+use bevy::render::render_asset::RenderAssets;
+use bevy::render::render_resource::binding_types::{sampler, texture_2d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer_sized};
+use bevy::render::render_resource::{
+    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent, BlendFactor, BlendOperation, BlendState, BufferInitDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites,
+    Extent3d, FragmentState, MultisampleState, PipelineCache, PrimitiveState, RenderPassDescriptor, RenderPipelineDescriptor, SamplerBindingType, ShaderStages, ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines,
+    TextureDimension, TextureFormat, TextureSampleType, TextureUsages, VertexAttribute, VertexFormat, VertexState, VertexStepMode,
+};
+use bevy::render::renderer::{RenderContext, ViewQuery};
+use bevy::render::texture::GpuImage;
+use bevy::render::view::{ExtractedView, Msaa, ViewDepthTexture, ViewTarget};
+use bevy::render::{Extract, ExtractSchedule, GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::shader::{Shader, ShaderDefVal};
+use ssx3_fx::ribbon::{Blend, Bones, Draw, Strip, TEXTURES, Vertex};
+use ssx3_fx::wake::{self, Wake};
+use std::collections::HashMap;
+use std::ops::Range;
+
+use crate::fog::FogPass;
+use crate::glow::GlowPass;
+
+pub struct RibbonPlugin;
+
+impl Plugin for RibbonPlugin {
+    fn build(&self, app: &mut App) {
+        embedded_asset!(app, "ribbon.wgsl");
+        app.init_resource::<Ribbons>()
+            .add_systems(Startup, load_art)
+            .add_systems(PostUpdate, (depth_usages, record_bones.after(bevy::transform::TransformSystems::Propagate)))
+            .add_systems(FixedPostUpdate, step_ribbons.after(crate::trail::step_trails));
+        let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
+        render_app
+            .init_resource::<ExtractedRibbons>()
+            .init_gpu_resource::<SpecializedRenderPipelines<RibbonPipeline>>()
+            .add_systems(ExtractSchedule, extract)
+            .add_systems(RenderStartup, init_pipeline)
+            .add_systems(Render, prepare_pipelines.in_set(RenderSystems::Prepare))
+            .add_systems(Core3d, ribbon_pass.in_set(Core3dSystems::PostProcess).after(FogPass).after(crate::snow::SnowPass).before(GlowPass));
+    }
+}
+
+/// Each racer's posed bones as last drawn and its effects.
+#[derive(Resource, Default)]
+struct Ribbons {
+    bones: Vec<Option<Bones>>,
+    wakes: Vec<Wake>,
+}
+
+/// The effects' textures (`data/textures/effects.ssh`, the renderer's 56–63)
+/// with the GS's values: `strm` clamped both ways (the only state it draws
+/// with), the others repeated (the app's default sampler).
+#[derive(Resource)]
+struct RibbonArt(HashMap<u8, Handle<Image>>);
+
+fn load_art(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Assets<Image>>) {
+    let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
+    let Ok(data) = std::fs::read(extracted.join("DATA/TEXTURES/EFFECTS.SSH")) else { return };
+    let decoded = ssx3_formats::ssh::decode_raw(&data).unwrap_or_default();
+    let mut art = HashMap::new();
+    for (index, name) in TEXTURES {
+        let Some(img) = decoded.iter().find(|i| i.short_name == name) else { continue };
+        let mut image = Image::new(Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }, TextureDimension::D2, img.rgba.clone(), TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD);
+        if name == "strm" {
+            let mut s = ImageSamplerDescriptor::linear();
+            s.set_address_mode(ImageAddressMode::ClampToEdge);
+            image.sampler = ImageSampler::Descriptor(s);
+        }
+        art.insert(index, images.add(image));
+    }
+    commands.insert_resource(RibbonArt(art));
+}
+
+/// A Bevy point in game space (cm, Z up).
+fn game_point(v: Vec3) -> Vec3 {
+    Vec3::new(v.x, -v.z, v.y) * 100.0
+}
+
+/// A Bevy direction in game axes, unit length.
+fn game_dir(v: Vec3) -> Vec3 {
+    Vec3::new(v.x, -v.z, v.y).normalize_or_zero()
+}
+
+/// The bones the effects read, from each racer's drawn model: the hips and
+/// hands (the joints the shadow keeps) and `board_childg` (the root's
+/// transform times the board bone's model transform), in game space, kept
+/// as offsets from the physics position the frame drew (the last two
+/// ticks' blended by the overstep, as `crate::ride` places the model). The
+/// game's effects read the matrices the pose of the same tick left
+/// (`rider_pose`, before phase 11); these are the frame's drawn pose, which
+/// the next tick reads at its own position (`docs/deviations.md`).
+fn record_bones(
+    ride: Option<Res<crate::ride::Ride>>,
+    fixed: Res<Time<Fixed>>,
+    riders: Query<(&crate::shadow::ShadowCaster, &crate::rider::BoardPose, &crate::ride::RacerIndex, &GlobalTransform)>,
+    globals: Query<&GlobalTransform>,
+    mut ribbons: ResMut<Ribbons>,
+) {
+    let Some(ride) = ride else { return };
+    let racers = &ride.race.racers;
+    ribbons.bones.resize(racers.len(), None);
+    for (caster, board, index, root) in &riders {
+        let (Some(racer), Some(prev)) = (racers.get(index.0), ride.prev.get(index.0)) else { continue };
+        let drawn = prev.pos.lerp(racer.board.pos, fixed.overstep_fraction());
+        let joint = |j: Option<usize>| j.and_then(|j| caster.joints.get(j)).and_then(|&e| globals.get(e).ok()).map(|g| game_point(g.translation()));
+        let (Some(left), Some(right), Some(hips)) = (joint(caster.bones[1]), joint(caster.bones[2]), joint(caster.bones[5])) else { continue };
+        let (p, q) = board.child_model();
+        let m = Mat4::from(root.affine()) * Mat4::from_rotation_translation(q, p);
+        ribbons.bones[index.0] = Some(Bones {
+            hips: hips - drawn,
+            hands: [left - drawn, right - drawn],
+            board: game_point(m.w_axis.truncate()) - drawn,
+            board_x: game_dir(m.x_axis.truncate()),
+            board_z: game_dir(m.z_axis.truncate()),
+            scale: racer.board.size(),
+        });
+    }
+}
+
+/// Recorded bones at the tick's position.
+fn placed(offsets: Bones, at: Vec3) -> Bones {
+    Bones { hips: offsets.hips + at, hands: offsets.hands.map(|h| h + at), board: offsets.board + at, ..offsets }
+}
+
+/// The riders' tick phase 11: each racer's wake (`fx_wake_step`), after
+/// its ground colour (phase 9, `crate::trail`).
+fn step_ribbons(ride: Option<Res<crate::ride::Ride>>, trails: Option<Res<crate::trail::Trails>>, mut ribbons: ResMut<Ribbons>) {
+    use ssx3_ride::camera::Mode;
+    let Some(ride) = ride else { return };
+    let racers = &ride.race.racers;
+    let ribbons = &mut *ribbons;
+    if ribbons.wakes.len() != racers.len() {
+        ribbons.wakes = racers.iter().map(|r| Wake::new(r.board.human)).collect();
+    }
+    for (k, racer) in racers.iter().enumerate() {
+        let b = &racer.board;
+        let Some(bones) = ribbons.bones.get(k).copied().flatten().map(|o| placed(o, b.pos)) else { continue };
+        let colour = trails.as_ref().and_then(|t| t.colours.get(k)).map_or([1.0; 4], |c| c.0);
+        let input = wake::Input {
+            ground: b.physics_mode() == Mode::Ground,
+            velocity: b.vel,
+            normal: b.normal,
+            lean: b.lean.value,
+            brake: b.brake.value,
+            pitch: b.pitch.value,
+            hold: racer.tricks.press.as_ref().map_or(0.0, |p| p.hold.value),
+            stance: b.stance(),
+            surface: b.surface,
+            ground_side: b.ground_side,
+            bones,
+            colour,
+        };
+        ribbons.wakes[k].step(&input);
+    }
+}
+
+/// The passes read the scene's depth for their test.
+fn depth_usages(mut cameras: Query<&mut Camera3d>) {
+    for mut camera in &mut cameras {
+        if camera.depth_texture_usages.0 & TextureUsages::TEXTURE_BINDING.bits() == 0 {
+            camera.depth_texture_usages.0 |= TextureUsages::TEXTURE_BINDING.bits();
+        }
+    }
+}
+
+/// A vertex as the ribbon program takes it: place (Bevy metres), (S, T),
+/// the colour (the GS's 0–255, 128 as 1.0).
+type RibbonVertex = [f32; 9];
+
+/// This frame's ribbons as triangle lists, one range per draw record.
+#[derive(Resource, Default)]
+struct ExtractedRibbons {
+    vertices: Vec<RibbonVertex>,
+    draws: Vec<(u8, Blend, Range<u32>)>,
+    textures: HashMap<u8, AssetId<Image>>,
+}
+
+/// A strip as triangles (the GS's strip: a₀ b₀ a₁, b₀ a₁ b₁, …).
+fn triangles(strip: &Strip, out: &mut Vec<RibbonVertex>) {
+    let vertex = |v: &Vertex| -> RibbonVertex {
+        let at = crate::world::to_bevy(v.pos.to_array());
+        let c = v.rgba.map(f32::from);
+        [at.x, at.y, at.z, v.st[0], v.st[1], c[0], c[1], c[2], c[3]]
+    };
+    for pair in strip.windows(2) {
+        let ([a0, b0], [a1, b1]) = (&pair[0], &pair[1]);
+        out.extend_from_slice(&[vertex(a0), vertex(b0), vertex(a1), vertex(b0), vertex(a1), vertex(b1)]);
+    }
+}
+
+/// The draw list's order for these records (`render_sort_key`): by layer,
+/// then (one kind, one bucket each) the higher texture first; records of
+/// one state and texture keep the order they were made in: the effects'
+/// draw in the riders' manager's order (the wakes, the air ribbons, the
+/// boost ribbons), every rider for each.
+fn extract(ribbons: Extract<Res<Ribbons>>, art: Extract<Option<Res<RibbonArt>>>, mut out: ResMut<ExtractedRibbons>) {
+    out.vertices.clear();
+    out.draws.clear();
+    out.textures = art.as_ref().map(|a| a.0.iter().map(|(&k, h)| (k, h.id())).collect()).unwrap_or_default();
+    let mut draws: Vec<Draw> = ribbons.wakes.iter().filter_map(Wake::draw).collect();
+    draws.sort_by_key(|d| (d.layer, std::cmp::Reverse(d.texture)));
+    for d in draws {
+        let start = out.vertices.len() as u32;
+        for s in &d.strips {
+            triangles(s, &mut out.vertices);
+        }
+        let end = out.vertices.len() as u32;
+        match out.draws.last_mut() {
+            Some((t, b, r)) if *t == d.texture && *b == d.blend && r.end == start => r.end = end,
+            _ => out.draws.push((d.texture, d.blend, start..end)),
+        }
+    }
+}
+
+fn bytes(floats: &[f32]) -> Vec<u8> {
+    floats.iter().flat_map(|f| f.to_le_bytes()).collect()
+}
+
+#[derive(Resource)]
+struct RibbonPipeline {
+    view_layout: BindGroupLayoutDescriptor,
+    texture_layout: BindGroupLayoutDescriptor,
+    texture_layout_msaa: BindGroupLayoutDescriptor,
+    shader: Handle<Shader>,
+}
+
+fn init_pipeline(mut commands: Commands, asset_server: Res<AssetServer>) {
+    let textures = |depth| BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (texture_2d(TextureSampleType::Float { filterable: true }), sampler(SamplerBindingType::Filtering), depth));
+    commands.insert_resource(RibbonPipeline {
+        view_layout: BindGroupLayoutDescriptor::new("ribbon_view_layout", &BindGroupLayoutEntries::single(ShaderStages::VERTEX, uniform_buffer_sized(false, Some(Mat4::min_size())))),
+        texture_layout: BindGroupLayoutDescriptor::new("ribbon_texture_layout", &textures(texture_depth_2d())),
+        texture_layout_msaa: BindGroupLayoutDescriptor::new("ribbon_texture_layout_msaa", &textures(texture_depth_2d_multisampled())),
+        shader: load_embedded_asset!(asset_server.as_ref(), "ribbon.wgsl"),
+    });
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct RibbonKey {
+    format: TextureFormat,
+    /// The depth texture's samples (the pass draws into the resolved frame).
+    samples: u32,
+    blend: Blend,
+}
+
+impl SpecializedRenderPipeline for RibbonPipeline {
+    type Key = RibbonKey;
+
+    fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
+        // Mode 5, (Cs − Cd) × As + Cd; mode 7, Cs × As + Cd (the shader
+        // gives Cs × As); the frame's alpha kept.
+        let keep = BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::One, operation: BlendOperation::Add };
+        let (color, add) = match key.blend {
+            Blend::Alpha => (BlendComponent { src_factor: BlendFactor::SrcAlpha, dst_factor: BlendFactor::OneMinusSrcAlpha, operation: BlendOperation::Add }, false),
+            Blend::Add => (BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::One, operation: BlendOperation::Add }, true),
+        };
+        let (texture_layout, mut shader_defs): (_, Vec<ShaderDefVal>) =
+            if key.samples > 1 { (self.texture_layout_msaa.clone(), vec!["MULTISAMPLED".into()]) } else { (self.texture_layout.clone(), Vec::new()) };
+        if add {
+            shader_defs.push("ADD".into());
+        }
+        RenderPipelineDescriptor {
+            label: Some("ribbon_pipeline".into()),
+            layout: vec![self.view_layout.clone(), texture_layout],
+            vertex: VertexState {
+                shader: self.shader.clone(),
+                entry_point: Some("vertex".into()),
+                buffers: vec![VertexBufferLayout {
+                    array_stride: std::mem::size_of::<RibbonVertex>() as u64,
+                    step_mode: VertexStepMode::Vertex,
+                    attributes: vec![
+                        VertexAttribute { format: VertexFormat::Float32x3, offset: 0, shader_location: 0 },
+                        VertexAttribute { format: VertexFormat::Float32x2, offset: 12, shader_location: 1 },
+                        VertexAttribute { format: VertexFormat::Float32x4, offset: 20, shader_location: 2 },
+                    ],
+                }],
+                shader_defs: shader_defs.clone(),
+            },
+            fragment: Some(FragmentState {
+                shader: self.shader.clone(),
+                entry_point: Some("fragment".into()),
+                shader_defs,
+                targets: vec![Some(ColorTargetState { format: key.format, blend: Some(BlendState { color, alpha: keep }), write_mask: ColorWrites::ALL })],
+            }),
+            primitive: PrimitiveState { cull_mode: None, ..default() },
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            ..default()
+        }
+    }
+}
+
+#[derive(Component)]
+struct RibbonPipelines([CachedRenderPipelineId; 2]);
+
+fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>, mut pipelines: ResMut<SpecializedRenderPipelines<RibbonPipeline>>, pipeline: Res<RibbonPipeline>, views: Query<(Entity, &ExtractedView, &Msaa), With<Camera3d>>) {
+    for (entity, view, msaa) in &views {
+        let ids = [Blend::Alpha, Blend::Add].map(|blend| pipelines.specialize(&pipeline_cache, &pipeline, RibbonKey { format: view.target_format, samples: msaa.samples(), blend }));
+        commands.entity(entity).insert(RibbonPipelines(ids));
+    }
+}
+
+/// What the pass reads of a view.
+type RibbonView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static RibbonPipelines, &'static Msaa);
+
+fn ribbon_pass(view: ViewQuery<RibbonView>, ribbons: Res<ExtractedRibbons>, ribbon_pipeline: Res<RibbonPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, mut ctx: RenderContext) {
+    if ribbons.vertices.is_empty() {
+        return;
+    }
+    let (extracted, target, depth, ids, msaa) = view.into_inner();
+    let (Some(alpha), Some(add)) = (pipeline_cache.get_render_pipeline(ids.0[0]), pipeline_cache.get_render_pipeline(ids.0[1])) else { return };
+    let clip_from_world = extracted.clip_from_world.unwrap_or_else(|| extracted.clip_from_view * extracted.world_from_view.to_matrix().inverse());
+    let device = ctx.render_device().clone();
+    let view_buffer = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("ribbon_view"), contents: &bytes(&clip_from_world.to_cols_array()), usage: BufferUsages::UNIFORM });
+    let vertices = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("ribbon_vertices"), contents: &bytes(ribbons.vertices.as_flattened()), usage: BufferUsages::VERTEX });
+    let view_group = device.create_bind_group(Some("ribbon_view"), &pipeline_cache.get_bind_group_layout(&ribbon_pipeline.view_layout), &BindGroupEntries::single(view_buffer.as_entire_binding()));
+    let layout = pipeline_cache.get_bind_group_layout(if msaa.samples() > 1 { &ribbon_pipeline.texture_layout_msaa } else { &ribbon_pipeline.texture_layout });
+    let groups: Vec<_> = ribbons
+        .draws
+        .iter()
+        .map(|(texture, blend, range)| {
+            let image = ribbons.textures.get(texture).and_then(|id| images.get(*id));
+            let group = image.map(|t| device.create_bind_group(Some("ribbon_texture"), &layout, &BindGroupEntries::sequential((&t.texture_view, &t.sampler, depth.view()))));
+            (group, *blend, range.clone())
+        })
+        .collect();
+    let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor { label: Some("ribbons"), color_attachments: &[Some(target.get_unsampled_color_attachment())], ..default() });
+    pass.set_vertex_buffer(0, vertices.slice(..));
+    pass.set_bind_group(0, &view_group, &[]);
+    for (group, blend, range) in &groups {
+        let Some(group) = group else { continue };
+        pass.set_render_pipeline(if *blend == Blend::Add { add } else { alpha });
+        pass.set_bind_group(1, group, &[]);
+        pass.draw(range.clone(), 0..1);
+    }
+}

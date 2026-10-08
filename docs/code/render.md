@@ -528,7 +528,8 @@ The UI's rectangles and quads (`0x38DC68`–`0x38E8E0`, from the UI framework) f
 | `0x378348` | `gfx_draw_glyphs` | read | vtable `+0x284`: glyph sprites ([ui.md](ui.md), *Fonts*). |
 | `0x378B68` | — | skim | vtable `+0x28C`: glyph sprites for `0x391980` (not followed). |
 | `0x379710` | — | skim | vtable `+0x244` (from the UI's `0x3A3548`). |
-| `0x379DA0`, `0x379F70` | — | skim | The boost streamer's two draws ([effects.md](effects.md)). |
+| `0x379DA0` | `gfx_strip_begin` | read | `(gfx, n)`: kind 3, a packet for an n-vertex strip (GIF tag PRIM 0x5C, or 0x4C without a texture; `MSCAL` pair 599, 598 under the one-shot `[gp+0x12A8]`), returning where the caller writes the 0x30-byte vertices; from `fx_boost_streamer_draw` ([effects.md](effects.md)). |
+| `0x379F70` | — | skim | Closes the strip `gfx_strip_begin` opened (its draw record). |
 | `0x37B088` | `gfx_draw_character_flat` | read | vtable `+0x324`: a part's flag-1 meshes in a flat colour into the shadow texture (from `model_draw_flat` `0x310670`). |
 | `0x37B590` | — | skim | vtable `+0x32C` (from `rider_shadow`; not a Ghidra function): part of drawing into the shadow texture, not read. |
 | `0x37B780`, `0x37B878` | — | skim | The video mode table: fill, pick. |
@@ -549,7 +550,9 @@ The UI's rectangles and quads (`0x38DC68`–`0x38E8E0`, from the UI framework) f
 | `0x3869C8` | `trail_draw` | read | vtable `+0x2CC`: the board trails' five passes (above, *The board trails*). |
 | `0x386860`, `0x386920` | — | read | Each trail's strip pair to `trail_draw_pair`, flat with no fade or textured with the trail's fade. |
 | `0x387A10` | `trail_draw_pair` | read | Two strips' sections in batches of 36 to the kind-3 program's pair 1857 (or 1856), PRIM 4 or 0x5C. |
-| `0x386840`, `0x387F08`, `0x388130` | — | skim | vtable `+0x3B4`; the wake's draw (`+0x2D4`). |
+| `0x386840` | — | skim | vtable `+0x3B4`. |
+| `0x387F08` | `wake_strips_draw` | read | vtable `+0x2D4`, from `fx_wake_draw` `(lines, n, head, ring, count, fade start, fade step)`: kind 3; for each pair of neighbouring lines `wake_strip_pair`; one draw record in the state the caller pushed ([effects.md](effects.md), *The board's wake*). |
+| `0x388130` | `wake_strip_pair` | read | Two lines' vertices from the head round the ring, at most 36 a batch (the wrap split in two uploads, the batches overlapping by one), each behind a GIF tag of PRIM 0x5C with the batch's fade start and step, to the kind-3 program's pair 1857 (1856 after a reset of `[0x4A3D48]`), as `trail_draw_pair`. |
 | `0x388540` | — | skim | vtable `+0x1D4`: a texel sampler (`fx_patch_colour_sample`). |
 | `0x38A900`, `0x38A960` | — | skim | Frees the irradiance arrays; `LightMan`'s base (stores `[gp+0x2B1C]`). |
 | `0x38AA00`, `0x38AC48`, `0x38ACA8` | — | skim | The Bézier manager's destructor and cache freeing; a method (`0x373510`). |
