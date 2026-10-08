@@ -12,6 +12,7 @@ use ssx3_ride::camera::Mode;
 use ssx3_ride::crash::Phase;
 use ssx3_ride::sim;
 use ssx3_ride::sound::{self, BoardSounds, OneShot};
+use ssx3_hud::feed::{coil_step, LevelTimer};
 use ssx3_ride::trick::{GrabKind, Post, TrickSound};
 use ssx3_script::world::ScriptSound;
 
@@ -100,8 +101,16 @@ pub struct RideSounds {
     /// last tick, and sounds waiting on a timer (seconds left).
     boost_loop: Option<Voice>,
     held: bool,
-    level_timer: f32,
-    delayed: Vec<(f32, OneShot)>,
+    delayed: Vec<(f32, OneShot, i32)>,
+    /// Message 9 as `trick_hud_tick` keeps it (its progress; `None` idle)
+    /// and message 6's progress, the meter's gauge; the gauge's tenth last
+    /// heard and the next one's pitch (the sound object's `+0x5FE0`,
+    /// `+0x5FE8`), and the level timer's half-seconds last heard (`+0x5FEC`).
+    level_msg: Option<f32>,
+    coil: Option<f32>,
+    tenth: i32,
+    meter_pitch: i32,
+    half: u32,
     /// Your last recover tap's meter (the sound object's `+0x6080`).
     recover_last: f32,
     /// Your grab anim's kind last tick.
@@ -149,6 +158,7 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
             v.stop();
         }
         rs.delayed.clear();
+        (rs.level_msg, rs.coil, rs.tenth, rs.meter_pitch, rs.half) = (None, None, 0, 0x1000, 0);
         rs.riders = racers.iter().enumerate().map(|(k, r)| RiderSounds { logic: BoardSounds::start(&r.board, k == 0), loops: Vec::new(), impact: 0.0, tumble: None }).collect();
     }
     // The countdown: a beep as it begins and at each whole second left,
@@ -212,24 +222,46 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
         if ride.race.racers.len() > 1 && !ride.race.counting && ride.last.places.iter().any(|&(k, _, now)| k == 0 && now == 0) {
             flat(&mut audio, sound::first_place(), gain(cat::ARCADE));
         }
-        if rs.level_timer <= 0.0 && you.tricks.level_timer > 0.0 && !you.board.finished {
-            rs.delayed.push((sound::LEVEL_DELAY, sound::level_up()));
-        }
         // The trick object's calls: a jump that landed Ubers, a trick
-        // button refused on a rail.
+        // button refused on a rail, the meter changed (its pitch reset).
         for post in &you.tricks.posts {
             match post {
                 Post::Sound(TrickSound::Ubers { .. }) => _ = flat(&mut audio, sound::ubers_landed(), gain(cat::ARCADE)),
                 Post::Sound(TrickSound::RailRefused) => _ = flat(&mut audio, sound::rail_refused(), gain(cat::ARCADE)),
+                Post::Sound(TrickSound::MeterChanged) => rs.meter_pitch = 0x1000,
                 _ => {}
             }
         }
-        rs.level_timer = you.tricks.level_timer;
+        // Message 9 (`trick_hud_tick`): its start the level's sound, its
+        // end the level lost.
+        let racing = !ride.race.counting && ride.race.clock >= 0.0;
+        let step = LevelTimer::step(rs.level_msg, you.tricks.level_timer);
+        match step {
+            LevelTimer::Started if !you.board.finished => rs.delayed.push((sound::LEVEL_DELAY, sound::level_up(), 0x1000)),
+            LevelTimer::Ended if racing && !you.board.finished => _ = flat(&mut audio, sound::level_lost(), gain(cat::ARCADE)),
+            _ => {}
+        }
+        rs.level_msg = step.progress();
+        // `meter_sounds_tick`: the gauge into a new tenth, the level's
+        // timer counting down.
+        let coil = coil_step(rs.coil, you.tricks.meter);
+        rs.coil = Some(coil);
+        let tenth = (coil * 10.0).floor() as i32;
+        if rs.tenth < tenth && tenth > 0 {
+            rs.delayed.push((sound::METER_DELAY, sound::meter_tenth(), rs.meter_pitch));
+            rs.meter_pitch += sound::METER_PITCH_STEP;
+        }
+        rs.tenth = tenth;
+        let half = (you.tricks.level_timer * 2.0).floor() as u32;
+        if sound::level_ticks(half, rs.half) && racing && !you.board.finished {
+            flat(&mut audio, sound::level_tick(), gain(cat::ARCADE));
+        }
+        rs.half = half;
     }
-    rs.delayed.retain_mut(|(t, s)| {
+    rs.delayed.retain_mut(|(t, s, pitch)| {
         *t -= sim::DT;
         if *t <= 0.0 {
-            flat(&mut audio, *s, gain(cat::ARCADE));
+            flat_at(&mut audio, *s, *pitch, gain(cat::ARCADE));
         }
         *t > 0.0
     });
@@ -317,7 +349,7 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
                 one_shot(&mut rs.punch, &mut audio, sound::punch_hit(), kn.by, cat::EFFECTS);
             }
             if kn.crashed && kn.by == 0 {
-                rs.delayed.push((sound::KNOCKOUT_DELAY, sound::knockout()));
+                rs.delayed.push((sound::KNOCKOUT_DELAY, sound::knockout(), 0x1000));
             }
         } else if listener.place(v.board.pos).0 < 100.0 && !sounding(&rs.bump) {
             one_shot(&mut rs.bump, &mut audio, sound::bump((v.board.vel + h.board.vel).length()), kn.rider, cat::EFFECTS);

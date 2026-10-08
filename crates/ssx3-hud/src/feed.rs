@@ -192,6 +192,49 @@ fn ease(target: f32, prev: f32, step: f32) -> f32 {
     }
 }
 
+/// Message 9, the trick level's timer, through a tick of `trick_hud_tick`
+/// (`0x117FE0`): idle, it starts when the timer runs (the level's sound and
+/// announcer, `sound_trick_level`); showing, it ends once its progress has
+/// come to 1 with the timer at 0 (the level lost, `sound_level_lost`), else
+/// its progress eases toward 1 − the timer × 0.05, a sixtieth a tick.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LevelTimer {
+    Idle,
+    Started,
+    Held(f32),
+    Ended,
+}
+
+impl LevelTimer {
+    /// The step from the message's progress (`None`: idle) and the timer (s).
+    pub fn step(prev: Option<f32>, timer: f32) -> LevelTimer {
+        match prev {
+            None if timer > 0.0 => LevelTimer::Started,
+            None => LevelTimer::Idle,
+            Some(p) if p == 1.0 && timer == 0.0 => LevelTimer::Ended,
+            Some(p) => LevelTimer::Held(ease(1.0 - timer * TIMER_SHARE, p, TIMER_STEP)),
+        }
+    }
+
+    /// The progress it leaves (`None`: idle).
+    pub fn progress(self) -> Option<f32> {
+        match self {
+            LevelTimer::Idle | LevelTimer::Ended => None,
+            LevelTimer::Started => Some(0.0),
+            LevelTimer::Held(p) => Some(p),
+        }
+    }
+}
+
+/// Message 6's progress, the meter's gauge (`trick_hud_tick`): the meter
+/// at first, then eased toward it. `meter_sounds_tick` hears its tenths.
+pub fn coil_step(prev: Option<f32>, meter: f32) -> f32 {
+    match prev {
+        None => meter,
+        Some(prev) => ease(meter, prev, METER_STEP),
+    }
+}
+
 /// The combo's, the bonus's and the multiplier's progress, settling on 1.
 fn settle(p: f32) -> f32 {
     if SETTLE[0] < p {
@@ -355,10 +398,7 @@ impl Feed {
             None => r.meter,
             Some(prev) => ease((r.meter + if r.drain_mode == 3 { 0.0 } else { r.pending }).min(1.0), prev, METER_STEP),
         };
-        let coil = match self.progress(id::COIL) {
-            None => r.meter,
-            Some(prev) => ease(r.meter, prev, METER_STEP),
-        };
+        let coil = coil_step(self.progress(id::COIL), r.meter);
         self.hold(id::STEM, stem, 0, 0);
         self.hold(id::COIL, coil, 0, 0);
         // 8: the trick level, a ninth of the gauge per level above 1.
@@ -387,17 +427,11 @@ impl Feed {
             self.hold(id::LETTERS, p, 0, n);
         }
         // 9: the level's timer, 20 s to the gauge.
-        match self.progress(id::LEVEL_TIMER) {
-            None => {
-                if r.level_timer > 0.0 {
-                    self.hold(id::LEVEL_TIMER, 0.0, 0, 0);
-                }
-            }
-            Some(prev) if prev == 1.0 && r.level_timer == 0.0 => self.clear(id::LEVEL_TIMER),
-            Some(prev) => {
-                let p = ease(1.0 - r.level_timer * TIMER_SHARE, prev, TIMER_STEP);
-                self.hold(id::LEVEL_TIMER, p, 0, i32::from(r.level.min(11)));
-            }
+        match LevelTimer::step(self.progress(id::LEVEL_TIMER), r.level_timer) {
+            LevelTimer::Idle => {}
+            LevelTimer::Started => self.hold(id::LEVEL_TIMER, 0.0, 0, 0),
+            LevelTimer::Ended => self.clear(id::LEVEL_TIMER),
+            LevelTimer::Held(p) => self.hold(id::LEVEL_TIMER, p, 0, i32::from(r.level.min(11))),
         }
         // 7: the score.
         self.hold(id::SCORE, 0.0, r.score as i32, 0);

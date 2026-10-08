@@ -25,6 +25,7 @@ use ssx3_ride::camera::Mode;
 use ssx3_ride::crash::Phase;
 use ssx3_ride::sim;
 use ssx3_ride::sound::{self as ride_sound, grunt};
+use ssx3_hud::feed::LevelTimer;
 use ssx3_ride::trick::{Post, TrickSound};
 
 use crate::Args;
@@ -187,8 +188,9 @@ pub struct RaceSpeech {
     grunt_until: u64,
     /// Your takeoff cue waits for the predictor (`+0x59E8`).
     takeoff_retry: bool,
-    /// Your trick level's timer last tick, and each racer's press hold.
-    level_timer: f32,
+    /// Message 9 as `trick_hud_tick` keeps it (its progress; `None` idle),
+    /// and each racer's press hold.
+    level_msg: Option<f32>,
     holds: Vec<f32>,
     /// The focused rider's trick level last audio frame (`+0x581C`).
     last_level: Option<u8>,
@@ -237,7 +239,7 @@ fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<Spee
         grunt: None,
         grunt_until: 0,
         takeoff_retry: false,
-        level_timer: 0.0,
+        level_msg: None,
         holds: Vec::new(),
         last_level: None,
     });
@@ -444,7 +446,8 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
     // The trick level's timer starting (`sound_trick_level` `0x299360`,
     // yours before the finish): the announcer by the level (16 at 10, 4
     // below 5, else 8).
-    if rs.level_timer <= 0.0 && you.tricks.level_timer > 0.0 && !you.board.finished {
+    let step = LevelTimer::step(rs.level_msg, you.tricks.level_timer);
+    if step == LevelTimer::Started && !you.board.finished {
         let arg = match you.tricks.level {
             10 => 0x10,
             l if l < 5 => 4,
@@ -452,7 +455,7 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         };
         sp.level_line(&speaker(0), arg, now);
     }
-    rs.level_timer = you.tricks.level_timer;
+    rs.level_msg = step.progress();
     // The trick object's calls (yours): a jump that landed Ubers, when
     // those before were under 4 and now come to 4–8
     // (`sound_trick_sequence_end`), and a named combination

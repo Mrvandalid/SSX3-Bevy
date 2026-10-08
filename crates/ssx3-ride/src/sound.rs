@@ -422,6 +422,39 @@ pub fn boost_empty() -> OneShot {
     OneShot { bank: bank::MAIN, slot: 108, volume: 127, falloff: 0.0, cutoff: 0.0 }
 }
 
+/// The meter's gauge climbing into a new tenth (`meter_sounds_tick`
+/// `0x29A868`, yours): MAIN 101 at 127, mix 9, no position,
+/// [`METER_DELAY`] s later (a timer), at the player's pitch, which then
+/// rises by [`METER_PITCH_STEP`]; every meter gain or loss
+/// (`rider_meter_add` → `meter_pitch_reset` `0x29A830`) sets it back to
+/// 0x1000.
+pub fn meter_tenth() -> OneShot {
+    OneShot { bank: bank::MAIN, slot: 101, volume: 127, falloff: 0.0, cutoff: 0.0 }
+}
+
+pub const METER_DELAY: f32 = 0.15;
+pub const METER_PITCH_STEP: i32 = 0x100;
+
+/// The trick level's timer counting down (`meter_sounds_tick`, yours,
+/// racing, before the finish, not held): its half-seconds (floor of 2 × the
+/// timer) coming to 12, 10, 8, 6, 4, 3, 2 or 1, one below the last tick's:
+/// MAIN 104 at 127, mix 9, no position.
+pub fn level_tick() -> OneShot {
+    OneShot { bank: bank::MAIN, slot: 104, volume: 127, falloff: 0.0, cutoff: 0.0 }
+}
+
+/// Whether the timer's half-seconds `now`, after `last`, tick.
+pub fn level_ticks(now: u32, last: u32) -> bool {
+    now > 0 && now + 1 == last && now < 13 && (now.is_multiple_of(2) || now < 5)
+}
+
+/// The trick level lost (`sound_level_lost` `0x2994E0`, from
+/// `trick_hud_tick` as message 9 ends; yours, racing, before the finish,
+/// not held): MAIN 105 at 127, mix 9, no position.
+pub fn level_lost() -> OneShot {
+    OneShot { bank: bank::MAIN, slot: 105, volume: 127, falloff: 0.0, cutoff: 0.0 }
+}
+
 /// A scored jump that landed Ubers (`sound_trick_sequence_end`
 /// `0x29B158`): MAIN 103 at 127, mix 9, no position, yours alone.
 pub fn ubers_landed() -> OneShot {
@@ -435,11 +468,12 @@ pub fn rail_refused() -> OneShot {
     OneShot { bank: bank::MAIN, slot: 108, volume: 127, falloff: 0.0, cutoff: 0.0 }
 }
 
-/// A trick level reached (`0x299360`, from the rider's message 9 as the
-/// level's timer starts; yours, before the finish): MAIN 107 at 127, mix
-/// 9, no position, played [`LEVEL_DELAY`] s later (a timer, `0x2AD9C8`;
-/// the delay taken as milliseconds); also a crowd cue by the level
-/// (`0x2A3928`: 16 at level 10, 4 below 5, else 8).
+/// A trick level reached (`sound_trick_level` `0x299360`, as
+/// `trick_hud_tick` starts message 9 with the level's timer running; yours,
+/// before the finish): MAIN 107 at 127, mix 9, no position, played
+/// [`LEVEL_DELAY`] s later (a timer, `0x2AD9C8`; the delay taken as
+/// milliseconds); also the announcer by the level (`arcade_level_line`
+/// `0x2A3928`: 16 at level 10, 4 below 5, else 8).
 pub fn level_up() -> OneShot {
     OneShot { bank: bank::MAIN, slot: 107, volume: 127, falloff: 0.0, cutoff: 0.0 }
 }
@@ -700,6 +734,23 @@ mod tests {
 
     /// The recover taps step up by 80 per fifth of the meter, a tap behind;
     /// the impacts pick among MAIN 48–50 off the snow's surfaces 2 and 3.
+    #[test]
+    fn the_level_timer_ticks_through_its_last_six_seconds() {
+        // Counting down a tick at a time from 20 s: half-seconds 12, 10,
+        // 8, 6, 4, 3, 2, 1, each once.
+        let (mut last, mut heard) = (0, Vec::new());
+        let mut t = 20.0f32;
+        while t > 0.0 {
+            t = (t - 1.0 / 60.0).max(0.0);
+            let now = (t * 2.0).floor() as u32;
+            if level_ticks(now, last) {
+                heard.push(now);
+            }
+            last = now;
+        }
+        assert_eq!(heard, [12, 10, 8, 6, 4, 3, 2, 1]);
+    }
+
     #[test]
     fn crash_sounds() {
         assert_eq!(recover_tap(0.3, 0.0).1, 0x1000);

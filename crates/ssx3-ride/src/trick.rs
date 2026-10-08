@@ -376,6 +376,9 @@ pub enum TrickSound {
     /// `sound_rail_uber` (`0x299898`, from `rail_uber_check`): a new trick
     /// button on a rail without the trick level's timer.
     RailRefused,
+    /// `meter_pitch_reset` (`0x29A830`, from `rider_meter_add`): the meter
+    /// gained or lost, so the next tenth's sound starts at 0x1000 again.
+    MeterChanged,
 }
 
 /// The message ids posted here (`docs/code/ui.md`, *Trick messages drawn*).
@@ -2173,6 +2176,7 @@ impl Tricks {
         if amount == 0.0 {
             return;
         }
+        self.posts.push(Post::Sound(TrickSound::MeterChanged));
         self.meter = (self.meter + amount).clamp(0.0, 1.0);
         if self.meter == 1.0 && amount > 0.0 {
             if self.level_timer == 0.0 {
