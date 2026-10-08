@@ -1592,7 +1592,8 @@ impl Board {
     /// `0x121750`, after the tick's pose): the touchdown through the board
     /// root as this tick posed it (`air_contact`), then the body's walls
     /// (`air_body_collide`, the air's response even when just down), and
-    /// on a rail's reach the catch.
+    /// on a rail's reach the catch, which the air state takes in its next
+    /// step (`state_air_input`; the fall catches in its own step instead).
     pub fn air_post_step(&mut self, world: &CollisionWorld, t: &Tuning, dt: f32, ev: &mut Events) {
         if let Some(dt) = self.tumble_post.take() {
             self.tumble_post_step(world, t, dt);
@@ -1603,7 +1604,9 @@ impl Board {
         self.land(world, ev);
         self.pos = self.walls(world, self.pos, t, true, ev);
         if !self.grounded {
-            self.catch_rail(world, ev);
+            if !self.falling {
+                self.catch_rail(world, ev);
+            }
         } else {
             // Down: as the step's end leaves a board on the ground.
             self.air_time = 0.0;
@@ -2090,8 +2093,17 @@ impl Board {
         self.reach.step();
         self.pitch.step();
         self.align.step();
+        // The fall state (`state_fall`) catches a rail in its own step,
+        // after `rider_attack` (a punch or block playing ends the step
+        // first) and the handplant (before this, in [`Board::step`]); caught,
+        // the step's physics is the rail's.
+        if self.falling && self.fall_wait < 2 && !self.grounded && !self.attacking && self.rail.is_none() {
+            self.catch_rail(world, &mut ev);
+        }
         if let Some(g) = self.rail {
-            let ev = self.grind(g, input, world, dt);
+            let caught = std::mem::take(&mut ev.landed);
+            let mut ev = self.grind(g, input, world, dt);
+            ev.landed = ev.landed.or(caught);
             self.jump_held = input.jump;
             return ev;
         }
