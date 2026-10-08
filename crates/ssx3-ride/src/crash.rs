@@ -186,6 +186,9 @@ pub(crate) struct Under {
     pub finished: bool,
     /// The root bone's rotation in the world as the last pose had it.
     pub root: Option<Quat>,
+    /// The board bone's place and rotation in the world as the last pose
+    /// had them.
+    pub board: Option<(Vec3, Quat)>,
 }
 
 /// A crash under way (`Board::crash`).
@@ -212,9 +215,14 @@ pub struct Crash {
     pub(crate) impact: Option<Vec3>,
     /// The board has flown off on its own (`Rider+0x150`,
     /// `lost_board_launch`): at once in a category 0x16 crash (0x169), at
-    /// the crash anim's end in a category 0x17 one (0x168). Its flight
-    /// isn't ported (deviations.md); the rider's crash goes on without it.
+    /// the crash anim's end in a category 0x17 one (0x168), when the board
+    /// flies off on its own ([`crate::board::LostBoard`]).
     pub board_lost: bool,
+    /// The board bone's world place and rotation, saved with the root's
+    /// (`crash_phase_anim`); and at a category 0x17 crash anim's end, the
+    /// board's launch: its velocity, spin and transform.
+    pub saved_board: Option<(Vec3, Quat)>,
+    pub board_launch: Option<(Vec3, Vec3, (Vec3, Quat))>,
     /// The crash anim's share played and the root bone's rotation in the
     /// world, saved while short of 0.95 of it (`crash_phase_anim`), which
     /// the tumble's spin is launched from.
@@ -225,7 +233,7 @@ impl Crash {
     /// A crash starting with anim `anim` (`0x10EB30`).
     pub fn new(anim: u16) -> Self {
         let board_lost = clip(anim).is_some_and(|c| c.category == 0x16);
-        Crash { phase: Phase::Crash, anim, time: 0.0, rate: 1.0, fade: clip(anim).map_or(0.1, |c| c.blend), recover: 0.0, spin: 0.0, recovered: false, ended: false, impact: None, board_lost, saved: None }
+        Crash { phase: Phase::Crash, anim, time: 0.0, rate: 1.0, fade: clip(anim).map_or(0.1, |c| c.blend), recover: 0.0, spin: 0.0, recovered: false, ended: false, impact: None, board_lost, saved: None, saved_board: None, board_launch: None }
     }
 
     /// The anim's record.
@@ -289,7 +297,7 @@ impl Crash {
     }
 
     fn step_phase(&mut self, press: bool, under: &Under, vel: &mut Vec3, dt: f32) -> Outcome {
-        let Under { airborne, speed, normal, surface, finished, root } = *under;
+        let Under { airborne, speed, normal, surface, finished, root, board } = *under;
         let ticks = dt * 60.0;
         if self.phase != Phase::GetUp {
             self.recover = (self.recover - RECOVER_DECAY * ticks).max(0.0);
@@ -313,9 +321,22 @@ impl Crash {
                     let phase = self.time / self.clip().length();
                     if phase < 0.95 && let Some(q) = root {
                         self.saved = Some((phase, q));
+                        self.saved_board = board.or(self.saved_board);
                     }
                 } else {
-                    // A category 0x17 crash (0x168) loses the board now.
+                    // A category 0x17 crash (0x168) loses the board now:
+                    // it flies off with its bone's world motion since the
+                    // save (`lost_board_launch`), the displacement and the
+                    // turn over the time between, as the rider's spin.
+                    if self.category() == 0x17
+                        && let (Some((phase, _)), Some(was), Some(now)) = (self.saved, self.saved_board, board)
+                        && phase < 1.0
+                    {
+                        let f = self.rate / ((1.0 - phase) * self.clip().length());
+                        let was_q = if now.1.dot(was.1) < 0.0 { -was.1 } else { was.1 };
+                        let w = (now.1 - was_q) * now.1.conjugate();
+                        self.board_launch = Some(((now.0 - was.0) * f, Vec3::new(w.x, w.y, w.z) * 2.0 * f, now));
+                    }
                     self.board_lost |= self.category() == 0x17;
                     self.spin = match (self.saved, root) {
                         (Some((phase, was)), Some(q)) if phase < 1.0 => {
@@ -638,7 +659,7 @@ mod tests {
 
     fn ground_step(c: &mut Crash, press: bool, speed: f32) -> Outcome {
         let mut v = Vec3::X * speed;
-        c.step(press, &Under { airborne: false, speed, normal: Vec3::Z, surface: 0, finished: false, root: None }, &mut v, 1.0 / 60.0)
+        c.step(press, &Under { airborne: false, speed, normal: Vec3::Z, surface: 0, finished: false, root: None, board: None }, &mut v, 1.0 / 60.0)
     }
 
     #[test]

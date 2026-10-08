@@ -288,6 +288,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(k) = b.crash {
                 on.push(format!("{:#X}", k.anim));
             }
+            // The lost board, off the rider's root.
+            if let Some(l) = b.lost_board {
+                on.push(format!("board off {:.0} v {:.0} spin {:.1}", l.pos - b.pos, l.vel, l.spin.length()));
+            }
             if b.falling {
                 on.push(format!("wait {} capture {:?} lead {:?}", b.fall_wait, b.fall_grab, b.fall_lead));
             }

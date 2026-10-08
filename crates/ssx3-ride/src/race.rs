@@ -583,6 +583,13 @@ impl Race {
         for (k, (mut events, phase)) in physics.into_iter().enumerate() {
             let dt = inputs[k].2;
             let r = &mut self.racers[k];
+            // The tumble's post-step begins with the lost board's collision
+            // (`tumble_post`: `lost_board_collide`), whose kicks draw.
+            if r.board.tumble_post.is_some() {
+                let before = self.rand;
+                r.board.lost_board_collide(world, &mut self.rand);
+                note(&mut self.draws, tick, k, "lost board", before, self.rand);
+            }
             r.board.air_post_step(world, &self.tuning, dt, &mut events);
             r.board.ground_post_step(world, &self.tuning, &mut events);
             // The touchdown's tricks, before the contacts (their draws among

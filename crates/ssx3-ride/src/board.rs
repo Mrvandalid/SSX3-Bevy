@@ -162,6 +162,35 @@ impl Input {
     }
 }
 
+/// The board flying off on its own (`Rider+0x150` set): its transform
+/// (`+0x130`, `+0x140`: the board bone's place and rotation) and the
+/// tumble object's velocity and spin (`+0x10`, `+0x20`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LostBoard {
+    pub pos: Vec3,
+    pub rot: Quat,
+    pub vel: Vec3,
+    pub spin: Vec3,
+}
+
+impl LostBoard {
+    /// `phys_lost_board_fly` (`0x136F30`): on by the velocity, which then
+    /// gains (−0.2 vx, −0.2 vy, −1,800) a second, held to 3,333 cm/s; the
+    /// spin slows by half a second and turns the rotation (q += ½ ω ⊗ q dt,
+    /// renormalised).
+    fn fly(&mut self, dt: f32) {
+        self.pos += self.vel * dt;
+        self.vel += Vec3::new(self.vel.x * -0.2, self.vel.y * -0.2, -1800.0) * dt;
+        let s = self.vel.length();
+        if s > 3333.3335 {
+            self.vel *= 3333.3335 / s;
+        }
+        self.spin *= 1.0 - dt * 0.5;
+        let dq = Quat::from_xyzw(self.spin.x, self.spin.y, self.spin.z, 0.0) * self.rot * 0.5;
+        self.rot = (self.rot + dq * dt).normalize();
+    }
+}
+
 /// What happened during a step.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Events {
@@ -502,6 +531,13 @@ pub struct Board {
     pub before_physics: (Vec3, Vec3, Vec3, Option<(Vec3, Vec3, u16)>),
     /// The air's post-step is due ([`Board::air_post_step`]).
     pub air_post: bool,
+    /// The board flying off on its own, from an Uber crash or crash 0x168
+    /// until the rider is placed again ([`LostBoard`]).
+    pub lost_board: Option<LostBoard>,
+    /// The tumble object's "in the air" (its `+0x00`), kept between
+    /// crashes, which a board's launch reads before the next tumble's
+    /// entry sets it.
+    pub tumble_air: bool,
     /// The tumble's post-step is due, with the step's time
     /// ([`Board::air_post_step`]).
     pub tumble_post: Option<f32>,
@@ -984,6 +1020,8 @@ impl Board {
             before_physics: (Vec3::X, Vec3::Z, Vec3::ZERO, None),
             air_post: false,
             tumble_post: None,
+            lost_board: None,
+            tumble_air: false,
             posed_at: Vec3::ZERO,
             board_rot: None,
             model_rot: None,
@@ -1350,7 +1388,7 @@ impl Board {
     pub fn teleport(&mut self, world: &CollisionWorld, point: Vec3, dir: Vec3) {
         let speed = self.speed();
         let mut b = Board::placed(world, point, dir, 0.0);
-        (b.goofy, b.character, b.time_scale, b.kick, b.launch, b.reset, b.human) = (self.goofy, self.character, self.time_scale, self.kick, self.launch, self.reset, self.human);
+        (b.goofy, b.character, b.time_scale, b.kick, b.launch, b.reset, b.human, b.tumble_air) = (self.goofy, self.character, self.time_scale, self.kick, self.launch, self.reset, self.human, self.tumble_air);
         b.vel = b.heading * speed;
         *self = b;
     }
@@ -1361,7 +1399,7 @@ impl Board {
     /// everything else as new.
     pub fn place_on_path(&mut self, world: &CollisionWorld, point: Vec3, dir: Vec3) {
         let mut b = Board::placed(world, point, dir, 200.0);
-        (b.goofy, b.character, b.time_scale, b.kick, b.launch, b.reset, b.human) = (self.goofy, self.character, self.time_scale, self.kick, self.launch, self.reset, self.human);
+        (b.goofy, b.character, b.time_scale, b.kick, b.launch, b.reset, b.human, b.tumble_air) = (self.goofy, self.character, self.time_scale, self.kick, self.launch, self.reset, self.human, self.tumble_air);
         b.vel = Vec3::new(b.heading.x, b.heading.y, 0.0) * 833.3334;
         *self = b;
     }
@@ -1472,6 +1510,16 @@ impl Board {
     }
 
     pub fn start_crash(&mut self, anim: u16) {
+        // The crash state's entry (`state_crash_enter`, `0x12CA30`): a
+        // category 0x16 crash (0x169) sends the board off at once with the
+        // rider's velocity and no spin, from its bone as the last pose had
+        // it (the leg IK's weight 0).
+        if crate::crash::clip(anim).is_some_and(|c| c.category == 0x16)
+            && let Some(at) = self.board_world()
+        {
+            self.launch_board(self.vel, Vec3::ZERO, at);
+            self.ik_weight = 0.0;
+        }
         // `rider_crash` first leaves the state (`0x11FEC8(rider, 0xD)`):
         // from the air's, its rotation into the frame (`state_air_exit`).
         if self.physics_mode() == crate::camera::Mode::Air && !self.falling && !self.crouch_air {
@@ -1799,9 +1847,13 @@ impl Board {
             self.jump_held = input.jump;
             let mut vel = self.vel;
             let root = self.last_frame.map(|f| (f.rot * f.hips.1).normalize());
-            let under = Under { airborne: !self.grounded, speed: self.vel.length(), normal: self.normal, surface: self.surface, finished: self.finished, root };
+            let board = self.board_world();
+            let under = Under { airborne: !self.grounded, speed: self.vel.length(), normal: self.normal, surface: self.surface, finished: self.finished, root, board };
             let out = crash.step(press, &under, &mut vel, dt);
             self.vel = vel;
+            if let Some((vel, spin, at)) = crash.board_launch.take() {
+                self.launch_board(vel, spin, at);
+            }
             match out {
                 Outcome::Down => {
                     let ev = self.tumble(&mut crash, world, t, dt);
@@ -1855,6 +1907,10 @@ impl Board {
     /// (`0x137750`) it flies as a jump does, and its body's turn slows by 1.5/s.
     fn tumble(&mut self, crash: &mut Crash, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
         let mut ev = Events::default();
+        // First the lost board's flight (`phys_lost_board_fly`).
+        if let Some(b) = &mut self.lost_board {
+            b.fly(dt);
+        }
         if self.grounded {
             let n = self.normal;
             let su = surface::surface(self.surface);
@@ -1930,7 +1986,56 @@ impl Board {
         // The body against the world comes in the post-step, after the
         // tick's pose (`tumble_post`).
         self.tumble_post = Some(dt);
+        self.tumble_air = !self.grounded;
         ev
+    }
+
+    /// The board bone's place and rotation in the world as the last pose
+    /// had them.
+    fn board_world(&self) -> Option<(Vec3, Quat)> {
+        Some((self.bone_at?.0, self.board_rot?))
+    }
+
+    /// `lost_board_launch` (`0x136D40`): the board off on its own at its
+    /// bone's transform, with a velocity and spin; the velocity's part
+    /// along the ground normal taken away when the tumble object was on the
+    /// ground.
+    fn launch_board(&mut self, vel: Vec3, spin: Vec3, at: (Vec3, Quat)) {
+        let vel = if self.tumble_air { vel } else { vel - self.normal * vel.dot(self.normal) };
+        self.lost_board = Some(LostBoard { pos: at.0, rot: at.1, vel, spin });
+    }
+
+    /// `lost_board_collide` (`0x137138`, first in the tumble's post-step):
+    /// the board's four spheres (`lost_board_spheres`, `0x137550`: along
+    /// its X at ±70 and ±30 cm × the model's size, 20 cm each, bound 90 ×
+    /// the size) against the world. On a hit it moves out by 1.1 × the
+    /// depth; coming in faster than 555.6 cm/s or on a face steeper than
+    /// n.z 0.8 it bounces (v gains n × (the speed in + max(half of it,
+    /// 27.8))), its spin × 0.85, and below 4π rad/s kicked at random (an
+    /// elevation in ±π/2, a heading in ±π and 45–180°/s, three draws);
+    /// otherwise it stops dead.
+    pub fn lost_board_collide(&mut self, world: &CollisionWorld, rand: &mut crate::rand::Rand) {
+        let Some(mut b) = self.lost_board else { return };
+        let size = self.size();
+        let x = b.rot * Vec3::X * size;
+        let spheres = [70.0, 30.0, -30.0, -70.0].map(|d| (b.pos + x * d, 20.0));
+        let Some(c) = world.body_contact(&spheres, (b.pos, 90.0 * size), Vec3::ZERO, self.human) else { return };
+        let n = c.normal;
+        b.pos += n * (c.depth * 1.1);
+        let into = -n.dot(b.vel);
+        if into >= 555.55554 || n.z < 0.8 {
+            b.vel += n * (into + (into * 0.5).max(27.777779));
+            b.spin *= 0.85;
+            if b.spin.length() < 12.566372 {
+                let up = rand.range(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);
+                let round = rand.range(-PI, PI);
+                let rate = rand.range(45.0, 180.0) * 0.017453294;
+                b.spin += Vec3::new(up.cos() * round.sin(), up.cos() * round.cos(), up.sin()) * rate;
+            }
+        } else {
+            (b.vel, b.spin) = (Vec3::ZERO, Vec3::ZERO);
+        }
+        self.lost_board = Some(b);
     }
 
     /// `tumble_post` (`0x136EE0`), after the tick's pose: the body against

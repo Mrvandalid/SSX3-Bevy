@@ -741,6 +741,17 @@ fn place_visuals(
             *t = Transform::from_matrix(base);
         }
         board_at[index.0] = Some(base * board.board_matrix(&rider.board_bind));
+        // A lost board (`Rider+0x150`) is drawn at its own transform, the
+        // mesh sitting on its bone as it does on the rider's.
+        if let Some(l) = racer.board.lost_board {
+            let bone = Mat4::from_rotation_translation(board.root.1, board.root.0);
+            let on_bone = bone.inverse() * board.board_matrix(&rider.board_bind);
+            // Game space (Z up) to Bevy's (Y up), the bone's own axes kept.
+            let to_bevy = Mat3::from_cols(Vec3::X, Vec3::NEG_Z, Vec3::Y);
+            let rot = Quat::from_mat3(&(to_bevy * Mat3::from_quat(l.rot))).normalize();
+            let at = Mat4::from_scale_rotation_translation(Vec3::splat(0.01 * size), rot, crate::world::to_bevy(l.pos.to_array()));
+            board_at[index.0] = Some(at * on_bone);
+        }
     }
     for (board, index) in &boards {
         if let (Some(Some(m)), Ok(mut t)) = (board_at.get(index.0), transforms.get_mut(board)) {
