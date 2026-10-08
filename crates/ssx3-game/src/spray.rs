@@ -6,7 +6,9 @@
 //! falling snow): sprites facing the screen, at most 128 of the 512 × 512
 //! frame's pixels from their centre (routine 320), MODULATEd by the
 //! particle's colour, blended (Cs − Cd) × As + Cd, depth-tested GREATER
-//! without writing it.
+//! without writing it. The pass draws the riders' other layer-7 sprites
+//! too ([`MoreSprites`]: the sparks' dust, the sparks and flashes, added
+//! Cs × As + Cd), the alpha-blended first.
 
 use bevy::asset::{RenderAssetUsages, embedded_asset, load_embedded_asset};
 use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
@@ -38,8 +40,9 @@ impl Plugin for SprayPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "spray.wgsl");
         app.init_resource::<Sprays>()
+            .init_resource::<MoreSprites>()
             .add_systems(Startup, load_art)
-            .add_systems(FixedPostUpdate, step.after(crate::trail::step_trails))
+            .add_systems(FixedPostUpdate, step.after(crate::trail::step_trails).in_set(SprayStep))
             .add_systems(PostUpdate, (depth_usages, lay_out.after(bevy::transform::TransformSystems::Propagate)));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
@@ -52,6 +55,11 @@ impl Plugin for SprayPlugin {
     }
 }
 
+/// The spray's step in phase 11 (the punch's glow follows it on the
+/// effects' generator).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct SprayStep;
+
 /// Each racer's spray and its view record's weather query (`fx_view_step`
 /// asks it at the rider), and this frame's sprites.
 #[derive(Resource, Default)]
@@ -60,20 +68,58 @@ struct Sprays {
     sprites: Vec<Sprite>,
 }
 
-/// A sprite to draw: its centre (Bevy metres), half its side (metres), its
-/// GS colour and its texture (`particle.ssh`'s index).
+/// A sprite to draw on the game's layer 7: its centre (Bevy metres), half
+/// its side (metres), its GS colour and its texture (`particle.ssh`'s
+/// index); the bound on half its side in the 512-pixel frame's pixels
+/// (routine 320's 128, routine 0's 64; none for `renderer_sprite`); its
+/// blend, Cs × As + Cd (ALPHA_1 mode 7) when additive, else (Cs − Cd) × As
+/// + Cd (mode 5); its texture clamped (CLAMP_1 3) or repeating.
 #[derive(Clone, Copy)]
-struct Sprite {
-    centre: Vec3,
-    half: f32,
-    rgba: [u8; 4],
-    texture: u32,
+pub(crate) struct Sprite {
+    pub(crate) centre: Vec3,
+    pub(crate) half: f32,
+    pub(crate) rgba: [u8; 4],
+    pub(crate) texture: u32,
+    pub(crate) cap: f32,
+    pub(crate) additive: bool,
+    pub(crate) clamp: bool,
 }
 
-/// The rings' textures (`data/textures/particle.ssh`: `spry`, `impt`,
-/// `tmb1`–`tmb8`, `brth`), with the GS's values, by index.
+impl Sprite {
+    /// A particle as the VU1 routines draw it (game axes, its colour × 128
+    /// as integers), with its routine's bound and blend.
+    pub(crate) fn particle(p: &ssx3_script::particle::Particle, texture: u32, cap: f32, additive: bool) -> Sprite {
+        Sprite {
+            centre: crate::world::to_bevy(p.pos.to_array()),
+            half: p.size / 100.0,
+            rgba: (p.colour * 128.0).to_array().map(|c| c.clamp(0.0, 255.0) as u8),
+            texture,
+            cap,
+            additive,
+            clamp: false,
+        }
+    }
+}
+
+/// No bound on a sprite's size (`renderer_sprite`).
+pub(crate) const UNBOUNDED: f32 = 1.0e9;
+
+/// The sprites the riders' other effects hand this pass each frame, by
+/// effect (each refills its own): the sparks' dust and sparks, the flashes,
+/// the punch's glow.
+#[derive(Resource, Default)]
+pub(crate) struct MoreSprites(pub(crate) std::collections::HashMap<&'static str, Vec<Sprite>>);
+
+/// The textures the pass draws (`data/textures/particle.ssh`: the rings'
+/// `spry`, `impt`, `tmb1`–`tmb8`, `brth`; the sparks' `sprk` and the
+/// punch's `ospk`), with the GS's values, by index; [`CLAMPED`] marks a
+/// copy sampled clamped.
 #[derive(Resource)]
 struct SprayArt(Vec<(u32, Handle<Image>)>);
+
+/// A texture's clamped copy (`sprk` and `ospk`, for `renderer_sprite`'s
+/// draws).
+const CLAMPED: u32 = 0x100;
 
 fn load_art(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Assets<Image>>) {
     if args.plain || args.anim.is_some() {
@@ -83,23 +129,26 @@ fn load_art(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<A
     let Ok(data) = std::fs::read(extracted.join("DATA/TEXTURES/PARTICLE.SSH")) else { return };
     let decoded = ssx3_formats::ssh::decode_raw(&data).unwrap_or_default();
     let mut art = Vec::new();
-    for index in [5u32, 6, 14, 15, 16, 17, 18, 19, 20, 21, 25] {
-        let name = ssx3_script::particle::TEXTURES[index as usize];
+    for key in [5u32, 6, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24, 25, 22 | CLAMPED, 24 | CLAMPED] {
+        let name = ssx3_script::particle::TEXTURES[(key & !CLAMPED) as usize];
         let Some(img) = decoded.iter().find(|i| i.short_name == name) else { continue };
-        let image = Image::new(Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }, TextureDimension::D2, img.rgba.clone(), TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD);
-        art.push((index, images.add(image)));
+        let mut image = Image::new(Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }, TextureDimension::D2, img.rgba.clone(), TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD);
+        if key & CLAMPED != 0 {
+            image.sampler = bevy::image::ImageSampler::linear();
+        }
+        art.push((key, images.add(image)));
     }
     commands.insert_resource(SprayArt(art));
 }
 
 /// A Bevy vector in game axes (x, y, z) = Bevy (x, −z, y).
-fn game(v: Vec3) -> Vec3 {
+pub(crate) fn game(v: Vec3) -> Vec3 {
     Vec3::new(v.x, -v.z, v.y)
 }
 
 /// A bone's matrix in the game's axes as the game keeps it: its axes in cm
 /// (the model's scale in them) and its place.
-fn bone(m: &GlobalTransform, rotation: Quat, place: Vec3) -> Bone {
+pub(crate) fn bone(m: &GlobalTransform, rotation: Quat, place: Vec3) -> Bone {
     let a = m.affine();
     let axis = |v: Vec3| game(a.transform_vector3(rotation * v)) * 100.0;
     [axis(Vec3::X), axis(Vec3::Y), axis(Vec3::Z), game(a.transform_point3(place)) * 100.0]
@@ -219,13 +268,7 @@ fn lay_out(mut sprays: ResMut<Sprays>) {
     sprites.clear();
     for (spray, _) in riders.iter() {
         for (texture, particles) in spray.particles() {
-            sprites.extend(particles.into_iter().map(|p| Sprite {
-                centre: crate::world::to_bevy(p.pos.to_array()),
-                half: p.size / 100.0,
-                // The VU's colour × 128 as integers.
-                rgba: (p.colour * 128.0).to_array().map(|c| c.clamp(0.0, 255.0) as u8),
-                texture,
-            }));
+            sprites.extend(particles.iter().map(|p| Sprite::particle(p, texture, 128.0, false)));
         }
     }
 }
@@ -243,33 +286,39 @@ fn depth_usages(mut cameras: Query<&mut Camera3d>, art: Option<Res<SprayArt>>) {
 }
 
 /// A sprite corner: the centre, the corner (±1, ±1), its (u, v), its colour
-/// (R, G, B, A as the GS's bytes) and half its side.
-type SprayVertex = [f32; 12];
+/// (R, G, B, A as the GS's bytes), half its side and its bound (NDC).
+type SprayVertex = [f32; 13];
 
-/// This frame's sprites as triangles, a run per texture.
+/// This frame's sprites as triangles, a run per blend and texture: the
+/// alpha-blended first, then the additive.
 #[derive(Resource, Default)]
 struct ExtractedSpray {
     vertices: Vec<SprayVertex>,
-    runs: Vec<(AssetId<Image>, std::ops::Range<u32>)>,
+    runs: Vec<(bool, AssetId<Image>, std::ops::Range<u32>)>,
 }
 
-fn extract(sprays: Extract<Res<Sprays>>, art: Extract<Option<Res<SprayArt>>>, mut out: ResMut<ExtractedSpray>) {
+fn extract(sprays: Extract<Res<Sprays>>, more: Extract<Res<MoreSprites>>, art: Extract<Option<Res<SprayArt>>>, mut out: ResMut<ExtractedSpray>) {
     out.vertices.clear();
     out.runs.clear();
     let Some(art) = art.as_ref() else { return };
-    for (texture, image) in &art.0 {
-        let start = out.vertices.len() as u32;
-        for s in sprays.sprites.iter().filter(|s| s.texture == *texture) {
-            let p = s.centre;
-            let [r, g, b, a] = s.rgba.map(f32::from);
-            // (0, 0) of the texture at the corner left and up.
-            let v = |cx: f32, cy: f32, u: f32, w: f32| [p.x, p.y, p.z, cx, cy, u, w, r, g, b, a, s.half];
-            let (a0, a1, b0, b1) = (v(-1.0, 1.0, 0.0, 0.0), v(1.0, 1.0, 1.0, 0.0), v(-1.0, -1.0, 0.0, 1.0), v(1.0, -1.0, 1.0, 1.0));
-            out.vertices.extend_from_slice(&[a0, a1, b0, a1, b1, b0]);
-        }
-        let end = out.vertices.len() as u32;
-        if end > start {
-            out.runs.push((image.id(), start..end));
+    let all = || sprays.sprites.iter().chain(more.0.values().flatten());
+    for additive in [false, true] {
+        for (key, image) in &art.0 {
+            let start = out.vertices.len() as u32;
+            for s in all().filter(|s| s.additive == additive && s.texture | if s.clamp { CLAMPED } else { 0 } == *key) {
+                let p = s.centre;
+                let [r, g, b, a] = s.rgba.map(f32::from);
+                // The bound: pixels of the 512-pixel frame, half of it 1 in NDC.
+                let cap = s.cap / 256.0;
+                // (0, 0) of the texture at the corner left and up.
+                let v = |cx: f32, cy: f32, u: f32, w: f32| [p.x, p.y, p.z, cx, cy, u, w, r, g, b, a, s.half, cap];
+                let (a0, a1, b0, b1) = (v(-1.0, 1.0, 0.0, 0.0), v(1.0, 1.0, 1.0, 0.0), v(-1.0, -1.0, 0.0, 1.0), v(1.0, -1.0, 1.0, 1.0));
+                out.vertices.extend_from_slice(&[a0, a1, b0, a1, b1, b0]);
+            }
+            let end = out.vertices.len() as u32;
+            if end > start {
+                out.runs.push((additive, image.id(), start..end));
+            }
         }
     }
 }
@@ -301,19 +350,27 @@ struct SprayKey {
     format: TextureFormat,
     /// The depth texture's samples (the pass draws into the resolved frame).
     samples: u32,
+    /// Cs × As + Cd rather than (Cs − Cd) × As + Cd.
+    additive: bool,
 }
 
 impl SpecializedRenderPipeline for SprayPipeline {
     type Key = SprayKey;
 
     fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
-        // (Cs − Cd) × As + Cd; the frame's alpha kept.
-        let blend = BlendState {
-            color: BlendComponent { src_factor: BlendFactor::SrcAlpha, dst_factor: BlendFactor::OneMinusSrcAlpha, operation: BlendOperation::Add },
-            alpha: BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
+        // (Cs − Cd) × As + Cd, or Cs × As + Cd with Cs × As made in the
+        // shader (the GS's As reaches 2); the frame's alpha kept.
+        let colour = if key.additive {
+            BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::One, operation: BlendOperation::Add }
+        } else {
+            BlendComponent { src_factor: BlendFactor::SrcAlpha, dst_factor: BlendFactor::OneMinusSrcAlpha, operation: BlendOperation::Add }
         };
-        let (texture_layout, shader_defs): (_, Vec<ShaderDefVal>) =
+        let blend = BlendState { color: colour, alpha: BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::One, operation: BlendOperation::Add } };
+        let (texture_layout, mut shader_defs): (_, Vec<ShaderDefVal>) =
             if key.samples > 1 { (self.texture_layout_msaa.clone(), vec!["MULTISAMPLED".into()]) } else { (self.texture_layout.clone(), Vec::new()) };
+        if key.additive {
+            shader_defs.push("ADDITIVE".into());
+        }
         RenderPipelineDescriptor {
             label: Some("spray_pipeline".into()),
             layout: vec![self.view_layout.clone(), texture_layout],
@@ -329,6 +386,7 @@ impl SpecializedRenderPipeline for SprayPipeline {
                         VertexAttribute { format: VertexFormat::Float32x2, offset: 20, shader_location: 2 },
                         VertexAttribute { format: VertexFormat::Float32x4, offset: 28, shader_location: 3 },
                         VertexAttribute { format: VertexFormat::Float32, offset: 44, shader_location: 4 },
+                        VertexAttribute { format: VertexFormat::Float32, offset: 48, shader_location: 5 },
                     ],
                 }],
                 shader_defs: shader_defs.clone(),
@@ -347,13 +405,14 @@ impl SpecializedRenderPipeline for SprayPipeline {
     }
 }
 
+/// A view's pipelines: alpha-blended, additive.
 #[derive(Component)]
-struct SprayPipelineId(CachedRenderPipelineId);
+struct SprayPipelineId([CachedRenderPipelineId; 2]);
 
 fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>, mut pipelines: ResMut<SpecializedRenderPipelines<SprayPipeline>>, pipeline: Res<SprayPipeline>, views: Query<(Entity, &ExtractedView, &Msaa), With<Camera3d>>) {
     for (entity, view, msaa) in &views {
-        let id = pipelines.specialize(&pipeline_cache, &pipeline, SprayKey { format: view.target_format, samples: msaa.samples() });
-        commands.entity(entity).insert(SprayPipelineId(id));
+        let ids = [false, true].map(|additive| pipelines.specialize(&pipeline_cache, &pipeline, SprayKey { format: view.target_format, samples: msaa.samples(), additive }));
+        commands.entity(entity).insert(SprayPipelineId(ids));
     }
 }
 
@@ -365,13 +424,12 @@ fn spray_pass(view: ViewQuery<SprayView>, spray: Res<ExtractedSpray>, spray_pipe
         return;
     }
     let (extracted, target, depth, id, msaa) = view.into_inner();
-    let Some(pipeline) = pipeline_cache.get_render_pipeline(id.0) else { return };
+    let (Some(alpha), Some(additive)) = (pipeline_cache.get_render_pipeline(id.0[0]), pipeline_cache.get_render_pipeline(id.0[1])) else { return };
     let clip_from_world = extracted.clip_from_world.unwrap_or_else(|| extracted.clip_from_view * extracted.world_from_view.to_matrix().inverse());
-    // The view's matrix, its projection's x and y scales, and the sprites'
-    // bound: 128 of the 512-pixel frame's pixels each way (NDC).
+    // The view's matrix and its projection's x and y scales.
     let p = extracted.clip_from_view;
     let mut uniform = clip_from_world.to_cols_array().to_vec();
-    uniform.extend_from_slice(&[p.x_axis.x, p.y_axis.y, 128.0 / 256.0, 0.0]);
+    uniform.extend_from_slice(&[p.x_axis.x, p.y_axis.y, 0.0, 0.0]);
     let device = ctx.render_device().clone();
     let view_buffer = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("spray_view"), contents: &bytes(&uniform), usage: BufferUsages::UNIFORM });
     let vertices = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("spray_vertices"), contents: &bytes(spray.vertices.as_flattened()), usage: BufferUsages::VERTEX });
@@ -380,13 +438,13 @@ fn spray_pass(view: ViewQuery<SprayView>, spray: Res<ExtractedSpray>, spray_pipe
     let groups: Vec<_> = spray
         .runs
         .iter()
-        .filter_map(|(image, range)| images.get(*image).map(|t| (device.create_bind_group(Some("spray_texture"), &layout, &BindGroupEntries::sequential((&t.texture_view, &t.sampler, depth.view()))), range.clone())))
+        .filter_map(|(add, image, range)| images.get(*image).map(|t| (*add, device.create_bind_group(Some("spray_texture"), &layout, &BindGroupEntries::sequential((&t.texture_view, &t.sampler, depth.view()))), range.clone())))
         .collect();
     let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor { label: Some("spray"), color_attachments: &[Some(target.get_unsampled_color_attachment())], ..default() });
     pass.set_vertex_buffer(0, vertices.slice(..));
     pass.set_bind_group(0, &view_group, &[]);
-    pass.set_render_pipeline(pipeline);
-    for (group, range) in &groups {
+    for (add, group, range) in &groups {
+        pass.set_render_pipeline(if *add { additive } else { alpha });
         pass.set_bind_group(1, group, &[]);
         pass.draw(range.clone(), 0..1);
     }

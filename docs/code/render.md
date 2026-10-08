@@ -500,7 +500,9 @@ The UI's rectangles and quads (`0x38DC68`–`0x38E8E0`, from the UI framework) f
 | `0x3697C0`, `0x369B10` | — | skim | The base class's `+0x244`, `+0x25C`. |
 | `0x369AB8`–`0x369AE8` (3) | — | skim | A stub; wrappers of vtable `+0x3CC`, `+0x3C4` from the modes' enter and leave. |
 | `0x369E78`, `0x369EA8` | — | skim | Bit interleaving: a byte's bits spread; the Morton code of two 16-bit values. |
-| `0x36C9C0`–`0x36CAE8` (3), `0x36CD30` | — | skim | Particle emitter block setters (the sparks' velocity and spreads, [effects.md](effects.md)). |
+| `0x36C9C0`, `0x36CAE8` | — | skim | Particle emitter block setters. |
+| `0x36CA38` | `emitter_place` | read | `(block, centre, a, b)`: the emitting parallelogram centre ± a ± b in the world (`+0xB0` the corner centre − 3 (a + b), `+0xC0`, `+0xD0` the edges 2a, 2b); the sparks' ([effects.md](effects.md)). |
+| `0x36CD30` | `emitter_velocities` | read | `(block, v, s1, s2, s3)`, all ÷ the time scale: `+0x80`–`+0xA0` the spreads, `+0x70` v − 1.5 (s1 + s2 + s3). |
 | `0x36FB58`, `0x370298` | — | skim | Particle emitter class (vtable `0x492AD0`): constructor helper, destructor. |
 | `0x3705E8`–`0x3708A0` (7), `0x370DF8`, `0x370E58` | — | skim | Dynamic emitter data classes (`DynEmitterData Positions`, `Velocities`; vtables `0x492A74`–`0x492AB4`). |
 | `0x370FF8`–`0x371140` (5) | — | skim | `mEmitter` (0x210 bytes) and its data (`DynEmitterData Colours`): constructors, the slides' emitters. |

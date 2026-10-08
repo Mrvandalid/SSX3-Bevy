@@ -42,6 +42,7 @@ mod shadow;
 mod sky;
 mod snow;
 mod sparkle;
+mod sparks;
 mod speech;
 mod spray;
 mod tint;
@@ -201,7 +202,7 @@ fn main() -> AppExit {
         .insert_resource(ClearColor(Color::srgb(0.55, 0.7, 0.9)))
         .insert_resource(args)
         .add_plugins((gs::GsPlugin, world::WorldPlugin, flycam::FlyCamPlugin, ride::RidePlugin, hud::HudPlugin, anim_viewer::AnimViewerPlugin, audio::SoundPlugin, race_music::RaceMusicPlugin, speech::SpeechPlugin, trace_view::TraceViewPlugin, world_sound::WorldSoundPlugin))
-        .add_plugins((sky::SkyPlugin, fog::FogPlugin, glow::GlowPlugin, tint::TintPlugin, lightning::LightningPlugin, trail::TrailPlugin, sparkle::SparklePlugin, snow::SnowPlugin, spray::SprayPlugin, ribbon::RibbonPlugin, rider_light::RiderLightPlugin, shadow::ShadowPlugin));
+        .add_plugins((sky::SkyPlugin, fog::FogPlugin, glow::GlowPlugin, tint::TintPlugin, lightning::LightningPlugin, trail::TrailPlugin, sparkle::SparklePlugin, snow::SnowPlugin, spray::SprayPlugin, sparks::SparksPlugin, ribbon::RibbonPlugin, rider_light::RiderLightPlugin, shadow::ShadowPlugin));
     // With `SSX3_FPS` set, the frame time logged each second.
     if std::env::var_os("SSX3_FPS").is_some() {
         app.add_plugins((bevy::diagnostic::FrameTimeDiagnosticsPlugin::default(), bevy::diagnostic::LogDiagnosticsPlugin::default()));

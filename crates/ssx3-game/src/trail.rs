@@ -41,7 +41,7 @@ pub struct TrailPlugin;
 impl Plugin for TrailPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "trail.wgsl");
-        app.init_resource::<Trails>().add_systems(Startup, load_art).add_systems(FixedPostUpdate, step_trails);
+        app.init_resource::<Trails>().add_systems(Startup, load_art).add_systems(FixedPostUpdate, (ground_colours, step_trails).chain());
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .init_resource::<ExtractedTrails>()
@@ -95,18 +95,23 @@ fn load_art(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<A
     commands.insert_resource(TrailArt(images.add(image)));
 }
 
-/// The riders' tick phase 9 (each racer's ground colour, `fx_view_step`)
-/// and 11 (its track, `fx_trail_step`).
-pub(crate) fn step_trails(ride: Option<Res<crate::ride::Ride>>, terrain: Option<ResMut<Terrain>>, mut trails: ResMut<Trails>) {
+/// Each racer's track and ground colour, made when the race's racers change.
+fn fit(trails: &mut Trails, n: usize) {
+    if trails.trails.len() != n {
+        trails.trails = vec![Trail::default(); n];
+        trails.colours = vec![GroundColour::default(); n];
+    }
+}
+
+/// The riders' tick phase 9: each racer's ground colour (`fx_view_step`),
+/// which phase 11's effects read (the sparks' dust, the tracks, the spray).
+pub(crate) fn ground_colours(ride: Option<Res<crate::ride::Ride>>, terrain: Option<ResMut<Terrain>>, mut trails: ResMut<Trails>) {
     use ssx3_ride::camera::Mode;
     let Some(ride) = ride else { return };
     let racers = &ride.race.racers;
-    if trails.trails.len() != racers.len() {
-        trails.trails = vec![Trail::default(); racers.len()];
-        trails.colours = vec![GroundColour::default(); racers.len()];
-    }
+    fit(&mut trails, racers.len());
     let mut terrain = terrain;
-    let Trails { trails, colours, rand, snap } = &mut *trails;
+    let Trails { colours, snap, .. } = &mut *trails;
     for (colour, racer) in colours.iter_mut().zip(racers) {
         let b = &racer.board;
         match b.physics_mode() {
@@ -130,6 +135,15 @@ pub(crate) fn step_trails(ride: Option<Res<crate::ride::Ride>>, terrain: Option<
             },
         }
     }
+}
+
+/// The riders' tick phase 11's tracks (`fx_trail_step`), after the sparks
+/// (`crate::sparks`), which share the effects' generator.
+pub(crate) fn step_trails(ride: Option<Res<crate::ride::Ride>>, mut trails: ResMut<Trails>) {
+    let Some(ride) = ride else { return };
+    let racers = &ride.race.racers;
+    fit(&mut trails, racers.len());
+    let Trails { trails, colours, rand, .. } = &mut *trails;
     for ((trail, racer), colour) in trails.iter_mut().zip(racers).zip(colours.iter()) {
         let b = &racer.board;
         let input = Input {

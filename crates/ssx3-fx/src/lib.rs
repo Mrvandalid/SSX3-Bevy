@@ -2,7 +2,8 @@
 //! which sky a race shows, the depth fog's setting and CLUT, the board
 //! trails and the ground colour they take, the snow's sparkles, the
 //! riders' light sets and shadows, the falling snow, the boards' snow spray,
-//! the riders' ribbons (the board's wake, the boost ribbons, the air ribbon). No Bevy dependency,
+//! the riders' ribbons (the board's wake, the boost ribbons, the air ribbon),
+//! sparks and dust. No Bevy dependency,
 //! so `cargo test` covers it. Spec: `docs/code/render.md` and `docs/code/effects.md`.
 
 pub mod air_ribbon;
@@ -19,6 +20,7 @@ pub mod shadow;
 pub mod sky;
 pub mod snow;
 pub mod sparkle;
+pub mod sparks;
 pub mod spray;
 pub mod tint;
 pub mod trail;

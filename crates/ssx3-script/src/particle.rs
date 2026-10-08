@@ -163,6 +163,11 @@ pub struct Emitter {
     /// it starts a cycle in (`0x36CF18`) and slides back a birth whenever it
     /// passes the cycle (`0x36CF68`).
     pub clock: f32,
+    /// The time between births in clock units (block `+0x0C`,
+    /// `emitter_timing`: its span × the time scale / the count). From a
+    /// record, the span is the emitting time or for ever the longest life;
+    /// an emitter built in code passes its own (the rider's sparks).
+    pub interval: f32,
     /// The random chains' seeds (block `+0x38`–`+0x5C`, mantissas): drawn
     /// at creation (`0x36C7F8`), each taking a step (`0x36CF40`) as the
     /// window slides, so particle k keeps its randoms all its life.
@@ -204,7 +209,7 @@ impl Emitter {
         let forever = params.duration < 0.0;
         let left = if forever { -1.0 } else { params.duration + params.longest() };
         let clock = if forever { params.longest() * params.time_scale } else { 0.0 };
-        Emitter { params, frame, left, clock, seeds, flip: 0.0, seed }
+        Emitter { params, frame, left, clock, interval: params.interval(), seeds, flip: 0.0, seed }
     }
 
     /// A tick (`emitter_tick`, `0x3702C8`): the clock, the run left, the
@@ -216,7 +221,7 @@ impl Emitter {
         }
         self.clock += dt * p.time_scale;
         if self.left < 0.0 {
-            let interval = p.interval();
+            let interval = self.interval;
             let cycle = p.count as f32 * interval;
             while interval > 0.0 && self.clock > cycle {
                 self.clock -= interval;
@@ -276,7 +281,7 @@ impl Emitter {
                 let v = base_velocity + spreads[0] * r[VEL] + spreads[1] * r[VEL + 1] + spreads[2] * r[VEL + 2];
                 draw(p, age, life, r[SIZE], [r[COL_A], r[COL_B]], p0, v, None, None, &mut out);
             }
-            age -= p.interval();
+            age -= self.interval;
             if age < 0.0 {
                 break;
             }

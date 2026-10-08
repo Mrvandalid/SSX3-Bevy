@@ -242,10 +242,20 @@ pub struct Emitter {
 }
 
 impl Emitter {
+    /// A ring set up from its record (`dynemitter_setup`): a flipbook
+    /// starts on a random frame. `on` as given.
+    pub(crate) fn new(params: ParticleParams, seed: u32, on: bool) -> Self {
+        let mut ring = DynamicEmitter::coloured(params, seed);
+        if params.frames >= 2.0 {
+            ring.flip = (params.frames as i32) as f32 * f32::from_bits(0x3F80_0000 | (ring.seed & 0x7F_FFFF)).fract();
+        }
+        Emitter { on, ring, velocity: Vec3::ZERO, colour: Vec4::ONE }
+    }
+
     /// `dynemitter_tick_coloured` (`0x371300`) then `dynemitter_tick`
     /// (`0x370C10`): nothing while off; else the next slot, seeded when it
     /// emits.
-    fn tick(&mut self, place: Vec3, velocity: Option<Vec3>, colour: Option<Vec4>, emit: bool) {
+    pub(crate) fn tick(&mut self, place: Vec3, velocity: Option<Vec3>, colour: Option<Vec4>, emit: bool) {
         if !self.on {
             return;
         }
@@ -307,7 +317,7 @@ pub struct Output {
 }
 
 /// The effects' generator's next value less 1 (gp+0xA24).
-fn r(rand: &mut FxRand) -> f32 {
+pub(crate) fn r(rand: &mut FxRand) -> f32 {
     rand.0 = FxRand::step(rand.0);
     f32::from_bits(rand.0) - 1.0
 }
@@ -318,18 +328,7 @@ impl Spray {
     /// rings' own seeds (the game takes them from `rand_clock`).
     pub fn new(player: bool, seed: u32) -> Self {
         let records = records(player);
-        let emitters = records
-            .iter()
-            .enumerate()
-            .map(|(k, rec)| {
-                let mut ring = DynamicEmitter::coloured(rec.params, seed.wrapping_mul(0x9E37_79B9).wrapping_add((k as u32).wrapping_mul(0x6F4A_7C15)));
-                // A flipbook starts on a random frame (`dynemitter_setup`).
-                if rec.params.frames >= 2.0 {
-                    ring.flip = (rec.params.frames as i32) as f32 * f32::from_bits(0x3F80_0000 | (ring.seed & 0x7F_FFFF)).fract();
-                }
-                Emitter { on: false, ring, velocity: Vec3::ZERO, colour: Vec4::ONE }
-            })
-            .collect();
+        let emitters = records.iter().enumerate().map(|(k, rec)| Emitter::new(rec.params, seed.wrapping_mul(0x9E37_79B9).wrapping_add((k as u32).wrapping_mul(0x6F4A_7C15)), false)).collect();
         Spray { emitters, records, player, lod: None, last_speed: 0.0, puff: Puff::default(), puff_alpha: 0.5, body_snow: 0.0, board_snow: 0.0, breath: Breath::default(), body_bone: 0 }
     }
 

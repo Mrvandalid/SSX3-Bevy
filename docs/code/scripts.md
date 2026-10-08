@@ -351,8 +351,8 @@ Contact: `ssx3_ride::collide::from_world` places each instance's collision by it
 | `0x370120` | `emitter_new` | read | The emitter from the record: run, count, texture, blend, flipbook. |
 | `0x36C738` | `emitter_timing` | read | Count, birth interval, acceleration, time scale. |
 | `0x36FB98` | `emitter_shape` | read | Sizes, lives, the emitting parallelogram, velocities, colours, prewarm. |
-| `0x36C940` | `emitter_sizes` | read | Sizes: base, change, spread. |
-| `0x36C968` | `emitter_lives` | read | Lives (× the time scale): base, spread. |
+| `0x36C940` | `emitter_sizes` | read | Sizes `(size, end, spread)`: `+0x18` size − 1.5 spread, `+0x10` the spread, `+0x20` end − size (re-read 2026-10-08 from the disassembly: the second is the end, not a change). |
+| `0x36C968` | `emitter_lives` | read | Lives `(shortest, longest)` × the time scale: `+0x1C` 2 × shortest − longest, `+0x14` longest − shortest (r in [1, 2): a life uniform between the two). `emitter_shape` passes the record's life ± half its spread. |
 | `0x36CE58` | `emitter_colours` | read | Colours: base, change over the longest life, two spreads. |
 | `0x36C7F8` | `emitter_seeds` | read | The nine random seeds. |
 | `0x36CB48` | `emitter_clear_drift` | read | The per-birth offset, zero. |
