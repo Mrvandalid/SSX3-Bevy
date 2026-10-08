@@ -2,7 +2,9 @@
 // docs/code/render.md, "Characters" and "Light sets"): the vertex colour is the
 // rider's light set evaluated at the normal turned into world axes by its
 // bone, each channel x 255 (pair 554) clamped and truncated, alpha included;
-// the texture MODULATEd by it.
+// the texture under HIGHLIGHT2 (TFX 3, which `gfx_draw_character` sets on
+// every part's texture through `0x37C708`): the colour T x C >> 7 plus the
+// vertex alpha (the rim lobe: a rim light), the alpha the texture's own.
 
 #import bevy_pbr::{mesh_functions, view_transformations::position_world_to_clip}
 #ifdef SKINNED
@@ -93,10 +95,12 @@ fn to_linear(c: vec3<f32>) -> vec3<f32> {
 fn fragment(in: RiderVertexOutput) -> @location(0) vec4<f32> {
     let t = round(textureSample(base_texture, base_sampler, in.uv) * 255.0);
     let c = in.color;
-    // MODULATE: (T * C) >> 7 per channel, at most 255.
-    let rgb = min(floor(t.rgb * c.rgb / 128.0), vec3<f32>(255.0));
-    let a = min(floor(t.a * c.a / 128.0), 255.0);
-    // ATST GREATER: kept only where the alpha is above the reference.
+    // HIGHLIGHT2: (T * C) >> 7 + Av per channel, at most 255; the alpha At.
+    let rgb = min(floor(t.rgb * c.rgb / 128.0) + c.a, vec3<f32>(255.0));
+    let a = t.a;
+    // ATST GREATER: kept only where the alpha is above the reference. (The
+    // game's AFAIL is FB_ONLY, which blends the rest without a depth write:
+    // docs/deviations.md.)
     if (params.aref >= 0.0 && a <= params.aref) {
         discard;
     }

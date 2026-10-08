@@ -283,13 +283,15 @@ impl Material for ModelMaterial {
 }
 
 /// A rider's part as `gfx_draw_character` (`0x37A150`) draws it with the
-/// kind-6 VU1 program: its texture MODULATEd by the rider's light set
-/// evaluated at each vertex's normal in world axes, every channel × 255
-/// (pair 554) and clamped, the alpha too ([`ssx3_fx::light::colour`], in the
-/// vertex shader). A part whose material is named `alph…` or `ea…`
-/// (`charmodel_fixup` `0x386240`: flag 0x8000) is blended (ALPHA_1 mode 5)
-/// where its alpha passes GREATER 92, sorted; any other is written as it is
-/// (mode 1) with no test. The set is the rider's of this frame
+/// kind-6 VU1 program: the rider's light set evaluated at each vertex's
+/// normal in world axes, every channel × 255 (pair 554) and clamped, the
+/// alpha too ([`ssx3_fx::light::colour`], in the vertex shader), and the
+/// texture under HIGHLIGHT2 (TFX 3, set on each part's texture as it is
+/// drawn, `0x37C708`): T × C >> 7 plus the vertex alpha, the rim lobe, so a
+/// rim light; the alpha the texture's own. A part whose material is named
+/// `alph…` or `ea…` (`charmodel_fixup` `0x386240`: flag 0x8000) is blended
+/// (ALPHA_1 mode 5) where its alpha passes GREATER 92, sorted; any other is
+/// written as it is (mode 1) with no test. The set is the rider's of this frame
 /// (`crate::rider_light`).
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 pub struct RiderMaterial {
