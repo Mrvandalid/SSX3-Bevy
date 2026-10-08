@@ -176,7 +176,11 @@ The second view mirrors x (640 − x, alignment flipped unless told not to). The
 | 4, 5, 6, 7 | 582,392, 50 × 242 (5: 8 × 242, 7: 4 × 242); bottom | the meter: 4 the empty coil, 5 the stem's background, 6 the coil's fill, 7 the stem's fill (red) |
 | 8 | 320,120, 164 × 64; top | GO |
 | 9–11 | | the countdown's 1, 2, 3 |
-| 13, 14 | 320,65 / 320,150; 0.7 | the combo (message 3), "+points" (message 2) |
+| 12 | 320,190, 232 × 28 | `knkd` (message 0x2C) |
+| 13, 14 | 320,65 / 320,150; 0.7 | the combo (message 3), "+points" (message 2); the banked pot's and bonus's start (0x27, 0x28) |
+| 15, 16 | 320,152, 61 × 29 / 320,100, 40 × 40 | `stylebonus` (message 2); the stars (`hud_draw_stars`) |
+| 19, 20 | 320,100; 1.2 / 320,480; 1.2, alpha 0 | the banked points' start (0x25) and where all three fall to |
+| 21, 22 | 320,100; 1.2 (22 yellow, (1, 1, 0.8, 0)) | a landing's points (0x23, 0x24) before they fly to the score |
 | 17 | 620,20; 1.3; right, top | the score |
 | 18 | 320,100; 1.2 | message 1, and messages 46–47 |
 | 21 | 320,100; 1.2 | messages 35–36 |
@@ -191,7 +195,9 @@ The second view mirrors x (640 − x, alignment flipped unless told not to). The
 | 48, 50 | 20,100 / 20,132; 0.7 | challenge goal, count, height |
 | 52 | 60,230, 80 × 240; red | the views' widget rectangle (`0x476C40`) |
 | 53 | 320,435; 0.8 | RECOVERED! (message 33) |
-| 54 | 320,448, 154 × 12 | a horizontal bar of 23 and 18 px pieces (its piece scale set up from this record, `0x476C88`) |
+| 54 | 320,448, 154 × 12 | the recover bar (`hud_draw_recover_bar`; its piece scale set up from this record, `0x476C88`) |
+| 55 | 320,435; bottom | the recover bar's hint |
+| 76, 78 | 320,190, 132 × 36 / 114 × 36 | `monster trick` (0x32), `Off Limits` (0x33) |
 | 56 | 620,20; 1.3; right, top | message 25 |
 | 58, 59 | 320,140 | MISSION SUCCESS and the mission's line |
 | 61 | 40,400, 50 × 32 | the mail icon |
@@ -254,31 +260,40 @@ Too large for the decompiler (19.7 KB); read from the disassembly by sections. N
 6. **The clock** (flag 4, not minimal): `hud_draw_clock` at layout 26, in the low-time colour (`0x4C8088`) while the blink is ≥ 0.5.
 7. The mail icon (flag 0x80000) at layout 61, alternating two colours every half cycle.
 
-**Trick messages drawn** (by the slot's id; the jump table `0x46E8B0`; p = the slot's elapsed / duration). Who posts each id is in the riding code (`trick_message`, `0x117B88`, below); the meanings here are from what is drawn:
+**Trick messages drawn** (read 2026-10-08 from the disassembly; the loop at `0x1ECC88` goes through the slots in their order, ids below 0x34 dispatched by the jump table `0x46E8B0`; p = the slot's time / duration; "the pop" w(x, a) = 1 + sin_table[(int)(x × 12.566371 × 81.48733) & 0x1FF] × a × (1 − x²)). Before the loop, slot 0x18's progress gives the points' pop: w(p, 0.2), −1 none. Who posts each id is in the riding code (`trick_message`, `0x117B88`, and *The trick messages*, below). Ported in `ssx3_hud::draw` (`Hud::draw_message`); colours (ARGB) from the module's static constructor, recovered by running its stores:
 
 | Id | Drawn |
 |---|---|
-| 0 | the trick's name, wrapped (layout 29), with flag 0x4000 |
-| 1 | its text at layout 18 and a widget (`0x21F380`) |
-| 2 | "+%s" (layout 14) and an icon |
-| 3 | the combo: "%dX", "+%s", "Combo" (layout 13) with icons |
-| 4 | "X%s" twice (layout 28): the multiplier |
+| 0 | the trick's name, wrapped (`fefont`, layout 29), with flag 0x4000 |
+| 1 | (flag 0x4000000) the jump's points so far, `hudfont` at layout 18; then its **stars** (`hud_draw_stars`, below) at layout 16, as many as its value (the rating), scaled by w(the view's `+0x70`, 0.2) while that pulse runs |
+| 2 | (0x4000000) "+%s" at layout 14 and `stylebonus` at layout 15 (its size × its scale), both × w(p, 0.2) in (1, 0.5, 1, 0.5) (`0x4C8148`) while p < 1, else plain in their records' colours |
+| 3 | (0x4000000) **the combo**: while p < 1 the pop w(p, 0.2) and (1, 0.5, 1, 0.5) (`0x4C8128`). With two tricks or more "%dX" of the count at layout 13 scaled (2, 2.4) × the pop, right-aligned and centred (1, 0), raised 1; left of it 4 px, a square the text's height: `cc_bg`, then a layer up the clock by the slot's `+0x10` (0 `cc_100`, 1 `cc_75`, 2 `cc_50`, 3 `cc_25`, else none), both placed (1, 0) in record 13's colour; "+%s" (the pot shown) and above it by its height "Combo", left- and top-aligned at record 13. With one, "+%s" and "Combo" centred (0, −1), and the clock, 2.4 × "Combo"'s height square, right-aligned 16 + half "Combo"'s width left of the record |
+| 4 | (0x4000000) "X%s" at layout 28; while p < 1 × w(p, 0.15) in (1, 0, 1, 0) (`0x4C8008`) |
 | 5, 6 | a coil meter (layouts 7 and 6) whose colour steps through five at p = 0.35, 0.45, 0.75, 0.85 (blending over 0.05) |
-| 7 | **the score** "%d" (layout 17, the pop colour while it pops); the records board; "GOAL: %d"; versus: "OPPONENT" (red under −5,000, else by sign) and "+%d" |
-| 8, 10 | a widget (`0x21ED90`) |
-| 14 | its text at layout 70 (one view, flag 0x4000000) |
-| 25 | a localised string (layout 56) |
-| 28–32 | "BIG AIR", "LONG RAIL", "LONG PRESS", "LONG PLANT", "LONG GRAB" (the milestones) |
-| 33 | "RECOVERED!" (layout 53) |
-| 35, 36 | layout 21 with two text widgets |
-| 37, 39, 40 | a two-part caption (`0x1F14F8`) |
-| 38, 48 | a name and "%dX Combo" (layout 2): the combo's end |
-| 41, 42 | an icon and a time (`hud_draw_time`) |
+| 7 | **the score** "%d" (its points plus the view's `+0x7C`) at layout 17; while the pop runs, × the pop in (1, 0.327342, 1, 0.353905) (`0x4C7F28`); the records board; "GOAL: %d"; versus: "OPPONENT" (red under −5,000, else by sign) and "+%d" |
+| 8 | the level's letters (`hud_draw_pip`, below) |
+| 9, 12, 13, 15–24, 26, 27, 34, 45 | nothing (9's colour and pulse are the update's; 0xC, 0xD, 0x10–0x17 are the rotation dial `trick_hud_tick` keeps, never drawn) |
+| 10 | (flag 0x200000, the view's `+0x68` running) the letters after those message 8 lit, as many as its value, lit, their frames' width × (2 × `+0x68` − 1), no shadow |
+| 11 | the recover bar's fill: kept (with time 0) for after the loop unless RECOVERED! came first |
+| 14 | (one view, 0x4000000) its word at layout 70 (`fefont`) |
+| 25 | (flag 0x100, which no race sets) the money; not read further |
+| 28–32 | keeps "BIG AIR", "LONG RAIL", "LONG PRESS", "LONG PLANT", "LONG GRAB" for after the loop |
+| 33 | "RECOVERED!" (`fefont`, layout 53); the recover bar's time = p, its fill 1 |
+| 35, 36 | (0x4000000, not flag 0x200) the landing's points, `hudfont` without shadow, **flying** from layout 21 (36: 22) to the score's layout 17 (`hud_draw_text_between` at t = p): from p = 0.20715196 plain, in the records' colours taken between; before, × w(p × 4.827374, 0.2) in (1, 0.327342, 1, 0.353905) (36: (1, 1, 0.061, 0.039), `0x4C7F48`) with alpha × (1 − p). Then the stars of its value centred on the text, × the same pop, alpha 1 − p |
+| 37, 39, 40 | (0x4000000) the banked points **falling apart**: from layout 19 (39: 13, 40: 14) to layout 20 (320,480, alpha 0): the text's width w measured at `hudfont`'s scale as the last draw left it; each end placed by its record's alignment for a (w, 0) box; the place taken between by p², the colour and the scale by p; at the source's layer; drawn by `hud_draw_text_scatter`, no shadow |
+| 38 | (0x4000000, not 0x200) the combo's end: the pot from layout 2 to layout 17 (`hud_draw_text_between`, colour given: alpha × (1 − p)) in record 2's colour, or × w(p × 3.3333333, 0.2) in (1, 0.5, 1, 0.5) (`0x4C8168`) while p < 0.3; then while p < 0.6 "%dX Combo" of the count at layout 2 raised by the pot's height, same scale and colour, its alpha × (1 − (p − 0.3) × 3.3333333) past 0.3. No shadow |
+| 41, 42 | (flag 4, no big message) an icon and a time (`hud_draw_time`), popping w(2p, 0.1) to p = 0.5 |
 | 43 | an icon and "+%d" |
-| 44, 50, 51 | an icon |
+| 44, 50, 51 | (flag 0x100000) icons, when the view's `+0x88` is 6, 5, 4: `knkd` at layout 12, `monster trick` at 76, `Off Limits` at 78 (each its record's size and scale) |
 | 46, 47 | a localised string, layout 18 |
-| 49 | "Collect +%s" (layout 1) |
-| others | nothing |
+| 48 | as 38 with flag 0x200 and the money's text (`fe_format_money`) |
+| 49 | (0x100000, `+0x88` 3) "Collect +%s" (layout 1) |
+
+**After the loop:** a milestone's word kept (one view, flag 0x4000000) in `fefont` at layout 0; then, while the recover bar's time t ≥ 0, `hud_draw_recover_bar` with the fill, scaled w(t × 3.3330898, 0.15003453) while t < 0.30002192, alpha 1, fading by (t − 0.29996312) × 4.9981575 after 0.29996312 and 0 past 0.50003684, its hint shown when no RECOVERED! drew and the view has flag 0x1000000.
+
+**The handlers' helpers** (read 2026-10-08): `hud_draw_text` (`0x1F1B78(hud, font, layout, record, text, view flags, scale, offset, colour, box out, align x, align y)`: the record's scale × `scale`; measured with the shadow; placed by the record's alignment or the given ones (0x7F: the record's); moved by `offset`; the colour given or the record's; the box out is (left, top, width, height)). `hud_draw_text_between` (`0x1F1E70(t, hud, font, layout, record a, record b, text, view flags, scale, offset, colour, box out, align x, align y)`): measured at the font's own scale; placed at each record by its scale × `scale`; the place and the scale taken between by t; the colour given with its alpha × (1 − t), or the records' colours taken between; **at record 26's layer** (it reads `layout+0x3CA`). `hud_draw_text_scatter` (`0x1F14F8(p, x, y, hud, text, font)`): character i of n, k = i − n/2 (1 for 0, made positive for the left half, which then moves left): drawn at (x + p × ±((k × (c & 0xF)) << 2 & 0x7F), y − p × ((10k × ((c & 0x7F) >> 1)) & 0x7F)); the pen moves by its glyph's left + width × the font's scale. It leaves the font at the scale the caller set. `hud_draw_stars` (`0x21F380(alpha, hud, layout, count, view flags, centre, scale)`): count `ptstar` at layout 16's size (40 × 40), its scale × `scale`, 2 px apart, the row placed by the record or centred on `centre`, at its layer, in the count's colour (`0x4C7F68` + 0x20 per star: (1, 1, 0.799998, 0), (1, 0.958984, 0.614379, 0), (1, 0.928515, 0.339984, 0), (1, 0.873825, 0.249317, 0.017578), (1, 0.784374, 0.061328, 0.039453)) with alpha × `alpha`. `hud_draw_recover_bar` (`0x21D9E8(fill, alpha, hud, layout, counts, view flags, hint, scale)`): the hint (`hud+0x6AC`, or `+0x7F8` when `0x147618` says so of the view's rider) at layout 55 by `0x1E95E8`; record 54 × `scale` placed by its alignment; `square NML` (texture record 18, or 19 with that answer) 20 px square at its left, centred on its height; 3 px on, the left cap (`Wipeout Bar Cap`, 9 px × the counts' scale), the middle (`Wipeout Bar Mid`) when the counts have one, the right cap mirrored, all white with alpha × 128 × `alpha`; a layer up, with fill > 0, the fill 3 px inside them, (width − 6) × fill, by `hud_draw_box` in (1, 1, 0, 0) (`0x4C8068`). `hud_setup` sets the counts for records 54 and 134 (`hud+0x54C`, `+0x550`): with the room past the button (the width − 23) under 18, no middle and the caps' scale room / 18, else a middle and scale 1. `hud_draw_box` (`0x1F1380(hud, pos, size, scale, colour)`): an untextured quad (page 0xFFFF), its colour × 255 and alpha × 128.
+
+**The view's icon** (`+0x88`, `hud_update`, with flag 0x100000 and the rider not finished): with the clock flag and message 0x29, 0x2A or 0x2B showing, 0x100000 is cleared for the view; otherwise 4 while message 0x33 shows, else 5 while 0x32 does (with the names flag 0x4000), else 6 while 0x2C does. Message 0x31 sets flag 0x80, clears `0x08400031` and makes it 3. Messages 0xB or 0x21 clear the names (0x4000). **The pulses:** message 10 showing, `+0x68` starts at 0.5 and goes round 0–1 by 0.087916344 a tick (−1 when not); message 1 showing, `+0x70` (once running) rises by 0.020833334 a tick to 1, then −1, and restarts at 0 whenever its value (the stars) changes from the one kept at `+0x6C` (−1 when not showing). Messages 0x1A and 0x1B starting (p = 0) start the big messages 8 (GO) and 0x3A, and 0x1B sets flag 0x400000. **The hint flag** 0x1000000 is cleared for a view when `profile_hint_seen` (`0x145E68`: the character's save record, `0x4A66A8` + profile × 0x9B50 + character × 0xF88, its word `+0xACC` tested against `0x18924C` or `0x21A490`, `0x45A3E0`) says so; a new profile has them clear.
 
 **The drawing helpers:** `hud_draw_text` (`0x1F1B78`: a text at a layout record, measured, aligned, in the record's colour and layer), `hud_draw_text_wrapped` (`0x1F2AE8`: wrapped to the record's width, lines stacked by its vertical alignment), `hud_draw_quad` (`0x1F11D8`: a textured quad), `hud_draw_stack_meter` (`0x21D1E8`: a vertical meter built from a piece set, a 23 px bottom, n stacked 23 px pieces, a 31 px top, filled from the bottom with the partial piece's UV cut), `hud_draw_panel` (`0x21E828`: a box in three pieces with 36 px caps when wider than 72, pulsing), `hud_draw_clock`/`hud_draw_time` (`0x1F1708`, `0x1F1888`: two-digit fields "%02d" with fixed cells, the separator between, a narrow `1` shifted to sit centred, an optional sign and ".%02d"), `hud_glyph_text_layout` (`0x1E92F0`: a UTF-16 text whose `@name` words become button glyphs).
 
@@ -351,7 +366,17 @@ The vertical bar at the left of a race: a 100 m window of the course round the v
 
 ### The trick messages (the HUD's queue)
 
-The trick object (`Rider+0x790`) holds the HUD's message slots: `+0x1B0` the slots (0x9C bytes each), `+0x1B4` their count, `+0x1B8` a 64-bit set of the ids showing (rebuilt when `+0x1C0` is set; `trickmsg_active` `0x117400`). A slot: `+0x00` the id (0x34 empty), `+0x04` the duration, `+0x08` the time shown, `+0x0C`, `+0x14` values, `+0x18` the text. Ids below 0x22 have their own slot; others take a free slot from 0x23, or the one least far along (`trickmsg_slot`, `0x117A58`; `trickmsg_fill` `0x1170A8`). Posted with an id by `trick_combo_end` (0x26, and 0x18 for 0.67 s: the pop), `trick_milestone` (0x1E–0x20 and others), `trick_recover_bonus` (0x21), `trick_crash` (0x2D), `trick_sequence_end` and `trick_piece_end` (0x32, 0x23, 0x24), the reset (0x33), and `0x117FE0` (1, 0xC–0xF), `0x119400`–`0x11A7A8` (0x1A, 0x1B, 0x25, 0x27–0x31).
+The trick object (`Rider+0x790`) holds the HUD's message slots (read 2026-10-08; ported in `ssx3_hud::feed`): `+0x1B0` the slots (0x9C bytes each; only a human rider's trick object has them, `trick_attach`), `+0x1B4` their count (0x2C), `+0x1B8` a 64-bit set of the ids showing, `+0x1C0` its rebuild flag. A slot: `+0x00` the id (0x34 empty), `+0x04` the duration (−1 held), `+0x08` the time shown (a held slot keeps −p, so time / duration is its progress), `+0x0C` a value, `+0x10` the combo's clock (message 3), `+0x14` the points, `+0x18` the text.
+
+- **Which slot** (`trickmsg_slot`, `0x117A58`): an id below 0x22 its own (slot 0x22 is never used); another the first empty slot from 0x23, else the one with the least progress below 1 (the newest), else none (−1; the caller would write before the block, which can't happen while every shared message is timed).
+- **Posting** (`trick_message`, `0x117B88(trick, id, points, value, duration)`; nothing without slots): `trickmsg_fill` (`0x1170A8`) sets the id, the duration, the points, the value, time 0 and the text "%d" of the points (`+0x10` stays). `trick_message_text` (`0x117AE8`, through `trickmsg_fill_text` `0x117048(slot, id, text, value, duration)`): the same with a word for the text and points 0 (the modifiers, the name, "Wrong Way!"). `trickmsg_hold` (`0x1171A8(slot, id, points, value, p)`): an own slot held, duration −1, time −p, text "%d".
+- **Clearing** (`trickmsg_clear`, `0x1179E0`): an id below 0x22 its own slot; another every shared slot holding it.
+- **The clock** (`trickmsg_tick`, `0x116FB8`, every slot at the end of `trick_tick`, after `trick_hud_tick`): a timed slot gains 1/60 (`gp−0x7B18`) and empties once its duration ≤ its time. Then `trick_tick` zeroes the set and sets `+0x1C0`.
+- **Showing** (`trickmsg_active`, `0x117400`, asked only by `hud_update`): with `+0x1C0` set, the ids of the slots are ORed into the set and the flag cleared; then the id's bit. The set is built at the first ask after the tick, from the slots as they are then.
+
+Every post a race makes comes before the slots' clock in the same tick (the riders' state step, the post-step's landing and contacts, then `rider_step_touch_and_tick`'s scripts and `trick_tick`: [main.md](main.md), *The riders' tick*), so a message's first frame shows it a tick along. Posted with an id by `trick_combo_end` (0x26 for 1.5 s and 0x18 for 0.7 s: the pop; then `trick_combo_reset` clears 3), `trick_combo_add` (3 held at 0, its points kept: `0x117638`), `trick_milestone` (0x1C–0x20), `trick_recover_bonus` (0x21), `trick_crash` (0x2D for 1.5 s when the crash was a knock by a rider: `rider_knock` passes it; drawn as nothing), `trick_sequence_end` and `trick_piece_end` (0x32, 0x23, 0x24, 0x18), `trick_sequence_bank` (0x25, 0x27, 0x28), `trick_wrong_way` (`0x11A088`: 0x33 "Wrong Way!" for 1.5 s, from `rider_reset_to_path` with kind 1 or 4), `trick_knockdown` (`0x119400`: 0x2C for 1.5 s on the puncher's object, from `rivalry_punch_crash`, `0x10E468`, which also gives the puncher meter 1 of kind 2), `trick_multiplier` (`0x119448`: 4 held at 0 with the multiplier as its points, when it rises; from the scripts' rider effect 3), `trick_hud_tick` (`0x117FE0`, below), and outside races `0x1194C0`–`0x11A110` (0x1A, 0x1B, 0x29–0x2B, 0x2E–0x31).
+
+**`trick_hud_tick`'s messages** (each tick, in this order; [tricks.md](tricks.md) for its modifier scoring): 1 held with the points so far (`trick_points_so_far`, `0x117948`: scale × accumulator × 10,000 + 5, down to tens) and their rating, when above 0; 0xB held at min(the crash state's recover meter, 1) while down (state 8) unless getting up (phase 3), else cleared; 0x10–0x17 cleared; crouching (2) or in the air (5): the dial 0xD (the D-pad's or prewind's direction / 2π plus 0.03 sin(tick × π/30), eased round by 1/30) and 0xC, and in the air with a rotation turned the dial's eight records 0x10–0x17 (none drawn), then with the D-pad held the modifier (0xE with its word and kind, 0xF with its worth, the bonus `trick+0x1C` + worth × 0.000833333354; a kind other than 0xE's last value holds 2 at 0 with the milestones + the bonus and the bonus), worth 0 clearing 0xF and 0xE; with the D-pad let go 0xE and 0xF stay; in the air without a rotation, or in any other state, 0xC–0xF cleared (crouching they stay); 5, 6, 8 (above); 10 (the letters: with `trick+0x5C`, an Uber under way, or `+0x54`, the Ubers ended, and room under level 10, held with value min(`+0x54` + (`+0x5C` ? 1 : 0), 10 − level) and its gauge eased to value / 9 by 1/60, the trick loop sound started as it appears and stopped as it goes); 9, 7 (above); 3 while showing (its points counted toward the pot by 70 a tick, its progress settling: above 1.0166667 down 1/60, below 0.98333335 up 1/60, else 1; `+0x10` = (int)(the combo timer × 3.2666669), 4 with none); 2 (held at 0 once the milestones + bonus are above 0; then its points and value follow them, its progress settling the same way, or back to 0 when points − value no longer equals the milestones: a new milestone pops it); 0x19 the money; 4 while showing, settling the same way.
 
 ## The overlays (`cOVStateOverlay`)
 
@@ -480,7 +505,7 @@ By the closing overlay's id and the choice its menu left (gp−0x9F0): the pre-r
 | `0x1E9A78` | `hud_new` | read | The HUD's constructor. |
 | `0x1E9B18` | `hud_setup` | read | Textures, fonts, the meters' pieces and counts, the hint texts. |
 | `0x1EA978` | `hud_update` | read | Above. |
-| `0x1EC440` | `hud_draw` | partly read | Above: each element's condition, layout and text; the race's elements in full (*The race's elements in detail*); messages 1–4, 10, 14, 25–51, the online texts, the mail icon and the widgets marked skim not followed. |
+| `0x1EC440` | `hud_draw` | partly read | Above: each element's condition, layout and text; the race's elements in full (*The race's elements in detail*); the trick messages' handlers (*Trick messages drawn*) but 25, 41–43, 46, 47 and 49 (not in a race), and the hint glyph text (`0x1E95E8`); the online texts, the mail icon and the widgets marked skim not followed. |
 | `0x1EC238` | `hud_message` | read | The HUD's messages. |
 | `0x1E9240`, `0x1E9268`, `0x1E92D8`, `0x1E91F0`, `0x1E9218` | `hudlayout_pos`, `hudlayout_size`, `hudlayout_scale`, `hudlayout_colour`, `hudlayout_colour_argb` | read | A layout record's fields (the last turns ARGB into RGBA). |
 | `0x1E9528`, `0x1E92F0` | `hud_glyph_text_set`, `hud_glyph_text_layout` | read | A text with button glyphs. |
@@ -490,9 +515,12 @@ By the closing overlay's id and the choice its menu left (gp−0x9F0): the pre-r
 | `0x1F1708`, `0x1F1888` | `hud_draw_clock`, `hud_draw_time` | read | Above. |
 | `0x21F6A8` | `hud_draw_finished` | read | Above. |
 | `0x21D1E8`, `0x21E828`, `0x21EA48` | `hud_draw_stack_meter`, `hud_draw_panel`, `hud_draw_panel_piece` | read | Above. |
-| `0x1F1380`, `0x1F14F8`, `0x1F1E70`, `0x1F2330`, `0x1F2628`, `0x1F2DF8` | — | skim | Text-and-panel widgets (message texts use `0x1F2DF8`, panels `0x1F1380`). |
+| `0x1F1380`, `0x1F14F8`, `0x1F1E70` | `hud_draw_box`, `hud_draw_text_scatter`, `hud_draw_text_between` | read | *Trick messages drawn*, the handlers' helpers. |
+| `0x1F2330`, `0x1F2628`, `0x1F2DF8` | — | skim | Text-and-panel widgets (message texts use `0x1F2DF8`). |
 | `0x21E1F8`, `0x21ED90`, `0x220108` | `hud_draw_position`, `hud_draw_pip`, `hud_draw_speed` | read | Above (*The race's elements in detail*). |
-| `0x21D9E8`, `0x21F380`, `0x21F9F8`, `0x21FD80`, `0x2204E8`, `0x220B18` | — | skim | HUD widgets: `0x21D9E8` the recover bar, `0x2204E8` the song box, `0x21F9F8` "%d/%d", `0x220B18` the replay blink; the rest not followed. |
+| `0x21D9E8`, `0x21F380` | `hud_draw_recover_bar`, `hud_draw_stars` | read | *Trick messages drawn*, the handlers' helpers (the bar's hint, `0x1E95E8`, and `0x147618` not followed). |
+| `0x145E68`, `0x152458` | `profile_hint_seen`, `profile_hint_flag` | read | Whether the profile's character has seen hint 1 or 2 (the save record's `+0xACC` against `0x45A3E0`'s masks): clears the hint flag 0x1000000 (*The view's icon*). |
+| `0x21F9F8`, `0x21FD80`, `0x2204E8`, `0x220B18` | — | skim | HUD widgets: `0x2204E8` the song box, `0x21F9F8` "%d/%d", `0x220B18` the replay blink; the rest not followed. |
 | `0x391138`, `0x3912D8`, `0x391598`, `0x391800`, `0x391B00`, `0x391F80`, `0x392458` | `font_new`, `font_load_glyphs`, `font_upload_atlas`, `font_draw`, `font_measure`, `font_wrap`, `font_draw_centred` | read | *Fonts* (render area). |
 | `0x378348` | `gfx_draw_glyphs` | read | *Fonts*: the glyph sprites (the 2D path read; the 3D one projects the same). |
 | `0x1171A8`, `0x118FF8` | `trickmsg_hold`, `trick_name_message` | read | *The race's elements in detail*. |
@@ -522,7 +550,8 @@ By the closing overlay's id and the choice its menu left (gp−0x9F0): the pre-r
 | `0x1E14A0`, `0x1E3028` | `msgcenter_tick`, `msgcenter_add` | read | Above. |
 | `0x1F31D0` | `ov_pulse_tick` | read | A phase that runs 0–2 by a step (gp−0x555C), when on. |
 | `0x231830` | `gamemodule_pause_wanted` | read | Above (gameflow area). |
-| `0x117400`, `0x117A58`, `0x1170A8` | `trickmsg_active`, `trickmsg_slot`, `trickmsg_fill` | read | The trick message slots (riding area). |
+| `0x117400`, `0x117A58`, `0x1170A8` | `trickmsg_active`, `trickmsg_slot`, `trickmsg_fill` | read | *The trick messages (the HUD's queue)*. |
+| `0x1179E0`, `0x116FB8`, `0x117008`, `0x117048`, `0x117AE8` | `trickmsg_clear`, `trickmsg_tick`, `trickmsg_set_text`, `trickmsg_fill_text`, `trick_message_text` | read | The same. |
 | `0x394108`–`0x396C68` (110) | — | skim | Not UI: the graphics manager's methods (27 of its vtable's entries are here) and light instances; [render.md](render.md). |
 | `0x3985B0`–`0x3994C0` (7) | — | skim | The icon's draw, the list box's constructor. |
 | `0x3998D0`–`0x39A2F8` (11) | — | skim | List box strings (`UILISTBOXSTR`, `UILBAscii`, `UILBStrID`). |

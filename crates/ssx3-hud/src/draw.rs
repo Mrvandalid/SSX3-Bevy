@@ -3,7 +3,7 @@
 //! submits them; each carries the render layer the game had set (bits 5–9
 //! of the render state), which sorts them on screen.
 
-use crate::feed;
+use crate::feed::{Slot, id};
 use crate::font::Metrics;
 use crate::place::{self, place, rgba};
 use crate::{Assets, Hud, Player, Race, BIG_GO, BIG_NONE, flags};
@@ -124,6 +124,57 @@ const PIP_PANEL: f32 = 2.4;
 const PIP_SHARE: f32 = 0.11111111;
 const PIP_POP: f32 = 1.8001313;
 
+/// The trick messages' pops (`hud_draw`'s handlers): 1 + sin(4πx) × a ×
+/// (1 − x²), the sine from the game's table (`0x5049B8`, 512 steps a turn)
+/// at (int)(x × 12.566371 × 81.48733); a = 0.2 for most, 0.15 for the
+/// multiplier.
+const SPIN: [f32; 2] = [12.566371, 81.48733];
+const WOBBLE: f32 = 0.2;
+const WOBBLE_MULTIPLIER: f32 = 0.15;
+/// The colours the messages pop in (set by the module's static constructor
+/// `0x212830`), ARGB: the score and a landing (`0x4C7F28`), a repeat's
+/// landing (`0x4C7F48`), the combo, the bonus and the combo's end
+/// (`0x4C8128`, `0x4C8148`, `0x4C8168`), the multiplier (`0x4C8008`).
+const POP_GREEN: [f32; 4] = [1.0, 0.327342, 1.0, 0.353905];
+const POP_RED: [f32; 4] = [1.0, 1.0, 0.061, 0.039];
+const POP_PALE: [f32; 4] = [1.0, 0.5, 1.0, 0.5];
+const POP_MULTIPLIER: [f32; 4] = [1.0, 0.0, 1.0, 0.0];
+/// The stars by their count (`0x21F380`'s table, `0x4C7F68` + 0x20 each).
+const STARS: [[f32; 4]; 5] = [
+    [1.0, 1.0, 0.799998, 0.0],
+    [1.0, 0.958984, 0.614379, 0.0],
+    [1.0, 0.928515, 0.339984, 0.0],
+    [1.0, 0.873825, 0.249317, 0.017578],
+    [1.0, 0.784374, 0.061328, 0.039453],
+];
+/// A landing's pop lasts to 0.20715196 of its time (its x = p × 4.827374,
+/// `0x49D3DC`, `0x49D3E0`); the combo's end's to 0.3 (x = p × 3.3333333),
+/// its "%dX Combo" fading from 0.3 to 0.6.
+const LANDED_POP: [f32; 2] = [0.20715196, 4.827374];
+const COMBO_END_POP: [f32; 3] = [0.3, 3.3333333, 0.6];
+/// The combo's "%dX" scale (`0x4A1C24`, `0x4A1C28`), its clock's place
+/// (`0x4A1C3C`, `0x4A1C50`) and size (`0x49D434`).
+const COMBO_COUNT_SCALE: [f32; 2] = [2.0, 2.4];
+const COMBO_CLOCK_GAP: [f32; 2] = [-4.0, -16.0];
+const COMBO_CLOCK_SIZE: f32 = 2.4;
+/// The combo timer's quarters' textures (message 3's `+0x10`): 0 to 3.
+const QUARTERS: [&str; 4] = ["cc_100", "cc_75", "cc_50", "cc_25"];
+/// The milestones' words (0x1C–0x20: `0x4A1C60`, `0x46E7C0`…).
+const MILESTONES: [&str; 5] = ["BIG AIR", "LONG RAIL", "LONG PRESS", "LONG PLANT", "LONG GRAB"];
+/// The recover bar (`0x49D470`…): its pop to 0.30002192 of RECOVERED!'s
+/// time (x = p × 3.3330898, a = 0.15003453), its fade from 0.29996312 by
+/// × 4.9981575, gone past 0.50003684; its pieces (`0x21D9E8`): the
+/// button 20 px and a 3 px gap, the caps 9 px, the fill 3 px in.
+const BAR_POP: [f32; 3] = [0.30002192, 3.3330898, 0.15003453];
+const BAR_FADE: [f32; 3] = [0.29996312, 4.9981575, 0.50003684];
+const BAR_BUTTON: f32 = 20.0;
+const BAR_GAP: f32 = 3.0;
+const BAR_CAP: f32 = 9.0;
+const BAR_MID: f32 = 18.0;
+/// The fill's colour (`0x4C8068`, R, G, B, A): untextured, its colour at
+/// full (× 255).
+const BAR_FILL: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+
 /// The speedometer's (`0x220108`, `0x49D750`…): cm/s to km/h, to mph, the
 /// number's scale for up to two digits and for more, its lift.
 const KMH: f32 = 0.036;
@@ -190,6 +241,32 @@ struct Painter<'a> {
     /// The clock's metrics (`hud+0x16C`…, `hud_setup`): the separator's,
     /// a digit pair's and the sign's widths, a narrow 1's shift.
     clock: [f32; 4],
+    /// `hudfont`'s scale as the last draw left it (`+0x38`): the texts put
+    /// it back to 1, a banked caption leaves its own, which the next
+    /// caption's measure takes.
+    hud_scale: [f32; 2],
+}
+
+/// What the trick messages' handlers leave for each other and for after the
+/// slots (`hud_draw`'s registers and stack): the points' pop (its scale,
+/// and whether it runs), the letters lit so far, a milestone's word, the
+/// recover bar's time (RECOVERED!'s progress, 0 while down, −1 none) and
+/// fill. (Whether RECOVERED! showed, `+0x34C`, only hides the bar's hint,
+/// which isn't drawn.)
+struct Messages {
+    pop: f32,
+    popping: bool,
+    lit: usize,
+    milestone: Option<&'static str>,
+    recover: f32,
+    fill: f32,
+}
+
+/// 1 + sin(4πx) × `amp` × (1 − x²), the sine from the game's table
+/// (`sine_table_fill`, `0x392940`: sin(k × 2π/512)).
+fn wobble(x: f32, amp: f32) -> f32 {
+    let k = (x * SPIN[0] * SPIN[1]) as i32 & 0x1FF;
+    (k as f32 * 0.012271846).sin() * amp * (1.0 - x * x) + 1.0
 }
 
 fn rec(a: &Assets, i: usize) -> &Record {
@@ -201,7 +278,7 @@ impl<'a> Painter<'a> {
         // `hud_setup`: measured at scale 1 with the font as loaded (no shadow).
         let m = |s: &[u8]| a.hudfont.measure(s, [1.0, 1.0], [0.0, 0.0], false)[2];
         let pair = m(b"00");
-        Painter { a, out: Vec::new(), layer: 0, shadow: [SHADOW; 2], shadow_colour: [BLACK; 2], clock: [m(b":"), pair, m(b"-"), (pair - m(b"11")) * 0.25] }
+        Painter { a, out: Vec::new(), layer: 0, shadow: [SHADOW; 2], shadow_colour: [BLACK; 2], clock: [m(b":"), pair, m(b"-"), (pair - m(b"11")) * 0.25], hud_scale: [1.0, 1.0] }
     }
 
     fn font(&self, f: FontId) -> &'a Metrics {
@@ -266,16 +343,153 @@ impl<'a> Painter<'a> {
     /// and aligned, in the record's colour (or `colour`) and layer, its
     /// shadow in black at the text's alpha.
     fn text(&mut self, f: FontId, r: usize, text: &[u8], colour: Option<[f32; 4]>) {
+        self.text_ex(f, r, text, [1.0, 1.0], [0.0, 0.0], colour, None);
+    }
+
+    /// `hud_draw_text` with all it takes: the record's scale × `scale`, the
+    /// place moved by `offset`, the alignment `align` in place of the
+    /// record's; the box drawn (left, top, width, height).
+    #[allow(clippy::too_many_arguments)]
+    fn text_ex(&mut self, f: FontId, r: usize, text: &[u8], scale: [f32; 2], offset: [f32; 2], colour: Option<[f32; 4]>, align: Option<[i8; 2]>) -> [f32; 4] {
         let rc = *rec(self.a, r);
-        let scale = rc.scale;
+        let scale = [rc.scale[0] * scale[0], rc.scale[1] * scale[1]];
         let box_ = self.measure(f, text, scale);
-        let p = place(place::pos(&rc), [box_[2], box_[3]], [1.0, 1.0], rc.align, 0);
+        let mut p = place(place::pos(&rc), [box_[2], box_[3]], [1.0, 1.0], align.unwrap_or(rc.align), 0);
+        p = [p[0] + offset[0], p[1] + offset[1]];
         let argb = colour.unwrap_or(rc.argb);
         self.set_layer(i32::from(rc.layer));
         let k = f as usize;
         self.shadow_colour[k] = [argb[0], 0.0, 0.0, 0.0];
         self.string(f, p[0], p[1], text, scale, argb);
         self.shadow_colour[k] = BLACK;
+        if f == FontId::Hud {
+            self.hud_scale = [1.0, 1.0];
+        }
+        [p[0], p[1], box_[2], box_[3]]
+    }
+
+    /// `0x1F1E70`: a string `t` of the way from record `ra` to record `rb`:
+    /// measured at the font's own scale, placed at each record by its
+    /// scale × `scale` and its alignment, the place and the scale taken
+    /// between; in `colour` with its alpha × (1 − t), or the records'
+    /// colours taken between; at record 26's layer. The box drawn.
+    #[allow(clippy::too_many_arguments)]
+    fn text_between(&mut self, t: f32, f: FontId, ra: usize, rb: usize, text: &[u8], scale: [f32; 2], colour: Option<[f32; 4]>) -> [f32; 4] {
+        let (a, b) = (*rec(self.a, ra), *rec(self.a, rb));
+        let m = self.measure(f, text, [1.0, 1.0]);
+        let sa = [a.scale[0] * scale[0], a.scale[1] * scale[1]];
+        let sb = [b.scale[0] * scale[0], b.scale[1] * scale[1]];
+        let pa = place(place::pos(&a), [m[2] * sa[0], m[3] * sa[1]], [1.0, 1.0], a.align, 0);
+        let pb = place(place::pos(&b), [m[2] * sb[0], m[3] * sb[1]], [1.0, 1.0], b.align, 0);
+        let between = |x: f32, y: f32| (y - x) * t + x;
+        let p = [between(pa[0], pb[0]), between(pa[1], pb[1])];
+        let s = [between(sa[0], sb[0]), between(sa[1], sb[1])];
+        let argb = match colour {
+            Some(c) => [c[0] * (1.0 - t), c[1], c[2], c[3]],
+            None => std::array::from_fn(|i| between(a.argb[i], b.argb[i])),
+        };
+        self.set_layer(i32::from(rec(self.a, 26).layer));
+        self.string(f, p[0], p[1], text, s, argb);
+        if f == FontId::Hud {
+            self.hud_scale = [1.0, 1.0];
+        }
+        [p[0], p[1], m[2] * s[0], m[3] * s[1]]
+    }
+
+    /// `0x1F14F8`: a string coming apart as `p` rises: each character drawn
+    /// moved by p × an offset of its own (by its distance from the middle
+    /// and its code), the pen moving by its glyph's right edge.
+    fn scatter(&mut self, p: f32, f: FontId, pos: [f32; 2], text: &[u8], scale: [f32; 2], argb: [f32; 4]) {
+        let n = text.len() as i32;
+        let mut x = pos[0];
+        for (i, &c) in text.iter().enumerate() {
+            let mut k = i as i32 - (n >> 1);
+            let back = k < 0;
+            if k == 0 {
+                k = 1;
+            } else if back {
+                k = -k;
+            }
+            let dx = ((k * i32::from(c & 0xF)) << 2) & 0x7F;
+            let dx = if back { -dx } else { dx };
+            let dy = -((2 * k * i32::from((c & 0x7F) >> 1) * 5) & 0x7F);
+            self.string(f, x + p * dx as f32, pos[1] + p * dy as f32, &[c], scale, argb);
+            if let Some(g) = self.font(f).lookup(c) {
+                x += (i32::from(g.left) + i32::from(g.width)) as f32 * scale[0];
+            }
+        }
+    }
+
+    /// `0x21F380`: `count` stars (`ptstar`, record 16) in a row, two pixels
+    /// apart, at the record or centred on `centre`, each `scale` × the
+    /// record's, in the count's colour with its alpha × `alpha`.
+    fn stars(&mut self, alpha: f32, count: i32, centre: Option<[f32; 2]>, scale: [f32; 2]) {
+        if count <= 0 {
+            return;
+        }
+        let rc = *rec(self.a, 16);
+        let size = place::size(&rc, Some([1.0, 1.0]));
+        let s = [rc.scale[0] * scale[0], rc.scale[1] * scale[1]];
+        let row = size[0] * count as f32 + (count - 1) as f32 * 2.0;
+        let mut p = match centre {
+            None => place(place::pos(&rc), [row, size[1]], s, rc.align, 0),
+            Some(c) => [c[0] - row * s[0] * 0.5, c[1] - size[1] * s[1] * 0.5],
+        };
+        self.set_layer(i32::from(rc.layer));
+        let mut colour = STARS[(count as usize - 1).min(4)];
+        colour[0] *= alpha;
+        for _ in 0..count {
+            self.quad("ptstar", p, size, s, colour);
+            p[0] += (size[0] + 2.0) * s[0];
+        }
+    }
+
+    /// A trick message's icon (`hud_draw_quad` at its record, its given size).
+    fn icon(&mut self, name: &str, r: usize) {
+        let rc = *rec(self.a, r);
+        let size = place::size(&rc, Some([1.0, 1.0]));
+        let p = place(place::pos(&rc), size, rc.scale, rc.align, 0);
+        self.set_layer(i32::from(rc.layer));
+        self.quad(name, p, size, rc.scale, rc.argb);
+    }
+
+    /// The crash's recover bar (`0x21D9E8`, record 54): the recover button
+    /// at its left, then the bar of two caps and a middle, filled red to
+    /// `fill` a layer up; `scale` × the record's, everything × `alpha`. (Its
+    /// hint, "RECOVER = @square" at record 55, isn't drawn.)
+    fn recover_bar(&mut self, fill: f32, alpha: f32, scale: [f32; 2]) {
+        let rc = *rec(self.a, 54);
+        let s = [rc.scale[0] * scale[0], rc.scale[1] * scale[1]];
+        let size = place::size(&rc, None);
+        let (mut w, h) = (size[0] * s[0], size[1] * s[1]);
+        let [mut x, y] = place(place::pos(&rc), [w, h], [1.0, 1.0], rc.align, 0);
+        self.set_layer(i32::from(rc.layer));
+        let colour = [1.0, 1.0, 1.0, alpha];
+        let button = [BAR_BUTTON * s[0], BAR_BUTTON * s[1]];
+        self.sprite("square NML", [x, y + (h - button[1]) * 0.5], button, |uv| uv, colour);
+        x += (BAR_BUTTON + BAR_GAP) * s[0];
+        w -= (BAR_BUTTON + BAR_GAP) * s[0];
+        let (bar_x, bar_w) = (x, w);
+        // `hud_setup`'s piece scale and count for the record (`0x476C88`):
+        // the room after the button and the caps.
+        let room = size[0] - (BAR_BUTTON + BAR_GAP);
+        let (piece, middle) = if room - BAR_MID < 0.0 { (room * 0.055555556, false) } else { (1.0, true) };
+        let cap = s[0] * piece * BAR_CAP;
+        self.sprite("Wipeout Bar Cap", [x, y], [cap, h], |uv| uv, colour);
+        x += cap;
+        if middle {
+            let mid = w - (cap + cap);
+            self.sprite("Wipeout Bar Mid", [x, y], [mid, h], |uv| uv, colour);
+            x += mid;
+        }
+        self.sprite("Wipeout Bar Cap", [x, y], [cap, h], |uv| [uv[2], uv[1], uv[0], uv[3]], colour);
+        if fill > 0.0 {
+            let (mx, my) = (BAR_GAP * s[0], BAR_GAP * s[1]);
+            self.set_layer(i32::from(rc.layer) + 1);
+            let mut c = BAR_FILL;
+            c[3] *= alpha;
+            self.solid([bar_x + mx, y + my], [(bar_w - (mx + mx)) * fill, h - (my + my)], c);
+        }
     }
 
     /// `hud_draw_text_wrapped` (`0x1F2AE8`): a string wrapped to the
@@ -511,65 +725,34 @@ impl Hud {
         if vf & flags::FINISH != 0 && (v.finish == 1 || v.finish == 2) {
             self.draw_finished(&mut d, you);
         }
-        // The pop of message 24 (a points award) isn't fed: scale 1.
-        let pop = 1.0;
-        // The trick messages, in their records' order.
-        if let Some(r) = self.feed.get(feed::id::NAME)
-            && vf & flags::NAMES != 0
+        // The pop of message 0x18 (points awarded): the meters' width, the
+        // score's size and colour.
+        let popping = self.feed.get(id::POP).map(Slot::progress);
+        let mut m = Messages { pop: popping.map_or(1.0, |p| wobble(p, WOBBLE)), popping: popping.is_some(), lit: 0, milestone: None, recover: -1.0, fill: 0.0 };
+        // Each slot in turn, by its id (the jump table `0x46E8B0`).
+        for s in self.feed.slots.iter().flatten() {
+            self.draw_message(&mut d, s, &mut m, vf, counts);
+        }
+        // A milestone's word (one view), and the recover bar while down or
+        // just recovered.
+        if let Some(word) = m.milestone
+            && vf & flags::PANELS != 0
         {
-            d.wrapped(29, r.text.as_bytes());
+            d.text(FontId::Fe, 0, word.as_bytes(), None);
+        }
+        if m.recover >= 0.0 {
+            let s = if m.recover < BAR_POP[0] { wobble(m.recover * BAR_POP[1], BAR_POP[2]) } else { 1.0 };
+            let alpha = if BAR_FADE[2] < m.recover {
+                0.0
+            } else if BAR_FADE[0] < m.recover {
+                1.0 - (m.recover - BAR_FADE[0]) * BAR_FADE[1]
+            } else {
+                1.0
+            };
+            d.recover_bar(m.fill, alpha, [s, s]);
         }
         if vf & flags::METER != 0 {
-            if let Some(r) = self.feed.get(feed::id::STEM) {
-                let c = if v.level_pulse >= 0.0 { WHITE } else { rec(a, 7).argb };
-                d.stack_meter(r.progress(), [pop, 1.0], 7, 4, counts, c);
-            }
-            if let Some(r) = self.feed.get(feed::id::COIL) {
-                let p = r.progress();
-                d.stack_meter(p, [pop, 1.0], 6, 2, counts, if v.level_pulse >= 0.0 { WHITE } else { coil_colour(p) });
-            }
-        }
-        if let Some(r) = self.feed.get(feed::id::SCORE)
-            && vf & (flags::SCORE | flags::SCORE_CHALLENGE) != 0
-        {
-            d.text(FontId::Hud, 17, r.points.to_string().as_bytes(), None);
-        }
-        let mut lit = 0;
-        if let Some(r) = self.feed.get(feed::id::LEVEL)
-            && vf & flags::METER != 0
-            && r.value != 0
-        {
-            // The letters lit up to the level, each as the gauge reaches it,
-            // the newest popping in a layer up.
-            d.shadow[FontId::Hud as usize] = [0.0, 0.0];
-            let p = r.progress();
-            let mut from = 0.0f32;
-            let mut to = PIP_SHARE;
-            if p >= from {
-                loop {
-                    let mut scale = [1.0f32, 1.0];
-                    let mut up = 0;
-                    if p < to && from <= p {
-                        let s = (to - p) * PIP_POP + 1.0;
-                        scale = [s, s];
-                        up = 2;
-                    }
-                    d.pip(lit, true, up, scale, scale, v.level_pulse, v.level_colour);
-                    lit += 1;
-                    if lit as i32 >= r.value {
-                        break;
-                    }
-                    from = to;
-                    to = from + PIP_SHARE;
-                    if p < from {
-                        break;
-                    }
-                }
-            }
-            d.shadow[FontId::Hud as usize] = SHADOW;
-        }
-        if vf & flags::METER != 0 {
-            self.draw_meter_frame(&mut d, counts, pop, lit);
+            self.draw_meter_frame(&mut d, counts, m.pop, m.lit);
         }
         if vf & flags::POSITION != 0 && v.last_place >= 0 {
             self.draw_position(&mut d, race, you);
@@ -628,6 +811,215 @@ impl Hud {
             d.time(26, self.clock, (self.flags >> 3) & 1, colour);
         }
         d.out
+    }
+
+    /// A trick message's handler in `hud_draw` (the jump table `0x46E8B0`
+    /// by the slot's id; p its progress; `docs/code/ui.md`, *Trick messages
+    /// drawn*).
+    fn draw_message(&self, d: &mut Painter, s: &Slot, m: &mut Messages, vf: u32, counts: (f32, i32)) {
+        let v = &self.view;
+        let a = d.a;
+        let p = s.progress();
+        let text = s.text.as_bytes();
+        let panels = vf & flags::PANELS != 0;
+        let hud = FontId::Hud;
+        match s.id {
+            id::NAME if vf & flags::NAMES != 0 => d.wrapped(29, text),
+            // The jump's points so far and their stars, pulsing when the
+            // count changes.
+            id::POINTS if panels => {
+                let k = if v.stars_pulse >= 0.0 { wobble(v.stars_pulse, WOBBLE) } else { 1.0 };
+                d.text(hud, 18, text, None);
+                d.stars(1.0, s.value, None, [k, k]);
+            }
+            // "+%s" and the style bonus icon, popping green.
+            id::BONUS if panels => {
+                let (k, colour) = if p < 1.0 { (wobble(p, WOBBLE), Some(POP_PALE)) } else { (1.0, None) };
+                d.text_ex(hud, 14, format!("+{}", s.text).as_bytes(), [k, k], [0.0, 0.0], colour, None);
+                let rc = *rec(a, 15);
+                let size = place::size(&rc, Some([1.0, 1.0]));
+                let size = [size[0] * rc.scale[0] * k, size[1] * rc.scale[1] * k];
+                let at = place(place::pos(&rc), size, [1.0, 1.0], rc.align, 0);
+                d.set_layer(i32::from(rc.layer));
+                d.quad("stylebonus", at, size, [1.0, 1.0], colour.unwrap_or(rc.argb));
+            }
+            id::COMBO if panels => self.draw_combo(d, s, p),
+            // "X%s", popping green.
+            id::MULTIPLIER if panels => {
+                let text = format!("X{}", s.text);
+                if p < 1.0 {
+                    let k = wobble(p, WOBBLE_MULTIPLIER);
+                    d.text_ex(hud, 28, text.as_bytes(), [k, k], [0.0, 0.0], Some(POP_MULTIPLIER), None);
+                } else {
+                    d.text(hud, 28, text.as_bytes(), None);
+                }
+            }
+            id::STEM if vf & flags::METER != 0 => {
+                let c = if v.level_pulse >= 0.0 { WHITE } else { rec(a, 7).argb };
+                d.stack_meter(p, [m.pop, 1.0], 7, 4, counts, c);
+            }
+            id::COIL if vf & flags::METER != 0 => {
+                d.stack_meter(p, [m.pop, 1.0], 6, 2, counts, if v.level_pulse >= 0.0 { WHITE } else { coil_colour(p) });
+            }
+            // The score, larger and green while points pop.
+            id::SCORE if vf & (flags::SCORE | flags::SCORE_CHALLENGE) != 0 => {
+                let text = s.points.to_string();
+                if m.popping {
+                    d.text_ex(hud, 17, text.as_bytes(), [m.pop, m.pop], [0.0, 0.0], Some(POP_GREEN), None);
+                } else {
+                    d.text(hud, 17, text.as_bytes(), None);
+                }
+            }
+            // The letters lit up to the level, each as the gauge reaches it,
+            // the newest popping in a layer up.
+            id::LEVEL if vf & flags::METER != 0 && s.value != 0 => {
+                d.shadow[hud as usize] = [0.0, 0.0];
+                let mut from = 0.0f32;
+                let mut to = PIP_SHARE;
+                if p >= from {
+                    loop {
+                        let mut scale = [1.0f32, 1.0];
+                        let mut up = 0;
+                        if p < to && from <= p {
+                            let k = (to - p) * PIP_POP + 1.0;
+                            scale = [k, k];
+                            up = 2;
+                        }
+                        d.pip(m.lit, true, up, scale, scale, v.level_pulse, v.level_colour);
+                        m.lit += 1;
+                        if m.lit as i32 >= s.value {
+                            break;
+                        }
+                        from = to;
+                        to = from + PIP_SHARE;
+                        if p < from {
+                            break;
+                        }
+                    }
+                }
+                d.shadow[hud as usize] = SHADOW;
+            }
+            // The letters the Ubers would add, lit after the level's, their
+            // frames turning with the pulse.
+            id::LETTERS if vf & flags::METER != 0 && v.letters_pulse >= 0.0 => {
+                d.shadow[hud as usize] = [0.0, 0.0];
+                let frame = [(v.letters_pulse - 0.5) * 2.0, 1.0];
+                let to = (m.lit + s.value.max(0) as usize).min(LETTERS.len());
+                for i in m.lit..to {
+                    d.pip(i, true, 0, [1.0, 1.0], frame, v.level_pulse, v.level_colour);
+                }
+                m.lit = to;
+                d.shadow[hud as usize] = SHADOW;
+            }
+            // Down: the recover bar's fill (drawn after the slots).
+            id::RECOVER => {
+                if m.recover < 0.0 {
+                    (m.fill, m.recover) = (p, 0.0);
+                }
+            }
+            id::MODIFIER if panels => d.text(FontId::Fe, 70, text, None),
+            id::BIG_AIR..=id::LONG_GRAB => m.milestone = Some(MILESTONES[usize::from(s.id - id::BIG_AIR)]),
+            id::RECOVERED => {
+                d.text(FontId::Fe, 53, b"RECOVERED!", None);
+                (m.recover, m.fill) = (p, 1.0);
+            }
+            // A landing's points flying to the score, with their stars:
+            // popping first, green (red for a repeat).
+            id::LANDED | id::LANDED_REPEAT if panels => {
+                d.shadow[hud as usize] = [0.0, 0.0];
+                let r = if s.id == id::LANDED_REPEAT { 22 } else { 21 };
+                let (b, k) = if LANDED_POP[0] <= p {
+                    (d.text_between(p, hud, r, 17, text, [1.0, 1.0], None), 1.0)
+                } else {
+                    let k = wobble(p * LANDED_POP[1], WOBBLE);
+                    let colour = if s.id == id::LANDED_REPEAT { POP_RED } else { POP_GREEN };
+                    (d.text_between(p, hud, r, 17, text, [k, k], Some(colour)), k)
+                };
+                let alpha = if 1.0 < p {
+                    0.0
+                } else if 0.0 < p {
+                    1.0 - p
+                } else {
+                    1.0
+                };
+                d.stars(alpha, s.value, Some([b[0] + b[2] * 0.5, b[1] + b[3] * 0.5]), [k, k]);
+                d.shadow[hud as usize] = SHADOW;
+            }
+            // The banked points falling away to the bottom (record 20) as
+            // they come apart.
+            id::BANKED | id::BANKED_COMBO | id::BANKED_BONUS if panels => {
+                d.shadow[hud as usize] = [0.0, 0.0];
+                let r = match s.id {
+                    id::BANKED_COMBO => 13,
+                    id::BANKED_BONUS => 14,
+                    _ => 19,
+                };
+                let (from, to) = (*rec(a, r), *rec(a, 20));
+                let w = a.hudfont.measure(text, d.hud_scale, [0.0, 0.0], false)[2];
+                let pa = place(place::pos(&from), [w, 0.0], [1.0, 1.0], from.align, 0);
+                let pb = place(place::pos(&to), [w, 0.0], [1.0, 1.0], to.align, 0);
+                let p2 = p * p;
+                let at = [(pb[0] - pa[0]) * p2 + pa[0], (pb[1] - pa[1]) * p2 + pa[1]];
+                let colour = std::array::from_fn(|i| (to.argb[i] - from.argb[i]) * p + from.argb[i]);
+                let scale = [(to.scale[0] - from.scale[0]) * p + from.scale[0], (to.scale[1] - from.scale[1]) * p + from.scale[1]];
+                d.set_layer(i32::from(from.layer));
+                d.scatter(p, hud, at, text, scale, colour);
+                d.hud_scale = scale;
+                d.shadow[hud as usize] = SHADOW;
+            }
+            // The combo's pot flying to the score, "%dX Combo" over it
+            // fading by 0.6.
+            id::COMBO_END if panels => {
+                d.shadow[hud as usize] = [0.0, 0.0];
+                let (k, mut colour) = if p < COMBO_END_POP[0] { (wobble(p * COMBO_END_POP[1], WOBBLE), POP_PALE) } else { (1.0, rec(a, 2).argb) };
+                let b = d.text_between(p, hud, 2, 17, text, [k, k], Some(colour));
+                if p < COMBO_END_POP[2] {
+                    if COMBO_END_POP[0] < p {
+                        colour[0] *= 1.0 - (p - COMBO_END_POP[0]) * COMBO_END_POP[1];
+                    }
+                    d.text_ex(hud, 2, format!("{}X Combo", s.value).as_bytes(), [k, k], [0.0, -b[3]], Some(colour), None);
+                }
+                d.shadow[hud as usize] = SHADOW;
+            }
+            // The icons `hud_update` picks one of.
+            id::KNOCKDOWN if vf & flags::FINISH != 0 && v.finish == 6 => d.icon("knkd", 12),
+            id::WRONG_WAY if vf & flags::FINISH != 0 && v.finish == 4 => d.icon("Off Limits", 78),
+            id::NAMED_COMBO if vf & flags::FINISH != 0 && v.finish == 5 => d.icon("monster trick", 76),
+            _ => {}
+        }
+    }
+
+    /// Message 3, the combo under way (popping green as it's added to): with
+    /// two tricks or more "%dX" large, right of the middle, its clock left of
+    /// it; "+%s" and "Combo" above it from the middle (centred with one
+    /// trick, its clock left of "Combo").
+    fn draw_combo(&self, d: &mut Painter, s: &Slot, p: f32) {
+        let hud = FontId::Hud;
+        let rc = *rec(d.a, 13);
+        let (k, colour) = if p < 1.0 { (wobble(p, WOBBLE), Some(POP_PALE)) } else { (1.0, None) };
+        let clock = |d: &mut Painter, gap: f32, size: f32| {
+            let pos = place::pos(&rc);
+            let at = place([pos[0] + gap, pos[1]], [size, size], [1.0, 1.0], [1, 0], 0);
+            d.set_layer(i32::from(rc.layer));
+            d.quad("cc_bg", at, [size, size], [1.0, 1.0], rc.argb);
+            d.set_layer(i32::from(rc.layer) + 1);
+            if let Some(name) = usize::try_from(s.quarter).ok().and_then(|q| QUARTERS.get(q)) {
+                d.quad(name, at, [size, size], [1.0, 1.0], rc.argb);
+            }
+        };
+        let align = if s.value >= 2 {
+            let scale = [k * COMBO_COUNT_SCALE[0], k * COMBO_COUNT_SCALE[1]];
+            let b = d.text_ex(hud, 13, format!("{}X", s.value).as_bytes(), scale, [0.0, -1.0], colour, Some([1, 0]));
+            clock(d, COMBO_CLOCK_GAP[0] - b[2], b[3]);
+            [-1, -1]
+        } else {
+            [0, -1]
+        };
+        let b = d.text_ex(hud, 13, format!("+{}", s.text).as_bytes(), [k, k], [0.0, 0.0], colour, Some(align));
+        let b = d.text_ex(hud, 13, b"Combo", [k, k], [0.0, -b[3]], colour, Some(align));
+        if s.value == 1 {
+            clock(d, COMBO_CLOCK_GAP[1] - b[2] * 0.5, b[3] * COMBO_CLOCK_SIZE);
+        }
     }
 
     /// `hud_draw_finished` (`0x21F6A8`): `fini` and the finish time under it,
@@ -970,7 +1362,7 @@ mod tests {
         let you = Player { speed: 2000.0, ..Default::default() };
         // 2.5 s to go: the 3, centred under the top at 120, and the clock.
         let race = Race { phase: Phase::Countdown, to_start: 150, elapsed: 0, riders: 6, over: false, paused: false, racers: Vec::new() };
-        h.feed.tick(&feed::Rider { meter: 0.5, ..Default::default() });
+        h.feed.tick(&crate::feed::Rider { meter: 0.5, ..Default::default() });
         h.update(&race, &you);
         let q = h.draw(&a, &race, &you, options);
         let digit = q.iter().find(|q| q.source == Source::Overlay(3) && q.pos[1] == 120.0).expect("the countdown's digit");
@@ -997,7 +1389,7 @@ mod tests {
         let mut h = Hud::default();
         let race = Race { phase: Phase::Race, to_start: 0, elapsed: 600, riders: 6, over: false, paused: false, racers: Vec::new() };
         let you = Player { place: 0, ..Default::default() };
-        let rider = feed::Rider { meter: 1.0, level: 3, level_timer: 10.0, ..Default::default() };
+        let rider = crate::feed::Rider { meter: 1.0, level: 3, level_timer: 10.0, ..Default::default() };
         for _ in 0..120 {
             h.feed.tick(&rider);
             h.update(&race, &you);
@@ -1011,6 +1403,62 @@ mod tests {
         // The two lit letters ("UB") in the records' blue, the rest dim.
         let lit = q.iter().filter(|q| q.source == Source::Font(FontId::Hud) && q.rgba[3] == 1.0 && q.rgba[2] > q.rgba[0] + 0.3).count();
         assert_eq!(lit, 2);
+    }
+
+    #[test]
+    fn retail_trick_messages() {
+        use crate::feed::{Air, Rider, State};
+        use crate::{Phase, Player, Race};
+        let Some(a) = assets() else { return };
+        for n in ["knkd", "Off Limits", "monster trick", "ptstar", "cc_bg", "cc_25", "cc_50", "cc_75", "cc_100", "stylebonus", "Wipeout Bar Cap", "Wipeout Bar Mid", "square NML"] {
+            assert!(a.textures.texture(n).is_some(), "{n}");
+        }
+        let race = Race { phase: Phase::Race, to_start: 0, elapsed: 600, riders: 6, over: false, paused: false, racers: Vec::new() };
+        let you = Player { place: 3, ..Default::default() };
+        let count = |q: &[Quad], name: &str| {
+            let t = a.textures.texture(name).unwrap();
+            q.iter().filter(|q| q.source == Source::Overlay(t.image) && q.uv == t.uv).count()
+        };
+        let on_screen = |q: &[Quad]| q.iter().all(|q| q.pos[0] >= -40.0 && q.pos[0] + q.size[0] <= 680.0 && q.pos[1] >= -40.0 && q.pos[1] + q.size[1] <= 520.0);
+        // In the air: 4,200 points so far (three stars), STALLED!.
+        let mut h = Hud::default();
+        let air = Rider { points: 4200, bonus: 30, state: State::Air(Air { turning: true, dpad: true, modifier: Some((1, 1)) }), ..Default::default() };
+        h.feed.tick(&air);
+        h.update(&race, &you);
+        let q = h.draw(&a, &race, &you, Options { kmh: true });
+        assert_eq!(count(&q, "ptstar"), 3);
+        assert!(q.iter().any(|q| q.source == Source::Font(FontId::Fe)), "the modifier's word");
+        assert!(on_screen(&q));
+        // Landed, a combo of two under way: the points fly off, a repeat's
+        // with one star; the combo's count, pot and clock; the pop.
+        h.feed.clear(id::POINTS);
+        h.feed.message(id::LANDED_REPEAT, 2.5, 1200, 1);
+        h.feed.message(id::POP, 0.7, 1200, 0);
+        h.feed.hold_keeping_points(id::COMBO, 0.0, 2);
+        let landed = Rider { combo: (2, 1500, 1.5), ..Default::default() };
+        for _ in 0..10 {
+            h.feed.tick(&landed);
+            h.update(&race, &you);
+        }
+        let q = h.draw(&a, &race, &you, Options { kmh: true });
+        assert_eq!(count(&q, "ptstar"), 1);
+        assert_eq!((count(&q, "cc_bg"), count(&q, "cc_100")), (1, 0));
+        assert!(on_screen(&q));
+        // The combo ends: its pot banked, falling apart; down, the recover
+        // bar, the trick names off; off the course, its icon.
+        h.feed.message(id::BANKED_COMBO, 1.5, 1500, 0);
+        h.feed.message(id::WRONG_WAY, 1.5, 0, 0);
+        let down = Rider { state: State::Crash { recover: 0.5, getting_up: false }, ..Default::default() };
+        for _ in 0..30 {
+            h.feed.tick(&down);
+            h.update(&race, &you);
+        }
+        assert_eq!(h.view.finish, 4);
+        assert_eq!(h.view_flags() & flags::NAMES, 0);
+        let q = h.draw(&a, &race, &you, Options { kmh: true });
+        let fill: Vec<_> = q.iter().filter(|q| q.source == Source::Solid).collect();
+        assert_eq!(fill.len(), 1);
+        assert!(on_screen(&q));
     }
 
     #[test]
