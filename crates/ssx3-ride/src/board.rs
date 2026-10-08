@@ -314,6 +314,12 @@ pub struct Board {
     /// they were on anything but a patch): bit 1 sends the rider back to its
     /// path ([`Events::reset_ground`]).
     pub ground_flags: u16,
+    /// The ground under the board when it is a terrain patch, as the ground
+    /// probe last found it: the patch's id and the hit's (u, v) on it (the
+    /// game's ground instance `Rider+0x430` and (s, t) `+0xAAC`, `+0xAB0`,
+    /// where the effects sample the ground colour); `None` on anything else
+    /// or no ground.
+    pub ground_patch: Option<(u32, f32, f32)>,
     /// The rail being ground, if any; the board counts as grounded on it.
     pub rail: Option<Grind>,
     /// The rail balance (`Rider+0x22C`, −1 to 1): the stick on a rail.
@@ -950,6 +956,7 @@ impl Board {
             surface: 0,
             location: 0,
             ground_flags: 0,
+            ground_patch: None,
             rail: None,
             goofy: false,
             switch: false,
@@ -2705,10 +2712,11 @@ impl Board {
             let (ka, kb) = (key(a), key(b));
             ka.0.cmp(&kb.0).then(ka.1.total_cmp(&kb.1)).then(ka.2.cmp(&kb.2))
         }) else {
-            (self.normal, self.surface) = (Vec3::Z, 0);
+            (self.normal, self.surface, self.ground_patch) = (Vec3::Z, 0, None);
             self.set_ground_side();
             return false;
         };
+        self.ground_patch = world.patch_hit(&hit, at + n * 200.0, -n).map(|(id, u, v, _)| (id, u, v));
         let h = (at - hit.point).dot(hit.outward);
         let surface = world.tris[hit.tri as usize].surface;
         self.height = h;

@@ -42,8 +42,9 @@ struct PatchInfo {
 #[derive(Default)]
 pub struct Ground {
     patches: Vec<PatchInfo>,
-    /// Patches by 10 m cell of their box.
+    /// Patches by 10 m cell of their box, and by id (`+0x150`).
     grid: HashMap<(i32, i32), Vec<u32>>,
+    by_id: HashMap<u32, usize>,
     /// The texture and lightmap blocks, decoded on first use.
     textures: HashMap<u32, Vec<u8>>,
     lightmaps: HashMap<u32, Vec<u8>>,
@@ -67,9 +68,15 @@ impl Ground {
                     g.grid.entry((x, y)).or_default().push(k);
                 }
             }
+            g.by_id.insert(p.id, g.patches.len());
             g.patches.push(PatchInfo { patch: p.clone() });
         }
         g
+    }
+
+    /// The patch with id `id` (`+0x150`, as the ground probe found it).
+    pub fn index_of(&self, id: u32) -> Option<usize> {
+        self.by_id.get(&id).copied()
     }
 
     /// The patch whose surface passes within `reach` (cm) of `p`, and its

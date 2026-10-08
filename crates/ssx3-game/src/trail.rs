@@ -93,10 +93,6 @@ fn load_art(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<A
     commands.insert_resource(TrailArt(images.add(image)));
 }
 
-/// How far from the board the ground's patch may pass (cm) for the board
-/// to stand on it.
-const ON_PATCH: f32 = 10.0;
-
 /// The riders' tick phase 9 (each racer's ground colour, `fx_view_step`)
 /// and 11 (its track, `fx_trail_step`).
 pub(crate) fn step_trails(ride: Option<Res<crate::ride::Ride>>, terrain: Option<ResMut<Terrain>>, mut trails: ResMut<Trails>) {
@@ -115,7 +111,9 @@ pub(crate) fn step_trails(ride: Option<Res<crate::ride::Ride>>, terrain: Option<
             // In the air the landing's patch is sampled by height (not
             // ported); the next sample snaps.
             Mode::Air => *snap = true,
-            mode => match terrain.as_mut().and_then(|t| t.0.find(b.pos, ON_PATCH).map(|(k, u, v)| (t, k, u, v))) {
+            // On a terrain patch the ground probe found (`Rider+0x430`), at
+            // its (s, t) there (`+0xAAC`, `+0xAB0`).
+            mode => match terrain.as_mut().and_then(|t| b.ground_patch.and_then(|(id, u, v)| t.0.index_of(id).map(|k| (t, k, u, v)))) {
                 Some(_) if mode == Mode::Rail => *snap = true,
                 Some((t, k, u, v)) => {
                     if let Some(sample) = t.0.sample(k, u, v) {

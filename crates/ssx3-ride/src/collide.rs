@@ -660,12 +660,24 @@ impl CollisionWorld {
     }
 
     pub fn on_surface(&self, hit: &Hit, origin: Vec3, dir: Vec3) -> Hit {
+        self.patch_hit(hit, origin, dir).map_or(*hit, |(_, _, _, h)| h)
+    }
+
+    /// A terrain hit moved onto its curved patch along the ray
+    /// ([`Self::on_surface`]): the patch's id (`+0x150`, the ground instance
+    /// the game keeps at `Rider+0x430`), the (u, v) there (`Patch::eval`'s;
+    /// the game's (s, t) at `+0xAAC`, `+0xAB0` are (v, u)) and the hit.
+    /// `None` for anything but a patch, or a ray that misses it.
+    pub fn patch_hit(&self, hit: &Hit, origin: Vec3, dir: Vec3) -> Option<(u32, f32, f32, Hit)> {
         let tri = &self.tris[hit.tri as usize];
+        if tri.flags & HULL != 0 {
+            return None;
+        }
         let k = self.patches.partition_point(|(base, _)| *base <= tri.v[0]);
-        let Some((base, patch)) = k.checked_sub(1).and_then(|k| self.patches.get(k)) else { return *hit };
+        let (base, patch) = k.checked_sub(1).and_then(|k| self.patches.get(k))?;
         let n = PATCH_CELLS as u32 + 1;
         if tri.v.iter().any(|&v| v < *base || v >= base + n * n) {
-            return *hit;
+            return None;
         }
         // The hit's (u, v) by its place in the triangle.
         let [a, b, c] = self.corners(hit.tri);
@@ -674,17 +686,17 @@ impl CollisionWorld {
         let (d00, d01, d11, d20, d21) = (e0.dot(e0), e0.dot(e1), e1.dot(e1), e2.dot(e0), e2.dot(e1));
         let den = d00 * d11 - d01 * d01;
         if den.abs() < 1e-12 {
-            return *hit;
+            return None;
         }
         let (wb, wc) = ((d11 * d20 - d01 * d21) / den, (d00 * d21 - d01 * d20) / den);
         let start = uv[0] * (1.0 - wb - wc) + uv[1] * wb + uv[2] * wc;
-        let Some((u, v, t)) = ray_patch(patch, origin, dir, start.x, start.y, hit.t) else { return *hit };
+        let (u, v, t) = ray_patch(patch, origin, dir, start.x, start.y, hit.t)?;
         let outward = Vec3::from(patch.normal(u, v));
         if outward == Vec3::ZERO {
-            return *hit;
+            return None;
         }
         let normal = if outward.dot(dir) > 0.0 { -outward } else { outward };
-        Hit { t, point: Vec3::from(patch.eval(u, v)), normal, face_normal: normal, outward, tri: hit.tri }
+        Some((patch.id, u, v, Hit { t, point: Vec3::from(patch.eval(u, v)), normal, face_normal: normal, outward, tri: hit.tri }))
     }
 
     /// The first hit of a ray, on the curved patch ([`Self::on_surface`]).
