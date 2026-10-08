@@ -33,6 +33,10 @@ pub struct Patch {
     pub lightmap: i16,
     /// The last 12 bytes, not yet understood.
     pub tail: [i16; 6],
+    /// Its id word (`0x150`: the location in the low byte, the resource id
+    /// above), the patch number a pick's tie goes by (`world_segment_pick`,
+    /// the lower first).
+    pub id: u32,
 }
 
 pub fn parse(data: &[u8]) -> Result<Patch> {
@@ -56,7 +60,8 @@ pub fn parse(data: &[u8]) -> Result<Patch> {
         r.f32_le()?; // w, always 1
     }
     let sphere = [r.f32_le()?, r.f32_le()?, r.f32_le()?, r.f32_le()?];
-    r.bytes(8)?; // track and resource id again, plus 4 unknown bytes
+    let id = r.u32_le()?; // track and resource id again
+    r.bytes(4)?; // 4 unknown bytes
     let bounds_min = vec3(&mut r)?;
     let bounds_max = vec3(&mut r)?;
     let corners = [vec3(&mut r)?, vec3(&mut r)?, vec3(&mut r)?, vec3(&mut r)?];
@@ -66,7 +71,7 @@ pub fn parse(data: &[u8]) -> Result<Patch> {
     for t in &mut tail {
         *t = r.u16_le()? as i16;
     }
-    Ok(Patch { header, lightmap_rect, uvs, coeffs, sphere, bounds_min, bounds_max, corners, texture, lightmap, tail })
+    Ok(Patch { header, lightmap_rect, uvs, coeffs, sphere, bounds_min, bounds_max, corners, texture, lightmap, tail, id })
 }
 
 fn vec3(r: &mut Reader) -> Result<Vec3> {

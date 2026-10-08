@@ -615,6 +615,18 @@ impl CollisionWorld {
         tri.v.iter().all(|&v| v >= *base && v < base + n * n).then_some(patch)
     }
 
+    /// How a pick ranks a hit on `tri` among hits at the same distance
+    /// (`world_segment_pick`, `0x333D98`, and the ground probe's own loop):
+    /// an instance's before a patch's, then the lower id word (the
+    /// instance's `+0x78`, the patch's `+0x150`: the location in the low
+    /// byte, the id above). Lower ranks first.
+    pub fn pick_rank(&self, tri: u32) -> (bool, u32) {
+        if let Some(s) = self.source(tri) {
+            return (false, s.instance.1 << 8 | u32::from(s.instance.0));
+        }
+        (true, self.patch_of(tri).map_or(u32::MAX, |p| p.id))
+    }
+
     /// A terrain triangle's patch flags (the high half of the patch's header
     /// word 2, the patch's `+0x0A` as the game keeps it: 1, 3, 9 or 0xB);
     /// 0xFFFF for anything else, as the landing search records an instance

@@ -63,7 +63,7 @@ One 432-byte block per patch (SSX-Library describes 436 bytes; from 0x150 on, ev
 | 0x020 | texture UVs at the four corners (4 × 2 floats) |
 | 0x040 | 16 coefficients as `(x, y, z, 1)`, **highest power first**: slot `k` holds coefficient `15 − k` |
 | 0x140 | bounding sphere: centre, radius |
-| 0x150 | 8 bytes: location, resource id, 4 unknown |
+| 0x150 | the id word (u32: the location in the low byte, the resource id above; a pick's tie between two patches goes to the lower, `world_segment_pick`), then 4 unknown bytes |
 | 0x158 | bounding box min, max |
 | 0x170 | corners `P(0,0)`, `P(1,0)`, `P(0,1)`, `P(1,1)` |
 | 0x1A0 | i16 texture id, i16 lightmap id (−1 = none), then 6 × i16 unknown |

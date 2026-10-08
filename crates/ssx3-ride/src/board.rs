@@ -2696,13 +2696,14 @@ impl Board {
         let at = target + self.ground_side * (45.0 * self.size() * self.lean.value);
         self.pos = target;
         // From 200 above to 100 below: those within 73° of the old normal
-        // first, then the one nearest 50 above.
+        // first, then the one nearest 50 above, then an instance's over a
+        // patch's and the lower id.
         let mut hits = Vec::new();
         world.raycast_all_surface(at + n * 200.0, -n, 300.0, &mut hits);
         let Some(hit) = hits.into_iter().min_by(|a, b| {
-            let key = |h: &crate::collide::Hit| (h.outward.dot(n) < 0.3, (h.t - 150.0).abs());
+            let key = |h: &crate::collide::Hit| (h.outward.dot(n) < 0.3, (h.t - 150.0).abs(), world.pick_rank(h.tri));
             let (ka, kb) = (key(a), key(b));
-            ka.0.cmp(&kb.0).then(ka.1.total_cmp(&kb.1))
+            ka.0.cmp(&kb.0).then(ka.1.total_cmp(&kb.1)).then(ka.2.cmp(&kb.2))
         }) else {
             (self.normal, self.surface) = (Vec3::Z, 0);
             self.set_ground_side();
@@ -2769,9 +2770,9 @@ impl Board {
         let mut hits = Vec::new();
         world.raycast_all_surface(at - up * 200.0, up, 400.0, &mut hits);
         let Some(hit) = hits.into_iter().min_by(|a, b| {
-            let key = |h: &crate::collide::Hit| ((h.t - 230.0).abs(), world.source(h.tri).is_none(), h.tri);
+            let key = |h: &crate::collide::Hit| ((h.t - 230.0).abs(), world.pick_rank(h.tri));
             let (ka, kb) = (key(a), key(b));
-            ka.0.total_cmp(&kb.0).then(ka.1.cmp(&kb.1)).then(ka.2.cmp(&kb.2))
+            ka.0.total_cmp(&kb.0).then(ka.1.cmp(&kb.1))
         }) else {
             return;
         };
@@ -3019,7 +3020,9 @@ impl Board {
         let nh = c.normal;
         let mut hits = Vec::new();
         world.raycast_all_surface(self.pos - nh * 200.0, nh, 400.0, &mut hits);
-        let ground = hits.into_iter().min_by(|a, b| (a.t / 400.0 - 0.575).abs().total_cmp(&(b.t / 400.0 - 0.575).abs()));
+        // `world_segment_pick`: nearest 0.575, then an instance's over a
+        // patch's and the lower id.
+        let ground = hits.into_iter().min_by(|a, b| (a.t / 400.0 - 0.575).abs().total_cmp(&(b.t / 400.0 - 0.575).abs()).then(world.pick_rank(a.tri).cmp(&world.pick_rank(b.tri))));
         if let Some(g) = ground {
             let flags = world.patch_flags(g.tri);
             if flags != 0xFFFF {

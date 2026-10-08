@@ -210,6 +210,7 @@ mod tests {
             texture: 1,
             lightmap: 2,
             tail: [0; 6],
+            id: 0,
         }
     }
 

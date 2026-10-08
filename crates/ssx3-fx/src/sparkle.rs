@@ -274,6 +274,7 @@ mod tests {
             texture: 0,
             lightmap: 0,
             tail: [0; 6],
+            id: 0,
         }
     }
 
