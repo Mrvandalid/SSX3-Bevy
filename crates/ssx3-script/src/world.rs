@@ -1714,12 +1714,14 @@ impl Host for Runtime {
             // Mission state (`0x30A590`): only in mission mode (4) or for
             // kinds 0xF and 0x13 (the statistics' unlocks); none here.
             40 => return Value::Int(0),
-            // An instance's state (`0x2FC148` → `0x2FBFE8`): parameter 1 = 1
-            // releases its object (its flags back to its entry's); 0 makes a
-            // DeadNode and 3 a RestoreNode in its place (unless it holds a
-            // DeadNode, or for 3 a RestoreNode), collision off.
+            // An instance's state (`native_deadnode`, `0x2FC148` →
+            // `0x2FBFE8`; defaults `0x4FAF00`: the instance −1, the mode 0):
+            // parameter 1 = 1 releases its object (its flags back to its
+            // entry's); 0, the default, makes a DeadNode and 3 a RestoreNode
+            // in its place (unless it holds a DeadNode, or for 3 a
+            // RestoreNode), collision off.
             2 => {
-                let mode = args.iter().find(|a| a.tag == 1).and_then(|a| a.value.as_int()).unwrap_or(-1);
+                let mode = args.iter().find(|a| a.tag == 1).and_then(|a| a.value.as_int()).unwrap_or(0);
                 if let Some(id) = self.target(args) {
                     let held = self.objects.get(&id).copied();
                     match mode {
