@@ -22,6 +22,104 @@ pub fn mass(b: &Board) -> f32 {
     WEIGHTS[b.character.min(9)] * (1.0 + 1.500_335_2 * STAT) * (b.boost * 10.0 + 1.0)
 }
 
+/// Each character's friend and rival in a new career (`0x4402F8`, read by
+/// `charsave_reset_relations` `0x151A50` by the character's index).
+const FRIEND_RIVAL: [(usize, usize); 10] = [(3, 8), (3, 6), (1, 0), (4, 3), (0, 9), (7, 3), (7, 2), (5, 9), (4, 1), (0, 5)];
+
+/// One character's rivalry record about another (`+0xBC1` + other × 3 of
+/// its save record): the relation (0 friend, 1 neutral, 2, 3 rival), the
+/// aggression level and the points (`docs/code/backend.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rivalry {
+    pub relation: i8,
+    pub level: i8,
+    pub points: i8,
+}
+
+/// The characters' rivalries in the three save banks (`0x4A66A8`, 0x9B50
+/// bytes each: profile 0, profile 1, and bank 2, the AI riders'), each ten
+/// characters' records about the ten (`ai_aggression`'s table).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Relations {
+    pub banks: [[[Rivalry; 10]; 10]; 3],
+}
+
+impl Default for Relations {
+    /// A new career in every bank (`charsave_reset_relations`): every
+    /// record neutral (1, 0, 0), the character's friend's (0, 0) and its
+    /// rival's (3, 2), the points 0.
+    fn default() -> Self {
+        let neutral = Rivalry { relation: 1, level: 0, points: 0 };
+        let mut bank = [[neutral; 10]; 10];
+        for (c, &(friend, rival)) in FRIEND_RIVAL.iter().enumerate() {
+            bank[c][friend] = Rivalry { relation: 0, level: 0, points: 0 };
+            bank[c][rival] = Rivalry { relation: 3, level: 2, points: 0 };
+        }
+        Relations { banks: [bank; 3] }
+    }
+}
+
+impl Relations {
+    /// `ai_aggression` (`0x155BC0`) of rider `a` against rider `b`, each its
+    /// bank (`rider_profile`: a player's profile, the AI's bank 2) and
+    /// character: 3 when `a` is the event's rival, else `b`'s record about
+    /// `a`'s character, its level.
+    pub fn aggression(&self, a: (usize, usize), b: (usize, usize), rival: Option<usize>) -> i8 {
+        if rival == Some(a.1) { 3 } else { self.banks[b.0][b.1][a.1].level }
+    }
+
+    /// `aggression_tally` (`0x155C60`, `rider_knock`'s rivalry events): the
+    /// hitter's record about the knocked rider gains 1, 2, 4 or 6 points by
+    /// `kind` (a bump that wobbles, one that crashes, a punch that wobbles,
+    /// one that crashes); its level is the points ÷ 5, and when that rises
+    /// the relation caps it: a friend at 2 (10 points), a neutral rider past
+    /// 3 becomes a rival at 2 (10), relation 2 between 1 and 3 (5, 15), a
+    /// rival between 1 and 4 (5, 20).
+    pub fn tally(&mut self, hitter: (usize, usize), knocked: usize, kind: u8) {
+        let r = &mut self.banks[hitter.0][hitter.1][knocked];
+        let mut points = i32::from(r.points) + [1, 2, 4, 6][usize::from(kind.min(3))];
+        let mut level = points / 5;
+        let mut relation = r.relation;
+        if i32::from(r.level) < level {
+            match relation {
+                1 if level > 3 => (level, points, relation) = (2, 10, 3),
+                0 if level > 2 => (level, points) = (2, 10),
+                2 | 3 if level <= 0 => (level, points) = (1, 5),
+                2 if level > 3 => (level, points) = (3, 15),
+                3 if level > 4 => (level, points) = (4, 20),
+                _ => {}
+            }
+        }
+        *r = Rivalry { relation, level: level as i8, points: points as i8 };
+    }
+
+    /// `aggression_decay` (`0x155EC8`, as an event is set up outside World
+    /// Circuit): for each rider in the race (bank, character), every record
+    /// loses 3 points (not below 0) and its level is the points ÷ 5, with
+    /// caps: a neutral past 3 becomes a rival at 2 (10 points), a friend
+    /// past 2 stays at 2 (10), relation 2 at least 1 and past 3 at 3 (15),
+    /// a rival down to 0 turns neutral at 3 (15) and past 4 stays at 4 (20).
+    pub fn decay(&mut self, riders: &[(usize, usize)]) {
+        for &(bank, c) in riders {
+            for r in self.banks[bank][c].iter_mut() {
+                let mut points = (i32::from(r.points) - 3).max(0);
+                let mut level = points / 5;
+                let mut relation = r.relation;
+                match relation {
+                    1 if level > 3 => (level, points, relation) = (2, 10, 3),
+                    0 if level > 2 => (level, points) = (2, 10),
+                    2 if level < 1 => level = 1,
+                    2 if level > 3 => (level, points) = (3, 15),
+                    3 if level == 0 => (level, points, relation) = (3, 15, 1),
+                    3 if level > 4 => (level, points) = (4, 20),
+                    _ => {}
+                }
+                *r = Rivalry { relation, level: level as i8, points: points as i8 };
+            }
+        }
+    }
+}
+
 /// The event's rival character (`location_rival`, `0x145750`), by the peak
 /// of its course (the code's area: A and B peak 0, C and D peak 1, E peak 2):
 /// Mac, Nate, Psymon, or Griff, Zoe, Elise when that is the player's.
@@ -303,7 +401,7 @@ fn knock_took(board: &mut Board, p: f32, dir: Vec3, by: Option<usize>, rand: &mu
     if board.crash.is_some() || size < 39.995327 {
         return None;
     }
-    board.hit_by = by;
+    let _ = by;
     // The wobble and the crash read the direction as given, unsigned (both
     // riders of a bump get the same, `rider_contact`), and the wobble the
     // clamped impulse (`rider_knock`'s record for `rider_bump`: +0x20, +0x30).
@@ -529,6 +627,6 @@ mod tests {
         assert!(b.wobble.is_some() && b.crash.is_none());
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
         assert!(knock(&mut b, 900.0, Vec3::Y, Some(1), &mut Rand::default()));
-        assert!(b.crash.is_some() && b.hit_by == Some(1));
+        assert!(b.crash.is_some());
     }
 }

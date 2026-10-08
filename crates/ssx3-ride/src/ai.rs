@@ -29,14 +29,14 @@ pub struct Rider {
 }
 
 /// What the AI knows of the race around it: the riders by index (its own
-/// `me`), who last hit it, and whether it's the event's rival (aggression 3
-/// toward everyone).
+/// `me`), its revenge target (`Rider+0xF8`, `riders_revenge`), and its
+/// aggression against each rider (`ai_aggression(me, j)`, [`crate::rivals::Relations`]).
 #[derive(Debug, Clone, Copy)]
 pub struct Around<'a> {
     pub me: usize,
     pub riders: &'a [Option<Rider>],
     pub hit_by: Option<usize>,
-    pub aggressive: bool,
+    pub aggression: [i8; 6],
     /// Its meter (`Rider+0x2F8`) and whether its trick level's timer runs
     /// (`+0x2F0`): cruising it boosts with the meter at 0.9 or more.
     pub meter: f32,
@@ -187,7 +187,7 @@ fn path_score(path: &AiPath, p: &Preference) -> f32 {
 impl Around<'_> {
     /// No one around.
     pub fn alone() -> Around<'static> {
-        Around { me: 0, riders: &[], hit_by: None, aggressive: false, meter: 0.0, level_timer: false, rows: None }
+        Around { me: 0, riders: &[], hit_by: None, aggression: [0; 6], meter: 0.0, level_timer: false, rows: None }
     }
 }
 
@@ -796,19 +796,19 @@ impl Brain {
     }
 
     /// `ai_attack` (`0x10DBF0`, every 6th game tick, from its rows): a
-    /// rider within 200 cm between 30° and 150° to either side, if this one
-    /// is aggressive toward it, and 2 s since its last punch: a punch its way
-    /// (L1 left, R1 right). `ai_block` (`0x10DA10`): the player punching
+    /// rider within 200 cm between 30° and 150° to either side against whom
+    /// its aggression is 3 or more (`ai_aggression(me, j)`), and 2 s since
+    /// its last punch: a punch its way (L1 left, R1 right). `ai_block` (`0x10DA10`): the player punching
     /// within 200 cm, a block for 2 s a quarter of the time.
     fn fight(&mut self, board: &Board, around: &Around, tricks: &mut TrickInput, rand: &mut crate::rand::Rand) {
         let Some(rows) = around.rows else { return };
         let heading = bearing(board.frame_forward());
         let now = self.now();
         let near = || rows.iter().enumerate().filter(|&(i, row)| row.used && i != around.me && row.distance < 200.0);
-        if now.rem_euclid(6) == 0 && around.aggressive && self.last_punch.is_none_or(|f| now - f > 120) {
-            for (_, row) in near() {
+        if now.rem_euclid(6) == 0 && self.last_punch.is_none_or(|f| now - f > 120) {
+            for (i, row) in near() {
                 let d = wrap(heading - row.bearing);
-                if d.abs() > std::f32::consts::FRAC_PI_6 && d.abs() < 2.617_994 {
+                if d.abs() > std::f32::consts::FRAC_PI_6 && d.abs() < 2.617_994 && around.aggression.get(i).is_some_and(|&a| a >= 3) {
                     tricks.grabs |= if d > 0.0 { R1 } else { L1 };
                     self.last_punch = Some(now);
                     return;

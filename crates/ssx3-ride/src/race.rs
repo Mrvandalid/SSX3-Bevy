@@ -108,6 +108,12 @@ fn shell_sort_desc(mut keys: Vec<i32>) -> Vec<usize> {
     idx
 }
 
+/// A racer's save bank (`rider_profile`, `0x14A0E0`): a player's profile
+/// (0 here), else bank 2, the AI riders'.
+fn bank(r: &Racer) -> usize {
+    if matches!(r.control, Control::Player) { 0 } else { 2 }
+}
+
 /// Seconds until the board comes down as the AI reads them (`ai_air`,
 /// `ai_fall`): the predictor's `+0x98` − `+0xA0` once it has found the
 /// landing or given up (`+0xAC` 1 or 3); none while it searches.
@@ -171,6 +177,9 @@ pub struct Race {
     /// The event's rival character (`crate::rivals::event_rival`): the AI
     /// rider who punches everyone.
     pub rival_character: Option<usize>,
+    /// The characters' rivalries (`crate::rivals::Relations`), decayed as
+    /// the race was set up and tallied at each knock.
+    pub relations: crate::rivals::Relations,
     /// The animations (`crate::anim::Library`); without them the riders'
     /// clips are still picked but not posed, and the touchdown tests the root.
     pub anims: Option<std::sync::Arc<crate::anim::Library>>,
@@ -253,7 +262,7 @@ impl Race {
     /// countdown of `countdown` seconds. Without start slots, everyone starts
     /// at the line's start.
     pub fn new(world: &CollisionWorld, course: Course, tuning: Tuning, riders: usize, player: bool, countdown: f32) -> Self {
-        let mut racers = Vec::with_capacity(riders);
+        let mut racers: Vec<Racer> = Vec::with_capacity(riders);
         for k in 0..riders {
             let (pos, dir) = course.starts.get(k).copied().unwrap_or_else(|| (course.line.at(0.0), course.line.direction(0.0)));
             let mut board = Board::spawn_below(world, pos, dir, 50.0);
@@ -264,7 +273,11 @@ impl Race {
             let length = tracking.left;
             racers.push(Racer { board, control, anim: crate::anim::Anim::default(), progress: 0.0, tracking, place: k, length, finished: None, resets: 0, tricks: Tricks::for_player(player && k == 0), teleport_to: None, glance: crate::glance::Glance::default(), track });
         }
-        Race { course, tuning, trick_tuning: TrickTuning::default(), racers, clock: -countdown, counting: countdown > 0.0, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| crate::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, anims: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default(), draws: None }
+        // `gamestate_setup_leave`'s `aggression_decay` (outside World
+        // Circuit) on a new career's rivalries.
+        let mut relations = crate::rivals::Relations::default();
+        relations.decay(&racers.iter().map(|r| (bank(r), r.board.character)).collect::<Vec<_>>());
+        Race { course, tuning, trick_tuning: TrickTuning::default(), racers, clock: -countdown, counting: countdown > 0.0, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| crate::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, relations, anims: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default(), draws: None }
     }
 
     /// A reset the world's scripts ask for (native 27 kind 5: a reset
@@ -322,9 +335,15 @@ impl Race {
         }
         if tick % 6 == 0 && self.racers.len() > 1 {
             let pos: Vec<Vec3> = self.racers.iter().map(|r| r.board.pos).collect();
-            let characters: Vec<usize> = self.racers.iter().map(|r| r.board.character).collect();
-            let rival = self.rival_character;
-            crate::glance::update_rows(&mut self.rows, &pos, |i, _| rival == Some(characters[i]));
+            let who: Vec<(usize, usize)> = self.racers.iter().map(|r| (bank(r), r.board.character)).collect();
+            let (rival, relations) = (self.rival_character, &self.relations);
+            crate::glance::update_rows(&mut self.rows, &pos, |i, j| relations.aggression(who[i], who[j], rival) >= 2);
+            // `riders_revenge` (`0x10F878`): each rider's revenge target the
+            // last other rider against whom its aggression is 4.
+            for i in 0..who.len() {
+                let target = (0..who.len()).rev().find(|&j| j != i && relations.aggression(who[i], who[j], rival) == 4);
+                self.racers[i].board.hit_by = target;
+            }
         }
         for (k, r) in self.racers.iter_mut().enumerate() {
             if let Some((point, dir)) = r.teleport_to.take() {
@@ -369,6 +388,9 @@ impl Race {
             })
             .collect();
         let rival = self.rival_character;
+        // Each rider's aggression against each (`ai_aggression(me, j)`).
+        let who: Vec<(usize, usize)> = self.racers.iter().map(|r| (bank(r), r.board.character)).collect();
+        let aggression: Vec<[i8; 6]> = (0..who.len()).map(|k| std::array::from_fn(|j| if j < who.len() { self.relations.aggression(who[k], who[j], rival) } else { 0 })).collect();
         let player_left = self.racers[0].tracking.left;
         // For the reactions: the finish times so far (places), and the
         // game tick's parity.
@@ -425,7 +447,7 @@ impl Race {
                 }
                 Control::Ai(brain) => {
                     // The game's AI (`crate::ai`); its boost is paid for from the meter.
-                    let around = ai::Around { me: k, riders: &riders, hit_by: r.board.hit_by, aggressive: rival == Some(r.board.character), meter: r.tricks.meter, level_timer: r.tricks.level_timer > 0.0 , rows: Some(&self.rows[k]) };
+                    let around = ai::Around { me: k, riders: &riders, hit_by: r.board.hit_by, aggression: aggression[k], meter: r.tricks.meter, level_timer: r.tricks.level_timer > 0.0 , rows: Some(&self.rows[k]) };
                     (brain.tick, brain.past_finish) = (Some(tick), r.tracking.least <= 0.0);
                     let before = self.rand;
                     let (mut input, mut trick_input) = brain.input_around(&self.course.ai, &r.board, &around, &mut self.rand);
@@ -618,7 +640,16 @@ impl Race {
                 let (lo, hi) = self.racers.split_at_mut(j);
                 let p = crate::rivals::Pair { a: &mut lo[k].board, b: &mut hi[0].board, ia: k, ib: j, cool: &mut self.cool[pair] };
                 let before = self.rand;
-                ev.knocks.extend(crate::rivals::contact(p, &mut self.rand));
+                let knocks = crate::rivals::contact(p, &mut self.rand);
+                // `rider_knock`'s rivalry events: the hitter's record about
+                // the knocked rider (`aggression_tally`, by bump or punch,
+                // wobble or crash).
+                for kn in &knocks {
+                    let hitter = (bank(&self.racers[kn.by]), self.racers[kn.by].board.character);
+                    let kind = u8::from(kn.crashed) + 2 * u8::from(kn.punch);
+                    self.relations.tally(hitter, self.racers[kn.rider].board.character, kind);
+                }
+                ev.knocks.extend(knocks);
                 note(&mut self.draws, tick, k, "contact", before, self.rand);
             }
             self.racers[k].board.post_step();
