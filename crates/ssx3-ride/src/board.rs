@@ -2225,7 +2225,7 @@ impl Board {
                     self.brake.aim(0.0, 1.0 / 30.0);
                 } else if self.flourish.is_some() {
                     self.brake.aim(0.0, 1.0 / 30.0);
-                } else if !charging && !braking && !switched && !self.landing_plays() && self.vel.length() < 833.3334 && (crouch > 0.0 || steer.abs() > 0.2) {
+                } else if !charging && !braking && !switched && self.turning.is_none() && !self.landing_plays() && self.vel.length() < 833.3334 && (crouch > 0.0 || steer.abs() > 0.2) {
                     self.skate = Some(0.0);
                 }
                 self.crouch.step();
@@ -2929,7 +2929,7 @@ impl Board {
     /// draw's low bit clear) the flourish plays ([`Board::flourish_by`]).
     pub fn flourish_toss(&self, input: &Input) -> bool {
         let riding = self.grounded && self.rail.is_none() && self.crash.is_none() && self.press == 0 && self.wobble.is_none() && self.gate.is_none() && self.reset.is_none() && self.stall.is_none() && self.finish.is_none();
-        if !riding || input.jump || self.jump_held || self.skate.is_some() || self.landing_plays() || self.flourish.is_some() || self.brake.value != 0.0 {
+        if !riding || input.jump || self.jump_held || self.skate.is_some() || self.landing_plays() || self.flourish.is_some() || self.turning.is_some() || self.brake.value != 0.0 {
             return false;
         }
         let n = self.normal;
