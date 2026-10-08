@@ -42,6 +42,8 @@ impl Plugin for RibbonPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "ribbon.wgsl");
         app.init_resource::<Ribbons>()
+            .init_resource::<EffectDraws>()
+            .add_systems(First, |mut d: ResMut<EffectDraws>| d.0.clear())
             .add_systems(Startup, load_art)
             .add_systems(PostUpdate, (depth_usages, record_bones.after(bevy::transform::TransformSystems::Propagate)))
             .add_systems(FixedPostUpdate, step_ribbons.after(crate::trail::step_trails));
@@ -68,9 +70,15 @@ struct Ribbons {
     ghosts: Vec<Ghosts>,
 }
 
-/// The effects' textures (`data/textures/effects.ssh`, the renderer's 56–63)
-/// with the GS's values: `strm` clamped both ways (the only state it draws
-/// with), the others repeated (the app's default sampler).
+/// Other effects' strips for this pass, made each frame after the
+/// transforms (the AI's anger, `crate::anger`); emptied as a frame starts.
+#[derive(Resource, Default)]
+pub(crate) struct EffectDraws(pub Vec<Draw>);
+
+/// The effects' textures (`data/textures/effects.ssh`, the renderer's 56–63;
+/// `particle.ssh`'s `exlm`, 23) with the GS's values: `strm` clamped both
+/// ways (the only state it draws with), the others repeated (the app's
+/// default sampler).
 #[derive(Resource)]
 struct RibbonArt(HashMap<u8, Handle<Image>>);
 
@@ -88,6 +96,11 @@ fn load_art(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<A
             image.sampler = ImageSampler::Descriptor(s);
         }
         art.insert(index, images.add(image));
+    }
+    let particle = std::fs::read(extracted.join("DATA/TEXTURES/PARTICLE.SSH")).ok().and_then(|d| ssx3_formats::ssh::decode_raw(&d).ok()).unwrap_or_default();
+    let (index, name) = ssx3_fx::anger::TEXTURE;
+    if let Some(img) = particle.iter().find(|i| i.short_name == name) {
+        art.insert(index, images.add(Image::new(Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }, TextureDimension::D2, img.rgba.clone(), TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD)));
     }
     commands.insert_resource(RibbonArt(art));
 }
@@ -246,7 +259,7 @@ fn triangles(strip: &Strip, out: &mut Vec<RibbonVertex>) {
 /// one state and texture keep the order they were made in: the effects'
 /// draw in the riders' manager's order (the wakes, the air ribbons, the
 /// boost ribbons), every rider for each.
-fn extract(ribbons: Extract<Res<Ribbons>>, art: Extract<Option<Res<RibbonArt>>>, mut out: ResMut<ExtractedRibbons>) {
+fn extract(ribbons: Extract<Res<Ribbons>>, more: Extract<Res<EffectDraws>>, art: Extract<Option<Res<RibbonArt>>>, mut out: ResMut<ExtractedRibbons>) {
     out.vertices.clear();
     out.draws.clear();
     out.textures = art.as_ref().map(|a| a.0.iter().map(|(&k, h)| (k, h.id())).collect()).unwrap_or_default();
@@ -254,6 +267,7 @@ fn extract(ribbons: Extract<Res<Ribbons>>, art: Extract<Option<Res<RibbonArt>>>,
     draws.extend(ribbons.airs.iter().filter_map(|(r, input)| r.draw(input)));
     draws.extend(ribbons.boosts.iter().filter_map(|(r, input)| r.draw(input)));
     draws.extend(ribbons.ghosts.iter().filter_map(Ghosts::draw));
+    draws.extend(more.0.iter().cloned());
     draws.sort_by_key(|d| (d.layer, std::cmp::Reverse(d.texture)));
     for d in draws {
         let start = out.vertices.len() as u32;

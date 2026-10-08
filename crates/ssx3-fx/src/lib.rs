@@ -7,6 +7,7 @@
 //! so `cargo test` covers it. Spec: `docs/code/render.md` and `docs/code/effects.md`.
 
 pub mod air_ribbon;
+pub mod anger;
 pub mod boost;
 pub mod fog;
 pub mod ghost;
