@@ -15,7 +15,7 @@ const FORMAT: &str = "NIS table";
 pub type Marks = Vec<Option<(u8, u32)>>;
 
 pub fn parse(data: &[u8]) -> Result<Marks> {
-    if data.len() % 4 != 0 {
+    if !data.len().is_multiple_of(4) {
         return Err(bad(FORMAT, format!("{} bytes", data.len())));
     }
     let mut r = Reader::new(data, FORMAT);

@@ -457,14 +457,17 @@ pub fn tick(
                 ssx3_ride::nis::Output::Music(_) | ssx3_ride::nis::Output::Audio(_) | ssx3_ride::nis::Output::Sound(_) => {}
             }
         }
+        // gp+0xA84 while one plays: the effects' next step (the riders'
+        // tick) takes the event's location for the WorldPainter.
+        r.race.nis_location = r.cine.nis.playing.then_some(r.location);
         // Under the script controller the camera takes the cinematic's
-        // cameras (with the WorldPainter of the race's location, gp+0xA84);
-        // a cut isn't drawn between two places.
+        // cameras, with the WorldPainter of gp+0x788; a cut isn't drawn
+        // between two places.
         let views = r.cine.nis.views();
         if let (false, Some(c)) = (views.is_empty(), r.camera.as_mut()) {
             let cut = !c.scripted() || r.cine.nis.cuts != r.cine.cuts_seen;
             r.cam_prev = (c.view, c.look);
-            c.script_step(&views, r.painters.get(&r.location));
+            c.script_step(&views, r.painters.get(&r.race.painter.location));
             if cut {
                 r.cam_prev = (c.view, c.look);
             }

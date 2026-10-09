@@ -201,6 +201,10 @@ pub struct Race {
     /// The location whose WorldPainter the queries ask (gp+0x788), from
     /// your rider's ground each step; a global, so a restart keeps it.
     pub painter: crate::camera::PainterLocation,
+    /// gp+0xA84 as the effects' step reads it: while a NIS plays (set by
+    /// `nis_play`, cleared by `nis_stop`; `ssx3_ride::nis::Nis::playing`),
+    /// the loaded event's location, which the game sets; else none.
+    pub nis_location: Option<u8>,
 }
 
 /// Notes in the log, if kept, the draws a site made between two states.
@@ -334,7 +338,7 @@ impl Race {
         // Circuit) on a new career's rivalries.
         let mut relations = crate::rivals::Relations::default();
         relations.decay(&racers.iter().map(|r| (bank(r), r.board.character)).collect::<Vec<_>>());
-        Race { course, tuning, trick_tuning: TrickTuning::default(), racers, clock: -countdown, counting: countdown > 0.0, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| crate::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, relations, anims: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default(), draws: None, painter: Default::default() }
+        Race { course, tuning, trick_tuning: TrickTuning::default(), racers, clock: -countdown, counting: countdown > 0.0, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| crate::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, relations, anims: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default(), draws: None, painter: Default::default(), nis_location: None }
     }
 
     /// `riders_restart(1)` (`0x1297C8`, through `riders_restart_in(3)`,
@@ -382,6 +386,7 @@ impl Race {
         race.decay_rivalries();
         race.rand = self.rand;
         race.painter = self.painter;
+        race.nis_location = self.nis_location;
         race
     }
 
@@ -936,10 +941,10 @@ impl Race {
             }
         }
         // Phase 9's effects step for view 0, your rider (`fx_view_step`):
-        // the WorldPainter's location from its ground. The port plays no
-        // NIS, so the event's location never comes in.
+        // the WorldPainter's location from its ground, or while a NIS plays
+        // the event's (`nis_location`).
         if let Some(r) = self.racers.first() {
-            self.painter.step(None, r.board.ground_patch.map(|(id, _, _)| id as u8));
+            self.painter.step(self.nis_location, r.board.ground_patch.map(|(id, _, _)| id as u8));
         }
         self.choose_all();
         ev

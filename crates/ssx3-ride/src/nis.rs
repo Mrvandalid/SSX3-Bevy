@@ -659,7 +659,7 @@ fn compute(kind: u8, ext: &CameraExt, cam: &ScriptCam, v: &[f32; 10]) -> Option<
 }
 
 /// One of the two NIS players (`NISLists`, 0xCC bytes; `0x275A38`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Player {
     pub queue: Vec<Entry>,
     /// `+0xA4`: 0 idle, 1 loading, 2 loaded, 3 playing.
@@ -679,12 +679,6 @@ pub struct Player {
     /// `+0xC8`: a skip under way.
     skip: i32,
     pub seq: Option<Sequence>,
-}
-
-impl Default for Player {
-    fn default() -> Self {
-        Player { queue: Vec::new(), state: 0, frozen: false, start_held: false, start_wait: false, start_frames: 0, autostart: 0, next: None, pause: 0, skip: 0, seq: None }
-    }
 }
 
 /// The queue's room (`0x283980`, the entries popped at a stop).
@@ -721,6 +715,7 @@ impl Nis {
     /// `0x278B78` (`nis_player_queue`): a situation at the queue's end, its
     /// script chosen later; a playing player chooses it now if nothing is
     /// next.
+    #[allow(clippy::too_many_arguments)]
     pub fn queue(&mut self, ch: usize, situation: u32, flags: u32, cast: [i32; 3], lib: &Library, roles: &[u32; 21], clock: &mut Rand) {
         let p = &mut self.players[ch];
         if p.queue.len() >= QUEUE {
@@ -1176,10 +1171,10 @@ impl Nis {
     /// those no interval holds.
     fn director_keys(&mut self, ch: usize, object: usize, fl: u32, places: &dyn Places) {
         let live = self.live_cuts(ch, object);
-        if fl & fired::INTERVAL_ON != 0 {
-            if let Some(&head) = live.first() {
-                self.cut(ch, head, places);
-            }
+        if fl & fired::INTERVAL_ON != 0
+            && let Some(&head) = live.first()
+        {
+            self.cut(ch, head, places);
         }
         if fl & fired::INTERVAL_OFF != 0 {
             if live.is_empty() {
@@ -1335,12 +1330,11 @@ impl Nis {
             }
         }
         self.cue_ends.extend(ends);
-        if fl & fired::CLIP_ON != 0 {
-            if let (Some(Track::Clips(keys)), Some(Some(states))) = (o.tracks.get(3), seq.objects.get(object)) {
-                if let Some(TrackState::Clips { begun, .. }) = states.get(3) {
-                    out.extend(begun.iter().map(|&k| Output::Sound(keys[k].value)));
-                }
-            }
+        if fl & fired::CLIP_ON != 0
+            && let (Some(Track::Clips(keys)), Some(Some(states))) = (o.tracks.get(3), seq.objects.get(object))
+            && let Some(TrackState::Clips { begun, .. }) = states.get(3)
+        {
+            out.extend(begun.iter().map(|&k| Output::Sound(keys[k].value)));
         }
         if fl & fired::INTERVAL_OFF != 0 {
             self.snow_off = false;
