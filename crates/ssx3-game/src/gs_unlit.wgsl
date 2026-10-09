@@ -27,8 +27,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     c = c * in.color;
 #endif
     let rgb = to_gs(clamp(c.rgb, vec3<f32>(0.0), vec3<f32>(1.0)));
+    // Added: Bevy's additive blend is the premultiplied one (Cs + Cd ×
+    // (1 − As)), so the alpha goes out as 0.
     if params.additive.x != 0u {
-        return vec4<f32>(rgb * c.a, c.a);
+        return vec4<f32>(rgb * c.a, 0.0);
     }
     return vec4<f32>(rgb, c.a);
 }
