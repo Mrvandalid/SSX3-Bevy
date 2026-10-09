@@ -2704,9 +2704,12 @@ impl Board {
             let push = if w == 0.0 && !self.finished { su.push_gain * (skate + thrust) + self.crouch.value * 56.41298 } else { 0.0 };
 
             // The side grip (`ground_side_grip`): against the side slip, when
-            // the lean opposes it, less while boosting (÷ (1 + 4 × the boost,
-            // `+0x2FC`)).
-            let grip = if (vs < 0.0 && l > 0.0) || (vs > 0.0 && l < 0.0) { -su.side_grip * SIDE_GRIP.at(vf.abs() * KMH) * l.abs() * vs / (1.0 + 4.0 * self.boost) } else { 0.0 };
+            // the lean opposes it, less while boosting (× 1 / (the boost
+            // `+0x2FC` × 4 + 1), only with a boost).
+            let mut grip = if (vs < 0.0 && l > 0.0) || (vs > 0.0 && l < 0.0) { -su.side_grip * SIDE_GRIP.at(vf.abs() * KMH) * l.abs() * vs } else { 0.0 };
+            if self.boost > 0.0 {
+                grip *= 1.0 / (self.boost * 4.0 + 1.0);
+            }
 
             let mut acc = Vec3::NEG_Z * su.gravity + edge + fwd * (friction + push) + side * grip;
             // More than the second length into the ground (step 5): pushed out
