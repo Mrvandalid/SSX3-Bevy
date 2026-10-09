@@ -21,9 +21,9 @@ pub struct Scripts {
     posed: HashSet<ObjectId>,
     /// The splines whose rails are off in the collision world (native 35).
     rails_off: HashSet<(u8, u32)>,
-    /// The rails RailModifiers made, by rail index: their instance and the
-    /// model object they follow.
-    rail_owners: HashMap<usize, (ObjectId, usize)>,
+    /// The instances holding rails (RailModifiers), whose objects' motion
+    /// the rails' hits take ([`crate::rail::Rails::set_motion`]).
+    rail_holders: HashSet<ObjectId>,
     /// The instances given a query box (their magnets), and those whose
     /// object moves (their rollers).
     boxed: HashSet<ObjectId>,
@@ -44,7 +44,7 @@ impl Scripts {
         // One generator through every location's start scripts.
         let mut rand = crate::rand::Rand::default();
         let runtimes = w.scripts.iter().filter(|(l, _)| keep(*l)).filter_map(|(l, _)| Some((*l, Runtime::from_world_with(w, *l, modes, &mut rand)?))).collect();
-        Scripts { runtimes, off: HashSet::new(), posed: HashSet::new(), rails_off: HashSet::new(), rail_owners: HashMap::new(), boxed: HashSet::new(), rolling: HashSet::new(), rand }
+        Scripts { runtimes, off: HashSet::new(), posed: HashSet::new(), rails_off: HashSet::new(), rail_holders: HashSet::new(), boxed: HashSet::new(), rolling: HashSet::new(), rand }
     }
 
     /// A tick: activation near `players` and the objects; then, given the
@@ -124,16 +124,26 @@ impl Scripts {
         }
         for id in self.posed.difference(&posed) {
             world.clear_pose(*id);
+            world.set_gated(*id, false);
+        }
+        // Posed by an AnimObject or AnimTeeter alone, an instance keeps its
+        // flag 0x20: queries meet its parts through its box as placed.
+        for id in &posed {
+            let rt = &self.runtimes[&id.0];
+            world.set_gated(*id, !rt.modified(id.1));
         }
         self.posed = posed;
         // RailModifiers: each spline a rail that follows its model object
         // (the root if none is named), found by the queries whose mask its
-        // flags meet (`0x35C160`): the rails' and the stall spots'.
+        // flags meet (`0x35C160`): the rails' and the stall spots'. Their
+        // hits name the instance and the model object (the parameter as
+        // given, −1 none: `+0x50`, `+0x5C`), and take its object's motion.
+        let mut holders = HashSet::new();
         for (l, rt) in &self.runtimes {
             for (id, splines) in &rt.rail_mods {
                 let (Some(rest), now) = (rt.rest_poses(*id), rt.poses(*id)) else { continue };
-                for &(rid, object) in splines {
-                    let object = usize::try_from(object).ok().filter(|&k| k < rest.len()).unwrap_or(0);
+                for &(rid, named) in splines {
+                    let object = usize::try_from(named).ok().filter(|&k| k < rest.len()).unwrap_or(0);
                     let to_now = now.as_ref().and_then(|p| p.get(object)).map_or(Mat4::IDENTITY, |m| *m * rest[object].inverse());
                     let f = rt.spline_flags(rid);
                     for (rails, mask) in [(&mut world.rails, crate::rail::RAIL), (&mut world.stalls, crate::rail::STALL_SPOT)] {
@@ -153,12 +163,20 @@ impl Scripts {
                         };
                         rails.move_rail(k, to_now);
                         if mask == crate::rail::RAIL {
-                            self.rail_owners.insert(k, ((*l, *id), object));
+                            rails.set_owner(k, (*l, *id), named);
+                            holders.insert((*l, *id));
                         }
                     }
                 }
             }
         }
+        for id in self.rail_holders.difference(&holders) {
+            world.rails.set_motion(*id, None);
+        }
+        for id in &holders {
+            world.rails.set_motion(*id, self.runtimes.get(&id.0).and_then(|rt| rt.object_motion(id.1)));
+        }
+        self.rail_holders = holders;
         let now: HashSet<ObjectId> = self.runtimes.iter().flat_map(|(l, rt)| rt.collision_off().map(move |id| (*l, id))).collect();
         for id in now.difference(&self.off) {
             world.set_off(*id, true);
@@ -210,15 +228,24 @@ impl Scripts {
         }
     }
 
-    /// Riders on rails, each `(rail, distance along it)`: a rail a script
-    /// made bears their weight (`rail_step` → the rail's object's `+0x15C`
-    /// with (0, 0, −980)), which tips an AnimTeeter.
-    pub fn rail_weights(&mut self, world: &CollisionWorld, grinds: impl IntoIterator<Item = (usize, f32)>) {
-        for (rail, s) in grinds {
-            let Some(&((l, id), object)) = self.rail_owners.get(&rail) else { continue };
-            let Some(r) = world.rails.rails.get(rail) else { continue };
-            if let Some(rt) = self.runtimes.get_mut(&l) {
-                rt.teeter_push(id, object, r.at(s), Vec3::new(0.0, 0.0, -980.0));
+    /// What the riders told world objects this tick
+    /// ([`crate::object::ObjectPush`], taken from each board): a rail's
+    /// names its instance and model object, a part its instance and part;
+    /// an AnimTeeter's takes it (`teeter_push`), every other class nothing.
+    pub fn push_objects<'a>(&mut self, world: &CollisionWorld, boards: impl IntoIterator<Item = &'a mut crate::board::Board>) {
+        use crate::object::Pushed;
+        for b in boards {
+            for push in std::mem::take(&mut b.pushes) {
+                let (instance, object) = match push.on {
+                    Pushed::Rail(k) => match world.rails.owner(k) {
+                        Some(owner) => owner,
+                        None => continue,
+                    },
+                    Pushed::Part(source) => (source.instance, i32::from(source.part)),
+                };
+                if let Some(rt) = self.runtimes.get_mut(&instance.0) {
+                    rt.teeter_push(instance.1, object, push.point, push.force);
+                }
             }
         }
     }

@@ -206,6 +206,21 @@ impl Track {
         v
     }
 
+    /// Its six values' rates of change at time `t` (`0x351128`): each
+    /// animated channel's segment cubic differentiated, 3c₃t² + 2c₂t + c₁,
+    /// summed as the game sums it; 0 for the channels it doesn't animate.
+    pub fn rates(&self, t: f32) -> [f32; 6] {
+        let mut v = [0.0; 6];
+        for (bit, segments) in &self.channels {
+            let Some(s) = segments.iter().find(|s| s.start <= t && t < s.end).or_else(|| if t < segments.first()?.start { segments.first() } else { segments.last() }) else { continue };
+            let rate = s.c[3] * t * 3.0 * t + (s.c[2] + s.c[2]) * t + s.c[1];
+            if let Some(slot) = v.get_mut(usize::from(*bit)) {
+                *slot = rate;
+            }
+        }
+        v
+    }
+
     /// Where its animation starts (`0x350FD0`): the first channel's first
     /// segment's start.
     pub fn start(&self) -> f32 {
@@ -400,7 +415,8 @@ pub struct Instance {
     /// Bit 16 marks trees (the 1,203 use 90 models, textured with bark and pine).
     pub flags: u32,
     /// Its box in the world (min, max; cm, game axes; `+0x60`–`+0x74`): what
-    /// it collides by (`instance_list_query` `0x333F20`) and what
+    /// it collides by (`instance_list_query` `0x333F20`: the world's queries
+    /// test an instance with flag 0x20 by it before its parts) and what
     /// `gfx_draw_model` turns the environment map to face from.
     pub bounds: ([f32; 3], [f32; 3]),
     /// Its own vertex colours, RGBA 5551 ([`unpack_rgba5551`]), one list per

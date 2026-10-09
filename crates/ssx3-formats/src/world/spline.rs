@@ -70,6 +70,31 @@ impl Spline {
         let t = s.param_at(d);
         Some((s.eval(t), s.tangent(t)))
     }
+
+    /// What the game's sampling by distance (`0x344D10` → `0x344B10`) gives
+    /// `distance` cm along it, in its arithmetic: the point P(t), the
+    /// tangent P′(t) (by t, not by distance) and P″(t) × dt/ds (once: the
+    /// chain rule's other terms left out), t = the segment's arc cubic at
+    /// the distance into it. The SplineModifier keeps all three
+    /// (`+0xA0`, `+0xB0`, `+0xC0`) for its rail motion (`0x3597C0`).
+    pub fn motion_at_distance(&self, distance: f32) -> Option<(Vec3, Vec3, Vec3)> {
+        let len = self.length();
+        let d = if len > 0.0 { distance.rem_euclid(len) } else { distance };
+        let s = self.segments.iter().rev().find(|s| s.start <= d).or(self.segments.first())?;
+        let x = d - s.start;
+        let [a, b, c, _] = s.arc;
+        let t = s.param_at(d);
+        let dt_ds = ((a * x * 3.0 + b) + b) * x + c;
+        let [d0, c1, c2, c3] = s.coeffs;
+        // The rows (t³, t², t, 1) times a vector, summed as the VU0's
+        // multiply-accumulate sums them.
+        let rows = |w: [f32; 4]| -> Vec3 { std::array::from_fn(|k| ((c3[k] * w[0] + c2[k] * w[1]) + c1[k] * w[2]) + d0[k] * w[3]) };
+        let t2 = t * t;
+        let point = rows([t2 * t, t2, t, 1.0]);
+        let tangent = rows([t2 * 3.0, t + t, 1.0, 0.0]);
+        let second = rows([t * 6.0, 2.0, 0.0, 0.0]).map(|v| v * dt_ds);
+        Some((point, tangent, second))
+    }
 }
 
 pub fn parse(data: &[u8]) -> Result<Spline> {

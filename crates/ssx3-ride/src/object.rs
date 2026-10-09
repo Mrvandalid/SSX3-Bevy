@@ -20,6 +20,29 @@ use crate::rand::Rand;
 /// the landing approach (11) and 1.
 const LANDING_CATEGORIES: [u8; 4] = [9, 2, 11, 1];
 
+/// A force told to a world object (its vtable's `+0x15C`, with the hit
+/// and the force): the scripts take it after the riders' step
+/// (`crate::scripted::Scripts::push_objects`). Of the classes in a race
+/// only the AnimTeeter's does anything (`teeter_push`, `0x342000`: a torque
+/// on its animation, for a force over 100); the wrappers ask their motion
+/// modifier's `+0xCC`, which every modifier answers with none
+/// (`0x352AE8`, `0x3606B8`), and the rest are stubs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ObjectPush {
+    pub on: Pushed,
+    /// The hit's point.
+    pub point: Vec3,
+    pub force: Vec3,
+}
+
+/// What a push names: a rail a RailModifier made (its hit's instance and
+/// model object, [`crate::rail::Rails::owner`]) or an instance's part.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Pushed {
+    Rail(usize),
+    Part(Source),
+}
+
 /// What the contact did.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Push {
@@ -97,21 +120,38 @@ pub fn pick(world: &CollisionWorld, hits: &[Contact], centre: Vec3) -> Option<(S
     Some((world.source(chosen.tri)?, chosen))
 }
 
+/// The rail post-step's sphere mask for the instance contact
+/// (`rail_post_step`, `0x13BFA8`: the tree's `+0x28`): 0x16 (the head and
+/// both biceps), or in an Uber grind (state 0xC) by its button (its
+/// object's `+0x394`) from the table at `0x457E30`.
+pub fn rail_contact_mask(uber_button: Option<usize>) -> u16 {
+    const UBER: [u16; 4] = [0x141, 0x16, 0x2, 0x2];
+    uber_button.and_then(|k| UBER.get(k).copied()).unwrap_or(0x16)
+}
+
 /// `rider_instance_contact` after a step: the touch it found, if its part
 /// fires touches (the scripts' event 2), and what the push did; the part
 /// taken, after the push, in [`Events::impact`] when its instance lacks
 /// flag 0x2000 (whatever the part's own flags). On the
 /// ground the contact's normal is taken square to the ground's (the ground
-/// itself if nothing is left). `drawn_up` is the drawn rider's up (the
+/// itself if nothing is left). After the rail step (`Board::rail_post`),
+/// the query has only the spheres of `rail_mask` ([`rail_contact_mask`];
+/// the bound stays the tree's) and the normal is the rail step's direction,
+/// turned to the side the hit's lies (`0x105398` with no up given, in
+/// physics mode 4). `drawn_up` is the drawn rider's up (the
 /// model matrix's, `+0x180`, the air rotation included) and `category` the
 /// layer-2 anim's.
-pub fn contact(board: &mut Board, world: &CollisionWorld, t: &Tuning, drawn_up: Vec3, category: u8, ev: &mut Events, rand: &mut Rand) -> (Option<(Source, Contact)>, Push) {
+#[allow(clippy::too_many_arguments)]
+pub fn contact(board: &mut Board, world: &CollisionWorld, t: &Tuning, drawn_up: Vec3, category: u8, rail_mask: u16, ev: &mut Events, rand: &mut Rand) -> (Option<(Source, Contact)>, Push) {
     if board.reset.is_some() {
         return (None, Push::None);
     }
     // A rail it can't catch first (`rider_rail_obstacle`).
     board.rail_obstacle(world, ev, rand);
-    let (spheres, bound) = spheres(board, t);
+    let (mut spheres, bound) = spheres(board, t);
+    if board.rail_post.is_some() && board.body.is_some() {
+        spheres = spheres.into_iter().enumerate().filter(|(k, _)| rail_mask >> k & 1 != 0).map(|(_, s)| s).collect();
+    }
     let mut hits = Vec::new();
     world.instance_hits(&spheres, bound, &mut hits);
     let Some((source, mut c)) = pick(world, &hits, bound.0) else { return (None, Push::None) };
@@ -119,6 +159,8 @@ pub fn contact(board: &mut Board, world: &CollisionWorld, t: &Tuning, drawn_up: 
         let g = board.normal;
         let flat = c.normal - g * c.normal.dot(g);
         c.normal = if flat.length() < 0.001 { g } else { flat.normalize() };
+    } else if let Some(d) = board.rail_post {
+        c.normal = if c.normal.dot(d) > 0.0 { d } else { -d };
     }
     let flags = world.flags(c.tri);
     let touch = (flags & TOUCH != 0).then_some((source, c));
@@ -251,7 +293,7 @@ mod tests {
             let mut ev = Events::default();
             let mut rand = Rand::default();
             let before = board.pos;
-            let (_, push) = contact(&mut board, &w, &t, Vec3::Z, 0, &mut ev, &mut rand);
+            let (_, push) = contact(&mut board, &w, &t, Vec3::Z, 0, rail_contact_mask(None), &mut ev, &mut rand);
             (push, board.pos - before, board.vel)
         };
         let (push, moved, vel) = run(false);
@@ -260,5 +302,28 @@ mod tests {
         let (push, moved, vel) = run(true);
         assert_eq!(push, Push::Pushed);
         assert!(moved.length() < 1e-3 && (vel.x - 1000.0).abs() < 1.0, "{moved:?} {vel:?}");
+    }
+
+    /// After the rail step the contact's normal is the rail's direction,
+    /// turned toward the hit's (`rider_instance_contact` in mode 4).
+    #[test]
+    fn on_a_rail_the_contact_runs_along_it() {
+        let mut b = Builder::default();
+        let post = (8, 5);
+        b.source(Source { instance: post, part: 0, block: None }, Mat4::IDENTITY);
+        let wall = [Vec3::new(100.0, -300.0, -100.0), Vec3::new(100.0, 300.0, -100.0), Vec3::new(100.0, 0.0, 400.0)];
+        b.add_mesh(&wall, None, [[0, 2, 1]], 0, 0, HULL | OBJECT | TOUCH | TRIGGER);
+        let w = b.build(500.0);
+        let t = Tuning::default();
+        let mut board = Board::spawn(&w, Vec3::new(80.0, 0.0, 0.0), Vec3::X);
+        board.grounded = false;
+        let d = Vec3::new(0.6, 0.8, 0.0);
+        board.rail_post = Some(d);
+        let (mut ev, mut rand) = (Events::default(), Rand::default());
+        let (touch, _) = contact(&mut board, &w, &t, Vec3::Z, 0, rail_contact_mask(None), &mut ev, &mut rand);
+        // The wall's normal faces −x: the rail's direction turned round.
+        assert_eq!(touch.map(|(_, c)| c.normal), Some(-d));
+        assert_eq!(rail_contact_mask(Some(0)), 0x141);
+        assert_eq!(rail_contact_mask(None), 0x16);
     }
 }

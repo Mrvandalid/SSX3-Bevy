@@ -298,7 +298,7 @@ impl Builder {
                 }
             }
         }
-        CollisionWorld { positions, normals, tris, sources, sided, rests, bounds, by_instance, moving: HashMap::new(), trees, trees_by_instance, box_grid, moved_boxes: Default::default(), groups, grid, patches, parts, boxes: Default::default(), rolling: Default::default(), rails: Rails::default(), stalls: Rails::default() }
+        CollisionWorld { positions, normals, tris, sources, sided, rests, bounds, by_instance, moving: HashMap::new(), trees, trees_by_instance, box_grid, moved_boxes: Default::default(), groups, grid, patches, parts, boxes: Default::default(), rolling: Default::default(), static_boxes: HashMap::new(), gated: Default::default(), rails: Rails::default(), stalls: Rails::default() }
     }
 }
 
@@ -376,6 +376,12 @@ pub struct CollisionWorld {
     /// The instances whose object moves, as the rider's push asks it
     /// ([`CollisionWorld::set_rolling`]).
     rolling: std::collections::HashSet<ObjectId>,
+    /// Each instance's box in the world as placed (its `+0x60`), and those
+    /// posed without a modifier (an AnimObject's, an AnimTeeter's), which
+    /// keep the instance's flag 0x20: every query meets their parts only if
+    /// its box crosses that one ([`CollisionWorld::set_gated`]).
+    static_boxes: HashMap<ObjectId, (Vec3, Vec3)>,
+    gated: std::collections::HashSet<ObjectId>,
 }
 
 /// A part of a posed instance: its triangles, from where they were built to
@@ -431,6 +437,41 @@ impl CollisionWorld {
 
     pub fn is_rolling(&self, instance: ObjectId) -> bool {
         self.rolling.contains(&instance)
+    }
+
+    /// An instance's box as placed (its `+0x60`, min and max).
+    pub fn set_static_box(&mut self, instance: ObjectId, lo: Vec3, hi: Vec3) {
+        self.static_boxes.insert(instance, (lo, hi));
+    }
+
+    /// Whether a posed instance keeps flag 0x20 (no modifier moves it: an
+    /// AnimObject's or AnimTeeter's animation): the world's queries, the
+    /// rider's included (`instance_list_query`, `0x333F20`;
+    /// `octree_collect_instances`), test its box as placed against theirs
+    /// (each strictly inside the other's far side on every axis) before its
+    /// parts, so a part posed away from it is met only by a query that
+    /// crosses the box. An instance moved by a modifier (flag 0x40) is
+    /// tested by its object's moving bounds instead (not ported).
+    pub fn set_gated(&mut self, instance: ObjectId, gated: bool) {
+        if gated {
+            self.gated.insert(instance);
+        } else {
+            self.gated.remove(&instance);
+        }
+    }
+
+    /// Whether a query with the box `lo`-`hi` reaches the instance's parts.
+    fn reaches(&self, instance: ObjectId, lo: Vec3, hi: Vec3) -> bool {
+        if !self.gated.contains(&instance) {
+            return true;
+        }
+        let Some(&(a, b)) = self.static_boxes.get(&instance) else { return true };
+        a.x < hi.x && lo.x < b.x && a.y < hi.y && lo.y < b.y && a.z < hi.z && lo.z < b.z
+    }
+
+    /// The posed parts a query with the box `lo`-`hi` reaches.
+    fn moving_reached(&self, lo: Vec3, hi: Vec3) -> impl Iterator<Item = &Moved> + '_ {
+        self.moving.iter().filter(move |(id, _)| self.reaches(**id, lo, hi)).flat_map(|(_, parts)| parts)
     }
 
     pub fn set_query_box(&mut self, instance: ObjectId, corners: Option<(Vec3, Vec3)>) {
@@ -578,7 +619,7 @@ impl CollisionWorld {
                 out.push(self.hit(origin, dir, t, i, u, v));
             }
         });
-        for p in self.moving.values().flatten() {
+        for p in self.moving_reached(origin.min(end), origin.max(end)) {
             if closest_on_segment(p.centre, origin, end).distance(p.centre) > p.radius {
                 continue;
             }
@@ -840,7 +881,7 @@ impl CollisionWorld {
                 take(h);
             }
         }
-        for p in self.moving.values().flatten() {
+        for p in self.moving_reached(centre - Vec3::splat(radius), centre + Vec3::splat(radius)) {
             if p.centre.distance(centre) > p.radius + radius {
                 continue;
             }
@@ -869,7 +910,7 @@ impl CollisionWorld {
                 out.push(c);
             }
         }
-        for p in self.moving.values().flatten() {
+        for p in self.moving_reached(centre - Vec3::splat(radius), centre + Vec3::splat(radius)) {
             if p.centre.distance(centre) > p.radius + radius {
                 continue;
             }
@@ -886,12 +927,15 @@ impl CollisionWorld {
             if t.boxed.is_some() || !keep(t.flags) || t.placed.centre().distance(centre) >= t.placed.radius() + radius {
                 continue;
             }
+            if !self.reaches(t.source.instance, centre - Vec3::splat(radius), centre + Vec3::splat(radius)) {
+                continue;
+            }
             if let Some(h) = t.placed.sphere_contact(centre, radius) {
                 out.push(Contact { point: h.point, normal: h.normal, depth: h.depth, tri: (self.tris.len() + k) as u32 });
             }
         }
         // The model boxes, met as the rider's query meets them.
-        self.box_hits(centre, radius, keep, out);
+        self.box_hits(centre, radius, (centre - Vec3::splat(radius), centre + Vec3::splat(radius)), keep, out);
         out.sort_by(|a, b| b.depth.total_cmp(&a.depth));
     }
 
@@ -939,6 +983,9 @@ impl CollisionWorld {
     fn tree_hits(&self, spheres: &[(Vec3, f32)], bound: (Vec3, f32), reference: Vec3, keep_flags: impl Fn(u8) -> bool, out: &mut Vec<Contact>) {
         let mut keep = |c: Contact| out.push(c);
         let (centre, radius) = bound;
+        // The query's box: its spheres' (`0x329890`, the masked ones).
+        let (lo, hi) = spheres.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), &(c, r)| (lo.min(c - Vec3::splat(r)), hi.max(c + Vec3::splat(r))));
+        let (lo, hi) = if spheres.is_empty() { (centre - Vec3::splat(radius), centre + Vec3::splat(radius)) } else { (lo, hi) };
         let r = Vec2::splat(radius);
         let mut seen = Vec::new();
         self.grid.for_each(centre.truncate() - r, centre.truncate() + r, |i| {
@@ -954,7 +1001,7 @@ impl CollisionWorld {
                 keep(Contact { tri: i, ..c });
             }
         }
-        for p in self.moving.values().flatten() {
+        for p in self.moving_reached(lo, hi) {
             if p.centre.distance(centre) > p.radius + radius {
                 continue;
             }
@@ -973,12 +1020,12 @@ impl CollisionWorld {
         // (`ridertree_box`, `0x32AD80`: each sphere's turn tests the bound
         // again, so the bound's hit is the one).
         let mut boxed = Vec::new();
-        self.box_hits(centre, radius, &keep_flags, &mut boxed);
+        self.box_hits(centre, radius, (lo, hi), &keep_flags, &mut boxed);
         for c in boxed {
             keep(c);
         }
         for (k, t) in self.trees.iter().enumerate() {
-            if t.boxed.is_some() || !keep_flags(t.flags) {
+            if t.boxed.is_some() || !keep_flags(t.flags) || !self.reaches(t.source.instance, lo, hi) {
                 continue;
             }
             if t.placed.centre().distance(centre) >= t.placed.radius() + radius {
@@ -1277,14 +1324,14 @@ impl CollisionWorld {
     /// The model boxes a sphere meets (near it on the grid, and those
     /// moved), in their order: the sphere taken into each object's space
     /// against its box (`sphere_box`).
-    fn box_hits(&self, centre: Vec3, radius: f32, keep: impl Fn(u8) -> bool, out: &mut Vec<Contact>) {
+    fn box_hits(&self, centre: Vec3, radius: f32, query: (Vec3, Vec3), keep: impl Fn(u8) -> bool, out: &mut Vec<Contact>) {
         let mut near: Vec<u32> = box_cells(centre, radius).filter_map(|cell| self.box_grid.get(&cell)).flatten().copied().chain(self.moved_boxes.iter().copied()).collect();
         near.sort_unstable();
         near.dedup();
         for k in near {
             let t = &self.trees[k as usize];
             let Some((lo, hi)) = t.boxed else { continue };
-            if !keep(t.flags) || t.reach.0.distance(centre) >= t.reach.1 + radius {
+            if !keep(t.flags) || t.reach.0.distance(centre) >= t.reach.1 + radius || !self.reaches(t.source.instance, query.0, query.1) {
                 continue;
             }
             let m = t.placed.matrix;
@@ -1406,6 +1453,9 @@ pub fn from_world(w: &World, names: &names::Names) -> CollisionWorld {
         }
     }
     let mut world = b.build(800.0);
+    for (_, inst) in &w.instances {
+        world.set_static_box(inst.id, Vec3::from(inst.bounds.0), Vec3::from(inst.bounds.1));
+    }
     world.rails = crate::rail::from_world(w, names, crate::rail::RAIL);
     world.stalls = crate::rail::from_world(w, names, crate::rail::STALL_SPOT);
     world
@@ -1591,6 +1641,33 @@ mod tests {
         w.overlap_sphere(Vec3::new(1530.0, 0.0, 100.0), 40.0, &mut out);
         assert_eq!(out.len(), 1);
         assert_eq!(w.source(out[0].tri).map(|s| s.instance), Some(gate));
+    }
+
+    /// An instance posed by its animation alone (flag 0x20 kept) is met
+    /// only by queries whose box crosses its box as placed
+    /// (`instance_list_query`): posed away from it, its part is out of
+    /// reach; moved by a modifier (not gated), it is met where it is.
+    #[test]
+    fn posed_instances_keep_their_box_as_placed() {
+        let mut b = plane(0.0, 4000.0);
+        let gate = (8, 7);
+        b.source(Source { instance: gate, part: 0, block: None }, Mat4::IDENTITY);
+        b.add_mesh(&[Vec3::new(0.0, -100.0, -100.0), Vec3::new(0.0, 100.0, -100.0), Vec3::new(0.0, 0.0, 400.0)], None, [[0, 1, 2]], 0, 0, HULL);
+        let mut w = b.build(300.0);
+        w.set_static_box(gate, Vec3::new(-10.0, -100.0, -100.0), Vec3::new(10.0, 100.0, 400.0));
+        let pose = Mat4::from_translation(Vec3::new(500.0, 0.0, 0.0)) * Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        w.set_pose(gate, &[pose]);
+        let mut out = Vec::new();
+        w.set_gated(gate, true);
+        w.overlap_sphere(Vec3::new(500.0, 30.0, 100.0), 40.0, &mut out);
+        assert!(out.is_empty());
+        assert!(w.raycast(Vec3::new(500.0, -300.0, 100.0), Vec3::Y, 1000.0).is_none());
+        // A query reaching back over the box as placed meets it again.
+        w.overlap_sphere(Vec3::new(250.0, 30.0, 300.0), 260.0, &mut out);
+        assert_eq!(out.iter().filter_map(|c| w.source(c.tri)).map(|s| s.instance).collect::<Vec<_>>(), vec![gate]);
+        w.set_gated(gate, false);
+        w.overlap_sphere(Vec3::new(500.0, 30.0, 100.0), 40.0, &mut out);
+        assert_eq!(out.len(), 1);
     }
 
     #[test]

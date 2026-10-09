@@ -332,6 +332,8 @@ impl Race {
             r.tricks.posts.clear();
             r.board.puffs.clear();
             r.shade = false;
+            // What the last step told objects, if no scripts took it.
+            r.board.pushes.clear();
         }
         // The ticks to the start as the game counts them (180 − `game_tick`
         // in a step of the countdown: 180 the first, 0 the step the race
@@ -657,7 +659,8 @@ impl Race {
             let (drawn_up, category) = (r.tricks.drawn_up(&r.board), r.tricks.body_category());
             let before = self.rand;
             let wall = (events.wall, events.wall_normal);
-            let (touch, push) = crate::object::contact(&mut r.board, world, &self.tuning, drawn_up, category, &mut events, &mut self.rand);
+            let rail_mask = crate::object::rail_contact_mask(r.tricks.uber_grind.as_ref().map(|u| u.which));
+            let (touch, push) = crate::object::contact(&mut r.board, world, &self.tuning, drawn_up, category, rail_mask, &mut events, &mut self.rand);
             if (events.wall, events.wall_normal) != wall {
                 r.tricks.object_wall(&mut r.board, &events, &mut self.rand);
             }

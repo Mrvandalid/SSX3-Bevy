@@ -531,6 +531,32 @@ impl Rotation {
     /// landing anim (0x131) once the landing is nearer than its length,
     /// timed to it, and back to the idle if the landing moves away.
     pub fn choose(&self, current: Option<&AirPlay>, landing_in: Option<f32>, switch: bool) -> Option<(u16, f32)> {
+        self.choose_at(current, landing_in, switch, &mut 1.0)
+    }
+
+    /// [`Rotation::choose`] with the anim controller's rate (`+0x1C`,
+    /// [`crate::board::Board::anim_rate`]), which the game's choice goes
+    /// through: a spin start, a finish and the landing approach set it to
+    /// their rate first; a new anim then starts at the controller's rate,
+    /// which goes back to 1. The anim playing picked again plays on, and a
+    /// rate set for it stays on the controller (only a spin start can be
+    /// picked again: the finish and the landing go only to another anim).
+    /// The tilt, the idle and the turning loops set none: they start at
+    /// the controller's.
+    pub fn choose_at(&self, current: Option<&AirPlay>, landing_in: Option<f32>, switch: bool, controller: &mut f32) -> Option<(u16, f32)> {
+        let (id, set) = self.pick(current, landing_in, switch)?;
+        if let Some(rate) = set {
+            *controller = rate;
+        }
+        if current.map(|a| a.id) == Some(id) {
+            return None;
+        }
+        Some((id, std::mem::replace(controller, 1.0)))
+    }
+
+    /// The anim the air state picks and the rate it sets the controller
+    /// to, if any (the anim may be the one playing).
+    fn pick(&self, current: Option<&AirPlay>, landing_in: Option<f32>, switch: bool) -> Option<(u16, Option<f32>)> {
         let now = current.map(|a| a.id);
         // Nothing while the wall turn's anim plays (`0x1343E0`).
         if now == Some(anim::WALL_TURN) {
@@ -542,12 +568,12 @@ impl Rotation {
             if current.is_some_and(|a| a.category() == 9) {
                 return None;
             }
-            (octant(toward(self.shares[0].value, self.shares[1].value), [0x129, 0x12A, 0x12B, 0x12C, 0x130, 0x12F, 0x12E, 0x12D]), 1.0)
+            (octant(toward(self.shares[0].value, self.shares[1].value), [0x129, 0x12A, 0x12B, 0x12C, 0x130, 0x12F, 0x12E, 0x12D]), None)
         } else if self.before == Phase::Idle && matches!(self.phase, Phase::Starting | Phase::Turning) {
             let id = octant(toward(self.input[0], self.input[1]), [0x10E, 0x112, 0x110, 0x111, 0x114, 0x10F, 0x113, 0x10D]);
-            (id, fast * self.rate[0].max(self.rate[1]) / 7.0)
+            (id, Some(fast * self.rate[0].max(self.rate[1]) / 7.0))
         } else if self.phase == Phase::Starting && self.target == [0.0; 2] {
-            (anim::IDLE, 1.0)
+            (anim::IDLE, None)
         } else if self.phase == Phase::Turning {
             let current = current?;
             if !self.extended || current.category() != 2 || self.angle == self.target || !(current.ended || current.id == anim::IDLE) {
@@ -564,7 +590,7 @@ impl Rotation {
             } else {
                 0x128
             };
-            (id, 1.0)
+            (id, None)
         } else if self.phase == Phase::Settling && self.before != Phase::Settling {
             let id = match now {
                 Some(0x10D | 0x116 | 0x11B | 0x121) => 0x132,
@@ -587,19 +613,19 @@ impl Rotation {
             };
             let t = time(0).max(time(1)) / fast;
             let length = air_clip(id).map_or(0.0, |c| c.length());
-            (id, if t > 0.001 { (length / t).min(2.0) } else { 2.0 })
+            (id, Some(if t > 0.001 { (length / t).min(2.0) } else { 2.0 }))
         } else {
             let left = landing_in?;
             let length = air_clip(anim::LANDING).map_or(0.0, |c| c.length());
             if now == Some(anim::IDLE) && length >= left {
-                (anim::LANDING, if left > 0.001 { (length / left).min(2.0) } else { 1.0 })
+                (anim::LANDING, Some(if left > 0.001 { (length / left).min(2.0) } else { 1.0 }))
             } else if now == Some(anim::LANDING) && length < left {
-                (anim::IDLE, 1.0)
+                (anim::IDLE, None)
             } else {
                 return None;
             }
         };
-        (now != Some(id)).then_some((id, rate))
+        Some((id, rate))
     }
 }
 
@@ -1054,6 +1080,27 @@ mod tests {
         let (id, rate) = finish.unwrap();
         assert_eq!(id, 0x132);
         assert!(rate > 0.5 && rate <= 2.0, "{rate}");
+    }
+
+    /// The controller's rate (`+0x1C`): a spin start sets it, starts at it
+    /// and puts it back to 1; the start picked again while it plays leaves
+    /// it set, and the next anim picked without a rate of its own (the
+    /// tilt) starts at it, then puts it back.
+    #[test]
+    fn a_spin_start_picked_again_leaves_the_controllers_rate() {
+        let right = AirControls { spin: 1.0, ..AirControls::default() };
+        let mut r = Rotation::takeoff([0.0; 2]);
+        r.step(&right, false, DT);
+        let mut controller = 1.0;
+        let (id, rate) = r.choose_at(Some(&AirPlay::new(anim::TAKEOFF, 1.0)), None, false, &mut controller).unwrap();
+        assert_eq!((id, controller), (0x10D, 1.0));
+        assert!((rate - 0.71).abs() < 0.02, "{rate}");
+        assert_eq!(r.choose_at(Some(&AirPlay::new(id, rate)), None, false, &mut controller), None);
+        assert_eq!(controller, rate);
+        let mut tilting = Rotation::takeoff([0.0; 2]);
+        tilting.step(&AirControls { adjust: [1.0, 0.0], ..AirControls::default() }, false, DT);
+        assert_eq!(tilting.choose_at(Some(&AirPlay::new(anim::IDLE, 1.0)), None, false, &mut controller), Some((0x12D, rate)));
+        assert_eq!(controller, 1.0);
     }
 
     #[test]

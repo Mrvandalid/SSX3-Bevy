@@ -203,6 +203,8 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
         }
         board.line_dir = Some(pilot.line.direction(pilot.s));
         board.puffs.clear();
+        // What the last step told objects, if no scripts took it.
+        board.pushes.clear();
         let mut ev = board.step_physics(&input, world, tuning, DT);
         // The pose (the anim chosen at the last step's end), then the air's
         // post-step, as the race orders them.
@@ -219,7 +221,7 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
         // The instance contact (`crate::object`); no tricks here, so the air
         // anim is a plain one and the drawn up the board's.
         let drawn_up = if board.grounded { board.normal } else { board.up };
-        let (touch, _) = crate::object::contact(&mut board, world, tuning, drawn_up, 9, &mut ev, &mut rand);
+        let (touch, _) = crate::object::contact(&mut board, world, tuning, drawn_up, 9, crate::object::rail_contact_mask(None), &mut ev, &mut rand);
         board.post_step();
         board.follow_pose();
         // Touching down upside down crashes, as the race's touchdown does
@@ -249,7 +251,7 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
                 }
             }
             s.apply_boosts(world, std::iter::once(&mut board));
-            s.rail_weights(world, board.rail.map(|g| (g.rail, g.s)));
+            s.push_objects(world, std::iter::once(&mut board));
             let at = board.pos;
             s.with_rand(&mut rand, |s| s.step_riders(&[at], &[at], Some(world)));
         }

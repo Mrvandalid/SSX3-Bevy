@@ -1152,7 +1152,7 @@ impl Tricks {
     /// A step of the air state (`state_air_input`): the grab, the rotation,
     /// the rotation's and the held trick's points, the milestones, the grab
     /// anim playing on.
-    fn air_step(&mut self, input: &TrickInput, board: &Board, dt: f32) {
+    fn air_step(&mut self, input: &TrickInput, board: &mut Board, dt: f32) {
         // The landing's time left as the predictor counts it (`+0x98` less
         // `+0xA0`), with a landing found (status 1 or 3).
         let landing_in = matches!(board.predictor.status, 1 | 3).then(|| board.predictor.time_left());
@@ -1210,7 +1210,7 @@ impl Tricks {
         }
         self.air_hud = Some(AirHud { turning: self.rotation.angle().iter().any(|&a| a != 0.0), dpad: dpad != [0.0; 2], modifier: found });
         if self.anim.is_none()
-            && let Some((id, rate)) = self.rotation.choose(self.air_anim.as_ref(), landing_in, stance)
+            && let Some((id, rate)) = self.rotation.choose_at(self.air_anim.as_ref(), landing_in, stance, &mut board.anim_rate)
         {
             self.air_anim = Some(AirPlay::new(id, rate));
         }

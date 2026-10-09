@@ -113,6 +113,92 @@ impl AnimModel {
     }
 }
 
+/// A body's motion at a point, as an object's `+0x154` adds it to a hit:
+/// v + (p − origin) × ω, the cross as the VU0 takes it (`vopmula` r, ω).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Motion {
+    /// cm/s.
+    pub linear: Vec3,
+    /// rad/s, in the game's sense (the velocity is r × ω).
+    pub angular: Vec3,
+    pub origin: Vec3,
+}
+
+impl Motion {
+    pub fn at(&self, point: Vec3) -> Vec3 {
+        self.linear + (point - self.origin).cross(self.angular)
+    }
+}
+
+/// What an instance's object answers its vtable's `+0x154` with (the
+/// motion query of the rails, `rail_step` and `rider_rail_obstacle`): the
+/// wrappers (Object, Particle and the rest) ask their motion modifier's
+/// `+0xB4` (`0x3565A8` → `0x352B60`), of which the SplineModifier
+/// (`0x3597C0`) answers; an AnimObject or AnimTeeter (`anim_rail_motion`,
+/// `0x34E160`) adds, after that, its model object k's motion from the
+/// animation (`0x34E260`) when the hit names one (k ≥ 0, the hit's
+/// `+0x5C`). Every other class's is a stub.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ObjectMotion {
+    pub modifier: Option<Motion>,
+    /// Per model object, for an AnimObject or AnimTeeter.
+    pub objects: Vec<Motion>,
+}
+
+impl ObjectMotion {
+    /// What `+0x154` adds to a hit at `point` naming model object `object`.
+    pub fn at(&self, object: i32, point: Vec3) -> Vec3 {
+        let mut v = Vec3::ZERO;
+        if let Some(m) = &self.modifier {
+            v += m.at(point);
+        }
+        if let Some(m) = usize::try_from(object).ok().and_then(|k| self.objects.get(k)) {
+            v += m.at(point);
+        }
+        v
+    }
+}
+
+/// The animation's motion of each model object (`0x34E260`, the
+/// AnimObject base's table at `+0x4C`): for an object with a track, its
+/// channels' rates at `time` (`Track::rates`) × the animation's rate a tick
+/// × 60 (the game manager's ticks a second), the turn's further × π/180
+/// and negated; the turn taken through the Euler rates' matrix of the
+/// track's −ry and −rz (its degrees passed to the sine as radians, as the
+/// game does), rows (cy cz, −cy sz, sy), (sz, cz, 0), (0, 0, 1); both turned
+/// into the world by the object's posed matrix (rigid: `posed` carries the
+/// instance's `scale`, taken back out); then a parent's motion added, its
+/// turn and its velocity at the object's place. An object without a track
+/// doesn't move, nor take its parent's motion.
+pub fn anim_motions(model: &AnimModel, time: f32, rate: f32, posed: &[Mat4], scale: f32) -> Vec<Motion> {
+    let mut out: Vec<Motion> = posed.iter().map(|m| Motion { origin: m.w_axis.truncate(), ..Motion::default() }).collect();
+    let per_second = rate * 60.0;
+    let turning = per_second * 0.017_453_294;
+    for k in 0..out.len().min(model.tracks.len()) {
+        let Some(track) = &model.tracks[k] else { continue };
+        let d = track.rates(time);
+        let linear = Vec3::new(d[0], d[1], d[2]) * per_second;
+        let w = Vec3::new(-d[3], -d[4], -d[5]) * turning;
+        let v = track.sample(time);
+        let (sy, cy) = (-v[4]).sin_cos();
+        let (sz, cz) = (-v[5]).sin_cos();
+        let euler = Vec3::new(cy * cz, -cy * sz, sy) * w.x + Vec3::new(sz, cz, 0.0) * w.y + Vec3::new(0.0, 0.0, 1.0) * w.z;
+        let m = posed[k];
+        let unscale = if scale != 0.0 { 1.0 / scale } else { 1.0 };
+        let mut linear = m.transform_vector3(linear) * unscale;
+        let mut angular = m.transform_vector3(euler) * unscale;
+        if let Some(p) = model.parents[k].filter(|&p| p < out.len()) {
+            let parent = out[p];
+            let r = out[k].origin - parent.origin;
+            angular += parent.angular;
+            linear += parent.linear + r.cross(parent.angular);
+        }
+        out[k].linear = linear;
+        out[k].angular = angular;
+    }
+    out
+}
+
 /// A model object's matrix into model space: its own, then each parent's.
 pub fn object_to_model(model: &Model, k: usize) -> Mat4 {
     let mut to_model = Mat4::IDENTITY;
@@ -197,6 +283,12 @@ pub struct AnimObject {
 impl AnimObject {
     pub fn new(mode: u16, start: f32, end: f32, time: f32, rate: f32) -> Self {
         AnimObject { mode, start, end, time, rate, done: false, delay: 0, prev: UNSTEPPED, now: UNSTEPPED }
+    }
+
+    /// Its animation's rate (its vtable's `+0x1AC`, `0x360C20`): the rate,
+    /// 0 once done (delayed or not).
+    pub fn rate_now(&self) -> f32 {
+        if self.done { 0.0 } else { self.rate }
     }
 
     /// Whether its last step passed `t` seconds (`anim_passed`, `0x34E6A8`,
@@ -490,6 +582,9 @@ impl MeshAnim {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Teeter {
     pub time: f32,
+    /// The time's last step (`+0x04`): the speed × the tick, held within
+    /// `max_step`; 0 once an end stops it.
+    pub step: f32,
     pub speed: f32,
     pub force: f32,
     pub gain: f32,
@@ -507,18 +602,33 @@ pub struct Teeter {
 impl Teeter {
     pub fn tick(&mut self) {
         let push = if self.gain < 0.0 { -self.gain * self.force } else { self.gain * self.force };
-        let step = (self.speed * TICK).clamp(-self.max_step, self.max_step);
-        let time = self.time + step;
+        self.step = (self.speed * TICK).clamp(-self.max_step, self.max_step);
+        let time = self.time + self.step;
         let speed = self.speed + (-self.spring * (self.time - self.rest) + push - self.damping * self.speed) * TICK;
         (self.time, self.speed) = (time, speed);
         if time < self.start {
             self.time = self.start;
-            self.speed = if speed.abs() <= 0.1 { 0.0 } else { speed * self.bounce };
+            if speed.abs() <= 0.1 {
+                (self.step, self.speed) = (0.0, 0.0);
+            } else {
+                self.speed = speed * self.bounce;
+            }
         } else if time > self.end {
             self.time = self.end;
-            self.speed = if speed.abs() > 0.1 { speed * self.bounce } else { 0.0 };
+            if speed.abs() > 0.1 {
+                self.speed = speed * self.bounce;
+            } else {
+                (self.step, self.speed) = (0.0, 0.0);
+            }
         }
         self.force = 0.0;
+    }
+
+    /// Its animation's rate (its vtable's `+0x1AC`, `0x341F98`): the last
+    /// step, but 0 held at an end it is stepping past (at or below the
+    /// start going down, at or above the end going up).
+    pub fn rate(&self) -> f32 {
+        if (self.time <= self.start && self.step < 0.0) || (self.end <= self.time && self.step > 0.0) { 0.0 } else { self.step }
     }
 }
 
@@ -802,6 +912,35 @@ impl SplineMover {
     pub fn matrix(&self, spline: &Spline) -> Option<[[f32; 4]; 4]> {
         let one = MultiSpline { spline: self.spline, count: 1, facing: self.facing, angle: self.angle, speed: 0.0, s: self.s, length: self.length };
         one.matrices(spline).into_iter().next()
+    }
+
+    /// Its motion as its `+0xB4` gives it a rail's hit (`0x3597C0`): none
+    /// unless moving and not stopped. From its placement (`0x3592F8`) at
+    /// its distance: the point P, the tangent P′ and P″·dt/ds
+    /// ([`Spline::motion_at_distance`]) and its matrix M. The velocity is
+    /// P′'s direction × the speed; the turn is M's second and third rows ×
+    /// the speed × (with h = P′x² + P′y²) (P″z − P′z (P″x + P″y) / h) / √h
+    /// and −P′x² / h × (P″y / P′x − P′y P″x / P′x²), none when |P′x| ≤
+    /// 0.00001 (a yaw and pitch rate of sorts, as the game writes them).
+    pub fn motion(&self, spline: &Spline) -> Option<Motion> {
+        if !self.moving || self.stopped {
+            return None;
+        }
+        let (p, t, c) = spline.motion_at_distance(self.s)?;
+        let (p, t, c) = (Vec3::from(p), Vec3::from(t), Vec3::from(c));
+        let (d0, d4) = (t.x * t.x, t.y * t.y);
+        let (mut yaw, mut pitch) = (0.0, 0.0);
+        if t.x.abs() > 0.00001 {
+            let h = d0 + d4;
+            let f7 = c.y / t.x - (t.y * c.x) / d0;
+            yaw = -d0 / h * f7;
+            pitch = 1.0 / h.sqrt() * (c.z - t.z * (c.x + c.y) / h);
+        }
+        let m = self.matrix(spline)?;
+        let row = |i: usize| Vec3::new(m[i][0], m[i][1], m[i][2]);
+        let linear = t * (1.0 / t.length_squared().sqrt()) * self.speed;
+        let angular = row(1) * (pitch * self.speed) + row(2) * (yaw * self.speed);
+        Some(Motion { linear, angular, origin: p })
     }
 }
 
@@ -1486,6 +1625,43 @@ impl Runtime {
         self.objects.iter().filter(|(_, k)| !k.collides()).map(|(id, _)| *id)
     }
 
+    /// What the instance's object answers its `+0x154` with
+    /// ([`ObjectMotion`]): the wrappers their SplineModifier's motion (the
+    /// MultiSpline, Parent and other modifiers' `+0xB4` are not ported: no
+    /// RailModifier sits on an object holding one in the data), an
+    /// AnimObject or AnimTeeter that and its animation's motion; `None`
+    /// for the other classes (stubs) and instances without an object.
+    pub fn object_motion(&self, id: u32) -> Option<ObjectMotion> {
+        let kind = *self.objects.get(&id)?;
+        let modifier = self.spline_movers.get(&id).and_then(|m| m.motion(self.splines.get(&m.spline)?));
+        match kind {
+            ObjectKind::Object | ObjectKind::Particle => Some(ObjectMotion { modifier, objects: Vec::new() }),
+            ObjectKind::AnimObject | ObjectKind::AnimTeeter => {
+                let info = &self.instances[*self.index.get(&id)?];
+                let rate = self.anims.get(&id).map(AnimObject::rate_now).or_else(|| self.teeters.get(&id).map(Teeter::rate));
+                let objects = match (self.anim_time(id), rate, self.anim_models.get(&info.model), self.poses(id)) {
+                    (Some(time), Some(rate), Some(model), Some(posed)) => anim_motions(model, time, rate, &posed, info.scale),
+                    _ => Vec::new(),
+                };
+                Some(ObjectMotion { modifier, objects })
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a modifier that moves or scrolls it sits on the instance's
+    /// object (`object_add_modifier`, `0x354F78`, and the UV scroll's slot
+    /// swap its flag 0x20 for 0x40; a RailModifier or particles don't).
+    pub fn modified(&self, id: u32) -> bool {
+        self.spline_movers.contains_key(&id)
+            || self.splines_moving.contains_key(&id)
+            || self.magnets.contains_key(&id)
+            || self.rollers.contains_key(&id)
+            || self.followers.contains_key(&id)
+            || self.slide_followers.contains_key(&id)
+            || self.uv_scrolls.contains_key(&id)
+    }
+
     /// An instance's animation time, if an AnimObject or AnimTeeter plays it.
     pub fn anim_time(&self, instance: u32) -> Option<f32> {
         self.anims.get(&instance).map(|a| a.time).or_else(|| self.teeters.get(&instance).map(|t| t.time))
@@ -1497,12 +1673,14 @@ impl Runtime {
     /// object animates and the force is over 100, its torque about the
     /// object's place, along the object's y axis, pushes the teeter (turned
     /// round for a negative gain and for the objects in parameter 7).
-    pub fn teeter_push(&mut self, id: u32, object: usize, point: Vec3, force: Vec3) {
+    pub fn teeter_push(&mut self, id: u32, object: i32, point: Vec3, force: Vec3) {
         let Some(&k) = self.index.get(&id) else { return };
+        let Ok(object) = usize::try_from(object) else { return };
         let animates = self.anim_models.get(&self.instances[k].model).is_some_and(|m| m.tracks.get(object).is_some_and(Option::is_some));
         if !animates || force.length() <= 100.0 {
             return;
         }
+        let scale = self.instances[k].scale;
         let Some(m) = self.poses(id).and_then(|p| p.get(object).copied()) else { return };
         let Some(t) = self.teeters.get_mut(&id) else { return };
         let mut r = point - m.w_axis.truncate();
@@ -1512,7 +1690,10 @@ impl Runtime {
         if (t.flip >> (object & 31)) & 1 != 0 {
             r = -r;
         }
-        t.force += m.transform_vector3(Vec3::Y).dot(r.cross(force));
+        // The object's posed matrix is rigid (its translations alone take
+        // the instance's scale, `object_rest_matrices`): its unit y.
+        let y = m.transform_vector3(Vec3::Y) * if scale != 0.0 { 1.0 / scale } else { 1.0 };
+        t.force += y.dot(r.cross(force));
     }
 
     /// An instance's copies along its MultiSplineModifier, if it has one
@@ -2396,6 +2577,7 @@ impl Host for Runtime {
                     let end = if f(&p, 9) >= 0.0 { f(&p, 9) / 30.0 } else { length };
                     let t = Teeter {
                         time: start,
+                        step: 0.0,
                         speed: 0.0,
                         force: 0.0,
                         gain: f(&p, 1) * 1e-6,
@@ -2565,4 +2747,67 @@ impl Host for Runtime {
 pub fn object_matrix(track: &ssx3_formats::world::model::Track, time: f32) -> Mat4 {
     let m = ssx3_formats::world::model::track_matrix(track.sample(time));
     Mat4::from_cols_array_2d(&m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ssx3_formats::world::model::{Segment as TrackSegment, Track};
+
+    fn track(channels: Vec<(u8, [f32; 4])>) -> Track {
+        Track { rest: [0.0; 6], channels: channels.into_iter().map(|(bit, c)| (bit, vec![TrackSegment { c, start: 0.0, end: 10.0 }])).collect() }
+    }
+
+    /// The teeter's rate is its last step, but 0 at an end it steps past.
+    #[test]
+    fn a_teeters_rate_stops_at_its_ends() {
+        let mut t = Teeter { time: 0.5, step: 0.01, speed: 0.6, force: 0.0, gain: 0.0, bounce: 0.0, start: 0.0, end: 1.0, max_step: 1.0, damping: 0.0, spring: 0.0, rest: 0.0, flip: 0 };
+        assert_eq!(t.rate(), 0.01);
+        t.time = 1.0;
+        assert_eq!(t.rate(), 0.0);
+        t.step = -0.01;
+        assert_eq!(t.rate(), -0.01);
+        t.time = 0.0;
+        assert_eq!(t.rate(), 0.0);
+        let a = AnimObject { done: true, ..AnimObject::new(1, 0.0, 1.0, 0.0, TICK) };
+        assert_eq!(a.rate_now(), 0.0);
+    }
+
+    /// `0x34E260`: a root moving 30 cm/s along x and turning 90°/s about z
+    /// (its turn negated into the game's sense), a child without a track
+    /// still, one with a track 100 cm out carried by the root's motion.
+    #[test]
+    fn the_animation_moves_its_objects() {
+        let model = AnimModel {
+            parents: vec![None, Some(0), Some(0)],
+            locals: vec![Mat4::IDENTITY; 3],
+            tracks: vec![Some(track(vec![(0, [0.0, 30.0, 0.0, 0.0]), (5, [0.0, 90.0, 0.0, 0.0])])), None, Some(track(vec![(1, [5.0, 0.0, 0.0, 0.0])]))],
+        };
+        let posed = [Mat4::IDENTITY, Mat4::IDENTITY, Mat4::from_translation(Vec3::new(100.0, 0.0, 0.0))];
+        let m = anim_motions(&model, 0.0, TICK, &posed, 1.0);
+        let w = -90.0 * 0.017_453_294;
+        assert!((m[0].linear - Vec3::new(30.0, 0.0, 0.0)).length() < 1e-3, "{:?}", m[0]);
+        assert!((m[0].angular - Vec3::new(0.0, 0.0, w)).length() < 1e-5, "{:?}", m[0]);
+        assert_eq!((m[1].linear, m[1].angular), (Vec3::ZERO, Vec3::ZERO));
+        // v + r × ω: (30, 0, 0) + (100, 0, 0) × (0, 0, w) = (30, −100 w, 0).
+        assert!((m[2].linear - Vec3::new(30.0, -100.0 * w, 0.0)).length() < 1e-2, "{:?}", m[2]);
+        let motion = ObjectMotion { modifier: None, objects: m };
+        assert!((motion.at(0, Vec3::new(0.0, 50.0, 0.0)) - Vec3::new(30.0 + 50.0 * w, 0.0, 0.0)).length() < 1e-2);
+        assert_eq!(motion.at(-1, Vec3::new(0.0, 50.0, 0.0)), Vec3::ZERO);
+    }
+
+    /// The SplineModifier's motion on a straight spline: its speed along
+    /// it, no turn; none stopped.
+    #[test]
+    fn a_spline_carries_its_object_along() {
+        use ssx3_formats::world::spline::Segment;
+        let spline = Spline { bounds_min: [0.0; 3], bounds_max: [1000.0, 0.0, 0.0], segments: vec![Segment { coeffs: [[0.0; 3], [1000.0, 0.0, 0.0], [0.0; 3], [0.0; 3]], length: 1000.0, arc: [0.0, 0.0, 0.001, 0.0], start: 0.0 }], words: [0; 5] };
+        let mut m = SplineMover { spline: 1, end_mode: 1, facing: 3, angle: 0.0, speed: 500.0, accel: 0.0, accel_time: 0.0, s: 250.0, length: 1000.0, moving: true, stopped: false };
+        let motion = m.motion(&spline).unwrap();
+        assert!((motion.linear - Vec3::new(500.0, 0.0, 0.0)).length() < 1e-3, "{motion:?}");
+        assert_eq!(motion.angular, Vec3::ZERO);
+        assert!((motion.origin - Vec3::new(250.0, 0.0, 0.0)).length() < 1e-3);
+        m.stopped = true;
+        assert!(m.motion(&spline).is_none());
+    }
 }

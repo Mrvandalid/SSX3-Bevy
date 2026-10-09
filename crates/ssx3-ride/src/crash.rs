@@ -192,6 +192,8 @@ pub(crate) struct Under {
     /// The board bone's place and rotation in the world as the last pose
     /// had them.
     pub board: Option<(Vec3, Quat)>,
+    /// The anim controller's rate (`+0x1C`, [`crate::board::Board::anim_rate`]).
+    pub anim_rate: f32,
 }
 
 /// A crash under way (`Board::crash`).
@@ -203,6 +205,10 @@ pub struct Crash {
     pub time: f32,
     /// Its playback rate (the instance's `+0x90`).
     pub rate: f32,
+    /// The anim controller's rate (`+0x1C`), which each anim started takes
+    /// ([`crate::board::Board::anim_rate`]; nothing in the crash state
+    /// changes it).
+    pub controller: f32,
     /// Seconds to crossfade into it.
     pub fade: f32,
     pub recover: f32,
@@ -235,8 +241,14 @@ pub struct Crash {
 impl Crash {
     /// A crash starting with anim `anim` (`0x10EB30`).
     pub fn new(anim: u16) -> Self {
+        Self::at_rate(anim, 1.0)
+    }
+
+    /// Started with the anim controller at `controller` (`rider_crash`'s
+    /// `anim_play_id`: the instance takes the controller's rate).
+    pub fn at_rate(anim: u16, controller: f32) -> Self {
         let board_lost = clip(anim).is_some_and(|c| c.category == 0x16);
-        Crash { phase: Phase::Crash, anim, time: 0.0, rate: 1.0, fade: clip(anim).map_or(0.1, |c| c.blend), recover: 0.0, spin: 0.0, recovered: false, ended: false, impact: None, board_lost, saved: None, saved_board: None, board_launch: None }
+        Crash { phase: Phase::Crash, anim, time: 0.0, rate: controller, controller, fade: clip(anim).map_or(0.1, |c| c.blend), recover: 0.0, spin: 0.0, recovered: false, ended: false, impact: None, board_lost, saved: None, saved_board: None, board_launch: None }
     }
 
     /// The anim's record.
@@ -260,10 +272,11 @@ impl Crash {
         self.category() == 28
     }
 
-    /// Starts `anim` from its beginning with its default blend.
+    /// Starts `anim` from its beginning with its default blend, at the
+    /// controller's rate.
     fn play(&mut self, anim: u16) {
         if anim != self.anim {
-            *self = Crash { anim, time: 0.0, rate: 1.0, fade: clip(anim).map_or(0.1, |c| c.blend), ended: false, ..*self };
+            *self = Crash { anim, time: 0.0, rate: self.controller, fade: clip(anim).map_or(0.1, |c| c.blend), ended: false, ..*self };
         }
     }
 
@@ -306,7 +319,8 @@ impl Crash {
     }
 
     fn step_phase(&mut self, press: bool, under: &Under, vel: &mut Vec3, dt: f32) -> Outcome {
-        let Under { airborne, speed, normal, surface, finished, root, board } = *under;
+        let Under { airborne, speed, normal, surface, finished, root, board, anim_rate } = *under;
+        self.controller = anim_rate;
         let ticks = dt * 60.0;
         if self.phase != Phase::GetUp {
             self.recover = crate::fpu::add(self.recover, -RECOVER_DECAY * ticks).max(0.0);
@@ -335,8 +349,9 @@ impl Crash {
                 } else {
                     // A category 0x17 crash (0x168) loses the board now:
                     // it flies off with its bone's world motion since the
-                    // save (`lost_board_launch`), the displacement and the
-                    // turn over the time between, as the rider's spin.
+                    // save (`lost_board_launch`), the displacement × the
+                    // anim controller's rate (`+0x1C`) and the turn, over
+                    // the time between, as the rider's spin.
                     if self.category() == 0x17
                         && let (Some((phase, _)), Some(was), Some(now)) = (self.saved, self.saved_board, board)
                         && phase < 1.0
@@ -344,7 +359,7 @@ impl Crash {
                         let f = self.rate / ((1.0 - phase) * self.clip().length());
                         let was_q = if now.1.dot(was.1) < 0.0 { -was.1 } else { was.1 };
                         let w = (now.1 - was_q) * now.1.conjugate();
-                        self.board_launch = Some(((now.0 - was.0) * f, Vec3::new(w.x, w.y, w.z) * 2.0 * f, now));
+                        self.board_launch = Some(((now.0 - was.0) * anim_rate * f, Vec3::new(w.x, w.y, w.z) * 2.0 * f, now));
                     }
                     self.board_lost |= self.category() == 0x17;
                     self.spin = match (self.saved, root) {
@@ -668,7 +683,7 @@ mod tests {
 
     fn ground_step(c: &mut Crash, press: bool, speed: f32) -> Outcome {
         let mut v = Vec3::X * speed;
-        c.step(press, &Under { airborne: false, speed, normal: Vec3::Z, surface: 0, finished: false, root: None, board: None }, &mut v, 1.0 / 60.0)
+        c.step(press, &Under { airborne: false, speed, normal: Vec3::Z, surface: 0, finished: false, root: None, board: None, anim_rate: 1.0 }, &mut v, 1.0 / 60.0)
     }
 
     #[test]
@@ -693,6 +708,34 @@ mod tests {
             steps += 1;
         }
         assert!((97..=99).contains(&steps), "{steps}");
+    }
+
+    /// Crash 0x168 throws the board off at its anim's end with the board
+    /// bone's motion since the save: its move × the controller's rate ×
+    /// the instance's rate / the time between (`crash_phase_anim`); the
+    /// crash anim takes the controller's rate as it starts.
+    #[test]
+    fn crash_0x168_throws_the_board_by_the_controllers_rate() {
+        let launch = |controller: f32| {
+            let mut c = Crash::at_rate(0x168, controller);
+            assert_eq!(c.rate, controller);
+            let mut v = Vec3::X * 1000.0;
+            let mut step = 0;
+            while c.phase == Phase::Crash {
+                // The board bone runs 1 cm a tick along x.
+                let board = Some((Vec3::new(step as f32, 0.0, 0.0), Quat::IDENTITY));
+                c.step(false, &Under { airborne: false, speed: 1000.0, normal: Vec3::Z, surface: 0, finished: false, root: Some(Quat::IDENTITY), board, anim_rate: controller }, &mut v, 1.0 / 60.0);
+                step += 1;
+                assert!(step < 400);
+            }
+            c.board_launch.map(|(vel, _, _)| vel.x).unwrap()
+        };
+        let (one, two) = (launch(1.0), launch(2.0));
+        // At twice the rate the anim runs twice as fast (the bone's move
+        // over half the ticks, its rate's factor making it up) and the
+        // controller's rate doubles the move.
+        assert!(one > 30.0, "{one}");
+        assert!((two / one - 2.0).abs() < 0.1, "{one} {two}");
     }
 
     #[test]

@@ -607,6 +607,26 @@ pub struct Board {
     /// The board flying off on its own, from an Uber crash or crash 0x168
     /// until the rider is placed again ([`LostBoard`]).
     pub lost_board: Option<LostBoard>,
+    /// What this tick told world objects (their vtable's `+0x15C`): the
+    /// catch, a rail's weight, a post's and the lost board's hits, for the
+    /// scripts to take ([`crate::scripted::Scripts::push_objects`]); the
+    /// race clears them each tick.
+    pub pushes: Vec<crate::object::ObjectPush>,
+    /// The anim controller's rate (`+0x1C`), which every anim started
+    /// takes as its own (`anim_start_clip`, `0x311C28`: into the
+    /// instance's `+0x90`): 1 from `anim_controller_reset` (`0x311778`:
+    /// `rider_place`, `state_gate_enter`, the restarts); the air state
+    /// sets it for the spin starts, the finishes and the landing approach
+    /// and puts it back to 1 once it has played one, but not when the anim
+    /// it picks is the one playing, so a spin start picked again leaves it
+    /// set (`state_air_input`, [`crate::air::Rotation::choose_at`]); the
+    /// stall's and the finish's entries set it around an anim and put it
+    /// back to 1. Read by the crash's anim and crash 0x168's launch.
+    pub anim_rate: f32,
+    /// This tick's physics was the rail step's (mode 4), with the rail
+    /// step's direction (`machine+0xB0`): the post-step's instance contact
+    /// (`rail_post_step`, `0x13BFA8`) takes its hit's normal along it.
+    pub rail_post: Option<Vec3>,
     /// The tumble object's "in the air" (its `+0x00`), kept between
     /// crashes, which a board's launch reads before the next tumble's
     /// entry sets it.
@@ -1116,6 +1136,9 @@ impl Board {
             tumble_post: None,
             puffs: Vec::new(),
             lost_board: None,
+            pushes: Vec::new(),
+            anim_rate: 1.0,
+            rail_post: None,
             tumble_air: false,
             posed_at: Vec3::ZERO,
             board_rot: None,
@@ -1549,6 +1572,9 @@ impl Board {
                 self.vel *= 0.93;
                 if self.brake.value.abs() < 0.2 && self.lean.value == 0.0 {
                     f.phase = 2;
+                    // The reaction starts at the controller's rate 0.75,
+                    // which is put back to 1 after (`state_finish`).
+                    self.anim_rate = 1.0;
                 }
             }
             // 2: still, the reaction playing (phase 3 once layer 1 is empty,
@@ -1565,6 +1591,8 @@ impl Board {
     pub fn respawn(&mut self) {
         self.vel = Vec3::ZERO;
         self.gate = Some(Gate { respawn: Some(None), ..Gate::new() });
+        // `state_gate_enter` resets the anim controller.
+        self.anim_rate = 1.0;
     }
 
     /// Advances `dt` seconds.
@@ -1636,7 +1664,7 @@ impl Board {
         self.leave_rail();
         (self.rail_off, self.grind_kept) = (None, 0);
         (self.fight, self.wobble) = (None, None);
-        self.crash = Some(Crash::new(anim));
+        self.crash = Some(Crash::at_rate(anim, self.anim_rate));
         self.lean = Lean::default();
         self.crouch = Smoothed::default();
         self.brake = Smoothed::default();
@@ -1728,6 +1756,7 @@ impl Board {
     /// the recover button while down.
     pub fn step_physics(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
         self.before_physics = (self.heading, self.normal, self.vel, self.predicted);
+        self.rail_post = None;
         // A flight off a stall's arc ends with the air (a touchdown, a
         // rail, a crash, a reset).
         if self.grounded || self.rail.is_some() || self.crash.is_some() || self.reset.is_some() {
@@ -1947,6 +1976,9 @@ impl Board {
             && let Some(target) = crate::stall::find(world, self, self.grabbing)
         {
             let mut stall = crate::stall::Stall::start(self, target, self.vel.length());
+            // `state_stall_enter` (`0x1328B0`) plays its anim at a rate of
+            // its own, then puts the controller's back to 1.
+            self.anim_rate = 1.0;
             self.grounded = false;
             stall.arc_step(self, dt);
             self.stall = Some(stall);
@@ -1960,7 +1992,7 @@ impl Board {
             let mut vel = self.vel;
             let root = self.last_frame.map(|f| (f.rot * f.hips.1).normalize());
             let board = self.board_world();
-            let under = Under { airborne: !self.grounded, speed: self.vel.length(), normal: self.normal, surface: self.surface, finished: self.finished, root, board };
+            let under = Under { airborne: !self.grounded, speed: self.vel.length(), normal: self.normal, surface: self.surface, finished: self.finished, root, board, anim_rate: self.anim_rate };
             let out = crash.step(press, &under, &mut vel, dt);
             self.vel = vel;
             if let Some((vel, spin, at)) = crash.board_launch.take() {
@@ -2152,8 +2184,18 @@ impl Board {
         let n = c.normal;
         b.pos += n * (c.depth * 1.1);
         let into = -n.dot(b.vel);
+        // The hit's object is told (its `+0x15C`): the bounce's change of
+        // velocity × the tick rate × −0.05, or the velocity it stops dead
+        // from × the tick rate × 0.05.
+        let mut tell = |force: Vec3| {
+            if let Some(source) = world.source(c.tri) {
+                self.pushes.push(crate::object::ObjectPush { on: crate::object::Pushed::Part(source), point: c.point, force });
+            }
+        };
         if into >= 555.55554 || n.z < 0.8 {
-            b.vel += n * (into + (into * 0.5).max(27.777779));
+            let dv = n * (into + (into * 0.5).max(27.777779));
+            b.vel += dv;
+            tell(dv * (60.0 * -0.05));
             b.spin *= 0.85;
             if b.spin.length() < 12.566372 {
                 let up = rand.range(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);
@@ -2162,6 +2204,7 @@ impl Board {
                 b.spin += Vec3::new(up.cos() * round.sin(), up.cos() * round.cos(), up.sin()) * rate;
             }
         } else {
+            tell(b.vel * (60.0 * 0.05));
             (b.vel, b.spin) = (Vec3::ZERO, Vec3::ZERO);
         }
         self.lost_board = Some(b);
@@ -3356,7 +3399,9 @@ impl Board {
     /// at the speed along the rail. Without a pose (no hips), nothing.
     pub fn rail_obstacle(&mut self, world: &CollisionWorld, ev: &mut Events, rand: &mut crate::rand::Rand) -> bool {
         use crate::camera::Mode;
-        if self.rail.is_some() {
+        // Not in physics mode 4, which the rail's post-step keeps until
+        // after the contact, the tick the rider leaves it too.
+        if self.rail.is_some() || self.rail_post.is_some() {
             return false;
         }
         let Some((off, y)) = self.hips else { return false };
@@ -3388,8 +3433,15 @@ impl Board {
         if dist < 50.0 {
             self.pos += p * (50.0 - dist);
         }
-        let moving = world.rails.velocity(hit.rail, hit.s);
+        // The rail's object's motion at the hit (its `+0x154`).
+        let moving = world.rails.motion(hit.rail, hit.point);
+        let before = self.vel;
         self.vel += p * ((moving - self.vel).dot(p).max(0.0) + 55.555_557);
+        // Its object is told of the push, the change of velocity turned
+        // round × the tick rate (its `+0x15C`).
+        if world.rails.owner(hit.rail).is_some() {
+            self.pushes.push(crate::object::ObjectPush { on: crate::object::Pushed::Rail(hit.rail), point: hit.point, force: (before - self.vel) * 60.0 });
+        }
         if self.physics_mode() == Mode::Ground {
             self.wall_turn(p);
         }
@@ -3424,6 +3476,11 @@ impl Board {
         let before = self.vel;
         self.vel = d * keep;
         self.vel.z *= 0.1;
+        // A rail a script's object holds is told of the catch: the change
+        // of velocity, turned round (its `+0x15C`).
+        if world.rails.owner(hit.rail).is_some() {
+            self.pushes.push(crate::object::ObjectPush { on: crate::object::Pushed::Rail(hit.rail), point: hit.point, force: -(self.vel - before) });
+        }
         // The grind stance: 1 nose first, 2 tail first, 3 and 4 across. In
         // the press state by the stance flag; with a press otherwise (the
         // air state's), nose first within 90° (`0x106B6C`).
@@ -3517,9 +3574,10 @@ impl Board {
                 g.s = hit.s;
                 g.time = crate::fpu::add(g.time, dt);
                 // A moving rail (a script's) carries the rider: the rules
-                // below take the velocity relative to its point's, which is
-                // added back after (`rail_step`, `Rider+0x3D0`).
-                let carry = world.rails.velocity(hit.rail, hit.s);
+                // below take the velocity relative to its point's, its
+                // object's motion at the hit (`+0x154`), which is added back
+                // after (`rail_step`, `Rider+0x3D0`).
+                let carry = world.rails.motion(hit.rail, hit.point);
                 self.vel -= carry;
                 let speed = self.vel.length();
                 let along = self.vel.dot(tan);
@@ -3542,6 +3600,11 @@ impl Board {
                 let mut acc = d * (-980.0 * d.z);
                 if self.boost > 0.0 {
                     acc += d * self.boost * if along > 0.0 { 2450.0 } else { -2450.0 };
+                }
+                // The rail's object bears the rider's weight, (0, 0, −980)
+                // at the hit (its `+0x15C`).
+                if world.rails.owner(hit.rail).is_some() {
+                    self.pushes.push(crate::object::ObjectPush { on: crate::object::Pushed::Rail(hit.rail), point: hit.point, force: Vec3::new(0.0, 0.0, -980.0) });
                 }
                 self.vel = v + acc * dt + carry;
                 self.pos += self.vel * dt;
@@ -3600,6 +3663,9 @@ impl Board {
                 self.vel += n * 277.77777;
             }
         }
+        // The post-step is the rail's (`rail_post_step`), whether or not the
+        // rider stays on.
+        self.rail_post = Some(g.dir);
         if !on {
             // The post-step (`0x13BFA8`): the balance let go, `rider_ollie(−1)`
             // (0.163 cm/s along the up), and into the air.
@@ -3640,6 +3706,9 @@ impl Board {
             self.leave_rail();
             self.predict();
             ev.jumped = true;
+            // The game's ollie comes in the state step: the tick's physics
+            // and post-step are the air's.
+            self.rail_post = None;
         }
         // The post-step (`0x13BFA8`) holds the speed to the cap, after the
         // step's pull and boost.
@@ -4526,5 +4595,35 @@ mod tests {
             b.step(&Input::default(), &w, &t, DT);
             assert!(b.rail.is_none());
         }
+    }
+
+    /// The lost board bouncing off an instance's part tells its object
+    /// (`lost_board_collide`'s `+0x15C`): the bounce's change of velocity
+    /// × 60 × −0.05; stopping dead, its velocity × 60 × 0.05.
+    #[test]
+    fn the_lost_board_tells_what_it_hits() {
+        use crate::collide::{HULL, Source};
+        use crate::object::{ObjectPush, Pushed};
+        let deck = (8, 40);
+        let source = Source { instance: deck, part: 1, block: None };
+        let mut b = Builder::default();
+        b.source(source, glam::Mat4::IDENTITY);
+        let h = 1000.0;
+        b.add_mesh(&[Vec3::new(-h, -h, 0.0), Vec3::new(h, -h, 0.0), Vec3::new(h, h, 0.0), Vec3::new(-h, h, 0.0)], None, [[0, 1, 2], [0, 2, 3]], 0, 0, HULL);
+        let w = b.build(500.0);
+        let mut board = Board::spawn(&w, Vec3::new(0.0, 0.0, 300.0), Vec3::X);
+        let mut rand = crate::rand::Rand::default();
+        board.lost_board = Some(LostBoard { pos: Vec3::new(0.0, 0.0, 10.0), rot: Quat::IDENTITY, vel: Vec3::new(0.0, 0.0, -600.0), spin: Vec3::ZERO });
+        board.lost_board_collide(&w, &mut rand);
+        let push = board.pushes.last().copied();
+        assert!(matches!(push, Some(ObjectPush { on: Pushed::Part(s), .. }) if s == source), "{push:?}");
+        let force = push.unwrap().force;
+        assert!((force - Vec3::new(0.0, 0.0, -2700.0)).length() < 0.1, "{force}");
+        board.pushes.clear();
+        board.lost_board = Some(LostBoard { pos: Vec3::new(0.0, 0.0, 10.0), rot: Quat::IDENTITY, vel: Vec3::new(100.0, 0.0, -100.0), spin: Vec3::ZERO });
+        board.lost_board_collide(&w, &mut rand);
+        assert_eq!(board.pushes.len(), 1);
+        assert!((board.pushes[0].force - Vec3::new(300.0, 0.0, -300.0)).length() < 0.1, "{:?}", board.pushes[0]);
+        assert_eq!(board.lost_board.map(|l| l.vel), Some(Vec3::ZERO));
     }
 }

@@ -62,14 +62,33 @@ fn a_rider_tips_the_log_teeter() {
     assert_eq!(rt.rail_mods[&log.1].iter().map(|r| r.1).collect::<Vec<_>>(), vec![1, 1, 1]);
     let rail = world.rails.attached((8, 128)).expect("its rail");
     let before = world.rails.rails[rail].points.clone();
-    // A rider at one end for two seconds tips it (and its rails) one way.
+    // A rider at one end for two seconds tips it (and its rails) one way:
+    // its weight on the rail each tick (`rail_step`'s `+0x15C`).
     let end = world.rails.rails[rail].length() * 0.95;
-    for _ in 0..120 {
-        scripts.rail_weights(&world, [(rail, end)]);
+    let mut board = ssx3_ride::board::Board::spawn(&world, at, glam::Vec3::X);
+    let mut fastest = 0.0f32;
+    for tick in 0..120 {
+        let point = world.rails.rails[rail].at(end);
+        board.pushes.push(ssx3_ride::object::ObjectPush { on: ssx3_ride::object::Pushed::Rail(rail), point, force: glam::Vec3::new(0.0, 0.0, -980.0) });
+        scripts.push_objects(&world, std::iter::once(&mut board));
         scripts.step(&[at], Some(&mut world));
+        // The rail's hits take the teeter's motion (`anim_rail_motion`):
+        // near the tick's move of the rail's point (the motion is the
+        // tracks' rate at the new time, the move a step's chord; the first
+        // tick places the rail on the teeter's pose).
+        let moved = world.rails.rails[rail].at(end) - point;
+        let motion = world.rails.motion(rail, world.rails.rails[rail].at(end));
+        // At an end it stepped onto, its rate is 0 (`0x341F98`).
+        let t = scripts.runtimes[&8].teeters[&log.1];
+        let inside = t.start < t.time && t.time < t.end;
+        if tick > 0 && inside && moved.length() > 0.5 {
+            assert!((motion * ssx3_ride::sim::DT - moved).length() < 0.35 * moved.length(), "motion {motion} a tick {}, moved {moved}", motion * ssx3_ride::sim::DT);
+        }
+        fastest = fastest.max(motion.length());
     }
     let t = scripts.runtimes[&8].teeters[&log.1];
     assert!(t.time > t.start, "{t:?}");
+    assert!(fastest > 30.0, "the rail's point moved at {fastest} cm/s at most");
     let moved = before.iter().zip(&world.rails.rails[rail].points).map(|(a, b)| a.distance(*b)).fold(0.0, f32::max);
     assert!(moved > 10.0, "the rail moved {moved} cm");
 }

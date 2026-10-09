@@ -131,9 +131,9 @@ fn run_race(world: &mut collide::CollisionWorld, scripts: &mut ssx3_ride::script
             }
         });
         scripts.apply_effects(&mut race);
-        // The riders' weight on the scripts' rails, then activation around
-        // rider 0, as around the player.
-        scripts.rail_weights(world, race.racers.iter().filter_map(|r| r.board.rail.map(|g| (g.rail, g.s))));
+        // What the riders told the scripts' objects (a teeter's rails), then
+        // activation around rider 0, as around the player.
+        scripts.push_objects(world, race.racers.iter_mut().map(|r| &mut r.board));
         let riders: Vec<glam::Vec3> = race.racers.iter().map(|r| r.board.pos).collect();
         let you = race.racers[0].board.pos;
         scripts.with_rand(&mut race.rand, |s| s.step_riders(&[you], &riders, Some(world)));
