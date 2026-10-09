@@ -22,6 +22,10 @@ pub mod kind {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Light {
+    /// `+0x0C`: flags; with 0x100 the loader leaves the light out of the
+    /// octree (`0x3AA7A0`), so nothing picks it (7 on the disc, spots and a
+    /// point with negative intensities, −15 to −100).
+    pub flags: u32,
     /// `+0x10`, [`kind`].
     pub kind: i32,
     /// `+0x14`: the strength at 1 m (1 cm for a light with no falloff).
@@ -53,7 +57,8 @@ pub fn parse(data: &[u8]) -> Result<Light> {
         return Err(bad(FORMAT, format!("{} bytes", data.len())));
     }
     let mut r = Reader::new(data, FORMAT);
-    r.seek(0x10)?;
+    r.seek(0x0C)?;
+    let flags = r.u32_le()?;
     let kind = r.u32_le()? as i32;
     let intensity = r.f32_le()?;
     let priority = r.f32_le()?;
@@ -67,7 +72,7 @@ pub fn parse(data: &[u8]) -> Result<Light> {
     let outer = r.f32_le()?;
     let falloff = r.u8()? as i8;
     let cone_power = r.u8()? as i8;
-    Ok(Light { kind, intensity, priority, range, colour, direction, position, bounds, inner, outer, falloff, cone_power })
+    Ok(Light { flags, kind, intensity, priority, range, colour, direction, position, bounds, inner, outer, falloff, cone_power })
 }
 
 #[cfg(test)]
@@ -78,6 +83,7 @@ mod tests {
     fn fields_at_their_offsets() {
         let mut d = vec![0u8; SIZE];
         let put = |d: &mut Vec<u8>, at: usize, v: f32| d[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        d[0x0C..0x10].copy_from_slice(&0x100u32.to_le_bytes());
         d[0x10..0x14].copy_from_slice(&1u32.to_le_bytes());
         put(&mut d, 0x14, 70.0);
         put(&mut d, 0x1C, 3010.0);
@@ -88,6 +94,7 @@ mod tests {
         d[0x64] = 2;
         d[0x65] = 0x14;
         let l = parse(&d).unwrap();
+        assert_eq!(l.flags, 0x100);
         assert_eq!((l.kind, l.intensity, l.range, l.direction[2], l.position[2], l.inner, l.outer, l.falloff, l.cone_power), (kind::SPOT, 70.0, 3010.0, -0.99, -228128.5, 0.766, 0.5, 2, 20));
         assert!(parse(&d[..0x60]).is_err());
     }

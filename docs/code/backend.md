@@ -334,4 +334,5 @@ A character's record for each other character (3 bytes at `+0xBC1` + other × 3)
 | `0x144068`, `0x1441A0`, `0x1441B8`, `0x144610`, `0x144630` | — | skim | Riding tail; `0x1441B8` from the riders' tick and `slides_near`. |
 | `0x144368` | — | read | Octree box query ([scripts.md](scripts.md)). |
 | `0x144670`, `0x1446A0`, `0x1446B8` | — | read | A 64-bit pair of masks: move a bit from the first to the second; test the first; test the second. |
-| `0x1446D0`, `0x1446E0`, `0x1446E8`, `0x1446F8`, `0x1448A8`, `0x1448B8` | — | skim | Riding tail: a field pair `+0xDF0`/`+0xDF4`; a state test (`+0x70` = 3); a static constructor. |
+| `0x1446D0`, `0x1446E0`, `0x1446E8`, `0x1446F8`, `0x1448B8` | — | skim | Riding tail: a field pair `+0xDF0`/`+0xDF4`; a static constructor. |
+| `0x1448A8` | `playback_is_recording` | read | `PlaybackMan`'s `+0x70` is 3 (recording, [system.md](system.md)); from `rider_tick_begin` (2026-10-09). |

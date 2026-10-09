@@ -489,6 +489,57 @@ pub fn pick<'a>(lights: impl IntoIterator<Item = &'a Light>, p: Vec3, n: usize) 
     kept.into_iter().map(|k| k.0).collect()
 }
 
+/// The farthest a placed light reaches (cm; gp−0x23C0, 5000.0).
+const MOST_RANGE: f32 = 5000.0;
+
+/// The world's lights as the loader places them in the octree, and the
+/// near sets the picking reads them from.
+#[derive(Clone, Debug, Default)]
+pub struct WorldLights {
+    /// Every light block, in load order (those placed with their range held
+    /// to 5000 cm).
+    pub lights: Vec<Light>,
+    /// The placed ones' indices on the octree's third list.
+    octree: crate::octree::Octree<usize>,
+}
+
+impl WorldLights {
+    /// The lights of the loaded blocks, in the order they load: each kind-6
+    /// block through the block handler's `+0xAC` (`0x3AA7A0`) and, accepted,
+    /// into the octree by its box (`+0x44`–`+0x58`) as an object of type 6
+    /// (`chunkresolve_block_loaded` `0x3AA9B8`). A light with flag 0x100 is
+    /// refused, and so is every kind but a spot or a point (the directional
+    /// and ambient lights never reach a near set); an accepted light's range
+    /// is held to 5000 cm.
+    pub fn new(lights: impl IntoIterator<Item = Light>) -> Self {
+        let mut w = WorldLights::default();
+        for mut light in lights {
+            let placed = light.flags & 0x100 == 0 && (kind::SPOT..=kind::POINT).contains(&light.kind);
+            if placed {
+                if MOST_RANGE < light.range {
+                    light.range = MOST_RANGE;
+                }
+                w.octree.insert(Vec3::from(light.bounds[0]), Vec3::from(light.bounds[1]), w.lights.len());
+            }
+            w.lights.push(light);
+        }
+        w
+    }
+
+    /// The lights on the near set's third list for the box `lo`–`hi`
+    /// (`0x330F18`, `world_collect_near` `0x332880`; [`crate::octree`]), by
+    /// index, in the walk's order.
+    pub fn near(&self, lo: Vec3, hi: Vec3) -> Vec<usize> {
+        self.octree.near(lo, hi).into_iter().copied().collect()
+    }
+
+    /// [`pick`] of `n` at `p` from the lights `near` names.
+    pub fn pick(&self, near: &[usize], p: Vec3, n: usize) -> Vec<usize> {
+        let picked = pick(near.iter().filter_map(|&i| self.lights.get(i)), p, n);
+        picked.iter().filter_map(|l| self.lights.iter().position(|m| std::ptr::eq(m, *l))).collect()
+    }
+}
+
 /// The strongest a world light adds (`0x38A1F8`'s clamp).
 const MOST: f32 = 5.0;
 
@@ -521,6 +572,25 @@ pub fn add_world_light(set: &mut LightSet, p: Vec3, light: &Light) {
 /// `machine_lights_add` with (2, 2, 2) from straight up while
 /// `Rider+0x2EC` runs).
 const BOOST_COLOUR: [f32; 3] = [2.0, 2.0, 2.0];
+
+/// `rider_bounds` (`0x11E150`): the rider's box (`Rider+0x400`, `+0x410`),
+/// the root `at` (`+0x110`) and the eight corners ±150 cm along its forward
+/// (`+0x1B0`), ±100 across (`+0x1A0`), +250 and −50 along its up (`+0x1C0`),
+/// each summed in that order. The near set its lights are picked from is
+/// gathered in it ([`WorldLights::near`]).
+pub fn rider_box(at: Vec3, across: Vec3, forward: Vec3, up: Vec3) -> (Vec3, Vec3) {
+    let (mut lo, mut hi) = (at, at);
+    for f in [150.0, -150.0] {
+        for s in [100.0, -100.0] {
+            for u in [250.0, -50.0] {
+                let corner = at + forward * f + across * s + up * u;
+                lo = lo.min(corner);
+                hi = hi.max(corner);
+            }
+        }
+    }
+    (lo, hi)
+}
 
 /// `rider_lighting` (`0x1220D8`): the rider's effects record's set, the rim
 /// at the hips seen from `eye` × the Lighting setting's second value, each
@@ -606,7 +676,7 @@ mod tests {
     }
 
     fn point(at: [f32; 3], intensity: f32, range: f32, falloff: i8) -> Light {
-        Light { kind: kind::POINT, intensity, priority: 0.5, range, colour: [1.0, 0.5, 0.25], direction: [1.0, 0.0, 0.0], position: at, bounds: [[0.0; 3]; 2], inner: 0.0, outer: 0.0, falloff, cone_power: 0 }
+        Light { flags: 0, kind: kind::POINT, intensity, priority: 0.5, range, colour: [1.0, 0.5, 0.25], direction: [1.0, 0.0, 0.0], position: at, bounds: [[0.0; 3]; 2], inner: 0.0, outer: 0.0, falloff, cone_power: 0 }
     }
 
     #[test]

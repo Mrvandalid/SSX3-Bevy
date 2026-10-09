@@ -195,7 +195,7 @@ The `.ctors` table (`0x43CA40`…) holds the camera's static constructors, `0x16
 | `0x16C298`, `0x16C498`, `0x172E88`, `0x171320`, `0x171700`, `0x171DC8` | the trigger reader | read | |
 | `0x16CFB8`, `0x16D228`, `0x16D248` | `cam_triggers_set_modes` (mask 2, mask 1) | read | |
 | `0x16D390`, `0x16D2D0`, `0x16D2A8`, `0x16E248` | `cam_trigger_test`, the stack, `cam_trigger_apply` | read | |
-| `0x1722E8`, `0x327E28` | `cam_volume_sphere_contains`, the octree cell test | read | |
+| `0x1722E8`, `0x327E28` | `cam_volume_sphere_contains`, `octree_cell_test` | read | The cell test's "wholly in" is all but unreachable ([world.md](world.md)), so `cam_trigger_test` always goes through `cam_octree_collect_partial`. |
 | `0x26F5C8` | `game_start_replay` | read | State 7; trigger mask 1. |
 | **Second pass** | | | |
 | `0x15C298`–`0x15C980` (20) | — | skim | Not the camera: the back end's last unit (accessors of its globals in `.bss`, static destructors freeing them through `0x317B78`, small classes with vtables `0x45A7D8`–`0x45A958`, its static constructor `0x15C960`). |

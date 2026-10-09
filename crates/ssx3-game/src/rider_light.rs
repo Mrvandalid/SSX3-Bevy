@@ -2,14 +2,16 @@
 //! [`ssx3_fx::light`]): each tick every racer's effects record eases its
 //! light set toward the WorldPainter Lighting setting's at the rider
 //! (`fx_view_step` `0x2ED1B8`) and, one tick in three, picks the eight
-//! lights reaching the hips most strongly (`rider_pick_lights` `0x122088`);
+//! lights of the octree's near set in its box reaching the hips most
+//! strongly (`world_collect_near` `0x332880`, `rider_pick_lights`
+//! `0x122088`);
 //! each frame the rider's set is built from it (`rider_lighting`
 //! `0x1220D8`: the rim seen from the camera, the picked lights, the board's)
 //! and handed to the rider's and the board's materials.
 
 use bevy::prelude::*;
 use ssx3_formats::irradiance::{Irradiance, LightSet};
-use ssx3_formats::world::light::{Light, kind};
+use ssx3_formats::world::light::Light;
 use ssx3_fx::light::{self, ViewLighting};
 
 use crate::gs::RiderMaterial;
@@ -31,12 +33,12 @@ pub struct BoardOf(pub usize);
 
 /// What the riders are lit by, handed over at load: the light sets of
 /// `IRR.DAT`, the default set (`0x22E170`, by the event raced) and the
-/// world's lights.
+/// world's lights as placed in the octree.
 #[derive(Resource)]
 pub struct Lighting {
     pub irr: Irradiance,
     pub default: usize,
-    pub lights: Vec<Light>,
+    pub lights: light::WorldLights,
 }
 
 /// How many lights a rider takes (`rider_pick_lights`'s 8, into
@@ -84,13 +86,19 @@ fn step_views(ride: Option<Res<crate::ride::Ride>>, lighting: Option<Res<Lightin
         view.query(painter, b.ground_point.x, b.ground_point.y, false);
         let second = trails.colours.get(k).map_or(ssx3_fx::ground::WHITE, |c| c.1);
         view.step_set(second, &lighting.irr, lighting.default);
+        // On the other ticks the game refreshes too when the octree has lost
+        // an object since the near set was gathered (its count `+0xA0`, by a
+        // location's unloading or a trigger's removal), which never happens
+        // here, or while the mission recorder records or plays (`0x1448A8`;
+        // never in retail).
         if ride.race.tick.rem_euclid(3) == (k as i64) % 3 {
             let hips = b.hips.map_or(b.pos + b.normal * 90.0, |(h, _)| b.pos + h);
-            // The world's directional lights (one a location) would take a
-            // slot each but add nothing; they aren't candidates here.
-            let candidates = lighting.lights.iter().filter(|l| l.kind != kind::DIRECTIONAL);
-            let chosen = light::pick(candidates, hips, PICKED);
-            picked[k] = chosen.iter().filter_map(|c| lighting.lights.iter().position(|l| std::ptr::eq(l, *c))).collect();
+            // The near set (`world_collect_near` `0x332880`) in the rider's
+            // box from its last post-step (`rider_bounds`).
+            let forward = b.frame_forward();
+            let (lo, hi) = light::rider_box(b.pos, forward.cross(b.up), forward, b.up);
+            let near = lighting.lights.near(lo, hi);
+            picked[k] = lighting.lights.pick(&near, hips, PICKED);
         }
     }
 }
@@ -114,7 +122,7 @@ fn light_riders(
     for (rider, index, mats) in &riders {
         let (Some(view), Some(racer)) = (views.views.get(index.0), ride.race.racers.get(index.0)) else { continue };
         let Some(hips) = rider.flap_bones[2].and_then(|j| rider.joints.get(j)).and_then(|&e| globals.get(e).ok()).map(|g| game(g.translation())) else { continue };
-        let lights: Vec<&Light> = views.picked[index.0].iter().filter_map(|&i| lighting.lights.get(i)).collect();
+        let lights: Vec<&Light> = views.picked[index.0].iter().filter_map(|&i| lighting.lights.lights.get(i)).collect();
         let set = light::rider_set(view, eye, hips, &lights, racer.board.trick_boost > 0.0);
         // `rider_draw`'s arguments to `model_draw`: the fourth (machine
         // `+0xA0`, set by nothing in a race, or the trick level over 10) for

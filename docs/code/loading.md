@@ -158,7 +158,7 @@ Built inside the cache (`stream_man_new`, `0x3A68A0`):
 | 3 instances | `+0x6C` (`0x3ABDF8`), then into the octree (type 0) by its box (`+0x60`–`+0x74`) |
 | 4 particle models | `+0x74` (`0x3AA118`) |
 | 5 particle instances | `+0x8C` (`0x3AA250`: its model reference `+0x64` resolved); `+0x08` = 7; octree type 2 by `+0x68`–`+0x7C` |
-| 6 lighting | `+0xAC` (`0x3AA7A0`); when it agrees, `+0x08` = 6 and octree type 2 by `+0x44`–`+0x58` |
+| 6 lighting | `+0xAC` (`0x3AA7A0`, read: refuses a light whose `+0x0C` has 0x100 and any kind but 1 (spot) and 2 (point); holds an accepted one's range `+0x1C` to 5000); accepted, `+0x08` = 6 and octree type 2 by `+0x44`–`+0x58` (so no directional or ambient light is in the octree; [effects.md](effects.md), *The near set's lights*) |
 | 7 halos | `+0xA4` (`0x3AA728`); `+0x08` = 8; octree type 2 by `+0x28`–`+0x3C` |
 | 8 splines | `+0x94` (`0x3AA4B0`); each segment (count `+0x20`, list `+0x24`, next `+0x64`): `+0x08` = 1, octree type 2 by `+0x6C`–`+0x80` |
 | 9 textures | registered with the renderer (`gfx` vtable `+0x174`) under its id |

@@ -99,7 +99,8 @@ fn load(
         if let Some(irr) = irr {
             let default = irr.find(ssx3_fx::light::default_set_name(event));
             default_set = default;
-            commands.insert_resource(crate::rider_light::Lighting { irr, default, lights: w.lights.iter().map(|(_, l)| l.clone()).collect() });
+            let lights = ssx3_fx::light::WorldLights::new(w.lights.iter().map(|(_, l)| l.clone()));
+            commands.insert_resource(crate::rider_light::Lighting { irr, default, lights });
         }
     }
     let lit = args.plain;
@@ -406,9 +407,9 @@ type PiecesKey = (world::model::ObjectId, Shade);
 /// objects' set, `xOBR1` on the disc) or else its first, looked up by name
 /// (`irradiance_find`, 0 when missing); with neither, the default set
 /// (gp+0x12EC, the event's, `0x22E170`). The game reads the player's
-/// location's WorldPainter (gp+0x788); here the instance's own location
-/// (`docs/deviations.md`). The lights near it are added as it is drawn
-/// (`crate::instance_light`).
+/// location's WorldPainter (gp+0x788), which `crate::instance_light` passes
+/// as it draws the instance, adding the lights near it; the meshes are
+/// built with the instance's own location's, shown until it is first drawn.
 pub(crate) fn lit_set(painter: Option<&world::painter::Painter>, irr: &ssx3_formats::irradiance::Irradiance, x: f32, y: f32, default: usize) -> usize {
     let record = painter.and_then(|p| p.lighting_at(x, y));
     let name = record.as_ref().and_then(|l| [&l.names[3], &l.names[0]].into_iter().find(|n| !n.is_empty()));
@@ -809,9 +810,9 @@ fn scroll_textures(
 
 /// A copy a MultiSplineModifier added (`0x35A0C0`): the instance it copies and which.
 #[derive(Component)]
-struct ScriptCopy {
-    location: u8,
-    id: u32,
+pub(crate) struct ScriptCopy {
+    pub(crate) location: u8,
+    pub(crate) id: u32,
     index: usize,
     scale: f32,
 }
