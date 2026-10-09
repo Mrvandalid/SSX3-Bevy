@@ -494,6 +494,7 @@ impl Race {
         for (k, r) in self.racers.iter_mut().enumerate() {
             if let Some((point, dir)) = r.teleport_to.take() {
                 r.board.teleport(world, point, dir);
+                r.tricks.teleported();
                 ev.placed.push(k);
             }
         }
@@ -679,6 +680,11 @@ impl Race {
                 b.fall_attacks |= b.falling && b.fall_wait == 2;
                 false
             };
+            // The riders after it in this tick's order see its punch as its
+            // state step left it (their controllers run after it: `ai_block`).
+            if let Some(Some(me)) = riders.get_mut(k) {
+                me.punching = r.board.fight.is_some_and(|f| f.on_layer() && f.punching());
+            }
             // A punch or block just started on layer 1 (`anim_start_clip`):
             // a reaction, glance or overlay there fades out beneath it over
             // its blend.

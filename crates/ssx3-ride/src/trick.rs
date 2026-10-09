@@ -2216,6 +2216,13 @@ impl Tricks {
         self.meter_add(self.meter * share);
     }
 
+    /// A teleport (`rider_teleport`: `trick_reset_to_path(1)`, its meter
+    /// share unused, as the finish's): the sequence banked apart, the
+    /// sequence and the combo ended unpaid.
+    pub fn teleported(&mut self) {
+        self.finish();
+    }
+
     /// Into the finish state (its entry calls `0x119368` too, its meter
     /// share left unused): the sequence's points banked apart, as a
     /// reset's (`trick+0x1A4`, not the score), the sequence and the combo

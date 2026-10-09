@@ -1100,7 +1100,8 @@ impl Board {
         let flat = Vec3::new(dir.x, dir.y, 0.0).normalize_or(Vec3::X);
         let mut b = Board::fresh(point, flat);
         if let Some(hit) = hit {
-            (b.pos, b.normal, b.grounded) = (hit.point, hit.outward, true);
+            // Its up turned onto the ground normal (`rider_place`).
+            (b.pos, b.normal, b.up, b.grounded) = (hit.point, hit.outward, hit.outward, true);
             b.surface = world.tris[hit.tri as usize].surface;
             b.heading = Quat::from_rotation_arc(Vec3::Z, hit.outward) * flat;
         }
