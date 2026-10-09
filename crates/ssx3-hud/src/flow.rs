@@ -391,7 +391,7 @@ mod tests {
         }
     }
 
-    fn drawn(f: &Flow, ctx: &Ctx) -> usize {
+    fn drawn(f: &mut Flow, ctx: &Ctx) -> usize {
         let mut out = ui::Output::default();
         f.overlays.draw(ctx, &mut out);
         out.quads().count()
@@ -407,7 +407,7 @@ mod tests {
         run(&mut f, &ctx, 60, &idle);
         // The screen before the race: the game held, the HUD hidden.
         assert_eq!((f.state, f.race_runs(), f.overlays.hide), (2, false, 1));
-        assert!(f.overlays.paused() && drawn(&f, &ctx) > 0);
+        assert!(f.overlays.paused() && drawn(&mut f, &ctx) > 0);
         f.tick(&ctx, &NEXT, false, &idle);
         run(&mut f, &ctx, 3, &idle);
         assert_eq!((f.state, f.race_runs()), (3, true));
@@ -421,7 +421,7 @@ mod tests {
         assert_eq!(f.state, 5);
         // Still moving: the finish's screen comes at 180 ticks and stays.
         run(&mut f, &ctx, 400, &over);
-        assert!(f.overlays.showing(0xC) && f.state == 5 && drawn(&f, &ctx) > 0);
+        assert!(f.overlays.showing(0xC) && f.state == 5 && drawn(&mut f, &ctx) > 0);
         // Stopped: the camera's part over, it may close; 3 s after its
         // set-up, the results.
         let stopped = Status { stopped: true, ..over };
@@ -431,7 +431,7 @@ mod tests {
         assert_eq!(f.state, 7);
         run(&mut f, &ctx, 120, &stopped);
         assert!(f.overlays.showing(0xB) && !f.overlays.showing(0xC) && f.overlays.hide == 1);
-        assert!(drawn(&f, &ctx) > 0);
+        assert!(drawn(&mut f, &ctx) > 0);
         // Quick Play's menu waits on Restart: its dialog, Yes, and the race
         // is tried again from its screen.
         f.events.clear();

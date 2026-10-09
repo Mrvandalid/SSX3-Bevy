@@ -565,7 +565,7 @@ impl Overlays {
                             let label = LABELS[id as usize];
                             let key = name_hash(label);
                             if ctx.strings.get(key).is_some() {
-                                screen.set_text_key(ctx, k, key);
+                                screen.set_text_key(k, key);
                             } else {
                                 screen.set_text_raw(k, label);
                             }
@@ -613,7 +613,7 @@ impl Overlays {
                         6 => "kT_CMNSaveBeforeQuit",
                         _ => "kT_OVRCMNQuitComp",
                     };
-                    screen.set_text_key(ctx, k, name_hash(key));
+                    screen.set_text_key(k, name_hash(key));
                     if (y.kind == 1 || y.kind == 6)
                         && let Some(c) = screen.find_name("title_quitchallenge")
                     {
@@ -781,7 +781,7 @@ impl Overlays {
     /// `0x20D220`: a results screen with one option (Continue, gp−0x890):
     /// the HUD hidden, the menu silent as it moves, the first item labelled
     /// with its option, the other four hidden and passed over.
-    fn one_option(&mut self, ctx: &Ctx, s: &mut State) {
+    fn one_option(&mut self, s: &mut State) {
         self.hide += 1;
         let screen = &mut s.screens[s.main];
         if let Some(m) = screen.find_name("overlayMenu")
@@ -792,7 +792,7 @@ impl Overlays {
         for i in 0..5 {
             let Some(k) = screen.find_name(&format!("overlayOpt{i}")) else { continue };
             if i == 0 {
-                screen.set_text_key(ctx, k, name_hash(RESULT_LABELS[ONE_OPTION as usize]));
+                screen.set_text_key(k, name_hash(RESULT_LABELS[ONE_OPTION as usize]));
                 screen.elements[k].value = ONE_OPTION;
             } else {
                 screen.elements[k].set(flag::VISIBLE, false);
@@ -811,7 +811,7 @@ impl Overlays {
             return;
         }
         load(ctx, s, "OV_darkblue", false);
-        self.one_option(ctx, s);
+        self.one_option(s);
         let info = &self.info;
         let caps = ctx.strings.get(name_hash("kT_cmnRaceCaps")).unwrap_or("");
         set_raw(s, "track_event", &format!("{} - {caps}", info.event));
@@ -827,14 +827,14 @@ impl Overlays {
             }
             set_shown(s, "title", false);
         } else {
-            set_key(ctx, s, "title", if info.mode == 2 { "kT_CMNStateMultiPlay" } else { "kT_CMNStateQuickPlay" });
+            set_key(s, "title", if info.mode == 2 { "kT_CMNStateMultiPlay" } else { "kT_CMNStateQuickPlay" });
         }
         let objective = match info.heat {
             1 => "kT_CMNRaceTop3SemiFinal",
             2 => "kT_OVRRaceObjectives20",
             _ => "kT_OVRRaceObjectives15",
         };
-        set_key(ctx, s, "objTextLine1", objective);
+        set_key(s, "objTextLine1", objective);
         // The riders by slot (the riders' manager's count, `+0x78`).
         for i in 0..6 {
             let line = format!("rider{}", i + 1);
@@ -930,9 +930,9 @@ impl Overlays {
             _ => Some("kT_OVRFinalResults"),
         };
         if let Some(t) = title {
-            set_key(ctx, s, "title", t);
+            set_key(s, "title", t);
         }
-        set_key(ctx, s, "finalScoreTime", if kind == 0 || kind == 5 { "kT_OVRCMNTime" } else { "kT_OVRCMNScore" });
+        set_key(s, "finalScoreTime", if kind == 0 || kind == 5 { "kT_OVRCMNTime" } else { "kT_OVRCMNScore" });
         let rows = if challenge {
             2
         } else if kind == 0 {
@@ -987,7 +987,7 @@ impl Overlays {
                 _ => "kT_OVRHELPSorryLose",
             }
         };
-        set_key(ctx, s, "helptext", help);
+        set_key(s, "helptext", help);
         if mode == 1 {
             options[0] = 3;
         }
@@ -1020,7 +1020,7 @@ impl Overlays {
         let screen = &mut s.screens[s.main];
         for (i, &o) in options.iter().enumerate() {
             if let Some(k) = screen.find_name(&format!("overlayOpt{i}")) {
-                screen.set_text_key(ctx, k, name_hash(RESULT_LABELS[o as usize]));
+                screen.set_text_key(k, name_hash(RESULT_LABELS[o as usize]));
                 screen.elements[k].value = o;
             }
         }
@@ -1028,10 +1028,10 @@ impl Overlays {
 
     /// The overlays' draw (`uistack_draw`, `0x39E730`): the stack's drawn
     /// states (bottom first, so the top draws last), then the residents.
-    pub fn draw(&self, ctx: &Ctx, out: &mut ui::Output) {
-        for s in self.stack.iter().rev().chain(&self.residents) {
+    pub fn draw(&mut self, ctx: &Ctx, out: &mut ui::Output) {
+        for s in self.stack.iter_mut().rev().chain(&mut self.residents) {
             if s.drawn || matches!(s.kind, Kind::Pda) {
-                for screen in &s.screens {
+                for screen in &mut s.screens {
                     screen.draw(ctx, out);
                 }
             }
@@ -1088,10 +1088,10 @@ fn set_raw(s: &mut State, name: &str, text: &str) {
 }
 
 /// A text of the `+0x40` screen set to a key (`ui_text_set_id`).
-fn set_key(ctx: &Ctx, s: &mut State, name: &str, key: &str) {
+fn set_key(s: &mut State, name: &str, key: &str) {
     let screen = &mut s.screens[s.main];
     if let Some(k) = screen.find_name(name) {
-        screen.set_text_key(ctx, k, name_hash(key));
+        screen.set_text_key(k, name_hash(key));
     }
 }
 
@@ -1138,10 +1138,10 @@ struct StateOwner<'a> {
 }
 
 impl Owner for StateOwner<'_> {
-    fn element_event(&mut self, ctx: &Ctx, screen: &mut Screen, element: usize, event: u32) {
+    fn element_event(&mut self, _: &Ctx, screen: &mut Screen, element: usize, event: u32) {
         let newest = self.newest.as_deref_mut();
         match self.kind {
-            Kind::Pause(p) => pause_event(self.o, p, ctx, screen, newest, element, event),
+            Kind::Pause(p) => pause_event(self.o, p, screen, newest, element, event),
             Kind::YesNo(y) => yesno_event(self.o, y, screen, newest, element, event),
             Kind::Pda => {}
             // `0x20D360`: chosen, the flow's next step after it.
@@ -1208,7 +1208,7 @@ impl Owner for StateOwner<'_> {
 
 /// `ov_pause_event` (`0x1F8990`): the element's colour on its own screen;
 /// the objects and threads it finds on the state's newest screen.
-fn pause_event(o: &mut Overlays, p: &mut Pause, ctx: &Ctx, screen: &mut Screen, newest: Option<&mut Screen>, element: usize, event: u32) {
+fn pause_event(o: &mut Overlays, p: &mut Pause, screen: &mut Screen, newest: Option<&mut Screen>, element: usize, event: u32) {
     let id = (screen.elements[element].value as usize).min(13);
     let allowed = p.allowed.get(id).copied().unwrap_or(false);
     match event {
@@ -1226,7 +1226,7 @@ fn pause_event(o: &mut Overlays, p: &mut Pause, ctx: &Ctx, screen: &mut Screen, 
                 p.highlight = Some(top.play_id(fr, true));
             }
             if let Some(k) = top.find_name("help0") {
-                top.set_text_key(ctx, k, name_hash(HELP[id]));
+                top.set_text_key(k, name_hash(HELP[id]));
             }
         }
         // Focus lost: the plain colour, the highlight thread sent to "%s_R".
@@ -1360,6 +1360,38 @@ pub fn first_names(chardb: &[u8]) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::ui::{Input, Strings};
+
+    /// The objective line before the race and the standings' help line
+    /// wrap (their records' bit 7) to their boxes as the screens' first
+    /// frames set them: each line's advances within the box.
+    #[test]
+    fn retail_the_race_screens_wrap_their_lines() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let a = crate::Assets::load(&root).unwrap();
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
+        let strings = Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/OVAMER.LOC")).unwrap()]);
+        let ctx = Ctx { lui: &a.textures, strings: &strings, fonts: [&a.fefont, &a.hudfont] };
+        for (id, name) in [(8, "objTextLine1"), (0xB, "helptext")] {
+            let info = RaceInfo { event: "Snow Jam".into(), names: ["Zoe", "Mac", "Kaori", "Moby", "Elise", "Psymon"].map(String::from).to_vec(), times: vec![10_800; 6], places: (0..6).collect(), dnf: vec![false; 6], order: (0..6).collect(), ..RaceInfo::default() };
+            let mut o = Overlays { info, ..Overlays::default() };
+            o.open(id);
+            for _ in 0..60 {
+                o.tick(&ctx, &Input::default());
+            }
+            o.draw(&ctx, &mut ui::Output::default());
+            let s = &o.stack[0];
+            let screen = &s.screens[s.main];
+            let e = &screen.elements[screen.find_name(name).unwrap()];
+            let ui::Data::Text(t) = &e.data else { panic!("{name} isn't a text") };
+            assert!(e.is(flag::WRAP) && e.size[0] > 0.0, "{name}");
+            assert!(t.lines.len() > 1, "{name}: {:?}", t.lines.iter().map(|l| String::from_utf16_lossy(l)).collect::<Vec<_>>());
+            let font = ctx.fonts[usize::from(t.font == 1)];
+            for l in &t.lines {
+                let sum: f32 = l.iter().map(|&c| font.lookup_code(c).map_or(0.0, |g| f32::from(g.advance)) * e.scale[0]).sum();
+                assert!(sum <= e.size[0], "{name}: {:?} {sum} > {}", String::from_utf16_lossy(l), e.size[0]);
+            }
+        }
+    }
 
     #[test]
     fn retail_pause_and_return() {

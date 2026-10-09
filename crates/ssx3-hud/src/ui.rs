@@ -142,8 +142,75 @@ pub struct Text {
     pub shadow: Option<[f32; 3]>,
     /// `+0xB0`: the string key's hash (0 none).
     pub key: u32,
-    /// `+0xB4`, `+0xAC`: the string's lines (split at CR).
+    /// `+0xB4`, `+0xAC`: the string's lines (split at CR or a doubled
+    /// backslash, [`split_lines`]); none until its first refresh.
     pub lines: Vec<Vec<u16>>,
+}
+
+/// The character a pair of which breaks a line in a text (gp+0x16D0, `\`).
+const BREAK: u16 = 0x5C;
+
+/// The longest string a text takes (`0x3A0A00`: 800 characters).
+const MAX_TEXT: usize = 800;
+
+/// `0x3A0A00`: a text's string split into lines at CR and at a doubled
+/// backslash (both dropped); none for a string over 800 characters (the
+/// old lines freed first, `0x3A0688`).
+pub fn split_lines(text: &[u16]) -> Vec<Vec<u16>> {
+    if text.len() > MAX_TEXT {
+        return Vec::new();
+    }
+    let mut lines = vec![Vec::new()];
+    let mut i = 0;
+    while i < text.len() {
+        let c = text[i];
+        if c == BREAK && text.get(i + 1) == Some(&BREAK) {
+            lines.push(Vec::new());
+            i += 2;
+        } else {
+            if c == 0x0D {
+                lines.push(Vec::new());
+            } else if let Some(l) = lines.last_mut() {
+                l.push(c);
+            }
+            i += 1;
+        }
+    }
+    lines
+}
+
+/// The text's wrap (`0x3A0850`, its refresh's with the element's bit 7):
+/// the string's advances (`0x3927B0`: the glyph's advance, 0 for none)
+/// summed at the element's x scale, and once the sum passes the box's
+/// width (`+0x60`) the last space seen is made a CR and the count starts
+/// again from the character after it. A doubled backslash starts the count
+/// again and forgets the space; a CR already in the string does neither,
+/// and a word with no space before it in its line is never broken.
+pub fn wrap_text(font: &Metrics, text: &[u16], scale_x: f32, width: f32) -> Vec<u16> {
+    let mut out = text.to_vec();
+    let (mut sum, mut space, mut i) = (0.0f32, None::<usize>, 0);
+    while i < out.len() {
+        let c = out[i];
+        if c == BREAK && out.get(i + 1) == Some(&BREAK) {
+            (space, sum) = (None, 0.0);
+            i += 2;
+            continue;
+        }
+        sum += font.lookup_code(c).map_or(0.0, |g| f32::from(g.advance)) * scale_x;
+        if c == 0x20 {
+            space = Some(i);
+        }
+        if width < sum
+            && let Some(s) = space
+        {
+            sum = 0.0;
+            out[s] = 0x0D;
+            i = s;
+            space = None;
+        }
+        i += 1;
+    }
+    out
 }
 
 /// A vector's fields (`UIVector`, 0x90 bytes): coloured triangles.
@@ -358,35 +425,52 @@ impl Screen {
             _ => {}
         }
         if let Data::Text(_) = self.elements[k].data {
-            self.set_text_key(ctx, k, o.u32_at(0x24));
+            self.set_text_key(k, o.u32_at(0x24));
         }
     }
 
-    /// `ui_text_set_id` (`0x3A0B50`) with its refresh (`0x3A0078`,
-    /// `0x3A0A00`): the key's string when the strings have it, split into
-    /// lines at CR; nothing otherwise.
-    pub fn set_text_key(&mut self, ctx: &Ctx, k: usize, key: u32) {
+    /// `ui_text_set_id` (`0x3A0B50`): the key kept and the string marked
+    /// stale (vtable `+0x2C` with 0); the old lines stay until the text's
+    /// next draw refreshes it ([`Screen::refresh_text`]).
+    pub fn set_text_key(&mut self, k: usize, key: u32) {
+        let e = &mut self.elements[k];
+        if let Data::Text(t) = &mut e.data {
+            t.key = key;
+            e.flags &= !flag::READY;
+        }
+    }
+
+    /// The text's refresh (`0x3A0078`, vtable `+0x84`, which its draw runs
+    /// while it has no lines or its string is stale): with a key, the key's
+    /// string when the strings have it, wrapped to the box with the
+    /// element's bit 7 ([`wrap_text`], `0x3A0850`), split into lines
+    /// ([`split_lines`]); not found, the old lines kept. Either way the
+    /// string is marked in place.
+    pub fn refresh_text(&mut self, ctx: &Ctx, k: usize) {
         let e = &mut self.elements[k];
         let Data::Text(t) = &mut e.data else { return };
-        t.key = key;
-        e.flags &= !flag::READY;
-        if key == 0 {
+        if t.key == 0 {
             return;
         }
-        if let Some(s) = ctx.strings.get(key) {
+        if let Some(s) = ctx.strings.get(t.key) {
             let units: Vec<u16> = s.encode_utf16().collect();
-            t.lines = units.split(|&c| c == 0x0D).map(<[u16]>::to_vec).collect();
-            e.flags |= flag::READY;
+            let units = if e.flags & flag::WRAP != 0 { wrap_text(ctx.fonts[usize::from(t.font == 1)], &units, e.scale[0], e.size[0]) } else { units };
+            t.lines = split_lines(&units);
         }
+        e.flags |= flag::READY;
     }
 
-    /// `ui_text_set_raw` (`0x3A07A0`): the text itself.
+    /// `ui_text_set_raw` (`0x3A07A0`, `0x3A07C0`): the key cleared and the
+    /// text itself split into lines ([`split_lines`]) when shorter than 511
+    /// characters, never wrapped (its refresh needs a key).
     pub fn set_text_raw(&mut self, k: usize, text: &str) {
         let e = &mut self.elements[k];
         if let Data::Text(t) = &mut e.data {
             t.key = 0;
-            t.lines = vec![text.encode_utf16().collect()];
             e.flags |= flag::READY;
+            if text.len() + 1 < 0x200 {
+                t.lines = split_lines(&text.encode_utf16().collect::<Vec<u16>>());
+            }
         }
     }
 
@@ -808,24 +892,34 @@ impl Screen {
         true
     }
 
-    /// Draws the screen: its root's visible children at (0, 0).
-    pub fn draw(&self, ctx: &Ctx, out: &mut Output) {
+    /// Draws the screen: its root's visible children at (0, 0). A text with
+    /// no lines or a stale string is refreshed first, as its draw does
+    /// (`0x3A0138`), so it wraps to its box as the threads have set it.
+    pub fn draw(&mut self, ctx: &Ctx, out: &mut Output) {
         self.draw_element(ctx, 0, [0.0, 0.0], out);
     }
 
-    fn draw_element(&self, ctx: &Ctx, k: usize, at: [f32; 2], out: &mut Output) {
-        let e = &self.elements[k];
-        match &e.data {
-            // The group's draw (`0x3983B8`) and the menu's (`0x39B1F0`): each
-            // visible child at the offset plus its own place.
-            Data::Group | Data::Menu(_) => {
-                let at = [at[0] + e.pos[0], at[1] + e.pos[1]];
-                for &c in &e.children {
-                    if self.elements[c].is(flag::VISIBLE) {
-                        self.draw_element(ctx, c, at, out);
-                    }
+    fn draw_element(&mut self, ctx: &Ctx, k: usize, at: [f32; 2], out: &mut Output) {
+        if let Data::Text(t) = &self.elements[k].data
+            && (t.lines.is_empty() || !self.elements[k].is(flag::READY))
+        {
+            self.refresh_text(ctx, k);
+        }
+        // The group's draw (`0x3983B8`) and the menu's (`0x39B1F0`): each
+        // visible child at the offset plus its own place.
+        if let Data::Group | Data::Menu(_) = self.elements[k].data {
+            let at = [at[0] + self.elements[k].pos[0], at[1] + self.elements[k].pos[1]];
+            for i in 0..self.elements[k].children.len() {
+                let c = self.elements[k].children[i];
+                if self.elements[c].is(flag::VISIBLE) {
+                    self.draw_element(ctx, c, at, out);
                 }
             }
+            return;
+        }
+        let e = &self.elements[k];
+        match &e.data {
+            Data::Group | Data::Menu(_) => {}
             Data::Icon(i) => draw_icon(e, i, at, out),
             Data::Text(t) => draw_text(ctx, e, t, at, out),
             Data::Vector(v) => draw_vector(e, v, at, out),
@@ -1137,6 +1231,85 @@ mod tests {
         assert_eq!(align(&e, [10.0, 20.0], [4.0, 6.0]), [8.0, 17.0]);
         base_channel(&mut e, 12, (4 | 0x20) as f32, true);
         assert_eq!(align(&e, [10.0, 20.0], [4.0, 6.0]), [6.0, 14.0]);
+    }
+
+    fn units(s: &str) -> Vec<u16> {
+        s.encode_utf16().collect()
+    }
+
+    #[test]
+    fn splits_lines_at_cr_and_doubled_backslashes() {
+        let lines = split_lines(&units("ab\rcd\\\\ef\\g\r"));
+        assert_eq!(lines, [units("ab"), units("cd"), units("ef\\g"), units("")]);
+        assert_eq!(split_lines(&[]), [Vec::<u16>::new()]);
+        // Over 800 characters: none.
+        assert!(split_lines(&vec![0x41; 801]).is_empty());
+        assert_eq!(split_lines(&vec![0x41; 800]).len(), 1);
+    }
+
+    /// The test font's advances: the space 4, 'A' 7.
+    #[test]
+    fn wraps_at_the_last_space_once_past_the_box() {
+        let f = crate::font::tests::font();
+        let wrap = |s: &str, w: f32| String::from_utf16(&wrap_text(&f, &units(s), 1.0, w)).unwrap();
+        // "AA AA" sums 32: past 30 at the fifth character, so the space
+        // before it breaks; the count starts again after it.
+        assert_eq!(wrap("AA AA AA", 30.0), "AA\rAA\rAA");
+        // Only past the width breaks (32 holds "AA AA"), and a space that
+        // takes the sum past it breaks itself.
+        assert_eq!(wrap("AA AA AA", 32.0), "AA AA\rAA");
+        // At the x scale.
+        assert_eq!(String::from_utf16(&wrap_text(&f, &units("AA AA AA"), 2.0, 60.0)).unwrap(), "AA\rAA\rAA");
+        // A word with no space before it is never broken.
+        assert_eq!(wrap("AAAAAA AA", 10.0), "AAAAAA\rAA");
+        // A doubled backslash starts the count again; a CR doesn't.
+        assert_eq!(wrap("AA\\\\AA AA", 20.0), "AA\\\\AA\rAA");
+        assert_eq!(wrap("AAA\rA AA", 25.0), "AAA\rA\rAA");
+    }
+
+    #[test]
+    fn a_text_wraps_to_its_box_when_drawn() {
+        let font = crate::font::tests::font();
+        let key = name_hash("kT_Test");
+        let strings = Strings(vec![Loc { strings: vec!["AA AA AA".into()], hashes: vec![(key, 0)] }]);
+        let lui = Lui::default();
+        let ctx = Ctx { lui: &lui, strings: &strings, fonts: [&font, &font] };
+        let mut root = Element::new(GROUP, 0, Data::Group);
+        root.children.push(1);
+        let mut text = Element::new(TEXT, 1, Data::Text(Text { font: 0, shadow: None, key: 0, lines: Vec::new() }));
+        text.parent = Some(0);
+        text.set(flag::WRAP, true);
+        let mut s = Screen { frames: Vec::new(), elements: vec![root, text], threads: Vec::new(), next_thread: 0 };
+        let lines = |s: &Screen| match &s.elements[1].data {
+            Data::Text(t) => t.lines.iter().map(|l| String::from_utf16(l).unwrap()).collect::<Vec<_>>(),
+            _ => Vec::new(),
+        };
+        // The key's string waits for the draw, by when a thread has set the box.
+        s.set_text_key(1, key);
+        s.elements[1].size[0] = 30.0;
+        assert!(lines(&s).is_empty());
+        s.draw(&ctx, &mut Output::default());
+        assert_eq!(lines(&s), ["AA", "AA", "AA"]);
+        assert!(s.elements[1].is(flag::READY));
+        // Set again, the old lines stay until the next draw.
+        s.set_text_key(1, key);
+        s.elements[1].size[0] = 32.0;
+        assert_eq!(lines(&s).len(), 3);
+        s.draw(&ctx, &mut Output::default());
+        assert_eq!(lines(&s), ["AA AA", "AA"]);
+        // Without bit 7 one line; a key the strings haven't keeps the old.
+        s.elements[1].set(flag::WRAP, false);
+        s.set_text_key(1, key);
+        s.draw(&ctx, &mut Output::default());
+        assert_eq!(lines(&s), ["AA AA AA"]);
+        s.set_text_key(1, name_hash("kT_None"));
+        s.draw(&ctx, &mut Output::default());
+        assert_eq!(lines(&s), ["AA AA AA"]);
+        // A raw text is split but never wrapped.
+        s.elements[1].set(flag::WRAP, true);
+        s.set_text_raw(1, "AA AA AA\rB");
+        s.draw(&ctx, &mut Output::default());
+        assert_eq!(lines(&s), ["AA AA AA", "B"]);
     }
 
     struct Quiet;
