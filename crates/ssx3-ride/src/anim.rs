@@ -33,6 +33,9 @@ pub struct Inputs {
     /// (clip, time, weight), over the spine and arms
     /// ([`crate::rivals::fight_layers`]).
     pub fight: [Option<(usize, f32, f32)>; 2],
+    /// The punches and blocks it started over, fading out on layer 1
+    /// beneath it (newest first), likewise.
+    pub fight_faded: [Option<(usize, f32, f32)>; 2],
     /// The grind anim's blend (`Rider+0x238`), and a press hold's
     /// (clamp(2 × `+0x274` − 1, ±1)).
     pub grind: f32,
@@ -332,12 +335,91 @@ pub fn average<T>(layer: impl IntoIterator<Item = (f32, T)>, lerp: impl Fn(T, T,
     acc
 }
 
+/// A pose as the blender writes it, value by value (`anim_blend`): each
+/// bone's rotation, the root's translation, the board's bones.
+pub trait Slots: Clone {
+    /// How many values it has.
+    fn slots(&self) -> usize;
+    /// Whether an instance over the bones of `mask` writes value `i`.
+    fn in_mask(&self, i: usize, mask: &[bool]) -> bool;
+    /// Value `i` lerped toward `to`'s by `f` (a rotation's by normalised
+    /// lerp the short way round).
+    fn lerp_slot(&mut self, i: usize, to: &Self, f: f32);
+    /// Value `i` set to `from`'s.
+    fn copy_slot(&mut self, i: usize, from: &Self);
+}
+
+/// One of the blender's instances: its track's layer (layer 0's lie over
+/// layer 1's, which lie over layer 2's: `0x48D178`), its weight, its pose
+/// and the bones it covers (every value without a mask).
+pub struct Instance<'a, P> {
+    pub layer: u8,
+    pub weight: f32,
+    pub pose: P,
+    pub mask: Option<&'a [bool]>,
+}
+
+/// `anim_blend` (`0x30EFD8`) over `instances`, layer 0's first and each
+/// layer's newest first. Value by value: an instance under 0.03 counts
+/// for nothing; each covering one, with `c` the share the layers above
+/// cover and `s` its layer's weight so far (its own in it), sets the value
+/// toward its own by (1 − c) × w / s, snapped ([`snap`]: 1 sets it
+/// outright); after a layer, c grows by (1 − c) × the layer's weight, at
+/// most 1. So a layer's instances average by weight and cover what lies
+/// beneath by their sum. A value no instance covers keeps the bottom
+/// instance's (the game's is the bone's rest; layer 2's motions cover
+/// every one). None without an instance of any weight.
+pub fn blend<P: Slots>(instances: &[Instance<'_, P>]) -> Option<P> {
+    let mut out = instances.iter().rev().find(|x| x.weight >= 0.03)?.pose.clone();
+    for i in 0..out.slots() {
+        let mut cover = 0.0f32;
+        let mut k = 0;
+        while let Some(first) = instances.get(k) {
+            let layer = first.layer;
+            let mut sum = 0.0;
+            while let Some(x) = instances.get(k).filter(|x| x.layer == layer) {
+                k += 1;
+                if x.weight < 0.03 || x.mask.is_some_and(|m| !out.in_mask(i, m)) {
+                    continue;
+                }
+                sum += x.weight;
+                let f = snap((1.0 - cover) * x.weight / sum);
+                if f == 1.0 {
+                    out.copy_slot(i, &x.pose);
+                } else if f > 0.0 {
+                    out.lerp_slot(i, &x.pose, f);
+                }
+            }
+            cover = (cover + (1.0 - cover) * sum).min(1.0);
+        }
+    }
+    Some(out)
+}
+
+/// The board root's place (`Anim::board_root`): a value only the
+/// instances without a mask write.
+impl Slots for Vec3 {
+    fn slots(&self) -> usize {
+        1
+    }
+    fn in_mask(&self, _: usize, _: &[bool]) -> bool {
+        false
+    }
+    fn lerp_slot(&mut self, _: usize, to: &Self, f: f32) {
+        *self = self.lerp(*to, f);
+    }
+    fn copy_slot(&mut self, _: usize, from: &Self) {
+        *self = *from;
+    }
+}
+
 /// A reaction or glance on layer 1: its clip, its time (s) and rate, the
 /// seconds since it started, and the bones it covers. It goes at its end
 /// (end behaviour 0), once its time, summed a step at a time in the EE's
 /// arithmetic, reaches its length by an exact test (`anim_track_advance`,
 /// `0x3132D8`): 1/60 eighty times falls just short of 40/30, so a 41-frame
-/// clip holds 81 steps.
+/// clip holds 81 steps. A punch or block started over it fades it out
+/// (`out`), and it goes when that's done.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Reaction {
     pub clip: usize,
@@ -345,19 +427,44 @@ pub struct Reaction {
     pub rate: f32,
     pub age: f32,
     pub mask: crate::pose::BoneMask,
+    /// Fading out (`0x313748`): its weight `+0x94` and the seconds left
+    /// until it is 0 (`anim_fade_step`).
+    pub out: Option<(f32, f32)>,
 }
 
 impl Reaction {
     pub fn new(clip: usize, rate: f32, mask: crate::pose::BoneMask) -> Self {
-        Reaction { clip, time: 0.0, rate, age: 0.0, mask }
+        Reaction { clip, time: 0.0, rate, age: 0.0, mask, out: None }
     }
 
-    /// Its weight (`anim_fade_step`, `anim_sub_weight`): faded in from 0 over
-    /// 0.23 s, held under (length − time) / 0.33 near the end (every
-    /// layer-1 anim's record has these, 0x13A–0x147).
+    /// Its weight (`anim_sub_weight`, `0x313A98`): the instance's `+0x94`,
+    /// faded in from 0 over the record's blend (0.23 s) or fading out,
+    /// held under time / 0.23 near the start and (length − time) / 0.33
+    /// near the end (every layer-1 anim's record has these, 0x13A–0x147).
     pub fn weight(&self, length: f32) -> f32 {
         use crate::reaction::{FADE_IN, FADE_OUT};
-        (self.age / FADE_IN).min((length - self.time) / FADE_OUT).clamp(0.0, 1.0)
+        let w = self.out.map_or((self.age / FADE_IN).min(1.0), |(w, _)| w);
+        w.min(self.time / FADE_IN).min((length - self.time) / FADE_OUT).clamp(0.0, 1.0)
+    }
+
+    /// Faded out from its weight now over `blend` s, or the shorter time a
+    /// fade-out under way has left (`0x313748`, from `anim_start_clip`).
+    pub fn fade_out(&mut self, blend: f32) {
+        use crate::reaction::FADE_IN;
+        self.out = Some(match self.out {
+            Some((w, left)) => (w, left.min(blend)),
+            None => ((self.age / FADE_IN).min(1.0), blend),
+        });
+    }
+
+    /// A step of `dt` s (update kind 0): its time at its rate, summed as
+    /// the EE sums it (`anim_track_advance`), then its fade-out
+    /// (`anim_fade_step`). False once it goes: at its end, or faded out.
+    pub fn step(&mut self, dt: f32, length: f32) -> bool {
+        self.time = crate::fpu::add(self.time, crate::fpu::mul(self.rate, dt));
+        self.age += dt;
+        let faded = self.out.as_mut().is_some_and(|(w, left)| fade_step(w, left, 0.0, dt));
+        self.time < length && !faded
     }
 }
 
@@ -497,19 +604,44 @@ impl Clips {
         // same anim, clip and placement; the oldest found) comes back in
         // the new one's place: its times and its weight, faded in over the
         // blend × what it lacks; the old instance goes.
+        if let Some((playing, weight)) = self.revive(next) {
+            (self.current, self.weight, self.fade_in) = (playing, weight, if weight < 1.0 { blend * (1.0 - weight) } else { 0.0 });
+        } else {
+            (self.current, self.weight, self.fade_in) = (next, 0.0, blend);
+        }
+        self.fading.truncate(MAX_FADING);
+    }
+
+    /// The oldest motion fading out that is `next` (`anim_start_clip`: the
+    /// same anim, clip and placement), taken off the layer: what plays on
+    /// in its place (its times, unless driven) and its weight.
+    fn revive(&mut self, next: Playing) -> Option<(Playing, f32)> {
         let same = |p: &Playing| p.driven == next.driven && p.mirror == next.mirror && p.root == next.root && match (p.blend, next.blend) {
             (Some(a), Some(b)) => a == b,
             (None, None) => p.clip == next.clip,
             _ => false,
         };
-        if let Some(k) = self.fading.iter().rposition(|f| same(&f.playing)) {
-            let old = self.fading.remove(k);
-            let playing = if next.driven.is_some() { next } else { old.playing };
-            (self.current, self.weight, self.fade_in) = (playing, old.weight, if old.weight < 1.0 { blend * (1.0 - old.weight) } else { 0.0 });
-        } else {
-            (self.current, self.weight, self.fade_in) = (next, 0.0, blend);
+        let k = self.fading.iter().rposition(|f| same(&f.playing))?;
+        let old = self.fading.remove(k);
+        Some((if next.driven.is_some() { next } else { old.playing }, old.weight))
+    }
+
+    /// `next` straight on in place of what plays (`anim_swap`, `0x312840`:
+    /// the end behaviours 1–3, 7 and 8): the old motion goes, `next` starts
+    /// as [`Clips::switch`] starts it over `blend` (what's fading keeps the
+    /// shorter time left; a motion fading out that is `next` comes back),
+    /// and it takes the old one's weight and the rest of its fade in.
+    pub fn swap(&mut self, next: Playing, blend: f32) {
+        let next = Playing { mirror: self.mirror, root: self.root, ..next };
+        let (weight, fade_in) = (self.weight, self.fade_in);
+        if blend <= 0.0 {
+            self.fading.clear();
         }
-        self.fading.truncate(MAX_FADING);
+        for f in &mut self.fading {
+            f.left = f.left.min(blend);
+        }
+        let playing = self.revive(next).map_or(next, |(p, _)| p);
+        (self.current, self.weight, self.fade_in) = (playing, weight, fade_in);
     }
 
     /// The layer's motions and their weights, newest first.
@@ -583,10 +715,18 @@ pub fn brake_pair(c: [usize; 3], p: f32) -> (usize, usize, f32) {
     (c[1], if p > 0.0 { c[2] } else { c[0] }, 1.0 - p.abs())
 }
 
+/// The seconds a frame lasts, as the game's lengths take it (gp−0x322C,
+/// gp−0x3238).
+pub const FRAME_TIME: f32 = 0.033_333_335;
+
 /// A clip's length in seconds as the game counts it: its loop period, from
-/// the first frame to the last.
+/// the first frame to the last, (frames − 1) × [`FRAME_TIME`] in the EE's
+/// arithmetic (a sub-clip's length, `0x313978`; `anim_length`,
+/// `0x3124B8`). For some frame counts (26, 28, 30, …) it is an ulp below
+/// the quotient by 30, which an exact end test (`anim_track_advance`)
+/// feels.
 pub fn clip_length(bank: &afl::Bank, clip: usize) -> f32 {
-    bank.clips.get(clip).map_or(1.0, |c| f32::from(c.frames.max(2) - 1) / afl::FPS)
+    bank.clips.get(clip).map_or(1.0, |c| crate::fpu::mul(f32::from(c.frames.max(2) - 1), FRAME_TIME))
 }
 
 /// Advances `p` by `dt` seconds. For a lean blend, sub-clip 0 changes with
@@ -651,11 +791,7 @@ impl Anim {
         let c = &mut self.clips;
         c.step(bank, dt, 1.0, &lean);
         if let Some(mut r) = c.reaction {
-            let length = clip_length(bank, r.clip);
-            // Summed as the EE sums it (`anim_track_advance`).
-            r.time = crate::fpu::add(r.time, crate::fpu::mul(r.rate, dt));
-            r.age += dt;
-            c.reaction = (r.time < length).then_some(r);
+            c.reaction = r.step(dt, clip_length(bank, r.clip)).then_some(r);
         }
     }
 
@@ -696,20 +832,22 @@ impl Anim {
             a.lerp(b, w1 / (w0 + w1))
         };
         let c = &self.clips;
-        let layer = c.layer().filter(|(w, _)| *w > 0.0).map(|(w, p)| (w, playing(p)));
-        let mut t = average(layer, Vec3::lerp).unwrap_or_else(|| playing(&c.current));
         let at = |clip: usize, frame: f32| lib.board_at(&bank, clip, frame, self.inputs.mirror);
+        // Layer 1's overlay and a full-body reaction over layer 2's motions;
+        // the masked ones (a punch's spine and arms) leave the board be.
+        let mut xs = Vec::new();
         if let Some((clip, time, w)) = self.inputs.overlay
             && let Some(f) = frame_at(&bank, clip, time, true)
         {
-            t = t.lerp(at(clip, f), snap(w));
+            xs.push(Instance { layer: 1, weight: w, pose: at(clip, f), mask: None });
         }
         if let Some(r) = c.reaction.filter(|r| r.mask == crate::pose::BoneMask::All)
             && let Some(f) = frame_at(&bank, r.clip, r.time, false)
         {
-            t = t.lerp(at(r.clip, f), snap(r.weight(clip_length(&bank, r.clip))));
+            xs.push(Instance { layer: 1, weight: r.weight(clip_length(&bank, r.clip)), pose: at(r.clip, f), mask: None });
         }
-        t
+        xs.extend(c.layer().map(|(w, p)| Instance { layer: 2, weight: w, pose: playing(p), mask: None }));
+        blend(&xs).unwrap_or_else(|| playing(&c.current))
     }
 }
 
@@ -1037,6 +1175,15 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
                 // crouch (0x107, 0x102).
                 _ if state.charging && crouch.0 != 73 => c.start(Motion::Clip { clip: crouch.0, looping: true }, 0.23),
                 _ => {
+                    // The skate played out in the anim update (anim 0x16,
+                    // end behaviour 3): straight on to riding at its weight
+                    // (`anim_swap`), which the state's pick then keeps or
+                    // crossfades from.
+                    let skate = clips::SKATE.0.centre();
+                    if !state.skating && c.current.blend.is_none() && c.current.driven.is_none() && c.current.clip == skate && c.current.time >= crate::board::SKATE_TIME {
+                        let (ride, blend) = clips::RIDE;
+                        c.swap(Playing { clip: ride.centre(), looping: true, blend: Some(ride), ..Default::default() }, blend);
+                    }
                     let (motion, fade) = pick_motion(state, &c.current);
                     c.start(motion, fade);
                 }
@@ -1076,7 +1223,8 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
                 // A grab's layer-1 overlay; a punch or block (`rider_attack`)
                 // and its hold.
                 overlay: tricks.overlay.map(|o| (o.clip, o.time, o.weight)),
-                fight: crate::rivals::fight_layers(b.fight),
+                fight: crate::rivals::fight_layers(b.fight).0,
+                fight_faded: crate::rivals::fight_layers(b.fight).1,
                 grind: b.grind_lean.value,
                 press: match tricks.press.map(|p| p.clip()) {
                     Some(crate::press::PressClip::Blend(_, v)) => v,
@@ -1118,6 +1266,75 @@ mod tests {
             c.fading.retain_mut(|f| !fade_step(&mut f.weight, &mut f.left, 0.0, dt));
         }
         assert!(c.fading.is_empty() && c.weight == 1.0);
+    }
+
+    #[test]
+    fn the_blender_averages_a_layer_and_covers_the_one_beneath_by_its_sum() {
+        let x = |layer, weight, v: f32| Instance { layer, weight, pose: Vec3::splat(v), mask: None };
+        // Alone, a layer's motions average by weight.
+        assert_eq!(blend(&[x(2, 0.25, 4.0), x(2, 0.75, 0.0)]), Some(Vec3::splat(1.0)));
+        // One over another covers it by its weight.
+        assert_eq!(blend(&[x(1, 0.5, 2.0), x(2, 1.0, 0.0)]), Some(Vec3::splat(1.0)));
+        // Two crossfading on layer 1 summing to 1 cover layer 2 wholly.
+        assert_eq!(blend(&[x(1, 0.5, 2.0), x(1, 0.5, 4.0), x(2, 1.0, 0.0)]), Some(Vec3::splat(3.0)));
+        // Under a partly covering layer, the second motion of a crossfade
+        // lerps by (1 − c) w / s: 0.5·2 + 0.5·0 → then by 0.25 toward 4.
+        assert_eq!(blend(&[x(1, 0.5, 2.0), x(2, 0.5, 0.0), x(2, 0.5, 4.0)]), Some(Vec3::splat(1.75)));
+        // Under 0.03 counts for nothing; a masked instance leaves the board be.
+        assert_eq!(blend(&[x(1, 0.02, 9.0), x(2, 1.0, 1.0)]), Some(Vec3::splat(1.0)));
+        let masked = Instance { layer: 1, weight: 1.0, pose: Vec3::splat(9.0), mask: Some(&[true][..]) };
+        assert_eq!(blend(&[masked, x(2, 1.0, 1.0)]), Some(Vec3::splat(1.0)));
+        assert_eq!(blend::<Vec3>(&[x(2, 0.0, 1.0)]), None);
+    }
+
+    #[test]
+    fn a_reaction_faded_out_goes_when_its_weight_is_gone() {
+        let dt = 1.0 / 60.0;
+        let mut r = Reaction::new(20, 1.0, crate::pose::BoneMask::Upper);
+        for _ in 0..30 {
+            assert!(r.step(dt, 2.0));
+        }
+        assert_eq!(r.weight(2.0), 1.0);
+        r.fade_out(0.23);
+        assert_eq!(r.out, Some((1.0, 0.23)));
+        // A second start over it keeps the shorter time left.
+        r.fade_out(0.5);
+        assert_eq!(r.out, Some((1.0, 0.23)));
+        for _ in 0..13 {
+            assert!(r.step(dt, 2.0));
+        }
+        assert!(r.weight(2.0) < 0.1);
+        assert!(!r.step(dt, 2.0));
+        // At a slower rate its time caps its weight near the start.
+        let mut slow = Reaction::new(20, 0.75, crate::pose::BoneMask::All);
+        for _ in 0..6 {
+            slow.step(dt, 2.0);
+        }
+        assert!((slow.weight(2.0) - slow.time / crate::reaction::FADE_IN).abs() < 1e-6 && slow.time < slow.age);
+    }
+
+    #[test]
+    fn a_swap_takes_the_old_motions_weight() {
+        let clip = |clip| Playing { clip, looping: true, ..Default::default() };
+        let mut c = Clips { current: clip(1), ..Default::default() };
+        c.switch(clip(2), 0.23);
+        fade_step(&mut c.weight, &mut c.fade_in, 1.0, 0.1);
+        let (w, left) = (c.weight, c.fade_in);
+        c.swap(clip(3), 0.23);
+        assert_eq!((c.current.clip, c.weight, c.fade_in), (3, w, left));
+        assert_eq!(c.fading.iter().map(|f| f.playing.clip).collect::<Vec<_>>(), [1]);
+    }
+
+    #[test]
+    fn the_skate_plays_out_on_its_seventy_first_step() {
+        // Its length as the game takes it (35 × 0.033333335, toward zero)
+        // and 1/60 summed as the EE sums it: 70 steps fall just short.
+        assert_eq!(crate::fpu::mul(35.0, FRAME_TIME), crate::board::SKATE_TIME);
+        let mut t = 0.0;
+        for _ in 0..70 {
+            t = crate::fpu::add(t, crate::sim::DT);
+        }
+        assert!(t < crate::board::SKATE_TIME && crate::fpu::add(t, crate::sim::DT) >= crate::board::SKATE_TIME);
     }
 
     #[test]

@@ -536,6 +536,14 @@ impl Race {
                 b.fall_attacks |= b.falling && b.fall_wait == 2;
                 false
             };
+            // A punch or block just started on layer 1 (`anim_start_clip`):
+            // a reaction or glance there fades out beneath it over its
+            // blend.
+            if r.board.fight.is_some_and(|f| f.age == 0.0)
+                && let Some(re) = &mut r.anim.clips.reaction
+            {
+                re.fade_out(crate::rivals::FIGHT_BLEND);
+            }
             let before = self.rand;
             if let Some(kind) = crate::anim::react(&mut r.anim, &r.board, &mut r.tricks, &mut self.rand) {
                 ev.reactions.push((k, kind));
@@ -798,7 +806,7 @@ impl Race {
             if let Some((anim, t)) = r.board.wobble {
                 r.anim.clips.set_driven_time(0x8_0000 | crate::rivals::wobble_clip(anim).0 as u32, t);
             }
-            r.anim.inputs.fight = crate::rivals::fight_layers(r.board.fight);
+            (r.anim.inputs.fight, r.anim.inputs.fight_faded) = crate::rivals::fight_layers(r.board.fight);
             let bone = self.anims.as_ref().map(|lib| {
                 r.anim.advance(&lib.bank(), DT * r.board.time_scale);
                 r.anim.board_root(lib) * r.board.size()

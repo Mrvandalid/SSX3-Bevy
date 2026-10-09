@@ -8,7 +8,7 @@
 use glam::{Mat3, Mat4, Quat, Vec3};
 use ssx3_formats::rider::{afl, mpf};
 
-use crate::anim::{Clips, Inputs, Playing, average, clip_length, frame_at, snap};
+use crate::anim::{Clips, Inputs, Instance, Playing, Slots, blend, clip_length, frame_at, snap};
 
 /// The clip whose first frame the game poses at setup to record where the
 /// feet sit on the board: anim 5, riding.
@@ -229,11 +229,37 @@ impl Pose {
         Pose { hips, rotations, board }
     }
 
-    /// As [`Pose::blend`], only the bones in `mask` (their rotations; the
-    /// hips' translation and the board stay).
-    pub fn blend_masked(&self, other: &Pose, w: f32, mask: &[bool]) -> Pose {
-        let rotations = self.rotations.iter().zip(&other.rotations).enumerate().map(|(i, (a, b))| if mask.get(i).copied().unwrap_or(false) { a.lerp(*b, w) } else { *a }).collect();
-        Pose { hips: self.hips, rotations, board: self.board }
+}
+
+/// The blender's values: each bone's rotation, then the hips'
+/// translation (in a mask with the hips), then the board's bones (part 1,
+/// in none of the masks).
+impl Slots for Pose {
+    fn slots(&self) -> usize {
+        self.rotations.len() + 2
+    }
+
+    fn in_mask(&self, i: usize, mask: &[bool]) -> bool {
+        let n = self.rotations.len();
+        mask.get(if i == n { 0 } else { i }).copied().unwrap_or(false) && i <= n
+    }
+
+    fn lerp_slot(&mut self, i: usize, to: &Self, f: f32) {
+        let n = self.rotations.len();
+        match i.cmp(&n) {
+            std::cmp::Ordering::Less => self.rotations[i] = self.rotations[i].lerp(to.rotations.get(i).copied().unwrap_or(Quat::IDENTITY), f),
+            std::cmp::Ordering::Equal => self.hips = self.hips.lerp(to.hips, f),
+            std::cmp::Ordering::Greater => self.board = self.board.blend(&to.board, f),
+        }
+    }
+
+    fn copy_slot(&mut self, i: usize, from: &Self) {
+        let n = self.rotations.len();
+        match i.cmp(&n) {
+            std::cmp::Ordering::Less => self.rotations[i] = from.rotations.get(i).copied().unwrap_or(Quat::IDENTITY),
+            std::cmp::Ordering::Equal => self.hips = from.hips,
+            std::cmp::Ordering::Greater => self.board = from.board,
+        }
     }
 }
 
@@ -359,36 +385,42 @@ impl Skeleton {
         Some(a.blend(&b, w1 / (w0 + w1)))
     }
 
-    /// The pose a rider's anims make: layer 2's motions averaged by weight
-    /// ([`average`]), the layer-1 overlay over it by its weight, then a
-    /// reaction or glance over the bones of its mask, then a punch or
-    /// block and its hold over the spine and arms.
+    /// The pose a rider's anims make, as the blender makes it ([`blend`]):
+    /// layer 0's hold of a wound-up punch or held block over the spine and
+    /// arms; over layer 1's grab overlay, punch or block (and those it was
+    /// started over, fading out), and reaction or glance (over the bones
+    /// of its mask); over layer 2's motions.
     pub fn anim_pose(&self, bank: &afl::Bank, clips: &Clips, inputs: &Inputs) -> Option<Pose> {
-        let layer = clips.layer().filter(|(w, _)| *w > 0.0).filter_map(|(w, p)| Some((w, self.playing_pose(bank, p, inputs)?)));
-        let mut pose = average(layer, |a, b, k| a.blend(&b, k)).or_else(|| self.playing_pose(bank, &clips.current, inputs))?;
+        let clip_pose = |clip: usize, time: f32, looping: bool| frame_at(bank, clip, time, looping).and_then(|f| self.clip_pose(bank, clip, f, inputs.mirror));
+        let spine = &self.masks[BoneMask::Spine.index().unwrap_or(0)][..];
+        let mut xs = Vec::new();
+        if let Some((clip, time, w)) = inputs.fight[1]
+            && let Some(pose) = clip_pose(clip, time, true)
+        {
+            xs.push(Instance { layer: 0, weight: w, pose, mask: Some(spine) });
+        }
         if let Some((clip, time, w)) = inputs.overlay
-            && let Some(over) = frame_at(bank, clip, time, true).and_then(|f| self.clip_pose(bank, clip, f, inputs.mirror))
+            && let Some(pose) = clip_pose(clip, time, true)
         {
-            pose = pose.blend(&over, snap(w));
+            xs.push(Instance { layer: 1, weight: w, pose, mask: None });
         }
-        if let Some(r) = clips.reaction
-            && let Some(over) = frame_at(bank, r.clip, r.time, false).and_then(|f| self.clip_pose(bank, r.clip, f, inputs.mirror))
-        {
-            let w = snap(r.weight(clip_length(bank, r.clip)));
-            pose = match r.mask.index() {
-                Some(m) => pose.blend_masked(&over, w, &self.masks[m]),
-                None => pose.blend(&over, w),
-            };
-        }
-        let spine = &self.masks[BoneMask::Spine.index().unwrap_or(0)];
-        for (layer, looping) in inputs.fight.iter().zip([false, true]) {
-            if let Some((clip, time, w)) = *layer
-                && let Some(over) = frame_at(bank, clip, time, looping).and_then(|f| self.clip_pose(bank, clip, f, inputs.mirror))
-            {
-                pose = pose.blend_masked(&over, snap(w), spine);
+        for &(clip, time, w) in inputs.fight[..1].iter().chain(&inputs.fight_faded).flatten() {
+            if let Some(pose) = clip_pose(clip, time, false) {
+                xs.push(Instance { layer: 1, weight: w, pose, mask: Some(spine) });
             }
         }
-        Some(pose)
+        if let Some(r) = clips.reaction
+            && let Some(pose) = clip_pose(r.clip, r.time, false)
+        {
+            let mask = r.mask.index().map(|m| &self.masks[m][..]);
+            xs.push(Instance { layer: 1, weight: r.weight(clip_length(bank, r.clip)), pose, mask });
+        }
+        for (w, p) in clips.layer().filter(|(w, _)| *w >= 0.03) {
+            if let Some(pose) = self.playing_pose(bank, p, inputs) {
+                xs.push(Instance { layer: 2, weight: w, pose, mask: None });
+            }
+        }
+        blend(&xs).or_else(|| self.playing_pose(bank, &clips.current, inputs))
     }
 
     /// Every bone's model transform (cm, Z up): the hips take the pose's

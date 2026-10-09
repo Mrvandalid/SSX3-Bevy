@@ -890,7 +890,8 @@ pub struct Gate {
 
 /// Anim 2's length (clip 34, 53 frames): the push off after a reset.
 pub const RESPAWN_PUSH_TIME: f32 = 52.0 / 30.0;
-/// Anim 0x16's length (clip 64, 36 frames): skating ([`Board::skate`]).
+/// Anim 0x16's length (clip 64, 36 frames, 35 × 0.033333335 as
+/// `0x313978` takes it): skating ([`Board::skate`]).
 pub const SKATE_TIME: f32 = 35.0 / 30.0;
 /// The flourish's length (clips 70 and 71, 21 frames).
 pub const FLOURISH_TIME: f32 = 20.0 / 30.0;
@@ -1802,11 +1803,13 @@ impl Board {
         }
         self.ticks += 1;
         self.boost_last = self.boost;
-        // The anims' time (after the physics): the skate ends when its clip
-        // has played out, after 70 steps, and goes with the riding state.
+        // The anims' time (after the physics), summed as the EE sums it: the
+        // skate and the flourish end on the step their time reaches their
+        // clip's length (`anim_track_advance`, kind 0: the skate's 71st, 70
+        // steps falling just short), and go with the riding state.
         let riding = self.grounded && self.rail.is_none() && self.gate.is_none() && self.crash.is_none() && self.stall.is_none() && self.reset.is_none();
-        self.skate = self.skate.map(|s| s + dt).filter(|&s| riding && s < SKATE_TIME - 1e-4);
-        self.flourish = self.flourish.map(|(id, s)| (id, s + dt)).filter(|&(_, s)| riding && s < FLOURISH_TIME - 1e-4);
+        self.skate = self.skate.map(|s| crate::fpu::add(s, dt)).filter(|&s| riding && s < SKATE_TIME);
+        self.flourish = self.flourish.map(|(id, s)| (id, crate::fpu::add(s, dt))).filter(|&(_, s)| riding && s < FLOURISH_TIME);
         // On rails, stalled, at the gate and resetting the frame's up is the
         // normal; tumbling in the air the air's normal is the frame, on the
         // ground the frame turns toward the ground's (`phys_tumble_ground`).
