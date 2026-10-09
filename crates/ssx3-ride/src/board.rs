@@ -821,9 +821,11 @@ impl Predictor {
     /// until its velocity has turned more than 8.1° (cos 0.99) or past 81
     /// steps (270,000 / the speed cap), noting the time of each step that
     /// leaves it no lower (the highest point), then one segment from the end back
-    /// to the start, 2% longer at each end: the hit nearest the end, met
-    /// moving into it, is the landing, its time backed off by the hit's
-    /// share of the stretch and its velocity between the two ends.
+    /// to the start, 2% longer at each end: the hit whose fraction is
+    /// nearest 1 (the segment's end, so the stretch's start: the first
+    /// surface the flight meets), met moving into it, is the landing, its
+    /// time backed off by the hit's share of the stretch and its velocity
+    /// between the two ends.
     fn search(&mut self, world: &CollisionWorld, t: &Tuning) {
         let (start, v_start) = (self.pos, self.vel);
         let dir0 = v_start.normalize_or_zero();
@@ -849,9 +851,10 @@ impl Predictor {
         }
         // The query is one-sided (`0x32DBC8` with 1; `patch_segment_hit`
         // skips a triangle facing the stretch's way past 0.8): a surface the
-        // flight would leave through nearly head-on isn't met. Of the rest,
-        // the hit nearest the end, by its own facing (`Hit::outward`), is a
-        // landing if the flight meets its front. (Taking the normal on
+        // flight would leave through nearly head-on isn't met. Of the rest
+        // the query keeps the one whose fraction is nearest 1 (`0x335840`),
+        // on a tie an instance's, then the lower id; by its own facing
+        // (`Hit::outward`) it is a landing if the flight meets its front. (Taking the normal on
         // whichever side the ray met it once turned a rider skimming a steep
         // slope upside down toward a far surface's back, so that it never
         // touched down and fell through.) Searching again, the query meets
@@ -870,7 +873,7 @@ impl Predictor {
         // with no cache, `patch_segment_hit`).
         hits.retain(|h| way.dot(h.outward) <= 0.8);
         world.one_hit_a_patch(&mut hits);
-        if let Some(hit) = hits.into_iter().min_by(|a, b| a.t.total_cmp(&b.t)) {
+        if let Some(hit) = hits.into_iter().min_by(|a, b| b.t.total_cmp(&a.t).then(world.pick_rank(a.tri).cmp(&world.pick_rank(b.tri)))) {
             let normal = hit.outward;
             if d.dot(normal) < 0.0 {
                 let f = hit.t / len;
@@ -2648,12 +2651,17 @@ impl Board {
             }
             // Below the surface's push speed, a push toward it (at most
             // 1,111 cm/s short) by how near the board heads to the race
-            // line's direction: 1 − the angle / 90°, none beyond; at least
-            // 0.2 while skating ([`Board::skate`]); on surfaces 11–13 × |n.z|.
-            let along = self.line_dir.map_or(0.0, |d| {
-                let (h, d) = (self.heading.truncate(), d.truncate());
-                (1.0 - h.perp_dot(d).atan2(h.dot(d)).abs() / std::f32::consts::FRAC_PI_2).max(0.0)
-            });
+            // line's direction: 1 − the angle / 90°, none beyond, or 1 on a
+            // patch with flag 0x10 (`+0x2D4`); at least 0.2 while skating
+            // ([`Board::skate`]); on surfaces 11–13 × |n.z|.
+            let along = if self.ground_flags & 0x10 != 0 {
+                1.0
+            } else {
+                self.line_dir.map_or(0.0, |d| {
+                    let (h, d) = (self.heading.truncate(), d.truncate());
+                    (1.0 - h.perp_dot(d).atan2(h.dot(d)).abs() / std::f32::consts::FRAC_PI_2).max(0.0)
+                })
+            };
             let gap = (su.push_speed / KMH - v0.length()).min(1111.1111);
             let slope = if (11..=13).contains(&self.surface) { n.z.abs() } else { 1.0 };
             let skate = if gap > 0.0 { along.max(if self.skate.is_some() { 0.2001 } else { 0.0 }) * gap * slope } else { 0.0 };
@@ -2665,10 +2673,13 @@ impl Board {
                 drive = drive.max(along * 5.5);
             }
             let thrust = drive * (0.08 - self.lean.value.abs()).max(0.0) * (2350.0 + 1052.7748 * fwd.z.max(0.0));
-            let push = if w == 0.0 { su.push_gain * (skate + thrust) + self.crouch.value * 56.41298 } else { 0.0 };
+            // None while braking, nor past the finish (`+0x470` set).
+            let push = if w == 0.0 && !self.finished { su.push_gain * (skate + thrust) + self.crouch.value * 56.41298 } else { 0.0 };
 
-            // The side grip (`ground_side_grip`): against the side slip, when the lean opposes it.
-            let grip = if (vs < 0.0 && l > 0.0) || (vs > 0.0 && l < 0.0) { -su.side_grip * SIDE_GRIP.at(vf.abs() * KMH) * l.abs() * vs } else { 0.0 };
+            // The side grip (`ground_side_grip`): against the side slip, when
+            // the lean opposes it, less while boosting (÷ (1 + 4 × the boost,
+            // `+0x2FC`)).
+            let grip = if (vs < 0.0 && l > 0.0) || (vs > 0.0 && l < 0.0) { -su.side_grip * SIDE_GRIP.at(vf.abs() * KMH) * l.abs() * vs / (1.0 + 4.0 * self.boost) } else { 0.0 };
 
             let mut acc = Vec3::NEG_Z * su.gravity + edge + fwd * (friction + push) + side * grip;
             // More than the second length into the ground (step 5): pushed out
@@ -4651,6 +4662,21 @@ mod tests {
         }
         let expected = cap + (t.speed_cap - cap) * 0.97f32.powi(30);
         assert!((b.speed() - expected).abs() < 15.0, "{} vs {expected}", b.speed());
+    }
+
+    #[test]
+    fn the_landing_search_finds_the_first_surface_the_flight_meets() {
+        // Straight down past a ledge 10 m above the ground: one stretch
+        // crosses both, and the flight meets the ledge first.
+        let sq = |z: f32, h: f32| [Vec3::new(-h, -h, z), Vec3::new(h, -h, z), Vec3::new(h, h, z), Vec3::new(-h, h, z)];
+        let mut bl = Builder::default();
+        bl.add_mesh(&sq(-1000.0, 5000.0), None, [[0, 1, 2], [0, 2, 3]], 0, 0, 0);
+        bl.add_mesh(&sq(0.0, 300.0), None, [[0, 1, 2], [0, 2, 3]], 0, 0, 0);
+        let w = bl.build(1000.0);
+        let mut p = Predictor::start(Vec3::new(0.0, 0.0, 500.0), Vec3::new(0.0, 0.0, -3000.0));
+        p.step(DT, &w, &Tuning::default(), Vec3::new(0.0, 0.0, 500.0), Vec3::new(0.0, 0.0, -3000.0));
+        assert_eq!(p.status, 1);
+        assert!(p.point.z.abs() < 1.0, "{:?}", p.point);
     }
 
     #[test]
