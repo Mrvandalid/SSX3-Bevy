@@ -533,11 +533,13 @@ fn phone_booth_beams_teleport() {
     let to = m.w_axis.truncate();
     assert!(to.distance(at) > 1000.0, "beamed {:.0} cm", to.distance(at));
     // On a board moving at 20 m/s: it lands on the ground at the target
-    // (2 m along its x axis for slot 0), facing that way, as fast.
+    // (2 m along its x axis for slot 0), facing that way, at 0.7 of the
+    // speed: `rider_teleport` sets physics mode 0 (left and entered on the
+    // same step, `ground_enter`'s share) before it takes the speed.
     let mut board = ssx3_ride::board::Board::spawn(&world, at, glam::Vec3::X);
     board.vel = board.heading * 2000.0;
     let x = m.x_axis.truncate();
     board.teleport(&world, to + x * 200.0, x);
     assert!(board.grounded && board.pos.truncate().distance((to + x * 200.0).truncate()) < 1.0, "{:?} vs {to:?}", board.pos);
-    assert!((board.speed() - 2000.0).abs() < 1.0 && board.heading.truncate().normalize().dot(x.truncate().normalize()) > 0.99);
+    assert!((board.speed() - 1400.0).abs() < 1.0 && board.heading.truncate().normalize().dot(x.truncate().normalize()) > 0.99);
 }

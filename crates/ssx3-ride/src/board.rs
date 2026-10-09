@@ -1654,6 +1654,17 @@ impl Board {
     /// tower beams): onto the ground at `point` ([`Board::placed`] with
     /// height 0), facing `dir`, moving along it at the speed it had.
     pub fn teleport(&mut self, world: &CollisionWorld, point: Vec3, dir: Vec3) {
+        // `rider_teleport` sets physics mode 0 before it takes the speed
+        // (`rider_set_physics_mode`, `0x1112B8`: the mode left, then entered,
+        // even from mode 0): leaving the ground notes the step (`ground_leave`),
+        // and coming on to it costs the speed for the time away
+        // (`ground_enter`).
+        let now = self.ticks;
+        if self.physics_mode() == crate::camera::Mode::Ground {
+            self.left_ground = if self.left_ground == -1 { now - 500 } else { now };
+        }
+        self.touched = now;
+        self.vel *= ground_return_factor(now - self.left_ground);
         let speed = self.speed();
         let mut b = Board::placed(world, point, dir, 0.0);
         (b.goofy, b.character, b.time_scale, b.kick, b.launch, b.reset, b.human, b.tumble_air, b.index) = (self.goofy, self.character, self.time_scale, self.kick, self.launch, self.reset, self.human, self.tumble_air, self.index);
@@ -4733,6 +4744,18 @@ mod tests {
         p.step(DT, &w, &Tuning::default(), Vec3::new(0.0, 0.0, 500.0), Vec3::new(0.0, 0.0, -3000.0));
         assert_eq!(p.status, 1);
         assert!(p.point.z.abs() < 1.0, "{:?}", p.point);
+    }
+
+    #[test]
+    fn a_teleport_from_the_ground_enters_it_again_and_pays() {
+        let w = slope(0.0);
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        b.vel = Vec3::X * 1000.0;
+        b.ticks = 100;
+        b.teleport(&w, Vec3::new(500.0, 0.0, 0.0), Vec3::X);
+        // Left and entered on the same step: 0.7 of the speed kept.
+        assert!((b.speed() - 700.0).abs() < 0.1, "{}", b.speed());
+        assert_eq!((b.left_ground, b.touched, b.ticks), (100, 100, 100));
     }
 
     #[test]
