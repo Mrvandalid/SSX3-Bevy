@@ -6,8 +6,11 @@
 //!
 //! This crate holds what doesn't need Bevy: the catalogue ([`Mod`]), the
 //! set a run asks for ([`ModSet`]) and the gameplay mods' changes to the
-//! riding crate's constants ([`ModSet::tuning`]). The game's own seams for
-//! mods (drawing, the camera, the HUD) are in `ssx3-game`'s `mods.rs`.
+//! riding crate's constants ([`ModSet::tuning`]). The seams in the game
+//! that ask for a mod are in `ssx3-game` where they act (`ride.rs`'s
+//! `setup` takes [`ModSet::tuning`], `hud.rs`'s `draw` asks for
+//! [`Mod::NoHud`]); its `mods.rs` holds the asking (`on`) and the modded
+//! run's label.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -32,8 +35,9 @@ pub enum Kind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Mod {
     /// The race HUD not drawn (the clock, the place, the meter, the trick
-    /// names), for clean pictures of the riders and their effects; the
-    /// menus and the screens before and after the race still show.
+    /// names, the countdown and GO, the finish banner and your time), for
+    /// clean pictures of the riders and their effects; the overlays (the
+    /// menus, the screens before and after the race) still show.
     NoHud,
     /// Half the gravity in the air, rising and falling alike: longer, higher
     /// jumps.
@@ -55,7 +59,7 @@ impl Mod {
     /// One line of what it does.
     pub fn summary(self) -> &'static str {
         match self {
-            Mod::NoHud => "the race HUD hidden (menus still shown), for clean pictures",
+            Mod::NoHud => "the race HUD hidden, countdown and finish banner too (menus still shown), for clean pictures",
             Mod::LowGravity => "half the gravity in the air: longer, higher jumps",
         }
     }

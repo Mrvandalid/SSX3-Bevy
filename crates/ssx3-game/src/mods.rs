@@ -1,8 +1,8 @@
 //! The game's side of mods (`docs/mods.md`; the catalogue is
 //! [`ssx3_mods`]): optional changes to the port, none on unless `--mod`
-//! names them. A mod acts only at a seam that asks for it by name
-//! ([`on`]): the board's constants as the race is made (`crate::ride`), the
-//! race HUD's draw (`crate::hud`). A modded run says so on screen and in
+//! names them. A mod acts only at a seam that asks for it by name: the
+//! board's constants as the race is made (`crate::ride`, through
+//! `ModSet::tuning`), the race HUD's draw (`crate::hud`, through [`on`]). A modded run says so on screen and in
 //! the log, so its pictures and rides aren't taken for the game's.
 
 use bevy::prelude::*;

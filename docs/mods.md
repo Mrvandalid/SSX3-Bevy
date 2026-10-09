@@ -28,13 +28,13 @@ A presentation mod that turns out to change a tick (a draw that feeds the ticks,
 
 | Name | Kind | What it does | Where |
 |---|---|---|---|
-| `no-hud` | presentation | The race HUD isn't drawn (the clock, the place, the meter, the trick names); the menus and the screens before and after the race still show. For clean pictures of the riders and their effects. | `ssx3-game` `hud.rs`, `draw` |
+| `no-hud` | presentation | The race HUD isn't drawn: the clock, the place, the meter, the trick names, the countdown and GO, and the finish banner with your time. The overlays (the menus, the screens before and after the race) still show. For clean pictures of the riders and their effects. | `ssx3-game` `hud.rs`, `draw` |
 | `low-gravity` | gameplay | Half the gravity in the air, rising and falling alike: longer, higher jumps. | `ssx3_mods::ModSet::tuning`, used by `ride.rs`'s `setup` |
 
 ## Where the code goes
 
 - **`crates/ssx3-mods`** (plain Rust, in the default build and tests): the catalogue (`Mod`: name, summary, kind), the set a run asks for (`ModSet`: parsing, `on`, `gameplay`), and what a gameplay mod changes that needs no Bevy, such as the board's constants (`ModSet::tuning`, which is `Tuning::default()` with none on). It depends on `ssx3-ride`; `ssx3-ride` never depends on it, so the riding crate, its tests and its tools stay the game's.
-- **`crates/ssx3-game/src/mods.rs`**: the game's side: `mods::on(&args, Mod::X)` for a seam to ask, and the modded run's label. The mods themselves act at **seams**: named, small checks in the game's code that do nothing when the mod is off.
+- **`crates/ssx3-game/src/mods.rs`**: the game's side: `mods::on(&args, Mod::X)` for a seam to ask, and the modded run's label. The mods themselves act at **seams**: named, small checks in the game's code where the mod acts (not in `mods.rs`), which do nothing when the mod is off.
 
 Seams so far:
 
