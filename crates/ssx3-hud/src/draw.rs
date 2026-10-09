@@ -848,12 +848,13 @@ impl Hud {
                 d.glyph_text(55, RECOVER_HINT);
             }
         }
-        // The Uber hint (`hud_draw`, `0x1F0228`) at record 73.
-        if vf & (flags::HINTS | flags::UBER_HINT) == flags::HINTS | flags::UBER_HINT {
-            d.glyph_text(73, UBER_HINTS[self.uber_hint]);
-        }
         if vf & flags::METER != 0 {
             self.draw_meter_frame(&mut d, counts, m.pop, m.lit);
+        }
+        // The Uber hint (`hud_draw`, `0x1F0228`) at record 73, after the
+        // meter's dim letters (it takes the layer the last draw left).
+        if vf & (flags::HINTS | flags::UBER_HINT) == flags::HINTS | flags::UBER_HINT {
+            d.glyph_text(73, UBER_HINTS[self.uber_hint]);
         }
         if vf & flags::POSITION != 0 && v.last_place >= 0 {
             self.draw_position(&mut d, race, you);

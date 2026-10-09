@@ -355,7 +355,8 @@ pub fn tick(
     let race = &ride.race;
     let results = race.results();
     let humans = || race.racers.iter().filter(|r| matches!(r.control, ssx3_ride::race::Control::Player));
-    let status = ssx3_hud::flow::Status { started: ride.last.started, over: results.is_some(), stopped: humans().all(|r| r.board.speed() <= FINISH_STOPPED), dnf: false };
+    let ai = race.racers.iter().any(|r| matches!(r.control, ssx3_ride::race::Control::Ai(_)));
+    let status = ssx3_hud::flow::Status { started: ride.last.started, over: results.is_some(), stopped: humans().all(|r| r.board.speed() <= FINISH_STOPPED), dnf: false, ai };
     // The riders past the line this step (`rider_finish`, `0x125108`, and
     // its `0x238230`): each submitted (`score_submit`), which enters a human
     // player's run in the records; the others have no profile (2). Its

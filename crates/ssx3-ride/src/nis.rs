@@ -568,13 +568,15 @@ pub fn reference(kind: u8, places: &dyn Places) -> (Vec3, [f32; 3]) {
         0x18 => (8, false, 0.0),
         0x19 => (1, true, 1000.0),
         0x1A..=0x1C => (kind as usize - 0x18, true, 0.0),
+        0x1D | 0x1E => (kind as usize - 0x18, false, 0.0),
         0x1F => (9, true, 0.0),
         0x20 | 0x21 => (kind as usize - 0x16, false, 0.0),
         0x22..=0x24 => (kind as usize - 0x16, true, 0.0),
         0x25..=0x27 => (kind as usize - 0x16, false, 0.0),
-        // The riders by role (1–0x12, 0x28–0x3C), the podium's places
-        // (0x14–0x16) and the marks of the section-43 table (0x1D, 0x1E)
-        // aren't ported: no race intro is set by them.
+        // The riders by role (1–0x12, 0x28–0x3C) and the podium's places
+        // (0x14–0x16) aren't ported: no race intro is set by them. (The
+        // marks are the race event's table's; a script's byte asking for
+        // section 43's isn't read.)
         _ => return none,
     };
     let Some((mut p, pitch, yaw)) = places.mark(mark) else { return none };
@@ -1238,9 +1240,10 @@ impl Nis {
     }
 
     /// `0x2817F0`: a slot shows camera `number` (a free script camera taken
-    /// for an empty slot), or none: its camera let go (`0x27D3B0` with 0,
-    /// deactivated).
+    /// for an empty slot), or none (number 9 too): its camera let go
+    /// (`0x27D3B0` with 0, deactivated).
     fn assign(&mut self, ch: usize, slot: usize, number: Option<u32>, places: &dyn Places) {
+        let number = number.filter(|&n| n != 9);
         let cam = match self.slots[slot] {
             Some(c) => c,
             None => {
