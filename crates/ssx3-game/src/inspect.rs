@@ -26,7 +26,8 @@
 //! the clock's phase back as it was. The cameras move by real time.
 //!
 //! The sounds play on the audio thread, which the freeze doesn't reach: they
-//! are held while frozen, a step letting them play one tick's time. Slow
+//! are held while frozen, a step letting them play one tick's time (whole
+//! frames of it, the time owed carried from step to step). Slow
 //! motion doesn't slow them (a playing sink keeps its rate, the custom
 //! sources giving no span to change it at), so in slow motion the sounds'
 //! own logic sees voices end sooner, in ticks, than at full speed; the race
@@ -38,7 +39,8 @@
 //! view's, while which riders the game counts as drawn (their level of
 //! detail, which the spray reads) stays the race camera's (`crate::in_view`).
 //! The world streams about the race camera, so a rider far from it may ride
-//! over ground not loaded.
+//! over ground not loaded. In a trace view (`--trace`) a step is a tick of
+//! the replay: its speed's rows, and a seek made while frozen.
 
 use std::time::Duration;
 
@@ -56,7 +58,7 @@ pub struct InspectPlugin;
 
 impl Plugin for InspectPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Inspect>()
+        app.insert_resource(Inspect { audible: true, ..default() })
             .add_systems(Startup, spawn_status)
             // The keys as soon as they are read, before the fixed loop and
             // every system that reads the freeze.
@@ -110,15 +112,11 @@ pub struct Inspect {
     land: Option<Land>,
     /// The fixed clock's overstep as the freeze found it.
     kept: Duration,
-    /// Until when (real time) a step's sounds play.
-    audible_until: Duration,
-}
-
-impl Inspect {
-    /// The sounds may play: not frozen, or within a step's tick of time.
-    fn audible(&self, now: Duration) -> bool {
-        !self.frozen || now < self.audible_until
-    }
+    /// The sounds may play this frame: not frozen, or a step's time owed.
+    audible: bool,
+    /// The sound time the steps owe (s): a tick each, less each frame
+    /// played while frozen; it may go below 0, a frame having played more.
+    owed: f32,
 }
 
 /// The inspection camera: it looks at a rider's hips, `dist` m away, at
@@ -239,7 +237,7 @@ fn keys(keys: Res<ButtonInput<KeyCode>>, mut inspect: ResMut<Inspect>, mut virt:
         if inspect.frozen {
             virt.pause();
             inspect.land = Some(Land::Freeze);
-            (inspect.steps, inspect.pending) = (0, 0);
+            (inspect.steps, inspect.pending, inspect.owed, inspect.audible) = (0, 0, 0.0, false);
             // The fly camera already flies while frozen.
             if !flying.iter().any(|f| f) {
                 inspect.camera = true;
@@ -248,7 +246,7 @@ fn keys(keys: Res<ButtonInput<KeyCode>>, mut inspect: ResMut<Inspect>, mut virt:
         } else {
             virt.unpause();
             inspect.land = Some(Land::Resume);
-            inspect.pending = 0;
+            (inspect.pending, inspect.owed, inspect.audible) = (0, 0.0, true);
             info!("going on at ×{}", SPEEDS[inspect.speed]);
         }
     }
@@ -267,18 +265,29 @@ fn keys(keys: Res<ButtonInput<KeyCode>>, mut inspect: ResMut<Inspect>, mut virt:
 
 /// A step: virtual time, paused, moved on by one timestep, so this frame's
 /// fixed loop runs one tick (`run_fixed_main_schedule` takes virtual time's
-/// delta) and `Update` sees that tick's time pass; and the sounds let play
-/// for as long.
+/// delta) and `Update` sees that tick's time pass; and the sounds owed as
+/// long. Whether the sounds play this frame: while frozen, while the time
+/// owed, less the last frame's if they played through it, is more than
+/// half a frame (the last frame's length), so over many steps they play
+/// the steps' ticks of time within half a frame.
 fn step(mut inspect: ResMut<Inspect>, mut virt: ResMut<Time<Virtual>>, mut time: ResMut<Time>, fixed: Res<Time<Fixed>>, real: Res<Time<Real>>) {
-    if !inspect.frozen || inspect.pending == 0 {
+    if !inspect.frozen {
+        inspect.audible = true;
         return;
     }
-    inspect.pending -= 1;
-    inspect.steps += 1;
-    let tick = fixed.timestep();
-    virt.advance_by(tick);
-    *time = virt.as_generic();
-    inspect.audible_until = real.elapsed() + tick;
+    let frame = real.delta_secs().min(MAX_DT);
+    if inspect.audible {
+        inspect.owed -= frame;
+    }
+    if inspect.pending > 0 {
+        inspect.pending -= 1;
+        inspect.steps += 1;
+        let tick = fixed.timestep();
+        virt.advance_by(tick);
+        *time = virt.as_generic();
+        inspect.owed += tick.as_secs_f32();
+    }
+    inspect.audible = inspect.owed > frame * 0.5;
 }
 
 /// After this frame's ticks: a freeze lands on the tick last run, going on
@@ -308,7 +317,7 @@ type Cameras<'w, 's> = Query<'w, 's, (Entity, &'static Transform, Option<&'stati
 /// the camera before (a fly camera where it was). The one camera is driven,
 /// not a second spawned: the sky, the terrain's LOD and many effects take
 /// the first `Camera3d`.
-fn switch_camera(mut commands: Commands, mut inspect: ResMut<Inspect>, ride: Option<Res<Ride>>, fixed: Res<Time<Fixed>>, cams: Cameras) {
+fn switch_camera(mut commands: Commands, mut inspect: ResMut<Inspect>, ride: Option<Res<Ride>>, fixed: Res<Time<Fixed>>, far: Res<crate::flycam::ViewerFar>, cams: Cameras) {
     let Some(ride) = ride else {
         inspect.camera = false;
         return;
@@ -323,7 +332,8 @@ fn switch_camera(mut commands: Commands, mut inspect: ResMut<Inspect>, ride: Opt
             entity.remove::<InspectCam>();
             match inspect.fly.take() {
                 Some((at, yaw, pitch, speed)) => {
-                    entity.insert((FlyCam { yaw, pitch, speed }, at));
+                    // Its far plane as `-` and `=` left it meanwhile.
+                    entity.insert((FlyCam { yaw, pitch, speed }, at, crate::projection::viewer(far.0)));
                 }
                 None => {
                     entity.insert(ChaseCam);
@@ -437,8 +447,8 @@ fn status(
 /// A sound about to get its sink while the sounds are held is made held
 /// (`bevy_audio` applies the settings as it makes the sink), so it doesn't
 /// sound for a moment before [`hold_sounds`] reaches it.
-fn hold_new_sounds(inspect: Res<Inspect>, real: Res<Time<Real>>, mut new: Query<&mut PlaybackSettings, (Without<AudioSink>, Without<SpatialAudioSink>)>) {
-    if inspect.audible(real.elapsed()) {
+fn hold_new_sounds(inspect: Res<Inspect>, mut new: Query<&mut PlaybackSettings, (Without<AudioSink>, Without<SpatialAudioSink>)>) {
+    if inspect.audible {
         return;
     }
     for mut settings in &mut new {
@@ -451,8 +461,8 @@ fn hold_new_sounds(inspect: Res<Inspect>, real: Res<Time<Real>>, mut new: Query<
 /// Holds every sound while frozen (outside a step's tick of time) and lets
 /// it go on otherwise: the voices, the music and the speech run on the
 /// audio thread, which the freeze doesn't reach.
-fn hold_sounds(inspect: Res<Inspect>, real: Res<Time<Real>>, mut was: Local<Option<bool>>, sinks: Query<Ref<AudioSink>>, spatial: Query<Ref<SpatialAudioSink>>) {
-    let audible = inspect.audible(real.elapsed());
+fn hold_sounds(inspect: Res<Inspect>, mut was: Local<Option<bool>>, sinks: Query<Ref<AudioSink>>, spatial: Query<Ref<SpatialAudioSink>>) {
+    let audible = inspect.audible;
     let changed = *was != Some(audible);
     *was = Some(audible);
     for s in &sinks {
@@ -512,29 +522,25 @@ mod tests {
         assert_eq!((0..5).scan(0, |k, _| { *k = next_speed(*k); Some(SPEEDS[*k]) }).collect::<Vec<_>>(), [0.5, 0.25, 0.125, 1.0, 0.5]);
     }
 
-    #[test]
-    fn a_step_lets_the_sounds_play_a_tick() {
-        let t = Duration::from_secs(10);
-        let mut i = Inspect { frozen: true, ..default() };
-        assert!(!i.audible(t));
-        i.audible_until = t + Duration::from_millis(16);
-        assert!(i.audible(t) && !i.audible(t + Duration::from_millis(17)));
-        assert!(Inspect::default().audible(t));
-    }
-
     /// A count of `FixedUpdate`'s runs, and the virtual time `Update` saw.
     #[derive(Resource, Default)]
     struct Ticks(u32, Duration);
 
     fn app() -> App {
+        app_at(60.0)
+    }
+
+    /// The app with frames of `1/fps` s.
+    fn app_at(fps: f64) -> App {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<ButtonInput<MouseButton>>()
             .init_resource::<AccumulatedMouseMotion>()
             .init_resource::<AccumulatedMouseScroll>()
+            .insert_resource(crate::flycam::ViewerFar(300.0))
             .insert_resource(Time::<Fixed>::from_hz(60.0))
-            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(1.0 / 60.0)))
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(1.0 / fps)))
             .init_resource::<Ticks>()
             .add_plugins(InspectPlugin)
             .add_systems(FixedUpdate, |mut t: ResMut<Ticks>| t.0 += 1)
@@ -616,6 +622,39 @@ mod tests {
         app.update();
         press(&mut app, KeyCode::KeyG);
         assert!((fraction(&app) - phase).abs() < 1e-3, "{} {phase}", fraction(&app));
+    }
+
+    /// The frames the sounds play through over `steps` steps, `gap` frames
+    /// apart, frozen at `fps`.
+    fn sounding(fps: f64, steps: u32, gap: u32) -> u32 {
+        let mut app = app_at(fps);
+        for _ in 0..10 {
+            app.update();
+        }
+        press(&mut app, KeyCode::KeyG);
+        let mut frames = 0;
+        for _ in 0..steps {
+            press(&mut app, KeyCode::KeyN);
+            frames += u32::from(app.world().resource::<Inspect>().audible);
+            for _ in 0..gap {
+                app.update();
+                frames += u32::from(app.world().resource::<Inspect>().audible);
+            }
+        }
+        frames
+    }
+
+    #[test]
+    fn a_step_plays_a_tick_of_sound() {
+        // Frozen, nothing plays.
+        assert_eq!(sounding(60.0, 0, 0), 0);
+        // At 60 frames a second, a frame a step; at 144 about 2.4; at 30,
+        // one every other step.
+        assert_eq!(sounding(60.0, 10, 5), 10);
+        let fast = sounding(144.0, 10, 5);
+        assert!((23..=25).contains(&fast), "{fast}");
+        let slow = sounding(30.0, 10, 5);
+        assert!((4..=6).contains(&slow), "{slow}");
     }
 
     #[test]

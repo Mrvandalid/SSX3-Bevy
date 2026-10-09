@@ -65,17 +65,39 @@ fn game(v: Vec3) -> Vec3 {
     Vec3::new(v.x, -v.z, v.y)
 }
 
+/// Which racers are in view `v`, each drawn `alpha` of the way between its
+/// last two ticks.
+fn visible(ride: &crate::ride::Ride, alpha: f32, v: &View) -> Vec<bool> {
+    ride.race
+        .racers
+        .iter()
+        .enumerate()
+        .map(|(k, racer)| {
+            // The rider's box (`rider_bounds`) about its root as drawn.
+            let b = &racer.board;
+            let root = ride.prev.get(k).map_or(b.pos, |p| p.pos.lerp(b.pos, alpha));
+            // The frame's side (`+0x1A0`), forward and up.
+            let forward = b.frame_forward();
+            let rider = view::rider_bounds(root, forward.cross(b.up), forward, b.up);
+            let lost = b.lost_board.map(|l| view::spheres_bounds(&l.spheres(b.size())));
+            view::rider_visible(v, rider, lost)
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
 fn decide(
     ride: Option<Res<crate::ride::Ride>>,
     fixed: Res<Time<Fixed>>,
-    cameras: Query<(&Camera, &GlobalTransform, &Projection), With<Camera3d>>,
+    cameras: Query<(&Camera, &GlobalTransform, &Projection, Has<crate::ride::ChaseCam>), With<Camera3d>>,
+    mut last_race: Local<Option<View>>,
     mut in_view: ResMut<InView>,
     mut models: Query<(&RacerIndex, &mut Visibility), Without<BoardOf>>,
     mut boards: Query<(&BoardOf, &mut Visibility)>,
 ) {
     in_view.0.clear();
     let Some(ride) = ride else { return };
-    let Some((place, (fov, aspect, near, far))) = cameras.iter().find(|(c, ..)| c.is_active).and_then(|(_, g, p)| Some((g, crate::projection::planes(p)?))) else { return };
+    let Some((place, chasing, (fov, aspect, near, far))) = cameras.iter().find(|(c, ..)| c.is_active).and_then(|(_, g, p, chasing)| Some((g, chasing, crate::projection::planes(p)?))) else { return };
     let tan_y = (fov * 0.5).tan();
     let v = View {
         eye: game(place.translation()) * 100.0,
@@ -88,36 +110,31 @@ fn decide(
         far: far * 100.0,
     };
     let alpha = fixed.overstep_fraction();
-    let visible = |v: &View| -> Vec<bool> {
-        ride.race
-            .racers
-            .iter()
-            .enumerate()
-            .map(|(k, racer)| {
-                // The rider's box (`rider_bounds`) about its root as drawn.
-                let b = &racer.board;
-                let root = ride.prev.get(k).map_or(b.pos, |p| p.pos.lerp(b.pos, alpha));
-                // The frame's side (`+0x1A0`), forward and up.
-                let forward = b.frame_forward();
-                let rider = view::rider_bounds(root, forward.cross(b.up), forward, b.up);
-                let lost = b.lost_board.map(|l| view::spheres_bounds(&l.spheres(b.size())));
-                view::rider_visible(v, rider, lost)
-            })
-            .collect()
+    in_view.0 = visible(&ride, alpha, &v);
+    // Which riders the game draws: those in the chase camera's view, which
+    // is the race camera's (`chase_camera`). Another camera drawing (the fly
+    // camera, `crate::inspect`'s) takes the race camera's view as the chase
+    // camera would place it (its last, while there is none: the frame after
+    // a restart), so it changes only what is shown, not `rider_draw`'s level
+    // of detail, which the ticks read.
+    let seen = if chasing {
+        in_view.0.clone()
+    } else {
+        let race = ride.camera.as_ref().map(|c| {
+            let (eye, look) = (ride.cam_prev.0.lerp(c.view, alpha), ride.cam_prev.1.lerp(c.look, alpha));
+            let t = Transform::from_translation(crate::world::to_bevy(eye.to_array())).looking_at(crate::world::to_bevy(look.to_array()), Vec3::Y);
+            let tan_y = (ssx3_ride::camera::vertical_fov(c.fov) * 0.5).tan();
+            View { eye, right: game(t.right().into()), up: game(t.up().into()), forward: game(t.forward().into()), tan_x: tan_y * aspect, tan_y, near: c.near, far: c.far }
+        });
+        if race.is_some() {
+            *last_race = race;
+        }
+        last_race.as_ref().map_or_else(|| vec![false; in_view.0.len()], |r| visible(&ride, alpha, r))
     };
-    in_view.0 = visible(&v);
-    // Which riders the game draws, by the race camera's view as the chase
-    // camera places it (`chase_camera`), whatever camera draws here (the
-    // fly camera, `crate::inspect`'s): those get `rider_draw`'s level of
-    // detail, which the ticks read. Under the chase camera the two views
-    // are the same.
-    let race = ride.camera.as_ref().map(|c| {
-        let (eye, look) = (ride.cam_prev.0.lerp(c.view, alpha), ride.cam_prev.1.lerp(c.look, alpha));
-        let t = Transform::from_translation(crate::world::to_bevy(eye.to_array())).looking_at(crate::world::to_bevy(look.to_array()), Vec3::Y);
-        let tan_y = (ssx3_ride::camera::vertical_fov(c.fov) * 0.5).tan();
-        View { eye, right: game(t.right().into()), up: game(t.up().into()), forward: game(t.forward().into()), tan_x: tan_y * aspect, tan_y, near: c.near, far: c.far }
-    });
-    let seen = race.map_or_else(|| in_view.0.clone(), |r| visible(&r));
+    if chasing {
+        // Kept for a camera taking the chase camera's place.
+        *last_race = Some(v);
+    }
     // `rider_draw` for those in view: the level of detail (`rider_lod`, by
     // the rider's depth before the race camera, as the spray takes it) and
     // `+0xB1C`; the others keep what it last left.
