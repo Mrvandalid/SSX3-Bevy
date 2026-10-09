@@ -328,6 +328,7 @@ mod tests {
             lightmap: 2,
             tail: [0; 6],
             id: 0,
+            stream: (0, 0),
         }
     }
 

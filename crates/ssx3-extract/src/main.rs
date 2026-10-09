@@ -23,6 +23,9 @@ usage:
                                     $VGMSTREAM_CLI / $FFMPEG, then PATH
   ssx3-extract world-stats <bam.ssb>
                                     count the world's blocks by kind
+  ssx3-extract world-pages <bam.ssb> [location]
+                                    the stream index's pages (bam.sdb beside it): owner, chunks
+                                    on disc, sizes by memory class, instances and patches on each
   ssx3-extract world-textures <bam.ssb> <dir>
                                     decode the world's textures and lightmaps to PNG
   ssx3-extract world-dump <bam.ssb> <kind> <count> <dir>
@@ -68,6 +71,8 @@ fn main() -> ExitCode {
         ["audio", out, opts @ ..] => audio_cmd(out, opts),
         ["world-stats", ssb] => world::stats(Path::new(ssb)),
         ["world-patches", ssb] => world::patches(Path::new(ssb)),
+        ["world-pages", ssb] => world::pages(Path::new(ssb), None),
+        ["world-pages", ssb, location] => (|| world::pages(Path::new(ssb), Some(location.parse()?)))(),
         ["world-paths", ssb] => world::paths(Path::new(ssb), None),
         ["world-paths", ssb, location] => (|| world::paths(Path::new(ssb), Some(location.parse()?)))(),
         ["world-models", ssb] => world_models::run(Path::new(ssb)),

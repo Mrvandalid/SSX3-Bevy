@@ -37,6 +37,10 @@ pub struct Patch {
     /// above), the patch number a pick's tie goes by (`world_segment_pick`,
     /// the lower first).
     pub id: u32,
+    /// The bytes after the id (`+0x154`–`+0x157`): byte `+0x155` and i16
+    /// `+0x156`, its location and leaf page, what the draw test streams it
+    /// by (`world_patch_cull` `0x22A118`: a negative page is never drawn).
+    pub stream: (u8, i16),
 }
 
 pub fn parse(data: &[u8]) -> Result<Patch> {
@@ -61,7 +65,8 @@ pub fn parse(data: &[u8]) -> Result<Patch> {
     }
     let sphere = [r.f32_le()?, r.f32_le()?, r.f32_le()?, r.f32_le()?];
     let id = r.u32_le()?; // track and resource id again
-    r.bytes(4)?; // 4 unknown bytes
+    let stream_bytes = r.array::<4>()?;
+    let stream = (stream_bytes[1], i16::from_le_bytes([stream_bytes[2], stream_bytes[3]]));
     let bounds_min = vec3(&mut r)?;
     let bounds_max = vec3(&mut r)?;
     let corners = [vec3(&mut r)?, vec3(&mut r)?, vec3(&mut r)?, vec3(&mut r)?];
@@ -71,7 +76,7 @@ pub fn parse(data: &[u8]) -> Result<Patch> {
     for t in &mut tail {
         *t = r.u16_le()? as i16;
     }
-    Ok(Patch { header, lightmap_rect, uvs, coeffs, sphere, bounds_min, bounds_max, corners, texture, lightmap, tail, id })
+    Ok(Patch { header, lightmap_rect, uvs, coeffs, sphere, bounds_min, bounds_max, corners, texture, lightmap, tail, id, stream })
 }
 
 fn vec3(r: &mut Reader) -> Result<Vec3> {

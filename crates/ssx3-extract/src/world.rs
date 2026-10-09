@@ -85,6 +85,80 @@ pub fn textures(ssb_path: &Path, dir: &Path, limit: usize) -> Result {
     Ok(())
 }
 
+/// `world-pages <ssb> [location]`: each page of the stream index (`bam.sdb`
+/// beside the `.ssb`, `docs/formats/sdb.md`): the location whose pages hold
+/// it, leaf or base, its 32 KB chunks on disc up to its `CEND`, its
+/// decompressed bytes by where the world cache puts them (the location's
+/// pools, the main heap for shared blocks and AI paths; blocks seen in an
+/// earlier page skipped, as `worldcache_block_alloc` skips a repeat), and
+/// how many instances and patches the draw test streams by it.
+pub fn pages(ssb_path: &Path, only: Option<u8>) -> Result {
+    use ssx3_formats::world::{model, sdb};
+    let file = std::fs::read(ssb_path)?;
+    let index = sdb::parse(&std::fs::read(ssb_path.with_extension("sdb"))?)?;
+    let owner = |p: usize| {
+        index.locations.iter().position(|l| {
+            let base = l.base_page as usize;
+            (base + 1).saturating_sub(l.page_count as usize) <= p && p <= base
+        })
+    };
+    let (mut seen, mut on_page) = (std::collections::HashSet::new(), BTreeMap::<(u8, i16), (usize, usize)>::new());
+    let mut rows = Vec::new();
+    for (p, page) in index.pages.iter().enumerate() {
+        // The chunks from the page's offset through its CEND.
+        let (mut at, mut chunks, mut packed) = (page.offset as usize, 0, 0);
+        let mut group = Vec::new();
+        loop {
+            let tag = &file[at..at + 4];
+            let size = u32::from_le_bytes(file[at + 4..at + 8].try_into()?) as usize;
+            group.extend(ssx3_formats::refpack::decompress(&file[at + 8..at + size])?);
+            chunks += 1;
+            packed += size;
+            at += size;
+            if tag == b"CEND" {
+                break;
+            }
+        }
+        let (mut own, mut shared, mut heap, mut repeats) = (0, 0, 0, 0);
+        for b in ssb::blocks(&group)? {
+            if !seen.insert((b.kind, b.track, b.rid)) {
+                repeats += 1;
+                continue;
+            }
+            match (b.kind, b.track) {
+                (_, 0xFF) => shared += b.data.len(),
+                (ssb::kind::AI_PATHS, _) => heap += b.data.len(),
+                _ => own += b.data.len(),
+            }
+            if b.kind == ssb::kind::INSTANCES {
+                on_page.entry(model::parse_instance(b.data)?.stream).or_default().0 += 1;
+            } else if b.kind == ssb::kind::PATCHES {
+                on_page.entry(patch::parse(b.data)?.stream).or_default().1 += 1;
+            }
+        }
+        rows.push((p, owner(p), chunks, packed, group.len(), own, shared, heap, repeats));
+    }
+    println!("page owner  base chunks packed_KB  size_KB   own_KB shared_KB heap_KB repeats instances patches");
+    for (p, owner, chunks, packed, size, own, shared, heap, repeats) in rows {
+        let Some(o) = owner else { continue };
+        if only.is_some_and(|l| usize::from(l) != o) {
+            continue;
+        }
+        let l = &index.locations[o];
+        let (inst, pat) = on_page.iter().filter(|((_, h), _)| usize::try_from(*h).ok() == Some(p)).fold((0, 0), |a, (_, n)| (a.0 + n.0, a.1 + n.1));
+        let kb = |n: usize| n as f64 / 1024.0;
+        println!(
+            "{p:>4} {:<7} {:>4} {chunks:>6} {:>9.1} {:>8.1} {:>8.1} {:>9.1} {:>7.1} {repeats:>7} {inst:>9} {pat:>7}",
+            l.name, if l.base_page as usize == p { "base" } else { "" }, kb(packed), kb(size), kb(own), kb(shared), kb(heap)
+        );
+    }
+    let unpaged: Vec<String> = on_page.iter().filter(|((_, h), _)| *h < 0).map(|((l, h), n)| format!("location {l} page {h}: {} instances, {} patches", n.0, n.1)).collect();
+    if !unpaged.is_empty() {
+        println!("not on a page: {}", unpaged.join("; "));
+    }
+    Ok(())
+}
+
 /// `world-patches <ssb>`: overall and per-track bounds, and the mean normal.
 pub fn patches(ssb_path: &Path) -> Result {
     let file = std::fs::read(ssb_path)?;

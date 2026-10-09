@@ -83,6 +83,30 @@ pub fn groups(file: &[u8]) -> Result<Vec<Vec<u8>>> {
     Ok(out)
 }
 
+/// How many chunks the group starting at `offset` takes on disc, through
+/// its `CEND`: what the world's reader paces a page's read by, one chunk at
+/// a time (`stream_man_tick` `0x3A6BE8`, `docs/code/loading.md`).
+pub fn group_chunks(file: &[u8], offset: usize) -> Result<u32> {
+    let mut r = Reader::new(file, FORMAT);
+    r.seek(offset)?;
+    let mut chunks = 0;
+    loop {
+        let at = r.pos();
+        let tag = r.array::<4>()?;
+        let size = r.u32_le()? as usize;
+        if size < 8 {
+            return Err(bad(FORMAT, format!("chunk at {at:#x} has size {size}")));
+        }
+        r.seek(at + size)?;
+        chunks += 1;
+        match &tag {
+            b"CEND" => return Ok(chunks),
+            b"CBXS" => {}
+            _ => return Err(bad(FORMAT, format!("unknown chunk tag {tag:02x?} at {at:#x}"))),
+        }
+    }
+}
+
 /// The blocks of one decompressed group.
 pub fn blocks(group: &[u8]) -> Result<Vec<Block<'_>>> {
     let mut r = Reader::new(group, FORMAT);
@@ -134,6 +158,11 @@ mod tests {
         assert_eq!(gs, [group.to_vec()]);
         let bs = blocks(&gs[0]).unwrap();
         assert_eq!((bs[0].kind, bs[0].track, bs[0].rid, bs[0].data), (8, 3, 7, &[0xAA, 0xBB][..]));
+        // Two groups: two chunks, then one.
+        let second = chunk(b"CEND", &[1, 2]);
+        let both = [file.clone(), second].concat();
+        assert_eq!((group_chunks(&both, 0).unwrap(), group_chunks(&both, file.len()).unwrap()), (2, 1));
+        assert!(group_chunks(&file[..file.len() - 1], 0).is_err());
     }
 
     #[test]

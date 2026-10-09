@@ -270,6 +270,7 @@ mod tests {
             lightmap: 0,
             tail: [0; 6],
             id: 0,
+            stream: (0, 0),
         }
     }
 
