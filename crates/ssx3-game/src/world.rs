@@ -303,7 +303,7 @@ fn spawn_terrain(
     use crate::gs::{TerrainMaterial, TerrainParams};
     // Grouped by texture, lightmap, the clamp and environment flags and the
     // environment pass's texture (the patch's `+0x1A4`; -1 without the pass).
-    let mut groups: std::collections::BTreeMap<TerrainKey, Vec<(usize, &world::patch::Patch)>> = Default::default();
+    let mut groups: std::collections::BTreeMap<TerrainKey, Vec<Numbered>> = Default::default();
     for (k, (_, p)) in w.patches.iter().enumerate() {
         groups.entry(TerrainLooks::key(p)).or_default().push((k, p));
     }
@@ -327,7 +327,7 @@ fn spawn_terrain(
         // far plane or out of view are culled whole (the game culls each
         // patch against the frustum), and per location and leaf page, which
         // the draw test streams them by (`crate::stream`).
-        let mut cells: std::collections::BTreeMap<(i32, i32, u8, i16), Vec<(usize, &world::patch::Patch)>> = Default::default();
+        let mut cells: std::collections::BTreeMap<(i32, i32, u8, i16), Vec<Numbered>> = Default::default();
         for (k, p) in patches {
             let centre = |a: usize| (p.bounds_min[a] + p.bounds_max[a]) * 0.5;
             cells.entry(((centre(0) / TERRAIN_CELL).floor() as i32, (centre(1) / TERRAIN_CELL).floor() as i32, p.stream.0, p.stream.1)).or_default().push((k, p));
@@ -345,6 +345,9 @@ fn spawn_terrain(
     commands.insert_resource(crate::tess::TerrainTess::new(cells_built, w.patches.iter().map(|(_, p)| p)));
     vertices
 }
+
+/// A patch and its place among the world's patches.
+type Numbered<'a> = (usize, &'a world::patch::Patch);
 
 /// The side of the terrain's mesh cells (cm, game x and y): 200 m.
 const TERRAIN_CELL: f32 = 20_000.0;
