@@ -932,10 +932,12 @@ impl Tricks {
         if events.object_landed.is_some() && !self.air_anim.is_some_and(|a| a.id == air::anim::TAKEOFF && a.time <= 0.2) {
             self.touched_down = None;
             let landing = self.land_tricks(board, events.object_puff, 0);
-            // Out of the air state (to 0xD) and back: its exit stops
-            // layer 1.
+            // Out of the air state (to 0xD) and back: its exit
+            // (`state_air_exit`) stops layer 1 and turns the root by the
+            // drawn rotation.
             if self.air_state {
                 self.layer1.push(Layer1::Stop(AIR_EXIT_STOP));
+                board.air_exit();
             }
             let keep = (self.prewind, self.score, self.meter, std::mem::take(&mut self.history), self.level, self.level_timer, (self.combo, self.combo_timer), (self.reaction, self.player));
             let posts = std::mem::take(&mut self.posts);
@@ -1546,6 +1548,10 @@ impl Tricks {
     fn land_tricks(&mut self, board: &mut Board, puff: Option<PuffAsk>, press: u8) -> Landing {
         let ubers = self.ubers;
         let (landing, gain) = self.score_jump(board, None, press);
+        // A gain clears the trick boost's timer (`+0x2EC`).
+        if gain > 0.0 {
+            board.trick_boost = 0.0;
+        }
         self.posts.push(Post::Sound(TrickSound::Landed(gain)));
         board.puffs.extend(puff);
         if self.player {
@@ -1681,7 +1687,8 @@ impl Tricks {
                 self.posts.push(Post::Show { id: msg::NAMED_COMBO, duration: 1.5, points: named as i32, value: 0 });
                 self.posts.push(Post::Sound(TrickSound::NamedCombo));
             }
-            repeats = self.history.iter().filter(|&&h| h == *d).count() as u32;
+            // None counted for a jump ended by a handplant (`0x1190F0`).
+            repeats = if stall.is_some() { 0 } else { self.history.iter().filter(|&&h| h == *d).count() as u32 };
             self.remember(*d);
         }
         let base = points_of(self.acc);
@@ -1690,7 +1697,9 @@ impl Tricks {
         // down to tens); the combo's without it.
         let scored = points_of(self.acc * self.multiplier.max(1.0));
         let points = scored / (repeats + 1);
-        let points = points - points % 10 + self.bonus + points_of(self.extra);
+        // The bonus `+0x1C` paid with it, and gone (a rail landed on pays
+        // only what it gathers itself).
+        let points = points - points % 10 + self.bonus + points_of(std::mem::take(&mut self.extra));
         // The landing's points with their rating, 2.5 s (a repeat's own
         // id), and the pop.
         if scoring {
