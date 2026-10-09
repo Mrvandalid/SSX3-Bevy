@@ -776,6 +776,9 @@ impl Race {
             let ik = if (0x14..=0x1A).contains(&category) { 0.0 } else { 1.0 };
             r.board.ik_weight = crate::lean::approach(r.board.ik_weight, ik, 0.05);
             let (skating, down, stalled) = (r.board.skate.is_some(), r.board.crash.is_some(), r.board.stall.is_some());
+            // An Uber grind's state (0xC) takes no jump: no crouch, no ollie
+            // (`state_uber_grind`).
+            let input = if r.tricks.uber_grind.is_some() { Input { jump: false, ..input } } else { input };
             physics.push((r.board.step_physics(&input, world, &self.tuning, dt), phase));
             // A stall's start (`state_stall_enter`) stops layers 1 and 0
             // over 0.33 s (gp−0x7568).
