@@ -248,7 +248,8 @@ pub fn near(ssb_path: &Path, location: u8, at: [f32; 3], radius: f32) -> Result 
 }
 
 /// `world-helpers <ssb> <texture>`: name patterns of the instances whose model
-/// uses `texture`, and of the rest, to tell helper geometry by texture.
+/// uses `texture`, then those with only it that their entries draw (flag 1),
+/// with their streaming bytes and event scripts.
 pub fn helpers(ssb_path: &Path, texture: i16) -> Result {
     let w = World::load(&std::fs::read(ssb_path)?, |_| true)?;
     let names = names::Names::parse(&std::fs::read(ssb_path.with_extension("psm"))?, &std::fs::read(ssb_path.with_extension("phm"))?)?;
@@ -273,6 +274,26 @@ pub fn helpers(ssb_path: &Path, texture: i16) -> Result {
     rows.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
     println!("{} instances use texture {texture} ({only} only it), {} name patterns:", rows.iter().map(|r| r.1).sum::<usize>(), rows.len());
     println!("{}", rows.iter().take(80).map(|(p, n)| format!("{p}:{n}")).collect::<Vec<_>>().join(", "));
+    // The instances with only this texture whose entry gives draw flag 1:
+    // the draw test (`0x229FB8`) shows them as any other, by their streaming
+    // bytes (byte `+0x7D` a location, i16 `+0x7E` a page) and the scripts.
+    let scripts: std::collections::HashMap<u8, _> = w.scripts.iter().map(|(l, s)| (*l, s)).collect();
+    let mut shown = 0;
+    for (l, i) in &w.instances {
+        let Some(m) = w.models.get(&i.model) else { continue };
+        let Some(s) = scripts.get(l) else { continue };
+        let mut tex = m.objects.iter().flat_map(|o| &o.meshes).filter(|x| !x.indices.is_empty()).map(|x| m.materials.get(x.material).and_then(|id| w.materials.get(id)).copied().unwrap_or(-2)).peekable();
+        let only_it = tex.peek().is_some() && tex.all(|t| t == texture);
+        if !only_it || s.instance_flags.get(i.id.1 as usize).is_none_or(|f| f & 1 == 0) {
+            continue;
+        }
+        shown += 1;
+        let events = s.instance_events.get(i.id.1 as usize).copied().flatten().and_then(|e| s.events.get(e as usize));
+        println!("  {:?} {} entry flags {:#x}, location {} page {}, event scripts {:?}", i.id, inst_names.get(&i.id).copied().unwrap_or("?"), s.instance_flags[i.id.1 as usize], i.stream.0, i.stream.1, events);
+    }
+    println!("{shown} instances with only texture {texture} have draw flag 1");
+    let own = w.instances.iter().filter(|(l, i)| i.stream.0 == *l).count();
+    println!("{own} of {} instances name their own location in byte +0x7D", w.instances.len());
     Ok(())
 }
 

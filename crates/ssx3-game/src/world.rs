@@ -1,6 +1,6 @@
 //! Loads `bam.ssb` and spawns the terrain (one mesh per texture and lightmap,
-//! drawn with the GS's two passes, `gs.rs`), the models (not helper geometry;
-//! the world scripts move some, `ssx3_script`) and the lines (drawn as gizmos
+//! drawn with the GS's two passes, `gs.rs`), the models (shown by their draw
+//! flags; the world scripts move some, `ssx3_script`) and the lines (drawn as gizmos
 //! every frame): race lines thick, AI lines and other splines
 //! thin. Keys 1, 2 and 3 toggle race lines, AI lines and splines.
 
@@ -458,7 +458,8 @@ struct PieceBuilder<'a> {
 
 impl PieceBuilder<'_> {
     /// One object's meshes in the space `to_model` maps it into (then Bevy
-    /// axes), skipping helper geometry; `shade` covers the whole model,
+    /// axes), whatever their textures (the draw test, `0x229FB8`, looks at
+    /// none); `shade` covers the whole model,
     /// `first` is this object's first mesh in it. Each entry also gives its
     /// mesh's material slot.
     fn object(&mut self, model: &world::model::Model, obj: &world::model::Object, to_model: Mat4, shade: &Shade, first: usize) -> Vec<(ModelPiece, usize)> {
@@ -477,9 +478,6 @@ impl PieceBuilder<'_> {
             let material_id = model.materials.get(m.material);
             let tex_id = material_id.and_then(|id| self.w.materials.get(id)).copied().unwrap_or(-1);
             let flags = material_id.and_then(|id| self.w.material_flags.get(id)).copied().unwrap_or(1);
-            if world::model::HELPER_TEXTURES.contains(&tex_id) {
-                continue;
-            }
             // The environment map: the material's second texture, drawn by
             // the second pass where the material's flags blend it.
             let env_id = material_id.and_then(|id| self.w.material_env.get(id)).copied().filter(|&e| e >= 0 && m.second_pass && crate::gs::ModelState::of(flags, m.flags).env != crate::gs::EnvBlend::None);
@@ -552,8 +550,9 @@ impl PieceBuilder<'_> {
     }
 }
 
-/// Spawns every instance of the loaded locations, except helper geometry
-/// ([`world::model::HELPER_TEXTURES`]). An instance is an entity whose
+/// Spawns every instance of the loaded locations; which are drawn is their
+/// draw flags' business (`hide_scripted`: the triggers, volumes and markers
+/// whose entry hasn't flag 1 never are). An instance is an entity whose
 /// transform is the game matrix moved into Bevy axes. Its meshes carry its
 /// own vertex colours ([`world::model::Instance::colours`]), except a lit
 /// instance's (flag 0x4000 from its scripts entry, `gfx_draw_model`), which

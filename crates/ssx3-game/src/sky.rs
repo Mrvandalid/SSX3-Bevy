@@ -56,9 +56,6 @@ pub(crate) fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, material
             let material_id = m.materials.get(mesh.material);
             let texture = material_id.and_then(|id| w.materials.get(id)).copied().unwrap_or(-1);
             let flags = material_id.and_then(|id| w.material_flags.get(id)).copied().unwrap_or(1);
-            if model::HELPER_TEXTURES.contains(&texture) {
-                continue;
-            }
             let mut out = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
             out.insert_attribute(Mesh::ATTRIBUTE_POSITION, mesh.positions.iter().map(|&p| to_bevy.transform_point3(Vec3::from(p)).to_array()).collect::<Vec<_>>());
             if let Some(c) = inst.colours.get(first + j).filter(|c| c.len() == mesh.positions.len()) {

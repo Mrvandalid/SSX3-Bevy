@@ -424,6 +424,9 @@ pub struct Instance {
     /// ([`instance_colours`]). Drawn in place of lighting unless the
     /// instance is lit (`docs/code/render.md`, *Models*).
     pub colours: Vec<Vec<u16>>,
+    /// The bytes after its id (`+0x7C`–`+0x7F`): byte `+0x7D` and i16
+    /// `+0x7E`, what the draw test streams it by (`0x229FB8`).
+    pub stream: (u8, i16),
 }
 
 pub fn parse_instance(data: &[u8]) -> Result<Instance> {
@@ -440,6 +443,8 @@ pub fn parse_instance(data: &[u8]) -> Result<Instance> {
     }
     r.seek(0x78)?;
     let id = object_id(r.u32_le()?);
+    let stream_bytes = r.u32_le()?.to_le_bytes();
+    let stream = (stream_bytes[1], i16::from_le_bytes([stream_bytes[2], stream_bytes[3]]));
     r.seek(0x80)?;
     let model = object_id(r.u32_le()?);
     let scale = r.f32_le()?;
@@ -453,7 +458,7 @@ pub fn parse_instance(data: &[u8]) -> Result<Instance> {
     r.seek(0x98)?;
     let tail = r.u32_le()? as usize;
     let colours = instance_colours(data, tail)?;
-    Ok(Instance { id, matrix, scale, model, flags, bounds, colours })
+    Ok(Instance { id, matrix, scale, model, flags, bounds, colours, stream })
 }
 
 /// The vertex colours in an instance's tail (at `tail`, the word at 0x98,
@@ -539,12 +544,6 @@ pub fn unpack_rgba5551(v: u16) -> [u8; 4] {
     let c = |shift: u16| ((v >> shift & 0x1F) << 3) as u8;
     [c(0), c(5), c(10), ((v >> 15) << 7) as u8]
 }
-
-/// Texture ids that mark helper geometry, never drawn (`docs/formats/world.md`
-/// §8): 17 on reset planes, reset and trigger volumes, fence collision and
-/// proxies (3,174 instances use nothing else), 137 on particle and effect
-/// emitters and their triggers (780 instances).
-pub const HELPER_TEXTURES: [i16; 2] = [17, 137];
 
 /// A material's texture id (the first field of the 20-byte block); -1 for none.
 /// The block: i16 texture, i16 second texture (−1 or the environment map), −1,

@@ -61,7 +61,7 @@ The zone manager (cache `+0x10`; `zones_init` `0x3A8CD8`, `zones_open` `0x3A8B50
 | 3 | asked to go: its base page released (`hullpage_release`, stale at once) and every leaf page of its tree too (`zones_release_pages`); → 4 |
 | 4 | going: when the base page and all its leaves are free, → 0, its memory closed (`worldcache_location_close`) and every rider's references refreshed (`world_location_unloaded_refresh`: `0x2F56C0` and `0x122658` on each rider) |
 | 5 | loaded |
-| 6 | loaded and **active**: its leaf pages stream by the views and count in the loaded radius |
+| 6 | loaded and **active**: its leaf pages stream by the views and count in the loaded radius; and only an active location's instances and patches are drawn (the draw tests `0x229FB8`, `0x22A118`), each one only while the leaf page its bytes name is loaded ([render.md](render.md), *The instance draw test*) |
 
 Then both views are refreshed (`zones_view_refresh`). The calls that move them: `zones_location_load` (`0x3A9418`, priority, location): 0 → 1, 3 → 5 (the unload cancelled), refused in 4; `zones_location_unload` (`0x3A94A8`): 1 → 0, 5 or 6 → 3, refused in 2; `zones_location_activate` (`0x3A9528`): 5 → 6, which also sets flag 0x40 in every patch of the location (`worldcache_location_mark_patches`: the patch block's u16 `+0x0A`). `zones_location_is_loaded` (5 or 6), `zones_location_is_unloaded` (0).
 
