@@ -260,7 +260,8 @@ pub struct Events {
     /// the button, or past the finish) if true.
     pub got_up: Option<bool>,
     /// The recover bonus (`rider_recover_bonus`, as a get-up or a reset
-    /// starts, recovered by the button): the meter + 0.1 and its message.
+    /// starts, recovered: by the button or past the finish): the meter +
+    /// 0.1 and its message.
     pub recover_bonus: bool,
     /// A crash ended lying still, or on a surface with no getting up, or
     /// the wall count passed 4.5 ([`Board::wall_count`]): back to the course

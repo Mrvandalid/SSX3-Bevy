@@ -218,9 +218,10 @@ pub struct Crash {
     /// Got up (or sent back) recovered: by the recover button, or past the
     /// finish.
     pub recovered: bool,
-    /// `rider_recover_bonus` (`0x10F280`) ran this step, as the get-up or
-    /// the reset starts, with the meter full (recovered by the button):
-    /// the meter gains 0.1 and "RECOVERED!" shows.
+    /// `rider_recover_bonus` (`0x10F280`) ran this step recovered, as the
+    /// get-up or the reset starts (each phase passes its recovered flag:
+    /// the meter full or past the finish): the meter gains 0.1 and
+    /// "RECOVERED!" shows.
     pub bonus: bool,
     /// The anim reached its end (a loop came round) this step.
     ended: bool,
@@ -421,7 +422,7 @@ impl Crash {
                 if recovered {
                     self.recovered = true;
                     // `rider_recover_bonus`, then the get-up in the air.
-                    self.bonus = self.recover >= 1.0;
+                    self.bonus = recovered;
                     // Without the board no getting up: back to the path.
                     if self.board_lost {
                         return Outcome::Respawn;
@@ -465,7 +466,7 @@ impl Crash {
                 if surface == 18 || self.board_lost {
                     if recovered {
                         self.recovered = true;
-                        self.bonus = self.recover >= 1.0;
+                        self.bonus = recovered;
                         return Outcome::Respawn;
                     }
                     if speed < 277.77777 {
@@ -476,7 +477,7 @@ impl Crash {
                 }
                 self.recovered = recovered;
                 // `rider_recover_bonus`, then the get-up.
-                self.bonus = self.recover >= 1.0;
+                self.bonus = recovered;
                 self.play(get_up(self.anim));
                 self.phase = Phase::GetUp;
             }
@@ -488,7 +489,7 @@ impl Crash {
             Phase::Respawn => {
                 if self.ended || recovered {
                     self.recovered = recovered;
-                    self.bonus = self.recover >= 1.0;
+                    self.bonus = recovered;
                     return Outcome::Respawn;
                 }
             }
