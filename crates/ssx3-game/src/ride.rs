@@ -36,7 +36,7 @@ use std::io::Write;
 use bevy::prelude::*;
 use ssx3_formats::world::{World, names::Names};
 use ssx3_ride::camera;
-use ssx3_ride::board::{Board, Input, Tuning};
+use ssx3_ride::board::{Board, Input};
 use ssx3_ride::collide::{self, CollisionWorld};
 use ssx3_ride::ai::Brain;
 use ssx3_ride::race::{Race, RaceEvents};
@@ -285,7 +285,9 @@ pub fn setup(
             let world = collide::from_world(w, &names);
             let course = ssx3_ride::line::course(w, location).ok_or(format!("location {location} has no race line"))?;
             info!("collision: {} triangles in {:.1?}; race line {:.0} m to the finish", world.tris.len(), started.elapsed(), course.finish / 100.0);
-            let mut race = Race::new(&world, course, Tuning::default(), 1 + AI_RIDERS.len(), true, COUNTDOWN);
+            // The board's constants: the game's, unless a gameplay mod
+            // changes them (`crate::mods`).
+            let mut race = Race::new(&world, course, args.mods.tuning(), 1 + AI_RIDERS.len(), true, COUNTDOWN);
             // The anims, which the race picks and the touchdown reads.
             race.anims = std::path::Path::new(&args.world).ancestors().nth(6).and_then(|x| ssx3_ride::anim::Library::load(&x.join("DATA/CHAR"))).map(std::sync::Arc::new);
             // Each rider's own stance, from its character.
@@ -318,6 +320,10 @@ pub fn setup(
     let log = match &args.ride_log {
         Some(p) => {
             let mut f = std::io::BufWriter::new(std::fs::File::create(p).map_err(|e| format!("{p}: {e}"))?);
+            // A modded ride isn't the game's: its log says so first.
+            if !args.mods.is_faithful() {
+                writeln!(f, "# mods: {}", args.mods).map_err(|e| e.to_string())?;
+            }
             writeln!(f, "{}", Sample::CSV_HEADER).map_err(|e| e.to_string())?;
             Some(f)
         }

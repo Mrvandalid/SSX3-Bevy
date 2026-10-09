@@ -540,6 +540,7 @@ type Shapes<'w, 's> = Query<'w, 's, (&'static mut MeshMaterial2d<ColorMaterial>,
 #[allow(clippy::too_many_arguments)]
 fn draw(
     mut commands: Commands,
+    args: Res<crate::Args>,
     ride: Option<Res<crate::ride::Ride>>,
     hud: Option<ResMut<GameHud>>,
     mut sprites: Sprites,
@@ -555,7 +556,10 @@ fn draw(
         let ctx = ui::Ctx { lui: &hud.assets.textures, strings: &hud.strings, fonts: [&hud.assets.fefont, &hud.assets.hudfont] };
         let mut out = ui::Output::default();
         hud.flow.overlays.draw(&ctx, &mut out);
-        items.extend(hud.hud.draw(&hud.assets, &r, &p, ssx3_hud::draw::Options::from_word(ssx3_hud::draw::OPTIONS_START)).into_iter().map(Item::Quad));
+        // The race HUD, unless the `no-hud` mod hides it (`crate::mods`).
+        if !crate::mods::on(&args, crate::mods::Mod::NoHud) {
+            items.extend(hud.hud.draw(&hud.assets, &r, &p, ssx3_hud::draw::Options::from_word(ssx3_hud::draw::OPTIONS_START)).into_iter().map(Item::Quad));
+        }
         items.extend(out.items);
     }
     let mut quads = Vec::new();

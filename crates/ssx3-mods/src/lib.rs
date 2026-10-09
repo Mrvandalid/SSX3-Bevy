@@ -1,0 +1,210 @@
+//! Mods: optional changes to the port, for experiments and improvements, off
+//! by default (`docs/mods.md`). The port itself is the game's behaviour; a
+//! mod is anything that knowingly differs, named here, switched on by
+//! `ssx3-game --mod <name,…>` and never by default, so the faithful build
+//! and its checks (the reference traces, the literals) stay the game's.
+//!
+//! This crate holds what doesn't need Bevy: the catalogue ([`Mod`]), the
+//! set a run asks for ([`ModSet`]) and the gameplay mods' changes to the
+//! riding crate's constants ([`ModSet::tuning`]). The game's own seams for
+//! mods (drawing, the camera, the HUD) are in `ssx3-game`'s `mods.rs`.
+
+use std::collections::BTreeSet;
+use std::fmt;
+
+use ssx3_ride::board::Tuning;
+
+/// What a mod may change, which decides where it may run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Kind {
+    /// What is drawn or heard, never what a tick does: a race with it rides
+    /// as one without, so it may run beside a trace replay.
+    Presentation,
+    /// What a tick does (the physics, the rules, the AI): the race parts
+    /// from the game's, so it never runs with a trace replay and its rides
+    /// aren't evidence about the game.
+    Gameplay,
+}
+
+/// The mods there are. Each is one entry here, its name on the command
+/// line, a line of what it does, and its kind; its code is where its kind
+/// puts it (`docs/mods.md`, *Adding a mod*).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Mod {
+    /// The race HUD not drawn (the clock, the place, the meter, the trick
+    /// names), for clean pictures of the riders and their effects; the
+    /// menus and the screens before and after the race still show.
+    NoHud,
+    /// Half the gravity in the air, rising and falling alike: longer, higher
+    /// jumps.
+    LowGravity,
+}
+
+impl Mod {
+    /// Every mod, in the catalogue's order.
+    pub const ALL: [Mod; 2] = [Mod::NoHud, Mod::LowGravity];
+
+    /// Its name on the command line.
+    pub fn name(self) -> &'static str {
+        match self {
+            Mod::NoHud => "no-hud",
+            Mod::LowGravity => "low-gravity",
+        }
+    }
+
+    /// One line of what it does.
+    pub fn summary(self) -> &'static str {
+        match self {
+            Mod::NoHud => "the race HUD hidden (menus still shown), for clean pictures",
+            Mod::LowGravity => "half the gravity in the air: longer, higher jumps",
+        }
+    }
+
+    pub fn kind(self) -> Kind {
+        match self {
+            Mod::NoHud => Kind::Presentation,
+            Mod::LowGravity => Kind::Gameplay,
+        }
+    }
+
+    /// The mod named `name`, as [`Mod::name`] gives it.
+    pub fn from_name(name: &str) -> Option<Mod> {
+        Mod::ALL.into_iter().find(|m| m.name() == name)
+    }
+}
+
+impl fmt::Display for Mod {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// The mods a run has on. The default is none: the port as the game is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModSet(BTreeSet<Mod>);
+
+impl ModSet {
+    /// A comma-separated list of names (`no-hud,low-gravity`), or an error
+    /// naming the unknown one and the catalogue.
+    pub fn parse(list: &str) -> Result<ModSet, String> {
+        let mut set = ModSet::default();
+        for name in list.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+            let m = Mod::from_name(name).ok_or_else(|| format!("no mod named {name:?}; there are:\n{}", catalogue()))?;
+            set.0.insert(m);
+        }
+        Ok(set)
+    }
+
+    /// The mods of `other` too (`--mod` given more than once).
+    pub fn extend(&mut self, other: ModSet) {
+        self.0.extend(other.0);
+    }
+
+    pub fn insert(&mut self, m: Mod) {
+        self.0.insert(m);
+    }
+
+    pub fn on(&self, m: Mod) -> bool {
+        self.0.contains(&m)
+    }
+
+    /// No mod on: the port as the game is.
+    pub fn is_faithful(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The mods on that change what a tick does ([`Kind::Gameplay`]).
+    pub fn gameplay(&self) -> impl Iterator<Item = Mod> + '_ {
+        self.0.iter().copied().filter(|m| m.kind() == Kind::Gameplay)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = Mod> + '_ {
+        self.0.iter().copied()
+    }
+
+    /// The board's constants with the gameplay mods' changes: the game's
+    /// ([`Tuning::default`]) with none on.
+    pub fn tuning(&self) -> Tuning {
+        let mut t = Tuning::default();
+        if self.on(Mod::LowGravity) {
+            t.gravity_rise *= 0.5;
+            t.gravity_fall *= 0.5;
+        }
+        t
+    }
+}
+
+impl fmt::Display for ModSet {
+    /// The names, comma-separated (`none` for none).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0.is_empty() {
+            return f.write_str("none");
+        }
+        let names: Vec<&str> = self.0.iter().map(|m| m.name()).collect();
+        f.write_str(&names.join(","))
+    }
+}
+
+/// The catalogue, a line a mod: its name, its kind and what it does.
+pub fn catalogue() -> String {
+    Mod::ALL
+        .into_iter()
+        .map(|m| {
+            let kind = match m.kind() {
+                Kind::Presentation => "presentation",
+                Kind::Gameplay => "gameplay",
+            };
+            format!("  {:<14} {kind:<13} {}\n", m.name(), m.summary())
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The guard: with no `--mod` the port is the game's, every constant
+    /// the riding crate's own.
+    #[test]
+    fn no_mod_is_the_game() {
+        let none = ModSet::default();
+        assert!(none.is_faithful() && none.iter().next().is_none());
+        assert_eq!(none.tuning(), Tuning::default());
+        assert_eq!(ModSet::parse("").unwrap(), none);
+        assert_eq!(none.to_string(), "none");
+    }
+
+    #[test]
+    fn names_go_both_ways_and_are_unique() {
+        for m in Mod::ALL {
+            assert_eq!(Mod::from_name(m.name()), Some(m));
+            assert!(!m.summary().is_empty());
+            assert!(catalogue().contains(m.name()));
+        }
+        let names: BTreeSet<&str> = Mod::ALL.iter().map(|m| m.name()).collect();
+        assert_eq!(names.len(), Mod::ALL.len());
+    }
+
+    #[test]
+    fn a_list_parses_and_an_unknown_name_says_what_there_is() {
+        let set = ModSet::parse(" low-gravity , no-hud ").unwrap();
+        assert!(set.on(Mod::LowGravity) && set.on(Mod::NoHud) && !set.is_faithful());
+        assert_eq!(set.to_string(), "no-hud,low-gravity");
+        assert_eq!(set.gameplay().collect::<Vec<_>>(), [Mod::LowGravity]);
+        let e = ModSet::parse("no-hud,moon").unwrap_err();
+        assert!(e.contains("\"moon\"") && e.contains("low-gravity"), "{e}");
+    }
+
+    #[test]
+    fn a_presentation_mod_leaves_the_constants_alone() {
+        assert_eq!(ModSet::parse("no-hud").unwrap().tuning(), Tuning::default());
+        assert!(ModSet::parse("no-hud").unwrap().gameplay().next().is_none());
+    }
+
+    #[test]
+    fn low_gravity_halves_only_the_gravity() {
+        let (t, d) = (ModSet::parse("low-gravity").unwrap().tuning(), Tuning::default());
+        assert_eq!((t.gravity_rise, t.gravity_fall), (d.gravity_rise * 0.5, d.gravity_fall * 0.5));
+        assert_eq!(Tuning { gravity_rise: d.gravity_rise, gravity_fall: d.gravity_fall, ..t }, d);
+    }
+}

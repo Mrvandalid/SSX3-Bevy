@@ -4,6 +4,8 @@ The plan is [PLAN.md](PLAN.md); read the section you need, not the whole file. S
 
 **The rule:** if the resulting behaviour differs from the original game, it doesn't belong in the port. The executable is the specification: read the game's code rather than guessing or tuning (PLAN.md §4). Any stand-in that remains goes in `docs/deviations.md` with what removes it, and comes out of it with the change that does.
 
+The one exception is **mods** (`docs/mods.md`): deliberate changes, named in `crates/ssx3-mods`, off unless `--mod` asks for them, and acting only at named seams that do nothing when they're off. A mod is never on by default or in the faithful checks (the traces, the literals, `ride-sim`, `ride-trace`), and never listed in `docs/deviations.md`.
+
 ## Working with the data
 
 - Set `SSX3_ISO` to the retail image (`PS2_ISO_Release/extracted/SSX 3.iso`) to run the tests that read the disc; without it they skip.

@@ -4806,6 +4806,7 @@ dependencies = [
  "ssx3-formats",
  "ssx3-fx",
  "ssx3-hud",
+ "ssx3-mods",
  "ssx3-ride",
  "ssx3-script",
 ]
@@ -4815,6 +4816,13 @@ name = "ssx3-hud"
 version = "0.1.0"
 dependencies = [
  "ssx3-formats",
+]
+
+[[package]]
+name = "ssx3-mods"
+version = "0.1.0"
+dependencies = [
+ "ssx3-ride",
 ]
 
 [[package]]
