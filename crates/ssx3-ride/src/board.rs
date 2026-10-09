@@ -685,6 +685,11 @@ pub struct Predictor {
     vel: Vec3,
     pub time: f32,
     pub now: f32,
+    /// The time of the flight's highest point (`+0x9C`): the search's time
+    /// after the last of its steps that didn't lower the flight (0 from the
+    /// start, `0x113198`; kept by a search again). The music's big air
+    /// reads it.
+    pub apex: f32,
     /// The landing: the point (`+0x00`), the velocity coming in (`+0x10`),
     /// the normal (`+0x20`) and the surface (`+0x90`).
     pub point: Vec3,
@@ -733,7 +738,8 @@ impl Predictor {
 
     /// A stretch of the search (`0x113200`): the flight in 1/60 s steps
     /// until its velocity has turned more than 8.1° (cos 0.99) or past 81
-    /// steps (270,000 / the speed cap), then one segment from the end back
+    /// steps (270,000 / the speed cap), noting the time of each step that
+    /// leaves it no lower (the highest point), then one segment from the end back
     /// to the start, 2% longer at each end: the hit nearest the end, met
     /// moving into it, is the landing, its time backed off by the hit's
     /// share of the stretch and its velocity between the two ends.
@@ -745,7 +751,11 @@ impl Predictor {
         loop {
             steps += 1.0;
             self.time += 1.0 / 60.0;
+            let z = self.pos.z;
             let speed = flight_substep(&mut self.pos, &mut self.vel, t);
+            if z <= self.pos.z {
+                self.apex = self.time;
+            }
             if steps > budget || dir0.dot(self.vel) < speed * 0.99 {
                 break;
             }
