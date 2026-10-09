@@ -123,22 +123,27 @@ fn run_race(world: &mut collide::CollisionWorld, scripts: &mut ssx3_ride::script
     // The scripts draw from the race's random numbers (`native_random`).
     scripts.with_rand(&mut race.rand, |s| s.fire("StartlightBegin"));
     while !race.over() && race.clock < max_time {
+        race.scripted = true;
         let ev = race.step(world, &ssx3_ride::board::Input::default(), &ssx3_ride::trick::TrickInput::default());
         scripts.with_rand(&mut race.rand, |s| {
             if ev.started {
                 s.fire("StartgateOpen");
             }
+        });
+        // What the riders told the scripts' objects (a teeter's rails), then
+        // activation around rider 0, as around the player, and the scripts'
+        // tick; then what the riders touched raises its event 2, at the
+        // start of the next riders' step.
+        scripts.push_objects(world, race.racers.iter_mut().map(|r| &mut r.board));
+        let riders: Vec<glam::Vec3> = race.racers.iter().map(|r| r.board.pos).collect();
+        let you = race.racers[0].board.pos;
+        scripts.with_rand(&mut race.rand, |s| {
+            s.step_riders(&[you], &riders, Some(world));
             for (k, src, touch) in &ev.touches {
                 s.touch_with(*src, *k, false, *touch);
             }
         });
         scripts.apply_effects(&mut race);
-        // What the riders told the scripts' objects (a teeter's rails), then
-        // activation around rider 0, as around the player.
-        scripts.push_objects(world, race.racers.iter_mut().map(|r| &mut r.board));
-        let riders: Vec<glam::Vec3> = race.racers.iter().map(|r| r.board.pos).collect();
-        let you = race.racers[0].board.pos;
-        scripts.with_rand(&mut race.rand, |s| s.step_riders(&[you], &riders, Some(world)));
         for (k, landing) in ev.landings {
             wipeouts[k] += usize::from(landing == ssx3_ride::trick::Landing::Wipeout);
         }

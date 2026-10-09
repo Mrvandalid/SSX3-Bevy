@@ -246,8 +246,13 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
             board.touchdown_enter();
         }
         if let Some(s) = scripts.as_deref_mut() {
-            if let Some((src, c)) = touch {
-                let record = crate::scripted::touch_record(&board, &c);
+            s.apply_boosts(world, std::iter::once(&mut board));
+            s.push_objects(world, std::iter::once(&mut board));
+            let at = board.pos;
+            s.with_rand(&mut rand, |s| s.step_riders(&[at], &[at], Some(world)));
+            // What the rider touched raises its event 2 after the scripts'
+            // tick, at the start of the next step.
+            if let Some((src, record)) = touch {
                 s.with_rand(&mut rand, |s| s.touch_with(src, 0, true, record));
             }
             for (k, e) in s.take_effects() {
@@ -261,10 +266,6 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
                     _ => {}
                 }
             }
-            s.apply_boosts(world, std::iter::once(&mut board));
-            s.push_objects(world, std::iter::once(&mut board));
-            let at = board.pos;
-            s.with_rand(&mut rand, |s| s.step_riders(&[at], &[at], Some(world)));
         }
         if anims.is_some() {
             crate::anim::choose(&mut anim, &board, &mut tricks, r.time);

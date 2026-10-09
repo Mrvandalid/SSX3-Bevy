@@ -564,6 +564,7 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
         None => (Input { recover: input.0.boost && !*boost_was, ..input.0 }, input.1),
     };
     *boost_was = input.boost;
+    ride.race.scripted = scripts.is_some();
     let ev = ride.race.step(&ride.world, &input, &tricks);
     // Your rider's reset starts the screen's transition (state 9's entry,
     // for a human player); its clock runs a tick at a time.
@@ -589,23 +590,24 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
     if ev.started {
         fire(&mut scripts, &mut ride.race.rand, "StartgateOpen");
     }
-    // What the riders touched raises its event 2; then the scripts' tick,
-    // activation around your rider, with what they hide taken out of the
-    // collision (`docs/code/scripts.md`, *Contact*).
+    // The scripts' tick, activation around your rider, with what they hide
+    // taken out of the collision (`docs/code/scripts.md`, *Contact*); then
+    // what the riders touched raises its event 2, at the start of the next
+    // riders' step (`rider_step_touch_and_tick`), after group 1's tick.
     if let Some(s) = scripts.as_mut() {
         let players: Vec<bool> = ev.touches.iter().map(|(k, _, _)| matches!(ride.race.racers[*k].control, ssx3_ride::race::Control::Player) || (*k == 0 && ride.auto)).collect();
-        s.scripts.with_rand(&mut ride.race.rand, |sc| {
-            for ((k, src, touch), player) in ev.touches.iter().zip(&players) {
-                sc.touch_with(*src, *k, *player, *touch);
-            }
-        });
-        s.scripts.apply_effects(&mut ride.race);
         s.scripts.apply_boosts(&ride.world, ride.race.racers.iter_mut().map(|r| &mut r.board));
         s.scripts.push_objects(&ride.world, ride.race.racers.iter_mut().map(|r| &mut r.board));
         let riders: Vec<_> = ride.race.racers.iter().map(|r| r.board.pos).collect();
         let you = ride.race.racers[0].board.pos;
         let world = &mut ride.world;
-        s.scripts.with_rand(&mut ride.race.rand, |sc| sc.step_riders(&[you], &riders, Some(world)));
+        s.scripts.with_rand(&mut ride.race.rand, |sc| {
+            sc.step_riders(&[you], &riders, Some(world));
+            for ((k, src, touch), player) in ev.touches.iter().zip(&players) {
+                sc.touch_with(*src, *k, *player, *touch);
+            }
+        });
+        s.scripts.apply_effects(&mut ride.race);
     }
     let placed = ev.reset.contains(&0) || ev.placed.contains(&0);
     if placed
