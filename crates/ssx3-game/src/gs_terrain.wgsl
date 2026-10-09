@@ -23,14 +23,6 @@ struct TerrainParams {
 @group(#{MATERIAL_BIND_GROUP}) @binding(5) var env_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(6) var env_sampler: sampler;
 
-// The 8-bit value the frame buffer would hold, as linear light for Bevy's
-// sRGB target (which encodes it back to the same value).
-fn to_linear(c: vec3<f32>) -> vec3<f32> {
-    let lo = c / 12.92;
-    let hi = pow((c + 0.055) / 1.055, vec3<f32>(2.4));
-    return select(hi, lo, c <= vec3<f32>(0.04045));
-}
-
 // An angle of the environment matrix (`bezier_man_flush` `0x38AEC0`): a
 // coordinate of the camera times [gp+0x1368] (-0.0005 rad per cm), kept to
 // (-2pi, 2pi) through 1/2pi and 2pi (`0x4A03AC`, `0x4A03B0`), the fraction
@@ -96,5 +88,5 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let ad = select(128.0, t.a, params.env.y != 0u);
         c = min(c + floor(e.rgb * ad / 128.0), vec3<f32>(255.0));
     }
-    return vec4<f32>(to_linear(c / 255.0), 1.0);
+    return vec4<f32>((c / 255.0), 1.0);
 }

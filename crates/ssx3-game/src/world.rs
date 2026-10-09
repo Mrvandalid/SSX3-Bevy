@@ -219,6 +219,7 @@ fn load(
     }
     let camera = (
         Camera3d::default(),
+        crate::gs::gs_compositing(),
         crate::projection::viewer(crate::projection::viewer_far(&args)),
         // Unlit colours are final; tonemapping would shift them.
         if lit { Tonemapping::default() } else { Tonemapping::None },
@@ -908,7 +909,7 @@ fn shatter(scripts: Option<Res<WorldScripts>>, mut instances: Query<(&ScriptInst
 #[derive(Resource, Default)]
 struct ParticleArt {
     textures: std::collections::HashMap<String, Handle<Image>>,
-    materials: std::collections::HashMap<(u32, bool), Handle<StandardMaterial>>,
+    materials: std::collections::HashMap<(u32, bool), Handle<crate::gs::UnlitMaterial>>,
 }
 
 /// An emitter's particles, drawn as quads facing the camera.
@@ -946,9 +947,9 @@ fn draw_particles(
     args: Res<Args>,
     scripts: Option<Res<WorldScripts>>,
     cameras: Query<(&GlobalTransform, &Projection), With<Camera3d>>,
-    mut clouds: Query<(Entity, &mut Mesh3d, &mut MeshMaterial3d<StandardMaterial>, &ParticleCloudKey), With<ParticleCloud>>,
+    mut clouds: Query<(Entity, &mut Mesh3d, &mut MeshMaterial3d<crate::gs::UnlitMaterial>, &ParticleCloudKey), With<ParticleCloud>>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<crate::gs::UnlitMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut art: Local<Option<ParticleArt>>,
 ) {
@@ -963,7 +964,7 @@ fn draw_particles(
     let cap_y = (fov * 0.5).tan() * 64.0 / 256.0;
     let cap_x = cap_y * aspect;
     let axes = axes();
-    let mut have: std::collections::HashMap<ParticleCloudKey, (Entity, Handle<Mesh>, Handle<StandardMaterial>)> = clouds.iter_mut().map(|(e, m, mat, k)| (*k, (e, m.0.clone(), mat.0.clone()))).collect();
+    let mut have: std::collections::HashMap<ParticleCloudKey, (Entity, Handle<Mesh>, Handle<crate::gs::UnlitMaterial>)> = clouds.iter_mut().map(|(e, m, mat, k)| (*k, (e, m.0.clone(), mat.0.clone()))).collect();
     // Each emitter at its own place; a MultiParticle's at each of its
     // instances' places.
     // (a dynamic emitter's particles are already in the world).
@@ -1017,14 +1018,7 @@ fn draw_particles(
                 .entry((texture, additive))
                 .or_insert_with(|| {
                     let name = ssx3_script::particle::TEXTURES.get(texture as usize).copied().unwrap_or("part");
-                    materials.add(StandardMaterial {
-                        base_color_texture: art.textures.get(name).cloned(),
-                        alpha_mode: if additive { AlphaMode::Add } else { AlphaMode::Blend },
-                        unlit: true,
-                        cull_mode: None,
-                        double_sided: true,
-                        ..default()
-                    })
+                    materials.add(crate::gs::UnlitMaterial::new(art.textures.get(name).cloned(), additive))
                 })
                 .clone();
             match have.remove(&key) {
@@ -1057,7 +1051,7 @@ fn draw_halos(
     scripts: Option<Res<WorldScripts>>,
     cameras: Query<&GlobalTransform, With<Camera3d>>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<crate::gs::UnlitMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut art: Local<Option<ParticleArt>>,
     mut grids: Local<std::collections::HashMap<(u8, u32), Handle<Mesh>>>,
@@ -1108,14 +1102,7 @@ fn draw_halos(
             .entry((texture, true))
             .or_insert_with(|| {
                 let name = ssx3_script::particle::TEXTURES.get(texture as usize).copied().unwrap_or("halo");
-                materials.add(StandardMaterial {
-                    base_color_texture: art.textures.get(name).cloned(),
-                    alpha_mode: AlphaMode::Add,
-                    unlit: true,
-                    cull_mode: None,
-                    double_sided: true,
-                    ..default()
-                })
+                materials.add(crate::gs::UnlitMaterial::new(art.textures.get(name).cloned(), true))
             })
             .clone();
         let h = meshes.add(mesh);
@@ -1200,16 +1187,16 @@ fn draw_crowd_flashes(
     scripts: Option<Res<WorldScripts>>,
     cameras: Query<&GlobalTransform, With<Camera3d>>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<crate::gs::UnlitMaterial>>,
     mut images: ResMut<Assets<Image>>,
-    mut art: Local<Option<(Handle<StandardMaterial>, std::collections::HashMap<u8, (Entity, Handle<Mesh>)>)>>,
+    mut art: Local<Option<(Handle<crate::gs::UnlitMaterial>, std::collections::HashMap<u8, (Entity, Handle<Mesh>)>)>>,
 ) {
     let Some(scripts) = scripts else { return };
     let Some(camera) = cameras.iter().next() else { return };
     let (right, up) = (camera.right().as_vec3(), camera.up().as_vec3());
     let (material, clouds) = art.get_or_insert_with(|| {
         let flash = ssh_images(&args, "PARTICLE.SSH", false, &mut images).get("flsh").cloned();
-        let m = materials.add(StandardMaterial { base_color_texture: flash, alpha_mode: AlphaMode::Add, unlit: true, cull_mode: None, double_sided: true, ..default() });
+        let m = materials.add(crate::gs::UnlitMaterial::new(flash, true));
         (m, std::collections::HashMap::new())
     });
     let axes = axes();

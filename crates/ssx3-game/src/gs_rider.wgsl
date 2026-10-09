@@ -83,14 +83,6 @@ fn vertex(vertex: Vertex) -> RiderVertexOutput {
     return out;
 }
 
-// The 8-bit value the frame buffer would hold, as linear light for Bevy's
-// sRGB target (which encodes it back to the same value).
-fn to_linear(c: vec3<f32>) -> vec3<f32> {
-    let lo = c / 12.92;
-    let hi = pow((c + 0.055) / 1.055, vec3<f32>(2.4));
-    return select(hi, lo, c <= vec3<f32>(0.04045));
-}
-
 @fragment
 fn fragment(in: RiderVertexOutput) -> @location(0) vec4<f32> {
     let t = round(textureSample(base_texture, base_sampler, in.uv) * 255.0);
@@ -114,5 +106,5 @@ fn fragment(in: RiderVertexOutput) -> @location(0) vec4<f32> {
     }
 #endif
     // Blending (ALPHA_1 mode 5) reads alpha 0x80 as 1.0; mode 1 writes Cs.
-    return vec4<f32>(to_linear(rgb / 255.0), select(1.0, a / 128.0, params.blend != 0u));
+    return vec4<f32>((rgb / 255.0), select(1.0, a / 128.0, params.blend != 0u));
 }

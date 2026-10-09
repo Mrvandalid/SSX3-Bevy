@@ -26,12 +26,6 @@ struct TerrainShadowParams {
 @group(#{MATERIAL_BIND_GROUP}) @binding(7) var env_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(8) var env_sampler: sampler;
 
-fn to_linear(c: vec3<f32>) -> vec3<f32> {
-    let lo = c / 12.92;
-    let hi = pow((c + 0.055) / 1.055, vec3<f32>(2.4));
-    return select(hi, lo, c <= vec3<f32>(0.04045));
-}
-
 // As `gs_terrain.wgsl`'s.
 fn env_angle(cm: f32) -> f32 {
     let turns = cm * -0.0005 * 0.15915494;
@@ -94,5 +88,5 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         // MODULATE by 0x80, then ALPHA_2 mode 8 at As = 0x80: Cd - Cs, held to 0.
         c = max(c - s.rgb, vec3<f32>(0.0));
     }
-    return vec4<f32>(to_linear(c / 255.0), 1.0);
+    return vec4<f32>((c / 255.0), 1.0);
 }

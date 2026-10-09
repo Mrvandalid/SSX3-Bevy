@@ -1,11 +1,12 @@
 //! The world's surfaces drawn with the GS's arithmetic (`docs/code/render.md`).
 //!
 //! The PS2 blends in the frame buffer's own 8-bit values, which go to the
-//! screen as they are; Bevy samples and blends in linear light. So these
+//! screen as they are. So the cameras composite in those values
+//! (`CompositingSpace::Srgb`: an `Rgba8Unorm` frame, blended as it holds,
+//! turned to the display's at the end; `gs_compositing`), and these
 //! materials sample their textures raw (`Rgba8Unorm`, the values the GS
 //! reads: [`texture::decode_raw`]), do the GS's integer sums in the shader
-//! and hand the result to Bevy converted to linear, which the sRGB target
-//! turns back into the same 8-bit value.
+//! and write the result as it is, for the blend to work on.
 //!
 //! [`texture::decode_raw`]: ssx3_formats::world::texture::decode_raw
 
@@ -27,12 +28,14 @@ impl Plugin for GsPlugin {
         embedded_asset!(app, "gs_model.wgsl");
         embedded_asset!(app, "gs_rider.wgsl");
         embedded_asset!(app, "gs_terrain_shadow.wgsl");
+        embedded_asset!(app, "gs_unlit.wgsl");
         app.add_plugins((
             MaterialPlugin::<TerrainMaterial>::default(),
             MaterialPlugin::<ModelMaterial>::default(),
             MaterialPlugin::<SkyMaterial>::default(),
             MaterialPlugin::<RiderMaterial>::default(),
             MaterialPlugin::<TerrainShadowMaterial>::default(),
+            MaterialPlugin::<UnlitMaterial>::default(),
         ));
     }
 }
@@ -67,6 +70,47 @@ fn fb_only_pipeline(descriptor: &mut RenderPipelineDescriptor) {
 /// passing ones' (Bevy sorts the blended draws by distance plus this), so it
 /// comes straight after them.
 const FB_ONLY_BIAS: f32 = 0.01;
+
+/// A particle's quad as Bevy's unlit `StandardMaterial` drew it (its sRGB
+/// texture times the vertex colour, in linear light), written as the
+/// frame's 8-bit value so that it blends in the GS's values: the scripts'
+/// particle clouds, halos and the crowds' flashes (`world.rs`).
+#[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
+pub struct UnlitMaterial {
+    #[texture(0)]
+    #[sampler(1)]
+    pub texture: Option<Handle<Image>>,
+    /// x: 1 added rather than blended.
+    #[uniform(2)]
+    pub additive: UVec4,
+}
+
+impl UnlitMaterial {
+    pub fn new(texture: Option<Handle<Image>>, additive: bool) -> Self {
+        UnlitMaterial { texture, additive: UVec4::new(u32::from(additive), 0, 0, 0) }
+    }
+}
+
+impl Material for UnlitMaterial {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://ssx3_game/gs_unlit.wgsl".into()
+    }
+
+    fn alpha_mode(&self) -> AlphaMode {
+        if self.additive.x != 0 { AlphaMode::Add } else { AlphaMode::Blend }
+    }
+
+    fn specialize(_: &MaterialPipeline, descriptor: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, _: MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
+        descriptor.primitive.cull_mode = None;
+        Ok(())
+    }
+}
+
+/// The cameras' compositing: in the frame's own 8-bit values, as the GS
+/// blends (the 3D views and the HUD's, which shares their frame).
+pub fn gs_compositing() -> bevy::camera::CompositingSpace {
+    bevy::camera::CompositingSpace::Srgb
+}
 
 /// A raw texture as an image: the GS's values, unconverted, with its
 /// mipmap levels, which the shaders pick by depth as the GS does (`gs_lod`).
@@ -713,14 +757,16 @@ mod tests {
     #[test]
     fn model_states_follow_the_table() {
         let s = ModelState::of;
-        assert_eq!(s(0x01, 0), ModelState { blend: false, aref: None });
-        assert_eq!(s(0x03, 0), ModelState { blend: true, aref: Some(92) });
-        assert_eq!(s(0x07, 0), ModelState { blend: true, aref: Some(20) });
-        assert_eq!(s(0x03, 8), ModelState { blend: true, aref: Some(20) });
-        assert_eq!(s(0x61, 0), ModelState { blend: false, aref: None });
-        assert_eq!(s(0x27, 0), ModelState { blend: true, aref: Some(20) });
-        assert_eq!(s(0x41, 0), ModelState { blend: true, aref: Some(20) });
-        assert_eq!(s(0x19, 0), ModelState { blend: false, aref: None });
+        let none = EnvBlend::None;
+        assert_eq!(s(0x01, 0), ModelState { blend: false, aref: None, env: none });
+        assert_eq!(s(0x03, 0), ModelState { blend: true, aref: Some(92), env: none });
+        assert_eq!(s(0x07, 0), ModelState { blend: true, aref: Some(20), env: none });
+        assert_eq!(s(0x03, 8), ModelState { blend: true, aref: Some(20), env: none });
+        assert_eq!(s(0x21, 0), ModelState { blend: false, aref: None, env: EnvBlend::Add });
+        assert_eq!(s(0x61, 0), ModelState { blend: false, aref: None, env: EnvBlend::Masked });
+        assert_eq!(s(0x27, 0), ModelState { blend: true, aref: Some(20), env: EnvBlend::Add });
+        assert_eq!(s(0x41, 0), ModelState { blend: true, aref: Some(20), env: none });
+        assert_eq!(s(0x19, 0), ModelState { blend: false, aref: None, env: none });
     }
 
     #[test]

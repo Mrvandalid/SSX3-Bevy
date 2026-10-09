@@ -138,14 +138,6 @@ fn gs_lod(depth: f32, levels: u32) -> f32 {
     return clamp(log2(max(depth, 1.0)) - 11.5625, 0.0, f32(levels - 1u));
 }
 
-// The 8-bit value the frame buffer would hold, as linear light for Bevy's
-// sRGB target (which encodes it back to the same value).
-fn to_linear(c: vec3<f32>) -> vec3<f32> {
-    let lo = c / 12.92;
-    let hi = pow((c + 0.055) / 1.055, vec3<f32>(2.4));
-    return select(hi, lo, c <= vec3<f32>(0.04045));
-}
-
 @fragment
 fn fragment(in: ModelVertexOutput) -> @location(0) vec4<f32> {
     if params.off.x != 0u {
@@ -200,9 +192,9 @@ fn fragment(in: ModelVertexOutput) -> @location(0) vec4<f32> {
 #ifdef ENV_AFTER_BLEND
     // Mode 5, then the map added: T x As + Cd x (1 - As) + E, in linear
     // light (premultiplied; blending reads alpha 0x80 as 1.0).
-    return vec4<f32>(to_linear(rgb / 255.0) * (a / 128.0) + to_linear(e / 255.0), a / 128.0);
+    return vec4<f32>((rgb / 255.0) * (a / 128.0) + (e / 255.0), a / 128.0);
 #else
     // Blending reads alpha 0x80 as 1.0.
-    return vec4<f32>(to_linear(min(rgb + e, vec3<f32>(255.0)) / 255.0), a / 128.0);
+    return vec4<f32>((min(rgb + e, vec3<f32>(255.0)) / 255.0), a / 128.0);
 #endif
 }

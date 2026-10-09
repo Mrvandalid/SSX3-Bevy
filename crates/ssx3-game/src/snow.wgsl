@@ -35,13 +35,6 @@ struct Out {
     @location(1) rgba: vec4<f32>,
 }
 
-// The 8-bit value the frame buffer would hold, back to linear (`gs.rs`).
-fn to_linear(c: vec3<f32>) -> vec3<f32> {
-    let lo = c / 12.92;
-    let hi = pow((c + 0.055) / 1.055, vec3<f32>(2.4));
-    return select(hi, lo, c <= vec3<f32>(0.04045));
-}
-
 @vertex
 fn vertex(v: Vertex) -> Out {
     var out: Out;
@@ -70,5 +63,5 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     let t = round(textureSample(flake_texture, flake_sampler, in.uv) * 255.0);
     let rgb = min(floor(t.rgb * in.rgba.rgb / 128.0), vec3<f32>(255.0));
     let a = min(floor(t.a * in.rgba.a / 128.0), 255.0);
-    return vec4<f32>(to_linear(rgb / 255.0), a / 128.0);
+    return vec4<f32>((rgb / 255.0), a / 128.0);
 }

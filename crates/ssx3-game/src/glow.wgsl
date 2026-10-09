@@ -24,21 +24,8 @@ struct Glow {
 // The halvings' second tap, four texels from the first (`[gp+0x1320]`).
 const TAP_SPREAD: f32 = 4.0;
 
-// The 8-bit value the frame buffer would hold, and back (`gs.rs`).
-fn to_linear(c: vec3<f32>) -> vec3<f32> {
-    let lo = c / 12.92;
-    let hi = pow((c + 0.055) / 1.055, vec3<f32>(2.4));
-    return select(hi, lo, c <= vec3<f32>(0.04045));
-}
-
-fn to_gs(c: vec3<f32>) -> vec3<f32> {
-    let lo = c * 12.92;
-    let hi = 1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055;
-    return select(hi, lo, c <= vec3<f32>(0.0031308));
-}
-
 fn screen_bytes(p: vec2<i32>) -> vec3<f32> {
-    return round(clamp(to_gs(textureLoad(source, p, 0).rgb), vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0);
+    return round(clamp((textureLoad(source, p, 0).rgb), vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0);
 }
 
 fn level_bytes(t: texture_2d<f32>, p: vec2<i32>) -> vec3<f32> {
@@ -124,11 +111,11 @@ fn composite(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let p = floor(in.position.xy);
     let c = textureLoad(source, vec2<i32>(p), 0);
     let size = vec2<f32>(textureDimensions(source));
-    var frame = round(clamp(to_gs(c.rgb), vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0);
+    var frame = round(clamp((c.rgb), vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0);
     frame = add_back(frame, level0, glow.strengths.x, p, size);
     frame = add_back(frame, level1, glow.strengths.y, p, size);
     frame = add_back(frame, level2, glow.strengths.z, p, size);
     frame = add_back(frame, level3, glow.strengths.w, p, size);
-    return vec4<f32>(to_linear(frame / 255.0), c.a);
+    return vec4<f32>((frame / 255.0), c.a);
 }
 #endif

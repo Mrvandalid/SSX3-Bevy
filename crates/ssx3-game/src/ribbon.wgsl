@@ -28,14 +28,6 @@ struct Out {
     @location(1) @interpolate(linear) colour: vec4<f32>,
 }
 
-// The 8-bit value the frame buffer would hold, as linear light for Bevy's
-// target (`gs.rs`).
-fn to_linear(c: vec3<f32>) -> vec3<f32> {
-    let lo = c / 12.92;
-    let hi = pow((c + 0.055) / 1.055, vec3<f32>(2.4));
-    return select(hi, lo, c <= vec3<f32>(0.04045));
-}
-
 @vertex
 fn vertex(v: Vertex) -> Out {
     var out: Out;
@@ -57,8 +49,8 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
 #ifdef ADD
     // Cs * As >> 7, the sum held to 255 as the GS's COLCLAMP.
     let lit = min(floor(rgb * a / 128.0), vec3<f32>(255.0));
-    return vec4<f32>(to_linear(lit / 255.0), 0.0);
+    return vec4<f32>((lit / 255.0), 0.0);
 #else
-    return vec4<f32>(to_linear(rgb / 255.0), a / 128.0);
+    return vec4<f32>((rgb / 255.0), a / 128.0);
 #endif
 }

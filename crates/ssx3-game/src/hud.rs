@@ -143,6 +143,8 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
     commands.spawn((
         Camera2d,
         HudCamera,
+        // Composited as the 3D view, so it draws into the same frame.
+        crate::gs::gs_compositing(),
         Camera { order: 1, clear_color: ClearColorConfig::None, ..default() },
         Projection::Orthographic(OrthographicProjection { scaling_mode: ScalingMode::FixedVertical { viewport_height: 480.0 }, ..OrthographicProjection::default_2d() }),
         // The HUD's colours are final.

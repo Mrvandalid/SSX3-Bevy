@@ -56,14 +56,6 @@ fn punch(in: Out) -> @builtin(frag_depth) f32 {
 @group(1) @binding(0) var trail_texture: texture_2d<f32>;
 @group(1) @binding(1) var trail_sampler: sampler;
 
-// The 8-bit value the frame buffer would hold, as linear light for Bevy's
-// sRGB target (`gs.rs`).
-fn to_linear(c: vec3<f32>) -> vec3<f32> {
-    let lo = c / 12.92;
-    let hi = pow((c + 0.055) / 1.055, vec3<f32>(2.4));
-    return select(hi, lo, c <= vec3<f32>(0.04045));
-}
-
 // MODULATE: (T * C) >> 7 per channel, at most 255; blended
 // (Cs - Cd) * As + Cd with As read as 0x80 = 1.0.
 @fragment
@@ -71,6 +63,6 @@ fn face(in: Out) -> @location(0) vec4<f32> {
     let t = round(textureSample(trail_texture, trail_sampler, in.uv) * 255.0);
     let rgb = min(floor(t.rgb * in.colour.rgb / 128.0), vec3<f32>(255.0));
     let a = min(floor(t.a * in.colour.a / 128.0), 255.0);
-    return vec4<f32>(to_linear(rgb / 255.0), a / 128.0);
+    return vec4<f32>((rgb / 255.0), a / 128.0);
 }
 #endif

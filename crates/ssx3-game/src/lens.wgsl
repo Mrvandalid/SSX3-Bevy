@@ -49,13 +49,6 @@ struct Out {
     @location(4) depth: f32,
 }
 
-// The 8-bit value the frame buffer would hold, back to linear (`gs.rs`).
-fn to_linear(c: vec3<f32>) -> vec3<f32> {
-    let lo = c / 12.92;
-    let hi = pow((c + 0.055) / 1.055, vec3<f32>(2.4));
-    return select(hi, lo, c <= vec3<f32>(0.04045));
-}
-
 // The scene's depth under a frame pixel: the port's texel at its centre.
 fn scene_depth(x: i32, y: i32) -> f32 {
     let size = vec2<f32>(textureDimensions(depth_texture));
@@ -134,5 +127,5 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     let rgb = min(floor(t.rgb * in.rgb / 128.0), vec3<f32>(255.0));
     let a = min(floor(t.a * in.alpha / 128.0), 255.0);
     let add = min(floor(rgb * a / 128.0), vec3<f32>(255.0));
-    return vec4<f32>(to_linear(add / 255.0), 0.0);
+    return vec4<f32>((add / 255.0), 0.0);
 }

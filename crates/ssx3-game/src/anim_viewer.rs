@@ -91,12 +91,14 @@ pub fn setup(
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
     commands.spawn((
         Mesh3d(meshes.add(Plane3d::default().mesh().size(40.0, 40.0))),
-        MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::srgb(0.92, 0.94, 0.98), unlit: true, ..default() })),
+        // Linear numbers, as the frame keeps the values it's given
+        // (`gs::gs_compositing`): shown as these 8-bit values.
+        MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::linear_rgb(0.92, 0.94, 0.98), unlit: true, ..default() })),
     ));
     // A line along the board's length, to judge leans against.
     commands.spawn((
         Mesh3d(meshes.add(Cuboid::new(6.0, 0.002, 0.02))),
-        MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::srgb(0.9, 0.3, 0.2), unlit: true, ..default() })),
+        MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::linear_rgb(0.9, 0.3, 0.2), unlit: true, ..default() })),
         Transform::from_xyz(0.0, 0.001, 0.0),
     ));
     match crate::rider::spawn(commands, meshes, rider_materials, images, bindposes, extracted, rider, Vec3::ZERO, Vec3::Z) {
@@ -115,7 +117,7 @@ pub fn setup(
         });
     }
     let orbit = Orbit { yaw: 0.0, pitch: 0.25, distance: 3.2 };
-    commands.spawn((Camera3d::default(), orbit_transform(&orbit), orbit, bevy::core_pipeline::tonemapping::Tonemapping::None));
+    commands.spawn((Camera3d::default(), crate::gs::gs_compositing(), orbit_transform(&orbit), orbit, bevy::core_pipeline::tonemapping::Tonemapping::None));
     commands.spawn((
         Text::new(""),
         TextFont { font_size: bevy::text::FontSize::Px(16.0), ..default() },
