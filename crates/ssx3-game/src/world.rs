@@ -112,18 +112,18 @@ fn load(
     let mut textures = TextureCache::default();
     let mut vertices = 0;
     if lit {
-        // Plain: untextured, under Bevy's lights.
-        for m in mesh::tessellate(w.patches.iter().map(|(_, p)| p), args.subdiv) {
-            vertices += m.positions.len();
-            let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
-            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, m.positions.iter().map(|&p| to_bevy(p).to_array()).collect::<Vec<_>>());
-            mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, m.normals.iter().map(|&n| (to_bevy(n) * 100.0).to_array()).collect::<Vec<_>>());
-            mesh.insert_indices(Indices::U32(m.indices.clone()));
-            let material = materials.add(StandardMaterial { perceptual_roughness: 0.95, cull_mode: None, double_sided: true, ..default() });
-            commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(material)));
-        }
+        // Plain: untextured, under Bevy's lights, every patch as the far
+        // terrain is drawn (4 × 4; a viewing aid, not the game's look).
+        let m = mesh::tessellate(w.patches.iter().map(|(_, p)| (p, mesh::Lod::COARSEST)), true);
+        vertices += m.positions.len();
+        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, m.positions.iter().map(|&p| to_bevy(p).to_array()).collect::<Vec<_>>());
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, m.normals.iter().map(|&n| (to_bevy(n) * 100.0).to_array()).collect::<Vec<_>>());
+        mesh.insert_indices(Indices::U32(m.indices));
+        let material = materials.add(StandardMaterial { perceptual_roughness: 0.95, cull_mode: None, double_sided: true, ..default() });
+        commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(material)));
     } else {
-        vertices = spawn_terrain(&w, args.subdiv, &mut commands, &mut meshes, &mut terrain_materials, &mut images, &mut textures);
+        vertices = spawn_terrain(&w, &mut commands, &mut meshes, &mut terrain_materials, &mut images, &mut textures);
     }
 
     if !args.no_models {
@@ -289,10 +289,11 @@ impl TextureCache {
 /// Spawns the terrain as the game draws it: one mesh per texture, lightmap
 /// and clamp, the way the Bézier manager's flush groups its queued patches
 /// by texture pair (`bezier_man_flush` `0x38AEC0`), each drawn with both
-/// passes ([`crate::gs::TerrainMaterial`]). Returns the vertex count.
+/// passes ([`crate::gs::TerrainMaterial`]). Every patch starts with 4
+/// vertices along each edge, the far terrain's; `crate::tess` tessellates
+/// the cells near the camera again each frame. Returns the vertex count.
 fn spawn_terrain(
     w: &world::World,
-    subdiv: usize,
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<crate::gs::TerrainMaterial>,
@@ -302,15 +303,16 @@ fn spawn_terrain(
     use crate::gs::{TerrainMaterial, TerrainParams};
     // Grouped by texture, lightmap, the clamp and environment flags and the
     // environment pass's texture (the patch's `+0x1A4`; -1 without the pass).
-    let mut groups: std::collections::BTreeMap<TerrainKey, Vec<&world::patch::Patch>> = Default::default();
-    for (_, p) in &w.patches {
-        groups.entry(TerrainLooks::key(p)).or_default().push(p);
+    let mut groups: std::collections::BTreeMap<TerrainKey, Vec<(usize, &world::patch::Patch)>> = Default::default();
+    for (k, (_, p)) in w.patches.iter().enumerate() {
+        groups.entry(TerrainLooks::key(p)).or_default().push((k, p));
     }
-    let (mut vertices, mut meshes_spawned) = (0, 0);
-    let mut looks = TerrainLooks { groups: Default::default(), subdiv };
+    let mut vertices = 0;
+    let mut looks = TerrainLooks { groups: Default::default() };
+    let mut cells_built = Vec::new();
     for ((texture_id, lightmap_id, flags, env_id), patches) in groups {
         let (Some(texture), Some(lightmap)) = (textures.image(texture_id, w, images), textures.lightmap(lightmap_id, w, images)) else { continue };
-        let mut params = TerrainParams::from_header(patches[0].header[3]);
+        let mut params = TerrainParams::from_header(patches[0].1.header[3]);
         // A negative `+0x1A4` takes the renderer's default, `gfx+0x10A8`:
         // effect texture 46 (`spec`, set by `vfx_man_base_init`); no patch on
         // the disc asks for it, so it isn't loaded here.
@@ -325,29 +327,22 @@ fn spawn_terrain(
         // far plane or out of view are culled whole (the game culls each
         // patch against the frustum), and per location and leaf page, which
         // the draw test streams them by (`crate::stream`).
-        let mut cells: std::collections::BTreeMap<(i32, i32, u8, i16), Vec<&world::patch::Patch>> = Default::default();
-        for p in patches {
+        let mut cells: std::collections::BTreeMap<(i32, i32, u8, i16), Vec<(usize, &world::patch::Patch)>> = Default::default();
+        for (k, p) in patches {
             let centre = |a: usize| (p.bounds_min[a] + p.bounds_max[a]) * 0.5;
-            cells.entry(((centre(0) / TERRAIN_CELL).floor() as i32, (centre(1) / TERRAIN_CELL).floor() as i32, p.stream.0, p.stream.1)).or_default().push(p);
+            cells.entry(((centre(0) / TERRAIN_CELL).floor() as i32, (centre(1) / TERRAIN_CELL).floor() as i32, p.stream.0, p.stream.1)).or_default().push((k, p));
         }
-        meshes_spawned += cells.len();
-        for (&(_, _, location, page), m) in cells.iter().flat_map(|(k, c)| mesh::tessellate(c.iter().copied(), subdiv).into_iter().map(move |m| (k, m))) {
+        for ((_, _, location, page), c) in cells {
+            let m = mesh::tessellate(c.iter().map(|&(_, p)| (p, mesh::Lod::COARSEST)), with_normals);
             vertices += m.positions.len();
-            let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
-            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, m.positions.iter().map(|&p| to_bevy(p).to_array()).collect::<Vec<_>>());
-            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, m.uvs);
-            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, m.lightmap_uvs);
-            if with_normals {
-                // The environment pass's input, ∂P/∂u × ∂P/∂v normalised as
-                // the game's cache builds it (`0x374058`), in Bevy's axes.
-                mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, m.normals.iter().map(|n| [n[0], n[2], -n[1]]).collect::<Vec<_>>());
-            }
-            mesh.insert_indices(Indices::U32(m.indices));
-            commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(material.clone()), Visibility::default(), crate::stream::Streamed { location, page }));
+            let handle = meshes.add(crate::tess::terrain_mesh(m, with_normals));
+            commands.spawn((Mesh3d(handle.clone()), MeshMaterial3d(material.clone()), Visibility::default(), crate::stream::Streamed { location, page }));
+            cells_built.push(crate::tess::Cell::new(handle, c.iter().map(|&(k, _)| k).collect(), with_normals));
         }
     }
     commands.insert_resource(looks);
-    info!("terrain: {meshes_spawned} meshes");
+    info!("terrain: {} meshes", cells_built.len());
+    commands.insert_resource(crate::tess::TerrainTess::new(cells_built, w.patches.iter().map(|(_, p)| p)));
     vertices
 }
 
@@ -362,12 +357,11 @@ pub(crate) type TerrainGroup = (Handle<Image>, Handle<Image>, crate::gs::Terrain
 /// flags, and the environment pass's texture (-1 without the pass).
 pub(crate) type TerrainKey = (i16, i16, u32, i16);
 
-/// The terrain's draw groups with their images and the tessellation, for
-/// drawing patches again (`crate::shadow`).
+/// The terrain's draw groups with their images, for drawing patches again
+/// (`crate::shadow`).
 #[derive(Resource)]
 pub(crate) struct TerrainLooks {
     pub groups: std::collections::HashMap<TerrainKey, TerrainGroup>,
-    pub subdiv: usize,
 }
 
 impl TerrainLooks {

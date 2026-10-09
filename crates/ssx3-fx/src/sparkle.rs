@@ -13,6 +13,7 @@
 
 use glam::Vec3;
 use ssx3_formats::world::painter::{self, Painter};
+use ssx3_formats::world::mesh::Lod;
 use ssx3_formats::world::patch::Patch;
 
 /// The Detail System's "PS2 Sparkle Count" (gp+0x1270, 8) and the scale
@@ -37,13 +38,11 @@ pub fn flagged(patch: &Patch) -> bool {
     patch.header[3] & 0x80_0000 != 0
 }
 
-/// Whether the patch is drawn at the finest level on some edge
-/// (`patch_lod_submit` `0x22C400`: 3 + a × (d²ᵢ + d²ⱼ − 2 near²) along each
-/// edge, near 3000 and far 15,000 cm, an edge of 8 vertices at 3): only the
-/// lists of all-8 patches and of mixed ones with an 8 get sparkles, at the
-/// full count.
+/// Whether the patch is drawn at the finest level on some edge (an edge of
+/// 8 vertices, [`Lod::finest`]): only the lists of all-8 patches and of
+/// mixed ones with an 8 get sparkles, at the full count.
 pub fn finest(patch: &Patch, eye: Vec3) -> bool {
-    crate::shadow::edge_levels(patch, eye).contains(&3)
+    Lod::of(patch, eye.to_array()).finest()
 }
 
 /// The sparkles on a patch: its box's diagonal squared × 8 × 1/3,000,000 ×

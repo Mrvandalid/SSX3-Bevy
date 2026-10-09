@@ -3,26 +3,26 @@
 //! meshes of every racer in view (`crate::in_view`), posed as drawn, are
 //! filled flat into its 128 × 128 texture seen from above (one square each
 //! of a shared image), and the terrain patches its box reaches that the
-//! camera sees at the 8 × 8 or mixed level are drawn again with the
-//! textures taken off them ([`crate::gs::TerrainShadowMaterial`]).
+//! camera sees at the 8 × 8 or mixed level are drawn again, tessellated as
+//! the terrain is this frame (`crate::tess`), with the textures taken off
+//! them ([`crate::gs::TerrainShadowMaterial`]).
 
 use std::collections::HashMap;
 
 use bevy::asset::RenderAssetUsages;
-use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use ssx3_formats::world::mesh;
 use ssx3_fx::shadow::{self, Frame, SIZE};
 
 use crate::gs::{TerrainShadowMaterial, TerrainShadowParams};
-use crate::world::{TerrainKey, TerrainLooks, to_bevy};
+use crate::world::{TerrainKey, TerrainLooks};
 
 pub struct ShadowPlugin;
 
 impl Plugin for ShadowPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, make_atlas).add_systems(PostUpdate, cast.after(bevy::transform::TransformSystems::Propagate).after(crate::in_view::InViewSet));
+        app.add_systems(Startup, make_atlas).add_systems(PostUpdate, cast.after(bevy::transform::TransformSystems::Propagate).after(crate::in_view::InViewSet).after(crate::tess::TessSet).before(bevy::asset::AssetEventSystems));
     }
 }
 
@@ -76,11 +76,10 @@ fn game(v: Vec3) -> Vec3 {
 /// A patch drawn again: its group and the shadows on it.
 type OverlayKey = (TerrainKey, u32);
 
-/// The overlays drawn last frame, and each patch's tessellation.
+/// The overlays drawn last frame.
 #[derive(Default)]
 struct Overlays {
     entities: HashMap<OverlayKey, (Entity, Handle<Mesh>, Handle<TerrainShadowMaterial>)>,
-    tessellated: HashMap<usize, mesh::MeshData>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -90,7 +89,7 @@ fn cast(
     atlas: Option<Res<Atlas>>,
     terrain: Option<Res<crate::trail::Terrain>>,
     looks: Option<Res<TerrainLooks>>,
-    cameras: Query<&GlobalTransform, With<Camera3d>>,
+    tess: Option<Res<crate::tess::TerrainTess>>,
     riders: Query<(&ShadowCaster, &crate::ride::RacerIndex)>,
     boards: Query<(&BoardShadow, &crate::rider_light::BoardOf, &GlobalTransform)>,
     globals: Query<&GlobalTransform>,
@@ -101,14 +100,13 @@ fn cast(
     passes: Res<crate::passes::Passes>,
     in_view: Res<crate::in_view::InView>,
 ) {
-    let (Some(ride), Some(atlas), Some(terrain), Some(looks)) = (ride, atlas, terrain, looks) else { return };
+    let (Some(ride), Some(atlas), Some(terrain), Some(looks), Some(tess)) = (ride, atlas, terrain, looks, tess) else { return };
     if !passes.on(crate::passes::Pass::Shadows) {
         for (_, (entity, _, _)) in overlays.entities.drain() {
             commands.entity(entity).despawn();
         }
         return;
     }
-    let Some(eye) = cameras.iter().next().map(|c| game(c.translation())) else { return };
     let mut texels = vec![0u8; MOST * SIZE * SIZE];
     let mut frames: [Option<Frame>; MOST] = [None; MOST];
     for (caster, index) in &riders {
@@ -174,7 +172,9 @@ fn cast(
         let reach = ((a1 - a0).powi(2) + (b1 - b0).powi(2)).sqrt() * 0.5;
         for i in terrain.0.indices_near(centre, reach) {
             let Some(p) = terrain.0.patch(i) else { continue };
-            if shadow::receives(p, eye) && frame.touches(Vec3::from(p.bounds_min), Vec3::from(p.bounds_max)) {
+            // The 8 × 8 and mixed patches, as the terrain is drawn this
+            // frame (`crate::tess`; `bezier_patch_shadow_mask`).
+            if tess.lod(i).takes_shadows() && frame.touches(Vec3::from(p.bounds_min), Vec3::from(p.bounds_max)) {
                 *masks.entry(i).or_default() |= 1 << k;
             }
         }
@@ -189,26 +189,10 @@ fn cast(
     let mut seen = Vec::new();
     for (key, patches) in groups {
         let Some((tex, lightmap, params, env)) = looks.groups.get(&key.0) else { continue };
-        let mut m = mesh::MeshData::default();
-        for &i in &patches {
-            let Some(p) = terrain.0.patch(i) else { continue };
-            let t = overlays.tessellated.entry(i).or_insert_with(|| mesh::tessellate([p], looks.subdiv).pop().unwrap_or_default());
-            let base = m.positions.len() as u32;
-            m.positions.extend_from_slice(&t.positions);
-            m.uvs.extend_from_slice(&t.uvs);
-            m.lightmap_uvs.extend_from_slice(&t.lightmap_uvs);
-            m.normals.extend_from_slice(&t.normals);
-            m.indices.extend(t.indices.iter().map(|&j| base + j));
-        }
-        let mut bevy_mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
-        bevy_mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, m.positions.iter().map(|&p| to_bevy(p).to_array()).collect::<Vec<_>>());
-        bevy_mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, m.uvs);
-        bevy_mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, m.lightmap_uvs);
-        if env.is_some() {
-            // As the terrain's mesh: the environment pass's normals.
-            bevy_mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, m.normals.iter().map(|n| [n[0], n[2], -n[1]]).collect::<Vec<_>>());
-        }
-        bevy_mesh.insert_indices(Indices::U32(m.indices));
+        // The patches as the terrain's cells have them this frame: the same
+        // vertices and cuts, so the depths match the terrain's exactly.
+        let m = mesh::tessellate(patches.iter().filter_map(|&i| Some((terrain.0.patch(i)?, tess.lod(i)))), env.is_some());
+        let bevy_mesh = crate::tess::terrain_mesh(m, env.is_some());
         let off = UVec4::new(u32::from(!passes.on(crate::passes::Pass::Lightmap)), u32::from(!passes.on(crate::passes::Pass::Env)), 0, 0);
         let params = TerrainShadowParams { clamp: params.clamp, env: params.env, off, mask: UVec4::new(key.1, 0, 0, 0), texture };
         match overlays.entities.get(&key) {

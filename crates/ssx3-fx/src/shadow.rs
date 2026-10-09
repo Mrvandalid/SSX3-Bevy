@@ -21,7 +21,6 @@
 //! ([`darken`]).
 
 use glam::{Mat4, Vec3, Vec4};
-use ssx3_formats::world::patch::Patch;
 
 /// The shadow texture's side (`+0x174`, `+0x178`).
 pub const SIZE: usize = 128;
@@ -172,27 +171,6 @@ pub fn grey(part_id: i16, on_ground: bool) -> u8 {
 /// COLCLAMP): the pixel less the texel, held to 0.
 pub fn darken(pixel: u8, texel: u8) -> u8 {
     pixel.saturating_sub(texel)
-}
-
-/// The tessellation level each of a patch's edges is drawn at
-/// (`patch_lod_submit` `0x22C400`: 3 + a × (d²ᵢ + d²ⱼ − 2 near²) along each
-/// edge, near 3000 and far 15,000 cm, held to 1–3: 3 is the 8 × 8 level).
-pub fn edge_levels(patch: &Patch, eye: Vec3) -> [i32; 4] {
-    const NEAR: f32 = 3000.0;
-    const FAR: f32 = 15000.0;
-    let a = (1.0 - 3.0) / (2.0 * FAR * FAR - 2.0 * NEAR * NEAR);
-    let b = 3.0 - a * (2.0 * NEAR * NEAR);
-    let d2: [f32; 4] = patch.corners.map(|c| Vec3::from(c).distance_squared(eye));
-    [(0, 1), (2, 3), (0, 2), (1, 3)].map(|(i, j)| (b + a * (d2[i] + d2[j])).clamp(1.0, 3.0) as i32)
-}
-
-/// Whether a patch takes shadows from where the camera is: those drawn by
-/// `bezier_draw_cached_patch` from the 8 × 8 list and the mixed one test
-/// for them (`bezier_patch_shadow_mask` `0x38C558`); the 4 × 4 and 6 × 6
-/// lists never do.
-pub fn receives(patch: &Patch, eye: Vec3) -> bool {
-    let l = edge_levels(patch, eye);
-    l.iter().all(|&e| e == 3) || l.iter().any(|&e| e != l[0])
 }
 
 #[cfg(test)]

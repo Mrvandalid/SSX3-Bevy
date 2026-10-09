@@ -2,7 +2,7 @@
 //! lines, riders) and, with `--ride`, a board to ride down a course.
 //!
 //! ```text
-//! ssx3-game [--world <bam.ssb>] [--tracks 6,8] [--subdiv 6]
+//! ssx3-game [--world <bam.ssb>] [--tracks 6,8]
 //!           [--follow <track>] [--at x,y,z] [--look x,y,z] [--screenshot out.png] [--frames 60]
 //!           [--plain] [--no-models] [--rider arielle] [--clip 0] [--bones] [--off env,fog] [--far 300]
 //!           [--ride <location>] [--auto] [--ride-log out.csv] [--no-pad]
@@ -57,6 +57,7 @@ mod sparks;
 mod speech;
 mod spray;
 mod stream;
+mod tess;
 mod tint;
 mod trail;
 mod trace_view;
@@ -72,7 +73,6 @@ const DEFAULT_WORLD: &str = "extracted/DATA/WORLDS/BAM.BIG/data/worlds/bam.ssb";
 pub struct Args {
     pub world: String,
     pub tracks: Option<Vec<u8>>,
-    pub subdiv: usize,
     pub at: Option<Vec3>,
     pub look: Option<Vec3>,
     pub screenshot: Option<String>,
@@ -120,7 +120,7 @@ pub struct Args {
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, subdiv: 6, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new() };
+    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new() };
     let vec3 = |s: &str| -> Result<Vec3, String> {
         let v: Vec<f32> = s.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|e| format!("{s}: {e}"))?;
         match v[..] {
@@ -167,7 +167,6 @@ fn parse_args() -> Result<Args, String> {
             "--tracks" => {
                 args.tracks = Some(value.split(',').map(|t| t.trim().parse()).collect::<Result<_, _>>().map_err(|e| format!("--tracks: {e}"))?)
             }
-            "--subdiv" => args.subdiv = value.parse().map_err(|e| format!("--subdiv: {e}"))?,
             "--at" => args.at = Some(vec3(&value)?),
             "--look" => args.look = Some(vec3(&value)?),
             "--screenshot" => args.screenshot = Some(value),
@@ -222,7 +221,7 @@ fn main() -> AppExit {
         .init_resource::<rand_clock::RandClock>()
         .add_plugins((gs::GsPlugin, world::WorldPlugin, flycam::FlyCamPlugin, ride::RidePlugin, hud::HudPlugin, anim_viewer::AnimViewerPlugin, audio::SoundPlugin, race_music::RaceMusicPlugin, speech::SpeechPlugin, trace_view::TraceViewPlugin, world_sound::WorldSoundPlugin, stream::StreamPlugin))
         .add_plugins((sky::SkyPlugin, fog::FogPlugin, glow::GlowPlugin, tint::TintPlugin, lightning::LightningPlugin, trail::TrailPlugin, sparkle::SparklePlugin, snow::SnowPlugin, spray::SprayPlugin, sparks::SparksPlugin, punch::PunchPlugin, ribbon::RibbonPlugin, rider_light::RiderLightPlugin, shadow::ShadowPlugin, lens::LensPlugin))
-        .add_plugins((anger::AngerPlugin, splash::SplashPlugin, passes::PassesPlugin, projection::FarCullPlugin, in_view::InViewPlugin));
+        .add_plugins((anger::AngerPlugin, splash::SplashPlugin, passes::PassesPlugin, projection::FarCullPlugin, in_view::InViewPlugin, tess::TessPlugin));
     // With `SSX3_FPS` set, the frame time logged each second.
     if std::env::var_os("SSX3_FPS").is_some() {
         app.add_plugins((bevy::diagnostic::FrameTimeDiagnosticsPlugin::default(), bevy::diagnostic::LogDiagnosticsPlugin::default()));
