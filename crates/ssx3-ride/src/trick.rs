@@ -524,6 +524,9 @@ pub struct Tricks {
     /// the layer stopped), in order, for the race to hand its anims
     /// ([`crate::anim::Clips::layer1`]).
     pub layer1: Vec<Layer1>,
+    /// Layer 2 stopped this step (`anim_layer_stop`: the tweak's), for
+    /// the race to hand the rider's anims ([`crate::anim::Clips::stop`]).
+    pub layer2_stop: Option<f32>,
     /// In the air state, as its last step ([`Tricks::air_step`]) left it:
     /// once the rider is out of it at a step's end (however it left, a
     /// resync's teleport included), its exit (`state_air_exit`) stops
@@ -1296,7 +1299,10 @@ impl Tricks {
                     Some(u) if uber_ready => GrabAnim::new(g, GrabKind::Uber, u.clip),
                     _ => GrabAnim::new(g, GrabKind::Tweak, TWEAK_CLIPS[g]),
                 };
+                // Layers 1 and 2 stop over 0.1 s (gp−0x7358) before the
+                // tweak's anim starts on layer 2.
                 self.fade_overlay(0.1);
+                self.layer2_stop = Some(0.1);
                 self.phase = 3;
             }
         }

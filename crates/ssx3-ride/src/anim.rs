@@ -289,11 +289,16 @@ pub struct Clips {
     /// The controller's rate (`+0x1C`, [`crate::board::Board::anim_rate`]),
     /// which a motion started takes ([`Playing::rate`]).
     pub rate: f32,
+    /// The layer stopped this step (`anim_layer_stop`, `0x311BB0`: the
+    /// tweak's, 0.1 s): what is on it fades out over this time, or the
+    /// shorter one a fade under way has left, beneath the motion started
+    /// next ([`Clips::switch`]).
+    pub stop: Option<f32>,
 }
 
 impl Default for Clips {
     fn default() -> Self {
-        Clips { current: Playing::default(), weight: 1.0, fade_in: 0.0, fading: Vec::new(), reaction: None, reaction_faded: None, overlays: Vec::new(), mirror: false, root: Root::IDENTITY, rate: 1.0 }
+        Clips { current: Playing::default(), weight: 1.0, fade_in: 0.0, fading: Vec::new(), reaction: None, reaction_faded: None, overlays: Vec::new(), mirror: false, root: Root::IDENTITY, rate: 1.0, stop: None }
     }
 }
 
@@ -771,20 +776,22 @@ impl Clips {
     }
 
     /// `next` on the layer (`anim_start_clip`): faded in from 0 over
-    /// `blend` seconds while what's there fades out; at once (the layer
+    /// `blend` seconds while what's there fades out (over the shorter of
+    /// that and a stop's time, [`Clips::stop`]); at once (the layer
     /// cleared) with no blend. It takes the controller's mirror flag, root
     /// and rate.
     pub fn switch(&mut self, next: Playing, blend: f32) {
         let next = Playing { mirror: self.mirror, root: self.root, rate: self.rate, ..next };
+        let out = self.stop.take().map_or(blend, |s| s.min(blend));
         if blend <= 0.0 {
             self.fading.clear();
             (self.current, self.weight, self.fade_in) = (next, 1.0, 0.0);
             return;
         }
         for f in &mut self.fading {
-            f.left = f.left.min(blend);
+            f.left = f.left.min(out);
         }
-        self.fading.insert(0, Fading { playing: self.current, weight: self.weight, left: blend });
+        self.fading.insert(0, Fading { playing: self.current, weight: self.weight, left: out });
         // One fading out that is the same motion (`anim_start_clip`: the
         // same anim, clip and placement; the oldest found) comes back in
         // the new one's place: its times and its weight, faded in over the
@@ -1373,6 +1380,9 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
                 }
             }
         }
+        // A stop goes with the step that made it (the tweak's is followed
+        // by its anim at once).
+        c.stop = None;
         let flourish = c.current.blend.is_none() && c.current.driven.is_none() && matches!(c.current.clip, 70 | 71);
         let landing = state.landing.is_some_and(|(clip, t)| c.current.clip == clip && t < landing_length(clip));
         // The body's bump absorption (`ride_ground_step` step 8): each step
@@ -1548,6 +1558,21 @@ mod tests {
         let o = c.overlays[0];
         assert_eq!((o.time, o.weight, o.out), (time, weight, false));
         assert!((o.left - OVERLAY_BLEND * (1.0 - weight)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn after_a_stop_the_old_motion_fades_out_over_its_time() {
+        let clip = |clip| Playing { clip, looping: true, ..Default::default() };
+        // The tweak (trace 14 at 4794): layer 2 stopped over 0.1 s, then the
+        // tweak's anim fading in over 0.23 s; the held grab's fades out
+        // over 0.1 s beneath it.
+        let mut c = Clips { current: clip(172), ..Default::default() };
+        c.stop = Some(0.1);
+        c.switch(clip(193), 0.23);
+        assert_eq!((c.fading[0].left, c.fade_in, c.stop), (0.1, 0.23, None));
+        // Without one, the blend's.
+        c.switch(clip(194), 0.23);
+        assert_eq!(c.fading[0].left, 0.23);
     }
 
     #[test]

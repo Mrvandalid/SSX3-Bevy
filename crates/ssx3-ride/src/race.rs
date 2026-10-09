@@ -709,9 +709,13 @@ impl Race {
             if let Some(landing) = r.tricks.state_input(&mut r.board, &input, &trick_input, dt) {
                 ev.landings.push((k, landing));
             }
-            // What it did to layer 1 (a grab's overlay, a stop).
+            // What it did to layer 1 (a grab's overlay, a stop), and to
+            // layer 2 (the tweak's stop, before its anim's pick below).
             for cmd in r.tricks.layer1.drain(..) {
                 r.anim.clips.layer1(cmd);
+            }
+            if let Some(t) = r.tricks.layer2_stop.take() {
+                r.anim.clips.stop = Some(t);
             }
             // An Uber grind's start turns the controller's root alone
             // (`state_uber_grind_enter`): what plays keeps facing as it did
