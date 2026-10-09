@@ -434,8 +434,7 @@ impl Rotation {
 
         // The rates: pressing against the rotation slows it; let go, it
         // finishes quicker, easing in over its last 45°. The rider's stat
-        // speeds it up (× 2 more while `Rider+0x2EC` runs, which the port
-        // doesn't have).
+        // speeds each of them up, and × 2 more while `Rider+0x2EC` runs.
         let slow = 1.0 / (STAT * 0.34949553 + 1.0);
         let fast = STAT * 0.50025916 + 1.0;
         for i in 0..2 {
@@ -443,7 +442,7 @@ impl Rotation {
             self.rate[i] = if t == a {
                 0.0
             } else if input[i] * t < 0.0 {
-                self.speed[i].min(slow * AGAINST)
+                self.speed[i].min(slow * AGAINST) * fast
             } else {
                 let mut rate = self.speed[i];
                 if input[i] == 0.0 {
@@ -611,7 +610,9 @@ impl Rotation {
                 let x = left / TAU;
                 left / self.speed[i].max(x * FINISH_FAR + (1.0 - x) * FINISH_NEAR)
             };
-            let t = time(0).max(time(1)) / fast;
+            // Halved while the trick boost runs (`+0x2EC`).
+            let boost = if self.boosted { 0.500_062_47 } else { 1.0 };
+            let t = time(0).max(time(1)) / fast * boost;
             let length = air_clip(id).map_or(0.0, |c| c.length());
             (id, Some(if t > 0.001 { (length / t).min(2.0) } else { 2.0 }))
         } else {
