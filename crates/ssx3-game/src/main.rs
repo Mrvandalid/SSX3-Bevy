@@ -37,6 +37,7 @@ mod in_view;
 mod instance_light;
 mod lens;
 mod lightning;
+mod nis;
 mod passes;
 mod procon;
 mod punch;

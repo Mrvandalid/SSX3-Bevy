@@ -309,7 +309,15 @@ fn feed_rider(you: &ssx3_ride::race::Racer) -> ssx3_hud::feed::Rider {
 /// `0x230A24`; the UI engine's tick, `ui_engine_tick`; the state step), what
 /// it asked of the race (a reset, the rivalries' decay, leaving), then the
 /// HUD's update (the UI engine's residents, after the overlays).
-pub fn tick(ride: Option<ResMut<crate::ride::Ride>>, hud: Option<ResMut<GameHud>>, mut scripts: Option<ResMut<crate::world::WorldScripts>>, mut sounds: ResMut<crate::ride_sound::RideSounds>, mut exit: MessageWriter<AppExit>) {
+#[allow(clippy::too_many_arguments)]
+pub fn tick(
+    ride: Option<ResMut<crate::ride::Ride>>,
+    hud: Option<ResMut<GameHud>>,
+    mut scripts: Option<ResMut<crate::world::WorldScripts>>,
+    mut sounds: ResMut<crate::ride_sound::RideSounds>,
+    mut clock: ResMut<crate::rand_clock::RandClock>,
+    mut exit: MessageWriter<AppExit>,
+) {
     let (Some(mut ride), Some(mut hud)) = (ride, hud) else { return };
     let hud = &mut *hud;
     hud.ticks += 1;
@@ -384,7 +392,10 @@ pub fn tick(ride: Option<ResMut<crate::ride::Ride>>, hud: Option<ResMut<GameHud>
     }
     {
         let ctx = ui::Ctx { lui: &hud.assets.textures, strings: &hud.strings, fonts: [&hud.assets.fefont, &hud.assets.hudfont] };
-        hud.flow.tick(&ctx, &input, pressed[0], &status);
+        // The state step calls on the script engine's cinematics.
+        let r = &mut *ride;
+        let mut calls = crate::nis::Calls { cine: &mut r.cine, clock: &mut clock.0, world: &r.world };
+        hud.flow.tick_with(&ctx, &input, pressed[0], &status, &mut calls);
     }
     hud.flow.overlays.sounds.clear();
     for e in std::mem::take(&mut hud.flow.events) {
@@ -411,6 +422,54 @@ pub fn tick(ride: Option<ResMut<crate::ride::Ride>>, hud: Option<ResMut<GameHud>
                 exit.write(AppExit::Success);
             }
         }
+    }
+    // The script engine's tick (`scriptengine_tick`, after the state step
+    // in `gamemodule_tick`), unless the game-state word holds it (flag 8:
+    // any kind pushed, the screen before the race and the pause among
+    // them); `NISSkip` is Cross pressed.
+    {
+        let r = &mut *ride;
+        if hud.flow.overlays.game_states.is_empty() {
+            let places = ssx3_ride::nis::WorldPlaces { marks: &r.cine.marks, world: &r.world };
+            r.cine.nis.tick(&r.cine.lib, &r.cine.roles, &mut clock.0, pressed[1], &places);
+        }
+        for o in std::mem::take(&mut r.cine.nis.out) {
+            match o {
+                // The HUD's messages 0 and 1.
+                ssx3_ride::nis::Output::Hud(show) => hud.hud.hidden = !show,
+                // A cue list's handler in the race's location's scripts.
+                ssx3_ride::nis::Output::Handler(h) => {
+                    if let Some(s) = scripts.as_deref_mut() {
+                        let location = r.location;
+                        s.scripts.with_rand(&mut r.race.rand, |sc| sc.fire_hash_in(location, h));
+                    }
+                }
+                // The last script camera gone: the chase controller again.
+                ssx3_ride::nis::Output::ChaseBack => {
+                    let target = crate::ride::camera_target(r, 0);
+                    if let Some(c) = r.camera.as_mut() {
+                        c.restart(&target);
+                        r.cam_prev = (c.view, c.look);
+                    }
+                }
+                // The cue lists' music, audio and sounds (none in a Quick
+                // Play race's intro) aren't played.
+                ssx3_ride::nis::Output::Music(_) | ssx3_ride::nis::Output::Audio(_) | ssx3_ride::nis::Output::Sound(_) => {}
+            }
+        }
+        // Under the script controller the camera takes the cinematic's
+        // cameras (with the WorldPainter of the race's location, gp+0xA84);
+        // a cut isn't drawn between two places.
+        let views = r.cine.nis.views();
+        if let (false, Some(c)) = (views.is_empty(), r.camera.as_mut()) {
+            let cut = !c.scripted() || r.cine.nis.cuts != r.cine.cuts_seen;
+            r.cam_prev = (c.view, c.look);
+            c.script_step(&views, r.painters.get(&r.location));
+            if cut {
+                r.cam_prev = (c.view, c.look);
+            }
+        }
+        r.cine.cuts_seen = r.cine.nis.cuts;
     }
     hud.hud.hide = hud.flow.overlays.hide;
     let paused = hud.flow.overlays.paused();

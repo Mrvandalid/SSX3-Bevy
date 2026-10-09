@@ -67,9 +67,11 @@ impl WeatherQuery {
 /// 0 while gp+0xA88), 2 (× (1 − the fade)), 8 (0 while gp+0xA88), 9, 1, 3,
 /// 6, 7, 11–18. The cameras' records keep their fade at 0
 /// (`fx_views_init`; `fx_view_step` returns before it for them); gp+0xA88
-/// is set by the scripts' cue lists (`0x280610`), which this doesn't take.
-pub fn block(w: &[f32; 19]) -> [f32; 16] {
-    [w[0], w[2], w[8], w[9], w[1], w[3], w[6], w[7], w[11], w[12], w[13], w[14], w[15], w[16], w[17], w[18]]
+/// (`cued`) is set while a cinematic's cue list holds an interval
+/// (`0x280610`, `ssx3_ride::nis`), and then both flake counts are 0.
+pub fn block(w: &[f32; 19], cued: bool) -> [f32; 16] {
+    let off = |v: f32| if cued { 0.0 } else { v };
+    [off(w[0]), w[2], off(w[8]), w[9], w[1], w[3], w[6], w[7], w[11], w[12], w[13], w[14], w[15], w[16], w[17], w[18]]
 }
 
 /// The game's tick (`[gp+0x2AF4]+0x10`, 60 a second).
@@ -350,9 +352,10 @@ impl Snowfall {
         Snowfall { boxes }
     }
 
-    /// `snowfall_tick`: each box with the camera's weather.
-    pub fn tick(&mut self, weather: &[f32; 19], rand: &mut FxRand) {
-        let b = block(weather);
+    /// `snowfall_tick`: each box with the camera's weather (gp+0xA88
+    /// `cued`, [`block`]).
+    pub fn tick(&mut self, weather: &[f32; 19], cued: bool, rand: &mut FxRand) {
+        let b = block(weather, cued);
         for bx in &mut self.boxes {
             bx.update(&b, rand);
         }
@@ -374,6 +377,15 @@ impl Snowfall {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_cue_lists_interval_stops_the_flakes() {
+        let mut w = [0.5; 19];
+        w[8] = 0.25;
+        let b = block(&w, true);
+        assert_eq!((b[0], b[2], b[1], b[3]), (0.0, 0.0, 0.5, 0.5));
+        assert_eq!(block(&w, false)[2], 0.25);
+    }
+
     fn seeds() -> impl FnMut() -> u32 {
         let mut s = 0x1234_5678u32;
         move || {
@@ -394,7 +406,7 @@ mod tests {
     fn no_record_resets_the_weather() {
         let mut q = WeatherQuery { values: [0.5; 19], ..WeatherQuery::default() };
         assert_eq!(q.at(None, 0.0, 0.0), WEATHER);
-        let b = block(&WEATHER);
+        let b = block(&WEATHER, false);
         assert_eq!((b[0], b[4], b[8], b[12]), (0.0, 6.0, 1.0, 0.06));
     }
 
@@ -402,7 +414,7 @@ mod tests {
     fn the_weather_sets_counts_colours_and_sizes() {
         let mut fall = Snowfall::new(seeds());
         let mut rand = FxRand::default();
-        fall.tick(&weather(0.2, 1.0), &mut rand);
+        fall.tick(&weather(0.2, 1.0), false, &mut rand);
         let small = &fall.boxes[0];
         assert_eq!((small.count, small.half, small.alpha, small.colour), (100, 6.0, 0.9, [1.0; 3]));
         let haze = &fall.boxes[4];
@@ -415,13 +427,13 @@ mod tests {
         let mut rand = FxRand::default();
         let w = weather(0.2, 0.0);
         for _ in 0..60 {
-            fall.tick(&w, &mut rand);
+            fall.tick(&w, false, &mut rand);
         }
         // A second at 200 cm/s (gusts of strength 0); the haze at 100.
         assert!((fall.boxes[0].offset.z + 200.0).abs() < 0.1, "{}", fall.boxes[0].offset);
         assert!((fall.boxes[4].offset.z + 100.0).abs() < 0.1);
         for _ in 0..600 {
-            fall.tick(&w, &mut rand);
+            fall.tick(&w, false, &mut rand);
         }
         for b in &fall.boxes {
             assert!(b.offset.abs().max_element() <= b.size * 0.5, "{}", b.offset);
@@ -436,7 +448,7 @@ mod tests {
         // Gusts of 0.1 × 500 cm/s toward 90°, no turbulence, no fall.
         (w[2], w[3], w[6], w[7]) = (0.1, 90.0, 0.0, 0.0);
         let mut rand = FxRand::default();
-        b.update(&block(&w), &mut rand);
+        b.update(&block(&w, false), &mut rand);
         assert!((b.target - Vec3::new(0.0, 50.0, 0.0)).length() < 1e-3, "{}", b.target);
         assert!((1.0..5.0).contains(&b.length));
         assert!((b.offset - Vec3::new(0.0, 50.0 / 60.0, 0.0)).length() < 1e-4);

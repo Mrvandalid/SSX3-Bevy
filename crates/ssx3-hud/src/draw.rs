@@ -806,8 +806,9 @@ impl Hud {
     /// `hud_draw` for the first view: the quads to put on screen.
     pub fn draw(&self, a: &Assets, race: &Race, you: &Player, options: Options) -> Vec<Quad> {
         let mut d = Painter::new(a);
-        // Step 3: the hide count up (an overlay open), nothing more.
-        if self.hide > 0 {
+        // Step 3: hidden (a cinematic) or the hide count up (an overlay
+        // open), nothing more.
+        if self.hidden || self.hide > 0 {
             return d.out;
         }
         let vf = self.view_flags();

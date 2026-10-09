@@ -105,7 +105,7 @@ impl Plugin for RidePlugin {
             .add_systems(Startup, crate::procon::connect)
             .add_systems(PreUpdate, crate::procon::poll)
             .add_systems(Update, sync_clips.before(crate::rider::animate))
-            .add_systems(Update, (read_input, toggles, place_visuals, chase_camera, hud, fade).chain().after(crate::rider::animate))
+            .add_systems(Update, (read_input, toggles, place_visuals, chase_camera, hud, fade, crate::nis::bars).chain().after(crate::rider::animate))
             .init_resource::<crate::ride_sound::RideSounds>()
             // The race's tick, held while the camera's view isn't streamed in
             // (`crate::stream`).
@@ -168,7 +168,9 @@ pub struct Ride {
     /// Each location's WorldPainter, which the camera asks for its far
     /// plane.
     pub(crate) painters: std::collections::HashMap<u8, ssx3_formats::world::painter::Painter>,
-    cam_prev: (Vec3, Vec3),
+    pub(crate) cam_prev: (Vec3, Vec3),
+    /// The script engine's cinematics (`crate::nis`): the race's intro.
+    pub(crate) cine: crate::nis::Cine,
 }
 
 /// The players' chosen cameras (`camera::Choices`), outside any race as the
@@ -182,7 +184,7 @@ const CAMERAS: [(&str, u32); 3] = [("Mid", camera::MID.id), ("Far", camera::FAR.
 
 /// What the camera reads of racer `k` (`RiderCameraTarget`): the hips as
 /// drawn (or 90 cm over the board), its motion and mode.
-fn camera_target(ride: &Ride, k: usize) -> camera::Target {
+pub(crate) fn camera_target(ride: &Ride, k: usize) -> camera::Target {
     let b = &ride.race.racers[k].board;
     let mode = b.physics_mode();
     camera::Target {
@@ -281,6 +283,16 @@ pub fn setup(
             (world, race)
         }
     };
+    // The cinematics (Quick Play's: the set-up's mode 1), but for a trace's
+    // replay, which the game recorded past them.
+    let cine = if args.trace.is_some() {
+        crate::nis::Cine::default()
+    } else {
+        let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
+        let code = ssx3_ride::rivals::course_code(&world, location);
+        let characters: Vec<usize> = race.racers.iter().map(|r| r.board.character).collect();
+        crate::nis::Cine::load(extracted, code.as_deref(), w, location, &characters, 1)
+    };
     let log = match &args.ride_log {
         Some(p) => {
             let mut f = std::io::BufWriter::new(std::fs::File::create(p).map_err(|e| format!("{p}: {e}"))?);
@@ -320,6 +332,7 @@ pub fn setup(
         BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.0)),
         Fade,
     ));
+    crate::nis::spawn_bars(commands);
     commands.insert_resource(Ride {
         prev: race.racers.iter().map(|r| r.board.clone()).collect(),
         prev_inputs: race.racers.iter().map(|r| r.anim.inputs).collect(),
@@ -344,6 +357,7 @@ pub fn setup(
         begun: false,
         painters: w.painters.iter().cloned().collect(),
         cam_prev: (Vec3::ZERO, Vec3::ZERO),
+        cine,
     });
     Ok(starts)
 }
@@ -561,6 +575,15 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
         }
     }
     ride.was_resetting = resetting;
+    // Your rider past the line asks for the finish camera (`rider_finish`,
+    // `0x125108` → `cam_ctrl_post_race`).
+    if ev.finished.contains(&0) && matches!(ride.race.racers[0].control, ssx3_ride::race::Control::Player) {
+        let target = camera_target(ride, 0);
+        let riders = ride.race.racers.len();
+        if let Some(c) = ride.camera.as_mut() {
+            c.post_race(&target, riders);
+        }
+    }
     if ev.started {
         fire(&mut scripts, &mut ride.race.rand, "StartgateOpen");
     }
@@ -652,6 +675,9 @@ pub(crate) fn step_camera(ride: &mut Ride, placed: bool, restart: bool, chosen: 
     let r = &mut *ride;
     let painter = r.painters.get(&r.race.painter.location);
     match r.camera.as_mut() {
+        // The script controller holds the camera (`crate::hud`'s tick
+        // steps it with the cinematic).
+        Some(c) if c.scripted() => {}
         Some(c) => {
             if placed {
                 c.reset(&target);
@@ -936,9 +962,15 @@ fn transition_alpha(transition: Option<f32>) -> f32 {
 
 fn fade(ride: Option<Res<Ride>>, mut fades: Query<&mut BackgroundColor, With<Fade>>) {
     let Some(ride) = ride else { return };
-    let a = transition_alpha(ride.transition);
+    // A cinematic's transition (its plain wipe, black or white, `0x2EB838`)
+    // in the view's transition object, else the reset's.
+    let (white, a) = match ride.cine.nis.fade {
+        Some(f) => (f.white, f.alpha()),
+        None => (true, transition_alpha(ride.transition)),
+    };
+    let v = if white { 1.0 } else { 0.0 };
     for mut c in &mut fades {
-        c.0 = Color::srgba(1.0, 1.0, 1.0, a);
+        c.0 = Color::srgba(v, v, v, a);
     }
 }
 

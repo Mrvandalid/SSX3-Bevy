@@ -108,7 +108,9 @@ fn tick(
     let Some((eye, location)) = camera_place(&ride, &cameras, &args) else { return };
     let snow = &mut *snow;
     let weather = snow.query.at(painters.0.get(&location), eye.0, eye.1);
-    snow.fall.tick(&weather, &mut trails.rand);
+    // gp+0xA88: a cinematic's cue list holds the snow off.
+    let cued = ride.as_ref().is_some_and(|r| r.cine.nis.snow_off);
+    snow.fall.tick(&weather, cued, &mut trails.rand);
 }
 
 /// A Bevy vector in game axes (x, y, z) = Bevy (x, −z, y).

@@ -204,6 +204,9 @@ pub struct Hud {
     /// `+0x3D8`: the hide count (messages 3 and 4: each open overlay
     /// raises it); while up, the draw stops before the HUD's elements.
     pub hide: u32,
+    /// `+0x3D4`: hidden (messages 0 and 1: a cinematic starts and stops,
+    /// `0x2760B0`, `0x276590`); the draw stops there too.
+    pub hidden: bool,
     /// `+0x55C`: which of the two Uber hints (L1 or R1 with Square):
     /// `rand_clock() & 1` at `hud_setup`, the other each time the trick
     /// level's message reaches its end.
@@ -212,7 +215,7 @@ pub struct Hud {
 
 impl Default for Hud {
     fn default() -> Self {
-        Hud { flags: 0, big: BIG_NONE, big_progress: 0.0, clock: [0; 4], blink: -1.0, view: View::default(), feed: Feed::default(), progress: progress::Progress::default(), hide: 0, uber_hint: 0 }
+        Hud { flags: 0, big: BIG_NONE, big_progress: 0.0, clock: [0; 4], blink: -1.0, view: View::default(), feed: Feed::default(), progress: progress::Progress::default(), hide: 0, hidden: false, uber_hint: 0 }
     }
 }
 
@@ -294,7 +297,7 @@ impl Hud {
     /// the end of `hud_update`), a radar loaded and updated since
     /// (`0x20EDE8`'s own test; `hud_draw` calls it offline).
     pub fn progress_drawn(&self) -> bool {
-        self.hide == 0 && self.flags & flags::PERCENT != 0 && !self.progress.fresh && self.progress.radar.is_some()
+        !self.hidden && self.hide == 0 && self.flags & flags::PERCENT != 0 && !self.progress.fresh && self.progress.radar.is_some()
     }
 
     /// The view's part of the update.

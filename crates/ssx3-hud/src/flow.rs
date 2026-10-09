@@ -43,6 +43,71 @@ pub struct Status {
     pub dnf: bool,
 }
 
+/// The script engine's cinematics as the race's states call on them
+/// (gp−0x84C; `docs/code/nis.md`), channel 0 the intros and the finish's.
+pub trait Cinematics {
+    /// `0x27A820`: the race's intro queued on channel 0 (0 the set-up's
+    /// mode's, 1 and 2 the gate alone, 3 the riders and the gate).
+    fn queue_intro(&mut self, which: u32);
+    /// `0x278C60`: a channel's first entry readied.
+    fn prepare(&mut self, ch: usize);
+    /// `0x278C90`: a channel started (with its start transition's fade in,
+    /// and its script at once); its state after (3 playing).
+    fn start(&mut self, ch: usize, with_transition: bool, now: bool) -> u8;
+    /// `0x278DC8`: a channel stopped.
+    fn stop(&mut self, ch: usize);
+    /// `0x278F48`: 0 idle, 1 playing, 2 held by its start transition, 3
+    /// paused, 4 at its end with a next, 5 at its end with none.
+    fn status(&self, ch: usize) -> u8;
+    /// `0x278E70`: entry `k`'s situation (28 none).
+    fn situation(&self, ch: usize, k: usize) -> u32;
+    /// `0x278F00`: the player's state (0 idle, 1 loading, 2 loaded, 3
+    /// playing).
+    fn load_state(&self, ch: usize) -> u8;
+    /// `0x278FC0`: the one playing waits on its start transition.
+    fn waiting(&self) -> bool;
+    /// One plays (the engine's `+0x550` not 2).
+    fn playing(&self) -> bool;
+    /// `0x278D68`: a channel paused or resumed.
+    fn pause(&mut self, ch: usize, on: bool);
+    /// `0x278F70`: the entries queued.
+    fn count(&self, ch: usize) -> usize;
+    /// `0x2EA548` on the view: the letterbox off at once.
+    fn letterbox_off(&mut self);
+}
+
+/// No cinematics: every channel idle.
+pub struct NoCinematics;
+
+impl Cinematics for NoCinematics {
+    fn queue_intro(&mut self, _: u32) {}
+    fn prepare(&mut self, _: usize) {}
+    fn start(&mut self, _: usize, _: bool, _: bool) -> u8 {
+        0
+    }
+    fn stop(&mut self, _: usize) {}
+    fn status(&self, _: usize) -> u8 {
+        0
+    }
+    fn situation(&self, _: usize, _: usize) -> u32 {
+        28
+    }
+    fn load_state(&self, _: usize) -> u8 {
+        0
+    }
+    fn waiting(&self) -> bool {
+        false
+    }
+    fn playing(&self) -> bool {
+        false
+    }
+    fn pause(&mut self, _: usize, _: bool) {}
+    fn count(&self, _: usize) -> usize {
+        0
+    }
+    fn letterbox_off(&mut self) {}
+}
+
 /// The finish waits this many ticks before its screen (`+0x14`,
 /// `gamestate_finish_enter` `0x233B28`).
 const FINISH_WAIT: i32 = 180;
@@ -74,13 +139,16 @@ impl Default for Flow {
 }
 
 impl Flow {
-    /// The race's states from the event's set-up (state 1 with parameter
-    /// 0: the start's next outside World Circuit, `gamestate_start_enter`
-    /// `0x235498`; the riders are on the grid).
+    /// The race's states as the load leaves them: its start sequence run
+    /// (the riders on the grid), state 10 entered on the first tick
+    /// ([`Self::tick_with`]).
     pub fn new(overlays: Overlays) -> Flow {
-        let mut f = Flow { overlays, state: 0, param: 0, request: None, next: 0, done: false, phase: 0, timer: 0, events: Vec::new() };
-        f.enter(1, 0);
-        f
+        Flow { overlays, state: 0, param: 0, request: None, next: 0, done: false, phase: 0, timer: 0, events: Vec::new() }
+    }
+
+    /// The parameter state 10 hands on (`+0x04`): 1 in World Circuit, else 0.
+    fn start_param(&self) -> u32 {
+        u32::from(self.overlays.info.mode == 0)
     }
 
     /// Whether the riders tick: from the countdown on (before it, set-up
@@ -93,80 +161,133 @@ impl Flow {
     /// the pause (Start, when the menu may open: `0x230A24`), the UI
     /// engine's tick, what the overlays asked, then the state step.
     pub fn tick(&mut self, ctx: &Ctx, input: &ui::Input, start: bool, race: &Status) {
-        self.after_tick();
+        self.tick_with(ctx, input, start, race, &mut NoCinematics);
+    }
+
+    /// [`Self::tick`] with the script engine's cinematics, which the race's
+    /// states start, wait on and stop (`docs/code/nis.md`); the load's start
+    /// sequence (state 10's side state, `gamestate_start_side_begin`
+    /// `0x234E18` and its tick) queues and readies the intro first.
+    pub fn tick_with(&mut self, ctx: &Ctx, input: &ui::Input, start: bool, race: &Status, nis: &mut dyn Cinematics) {
+        if self.state == 0 {
+            // Quick Play's start sequence: channel 0 stopped, the intro for
+            // the set-up's mode queued (`0x27A820` with 0) and readied
+            // (`0x278C60`); then state 10.
+            nis.stop(0);
+            nis.queue_intro(0);
+            nis.prepare(0);
+            self.request = Some((10, 0));
+        }
+        self.after_tick(nis);
         if !self.overlays.paused() && start && self.overlays.can_pause() {
             self.overlays.pause();
         }
         self.overlays.tick(ctx, input);
         for r in std::mem::take(&mut self.overlays.requests) {
             match r {
-                Request::Restart => self.restart_in_place(),
+                Request::Restart => self.restart_in_place(nis),
                 // The replay ended, `0x238220`, state 13 at once.
-                Request::Retry => self.set_state(13, 0, true, race),
+                Request::Retry => self.set_state(13, 0, true, race, nis),
                 Request::Leave => self.events.push(Event::Leave),
                 // `gamestate_go_next` (`0x231310`).
                 Request::GoNext => self.request = Some((self.next, 0)),
             }
         }
-        self.step(race);
+        self.step(race, nis);
     }
 
     /// `0x230298`: the race reset (`0x230170`, the handler set up again,
     /// every rider's reward value cleared), then state 1 with parameter 2
     /// at once (`audio_race_restart` after).
-    fn restart_in_place(&mut self) {
+    fn restart_in_place(&mut self, nis: &mut dyn Cinematics) {
         self.events.push(Event::Reset);
         self.request = Some((1, 2));
-        self.step(&Status::default());
+        self.step(&Status::default(), nis);
     }
 
     /// `gamemodule_set_state` (`0x231240`): the request kept; with `now` a
     /// step at once.
-    fn set_state(&mut self, state: u8, param: u32, now: bool, race: &Status) {
+    fn set_state(&mut self, state: u8, param: u32, now: bool, race: &Status, nis: &mut dyn Cinematics) {
         self.request = Some((state, param));
         if now {
-            self.step(race);
+            self.step(race, nis);
         }
     }
 
     /// `gamemodule_state_step` (`0x230F30`): the current state's tick
     /// (state 3 not with a request pending), then a request: the state
     /// leaves and the new one enters with its parameter.
-    fn step(&mut self, race: &Status) {
+    fn step(&mut self, race: &Status, nis: &mut dyn Cinematics) {
         if !(self.state == 3 && self.request.is_some()) {
-            self.state_tick(race);
+            self.state_tick(race, nis);
         }
         if let Some((state, param)) = self.request.take() {
-            self.leave();
-            self.enter(state, param);
+            self.leave(nis);
+            self.enter(state, param, nis);
         }
     }
 
-    fn enter(&mut self, state: u8, param: u32) {
+    fn enter(&mut self, state: u8, param: u32, nis: &mut dyn Cinematics) {
         self.state = state;
         self.param = param;
         self.done = false;
         self.next = match state {
+            // `gamestate_start_enter` (`0x235498`): World Circuit outside the
+            // back country rides on at once (4); else state 1 (parameter 0).
+            10 => {
+                if self.overlays.info.mode == 0 {
+                    4
+                } else {
+                    1
+                }
+            }
             1 => 2,
             2 => 3,
             3 => 4,
             4 => 5,
             5 => 7,
             7 => 14,
+            12 => 7,
             13 => 1,
             _ => 0,
         };
         match state {
-            // The event's set-up (`gamestate_setup_enter`, `0x2340A8`): the
-            // riders are placed and the intro's NIS prepared (parameters 1
-            // and 2), which the port hasn't.
-            1 => self.phase = 0,
+            // `gamestate_start_enter` (`0x235498`) outside World Circuit:
+            // with no cinematic playing, channel 1 starts, else channel 0,
+            // without the start transition's fade in (`0x278C90` with 0, 1).
+            10 => {
+                if self.overlays.info.mode != 0 && !nis.playing() {
+                    nis.start(1, false, true);
+                    if !nis.playing() {
+                        nis.start(0, false, true);
+                    }
+                }
+            }
+            // The event's set-up (`gamestate_setup_enter`, `0x2340A8`): with
+            // parameter 1 (outside free ride) the intro for the set-up's mode
+            // queued and readied on channel 0, with 2 (the restart in place)
+            // the gate's alone (`0x278DC8`, `0x27A820`, `0x278C60`).
+            1 => {
+                self.phase = 0;
+                let intro = match param {
+                    1 if self.overlays.info.kind != 4 => Some(0),
+                    2 => Some(1),
+                    _ => None,
+                };
+                if let Some(which) = intro {
+                    nis.stop(0);
+                    nis.queue_intro(which);
+                    nis.prepare(0);
+                }
+            }
             // `gamestate_intro_enter` (`0x236A88`): the event's screen
             // (`ov_open_event_screen(2)`, `0x20A940`: a race's is 8) and
-            // the game-state kind 1 pushed.
+            // the game-state kind 1 pushed (which holds the cinematics,
+            // flag 8); the letterbox off at once (`0x2EA548`).
             2 => {
                 self.overlays.open(8);
                 self.overlays.game_states.push(1);
+                nis.letterbox_off();
             }
             // `gamestate_countdown_enter` (`0x2349A8`).
             3 => {
@@ -181,9 +302,12 @@ impl Flow {
                 self.phase = 0;
                 self.timer = FINISH_WAIT;
             }
-            // `gamestate_results_enter` (`0x236C78`): the event's results
-            // screen.
-            7 => self.open_results(),
+            // `gamestate_results_enter` (`0x236C78`): the cinematic stopped,
+            // the event's results screen.
+            7 => {
+                nis.stop(0);
+                self.open_results();
+            }
             // `gamestate_retry_enter` (`0x235978`): the race reset; Quick
             // Play goes straight to phase 3.
             13 => {
@@ -194,11 +318,13 @@ impl Flow {
         }
     }
 
-    fn leave(&mut self) {
+    fn leave(&mut self, nis: &mut dyn Cinematics) {
         match self.state {
-            // `gamestate_intro_leave` (`0x236B60`): the word popped.
+            // `gamestate_intro_leave` (`0x236B60`): the word popped;
+            // `gamestate_intro_end` (`0x236BB0`): the cinematic stopped.
             2 => {
                 self.overlays.game_states.pop();
+                nis.stop(0);
             }
             // `gamestate_finish_leave` (`0x233EE0`): the next state back
             // to 7.
@@ -209,18 +335,50 @@ impl Flow {
         }
     }
 
-    fn state_tick(&mut self, race: &Status) {
+    fn state_tick(&mut self, race: &Status, nis: &mut dyn Cinematics) {
         match self.state {
+            // `gamestate_start_tick` (`0x2356D0`): on once channel 1 is idle.
+            10 => {
+                if nis.status(1) == 0 {
+                    self.request = Some((self.next, self.start_param()));
+                }
+            }
             // `gamestate_setup_tick` (`0x234288`, its phase at `+0x1C`): 0
-            // the NIS loaded, 1 the riders placed, 2 the placement done, 3
-            // the NIS's channels idle, then on; a tick each, with no NIS to
-            // wait for and the riders placed at once.
+            // waits on the cinematic's start transition (`0x278FC0`), 1 the
+            // riders placed, 2 the placement done (the riders placed at
+            // once: a tick each), 3 channel 1 idle, then channel 0 started
+            // if it is only loaded, and on once it is idle or showing the
+            // gate (situation 5). Before phase 3 a cinematic at its end
+            // waits (paused), after it goes on.
             1 => {
                 if self.phase < 3 {
-                    self.phase += 1;
-                } else {
-                    self.phase = 4;
-                    self.request = Some((self.next, 0));
+                    if nis.status(0) == 4 {
+                        nis.pause(0, true);
+                    }
+                } else if nis.status(0) == 3 {
+                    nis.pause(0, false);
+                }
+                match self.phase {
+                    0 => {
+                        if !nis.waiting() {
+                            self.phase = 1;
+                        }
+                    }
+                    1 | 2 => self.phase += 1,
+                    _ => {
+                        if nis.status(1) != 0 {
+                            return;
+                        }
+                        if nis.load_state(0) == 2 {
+                            nis.start(0, true, true);
+                            return;
+                        }
+                        if nis.status(0) != 0 && nis.situation(0, 0) != 5 {
+                            return;
+                        }
+                        self.phase = 4;
+                        self.request = Some((self.next, 0));
+                    }
                 }
             }
             // `gamestate_intro_tick` (`0x236B20`). (State 7's goes on to 14,
@@ -244,7 +402,14 @@ impl Flow {
                     self.request = Some((5, 0));
                 }
             }
-            5 => self.finish_tick(race),
+            5 => self.finish_tick(race, nis),
+            // `gamestate_finishcam_tick` (`0x236E18`): on once channel 0 is
+            // idle or at its end with none next.
+            12 => {
+                if matches!(nis.status(0), 0 | 5) {
+                    self.request = Some((self.next, 0));
+                }
+            }
             // `gamestate_retry_tick` (`0x235BA0`), phase 3: state 1 with
             // parameter 3.
             13 if self.phase == 3 => self.request = Some((1, 3)),
@@ -258,7 +423,7 @@ impl Flow {
     /// 10 km/h (unless DNF), starts the finish camera (a NIS the port
     /// hasn't) and in races decays the rivalries; phase 1, the camera done,
     /// tells the screen it may close.
-    fn finish_tick(&mut self, race: &Status) {
+    fn finish_tick(&mut self, race: &Status, nis: &mut dyn Cinematics) {
         if self.timer != 0 {
             self.timer -= 1;
             if self.timer == 0 {
@@ -273,6 +438,15 @@ impl Flow {
                 if !race.dnf && !race.stopped {
                     return;
                 }
+                // The finish's cinematic (`0x27A988`) is World Circuit's
+                // podium when a human placed in the top three (and its
+                // medal's), which a Quick Play race never queues; with one
+                // queued state 12 shows it.
+                nis.stop(0);
+                nis.prepare(0);
+                if nis.count(0) > 0 {
+                    self.next = 12;
+                }
                 let info = &self.overlays.info;
                 if info.kind == 0 {
                     self.events.push(Event::Decay);
@@ -280,8 +454,10 @@ impl Flow {
                 self.phase = 1;
             }
             1 => {
-                self.overlays.finish_message(1);
-                self.phase = 2;
+                if nis.load_state(0) != 1 {
+                    self.overlays.finish_message(1);
+                    self.phase = 2;
+                }
             }
             // World Circuit's free ride goes on (`gamestate_go_next`).
             _ => {
@@ -295,9 +471,9 @@ impl Flow {
 
     /// `0x20D018`, each tick before the UI: what the last tick's overlays
     /// left in gp−0x9F4.
-    fn after_tick(&mut self) {
+    fn after_tick(&mut self, nis: &mut dyn Cinematics) {
         match self.overlays.after {
-            1 => self.after_close(),
+            1 => self.after_close(nis),
             // The state's screen done: the replay ended, the state's flag.
             2 => {
                 self.overlays.after = 0;
@@ -318,7 +494,7 @@ impl Flow {
 
     /// `ov_after_close` (`0x20CD40`): by the first active overlay and the
     /// choice its menu left (gp−0x9F0).
-    fn after_close(&mut self) {
+    fn after_close(&mut self, nis: &mut dyn Cinematics) {
         self.overlays.after = 0;
         let Some(id) = self.overlays.first_active() else { return };
         match id {
@@ -327,7 +503,7 @@ impl Flow {
             // The standings, by the option chosen.
             0xA | 0xB => match self.overlays.choice {
                 // Next Heat: the replay ended, state 13 at once.
-                1 => self.set_state(13, 0, true, &Status::default()),
+                1 => self.set_state(13, 0, true, &Status::default(), nis),
                 // Go To Map: on to the map.
                 2 => self.overlays.after = 4,
                 // Restart: the dialog (not from the pause menu).
