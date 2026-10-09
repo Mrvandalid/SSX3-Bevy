@@ -663,7 +663,17 @@ impl Race {
             let category = body_layer_category(&r.board, &r.tricks);
             let ik = if (0x14..=0x1A).contains(&category) { 0.0 } else { 1.0 };
             r.board.ik_weight = crate::lean::approach(r.board.ik_weight, ik, 0.05);
+            let (skating, down) = (r.board.skate.is_some(), r.board.crash.is_some());
             physics.push((r.board.step_physics(&input, world, &self.tuning, dt), phase));
+            // The skate starts in the riding state's step (`state_ride_input`,
+            // in the port's physics step), its anim (0x16) with it, so this
+            // tick's pose plays it: it plays out on the step the board's
+            // skate ends, and goes straight on to riding (`anim_swap`). The
+            // get-up hands over to riding in the crash state's step
+            // (`crash_phase_get_up`), whose anim likewise plays from it.
+            if !skating && r.board.skate.is_some() || down && r.board.crash.is_none() {
+                crate::anim::choose_in_state_step(&mut r.anim, &r.board, &mut r.tricks, self.clock);
+            }
             crash_move(r, self.anims.as_deref());
             // Out of the riding state in the physics (a crash, a rail, the
             // ground left for the fall, which keeps it).
