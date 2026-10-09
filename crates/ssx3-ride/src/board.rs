@@ -379,6 +379,13 @@ pub struct Board {
     /// (`rider_tick_effects` `0x1218D0`), and the trail lays its marks on
     /// the plane through it.
     pub ground_point: Vec3,
+    /// The ground's velocity (`Rider+0x3D0`): the hit's object's motion
+    /// (its `+0x154`, [`CollisionWorld::motion`]) where the ground was
+    /// taken from (the probe, the touchdown, the tumble's probe; the rail
+    /// step's rail), zero off any object, in the air (`ride_air_step`) and
+    /// at a placing (`rider_place`). The ground step and the tumble's work
+    /// in the velocity relative to it.
+    pub ground_vel: Vec3,
     /// The rail being ground, if any; the board counts as grounded on it.
     pub rail: Option<Grind>,
     /// The rail balance (`Rider+0x22C`, −1 to 1): the stick on a rail.
@@ -1064,6 +1071,7 @@ impl Board {
             ground_flags: 0,
             ground_patch: None,
             ground_point: pos,
+            ground_vel: Vec3::ZERO,
             rail: None,
             goofy: false,
             switch: false,
@@ -2068,7 +2076,10 @@ impl Board {
             if crash.spin > 0.001 {
                 crash.spin += (v.length() * 0.0125 - crash.spin) * 5.0 * dt;
             }
-            let planar = v - n * v.dot(n);
+            // The friction takes the velocity relative to the ground's
+            // (`+0x3D0`) in the ground plane.
+            let rel = v - self.ground_vel;
+            let planar = rel - n * rel.dot(n);
             let sp = planar.length();
             let mut k = su.friction.at(sp * KMH) * 3.0 + 1.5;
             if sp < 1111.1111 && crash.brakes() {
@@ -2103,6 +2114,10 @@ impl Board {
                     self.normal = m;
                     self.surface = world.tris[hit.tri as usize].surface;
                     self.ground_point = hit.point;
+                    // The ground's velocity, the hit's object's motion
+                    // (`tumble_probe` asks its `+0x154`).
+                    let ground = world.motion(hit.tri, hit.copy, hit.point);
+                    self.ground_vel = ground;
                     self.location = world.tris[hit.tri as usize].location;
                     let flags = world.patch_flags(hit.tri);
                     if flags != 0xFFFF {
@@ -2111,12 +2126,12 @@ impl Board {
                     ev.reset_ground = self.ground_flags & 2 != 0;
                     // Under the ground the tumble asks a puff at the hit
                     // (`0x138454`): put back to it, of the ground's own
-                    // speed (the hit's `+0x20`, always 0 here, so none is
-                    // taken); within the spring, of the rider's speed.
+                    // speed (the hit's `+0x20`); within the spring, of the
+                    // rider's speed.
                     if d < -depth {
                         self.vel -= m * self.vel.dot(m).min(0.0);
                         self.pos -= m * (d + depth);
-                        self.puffs.push(PuffAsk { strength: 0.0, place: hit.point, normal: m });
+                        self.puffs.push(PuffAsk { strength: ground.length(), place: hit.point, normal: m });
                     } else if d < 0.0 {
                         self.puffs.push(PuffAsk { strength: self.vel.length(), place: hit.point, normal: m });
                         self.vel += m * dt * (-2700.0 * d / depth - self.vel.dot(m));
@@ -2411,7 +2426,10 @@ impl Board {
             if speed > self.cap {
                 self.vel *= self.cap / speed;
             }
-            let v0 = self.vel;
+            // The velocity relative to the ground's (`+0x1E0` − `+0x3D0`,
+            // step 3), which the forces, the push-out and the brake work in.
+            let g = self.ground_vel;
+            let v0 = self.vel - g;
             let side = n.cross(fwd);
             let l = -self.lean.value;
             let (vf, vs) = (v0.dot(fwd), v0.dot(side));
@@ -2488,25 +2506,31 @@ impl Board {
             // More than the second length into the ground (step 5): pushed out
             // (at most 10 cm), the velocity and acceleration losing what goes
             // into it.
+            // Each puts the velocity back on the ground's.
             let mut v = v0;
+            let mut moved = self.vel;
             if h + l2 < 0.0 {
                 self.pos -= n * (h + l2).max(-10.0);
                 v -= n * v.dot(n).min(0.0);
                 acc -= n * acc.dot(n).min(0.0);
+                moved = v + g;
             }
             // Braking to a stop on gentle ground (step 6).
             if w > 0.5 && v.length_squared() < 250_027.0 && n.z > 0.8661 {
                 v *= if v.length_squared() < 2.0 { 0.0 } else { 0.9 };
                 acc = Vec3::ZERO;
+                moved = g + v;
             }
-            let moved = v;
+            // The position moves by the whole velocity (step 7).
             // Along the board's normal (`+0x390`), the ground's as it came on.
             if !std::mem::take(&mut self.board_normal_set) {
                 self.board_normal = n;
             }
             self.board_normal_set = true;
             self.drop = -moved.dot(self.board_normal) * dt;
-            v += acc * dt;
+            let whole = moved + acc * dt;
+            // Relative to the ground again from here.
+            let v = whole - g;
 
             // The turn (step 9), from the velocity after the step: the heading
             // turns toward the travel, offset inside it by the lean, by a grip
@@ -2539,12 +2563,12 @@ impl Board {
             if input.jump {
                 self.charge += dt;
             }
-            self.vel = v;
+            self.vel = whole;
             // The move and the ground's probe; the body's walls come in the
             // post-step, after the tick's pose ([`Board::ground_post_step`]).
             let target = self.pos + moved * dt;
             if self.grounded {
-                if !self.probe(world, target) {
+                if !self.probe(world, target, v) {
                     self.grounded = false;
                     // The ground post-step off the ground: `rider_ollie(−1)`.
                     self.rider_ollie(-1.0);
@@ -2667,7 +2691,9 @@ impl Board {
             // the frame it took off with, which the turn toward the landing
             // then turns; its forward square to that up, as the rider's
             // frame is (the heading rode square to the ground's normal).
+            // No ground moves under it (`+0x3D0` zeroed).
             self.normal = self.up;
+            self.ground_vel = Vec3::ZERO;
             if let Some(h) = flatten(self.heading, self.normal) {
                 self.heading = h;
             }
@@ -2866,7 +2892,7 @@ impl Board {
     /// is from the surface record the step started with (`+0x438` as it
     /// was, `0x13D8F4`), not the probe's: riding from powder (30 cm) on to
     /// snow (2.7 cm), the board stays on for that step.
-    fn probe(&mut self, world: &CollisionWorld, target: Vec3) -> bool {
+    fn probe(&mut self, world: &CollisionWorld, target: Vec3, rel: Vec3) -> bool {
         self.prev_normal = self.normal;
         let leave = surface::surface(self.surface).leave_height;
         let n = self.normal;
@@ -2882,12 +2908,14 @@ impl Board {
             let (ka, kb) = (key(a), key(b));
             ka.0.cmp(&kb.0).then(ka.1.total_cmp(&kb.1)).then(ka.2.cmp(&kb.2))
         }) else {
-            (self.normal, self.surface, self.ground_patch) = (Vec3::Z, 0, None);
+            (self.normal, self.surface, self.ground_patch, self.ground_vel) = (Vec3::Z, 0, None, Vec3::ZERO);
             self.set_ground_side();
-            self.ground_bounce();
+            self.ground_bounce(rel);
             return false;
         };
         self.ground_patch = world.patch_hit(&hit, at + n * 200.0, -n).map(|(id, u, v, _)| (id, u, v));
+        // The ground's velocity: its object's motion at the hit (`+0x154`).
+        self.ground_vel = world.motion(hit.tri, hit.copy, hit.point);
         let h = (at - hit.point).dot(hit.outward);
         let surface = world.tris[hit.tri as usize].surface;
         self.height = h;
@@ -2900,7 +2928,7 @@ impl Board {
         if flags != 0xFFFF {
             self.ground_flags = flags;
         }
-        self.ground_bounce();
+        self.ground_bounce(rel);
         if h > leave {
             return false;
         }
@@ -2911,21 +2939,24 @@ impl Board {
     }
 
     /// After the probe (`0x13EBF4`), on the ground's new surface unless
-    /// powder or 13: the velocity loses 40% of its part along the new
+    /// powder or 13: the velocity relative to the old ground (`rel`, the
+    /// step's after its integration) loses 40% of its part along the new
     /// normal (the change's Z at least −40 cm/s) and is put back to its
-    /// speed.
-    fn ground_bounce(&mut self) {
+    /// speed; the velocity is that on the new ground's (`+0x3D0`, as the
+    /// probe left it).
+    fn ground_bounce(&mut self, rel: Vec3) {
         if surface::is_powder(self.surface) || self.surface == 13 {
             return;
         }
         let n = self.normal;
-        let speed = self.vel.length();
-        let mut lost = n * (-0.4 * self.vel.dot(n));
+        let speed = rel.length();
+        let mut lost = n * (-0.4 * rel.dot(n));
         lost.z = lost.z.max(-40.0);
-        self.vel += lost;
-        if self.vel.length() > 0.0 {
-            self.vel *= speed / self.vel.length();
+        let mut rel = rel + lost;
+        if rel.length() > 0.0 {
+            rel *= speed / rel.length();
         }
+        self.vel = self.ground_vel + rel;
     }
 
     /// The touchdown (`air_touchdown`, `0x139C88`, after each air step).
@@ -2974,9 +3005,11 @@ impl Board {
         }
         // The surface's own outward normal, as the game's query reports it
         // (terrain: up on the snow); moving out of it (an overhang's
-        // underside, met from below), no landing.
+        // underside, met from below), no landing. Into it as it moves: its
+        // object's motion at the hit (`air_contact` asks its `+0x154`).
         let n = hit.outward;
-        let into = self.vel.dot(n);
+        let ground = world.motion(hit.tri, hit.copy, hit.point);
+        let into = (self.vel - ground).dot(n);
         if into >= 0.0 {
             return;
         }
@@ -2997,6 +3030,7 @@ impl Board {
         }
         self.surface = world.tris[hit.tri as usize].surface;
         self.ground_point = hit.point;
+        self.ground_vel = ground;
         self.location = world.tris[hit.tri as usize].location;
         let s = surface::surface(self.surface);
         let height = match self.bone {
@@ -3240,7 +3274,8 @@ impl Board {
             if along > -0.9999 {
                 let n = if along < 0.0 { (c.normal - g * along).normalize_or(c.normal) } else { c.normal };
                 self.pos += n * (c.depth * 1.1);
-                let into = -n.dot(self.vel);
+                // Into it as it moves (its `+0x154` asked).
+                let into = -n.dot(self.vel - world.motion(c.tri, c.copy, c.point));
                 if into >= 0.0 {
                     self.vel += n * (into + (into * 0.5).clamp(27.777_78, 555.555_54));
                 }
@@ -3298,6 +3333,7 @@ impl Board {
                 // A puff of the speed into the ground at the hit (`0x1379D4`).
                 self.puffs.push(PuffAsk { strength: into.abs(), place: g.point, normal: n });
                 (self.normal, self.surface, self.height, self.ground_point) = (n, world.tris[g.tri as usize].surface, h, g.point);
+                self.ground_vel = world.motion(g.tri, g.copy, g.point);
                 self.vel -= n * into;
                 if h < 0.0 {
                     self.pos -= n * h;
@@ -3481,7 +3517,7 @@ impl Board {
             self.pos += p * (50.0 - dist);
         }
         // The rail's object's motion at the hit (its `+0x154`).
-        let moving = world.rails.motion(hit.rail, hit.point);
+        let moving = world.rail_motion(hit.rail, hit.point);
         let before = self.vel;
         self.vel += p * ((moving - self.vel).dot(p).max(0.0) + 55.555_557);
         // Its object is told of the push, the change of velocity turned
@@ -3619,6 +3655,9 @@ impl Board {
             // The surface is the rail's (`Rider+0x438`), in reach or not.
             self.surface = world.rails.rails[hit.rail].surface;
             self.ground_point = hit.point;
+            // The rail's velocity, its object's motion at the hit (`+0x154`,
+            // into `Rider+0x3D0`).
+            self.ground_vel = world.rail_motion(hit.rail, hit.point);
             let speed = self.vel.length();
             let q = if speed >= 555.55554 { speed * 0.00090000004 } else { 0.5 };
             if g.time < 0.6 {
@@ -3634,7 +3673,7 @@ impl Board {
                 // below take the velocity relative to its point's, its
                 // object's motion at the hit (`+0x154`), which is added back
                 // after (`rail_step`, `Rider+0x3D0`).
-                let carry = world.rails.motion(hit.rail, hit.point);
+                let carry = self.ground_vel;
                 self.vel -= carry;
                 let speed = self.vel.length();
                 let along = self.vel.dot(tan);
@@ -3848,7 +3887,10 @@ impl Board {
                     n = (n - self.normal * lean).normalize_or(n);
                 }
                 target += n * (c.depth * 1.1);
-                let into = self.vel.dot(n);
+                // Riding, into it as it moves (`ground_body_collide` asks
+                // its `+0x154`; `air_body_collide` doesn't).
+                let moving = if air { Vec3::ZERO } else { world.motion(c.tri, c.copy, c.point) };
+                let into = (self.vel - moving).dot(n);
                 if into < 0.0 {
                     self.vel += n * (-into + (-into * 0.05).max(27.777_779));
                     // On the ground the rider turns off it (`rider_wall_turn`).

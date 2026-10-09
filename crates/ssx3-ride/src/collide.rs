@@ -85,6 +85,9 @@ pub struct Hit {
     /// up on the snow; hulls: outward), whichever side the ray came from.
     pub outward: Vec3,
     pub tri: u32,
+    /// Which of its instance's places it was met at: 0 the instance's own,
+    /// k a MultiSplineModifier's copy k ([`CollisionWorld::set_poses`]).
+    pub copy: u8,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -98,6 +101,17 @@ pub struct Contact {
     /// `tris.len() + k`); [`CollisionWorld::source`] and
     /// [`CollisionWorld::flags`] take either.
     pub tri: u32,
+    /// Which of its instance's places it was met at ([`Hit::copy`]).
+    pub copy: u8,
+    /// The hit's object's velocity at the point (the hit's `+0x20`): zero
+    /// until a query asks the object ([`CollisionWorld::motion`]).
+    pub vel: Vec3,
+}
+
+impl Contact {
+    pub fn new(point: Vec3, normal: Vec3, depth: f32, tri: u32) -> Self {
+        Contact { point, normal, depth, tri, copy: 0, vel: Vec3::ZERO }
+    }
 }
 
 /// Collects triangles, then bins them with [`Builder::build`].
@@ -298,7 +312,7 @@ impl Builder {
                 }
             }
         }
-        CollisionWorld { positions, normals, tris, sources, sided, rests, bounds, by_instance, moving: HashMap::new(), trees, trees_by_instance, box_grid, moved_boxes: Default::default(), groups, grid, patches, parts, boxes: Default::default(), rolling: Default::default(), static_boxes: HashMap::new(), gated: Default::default(), rails: Rails::default(), stalls: Rails::default() }
+        CollisionWorld { positions, normals, tris, sources, sided, rests, bounds, by_instance, moving: HashMap::new(), trees, trees_by_instance, box_grid, moved_boxes: Default::default(), groups, grid, patches, parts, boxes: Default::default(), rolling: Default::default(), static_boxes: HashMap::new(), gates: HashMap::new(), motions: HashMap::new(), rails: Rails::default(), stalls: Rails::default() }
     }
 }
 
@@ -376,12 +390,28 @@ pub struct CollisionWorld {
     /// The instances whose object moves, as the rider's push asks it
     /// ([`CollisionWorld::set_rolling`]).
     rolling: std::collections::HashSet<ObjectId>,
-    /// Each instance's box in the world as placed (its `+0x60`), and those
-    /// posed without a modifier (an AnimObject's, an AnimTeeter's), which
-    /// keep the instance's flag 0x20: every query meets their parts only if
-    /// its box crosses that one ([`CollisionWorld::set_gated`]).
+    /// Each instance's box in the world as placed (its `+0x60`), and the
+    /// box each posed instance's parts are met through
+    /// ([`CollisionWorld::set_gate`]).
     static_boxes: HashMap<ObjectId, (Vec3, Vec3)>,
-    gated: std::collections::HashSet<ObjectId>,
+    gates: HashMap<ObjectId, Gate>,
+    /// What each moving instance's object answers the motion query with
+    /// (`+0x154`), kept by the scripts each tick
+    /// ([`CollisionWorld::set_motion`]).
+    motions: HashMap<ObjectId, ssx3_script::world::ObjectMotion>,
+}
+
+/// The box a query must cross to meet a posed instance's parts, as
+/// `instance_list_query` (`0x333F20`) tests it before its parts.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Gate {
+    /// Flag 0x20 kept (posed by an AnimObject or AnimTeeter alone): its box
+    /// as placed (`+0x60`–`+0x74`).
+    Placed,
+    /// Flag 0x40 (an object with a motion modifier): the object's moving
+    /// bounds (`+0x164`/`+0x16C`), then each of a MultiSplineModifier's
+    /// copies' own box (flag 0x20, its `+0x60` written at each move).
+    Moving(Vec<(Vec3, Vec3)>),
 }
 
 /// A part of a posed instance: its triangles, from where they were built to
@@ -390,6 +420,8 @@ pub struct CollisionWorld {
 struct Moved {
     first: u32,
     end: u32,
+    /// The copy whose place this is (0 the instance's own).
+    copy: u8,
     to_now: Mat4,
     to_built: Mat4,
     centre: Vec3,
@@ -444,34 +476,71 @@ impl CollisionWorld {
         self.static_boxes.insert(instance, (lo, hi));
     }
 
-    /// Whether a posed instance keeps flag 0x20 (no modifier moves it: an
-    /// AnimObject's or AnimTeeter's animation): the world's queries, the
-    /// rider's included (`instance_list_query`, `0x333F20`;
-    /// `octree_collect_instances`), test its box as placed against theirs
-    /// (each strictly inside the other's far side on every axis) before its
-    /// parts, so a part posed away from it is met only by a query that
-    /// crosses the box. An instance moved by a modifier (flag 0x40) is
-    /// tested by its object's moving bounds instead (not ported).
-    pub fn set_gated(&mut self, instance: ObjectId, gated: bool) {
-        if gated {
-            self.gated.insert(instance);
-        } else {
-            self.gated.remove(&instance);
+    /// The box a posed instance's parts are met through ([`Gate`]): the
+    /// world's queries, the rider's included (`instance_list_query`,
+    /// `0x333F20`; `octree_collect_instances`), test it against theirs
+    /// (each strictly inside the other's far side on every axis) before
+    /// the parts, so a part posed out of it is met only by a query that
+    /// crosses it. `None`: met wherever its parts are.
+    pub fn set_gate(&mut self, instance: ObjectId, gate: Option<Gate>) {
+        match gate {
+            Some(g) => {
+                self.gates.insert(instance, g);
+            }
+            None => {
+                self.gates.remove(&instance);
+            }
         }
     }
 
-    /// Whether a query with the box `lo`-`hi` reaches the instance's parts.
-    fn reaches(&self, instance: ObjectId, lo: Vec3, hi: Vec3) -> bool {
-        if !self.gated.contains(&instance) {
-            return true;
+    /// Whether a query with the box `lo`-`hi` reaches the instance's parts
+    /// at its place `copy` (0 its own, k a MultiSplineModifier's copy k).
+    fn reaches(&self, instance: ObjectId, copy: u8, lo: Vec3, hi: Vec3) -> bool {
+        let crosses = |(a, b): (Vec3, Vec3)| a.x < hi.x && lo.x < b.x && a.y < hi.y && lo.y < b.y && a.z < hi.z && lo.z < b.z;
+        match self.gates.get(&instance) {
+            None => true,
+            Some(Gate::Placed) => self.static_boxes.get(&instance).is_none_or(|b| crosses(*b)),
+            Some(Gate::Moving(boxes)) => boxes.get(usize::from(copy)).is_some_and(|b| crosses(*b)),
         }
-        let Some(&(a, b)) = self.static_boxes.get(&instance) else { return true };
-        a.x < hi.x && lo.x < b.x && a.y < hi.y && lo.y < b.y && a.z < hi.z && lo.z < b.z
     }
 
     /// The posed parts a query with the box `lo`-`hi` reaches.
     fn moving_reached(&self, lo: Vec3, hi: Vec3) -> impl Iterator<Item = &Moved> + '_ {
-        self.moving.iter().filter(move |(id, _)| self.reaches(**id, lo, hi)).flat_map(|(_, parts)| parts)
+        self.moving.iter().flat_map(move |(id, parts)| parts.iter().filter(move |p| self.reaches(*id, p.copy, lo, hi)))
+    }
+
+    /// What an instance's object answers the motion query with this tick
+    /// (`None`: a stub's nothing, or no object).
+    pub fn set_motion(&mut self, instance: ObjectId, motion: Option<ssx3_script::world::ObjectMotion>) {
+        match motion {
+            Some(m) => self.motions.insert(instance, m),
+            None => self.motions.remove(&instance),
+        };
+    }
+
+    /// The motion query on a hit (its instance's object's vtable `+0x154`,
+    /// [`ssx3_script::world::ObjectMotion::at`]): the velocity at `point`
+    /// of the model object the hit names (its `+0x5C`, the part), on the
+    /// place it was met at (`copy`); zero for the terrain and for an
+    /// instance whose object is still, a stub, or none (the hit's `+0x20`
+    /// as the queries leave it).
+    pub fn motion(&self, tri: u32, copy: u8, point: Vec3) -> Vec3 {
+        let Some(s) = self.source(tri) else { return Vec3::ZERO };
+        self.motions.get(&s.instance).map_or(Vec3::ZERO, |m| m.at(i32::from(s.part), usize::from(copy), point))
+    }
+
+    /// The motion query on a rail's hit at `point` (cm/s): the object
+    /// holding the rail (a RailModifier's: its hit names the instance and
+    /// the model object of its parameter 2, `railmod_nearest` `0x35C160`),
+    /// asked as [`Self::motion`] asks; zero for a static rail, whose hit
+    /// names no instance (`spline_segment_nearest`'s zero). `rail_step`
+    /// keeps it at `Rider+0x3D0` and `rider_rail_obstacle` pushes against
+    /// it.
+    pub fn rail_motion(&self, k: usize, point: Vec3) -> Vec3 {
+        match self.rails.owner(k).and_then(|(id, object)| Some((self.motions.get(&id)?, object))) {
+            Some((m, object)) => m.at(object, 0, point),
+            None => Vec3::ZERO,
+        }
     }
 
     pub fn set_query_box(&mut self, instance: ObjectId, corners: Option<(Vec3, Vec3)>) {
@@ -518,12 +587,12 @@ impl CollisionWorld {
         }
         let Some(sources) = self.by_instance.get(&instance) else { return };
         let mut parts = Vec::with_capacity(sources.len() * sets.len());
-        for poses in sets {
+        for (copy, poses) in sets.iter().enumerate() {
             for &k in sources {
                 let (first, end) = self.range(k);
                 let to_now = poses.get(self.sources[k].1.part as usize).map_or(Mat4::IDENTITY, |p| *p * self.rests[k].inverse());
                 let (c, r) = self.bounds[k];
-                parts.push(Moved { first, end, to_now, to_built: to_now.inverse(), centre: to_now.transform_point3(c), radius: r });
+                parts.push(Moved { first, end, copy: copy as u8, to_now, to_built: to_now.inverse(), centre: to_now.transform_point3(c), radius: r });
             }
         }
         if !self.moving.contains_key(&instance) {
@@ -634,7 +703,7 @@ impl CollisionWorld {
                 {
                     let h = self.hit(o, d, t, i, u, v);
                     let n = |v: Vec3| p.to_now.transform_vector3(v).normalize_or_zero();
-                    out.push(Hit { t, point: origin + dir * t, normal: n(h.normal), face_normal: n(h.face_normal), outward: n(h.outward), tri: i });
+                    out.push(Hit { t, point: origin + dir * t, normal: n(h.normal), face_normal: n(h.face_normal), outward: n(h.outward), tri: i, copy: p.copy });
                 }
             }
         }
@@ -645,7 +714,7 @@ impl CollisionWorld {
         out.clear();
         self.ray_hits(origin, dir, max_t, |f| f & NOT_SOLID == 0, out);
         out.sort_unstable_by(|a, b| a.t.total_cmp(&b.t).then(a.tri.cmp(&b.tri)));
-        out.dedup_by_key(|h| h.tri);
+        out.dedup_by_key(|h| (h.tri, h.copy));
     }
 
     /// [`Self::raycast_all`] against the instances alone, tagged parts and
@@ -655,7 +724,7 @@ impl CollisionWorld {
         out.clear();
         self.ray_hits(origin, dir, max_t, |f| f & HULL != 0 && f & (TRIGGER | RESET | OFF) == 0, out);
         out.sort_unstable_by(|a, b| a.t.total_cmp(&b.t).then(a.tri.cmp(&b.tri)));
-        out.dedup_by_key(|h| h.tri);
+        out.dedup_by_key(|h| (h.tri, h.copy));
     }
 
     /// An untagged instance part's record ([`Body`]); none for the terrain
@@ -753,7 +822,7 @@ impl CollisionWorld {
         let normal = if outward.dot(dir) > 0.0 { -outward } else { outward };
         // The flat triangle's distance stays: the refine doesn't write the
         // fraction ([`Self::on_surface`]).
-        Some((patch.id, u, v, Hit { t: hit.t, point: Vec3::from(patch.eval(u, v)), normal, face_normal: normal, outward, tri: hit.tri }))
+        Some((patch.id, u, v, Hit { t: hit.t, point: Vec3::from(patch.eval(u, v)), normal, face_normal: normal, outward, tri: hit.tri, copy: hit.copy }))
     }
 
     /// The first hit of a ray, on the curved patch ([`Self::on_surface`]).
@@ -792,7 +861,7 @@ impl CollisionWorld {
         } else {
             face_normal
         };
-        Hit { t, point: origin + dir * t, normal, face_normal, outward: face, tri: i }
+        Hit { t, point: origin + dir * t, normal, face_normal, outward: face, tri: i, copy: 0 }
     }
 
     /// Every solid triangle within `radius` of `centre`, nearest first.
@@ -919,7 +988,7 @@ impl CollisionWorld {
                 if keep(self.tris[i as usize].flags)
                     && let Some(c) = self.sphere_contact(i, local, radius)
                 {
-                    out.push(Contact { point: p.to_now.transform_point3(c.point), normal: p.to_now.transform_vector3(c.normal).normalize_or_zero(), ..c });
+                    out.push(Contact { point: p.to_now.transform_point3(c.point), normal: p.to_now.transform_vector3(c.normal).normalize_or_zero(), copy: p.copy, ..c });
                 }
             }
         }
@@ -927,11 +996,11 @@ impl CollisionWorld {
             if t.boxed.is_some() || !keep(t.flags) || t.placed.centre().distance(centre) >= t.placed.radius() + radius {
                 continue;
             }
-            if !self.reaches(t.source.instance, centre - Vec3::splat(radius), centre + Vec3::splat(radius)) {
+            if !self.reaches(t.source.instance, 0, centre - Vec3::splat(radius), centre + Vec3::splat(radius)) {
                 continue;
             }
             if let Some(h) = t.placed.sphere_contact(centre, radius) {
-                out.push(Contact { point: h.point, normal: h.normal, depth: h.depth, tri: (self.tris.len() + k) as u32 });
+                out.push(Contact::new(h.point, h.normal, h.depth, (self.tris.len() + k) as u32));
             }
         }
         // The model boxes, met as the rider's query meets them.
@@ -971,7 +1040,7 @@ impl CollisionWorld {
             let first = (self.tris.len() + self.trees.len()) as u32;
             for (k, (lo, hi)) in self.boxes.values().enumerate() {
                 if let Some((point, normal, depth)) = sphere_box(bound.1, *lo, *hi, bound.0) {
-                    out.push(Contact { point, normal, depth, tri: first + k as u32 });
+                    out.push(Contact::new(point, normal, depth, first + k as u32));
                 }
             }
         }
@@ -1012,7 +1081,7 @@ impl CollisionWorld {
                 if keep_flags(self.tris[i as usize].flags)
                     && let Some(c) = tree_triangle(self.corners(i), &local, local_bound, local_reference, self.two_sided(i))
                 {
-                    keep(Contact { point: p.to_now.transform_point3(c.point), normal: p.to_now.transform_vector3(c.normal).normalize_or_zero(), tri: i, ..c });
+                    keep(Contact { point: p.to_now.transform_point3(c.point), normal: p.to_now.transform_vector3(c.normal).normalize_or_zero(), tri: i, copy: p.copy, ..c });
                 }
             }
         }
@@ -1025,7 +1094,7 @@ impl CollisionWorld {
             keep(c);
         }
         for (k, t) in self.trees.iter().enumerate() {
-            if t.boxed.is_some() || !keep_flags(t.flags) || !self.reaches(t.source.instance, lo, hi) {
+            if t.boxed.is_some() || !keep_flags(t.flags) || !self.reaches(t.source.instance, 0, lo, hi) {
                 continue;
             }
             if t.placed.centre().distance(centre) >= t.placed.radius() + radius {
@@ -1033,7 +1102,7 @@ impl CollisionWorld {
             }
             for &(c, r) in spheres {
                 if let Some(h) = t.placed.sphere_contact(c, r) {
-                    keep(Contact { point: h.point, normal: h.normal, depth: h.depth, tri: (self.tris.len() + k) as u32 });
+                    keep(Contact::new(h.point, h.normal, h.depth, (self.tris.len() + k) as u32));
                 }
             }
         }
@@ -1054,7 +1123,7 @@ impl CollisionWorld {
             let f = (b - a).cross(c - a).normalize();
             if f.dot(d) < 0.0 { -f } else { f }
         };
-        Some(Contact { point, normal, depth: radius - dist, tri: i })
+        Some(Contact::new(point, normal, radius - dist, i))
     }
 }
 
@@ -1119,7 +1188,7 @@ fn tree_triangle([a, b, c]: [Vec3; 3], spheres: &[(Vec3, f32)], (centre, radius)
             }
         }
         let (ds, r, s) = best?;
-        return Some(Contact { point: s - n * ds, normal: n, depth: r - ds, tri: 0 });
+        return Some(Contact::new(s - n * ds, n, r - ds, 0));
     }
     if n.dot(centre - a).abs() > radius || !touches([a, b, c], n, centre, radius) {
         return None;
@@ -1132,7 +1201,7 @@ fn tree_triangle([a, b, c]: [Vec3; 3], spheres: &[(Vec3, f32)], (centre, radius)
         }
     }
     let (ds, r, s) = best?;
-    Some(Contact { point: s - n * ds, normal: n, depth: r - ds, tri: 0 })
+    Some(Contact::new(s - n * ds, n, r - ds, 0))
 }
 
 /// [`touches`] as `0x32A4F0` takes it: the foot inside, else corner a
@@ -1331,13 +1400,13 @@ impl CollisionWorld {
         for k in near {
             let t = &self.trees[k as usize];
             let Some((lo, hi)) = t.boxed else { continue };
-            if !keep(t.flags) || t.reach.0.distance(centre) >= t.reach.1 + radius || !self.reaches(t.source.instance, query.0, query.1) {
+            if !keep(t.flags) || t.reach.0.distance(centre) >= t.reach.1 + radius || !self.reaches(t.source.instance, 0, query.0, query.1) {
                 continue;
             }
             let m = t.placed.matrix;
             let scale = m.x_axis.truncate().length();
             if let Some((p, n, d)) = sphere_box(radius / scale, lo, hi, m.inverse().transform_point3(centre)) {
-                out.push(Contact { point: m.transform_point3(p), normal: m.transform_vector3(n).normalize_or_zero(), depth: d * scale, tri: self.tris.len() as u32 + k });
+                out.push(Contact::new(m.transform_point3(p), m.transform_vector3(n).normalize_or_zero(), d * scale, self.tris.len() as u32 + k));
             }
         }
     }
@@ -1641,12 +1710,16 @@ mod tests {
         w.overlap_sphere(Vec3::new(1530.0, 0.0, 100.0), 40.0, &mut out);
         assert_eq!(out.len(), 1);
         assert_eq!(w.source(out[0].tri).map(|s| s.instance), Some(gate));
+        assert_eq!(out[0].copy, 1);
+        let hit = w.raycast(Vec3::new(1400.0, 0.0, 100.0), Vec3::X, 1000.0).unwrap();
+        assert_eq!(hit.copy, 1);
     }
 
     /// An instance posed by its animation alone (flag 0x20 kept) is met
     /// only by queries whose box crosses its box as placed
     /// (`instance_list_query`): posed away from it, its part is out of
-    /// reach; moved by a modifier (not gated), it is met where it is.
+    /// reach; moved by a modifier (flag 0x40), only through its object's
+    /// moving bounds, each copy through its own box.
     #[test]
     fn posed_instances_keep_their_box_as_placed() {
         let mut b = plane(0.0, 4000.0);
@@ -1658,14 +1731,22 @@ mod tests {
         let pose = Mat4::from_translation(Vec3::new(500.0, 0.0, 0.0)) * Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2);
         w.set_pose(gate, &[pose]);
         let mut out = Vec::new();
-        w.set_gated(gate, true);
+        w.set_gate(gate, Some(Gate::Placed));
         w.overlap_sphere(Vec3::new(500.0, 30.0, 100.0), 40.0, &mut out);
         assert!(out.is_empty());
         assert!(w.raycast(Vec3::new(500.0, -300.0, 100.0), Vec3::Y, 1000.0).is_none());
         // A query reaching back over the box as placed meets it again.
         w.overlap_sphere(Vec3::new(250.0, 30.0, 300.0), 260.0, &mut out);
         assert_eq!(out.iter().filter_map(|c| w.source(c.tri)).map(|s| s.instance).collect::<Vec<_>>(), vec![gate]);
-        w.set_gated(gate, false);
+        let bounds = (Vec3::new(200.0, -300.0, -300.0), Vec3::new(800.0, 300.0, 300.0));
+        w.set_gate(gate, Some(Gate::Moving(vec![bounds])));
+        w.overlap_sphere(Vec3::new(500.0, 30.0, 100.0), 40.0, &mut out);
+        assert_eq!(out.len(), 1);
+        // Bounds left behind (or none: a UV scroll alone), nothing met.
+        w.set_gate(gate, Some(Gate::Moving(vec![(bounds.0 + Vec3::X * 2000.0, bounds.1 + Vec3::X * 2000.0)])));
+        w.overlap_sphere(Vec3::new(500.0, 30.0, 100.0), 40.0, &mut out);
+        assert!(out.is_empty());
+        w.set_gate(gate, None);
         w.overlap_sphere(Vec3::new(500.0, 30.0, 100.0), 40.0, &mut out);
         assert_eq!(out.len(), 1);
     }

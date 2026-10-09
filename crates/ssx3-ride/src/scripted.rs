@@ -21,9 +21,10 @@ pub struct Scripts {
     posed: HashSet<ObjectId>,
     /// The splines whose rails are off in the collision world (native 35).
     rails_off: HashSet<(u8, u32)>,
-    /// The instances holding rails (RailModifiers), whose objects' motion
-    /// the rails' hits take ([`crate::rail::Rails::set_motion`]).
-    rail_holders: HashSet<ObjectId>,
+    /// The instances whose objects answer the motion query
+    /// ([`CollisionWorld::set_motion`]): those moved, and those holding
+    /// rails (RailModifiers).
+    in_motion: HashSet<ObjectId>,
     /// The instances given a query box (their magnets), and those whose
     /// object moves (their rollers).
     boxed: HashSet<ObjectId>,
@@ -47,7 +48,7 @@ impl Scripts {
         let mut rand = crate::rand::Rand::default();
         let origins: Vec<Origin> = w.scripts.iter().filter(|(l, _)| keep(*l)).filter_map(|(l, _)| Origin::from_world(w, *l, modes)).collect();
         let runtimes = origins.iter().map(|o| (o.location(), o.start(&mut rand))).collect();
-        Scripts { runtimes, off: HashSet::new(), posed: HashSet::new(), rails_off: HashSet::new(), rail_holders: HashSet::new(), boxed: HashSet::new(), rolling: HashSet::new(), rand, origins }
+        Scripts { runtimes, off: HashSet::new(), posed: HashSet::new(), rails_off: HashSet::new(), in_motion: HashSet::new(), boxed: HashSet::new(), rolling: HashSet::new(), rand, origins }
     }
 
     /// The scripts started again where the world left them, for a race's
@@ -121,8 +122,11 @@ impl Scripts {
 
     /// Brings the collision world in line with the scripts: what they hid
     /// off ([`crate::collide::OFF`]), what they move posed
-    /// ([`CollisionWorld::set_pose`]).
+    /// ([`CollisionWorld::set_pose`]) and met through its box
+    /// ([`CollisionWorld::set_gate`]), what moving objects answer the
+    /// motion query with ([`CollisionWorld::set_motion`]).
     pub fn sync(&mut self, world: &mut CollisionWorld) {
+        use crate::collide::Gate;
         let mut posed = HashSet::new();
         for (l, rt) in &self.runtimes {
             for id in rt.moving() {
@@ -136,16 +140,31 @@ impl Scripts {
                     posed.insert((*l, id));
                 }
             }
+            // A modifier with no motion (a UV scroll alone) swaps the
+            // instance's flag 0x20 for 0x40 all the same, and its object
+            // has no moving bounds: no query meets it. Held where it was
+            // placed, its gate shut.
+            for &id in rt.uv_scrolls.keys() {
+                if !posed.contains(&(*l, id))
+                    && world.has_instance((*l, id))
+                    && rt.moving_bounds(id).is_some_and(|b| b.is_empty())
+                    && let Some(poses) = rt.rest_poses(id)
+                {
+                    world.set_poses((*l, id), &[poses]);
+                    posed.insert((*l, id));
+                }
+            }
         }
         for id in self.posed.difference(&posed) {
             world.clear_pose(*id);
-            world.set_gated(*id, false);
+            world.set_gate(*id, None);
         }
         // Posed by an AnimObject or AnimTeeter alone, an instance keeps its
-        // flag 0x20: queries meet its parts through its box as placed.
+        // flag 0x20: queries meet its parts through its box as placed;
+        // moved by a modifier (0x40), through its object's moving bounds.
         for id in &posed {
             let rt = &self.runtimes[&id.0];
-            world.set_gated(*id, !rt.modified(id.1));
+            world.set_gate(*id, Some(rt.moving_bounds(id.1).map_or(Gate::Placed, Gate::Moving)));
         }
         self.posed = posed;
         // RailModifiers: each spline a rail that follows its model object
@@ -153,7 +172,7 @@ impl Scripts {
         // flags meet (`0x35C160`): the rails' and the stall spots'. Their
         // hits name the instance and the model object (the parameter as
         // given, −1 none: `+0x50`, `+0x5C`), and take its object's motion.
-        let mut holders = HashSet::new();
+        let mut in_motion: HashSet<ObjectId> = self.posed.clone();
         for (l, rt) in &self.runtimes {
             for (id, splines) in &rt.rail_mods {
                 let (Some(rest), now) = (rt.rest_poses(*id), rt.poses(*id)) else { continue };
@@ -179,19 +198,19 @@ impl Scripts {
                         rails.move_rail(k, to_now);
                         if mask == crate::rail::RAIL {
                             rails.set_owner(k, (*l, *id), named);
-                            holders.insert((*l, *id));
+                            in_motion.insert((*l, *id));
                         }
                     }
                 }
             }
         }
-        for id in self.rail_holders.difference(&holders) {
-            world.rails.set_motion(*id, None);
+        for id in self.in_motion.difference(&in_motion) {
+            world.set_motion(*id, None);
         }
-        for id in &holders {
-            world.rails.set_motion(*id, self.runtimes.get(&id.0).and_then(|rt| rt.object_motion(id.1)));
+        for id in &in_motion {
+            world.set_motion(*id, self.runtimes.get(&id.0).and_then(|rt| rt.object_motion(id.1)));
         }
-        self.rail_holders = holders;
+        self.in_motion = in_motion;
         let now: HashSet<ObjectId> = self.runtimes.iter().flat_map(|(l, rt)| rt.collision_off().map(move |id| (*l, id))).collect();
         for id in now.difference(&self.off) {
             world.set_off(*id, true);
@@ -351,7 +370,8 @@ impl Scripts {
 /// What a rider's touch carries (`rider_instance_contact`, `0x105398`, into
 /// `Rider+0xA60`): the contact's point, the rider's direction of travel,
 /// the normal (made square to the ground's when grounded, unless that
-/// leaves under 0.001) and the speed into it (none moving away).
+/// leaves under 0.001) and the speed into it as it moves (relative to its
+/// object's motion, [`crate::collide::Contact::vel`]; none moving away).
 pub fn touch_record(board: &crate::board::Board, contact: &crate::collide::Contact) -> Touch {
     let mut normal = contact.normal;
     if board.grounded {
@@ -360,5 +380,5 @@ pub fn touch_record(board: &crate::board::Board, contact: &crate::collide::Conta
             normal = square.normalize();
         }
     }
-    Touch { point: contact.point, dir: board.vel.normalize_or_zero(), normal, speed: (-normal.dot(board.vel)).max(0.0) }
+    Touch { point: contact.point, dir: board.vel.normalize_or_zero(), normal, speed: (-normal.dot(board.vel - contact.vel)).max(0.0) }
 }

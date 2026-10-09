@@ -81,7 +81,9 @@ pub fn spheres(board: &Board, t: &Tuning) -> (Vec<(Vec3, f32)>, (Vec3, f32)) {
 /// ((point − centre) · n < 0); then the deepest (the query's own value is
 /// the human flag's, set for this query, `0x32F118` with 1); ties to the
 /// lower instance id. With more than one hit its normal becomes the mean
-/// direction of the hits on solid parts with a mass.
+/// direction of the hits on solid parts with a mass. Last the hit's object
+/// is asked its motion at the point (its `+0x154`, into the hit's `+0x20`:
+/// [`Contact::vel`]).
 pub fn pick(world: &CollisionWorld, hits: &[Contact], centre: Vec3) -> Option<(Source, Contact)> {
     let weighty = |c: &Contact| world.flags(c.tri) & TRIGGER == 0 && world.source(c.tri).is_some_and(|s| world.body(s).mass != 0.0);
     let facing = |c: &Contact| (c.point - centre).dot(c.normal) < 0.0;
@@ -117,6 +119,7 @@ pub fn pick(world: &CollisionWorld, hits: &[Contact], centre: Vec3) -> Option<(S
             chosen.normal = sum.normalize();
         }
     }
+    chosen.vel = world.motion(chosen.tri, chosen.copy, chosen.point);
     Some((world.source(chosen.tri)?, chosen))
 }
 
@@ -195,22 +198,24 @@ fn on_ground(board: &Board) -> bool {
     }
 }
 
-/// `rider_instance_push`: against a part that doesn't move, out by 1.1 ×
-/// the depth along n; the closing speed c (into it, 0 when parting; the
-/// objects' own velocity in the hit is always zero, no object filling it
-/// in) becomes a change Δv = c + clamp(e × c, 55.56, 1,388.9) along n; on
-/// the ground the rider turns off it (`rider_wall_turn`). Against one that
-/// moves (`moving`, a kicked crash bag), no push out, and with q = 1/(100 /
-/// its mass + 1), Δv = √max(0, (c q)² − (1 − e) q) − c q. In the air below 833.3 cm/s the object count grows
-/// by (2.5 − d) × max(n.z, 0.2), d the drawn up · n. Then, coming down on it
-/// in the air in a plain air anim with d > 0.3, it lands on it: the
-/// velocity with n × c added keeps its direction at (its length + 555.6)/2
-/// (over at least 27.78), plus n × max(Δv − c, 277.8). Otherwise the
-/// velocity gains n × Δv and it's a wall hit (`rider_hit_wall`).
+/// `rider_instance_push`: the closing speed c is n · (the object's velocity
+/// at the hit, [`Contact::vel`], − the rider's), 0 when parting. Against a
+/// part that doesn't move, out by 1.1 × the depth along n; c becomes a
+/// change Δv = c + clamp(e × c, 55.56, 1,388.9) along n; on the ground the
+/// rider turns off it (`rider_wall_turn`). Against one that moves
+/// (`moving`, a kicked crash bag), no push out, and with q = 1/(100 / its
+/// mass + 1), Δv = √max(0, (c q)² − (1 − e) q) − c q. In the air below
+/// 833.3 cm/s the object count grows by (2.5 − d) × max(n.z, 0.2), d the
+/// drawn up · n. Then, coming down on it in the air in a plain air anim
+/// with d > 0.3, it lands on it: the velocity relative to the object's,
+/// with n × c added, keeps its direction at (its length + 555.6)/2 (over
+/// at least 27.78), plus n × max(Δv − c, 277.8) (the object's velocity
+/// isn't added back). Otherwise the velocity gains n × Δv and it's a wall
+/// hit (`rider_hit_wall`).
 #[allow(clippy::too_many_arguments)]
 fn push(board: &mut Board, body: crate::collide::Body, moving: bool, c: &Contact, drawn_up: Vec3, category: u8, ev: &mut Events, rand: &mut Rand) -> Push {
     let n = c.normal;
-    let closing = (-n.dot(board.vel)).max(0.0);
+    let closing = n.dot(c.vel - board.vel).max(0.0);
     if body.mass == 0.0 {
         crate::rivals::bump(board, n, closing, rand);
         return Push::Bumped;
@@ -233,7 +238,7 @@ fn push(board: &mut Board, body: crate::collide::Body, moving: bool, c: &Contact
         board.object_count += (2.5 - d) * n.z.max(0.2);
     }
     if airborne && LANDING_CATEGORIES.contains(&category) && d > 0.3 {
-        let w = board.vel + n * closing;
+        let w = board.vel - c.vel + n * closing;
         let len = w.length();
         board.vel = w * ((len + 555.555_54) * 0.5 / len.max(27.777_779)) + n * (dv - closing).max(277.777_77);
         board.predict();
@@ -302,6 +307,42 @@ mod tests {
         let (push, moved, vel) = run(true);
         assert_eq!(push, Push::Pushed);
         assert!(moved.length() < 1e-3 && (vel.x - 1000.0).abs() < 1.0, "{moved:?} {vel:?}");
+    }
+
+    /// An object coming at the rider (its `+0x154`, a SplineModifier's
+    /// motion) closes at its speed and the rider's together: a cable car
+    /// at 500 cm/s meeting a rider at 200 throws it back at 555.6, where a
+    /// still one throws it back at 55.6; the touch carries the same speed.
+    #[test]
+    fn a_moving_object_closes_at_both_speeds() {
+        use ssx3_script::world::{Motion, ObjectMotion};
+        let run = |speed: f32| {
+            let mut b = Builder::default();
+            let car = (8, 1592);
+            b.source(Source { instance: car, part: 0, block: None }, Mat4::IDENTITY);
+            let wall = [Vec3::new(100.0, -300.0, -100.0), Vec3::new(100.0, 300.0, -100.0), Vec3::new(100.0, 0.0, 400.0)];
+            b.add_mesh(&wall, None, [[0, 2, 1]], 0, 0, HULL | OBJECT | TOUCH);
+            b.body(car, 0, Body { mass: 1e30, bounce: 0.0, flags: HULL | OBJECT | TOUCH, quiet: false });
+            let mut w = b.build(500.0);
+            w.set_motion(car, Some(ObjectMotion { modifier: vec![Motion { linear: Vec3::new(-speed, 0.0, 0.0), ..Motion::default() }], ..ObjectMotion::default() }));
+            let t = Tuning::default();
+            let mut board = Board::spawn(&w, Vec3::new(80.0, 0.0, 0.0), Vec3::X);
+            board.grounded = false;
+            board.vel = Vec3::new(200.0, 0.0, 0.0);
+            let (mut ev, mut rand) = (Events::default(), Rand::default());
+            let (touch, push) = contact(&mut board, &w, &t, Vec3::Z, 0, rail_contact_mask(None), &mut ev, &mut rand);
+            let (_, c) = touch.unwrap();
+            let vx = board.vel.x;
+            board.vel = Vec3::new(200.0, 0.0, 0.0);
+            (push, vx, crate::scripted::touch_record(&board, &c).speed)
+        };
+        let (push, vx, into) = run(500.0);
+        assert_eq!(push, Push::Pushed);
+        assert!((vx + 555.555_6).abs() < 0.01, "{vx}");
+        assert!((into - 700.0).abs() < 0.01, "{into}");
+        let (_, vx, into) = run(0.0);
+        assert!((vx + 55.555_557).abs() < 0.01, "{vx}");
+        assert!((into - 200.0).abs() < 0.01, "{into}");
     }
 
     /// After the rail step the contact's normal is the rail's direction,

@@ -77,7 +77,7 @@ fn a_rider_tips_the_log_teeter() {
         // tracks' rate at the new time, the move a step's chord; the first
         // tick places the rail on the teeter's pose).
         let moved = world.rails.rails[rail].at(end) - point;
-        let motion = world.rails.motion(rail, world.rails.rails[rail].at(end));
+        let motion = world.rail_motion(rail, world.rails.rails[rail].at(end));
         // At an end it stepped onto, its rate is 0 (`0x341F98`).
         let t = scripts.runtimes[&8].teeters[&log.1];
         let inside = t.start < t.time && t.time < t.end;

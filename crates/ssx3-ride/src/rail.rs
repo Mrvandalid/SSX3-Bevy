@@ -10,7 +10,6 @@ use glam::{Mat4, Vec2, Vec3};
 use ssx3_formats::world::model::ObjectId;
 use ssx3_formats::world::script::SplineFlags;
 use ssx3_formats::world::{World, names};
-use ssx3_script::world::ObjectMotion;
 
 /// Spacing of the polyline samples (cm).
 const STEP: f32 = 25.0;
@@ -94,9 +93,6 @@ pub struct Rails {
     /// (its parameter 2, −1 none): the hit's `+0x50` and `+0x5C`
     /// (`railmod_nearest`, `0x35C160`); static rails have none.
     owners: HashMap<usize, (ObjectId, i32)>,
-    /// What those instances' objects answer the motion query with
-    /// (`+0x154`), kept by the scripts each tick.
-    motions: HashMap<ObjectId, ObjectMotion>,
     /// Rails a script turned off (native 35): not found.
     off: std::collections::HashSet<usize>,
 }
@@ -115,7 +111,7 @@ impl Rails {
                 }
             }
         }
-        Rails { rails, grid, moving: HashMap::new(), owners: HashMap::new(), motions: HashMap::new(), off: Default::default() }
+        Rails { rails, grid, moving: HashMap::new(), owners: HashMap::new(), off: Default::default() }
     }
 
     /// Makes a spline's rail one a script moves (a RailModifier): the rail
@@ -154,28 +150,6 @@ impl Rails {
     /// made it.
     pub fn owner(&self, k: usize) -> Option<(ObjectId, i32)> {
         self.owners.get(&k).copied()
-    }
-
-    /// What an instance's object answers the motion query with, this tick
-    /// (`None`: a stub's nothing).
-    pub fn set_motion(&mut self, instance: ObjectId, motion: Option<ObjectMotion>) {
-        match motion {
-            Some(m) => self.motions.insert(instance, m),
-            None => self.motions.remove(&instance),
-        };
-    }
-
-    /// The motion query on a rail's hit at `point` (cm/s): its object's
-    /// `+0x154` (`anim_rail_motion`, `0x34E160`, or the SplineModifier's
-    /// `0x3597C0`, through [`ObjectMotion::at`]) added to the hit's zero
-    /// (`spline_segment_nearest`'s); zero for a static rail, whose hit names
-    /// no instance. `rail_step` keeps it at `Rider+0x3D0` and
-    /// `rider_rail_obstacle` pushes against it.
-    pub fn motion(&self, k: usize, point: Vec3) -> Vec3 {
-        match self.owners.get(&k).and_then(|(id, object)| Some((self.motions.get(id)?, *object))) {
-            Some((m, object)) => m.at(object, point),
-            None => Vec3::ZERO,
-        }
     }
 
     /// Turns the rails made of a spline off or back on (native 35).
@@ -278,8 +252,10 @@ mod tests {
     /// modifier's) for the model object it names, a static rail's none.
     #[test]
     fn moving_rails_take_their_objects_motion() {
-        use ssx3_script::world::Motion;
-        let mut rails = Rails::new(vec![Rail::new("still".into(), 0, vec![Vec3::ZERO, Vec3::X * 500.0])]);
+        use ssx3_script::world::{Motion, ObjectMotion};
+        let mut world = crate::collide::Builder::default().build(500.0);
+        world.rails = Rails::new(vec![Rail::new("still".into(), 0, vec![Vec3::ZERO, Vec3::X * 500.0])]);
+        let rails = &mut world.rails;
         let k = rails.attach((8, 3), "moving", vec![Vec3::new(0.0, 100.0, 0.0), Vec3::new(500.0, 100.0, 0.0)], SplineFlags { flags: RAIL, surface: 0 });
         rails.move_rail(k, Mat4::from_translation(Vec3::new(0.0, 0.0, 10.0)));
         let hit = rails.nearest(Vec3::new(250.0, 100.0, 15.0), 50.0).unwrap();
@@ -288,15 +264,15 @@ mod tests {
         rails.set_owner(k, id, 1);
         let turning = Motion { linear: Vec3::new(0.0, 0.0, 600.0), angular: Vec3::new(0.0, 0.0, 2.0), origin: Vec3::new(250.0, 0.0, 10.0) };
         let modifier = Motion { linear: Vec3::X * 10.0, ..Motion::default() };
-        rails.set_motion(id, Some(ObjectMotion { modifier: Some(modifier), objects: vec![Motion::default(), turning] }));
+        world.set_motion(id, Some(ObjectMotion { modifier: vec![modifier], objects: vec![Motion::default(), turning], ..ObjectMotion::default() }));
         // r = (0, 100, 0): r × ω = (200, 0, 0).
-        assert_eq!(rails.motion(k, Vec3::new(250.0, 100.0, 10.0)), Vec3::new(210.0, 0.0, 600.0));
-        assert_eq!(rails.motion(0, Vec3::new(100.0, 0.0, 0.0)), Vec3::ZERO);
+        assert_eq!(world.rail_motion(k, Vec3::new(250.0, 100.0, 10.0)), Vec3::new(210.0, 0.0, 600.0));
+        assert_eq!(world.rail_motion(0, Vec3::new(100.0, 0.0, 0.0)), Vec3::ZERO);
         // No model object named (−1): the modifier's alone.
-        rails.set_owner(k, id, -1);
-        assert_eq!(rails.motion(k, Vec3::new(250.0, 100.0, 10.0)), Vec3::X * 10.0);
-        rails.set_motion(id, None);
-        assert_eq!(rails.motion(k, Vec3::new(250.0, 100.0, 10.0)), Vec3::ZERO);
+        world.rails.set_owner(k, id, -1);
+        assert_eq!(world.rail_motion(k, Vec3::new(250.0, 100.0, 10.0)), Vec3::X * 10.0);
+        world.set_motion(id, None);
+        assert_eq!(world.rail_motion(k, Vec3::new(250.0, 100.0, 10.0)), Vec3::ZERO);
     }
 
     #[test]

@@ -131,29 +131,65 @@ impl Motion {
 }
 
 /// What an instance's object answers its vtable's `+0x154` with (the
-/// motion query of the rails, `rail_step` and `rider_rail_obstacle`): the
-/// wrappers (Object, Particle and the rest) ask their motion modifier's
-/// `+0xB4` (`0x3565A8` → `0x352B60`), of which the SplineModifier
-/// (`0x3597C0`) answers; an AnimObject or AnimTeeter (`anim_rail_motion`,
-/// `0x34E160`) adds, after that, its model object k's motion from the
-/// animation (`0x34E260`) when the hit names one (k ≥ 0, the hit's
-/// `+0x5C`). Every other class's is a stub.
+/// motion query: the rails' hits, `rail_step` and `rider_rail_obstacle`;
+/// the rider's instance contact, `rider_instance_query`; the world's
+/// queries, the ground probe, the touchdown's contact, the tumble's probe,
+/// `tumble_ground_post` and `ground_body_collide`): the wrappers (Object,
+/// Particle and the rest) ask their motion modifier's `+0xB4` (`0x3565A8`
+/// → `0x352B60`), of which the SplineModifier (`0x3597C0`), the
+/// MultiSplineModifier (`0x35ACC8`, by the copy the hit names) and the
+/// ParentModifier (`parentmod_rail_motion` `0x356CD8`: its parent's
+/// object asked in turn, the hit naming the parent's model object)
+/// answer; an AnimObject or AnimTeeter (`anim_rail_motion`, `0x34E160`)
+/// adds, after that, its model object k's motion from the animation
+/// (`0x34E260`) when the hit names one (k ≥ 0, the hit's `+0x5C`). Every
+/// other class's is a stub.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ObjectMotion {
-    pub modifier: Option<Motion>,
-    /// Per model object, for an AnimObject or AnimTeeter.
+    /// The motion modifier's, for a hit on the instance itself: what it
+    /// adds, in order.
+    pub modifier: Vec<Motion>,
+    /// Per model object, for an AnimObject or AnimTeeter, about where the
+    /// animation poses it.
     pub objects: Vec<Motion>,
+    /// A MultiSplineModifier's copies k ≥ 1, for a hit naming one.
+    pub copies: Vec<CopyMotion>,
+}
+
+/// A MultiSplineModifier's copy as `+0x154` answers a hit naming it: the
+/// modifier's motion of that copy, and where the instance's model objects
+/// stand at rest under the copy's matrix, the places an AnimObject's
+/// motion turns about for a hit naming an instance other than its own
+/// (`anim_object_place`, `0x34E0C8`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CopyMotion {
+    pub modifier: Motion,
+    pub places: Vec<Vec3>,
 }
 
 impl ObjectMotion {
-    /// What `+0x154` adds to a hit at `point` naming model object `object`.
-    pub fn at(&self, object: i32, point: Vec3) -> Vec3 {
+    /// What `+0x154` adds to a hit at `point` naming model object `object`
+    /// of the instance (`copy` 0) or of its MultiSplineModifier's copy.
+    pub fn at(&self, object: i32, copy: usize, point: Vec3) -> Vec3 {
         let mut v = Vec3::ZERO;
-        if let Some(m) = &self.modifier {
-            v += m.at(point);
-        }
-        if let Some(m) = usize::try_from(object).ok().and_then(|k| self.objects.get(k)) {
-            v += m.at(point);
+        let place = match copy.checked_sub(1) {
+            None => {
+                for m in &self.modifier {
+                    v += m.at(point);
+                }
+                None
+            }
+            Some(c) => {
+                let Some(c) = self.copies.get(c) else { return v };
+                v += c.modifier.at(point);
+                Some(&c.places)
+            }
+        };
+        if let Ok(k) = usize::try_from(object)
+            && let Some(m) = self.objects.get(k)
+            && let Some(origin) = place.map_or(Some(m.origin), |p| p.get(k).copied())
+        {
+            v += Motion { origin, ..*m }.at(point);
         }
         v
     }
@@ -379,26 +415,46 @@ impl MultiSpline {
     /// each turned by `angle` about its Z, then facing the tangent (yaw
     /// −atan2(ty, tx), pitch atan2(tz, √(tx² + ty²))), at the point.
     pub fn matrices(&self, spline: &Spline) -> Vec<[[f32; 4]; 4]> {
-        let n = self.count.max(1);
+        (0..self.count.max(1)).filter_map(|k| self.copy_matrix(spline, k)).collect()
+    }
+
+    /// Copy k's distance along the spline.
+    fn copy_distance(&self, k: usize) -> f32 {
+        self.s + k as f32 * self.length / self.count.max(1) as f32
+    }
+
+    /// Copy k's matrix ([`MultiSpline::matrices`]).
+    fn copy_matrix(&self, spline: &Spline, k: usize) -> Option<[[f32; 4]; 4]> {
         let (sa, ca) = self.angle.sin_cos();
-        (0..n)
-            .filter_map(|k| {
-                let s = self.s + k as f32 * self.length / n as f32;
-                let (p, t) = spline.at_distance(s)?;
-                let yaw = if matches!(self.facing, 2 | 3) { -t[1].atan2(t[0]) } else { 0.0 };
-                let pitch = if matches!(self.facing, 1 | 3) { t[2].atan2((t[0] * t[0] + t[1] * t[1]).sqrt()) } else { 0.0 };
-                let (s1, c1) = pitch.sin_cos();
-                let (s2, c2) = yaw.sin_cos();
-                let m = [[c1 * c2, -c1 * s2, s1, 0.0], [s2, c2, 0.0, 0.0], [-s1 * c2, s1 * s2, c1, 0.0], [p[0], p[1], p[2], 1.0]];
-                if self.angle == 0.0 {
-                    return Some(m);
-                }
-                // R · M with R the turn about Z (rows (c, −s, 0), (s, c, 0), (0, 0, 1)).
-                let row = |i: usize| m[i];
-                let mix = |a: [f32; 4], b: [f32; 4], x: f32, y: f32| std::array::from_fn(|j| a[j] * x + b[j] * y);
-                Some([mix(row(0), row(1), ca, -sa), mix(row(0), row(1), sa, ca), m[2], m[3]])
-            })
-            .collect()
+        let (p, t) = spline.at_distance(self.copy_distance(k))?;
+        let yaw = if matches!(self.facing, 2 | 3) { -t[1].atan2(t[0]) } else { 0.0 };
+        let pitch = if matches!(self.facing, 1 | 3) { t[2].atan2((t[0] * t[0] + t[1] * t[1]).sqrt()) } else { 0.0 };
+        let (s1, c1) = pitch.sin_cos();
+        let (s2, c2) = yaw.sin_cos();
+        let m = [[c1 * c2, -c1 * s2, s1, 0.0], [s2, c2, 0.0, 0.0], [-s1 * c2, s1 * s2, c1, 0.0], [p[0], p[1], p[2], 1.0]];
+        if self.angle == 0.0 {
+            return Some(m);
+        }
+        // R · M with R the turn about Z (rows (c, −s, 0), (s, c, 0), (0, 0, 1)).
+        let row = |i: usize| m[i];
+        let mix = |a: [f32; 4], b: [f32; 4], x: f32, y: f32| std::array::from_fn(|j| a[j] * x + b[j] * y);
+        Some([mix(row(0), row(1), ca, -sa), mix(row(0), row(1), sa, ca), m[2], m[3]])
+    }
+
+    /// Copy k's motion as the modifier's `+0xB4` gives it a hit naming
+    /// that copy's instance (`0x35ACC8`; copy 0 is the instance itself,
+    /// the modifier's `+0x44` list; a hit naming none of them gets
+    /// nothing): the SplineModifier's sums ([`spline_motion`]) from the
+    /// copy's record (its point, P′ and P″·dt/ds, P′x² and P′y², as its
+    /// placement sampled them) and its instance's matrix (`+0x10`), at
+    /// the modifier's speed (`+0x14`). Unlike the SplineModifier's, asked
+    /// whether it moves or not.
+    pub fn motion(&self, spline: &Spline, k: usize) -> Option<Motion> {
+        if k >= self.count.max(1) {
+            return None;
+        }
+        let (p, t, c) = spline.motion_at_distance(self.copy_distance(k))?;
+        Some(spline_motion((p.into(), t.into(), c.into()), &self.copy_matrix(spline, k)?, self.speed))
     }
 
     /// A tick (`0x35A028`): the position moves and wraps.
@@ -927,21 +983,30 @@ impl SplineMover {
             return None;
         }
         let (p, t, c) = spline.motion_at_distance(self.s)?;
-        let (p, t, c) = (Vec3::from(p), Vec3::from(t), Vec3::from(c));
-        let (d0, d4) = (t.x * t.x, t.y * t.y);
-        let (mut yaw, mut pitch) = (0.0, 0.0);
-        if t.x.abs() > 0.00001 {
-            let h = d0 + d4;
-            let f7 = c.y / t.x - (t.y * c.x) / d0;
-            yaw = -d0 / h * f7;
-            pitch = 1.0 / h.sqrt() * (c.z - t.z * (c.x + c.y) / h);
-        }
-        let m = self.matrix(spline)?;
-        let row = |i: usize| Vec3::new(m[i][0], m[i][1], m[i][2]);
-        let linear = t * (1.0 / t.length_squared().sqrt()) * self.speed;
-        let angular = row(1) * (pitch * self.speed) + row(2) * (yaw * self.speed);
-        Some(Motion { linear, angular, origin: p })
+        Some(spline_motion((p.into(), t.into(), c.into()), &self.matrix(spline)?, self.speed))
     }
+}
+
+/// The spline modifiers' motion at a placement (`0x3597C0`, `0x35ACC8`):
+/// the point P, the tangent P′ and P″·dt/ds, the placed matrix M and the
+/// speed. The velocity is P′'s direction × the speed; the turn is M's
+/// second and third rows × the speed × (with h = P′x² + P′y²)
+/// (1/√h) (P″z − P′z (P″x + P″y) / h) and (−P′x² / h) (P″y / P′x − P′y P″x
+/// / P′x²), none when |P′x| ≤ 0.00001 (`gp−0x2A18`; a yaw and pitch rate of
+/// sorts, as the game writes them).
+fn spline_motion((p, t, c): (Vec3, Vec3, Vec3), m: &[[f32; 4]; 4], speed: f32) -> Motion {
+    let (d0, d4) = (t.x * t.x, t.y * t.y);
+    let (mut yaw, mut pitch) = (0.0, 0.0);
+    if t.x.abs() > 0.00001 {
+        let h = d0 + d4;
+        let f7 = c.y / t.x - (t.y * c.x) / d0;
+        yaw = -d0 / h * f7;
+        pitch = 1.0 / h.sqrt() * (c.z - t.z * (c.x + c.y) / h);
+    }
+    let row = |i: usize| Vec3::new(m[i][0], m[i][1], m[i][2]);
+    let linear = t * (1.0 / t.length_squared().sqrt()) * speed;
+    let angular = row(1) * (pitch * speed) + row(2) * (yaw * speed);
+    Motion { linear, angular, origin: p }
 }
 
 /// One location's scripts, running.
@@ -1430,8 +1495,20 @@ impl Runtime {
         if let Some(base) = self.follower_at(id, depth) {
             return Some(info.objects.iter().map(|o| base * *o).collect());
         }
+        let base = self.base(id)?;
+        let objects = match (self.anim_time(id), self.anim_models.get(&info.model)) {
+            (Some(t), Some(m)) => m.poses(t),
+            _ => info.objects.clone(),
+        };
+        Some(objects.iter().map(|o| base * *o).collect())
+    }
+
+    /// The matrix a moved instance's objects stand on (its scale in), as
+    /// [`Self::poses`] places them; a follower's aside.
+    fn base(&self, id: u32) -> Option<Mat4> {
+        let info = &self.instances[*self.index.get(&id)?];
         let scale = Mat4::from_scale(Vec3::splat(info.scale));
-        let base = if let Some(r) = self.rollers.get(&id) {
+        Some(if let Some(r) = self.rollers.get(&id) {
             r.matrix()
         } else if let Some(m) = self.slide_followers.get(&id) {
             *m
@@ -1447,12 +1524,57 @@ impl Runtime {
             Mat4::from_cols_array_2d(&info.matrix)
         } else {
             return None;
+        })
+    }
+
+    /// Whether the instance's object has a motion modifier (the
+    /// ModifierBlock's first slot: a Spline, MultiSpline, Position, Parent,
+    /// Roller, Magnet or slide-following modifier).
+    fn has_motion_modifier(&self, id: u32) -> bool {
+        self.spline_movers.contains_key(&id)
+            || self.splines_moving.contains_key(&id)
+            || self.magnets.contains_key(&id)
+            || self.rollers.contains_key(&id)
+            || self.followers.contains_key(&id)
+            || self.slide_followers.contains_key(&id)
+    }
+
+    /// The boxes a query must cross to meet a moved instance (flag 0x40,
+    /// [`Self::modified`]; `instance_list_query`, `0x333F20`): its object's
+    /// moving bounds (`+0x164`/`+0x16C`), its place now ± the half-size
+    /// its motion modifier was given as it was added (`0x356248` →
+    /// `0x350038`: the farthest corner of the instance's box `+0x60`–`+0x74`
+    /// from its place `+0x40`; a MagnetModifier keeps its reach, its
+    /// setter a stub), set each tick in group 1's second pass
+    /// (`wrapper_moving_bounds`, `0x356378`); then each of a
+    /// MultiSplineModifier's copies k ≥ 1, its own place ± the same
+    /// (`0x35A3E0`, the copy's box at `+0x60`, tested under its flag
+    /// 0x20). `None` for an instance not moved by a modifier; an empty list
+    /// for one whose object has no motion modifier (a UV scroll alone:
+    /// `+0x164` says none, `0x356498`), which no query meets.
+    pub fn moving_bounds(&self, id: u32) -> Option<Vec<(Vec3, Vec3)>> {
+        if !self.modified(id) {
+            return None;
+        }
+        if !self.has_motion_modifier(id) {
+            return Some(Vec::new());
+        }
+        let info = &self.instances[*self.index.get(&id)?];
+        let half = match self.magnets.get(&id) {
+            Some(m) => m.reach,
+            None => {
+                let place = Vec3::new(info.matrix[3][0], info.matrix[3][1], info.matrix[3][2]);
+                let (lo, hi) = info.bounds;
+                (0..8).map(|k| Vec3::new(if k & 1 == 0 { hi.x } else { lo.x }, if k & 2 == 0 { hi.y } else { lo.y }, if k & 4 == 0 { hi.z } else { lo.z }).distance_squared(place)).fold(0.0, f32::max).sqrt()
+            }
         };
-        let objects = match (self.anim_time(id), self.anim_models.get(&info.model)) {
-            (Some(t), Some(m)) => m.poses(t),
-            _ => info.objects.clone(),
-        };
-        Some(objects.iter().map(|o| base * *o).collect())
+        let place = self.follower_matrix(id).or_else(|| self.base(id))?.w_axis.truncate();
+        let mut boxes = vec![(place - Vec3::splat(half), place + Vec3::splat(half))];
+        for m in self.copies(id).into_iter().flatten().skip(1) {
+            let p = Vec3::new(m[3][0], m[3][1], m[3][2]);
+            boxes.push((p - Vec3::splat(half), p + Vec3::splat(half)));
+        }
+        Some(boxes)
     }
 
     /// The objects of an instance's copies k ≥ 1 on its
@@ -1657,27 +1779,83 @@ impl Runtime {
     }
 
     /// What the instance's object answers its `+0x154` with
-    /// ([`ObjectMotion`]): the wrappers their SplineModifier's motion (the
-    /// MultiSpline, Parent and other modifiers' `+0xB4` are not ported: no
-    /// RailModifier sits on an object holding one in the data), an
-    /// AnimObject or AnimTeeter that and its animation's motion; `None`
-    /// for the other classes (stubs) and instances without an object.
+    /// ([`ObjectMotion`]): a wrapper its motion modifier's (a
+    /// SplineModifier's, a MultiSplineModifier's by copy, a
+    /// ParentModifier's; the Position, Roller, Magnet and slide-follower
+    /// modifiers keep the base's stub, `0x3606A0`), an AnimObject or
+    /// AnimTeeter that and its animation's motion; `None` for the other
+    /// classes (stubs) and instances without an object.
     pub fn object_motion(&self, id: u32) -> Option<ObjectMotion> {
+        self.object_motion_at(id, FOLLOW_DEPTH)
+    }
+
+    fn object_motion_at(&self, id: u32, depth: usize) -> Option<ObjectMotion> {
         let kind = *self.objects.get(&id)?;
-        let modifier = self.spline_movers.get(&id).and_then(|m| m.motion(self.splines.get(&m.spline)?));
-        match kind {
-            ObjectKind::Object | ObjectKind::Particle => Some(ObjectMotion { modifier, objects: Vec::new() }),
-            ObjectKind::AnimObject | ObjectKind::AnimTeeter => {
-                let info = &self.instances[*self.index.get(&id)?];
-                let rate = self.anims.get(&id).map(AnimObject::rate_now).or_else(|| self.teeters.get(&id).map(Teeter::rate));
-                let objects = match (self.anim_time(id), rate, self.anim_models.get(&info.model), self.poses(id)) {
-                    (Some(time), Some(rate), Some(model), Some(posed)) => anim_motions(model, time, rate, &posed, info.scale),
-                    _ => Vec::new(),
-                };
-                Some(ObjectMotion { modifier, objects })
-            }
-            _ => None,
+        if !kind.takes_modifiers() {
+            return None;
         }
+        let mut motion = ObjectMotion { modifier: self.modifier_motion(id, id, depth), ..ObjectMotion::default() };
+        if let Some(m) = self.splines_moving.get(&id)
+            && let Some(spline) = self.splines.get(&m.spline)
+        {
+            let places = self.copy_poses(id).unwrap_or_default();
+            for k in 1..m.count {
+                let Some(modifier) = m.motion(spline, k) else { break };
+                let places = places.get(k - 1).map(|p| p.iter().map(|o| o.w_axis.truncate()).collect()).unwrap_or_default();
+                motion.copies.push(CopyMotion { modifier, places });
+            }
+        }
+        if matches!(kind, ObjectKind::AnimObject | ObjectKind::AnimTeeter) {
+            motion.objects = self.anim_motion(id).unwrap_or_default();
+        }
+        Some(motion)
+    }
+
+    /// An AnimObject's or AnimTeeter's model objects' motion from its
+    /// animation (`anim_motion_table`, `0x34E260`), about where it poses
+    /// them.
+    fn anim_motion(&self, id: u32) -> Option<Vec<Motion>> {
+        let info = &self.instances[*self.index.get(&id)?];
+        let rate = self.anims.get(&id).map(AnimObject::rate_now).or_else(|| self.teeters.get(&id).map(Teeter::rate))?;
+        Some(anim_motions(self.anim_models.get(&info.model)?, self.anim_time(id)?, rate, &self.poses(id)?, info.scale))
+    }
+
+    /// What instance `id`'s motion modifier's `+0xB4` adds to a hit naming
+    /// instance `hit` (the instance itself, or for a ParentModifier's
+    /// parent, the follower): a SplineModifier its motion while it moves;
+    /// a MultiSplineModifier copy 0's, when the hit names the
+    /// instance (its copies are asked by [`ObjectMotion::copies`]); a
+    /// ParentModifier its parent's object's `+0x154` with the hit naming
+    /// the parent's model object it follows (`parentmod_rail_motion`,
+    /// `0x356CD8`) but still the follower's instance, so a parent's
+    /// MultiSplineModifier finds no copy and a parent AnimObject's object
+    /// turns about where it stands at rest under the follower.
+    fn modifier_motion(&self, id: u32, hit: u32, depth: usize) -> Vec<Motion> {
+        if let Some(m) = self.spline_movers.get(&id) {
+            return self.splines.get(&m.spline).and_then(|s| m.motion(s)).into_iter().collect();
+        }
+        if let Some(m) = self.splines_moving.get(&id) {
+            return self.splines.get(&m.spline).filter(|_| hit == id).and_then(|s| m.motion(s, 0)).into_iter().collect();
+        }
+        let Some(&(parent, object, _)) = self.followers.get(&id) else { return Vec::new() };
+        let Some(depth) = depth.checked_sub(1) else { return Vec::new() };
+        if !self.objects.get(&parent).is_some_and(|k| k.takes_modifiers()) {
+            return Vec::new();
+        }
+        let mut out = self.modifier_motion(parent, hit, depth);
+        if self.anim_time(parent).is_some()
+            && let Some(m) = self.anim_motion(parent).and_then(|m| m.get(object).copied())
+        {
+            // The parent's object at rest under the follower's matrix.
+            let place = self.follower_at(hit, FOLLOW_DEPTH).and_then(|base| {
+                let info = &self.instances[*self.index.get(&parent)?];
+                Some((base * *info.objects.get(object)?).w_axis.truncate())
+            });
+            if let Some(origin) = place {
+                out.push(Motion { origin, ..m });
+            }
+        }
+        out
     }
 
     /// Whether a modifier that moves or scrolls it sits on the instance's
@@ -2822,9 +3000,32 @@ mod tests {
         assert_eq!((m[1].linear, m[1].angular), (Vec3::ZERO, Vec3::ZERO));
         // v + r × ω: (30, 0, 0) + (100, 0, 0) × (0, 0, w) = (30, −100 w, 0).
         assert!((m[2].linear - Vec3::new(30.0, -100.0 * w, 0.0)).length() < 1e-2, "{:?}", m[2]);
-        let motion = ObjectMotion { modifier: None, objects: m };
-        assert!((motion.at(0, Vec3::new(0.0, 50.0, 0.0)) - Vec3::new(30.0 + 50.0 * w, 0.0, 0.0)).length() < 1e-2);
-        assert_eq!(motion.at(-1, Vec3::new(0.0, 50.0, 0.0)), Vec3::ZERO);
+        let motion = ObjectMotion { objects: m, ..ObjectMotion::default() };
+        assert!((motion.at(0, 0, Vec3::new(0.0, 50.0, 0.0)) - Vec3::new(30.0 + 50.0 * w, 0.0, 0.0)).length() < 1e-2);
+        assert_eq!(motion.at(-1, 0, Vec3::new(0.0, 50.0, 0.0)), Vec3::ZERO);
+    }
+
+    /// `0x35ACC8`: each copy along a straight spline moves at the
+    /// modifier's speed about its own point; a hit on a copy takes that
+    /// copy's motion, and an AnimObject's object turns about where it
+    /// stands under the copy, not where the animation poses it.
+    #[test]
+    fn a_multispline_moves_each_copy() {
+        use ssx3_formats::world::spline::Segment;
+        let spline = Spline { bounds_min: [0.0; 3], bounds_max: [1000.0, 0.0, 0.0], segments: vec![Segment { coeffs: [[0.0; 3], [1000.0, 0.0, 0.0], [0.0; 3], [0.0; 3]], length: 1000.0, arc: [0.0, 0.0, 0.001, 0.0], start: 0.0 }], words: [0; 5] };
+        let m = MultiSpline { spline: 1, count: 3, facing: 3, angle: 0.0, speed: 500.0, s: 100.0, length: 900.0 };
+        let second = m.motion(&spline, 1).unwrap();
+        assert!((second.linear - Vec3::new(500.0, 0.0, 0.0)).length() < 1e-3, "{second:?}");
+        assert!((second.origin - Vec3::new(400.0, 0.0, 0.0)).length() < 1e-2, "{second:?}");
+        assert!(m.motion(&spline, 3).is_none());
+        let sway = Motion { linear: Vec3::ZERO, angular: Vec3::new(0.0, 0.0, 1.0), origin: Vec3::new(100.0, 0.0, 0.0) };
+        let motion = ObjectMotion { modifier: vec![m.motion(&spline, 0).unwrap()], objects: vec![sway], copies: vec![CopyMotion { modifier: second, places: vec![Vec3::new(400.0, 0.0, 0.0)] }] };
+        // On the instance: 500 along x, and the sway about (100, 0, 0).
+        let p = Vec3::new(100.0, 10.0, 0.0);
+        assert!((motion.at(0, 0, p) - Vec3::new(510.0, 0.0, 0.0)).length() < 1e-2);
+        // On copy 1, about its own place.
+        assert!((motion.at(0, 1, Vec3::new(400.0, 10.0, 0.0)) - Vec3::new(510.0, 0.0, 0.0)).length() < 1e-2);
+        assert_eq!(motion.at(0, 2, p), Vec3::ZERO);
     }
 
     /// The SplineModifier's motion on a straight spline: its speed along
