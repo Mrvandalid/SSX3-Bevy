@@ -1164,7 +1164,8 @@ impl Board {
             wall_count: 0.0,
             object_count: 0.0,
             ticks: 0,
-            left_ground: -1,
+            // `ground_new`: `+0x14` 0.
+            left_ground: 0,
             touched: 0,
             prev_normal: Vec3::Z,
             crash: None,
@@ -1588,15 +1589,29 @@ impl Board {
         }
     }
 
-    /// Coming on to the ground (physics mode 0, `ground_enter`, `0x13C7A8`):
-    /// the spring's lengths set to the surface's (× the model's scale), and
-    /// the speed lost by the steps since leaving it ([`Board::step`]).
-    fn ground_enter(&mut self) {
-        (self.touched, self.chatter) = (self.ticks, 0.0);
+    /// Coming on to the ground (physics mode 0, `ground_enter`, `0x13C7A8`)
+    /// on step `tick`: the spring's lengths set to the surface's (× the
+    /// model's scale), and the speed lost by the steps since leaving it
+    /// ([`Board::step_physics`]).
+    fn ground_enter(&mut self, tick: i32) {
+        (self.touched, self.chatter) = (tick, 0.0);
         let su = surface::surface(self.surface);
         let size = self.size();
         self.spring = [size * su.spring[0], size * su.spring[1]];
-        self.vel *= ground_return_factor(self.ticks - self.left_ground);
+        self.vel *= ground_return_factor(tick - self.left_ground);
+    }
+
+    /// A clean touchdown on the ground (`air_touchdown` setting physics
+    /// mode 0, after it has taken the speed into the ground): mode 0's
+    /// entry ([`Board::ground_enter`]) on the step just taken, in its
+    /// post-step (the step count has moved on). Called by whoever decides
+    /// the touchdown is no crash ([`crate::trick::Tricks`], `ride-sim`);
+    /// once a step.
+    pub fn touchdown_enter(&mut self) {
+        let tick = self.ticks - 1;
+        if self.grounded && self.rail.is_none() && self.crash.is_none() && self.touched != tick {
+            self.ground_enter(tick);
+        }
     }
 
     /// Waits at the start gate, rocking on the stick (forward positive).
@@ -1971,7 +1986,7 @@ impl Board {
         // the step's ground physics, and pays there.
         let pushed = before == crate::camera::Mode::Frozen && self.gate.is_some();
         if before != crate::camera::Mode::Ground && after == crate::camera::Mode::Ground && !pushed {
-            self.ground_enter();
+            self.ground_enter(self.ticks);
         }
         self.ticks += 1;
         self.boost_last = self.boost;
@@ -2067,7 +2082,7 @@ impl Board {
             g.respawn = Some(Some(t));
             if !g.out && t / RESPAWN_PUSH_TIME > 0.5 {
                 self.vel = self.heading * 555.555_54;
-                self.ground_enter();
+                self.ground_enter(self.ticks);
                 g.out = true;
             }
             self.gate = (t < RESPAWN_PUSH_TIME).then_some(g);
@@ -2081,7 +2096,7 @@ impl Board {
             g.rock = crate::lean::approach(g.rock, 1.0, 0.9 * dt);
             if !g.out && g.rock >= 0.62 {
                 self.vel = self.heading * g.push.unwrap_or(0.0);
-                self.ground_enter();
+                self.ground_enter(self.ticks);
                 g.out = true;
             }
             self.gate = (g.rock < 1.0).then_some(g);
@@ -4636,6 +4651,37 @@ mod tests {
         }
         let expected = cap + (t.speed_cap - cap) * 0.97f32.powi(30);
         assert!((b.speed() - expected).abs() < 15.0, "{} vs {expected}", b.speed());
+    }
+
+    #[test]
+    fn a_clean_touchdown_enters_the_ground_and_pays_for_the_time_away() {
+        let w = slope(0.0);
+        let t = Tuning::default();
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        b.vel = Vec3::X * 1000.0;
+        let (press, release) = (Input { jump: true, ..Input::default() }, Input::default());
+        for _ in 0..30 {
+            b.step(&press, &w, &t, DT);
+        }
+        // The first jump of the run pays too (`ground_new` leaves `+0x14` 0).
+        assert!(b.step(&release, &w, &t, DT).jumped);
+        let left = b.left_ground;
+        assert_eq!(left, b.ticks - 1);
+        let mut ev = Events::default();
+        while ev.landed.is_none() {
+            ev = b.step(&release, &w, &t, DT);
+            assert!(b.ticks - left < 120, "never landed");
+        }
+        // 55 steps away: 0.85 of it kept.
+        let (speed, away) = (b.speed(), b.ticks - 1 - left);
+        assert_eq!(away, 55);
+        b.touchdown_enter();
+        let kept = speed * ground_return_factor(away);
+        assert!((b.speed() - kept).abs() < 1e-3 && kept < speed * 0.86, "{} from {speed}", b.speed());
+        assert_eq!(b.touched, b.ticks - 1);
+        // Once a step.
+        b.touchdown_enter();
+        assert!((b.speed() - kept).abs() < 1e-3);
     }
 
     #[test]

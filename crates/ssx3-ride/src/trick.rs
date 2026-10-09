@@ -1525,6 +1525,9 @@ impl Tricks {
                 self.press = Some(Press::land(board, press));
             }
         }
+        // No crash: physics mode 0 (`ground_enter`), the speed lost by the
+        // time away from it.
+        board.touchdown_enter();
         landing
     }
 

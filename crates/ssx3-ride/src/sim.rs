@@ -241,6 +241,9 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
             board.start_crash(crate::crash::landing_anim(&axes, board.normal, board.speed(), &mut rand));
         } else if ev.landed.is_some() && board.rail.is_none() {
             board.flatten_heading();
+            // Down clean: physics mode 0's entry, the speed lost by the
+            // time away.
+            board.touchdown_enter();
         }
         if let Some(s) = scripts.as_deref_mut() {
             if let Some((src, c)) = touch {
