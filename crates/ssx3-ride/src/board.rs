@@ -3282,7 +3282,7 @@ impl Board {
     /// punch or block go (its hold stopped over 0.1 s, it at rate 1 again).
     pub fn leave_riding(&mut self, riding: bool) {
         if (self.riding_state || self.fall_state) && !riding && !self.falling
-            && let Some(f) = &mut self.fight
+            && let Some(f) = self.fight.as_mut().filter(|f| f.on_layer())
         {
             f.let_go();
         }

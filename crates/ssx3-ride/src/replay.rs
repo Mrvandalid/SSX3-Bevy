@@ -896,6 +896,9 @@ fn take_layer1(r: &mut crate::race::Racer, game: Option<Instance>) -> Option<(Op
     };
     let newest = game.map(|i| (i.clips[0].0 as usize, i.clips[0].1, i.rate, i.fade));
     let game = newest.filter(|g| mask(g.0).is_some());
+    // The trace holds no mirror flag or root transform: the controller's,
+    // as a reaction started now takes them.
+    let (mirror, root) = (r.anim.clips.mirror, r.anim.clips.root);
     let port = &mut r.anim.clips.reaction;
     let before = port.map(|p| p.clip);
     if game.map(|g| g.0) == before {
@@ -910,7 +913,7 @@ fn take_layer1(r: &mut crate::race::Racer, game: Option<Instance>) -> Option<(Op
         let rate = if rate > 0.0 { rate } else { 1.0 };
         // Fading out (its goal 0, time left), as a punch started over it has it.
         let out = (goal == 0.0 && left > 0.0).then_some((weight, left));
-        crate::anim::Reaction { clip, time, rate, age: time / rate, mask: mask(clip).unwrap_or(BoneMask::All), out }
+        crate::anim::Reaction { clip, time, rate, age: time / rate, mask: mask(clip).unwrap_or(BoneMask::All), out, mirror, root }
     });
     Some((game.map(|g| g.0), before))
 }

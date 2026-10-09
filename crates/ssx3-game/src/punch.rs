@@ -61,11 +61,14 @@ fn step(
         let Some((left, right)) = hands[k] else { continue };
         let b = &racer.board;
         let fight = b.fight;
+        // Layer 1's anim: a punch or block not fading out beneath what came
+        // after it (the layer's id).
+        let on_layer = fight.filter(|f| f.on_layer());
         let input = Input {
             power: fight.map_or(0.0, |f| f.power),
             layer0: fight.and_then(|f| f.hold).map(|h| h.anim),
-            layer1: fight.map(|f| f.anim),
-            landing: fight.is_some_and(|f| f.hitting()),
+            layer1: on_layer.map(|f| f.anim),
+            landing: on_layer.is_some_and(|f| f.hitting()),
             stance: b.stance(),
             left,
             right,

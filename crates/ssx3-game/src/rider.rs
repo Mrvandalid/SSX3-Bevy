@@ -857,9 +857,10 @@ pub fn animate(
             }
         }
         for r in clips.as_deref().into_iter().flat_map(|c| c.reaction.iter().chain(&c.reaction_faded)) {
-            if let Some(pose) = at(r.clip, r.time, false) {
+            // Its own mirror flag and root transform, as an overlay's.
+            if let Some(pose) = frame_at(&bank, r.clip, r.time, false).and_then(|f| clip_pose(&bank, rider, r.clip, f, r.mirror)) {
                 let mask = r.mask.index().map(|m| &rider.masks[m][..]);
-                xs.push(Instance { layer: 1, weight: r.weight(clip_length(&bank, r.clip)), pose, mask });
+                xs.push(Instance { layer: 1, weight: r.weight(clip_length(&bank, r.clip)), pose: rooted(pose, r.root), mask });
             }
         }
         // Layer 2: the motions, newest first (or the clip being browsed).
