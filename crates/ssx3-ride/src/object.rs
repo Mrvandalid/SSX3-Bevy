@@ -234,7 +234,9 @@ fn push(board: &mut Board, body: crate::collide::Body, moving: bool, c: &Contact
     let d = drawn_up.dot(n);
     // In mode 1 (the rail's post-step keeps mode 4 the tick it lets go).
     let airborne = board.post_mode() == crate::camera::Mode::Air;
-    let tumbling_in_air = board.crash.is_some_and(|k| k.phase == crate::crash::Phase::Air);
+    // The tumble's own in-air flag (the machine's `+0x30`), not the crash
+    // state's phase.
+    let tumbling_in_air = board.crash.is_some() && !board.grounded;
     if (airborne || tumbling_in_air) && board.speed() < 833.333_4 {
         board.object_count += (2.5 - d) * n.z.max(0.2);
     }
@@ -264,7 +266,9 @@ fn push(board: &mut Board, body: crate::collide::Body, moving: bool, c: &Contact
         ev.wall_height = board.hit_height(c.point, board.pos);
         ev.wall_landable = false;
     }
-    if airborne {
+    // In the air, and in the tumble's air (the machine's `+0x30`), the
+    // landing's search starts again.
+    if airborne || tumbling_in_air {
         board.predict();
     }
     Push::Pushed

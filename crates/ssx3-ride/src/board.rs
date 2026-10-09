@@ -1313,10 +1313,11 @@ impl Board {
         self.sync_prediction();
     }
 
-    /// As [`Board::predict`], then up to `searches` stretches searched at
-    /// once (`0x139548`, the drop from a stall spot: 8).
+    /// As [`Board::predict`] but from 5 cm above the root, then up to
+    /// `searches` stretches searched at once (`0x139548`, the drop from a
+    /// stall spot: 8).
     pub fn predict_ahead(&mut self, world: &CollisionWorld, t: &Tuning, searches: usize) {
-        self.predict();
+        self.predictor = Predictor::start(self.pos + Vec3::Z * 5.0, self.vel);
         for _ in 0..searches {
             if self.predictor.status != 0 {
                 break;
@@ -1938,7 +1939,9 @@ impl Board {
         self.last_wall *= 0.98;
         self.wall_count *= 0.956;
         self.object_count *= 0.978_333_35;
-        let airborne = self.physics_mode() == crate::camera::Mode::Air || self.crash.is_some_and(|c| c.phase == crate::crash::Phase::Air);
+        // In the air: physics mode 1, or tumbling in the air (the tumble's
+        // own flag, the machine's `+0x30`, whatever the crash state's phase).
+        let airborne = self.physics_mode() == crate::camera::Mode::Air || self.crash.is_some() && !self.grounded;
         let far = matches!(self.predictor.status, 1 | 3) && self.predictor.time_left() > 45.0;
         let stuck = (self.wall_count > 4.5 || (airborne && (self.object_count > 5.0 || far))) && self.reset.is_none();
         let before = self.physics_mode();
@@ -1960,7 +1963,10 @@ impl Board {
         if ev.launched && !ev.jumped {
             self.left_ground = -1;
         }
-        if before == crate::camera::Mode::Ground && !ev.jumped {
+        // The ground step ran to its end (step 12 ends it as the board
+        // leaves; the gate's push-off and a get-up enter mode 0 before
+        // their step's physics).
+        if after == crate::camera::Mode::Ground && !ev.jumped {
             // Ground steps 14 and 15: on powder (surfaces 2 and 3, not in a
             // press) the pitch aims at the powder curve by the speed in km/h
             // at 3 × the gap a second and the board isn't aligned; otherwise
@@ -3818,6 +3824,12 @@ impl Board {
             self.ground_spin = 0.0;
             self.reach.aim(0.0, 0.050_000_004);
         }
+        // The grind state's entry (`0x131D08`; a press caught on to the rail
+        // goes to the press state instead): the riding anim's lean aimed at
+        // 0 at 1/15 a tick (`+0x204`, `+0x200`).
+        if self.press == 0 && self.air_press == 0 {
+            (self.lean.anim_target, self.lean.anim_rate) = (0.0, 1.0 / 15.0);
+        }
         // Facing along the rail (`rail_face`): the stance flag set in 2,
         // cleared otherwise.
         if self.stance() != (stance == 2) {
@@ -3860,6 +3872,8 @@ impl Board {
     /// the air. Jump to crouch, let go to ollie off along the rider's up.
     fn grind(&mut self, mut g: Grind, input: &Input, world: &CollisionWorld, dt: f32) -> Events {
         let mut ev = Events::default();
+        // The riding anim's lean goes on toward its aim (`rider_smooth_values`).
+        self.lean.anim = crate::lean::approach(self.lean.anim, self.lean.anim_target, self.lean.anim_rate);
         let speed = self.vel.length();
         if speed > self.cap {
             self.vel *= self.cap / speed;
