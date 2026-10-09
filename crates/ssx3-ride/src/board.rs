@@ -1655,6 +1655,10 @@ impl Board {
         let speed = self.speed();
         let mut b = Board::placed(world, point, dir, 0.0);
         (b.goofy, b.character, b.time_scale, b.kick, b.launch, b.reset, b.human, b.tumble_air, b.index) = (self.goofy, self.character, self.time_scale, self.kick, self.launch, self.reset, self.human, self.tumble_air, self.index);
+        // The step count and the ground object's leave and touch ticks
+        // (`+0x14`, `+0x10`) go on: `rider_place` and the machine's reset
+        // (`0x111890`) leave them.
+        (b.ticks, b.left_ground, b.touched) = (self.ticks, self.left_ground, self.touched);
         b.vel = b.heading * speed;
         *self = b;
     }
@@ -1666,6 +1670,10 @@ impl Board {
     pub fn place_on_path(&mut self, world: &CollisionWorld, point: Vec3, dir: Vec3) {
         let mut b = Board::placed(world, point, dir, 200.0);
         (b.goofy, b.character, b.time_scale, b.kick, b.launch, b.reset, b.human, b.tumble_air, b.index) = (self.goofy, self.character, self.time_scale, self.kick, self.launch, self.reset, self.human, self.tumble_air, self.index);
+        // The step count and the ground object's leave and touch ticks
+        // (`+0x14`, `+0x10`) go on: `rider_place` and the machine's reset
+        // (`0x111890`) leave them.
+        (b.ticks, b.left_ground, b.touched) = (self.ticks, self.left_ground, self.touched);
         b.vel = Vec3::new(b.heading.x, b.heading.y, 0.0) * 833.3334;
         *self = b;
     }
@@ -2573,10 +2581,10 @@ impl Board {
                 } else {
                     crate::lean::AnimAim::Lean
                 };
-                self.lean.ride(steer, self.vel.length(), charging, anim);
+                self.lean.ride_aims(steer, self.vel.length(), charging, anim);
                 // While the turn round plays: riding, the anim lean and the
                 // brake aim at 0 at 1/30 a step (after the state's aims);
-                // crouching, the lean aims at 0.
+                // crouching, the lean aims at 0. Then the values move.
                 if self.turning.is_some() {
                     if charging {
                         self.lean.target = 0.0;
@@ -2584,6 +2592,7 @@ impl Board {
                         (self.lean.anim_target, self.lean.anim_rate) = (0.0, 1.0 / 30.0);
                     }
                 }
+                self.lean.coast();
             }
             if crouching || entered || up {
             } else if pressing || wobbling {

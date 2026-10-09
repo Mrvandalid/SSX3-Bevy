@@ -41,6 +41,13 @@ impl Lean {
     /// One 60 Hz step on the ground. `steer` is the stick, −1 to 1, and
     /// `speed` is in cm/s; the anim lean as `anim` says.
     pub fn ride(&mut self, steer: f32, speed: f32, charging: bool, anim: AnimAim) {
+        self.ride_aims(steer, speed, charging, anim);
+        self.coast();
+    }
+
+    /// [`Lean::ride`]'s aims alone, for a state that aims again after
+    /// them, before the values move (`rider_smooth_values`).
+    pub fn ride_aims(&mut self, steer: f32, speed: f32, charging: bool, anim: AnimAim) {
         let mut target = steer.clamp(-1.0, 1.0);
         if charging {
             target = target.clamp(-CHARGING_LEAN, CHARGING_LEAN);
@@ -51,7 +58,6 @@ impl Lean {
             AnimAim::Rest => (self.anim_target, self.anim_rate) = (0.0, ANIM_LEAN_STEP),
             AnimAim::Keep => {}
         }
-        self.coast();
     }
 
     /// One step with no new aim: on toward the last targets.

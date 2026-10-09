@@ -740,9 +740,13 @@ fn follow_up(id: u16) -> Option<u16> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AirPlay {
     pub id: u16,
-    /// Seconds to crossfade in: the record's default blend, or none when
-    /// it follows another straight on (`0x312840`).
+    /// Seconds to crossfade in: the record's default blend.
     pub fade: f32,
+    /// It follows another straight on (end behaviours 1–3, 7, 8:
+    /// `anim_swap`, `0x312840`): it takes the old one's place, its weight
+    /// and the rest of its fade, what else fades keeping the shorter of its
+    /// time left and the new one's blend ([`crate::anim::Clips::swap`]).
+    pub swapped: bool,
     /// Seconds into its clip (the idle's: into the clip it's on).
     pub time: f32,
     pub rate: f32,
@@ -757,7 +761,7 @@ pub struct AirPlay {
 
 impl AirPlay {
     pub fn new(id: u16, rate: f32) -> Self {
-        AirPlay { id, fade: air_clip(id).map_or(0.23, |c| c.blend), time: 0.0, rate, ended: false, second: 0.0, looping: false, fresh: true }
+        AirPlay { id, fade: air_clip(id).map_or(0.23, |c| c.blend), swapped: false, time: 0.0, rate, ended: false, second: 0.0, looping: false, fresh: true }
     }
 
     /// Started and not yet stepped: the anim update steps an anim on the
@@ -771,7 +775,7 @@ impl AirPlay {
         air_clip(self.id).map_or(0, |c| c.category)
     }
 
-    /// The anim record's default blend, or none for a follow-up (s).
+    /// The anim record's default blend (s).
     pub fn blend(&self) -> f32 {
         self.fade
     }
@@ -789,7 +793,7 @@ impl AirPlay {
         if self.ended && !was_ended
             && let Some(next) = follow_up(self.id)
         {
-            *self = AirPlay { fade: 0.0, fresh: false, ..AirPlay::new(next, controller) };
+            *self = AirPlay { swapped: true, fresh: false, ..AirPlay::new(next, controller) };
         }
     }
 
@@ -1127,7 +1131,7 @@ mod tests {
         for _ in 0..40 {
             takeoff.advance(DT, 1.0);
         }
-        assert_eq!((takeoff.id, takeoff.blend()), (anim::IDLE, 0.0));
+        assert!(takeoff.id == anim::IDLE && takeoff.swapped);
         let mut start = AirPlay::new(0x10D, 1.0);
         for _ in 0..50 {
             start.advance(DT, 1.0);

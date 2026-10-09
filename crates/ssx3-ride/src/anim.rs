@@ -904,6 +904,18 @@ impl Clips {
         }
     }
 
+    /// As [`Clips::drive`], but for an anim that follows the one playing
+    /// straight on (`anim_swap`): when `key` changes it takes the old one's
+    /// place ([`Clips::swap`] over its record's `blend`).
+    pub fn drive_swapped(&mut self, key: u32, clip: usize, time: f32, second: Option<(usize, f32, f32)>, blend: f32) {
+        let next = Playing { clip, time, looping: false, blend: None, driven: Some(key), second, mirror: self.current.mirror, root: self.current.root, rate: self.current.rate };
+        if self.current.driven != Some(key) {
+            self.swap(next, blend);
+        } else {
+            self.current = next;
+        }
+    }
+
     /// Plays `clip` at `time` seconds (with `second` blended under it), as
     /// something else keeps the time (a grab's or the air state's anim,
     /// `crate::trick`), crossfading over `fade_time` when `key` (the
@@ -1060,7 +1072,6 @@ impl Anim {
             a.lerp(b, w1 / (w0 + w1))
         };
         let c = &self.clips;
-        let at = |clip: usize, frame: f32| lib.board_at(&bank, clip, frame, self.inputs.mirror);
         // Layer 1's overlays and full-body reactions over layer 2's motions;
         // the masked ones (a punch's spine and arms) leave the board be.
         let mut xs = Vec::new();
@@ -1071,8 +1082,10 @@ impl Anim {
             }
         }
         for r in c.reaction.iter().chain(&c.reaction_faded).filter(|r| r.mask == crate::pose::BoneMask::All) {
+            // Its own mirror flag and root transform, as an overlay's.
             if let Some(f) = frame_at(&bank, r.clip, r.time, false) {
-                xs.push(Instance { layer: 1, weight: r.weight(clip_length(&bank, r.clip)), pose: at(r.clip, f), mask: None });
+                let pose = r.root.apply(lib.board_at(&bank, r.clip, f, r.mirror), Quat::IDENTITY).0;
+                xs.push(Instance { layer: 1, weight: r.weight(clip_length(&bank, r.clip)), pose, mask: None });
             }
         }
         xs.extend(c.layer().map(|(w, p)| Instance { layer: 2, weight: w, pose: playing(p), mask: None }));
@@ -1223,6 +1236,16 @@ pub fn react(anim: &mut Anim, b: &Board, tricks: &mut Tricks, rand: &mut crate::
     None
 }
 
+/// The rail catch's clip by the grind stance: anims 0x44 (stances 1, 2),
+/// 0x46 (3) and 0x45 (4), clips 157, 159 and 158.
+pub fn catch_clip(stance: u8) -> usize {
+    match stance {
+        3 => 159,
+        4 => 158,
+        _ => 157,
+    }
+}
+
 /// Picks a rider's motion from its board ([`pick_motion`] and the states
 /// that keep their own anims) and hands the blends the lean the race keeps
 /// (`crate::lean`). Once a step, after it; the body's bump absorption
@@ -1321,10 +1344,11 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
                     None => c.start(Motion::Clip { clip: crouch.0, looping: true }, 0.23),
                 },
                 (_, _, None, Some(g), None, None) => {
-                    let (catch, grind) = match g.stance {
-                        3 => (159, [215, 213, 214]),
-                        4 => (158, [218, 216, 217]),
-                        _ => (157, [212, 210, 211]),
+                    let catch = catch_clip(g.stance);
+                    let grind = match g.stance {
+                        3 => [215, 213, 214],
+                        4 => [218, 216, 217],
+                        _ => [212, 210, 211],
                     };
                     if let Some((anim, t)) = tricks.rail.and_then(|p| p.anim) {
                         // A rail spin's anim (0x31–0x36, played out).
@@ -1381,7 +1405,11 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
                 (Some(grab), _, _, _, _, _) if !b.grounded => c.drive(0x1_0000 | grab.clip.clip as u32, grab.clip.clip, grab.time, None, 0.23),
                 (None, Some(play), _, _, _, _) if state.air => {
                     let (clip, time, second) = play.clips(tricks.rotation.tilt());
-                    c.drive(u32::from(play.id), clip, time, second, play.blend());
+                    if play.swapped {
+                        c.drive_swapped(u32::from(play.id), clip, time, second, play.blend());
+                    } else {
+                        c.drive(u32::from(play.id), clip, time, second, play.blend());
+                    }
                 }
                 // Crouching with a prewind, its anim, unless a landing plays
                 // (`state_crouch_input` leaves a category-10 anim alone).
