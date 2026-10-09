@@ -2,9 +2,10 @@
 //! [`ssx3_fx::sparkle`]): each frame the near flagged patches' sparkles,
 //! drawn after the trails (the game's layer 4) the way `sparkles_draw_all`
 //! (`0x38D4B8`) sets the GS up: `gltr` sprites at most 3 pixels across a
-//! half, MODULATEd by the vertex alpha, alpha-tested GREATER 92, blended
-//! Cd × As + Cd (ALPHA_1 mode 21: the snow brightened under them), depth
-//! tested GEQUAL without writing it.
+//! half, MODULATEd by the vertex alpha, blended Cd × As + Cd (ALPHA_1 mode
+//! 21: the snow brightened under them), depth tested GEQUAL without writing
+//! it; their alpha test (GREATER 92, AFAIL FB_ONLY) drops only depth writes,
+//! so it changes nothing.
 
 use bevy::asset::{RenderAssetUsages, embedded_asset, load_embedded_asset};
 use bevy::camera::Projection;

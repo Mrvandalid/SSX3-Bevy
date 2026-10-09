@@ -1,7 +1,9 @@
 // The snow's sparkles (`sparkle.rs`; docs/code/render.md, "Sparkles"): the
 // kind-4 routine's sprites, half a sparkle 10 cm at its depth and at most
-// 3 pixels, gltr MODULATEd by the vertex alpha, tested GREATER 92 and
-// brightening the frame by As (ALPHA_1 mode 21, Cd * As + Cd).
+// 3 pixels, gltr MODULATEd by the vertex alpha, brightening the frame by As
+// (ALPHA_1 mode 21, Cd * As + Cd). Their test, GREATER 92, changes nothing:
+// a failing pixel is blended all the same (AFAIL FB_ONLY) and only its depth
+// write dropped, which Z writes off has none of.
 
 struct View {
     clip_from_world: mat4x4<f32>,
@@ -44,8 +46,5 @@ fn vertex(v: Vertex) -> Out {
 fn fragment(in: Out) -> @location(0) vec4<f32> {
     let t = round(textureSample(sparkle_texture, sparkle_sampler, in.uv) * 255.0);
     let a = min(floor(t.a * in.alpha / 128.0), 255.0);
-    if (a <= 92.0) {
-        discard;
-    }
     return vec4<f32>(vec3<f32>(a / 128.0), 0.0);
 }

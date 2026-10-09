@@ -552,7 +552,7 @@ impl Material for ModelMaterial {
 /// [`RiderMaterial::failing`] ([`fb_only_pipeline`]). With `model_draw`'s
 /// third or fourth argument set ([`RiderMaterial::set_additive`]) a part is
 /// drawn sorted with ALPHA_1 mode 7, Cs × As + Cd: added by the texture's
-/// alpha. No environment map: the state's second texture (the part's
+/// alpha, with no alpha test. No environment map: the state's second texture (the part's
 /// `envN` map) and ALPHA_2 mode 17 go unused, as nothing starts the kind-6
 /// program's second pass (pair 6 → 363) in this build
 /// (`docs/code/render.md`, *Characters*).
@@ -606,13 +606,15 @@ impl RiderMaterial {
 
     /// `model_draw`'s argument for the part (`0x310368`: the third for the
     /// board's flex, part id 2, the fourth for the others): set, the part is
-    /// added (mode 7); clear, its own blend. True when it changed.
+    /// added (mode 7) with no alpha test, so its second draw draws nothing;
+    /// clear, its own blend and test. True when it changed.
     pub fn set_additive(&mut self, on: bool) -> bool {
         if self.additive == on {
             return false;
         }
         self.additive = on;
         self.params.blend = if on { 2 } else { u32::from(self.blend) };
+        self.params.aref = if self.blend && !on { 92.0 } else { -1.0 };
         true
     }
 
@@ -806,7 +808,8 @@ mod tests {
         assert_eq!((board.params.blend, board.alpha_mode()), (0, AlphaMode::Opaque));
         let mut hair = RiderMaterial::new(None, "alph");
         hair.set_additive(true);
+        assert_eq!(hair.params.aref, -1.0);
         hair.set_additive(false);
-        assert_eq!(hair.params.blend, 1);
+        assert_eq!((hair.params.blend, hair.params.aref), (1, 92.0));
     }
 }
