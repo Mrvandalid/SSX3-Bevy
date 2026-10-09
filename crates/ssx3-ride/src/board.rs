@@ -294,6 +294,19 @@ pub struct Events {
     pub impact: Option<crate::object::Impact>,
 }
 
+impl Events {
+    /// Takes `hit`'s wall when it is as hard as the step's hardest so far
+    /// (what the sounds and the tools read; each hit's own crash rules
+    /// take its record).
+    pub fn keep_wall(&mut self, hit: &Events) {
+        if let Some(into) = hit.wall
+            && into >= self.wall.unwrap_or(0.0)
+        {
+            (self.wall, self.wall_normal, self.wall_point, self.wall_height, self.wall_landable) = (Some(into), hit.wall_normal, hit.wall_point, hit.wall_height, hit.wall_landable);
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Board {
     /// The point under the board's centre, on the ground while grounded.
@@ -654,6 +667,15 @@ pub struct Board {
     /// step's direction (`machine+0xB0`): the post-step's instance contact
     /// (`rail_post_step`, `0x13BFA8`) takes its hit's normal along it.
     pub rail_post: Option<Vec3>,
+    /// The ground normal on a rail (`Rider+0x370`): the rail's up
+    /// (`rail_up`, untilted) as the rail step last set it in reach, from
+    /// the board's [`Board::normal`] at the catch; the rail's body collision
+    /// takes its walls square to it ([`Board::rail_body_collide`]).
+    pub rail_normal: Vec3,
+    /// The rail step's root kept at its last body hit and the time it has
+    /// stuck there (the machine's `+0x30`, `+0x40`; `rail_mode_enter`
+    /// keeps the root and zeroes the time).
+    pub rail_stuck: (Vec3, f32),
     /// The tumble object's "in the air" (its `+0x00`), kept between
     /// crashes, which a board's launch reads before the next tumble's
     /// entry sets it.
@@ -1189,6 +1211,8 @@ impl Board {
             pushes: Vec::new(),
             anim_rate: 1.0,
             rail_post: None,
+            rail_normal: Vec3::Z,
+            rail_stuck: (Vec3::ZERO, 0.0),
             tumble_air: false,
             posed_at: Vec3::ZERO,
             board_rot: None,
@@ -1540,6 +1564,17 @@ impl Board {
     /// after the step and the contacts with objects and riders: the speed
     /// held to the cap again (the step's own hold comes before its forces).
     pub fn post_step(&mut self) {
+        if self.rail_post.is_some() {
+            // The rail's post-step ends (`0x13BFA8`): off the rail, and
+            // still in mode 4 (no crash in its contacts), mode 1, whose
+            // entry starts the landing's search (`air_enter`); then the
+            // speed held to the cap, on the rail or off it.
+            if self.rail.is_none() && self.crash.is_none() {
+                self.predict();
+            }
+            self.hold_to_cap();
+            return;
+        }
         let speed = self.vel.length();
         if self.ground_post && speed > self.cap {
             self.vel *= self.cap / speed;
@@ -1772,6 +1807,13 @@ impl Board {
         let mut ev = self.step_physics(input, world, t, dt);
         self.air_post_step(world, t, dt, &mut ev);
         self.ground_post_step(world, t, &mut ev);
+        // The rail's post-step's body and its end (no instances here).
+        if self.rail_post.is_some() {
+            if let Some(hit) = self.rail_body_collide(world) {
+                ev.keep_wall(&hit);
+            }
+            self.post_step();
+        }
         ev
     }
 
@@ -3693,7 +3735,13 @@ impl Board {
         // spin carried onto the ground zeroed, the reach aimed at 0. The
         // crouch, the brake and the riding anim's lean go on.
         if self.rail.is_none() {
+            // The ground normal (`+0x370`) stays the one before, which the
+            // fold leaves, until a rail step in reach sets the rail's.
+            self.rail_normal = self.normal;
             self.fold_lean();
+            // The root kept for the body's stuck timer, which starts at 0
+            // (the step's `+0x30`, `+0x40`).
+            self.rail_stuck = (self.pos, 0.0);
             (self.lean.value, self.lean.rate, self.lean.target) = (0.0, 0.0, 0.0);
             self.pitch = Smoothed::default();
             if let Some(s) = &mut self.stall {
@@ -3837,6 +3885,8 @@ impl Board {
                 g.tilt = crate::lean::approach(g.tilt, aim, 300.0 * dt);
                 let yaw = g.yaw.clamp(-yaw, yaw);
                 let rail = rail_up(d, up);
+                // The ground normal (`+0x370`) is the rail's up.
+                self.rail_normal = rail;
                 let e = rail.cross(d);
                 let tilted = rail * g.tilt.cos() + e * g.tilt.sin();
                 let aim = (e * yaw.cos() - d * yaw.sin()).cross(tilted).normalize_or(d);
@@ -3865,13 +3915,13 @@ impl Board {
         self.rail_post = Some(g.dir);
         if !on {
             // The post-step (`0x13BFA8`): the balance let go, `rider_ollie(−1)`
-            // (0.163 cm/s along the up), and into the air.
+            // (0.163 cm/s along the up), and into the air. Its contacts
+            // come first, in mode 4: mode 1's entry, which starts the
+            // landing's search (`air_enter`), and the cap come after them
+            // ([`Board::post_step`]).
             self.balance.aim(0.0, 1.0 / 30.0);
             self.rider_ollie(-1.0);
             self.leave_rail();
-            self.hold_to_cap();
-            // Mode 1's entry (`air_enter`) starts the landing's search.
-            self.predict();
             if input.jump {
                 // Crouching on it (state 2), the crouch goes on in the air.
                 self.crouch_air = true;
@@ -3906,10 +3956,10 @@ impl Board {
             // The game's ollie comes in the state step: the tick's physics
             // and post-step are the air's.
             self.rail_post = None;
+            self.hold_to_cap();
         }
-        // The post-step (`0x13BFA8`) holds the speed to the cap, after the
-        // step's pull and boost.
-        self.hold_to_cap();
+        // Otherwise the rail's post-step (`0x13BFA8`) holds the speed to
+        // the cap, after its contacts ([`Board::post_step`]).
         ev
     }
 
@@ -4054,6 +4104,86 @@ impl Board {
             }
         }
         target
+    }
+
+    /// `rider_move` (`0x106538`): the root moved by `d`, and with it the
+    /// sphere tree (the port's spheres are offsets from it) and the box the
+    /// near set is next gathered in (`+0x400`, `+0x410`, [`Board::bounds`]).
+    fn rider_move(&mut self, d: Vec3) {
+        self.pos += d;
+        self.bounds = (self.bounds.0 + d, self.bounds.1 + d);
+    }
+
+    /// The physics mode the post-step's contacts see: the rail's post-step
+    /// (`0x13BFA8`) keeps mode 4 until its end, the tick the rider leaves
+    /// the rail too, whose mode 1 (the port's [`Board::physics_mode`]
+    /// already) comes after them.
+    pub fn post_mode(&self) -> crate::camera::Mode {
+        use crate::camera::Mode;
+        match self.physics_mode() {
+            Mode::Air if self.rail_post.is_some() => Mode::Rail,
+            m => m,
+        }
+    }
+
+    /// The rail's body collision (`rail_body_collide`, `0x13C140`), in the
+    /// rail's post-step after the instance contact, on the rail or leaving
+    /// it, not resetting (state 9). The body's sphere tree with the mask 3
+    /// (the lower spine and the head) against the near set with the body's
+    /// cache (`ridertree_query_new` with the human flag, `world_segment_pick`:
+    /// the human player's deepest hit, an AI rider's shallowest), no floor
+    /// left out (the query's `+0x08` clear). A hit whose normal n meets the
+    /// ground normal g (the rail's up, [`Board::rail_normal`]) at −0.9999 or
+    /// more, taken square to g when it points into it (n · g < 0), pushes
+    /// the rider out by n × 1.1 × the depth (`rider_move`, then synced; no
+    /// object asked its motion). The stuck timer (the step's `+0x30`,
+    /// `+0x40`): moved more than 2 cm since the last hit's root, it
+    /// restarts, else it gains 1/60, and past 0.5 s the velocity becomes the
+    /// rider's forward (`+0x1B0`) at 1,111.1 cm/s, along the wall unless it
+    /// points into it (forward · n < −0.999); the root is kept. Then with
+    /// the speed into the wall v_in = −n · v at 0 or more, the velocity
+    /// gains n × (v_in + b), b = max(v_in / 2, 27.8), and the hit goes to
+    /// `rider_hit_wall` with b as its speed (the record's `+0x30`, which the
+    /// crash's rules read: returned as [`Events`]' wall), after the wall
+    /// count (`+0x3F0`, `+0x3E0`) it keeps here. Without a pose (the
+    /// tools), nothing: the port's one sphere would meet the snow under a
+    /// low rail, floors not being left out.
+    pub fn rail_body_collide(&mut self, world: &CollisionWorld) -> Option<Events> {
+        let body = self.body?;
+        if self.reset.is_some() {
+            return None;
+        }
+        let spheres: [(Vec3, f32); crate::pose::COLLIDING] = std::array::from_fn(|k| (self.pos + body[k], crate::pose::SPHERES[k].1));
+        let bound = (spheres[0].0, crate::pose::BOUND * self.size());
+        let c = world.near_body_contact(&self.near, &mut self.body_cache, &spheres, bound, Vec3::ZERO, self.human)?;
+        let g = self.rail_normal;
+        let along = g.dot(c.normal);
+        if along < -0.9999 {
+            return None;
+        }
+        let n = if along < 0.0 { (c.normal - g * along).normalize_or(c.normal) } else { c.normal };
+        self.rider_move(n * 1.1 * c.depth);
+        let (kept, time) = self.rail_stuck;
+        let time = if kept.distance(self.pos) > 2.0 { 0.0 } else { time + 0.016_666_668 };
+        self.rail_stuck = (self.pos, time);
+        if time > 0.5 {
+            // The frame's forward: on a rail, along it in every grind
+            // stance (`rail_face` turns the frame a quarter from a board
+            // across it).
+            let forward = self.heading;
+            let f = forward.dot(n);
+            let along_wall = if f < -0.999 { forward } else { (forward - n * f).normalize_or(forward) };
+            self.vel = along_wall * 1_111.111_1;
+        }
+        let into = -n.dot(self.vel);
+        if into < 0.0 {
+            return None;
+        }
+        let b = (into * 0.5).max(27.777_779);
+        self.vel += n * (into + b);
+        self.wall_count += 1.0 - n.dot(self.last_wall).max(0.0);
+        self.last_wall = n;
+        Some(Events { wall: Some(b), wall_normal: n, wall_point: c.point, wall_height: self.hit_height(c.point, self.pos), ..Events::default() })
     }
 }
 
@@ -4825,5 +4955,127 @@ mod tests {
         assert_eq!(board.pushes.len(), 1);
         assert!((board.pushes[0].force - Vec3::new(300.0, 0.0, -300.0)).length() < 0.1, "{:?}", board.pushes[0]);
         assert_eq!(board.lost_board.map(|l| l.vel), Some(Vec3::ZERO));
+    }
+
+    /// A wall at x = 20 facing −x, and a rider on a rail at the origin
+    /// whose lower spine (25 cm) sits 70 cm up at x = 0, 5 cm into it;
+    /// its head (20 cm) 110 cm up, 10 cm back; its left bicep (15 cm)
+    /// `bicep` from the root.
+    fn rail_wall(bicep: Vec3) -> (CollisionWorld, Board) {
+        let mut b = Builder::default();
+        b.add_mesh(&[Vec3::new(20.0, -500.0, -500.0), Vec3::new(20.0, 500.0, -500.0), Vec3::new(20.0, 0.0, 1000.0)], None, [[0, 2, 1]], 0, 0, 0);
+        let w = b.build(500.0);
+        let mut board = Board::fresh(Vec3::ZERO, Vec3::Y);
+        let mut body = [Vec3::new(-30.0, 0.0, 60.0); 10];
+        (body[0], body[1], body[2]) = (Vec3::new(0.0, 0.0, 70.0), Vec3::new(-10.0, 0.0, 110.0), bicep);
+        board.body = Some(body);
+        (board.human, board.rail_normal, board.rail_post) = (true, Vec3::Z, Some(Vec3::Y));
+        board.rail_stuck = (Vec3::new(0.0, 500.0, 0.0), 0.0);
+        (w, board)
+    }
+
+    /// `rail_body_collide` (`0x13C140`): the lower spine 5 cm into a wall
+    /// moves the rider out 5.5 cm; at 300 cm/s into it the velocity gains
+    /// −x × (300 + 150) and the hit's speed for the crash rules is the
+    /// bounce's 150; the wall counted. Leaving it, the push alone.
+    #[test]
+    fn the_rail_body_pushes_out_and_bounces_off_walls() {
+        let (w, mut board) = rail_wall(Vec3::new(-30.0, 0.0, 90.0));
+        board.vel = Vec3::new(300.0, 50.0, 0.0);
+        let hit = board.rail_body_collide(&w).expect("a hit");
+        assert!((board.pos - Vec3::new(-5.5, 0.0, 0.0)).length() < 1e-3, "{}", board.pos);
+        assert!((board.vel - Vec3::new(-150.0, 50.0, 0.0)).length() < 1e-2, "{}", board.vel);
+        assert!((hit.wall.unwrap() - 150.0).abs() < 1e-3 && hit.wall_normal == Vec3::NEG_X, "{hit:?}");
+        assert!((hit.wall_point.x - 20.0).abs() < 1e-3);
+        assert_eq!((board.wall_count, board.last_wall), (1.0, Vec3::NEG_X));
+        // The box the near set is gathered in moves with the root.
+        let (w, mut board) = rail_wall(Vec3::new(-30.0, 0.0, 90.0));
+        board.mark_bounds();
+        let lo = board.bounds.0;
+        board.vel = Vec3::new(-300.0, 0.0, 0.0);
+        assert!(board.rail_body_collide(&w).is_none());
+        assert!((board.pos.x + 5.5).abs() < 1e-3 && board.vel == Vec3::new(-300.0, 0.0, 0.0));
+        assert!((board.bounds.0 - (lo + Vec3::new(-5.5, 0.0, 0.0))).length() < 1e-3);
+        // Barely moving, the bounce's least, 27.8 cm/s.
+        let (w, mut board) = rail_wall(Vec3::new(-30.0, 0.0, 90.0));
+        board.vel = Vec3::new(10.0, 0.0, 0.0);
+        let hit = board.rail_body_collide(&w).unwrap();
+        assert!((hit.wall.unwrap() - 27.777_779).abs() < 1e-4 && (board.vel.x + 27.777_779).abs() < 1e-3, "{hit:?} {}", board.vel);
+    }
+
+    /// Only the lower spine and the head meet the world (mask 3): a bicep
+    /// in the wall with both clear is nothing; nor is a wall leaning right
+    /// over the ground's normal (a ceiling, · it < −0.9999), nor anything
+    /// in a reset, or without a pose. A wall leaning over is taken square
+    /// to the ground's normal.
+    #[test]
+    fn the_rail_body_meets_walls_with_its_spine_and_head() {
+        let (w, mut board) = rail_wall(Vec3::new(10.0, 0.0, 90.0));
+        board.body.as_mut().unwrap()[0].x = -10.0;
+        board.vel = Vec3::X * 300.0;
+        assert!(board.rail_body_collide(&w).is_none());
+        assert_eq!((board.pos, board.vel), (Vec3::ZERO, Vec3::X * 300.0));
+        let (w, mut board) = rail_wall(Vec3::ZERO);
+        board.rail_normal = Vec3::X;
+        assert!(board.rail_body_collide(&w).is_none());
+        assert_eq!(board.pos, Vec3::ZERO);
+        let (w, mut board) = rail_wall(Vec3::ZERO);
+        board.reset = Some(Reset { kind: 2, progress: 0.0 });
+        assert!(board.rail_body_collide(&w).is_none());
+        let (w, mut board) = rail_wall(Vec3::ZERO);
+        board.body = None;
+        assert!(board.rail_body_collide(&w).is_none());
+        // The ground's normal leaning toward +x: the wall's −x normal is
+        // flattened against it.
+        let (w, mut board) = rail_wall(Vec3::ZERO);
+        let g = Vec3::new(0.5, 0.0, 1.0).normalize();
+        board.rail_normal = g;
+        board.vel = Vec3::X * 300.0;
+        let hit = board.rail_body_collide(&w).unwrap();
+        let n = (Vec3::NEG_X - g * g.dot(Vec3::NEG_X)).normalize();
+        assert!((hit.wall_normal - n).length() < 1e-5 && hit.wall_normal.dot(g).abs() < 1e-5, "{hit:?}");
+        assert!((board.pos - n * 5.5).length() < 1e-3, "{}", board.pos);
+    }
+
+    /// Held within 2 cm of the last hit's root, the rail body's stuck time
+    /// grows by 1/60 a hit; past 0.5 s the velocity becomes the forward at
+    /// 1,111.1 cm/s, along the wall (and off it by the bounce's least), or
+    /// straight on when the forward points into the wall.
+    #[test]
+    fn a_rider_stuck_on_a_rail_wall_is_sent_along_it() {
+        let run = |heading: Vec3, hits: usize| {
+            let (w, mut board) = rail_wall(Vec3::ZERO);
+            board.heading = heading;
+            for _ in 0..hits {
+                (board.pos, board.vel) = (Vec3::ZERO, Vec3::new(30.0, 0.0, 0.0));
+                board.rail_body_collide(&w);
+            }
+            (board.vel, board.rail_stuck)
+        };
+        // The first hit, far from the kept root, starts the time at 0.
+        let (vel, stuck) = run(Vec3::Y, 1);
+        assert_eq!(stuck, (Vec3::new(-5.5, 0.0, 0.0), 0.0));
+        assert!((vel.x + 27.777_779).abs() < 1e-3, "{vel}");
+        let (vel, stuck) = run(Vec3::Y, 30);
+        assert!((stuck.1 - 29.0 / 60.0).abs() < 1e-5 && vel.y == 0.0, "{stuck:?} {vel}");
+        let (vel, stuck) = run(Vec3::new(1.0, 1.0, 0.0).normalize(), 32);
+        assert!(stuck.1 > 0.5);
+        assert!((vel - Vec3::new(-27.777_779, 1_111.111_1, 0.0)).length() < 1e-2, "{vel}");
+        // Facing into the wall: on into it, and thrown back by half again.
+        let (vel, _) = run(Vec3::new(1.0, 0.01, 0.0).normalize(), 32);
+        assert!((vel.x + 555.555_5).abs() < 1.0, "{vel}");
+    }
+
+    /// Leaving a rail, mode 1's entry comes at the post-step's end, after
+    /// its contacts and before the cap: the landing's search starts from
+    /// the speed the cap then takes away.
+    #[test]
+    fn leaving_a_rail_starts_the_search_before_the_cap() {
+        let mut board = Board::fresh(Vec3::ZERO, Vec3::X);
+        (board.rail_post, board.cap, board.vel) = (Some(Vec3::X), 1000.0, Vec3::new(1200.0, 0.0, 0.0));
+        board.post_step();
+        assert_eq!(board.predictor.vel, Vec3::new(1200.0, 0.0, 0.0));
+        assert_eq!(board.vel, Vec3::new(1000.0, 0.0, 0.0));
+        assert_eq!(board.post_mode(), crate::camera::Mode::Rail);
     }
 }

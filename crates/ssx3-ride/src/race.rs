@@ -795,6 +795,17 @@ impl Race {
                 r.tricks.object_wall(&mut r.board, &events, &mut self.rand);
             }
             note(&mut self.draws, tick, k, "object", before, self.rand);
+            // The rail's post-step: the body after the instances
+            // (`rail_body_collide`), its hit judged by `rider_hit_wall` on
+            // its own, before the riders' contact.
+            if r.board.rail_post.is_some() {
+                let before = self.rand;
+                if let Some(hit) = r.board.rail_body_collide(world) {
+                    r.tricks.object_wall(&mut r.board, &hit, &mut self.rand);
+                    events.keep_wall(&hit);
+                }
+                note(&mut self.draws, tick, k, "rail body", before, self.rand);
+            }
             if let crate::object::Push::Landed(speed) = push {
                 events.object_landed = Some(speed);
             }

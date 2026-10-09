@@ -232,7 +232,8 @@ fn push(board: &mut Board, body: crate::collide::Body, moving: bool, c: &Contact
         closing + (e * closing).clamp(55.555_557, 1_388.888_9)
     };
     let d = drawn_up.dot(n);
-    let airborne = board.physics_mode() == crate::camera::Mode::Air;
+    // In mode 1 (the rail's post-step keeps mode 4 the tick it lets go).
+    let airborne = board.post_mode() == crate::camera::Mode::Air;
     let tumbling_in_air = board.crash.is_some_and(|k| k.phase == crate::crash::Phase::Air);
     if (airborne || tumbling_in_air) && board.speed() < 833.333_4 {
         board.object_count += (2.5 - d) * n.z.max(0.2);

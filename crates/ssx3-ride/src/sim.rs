@@ -224,6 +224,12 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
         // anim is a plain one and the drawn up the board's.
         let drawn_up = if board.grounded { board.normal } else { board.up };
         let (touch, _) = crate::object::contact(&mut board, world, tuning, drawn_up, 9, crate::object::rail_contact_mask(None), &mut ev, &mut rand);
+        // The rail's body after the instances (no crash rules here).
+        if board.rail_post.is_some()
+            && let Some(hit) = board.rail_body_collide(world)
+        {
+            ev.keep_wall(&hit);
+        }
         board.post_step();
         board.follow_pose();
         // Touching down upside down crashes, as the race's touchdown does

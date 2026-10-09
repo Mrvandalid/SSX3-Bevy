@@ -1449,8 +1449,9 @@ impl Tricks {
 
     /// A solid object's push met as a wall (`rider_instance_push` calls
     /// `rider_hit_wall`, in `rider_instance_contact` after the body's
-    /// collision): its crash or bump, unless the rider has landed or
-    /// crashed already this post-step.
+    /// collision), or the rail's body hit after it (`rail_body_collide`,
+    /// [`Board::rail_body_collide`]): its crash or bump, unless the rider
+    /// has landed or crashed already this post-step.
     pub fn object_wall(&mut self, board: &mut Board, events: &Events, rand: &mut crate::rand::Rand) {
         if self.touched_down.is_none() && board.crash.is_none() {
             let surface = Events { surface_crash: false, ..*events };
@@ -2249,8 +2250,9 @@ impl Tricks {
         };
         let hit = crash::Hit { normal: events.wall_normal, into, height: events.wall_height };
         // The air's rules in physics mode 1 only (a rail's hits take the
-        // ground's); the ground's factor from the frame's up (`+0x1C8`).
-        let airborne = board.physics_mode() == crate::camera::Mode::Air;
+        // ground's, the tick it lets go too: [`Board::post_mode`]); the
+        // ground's factor from the frame's up (`+0x1C8`).
+        let airborne = board.post_mode() == crate::camera::Mode::Air;
         crash::wall_anim(&axes, board.up.z, &hit, board.speed(), airborne, grabbing, rand)
     }
 
