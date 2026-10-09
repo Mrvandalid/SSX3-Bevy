@@ -681,6 +681,9 @@ impl Replay {
                 brain.take_recorded(&g);
             }
         }
+        // A new career's rivalries as the set-up's leave decays them, on the
+        // riders as the trace has them.
+        race.decay_rivalries();
         // Sizes the trace doesn't hold (a rider in an outfit).
         for &(k, v) in &opts.sizes {
             if let Some(r) = race.racers.get_mut(k) {
