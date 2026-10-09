@@ -65,9 +65,9 @@ pub struct RibbonPass;
 /// Each racer's posed bones as last drawn and its effects (the boost and
 /// air ribbons with what their draws read of the tick).
 #[derive(Resource, Default)]
-struct Ribbons {
+pub(crate) struct Ribbons {
     bones: Vec<Option<Bones>>,
-    wakes: Vec<Wake>,
+    pub(crate) wakes: Vec<Wake>,
     boosts: Vec<(BoostRibbons, boost::Input)>,
     airs: Vec<(AirRibbon, air_ribbon::Input)>,
     /// The trick boost's board ghosts (`+0x9C0`).
@@ -163,7 +163,7 @@ fn placed(offsets: Bones, at: Vec3) -> Bones {
 /// The riders' tick phase 11: each racer's wake (`fx_wake_step`), after
 /// its ground colour (phase 9, `crate::trail`), its air ribbon
 /// (`fx_air_streamer_step`) and its boost ribbons (`fx_boost_streamer_step`).
-fn step_ribbons(ride: Option<Res<crate::ride::Ride>>, trails: Option<Res<crate::trail::Trails>>, mut ribbons: ResMut<Ribbons>) {
+pub(crate) fn step_ribbons(ride: Option<Res<crate::ride::Ride>>, trails: Option<Res<crate::trail::Trails>>, mut ribbons: ResMut<Ribbons>) {
     use ssx3_ride::camera::Mode;
     let Some(ride) = ride else { return };
     let racers = &ride.race.racers;

@@ -216,17 +216,25 @@ pub struct Input {
     pub temperature: f32,
     /// The rider's level of detail (`C+0x898`, `rider_lod`).
     pub lod: u8,
+    /// The rider's wake (`ssx3_fx::wake`, stepped earlier in the tick): its
+    /// newest segment's outer line's fan, while a segment lives
+    /// ([`crate::wake::Wake::newest_outer_fan`]).
+    pub wake: Option<Vec3>,
+    /// An outfit's emitter rides the board (the attached emitters' flag,
+    /// `Rider+0x88C`'s `+0xA0`, as their last step left it:
+    /// [`crate::attached::Emitters::on_board`]).
+    pub board_emitter: bool,
 }
 
 /// A puff asked for (`fx_spray_request_puff` `0x2E2108`): its strength
-/// (`+0xE0`), place (`+0xF0`), normal (`+0x100`), surface (`+0x110`) and
-/// whether the step's own landing test asked (`+0x114`).
+/// (`+0xE0`), place (`+0xF0`), normal (`+0x100`) and whether the step's own
+/// landing test asked (`+0x114`). (The surface its callers pass is kept at
+/// `+0x110` and read by nothing.)
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Puff {
     pub strength: f32,
     pub place: Vec3,
     pub normal: Vec3,
-    pub surface: u16,
     pub landing: bool,
 }
 
@@ -353,15 +361,18 @@ impl Spray {
     /// A puff asked for at `place` (`fx_spray_request_puff`): taken when
     /// stronger than the one pending and 180 cm (a player's rider 100) or
     /// more from the last one's place; one the landing test didn't ask for
-    /// counts double.
-    pub fn request_puff(&mut self, strength: f32, place: Vec3, normal: Vec3, surface: u16, landing: bool) {
+    /// counts double. (Nearer, an interface-driven rider's is taken too
+    /// under three flags of its interface, `C+0xAD0`, `+0xAFC`, `+0xB00`;
+    /// racers have no interface.) The rider's code asks through `0x111AA0`
+    /// (`ssx3_ride::board::PuffAsk`), never as a landing.
+    pub fn request_puff(&mut self, strength: f32, place: Vec3, normal: Vec3, landing: bool) {
         let strength = strength.abs();
         let reach = if self.player { 100.0 } else { 180.0 };
         if self.puff.strength < strength {
             if (self.puff.place - place).length() <= reach {
                 return;
             }
-            self.puff = Puff { strength: if landing { strength } else { strength + strength }, place, normal, surface, landing };
+            self.puff = Puff { strength: if landing { strength } else { strength + strength }, place, normal, landing };
         }
     }
 
@@ -390,7 +401,7 @@ impl Spray {
         // worth of this step, above that speed; half the fall asks a puff.
         let fall = (self.last_speed - speed) * 59.999996 * 0.5;
         if down && (self.last_speed - speed) * 59.999996 > 555.55554 && speed > 555.55554 && !i.resetting {
-            self.request_puff(fall, at + i.normal * 10.0, i.normal, i.surface, true);
+            self.request_puff(fall, at + i.normal * 10.0, i.normal, true);
         }
         self.last_speed = speed;
         if self.lod != Some(i.lod) {
@@ -490,10 +501,13 @@ impl Spray {
             let place = Self::jitter(i, m.press, i.board[3], rand);
             let emit = r(rand) < k * rec.carve[n];
             let v = if carving {
-                // On a surface whose spray follows the wake, while the wake
-                // runs, the game takes its newest segment's outer line; the
-                // wake isn't ported, so the records' factors stand in.
-                self.factor_velocity(emitter, i, m.speed, side * m.e.abs())
+                match i.wake.filter(|_| rec.follow_wake) {
+                    // On a surface whose spray follows the wake (word 30),
+                    // while the wake has a segment, the spray is thrown
+                    // along its newest one's outer line.
+                    Some(w) => Self::follow_wake(i, w, side, rec, rand),
+                    None => self.factor_velocity(emitter, i, m.speed, side * m.e.abs()),
+                }
             } else {
                 let f = (m.speed / 1250.0).min(1.0);
                 let x = r(rand) * 400.0 + -200.0;
@@ -503,6 +517,22 @@ impl Spray {
             };
             self.emitters[emitter].tick(place, Some(v), Some(m.colour), emit);
         }
+    }
+
+    /// The carve's velocity along the wake (`fx_spray_carve`, `0x2E0620`–
+    /// `0x2E0810`): with w the wake's fan and three draws, a factor f
+    /// between words 31 and 32, the fan × f, thrown out along the carve's
+    /// side `side` by |w| × f × (0.8 r − 0.3), along the board by |w| ×
+    /// (0.05 − 0.1 r) and up the normal by 0.84 |w|. The game's sums and
+    /// products in its own grouping.
+    fn follow_wake(i: &Input, w: Vec3, side: Vec3, rec: &SurfaceSpray, rand: &mut FxRand) -> Vec3 {
+        let [lo, hi] = rec.wake_factor;
+        let f = lo + (hi - lo) * r(rand);
+        let out = r(rand) * 0.8 + -0.3;
+        let len = w.length();
+        let along = w * f + side * len * f * out;
+        let back = (r(rand) * -0.1 + 0.05) * len;
+        along + (i.board[0] * back + i.normal * (len * 0.84))
     }
 
     /// `fx_spray_dust` (emitter 3): grey dust off the board, by the carve
@@ -523,10 +553,10 @@ impl Spray {
     }
 
     /// `fx_spray_powder_plume` (emitter 0): every step on the ground above
-    /// 222.2 cm/s on a surface with word 22. (An outfit's board emitter
-    /// would stop it, `Rider+0x88C`'s `+0xA0`; none is ported.)
+    /// 222.2 cm/s on a surface with word 22, unless an outfit's emitter
+    /// rides the board (`Rider+0x88C`'s `+0xA0`).
     fn plume(&mut self, i: &Input, m: &Measures, rec: &SurfaceSpray, rand: &mut FxRand) {
-        if !m.down || m.speed <= 222.22223 || !rec.plume {
+        if !m.down || m.speed <= 222.22223 || !rec.plume || i.board_emitter {
             self.emitters[0].tick(i.board[3], None, None, false);
             return;
         }
@@ -749,6 +779,8 @@ mod tests {
             getting_up: false,
             temperature: 10.0,
             lod: 0,
+            wake: None,
+            board_emitter: false,
         }
     }
 
@@ -777,6 +809,14 @@ mod tests {
         let carved = seeded(&s, 2);
         assert!(carved > 20, "{carved}");
         assert_eq!(seeded(&s, 0), 36, "the plume emits every step");
+        // An outfit's emitter on the board stops it.
+        let mut flamed = Spray::new(true, 7);
+        let mut fire = rider(2000.0);
+        fire.board_emitter = true;
+        for _ in 0..10 {
+            flamed.step(&fire, &mut rand);
+        }
+        assert_eq!(seeded(&flamed, 0), 0);
         i.mode = Mode::Air;
         for _ in 0..60 {
             s.step(&i, &mut rand);
@@ -808,14 +848,62 @@ mod tests {
         let mut s = Spray::new(true, 5);
         let mut rand = FxRand::default();
         let i = rider(1500.0);
-        s.request_puff(1500.0, Vec3::new(500.0, 0.0, 0.0), Vec3::Z, 0, false);
+        s.request_puff(1500.0, Vec3::new(500.0, 0.0, 0.0), Vec3::Z, false);
         assert_eq!(s.puff.strength, 3000.0);
         s.step(&i, &mut rand);
         assert_eq!((seeded(&s, 1), seeded(&s, 2)), (1, 1));
         // Too near the last puff, a stronger request is refused.
         s.puff.strength = 10.0;
-        s.request_puff(5000.0, Vec3::new(550.0, 0.0, 0.0), Vec3::Z, 0, false);
+        s.request_puff(5000.0, Vec3::new(550.0, 0.0, 0.0), Vec3::Z, false);
         assert_eq!(s.puff.strength, 10.0);
+    }
+
+    /// Draws the step takes from `rand`'s state: steps a copy until it meets
+    /// the state the step left.
+    fn draws(from: FxRand, to: FxRand) -> usize {
+        let mut copy = from;
+        (0..1000).find(|_| {
+            let met = copy == to;
+            copy.0 = FxRand::step(copy.0);
+            met
+        }).expect("within 1000 draws")
+    }
+
+    #[test]
+    fn the_carve_follows_the_wake_with_three_draws_more() {
+        let w = Vec3::new(-100.0, 300.0, 50.0);
+        let mut i = rider(2000.0);
+        i.lean = 1.0;
+        let (start, mut plain, mut follow) = (FxRand::default(), FxRand::default(), FxRand::default());
+        Spray::new(true, 4).step(&i, &mut plain);
+        i.wake = Some(w);
+        Spray::new(true, 4).step(&i, &mut follow);
+        // On snow: the carve's two emitters (two for the place, one for the
+        // gate, three for the wake each), the dust's chance, the plume's
+        // place, the curtain's chance.
+        assert_eq!((draws(start, plain), draws(start, follow)), (10, 16));
+        // Ice (surface 4) doesn't follow the wake.
+        i.surface = 4;
+        let mut ice = FxRand::default();
+        Spray::new(true, 4).step(&i, &mut ice);
+        assert_eq!(draws(start, ice), 8);
+    }
+
+    #[test]
+    fn the_wakes_velocity() {
+        let i = rider(2000.0);
+        let w = Vec3::new(-100.0, 300.0, 50.0);
+        let side = Vec3::Y;
+        let mut rand = FxRand::default();
+        let v = Spray::follow_wake(&i, w, side, surface(0), &mut rand);
+        let mut copy = FxRand::default();
+        let (a, b, c) = (r(&mut copy), r(&mut copy), r(&mut copy));
+        assert_eq!(copy, rand);
+        let len = w.length();
+        // A factor between words 31 and 32 (1.8–2.4 on snow).
+        let f = 1.8 + 0.6 * a;
+        let expect = w * f + side * len * f * (b * 0.8 - 0.3) + Vec3::X * ((c * -0.1 + 0.05) * len) + Vec3::Z * (len * 0.84);
+        assert!((v - expect).length() < 0.01, "{v} {expect}");
     }
 
     #[test]

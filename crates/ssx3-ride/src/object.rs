@@ -195,6 +195,10 @@ fn push(board: &mut Board, body: crate::collide::Body, moving: bool, c: &Contact
         let len = w.length();
         board.vel = w * ((len + 555.555_54) * 0.5 / len.max(27.777_779)) + n * (dv - closing).max(277.777_77);
         board.predict();
+        // The landing's tricks ask a puff of that speed at the hit
+        // (`rider_land_tricks(len, …, hit)`; `crate::trick` decides whether
+        // they run).
+        ev.object_puff = Some(crate::board::PuffAsk { strength: len, place: c.point, normal: n });
         return Push::Landed(len);
     }
     board.vel += n * dv;
@@ -208,6 +212,7 @@ fn push(board: &mut Board, body: crate::collide::Body, moving: bool, c: &Contact
     } else if closing >= ev.wall.unwrap_or(0.0) {
         ev.wall = Some(closing);
         ev.wall_normal = n;
+        ev.wall_point = c.point;
         ev.wall_height = board.hit_height(c.point, board.pos);
         ev.wall_landable = false;
     }

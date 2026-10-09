@@ -321,8 +321,10 @@ impl Race {
         // The HUD's messages are the last step's, drained after it (only
         // the human player's trick object has the slots: `trick_message`
         // drops the others').
+        // The snow puffs asked are this step's (`Board::puffs`).
         for r in &mut self.racers {
             r.tricks.posts.clear();
+            r.board.puffs.clear();
         }
         // The ticks to the start as the game counts them (180 − `game_tick`
         // in a step of the countdown: 180 the first, 0 the step the race
@@ -651,7 +653,7 @@ impl Race {
             for j in k + 1..n {
                 let pair = k * n - k * (k + 1) / 2 + (j - k - 1);
                 let (lo, hi) = self.racers.split_at_mut(j);
-                let p = crate::rivals::Pair { a: &mut lo[k].board, b: &mut hi[0].board, ia: k, ib: j, cool: &mut self.cool[pair] };
+                let p = crate::rivals::Pair { a: &mut lo[k].board, b: &mut hi[0].board, ia: k, ib: j, cool: &mut self.cool[pair], distance: self.rows[k][j].distance };
                 let before = self.rand;
                 let from = ev.knocks.len();
                 let knocks = crate::rivals::contact(p, &mut self.rand);

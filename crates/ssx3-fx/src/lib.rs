@@ -8,6 +8,7 @@
 
 pub mod air_ribbon;
 pub mod anger;
+pub mod attached;
 pub mod boost;
 pub mod fog;
 pub mod ghost;

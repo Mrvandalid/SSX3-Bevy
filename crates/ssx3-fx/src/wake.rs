@@ -150,6 +150,15 @@ impl Wake {
         self.count
     }
 
+    /// The newest segment's outer line's fan vector (cm/s), while any
+    /// segment lives (`+0x04` ≥ 1): what the snow spray's carve follows on
+    /// the surfaces with word 30 (`fx_spray_carve` reads the segment at the
+    /// head `+0x08` of the ring `+0x0C`, its line `+0xB4` − 1). Its w, 0 in
+    /// the game's memory, is left out.
+    pub fn newest_outer_fan(&self) -> Option<Vec3> {
+        (self.count >= 1).then(|| self.segments[self.head].fans[self.lines - 1])
+    }
+
     /// `fx_wake_step` (`0x2DCDE0`, riders' tick phase 11).
     pub fn step(&mut self, input: &Input) {
         self.age();
@@ -433,6 +442,31 @@ mod tests {
         }
         assert_eq!(w.count, 0);
         assert!(w.draw().is_none());
+    }
+
+    #[test]
+    fn the_spray_reads_the_newest_outer_fan_while_a_segment_lives() {
+        let mut w = Wake::new(false);
+        assert_eq!(w.newest_outer_fan(), None);
+        let mut input = carving();
+        for _ in 0..10 {
+            input.bones.board += input.velocity / 60.0;
+            w.step(&input);
+        }
+        let fan = w.newest_outer_fan().expect("a wake");
+        assert_eq!(fan, w.segments[w.head].fans[3]);
+        // Out to the carve's side and up the normal.
+        assert!(fan.z > 0.0 && fan.y.abs() > 0.0, "{fan}");
+        // Stopped, the head's fan falls with its age until it drops off.
+        input.ground = false;
+        w.step(&input);
+        let stopped = w.newest_outer_fan().expect("still live");
+        w.step(&input);
+        assert!(w.newest_outer_fan().expect("still live").z < stopped.z);
+        for _ in 0..60 {
+            w.step(&input);
+        }
+        assert_eq!(w.newest_outer_fan(), None);
     }
 
     #[test]

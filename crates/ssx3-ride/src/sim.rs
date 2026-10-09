@@ -202,6 +202,7 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
             input.steer = board.ai_balance();
         }
         board.line_dir = Some(pilot.line.direction(pilot.s));
+        board.puffs.clear();
         let mut ev = board.step_physics(&input, world, tuning, DT);
         // The pose (the anim chosen at the last step's end), then the air's
         // post-step, as the race orders them.

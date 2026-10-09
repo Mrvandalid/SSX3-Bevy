@@ -206,6 +206,24 @@ impl LostBoard {
     }
 }
 
+/// A snow puff the rider's code asks of its spray (`0x111AA0`, which hands
+/// it to `fx_spray_request_puff` as not the spray's own landing test; the
+/// effects' `ssx3_fx::spray::Spray::request_puff` takes it or not): its
+/// strength (cm/s), place and normal (cm, game axes). The surface the game
+/// passes too is kept by the spray (`+0x110`) and read by nothing.
+///
+/// Asked by `rider_crash` (`0x10EB30`, every crash, from its caller's
+/// record: `+0x00` the place, `+0x20` the normal, `+0x30` the strength), by
+/// `rider_land_tricks` (`0x10E910`: a clean touchdown, a landing on an
+/// object, a rail caught from the air) and by the tumble's touchdowns
+/// (`tumble_air_post` `0x1379D4`, `phys_tumble_ground` `0x138454`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PuffAsk {
+    pub strength: f32,
+    pub place: Vec3,
+    pub normal: Vec3,
+}
+
 /// What happened during a step.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Events {
@@ -214,10 +232,19 @@ pub struct Events {
     pub launched: bool,
     /// Touched down, with the speed into the ground (cm/s).
     pub landed: Option<f32>,
+    /// The landing's puff, should it land clean (`rider_land_tricks`): at
+    /// a touchdown the speed at it (`air_touchdown` `0x139D54`, before the
+    /// surface takes its share) at the contact's point and normal; at a
+    /// rail caught from the air the speed kept along the rail at the rail
+    /// point, its normal the rail's direction (`rider_catch_rail`, its
+    /// stack record's `+0x10`). A crash at the touchdown asks with the
+    /// speed into the ground instead (`rider_crash`).
+    pub landing_puff: Option<PuffAsk>,
     /// Hit a wall, with the speed into it (cm/s); the hardest hit's normal,
-    /// and its height on the rider's body above the feet (cm).
+    /// its point, and its height on the rider's body above the feet (cm).
     pub wall: Option<f32>,
     pub wall_normal: Vec3,
+    pub wall_point: Vec3,
     pub wall_height: f32,
     /// The hardest hit was on ground the board could land on (the game
     /// touches down on such a bank before the body meets it).
@@ -226,6 +253,9 @@ pub struct Events {
     /// ([`crate::object::Push::Landed`]), at this speed (cm/s): the jump
     /// lands and a new one starts.
     pub object_landed: Option<f32>,
+    /// That landing's puff (`rider_land_tricks` from `rider_instance_push`):
+    /// that speed, at the hit's point and normal.
+    pub object_puff: Option<PuffAsk>,
     /// A crash ended: the rider got up (or was sent back), by the recover
     /// button if true.
     pub got_up: Option<bool>,
@@ -577,6 +607,9 @@ pub struct Board {
     /// The tumble's post-step is due, with the step's time
     /// ([`Board::air_post_step`]).
     pub tumble_post: Option<f32>,
+    /// The snow puffs the rider's code asked of its spray this tick, in
+    /// order ([`PuffAsk`]); the race empties them as each tick starts.
+    pub puffs: Vec<PuffAsk>,
     /// Where the board was as the pose was made ([`Board::follow_pose`]).
     pub posed_at: Vec3,
     /// The posed board bone's rotation in the world (`board_rootg`, X
@@ -1053,6 +1086,7 @@ impl Board {
             before_physics: (Vec3::X, Vec3::Z, Vec3::ZERO, None),
             air_post: false,
             tumble_post: None,
+            puffs: Vec::new(),
             lost_board: None,
             tumble_air: false,
             posed_at: Vec3::ZERO,
@@ -1589,6 +1623,7 @@ impl Board {
     /// race runs after the tick's pose ([`Board::step_physics`],
     /// [`Board::air_post_step`]).
     pub fn step(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
+        self.puffs.clear();
         let mut ev = self.step_physics(input, world, t, dt);
         self.air_post_step(world, t, dt, &mut ev);
         self.ground_post_step(world, t, &mut ev);
@@ -2001,10 +2036,16 @@ impl Board {
                         self.ground_flags = flags;
                     }
                     ev.reset_ground = self.ground_flags & 2 != 0;
+                    // Under the ground the tumble asks a puff at the hit
+                    // (`0x138454`): put back to it, of the ground's own
+                    // speed (the hit's `+0x20`, always 0 here, so none is
+                    // taken); within the spring, of the rider's speed.
                     if d < -depth {
                         self.vel -= m * self.vel.dot(m).min(0.0);
                         self.pos -= m * (d + depth);
+                        self.puffs.push(PuffAsk { strength: 0.0, place: hit.point, normal: m });
                     } else if d < 0.0 {
+                        self.puffs.push(PuffAsk { strength: self.vel.length(), place: hit.point, normal: m });
                         self.vel += m * dt * (-2700.0 * d / depth - self.vel.dot(m));
                     } else if d > 10.0 {
                         self.vel -= m * self.vel.dot(m).min(0.0);
@@ -2855,6 +2896,8 @@ impl Board {
         if into >= 0.0 {
             return;
         }
+        // The speed at the touchdown (`0x139D54`), a clean landing's puff.
+        let speed = self.vel.length();
         // Out of the air state (`state_air_exit`, from `air_touchdown` in
         // state 5): the drawn rotation into the frame, before the lift.
         if !self.falling && !self.crouch_air {
@@ -2898,6 +2941,7 @@ impl Board {
         self.grounded = true;
         self.height = height;
         ev.landed = Some(-into);
+        ev.landing_puff = Some(PuffAsk { strength: speed, place: hit.point, normal: n });
     }
 
     /// `state_air_exit`'s `air_apply_rotation` on the root (`0x134DD0`,
@@ -3115,6 +3159,8 @@ impl Board {
             if g.t >= 160.0 && into <= 0.0 && h <= 10.0 {
                 self.predictor = Predictor::start(self.pos, self.vel);
                 self.sync_prediction();
+                // A puff of the speed into the ground at the hit (`0x1379D4`).
+                self.puffs.push(PuffAsk { strength: into.abs(), place: g.point, normal: n });
                 (self.normal, self.surface, self.height, self.ground_point) = (n, world.tris[g.tri as usize].surface, h, g.point);
                 self.vel -= n * into;
                 if h < 0.0 {
@@ -3310,6 +3356,7 @@ impl Board {
         } else if along >= ev.wall.unwrap_or(0.0) {
             ev.wall = Some(along);
             ev.wall_normal = p;
+            ev.wall_point = hit.point;
             ev.wall_height = self.hit_height(hit.point, self.pos);
             ev.wall_landable = false;
         }
@@ -3379,6 +3426,9 @@ impl Board {
         self.reach.aim(0.0, 0.05);
         if caught_in_air {
             ev.landed = Some((before - self.vel).length());
+            // `rider_land_tricks`'s puff: the speed kept along the rail, at
+            // the rail point, along the rail.
+            ev.landing_puff = Some(PuffAsk { strength: keep, place: hit.point, normal: d });
         }
     }
 
@@ -3639,6 +3689,7 @@ impl Board {
                         ev.wall = Some(-into);
                         ev.wall_normal = n;
                         // The contact's height along the up above the feet.
+                        ev.wall_point = c.point;
                         ev.wall_height = self.hit_height(c.point, target);
                         ev.wall_landable = c.normal.z >= t.land_min_nz;
                     }
@@ -3675,6 +3726,7 @@ impl Board {
                 if -into > ev.wall.unwrap_or(0.0) {
                     ev.wall = Some(-into);
                     ev.wall_normal = n;
+                    ev.wall_point = c.point;
                     ev.wall_height = t.body_height - t.body_radius * c.normal.dot(up);
                     ev.wall_landable = c.normal.z >= t.land_min_nz;
                 }

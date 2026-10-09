@@ -386,12 +386,14 @@ pub struct Knocked {
 /// ±555.6) along `dir`; from 40 the rider wobbles, beyond 600 it crashes.
 /// `rand` is the game's generator ([`crate::rand`]). Returns whether it crashed.
 pub fn knock(board: &mut Board, p: f32, dir: Vec3, by: Option<usize>, rand: &mut Rand) -> bool {
-    knock_took(board, p, dir, by, rand).unwrap_or(false)
+    knock_took(board, p, dir, by, 0.0, rand).unwrap_or(false)
 }
 
 /// [`knock`], telling apart a knock that took (`Some`, whether it crashed)
-/// from one too soft to count.
-fn knock_took(board: &mut Board, p: f32, dir: Vec3, by: Option<usize>, rand: &mut Rand) -> Option<bool> {
+/// from one too soft to count. A crash asks a snow puff with its record
+/// (`rider_crash`): the clamped impulse at the root + `dir` × `distance`
+/// (the rows' distance to the knocking rider), along `dir`.
+fn knock_took(board: &mut Board, p: f32, dir: Vec3, by: Option<usize>, distance: f32, rand: &mut Rand) -> Option<bool> {
     let mut size = p.abs();
     let push = dir * p.clamp(-555.55554, 555.55554);
     if board.grounded {
@@ -417,7 +419,9 @@ fn knock_took(board: &mut Board, p: f32, dir: Vec3, by: Option<usize>, rand: &mu
         return Some(false);
     }
     let axes = board.model_rot.map_or_else(|| Axes::drawn(board.heading, board.normal, 0.0, 0.0, 0.0), Axes::model);
-    board.start_crash(crash::knock_anim(&axes, dir, board.speed(), rand));
+    let anim = crash::knock_anim(&axes, dir, board.speed(), rand);
+    board.puffs.push(crate::board::PuffAsk { strength: p.clamp(-555.55554, 555.55554).abs(), place: board.pos + dir * distance, normal: dir });
+    board.start_crash(anim);
     Some(true)
 }
 
@@ -461,13 +465,16 @@ pub(crate) fn bump(board: &mut Board, n: Vec3, into: f32, rand: &mut Rand) {
 /// overlapping push apart and, at most every 3 ticks, trade a knock along
 /// the contact; a punch in its window knocks a rider beside it on its side
 /// unless that one blocks. `cool` holds the pair's last bump and the two
-/// last punches (ticks to wait).
+/// last punches (ticks to wait). `distance` is the riders' rows' distance
+/// between them (`Rider+0x08` + 0x24 × the other's index, kept both ways),
+/// which a knock's crash places its snow puff by.
 pub struct Pair<'a> {
     pub a: &'a mut Board,
     pub b: &'a mut Board,
     pub ia: usize,
     pub ib: usize,
     pub cool: &'a mut [u32; 3],
+    pub distance: f32,
 }
 
 /// The body sphere: its centre this far above the feet and its radius (cm).
@@ -517,7 +524,7 @@ fn bodies_touch(a: &Board, b: &Board) -> Option<Vec3> {
 
 /// Returns the knocks that took.
 pub fn contact(p: Pair, rand: &mut Rand) -> Vec<Knocked> {
-    let Pair { a, b, ia, ib, cool } = p;
+    let Pair { a, b, ia, ib, cool, distance } = p;
     let mut knocks = Vec::new();
     for c in cool.iter_mut() {
         *c = c.saturating_sub(1);
@@ -530,20 +537,20 @@ pub fn contact(p: Pair, rand: &mut Rand) -> Vec<Knocked> {
         if cool[0] == 0 {
             let (ma, mb) = (mass(a), mass(b));
             let k = (b.vel.dot(n) - a.vel.dot(n)) / (ma + mb);
-            if let Some(crashed) = knock_took(a, mb * k, n, Some(ib), rand) {
+            if let Some(crashed) = knock_took(a, mb * k, n, Some(ib), distance, rand) {
                 knocks.push(Knocked { rider: ia, by: ib, punch: false, crashed });
             }
-            if let Some(crashed) = knock_took(b, -ma * k, n, Some(ia), rand) {
+            if let Some(crashed) = knock_took(b, -ma * k, n, Some(ia), distance, rand) {
                 knocks.push(Knocked { rider: ib, by: ia, punch: false, crashed });
             }
             cool[0] = 3;
         }
     }
     let [_, ref mut cab, ref mut cba] = *cool;
-    if let Some(crashed) = punch(a, b, ia, cab, rand) {
+    if let Some(crashed) = punch(a, b, ia, cab, distance, rand) {
         knocks.push(Knocked { rider: ib, by: ia, punch: true, crashed });
     }
-    if let Some(crashed) = punch(b, a, ib, cba, rand) {
+    if let Some(crashed) = punch(b, a, ib, cba, distance, rand) {
         knocks.push(Knocked { rider: ia, by: ib, punch: true, crashed });
     }
     knocks
@@ -553,7 +560,7 @@ pub fn contact(p: Pair, rand: &mut Rand) -> Vec<Knocked> {
 /// rider 150 cm or nearer on the punch's side, not blocking, a knock of
 /// (1 + 3 × the stat) × (power + 0.5) × 600 toward it (half the attacker's
 /// travel when moving).
-fn punch(attacker: &Board, victim: &mut Board, i_att: usize, cool: &mut u32, rand: &mut Rand) -> Option<bool> {
+fn punch(attacker: &Board, victim: &mut Board, i_att: usize, cool: &mut u32, distance: f32, rand: &mut Rand) -> Option<bool> {
     let f = attacker.fight.filter(|f| f.hitting())?;
     if *cool > 0 || victim.fight.is_some_and(|f| f.blocking()) {
         return None;
@@ -574,7 +581,7 @@ fn punch(attacker: &Board, victim: &mut Board, i_att: usize, cool: &mut u32, ran
         along = along * 0.5 + attacker.vel / speed * 0.5;
     }
     let impulse = (3.0001144 * STAT + 1.0) * (f.power + 0.5) * 599.974;
-    let took = knock_took(victim, impulse, along, Some(i_att), rand);
+    let took = knock_took(victim, impulse, along, Some(i_att), distance, rand);
     *cool = 3;
     took
 }
@@ -632,8 +639,15 @@ mod tests {
         b.vel = Vec3::X * 1000.0;
         assert!(!knock(&mut b, 300.0, Vec3::Y, Some(1), &mut Rand::default()));
         assert!(b.wobble.is_some() && b.crash.is_none());
+        assert!(b.puffs.is_empty());
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
-        assert!(knock(&mut b, 900.0, Vec3::Y, Some(1), &mut Rand::default()));
+        let at = b.pos;
+        assert!(knock_took(&mut b, 900.0, Vec3::Y, Some(1), 80.0, &mut Rand::default()) == Some(true));
         assert!(b.crash.is_some());
+        // The crash asks a snow puff of the impulse held to 555.6, the
+        // knock's direction × the riders' distance past the root.
+        let p = b.puffs[0];
+        assert_eq!((p.strength, p.normal), (555.55554, Vec3::Y));
+        assert!((p.place - (at + Vec3::Y * 80.0)).length() < 1e-3);
     }
 }

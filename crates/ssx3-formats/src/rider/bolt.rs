@@ -31,6 +31,16 @@ pub struct Item {
     /// those with bit 3); bit 3, taking off its parent takes it off too
     /// (the game's wear, `0x151D00`).
     pub flags: u32,
+    /// Bytes 0x11–0x13: the particle emitter worn with the item
+    /// (`fx_outfit_emitters_sync`, `0x2EC9E0`; `docs/code/effects.md`,
+    /// *Attached and outfit emitters*): its type (byte 0x11, −1 for none;
+    /// from 0x32 a pair, types t − 0x32 and t − 0x31) and the bone slots it
+    /// rides on (0x12, 0x13; −1 for none). Category 30's items for every
+    /// rider (233 Flaming Head, 234 Flaming Hands, 235 Hand Flares, 236
+    /// Flaming Board, 237 Smoking Board) and a few riders' own pieces (Zoe's
+    /// Mega Booster, Psymon's Firecrackers) carry one; no default outfit does.
+    pub emitter: i8,
+    pub emitter_bones: [i8; 2],
 }
 
 impl Item {
@@ -197,6 +207,8 @@ pub fn parse(data: &[u8]) -> Result<Bolt> {
             texture_path: string(offset(6)),
             icon: string(offset(7)),
             flags: u32::from_le_bytes([rec[52], rec[53], rec[54], rec[55]]),
+            emitter: rec[0x11] as i8,
+            emitter_bones: [rec[0x12] as i8, rec[0x13] as i8],
         });
     }
     Ok(Bolt { items, links, defaults })

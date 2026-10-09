@@ -21,7 +21,7 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 
 use crate::air::{self, AirControls, AirPlay, Prewind, Rotation};
-use crate::board::{Board, Events, Input};
+use crate::board::{Board, Events, Input, PuffAsk};
 use crate::crash::{self, Axes, Grabbing};
 use crate::press::{self, Press};
 use crate::reaction::{self, Pending};
@@ -930,7 +930,7 @@ impl Tricks {
         // (states 0xD, then 5) with anim 0x10C.
         if events.object_landed.is_some() && !self.air_anim.is_some_and(|a| a.id == air::anim::TAKEOFF && a.time <= 0.2) {
             self.touched_down = None;
-            let landing = self.land_tricks(board);
+            let landing = self.land_tricks(board, events.object_puff);
             let keep = (self.prewind, self.score, self.meter, std::mem::take(&mut self.history), self.level, self.level_timer, (self.combo, self.combo_timer), (self.reaction, self.player));
             let posts = std::mem::take(&mut self.posts);
             *self = Tricks {
@@ -984,7 +984,7 @@ impl Tricks {
         // (In a race the post-step made them, [`Tricks::touchdown`].)
         let mut landing = self.touched_down.take();
         if !std::mem::take(&mut self.post_checked) {
-            landing = events.landed.map(|into| self.land(board, into, events.crouching, rand));
+            landing = events.landed.map(|into| self.land(board, into, events.landing_puff, events.crouching, rand));
             landing = self.post_crash(board, events, landing, rand);
         }
         // A board press (`state_press`; an Uber grind runs in the state
@@ -1418,7 +1418,7 @@ impl Tricks {
     /// step after the contacts takes the result.
     pub fn touchdown(&mut self, board: &mut Board, events: &Events, rand: &mut crate::rand::Rand) {
         if let Some(into) = events.landed {
-            self.touched_down = Some(self.land(board, into, events.crouching, rand));
+            self.touched_down = Some(self.land(board, into, events.landing_puff, events.crouching, rand));
         }
         let landed = self.touched_down.take();
         self.touched_down = self.post_crash(board, events, landed, rand);
@@ -1444,14 +1444,18 @@ impl Tricks {
     /// its draws come before the contacts'.
     fn post_crash(&mut self, board: &mut Board, events: &Events, landing: Option<Landing>, rand: &mut crate::rand::Rand) -> Option<Landing> {
         if events.surface_crash && board.crash.is_none() {
-            self.crash(board, 0x168);
+            // Its record: the root and the ground's normal, strength 0 (so
+            // the spray takes no puff from it).
+            let puff = PuffAsk { strength: 0.0, place: board.pos, normal: board.normal };
+            self.crash(board, 0x168, puff);
             return Some(Landing::Wipeout);
         }
         if landing.is_none()
             && let Some(into) = events.wall
         {
             if let Some(anim) = self.wall_crash(board, events, into, rand) {
-                self.crash(board, anim);
+                // The hit's record: its point, normal and speed into it.
+                self.crash(board, anim, PuffAsk { strength: into, place: events.wall_point, normal: events.wall_normal });
                 return Some(Landing::Wipeout);
             }
             if board.crash.is_none() {
@@ -1470,13 +1474,13 @@ impl Tricks {
     /// the score its points (rounded down to tens) plus the milestones, both
     /// divided by one more than the times the same trick was landed among the
     /// last ten.
-    fn land(&mut self, board: &mut Board, into: f32, crouching: bool, rand: &mut crate::rand::Rand) -> Landing {
+    fn land(&mut self, board: &mut Board, into: f32, puff: Option<PuffAsk>, crouching: bool, rand: &mut crate::rand::Rand) -> Landing {
         // On to a rail (`rider_catch_rail`): the jump lands, scored, without
         // the touchdown's checks; the rail faces the rider.
-        if board.rail.is_none() && let Some(crashed) = self.touch_down(board, into, crouching, rand) {
+        if board.rail.is_none() && let Some(crashed) = self.touch_down(board, into, puff, crouching, rand) {
             return crashed;
         }
-        let landing = self.land_tricks(board);
+        let landing = self.land_tricks(board, puff);
         // Scored, then, landed backwards, the stance turns round (`0x114CC0`,
         // from the touchdown after `rider_land_tricks`; not crouching).
         if board.rail.is_none() && !crouching && landed_backwards(board) {
@@ -1485,13 +1489,16 @@ impl Tricks {
         landing
     }
 
-    /// `rider_land_tricks`: the jump scored; the human player's landing
-    /// reacts, by what it raised: a combo paid (kind 3; combos end only in
-    /// `trick_tick`, so never here), an Uber, else enough points.
-    fn land_tricks(&mut self, board: &Board) -> Landing {
+    /// `rider_land_tricks`: the jump scored; a snow puff asked of the spray
+    /// (`0x111AA0` at `0x10EA08`, with the speed and contact its caller
+    /// passes); the human player's landing reacts, by what it raised: a
+    /// combo paid (kind 3; combos end only in `trick_tick`, so never here),
+    /// an Uber, else enough points.
+    fn land_tricks(&mut self, board: &mut Board, puff: Option<PuffAsk>) -> Landing {
         let ubers = self.ubers;
         let (landing, gain) = self.score_jump(board, None);
         self.posts.push(Post::Sound(TrickSound::Landed(gain)));
+        board.puffs.extend(puff);
         if self.player {
             if ubers > 0 {
                 self.ask(reaction::UBER);
@@ -1529,7 +1536,7 @@ impl Tricks {
 
     /// The touchdown (`air_touchdown`): the drawn spin turns the board, the
     /// crash checks, switching if backwards, the landing anim. A crash ends it.
-    fn touch_down(&mut self, board: &mut Board, into: f32, crouching: bool, rand: &mut crate::rand::Rand) -> Option<Landing> {
+    fn touch_down(&mut self, board: &mut Board, into: f32, puff: Option<PuffAsk>, crouching: bool, rand: &mut crate::rand::Rand) -> Option<Landing> {
         board.ground_spin = self.rotation.landing_spin();
         // The rider's frame as it comes down, the drawn spin and flip in it
         // (`Board::air_exit`), its axes against the ground's normal
@@ -1560,7 +1567,9 @@ impl Tricks {
             // In the air's mode still: the ground's (`rider_set_physics_mode(0)`)
             // is the clean landing's, so the tumble starts in the air.
             board.grounded = false;
-            self.crash(board, anim);
+            // The touchdown's record: the contact, the speed into the ground.
+            let at = puff.unwrap_or(PuffAsk { strength: 0.0, place: board.pos, normal: board.normal });
+            self.crash(board, anim, PuffAsk { strength: into, ..at });
             return Some(Landing::Wipeout);
         }
         board.flatten_heading();
@@ -1958,7 +1967,9 @@ impl Tricks {
             }
             press::Event::Crash(anim) => {
                 (board.press, self.press, self.press_piece) = (0, None, None);
-                self.crash(board, anim);
+                // Its record: the root, straight down, the speed.
+                let puff = PuffAsk { strength: board.vel.length(), place: board.pos, normal: glam::Vec3::NEG_Z };
+                self.crash(board, anim, puff);
                 return Some(Landing::Wipeout);
             }
             press::Event::Ollie(None) | press::Event::None => {}
@@ -2145,7 +2156,10 @@ impl Tricks {
     /// A crash (`0x10EB30`, its trick side `0x119B08`): the meter loses a
     /// quarter if the jump had points, and the sequence and the combo end
     /// unpaid.
-    fn crash(&mut self, board: &mut Board, anim: u16) {
+    /// `puff` is the caller's record, whose place, normal and strength the
+    /// crash asks a snow puff with (`0x111AA0` at `0x10EC04`).
+    fn crash(&mut self, board: &mut Board, anim: u16, puff: PuffAsk) {
+        board.puffs.push(puff);
         // `trick_crash` banks the sequence's points as lost (`0x11A7A8`).
         self.bank_messages();
         let severity = self.crash_severity();

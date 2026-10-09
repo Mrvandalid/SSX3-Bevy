@@ -8,7 +8,9 @@
 //! particle's colour, blended (Cs − Cd) × As + Cd, depth-tested GREATER
 //! without writing it. The pass draws the riders' other layer-7 sprites
 //! too ([`MoreSprites`]: the sparks' dust, the sparks and flashes and the fist's glow, added
-//! Cs × As + Cd), the alpha-blended first.
+//! Cs × As + Cd), the alpha-blended first, and the outfits' attached
+//! emitters ([`ssx3_fx::attached`], stepped in phase 12 after the fist's
+//! glow; routine 162, at most 64 pixels, added or blended by their record).
 
 use bevy::asset::{RenderAssetUsages, embedded_asset, load_embedded_asset};
 use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
@@ -26,6 +28,7 @@ use bevy::render::texture::GpuImage;
 use bevy::render::view::{ExtractedView, Msaa, ViewDepthTexture, ViewTarget};
 use bevy::render::{Extract, ExtractSchedule, GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::{Shader, ShaderDefVal};
+use ssx3_fx::attached::{self, Emitters};
 use ssx3_fx::snow::WeatherQuery;
 use ssx3_fx::spray::{BODY_BONES, Bone, Input, Mode, Spray};
 
@@ -42,7 +45,8 @@ impl Plugin for SprayPlugin {
         app.init_resource::<Sprays>()
             .init_resource::<MoreSprites>()
             .add_systems(Startup, load_art)
-            .add_systems(FixedPostUpdate, step.after(crate::trail::step_trails).in_set(SprayStep))
+            .add_systems(FixedPostUpdate, step.after(crate::trail::step_trails).after(crate::ribbon::step_ribbons).in_set(SprayStep))
+            .add_systems(FixedPostUpdate, step_attached.after(SprayStep).in_set(AttachedStep))
             .add_systems(PostUpdate, (depth_usages, lay_out.after(bevy::transform::TransformSystems::Propagate).after(crate::in_view::InViewSet)));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
@@ -60,13 +64,26 @@ impl Plugin for SprayPlugin {
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct SprayStep;
 
+/// The attached emitters' step in phase 12, after phase 11's last draws
+/// from the effects' generator (the punch's glow).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct AttachedStep;
+
 /// Each racer's spray and its view record's weather query (`fx_view_step`
-/// asks it at the rider), and this frame's sprites.
+/// asks it at the rider), its attached emitters with what their step reads
+/// of the tick (the bones as last drawn) and whether its outfit has been
+/// put on them, and this frame's sprites.
 #[derive(Resource, Default)]
 struct Sprays {
     riders: Vec<(Spray, WeatherQuery)>,
+    attached: Vec<(Emitters, Option<attached::Input>, bool)>,
     sprites: Vec<Sprite>,
 }
+
+/// Each character's worn outfit items' emitters (the items' bytes
+/// 0x11–0x13, `BOLTPS2.DAT`): the default outfit, as the riders wear it.
+#[derive(Resource, Default)]
+struct OutfitEmitters(Vec<Vec<(i8, [i8; 2])>>);
 
 /// A sprite to draw on the game's layer 7: its centre (Bevy metres), half
 /// its side (metres), its GS colour and its texture (`particle.ssh`'s
@@ -128,8 +145,13 @@ fn load_art(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<A
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
     let Ok(data) = std::fs::read(extracted.join("DATA/TEXTURES/PARTICLE.SSH")) else { return };
     let decoded = ssx3_formats::ssh::decode_raw(&data).unwrap_or_default();
+    // The outfits' emitters, by character (0 Moby … 9 Viggo).
+    if let Some(b) = std::fs::read(extracted.join("DATA/CHAR/BOLTPS2.DAT")).ok().and_then(|d| ssx3_formats::rider::bolt::parse(&d).ok()) {
+        commands.insert_resource(OutfitEmitters((0..10).map(|c| b.default_outfit(c).iter().map(|i| (i.emitter, i.emitter_bones)).collect()).collect()));
+    }
     let mut art = Vec::new();
-    for key in [5u32, 6, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24, 25, 22 | CLAMPED, 24 | CLAMPED] {
+    // The attached emitters' textures too: `blha` (38) and `rdha` (41).
+    for key in [5u32, 6, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24, 25, 38, 41, 22 | CLAMPED, 24 | CLAMPED] {
         let name = ssx3_script::particle::TEXTURES[(key & !CLAMPED) as usize];
         let Some(img) = decoded.iter().find(|i| i.short_name == name) else { continue };
         let mut image = Image::new(Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }, TextureDimension::D2, img.rgba.clone(), TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD);
@@ -158,19 +180,30 @@ pub(crate) fn bone(m: &GlobalTransform, rotation: Quat, place: Vec3) -> Bone {
 /// hips' place and the body bones' places.
 type Posed = (Bone, Bone, Vec3, [Vec3; 30]);
 
-/// The bones the spray reads of each rider, found by name once.
+/// The bones the spray and the attached emitters read of each rider,
+/// found by name once.
 #[derive(Clone)]
 struct Joints {
     head: Option<Entity>,
     hips: Option<Entity>,
     body: [Option<Entity>; 30],
+    /// The attached emitters' body slots ([`attached::BONES`], 0–21).
+    slots: [Option<Entity>; 22],
+}
+
+/// A bone's matrix with unit axes (the first bone table's), the model's
+/// scale taken out.
+fn unit(b: Bone) -> Bone {
+    [b[0].normalize_or_zero(), b[1].normalize_or_zero(), b[2].normalize_or_zero(), b[3]]
 }
 
 /// The riders' tick phase 11's spray step (`fx_spray_step`), after the
-/// trails, which share the effects' generator.
+/// trails, which share the effects' generator, and the wakes, whose newest
+/// segment the carve follows (`riders_tick` steps every wake first).
 #[allow(clippy::too_many_arguments)]
 fn step(
     ride: Option<Res<crate::ride::Ride>>,
+    ribbons: Res<crate::ribbon::Ribbons>,
     mut trails: ResMut<crate::trail::Trails>,
     mut lens: ResMut<crate::splash::SplashRequests>,
     painters: Option<Res<Painters>>,
@@ -185,13 +218,15 @@ fn step(
     if sprays.riders.len() != racers.len() {
         // A player's rider (`C+0x870` ≥ 0): your racer.
         sprays.riders = (0..racers.len()).map(|k| (Spray::new(k == 0, 0x5EED_0000 + k as u32), WeatherQuery::default())).collect();
+        sprays.attached = (0..racers.len()).map(|k| (Emitters::new(0xA77A_0000 + k as u32), None, false)).collect();
     }
+    let mut slot_bones = std::collections::HashMap::new();
     // Each racer's bones as last drawn.
     let mut posed: Vec<Option<Posed>> = vec![None; racers.len()];
     for (entity, rider, index, board, model) in &riders {
         let j = found.entry(entity).or_insert_with(|| {
             let named = |name: &str| rider.joints.iter().copied().find(|&e| joints.get(e).is_ok_and(|(n, _)| n.as_str().eq_ignore_ascii_case(name)));
-            Joints { head: named("head"), hips: named("hips"), body: BODY_BONES.map(named) }
+            Joints { head: named("head"), hips: named("hips"), body: BODY_BONES.map(named), slots: std::array::from_fn(|k| named(attached::BONES[k])) }
         });
         let (p, q) = board.child_model();
         let board_bone = bone(model, q, p);
@@ -202,18 +237,28 @@ fn step(
         if let Some(slot) = posed.get_mut(index.0) {
             *slot = Some((board_bone, head, hips, body));
         }
+        // The attached emitters' slots: the body's bones, then the board's.
+        let board_unit = unit(board_bone);
+        let bones: [Bone; 26] = std::array::from_fn(|k| match j.slots.get(k).copied().flatten().and_then(|e| at(Some(e))) {
+            Some(g) => unit(bone(g, Quat::IDENTITY, Vec3::ZERO)),
+            None if k < 22 => [board_unit[0], board_unit[1], board_unit[2], hips],
+            None => board_unit,
+        });
+        slot_bones.insert(index.0, bones);
     }
     let crate::trail::Trails { colours, rand, .. } = &mut *trails;
+    let Sprays { riders, attached, .. } = &mut *sprays;
     for (k, racer) in racers.iter().enumerate() {
         let Some((board_bone, head, hips, body)) = posed[k] else { continue };
         let b = &racer.board;
-        let (spray, weather) = &mut sprays.riders[k];
-        // A clean touchdown asks for a puff of its speed at the contact
-        // (`rider_land_tricks` → `0x111AA0`); the speed before this step
-        // stands for the touchdown's.
-        if ride.last.steps.iter().any(|(j, e)| *j == k && e.landed.is_some()) && b.crash.is_none() {
-            let speed = ride.prev.get(k).map_or(b.vel.length(), |p| p.vel.length());
-            spray.request_puff(speed, b.ground_point, b.normal, b.surface, false);
+        let (spray, weather) = &mut riders[k];
+        let (emitters, next, _) = &mut attached[k];
+        *next = slot_bones.get(&k).map(|&bones| attached::Input { velocity: b.vel, normal: b.normal, bones, scale: Vec3::splat(b.size()) });
+        // The puffs the rider's tick asked for (`0x111AA0`: its crashes,
+        // clean landings, landings on objects, rails caught from the air
+        // and the tumble's touchdowns), in order, before the spray's step.
+        for p in &b.puffs {
+            spray.request_puff(p.strength, p.place, p.normal, false);
         }
         // The view record's weather at the rider (`fx_view_step`).
         let temperature = weather.at(painters.as_ref().and_then(|p| p.0.get(&b.location)), b.pos.x, b.pos.y)[5];
@@ -258,20 +303,48 @@ fn step(
             getting_up: b.crash.as_ref().is_some_and(|c| (0x185..=0x198).contains(&c.anim)),
             temperature,
             lod,
+            wake: ribbons.wakes.get(k).and_then(|w| w.newest_outer_fan()),
+            board_emitter: emitters.on_board,
         };
         // A big puff asks for snow on the lens (`crate::splash`).
         lens.0.extend(spray.step(&input, rand).splash);
     }
 }
 
-/// This frame's sprites from every ring that runs, of each rider in view
-/// (`fx_spray_draw`).
+/// The riders' tick phase 12 (`0x120E88`): each racer's attached emitters
+/// (`fx_attached_emitters_step`), then its outfit's (`fx_outfit_emitters_step`:
+/// the first tick puts the outfit's emitters on, which step from the next).
+fn step_attached(ride: Option<Res<crate::ride::Ride>>, outfits: Option<Res<OutfitEmitters>>, mut trails: ResMut<crate::trail::Trails>, mut sprays: ResMut<Sprays>) {
+    let Some(ride) = ride else { return };
+    let rand = &mut trails.rand;
+    for (k, (emitters, input, worn)) in sprays.attached.iter_mut().enumerate() {
+        let Some(racer) = ride.race.racers.get(k) else { continue };
+        if let Some(input) = input.take() {
+            emitters.step(&input, rand);
+        }
+        if !*worn {
+            let items = outfits.as_ref().and_then(|o| o.0.get(racer.board.character));
+            emitters.wear(items.map_or(&[][..], Vec::as_slice));
+            *worn = true;
+        }
+    }
+}
+
+/// This frame's sprites from every ring that runs, and the attached
+/// emitters' (routine 162: at most 64 pixels), of each rider in view
+/// (`fx_spray_draw`, `rider_draw_attached_emitters`: both from `riders_draw`
+/// for a rider in view).
 fn lay_out(mut sprays: ResMut<Sprays>, in_view: Res<crate::in_view::InView>) {
-    let Sprays { riders, sprites } = &mut *sprays;
+    let Sprays { riders, attached, sprites } = &mut *sprays;
     sprites.clear();
     for (_, (spray, _)) in riders.iter().enumerate().filter(|(k, _)| in_view.of(*k)) {
         for (texture, particles) in spray.particles() {
             sprites.extend(particles.iter().map(|p| Sprite::particle(p, texture, 128.0, false)));
+        }
+    }
+    for (_, (emitters, _, _)) in attached.iter().enumerate().filter(|(k, _)| in_view.of(*k)) {
+        for (texture, additive, particles) in emitters.particles() {
+            sprites.extend(particles.iter().map(|p| Sprite::particle(p, texture, 64.0, additive)));
         }
     }
 }
