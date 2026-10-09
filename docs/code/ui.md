@@ -355,7 +355,7 @@ The vertical bar at the left of a race: a 100 m window of the course round the v
 
 | Message | Does |
 |---|---|
-| 0, 1 | hide, show |
+| 0, 1 | hidden (`+0x3D4` = 1), shown (0): sent by the NIS players as a cinematic starts and stops (`0x2760B0`, `0x276590`, [nis.md](nis.md)); while hidden the draw stops where the hide count stops it, and `hud_update` skips the mail icon's flash (`0x1EB738`). Ported: `Hud::hidden` |
 | 2, 3, 4 | the hide count: 0, +1, −1 (not below 0). The overlays add one while open: `ov_enter_hide_hud` (`0x20A3C8`, from 29 setups) and `ov_exit` (`0x20A478`, the shared exit) |
 | 5 | a song started: when its title is new, the song box starts |
 | 6 | GO |

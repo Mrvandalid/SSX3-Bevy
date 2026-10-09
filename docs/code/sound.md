@@ -625,7 +625,7 @@ A sequence at tempo 100 steps once a library tick: a note held 2,000 ticks lasts
 | `0x295F18` | `crowd_crash_reaction` | read | Falls by severity. |
 | `0x2A6C60`, `0x2A4A20` | — | skim | The crowd's clear; a level list's constructor. |
 | `0x2A4A90`, `0x2A4950`, `0x2A49C8` | — | read | The instance's constructor; a list's add (five at most) and pick (`rand_clock` `divu` the count). |
-| `0x280118`–`0x2848D0` | — | skim | Script database, video player, cue lists (the data area's). |
+| `0x280118`–`0x2848D0` | — | skim | Script database, video player, cue lists (the data area's; read in [nis.md](nis.md)). |
 | `0x289D80`–`0x28BC00` | — | skim | Sound memory, bank loading. |
 | `0x2A7520`–`0x2A7E00` | — | skim | The `.inf` reader. |
 | `0x2A7E68`, `0x2A8178`, `0x2A83E0` | `midibanks_new`, `seq_push_frame`, `seq_start` | read | The crowd's MIDI: the class's constructor (the sequencer's set-up), a sequence's request frame, its start (*The crowd*). |

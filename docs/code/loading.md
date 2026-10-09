@@ -8,7 +8,7 @@ What decides which parts of the world are in memory, how the disc is read, the N
 - **Which locations are loaded is decided by script, not by distance:** the race asks for an event's locations (gameflow's location requests, below; script native 68, [scripts.md](scripts.md)). Requests 43–48 stay loaded; the rest are unloaded when another event's set comes in. A request that blocks makes **the race wait** (the GameModule's `+0x1D0` = 0) and reads the disc at full speed.
 - **Texture pages** within 1.5 × the far plane of a player's eye (the camera asks, [camera.md](camera.md)) are wanted each tick, the nearest first; a page not wanted for 6 ticks is dropped, 4 frames after the renderer is done with it. The camera knows how far around the eye everything is loaded (the *loaded radius*).
 - **Reading is paced**: one 32 KB chunk every 60 / (rate / 32 KB) ticks; 250 KB/s with one view, 450 KB/s with two, 800 KB/s while a location loads, while the race waits, or when a flag of the request object (`+0x1C0`, not read) is clear.
-- **NIS cinematics** (race intros, podiums, transports, Big Challenge intros: 167 scripts) are picked per situation from a filter file for the event, by the riders cast in each role, the lowest counter first (presumably the least played), at random among equals; the player may skip one (control 0x6F). The HUD is switched while one plays.
+- **NIS cinematics** (race intros, podiums, transports, Big Challenge intros: 167 scripts) are picked per situation from a filter file for the event, by the riders cast in each role, the lowest counter first (presumably the least played), at random among equals; the player may skip one (control 0x6F, Cross). The HUD is hidden while one plays. How they play: [nis.md](nis.md).
 - **Movies:** at boot the EA logo, THX and the intro (or the DJ intro), only the intro skippable (controls 0x70, 0x7A); music pauses while a movie plays. Movies carry their own EA audio track (contrary to `docs/formats/ea-audio.md`, below); video is paced by the clock and nudged toward the audio.
 
 ## The World
@@ -190,7 +190,7 @@ Built inside the cache (`stream_man_new`, `0x3A68A0`):
 
 ## The script engine (NIS cinematics)
 
-`ScriptEngine` (0xA50 bytes, gp−0x84C, also gp+0x3D8; `scriptengine_new` `0x277C48`, then `scriptengine_init` `0x277F38`, from `0x228318` at the game's start). It runs the in-game cinematics ("NIS") and the idle scripts; its embedded objects: a sound interface (vtable `0x481A70` at `+0x2AC`), the data sources (`+0x51C`, vtable `0x481AD8` at `+0x528`), the main vtable `0x481B28` at `+0x2A8` (`+0x0C` destroy `0x277DE0`, `+0x14` `scriptengine_object_add`, `+0x1C` `scriptengine_object_remove`, `+0x24` `0x279B78`, `+0x2C` **`scriptengine_tick`**, `+0x34` `0x2787F8`), the anim banks (`+0xA28`, `tScriptAnimBankInfo`), the sound banks (`+0xA38`, `tScriptSoundBankInfo`), two per-player blocks of 0x120 at `+0x6D0`.
+`ScriptEngine` (0xA50 bytes, gp−0x84C, also gp+0x3D8; `scriptengine_new` `0x277C48`, then `scriptengine_init` `0x277F38`, from `0x228318` at the game's start). It runs the in-game cinematics ("NIS") and the idle scripts; its embedded objects: the script handler (vtable `0x481A70` at `+0x2AC`: a sequence's start and end, and the binding of its objects to the game's, `0x2827A8`; [nis.md](nis.md); a first pass took it for a sound interface), the data sources (`+0x51C`, vtable `0x481AD8` at `+0x528`), the main vtable `0x481B28` at `+0x2A8` (`+0x0C` destroy `0x277DE0`, `+0x14` `scriptengine_object_add`, `+0x1C` `scriptengine_object_remove`, `+0x24` `0x279B78`, `+0x2C` **`scriptengine_tick`**, `+0x34` `0x2787F8`), the anim banks (`+0xA28`, `tScriptAnimBankInfo`), the sound banks (`+0xA38`, `tScriptSoundBankInfo`), two per-player blocks of 0x120 at `+0x6D0`.
 
 ### The files (`DATA/SCRIPTS/SCDAT.BIG`)
 
@@ -200,11 +200,11 @@ Every file in a BIG goes to `scriptengine_file_loaded` (`0x2795E8`) by its name'
 
 **The choice** (`nis_choose`, `0x27ADE8`, situation): the current cast is 21 words (`nis_cast_masks`, `0x27BAE0`): each is 1 << the character's index (`0x123128` on the rider; ten characters, the table `0x481520`) for the rider in that role, or 0: roles 0–2 three riders given by the caller, 3–4 the players (riders' manager `+0x40`), 5–9 the AI (`+0x48`), 10–14 others (`+0x5C`), 15–20 all riders (`+0x28`). A record qualifies when each of its nonzero masks shares a bit with its role's word. Among those with the **lowest play count**, one is taken at random (`rand` `0x317518`). So a podium script made for Zoe in role 0 plays only when Zoe won.
 
-**Kind-18 blocks** (the NIS table, one per location): `scriptengine_nis_block_attach` (`0x278738`) stores the block at `+0x558` + 4 × `0x22E0D0(race, location)`; detach clears it. Their layout isn't read.
+**Kind-18 blocks** (the NIS table, one per location): `scriptengine_nis_block_attach` (`0x278738`) stores the block at `+0x558` + 4 × `0x22E0D0(race, location)` (the section the location is loaded in); detach clears it. 18 words, the marks the cinematics' cameras are set by (`nis_mark_frame`, [nis.md](nis.md); [world.md](../formats/world.md) §2).
 
 **`scriptengine_race_setup`** (`0x278080`, from the GameModule's load): the setup records (`SetupInfoHeap`, ten of 0x14 bytes on a free list), slot 0 loaded with `scdat_main.big`, the per-player blocks reset, two NIS players (`NISLists`, 0xCC bytes each, `+0x54C`) and two idle players (`IdleLists`, `+0x624`, each with its index).
 
-**`scriptengine_tick`** (`0x278448`): the four players' ticks (`0x2769F0`), the sound and setup records' (`0x281DD8`, `0x2837C8`, `0x280E28` per player, `0x280368`). When a NIS plays (`+0x550` its player, 2 none) and may be skipped (`0x276D88`), **a player's press of control 0x6F skips it** (`0x276C70`) unless the debounce `+0x554` runs. While a NIS plays and the `hud` screen is on the UI stack, the HUD object (the GameModule's `+0x94`) gets `0x1F3708` or `0x1F3720` (presumably hide and show) as the player's `0x276FC0` says; a player state other than 3 (`0x2768C0`) also runs `nis_stop` (`0x27BCB8`). While a NIS plays, gp+0xA84 is set (`nis_play`, below), which moves the WorldPainter's location ([effects.md](effects.md), `fx_view_step`). The queue (`nis_player_queue`, `0x275BF8`) is skimmed; the players start the screen transitions and the cutscene letterbox ([effects.md](effects.md), `0x2760B0`, `0x277560`, `0x2776A8`, `0x277930`). Gameflow asks for NIS through `0x278A00`–`0x279448` (from `0x233B28`–`0x236E18`: the race's start and end).
+**`scriptengine_tick`** (`0x278448`): the four players' ticks (`0x2769F0`), the sound and setup records' (`0x281DD8`, `0x2837C8`, `0x280E28` per player, `0x280368`). When a NIS plays (`+0x550` its player, 2 none) and may be skipped (`0x276D88`), **a player's press of control 0x6F skips it** (`0x276C70`) unless the debounce `+0x554` runs. While a NIS plays and the `hud` screen is on the UI stack, the HUD object (the GameModule's `+0x94`) gets `0x1F3708` or `0x1F3720` (presumably hide and show) as the player's `0x276FC0` says; a player state other than 3 (`0x2768C0`) also runs `nis_stop` (`0x27BCB8`). While a NIS plays, gp+0xA84 is set (`nis_play`, below), which moves the WorldPainter's location ([effects.md](effects.md), `fx_view_step`). The players, their queues, the sequences and the objects that bind to them, the cameras, the director and the cue lists: [nis.md](nis.md) (read 2026-10-09).
 
 ## The replay (what lies in this area)
 
@@ -236,7 +236,7 @@ The Replay object is built by the GameModule's load (`0x26ECE0`, the paths-input
 
 - How a location request finds its location (the table's −1 entries), and what the request object's `+0x1C0` and `+0x1B4` states are (gameflow).
 - Whether split screen gets two views (each player camera's view slot `+0xB0`; the prefetch turns its view on).
-- The NIS players, the `.isb` tracks' contents and the kind-18 block: a pass of their own.
+- The NIS players, the `.isb` tracks' contents and the kind-18 block: read in [nis.md](nis.md).
 - The renderer's handling of a texture page arriving after the geometry (`gfx` `+0x174`). (Patch flag 0x40 is the environment pass's blend by the frame's alpha, [render.md](render.md), *Terrain: the extra passes*; its texture `+0x1A4` is left as it is here, a world texture's id, which is its renderer id: textures register under their own ids.)
 - `0x3A6330`, `0x3A8518`, `zones_box_loaded`: their callers.
 
@@ -254,11 +254,6 @@ The Replay object is built by the GameModule's load (`0x26ECE0`, the paths-input
 | `0x270CA0`–`0x271430` (15) | — | skim | Saving and loading replays (callers the replay menus `0x1D59E8`, `0x1D5DC0`, `0x1FDEA8`–`0x1FE938`). |
 | `0x271480` | `replay_load_saved` | read | A saved replay into the Replay object. |
 | `0x2715D0`–`0x2722E0` (17) | — | skim | The replay's serializer (`0x271610`), `ReplayCache` (vtable at `0x4811E8`), the small heap the NIS tracks allocate from (`0x272030`, `0x2720D0`). |
-| `0x272318`–`0x272EE0` (33) | — | skim | NIS track kinds (methods of the vtables `0x481378`…), and the setup records' helpers called from `0x281C58`–`0x282940`. |
-| `0x272F30` | `nis_track_b_open` | skim | A track of 8-byte keys opened at its first key. |
-| `0x272FF0`–`0x273208` (7) | — | skim | That track kind's other methods. |
-| `0x273258` | `nis_track_a_open` | skim | A track of 0x24-byte keys opened. |
-| `0x273358`–`0x2750D0` (70) | — | skim | The other track methods; the `.isb` accessors (header, tracks, length: `0x274938`–`0x274A30`; `0x273FF0` used by the camera data readers); 21 empty track methods (`0x275018`–`0x2750D0`). |
 | `0x2750E0`–`0x2751C0` (2) | — | skim | `tScriptAnimBankInfo` list; its method. |
 | `0x275228` | `scriptanim_bank_add` | read | An `.afl` into the anim database's bank table (`cAdfDataSource`). |
 | `0x275378`–`0x2755E8` (7) | — | skim | Bank lookups, `tDataInstanceInfo`, data-source records. |
@@ -266,8 +261,6 @@ The Replay object is built by the GameModule's load (`0x26ECE0`, the paths-input
 | `0x275748`, `0x275830` | — | skim | Data-source lookups. |
 | `0x2758C0` | `scriptdata_open_big_entries` | read | Each file in a BIG (recursively) to the handler. |
 | `0x2759F8`–`0x275B00` (5) | — | skim | Data-source records' allocation. |
-| `0x275BF8` | `nis_player_queue` | skim | A script queued on a player; may start it. |
-| `0x275D70`–`0x277B10` (38) | — | skim | The NIS and idle players: tick (`0x2769F0`), skip (`0x276C70`), may skip (`0x276D88`), hide the HUD (`0x276FC0`), screen transitions and letterbox (`0x2760B0`, `0x277560`, `0x2776A8`, `0x277930`). |
 | `0x277C30` | — | skim | A data slot cleared. |
 | `0x277C48` | `scriptengine_new` | read | The script engine. |
 | `0x277DE0` | — | skim | Its destroy. |
@@ -282,26 +275,22 @@ The Replay object is built by the GameModule's load (`0x26ECE0`, the paths-input
 | `0x278640` | `scriptengine_poll_loads` | read | Finished async files attached. |
 | `0x2786E8`, `0x278708` | — | skim | The GameModule's draw part; a reset (from `0x230170`). |
 | `0x278738`, `0x278780` | `scriptengine_nis_block_attach`, `…_detach` | read | Kind-18 blocks by course slot. |
-| `0x2787C0`, `0x2787F8` | — | skim | Clean-up; vtable `+0x34`. |
+| `0x2787C0` | — | skim | Clean-up. |
 | `0x2788C0` | `scriptengine_load_event_files` | read | `scfilter<event>.dat` and `scdat_<event>.big`. |
-| `0x278A00`–`0x2794C8` (36) | — | skim | The engine's interface to gameflow (`0x233B28`–`0x236E18`), the HUD (`0x279008`), native 36 (`0x278BF8`). |
+| `0x278A00`–`0x2794C8` (36) | — | skim | The engine's interface to gameflow (`0x233B28`–`0x236E18`; its channels' wrappers in [nis.md](nis.md)), the HUD (`0x279008`), native 36 (`0x278BF8`). |
 | `0x2794F0` | `scriptengine_load_nis_big` | read | `%08d.big` into a free slot. |
 | `0x279568`, `0x2795B0` | — | skim | Data-source vtable methods. |
 | `0x2795E8` | `scriptengine_file_loaded` | read | `scr`, `anm`, `snd` by name. |
 | `0x279708`–`0x279A08` (3) | — | skim | Data-source methods; `0x279798` a script's setup. |
 | `0x279A28`, `0x279AD0` | `scriptengine_object_add`, `…_remove` | skim | Script objects of kind 1 and 2 into the per-player blocks. |
-| `0x279B78`–`0x27A988` (17) | — | skim | Vtable `+0x24`; a rider by byte id (`0x279C40`, for the cameras); the sound interface (`0x27A3D8`–`0x27A518`); the event's end and DJ calls (`0x27A588`, [sound.md](sound.md)) and other gameflow calls. |
+| `0x279B78`–`0x27A7A8` (15) | — | skim | Vtable `+0x24`; a rider by byte id (`0x279C40`, for the cameras); the script handler's methods (`0x27A3D8`–`0x27A518`); the event's end and DJ calls (`0x27A588`, [sound.md](sound.md)) and other gameflow calls. |
 | `0x27ADE8` | `nis_choose` | read | A script for a situation by cast, play count and chance. |
 | `0x27AF90`, `0x27B098` | `scriptengine_slot_load`, `…_async` | read | A data slot loaded at once or by the async reader. |
 | `0x27B138`–`0x27B300` (5) | — | skim | Slots: free one, attach (`0x27B300`), release. |
 | `0x27B3D8` | `scriptengine_filter_loaded` | read | The filter file's offsets made pointers. |
 | `0x27B478`–`0x27BAB8` (5) | — | skim | Slot and record helpers. |
 | `0x27BAE0` | `nis_cast_masks` | read | The 21 role words. |
-| `0x27BC78`–`0x27C950` (34) | — | skim | Script cameras' data (four kinds, each a getter, two helpers and a reader: [camera.md](camera.md)); script objects' rider references (`0x27C680`, `0x27C6D8`, from `0x123640`–`0x123F38`). |
-| `0x27CAF8`–`0x27D2A0` (19) | — | skim | Script objects: factory (`0x27CBD0`), destroy (`0x27CCB0`), sound and rider links (callers `0x281098`–`0x2827A8`). |
-| `0x27D310`–`0x27D548` (7) | — | skim | `ScriptObjCam`: made two per controller (`0x27D310`); its methods. |
-| `0x27D578`, `0x27D600` | — | read | Its activate and deactivate ([camera.md](camera.md)). |
-| `0x27D698`–`0x27F720` (3) | — | skim | Large script-driven rider controls: `0x27D698` (8 KB), `0x27F690` (from `0x11B698`), `0x27F720` (from `0x123640`): not read. |
+| `0x27D578`, `0x27D600` | — | read | `ScriptObjCam`'s activate and deactivate ([camera.md](camera.md); the rest of the script objects, cameras and riders' controls in [nis.md](nis.md)). |
 | `0x3A42F8`–`0x3A61B8` (114) | — | skim | The UI framework's tail ([ui.md](ui.md)): its element base's flag setters (`+0x14` bits 1–5) and accessors, empty and constant methods shared by ~100 vtables (`0x3A5600`–`0x3A5690`), list unlinks (`0x3A43B8`), constructors, two static initializers. |
 | `0x3A61D8` | `world_new` | read | The World and its three parts. |
 | `0x3A6290` | `world_delete` | read | Its parts destroyed; gp+0x16E0 cleared. |

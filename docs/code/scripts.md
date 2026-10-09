@@ -532,7 +532,7 @@ Contact: `ssx3_ride::collide::from_world` places each instance's collision by it
 | `0x101B60` | `world_activate` | read | Activation. |
 | `0x309AF8`, `0x309B78`, `0x317340` | named handlers | read | Has one, call one; the string hash. |
 | `0x2349A8`, `0x234B40` | race countdown states | read | Fire `StartlightBegin`, `StartgateOpen`. |
-| `0x280610`, `0x2804D8` | cue lists | skim | Fire handlers by hash, sounds, flags. |
+| `0x280610`, `0x2804D8` | `cues_keys`, `cues_end` | read | The cinematics' cue lists: the location's handlers by hash, music events, sounds, gp+0xA88 ([nis.md](nis.md)). |
 | `0x144368` | — | read | Octree box query. |
 | `0x2FBDF8`, `0x2FB9E0`, `0x2FDDE8`, `0x2FDFE8`, `0x2FF878` | natives 0, 3, 20, 21, 29 | read | Object, AnimObject, MultiSplineModifier, UV scroll, Hide. |
 | `0x359A50`, `0x35A028`, `0x35A6E8`, `0x35A0C0` | MultiSplineModifier | read | Built, ticked, placed; its copies. |
