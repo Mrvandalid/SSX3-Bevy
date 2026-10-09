@@ -205,6 +205,8 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
         board.puffs.clear();
         // What the last step told objects, if no scripts took it.
         board.pushes.clear();
+        // The tick's begin: the near set gathered on its ticks.
+        board.tick_begin(world, i64::from(board.ticks));
         let mut ev = board.step_physics(&input, world, tuning, DT);
         // The pose (the anim chosen at the last step's end), then the air's
         // post-step, as the race orders them.

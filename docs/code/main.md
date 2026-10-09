@@ -172,7 +172,7 @@ The port (`Race::step`) follows the phases as its riding code splits them: every
 | `0x2306A8` | `gamemodule_tick` | read | Above (the order; callees not followed). |
 | `0x128AF0` | `riders_tick` | read | Above (the order; most phases not followed). |
 | `0x1216E0` | — | read | `rider_physics_step(rider)`. |
-| `0x120F20` | `rider_tick_begin` | read | Phase 1 (above): the near set (`world_collect_near` `0x332880`) and the eight lights (`rider_pick_lights`) refreshed when `game_tick` and `Rider+0x86C` agree modulo 3, or else when the near set's `+4` is not the octree's `+0xA0` (stale), or is and `PlaybackMan`'s `+0x70` is 3 (`playback_is_recording` `0x1448A8`) or 1 (never in retail); `0x1242B0` not followed. |
+| `0x120F20` | `rider_tick_begin` | read | Phase 1 (above): the near set (`world_collect_near` `0x332880`) and the eight lights (`rider_pick_lights`) refreshed when `game_tick` and `Rider+0x86C` agree modulo 3, or else when the near set's `+4` is not the octree's `+0xA0` (stale), or is and `PlaybackMan`'s `+0x70` is 3 (`playback_is_recording` `0x1448A8`) or 1 (never in retail); `0x1242B0` not followed. The near set's part ported: `Board::tick_begin` from `Race::step` (the octree's removals as `CollisionWorld::removals`, never counted while the port's collision keeps every page). |
 | `0x121068` | `rider_tick_state` | read | Phase 2: the controller's input, `rider_state_step`. |
 | `0x1210B0` | `rider_tick_checks` | read | Phase 3: the decays and the game's stuck reset. |
 | `0x121700`, `0x121728` | — | read | Unless interface-driven: the anim time (`0x11EB60`), `rider_pose`. |

@@ -282,7 +282,7 @@ Contact: `ssx3_ride::collide::from_world` places each instance's collision by it
 | `0x3AC828` | `scripts_block_link` | read | The block's offsets to pointers; the instance links. |
 | `0x22A358` | `world_draw_instance_lists` | read | Over a list of instance lists (each `+0x20`, linked through their first word), `0x229FB8` for each instance, then once more without one if `+0x50A4` is set. |
 | `0x229FB8` | — | read | One instance's draw test: flags `+0x08` 1 and 2, its location active and its page loaded ([render.md](render.md), *The instance draw test*). |
-| `0x333F20` | `instance_list_query` | read | A query against the instances near a rider (flags 0x20, 0x40, bounds). |
+| `0x333F20` | `instance_list_query` | read | A query against the instances of a rider's near set (`Rider+0x860`; flags 0x20, 0x40, bounds crossing strictly). Ported: `CollisionWorld::near_instance_hits` (2026-10-09; the port had met every instance). |
 | `0x334350` | `instance_query` | read | One instance, part by part, by its entry's collision kind. |
 | `0x104E70` | `rider_instance_query` | read | Picks the rider's hit among the query's. |
 | `0x105398` | `rider_instance_contact` | read | After each step: the hit kept for event 2, the push-out, the sound. |

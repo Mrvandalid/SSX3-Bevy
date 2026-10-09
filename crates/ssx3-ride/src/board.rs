@@ -518,8 +518,24 @@ pub struct Board {
     /// ([`Board::rail_obstacle`]).
     pub hips: Option<(Vec3, Vec3)>,
     /// The human player's: its body takes the deepest contact, an AI's the
-    /// shallowest (`0x32F388`).
+    /// shallowest (`0x32F388`), of the fine grid's triangles where an AI
+    /// rider's meets the coarse grid's (`ridertree_query_new`, `0x32F118`).
     pub human: bool,
+    /// The rider's index in the race's list (`Rider+0x86C`: the players
+    /// first, then the AI riders): its near set is gathered when the tick
+    /// and it agree modulo 3 ([`Board::tick_begin`]).
+    pub index: u32,
+    /// The rider's box (`Rider+0x400`, `+0x410`), from its last post-step
+    /// or placing (`rider_bounds`, [`crate::collide::rider_bounds`]).
+    pub bounds: (Vec3, Vec3),
+    /// The patches and instances near the rider (`Rider+0x860`), which its
+    /// own queries meet ([`crate::collide::NearSet`]).
+    pub near: crate::collide::NearSet,
+    /// The triangles its segments (`Rider+0x864`) and its body's sphere
+    /// tree (`+0x868`) last met on a patch, tried first next time
+    /// ([`crate::collide::PatchCache`]); `rider_place` clears both.
+    pub segment_cache: crate::collide::PatchCache,
+    pub body_cache: crate::collide::PatchCache,
     /// The size an outfit gives the rider (`rider_size` by the slot's
     /// outfit kind: 1.0 for kind 13, …), for a rider not in its own.
     pub outfit_size: Option<f32>,
@@ -1016,6 +1032,9 @@ impl Board {
             b.heading = flatten(b.heading, b.normal).unwrap_or(b.heading);
             b.set_ground_side();
         }
+        // Its near set, as `rider_setup` gathers it.
+        b.mark_bounds();
+        b.gather_near(world);
         b
     }
 
@@ -1024,7 +1043,10 @@ impl Board {
     /// kind 2, onto the curved patch), the hit nearest 0.979 of the way
     /// (50 cm above `point`) winning, and the rider `height` over it, or
     /// over `point` with no hit; its frame turned from upright onto the
-    /// ground's normal, the nose along `dir` seen from above.
+    /// ground's normal, the nose along `dir` seen from above. Its box
+    /// there (`rider_bounds`, the frame's up the ground's normal) and its
+    /// near set gathered in it (`world_collect_near`), its patch caches
+    /// clear.
     pub fn placed(world: &CollisionWorld, point: Vec3, dir: Vec3, height: f32) -> Self {
         const BELOW: f32 = 7000.0;
         const LEN: f32 = BELOW + 200.0;
@@ -1046,6 +1068,8 @@ impl Board {
             b.grounded = false;
         }
         b.ground_point = b.pos;
+        b.bounds = crate::collide::rider_bounds(b.pos, b.heading.cross(b.normal), b.heading, b.normal);
+        b.gather_near(world);
         b
     }
 
@@ -1094,6 +1118,11 @@ impl Board {
             body: None,
             hips: None,
             human: false,
+            index: 0,
+            bounds: crate::collide::rider_bounds(pos, Vec3::Z.cross(heading).normalize_or(Vec3::Y), heading.normalize_or(Vec3::X), Vec3::Z),
+            near: crate::collide::NearSet::default(),
+            segment_cache: crate::collide::PatchCache::default(),
+            body_cache: crate::collide::PatchCache::default(),
             outfit_size: None,
             last_wall: Vec3::ZERO,
             wall_count: 0.0,
@@ -1473,6 +1502,32 @@ impl Board {
         self.brake.target = -self.brake.target;
     }
 
+    /// The rider's box (`rider_bounds`, `0x11E150`) about its root with its
+    /// frame's side, forward and up as they stand, as each post-step takes
+    /// it ([`Board::air_post_step`], [`Board::ground_post_step`]).
+    pub fn mark_bounds(&mut self) {
+        let forward = self.frame_forward();
+        self.bounds = crate::collide::rider_bounds(self.pos, forward.cross(self.up), forward, self.up);
+    }
+
+    /// Gathers the rider's near set in its box (`world_collect_near`,
+    /// `0x332880`, on `Rider+0x860` with `+0x400`).
+    pub fn gather_near(&mut self, world: &CollisionWorld) {
+        world.gather_near(self.bounds.0, self.bounds.1, &mut self.near);
+    }
+
+    /// The near set's part of the tick's begin (`rider_tick_begin`,
+    /// `0x120F20`): gathered again in the box the last post-step left when
+    /// the tick (`game_tick`) and the rider's index agree modulo 3, or when
+    /// an object has left the octree since it was gathered. (The game also
+    /// gathers it every tick while the mission recorder records or plays,
+    /// `playback_is_recording` `0x1448A8`, which never happens in retail.)
+    pub fn tick_begin(&mut self, world: &CollisionWorld, tick: i64) {
+        if tick.rem_euclid(3) == i64::from(self.index % 3) || self.near.gathered_at != world.removals() {
+            self.gather_near(world);
+        }
+    }
+
     /// The end of the ground's post-step (`ground_post_step`, `0x13F178`),
     /// after the step and the contacts with objects and riders: the speed
     /// held to the cap again (the step's own hold comes before its forces).
@@ -1527,7 +1582,7 @@ impl Board {
     pub fn teleport(&mut self, world: &CollisionWorld, point: Vec3, dir: Vec3) {
         let speed = self.speed();
         let mut b = Board::placed(world, point, dir, 0.0);
-        (b.goofy, b.character, b.time_scale, b.kick, b.launch, b.reset, b.human, b.tumble_air) = (self.goofy, self.character, self.time_scale, self.kick, self.launch, self.reset, self.human, self.tumble_air);
+        (b.goofy, b.character, b.time_scale, b.kick, b.launch, b.reset, b.human, b.tumble_air, b.index) = (self.goofy, self.character, self.time_scale, self.kick, self.launch, self.reset, self.human, self.tumble_air, self.index);
         b.vel = b.heading * speed;
         *self = b;
     }
@@ -1538,7 +1593,7 @@ impl Board {
     /// everything else as new.
     pub fn place_on_path(&mut self, world: &CollisionWorld, point: Vec3, dir: Vec3) {
         let mut b = Board::placed(world, point, dir, 200.0);
-        (b.goofy, b.character, b.time_scale, b.kick, b.launch, b.reset, b.human, b.tumble_air) = (self.goofy, self.character, self.time_scale, self.kick, self.launch, self.reset, self.human, self.tumble_air);
+        (b.goofy, b.character, b.time_scale, b.kick, b.launch, b.reset, b.human, b.tumble_air, b.index) = (self.goofy, self.character, self.time_scale, self.kick, self.launch, self.reset, self.human, self.tumble_air, self.index);
         b.vel = Vec3::new(b.heading.x, b.heading.y, 0.0) * 833.3334;
         *self = b;
     }
@@ -1705,6 +1760,7 @@ impl Board {
     /// [`Board::air_post_step`]).
     pub fn step(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
         self.puffs.clear();
+        self.tick_begin(world, i64::from(self.ticks));
         let mut ev = self.step_physics(input, world, t, dt);
         self.air_post_step(world, t, dt, &mut ev);
         self.ground_post_step(world, t, &mut ev);
@@ -1730,6 +1786,10 @@ impl Board {
     /// ground's normal, also on the step that leaves the ground, before the
     /// air's mode), skipped for an AI rider near its path.
     pub fn ground_post_step(&mut self, world: &CollisionWorld, t: &Tuning, ev: &mut Events) {
+        // `rider_bounds` before the body's collision.
+        if self.ground_post {
+            self.mark_bounds();
+        }
         if self.ground_post && !self.near_path {
             self.pos = self.walls(world, self.pos, t, false, ev);
         }
@@ -1747,11 +1807,21 @@ impl Board {
     pub fn air_post_step(&mut self, world: &CollisionWorld, t: &Tuning, dt: f32, ev: &mut Events) {
         if let Some(dt) = self.tumble_post.take() {
             self.tumble_post_step(world, t, dt);
+            // `tumble_ground_post`, `tumble_air_post`: `rider_bounds` after
+            // the body's push.
+            self.mark_bounds();
+        } else if self.rail_post.is_some() || self.physics_mode() == crate::camera::Mode::Arc {
+            // `rail_post_step` begins with `rider_bounds`; the arc's
+            // post-step (`0x139528`) is nothing else.
+            self.mark_bounds();
         }
         if !std::mem::take(&mut self.air_post) {
             return;
         }
         self.land(world, ev);
+        // `air_touchdown`: `rider_bounds` after the touchdown, before the
+        // body's collision.
+        self.mark_bounds();
         self.pos = self.walls(world, self.pos, t, true, ev);
         if !self.grounded {
             if !self.falling {
@@ -2197,7 +2267,10 @@ impl Board {
     /// `lost_board_collide` (`0x137138`, first in the tumble's post-step):
     /// the board's four spheres (`lost_board_spheres`, `0x137550`: along
     /// its X at ±70 and ±30 cm × the model's size, 20 cm each, bound 90 ×
-    /// the size) against the world. On a hit it moves out by 1.1 × the
+    /// the size) against the world (`world_query_pick`, no near set: its
+    /// query's human flag is clear whoever rides, `li a2, 1` at
+    /// `0x137180`, so the patches' coarse grid and the shallowest hit,
+    /// [`CollisionWorld::world_body_contact`]). On a hit it moves out by 1.1 × the
     /// depth; coming in faster than 555.6 cm/s or on a face steeper than
     /// n.z 0.8 it bounces (v gains n × (the speed in + max(half of it,
     /// 27.8))), its spin × 0.85, and below 4π rad/s kicked at random (an
@@ -2207,7 +2280,7 @@ impl Board {
         let Some(mut b) = self.lost_board else { return };
         let size = self.size();
         let spheres = b.spheres(size);
-        let Some(c) = world.body_contact(&spheres, (b.pos, 90.0 * size), Vec3::ZERO, self.human) else { return };
+        let Some(c) = world.world_body_contact(&spheres, (b.pos, 90.0 * size), Vec3::ZERO, false) else { return };
         let n = c.normal;
         b.pos += n * (c.depth * 1.1);
         let into = -n.dot(b.vel);
@@ -2912,11 +2985,12 @@ impl Board {
         let n = self.normal;
         let at = target + self.ground_side * (45.0 * self.size() * self.lean.value);
         self.pos = target;
-        // From 200 above to 100 below: those within 73° of the old normal
-        // first, then the one nearest 50 above, then an instance's over a
-        // patch's and the lower id.
+        // From 200 above to 100 below, against the rider's near set
+        // (`world_segment_hits` with the segments' cache): those within 73°
+        // of the old normal first, then the one nearest 50 above, then an
+        // instance's over a patch's and the lower id.
         let mut hits = Vec::new();
-        world.segment_hits(at + n * 200.0, -n, 300.0, &mut hits);
+        world.near_segment_hits(&self.near, &mut self.segment_cache, at + n * 200.0, -n, 300.0, &mut hits);
         let Some(hit) = hits.into_iter().min_by(|a, b| {
             let key = |h: &crate::collide::Hit| (h.outward.dot(n) < 0.3, (h.t - 150.0).abs(), world.pick_rank(h.tri));
             let (ka, kb) = (key(a), key(b));
@@ -2997,7 +3071,8 @@ impl Board {
             Some((at, up)) => (up, at),
             None => (self.normal, self.pos),
         };
-        // `air_contact`'s pick (`world_segment_pick`, `0x333D98`): of the
+        // `air_contact`'s pick (`world_segment_pick`, `0x333D98`, on the
+        // rider's near set with the segments' cache): of the
         // segment's hits, the one whose fraction from the bottom is nearest
         // 0.575 (30 cm above the bone); on a tie an object's over the
         // terrain's, then the lower id. Below the bone (a fraction under
@@ -3006,7 +3081,7 @@ impl Board {
         // ([`CollisionWorld::on_surface`]): the board lands where the grid
         // reaches it, up to a few cm before the curved snow does.
         let mut hits = Vec::new();
-        world.segment_hits(at - up * 200.0, up, 400.0, &mut hits);
+        world.near_segment_hits(&self.near, &mut self.segment_cache, at - up * 200.0, up, 400.0, &mut hits);
         let Some(hit) = hits.into_iter().min_by(|a, b| {
             let key = |h: &crate::collide::Hit| ((h.t - 230.0).abs(), world.pick_rank(h.tri));
             let (ka, kb) = (key(a), key(b));
@@ -3282,7 +3357,7 @@ impl Board {
     /// clamp(half of it, 27.8, 555.6)). Below 50 cm/s the velocity stops.
     fn tumble_ground_post(&mut self, world: &CollisionWorld, t: &Tuning) {
         let (spheres, bound) = crate::object::spheres(self, t);
-        if let Some(c) = world.body_contact(&spheres, bound, self.normal, true) {
+        if let Some(c) = world.near_body_contact(&self.near, &mut self.body_cache, &spheres, bound, self.normal, true) {
             let g = self.normal;
             let along = c.normal.dot(g);
             if along > -0.9999 {
@@ -3311,7 +3386,7 @@ impl Board {
     fn tumble_probe(&mut self, world: &CollisionWorld, dir: Vec3) -> Option<crate::collide::Hit> {
         let mut hits = Vec::new();
         let from = self.pos - dir * 200.0;
-        world.segment_hits(from, dir, 400.0, &mut hits);
+        world.near_segment_hits(&self.near, &mut self.segment_cache, from, dir, 400.0, &mut hits);
         let hit = hits.into_iter().min_by(|a, b| (a.t / 400.0 - 0.575).abs().total_cmp(&(b.t / 400.0 - 0.575).abs()).then(world.pick_rank(a.tri).cmp(&world.pick_rank(b.tri))))?;
         self.ground_patch = world.patch_hit(&hit, from, dir).map(|(id, u, v, _)| (id, u, v));
         Some(hit)
@@ -3330,7 +3405,7 @@ impl Board {
     /// 0.9) the speed into the hit goes; the flight is predicted again.
     fn tumble_air_post(&mut self, world: &CollisionWorld, t: &Tuning) -> bool {
         let (spheres, bound) = crate::object::spheres(self, t);
-        let Some(c) = world.body_contact(&spheres, bound, Vec3::ZERO, self.human) else { return false };
+        let Some(c) = world.near_body_contact(&self.near, &mut self.body_cache, &spheres, bound, Vec3::ZERO, self.human) else { return false };
         let nh = c.normal;
         let ground = self.tumble_probe(world, nh);
         if let Some(g) = ground {
@@ -3883,7 +3958,7 @@ impl Board {
         if let Some(body) = self.body {
             // The body's sphere tree (`air_body_collide`, `0x13AA48`;
             // `ground_body_collide`, `0x13F488`): its one contact a step
-            // ([`CollisionWorld::body_contact`]), floors near the board's
+            // ([`CollisionWorld::near_body_contact`]), floors near the board's
             // up (in the air) or the ground's normal (riding) left out.
             // In the air the drawn rider's up (`Rider+0x180`, the trick's
             // spin and flip in it: upside down the snow isn't a floor to
@@ -3891,7 +3966,7 @@ impl Board {
             let reference = if air { crate::crash::Axes::drawn(self.heading, self.up, self.drawn[0], self.drawn[1], self.drawn_share).up } else { self.normal };
             let spheres: [(Vec3, f32); crate::pose::COLLIDING] = std::array::from_fn(|k| (target + body[k], crate::pose::SPHERES[k].1));
             let bound = (spheres[0].0, crate::pose::BOUND * self.size());
-            if let Some(c) = world.body_contact(&spheres, bound, reference, self.human) {
+            if let Some(c) = world.near_body_contact(&self.near, &mut self.body_cache, &spheres, bound, reference, self.human) {
                 // Riding, a wall leaning over is taken square to the ground;
                 // pushed out by 1.1 × the depth, the speed into it replaced
                 // by a bounce of max(5% of it, 27.8 cm/s).

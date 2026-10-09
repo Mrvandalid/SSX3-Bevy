@@ -19,6 +19,9 @@ use ssx3_formats::world::{World, names, patch::Patch};
 
 use crate::rail::Rails;
 
+mod near;
+pub use near::{NearSet, PatchCache, rider_bounds};
+
 /// Interpolate the vertex normals across the triangle (terrain); otherwise use the face normal.
 pub const SMOOTH: u8 = 1;
 /// From a model's collision hull (`.ssb` kind 12) rather than the terrain.
@@ -126,6 +129,7 @@ pub struct Builder {
     trees: Vec<Tree>,
     groups: Vec<u32>,
     patches: Vec<(u32, Patch)>,
+    patch_grids: Vec<near::PatchGrid>,
     parts: HashMap<(ObjectId, u8), Body>,
 }
 
@@ -245,7 +249,7 @@ impl Builder {
 
     /// Bins the triangles on a grid of `cell`-sized squares (cm) in the XY plane.
     pub fn build(self, cell: f32) -> CollisionWorld {
-        let Builder { positions, normals, tris, sources, sided, rests, trees, mut groups, patches, parts } = self;
+        let Builder { positions, normals, tris, sources, sided, rests, trees, mut groups, patches, patch_grids, parts } = self;
         groups.dedup();
         let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
         for p in &positions {
@@ -312,7 +316,38 @@ impl Builder {
                 }
             }
         }
-        CollisionWorld { positions, normals, tris, sources, sided, rests, bounds, by_instance, moving: HashMap::new(), trees, trees_by_instance, box_grid, moved_boxes: Default::default(), groups, grid, patches, parts, boxes: Default::default(), rolling: Default::default(), static_boxes: HashMap::new(), gates: HashMap::new(), motions: HashMap::new(), rails: Rails::default(), stalls: Rails::default() }
+        let patch_bins = near::patch_bins(&patches);
+        CollisionWorld {
+            positions,
+            normals,
+            tris,
+            sources,
+            sided,
+            rests,
+            bounds,
+            by_instance,
+            moving: HashMap::new(),
+            trees,
+            trees_by_instance,
+            box_grid,
+            moved_boxes: Default::default(),
+            groups,
+            grid,
+            patches,
+            patch_grids,
+            patch_bins,
+            instance_bins: HashMap::new(),
+            off: Default::default(),
+            removals: 0,
+            parts,
+            boxes: Default::default(),
+            rolling: Default::default(),
+            static_boxes: HashMap::new(),
+            gates: HashMap::new(),
+            motions: HashMap::new(),
+            rails: Rails::default(),
+            stalls: Rails::default(),
+        }
     }
 }
 
@@ -351,6 +386,19 @@ pub struct CollisionWorld {
     /// Each terrain patch and its grid's first vertex ([`add_patch`]), in
     /// vertex order: what [`CollisionWorld::on_surface`] refines hits on.
     patches: Vec<(u32, Patch)>,
+    /// Per patch, its triangles ([`near::PatchGrid`]).
+    patch_grids: Vec<near::PatchGrid>,
+    /// The patches by their boxes, and the instances that collide by their
+    /// boxes as placed, binned for gathering the riders' near sets
+    /// ([`near::NEAR_CELL`] squares).
+    patch_bins: HashMap<(i32, i32), Vec<u32>>,
+    instance_bins: HashMap<(i32, i32), Vec<ObjectId>>,
+    /// The instances whose collision the scripts turned off
+    /// ([`CollisionWorld::set_off`]).
+    off: std::collections::HashSet<ObjectId>,
+    /// How many objects have left the octree (its `+0xA0`,
+    /// [`CollisionWorld::note_removal`]).
+    removals: u32,
     pub positions: Vec<Vec3>,
     /// Per vertex; zero where the triangles are not [`SMOOTH`].
     pub normals: Vec<Vec3>,
@@ -471,9 +519,22 @@ impl CollisionWorld {
         self.rolling.contains(&instance)
     }
 
-    /// An instance's box as placed (its `+0x60`, min and max).
+    /// An instance's box as placed (its `+0x60`, min and max): what the
+    /// world's queries test it by first (flag 0x20), and gather it into the
+    /// riders' near sets by ([`CollisionWorld::gather_near`]).
     pub fn set_static_box(&mut self, instance: ObjectId, lo: Vec3, hi: Vec3) {
-        self.static_boxes.insert(instance, (lo, hi));
+        if let Some((a, b)) = self.static_boxes.insert(instance, (lo, hi)) {
+            for cell in near::cells(a, b) {
+                if let Some(v) = self.instance_bins.get_mut(&cell) {
+                    v.retain(|&i| i != instance);
+                }
+            }
+        }
+        if self.has_instance(instance) {
+            for cell in near::cells(lo, hi) {
+                self.instance_bins.entry(cell).or_default().push(instance);
+            }
+        }
     }
 
     /// The box a posed instance's parts are met through ([`Gate`]): the
@@ -648,6 +709,11 @@ impl CollisionWorld {
     /// Turns an instance's collision off or back on (Hide, DeadNode: its
     /// flags 0x60 cleared).
     pub fn set_off(&mut self, instance: ObjectId, off: bool) {
+        if off {
+            self.off.insert(instance);
+        } else {
+            self.off.remove(&instance);
+        }
         for &k in self.trees_by_instance.get(&instance).into_iter().flatten() {
             let t = &mut self.trees[k];
             t.flags = if off { t.flags | OFF } else { t.flags & !OFF };
@@ -735,11 +801,17 @@ impl CollisionWorld {
 
     /// The terrain patch a triangle belongs to, if it's terrain.
     fn patch_of(&self, tri: u32) -> Option<&Patch> {
+        self.patch_index(tri).map(|k| &self.patches[k as usize].1)
+    }
+
+    /// The index of the terrain patch a triangle belongs to, if it's
+    /// terrain.
+    fn patch_index(&self, tri: u32) -> Option<u32> {
         let tri = self.tris.get(tri as usize)?;
-        let k = self.patches.partition_point(|(base, _)| *base <= tri.v[0]);
-        let (base, patch) = self.patches.get(k.checked_sub(1)?)?;
+        let k = self.patches.partition_point(|(base, _)| *base <= tri.v[0]).checked_sub(1)?;
+        let base = self.patches.get(k)?.0;
         let n = PATCH_CELLS as u32 + 1;
-        tri.v.iter().all(|&v| v >= *base && v < base + n * n).then_some(patch)
+        tri.v.iter().all(|&v| v >= base && v < base + n * n).then_some(k as u32)
     }
 
     /// How a pick ranks a hit on `tri` among hits at the same distance
@@ -837,15 +909,6 @@ impl CollisionWorld {
         for h in out.iter_mut() {
             *h = self.on_surface(h, origin, dir);
         }
-    }
-
-    /// A rider's segment query (`world_segment_hits`, `0x3339C0`, under the
-    /// ground probe and `world_segment_pick`): [`Self::raycast_all_surface`]
-    /// with only the patches whose flags have bit 0 (flags 8 and 0xA never
-    /// pass; 0x40, a loaded location's, every patch here has).
-    pub fn segment_hits(&self, origin: Vec3, dir: Vec3, max_t: f32, out: &mut Vec<Hit>) {
-        self.raycast_all_surface(origin, dir, max_t, out);
-        out.retain(|h| self.patch_flags(h.tri) & 1 != 0);
     }
 
     fn hit(&self, origin: Vec3, dir: Vec3, t: f32, i: u32, u: f32, v: f32) -> Hit {
@@ -1008,31 +1071,20 @@ impl CollisionWorld {
         out.sort_by(|a, b| b.depth.total_cmp(&a.depth));
     }
 
-    /// The body's sphere tree against the world (`RiderSphereTree`, the
-    /// query `0x32F118` through `0x333D98`; `docs/code/crash.md`): `spheres`
-    /// (centre, radius) and the tree's `bound` (its centre the first
-    /// sphere's). Per triangle (`ridertree_triangle`, `0x329C88`; `tree_triangle`):
-    /// skipped when its front lies within 0.8 of `reference` (the drawn
-    /// rider's up in the air, the ground's normal riding: floors aren't the body's; the
-    /// patch test's rule, `patch_segment_hit`), the bound within reach; of
-    /// the spheres within reach of the plane that touch it, the one deepest
-    /// behind it, pushed out of the front.
-    /// Instance sphere trees and moving parts too. Of the hits the deepest
-    /// for the human player, the shallowest for an AI rider (`0x32F388`).
-    pub fn body_contact(&self, spheres: &[(Vec3, f32)], bound: (Vec3, f32), reference: Vec3, human: bool) -> Option<Contact> {
-        let mut hits = Vec::new();
-        self.tree_hits(spheres, bound, reference, |f| f & NOT_SOLID == 0, &mut hits);
-        hits.into_iter().reduce(|b, c| if (human && c.depth > b.depth) || (!human && c.depth < b.depth) { c } else { b })
-    }
-
     /// The rider's sphere tree against the untagged instance parts, every
     /// hit (`rider_instance_contact`, `0x105398`: the query `0x32F118`
     /// through `instance_list_query` in mode 1, up to 64), as
-    /// [`Self::body_contact`] meets them, no floor left out.
+    /// [`Self::near_body_contact`] meets them, no floor left out.
     /// An object holding a query box ([`Self::set_query_box`]) is met as
     /// that box: the tree's bound against it (`ridertree_box`, `0x32AD80`,
     /// whose mask loop tests the bound each time; [`sphere_box`]).
     pub fn instance_hits(&self, spheres: &[(Vec3, f32)], bound: (Vec3, f32), out: &mut Vec<Contact>) {
+        self.instance_hits_all(spheres, bound, out);
+        out.truncate(64);
+    }
+
+    /// [`Self::instance_hits`], every hit.
+    fn instance_hits_all(&self, spheres: &[(Vec3, f32)], bound: (Vec3, f32), out: &mut Vec<Contact>) {
         out.clear();
         self.tree_hits(spheres, bound, Vec3::ZERO, |f| f & OBJECT != 0 && f & OFF == 0, out);
         if !self.boxes.is_empty() {
@@ -1044,11 +1096,10 @@ impl CollisionWorld {
                 }
             }
         }
-        out.truncate(64);
     }
 
     /// A sphere tree's hits on the triangles and trees `keep` takes by their
-    /// flags ([`Self::body_contact`]).
+    /// flags ([`Self::near_body_contact`]).
     fn tree_hits(&self, spheres: &[(Vec3, f32)], bound: (Vec3, f32), reference: Vec3, keep_flags: impl Fn(u8) -> bool, out: &mut Vec<Contact>) {
         let mut keep = |c: Contact| out.push(c);
         let (centre, radius) = bound;
@@ -1152,7 +1203,7 @@ fn ray_triangle(origin: Vec3, dir: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<(f
 
 /// A sphere tree against one triangle as the terrain's triangles and
 /// one-sided meshes take it (`ridertree_triangle`, `0x329C88`;
-/// `docs/code/world.md`; see [`CollisionWorld::body_contact`]). `n` is the
+/// `docs/code/world.md`; see [`CollisionWorld::near_body_contact`]). `n` is the
 /// triangle's front (the port winds every triangle so `(b − a) × (c − a)`
 /// is up on the snow and outward on a hull). The tree's bound must lie
 /// within its radius of the plane on either side and touch the triangle;
@@ -1478,6 +1529,7 @@ fn add_patch(b: &mut Builder, p: &Patch, location: u8) {
     let quads = (0..n as u32).flat_map(|j| (0..n as u32).map(move |i| j * row + i));
     // In the game's order: by rows of v, the far triangle of each quad first.
     let tris = quads.flat_map(|a| [[a + 1, a + row + 1, a + row], [a, a + 1, a + row]]);
+    b.patch_grids.push(near::PatchGrid { first_tri: b.tris.len() as u32 });
     b.group();
     b.add_mesh(&positions, None, tris, (p.header[2] & 0xFFFF) as u16, location, 0);
 }
@@ -1575,17 +1627,17 @@ mod tests {
         let w = b.build(300.0);
         let spheres = [(Vec3::new(20.0, 0.0, 100.0), 25.0), (Vec3::new(10.0, 0.0, 160.0), 20.0)];
         let bound = (spheres[0].0, 78.0);
-        let c = w.body_contact(&spheres, bound, Vec3::Z, true).unwrap();
+        let c = w.world_body_contact(&spheres, bound, Vec3::Z, true).unwrap();
         assert!((c.depth - 10.0).abs() < 1e-3 && c.normal.x > 0.99 && c.point.distance(Vec3::new(0.0, 0.0, 160.0)) < 1e-3, "{c:?}");
         // With the floor counted, the human takes the deepest, an AI the shallowest.
-        let c = w.body_contact(&spheres, bound, Vec3::Y, true).unwrap();
+        let c = w.world_body_contact(&spheres, bound, Vec3::Y, true).unwrap();
         assert!((c.depth - 15.0).abs() < 1e-3 && c.normal.z > 0.99, "{c:?}");
-        let c = w.body_contact(&spheres, bound, Vec3::Y, false).unwrap();
+        let c = w.world_body_contact(&spheres, bound, Vec3::Y, false).unwrap();
         assert!((c.depth - 10.0).abs() < 1e-3 && c.normal.x > 0.99, "{c:?}");
         // Behind the wall (its front is +x), still pushed out of the front:
         // 10 cm behind with a 25 cm sphere is 35 cm deep.
         let behind = [(Vec3::new(-10.0, 0.0, 300.0), 25.0)];
-        let c = w.body_contact(&behind, (behind[0].0, 78.0), Vec3::Z, true).unwrap();
+        let c = w.world_body_contact(&behind, (behind[0].0, 78.0), Vec3::Z, true).unwrap();
         assert!((c.depth - 35.0).abs() < 1e-3 && c.normal.x > 0.99, "{c:?}");
     }
 

@@ -1,0 +1,518 @@
+//! The rider's near set (`Rider+0x860`, `docs/code/world.md`): the patches
+//! and instances round the rider, gathered from its box one tick in three
+//! (`rider_tick_begin`, `0x120F20`), which the rider's own queries meet in
+//! place of the world: the segments (the ground probe, the touchdown's
+//! contact, the tumble's probe) and the body's sphere tree
+//! (`world_segment_hits`, `0x3339C0`, under `world_segment_pick`,
+//! `0x333D98`), and the instance contact (`instance_list_query`,
+//! `0x333F20`).
+//!
+//! A patch gives a query one hit (`patch_segment_hit`, `0x32B1A8`): the
+//! first of its triangles met in grid order, the triangle a cache names
+//! tried first. The rider keeps two caches, its segments' (`+0x864`) and its
+//! body's (`+0x868`). The body's query is a fine grid's for the human player
+//! and a coarse one's (3 × 3 quads) for an AI rider (`ridertree_query_new`,
+//! `0x32F118`, keeps the human flag at the query's `+0x00`, which
+//! `patch_segment_hit` reads as the grid's kind).
+
+use std::collections::HashMap;
+
+use glam::Vec3;
+use ssx3_formats::world::model::ObjectId;
+use ssx3_formats::world::patch::Patch;
+
+use super::{CollisionWorld, Contact, Hit, NOT_SOLID, PATCH_CELLS, tree_triangle};
+
+/// The squares (cm) the patches and instances are binned on for gathering.
+pub(super) const NEAR_CELL: f32 = 2048.0;
+
+/// A segment query's kind (`0x32DBC8`'s `+0x00`, 2 for every rider's
+/// segment): the fine grid, each hit refined onto the curved patch.
+const SEGMENT: u8 = 2;
+
+/// The sphere tree's query for the human player (`+0x00` 1: the fine grid,
+/// not refined) and for an AI rider (0: the coarse grid).
+const FINE: u8 = 1;
+const COARSE: u8 = 0;
+
+/// A patch's triangles in the world's list: the first (its grid's 162 in
+/// order, by quads in rows, the far triangle of each first, less those
+/// the builder drops for want of area).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PatchGrid {
+    pub first_tri: u32,
+}
+
+/// The XY squares a box covers.
+pub(super) fn cells(lo: Vec3, hi: Vec3) -> impl Iterator<Item = (i32, i32)> {
+    let cell = |v: f32| (v / NEAR_CELL).floor() as i32;
+    let (x0, x1, y0, y1) = (cell(lo.x), cell(hi.x), cell(lo.y), cell(hi.y));
+    (x0..=x1).flat_map(move |x| (y0..=y1).map(move |y| (x, y)))
+}
+
+/// The patches by their boxes (`+0x158`–`+0x16C`).
+pub(super) fn patch_bins(patches: &[(u32, Patch)]) -> HashMap<(i32, i32), Vec<u32>> {
+    let mut bins: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
+    for (k, (_, p)) in patches.iter().enumerate() {
+        for cell in cells(Vec3::from(p.bounds_min), Vec3::from(p.bounds_max)) {
+            bins.entry(cell).or_default().push(k as u32);
+        }
+    }
+    bins
+}
+
+/// `rider_bounds` (`0x11E150`, from every post-step and `rider_place`):
+/// the rider's box (`Rider+0x400`, `+0x410`), from its root (`+0x110`)
+/// and its frame's side, forward and up (`+0x1A0`, `+0x1B0`, `+0x1C0`):
+/// the root and the eight corners ±150 cm along the forward, ±100 across,
+/// +250 and −50 along the up (whatever the rider's size), summed in that
+/// order. What its near set is gathered in.
+pub fn rider_bounds(root: Vec3, side: Vec3, forward: Vec3, up: Vec3) -> (Vec3, Vec3) {
+    let (mut lo, mut hi) = (root, root);
+    for f in [150.0, -150.0] {
+        for s in [100.0, -100.0] {
+            for u in [250.0, -50.0] {
+                let c = root + forward * f + side * s + up * u;
+                lo = lo.min(c);
+                hi = hi.max(c);
+            }
+        }
+    }
+    (lo, hi)
+}
+
+/// A rider's near set (`Rider+0x860`, filled by `world_collect_near`,
+/// `0x332880`): the patches whose boxes meet its box, and the instances
+/// (each place of one, [`super::Hit::copy`]) whose boxes do, as the octree
+/// held them then.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NearSet {
+    /// The octree's removal count as it was gathered (`+0x04`): a set
+    /// gathered before an object left the octree is stale.
+    pub gathered_at: u32,
+    patches: Vec<u32>,
+    instances: Vec<(ObjectId, u8)>,
+}
+
+impl NearSet {
+    /// The patches, by their index in the world.
+    pub fn patches(&self) -> &[u32] {
+        &self.patches
+    }
+
+    /// The instances, each with the place it was gathered at.
+    pub fn instances(&self) -> &[(ObjectId, u8)] {
+        &self.instances
+    }
+
+    fn has_instance(&self, instance: ObjectId, copy: u8) -> bool {
+        self.instances.binary_search(&(instance, copy)).is_ok()
+    }
+}
+
+/// The triangle `patch_segment_hit` last returned through a rider's cache
+/// (`Rider+0x864`, `+0x868`: 0x10 bytes, the patch, its quad and triangle,
+/// and the query's kind), tried first when the same patch comes up again in
+/// a query of that kind. `rider_place` clears both.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PatchCache(Option<Cached>);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Cached {
+    patch: u32,
+    /// The quad (row × the grid's width + column) and its triangle (0 the
+    /// far one).
+    quad: u16,
+    which: u8,
+    kind: u8,
+}
+
+impl PatchCache {
+    pub fn clear(&mut self) {
+        self.0 = None;
+    }
+
+    /// `patch_segment_hit`'s answer from the triangles of `patch` a query
+    /// of `kind` meets (quad, triangle, hit): the cached one when the cache
+    /// names it for this kind and it is met; otherwise (the cache forgotten
+    /// if it named this patch) the first met in grid order, which the cache
+    /// then names.
+    fn pick<T: Copy>(&mut self, patch: u32, kind: u8, met: &[(u16, u8, T)]) -> Option<T> {
+        if let Some(c) = self.0.filter(|c| c.patch == patch && c.kind == kind) {
+            if let Some(&(_, _, t)) = met.iter().find(|(q, w, _)| (*q, *w) == (c.quad, c.which)) {
+                return Some(t);
+            }
+            self.0 = None;
+        }
+        let &(quad, which, t) = met.iter().min_by_key(|(q, w, _)| (*q, *w))?;
+        self.0 = Some(Cached { patch, quad, which, kind });
+        Some(t)
+    }
+}
+
+/// Whether two boxes overlap, strictly on every axis (the queries' test).
+fn crosses((a, b): (Vec3, Vec3), lo: Vec3, hi: Vec3) -> bool {
+    a.x < hi.x && lo.x < b.x && a.y < hi.y && lo.y < b.y && a.z < hi.z && lo.z < b.z
+}
+
+/// Whether two boxes meet, the faces included (the gathering's test).
+fn meets((a, b): (Vec3, Vec3), lo: Vec3, hi: Vec3) -> bool {
+    lo.x <= b.x && a.x <= hi.x && lo.y <= b.y && a.y <= hi.y && lo.z <= b.z && a.z <= hi.z
+}
+
+/// A triangle `patch_segment_hit` passes over: its normal's length under
+/// 0.1 (1 over it above 10, so the cached normal is the "none" mark).
+fn thin([a, b, c]: [Vec3; 3]) -> bool {
+    (b - a).cross(c - a).length_squared() < 0.01
+}
+
+/// A box round points.
+fn bounds(points: &[Vec3]) -> (Vec3, Vec3) {
+    points.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), &p| (lo.min(p), hi.max(p)))
+}
+
+/// A sphere tree query's box (`0x329890`): its spheres', or with none its
+/// bound's.
+fn query_box(spheres: &[(Vec3, f32)], (centre, radius): (Vec3, f32)) -> (Vec3, Vec3) {
+    if spheres.is_empty() {
+        return (centre - Vec3::splat(radius), centre + Vec3::splat(radius));
+    }
+    spheres.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), &(c, r)| (lo.min(c - Vec3::splat(r)), hi.max(c + Vec3::splat(r))))
+}
+
+impl CollisionWorld {
+    /// How many objects have left the octree (its `+0xA0`): the loader's
+    /// unloading, a sound trigger's or a camera trigger's removal. A near
+    /// set gathered before the last is gathered again at the next tick's
+    /// begin.
+    pub fn removals(&self) -> u32 {
+        self.removals
+    }
+
+    /// An object has left the octree ([`Self::removals`]).
+    pub fn note_removal(&mut self) {
+        self.removals = self.removals.wrapping_add(1);
+    }
+
+    /// `world_collect_near` (`0x332880`) into `near` for the box `lo`–`hi`
+    /// (the rider's, [`rider_bounds`]): the octree's removal count, the
+    /// patches whose boxes (`+0x158`–`+0x16C`) meet it, faces included
+    /// (`octree_walk_near` `0x33B210`, `octree_take_near` `0x340888`), and
+    /// the instances that collide whose boxes meet it
+    /// (`octree_collect_instances`, `0x3304A0`): with flag 0x20 their own
+    /// as placed (`+0x60`), with 0x40 their object's moving bounds, each
+    /// copy of a MultiSplineModifier by its own; none whose collision the
+    /// scripts turned off (their flags 0x60 cleared). No room is checked
+    /// (64 patches, 64 instances). The game's order is the octree's walk;
+    /// here the patches go by their index and the instances by id.
+    pub fn gather_near(&self, lo: Vec3, hi: Vec3, near: &mut NearSet) {
+        near.gathered_at = self.removals;
+        near.patches.clear();
+        near.instances.clear();
+        for cell in cells(lo, hi) {
+            for &k in self.patch_bins.get(&cell).into_iter().flatten() {
+                let p = &self.patches[k as usize].1;
+                if meets((Vec3::from(p.bounds_min), Vec3::from(p.bounds_max)), lo, hi) {
+                    near.patches.push(k);
+                }
+            }
+            for &id in self.instance_bins.get(&cell).into_iter().flatten() {
+                if self.off.contains(&id) || matches!(self.gates.get(&id), Some(super::Gate::Moving(_))) {
+                    continue;
+                }
+                if self.static_boxes.get(&id).is_some_and(|&b| meets(b, lo, hi)) {
+                    near.instances.push((id, 0));
+                }
+            }
+        }
+        for (&id, gate) in &self.gates {
+            if let super::Gate::Moving(boxes) = gate
+                && !self.off.contains(&id)
+            {
+                for (copy, &b) in boxes.iter().enumerate() {
+                    if meets(b, lo, hi) {
+                        near.instances.push((id, copy as u8));
+                    }
+                }
+            }
+        }
+        near.patches.sort_unstable();
+        near.patches.dedup();
+        near.instances.sort_unstable();
+        near.instances.dedup();
+    }
+
+    /// Whether a query with the box `lo`–`hi` takes patch `k` from a near
+    /// set (`world_segment_hits`): its flags `+0x0A` with 0x01 and 0x40
+    /// (0x40 marks every patch of an activated location, as every one here
+    /// is; flags 8 and 0xA never pass) and its box crossing the query's.
+    fn patch_taken(&self, k: u32, lo: Vec3, hi: Vec3) -> bool {
+        let p = &self.patches[k as usize].1;
+        (p.header[2] >> 16) & 1 != 0 && crosses((Vec3::from(p.bounds_min), Vec3::from(p.bounds_max)), lo, hi)
+    }
+
+    /// Whether a query with the box `lo`–`hi` meets an instance's parts at
+    /// place `copy` through a near set: the instance gathered there, and
+    /// its box crossing the query's (`world_segment_hits`,
+    /// `instance_list_query`: flag 0x20 its own as placed, 0x40 its
+    /// object's moving bounds).
+    fn near_reaches(&self, near: &NearSet, instance: ObjectId, copy: u8, lo: Vec3, hi: Vec3) -> bool {
+        near.has_instance(instance, copy) && self.box_reaches(instance, copy, lo, hi)
+    }
+
+    /// Whether a query's box crosses an instance's at place `copy`: flag
+    /// 0x20 its own as placed (`+0x60`), 0x40 its object's moving bounds
+    /// ([`Self::reaches`]).
+    fn box_reaches(&self, instance: ObjectId, copy: u8, lo: Vec3, hi: Vec3) -> bool {
+        match self.gates.get(&instance) {
+            Some(_) => self.reaches(instance, copy, lo, hi),
+            None => self.static_boxes.get(&instance).is_none_or(|&b| crosses(b, lo, hi)),
+        }
+    }
+
+    /// A triangle of patch `k`'s fine grid: its quad (row × 9 + column)
+    /// and which of the two (0 the far one, holding the quad's far corner).
+    fn fine_cell(&self, k: u32, tri: u32) -> (u16, u8) {
+        let base = self.patches[k as usize].0;
+        let row = PATCH_CELLS as u32 + 1;
+        let v = self.tris[tri as usize].v.map(|v| v - base);
+        let (i, j) = (v.iter().map(|v| v % row).min().unwrap_or(0), v.iter().map(|v| v / row).min().unwrap_or(0));
+        let far = (j + 1) * row + i + 1;
+        ((j * PATCH_CELLS as u32 + i) as u16, u8::from(!v.contains(&far)))
+    }
+
+    /// The corners of patch `k`'s coarse triangle `which` of quad `quad`
+    /// (3 × 3 quads, each three of the fine grid's cells a side, split as
+    /// the fine ones are).
+    fn coarse_corners(&self, k: u32, quad: u16, which: u8) -> [Vec3; 3] {
+        let base = self.patches[k as usize].0;
+        let row = PATCH_CELLS as u32 + 1;
+        let (j, i) = (u32::from(quad) / 3, u32::from(quad) % 3);
+        let a = base + 3 * j * row + 3 * i;
+        let at = |v: u32| self.positions[v as usize];
+        if which == 0 { [at(a + 3), at(a + 3 * row + 3), at(a + 3 * row)] } else { [at(a), at(a + 3), at(a + 3 * row)] }
+    }
+
+    /// `patch_segment_hit` on patch `k`'s coarse grid for a sphere tree:
+    /// the cached triangle first, then each quad whose box crosses the
+    /// query's, its far triangle and then the near one; triangles without
+    /// area passed over. The contact names the patch's first triangle.
+    fn coarse_hit(&self, k: u32, cache: &mut PatchCache, lo: Vec3, hi: Vec3, test: impl Fn([Vec3; 3]) -> Option<Contact>) -> Option<Contact> {
+        let named = |c: Contact| Contact { tri: self.patch_grids[k as usize].first_tri, ..c };
+        if let Some(c) = cache.0.filter(|c| c.patch == k && c.kind == COARSE) {
+            let tri = self.coarse_corners(k, c.quad, c.which);
+            if let Some(h) = (!thin(tri)).then(|| test(tri)).flatten() {
+                return Some(named(h));
+            }
+            cache.0 = None;
+        }
+        for quad in 0..9 {
+            let [a, b, c] = self.coarse_corners(k, quad, 0);
+            let d = self.coarse_corners(k, quad, 1)[0];
+            if !crosses(bounds(&[a, b, c, d]), lo, hi) {
+                continue;
+            }
+            for which in 0..2 {
+                let tri = self.coarse_corners(k, quad, which);
+                if thin(tri) {
+                    continue;
+                }
+                if let Some(h) = test(tri) {
+                    cache.0 = Some(Cached { patch: k, quad, which, kind: COARSE });
+                    return Some(named(h));
+                }
+            }
+        }
+        None
+    }
+
+    /// A rider's segment query (`world_segment_hits`, `0x3339C0`, type 2:
+    /// the ground probe, and under `world_segment_pick` the touchdown's
+    /// contact and the tumble's probe) against its near set: from each
+    /// patch taken ([`Self::patch_taken`]) one hit, the first of its fine
+    /// grid's triangles the segment meets in grid order, the cached one
+    /// (`Rider+0x864`) first ([`PatchCache`]), moved onto the curved patch
+    /// ([`Self::on_surface`]); then every triangle of the instances' tagged
+    /// parts it meets, of the instances gathered whose box it crosses
+    /// (`instance_query` in mode 2). A test world's plain meshes, neither
+    /// patch nor instance, are met wherever they are.
+    pub fn near_segment_hits(&self, near: &NearSet, cache: &mut PatchCache, origin: Vec3, dir: Vec3, len: f32, out: &mut Vec<Hit>) {
+        out.clear();
+        let end = origin + dir * len;
+        let (lo, hi) = (origin.min(end), origin.max(end));
+        let mut met = Vec::new();
+        self.ray_hits(origin, dir, len, |f| f & NOT_SOLID == 0, &mut met);
+        met.sort_unstable_by(|a, b| a.tri.cmp(&b.tri).then(a.copy.cmp(&b.copy)).then(a.t.total_cmp(&b.t)));
+        met.dedup_by_key(|h| (h.tri, h.copy));
+        let mut on = Vec::new();
+        for &k in &near.patches {
+            if !self.patch_taken(k, lo, hi) {
+                continue;
+            }
+            on.clear();
+            on.extend(met.iter().filter(|h| self.patch_index(h.tri) == Some(k) && !thin(self.corners(h.tri))).map(|h| {
+                let (quad, which) = self.fine_cell(k, h.tri);
+                (quad, which, *h)
+            }));
+            if let Some(h) = cache.pick(k, SEGMENT, &on) {
+                out.push(self.on_surface(&h, origin, dir));
+            }
+        }
+        for h in &met {
+            let taken = match self.source(h.tri) {
+                Some(s) => self.near_reaches(near, s.instance, h.copy, lo, hi),
+                None => self.patch_index(h.tri).is_none(),
+            };
+            if taken {
+                out.push(*h);
+            }
+        }
+    }
+
+    /// The body's sphere tree against a rider's near set (`ridertree_query_new`
+    /// `0x32F118` through `world_segment_pick`, `0x333D98`: the ground's,
+    /// the air's and the rail's body collisions and the tumble's; see
+    /// `docs/code/crash.md`): `spheres` (centre, radius; the query's box is
+    /// theirs) and the tree's `bound` (its centre the first sphere's). Per
+    /// triangle (`ridertree_triangle`, `0x329C88`, [`super::tree_triangle`]):
+    /// passed over when its front lies within 0.8 of `reference` (the drawn
+    /// rider's up in the air, the ground's normal riding: floors aren't the
+    /// body's), the bound within reach; of the spheres within reach of the
+    /// plane that touch it, the one deepest behind it, pushed out of the
+    /// front. From each patch taken one contact, the
+    /// first of its triangles met in grid order, the cached one
+    /// (`Rider+0x868`) first: for the human player of the fine grid, for an
+    /// AI rider of the coarse grid (3 × 3 quads); then the instances' tagged
+    /// parts, every triangle met, their sphere trees and boxes, of the
+    /// instances gathered whose box the query's crosses. Of the hits the one
+    /// whose depth is nearest the query's value (`0x32F388`: twice the
+    /// bound's radius for the human, the deepest; −1 for an AI rider, the
+    /// shallowest), at equal distance an instance's over a patch's, then the
+    /// lower id.
+    #[allow(clippy::too_many_arguments)]
+    pub fn near_body_contact(&self, near: &NearSet, cache: &mut PatchCache, spheres: &[(Vec3, f32)], bound: (Vec3, f32), reference: Vec3, human: bool) -> Option<Contact> {
+        self.tree_contact_in(Some(near), cache, spheres, bound, reference, human)
+    }
+
+    /// A sphere tree's query against the world as `world_query_pick`
+    /// (`0x336318`) makes it, through the octree rather than a near set
+    /// (`world_query_hits` `0x335840`, its patches by `world_query_patch`
+    /// `0x335428`, with no cache): as [`Self::near_body_contact`], every
+    /// patch and instance whose box the query's crosses taken. The lost
+    /// board's (`lost_board_collide`, `0x137138`, which makes its query with
+    /// the human flag clear whoever rides: the coarse grid, the shallowest
+    /// hit).
+    pub fn world_body_contact(&self, spheres: &[(Vec3, f32)], bound: (Vec3, f32), reference: Vec3, human: bool) -> Option<Contact> {
+        self.tree_contact_in(None, &mut PatchCache::default(), spheres, bound, reference, human)
+    }
+
+    /// [`Self::near_body_contact`] through `near`, or with none the world.
+    #[allow(clippy::too_many_arguments)]
+    fn tree_contact_in(&self, near: Option<&NearSet>, cache: &mut PatchCache, spheres: &[(Vec3, f32)], bound: (Vec3, f32), reference: Vec3, human: bool) -> Option<Contact> {
+        let (lo, hi) = query_box(spheres, bound);
+        let mut all = Vec::new();
+        self.tree_hits(spheres, bound, reference, |f| f & NOT_SOLID == 0, &mut all);
+        let mut hits = Vec::new();
+        let mut on = Vec::new();
+        let patches = match near {
+            Some(near) => near.patches.clone(),
+            None => {
+                let mut v: Vec<u32> = cells(lo, hi).filter_map(|cell| self.patch_bins.get(&cell)).flatten().copied().collect();
+                v.sort_unstable();
+                v.dedup();
+                v
+            }
+        };
+        for k in patches {
+            if !self.patch_taken(k, lo, hi) {
+                continue;
+            }
+            let hit = if human {
+                on.clear();
+                on.extend(all.iter().filter(|c| (c.tri as usize) < self.tris.len() && self.patch_index(c.tri) == Some(k) && !thin(self.corners(c.tri))).map(|c| {
+                    let (quad, which) = self.fine_cell(k, c.tri);
+                    (quad, which, *c)
+                }));
+                cache.pick(k, FINE, &on)
+            } else {
+                self.coarse_hit(k, cache, lo, hi, |tri| tree_triangle(tri, spheres, bound, reference, false))
+            };
+            hits.extend(hit);
+        }
+        for c in &all {
+            let taken = match (self.source(c.tri), near) {
+                (Some(s), Some(near)) => self.near_reaches(near, s.instance, c.copy, lo, hi),
+                (Some(s), None) => self.box_reaches(s.instance, c.copy, lo, hi),
+                (None, _) => (c.tri as usize) < self.tris.len() && self.patch_index(c.tri).is_none(),
+            };
+            if taken {
+                hits.push(*c);
+            }
+        }
+        let target = if human { 2.0 * bound.1 } else { -1.0 };
+        self.pick_nearest(hits, |c| c.depth, |c| c.tri, target)
+    }
+
+    /// `world_segment_pick`'s choice (`0x333D98`): the hit whose value is
+    /// nearest `target`; at equal distance an instance's over a patch's,
+    /// then the lower id ([`Self::pick_rank`]).
+    pub fn pick_nearest<T>(&self, hits: impl IntoIterator<Item = T>, value: impl Fn(&T) -> f32, tri: impl Fn(&T) -> u32, target: f32) -> Option<T> {
+        let mut best: Option<(f32, T)> = None;
+        for h in hits {
+            let d = (value(&h) - target).abs();
+            let better = match &best {
+                None => true,
+                Some((bd, b)) => d < *bd || (d == *bd && self.pick_rank(tri(&h)) < self.pick_rank(tri(b))),
+            };
+            if better {
+                best = Some((d, h));
+            }
+        }
+        best.map(|(_, h)| h)
+    }
+
+    /// The rider's contact against the untagged instance parts through its
+    /// near set (`rider_instance_query`, `0x104E70`: `instance_list_query`
+    /// in mode 1 over the instances gathered, each whose box the query's
+    /// crosses), as [`Self::instance_hits`] meets them, up to 64.
+    pub fn near_instance_hits(&self, near: &NearSet, spheres: &[(Vec3, f32)], bound: (Vec3, f32), out: &mut Vec<Contact>) {
+        let (lo, hi) = query_box(spheres, bound);
+        self.instance_hits_all(spheres, bound, out);
+        out.retain(|c| self.source(c.tri).is_some_and(|s| self.near_reaches(near, s.instance, c.copy, lo, hi)));
+        out.truncate(64);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_cache_tries_its_triangle_first_and_forgets_a_miss() {
+        let mut cache = PatchCache::default();
+        // Two triangles of patch 3 met: the first in grid order is taken
+        // and named.
+        assert_eq!(cache.pick(3, SEGMENT, &[(5, 1, 'b'), (4, 1, 'a')]), Some('a'));
+        // Met again with a triangle before it: the cached one still wins.
+        assert_eq!(cache.pick(3, SEGMENT, &[(0, 0, 'z'), (4, 1, 'a')]), Some('a'));
+        // A query of another kind doesn't use it.
+        assert_eq!(cache.pick(3, FINE, &[(0, 0, 'z'), (4, 1, 'a')]), Some('z'));
+        assert_eq!(cache.0.map(|c| c.kind), Some(FINE));
+        // Not met: forgotten, and nothing met leaves nothing named.
+        assert_eq!(cache.pick::<char>(3, FINE, &[]), None);
+        assert_eq!(cache, PatchCache::default());
+        // Another patch's hit replaces it; a miss on a third leaves it.
+        cache.pick(3, SEGMENT, &[(1, 0, 'x')]);
+        cache.pick(7, SEGMENT, &[(2, 0, 'y')]);
+        assert_eq!(cache.0.map(|c| c.patch), Some(7));
+        cache.pick::<char>(9, SEGMENT, &[]);
+        assert_eq!(cache.0.map(|c| c.patch), Some(7));
+    }
+
+    #[test]
+    fn the_box_is_the_corners_about_the_root() {
+        let (lo, hi) = rider_bounds(Vec3::new(10.0, 20.0, 30.0), Vec3::Y, Vec3::X, Vec3::Z);
+        assert_eq!(lo, Vec3::new(-140.0, -80.0, -20.0));
+        assert_eq!(hi, Vec3::new(160.0, 120.0, 280.0));
+    }
+}

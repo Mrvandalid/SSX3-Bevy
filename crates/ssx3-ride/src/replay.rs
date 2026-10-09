@@ -670,6 +670,7 @@ impl Replay {
             r.board.goofy = o.stance != 0;
             seat(&mut r.board, &o.seen, s.tick, o.seen.left);
             r.board.outfit_size = o.size;
+            r.board.index = o.index;
             take_meter(r, &o.seen.hidden);
             r.glance.timer = o.glance.unwrap_or(0.0);
             // The brain picks its path from where the rider now is, its grid
@@ -685,6 +686,12 @@ impl Replay {
             if let Some(r) = race.racers.get_mut(k) {
                 r.board.outfit_size = Some(v);
             }
+        }
+        // Each rider's box and near set where it is seated (the game's were
+        // gathered on a tick before the trace's, which it doesn't hold).
+        for r in &mut race.racers {
+            r.board.mark_bounds();
+            r.board.gather_near(&world);
         }
         let at_gate = s.state == 6;
         // At the gate the race's clock follows the game's ticks: the riders'
@@ -1139,6 +1146,10 @@ fn take_state(b: &mut Board, r: &Seen) {
         b.predict();
     }
     b.pose_bone(b.bone);
+    // The box the game's post-step left (`rider_bounds`), which its next
+    // gathering of the near set takes; the near set itself stays the
+    // port's, gathered on its own ticks.
+    b.mark_bounds();
 }
 
 /// The game's rail step into the port's board (resyncing on a rail): its

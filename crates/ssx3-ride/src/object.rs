@@ -156,7 +156,7 @@ pub fn contact(board: &mut Board, world: &CollisionWorld, t: &Tuning, drawn_up: 
         spheres = spheres.into_iter().enumerate().filter(|(k, _)| rail_mask >> k & 1 != 0).map(|(_, s)| s).collect();
     }
     let mut hits = Vec::new();
-    world.instance_hits(&spheres, bound, &mut hits);
+    world.near_instance_hits(&board.near, &spheres, bound, &mut hits);
     let Some((source, mut c)) = pick(world, &hits, bound.0) else { return (None, Push::None) };
     if on_ground(board) {
         let g = board.normal;
@@ -291,6 +291,8 @@ mod tests {
             let mass = 1e30;
             b.body(log, 0, Body { mass, bounce: 0.0, flags: HULL | OBJECT, quiet: false });
             let mut w = b.build(500.0);
+            // Gathered into the rider's near set by its box as placed.
+            w.set_static_box(log, Vec3::new(100.0, -300.0, 0.0), Vec3::new(100.0, 300.0, 400.0));
             w.set_rolling(log, rolling);
             let t = Tuning::default();
             let mut board = Board::spawn(&w, Vec3::new(80.0, 0.0, 0.0), Vec3::X);
@@ -324,6 +326,7 @@ mod tests {
             b.add_mesh(&wall, None, [[0, 2, 1]], 0, 0, HULL | OBJECT | TOUCH);
             b.body(car, 0, Body { mass: 1e30, bounce: 0.0, flags: HULL | OBJECT | TOUCH, quiet: false });
             let mut w = b.build(500.0);
+            w.set_static_box(car, Vec3::new(100.0, -300.0, -100.0), Vec3::new(100.0, 300.0, 400.0));
             w.set_motion(car, Some(ObjectMotion { modifier: vec![Motion { linear: Vec3::new(-speed, 0.0, 0.0), ..Motion::default() }], ..ObjectMotion::default() }));
             let t = Tuning::default();
             let mut board = Board::spawn(&w, Vec3::new(80.0, 0.0, 0.0), Vec3::X);
@@ -354,7 +357,8 @@ mod tests {
         b.source(Source { instance: post, part: 0, block: None }, Mat4::IDENTITY);
         let wall = [Vec3::new(100.0, -300.0, -100.0), Vec3::new(100.0, 300.0, -100.0), Vec3::new(100.0, 0.0, 400.0)];
         b.add_mesh(&wall, None, [[0, 2, 1]], 0, 0, HULL | OBJECT | TOUCH | TRIGGER);
-        let w = b.build(500.0);
+        let mut w = b.build(500.0);
+        w.set_static_box(post, Vec3::new(100.0, -300.0, -100.0), Vec3::new(100.0, 300.0, 400.0));
         let t = Tuning::default();
         let mut board = Board::spawn(&w, Vec3::new(80.0, 0.0, 0.0), Vec3::X);
         board.grounded = false;

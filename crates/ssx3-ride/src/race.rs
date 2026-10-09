@@ -297,6 +297,8 @@ impl Racer {
         let (point, dir) = start_point(course, k, like.size());
         let mut board = Board::placed(world, point, dir, 0.0);
         (board.character, board.goofy, board.outfit_size, board.human) = (like.character, like.goofy, like.outfit_size, like.human);
+        // Its index in the race's list (`Rider+0x86C`): the players first.
+        board.index = k as u32;
         let control = match control {
             Some(Control::Ai(brain)) => Control::Ai(Box::new(brain.restarted(&course.ai, &board))),
             Some(Control::Player) => Control::Player,
@@ -441,6 +443,12 @@ impl Race {
         // rival's toward everyone (the save's relations aren't ported).
         let tick = self.tick;
         self.tick += 1;
+        // Each rider's tick begins with its near set (`rider_tick_begin`):
+        // gathered again in its last box one tick in three, staggered by its
+        // index, the patches and instances its own queries meet.
+        for r in &mut self.racers {
+            r.board.tick_begin(world, tick);
+        }
         // The riders' rows (`riders_rows_tick`, every 6th tick): `riders_tick`
         // runs it before any rider's controller (trace 5's glances agree).
         // First the places.
