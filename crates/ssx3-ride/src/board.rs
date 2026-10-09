@@ -5063,7 +5063,7 @@ mod tests {
         assert!((vel - Vec3::new(-27.777_779, 1_111.111_1, 0.0)).length() < 1e-2, "{vel}");
         // Facing into the wall: on into it, and thrown back by half again.
         let (vel, _) = run(Vec3::new(1.0, 0.01, 0.0).normalize(), 32);
-        assert!((vel.x + 555.555_5).abs() < 1.0, "{vel}");
+        assert!((vel.x + 555.555_54).abs() < 1.0, "{vel}");
     }
 
     /// Leaving a rail, mode 1's entry comes at the post-step's end, after
