@@ -596,8 +596,8 @@ pub fn contact(p: Pair, rand: &mut Rand) -> Vec<Knocked> {
     if let Some(push) = bodies_touch(a, b) {
         let n = push.normalize();
         let flat = |v: Vec3, board: &Board| if board.grounded { v - board.normal * v.dot(board.normal) } else { v };
-        a.pos += flat(push * -0.55, a);
-        b.pos += flat(push * 0.55, b);
+        a.rider_move(flat(push * -0.55, a));
+        b.rider_move(flat(push * 0.55, b));
         if cool[0] == 0 {
             let (ma, mb) = (mass(a), mass(b));
             let k = (b.vel.dot(n) - a.vel.dot(n)) / (ma + mb);
