@@ -7,6 +7,12 @@
 //! (`crate::anger`), the spray (`crate::spray`) and the fist's glow
 //! (`crate::punch`). The effects' steps run for every racer.
 //!
+//! Drawing a rider in view, `rider_draw` (`0x122448`) also leaves its level
+//! of detail (`+0x898`), which the spray's step reads, and at the farthest
+//! level `+0xB1C`, which keeps the next anim blend to the body's and the
+//! board's bones (`crate::rider::animate`: the accessories at rest); a
+//! rider out of view keeps both as they were (`ssx3_fx::view::Drawn`).
+//!
 //! The view is the one the frame is drawn with: the 3D camera's place and
 //! axes, its projection's field of view and aspect ratio (the window's,
 //! where the game's picture is 4:3) and its planes. Each racer's box is
@@ -35,14 +41,22 @@ impl Plugin for InViewPlugin {
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct InViewSet;
 
-/// Each racer's `Rider+0xB18` this frame.
+/// Each racer's `Rider+0xB18` this frame, and what `rider_draw` left on
+/// it when last drawn in view (`ssx3_fx::view::Drawn`: its level of
+/// detail, `+0x898`, and `+0xB1C`), which the next steps read.
 #[derive(Resource, Default)]
-pub struct InView(Vec<bool>);
+pub struct InView(Vec<bool>, Vec<view::Drawn>);
 
 impl InView {
     /// Racer `k` in view (none without a ride or a camera).
     pub fn of(&self, k: usize) -> bool {
         self.0.get(k).copied().unwrap_or(false)
+    }
+
+    /// Racer `k` as last drawn (the nearest level and every bone before it
+    /// ever is).
+    pub fn drawn(&self, k: usize) -> view::Drawn {
+        self.1.get(k).copied().unwrap_or_default()
     }
 }
 
@@ -90,6 +104,15 @@ fn decide(
             view::rider_visible(&v, rider, lost)
         })
         .collect();
+    // `rider_draw` for those in view: the level of detail (`rider_lod`, by
+    // the rider's depth before the race camera, as the spray takes it) and
+    // `+0xB1C`; the others keep what it last left.
+    let InView(now, drawn) = &mut *in_view;
+    drawn.resize(now.len(), view::Drawn::default());
+    for (k, racer) in ride.race.racers.iter().enumerate().filter(|&(k, _)| now[k]) {
+        let lod = ride.camera.as_ref().map_or(0, |c| view::rider_lod((racer.board.pos - c.view).dot((c.look - c.view).normalize_or_zero()), c.fov.tan()));
+        drawn[k].draw(lod);
+    }
     let shown = |k: usize| if in_view.of(k) { Visibility::Inherited } else { Visibility::Hidden };
     for (index, mut visibility) in &mut models {
         visibility.set_if_neq(shown(index.0));

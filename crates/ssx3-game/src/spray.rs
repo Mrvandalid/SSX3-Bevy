@@ -209,6 +209,7 @@ fn step(
     painters: Option<Res<Painters>>,
     mut sprays: ResMut<Sprays>,
     art: Option<Res<SprayArt>>,
+    in_view: Res<crate::in_view::InView>,
     riders: Query<(Entity, &Rider, &RacerIndex, &BoardPose, &GlobalTransform)>,
     joints: Query<(&Name, &GlobalTransform)>,
     mut found: Local<std::collections::HashMap<Entity, Joints>>,
@@ -262,17 +263,9 @@ fn step(
         }
         // The view record's weather at the rider (`fx_view_step`).
         let temperature = weather.at(painters.as_ref().and_then(|p| p.0.get(&b.location)), b.pos.x, b.pos.y)[5];
-        // `rider_lod`: the depth in the view × tan(fov) × 0.01.
-        let lod = ride.camera.as_ref().map_or(0, |c| {
-            let depth = (b.pos - c.view).dot((c.look - c.view).normalize_or_zero()) * c.fov.tan() * 0.01;
-            if depth < 6.0 {
-                0
-            } else if depth < 10.0 {
-                1
-            } else {
-                2
-            }
-        });
+        // `C+0x898`, as `rider_draw` last left it (`rider_lod`, drawn in
+        // view; `crate::in_view`).
+        let lod = in_view.drawn(k).lod;
         use ssx3_ride::camera::Mode as M;
         let mode = match b.physics_mode() {
             M::Ground => Mode::Ground,

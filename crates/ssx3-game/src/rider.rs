@@ -641,16 +641,42 @@ struct Pose {
     board: BoardPose,
 }
 
+/// The blender's values (`ssx3_ride::anim::blend`), as
+/// `ssx3_ride::pose::Pose` has them: each joint's rotation, then the
+/// hips' translation (in a mask with the hips), then the board's bones (in
+/// none of the masks).
+impl ssx3_ride::anim::Slots for Pose {
+    fn slots(&self) -> usize {
+        self.rotations.len() + 2
+    }
+
+    fn in_mask(&self, i: usize, mask: &[bool]) -> bool {
+        let n = self.rotations.len();
+        mask.get(if i == n { 0 } else { i }).copied().unwrap_or(false) && i <= n
+    }
+
+    fn lerp_slot(&mut self, i: usize, to: &Self, f: f32) {
+        let n = self.rotations.len();
+        match i.cmp(&n) {
+            std::cmp::Ordering::Less => self.rotations[i] = self.rotations[i].lerp(to.rotations.get(i).copied().unwrap_or(Quat::IDENTITY), f),
+            std::cmp::Ordering::Equal => self.hips = self.hips.lerp(to.hips, f),
+            std::cmp::Ordering::Greater => self.board = self.board.blend(&to.board, f),
+        }
+    }
+
+    fn copy_slot(&mut self, i: usize, from: &Self) {
+        let n = self.rotations.len();
+        match i.cmp(&n) {
+            std::cmp::Ordering::Less => self.rotations[i] = from.rotations.get(i).copied().unwrap_or(Quat::IDENTITY),
+            std::cmp::Ordering::Equal => self.hips = from.hips,
+            std::cmp::Ordering::Greater => self.board = from.board,
+        }
+    }
+}
+
 impl Pose {
     /// Blended as the game's blender does (`anim_blend`): translations
     /// lerped, rotations by normalised lerp the short way round.
-    /// As [`Pose::blend`], only the joints in `mask` (their rotations; the
-    /// hips' translation and the board stay).
-    fn blend_masked(&self, other: &Pose, w: f32, mask: &[bool]) -> Pose {
-        let rotations = self.rotations.iter().zip(&other.rotations).enumerate().map(|(i, (a, b))| if mask.get(i).copied().unwrap_or(false) { a.lerp(*b, w) } else { *a }).collect();
-        Pose { hips: self.hips, rotations, board: self.board }
-    }
-
     fn blend(&self, other: &Pose, w: f32) -> Pose {
         Pose {
             hips: self.hips.lerp(other.hips, w),
@@ -732,18 +758,23 @@ fn unrooted_pose(bank: &afl::Bank, rider: &Rider, p: &Playing, lean: &Lean) -> O
 }
 
 /// What [`animate`] reads and writes for each rider.
-type Animated = (Entity, &'static Rider, Option<&'static mut Clips>, Option<&'static mut BoardPose>, Option<&'static Lean>, Option<&'static mut Flap>);
+type Animated = (Entity, &'static Rider, Option<&'static mut Clips>, Option<&'static mut BoardPose>, Option<&'static Lean>, Option<&'static mut Flap>, Option<&'static crate::ride::RacerIndex>);
 
 /// Samples the current clip's skeleton channel and poses every rider: hip
 /// translation (cm) from the first three values, then a rotation per bone.
-/// A rider with [`Clips`] plays its own, crossfading between them as the
-/// game's blender does. While riding, the arrows and Space steer and
-/// jump, so `,`/`.` step clips and P pauses.
+/// A rider with [`Clips`] plays its own, its layers blended as the game's
+/// blender blends them (`ssx3_ride::anim::blend`, as
+/// `ssx3_ride::pose::Skeleton::anim_pose` does). A racer last drawn at the
+/// farthest level of detail (`Rider+0xB1C`, `crate::in_view`) has its
+/// accessories at rest. While riding, the arrows and Space steer and jump,
+/// so `,`/`.` step clips and P pauses.
+#[allow(clippy::too_many_arguments)]
 pub fn animate(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     riding: Option<Res<crate::ride::Ride>>,
     viewer: Option<Res<crate::anim_viewer::Viewer>>,
+    in_view: Option<Res<crate::in_view::InView>>,
     anim: Option<ResMut<Animation>>,
     mut riders: Query<Animated>,
     mut joints: Query<&mut Transform>,
@@ -780,57 +811,54 @@ pub fn animate(
     *elapsed += dt;
     let global = (*clip).min(count.saturating_sub(1));
     let global_frame = frame_at(&bank, global, *elapsed, true);
-    for (entity, rider, mut clips, board, lean, flap) in &mut riders {
+    for (entity, rider, mut clips, board, lean, flap, index) in &mut riders {
         let lean = lean.copied().unwrap_or_default();
-        let pose = match clips.as_deref_mut() {
-            Some(c) => {
-                if !c.external {
-                    c.anim.step(&bank, dt, 1.0, &lean);
-                }
-                // The layer's motions averaged by weight, as the blender does.
-                let layer = c.layer().filter(|(w, _)| *w > 0.0).filter_map(|(w, p)| Some((w, playing_pose(&bank, rider, p, &lean)?)));
-                ssx3_ride::anim::average(layer, |a, b, k| a.blend(&b, k)).or_else(|| playing_pose(&bank, rider, &c.current, &lean))
-            }
-            None => global_frame.and_then(|f| clip_pose(&bank, rider, global, f, lean.mirror)),
-        };
-        let Some(mut pose) = pose else { continue };
-        // A higher layer covers the lower by its weight (`anim_blend`).
-        if let Some((clip, time, w)) = lean.overlay
-            && let Some(over) = frame_at(&bank, clip, time, true).and_then(|f| clip_pose(&bank, rider, clip, f, lean.mirror))
-        {
-            let w = if w < 0.03 { 0.0 } else if w >= 0.97 { 1.0 } else { w };
-            pose = pose.blend(&over, w);
-        }
-        // A reaction or glance on layer 1, over the bones of its mask.
+        // The viewer's own clips step here (the race's step with the race).
         if let Some(c) = clips.as_deref_mut()
-            && let Some(mut r) = c.reaction
+            && !c.external
         {
-            let length = clip_length(&bank, r.clip);
-            if !c.external {
-                r.time += dt * r.rate;
-                r.age += dt;
-                c.reaction = (r.time < length).then_some(r);
-            }
-            if let Some(over) = frame_at(&bank, r.clip, r.time, false).and_then(|f| clip_pose(&bank, rider, r.clip, f, lean.mirror)) {
-                let w = r.weight(length);
-                let w = if w < 0.03 { 0.0 } else if w >= 0.97 { 1.0 } else { w };
-                pose = match r.mask.index() {
-                    Some(m) => pose.blend_masked(&over, w, &rider.masks[m]),
-                    None => pose.blend(&over, w),
-                };
+            c.anim.step(&bank, dt, 1.0, &lean);
+            if let Some(mut r) = c.reaction {
+                c.reaction = r.step(dt, clip_length(&bank, r.clip)).then_some(r);
             }
         }
-        // A punch or block on layer 1 and its hold on layer 0 over it, over
-        // the spine and arms.
-        let spine = &rider.masks[ssx3_ride::pose::BoneMask::Spine.index().unwrap_or(0)];
-        for (layer, looping) in lean.fight.iter().zip([false, true]) {
-            if let Some((clip, time, w)) = *layer
-                && let Some(over) = frame_at(&bank, clip, time, looping).and_then(|f| clip_pose(&bank, rider, clip, f, lean.mirror))
-            {
-                let w = if w < 0.03 { 0.0 } else if w >= 0.97 { 1.0 } else { w };
-                pose = pose.blend_masked(&over, w, spine);
+        use ssx3_ride::anim::Instance;
+        let at = |clip: usize, time: f32, looping: bool| frame_at(&bank, clip, time, looping).and_then(|f| clip_pose(&bank, rider, clip, f, lean.mirror));
+        let spine = &rider.masks[ssx3_ride::pose::BoneMask::Spine.index().unwrap_or(0)][..];
+        let mut xs = Vec::new();
+        // Layer 0: a wound-up punch's or held block's hold, over the spine
+        // and arms.
+        if let Some((clip, time, w)) = lean.fight[1]
+            && let Some(pose) = at(clip, time, true)
+        {
+            xs.push(Instance { layer: 0, weight: w, pose, mask: Some(spine) });
+        }
+        // Layer 1, newest first: the grab's overlay; a punch or block and
+        // those it was started over, fading out (the spine and arms); a
+        // reaction or glance over the bones of its mask.
+        if let Some((clip, time, w)) = lean.overlay
+            && let Some(pose) = at(clip, time, true)
+        {
+            xs.push(Instance { layer: 1, weight: w, pose, mask: None });
+        }
+        for &(clip, time, w) in lean.fight[..1].iter().chain(&lean.fight_faded).flatten() {
+            if let Some(pose) = at(clip, time, false) {
+                xs.push(Instance { layer: 1, weight: w, pose, mask: Some(spine) });
             }
         }
+        if let Some(r) = clips.as_deref().and_then(|c| c.reaction)
+            && let Some(pose) = at(r.clip, r.time, false)
+        {
+            let mask = r.mask.index().map(|m| &rider.masks[m][..]);
+            xs.push(Instance { layer: 1, weight: r.weight(clip_length(&bank, r.clip)), pose, mask });
+        }
+        // Layer 2: the motions, newest first (or the clip being browsed).
+        match clips.as_deref() {
+            Some(c) => xs.extend(c.layer().filter(|(w, _)| *w >= 0.03).filter_map(|(w, p)| Some(Instance { layer: 2, weight: w, pose: playing_pose(&bank, rider, p, &lean)?, mask: None }))),
+            None => xs.extend(global_frame.and_then(|f| clip_pose(&bank, rider, global, f, lean.mirror)).map(|pose| Instance { layer: 2, weight: 1.0, pose, mask: None })),
+        }
+        let pose = ssx3_ride::anim::blend(&xs).or_else(|| clips.as_deref().and_then(|c| playing_pose(&bank, rider, &c.current, &lean)));
+        let Some(pose) = pose else { continue };
         if let Some(mut b) = board {
             *b = pose.board;
         }
@@ -842,7 +870,9 @@ pub fn animate(
             }
         }
         if let Some(mut f) = flap {
-            flap_step(&bank, entity, rider, &mut f, lean.mirror, dt, &mut joints);
+            // `+0xB1C`: the blend keeps to the body's and the board's bones.
+            let body_only = index.zip(in_view.as_deref()).is_some_and(|(k, v)| v.drawn(k.0).body_only);
+            flap_step(&bank, entity, rider, &mut f, lean.mirror, dt, body_only, &mut joints);
         }
     }
 }
@@ -851,8 +881,11 @@ pub fn animate(
 /// rate the speed sets, picks again every sixth tick from the wind in each
 /// layer bone's frame (relative to its pose at setup; turned round with the
 /// stance flag, as the game turns the controller's root), and poses the
-/// accessories from the clips that drive their parts.
-fn flap_step(bank: &afl::Bank, entity: Entity, rider: &Rider, f: &mut Flap, mirror: bool, dt: f32, joints: &mut Query<&mut Transform>) {
+/// accessories from the clips that drive their parts; with `body_only`
+/// (`Rider+0xB1C`: the blend masked to parts 0 and 1, `anim_blend`) at
+/// their rest instead, the layers stepping on.
+#[allow(clippy::too_many_arguments)]
+fn flap_step(bank: &afl::Bank, entity: Entity, rider: &Rider, f: &mut Flap, mirror: bool, dt: f32, body_only: bool, joints: &mut Query<&mut Transform>) {
     use ssx3_ride::anim::{FLAP_BLEND, FLAP_CLIPS, FLAP_EVERY, Inputs, average, flap_pick, flap_rate};
     let speed = f.wind.length();
     let rate = flap_rate(speed);
@@ -886,6 +919,15 @@ fn flap_step(bank: &afl::Bank, entity: Entity, rider: &Rider, f: &mut Flap, mirr
         }
     }
     for a in &rider.accessories {
+        if body_only {
+            // No instance writes them: each bone's rest.
+            for (&joint, b) in a.joints.iter().zip(&a.bones) {
+                if let Ok(mut t) = joints.get_mut(joint) {
+                    *t = local_bind(b);
+                }
+            }
+            continue;
+        }
         let sample = |clip: usize, time: f32| frame_at(bank, clip, time, true).and_then(|fr| bank.sample_part(clip, a.file_id, fr));
         // The layer whose clips drive this part, its clips averaged by weight.
         let Some(layer) = f.layers.iter().find(|layer| layer.pick.is_some() && sample(layer.clips.current.clip, 0.0).is_some()) else { continue };

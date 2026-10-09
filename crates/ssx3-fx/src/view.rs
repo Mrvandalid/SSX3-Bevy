@@ -130,6 +130,46 @@ pub fn rider_visible(view: &View, rider: (Vec3, Vec3), lost_board: Option<(Vec3,
     seen(rider) || lost_board.is_some_and(seen)
 }
 
+/// `rider_lod` (`0x121F30`, from `rider_draw`): a rider's level of detail
+/// by its depth in the view (cm; its place through the view matrix, `gfx`
+/// vtable `+0x11C`) × the tangent of the view's angle (vtable `+0xEC`) ×
+/// 0.01 (gp−0x78C4): under 6 the nearest (0), under 10 the middle (1),
+/// else the farthest (2).
+pub fn rider_lod(depth: f32, tan_angle: f32) -> u8 {
+    let d = depth * tan_angle * 0.01;
+    if d < 6.0 {
+        0
+    } else if d < 10.0 {
+        1
+    } else {
+        2
+    }
+}
+
+/// What `rider_draw` (`0x122448`) leaves on a rider it draws, which the
+/// riders' next tick reads, and keeps while the rider is out of view
+/// (`riders_draw` draws only those in view): its level of detail
+/// (`Rider+0x898`, [`rider_lod`]; the spray's emitters go by it) and
+/// whether the anim blend takes only the body's and the board's bones
+/// (`+0xB1C`, set at the farthest level: `0x11EB60` hands it through
+/// `anim_controller_tick` `0x3120E8` and `anim_update` to `anim_blend`,
+/// which then masks every instance with the model's second mask `+0x158`,
+/// parts 0 and 1 from `rider_setup`; the accessories, the board's flex and
+/// the morphs take their rest). The anims' time runs on either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Drawn {
+    pub lod: u8,
+    pub body_only: bool,
+}
+
+impl Drawn {
+    /// Drawn in the one view (the current view `GameViewMan+0x14` is 0; a
+    /// second view could only clear `body_only`), at level of detail `lod`.
+    pub fn draw(&mut self, lod: u8) {
+        *self = Drawn { lod, body_only: lod == 2 };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,5 +221,18 @@ mod tests {
         assert!(rider_visible(&v, rider, Some(board)));
         // Its corners either way round.
         assert!(rider_visible(&v, rider, Some((board.1, board.0))));
+    }
+
+    #[test]
+    fn the_farthest_detail_blends_the_body_alone_until_drawn_nearer() {
+        // tan 45°: 600 cm deep is the middle level, 1000 cm the farthest.
+        assert_eq!([599.0, 600.0, 999.0, 1000.0].map(|d| rider_lod(d, 1.0)), [0, 1, 1, 2]);
+        let mut d = Drawn::default();
+        assert_eq!(d, Drawn { lod: 0, body_only: false });
+        d.draw(2);
+        assert!(d.body_only);
+        // Out of view nothing draws it, so it stays; drawn nearer, it clears.
+        d.draw(1);
+        assert_eq!(d, Drawn { lod: 1, body_only: false });
     }
 }
