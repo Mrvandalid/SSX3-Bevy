@@ -756,16 +756,20 @@ impl Replay {
             }
             self.buttons.update(&row.samples[j]);
             let (input, tricks) = self.map.controls(&self.buttons);
+            race.scripted = true;
             let ev = race.step(world, &input, &tricks);
             let before = race.rand;
+            // The scripts' tick (group 1 after the riders), then what the
+            // riders touched raises its event 2, at the start of the next
+            // riders' step (`rider_step_touch_and_tick`).
+            let (at, all): (Vec3, Vec<Vec3>) = (race.racers[0].board.pos, race.racers.iter().map(|r| r.board.pos).collect());
             self.scripts.with_rand(&mut race.rand, |sc| {
+                sc.step_riders(&[at], &all, Some(world));
                 for (k, src, touch) in &ev.touches {
                     sc.touch_with(*src, *k, true, *touch);
                 }
             });
             self.scripts.apply_effects(race);
-            let (at, all): (Vec3, Vec<Vec3>) = (race.racers[0].board.pos, race.racers.iter().map(|r| r.board.pos).collect());
-            self.scripts.with_rand(&mut race.rand, |sc| sc.step_riders(&[at], &all, Some(world)));
             if let Some(log) = race.draws.as_mut().filter(|_| race.rand.x != before.x) {
                 let mut r = before;
                 let n = (1..=256).find(|_| {

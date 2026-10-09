@@ -145,7 +145,7 @@ pub fn rail_contact_mask(uber_button: Option<usize>) -> u16 {
 /// model matrix's, `+0x180`, the air rotation included) and `category` the
 /// layer-2 anim's.
 #[allow(clippy::too_many_arguments)]
-pub fn contact(board: &mut Board, world: &CollisionWorld, t: &Tuning, drawn_up: Vec3, category: u8, rail_mask: u16, ev: &mut Events, rand: &mut Rand) -> (Option<(Source, Contact)>, Push) {
+pub fn contact(board: &mut Board, world: &CollisionWorld, t: &Tuning, drawn_up: Vec3, category: u8, rail_mask: u16, ev: &mut Events, rand: &mut Rand) -> (Option<(Source, ssx3_script::world::Touch)>, Push) {
     if board.reset.is_some() {
         return (None, Push::None);
     }
@@ -166,7 +166,10 @@ pub fn contact(board: &mut Board, world: &CollisionWorld, t: &Tuning, drawn_up: 
         c.normal = if c.normal.dot(d) > 0.0 { d } else { -d };
     }
     let flags = world.flags(c.tri);
-    let touch = (flags & TOUCH != 0).then_some((source, c));
+    // A touch keeps the hit for the next step as it is now, before the
+    // push: its point, the rider's travel, the normal and the speed into it
+    // (`Rider+0x9E0`…`+0xA90`).
+    let touch = (flags & TOUCH != 0).then(|| (source, crate::scripted::touch_record(board, &c)));
     let body = world.body(source);
     let pushed = if flags & TRIGGER != 0 {
         Push::None
@@ -339,10 +342,9 @@ mod tests {
             board.vel = Vec3::new(200.0, 0.0, 0.0);
             let (mut ev, mut rand) = (Events::default(), Rand::default());
             let (touch, push) = contact(&mut board, &w, &t, Vec3::Z, 0, rail_contact_mask(None), &mut ev, &mut rand);
-            let (_, c) = touch.unwrap();
-            let vx = board.vel.x;
-            board.vel = Vec3::new(200.0, 0.0, 0.0);
-            (push, vx, crate::scripted::touch_record(&board, &c).speed)
+            // The touch's record as the hit was, before the push.
+            let (_, record) = touch.unwrap();
+            (push, board.vel.x, record.speed)
         };
         let (push, vx, into) = run(500.0);
         assert_eq!(push, Push::Pushed);

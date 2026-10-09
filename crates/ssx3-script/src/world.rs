@@ -719,10 +719,13 @@ impl Magnet {
     pub fn tick(&mut self, riders: &[Vec3]) {
         let Some(at) = self.rider.and_then(|k| riders.get(k)) else { return };
         self.time += TICK;
+        // By d × (speed / |d|) × time, the whole way once within 50 cm or
+        // past it (done).
         let d = *at - self.pos;
         let dist = d.length();
         if dist < 50.0 {
             self.done = true;
+            self.pos = *at;
             return;
         }
         let mut step = d * (self.speed / dist * self.time);

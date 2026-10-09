@@ -169,6 +169,10 @@ pub struct Race {
     pub course: Course,
     pub tuning: Tuning,
     pub trick_tuning: TrickTuning,
+    /// The course's scripts run beside it (their reset planes' event 2
+    /// resets the riders, native 27 kind 5): the race's name-based reset
+    /// planes, for runs without scripts, then stand down.
+    pub scripted: bool,
     pub racers: Vec<Racer>,
     /// Seconds since the start; negative during the countdown.
     pub clock: f32,
@@ -353,7 +357,7 @@ impl Race {
         // Circuit) on a new career's rivalries.
         let mut relations = crate::rivals::Relations::default();
         relations.decay(&racers.iter().map(|r| (bank(r), r.board.character)).collect::<Vec<_>>());
-        Race { course, tuning, trick_tuning: TrickTuning::default(), racers, clock: -countdown, counting: countdown > 0.0, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| crate::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, relations, anims: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default(), draws: None, painter: Default::default(), nis_location: None }
+        Race { course, tuning, trick_tuning: TrickTuning::default(), scripted: false, racers, clock: -countdown, counting: countdown > 0.0, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| crate::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, relations, anims: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default(), draws: None, painter: Default::default(), nis_location: None }
     }
 
     /// `riders_restart(1)` (`0x1297C8`, through `riders_restart_in(3)`,
@@ -939,11 +943,12 @@ impl Race {
                 ev.finished.push(k);
             }
             let b = &r.board;
-            // A reset hull, or ground whose patch flags have bit 1 (kind 1).
-            let touched = world.touches(b.pos + b.normal * 90.0, 50.0, RESET) || events.reset_ground;
+            // A reset hull (without the scripts, whose planes do it), or
+            // ground whose patch flags have bit 1 (kind 1).
+            let touched = (!self.scripted && world.touches(b.pos + b.normal * 90.0, 50.0, RESET)) || events.reset_ground;
             // Its touch fires the part's event 2 (`rider_step_touch_and_tick`).
-            if let Some((src, c)) = touch {
-                ev.touches.push((k, src, crate::scripted::touch_record(b, &c)));
+            if let Some((src, record)) = touch {
+                ev.touches.push((k, src, record));
             }
             // A crash that ends lying still goes back to the course where
             // the rider is (`rider_reset_to_path`, kind 2); a reset hull
