@@ -4,9 +4,18 @@
 // pass's too), then for each shadow reaching it the shadow pass: the texel
 // taken off the pixel.
 
-#import bevy_pbr::forward_io::VertexOutput
 #import bevy_pbr::mesh_view_bindings::view
 #import bevy_pbr::view_transformations::position_world_to_view
+
+// As `gs_terrain_vertex.wgsl` makes it.
+struct TerrainVertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) world_position: vec4<f32>,
+    @location(1) world_normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) uv_b: vec2<f32>,
+    @location(4) @interpolate(perspective, centroid) past_far: f32,
+}
 
 struct TerrainShadowParams {
     clamp: vec4<u32>,
@@ -41,8 +50,11 @@ fn gs_lod(depth: f32, levels: u32) -> f32 {
 }
 
 @fragment
-fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
-    // The patch as `gs_terrain.wgsl` draws it.
+fn fragment(in: TerrainVertexOutput) -> @location(0) vec4<f32> {
+    // The patch as `gs_terrain.wgsl` draws it, past the far plane too.
+    if in.past_far > 0.0 {
+        discard;
+    }
     // The level by the depth (cm), the half texel the coarser of the two
     // blended.
     let depth = -position_world_to_view(in.world_position.xyz).z * 100.0;

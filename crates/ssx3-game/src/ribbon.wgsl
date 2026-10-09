@@ -26,6 +26,11 @@ struct Out {
     @location(0) uv: vec2<f32>,
     // Gouraud, linear on the screen as the GS's.
     @location(1) @interpolate(linear) colour: vec4<f32>,
+    // 1 at a vertex past the far plane, 0 before it: above 0 all over a
+    // triangle with such a vertex (taken inside the pixel's coverage), which
+    // the strips' routine (kind 3, pair 599) doesn't draw
+    // (docs/code/render.md, "The clip test").
+    @location(2) @interpolate(perspective, centroid) past_far: f32,
 }
 
 @vertex
@@ -34,11 +39,16 @@ fn vertex(v: Vertex) -> Out {
     out.position = clip_from_world * vec4<f32>(v.position, 1.0);
     out.uv = v.uv;
     out.colour = v.colour;
+    // Bevy's depth is reversed, 0 at the far plane.
+    out.past_far = select(0.0, 1.0, out.position.z < 0.0);
     return out;
 }
 
 @fragment
 fn fragment(in: Out) -> @location(0) vec4<f32> {
+    if (in.past_far > 0.0) {
+        discard;
+    }
     let scene = textureLoad(depth_texture, vec2<i32>(in.position.xy), 0);
     if (in.position.z <= scene) {
         discard;

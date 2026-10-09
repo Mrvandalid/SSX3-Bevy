@@ -25,6 +25,7 @@ pub struct GsPlugin;
 impl Plugin for GsPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "gs_terrain.wgsl");
+        embedded_asset!(app, "gs_terrain_vertex.wgsl");
         embedded_asset!(app, "gs_model.wgsl");
         embedded_asset!(app, "gs_rider.wgsl");
         embedded_asset!(app, "gs_terrain_shadow.wgsl");
@@ -193,6 +194,12 @@ impl TerrainParams {
 }
 
 impl Material for TerrainMaterial {
+    /// Bevy's own vertex shader with the far plane's clip test
+    /// (`docs/code/render.md`, *The clip test*).
+    fn vertex_shader() -> ShaderRef {
+        "embedded://ssx3_game/gs_terrain_vertex.wgsl".into()
+    }
+
     fn fragment_shader() -> ShaderRef {
         "embedded://ssx3_game/gs_terrain.wgsl".into()
     }
@@ -247,6 +254,11 @@ pub struct TerrainShadowParams {
 }
 
 impl Material for TerrainShadowMaterial {
+    /// The patches' own ([`TerrainMaterial`]), so that the depths agree.
+    fn vertex_shader() -> ShaderRef {
+        "embedded://ssx3_game/gs_terrain_vertex.wgsl".into()
+    }
+
     fn fragment_shader() -> ShaderRef {
         "embedded://ssx3_game/gs_terrain_shadow.wgsl".into()
     }

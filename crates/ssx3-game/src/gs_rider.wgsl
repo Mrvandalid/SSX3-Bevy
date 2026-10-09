@@ -7,6 +7,7 @@
 // vertex alpha (the rim lobe: a rim light), the alpha the texture's own.
 
 #import bevy_pbr::{mesh_functions, view_transformations::position_world_to_clip}
+#import bevy_pbr::mesh_view_bindings::view
 #ifdef SKINNED
 #import bevy_pbr::skinning
 #endif
@@ -42,6 +43,11 @@ struct RiderVertexOutput {
     @location(0) uv: vec2<f32>,
     // The GS's vertex colour, 0-255 a channel: Gouraud, linear on the screen.
     @location(1) @interpolate(linear) color: vec4<f32>,
+    // 1 at a vertex outside the volume the kind-6 program's clip test
+    // keeps, 0 inside: above 0 all over a triangle with such a vertex (taken
+    // inside the pixel's coverage), which isn't drawn (docs/code/render.md,
+    // "The clip test").
+    @location(2) @interpolate(perspective, centroid) outside: f32,
 }
 
 // Pair 115's lighting: c0 + c1 x^2 + c2 y^2 + c3 z^2 + c4 xy + c5 zx + c6 yz +
@@ -67,6 +73,16 @@ fn vertex(vertex: Vertex) -> RiderVertexOutput {
 #endif
     let world = world_from_local * vec4<f32>(vertex.position, 1.0);
     out.position = position_world_to_clip(world.xyz);
+    // Pair 115's `clipw` on the vertex through the guard band's clip matrix
+    // (VU 0-3): outside when nearer than the near plane or past the far one
+    // (Bevy's reversed depth: above w, below 0), or beyond the guard band,
+    // 2048 / 512 = 4 half-widths and half-heights of the 512 x 512 viewport
+    // off its centre (`render_set_projection`), the game's 4:3 picture
+    // across: here x by the window's own aspect, the height as the game's.
+    let c = out.position;
+    let guard_x = 16.0 / 3.0 * view.clip_from_view[0][0] / view.clip_from_view[1][1];
+    let outside = c.z < 0.0 || c.z > c.w || abs(c.x) > guard_x * c.w || abs(c.y) > 4.0 * c.w;
+    out.outside = select(0.0, 1.0, outside);
 #ifdef VERTEX_UVS_A
     out.uv = vertex.uv;
 #endif
@@ -85,6 +101,9 @@ fn vertex(vertex: Vertex) -> RiderVertexOutput {
 
 @fragment
 fn fragment(in: RiderVertexOutput) -> @location(0) vec4<f32> {
+    if in.outside > 0.0 {
+        discard;
+    }
     let t = round(textureSample(base_texture, base_sampler, in.uv) * 255.0);
     let c = in.color;
     // HIGHLIGHT2: (T * C) >> 7 + Av per channel, at most 255; the alpha At.

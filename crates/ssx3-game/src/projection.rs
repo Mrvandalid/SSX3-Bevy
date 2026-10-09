@@ -3,7 +3,11 @@
 //! own perspective has no far plane in its matrix (it only culls whole
 //! meshes beyond it, and the terrain is a few meshes over the whole
 //! mountain), so this one keeps Bevy's reversed depth but finite: depth 1
-//! at the near plane, 0 at the far, and the GPU clips beyond.
+//! at the near plane, 0 at the far, and the GPU clips beyond. The shaders
+//! then draw at the planes what the VU1 programs' clip test leaves
+//! (docs/code/render.md, *The clip test*): no triangle with a vertex past
+//! the far plane (a vertex's depth below 0), nor for a rider one with a
+//! vertex nearer than the near plane.
 
 use bevy::camera::{CameraProjection, PerspectiveProjection, Projection, SubCameraView};
 use bevy::math::{Mat4, Vec3A};
@@ -93,7 +97,11 @@ pub fn set(projection: &mut Projection, fov: f32, near: f32, far: f32) {
     *projection = Projection::custom(Clipped { fov, aspect_ratio, near, far });
 }
 
-/// Culls the world's models and terrain past the camera's far plane.
+/// Leaves out the world's models and terrain wholly past the camera's far
+/// plane, which would draw nothing: what is drawn at the plane is decided
+/// per triangle by the shaders (`gs_terrain_vertex.wgsl`, `gs_model.wgsl`:
+/// the VU1 programs' clip test, docs/code/render.md, *The clip test*), so
+/// this only spares the GPU.
 pub struct FarCullPlugin;
 
 impl bevy::app::Plugin for FarCullPlugin {
@@ -102,21 +110,31 @@ impl bevy::app::Plugin for FarCullPlugin {
     }
 }
 
-/// How far a mesh of `radius` (metres) stays drawn with the far plane at
-/// `far`: a tenth past the plane, plus the radius rounded up to a power of
-/// two (so that few ranges are distinct: Bevy keeps one per distinct range).
-fn reach(far: f32, radius: f32) -> f32 {
-    far * 1.1 + radius.max(1.0).log2().ceil().exp2()
+/// How far from the eye (metres) the far plane reaches inside the view: at
+/// the frustum's corners, `far` over the cosine of their angle off the axis
+/// (`fov` the vertical field of view).
+fn far_corner(far: f32, fov: f32, aspect_ratio: f32) -> f32 {
+    let t = (fov * 0.5).tan();
+    far * (1.0 + t * t * (1.0 + aspect_ratio * aspect_ratio)).sqrt()
+}
+
+/// How far from the eye a mesh of `radius` (metres) stays drawn with the
+/// far plane reaching `corner` ([`far_corner`]): a tenth past that, plus the
+/// radius rounded up to a power of two (so that few ranges are distinct:
+/// Bevy keeps one per distinct range). A mesh with any point before the
+/// plane inside the view has its box's centre nearer than this.
+fn reach(corner: f32, radius: f32) -> f32 {
+    corner * 1.1 + radius.max(1.0).log2().ceil().exp2()
 }
 
 type WorldMesh = bevy::prelude::Or<(bevy::prelude::With<bevy::prelude::MeshMaterial3d<crate::gs::ModelMaterial>>, bevy::prelude::With<bevy::prelude::MeshMaterial3d<crate::gs::TerrainMaterial>>)>;
 
 /// Bevy's culling tests a mesh against the frustum without its far plane
-/// (`check_visibility_cpu_culling`), so a mesh wholly past it was still
-/// drawn, only clipped pixel by pixel. The world's models and terrain take
-/// a visibility range ending at the far plane (`reach`), measured from
-/// their boxes' centres, updated when the plane moves past it or well
-/// short of it.
+/// (`check_visibility_cpu_culling`), so a mesh wholly past it would still
+/// be sent. The world's models and terrain take a visibility range
+/// (`reach`), measured from their boxes' centres (a distance from the eye,
+/// so as far as the plane reaches in the view's corners), updated when the
+/// plane moves past it or well short of it.
 fn cull_past_far(
     mut commands: bevy::prelude::Commands,
     mut end: bevy::prelude::Local<Option<f32>>,
@@ -125,24 +143,50 @@ fn cull_past_far(
     mut ranged: bevy::prelude::Query<(&mut bevy::camera::visibility::VisibilityRange, &bevy::camera::primitives::Aabb, &bevy::prelude::GlobalTransform), WorldMesh>,
 ) {
     use bevy::camera::visibility::VisibilityRange;
-    let Some(far) = cameras.iter().find_map(|p| match p {
-        Projection::Custom(c) => c.get::<Clipped>().map(|c| c.far),
-        Projection::Perspective(p) => Some(p.far),
-        _ => None,
-    }) else {
+    let Some(corner) = cameras.iter().find_map(|p| planes(p).map(|(fov, aspect_ratio, _, far)| far_corner(far, fov, aspect_ratio))) else {
         return;
     };
     let range = |aabb: &bevy::camera::primitives::Aabb, t: &bevy::prelude::GlobalTransform| {
-        let r = reach(far, t.radius_vec3a(aabb.half_extents));
+        let r = reach(corner, t.radius_vec3a(aabb.half_extents));
         VisibilityRange { start_margin: 0.0..0.0, end_margin: r..r, use_aabb: true }
     };
-    if end.is_none_or(|e| far * 1.1 > e || far * 1.3 < e) {
-        *end = Some(far * 1.1);
+    if end.is_none_or(|e| corner * 1.1 > e || corner * 1.3 < e) {
+        *end = Some(corner * 1.1);
         for (mut v, aabb, t) in &mut ranged {
             *v = range(aabb, t);
         }
     }
     for (e, aabb, t) in &new {
         commands.entity(e).insert(range(aabb, t));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::math::{Vec3, Vec4};
+
+    /// The shaders' clip test reads the clip position: past the far plane
+    /// its depth is below 0, nearer than the near plane (or behind the eye)
+    /// above w.
+    #[test]
+    fn clip_depth_at_the_planes() {
+        let p = Clipped { fov: 1.0, aspect_ratio: 4.0 / 3.0, near: 0.3, far: 300.0 };
+        let m = p.get_clip_from_view();
+        let at = |d: f32| m * Vec4::new(0.0, 0.0, -d, 1.0);
+        assert!(at(299.0).z > 0.0 && at(301.0).z < 0.0);
+        assert!(at(0.31).z < at(0.31).w && at(0.29).z > at(0.29).w);
+        assert!(at(-1.0).z > at(-1.0).w);
+    }
+
+    /// The far plane reaches furthest from the eye in the view's corners,
+    /// and a mesh there stays within its range.
+    #[test]
+    fn the_far_plane_reaches_furthest_in_the_corners() {
+        let (far, fov, aspect) = (300.0_f32, 1.2_f32, 16.0 / 9.0);
+        let t = (fov * 0.5).tan();
+        let corner = Vec3::new(far * t * aspect, far * t, -far);
+        assert!((corner.length() - far_corner(far, fov, aspect)).abs() < 1e-2);
+        assert!(reach(far_corner(far, fov, aspect), 0.5) > corner.length());
     }
 }

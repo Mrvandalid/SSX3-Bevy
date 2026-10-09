@@ -55,6 +55,10 @@ struct ModelVertexOutput {
     // The second pass's texture coordinates (S and T with Q: perspective
     // correct, as the GS divides ST x Q).
     @location(3) env_uv: vec2<f32>,
+    // 1 at a vertex past the far plane, 0 before it: above 0 all over a
+    // triangle with such a vertex (taken inside the pixel's coverage), which
+    // the kind-3 program doesn't draw (docs/code/render.md, "The clip test").
+    @location(4) @interpolate(perspective, centroid) past_far: f32,
 }
 
 // The kind-3 program's light routine (VU pair 279, the set scaled by 128 by
@@ -98,6 +102,9 @@ fn vertex(vertex: Vertex) -> ModelVertexOutput {
     let world = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
     out.position = position_world_to_clip(world.xyz);
     out.depth = -position_world_to_view(world.xyz).z * 100.0;
+    // Past the far plane: the clip's depth below 0 (Bevy's depth is
+    // reversed, 0 at the far plane; `projection.rs`).
+    out.past_far = select(0.0, 1.0, out.position.z < 0.0);
 #ifdef SKY
     // The sky at the far plane (reversed depth: 0), drawn only where the
     // depth is still cleared (`gs.rs`, `SkyMaterial`).
@@ -140,7 +147,7 @@ fn gs_lod(depth: f32, levels: u32) -> f32 {
 
 @fragment
 fn fragment(in: ModelVertexOutput) -> @location(0) vec4<f32> {
-    if params.off.x != 0u {
+    if params.off.x != 0u || in.past_far > 0.0 {
         discard;
     }
     var uv = in.uv + params.uv_offset;
