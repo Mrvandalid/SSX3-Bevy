@@ -451,6 +451,12 @@ pub struct Board {
     /// A rail spin's anim plays (category 14, set by `Tricks`): the grind
     /// state leaves the grind blend's aim be.
     pub rail_spin: bool,
+    /// The catch anim (0x44–0x46) a rail caught from the air started
+    /// (`rider_catch_rail`, `anim_start_clip`): its time, at the anim
+    /// controller's rate when it started ([`Board::anim_rate`]); gone once
+    /// it plays out (end behaviour 6: the grind anim), or once another anim
+    /// takes layer 2 ([`Board::catch_advance`]).
+    pub catch_anim: Option<(f32, f32)>,
     /// A punch or block (`crate::rivals`), a wobble after a knock (state 3:
     /// its anim and seconds into it), and the rider who last hit this one
     /// (`Rider+0xF8`).
@@ -1037,9 +1043,9 @@ pub struct Grind {
 /// spring's lengths and the lean's shift.
 pub const SIZES: [u8; 10] = [94, 80, 83, 85, 85, 70, 96, 100, 92, 89];
 
-/// The catch anims' length (anims 0x44–0x46, 26 frames), after which the
-/// grind anims play.
-pub const CATCH_TIME: f32 = 25.0 / 30.0;
+/// The catch anims' length (anims 0x44–0x46, 26 frames: 25 × 1/30 as the
+/// game takes it, toward zero), after which the grind anims play.
+pub const CATCH_TIME: f32 = 25.0 * crate::anim::FRAME_TIME;
 
 impl Board {
     /// A board at rest on the ground below `pos` (searched from 10 m above to
@@ -1178,6 +1184,7 @@ impl Board {
             ollie_out: false,
             press_entered: false,
             rail_spin: false,
+            catch_anim: None,
             fight: None,
             crash_move: false,
             last_frame: None,
@@ -2403,6 +2410,16 @@ impl Board {
         if let Some((_, t)) = &mut self.wobble {
             *t = crate::fpu::add(*t, crate::fpu::mul(self.anim_rate, dt));
         }
+    }
+
+    /// The catch anim's step in the anim update (update kind 0: its time at
+    /// its rate, summed as the EE sums it): gone on the step it reaches its
+    /// length, off the rail, or with layer 2 `taken` by another anim since
+    /// (a rail spin, a press, an Uber grind, the crouch: their anims fade it
+    /// out, and what follows them is the grind anim).
+    pub fn catch_advance(&mut self, dt: f32, taken: bool) {
+        let on = self.rail.is_some() && !taken;
+        self.catch_anim = self.catch_anim.filter(|_| on).map(|(t, rate)| (crate::fpu::add(t, crate::fpu::mul(rate, dt)), rate)).filter(|&(t, _)| t < CATCH_TIME);
     }
 
     fn ride_step_aims(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
@@ -3766,6 +3783,8 @@ impl Board {
         let fwd = Quat::from_axis_angle(y, turn) * x;
         let yaw = fwd.dot(up.cross(d)).atan2(fwd.dot(d)).clamp(-FRAC_PI_4, FRAC_PI_4);
         let caught_in_air = !self.grounded;
+        // From the air its catch anim, at the controller's rate.
+        self.catch_anim = caught_in_air.then_some((0.0, self.anim_rate));
         self.rail = Some(Grind { rail: hit.rail, s: hit.s, dir: d, time: 0.0, tilt: 0.0, share: 0.0, yaw, stance, from_air: caught_in_air });
         self.grounded = true;
         // The state is the grind's now (state 7): a fall caught is over.
@@ -3942,7 +3961,7 @@ impl Board {
         // catch anim, category 10), at 1/15 a tick (`state_grind`); a rail
         // spin aims it at 0 as it starts and leaves it while it plays.
         if !self.rail_spin {
-            let aim = if g.from_air && g.time < CATCH_TIME { 0.0 } else { (1.2 * g.share).clamp(-1.0, 1.0) };
+            let aim = if self.catch_anim.is_some() { 0.0 } else { (1.2 * g.share).clamp(-1.0, 1.0) };
             self.grind_lean.aim(aim, 1.0 / 15.0);
         }
         self.rail = Some(g);
@@ -4892,6 +4911,31 @@ mod tests {
         // Crossing it, the speed along it is the least the game allows.
         let (b, _) = drop_on(&w, Vec3::new(0.0, 1000.0, -200.0));
         assert!(b.rail.is_some() && (b.speed() - 555.55554).abs() < 60.0, "{b:?}");
+    }
+
+    #[test]
+    fn the_catch_anim_plays_at_the_rate_it_started_at() {
+        assert_eq!(crate::fpu::mul(25.0, crate::anim::FRAME_TIME), CATCH_TIME);
+        let w = railed(0.0);
+        let (mut b, _) = drop_on(&w, Vec3::new(1000.0, 0.0, -200.0));
+        assert!(b.rail.is_some() && b.catch_anim == Some((0.0, 1.0)), "{:?}", b.catch_anim);
+        // At 1, summed as the EE sums 1/60: it plays out on its 51st step.
+        let mut steps = 0;
+        while b.catch_anim.is_some() {
+            b.catch_advance(DT, false);
+            steps += 1;
+        }
+        assert_eq!(steps, 51);
+        // Started at a spin's rate, it plays faster; a spin taking layer 2
+        // ends it at once.
+        b.catch_anim = Some((0.0, 1.5));
+        for _ in 0..34 {
+            b.catch_advance(DT, false);
+        }
+        assert!(b.catch_anim.is_none());
+        b.catch_anim = Some((0.0, 1.0));
+        b.catch_advance(DT, true);
+        assert!(b.catch_anim.is_none());
     }
 
     #[test]

@@ -1330,8 +1330,8 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
                         // A rail spin's anim (0x31–0x36, played out).
                         let clip = crate::trick::rail_spin_clip(anim);
                         c.drive(0x5_0000 | clip as u32, clip, t, None, 0.23);
-                    } else if g.from_air && g.time < crate::board::CATCH_TIME {
-                        c.drive(0x4_0000 | catch as u32, catch, g.time, None, 0.1);
+                    } else if let Some((t, _)) = b.catch_anim {
+                        c.drive(0x4_0000 | catch as u32, catch, t, None, 0.1);
                     } else {
                         c.start(Motion::Grind(grind), 0.23);
                     }
