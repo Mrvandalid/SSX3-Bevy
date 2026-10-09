@@ -1474,7 +1474,11 @@ impl Tricks {
             self.crash(board, 0x168, puff);
             return Some(Landing::Wipeout);
         }
+        // `rider_hit_wall`'s rules: nothing in a reset (state 9), and no
+        // crash or bump while handplanting (state 0xB).
         if landing.is_none()
+            && board.stall.is_none()
+            && board.reset.is_none()
             && let Some(into) = events.wall
         {
             if let Some(anim) = self.wall_crash(board, events, into, rand) {
