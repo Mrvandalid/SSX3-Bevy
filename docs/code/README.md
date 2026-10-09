@@ -131,6 +131,16 @@ The executable is linked a module at a time, so subsystems lie in runs of addres
 | library: EA | `0x3c00b4` | 1129 | 91 | 22 |
 | library: Sony | `0x3fd708` | 882 | 0 | 8 |
 
+## Audits
+
+PLAN.md §4 step 5: the port checked against a doc clause by clause, without a recording. Done so far:
+
+| Date | Docs | Outcome |
+|---|---|---|
+| 2026-10-09 | physics.md, crash.md, rivals.md, rails.md, stalls.md, ai.md, presses.md | About 50 differences: the clear ones ported that day (the touchdown's `ground_enter`, the landing search's pick, the side grip's boost, the AI's dispatch by state, the stall's rail catch and fall, the recover bonus's timing, and others: `git log` of that date); the rest are the "open points" rows of [deviations.md](../deviations.md). presses.md found none. race.md found none outside the register. |
+
+Not yet audited: tricks.md, anim.md, camera.md, rider.md, scripts.md, sound.md, speech.md, nis.md, the presentation docs (render.md, effects.md, ui.md) and the HUD.
+
 ## Conventions
 
 - Addresses are virtual addresses in `SLES_516.97`. Data addresses in the static image can be read from the ELF at `va − 0x100000 + 0x1000`.
