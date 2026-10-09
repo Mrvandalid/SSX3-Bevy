@@ -70,6 +70,13 @@ impl Playing {
             v.stop();
         }
     }
+
+    /// Stopped with a fade of `seconds` (`0x2AD318`).
+    fn stop_over(&mut self, seconds: f32) {
+        if let Some(v) = self.voice.take() {
+            v.stop_over(seconds);
+        }
+    }
 }
 
 /// A rider's board loops: the game's logic and the voices playing it, the
@@ -139,6 +146,10 @@ impl RideSounds {
     pub(crate) fn restart(&mut self) {
         for r in self.riders.iter_mut() {
             r.loops.iter_mut().flatten().for_each(Playing::stop);
+            // And the tumble's loops (`audio_race_sound_reset`).
+            if let Some(mut p) = r.tumble.take() {
+                p.stop_over(0.75);
+            }
         }
         self.riders.clear();
         self.clock = None;
@@ -181,6 +192,9 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
     if rs.riders.len() != racers.len() {
         for r in rs.riders.iter_mut() {
             r.loops.iter_mut().flatten().for_each(Playing::stop);
+            if let Some(mut p) = r.tumble.take() {
+                p.stop_over(0.75);
+            }
         }
         // The race's sounds reset (`0x292870` stops the boost loop too),
         // then `board_sound_start` for everyone (`0x292700`): you are rider 0.
@@ -366,7 +380,8 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
         } else if phase != Some(Phase::Ground)
             && let Some(mut p) = s.tumble.take()
         {
-            p.stop();
+            // Over 0.75 s (`0x2AD318` with 0.75).
+            p.stop_over(0.75);
         }
         if k == 0 {
             if was_phase.is_none() && phase.is_some() {
