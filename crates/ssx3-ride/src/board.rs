@@ -1038,7 +1038,7 @@ impl Board {
     }
 
     /// A board at `pos`, at rest in the air, nose along `heading`.
-    fn fresh(pos: Vec3, heading: Vec3) -> Self {
+    pub(crate) fn fresh(pos: Vec3, heading: Vec3) -> Self {
         Board {
             pos,
             ground_side: Vec3::Z.cross(heading).normalize_or(Vec3::Y),

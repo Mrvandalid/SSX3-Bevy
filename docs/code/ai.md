@@ -79,7 +79,7 @@ On Snow Jam (location 8) the 129 AI paths carry 103 jump events, 65 speed events
 | `0x1125C0` | `rider_ai_path_update` | read | Above. |
 | `0x112A50` | `ai_choose_path` | read | Above. |
 | `0x112588` | — | read | The look-ahead: 796 cm (200 in an unused mode). |
-| `0x112180` | `rider_paths_start` | read | At the start: the grid slot's position, the race line and AI path, their projections and the target. |
+| `0x112180` | `rider_paths_start` | read | At the start: the grid slot's position, the race line and AI path, their projections and the target. With 1 it places the rider: the slot's point moved along its direction by 90 × the rider's size − 90 cm (`0x115B08`), `rider_place` with height 0 ([gameflow.md](gameflow.md), *How the riders are placed*; ported, `race::start_point`, `Racer::at_start`). |
 | `0x111D98` | `rider_machine_restore` | read | Reads a saved rider and machine back from a stream (replays): every sub-object, the state, the paths. |
 | `0x26A7A8` | `path_events_in` | read | The events overlapping a range, up to a maximum. |
 | `0x26A9B0` | `path_junction_in` | read | Whether a junction event (types 18 or 20) overlaps a range. |

@@ -483,6 +483,37 @@ impl Brain {
         b
     }
 
+    /// Back on the grid at `board` (`rider_restart`, `0x11D390`): the
+    /// rider's path fields set from there as at the set-up
+    /// (`rider_paths_start`, `0x112180`: the path, its cache, the distance
+    /// along and to the finish, the nearest point and the target; the path
+    /// chosen as [`Brain::new`] chooses it), and the last punch's tick
+    /// cleared (`Rider+0xF4`). The controller keeps the rest: `ai_reset`
+    /// (`0x108E88`) runs only as the machine is made, so the desired speed,
+    /// the skills, the air's grab, plan and flags, the prepared rotation,
+    /// the side event's counter, the rival, the off-path count, the counts
+    /// of each grab, the block and the strategy (`+0xDF0`–`+0xF38`) stay as
+    /// the last race left them, and so does the far-landing count
+    /// (`Rider+0x484`), which the restart doesn't clear.
+    pub fn restarted(&self, paths: &[AiPath], board: &Board) -> Brain {
+        let fresh = Brain::new(paths, board, self.slot);
+        Brain {
+            path: fresh.path,
+            placed: fresh.placed,
+            s: fresh.s,
+            s_prev: fresh.s_prev,
+            cache: fresh.cache,
+            nearest: fresh.nearest,
+            lateral: fresh.lateral,
+            target: fresh.target,
+            frame: fresh.frame,
+            tick: fresh.tick,
+            past_finish: fresh.past_finish,
+            last_punch: fresh.last_punch,
+            ..self.clone()
+        }
+    }
+
     /// Follows its path as a rider's path is tracked (`rider_path_update`),
     /// without riding it: the player's.
     pub fn track(&mut self, paths: &[AiPath], board: &Board) {

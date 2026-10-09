@@ -121,6 +121,7 @@ fn time_to_land(board: &Board) -> Option<f32> {
     matches!(board.predictor.status, 1 | 3).then(|| board.predictor.time_left())
 }
 
+#[derive(Clone)]
 pub enum Control {
     /// Driven by the input passed to [`Race::step`].
     Player,
@@ -268,21 +269,61 @@ fn ai_gate(slot: usize, to_start: i64, stick: &mut f32, rand: &mut crate::rand::
     }
 }
 
+/// Where `rider_paths_start` (`0x112180`, with 1) puts the rider of grid
+/// slot `k`: its start record (`pathman_find_start(…, 1, k)`, `0x26B308`,
+/// else the first; the line's start for a course without any) moved along
+/// its direction by 90 × the rider's size − 90 cm (`0x115B08`: back a
+/// little for all but the biggest), and that direction.
+pub fn start_point(course: &Course, k: usize, size: f32) -> (Vec3, Vec3) {
+    let (pos, dir) = course.starts.get(k).or(course.starts.first()).copied().unwrap_or_else(|| (course.line.at(0.0), course.line.direction(0.0)));
+    let shift = crate::fpu::add(crate::fpu::mul(size, 90.0), -90.0);
+    let along = |i: usize| crate::fpu::add(pos[i], crate::fpu::mul(dir[i], shift));
+    (Vec3::new(along(0), along(1), along(2)), dir)
+}
+
+impl Racer {
+    /// A racer as `rider_restart` (`0x11D390`) leaves its rider: placed on
+    /// its grid slot (`rider_paths_start(1)`: `rider_place` with height 0 at
+    /// [`start_point`], facing its direction, anim 5), and set up from there:
+    /// its tracking on the race pieces from the slot's piece and its path
+    /// (`+0xAB4`, `+0xAB8` and their projections), its place the slot
+    /// (`race_set_ranking`), no finish, the tricks, anims and glances
+    /// afresh (`trick_reset`, `anim_controller_reset`; `rider_place` clears
+    /// the glance timer). What the rider keeps is `like`'s: the character,
+    /// the stance (`+0x324` from the profile), the outfit's size and who
+    /// rides it; an AI's controller keeps its own fields
+    /// ([`Brain::restarted`]).
+    fn at_start(world: &CollisionWorld, course: &Course, k: usize, like: &Board, control: Option<&Control>) -> Racer {
+        let (point, dir) = start_point(course, k, like.size());
+        let mut board = Board::placed(world, point, dir, 0.0);
+        (board.character, board.goofy, board.outfit_size, board.human) = (like.character, like.goofy, like.outfit_size, like.human);
+        let control = match control {
+            Some(Control::Ai(brain)) => Control::Ai(Box::new(brain.restarted(&course.ai, &board))),
+            Some(Control::Player) => Control::Player,
+            None if board.human => Control::Player,
+            None => Control::Ai(Box::new(Brain::new(&course.ai, &board, k as u32))),
+        };
+        let track = matches!(control, Control::Player).then(|| Box::new(Brain::new(&course.ai, &board, 0)));
+        let piece = course.start_pieces.get(k).or(course.start_pieces.first()).copied().unwrap_or(0);
+        let tracking = crate::track::Tracking::start(&course.pieces, piece, board.pos);
+        let length = tracking.left;
+        let tricks = Tricks::for_player(board.human);
+        Racer { board, control, anim: crate::anim::Anim::default(), progress: 0.0, tracking, place: k, length, finished: None, resets: 0, tricks, shade: false, teleport_to: None, glance: crate::glance::Glance::default(), track }
+    }
+}
+
 impl Race {
     /// `riders` racers on the grid (slot 0 is the player if `player`), with a
-    /// countdown of `countdown` seconds. Without start slots, everyone starts
-    /// at the line's start.
+    /// countdown of `countdown` seconds, each placed on its slot as the game
+    /// places it ([`Racer::at_start`]) with the first character's size;
+    /// once the characters are chosen, [`Race::restart_riders`] places them
+    /// again by their own sizes, as the set-up does.
     pub fn new(world: &CollisionWorld, course: Course, tuning: Tuning, riders: usize, player: bool, countdown: f32) -> Self {
         let mut racers: Vec<Racer> = Vec::with_capacity(riders);
         for k in 0..riders {
-            let (pos, dir) = course.starts.get(k).copied().unwrap_or_else(|| (course.line.at(0.0), course.line.direction(0.0)));
-            let mut board = Board::spawn_below(world, pos, dir, 50.0);
-            board.human = player && k == 0;
-            let control = if player && k == 0 { Control::Player } else { Control::Ai(Box::new(Brain::new(&course.ai, &board, k as u32))) };
-            let track = matches!(control, Control::Player).then(|| Box::new(Brain::new(&course.ai, &board, 0)));
-            let tracking = crate::track::Tracking::start(&course.pieces, course.start_pieces.get(k).copied().unwrap_or(0), board.pos);
-            let length = tracking.left;
-            racers.push(Racer { board, control, anim: crate::anim::Anim::default(), progress: 0.0, tracking, place: k, length, finished: None, resets: 0, tricks: Tricks::for_player(player && k == 0), shade: false, teleport_to: None, glance: crate::glance::Glance::default(), track });
+            let mut like = Board::fresh(Vec3::ZERO, Vec3::X);
+            like.human = player && k == 0;
+            racers.push(Racer::at_start(world, &course, k, &like, None));
         }
         // `gamestate_setup_leave`'s `aggression_decay` (outside World
         // Circuit) on a new career's rivalries.
@@ -291,12 +332,32 @@ impl Race {
         Race { course, tuning, trick_tuning: TrickTuning::default(), racers, clock: -countdown, counting: countdown > 0.0, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| crate::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, relations, anims: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default(), draws: None }
     }
 
+    /// `riders_restart(1)` (`0x1297C8`, through `riders_restart_in(3)`,
+    /// `0x129768`: what `race_reset` and `gamestate_setup_leave` run, so
+    /// every set-up and restart ends with it): the riders' tick 0 and every
+    /// rider back through `rider_restart`, placed on its grid slot by its
+    /// own size ([`Racer::at_start`]), keeping its character, stance and
+    /// outfit, an AI rider its controller's fields. The game's set-up
+    /// placing (`riders_setup_step`, `0x1296F8`, stepping `rider_setup` for
+    /// the first rider not set up, whose last step is `rider_restart` too)
+    /// only loads the riders; a restart finds them set up and goes on.
+    pub fn restart_riders(&mut self, world: &CollisionWorld) {
+        self.tick = 0;
+        for k in 0..self.racers.len() {
+            let old = &self.racers[k];
+            let racer = Racer::at_start(world, &self.course, k, &old.board, Some(&old.control));
+            self.racers[k] = racer;
+        }
+    }
+
     /// The race set up again on its grid, as a restart does (`0x230298`,
-    /// and the retry, state 13: the event's handler set up again and every
-    /// rider placed anew by state 1, `docs/code/gameflow.md`), with a
-    /// countdown of `countdown` seconds. What carries over is what the game
-    /// keeps outside the riders: the course, each rider's character and
-    /// stance, the event's rival, the anims, the random numbers (passed on
+    /// and the retry, state 13: `race_reset`, the event's handler set up
+    /// again, state 1; `docs/code/gameflow.md`), with a countdown of
+    /// `countdown` seconds: the race made anew and its riders put back
+    /// through `rider_restart` ([`Race::restart_riders`]), so each keeps its
+    /// character, stance and outfit and an AI rider its controller. What
+    /// else carries over is what the game keeps outside the riders: the
+    /// course, the event's rival, the anims, the random numbers (passed on
     /// by the caller, after the scripts' start), and the rivalries as the
     /// knocks left them, decayed once more as the event is set up
     /// (`gamestate_setup_leave`'s `aggression_decay`, outside World
@@ -305,9 +366,10 @@ impl Race {
         let player = self.racers.first().is_some_and(|r| matches!(r.control, Control::Player));
         let mut race = Race::new(world, self.course.clone(), self.tuning.clone(), self.racers.len(), player, countdown);
         for (r, old) in race.racers.iter_mut().zip(&self.racers) {
-            r.board.goofy = old.board.goofy;
-            r.board.character = old.board.character;
+            (r.board.character, r.board.goofy, r.board.outfit_size) = (old.board.character, old.board.goofy, old.board.outfit_size);
+            r.control = old.control.clone();
         }
+        race.restart_riders(world);
         race.trick_tuning = self.trick_tuning.clone();
         race.rival_character = self.rival_character;
         race.anims = self.anims.clone();
@@ -1014,6 +1076,50 @@ mod tests {
         assert!(times.windows(2).all(|w| w[0] <= w[1]), "{times:?}");
         // Rubber-banding keeps the field together.
         assert!(times[5] - times[0] < 20.0, "spread {:?}", times);
+    }
+
+    /// Each rider goes on its slot (the first slot's when it has none)
+    /// moved along the slot's direction by 90 × its size − 90 cm, on the
+    /// ground and facing that way; a restart puts every rider back so,
+    /// keeping its character and outfit and an AI rider its controller.
+    #[test]
+    fn riders_are_placed_on_their_slots_by_their_size() {
+        let mut b = Builder::default();
+        b.add_mesh(&[Vec3::new(-1e5, -1e5, 0.0), Vec3::new(1e5, -1e5, 0.0), Vec3::new(1e5, 1e5, 0.0), Vec3::new(-1e5, 1e5, 0.0)], None, [[0, 1, 2], [0, 2, 3]], 0, 0, 0);
+        let w = b.build(4000.0);
+        let line = Line::new((0..=100).map(|i| Vec3::new(i as f32 * 1000.0, 0.0, 0.0)).collect());
+        let mut course = Course::from_line(line, 100_000.0);
+        course.starts = vec![(Vec3::new(1000.0, 0.0, 40.0), Vec3::X), (Vec3::new(1000.0, 300.0, 40.0), Vec3::Y)];
+        assert_eq!(start_point(&course, 1, 1.0), (Vec3::new(1000.0, 300.0, 40.0), Vec3::Y));
+        let mut race = Race::new(&w, course, Tuning::default(), 3, true, 0.0);
+        // Sizes 0.7 (character 5), 1.0 (character 7) and an outfit's 0.5.
+        race.racers[0].board.character = 5;
+        race.racers[1].board.character = 7;
+        race.racers[2].board.outfit_size = Some(0.5);
+        if let Control::Ai(brain) = &mut race.racers[1].control {
+            brain.desired = 123.0;
+        }
+        race.racers[1].finished = Some(5.0);
+        race.tick = 50;
+        race.restart_riders(&w);
+        assert_eq!(race.tick, 0);
+        let at = |race: &Race, k: usize| race.racers[k].board.pos;
+        assert!(at(&race, 0).abs_diff_eq(Vec3::new(1000.0 - 27.0, 0.0, 0.0), 1e-2), "{}", at(&race, 0));
+        assert!(at(&race, 1).abs_diff_eq(Vec3::new(1000.0, 300.0, 0.0), 1e-2), "{}", at(&race, 1));
+        assert!(at(&race, 2).abs_diff_eq(Vec3::new(1000.0 - 45.0, 0.0, 0.0), 1e-2), "{}", at(&race, 2));
+        assert!(race.racers[1].board.heading.abs_diff_eq(Vec3::Y, 1e-5) && race.racers[1].board.grounded);
+        assert_eq!(race.racers[1].finished, None);
+        let desired = |race: &Race| match &race.racers[1].control {
+            Control::Ai(brain) => brain.desired,
+            Control::Player => f32::NAN,
+        };
+        assert_eq!(desired(&race), 123.0);
+        // The restart: the same places, the same riders.
+        let again = race.restarted(&w, 0.0);
+        assert_eq!((0..3).map(|k| at(&again, k)).collect::<Vec<_>>(), (0..3).map(|k| at(&race, k)).collect::<Vec<_>>());
+        assert_eq!((again.racers[0].board.character, again.racers[2].board.outfit_size), (5, Some(0.5)));
+        assert!(matches!(again.racers[0].control, Control::Player) && again.racers[0].board.human);
+        assert_eq!(desired(&again), 123.0);
     }
 
     /// The places: 20 cm a place to pass, and the Shell sort's order.

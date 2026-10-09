@@ -266,6 +266,9 @@ pub fn setup(
                 r.board.goofy = ssx3_ride::board::goofy(name);
                 r.board.character = ssx3_ride::board::character(name).unwrap_or(0);
             }
+            // State 1's leave places every rider on its slot by its size
+            // (`riders_restart_in(3)` → `rider_restart`).
+            race.restart_riders(&world);
             // The event's rival character punches everyone (`rivals::event_rival`).
             let you = race.racers[0].board.character;
             race.rival_character = ssx3_ride::rivals::course_code(&world, location).map(|c| ssx3_ride::rivals::event_rival(&c, you));
