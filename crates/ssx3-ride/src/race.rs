@@ -985,8 +985,11 @@ impl Race {
             // A punch's or block's time, and its layers for the pose.
             let dt = DT * r.board.time_scale;
             crate::rivals::fight_advance(&mut r.board, dt);
-            // The wobble's time, its driven clip's too.
+            // The wobble's time, its driven clip's too; the rail catch's,
+            // unless another anim has taken layer 2 since.
             r.board.wobble_advance(dt);
+            let taken = r.tricks.press.is_some() || r.tricks.uber_grind.is_some() || r.board.charge > 0.0 || r.board.rail_spin;
+            r.board.catch_advance(dt, taken);
             if let Some((anim, t)) = r.board.wobble {
                 r.anim.clips.set_driven_time(0x8_0000 | crate::rivals::wobble_clip(anim).0 as u32, t);
             }
