@@ -3187,6 +3187,22 @@ impl Board {
         }
     }
 
+    /// `rider_lean` (`0x11FA10`) on the rider's root itself, then
+    /// `rider_sync_frame`, as the rail's entry calls them (`0x13AD20`): the
+    /// place takes the lean's shift and its turn about the board root (as
+    /// the last pose left it), the frame the turn, the frame's up becoming
+    /// the up the rail step turns from.
+    fn fold_lean(&mut self) {
+        let f = self.pose_frame();
+        let p = self.bone.unwrap_or(Vec3::ZERO);
+        let (at, _) = crate::pose::leaned_root(f.rest, f.rest, f.lean, f.stand, p, Vec3::ZERO);
+        self.pos += f.shift + at;
+        let turn = Quat::from_mat3(&(f.rest * Mat3::from_quat(f.lean * f.stand) * f.rest.transpose())).normalize();
+        self.heading = (turn * self.heading).normalize();
+        self.up = (turn * self.up).normalize();
+        self.normal = self.up;
+    }
+
     /// The pose's board root (`crate::anim`, after each step): its place in
     /// the model (× the model's scale: X side, Y forward, Z up, before the
     /// stance's turn), and where `rider_pose` puts it in the world: a root
@@ -3532,6 +3548,23 @@ impl Board {
         } else {
             3
         };
+        // Physics mode 4's entry (`rail_mode_enter`, `0x13AD20`), before the
+        // rider faces along the rail: `rider_lean` on the root itself and
+        // `rider_sync_frame` (the lean's shift and turn folded into the place
+        // and the frame, whose up the rail step turns from), then the lean,
+        // the pitch and the handplant's tilt (values, rates, targets) and the
+        // spin carried onto the ground zeroed, the reach aimed at 0. The
+        // crouch, the brake and the riding anim's lean go on.
+        if self.rail.is_none() {
+            self.fold_lean();
+            (self.lean.value, self.lean.rate, self.lean.target) = (0.0, 0.0, 0.0);
+            self.pitch = Smoothed::default();
+            if let Some(s) = &mut self.stall {
+                s.tilt = 0.0;
+            }
+            self.ground_spin = 0.0;
+            self.reach.aim(0.0, 0.050_000_004);
+        }
         // Facing along the rail (`rail_face`): the stance flag set in 2,
         // cleared otherwise.
         if self.stance() != (stance == 2) {
@@ -3557,13 +3590,6 @@ impl Board {
             4 => self.heading = Quat::from_axis_angle(self.up, FRAC_PI_2) * self.heading,
             _ => {}
         }
-        // Physics mode 4's entry (`0x13AD20`): the lean, brake and crouch
-        // let go, the reach aimed at 0.
-        self.lean = Lean::default();
-        self.brake = Smoothed::default();
-        self.crouch = Smoothed::default();
-        self.ground_spin = 0.0;
-        self.reach.aim(0.0, 0.05);
         if caught_in_air {
             ev.landed = Some((before - self.vel).length());
             // `rider_land_tricks`'s puff: the speed kept along the rail, at
