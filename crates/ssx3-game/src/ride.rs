@@ -7,7 +7,9 @@
 //! tricks give), F (Circle: East, A on a Pro Controller) held near a stall
 //! spot ahead plants a handplant on it (`ssx3_ride::stall`), R back to the
 //! line, T autopilot on/off, C chase/fly camera, V the game's Mid, Far or
-//! Near chase camera (`ssx3_ride::camera`).
+//! Near chase camera (`ssx3_ride::camera`); G freezes the race, N steps it a
+//! tick, U slows it, Y an inspection camera that orbits and follows a rider
+//! (`crate::inspect`).
 //! Tricks as in the original (`ssx3_ride::trick`): hold a D-pad direction while
 //! crouching to prepare a spin (left/right) or a flip (up front, down back) and
 //! keep it held in the air to turn on, or press one in the air; WASD (the
@@ -105,7 +107,7 @@ impl Plugin for RidePlugin {
             .add_systems(Startup, crate::procon::connect)
             .add_systems(PreUpdate, crate::procon::poll)
             .add_systems(Update, sync_clips.before(crate::rider::animate))
-            .add_systems(Update, (read_input, toggles, place_visuals, chase_camera, hud, fade, crate::nis::bars).chain().after(crate::rider::animate))
+            .add_systems(Update, (read_input, toggles, place_visuals, chase_camera, hud, fade, crate::nis::bars).chain().in_set(RideFrame).after(crate::rider::animate))
             .init_resource::<crate::ride_sound::RideSounds>()
             // The race's tick, held while the camera's view isn't streamed in
             // (`crate::stream`).
@@ -116,6 +118,11 @@ impl Plugin for RidePlugin {
 /// The race's tick: the step, its sounds and the HUD's.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct RaceTick;
+
+/// The ride's frame: the input read, the toggles, the riders and the chase
+/// camera placed (`crate::inspect` goes either side).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct RideFrame;
 
 #[derive(Resource)]
 pub struct Ride {
@@ -238,7 +245,7 @@ pub(crate) struct Hud;
 struct Fade;
 
 /// Game direction to Bevy direction: `(x, y, z)` to `(x, z, -y)`.
-fn dir_to_bevy(v: Vec3) -> Vec3 {
+pub(crate) fn dir_to_bevy(v: Vec3) -> Vec3 {
     Vec3::new(v.x, v.z, -v.y)
 }
 
@@ -398,7 +405,13 @@ fn read_input(
     procon: Option<Res<crate::procon::ProCon>>,
     mut trust: Local<PadTrust>,
     mut input: ResMut<PadInput>,
+    inspect: Option<Res<crate::inspect::Inspect>>,
 ) {
+    // Frozen (`crate::inspect`), the input stays as the freeze found it: a
+    // step rides on with it, and the cameras' keys don't reach the rider.
+    if inspect.is_some_and(|i| i.frozen) {
+        return;
+    }
     let key = |k: KeyCode| f32::from(u8::from(keys.pressed(k)));
     let mut i = Input {
         steer: key(KeyCode::KeyD) - key(KeyCode::KeyA),
@@ -721,19 +734,28 @@ pub(crate) fn step_camera(ride: &mut Ride, placed: bool, restart: bool, chosen: 
     }
 }
 
+/// The drawn camera, unless the inspection camera drives it, and whether it
+/// chases.
+type ToggledCameras<'w, 's> = Query<'w, 's, (Entity, &'static Transform, Has<ChaseCam>), (With<Camera3d>, Without<crate::inspect::InspectCam>)>;
+
+#[allow(clippy::too_many_arguments)]
 fn toggles(
     mut commands: Commands,
     keys: Res<ButtonInput<KeyCode>>,
     ride: Option<ResMut<Ride>>,
     mut choices: ResMut<CameraChoices>,
-    cams: Query<(Entity, &Transform, Has<ChaseCam>), With<Camera3d>>,
+    cams: ToggledCameras,
     trace: Option<Res<crate::trace_view::TraceView>>,
     far: Res<crate::flycam::ViewerFar>,
+    inspect: Option<Res<crate::inspect::Inspect>>,
 ) {
     let Some(mut ride) = ride else { return };
     // A trace view's race follows the trace: no reset or autopilot.
     let racing = trace.is_none();
-    if racing && keys.just_pressed(KeyCode::KeyR) {
+    // Frozen (`crate::inspect`), no respawn: it would move the race outside
+    // a tick. The inspection camera keeps C from the camera it drives.
+    let frozen = inspect.is_some_and(|i| i.frozen);
+    if racing && !frozen && keys.just_pressed(KeyCode::KeyR) {
         respawn(&mut ride);
     }
     if racing && keys.just_pressed(KeyCode::KeyT) {
@@ -775,7 +797,7 @@ fn turns(b: &Board) -> [f32; 3] {
 /// slerped), so a spin turns smoothly and a stance switch or a touchdown,
 /// which move the turns between the frame and the spin and keep the model
 /// where it was, don't jump.
-fn pose(ride: &Ride, k: usize, alpha: f32) -> (Vec3, Vec3, Vec3) {
+pub(crate) fn pose(ride: &Ride, k: usize, alpha: f32) -> (Vec3, Vec3, Vec3) {
     let racer = &ride.race.racers[k];
     let (a, b) = (&ride.prev[k], &racer.board);
     // On rails, crashed, stalled, at the gate or resetting, the eased up for

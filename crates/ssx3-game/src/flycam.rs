@@ -63,8 +63,10 @@ impl FlyCam {
     }
 }
 
+/// By real time: it flies while the game is frozen or slowed
+/// (`crate::inspect`).
 fn fly(
-    time: Res<Time>,
+    time: Res<Time<Real>>,
     keys: Res<ButtonInput<KeyCode>>,
     buttons: Res<ButtonInput<MouseButton>>,
     motion: Res<AccumulatedMouseMotion>,

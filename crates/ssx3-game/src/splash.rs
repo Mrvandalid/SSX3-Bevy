@@ -122,10 +122,15 @@ struct ExtractedSplash {
     textures: HashMap<u8, AssetId<Image>>,
 }
 
-fn extract(lens: Extract<Option<Res<Lens>>>, mut out: ResMut<ExtractedSplash>) {
+fn extract(lens: Extract<Option<Res<Lens>>>, inspect: Extract<Option<Res<crate::inspect::Inspect>>>, mut out: ResMut<ExtractedSplash>) {
     out.vertices.clear();
     out.draws.clear();
     let Some(lens) = lens.as_ref() else { return };
+    // The drops are on the race camera's lens: none over the inspection
+    // camera's view (`crate::inspect`).
+    if inspect.as_ref().is_some_and(|i| i.camera) {
+        return;
+    }
     out.textures = lens.art.iter().map(|(&k, h)| (k, h.id())).collect();
     const ST: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
     for sprite in lens.splash.sprites() {
