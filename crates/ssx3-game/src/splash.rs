@@ -36,7 +36,7 @@ pub struct SplashPlugin;
 impl Plugin for SplashPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "splash.wgsl");
-        app.init_resource::<SplashRequests>().add_systems(Startup, setup).add_systems(FixedLast, tick);
+        app.init_resource::<SplashRequests>().add_systems(Startup, setup).add_systems(FixedLast, tick.in_set(SplashTick));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .init_resource::<ExtractedSplash>()
@@ -47,6 +47,11 @@ impl Plugin for SplashPlugin {
             .add_systems(Core3d, splash_pass.in_set(Core3dSystems::PostProcess).after(crate::ribbon::RibbonPass).before(GlowPass).run_if(crate::passes::on(crate::passes::Pass::Splash)));
     }
 }
+
+/// The splashes' tick in object group 2, after the snowfall's
+/// (`crate::snow`).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SplashTick;
 
 /// The big landing puffs' requests this tick (`splash_request(strength,
 /// place)`, from `crate::spray`).

@@ -25,7 +25,6 @@ use bevy::render::view::{ExtractedView, Msaa, ViewDepthTexture, ViewTarget};
 use bevy::render::{Extract, ExtractSchedule, GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::{Shader, ShaderDefVal};
 use ssx3_fx::snow::{Snowfall, View, WeatherQuery};
-use ssx3_fx::trail::FxRand;
 
 use crate::fog::{FogPass, Painters, camera_place};
 use crate::glow::GlowPass;
@@ -35,7 +34,7 @@ pub struct SnowPlugin;
 impl Plugin for SnowPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "snow.wgsl");
-        app.add_systems(Startup, setup).add_systems(FixedUpdate, tick).add_systems(PostUpdate, (depth_usages, lay_out.after(bevy::transform::TransformSystems::Propagate)));
+        app.add_systems(Startup, setup).add_systems(FixedLast, tick.before(crate::splash::SplashTick)).add_systems(PostUpdate, (depth_usages, lay_out.after(bevy::transform::TransformSystems::Propagate)));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .init_resource::<ExtractedSnow>()
@@ -53,14 +52,13 @@ impl Plugin for SnowPlugin {
 pub struct SnowPass;
 
 /// The camera's weather query (effects record 6's `+0x20`), the boxes, the
-/// effects' generator their gusts draw from (a copy of the game's
-/// gp+0xA24, which the trails keep their own of), the eye last frame (cm;
-/// `snowfall_new` starts it at the origin) and this frame's flakes.
+/// eye last frame (cm; `snowfall_new` starts it at the origin) and this
+/// frame's flakes. The boxes' gusts draw from the effects' generator
+/// (gp+0xA24), which the riders' effects share (`crate::trail::Trails`).
 #[derive(Resource)]
 struct Snow {
     query: WeatherQuery,
     fall: Snowfall,
-    rand: FxRand,
     last_eye: Vec3,
     flakes: Vec<SnowFlake>,
 }
@@ -87,7 +85,7 @@ fn setup(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asse
     // The boxes' seeds are `rand_clock`'s, seeded from the console's clock.
     let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u32);
     let mut rand = ssx3_script::rand::Rand::seeded(clock);
-    commands.insert_resource(Snow { query: WeatherQuery::default(), fall: Snowfall::new(|| rand.draw()), rand: FxRand::default(), last_eye: Vec3::ZERO, flakes: Vec::new() });
+    commands.insert_resource(Snow { query: WeatherQuery::default(), fall: Snowfall::new(|| rand.draw()), last_eye: Vec3::ZERO, flakes: Vec::new() });
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
     let Ok(data) = std::fs::read(extracted.join("DATA/TEXTURES/PARTICLE.SSH")) else { return };
     let Some(img) = ssx3_formats::ssh::decode_raw(&data).unwrap_or_default().into_iter().find(|i| i.short_name == "sfal") else { return };
@@ -95,14 +93,24 @@ fn setup(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asse
     commands.insert_resource(SnowArt(images.add(image)));
 }
 
-/// `snowfall_tick`: the camera's weather at the eye, on the location your
-/// rider's ground is in, then each box's step.
-fn tick(ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, With<Camera3d>>, snow: Option<ResMut<Snow>>, args: Res<crate::Args>) {
+/// `snowfall_tick`, in object group 2 after the riders' tick (`FixedLast`,
+/// the SnowFall object ahead of the splashes: `gamemodule_load` makes it
+/// after them and the object manager puts each new object first, `0x3546D0`):
+/// the camera's weather at the eye, on the location your rider's ground is
+/// in, then each box's step.
+fn tick(
+    ride: Option<Res<crate::ride::Ride>>,
+    painters: Option<Res<Painters>>,
+    cameras: Query<&Transform, With<Camera3d>>,
+    snow: Option<ResMut<Snow>>,
+    args: Res<crate::Args>,
+    mut trails: ResMut<crate::trail::Trails>,
+) {
     let (Some(painters), Some(mut snow)) = (painters, snow) else { return };
     let Some((eye, location)) = camera_place(&ride, &cameras, &args) else { return };
     let snow = &mut *snow;
     let weather = snow.query.at(painters.0.get(&location), eye.0, eye.1);
-    snow.fall.tick(&weather, &mut snow.rand);
+    snow.fall.tick(&weather, &mut trails.rand);
 }
 
 /// A Bevy vector in game axes (x, y, z) = Bevy (x, −z, y).

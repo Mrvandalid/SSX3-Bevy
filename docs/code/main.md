@@ -99,7 +99,7 @@ Its vtable: `+0x0C` destroy `0x243710`, `+0x14` load `0x22EBB8`, `+0x1C` leave `
 - `0x354A60(group)` runs each object's `+0x14` (its tick).
 - `0x354AF0(group)` runs `+0x1C` (a second pass).
 - `0x354760(group)` moves the objects made since into the group, in order by their `+0x34` (a priority test); one whose `+0x3C` says it replaces an equal takes that one's place, and the old one is destroyed.
-- A managed object is built by `0x354110(object, group)` (vtable `0x491870`, `0x3546D0` adds it) and destroyed by `0x354190` (`0x354910` takes it out).
+- A managed object is built by `0x354110(object, group)` (vtable `0x491870`, `0x3546D0` adds it: at the head of the group's list, so the newest runs first, or, while the group's flag bit 0 is set, to its pending list at `+0x24`) and destroyed by `0x354190` (`0x354910` takes it out).
 
 **The groups.** Following the group argument through the constructors that pass it on (29 of them), every constant group found:
 - **1:** the world objects the script natives make (AnimObject, AnimDelta, AnimCombo, Debounce, Hide, DeadNode and the others in [scripts.md](scripts.md); natives `0x2FAB60`–`0x2FE568`, `0x2D7C20`, `0x347858`, `0x34C748`, `0x3585F0`).
