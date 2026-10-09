@@ -7,9 +7,10 @@
 //! read as PATH queues them.
 //!
 //! Clocks: PATH's on the race's 60 Hz tick (its main pass every 5 ticks, the
-//! driver's every tick); the game's audio frame, which runs per drawn frame,
-//! at 50 a second (PAL's display), counted off the same ticks; the deck by
-//! the sound card. Without an audio output (`--screenshot`) the deck is
+//! driver's every tick); the music's timers on the sound driver's tick, 100
+//! a second counted off the race's; the game's audio frame, which runs per
+//! drawn frame, at 50 a second (PAL's display), counted off the same ticks;
+//! the deck by the sound card. Without an audio output (`--screenshot`) the deck is
 //! moved by the tick instead, so the choices can be logged
 //! (`SSX3_SOUND_LOG`).
 
@@ -190,8 +191,10 @@ pub struct RaceMusic {
     shot_end: u32,
     /// Converted audio found: without it nothing is read.
     audible: bool,
-    /// Ticks since the race began (PATH's clock), the audio frames due.
+    /// Ticks since the race began (PATH's clock), the sound driver's ticks
+    /// run (the timers'), the audio frames due.
     ticks: u64,
+    driver_ticks: u64,
     frames: f32,
     entered: bool,
     clock: Option<f32>,
@@ -216,14 +219,21 @@ struct Io<'a> {
     audible: bool,
 }
 
-/// A converted WAV, if there.
 impl RaceMusic {
-    /// The playing song's SEDVALUE (the DJ's song announcement).
+    /// The current song's SEDVALUE (`music_current_sedvalue`, the DJ's
+    /// song announcement).
     pub fn sed_value(&self) -> i32 {
         self.music.as_ref().map_or(-1, Music::sed_value)
     }
+
+    /// The DJ timers that ran out since last asked, (kind, value), for the
+    /// speech's `dj_timer_fired`.
+    pub fn take_dj_timers(&mut self) -> Vec<(i32, i32)> {
+        self.music.as_mut().map(|m| std::mem::take(&mut m.dj_timers)).unwrap_or_default()
+    }
 }
 
+/// A converted WAV, if there.
 fn wav(path: &Path) -> Option<Arc<Pcm>> {
     Pcm::from_wav(&std::fs::read(path).ok()?, None).map(Arc::new)
 }
@@ -392,6 +402,7 @@ fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<Musi
         shot_end: 0,
         audible,
         ticks: 0,
+        driver_ticks: 0,
         frames: 0.0,
         entered: false,
         clock: None,
@@ -408,12 +419,15 @@ fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<Musi
 const AUDIO_FRAMES_PER_SECOND: f32 = 50.0;
 
 /// Each race tick, after the sounds: the race's music events, the music
-/// zones, PATH's service, and the audio frames due.
-fn tick(ride: Option<Res<Ride>>, rm: Option<ResMut<RaceMusic>>, mut mixer: ResMut<Mixer>, mut audio: Audio) {
+/// zones, PATH's service, the timers, and the audio frames due.
+pub(crate) fn tick(ride: Option<Res<Ride>>, rm: Option<ResMut<RaceMusic>>, speech: Option<Res<crate::speech::RaceSpeech>>, mut mixer: ResMut<Mixer>, mut audio: Audio) {
     let (Some(ride), Some(mut rm)) = (ride, rm) else { return };
     let rm = &mut *rm;
     let Some(music) = rm.music.as_mut() else { return };
     let Some(you) = ride.race.racers.first() else { return };
+    // Whether channel 0's segment is the DJ's (`speech_is_riders(10)`), as
+    // the speech last played it.
+    music.dj_speaking = speech.as_ref().is_some_and(|s| s.dj_speaking());
     let deck = rm.deck.clone();
     let mut deck = deck.lock().expect("deck");
     // PATH's clock from the 60 Hz timer (count × 1000 / 60), which has run
@@ -423,8 +437,11 @@ fn tick(ride: Option<Res<Ride>>, rm: Option<ResMut<RaceMusic>>, mut mixer: ResMu
     let mut io = Io { deck: &mut deck, files: &mut rm.files, volumes: &mut rm.volumes, shot_end: &mut rm.shot_end, now, master, folders: &rm.folders, songs: &rm.songs, audible: rm.audible };
     let mut draw = || rm.rand.draw();
     // The race's enter (`audio_race_enter`): a song picked and started (a
-    // new race, a new enter).
+    // new race, a new enter, after the last one's leave).
     if ride.is_added() {
+        if rm.entered {
+            music.race_leave(&mut io);
+        }
         rm.entered = false;
         rm.finished = false;
     }
@@ -465,7 +482,7 @@ fn tick(ride: Option<Res<Ride>>, rm: Option<ResMut<RaceMusic>>, mut mixer: ResMu
         let (x, y) = (you.board.pos.x, you.board.pos.y);
         let rec = p.layer(setting::MUSIC).and_then(|l| l.record(x, y));
         let (a, b) = rec.and_then(|r| Some((r.int(1)?, r.int(2)?))).unwrap_or((-1, -1));
-        music.zone(a, b, &mut io);
+        music.zone(a, b, &mut draw, &mut io);
         let mix = p.layer(setting::MIX).and_then(|l| l.record(x, y)).and_then(|r| r.int(1)).unwrap_or(0);
         mixer.0.apply(mix);
     }
@@ -477,12 +494,18 @@ fn tick(ride: Option<Res<Ride>>, rm: Option<ResMut<RaceMusic>>, mut mixer: ResMu
         music.service(now, Pass::Main, &mut io);
     }
     music.service(now, Pass::Driver, &mut io);
+    // The timers, on the sound driver's ticks this race tick owes (100 a
+    // second).
+    while rm.driver_ticks < rm.ticks * 100 / 60 {
+        rm.driver_ticks += 1;
+        music.timer_tick(&mut draw, &mut io);
+    }
     // The audio frames due.
     let focus = focus(you);
     rm.frames += AUDIO_FRAMES_PER_SECOND / 60.0;
     while rm.frames >= 1.0 {
         rm.frames -= 1.0;
-        music.frame(&focus, &mut mixer.0, &mut io);
+        music.frame(&focus, &mut mixer.0, &mut draw, &mut io);
     }
     if !rm.audible {
         let mut scratch = vec![0.0; (OUT_RATE / 60 * 2) as usize];
@@ -513,13 +536,11 @@ fn tick(ride: Option<Res<Ride>>, rm: Option<ResMut<RaceMusic>>, mut mixer: ResMu
 }
 
 /// Your rider as the big-air code reads it: the landing predictor's status
-/// and times; its highest point's time (`+0x9C`, which `ssx3-ride` keeps to
-/// itself) as now + the rise left at the rising gravity.
+/// and times (the landing's, now's and the highest point's).
 fn focus(r: &ssx3_ride::race::Racer) -> Focus {
     let b = &r.board;
     let p = &b.predictor;
-    let rise = ssx3_ride::board::Tuning::default().gravity_rise;
-    Focus { air: b.physics_mode() == Mode::Air, predictor: p.status, landing: p.time, now: p.now, apex: p.now + b.vel.z.max(0.0) / rise }
+    Focus { air: b.physics_mode() == Mode::Air, predictor: p.status, landing: p.time, now: p.now, apex: p.apex }
 }
 
 #[cfg(test)]

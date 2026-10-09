@@ -194,6 +194,14 @@ pub struct RaceSpeech {
     last_level: Option<u8>,
 }
 
+impl RaceSpeech {
+    /// Channel 0's segment is the DJ's (`speech_is_riders(10)` `0x2A0DE8`:
+    /// its voice's `+0x80`), as the deck plays it.
+    pub fn dj_speaking(&self) -> bool {
+        self.deck.lock().is_ok_and(|d| Speech::is_speaking(&d.state(), speech::speaker::DJ))
+    }
+}
+
 pub struct SpeechPlugin;
 
 impl Plugin for SpeechPlugin {
@@ -201,7 +209,7 @@ impl Plugin for SpeechPlugin {
         app.add_audio_source::<SpeechSource>()
             .init_resource::<GruntBanks>()
             .add_systems(Startup, load)
-            .add_systems(FixedUpdate, (load_grunts, tick).chain().after(crate::ride_sound::tick));
+            .add_systems(FixedUpdate, (load_grunts, tick).chain().after(crate::ride_sound::tick).after(crate::race_music::tick));
     }
 }
 
@@ -292,7 +300,7 @@ fn wav(path: &Path) -> Option<Arc<Pcm>> {
 /// Each race tick, after the sounds: the race's events to the lines and
 /// grunts, the audio frames due (the speech tick, the takeoff retry), the
 /// stream's segments heard where their speakers are.
-fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResMut<Mixer>, music: Option<Res<crate::race_music::RaceMusic>>, mut audio: Audio) {
+fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResMut<Mixer>, mut music: Option<ResMut<crate::race_music::RaceMusic>>, mut audio: Audio) {
     let (Some(ride), Some(mut rs)) = (ride, rs) else { return };
     let rs = &mut *rs;
     let Some(sp) = rs.speech.as_mut() else { return };
@@ -485,6 +493,20 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         if std::mem::take(&mut sp.stop_stream) {
             deck.stop();
             rs.heard.clear();
+        }
+    }
+
+    // The music's DJ timers run out (`dj_timer_fired`, on the sound
+    // driver's tick: the welcome said at once, the song's announcement
+    // flagged).
+    if let Some(m) = music.as_mut() {
+        let sed = m.sed_value();
+        for (kind, value) in m.take_dj_timers() {
+            sp.dj_timer(kind, value, sed, now);
+            if std::mem::take(&mut sp.stop_stream) {
+                deck.stop();
+                rs.heard.clear();
+            }
         }
     }
 

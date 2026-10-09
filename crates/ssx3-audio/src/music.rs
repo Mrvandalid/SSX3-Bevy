@@ -1,13 +1,14 @@
 //! The game's music in a race (`docs/code/sound.md`, *Music*): the songs of
 //! `MUSIC.INF`, the playlist, which song a race plays and the cues it gets
 //! (the race's start, Go, the finish, the WorldPainter's music zones), the
-//! intensity that steers its branches, and the big-air dip into the loops.
-//! The song itself plays through [`crate::path`].
+//! intensity that steers its branches, and the big-air dip into the loops;
+//! the timers that change the song and wake the DJ, and the requests they
+//! leave for the audio frame. The song itself plays through [`crate::path`].
 //!
 //! The functions run where the game runs theirs: [`Music::frame`] once per
 //! audio frame (`audio_tick` `0x285920`, per drawn frame), [`Music::zone`]
 //! from the focused rider's tick (phase 10), [`Music::service`] on PATH's
-//! clock.
+//! clock, [`Music::timer_tick`] on the sound driver's tick (100 a second).
 
 use std::collections::HashMap;
 
@@ -123,13 +124,19 @@ pub struct Setup {
     pub game_mode: u8,
     /// The event's kind (`newrace_event_record`'s first word): 0–4 race.
     pub event_kind: u32,
+    /// The event type (`[0x535612]`, the rules screens' list): 6–11 are
+    /// what `game_mode_is_6_11` (`0x2A3FF0`) asks for.
+    pub event_type: u8,
+    /// The DJ switch (`+0x62B8`, `options_set_dj`; on in the options'
+    /// defaults and radio mode 0's profile).
+    pub dj: bool,
 }
 
 impl Default for Setup {
     /// A race as the port runs it: Quick Play (the scripts' mode bytes 0,
-    /// 1, 0), radio mode 0, a race event.
+    /// 1, 0), radio mode 0, a race event, the DJ on.
     fn default() -> Self {
-        Setup { radio_mode: 0, setup_mode: 1, game_mode: 0, event_kind: 0 }
+        Setup { radio_mode: 0, setup_mode: 1, game_mode: 0, event_kind: 0, event_type: 0, dj: true }
     }
 }
 
@@ -214,6 +221,51 @@ pub const LOOPS_AIR: f32 = 3.999_498_6;
 const DIP: f32 = 0.842_519_7;
 const BY_127: f32 = 0.007_874_016;
 
+/// What a music timer calls when it runs out (its callback record, each a
+/// plain function on the sound object).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimerCall {
+    /// `music_change_timer` (`0x28DDB0`, record `0x4A2FE0`).
+    Change,
+    /// `dj_timer_fired` (`0x28E270`, record `0x4A2FE8`): the speech's
+    /// (`crate::speech::Speech::dj_timer`), handed over in
+    /// [`Music::dj_timers`].
+    Dj,
+    /// `music_change_retry` (`0x28DD90`, record `0x4A2FF0`).
+    Retry,
+}
+
+/// A timer of the voice manager's (`timer_sound` `0x2AD9C8` →
+/// `timer_init` `0x2AD5B0`; 0x2C bytes from `+0x98` of the timer object
+/// at the manager's `+0x1D8`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timer {
+    pub call: TimerCall,
+    /// `+8` the time left (ms) and `+4` the delay it reloads with when its
+    /// call asks to run again.
+    pub left: i32,
+    pub delay: i32,
+    /// `+0x1C` and `+0x20`, the two of its five arguments (`+0x18`…`+0x28`)
+    /// the music's calls read.
+    pub a: i32,
+    pub b: i32,
+}
+
+/// The timer object's slots (`0x2AD958` gives a new timer the first free
+/// one; in the game the other sounds' timers share them).
+pub const TIMERS: usize = 48;
+
+/// The timers' step: each of the sound driver's ticks (100 a second)
+/// takes 10 ms off every running timer (`0x2AB550`), which is due once
+/// less than 5 ms is left.
+pub const TIMER_STEP: i32 = 10;
+const TIMER_DUE: i32 = 5;
+
+/// `+0x6284`'s marker for "no event named" (`music_set_next_event` stores
+/// an event kind; the sound object's constructor `0x284990` and the
+/// requests store 0x17).
+const NO_EVENT: i32 = 0x17;
+
 /// The music's state on the sound object.
 #[derive(Debug, Clone)]
 pub struct Music {
@@ -259,8 +311,25 @@ pub struct Music {
     /// The wind (`+0x5830` its scalar, `+0x5834` started).
     pub wind: f32,
     pub wind_on: bool,
-    /// `+0x5FB4` paused.
+    /// `+0x5FB4` paused (`audio_pause`, whose `voices_pause_all` also
+    /// holds the timers: the timer object's `+0x94`).
     paused: bool,
+    /// The timers (see [`Timer`]).
+    timers: [Option<Timer>; TIMERS],
+    /// `+0x6274`/`+0x6278` a request pending and its kind
+    /// (`music_request_tick`); `+0x6284` the event a request names
+    /// ([`NO_EVENT`] none).
+    request: Option<i32>,
+    next_event: i32,
+    /// `+0x5790`: 1 from the constructor (`dj_banter` sets 1 when it finds
+    /// 0); a music zone's DJ timer is kind 0 while it is 0, else 1.
+    dj_banter_mark: i32,
+    /// Channel 0's segment is the DJ's (`speech_is_riders(10)`
+    /// `0x2A0DE8`), as the platform last saw the speech.
+    pub dj_speaking: bool,
+    /// The DJ timers that ran out, (kind, value) (`+0x1C`, `+0x20`), for
+    /// the speech's `dj_timer_fired` (`0x28E270`).
+    pub dj_timers: Vec<(i32, i32)>,
     /// What the frame's code asked for, for the log.
     pub log: Vec<String>,
 }
@@ -303,6 +372,12 @@ impl Music {
             wind: 0.0,
             wind_on: false,
             paused: false,
+            timers: [None; TIMERS],
+            request: None,
+            next_event: NO_EVENT,
+            dj_banter_mark: 1,
+            dj_speaking: false,
+            dj_timers: Vec::new(),
             log: Vec::new(),
         }
     }
@@ -312,10 +387,12 @@ impl Music {
         self.song.as_ref().map(|s| s.index)
     }
 
-    /// `music_current_sedvalue` (`0x2B4630`): the playing song's SEDVALUE,
-    /// the DJ's name for it (−1, none, with no song).
+    /// `music_current_sedvalue` (`0x2B4630`): the SEDVALUE (the DJ's name
+    /// for it) of the playlist's current song (`+0x3F0`), which is the one
+    /// playing once it has started, and the next one once
+    /// `music_change_song` has picked it.
     pub fn sed_value(&self) -> i32 {
-        self.song().and_then(|s| self.songs.get(s)).map_or(-1, |s| s.sed_value)
+        self.songs.get(self.current).map_or(-1, |s| s.sed_value)
     }
 
     /// The intensity sent last (0–127).
@@ -362,20 +439,57 @@ impl Music {
         }
     }
 
-    /// `music_start_race` (`0x28CCC0`), for a race event in radio modes 0,
-    /// 1 and 3: the playlist's current song at the music category's scalar,
-    /// remembered as the last race's, then the cue (0x24 when `flag` and
-    /// the event is past kind 16) and the intensity ramp from 0.
-    pub fn start_race(&mut self, cue: i32, flag: bool, out: &mut dyn Output) {
+    /// `music_start_race` (`0x28CCC0`) in radio modes 0, 1 and 3: the
+    /// section and its owner cleared; an event past kind 16, unless `keep`
+    /// or `flag` is set or the event type is 6–11, gets its peak's hub song
+    /// ([`Music::hub_song`]); any other the playlist's current song at the
+    /// music category's scalar, remembered as the last race's, then the cue
+    /// (0x24 when `flag` and the event is past kind 16) and the intensity
+    /// ramp from 0.
+    pub fn start_race(&mut self, cue: i32, keep: bool, flag: bool, out: &mut dyn Output) {
         self.owner = -1;
         self.section = 0;
         self.section_exit = 0;
+        let past_16 = self.setup.event_kind > 16;
+        if past_16 && !keep && !flag && !self.game_mode_6_11() {
+            self.hub_song(crate::speech::event_peak(self.setup.event_kind), out);
+            return;
+        }
         let index = self.current;
         self.play(index, out);
         self.last_race_song = self.current;
-        let cue = if flag && self.setup.event_kind > 16 { 0x24 } else { cue };
+        let cue = if flag && past_16 { 0x24 } else { cue };
         self.cue(cue);
         self.ramp = 0;
+    }
+
+    /// A peak's hub song (`Peak1`, `Peak2`, `Peak3` by the peak 1, 2 or
+    /// else), as `music_start_race` and `music_request_tick` start it: at
+    /// the music category's scalar, tagged with its number, cue 12,
+    /// intensity 127.
+    fn hub_song(&mut self, peak: u32, out: &mut dyn Output) {
+        let (name, tag) = match peak {
+            1 => ("Peak1", 1),
+            2 => ("Peak2", 2),
+            _ => ("Peak3", 3),
+        };
+        self.play_named(name, out);
+        if let Some(s) = self.song.as_mut() {
+            s.tag = tag;
+        }
+        self.cue(12);
+        self.set_intensity(127);
+    }
+
+    /// `music_play_named` with a name (`music_start_song_frame`
+    /// `0x2B3560`): the song of that name, searched from the last, becomes
+    /// the current one and plays. (The game's search ends at −1 for a name
+    /// it lacks; every name the game asks for is in `MUSIC.INF`.)
+    fn play_named(&mut self, name: &str, out: &mut dyn Output) {
+        if let Some(i) = self.songs.iter().rposition(|s| s.name == name) {
+            self.current = i;
+            self.play(i, out);
+        }
     }
 
     /// `music_start_song_frame` (`0x2B3560`): the old song stopped, the new
@@ -390,7 +504,17 @@ impl Music {
         out.start_song(index);
     }
 
-    /// `music_stop` (`0x2B37E8`).
+    /// `audio_race_leave` (`0x2867A8`)'s music: the song stopped and every
+    /// timer cleared (`0x2ADAC8`); the requests go at the next enter.
+    pub fn race_leave(&mut self, out: &mut dyn Output) {
+        self.stop(out);
+        self.timers = [None; TIMERS];
+        self.dj_timers.clear();
+    }
+
+    /// `music_stop` (`0x2B37E8`). (Its three timer cancels name the
+    /// player's own timers, `0x2B4468`, `0x2B4268` and `0x2B44E8`, which
+    /// nothing starts: `0x2B4198` and `0x2B4200` have no callers.)
     pub fn stop(&mut self, out: &mut dyn Output) {
         if self.song.take().is_some() {
             out.stop_song();
@@ -433,12 +557,13 @@ impl Music {
 
     /// `audio_race_enter` (`0x286510`)'s music: a race song picked and
     /// started with cue 0 (0x24 outside World Circuit); the zone state
-    /// reset (`+0x6264`, `+0x6268` −1, armed); the intensity ramp's mode
-    /// cleared (`+0x6288`).
+    /// reset (`+0x6264`, `+0x6268` −1, armed); the requests cleared
+    /// (`+0x6274`); the intensity ramp's mode cleared (`+0x6288`).
     pub fn race_enter(&mut self, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
         self.pick_race_song(draw);
         let cue = if self.setup.setup_mode == 0 { 0 } else { 0x24 };
-        self.start_race(cue, false, out);
+        self.start_race(cue, false, false, out);
+        self.request = None;
         self.region = (-1, -1);
         self.armed = true;
         self.ramp_on = false;
@@ -457,7 +582,7 @@ impl Music {
         }
         if count == 1 && (!self.cues_on || special) && self.go_cue_zero {
             self.pick_race_song(draw);
-            self.start_race(0, false, out);
+            self.start_race(0, false, false, out);
             self.set_paused(true, out);
         }
     }
@@ -515,21 +640,60 @@ impl Music {
     }
 
     /// The audio's own pause (`+0x5FB4`, `audio_pause`): the intensity
-    /// holds.
+    /// holds, and so do the timers (`voices_pause_all` `0x29CB50` sets the
+    /// timer object's `+0x94`; `0x29CB98` clears it).
     pub fn set_audio_paused(&mut self, on: bool) {
         self.paused = on;
     }
 
     /// One audio frame in a race (`audio_tick` `0x285920`, audio state 6):
     /// the song's tick (in `audio_tick_systems`), the mix's ramps
-    /// (`mix_option_ramp_tick`), then the big air and the intensity.
-    pub fn frame(&mut self, focus: &Focus, mix: &mut Mix, out: &mut dyn Output) {
+    /// (`mix_option_ramp_tick`), then the big air, the intensity and the
+    /// requests. `draw` is the sound object's generator.
+    pub fn frame(&mut self, focus: &Focus, mix: &mut Mix, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
         self.song_tick(mix, out);
         mix.tick();
         self.air_tick(focus, mix, out);
         if !self.paused {
             self.intensity_tick(out);
         }
+        self.request_tick(draw, out);
+    }
+
+    /// `music_request_tick` (`0x28DE28`), with a request pending: kind 0
+    /// the hub song of the named event's peak (`+0x6284`; with none named,
+    /// the current event's), kind 2 for a named event of kind 14–16 a new
+    /// race song with cue 0x24 (`keep` set), for another its peak's hub
+    /// song (nothing with none named); each then leaves none named. Kind 3
+    /// the race music with cue 0x24, kind 4 with cue 0 in any radio mode,
+    /// the rest with cue 0. All but kind 4 only in a radio mode that takes
+    /// cues. The request is gone either way.
+    fn request_tick(&mut self, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
+        let Some(kind) = self.request else { return };
+        self.log.push(format!("request {kind}"));
+        let cues = self.setup.allows_cues();
+        match kind {
+            0 if cues => {
+                let event = std::mem::replace(&mut self.next_event, NO_EVENT);
+                let kind = if event == NO_EVENT { self.setup.event_kind } else { event as u32 };
+                self.hub_song(crate::speech::event_peak(kind), out);
+            }
+            2 if cues && self.next_event != NO_EVENT => {
+                let event = std::mem::replace(&mut self.next_event, NO_EVENT);
+                if (14..=16).contains(&event) {
+                    self.pick_race_song(draw);
+                    self.start_race(0x24, true, false, out);
+                } else {
+                    self.hub_song(crate::speech::event_peak(event as u32), out);
+                }
+            }
+            4 => self.start_race(0, false, false, out),
+            0 | 2 => {}
+            3 if cues => self.start_race(0x24, false, false, out),
+            _ if cues => self.start_race(0, false, false, out),
+            _ => {}
+        }
+        self.request = None;
     }
 
     /// `song_tick` (`0x2B1F08`) and `0x2B4348`: once the data is in (the
@@ -710,7 +874,8 @@ impl Music {
         }
     }
 
-    /// The node the main stream last queued (for the log).
+    /// The node the main stream last queued, −1 with none or the stream
+    /// closed (`song_path_status` `0x2B2278`: `path_status`'s node, `+0x36`).
     pub fn node(&self) -> i32 {
         self.song.as_ref().and_then(|s| s.engine.as_ref()).map_or(-1, |e| e.node(0))
     }
@@ -718,10 +883,12 @@ impl Music {
     /// `music_zone` (`0x28D6B0`), from the focused rider's tick with the
     /// WorldPainter's music record under it (kind A, value B; −1, −1 off
     /// the map), when the radio mode allows cues. A = 0: B is a cue (0
-    /// starts the race music if none takes cues; 11 and 18 lead to a song
-    /// change, 13–17 set the DJ's flags, 42 an event in a new region);
-    /// A = 1 / 2 a section's entry and exit; A = −1 releases a section.
-    pub fn zone(&mut self, a: i32, b: i32, out: &mut dyn Output) {
+    /// starts the race music if none takes cues; 11 the song's ending and,
+    /// 2 s later, the hub song (in event types 6–11 a song change), 18 in
+    /// game mode 4 a song change; 13–17 set the DJ's flags, 42 an event in
+    /// a new region); A = 1 / 2 a section's entry and exit; A = −1
+    /// releases a section. `draw` is the sound object's generator.
+    pub fn zone(&mut self, a: i32, b: i32, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
         if !self.setup.allows_cues() {
             return;
         }
@@ -737,19 +904,28 @@ impl Music {
             1 => self.section_enter(b),
             2 => self.section_exit(b),
             0 => match b {
-                0 if !self.cues_on => self.start_race(0, false, out),
+                0 if !self.cues_on => self.start_race(0, false, false, out),
                 11 if !self.game_mode_6_11() => {
+                    // The ending, and in 2 s a request for the hub song
+                    // (kind 0), at once with the DJ on, else once the song
+                    // has stopped; in a new region the DJ's welcome 1.5 s
+                    // on.
                     if self.armed && self.zone_cue_changed(11) {
                         self.cue(11);
-                        // The 2 s change timer (`music_change_timer`) and
-                        // the DJ's 1.5 s timer aren't ported.
+                        self.timer_sound(2000, TimerCall::Change, 0, i32::from(self.setup.dj));
+                        if new_region {
+                            let kind = if self.dj_banter_mark == 0 { 0 } else { 1 };
+                            self.timer_sound(1500, TimerCall::Dj, kind, 0);
+                        }
                         self.armed = false;
                     }
                 }
                 11 | 18 => {
                     let ok = b == 11 || (self.setup.game_mode == 4 && !self.game_mode_6_11());
                     if ok && self.armed && self.zone_cue_changed(b) {
-                        // `music_change_song` in a new region: not ported.
+                        if new_region {
+                            self.change_song(false, draw, out);
+                        }
                         self.armed = false;
                     }
                 }
@@ -775,8 +951,96 @@ impl Music {
         }
     }
 
+    /// `game_mode_is_6_11` (`0x2A3FF0`): the event type `[0x535612]`.
     fn game_mode_6_11(&self) -> bool {
-        false
+        (6..=11).contains(&self.setup.event_type)
+    }
+
+    /// `timer_sound` (`0x2AD9C8`) with one of the music's calls: a timer
+    /// due in `delay` ms in the first free slot (none when all are taken).
+    fn timer_sound(&mut self, delay: i32, call: TimerCall, a: i32, b: i32) {
+        if let Some(slot) = self.timers.iter_mut().find(|t| t.is_none()) {
+            *slot = Some(Timer { call, left: delay, delay, a, b });
+        }
+    }
+
+    /// The timers running (for the log and the tests).
+    pub fn timers(&self) -> impl Iterator<Item = &Timer> {
+        self.timers.iter().flatten()
+    }
+
+    /// One of the sound driver's ticks for the timers (`0x2AB610`, the
+    /// sound object's override of the timer object's tick, which the
+    /// driver's tick list runs through `0x2AD6C0`; 100 a second): unless
+    /// held, each running timer in slot order loses [`TIMER_STEP`] ms
+    /// (`0x2AB550`); one with less than 5 ms left makes its call, and runs
+    /// again after its delay when the call says so, else ends. A timer a
+    /// call starts in a later slot counts down in the same tick.
+    pub fn timer_tick(&mut self, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
+        if self.paused {
+            return;
+        }
+        for i in 0..TIMERS {
+            let Some(t) = self.timers[i].as_mut() else { continue };
+            t.left -= TIMER_STEP;
+            if t.left >= TIMER_DUE {
+                continue;
+            }
+            let t = *t;
+            let done = match t.call {
+                TimerCall::Change => self.change_timer(&t),
+                TimerCall::Dj => {
+                    self.log.push(format!("DJ timer {} ({})", t.a, t.b));
+                    self.dj_timers.push((t.a, t.b));
+                    true
+                }
+                TimerCall::Retry => self.change_song(true, draw, out),
+            };
+            if done {
+                self.timers[i] = None;
+            } else if let Some(t) = self.timers[i].as_mut() {
+                t.left += t.delay;
+            }
+        }
+    }
+
+    /// `music_change_timer` (`0x28DDB0`): with no song, or the song's main
+    /// stream stopped (`song_path_status` `0x2B2278`: its node, −1 once
+    /// PATH has queued the stop or with the stream closed), or when forced
+    /// (`+0x20` = 1), the request of kind `+0x1C` is posted and the timer
+    /// ends; otherwise it looks again after its delay.
+    fn change_timer(&mut self, t: &Timer) -> bool {
+        if self.song.is_some() && self.node() != -1 && t.b != 1 {
+            return false;
+        }
+        self.request = Some(t.a);
+        true
+    }
+
+    /// `music_change_song` (`0x28DC40`): unless the DJ is speaking (then,
+    /// unless this is the retry, a retry in 100 ms, `music_change_retry`,
+    /// which calls this again until it goes through): with the DJ off the
+    /// song fades out over 2 s; cue 18 (the ending); the next race song
+    /// picked; in 2 s a request for the race music (kind 1, forced); in
+    /// 1.5 s the DJ's timer of kind 3 with the new song's SEDVALUE (the
+    /// welcome and the song's announcement). Whether it went through.
+    pub fn change_song(&mut self, retry: bool, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) -> bool {
+        if self.dj_speaking {
+            if !retry {
+                self.timer_sound(100, TimerCall::Retry, 0, 0);
+            }
+            return false;
+        }
+        self.log.push("change song".into());
+        if !self.setup.dj {
+            self.fade_out(2.0, out);
+        }
+        self.cue(18);
+        self.pick_race_song(draw);
+        self.timer_sound(2000, TimerCall::Change, 1, 1);
+        let sed = self.sed_value();
+        self.timer_sound(1500, TimerCall::Dj, 3, sed);
+        true
     }
 
     /// `music_cue_changed` (`0x28DC18`).
@@ -888,7 +1152,7 @@ mod tests {
     }
 
     fn inf_text() -> (Vec<Section>, Vec<Section>) {
-        let music = "[GLOBAL]\nBASEPATH = \"x\"\n[Deep]\nADDTOFE = 1\nPATHDATA = \"deepend.mpf\"\nLOOPDATA = \"deloops0.mus\"\nPathlevel = 80\nCATEGORY = 1\nCATEGORY = 0\n[Night]\nADDTOFE = 1\nPATHDATA = \"allnight.mpf\"\nPathlevel = 80\nCATEGORY = 3\n[Go]\nADDTOFE = 1\nPATHDATA = \"go.mpf\"\nCATEGORY = 0\n[Good]\nADDTOFE = 1\nPATHDATA = \"good.mpf\"\n[charsel]\nPATHDATA = \"charsel.mpf\"\n";
+        let music = "[GLOBAL]\nBASEPATH = \"x\"\n[Deep]\nADDTOFE = 1\nPATHDATA = \"deepend.mpf\"\nLOOPDATA = \"deloops0.mus\"\nPathlevel = 80\nCATEGORY = 1\nCATEGORY = 0\n[Night]\nADDTOFE = 1\nPATHDATA = \"allnight.mpf\"\nPathlevel = 80\nCATEGORY = 3\n[Go]\nADDTOFE = 1\nPATHDATA = \"go.mpf\"\nCATEGORY = 0\nSEDVALUE = 7\n[Good]\nADDTOFE = 1\nPATHDATA = \"good.mpf\"\n[charsel]\nPATHDATA = \"charsel.mpf\"\n[Peak1]\nPATHDATA = \"spokehub.mpf\"\nDUCKTOLOOPS = 0\n";
         let playlist = "[SSX Mix]\nSONG = \"Deep\"\nSONG = \"Night\"\nSONG = \"Go\"\nSONG = \"Good\"\n";
         (inf::parse(music), inf::parse(playlist))
     }
@@ -901,7 +1165,7 @@ mod tests {
     #[test]
     fn songs_and_playlist() {
         let m = music();
-        assert_eq!(m.songs.len(), 5);
+        assert_eq!(m.songs.len(), 6);
         assert_eq!((m.songs[0].path_level, m.songs[0].categories), (80, [true, true, false, false, false]));
         assert_eq!(m.songs[2].path_level, 100);
         // "Go" is the first name containing "Go", not "Good".
@@ -982,13 +1246,13 @@ mod tests {
         let mut m = music();
         let mut out = Out::default();
         m.play(0, &mut out);
-        m.zone(1, 1, &mut out);
+        m.zone(1, 1, &mut || 0, &mut out);
         assert_eq!((m.section, m.last_cue), (1, 1));
-        m.zone(2, 1, &mut out);
+        m.zone(2, 1, &mut || 0, &mut out);
         assert_eq!((m.section, m.section_exit), (1, 1));
-        m.zone(-1, 0, &mut out);
+        m.zone(-1, 0, &mut || 0, &mut out);
         assert_eq!((m.section, m.last_cue, m.owner), (0, 2, -1));
-        m.zone(0, 9, &mut out);
+        m.zone(0, 9, &mut || 0, &mut out);
         assert_eq!(m.last_cue, 9);
     }
 
@@ -1014,6 +1278,130 @@ mod tests {
         m.air_tick(&f, &mix, &mut out);
         assert!(!m.wind_on && m.log.iter().any(|l| l == "event 8"));
         assert_eq!(m.song.as_ref().unwrap().level, 127);
+    }
+
+    fn ticks(m: &mut Music, n: usize, out: &mut Out) {
+        for _ in 0..n {
+            m.timer_tick(&mut || 0, out);
+        }
+    }
+
+    /// A music zone of value 11 entered from another region: the ending
+    /// (cue 11, which ends the song's cues), the DJ's welcome after 1.5 s
+    /// (timer kind 1, the constructor's `+0x5790`), and after 2 s (forced:
+    /// the DJ is on) the request for the hub song, which the next audio
+    /// frame starts: Peak1 for a race event, tag 1, cue 12, intensity 127.
+    #[test]
+    fn zone_11_goes_to_the_hub_song() {
+        let mut m = music();
+        let mut out = Out::default();
+        m.start_race(0, false, false, &mut out);
+        m.zone(-1, 0, &mut || 0, &mut out);
+        m.zone(0, 11, &mut || 0, &mut out);
+        assert_eq!((m.last_cue, m.cues_on, m.armed), (11, false, false));
+        let t: Vec<_> = m.timers().map(|t| (t.call, t.left, t.a, t.b)).collect();
+        assert_eq!(t, vec![(TimerCall::Change, 2000, 0, 1), (TimerCall::Dj, 1500, 1, 0)]);
+        // Disarmed: staying in the zone does nothing more.
+        m.zone(0, 11, &mut || 0, &mut out);
+        assert_eq!(m.timers().count(), 2);
+        ticks(&mut m, 149, &mut out);
+        assert!(m.dj_timers.is_empty());
+        ticks(&mut m, 1, &mut out);
+        assert_eq!(m.dj_timers, vec![(1, 0)]);
+        ticks(&mut m, 49, &mut out);
+        assert_eq!(m.request, None);
+        ticks(&mut m, 1, &mut out);
+        assert_eq!((m.request, m.timers().count()), (Some(0), 0));
+        m.frame(&Focus::default(), &mut Mix::default(), &mut || 0, &mut out);
+        let s = m.song.as_ref().unwrap();
+        assert_eq!((m.songs[s.index].name.as_str(), s.tag, s.early), ("Peak1", 1, 12));
+        assert_eq!((m.request, m.intensity), (None, Some(127)));
+        assert_eq!(m.current, 5);
+    }
+
+    /// With the DJ off the zone's change timer isn't forced: it would wait
+    /// for a playing song to stop (the disc's test has that); with none it
+    /// posts when due. Held while the audio is paused.
+    #[test]
+    fn the_change_timer() {
+        let mut m = music();
+        m.setup.dj = false;
+        let mut out = Out::default();
+        m.zone(0, 11, &mut || 0, &mut out);
+        assert_eq!(m.timers().next().map(|t| t.b), Some(0));
+        m.set_audio_paused(true);
+        ticks(&mut m, 300, &mut out);
+        assert_eq!(m.request, None);
+        m.set_audio_paused(false);
+        ticks(&mut m, 200, &mut out);
+        assert_eq!(m.request, Some(0));
+    }
+
+    /// `music_change_song` while the DJ speaks: a retry every 100 ms
+    /// until it's quiet; then cue 18 (the ending), the next song picked
+    /// (Go, as in the pick's test), the DJ's song announcement after 1.5 s
+    /// with Go's SEDVALUE and, 2 s on, the race music starting it with
+    /// cue 0. The retry's timers land in later slots, so they count down
+    /// in the tick that starts them.
+    #[test]
+    fn a_song_change() {
+        let mut m = music();
+        let mut out = Out::default();
+        m.start_race(0, false, false, &mut out);
+        m.dj_speaking = true;
+        assert!(!m.change_song(false, &mut || 0, &mut out));
+        ticks(&mut m, 30, &mut out);
+        let t: Vec<_> = m.timers().map(|t| (t.call, t.left)).collect();
+        assert_eq!(t, vec![(TimerCall::Retry, 100)]);
+        m.dj_speaking = false;
+        let mut draws = [0x4000u32, 0].into_iter();
+        for _ in 0..10 {
+            m.timer_tick(&mut || draws.next().unwrap(), &mut out);
+        }
+        assert_eq!((m.last_cue, m.cues_on, m.current), (18, false, 2));
+        let t: Vec<_> = m.timers().map(|t| (t.call, t.left, t.a, t.b)).collect();
+        assert_eq!(t, vec![(TimerCall::Change, 1990, 1, 1), (TimerCall::Dj, 1490, 3, 7)]);
+        ticks(&mut m, 198, &mut out);
+        assert_eq!((m.request, m.dj_timers.clone()), (None, vec![(3, 7)]));
+        ticks(&mut m, 1, &mut out);
+        assert_eq!((m.request, m.dj_timers.clone()), (Some(1), vec![(3, 7)]));
+        m.frame(&Focus::default(), &mut Mix::default(), &mut || 0, &mut out);
+        assert_eq!((m.song(), m.last_race_song, m.last_cue), (Some(2), 2, 0));
+    }
+
+    /// The other requests: none but kind 4 in a radio mode that takes no
+    /// cues; kind 4 the race music with cue 0, kind 3 with 0x24; kind 2
+    /// with an event of kind 14–16 named, a race song with cue 0x24, with
+    /// another its peak's hub song.
+    #[test]
+    fn requests() {
+        let mut m = music();
+        let mut out = Out::default();
+        m.setup.radio_mode = 2;
+        for kind in [0, 1, 3] {
+            m.request = Some(kind);
+            m.request_tick(&mut || 0, &mut out);
+            assert_eq!((m.request, m.song()), (None, None));
+        }
+        m.setup.radio_mode = 0;
+        m.request = Some(4);
+        m.request_tick(&mut || 0, &mut out);
+        assert_eq!((m.song(), m.last_cue), (Some(0), 0));
+        m.request = Some(3);
+        m.request_tick(&mut || 0, &mut out);
+        assert_eq!(m.last_cue, 0x24);
+        m.next_event = 15;
+        m.request = Some(2);
+        m.request_tick(&mut || 0, &mut out);
+        assert_eq!((m.song.as_ref().unwrap().tag, m.next_event), (-1, NO_EVENT));
+        m.next_event = 5;
+        m.request = Some(2);
+        m.request_tick(&mut || 0, &mut out);
+        assert_eq!(m.song.as_ref().unwrap().tag, 1);
+        // Nothing named: kind 2 does nothing.
+        m.request = Some(2);
+        m.request_tick(&mut || 0, &mut out);
+        assert_eq!((m.request, m.song.as_ref().unwrap().tag), (None, 1));
     }
 }
 
@@ -1142,9 +1530,9 @@ mod disc_tests {
         // Draws that land on Go: start 0, then (r × 10 / 0x7FFF + 1) steps.
         m.current = 0;
         m.last_race_song = usize::MAX;
-        m.start_race(0x24, false, &mut d);
+        m.start_race(0x24, false, false, &mut d);
         m.current = go;
-        m.start_race(0x24, false, &mut d);
+        m.start_race(0x24, false, false, &mut d);
         assert_eq!(d.song, Some(go));
         let focus = Focus::default();
         let mut frames = 0.0;
@@ -1164,7 +1552,7 @@ mod disc_tests {
             frames += 50.0 / 60.0;
             while frames >= 1.0 {
                 frames -= 1.0;
-                m.frame(&focus, &mut mix, &mut d);
+                m.frame(&focus, &mut mix, &mut || 0, &mut d);
             }
         }
         let segs: Vec<usize> = d.played.iter().map(|p| p.0).collect();
@@ -1177,5 +1565,60 @@ mod disc_tests {
         assert!(d.played.windows(2).all(|w| w[1].1 - w[0].1 >= 1776 && w[1].1 - w[0].1 <= 1778), "{:?}", d.played);
         assert_eq!(m.intensity(), Some(127));
         assert!(m.log.iter().any(|l| l == "event 10"));
+    }
+
+    /// Go's ending from a music zone of value 11 with the DJ off: the
+    /// change timer looks every 2 s until PATH has queued the main
+    /// stream's stop, then the next audio frame starts the hub song
+    /// (`Peak1`, cue 12). (Zoned 20 s in, Go queues the stop 4.5 s later
+    /// and the third look, at 6 s, posts the request.)
+    #[test]
+    fn zone_11_waits_for_the_ending() {
+        let Some(mut m) = load() else { return };
+        m.setup.dj = false;
+        let go = m.songs.iter().position(|s| s.name == "Go").unwrap();
+        let hub = m.songs.iter().position(|s| s.name == "Peak1").unwrap();
+        let mut d = Deck::default();
+        let mut mix = Mix::default();
+        m.current = go;
+        m.start_race(0, false, false, &mut d);
+        let focus = Focus::default();
+        let (mut frames, mut timer_ticks) = (0.0, 0);
+        let zone_at = 60 * 20;
+        let (mut stop, mut hub_at) = (None, None);
+        for tick in 1..60 * 180 {
+            let now = 1000 + tick * 1000 / 60;
+            d.advance(now);
+            if tick >= zone_at {
+                m.zone(0, 11, &mut || 0, &mut d);
+            }
+            if tick % 5 == 0 {
+                m.service(now, Pass::Main, &mut d);
+            }
+            m.service(now, Pass::Driver, &mut d);
+            while timer_ticks < tick * 100 / 60 {
+                timer_ticks += 1;
+                m.timer_tick(&mut || 0, &mut d);
+            }
+            if tick > zone_at && stop.is_none() && m.song() == Some(go) && m.node() == -1 {
+                stop = Some(tick);
+            }
+            frames += 50.0 / 60.0;
+            while frames >= 1.0 {
+                frames -= 1.0;
+                m.frame(&focus, &mut mix, &mut || 0, &mut d);
+            }
+            if hub_at.is_none() && m.song() == Some(hub) {
+                hub_at = Some(tick);
+                break;
+            }
+        }
+        let (stop, hub_at) = (stop.expect("the ending stops"), hub_at.expect("the hub song"));
+        assert!(stop > zone_at + 120, "{stop}");
+        // The timer looks at 2 s, 4 s, … after the zone: the first look
+        // after the stop posts the request.
+        let looks = (hub_at - zone_at) as f32 / 120.0;
+        assert!(hub_at - stop <= 122 && (looks - looks.round()).abs() < 0.05, "{stop} {hub_at}");
+        assert!(m.log.iter().any(|l| l == "event 11") && m.log.ends_with(&["song Peak1 (spokehub.mpf)".to_string(), "event 12".to_string()]), "{:?}", &m.log[m.log.len() - 4..]);
     }
 }

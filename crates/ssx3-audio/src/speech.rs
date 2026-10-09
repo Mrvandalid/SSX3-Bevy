@@ -567,6 +567,39 @@ impl Speech {
         self.dj_song = Some(sed_value);
     }
 
+    /// `dj_timer_fired` (`0x28E270`), a DJ timer run out (the music's
+    /// timers, record `0x4A2FE8`; its arguments `+0x1C` the kind, `+0x20`
+    /// a value): kind 0 the welcome (`dj_line_20e5(1, 0)`), kinds 1 and 2
+    /// its other forms ((1, 1), (0, 1)), each resolved at once; kinds 3–5
+    /// (a value of −1 does nothing) the song's announcement flagged with
+    /// the value, after the welcome (3: (1, 0), 4: (0, 0)) for 3 and 4;
+    /// kind 7 the welcome (1, 0) and the announcement of the current song
+    /// (`sed_value`, `music_current_sedvalue`). Others nothing. The flags
+    /// for lines the port doesn't have aren't set: kind 0's `0x20BA`
+    /// (`+0x576C`) and, on peak 1, `0x212C` (`+0x577C`, `+0x5780` = 2);
+    /// kinds 1 and 2's banter (`+0x574C`); kinds 3–5's `0x212D` (`+0x5770`,
+    /// a first-time event's); kind 7's `0x212B` (`+0x5784`).
+    pub fn dj_timer(&mut self, kind: i32, value: i32, sed_value: i32, now: u32) {
+        self.log.push(format!("DJ timer {kind} ({value})"));
+        match kind {
+            0 | 1 | 2 | 7 => {
+                self.dj_welcome_line(kind != 2, matches!(kind, 1 | 2), now);
+                self.resolve_now(now);
+                if kind == 7 {
+                    self.dj_song = Some(sed_value);
+                }
+            }
+            3..=5 if value != -1 => {
+                if kind != 5 {
+                    self.dj_welcome_line(kind == 3, false, now);
+                    self.resolve_now(now);
+                }
+                self.dj_song = Some(value);
+            }
+            _ => {}
+        }
+    }
+
     /// `dj_next_line` (`0x2A40E0`, the speech interface's `+0x24`, from
     /// channel 0's tick when it falls idle): the first flagged line, its
     /// flag cleared; of those the port raises, the welcome, then the song.
@@ -624,6 +657,25 @@ mod tests {
             assert!(s.queue(0.0, 0x3000 + i, None, 10, false));
         }
         assert!(!s.queue(0.0, 0x4000, None, 10, false));
+    }
+
+    /// The DJ timers: the welcome stops the stream (kinds 0–4 and 7, not
+    /// 5); the song's flag takes the timer's value (kinds 3–5, none for
+    /// −1) or the current song's (7).
+    #[test]
+    fn dj_timers() {
+        let db = EventDb { key: (1, 0), events: Vec::new() };
+        let mut s = Speech::new(db, Vec::new(), 0);
+        s.dj_timer(3, -1, 4, 10);
+        assert_eq!((s.stop_stream, s.dj_song), (false, None));
+        s.dj_timer(1, 0, 4, 10);
+        assert_eq!((std::mem::take(&mut s.stop_stream), s.dj_song), (true, None));
+        s.dj_timer(5, 9, 4, 10);
+        assert_eq!((std::mem::take(&mut s.stop_stream), s.dj_song.take()), (false, Some(9)));
+        s.dj_timer(3, 7, 4, 10);
+        assert_eq!((std::mem::take(&mut s.stop_stream), s.dj_song.take()), (true, Some(7)));
+        s.dj_timer(7, 0, 4, 10);
+        assert_eq!((s.stop_stream, s.dj_song), (true, Some(4)));
     }
 
     /// The disc's bump line for Psymon: the silence, then one of his

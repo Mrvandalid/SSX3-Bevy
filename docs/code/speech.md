@@ -57,7 +57,7 @@ All need their category's level on (`rider_speech_allowed` and the others, `0x29
 - The knock and pass lines' mood: `ai_aggression` and the relation `0x155B20` read the career records (`0x4A66A8` + character × 0xF88 + profile × 0x9B50; at `+0xBC1` + other × 3 the relation, aggression and points), ported as `ssx3_ride::rivals::Relations` (`Race::relations`); `mood` (`ssx3-game` `speech.rs`) reads `ai_aggression` both ways and the relation (`Relations::relation`, `0x155B20`: 2 for the event's rival, else the second rider's record's relation about the first).
 - `sed_search_combos` (`0x3D8F10`) and `0x3D89A8`: the picks for rules with flag words (none on the disc).
 - `0x3D67A8`, `0x3D67B0`, `0x3D67F0`: the header table's memory and removal (skimmed).
-- The DJ's lines other than Go's (the timers `dj_timer_fired`, the zones, the game events, the banter), the PA, `0x29D608`'s announcer line, the crowd (`crowd_tick`'s MIDI sequences).
+- The DJ's lines other than Go's and the music timers' (`dj_timer_fired`, `Speech::dj_timer` since 2026-10-09: the welcome and the song's announcement, not its other flags), the zones' flags, the game events, the banter, the PA, `0x29D608`'s announcer line, the crowd (`crowd_tick`'s MIDI sequences).
 
 ## Functions
 
