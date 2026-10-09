@@ -6,6 +6,7 @@
 pub mod big;
 pub mod bytes;
 pub mod ea_audio;
+pub mod eam;
 pub mod elf;
 pub mod gs;
 pub mod hud_layout;

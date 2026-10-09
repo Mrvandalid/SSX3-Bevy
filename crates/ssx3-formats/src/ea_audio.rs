@@ -86,8 +86,14 @@ pub struct Region {
     /// Tag 7 (`+0x0D`): the key the sample sounds at its own rate (60); a
     /// request's key plays it (key - this) x 100 cents up.
     pub root_key: i8,
+    /// Tag 8 (`+0x0E`): the envelope segment a MIDI note-off jumps to,
+    /// its release (−1: none, the note keyed off).
+    pub release: i8,
     /// Tag 9 (`+0x0F`): the envelope's segments (1).
     pub env_count: u8,
+    /// Tag 0x0A (`+0x10`): the bend's range in semitones (0: a bend does
+    /// nothing).
+    pub bend_range: i8,
     /// Tag 0x0C (`+0x11`): its pan (64 the middle), and tag 0x0D's spread.
     pub pan: i8,
     pub pan_spread: i8,
@@ -125,7 +131,9 @@ impl Default for Region {
             key: (0, 127),
             priority: 0,
             root_key: 60,
+            release: -1,
             env_count: 1,
+            bend_range: 0,
             pan: 64,
             pan_spread: 0,
             volume: 127,
@@ -366,7 +374,9 @@ fn regions(data: &[u8], mut pos: usize) -> Result<Vec<(Region, Range<usize>)>> {
             4 => r.key.1 = v as i8,
             6 => r.priority = v as i8,
             7 => r.root_key = v as i8,
+            8 => r.release = v as i8,
             9 => r.env_count = v as u8,
+            0x0A => r.bend_range = v as i8,
             0x0C => r.pan = v as i8,
             0x0D => r.pan_spread = v as i8,
             0x0E => r.volume = v as i8,
