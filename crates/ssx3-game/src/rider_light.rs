@@ -83,7 +83,7 @@ fn step_views(ride: Option<Res<crate::ride::Ride>>, lighting: Option<Res<Lightin
         let b = &racer.board;
         // At the ground point (`Rider+0x460`), which stays at the takeoff
         // through a jump.
-        view.query(painter, b.ground_point.x, b.ground_point.y, false);
+        view.query(painter, b.ground_point.x, b.ground_point.y, racer.shade);
         let second = trails.colours.get(k).map_or(ssx3_fx::ground::WHITE, |c| c.1);
         view.step_set(second, &lighting.irr, lighting.default);
         // On the other ticks the game refreshes too when the octree has lost

@@ -657,6 +657,9 @@ pub enum RiderEffect {
     /// Native 34: off to an instance's matrix (game space; the rider's
     /// `rider_teleport`, `0x123210`).
     Teleport(Mat4),
+    /// Native 74: in shade this tick (`Rider+0x3FC`), which the effects
+    /// step's shade fade reads (`fx_view_step`).
+    Shade,
 }
 
 /// A Boost (native 7, `0x2FBBF0` → `0x340E50`, type 8, vtable
@@ -1965,6 +1968,14 @@ impl Host for Runtime {
             // (`0x5302D0`) has bit 6, 8 or 7 set for parameter 0 = 0, 1 or
             // 2; a normal game's word is 0x21, so 1.
             99 => return Value::Int(1),
+            // The shade (`0x303CA8`, no parameters): the scripts' rider (the
+            // manager's first word, the toucher) is in shade this tick
+            // (`Rider+0x3FC` = 1; the tunnel volume on location 30).
+            74 => {
+                if let Some(r) = self.toucher {
+                    self.rider_effects.push((r, RiderEffect::Shade));
+                }
+            }
             // A rider effect (`0x2FF578`; defaults `0x4FB4E8`): 0 the rider
             // (the toucher), 1 the kind, 2 an amount.
             27 => {

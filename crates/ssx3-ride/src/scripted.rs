@@ -270,6 +270,7 @@ impl Scripts {
                 RiderEffect::TrickBoost(t) => r.board.trick_boost += t,
                 RiderEffect::Reset => race.script_reset(k),
                 RiderEffect::Teleport(m) => race.teleport(k, m),
+                RiderEffect::Shade => r.shade = true,
                 // Kind 3 a multiplier in the air or on a rail, 4 a meter
                 // gain, 6 points (`docs/code/scripts.md`, *Rider effects*).
                 RiderEffect::Meter(3, v) => {

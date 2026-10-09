@@ -152,6 +152,10 @@ pub struct Racer {
     pub tricks: Tricks,
     /// Its glances at the other riders ([`crate::glance`]).
     pub glance: crate::glance::Glance,
+    /// In shade this tick (`Rider+0x3FC`): cleared as its tick begins
+    /// (`rider_tick_begin`), set by script native 74 (the tunnel volume on
+    /// location 30); the lighting's shade fade reads it.
+    pub shade: bool,
     /// A teleport asked for (native 34): where to and facing which way.
     teleport_to: Option<(Vec3, Vec3)>,
     /// The player's AI path, tracked as the game tracks every rider's
@@ -278,7 +282,7 @@ impl Race {
             let track = matches!(control, Control::Player).then(|| Box::new(Brain::new(&course.ai, &board, 0)));
             let tracking = crate::track::Tracking::start(&course.pieces, course.start_pieces.get(k).copied().unwrap_or(0), board.pos);
             let length = tracking.left;
-            racers.push(Racer { board, control, anim: crate::anim::Anim::default(), progress: 0.0, tracking, place: k, length, finished: None, resets: 0, tricks: Tricks::for_player(player && k == 0), teleport_to: None, glance: crate::glance::Glance::default(), track });
+            racers.push(Racer { board, control, anim: crate::anim::Anim::default(), progress: 0.0, tracking, place: k, length, finished: None, resets: 0, tricks: Tricks::for_player(player && k == 0), shade: false, teleport_to: None, glance: crate::glance::Glance::default(), track });
         }
         // `gamestate_setup_leave`'s `aggression_decay` (outside World
         // Circuit) on a new career's rivalries.
@@ -321,10 +325,13 @@ impl Race {
         // The HUD's messages are the last step's, drained after it (only
         // the human player's trick object has the slots: `trick_message`
         // drops the others').
-        // The snow puffs asked are this step's (`Board::puffs`).
+        // The snow puffs asked are this step's (`Board::puffs`); each
+        // rider's tick begins by clearing its shade (`rider_tick_begin`
+        // `0x120F20`), the touches after the step setting it again.
         for r in &mut self.racers {
             r.tricks.posts.clear();
             r.board.puffs.clear();
+            r.shade = false;
         }
         // The ticks to the start as the game counts them (180 − `game_tick`
         // in a step of the countdown: 180 the first, 0 the step the race

@@ -4,9 +4,16 @@
 use ssx3_formats::world::{World, names::Names};
 use ssx3_ride::{collide, scripted::Scripts};
 
+/// The world's files, less their extension, in the checkout holding
+/// `extracted/` (`SSX3_ROOT`, for a worktree, else this one).
+fn bam() -> std::path::PathBuf {
+    let root = std::env::var_os("SSX3_ROOT").map_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."), std::path::PathBuf::from);
+    root.join("extracted/DATA/WORLDS/BAM.BIG/data/worlds/bam")
+}
+
 #[test]
 fn the_falling_billboard_becomes_a_rail() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/DATA/WORLDS/BAM.BIG/data/worlds/bam");
+    let dir = bam();
     let Ok(ssb) = std::fs::read(dir.with_extension("ssb")) else {
         eprintln!("no extracted world: skipped");
         return;
@@ -34,7 +41,7 @@ fn the_falling_billboard_becomes_a_rail() {
 
 #[test]
 fn a_rider_tips_the_log_teeter() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/DATA/WORLDS/BAM.BIG/data/worlds/bam");
+    let dir = bam();
     let Ok(ssb) = std::fs::read(dir.with_extension("ssb")) else {
         eprintln!("no extracted world: skipped");
         return;
@@ -69,7 +76,7 @@ fn a_rider_tips_the_log_teeter() {
 
 #[test]
 fn collectables_fly_to_the_player() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/DATA/WORLDS/BAM.BIG/data/worlds/bam");
+    let dir = bam();
     let Ok(ssb) = std::fs::read(dir.with_extension("ssb")) else {
         eprintln!("no extracted world: skipped");
         return;
@@ -115,7 +122,7 @@ fn collectables_fly_to_the_player() {
 #[test]
 fn boost_pads_and_reset_planes_act_on_their_rider() {
     use ssx3_script::world::RiderEffect;
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/DATA/WORLDS/BAM.BIG/data/worlds/bam");
+    let dir = bam();
     let Ok(ssb) = std::fs::read(dir.with_extension("ssb")) else {
         eprintln!("no extracted world: skipped");
         return;
@@ -141,11 +148,33 @@ fn boost_pads_and_reset_planes_act_on_their_rider() {
     assert_eq!(touch(&mut scripts, reset, 3), vec![(3, RiderEffect::Reset)]);
 }
 
+/// The tunnel on location 30 (native 74): touching its volume puts the
+/// toucher in shade for the tick.
+#[test]
+fn the_tunnel_shades_its_toucher() {
+    use ssx3_script::world::RiderEffect;
+    let dir = bam();
+    let Ok(ssb) = std::fs::read(dir.with_extension("ssb")) else {
+        eprintln!("no extracted world: skipped");
+        return;
+    };
+    let w = World::load(&ssb, |l| l == 30).unwrap();
+    let mut scripts = Scripts::new(&w, |l| l == 30);
+    let mut shaded = Vec::new();
+    for (_, inst) in w.instances.iter().filter(|(_, i)| i.id.0 == 30) {
+        scripts.touch_by(collide::Source { instance: inst.id, part: 0, block: None }, 4, false);
+        if scripts.take_effects().contains(&(4, RiderEffect::Shade)) {
+            shaded.push(inst.id.1);
+        }
+    }
+    assert!(!shaded.is_empty());
+}
+
 /// The road flares (natives 105 and 106): one emitter in the manager's
 /// slot 0, drawn at each of the ten flare posts on Snow Jam.
 #[test]
 fn the_road_flares_share_one_emitter() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/DATA/WORLDS/BAM.BIG/data/worlds/bam");
+    let dir = bam();
     let Ok(ssb) = std::fs::read(dir.with_extension("ssb")) else {
         eprintln!("no extracted world: skipped");
         return;
@@ -167,7 +196,7 @@ fn the_road_flares_share_one_emitter() {
 /// camera flashes, which come while the scripts run.
 #[test]
 fn the_crowds_cheer_and_flash() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/DATA/WORLDS/BAM.BIG/data/worlds/bam");
+    let dir = bam();
     let Ok(ssb) = std::fs::read(dir.with_extension("ssb")) else {
         eprintln!("no extracted world: skipped");
         return;
@@ -192,7 +221,7 @@ fn the_crowds_cheer_and_flash() {
 /// instance is touched).
 #[test]
 fn the_fallen_trees_become_rails() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/DATA/WORLDS/BAM.BIG/data/worlds/bam");
+    let dir = bam();
     let Ok(ssb) = std::fs::read(dir.with_extension("ssb")) else {
         eprintln!("no extracted world: skipped");
         return;
@@ -224,7 +253,7 @@ fn the_fallen_trees_become_rails() {
 /// (2778 × 0.9 cm/s² along it), one going with it is left alone.
 #[test]
 fn one_way_volumes_push_back() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/DATA/WORLDS/BAM.BIG/data/worlds/bam");
+    let dir = bam();
     let Ok(ssb) = std::fs::read(dir.with_extension("ssb")) else {
         eprintln!("no extracted world: skipped");
         return;
@@ -266,7 +295,7 @@ fn one_way_volumes_push_back() {
 /// it sits where it was placed.
 #[test]
 fn the_blimp_carries_its_ad() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/DATA/WORLDS/BAM.BIG/data/worlds/bam");
+    let dir = bam();
     let Ok(ssb) = std::fs::read(dir.with_extension("ssb")) else {
         eprintln!("no extracted world: skipped");
         return;
@@ -294,7 +323,7 @@ fn the_blimp_carries_its_ad() {
 /// event 5 scripts wait for (native 55).
 #[test]
 fn rockets_leave_trails() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/DATA/WORLDS/BAM.BIG/data/worlds/bam");
+    let dir = bam();
     let Ok(ssb) = std::fs::read(dir.with_extension("ssb")) else {
         eprintln!("no extracted world: skipped");
         return;
@@ -333,7 +362,7 @@ fn rockets_leave_trails() {
 /// are taken away in a race, out of the collision too.
 #[test]
 fn collectables_go_in_a_race() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/DATA/WORLDS/BAM.BIG/data/worlds/bam");
+    let dir = bam();
     let Ok(ssb) = std::fs::read(dir.with_extension("ssb")) else {
         eprintln!("no extracted world: skipped");
         return;
@@ -355,7 +384,7 @@ fn collectables_go_in_a_race() {
 /// it, its collision with it. Touching it again does nothing.
 #[test]
 fn crash_bags_are_knocked_and_roll_to_rest() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/DATA/WORLDS/BAM.BIG/data/worlds/bam");
+    let dir = bam();
     let Ok(ssb) = std::fs::read(dir.with_extension("ssb")) else {
         eprintln!("no extracted world: skipped");
         return;
@@ -407,7 +436,7 @@ fn crash_bags_are_knocked_and_roll_to_rest() {
 /// and end.
 #[test]
 fn avalanches_slide_down_and_end() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/DATA/WORLDS/BAM.BIG/data/worlds/bam");
+    let dir = bam();
     let Ok(ssb) = std::fs::read(dir.with_extension("ssb")) else {
         eprintln!("no extracted world: skipped");
         return;
@@ -455,7 +484,7 @@ fn avalanches_slide_down_and_end() {
 #[test]
 fn phone_booth_beams_teleport() {
     use ssx3_script::world::RiderEffect;
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/DATA/WORLDS/BAM.BIG/data/worlds/bam");
+    let dir = bam();
     let Ok(ssb) = std::fs::read(dir.with_extension("ssb")) else {
         eprintln!("no extracted world: skipped");
         return;
