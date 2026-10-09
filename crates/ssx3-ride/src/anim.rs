@@ -316,6 +316,17 @@ pub enum Layer1 {
     Stop(f32),
 }
 
+impl Layer1 {
+    /// The time over which what was on the layer fades out: the overlay's
+    /// blend, or the stop's.
+    pub fn fade_time(self) -> f32 {
+        match self {
+            Layer1::Overlay { .. } => OVERLAY_BLEND,
+            Layer1::Stop(over) => over,
+        }
+    }
+}
+
 /// The blend time of the overlays' records (0x56–0x5B, 0x6B–0x70 and the
 /// Ubers' layer-1 anims, `0x446590` +0x10).
 pub const OVERLAY_BLEND: f32 = 0.23;
@@ -407,13 +418,15 @@ impl Clips {
     /// fading out that is the same clip, mirror flag and root comes back in
     /// its place, with its time and weight, fading in over the blend ×
     /// what it lacks (`grab_state` passes no flag against it). It takes
-    /// the controller's mirror flag and root transform.
-    pub fn layer1(&mut self, cmd: Layer1) {
+    /// the controller's mirror flag and root transform. `fight`: a punch or
+    /// block is on the layer, playing or fading out ([`crate::rivals`],
+    /// which [`crate::rivals::fade_layer1`] fades with the rest).
+    pub fn layer1(&mut self, cmd: Layer1, fight: bool) {
         match cmd {
             Layer1::Stop(over) => self.fade_layer1(over),
             Layer1::Overlay { clip, frames, rate } => {
                 let mut new = Overlay { mirror: self.mirror, root: self.root, ..Overlay::new(clip, frames, rate) };
-                if self.overlays.is_empty() && self.reaction.is_none() && self.reaction_faded.is_none() {
+                if self.overlays.is_empty() && self.reaction.is_none() && self.reaction_faded.is_none() && !fight {
                     (new.weight, new.left) = (1.0, 0.0);
                 }
                 self.fade_layer1(OVERLAY_BLEND);
@@ -429,16 +442,19 @@ impl Clips {
     }
 
     /// A reaction or glance started on layer 1 (`anim_play_id` with its
-    /// record's blend, 0.23 s): what is there fades out beneath it, and the
-    /// oldest reaction there that is the same clip comes back in its place
+    /// record's blend, 0.23 s), with the controller's mirror flag and root
+    /// transform: what is there fades out beneath it (a punch or block too,
+    /// [`crate::rivals::fade_layer1`]), and the oldest reaction there that
+    /// is the same clip, mask, mirror flag and root comes back in its place
     /// (its time, and its weight fading in from where it stood), as
     /// [`Clips::layer1`] has it. One fading out stays beneath it.
     pub fn start_reaction(&mut self, mut r: Reaction) {
         use crate::reaction::FADE_IN;
+        (r.mirror, r.root) = (self.mirror, self.root);
         self.fade_layer1(FADE_IN);
         // Oldest first.
         let mut olds = [self.reaction_faded.take(), self.reaction.take()];
-        if let Some(old) = olds.iter_mut().find(|o| o.is_some_and(|o| o.clip == r.clip && o.mask == r.mask)).and_then(Option::take) {
+        if let Some(old) = olds.iter_mut().find(|o| o.is_some_and(|o| o.clip == r.clip && o.mask == r.mask && o.mirror == r.mirror && o.root == r.root)).and_then(Option::take) {
             // Its weight `+0x94` fades in over the blend × (1 − it): as far
             // into a fade in from 0 over the blend.
             (r.time, r.age) = (old.time, old.fade_weight() * FADE_IN);
@@ -451,7 +467,7 @@ impl Clips {
 /// Layer 1 is busy (its category not 0): an overlay, reaction or glance
 /// as its id ([`Clips::layer1_id`]), or a punch or block.
 pub fn layer1_busy(clips: &Clips, b: &Board) -> bool {
-    clips.layer1_id() || b.fight.is_some()
+    clips.layer1_id() || b.fight.is_some_and(|f| f.on_layer())
 }
 
 /// A motion fading out: its weight and the seconds left until it is 0.
@@ -598,11 +614,16 @@ pub struct Reaction {
     /// Fading out (`0x313748`): its weight `+0x94` and the seconds left
     /// until it is 0 (`anim_fade_step`).
     pub out: Option<(f32, f32)>,
+    /// Played mirrored, and its root transform: the controller's when it
+    /// started ([`Clips::start_reaction`]), the root then turned with the
+    /// others' (`anim_transform_roots`), as [`Overlay`]'s.
+    pub mirror: bool,
+    pub root: Root,
 }
 
 impl Reaction {
     pub fn new(clip: usize, rate: f32, mask: crate::pose::BoneMask) -> Self {
-        Reaction { clip, time: 0.0, rate, age: 0.0, mask, out: None }
+        Reaction { clip, time: 0.0, rate, age: 0.0, mask, out: None, mirror: false, root: Root::IDENTITY }
     }
 
     /// Its weight (`anim_sub_weight`, `0x313A98`): the instance's `+0x94`,
@@ -869,6 +890,9 @@ impl Clips {
         }
         for o in &mut self.overlays {
             o.root = o.root.after(xf);
+        }
+        for r in self.reaction.iter_mut().chain(self.reaction_faded.iter_mut()) {
+            r.root = r.root.after(xf);
         }
     }
 
@@ -1506,13 +1530,32 @@ mod tests {
     }
 
     #[test]
+    fn a_reaction_keeps_the_mirror_and_root_it_started_with() {
+        let mut c = Clips { mirror: true, ..Clips::default() };
+        c.start_reaction(Reaction::new(20, 1.0, crate::pose::BoneMask::Upper));
+        // The stance turned round after it started: it plays on mirrored.
+        c.mirror = false;
+        let turn = Root { offset: Vec3::X, rot: Quat::from_rotation_z(0.5) };
+        c.transform_roots(turn);
+        let r = c.reaction.expect("playing");
+        assert!(r.mirror && r.root == Root::IDENTITY.after(turn), "{r:?}");
+        // Started again unmirrored, the mirrored one isn't revived.
+        c.start_reaction(Reaction::new(20, 1.0, crate::pose::BoneMask::Upper));
+        assert!(c.reaction.is_some_and(|r| !r.mirror) && c.reaction_faded.is_some_and(|r| r.mirror && r.out.is_some()));
+    }
+
+    #[test]
     fn an_overlay_fades_out_what_is_on_layer_1() {
         let dt = 1.0 / 60.0;
         let rate = 1.027_262_1;
-        // Alone on the layer an overlay plays at its full weight at once.
+        // Alone on the layer an overlay plays at its full weight at once;
+        // over a punch or block it fades in over its blend.
         let mut alone = Clips::default();
-        alone.layer1(Layer1::Overlay { clip: 180, frames: 30, rate });
+        alone.layer1(Layer1::Overlay { clip: 180, frames: 30, rate }, false);
         assert_eq!((alone.overlays[0].weight, alone.overlays[0].left), (1.0, 0.0));
+        let mut over_a_punch = Clips::default();
+        over_a_punch.layer1(Layer1::Overlay { clip: 180, frames: 30, rate }, true);
+        assert_eq!((over_a_punch.overlays[0].weight, over_a_punch.overlays[0].left), (0.0, OVERLAY_BLEND));
         let mut c = Clips::default();
         // A glance (clip 29, 41 frames) faded in, then a grab's overlay over
         // it (trace 14 at 3881): the glance from 1 over the overlay's blend.
@@ -1521,7 +1564,7 @@ mod tests {
         for _ in 0..73 {
             c.reaction = c.reaction.and_then(|mut r| r.step(dt, length).then_some(r));
         }
-        c.layer1(Layer1::Overlay { clip: 180, frames: 30, rate });
+        c.layer1(Layer1::Overlay { clip: 180, frames: 30, rate }, false);
         assert!(c.layer1_id());
         let step = |c: &mut Clips| {
             c.reaction = c.reaction.and_then(|mut r| r.step(dt, length).then_some(r));
@@ -1544,16 +1587,16 @@ mod tests {
         for _ in 0..20 {
             step(&mut c);
         }
-        c.layer1(Layer1::Stop(0.1));
+        c.layer1(Layer1::Stop(0.1), false);
         assert!(!c.layer1_id());
         step(&mut c);
-        c.layer1(Layer1::Overlay { clip: 201, frames: 30, rate });
+        c.layer1(Layer1::Overlay { clip: 201, frames: 30, rate }, false);
         assert_eq!(c.overlays.iter().map(|o| o.clip).collect::<Vec<_>>(), [201, 180]);
         assert!((c.overlays[1].left - (0.1 - dt)).abs() < 1e-6);
         // Back to the held one while it fades: it comes back with its time
         // and weight, fading in over the blend × what it lacks.
         let (time, weight) = (c.overlays[1].time, c.overlays[1].weight);
-        c.layer1(Layer1::Overlay { clip: 180, frames: 30, rate });
+        c.layer1(Layer1::Overlay { clip: 180, frames: 30, rate }, false);
         assert_eq!(c.overlays.iter().map(|o| o.clip).collect::<Vec<_>>(), [180, 201]);
         let o = c.overlays[0];
         assert_eq!((o.time, o.weight, o.out), (time, weight, false));
@@ -1607,7 +1650,7 @@ mod tests {
             c.reaction = c.reaction.and_then(|mut r| r.step(dt, 2.0).then_some(r));
         }
         // The air state's exit: the layer's id gone, the reaction fading.
-        c.layer1(Layer1::Stop(0.33));
+        c.layer1(Layer1::Stop(0.33), false);
         assert!(!c.layer1_id() && c.reaction.is_some());
         c.start_reaction(Reaction::new(72, 1.0, crate::pose::BoneMask::All));
         assert_eq!((c.reaction.map(|r| r.clip), c.reaction_faded.map(|r| r.clip)), (Some(72), Some(20)));
@@ -1618,7 +1661,7 @@ mod tests {
         for _ in 0..6 {
             d.reaction = d.reaction.and_then(|mut r| r.step(dt, 2.0).then_some(r));
         }
-        d.layer1(Layer1::Stop(0.33));
+        d.layer1(Layer1::Stop(0.33), false);
         let was = d.reaction.unwrap();
         d.start_reaction(Reaction::new(20, 1.0, crate::pose::BoneMask::Upper));
         let r = d.reaction.unwrap();

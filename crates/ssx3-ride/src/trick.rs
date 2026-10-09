@@ -2690,13 +2690,13 @@ mod tests {
             let input = TrickInput { grabs, ..NONE };
             tricks.state_input(&mut b, &Input::default(), &input, DT);
             for cmd in tricks.layer1.drain(..) {
-                clips.layer1(cmd);
+                clips.layer1(cmd, false);
             }
             let ev = b.step(&Input::default(), &w, &t, DT);
             clips.overlays.retain_mut(|o| o.step(DT));
             tricks.step(&mut b, &ev, &input, &tt, DT, &mut rand);
             for cmd in tricks.layer1.drain(..) {
-                clips.layer1(cmd);
+                clips.layer1(cmd, false);
             }
         };
         // Method held a second: its pose reached, the hold loop (clip 178) faded in.

@@ -289,6 +289,21 @@ pub fn start_point(course: &Course, k: usize, size: f32) -> (Vec3, Vec3) {
 }
 
 impl Racer {
+    /// A doing on layer 1 (a grab's overlay started, the layer stopped):
+    /// the clips' part ([`crate::anim::Clips::layer1`]), and a punch or
+    /// block there fading out with the rest ([`crate::rivals::fade_layer1`]).
+    fn layer1(&mut self, cmd: crate::anim::Layer1) {
+        self.anim.clips.layer1(cmd, self.board.fight.is_some());
+        crate::rivals::fade_layer1(&mut self.board, cmd.fade_time());
+    }
+
+    /// A reaction or glance started on layer 1: a punch or block fading
+    /// out there fades on beneath it, over the shorter time.
+    fn start_reaction(&mut self, reaction: crate::anim::Reaction) {
+        self.anim.clips.start_reaction(reaction);
+        crate::rivals::fade_layer1(&mut self.board, crate::reaction::FADE_IN);
+    }
+
     /// A racer as `rider_restart` (`0x11D390`) leaves its rider: placed on
     /// its grid slot (`rider_paths_start(1)`: `rider_place` with height 0 at
     /// [`start_point`], facing its direction, anim 5), and set up from there:
@@ -515,7 +530,7 @@ impl Race {
                     Control::Ai(brain) => Some(brain.path),
                     Control::Player => r.track.as_ref().map(|t| t.path),
                 };
-                Some(ai::Rider { pos: r.board.pos, vel: r.board.vel, player: matches!(r.control, Control::Player), punching: r.board.fight.is_some_and(|f| f.punching()), down: r.board.crash.is_some(), path })
+                Some(ai::Rider { pos: r.board.pos, vel: r.board.vel, player: matches!(r.control, Control::Player), punching: r.board.fight.is_some_and(|f| f.on_layer() && f.punching()), down: r.board.crash.is_some(), path })
             })
             .collect();
         let rival = self.rival_character;
@@ -665,6 +680,9 @@ impl Race {
             }
             let before = self.rand;
             if let Some(kind) = crate::anim::react(&mut r.anim, &r.board, &mut r.tricks, &mut self.rand) {
+                // Started on layer 1: a punch or block fading out there
+                // fades on beneath it.
+                crate::rivals::fade_layer1(&mut r.board, crate::reaction::FADE_IN);
                 ev.reactions.push((k, kind));
             }
             note(&mut self.draws, tick, k, "reaction", before, self.rand);
@@ -684,7 +702,7 @@ impl Race {
                 let me = crate::glance::Looker { heading: r.board.frame_forward(), stance: r.board.stance(), style: crate::glance::style(r.board.character) };
                 let before = self.rand;
                 if let Some(g) = r.glance.step(&mut self.rows[k], me, tick, busy, &mut self.rand) {
-                    r.anim.clips.start_reaction(crate::anim::Reaction::new(g.clip, r.board.anim_rate, g.mask));
+                    r.start_reaction(crate::anim::Reaction::new(g.clip, r.board.anim_rate, g.mask));
                 }
                 note(&mut self.draws, tick, k, "glance", before, self.rand);
             }
@@ -728,8 +746,8 @@ impl Race {
             }
             // What it did to layer 1 (a grab's overlay, a stop), and to
             // layer 2 (the tweak's stop, before its anim's pick below).
-            for cmd in r.tricks.layer1.drain(..) {
-                r.anim.clips.layer1(cmd);
+            for cmd in std::mem::take(&mut r.tricks.layer1) {
+                r.layer1(cmd);
             }
             if let Some(t) = r.tricks.layer2_stop.take() {
                 r.anim.clips.stop = Some(t);
@@ -755,7 +773,7 @@ impl Race {
             // A stall's start (`state_stall_enter`) stops layers 1 and 0
             // over 0.33 s (gp−0x7568).
             if !stalled && r.board.stall.is_some() {
-                r.anim.clips.layer1(crate::anim::Layer1::Stop(crate::trick::AIR_EXIT_STOP));
+                r.layer1(crate::anim::Layer1::Stop(crate::trick::AIR_EXIT_STOP));
             }
             // The skate starts in the riding state's step (`state_ride_input`,
             // in the port's physics step), its anim (0x16) with it, so this
@@ -887,8 +905,8 @@ impl Race {
             let landing = r.tricks.step(&mut r.board, &events, &trick_input, &self.trick_tuning, dt, &mut self.rand);
             note(&mut self.draws, tick, k, "tricks", before, self.rand);
             // The air state's exit stops layer 1.
-            for cmd in r.tricks.layer1.drain(..) {
-                r.anim.clips.layer1(cmd);
+            for cmd in std::mem::take(&mut r.tricks.layer1) {
+                r.layer1(cmd);
             }
             if let Some(landing) = landing {
                 ev.landings.push((k, landing));

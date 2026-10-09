@@ -188,6 +188,13 @@ pub struct Fight {
     /// The punches and blocks it was started over, fading out beneath it
     /// on layer 1, newest first.
     pub faded: [Option<Faded>; 2],
+    /// Fading out (`0x313748`), the layer stopped or something else started
+    /// on it ([`fade_layer1`]): its weight `+0x94` and the seconds left
+    /// until it is 0 (`anim_fade_step`). It is then no longer layer 1's
+    /// (the layer's id cleared or another's), so neither a punch nor a
+    /// block to `rider_attack` and the layer's tests ([`Fight::on_layer`]);
+    /// it plays on beneath, its end marker gone, held at its end.
+    pub out: Option<(f32, f32)>,
 }
 
 /// A punch or block another was started over (`anim_start_clip`): it plays
@@ -256,10 +263,35 @@ impl Fight {
             // The older ones keep the shorter time left; past two the
             // oldest goes (two punches or blocks restart within 0.23 s at
             // most: a block after its marker 1, 5/30 s in).
-            faded[0] = Some(Faded { anim: o.anim, time: o.time, rate: if o.frozen { 0.0 } else { o.rate }, weight: (o.age / FIGHT_BLEND).min(1.0), left: FIGHT_BLEND });
+            let left = o.out.map_or(FIGHT_BLEND, |(_, left)| left.min(FIGHT_BLEND));
+            faded[0] = Some(Faded { anim: o.anim, time: o.time, rate: if o.frozen { 0.0 } else { o.rate }, weight: o.fade_weight(), left });
             faded[1] = o.faded[0].map(|f| Faded { left: f.left.min(FIGHT_BLEND), ..f });
         }
-        Fight { anim, time: 0.0, frozen: false, rate, prev: 0.0, age: 0.0, hold: old.and_then(|o| o.hold).filter(|h| h.out.is_some()), power: 0.0, left, faded }
+        Fight { anim, time: 0.0, frozen: false, rate, prev: 0.0, age: 0.0, hold: old.and_then(|o| o.hold).filter(|h| h.out.is_some()), power: 0.0, left, faded, out: None }
+    }
+
+    /// Layer 1's punch or block (its category 0xD or 3): not fading out.
+    pub fn on_layer(&self) -> bool {
+        self.out.is_none()
+    }
+
+    /// Its weight `+0x94` alone: faded in over the blend from its start,
+    /// or fading out.
+    fn fade_weight(&self) -> f32 {
+        self.out.map_or((self.age / FIGHT_BLEND).min(1.0), |(w, _)| w)
+    }
+
+    /// Fades out over `over` s, with those it was started over, each over
+    /// the shorter of that and what a fade-out under way has left
+    /// (`0x313748`, on every instance on the layer).
+    fn fade_out(&mut self, over: f32) {
+        self.out = Some(match self.out {
+            Some((w, left)) => (w, left.min(over)),
+            None => (self.fade_weight(), over),
+        });
+        for f in self.faded.iter_mut().flatten() {
+            f.left = f.left.min(over);
+        }
     }
 
     fn passed(&self, k: usize) -> bool {
@@ -293,11 +325,11 @@ impl Fight {
         f32::from(shape(self.anim).0 - 1) / 30.0
     }
 
-    /// Its weight on layer 1 (`anim_sub_weight`): its fade in, held under
-    /// time / 0.23 and (length − time) / 0.33, so a punch wound up at its
-    /// marker 2 stands at 0.8.
+    /// Its weight on layer 1 (`anim_sub_weight`): its fade in (or out),
+    /// held under time / 0.23 and (length − time) / 0.33, so a punch wound
+    /// up at its marker 2 stands at 0.8.
     pub fn weight(&self) -> f32 {
-        (self.age / FIGHT_BLEND).min(self.time / FIGHT_BLEND).min((self.length() - self.time) / FIGHT_FADE_OUT).clamp(0.0, 1.0)
+        self.fade_weight().min(self.time / FIGHT_BLEND).min((self.length() - self.time) / FIGHT_FADE_OUT).clamp(0.0, 1.0)
     }
 
     /// Its clip, and its hold's: the block 0x142 clip 0 (held, 0x145, clip
@@ -329,7 +361,8 @@ impl Fight {
 /// 3), which its callers read.
 pub fn attack(board: &mut Board, left: bool, right: bool) -> bool {
     let (flag, scale) = (board.stance(), board.time_scale);
-    if let Some(f) = &mut board.fight {
+    // Layer 1's punch or block, not one fading out beneath what came after.
+    if let Some(f) = board.fight.as_mut().filter(|f| f.on_layer()) {
         if f.anim == 0x142 {
             if !(left && right) {
                 f.let_go();
@@ -358,7 +391,7 @@ pub fn attack(board: &mut Board, left: bool, right: bool) -> bool {
             }
         }
     }
-    let f = board.fight;
+    let (old, f) = (board.fight, board.fight.filter(Fight::on_layer));
     if left != right {
         if f.is_some_and(|f| f.blocking() || f.punching() && !f.passed(1)) {
             return true;
@@ -366,14 +399,26 @@ pub fn attack(board: &mut Board, left: bool, right: bool) -> bool {
         // The right button punches right (0x143), the left left (0x144),
         // swapped with the stance flag.
         let anim = if right != flag { 0x143 } else { 0x144 };
-        board.fight = Some(Fight::new(anim, left, f, board.anim_rate));
+        board.fight = Some(Fight::new(anim, left, old, board.anim_rate));
     } else if left && right {
         if f.is_some_and(|f| f.hitting() || f.anim == 0x142 && !f.passed(1)) {
             return true;
         }
-        board.fight = Some(Fight::new(0x142, false, f, board.anim_rate));
+        board.fight = Some(Fight::new(0x142, false, old, board.anim_rate));
     }
-    board.fight.is_some()
+    board.fight.is_some_and(|f| f.on_layer())
+}
+
+/// Layer 1 stopped (`anim_layer_stop`: the air state's exit, a stall's
+/// start, an Uber grind's) or a grab's overlay, a reaction or a glance
+/// started on it (`anim_start_clip`), each fading out what is there over
+/// `over` s (`0x313748`): a punch or block there fades out, with those it
+/// was started over, and is no longer layer 1's. (Those stops of layer 0
+/// find a hold already stopping: the riding state's leave let it go.)
+pub fn fade_layer1(board: &mut Board, over: f32) {
+    if let Some(f) = &mut board.fight {
+        f.fade_out(over);
+    }
 }
 
 /// The anim update for a punch or block (`anim_track_advance`, after the
@@ -389,7 +434,8 @@ pub fn fight_advance(board: &mut Board, dt: f32) {
 }
 
 impl Fight {
-    /// [`fight_advance`]'s step; false once it has played out.
+    /// [`fight_advance`]'s step; false once it has played out, or faded
+    /// out with its hold gone.
     fn advance(&mut self, dt: f32) -> bool {
         self.prev = self.time;
         if !self.frozen {
@@ -412,7 +458,17 @@ impl Fight {
         // Those it was started over fade on beneath it.
         let mut faded = self.faded.into_iter().flatten().filter_map(|mut o| o.step(dt).then_some(o));
         self.faded = [faded.next(), faded.next()];
-        self.frozen || self.time < self.length()
+        let length = self.length();
+        match &mut self.out {
+            // Its end marker gone, it holds its last frame until faded out;
+            // a hold on layer 0 plays on until its own stop.
+            Some((w, left)) => {
+                self.time = self.time.min(length);
+                let gone = crate::anim::fade_step(w, left, 0.0, dt) || *left <= 0.0;
+                !gone || self.hold.is_some()
+            }
+            None => self.frozen || self.time < length,
+        }
     }
 }
 
@@ -730,6 +786,56 @@ mod tests {
         slow.let_go();
         slow.advance(dt);
         assert_eq!(slow.time, crate::fpu::add(crate::fpu::mul(0.5, dt), dt));
+    }
+
+    #[test]
+    fn the_layer_stopping_fades_a_punch_out() {
+        let world = w_flat();
+        let dt = 1.0 / 60.0;
+        let mut b = Board::spawn(&world, Vec3::ZERO, Vec3::X);
+        // A right punch faded in, between its markers 0 and 1 (frames 8
+        // and 11).
+        assert!(attack(&mut b, false, true));
+        for _ in 0..17 {
+            fight_advance(&mut b, dt);
+        }
+        let before = b.fight.expect("punching");
+        assert!(before.hitting() && before.weight() == 1.0, "{before:?}");
+        // The layer stops over 0.33 s: no longer layer 1's, it plays on from
+        // where it stood, fading out.
+        fade_layer1(&mut b, 0.33);
+        let f = b.fight.expect("fading");
+        assert!(!f.on_layer() && f.out == Some((1.0, 0.33)) && f.weight() == 1.0, "{f:?}");
+        // Faded on over a shorter stop: the shorter time left.
+        fade_layer1(&mut b, 0.1);
+        assert_eq!(b.fight.and_then(|f| f.out), Some((1.0, 0.1)));
+        fight_advance(&mut b, dt);
+        let f = b.fight.expect("fading");
+        assert!(f.time > before.time && f.weight() < 1.0, "{f:?}");
+        // Not a punch to `rider_attack`: one starts at once, the faded one
+        // beneath it from its weight, over what it had left.
+        let (time, (w, left)) = (f.time, f.out.unwrap());
+        assert!(attack(&mut b, true, false));
+        let f = b.fight.expect("punching again");
+        assert!(f.anim == 0x144 && f.on_layer(), "{f:?}");
+        let o = f.faded[0].expect("beneath");
+        assert!(o.anim == 0x143 && o.time == time && o.weight == w && o.left == left, "{o:?}");
+        // Faded out alone, it goes.
+        let mut b = Board::spawn(&world, Vec3::ZERO, Vec3::X);
+        attack(&mut b, false, true);
+        fight_advance(&mut b, dt);
+        fade_layer1(&mut b, 0.1);
+        for _ in 0..7 {
+            fight_advance(&mut b, dt);
+        }
+        assert!(b.fight.is_none(), "{:?}", b.fight);
+    }
+
+    fn w_flat() -> crate::collide::CollisionWorld {
+        let h = 100_000.0;
+        let mut b = crate::collide::Builder::default();
+        b.add_mesh(&[Vec3::new(-h, -h, 0.0), Vec3::new(h, -h, 0.0), Vec3::new(h, h, 0.0), Vec3::new(-h, h, 0.0)], None, [[0, 1, 2], [0, 2, 3]], 0, 0, 0);
+        b.build(2000.0)
     }
 
     #[test]

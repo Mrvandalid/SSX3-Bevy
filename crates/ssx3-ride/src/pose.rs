@@ -459,9 +459,10 @@ impl Skeleton {
             }
         }
         for r in clips.reaction.iter().chain(&clips.reaction_faded) {
-            if let Some(pose) = clip_pose(r.clip, r.time, false) {
+            // Its own mirror flag and root transform, as an overlay's.
+            if let Some(pose) = frame_at(bank, r.clip, r.time, false).and_then(|f| self.clip_pose(bank, r.clip, f, r.mirror)) {
                 let mask = r.mask.index().map(|m| &self.masks[m][..]);
-                xs.push(Instance { layer: 1, weight: r.weight(clip_length(bank, r.clip)), pose, mask });
+                xs.push(Instance { layer: 1, weight: r.weight(clip_length(bank, r.clip)), pose: pose.rooted(r.root), mask });
             }
         }
         for (w, p) in clips.layer().filter(|(w, _)| *w >= 0.03) {
