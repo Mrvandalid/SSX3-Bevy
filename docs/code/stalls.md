@@ -8,6 +8,8 @@ Called by the riding (`state_ride_input`), falling (`state_fall`) and air (`stat
 
 **Which splines are spots:** flag 2, from the location's scripts ([world.md](../formats/world.md) §6): the `handplant` splines, the half-pipes' `top_curve` lips, and almost every rail (2,297 splines are rails and spots; `non_plantable_rails` aren't spots). So a handplant can be done on a rail. Ported (`ssx3_ride::rail::from_world` with `STALL_SPOT`; a RailModifier's spline flagged 2 moves with its object here too).
 
+**Flagged spots** (the arc's `+0x90`, the stall's `+0x0C`): `phys_arc_setup` and `state_stall_setup` (`0x1329B0`) take bit 0 of the flags (`+0x1C`) of the spline the search hit (the hit's `+0x58`, [world.md](world.md) *The nearest point of a spline segment*), the rail flag: **a spot that is a rail too is flagged**. So the 2,297 spots that are rails (the lips, logs, most rails) are flagged, with phase 6 and the harder launches, and the 146 spots only (`railhand`, `handplant`) aren't. Ported (`stall::Target::flagged`).
+
 ## The arc (physics mode 5: `phys_arc_setup` `0x138BA0`, `phys_arc_step` `0x1391A8`)
 
 Its object at `machine+0x110`: the start (the root), a launch velocity (`+0x10`, zero until the stall's way off is known: `arc_launch` below), the spot's tangent and point, the direction from the board bone to the spot, the time T/2 (`+0x84`) and time so far (`+0x88`), v · tangent, the spot's flag bit 0 (`+0x90`), and the turn: the rider's rotation is turned upright (its up onto Z), then about Z so that its forward lies along the spot's horizontal tangent, forward or back, whichever is nearer; `+0x94` = facing back, xor the stance flag (`Rider+0x320`). The turn is stored as an axis and a rate (the angle / T/2).
@@ -39,9 +41,11 @@ Its object at `machine+0x370`: `+0x00` time, `+0x04` the stick smoothed, `+0x08`
 | 5 off, the other | 0x30 / 0x2B, turning | 394 / 388, marker 1 at 22 / 21 | |
 | 6 off upright, flagged spot | as 4 | | |
 
-- **Phase 1**: at the anim's end, `trick_stall_start` (`0x119BF0`) with kind 1 (phase 2) or 2 (phase 3): `trick+0x7C` the kind, `+0x30` −1, `+0x78` 0, the accumulator `+0x14` + 0.05 (500 points).
+- **Phase 1**: the reach anim plays at the rate that makes it last the arc (`state_stall_enter`: its length / T/2, so the rider plants as it arrives; ported); at its end, `trick_stall_start` (`0x119BF0`) with kind 1 (phase 2) or 2 (phase 3): `trick+0x7C` the kind, `+0x30` −1, `+0x78` 0, the accumulator `+0x14` + 0.05 (500 points).
 - **Phase 2**: the time runs; with the button held and the tilt (`Rider+0x250`) under 1 either way, `HandplantBalance` (the stick, negated with the stance flag and when facing back) is the target of the balance `+0x244` at 5/s (it poses the anim), and the state's `+0x04` follows it at 3/s. The tilt aims at −1 or 1 by `+0x04`'s sign; with it at rest, after 0.5 s (or once the tilt has moved) toward its own sign; at ((5.5k + 1.5(1 − k)) × |tilt| + (4k + (1 − k)) × (1 − |tilt|)) a second, k = min(1, time × 0.2): the plant grows harder to hold over 5 s. Let go, or the tilt at ±1: phase 6 if the spot is flagged and |tilt| < 0.25, else 4 with the tilt below −0.05, else 5; the lean goes into the root (`rider_lean`) and the lean, pitch and tilt fields are cleared.
-- **Phases 3–6**: still in mode 5, the stall ends (`trick_stall_end`, `0x119C38`: `trick+0x80` + 1, `trick_sequence_end` with the stall, the sequence reset, `+0x30` 0; the meter gains what it returns) and physics mode 1: leaving mode 5 gives the rider the launch velocity (*The launch* above; an earlier reading had it drop at rest). Before the anim's marker 1, in the air with a landing predicted, the anim's rate is set so it ends at the landing (0.5–2). After it, `rider_catch_rail`, or on the snow anim 0x3D (the soft landing) and the riding state. At the anim's end: in the air the air idle (0x11F) and the fall (state 4), on the snow 0x3D and riding. The state never runs the air state's touchdown: no landing crash.
+- **Phases 3–6** (read 2026-10-09): on the phase's first step (the step after it was set), still in mode 5, the stall ends (`trick_stall_end`, `0x119C38`: `trick+0x80` + 1, `trick_sequence_end` with the stall, the sequence reset, `+0x30` 0; the meter gains what it returns) and physics mode 1: leaving mode 5 gives the rider the launch velocity (*The launch* above; an earlier reading had it drop at rest). Before the anim's marker 1, in the air with a landing predicted, the anim's rate is set so it ends at the landing (0.5–2). After it, `rider_catch_rail`, or on the snow anim 0x3D (the soft landing) and the riding state. At the anim's end: in the air the air idle (0x11F) and the fall (state 4), on the snow 0x3D and riding. The state never runs the air state's touchdown: no landing crash.
+
+**The AI never plants** (read 2026-10-09): no AI controller sets the `Handplant` bit (13) of the riding, air or fall word. `ai_make_input` clears the words each tick; `ai_ride` (`0x10A960`) writes `ResetPath` and the attacks and calls the strategy (none writes bit 13: no `0x2000` in the AI's code, `0x100000`–`0x10E600`, but `ai_crouch`'s `JumpHeld`, the crouch's bit 13); `ai_air` (`0x10B250`) and `ai_fall` (`0x10B590`) leave it clear.
 
 **The camera**: the chase controller brings in SPOKE when the arc starts (physics mode 5) and the chosen camera back once the rider is faster than 35 km/h ([camera.md](camera.md)).
 
@@ -49,7 +53,7 @@ Its object at `machine+0x370`: `+0x00` time, `+0x04` the stick smoothed, `+0x08`
 
 ## The port
 
-`stall::find` and `Stall` transcribe the search, the arc, the phases, the balance and the launch off the spot (`Stall::launch`); `Board::step` starts one with `Input::plant` and runs it; `Tricks` scores the plant, the time and the milestones and names the sequence at the end. The anims' time is summed as the EE sums it. What differs from the game is listed in [deviations.md](../deviations.md) (*Handplants*).
+`stall::find` and `Stall` transcribe the search (with the spot's flag), the arc (its first step in the tick the stall starts: `rider_jump_to_target` sets mode 5 in the state step, before the physics), the reach anim's rate, the phases, the balance and the launch off the spot (`Stall::launch`); `Board::step` starts one with `Input::plant` and runs it; `Tricks` scores the plant, the time and the milestones and names the sequence at the end. The anims' time is summed as the EE sums it. What differs from the game is listed in [deviations.md](../deviations.md) (*Handplants*).
 
 ## Functions
 
@@ -59,7 +63,7 @@ Its object at `machine+0x370`: `+0x00` time, `+0x04` the stick smoothed, `+0x08`
 | `0x334148` | `world_spline_nearest` | read | The nearest spline point in a box, by kind (2, 3: other structures; 1: splines with a flag mask). |
 | `0x138BA0` | `phys_arc_setup` | read | Mode 5's set-up. |
 | `0x1391A8` | `phys_arc_step` | read | Mode 5's step. |
-| `0x1329B0` | `state_stall_setup` | read | The state's fields. |
+| `0x1329B0` | `state_stall_setup` | read | The state's fields: `+0x00` T/2 (the reach anim's rate, then the time), `+0x08` fast, `+0x0C` the spot's rail flag (the hit's spline `+0x58`, `+0x1C` & 1), `+0x10` facing back (the arc's `+0x94`). |
 | `0x132A30` | `state_stall_input` | read | State 0xB. |
 | `0x132FB8` | `stall_play_anim` | read | The table at `0x459BC8`. |
 | `0x119BF0`, `0x119C38` | `trick_stall_start`, `trick_stall_end` | read | Above. |

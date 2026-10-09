@@ -10,12 +10,16 @@ use crate::board::{Board, Events, Input, Tuning};
 use crate::collide::CollisionWorld;
 
 /// A stall spot found ahead (`rider_jump_to_target`, `0x107578`): the point,
-/// the spot's direction the way the rider moves, and the arc's time.
+/// the spot's direction the way the rider moves, the arc's time, and
+/// whether the spot is flagged: its spline's flag bit 0, a rail too (the
+/// hit's spline `+0x58`, its flags `+0x1C` & 1, which `phys_arc_setup` and
+/// `state_stall_setup` keep).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Target {
     pub point: Vec3,
     pub tangent: Vec3,
     pub time: f32,
+    pub flagged: bool,
 }
 
 /// `rider_jump_to_target`: the nearest stall spot within 300 cm of the point
@@ -38,7 +42,8 @@ pub fn find(world: &CollisionWorld, board: &Board, grabbing: bool) -> Option<Tar
     }
     let time = (1388.8889 / speed.max(277.777_77)).clamp(0.5, 1.5) * 0.5;
     let tangent = if tangent.dot(board.vel) < 0.0 { -tangent } else { tangent };
-    Some(Target { point: hit.point, tangent, time })
+    let flagged = world.stalls.rails[hit.rail].flags & crate::rail::RAIL != 0;
+    Some(Target { point: hit.point, tangent, time, flagged })
 }
 
 /// A stall anim: its id, whether it turns the rider round, its clip and
@@ -94,7 +99,7 @@ pub struct Stall {
     pub tilt: f32,
     /// The state's time (`+0x00`), the stick smoothed at 3/s (`+0x04`), fast
     /// at the start (`+0x08`, over 2,222 cm/s: no Handplant), the spot's flag
-    /// bit 0 (`+0x0C`; unknown in the port, so never).
+    /// bit 0 (`+0x0C`: a spot that is a rail too, [`Target::flagged`]).
     time: f32,
     stick: f32,
     fast: bool,
@@ -126,7 +131,9 @@ impl Stall {
     /// Leaves for the spot (`rider_jump_to_target`): state 0xB, the arc
     /// (`0x138BA0`: from the board to the point in the target's time, turning
     /// the rider upright and along the spot, whichever way is nearer) and
-    /// the approach anim.
+    /// the approach anim, played at the rate that makes it last the arc
+    /// (`state_stall_enter`, `0x1328B0`: its length / the arc's time), so the
+    /// rider plants (or springs off) as it arrives.
     pub fn start(board: &Board, target: Target, fast_from: f32) -> Self {
         let along = Vec3::new(target.tangent.x, target.tangent.y, 0.0).normalize_or(board.heading);
         let ahead = Vec3::new(board.heading.x, board.heading.y, 0.0);
@@ -138,17 +145,18 @@ impl Stall {
         let from = Quat::from_mat3(&glam::Mat3::from_cols(fwd, up.cross(fwd), up));
         let to = Quat::from_mat3(&glam::Mat3::from_cols(aim, Vec3::Z.cross(aim), Vec3::Z));
         let (axis, angle) = (to * from.inverse()).to_axis_angle();
+        let backwards = facing_back != board.stance();
         Stall {
             phase: 1,
-            backwards: facing_back != board.stance(),
+            backwards,
             anim_time: 0.0,
-            rate: 1.0,
+            rate: length(ANIMS[0][usize::from(backwards)].3) / target.time,
             balance: 0.0,
             tilt: 0.0,
             time: 0.0,
             stick: 0.0,
             fast: fast_from > 2222.2222,
-            flag: false,
+            flag: target.flagged,
             from: board.pos,
             to: target.point,
             arc: target.time,
@@ -206,8 +214,10 @@ impl Stall {
     }
 
     /// The arc's step (`0x1391A8`): eased out to the spot, turning at a
-    /// steady rate; there, at rest.
-    fn arc_step(&mut self, board: &mut Board, dt: f32) {
+    /// steady rate; there, at rest. The first runs in the tick the stall
+    /// starts (`rider_jump_to_target` sets physics mode 5 in the state
+    /// step, before the physics).
+    pub(crate) fn arc_step(&mut self, board: &mut Board, dt: f32) {
         self.arc_time = crate::fpu::add(self.arc_time, dt);
         if self.arc_time <= self.arc {
             let f = self.arc_time / self.arc;
@@ -229,9 +239,9 @@ impl Stall {
         }
         match self.phase {
             1 => {
-                // The anim's time, summed as the EE sums it
+                // The anim's time at its rate, summed as the EE sums it
                 // (`anim_track_advance`), on the exact test.
-                self.anim_time = crate::fpu::add(self.anim_time, dt);
+                self.anim_time = crate::fpu::add(self.anim_time, crate::fpu::mul(self.rate, dt));
                 if self.anim_time >= length(ANIMS[0][usize::from(self.backwards)].3) {
                     let (phase, kind) = if !input.plant || self.fast { (3, 2) } else { (2, 1) };
                     self.play(phase, board);
@@ -339,15 +349,23 @@ impl Stall {
 mod tests {
     use super::*;
     use crate::collide::Builder;
-    use crate::rail::{Rail, Rails};
+    use crate::rail::{RAIL, Rail, Rails, STALL_SPOT};
 
-    /// Flat snow with a stall spot (a lip along Y) 150 cm up at x = 450.
+    /// Flat snow with a stall spot (a lip along Y, a spot only) 150 cm up
+    /// at x = 450.
     fn world() -> CollisionWorld {
+        world_with(STALL_SPOT)
+    }
+
+    /// The same with the spot's spline flags.
+    fn world_with(flags: u16) -> CollisionWorld {
         let mut b = Builder::default();
         let h = 5000.0;
         b.add_mesh(&[Vec3::new(-h, -h, 0.0), Vec3::new(h, -h, 0.0), Vec3::new(h, h, 0.0), Vec3::new(-h, h, 0.0)], None, [[0, 1, 2], [0, 2, 3]], 0, 0, 0);
         let mut w = b.build(800.0);
-        w.stalls = Rails::new(vec![Rail::new("spline_X_top_curve01".into(), 0, vec![Vec3::new(450.0, -500.0, 150.0), Vec3::new(450.0, 500.0, 150.0)])]);
+        let mut spot = Rail::new("spline_X_handplant01".into(), 0, vec![Vec3::new(450.0, -500.0, 150.0), Vec3::new(450.0, 500.0, 150.0)]);
+        spot.flags = flags;
+        w.stalls = Rails::new(vec![spot]);
         w
     }
 
@@ -364,6 +382,9 @@ mod tests {
         let target = find(&w, &b, false).expect("the lip ahead");
         assert!((target.point - Vec3::new(450.0, 0.0, 150.0)).length() < 1.0);
         assert!((target.time - 0.6944).abs() < 1e-3, "{}", target.time);
+        // A spot only is unflagged; one that is a rail too is flagged.
+        assert!(!target.flagged);
+        assert!(find(&world_with(RAIL | STALL_SPOT), &b, false).unwrap().flagged);
         // Behind or out of reach: none.
         let mut away = rider(&w);
         away.vel = -away.vel;
@@ -436,5 +457,52 @@ mod tests {
         // jump had no speed along it), back the way it came at 2 km/h.
         let v = launch.expect("off the spot");
         assert!((v.x + 55.555557).abs() < 1.0 && v.y.abs() < 1e-3, "{v:?}");
+    }
+
+    /// The reach anim lasts the arc (`state_stall_enter`): faster, the plant
+    /// comes sooner.
+    #[test]
+    fn the_plant_comes_as_the_arc_arrives() {
+        let (w, t) = (world(), Tuning::default());
+        let held = Input { plant: true, ..Input::default() };
+        for speed in [600.0, 2000.0] {
+            let mut b = rider(&w);
+            b.vel = Vec3::X * speed;
+            let arc = find(&w, &b, false).unwrap().time;
+            b.step(&held, &w, &t, 1.0 / 60.0);
+            let mut ticks = 0;
+            while b.step(&held, &w, &t, 1.0 / 60.0).stall.is_none() {
+                ticks += 1;
+                assert!(ticks < 120);
+            }
+            assert!((ticks as f32 / 60.0 - arc).abs() <= 1.0 / 60.0, "{speed}: {ticks} ticks for {arc} s");
+        }
+    }
+
+    /// On a spot that is a rail too (flag bit 0), let go upright the rider
+    /// goes off upright (phase 6): along the spot at 30 km/h, 15 km/h up.
+    #[test]
+    fn off_a_flagged_spot_upright_it_goes_on_along_it() {
+        let (w, t) = (world_with(RAIL | STALL_SPOT), Tuning::default());
+        let mut b = rider(&w);
+        // Coming in along the spot a little (it runs along Y).
+        b.vel = Vec3::new(1000.0, 200.0, 0.0);
+        let held = Input { plant: true, ..Input::default() };
+        b.step(&held, &w, &t, 1.0 / 60.0);
+        let mut planted = false;
+        while !planted {
+            planted = b.step(&held, &w, &t, 1.0 / 60.0).stall == Some(Event::Planted(1));
+        }
+        // Let go at once, the tilt still under 0.25: off upright.
+        let mut launch = None;
+        for _ in 0..3 {
+            if b.step(&Input::default(), &w, &t, 1.0 / 60.0).stall == Some(Event::Ended) {
+                launch = Some(b.vel);
+            }
+        }
+        assert_eq!(b.stall.map(|s| s.phase), Some(6));
+        // (As the tick's flight leaves it: gravity and the air's drag.)
+        let v = launch.expect("off the spot");
+        assert!((v.y - 833.3334).abs() < 5.0 && (395.0..416.7).contains(&v.z) && v.x.abs() < 1e-3, "{v:?}");
     }
 }

@@ -1943,8 +1943,10 @@ impl Board {
             && self.reset.is_none()
             && let Some(target) = crate::stall::find(world, self, self.grabbing)
         {
-            self.stall = Some(crate::stall::Stall::start(self, target, self.vel.length()));
+            let mut stall = crate::stall::Stall::start(self, target, self.vel.length());
             self.grounded = false;
+            stall.arc_step(self, dt);
+            self.stall = Some(stall);
             return Events { stalled: true, ..Events::default() };
         }
         let mut got_up = None;
