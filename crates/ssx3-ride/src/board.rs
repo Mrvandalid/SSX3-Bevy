@@ -1904,7 +1904,9 @@ impl Board {
         self.mark_bounds();
         self.walls(world, t, true, ev);
         if !self.grounded {
-            if !self.falling {
+            // (A stall's drop catches in its own step, after its anim's
+            // marker 1: `state_stall_input`, [`crate::stall`].)
+            if !self.falling && self.stall.is_none() {
                 self.catch_rail(world, ev);
             }
         } else {
@@ -2433,6 +2435,16 @@ impl Board {
     /// The wobble's anim time, the anim update's (after the physics, before
     /// the pose), at the controller's rate it started at (unchanged on the
     /// snow); its end and its pose read it.
+    /// Into the fall state (4) at another state's end in the air (a
+    /// stall's drop played out, `state_stall_input`): its entry
+    /// (`0x12F620`) takes (lean, crouch)'s direction and size for its lead
+    /// and sets its attack flag; its own step from the next tick.
+    pub(crate) fn enter_fall(&mut self) {
+        (self.falling, self.fall_wait, self.fall_attacks) = (true, 1, true);
+        let (x, y) = (self.lean.value, self.crouch.value);
+        self.fall_lead = Some((fall_angle(x, y), x.abs().max(y)));
+    }
+
     pub fn wobble_advance(&mut self, dt: f32) {
         if let Some((_, t)) = &mut self.wobble {
             *t = crate::fpu::add(*t, crate::fpu::mul(self.anim_rate, dt));
@@ -3749,7 +3761,7 @@ impl Board {
     /// no more than the speed, goes along it, the vertical part × 0.1. The
     /// grind stance by the board's angle to it; from the air the jump lands
     /// (`ev.landed`).
-    fn catch_rail(&mut self, world: &CollisionWorld, ev: &mut Events) {
+    pub(crate) fn catch_rail(&mut self, world: &CollisionWorld, ev: &mut Events) {
         let Some((hit, tan)) = self.rail_to_catch(world) else { return };
         let speed = self.vel.length();
         let along = self.vel.dot(tan);
@@ -3994,8 +4006,12 @@ impl Board {
         }
         // The grind anim's blend follows the offset × 1.2 (to 0 during the
         // catch anim, category 10), at 1/15 a tick (`state_grind`); a rail
-        // spin aims it at 0 as it starts and leaves it while it plays.
-        if !self.rail_spin {
+        // spin aims it at 0 as it starts and leaves it while it plays. Out
+        // of the grind state, pressing (1) or crouching (2) on the rail, it
+        // aims at 0 at 1/15 a tick as the state's leave left it (`0x132048`).
+        if self.press != 0 || input.jump {
+            self.grind_lean.aim(0.0, 1.0 / 15.0);
+        } else if !self.rail_spin {
             let aim = if self.catch_anim.is_some() { 0.0 } else { (1.2 * g.share).clamp(-1.0, 1.0) };
             self.grind_lean.aim(aim, 1.0 / 15.0);
         }

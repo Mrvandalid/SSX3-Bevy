@@ -214,9 +214,10 @@ impl Stall {
     }
 
     /// The arc's step (`0x1391A8`): eased out to the spot, turning at a
-    /// steady rate; there, at rest. The first runs in the tick the stall
-    /// starts (`rider_jump_to_target` sets physics mode 5 in the state
-    /// step, before the physics).
+    /// steady rate, the velocity the arc's average as its entry set it
+    /// (`arc_enter`: (spot − root) / (T/2)); there, at rest. The first runs
+    /// in the tick the stall starts (`rider_jump_to_target` sets physics
+    /// mode 5 in the state step, before the physics).
     pub(crate) fn arc_step(&mut self, board: &mut Board, dt: f32) {
         self.arc_time = crate::fpu::add(self.arc_time, dt);
         if self.arc_time <= self.arc {
@@ -224,10 +225,11 @@ impl Stall {
             board.pos = self.from + (self.from - self.to) * (f * (f - 2.0));
             let q = Quat::from_axis_angle(self.axis, self.turn * dt);
             (board.heading, board.normal) = ((q * board.heading).normalize(), (q * board.normal).normalize());
+            board.vel = (self.to - self.from) / self.arc;
         } else {
             board.pos = self.to;
+            board.vel = Vec3::ZERO;
         }
-        board.vel = Vec3::ZERO;
     }
 
     /// A step: on the spot the arc and the phase (`state_stall_input`); off
@@ -282,9 +284,18 @@ impl Stall {
                     board.predict_ahead(world, t, 8);
                     board.from_arc = true;
                 }
-                let ev = board.ride_step(&Input::default(), world, t, dt);
+                // Past the anim's marker 1 (as the last anim update left it),
+                // the state's own rail catch (`rider_catch_rail`), before
+                // the physics, which is then the rail's.
                 let (_, _, _, frames, marker) = ANIMS[usize::from(self.phase - 1)][usize::from(self.backwards)];
                 let passed = marker.is_some_and(|m| self.anim_time >= f32::from(m) / 30.0);
+                let mut caught = Events::default();
+                if passed && !board.grounded && board.rail.is_none() {
+                    board.catch_rail(world, &mut caught);
+                }
+                let mut ev = board.ride_step(&Input::default(), world, t, dt);
+                ev.landed = ev.landed.or(caught.landed);
+                ev.landing_puff = ev.landing_puff.or(caught.landing_puff);
                 if !passed {
                     // Before marker 1 in the air, the anim's rate meets the
                     // landing (0.5–2).
@@ -302,9 +313,12 @@ impl Stall {
                 }
                 self.anim_time = crate::fpu::add(self.anim_time, crate::fpu::mul(self.rate, dt));
                 if self.anim_time >= length(frames) {
-                    // Played out: in the air the fall, on the snow riding.
+                    // Played out: in the air the fall (state 4), on the
+                    // snow riding.
                     if board.grounded && board.rail.is_none() {
                         board.landing_clip = Some(151);
+                    } else if !board.grounded && board.rail.is_none() {
+                        board.enter_fall();
                     }
                     return (ev, event, false);
                 }
