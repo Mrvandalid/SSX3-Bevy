@@ -247,13 +247,14 @@ fn read_ui(
             *p |= pad.just_pressed(b);
         }
     }
-    hud.held = held;
-    // Frozen (`crate::inspect`), a press doesn't wait for the tick after:
-    // the menus, like the rider, take nothing.
+    // Frozen (`crate::inspect`), a press doesn't wait for the tick after
+    // and the directions stay as the freeze found them: the menus, like the
+    // rider, take nothing.
     if inspect.is_some_and(|i| i.frozen) {
         hud.pressed = [false; 3];
         return;
     }
+    hud.held = held;
     for (latch, p) in hud.pressed.iter_mut().zip(pressed) {
         *latch |= p;
     }

@@ -99,6 +99,6 @@ fn fly(
         if keys.pressed(KeyCode::ControlLeft) {
             speed *= 0.1;
         }
-        transform.translation += dir.normalize_or_zero() * speed * time.delta_secs();
+        transform.translation += dir.normalize_or_zero() * speed * time.delta_secs().min(crate::inspect::MAX_DT);
     }
 }
