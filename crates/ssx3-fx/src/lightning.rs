@@ -14,6 +14,16 @@
 //! (int)(strength × colour × 255) and alpha (int)(strength × 255), which
 //! the GS takes a byte each of, blended with ALPHA_1 mode 5,
 //! (Cs − Cd) × As >> 7 + Cd ([`Flash`]).
+//!
+//! **The enable flag** (`[gp+0x1534]`, 1 in the executable's data): all
+//! four do nothing without it (the tick returns at once, so a strike under
+//! way and the thunder's count stand still; no start, no thunder, no
+//! flash). `vfx_view_settings_apply` (`0x2EFDC8`) sets it each tick, unless
+//! the screen tint's debug override (`[gp+0x1504]`) is on, from the
+//! GameModule's `Replay` (`+0x28`): set while the replay's state is 0
+//! (recording) or 1, clear otherwise ([`enabled_by`], [`Replay`]). So it
+//! strikes through an event, from the countdown's third tick until the
+//! finish, and never while a replay plays back.
 
 /// The phases' lengths in ticks (`0x4A3FB0`–`0x4A3FBC`).
 const PHASES: [i32; 4] = [2, 2, 2, 7];
@@ -33,7 +43,7 @@ fn colours() -> [[f32; 3]; 4] {
 
 /// The strike's state (`[gp+0x15C0]`–`[gp+0x15DC]`): the tick (−1 idle),
 /// the flash's strength and colour, the distance and the thunder's count
-/// (−1 none).
+/// (−1 none); and the enable flag (`[gp+0x1534]`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Lightning {
     tick: i32,
@@ -41,11 +51,74 @@ pub struct Lightning {
     pub colour: [f32; 3],
     distance: f32,
     countdown: i32,
+    pub enabled: bool,
 }
 
 impl Default for Lightning {
     fn default() -> Self {
-        Lightning { tick: -1, strength: 0.0, colour: [0.0; 3], distance: 0.0, countdown: -1 }
+        Lightning { tick: -1, strength: 0.0, colour: [0.0; 3], distance: 0.0, countdown: -1, enabled: true }
+    }
+}
+
+/// `vfx_view_settings_apply`'s flag (`0x2EFEE4`–`0x2EFF14`): set when the
+/// replay's first word is 1, or 0 (`0x2F7908`), so in states 0 and 1.
+pub fn enabled_by(replay_state: i32) -> bool {
+    replay_state == 1 || replay_state == 0
+}
+
+/// The GameModule's `Replay` (`+0x28`, 0x688 bytes) as far as the
+/// lightning's flag follows it: its state (`+0x00`) and its finish request
+/// (`+0x60C`). Through an event (`docs/code/render.md`, *Lightning*): the
+/// set-up's and the countdown's entries reset it (`0x26EF50`: state 10, the
+/// request and `+0x608` cleared) and restart it (`0x26F4E0`: 10 to 11); its
+/// tick (`0x26F1D0`, from `gamemodule_tick` unless the game-state word's bit
+/// 0x01 holds the world) takes 11 to 12 and 12 to 0, recording; the finish
+/// state's entry (`0x26F778`) asks it to stop, and its next tick in state 0
+/// closes the recording and goes to 13 (with `+0x608` clear, as it is but
+/// for a saved replay). The play-back states (1–9) aren't modelled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Replay {
+    pub state: i32,
+    finishing: bool,
+}
+
+impl Default for Replay {
+    /// As the GameModule's load leaves it: the constructor's idle 15
+    /// (`0x26ECE0`), then 10 (`0x26EEA8`).
+    fn default() -> Self {
+        Replay { state: 10, finishing: false }
+    }
+}
+
+impl Replay {
+    /// `0x26EF50` then `0x26F4E0`, as the set-up and the countdown begin:
+    /// state 10 and the finish request cleared, then 10 to 11 (neither in
+    /// the idle states 14 and 15).
+    pub fn restart(&mut self) {
+        if !self.idle() {
+            (self.state, self.finishing) = (11, false);
+        }
+    }
+
+    /// `0x26F778`, the finish state's entry: the recording asked to stop.
+    pub fn finish(&mut self) {
+        if !self.idle() {
+            self.finishing = true;
+        }
+    }
+
+    /// `0x26F1D0`'s steps for the states the port reaches.
+    pub fn tick(&mut self) {
+        match self.state {
+            11 => self.state = 12,
+            0 | 12 => self.state = if self.finishing { 13 } else { 0 },
+            _ => {}
+        }
+    }
+
+    /// States 14 and 15: the tick does nothing.
+    fn idle(&self) -> bool {
+        (14..=15).contains(&self.state)
     }
 }
 
@@ -66,8 +139,12 @@ impl Flash {
 }
 
 impl Lightning {
-    /// `lightning_start`: a strike `distance` cm away.
+    /// `lightning_start`: a strike `distance` cm away (none without the
+    /// flag).
     pub fn start(&mut self, distance: f32) {
+        if !self.enabled {
+            return;
+        }
         self.tick = 0;
         self.strength = 0.0;
         self.distance = distance;
@@ -75,8 +152,12 @@ impl Lightning {
     }
 
     /// `lightning_tick` with the weather's value 10 and `rand_clock`'s
-    /// fractions ((draw & 0x7FFFFF) as a float's mantissa, less 1).
+    /// fractions ((draw & 0x7FFFFF) as a float's mantissa, less 1); nothing
+    /// without the flag.
     pub fn tick(&mut self, chance: f32, mut fraction: impl FnMut() -> f32) {
+        if !self.enabled {
+            return;
+        }
         if self.countdown > 0 {
             self.countdown -= 1;
         }
@@ -112,9 +193,10 @@ impl Lightning {
         }
     }
 
-    /// `0x390A48`: the thunder due, once, when its count has reached 0.
+    /// `0x390A48`: the thunder due, once, when its count has reached 0 (and
+    /// the flag is set).
     pub fn thunder(&mut self) -> bool {
-        if self.countdown == 0 {
+        if self.enabled && self.countdown == 0 {
             self.countdown = -1;
             true
         } else {
@@ -122,9 +204,9 @@ impl Lightning {
         }
     }
 
-    /// `0x390A70`'s flash, none at strength 0.
+    /// `0x390A70`'s flash, none at strength 0 or without the flag.
     pub fn flash(&self) -> Option<Flash> {
-        if self.strength == 0.0 {
+        if !self.enabled || self.strength == 0.0 {
             return None;
         }
         let byte = |v: f32| (v as i32 as u32) & 0xFF;
@@ -169,5 +251,39 @@ mod tests {
             ticks += 1;
         }
         assert!(ticks > 100 && !l.thunder());
+    }
+
+    #[test]
+    fn the_flag_follows_the_replay_and_holds_a_strike() {
+        // An event's countdown: two of the replay's ticks to recording.
+        let mut replay = Replay::default();
+        replay.restart();
+        let mut flags = Vec::new();
+        for _ in 0..3 {
+            replay.tick();
+            flags.push(enabled_by(replay.state));
+        }
+        assert_eq!(flags, [false, true, true]);
+        // The finish: the next tick closes the recording.
+        replay.finish();
+        replay.tick();
+        assert_eq!((replay.state, enabled_by(replay.state)), (13, false));
+        replay.restart();
+        assert_eq!(replay.state, 11);
+        assert!(enabled_by(1) && !enabled_by(2) && !enabled_by(11));
+
+        // Without the flag a strike stands still and nothing shows.
+        let mut l = Lightning::default();
+        let mut draws = [0.0, 0.5].into_iter();
+        l.tick(0.06, || draws.next().unwrap());
+        l.tick(0.06, || 1.0);
+        let (held, flash) = (l, l.flash());
+        assert!(flash.is_some());
+        l.enabled = false;
+        l.tick(0.06, || 0.0);
+        l.start(1000.0);
+        assert_eq!((l.flash(), l.thunder()), (None, false));
+        l.enabled = true;
+        assert_eq!((l, l.flash()), (held, flash));
     }
 }

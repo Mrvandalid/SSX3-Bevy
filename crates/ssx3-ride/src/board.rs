@@ -195,6 +195,15 @@ impl LostBoard {
         let dq = Quat::from_xyzw(self.spin.x, self.spin.y, self.spin.z, 0.0) * self.rot * 0.5;
         self.rot = (self.rot + dq * dt).normalize();
     }
+
+    /// `lost_board_spheres` (`0x137550`): four spheres along the board's X
+    /// at 70, 30, −30 and −70 cm × the model's `size`, 20 cm each
+    /// (`0x457E20`). Their box is the one the rider's visibility test takes
+    /// for the board (`ssx3_fx::view`).
+    pub fn spheres(&self, size: f32) -> [(Vec3, f32); 4] {
+        let x = self.rot * Vec3::X * size;
+        [70.0, 30.0, -30.0, -70.0].map(|d| (self.pos + x * d, 20.0))
+    }
 }
 
 /// What happened during a step.
@@ -2056,8 +2065,7 @@ impl Board {
     pub fn lost_board_collide(&mut self, world: &CollisionWorld, rand: &mut crate::rand::Rand) {
         let Some(mut b) = self.lost_board else { return };
         let size = self.size();
-        let x = b.rot * Vec3::X * size;
-        let spheres = [70.0, 30.0, -30.0, -70.0].map(|d| (b.pos + x * d, 20.0));
+        let spheres = b.spheres(size);
         let Some(c) = world.body_contact(&spheres, (b.pos, 90.0 * size), Vec3::ZERO, self.human) else { return };
         let n = c.normal;
         b.pos += n * (c.depth * 1.1);

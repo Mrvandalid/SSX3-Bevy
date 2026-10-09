@@ -23,7 +23,7 @@ impl Plugin for SparksPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<RiderSparks>()
             .add_systems(FixedPostUpdate, step.after(crate::trail::ground_colours).before(crate::trail::step_trails))
-            .add_systems(PostUpdate, lay_out.after(bevy::transform::TransformSystems::Propagate));
+            .add_systems(PostUpdate, lay_out.after(bevy::transform::TransformSystems::Propagate).after(crate::in_view::InViewSet));
     }
 }
 
@@ -65,12 +65,13 @@ fn step(ride: Option<Res<crate::ride::Ride>>, mut trails: ResMut<crate::trail::T
     }
 }
 
-/// This frame's sprites (`fx_sparks_draw`): the dust's ring while it has
-/// live slots, the sparks and the flashes on the ticks that showed them.
-fn lay_out(sparks: Res<RiderSparks>, mut more: ResMut<MoreSprites>) {
+/// This frame's sprites (`fx_sparks_draw`, for a rider in view): the
+/// dust's ring while it has live slots, the sparks and the flashes on the
+/// ticks that showed them.
+fn lay_out(sparks: Res<RiderSparks>, in_view: Res<crate::in_view::InView>, mut more: ResMut<MoreSprites>) {
     let sprites = more.0.entry("sparks").or_default();
     sprites.clear();
-    for s in &sparks.0 {
+    for (_, s) in sparks.0.iter().enumerate().filter(|(k, _)| in_view.of(*k)) {
         if let Some((texture, particles)) = s.dust_particles() {
             sprites.extend(particles.iter().map(|p| Sprite::particle(p, texture, 128.0, false)));
         }

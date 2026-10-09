@@ -16,7 +16,7 @@ The race mode (tag `GameModule`, 0x22C bytes, `gamemodule_new` `0x22E958`, vtabl
 | `+0x18`, `+0x1C` | the fog particles (`cPS2FogParticleMan`, 0x3010 bytes), the lens effects |
 | `+0x20` | `Nash` (0xA8 bytes) |
 | `+0x24` | `DebugFont` (`data/fonts/debugfnt.sfn`) |
-| `+0x28` | `Replay` (0x688 bytes, `0x26ECE0`); its first word is its state: 0 or 10 and up when no replay plays (what [ui.md](ui.md) reads as the start sequence being over) |
+| `+0x28` | `Replay` (0x688 bytes, `0x26ECE0`); its first word is its state: 0 or 10 and up when no replay plays (what [ui.md](ui.md) reads as the start sequence being over): 15 built, 10 loaded or reset, 11 and 12 starting, 0 recording, 13 the recording closed at the finish, 14 and 15 idle; the lightning's flag follows it ([render.md](render.md), *Lightning*) |
 | `+0x2C` | `FXLoader` (the particle textures) |
 | `+0x30` | `WScriptMan` ([scripts.md](scripts.md)) |
 | `+0x34` | `PlaybackMan` (0x7C bytes) |

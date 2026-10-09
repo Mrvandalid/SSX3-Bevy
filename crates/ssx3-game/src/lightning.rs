@@ -3,7 +3,12 @@
 //! WorldPainter query at the eye, as the snowfall's), the thunder (bank 8
 //! slot 16, `sound_thunder` `0x291160`) when its count runs out; each frame
 //! the flash over the view after the screen tint, in the GS's 8-bit values
-//! (`0x390A70`).
+//! (`0x390A70`). All of it only while the enable flag (`[gp+0x1534]`) is
+//! set: in a race, as the GameModule's replay leaves it
+//! ([`ssx3_fx::lightning::Replay`]): from the countdown's second step until
+//! the step that sees you past the line (the game's state change and the
+//! order of its ticks, not traced, may make either a step later); looking
+//! round the mountain without a race, the flag's initial 1.
 
 use bevy::asset::{embedded_asset, load_embedded_asset};
 use bevy::core_pipeline::FullscreenShader;
@@ -22,7 +27,7 @@ use bevy::render::sync_component::SyncComponent;
 use bevy::render::view::{ExtractedView, ViewTarget};
 use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::Shader;
-use ssx3_fx::lightning::{Flash, Lightning};
+use ssx3_fx::lightning::{Flash, Lightning, Replay};
 use ssx3_fx::snow::WeatherQuery;
 
 use crate::audio::{Audio, Mixer, Voice};
@@ -49,19 +54,22 @@ impl Plugin for LightningPlugin {
 
 /// The camera's weather query (effects record 6's `+0x20`), the strike,
 /// `rand_clock` (seeded from the clock, as the console's is at boot) and
-/// the thunder's voice (`+0x5FCC`).
+/// the thunder's voice (`+0x5FCC`); the replay's state the flag follows,
+/// and the race's tick it was last stepped at.
 #[derive(Resource)]
 struct Strikes {
     weather: WeatherQuery,
     lightning: Lightning,
     rand: ssx3_script::rand::Rand,
     thunder: Option<Voice>,
+    replay: Replay,
+    race_tick: Option<i64>,
 }
 
 impl Default for Strikes {
     fn default() -> Self {
         let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u32);
-        Strikes { weather: WeatherQuery::default(), lightning: Lightning::default(), rand: ssx3_script::rand::Rand::seeded(clock), thunder: None }
+        Strikes { weather: WeatherQuery::default(), lightning: Lightning::default(), rand: ssx3_script::rand::Rand::seeded(clock), thunder: None, replay: Replay::default(), race_tick: None }
     }
 }
 
@@ -69,15 +77,18 @@ impl Default for Strikes {
 #[derive(Component, Clone, Default)]
 pub struct LightningFlash(Option<Flash>);
 
-/// `lightning_tick` (the enable flag `[gp+0x1534]` taken as set) each
-/// tick, then the audio frame's thunder (`0x390A48` →
-/// `sound_thunder`: bank 8 slot 16, mix 5, no place; the last one stopped
-/// first).
+/// The enable flag (`[gp+0x1534]`, `vfx_view_settings_apply`) from the
+/// replay's state, `lightning_tick` each tick, then the audio frame's
+/// thunder (`0x390A48` → `sound_thunder`: bank 8 slot 16, mix 5, no place;
+/// the last one stopped first).
 #[allow(clippy::too_many_arguments)]
 fn strike(ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, With<Camera3d>>, mut strikes: ResMut<Strikes>, args: Res<crate::Args>, mut audio: Audio, mixer: Res<Mixer>) {
     let Some(painters) = painters else { return };
     let Some((eye, location)) = camera_place(&ride, &cameras, &args) else { return };
     let s = &mut *strikes;
+    if let Some(ride) = &ride {
+        replay_step(s, &ride.race);
+    }
     let chance = s.weather.at(painters.0.get(&location), eye.0, eye.1)[10];
     let rand = &mut s.rand;
     s.lightning.tick(chance, || Lightning::fraction(rand.draw()));
@@ -87,6 +98,28 @@ fn strike(ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>,
         }
         s.thunder = audio.play(crate::audio::bank::LOCATION, 16, mixer.voice(ssx3_audio::mix::cat::EFFECTS), 127, 0.0, 1.0);
     }
+}
+
+/// The GameModule's replay through the race, a step of it for each of the
+/// race's: restarted as a race's countdown begins (`0x2349A8`: `0x26EF50`,
+/// `0x26F4E0`), asked to stop once every human player is past the line
+/// (the finish state's entry, `0x26F778`, which `race_over` brings), and
+/// stepped (`0x26F1D0`, not while the pause holds the race); then
+/// `vfx_view_settings_apply`'s flag from its state.
+fn replay_step(s: &mut Strikes, race: &ssx3_ride::race::Race) {
+    if s.race_tick.is_none_or(|t| race.tick < t) {
+        s.replay.restart();
+        s.race_tick = Some(0);
+    }
+    let last = s.race_tick.unwrap_or(0);
+    for _ in last..race.tick {
+        if race.results().is_some() {
+            s.replay.finish();
+        }
+        s.replay.tick();
+    }
+    s.race_tick = Some(race.tick);
+    s.lightning.enabled = ssx3_fx::lightning::enabled_by(s.replay.state);
 }
 
 /// Gives every 3D camera a [`LightningFlash`], as the fog's.

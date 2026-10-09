@@ -71,6 +71,15 @@ pub fn fov_aspect(projection: &Projection) -> Option<(f32, f32)> {
     }
 }
 
+/// The vertical field of view, aspect ratio and planes (metres) of either.
+pub fn planes(projection: &Projection) -> Option<(f32, f32, f32, f32)> {
+    match projection {
+        Projection::Perspective(p) => Some((p.fov, p.aspect_ratio, p.near, p.far)),
+        Projection::Custom(c) => c.get::<Clipped>().map(|p| (p.fov, p.aspect_ratio, p.near, p.far)),
+        _ => None,
+    }
+}
+
 /// Puts the chase camera's view on `projection`: the vertical field of view
 /// and the planes (metres), keeping its aspect ratio.
 pub fn set(projection: &mut Projection, fov: f32, near: f32, far: f32) {

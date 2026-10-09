@@ -1,10 +1,10 @@
 //! The riders' shadows on the terrain ([`ssx3_fx::shadow`]; `rider_shadow`
-//! `0x122898`, `bezier_draw_shadow_pass` `0x38CF98`): each frame every
-//! racer's shadow meshes, posed as drawn, are filled flat into its 128 × 128
-//! texture seen from above (one square each of a shared image), and the
-//! terrain patches its box reaches that the camera sees at the 8 × 8 or
-//! mixed level are drawn again with the textures taken off them
-//! ([`crate::gs::TerrainShadowMaterial`]).
+//! `0x122898`, `bezier_draw_shadow_pass` `0x38CF98`): each frame the shadow
+//! meshes of every racer in view (`crate::in_view`), posed as drawn, are
+//! filled flat into its 128 × 128 texture seen from above (one square each
+//! of a shared image), and the terrain patches its box reaches that the
+//! camera sees at the 8 × 8 or mixed level are drawn again with the
+//! textures taken off them ([`crate::gs::TerrainShadowMaterial`]).
 
 use std::collections::HashMap;
 
@@ -22,7 +22,7 @@ pub struct ShadowPlugin;
 
 impl Plugin for ShadowPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, make_atlas).add_systems(PostUpdate, cast.after(bevy::transform::TransformSystems::Propagate));
+        app.add_systems(Startup, make_atlas).add_systems(PostUpdate, cast.after(bevy::transform::TransformSystems::Propagate).after(crate::in_view::InViewSet));
     }
 }
 
@@ -99,6 +99,7 @@ fn cast(
     mut materials: ResMut<Assets<TerrainShadowMaterial>>,
     mut overlays: Local<Overlays>,
     passes: Res<crate::passes::Passes>,
+    in_view: Res<crate::in_view::InView>,
 ) {
     let (Some(ride), Some(atlas), Some(terrain), Some(looks)) = (ride, atlas, terrain, looks) else { return };
     if !passes.on(crate::passes::Pass::Shadows) {
@@ -112,7 +113,8 @@ fn cast(
     let mut frames: [Option<Frame>; MOST] = [None; MOST];
     for (caster, index) in &riders {
         let k = index.0;
-        let Some(racer) = ride.race.racers.get(k).filter(|_| k < MOST) else { continue };
+        // Only a rider in view (`rider_shadow_if_visible`, `Rider+0xB18`).
+        let Some(racer) = ride.race.racers.get(k).filter(|_| k < MOST && in_view.of(k)) else { continue };
         let skin: Vec<Mat4> = caster.joints.iter().zip(&caster.inverse_binds).map(|(&e, ib)| globals.get(e).map_or(Mat4::IDENTITY, |g| Mat4::from(g.affine())) * *ib).collect();
         let joint = |j: Option<usize>| j.and_then(|j| caster.joints.get(j)).and_then(|&e| globals.get(e).ok()).map(|g| game(g.translation()));
         let Some(bones) = caster.bones.iter().map(|&j| joint(j)).collect::<Option<Vec<Vec3>>>() else { continue };

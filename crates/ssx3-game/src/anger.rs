@@ -14,7 +14,7 @@ impl Plugin for AngerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Angers>()
             .add_systems(FixedPostUpdate, step_anger.after(crate::trail::step_trails))
-            .add_systems(PostUpdate, draw_anger.after(bevy::transform::TransformSystems::Propagate));
+            .add_systems(PostUpdate, draw_anger.after(bevy::transform::TransformSystems::Propagate).after(crate::in_view::InViewSet));
     }
 }
 
@@ -47,19 +47,20 @@ fn game_dir(v: Vec3) -> Vec3 {
     Vec3::new(v.x, -v.z, v.y)
 }
 
-/// `fx_anger_draw` for each AI racer: the head bone as this frame draws it
-/// and the camera's axes.
+/// `fx_anger_draw` for each racer in view (`Rider+0xB18`): the head bone
+/// as this frame draws it and the camera's axes.
 fn draw_anger(
     ride: Option<Res<crate::ride::Ride>>,
     angers: Res<Angers>,
     cameras: Query<&GlobalTransform, With<Camera3d>>,
     riders: Query<(&crate::shadow::ShadowCaster, &crate::ride::RacerIndex)>,
     globals: Query<&GlobalTransform>,
+    in_view: Res<crate::in_view::InView>,
     mut draws: ResMut<crate::ribbon::EffectDraws>,
 ) {
     let (Some(ride), Some(camera)) = (ride, cameras.iter().next()) else { return };
     let view = anger::View { eye: game_point(camera.translation()), right: game_dir(camera.right().into()), up: game_dir(camera.up().into()), forward: game_dir(camera.forward().into()) };
-    for (caster, index) in &riders {
+    for (caster, index) in riders.iter().filter(|(_, index)| in_view.of(index.0)) {
         let (Some(anger), Some(racer)) = (angers.0.get(index.0), ride.race.racers.get(index.0)) else { continue };
         let Some(head) = caster.bones[0].and_then(|j| caster.joints.get(j)).and_then(|&e| globals.get(e).ok()) else { continue };
         draws.0.extend(anger.draw(racer.board.human, 0, game_point(head.translation()), &view));

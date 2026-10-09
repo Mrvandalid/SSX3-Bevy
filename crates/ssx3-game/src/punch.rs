@@ -21,7 +21,7 @@ impl Plugin for PunchPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Glows>()
             .add_systems(FixedPostUpdate, step.after(crate::spray::SprayStep))
-            .add_systems(PostUpdate, lay_out.after(bevy::transform::TransformSystems::Propagate));
+            .add_systems(PostUpdate, lay_out.after(bevy::transform::TransformSystems::Propagate).after(crate::in_view::InViewSet));
     }
 }
 
@@ -74,12 +74,12 @@ fn step(
     }
 }
 
-/// This frame's sprites (`fx_punch_glow_draw`): each glow that is on, its
-/// colour × 128 as integers.
-fn lay_out(glows: Res<Glows>, mut more: ResMut<MoreSprites>) {
+/// This frame's sprites (`fx_punch_glow_draw`, for a rider in view): each
+/// glow that is on, its colour × 128 as integers.
+fn lay_out(glows: Res<Glows>, in_view: Res<crate::in_view::InView>, mut more: ResMut<MoreSprites>) {
     let sprites = more.0.entry("punch").or_default();
     sprites.clear();
-    for g in glows.0.iter().filter(|g| g.on) {
+    for (_, g) in glows.0.iter().enumerate().filter(|(k, g)| g.on && in_view.of(*k)) {
         sprites.extend(g.sparkles.iter().map(|s| Sprite {
             centre: crate::world::to_bevy(s.place.to_array()),
             half: s.size / 100.0,

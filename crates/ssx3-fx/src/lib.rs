@@ -3,7 +3,7 @@
 //! trails and the ground colour they take, the snow's sparkles, the
 //! riders' light sets and shadows, the falling snow, the boards' snow spray,
 //! the riders' ribbons (the board's wake, the boost ribbons, the air ribbon),
-//! sparks and dust, the fist's glow. No Bevy dependency,
+//! sparks and dust, the fist's glow, which riders are in view. No Bevy dependency,
 //! so `cargo test` covers it. Spec: `docs/code/render.md` and `docs/code/effects.md`.
 
 pub mod air_ribbon;
@@ -28,4 +28,5 @@ pub mod sparks;
 pub mod spray;
 pub mod tint;
 pub mod trail;
+pub mod view;
 pub mod wake;

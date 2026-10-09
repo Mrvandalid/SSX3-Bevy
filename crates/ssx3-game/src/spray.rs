@@ -43,7 +43,7 @@ impl Plugin for SprayPlugin {
             .init_resource::<MoreSprites>()
             .add_systems(Startup, load_art)
             .add_systems(FixedPostUpdate, step.after(crate::trail::step_trails).in_set(SprayStep))
-            .add_systems(PostUpdate, (depth_usages, lay_out.after(bevy::transform::TransformSystems::Propagate)));
+            .add_systems(PostUpdate, (depth_usages, lay_out.after(bevy::transform::TransformSystems::Propagate).after(crate::in_view::InViewSet)));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .init_resource::<ExtractedSpray>()
@@ -264,11 +264,12 @@ fn step(
     }
 }
 
-/// This frame's sprites from every ring that runs.
-fn lay_out(mut sprays: ResMut<Sprays>) {
+/// This frame's sprites from every ring that runs, of each rider in view
+/// (`fx_spray_draw`).
+fn lay_out(mut sprays: ResMut<Sprays>, in_view: Res<crate::in_view::InView>) {
     let Sprays { riders, sprites } = &mut *sprays;
     sprites.clear();
-    for (spray, _) in riders.iter() {
+    for (_, (spray, _)) in riders.iter().enumerate().filter(|(k, _)| in_view.of(*k)) {
         for (texture, particles) in spray.particles() {
             sprites.extend(particles.iter().map(|p| Sprite::particle(p, texture, 128.0, false)));
         }
