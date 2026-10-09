@@ -35,7 +35,7 @@ A catalogue of what the executable does, read in Ghidra (PLAN.md §5): one entry
 - [system.md](system.md): input (the pad, the input maps and their bytecode), the paths and their queries, random numbers (`rand` exactly), memory, MD5, the splines.
 - [world.md](world.md): world objects (their types, modifier blocks).
 - [sound.md](sound.md): the sound object, starting sounds, the 3D update, the riders' board loops and one-shots; the audio system's tick, volume categories and the duck, music (the playlist, PATH cues, big air), speech (the DJ, rider lines, the announcer) and the crowd.
-- [speech.md](speech.md): EA's speech library (the request queue, rules, lines and their histories, its random numbers) and the game's speech around it: the anti-repeat list, channel 0's stream, the riders' lines, grunts, the announcer, the DJ at Go and its duck.
+- [speech.md](speech.md): EA's speech library (the request queue, rules, lines and their histories, its random numbers) and the game's speech around it: the anti-repeat list, channel 0's stream, the riders' lines, grunts, the announcer, the DJ at Go and its duck, the DJ's timers and banter.
 - [scripts.md](scripts.md): the world scripts (Luno VM, the kind-16 blocks, events and activation, the natives) and model object animation.
 
 **Progress:** see each file's table. Functions read so far: listed there with status (*read* = understood, *skim* = purpose known, details not). Coverage below.

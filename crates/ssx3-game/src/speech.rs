@@ -200,6 +200,12 @@ impl RaceSpeech {
     pub fn dj_speaking(&self) -> bool {
         self.deck.lock().is_ok_and(|d| Speech::is_speaking(&d.state(), speech::speaker::DJ))
     }
+
+    /// The DJ's first-banter mark (`+0x5790`), which a music zone's DJ
+    /// timer reads; none without the speech's data.
+    pub fn dj_banter_mark(&self) -> Option<i32> {
+        self.speech.as_ref().map(|s| s.dj.banter_mark)
+    }
 }
 
 pub struct SpeechPlugin;
@@ -312,11 +318,16 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
     let deck = rs.deck.clone();
     let mut deck = deck.lock().expect("speech deck");
     if ride.is_added() {
-        // A new race (`audio_race_leave` stopped the speech).
+        // A new race (`audio_race_leave` stopped the speech and cleared the
+        // DJ's flags, `dj_flags_clear`; `audio_race_enter` took the
+        // first-time flags from the career, a new one's).
         deck.stop();
         rs.heard.clear();
         rs.takeoff_retry = false;
         rs.last_level = None;
+        sp.dj_flags_clear();
+        let rival = ride.race.rival_character.unwrap_or_else(|| ssx3_ride::rivals::event_rival("", you.board.character));
+        sp.dj_race_enter(speech::DjRace { event_kind: setup.event_kind, event_type_6_11: (6..=11).contains(&setup.event_type), player: you.board.character, rival, ..speech::DjRace::default() });
     }
     rs.ticks += 1;
     let now = rs.ticks as u32;
@@ -515,9 +526,11 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
     while rs.frames >= 1.0 {
         rs.frames -= 1.0;
         rs.audio_frame += 1;
-        // `speech_tick` (in `audio_tick_systems`).
+        // `speech_tick` (in `audio_tick_systems`); the banter draws from
+        // the sound object's generator.
         let state = deck.state();
-        let segs = sp.tick(&state, now, |k| k == 0);
+        let rand = &mut rs.rand;
+        let segs = sp.tick(&state, now, |k| k == 0, &mut || rand.draw());
         if std::mem::take(&mut sp.stop_stream) {
             deck.stop();
             rs.heard.clear();

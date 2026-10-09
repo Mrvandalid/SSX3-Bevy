@@ -322,8 +322,11 @@ pub struct Music {
     request: Option<i32>,
     next_event: i32,
     /// `+0x5790`: 1 from the constructor (`dj_banter` sets 1 when it finds
-    /// 0); a music zone's DJ timer is kind 0 while it is 0, else 1.
-    dj_banter_mark: i32,
+    /// 0, `gamestate_start_side_begin` 0 for a World Circuit back-country
+    /// event); a music zone's DJ timer is kind 0 while it is 0, else 1.
+    /// The DJ's state, kept by the speech (`crate::speech::Dj::banter_mark`)
+    /// and copied here by the platform as the speech last left it.
+    pub dj_banter_mark: i32,
     /// Channel 0's segment is the DJ's (`speech_is_riders(10)`
     /// `0x2A0DE8`), as the platform last saw the speech.
     pub dj_speaking: bool,

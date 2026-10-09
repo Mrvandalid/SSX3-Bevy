@@ -428,6 +428,10 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, rm: Option<ResMut<RaceMusic>>, speec
     // Whether channel 0's segment is the DJ's (`speech_is_riders(10)`), as
     // the speech last played it.
     music.dj_speaking = speech.as_ref().is_some_and(|s| s.dj_speaking());
+    // The DJ's first-banter mark (`+0x5790`), as the speech last left it.
+    if let Some(mark) = speech.as_ref().and_then(|s| s.dj_banter_mark()) {
+        music.dj_banter_mark = mark;
+    }
     let deck = rm.deck.clone();
     let mut deck = deck.lock().expect("deck");
     // PATH's clock from the 60 Hz timer (count × 1000 / 60), which has run

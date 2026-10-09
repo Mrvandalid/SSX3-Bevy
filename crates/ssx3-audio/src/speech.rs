@@ -4,7 +4,8 @@
 //! request when the stream is about to fall idle, then playing it), the
 //! callback that turns each part into a stream segment (`0x2B0200`: the
 //! speaker, its falloff, the mix category by the bank's name), and the
-//! lines themselves: the riders' and the announcer's.
+//! lines themselves: the riders', the announcer's and the DJ's (its timers,
+//! the flags `dj_next_line` plays and the banter, [`Dj`]).
 //!
 //! The stream is the platform's: [`StreamState`] is what the game asks of
 //! it, [`Segment`] what it queues. The functions run where the game runs
@@ -112,6 +113,99 @@ pub fn event_peak(kind: u32) -> u32 {
     PEAKS.get(kind as usize).copied().unwrap_or(0)
 }
 
+/// `0x2A1900(sound, kind, −1)`: an event's code as the DJ's lines carry it
+/// (`dj_line_212d`), by its kind through the jump table at `0x482900`: 1,
+/// 2, 4, 8, 0x10 for the races 0–4, then 0x40 doubling up to 0x20000 for
+/// kind 16 (no 0x20); 0 past 16. (The kinds 17–21 with a second argument,
+/// `dj_line_20cc`'s, pick other bits; nothing the port runs asks.)
+pub fn event_code(kind: u32) -> u32 {
+    const CODES: [u32; 17] = [1, 2, 4, 8, 0x10, 0x40, 0x80, 0x100, 0x200, 0x400, 0x800, 0x1000, 0x2000, 0x4000, 0x8000, 0x10000, 0x20000];
+    CODES.get(kind as usize).copied().unwrap_or(0)
+}
+
+/// What the DJ's lines ask of the race's set-up and the career (the
+/// backend's answers, which the game reads as each line is made).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DjRace {
+    /// The event's kind (`newrace_event_record`'s first word).
+    pub event_kind: u32,
+    /// `game_mode_is_6_11` (`0x2A3FF0`): the event type `[0x535612]`.
+    pub event_type_6_11: bool,
+    /// The race's first rider (`ctx+0xC`'s `+0x28`; the first player):
+    /// its character slot and outfit variant.
+    pub player: usize,
+    pub player_variant: u32,
+    /// The event's rival character (`location_rival` `0x145750`).
+    pub rival: usize,
+    /// The first player's career has peak 2 still closed (`0x146008(…, 0,
+    /// 1)` → `0x145F90`: bit 12 of the record's `+0x278`, which a new
+    /// career sets and `econ_set_flag` clears when the peak opens).
+    pub peak2_closed: bool,
+    /// The first player's character holds a medal in both of this peak's
+    /// back-country events (`reward_medal` (`0x158980`) of types 4 and 5,
+    /// event 14, 15 or 16 by the peak, not −1).
+    pub back_country_medals: bool,
+    /// The events the first player's career has done (the record's
+    /// `+0xACC`, a bit per event; `0x145D38` tests one).
+    pub events_done: u32,
+}
+
+impl Default for DjRace {
+    /// The port's race: a race event (kind 0) outside types 6–11, a new
+    /// career (peak 2 closed, no medals, no event done), Mac as the rival.
+    fn default() -> Self {
+        DjRace { event_kind: 0, event_type_6_11: false, player: 0, player_variant: 0, rival: 3, peak2_closed: true, back_country_medals: false, events_done: 0 }
+    }
+}
+
+/// The DJ's part of the sound object (from `+0x573C`): the flags
+/// `dj_next_line` plays, in its order, the banter's topics, and the race's
+/// first-time flags. Flags no code the port runs sets are left out:
+/// `+0x5788` (`0x2A0E60`, from the scripts), `+0x5750` and `+0x5754` (a
+/// music zone's 13 and the game events' banter), `+0x5758` (`0x20CC`) and
+/// `+0x5740` (`0x20E6`) (zones 14–17), `+0x5744` (a rider's line,
+/// `0x2A1128`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Dj {
+    /// What the lines ask of the race (set at the race's enter).
+    pub race: DjRace,
+    /// `+0x5768`: the welcome.
+    pub welcome: bool,
+    /// `+0x5784`: `0x212B` (`DJ_BC_Intro`), with the peak.
+    pub back_country_intro: bool,
+    /// `+0x576C`: `0x20BA` (`DJ_First_Spoke`), with the peak.
+    pub first_spoke: bool,
+    /// `+0x577C`: `0x212C` (`DJ_Text_Message`), with [`Dj::text_arg`].
+    pub text_message: bool,
+    /// `+0x5770`: `0x212D` (`DJ_Free_Ride_Intro`), with the event's code.
+    pub free_ride_intro: bool,
+    /// `+0x5774` with `+0x5778`: the song's announcement with its SEDVALUE.
+    pub song: Option<i32>,
+    /// `+0x574C`: a banter (`dj_banter(0)`).
+    pub banter: bool,
+    /// `+0x5780`: `0x212C`'s second argument: 1 from the constructor, 2
+    /// from a kind-0 DJ timer on peak 1, back to 1 once the line is asked.
+    pub text_arg: u32,
+    /// `+0x573C`: the banter topics used, a bit each (the allocation clears
+    /// it; never reset by a race).
+    pub topics_used: u32,
+    /// `+0x5790`: 1 from the constructor; 0 (World Circuit's back-country
+    /// start side) makes the next banter the first one.
+    pub banter_mark: i32,
+    /// `+0x5798`: the topic the next banter takes (−1 none).
+    pub next_topic: i32,
+    /// `+0x579C`: per event kind, the first time in the event this race
+    /// (from the career at the race's enter).
+    pub first_time: [bool; 23],
+}
+
+impl Default for Dj {
+    /// As the sound object's constructor (`0x284990`) leaves it.
+    fn default() -> Self {
+        Dj { race: DjRace::default(), welcome: false, back_country_intro: false, first_spoke: false, text_message: false, free_ride_intro: false, song: None, banter: false, text_arg: 1, topics_used: 0, banter_mark: 1, next_topic: -1, first_time: [false; 23] }
+    }
+}
+
 /// What the game asks of the channel's stream.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct StreamState {
@@ -199,12 +293,8 @@ pub struct Speech {
     flag: bool,
     /// In a race (`0x28AED8`: a DJ segment then takes the DJ's category).
     pub in_race: bool,
-    /// The DJ's flags `dj_next_line` plays (`+0x5768` the welcome,
-    /// `+0x5774` the song with its SEDVALUE `+0x5778`); the others (the
-    /// banter, the zones' and timers' lines) aren't set by anything the
-    /// port runs.
-    pub dj_welcome: bool,
-    pub dj_song: Option<i32>,
+    /// The DJ's part of the sound object.
+    pub dj: Dj,
     /// A line asked for stopped channel 0's stream (`speech_stop`): the
     /// platform's to act on.
     pub stop_stream: bool,
@@ -221,7 +311,7 @@ impl Speech {
     /// (`langhead.big`).
     pub fn new(db: EventDb, banks: Vec<(PathBuf, Header)>, seed: u32) -> Self {
         let (dats, headers): (Vec<_>, Vec<_>) = banks.into_iter().unzip();
-        Speech { lib: Library::new(db, 0, headers, seed), dats, entries: [None; ENTRIES], flag: true, in_race: true, dj_welcome: false, dj_song: None, stop_stream: false, log: Vec::new() }
+        Speech { lib: Library::new(db, 0, headers, seed), dats, entries: [None; ENTRIES], flag: true, in_race: true, dj: Dj::default(), stop_stream: false, log: Vec::new() }
     }
 
     /// Loads the event database and the banks from the extracted dump's
@@ -314,8 +404,9 @@ impl Speech {
     /// resolves and plays at once), setting it; with the flag set the DJ
     /// is asked for its next line ([`Speech::dj_next_line`]) and the
     /// library resolves the best request, clearing the flag when it did.
-    /// `local` gives a rider's local flag for a segment's falloff.
-    pub fn tick(&mut self, stream: &StreamState, now: u32, local: impl Fn(usize) -> bool) -> Vec<Segment> {
+    /// `local` gives a rider's local flag for a segment's falloff; `draw`
+    /// is the sound object's generator (`0x2ADC88`, the banter's pick).
+    pub fn tick(&mut self, stream: &StreamState, now: u32, local: impl Fn(usize) -> bool, draw: &mut dyn FnMut() -> u32) -> Vec<Segment> {
         let mut out = Vec::new();
         if !stream.idle() {
             self.flag = true;
@@ -324,7 +415,7 @@ impl Speech {
             out = self.segments(&played, &local);
             self.flag = true;
         } else {
-            self.dj_next_line(now);
+            self.dj_next_line(now, draw);
             if self.lib.resolve(0, now) {
                 self.flag = false;
             }
@@ -564,29 +655,65 @@ impl Speech {
     pub fn dj_go_lines(&mut self, sed_value: i32, now: u32) {
         self.dj_welcome_line(false, false, now);
         self.resolve_now(now);
-        self.dj_song = Some(sed_value);
+        self.dj.song = Some(sed_value);
+    }
+
+    /// The DJ's part of `audio_race_enter` (`0x286510`): the race's facts
+    /// for the lines, and the 23 first-time flags (`+0x579C`), each event
+    /// the career hasn't done (`0x145D38`; outside split screen).
+    pub fn dj_race_enter(&mut self, race: DjRace) {
+        self.dj.race = race;
+        for (k, f) in self.dj.first_time.iter_mut().enumerate() {
+            *f = race.events_done & (1 << k) == 0;
+        }
+    }
+
+    /// `dj_flags_clear` (`0x2A4278`, from `audio_race_leave`): every flag
+    /// `dj_next_line` reads cleared (`0x212C`'s argument, the topics, the
+    /// waiting topic and the first-banter mark are kept).
+    pub fn dj_flags_clear(&mut self) {
+        let d = &mut self.dj;
+        (d.welcome, d.back_country_intro, d.first_spoke, d.text_message, d.free_ride_intro, d.banter) = (false, false, false, false, false, false);
+        d.song = None;
     }
 
     /// `dj_timer_fired` (`0x28E270`), a DJ timer run out (the music's
     /// timers, record `0x4A2FE8`; its arguments `+0x1C` the kind, `+0x20`
-    /// a value): kind 0 the welcome (`dj_line_20e5(1, 0)`), kinds 1 and 2
-    /// its other forms ((1, 1), (0, 1)), each resolved at once; kinds 3–5
-    /// (a value of −1 does nothing) the song's announcement flagged with
-    /// the value, after the welcome (3: (1, 0), 4: (0, 0)) for 3 and 4;
-    /// kind 7 the welcome (1, 0) and the announcement of the current song
-    /// (`sed_value`, `music_current_sedvalue`). Others nothing. The flags
-    /// for lines the port doesn't have aren't set: kind 0's `0x20BA`
-    /// (`+0x576C`) and, on peak 1, `0x212C` (`+0x577C`, `+0x5780` = 2);
-    /// kinds 1 and 2's banter (`+0x574C`); kinds 3–5's `0x212D` (`+0x5770`,
-    /// a first-time event's); kind 7's `0x212B` (`+0x5784`).
+    /// a value). Kinds 0, 1, 2 and 7 stop the stream, say the welcome
+    /// (`dj_line_20e5` (1, 0), (1, 1), (0, 1), (1, 0)) and resolve it at
+    /// once; then, outside event types 6–11, kind 0 flags `0x20BA` and, on
+    /// peak 1, `0x212C` with 2; kinds 1 and 2 a banter; kind 7 (in any
+    /// type) the current song's announcement (`sed_value`,
+    /// `music_current_sedvalue`) and `0x212B`. Kinds 3–5 do nothing for a
+    /// value of −1; else 3 and 4 the welcome ((1, 0), (0, 0)) resolved at
+    /// once, and all three the song's announcement with the value; outside
+    /// types 6–11, with peak 2 closed in the first player's career, on a
+    /// peak 1 event its first time this race (cleared then): `0x212D` for
+    /// a race or slope style (kinds 0–4, 5–7). Others nothing. (Kinds 0
+    /// and 7 also zero `+0x57D4`, `+0x57D8` or `+0x57DC`, which nothing
+    /// reads.)
     pub fn dj_timer(&mut self, kind: i32, value: i32, sed_value: i32, now: u32) {
         self.log.push(format!("DJ timer {kind} ({value})"));
+        let race = self.dj.race;
+        let peak = event_peak(race.event_kind);
         match kind {
             0 | 1 | 2 | 7 => {
                 self.dj_welcome_line(kind != 2, matches!(kind, 1 | 2), now);
                 self.resolve_now(now);
-                if kind == 7 {
-                    self.dj_song = Some(sed_value);
+                match kind {
+                    0 if !race.event_type_6_11 => {
+                        self.dj.first_spoke = true;
+                        if peak == 1 {
+                            self.dj.text_message = true;
+                            self.dj.text_arg = 2;
+                        }
+                    }
+                    1 | 2 if !race.event_type_6_11 => self.dj.banter = true,
+                    7 => {
+                        self.dj.song = Some(sed_value);
+                        self.dj.back_country_intro = true;
+                    }
+                    _ => {}
                 }
             }
             3..=5 if value != -1 => {
@@ -594,22 +721,152 @@ impl Speech {
                     self.dj_welcome_line(kind == 3, false, now);
                     self.resolve_now(now);
                 }
-                self.dj_song = Some(value);
+                if !race.event_type_6_11 && race.peak2_closed && peak == 1 {
+                    let k = race.event_kind;
+                    if let Some(first) = self.dj.first_time.get_mut(k as usize).filter(|f| **f) {
+                        // `event_kind_is_race` (`0x2A3E08`), `_slopestyle`
+                        // (`0x2A3E80`).
+                        if k < 8 {
+                            self.dj.free_ride_intro = true;
+                        }
+                        *first = false;
+                    }
+                }
+                self.dj.song = Some(value);
             }
             _ => {}
         }
     }
 
     /// `dj_next_line` (`0x2A40E0`, the speech interface's `+0x24`, from
-    /// channel 0's tick when it falls idle): the first flagged line, its
-    /// flag cleared; of those the port raises, the welcome, then the song.
-    pub fn dj_next_line(&mut self, now: u32) {
-        if self.dj_welcome {
-            self.dj_welcome = false;
+    /// channel 0's tick when it falls idle): the first flagged line in this
+    /// order, its flag cleared: the welcome (`dj_line_20e5(0, 0)`),
+    /// `0x212B`, `0x20BA`, `0x212C`, `0x212D`, (`+0x5788`), the song, the
+    /// banter (then `+0x5750`'s, `+0x5754`'s short one, `0x20CC`, `0x20E6`
+    /// and `+0x5744`'s rider line, which nothing the port runs flags).
+    pub fn dj_next_line(&mut self, now: u32, draw: &mut dyn FnMut() -> u32) {
+        let d = &mut self.dj;
+        if std::mem::take(&mut d.welcome) {
             self.dj_welcome_line(false, false, now);
-        } else if let Some(v) = self.dj_song.take() {
+        } else if std::mem::take(&mut d.back_country_intro) {
+            self.dj_peak_line(0x212B, now);
+        } else if std::mem::take(&mut d.first_spoke) {
+            self.dj_peak_line(0x20BA, now);
+        } else if std::mem::take(&mut d.text_message) {
+            self.dj_text_message_line(now);
+        } else if std::mem::take(&mut d.free_ride_intro) {
+            // `dj_line_212d` (`0x2A2958`): the event's code.
+            let code = event_code(d.race.event_kind);
+            self.line(0x212D, None, speaker::DJ, &[ENGLISH, code], now);
+        } else if let Some(v) = d.song.take() {
             self.dj_song_line(v, now);
+        } else if std::mem::take(&mut d.banter) {
+            self.dj_banter(false, now, draw);
         }
+    }
+
+    /// The DJ's lines that carry the event's peak: `dj_line_212b`
+    /// (`0x2A27F8`), `dj_line_20ba` (`0x2A2360`) and the banter's topics 1,
+    /// 2, 5, 6 and 7 (`0x2A20F8` with −1, the current event; `0x2A1D40`,
+    /// `0x2A1F88`, `0x2A2040`, `0x2A1DF8`): [language, peak], speaker 10.
+    fn dj_peak_line(&mut self, event: u16, now: u32) {
+        let peak = event_peak(self.dj.race.event_kind);
+        self.line(event, None, speaker::DJ, &[ENGLISH, peak], now);
+    }
+
+    /// `dj_line_212c` (`0x2A28B0`): `0x212C` [language, `+0x5780`], then
+    /// `+0x5780` back to 1 (whether or not the list took the line).
+    fn dj_text_message_line(&mut self, now: u32) {
+        let arg = self.dj.text_arg;
+        self.line(0x212C, None, speaker::DJ, &[ENGLISH, arg], now);
+        self.dj.text_arg = 1;
+    }
+
+    /// `dj_banter` (`0x2A2B78(sound, short)`): one of eight topics (the
+    /// first five when short), resolved at once (`speech_resolve_now`).
+    /// The first banter after the mark `+0x5790` was cleared (with
+    /// `+0x6258` clear, which only `music_game_event` and
+    /// `music_request_new_song` set) is topic 0, marks topic 7 used and
+    /// leaves topic 3 for the next (`+0x5798`; it also zeroes `+0x578C`,
+    /// which only World Circuit's intro reads). Otherwise, unless
+    /// `0x2A4498` speaks of a result instead ([`Speech::dj_banter_veto`]):
+    /// a topic left waiting, else a draw of the sound object's generator,
+    /// (r & 0x7FFF) × n / 0x7FFF + 1 (`divu`), names the n-th unused topic
+    /// counting on from topic 0, n the unused ones among the eight (or
+    /// five); with none unused the set is emptied and n is all eight (or
+    /// five), topic 3 marked used first when the player's character holds
+    /// medals in both of the peak's back-country events. The walk can go
+    /// past the five, or past topic 7, where nothing is said; the topic is
+    /// marked used either way.
+    pub fn dj_banter(&mut self, short: bool, now: u32, draw: &mut dyn FnMut() -> u32) {
+        // `+0x6258`: nothing the port runs sets it.
+        let held = false;
+        let topic = if self.dj.banter_mark == 0 && !held {
+            self.dj.banter_mark = 1;
+            self.dj.next_topic = 3;
+            self.dj.topics_used |= 0x80;
+            0
+        } else {
+            if self.dj_banter_veto() {
+                return;
+            }
+            if self.dj.next_topic != -1 && !held {
+                std::mem::replace(&mut self.dj.next_topic, -1) as u32
+            } else {
+                let n = if short { 5 } else { 8 };
+                let unused = (0..n).filter(|t| self.dj.topics_used >> t & 1 == 0).count() as u32;
+                let count = if unused == 0 {
+                    self.dj.topics_used = 0;
+                    if self.dj.race.back_country_medals {
+                        self.dj.topics_used |= 8;
+                    }
+                    n
+                } else {
+                    unused
+                };
+                let target = (draw() & 0x7FFF) * count / 0x7FFF + 1;
+                let (mut topic, mut seen) = (0u32, 0);
+                loop {
+                    seen += !(self.dj.topics_used >> (topic & 31)) & 1;
+                    if seen >= target {
+                        break topic;
+                    }
+                    topic += 1;
+                }
+            }
+        };
+        self.dj.topics_used |= 1 << (topic & 31);
+        self.log.push(format!("DJ banter: topic {topic}"));
+        match topic {
+            // `0x2A1EB0`: `0x20CA` [language, the first rider's name code,
+            // peak].
+            0 => {
+                let (r, peak) = (self.dj.race, event_peak(self.dj.race.event_kind));
+                self.line(0x20CA, None, speaker::DJ, &[ENGLISH, name_code(r.player, r.player_variant), peak], now);
+            }
+            1 => self.dj_peak_line(0x20E9, now),
+            2 => self.dj_peak_line(0x20C8, now),
+            // `0x2A2738`: `0x210B` [language, the event's rival's name
+            // code (`0x2A1AC8` with variant 0)].
+            3 => {
+                let rival = name_code(self.dj.race.rival, 0);
+                self.line(0x210B, None, speaker::DJ, &[ENGLISH, rival], now);
+            }
+            4 => self.dj_text_message_line(now),
+            5 => self.dj_peak_line(0x20E7, now),
+            6 => self.dj_peak_line(0x20E8, now),
+            7 => self.dj_peak_line(0x20C9, now),
+            _ => {}
+        }
+        self.resolve_now(now);
+    }
+
+    /// `0x2A4498`: a banter replaced by a line about the last result. It
+    /// acts only once the DJ's finish line (`0x2A42E8`, from
+    /// `audio_rider_finish`, through `0x2A4388`) has noted one (`+0x57F8`),
+    /// which the port doesn't run: never.
+    pub fn dj_banter_veto(&self) -> bool {
+        false
     }
 
     /// `speech_is_riders` (`0x2A0DE8`): the segment sounding is this
@@ -659,23 +916,141 @@ mod tests {
         assert!(!s.queue(0.0, 0x4000, None, 10, false));
     }
 
+    /// A speech without the disc's data, for the DJ's logic.
+    fn bare() -> Speech {
+        Speech::new(EventDb { key: (1, 0), events: Vec::new() }, Vec::new(), 0)
+    }
+
+    /// The events asked of the library, in order, from the log.
+    fn said(s: &mut Speech) -> Vec<String> {
+        s.log.drain(..).filter_map(|l| l.strip_prefix("say ").map(|x| x.trim_end_matches(": refused").to_string())).collect()
+    }
+
     /// The DJ timers: the welcome stops the stream (kinds 0–4 and 7, not
     /// 5); the song's flag takes the timer's value (kinds 3–5, none for
-    /// −1) or the current song's (7).
+    /// −1) or the current song's (7); kind 0 flags `0x20BA` and on peak 1
+    /// `0x212C` with 2; kinds 1 and 2 a banter; kind 7 `0x212B`; kinds 3–5
+    /// `0x212D` the first time in a peak 1 race with peak 2 closed.
     #[test]
     fn dj_timers() {
-        let db = EventDb { key: (1, 0), events: Vec::new() };
-        let mut s = Speech::new(db, Vec::new(), 0);
+        let mut s = bare();
+        s.dj_race_enter(DjRace::default());
         s.dj_timer(3, -1, 4, 10);
-        assert_eq!((s.stop_stream, s.dj_song), (false, None));
+        assert_eq!((s.stop_stream, &s.dj), (false, &Dj { first_time: [true; 23], ..Dj::default() }));
         s.dj_timer(1, 0, 4, 10);
-        assert_eq!((std::mem::take(&mut s.stop_stream), s.dj_song), (true, None));
+        assert_eq!((std::mem::take(&mut s.stop_stream), s.dj.song, std::mem::take(&mut s.dj.banter)), (true, None, true));
+        s.dj_timer(2, 0, 4, 10);
+        assert!(std::mem::take(&mut s.stop_stream) && std::mem::take(&mut s.dj.banter));
         s.dj_timer(5, 9, 4, 10);
-        assert_eq!((std::mem::take(&mut s.stop_stream), s.dj_song.take()), (false, Some(9)));
+        assert_eq!((std::mem::take(&mut s.stop_stream), s.dj.song.take(), std::mem::take(&mut s.dj.free_ride_intro)), (false, Some(9), true));
+        // Only the first time in the event.
         s.dj_timer(3, 7, 4, 10);
-        assert_eq!((std::mem::take(&mut s.stop_stream), s.dj_song.take()), (true, Some(7)));
+        assert_eq!((std::mem::take(&mut s.stop_stream), s.dj.song.take(), s.dj.free_ride_intro), (true, Some(7), false));
+        s.dj_timer(0, 0, 4, 10);
+        assert_eq!((std::mem::take(&mut s.dj.first_spoke), std::mem::take(&mut s.dj.text_message), s.dj.text_arg), (true, true, 2));
         s.dj_timer(7, 0, 4, 10);
-        assert_eq!((s.stop_stream, s.dj_song), (true, Some(4)));
+        assert_eq!((s.stop_stream, s.dj.song, s.dj.back_country_intro), (true, Some(4), true));
+        // Event types 6–11: only the welcome, and kind 7's flags.
+        let mut s = bare();
+        s.dj_race_enter(DjRace { event_type_6_11: true, ..DjRace::default() });
+        for kind in [0, 1, 3] {
+            s.dj_timer(kind, 7, 4, 10);
+        }
+        assert_eq!((s.dj.first_spoke, s.dj.text_message, s.dj.banter, s.dj.free_ride_intro, s.dj.song), (false, false, false, false, Some(7)));
+        // Peak 2's event (kind 2): `0x20BA` without `0x212C`, and no
+        // `0x212D`; nor with peak 2 open, nor for an event done.
+        for race in [DjRace { event_kind: 2, ..DjRace::default() }, DjRace { peak2_closed: false, ..DjRace::default() }, DjRace { events_done: 1, ..DjRace::default() }] {
+            let mut s = bare();
+            s.dj_race_enter(race);
+            s.dj_timer(0, 0, 4, 10);
+            s.dj_timer(4, 7, 4, 10);
+            assert_eq!((s.dj.first_spoke, s.dj.text_message, s.dj.free_ride_intro), (true, race.event_kind == 0, false));
+        }
+        // A big air (kind 8) is neither race nor slope style: its
+        // first-time flag goes, with no line (it is on peak 1).
+        let mut s = bare();
+        s.dj_race_enter(DjRace { event_kind: 8, ..DjRace::default() });
+        s.dj_timer(4, 7, 4, 10);
+        assert_eq!((s.dj.free_ride_intro, s.dj.first_time[8]), (false, false));
+    }
+
+    /// `dj_next_line` plays one flag a call, in its order, with each
+    /// line's arguments; the race's leave clears the flags.
+    #[test]
+    fn dj_next_line_order() {
+        let mut s = bare();
+        s.dj_race_enter(DjRace { player: 7, ..DjRace::default() });
+        let d = &mut s.dj;
+        (d.welcome, d.back_country_intro, d.first_spoke, d.text_message, d.free_ride_intro, d.song, d.banter) = (true, true, true, true, true, Some(105), true);
+        d.text_arg = 2;
+        let mut draw = || 0u32;
+        for _ in 0..8 {
+            s.dj_next_line(10, &mut draw);
+        }
+        assert_eq!(
+            said(&mut s),
+            [
+                "0x20e5 [1, 2, 1]",
+                "0x212b [1, 1]",
+                "0x20ba [1, 1]",
+                "0x212c [1, 2]",
+                "0x212d [1, 1]",
+                "0x20cf [1, 3, 0, 20]",
+                // The banter's first draw, topic 0: Nate's name code.
+                "0x20ca [1, 80, 1]",
+            ]
+        );
+        assert_eq!((s.dj.text_arg, s.dj.topics_used), (1, 1));
+        s.dj.banter = true;
+        s.dj.song = Some(3);
+        s.dj_flags_clear();
+        assert_eq!((s.dj.banter, s.dj.song, s.dj.topics_used), (false, None, 1));
+    }
+
+    /// `dj_banter`'s topics: the n-th unused one by the draw, the set
+    /// refilled when spent (topic 3 out with both back-country medals),
+    /// the first banter's topic 0 then 3, the walk past the end.
+    #[test]
+    fn dj_banter_topics() {
+        let mut s = bare();
+        s.dj_race_enter(DjRace { rival: 8, ..DjRace::default() });
+        let topic = |s: &mut Speech, short: bool, r: u32| -> u32 {
+            s.dj_banter(short, 10, &mut || r);
+            let l = s.log.iter().rev().find_map(|l| l.strip_prefix("DJ banter: topic "));
+            l.and_then(|t| t.parse().ok()).expect("a topic")
+        };
+        // (r & 0x7FFF) × n / 0x7FFF + 1: 0 the first unused, 0x7FFF one
+        // past the last (topic 8: nothing said).
+        assert_eq!(topic(&mut s, false, 0), 0);
+        assert_eq!(topic(&mut s, false, 0x7FFF), 8);
+        // 0x4000 × 7 / 0x7FFF = 3: the fourth unused of 1–7.
+        assert_eq!(topic(&mut s, false, 0x4000), 4);
+        // Short: the unused among topics 0–4 (1, 2, 3): the second.
+        assert_eq!(topic(&mut s, true, 0x4000), 2);
+        let said_now = said(&mut s);
+        assert_eq!(said_now, ["0x20ca [1, 4, 1]", "0x212c [1, 1]", "0x20c8 [1, 1]"]);
+        // All five used: refilled, five again (the bits above 4 cleared too).
+        s.dj.topics_used = 0x1F;
+        assert_eq!(topic(&mut s, true, 0x7FFF), 5);
+        assert_eq!(s.dj.topics_used, 0x20);
+        // All eight used, both back-country medals: topic 3 out first
+        // (0x3000 × 8 / 0x7FFF = 3: the fourth unused, past 3).
+        s.dj.topics_used = 0xFF;
+        s.dj.race.back_country_medals = true;
+        assert_eq!(topic(&mut s, false, 0x3000), 4);
+        assert_eq!(s.dj.topics_used, 0x18);
+        // The first banter after the mark is cleared: topic 0, 7 marked,
+        // then 3 (the rival's name) without a draw.
+        let mut s = bare();
+        s.dj_race_enter(DjRace { rival: 8, ..DjRace::default() });
+        s.dj.banter_mark = 0;
+        s.dj_banter(false, 10, &mut || panic!("no draw"));
+        assert_eq!((s.dj.banter_mark, s.dj.next_topic, s.dj.topics_used), (1, 3, 0x81));
+        s.dj_banter(false, 10, &mut || panic!("no draw"));
+        assert_eq!((s.dj.next_topic, s.dj.topics_used), (-1, 0x89));
+        assert_eq!(said(&mut s), ["0x20ca [1, 4, 1]", "0x210b [1, 8]"]);
+        assert_eq!(event_code(0), 1);
+        assert_eq!((event_code(4), event_code(5), event_code(16), event_code(17)), (0x10, 0x40, 0x20000, 0));
     }
 
     /// The disc's bump line for Psymon: the silence, then one of his
@@ -688,8 +1063,9 @@ mod tests {
         let psy = Speaker { index: 0, character: 8, local: true, focused: true, near: true, ..Speaker::default() };
         s.bump_line(&psy, true, 100);
         let idle = StreamState::default();
-        assert!(s.tick(&idle, 101, |_| true).is_empty());
-        let segs = s.tick(&idle, 102, |_| true);
+        let mut draw = || 0u32;
+        assert!(s.tick(&idle, 101, |_| true, &mut draw).is_empty());
+        let segs = s.tick(&idle, 102, |_| true, &mut draw);
         assert_eq!(segs.len(), 2, "{:?}", s.log);
         assert_eq!(s.name(segs[0].bank), "Char_Silence_500");
         assert_eq!(s.name(segs[1].bank), "Post_Object_Collision_psy");
@@ -700,21 +1076,37 @@ mod tests {
         // 0: argument 3 is 1), a silence; the DJ's category, speaker 10.
         s.dj_go_lines(5, 200);
         assert!(s.stop_stream);
-        let segs = s.tick(&idle, 201, |_| true);
+        let segs = s.tick(&idle, 201, |_| true, &mut draw);
         let names: Vec<&str> = segs.iter().map(|g| s.name(g.bank)).collect();
         assert_eq!(names, ["DJ_Silence_500", "DJ_Radio_Big_Intro_eng", "DJ_Silence_500"], "{:?}", s.log);
         assert_eq!(s.lib.banks[segs[1].bank].header.lines[segs[1].line].attrs, [0]);
         assert!(segs.iter().all(|g| g.category == cat::DJ && g.speaker == speaker::DJ && g.rider.is_none()));
         // Then, idle again, the song's announcement is asked for.
-        assert!(s.tick(&idle, 202, |_| true).is_empty());
-        assert_eq!(s.dj_song, None);
-        assert!(!s.tick(&idle, 203, |_| true).is_empty(), "{:?}", s.log);
+        assert!(s.tick(&idle, 202, |_| true, &mut draw).is_empty());
+        assert_eq!(s.dj.song, None);
+        assert!(!s.tick(&idle, 203, |_| true, &mut draw).is_empty(), "{:?}", s.log);
         // The announcer at level 10: a silence and prompt 4.
         s.level_line(&psy, 0x10, 300);
-        assert!(s.tick(&idle, 301, |_| true).is_empty());
-        let segs = s.tick(&idle, 302, |_| true);
+        assert!(s.tick(&idle, 301, |_| true, &mut draw).is_empty());
+        let segs = s.tick(&idle, 302, |_| true, &mut draw);
         assert_eq!(segs.iter().map(|g| s.name(g.bank)).collect::<Vec<_>>(), ["Arcade_Silence_500", "Arcade_Prompts"]);
         assert_eq!(s.lib.banks[segs[1].bank].header.lines[segs[1].line].attrs, [4]);
         assert_eq!((segs[1].category, segs[1].speaker), (cat::ARCADE_SPEECH, speaker::ANNOUNCER));
+        // A music zone's DJ timer (kind 1), once Go's welcome has left the
+        // list: the welcome's other form (the radio intro's sound effect),
+        // then, idle, the banter: the first draw's topic 0, the stories of
+        // the first rider (Psymon) on peak 1, and a silence.
+        for t in 0..QUEUE_LIFE as u32 {
+            s.tick(&idle, 310 + t, |_| true, &mut draw);
+        }
+        s.dj_race_enter(DjRace { player: 8, ..DjRace::default() });
+        s.dj_timer(1, 0, 4, 600);
+        let names = |s: &Speech, segs: &[Segment]| segs.iter().map(|g| s.name(g.bank).to_string()).collect::<Vec<_>>();
+        let segs = s.tick(&idle, 601, |_| true, &mut draw);
+        assert_eq!(names(&s, &segs), ["DJ_Radio_Big_Intro_FX_eng"], "{:?}", s.log);
+        assert!(s.tick(&idle, 602, |_| true, &mut draw).is_empty());
+        let segs = s.tick(&idle, 603, |_| true, &mut draw);
+        assert_eq!(names(&s, &segs), ["DJ_Hub_Char_Stories_eng", "DJ_Silence_1000"], "{:?}", s.log);
+        assert!(segs.iter().all(|g| g.category == cat::DJ && g.speaker == speaker::DJ));
     }
 }

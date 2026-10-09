@@ -112,6 +112,7 @@ Three banks at `0x4A66A8` (profile 0, profile 1, and a third used for the other 
 | `+0x288`, `+0x28C`, `+0x290` | the outfit items: an index by item id, the count, then 0x20D states of 4 bytes (item id; flags 0x10 worn, 0x02 owned) (`charsave_bolts_init` `0x151AF8`, `charsave_outfit_defaults` `0x151428`) |
 | `+0xAC4` | **money** |
 | `+0xAC8` | money earned in all |
+| `+0xACC` | the events done, a bit per event (`player_event_new` `0x145D38`, [speech.md](speech.md): the DJ's first-time flags) |
 | `+0xAD0` | 26 result records of 8 bytes (below) |
 | `+0xBA0` | per peak, 8 bytes: medals won in its races, and in its slope style, big air and half pipe |
 | `+0xBB8` | eight career-best levels, 0–3 (below) |
