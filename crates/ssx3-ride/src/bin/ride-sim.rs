@@ -116,8 +116,10 @@ fn run_race(world: &mut collide::CollisionWorld, scripts: &mut ssx3_ride::script
         r.board.goofy = ssx3_ride::board::goofy(name);
         r.board.character = ssx3_ride::board::character(name).unwrap_or(0);
     }
-    // Each placed on its slot by its size, as the set-up leaves them.
+    // Each placed on its slot by its size, as the set-up leaves them, and
+    // their rivalries decayed (`aggression_decay`).
     race.restart_riders(world);
+    race.decay_rivalries();
     race.rival_character = ssx3_ride::rivals::course_code(world, location).map(|c| ssx3_ride::rivals::event_rival(&c, 4));
     let mut wipeouts = [0; 6];
     // The scripts draw from the race's random numbers (`native_random`).

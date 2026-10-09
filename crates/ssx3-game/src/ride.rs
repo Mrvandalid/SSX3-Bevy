@@ -279,6 +279,9 @@ pub fn setup(
             // State 1's leave places every rider on its slot by its size
             // (`riders_restart_in(3)` → `rider_restart`).
             race.restart_riders(&world);
+            // And its `aggression_decay` (outside World Circuit), on the
+            // riders as chosen.
+            race.decay_rivalries();
             // The event's rival character punches everyone (`rivals::event_rival`).
             let you = race.racers[0].board.character;
             race.rival_character = ssx3_ride::rivals::course_code(&world, location).map(|c| ssx3_ride::rivals::event_rival(&c, you));

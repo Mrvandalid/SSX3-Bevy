@@ -345,7 +345,8 @@ impl Race {
     /// countdown of `countdown` seconds, each placed on its slot as the game
     /// places it ([`Racer::at_start`]) with the first character's size;
     /// once the characters are chosen, [`Race::restart_riders`] places them
-    /// again by their own sizes, as the set-up does.
+    /// again by their own sizes and [`Race::decay_rivalries`] decays their
+    /// rivalries, as the set-up's leave does.
     pub fn new(world: &CollisionWorld, course: Course, tuning: Tuning, riders: usize, player: bool, countdown: f32) -> Self {
         let mut racers: Vec<Racer> = Vec::with_capacity(riders);
         for k in 0..riders {
@@ -353,10 +354,10 @@ impl Race {
             like.human = player && k == 0;
             racers.push(Racer::at_start(world, &course, k, &like, None));
         }
-        // `gamestate_setup_leave`'s `aggression_decay` (outside World
-        // Circuit) on a new career's rivalries.
-        let mut relations = crate::rivals::Relations::default();
-        relations.decay(&racers.iter().map(|r| (bank(r), r.board.character)).collect::<Vec<_>>());
+        // A new career's rivalries: `gamestate_setup_leave`'s
+        // `aggression_decay` (outside World Circuit) is the caller's once the
+        // characters are chosen ([`Race::decay_rivalries`]).
+        let relations = crate::rivals::Relations::default();
         Race { course, tuning, trick_tuning: TrickTuning::default(), scripted: false, racers, clock: -countdown, counting: countdown > 0.0, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| crate::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, relations, anims: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default(), draws: None, painter: Default::default(), nis_location: None }
     }
 
