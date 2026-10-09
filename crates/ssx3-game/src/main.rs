@@ -7,6 +7,7 @@
 //!           [--plain] [--no-models] [--rider arielle] [--clip 0] [--bones] [--off env,fog] [--far 300]
 //!           [--ride <location>] [--auto] [--ride-log out.csv] [--no-pad]
 //!           [--anim <rider>] [--ride <location> --trace <trace.csv> [--trace-at <tick>] [--trace-free] [--size K=SIZE]]
+//!           [--mod <name,…>] [--mod list]
 //! ```
 //! Coordinates for `--at`/`--look` are Bevy metres (Y up). Controls: hold the
 //! right mouse button to look, WASD to move, Q/E down/up, Shift ×10, Ctrl ×0.1,
@@ -26,7 +27,10 @@
 //! (`anim_viewer.rs`) without loading the mountain. `--trace` with `--ride`
 //! replays a trace of the game through the port, the game's riders drawn
 //! beside the port's, with a timeline of where they part (`trace_view.rs`).
-//! `--screenshot` saves frame `--frames` and exits.
+//! `--screenshot` saves frame `--frames` and exits. `--mod` switches on
+//! mods, changes that knowingly differ from the game (`docs/mods.md`,
+//! `mods.rs`; `--mod list` lists them): none by default, and none that
+//! changes what a tick does with `--trace`.
 
 mod anger;
 mod anim_viewer;
@@ -41,6 +45,7 @@ mod inspect;
 mod instance_light;
 mod lens;
 mod lightning;
+mod mods;
 mod nis;
 mod passes;
 mod procon;
@@ -122,10 +127,14 @@ pub struct Args {
     /// Model sizes a trace doesn't hold (`--size K=SIZE`: racer K in an
     /// outfit), as `ride-trace` takes them.
     pub sizes: Vec<(usize, f32)>,
+    /// The mods on (`--mod`): none, the game's behaviour, by default.
+    pub mods: mods::ModSet,
+    /// `--mod list`: print the mods there are and exit.
+    pub list_mods: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new() };
+    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: mods::ModSet::default(), list_mods: false };
     let vec3 = |s: &str| -> Result<Vec3, String> {
         let v: Vec<f32> = s.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|e| format!("{s}: {e}"))?;
         match v[..] {
@@ -190,8 +199,16 @@ fn parse_args() -> Result<Args, String> {
                 let (k, v) = value.split_once('=').ok_or("--size: expected K=SIZE")?;
                 args.sizes.push((k.parse().map_err(|e| format!("--size: {e}"))?, v.parse().map_err(|e| format!("--size: {e}"))?));
             }
+            "--mod" if value == "list" => args.list_mods = true,
+            "--mod" => args.mods.extend(mods::ModSet::parse(&value).map_err(|e| format!("--mod: {e}"))?),
             _ => return Err(format!("unknown option {flag}")),
         }
+    }
+    // A trace's replay is the game's ride: a mod that changes what a tick
+    // does would part it from the trace at once.
+    let gameplay: Vec<String> = args.mods.gameplay().map(|m| m.to_string()).collect();
+    if args.trace.is_some() && !gameplay.is_empty() {
+        return Err(format!("--trace replays the game's ride; the gameplay mods ({}) would part the port from it", gameplay.join(", ")));
     }
     Ok(args)
 }
@@ -210,12 +227,18 @@ fn main() -> AppExit {
             return AppExit::from_code(2);
         }
     };
+    if args.list_mods {
+        print!("The mods (`--mod name,…`; none on by default, docs/mods.md):\n{}", ssx3_mods::catalogue());
+        return AppExit::Success;
+    }
+    // A modded run says so in its title too.
+    let title = if args.mods.is_faithful() { "SSX 3 — mountain viewer".to_string() } else { format!("SSX 3 — mountain viewer [mods: {}]", args.mods) };
     let mut app = App::new();
     app
         .add_plugins(
             DefaultPlugins
                 .set(WindowPlugin {
-                    primary_window: Some(Window { title: "SSX 3 — mountain viewer".into(), resolution: (1600, 900).into(), ..default() }),
+                    primary_window: Some(Window { title, resolution: (1600, 900).into(), ..default() }),
                     ..default()
                 })
                 // Patch UVs run past 0..1: the terrain textures tile.
@@ -226,7 +249,7 @@ fn main() -> AppExit {
         .init_resource::<rand_clock::RandClock>()
         .add_plugins((gs::GsPlugin, world::WorldPlugin, flycam::FlyCamPlugin, ride::RidePlugin, hud::HudPlugin, anim_viewer::AnimViewerPlugin, audio::SoundPlugin, race_music::RaceMusicPlugin, speech::SpeechPlugin, trace_view::TraceViewPlugin, world_sound::WorldSoundPlugin, stream::StreamPlugin))
         .add_plugins((sky::SkyPlugin, fog::FogPlugin, glow::GlowPlugin, tint::TintPlugin, lightning::LightningPlugin, trail::TrailPlugin, sparkle::SparklePlugin, snow::SnowPlugin, spray::SprayPlugin, sparks::SparksPlugin, punch::PunchPlugin, ribbon::RibbonPlugin, rider_light::RiderLightPlugin, shadow::ShadowPlugin, lens::LensPlugin))
-        .add_plugins((anger::AngerPlugin, splash::SplashPlugin, passes::PassesPlugin, projection::FarCullPlugin, in_view::InViewPlugin, tess::TessPlugin, inspect::InspectPlugin));
+        .add_plugins((anger::AngerPlugin, splash::SplashPlugin, passes::PassesPlugin, projection::FarCullPlugin, in_view::InViewPlugin, tess::TessPlugin, inspect::InspectPlugin, mods::ModsPlugin));
     // With `SSX3_FPS` set, the frame time logged each second.
     if std::env::var_os("SSX3_FPS").is_some() {
         app.add_plugins((bevy::diagnostic::FrameTimeDiagnosticsPlugin::default(), bevy::diagnostic::LogDiagnosticsPlugin::default()));
