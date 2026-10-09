@@ -512,9 +512,14 @@ fn draw(
 /// texture coordinates, its colours (linear here; the GS's are in its own
 /// gamma space, as the sprites' sRGB colours).
 fn prim_mesh(prim: &ssx3_hud::Prim) -> Mesh {
-    let pos: Vec<[f32; 3]> = prim.verts.iter().map(|v| [v.pos[0] - 320.0, 240.0 - v.pos[1], 0.0]).collect();
-    let uv: Vec<[f32; 2]> = prim.verts.iter().map(|v| v.uv).collect();
-    let rgba: Vec<[f32; 4]> = prim.verts.iter().map(|v| Color::srgba(v.rgba[0].min(1.0), v.rgba[1].min(1.0), v.rgba[2].min(1.0), v.rgba[3].clamp(0.0, 1.0)).to_linear().to_f32_array()).collect();
+    let mut pos: Vec<[f32; 3]> = prim.verts.iter().map(|v| [v.pos[0] - 320.0, 240.0 - v.pos[1], 0.0]).collect();
+    let mut uv: Vec<[f32; 2]> = prim.verts.iter().map(|v| v.uv).collect();
+    let mut rgba: Vec<[f32; 4]> = prim.verts.iter().map(|v| Color::srgba(v.rgba[0].min(1.0), v.rgba[1].min(1.0), v.rgba[2].min(1.0), v.rgba[3].clamp(0.0, 1.0)).to_linear().to_f32_array()).collect();
+    // A shape with nothing in it (an empty line, a pulse at nothing) as one
+    // empty triangle: an empty mesh upsets the render world's allocator.
+    if pos.is_empty() {
+        (pos, uv, rgba) = (vec![[0.0; 3]; 3], vec![[0.0; 2]; 3], vec![[0.0; 4]; 3]);
+    }
     Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
