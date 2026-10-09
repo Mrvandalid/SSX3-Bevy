@@ -18,6 +18,9 @@
 //! a race shows the game's HUD (`hud.rs`), H the viewer's own readouts;
 //! F1 lists the drawing passes, F2–F12 and Shift+F2–F6 switch them off and
 //! on, and `--off` starts with those it names off (`passes.rs`);
+//! G freezes the game and turns on an inspection camera that orbits and
+//! follows a rider (N steps a tick, U slows the game, Y the camera on and
+//! off: `inspect.rs`);
 //! `--auto` starts with the autopilot on, `--ride-log` writes one CSV row per step,
 //! `--no-pad` ignores gamepads. `--anim <rider>` opens the animation viewer
 //! (`anim_viewer.rs`) without loading the mountain. `--trace` with `--ride`
@@ -34,6 +37,7 @@ mod glow;
 mod gs;
 mod hud;
 mod in_view;
+mod inspect;
 mod instance_light;
 mod lens;
 mod lightning;
@@ -222,7 +226,7 @@ fn main() -> AppExit {
         .init_resource::<rand_clock::RandClock>()
         .add_plugins((gs::GsPlugin, world::WorldPlugin, flycam::FlyCamPlugin, ride::RidePlugin, hud::HudPlugin, anim_viewer::AnimViewerPlugin, audio::SoundPlugin, race_music::RaceMusicPlugin, speech::SpeechPlugin, trace_view::TraceViewPlugin, world_sound::WorldSoundPlugin, stream::StreamPlugin))
         .add_plugins((sky::SkyPlugin, fog::FogPlugin, glow::GlowPlugin, tint::TintPlugin, lightning::LightningPlugin, trail::TrailPlugin, sparkle::SparklePlugin, snow::SnowPlugin, spray::SprayPlugin, sparks::SparksPlugin, punch::PunchPlugin, ribbon::RibbonPlugin, rider_light::RiderLightPlugin, shadow::ShadowPlugin, lens::LensPlugin))
-        .add_plugins((anger::AngerPlugin, splash::SplashPlugin, passes::PassesPlugin, projection::FarCullPlugin, in_view::InViewPlugin, tess::TessPlugin));
+        .add_plugins((anger::AngerPlugin, splash::SplashPlugin, passes::PassesPlugin, projection::FarCullPlugin, in_view::InViewPlugin, tess::TessPlugin, inspect::InspectPlugin));
     // With `SSX3_FPS` set, the frame time logged each second.
     if std::env::var_os("SSX3_FPS").is_some() {
         app.add_plugins((bevy::diagnostic::FrameTimeDiagnosticsPlugin::default(), bevy::diagnostic::LogDiagnosticsPlugin::default()));
