@@ -358,10 +358,11 @@ pub fn tick(
     let ai = race.racers.iter().any(|r| matches!(r.control, ssx3_ride::race::Control::Ai(_)));
     let status = ssx3_hud::flow::Status { started: ride.last.started, over: results.is_some(), stopped: humans().all(|r| r.board.speed() <= FINISH_STOPPED), dnf: false, ai };
     // The riders past the line this step (`rider_finish`, `0x125108`, and
-    // its `0x238230`): each submitted (`score_submit`), which enters a human
-    // player's run in the records; the others have no profile (2). Its
-    // result is its finish time in ticks.
-    for &k in &ride.last.finished {
+    // its `0x238230`): each submitted (`score_submit`), unless the event's id
+    // is above 0x10, which enters a human player's run in the records; the
+    // others have no profile (2). Its result is its finish time in ticks.
+    let scored = hud.flow.overlays.info.event_id <= 0x10;
+    for &k in ride.last.finished.iter().filter(|_| scored) {
         let r = &race.racers[k];
         let profile = race.racers[..k].iter().filter(|r| matches!(r.control, ssx3_ride::race::Control::Player)).count() as u32;
         let profile = if matches!(r.control, ssx3_ride::race::Control::Player) { profile.min(1) } else { 2 };
