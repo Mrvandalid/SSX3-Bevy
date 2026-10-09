@@ -41,7 +41,8 @@ pub struct Crowds {
     next: usize,
     /// How fast the flashes come: the crowd sound's state (word `+0x18C` of
     /// the sound object's first emitter, `0x2A74F0`: 0 silent, 1 or 2 while
-    /// it plays). No sound here: 0.
+    /// it plays; a fall's negative), which `ssx3-game`'s world sounds set
+    /// each tick.
     pub level: i32,
     ticks: u64,
     rng: u32,

@@ -382,6 +382,14 @@ pub enum TrickSound {
     /// `sound_rider_effect` (`0x29CC00`) of a pickup: kind 2 a multiplier
     /// (its amount the multiplier), kind 3 points.
     Effect { kind: u8, amount: f32 },
+    /// `sound_landing` (`0x2945F8`, from `rider_land_tricks`): a clean
+    /// landing's meter gain (what `trick_land` returns), by which the
+    /// crowd cheers (`ssx3_audio::crowd`).
+    Landed(f32),
+    /// `crowd_crash_reaction` (`0x295F18`, from `rider_crash`): the crash's
+    /// severity, `trick_crash`'s return: −0.25 when the sequence had points,
+    /// else 0.
+    Crashed(f32),
 }
 
 /// The message ids posted here (`docs/code/ui.md`, *Trick messages drawn*).
@@ -850,7 +858,7 @@ impl Tricks {
                 Some(crate::stall::Event::Ended) => {
                     if let Some(piece) = self.stall.take() {
                         self.bonus += piece.bonus;
-                        let l = self.score_jump(board, Some(piece.kind));
+                        let (l, _) = self.score_jump(board, Some(piece.kind));
                         let keep = (self.prewind, self.score, self.meter, std::mem::take(&mut self.history), self.level, self.level_timer, (self.combo, self.combo_timer), (self.reaction, self.player));
                         let posts = std::mem::take(&mut self.posts);
                         *self = Tricks {
@@ -1482,7 +1490,8 @@ impl Tricks {
     /// `trick_tick`, so never here), an Uber, else enough points.
     fn land_tricks(&mut self, board: &Board) -> Landing {
         let ubers = self.ubers;
-        let landing = self.score_jump(board, None);
+        let (landing, gain) = self.score_jump(board, None);
+        self.posts.push(Post::Sound(TrickSound::Landed(gain)));
         if self.player {
             if ubers > 0 {
                 self.ask(reaction::UBER);
@@ -1592,8 +1601,8 @@ impl Tricks {
     }
 
     /// Scores a landed jump, or one ended by a stall of that kind
-    /// (`rider_land_tricks`, `trick_sequence_end`).
-    fn score_jump(&mut self, board: &Board, stall: Option<u8>) -> Landing {
+    /// (`rider_land_tricks`, `trick_sequence_end`); with the meter's gain.
+    fn score_jump(&mut self, board: &Board, stall: Option<u8>) -> (Landing, f32) {
         // The named combination's bonus joins the points; the repeats are
         // counted among the last ten (`trick_repeats`, `0x1190F0`).
         let mut descriptor = self.descriptor(self.rotation.piece, board, stall.is_none());
@@ -1648,8 +1657,9 @@ impl Tricks {
                 self.level_timer = 60.0;
             }
         }
-        self.meter_add(self.acc / (repeats + 1) as f32);
-        Landing::Clean(points, descriptor.map_or("Air".into(), |d| d.name()))
+        let gain = self.acc / (repeats + 1) as f32;
+        self.meter_add(gain);
+        (Landing::Clean(points, descriptor.map_or("Air".into(), |d| d.name())), gain)
     }
 
     /// A step of an Uber grind (`state_uber_grind`, `0x136508`): started on a
@@ -2138,11 +2148,19 @@ impl Tricks {
     fn crash(&mut self, board: &mut Board, anim: u16) {
         // `trick_crash` banks the sequence's points as lost (`0x11A7A8`).
         self.bank_messages();
+        let severity = self.crash_severity();
+        self.posts.push(Post::Sound(TrickSound::Crashed(severity)));
         if self.acc > 0.0 {
             self.meter_add(-0.25);
         }
         self.combo_reset();
         board.start_crash(anim);
+    }
+
+    /// `trick_crash`'s return (`0x119B08`), the crash's severity for the
+    /// crowd: −0.25 when the sequence had points, else 0.
+    pub fn crash_severity(&self) -> f32 {
+        if self.acc > 0.0 { -0.25 } else { 0.0 }
     }
 
     /// The crash a wall hit starts, if it's hard enough (`0x105D98`), with

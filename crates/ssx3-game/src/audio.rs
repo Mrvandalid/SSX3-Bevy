@@ -7,7 +7,9 @@
 //! each run by EA's library as the game's is (`ssx3_audio::snd`: the patch's
 //! volume, pitch, envelope and tables, ticked at 100 Hz, and a stop's fade),
 //! at the level, pan and pitch the game's logic sets each frame
-//! (`docs/code/sound.md`). Without the converted files the game runs silent.
+//! (`docs/code/sound.md`). The sequencer's notes ([`Audio::play_note`]) are
+//! plays at their own key, velocity and bend, released by a note-off.
+//! Without the converted files the game runs silent.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -120,6 +122,11 @@ struct VoiceCtrl {
     /// The stop's fade (library ticks): `voice_pause`'s 25, or a stop with
     /// a fade time's (`0x2AC8A8`: the seconds × 100).
     stop_ticks: AtomicI32,
+    /// The bend (`0x3BC208`, 64 none), a note-off asked for (`0x3C6C88`)
+    /// and a stop at once (`0x3B8530`).
+    bend: AtomicI32,
+    release: AtomicBool,
+    kill: AtomicBool,
     /// The regions' voices still sounding.
     alive: AtomicU32,
 }
@@ -134,6 +141,9 @@ impl Default for VoiceCtrl {
             pitch: AtomicU32::new(1f32.to_bits()),
             stop: AtomicBool::new(false),
             stop_ticks: AtomicI32::new(snd::STOP_TICKS),
+            bend: AtomicI32::new(snd::BEND),
+            release: AtomicBool::new(false),
+            kill: AtomicBool::new(false),
             alive: AtomicU32::new(0),
         }
     }
@@ -178,6 +188,35 @@ impl Voice {
     pub fn playing(&self) -> bool {
         self.0.alive.load(Ordering::Relaxed) > 0
     }
+
+    /// The library's own level set (`0x3B8140`, the sequencer's for its
+    /// notes): taken as it is, no hysteresis.
+    pub fn set_level(&self, level: i32) {
+        let level = level.clamp(0, 127);
+        self.0.sent.store(level, Ordering::Relaxed);
+        self.0.level.store(level, Ordering::Relaxed);
+    }
+
+    /// The azimuth alone (radians).
+    pub fn set_azimuth(&self, azimuth: f32) {
+        self.0.azimuth.store(azimuth.to_bits(), Ordering::Relaxed);
+    }
+
+    /// `0x3BC208`: the bend (64 none; within the region's range).
+    pub fn set_bend(&self, bend: i32) {
+        self.0.bend.store(bend, Ordering::Relaxed);
+    }
+
+    /// A MIDI note-off (`0x3C6C88`): the envelope's release, or the voice
+    /// keyed off.
+    pub fn release(&self) {
+        self.0.release.store(true, Ordering::Relaxed);
+    }
+
+    /// `0x3B8530`: stopped at once (at the library's next tick).
+    pub fn kill(&self) {
+        self.0.kill.store(true, Ordering::Relaxed);
+    }
 }
 
 /// One region's voice of a play: an asset rodio decodes through
@@ -199,7 +238,8 @@ impl Decodable for VoiceSource {
         let applied = self.ctrl.level.load(Ordering::Relaxed);
         let ended = snd.is_none();
         let region = snd.as_ref().map_or(0.0, snd::Voice::azimuth);
-        VoiceDecoder { pcm: self.pcm.clone(), ctrl: self.ctrl.clone(), snd, region, pos: 0.0, right: None, until_tick: OUT_RATE / snd::TICK_HZ, applied, stopping: false, factor, pitch, ended }
+        let bent = self.ctrl.bend.load(Ordering::Relaxed);
+        VoiceDecoder { pcm: self.pcm.clone(), ctrl: self.ctrl.clone(), snd, region, pos: 0.0, right: None, until_tick: OUT_RATE / snd::TICK_HZ, applied, bent, released: false, stopping: false, factor, pitch, ended }
     }
 }
 
@@ -217,6 +257,9 @@ pub struct VoiceDecoder {
     right: Option<f32>,
     until_tick: u32,
     applied: i32,
+    /// The bend last taken, and whether the note-off has been.
+    bent: i32,
+    released: bool,
     stopping: bool,
     factor: f32,
     pitch: f32,
@@ -235,6 +278,20 @@ impl VoiceDecoder {
     /// stepped; false once the library has stopped it.
     fn tick(&mut self) -> bool {
         let Some(v) = self.snd.as_mut() else { return false };
+        if self.ctrl.kill.load(Ordering::Relaxed) {
+            return false;
+        }
+        if !self.released && self.ctrl.release.load(Ordering::Relaxed) {
+            self.released = true;
+            if !v.release() {
+                return false;
+            }
+        }
+        let bend = self.ctrl.bend.load(Ordering::Relaxed);
+        if bend != self.bent {
+            self.bent = bend;
+            v.set_bend(bend);
+        }
         if !self.stopping && self.ctrl.stop.load(Ordering::Relaxed) {
             self.stopping = true;
             v.fade(self.ctrl.stop_ticks.load(Ordering::Relaxed), -1);
@@ -314,22 +371,47 @@ impl Source for VoiceDecoder {
     }
 }
 
-/// A slot's sound: the regions a request plays, each with its samples.
+/// A slot's sound: its regions, each with its samples; a request plays
+/// those whose ranges take its velocity and key.
 pub struct Slot {
     regions: Vec<(Region, Arc<Pcm>)>,
 }
 
 impl Slot {
+    /// A play request on it (`0x3BB0D8`): a voice for each region whose
+    /// ranges take the velocity and key, sharing one control.
+    #[allow(clippy::too_many_arguments)]
+    fn start(&self, rand: &mut snd::Rand, master: u8, level: i32, velocity: i8, key: i8, bend: i32, azimuth: f32, pitch: f32) -> (Voice, Vec<VoiceSource>) {
+        let voice = Voice(Arc::new(VoiceCtrl::default()));
+        voice.0.master.store(i32::from(master), Ordering::Relaxed);
+        voice.0.level.store(level, Ordering::Relaxed);
+        voice.0.azimuth.store(azimuth.to_bits(), Ordering::Relaxed);
+        voice.0.bend.store(bend, Ordering::Relaxed);
+        voice.set_pitch(pitch);
+        let sources = self
+            .regions
+            .iter()
+            .filter(|(r, _)| r.plays(velocity, key))
+            .map(|(r, pcm)| {
+                let v = snd::Voice::start_bent(r, rand, velocity, key, level, bend);
+                voice.0.alive.fetch_add(1, Ordering::Relaxed);
+                VoiceSource { pcm: pcm.clone(), ctrl: voice.0.clone(), snd: Mutex::new(Some(v)) }
+            })
+            .collect();
+        (voice, sources)
+    }
+
     /// Slot `slot` of `bank` from its WAVs, by their names after the bank's
     /// (`<n>.wav` the first region's samples, `<n>.r<k>.wav` region `k`'s
     /// own: `ssx3-extract audio`), each looped as its region's stream says.
-    /// A region whose WAV is missing stays silent.
+    /// A region whose WAV is missing stays silent. (Only those the game's
+    /// template, key 60 at velocity 127, plays need the first region's.)
     fn load(bank: &Bank, slot: usize, wav: impl Fn(&str) -> Option<PathBuf>) -> Option<Arc<Slot>> {
         let n = bank.subsong(slot)?;
         let patch = bank.slots[slot].as_ref()?;
         let mut first: Option<Arc<Pcm>> = None;
         let mut regions = Vec::new();
-        for (k, r) in patch.regions.iter().enumerate().filter(|(_, r)| r.plays(snd::VELOCITY, snd::KEY)) {
+        for (k, r) in patch.regions.iter().enumerate() {
             let read = |name: &str| Some(Arc::new(Pcm::from_wav(&std::fs::read(wav(name)?).ok()?, r.stream.looping())?));
             let pcm = if patch.own_samples(k) {
                 read(&format!("{n}.r{k}.wav"))
@@ -387,6 +469,11 @@ impl Sounds {
 
     pub fn is_empty(&self) -> bool {
         self.banks.is_empty()
+    }
+
+    /// Whether a bank is loaded (the bank manager's record in state 1).
+    pub fn has_bank(&self, bank: u8) -> bool {
+        self.banks.contains_key(&bank)
     }
 }
 
@@ -600,23 +687,50 @@ impl Audio<'_, '_> {
         if log_on() {
             info!("sound: bank {bank} slot {slot} at {volume}");
         }
-        let sound = self.sounds.get(bank, slot)?;
-        let voice = Voice(Arc::new(VoiceCtrl::default()));
         // The start's level, nothing sent yet: the first 3D update's goes
         // through whatever it is.
-        let level = gain.level(volume);
-        voice.0.master.store(i32::from(gain.master), Ordering::Relaxed);
-        voice.0.level.store(level, Ordering::Relaxed);
-        voice.0.azimuth.store(azimuth.to_bits(), Ordering::Relaxed);
-        voice.set_pitch(pitch);
-        for (r, pcm) in &sound.regions {
-            let v = snd::Voice::start(r, &mut self.rand.0, snd::VELOCITY, snd::KEY, level);
-            voice.0.alive.fetch_add(1, Ordering::Relaxed);
-            let handle = self.sources.add(VoiceSource { pcm: pcm.clone(), ctrl: voice.0.clone(), snd: Mutex::new(Some(v)) });
+        self.start(bank, slot, gain.master, gain.level(volume), snd::VELOCITY, snd::KEY, snd::BEND, azimuth, pitch)
+    }
+
+    /// A sequencer's note (`0x3B8AC8` → `0x3B6370`): the slot played at the
+    /// request's level (the library's, 0–127), key, velocity, bend,
+    /// azimuth (0x10000 a turn) and pitch (4.12), at the driver's master.
+    pub fn play_note(&mut self, bank: u8, slot: usize, master: u8, r: &ssx3_audio::seq::Request) -> Option<Voice> {
+        if log_on() {
+            info!("note: bank {bank} slot {slot} key {} velocity {} at {}", r.key, r.velocity, r.level);
+        }
+        let voice = self.start(bank, slot, master, r.level, r.velocity, r.key, r.bend, azimuth_radians(r.azimuth), f32::from(r.pitch) / 4096.0)?;
+        voice.set_level(r.level);
+        Some(voice)
+    }
+
+    /// A play request (`0x3BB0D8`): a voice for each of the slot's regions
+    /// whose ranges take the velocity and key.
+    #[allow(clippy::too_many_arguments)]
+    fn start(&mut self, bank: u8, slot: usize, master: u8, level: i32, velocity: i8, key: i8, bend: i32, azimuth: f32, pitch: f32) -> Option<Voice> {
+        let sound = self.sounds.get(bank, slot)?;
+        let (voice, sources) = sound.start(&mut self.rand.0, master, level, velocity, key, bend, azimuth, pitch);
+        for source in sources {
+            let handle = self.sources.add(source);
             self.commands.spawn((AudioPlayer(handle), PlaybackSettings::DESPAWN));
         }
         voice.playing().then_some(voice)
     }
+
+    /// Whether a bank is loaded.
+    pub fn has_bank(&self, bank: u8) -> bool {
+        self.sounds.has_bank(bank)
+    }
+}
+
+/// The library's azimuth (0x10000 a turn, 0x4000 right) in radians.
+pub fn azimuth_radians(azimuth: u16) -> f32 {
+    f32::from(azimuth as i16) * std::f32::consts::FRAC_PI_2 / 16384.0
+}
+
+/// Radians as the library's azimuth (`0x285658`: × 65536 / 2π, truncated).
+pub fn azimuth_units(radians: f32) -> u16 {
+    (radians * 65536.0 / std::f32::consts::TAU) as i32 as u16
 }
 
 pub struct SoundPlugin;
@@ -738,7 +852,7 @@ mod tests {
                 let slot = sounds.get(index, k).unwrap_or_else(|| panic!("{name} slot {k}"));
                 played += 1;
                 let plays: Vec<_> = (0..patch.regions.len()).filter(|&r| patch.regions[r].plays(snd::VELOCITY, snd::KEY)).collect();
-                assert_eq!(slot.regions.len(), plays.len(), "{name} slot {k}");
+                assert_eq!(slot.regions.iter().filter(|(r, _)| r.plays(snd::VELOCITY, snd::KEY)).count(), plays.len(), "{name} slot {k}");
                 own += plays.iter().filter(|&&r| patch.own_samples(r)).count();
                 for (r, pcm) in &slot.regions {
                     regions += 1;
@@ -755,6 +869,123 @@ mod tests {
             }
         }
         assert!(played > 100 && regions >= played && own == 49, "{played} sounds, {regions} regions, {own} on samples of their own");
+    }
+
+    /// The crowd's sequences (`AUDIO.BIG`'s `.eam`) through the library's
+    /// sequencer on the CROWD bank's voices, mixed offline at the level a
+    /// CROWD volume's full weight takes in a race (127 × category 5's
+    /// scalar, the master at 127), when the
+    /// dump has them: each sounds for as long as its notes' samples at their
+    /// keys (the cheers' patch 9.4 s at its root, the falls' 3.1 s, the
+    /// anticipation's 3.9 s; ±2 semitones of spread on the cheers and falls),
+    /// its notes released at 20 s, past their end; nothing clips. With
+    /// `SSX3_RENDER` set to a folder, each is written there as a WAV.
+    #[test]
+    fn the_crowd_sequences_render() {
+        use ssx3_audio::seq::{self, Request, Sequencer};
+        let root = std::env::var_os("SSX3_EXTRACTED").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted"));
+        let dir = root.join("DATA/AUDIO/AUDIO.BIG/data/audio");
+        let sounds = Sounds::load(&dir);
+        if !sounds.has_bank(bank::CROWD) {
+            return;
+        }
+        struct Offline<'a> {
+            sounds: &'a Sounds,
+            rand: snd::Rand,
+            voices: Vec<(Voice, Vec<VoiceDecoder>)>,
+        }
+        impl seq::Notes for Offline<'_> {
+            fn play(&mut self, bank: u16, patch: i32, r: &Request) -> Option<u32> {
+                let slot = self.sounds.get(bank as u8, usize::try_from(patch).ok()?)?;
+                let (voice, sources) = slot.start(&mut self.rand, 127, r.level, r.velocity, r.key, r.bend, azimuth_radians(r.azimuth), f32::from(r.pitch) / 4096.0);
+                voice.set_level(r.level);
+                self.voices.push((voice, sources.iter().map(Decodable::decoder).collect()));
+                Some(self.voices.len() as u32 - 1)
+            }
+            fn playing(&self, v: u32) -> bool {
+                self.voices[v as usize].0.playing()
+            }
+            fn release(&mut self, v: u32) {
+                self.voices[v as usize].0.release();
+            }
+            fn kill(&mut self, v: u32) {
+                self.voices[v as usize].0.kill();
+            }
+            fn set_level(&mut self, v: u32, level: i32) {
+                self.voices[v as usize].0.set_level(level);
+            }
+            fn set_bend(&mut self, v: u32, bend: i32) {
+                self.voices[v as usize].0.set_bend(bend);
+            }
+            fn set_azimuth(&mut self, v: u32, azimuth: u16) {
+                self.voices[v as usize].0.set_azimuth(azimuth_radians(azimuth));
+            }
+            fn set_pitch(&mut self, v: u32, pitch: u16) {
+                self.voices[v as usize].0.set_pitch(f32::from(pitch) / 4096.0);
+            }
+        }
+        // A CROWD volume's full weight (127) at the race's mix of its
+        // category (5), as the 3D update sends it.
+        let mix = std::fs::read(root.join("DATA/CONFIG/MIX.INF")).map(|b| Mix::race(&ssx3_formats::inf::parse(&String::from_utf8_lossy(&b)))).unwrap_or_default();
+        let level = Gain { scalar: mix.scalar(ssx3_audio::mix::cat::EFFECTS), master: 127 }.level(127);
+        let out = std::env::var_os("SSX3_RENDER").map(PathBuf::from);
+        let mut rendered = 0;
+        for name in ["Cheer10", "Cheer20", "Cheer30", "Ahh10", "Ahh20", "Ahh30", "Anticipation10", "Anticipation20", "Anticipation30"] {
+            let Ok(data) = std::fs::read(dir.join(format!("{name}.eam"))) else { continue };
+            let eam = Arc::new(ssx3_formats::eam::parse(&data).unwrap());
+            let (mut s, mut notes) = (Sequencer::default(), Offline { sounds: &sounds, rand: snd::Rand::default(), voices: Vec::new() });
+            let h = s.play(eam, u16::from(bank::CROWD), -1, 0, 0, 0x1000, 0x1000).unwrap();
+            s.set_level(h, level, &mut notes);
+            // 10 ms blocks: the sequencer's tick, then the voices' samples.
+            let block = (OUT_RATE / snd::TICK_HZ) as usize;
+            let mut mix: Vec<f32> = Vec::new();
+            let mut ticks = 0;
+            while s.playing(h) && ticks < 3000 {
+                s.tick(&mut notes);
+                ticks += 1;
+                let at = mix.len();
+                mix.resize(at + 2 * block, 0.0);
+                for (_, decoders) in &mut notes.voices {
+                    for d in decoders.iter_mut() {
+                        for (k, x) in d.by_ref().take(2 * block).enumerate() {
+                            mix[at + k] += x;
+                        }
+                    }
+                }
+            }
+            let peak = mix.iter().fold(0f32, |m, x| m.max(x.abs()));
+            let last = mix.iter().rposition(|x| x.abs() > 1e-4).unwrap_or(0) / 2;
+            let heard = last as f32 / OUT_RATE as f32;
+            // The sequence holds its notes 20 s, then waits for them.
+            assert!((2000..2100).contains(&ticks), "{name}: {ticks} ticks");
+            let (lo, hi) = if name.starts_with("Cheer") { (6.5, 11.0) } else if name.starts_with("Ahh") { (2.2, 4.0) } else { (3.0, 4.6) };
+            assert!(heard > lo && heard < hi, "{name}: heard for {heard:.2} s");
+            assert!(peak > 0.05 && peak <= 1.0, "{name}: peak {peak}");
+            if let Some(out) = &out {
+                std::fs::create_dir_all(out).unwrap();
+                std::fs::write(out.join(format!("{name}.wav")), wav_stereo(&mix)).unwrap();
+                eprintln!("{name}: level {level}, {ticks} ticks, heard {heard:.2} s, peak {peak:.3}");
+            }
+            rendered += 1;
+        }
+        assert_eq!(rendered, 9);
+    }
+
+    /// 16-bit stereo at the output's rate.
+    fn wav_stereo(samples: &[f32]) -> Vec<u8> {
+        let data: Vec<u8> = samples.iter().flat_map(|s| ((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes()).collect();
+        let mut b = b"RIFF".to_vec();
+        b.extend(((36 + data.len()) as u32).to_le_bytes());
+        b.extend(b"WAVEfmt ");
+        b.extend(16u32.to_le_bytes());
+        b.extend([1, 0, 2, 0]);
+        b.extend(OUT_RATE.to_le_bytes());
+        b.extend((OUT_RATE * 4).to_le_bytes());
+        b.extend([4, 0, 16, 0]);
+        b.extend(b"data");
+        b.extend((data.len() as u32).to_le_bytes());
+        b.extend(data);
+        b
     }
 
     /// The listener sits 1 m ahead of the eye and 25 cm up; the falloff is quadratic,

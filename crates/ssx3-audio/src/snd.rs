@@ -5,7 +5,9 @@
 //! (`0x3B5140`): the level the game sets and its fades, the patch's
 //! envelope, its tremolo and vibrato tables. A voice's output level is its
 //! patch volume × the level × the envelope × the master (`0x3BA300`), its
-//! pitch the patch's offset in cents as a ratio (`0x3BA488`).
+//! pitch the patch's offset in cents, with the bend, as a ratio
+//! (`0x3BA488`). The sequencer's notes (`crate::seq`) also bend (`0x3BC208`)
+//! and release (`0x3C6C88`).
 
 use ssx3_formats::ea_audio::Region;
 
@@ -18,6 +20,9 @@ pub const TICK_HZ: u32 = 100;
 /// key 60.
 pub const VELOCITY: i8 = 127;
 pub const KEY: i8 = 60;
+
+/// The template's bend (byte 1): 64, none.
+pub const BEND: i32 = 64;
 
 /// How long `voice_pause` (`0x2ABEA8`, the stop the sound object gives a
 /// voice it ends or puts out of reach) takes the level to −1 (`0x3B8080`
@@ -132,6 +137,11 @@ pub struct Voice {
     vibrato: Vec<i8>,
     vib_at: u8,
     vib_depth: i32,
+    /// The bend (`+0x64`, 64 none) and its range (`+0x82`: tag 0x0A × 100
+    /// cents); the envelope's release segment (`+0x5E`, tag 8; −1 none).
+    bend: i32,
+    bend_range: i32,
+    release: i8,
     /// The region's pan (0–127, 64 the middle; spread).
     pub pan: i32,
 }
@@ -173,6 +183,9 @@ impl Voice {
             vibrato: r.vibrato.clone(),
             vib_at,
             vib_depth: i32::from(r.vibrato_depth),
+            bend: BEND,
+            bend_range: i32::from(r.bend_range) * 100,
+            release: r.release,
             pan,
         };
         v.segment(0);
@@ -186,6 +199,45 @@ impl Voice {
         self.env_seg = k;
         self.env_left = if time < 0 { i32::MAX } else { time.max(1) };
         self.env_rate = ((level << 16) - self.env_level) / self.env_left;
+    }
+
+    /// The voice start with a request's bend (byte 1, which the
+    /// sequencer's notes take from their channel; `0x3BAC90` keeps it at
+    /// `+0x64`).
+    pub fn start_bent(r: &Region, rand: &mut Rand, velocity: i8, key: i8, level: i32, bend: i32) -> Voice {
+        let mut v = Voice::start(r, rand, velocity, key, level);
+        v.bend = bend;
+        v
+    }
+
+    /// A new bend (`0x3BC208`): nothing when it's the voice's already or the
+    /// region has no range; true when the pitch changes.
+    pub fn set_bend(&mut self, bend: i32) -> bool {
+        if bend == self.bend || self.bend_range == 0 {
+            return false;
+        }
+        self.bend = bend;
+        true
+    }
+
+    /// A MIDI note-off (`0x3C6C88`): the envelope jumps to its release
+    /// segment (its time and the step to its level taken as they are),
+    /// unless it is there or past it already. A region without one is keyed
+    /// off (`0x3C1F90`, the SPU's own release, which isn't modelled): false,
+    /// the voice ends.
+    pub fn release(&mut self) -> bool {
+        if self.release < 0 {
+            return false;
+        }
+        let k = self.release as usize;
+        if self.env_seg < k
+            && let Some(&(time, level)) = self.envelope.get(k)
+        {
+            self.env_seg = k;
+            self.env_left = time;
+            self.env_rate = ((level << 16) - self.env_level).checked_div(time).unwrap_or(0);
+        }
+        true
     }
 
     /// The level the game sets (`0x3B8140`), its fade dropped.
@@ -264,9 +316,14 @@ impl Voice {
     }
 
     /// The pitch ratio (4.12, `0x3BA488`): the offset in cents, plus the
+    /// bend less 64 × its range >> 6 (when it has one; the bend's curve
+    /// table, the region's `+0x24`, is on no sound of the disc's), plus the
     /// vibrato's entry less 64 × its depth >> 6.
     pub fn pitch(&self) -> i32 {
         let mut cents = self.cents;
+        if self.bend_range != 0 {
+            cents += ((self.bend - 0x40) * self.bend_range) >> 6;
+        }
         if let Some(&t) = self.vibrato.get(usize::from(self.vib_at)) {
             cents += ((i32::from(t) - 0x40) * self.vib_depth) >> 6;
         }
@@ -351,6 +408,36 @@ mod tests {
         let v = Voice::start(&r, &mut Rand::default(), VELOCITY, KEY, 127);
         assert_eq!(v.pitch(), 0x800);
         assert!((v.factor(127) - 64.0 / 127.0).abs() < 1e-6);
+    }
+
+    /// A bend of 96 with a 7-semitone range: 32 × 700 / 64 = 350 cents up;
+    /// none without a range.
+    #[test]
+    fn a_bend_within_its_range() {
+        let r = Region { bend_range: 7, ..Region::default() };
+        let mut v = Voice::start(&r, &mut Rand::default(), VELOCITY, KEY, 127);
+        assert!(!v.set_bend(64) && v.set_bend(96));
+        assert_eq!(v.pitch(), cents_ratio(350));
+        let mut flat = Voice::start(&Region::default(), &mut Rand::default(), VELOCITY, KEY, 127);
+        assert!(!flat.set_bend(96));
+        assert_eq!(flat.pitch(), 0x1000);
+        assert_eq!(Voice::start_bent(&r, &mut Rand::default(), VELOCITY, KEY, 127, 0).pitch(), cents_ratio(-700));
+    }
+
+    /// A note-off takes the envelope to its release, then the voice ends;
+    /// without a release it's keyed off at once.
+    #[test]
+    fn a_note_off_releases() {
+        let r = Region { env_count: 4, envelope: vec![(2, 127), (2, 96), (-1, 96), (4, 0)], release: 3, ..Region::default() };
+        let mut v = Voice::start(&r, &mut Rand::default(), VELOCITY, KEY, 127);
+        for _ in 0..10 {
+            assert!(v.tick());
+        }
+        assert_eq!((v.env_seg, v.env_level >> 16), (2, 96));
+        assert!(v.release());
+        assert_eq!(v.env_seg, 3);
+        assert_eq!(std::iter::from_fn(|| v.tick().then_some(())).take(10).count(), 3);
+        assert!(!Voice::start(&Region::default(), &mut Rand::default(), VELOCITY, KEY, 127).release());
     }
 
     #[test]

@@ -2,7 +2,8 @@
 //! `docs/code/worldpainter.md`): volumes about world instances whose weight
 //! at a view sets a sound's volume, the sound a rider's touch makes on an
 //! instance's part, and the crowd's instances the CROWD volumes play
-//! through (`sound_emitter_update`, `docs/code/sound.md`, *The crowd*).
+//! through (`sound_emitter_update`, `docs/code/sound.md`, *The crowd*; their
+//! cheers, falls and anticipation in `crate::crowd`).
 //! Plain Rust: what plays goes through a [`Player`], which `ssx3-game`'s
 //! `world_sound` is.
 //!
@@ -18,6 +19,8 @@ use std::collections::HashMap;
 use ssx3_formats::watrig::{Infos, Kind};
 use ssx3_formats::world::model::ObjectId;
 use ssx3_formats::world::sndtrig::{Shape, Volume};
+
+use crate::crowd::{Levels, SequenceStart};
 
 /// A point or vector in game space (cm).
 pub type V3 = [f32; 3];
@@ -365,6 +368,16 @@ pub trait Player {
     fn focus_view(&self) -> usize;
     /// The sound object's generator (`0x2ADC88`), for a random info.
     fn rand(&mut self) -> u32;
+    /// Starts a MIDI sequence (`0x2A8178` → `0x2A83E0`: a voice of kind 2
+    /// on the library's sequencer); its voice, none if it couldn't.
+    fn start_sequence(&mut self, s: SequenceStart) -> Option<u32>;
+    /// `voice_set_pitch` (`0x2ABBA0`): a voice's pitch (4.12).
+    fn set_pitch(&mut self, voice: u32, pitch: i32);
+    /// `0x3BC208` on a voice: its bend (64 none).
+    fn bend(&mut self, voice: u32, bend: i32);
+    /// The sound object's `+0x0C` vtable `+0x14` (`0x290CF8`) for a view:
+    /// the anticipation's level (0–2), 3 for none yet.
+    fn anticipation(&self, view: usize) -> usize;
 }
 
 /// A record's sound (`+0x30`).
@@ -518,7 +531,7 @@ impl Manager {
             Handle::Voice(Some(v)) => p.stop(v),
             Handle::Crowd(view, s) => {
                 if let Some(c) = crowds.get_mut(view) {
-                    c.remove(s, p);
+                    c.remove(s, 0.25, p);
                 }
             }
             _ => {}
@@ -658,34 +671,45 @@ struct Source {
 /// One of an instance's three voices: its slot (−1 free), its voice, the
 /// sources using it and its place.
 #[derive(Debug, Clone, Copy)]
-struct CrowdVoice {
+pub(crate) struct CrowdVoice {
     slot: i64,
-    voice: Option<u32>,
+    pub(crate) voice: Option<u32>,
     users: u32,
     at: V3,
 }
 
 /// A view's crowd instance (400 bytes, `crowd_create`): up to 15 sources
 /// (`+0x20`) blended into up to three voices (`+0xE0`), one per slot of
-/// the CROWD bank. The cheers, falls and anticipation (MIDI sequences on
-/// the same instance) aren't here.
+/// the CROWD bank, and its cheers, falls and anticipation: MIDI sequences
+/// at the voices' blend (`crate::crowd`).
 #[derive(Debug, Clone)]
 pub struct Crowd {
     sources: [Option<Source>; 15],
-    voices: [CrowdVoice; 3],
+    pub(crate) voices: [CrowdVoice; 3],
     /// `+0x170`: the voices in use.
     voice_count: usize,
     /// `+0x00`: the view, from the first source.
-    view: usize,
+    pub(crate) view: usize,
     /// `+0x10`, `+0x178`: the blended place and volume last update.
     pub at: V3,
     pub volume: i32,
+    /// `+0x174`: the sequence's voice.
+    pub(crate) sequence: Option<u32>,
+    /// `+0x180`: the anticipation: 0 none, 1 asked for, 2 playing.
+    pub(crate) anticipation: u8,
+    /// `+0x184`: the cheer's or fall's level (3 none yet), `+0x188` the time
+    /// left of its ATTACK + DECAY (s), which bends the voices.
+    pub(crate) level: usize,
+    pub(crate) bend_left: f32,
+    /// `+0x18C`: the last cue while its sequence plays: a cheer's level + 1,
+    /// a fall's !level, the anticipation's level (1 or 2); 0 when it ends.
+    pub(crate) cue: i32,
 }
 
 impl Default for Crowd {
     fn default() -> Self {
         let free = CrowdVoice { slot: -1, voice: None, users: 0, at: [0.0; 3] };
-        Crowd { sources: [None; 15], voices: [free; 3], voice_count: 0, view: 0, at: [0.0; 3], volume: 0 }
+        Crowd { sources: [None; 15], voices: [free; 3], voice_count: 0, view: 0, at: [0.0; 3], volume: 0, sequence: None, anticipation: 0, level: 3, bend_left: 0.0, cue: 0 }
     }
 }
 
@@ -700,14 +724,14 @@ fn lerp(a: V3, b: V3, f: f32) -> V3 {
 }
 
 impl Crowd {
-    fn count(&self) -> usize {
+    pub(crate) fn count(&self) -> usize {
         self.sources.iter().flatten().count()
     }
 
     /// `0x2A5A30` (from `0x2A73A0`): a source in the first free place; a
     /// slot already playing takes it as another user, a new one starts a
     /// voice (bank 5, the source's place and volume, unattenuated, mix 5).
-    fn add(&mut self, slot: u32, volume: i32, at: V3, view: usize, p: &mut impl Player) -> Option<usize> {
+    pub(crate) fn add(&mut self, slot: u32, volume: i32, at: V3, view: usize, p: &mut impl Player) -> Option<usize> {
         if self.count() >= 15 {
             return None;
         }
@@ -740,9 +764,12 @@ impl Crowd {
         }
     }
 
-    /// `0x2A6018` (from `0x2A7000`): a source gone; its voice's last user
-    /// stops it (the 0.25 s fade).
-    fn remove(&mut self, k: usize, p: &mut impl Player) {
+    /// `0x2A6018` (from `0x2A7000`, with 0.25 s): a source gone; its
+    /// voice's last user stops it (the fade) and clears the cue. The last
+    /// source gone, the cheer's bend is cut to 0.25 s and the sequence let
+    /// go: stopped only for a fade of 0, else left to play on where it is
+    /// (an anticipation playing asked for again).
+    pub(crate) fn remove(&mut self, k: usize, fade: f32, p: &mut impl Player) {
         let Some(s) = self.sources.get_mut(k).and_then(Option::take) else { return };
         let v = &mut self.voices[s.voice];
         v.users -= 1;
@@ -751,9 +778,21 @@ impl Crowd {
                 p.stop(id);
             }
             v.slot = -1;
+            self.cue = 0;
             self.voice_count -= 1;
         }
         if self.count() == 0 {
+            if self.bend_left > 0.25 {
+                self.bend_left = 0.25;
+            }
+            if let Some(seq) = self.sequence.take() {
+                if fade == 0.0 {
+                    p.stop(seq);
+                }
+                if self.anticipation == 2 {
+                    self.anticipation = 1;
+                }
+            }
             self.volume = 0;
         }
     }
@@ -763,8 +802,8 @@ impl Crowd {
     /// volume over the loudest so far plus its own, the quieter of the two
     /// adding a quarter to the volume; with one voice it takes the whole
     /// blend, with more each its own sources'. A voice that has ended is
-    /// started again.
-    pub fn update(&mut self, p: &mut impl Player) {
+    /// started again. Then the sequences ([`Crowd::sequences`]).
+    pub fn update(&mut self, levels: &Levels, p: &mut impl Player) {
         let sources: Vec<Source> = self.sources.iter().flatten().copied().collect();
         let Some(first) = sources.first() else { return };
         let (mut pos, mut most, mut more) = ([[0.0; 3]; 3], [0i32; 3], [0i32; 3]);
@@ -809,6 +848,7 @@ impl Crowd {
                 }
             }
         }
+        self.sequences(levels, at, volume, p);
         (self.at, self.volume) = (at, volume);
     }
 }
@@ -922,6 +962,14 @@ mod tests {
         fn rand(&mut self) -> u32 {
             0
         }
+        fn start_sequence(&mut self, _: SequenceStart) -> Option<u32> {
+            None
+        }
+        fn set_pitch(&mut self, _: u32, _: i32) {}
+        fn bend(&mut self, _: u32, _: i32) {}
+        fn anticipation(&self, _: usize) -> usize {
+            3
+        }
     }
 
     fn infos() -> Infos {
@@ -1008,16 +1056,16 @@ mod tests {
         let a = c.add(0, 100, [0.0; 3], 0, &mut p).unwrap();
         let b = c.add(0, 50, [300.0, 0.0, 0.0], 0, &mut p).unwrap();
         assert_eq!((a, b, p.started.len()), (0, 1, 1));
-        c.update(&mut p);
+        c.update(&Levels::default(), &mut p);
         // 0 + (300 − 0) × 50 / 150; 100 + 50 / 4.
         assert_eq!((c.at, c.volume), ([100.0, 0.0, 0.0], 112));
         assert_eq!(p.volumes, [(1, 112)]);
         c.add(1, 40, [0.0, 400.0, 0.0], 0, &mut p).unwrap();
         p.volumes.clear();
-        c.update(&mut p);
+        c.update(&Levels::default(), &mut p);
         assert_eq!(p.volumes, [(1, 112), (2, 40)]);
-        c.remove(a, &mut p);
-        c.remove(b, &mut p);
+        c.remove(a, 0.25, &mut p);
+        c.remove(b, 0.25, &mut p);
         assert_eq!(p.stopped, [1]);
     }
 }

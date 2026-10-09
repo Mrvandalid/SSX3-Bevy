@@ -671,6 +671,13 @@ impl Race {
                     if kn.punch && kn.crashed {
                         self.racers[kn.by].tricks.knockdown();
                     }
+                    // A knock's crash is `rider_crash`'s too: the crowd's
+                    // reaction by its severity (its trick side isn't here).
+                    if kn.crashed {
+                        let t = &mut self.racers[kn.rider].tricks;
+                        let severity = t.crash_severity();
+                        t.posts.push(crate::trick::Post::Sound(crate::trick::TrickSound::Crashed(severity)));
+                    }
                 }
             }
             self.racers[k].board.post_step();

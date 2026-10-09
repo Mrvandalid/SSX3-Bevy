@@ -3,31 +3,40 @@
 //! after the race's step and its sounds, the impacts the contacts asked for,
 //! the volumes holding your view (the camera's eye, the game's one view in
 //! a race), the records' sounds started, followed or let go, the crowd's
-//! voices blended, then every voice's 3D update against the chase camera
-//! (`audio::Spatial`: the volumes' and the crowd's unattenuated, the
-//! impacts' with the default 30 m falloff). The game runs the gather each
-//! tick and the rest once a drawn frame; here all run with the race.
+//! cues (your landings, crashes and takeoffs: `ssx3_audio::crowd`) and
+//! voices blended with its sequences, the voices' bend, then every voice's
+//! 3D update against the chase camera (`audio::Spatial`: the volumes' and
+//! the crowd's unattenuated, the impacts' with the default 30 m falloff),
+//! and the library's sequencer (`ssx3_audio::seq`) at 100 ticks a second
+//! counted off the race's. The game runs the gather each tick and the rest
+//! once a drawn frame; here all run with the race.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 
 use bevy::prelude::*;
+use ssx3_audio::crowd::{self, Levels, SequenceStart};
+use ssx3_audio::seq::{self, Sequencer};
 use ssx3_audio::wtrig::{Crowd, Entry, Manager, Player, Start, Triggers, V3};
 use ssx3_formats::watrig::Infos;
 use ssx3_formats::world::World;
 use ssx3_formats::world::model::ObjectId;
+use ssx3_ride::camera::Mode;
 use ssx3_ride::sim;
+use ssx3_ride::trick::{Post, TrickSound};
 
 use crate::Args;
 use crate::audio::{Audio, Gain, Listener, Mixer, Sounds, Spatial, Voice};
 use crate::ride::Ride;
 
 /// The world's sound-trigger entries and the infos (`watrig.adl`), from
-/// the world's load.
+/// the world's load, and the crowd's levels (`CROWD.INF` and its `.eam`
+/// sequences, `crowd_create`).
 #[derive(Resource)]
 pub struct WorldTriggers {
     triggers: Triggers,
     infos: Option<Infos>,
+    levels: Levels,
 }
 
 impl WorldTriggers {
@@ -50,7 +59,15 @@ impl WorldTriggers {
         if infos.is_none() {
             info!("world sounds: no {} (silent)", path.display());
         }
-        WorldTriggers { triggers: Triggers::new(entries), infos }
+        // The sequences by their paths (`|data\audio\Cheer10.eam`), from
+        // `AUDIO.BIG`'s dump. The track's section isn't looked up (all are
+        // empty on the disc).
+        let audio = crate::audio::extracted(args).join("DATA/AUDIO/AUDIO.BIG");
+        let levels = Levels::load(&crate::audio::config(args, "CROWD.INF"), None, |path| {
+            let file = audio.join(path.rsplit('|').next()?.replace('\\', "/"));
+            std::fs::read(&file).ok().and_then(|d| ssx3_formats::eam::parse(&d).ok())
+        });
+        WorldTriggers { triggers: Triggers::new(entries), infos, levels }
     }
 }
 
@@ -75,6 +92,71 @@ struct Playing {
     at: Option<Vec3>,
     cat: usize,
     stopped: bool,
+}
+
+/// A sequence playing (the voice manager's kind 2): its handle on the
+/// sequencer, its 3D state, volume, place and category, the level last
+/// sent (`+0xB4`, −1 none: the hysteresis of `0x2ABC88`), and whether it's
+/// been stopped (its fade runs; nothing more is sent).
+struct SeqPlaying {
+    handle: i32,
+    spatial: Spatial,
+    volume: i32,
+    at: Vec3,
+    cat: usize,
+    sent: i32,
+    stopped: bool,
+}
+
+/// The library's voices as the sequencer plays its notes on them.
+struct NoteVoices<'a, 'w, 's> {
+    audio: &'a mut Audio<'w, 's>,
+    notes: &'a mut HashMap<u32, Voice>,
+    next: &'a mut u32,
+    master: u8,
+}
+
+impl seq::Notes for NoteVoices<'_, '_, '_> {
+    fn play(&mut self, bank: u16, patch: i32, request: &seq::Request) -> Option<u32> {
+        let slot = usize::try_from(patch).ok()?;
+        let voice = self.audio.play_note(u8::try_from(bank).ok()?, slot, self.master, request)?;
+        *self.next += 1;
+        self.notes.insert(*self.next, voice);
+        Some(*self.next)
+    }
+    fn playing(&self, voice: u32) -> bool {
+        self.notes.get(&voice).is_some_and(Voice::playing)
+    }
+    fn release(&mut self, voice: u32) {
+        if let Some(v) = self.notes.get(&voice) {
+            v.release();
+        }
+    }
+    fn kill(&mut self, voice: u32) {
+        if let Some(v) = self.notes.get(&voice) {
+            v.kill();
+        }
+    }
+    fn set_level(&mut self, voice: u32, level: i32) {
+        if let Some(v) = self.notes.get(&voice) {
+            v.set_level(level);
+        }
+    }
+    fn set_bend(&mut self, voice: u32, bend: i32) {
+        if let Some(v) = self.notes.get(&voice) {
+            v.set_bend(bend);
+        }
+    }
+    fn set_azimuth(&mut self, voice: u32, azimuth: u16) {
+        if let Some(v) = self.notes.get(&voice) {
+            v.set_azimuth(crate::audio::azimuth_radians(azimuth));
+        }
+    }
+    fn set_pitch(&mut self, voice: u32, pitch: u16) {
+        if let Some(v) = self.notes.get(&voice) {
+            v.set_pitch(f32::from(pitch) / 4096.0);
+        }
+    }
 }
 
 /// The game's queue entries for impacts (`sound_queue` with the instance
@@ -106,6 +188,16 @@ pub struct WorldSounds {
     zone_location: Option<u8>,
     zone_on: bool,
     zone_voice: Option<Voice>,
+    /// The library's sequencer, its notes' voices and the sequences the
+    /// voice manager plays (kind 2), and its ticks run (100 a second of
+    /// the race's ticks).
+    seq: Sequencer,
+    notes: HashMap<u32, Voice>,
+    sequences: HashMap<u32, SeqPlaying>,
+    seq_ticks: u64,
+    /// `takeoff_cue`'s retry for your takeoff while the landing predictor
+    /// searches (`0x2945A8`, retried each audio frame while racing).
+    takeoff_retry: bool,
 }
 
 /// `zone_sound_tick`'s fades (`gp−0x459C`…`gp−0x4594`): the loop's stop and
@@ -148,6 +240,19 @@ struct Out<'a, 'w, 's> {
     voices: &'a mut HashMap<u32, Playing>,
     next: &'a mut u32,
     zone: &'a mut Zone,
+    seq: &'a mut Sequencer,
+    notes: &'a mut HashMap<u32, Voice>,
+    sequences: &'a mut HashMap<u32, SeqPlaying>,
+    /// The anticipation's level for your view this frame (`0x290CF8`).
+    anticipation: usize,
+}
+
+impl<'w, 's> Out<'_, 'w, 's> {
+    /// The sequencer and the voices its notes play on.
+    fn notes(&mut self) -> (&mut Sequencer, NoteVoices<'_, 'w, 's>) {
+        let master = self.mixer.voice(0).master;
+        (&mut *self.seq, NoteVoices { audio: &mut *self.audio, notes: &mut *self.notes, next: &mut *self.next, master })
+    }
 }
 
 impl Player for Out<'_, '_, '_> {
@@ -167,12 +272,15 @@ impl Player for Out<'_, '_, '_> {
     }
 
     fn playing(&self, voice: u32) -> bool {
-        self.voices.get(&voice).is_some_and(|p| !p.stopped && p.voice.playing())
+        self.voices.get(&voice).is_some_and(|p| !p.stopped && p.voice.playing()) || self.sequences.get(&voice).is_some_and(|s| self.seq.playing(s.handle))
     }
 
     fn set_volume(&mut self, voice: u32, volume: i32) {
         if let Some(p) = self.voices.get_mut(&voice) {
             p.volume = volume;
+        }
+        if let Some(s) = self.sequences.get_mut(&voice) {
+            s.volume = volume;
         }
     }
 
@@ -180,12 +288,23 @@ impl Player for Out<'_, '_, '_> {
         if let Some(p) = self.voices.get_mut(&voice) {
             p.at = Some(Vec3::from(at));
         }
+        if let Some(s) = self.sequences.get_mut(&voice) {
+            s.at = Vec3::from(at);
+        }
     }
 
     fn stop(&mut self, voice: u32) {
         if let Some(p) = self.voices.get_mut(&voice) {
             p.voice.stop();
             p.stopped = true;
+        }
+        // A sequence's `voice_pause`: its level to −1 over 25 ticks
+        // (`0x3B9A88`), then the sequencer stops it.
+        if let Some(s) = self.sequences.get_mut(&voice)
+            && !s.stopped
+        {
+            s.stopped = true;
+            self.seq.fade(s.handle, ssx3_audio::snd::STOP_TICKS, -1);
         }
     }
 
@@ -212,8 +331,45 @@ impl Player for Out<'_, '_, '_> {
     }
 
     fn rand(&mut self) -> u32 {
-        // No random info on the disc.
+        // No random info on the disc, and one sequence a crowd list: the
+        // draw (`rand_clock`, clock-seeded) picks nothing.
         0
+    }
+
+    fn start_sequence(&mut self, s: SequenceStart) -> Option<u32> {
+        // `0x2A83E0`: on the bank when it's loaded, a placed request at
+        // level 0 (the 3D update sets it), the template's pitch and tempo.
+        let bank = u8::try_from(s.bank).ok()?;
+        if !self.audio.has_bank(bank) {
+            return None;
+        }
+        let handle = self.seq.play(s.seq, u16::from(bank), -1, 0, 0, 0x1000, 0x1000)?;
+        if crate::audio::log_on() {
+            info!("crowd: a sequence at {}, volume {}", Vec3::from(s.at), s.volume);
+        }
+        *self.next += 1;
+        self.sequences.insert(*self.next, SeqPlaying { handle, spatial: Spatial::unattenuated(), volume: s.volume, at: Vec3::from(s.at), cat: s.cat, sent: -1, stopped: false });
+        Some(*self.next)
+    }
+
+    fn set_pitch(&mut self, voice: u32, pitch: i32) {
+        if let Some(p) = self.voices.get(&voice) {
+            p.voice.set_pitch(pitch.clamp(0, 0x3FFF) as f32 / 4096.0);
+        }
+        if let Some(handle) = self.sequences.get(&voice).map(|s| s.handle) {
+            let (seq, mut notes) = self.notes();
+            seq.set_pitch(handle, pitch.clamp(0, 0x3FFF) as u16, &mut notes);
+        }
+    }
+
+    fn bend(&mut self, voice: u32, bend: i32) {
+        if let Some(p) = self.voices.get(&voice) {
+            p.voice.set_bend(bend);
+        }
+    }
+
+    fn anticipation(&self, _view: usize) -> usize {
+        self.anticipation
     }
 }
 
@@ -264,7 +420,7 @@ fn load_location_banks(args: Res<Args>, ride: Option<Res<Ride>>, mut ws: ResMut<
 }
 
 /// Run after the race's sounds (`crate::ride_sound::tick`).
-fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>, mut ws: ResMut<WorldSounds>, mut audio: Audio, mixer: Res<Mixer>, scripts: Option<Res<crate::world::WorldScripts>>) {
+fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>, mut ws: ResMut<WorldSounds>, mut audio: Audio, mixer: Res<Mixer>, mut scripts: Option<ResMut<crate::world::WorldScripts>>) {
     let (Some(ride), Some(triggers)) = (ride, triggers) else { return };
     let Some(infos) = triggers.infos.as_ref() else { return };
     let Some(cam) = ride.camera.as_ref() else { return };
@@ -292,11 +448,38 @@ fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>, mut ws: R
         ws.zone_stop(0.0);
         ws.zone_start(&mut audio, &mixer);
     }
-    let mut out = Out { audio: &mut audio, mixer: &mixer, voices: &mut ws.voices, next: &mut ws.next, zone: &mut ws.zone };
+    // Your rider, the focus of the race's one view: the anticipation's
+    // level (`0x290CF8`) from the trick object's points as `trick_tick`
+    // left them (`0x290C80`).
+    let you = ride.race.racers.first();
+    let anticipation = you.map_or(3, |r| {
+        let p = &r.board.predictor;
+        crowd::anticipation_level(r.board.physics_mode() == Mode::Air, matches!(p.status, 1 | 3), p.time, p.now, r.tricks.acc)
+    });
+    let mut out = Out {
+        audio: &mut audio,
+        mixer: &mixer,
+        voices: &mut ws.voices,
+        next: &mut ws.next,
+        zone: &mut ws.zone,
+        seq: &mut ws.seq,
+        notes: &mut ws.notes,
+        sequences: &mut ws.sequences,
+        anticipation,
+    };
     // A race begun (the GameModule's enter, `wtrig_reset`).
     if ride.is_added() {
         ws.manager.reset(&mut ws.crowds, &mut out);
         ws.queue.clear();
+        // The last race left (`audio_race_leave`: every voice stopped, the
+        // sequences' too; `audio_race_unload`: the crowd cleared, `0x2A6C60`).
+        let handles: Vec<i32> = out.sequences.drain().map(|(_, s)| s.handle).collect();
+        let (seq, mut notes) = out.notes();
+        for h in handles {
+            seq.stop(h, &mut notes);
+        }
+        ws.crowds = Default::default();
+        ws.takeoff_retry = false;
     }
     ws.frame += 1;
     let eye = cam.view;
@@ -325,9 +508,70 @@ fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>, mut ws: R
     // The view's tick: the instances where the scripts have them now.
     let place = |id: ObjectId| -> Option<V3> { scripts.as_ref()?.scripts.runtimes.get(&id.0)?.instance_place(id.1).map(|p| p.to_array()) };
     ws.manager.update_view(&triggers.triggers, 0, eye.to_array(), place);
+    // The crowd's cues from your rider, as the step raised them (before the
+    // records' frame, which the game runs in its draw): a clean
+    // landing's meter gain (`sound_landing`: a cheer, or ≤ 0 the
+    // anticipation's end), a crash's severity (`crowd_crash_reaction`: a
+    // fall, or the end), up from a crash on the snow (the landing's sound
+    // with 0: the end), a takeoff with more than 2 s of air predicted
+    // (`takeoff_cue`: the anticipation asked for; while the predictor
+    // searches, again each frame while racing).
+    let levels = &triggers.levels;
+    let crowd = &mut ws.crowds[0];
+    let racing = !ride.race.counting && ride.race.clock >= 0.0;
+    if let Some(you) = you {
+        for post in &you.tricks.posts {
+            match post {
+                Post::Sound(TrickSound::Landed(gain)) => match crowd::cue_level(*gain) {
+                    Some(level) => crowd.cheer(level, levels, &mut out),
+                    None => crowd.anticipate_end(&mut out),
+                },
+                Post::Sound(TrickSound::Crashed(severity)) => match crowd::cue_level(severity.abs()) {
+                    Some(level) => crowd.fall(level, levels, &mut out),
+                    None => crowd.anticipate_end(&mut out),
+                },
+                _ => {}
+            }
+        }
+        let p = &you.board.predictor;
+        let answered = matches!(p.status, 1 | 3);
+        for &(k, e) in &ride.last.steps {
+            let Some(before) = ride.prev.get(k).filter(|_| k == 0) else { continue };
+            if e.got_up.is_some() && !e.respawn {
+                crowd.anticipate_end(&mut out);
+            }
+            if matches!(before.physics_mode(), Mode::Ground | Mode::Rail) && you.board.physics_mode() == Mode::Air {
+                if answered {
+                    if p.time > 2.0 {
+                        crowd.anticipate();
+                    }
+                } else {
+                    ws.takeoff_retry = true;
+                }
+            }
+        }
+        if ws.takeoff_retry && !racing {
+            ws.takeoff_retry = false;
+        } else if ws.takeoff_retry && answered {
+            ws.takeoff_retry = false;
+            if p.time > 2.0 {
+                crowd.anticipate();
+            }
+        }
+    }
     ws.manager.frame(infos, &mut ws.crowds, &mut out);
     for c in &mut ws.crowds {
-        c.update(&mut out);
+        c.update(levels, &mut out);
+        // The voices' callback before their 3D update: the cheer's bend.
+        c.bend_voices(sim::DT, levels, &mut out);
+    }
+    // The crowds' camera flashes come by the crowd's state (the first
+    // instance's, `sound_emitter_state`).
+    if let Some(scripts) = scripts.as_mut() {
+        let state = ws.crowds[0].emitter_state();
+        for rt in scripts.scripts.runtimes.values_mut() {
+            rt.crowds.level = state;
+        }
     }
     // The 3D update.
     let listener = Listener::new(cam.view, cam.look);
@@ -344,6 +588,35 @@ fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>, mut ws: R
         }
         true
     });
+    // The sequences' (kind 2): the level through the hysteresis to the
+    // sequencer (`0x2ABC88` → `0x3B9998`), the azimuth (`0x3B9770`) and the
+    // doppler's pitch (`0x3B96B8`), each reaching its notes. Then the
+    // sequencer's ticks this race tick owes (100 a second).
+    let master = mixer.voice(0).master;
+    let mut notes = NoteVoices { audio: &mut audio, notes: &mut ws.notes, next: &mut ws.next, master };
+    let seq = &mut ws.seq;
+    ws.sequences.retain(|_, s| {
+        if !seq.playing(s.handle) {
+            return false;
+        }
+        let h = s.spatial.update(listener.place(s.at), s.volume, sim::DT);
+        if !s.stopped {
+            let level = mixer.voice(s.cat).level(h.volume);
+            if ssx3_audio::snd::level_moves(s.sent, level) {
+                s.sent = level;
+                seq.set_level(s.handle, level, &mut notes);
+            }
+            seq.set_azimuth(s.handle, crate::audio::azimuth_units(h.azimuth), &mut notes);
+            seq.set_pitch(s.handle, h.pitch.clamp(0, 0x3FFF) as u16, &mut notes);
+        }
+        true
+    });
+    let due = ws.frame * u64::from(ssx3_audio::snd::TICK_HZ) / 60;
+    while ws.seq_ticks < due {
+        ws.seq_ticks += 1;
+        ws.seq.tick(&mut notes);
+    }
+    notes.notes.retain(|_, v| v.playing());
 }
 
 pub struct WorldSoundPlugin;
