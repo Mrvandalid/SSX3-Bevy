@@ -1841,7 +1841,7 @@ impl Board {
             self.mark_bounds();
         }
         if self.ground_post && !self.near_path {
-            self.pos = self.walls(world, self.pos, t, false, ev);
+            self.walls(world, t, false, ev);
         }
         if self.ground_post {
             self.board_normal = (self.board_normal + self.normal * 0.5).normalize_or(self.normal);
@@ -1872,7 +1872,7 @@ impl Board {
         // `air_touchdown`: `rider_bounds` after the touchdown, before the
         // body's collision.
         self.mark_bounds();
-        self.pos = self.walls(world, self.pos, t, true, ev);
+        self.walls(world, t, true, ev);
         if !self.grounded {
             if !self.falling {
                 self.catch_rail(world, ev);
@@ -3180,7 +3180,7 @@ impl Board {
             Some(_) => {
                 let depth = (hit.point - self.pos).dot(n) - s.spring[1];
                 if depth > 0.0 {
-                    self.pos += n * depth;
+                    self.rider_move(n * depth);
                 }
                 (self.pos - hit.point).dot(n)
             }
@@ -3416,7 +3416,7 @@ impl Board {
             let along = c.normal.dot(g);
             if along > -0.9999 {
                 let n = if along < 0.0 { (c.normal - g * along).normalize_or(c.normal) } else { c.normal };
-                self.pos += n * (c.depth * 1.1);
+                self.rider_move(n * (c.depth * 1.1));
                 // Into it as it moves (its `+0x154` asked).
                 let into = -n.dot(self.vel - world.motion(c.tri, c.copy, c.point));
                 if into >= 0.0 {
@@ -3479,7 +3479,7 @@ impl Board {
                 self.ground_vel = world.motion(g.tri, g.copy, g.point);
                 self.vel -= n * into;
                 if h < 0.0 {
-                    self.pos -= n * h;
+                    self.rider_move(n * -h);
                 }
                 self.grounded = true;
                 if let Some(f) = flatten(self.heading, n) {
@@ -3488,7 +3488,7 @@ impl Board {
                 return true;
             }
         }
-        self.pos += nh * (c.depth * 1.1);
+        self.rider_move(nh * (c.depth * 1.1));
         if ground.is_none_or(|g| g.outward.dot(nh) < 0.9) {
             let into = self.vel.dot(nh);
             if into < 0.0 {
@@ -3661,7 +3661,7 @@ impl Board {
         let p = if p.length() < 0.001 { t } else { p.normalize() };
         let dist = d.dot(p);
         if dist < 50.0 {
-            self.pos += p * (50.0 - dist);
+            self.rider_move(p * (50.0 - dist));
         }
         // The rail's object's motion at the hit (its `+0x154`).
         let moving = world.rail_motion(hit.rail, hit.point);
@@ -4017,10 +4017,10 @@ impl Board {
         }
     }
 
-    /// Pushes the body sphere at `target` out of walls (contacts that don't
-    /// face the way the ground does) and takes the into-wall speed away.
-    /// Returns the corrected position.
-    fn walls(&mut self, world: &CollisionWorld, mut target: Vec3, t: &Tuning, air: bool, ev: &mut Events) -> Vec3 {
+    /// Pushes the body out of walls (contacts that don't face the way the
+    /// ground does; `rider_move`, so the near set's box goes too) and takes
+    /// the into-wall speed away.
+    fn walls(&mut self, world: &CollisionWorld, t: &Tuning, air: bool, ev: &mut Events) {
         if let Some(body) = self.body {
             // The body's sphere tree (`air_body_collide`, `0x13AA48`;
             // `ground_body_collide`, `0x13F488`): its one contact a step
@@ -4030,7 +4030,7 @@ impl Board {
             // spin and flip in it: upside down the snow isn't a floor to
             // the body), riding the ground's normal.
             let reference = if air { crate::crash::Axes::drawn(self.heading, self.up, self.drawn[0], self.drawn[1], self.drawn_share).up } else { self.normal };
-            let spheres: [(Vec3, f32); crate::pose::COLLIDING] = std::array::from_fn(|k| (target + body[k], crate::pose::SPHERES[k].1));
+            let spheres: [(Vec3, f32); crate::pose::COLLIDING] = std::array::from_fn(|k| (self.pos + body[k], crate::pose::SPHERES[k].1));
             let bound = (spheres[0].0, crate::pose::BOUND * self.size());
             if let Some(c) = world.near_body_contact(&self.near, &mut self.body_cache, &spheres, bound, reference, self.human) {
                 // Riding, a wall leaning over is taken square to the ground;
@@ -4041,7 +4041,7 @@ impl Board {
                 if !air && (-0.9999..0.0).contains(&lean) {
                     n = (n - self.normal * lean).normalize_or(n);
                 }
-                target += n * (c.depth * 1.1);
+                self.rider_move(n * (c.depth * 1.1));
                 // Riding, into it as it moves (`ground_body_collide` asks
                 // its `+0x154`; `air_body_collide` doesn't).
                 let moving = if air { Vec3::ZERO } else { world.motion(c.tri, c.copy, c.point) };
@@ -4057,7 +4057,7 @@ impl Board {
                     self.wall_count += 1.0 - n.dot(self.last_wall).max(0.0);
                     self.last_wall = n;
                     if air && !self.grounded {
-                        self.predictor = Predictor::start(target, self.vel);
+                        self.predictor = Predictor::start(self.pos, self.vel);
                         self.sync_prediction();
                     }
                     if -into > ev.wall.unwrap_or(0.0) {
@@ -4065,23 +4065,23 @@ impl Board {
                         ev.wall_normal = n;
                         // The contact's height along the up above the feet.
                         ev.wall_point = c.point;
-                        ev.wall_height = self.hit_height(c.point, target);
+                        ev.wall_height = self.hit_height(c.point, self.pos);
                         ev.wall_landable = c.normal.z >= t.land_min_nz;
                     }
                 }
             }
-            return target;
+            return;
         }
         let up = if self.grounded { self.normal } else { Vec3::Z };
         let mut contacts: Vec<Contact> = Vec::new();
         for _ in 0..3 {
-            world.overlap_sphere(target + up * t.body_height, t.body_radius, &mut contacts);
+            world.overlap_sphere(self.pos + up * t.body_height, t.body_radius, &mut contacts);
             // In the air the floor too once the root has gone under it: the
             // game's body spheres (`air_body_collide`, the deepest contact)
             // keep a touchdown that misses from falling through; the port's
             // one big sphere, taking every floor, would wedge in a narrow
             // gully.
-            let Some(c) = contacts.iter().find(|c| c.normal.dot(up) < 0.5 || (!self.grounded && (target - c.point).dot(c.normal) < 0.0)) else { break };
+            let Some(c) = contacts.iter().find(|c| c.normal.dot(up) < 0.5 || (!self.grounded && (self.pos - c.point).dot(c.normal) < 0.0)) else { break };
             // The game's body collision (`0x13F488` on the ground, `0x13AA48`
             // in the air): on the ground a wall leaning over is taken square
             // to the ground; pushed out by 1.1 × the depth, the speed into it
@@ -4091,7 +4091,7 @@ impl Board {
             if self.grounded && (-0.9999..0.0).contains(&lean) {
                 n = (n - self.normal * lean).normalize_or(n);
             }
-            target += n * (c.depth * 1.1);
+            self.rider_move(n * (c.depth * 1.1));
             let into = self.vel.dot(n);
             if into < 0.0 {
                 self.vel += n * (-into + (-into * 0.05).max(27.777_779));
@@ -4107,13 +4107,15 @@ impl Board {
                 }
             }
         }
-        target
     }
 
     /// `rider_move` (`0x106538`): the root moved by `d`, and with it the
     /// sphere tree (the port's spheres are offsets from it) and the box the
     /// near set is next gathered in (`+0x400`, `+0x410`, [`Board::bounds`]).
-    fn rider_move(&mut self, d: Vec3) {
+    /// Every push of the post-step moves the rider by it: the touchdown,
+    /// the air's, the ground's, the rail's and the tumble's body, the
+    /// instance push, the rail post and the riders' contact.
+    pub(crate) fn rider_move(&mut self, d: Vec3) {
         self.pos += d;
         self.bounds = (self.bounds.0 + d, self.bounds.1 + d);
     }

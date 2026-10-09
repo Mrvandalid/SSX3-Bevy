@@ -225,7 +225,7 @@ fn push(board: &mut Board, body: crate::collide::Body, moving: bool, c: &Contact
         let q = 1.0 / (100.0 / body.mass + 1.0);
         ((closing * q).powi(2) - (1.0 - e) * q).max(0.0).sqrt() - closing * q
     } else {
-        board.pos += n * (c.depth * 1.1);
+        board.rider_move(n * (c.depth * 1.1));
         if board.physics_mode() == crate::camera::Mode::Ground {
             board.wall_turn(n);
         }
