@@ -194,8 +194,10 @@ pub(crate) fn camera_target(ride: &Ride, k: usize) -> camera::Target {
         hips: b.hips.map_or(b.pos + b.normal * 90.0, |(h, _)| b.pos + h),
         root: b.pos,
         vel: b.vel,
-        forward: b.heading,
-        prev_normal: b.normal,
+        // The frame's forward (`+0x1B0`) and the ground normal before the
+        // last probe or touchdown (`+0x380`), as `RiderCameraTarget` reads.
+        forward: b.frame_forward(),
+        prev_normal: b.prev_normal,
         mode,
         boost: b.boost,
         crouch: b.crouch.value,
