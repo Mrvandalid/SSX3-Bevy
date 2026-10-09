@@ -20,8 +20,18 @@ pub const OFF_TERRAIN: [f32; 4] = [0.0, 1.0, 1.0, 1.0];
 
 /// The second colour's target off a terrain patch (`0x4FA540`, copied from
 /// `0x4D5290`, which the effects' static set-up `0x2F68B0` fills with 1.0),
-/// and both colours' start (`fx_views_init` `0x2ECD70`).
+/// and both colours' start (`fx_views_init` `0x2ECD70`); in the air both
+/// colours' target while the landing isn't sampled (the first's
+/// `0x4FA520`, copied from `0x4D5280`, also all 1.0).
 pub const WHITE: [f32; 4] = [1.0; 4];
+
+/// How far both colours move toward white a tick in the air with no
+/// landing on a patch to look at (gp−0x3974).
+const AIR_EASE: f32 = 0.02;
+
+/// The most they move a tick toward what the landing shows (gp−0x3970,
+/// gp−0x396C).
+const AIR_EASE_MOST: f32 = 0.1;
 
 /// The channel scales the sample is multiplied by (`0x4FA500`, filled from
 /// `0x4D5270` by the effects' static set-up `0x2F68B0`): A 1, R 0.55,
@@ -158,6 +168,62 @@ impl Ground {
         let second = [0.5, ee_div(first[1], tex[1]), ee_div(first[2], tex[2]), ee_div(first[3], tex[3])];
         Some((first, second))
     }
+
+    /// `fx_view_step` (`0x2ED1B8`) in the air (physics mode 1): with a
+    /// landing predicted on a patch ([`Landing`]), both colours move toward
+    /// white early in the flight and toward the landing's sample late in
+    /// it, at most a tenth of the way a tick ([`air_share`]); otherwise a
+    /// fiftieth of the way toward white. A patch that isn't a loaded
+    /// terrain patch, or whose textures are missing, samples as white
+    /// (`fx_patch_colour_sample` writes nothing).
+    pub fn air_step(&mut self, colour: &mut GroundColour, landing: Option<Landing>) {
+        let white = (WHITE, WHITE);
+        let (share, target) = match landing {
+            None => (AIR_EASE, white),
+            Some(l) => {
+                let (sample, share) = air_share(l.time, l.now);
+                let target = if sample { l.patch.and_then(|(k, u, v)| self.sample(k, u, v)).unwrap_or(white) } else { white };
+                (share, target)
+            }
+        };
+        colour.lerp(share, target);
+    }
+}
+
+/// The landing as `fx_view_step` reads it in the air from the rider's
+/// predictor (`Rider+0x788`), when it has found one (status 1 or 3, `+0xAC`)
+/// on a terrain patch (`+0x30`, not −1).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Landing {
+    /// The landing's time (`+0x98`) and the time now (`+0xA0`), both from
+    /// the flight's start (s).
+    pub time: f32,
+    pub now: f32,
+    /// The patch the search's segment met (its index in [`Ground`]) and
+    /// the (u, v) of the hit there (`+0x34`, `+0x38`: the game's (s, t), the
+    /// centre of the grid cell the query's flat triangle lies in, the
+    /// predictor's query not being refined); `None` when the id names no
+    /// patch here.
+    pub patch: Option<(usize, f32, f32)>,
+}
+
+/// `fx_view_step`'s share in the air, with the landing `time` s from the
+/// flight's start and `now` s into it: the last stretch w = min(max(time
+/// / 2, 2), time); before it (more than w left) the colours move toward
+/// white by the share of the flight before it gone, after it they move
+/// toward the landing's sample (true) by the share of it gone (all the way
+/// if it is empty); each held to 0–0.1.
+pub fn air_share(time: f32, now: f32) -> (bool, f32) {
+    let left = time - now;
+    let w = (time * 0.5).max(2.0).min(time);
+    let held = |f: f32| if 0.0 <= f { f.min(AIR_EASE_MOST) } else { 0.0 };
+    if w < left {
+        (false, held(((time - w) - (left - w)) / (time - w)))
+    } else if 0.0 < w {
+        (true, held((w - left) / w))
+    } else {
+        (true, 1.0)
+    }
 }
 
 /// The EE FPU's division: by zero it gives the largest float of the
@@ -216,6 +282,17 @@ impl Default for GroundColour {
 }
 
 impl GroundColour {
+    /// `0x2ED060`: both toward `target` by `f`, each channel c × (1 − f) +
+    /// t × f.
+    pub fn lerp(&mut self, f: f32, target: ([f32; 4], [f32; 4])) {
+        let keep = 1.0 - f;
+        for (colour, target) in [(&mut self.0, target.0), (&mut self.1, target.1)] {
+            for (c, t) in colour.iter_mut().zip(target) {
+                *c = *c * keep + t * f;
+            }
+        }
+    }
+
     /// `0x2ECEF8`: both toward `sample` by 0.9, or all the way when `snap`.
     pub fn ease(&mut self, sample: ([f32; 4], [f32; 4]), snap: bool) {
         let f = if snap { 1.0 } else { EASE };
@@ -274,5 +351,31 @@ mod tests {
         c.ease(([0.5, 0.2, 0.2, 0.2], [0.5, 0.4, 0.4, 0.4]), true);
         assert_eq!((c.0, c.1), ([0.5, 0.2, 0.2, 0.2], [0.5, 0.4, 0.4, 0.4]));
         assert_eq!(ee_div(-1.0, 0.0), -f32::MAX);
+    }
+
+    #[test]
+    fn in_the_air_the_colour_turns_to_the_landing_late_in_the_flight() {
+        let near = |(s, f): (bool, f32), (t, g): (bool, f32)| s == t && (f - g).abs() < 1e-6;
+        // A 10 s flight: its last 5 s look at the landing.
+        assert!(near(air_share(10.0, 0.0), (false, 0.0)));
+        assert!(near(air_share(10.0, 0.25), (false, 0.05)));
+        assert!(near(air_share(10.0, 2.0), (false, 0.1)));
+        assert!(near(air_share(10.0, 5.2), (true, 0.04)));
+        assert!(near(air_share(10.0, 9.0), (true, 0.1)));
+        // Short flights look at it all the way; one already over snaps.
+        assert!(near(air_share(1.0, 0.0), (true, 0.0)));
+        assert!(near(air_share(3.0, 0.5), (false, 0.1)));
+        assert!(near(air_share(3.0, 1.1), (true, 0.05)));
+        assert!(near(air_share(0.0, 0.0), (true, 1.0)));
+
+        // No landing on a patch: a fiftieth of the way to white.
+        let mut g = Ground::default();
+        let mut c = GroundColour([0.0; 4], [0.0; 4]);
+        g.air_step(&mut c, None);
+        assert!(c.0.iter().chain(&c.1).all(|&v| (v - 0.02).abs() < 1e-7));
+        // A landing on a patch the ground doesn't hold looks white.
+        let mut c = GroundColour([0.0; 4], [0.0; 4]);
+        g.air_step(&mut c, Some(Landing { time: 10.0, now: 9.0, patch: None }));
+        assert!(c.0.iter().chain(&c.1).all(|&v| (v - 0.1).abs() < 1e-7));
     }
 }

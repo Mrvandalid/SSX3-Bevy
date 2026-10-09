@@ -328,6 +328,7 @@ mod tests {
             bones: Bones {
                 hips: Vec3::new(0.0, 0.0, 90.0),
                 hands: [Vec3::new(0.0, 40.0, 100.0), Vec3::new(0.0, -40.0, 100.0)],
+                feet: [Vec3::ZERO; 2],
                 // Turned a little off square to the travel (exact ties
                 // fall to the last corners).
                 board: Vec3::new(0.0, 0.0, 5.0),

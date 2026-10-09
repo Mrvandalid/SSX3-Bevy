@@ -43,10 +43,12 @@ pub mod tuning {
     pub const JITTER: f32 = 3.0;
     /// Num Fade Segments: the oldest 16 sections fade in.
     pub const FADE_SECTIONS: u32 = 16;
-    /// The board's half length and half width (`fx_trail_step`: 87.5, 17.5).
+    /// The board's half length and half width (`fx_trail_step`: 87.5, 17.5,
+    /// in the board bone's axes, which carry the model's scale).
     pub const HALF_LENGTH: f32 = 87.5;
     pub const HALF_WIDTH: f32 = 17.5;
-    /// How far a press pulls the lifted end in (min(175, 140)).
+    /// A press pulls one end in by its sign × 175, held to ±140.
+    pub const PRESS_REACH: f32 = 175.0;
     pub const PRESS_PULL: f32 = 140.0;
     /// `fx_trail_section_due`: a section every 110 cm (30 for a rider
     /// driven by its interface), or when the travel turns past cos 0.999.
@@ -97,17 +99,19 @@ pub struct Point {
 /// What the step reads of its rider each tick.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Input {
-    /// The board marks the snow (`fx_trail_on_snow`): on the ground, or
-    /// tumbling outside the tumble's air, and not at the skate's push.
+    /// The board marks the snow (`fx_trail_on_snow` `0x2E8510`): in physics
+    /// mode 0, or in mode 2 (the tumble) while its object's in-the-air flag
+    /// (machine `+0x30` → `+0x00`) is clear. (The skate's test, anim 0x16 on
+    /// layer 2 past its marker 0 and not its marker 1, never holds in a
+    /// race: its clip, 64 of `basic.afl`, has no markers.)
     pub marking: bool,
     /// The surface type under the board (`Rider+0x438`).
     pub surface: u16,
     /// Tumbling (physics mode 2): the extreme corners are drawn in to 0.75
     /// of their side offsets.
     pub tumbling: bool,
-    /// The board's four corners (cm): its nose ± its side, its tail ± its
-    /// side (the board bone's place ± X × 87.5 ± Z × 17.5, with a press's
-    /// pull already in).
+    /// The four points the track is laid from (cm, [`Input::board_corners`]
+    /// riding, [`Input::tumble_corners`] tumbling).
     pub corners: [Vec3; 4],
     /// The velocity (`Rider+0x1E0`), the ground normal (`+0x370`), the
     /// ground hit (`+0x460`) and the board's height above it (`+0x454`,
@@ -121,20 +125,49 @@ pub struct Input {
 }
 
 impl Input {
-    /// The corners of a board centred at `centre` with its length along `x`
-    /// (nose first) and its width along `z`; a press (1 the nose, 2 the
-    /// tail) pulls the lifted end in by 140 (`fx_trail_step`).
-    pub fn board_corners(centre: Vec3, x: Vec3, z: Vec3, press: u8) -> [Vec3; 4] {
+    /// Which end a press pulls in (`fx_trail_step`): none without a press
+    /// (`Rider+0x330` clear); with one, −1 (the +X end) while layer 2 plays
+    /// one of the nose's anims 0x17–0x1E, else 1 (the −X end), both turned
+    /// round by the stance flag (`+0x320`).
+    pub fn press_end(pressing: bool, layer2_anim: u16, stance: bool) -> f32 {
+        if !pressing {
+            return 0.0;
+        }
+        let nose = layer2_anim.wrapping_sub(0x17) < 8;
+        if nose == stance { 1.0 } else { -1.0 }
+    }
+
+    /// Riding (physics mode 0, `fx_trail_step`): the board bone's place `p`
+    /// (`Rider+0x8A4` in the second bone table, `+0x780` → `+0x34`) ± its X
+    /// row × 87.5 ± its Z row × 17.5, the rows carrying the model's scale:
+    /// (+X, +Z), (+X, −Z), (−X, +Z), (−X, −Z). A press ([`Self::press_end`])
+    /// moves one end along X by its sign × 175, held to ±140: the −X end
+    /// for a positive sign, the +X end for a negative.
+    pub fn board_corners(p: Vec3, x: Vec3, z: Vec3, press_end: f32) -> [Vec3; 4] {
         let xs = x * tuning::HALF_LENGTH;
         let zs = z * tuning::HALF_WIDTH;
-        let mut nose = centre + xs;
-        let mut tail = centre - xs;
-        match press {
-            1 => tail += x * tuning::PRESS_PULL,
-            2 => nose -= x * tuning::PRESS_PULL,
-            _ => {}
+        let mut minus = p - xs;
+        let mut plus = p + xs;
+        if press_end > 0.0 {
+            minus += x * (press_end * tuning::PRESS_REACH).min(tuning::PRESS_PULL);
+        } else if press_end < 0.0 {
+            plus += x * (press_end * tuning::PRESS_REACH).max(-tuning::PRESS_PULL);
         }
-        [nose + zs, nose - zs, tail + zs, tail - zs]
+        [plus + zs, plus - zs, minus + zs, minus - zs]
+    }
+
+    /// Tumbling (physics mode 2, `fx_trail_step`): the left and right
+    /// hands' places (`Rider+0x8B0`, `+0x8B8`), then the board's −X end
+    /// ± Z × 17.5 as [`Self::board_corners`] makes it (no press); with the
+    /// board lost (`Rider+0x150`) the left and right feet's places
+    /// (`+0x918`, `+0x8E8`) instead.
+    pub fn tumble_corners(hands: [Vec3; 2], feet: Option<[Vec3; 2]>, p: Vec3, x: Vec3, z: Vec3) -> [Vec3; 4] {
+        let [a, b] = feet.unwrap_or_else(|| {
+            let end = p - x * tuning::HALF_LENGTH;
+            let zs = z * tuning::HALF_WIDTH;
+            [end + zs, end - zs]
+        });
+        [hands[0], hands[1], a, b]
     }
 }
 
@@ -454,13 +487,59 @@ mod tests {
             tumbling: false,
             // A board a little across its travel (exactly along it, the
             // extreme corners tie and the game's choice pinches the track).
-            corners: Input::board_corners(at, Vec3::new(0.2, 1.0, 0.0).normalize(), Vec3::new(1.0, -0.2, 0.0).normalize(), 0),
+            corners: Input::board_corners(at, Vec3::new(0.2, 1.0, 0.0).normalize(), Vec3::new(1.0, -0.2, 0.0).normalize(), 0.0),
             velocity: Vec3::new(0.0, 1500.0, 0.0),
             normal: Vec3::Z,
             ground: at,
             height: -2.0,
             colour: [0.5, 0.5, 0.5, 0.5],
         }
+    }
+
+    #[test]
+    fn a_press_pulls_in_the_end_its_anim_and_stance_name() {
+        // Not pressing: no pull, whatever plays.
+        assert_eq!(Input::press_end(false, 0x1C, false), 0.0);
+        // The nose's anims (0x17–0x1E) pull the +X end, the tail's the −X
+        // end; the stance flag turns both round.
+        assert_eq!(Input::press_end(true, 0x17, false), -1.0);
+        assert_eq!(Input::press_end(true, 0x1E, false), -1.0);
+        assert_eq!(Input::press_end(true, 0x1F, false), 1.0);
+        assert_eq!(Input::press_end(true, 0x16, false), 1.0);
+        assert_eq!(Input::press_end(true, 0x1C, true), 1.0);
+        assert_eq!(Input::press_end(true, 0x24, true), -1.0);
+
+        // A board bone at the origin, its rows at the model's scale 0.85.
+        let (x, z) = (Vec3::X * 0.85, Vec3::Y * 0.85);
+        let flat = Input::board_corners(Vec3::ZERO, x, z, 0.0);
+        let close = |a: Vec3, b: Vec3| (a - b).length() < 1e-4;
+        assert!(close(flat[0], Vec3::new(74.375, 14.875, 0.0)));
+        assert!(close(flat[3], Vec3::new(-74.375, -14.875, 0.0)));
+        // Pulled in by 140 × the scale, the −X end past the middle.
+        let tail = Input::board_corners(Vec3::ZERO, x, z, 1.0);
+        assert!(close(tail[2], Vec3::new(44.625, 14.875, 0.0)) && close(tail[0], flat[0]));
+        let nose = Input::board_corners(Vec3::ZERO, x, z, -1.0);
+        assert!(close(nose[1], Vec3::new(-44.625, -14.875, 0.0)) && close(nose[3], flat[3]));
+    }
+
+    #[test]
+    fn a_tumble_lays_its_track_from_the_hands_and_the_tail() {
+        let hands = [Vec3::new(10.0, 50.0, 0.0), Vec3::new(-10.0, 50.0, 0.0)];
+        let c = Input::tumble_corners(hands, None, Vec3::ZERO, Vec3::Y, Vec3::X);
+        assert_eq!(c, [hands[0], hands[1], Vec3::new(17.5, -87.5, 0.0), Vec3::new(-17.5, -87.5, 0.0)]);
+        // The board lost, the feet.
+        let feet = [Vec3::new(5.0, 0.0, 0.0), Vec3::new(-5.0, 0.0, 0.0)];
+        assert_eq!(Input::tumble_corners(hands, Some(feet), Vec3::ZERO, Vec3::Y, Vec3::X), [hands[0], hands[1], feet[0], feet[1]]);
+        // Tumbling on packed snow, the track is laid between the corners
+        // furthest out, drawn in to 0.75 of their reach across it.
+        let mut t = Trail::default();
+        let mut rand = FxRand::default();
+        let mut input = riding(Vec3::ZERO);
+        input.tumbling = true;
+        input.corners = Input::tumble_corners([Vec3::new(40.0, 0.0, 0.0), Vec3::new(-30.0, 0.0, 0.0)], None, Vec3::ZERO, Vec3::Y, Vec3::X);
+        t.step(&input, &mut rand);
+        let xs: Vec<f32> = [2, 4].iter().map(|&k| t.strips[k][t.head].pos.x).collect();
+        assert!((xs[0].abs() - 30.0).abs() < 1e-3 && (xs[1].abs() - 22.5).abs() < 1e-3, "{xs:?}");
     }
 
     #[test]

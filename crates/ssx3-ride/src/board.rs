@@ -363,7 +363,8 @@ pub struct Board {
     /// path ([`Events::reset_ground`]).
     pub ground_flags: u16,
     /// The ground under the board when it is a terrain patch, as the ground
-    /// probe last found it: the patch's id and the hit's (u, v) on it (the
+    /// probe or the tumble's (`Board::tumble_probe`) last found it: the
+    /// patch's id and the hit's (u, v) on it (the
     /// game's ground instance `Rider+0x430` and (s, t) `+0xAAC`, `+0xAB0`,
     /// where the effects sample the ground colour); `None` on anything else
     /// or no ground.
@@ -693,6 +694,14 @@ pub struct Predictor {
     /// The landing patch's flags (`+0x94`, [`CollisionWorld::patch_flags`]):
     /// 0xFFFF on an instance, searching again, or with none.
     pub flags: u16,
+    /// The landing's patch: its id (`+0x30`) and the (u, v) the search's
+    /// query reports there (`+0x34`, `+0x38`, the game's (s, t) as (v, u):
+    /// the grid cell's centre, [`CollisionWorld::patch_cell`]); `None` (−1)
+    /// from the start (`predictor_clear`) and when a landing is found on
+    /// anything else or searching again. A restart leaves it, so a search
+    /// given up keeps the last landing's (the effects read it with status
+    /// 1 or 3: the ground colour in the air).
+    pub patch: Option<(u32, f32, f32)>,
 }
 
 /// A step of the flight (`air_substep`, `0x1139A0`, 1/60 s): the position
@@ -774,6 +783,7 @@ impl Predictor {
                 self.dir = v_start * f + self.vel * (1.0 - f);
                 (self.status, self.normal, self.surface) = if again { (3, Vec3::Z, 0xD) } else { (1, normal, world.tris[hit.tri as usize].surface) };
                 self.flags = if again { 0xFFFF } else { world.patch_flags(hit.tri) };
+                self.patch = if again { None } else { world.patch_cell(&hit) };
             }
         }
     }
@@ -3125,11 +3135,16 @@ impl Board {
     /// a segment from 200 cm behind the root to 200 cm before it along
     /// `dir`, type 2, onto the curved patch, its hit by `world_segment_pick`
     /// (the fraction nearest 0.575, the flat triangle's, then an instance's
-    /// over a patch's and the lower id).
-    fn tumble_probe(&self, world: &CollisionWorld, dir: Vec3) -> Option<crate::collide::Hit> {
+    /// over a patch's and the lower id). A hit's patch, or none, becomes
+    /// the ground the effects sample (`+0x430`, `+0xAAC`, `+0xAB0`:
+    /// [`Board::ground_patch`]); with no hit it stays.
+    fn tumble_probe(&mut self, world: &CollisionWorld, dir: Vec3) -> Option<crate::collide::Hit> {
         let mut hits = Vec::new();
-        world.segment_hits(self.pos - dir * 200.0, dir, 400.0, &mut hits);
-        hits.into_iter().min_by(|a, b| (a.t / 400.0 - 0.575).abs().total_cmp(&(b.t / 400.0 - 0.575).abs()).then(world.pick_rank(a.tri).cmp(&world.pick_rank(b.tri))))
+        let from = self.pos - dir * 200.0;
+        world.segment_hits(from, dir, 400.0, &mut hits);
+        let hit = hits.into_iter().min_by(|a, b| (a.t / 400.0 - 0.575).abs().total_cmp(&(b.t / 400.0 - 0.575).abs()).then(world.pick_rank(a.tri).cmp(&world.pick_rank(b.tri))))?;
+        self.ground_patch = world.patch_hit(&hit, from, dir).map(|(id, u, v, _)| (id, u, v));
+        Some(hit)
     }
 
     /// The tumble's body in the air (`tumble_air_post`, `0x137860`): the

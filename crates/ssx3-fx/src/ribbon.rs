@@ -15,6 +15,8 @@ pub struct Bones {
     pub hips: Vec3,
     /// The two hands (`C+0x8B0`, `+0x8B8`).
     pub hands: [Vec3; 2],
+    /// The two feet, left and right (`C+0x918`, `+0x8E8`).
+    pub feet: [Vec3; 2],
     /// The board bone (`C+0x8A4`, `board_childg`): its place and its X
     /// (along the board) and Z (across it) axes, unit length.
     pub board: Vec3,

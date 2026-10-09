@@ -33,7 +33,7 @@ use bevy::render::texture::GpuImage;
 use bevy::render::view::{ExtractedView, Msaa, ViewDepthTexture, ViewTarget};
 use bevy::render::{Extract, ExtractSchedule, GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::Shader;
-use ssx3_fx::ground::{Ground, GroundColour, OFF_TERRAIN, WHITE};
+use ssx3_fx::ground::{Ground, GroundColour, Landing, OFF_TERRAIN, WHITE};
 use ssx3_fx::trail::{FACES, FOOTPRINT, FxRand, Input, SECTIONS, Trail, U};
 
 pub struct TrailPlugin;
@@ -115,9 +115,21 @@ pub(crate) fn ground_colours(ride: Option<Res<crate::ride::Ride>>, terrain: Opti
     for (colour, racer) in colours.iter_mut().zip(racers) {
         let b = &racer.board;
         match b.physics_mode() {
-            // In the air the landing's patch is sampled by height (not
-            // ported); the next sample snaps.
-            Mode::Air => *snap = true,
+            // In the air: toward white, or late in the flight toward the
+            // predicted landing's patch; the next sample snaps.
+            Mode::Air => {
+                let p = &b.predictor;
+                let found = matches!(p.status, 1 | 3).then_some(p.patch).flatten();
+                let landing = |patch| Landing { time: p.time, now: p.now, patch };
+                match terrain.as_mut() {
+                    Some(t) => {
+                        let found = found.map(|(id, u, v)| landing(t.0.index_of(id).map(|k| (k, u, v))));
+                        t.0.air_step(colour, found);
+                    }
+                    None => Ground::default().air_step(colour, found.map(|_| landing(None))),
+                }
+                *snap = true;
+            }
             // On a terrain patch the ground probe found (`Rider+0x430`), at
             // its (s, t) there (`+0xAAC`, `+0xAB0`).
             mode => match terrain.as_mut().and_then(|t| b.ground_patch.and_then(|(id, u, v)| t.0.index_of(id).map(|k| (t, k, u, v)))) {
@@ -138,19 +150,35 @@ pub(crate) fn ground_colours(ride: Option<Res<crate::ride::Ride>>, terrain: Opti
 }
 
 /// The riders' tick phase 11's tracks (`fx_trail_step`), after the sparks
-/// (`crate::sparks`), which share the effects' generator.
-pub(crate) fn step_trails(ride: Option<Res<crate::ride::Ride>>, mut trails: ResMut<Trails>) {
-    let Some(ride) = ride else { return };
+/// (`crate::sparks`), which share the effects' generator. The corners come
+/// from the bones as last drawn (`crate::ribbon`'s, as the wake's), at the
+/// tick's position; a racer not yet drawn isn't stepped.
+pub(crate) fn step_trails(ride: Option<Res<crate::ride::Ride>>, ribbons: Option<Res<crate::ribbon::Ribbons>>, mut trails: ResMut<Trails>) {
+    use ssx3_ride::camera::Mode;
+    let (Some(ride), Some(ribbons)) = (ride, ribbons) else { return };
     let racers = &ride.race.racers;
     fit(&mut trails, racers.len());
     let Trails { trails, colours, rand, .. } = &mut *trails;
-    for ((trail, racer), colour) in trails.iter_mut().zip(racers).zip(colours.iter()) {
+    for (k, ((trail, racer), colour)) in trails.iter_mut().zip(racers).zip(colours.iter()).enumerate() {
         let b = &racer.board;
+        let Some(bones) = ribbons.bones_at(k, b.pos) else { continue };
+        // The second bone table's rows carry the model's scale.
+        let (x, z) = (bones.board_x * bones.scale, bones.board_z * bones.scale);
+        let mode = b.physics_mode();
+        let corners = if mode == Mode::Tumble {
+            let lost = b.crash.as_ref().is_some_and(|c| c.board_lost);
+            Input::tumble_corners(bones.hands, lost.then_some(bones.feet), bones.board, x, z)
+        } else {
+            let anim = racer.tricks.press.as_ref().map_or(0, |p| p.anim);
+            Input::board_corners(bones.board, x, z, Input::press_end(b.press != 0, anim, b.stance()))
+        };
         let input = Input {
-            marking: b.physics_mode() == ssx3_ride::camera::Mode::Ground,
+            // Mode 0, or the tumble on the ground (its object's in-the-air
+            // flag clear).
+            marking: mode == Mode::Ground || (mode == Mode::Tumble && b.grounded),
             surface: b.surface,
-            tumbling: false,
-            corners: Input::board_corners(b.pos, b.heading, b.ground_side, b.press),
+            tumbling: mode == Mode::Tumble,
+            corners,
             velocity: b.vel,
             normal: b.normal,
             ground: b.ground_point,

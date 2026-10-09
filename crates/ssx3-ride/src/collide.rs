@@ -671,12 +671,11 @@ impl CollisionWorld {
         self.patch_hit(hit, origin, dir).map_or(*hit, |(_, _, _, h)| h)
     }
 
-    /// A terrain hit moved onto its curved patch along the ray
-    /// ([`Self::on_surface`]): the patch's id (`+0x150`, the ground instance
-    /// the game keeps at `Rider+0x430`), the (u, v) there (`Patch::eval`'s;
-    /// the game's (s, t) at `+0xAAC`, `+0xAB0` are (v, u)) and the hit.
-    /// `None` for anything but a patch, or a ray that misses it.
-    pub fn patch_hit(&self, hit: &Hit, origin: Vec3, dir: Vec3) -> Option<(u32, f32, f32, Hit)> {
+    /// The patch a terrain hit lies on and the centre of the grid cell its
+    /// flat triangle halves, as (u, v) (`patch_segment_hit`: (i + 0.5) / 9
+    /// each way): what a query that isn't refined reports (type 1, the
+    /// landing predictor's). `None` for anything but a patch.
+    fn hit_cell(&self, hit: &Hit) -> Option<(&Patch, Vec2)> {
         let tri = &self.tris[hit.tri as usize];
         if tri.flags & HULL != 0 {
             return None;
@@ -687,10 +686,24 @@ impl CollisionWorld {
         if tri.v.iter().any(|&v| v < *base || v >= base + n * n) {
             return None;
         }
-        // The refine starts from the centre of the grid cell the triangle
-        // halves (`patch_segment_hit`: (i + 0.5) / 9 each way).
         let cell = tri.v.iter().map(|&v| UVec2::new((v - base) % n, (v - base) / n)).fold(UVec2::MAX, UVec2::min);
-        let start = (cell.as_vec2() + 0.5) / PATCH_CELLS as f32;
+        Some((patch, (cell.as_vec2() + 0.5) / PATCH_CELLS as f32))
+    }
+
+    /// The patch a terrain hit lies on (its id, `+0x150`) and the (u, v) an
+    /// unrefined query reports there, the grid cell's centre
+    /// ([`Self::hit_cell`]; the game's (s, t) are (v, u)).
+    pub fn patch_cell(&self, hit: &Hit) -> Option<(u32, f32, f32)> {
+        self.hit_cell(hit).map(|(patch, c)| (patch.id, c.x, c.y))
+    }
+
+    /// A terrain hit moved onto its curved patch along the ray
+    /// ([`Self::on_surface`]): the patch's id (`+0x150`, the ground instance
+    /// the game keeps at `Rider+0x430`), the (u, v) there (`Patch::eval`'s;
+    /// the game's (s, t) at `+0xAAC`, `+0xAB0` are (v, u)) and the hit.
+    /// `None` for anything but a patch, or a ray that misses it.
+    pub fn patch_hit(&self, hit: &Hit, origin: Vec3, dir: Vec3) -> Option<(u32, f32, f32, Hit)> {
+        let (patch, start) = self.hit_cell(hit)?;
         let (u, v, _) = ray_patch(patch, origin, dir, start.x, start.y, hit.t)?;
         let outward = Vec3::from(patch.normal(u, v));
         if outward == Vec3::ZERO {

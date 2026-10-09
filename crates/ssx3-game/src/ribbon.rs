@@ -142,11 +142,13 @@ fn record_bones(
         let drawn = prev.pos.lerp(racer.board.pos, fixed.overstep_fraction());
         let joint = |j: Option<usize>| j.and_then(|j| caster.joints.get(j)).and_then(|&e| globals.get(e).ok()).map(|g| game_point(g.translation()));
         let (Some(left), Some(right), Some(hips)) = (joint(caster.bones[1]), joint(caster.bones[2]), joint(caster.bones[5])) else { continue };
+        let feet = [3, 4].map(|k| joint(caster.bones[k]).map_or(Vec3::ZERO, |f| f - drawn));
         let (p, q) = board.child_model();
         let m = Mat4::from(root.affine()) * Mat4::from_rotation_translation(q, p);
         ribbons.bones[index.0] = Some(Bones {
             hips: hips - drawn,
             hands: [left - drawn, right - drawn],
+            feet,
             board: game_point(m.w_axis.truncate()) - drawn,
             board_x: game_dir(m.x_axis.truncate()),
             board_z: game_dir(m.z_axis.truncate()),
@@ -157,7 +159,15 @@ fn record_bones(
 
 /// Recorded bones at the tick's position.
 fn placed(offsets: Bones, at: Vec3) -> Bones {
-    Bones { hips: offsets.hips + at, hands: offsets.hands.map(|h| h + at), board: offsets.board + at, ..offsets }
+    Bones { hips: offsets.hips + at, hands: offsets.hands.map(|h| h + at), feet: offsets.feet.map(|f| f + at), board: offsets.board + at, ..offsets }
+}
+
+impl Ribbons {
+    /// Racer `k`'s bones as last drawn, at the tick's position `at`
+    /// (`crate::trail` reads them too).
+    pub(crate) fn bones_at(&self, k: usize, at: Vec3) -> Option<Bones> {
+        self.bones.get(k).copied().flatten().map(|o| placed(o, at))
+    }
 }
 
 /// The riders' tick phase 11: each racer's wake (`fx_wake_step`), after
