@@ -3978,14 +3978,17 @@ impl Board {
                 let w = aim.dot(self.heading) * 0.5 + 0.5;
                 self.orient(tilted, aim, (w * 15.0 + (1.0 - w)) * dt);
             } else {
-                // Out of reach: a pop of 277.8 cm/s away from the rail.
+                // Out of reach: a pop of 277.8 cm/s away from the rail (the
+                // board bone less the rail point; along the way the board
+                // travels the rail, `+0x00`, when that lies mostly along it).
                 let off = self.board_place() - hit.point;
-                let mut n = if off.length() >= 0.001 && (off / off.length()).dot(tan).abs() <= 0.5 { off / off.length() } else { tan };
+                let d = g.dir;
+                let mut n = if off.length() >= 0.001 && (off / off.length()).dot(d).abs() <= 0.5 { off / off.length() } else { d };
                 let into = self.vel.dot(n);
                 if into < 0.0 {
                     let s = self.vel.length();
                     n = if s < 0.001 {
-                        tan
+                        d
                     } else {
                         let w = n - self.vel * (into / s);
                         if w.length() > 0.001 { w.normalize() } else { self.vel / s }
