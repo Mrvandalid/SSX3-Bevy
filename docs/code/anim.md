@@ -102,7 +102,7 @@ See also `docs/formats/rider.md` §6 (the `.afl` format) and §9 (which clip pla
 
 **Markers** (`AnimTrigger`, a list per instance at `+0xAC`): a bit (0–63), an end flag, a time, the next. Timed markers come from the clip's marker table (`anim_start_clip`); an end marker fires when the clip reaches its end (`anim_track_at_end`). Bit 63 is the end behaviour's: `anim_start_clip` adds an end marker 63 when the record has an end behaviour or an update kind other than 0. Each step, `anim_controller_tick` updates the instances, and `anim_controller_ends` answers each instance whose bit 63 is in `+0xB0` with the controller's end callback (`rider_anim_end`). `anim_crossfade` takes bit 63 out first, so an ended instance fading out isn't answered again; `anim_layer_stop` removes the end markers so stopped instances never answer.
 
-**In the port.** `anim_marker_time` asks the mapping afresh, so it draws only for the eight ids with several variants (`anim_pick_variant`); the AI's grab, tweak and Uber queries (starts 0x47–0x55, tweaks 0x5C–0x6A, Ubers from 0x77, their records at `0x35BC7C` in the file) have one each and draw nothing, as in the port. Playing one of the eight draws too; the port doesn't play them yet.
+**In the port.** `anim_marker_time` asks the mapping afresh, so it draws only for the eight ids with several variants (`anim_pick_variant`); the AI's grab, tweak and Uber queries (starts 0x47–0x55, tweaks 0x5C–0x6A, Ubers from 0x77, their records at `0x35BC7C` in the file) have one each and draw nothing, as in the port. Playing one of the eight draws too, as the port's plays do (`anim::pick_variant`: the reactions 0x13A and 0x13B, the taunts 0x13F–0x141, the landing 0x3E; 0x1B2 and 0x1B3 play only in the front end).
 
 ## Update kinds
 

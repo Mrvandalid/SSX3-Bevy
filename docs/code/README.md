@@ -138,8 +138,9 @@ PLAN.md §4 step 5: the port checked against a doc clause by clause, without a r
 | Date | Docs | Outcome |
 |---|---|---|
 | 2026-10-09 | physics.md, crash.md, rivals.md, rails.md, stalls.md, ai.md, presses.md | About 50 differences: the clear ones ported that day (the touchdown's `ground_enter`, the landing search's pick, the side grip's boost, the AI's dispatch by state, the stall's rail catch and fall, the recover bonus's timing, and others: `git log` of that date); the rest are the "open points" rows of [deviations.md](../deviations.md). presses.md found none. race.md found none outside the register. |
+| 2026-10-09 | tricks.md, anim.md, camera.md, rider.md, main.md (the riders' tick) | About 40 more: ported that day where the doc settles them (the trick boost cleared by a landing's gain, the jump's bonus paid once, an object's landing leaving the air state, the rotation's rates, the camera's forward and previous normal, the catch anim's time, the air anims' swaps, the turn round's aims, `rider_place`'s up and kept ticks, the teleport's tricks, a punch seen the tick it starts); the rest the "open points" rows. |
 
-Not yet audited: tricks.md, anim.md, camera.md, rider.md, scripts.md, sound.md, speech.md, nis.md, the presentation docs (render.md, effects.md, ui.md) and the HUD.
+Not yet audited: scripts.md, sound.md, speech.md, nis.md, race.md's flow in `ssx3_hud`, the presentation docs (render.md, effects.md, ui.md) and the HUD.
 
 ## Conventions
 
