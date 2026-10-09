@@ -3591,19 +3591,23 @@ impl Board {
     }
 
     /// The model's forward in the world before its drawn turns: the rail's
-    /// model heading, turned round with the stance flag.
+    /// model heading square to the frame's up, turned round with the stance
+    /// flag (across the rail in grind stances 3 and 4).
     pub fn model_forward(&self) -> Vec3 {
-        let f = self.frame_forward();
+        let h = self.rail_model_heading();
+        let f = (h - self.up * h.dot(self.up)).normalize_or(h);
         if self.stance() { -f } else { f }
     }
 
     /// The frame's forward (`Rider+0x1B0`): the heading square to the
     /// frame's up (the port keeps the heading in the ground's plane, the
-    /// game's frame pitches with its up), on a rail turned by the grind
-    /// stance's quarter. What the glances and the AI's rows take their
-    /// bearing from (atan2 of its y and x).
+    /// game's frame pitches with its up). On a rail it lies along the rail
+    /// in every grind stance (`rail_face` turns the frame a quarter from a
+    /// board across it, the model's root turned back). What the glances,
+    /// the AI's rows and `rider_bounds`' box take it from (the bearing as
+    /// atan2 of its y and x).
     pub fn frame_forward(&self) -> Vec3 {
-        let h = self.rail_model_heading();
+        let h = self.heading;
         (h - self.up * h.dot(self.up)).normalize_or(h)
     }
 
@@ -4877,6 +4881,9 @@ mod tests {
         let (b, _) = drop_facing(&w, Vec3::new(1000.0, 0.0, -200.0), Vec3::Y);
         let g = b.rail.expect("not caught");
         assert!(g.stance >= 3, "{g:?}");
+        // The frame faces along the rail, the model across it.
+        assert!(b.frame_forward().dot(g.dir).abs() > 0.99, "{:?} {:?}", b.frame_forward(), g.dir);
+        assert!(b.model_forward().dot(g.dir).abs() < 0.1, "{:?} {:?}", b.model_forward(), g.dir);
         // Along it: nose first.
         let (b, _) = drop_on(&w, Vec3::new(1000.0, 0.0, -200.0));
         assert_eq!(b.rail.map(|g| g.stance), Some(1));
