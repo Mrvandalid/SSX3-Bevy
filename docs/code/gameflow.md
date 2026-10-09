@@ -499,7 +499,7 @@ What the luno area holds besides the VM:
 | `0x238038` | gamemode_select | read | Picks the handler for an event type (below). |
 | `0x2381B0` | gamemode_init_handler | read | The handler's `+0x14` (its set-up), then six words at `0x5360D0` cleared. |
 | `0x238220` | — | skim | From the yes/no dialogs (a restart). |
-| `0x238230` | — | skim | A rider's finish (`rider_finish`): the event's record, the character, the profile; the medal after the final ([backend.md](backend.md)). |
+| `0x238230` | `rider_result_submit` | read | A rider's finish (`rider_finish`): the handler's `+0x44` fills its result; unless the event's id is above 0x10 or a replay plays back, `score_submit` with it, then for rider 0 the mountain-mastered milestone, and after the final heat `score_event_finished` ([backend.md](backend.md), *Results and medals*). Ported for the records: `crate::hud` (ssx3-game). |
 | `0x2383E8`–`0x238468` (3) | — | skim | Forward to the current handler: `0x2383E8` (from the riders, `0x1194C0`), `0x238428` (a native), `0x238468` its `+0x4C` (14 callers). |
 | `0x2384A8`–`0x238778` (2) | — | skim | Save and load the game-mode manager's fields to a stream; no callers found. |
 | `0x238B58` | gmhandler_reset | read | The handlers' common `+0x1C`: the manager's fields cleared (type and handler −1, the heat 0, the characters and times), then the handler's `+0x2C`. |

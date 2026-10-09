@@ -390,7 +390,7 @@ Every post a race makes comes before the slots' clock in the same tick (the ride
 | 10, 11 | `42freestyle_standings`, `43final_standings` | standings |
 | 12, 13 | `finishov` (`0x1E7BF8`, `0x1E8248`) | the finish |
 | 14 | (`0x20A3C8`) | an empty overlay that hides the HUD |
-| 15, 16 | `61toptimes`, `62reward_list` | top times, rewards |
+| 15, 16 | `61toptimes` (`0x1F79A0`), `62reward_list` | top times, rewards |
 | 17 | `64replay` | the replay menu |
 | 18, 19 | `119Save Replay` (`0x1FDC38`, `0x1FE9B0`) | save the replay |
 | 20, 21, 22 | `68rival_pre`, `50multifs_pre`, `70peakchal_results` | |
@@ -457,7 +457,9 @@ Ported in `ssx3_hud::overlay` (the screens) and `ssx3_hud::flow` (the states, `o
 
 **The restart in place** (`race_restart_in_place`, `0x230298`): `race_reset` (`0x230170`), `gamemode_init_handler` (the event's handler set up again: a Quick Play race, heat 3, seats its rival and AI again), every rider's reward value (`Rider+0x2F8`) cleared, **state 1 with parameter 2 at once**, `audio_race_restart`. **`race_reset`** (`0x230170`, also from the retry state 13 and the dialogs' kind 4): `0x26C7B8` on `+0x34`, `wscriptman_reset`, the objects made since joined to group 1, groups 1 and 8 cleared (`objects_clear`), the riders' manager's `+0xCC` vtable `+0x2C` with 3, `slides_free`, the views' restart (`0x22E7B8`), `world_reset_instance_flags`, `replay_reset`, the NIS's reset (`0x278708`), **`cam_race_start`**, the crowds' reset (`0x229488`), `0x343688` (the 3D crowds), `multiparticles_clear`, the HUD's message 7 (`uistack_find("hud")`'s `+0xC4`), `scripts_start`, `challenges_start`, `audio_race_restart_event`. Then state 1 places the riders on the grid (`gamestate_setup_tick`, [gameflow.md](gameflow.md)), state 2 shows the screen before the race, state 3 counts down.
 
-Ported: the three screens, `ov_one_option`, `ov_flow_tick`, `ov_after_close` (without the map, the multiplayer standings, the replay menu and the top times, which the port hasn't), the dialogs' kinds 0 and 1, the restart in place and the retry ([deviations](../deviations.md), *The HUD*).
+**The top times** (id 15, vtable `0x473110`, read 2026-10-09; opened by the results after a run entered in the records, and by the standings' Records; [backend.md](backend.md), *Results and medals*, for the records). Its setup (`ov_toptimes_setup`, `0x1F79A0`): `+0xA0` (an item chosen) cleared; `61toptimes` with thread 0 as `+0x40`, then `OV_darkblue` with thread 0; `ov_enter_hide_hud`. As its objects are made (`ov_toptimes_object`, `0x1F7EB0`, `+0x94`): `continue` labelled `kT_CMNContinue`, or `kT_OVRCMNReturn` when gp−0x9F0 is set (the standings' Records sets it to 1), value 0; `saverecords` value 1. Then `track_xxx`: type 5 "%S - Jam" of the event's name; types 6–11 the peak challenge's name (`0x1FD1D8`, not read); else "%S - %s" of the event's name and the kind's word (0 and 5 `kT_cmnRaceCaps`, 1 `kT_cmnSlopeCaps`, 2 `kT_cmnBigAirCaps`, 3 `kT_cmnPipeCaps`, others none). Kinds 0 and 5 show `time`, `top5record` and `helptext01` and hide `points`, `top5scores` and `helptext02`, the other kinds the reverse (and their values as "%d"). `ngca`, `xba` and `ps2x` shown (the screen has only `ps2x`, the PS2's button); with gp−0x9F0 set both help lines hidden. Lines 1–5: `name0<i>` the record's name (`score_record_name`, `0x155278`), `with0<i>` its character's first name (`score_record_character_name`, `0x155200`: `charDB`'s at `0x530390` + character × 0x88), `time0<i>` its value (`score_record_value`, through `ov_time_text` for kinds 0 and 5); then `fe_sound(14)`. No name is asked for: a record takes the player's slot name as the run is entered. Start (`ov_toptimes_start`, `0x1F7F50`): the base start, then with the Score interface's `+0x18` ≥ 0 the line of that rank (`0<n>`, `name0<n>`, `with0<n>`, `time0<n>`, n = rank + 1) pulses (`ov_pulse_line`, `@TextPulseWhiteOrange`), and in Multiplayer `+0x1C`'s line too. Answers (`0x1F8110`, not a Ghidra function): 6 → 0x101, else 0. Element events (`0x1F8120`, not one either): chosen (5) → its `+0xD4` (`ov_toptimes_chosen`, `0x1F8160`): unless `+0xA0` is set, the item's value 0 sets `+0xA0` and gp−0x9F4 = 1 (`ov_after_close` next), 1 sets `+0xA0` and opens 19 (the save). Back does nothing. Its threads: frame 30 fades it in and runs the state (0x42); `continue`'s and `saverecords`' focus frames (40, 45) move the highlight; their chosen and back thread (`TransitionOut`, frame 54) leaves (0x43) and closes the state at 74. After it, `ov_after_close` (above): the save (19) when gp−0x9F0 is 0x13, else the rewards' list when there are any, else the results screen (`ov_results_screen`: the race's final standings, 11).
+
+Ported: the four screens, `ov_one_option`, `ov_flow_tick`, `ov_after_close` (without the map, the multiplayer standings, the replay menu, the replay save and the rewards' list, which the port hasn't: Save Records' 19 opens nothing, so the top times close and come back), `ov_open_event_screen(7)`, the dialogs' kinds 0 and 1, the restart in place and the retry ([deviations](../deviations.md), *The HUD*).
 
 ## The message center
 
@@ -568,7 +570,7 @@ Ported: the three screens, `ov_one_option`, `ov_flow_tick`, `ov_after_close` (wi
 | `0x1F8770` | — | skim | The pause menu's update: the "NewMail" pulse, `ov_update`, an online pause. |
 | `0x20D380`, `0x20D538`, `0x20D5B0` | `ov_yesno_setup`, — | read | The yes/no dialog's setup, its menu's first selection, its answers. |
 | `0x20D5D8` | `ov_yesno_event` | read | Above. |
-| `0x20CD40` | `ov_after_close` | read | Above. |
+| `0x20CD40` | `ov_after_close` | read, ported | Above. `ssx3_hud::flow` (without the map, the Multiplayer standings, the replay menu, the replay save and the rewards' list). |
 | `0x1E7BF8` | `ov_finish_setup` | read, ported | Above. `ssx3_hud::overlay`. |
 | `0x1E80E0`, `0x1E81A8`, `0x1E81F8`, `0x1E8218` | `ov_finish_update`, `ov_finish_event`, — | read, ported | The finish's update, element events, answers and message (*After an overlay closes*). |
 | `0x1E8248`, `0x1E8800` | — | skim | The trick events' finish (13). |
@@ -616,7 +618,7 @@ Ported: the three screens, `ov_one_option`, `ov_flow_tick`, `ov_after_close` (wi
 | `0x1F37D8`–`0x1F4770` (13) | — | skim | The lodge (`28lodge`), quit and save prompts, profile load, rider details, cheat characters: front-end states. |
 | `0x1F4878`–`0x1F54F8` (15), `0x1F5550`–`0x1F6F78` (14) | — | skim | Buying attributes (`33buyattribs`, `UITRICKBUY`); career stats and highlights (`35car_stat`). |
 | `0x1F71E0`–`0x1F7848` (16) | — | skim | Enter the lodge (31), a big challenge's start (29) and failure (30). |
-| `0x1F79A0`–`0x1F8160` (6) | — | skim | Top times (15). |
+| `0x1F79A0`, `0x1F7EB0`, `0x1F7F50`, `0x1F8110`, `0x1F8120`, `0x1F8160` | `ov_toptimes_setup`, `ov_toptimes_object`, `ov_toptimes_start`, —, —, `ov_toptimes_chosen` | read, ported | The top times (15): its setup, its items as they're made, its start, its answers (not a Ghidra function), its element events (not one either) and its chosen item (*The race's screens in detail*). `ssx3_hud::overlay`. |
 | `0x1F91D0`–`0x1FAB50` (7) | — | skim | The options overlay (7). |
 | `0x1FAB60`–`0x1FB5D0` (11) | — | skim | Online errors (39): cancel, continue. |
 | `0x1FB700`–`0x1FDBD0` (16) | — | skim | The pre-race screens (8, 9, 20, 21); 8's read (rows above). |
@@ -625,7 +627,7 @@ Ported: the three screens, `ov_one_option`, `ov_flow_tick`, `ov_after_close` (wi
 | `0x200260`–`0x2086C0` (42) | — | skim | The peaks and the map: the transport overlay (33), peak goals and locks. |
 | `0x2086F0`–`0x20A0D0` (19) | — | skim | Session points (32): the map's icons. |
 | `0x20A1F0`–`0x20A940` (9) | — | skim | Time formatting (`%02.0f:%02.0f`), help text, the PDA template, `0x20A8F8` (the next screen by event type); `0x20A1F0`, `0x20A738`, `0x20A8F8` read (rows above). |
-| `0x20A940` | `ov_open_event_screen` | read | The event's screen for state 2 (*What moves them*, [gameflow.md](gameflow.md)) and state 7: in free ride none (gp−0x9F4 = 2 for state 2, 4 for state 7); with a new record the top times (15; online `ov_results_screen`'s), else with rewards the list (16), else `ov_results_screen`'s; outside the challenges `0x2703E0` on the replay; online the session's timer 36,000. Nothing while a replay plays back; none chosen: gp−0x9F4 = 2. |
+| `0x20A940` | `ov_open_event_screen` | read | The event's screen for state 2 (*What moves them*, [gameflow.md](gameflow.md)) and state 7: in free ride none (gp−0x9F4 = 2 for state 2, 4 for state 7); with a new record the top times (15; online `ov_results_screen`'s), else with rewards the list (16), else `ov_results_screen`'s; outside the challenges `0x2703E0` on the replay; online the session's timer 36,000. Nothing while a replay plays back; none chosen: gp−0x9F4 = 2. Ported (state 7, offline, without the replay's call and with no rewards): `ssx3_hud::flow`. |
 | `0x20CBA0`–`0x20E860` (25) | — | skim | The pause checks, the yes/no dialog, the replay menu (17: `0x20DCB0`, `0x20DF80`, `0x20E578`). |
 | `0x20E980`–`0x210940` (15) | — | skim | Trophy (`34trophy`), percent complete. |
 | `0x210988`–`0x212180` (22) | — | skim | Private messages (40), the keyboard, the profile save (36). |

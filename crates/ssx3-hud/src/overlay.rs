@@ -14,6 +14,7 @@
 //! gp−0x9F0) in [`Overlays::after`] and [`Overlays::choice`]
 //! ([`crate::flow`]).
 
+use crate::records::Records;
 use crate::ui::{self, Ctx, Owner, Screen, StateEvent, flag};
 use ssx3_formats::lui::name_hash;
 
@@ -54,14 +55,17 @@ pub struct RaceInfo {
     pub kind: u8,
     pub event_type: u8,
     pub heat: i32,
-    /// The event's name (`0x144BF0`: the events table's, `0x43D554`).
+    /// The event (`0x52FFF0`: its index in the events table, `0x43D550`,
+    /// which is also its id; −1 when the course is none of them) and its
+    /// name (`0x144BF0`: the table's, `0x43D554`).
+    pub event_id: i32,
     pub event: String,
     /// Each rider's name by slot (`0x14EEC8`: its character's first name in
     /// `charDB`, `0x530390` + character × 0x88).
     pub names: Vec<String>,
-    /// The event's best time on record, in seconds (`0x1551A0`: the first
-    /// of its records row, `records_row`).
-    pub record: i32,
+    /// The characters' first names (`charDB`'s, by character), which the
+    /// top times give each record's character by.
+    pub characters: Vec<String>,
     /// The player's slot (`newplayer_nth_used_slot(…, 0)`).
     pub player: usize,
     /// The results: each slot's time in ticks (`0x536040`), place, 0 first
@@ -77,14 +81,12 @@ pub struct RaceInfo {
     /// bronze; set only in World Circuit, −1 from each event's start,
     /// `0x158EA0`).
     pub medal: Option<u8>,
-    /// A new record entered (the Score interface's `+0x18`, `+0x1C` ≥ 0).
-    pub new_record: bool,
 }
 
 impl Default for RaceInfo {
     /// A Quick Play race.
     fn default() -> Self {
-        RaceInfo { mode: 1, kind: 0, event_type: 0, heat: 3, event: String::new(), names: Vec::new(), record: 0, player: 0, times: Vec::new(), places: Vec::new(), dnf: Vec::new(), order: Vec::new(), player_out: false, medal: None, new_record: false }
+        RaceInfo { mode: 1, kind: 0, event_type: 0, heat: 3, event_id: -1, event: String::new(), names: Vec::new(), characters: Vec::new(), player: 0, times: Vec::new(), places: Vec::new(), dnf: Vec::new(), order: Vec::new(), player_out: false, medal: None }
     }
 }
 
@@ -208,6 +210,13 @@ struct Standings {
 }
 
 #[derive(Debug, Clone)]
+struct TopTimes {
+    /// `+0xA0`: an item chosen (its setup clears it; once set, the items
+    /// do nothing more).
+    chosen: bool,
+}
+
+#[derive(Debug, Clone)]
 enum Kind {
     Pause(Pause),
     YesNo(YesNo),
@@ -219,6 +228,8 @@ enum Kind {
     Finish(Finish),
     /// The final standings (11, `43final_standings`, vtable `0x473BF0`).
     Standings(Standings),
+    /// The top times (15, `61toptimes`, vtable `0x473110`).
+    TopTimes(TopTimes),
 }
 
 /// A state on the stack (`uistate_new`).
@@ -269,6 +280,9 @@ pub struct Overlays {
     platinum: bool,
     /// What the overlays show of the race.
     pub info: RaceInfo,
+    /// The records (the Score interface's): the screen before the race,
+    /// the finish, the results and the top times read them.
+    pub records: Records,
     /// What the overlays asked of the game since last taken.
     pub requests: Vec<Request>,
     /// The UI sounds played (`OVUISound`), since last taken.
@@ -301,23 +315,25 @@ impl Overlays {
     /// The GameModule's pause (`0x230A24`): the menu for the event
     /// (`ov_open_pause`, `0x20CA58`; 5 here), the game-state kind 2 pushed.
     pub fn pause(&mut self) {
-        self.open(5);
+        let _ = self.open(5);
         self.game_states.push(2);
     }
 
     /// `ov_open` (`0x20AB98`): the overlay of an id made (phase 1) and
     /// pushed (`uistack_push`, `0x39EE70`): with nothing active it starts
     /// (phase 2); else a running top closes (phase 7, kept) and this waits.
-    pub(crate) fn open(&mut self, id: u32) {
+    /// False for an overlay the port hasn't (nothing pushed).
+    pub(crate) fn open(&mut self, id: u32) -> bool {
         let kind = match id {
             5 => Kind::Pause(Pause { options: MENU5.to_vec(), allowed: [true; 14], leaving: false, fresh: true, highlight: None }),
             8 => Kind::PreRace,
             0xB => Kind::Standings(Standings { fill: false }),
             // `+0xA0` = 1; its id the hash of `finishov`.
             0xC => Kind::Finish(Finish { timer: 0.0, ready: true }),
+            0xF => Kind::TopTimes(TopTimes { chosen: false }),
             0x17 => Kind::YesNo(YesNo { kind: 0 }),
             0x18 => Kind::YesNo(YesNo { kind: 1 }),
-            _ => return,
+            _ => return false,
         };
         let mut s = State { id, kind, main: 0, phase: 1, again: false, active: false, drawn: false, destroy: false, screens: Vec::new() };
         match self.stack.iter_mut().find(|s| s.active) {
@@ -332,6 +348,7 @@ impl Overlays {
             }
         }
         self.stack.insert(0, s);
+        true
     }
 
     /// `0x39F390`: every state on the stack closing (phase 7, active,
@@ -490,8 +507,9 @@ impl Overlays {
                 }
                 Op::CloseAll => self.close_all(),
                 Op::Open(id) => {
-                    self.open(id);
-                    pushed += 1;
+                    if self.open(id) {
+                        pushed += 1;
+                    }
                 }
             }
         }
@@ -647,6 +665,7 @@ impl Overlays {
                     screen.menu_select(ctx, &mut Quiet, m, 1);
                 }
             }
+            Kind::TopTimes(_) => self.top_times_setup(ctx, s),
         }
     }
 
@@ -715,6 +734,12 @@ impl Overlays {
             Kind::Standings(_) => {
                 let at = self.info.player_place() + 1;
                 vec![format!("rider{at}"), format!("timePoints{at}")]
+            }
+            // The top times' (`0x1F7F50`): the line of the run just entered
+            // (`+0x18`), and in Multiplayer the second player's (`+0x1C`).
+            Kind::TopTimes(_) => {
+                let ranks = if self.info.mode == 2 { &self.records.rank[..] } else { &self.records.rank[..1] };
+                ranks.iter().filter(|&&r| r >= 0).flat_map(|&r| ["", "name", "with", "time"].map(|p| format!("{p}0{}", r + 1))).collect()
             }
             _ => Vec::new(),
         };
@@ -843,7 +868,7 @@ impl Overlays {
                 None => set_drawn(s, &line, false),
             }
         }
-        set_raw(s, "topTime", &time_text(info.record));
+        set_raw(s, "topTime", &time_text(self.records.value(info.event_id, info.event_type, 0)));
     }
 
     /// The finish (`ov_finish_setup`, `0x1E7BF8`): `finishov` from its thread
@@ -880,7 +905,7 @@ impl Overlays {
         for (m, name) in ["platinum", "gold", "silver", "bronze"].into_iter().enumerate() {
             set_shown(s, name, medal(m as u8));
         }
-        set_drawn(s, "new_record", info.new_record);
+        set_drawn(s, "new_record", self.records.new_record());
         if info.mode == 2 || info.player_out || (6..=8).contains(&info.event_type) {
             set_shown(s, "screendata", false);
             set_shown(s, "3D Ov", false);
@@ -1026,6 +1051,75 @@ impl Overlays {
         }
     }
 
+    /// The top times (`ov_toptimes_setup`, `0x1F79A0`): its item not yet
+    /// chosen; `61toptimes` and the dark blue panel, each from its thread 0
+    /// (as its objects are made, `0x1F7EB0`: `continue` labelled Continue,
+    /// or Return when the standings' Records opened it, gp−0x9F0 set, its
+    /// value 0, and `saverecords` 1); the HUD hidden; the event and its
+    /// kind's word; the time or the points column, heading and help line by
+    /// the kind; the platforms' button icons shown (`ngca`, `xba`, `ps2x`;
+    /// the screen has only the last); no help line from the standings; and
+    /// each of the event's five records: its name, its character's first
+    /// name and its value (a time, or "%d"). `fe_sound(14)` last.
+    fn top_times_setup(&mut self, ctx: &Ctx, s: &mut State) {
+        if let Kind::TopTimes(t) = &mut s.kind {
+            t.chosen = false;
+        }
+        if !load(ctx, s, "61toptimes", true) {
+            return;
+        }
+        {
+            let screen = &mut s.screens[s.main];
+            if let Some(k) = screen.find_name("continue") {
+                screen.set_text_key(k, name_hash(if self.choice == 0 { "kT_CMNContinue" } else { "kT_OVRCMNReturn" }));
+                screen.elements[k].value = 0;
+            }
+            if let Some(k) = screen.find_name("saverecords") {
+                screen.elements[k].value = 1;
+            }
+        }
+        load(ctx, s, "OV_darkblue", false);
+        self.hide += 1;
+        let info = self.info.clone();
+        let (event, ty, kind) = (info.event_id, info.event_type, info.kind);
+        let title = match ty {
+            5 => format!("{} - Jam", info.event),
+            // A peak challenge's name (`0x1FD1D8`, not read: the port has
+            // no challenges).
+            6..=11 => info.event.clone(),
+            _ => {
+                let word = match kind {
+                    0 | 5 => Some("kT_cmnRaceCaps"),
+                    1 => Some("kT_cmnSlopeCaps"),
+                    2 => Some("kT_cmnBigAirCaps"),
+                    3 => Some("kT_cmnPipeCaps"),
+                    _ => None,
+                };
+                format!("{} - {}", info.event, word.and_then(|k| ctx.strings.get(name_hash(k))).unwrap_or(""))
+            }
+        };
+        set_raw(s, "track_xxx", &title);
+        let times = kind == 0 || kind == 5;
+        for (name, on) in [("time", times), ("points", !times), ("top5record", times), ("top5scores", !times), ("helptext01", times), ("helptext02", !times)] {
+            set_shown(s, name, on);
+        }
+        for name in ["ngca", "xba", "ps2x"] {
+            set_shown(s, name, true);
+        }
+        if self.choice != 0 {
+            set_shown(s, "helptext01", false);
+            set_shown(s, "helptext02", false);
+        }
+        for i in 0..5 {
+            let n = i + 1;
+            set_raw(s, &format!("name0{n}"), self.records.name(event, ty, i));
+            let character = self.records.character(event, ty, i).and_then(|c| info.characters.get(c as usize)).map_or("", String::as_str);
+            set_raw(s, &format!("with0{n}"), character);
+            let value = self.records.value(event, ty, i);
+            set_raw(s, &format!("time0{n}"), &if times { time_text(value) } else { value.to_string() });
+        }
+    }
+
     /// The overlays' draw (`uistack_draw`, `0x39E730`): the stack's drawn
     /// states (bottom first, so the top draws last), then the residents.
     pub fn draw(&mut self, ctx: &Ctx, out: &mut ui::Output) {
@@ -1166,6 +1260,25 @@ impl Owner for StateOwner<'_> {
                     self.o.choice = screen.elements[element].value;
                 }
             }
+            // `0x1F8120`: chosen, its `+0xD4` (`ov_toptimes_chosen`,
+            // `0x1F8160`): once, Continue (0) the flow's next step after
+            // it; Save Records (1) the save (19, `ov_open(0x13)`), which
+            // the port hasn't.
+            Kind::TopTimes(t) => {
+                if event == 5 && !t.chosen {
+                    match screen.elements[element].value {
+                        0 => {
+                            t.chosen = true;
+                            self.o.after = 1;
+                        }
+                        1 => {
+                            t.chosen = true;
+                            self.o.ops.push(Op::Open(0x13));
+                        }
+                        _ => {}
+                    }
+                }
+            }
         }
     }
 
@@ -1186,8 +1299,9 @@ impl Owner for StateOwner<'_> {
                 }
             }
             Kind::Pda => 0x101,
-            // `0x20D350`, `0x1E7BC0`: chosen, the item's thread and sound.
-            Kind::PreRace | Kind::Standings(_) => {
+            // `0x20D350`, `0x1E7BC0`, `0x1F8110`: chosen, the item's thread
+            // and sound.
+            Kind::PreRace | Kind::Standings(_) | Kind::TopTimes(_) => {
                 if n == 6 {
                     0x101
                 } else {
@@ -1340,13 +1454,26 @@ pub fn event_by_code(exe: &ssx3_formats::elf::Image, code: &str) -> Option<(usiz
     })
 }
 
-/// The best value on record in a records row (`0x1551A0`: the row's first
-/// of five, `records_row` `0x14AB20`), as the game starts with it
-/// (`be_library_init` copies the defaults at `0x43F728` to `0x535618`: 26
-/// rows of five records of 20 bytes, the value first). A race's row is 12
-/// plus its event (`result_slot`, `0x14AB68`), its values whole seconds.
-pub fn record(exe: &ssx3_formats::elf::Image, row: usize) -> Option<i32> {
-    exe.read(0x43F728 + 100 * row as u32, 4).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+/// `ov_results_screen` (`0x20A8F8`): the results screen for an event type
+/// and heat: a peak challenge's (types 6–11) 0x16; the final standings
+/// (11) for types 0, 4 and 5 or the final heat; else the freestyle
+/// standings (10).
+pub fn results_screen(event_type: u8, heat: i32) -> u32 {
+    let t = u32::from(event_type);
+    if t.wrapping_sub(6) < 6 {
+        0x16
+    } else if t.wrapping_sub(4) > 1 && t != 0 && heat != 3 {
+        0xA
+    } else {
+        0xB
+    }
+}
+
+/// A rider's slot name as a new game has it (`0x147170`: the working
+/// slot's name, empty without a profile, made from `kT_MEMPlayerName` with
+/// the rider's index + 1, "PLAYER 1").
+pub fn slot_name(strings: &ui::Strings, rider: usize) -> String {
+    strings.get(name_hash("kT_MEMPlayerName")).map_or_else(String::new, |f| f.replacen("%d", &(rider + 1).to_string(), 1))
 }
 
 /// The characters' first names (`charDB.dbl`, ten records of 0x88 bytes,
@@ -1464,9 +1591,71 @@ mod tests {
         let exe = ssx3_formats::elf::Image::parse(&std::fs::read(root.join("SLES_516.97")).unwrap()).unwrap();
         assert_eq!(event_by_code(&exe, "ARA1"), Some((0, "Snow Jam".to_string())));
         assert_eq!(event_by_code(&exe, "ERA5"), Some((4, "Gravitude".to_string())));
-        // Snow Jam's best is 2:57, Metro-City's 2:58.
-        assert_eq!((record(&exe, 12), record(&exe, 13)), (Some(177), Some(178)));
         let names = first_names(&std::fs::read(root.join("DATA/BE/CHARDB.DBL")).unwrap());
         assert_eq!((names.len(), names[2].as_str(), names[9].as_str()), (10, "Allegra", "Viggo"));
+        // A new game's name for the player's rider.
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
+        let strings = Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/OVAMER.LOC")).unwrap()]);
+        assert_eq!(slot_name(&strings, 0), "PLAYER 1");
+    }
+
+    /// The top times after a run entered fourth on Snow Jam: the event's
+    /// five records with their characters' names, Continue, the race's
+    /// help line; from the standings' Records, Return and no help line.
+    /// The finish shows `new_record` while the run's rank stands.
+    #[test]
+    fn retail_the_top_times_lines() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let a = crate::Assets::load(&root).unwrap();
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
+        let strings = Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/OVAMER.LOC")).unwrap()]);
+        let ctx = Ctx { lui: &a.textures, strings: &strings, fonts: [&a.fefont, &a.hudfont] };
+        let exe = ssx3_formats::elf::Image::parse(&read("SLES_516.97")).unwrap();
+        let mut records = Records::defaults(&exe).unwrap();
+        records.submit(&crate::records::Run { profile: 0, character: 4, name: "PLAYER 1", event: 0, event_type: 0, kind: 0, result: 12_000, humans: 1, rules: false });
+        let info = RaceInfo { event_id: 0, event: "Snow Jam".into(), characters: first_names(&read("DATA/BE/CHARDB.DBL")), ..RaceInfo::default() };
+        let text = |o: &Overlays, name: &str| {
+            let s = &o.stack[0];
+            let screen = &s.screens[s.main];
+            let e = &screen.elements[screen.find_name(name).unwrap()];
+            let ui::Data::Text(t) = &e.data else { panic!("{name} isn't a text") };
+            (t.key, t.lines.iter().map(|l| String::from_utf16_lossy(l)).collect::<Vec<_>>().join("/"), e.is(flag::VISIBLE))
+        };
+        for choice in [0, 1] {
+            let mut o = Overlays { info: info.clone(), records: records.clone(), choice, ..Overlays::default() };
+            assert!(o.open(0xF));
+            for _ in 0..90 {
+                o.tick(&ctx, &Input::default());
+            }
+            assert_eq!((o.stack[0].phase, o.hide), (5, 1));
+            let caps = strings.get(name_hash("kT_cmnRaceCaps")).unwrap();
+            assert_eq!(text(&o, "track_xxx").1, format!("Snow Jam - {caps}"));
+            assert_eq!((text(&o, "name01").1, text(&o, "with01").1, text(&o, "time01").1), ("BOMBER".into(), "Griff".into(), "02:57".into()));
+            assert_eq!((text(&o, "name04").1, text(&o, "with04").1, text(&o, "time04").1), ("PLAYER 1".into(), "Zoe".into(), "03:20".into()));
+            assert_eq!(text(&o, "time05").1, "03:24");
+            let label = if choice == 0 { "kT_CMNContinue" } else { "kT_OVRCMNReturn" };
+            assert_eq!(text(&o, "continue").0, name_hash(label));
+            assert_eq!((text(&o, "helptext01").2, text(&o, "helptext02").2, text(&o, "points").2), (choice == 0, false, false));
+            let mut out = ui::Output::default();
+            o.draw(&ctx, &mut out);
+            assert!(out.quads().count() > 0);
+        }
+        // The finish with the rank standing, and without.
+        for (rank, shown) in [([3, -1], true), ([-1, -1], false)] {
+            let mut o = Overlays { info: info.clone(), records: records.clone(), ..Overlays::default() };
+            o.records.rank = rank;
+            o.open(0xC);
+            o.tick(&ctx, &Input::default());
+            let s = &o.stack[0];
+            let screen = &s.screens[s.main];
+            assert_eq!(screen.elements[screen.find_name("new_record").unwrap()].is(flag::VISIBLE), shown);
+        }
+    }
+
+    #[test]
+    fn the_results_screen_by_type_and_heat() {
+        // A race, big air in its final, a slope style heat, a peak challenge.
+        assert_eq!((results_screen(0, 1), results_screen(2, 3), results_screen(1, 2), results_screen(7, 3)), (0xB, 0xB, 0xA, 0x16));
+        assert_eq!((results_screen(4, 0), results_screen(5, 0), results_screen(12, 3)), (0xB, 0xB, 0xB));
     }
 }

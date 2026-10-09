@@ -168,21 +168,24 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
     if let Some(radar) = ride.as_ref().and_then(|r| r.radar.clone()) {
         hud.progress.load(radar);
     }
-    // What the overlays show of the race: the event's name and record (the
-    // executable's tables, by the course's code), the riders' names.
+    // What the overlays show of the race: the event (the executable's
+    // table, by the course's code), the riders' names, the characters'; the
+    // records as a new game has them (the disc's), kept for the session.
     let mut info = ssx3_hud::overlay::RaceInfo::default();
+    let exe = std::fs::read(extracted.join("SLES_516.97")).ok().and_then(|d| ssx3_formats::elf::Image::parse(&d).ok());
+    let records = exe.as_ref().and_then(ssx3_hud::records::Records::defaults).unwrap_or_default();
     if let Some(ride) = ride.as_ref() {
-        let exe = std::fs::read(extracted.join("SLES_516.97")).ok().and_then(|d| ssx3_formats::elf::Image::parse(&d).ok());
         let event = exe.as_ref().zip(ssx3_ride::rivals::course_code(&ride.world, ride.location)).and_then(|(exe, code)| ssx3_hud::overlay::event_by_code(exe, &code));
-        if let (Some(exe), Some((k, name))) = (exe.as_ref(), event) {
+        if let Some((k, name)) = event {
+            info.event_id = k as i32;
             info.event = name;
-            info.record = ssx3_hud::overlay::record(exe, 12 + k).unwrap_or(0);
         }
-        let names = std::fs::read(extracted.join("DATA/BE/CHARDB.DBL")).map(|d| ssx3_hud::overlay::first_names(&d)).unwrap_or_default();
-        info.names = ride.race.racers.iter().map(|r| names.get(r.board.character).cloned().unwrap_or_default()).collect();
+        info.characters = std::fs::read(extracted.join("DATA/BE/CHARDB.DBL")).map(|d| ssx3_hud::overlay::first_names(&d)).unwrap_or_default();
+        info.names = ride.race.racers.iter().map(|r| info.characters.get(r.board.character).cloned().unwrap_or_default()).collect();
     }
     let mut flow = ssx3_hud::flow::Flow::default();
     flow.overlays.info = info;
+    flow.overlays.records = records;
     let script = std::env::var("SSX3_UI_KEYS").unwrap_or_default().split(',').filter_map(|s| s.split_once(':')).filter_map(|(t, k)| Some((t.trim().parse().ok()?, k.trim().to_string()))).collect();
     commands.insert_resource(GameHud {
         hud,
@@ -345,6 +348,29 @@ pub fn tick(ride: Option<ResMut<crate::ride::Ride>>, hud: Option<ResMut<GameHud>
     let results = race.results();
     let humans = || race.racers.iter().filter(|r| matches!(r.control, ssx3_ride::race::Control::Player));
     let status = ssx3_hud::flow::Status { started: ride.last.started, over: results.is_some(), stopped: humans().all(|r| r.board.speed() <= FINISH_STOPPED), dnf: false };
+    // The riders past the line this step (`rider_finish`, `0x125108`, and
+    // its `0x238230`): each submitted (`score_submit`), which enters a human
+    // player's run in the records; the others have no profile (2). Its
+    // result is its finish time in ticks.
+    for &k in &ride.last.finished {
+        let r = &race.racers[k];
+        let profile = race.racers[..k].iter().filter(|r| matches!(r.control, ssx3_ride::race::Control::Player)).count() as u32;
+        let profile = if matches!(r.control, ssx3_ride::race::Control::Player) { profile.min(1) } else { 2 };
+        let name = ssx3_hud::overlay::slot_name(&hud.strings, k);
+        let info = &hud.flow.overlays.info;
+        let run = ssx3_hud::records::Run {
+            profile,
+            character: r.board.character as u32,
+            name: &name,
+            event: info.event_id,
+            event_type: info.event_type,
+            kind: info.kind,
+            result: (r.finished.unwrap_or(0.0) * 60.0).round() as u32,
+            humans: humans().count() as u32,
+            rules: false,
+        };
+        hud.flow.overlays.records.submit(&run);
+    }
     if let Some(results) = &results {
         let info = &mut hud.flow.overlays.info;
         info.order = results.iter().map(|&(k, _, _)| k).collect();

@@ -10,9 +10,10 @@
 //! name, the meter (its coil, stem and the trick level's letters), the
 //! speedometer, the switch icon, the progress bar and the finish. The UI
 //! engine's screens ([`ui`]) carry the in-race overlays ([`overlay`]): the
-//! pause menu and its dialogs, the screen before the race, the finish and
-//! the standings, which the race's flow ([`flow`]: the GameModule's states,
-//! with the restart in place) opens. What isn't ported is listed in
+//! pause menu and its dialogs, the screen before the race, the finish, the
+//! standings and the top times, which the race's flow ([`flow`]: the
+//! GameModule's states, with the restart in place) opens, over the records
+//! the runs are entered in ([`records`]). What isn't ported is listed in
 //! `docs/deviations.md` (*The HUD*).
 
 pub mod draw;
@@ -22,6 +23,7 @@ pub mod font;
 pub mod overlay;
 pub mod place;
 pub mod progress;
+pub mod records;
 pub mod ui;
 
 use ssx3_formats::hud_layout::Record;

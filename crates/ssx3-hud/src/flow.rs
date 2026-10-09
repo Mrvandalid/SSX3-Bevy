@@ -182,10 +182,8 @@ impl Flow {
                 self.timer = FINISH_WAIT;
             }
             // `gamestate_results_enter` (`0x236C78`): the event's results
-            // screen (`ov_open_event_screen(7)`): with a new record the top
-            // times (15), else with rewards to show their list (16), else
-            // the standings (`0x20A8F8`: a race's are 11).
-            7 => self.overlays.open(0xB),
+            // screen.
+            7 => self.open_results(),
             // `gamestate_retry_enter` (`0x235978`): the race reset; Quick
             // Play goes straight to phase 3.
             13 => {
@@ -337,15 +335,67 @@ impl Flow {
                     self.overlays.from_pause = false;
                     self.overlays.open(0x17);
                 }
+                // Records: the top times, from the standings (gp−0x9F0 = 1).
+                7 => {
+                    self.overlays.choice = 1;
+                    self.overlays.open(0xF);
+                }
                 // Quit: the dialog (offline).
-                8 => self.overlays.open(0x18),
-                // Next Event (the map, 0x21), the Multiplayer standings
-                // (0x23), Replay (the replay menu, 0x11, with the replay)
-                // and Records (the top times, 15): screens the port hasn't.
-                _ => {}
+                8 => {
+                    self.overlays.open(0x18);
+                }
+                // Next Event (the replay ended, the map, 0x21), the
+                // Multiplayer standings (0x23) and Replay (the replay menu,
+                // 0x11, with the replay): screens the port hasn't.
+                3 | 4 | 6 => {}
+                // Any other choice goes on as the top times do.
+                _ => self.after_top_times(),
             },
+            0xF => self.after_top_times(),
+            // The rewards' list: the results.
+            0x10 => {
+                let info = &self.overlays.info;
+                let next = crate::overlay::results_screen(info.event_type, info.heat);
+                self.overlays.open(next);
+            }
             _ => {}
         }
+    }
+
+    /// `ov_open_event_screen(7)` (`0x20A940`), the results: in free ride
+    /// none (gp−0x9F4 = 4); after a run entered in the records (the Score
+    /// interface's `+0x18` or `+0x1C` ≥ 0) the top times (15, gp−0x9F0
+    /// cleared; online the results screen instead); else with rewards to
+    /// show their list (16), else the results screen for the event
+    /// (`0x20A8F8`: a race's are the final standings, 11). The rewards'
+    /// list is empty here (`0x158FA0`: the milestones granted this event,
+    /// and the Reward interface's `+0x10`): only World Circuit grants
+    /// rewards, and a new career's mountain isn't mastered. The replay's
+    /// call outside the peak challenges (`0x2703E0`) isn't here.
+    fn open_results(&mut self) {
+        let o = &mut self.overlays;
+        if o.info.kind == 4 {
+            o.after = 4;
+            return;
+        }
+        o.after = 0;
+        let next = if o.records.new_record() {
+            o.choice = 0;
+            0xF
+        } else {
+            crate::overlay::results_screen(o.info.event_type, o.info.heat)
+        };
+        o.open(next);
+    }
+
+    /// `ov_after_close` with the top times on top (and the standings'
+    /// choices it doesn't name): the save (19) when gp−0x9F0 is 0x13, which
+    /// the port hasn't; else the rewards' list (16) when there are any (none
+    /// here, as in [`Self::open_results`]), else the results screen.
+    fn after_top_times(&mut self) {
+        let o = &mut self.overlays;
+        let next = if o.choice == 0x13 { 0x13 } else { crate::overlay::results_screen(o.info.event_type, o.info.heat) };
+        o.open(next);
     }
 }
 
@@ -358,6 +408,7 @@ mod tests {
     struct Retail {
         a: crate::Assets,
         strings: Strings,
+        records: crate::records::Records,
     }
 
     fn retail() -> Option<Retail> {
@@ -365,14 +416,16 @@ mod tests {
         let a = crate::Assets::load(&root).unwrap();
         let read = |p: &str| std::fs::read(root.join(p)).unwrap();
         let strings = Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/OVAMER.LOC")).unwrap()]);
-        Some(Retail { a, strings })
+        let exe = ssx3_formats::elf::Image::parse(&read("SLES_516.97")).unwrap();
+        let records = crate::records::Records::defaults(&exe).unwrap();
+        Some(Retail { a, strings, records })
     }
 
     fn info() -> RaceInfo {
         RaceInfo {
             event: "Snow Jam".into(),
             names: ["Zoe", "Mac", "Kaori", "Moby", "Elise", "Psymon"].map(String::from).to_vec(),
-            record: 177,
+            event_id: 0,
             times: vec![10_800, 10_700, 10_900, 11_000, 11_100, 11_200],
             places: vec![1, 0, 2, 3, 4, 5],
             dnf: vec![false; 6],
@@ -384,6 +437,8 @@ mod tests {
     const NEXT: Input = Input { dirs: [false; 4], select: false, next: true, previous: false, option: false, misc: false };
     const BACK: Input = Input { dirs: [true, false, true, false], select: false, next: false, previous: false, option: false, misc: false };
     const DOWN: Input = Input { dirs: [false, true, false, false], select: false, next: false, previous: false, option: false, misc: false };
+    /// On a menu that runs down or across.
+    const ON: Input = Input { dirs: [false, true, false, true], select: false, next: false, previous: false, option: false, misc: false };
 
     fn run(f: &mut Flow, ctx: &Ctx, n: usize, race: &Status) {
         for _ in 0..n {
@@ -444,6 +499,67 @@ mod tests {
         run(&mut f, &ctx, 60, &idle);
         assert_eq!((f.state, f.overlays.hide), (2, 1));
         assert!(f.overlays.showing(8) && !f.overlays.showing(0xB) && !f.overlays.showing(0x17));
+    }
+
+    /// From the screen before the race to the finish, stopped: the flow in
+    /// the results (state 7).
+    fn to_results(f: &mut Flow, ctx: &Ctx) -> Status {
+        let idle = Status::default();
+        run(f, ctx, 60, &idle);
+        f.tick(ctx, &NEXT, false, &idle);
+        run(f, ctx, 3, &idle);
+        f.tick(ctx, &Input::default(), false, &Status { started: true, ..idle });
+        let stopped = Status { over: true, stopped: true, ..idle };
+        run(f, ctx, 300, &stopped);
+        assert!(f.overlays.showing(0xC));
+        run(f, ctx, 300, &stopped);
+        assert_eq!(f.state, 7);
+        stopped
+    }
+
+    #[test]
+    fn retail_a_run_in_the_records_shows_the_top_times_then_the_standings() {
+        let Some(r) = retail() else { return };
+        let ctx = Ctx { lui: &r.a.textures, strings: &r.strings, fonts: [&r.a.fefont, &r.a.hudfont] };
+        let mut f = Flow::new(Overlays::default());
+        f.overlays.info = info();
+        f.overlays.records = r.records.clone();
+        // 3:30 on Snow Jam: fifth of the five, as the player crosses.
+        f.overlays.records.submit(&crate::records::Run { profile: 0, character: 4, name: "PLAYER 1", event: 0, event_type: 0, kind: 0, result: 12_600, humans: 1, rules: false });
+        assert_eq!(f.overlays.records.rank, [4, -1]);
+        let stopped = to_results(&mut f, &ctx);
+        // The top times first, not the standings.
+        run(&mut f, &ctx, 60, &stopped);
+        assert!(f.overlays.showing(0xF) && !f.overlays.showing(0xB) && f.overlays.hide == 1);
+        assert!(drawn(&mut f, &ctx) > 0);
+        // Continue: the standings.
+        f.tick(&ctx, &NEXT, false, &stopped);
+        run(&mut f, &ctx, 120, &stopped);
+        assert!(f.overlays.showing(0xB) && !f.overlays.showing(0xF) && f.overlays.hide == 1);
+        // The standings wait on Restart; two on, Records: the top times
+        // again (gp−0x9F0 = 1), and Return comes back to the standings.
+        f.tick(&ctx, &ON, false, &stopped);
+        f.tick(&ctx, &ON, false, &stopped);
+        f.tick(&ctx, &NEXT, false, &stopped);
+        run(&mut f, &ctx, 120, &stopped);
+        assert!(f.overlays.showing(0xF) && !f.overlays.showing(0xB) && f.overlays.choice == 1);
+        f.tick(&ctx, &NEXT, false, &stopped);
+        run(&mut f, &ctx, 120, &stopped);
+        assert!(f.overlays.showing(0xB) && !f.overlays.showing(0xF) && f.overlays.hide == 1 && f.state == 7);
+    }
+
+    #[test]
+    fn retail_without_a_record_the_results_are_the_standings() {
+        let Some(r) = retail() else { return };
+        let ctx = Ctx { lui: &r.a.textures, strings: &r.strings, fonts: [&r.a.fefont, &r.a.hudfont] };
+        let mut f = Flow::new(Overlays::default());
+        f.overlays.info = info();
+        f.overlays.records = r.records.clone();
+        // 3:36: no place.
+        f.overlays.records.submit(&crate::records::Run { profile: 0, character: 4, name: "PLAYER 1", event: 0, event_type: 0, kind: 0, result: 12_960, humans: 1, rules: false });
+        let stopped = to_results(&mut f, &ctx);
+        run(&mut f, &ctx, 60, &stopped);
+        assert!(f.overlays.showing(0xB) && !f.overlays.showing(0xF));
     }
 
     #[test]
