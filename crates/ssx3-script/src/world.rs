@@ -1035,8 +1035,6 @@ pub struct Runtime {
     instances: Vec<InstanceInfo>,
     index: HashMap<u32, usize>,
     splines: HashMap<u32, Spline>,
-    /// Instances that have run their event-1 script (or have none).
-    activated: Vec<bool>,
     active: Vec<bool>,
     /// The activation pass's last positions and tick (`world_activate`).
     last_query: Option<(Vec<Vec3>, u64)>,
@@ -1238,7 +1236,6 @@ impl Runtime {
             instances,
             index,
             splines,
-            activated: vec![false; n],
             active: vec![false; n],
             last_query: None,
             tick: 0,
@@ -1329,7 +1326,11 @@ impl Runtime {
 
     /// Activation (`world_activate`, `0x101B60`, at the end of the riders'
     /// tick): near `players` (at most every 20 ticks unless one has moved
-    /// 20 m), new instances' event-1 scripts.
+    /// 20 m), the instances newly inside with no world object yet (a Hide,
+    /// a DeadNode, a Debounce count as one) run their event-1 scripts
+    /// (`0x30A0C8`), each time they come back into reach as well. (One
+    /// holding an object has its vtable `+0xAC` called instead, and one
+    /// leaving runs event 3 through its object, `0x30A188`: neither read.)
     pub fn activate(&mut self, players: &[Vec3]) {
         self.tick += 1;
         self.players = players.to_vec();
@@ -1342,9 +1343,8 @@ impl Runtime {
             for k in 0..self.instances.len() {
                 let (lo, hi) = self.instances[k].bounds;
                 let inside = players.iter().any(|p| (0..3).all(|a| lo[a] <= p[a] + ACTIVATE_HALF && hi[a] >= p[a] - ACTIVATE_HALF));
-                if inside && !self.active[k] && !self.activated[k] {
-                    self.activated[k] = true;
-                    let id = self.instances[k].id;
+                let id = self.instances[k].id;
+                if inside && !self.active[k] && !self.objects.contains_key(&id) && !self.debounces.contains_key(&id) {
                     let script = self.scripts.instance_events.get(id as usize).copied().flatten().and_then(|e| self.scripts.events.get(e as usize)).and_then(|e| e[1]);
                     if let Some(s) = script {
                         self.run(s, Some(id));
