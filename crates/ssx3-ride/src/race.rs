@@ -791,7 +791,10 @@ impl Race {
             // skate ends, and goes straight on to riding (`anim_swap`). The
             // get-up hands over to riding in the crash state's step
             // (`crash_phase_get_up`), whose anim likewise plays from it.
-            if !skating && r.board.skate.is_some() || down && r.board.crash.is_none() {
+            // Likewise a rail caught from the air in the state step (the
+            // fall's catch): its catch anim starts there.
+            let caught = r.board.catch_anim.is_some_and(|(t, _)| t == 0.0);
+            if !skating && r.board.skate.is_some() || down && r.board.crash.is_none() || caught {
                 crate::anim::choose_in_state_step(&mut r.anim, &r.board, &mut r.tricks, self.clock);
             }
             crash_move(r, self.anims.as_deref());
@@ -1000,6 +1003,9 @@ impl Race {
             r.board.wobble_advance(dt);
             let taken = r.tricks.press.is_some() || r.tricks.uber_grind.is_some() || r.board.charge > 0.0 || r.board.rail_spin;
             r.board.catch_advance(dt, taken);
+            if let (Some((t, _)), Some(g)) = (r.board.catch_anim, r.board.rail) {
+                r.anim.clips.set_driven_time(0x4_0000 | crate::anim::catch_clip(g.stance) as u32, t);
+            }
             if let Some((anim, t)) = r.board.wobble {
                 r.anim.clips.set_driven_time(0x8_0000 | crate::rivals::wobble_clip(anim).0 as u32, t);
             }
