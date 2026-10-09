@@ -1209,13 +1209,13 @@ impl Tricks {
         self.bonus += milestones(self.air, &AIR_MILESTONES, &mut self.air_next, &mut self.posts, msg::BIG_AIR);
         // The trick modifiers (`trick_hud_tick`, `0x117FE0`): the human
         // player's alone (only its trick object has a HUD block), worth
-        // 0.000833 × their value a tick (500 points a second per unit).
+        // 0.000833333354 × their value a tick (500 points a second per unit).
         let dpad = [controls.spin, controls.flip];
         let found = modifier(self.rotation.angle(), dpad);
         if self.player
             && let Some((_, value)) = found
         {
-            self.extra += value as f32 * 0.000_833 * dt * 60.0;
+            self.extra += value as f32 * 0.000_833_333_4 * dt * 60.0;
         }
         self.air_hud = Some(AirHud { turning: self.rotation.angle().iter().any(|&a| a != 0.0), dpad: dpad != [0.0; 2], modifier: found });
         if self.anim.is_none()

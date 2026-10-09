@@ -41,6 +41,9 @@ pub struct Status {
     pub stopped: bool,
     /// The player marked DNF (`0x5360A8`).
     pub dnf: bool,
+    /// There are AI riders: the set-up's phase 3 sets the AI on (`+0x8C`,
+    /// `+0x14`).
+    pub ai: bool,
 }
 
 /// The script engine's cinematics as the race's states call on them
@@ -369,8 +372,10 @@ impl Flow {
                         if nis.status(1) != 0 {
                             return;
                         }
+                        // Started without its transition's fade in with
+                        // the AI on (`nis_play(0, +0x14 == 0, 1)`).
                         if nis.load_state(0) == 2 {
-                            nis.start(0, true, true);
+                            nis.start(0, !race.ai, true);
                             return;
                         }
                         if nis.status(0) != 0 && nis.situation(0, 0) != 5 {
