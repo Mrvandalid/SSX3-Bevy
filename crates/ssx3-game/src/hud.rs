@@ -10,11 +10,14 @@
 //! window wider than 4:3 the space spans it, and in a narrower one it keeps
 //! its shape.
 //!
-//! The pause menu opens on Start (Escape, a gamepad's Start, a Pro
-//! Controller's +); in the menus the D-pad or the arrows move, Cross or
-//! Start choose (Enter, Space, Escape), Triangle goes back (Backspace). For
-//! a look without a pad, `SSX3_UI_KEYS=300:start,400:down,430:next` presses
-//! those at those game ticks.
+//! The race goes as the game's (`ssx3_hud::flow`): the screen before it
+//! waits for Continue, then the countdown; after the finish, its screen,
+//! then the standings, whose Restart tries the race again. The pause menu
+//! opens on Start (Escape, a gamepad's Start, a Pro Controller's +); in the
+//! menus the D-pad or the arrows move, Cross or Start choose (Enter, Space,
+//! Escape), Triangle goes back (Backspace). For a look without a pad,
+//! `SSX3_UI_KEYS=40:next,300:start,400:down,430:next` presses those (also
+//! `up`, `left`, `right`, `back`) at those game ticks.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::ScalingMode;
@@ -63,7 +66,8 @@ pub struct GameHud {
     assets: ssx3_hud::Assets,
     /// The localised strings the overlays look keys up in.
     strings: ui::Strings,
-    overlays: ssx3_hud::overlay::Overlays,
+    /// The race's flow and its overlays.
+    flow: ssx3_hud::flow::Flow,
     /// `OV_1.SSH`'s images by index, the fonts' atlases, `part`.
     overlay: Vec<(Handle<Image>, UVec2)>,
     fonts: [(Handle<Image>, UVec2); 2],
@@ -82,9 +86,15 @@ pub struct GameHud {
 }
 
 impl GameHud {
-    /// The pause menu (or a dialog over it) has the game paused.
+    /// The pause menu (or a dialog over it) has the game paused, or the
+    /// screen before the race holds it.
     pub fn paused(&self) -> bool {
-        self.overlays.paused()
+        self.flow.overlays.paused()
+    }
+
+    /// The race's flow lets the riders tick (from the countdown on).
+    pub fn race_runs(&self) -> bool {
+        self.flow.race_runs()
     }
 }
 
@@ -158,12 +168,27 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
     if let Some(radar) = ride.as_ref().and_then(|r| r.radar.clone()) {
         hud.progress.load(radar);
     }
+    // What the overlays show of the race: the event's name and record (the
+    // executable's tables, by the course's code), the riders' names.
+    let mut info = ssx3_hud::overlay::RaceInfo::default();
+    if let Some(ride) = ride.as_ref() {
+        let exe = std::fs::read(extracted.join("SLES_516.97")).ok().and_then(|d| ssx3_formats::elf::Image::parse(&d).ok());
+        let event = exe.as_ref().zip(ssx3_ride::rivals::course_code(&ride.world, ride.location)).and_then(|(exe, code)| ssx3_hud::overlay::event_by_code(exe, &code));
+        if let (Some(exe), Some((k, name))) = (exe.as_ref(), event) {
+            info.event = name;
+            info.record = ssx3_hud::overlay::record(exe, 12 + k).unwrap_or(0);
+        }
+        let names = std::fs::read(extracted.join("DATA/BE/CHARDB.DBL")).map(|d| ssx3_hud::overlay::first_names(&d)).unwrap_or_default();
+        info.names = ride.race.racers.iter().map(|r| names.get(r.board.character).cloned().unwrap_or_default()).collect();
+    }
+    let mut flow = ssx3_hud::flow::Flow::default();
+    flow.overlays.info = info;
     let script = std::env::var("SSX3_UI_KEYS").unwrap_or_default().split(',').filter_map(|s| s.split_once(':')).filter_map(|(t, k)| Some((t.trim().parse().ok()?, k.trim().to_string()))).collect();
     commands.insert_resource(GameHud {
         hud,
         assets,
         strings,
-        overlays: Default::default(),
+        flow,
         overlay,
         fonts,
         particle,
@@ -276,12 +301,13 @@ fn feed_rider(you: &ssx3_ride::race::Racer) -> ssx3_hud::feed::Rider {
     }
 }
 
-/// One game tick, after the race's step: the pause (the GameModule's
-/// `0x230A24`: Start, when the menu may open), the UI engine's tick
-/// (`ui_engine_tick`: the overlays, then the residents, the HUD's update
-/// last), and what the overlays asked for.
-pub fn tick(ride: Option<Res<crate::ride::Ride>>, hud: Option<ResMut<GameHud>>, mut exit: MessageWriter<AppExit>) {
-    let (Some(ride), Some(mut hud)) = (ride, hud) else { return };
+/// One game tick, after the race's step: the race's flow (`ssx3_hud::flow`:
+/// the overlays' part of the GameModule's tick, `0x20D018`; the pause,
+/// `0x230A24`; the UI engine's tick, `ui_engine_tick`; the state step), what
+/// it asked of the race (a reset, the rivalries' decay, leaving), then the
+/// HUD's update (the UI engine's residents, after the overlays).
+pub fn tick(ride: Option<ResMut<crate::ride::Ride>>, hud: Option<ResMut<GameHud>>, mut scripts: Option<ResMut<crate::world::WorldScripts>>, mut sounds: ResMut<crate::ride_sound::RideSounds>, mut exit: MessageWriter<AppExit>) {
+    let (Some(mut ride), Some(mut hud)) = (ride, hud) else { return };
     let hud = &mut *hud;
     hud.ticks += 1;
     // The UI input: the directions repeat while held (the first tick, 24
@@ -296,8 +322,15 @@ pub fn tick(ride: Option<Res<crate::ride::Ride>>, hud: Option<ResMut<GameHud>>, 
             "back" => pressed[2] = true,
             "up" => held[0] = true,
             "down" => held[1] = true,
+            "left" => held[2] = true,
+            "right" => held[3] = true,
             _ => {}
         }
+    }
+    // The autopilot (a tool, `--auto`) goes on from the screen before the
+    // race as soon as it takes a press.
+    if ride.auto && hud.flow.state == 2 {
+        pressed[1] = true;
     }
     let mut dirs = [false; 4];
     for i in 0..4 {
@@ -306,24 +339,55 @@ pub fn tick(ride: Option<Res<crate::ride::Ride>>, hud: Option<ResMut<GameHud>>, 
         dirs[i] = n == 1 || (n >= 25 && (n - 25) % 12 == 0);
     }
     let input = ui::Input { dirs, select: false, next: pressed[0] || pressed[1], previous: pressed[2], option: false, misc: false };
-    if !hud.overlays.paused() && pressed[0] && hud.overlays.can_pause() {
-        hud.overlays.pause();
-    }
-    let ctx = ui::Ctx { lui: &hud.assets.textures, strings: &hud.strings, fonts: [&hud.assets.fefont, &hud.assets.hudfont] };
-    hud.overlays.tick(&ctx, &input);
-    hud.overlays.sounds.clear();
-    for r in std::mem::take(&mut hud.overlays.requests) {
-        match r {
-            // Leaving the race for the front end, which the port hasn't:
-            // the program ends.
-            ssx3_hud::overlay::Request::Leave => {
-                exit.write(AppExit::Success);
-            }
-            ssx3_hud::overlay::Request::Restart => warn!("restart asked: the port can't restart a race in place yet"),
+    // What the flow reads of the race, and the results once it's over
+    // (`race_results`: each rider's time, place and the order).
+    let race = &ride.race;
+    let results = race.results();
+    let humans = || race.racers.iter().filter(|r| matches!(r.control, ssx3_ride::race::Control::Player));
+    let status = ssx3_hud::flow::Status { started: ride.last.started, over: results.is_some(), stopped: humans().all(|r| r.board.speed() <= FINISH_STOPPED), dnf: false };
+    if let Some(results) = &results {
+        let info = &mut hud.flow.overlays.info;
+        info.order = results.iter().map(|&(k, _, _)| k).collect();
+        info.places = vec![0; race.racers.len()];
+        info.times = vec![0; race.racers.len()];
+        info.dnf = vec![false; race.racers.len()];
+        for (place, &(k, t, _)) in results.iter().enumerate() {
+            info.places[k] = place;
+            info.times[k] = (t * 60.0).round() as i32;
         }
     }
-    hud.hud.hide = hud.overlays.hide;
-    let paused = hud.overlays.paused();
+    {
+        let ctx = ui::Ctx { lui: &hud.assets.textures, strings: &hud.strings, fonts: [&hud.assets.fefont, &hud.assets.hudfont] };
+        hud.flow.tick(&ctx, &input, pressed[0], &status);
+    }
+    hud.flow.overlays.sounds.clear();
+    for e in std::mem::take(&mut hud.flow.events) {
+        match e {
+            // The race set up again (`0x230170`): the HUD's message 7 (the
+            // big message off), the player's trick messages gone with its
+            // rider, every rider placed on the progress bar, the race's
+            // sounds restarted (`audio_race_restart`).
+            ssx3_hud::flow::Event::Reset => {
+                crate::ride::restart(&mut ride, scripts.as_deref_mut());
+                hud.hud.big = ssx3_hud::BIG_NONE;
+                hud.hud.big_progress = 0.0;
+                hud.hud.feed = ssx3_hud::Feed::default();
+                for k in 0..ride.race.racers.len() {
+                    hud.hud.progress.place(k);
+                }
+                sounds.restart();
+            }
+            ssx3_hud::flow::Event::Countdown => {}
+            ssx3_hud::flow::Event::Decay => ride.race.decay_rivalries(),
+            // Leaving the race for the front end, which the port hasn't:
+            // the program ends.
+            ssx3_hud::flow::Event::Leave => {
+                exit.write(AppExit::Success);
+            }
+        }
+    }
+    hud.hud.hide = hud.flow.overlays.hide;
+    let paused = hud.flow.overlays.paused();
     let race = &ride.race;
     if !paused {
         let you = &race.racers[0];
@@ -358,6 +422,10 @@ pub fn tick(ride: Option<Res<crate::ride::Ride>>, hud: Option<ResMut<GameHud>>, 
     hud.hud.update(&r, &p);
 }
 
+/// The finish waits for every human player to slow to this, cm/s
+/// (gp−0x517C, 10 km/h; `gamestate_finish_tick`).
+const FINISH_STOPPED: f32 = 277.77777;
+
 /// Each frame: the HUD's quads as sprites, the overlays' glyphs too and
 /// their icons and vectors as meshes, each at its layer (ties in the order
 /// drawn: the overlays' states, then the residents, the HUD before the
@@ -382,7 +450,7 @@ fn draw(
     {
         let ctx = ui::Ctx { lui: &hud.assets.textures, strings: &hud.strings, fonts: [&hud.assets.fefont, &hud.assets.hudfont] };
         let mut out = ui::Output::default();
-        hud.overlays.draw(&ctx, &mut out);
+        hud.flow.overlays.draw(&ctx, &mut out);
         items.extend(hud.hud.draw(&hud.assets, &r, &p, ssx3_hud::draw::Options::from_word(ssx3_hud::draw::OPTIONS_START)).into_iter().map(Item::Quad));
         items.extend(out.items);
     }

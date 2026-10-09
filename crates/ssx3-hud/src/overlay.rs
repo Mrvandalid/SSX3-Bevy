@@ -2,14 +2,107 @@
 //! overlays*) on the UI engine's stack (`uistack_step`, `0x39E800`): the
 //! pause menu (`31paus_freeride`; menu 5, a race outside World Circuit),
 //! the yes/no dialogs it opens (`87yndialog`), and the resident behind
-//! them that draws the PDA (`PDATemplate` and `bganim1`, `0x20D158`).
+//! them that draws the PDA (`PDATemplate` and `bganim1`, `0x20D158`); the
+//! screen before the race (`40race_pre`, 8), the finish (`finishov`, 12)
+//! and the standings after it (`43final_standings`, 11), the last two over
+//! the dark blue panel (`OV_darkblue`).
 //!
 //! The game pauses while the menu is up (the game-state word's kind 2) and
 //! the HUD hides (its hide count, `ov_enter_hide_hud` and `ov_exit`). What
-//! the menu asks of the race (restart, leave) comes back as [`Request`]s.
+//! the menus ask of the race (restart, leave, go on) comes back as
+//! [`Request`]s, and what they leave for the game's flow (gp−0x9F4,
+//! gp−0x9F0) in [`Overlays::after`] and [`Overlays::choice`]
+//! ([`crate::flow`]).
 
 use crate::ui::{self, Ctx, Owner, Screen, StateEvent, flag};
 use ssx3_formats::lui::name_hash;
+
+/// The results screens' options (the label table `0x441910`, by id): 0
+/// Continue, 1 Next Heat, 2 Go To Map, 3 Next Event, 4 Continue, 5 Restart,
+/// 6 Replay, 7 Records, 8 Quit.
+const RESULT_LABELS: [&str; 9] = ["kT_CMNContinue", "kT_OVRCMNextHeat", "kT_OVRCMNGoToMap", "kT_OVRCMNNextevnt", "kT_CMNContinue", "kT_BTNRestart", "kT_BTNReplay", "kT_BTNRecords", "kT_BTNQuit"];
+/// The standings' options before the event changes the first
+/// (`0x46E288`): Go To Map, Restart, Replay, Records, Quit.
+const STANDINGS_OPTIONS: [u32; 5] = [2, 5, 6, 7, 8];
+/// A one-option screen's option (gp−0x890, never written): Continue.
+const ONE_OPTION: u32 = 0;
+/// The anim the player's lines pulse with (`0x46E128`, played back and
+/// forth, mode 3).
+const PULSE: &str = "@TextPulseWhiteOrange";
+/// The finish's clock a tick (`0x49D2E4`) and the seconds it stays before
+/// it may close (3; 1 when the player didn't finish, `Rider+0x480`).
+const FINISH_STEP: f32 = 0.016666668;
+/// The results' ticks to seconds (gp−0x5790, gp−0x5794).
+const TICK_SECONDS: f32 = 0.016666668;
+
+/// A time in whole seconds as the overlays write it (`0x20A1F0`, by the
+/// options' language, bits 22–24: 0 and 2 "%02.0f:%02.0f", 1 and 3
+/// `%02.0f'%02.0f"`; the port's language is 0): minutes and seconds.
+pub fn time_text(seconds: i32) -> String {
+    format!("{:02}:{:02}", seconds / 60, seconds % 60)
+}
+
+/// What the overlays show of the race: the back end's set-up, names,
+/// records and results as the game keeps them.
+#[derive(Debug, Clone)]
+pub struct RaceInfo {
+    /// The set-up's mode (`0x535611`: 0 World Circuit, 1 Quick Play, 2
+    /// Multiplayer), kind (`0x535610`: 0 race) and event type (`0x535612`:
+    /// 0 race); the heat (the `GameModeMan`'s `+0x00`: a race outside World
+    /// Circuit is the final, 3, `0x239FE0`).
+    pub mode: u8,
+    pub kind: u8,
+    pub event_type: u8,
+    pub heat: i32,
+    /// The event's name (`0x144BF0`: the events table's, `0x43D554`).
+    pub event: String,
+    /// Each rider's name by slot (`0x14EEC8`: its character's first name in
+    /// `charDB`, `0x530390` + character × 0x88).
+    pub names: Vec<String>,
+    /// The event's best time on record, in seconds (`0x1551A0`: the first
+    /// of its records row, `records_row`).
+    pub record: i32,
+    /// The player's slot (`newplayer_nth_used_slot(…, 0)`).
+    pub player: usize,
+    /// The results: each slot's time in ticks (`0x536040`), place, 0 first
+    /// (`0x536130`), and DNF mark (`0x5360A8`); the slot at each place
+    /// (`0x536108`).
+    pub times: Vec<i32>,
+    pub places: Vec<usize>,
+    pub dnf: Vec<bool>,
+    pub order: Vec<usize>,
+    /// The player's rider out of time or given up (`Rider+0x480`).
+    pub player_out: bool,
+    /// The event's medal (the Reward interface's `+0x14`: 0 platinum to 3
+    /// bronze; set only in World Circuit, −1 from each event's start,
+    /// `0x158EA0`).
+    pub medal: Option<u8>,
+    /// A new record entered (the Score interface's `+0x18`, `+0x1C` ≥ 0).
+    pub new_record: bool,
+}
+
+impl Default for RaceInfo {
+    /// A Quick Play race.
+    fn default() -> Self {
+        RaceInfo { mode: 1, kind: 0, event_type: 0, heat: 3, event: String::new(), names: Vec::new(), record: 0, player: 0, times: Vec::new(), places: Vec::new(), dnf: Vec::new(), order: Vec::new(), player_out: false, medal: None, new_record: false }
+    }
+}
+
+impl RaceInfo {
+    /// The player's place, 0 first.
+    pub fn player_place(&self) -> usize {
+        self.places.get(self.player).copied().unwrap_or(0)
+    }
+
+    fn name(&self, slot: usize) -> &str {
+        self.names.get(slot).map_or("", String::as_str)
+    }
+
+    /// A slot's time in whole seconds (ticks × 1/60, truncated).
+    fn seconds(&self, slot: usize) -> i32 {
+        (self.times.get(slot).copied().unwrap_or(0) as u32 as f32 * TICK_SECONDS) as i32
+    }
+}
 
 /// The pause menu's options (the label table `0x4417C0`, by id): 1
 /// Return, 2 Restart Event, 3 Options, 4 Audio, 5 Quit to Main, 6 Give Up,
@@ -65,10 +158,17 @@ const NORMAL_OFF: [f32; 4] = [1.0, 0.3, 0.3, 0.3];
 /// What the overlays ask of the game.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Request {
-    /// The race starts again where it is (`0x230298`).
+    /// The race starts again where it is (`0x230298`: the restart dialog's
+    /// Yes from the pause menu).
     Restart,
+    /// The race is tried again (the restart dialog's Yes from the results:
+    /// state 13, at once).
+    Retry,
     /// The race is left for the front end (`race_leave`).
     Leave,
+    /// The game's flow goes on to the current state's next
+    /// (`gamestate_go_next`, `0x231310`: the finish closing).
+    GoNext,
 }
 
 #[derive(Debug, Clone)]
@@ -93,19 +193,44 @@ struct YesNo {
 }
 
 #[derive(Debug, Clone)]
+struct Finish {
+    /// `+0x9C`: seconds since its set-up, counted while it runs.
+    timer: f32,
+    /// `+0xA0`: it may close (1 from `ov_open`; the finish state's messages
+    /// 0 and 1 clear and set it, `0x1E8218`).
+    ready: bool,
+}
+
+#[derive(Debug, Clone)]
+struct Standings {
+    /// `+0x9C`: its lines still to fill (its transition in, `0x1E6760`).
+    fill: bool,
+}
+
+#[derive(Debug, Clone)]
 enum Kind {
     Pause(Pause),
     YesNo(YesNo),
     /// The PDA behind the menus (`0x20D158`, a resident).
     Pda,
+    /// Before a race (8, `40race_pre`, vtable `0x472490`).
+    PreRace,
+    /// The finish (12, `finishov`, vtable `0x473A40`).
+    Finish(Finish),
+    /// The final standings (11, `43final_standings`, vtable `0x473BF0`).
+    Standings(Standings),
 }
 
 /// A state on the stack (`uistate_new`).
 #[derive(Debug, Clone)]
 struct State {
-    /// `+0x98`: the overlay's id (5 the pause menu, 0x17 restart, 0x18 quit).
+    /// `+0x98`: the overlay's id (5 the pause menu, 8 before the race, 11
+    /// the standings, 12 the finish, 0x17 restart, 0x18 quit).
     id: u32,
     kind: Kind,
+    /// `+0x40`: the screen its handlers find objects on (the one its last
+    /// set-up loaded first), an index into `screens`.
+    main: usize,
     /// Bits 8–13 of `+0x1C`: 1 waiting, 2 setup, 4 entering, 3 start, 5
     /// running, 6 leaving, 7 closing, 8 closed.
     phase: u8,
@@ -133,7 +258,17 @@ pub struct Overlays {
     /// gp−0xC88: the pause menu's item last chosen.
     remembered: u8,
     /// gp−0x9E8: a restart asked from the pause menu.
-    from_pause: bool,
+    pub(crate) from_pause: bool,
+    /// gp−0x9F4: what the game's flow does next tick (`0x20D018`): 1 after
+    /// an overlay's choice (`ov_after_close`), 2 the state's screen done, 3
+    /// every overlay closed, 4 on to the transport.
+    pub after: u8,
+    /// gp−0x9F0: the option the results' menu chose.
+    pub choice: u32,
+    /// gp−0xFB4: the finish showed platinum.
+    platinum: bool,
+    /// What the overlays show of the race.
+    pub info: RaceInfo,
     /// What the overlays asked of the game since last taken.
     pub requests: Vec<Request>,
     /// The UI sounds played (`OVUISound`), since last taken.
@@ -147,6 +282,7 @@ pub struct Overlays {
 #[derive(Debug, Clone, Copy)]
 enum Op {
     CloseTop,
+    CloseAll,
     Open(u32),
 }
 
@@ -172,14 +308,18 @@ impl Overlays {
     /// `ov_open` (`0x20AB98`): the overlay of an id made (phase 1) and
     /// pushed (`uistack_push`, `0x39EE70`): with nothing active it starts
     /// (phase 2); else a running top closes (phase 7, kept) and this waits.
-    fn open(&mut self, id: u32) {
+    pub(crate) fn open(&mut self, id: u32) {
         let kind = match id {
             5 => Kind::Pause(Pause { options: MENU5.to_vec(), allowed: [true; 14], leaving: false, fresh: true, highlight: None }),
+            8 => Kind::PreRace,
+            0xB => Kind::Standings(Standings { fill: false }),
+            // `+0xA0` = 1; its id the hash of `finishov`.
+            0xC => Kind::Finish(Finish { timer: 0.0, ready: true }),
             0x17 => Kind::YesNo(YesNo { kind: 0 }),
             0x18 => Kind::YesNo(YesNo { kind: 1 }),
             _ => return,
         };
-        let mut s = State { id, kind, phase: 1, again: false, active: false, drawn: false, destroy: false, screens: Vec::new() };
+        let mut s = State { id, kind, main: 0, phase: 1, again: false, active: false, drawn: false, destroy: false, screens: Vec::new() };
         match self.stack.iter_mut().find(|s| s.active) {
             None => {
                 s.phase = 2;
@@ -192,6 +332,43 @@ impl Overlays {
             }
         }
         self.stack.insert(0, s);
+    }
+
+    /// `0x39F390`: every state on the stack closing (phase 7, active,
+    /// destroyed once closed), as the race's states do as they begin.
+    pub fn close_all(&mut self) {
+        for s in &mut self.stack {
+            s.phase = 7;
+            s.active = true;
+            s.destroy = true;
+        }
+    }
+
+    /// `0x39F5D8`: the first active state's id.
+    pub(crate) fn first_active(&self) -> Option<u32> {
+        self.stack.iter().find(|s| s.active).map(|s| s.id)
+    }
+
+    /// `0x20D1D8`: the PDA resident removed.
+    pub(crate) fn remove_pda(&mut self) {
+        self.residents.clear();
+    }
+
+    /// Whether an overlay of this id is on the stack, not closed.
+    pub fn showing(&self, id: u32) -> bool {
+        self.stack.iter().any(|s| s.id == id && s.phase != 8)
+    }
+
+    /// A message to the finish (`uistack_find` of `finishov`, its `+0xC4`,
+    /// `0x1E8218`): 0 it may not close yet, 1 it may.
+    pub fn finish_message(&mut self, m: u32) {
+        if let Some(Kind::Finish(f)) = self.stack.iter_mut().find(|s| s.id == 0xC).map(|s| &mut s.kind) {
+            match m {
+                0 => f.ready = false,
+                1 => f.ready = true,
+                _ => {}
+            }
+        }
     }
 
     /// `ui_engine_tick`'s stack part (`uistack_tick`, `0x39EC50`): the
@@ -311,6 +488,7 @@ impl Overlays {
                         s.destroy = true;
                     }
                 }
+                Op::CloseAll => self.close_all(),
                 Op::Open(id) => {
                     self.open(id);
                     pushed += 1;
@@ -338,7 +516,7 @@ impl Overlays {
         for k in 0..s.screens.len() {
             let mut screen = std::mem::take(&mut s.screens[k]);
             let events = {
-                let newest = if k + 1 < s.screens.len() { s.screens.last_mut() } else { None };
+                let newest = main_unless(&mut s.screens, s.main, k);
                 let mut owner = StateOwner { o: self, kind: &mut s.kind, newest };
                 screen.tick(ctx, &mut owner)
             };
@@ -364,7 +542,7 @@ impl Overlays {
                 screen.play(0, false);
                 // The PDA resident (`0x20D158`), once.
                 if self.residents.is_empty() {
-                    let mut pda = State { id: 0x29, kind: Kind::Pda, phase: 5, again: false, active: true, drawn: true, destroy: false, screens: Vec::new() };
+                    let mut pda = State { id: 0x29, kind: Kind::Pda, main: 0, phase: 5, again: false, active: true, drawn: true, destroy: false, screens: Vec::new() };
                     for (name, alongside) in [("PDATemplate", false), ("bganim1", true)] {
                         if let Some(d) = ctx.lui.screen(name) {
                             let mut sc = Screen::new(ctx, &d);
@@ -407,6 +585,7 @@ impl Overlays {
                 if let Some(m) = screen.find_name("Menu") {
                     screen.menu_select(ctx, &mut Quiet, m, self.remembered);
                 }
+                s.main = s.screens.len();
                 s.screens.push(screen);
             }
             // `0x20D380`: the dialog, its answers' values (yes 0, no 1), the
@@ -444,16 +623,43 @@ impl Overlays {
                 if let Some(m) = screen.find_name("Menu0000") {
                     screen.menu_select(ctx, &mut Quiet, m, u8::from(y.kind != 6));
                 }
+                s.main = s.screens.len();
                 s.screens.push(screen);
             }
             Kind::Pda => {}
+            Kind::PreRace => self.pre_race_setup(ctx, s),
+            Kind::Finish(_) => self.finish_setup(ctx, s),
+            // `0x1E66B0`: the standings over the dark blue panel, each from
+            // its thread 0; the HUD hidden; its lines to fill.
+            Kind::Standings(st) => {
+                st.fill = true;
+                self.hide += 1;
+                if !load(ctx, s, "43final_standings", true) {
+                    return;
+                }
+                load(ctx, s, "OV_darkblue", false);
+                // As its objects are made (`0x1E75A0`): in Quick Play the
+                // menu waits on Restart.
+                let screen = &mut s.screens[s.main];
+                if self.info.mode == 1
+                    && let Some(m) = screen.find_name("overlayMenu")
+                {
+                    screen.menu_select(ctx, &mut Quiet, m, 1);
+                }
+            }
         }
     }
 
     /// The transition in (`+0x3C`): the pause menu's first time (`0x1F8490`)
     /// shows only its options' icon groups, one under another 40 apart.
     /// None says done (a thread's 0x42 runs them).
-    fn transition_in(&mut self, _ctx: &Ctx, s: &mut State) -> bool {
+    fn transition_in(&mut self, ctx: &Ctx, s: &mut State) -> bool {
+        if let Kind::Standings(st) = &mut s.kind {
+            if std::mem::take(&mut st.fill) {
+                self.standings_fill(ctx, s);
+            }
+            return false;
+        }
         let Kind::Pause(p) = &mut s.kind else { return false };
         let Some(screen) = s.screens.last_mut() else { return false };
         if p.fresh {
@@ -494,11 +700,30 @@ impl Overlays {
         if !s.screens.is_empty() {
             let mut screen = std::mem::take(&mut s.screens[0]);
             {
-                let newest = if 1 < s.screens.len() { s.screens.last_mut() } else { None };
+                let newest = main_unless(&mut s.screens, s.main, 0);
                 let mut owner = StateOwner { o: self, kind: &mut s.kind, newest };
                 screen.activate(ctx, &mut owner, 0, true);
             }
             s.screens[0] = screen;
+        }
+        // The rest of each start: the player's lines pulse
+        // (`@TextPulseWhiteOrange` back and forth, `0x20A738`); before the
+        // race the player's name (`0x1FBC20`), in the standings its name and
+        // time on its place's line (`0x1E7618`).
+        let lines: Vec<String> = match &s.kind {
+            Kind::PreRace => vec![format!("rider{}", self.info.player + 1)],
+            Kind::Standings(_) => {
+                let at = self.info.player_place() + 1;
+                vec![format!("rider{at}"), format!("timePoints{at}")]
+            }
+            _ => Vec::new(),
+        };
+        if let Some(screen) = s.screens.get_mut(s.main) {
+            for line in lines {
+                if let Some(k) = screen.find_name(&line) {
+                    screen.animate(ctx, k, name_hash(PULSE), 3);
+                }
+            }
         }
     }
 
@@ -506,13 +731,28 @@ impl Overlays {
     /// the screens in order (`uistate_input`, `0x39E060`), the first to take
     /// it keeping it.
     fn update(&mut self, ctx: &Ctx, s: &mut State, input: &ui::Input) {
+        self.update_input(ctx, s, input);
+        // The finish's own (`0x1E80E0`): its clock, and once it may close
+        // and has stood 3 s (1 s when the player didn't finish), every
+        // overlay closed and the game's flow on.
+        if let Kind::Finish(f) = &mut s.kind {
+            let wait = if self.info.player_out { 1.0 } else { 3.0 };
+            f.timer += FINISH_STEP;
+            if f.ready && wait <= f.timer {
+                self.ops.push(Op::CloseAll);
+                self.requests.push(Request::GoNext);
+            }
+        }
+    }
+
+    fn update_input(&mut self, ctx: &Ctx, s: &mut State, input: &ui::Input) {
         if *input == ui::Input::default() {
             return;
         }
         for k in 0..s.screens.len() {
             let mut screen = std::mem::take(&mut s.screens[k]);
             let took = {
-                let newest = if k + 1 < s.screens.len() { s.screens.last_mut() } else { None };
+                let newest = main_unless(&mut s.screens, s.main, k);
                 let mut owner = StateOwner { o: self, kind: &mut s.kind, newest };
                 group_input(ctx, &mut screen, &mut owner, 0, input)
             };
@@ -538,6 +778,254 @@ impl Overlays {
         screen.set_text_raw(k, &text);
     }
 
+    /// `0x20D220`: a results screen with one option (Continue, gp−0x890):
+    /// the HUD hidden, the menu silent as it moves, the first item labelled
+    /// with its option, the other four hidden and passed over.
+    fn one_option(&mut self, ctx: &Ctx, s: &mut State) {
+        self.hide += 1;
+        let screen = &mut s.screens[s.main];
+        if let Some(m) = screen.find_name("overlayMenu")
+            && let ui::Data::Menu(menu) = &mut screen.elements[m].data
+        {
+            menu.flags |= 8;
+        }
+        for i in 0..5 {
+            let Some(k) = screen.find_name(&format!("overlayOpt{i}")) else { continue };
+            if i == 0 {
+                screen.set_text_key(ctx, k, name_hash(RESULT_LABELS[ONE_OPTION as usize]));
+                screen.elements[k].value = ONE_OPTION;
+            } else {
+                screen.elements[k].set(flag::VISIBLE, false);
+                screen.elements[k].set(flag::SKIP, true);
+            }
+        }
+    }
+
+    /// Before the race (`0x1FB700`): `40race_pre` and the dark blue panel,
+    /// each from its thread 0; one option; the event and its kind; the tab
+    /// for the heat (World Circuit) or the mode's title; the heat's
+    /// objective; each rider's name, the lines past the riders hidden; the
+    /// event's record time.
+    fn pre_race_setup(&mut self, ctx: &Ctx, s: &mut State) {
+        if !load(ctx, s, "40race_pre", true) {
+            return;
+        }
+        load(ctx, s, "OV_darkblue", false);
+        self.one_option(ctx, s);
+        let info = &self.info;
+        let caps = ctx.strings.get(name_hash("kT_cmnRaceCaps")).unwrap_or("");
+        set_raw(s, "track_event", &format!("{} - {caps}", info.event));
+        for tab in ["tab_qualifier", "tab_semifinal", "tab_final"] {
+            set_shown(s, tab, false);
+        }
+        if info.mode == 0 {
+            match info.heat {
+                0 | 1 => set_shown(s, "tab_qualifier", true),
+                2 => set_shown(s, "tab_semifinal", true),
+                3 => set_shown(s, "tab_final", true),
+                _ => {}
+            }
+            set_shown(s, "title", false);
+        } else {
+            set_key(ctx, s, "title", if info.mode == 2 { "kT_CMNStateMultiPlay" } else { "kT_CMNStateQuickPlay" });
+        }
+        let objective = match info.heat {
+            1 => "kT_CMNRaceTop3SemiFinal",
+            2 => "kT_OVRRaceObjectives20",
+            _ => "kT_OVRRaceObjectives15",
+        };
+        set_key(ctx, s, "objTextLine1", objective);
+        // The riders by slot (the riders' manager's count, `+0x78`).
+        for i in 0..6 {
+            let line = format!("rider{}", i + 1);
+            match info.names.get(i) {
+                Some(n) => set_raw(s, &line, n),
+                None => set_drawn(s, &line, false),
+            }
+        }
+        set_raw(s, "topTime", &time_text(info.record));
+    }
+
+    /// The finish (`ov_finish_setup`, `0x1E7BF8`): `finishov` from its thread
+    /// 0, the HUD hidden, its clock at 0, its menu silent; the trick events'
+    /// run lines hidden; the player's time; only the player's place shown;
+    /// the event's medal (only in the final heat or a rival time
+    /// challenge); the new record's line; the panel and the 3D view hidden
+    /// in Multiplayer, when the player didn't finish, and in the time
+    /// challenges.
+    fn finish_setup(&mut self, ctx: &Ctx, s: &mut State) {
+        if !load(ctx, s, "finishov", true) {
+            return;
+        }
+        self.hide += 1;
+        if let Kind::Finish(f) = &mut s.kind {
+            f.timer = 0.0;
+        }
+        let screen = &mut s.screens[s.main];
+        if let Some(m) = screen.find_name("Menu0000")
+            && let ui::Data::Menu(menu) = &mut screen.elements[m].data
+        {
+            menu.flags |= 8;
+        }
+        for run in ["firstrun", "secondrun", "thirdrun", "finalrun"] {
+            set_shown(s, run, false);
+        }
+        let info = self.info.clone();
+        set_raw(s, "pointstotal", &time_text(info.seconds(info.player)));
+        for i in 1..7 {
+            set_drawn(s, &format!("place{i}"), i == info.player_place() + 1);
+        }
+        let medal = |m: u8| info.medal == Some(m) && (info.heat == 3 || info.event_type == 4);
+        self.platinum = medal(0);
+        for (m, name) in ["platinum", "gold", "silver", "bronze"].into_iter().enumerate() {
+            set_shown(s, name, medal(m as u8));
+        }
+        set_drawn(s, "new_record", info.new_record);
+        if info.mode == 2 || info.player_out || (6..=8).contains(&info.event_type) {
+            set_shown(s, "screendata", false);
+            set_shown(s, "3D Ov", false);
+        }
+        let _ = ctx;
+    }
+
+    /// The standings' lines (their transition in, `0x1E6760`, once): the
+    /// event and its kind, the title by mode (and heat), the column's word,
+    /// each place's rider and time (the player's "DNF" when it didn't
+    /// finish), the help line and the options by the player's place, the
+    /// medal by it in the final heat. Multiplayer's two-player lines aren't
+    /// here (the port has no Multiplayer).
+    fn standings_fill(&mut self, ctx: &Ctx, s: &mut State) {
+        let info = self.info.clone();
+        let (kind, mode, heat, place) = (info.kind, info.mode, info.heat, info.player_place());
+        let challenge = (5..=6).contains(&kind);
+        // A challenge's (or Multiplayer's trick event's) panel lower down.
+        if (kind != 0 && mode == 2) || challenge {
+            set_shown(s, "screenData", true);
+            let screen = &mut s.screens[s.main];
+            if let Some(k) = screen.find_name("screenData") {
+                screen.elements[k].pos[1] = 200.0;
+            }
+        }
+        let caps = match kind {
+            0 | 5 => Some("kT_cmnRaceCaps"),
+            1 => Some("kT_cmnSlopeCaps"),
+            2 => Some("kT_cmnBigAirCaps"),
+            3 => Some("kT_cmnPipeCaps"),
+            _ => None,
+        }
+        .and_then(|k| ctx.strings.get(name_hash(k)))
+        .unwrap_or("");
+        let event = if kind == 6 { format!("{} - Jam", info.event) } else { format!("{} - {caps}", info.event) };
+        set_raw(s, "track_event", &event);
+        let title = match (mode, kind) {
+            (2, _) => Some("kT_OVRCMNMultiPlayResults"),
+            (1, _) => Some("kT_OVRCMNQuickPlayResults"),
+            (_, 0) => match heat {
+                1 => Some("kT_OVRQualifierResults"),
+                2 => Some("kT_OVRSemiFinalResults"),
+                3 => Some("kT_OVRFinalResults"),
+                _ => None,
+            },
+            _ if challenge => Some("kT_TITLERivalChallenge"),
+            _ => Some("kT_OVRFinalResults"),
+        };
+        if let Some(t) = title {
+            set_key(ctx, s, "title", t);
+        }
+        set_key(ctx, s, "finalScoreTime", if kind == 0 || kind == 5 { "kT_OVRCMNTime" } else { "kT_OVRCMNScore" });
+        let rows = if challenge {
+            2
+        } else if kind == 0 {
+            info.names.len()
+        } else if mode == 2 {
+            2
+        } else {
+            6
+        };
+        let mut dnf_shown = false;
+        for i in 0..6 {
+            let n = i + 1;
+            if i >= rows {
+                for line in [format!("rider{n}"), format!("timePoints{n}"), format!("rank{n}")] {
+                    set_shown(s, &line, false);
+                }
+                continue;
+            }
+            let slot = info.order.get(i).copied().unwrap_or(i);
+            // Only the player's line tells its DNF.
+            let dnf = i == place && info.dnf.get(info.player).copied().unwrap_or(false);
+            set_raw(s, &format!("rider{n}"), info.name(slot));
+            let value = if dnf {
+                dnf_shown = true;
+                "DNF".to_string()
+            } else if kind == 0 || kind == 5 {
+                time_text(info.seconds(slot))
+            } else {
+                info.times.get(slot).copied().unwrap_or(0).to_string()
+            };
+            set_raw(s, &format!("timePoints{n}"), &value);
+        }
+        let mut options = STANDINGS_OPTIONS;
+        let help = if challenge {
+            if place == 0 { "kT_HELPCongratWonChal" } else { "kT_OVRHELPSorryLose" }
+        } else if kind == 0 && heat < 3 {
+            if place < 3 {
+                options[0] = 1;
+                if heat == 1 { "kT_OVRCongratGoToSemi" } else { "kT_OVRRaceObjectives7" }
+            } else if heat == 1 {
+                "kT_OVRCMNSorryGetThirdSemi"
+            } else {
+                "kT_OVRCMNSorryGetThird"
+            }
+        } else if self.platinum {
+            "kT_OVRCongratulationsPlatinum"
+        } else {
+            match place {
+                0 => "kT_OVRCongratulationsGold",
+                1 => "kT_OVRCongratulationsSilver",
+                2 => "kT_OVRCongratulationsBronze",
+                _ => "kT_OVRHELPSorryLose",
+            }
+        };
+        set_key(ctx, s, "helptext", help);
+        if mode == 1 {
+            options[0] = 3;
+        }
+        if dnf_shown && mode != 2 && mode != 1 {
+            options[0] = 2;
+        }
+        // The medal by the player's place, in the final heat and the rival
+        // challenges; platinum's picture on gold's in World Circuit.
+        for m in ["gold", "silver", "bronze"] {
+            set_shown(s, m, false);
+        }
+        let shown = !(mode != 2 && challenge && place != 0);
+        if (heat == 3 || challenge) && shown {
+            match place {
+                0 => set_shown(s, "gold", true),
+                1 => set_shown(s, "silver", true),
+                2 => set_shown(s, "bronze", true),
+                _ => {}
+            }
+            if mode == 0 && self.platinum {
+                let screen = &mut s.screens[s.main];
+                if let Some(k) = screen.find_name("gold")
+                    && let ui::Data::Icon(icon) = &mut screen.elements[k].data
+                {
+                    icon.texture = ctx.lui.texture("platinum").copied();
+                }
+            }
+        }
+        // The options (offline): each item its label and option.
+        let screen = &mut s.screens[s.main];
+        for (i, &o) in options.iter().enumerate() {
+            if let Some(k) = screen.find_name(&format!("overlayOpt{i}")) {
+                screen.set_text_key(ctx, k, name_hash(RESULT_LABELS[o as usize]));
+                screen.elements[k].value = o;
+            }
+        }
+    }
+
     /// The overlays' draw (`uistack_draw`, `0x39E730`): the stack's drawn
     /// states (bottom first, so the top draws last), then the residents.
     pub fn draw(&self, ctx: &Ctx, out: &mut ui::Output) {
@@ -548,6 +1036,62 @@ impl Overlays {
                 }
             }
         }
+    }
+}
+
+/// `ui_screen_load` of a screen for the state, its thread 0 played as the
+/// main thread; `main` makes it the state's `+0x40`. False when the `.LUI`
+/// hasn't it.
+fn load(ctx: &Ctx, s: &mut State, name: &str, main: bool) -> bool {
+    let Some(data) = ctx.lui.screen(name) else { return false };
+    let mut screen = Screen::new(ctx, &data);
+    screen.play(0, false);
+    if main {
+        s.main = s.screens.len();
+    }
+    s.screens.push(screen);
+    true
+}
+
+/// The state's `+0x40` screen while another is the one being worked on
+/// (`k`).
+fn main_unless(screens: &mut [Screen], main: usize, k: usize) -> Option<&mut Screen> {
+    if main == k { None } else { screens.get_mut(main) }
+}
+
+/// `uistate_hide_object` (`0x39E408`) and `0x39E498`: an object by name
+/// hidden or shown (its drawn bit) on each of the state's screens.
+fn set_shown(s: &mut State, name: &str, on: bool) {
+    let h = name_hash(name);
+    for screen in &mut s.screens {
+        if let Some(k) = screen.find(h) {
+            screen.elements[k].set(flag::VISIBLE, on);
+        }
+    }
+}
+
+/// An object of the `+0x40` screen drawn or not (its `+0x4C`).
+fn set_drawn(s: &mut State, name: &str, on: bool) {
+    let screen = &mut s.screens[s.main];
+    if let Some(k) = screen.find_name(name) {
+        screen.elements[k].set(flag::VISIBLE, on);
+    }
+}
+
+/// A text of the `+0x40` screen set to a string (`ui_text_set_raw`,
+/// `0x3A09E0` for a wide one).
+fn set_raw(s: &mut State, name: &str, text: &str) {
+    let screen = &mut s.screens[s.main];
+    if let Some(k) = screen.find_name(name) {
+        screen.set_text_raw(k, text);
+    }
+}
+
+/// A text of the `+0x40` screen set to a key (`ui_text_set_id`).
+fn set_key(ctx: &Ctx, s: &mut State, name: &str, key: &str) {
+    let screen = &mut s.screens[s.main];
+    if let Some(k) = screen.find_name(name) {
+        screen.set_text_key(ctx, k, name_hash(key));
     }
 }
 
@@ -600,6 +1144,28 @@ impl Owner for StateOwner<'_> {
             Kind::Pause(p) => pause_event(self.o, p, ctx, screen, newest, element, event),
             Kind::YesNo(y) => yesno_event(self.o, y, screen, newest, element, event),
             Kind::Pda => {}
+            // `0x20D360`: chosen, the flow's next step after it.
+            Kind::PreRace => {
+                if event == 5 {
+                    self.o.after = 1;
+                }
+            }
+            // `0x1E81A8`: chosen once it may close, every overlay closed
+            // and the game's flow on.
+            Kind::Finish(f) => {
+                if event == 5 && f.ready {
+                    self.o.ops.push(Op::CloseAll);
+                    self.o.requests.push(Request::GoNext);
+                }
+            }
+            // `0x1E7BD0`: chosen, the flow's next step after it, with the
+            // option.
+            Kind::Standings(_) => {
+                if event == 5 {
+                    self.o.after = 1;
+                    self.o.choice = screen.elements[element].value;
+                }
+            }
         }
     }
 
@@ -620,6 +1186,22 @@ impl Owner for StateOwner<'_> {
                 }
             }
             Kind::Pda => 0x101,
+            // `0x20D350`, `0x1E7BC0`: chosen, the item's thread and sound.
+            Kind::PreRace | Kind::Standings(_) => {
+                if n == 6 {
+                    0x101
+                } else {
+                    0
+                }
+            }
+            // `0x1E81F8`: the same once it may close.
+            Kind::Finish(f) => {
+                if n == 6 && f.ready {
+                    0x101
+                } else {
+                    0
+                }
+            }
         }
     }
 }
@@ -717,15 +1299,19 @@ fn yesno_event(o: &mut Overlays, y: &mut YesNo, screen: &mut Screen, newest: Opt
                 top.play(fr, true);
             }
             match (answer, y.kind) {
-                // Yes, restart: from the pause menu, the game resumed and the
-                // race restarted in place.
+                // Yes, restart (outside the peak challenges, types 6–11):
+                // from the pause menu the game resumed and the race restarted
+                // in place (`0x230298`); from the results it's tried again
+                // (the replay ended, `0x238220`, state 13 at once). Either
+                // way the flow closes every overlay next (gp−0x9F4 = 3).
                 (0, 0) => {
                     if o.from_pause {
                         o.game_states.pop();
+                        o.requests.push(Request::Restart);
+                    } else {
+                        o.requests.push(Request::Retry);
                     }
-                    o.residents.clear();
-                    o.requests.push(Request::Restart);
-                    o.ops.push(Op::CloseTop);
+                    o.after = 3;
                 }
                 (0, 1) => o.requests.push(Request::Leave),
                 (1, kind) if kind != 6 => o.ops.push(Op::CloseTop),
@@ -740,6 +1326,34 @@ fn yesno_event(o: &mut Overlays, y: &mut YesNo, screen: &mut Screen, newest: Opt
         }
         _ => {}
     }
+}
+
+/// The events table (`0x43D550`, 23 records of 100 bytes: `+0x00` the id,
+/// `+0x04` the name in 32 bytes, `+0x34` the code; `docs/code/backend.md`):
+/// the event whose code is `code` (`ARA1` is Snow Jam), its index and name
+/// (`0x144BF0`).
+pub fn event_by_code(exe: &ssx3_formats::elf::Image, code: &str) -> Option<(usize, String)> {
+    let text = |b: &[u8]| String::from_utf8_lossy(b.split(|&c| c == 0).next().unwrap_or(&[])).into_owned();
+    (0..23).find_map(|i| {
+        let r = exe.read(0x43D550 + 100 * i as u32, 100)?;
+        (text(&r[0x34..0x44]) == code).then(|| (i, text(&r[0x04..0x24])))
+    })
+}
+
+/// The best value on record in a records row (`0x1551A0`: the row's first
+/// of five, `records_row` `0x14AB20`), as the game starts with it
+/// (`be_library_init` copies the defaults at `0x43F728` to `0x535618`: 26
+/// rows of five records of 20 bytes, the value first). A race's row is 12
+/// plus its event (`result_slot`, `0x14AB68`), its values whole seconds.
+pub fn record(exe: &ssx3_formats::elf::Image, row: usize) -> Option<i32> {
+    exe.read(0x43F728 + 100 * row as u32, 4).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+/// The characters' first names (`charDB.dbl`, ten records of 0x88 bytes,
+/// the first name at `+0x20`, 16 bytes; what `0x14EEC8` gives for a rider
+/// outside the special ids 10–29).
+pub fn first_names(chardb: &[u8]) -> Vec<String> {
+    chardb.chunks_exact(0x88).map(|r| String::from_utf8_lossy(r[0x20..0x30].split(|&c| c == 0).next().unwrap_or(&[])).into_owned()).collect()
 }
 
 #[cfg(test)]
@@ -802,5 +1416,25 @@ mod tests {
         // No: the menu set up again and running, the HUD hidden once.
         assert_eq!((o.stack.len(), o.stack[0].id, o.stack[0].phase, o.hide), (1, 5, 5, 1));
         assert!(o.requests.is_empty());
+    }
+
+    #[test]
+    fn times_read_as_minutes_and_seconds() {
+        assert_eq!((time_text(177), time_text(59), time_text(3600)), ("02:57".to_string(), "00:59".to_string(), "60:00".to_string()));
+        // The results' ticks to whole seconds, truncated.
+        let info = RaceInfo { times: vec![10_799], ..RaceInfo::default() };
+        assert_eq!(info.seconds(0), 179);
+    }
+
+    #[test]
+    fn retail_the_events_names_and_records() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let exe = ssx3_formats::elf::Image::parse(&std::fs::read(root.join("SLES_516.97")).unwrap()).unwrap();
+        assert_eq!(event_by_code(&exe, "ARA1"), Some((0, "Snow Jam".to_string())));
+        assert_eq!(event_by_code(&exe, "ERA5"), Some((4, "Gravitude".to_string())));
+        // Snow Jam's best is 2:57, Metro-City's 2:58.
+        assert_eq!((record(&exe, 12), record(&exe, 13)), (Some(177), Some(178)));
+        let names = first_names(&std::fs::read(root.join("DATA/BE/CHARDB.DBL")).unwrap());
+        assert_eq!((names.len(), names[2].as_str(), names[9].as_str()), (10, "Allegra", "Viggo"));
     }
 }

@@ -127,6 +127,20 @@ pub struct RideSounds {
     world_held: Vec<(u32, i32, i32, Playing)>,
 }
 
+impl RideSounds {
+    /// The race restarted (`audio_race_restart`, from `0x230298`, and
+    /// `audio_race_restart_event`, from `0x230170`: `audio_race_sound_reset`,
+    /// every rider's loops stopped): the riders' sounds start again with the
+    /// next tick, as at the race's start.
+    pub(crate) fn restart(&mut self) {
+        for r in self.riders.iter_mut() {
+            r.loops.iter_mut().flatten().for_each(Playing::stop);
+        }
+        self.riders.clear();
+        self.clock = None;
+    }
+}
+
 /// A positioned sound's start: silent until its first 3D update.
 const SILENT: Gain = Gain { scalar: 0.0, master: 0 };
 

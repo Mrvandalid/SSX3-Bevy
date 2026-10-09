@@ -495,6 +495,15 @@ impl Screen {
         }
     }
 
+    /// An anim found by its id (`ui_anim_new_by_id`, `0x396C90`: the id is
+    /// its name's hash) put on an element in a mode (`0x39F818`, from frame
+    /// 0); nothing when there's no such anim.
+    pub fn animate(&mut self, ctx: &Ctx, k: usize, id: u32, mode: u8) {
+        if let Some(a) = ctx.lui.anims.iter().position(|a| a.id == id) {
+            self.attach(ctx, k, a, mode, 0);
+        }
+    }
+
     /// `0x39F818`: an anim put on an element in a mode from a frame
     /// (`0x396FB8`: mode 0 keeps the frame it started on, mode 2 runs from
     /// its end).

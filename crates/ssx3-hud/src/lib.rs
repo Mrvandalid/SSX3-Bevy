@@ -10,11 +10,14 @@
 //! name, the meter (its coil, stem and the trick level's letters), the
 //! speedometer, the switch icon, the progress bar and the finish. The UI
 //! engine's screens ([`ui`]) carry the in-race overlays ([`overlay`]): the
-//! pause menu and its dialogs. What isn't ported is listed in
+//! pause menu and its dialogs, the screen before the race, the finish and
+//! the standings, which the race's flow ([`flow`]: the GameModule's states,
+//! with the restart in place) opens. What isn't ported is listed in
 //! `docs/deviations.md` (*The HUD*).
 
 pub mod draw;
 pub mod feed;
+pub mod flow;
 pub mod font;
 pub mod overlay;
 pub mod place;

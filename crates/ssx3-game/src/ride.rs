@@ -136,7 +136,7 @@ pub struct Ride {
     /// The drawn up vector per racer (Bevy space), eased so triangle edges don't jitter the riders.
     ups: Vec<Vec3>,
     /// The game's AI drives your rider while on (T, `--auto`).
-    auto: bool,
+    pub(crate) auto: bool,
     pilot: Option<Brain>,
     /// The autopilot's own random numbers: it isn't the game's, so it
     /// doesn't draw from the race's generator.
@@ -153,6 +153,12 @@ pub struct Ride {
     /// play.
     pub(crate) camera: Option<camera::Camera>,
     triggers: Option<camera::Triggers>,
+    /// The triggers as the race found them, for its restart
+    /// (`cam_triggers_start_clear`).
+    triggers_start: Option<camera::Triggers>,
+    /// The countdown has begun (`StartlightBegin` sent): state 3's enter,
+    /// the riders' first tick.
+    begun: bool,
     /// Each location's WorldPainter, which the camera asks for its far
     /// plane.
     pub(crate) painters: std::collections::HashMap<u8, ssx3_formats::world::painter::Painter>,
@@ -325,6 +331,8 @@ pub fn setup(
         log,
         camera: None,
         triggers: w.camera_triggers.iter().find(|(l, _)| *l == location).map(|(_, t)| camera::Triggers::new(t, 2)).filter(|t| !t.is_empty()),
+        triggers_start: w.camera_triggers.iter().find(|(l, _)| *l == location).map(|(_, t)| camera::Triggers::new(t, 2)).filter(|t| !t.is_empty()),
+        begun: false,
         painters: w.painters.iter().cloned().collect(),
         cam_prev: (Vec3::ZERO, Vec3::ZERO),
     });
@@ -460,7 +468,7 @@ fn respawn(ride: &mut Ride) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraChoices>, scripts: Option<ResMut<crate::world::WorldScripts>>, trace: Option<Res<crate::trace_view::TraceView>>, hud: Option<Res<crate::hud::GameHud>>, mut lights: Local<bool>, mut boost_was: Local<bool>) {
+fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraChoices>, scripts: Option<ResMut<crate::world::WorldScripts>>, trace: Option<Res<crate::trace_view::TraceView>>, hud: Option<Res<crate::hud::GameHud>>, mut boost_was: Local<bool>) {
     // A trace view steps its replay instead (`crate::trace_view`).
     if trace.is_some() {
         return;
@@ -479,22 +487,28 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
             *rand = rt.rand;
         }
     };
-    if !*lights {
-        *lights = true;
-        // The game's random numbers go on from where the start scripts
-        // left them.
+    ride.prev = ride.race.racers.iter().map(|r| r.board.clone()).collect();
+    ride.prev_inputs = ride.race.racers.iter().map(|r| r.anim.inputs).collect();
+    ride.prev_turns = ride.race.racers.iter().map(|r| turns(&r.board)).collect();
+    // Before the countdown the race's flow holds the riders (set-up, the
+    // screen before the race), and the pause menu up the game-state word
+    // does (`crate::hud`).
+    if hud.as_ref().is_some_and(|h| !h.race_runs() || h.paused()) {
+        ride.last = RaceEvents::default();
+        // The race's camera is there from its set-up (`cam_race_start`).
+        if ride.camera.is_none() {
+            step_camera(ride, true, true, choices.0.0[0]);
+        }
+        return;
+    }
+    // The countdown begins (state 3's enter): the game's random numbers go
+    // on from where the scripts' start left them, and the start lights.
+    if !ride.begun {
+        ride.begun = true;
         if let Some(s) = scripts.as_ref() {
             ride.race.rand = s.scripts.rand;
         }
         fire(&mut scripts, &mut ride.race.rand, "StartlightBegin");
-    }
-    ride.prev = ride.race.racers.iter().map(|r| r.board.clone()).collect();
-    ride.prev_inputs = ride.race.racers.iter().map(|r| r.anim.inputs).collect();
-    ride.prev_turns = ride.race.racers.iter().map(|r| turns(&r.board)).collect();
-    // The pause menu up: the game-state word holds the riders (`crate::hud`).
-    if hud.is_some_and(|h| h.paused()) {
-        ride.last = RaceEvents::default();
-        return;
     }
     if ride.auto && ride.pilot.is_none() && ride.race.clock >= 0.0 {
         ride.pilot = Some(Brain::new(&ride.race.course.ai, &ride.race.racers[0].board, 0));
@@ -583,6 +597,37 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
     }
     ride.last = ev;
     ride.last_input = input;
+}
+
+/// The race reset and set up again on its grid (`0x230170` from the
+/// restart, `0x230298`, and the retry, state 13; then state 1's placing):
+/// the world's scripts reset and started anew, drawing on from the race's
+/// random numbers, with what they hid or moved put back in the collision;
+/// the race made again ([`Race::restarted`]); the cameras' start
+/// (`cam_race_start`: the course's triggers cleared, your chosen camera
+/// made at once); the screen's fade, the autopilot and the countdown's
+/// start undone.
+pub(crate) fn restart(ride: &mut Ride, scripts: Option<&mut crate::world::WorldScripts>) {
+    let mut rand = ride.race.rand;
+    if let Some(s) = scripts {
+        s.scripts.restart(&mut rand, &mut ride.world);
+    }
+    let mut race = ride.race.restarted(&ride.world, COUNTDOWN);
+    race.rand = rand;
+    ride.race = race;
+    ride.prev = ride.race.racers.iter().map(|r| r.board.clone()).collect();
+    ride.prev_inputs = ride.race.racers.iter().map(|r| r.anim.inputs).collect();
+    ride.prev_turns = ride.race.racers.iter().map(|r| turns(&r.board)).collect();
+    ride.ups = ride.race.racers.iter().map(|r| dir_to_bevy(r.board.normal)).collect();
+    ride.last = RaceEvents::default();
+    ride.last_input = Input::default();
+    ride.shakes.clear();
+    ride.camera = None;
+    ride.triggers.clone_from(&ride.triggers_start);
+    ride.transition = None;
+    ride.was_resetting = false;
+    ride.pilot = None;
+    ride.begun = false;
 }
 
 /// The camera, a tick with the race (its algorithms reset when your rider

@@ -113,6 +113,7 @@ So a state's enter runs in the same step as the old state's leave, and its first
 - 0: waits for the NIS to load (`0x278FC0`).
 - 1: the NIS mode (`gamestate_setup_nis_mode`); the riders placed: free ride, the Time and Points Challenges (not the rival ones) solo (`0x12AB20`, `0x12AC48`; `+0x10` = 1); World Circuit otherwise `0x128958`, and with no AI riders `0x128998` (0 for a race, else 2) and `+0x8C` = 0; the riders' sub-phases `0x128A48` (0; 1 for races and the Time Challenge; 2 for the rest but free ride).
 - 2: waits for the placement (`0x12A180`, stepping `0x1296F8`).
+- (Each phase moves on in its own tick and returns, so the set-up takes at least four ticks; the phase is the state's `+0x1C`, re-read 2026-10-09. Outside World Circuit and the solo kinds, phase 1 starts no placing itself; phase 2 waits on the riders' manager (`riders_ready`, stepping `riders_setup_step`). What starts a Quick Play race's placing after a restart isn't followed: `race_reset` calls the manager's `+0xCC` vtable `+0x2C` with 3.)
 - 3: waits for channel 1, sets the AI on (`+0x8C`, `+0x14` when there are such riders); waits for channel 0 to end or be skipped (`0x278E70` = 5); outside free ride `0x1289F0`; for a solo placement waits on `0x12ABD0` and `0x12ACF8` then `0x12B030`, `0x12B000`; phase 4 and the next state.
 
 Leave: the NIS's channel 1 stopped; races `0x128958`, `0x1289F0`, others `0x128A10` and the replay's `0x26F4E0`; outside free ride the riders' manager `+0x2C`(3) and the AI on; the sub-phases again; **the challenges put away and the current one started** (`0x308C60`, `challenges_start`, [scripts.md](scripts.md)); the riders' phase PreRace, **the back end's mode 1** (`BERace`), `0x129160`; outside World Circuit `aggression_decay`; the player's view flag (`+0x250`) cleared.
@@ -319,7 +320,7 @@ What the luno area holds besides the VM:
 
 ## Open questions
 
-- Who sets the states' `+0x08` (the pre-race and results screens closing) and gp−0x9F4.
+- ~~Who sets the states' `+0x08` and gp−0x9F4~~: `ov_flow_tick` (`0x20D018`) sets the current state's `+0x08` when gp−0x9F4 is 2, which `ov_after_close` leaves after the pre-race screen's choice; the overlays' handlers set gp−0x9F4 ([ui.md](ui.md), *After an overlay closes*).
 - The riders' Countdown phase (`+0xBC`): where the 3-second count (`+0x1C`) is set and counted down.
 - The NIS manager (gp−0x84C; data area, `0x278xxx`–`0x27Axxx`): its channels and sequence numbers (0x10, 0x11, 0x16, 0x17, 0x1D–0x1F…).
 - States 8 and 9: no request for them was found.
@@ -391,8 +392,8 @@ What the luno area holds besides the VM:
 | `0x22FA88` | gamemodule_leave | skim | Destroys what the load built (39 callees: cameras, triggers, audio, objects, crowds, the world…). |
 | `0x230040` | gamemodule_enter | read | Entering the race mode: the front end's resources released, the load indicator, the NIS manager, the world's and triggers' resets, `audio_race_enter`, three flags set. |
 | `0x2300E0` | — | skim | Online: the countdown's sync (from `gamestate_countdown_enter`). |
-| `0x230170` | — | skim | The restart's reset: cameras (`cam_race_start`), crowds, the replay, `audio_race_restart_event` and more (from the retry state and the dialogs). |
-| `0x230298` | — | skim | Restart from a dialog: `0x230170`, the game mode re-initialised, state 1 with parameter 2 at once. |
+| `0x230170` | `race_reset` | read | The restart's reset (from the restart in place, the retry state 13, transport and the dialogs' kind 4): the script manager reset, objects cleared, every instance's flags reset, the replay, the NIS, `cam_race_start`, crowds and particles, the HUD's message 7, `scripts_start`, `challenges_start`, `audio_race_restart_event` ([ui.md](ui.md), *The race's screens in detail*). Ported as `ssx3_hud::flow::Event::Reset` (`crate::ride::restart`: the scripts, the race, the cameras; the rest not). |
+| `0x230298` | `race_restart_in_place` | read, ported | The restart dialog's Yes from the pause menu: `race_reset`, `gamemode_init_handler`, every rider's `+0x2F8` cleared, state 1 with parameter 2 at once, `audio_race_restart`. `ssx3_hud::flow`. |
 | `0x230328`–`0x230420` (3) | — | skim | A section loaded, unloaded (`0x230328`, `0x230350`: the crowds told), `0x230420` (from the stream manager). |
 | `0x2305B8` | — | skim | From the replay (`0x26F8B0`): the debug menu object's calls. |
 | `0x230630` | — | skim | The world's draw: an object group's draw (`0x354B68`; [render.md](render.md)). |
