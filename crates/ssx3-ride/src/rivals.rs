@@ -514,6 +514,10 @@ pub fn knock(board: &mut Board, p: f32, dir: Vec3, by: Option<usize>, rand: &mut
 /// (`rider_crash`): the clamped impulse at the root + `dir` × `distance`
 /// (the rows' distance to the knocking rider), along `dir`.
 fn knock_took(board: &mut Board, p: f32, dir: Vec3, by: Option<usize>, distance: f32, rand: &mut Rand) -> Option<bool> {
+    // Not in the finish state (10).
+    if board.finish.is_some() {
+        return None;
+    }
     let mut size = p.abs();
     let push = dir * p.clamp(-555.55554, 555.55554);
     if board.grounded {
@@ -527,7 +531,8 @@ fn knock_took(board: &mut Board, p: f32, dir: Vec3, by: Option<usize>, distance:
             size = 0.0;
         }
     }
-    if board.crash.is_some() || size < 39.995327 {
+    // Neither tumbling (mode 2) nor resetting (state 9) wobbles or crashes.
+    if board.crash.is_some() || board.reset.is_some() || size < 39.995327 {
         return None;
     }
     let _ = by;
@@ -681,8 +686,9 @@ pub fn contact(p: Pair, rand: &mut Rand) -> Vec<Knocked> {
 /// (1 + 3 × the stat) × (power + 0.5) × 600 toward it (half the attacker's
 /// travel when moving).
 fn punch(attacker: &Board, victim: &mut Board, i_att: usize, cool: &mut u32, distance: f32, rand: &mut Rand) -> Option<bool> {
-    let f = attacker.fight.filter(|f| f.hitting())?;
-    if *cool > 0 || victim.fight.is_some_and(|f| f.blocking()) {
+    // Layer 1's punch and block only: one fading out is no longer either.
+    let f = attacker.fight.filter(|f| f.on_layer() && f.hitting())?;
+    if *cool > 0 || victim.fight.is_some_and(|f| f.on_layer() && f.blocking()) {
         return None;
     }
     let to = victim.pos - attacker.pos;

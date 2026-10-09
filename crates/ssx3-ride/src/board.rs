@@ -256,9 +256,12 @@ pub struct Events {
     /// That landing's puff (`rider_land_tricks` from `rider_instance_push`):
     /// that speed, at the hit's point and normal.
     pub object_puff: Option<PuffAsk>,
-    /// A crash ended: the rider got up (or was sent back), by the recover
-    /// button if true.
+    /// A crash ended: the rider got up (or was sent back), recovered (by
+    /// the button, or past the finish) if true.
     pub got_up: Option<bool>,
+    /// The recover bonus (`rider_recover_bonus`, as a get-up or a reset
+    /// starts, recovered by the button): the meter + 0.1 and its message.
+    pub recover_bonus: bool,
     /// A crash ended lying still, or on a surface with no getting up, or
     /// the wall count passed 4.5 ([`Board::wall_count`]): back to the course
     /// (`0x116120`, kind 2).
@@ -1810,6 +1813,8 @@ impl Board {
         self.pitch = Smoothed::default();
         (self.boost, self.charge, self.ground_spin, self.skate) = (0.0, 0.0, 0.0, None);
         (self.landing_clip, self.crouch_air, self.falling, self.fall_wait) = (None, false, false, 0);
+        // `state_crash_enter`: the boost timers (`+0x2E8`, `+0x2EC`) cleared.
+        (self.speed_boost, self.trick_boost) = (0.0, 0.0);
         // From the ground's mode on the ground, the velocity's part along
         // the normal taken away; from any other in the air, the flight
         // predicted (again from where the crash's move puts the rider).
@@ -2165,11 +2170,12 @@ impl Board {
             }
             match out {
                 Outcome::Down => {
-                    let ev = self.tumble(&mut crash, world, t, dt);
+                    let mut ev = self.tumble(&mut crash, world, t, dt);
+                    ev.recover_bonus = crash.bonus;
                     self.crash = Some(crash);
                     return ev;
                 }
-                Outcome::Respawn => return Events { respawn: true, got_up: Some(crash.recovered), ..Events::default() },
+                Outcome::Respawn => return Events { respawn: true, got_up: Some(crash.recovered), recover_bonus: crash.bonus, ..Events::default() },
                 // Up: this step's physics is the ground's (or the air's);
                 // the riding state steps from the next.
                 Outcome::Ride | Outcome::Air => {
@@ -2239,7 +2245,8 @@ impl Board {
             let planar = rel - n * rel.dot(n);
             let sp = planar.length();
             let mut k = su.friction.at(sp * KMH) * 3.0 + 1.5;
-            if sp < 1111.1111 && crash.brakes() {
+            // Without the board (`+0x150`) or in a sliding tumble.
+            if sp < 1111.1111 && (crash.brakes() || self.lost_board.is_some()) {
                 let a = (1.0 - sp * 0.00090000004).powi(4);
                 k = a * 40.0 + (1.0 - a) * k;
             }
@@ -2262,7 +2269,9 @@ impl Board {
                 None => self.grounded = false,
                 Some(hit) => {
                     let m = hit.outward;
-                    let depth = 0.85 * su.spring[1];
+                    // The surface's second spring length × the model's
+                    // scale (record float 6 × `+0x140`).
+                    let depth = self.size() * su.spring[1];
                     let d = (target - hit.point).dot(m);
                     // The height (`+0x454`), before the depth's correction:
                     // what the ground step's spring reads when the get-up

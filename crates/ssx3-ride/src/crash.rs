@@ -215,9 +215,13 @@ pub struct Crash {
     /// How fast the body turns over as it tumbles (rad/s; the length of the
     /// tumble's spin vector, physics mode 2's `+0x30`).
     pub spin: f32,
-    /// Got up (or sent back) by the recover button: the meter gains 0.1
-    /// (`0x10F280`).
+    /// Got up (or sent back) recovered: by the recover button, or past the
+    /// finish.
     pub recovered: bool,
+    /// `rider_recover_bonus` (`0x10F280`) ran this step, as the get-up or
+    /// the reset starts, with the meter full (recovered by the button):
+    /// the meter gains 0.1 and "RECOVERED!" shows.
+    pub bonus: bool,
     /// The anim reached its end (a loop came round) this step.
     ended: bool,
     /// The velocity of a touchdown in the air tumble, for the next step.
@@ -248,7 +252,7 @@ impl Crash {
     /// `anim_play_id`: the instance takes the controller's rate).
     pub fn at_rate(anim: u16, controller: f32) -> Self {
         let board_lost = clip(anim).is_some_and(|c| c.category == 0x16);
-        Crash { phase: Phase::Crash, anim, time: 0.0, rate: controller, controller, fade: clip(anim).map_or(0.1, |c| c.blend), recover: 0.0, spin: 0.0, recovered: false, ended: false, impact: None, board_lost, saved: None, saved_board: None, board_launch: None }
+        Crash { phase: Phase::Crash, anim, time: 0.0, rate: controller, controller, fade: clip(anim).map_or(0.1, |c| c.blend), recover: 0.0, spin: 0.0, recovered: false, bonus: false, ended: false, impact: None, board_lost, saved: None, saved_board: None, board_launch: None }
     }
 
     /// The anim's record.
@@ -321,6 +325,7 @@ impl Crash {
     fn step_phase(&mut self, press: bool, under: &Under, vel: &mut Vec3, dt: f32) -> Outcome {
         let Under { airborne, speed, normal, surface, finished, root, board, anim_rate } = *under;
         self.controller = anim_rate;
+        self.bonus = false;
         let ticks = dt * 60.0;
         if self.phase != Phase::GetUp {
             self.recover = crate::fpu::add(self.recover, -RECOVER_DECAY * ticks).max(0.0);
@@ -375,6 +380,11 @@ impl Crash {
                         }
                         _ => speed * 0.0125,
                     };
+                    // `phys_tumble_launch` with the rider's own velocity:
+                    // on the ground its part along the normal taken away.
+                    if !airborne {
+                        *vel -= normal * vel.dot(normal);
+                    }
                     let next = tumble(self.anim, airborne);
                     self.play(next);
                     self.phase = if airborne { Phase::Air } else { Phase::Ground };
@@ -410,6 +420,8 @@ impl Crash {
                 }
                 if recovered {
                     self.recovered = true;
+                    // `rider_recover_bonus`, then the get-up in the air.
+                    self.bonus = self.recover >= 1.0;
                     // Without the board no getting up: back to the path.
                     if self.board_lost {
                         return Outcome::Respawn;
@@ -453,6 +465,7 @@ impl Crash {
                 if surface == 18 || self.board_lost {
                     if recovered {
                         self.recovered = true;
+                        self.bonus = self.recover >= 1.0;
                         return Outcome::Respawn;
                     }
                     if speed < 277.77777 {
@@ -462,6 +475,8 @@ impl Crash {
                     return Outcome::Down;
                 }
                 self.recovered = recovered;
+                // `rider_recover_bonus`, then the get-up.
+                self.bonus = self.recover >= 1.0;
                 self.play(get_up(self.anim));
                 self.phase = Phase::GetUp;
             }
@@ -473,6 +488,7 @@ impl Crash {
             Phase::Respawn => {
                 if self.ended || recovered {
                     self.recovered = recovered;
+                    self.bonus = self.recover >= 1.0;
                     return Outcome::Respawn;
                 }
             }
@@ -481,7 +497,8 @@ impl Crash {
     }
 
     /// Whether a rolling tumble's ground drag should stop it sooner: the
-    /// sliding tumbles (and a lost board), below 1,111 cm/s.
+    /// sliding tumbles, below 1,111 cm/s (and a rider without its board,
+    /// which the board knows, `Board::lost_board`).
     pub(crate) fn brakes(&self) -> bool {
         self.sliding()
     }
@@ -751,6 +768,11 @@ mod tests {
         }
         assert!(c.recovered);
         assert_eq!(c.anim, get_up(0x16C));
+        // The bonus as the get-up starts (`rider_recover_bonus`), not at
+        // its end.
+        assert!(c.bonus);
+        ground_step(&mut c, false, 3000.0);
+        assert!(!c.bonus && c.phase == Phase::GetUp);
         // Without them it rolls on.
         let mut c = Crash::new(0x15E);
         for _ in 0..300 {

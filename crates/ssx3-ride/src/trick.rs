@@ -827,8 +827,9 @@ impl Tricks {
             self.layer1.push(Layer1::Stop(AIR_EXIT_STOP));
         }
         self.meter_tick(!board.grounded, t, dt);
-        // Up by the recover button: the meter gains 0.1 (`0x10F280`).
-        if events.got_up == Some(true) {
+        // Getting up (or sent back) recovered by the button, as it starts:
+        // the meter gains 0.1 (`rider_recover_bonus`, `0x10F280`).
+        if events.recover_bonus {
             self.meter_add(0.1);
             // `trick_recover_bonus` (`0x119BB0`): "RECOVERED!" for 1.5 s.
             self.show(msg::RECOVERED, 1.5, 0, 0);
