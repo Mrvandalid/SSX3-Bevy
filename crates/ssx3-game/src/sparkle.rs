@@ -87,8 +87,10 @@ fn game(v: Vec3) -> Vec3 {
 
 /// This frame's sparkles at the camera (`bezier_draw_sparkles`): the near
 /// flagged patches at the finest level, their count by size and the
-/// Surface setting, lit by the camera's up axis through the sparkle matrix.
-fn scatter(terrain: Option<Res<crate::trail::Terrain>>, cameras: Query<(&GlobalTransform, &Projection), With<Camera3d>>, mut sparkles: ResMut<Sparkles>) {
+/// Surface setting, lit by the camera's up axis through the sparkle matrix;
+/// only patches the draw test passes (`crate::stream`), as the sparkles go
+/// with a patch's draw.
+fn scatter(terrain: Option<Res<crate::trail::Terrain>>, stream: Option<Res<crate::stream::WorldStream>>, cameras: Query<(&GlobalTransform, &Projection), With<Camera3d>>, mut sparkles: ResMut<Sparkles>) {
     sparkles.points.clear();
     let (Some(terrain), Some((camera, projection))) = (terrain, cameras.iter().next()) else { return };
     let Some((fov, _)) = crate::projection::fov_aspect(projection) else { return };
@@ -106,7 +108,7 @@ fn scatter(terrain: Option<Res<crate::trail::Terrain>>, cameras: Query<(&GlobalT
     let surface = sparkles.surface.value;
     let mut points = Vec::new();
     for patch in terrain.0.patches_near(eye, 3000.0) {
-        if !sparkle::flagged(patch) || !sparkle::finest(patch, eye) {
+        if !sparkle::flagged(patch) || !sparkle::finest(patch, eye) || stream.as_ref().is_some_and(|s| !s.streaming.cache.patch_drawn(patch.stream.0, patch.stream.1)) {
             continue;
         }
         let n = sparkle::count(patch, surface);

@@ -107,9 +107,15 @@ impl Plugin for RidePlugin {
             .add_systems(Update, sync_clips.before(crate::rider::animate))
             .add_systems(Update, (read_input, toggles, place_visuals, chase_camera, hud, fade).chain().after(crate::rider::animate))
             .init_resource::<crate::ride_sound::RideSounds>()
-            .add_systems(FixedUpdate, (step, crate::ride_sound::tick, crate::hud::tick).chain());
+            // The race's tick, held while the camera's view isn't streamed in
+            // (`crate::stream`).
+            .add_systems(FixedUpdate, (step, crate::ride_sound::tick, crate::hud::tick).chain().in_set(RaceTick).run_if(crate::stream::race_ticks));
     }
 }
+
+/// The race's tick: the step, its sounds and the HUD's.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct RaceTick;
 
 #[derive(Resource)]
 pub struct Ride {

@@ -1,0 +1,129 @@
+//! The world's streaming (`ssx3_fx::stream`, `docs/code/loading.md`) and
+//! the draw test's half that hangs on it (`0x229FB8`, `0x22A118`): an
+//! instance or a patch is drawn only while its location is active and its
+//! leaf page loaded.
+//!
+//! A race loads its event's sections as the game's load does
+//! (`section_load_event`, every one activated) and streams the leaf pages by
+//! the race camera's eye each tick; while the camera's view isn't streamed
+//! in, the race is held (the GameModule's wait). Looking round the mountain
+//! without a race, every location is active and every page in.
+
+use bevy::prelude::*;
+use ssx3_formats::world::{sdb, ssb};
+use ssx3_fx::stream::{Cache, Eye, Streaming};
+
+pub struct StreamPlugin;
+
+impl Plugin for StreamPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(FixedUpdate, (tick.before(crate::ride::RaceTick), prefetch.after(crate::ride::RaceTick)))
+            .add_systems(PostUpdate, (show_terrain, show_copies).before(bevy::camera::visibility::VisibilitySystems::CheckVisibility));
+    }
+}
+
+/// The streaming, and whether the race is held this tick.
+#[derive(Resource)]
+pub struct WorldStream {
+    pub streaming: Streaming,
+    pub held: bool,
+    /// The cache's changes when the terrain's and copies' visibility was
+    /// last set.
+    shown: Option<u64>,
+}
+
+impl WorldStream {
+    /// The draw test's streaming half for an instance (`+0x7D`, `+0x7E`).
+    pub fn instance_drawn(&self, (location, page): (u8, i16)) -> bool {
+        self.streaming.cache.instance_drawn(location, page)
+    }
+}
+
+/// The streaming over the disc's stream index (the `.sdb` beside the
+/// `.ssb`) and each page's chunks in `ssb`. For a race on `location`, its
+/// event's sections are loaded and activated; else every location and page
+/// is in. `None` without the index.
+pub fn load(world: &std::path::Path, ssb_bytes: &[u8], race: Option<u8>) -> Option<WorldStream> {
+    let index = std::fs::read(world.with_extension("sdb")).ok().and_then(|d| sdb::parse(&d).map_err(|e| error!("stream index: {e}")).ok())?;
+    let chunks = index.pages.iter().map(|p| ssb::group_chunks(ssb_bytes, p.offset as usize).unwrap_or(1)).collect();
+    let names: Vec<String> = index.locations.iter().map(|l| l.name.clone()).collect();
+    let mut streaming = Streaming::new(Cache::new(index, chunks), 1);
+    let event = race.and_then(|l| names.get(usize::from(l))).and_then(|n| ssx3_fx::sky::section(n)).and_then(ssx3_fx::sky::event_of);
+    match event {
+        Some(event) => {
+            streaming.load_sections(event);
+            let active: Vec<&str> = (0..names.len()).filter(|&l| streaming.cache.zone(l) == Some(ssx3_fx::stream::Zone::Active)).map(|l| names[l].as_str()).collect();
+            info!("streaming: event {event}, active {active:?}");
+        }
+        None => streaming.cache.all_in(),
+    }
+    Some(WorldStream { streaming, held: false, shown: None })
+}
+
+/// The race camera's eye and far plane (game space, cm), once there is one.
+fn eyes(ride: &crate::ride::Ride) -> Option<[Eye; 1]> {
+    ride.camera.as_ref().map(|c| [Eye { eye: c.view, far: c.far }])
+}
+
+/// The GameModule's tick, its streaming (`gamemodule_tick` `0x2306A8`):
+/// the world's tick, the sections', and whether the race ticks. Before the
+/// race camera is made (the race's first tick) nothing is held.
+fn tick(stream: Option<ResMut<WorldStream>>, ride: Option<Res<crate::ride::Ride>>) {
+    let (Some(mut stream), Some(ride)) = (stream, ride) else { return };
+    let Some(eyes) = eyes(&ride) else { return };
+    let ticks = stream.streaming.tick(&eyes);
+    if stream.held == ticks {
+        info!("streaming: the race {}", if ticks { "goes on" } else { "is held: a view isn't streamed in" });
+    }
+    stream.held = !ticks;
+}
+
+/// The race held while a view isn't streamed in: a run condition for the
+/// race's tick.
+pub fn race_ticks(stream: Option<Res<WorldStream>>) -> bool {
+    stream.is_none_or(|s| !s.held)
+}
+
+/// The draw's prefetch (`0x22AFF8` → `cam_stream_prefetch`), once a tick
+/// after the race and its camera have stepped.
+fn prefetch(stream: Option<ResMut<WorldStream>>, ride: Option<Res<crate::ride::Ride>>) {
+    let (Some(mut stream), Some(ride)) = (stream, ride) else { return };
+    let Some(eyes) = eyes(&ride) else { return };
+    stream.streaming.draw(&eyes);
+}
+
+/// A world mesh streamed by a location's state and a leaf page: a terrain
+/// cell's patches (`+0x155`, `+0x156`).
+#[derive(Component, Clone, Copy)]
+pub struct Streamed {
+    pub location: u8,
+    pub page: i16,
+}
+
+/// The terrain's cells shown by the patch test (`world_patch_cull`), when
+/// the streaming has changed.
+fn show_terrain(stream: Option<ResMut<WorldStream>>, mut cells: Query<(&Streamed, &mut Visibility)>) {
+    let Some(mut stream) = stream else { return };
+    let changes = stream.streaming.cache.changes();
+    if stream.shown == Some(changes) {
+        return;
+    }
+    stream.shown = Some(changes);
+    for (s, mut v) in &mut cells {
+        let want = if stream.streaming.cache.patch_drawn(s.location, s.page) { Visibility::Inherited } else { Visibility::Hidden };
+        if *v != want {
+            *v = want;
+        }
+    }
+}
+
+/// A MultiSplineModifier's copies, by the instance they copy.
+fn show_copies(stream: Option<Res<WorldStream>>, mut copies: Query<(&crate::world::ScriptCopy, &mut Visibility)>) {
+    let Some(stream) = stream else { return };
+    for (c, mut v) in &mut copies {
+        let want = if stream.instance_drawn(c.stream) { Visibility::Inherited } else { Visibility::Hidden };
+        if *v != want {
+            *v = want;
+        }
+    }
+}

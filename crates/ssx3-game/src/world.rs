@@ -70,6 +70,11 @@ fn load(
     let tracks = args.tracks.clone();
     let mut w = world::World::load(&bytes, |t| tracks.as_ref().is_none_or(|ts| ts.contains(&t))).expect("bam.ssb parses");
     info!("{} patches, {} splines, {} textures", w.patches.len(), w.splines.len(), w.textures.len());
+    // What the draw test streams by (`crate::stream`): a race's event's
+    // locations, looking round every location.
+    if let Some(stream) = crate::stream::load(std::path::Path::new(&args.world), &bytes, args.ride) {
+        commands.insert_resource(stream);
+    }
 
     let mut lo = Vec3::splat(f32::MAX);
     let mut hi = Vec3::splat(f32::MIN);
@@ -318,14 +323,15 @@ fn spawn_terrain(
         let material = materials.add(TerrainMaterial { params, texture, lightmap, env });
         // One mesh per cell of the group's patches, so that those past the
         // far plane or out of view are culled whole (the game culls each
-        // patch against the frustum).
-        let mut cells: std::collections::BTreeMap<(i32, i32), Vec<&world::patch::Patch>> = Default::default();
+        // patch against the frustum), and per location and leaf page, which
+        // the draw test streams them by (`crate::stream`).
+        let mut cells: std::collections::BTreeMap<(i32, i32, u8, i16), Vec<&world::patch::Patch>> = Default::default();
         for p in patches {
             let centre = |a: usize| (p.bounds_min[a] + p.bounds_max[a]) * 0.5;
-            cells.entry(((centre(0) / TERRAIN_CELL).floor() as i32, (centre(1) / TERRAIN_CELL).floor() as i32)).or_default().push(p);
+            cells.entry(((centre(0) / TERRAIN_CELL).floor() as i32, (centre(1) / TERRAIN_CELL).floor() as i32, p.stream.0, p.stream.1)).or_default().push(p);
         }
         meshes_spawned += cells.len();
-        for m in cells.values().flat_map(|c| mesh::tessellate(c.iter().copied(), subdiv)) {
+        for (&(_, _, location, page), m) in cells.iter().flat_map(|(k, c)| mesh::tessellate(c.iter().copied(), subdiv).into_iter().map(move |m| (k, m))) {
             vertices += m.positions.len();
             let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
             mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, m.positions.iter().map(|&p| to_bevy(p).to_array()).collect::<Vec<_>>());
@@ -337,7 +343,7 @@ fn spawn_terrain(
                 mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, m.normals.iter().map(|n| [n[0], n[2], -n[1]]).collect::<Vec<_>>());
             }
             mesh.insert_indices(Indices::U32(m.indices));
-            commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(material.clone())));
+            commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(material.clone()), Visibility::default(), crate::stream::Streamed { location, page }));
         }
     }
     commands.insert_resource(looks);
@@ -606,7 +612,7 @@ fn spawn_models(
         // its materials.
         let own_set = matches!(shade, Shade::Lit(k) if k != usize::MAX);
         let follows = entry_flag & 0x1000 != 0;
-        let script_instance = ScriptInstance { location: inst.id.0, id: inst.id.1, scale: inst.scale, rest: game_matrix(&inst.matrix) };
+        let script_instance = ScriptInstance { location: inst.id.0, id: inst.id.1, scale: inst.scale, rest: game_matrix(&inst.matrix), stream: inst.stream };
         let transform = Transform::from_matrix(axes * game_matrix(&inst.matrix) * axes_inv);
         // The centre of the instance's box, where its environment maps face
         // the camera from, in the instance's own space (Bevy axes).
@@ -740,6 +746,9 @@ pub struct ScriptInstance {
     /// Where it was placed (game space): it goes back there when its object
     /// is destroyed (`object_base_destroy`).
     pub rest: Mat4,
+    /// Its location byte and leaf page (`+0x7D`, `+0x7E`), what the draw
+    /// test streams it by (`crate::stream`).
+    pub stream: (u8, i16),
 }
 
 /// A mesh of a static instance (in model space) and the model object it
@@ -814,6 +823,8 @@ pub(crate) struct ScriptCopy {
     pub(crate) id: u32,
     index: usize,
     scale: f32,
+    /// The instance's stream bytes, which its copies are taken to share.
+    pub(crate) stream: (u8, i16),
 }
 
 /// The world scripts, with what drawing the copies needs.
@@ -868,14 +879,17 @@ fn step_scripts(scripts: Option<ResMut<WorldScripts>>, ride: Option<Res<crate::r
     }
 }
 
-/// Instances the scripts hid (Hide, DeadNode, RestoreNode: their flag 2,
-/// the drawing, cleared with their collision; a Debounce that hides) aren't
-/// drawn; a MeshAnim's are, as its pieces, while they fly.
-fn hide_scripted(scripts: Option<Res<WorldScripts>>, mut instances: Query<(&ScriptInstance, &mut Visibility)>) {
+/// The instance draw test (`0x229FB8`): instances the scripts hid (Hide,
+/// DeadNode, RestoreNode: their flag 2, the drawing, cleared with their
+/// collision; a Debounce that hides) aren't drawn; a MeshAnim's are, as its
+/// pieces, while they fly; and none is drawn unless its location is active
+/// and its leaf page in (`crate::stream`).
+fn hide_scripted(scripts: Option<Res<WorldScripts>>, stream: Option<Res<crate::stream::WorldStream>>, mut instances: Query<(&ScriptInstance, &mut Visibility)>) {
     let Some(scripts) = scripts else { return };
     for (inst, mut v) in &mut instances {
         let rt = scripts.scripts.runtimes.get(&inst.location);
-        let shown = rt.is_none_or(|rt| rt.drawn(inst.id) || rt.mesh_anims.get(&inst.id).is_some_and(|m| m.flying()));
+        let streamed = stream.as_ref().is_none_or(|s| s.instance_drawn(inst.stream));
+        let shown = streamed && rt.is_none_or(|rt| rt.drawn(inst.id) || rt.mesh_anims.get(&inst.id).is_some_and(|m| m.flying()));
         let want = if shown { Visibility::Inherited } else { Visibility::Hidden };
         if *v != want {
             *v = want;
@@ -1422,7 +1436,7 @@ fn apply_scripts(
         {
             for (index, m) in list.iter().enumerate().skip(1) {
                 commands
-                    .spawn((Transform::from_matrix(axes * scaled(m) * axes_inv), Visibility::default(), ScriptCopy { location: inst.location, id: inst.id, index, scale: inst.scale }))
+                    .spawn((Transform::from_matrix(axes * scaled(m) * axes_inv), Visibility::default(), ScriptCopy { location: inst.location, id: inst.id, index, scale: inst.scale, stream: inst.stream }))
                     .with_children(|c| {
                         for (mesh, material) in pieces {
                             c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone())));

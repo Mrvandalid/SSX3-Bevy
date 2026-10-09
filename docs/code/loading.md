@@ -60,12 +60,12 @@ The zone manager (cache `+0x10`; `zones_init` `0x3A8CD8`, `zones_open` `0x3A8B50
 | 2 | loading: when the base page is in, → 5, and the renderer is told (`gfx` vtable `+0x334` with the location) |
 | 3 | asked to go: its base page released (`hullpage_release`, stale at once) and every leaf page of its tree too (`zones_release_pages`); → 4 |
 | 4 | going: when the base page and all its leaves are free, → 0, its memory closed (`worldcache_location_close`) and every rider's references refreshed (`world_location_unloaded_refresh`: `0x2F56C0` and `0x122658` on each rider) |
-| 5 | loaded |
-| 6 | loaded and **active**: its leaf pages stream by the views and count in the loaded radius; and only an active location's instances and patches are drawn (the draw tests `0x229FB8`, `0x22A118`), each one only while the leaf page its bytes name is loaded ([render.md](render.md), *The instance draw test*) |
+| 5 | loaded: its leaf pages stream by the views too (`zones_view_refresh` walks 5 and 6), but count only in the loaded radius over all locations (`+0x288`) |
+| 6 | loaded and **active**: its leaf pages count in the loaded radius the camera waits on (`+0x284`); and only an active location's instances and patches are drawn (the draw tests `0x229FB8`, `0x22A118`), each one only while the leaf page its bytes name is loaded ([render.md](render.md), *The instance draw test*) |
 
 Then both views are refreshed (`zones_view_refresh`). The calls that move them: `zones_location_load` (`0x3A9418`, priority, location): 0 → 1, 3 → 5 (the unload cancelled), refused in 4; `zones_location_unload` (`0x3A94A8`): 1 → 0, 5 or 6 → 3, refused in 2; `zones_location_activate` (`0x3A9528`): 5 → 6, which also sets flag 0x40 in every patch of the location (`worldcache_location_mark_patches`: the patch block's u16 `+0x0A`). `zones_location_is_loaded` (5 or 6), `zones_location_is_unloaded` (0).
 
-**Who asks: the GameModule's location requests** (gameflow, `0x22D8C8`, from the GameModule's tick; read for context). A table at `0x441D68` holds 49 requests of 16 bytes: the request's id, its location (−1 in the image, filled at run time; how is not read), its state and a priority class: requests 0–42 class 0, 43 class 1, 44–48 class 2, wanted at 0.9, 0.91 and 0.92 (`0x44BE08`): **above any view page (0.8 at most), so base pages always load first**. Request states: 0 idle, 1 loaded, 2 loaded and active, 3 to load, 4 to load and activate (blocking), 5 to unload, 6 loading, 7 unloading, 8 loading to activate (blocking). Each tick it walks the requests in use: 5 → `zones_location_unload` → 7; 7 → idle once unloaded; 6 → 1 once loaded (`0x230328`, a hook); 8 → 2 once loaded (and activated). Then, with nothing unloading, it starts every 3 (→ 6) and 4 (→ 8). The event tables at `0x442088` (0x28 bytes an event: id, a count, a hub request, request 43, up to six more) name each event's set; script native 68 asks for one ([scripts.md](scripts.md)).
+**Who asks: the GameModule's location requests** (gameflow, `0x22D8C8`, from the GameModule's tick; read 2026-10-09 with the request calls, [gameflow.md](gameflow.md), *Sections*). A table at `0x441D68` holds 49 requests of 16 bytes: the request's id, its location (−1 in the image, filled at run time; how is not read), its state and a priority class: requests 0–42 class 0, 43 class 1, 44–48 class 2, wanted at 0.9, 0.91 and 0.92 (`0x44BE08`): **above any view page (0.8 at most), so base pages always load first**. Request states: 0 idle, 1 loaded, 2 loaded and active, 3 to load, 4 to load and activate (blocking), 5 to unload, 6 loading, 7 unloading, 8 loading to activate (blocking). Each tick it walks the requests in use: 5 → `zones_location_unload` → 7; 7 → idle once unloaded; 6 → 1 once loaded (`0x230328`, a hook); 8 → 2 once loaded, and **activated** (`zones_location_activate`). Then, with nothing unloading, it starts every 3 (→ 6) and 4 (→ 8). The only other caller of `zones_location_activate` is `section_request_activate` (`0x22D468`) on a section already loaded (1 or 5 → 2). **So a race's locations are all active**: its load asks for every section of the event, its sky and `TRANSP` through `section_request_activate` (`section_load_event`, a blocking load each), and only `section_stream_event` (native 68's mode 0, the free ride's transport) asks without activating (`section_request_load`): a location it brings in stays 5, loaded but neither drawn nor waited for, until a later `section_load_event` activates it. The event tables at `0x442088` (0x28 bytes an event: id, a count, a hub request, request 43, up to six more) name each event's set; script native 68 asks for one ([scripts.md](scripts.md)).
 
 **The read rate** follows from it (`stream_man_set_rate` with `0x441D50[mode]`): mode 2 (819,200 B/s) while a location loads; else mode 3 (819,200) when the request object's `+0x1C0` is clear (not read); else mode 1 (460,800) when both views are on (split screen) and mode 0 (256,000) with one. **Mode 4 (819,200) while a blocking request loads (or while the object's `+0x1B4` sequence, not read, is in its states 3–4): then `+0x1D0` is 0, which is what the race waits on** (main.md, *The GameModule's tick*, step 3).
 
@@ -84,7 +84,7 @@ A page slot (cache `+0x3F0` + 0x18·p):
 
 `hullpage_want` (`0x3A7F98`, priority, page): the tick and the priority stored, unpinned; 0 → 1, 4 → 3 (kept). `hullpage_pin` sets `+0x04`; `hullpage_release` unpins and backdates the tick so the page is stale at once.
 
-**`hullpage_tick`** (`0x3A81B8`). A page is *stale* when unpinned and not wanted for 6 ticks or more. For each slot: 1 and stale → 0; 1 otherwise is a candidate, the highest priority winning; 3 and stale → 4, noting the renderer's frame (`gfx` `+0x394`); 4 → unloaded (`hullpage_unload`: each block released, newest first, then the record freed) **once more than 4 frames have been drawn since**, → 0. Then, **if the reader is idle, the best candidate starts loading**: its record made, the reader asked for the page's block count from the page's offset (`stream_man_request`), → 2. **One page loads at a time**; it becomes 3 when the reader has its last block (`hullpage_set_loaded`). `hullpage_flush_unwanted` (`0x3A83F8`, from `0x3A8518`, which nothing calls) drops every page not wanted this tick without the wait.
+**`hullpage_tick`** (`0x3A81B8`). A page is *stale* when unpinned and not wanted for 6 ticks or more. For each slot: 1 and stale → 0; 1 otherwise is a candidate, the highest priority winning (strictly greater, so of equals the lowest slot); 3 and stale → 4, noting the renderer's frame (`gfx` `+0x394`); 4 → unloaded (`hullpage_unload`: each block released, newest first, then the record freed) **once more than 4 frames have been drawn since**, → 0. Then, **if the reader is idle, the best candidate starts loading**: its record made, the reader asked for the page's block count from the page's offset (`stream_man_request`), → 2. **One page loads at a time**; it becomes 3 when the reader has its last block (`hullpage_set_loaded`). `hullpage_flush_unwanted` (`0x3A83F8`; from the GameModule's tick as a wait for the views starts, below, and from `0x3A8518`, which nothing calls) drops every page not wanted this tick (unpinned, last wanted before this tick) without the wait: a wanted page freed, a loaded one unloaded at once, a freeing one unloaded whatever its frames.
 
 ## The views: textures by distance
 
@@ -92,7 +92,7 @@ Two views (zone manager `+0x240` + 0x50·k), one per player:
 
 | Field | |
 |---|---|
-| `+0x240` | on (set outside this area; not found) |
+| `+0x240` | on: set by the camera's prefetch (`cam_stream_prefetch`, [camera.md](camera.md)) for each player's view |
 | `+0x244`, `+0x248` | moved since the last walk; the tick of the last walk |
 | `+0x250` | the centre (the eye) |
 | `+0x260`, `+0x270` | the box: centre ∓ the radius |
@@ -100,12 +100,18 @@ Two views (zone manager `+0x240` + 0x50·k), one per player:
 | `+0x284` | **the loaded radius** over the active locations |
 | `+0x288` | the same over all loaded locations |
 
-`zones_view_set` (`0x3A91A8`, radius, manager, view, centre) is how the camera asks (`cam_stream_prefetch`: the eye and 1.5 × the far plane, [camera.md](camera.md)). `zones_view_refresh` (`0x3A98B0`, each tick for both views, and from the two radius queries): both loaded radii start at the radius; for each loaded location (5 or 6) the tree is walked from its root (`zones_view_walk`, `0x3A9B78`):
+`zones_view_set` (`0x3A91A8`, radius, manager, view, centre) is how the camera asks (`cam_stream_prefetch`: the eye and 1.5 × the far plane, [camera.md](camera.md)): the centre (the eye's four words, so the box's w is the eye's, taken as 1 by the port), the radius (no less than 0), the box centre ∓ the radius in x, y and z, the moved flag set and both loaded radii and the walk's tick cleared. `zones_view_refresh` (`0x3A98B0`, each tick for both views, and from the two radius queries): both loaded radii start at the radius; for each loaded location (5 or 6) the tree is walked from its root (`zones_view_walk`, `0x3A9B78`):
 - a node whose box misses the view's box is skipped with its children;
-- a leaf with a page: its distance from the eye (`zones_box_distance`, `0x3A99A0`: −1 inside, else the Euclidean distance to the box). Inside: priority 0.8 (gp−0x23C8), and if the page isn't loaded the loaded radius drops to 0. Outside but beyond the radius: skipped with its children. Within: priority (1 − distance / radius) × 0.8 (gp−0x23C4), and if the page isn't loaded the loaded radius drops to that distance. For an active location the result goes into `+0x284`; the least over all goes into `+0x288`. **The page is wanted** at that priority;
-- child a is visited when the view box's min is on its side of plane a, child b when the box's max is on its side of plane b.
+- a leaf with a page: its distance from the eye (`zones_box_distance`, `0x3A99A0`: −1 inside (each axis tested inclusively), else the distance to the box: one axis's gap as it is, two or three through the root of their squares' sum). Inside: priority 0.8 (gp−0x23C8), and if the page isn't loaded the loaded radius drops to 0. Outside but beyond the radius: skipped with its children. Within: priority (1 − distance / radius) × 0.8 (gp−0x23C4), and if the page isn't loaded the loaded radius drops to that distance. For an active location the result goes into `+0x284`; the least over all goes into `+0x288`. **The page is wanted** at that priority;
+- child a is visited when the view box's min is on its side of plane a, child b when the box's max is on its side of plane b (VU0: the four-component product, so the plane's d times the box's w).
 
-`zones_view_radius` (`0x3A9230`) and `zones_view_radius_all` (`0x3A92C0`) give the centre and the loaded radius less 0.5 (true when positive): the camera's prefetch reads the first. `zones_box_loaded` (`0x3A9610`, no caller found) tells whether location 0's base page and every leaf page of an active location touching a box are in.
+The page wanted is the leaf page record's own index (u16 `+0x02`). A leaf beyond the radius returns before its children; inside or within, the loaded radius taken is the active one (`+0x284`) even for a location only loaded, then stored back only for an active one, and the least goes into `+0x288`.
+
+`zones_view_radius` (`0x3A9230`) and `zones_view_radius_all` (`0x3A92C0`) refresh the view, then give the centre and the loaded radius less 0.5 (true when positive; false with the view off): the camera's prefetch reads the first.
+
+**The race waits for the views** (the GameModule's tick, `0x2306A8`, and its draw, `0x22AFF8`; read 2026-10-09). Each drawn frame the draw calls `gameviews_stream_prefetch` (`0x22E8A8`: `cam_stream_prefetch` for each player camera, which sets the view and its *streamed in* flag `+0xB4`), then, when no wait is under way (GameModule `+0x9C` clear) and `gameviews_streamed_in` (`0x22E910`: every camera's `+0xB4`) is false, starts one (`+0xA0` and `+0x9C` set); the stream pause object (`GenericStreamPause`, GameModule `+0x98`, vtable `+0x14`, unread) is then told whether the frame is streamed in, and its answer decides whether the rest of the frame is drawn. Each tick, the GameModule's tick first asks `gameviews_streamed_in` and the sections' `+0x1D0`: with both, the reader is **paced** (cache `+0x3D4`, the reader's `+0xD4`, = 1), `+0x9C` and `+0xA0` are cleared, the world ticks (`world_tick`), then the sections (`section_tick`), then the game. Otherwise **the race is held**: the reader is unpaced (taking every chunk the drive has ready each tick), the world ticks, the views' update (`0x22E830`, each camera's view `+0x1C`), and only while a blocking load runs the state step and `section_tick`; on the wait's first tick (`+0x9C` was clear and the views still aren't in) the prefetch runs again and `hullpage_flush_unwanted` drops every page not wanted this tick; then the tick returns without the game's. Nothing of the race moves while held.
+
+**Ported** (2026-10-09): the locations' states, the page slots, the views and their walk, the reader's pace, the section requests and tick, and the wait, in [ssx3_fx::stream](../../crates/ssx3-fx/src/stream.rs); `ssx3-game`'s `stream.rs` drives it from the race camera each tick and applies the draw test. Not modelled: what a page's blocks do (only its chunk count from `bam.ssb` is kept), the block memory (taken to have room always), the drive's latency and its speed unpaced (the whole page in one tick), `GenericStreamPause`'s picture ([deviations.md](../deviations.md), *Streaming*). Run down Snow Jam's race line at 25 m/s (`crates/ssx3-fx/tests/stream_retail.rs`), the race is never held, and a leaf page of an active location within the far plane is missing on 119 of 28,568 ticks, never nearer than 238 m: what a racer sees of the page streaming is pop-in far off; what the zone states change is that only the event's locations are drawn. `zones_box_loaded` (`0x3A9610`, no caller found) tells whether location 0's base page and every leaf page of an active location touching a box are in.
 
 ## The reader (`cStreamMan`)
 
@@ -229,7 +235,7 @@ The Replay object is built by the GameModule's load (`0x26ECE0`, the paths-input
 ## Open questions
 
 - How a location request finds its location (the table's −1 entries), and what the request object's `+0x1C0` and `+0x1B4` states are (gameflow).
-- Who turns the views on (`+0x240`); whether split screen gets two views.
+- Whether split screen gets two views (each player camera's view slot `+0xB0`; the prefetch turns its view on).
 - The NIS players, the `.isb` tracks' contents and the kind-18 block: a pass of their own.
 - The renderer's handling of a texture page arriving after the geometry (`gfx` `+0x174`). (Patch flag 0x40 is the environment pass's blend by the frame's alpha, [render.md](render.md), *Terrain: the extra passes*; its texture `+0x1A4` is left as it is here, a world texture's id, which is its renderer id: textures register under their own ids.)
 - `0x3A6330`, `0x3A8518`, `zones_box_loaded`: their callers.
@@ -310,8 +316,8 @@ The Replay object is built by the GameModule's load (`0x26ECE0`, the paths-input
 | `0x3A6A88` | `stream_man_free_buffers` | read | |
 | `0x3A6AD8` | `stream_man_request` | read | A page's read up to `CEND`. |
 | `0x3A6B60` | `stream_man_cancel` | read | |
-| `0x3A6BA8` | `stream_man_set_rate` | read | Bytes a second → ticks per chunk. |
-| `0x3A6BE8` | `stream_man_tick` | read | Paced chunks, decompressed and parsed. |
+| `0x3A6BA8` | `stream_man_set_rate` | ported | Bytes a second → ticks per chunk. |
+| `0x3A6BE8` | `stream_man_tick` | ported | Paced chunks, decompressed and parsed. |
 | `0x3A6D68` | `stream_man_decompress` | read | RefPack (`0x3B4348`). |
 | `0x3A6D88` | `stream_man_parse_blocks` | read | Block headers, memory, copies. |
 | `0x3A70E8` | `worldmem_pool_init` | read | A pool of fixed blocks. |
@@ -335,14 +341,14 @@ The Replay object is built by the GameModule's load (`0x26ECE0`, the paths-input
 | `0x3A7DE0` | `worldcache_tick` | read | Zones, pages, reader. |
 | `0x3A7E18` | `worldcache_pages_init` | read | |
 | `0x3A7E80` | `worldcache_pages_drop_all` | read | |
-| `0x3A7F98` | `hullpage_want` | read | |
-| `0x3A8018` | `hullpage_release` | read | |
-| `0x3A8048` | `hullpage_pin` | read | |
+| `0x3A7F98` | `hullpage_want` | ported | |
+| `0x3A8018` | `hullpage_release` | ported | |
+| `0x3A8048` | `hullpage_pin` | ported | |
 | `0x3A8078` | `hullpage_unload` | read | Its blocks released, newest first. |
-| `0x3A8168`, `0x3A8188` | `hullpage_is_loaded`, `hullpage_is_free` | read | |
-| `0x3A81A0` | `hullpage_set_loaded` | read | State 3. |
-| `0x3A81B8` | `hullpage_tick` | read | Stale pages, the frame wait, the next load. |
-| `0x3A83F8` | `hullpage_flush_unwanted` | read | |
+| `0x3A8168`, `0x3A8188` | `hullpage_is_loaded`, `hullpage_is_free` | ported | |
+| `0x3A81A0` | `hullpage_set_loaded` | ported | State 3. |
+| `0x3A81B8` | `hullpage_tick` | ported | Stale pages, the frame wait, the next load. |
+| `0x3A83F8` | `hullpage_flush_unwanted` | ported | |
 | `0x3A8518` | — | skim | Calls it; no callers. |
 | `0x3A85E0` | `worldcache_block_alloc` | read | Repeats, memory by kind. |
 | `0x3A8820` | `worldcache_block_done` | read | The handler's load; the entry. |
@@ -353,18 +359,18 @@ The Replay object is built by the GameModule's load (`0x26ECE0`, the paths-input
 | `0x3A8B50` | `zones_open` | read | Index offsets made pointers. |
 | `0x3A8CD0` | — | skim | Empty. |
 | `0x3A8CD8` | `zones_init` | read | |
-| `0x3A8DA8` | `zones_tick` | read | Location states; the views. |
-| `0x3A90A8`, `0x3A9110` | `zones_release_pages`, `zones_pages_freed` | read | A tree's pages released; all free? |
-| `0x3A91A8` | `zones_view_set` | read | A view's centre and radius. |
-| `0x3A9230`, `0x3A92C0` | `zones_view_radius`, `zones_view_radius_all` | read | The loaded radii. |
+| `0x3A8DA8` | `zones_tick` | ported | Location states; the views. |
+| `0x3A90A8`, `0x3A9110` | `zones_release_pages`, `zones_pages_freed` | ported | A tree's pages released; all free? |
+| `0x3A91A8` | `zones_view_set` | ported | A view's centre and radius. |
+| `0x3A9230`, `0x3A92C0` | `zones_view_radius`, `zones_view_radius_all` | ported | The loaded radii. |
 | `0x3A9350`, `0x3A9370` | `zones_location_count`, `zones_location` | read | |
-| `0x3A93A8`, `0x3A93E0` | `zones_location_is_loaded`, `…_is_unloaded` | read | |
-| `0x3A9418`, `0x3A94A8`, `0x3A9528` | `zones_location_load`, `…_unload`, `…_activate` | read | |
+| `0x3A93A8`, `0x3A93E0` | `zones_location_is_loaded`, `…_is_unloaded` | ported | |
+| `0x3A9418`, `0x3A94A8`, `0x3A9528` | `zones_location_load`, `…_unload`, `…_activate` | ported | |
 | `0x3A95E8`, `0x3A9600` | `zones_page`, `zones_page_count` | read | |
 | `0x3A9610`, `0x3A9708` | `zones_box_loaded`, `zones_box_walk` | read | Is everything touching a box in? |
-| `0x3A98B0` | `zones_view_refresh` | read | |
-| `0x3A99A0` | `zones_box_distance` | read | |
-| `0x3A9B78` | `zones_view_walk` | read | Pages wanted by distance; loaded radius. |
+| `0x3A98B0` | `zones_view_refresh` | ported | |
+| `0x3A99A0` | `zones_box_distance` | ported | |
+| `0x3A9B78` | `zones_view_walk` | ported | Pages wanted by distance; loaded radius. |
 | `0x3A9E40`–`0x3AA830` (19) | — | skim | The block handler's base constructor and its per-kind link methods (references resolved in place; `chunkresolve_link_model_objects` `0x3AA380` read). |
 | `0x3AA8E8`, `0x3AA938` | `chunkresolve_new`, `chunkresolve_delete` | read | |
 | `0x3AA990`, `0x3AA9B0` | — | read | Its init (World, octree, 788); an empty method. |
