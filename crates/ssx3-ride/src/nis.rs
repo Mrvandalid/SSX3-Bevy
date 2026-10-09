@@ -1,0 +1,1521 @@
+//! The in-game cinematics, "NIS" (`docs/code/nis.md`): the script engine's
+//! two players (`NISLists`, `+0x54C`), each a queue of situations played
+//! one after another; a script running as a sequence of objects whose
+//! tracks the game's objects read (`0x2742E8`–`0x274EC8`); the director that
+//! cuts and blends between two script cameras (the player block's
+//! `0x281220`, `0x2813C8`); the cameras themselves (`ScriptObjCam`, the
+//! manual and target kinds, `cam_scriptman_compute`,
+//! `cam_scripttarget_compute`); and the cue list (`0x280610`).
+//!
+//! Frames are the game's ticks: a sequence runs at 1 a tick (`0x274240`).
+//! What the game must do in answer (the HUD shown or hidden, a screen
+//! transition, the letterbox, a world script's handler) comes back as
+//! [`Output`]s.
+
+use std::sync::Arc;
+
+use glam::{Vec3, Vec4};
+use ssx3_formats::nis::{CameraExt, Filter, Script, Track, Transition};
+
+use crate::camera::ScriptView;
+use crate::rand::Rand;
+
+/// Degrees to radians as the game has them (`gp−0x6544`, `gp−0x47A4`).
+pub const DEG: f32 = 0.017453294;
+
+/// A queue entry's flags (`+0x08`): bit 0 skippable (`0x276D88`), bit 1
+/// passed over by a skip (`0x277178`), bit 3 looping (`0x2760B0`).
+pub mod flags {
+    pub const SKIPPABLE: u32 = 1;
+    pub const PASSED_OVER: u32 = 2;
+    pub const LOOP: u32 = 8;
+}
+
+/// The intros a race asks for by the set-up's mode (`0x27A820` with 0: the
+/// lists at `0x445088`, by `0x535611`), each a situation and its flags:
+/// World Circuit the flyby (2), the approach (3) and the gate (5); Quick
+/// Play and Multiplayer the riders at the gate (4) and the gate (5).
+pub const INTROS: [&[(u32, u32)]; 3] = [&[(2, 0), (3, 3), (5, 0)], &[(4, 3), (5, 0)], &[(4, 3), (5, 0)]];
+
+/// What the engine has loaded: the scripts' counters (`scmaster.dat`), the
+/// event's choice table (`scfilter<event>.dat`) and the scripts by index.
+#[derive(Debug, Clone, Default)]
+pub struct Library {
+    pub counts: Vec<u32>,
+    pub filter: Filter,
+    pub scripts: Vec<Option<Arc<Script>>>,
+}
+
+impl Library {
+    /// `nis_choose` (`0x27ADE8`): of the situation's candidates whose every
+    /// nonzero cast mask meets its role's word, those with the lowest
+    /// counter, one at random (`rand_clock` modulo their number, unsigned).
+    pub fn choose(&self, situation: u32, cast: &[u32; 21], clock: &mut Rand) -> Option<usize> {
+        let list = self.filter.situations.get(situation as usize)?;
+        let mut lowest = 0xFFFF;
+        let mut picks = Vec::new();
+        for c in list {
+            let count = self.counts.get(c.script as usize).copied().unwrap_or(0);
+            if count > lowest {
+                continue;
+            }
+            if c.cast.iter().zip(cast).any(|(&m, &w)| m != 0 && u32::from(m) & w == 0) {
+                continue;
+            }
+            if count < lowest {
+                lowest = count;
+                picks.clear();
+            }
+            picks.push(c.script as usize);
+        }
+        if picks.is_empty() {
+            return None;
+        }
+        let r = clock.draw();
+        Some(picks[(r % picks.len() as u32) as usize])
+    }
+
+    fn script(&self, k: usize) -> Option<&Arc<Script>> {
+        self.scripts.get(k)?.as_ref()
+    }
+}
+
+/// A situation queued on a player (`nis_player_queue`, `0x275BF8`; 0x1C
+/// bytes): the situation, its flags, the script chosen for it (`+0x0C`)
+/// and the three riders cast in roles 0–2.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Entry {
+    pub situation: u32,
+    pub flags: u32,
+    pub script: Option<usize>,
+    pub cast: [i32; 3],
+}
+
+/// A key event's flags (`0x2737D0`, `0x274110`): a clip started (1) or
+/// ended (2), an interval started (4) or ended (8), an event fired (0x10).
+mod fired {
+    pub const CLIP_ON: u32 = 1;
+    pub const CLIP_OFF: u32 = 2;
+    pub const INTERVAL_ON: u32 = 4;
+    pub const INTERVAL_OFF: u32 = 8;
+    pub const EVENT: u32 = 0x10;
+}
+
+/// A live clip (kind 1, `0x273588`): its key and its time.
+#[derive(Debug, Clone, PartialEq)]
+struct Clip {
+    key: usize,
+    time: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum TrackState {
+    /// The key in use and the curve's value (`+0x14`, `+0x1C`).
+    Curve { key: usize, value: f32 },
+    /// The next key to fire, the live ones (newest first) and those begun
+    /// at the last step.
+    Clips { next: usize, live: Vec<Clip>, begun: Vec<usize> },
+    Intervals { next: usize, live: Vec<usize> },
+    /// The next key, the keys fired at the last time asked, and that time.
+    Events { next: usize, fired: Vec<usize>, at: f32 },
+}
+
+impl TrackState {
+    /// The track opened at frame 0 (each kind's `+0x0C`): a curve at its
+    /// first key's start; keys at frame 0 fire.
+    fn open(track: &Track, flags: &mut u32) -> TrackState {
+        match track {
+            Track::Curve(keys) => TrackState::Curve { key: 0, value: keys.first().map_or(0.0, |k| k.at(0.0)) },
+            Track::Clips(keys) => {
+                let mut s = TrackState::Clips { next: 0, live: Vec::new(), begun: Vec::new() };
+                if !keys.is_empty() {
+                    s.advance(track, 0.0, 0.0, flags);
+                }
+                s
+            }
+            Track::Intervals(_) => {
+                let mut s = TrackState::Intervals { next: 0, live: Vec::new() };
+                s.advance(track, 0.0, 0.0, flags);
+                s
+            }
+            Track::Events(_) => {
+                let mut s = TrackState::Events { next: 0, fired: Vec::new(), at: 0.0 };
+                s.advance(track, 0.0, 0.0, flags);
+                s
+            }
+        }
+    }
+
+    /// The track at frame `t`, `dt` after the last (each kind's `+0x1C`):
+    /// a curve moves to its last key at or before `t` (`0x2723D0`); clips
+    /// and intervals past their end go (2, 8), the clips' times run on, and
+    /// keys whose start is at or before `t` begin (1, 4); events at or
+    /// before `t` fire (0x10), the fired list kept while `t` is the same.
+    fn advance(&mut self, track: &Track, t: f32, dt: f32, flags: &mut u32) {
+        match (self, track) {
+            (TrackState::Curve { key, value }, Track::Curve(keys)) => {
+                while *key + 1 < keys.len() && f32::from(keys[*key + 1].time) <= t {
+                    *key += 1;
+                }
+                if let Some(k) = keys.get(*key) {
+                    *value = k.at(t - f32::from(k.time));
+                }
+            }
+            (TrackState::Clips { next, live, begun }, Track::Clips(keys)) => {
+                begun.clear();
+                live.retain_mut(|c| {
+                    if f32::from(keys[c.key].end) <= t {
+                        *flags |= fired::CLIP_OFF;
+                        false
+                    } else {
+                        c.time += keys[c.key].rate * dt;
+                        true
+                    }
+                });
+                while *next < keys.len() && t - f32::from(keys[*next].start) >= 0.0 {
+                    *flags |= fired::CLIP_ON;
+                    let k = &keys[*next];
+                    live.insert(0, Clip { key: *next, time: k.time as f32 + (t - f32::from(k.start)) * k.rate });
+                    begun.push(*next);
+                    *next += 1;
+                }
+            }
+            (TrackState::Intervals { next, live }, Track::Intervals(keys)) => {
+                live.retain(|&k| {
+                    let gone = f32::from(keys[k].end) <= t;
+                    if gone {
+                        *flags |= fired::INTERVAL_OFF;
+                    }
+                    !gone
+                });
+                while *next < keys.len() && t - f32::from(keys[*next].start) >= 0.0 {
+                    *flags |= fired::INTERVAL_ON;
+                    live.insert(0, *next);
+                    *next += 1;
+                }
+            }
+            (TrackState::Events { next, fired: list, at }, Track::Events(keys)) => {
+                if *at != t {
+                    list.clear();
+                }
+                while *next < keys.len() && f32::from(keys[*next].time) <= t {
+                    *flags |= fired::EVENT;
+                    list.push(*next);
+                    *at = f32::from(keys[*next].time);
+                    *next += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn value(&self) -> f32 {
+        match self {
+            TrackState::Curve { value, .. } => *value,
+            _ => 0.0,
+        }
+    }
+}
+
+/// A sequence's state (`+0x20`): made, started, running, at its end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeqState {
+    None,
+    Made,
+    Started,
+    Running,
+    Ended,
+}
+
+/// A script playing (`0x2742E8`; 0x48 bytes): its time in frames, its
+/// rate, its state, its objects' tracks.
+#[derive(Debug, Clone)]
+pub struct Sequence {
+    pub script: Arc<Script>,
+    pub id: usize,
+    pub time: f32,
+    rate: f32,
+    pub state: SeqState,
+    /// `+0x2C`: held while above 0 (the player's pause, `0x282400`).
+    hold: i32,
+    looping: bool,
+    objects: Vec<Option<Vec<TrackState>>>,
+}
+
+/// What one object's keys and tick asked of the game this step.
+#[derive(Debug, Clone, Copy)]
+struct ObjectStep {
+    object: usize,
+    flags: u32,
+    begun: bool,
+}
+
+impl Sequence {
+    fn new(script: Arc<Script>, id: usize, looping: bool) -> Self {
+        let n = script.objects.len();
+        Sequence { script, id, time: 0.0, rate: 1.0, state: SeqState::Made, hold: 0, looping, objects: vec![None; n] }
+    }
+
+    fn length(&self) -> f32 {
+        self.script.length() as f32
+    }
+
+    /// A curve's value of an object (`0x273FF0` and the track's `+0x24`).
+    pub fn value(&self, object: usize, track: usize) -> f32 {
+        self.objects.get(object).and_then(|o| o.as_ref()).and_then(|t| t.get(track)).map_or(0.0, TrackState::value)
+    }
+
+    /// The live intervals of an object's track, newest first.
+    fn intervals(&self, object: usize, track: usize) -> &[usize] {
+        match self.objects.get(object).and_then(|o| o.as_ref()).and_then(|t| t.get(track)) {
+            Some(TrackState::Intervals { live, .. }) => live,
+            _ => &[],
+        }
+    }
+
+    /// The events an object's track fired at the time last asked.
+    fn events(&self, object: usize, track: usize) -> &[usize] {
+        match self.objects.get(object).and_then(|o| o.as_ref()).and_then(|t| t.get(track)) {
+            Some(TrackState::Events { fired, .. }) => fired,
+            _ => &[],
+        }
+    }
+
+    /// One tick (`0x274B08`, through `0x274758`): the first opens every
+    /// object at frame 0 (`0x2737D0`, `0x273A48`); then the time moves on by
+    /// the rate (`0x274EC8`) and each object's tracks with it; once the
+    /// time plus the rate reaches the length the sequence is at its end,
+    /// and the tick after that evaluates the last frame and ends it
+    /// (`0x274640`). Held, it waits.
+    fn tick(&mut self) -> Vec<ObjectStep> {
+        let mut steps = Vec::new();
+        if self.state == SeqState::None || self.hold > 0 {
+            return steps;
+        }
+        if self.state == SeqState::Made {
+            self.state = SeqState::Started;
+        }
+        let len = self.length();
+        if self.state != SeqState::Ended || self.time < len {
+            let ended;
+            if matches!(self.state, SeqState::Running | SeqState::Ended) {
+                let t = if self.state == SeqState::Ended { len } else { self.time + self.rate };
+                ended = len <= t;
+                let t = if ended { len } else { t };
+                let dt = t - self.time;
+                self.time = t;
+                for (k, o) in self.script.objects.iter().enumerate() {
+                    let Some(states) = self.objects[k].as_mut() else { continue };
+                    let mut flags = 0;
+                    for (s, track) in states.iter_mut().zip(&o.tracks) {
+                        s.advance(track, t, dt, &mut flags);
+                    }
+                    steps.push(ObjectStep { object: k, flags, begun: false });
+                }
+            } else {
+                ended = len == 0.0;
+                for (k, o) in self.script.objects.iter().enumerate() {
+                    let mut flags = 0;
+                    self.objects[k] = Some(o.tracks.iter().map(|t| TrackState::open(t, &mut flags)).collect());
+                    steps.push(ObjectStep { object: k, flags, begun: true });
+                }
+                self.state = SeqState::Running;
+            }
+            if self.state != SeqState::Ended {
+                if ended && self.looping {
+                    // A looping script starts its objects over (`0x273C90`):
+                    // none of the race's loop.
+                    self.time = 0.0;
+                    return steps;
+                }
+                if self.time + self.rate < len {
+                    return steps;
+                }
+                self.state = SeqState::Ended;
+                return steps;
+            }
+        }
+        self.end();
+        steps
+    }
+
+    /// `0x274640`: every object closed, the state none.
+    fn end(&mut self) {
+        for o in &mut self.objects {
+            *o = None;
+        }
+        self.state = SeqState::None;
+        self.time = 0.0;
+    }
+
+    fn finished(&self) -> bool {
+        self.state == SeqState::Ended
+    }
+}
+
+/// A screen transition the engine started on the view (`transition_start`;
+/// `docs/code/effects.md`, *Screen effects*): its clock (s, 1/60 a tick), its
+/// fade in, hold and fade out (s) and its colour (white when 1, else black).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fade {
+    pub t: f32,
+    pub fade_in: f32,
+    pub hold: f32,
+    pub fade_out: f32,
+    pub white: bool,
+}
+
+impl Fade {
+    /// `transition_draw`'s alpha: t / in coming in, 1 through the hold,
+    /// then 1 − (t − in − hold) / out.
+    pub fn alpha(&self) -> f32 {
+        let t = self.t;
+        if t < self.fade_in {
+            t / self.fade_in
+        } else if t < self.fade_in + self.hold {
+            1.0
+        } else if self.fade_out > 0.0 {
+            (1.0 - (t - self.fade_in - self.hold) / self.fade_out).max(0.0)
+        } else {
+            0.0
+        }
+    }
+
+    pub fn done(&self) -> bool {
+        self.t >= self.fade_in + self.hold + self.fade_out
+    }
+}
+
+/// The frames a transition's lengths are given in, to seconds
+/// (`gp−0x480C`).
+const FRAME: f32 = 1.0 / 60.0;
+
+/// The letterbox (`cCutSceneTransitionMan`): how far in (0 none, 1 the
+/// bars' full height), easing over `duration` seconds toward `target`.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Letterbox {
+    pub amount: f32,
+    from: f32,
+    target: f32,
+    t: f32,
+    duration: f32,
+}
+
+impl Letterbox {
+    /// The screen window the letterbox eases to (`cutscene_trans_targets`,
+    /// `0x2EA750`): the picture's top at 0.125 of the screen and its height
+    /// 0.75 (`0x3765B0` clips the viewport to them).
+    pub const TOP: f32 = 0.125;
+    pub const HEIGHT: f32 = 0.75;
+
+    /// Easing in (`cutscene_trans_start_out`, `0x2EA3E0`) or out
+    /// (`0x2EA4A8`) over `seconds`, from where it is.
+    fn ease(&mut self, target: f32, seconds: f32) {
+        self.from = self.amount;
+        self.target = target;
+        self.t = 0.0;
+        self.duration = seconds;
+    }
+
+    /// Off at once (`0x2EA548`).
+    fn off(&mut self) {
+        *self = Letterbox::default();
+    }
+
+    /// `cutscene_trans_tick` (`0x2EA628`): linear by 1/60 a tick.
+    fn tick(&mut self) {
+        if self.duration <= 0.0 {
+            return;
+        }
+        self.t += FRAME;
+        if self.t > self.duration {
+            self.amount = self.target;
+            self.duration = 0.0;
+        } else {
+            self.amount = self.from + (self.target - self.from) * (self.t / self.duration);
+        }
+    }
+}
+
+/// What the game must do for the engine.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Output {
+    /// The HUD's message 0 (hide) or 1 (show), as a cinematic starts and
+    /// stops (`0x2760B0`, `0x276590`).
+    Hud(bool),
+    /// A world script's handler by its name's hash (the cue list, `0x309B78`
+    /// on the location's table).
+    Handler(u32),
+    /// A music event (`music_game_event`).
+    Music(u32),
+    /// An audio command of the cue list (0x10: `+0xF4`; else `0x2A1700`).
+    Audio(u32),
+    /// A cue list's sound (its key's value).
+    Sound(u32),
+    /// A script camera's last one gone: the chase controller back
+    /// (`cam_script_deactivate`, then `cam_ctrl_restart`).
+    ChaseBack,
+}
+
+/// Where the script cameras are set (`0x279E00`): a mark of the event's
+/// NIS table and the ground beneath it, from the game's world.
+pub trait Places {
+    /// Mark `index` of the race event's table (`nis_mark_frame`,
+    /// `0x27B830`): its instance's place, pitch (asin of its forward's z)
+    /// and yaw (its forward's heading).
+    fn mark(&self, index: usize) -> Option<(Vec3, f32, f32)>;
+    /// `world_segment_all` (`0x3364A0`): the height of the surface nearest
+    /// `at.z` on the vertical through `at`, 1 km up and down.
+    fn ground(&self, at: Vec3) -> Option<f32>;
+}
+
+/// A mark's place, pitch and yaw from its instance's stored rows (a pure
+/// rotation, the place in the last; `nis_mark_frame`, `0x27B830`): the
+/// pitch the asin of the forward row's z, the yaw its heading (±π/2 on
+/// the y axis, 0 when it points straight up or down).
+pub fn mark_frame(rows: [[f32; 4]; 4]) -> (Vec3, f32, f32) {
+    let [x, y, z, _] = rows[0];
+    let yaw = if x == 0.0 {
+        if y == 0.0 {
+            y
+        } else if y >= 0.0 {
+            std::f32::consts::FRAC_PI_2
+        } else {
+            -std::f32::consts::FRAC_PI_2
+        }
+    } else {
+        let t = (y / x).atan();
+        if x < 0.0 {
+            if y > 0.0 { t + std::f32::consts::PI } else { t - std::f32::consts::PI }
+        } else {
+            t
+        }
+    };
+    (Vec3::new(rows[3][0], rows[3][1], rows[3][2]), z.asin(), yaw)
+}
+
+/// The race event's marks and the world under them.
+pub struct WorldPlaces<'a> {
+    /// Each mark's place, pitch and yaw ([`mark_frame`]), by index.
+    pub marks: &'a [Option<(Vec3, f32, f32)>],
+    pub world: &'a crate::collide::CollisionWorld,
+}
+
+impl Places for WorldPlaces<'_> {
+    fn mark(&self, index: usize) -> Option<(Vec3, f32, f32)> {
+        *self.marks.get(index)?
+    }
+
+    /// The solid surfaces on the vertical 1 km up and down (the terrain
+    /// and the instances, `world_segment_all`'s `0x33D6B0`), the nearest to
+    /// `at.z` (ties to the first met from above; the game breaks them by
+    /// its records).
+    fn ground(&self, at: Vec3) -> Option<f32> {
+        let mut hits = Vec::new();
+        self.world.raycast_all(at + Vec3::Z * 100_000.0, -Vec3::Z, 200_000.0, &mut hits);
+        hits.iter().map(|h| h.point.z).min_by(|a, b| (a - at.z).abs().total_cmp(&(b - at.z).abs()))
+    }
+}
+
+/// A frame of the game's (rows, a point times it: `p · M`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Frame {
+    pub rows: [Vec4; 4],
+}
+
+impl Frame {
+    pub const IDENTITY: Frame = Frame { rows: [Vec4::X, Vec4::Y, Vec4::Z, Vec4::W] };
+
+    fn translation(p: Vec3) -> Frame {
+        Frame { rows: [Vec4::X, Vec4::Y, Vec4::Z, p.extend(1.0)] }
+    }
+
+    /// The rotation `math_sincos(angle)` about `axis` gives (Rodrigues' rows,
+    /// as the game builds them; a point times it turns by −angle).
+    fn rotation(axis: Vec3, angle: f32) -> Frame {
+        let (s, c) = angle.sin_cos();
+        let t = 1.0 - c;
+        let (x, y, z) = (axis.x, axis.y, axis.z);
+        Frame {
+            rows: [
+                Vec4::new(t * x * x + c, t * y * x - s * z, t * z * x + s * y, 0.0),
+                Vec4::new(t * x * y + s * z, t * y * y + c, t * z * y - s * x, 0.0),
+                Vec4::new(t * x * z - s * y, t * y * z + s * x, t * z * z + c, 0.0),
+                Vec4::W,
+            ],
+        }
+    }
+
+    /// `self · m` (row by row: each of `self`'s rows times `m`).
+    fn then(&self, m: &Frame) -> Frame {
+        let r = |v: Vec4| m.rows[0] * v.x + m.rows[1] * v.y + m.rows[2] * v.z + m.rows[3] * v.w;
+        Frame { rows: [r(self.rows[0]), r(self.rows[1]), r(self.rows[2]), r(self.rows[3])] }
+    }
+
+    pub fn point(&self, p: Vec3) -> Vec3 {
+        (self.rows[0] * p.x + self.rows[1] * p.y + self.rows[2] * p.z + self.rows[3]).truncate()
+    }
+}
+
+/// A script camera's reference (`0x279E00` by the camera's byte `+0x20`):
+/// its place, roll, pitch and yaw.
+pub fn reference(kind: u8, places: &dyn Places) -> (Vec3, [f32; 3]) {
+    let none = (Vec3::ZERO, [0.0; 3]);
+    // A mark, and whether it goes to the ground, from z less `drop`.
+    let (mark, ground, drop) = match kind {
+        0x13 => (7, true, 0.0),
+        0x17 => (0, true, 0.0),
+        0x18 => (8, false, 0.0),
+        0x19 => (1, true, 1000.0),
+        0x1A..=0x1C => (kind as usize - 0x18, true, 0.0),
+        0x1F => (9, true, 0.0),
+        0x20 | 0x21 => (kind as usize - 0x16, false, 0.0),
+        0x22..=0x24 => (kind as usize - 0x16, true, 0.0),
+        0x25..=0x27 => (kind as usize - 0x16, false, 0.0),
+        // The riders by role (1–0x12, 0x28–0x3C), the podium's places
+        // (0x14–0x16) and the marks of the section-43 table (0x1D, 0x1E)
+        // aren't ported: no race intro is set by them.
+        _ => return none,
+    };
+    let Some((mut p, pitch, yaw)) = places.mark(mark) else { return none };
+    if ground {
+        p.z -= drop;
+        if let Some(z) = places.ground(p) {
+            p.z = z;
+        }
+    }
+    (p, [0.0, pitch, yaw])
+}
+
+/// A `ScriptObjCam` (`0x27D310`; two a player): the camera object it shows
+/// (the sequence's object index), its weight (`+0x18`), its frame
+/// (`+0x30`) and its roll, pitch and yaw (`+0x70`–`+0x78`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScriptCam {
+    pub object: Option<usize>,
+    pub weight: f32,
+    pub frame: Frame,
+    pub angles: [f32; 3],
+}
+
+impl Default for ScriptCam {
+    fn default() -> Self {
+        ScriptCam { object: None, weight: 0.0, frame: Frame::IDENTITY, angles: [0.0; 3] }
+    }
+}
+
+impl ScriptCam {
+    /// Its frame as it is activated (`0x27D698`, types 0–2): the camera's
+    /// own place and turn (yaw about Z, pitch about Y, roll about X, from
+    /// its bytes, degrees), then its reference's (yaw, pitch, roll and
+    /// place); the angles its own plus the reference's.
+    fn place(&mut self, ext: &CameraExt, places: &dyn Places) {
+        let [yaw, pitch, roll] = ext.turn.map(|a| a * DEG);
+        let own = Frame::translation(Vec3::from(ext.offset));
+        let own = Frame::rotation(Vec3::Z, -yaw).then(&own);
+        let own = Frame::rotation(Vec3::Y, pitch).then(&own);
+        let own = Frame::rotation(Vec3::X, roll).then(&own);
+        let (p, [r_roll, r_pitch, r_yaw]) = reference(ext.reference, places);
+        let reff = Frame::translation(p);
+        let reff = Frame::rotation(Vec3::Z, -r_yaw).then(&reff);
+        let reff = Frame::rotation(Vec3::Y, r_pitch).then(&reff);
+        let reff = Frame::rotation(Vec3::X, r_roll).then(&reff);
+        self.frame = own.then(&reff);
+        self.angles = [roll + r_roll, pitch + r_pitch, yaw + r_yaw];
+    }
+}
+
+
+/// The camera kinds' compute from their ten curves `v` (`0x27BE18`,
+/// `0x27C028`).
+fn compute(kind: u8, ext: &CameraExt, cam: &ScriptCam, v: &[f32; 10]) -> Option<ScriptView> {
+    let (eye, look, fov) = match kind {
+        // Manual (`cam_scriptman_compute`, `0x1695E0`): the eye and the
+        // look-at in the camera's frame; the field of view v7 degrees. (Its
+        // yaw and pitch, the game's atan2 of the look-at from the eye, look
+        // the same way: the port keeps the two points.)
+        0 => {
+            let eye = cam.frame.point(Vec3::new(v[0], v[1], v[2]));
+            let look = cam.frame.point(Vec3::new(v[3], v[4], v[5]));
+            (eye, look, v[7] * DEG)
+        }
+        // Target (`cam_scripttarget_compute`, `0x169E20`): the look-at in
+        // the frame, the eye v3 back from it along the pitch v4 and yaw v5
+        // (degrees, the frame's added).
+        1 => {
+            let look = cam.frame.point(Vec3::new(v[0], v[1], v[2]));
+            let pitch = v[4] * DEG + cam.angles[1];
+            let yaw = v[5] * DEG + cam.angles[2];
+            let (sy, cy) = yaw.sin_cos();
+            let (sp, cp) = pitch.sin_cos();
+            let eye = look - Vec3::new(cp * cy, cp * sy, sp) * v[3];
+            (eye, look, v[7] * DEG)
+        }
+        // The subject and algorithmic kinds aren't ported (no race intro
+        // has them).
+        _ => return None,
+    };
+    Some(ScriptView { eye, look, fov, near: ext.near, far: ext.far, weight: cam.weight })
+}
+
+/// One of the two NIS players (`NISLists`, 0xCC bytes; `0x275A38`).
+#[derive(Debug, Clone)]
+pub struct Player {
+    pub queue: Vec<Entry>,
+    /// `+0xA4`: 0 idle, 1 loading, 2 loaded, 3 playing.
+    pub state: u8,
+    /// `+0xA8`: frozen at the end, the next not loaded.
+    frozen: bool,
+    /// `+0xAC`, `+0xB0`, `+0xB8`: the start's transition holds the script.
+    start_held: bool,
+    start_wait: bool,
+    start_frames: i32,
+    /// `+0xB4`: start once loaded (1 with the start's transition).
+    autostart: u8,
+    /// `+0xBC`: the next entry ready, if any.
+    next: Option<usize>,
+    /// `+0xC4`: paused while above 0.
+    pause: i32,
+    /// `+0xC8`: a skip under way.
+    skip: i32,
+    pub seq: Option<Sequence>,
+}
+
+impl Default for Player {
+    fn default() -> Self {
+        Player { queue: Vec::new(), state: 0, frozen: false, start_held: false, start_wait: false, start_frames: 0, autostart: 0, next: None, pause: 0, skip: 0, seq: None }
+    }
+}
+
+/// The queue's room (`0x283980`, the entries popped at a stop).
+const QUEUE: usize = 5;
+
+/// The script engine's cinematics (`ScriptEngine`, gp−0x84C): its two
+/// players, the one playing (`+0x550`, none 2), the skip's debounce
+/// (`+0x554`), player 0's camera block (`+0x6D0`: its two script cameras,
+/// the slots the director fills, `+0xDC`), the script controller's list
+/// (newest first), and what it sets: gp+0xA88 (the cue lists: the snowfall
+/// off) and gp+0xA84 (a cinematic plays: the WorldPainter by the race's
+/// location).
+#[derive(Debug, Clone, Default)]
+pub struct Nis {
+    pub players: [Player; 2],
+    active: Option<usize>,
+    debounce: i32,
+    pub cams: [ScriptCam; 2],
+    slots: [Option<usize>; 2],
+    blending: bool,
+    pub stack: Vec<usize>,
+    pub snow_off: bool,
+    /// The handlers the cue list's end calls (`+0x1C`…, count `+0xEC`).
+    cue_ends: Vec<u32>,
+    pub playing: bool,
+    pub fade: Option<Fade>,
+    pub letterbox: Letterbox,
+    pub out: Vec<Output>,
+    /// Script cameras activated or let go so far: a cut for the drawing.
+    pub cuts: u32,
+}
+
+impl Nis {
+    /// `0x278B78` (`nis_player_queue`): a situation at the queue's end, its
+    /// script chosen later; a playing player chooses it now if nothing is
+    /// next.
+    pub fn queue(&mut self, ch: usize, situation: u32, flags: u32, cast: [i32; 3], lib: &Library, roles: &[u32; 21], clock: &mut Rand) {
+        let p = &mut self.players[ch];
+        if p.queue.len() >= QUEUE {
+            return;
+        }
+        p.queue.push(Entry { situation, flags, script: None, cast });
+        if p.state != 0 && p.next.is_none() {
+            let k = p.queue.len() - 1;
+            p.next = Self::find(p, k, false, lib, roles, clock);
+        }
+    }
+
+    /// `0x27A820`: the race's intro on channel 0 by `which` (0 the set-up's
+    /// list by mode, 1 and 2 the gate alone, 3 the riders and the gate).
+    pub fn queue_intro(&mut self, which: u32, mode: usize, lib: &Library, roles: &[u32; 21], clock: &mut Rand) {
+        let list: &[(u32, u32)] = match which {
+            0 => INTROS.get(mode).copied().unwrap_or(&[]),
+            1 | 2 => &[(5, 0)],
+            3 => &[(4, 3), (5, 0)],
+            _ => &[],
+        };
+        for &(s, f) in list {
+            self.queue(0, s, f, [-1; 3], lib, roles, clock);
+        }
+    }
+
+    /// `0x277178`: the first entry from `from` with a script (chosen and
+    /// loaded now, `0x279250`); with `skipping`, entries passed over by a
+    /// skip are passed.
+    fn find(p: &mut Player, from: usize, skipping: bool, lib: &Library, roles: &[u32; 21], clock: &mut Rand) -> Option<usize> {
+        for k in from..p.queue.len() {
+            let e = &mut p.queue[k];
+            if skipping && e.flags & flags::PASSED_OVER != 0 {
+                continue;
+            }
+            if e.script.is_some() {
+                return Some(k);
+            }
+            let mut cast = *roles;
+            for (r, &c) in cast.iter_mut().zip(&e.cast) {
+                *r = if c >= 0 { 1 << c } else { 0 };
+            }
+            e.script = lib.choose(e.situation, &cast, clock).filter(|&s| lib.script(s).is_some());
+            if e.script.is_some() {
+                return Some(k);
+            }
+        }
+        None
+    }
+
+    /// `0x278C60` (`0x275F98` with 0): an idle player readies its first
+    /// entry with a script (those before it dropped), loaded at once.
+    pub fn prepare(&mut self, ch: usize, lib: &Library, roles: &[u32; 21], clock: &mut Rand) -> u8 {
+        let p = &mut self.players[ch];
+        if p.state != 0 {
+            return p.state;
+        }
+        p.autostart = 0;
+        if p.queue.is_empty() {
+            return 0;
+        }
+        let Some(k) = Self::find(p, 0, false, lib, roles, clock) else {
+            self.stop(ch, true);
+            return self.players[ch].state;
+        };
+        let p = &mut self.players[ch];
+        p.queue.drain(..k);
+        p.state = 2;
+        p.next = Self::find(p, 1, false, lib, roles, clock);
+        p.state
+    }
+
+    /// `0x278C90`: the player started (`0x2760B0`), the engine's playing
+    /// one unless it doesn't (gp+0xA84 meanwhile).
+    pub fn start(&mut self, ch: usize, with_transition: bool, now: bool, lib: &Library, places: &dyn Places) -> u8 {
+        self.active = Some(ch);
+        self.playing = true;
+        let state = self.start_player(ch, with_transition, now, lib, places);
+        if state != 3 {
+            self.active = None;
+            self.playing = false;
+        }
+        state
+    }
+
+    /// `0x2760B0`: a loaded player plays: the HUD hidden (message 0), the
+    /// first entry's script prepared; with `with_transition` its start
+    /// transition (the header's `+0x08`), which holds the script for its
+    /// fade in and hold; the letterbox in over the fade in (0.5 s with
+    /// none); with `now` the script started.
+    fn start_player(&mut self, ch: usize, with_transition: bool, now: bool, lib: &Library, places: &dyn Places) -> u8 {
+        let p = &mut self.players[ch];
+        if p.state != 2 {
+            return p.state;
+        }
+        p.state = 3;
+        self.out.push(Output::Hud(false));
+        let Some(script) = p.queue.first().and_then(|e| e.script) else { return 3 };
+        let Some(s) = lib.script(script).cloned() else { return 3 };
+        let looping = p.queue[0].flags & flags::LOOP != 0;
+        let header = s.header.unwrap_or_default();
+        p.seq = Some(Sequence::new(s, script, looping));
+        // The view's transition stopped, then the start's.
+        self.fade = None;
+        // Without it, only the start transition's fade out.
+        let tr = if with_transition { header.start } else { Transition { fade_in: 0, hold: 0, ..header.start } };
+        let mut fade_in = 0.0;
+        let mut now = now;
+        p.start_frames = 0;
+        if tr.lasts() && tr.kind != 7 && tr.kind != 0 && tr.kind <= 6 {
+            fade_in = f32::from(tr.fade_in) * FRAME;
+            self.fade = Some(Fade { t: 0.0, fade_in, hold: f32::from(tr.hold) * FRAME, fade_out: f32::from(tr.fade_out) * FRAME, white: tr.colour == 1 });
+            p.start_frames = i32::from(tr.fade_in) + i32::from(tr.hold);
+            if p.start_frames > 0 {
+                now = false;
+                if let Some(q) = p.seq.as_mut() {
+                    q.hold += 1;
+                }
+                p.start_held = true;
+                p.start_wait = true;
+            }
+        }
+        self.letterbox.ease(1.0, if fade_in > 0.0 { fade_in } else { 0.5 });
+        if now {
+            self.run_first_tick(ch, places);
+        }
+        3
+    }
+
+    /// The engine's start of a sequence (`0x2787F8` → `0x282178`): its
+    /// first tick at once.
+    fn run_first_tick(&mut self, ch: usize, places: &dyn Places) {
+        let steps = match self.players[ch].seq.as_mut() {
+            Some(s) => s.tick(),
+            None => return,
+        };
+        self.apply(ch, &steps, places);
+    }
+
+    /// `0x278DC8` (`0x276590` with 1): a player stopped: its queue emptied,
+    /// the letterbox off at once (playing), the HUD shown; the engine idle
+    /// when it was the one playing (`0x27BCB8`).
+    pub fn stop(&mut self, ch: usize, at_once: bool) {
+        let p = &mut self.players[ch];
+        if p.state == 3 {
+            if at_once {
+                self.letterbox.off();
+                if p.start_wait {
+                    self.fade = None;
+                }
+            }
+            self.out.push(Output::Hud(true));
+        }
+        let had = p.seq.take().is_some();
+        let p = &mut self.players[ch];
+        p.queue.clear();
+        *p = Player::default();
+        if had {
+            self.release_cameras();
+        }
+        if self.active == Some(ch) {
+            self.idle();
+        }
+    }
+
+    /// `0x27BCB8`: none playing, the skip's debounce cleared, gp+0xA84 0.
+    fn idle(&mut self) {
+        if self.active.take().is_some() {
+            self.debounce = 0;
+            self.playing = false;
+        }
+    }
+
+    /// `0x278F48` (`0x276900`): 0 not playing, 1 playing, 2 held by the
+    /// start's transition, 3 paused, 4 at its end with a next ready, 5 at
+    /// its end with none.
+    pub fn status(&self, ch: usize) -> u8 {
+        let p = &self.players[ch];
+        if p.state != 3 {
+            return 0;
+        }
+        if p.pause != 0 {
+            return 3;
+        }
+        let end = if p.next.is_some() { 4 } else { 5 };
+        if p.skip != 0 {
+            return end;
+        }
+        if p.start_wait {
+            return if p.start_frames - 1 > 0 { 2 } else { end };
+        }
+        if p.seq.as_ref().is_some_and(Sequence::finished) { end } else { 1 }
+    }
+
+    /// `0x278E70` (`0x2766C0`): the situation of entry `k` (28 none).
+    pub fn situation(&self, ch: usize, k: usize) -> u32 {
+        self.players[ch].queue.get(k).map_or(28, |e| e.situation.min(28))
+    }
+
+    /// `0x278F00` (`0x2768C0`): the player's state (`+0xA4`).
+    pub fn load_state(&self, ch: usize) -> u8 {
+        self.players[ch].state
+    }
+
+    /// `0x278F70` (`0x2769D0`): the entries queued.
+    pub fn count(&self, ch: usize) -> usize {
+        self.players[ch].queue.len()
+    }
+
+    /// `0x278FC0`: the playing player waits on its start's transition.
+    pub fn waiting(&self) -> bool {
+        self.active.is_some_and(|ch| self.players[ch].start_wait)
+    }
+
+    /// `0x278D68` (`0x277930` counting): the player paused (`true`) or
+    /// resumed; its script held while paused.
+    pub fn pause(&mut self, ch: usize, on: bool) {
+        let p = &mut self.players[ch];
+        if p.state != 3 {
+            return;
+        }
+        let was = p.pause;
+        if on {
+            p.pause += 1;
+            if was != 0 || p.frozen {
+                return;
+            }
+            if let Some(s) = p.seq.as_mut() {
+                s.hold += 1;
+            }
+        } else {
+            if was < 1 {
+                return;
+            }
+            p.pause -= 1;
+            if p.pause != 0 || p.frozen {
+                return;
+            }
+            if let Some(s) = p.seq.as_mut() {
+                s.hold = (s.hold - 1).max(0);
+            }
+        }
+    }
+
+    /// A tick of the engine (`scriptengine_tick`, `0x278448`): the players
+    /// (`0x2769F0`), the sequences (`0x281DD8`), the camera block
+    /// (`0x280E28`), then the skip: while one plays and may be skipped, a
+    /// press of `NISSkip` (control 0x6F, Cross) skips it (`0x276C70`)
+    /// unless the debounce runs; and the screen's transition and the
+    /// letterbox (their own groups' ticks).
+    pub fn tick(&mut self, lib: &Library, roles: &[u32; 21], clock: &mut Rand, skip: bool, places: &dyn Places) {
+        if let Some(f) = self.fade.as_mut() {
+            f.t += FRAME;
+            if f.done() {
+                self.fade = None;
+            }
+        }
+        self.letterbox.tick();
+        for ch in 0..2 {
+            self.player_tick(ch, lib, roles, clock, places);
+        }
+        for ch in 0..2 {
+            let steps = match self.players[ch].seq.as_mut() {
+                Some(s) => s.tick(),
+                None => continue,
+            };
+            self.apply(ch, &steps, places);
+            if self.players[ch].seq.as_ref().is_some_and(|s| s.state == SeqState::None) {
+                self.players[ch].seq = None;
+                self.release_cameras();
+            }
+        }
+        if let Some(ch) = self.active {
+            if self.may_skip(ch) && skip && self.debounce == 0 {
+                self.skip(ch, lib, roles, clock, places);
+            }
+            if self.players[ch].state != 3 {
+                self.idle();
+            }
+        }
+        if self.debounce > 0 {
+            self.debounce -= 1;
+        }
+    }
+
+    /// `0x276D88`: playing, the first entry skippable and not frozen.
+    fn may_skip(&self, ch: usize) -> bool {
+        let p = &self.players[ch];
+        p.state == 3 && p.queue.first().is_some_and(|e| e.flags & flags::SKIPPABLE != 0) && !p.frozen
+    }
+
+    /// `0x276C70`: once, the next entry not passed over by a skip becomes
+    /// the next, and the player moves on to it.
+    fn skip(&mut self, ch: usize, lib: &Library, roles: &[u32; 21], clock: &mut Rand, places: &dyn Places) {
+        let p = &mut self.players[ch];
+        if p.state != 3 || p.skip != 0 || p.queue.first().is_none_or(|e| e.flags & flags::SKIPPABLE == 0) {
+            return;
+        }
+        p.skip = 1;
+        let from = p.next.unwrap_or(1);
+        let found = Self::find(p, from, true, lib, roles, clock);
+        p.next = found;
+        if found.is_some() {
+            self.advance_or_freeze(ch, lib, roles, clock, places);
+        }
+    }
+
+    /// `0x2769F0`: a loaded player set to start does; a playing one waits
+    /// on its start's transition, then moves on once its script is at its
+    /// end (`0x277528`).
+    fn player_tick(&mut self, ch: usize, lib: &Library, roles: &[u32; 21], clock: &mut Rand, places: &dyn Places) {
+        let p = &mut self.players[ch];
+        if p.state == 2 && p.autostart != 0 {
+            let with = p.autostart == 1;
+            p.autostart = 0;
+            self.start_player(ch, with, false, lib, places);
+        }
+        let p = &mut self.players[ch];
+        if p.state != 3 || p.pause != 0 {
+            return;
+        }
+        if p.start_wait {
+            if p.start_frames != 0 {
+                p.start_frames -= 1;
+                if p.start_frames == 0 && p.start_held {
+                    if let Some(s) = p.seq.as_mut() {
+                        s.hold = (s.hold - 1).max(0);
+                    }
+                    p.start_held = false;
+                    if p.seq.as_ref().is_some_and(|s| s.state == SeqState::Made) {
+                        self.run_first_tick(ch, places);
+                    }
+                }
+            }
+            let p = &mut self.players[ch];
+            if self.fade.is_none() && p.start_frames == 0 {
+                p.start_held = false;
+                p.start_wait = false;
+            }
+        }
+        let p = &mut self.players[ch];
+        if p.frozen {
+            // The next is always loaded in the port: on at once.
+            p.frozen = false;
+            if let Some(s) = p.seq.as_mut() {
+                s.hold = (s.hold - 1).max(0);
+            }
+            self.advance(ch, lib, roles, clock, places);
+            return;
+        }
+        if p.skip != 0 {
+            p.skip -= 1;
+            if p.skip == 0 {
+                if p.start_wait {
+                    self.fade = None;
+                    let p = &mut self.players[ch];
+                    p.start_held = false;
+                    p.start_wait = false;
+                    p.start_frames = 0;
+                }
+                self.advance_or_freeze(ch, lib, roles, clock, places);
+            }
+            return;
+        }
+        if p.seq.as_ref().is_some_and(Sequence::finished) {
+            self.advance_or_freeze(ch, lib, roles, clock, places);
+        }
+    }
+
+    /// `0x277528`: frozen while the next loads (never, in the port), else
+    /// on (`0x277560`).
+    fn advance_or_freeze(&mut self, ch: usize, lib: &Library, roles: &[u32; 21], clock: &mut Rand, places: &dyn Places) {
+        if !self.players[ch].frozen {
+            self.advance(ch, lib, roles, clock, places);
+        }
+    }
+
+    /// `0x277560`: with no next the player stops (`0x276590` with 0) and
+    /// the letterbox eases out over 0.5 s; else the entries before the next
+    /// go and its script starts at once, the one after it readied.
+    fn advance(&mut self, ch: usize, lib: &Library, roles: &[u32; 21], clock: &mut Rand, places: &dyn Places) {
+        let p = &mut self.players[ch];
+        let Some(next) = p.next.filter(|&n| n >= 1) else {
+            let seconds = if self.fade.is_some() && p.start_wait { self.fade.map_or(0.5, |f| f.fade_in + f.hold + f.fade_out - f.t) } else { 0.5 };
+            self.stop(ch, false);
+            self.letterbox.ease(0.0, seconds);
+            return;
+        };
+        p.skip = 0;
+        p.queue.drain(..next);
+        p.next = None;
+        let had = p.seq.take().is_some();
+        if had {
+            self.release_cameras();
+        }
+        let p = &mut self.players[ch];
+        if let Some(s) = p.queue.first().and_then(|e| e.script).and_then(|k| lib.script(k).cloned().map(|s| (k, s))) {
+            let looping = p.queue[0].flags & flags::LOOP != 0;
+            p.seq = Some(Sequence::new(s.1, s.0, looping));
+            if p.start_wait {
+                p.start_held = true;
+            }
+            self.run_first_tick(ch, places);
+        }
+        let p = &mut self.players[ch];
+        p.next = Self::find(p, 1, false, lib, roles, clock);
+    }
+
+    /// The game's side of a sequence's step: the objects' key events and
+    /// ticks, by type (`0x274110`'s calls on the bound objects).
+    fn apply(&mut self, ch: usize, steps: &[ObjectStep], places: &dyn Places) {
+        let Some(seq) = self.players[ch].seq.as_ref() else { return };
+        let t = seq.time;
+        let script = seq.script.clone();
+        let mut has_director = false;
+        let mut has_camera = false;
+        for st in steps {
+            let o = &script.objects[st.object];
+            match o.kind {
+                4 => {
+                    has_director = true;
+                    if st.flags & (fired::INTERVAL_ON | fired::INTERVAL_OFF) != 0 {
+                        self.director_keys(ch, st.object, st.flags, places);
+                    }
+                    self.director_tick(ch, st.object, t);
+                }
+                7 if st.flags != 0 => self.cues(ch, st.object, st.flags),
+                0..=3 => has_camera = true,
+                _ => {}
+            }
+            let _ = st.begun;
+        }
+        // `0x280E28`: a sequence with cameras and no director shows camera
+        // 0 in slot 0.
+        if has_camera && !has_director && self.slots[0].is_none() {
+            self.assign(ch, 0, Some(0), places);
+        }
+    }
+
+    /// The director's live intervals, newest first: (camera number, slot,
+    /// start, length, kind).
+    fn live_cuts(&self, ch: usize, object: usize) -> Vec<(u32, usize, f32, f32, u8)> {
+        let Some(seq) = self.players[ch].seq.as_ref() else { return Vec::new() };
+        let Some(Track::Intervals(keys)) = seq.script.objects[object].tracks.first() else { return Vec::new() };
+        seq.intervals(object, 0).iter().map(|&k| {
+            let key = &keys[k];
+            (key.value, usize::from(key.slot).min(1), f32::from(key.start), key.length as f32, key.extra.first().copied().unwrap_or(0))
+        }).collect()
+    }
+
+    /// The director's key events (`0x281220`): an interval begun cuts to
+    /// it (`0x281990`); one ended with none left lets both slots go, else
+    /// those no interval holds.
+    fn director_keys(&mut self, ch: usize, object: usize, fl: u32, places: &dyn Places) {
+        let live = self.live_cuts(ch, object);
+        if fl & fired::INTERVAL_ON != 0 {
+            if let Some(&head) = live.first() {
+                self.cut(ch, head, places);
+            }
+        }
+        if fl & fired::INTERVAL_OFF != 0 {
+            if live.is_empty() {
+                self.assign(ch, 0, None, places);
+                self.assign(ch, 1, None, places);
+            } else {
+                let held: u32 = live.iter().fold(0, |m, c| m | 1 << c.1);
+                for slot in 0..2 {
+                    if held & 1 << slot == 0 {
+                        self.assign(ch, slot, None, places);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `0x281990`: the other slot's camera to weight 0 (kinds below 7) or
+    /// let go; the interval's camera into its slot; a blend (kind 0) with a
+    /// length runs in the director's tick. Kinds 1–7 are the screen's wipes
+    /// between them, which the port doesn't draw (a cut).
+    fn cut(&mut self, ch: usize, (number, slot, _start, length, kind): (u32, usize, f32, f32, u8), places: &dyn Places) {
+        let other = 1 - slot;
+        if kind < 7 {
+            if let Some(c) = self.slots[other] {
+                self.cams[c].weight = 0.0;
+            }
+        } else {
+            self.assign(ch, other, None, places);
+        }
+        self.assign(ch, slot, Some(number), places);
+        self.blending = kind == 0 && length > 0.0;
+    }
+
+    /// The director's tick (`0x2813C8`): a blend moves the newest interval's
+    /// camera to (t − start) / length and the other to the rest; past its
+    /// end, its camera 1.
+    fn director_tick(&mut self, ch: usize, object: usize, t: f32) {
+        if !self.blending {
+            return;
+        }
+        let live = self.live_cuts(ch, object);
+        let Some(&(_, slot, start, length, kind)) = live.first() else { return };
+        if kind != 0 {
+            return;
+        }
+        let (a, b) = (self.slots[slot], self.slots[1 - slot]);
+        let Some(b) = b else {
+            self.blending = false;
+            return;
+        };
+        let f = if start + length < t {
+            self.blending = false;
+            1.0
+        } else {
+            (t - start) / length
+        };
+        if let Some(a) = a {
+            self.cams[a].weight = f;
+        }
+        self.cams[b].weight = 1.0 - f;
+    }
+
+    /// `0x2817F0`: a slot shows camera `number` (a free script camera taken
+    /// for an empty slot), or none: its camera let go (`0x27D3B0` with 0,
+    /// deactivated).
+    fn assign(&mut self, ch: usize, slot: usize, number: Option<u32>, places: &dyn Places) {
+        let cam = match self.slots[slot] {
+            Some(c) => c,
+            None => {
+                if number.is_none() {
+                    return;
+                }
+                let Some(c) = (0..2).find(|&c| self.cams[c].object.is_none() && !self.slots.contains(&Some(c))) else { return };
+                c
+            }
+        };
+        let Some(number) = number else {
+            self.deactivate(cam);
+            self.slots[slot] = None;
+            return;
+        };
+        let Some(seq) = self.players[ch].seq.as_ref() else { return };
+        let found = seq.script.objects.iter().enumerate().find(|(_, o)| o.kind <= 3 && CameraExt::parse(&o.ext).is_some_and(|e| u32::from(e.number) == number));
+        let Some((k, o)) = found else { return };
+        if self.cams[cam].object != Some(k) {
+            let ext = CameraExt::parse(&o.ext).expect("checked above");
+            self.deactivate(cam);
+            // `0x27D578`: weight 1, placed, pushed on the script controller.
+            let c = &mut self.cams[cam];
+            c.object = Some(k);
+            c.weight = 1.0;
+            c.place(&ext, places);
+            self.stack.insert(0, cam);
+            self.cuts += 1;
+        }
+        self.slots[slot] = Some(cam);
+    }
+
+    /// `0x27D600`: the camera's algorithm off the script controller; with
+    /// none left the chase controller is back.
+    fn deactivate(&mut self, cam: usize) {
+        if self.cams[cam].object.is_none() {
+            return;
+        }
+        self.cams[cam] = ScriptCam::default();
+        self.stack.retain(|&c| c != cam);
+        self.cuts += 1;
+        if self.stack.is_empty() {
+            self.out.push(Output::ChaseBack);
+        }
+    }
+
+    /// A sequence's objects ended: the camera block's (`0x281128`: both
+    /// cameras let go) and the cue list's (`0x2804D8`).
+    fn release_cameras(&mut self) {
+        for c in 0..2 {
+            self.deactivate(c);
+        }
+        self.slots = [None; 2];
+        self.blending = false;
+        self.cues_end();
+    }
+
+    /// The cue list's key events (`0x280610`; tracks: 0 handlers, 1 music
+    /// events, 2 audio commands, 3 sounds, 4 intervals): an interval begun
+    /// sets gp+0xA88 (the snowfall's counts 0), one ended clears it; each
+    /// handler fired calls the location's script by its hash; each music
+    /// event but 0xFF goes to the music; each audio command but 0x11; each
+    /// sound begun.
+    fn cues(&mut self, ch: usize, object: usize, fl: u32) {
+        let Some(seq) = self.players[ch].seq.as_ref() else { return };
+        let o = &seq.script.objects[object];
+        let mut out = Vec::new();
+        let mut ends = Vec::new();
+        if fl & fired::EVENT != 0 {
+            for (track, wrap) in [(0usize, Output::Handler as fn(u32) -> Output), (1, Output::Music), (2, Output::Audio)] {
+                if let Some(Track::Events(keys)) = o.tracks.get(track) {
+                    for &k in seq.events(object, track) {
+                        let v = keys[k].value;
+                        if (track == 1 && v == 0xFF) || (track == 2 && v == 0x11) {
+                            continue;
+                        }
+                        out.push(wrap(v));
+                        // A handler's own word names the one its end calls.
+                        if let (0, Some(end)) = (track, keys[k].extra.get(..4)) {
+                            let end = u32::from_le_bytes(end.try_into().expect("four bytes"));
+                            if !self.cue_ends.contains(&end) {
+                                ends.push(end);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.cue_ends.extend(ends);
+        if fl & fired::CLIP_ON != 0 {
+            if let (Some(Track::Clips(keys)), Some(Some(states))) = (o.tracks.get(3), seq.objects.get(object)) {
+                if let Some(TrackState::Clips { begun, .. }) = states.get(3) {
+                    out.extend(begun.iter().map(|&k| Output::Sound(keys[k].value)));
+                }
+            }
+        }
+        if fl & fired::INTERVAL_OFF != 0 {
+            self.snow_off = false;
+        }
+        if fl & fired::INTERVAL_ON != 0 {
+            self.snow_off = true;
+        }
+        self.out.extend(out);
+    }
+
+    /// The cue list's end (`0x2804D8`): the handlers its handlers named
+    /// called (theirs not "NoScript"), its sounds stopped, gp+0xA88 cleared
+    /// while it had an interval.
+    fn cues_end(&mut self) {
+        for end in std::mem::take(&mut self.cue_ends) {
+            self.out.push(Output::Handler(end));
+        }
+        self.snow_off = false;
+    }
+
+    /// The script cameras' views on the script controller, newest first
+    /// (`cam_script_ctrl_update`, `0x1693D8`): each computed from its
+    /// object's curves.
+    pub fn views(&self) -> Vec<ScriptView> {
+        let Some(ch) = self.active.or_else(|| (0..2).find(|&c| self.players[c].seq.is_some())) else { return Vec::new() };
+        let Some(seq) = self.players[ch].seq.as_ref() else { return Vec::new() };
+        self.stack
+            .iter()
+            .filter_map(|&c| {
+                let cam = &self.cams[c];
+                let k = cam.object?;
+                let o = &seq.script.objects[k];
+                let ext = CameraExt::parse(&o.ext)?;
+                let mut v = [0.0f32; 10];
+                for (i, x) in v.iter_mut().enumerate() {
+                    *x = seq.value(k, i);
+                }
+                compute(o.kind, &ext, cam, &v)
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ssx3_formats::nis::{Candidate, CurveKey, Header, IntervalKey, Object};
+
+    struct Flat;
+
+    impl Places for Flat {
+        fn mark(&self, index: usize) -> Option<(Vec3, f32, f32)> {
+            (index == 1).then_some((Vec3::new(1000.0, 2000.0, 3000.0), 0.0, std::f32::consts::FRAC_PI_2))
+        }
+        fn ground(&self, at: Vec3) -> Option<f32> {
+            Some(at.z - 50.0)
+        }
+    }
+
+    fn curve(v: f32) -> Track {
+        Track::Curve(vec![CurveKey { time: 0, coeffs: [0.0, 0.0, 0.0, v] }])
+    }
+
+    fn camera_ext(number: u8) -> Vec<u8> {
+        let mut e = Vec::new();
+        for f in [5.0f32, 50000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] {
+            e.extend_from_slice(&f.to_le_bytes());
+        }
+        e.extend_from_slice(&[0x19, number, 0, 0]);
+        e
+    }
+
+    /// A manual camera numbered 2 looking from (0, 100, 50) in its frame
+    /// toward its origin, cut in by a director for `len` frames.
+    fn script(len: u32, start: Transition) -> Arc<Script> {
+        let cam = Object { kind: 0, length: len, ext: camera_ext(2), tracks: [0.0, 100.0, 50.0, 0.0, 0.0, 0.0, 0.0, 40.0, 0.0, 0.0].map(curve).to_vec() };
+        let cut = IntervalKey { slot: 0, start: 0, end: len as u16, value: 2, length: 0, extra: vec![8, 0, 0, 0, 0, 0, 0, 0] };
+        let dir = Object { kind: 4, length: len, ext: vec![0, 0, 0, 0], tracks: vec![Track::Intervals(vec![cut])] };
+        Arc::new(Script { hash: 0, header: Some(Header { start, ..Default::default() }), objects: vec![cam, dir] })
+    }
+
+    fn library() -> Library {
+        let none = [0u16; 21];
+        let mut filter = Filter { situations: vec![Vec::new(); 6] };
+        filter.situations[4] = vec![Candidate { script: 0, cast: none }, Candidate { script: 1, cast: none }];
+        filter.situations[5] = vec![Candidate { script: 2, cast: none }];
+        let fade = Transition { kind: 1, colour: 0, fade_in: 0, hold: 0, fade_out: 60 };
+        Library { counts: vec![0; 3], filter, scripts: vec![Some(script(10, fade)), Some(script(10, fade)), Some(script(4, Transition::default()))] }
+    }
+
+    #[test]
+    fn the_choice_takes_the_lowest_count_at_random_among_equals() {
+        let mut lib = library();
+        let mut clock = Rand::seeded(7);
+        let roles = [0u32; 21];
+        let picks: Vec<_> = (0..20).map(|_| lib.choose(4, &roles, &mut clock).unwrap()).collect();
+        assert!(picks.contains(&0) && picks.contains(&1));
+        lib.counts[0] = 1;
+        assert!((0..20).all(|_| lib.choose(4, &roles, &mut clock) == Some(1)));
+        // A cast mask only plays for its rider.
+        lib.filter.situations[5][0].cast[0] = 1 << 3;
+        assert_eq!(lib.choose(5, &roles, &mut clock), None);
+        let mut cast = roles;
+        cast[0] = 1 << 3;
+        assert_eq!(lib.choose(5, &cast, &mut clock), Some(2));
+    }
+
+    #[test]
+    fn the_intro_plays_its_scripts_in_turn_then_stops() {
+        let lib = library();
+        let mut clock = Rand::seeded(1);
+        let roles = [0u32; 21];
+        let mut nis = Nis::default();
+        nis.queue_intro(0, 1, &lib, &roles, &mut clock);
+        assert_eq!(nis.count(0), 2);
+        assert_eq!(nis.prepare(0, &lib, &roles, &mut clock), 2);
+        assert_eq!(nis.start(0, true, true, &lib, &Flat), 3);
+        // Started: the HUD hidden, a fade from black over 1 s, the camera
+        // cut in at once, placed by mark 1 on the ground below it.
+        assert!(nis.out.contains(&Output::Hud(false)));
+        assert_eq!(nis.fade.map(|f| (f.fade_out, f.white)), Some((1.0, false)));
+        let v = nis.views();
+        assert_eq!(v.len(), 1);
+        // Mark 1 turned a quarter left: the frame's y is the world's −x.
+        let eye = v[0].eye;
+        assert!((eye - Vec3::new(1000.0 - 100.0, 2000.0, 3000.0 - 1000.0 - 50.0 + 50.0)).length() < 1e-2, "{eye}");
+        assert!((v[0].fov - 40.0 * DEG).abs() < 1e-6);
+        assert_eq!(nis.status(0), 1);
+        assert_eq!(nis.situation(0, 0), 4);
+        // Ten frames: at its end the tick after; then the gate's script.
+        for _ in 0..9 {
+            nis.tick(&lib, &roles, &mut clock, false, &Flat);
+        }
+        assert_eq!(nis.status(0), 4);
+        nis.tick(&lib, &roles, &mut clock, false, &Flat);
+        assert_eq!((nis.situation(0, 0), nis.status(0)), (5, 1));
+        assert_eq!(nis.views().len(), 1);
+        // The gate can't be skipped; four frames on it stops: the letterbox
+        // out, the HUD shown, the chase camera back.
+        nis.out.clear();
+        for _ in 0..6 {
+            nis.tick(&lib, &roles, &mut clock, true, &Flat);
+        }
+        assert_eq!((nis.status(0), nis.load_state(0), nis.views().len()), (0, 0, 0));
+        assert!(nis.out.contains(&Output::Hud(true)) && nis.out.contains(&Output::ChaseBack));
+        assert!(!nis.playing);
+    }
+
+    #[test]
+    fn a_skip_goes_on_to_the_gate() {
+        let lib = library();
+        let mut clock = Rand::seeded(3);
+        let roles = [0u32; 21];
+        let mut nis = Nis::default();
+        nis.queue_intro(0, 1, &lib, &roles, &mut clock);
+        nis.prepare(0, &lib, &roles, &mut clock);
+        nis.start(0, true, true, &lib, &Flat);
+        nis.tick(&lib, &roles, &mut clock, true, &Flat);
+        assert_eq!(nis.situation(0, 0), 5);
+        assert_eq!(nis.views().len(), 1);
+    }
+
+    #[test]
+    fn a_mark_faces_its_forward_row() {
+        let rows = [[0.0, 1.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [5.0, 6.0, 7.0, 1.0]];
+        let (p, pitch, yaw) = mark_frame(rows);
+        assert_eq!((p, pitch, yaw), (Vec3::new(5.0, 6.0, 7.0), 0.0, std::f32::consts::FRAC_PI_2));
+        let back = [[-1.0, -0.0, 0.0, 0.0], [0.0, -1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0; 4]];
+        assert_eq!(mark_frame(back).2, -std::f32::consts::PI);
+    }
+
+    #[test]
+    fn a_frame_turns_then_moves() {
+        let f = Frame::rotation(Vec3::Z, -std::f32::consts::FRAC_PI_2).then(&Frame::translation(Vec3::new(10.0, 0.0, 0.0)));
+        // The x axis turned a quarter left is +y.
+        assert!((f.point(Vec3::X) - Vec3::new(10.0, 1.0, 0.0)).length() < 1e-6);
+    }
+}

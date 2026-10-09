@@ -305,6 +305,12 @@ impl Scripts {
         self.lend(location, |rt| rt.fire(name));
     }
 
+    /// A handler by its name's hash in one location's scripts (a
+    /// cinematic's cue list, `0x280610`).
+    pub fn fire_hash_in(&mut self, location: u8, hash: u32) {
+        self.lend(location, |rt| rt.fire_hash(hash));
+    }
+
     /// What the riders told world objects this tick
     /// ([`crate::object::ObjectPush`], taken from each board): a rail's
     /// names its instance and model object, a part its instance and part;

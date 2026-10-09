@@ -14,6 +14,7 @@ pub mod fpu;
 pub mod glance;
 pub mod lean;
 pub mod line;
+pub mod nis;
 pub mod object;
 pub mod pad;
 pub mod pose;

@@ -10,6 +10,7 @@ pub mod light;
 pub mod mesh;
 pub mod model;
 pub mod names;
+pub mod nis;
 pub mod painter;
 pub mod patch;
 pub mod radar;
@@ -42,6 +43,8 @@ pub struct World {
     pub sound_triggers: Vec<(u8, sndtrig::SoundTriggers)>,
     /// `(location, world scripts)` (`docs/code/scripts.md`).
     pub scripts: Vec<(u8, script::Scripts)>,
+    /// `(location, NIS table)`: the cinematics' places (kind 18).
+    pub nis_tables: Vec<(u8, nis::Marks)>,
     /// `(location, WorldPainter)`: the settings' 2D maps (kind 15).
     pub painters: Vec<(u8, painter::Painter)>,
     /// `(location, radar)`: the line the HUD's progress bar measures along
@@ -97,6 +100,7 @@ impl World {
                     ssb::kind::RADAR if keep(b.track) => w.radars.push((b.track, radar::parse(b.data)?)),
                     ssb::kind::LIGHTING if keep(b.track) => w.lights.push((b.track, light::parse(b.data)?)),
                     ssb::kind::HALOS if keep(b.track) => w.halos.push((b.track, halo::parse(b.data)?)),
+                    ssb::kind::NIS_TABLE if keep(b.track) => w.nis_tables.push((b.track, nis::parse(b.data)?)),
                     // Every location's: the camera and effects ask the one
                     // their rider is in.
                     ssb::kind::WORLD_PAINTER => w.painters.push((b.track, painter::parse(b.data)?)),

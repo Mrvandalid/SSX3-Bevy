@@ -1024,6 +1024,51 @@ impl Chase {
     }
 }
 
+/// POST_RACE_1 (id 0x44, `cam_postrace_new` `0x178A58`, compute
+/// `cam_postrace_compute` `0x178C20`): the finish camera. Made on the
+/// rider's way across the ground (its velocity, or its forward under 1 cm/s,
+/// flattened; +X when that is vertical); each tick a counter n runs 0…1099
+/// and the way turns by φ = (1 − cos(2π n / 1100)) × 0.74827886 −
+/// 0.74827886 about Z, so the view swings from −43° to +43° and back in
+/// 18.3 s. It looks at the hips less 3 cm up from 126 cm back and 27 cm
+/// down, or 326 back and 123 up when the race has more than one rider (the
+/// riders' manager `+0x78`); π/4 wide, no pitch lag.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PostRace {
+    pub eye: Vec3,
+    pub look: Vec3,
+    pub fov: f32,
+    /// `+0x390`, `+0x3A0`.
+    dir: Vec3,
+    n: i32,
+    wide: bool,
+}
+
+impl PostRace {
+    pub fn new(t: &Target, wide: bool) -> Self {
+        let mut d = if t.vel.length() > 1.0 { t.vel.normalize() } else { t.forward };
+        d.z = 0.0;
+        let dir = if d.length() > 0.01 { d / d.length() } else { Vec3::X };
+        let mut p = PostRace { eye: Vec3::ZERO, look: Vec3::ZERO, fov: std::f32::consts::FRAC_PI_4, dir, n: 0, wide };
+        p.step(t);
+        p
+    }
+
+    pub fn step(&mut self, t: &Target) {
+        const TAU: f32 = 6.2831855;
+        self.n = (self.n + 1) % 1100;
+        let a = self.n as f32 * 0.0009090909 * TAU;
+        let a = a - (a * 0.15915494 + 0.5).floor() * TAU;
+        let phi = (1.0 - a.cos()) * 0.74827886 + -0.74827886;
+        let phi = phi - (phi * 0.15915494 + 0.5).floor() * TAU;
+        let (s, c) = phi.sin_cos();
+        let d = Vec3::new(c * self.dir.x - s * self.dir.y, s * self.dir.x + c * self.dir.y, self.dir.z);
+        self.look = t.hips + Vec3::Z * -3.0;
+        let (back, up) = if self.wide { (200.0, 150.0) } else { (0.0, 0.0) };
+        self.eye = self.look - d * (back + 126.0) + Vec3::Z * (up + -27.0);
+    }
+}
+
 /// The SPOKE algorithm (id 0x42, `0x177EC0`; compute `0x178278`): the
 /// camera eases toward a point 250 cm back along a smoothed direction and
 /// 30 cm up from the rider, looking 37 cm over it, with a π/4 field of view.
@@ -1159,6 +1204,7 @@ impl Default for Choices {
 enum Algo {
     Chase(Box<Chase>),
     Spoke(Spoke),
+    PostRace(PostRace),
 }
 
 impl Algo {
@@ -1177,6 +1223,7 @@ impl Algo {
         match self {
             Algo::Chase(c) => c.step(t),
             Algo::Spoke(s) => s.step(t),
+            Algo::PostRace(p) => p.step(t),
         }
     }
 
@@ -1186,6 +1233,9 @@ impl Algo {
         *self = match self {
             Algo::Chase(c) => Algo::Chase(Box::new(Chase::reset_on(c.params, t, c.pitch))),
             Algo::Spoke(s) => Algo::Spoke(Spoke::reset_on(t, s.pitch)),
+            // `cam_postrace_reset` (`0x178F00`): made again on the rider's
+            // way, one compute.
+            Algo::PostRace(p) => Algo::PostRace(PostRace::new(t, p.wide)),
         };
     }
 
@@ -1200,6 +1250,7 @@ impl Algo {
         match self {
             Algo::Chase(c) => (c.eye, c.look, c.fov),
             Algo::Spoke(s) => (s.eye, s.look, s.fov),
+            Algo::PostRace(p) => (p.eye, p.look, p.fov),
         }
     }
 }
@@ -1244,6 +1295,21 @@ pub struct Camera {
     /// The camera object's set-up planes and its WorldPainter query.
     pub planes: Planes,
     painted: FarQuery,
+    /// The script controller selected (`cam_object_select` 3).
+    script: bool,
+}
+
+/// A script camera's view as its algorithm computes it (`docs/code/nis.md`):
+/// the camera, the look-at, the field of view (the horizontal half-angle),
+/// the planes it asks for and its object's weight (`ScriptObjCam+0x18`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScriptView {
+    pub eye: Vec3,
+    pub look: Vec3,
+    pub fov: f32,
+    pub near: f32,
+    pub far: f32,
+    pub weight: f32,
 }
 
 impl Camera {
@@ -1264,6 +1330,7 @@ impl Camera {
             far: 0.0,
             planes: ONE_PLAYER,
             painted: FarQuery::default(),
+            script: false,
         };
         c.create(chosen.id, 1.0, t);
         c.blend();
@@ -1303,6 +1370,73 @@ impl Camera {
         }
     }
 
+    /// A human player past the line (`rider_finish` → `cam_ctrl_post_race`,
+    /// `0x1622C8`): the finish camera (POST_RACE_1) blends in over a second
+    /// (0.016793445 a tick), unless a trigger's camera holds. `riders` is
+    /// the race's count (the riders' manager `+0x78`).
+    pub fn post_race(&mut self, t: &Target, riders: usize) {
+        if self.flags & 1 == 0 {
+            self.push(0x44, Algo::PostRace(PostRace::new(t, riders > 1)), 0.016793445);
+        }
+    }
+
+    /// The last script camera gone (`cam_script_deactivate`, `0x169348`):
+    /// the chase controller selected again and restarted
+    /// (`cam_ctrl_restart`, `0x1621E0`: the holds cleared, the chosen camera
+    /// at once).
+    pub fn restart(&mut self, t: &Target) {
+        self.script = false;
+        self.flags = 0;
+        self.stalled = false;
+        self.create(self.chosen.id, 1.0, t);
+        self.blend();
+        self.view = self.eye;
+        self.clip(PAINTED_FAR);
+    }
+
+    /// A tick under the script controller (`cam_script_ctrl_update`,
+    /// `0x1693D8`, and the camera object's update, `0x15E6D8`): `views` the
+    /// script cameras on its list, newest first, each weighted by its
+    /// object's weight smoothstepped. One is taken as it is; more are
+    /// averaged by their smoothed weights (over 0.0001, a running average
+    /// from the top); the field of view and planes by their plain weights;
+    /// no ground clearance and no shake; then the planes as for the chase
+    /// controller, the WorldPainter's far plane at the eye.
+    pub fn script_step(&mut self, views: &[ScriptView], painter: Option<&painter::Painter>) {
+        if views.is_empty() {
+            return;
+        }
+        self.script = true;
+        let (mut eye, mut look) = (views[0].eye, views[0].look);
+        if views.len() > 1 {
+            let mut sum = 0.0;
+            for v in views.iter().filter(|v| ease(v.weight) > 1e-4) {
+                let w = ease(v.weight);
+                sum += w;
+                let f = w / sum;
+                eye = v.eye * f + eye * (1.0 - f);
+                look = v.look * f + look * (1.0 - f);
+            }
+        }
+        let (mut fov, mut near, mut far, mut sum) = (0.0, 0.0, 0.0, 0.0);
+        for v in views.iter().filter(|v| v.weight != 0.0) {
+            sum += v.weight;
+            let f = v.weight / sum;
+            fov = v.fov * f + fov * (1.0 - f);
+            near = v.near * f + near * (1.0 - f);
+            far = v.far * f + far * (1.0 - f);
+        }
+        (self.eye, self.look, self.fov, self.near, self.far) = (eye, look, fov, near, far);
+        self.view = eye;
+        let painted = self.painted.at(painter, self.view.x, self.view.y);
+        self.clip(painted);
+    }
+
+    /// Whether the script controller is selected.
+    pub fn scripted(&self) -> bool {
+        self.script
+    }
+
     /// The options' camera changed (`0x161F60`): taken at once unless a
     /// trigger's or the stall's camera holds.
     pub fn choose(&mut self, chosen: Params, t: &Target) {
@@ -1329,7 +1463,10 @@ impl Camera {
     /// the target; at once (rate 1) it replaces the stack, else it starts
     /// at weight 0.
     fn create(&mut self, id: u32, rate: f32, t: &Target) {
-        let algo = Algo::new(id, t);
+        self.push(id, Algo::new(id, t), rate);
+    }
+
+    fn push(&mut self, id: u32, algo: Algo, rate: f32) {
         let rate = if self.entries.is_empty() { 1.0 } else { rate };
         if rate == 1.0 {
             self.entries.clear();

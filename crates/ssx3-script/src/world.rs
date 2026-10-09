@@ -1763,8 +1763,14 @@ impl Runtime {
     /// `StartlightBegin` as the countdown starts and `StartgateOpen` at the
     /// go (`0x2349A8`, `0x234B40`).
     pub fn fire(&mut self, name: &str) {
+        self.fire_hash(name_hash(name));
+    }
+
+    /// [`Self::fire`] by the name's hash (the cinematics' cue lists name
+    /// their handlers so, `0x280610`).
+    pub fn fire_hash(&mut self, hash: u32) {
         let Value::Table(t) = &self.env else { return };
-        let handler = t.lock().unwrap_or_else(|e| e.into_inner()).get(&Value::Kind(name_hash(name)));
+        let handler = t.lock().unwrap_or_else(|e| e.into_inner()).get(&Value::Kind(hash));
         if let Value::Func(f) = handler {
             let scripts = std::mem::take(&mut self.scripts);
             let env = self.env.clone();
