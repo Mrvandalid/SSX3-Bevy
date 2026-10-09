@@ -231,7 +231,8 @@ fn plant(
     for (root, rider, mut board) in &mut riders {
         let lean = if v.mode == Mode::State { v.lean.value } else { 0.0 };
         let align = if v.mode == Mode::State && v.air { 0.7 } else { 1.0 };
-        let tilt = rider.pose_on_board(&mut board, lean, 0.0, 0.0, false, align, 0.0, 0.0, if v.ik { 1.0 } else { 0.0 }, &mut transforms);
+        let (turn, stand) = ssx3_ride::pose::tilts(lean, 0.0, 0.0);
+        let tilt = rider.pose_on_board(&mut board, turn, stand, Quat::IDENTITY, Vec3::ZERO, Vec3::Z, align, 0.0, 0.0, if v.ik { 1.0 } else { 0.0 }, &mut transforms);
         let (nose, up) = (Vec3::X, Vec3::Y);
         let side = nose.cross(up);
         let axes = Mat3::from_cols(side, nose, up) * (0.01 * crate::ride::SCALE);

@@ -919,40 +919,22 @@ impl Library {
 
     /// Where and how a rider's model stands ([`crate::pose::BodyFrame`]).
     fn frame(&self, anim: &Anim, b: &Board) -> crate::pose::BodyFrame {
-        let heading = b.rail_model_heading();
-        let axes = crate::crash::Axes::drawn(heading, b.up, b.drawn[0], b.drawn[1], b.drawn_share);
-        let rest = crate::crash::Axes::drawn(heading, b.up, 0.0, 0.0, 0.0);
-        let turn = if b.stance() { -1.0 } else { 1.0 };
-        // `rider_lean` reads the lean as the pose is made (`+0x1F0`, this
-        // tick's), not as the anims were chosen.
-        let tilt = b.lean.value;
-        // `rider_lean`: the lean and the pitch each less twice the brake
-        // (down to 0), and the handplant's tilt; in the model's frame,
-        // turned round with the stance flag, all three turn the other way.
-        let less = |v: f32| v.signum() * (v.abs() - 2.0 * b.brake.value.abs()).max(0.0);
-        let sign = if anim.inputs.mirror { -1.0 } else { 1.0 };
-        let plain = crate::crash::Axes::drawn(b.heading, b.up, 0.0, 0.0, 0.0).forward;
-        let turned = rest.forward * turn;
-        let root_turn = plain.cross(turned).dot(rest.up).atan2(plain.dot(turned));
+        let p = b.pose_frame();
         crate::pose::BodyFrame {
-            side: axes.side * turn,
-            forward: axes.forward * turn,
-            up: axes.up,
-            rest: glam::Mat3::from_cols(rest.side * turn, rest.forward * turn, rest.up),
-            // Along the board's side in the ground's plane (`+0x3B0`), not
-            // the frame's.
-            root: b.ground_side * (crate::pose::LEAN_SHIFT * b.size() * tilt),
+            side: p.drawn.x_axis,
+            forward: p.drawn.y_axis,
+            up: p.drawn.z_axis,
+            rest: p.rest,
+            root: p.shift,
             absorb: anim.body,
-            lean: sign * less(tilt),
-            pitch: sign * less(b.pitch.value),
-            stand: sign * b.stall.map_or(0.0, |s| s.tilt),
-            turned: anim.inputs.mirror,
+            lean: p.lean,
+            stand: p.stand,
             scale: b.size(),
             // The board aligns to the board's normal (`+0x390`) on the snow.
             normal: if b.grounded && b.rail.is_none() && b.crash.is_none() { b.board_normal } else { b.normal },
             align: b.align.value,
             ik: b.ik_weight,
-            root_turn,
+            root_turn: p.root_turn,
         }
     }
 

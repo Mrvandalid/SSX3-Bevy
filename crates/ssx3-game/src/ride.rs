@@ -769,7 +769,7 @@ fn place_visuals(
     time: Res<Time>,
     fixed: Res<Time<Fixed>>,
     ride: Option<ResMut<Ride>>,
-    mut riders: Query<(Entity, &Rider, &RacerIndex, &mut BoardPose, Option<&Lean>)>,
+    mut riders: Query<(Entity, &Rider, &RacerIndex, &mut BoardPose)>,
     mut transforms: Query<&mut Transform>,
     boards: Query<(Entity, &BoardVisual)>,
 ) {
@@ -788,7 +788,7 @@ fn place_visuals(
         ride.ups[i] = if free { target } else { ride.ups[i].lerp(target, k).normalize_or(Vec3::Y) };
     }
     let mut board_at = vec![None; ride.race.racers.len()];
-    for (root, rider, index, mut board, lean) in &mut riders {
+    for (root, rider, index, mut board) in &mut riders {
         let (feet, nose, up) = pose(&ride, index.0, alpha);
         let racer = &ride.race.racers[index.0];
         // Model space is cm with Z up. In the riding clips the left foot leads
@@ -799,28 +799,25 @@ fn place_visuals(
         let axes = Mat3::from_cols(side, nose, up) * (0.01 * size);
         // As the game poses a rider (`docs/code/rider.md`, `rider_pose`): the
         // root is the board's frame at the physics position; the lean tilts the
-        // rider about the board's root bone and shifts it sideways; the board
-        // bones come from the clip, aligned to the ground (weight 1 on the
-        // ground, 0.7 in the air as in the RAM snapshots); the legs reach the board by IK.
-        // The lean tilts in the board's own frame; with the stance flag the
-        // model is turned round inside it, so in the model's frame the lean
-        // is the other way. The tilt takes the lean and the pitch less twice
-        // the brake, and the handplant's tilt; the board's alignment weight
-        // is the board's (`Rider+0x2BC`).
+        // rider about the board's root bone and shifts it sideways, before
+        // the air's drawn rotation turns it about the hips; the board bones
+        // come from the clip, aligned to the ground (the board's alignment
+        // weight, `Rider+0x2BC`); the legs reach the board by IK. The turns
+        // are the physics pose's (`Board::pose_frame`: the lean and the pitch
+        // less twice the brake and the handplant's tilt, in the model's frame
+        // turned round with the stance flag and across a rail).
         let b = &racer.board;
-        let turned = lean.is_some_and(|l| l.mirror);
-        let sign = if turned { -1.0 } else { 1.0 };
-        let less = |v: f32| v.signum() * (v.abs() - 2.0 * b.brake.value.abs()).max(0.0);
-        let raw = lean.map_or(0.0, |l| l.tilt);
-        let lean = sign * raw;
-        let (stand, pitch) = (sign * b.stall.map_or(0.0, |s| s.tilt), sign * less(b.pitch.value));
+        let f = b.pose_frame();
+        let air = Quat::from_mat3(&(f.rest.transpose() * f.drawn)).normalize();
+        let normal = if b.grounded && b.rail.is_none() && b.crash.is_none() { b.board_normal } else { b.normal };
         let raise = b.raise.max(0.0) * b.align.value / size;
         // The body's bump absorption (`Rider+0x2C8`, `ssx3_ride::anim::Anim::body`)
         // along the leaned model's up, the board left where it is.
         let absorb = racer.anim.body / size;
-        let tilt = rider.pose_on_board(&mut board, sign * less(raw), pitch, stand, turned, b.align.value, raise, absorb, b.ik_weight, &mut transforms);
-        // The lean's sideways shift.
-        let shift = -side * (0.01 * size * crate::rider::LEAN_SHIFT * lean);
+        let tilt = rider.pose_on_board(&mut board, f.lean, f.stand, air, b.hips_pivot / size, f.rest.transpose() * normal, b.align.value, raise, absorb, b.ik_weight, &mut transforms);
+        // The lean's sideways shift, along the board's side in the ground's
+        // plane (`+0x3B0`).
+        let shift = dir_to_bevy(f.shift) * 0.01;
         let base = Mat4::from_cols(axes.x_axis.extend(0.0), axes.y_axis.extend(0.0), axes.z_axis.extend(0.0), (feet + shift).extend(1.0)) * tilt * Mat4::from_translation(Vec3::Z * absorb);
         if let Ok(mut t) = transforms.get_mut(root) {
             *t = Transform::from_matrix(base);

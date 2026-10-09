@@ -92,6 +92,54 @@ pub const LEAN_DEGREES: f32 = 45.0;
 pub const PITCH_DEGREES: f32 = 30.0;
 pub const LEAN_SHIFT: f32 = 45.0;
 
+/// `rider_lean`'s turns of the root (`0x11FA10`), in the model's frame: the
+/// pitch × 30° about X then the lean × 45° about Y (the turn about the
+/// board root), and the handplant's tilt × 45° about X (about the root
+/// itself).
+pub fn tilts(lean: f32, pitch: f32, stand: f32) -> (Quat, Quat) {
+    let lean = Quat::from_rotation_x(pitch * PITCH_DEGREES.to_radians()) * Quat::from_rotation_y(lean * LEAN_DEGREES.to_radians());
+    (lean, Quat::from_rotation_x(stand * LEAN_DEGREES.to_radians()))
+}
+
+/// The frame a rider's model root is made in
+/// ([`crate::board::Board::pose_frame`], [`leaned_root`]).
+#[derive(Clone, Copy, Debug)]
+pub struct RootFrame {
+    /// The axes (columns: side, forward, up), turned round with the stance
+    /// flag and across a rail, before the drawn rotation.
+    pub rest: Mat3,
+    /// The same after the drawn spin and flip.
+    pub drawn: Mat3,
+    /// `rider_lean`'s turns ([`tilts`]) in that turned frame.
+    pub lean: Quat,
+    pub stand: Quat,
+    /// The lean's shift of the root (cm, world).
+    pub shift: Vec3,
+    /// The turn about the up from the board's frame to the turned one,
+    /// which the game makes in the model's root bones (rad).
+    pub root_turn: f32,
+}
+
+/// The model's root as `rider_pose` (`0x11EB98`) makes it, in the port's
+/// frame (turned round with the stance flag, where the game turns the
+/// model's root bones instead): `rider_lean` (`0x11FA10`) turns the root
+/// by `lean` (applied on the right) about `pivot`, `board_rootg`'s local
+/// place × the scale (it reads `Model+0x24`, what the blender posed, so the
+/// lean leaves the board root where it was), then by `stand` about the root
+/// itself; in the air `air_apply_rotation` (`0x134DD0`) turns that leaned
+/// root by the drawn rotation about `hips`, the hips' local place × the
+/// scale. `rest` and `drawn` are the frame's axes before and after the
+/// drawn rotation (as columns: side, forward, up). Returns the root's
+/// offset from the rider's (shifted) position and its rotation (the drawn
+/// rider's matrix, `+0x160`–`+0x180`, before the stance's turn).
+pub fn leaned_root(rest: Mat3, drawn: Mat3, lean: Quat, stand: Quat, pivot: Vec3, hips: Vec3) -> (Vec3, Mat3) {
+    let air = rest.transpose() * drawn;
+    let turned = rest * Mat3::from_quat(lean);
+    let leaned = turned * Mat3::from_quat(stand);
+    let rot = leaned * air;
+    (rest * pivot - turned * pivot + leaned * hips - rot * hips, rot)
+}
+
 /// How a bone plays a clip mirrored (`anim_blend`, `docs/code/anim.md`):
 /// it takes its partner's channels (the bone record's u16 at +0x16, itself
 /// for a bone on the middle), its rotation's components picked by the
@@ -508,36 +556,31 @@ impl Skeleton {
     pub fn posed(&self, bank: &afl::Bank, clips: &Clips, inputs: &Inputs, f: &BodyFrame) -> Option<Posed> {
         let mut pose = self.anim_pose(bank, clips, inputs)?;
         let mut board = pose.board;
-        // `rider_lean` (`0x11FA10`): the root turns by the pitch × 30°
-        // about X then the lean × 45° about Y, about the board root's local
-        // translation taken in the root's frame (so, turned round with the
-        // stance flag, mirrored in the model's), then by the handplant's
-        // tilt × 45° about X about the root itself.
-        let p = board.root.0;
-        let pivot = if f.turned { Vec3::new(-p.x, -p.y, p.z) } else { p };
-        let lean = Quat::from_rotation_x(f.pitch * PITCH_DEGREES.to_radians()) * Quat::from_rotation_y(f.lean * LEAN_DEGREES.to_radians());
-        let stand = Quat::from_rotation_x(f.stand * LEAN_DEGREES.to_radians());
-        let tilt = lean * stand;
+        // `rider_lean` (`0x11FA10`) about the board root's local place,
+        // then the drawn rotation about the hips' (`air_apply_rotation`),
+        // in that order ([`leaned_root`]).
+        let (lean, stand) = (f.lean, f.stand);
         let axes = Mat3::from_cols(f.side, f.forward, f.up);
-        board.align_to(tilt.inverse() * (axes.transpose() * f.normal), f.align);
+        let h = pose.hips * f.scale;
+        let (root, rot) = leaned_root(f.rest, axes, lean, stand, board.root.0 * f.scale, h);
+        let root = f.root + root;
+        board.align_to(rot.transpose() * f.normal, f.align);
         // The board below the body by the absorption, in the model's space,
         // for the legs to reach; every bone is then lifted by it.
         board.root.0.z -= f.absorb / f.scale;
         self.plant_feet(&mut pose, &board, f.ik);
         let model = self.model(&pose);
-        // The drawn rotation turns the frame about the hips' point.
-        let h = pose.hips * f.scale;
-        let root = f.root + f.rest * h - axes * h;
-        let place = |p: Vec3| root + axes * ((pivot + lean * (stand * p - pivot)) * f.scale);
-        let lift = axes * (lean * (stand * Vec3::Z)) * f.absorb;
-        let hips_y = (axes * (tilt * (model[0].1 * Vec3::Y))).normalize_or_zero();
-        let board_rot = (Quat::from_mat3(&axes) * tilt * board.root.1).normalize();
+        let place = |p: Vec3| root + rot * (p * f.scale);
+        let lift = rot * Vec3::Z * f.absorb;
+        let hips_y = (rot * (model[0].1 * Vec3::Y)).normalize_or_zero();
+        let q = Quat::from_mat3(&rot).normalize();
+        let board_rot = (q * board.root.1).normalize();
         // The game turns the model round (the stance flag) and across a rail
         // (grind stance 3, 4) in its roots (`anim_turn_roots`), not in the
         // drawn matrix: turned back.
-        let model_rot = (Quat::from_mat3(&axes) * tilt * Quat::from_rotation_z(-f.root_turn)).normalize();
-        let frame = Frame { at: place(Vec3::ZERO), rot: (Quat::from_mat3(&axes) * tilt).normalize(), lift, scale: f.scale, hips: model[0], axes: Quat::from_mat3(&axes).normalize() };
-        Some(Posed { places: model.iter().map(|m| place(m.0) + lift).collect(), hips_y, pivot: h, board: board_rot, model: model_rot, at: place(Vec3::ZERO), frame })
+        let model_rot = (q * Quat::from_rotation_z(-f.root_turn)).normalize();
+        let frame = Frame { at: root, rot: q, lift, scale: f.scale, hips: model[0], axes: Quat::from_mat3(&axes).normalize() };
+        Some(Posed { places: model.iter().map(|m| place(m.0) + lift).collect(), hips_y, pivot: h, board: board_rot, model: model_rot, at: root, frame })
     }
 }
 
@@ -599,9 +642,8 @@ pub struct Frame {
 /// Where and how the model stands, for [`Skeleton::body`]: its axes in the
 /// world (X the side, Y the board's nose, Z up; turned round with the stance
 /// flag), the root's offset from the board's position (the lean's shift and
-/// the body's bump absorption), the lean's tilt (negated with the stance
-/// flag), the model's size, the ground's normal and the board's alignment
-/// weight.
+/// the body's bump absorption), the lean's tilt (in the turned frame), the
+/// model's size, the ground's normal and the board's alignment weight.
 #[derive(Clone, Copy, Debug)]
 pub struct BodyFrame {
     pub side: Vec3,
@@ -616,13 +658,11 @@ pub struct BodyFrame {
     /// (`model_fk` takes a second root without it), so the legs reach down
     /// to the board and the world matrix (`+0x190`) leaves it out.
     pub absorb: f32,
-    /// The lean (less twice the brake), the pitch (likewise) and the
-    /// handplant's tilt, each negated with the stance flag; and whether the
-    /// model is turned round by it.
-    pub lean: f32,
-    pub pitch: f32,
-    pub stand: f32,
-    pub turned: bool,
+    /// `rider_lean`'s turns ([`tilts`]: the pitch and lean, about the board
+    /// root; the handplant's tilt, about the root), taken into the turned
+    /// frame (by `root_turn`).
+    pub lean: Quat,
+    pub stand: Quat,
     pub scale: f32,
     pub normal: Vec3,
     pub align: f32,

@@ -135,9 +135,8 @@ pub const SETUP_CLIP: usize = 35;
 #[derive(Component, Default, Clone, Copy, Deref, DerefMut)]
 pub struct Lean(pub ssx3_ride::anim::Inputs);
 
-/// Degrees of tilt per unit of lean, and the sideways shift per unit (cm,
-/// times the model's scale), from `rider_lean` (`docs/code/rider.md`).
-pub const LEAN_DEGREES: f32 = 45.0;
+/// The lean's sideways shift per unit (cm, times the model's scale), from
+/// `rider_lean` (`docs/code/rider.md`).
 pub const LEAN_SHIFT: f32 = 45.0;
 
 /// The board bones in model space (cm, Z up): `board_rootg`'s transform (a
@@ -261,26 +260,31 @@ impl Rider {
         self.model_matrix(joint, locals).map_or(Quat::IDENTITY, |m| m.to_scale_rotation_translation().1)
     }
 
-    /// The game's pose on the board after the clip (`rider_pose`): tilts the
-    /// rider by `pitch` (30° a unit about X) then `lean` (45° about Y) about
-    /// the board root's local translation in the root's frame (mirrored in
-    /// the model's when it's `turned` round), then by the handplant's tilt
-    /// `stand` (45° about X) about the root (`rider_lean`); aligns the board
-    /// to the ground with weight `align` and raises it along the ground's
-    /// normal by `raise` (model units: the chatter's, times the weight, when
-    /// positive), and holds the feet to it with the leg IK. Returns the
-    /// tilt, a model-space matrix applied under the root; the sideways shift
-    /// that goes with it is world space, left to the caller.
+    /// The game's pose on the board after the clip (`rider_pose`), against
+    /// the drawn frame (the board's frame with the air's spin and flip about
+    /// the hips, as the caller draws it): the root as `rider_lean` and
+    /// `air_apply_rotation` make it (`ssx3_ride::pose::leaned_root`), `lean`
+    /// (the pitch and lean, about the board root's local place) and `stand`
+    /// (the handplant's tilt, about the root) before `air` (the drawn
+    /// rotation, about the hips' local place `hips`), all in the model's
+    /// frame (model units); aligns the board to the ground's normal
+    /// (`normal`, in the frame before those turns) with weight `align` and
+    /// raises it along it by `raise` (model units: the chatter's, times the
+    /// weight, when positive), and holds the feet to it with the leg IK.
+    /// Returns the tilt, a model-space matrix applied under the drawn frame;
+    /// the sideways shift that goes with it is world space, left to the
+    /// caller.
     #[allow(clippy::too_many_arguments)]
-    pub fn pose_on_board(&self, board: &mut BoardPose, lean: f32, pitch: f32, stand: f32, turned: bool, align: f32, raise: f32, absorb: f32, ik: f32, locals: &mut Query<&mut Transform>) -> Mat4 {
+    pub fn pose_on_board(&self, board: &mut BoardPose, lean: Quat, stand: Quat, air: Quat, hips: Vec3, normal: Vec3, align: f32, raise: f32, absorb: f32, ik: f32, locals: &mut Query<&mut Transform>) -> Mat4 {
         let p = board.root.0;
-        let pivot = if turned { Vec3::new(-p.x, -p.y, p.z) } else { p };
-        let r = Quat::from_rotation_x(pitch * 30f32.to_radians()) * Quat::from_rotation_y(lean * LEAN_DEGREES.to_radians());
-        let s = Quat::from_rotation_x(stand * LEAN_DEGREES.to_radians());
-        let tilt = Mat4::from_translation(pivot) * Mat4::from_quat(r) * Mat4::from_translation(-pivot) * Mat4::from_quat(s);
-        // The ground normal, in the tilted model space.
-        board.align_to((r * s).inverse() * Vec3::Z, align);
-        board.root.0 += (r * s).inverse() * Vec3::Z * raise;
+        let leaned = lean * stand;
+        let rot = leaned * air;
+        let at = air.inverse() * (p - lean * p + leaned * hips - rot * hips - hips + air * hips);
+        let tilt = Mat4::from_rotation_translation((air.inverse() * rot).normalize(), at);
+        // The ground normal, in the turned model space.
+        let n = rot.inverse() * normal;
+        board.align_to(n, align);
+        board.root.0 += n * raise;
         // The body's bump absorption lifts the body, not the board
         // (`rider_pose`'s two roots): the board sits that much lower in the
         // model, which the caller lifts by it.

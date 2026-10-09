@@ -18,7 +18,7 @@
 
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, FRAC_PI_6, PI, TAU};
 
-use glam::{Quat, Vec3};
+use glam::{Mat3, Quat, Vec3};
 
 use crate::collide::{CollisionWorld, Contact, Hit};
 use crate::crash::{Crash, Outcome, Under};
@@ -3153,29 +3153,60 @@ impl Board {
         self.flourish = Some((if lean < 0.0 { 0x10 } else { 0x11 }, 0.0));
     }
 
+    /// The frame `rider_pose` (`0x11EB98`) turns the model's root in, in
+    /// the port's terms ([`crate::pose::RootFrame`]): the root's rotation
+    /// (`+0x120`: the board's up, `+0x1C0`, with the heading square to it),
+    /// turned round with the stance flag and across a rail, before and
+    /// after the drawn spin and flip; `rider_lean`'s turns (`0x11FA10`: the
+    /// lean and the pitch as the pose is made, `+0x1F0` and `+0x208`, each
+    /// less twice the brake down to 0, and the handplant's tilt), taken from
+    /// the game's root into that turned frame; and the lean's shift along
+    /// the board's side in the ground's plane (`+0x3B0`, × 45 × the model's
+    /// size × the lean).
+    pub fn pose_frame(&self) -> crate::pose::RootFrame {
+        let heading = self.rail_model_heading();
+        let drawn = crate::crash::Axes::drawn(heading, self.up, self.drawn[0], self.drawn[1], self.drawn_share);
+        let rest = crate::crash::Axes::drawn(heading, self.up, 0.0, 0.0, 0.0);
+        let turn = if self.stance() { -1.0 } else { 1.0 };
+        let cols = |a: &crate::crash::Axes| Mat3::from_cols(a.side * turn, a.forward * turn, a.up);
+        // The turn the game makes in the model's root bones instead: about
+        // the up, from the board's frame to the turned one.
+        let plain = crate::crash::Axes::drawn(self.heading, self.up, 0.0, 0.0, 0.0).forward;
+        let turned = rest.forward * turn;
+        let root_turn = plain.cross(turned).dot(rest.up).atan2(plain.dot(turned));
+        let less = |v: f32| v.signum() * (v.abs() - 2.0 * self.brake.value.abs()).max(0.0);
+        let (lean, stand) = crate::pose::tilts(less(self.lean.value), less(self.pitch.value), self.stall.map_or(0.0, |s| s.tilt));
+        let z = Quat::from_rotation_z(root_turn);
+        crate::pose::RootFrame {
+            rest: cols(&rest),
+            drawn: cols(&drawn),
+            lean: (z.inverse() * lean * z).normalize(),
+            stand: (z.inverse() * stand * z).normalize(),
+            shift: self.ground_side * (crate::pose::LEAN_SHIFT * self.size() * self.lean.value),
+            root_turn,
+        }
+    }
+
     /// The pose's board root (`crate::anim`, after each step): its place in
-    /// the board's frame (X side, Y forward, Z up), and where that puts it
-    /// in the world now, with `rider_lean`'s shift of the root. The game's
-    /// model holds the bones the last pose left (`rider_pose`, after the
-    /// physics), so the next step's air touchdown meets the ground through
-    /// that point, a step behind the rider (`air_contact`, `0x13A7B0`).
+    /// the model (× the model's scale: X side, Y forward, Z up, before the
+    /// stance's turn), and where `rider_pose` puts it in the world: a root
+    /// bone, it takes the model's root ([`crate::pose::leaned_root`]), which
+    /// `rider_lean` turned about the board root itself and shifted, and the
+    /// drawn rotation turned about the hips; then the chatter's raise along
+    /// the ground's normal. With it, the drawn rider's up (`+0x180`). The
+    /// game's model holds the bones the last pose left (`rider_pose`, after
+    /// the physics), so the air's touchdown, the post-step's, meets the
+    /// ground through that point and along that up (`air_contact`,
+    /// `0x13A7B0`).
     pub fn pose_bone(&mut self, bone: Option<Vec3>) {
         self.bone = bone;
         self.posed_at = self.pos;
-        let heading = self.rail_model_heading();
         self.bone_at = bone.map(|b| {
-            let a = crate::crash::Axes::drawn(heading, self.normal, self.drawn[0], self.drawn[1], self.drawn_share);
-            let shift = self.ground_side * (45.0 * self.size() * self.lean.value);
-            // The drawn rotation turns the frame about the hips (the model
-            // turned round with the stance flag).
-            let r = crate::crash::Axes::drawn(heading, self.normal, 0.0, 0.0, 0.0);
-            let turn = if self.stance() { -1.0 } else { 1.0 };
-            let h = self.hips_pivot;
-            let at = |a: &crate::crash::Axes, v: Vec3| (a.side * v.x + a.forward * v.y) * turn + a.up * v.z;
-            let pivot = at(&r, h) - at(&a, h);
+            let f = self.pose_frame();
+            let (root, rot) = crate::pose::leaned_root(f.rest, f.drawn, f.lean, f.stand, b, self.hips_pivot);
             // The chatter's raise along the ground normal (`rider_pose`).
             let raise = self.normal * (self.raise.max(0.0) * self.align.value);
-            (self.pos + shift + pivot + at(&a, b) + raise, a.up)
+            (self.pos + f.shift + root + rot * b + raise, rot.z_axis)
         });
     }
 
