@@ -502,14 +502,19 @@ pub struct TrickInput {
     pub press: [f32; 2],
     /// `OllieHeld` (R3): held then let go during a press, the ollie out.
     pub ollie: bool,
+    /// `BoardPress` as the air state's pad word has it, −1, 0 or 1
+    /// ([`air::press_field`], from the stick before its 6-bit field).
+    pub air_press: i8,
 }
 
 impl TrickInput {
     /// The analogue controls through the pad's fields
-    /// ([`crate::board::pad_field`]).
+    /// ([`crate::board::pad_field`]); the air's press from the stick as it
+    /// was.
     pub fn pad_fields(self) -> TrickInput {
         use crate::board::pad_field;
-        TrickInput { spin: pad_field(self.spin), flip: pad_field(self.flip), adjust: self.adjust.map(pad_field), press: self.press.map(pad_field), ..self }
+        let air_press = air::press_field(self.press[1]);
+        TrickInput { spin: pad_field(self.spin), flip: pad_field(self.flip), adjust: self.adjust.map(pad_field), press: self.press.map(pad_field), air_press, ..self }
     }
 }
 
@@ -858,7 +863,7 @@ impl Tricks {
                 Some(crate::stall::Event::Ended) => {
                     if let Some(piece) = self.stall.take() {
                         self.bonus += piece.bonus;
-                        let (l, _) = self.score_jump(board, Some(piece.kind));
+                        let (l, _) = self.score_jump(board, Some(piece.kind), 0);
                         let keep = (self.prewind, self.score, self.meter, std::mem::take(&mut self.history), self.level, self.level_timer, (self.combo, self.combo_timer), (self.reaction, self.player));
                         let posts = std::mem::take(&mut self.posts);
                         *self = Tricks {
@@ -930,7 +935,7 @@ impl Tricks {
         // (states 0xD, then 5) with anim 0x10C.
         if events.object_landed.is_some() && !self.air_anim.is_some_and(|a| a.id == air::anim::TAKEOFF && a.time <= 0.2) {
             self.touched_down = None;
-            let landing = self.land_tricks(board, events.object_puff);
+            let landing = self.land_tricks(board, events.object_puff, 0);
             let keep = (self.prewind, self.score, self.meter, std::mem::take(&mut self.history), self.level, self.level_timer, (self.combo, self.combo_timer), (self.reaction, self.player));
             let posts = std::mem::take(&mut self.posts);
             *self = Tricks {
@@ -1155,13 +1160,13 @@ impl Tricks {
         self.grab_step(grab_index(input.grabs), input.tweak, board.character);
         self.grab_layer = self.anim.is_some();
         let before = self.rotation.piece;
-        let controls = AirControls { spin: digital(input.spin), flip: digital(input.flip), adjust: input.adjust, boosted: board.trick_boost > 0.0 };
+        let controls = AirControls { spin: digital(input.spin), flip: digital(input.flip), adjust: input.adjust, boosted: board.trick_boost > 0.0, press: input.air_press != 0 };
         let before = if self.rotation.step(&controls, self.anim.is_some(), dt) {
             // A new rotation (`trick_air_start`): the jump so far goes into
             // the history, with any named combination's bonus, and with
             // points already the new one is a late trick: its own stance,
             // spin, flips and grabs (what the last scored stays).
-            if let Some(mut d) = self.descriptor(before, board, false) {
+            if let Some(mut d) = self.descriptor(before, board, false, 0) {
                 // `trick_piece_end` (`0x11A168`): a named combination's
                 // bonus, its message for 1.5 s and the announcer.
                 let named = d.named_combo();
@@ -1363,10 +1368,11 @@ impl Tricks {
     }
 
     /// The jump's descriptor (`0x11A8C8`) from a rotation's turn (the trick
-    /// keeps the spin with a goofy rider's sign flipped).
-    fn descriptor(&self, piece: [f32; 2], board: &Board, landed: bool) -> Option<Descriptor> {
+    /// keeps the spin with a goofy rider's sign flipped); `press` the
+    /// landing's (`trick_land`'s press: "To Nose Press", "To Tail Press").
+    fn descriptor(&self, piece: [f32; 2], board: &Board, landed: bool, press: u8) -> Option<Descriptor> {
         let spin = if board.goofy { -piece[0] } else { piece[0] };
-        Descriptor::of(&Jump { spin, flip: piece[1], switched: self.switched, late: self.late, landed_switch: landed && board.switch, grabs: &self.grabs, rail_to: self.rail_to, to_rail: landed && board.rail.is_some(), press_to: self.press_to })
+        Descriptor::of(&Jump { spin, flip: piece[1], switched: self.switched, late: self.late, landed_switch: landed && board.switch, grabs: &self.grabs, rail_to: self.rail_to, to_rail: landed && board.rail.is_some(), press_to: self.press_to, to_press: press })
     }
 
     /// Into the last ten (`0x118FF8`).
@@ -1477,26 +1483,43 @@ impl Tricks {
     fn land(&mut self, board: &mut Board, into: f32, puff: Option<PuffAsk>, crouching: bool, rand: &mut crate::rand::Rand) -> Landing {
         // On to a rail (`rider_catch_rail`): the jump lands, scored, without
         // the touchdown's checks; the rail faces the rider.
-        if board.rail.is_none() && let Some(crashed) = self.touch_down(board, into, puff, crouching, rand) {
+        // `Rider+0x330` as the touchdown (or the catch) finds it: the press
+        // state's, or the one the air state left (`BoardPress` held).
+        let press = board.press_side();
+        if board.rail.is_none() && let Some(crashed) = self.touch_down(board, into, puff, crouching, press, rand) {
             return crashed;
         }
-        let landing = self.land_tricks(board, puff);
+        let landing = self.land_tricks(board, puff, press);
         // Scored, then, landed backwards, the stance turns round (`0x114CC0`,
-        // from the touchdown after `rider_land_tricks`; not crouching).
-        if board.rail.is_none() && !crouching && landed_backwards(board) {
+        // from the touchdown after `rider_land_tricks`; not crouching, nor
+        // with a press).
+        if board.rail.is_none() && !crouching && press == 0 && landed_backwards(board) {
             board.turn_round();
+        }
+        // With a press it lands into it (`trick_land`: the press piece
+        // `trick+0x28` from now, its time `+0x2C` from 0), into the press
+        // state (anim 0x1A/0x22, state 1) unless already in it, where the
+        // pivot settling in the air goes on (`air_touchdown` `0x13A5D4`,
+        // `rider_catch_rail` `0x106D9C`). Crouching (state 2) it stays
+        // crouching; an Uber grind stays one.
+        if press != 0 && !crouching && self.uber_grind.is_none() {
+            self.press_piece = Some(PressPiece { kind: press, on_rail: board.rail.is_some(), ..PressPiece::default() });
+            if self.press.is_none() {
+                self.press = Some(Press::land(board, press));
+            }
         }
         landing
     }
 
-    /// `rider_land_tricks`: the jump scored; a snow puff asked of the spray
-    /// (`0x111AA0` at `0x10EA08`, with the speed and contact its caller
-    /// passes); the human player's landing reacts, by what it raised: a
-    /// combo paid (kind 3; combos end only in `trick_tick`, so never here),
-    /// an Uber, else enough points.
-    fn land_tricks(&mut self, board: &mut Board, puff: Option<PuffAsk>) -> Landing {
+    /// `rider_land_tricks`: the jump scored (with the board press it lands
+    /// into, `press`); a snow puff asked of the spray (`0x111AA0` at
+    /// `0x10EA08`, with the speed and contact its caller passes); the human
+    /// player's landing reacts, by what it raised: a combo paid (kind 3;
+    /// combos end only in `trick_tick`, so never here), an Uber, else enough
+    /// points.
+    fn land_tricks(&mut self, board: &mut Board, puff: Option<PuffAsk>, press: u8) -> Landing {
         let ubers = self.ubers;
-        let (landing, gain) = self.score_jump(board, None);
+        let (landing, gain) = self.score_jump(board, None, press);
         self.posts.push(Post::Sound(TrickSound::Landed(gain)));
         board.puffs.extend(puff);
         if self.player {
@@ -1536,7 +1559,9 @@ impl Tricks {
 
     /// The touchdown (`air_touchdown`): the drawn spin turns the board, the
     /// crash checks, switching if backwards, the landing anim. A crash ends it.
-    fn touch_down(&mut self, board: &mut Board, into: f32, puff: Option<PuffAsk>, crouching: bool, rand: &mut crate::rand::Rand) -> Option<Landing> {
+    /// With a board press (`Rider+0x330`, `press`) the pitch isn't checked
+    /// and no landing anim plays: it lands into the press ([`Tricks::land`]).
+    fn touch_down(&mut self, board: &mut Board, into: f32, puff: Option<PuffAsk>, crouching: bool, press: u8, rand: &mut crate::rand::Rand) -> Option<Landing> {
         board.ground_spin = self.rotation.landing_spin();
         // The rider's frame as it comes down, the drawn spin and flip in it
         // (`Board::air_exit`), its axes against the ground's normal
@@ -1549,7 +1574,7 @@ impl Tricks {
         let ahead = (board.heading - n * board.heading.dot(n)).normalize_or(board.heading);
         let pitch = axes.up.dot(ahead);
         let upside = axes.up.dot(n) < 0.0;
-        let tipped = pitch.abs() > 0.6999623 * (1.0 + 0.299991 * STAT);
+        let tipped = press == 0 && pitch.abs() > 0.6999623 * (1.0 + 0.299991 * STAT);
         let unsafe_grab = self.anim.filter(|a| a.crashes());
         if upside || tipped || unsafe_grab.is_some() {
             // The crash anim: an Uber's own; by the axis that meets the
@@ -1584,7 +1609,7 @@ impl Tricks {
         // π rad/s its own (0x42, 0x43); past 1,250 one of three (0x3E, drawn
         // as `anim_pick_variant` draws: records 84–86, weighted 100 each for
         // every style); else the soft one (0x3D).
-        let clip = if crouching && into <= 1388.8889 {
+        let clip = if crouching && into <= 1388.8889 || !crouching && press != 0 {
             None
         } else if !crouching && landed_backwards(board) {
             if into > 2222.2222 {
@@ -1611,10 +1636,10 @@ impl Tricks {
 
     /// Scores a landed jump, or one ended by a stall of that kind
     /// (`rider_land_tricks`, `trick_sequence_end`); with the meter's gain.
-    fn score_jump(&mut self, board: &Board, stall: Option<u8>) -> (Landing, f32) {
+    fn score_jump(&mut self, board: &Board, stall: Option<u8>, press: u8) -> (Landing, f32) {
         // The named combination's bonus joins the points; the repeats are
         // counted among the last ten (`trick_repeats`, `0x1190F0`).
-        let mut descriptor = self.descriptor(self.rotation.piece, board, stall.is_none());
+        let mut descriptor = self.descriptor(self.rotation.piece, board, stall.is_none(), press);
         if let Some(kind) = stall {
             descriptor = Some(descriptor.unwrap_or_default().with_stall(kind));
         }
@@ -1655,7 +1680,11 @@ impl Tricks {
             }
             self.ubers_total += u32::from(self.ubers);
         }
-        if self.acc > 0.0 || self.combo_timer < 0.0 {
+        // Landed on a rail or into a press, the combo's timer waits
+        // (`trick_sequence_end` returns before it with `trick_land`'s rail
+        // or press).
+        let onto = stall.is_none() && (board.rail.is_some() || press != 0);
+        if !onto && (self.acc > 0.0 || self.combo_timer < 0.0) {
             self.combo_timer = self.combo_timer.max(1.5);
         }
         // `rider_land_tricks`: each Uber landed raises the trick level, to 10
@@ -1851,6 +1880,10 @@ impl Tricks {
         let entered = std::mem::take(&mut self.air_entered);
         let in_air = free && !board.grounded && !board.falling && !board.crouch_air && board.rail.is_none() && board.rail_off.is_none() && board.wobble.is_none();
         if in_air && !entered && self.press.is_none() && self.uber_grind.is_none() {
+            // `BoardPress` held: the board press a touchdown lands into
+            // (`Rider+0x330`, by the flip's adjustment as the last tick
+            // left it), and the flip's adjustment held to 20°.
+            board.air_press = air::press_side(tricks.air_press, self.rotation.adjust[1]);
             self.air_step(tricks, board, dt);
             // Idle or finishing a rotation, not grabbing nor already turning:
             // the wall turn (`air_wall_turn`) turns the rider round to come
@@ -1868,12 +1901,14 @@ impl Tricks {
         // Off the snow mid-pivot (`press_air`, phase 2): the pivot settles,
         // then scores in a sequence of its own (`trick_press_pivot`, paid by
         // `0x119A38`, whose reset loses the jump's "Press To" and "Switch"),
-        // and the air state starts with its idle. Back on the snow first,
-        // it's scored then (landing into a press isn't ported).
-        if let Some(mut p) = self.press.filter(|p| p.phase == press::Phase::Air) {
+        // and the air state starts with its idle. Back on the snow (or a
+        // rail) first, the touchdown has landed into the press (`air_touchdown`
+        // with the press state's `Rider+0x330`), and its phase 2 goes back
+        // to holding ([`Press::step`]) with the pivot where it got to.
+        if let Some(mut p) = self.press.filter(|p| p.phase == press::Phase::Air && !board.grounded && board.rail.is_none()) {
             board.rail_spin = false;
             let side = board.press;
-            if p.air_step(board, dt) != press::Event::None || board.grounded || board.rail.is_some() {
+            if p.air_step(board, dt) != press::Event::None {
                 self.press_piece = Some(PressPiece { kind: side, spin: PI, ..PressPiece::default() });
                 let landing = self.press_end(board, false);
                 (board.press, self.press) = (0, None);
@@ -2400,9 +2435,9 @@ mod tests {
     }
 
     const DT: f32 = 1.0 / 60.0;
-    const RIGHT: TrickInput = TrickInput { spin: 1.0, flip: 0.0, adjust: [0.0; 2], grabs: 0, tweak: false, press: [0.0; 2], ollie: false };
-    const DOWN: TrickInput = TrickInput { spin: 0.0, flip: -1.0, adjust: [0.0; 2], grabs: 0, tweak: false, press: [0.0; 2], ollie: false };
-    const NONE: TrickInput = TrickInput { spin: 0.0, flip: 0.0, adjust: [0.0; 2], grabs: 0, tweak: false, press: [0.0; 2], ollie: false };
+    const RIGHT: TrickInput = TrickInput { spin: 1.0, flip: 0.0, adjust: [0.0; 2], grabs: 0, tweak: false, press: [0.0; 2], ollie: false, air_press: 0 };
+    const DOWN: TrickInput = TrickInput { spin: 0.0, flip: -1.0, adjust: [0.0; 2], grabs: 0, tweak: false, press: [0.0; 2], ollie: false, air_press: 0 };
+    const NONE: TrickInput = TrickInput { spin: 0.0, flip: 0.0, adjust: [0.0; 2], grabs: 0, tweak: false, press: [0.0; 2], ollie: false, air_press: 0 };
 
     #[test]
     fn a_clean_spin_scores_and_fills_the_meter() {
@@ -2514,6 +2549,68 @@ mod tests {
         assert!(tricks.press.is_none() && b.press == 0);
         b.step(&jump, &w, &t, DT);
         assert!(b.charge > 0.0 && b.grounded);
+    }
+
+    #[test]
+    fn landing_with_the_press_stick_held_lands_into_the_press() {
+        let mut rand = crate::rand::Rand::default();
+        let (w, t, tt) = (flat(), Tuning::default(), TrickTuning::default());
+        // A grab, then the press stick held up (the nose) to the touchdown.
+        let air = |up: f32| TrickInput { grabs: if (0.25..0.6).contains(&up) { R1 } else { 0 }, press: [0.0, if up > 0.7 { 1.0 } else { 0.0 }], ..NONE }.pad_fields();
+        let (landing, mut tricks, mut b) = jump(Tricks::default(), NONE, air);
+        let Landing::Clean(_, name) = landing else { panic!("{landing:?}") };
+        assert_eq!(name, "Stalefish To Nose Press");
+        // Into the press state with its landing anim; the press piece runs.
+        let p = tricks.press.expect("into the press");
+        assert_eq!((p.phase, p.anim, b.press, b.air_press), (press::Phase::In, 0x1A, 1, 0));
+        assert!(tricks.press_piece.is_some_and(|q| q.kind == 1));
+        assert_eq!(b.landing_clip, None);
+        // Held, it presses in; let go, it lets go and the press scores.
+        let held = TrickInput { press: [0.0, 1.0], ..NONE }.pad_fields();
+        let mut scored = None;
+        for i in 0..120 {
+            let input = if i < 60 { held } else { NONE };
+            if i == 60 {
+                let p = tricks.press.expect("pressed in");
+                assert_eq!((p.phase, p.anim), (press::Phase::Hold, 0x1C));
+            }
+            scored = scored.or(tricks.state_input(&mut b, &Input::default(), &input, DT));
+            let ev = b.step(&Input::default(), &w, &t, DT);
+            scored = scored.or(tricks.step(&mut b, &ev, &input, &tt, DT, &mut rand));
+        }
+        assert!(matches!(&scored, Some(Landing::Clean(p, name)) if *p > 0 && name == "Nose Press"), "{scored:?}");
+        assert!(tricks.press.is_none() && b.press == 0);
+    }
+
+    #[test]
+    fn a_pivot_still_settling_at_the_touchdown_goes_on_in_the_press() {
+        let mut rand = crate::rand::Rand::default();
+        let (w, t, tt) = (flat(), Tuning::default(), TrickTuning::default());
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        (b.pos.z, b.grounded, b.vel) = (b.pos.z + 5.0, false, Vec3::new(1000.0, 0.0, -300.0));
+        // Off the snow half way round a nose pivot (phase 2).
+        let mut p = Press::start(&mut b, true);
+        (p.phase, p.anim, b.press_entered) = (press::Phase::Air, 0x1D, false);
+        p.pivot = crate::lean::Smoothed { value: 0.5, target: 0.5, rate: 0.0 };
+        let mut tricks = Tricks { press: Some(p), ..Tricks::default() };
+        for _ in 0..10 {
+            assert_eq!(tricks.state_input(&mut b, &Input::default(), &NONE, DT), None);
+            let ev = b.step(&Input::default(), &w, &t, DT);
+            let landing = tricks.step(&mut b, &ev, &NONE, &tt, DT, &mut rand);
+            if b.grounded {
+                // The touchdown lands into the press it's in: nothing of
+                // the pivot scored, the press piece from now.
+                assert!(matches!(&landing, Some(Landing::Clean(0, _))), "{landing:?}");
+                break;
+            }
+        }
+        assert!(b.grounded && b.press == 1);
+        assert!(tricks.press_piece.is_some_and(|q| q.kind == 1 && q.spin == 0.0));
+        // Its next step holds again, the pivot where it got to.
+        tricks.state_input(&mut b, &Input::default(), &NONE, DT);
+        let p = tricks.press.expect("still pressing");
+        assert_eq!((p.phase, p.anim), (press::Phase::Hold, 0x1D));
+        assert!(p.pivot.value > 0.5 && p.pivot.value < 0.85, "{:?}", p.pivot);
     }
 
     #[test]

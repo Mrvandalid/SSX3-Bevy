@@ -78,10 +78,24 @@ impl Press {
     /// else the tail.
     pub fn start(board: &mut Board, nose: bool) -> Self {
         board.press = if nose { 1 } else { 2 };
+        board.air_press = 0;
         board.press_entered = true;
         let mut depth = Smoothed::default();
         depth.aim(1.0, 2.0 / 60.0);
         Press { phase: Phase::In, depth, hold: Smoothed::default(), pivot: Smoothed::default(), anim: if nose { 0x18 } else { 0x20 }, anim_time: 0.0, time: 0.0, full: 0.0, idle: 0.0, ollie: false, line: false }
+    }
+
+    /// Lands into a press (`air_touchdown` `0x13A5D4`, `rider_catch_rail`
+    /// `0x106D9C`: a touchdown or a rail caught with `Rider+0x330` set,
+    /// outside the press and crouch states): state 1 from its entry
+    /// (`0x12FC60`: phase 0, its times and the ollie flag cleared), with
+    /// the landing anim 0x1A (the nose, clip 331) or 0x22 (the tail, 340);
+    /// phase 0 presses in from there as the stick holds.
+    pub fn land(board: &mut Board, side: u8) -> Self {
+        board.press = side;
+        board.air_press = 0;
+        let anim = if side == 1 { 0x1A } else { 0x22 };
+        Press { phase: Phase::In, depth: Smoothed::default(), hold: Smoothed::default(), pivot: Smoothed::default(), anim, anim_time: 0.0, time: 0.0, full: 0.0, idle: 0.0, ollie: false, line: false }
     }
 
     /// Whether the rider may press now: on the snow or a rail (not across
@@ -136,8 +150,13 @@ impl Press {
                 Event::None
             }
             Phase::Hold => self.holding(board, stick, ollie, dt),
-            // Settling off the snow runs as [`Press::air_step`].
-            Phase::Air => Event::None,
+            // Settling off the snow runs as [`Press::air_step`]; back on the
+            // snow (or a rail) unsettled, holding again (`0x1304D0`), the
+            // pivot's anim and value where they got to.
+            Phase::Air => {
+                self.phase = Phase::Hold;
+                Event::None
+            }
             Phase::Out => {
                 let releasing = matches!(self.anim, 0x19 | 0x21);
                 if !releasing || self.depth.value <= 0.0 {
@@ -475,6 +494,10 @@ impl Press {
             0x1E => scrub(335, 27, p),
             0x25 => scrub(343, 27, 1.0 - p),
             0x26 => scrub(344, 27, 1.0 - p),
+            // Landed into (category 10, update kind 1: played once; pressed
+            // in or let go before it ends).
+            0x1A => PressClip::At(331, self.anim_time.min(24.0 / 30.0)),
+            0x22 => PressClip::At(340, self.anim_time.min(21.0 / 30.0)),
             0x17 => PressClip::At(325, self.anim_time.min(14.0 / 30.0)),
             _ => PressClip::At(326, self.anim_time.min(15.0 / 30.0)),
         }

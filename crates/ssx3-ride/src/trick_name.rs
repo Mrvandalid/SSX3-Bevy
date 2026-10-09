@@ -34,6 +34,9 @@ pub struct Jump<'a> {
     pub to_rail: bool,
     /// The jump left a press (`trick+0x10`: 1 "Nose Press To", 2 "Tail Press To").
     pub press_to: u8,
+    /// It lands into a press (`trick_land`'s press, `Rider+0x330`): the
+    /// ending "To Nose Press" (1) or "To Tail Press" (2), before "To Rail".
+    pub to_press: u8,
 }
 
 /// Degrees to the nearest multiple of 180 (halves away from zero).
@@ -215,7 +218,13 @@ impl Descriptor {
         // The ending, then the grabs.
         let plain = rotation == 0 && (corks == 0 || w[0] >> 28 != 0);
         let mut grabs_too = true;
-        if j.to_rail {
+        // Into a press, then on to a rail, else by the plain jump
+        // (`trick_descriptor`, `0x11AFEC`).
+        if j.to_press == 1 {
+            w[1] |= 4 << 24;
+        } else if j.to_press == 2 {
+            w[1] |= 5 << 24;
+        } else if j.to_rail {
             w[1] |= 3 << 24;
         } else if plain {
             if j.landed_switch && !j.switched {
@@ -359,6 +368,11 @@ mod tests {
         assert_eq!(Descriptor::uber_grind(3, 1).name(), "FS Rail Handstand");
         let after = Descriptor::of(&Jump { spin: PI, press_to: 2, ..Jump::default() }).unwrap();
         assert_eq!(after.name(), "Tail Press To BS 180");
+        // Landed into a press, on the snow or a rail: the press's ending.
+        let into = Descriptor::of(&Jump { spin: PI, to_press: 1, ..Jump::default() }).unwrap();
+        assert_eq!(into.name(), "BS 180 To Nose Press");
+        let slide = Descriptor::of(&Jump { grabs: &[4], to_press: 2, to_rail: true, ..Jump::default() }).unwrap();
+        assert_eq!(slide.name(), "Method To Tail Press");
     }
 
     #[test]

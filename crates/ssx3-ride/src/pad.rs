@@ -297,6 +297,7 @@ impl InputMap {
             tweak: on(TWEAK),
             press: [self.value(BOARD_PIVOT, b), self.value(BOARD_PRESS, b)],
             ollie: on(OLLIE_HELD),
+            air_press: crate::air::press_field(self.value(BOARD_PRESS, b)),
         };
         (input, tricks)
     }

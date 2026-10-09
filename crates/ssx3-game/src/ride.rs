@@ -450,7 +450,7 @@ fn read_input(
     i.brake = i.brake.max((-dpad.y).max(0.0));
     input.0 = i;
     let stick = stick.clamp(Vec2::splat(-1.0), Vec2::ONE);
-    input.1 = TrickInput { spin: dpad.x, flip: dpad.y, adjust: [stick.x, stick.y], grabs, tweak: i.boost, press: [right.x.clamp(-1.0, 1.0), right.y.clamp(-1.0, 1.0)], ollie };
+    input.1 = TrickInput { spin: dpad.x, flip: dpad.y, adjust: [stick.x, stick.y], grabs, tweak: i.boost, press: [right.x.clamp(-1.0, 1.0), right.y.clamp(-1.0, 1.0)], ollie, ..TrickInput::default() };
 }
 
 /// Your rider back on the line where you've got to: the reset button

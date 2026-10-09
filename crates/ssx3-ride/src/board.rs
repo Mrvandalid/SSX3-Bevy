@@ -412,6 +412,12 @@ pub struct Board {
     /// ([`crate::press`]); and how far the lean (on a rail the balance) may
     /// go meanwhile.
     pub press: u8,
+    /// `Rider+0x330` outside the press state: the air state sets it each
+    /// tick from `BoardPress` ([`crate::air::press_side`]); it stays through
+    /// the states that don't touch it (the fall, a stall) until a press
+    /// state's start takes it over, a crash or `rider_place` clears it. A
+    /// touchdown or a rail caught with it lands into the press.
+    pub air_press: u8,
     pub press_lean: f32,
     /// The press state's step (run before this one, `Tricks::press_input`)
     /// asks for the ollie out (`press_ollie`: `rider_ollie` with a full
@@ -1074,6 +1080,7 @@ impl Board {
             drawn: [0.0; 2],
             rail_block: false,
             press: 0,
+            air_press: 0,
             press_lean: 0.5,
             ollie_out: false,
             press_entered: false,
@@ -1382,6 +1389,13 @@ impl Board {
         self.goofy != self.switch
     }
 
+    /// `Rider+0x330`, the board press: the press state's end, or outside it
+    /// the one the air state left ([`Board::air_press`]); 0 none, 1 the
+    /// nose, 2 the tail.
+    pub fn press_side(&self) -> u8 {
+        if self.press != 0 { self.press } else { self.air_press }
+    }
+
     /// Turns the stance round (`rider_switch_stance`, `0x115168`): the board's
     /// frame turns 180° about the ground's normal, so its nose leads again,
     /// while the drawn rider stays as it was (the game turns the model's root
@@ -1598,6 +1612,8 @@ impl Board {
     }
 
     pub fn start_crash(&mut self, anim: u16) {
+        // `rider_crash` clears `Rider+0x330` (`0x10EDAC`).
+        self.air_press = 0;
         // The crash state's entry (`state_crash_enter`, `0x12CA30`): a
         // category 0x16 crash (0x169) sends the board off at once with the
         // rider's velocity and no spin, from its bone as the last pose had
@@ -3238,7 +3254,7 @@ impl Board {
     fn in_reach(&self, world: &CollisionWorld, hit: &RailHit, tan: Vec3) -> bool {
         let c = self.reach.value;
         let r = 50.0 * c + 30.0 * (1.0 - c);
-        let half = 170.0 * c + if self.press != 0 { 50.0 } else { 100.0 } * (1.0 - c) - r;
+        let half = 170.0 * c + if self.press_side() != 0 { 50.0 } else { 100.0 } * (1.0 - c) - r;
         let (x, _, _) = self.board_axes();
         let p = self.board_place();
         let along = (hit.point - p).dot(x).clamp(-half, half);
@@ -3403,10 +3419,16 @@ impl Board {
         let before = self.vel;
         self.vel = d * keep;
         self.vel.z *= 0.1;
-        // The grind stance: 1 nose first, 2 tail first, 3 and 4 across.
+        // The grind stance: 1 nose first, 2 tail first, 3 and 4 across. In
+        // the press state by the stance flag; with a press otherwise (the
+        // air state's), nose first within 90° (`0x106B6C`).
         let (x, y, z) = self.board_axes();
         let theta = z.dot(d).atan2(x.dot(d));
-        let stance = if y.z < 0.0 {
+        let stance = if self.press != 0 {
+            if self.stance() { 2 } else { 1 }
+        } else if self.air_press != 0 {
+            if theta.abs() > 1.570_796_5 { 2 } else { 1 }
+        } else if y.z < 0.0 {
             if z.dot(d) < 0.0 { 4 } else { 3 }
         } else if theta.abs() > 2.617994 {
             2

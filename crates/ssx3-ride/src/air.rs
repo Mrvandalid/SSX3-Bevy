@@ -41,6 +41,35 @@ const ADD_AFTER: f32 = 0.2;
 const SETTLE_AFTER: f32 = 0.3;
 /// The stick's adjustment: up to 100° either way, a forward flip to 45°.
 const ADJUST: f32 = 1.7453294;
+/// The flip's adjustment with `BoardPress` held: 20° either way
+/// (`gp+0x1C30`, from `gp−0x6E4C` in `riding_tables_init`).
+const PRESS_ADJUST: f32 = 0.3490659;
+
+/// The board press the air state keeps (`state_air_input`, `0x133598`:
+/// `Rider+0x330` cleared each tick, then set while `BoardPress` is held,
+/// `press` its pad field −1, 0 or 1): 2, the tail, when the flip's
+/// adjustment as the last tick left it (`+0x2C`) is negative, or 0 with
+/// the stick pressing down; otherwise 1, the nose. A touchdown with it
+/// lands into the press.
+pub fn press_side(press: i8, flip_adjust: f32) -> u8 {
+    match press {
+        0 => 0,
+        _ if flip_adjust < 0.0 || flip_adjust == 0.0 && press < 0 => 2,
+        _ => 1,
+    }
+}
+
+/// `BoardPress` as the air state's pad word holds it (`player_make_input`,
+/// word 1 bits 18–19): −1 below −0.5, 1 above 0.5, else 0.
+pub fn press_field(press: f32) -> i8 {
+    if press < -0.5 {
+        -1
+    } else if press > 0.5 {
+        1
+    } else {
+        0
+    }
+}
 /// The stick's dead zone.
 const STICK_DEAD: f32 = 0.2;
 
@@ -68,6 +97,8 @@ pub struct AirControls {
     /// A trick boost runs (`Rider+0x2EC`): the rates doubled (× 1.99975,
     /// `state_air_input`) and the times halved (× 0.50006, `0x135CB0`).
     pub boosted: bool,
+    /// `BoardPress` held: the flip's adjustment goes to 20° at most.
+    pub press: bool,
 }
 
 /// The air state's rotation; arrays are [spin, flip], angles in radians.
@@ -444,10 +475,13 @@ impl Rotation {
         }
         for (i, push) in stick.into_iter().enumerate() {
             let before = self.angle[i];
+            // The flip's reach is 20° while the board is pressed (the
+            // nearness below still measures by 100°).
+            let reach = if i == 1 && c.press { PRESS_ADJUST } else { ADJUST };
             let goal = if push < 0.0 {
-                -ADJUST
+                -reach
             } else if push > 0.0 {
-                ADJUST
+                reach
             } else {
                 self.adjust[i]
             };
@@ -974,6 +1008,24 @@ mod tests {
         // Forward, a flip adjusts to 45° only.
         run(&mut r, AirControls { adjust: [0.0, 1.0], ..AirControls::default() }, 2.0, |_| false);
         assert!((r.adjust[1] - FRAC_PI_4).abs() < 1e-4, "{:?}", r.adjust);
+    }
+
+    #[test]
+    fn the_press_held_in_the_air_picks_its_end_and_holds_the_flip_to_20_degrees() {
+        // The pad's field: beyond ±0.5.
+        assert_eq!([press_field(0.5), press_field(0.51), press_field(-0.6), press_field(-0.5)], [0, 1, -1, 0]);
+        // The end: the tail with the flip adjusted back, or level with the
+        // stick down; otherwise the nose.
+        assert_eq!([press_side(0, -0.3), press_side(1, -0.1), press_side(1, 0.0), press_side(-1, 0.0), press_side(-1, 0.2)], [0, 2, 1, 2, 1]);
+        // Pressing, the stick takes the flip's adjustment to 20° either way,
+        // the spin's still to 100°.
+        let mut r = Rotation::takeoff([0.0; 2]);
+        run(&mut r, AirControls { adjust: [1.0, -1.0], press: true, ..AirControls::default() }, 2.0, |_| false);
+        assert!((r.adjust[1] + PRESS_ADJUST).abs() < 1e-4 && (r.adjust[0] - ADJUST).abs() < 1e-4, "{:?}", r.adjust);
+        // Let go, it holds there; adjusted further first, pressing holds it too.
+        run(&mut r, AirControls { adjust: [0.0, -1.0], ..AirControls::default() }, 2.0, |_| false);
+        run(&mut r, AirControls { press: true, ..AirControls::default() }, 0.5, |_| false);
+        assert!((r.adjust[1] + ADJUST).abs() < 1e-4, "{:?}", r.adjust);
     }
 
     #[test]
