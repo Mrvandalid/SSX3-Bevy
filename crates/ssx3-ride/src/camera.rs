@@ -11,6 +11,7 @@ use glam::{Mat3, Vec3};
 use ssx3_formats::world::{camtrig, painter};
 
 use crate::collide::CollisionWorld;
+use crate::rand::Rand;
 
 /// How the rider moves (its physics mode, `rider_physics_mode`), as the
 /// camera reads it.
@@ -1255,7 +1256,7 @@ impl Camera {
         for e in &mut self.entries {
             e.algo.reset(t);
         }
-        self.shake = Shake { seed: self.shake.seed, ..Shake::default() };
+        self.shake = Shake::default();
     }
 
     /// A shake asked of this camera for this tick (`cam_shake_ask`):
@@ -1306,8 +1307,9 @@ impl Camera {
     /// A tick: the controller (`0x161B20`, `0x161C28`), the blend, the
     /// ground clearance and the shake, then the planes, with `painter` the
     /// WorldPainter of the location your rider is in (gp+0x788, which the
-    /// effects set from the rider's ground, `fx_view_step`).
-    pub fn step(&mut self, t: &Target, world: &CollisionWorld, painter: Option<&painter::Painter>) {
+    /// effects set from the rider's ground, `fx_view_step`); the shake
+    /// draws from `rand_clock` (`clock`).
+    pub fn step(&mut self, t: &Target, world: &CollisionWorld, painter: Option<&painter::Painter>, clock: &mut Rand) {
         // `0x161B20`: a stall's arc brings in SPOKE over 0.83 s; once faster
         // than 35 km/h the chosen camera comes back over 2.5 s.
         if !self.stalled {
@@ -1360,7 +1362,7 @@ impl Camera {
         }
         self.blend();
         self.view = self.clearance.apply(self.eye, self.look, world);
-        self.shake.step(t, self.view, &mut self.look);
+        self.shake.step(t, self.view, &mut self.look, clock);
         // `fx_view_step` on the camera's queries at the eye, then `0x2EE0E0`.
         let painted = self.painted.at(painter, self.view.x, self.view.y);
         self.clip(painted);
@@ -1421,8 +1423,8 @@ const SHAKE: [[f32; 4]; 5] = [[0.05, 0.01, 0.4, 20000.0], [0.02, 0.01366, 0.07, 
 /// tick (`+0x2EC`), the fade after (`+0x2B4`), and per axis the period, the
 /// offset aimed at and the one before, and the time (`+0x254`…`+0x280`; a
 /// second, finer layer at `+0x284`… never advances its time, so it stays
-/// at 0). The game's random numbers (`0x317518`) are its own; these are a
-/// xorshift's.
+/// at 0, though its offsets are drawn). Its random numbers are
+/// `rand_clock`'s (`0x317518`), each the draw's low 23 bits as a fraction.
 #[derive(Debug, Clone, PartialEq, Default)]
 struct Shake {
     level: usize,
@@ -1436,24 +1438,13 @@ struct Shake {
     target: [f32; 3],
     prev: [f32; 3],
     time: [f32; 3],
-    seed: u32,
 }
 
 impl Shake {
-    /// A random number in [0, 1).
-    fn random(&mut self) -> f32 {
-        let mut x = if self.seed == 0 { 0x2545_f491 } else { self.seed };
-        x ^= x << 13;
-        x ^= x >> 17;
-        x ^= x << 5;
-        self.seed = x;
-        (x >> 8) as f32 / (1u32 << 24) as f32
-    }
-
     /// A random offset within ±`size` (± 1.6 `size` up and down).
-    fn offset(&mut self, axis: usize, size: f32) -> f32 {
+    fn offset(axis: usize, size: f32, clock: &mut Rand) -> f32 {
         let s = if axis == 2 { size * 1.6 } else { size };
-        -s + 2.0 * s * self.random()
+        -s + 2.0 * s * clock.range(0.0, 1.0)
     }
 
     /// A request (`cam_shake_ask`, `0x15E3D0`): `amp` × the row's size,
@@ -1475,7 +1466,9 @@ impl Shake {
     /// strongest of the tick's requests shakes, started on the first tick
     /// asked. The look-at moves 15 × the offset (or, at levels from 1, a
     /// tenth of the distance × it within 1.5 m); unasked it fades over 2 s.
-    fn step(&mut self, t: &Target, eye: Vec3, look: &mut Vec3) {
+    /// A start (`cam_shake_start`, `0x165720`) draws the three periods and
+    /// the three offsets, then the finer layer's six, which stay unused.
+    fn step(&mut self, t: &Target, eye: Vec3, look: &mut Vec3, clock: &mut Rand) {
         if t.boost > 0.1 {
             let f = ((t.vel.length() * 0.036 - 60.0) / 60.0).clamp(0.0, 1.0);
             let level = if t.boost > 0.7 {
@@ -1491,10 +1484,13 @@ impl Shake {
         let [base, spread, _, _] = SHAKE[self.level];
         if on && !self.was {
             for i in 0..3 {
-                self.period[i] = base + spread * self.random();
+                self.period[i] = base + spread * clock.range(0.0, 1.0);
             }
             for i in 0..3 {
-                self.target[i] = self.offset(i, size);
+                self.target[i] = Shake::offset(i, size, clock);
+            }
+            for _ in 0..6 {
+                clock.draw();
             }
             (self.prev, self.time, self.fade) = ([0.0; 3], [0.0; 3], 0.0);
         }
@@ -1520,9 +1516,9 @@ impl Shake {
         for i in 0..3 {
             if self.period[i] < self.time[i] {
                 self.prev[i] = self.target[i];
-                self.period[i] = base + spread * self.random();
+                self.period[i] = base + spread * clock.range(0.0, 1.0);
                 self.time[i] -= self.period[i];
-                self.target[i] = self.offset(i, size);
+                self.target[i] = Shake::offset(i, size, clock);
             }
             let w = if self.time[i] < 0.0 { 0.0 } else { ease((self.time[i] / self.period[i]).min(1.0)) };
             o[i] = w * self.target[i] + (1.0 - w) * self.prev[i];
@@ -1733,7 +1729,7 @@ mod tests {
         for _ in 0..ticks {
             t.hips += t.vel / 60.0;
             t.root += t.vel / 60.0;
-            c.step(t, w, None);
+            c.step(t, w, None, &mut Rand::default());
         }
     }
 
@@ -1787,10 +1783,10 @@ mod tests {
         t.mode = Mode::Arc;
         t.vel = Vec3::ZERO;
         t.tangent = Vec3::Y;
-        c.step(&t, &w, None);
+        c.step(&t, &w, None, &mut Rand::default());
         assert_eq!(c.stack(), [0x42, 0x3D]);
         for _ in 0..60 {
-            c.step(&t, &w, None);
+            c.step(&t, &w, None, &mut Rand::default());
         }
         assert_eq!(c.stack(), [0x42]);
         // SPOKE stands 250 cm back along the spot's tangent, 30 cm up
@@ -1882,7 +1878,7 @@ mod tests {
             for _ in 0..240 {
                 t.hips += t.vel / 60.0;
                 t.root += t.vel / 60.0;
-                c.step(&t, &w, None);
+                c.step(&t, &w, None, &mut Rand::default());
                 looks.push(c.look.z);
             }
             looks
@@ -1910,7 +1906,7 @@ mod tests {
         t.kick = 700.0;
         (t.landing, t.flight_time) = (Some(2.5), 2.5);
         for _ in 0..150 {
-            c.step(&t, &w, None);
+            c.step(&t, &w, None, &mut Rand::default());
         }
         let off = c.eye - t.hips;
         assert!(off.y.abs() > 150.0 && off.x.abs() < 150.0 && off.z > 0.0, "{off:?}");
@@ -1988,19 +1984,19 @@ mod tests {
         let mut t = riding(Vec3::new(1000.0, 1000.0, 0.0), 1000.0);
         let p = painted(20_000.0, -0.1);
         let mut c = Camera::new(MID, &t);
-        c.step(&t, &w, Some(&p));
+        c.step(&t, &w, Some(&p), &mut Rand::default());
         assert_eq!((c.near, c.far), (30.0, 20_000.0));
         ride(&mut t, &mut c, &w, 10);
         assert_eq!((c.near, c.far), (30.0, 30_000.0));
-        c.step(&t, &w, Some(&p));
+        c.step(&t, &w, Some(&p), &mut Rand::default());
         assert!((c.far - (30_000.0 - 10_000.0 * 0.01)).abs() < 0.01, "{}", c.far);
         c.restart_painter();
-        c.step(&t, &w, Some(&p));
+        c.step(&t, &w, Some(&p), &mut Rand::default());
         assert_eq!(c.far, 20_000.0);
         // Nothing past 300 m; a rate of 50 blends by 2500 until the camera
         // has gone 50 cm, then snaps.
         let mut c = Camera::new(MID, &t);
-        c.step(&t, &w, Some(&painted(40_000.0, 0.0)));
+        c.step(&t, &w, Some(&painted(40_000.0, 0.0)), &mut Rand::default());
         assert_eq!(c.far, 30_000.0);
         let mut q = FarQuery::default();
         let snap = painted(25_000.0, 50.0);

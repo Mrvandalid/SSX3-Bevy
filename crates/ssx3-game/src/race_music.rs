@@ -9,7 +9,9 @@
 //! Clocks: PATH's on the race's 60 Hz tick (its main pass every 5 ticks, the
 //! driver's every tick); the music's timers on the sound driver's tick, 100
 //! a second counted off the race's; the game's audio frame, which runs per
-//! drawn frame, at 50 a second (PAL's display), counted off the same ticks;
+//! drawn frame, at 50 a second (PAL's display), counted off the same ticks
+//! (`audio::AudioFrame`); the sound object's generator `rand_clock`'s
+//! (`crate::rand_clock`);
 //! the deck by the sound card. Without an audio output (`--screenshot`) the deck is
 //! moved by the tick instead, so the choices can be logged
 //! (`SSX3_SOUND_LOG`).
@@ -192,13 +194,12 @@ pub struct RaceMusic {
     /// Converted audio found: without it nothing is read.
     audible: bool,
     /// Ticks since the race began (PATH's clock), the sound driver's ticks
-    /// run (the timers'), the audio frames due.
+    /// run (the timers'), the last audio frame taken.
     ticks: u64,
     driver_ticks: u64,
-    frames: f32,
+    frame_seen: u64,
     entered: bool,
     clock: Option<f32>,
-    rand: ssx3_script::rand::Rand,
     /// Your rider's crash and reset last tick, and whether it finished.
     crashed: bool,
     resetting: bool,
@@ -389,9 +390,6 @@ fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<Musi
         let handle = sources.add(MusicSource(deck.clone()));
         commands.spawn((AudioPlayer(handle), PlaybackSettings::ONCE));
     }
-    // The sound object's generator is `rand_clock`, seeded from the
-    // console's clock at boot: never the same twice.
-    let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u32);
     commands.insert_resource(RaceMusic {
         music,
         songs,
@@ -403,10 +401,9 @@ fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<Musi
         audible,
         ticks: 0,
         driver_ticks: 0,
-        frames: 0.0,
+        frame_seen: 0,
         entered: false,
         clock: None,
-        rand: ssx3_script::rand::Rand::seeded(seed),
         crashed: false,
         resetting: false,
         finished: false,
@@ -414,13 +411,10 @@ fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<Musi
     });
 }
 
-/// The PAL display's rate, at which the game's audio frame runs when the
-/// game keeps up.
-const AUDIO_FRAMES_PER_SECOND: f32 = 50.0;
-
 /// Each race tick, after the sounds: the race's music events, the music
 /// zones, PATH's service, the timers, and the audio frames due.
-pub(crate) fn tick(ride: Option<Res<Ride>>, rm: Option<ResMut<RaceMusic>>, speech: Option<Res<crate::speech::RaceSpeech>>, mut mixer: ResMut<Mixer>, mut audio: Audio) {
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn tick(ride: Option<Res<Ride>>, rm: Option<ResMut<RaceMusic>>, speech: Option<Res<crate::speech::RaceSpeech>>, mut mixer: ResMut<Mixer>, mut audio: Audio, frame: Res<audio::AudioFrame>, mut clock: ResMut<crate::rand_clock::RandClock>) {
     let (Some(ride), Some(mut rm)) = (ride, rm) else { return };
     let rm = &mut *rm;
     let Some(music) = rm.music.as_mut() else { return };
@@ -439,7 +433,7 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, rm: Option<ResMut<RaceMusic>>, speec
     let now = (rm.ticks * 1000 / 60) as u32 + 1000;
     let master = LEVEL * f32::from(mixer.0.master()) / 127.0;
     let mut io = Io { deck: &mut deck, files: &mut rm.files, volumes: &mut rm.volumes, shot_end: &mut rm.shot_end, now, master, folders: &rm.folders, songs: &rm.songs, audible: rm.audible };
-    let mut draw = || rm.rand.draw();
+    let mut draw = || clock.draw();
     // The race's enter (`audio_race_enter`): a song picked and started (a
     // new race, a new enter, after the last one's leave).
     if ride.is_added() {
@@ -504,11 +498,9 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, rm: Option<ResMut<RaceMusic>>, speec
         rm.driver_ticks += 1;
         music.timer_tick(&mut draw, &mut io);
     }
-    // The audio frames due.
+    // The audio frame, if one follows this tick.
     let focus = focus(you);
-    rm.frames += AUDIO_FRAMES_PER_SECOND / 60.0;
-    while rm.frames >= 1.0 {
-        rm.frames -= 1.0;
+    if frame.take(&mut rm.frame_seen).is_some() {
         music.frame(&focus, &mut mixer.0, &mut draw, &mut io);
     }
     if !rm.audible {

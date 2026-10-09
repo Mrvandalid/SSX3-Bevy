@@ -78,14 +78,12 @@ struct SnowFlake {
 #[derive(Resource)]
 struct SnowArt(Handle<Image>);
 
-fn setup(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Assets<Image>>) {
+fn setup(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Assets<Image>>, mut clock: ResMut<crate::rand_clock::RandClock>) {
     if args.plain || args.anim.is_some() {
         return;
     }
-    // The boxes' seeds are `rand_clock`'s, seeded from the console's clock.
-    let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u32);
-    let mut rand = ssx3_script::rand::Rand::seeded(clock);
-    commands.insert_resource(Snow { query: WeatherQuery::default(), fall: Snowfall::new(|| rand.draw()), last_eye: Vec3::ZERO, flakes: Vec::new() });
+    // The boxes' seeds are `rand_clock`'s.
+    commands.insert_resource(Snow { query: WeatherQuery::default(), fall: Snowfall::new(|| clock.draw()), last_eye: Vec3::ZERO, flakes: Vec::new() });
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
     let Ok(data) = std::fs::read(extracted.join("DATA/TEXTURES/PARTICLE.SSH")) else { return };
     let Some(img) = ssx3_formats::ssh::decode_raw(&data).unwrap_or_default().into_iter().find(|i| i.short_name == "sfal") else { return };

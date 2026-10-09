@@ -7,8 +7,10 @@
 //! WAVs `ssx3-extract audio` writes per line (`<bank>.dat.<line>.asf.wav`).
 //!
 //! Clocks: the library's on the race's 60 Hz tick (the console's timer
-//! interrupt); the game's audio frame, in which the speech ticks, at 50 a
-//! second (PAL's display) counted off the same ticks, as `race_music` does.
+//! interrupt); the game's audio frame, in which the speech ticks and the
+//! voices are placed, at 50 a second (PAL's display) counted off the same
+//! ticks (`audio::AudioFrame`). The sound object's generator is
+//! `rand_clock`'s (`crate::rand_clock`).
 //! Without an audio output (`--screenshot`) the deck is moved by the tick,
 //! so the choices can be logged (`SSX3_SOUND_LOG`).
 
@@ -23,7 +25,6 @@ use ssx3_audio::music::Setup;
 use ssx3_audio::speech::{self, Segment, Speaker, Speech, StreamState};
 use ssx3_ride::camera::Mode;
 use ssx3_ride::crash::Phase;
-use ssx3_ride::sim;
 use ssx3_ride::sound::{self as ride_sound, grunt};
 use ssx3_hud::feed::LevelTimer;
 use ssx3_ride::trick::{Post, TrickSound};
@@ -152,6 +153,10 @@ impl Source for SpeechDecoder {
 struct Heard {
     seg: Segment,
     spatial: Spatial,
+    /// The azimuth the stream's voice holds (`voice_set_azimuth`'s, sent
+    /// past its hysteresis) and the last sent.
+    azimuth: u16,
+    sent_azimuth: Option<i32>,
     /// It has come up (its category's scalar taken).
     begun: bool,
 }
@@ -173,14 +178,11 @@ pub struct RaceSpeech {
     deck: Arc<Mutex<Deck>>,
     heard: VecDeque<Heard>,
     audible: bool,
-    /// The library's clock (the 60 Hz timer's count), the audio frames due
-    /// and counted.
+    /// The library's clock (the 60 Hz timer's count), the last audio frame
+    /// taken and the frames counted.
     ticks: u64,
-    frames: f32,
+    frame_seen: u64,
     audio_frame: u64,
-    /// The sound object's generator (`0x2ADC88`, `rand_clock`): the
-    /// grunts' picks.
-    rand: ssx3_script::rand::Rand,
     /// The first player's grunt cycle (`+0x5734`), the last grunt and the
     /// audio frame its category-3 entry gives way at.
     grunt_cycle: u32,
@@ -222,11 +224,11 @@ impl Plugin for SpeechPlugin {
 /// Reads the event database and the headers (`SPEECH.BIG` and
 /// `ENGLISH.BIG`, the profile's language taken as English), and starts the
 /// deck's stream.
-fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<SpeechSource>>) {
+fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<SpeechSource>>, mut clock: ResMut<crate::rand_clock::RandClock>) {
     let root = audio::extracted(&args).join("DATA/AUDIO");
     // The library is seeded from the sound object's generator
-    // (`SPCH_Init` `0x2B0A08`), itself from the console's clock.
-    let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u32);
+    // (`SPCH_Init` `0x2B0A08`: `sound_rand`, `rand_clock`).
+    let seed = clock.draw();
     let speech = Speech::load(&root, "ENGLISH", seed);
     let audible = args.screenshot.is_none() && speech.as_ref().is_some_and(|s| (0..s.dats.len()).any(|b| s.wav(b, 0).is_some_and(|p| p.is_file())));
     match &speech {
@@ -244,9 +246,8 @@ fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<Spee
         heard: VecDeque::new(),
         audible,
         ticks: 1000,
-        frames: 0.0,
+        frame_seen: 0,
         audio_frame: 0,
-        rand: ssx3_script::rand::Rand::seeded(seed.rotate_left(7)),
         grunt_cycle: 0,
         grunt: None,
         grunt_until: 0,
@@ -255,9 +256,6 @@ fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<Spee
         last_level: None,
     });
 }
-
-/// The PAL display's rate, at which the game's audio frame runs.
-const AUDIO_FRAMES_PER_SECOND: f32 = 50.0;
 
 /// The grunt banks' file codes by character slot (`grunt_banks_load`).
 const GRUNT_CODES: [&str; 10] = ["MOB", "KAO", "ARI", "MAC", "ZOE", "GRF", "ELI", "NAT", "PSY", "VIG"];
@@ -306,7 +304,8 @@ fn wav(path: &Path) -> Option<Arc<Pcm>> {
 /// Each race tick, after the sounds: the race's events to the lines and
 /// grunts, the audio frames due (the speech tick, the takeoff retry), the
 /// stream's segments heard where their speakers are.
-fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResMut<Mixer>, mut music: Option<ResMut<crate::race_music::RaceMusic>>, mut audio: Audio) {
+#[allow(clippy::too_many_arguments)]
+fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResMut<Mixer>, mut music: Option<ResMut<crate::race_music::RaceMusic>>, mut audio: Audio, frame: Res<audio::AudioFrame>, mut clock: ResMut<crate::rand_clock::RandClock>) {
     let (Some(ride), Some(mut rs)) = (ride, rs) else { return };
     let rs = &mut *rs;
     let Some(sp) = rs.speech.as_mut() else { return };
@@ -400,8 +399,7 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
                 rs.heard.clear();
                 sp.log.push(format!("cut rider {k}'s line"));
             }
-            let rand = &mut rs.rand;
-            let g = ride_sound::grunt(kind, k == 0, s.character, 0, racers[k].board.vel.length(), s.local, || rand.draw(), &mut rs.grunt_cycle);
+            let g = ride_sound::grunt(kind, k == 0, s.character, 0, racers[k].board.vel.length(), s.local, || clock.draw(), &mut rs.grunt_cycle);
             rs.grunt = audio.play(g.bank, usize::from(g.slot), audio::Gain { scalar: 0.0, master: 0 }, 0, 0.0, 1.0).map(|voice| Grunt { voice, rider: k, spatial: Spatial::new(g.falloff, g.cutoff), volume: g.volume, character: s.character as i32 });
             rs.grunt_until = rs.audio_frame + 50;
             sp.log.push(format!("grunt rider {k} kind {kind}: bank {} slot {} at {}", g.bank, g.slot, g.volume));
@@ -521,16 +519,14 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         }
     }
 
-    // The audio frames due.
-    rs.frames += AUDIO_FRAMES_PER_SECOND / 60.0;
-    while rs.frames >= 1.0 {
-        rs.frames -= 1.0;
+    // The audio frame, if one follows this tick.
+    let frame_dt = frame.take(&mut rs.frame_seen);
+    if frame_dt.is_some() {
         rs.audio_frame += 1;
         // `speech_tick` (in `audio_tick_systems`); the banter draws from
         // the sound object's generator.
         let state = deck.state();
-        let rand = &mut rs.rand;
-        let segs = sp.tick(&state, now, |k| k == 0, &mut || rand.draw());
+        let segs = sp.tick(&state, now, |k| k == 0, &mut || clock.draw());
         if std::mem::take(&mut sp.stop_stream) {
             deck.stop();
             rs.heard.clear();
@@ -539,7 +535,7 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
             let pcm = sp.wav(seg.bank, seg.line).as_deref().and_then(wav);
             let (frames, rate) = pcm.as_ref().map_or((0, 22050), |p| (p.frames(), p.rate));
             deck.queue.push_back(Queued { pcm: if rs.audible { pcm } else { None }, frames, rate, left: 0.0, right: 0.0, pitch: 1.0, speaker: seg.speaker });
-            rs.heard.push_back(Heard { spatial: Spatial::new(seg.falloff, seg.falloff), seg, begun: false });
+            rs.heard.push_back(Heard { spatial: Spatial::new(seg.falloff, seg.falloff), seg, azimuth: 0, sent_azimuth: None, begun: false });
         }
         // A segment coming up takes its category's scalar
         // (`speech_mix_scalar`): a DJ's ducks the rest (`mix_duck`).
@@ -575,30 +571,38 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
             }
         }
     }
-    // The stream's segments heard: those on a rider by the 3D update
-    // against the chase camera, the others flat; each at its category's
-    // scalar (category 4 by the speaker's character slot).
-    while rs.heard.len() > deck.queue.len() {
-        rs.heard.pop_front();
-    }
-    for (h, q) in rs.heard.iter_mut().zip(deck.queue.iter_mut()) {
-        let gain = mixer.gain_for(h.seg.category, h.seg.speaker);
-        match h.seg.rider.and_then(|k| racers.get(k)) {
-            Some(r) => {
-                let heard = h.spatial.update(listener.place(r.board.pos), 127, sim::DT);
-                let a = (heard.azimuth.sin() + 1.0) * std::f32::consts::FRAC_PI_4;
-                let v = heard.volume as f32 / 127.0 * gain;
-                (q.left, q.right, q.pitch) = (v * a.cos(), v * a.sin(), heard.pitch.clamp(0, 0x3FFF) as f32 / 4096.0);
-            }
-            None => (q.left, q.right) = (gain * std::f32::consts::FRAC_1_SQRT_2, gain * std::f32::consts::FRAC_1_SQRT_2),
+    // The audio frame's 3D update: the stream's segments on a rider placed
+    // against the chase camera, the others flat (azimuth 0); each at its
+    // category's scalar (category 4 by the speaker's character slot), its
+    // sides by the library's speaker tables.
+    if let Some(dt) = frame_dt {
+        while rs.heard.len() > deck.queue.len() {
+            rs.heard.pop_front();
         }
-    }
-    // The last grunt, placed on its rider.
-    if let Some(g) = rs.grunt.as_mut()
-        && let Some(r) = racers.get(g.rider)
-    {
-        let heard = g.spatial.update(listener.place(r.board.pos), g.volume, sim::DT);
-        g.voice.hear(&heard, mixer.voice_for(cat::CHARACTER, g.character));
+        let speakers = ssx3_audio::snd::Speakers::stereo();
+        for (h, q) in rs.heard.iter_mut().zip(deck.queue.iter_mut()) {
+            let gain = mixer.gain_for(h.seg.category, h.seg.speaker);
+            let v = match h.seg.rider.and_then(|k| racers.get(k)) {
+                Some(r) => {
+                    let heard = h.spatial.update(listener.place(r.board.pos), 127, dt);
+                    let az = audio::azimuth_int(heard.azimuth);
+                    if ssx3_audio::snd::azimuth_moves(h.sent_azimuth, az) {
+                        (h.sent_azimuth, h.azimuth) = (Some(az), az as u16);
+                    }
+                    q.pitch = heard.pitch.clamp(0, 0x3FFF) as f32 / 4096.0;
+                    heard.volume as f32 / 127.0 * gain
+                }
+                None => gain,
+            };
+            (q.left, q.right) = (v * speakers.gain(1, h.azimuth), v * speakers.gain(0, h.azimuth));
+        }
+        // The last grunt, placed on its rider.
+        if let Some(g) = rs.grunt.as_mut()
+            && let Some(r) = racers.get(g.rider)
+        {
+            let heard = g.spatial.update(listener.place(r.board.pos), g.volume, dt);
+            g.voice.hear(&heard, mixer.voice_for(cat::CHARACTER, g.character));
+        }
     }
     if !rs.audible {
         let mut scratch = vec![0.0; (OUT_RATE / 60 * 2) as usize];

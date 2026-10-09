@@ -5,9 +5,11 @@
 //! slots that aren't empty); their headers give each sound's slot, loop and
 //! regions. A play starts a voice for each region the game's request takes,
 //! each run by EA's library as the game's is (`ssx3_audio::snd`: the patch's
-//! volume, pitch, envelope and tables, ticked at 100 Hz, and a stop's fade),
-//! at the level, pan and pitch the game's logic sets each frame
-//! (`docs/code/sound.md`). The sequencer's notes ([`Audio::play_note`]) are
+//! volume, pitch, envelope and tables, ticked 100 times a second in the
+//! library's 94 passes, and a stop's fade), at the level, azimuth and pitch
+//! the game's logic sets each audio frame ([`AudioFrame`]); its sides
+//! through the library's speaker tables into the SPU's volumes, which the
+//! IOP driver sets or sweeps (`docs/code/sound.md`, *The output*). The sequencer's notes ([`Audio::play_note`]) are
 //! plays at their own key, velocity and bend, released by a note-off.
 //! Without the converted files the game runs silent.
 
@@ -112,11 +114,13 @@ struct VoiceCtrl {
     level: AtomicI32,
     sent: AtomicI32,
     master: AtomicI32,
-    /// The azimuth the game sets (radians, 0 ahead, π/2 right:
-    /// `voice_set_azimuth`), to which each region adds its own pan's
-    /// (`0x3B8750`), and the request's pitch (1 the sound's own), as f32
-    /// bits.
+    /// The azimuth the library holds for it (0x10000 a turn, 0x4000 right:
+    /// `voice_set_azimuth`'s, past its hysteresis, or the sequencer's), to
+    /// which each region adds its own pan's (`0x3B8750`); the last the
+    /// sound object sent (its `+0xB8`; `i32::MIN` none yet); and the
+    /// request's pitch (1 the sound's own, f32 bits).
     azimuth: AtomicU32,
+    sent_azimuth: AtomicI32,
     pitch: AtomicU32,
     stop: AtomicBool,
     /// The stop's fade (library ticks): `voice_pause`'s 25, or a stop with
@@ -138,6 +142,7 @@ impl Default for VoiceCtrl {
             sent: AtomicI32::new(-1),
             master: AtomicI32::new(127),
             azimuth: AtomicU32::new(0),
+            sent_azimuth: AtomicI32::new(i32::MIN),
             pitch: AtomicU32::new(1f32.to_bits()),
             stop: AtomicBool::new(false),
             stop_ticks: AtomicI32::new(snd::STOP_TICKS),
@@ -155,14 +160,22 @@ pub struct Voice(Arc<VoiceCtrl>);
 
 impl Voice {
     /// A level (0–127) sent as the sound object sends one (`0x2ABC88`):
-    /// only when it moves by more than 4 from the last; and the azimuth.
+    /// only when it moves by more than 4 from the last; and the azimuth
+    /// (radians, as the listener gives it) as `voice_set_azimuth`
+    /// (`0x2ABAB8`) sends one: in the library's units (`0x285658`: × 65536
+    /// / 2π, truncated), only when it moves by more than 0x1FF.
     pub fn send(&self, level: i32, azimuth: f32) {
         let level = level.clamp(0, 127);
         if snd::level_moves(self.0.sent.load(Ordering::Relaxed), level) {
             self.0.sent.store(level, Ordering::Relaxed);
             self.0.level.store(level, Ordering::Relaxed);
         }
-        self.0.azimuth.store(azimuth.to_bits(), Ordering::Relaxed);
+        let az = azimuth_int(azimuth);
+        let last = self.0.sent_azimuth.load(Ordering::Relaxed);
+        if snd::azimuth_moves((last != i32::MIN).then_some(last), az) {
+            self.0.sent_azimuth.store(az, Ordering::Relaxed);
+            self.0.azimuth.store(u32::from(az as u16), Ordering::Relaxed);
+        }
     }
 
     /// The playback rate, 1 for the sound's own.
@@ -197,9 +210,10 @@ impl Voice {
         self.0.level.store(level, Ordering::Relaxed);
     }
 
-    /// The azimuth alone (radians).
-    pub fn set_azimuth(&self, azimuth: f32) {
-        self.0.azimuth.store(azimuth.to_bits(), Ordering::Relaxed);
+    /// The library's azimuth set (`0x3B8750`, the sequencer's for its
+    /// notes; 0x10000 a turn): taken as it is.
+    pub fn set_azimuth(&self, azimuth: u16) {
+        self.0.azimuth.store(u32::from(azimuth), Ordering::Relaxed);
     }
 
     /// `0x3BC208`: the bend (64 none; within the region's range).
@@ -237,25 +251,56 @@ impl Decodable for VoiceSource {
         let (factor, pitch) = snd.as_ref().map_or((0.0, 1.0), |v| (v.factor(master), v.pitch() as f32 / 4096.0));
         let applied = self.ctrl.level.load(Ordering::Relaxed);
         let ended = snd.is_none();
-        let region = snd.as_ref().map_or(0.0, snd::Voice::azimuth);
+        let region = snd.as_ref().map_or(0, snd::Voice::azimuth);
         let bent = self.ctrl.bend.load(Ordering::Relaxed);
-        VoiceDecoder { pcm: self.pcm.clone(), ctrl: self.ctrl.clone(), snd, region, pos: 0.0, right: None, until_tick: OUT_RATE / snd::TICK_HZ, applied, bent, released: false, stopping: false, factor, pitch, ended }
+        let mut d = VoiceDecoder {
+            pcm: self.pcm.clone(),
+            ctrl: self.ctrl.clone(),
+            snd,
+            region,
+            pos: 0.0,
+            right: None,
+            pass_clock: 0,
+            spu_clock: 0,
+            pacer: snd::Pacer::default(),
+            spu: [snd::SpuVolume::default(); 2],
+            applied,
+            bent,
+            released: false,
+            stopping: false,
+            factor,
+            pitch,
+            ended,
+        };
+        // The key-on: the bytes as they stand, fixed.
+        let (l, r) = d.bytes();
+        d.spu = [snd::SpuVolume::key_on(l), snd::SpuVolume::key_on(r)];
+        d
     }
 }
 
 /// Steps through the sound at its rate × the pitches, interpolating, round
-/// its loop if it has one; stereo out. Every 10 ms the library's tick runs
-/// (the level the game set, a stop's fade, the envelope and tables), and
-/// the output takes the voice's factor through the library's byte.
+/// its loop if it has one; stereo out. The library's service passes run 94
+/// a second, each with the library's ticks it owes (`snd::Pacer`: the
+/// level the game set, a stop's fade, the envelope and tables) and then
+/// the IOP driver's look at the channels' bytes (the factor through each
+/// speaker's gain, `snd::Speakers`), which sets the SPU's volume or sweeps
+/// it there (`snd::SpuVolume`) at the SPU's 48 kHz.
 pub struct VoiceDecoder {
     pcm: Arc<Pcm>,
     ctrl: Arc<VoiceCtrl>,
     snd: Option<snd::Voice>,
-    /// The region's own azimuth (radians).
-    region: f32,
+    /// The region's own azimuth (`+0x4C`).
+    region: u16,
     pos: f64,
     right: Option<f32>,
-    until_tick: u32,
+    /// The passes' and the SPU's clocks against the output's (each gains
+    /// its rate a frame, a step at [`OUT_RATE`]).
+    pass_clock: u32,
+    spu_clock: u32,
+    pacer: snd::Pacer,
+    /// VOLL and VOLR.
+    spu: [snd::SpuVolume; 2],
     applied: i32,
     /// The bend last taken, and whether the note-off has been.
     bent: i32,
@@ -272,6 +317,29 @@ impl VoiceDecoder {
             self.ctrl.alive.fetch_sub(1, Ordering::Relaxed);
         }
         None
+    }
+
+    /// The channels' bytes (`0x3C3430` → `0x3C25A0`): the azimuth the
+    /// library holds plus the region's, each speaker's gain × the factor;
+    /// VOLL speaker 1's (left), VOLR speaker 0's.
+    fn bytes(&self) -> (i8, i8) {
+        let az = (self.ctrl.azimuth.load(Ordering::Relaxed) as u16).wrapping_add(self.region);
+        let s = snd::Speakers::stereo();
+        (snd::channel_byte(s.gain(1, az), self.factor), snd::channel_byte(s.gain(0, az), self.factor))
+    }
+
+    /// A service pass: the library's ticks it owes, then the driver's look
+    /// at the channels; false once the library has stopped the voice.
+    fn pass(&mut self) -> bool {
+        for _ in 0..self.pacer.pass() {
+            if !self.tick() {
+                return false;
+            }
+        }
+        let (l, r) = self.bytes();
+        self.spu[0].update(l);
+        self.spu[1].update(r);
+        true
     }
 
     /// The library's tick: the game's level or a stop taken in, the voice
@@ -321,13 +389,19 @@ impl Iterator for VoiceDecoder {
         if self.ended {
             return None;
         }
-        if self.until_tick == 0 {
-            self.until_tick = OUT_RATE / snd::TICK_HZ;
-            if !self.tick() {
+        self.pass_clock += snd::PASSES_HZ;
+        if self.pass_clock >= OUT_RATE {
+            self.pass_clock -= OUT_RATE;
+            if !self.pass() {
                 return self.end();
             }
         }
-        self.until_tick -= 1;
+        self.spu_clock += snd::SPU_RATE;
+        while self.spu_clock >= OUT_RATE {
+            self.spu_clock -= OUT_RATE;
+            self.spu[0].step();
+            self.spu[1].step();
+        }
         let p = self.pcm.clone();
         if let Some((a, b)) = p.looping {
             while self.pos >= b as f64 {
@@ -345,11 +419,7 @@ impl Iterator for VoiceDecoder {
         };
         let sample = |c| p.at(i, c) * (1.0 - f) + p.at(next, c) * f;
         let bits = |g: &AtomicU32| f32::from_bits(g.load(Ordering::Relaxed));
-        // The pan the stand-in law takes: the sine of the azimuth, the game's
-        // and the region's together.
-        let pan = (bits(&self.ctrl.azimuth) + self.region).sin();
-        let a = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
-        let (left, right) = (LEVEL * snd::channel(self.factor, a.cos()), LEVEL * snd::channel(self.factor, a.sin()));
+        let (left, right) = (LEVEL * self.spu[0].gain(), LEVEL * self.spu[1].gain());
         self.pos += f64::from(p.rate) * f64::from(self.pitch * bits(&self.ctrl.pitch)) / f64::from(OUT_RATE);
         self.right = Some(sample(1) * right);
         Some(sample(0) * left)
@@ -381,11 +451,11 @@ impl Slot {
     /// A play request on it (`0x3BB0D8`): a voice for each region whose
     /// ranges take the velocity and key, sharing one control.
     #[allow(clippy::too_many_arguments)]
-    fn start(&self, rand: &mut snd::Rand, master: u8, level: i32, velocity: i8, key: i8, bend: i32, azimuth: f32, pitch: f32) -> (Voice, Vec<VoiceSource>) {
+    fn start(&self, rand: &mut snd::Rand, master: u8, level: i32, velocity: i8, key: i8, bend: i32, azimuth: u16, pitch: f32) -> (Voice, Vec<VoiceSource>) {
         let voice = Voice(Arc::new(VoiceCtrl::default()));
         voice.0.master.store(i32::from(master), Ordering::Relaxed);
         voice.0.level.store(level, Ordering::Relaxed);
-        voice.0.azimuth.store(azimuth.to_bits(), Ordering::Relaxed);
+        voice.0.azimuth.store(u32::from(azimuth), Ordering::Relaxed);
         voice.0.bend.store(bend, Ordering::Relaxed);
         voice.set_pitch(pitch);
         let sources = self
@@ -689,7 +759,7 @@ impl Audio<'_, '_> {
         }
         // The start's level, nothing sent yet: the first 3D update's goes
         // through whatever it is.
-        self.start(bank, slot, gain.master, gain.level(volume), snd::VELOCITY, snd::KEY, snd::BEND, azimuth, pitch)
+        self.start(bank, slot, gain.master, gain.level(volume), snd::VELOCITY, snd::KEY, snd::BEND, azimuth_int(azimuth) as u16, pitch)
     }
 
     /// A sequencer's note (`0x3B8AC8` → `0x3B6370`): the slot played at the
@@ -699,7 +769,7 @@ impl Audio<'_, '_> {
         if log_on() {
             info!("note: bank {bank} slot {slot} key {} velocity {} at {}", r.key, r.velocity, r.level);
         }
-        let voice = self.start(bank, slot, master, r.level, r.velocity, r.key, r.bend, azimuth_radians(r.azimuth), f32::from(r.pitch) / 4096.0)?;
+        let voice = self.start(bank, slot, master, r.level, r.velocity, r.key, r.bend, r.azimuth, f32::from(r.pitch) / 4096.0)?;
         voice.set_level(r.level);
         Some(voice)
     }
@@ -707,7 +777,7 @@ impl Audio<'_, '_> {
     /// A play request (`0x3BB0D8`): a voice for each of the slot's regions
     /// whose ranges take the velocity and key.
     #[allow(clippy::too_many_arguments)]
-    fn start(&mut self, bank: u8, slot: usize, master: u8, level: i32, velocity: i8, key: i8, bend: i32, azimuth: f32, pitch: f32) -> Option<Voice> {
+    fn start(&mut self, bank: u8, slot: usize, master: u8, level: i32, velocity: i8, key: i8, bend: i32, azimuth: u16, pitch: f32) -> Option<Voice> {
         let sound = self.sounds.get(bank, slot)?;
         let (voice, sources) = sound.start(&mut self.rand.0, master, level, velocity, key, bend, azimuth, pitch);
         for source in sources {
@@ -723,21 +793,53 @@ impl Audio<'_, '_> {
     }
 }
 
-/// The library's azimuth (0x10000 a turn, 0x4000 right) in radians.
-pub fn azimuth_radians(azimuth: u16) -> f32 {
-    f32::from(azimuth as i16) * std::f32::consts::FRAC_PI_2 / 16384.0
+/// Radians as the sound object's azimuth (`0x285658`: × 65536 / 2π,
+/// truncated; 0 ahead, 0x4000 right).
+pub fn azimuth_int(radians: f32) -> i32 {
+    (radians * 65536.0 / std::f32::consts::TAU) as i32
 }
 
-/// Radians as the library's azimuth (`0x285658`: × 65536 / 2π, truncated).
-pub fn azimuth_units(radians: f32) -> u16 {
-    (radians * 65536.0 / std::f32::consts::TAU) as i32 as u16
+/// The game's audio frame (`audio_tick`, `0x285920`), at the game's rate
+/// counted off the race's ticks (`ssx3_audio::frame::Pacing`: 50 a second,
+/// after 5 of every 6 ticks): how many have come and the last one's time
+/// (its ticks × 1/60). Each system does its part of the frame once for
+/// each frame that comes ([`AudioFrame::take`]).
+#[derive(Resource, Default)]
+pub struct AudioFrame {
+    pacing: ssx3_audio::frame::Pacing,
+    count: u64,
+    dt: f32,
+}
+
+impl AudioFrame {
+    /// The frames so far.
+    pub fn count(&self) -> u64 {
+        self.count
+    }
+
+    /// The frame's time, if one has come since `seen` (which then takes it).
+    pub fn take(&self, seen: &mut u64) -> Option<f32> {
+        (self.count > *seen).then(|| {
+            *seen = self.count;
+            self.dt
+        })
+    }
+}
+
+/// Each race tick, right after the race's step: the audio frame, if the
+/// game would draw one after this tick.
+pub(crate) fn frame_tick(mut frame: ResMut<AudioFrame>) {
+    if let Some(dt) = frame.pacing.tick() {
+        frame.count += 1;
+        frame.dt = dt;
+    }
 }
 
 pub struct SoundPlugin;
 
 impl Plugin for SoundPlugin {
     fn build(&self, app: &mut App) {
-        app.add_audio_source::<VoiceSource>().init_resource::<Sounds>().init_resource::<Mixer>().init_resource::<SndRand>().add_systems(Startup, load_sounds);
+        app.add_audio_source::<VoiceSource>().init_resource::<Sounds>().init_resource::<Mixer>().init_resource::<SndRand>().init_resource::<AudioFrame>().add_systems(Startup, load_sounds);
     }
 }
 
@@ -829,6 +931,49 @@ mod tests {
         assert!(!playing && (500 + 23 * ticks..=500 + 26 * ticks).contains(&out.len()), "{}", out.len());
     }
 
+    /// A held voice's stereo frames from its decoder.
+    fn frames(d: &mut VoiceDecoder, n: usize) -> Vec<(f32, f32)> {
+        (0..n).map(|_| (d.next().unwrap(), d.next().unwrap())).collect()
+    }
+
+    /// The pan by the library's speaker tables: ahead each side's byte at
+    /// 181/255 (90 of 127), a quarter turn right (0x4000) all on the right;
+    /// a level dropped from 127 to nothing goes at the next pass and the
+    /// SPU sweeps it down over about 3 ms (0xA01B) rather than at once.
+    #[test]
+    fn voices_pan_and_sweep() {
+        let pcm = Arc::new(Pcm::from_wav(&wav(&[16384; 2000]), Some((0, 1000))).unwrap());
+        let start = |azimuth: f32| {
+            let ctrl = Arc::new(VoiceCtrl::default());
+            let voice = Voice(ctrl.clone());
+            voice.send(127, azimuth);
+            ctrl.alive.store(1, Ordering::Relaxed);
+            let snd = snd::Voice::start(&Region::default(), &mut snd::Rand::default(), snd::VELOCITY, snd::KEY, 127);
+            (voice, VoiceSource { pcm: pcm.clone(), ctrl, snd: Mutex::new(Some(snd)) }.decoder())
+        };
+        let at = |byte: i32| 0.5 * LEVEL * (byte * 258) as f32 / 32768.0;
+        let near = |(l, r): (f32, f32), (a, b): (f32, f32)| (l - a).abs() < 1e-6 && (r - b).abs() < 1e-6;
+        let (_, mut d) = start(0.0);
+        assert!(near(frames(&mut d, 1)[0], (at(90), at(90))));
+        let (voice, mut d) = start(std::f32::consts::FRAC_PI_2);
+        assert!(near(frames(&mut d, 1)[0], (0.0, at(127))));
+        // Turned ahead within 0x1FF: not sent; past it, sent.
+        voice.send(127, std::f32::consts::FRAC_PI_2 - 0.04);
+        assert_eq!(voice.0.azimuth.load(Ordering::Relaxed), 0x4000);
+        voice.send(127, 0.0);
+        assert_eq!(voice.0.azimuth.load(Ordering::Relaxed), 0);
+        // The level dropped, once the turn's sweeps have settled.
+        frames(&mut d, 5000);
+        assert!(near(frames(&mut d, 1)[0], (at(90), at(90))));
+        voice.send(0, 0.0);
+        let out = frames(&mut d, 1000);
+        let first_lower = out.iter().position(|&(_, r)| r < out[0].1).unwrap();
+        let silent = out.iter().position(|&(_, r)| r == 0.0).unwrap();
+        assert!(first_lower < 470, "{first_lower}");
+        assert!((100..170).contains(&(silent - first_lower)), "{}", silent - first_lower);
+        assert!(out[first_lower + 50].1 > 0.0 && out[first_lower + 50].1 < out[0].1);
+    }
+
     /// Every world bank's sounds through the library's voices, a second
     /// each, when the dump's converted banks are there: each slot keeps every
     /// region the game's request plays, those on samples of their own (49)
@@ -897,7 +1042,7 @@ mod tests {
         impl seq::Notes for Offline<'_> {
             fn play(&mut self, bank: u16, patch: i32, r: &Request) -> Option<u32> {
                 let slot = self.sounds.get(bank as u8, usize::try_from(patch).ok()?)?;
-                let (voice, sources) = slot.start(&mut self.rand, 127, r.level, r.velocity, r.key, r.bend, azimuth_radians(r.azimuth), f32::from(r.pitch) / 4096.0);
+                let (voice, sources) = slot.start(&mut self.rand, 127, r.level, r.velocity, r.key, r.bend, r.azimuth, f32::from(r.pitch) / 4096.0);
                 voice.set_level(r.level);
                 self.voices.push((voice, sources.iter().map(Decodable::decoder).collect()));
                 Some(self.voices.len() as u32 - 1)
@@ -918,7 +1063,7 @@ mod tests {
                 self.voices[v as usize].0.set_bend(bend);
             }
             fn set_azimuth(&mut self, v: u32, azimuth: u16) {
-                self.voices[v as usize].0.set_azimuth(azimuth_radians(azimuth));
+                self.voices[v as usize].0.set_azimuth(azimuth);
             }
             fn set_pitch(&mut self, v: u32, pitch: u16) {
                 self.voices[v as usize].0.set_pitch(f32::from(pitch) / 4096.0);

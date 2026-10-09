@@ -23,7 +23,7 @@ Four areas of the executable read together (PLAN.md Phase A, 2026-10-06): `0x317
 
 **The seed** (`rand_seed`, `0x317680`, `(state, s)`): x0 = s + 0xF22D0E56, then each next word adds a constant to the one before: x1 = x0 + 0x96041893, x2 = x1 + 0x3DF3B646, x3 = x2 + 0x40DDE76D, x4 = x3 + 0x97327AE1, x5 = x4 + 0xD1A9FBE7 (64-bit adds in the code, of which only the low words are kept, so plain wrapping u32 adds). **The default state at `0x48D620` is `rand_seed(0)`**: F22D0E56 883126E9 C624DD2F 0702C49C 9E353F7D 6FDF3B64. By this reading its first four draws are 559A51ED, 274EA7F5, E827F7E0, 76B65632 (a test vector for the port, `ssx3_script::rand`, still to be checked against PCSX2 right after boot). The port keeps one: the scripts' start scripts draw from it first, then the race carries it and lends it to the scripts for each call (`Scripts::with_rand`), `native_random` being `rand_range(lo, hi)` (`0x3032C0`).
 
-**The clock seed** (`rand_clock_seed`, `0x3174F0`, called once from `system_init` at `0x31A95C`): `sceCdReadClock` (`0x402110`, its debug strings "Libcdvd call Clock read") fills 8 bytes (status, second, minute, hour, pad, day, month, year, BCD); the seed is word 0 XOR (word 1 << 3).
+**The clock seed** (`rand_clock_seed`, `0x3174F0`, called once from `system_init` at `0x31A95C`): `sceCdReadClock` (`0x402110`, its debug strings "Libcdvd call Clock read") fills 8 bytes (status, second, minute, hour, pad, day, month, year, BCD); the seed is word 0 XOR (word 1 << 3) (`0x31A950`–`0x31A960`), and `rand_clock_seed(s)` is `rand_seed(0x4FEA18, s)`. Ported (2026-10-09): `ssx3_script::rand::clock_seed`, and in `ssx3-game` one `RandClock` resource (`rand_clock.rs`, seeded at start from the computer's clock, UTC) that every port user of `rand_clock` draws from: the camera's shake, the lightning, the lens and air snow, the HUD's Uber hint, and the sound object's `sound_rand` users ([sound.md](sound.md)).
 
 **The floating point rounds toward zero.** The EE's FPU has no other mode (PCSX2 keeps it, "Chop/Zero"), nor have the VUs, so every product and sum is cut toward zero. Where an outcome hangs on the last bits (a huge random number packed into a 6-bit field, `ai_gate`) the port rounds the same way (`ssx3_ride::fpu`); elsewhere it rounds to nearest, a difference of a bit or so per operation.
 
@@ -170,8 +170,8 @@ The cubic splines are read ([camera.md](camera.md): `spline_init`, `spline_init_
 | `0x317258`, `0x317278`, `0x3172C8`, `0x317328` | `ease_init`, `ease_set_target`, `ease_update`, `ease_reset` | read | The exponential ease (above); reset puts value and target at 100. |
 | `0x317398` | `name_hash` | read | The string hash (`0x317340` into a word). |
 | `0x3173B8`–`0x3174C0` (4) | — | skim | A string's MD5, first 8 or 16 bytes; no callers. |
-| `0x3174F0` | `rand_clock_seed` | read | Seeds `rand_clock`'s state with the clock (above). |
-| `0x317518` | `rand_clock` | read | A draw from the clock-seeded state `0x4FEA18`. |
+| `0x3174F0` | `rand_clock_seed` | ported | Seeds `rand_clock`'s state with the clock (above). |
+| `0x317518` | `rand_clock` | ported | A draw from the clock-seeded state `0x4FEA18` (`ssx3-game`'s `RandClock`). |
 | `0x317538` | `rand` | read | A draw from the game's state `0x4FEA30`. |
 | `0x317558` | `rand_range` | read | lo + (hi − lo) × [0, 1) from `rand`'s low 23 bits. |
 | `0x3175B8` | `rand_around` | read | c + r × `rand_range(−1, 1)`. |

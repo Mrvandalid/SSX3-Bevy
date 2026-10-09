@@ -501,10 +501,11 @@ pub const LEVEL_DELAY: f32 = 0.4;
 /// and at every hit of the air tumble): at a volume by the speed into the
 /// ground (the curve `0x482710`, 127 throughout), on surfaces 2 and 3 the
 /// LAND bank's slot 9, elsewhere MAIN 48 + (r & 0x7FFF) × 3 / 0x7FFF (48–50,
-/// 51 at r's top value; r from the sound object's generator, `0x2ADC88`);
-/// mix 5, at the rider, no distances set. An AI rider's only within 100 m.
-pub fn crash_impact(b: &Board, r: u32) -> OneShot {
-    let (bank, slot) = if matches!(b.surface, 2 | 3) { (bank::LAND, 9) } else { (bank::MAIN, 48 + ((r & 0x7FFF) * 3 / 0x7FFF) as u16) };
+/// 51 at r's top value; r drawn from the sound object's generator,
+/// `0x2ADC88`, `rand_clock`, only then); mix 5, at the rider, no distances
+/// set. An AI rider's only within 100 m.
+pub fn crash_impact(b: &Board, draw: impl FnOnce() -> u32) -> OneShot {
+    let (bank, slot) = if matches!(b.surface, 2 | 3) { (bank::LAND, 9) } else { (bank::MAIN, 48 + ((draw() & 0x7FFF) * 3 / 0x7FFF) as u16) };
     OneShot { bank, slot, volume: 127, falloff: 0.0, cutoff: 0.0 }
 }
 
@@ -793,9 +794,10 @@ mod tests {
         let mut w = crate::collide::Builder::default();
         w.add_mesh(&[glam::Vec3::new(-1e4, -1e4, 0.0), glam::Vec3::new(1e4, -1e4, 0.0), glam::Vec3::new(1e4, 1e4, 0.0), glam::Vec3::new(-1e4, 1e4, 0.0)], None, [[0, 1, 2], [0, 2, 3]], 7, 0, 0);
         let mut b = Board::spawn(&w.build(4000.0), glam::Vec3::ZERO, glam::Vec3::X);
-        assert_eq!([0, 0x4000, 0x7FFE, 0x7FFF].map(|r| crash_impact(&b, r).slot), [48, 49, 50, 51]);
+        assert_eq!([0, 0x4000, 0x7FFE, 0x7FFF].map(|r| crash_impact(&b, || r).slot), [48, 49, 50, 51]);
         b.surface = 2;
-        assert_eq!((crash_impact(&b, 0).bank, crash_impact(&b, 0).slot), (bank::LAND, 9));
+        let i = crash_impact(&b, || unreachable!("no draw on surfaces 2 and 3"));
+        assert_eq!((i.bank, i.slot), (bank::LAND, 9));
     }
 
     #[test]

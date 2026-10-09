@@ -3,14 +3,15 @@
 //! step, placed by the game's 3D update (`audio::Spatial`) against the
 //! chase camera and played through `audio`, each at its mix category's
 //! scalar (`audio::Mixer`; the categories are `docs/code/sound.md`'s). The
-//! game runs its sound tick once a frame; here it runs with the race, 60
-//! times a second.
+//! sounds start as the race's tick raises them; the voice manager's tick
+//! (the loops' callbacks and every voice's 3D update), the delayed starts
+//! and `meter_sounds_tick` run in the game's audio frame, 50 a second
+//! counted off the race's ticks (`audio::AudioFrame`), with its time.
 
 use bevy::prelude::*;
 use ssx3_audio::mix::cat;
 use ssx3_ride::camera::Mode;
 use ssx3_ride::crash::Phase;
-use ssx3_ride::sim;
 use ssx3_ride::sound::{self, BoardSounds, OneShot};
 use ssx3_hud::feed::{coil_step, LevelTimer};
 use ssx3_ride::trick::{GrabKind, Post, TrickSound};
@@ -41,9 +42,10 @@ impl Playing {
         Playing { voice, bank, slot, rider, at: None, spatial, volume, cat }
     }
 
-    /// The 3D update for this tick; false once a one-shot has ended.
-    fn update(&mut self, audio: &mut Audio, listener: &Listener, pos: Vec3, mixer: &Mixer) -> bool {
-        let h: Heard = self.spatial.update(listener.place(pos), self.volume, sim::DT);
+    /// The 3D update for an audio frame of `dt` seconds; false once a
+    /// one-shot has ended.
+    fn update(&mut self, audio: &mut Audio, listener: &Listener, pos: Vec3, mixer: &Mixer, dt: f32) -> bool {
+        let h: Heard = self.spatial.update(listener.place(pos), self.volume, dt);
         match h.cut {
             Some(true) => {
                 if let Some(v) = self.voice.take() {
@@ -125,6 +127,8 @@ pub struct RideSounds {
     /// held on instances (at most 30, the sound object's `+0x5A00`).
     world_once: Vec<(u32, Playing)>,
     world_held: Vec<(u32, i32, i32, Playing)>,
+    /// The last audio frame taken.
+    frame_seen: u64,
 }
 
 impl RideSounds {
@@ -163,7 +167,8 @@ fn one_shot(slot: &mut Option<Playing>, audio: &mut Audio, s: OneShot, rider: us
 }
 
 /// Run right after the race's step (`ride::RidePlugin`).
-pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audio: Audio, mixer: Res<Mixer>, scripts: Option<ResMut<crate::world::WorldScripts>>) {
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audio: Audio, mixer: Res<Mixer>, scripts: Option<ResMut<crate::world::WorldScripts>>, frame: Res<crate::audio::AudioFrame>, mut rand_clock: ResMut<crate::rand_clock::RandClock>) {
     let Some(ride) = ride else { return };
     let mixer = &*mixer;
     let gain = |c: usize| mixer.voice(c);
@@ -171,6 +176,8 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
     let listener = Listener::new(cam.view, cam.look);
     let racers = &ride.race.racers;
     let rs = &mut *rs;
+    // The audio frame, if one follows this tick.
+    let frame_dt = frame.take(&mut rs.frame_seen);
     if rs.riders.len() != racers.len() {
         for r in rs.riders.iter_mut() {
             r.loops.iter_mut().flatten().for_each(Playing::stop);
@@ -269,21 +276,24 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
             _ => {}
         }
         rs.level_msg = step.progress();
-        // `meter_sounds_tick`: the gauge into a new tenth, the level's
-        // timer counting down.
+        // `meter_sounds_tick`, in the audio frame: the gauge (stepped each
+        // tick, as the HUD's) into a new tenth, the level's timer counting
+        // down.
         let coil = coil_step(rs.coil, you.tricks.meter);
         rs.coil = Some(coil);
-        let tenth = (coil * 10.0).floor() as i32;
-        if rs.tenth < tenth && tenth > 0 {
-            rs.delayed.push((sound::METER_DELAY, sound::meter_tenth(), rs.meter_pitch));
-            rs.meter_pitch += sound::METER_PITCH_STEP;
+        if frame_dt.is_some() {
+            let tenth = (coil * 10.0).floor() as i32;
+            if rs.tenth < tenth && tenth > 0 {
+                rs.delayed.push((sound::METER_DELAY, sound::meter_tenth(), rs.meter_pitch));
+                rs.meter_pitch += sound::METER_PITCH_STEP;
+            }
+            rs.tenth = tenth;
+            let half = (you.tricks.level_timer * 2.0).floor() as u32;
+            if sound::level_ticks(half, rs.half) && racing && !you.board.finished {
+                flat(&mut audio, sound::level_tick(), gain(cat::ARCADE));
+            }
+            rs.half = half;
         }
-        rs.tenth = tenth;
-        let half = (you.tricks.level_timer * 2.0).floor() as u32;
-        if sound::level_ticks(half, rs.half) && racing && !you.board.finished {
-            flat(&mut audio, sound::level_tick(), gain(cat::ARCADE));
-        }
-        rs.half = half;
         // `trick_hud_tick`: message 10 shown while an Uber is under way or
         // the sequence has ended some, with room in the level (the feed's
         // letters), the trick loop with it; the points so far past another
@@ -306,13 +316,16 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
             rs.wrap = points % 100;
         }
     }
-    rs.delayed.retain_mut(|(t, s, pitch)| {
-        *t -= sim::DT;
-        if *t <= 0.0 {
-            flat_at(&mut audio, *s, *pitch, gain(cat::ARCADE));
-        }
-        *t > 0.0
-    });
+    // The delayed starts, counted down by the audio frame's time.
+    if let Some(dt) = frame_dt {
+        rs.delayed.retain_mut(|(t, s, pitch)| {
+            *t -= dt;
+            if *t <= 0.0 {
+                flat_at(&mut audio, *s, *pitch, gain(cat::ARCADE));
+            }
+            *t > 0.0
+        });
+    }
     // The step's events, as the game's states raise them.
     for &(k, e) in &ride.last.steps {
         let (Some(before), Some(r)) = (ride.prev.get(k), racers.get(k)) else { continue };
@@ -344,7 +357,7 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
         let (was_phase, phase) = (before.crash.map(|c| c.phase), b.crash.map(|c| c.phase));
         let hit = was_phase == Some(Phase::Air) && matches!(phase, Some(Phase::Ground | Phase::Respawn));
         if heard && ((was_phase.is_none() && phase.is_some()) || hit) {
-            let i = sound::crash_impact(b, impact_variant(b.pos));
+            let i = sound::crash_impact(b, || rand_clock.draw());
             rs.crashes.push(Playing::start(&mut audio, i.bank, i.slot, k, Spatial::new(i.falloff, i.cutoff), i.volume, cat::EFFECTS));
         }
         if phase == Some(Phase::Ground) && was_phase != Some(Phase::Ground) && s.tumble.is_none() && heard {
@@ -448,13 +461,16 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
             }
         }
     }
+    // The audio frame: the voice manager's tick, every voice's callback
+    // and 3D update with the frame's time.
+    let Some(dt) = frame_dt else { return };
     rs.world_once.retain_mut(|(_, p)| {
         let at = p.at.unwrap_or(Vec3::ZERO);
-        p.update(&mut audio, &listener, at, mixer)
+        p.update(&mut audio, &listener, at, mixer, dt)
     });
     for (_, _, _, p) in rs.world_held.iter_mut() {
         let at = p.at.unwrap_or(Vec3::ZERO);
-        p.update(&mut audio, &listener, at, mixer);
+        p.update(&mut audio, &listener, at, mixer, dt);
     }
     // The loops: their callbacks, then the 3D update.
     for (k, s) in rs.riders.iter_mut().enumerate() {
@@ -470,26 +486,26 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
             }
             if let Some(p) = playing.as_mut() {
                 p.volume = l.volume;
-                p.update(&mut audio, &listener, b.pos, mixer);
+                p.update(&mut audio, &listener, b.pos, mixer, dt);
             }
         }
     }
     for s in rs.riders.iter_mut() {
         if let Some(p) = s.tumble.as_mut() {
             let pos = racers.get(p.rider).map_or(Vec3::ZERO, |r| r.board.pos);
-            if !p.update(&mut audio, &listener, pos, mixer) {
+            if !p.update(&mut audio, &listener, pos, mixer, dt) {
                 s.tumble = None;
             }
         }
     }
     rs.crashes.retain_mut(|p| {
         let pos = racers.get(p.rider).map_or(Vec3::ZERO, |r| r.board.pos);
-        p.update(&mut audio, &listener, pos, mixer)
+        p.update(&mut audio, &listener, pos, mixer, dt)
     });
     for slot in [&mut rs.takeoff, &mut rs.landing, &mut rs.wall, &mut rs.punch, &mut rs.bump] {
         if let Some(p) = slot.as_mut() {
             let pos = racers.get(p.rider).map_or(Vec3::ZERO, |r| r.board.pos);
-            if !p.update(&mut audio, &listener, pos, mixer) {
+            if !p.update(&mut audio, &listener, pos, mixer, dt) {
                 *slot = None;
             }
         }
@@ -505,9 +521,3 @@ fn reset_sound() -> OneShot {
     OneShot { bank: crate::audio::bank::MAIN, slot: 123, volume: 127, falloff: 0.0, cutoff: 0.0 }
 }
 
-/// Which crash impact sound plays: bits from where the rider is, so a run
-/// repeats. A stand-in: the game's choice (`docs/code/sound.md`) isn't
-/// ported.
-fn impact_variant(at: bevy::math::Vec3) -> u32 {
-    (at.x.to_bits() ^ at.y.to_bits().rotate_left(13) ^ at.z.to_bits().rotate_left(7)).wrapping_mul(0x9E37_79B9) >> 16
-}

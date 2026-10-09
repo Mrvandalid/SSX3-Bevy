@@ -79,16 +79,314 @@ fn octave_fraction(i: usize) -> i32 {
     ((256.0 * 2f64.powf((i as f64 + 1.0) / 256.0)).floor() as i32 - 256).min(255)
 }
 
-/// A region's pan (0–127) as an azimuth (`0x44C190`, through `0x3BC0C0`
-/// at the voice's start): 0x4000 a quarter turn right, 0xC000 left, 0 at
-/// 64, along a sine (16,384 × sin(π/2 × (pan − 64)/64), over 63 above the
-/// middle, truncated, held below 0x4000). The game's table, a constant with
-/// no code to make it, lies within 6 of that, nearer the middle between
-/// the ends (`docs/deviations.md`, *Sound effects*).
+/// The pan table (`0x44C190`, a constant of the executable, read by
+/// `0x3BC0C0`): a region's pan (0–127, 64 the middle) as an azimuth
+/// (0x10000 a turn, 0x4000 a quarter turn right): 0 → −0x4000, 64 → 0,
+/// 127 → 0x3FFF, along a sine (64 steps to the left, 63 to the right).
+/// Copied as the executable holds it.
+const PAN_TABLE: [i16; 128] = [
+    -16384, -16377, -16362, -16337, -16302, -16258, -16203, -16139, -16065, -15982, -15889, -15786, -15674, -15552, -15421, -15281,
+    -15132, -14973, -14806, -14629, -14444, -14250, -14047, -13836, -13617, -13389, -13154, -12910, -12659, -12400, -12134, -11860,
+    -11579, -11292, -10997, -10696, -10388, -10074, -9755, -9429, -9097, -8760, -8418, -8071, -7719, -7362, -7001, -6635,
+    -6266, -5893, -5516, -5136, -4753, -4367, -3978, -3587, -3194, -2799, -2402, -2004, -1605, -1204, -803, -401,
+    0, 408, 816, 1223, 1630, 2036, 2440, 2843, 3244, 3643, 4040, 4434, 4826, 5215, 5600, 5982,
+    6360, 6734, 7104, 7470, 7831, 8187, 8538, 8884, 9224, 9559, 9887, 10210, 10526, 10835, 11138, 11434,
+    11723, 12004, 12279, 12545, 12804, 13054, 13297, 13531, 13757, 13975, 14183, 14383, 14574, 14756, 14929, 15092,
+    15246, 15391, 15526, 15652, 15767, 15873, 15969, 16055, 16132, 16198, 16254, 16300, 16336, 16362, 16377, 16383,
+];
+
+/// A region's pan (0–127) as an azimuth (`0x3BC0C0` at the voice's start,
+/// into its `+0x4C`): the pan table's entry.
 pub fn pan_azimuth(pan: i32) -> i32 {
-    let p = pan.clamp(0, 127);
-    let x = f64::from(p - 64) / if p >= 64 { 63.0 } else { 64.0 };
-    ((16384.0 * (x * std::f64::consts::FRAC_PI_2).sin()) as i32).min(0x3FFF)
+    i32::from(PAN_TABLE[pan.clamp(0, 127) as usize])
+}
+
+/// The library's sine (`0x3BC2C0`): the angle brought to 2π or below by
+/// whole turns, then its Taylor series to x¹³, each term a power times its
+/// coefficient, summed in the EE's order.
+pub fn lib_sin(mut x: f32) -> f32 {
+    let tau = f32::from_bits(0x40C9_0FDB);
+    while tau < x {
+        x -= tau;
+    }
+    let x2 = x * x;
+    let mut p = x2 * x;
+    let mut s = x - p * f32::from_bits(0x3E2A_AAAB);
+    p *= x2;
+    s += p * f32::from_bits(0x3C08_8885);
+    p *= x2;
+    s -= p * f32::from_bits(0x3950_0D01);
+    p *= x2;
+    s += p * f32::from_bits(0x3638_EF1D);
+    p *= x2;
+    s -= p * f32::from_bits(0x32D7_322B);
+    p *= x2;
+    s + p * f32::from_bits(0x2F30_9211)
+}
+
+/// The library's cosine (`0x3BC390`): likewise, to x¹².
+pub fn lib_cos(mut x: f32) -> f32 {
+    let tau = f32::from_bits(0x40C9_0FDB);
+    while tau < x {
+        x -= tau;
+    }
+    let x2 = x * x;
+    let x4 = x2 * x2;
+    let x6 = x2 * x4;
+    let x8 = x4 * x4;
+    let mut c = 1.0 - x2 * 0.5;
+    c += x4 * f32::from_bits(0x3D2A_AAAB);
+    c -= x6 * f32::from_bits(0x3AB6_0B61);
+    c += x8 * f32::from_bits(0x37D0_0D01);
+    c -= x2 * x8 * f32::from_bits(0x3493_F27E);
+    c + x6 * x6 * f32::from_bits(0x310F_76C8)
+}
+
+/// `0x3BBB50`: a sound at azimuth `x` between two speakers at `a` and `b`
+/// (0x10000 a turn; each made an angle as (v / 65535 + v / 65535) × π):
+/// t = (x − b) / (a − b) × π/2, and the gains (sin t, cos t), `a`'s first.
+fn speaker_pair(a: i32, b: i32, x: i32) -> (f32, f32) {
+    let angle = |v: i32| (v as f32 / 65535.0 + v as f32 / 65535.0) * std::f32::consts::PI;
+    let fb = angle(b);
+    let t = (angle(x) - fb) / (angle(a) - fb) * std::f32::consts::FRAC_PI_2;
+    (lib_sin(t), lib_cos(t))
+}
+
+/// A speaker's gain as its table's byte (`0x3BBC00`): × 65535, rounded half
+/// away from zero, the top byte.
+fn gain_byte(g: f32) -> u8 {
+    let v = g * 65535.0;
+    let r = (if v < 0.0 { -0.5 } else { 0.5 } + v) as i32;
+    ((r as u32) >> 8) as u8
+}
+
+/// The output speakers' gain tables (`0x3BBC00`, built as the library
+/// starts, `0x3B4CA8`): a byte for each 256th of a turn of a voice's
+/// azimuth, per speaker; between two neighbouring speakers' angles the
+/// pair's sine and cosine (`0x3BBB50`), behind the first and past the last
+/// the first and last as a pair across the turn; one speaker a flat 0x7F.
+/// The angles are the config's (`+0x6C`, six slots for each count; the
+/// slot after the last speaker's is read as the pair's end, 0 in the
+/// default config).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Speakers {
+    tables: Vec<[u8; 256]>,
+}
+
+impl Speakers {
+    pub fn new(angles: &[u16]) -> Self {
+        let n = angles.len();
+        if n < 2 {
+            return Speakers { tables: vec![[0x7F; 256]; n] };
+        }
+        let slot = |k: usize| i32::from(angles.get(k).copied().unwrap_or(0));
+        let mut tables = vec![[0u8; 256]; n];
+        let mut put = |i: usize, s: usize, t: usize, (g0, g1): (f32, f32)| {
+            if let Some(tab) = tables.get_mut(s) {
+                tab[i] = gain_byte(g0);
+            }
+            if let Some(tab) = tables.get_mut(t) {
+                tab[i] = gain_byte(g1);
+            }
+        };
+        for i in 0..256 {
+            let az = i as i32 * 256;
+            let (first, last) = (slot(0), slot(n - 1));
+            if first < az {
+                if last <= az {
+                    put(i, 0, n - 1, speaker_pair(first, last - 0xFFFF, az - 0xFFFF));
+                } else {
+                    for j in 0..n {
+                        let (lo, hi) = (slot(j), slot(j + 1));
+                        if lo <= az && az <= hi {
+                            put(i, j, j + 1, speaker_pair(lo, hi, az));
+                        }
+                    }
+                }
+            } else if n > 4 {
+                put(i, 0, 1, speaker_pair(first, slot(1), az));
+            } else {
+                put(i, 0, n - 1, speaker_pair(first, last - 0xFFFF, az));
+            }
+        }
+        Speakers { tables }
+    }
+
+    /// The library's default speakers (its config, `0x3C07E0`), which the
+    /// game's set-up (`0x2A8AB8`) keeps for its stereo modes: two, speaker
+    /// 0 at 0x4000 (a quarter turn right; the SPU's VOLR) and speaker 1 at
+    /// 0xC000 (left, VOLL). Built once.
+    pub fn stereo() -> &'static Speakers {
+        static STEREO: std::sync::LazyLock<Speakers> = std::sync::LazyLock::new(|| Speakers::new(&[0x4000, 0xC000]));
+        &STEREO
+    }
+
+    /// A speaker's gain for an azimuth (`0x3BC010`): its table's byte at
+    /// the azimuth's top byte, / 255.
+    pub fn gain(&self, speaker: usize, azimuth: u16) -> f32 {
+        self.tables.get(speaker).map_or(0.0, |t| f32::from(t[usize::from(azimuth >> 8)]) / 255.0)
+    }
+}
+
+/// A channel's byte for the SPU (`0x3C25A0`, a voice in SPU memory, flag
+/// 8): the speaker's gain × the voice's factor × 127, truncated, its low
+/// byte.
+pub fn channel_byte(gain: f32, factor: f32) -> i8 {
+    (gain * factor * 127.0) as i32 as i8
+}
+
+/// The IOP driver's sweep rates (`SNDDRV.IRX`'s `volramplut`): the SPU's
+/// 7-bit rate by half the step from the volume now to the byte asked for.
+const VOLRAMPLUT: [u8; 128] = [
+    0, 55, 51, 49, 47, 46, 45, 44, 43, 43, 42, 42, 41, 40, 40, 40, 39, 39, 39, 39, 37, 37, 37, 37, 37, 37, 37, 37, 36, 36, 36, 36,
+    35, 35, 35, 35, 35, 35, 35, 35, 34, 34, 34, 34, 34, 34, 34, 34, 33, 33, 33, 33, 33, 33, 33, 33, 32, 32, 32, 32, 32, 32, 32, 32,
+    31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30,
+    29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28,
+];
+
+/// The SPU2's sample rate, at which a volume sweep steps.
+pub const SPU_RATE: u32 = 48_000;
+
+/// The library's service passes a second (`0x3C14F8`, the driver's
+/// thread; `0x3B5090(94)` takes them as 94): each runs the library's ticks
+/// it owes and sends the IOP a tag buffer, whose voices the driver updates
+/// (`SNDIOP_processtagbuf` → `SNDIOP_updatevoices`).
+pub const PASSES_HZ: u32 = 94;
+
+/// `0x3B5090`: how many library ticks a pass runs, so that 94 passes make
+/// 100 ticks (ticks run while their count is at most passes × 100 / 94,
+/// `divu`). Counted from a voice's start, as if its first pass followed
+/// one that ran its own.
+#[derive(Debug, Clone, Copy)]
+pub struct Pacer {
+    passes: u32,
+    ticks: u32,
+}
+
+impl Default for Pacer {
+    fn default() -> Self {
+        Pacer { passes: 0, ticks: 1 }
+    }
+}
+
+impl Pacer {
+    pub fn pass(&mut self) -> u32 {
+        self.passes = self.passes.wrapping_add(1);
+        let due = self.passes.wrapping_mul(TICK_HZ) / PASSES_HZ;
+        let mut n = 0;
+        while self.ticks <= due {
+            self.ticks += 1;
+            n += 1;
+        }
+        n
+    }
+}
+
+/// One side of an SPU voice's volume (VOLL or VOLR) as the IOP driver sets
+/// it (`SNDDRV.IRX`, `SNDIOP_spusetvol`) and the SPU moves it. The driver
+/// takes the byte the library asks for at a voice's key-on as it is
+/// (`SNDIOP_updatevoices`: byte × 129, no sweep); later, at each tag
+/// buffer, while the byte differs from the last it set or a sweep runs, it
+/// reads the volume now (VOLX, the register's 15 bits doubled: 0x7FFE at
+/// 127) and its top byte: within 3 of the byte asked for it sets the byte
+/// (× 129; a negative byte (b << 7) & 0x7F80) and ends any sweep; else it
+/// starts a linear sweep toward it, its rate from `volramplut` by half the
+/// difference (0x8000 | rate up, 0xA000 | rate down, 0xA01B down to 0 or
+/// below; with a negative volume the phase bit's forms 0xB000, 0xB01B,
+/// 0x9000), and checks it again at the next buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SpuVolume {
+    /// The volume now (VOLX: −0x8000..=0x7FFF).
+    level: i32,
+    /// The byte the driver last set or read (its voice record's `+6`/`+7`).
+    set: i8,
+    /// The sweep register while one runs (the driver's flag, `0xB338`),
+    /// and the samples since its last step.
+    sweep: Option<u16>,
+    wait: u32,
+}
+
+impl SpuVolume {
+    /// A key-on: the byte as a fixed volume.
+    pub fn key_on(byte: i8) -> Self {
+        let mut v = SpuVolume::default();
+        v.fix(byte);
+        v
+    }
+
+    fn fix(&mut self, byte: i8) {
+        let reg = if byte >= 0 { i32::from(byte) * 129 } else { (i32::from(byte) << 7) & 0x7F80 };
+        // The 15-bit register, sign-extended, doubled.
+        self.level = ((reg << 17) >> 17) * 2;
+        self.set = byte;
+        self.sweep = None;
+    }
+
+    /// The driver's look at this side for a tag buffer (`SNDIOP_updatevoices`
+    /// → `SNDIOP_spusetvol`).
+    pub fn update(&mut self, byte: i8) {
+        if byte == self.set && self.sweep.is_none() {
+            return;
+        }
+        let now = i32::from(self.level as i16);
+        let cur = now >> 8;
+        self.set = cur as i8;
+        let half = (i32::from(byte) - cur).abs() >> 1;
+        if half < 2 {
+            self.fix(byte);
+            return;
+        }
+        let rate = u16::from(VOLRAMPLUT[half as usize]);
+        let to = i32::from(byte) << 8;
+        let reg = if now < to {
+            if now >= 0 {
+                0x8000 | rate
+            } else if to < 0 {
+                0xB000 | rate
+            } else {
+                0xB01B
+            }
+        } else if now > 0 {
+            if to > 0 { 0xA000 | rate } else { 0xA01B }
+        } else {
+            0x9000 | rate
+        };
+        self.sweep = Some(reg);
+        self.wait = 0;
+    }
+
+    /// One SPU sample of a sweep (the SPU's envelope rule): the rate's top
+    /// five bits a shift, its low two a step (+7…+4 up, −8…−5 down); below
+    /// shift 11 the step is scaled up by 2^(11 − shift) each sample, above
+    /// it taken every 2^(shift − 11) samples; the magnitude held to
+    /// 0..=0x7FFF, the phase bit its sign. (The driver starts no
+    /// exponential sweep.)
+    pub fn step(&mut self) {
+        let Some(reg) = self.sweep else { return };
+        let rate = u32::from(reg & 0x7F);
+        let shift = rate >> 2;
+        let base = if reg & 0x2000 != 0 { -8 + (rate & 3) as i32 } else { 7 - (rate & 3) as i32 };
+        let cycles = 1u32 << shift.saturating_sub(11);
+        self.wait += 1;
+        if self.wait < cycles {
+            return;
+        }
+        self.wait = 0;
+        let negative = reg & 0x1000 != 0;
+        let m = if negative { -self.level } else { self.level };
+        let m = (m + (base << 11u32.saturating_sub(shift))).clamp(0, 0x7FFF);
+        self.level = if negative { -m } else { m };
+    }
+
+    /// The volume as a gain (the SPU's 0x8000 the sample's own).
+    pub fn gain(&self) -> f32 {
+        self.level as f32 / 32768.0
+    }
+
+    /// Whether a sweep runs.
+    pub fn sweeping(&self) -> bool {
+        self.sweep.is_some()
+    }
 }
 
 /// `0x3BA3D8`: cents as a 4.12 pitch ratio: whole octaves by shifts, the
@@ -309,10 +607,10 @@ impl Voice {
         f * master as f32 / 127.0
     }
 
-    /// The region's azimuth (radians, a quarter turn right π/2), which
-    /// `0x3B8750` adds to the azimuth the game sets.
-    pub fn azimuth(&self) -> f32 {
-        pan_azimuth(self.pan) as f32 * std::f32::consts::FRAC_PI_2 / 16384.0
+    /// The region's azimuth (`+0x4C`, 0x10000 a turn), which `0x3B8750`
+    /// adds to the azimuth the game sets (`+0x1C`, wrapping).
+    pub fn azimuth(&self) -> u16 {
+        pan_azimuth(self.pan) as u16
     }
 
     /// The pitch ratio (4.12, `0x3BA488`): the offset in cents, plus the
@@ -331,17 +629,18 @@ impl Voice {
     }
 }
 
-/// A channel's output (`0x3C25A0`, `SNDIOP_spusetvol`): the factor × 127
-/// × the channel's gain cut to the library's byte, as the SPU's volume
-/// (× 129 of 0x3FFF).
-pub fn channel(factor: f32, gain: f32) -> f32 {
-    ((factor * 127.0 * gain) as i32).clamp(-128, 127) as f32 * 129.0 / 16383.0
-}
-
 /// Whether the sound object sends a voice a new level (`0x2ABC88`): only
 /// when it moves by more than 4 from the last sent.
 pub fn level_moves(last: i32, level: i32) -> bool {
     last < 0 || (level - last).unsigned_abs() > 4
+}
+
+/// Whether the sound object sends a voice a new azimuth
+/// (`voice_set_azimuth`, `0x2ABAB8`): only when it moves by more than 0x1FF
+/// from the last sent (the voice's `+0xB8`, compared as plain ints, no
+/// wrap). A voice stopped is set to 0xFFFF, so its next start sends any.
+pub fn azimuth_moves(last: Option<i32>, azimuth: i32) -> bool {
+    last.is_none_or(|l| (azimuth.wrapping_sub(l).wrapping_add(0x1FF) as u32) > 0x3FE)
 }
 
 #[cfg(test)]
@@ -368,18 +667,115 @@ mod tests {
         }
     }
 
-    /// The pan table against the executable's (`0x44C190`), within 6.
+    /// The pan table is the executable's (`0x44C190`).
     #[test]
-    fn the_pan_table_is_near_the_games() {
-        assert_eq!((pan_azimuth(0), pan_azimuth(64), pan_azimuth(127)), (-0x4000, 0, 0x3FFF));
+    fn the_pan_table_is_the_games() {
+        assert_eq!((pan_azimuth(0), pan_azimuth(64), pan_azimuth(127), pan_azimuth(200)), (-0x4000, 0, 0x3FFF, 0x3FFF));
         let exe = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/SLES_516.97");
         let Ok(data) = std::fs::read(exe) else { return };
         let elf = ssx3_formats::elf::Image::parse(&data).unwrap();
         let table = elf.read(0x44C190, 256).unwrap();
         for p in 0..128 {
-            let game = i32::from(i16::from_le_bytes([table[2 * p], table[2 * p + 1]]));
-            assert!((pan_azimuth(p as i32) - game).abs() <= 6, "pan {p}: {} vs {game}", pan_azimuth(p as i32));
+            assert_eq!(pan_azimuth(p as i32), i32::from(i16::from_le_bytes([table[2 * p], table[2 * p + 1]])), "pan {p}");
         }
+    }
+
+    /// The stereo tables as `0x3BBC00` builds them from the default angles
+    /// equal a race's RAM (PCSX2, the tables at `[0x50A638]`, `[0x50A63C]`).
+    #[test]
+    fn the_stereo_tables_are_the_games() {
+        const RIGHT: &str = "b5b7b9bbbdbfc1c3c5c7c9cbcdcfd1d3d4d6d8d9dbdddee0e1e3e4e6e7e8eaebecedeeeff1f2f3f4f4f5f6f7f8f9f9fafbfbfcfcfdfdfefefefffffffffffffffffffffffffffffffefefefdfdfcfcfbfbfaf9f9f8f7f6f5f4f4f3f2f1efeeedecebeae8e7e6e4e3e1e0dedddbd9d8d6d4d3d1cfcdcbc9c7c5c3c1bfbdbbb9b7b5b2b0aeaba9a7a4a29f9d9b989593908e8b888683807e7b787573706d6a6764615f5c595653504d4a4744413e3b3835312e2b2825221f1c1915120f0c090603000306090c0f1215191c1f2225282b2e3135383b3e4144474a4d505356595c5f6164676a6d707375787b7e808386888b8e909395989b9d9fa2a4a7a9abaeb0b2";
+        const LEFT: &str = "b5b2b0aeaba9a7a4a29f9d9b989593908e8b888683807e7b787573706d6a6764615f5c595653504d4a4744413e3b3835312e2b2825221f1c1915120f0c090603000306090c0f1215191c1f2225282b2e3135383b3e4144474a4d505356595c5f6164676a6d707375787b7e808386888b8e909395989b9d9fa2a4a7a9abaeb0b2b5b7b9bbbdbfc1c3c5c7c9cbcdcfd1d3d4d6d8d9dbdddee0e1e3e4e6e7e8eaebecedeeeff1f2f3f4f4f5f6f7f8f9f9fafbfbfcfcfdfdfefefefffffffffffffffffffffffffffffffefefefdfdfcfcfbfbfaf9f9f8f7f6f5f4f4f3f2f1efeeedecebeae8e7e6e4e3e1e0dedddbd9d8d6d4d3d1cfcdcbc9c7c5c3c1bfbdbbb9b7";
+        let hex = |s: &str| (0..256).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap()).collect::<Vec<u8>>();
+        let s = Speakers::stereo();
+        assert_eq!(s.tables[0].to_vec(), hex(RIGHT));
+        assert_eq!(s.tables[1].to_vec(), hex(LEFT));
+        // Ahead both at 181/255; a quarter turn right all right.
+        assert_eq!((s.gain(0, 0), s.gain(1, 0)), (181.0 / 255.0, 181.0 / 255.0));
+        assert_eq!((s.gain(0, 0x4000), s.gain(1, 0x4000)), (1.0, 0.0));
+        assert_eq!(Speakers::new(&[0]).gain(0, 0x1234), 127.0 / 255.0);
+    }
+
+    #[test]
+    fn the_library_sine_and_cosine() {
+        for k in 0..=16 {
+            let x = k as f32 * std::f32::consts::FRAC_PI_2 / 16.0;
+            assert!((lib_sin(x) - x.sin()).abs() < 1e-6 && (lib_cos(x) - x.cos()).abs() < 1e-6, "{x}");
+        }
+    }
+
+    /// The sweep table is the IOP driver's (`SNDDRV.IRX`'s `volramplut`),
+    /// when the dump has it.
+    #[test]
+    fn the_sweep_rates_are_the_drivers() {
+        let irx = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/DATA/MODULES/SNDDRV.IRX");
+        let Ok(data) = std::fs::read(irx) else { return };
+        let at = data.windows(8).position(|w| w == &VOLRAMPLUT[..8]).expect("volramplut");
+        assert_eq!(&data[at..at + 128], &VOLRAMPLUT[..]);
+    }
+
+    /// 94 passes run 100 ticks, one or two a pass.
+    #[test]
+    fn passes_run_100_ticks_in_94() {
+        let mut p = Pacer::default();
+        let ticks: Vec<u32> = (0..94).map(|_| p.pass()).collect();
+        assert_eq!(ticks.iter().sum::<u32>(), 100);
+        assert!(ticks.iter().all(|&n| n == 1 || n == 2));
+        assert_eq!(ticks[..15], [1; 15]);
+    }
+
+    /// A step under 4 is set at once; from 0 to 127 the SPU sweeps up at
+    /// rate 32 (+56 a sample, 585 samples, about 12 ms), the driver checking
+    /// again at each buffer (511 samples at 48 kHz) with a slower rate as
+    /// the gap closes, then fixing the byte.
+    #[test]
+    fn the_spu_sweeps_a_big_step() {
+        let mut v = SpuVolume::key_on(100);
+        assert_eq!(v.level, 100 * 258);
+        v.update(102);
+        assert_eq!((v.level, v.sweeping()), (102 * 258, false));
+        let mut v = SpuVolume::key_on(0);
+        v.update(127);
+        assert_eq!(v.sweep, Some(0x8000 | 32));
+        for _ in 0..100 {
+            v.step();
+        }
+        assert_eq!(v.level, 5600);
+        let (mut samples, mut buffers) = (100, 0);
+        while v.sweeping() {
+            if samples % 511 == 0 {
+                v.update(127);
+                buffers += 1;
+            }
+            v.step();
+            samples += 1;
+        }
+        assert_eq!((v.level, buffers), (127 * 258, 2));
+        // Down to nothing at 0xA01B: −160 a sample from the top, 205 samples.
+        v.update(0);
+        assert_eq!(v.sweep, Some(0xA01B));
+        let n = std::iter::from_fn(|| {
+            v.step();
+            (v.level > 0).then_some(())
+        })
+        .count();
+        assert_eq!(n, 204);
+        // Slow at the small end: a step of 4 is rate 51, +4 every 2 samples.
+        let mut v = SpuVolume::key_on(60);
+        v.update(64);
+        assert_eq!(v.sweep, Some(0x8000 | 51));
+        v.step();
+        assert_eq!(v.level, 60 * 258);
+        v.step();
+        assert_eq!(v.level, 60 * 258 + 4);
+    }
+
+    #[test]
+    fn azimuths_move_past_0x1ff() {
+        assert!(azimuth_moves(None, 0));
+        assert!(!azimuth_moves(Some(100), 100 + 0x1FF) && !azimuth_moves(Some(100), 100 - 0x1FF));
+        assert!(azimuth_moves(Some(100), 100 + 0x200) && azimuth_moves(Some(100), 100 - 0x200));
+        assert!(azimuth_moves(Some(0xFFFF), 0x7FFF));
     }
 
     #[test]

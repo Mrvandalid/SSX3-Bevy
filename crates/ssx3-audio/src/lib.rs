@@ -3,11 +3,13 @@
 //! (`music`), EA's speech library (`sed`) and the game's speech around it
 //! (`speech`), EA's sound library's voices (`snd`) and its MIDI sequencer
 //! (`seq`), and the world's sound triggers and the crowd they play through,
-//! with its cheers (`wtrig`). `docs/code/sound.md`,
+//! with its cheers (`wtrig`), and the audio frame's pacing (`frame`).
+//! `docs/code/sound.md`,
 //! `docs/code/speech.md` and `docs/code/worldpainter.md` are the reading;
 //! `ssx3-game` plays it.
 
 pub mod crowd;
+pub mod frame;
 pub mod mix;
 pub mod music;
 pub mod path;

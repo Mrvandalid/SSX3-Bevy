@@ -58,14 +58,12 @@ pub struct SplashTick;
 #[derive(Resource, Default)]
 pub(crate) struct SplashRequests(pub Vec<(f32, Vec3)>);
 
-/// The view's lens, the camera's weather query, `rand_clock` (seeded from
-/// the console's clock) and the drops' textures (`effects.ssh`'s `ices`
-/// and `icel`, the renderer's 66 and 67).
+/// The view's lens, the camera's weather query and the drops' textures
+/// (`effects.ssh`'s `ices` and `icel`, the renderer's 66 and 67).
 #[derive(Resource)]
 struct Lens {
     splash: Splash,
     query: WeatherQuery,
-    clock: ssx3_script::rand::Rand,
     art: HashMap<u8, Handle<Image>>,
 }
 
@@ -81,14 +79,14 @@ fn setup(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asse
         let Some(img) = decoded.iter().find(|i| i.short_name == name) else { continue };
         art.insert(index, images.add(Image::new(Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }, TextureDimension::D2, img.rgba.clone(), TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD)));
     }
-    let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u32);
-    commands.insert_resource(Lens { splash: Splash::default(), query: WeatherQuery::default(), clock: ssx3_script::rand::Rand::seeded(clock), art });
+    commands.insert_resource(Lens { splash: Splash::default(), query: WeatherQuery::default(), art });
 }
 
 /// After the riders' effects (`FixedLast`): the requests as the riders'
 /// tick made them, then object group 2's snowfall (its weather 0 for the
 /// lens, `0x2F4058`) and `splash_tick` with the camera's eye as drawn, the
-/// effects' generator shared with the trails and the spray.
+/// effects' generator shared with the trails and the spray, and `rand_clock`.
+#[allow(clippy::too_many_arguments)]
 fn tick(
     ride: Option<Res<crate::ride::Ride>>,
     painters: Option<Res<Painters>>,
@@ -97,6 +95,7 @@ fn tick(
     lens: Option<ResMut<Lens>>,
     mut requests: ResMut<SplashRequests>,
     mut trails: ResMut<crate::trail::Trails>,
+    mut clock: ResMut<crate::rand_clock::RandClock>,
 ) {
     let asked = std::mem::take(&mut requests.0);
     let (Some(mut lens), Some(eye)) = (lens, ride.as_ref().and_then(|r| r.camera.as_ref()).map(|c| c.view)) else { return };
@@ -108,7 +107,6 @@ fn tick(
         let weather = lens.query.at(painters.0.get(&location), at.0, at.1);
         lens.splash.snowfall(weather[0]);
     }
-    let clock = &mut lens.clock;
     lens.splash.tick(eye, &mut trails.rand, &mut || clock.draw());
 }
 

@@ -129,7 +129,8 @@ fn ssh(images: &mut Assets<Image>, path: &std::path::Path) -> Vec<(String, (Hand
 
 /// Loads the HUD once a race is set up (not in a trace's replay, which
 /// shows its own readouts), and puts a 2D camera over the 3D one.
-fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::ride::Ride>>, trace: Option<Res<crate::trace_view::TraceView>>, hud: Option<Res<GameHud>>, mut images: ResMut<Assets<Image>>, mut tried: Local<bool>) {
+#[allow(clippy::too_many_arguments)]
+fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::ride::Ride>>, trace: Option<Res<crate::trace_view::TraceView>>, hud: Option<Res<GameHud>>, mut images: ResMut<Assets<Image>>, mut clock: ResMut<crate::rand_clock::RandClock>, mut tried: Local<bool>) {
     if *tried || hud.is_some() || ride.is_none() || trace.is_some() {
         return;
     }
@@ -160,9 +161,8 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
         // The HUD's colours are final.
         Tonemapping::None,
     ));
-    // Which Uber hint first: `rand_clock() & 1` (`hud_setup`), a bit of the
-    // clock here too.
-    let uber_hint = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() as usize & 1);
+    // Which Uber hint first: `rand_clock() & 1` (`hud_setup`).
+    let uber_hint = (clock.draw() & 1) as usize;
     let mut hud = ssx3_hud::Hud { uber_hint, ..Default::default() };
     // The location's radar, loaded with its blocks (`0x210618`).
     if let Some(radar) = ride.as_ref().and_then(|r| r.radar.clone()) {

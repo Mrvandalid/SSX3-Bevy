@@ -52,25 +52,17 @@ impl Plugin for LightningPlugin {
     }
 }
 
-/// The camera's weather query (effects record 6's `+0x20`), the strike,
-/// `rand_clock` (seeded from the clock, as the console's is at boot) and
+/// The camera's weather query (effects record 6's `+0x20`), the strike and
 /// the thunder's voice (`+0x5FCC`); the replay's state the flag follows,
-/// and the race's tick it was last stepped at.
-#[derive(Resource)]
+/// the race's tick it was last stepped at, and the last audio frame taken.
+#[derive(Resource, Default)]
 struct Strikes {
     weather: WeatherQuery,
     lightning: Lightning,
-    rand: ssx3_script::rand::Rand,
     thunder: Option<Voice>,
     replay: Replay,
     race_tick: Option<i64>,
-}
-
-impl Default for Strikes {
-    fn default() -> Self {
-        let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u32);
-        Strikes { weather: WeatherQuery::default(), lightning: Lightning::default(), rand: ssx3_script::rand::Rand::seeded(clock), thunder: None, replay: Replay::default(), race_tick: None }
-    }
+    frame_seen: u64,
 }
 
 /// The flash a 3D camera draws (none: no pass).
@@ -78,11 +70,11 @@ impl Default for Strikes {
 pub struct LightningFlash(Option<Flash>);
 
 /// The enable flag (`[gp+0x1534]`, `vfx_view_settings_apply`) from the
-/// replay's state, `lightning_tick` each tick, then the audio frame's
-/// thunder (`0x390A48` → `sound_thunder`: bank 8 slot 16, mix 5, no place;
-/// the last one stopped first).
+/// replay's state, `lightning_tick` each tick (its fraction `rand_clock`'s),
+/// then the audio frame's thunder (`0x390A48` → `sound_thunder`: bank 8
+/// slot 16, mix 5, no place; the last one stopped first).
 #[allow(clippy::too_many_arguments)]
-fn strike(ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, With<Camera3d>>, mut strikes: ResMut<Strikes>, args: Res<crate::Args>, mut audio: Audio, mixer: Res<Mixer>) {
+fn strike(ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, With<Camera3d>>, mut strikes: ResMut<Strikes>, args: Res<crate::Args>, mut audio: Audio, mixer: Res<Mixer>, frame: Res<crate::audio::AudioFrame>, mut clock: ResMut<crate::rand_clock::RandClock>) {
     let Some(painters) = painters else { return };
     let Some((eye, location)) = camera_place(&ride, &cameras, &args) else { return };
     let s = &mut *strikes;
@@ -90,9 +82,8 @@ fn strike(ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>,
         replay_step(s, &ride.race);
     }
     let chance = s.weather.at(painters.0.get(&location), eye.0, eye.1)[10];
-    let rand = &mut s.rand;
-    s.lightning.tick(chance, || Lightning::fraction(rand.draw()));
-    if s.lightning.thunder() {
+    s.lightning.tick(chance, || Lightning::fraction(clock.draw()));
+    if frame.take(&mut s.frame_seen).is_some() && s.lightning.thunder() {
         if let Some(v) = s.thunder.take() {
             v.stop();
         }

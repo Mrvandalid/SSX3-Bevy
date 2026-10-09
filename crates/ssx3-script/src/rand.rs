@@ -71,9 +71,21 @@ impl Rand {
     }
 }
 
+/// `rand_clock`'s seed (`system_init` at `0x31A948`, then
+/// `rand_clock_seed` `0x3174F0`): the console's clock as `sceCdReadClock`
+/// fills it, eight bytes (the status, then second, minute and hour, a pad
+/// byte, then day, month and year, these six in BCD), its first word XOR
+/// its second shifted up by 3. The status taken as 0, a good read.
+pub fn clock_seed(second: u8, minute: u8, hour: u8, day: u8, month: u8, year: u8) -> u32 {
+    let bcd = |v: u8| ((v / 10 % 10) << 4) | (v % 10);
+    let w0 = u32::from_le_bytes([0, bcd(second), bcd(minute), bcd(hour)]);
+    let w1 = u32::from_le_bytes([0, bcd(day), bcd(month), bcd(year)]);
+    w0 ^ (w1 << 3)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::Rand;
+    use super::{Rand, clock_seed};
 
     #[test]
     fn the_boot_state_and_its_first_draws() {
@@ -82,6 +94,13 @@ mod tests {
         // The transcription's test vector (to be checked against PCSX2
         // right after boot).
         assert_eq!([r.draw(), r.draw(), r.draw(), r.draw()], [0x559A_51ED, 0x274E_A7F5, 0xE827_F7E0, 0x76B6_5632]);
+    }
+
+    /// 2026-10-09 12:34:56: the words 0x12345600 and 0x26100900
+    /// (little-endian).
+    #[test]
+    fn the_clock_seed() {
+        assert_eq!(clock_seed(56, 34, 12, 9, 10, 26), 0x1234_5600 ^ (0x2610_0900 << 3));
     }
 
     #[test]

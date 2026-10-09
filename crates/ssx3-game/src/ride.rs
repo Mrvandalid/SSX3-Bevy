@@ -109,7 +109,7 @@ impl Plugin for RidePlugin {
             .init_resource::<crate::ride_sound::RideSounds>()
             // The race's tick, held while the camera's view isn't streamed in
             // (`crate::stream`).
-            .add_systems(FixedUpdate, (step, crate::ride_sound::tick, crate::hud::tick).chain().in_set(RaceTick).run_if(crate::stream::race_ticks));
+            .add_systems(FixedUpdate, (step, crate::audio::frame_tick, crate::ride_sound::tick, crate::hud::tick).chain().in_set(RaceTick).run_if(crate::stream::race_ticks));
     }
 }
 
@@ -477,7 +477,7 @@ fn respawn(ride: &mut Ride) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraChoices>, scripts: Option<ResMut<crate::world::WorldScripts>>, trace: Option<Res<crate::trace_view::TraceView>>, hud: Option<Res<crate::hud::GameHud>>, mut boost_was: Local<bool>) {
+fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraChoices>, scripts: Option<ResMut<crate::world::WorldScripts>>, trace: Option<Res<crate::trace_view::TraceView>>, hud: Option<Res<crate::hud::GameHud>>, mut clock: ResMut<crate::rand_clock::RandClock>, mut boost_was: Local<bool>) {
     // A trace view steps its replay instead (`crate::trace_view`).
     if trace.is_some() {
         return;
@@ -504,7 +504,7 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
         ride.last = RaceEvents::default();
         // The race's camera is there from its set-up (`cam_race_start`).
         if ride.camera.is_none() {
-            step_camera(ride, true, true, choices.0.0[0]);
+            step_camera(ride, true, true, choices.0.0[0], &mut clock.0);
         }
         return;
     }
@@ -594,7 +594,7 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
     // The scripts' camera shakes for your view (native 91, row 0).
     let shakes: Vec<f32> = scripts.as_mut().map(|s| s.scripts.take_cam_shakes()).unwrap_or_default().into_iter().filter(|&(k, _)| k == 0).map(|(_, d)| d).collect();
     ride.shakes = shakes;
-    step_camera(ride, placed, restart, choices.0.0[0]);
+    step_camera(ride, placed, restart, choices.0.0[0], &mut clock.0);
     if ride.race.clock >= 0.0
         && let Some(f) = ride.log.as_mut()
     {
@@ -645,7 +645,7 @@ pub(crate) fn restart(ride: &mut Ride, scripts: Option<&mut crate::world::WorldS
 /// `restart`, or while the screen's transition is nearly opaque). The
 /// race's camera is made on your `chosen` camera (`cam_ctrl_init`), and
 /// takes a new choice at once (`cam_ctrl_choose`).
-pub(crate) fn step_camera(ride: &mut Ride, placed: bool, restart: bool, chosen: u32) {
+pub(crate) fn step_camera(ride: &mut Ride, placed: bool, restart: bool, chosen: u32, clock: &mut ssx3_ride::rand::Rand) {
     let target = camera_target(ride, 0);
     let params = camera::chase(chosen);
     let r = &mut *ride;
@@ -677,7 +677,7 @@ pub(crate) fn step_camera(ride: &mut Ride, placed: bool, restart: bool, chosen: 
                 c.ask_shake(1.0, d, 0);
             }
             r.cam_prev = (c.view, c.look);
-            c.step(&target, &r.world, painter);
+            c.step(&target, &r.world, painter, clock);
         }
         None => {
             let c = camera::Camera::new(params, &target);
