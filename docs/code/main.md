@@ -98,7 +98,7 @@ Its vtable: `+0x0C` destroy `0x243710`, `+0x14` load `0x22EBB8`, `+0x1C` leave `
 **The object manager** (the global `0x4A5388`; its `+0x04` an array of groups, 0x44 bytes each, a doubly linked list of objects: `+0x04` next, `+0x08` previous, `+0x0C` vtable):
 - `0x354A60(group)` runs each object's `+0x14` (its tick).
 - `0x354AF0(group)` runs `+0x1C` (a second pass).
-- `0x354760(group)` moves the objects made since into the group, in order by their `+0x34` (a priority test); one whose `+0x3C` says it replaces an equal takes that one's place, and the old one is destroyed.
+- `0x354760(group)` moves the objects made since into the group, in order by their `+0x34` (a priority test); one whose `+0x3C` says it replaces an equal takes that one's place, and the old one is destroyed. Read 2026-10-09: each group is a list between two sentinels (`+0x04`, its next `+0x08` the head; `+0x14`, its previous `+0x1C` the tail); the tick walks it from the head (`0x354970`, `0x3549C0`), the join from the tail back (`0x354998`, `0x3549E8`), placing each pending object after the first whose key (the member's `+0x44`) is at least its own (`+0x34` of vtable `0x491770`, `0x3602C8`), at the head when none is; equal keys replace (`0x360308`). A world object's member (`0x354318`) takes vtable `0x491770` and as its key a serial from `[gp+0x2B08]` (a DeadNode's from `[gp+0x2B0C]`), counted up at each object made; members of vtable `0x4917F0` or the base test nothing (`0x360208`) and join at the head. So group 1 is newest first, whether an object is made outside the tick (at the head) or during it (joined by its serial): its objects tick in descending creation order.
 - A managed object is built by `0x354110(object, group)` (vtable `0x491870`, `0x3546D0` adds it: at the head of the group's list, so the newest runs first, or, while the group's flag bit 0 is set, to its pending list at `+0x24`) and destroyed by `0x354190` (`0x354910` takes it out).
 
 **The groups.** Following the group argument through the constructors that pass it on (29 of them), every constant group found:
@@ -181,7 +181,7 @@ The port (`Race::step`) follows the phases as its riding code splits them: every
 | `0x1218D0` | `rider_tick_effects` | read | Phase 9 (above): with the location byte `+0x430` set, `+0x434` its record (`0x22E0D0`); the controller's `+0x3C` (vtable) into an effect with `+0x460`, `+0x464` (`0x2ED1B8`) (the ground point, written by `ground_probe`, `air_touchdown`, `rail_step`, `rider_place`); `0x392868` on `machine+0xD30`. Effects only. |
 | `0x121950` | — | read | Phase 10 (above): the rider's sounds (`0x2895D0`); when `0x1231A8` allows, `+0x5B4` eases toward the ground's slope angle atan2(\|n_xy\|, n_z) (the difference wrapped to ±π, times a factor); `0x122CF0`. No riding state. |
 | `0x120E88`, `0x120ED8` | — | read | Phase 12; the paused step. |
-| `0x354A60`, `0x354AF0` | `objects_tick_group`, `objects_tick2_group` | read | The object manager's passes over a group. |
-| `0x354760` | `objects_join_group` | read | Objects made since join a group, by priority. |
+| `0x354A60`, `0x354AF0` | `objects_tick_group`, `objects_tick2_group` | read | The object manager's passes over a group, from its head (the next object taken before each tick). Ported for group 1 (`Runtime::ticking`, newest first). |
+| `0x354760` | `objects_join_group` | read | Objects made since join a group, by their serial (above). |
 | `0x354970`, `0x3549C0`, `0x354998`, `0x3549E8`, `0x354A10`, `0x354A38` | — | read | The group lists' first and next (and the pending list's). |
 | `0x354110`, `0x354190` | `managed_object_new`, `managed_object_delete` | read | A managed object in a group; out of it. |

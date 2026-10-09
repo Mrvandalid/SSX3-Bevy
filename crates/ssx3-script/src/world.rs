@@ -550,6 +550,12 @@ pub enum ObjectKind {
 }
 
 impl ObjectKind {
+    /// Whether the port has a tick for it in group 1 (the wrappers', for
+    /// their modifiers and what they wrap; a MeshAnim's).
+    fn ticks(self) -> bool {
+        matches!(self, ObjectKind::Object | ObjectKind::AnimObject | ObjectKind::AnimTeeter | ObjectKind::Particle | ObjectKind::MeshAnim)
+    }
+
     /// Whether modifiers attach to it (vtable `+0x84`).
     fn takes_modifiers(self) -> bool {
         matches!(self, ObjectKind::Object | ObjectKind::AnimObject | ObjectKind::AnimTeeter | ObjectKind::Particle)
@@ -1009,6 +1015,17 @@ fn spline_motion((p, t, c): (Vec3, Vec3, Vec3), m: &[[f32; 4]; 4], speed: f32) -
     Motion { linear, angular, origin: p }
 }
 
+/// An event on the script manager's queue (12-byte records: a u16 kind
+/// with the flags in the high half, then the payload): kind 0 a touch, its
+/// payload the instance's id word; flag 0x20000 hands it to a process's
+/// handler for its kind, 0x10000 to its current task's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScriptEvent {
+    pub kind: u16,
+    pub flags: u32,
+    pub payload: u32,
+}
+
 /// One location's scripts, running.
 pub struct Runtime {
     pub location: u8,
@@ -1100,6 +1117,17 @@ pub struct Runtime {
     cooldowns: HashMap<u32, i32>,
     /// Each instance's world object.
     pub objects: HashMap<u32, ObjectKind>,
+    /// Each object's creation serial, and each Debounce's: their place in
+    /// group 1's list, which ticks newest first ([`Runtime::ticking`]).
+    serials: HashMap<u32, u64>,
+    debounce_serials: HashMap<u32, u64>,
+    /// The last serial given (the object manager's counter, one for the
+    /// world: lent across the locations as [`Runtime::rand`] is).
+    pub serial: u64,
+    /// The script manager's event queue (`+0x40`), posted to by the
+    /// riders' touches ([`ScriptEvent`]), emptied by the manager's tick
+    /// ([`Runtime::take_events`]).
+    pub events: Vec<ScriptEvent>,
     /// Calls to natives not ported yet, by index.
     pub unported: HashMap<u8, usize>,
     /// The game mode bytes the mode tests read (`0x535610`–`0x535612`):
@@ -1159,13 +1187,19 @@ impl Origin {
 
     /// The runtime made and started, its start scripts drawing from `rand`.
     pub fn start(&self, rand: &mut crate::rand::Rand) -> Runtime {
+        self.start_from(rand, &mut 0)
+    }
+
+    /// [`Origin::start`] with the object manager's serial lent too, one
+    /// for every location's objects.
+    pub fn start_from(&self, rand: &mut crate::rand::Rand, serial: &mut u64) -> Runtime {
         let mut rt = Runtime::new(self.location, self.scripts.clone(), self.instances.clone(), self.splines.clone());
         rt.slides = crate::slide::Slides::new(self.avalanche.clone());
         rt.anim_models = self.anim_models.clone();
         rt.modes = self.modes;
-        rt.rand = *rand;
+        (rt.rand, rt.serial) = (*rand, *serial);
         rt.start();
-        *rand = rt.rand;
+        (*rand, *serial) = (rt.rand, rt.serial);
         rt
     }
 }
@@ -1243,6 +1277,10 @@ impl Runtime {
             sounds: Vec::new(),
             cooldowns: HashMap::new(),
             objects: HashMap::new(),
+            serials: HashMap::new(),
+            debounce_serials: HashMap::new(),
+            serial: 0,
+            events: Vec::new(),
             unported: HashMap::new(),
             modes: [0, 1, 0],
             rand: crate::rand::Rand::default(),
@@ -1272,9 +1310,27 @@ impl Runtime {
         self.scripts = scripts;
     }
 
-    /// A tick: activation near `players` (at most every 20 ticks unless one
-    /// has moved 20 m), new instances' event-1 scripts, then the objects.
+    /// A tick, this location alone: activation near `players`
+    /// ([`Self::activate`]), the manager's events ([`Self::take_events`]),
+    /// each object's tick in the group's order ([`Self::ticking`],
+    /// [`Self::tick_object`]), then the rest ([`Self::tick_rest`]). With
+    /// several locations the objects of all of them tick in one order
+    /// (`ssx3_ride::scripted::Scripts`).
     pub fn step(&mut self, players: &[Vec3]) {
+        self.activate(players);
+        self.take_events();
+        let mut ticks = self.ticking();
+        ticks.sort_unstable_by_key(|t| std::cmp::Reverse(t.0));
+        for (serial, id, debounce) in ticks {
+            self.tick_object(id, serial, debounce);
+        }
+        self.tick_rest();
+    }
+
+    /// Activation (`world_activate`, `0x101B60`, at the end of the riders'
+    /// tick): near `players` (at most every 20 ticks unless one has moved
+    /// 20 m), new instances' event-1 scripts.
+    pub fn activate(&mut self, players: &[Vec3]) {
         self.tick += 1;
         self.players = players.to_vec();
         let due = match &self.last_query {
@@ -1297,31 +1353,86 @@ impl Runtime {
                 self.active[k] = inside;
             }
         }
-        // Each AnimObject's tick; one that steps raises its instance's
-        // event 5 (`0x34E668` → `0x30A3B0`, the instance current), whose
-        // script reads the step (native 55) to fire things at a frame.
-        let mut stepped: Vec<u32> = self.anims.iter_mut().filter_map(|(&id, a)| a.tick().then_some(id)).collect();
-        stepped.sort_unstable();
-        for id in stepped {
-            if let Some(s) = self.event_script(id, 5) {
-                self.run(s, Some(id));
+    }
+
+    /// The world objects that tick in group 1 (`objects_tick_group`,
+    /// `0x354A60`, the group's list from its head): each instance's object
+    /// and each Debounce, with its creation serial, `true` for a Debounce.
+    /// The list is kept newest first: an object made joins at the head
+    /// (`0x3546D0`), or, made while the group ticks, joins after it by its
+    /// serial (`objects_join_group` `0x354760`: from the tail, after the
+    /// first with a serial at least its own; the serial `+0x14` of its
+    /// managed member, vtable `0x491770`, from the counter `[gp+0x2B08]`,
+    /// `0x354318`), so the tick runs in descending serial.
+    pub fn ticking(&self) -> Vec<(u64, u32, bool)> {
+        let objects = self.serials.iter().filter(|(id, _)| self.objects.get(id).is_some_and(|k| k.ticks())).map(|(&id, &n)| (n, id, false));
+        let debounces = self.debounce_serials.iter().filter(|(id, _)| self.debounces.contains_key(id)).map(|(&id, &n)| (n, id, true));
+        objects.chain(debounces).collect()
+    }
+
+    /// One object's tick (`wrapper_tick` `0x355C60` and the others), if it
+    /// is still the one made with `serial` (scripts run by those before it
+    /// may have released or replaced it; one made since waits for the next
+    /// tick): its modifiers first (`wrapper_modifiers_tick` `0x3551C0` →
+    /// `modblock_tick` `0x352738`: the motion modifier, the UV scroll), then
+    /// what it wraps (its `+0x7C`): an AnimObject's animation, which raises
+    /// its instance's event 5 when it steps (`0x34E668` → `0x30A3B0`, the
+    /// instance current; its script reads the step, native 55, to fire
+    /// things at a frame); an AnimTeeter's; a MeshAnim's pieces, a
+    /// Debounce's count, each running its end when done (`0x3521D0`,
+    /// `0x342960`).
+    pub fn tick_object(&mut self, id: u32, serial: u64, debounce: bool) {
+        if debounce {
+            if self.debounce_serials.get(&id) != Some(&serial) {
+                return;
             }
+            let Some(d) = self.debounces.get_mut(&id) else { return };
+            if d.ticks >= 1 {
+                d.ticks -= 1;
+                if d.ticks == 0 {
+                    let end = d.end;
+                    self.end_object(id, end, true);
+                }
+            }
+            return;
         }
-        for m in self.splines_moving.values_mut() {
+        if self.serials.get(&id) != Some(&serial) {
+            return;
+        }
+        if let Some(m) = self.splines_moving.get_mut(&id) {
             m.tick();
         }
-        for u in self.uv_scrolls.values_mut() {
-            u.tick();
-        }
-        for m in self.spline_movers.values_mut() {
+        if let Some(m) = self.spline_movers.get_mut(&id) {
             m.tick();
         }
-        for t in self.teeters.values_mut() {
-            t.tick();
-        }
-        for m in self.magnets.values_mut() {
+        if let Some(m) = self.magnets.get_mut(&id) {
             m.tick(&self.riders);
         }
+        if let Some(u) = self.uv_scrolls.get_mut(&id) {
+            u.tick();
+        }
+        if self.anims.get_mut(&id).is_some_and(|a| a.tick())
+            && let Some(s) = self.event_script(id, 5)
+        {
+            self.run(s, Some(id));
+        }
+        if let Some(t) = self.teeters.get_mut(&id) {
+            t.tick();
+        }
+        if let Some(m) = self.mesh_anims.get_mut(&id) {
+            let was = m.flying();
+            m.tick();
+            if was && !m.flying() {
+                let end = m.end;
+                self.end_object(id, end, false);
+            }
+        }
+    }
+
+    /// The rest of the location's tick: the flags' wind and quads, the
+    /// MultiParticles, the crowds, the Boosts, the emitters, the halos, the
+    /// slides and the objects following their pieces, the touch delays.
+    pub fn tick_rest(&mut self) {
         self.wind.t += TICK;
         if self.wind.t >= 1.0 {
             self.wind.t -= 1.0;
@@ -1378,26 +1489,6 @@ impl Runtime {
             *t -= 1;
             *t > 0
         });
-        let mut ended = Vec::new();
-        for (id, m) in &mut self.mesh_anims {
-            let was = m.flying();
-            m.tick();
-            if was && !m.flying() {
-                ended.push((*id, m.end, false));
-            }
-        }
-        for (id, d) in &mut self.debounces {
-            if d.ticks >= 1 {
-                d.ticks -= 1;
-                if d.ticks == 0 {
-                    ended.push((*id, d.end, true));
-                }
-            }
-        }
-        ended.sort_unstable();
-        for (id, end, debounce) in ended {
-            self.end_object(id, end, debounce);
-        }
     }
 
     /// A MeshAnim's or a Debounce's end (`0x3521D0`, `0x342960`): event 4
@@ -1410,11 +1501,11 @@ impl Runtime {
         match (end, debounce) {
             (0, _) => {
                 self.release(id);
-                self.objects.insert(id, ObjectKind::DeadNode);
+                self.put_object(id, ObjectKind::DeadNode);
             }
             (3, true) => {
                 self.release(id);
-                self.objects.insert(id, ObjectKind::RestoreNode);
+                self.put_object(id, ObjectKind::RestoreNode);
             }
             (1, false) => {}
             _ => self.release(id),
@@ -1632,10 +1723,29 @@ impl Runtime {
             }
             _ => {
                 self.release(id);
-                self.objects.insert(id, kind);
+                self.put_object(id, kind);
                 true
             }
         }
+    }
+
+    /// Makes `kind` the instance's object, at the head of its group: the
+    /// newest serial (the object manager's counter `[gp+0x2B08]`; a
+    /// DeadNode counts on its own, `[gp+0x2B0C]`, in group 8, which nothing
+    /// ticks).
+    fn put_object(&mut self, id: u32, kind: ObjectKind) {
+        self.objects.insert(id, kind);
+        if kind == ObjectKind::DeadNode {
+            self.serials.remove(&id);
+        } else {
+            let n = self.next_serial();
+            self.serials.insert(id, n);
+        }
+    }
+
+    fn next_serial(&mut self) -> u64 {
+        self.serial += 1;
+        self.serial
     }
 
     /// Whether the instance's object takes modifiers.
@@ -1667,6 +1777,8 @@ impl Runtime {
     /// 1): what it was doing stops and its flags go back to its entry's.
     fn release(&mut self, id: u32) {
         self.objects.remove(&id);
+        self.serials.remove(&id);
+        self.debounce_serials.remove(&id);
         self.anims.remove(&id);
         self.splines_moving.remove(&id);
         self.spline_movers.remove(&id);
@@ -1758,6 +1870,10 @@ impl Runtime {
             }
             self.cooldowns.insert(id, half);
         }
+        // `script_event_touch` (or the object's handler, the same): the
+        // touch posted to the manager's queue (`wscript_post_touch`,
+        // `0x309508`), then the instance's event-2 script.
+        self.post_touch(id);
         if let Some(s) = self.event_script(id, 2) {
             self.toucher = Some(rider);
             self.toucher_player = player;
@@ -1771,6 +1887,25 @@ impl Runtime {
         if self.modifiable(id) {
             self.cooldowns.insert(id, half);
         }
+    }
+
+    /// `wscript_post_touch` (`0x309508`): a kind-0 event with flags
+    /// 0x70000 and the instance's id word (its location in the low byte),
+    /// at the queue's end (its count not checked against the 32 records).
+    fn post_touch(&mut self, id: u32) {
+        self.events.push(ScriptEvent { kind: 0, flags: 0x70000, payload: id << 8 | u32::from(self.location) });
+    }
+
+    /// The manager's tick for its events (`wscriptman_tick`, `0x308F98`,
+    /// after the riders, the groups 2 and 3): the queue copied and emptied,
+    /// each event handed to every running process (a touch first making
+    /// its instance current, none current after), by its flags to the
+    /// process's handler for its kind and to its current task's. Every
+    /// process is a mission (a challenge's), and none runs outside mission
+    /// mode (`wscript_mission_query`), so in a race the events reach none:
+    /// they are returned, for a mission runner to come.
+    pub fn take_events(&mut self) -> Vec<ScriptEvent> {
+        std::mem::take(&mut self.events)
     }
 
     /// The instances whose collision the scripts have turned off.
@@ -2000,7 +2135,7 @@ impl Host for Runtime {
                     && !matches!(self.objects.get(&id), Some(ObjectKind::Hide | ObjectKind::DeadNode))
                 {
                     self.release(id);
-                    self.objects.insert(id, ObjectKind::Hide);
+                    self.put_object(id, ObjectKind::Hide);
                 }
             }
             // SplineModifier (`0x2FDBF8`; defaults `0x4FB178`): 1 the spline
@@ -2179,11 +2314,11 @@ impl Host for Runtime {
                         1 if held != Some(ObjectKind::DeadNode) => self.release(id),
                         0 if held != Some(ObjectKind::DeadNode) => {
                             self.release(id);
-                            self.objects.insert(id, ObjectKind::DeadNode);
+                            self.put_object(id, ObjectKind::DeadNode);
                         }
                         3 if !matches!(held, Some(ObjectKind::DeadNode | ObjectKind::RestoreNode)) => {
                             self.release(id);
-                            self.objects.insert(id, ObjectKind::RestoreNode);
+                            self.put_object(id, ObjectKind::RestoreNode);
                         }
                         _ => {}
                     }
@@ -2248,7 +2383,7 @@ impl Host for Runtime {
                         piece.vel = added * TICK + Vec3::from(v);
                     }
                     self.release(id);
-                    self.objects.insert(id, ObjectKind::MeshAnim);
+                    self.put_object(id, ObjectKind::MeshAnim);
                     self.mesh_anims.insert(id, MeshAnim { time: f(&p, 4), end: i(&p, 1), gravity: f(&p, 2), scale, pieces });
                 }
             }
@@ -2265,6 +2400,8 @@ impl Host for Runtime {
                 {
                     let ticks = (f(&p, 1) / TICK) as i32;
                     self.debounces.insert(id, Debounce { ticks, end: i(&p, 2), hide: i(&p, 3) == 0, show: i(&p, 3) == 1 });
+                    let n = self.next_serial();
+                    self.debounce_serials.insert(id, n);
                 }
             }
             // The current instance (`0x302690`): the one parameter 0 names
@@ -2637,7 +2774,7 @@ impl Host for Runtime {
                     }
                     for m in hide {
                         self.release(m);
-                        self.objects.insert(m, ObjectKind::DeadNode);
+                        self.put_object(m, ObjectKind::DeadNode);
                     }
                 }
             }
@@ -2702,7 +2839,9 @@ impl Host for Runtime {
                     let frame = Mat4::from_cols(frame.x_axis.normalize_or_zero(), frame.y_axis.normalize_or_zero(), frame.z_axis.normalize_or_zero(), frame.w_axis);
                     let seed = self.show.range(0.0, 1.0).to_bits();
                     self.emitters.push((id, crate::particle::Emitter::new(crate::particle::ParticleParams::from_words(&w), frame, seed)));
-                    self.objects.entry(id).or_insert(ObjectKind::Particle);
+                    if !self.objects.contains_key(&id) {
+                        self.put_object(id, ObjectKind::Particle);
+                    }
                 }
             }
             // Flag (`0x2FC6F0` → `0x34A8A0`; defaults `0x4FAF40`, read by
@@ -3003,6 +3142,69 @@ mod tests {
         let motion = ObjectMotion { objects: m, ..ObjectMotion::default() };
         assert!((motion.at(0, 0, Vec3::new(0.0, 50.0, 0.0)) - Vec3::new(30.0 + 50.0 * w, 0.0, 0.0)).length() < 1e-2);
         assert_eq!(motion.at(-1, 0, Vec3::new(0.0, 50.0, 0.0)), Vec3::ZERO);
+    }
+
+    /// A runtime of location 8 with `n` instances 100 cm apart along x, each
+    /// a 100 cm box about its place, and no scripts.
+    fn runtime(n: u32) -> Runtime {
+        let instances = (0..n)
+            .map(|id| {
+                let at = Vec3::new(id as f32 * 100.0, 0.0, 0.0);
+                InstanceInfo { id, matrix: Mat4::from_translation(at).to_cols_array_2d(), bounds: (at - Vec3::splat(50.0), at + Vec3::splat(50.0)), anim_length: 0.0, anim_start: 0.0, scale: 1.0, objects: vec![Mat4::IDENTITY], model: (8, 0), mass: None }
+            })
+            .collect();
+        Runtime::new(8, Scripts::default(), instances, HashMap::new())
+    }
+
+    fn on(id: u32) -> Vec<Arg> {
+        vec![Arg { tag: 0, value: Value::Int((id << 8 | 8) as i32) }]
+    }
+
+    /// Group 1 ticks newest first (`0x3546D0`, `objects_join_group`): made
+    /// on 5, 2, 9 the objects tick 9, 2, 5; an object restarted keeps its
+    /// place, one replaced goes to the head. A touch posts event 0 to the
+    /// manager's queue (`wscript_post_touch`, `0x309508`), which its tick
+    /// empties.
+    #[test]
+    fn objects_tick_newest_first_and_touches_post_event_0() {
+        let mut rt = runtime(10);
+        for id in [5, 2, 9] {
+            rt.native(0, &on(id));
+        }
+        let order = |rt: &Runtime| {
+            let mut t = rt.ticking();
+            t.sort_unstable_by_key(|t| std::cmp::Reverse(t.0));
+            t.into_iter().map(|(_, id, _)| id).collect::<Vec<_>>()
+        };
+        assert_eq!(order(&rt), vec![9, 2, 5]);
+        rt.native(0, &on(2));
+        assert_eq!(order(&rt), vec![9, 2, 5]);
+        rt.native(29, &on(5));
+        rt.native(0, &on(5));
+        assert_eq!(order(&rt), vec![5, 9, 2]);
+        rt.touch(2);
+        assert_eq!(rt.take_events(), vec![ScriptEvent { kind: 0, flags: 0x70000, payload: 2 << 8 | 8 }]);
+        assert!(rt.take_events().is_empty());
+    }
+
+    /// A moved instance's bounds are its place ± its box's farthest corner
+    /// from it (`0x350038`), each copy's likewise; a UV scroll alone gives
+    /// none, and one not moved by a modifier isn't gated so.
+    #[test]
+    fn moved_instances_have_moving_bounds() {
+        use ssx3_formats::world::spline::Segment;
+        let mut rt = runtime(4);
+        rt.splines.insert(1, Spline { bounds_min: [0.0; 3], bounds_max: [1000.0, 0.0, 0.0], segments: vec![Segment { coeffs: [[0.0; 3], [1000.0, 0.0, 0.0], [0.0; 3], [0.0; 3]], length: 1000.0, arc: [0.0, 0.0, 0.001, 0.0], start: 0.0 }], words: [0; 5] });
+        rt.native(0, &on(1));
+        assert_eq!(rt.moving_bounds(1), None);
+        rt.spline_movers.insert(1, SplineMover { spline: 1, end_mode: 1, facing: 3, angle: 0.0, speed: 500.0, accel: 0.0, accel_time: 0.0, s: 300.0, length: 1000.0, moving: true, stopped: false });
+        let half = (3.0f32 * 50.0 * 50.0).sqrt();
+        let b = rt.moving_bounds(1).unwrap();
+        assert_eq!(b.len(), 1);
+        assert!((b[0].0 - Vec3::new(300.0 - half, -half, -half)).length() < 1e-2 && (b[0].1 - Vec3::new(300.0 + half, half, half)).length() < 1e-2, "{b:?}");
+        rt.native(0, &on(2));
+        rt.native(21, &on(2));
+        assert_eq!(rt.moving_bounds(2), Some(Vec::new()));
     }
 
     /// `0x35ACC8`: each copy along a straight spline moves at the

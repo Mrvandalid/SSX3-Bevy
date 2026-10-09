@@ -484,10 +484,8 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
     // The scripts draw from the race's random numbers (`native_random`).
     let location = ride.location;
     let fire = |scripts: &mut Option<ResMut<crate::world::WorldScripts>>, rand: &mut ssx3_ride::rand::Rand, name: &str| {
-        if let Some(rt) = scripts.as_mut().and_then(|s| s.scripts.runtimes.get_mut(&location)) {
-            rt.rand = *rand;
-            rt.fire(name);
-            *rand = rt.rand;
+        if let Some(s) = scripts.as_mut() {
+            s.scripts.with_rand(rand, |sc| sc.fire_in(location, name));
         }
     };
     ride.prev = ride.race.racers.iter().map(|r| r.board.clone()).collect();

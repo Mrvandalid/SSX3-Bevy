@@ -32,6 +32,10 @@ pub struct Scripts {
     /// The game's random numbers as the scripts draw them, handed to each
     /// runtime for its call ([`Scripts::with_rand`] lends the race's).
     pub rand: crate::rand::Rand,
+    /// The object manager's serial, one for every location's objects,
+    /// handed to each runtime for its call likewise
+    /// ([`ssx3_script::world::Runtime::serial`]).
+    serial: u64,
     /// What each location's scripts start from, for a restart.
     origins: Vec<Origin>,
 }
@@ -47,8 +51,49 @@ impl Scripts {
         // One generator through every location's start scripts.
         let mut rand = crate::rand::Rand::default();
         let origins: Vec<Origin> = w.scripts.iter().filter(|(l, _)| keep(*l)).filter_map(|(l, _)| Origin::from_world(w, *l, modes)).collect();
-        let runtimes = origins.iter().map(|o| (o.location(), o.start(&mut rand))).collect();
-        Scripts { runtimes, off: HashSet::new(), posed: HashSet::new(), rails_off: HashSet::new(), in_motion: HashSet::new(), boxed: HashSet::new(), rolling: HashSet::new(), rand, origins }
+        let mut serial = 0;
+        let runtimes = origins.iter().map(|o| (o.location(), o.start_from(&mut rand, &mut serial))).collect();
+        Scripts { runtimes, off: HashSet::new(), posed: HashSet::new(), rails_off: HashSet::new(), in_motion: HashSet::new(), boxed: HashSet::new(), rolling: HashSet::new(), rand, serial, origins }
+    }
+
+    /// The locations, in order.
+    fn locations(&self) -> Vec<u8> {
+        let mut l: Vec<u8> = self.runtimes.keys().copied().collect();
+        l.sort_unstable();
+        l
+    }
+
+    /// Runs `f` on a location's runtime, lending it the random numbers and
+    /// the object serial.
+    fn lend<R>(&mut self, location: u8, f: impl FnOnce(&mut ssx3_script::world::Runtime) -> R) -> Option<R> {
+        let rt = self.runtimes.get_mut(&location)?;
+        (rt.rand, rt.serial) = (self.rand, self.serial);
+        let r = f(rt);
+        (self.rand, self.serial) = (rt.rand, rt.serial);
+        Some(r)
+    }
+
+    /// A tick of every location's scripts, in the game's order: each
+    /// location's activation (`world_activate`, at the end of the riders'
+    /// tick) and the manager's events; then group 1, every location's
+    /// objects together, newest first ([`ssx3_script::world::Runtime::ticking`]:
+    /// one list in the game); then the rest of each location's.
+    fn tick_all(&mut self, players: &[Vec3]) {
+        let locations = self.locations();
+        for &l in &locations {
+            self.lend(l, |rt| {
+                rt.activate(players);
+                rt.take_events();
+            });
+        }
+        let mut ticks: Vec<(u64, u8, u32, bool)> = self.runtimes.iter().flat_map(|(l, rt)| rt.ticking().into_iter().map(move |(n, id, d)| (n, *l, id, d))).collect();
+        ticks.sort_unstable_by_key(|t| std::cmp::Reverse(t.0));
+        for (serial, l, id, debounce) in ticks {
+            self.lend(l, |rt| rt.tick_object(id, serial, debounce));
+        }
+        for &l in &locations {
+            self.lend(l, |rt| rt.tick_rest());
+        }
     }
 
     /// The scripts started again where the world left them, for a race's
@@ -58,19 +103,16 @@ impl Scripts {
     /// scripts drawing on from `rand` (the game's one generator), then the
     /// collision brought in line, what the old scripts hid or moved put back.
     pub fn restart(&mut self, rand: &mut crate::rand::Rand, world: &mut CollisionWorld) {
-        self.runtimes = self.origins.iter().map(|o| (o.location(), o.start(rand))).collect();
-        self.rand = *rand;
+        let mut serial = 0;
+        self.runtimes = self.origins.iter().map(|o| (o.location(), o.start_from(rand, &mut serial))).collect();
+        (self.rand, self.serial) = (*rand, serial);
         self.sync(world);
     }
 
     /// A tick: activation near `players` and the objects; then, given the
     /// collision world, what the scripts turned off or back on.
     pub fn step(&mut self, players: &[Vec3], world: Option<&mut CollisionWorld>) {
-        for rt in self.runtimes.values_mut() {
-            rt.rand = self.rand;
-            rt.step(players);
-            self.rand = rt.rand;
-        }
+        self.tick_all(players);
         self.after_step(world);
     }
 
@@ -113,10 +155,8 @@ impl Scripts {
     pub fn step_riders(&mut self, players: &[Vec3], riders: &[Vec3], world: Option<&mut CollisionWorld>) {
         for rt in self.runtimes.values_mut() {
             rt.riders = riders.to_vec();
-            rt.rand = self.rand;
-            rt.step(players);
-            self.rand = rt.rand;
         }
+        self.tick_all(players);
         self.after_step(world);
     }
 
@@ -255,11 +295,14 @@ impl Scripts {
     /// Calls the handler kept under `name` in each location's scripts (the
     /// race's `StartlightBegin` and `StartgateOpen`).
     pub fn fire(&mut self, name: &str) {
-        for rt in self.runtimes.values_mut() {
-            rt.rand = self.rand;
-            rt.fire(name);
-            self.rand = rt.rand;
+        for l in self.locations() {
+            self.fire_in(l, name);
         }
+    }
+
+    /// [`Scripts::fire`] in one location's scripts.
+    pub fn fire_in(&mut self, location: u8, name: &str) {
+        self.lend(location, |rt| rt.fire(name));
     }
 
     /// What the riders told world objects this tick
@@ -359,11 +402,7 @@ impl Scripts {
 
     /// [`Scripts::touch_by`] with what the touch carries ([`touch_record`]).
     pub fn touch_with(&mut self, source: Source, rider: usize, player: bool, touch: Touch) {
-        if let Some(rt) = self.runtimes.get_mut(&source.instance.0) {
-            rt.rand = self.rand;
-            rt.touch_with(source.instance.1, rider, player, touch);
-            self.rand = rt.rand;
-        }
+        self.lend(source.instance.0, |rt| rt.touch_with(source.instance.1, rider, player, touch));
     }
 }
 
