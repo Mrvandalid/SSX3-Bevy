@@ -275,9 +275,10 @@ fn solve_uv(patch: &Patch, p: Vec3) -> Option<(f32, f32)> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GroundColour(pub [f32; 4], pub [f32; 4]);
 
+/// Both start white (`fx_views_init`).
 impl Default for GroundColour {
     fn default() -> Self {
-        GroundColour(OFF_TERRAIN, WHITE)
+        GroundColour(WHITE, WHITE)
     }
 }
 
@@ -347,7 +348,7 @@ mod tests {
     fn the_colour_eases_by_nine_tenths() {
         let mut c = GroundColour::default();
         c.ease(([0.5, 0.0, 0.0, 0.0], [0.5, 0.0, 0.0, 0.0]), false);
-        assert!((c.0[1] - 0.1).abs() < 1e-6 && (c.0[0] - 0.45).abs() < 1e-6);
+        assert!((c.0[1] - 0.1).abs() < 1e-6 && (c.0[0] - 0.55).abs() < 1e-6);
         assert!((c.1[1] - 0.1).abs() < 1e-6 && (c.1[0] - 0.55).abs() < 1e-6);
         c.ease(([0.5, 0.2, 0.2, 0.2], [0.5, 0.4, 0.4, 0.4]), true);
         assert_eq!((c.0, c.1), ([0.5, 0.2, 0.2, 0.2], [0.5, 0.4, 0.4, 0.4]));

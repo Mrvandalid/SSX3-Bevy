@@ -362,7 +362,10 @@ pub struct SunDraw {
 /// side [`Sun::half_size`], its colour, alpha visibility × intensity; the
 /// flares (`flare` the view-6 record's value 7), each at the screen's
 /// centre + (sun − centre) × its place, `lens`'s quadrant, half its side its
-/// size × 300, its colour, alpha its A × visibility × `flare`.
+/// size × 300, its colour, alpha its A × visibility × `flare`. `sun_draw`
+/// draws nothing, the flares neither, unless the sun's alpha is above 0:
+/// no sprites with an intensity of 0 or less (the visibility's share is the
+/// shader's).
 pub fn sun<F: Fn(Vec3) -> Vec4>(sun: &Sun, flare: f32, camera: &Camera<F>) -> Option<SunDraw> {
     if sun.texture == -1 {
         return None;
@@ -373,6 +376,9 @@ pub fn sun<F: Fn(Vec3) -> Vec4>(sun: &Sun, flare: f32, camera: &Camera<F>) -> Op
     }
     let at = camera.pixel(point);
     let mut sprites = Vec::new();
+    if sun.intensity <= 0.0 {
+        return Some(SunDraw { sprites, test: DepthTest::sun(at, VIEWPORT), point });
+    }
     if let Some(texture) = texture_name(sun.texture + 51) {
         let uv = [Vec2::ZERO, Vec2::ONE];
         sprites.push(Sprite { corners: square(at, sun.half_size()), uv, rgb: gs_rgb(sun.colour), alpha: [1.0, sun.intensity], texture });
@@ -572,6 +578,9 @@ mod tests {
         let x = (d.sprites[0].corners[0].x + d.sprites[0].corners[3].x) * 0.5;
         let f = (d.sprites[1].corners[0].x + d.sprites[1].corners[3].x) * 0.5;
         assert_eq!(f, 256.0 + (x - 256.0) * 1.3);
+        // No intensity: neither the sun nor its flares.
+        let s = Sun { elevation: 0.0, azimuth: 90.0, intensity: 0.0, ..Sun::default() };
+        assert!(sun(&s, 1.0, &camera).unwrap().sprites.is_empty());
         // Behind: none; no sun for texture −1.
         assert!(sun(&Sun { azimuth: 270.0, ..Sun::default() }, 1.0, &camera).is_none());
         assert!(sun(&Sun { texture: -1, azimuth: 90.0, ..Sun::default() }, 1.0, &camera).is_none());

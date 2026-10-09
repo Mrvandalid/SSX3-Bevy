@@ -192,8 +192,15 @@ impl Flow {
                 // The replay ended, `0x238220`, state 13 at once.
                 Request::Retry => self.set_state(13, 0, true, race, nis),
                 Request::Leave => self.events.push(Event::Leave),
-                // `gamestate_go_next` (`0x231310`).
-                Request::GoNext => self.request = Some((self.next, 0)),
+                // `0x231310` on the state, its `gamestate_go_next`
+                // (`0x233978`): the state's next, unless it is 0. Its
+                // parameter (`+0x04`) isn't kept: the next asked here is the
+                // results (7, or 12 before them), whose enter reads none.
+                Request::GoNext => {
+                    if self.next != 0 {
+                        self.request = Some((self.next, 0));
+                    }
+                }
             }
         }
         self.step(race, nis);
@@ -299,9 +306,11 @@ impl Flow {
             }
             // `gamestate_racing_enter` (`0x234CF8`).
             4 => self.overlays.close_all(),
-            // `gamestate_finish_enter` (`0x233B28`).
+            // `gamestate_finish_enter` (`0x233B28`): the overlays closed,
+            // the cinematic stopped.
             5 => {
                 self.overlays.close_all();
+                nis.stop(0);
                 self.phase = 0;
                 self.timer = FINISH_WAIT;
             }
