@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use glam::{Mat4, Vec3};
 use ssx3_formats::world::{World, model::ObjectId};
-use ssx3_script::world::{Runtime, Touch};
+use ssx3_script::world::{Origin, Runtime, Touch};
 
 use crate::collide::{CollisionWorld, Source};
 
@@ -31,6 +31,8 @@ pub struct Scripts {
     /// The game's random numbers as the scripts draw them, handed to each
     /// runtime for its call ([`Scripts::with_rand`] lends the race's).
     pub rand: crate::rand::Rand,
+    /// What each location's scripts start from, for a restart.
+    origins: Vec<Origin>,
 }
 
 impl Scripts {
@@ -43,8 +45,21 @@ impl Scripts {
     pub fn new_in(w: &World, keep: impl Fn(u8) -> bool, modes: [i32; 3]) -> Self {
         // One generator through every location's start scripts.
         let mut rand = crate::rand::Rand::default();
-        let runtimes = w.scripts.iter().filter(|(l, _)| keep(*l)).filter_map(|(l, _)| Some((*l, Runtime::from_world_with(w, *l, modes, &mut rand)?))).collect();
-        Scripts { runtimes, off: HashSet::new(), posed: HashSet::new(), rails_off: HashSet::new(), rail_holders: HashSet::new(), boxed: HashSet::new(), rolling: HashSet::new(), rand }
+        let origins: Vec<Origin> = w.scripts.iter().filter(|(l, _)| keep(*l)).filter_map(|(l, _)| Origin::from_world(w, *l, modes)).collect();
+        let runtimes = origins.iter().map(|o| (o.location(), o.start(&mut rand))).collect();
+        Scripts { runtimes, off: HashSet::new(), posed: HashSet::new(), rails_off: HashSet::new(), rail_holders: HashSet::new(), boxed: HashSet::new(), rolling: HashSet::new(), rand, origins }
+    }
+
+    /// The scripts started again where the world left them, for a race's
+    /// restart (`0x230170`: the script manager reset, the objects cleared,
+    /// every instance's flags back to the world's (`world_reset_instance_flags`),
+    /// then `scripts_start`): each location's runtime made anew, its start
+    /// scripts drawing on from `rand` (the game's one generator), then the
+    /// collision brought in line, what the old scripts hid or moved put back.
+    pub fn restart(&mut self, rand: &mut crate::rand::Rand, world: &mut CollisionWorld) {
+        self.runtimes = self.origins.iter().map(|o| (o.location(), o.start(rand))).collect();
+        self.rand = *rand;
+        self.sync(world);
     }
 
     /// A tick: activation near `players` and the objects; then, given the

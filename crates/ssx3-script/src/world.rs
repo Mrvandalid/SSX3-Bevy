@@ -1057,6 +1057,54 @@ const MODE_TABLES: [&[i32]; 3] = [&[0, 1, 2, 3, 4, 5, 6, 0], &[0, 1, 2, 0], &[0,
 /// The activation box's half-size (`0x4A5BE0`), the move that forces a new
 /// query, and the ticks between queries.
 const ACTIVATE_HALF: f32 = 15_000.0;
+/// What a location's scripts start from, kept so they can start again: a
+/// race's restart resets the script manager and starts the scripts anew
+/// (`wscriptman_reset`, `scripts_start`, from `0x230170`).
+#[derive(Clone)]
+pub struct Origin {
+    location: u8,
+    scripts: Scripts,
+    instances: Vec<InstanceInfo>,
+    splines: HashMap<u32, Spline>,
+    avalanche: Vec<u8>,
+    anim_models: HashMap<ObjectId, std::sync::Arc<AnimModel>>,
+    modes: [i32; 3],
+}
+
+impl Origin {
+    /// A location's scripts as the world holds them, if it has any, for a
+    /// game mode ([`Runtime::modes`]).
+    pub fn from_world(w: &World, location: u8, modes: [i32; 3]) -> Option<Self> {
+        let scripts = w.scripts.iter().find(|(l, _)| *l == location)?.1.clone();
+        let splines = w.splines.iter().filter(|(l, _, _)| *l == location).map(|(_, rid, s)| (*rid, s.clone())).collect();
+        let instances = instance_infos(w, location);
+        let anim_models = instances
+            .iter()
+            .filter_map(|i| {
+                let m = w.models.get(&i.model)?;
+                m.objects.iter().any(|o| o.track.is_some()).then(|| (i.model, std::sync::Arc::new(AnimModel::new(m))))
+            })
+            .collect();
+        Some(Origin { location, scripts, instances, splines, avalanche: w.avalanche.get(&location).cloned().unwrap_or_default(), anim_models, modes })
+    }
+
+    pub fn location(&self) -> u8 {
+        self.location
+    }
+
+    /// The runtime made and started, its start scripts drawing from `rand`.
+    pub fn start(&self, rand: &mut crate::rand::Rand) -> Runtime {
+        let mut rt = Runtime::new(self.location, self.scripts.clone(), self.instances.clone(), self.splines.clone());
+        rt.slides = crate::slide::Slides::new(self.avalanche.clone());
+        rt.anim_models = self.anim_models.clone();
+        rt.modes = self.modes;
+        rt.rand = *rand;
+        rt.start();
+        *rand = rt.rand;
+        rt
+    }
+}
+
 /// How deep followers of followers are followed (native 18).
 const FOLLOW_DEPTH: usize = 4;
 const ACTIVATE_MOVE: f32 = 2000.0;
@@ -1078,24 +1126,7 @@ impl Runtime {
     /// [`Runtime::from_world_in`], its start scripts drawing from `rand`
     /// (the game's one generator).
     pub fn from_world_with(w: &World, location: u8, modes: [i32; 3], rand: &mut crate::rand::Rand) -> Option<Self> {
-        let scripts = w.scripts.iter().find(|(l, _)| *l == location)?.1.clone();
-        let splines = w.splines.iter().filter(|(l, _, _)| *l == location).map(|(_, rid, s)| (*rid, s.clone())).collect();
-        let instances = instance_infos(w, location);
-        let anim_models = instances
-            .iter()
-            .filter_map(|i| {
-                let m = w.models.get(&i.model)?;
-                m.objects.iter().any(|o| o.track.is_some()).then(|| (i.model, std::sync::Arc::new(AnimModel::new(m))))
-            })
-            .collect();
-        let mut rt = Runtime::new(location, scripts, instances, splines);
-        rt.slides = crate::slide::Slides::new(w.avalanche.get(&location).cloned().unwrap_or_default());
-        rt.anim_models = anim_models;
-        rt.modes = modes;
-        rt.rand = *rand;
-        rt.start();
-        *rand = rt.rand;
-        Some(rt)
+        Some(Origin::from_world(w, location, modes)?.start(rand))
     }
 
     pub fn new(location: u8, scripts: Scripts, instances: Vec<InstanceInfo>, splines: HashMap<u32, Spline>) -> Self {

@@ -291,6 +291,39 @@ impl Race {
         Race { course, tuning, trick_tuning: TrickTuning::default(), racers, clock: -countdown, counting: countdown > 0.0, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| crate::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, relations, anims: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default(), draws: None }
     }
 
+    /// The race set up again on its grid, as a restart does (`0x230298`,
+    /// and the retry, state 13: the event's handler set up again and every
+    /// rider placed anew by state 1, `docs/code/gameflow.md`), with a
+    /// countdown of `countdown` seconds. What carries over is what the game
+    /// keeps outside the riders: the course, each rider's character and
+    /// stance, the event's rival, the anims, the random numbers (passed on
+    /// by the caller, after the scripts' start), and the rivalries as the
+    /// knocks left them, decayed once more as the event is set up
+    /// (`gamestate_setup_leave`'s `aggression_decay`, outside World
+    /// Circuit).
+    pub fn restarted(&self, world: &CollisionWorld, countdown: f32) -> Race {
+        let player = self.racers.first().is_some_and(|r| matches!(r.control, Control::Player));
+        let mut race = Race::new(world, self.course.clone(), self.tuning.clone(), self.racers.len(), player, countdown);
+        for (r, old) in race.racers.iter_mut().zip(&self.racers) {
+            r.board.goofy = old.board.goofy;
+            r.board.character = old.board.character;
+        }
+        race.trick_tuning = self.trick_tuning.clone();
+        race.rival_character = self.rival_character;
+        race.anims = self.anims.clone();
+        race.relations = self.relations.clone();
+        race.decay_rivalries();
+        race.rand = self.rand;
+        race
+    }
+
+    /// `aggression_decay` (`0x155EC8`) for the riders in the race: as an
+    /// event is set up outside World Circuit, and in races once the
+    /// players have stopped past the line (`gamestate_finish_tick`).
+    pub fn decay_rivalries(&mut self) {
+        self.relations.decay(&self.racers.iter().map(|r| (bank(r), r.board.character)).collect::<Vec<_>>());
+    }
+
     /// A reset the world's scripts ask for (native 27 kind 5: a reset
     /// plane's touch; `rider_reset_to_path` kind 4): back on the path
     /// where the rider is.
