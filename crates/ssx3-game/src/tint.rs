@@ -1,7 +1,7 @@
 //! The screen tint (`docs/code/render.md`, *Full-screen passes*;
 //! [`ssx3_fx::tint`]): each tick the camera's WorldPainter screen-tint
-//! query at the eye, on the location your rider's ground is in (as the
-//! fog's); each frame a full-screen pass after the fog and the light glow
+//! query at the eye, on the location of the last patch your rider stood
+//! on (gp+0x788, as the fog's); each frame a full-screen pass after the fog and the light glow
 //! (`glow.rs`) that multiplies every pixel by one colour and adds another,
 //! in the GS's 8-bit values (`tint_apply` `0x390138`).
 

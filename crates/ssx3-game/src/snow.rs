@@ -94,8 +94,8 @@ fn setup(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asse
 /// `snowfall_tick`, in object group 2 after the riders' tick (`FixedLast`,
 /// the SnowFall object ahead of the splashes: `gamemodule_load` makes it
 /// after them and the object manager puts each new object first, `0x3546D0`):
-/// the camera's weather at the eye, on the location your rider's ground is
-/// in, then each box's step.
+/// the camera's weather at the eye, on the location of the last patch your
+/// rider stood on (gp+0x788), then each box's step.
 fn tick(
     ride: Option<Res<crate::ride::Ride>>,
     painters: Option<Res<Painters>>,

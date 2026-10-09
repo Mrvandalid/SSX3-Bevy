@@ -1,7 +1,7 @@
 //! The light glow (`docs/code/render.md`, *Full-screen passes*;
 //! [`ssx3_fx::glow`]): each tick the camera's WorldPainter light-glow
-//! query at the eye, on the location your rider's ground is in (as the
-//! fog's); each frame, after the fog and before the screen tint, the frame
+//! query at the eye, on the location of the last patch your rider stood
+//! on (gp+0x788, as the fog's); each frame, after the fog and before the screen tint, the frame
 //! shrunk into a 256 × 256 buffer with the threshold, halved three times,
 //! and the buffers whose strengths are set added back over it, in the GS's
 //! 8-bit values (`glow_draw_view` `0x36C2D0`).

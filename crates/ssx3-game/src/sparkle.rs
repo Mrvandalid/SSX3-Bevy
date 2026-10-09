@@ -70,7 +70,7 @@ fn query_surface(ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<crat
     let (eye, location) = match &ride {
         Some(r) => {
             let Some(c) = &r.camera else { return };
-            ((c.view.x, c.view.y), r.race.racers[0].board.location)
+            ((c.view.x, c.view.y), r.race.painter.location)
         }
         None => {
             let Some(t) = cameras.iter().next() else { return };

@@ -91,7 +91,7 @@ pub fn light_instances(
     // The WorldPainter the query reads is the player's location's (gp+0x788,
     // set by the riders' effects step from the player's ground); with no
     // race, the instance's own.
-    let player = ride.as_ref().and_then(|r| r.race.racers.first()).map(|r| r.board.location);
+    let player = ride.as_ref().map(|r| r.race.painter.location);
     for (e, mut inst, root) in &mut instances {
         if inst.meshes.is_empty() {
             inst.meshes = children.iter_descendants(e).filter(|&d| meshes.contains(d)).collect();

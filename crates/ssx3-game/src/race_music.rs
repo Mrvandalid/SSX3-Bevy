@@ -475,8 +475,8 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, rm: Option<ResMut<RaceMusic>>, speec
     (rm.crashed, rm.resetting) = (crashed, resetting);
     // The music and mix zones under you (`music_zone_rider_tick`, the
     // rider's phase 10): the WorldPainter's records at your (x, y), −1s
-    // off the map.
-    if let Some(p) = ride.painters.get(&you.board.location) {
+    // off the map; the WorldPainter gp+0x788's, as every query's.
+    if let Some(p) = ride.painters.get(&ride.race.painter.location) {
         let (x, y) = (you.board.pos.x, you.board.pos.y);
         let rec = p.layer(setting::MUSIC).and_then(|l| l.record(x, y));
         let (a, b) = rec.and_then(|r| Some((r.int(1)?, r.int(2)?))).unwrap_or((-1, -1));

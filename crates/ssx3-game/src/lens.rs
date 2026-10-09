@@ -99,8 +99,8 @@ fn setup(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asse
     }
 }
 
-/// The camera's Sun query at its eye, on the location your rider's ground
-/// is in, as the fog's.
+/// The camera's Sun query at its eye, on the location of the last patch
+/// your rider stood on (gp+0x788), as the fog's.
 fn query_sun(ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, With<Camera3d>>, lens: Option<ResMut<Lens>>, args: Res<crate::Args>) {
     let (Some(painters), Some(mut lens)) = (painters, lens) else { return };
     let Some((eye, location)) = camera_place(&ride, &cameras, &args) else { return };

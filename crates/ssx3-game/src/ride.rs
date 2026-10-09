@@ -641,7 +641,8 @@ pub(crate) fn restart(ride: &mut Ride, scripts: Option<&mut crate::world::WorldS
 /// is placed anew, `rider_place`): the course's triggers at your rider's
 /// position first (`0x16D390`, from the rider's post-step), then the
 /// controller and the camera object, which asks the WorldPainter of the
-/// location your rider's ground is in for its far plane (afresh after
+/// location of the last patch your rider stood on (gp+0x788,
+/// [`ssx3_ride::camera::PainterLocation`]) for its far plane (afresh after
 /// `restart`, or while the screen's transition is nearly opaque). The
 /// race's camera is made on your `chosen` camera (`cam_ctrl_init`), and
 /// takes a new choice at once (`cam_ctrl_choose`).
@@ -649,7 +650,7 @@ pub(crate) fn step_camera(ride: &mut Ride, placed: bool, restart: bool, chosen: 
     let target = camera_target(ride, 0);
     let params = camera::chase(chosen);
     let r = &mut *ride;
-    let painter = r.painters.get(&r.race.racers[0].board.location);
+    let painter = r.painters.get(&r.race.painter.location);
     match r.camera.as_mut() {
         Some(c) => {
             if placed {

@@ -148,6 +148,40 @@ pub const ONE_PLAYER: Planes = Planes { fov: std::f32::consts::FRAC_PI_4, near: 
 /// Split screen's: the far plane at 200 m (`gp−0x51D0`).
 pub const TWO_PLAYERS: Planes = Planes { far: 20_000.0, ..ONE_PLAYER };
 
+/// The location whose WorldPainter every query asks (gp+0x788, read by
+/// `wp_query_at`, `0x2C04A0`): the camera's far plane and fog, the riders'
+/// and instances' light sets, the sparkles, the music zones. Only the
+/// effects' step for view 0 sets it (`fx_view_step`, `0x2ED1B8`, the
+/// riders' tick phase 9), each tick: first, while a NIS plays (gp+0xA84,
+/// set by `nis_play` `0x278C90` and cleared by `nis_stop` `0x27BCB8` and the
+/// script engine's teardown `0x2782B8`, through `0x2EF090`), the location of
+/// the loaded event's own section (the section manager's `+0x1BC`, its
+/// record `0x442098` + 0x28 × event, word 0; that section's id
+/// `0x441D6C` + 16 × section, `0x22E088`) when the world has it active (its
+/// location record's `+0x24` is 6) and it isn't the one last written
+/// (gp+0xA94, −1 at boot, written with gp+0x788 each time, so the test
+/// never changes what is kept); then, when the rider's ground instance is a
+/// terrain patch (`Rider+0x430` not −1: `ground_probe`, `air_touchdown`
+/// and `tumble_probe` write −1 for anything else, and the rails leave it),
+/// the patch's location (the id's low byte), which so wins over the NIS's.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PainterLocation {
+    /// gp+0x788 (0 at boot).
+    pub location: u8,
+}
+
+impl PainterLocation {
+    /// `fx_view_step`'s update for view 0: `nis` the event's location while
+    /// a NIS plays and the world has it active, `ground` the location of
+    /// the terrain patch the rider's ground instance is (none on anything
+    /// else).
+    pub fn step(&mut self, nis: Option<u8>, ground: Option<u8>) {
+        if let Some(l) = ground.or(nis) {
+            self.location = l;
+        }
+    }
+}
+
 /// The WorldPainter's camera setting (type 4) as the camera object queries
 /// it, each tick at its eye's (x, y) (`fx_view_step`, `0x2ED1B8`, on the
 /// camera's own slot, then `0x2EE0E0` reads it): a `WorldPainterQuery`
@@ -1306,8 +1340,7 @@ impl Camera {
 
     /// A tick: the controller (`0x161B20`, `0x161C28`), the blend, the
     /// ground clearance and the shake, then the planes, with `painter` the
-    /// WorldPainter of the location your rider is in (gp+0x788, which the
-    /// effects set from the rider's ground, `fx_view_step`); the shake
+    /// WorldPainter of gp+0x788 ([`PainterLocation`]); the shake
     /// draws from `rand_clock` (`clock`).
     pub fn step(&mut self, t: &Target, world: &CollisionWorld, painter: Option<&painter::Painter>, clock: &mut Rand) {
         // `0x161B20`: a stall's arc brings in SPOKE over 0.83 s; once faster
@@ -1731,6 +1764,26 @@ mod tests {
             t.root += t.vel / 60.0;
             c.step(t, w, None, &mut Rand::default());
         }
+    }
+
+    /// gp+0x788: 0 at boot; a patch under your rider sets it, anything else
+    /// leaves it; while a NIS plays the event's location comes in, but your
+    /// rider's patch wins over it.
+    #[test]
+    fn the_painter_location_follows_the_patches_under_you() {
+        let mut p = PainterLocation::default();
+        assert_eq!(p.location, 0);
+        p.step(None, None);
+        assert_eq!(p.location, 0);
+        p.step(None, Some(8));
+        assert_eq!(p.location, 8);
+        // On an instance, a rail or in the air the ground instance is −1.
+        p.step(None, None);
+        assert_eq!(p.location, 8);
+        p.step(Some(12), None);
+        assert_eq!(p.location, 12);
+        p.step(Some(12), Some(9));
+        assert_eq!(p.location, 9);
     }
 
     #[test]

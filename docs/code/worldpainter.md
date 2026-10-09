@@ -160,7 +160,7 @@ Every record's data starts with a f32 **rate** word, then its values. Each type 
 
 **`wp_query_at(query, x, y, f)`** (`0x2C04A0`, the vtable's `+0x14`; it returns the setting object):
 1. Unless the object's distance is −99999 (its first query), the horizontal distance from the last (x, y) is added to it; (x, y) is kept.
-2. The location is gp+0x788 (`0x4A31F8`), written by the effects step `0x2ED1B8` (the riders' tick phase 9) from the rider's location. With that location's block linked, layers present, the query's layer present and a record under (x, y) (`wp_layer_record` → `wp_layer_find` → the quadtree) of the query's type:
+2. The location is gp+0x788 (`0x4A31F8`), written by the effects step `0x2ED1B8` (the riders' tick phase 9) for view 0 only: the location of the terrain patch that rider stands on, else, while a NIS plays, the event's own ([effects.md](effects.md), `fx_view_step`; ported: `ssx3_ride::camera::PainterLocation`). With that location's block linked, layers present, the query's layer present and a record under (x, y) (`wp_layer_record` → `wp_layer_find` → the quadtree) of the query's type:
    - values already equal to the record's (`+0x224`) reset the distance to 0;
    - on the first query, a snap (blend with −1, so f² = 1) and the distance 0;
    - with an explicit f (anything but −99999), a blend by f;
@@ -200,7 +200,7 @@ A debug view (`0x2BB3E0` → `0x2BB408`, from `0x38F350`) draws the current loca
 - ~~Banks 8 and 9; the crowd request's meaning; what `0x2A31F8` does for id 77.~~ The location's kind-20 banks, the last streamed in (*The trigger infos*); a request frame and the crowd instance's sources (*The crowd's sources*); the PA's rider line.
 - Which location's kind-20 banks are loaded at a place follows the stream's load order (`0x3AA9B8`), not read.
 - What the audio does with the music pair, the mix and the ambience values (`0x28D6B0`, `0x2899C0`, `0x289720`), and the effects with theirs; the fields of Sun, Light glow, Lighting and Weather.
-- The location index gp+0x788 is one for both players: with two players, both query the location of whichever rider set it last.
+- The location index gp+0x788 is one for both players, and only view 0's rider sets it (`fx_view_step`, read again 2026-10-09): with two players, the second's queries ask the first's location.
 - The defaults (`0x4D3518`–`0x4D3894`, and the constants at `0x49E784` the Fog constructor reads) are not matched to types.
 - ~~Whether the octree's insert (`0x3289F0`) can place an entry below level 11, where the gather never looks.~~ It can't: the octree never goes below level 11 ([world.md](world.md)).
 - The kind-13 header float (1.24) and the entries' two hashes are not read by any code seen.

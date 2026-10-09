@@ -77,7 +77,7 @@ fn step_views(ride: Option<Res<crate::ride::Ride>>, lighting: Option<Res<Lightin
         views.picked = vec![Vec::new(); racers.len()];
     }
     // Every view asks the WorldPainter of gp+0x788: the player's location.
-    let painter = racers.first().and_then(|r| ride.painters.get(&r.board.location));
+    let painter = ride.painters.get(&ride.race.painter.location);
     let Views { views, picked } = &mut *views;
     for (k, (view, racer)) in views.iter_mut().zip(racers).enumerate() {
         let b = &racer.board;

@@ -363,7 +363,8 @@ pub struct Board {
     /// path ([`Events::reset_ground`]).
     pub ground_flags: u16,
     /// The ground under the board when it is a terrain patch, as the ground
-    /// probe or the tumble's (`Board::tumble_probe`) last found it: the
+    /// probe, the touchdown (`air_touchdown`) or the tumble's
+    /// (`Board::tumble_probe`) last found it: the
     /// patch's id and the hit's (u, v) on it (the
     /// game's ground instance `Rider+0x430` and (s, t) `+0xAAC`, `+0xAB0`,
     /// where the effects sample the ground colour); `None` on anything else
@@ -3128,6 +3129,10 @@ impl Board {
         self.ground_point = hit.point;
         self.ground_vel = ground;
         self.location = world.tris[hit.tri as usize].location;
+        // The ground instance the effects sample: the patch landed on and
+        // the (s, t) there, or none on anything else (`0x139E98`–`0x139ED8`:
+        // `Rider+0x430` the patch's id or −1, `+0xAAC`, `+0xAB0`).
+        self.ground_patch = world.patch_hit(&hit, at - up * 200.0, up).map(|(id, u, v, _)| (id, u, v));
         let s = surface::surface(self.surface);
         let height = match self.bone {
             Some(_) => {

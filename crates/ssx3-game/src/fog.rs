@@ -1,9 +1,9 @@
 //! The depth fog (`docs/code/render.md`, *Full-screen passes*;
 //! [`ssx3_fx::fog`]): each tick the camera's WorldPainter fog query at the
-//! eye, on the location your rider's ground is in; each frame a full-screen
-//! pass after the 3D draws that pulls every pixel whose depth lies past the
-//! Z buffer's step 0xFFFF toward the fog colour by the CLUT's visibility at
-//! its depth: pixel = fog + (pixel − fog) × visibility, in the GS's 8-bit
+//! eye, on the location of the last patch your rider stood on (gp+0x788);
+//! each frame a full-screen pass after the 3D draws that pulls every pixel
+//! whose depth lies past the Z buffer's step 0xFFFF toward the fog colour
+//! by the CLUT's visibility at its depth: pixel = fog + (pixel − fog) × visibility, in the GS's 8-bit
 //! values (`fog_apply` `0x36AC98`).
 
 use bevy::asset::{embedded_asset, load_embedded_asset};
@@ -75,14 +75,15 @@ pub struct DepthFog {
 }
 
 /// The game's eye and location for the camera's queries (effects record
-/// 6): your rider's camera and ground, riding; else the free camera, on
-/// Snow Jam's map.
+/// 6): your rider's camera and the WorldPainter's location (gp+0x788,
+/// [`ssx3_ride::camera::PainterLocation`]), riding; else the free camera,
+/// on Snow Jam's map.
 pub fn camera_place(ride: &Option<Res<crate::ride::Ride>>, cameras: &Query<&Transform, With<Camera3d>>, args: &crate::Args) -> Option<((f32, f32), u8)> {
     match ride {
         // The race's camera asks once it is made.
         Some(r) => {
             let c = r.camera.as_ref()?;
-            Some(((c.view.x, c.view.y), r.race.racers[0].board.location))
+            Some(((c.view.x, c.view.y), r.race.painter.location))
         }
         None => {
             let t = cameras.iter().next()?;
