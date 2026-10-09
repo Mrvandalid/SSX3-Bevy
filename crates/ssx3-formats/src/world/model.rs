@@ -28,6 +28,20 @@ pub struct Model {
     /// The length of its objects' animation (s; header `+0x14`), where an
     /// AnimObject's time ends (`docs/code/scripts.md`).
     pub anim_length: f32,
+    /// Its flags (header `+0x10`, [`model_flag`]).
+    pub flags: u32,
+}
+
+/// Bits of a model's flags (header `+0x10`, read by `gfx_draw_model`
+/// `0x37DD78`; `docs/code/render.md`, *Models*).
+pub mod model_flag {
+    /// The environment map's coordinates come from the normals, turned to
+    /// face the camera from the instance's box (draw flag 0x100, the kind-3
+    /// program's routine 413): every model with environment-mapped
+    /// materials on the disc has it.
+    pub const ENV_FACING: u32 = 0x2;
+    /// Drawn on layer 7 with Z writes off.
+    pub const NO_Z_WRITE: u32 = 0x8;
 }
 
 #[derive(Debug, Clone)]
@@ -74,8 +88,16 @@ pub struct Mesh {
     /// Index into [`Model::materials`].
     pub material: usize,
     /// The record's second half-word: flag 8 makes the renderer treat the
-    /// mesh as alpha-blended (adds material flag 0x04, `gfx_draw_model`).
+    /// mesh as alpha-blended (adds material flag 0x04, `gfx_draw_model`);
+    /// 2 and 4 ask for the second pass ([`Mesh::second_pass`]).
     pub flags: u16,
+    /// Whether the kind-3 program draws the mesh a second time, the
+    /// environment pass: the model links (`world_model_link_mscal`
+    /// `0x3ABB98`, `world_instance_link_chain` `0x3AC058`) add a second
+    /// `MSCAL` after each batch whose geometry address has bit 31, the model's
+    /// own chains also after every batch of a mesh with record flags 2 or 4
+    /// (`docs/code/render.md`, *Models: the environment pass*).
+    pub second_pass: bool,
     pub positions: Vec<Vec3>,
     pub normals: Vec<Vec3>,
     pub uvs: Vec<[f32; 2]>,
@@ -88,7 +110,8 @@ pub fn parse_model(data: &[u8]) -> Result<Model> {
     r.seek(4)?;
     let object_count = r.u32_le()? as usize;
     let objects_at = r.u32_le()? as usize;
-    r.seek(0x14)?;
+    r.seek(0x10)?;
+    let flags = r.u32_le()?;
     let anim_length = r.f32_le()?;
     let scale = [r.f32_le()?, r.f32_le()?, r.f32_le()?];
     let data_base = r.u32_le()? as usize;
@@ -130,7 +153,7 @@ pub fn parse_model(data: &[u8]) -> Result<Model> {
         let track = if track_at == 0 { None } else { Some(track(data, track_at)?) };
         objects.push(Object { parent: usize::try_from(parent).ok().filter(|&p| p < object_count), matrix, meshes, bounds, mesh_flags, track });
     }
-    Ok(Model { materials, objects, anim_length })
+    Ok(Model { materials, objects, anim_length, flags })
 }
 
 /// A track: six rest floats, a channel mask (`+0x18`), the channel count
@@ -224,6 +247,9 @@ fn meshes_of(data: &[u8], at: usize, data_base: usize, scale: Vec3) -> Result<Ve
         let chain = r.u24_le()? as usize;
         let mut m = mesh(data, data_base + chain, data_base, scale, material)?;
         m.flags = flags;
+        // The model's own chain (lit instances) also after every batch of
+        // a mesh flagged 2 or 4 (`world_model_link_mscal`).
+        m.second_pass |= flags & 6 != 0;
         meshes.push(m);
     }
     Ok(meshes)
@@ -239,10 +265,14 @@ fn mesh(data: &[u8], chain: usize, data_base: usize, scale: Vec3, material: usiz
         let mut r = Reader::new(data, FORMAT);
         r.seek(tag)?;
         let lo = r.u32_le()?;
-        // Bit 31 is the DMA scratchpad flag; the address is still relative to the data base.
-        let addr = (r.u32_le()? & 0x7FFF_FFFF) as usize;
+        // Bit 31 is the DMA scratchpad flag, which the model links take for
+        // a batch with a second pass; the address is still relative to the
+        // data base.
+        let word = r.u32_le()?;
+        let addr = (word & 0x7FFF_FFFF) as usize;
         match (lo >> 28) & 7 {
             3 => {
+                out.second_pass |= word & 0x8000_0000 != 0;
                 let qwc = (lo & 0xFFFF) as usize * 16;
                 let packet = data.get(data_base + addr..data_base + addr + qwc).ok_or_else(|| bad(FORMAT, "packet out of range"))?;
                 // The tag's upper 8 bytes can hold VIF codes too.
@@ -369,6 +399,10 @@ pub struct Instance {
     /// The word at 0x90: `0xFFFF` for 39,910 instances, `0x1FFFF` for 1,203.
     /// Bit 16 marks trees (the 1,203 use 90 models, textured with bark and pine).
     pub flags: u32,
+    /// Its box in the world (min, max; cm, game axes; `+0x60`–`+0x74`): what
+    /// it collides by (`instance_list_query` `0x333F20`) and what
+    /// `gfx_draw_model` turns the environment map to face from.
+    pub bounds: ([f32; 3], [f32; 3]),
     /// Its own vertex colours, RGBA 5551 ([`unpack_rgba5551`]), one list per
     /// mesh of its model in object and mesh order, from its tail
     /// ([`instance_colours`]). Drawn in place of lighting unless the
@@ -382,6 +416,11 @@ pub fn parse_instance(data: &[u8]) -> Result<Instance> {
     let mut matrix = [[0.0; 4]; 4];
     for row in &mut matrix {
         *row = [r.f32_le()?, r.f32_le()?, r.f32_le()?, r.f32_le()?];
+    }
+    r.seek(0x60)?;
+    let mut bounds = ([0.0; 3], [0.0; 3]);
+    for v in bounds.0.iter_mut().chain(bounds.1.iter_mut()) {
+        *v = r.f32_le()?;
     }
     r.seek(0x78)?;
     let id = object_id(r.u32_le()?);
@@ -398,7 +437,7 @@ pub fn parse_instance(data: &[u8]) -> Result<Instance> {
     r.seek(0x98)?;
     let tail = r.u32_le()? as usize;
     let colours = instance_colours(data, tail)?;
-    Ok(Instance { id, matrix, scale, model, flags, colours })
+    Ok(Instance { id, matrix, scale, model, flags, bounds, colours })
 }
 
 /// The vertex colours in an instance's tail (at `tail`, the word at 0x98,
@@ -499,17 +538,31 @@ pub fn material_texture(data: &[u8]) -> Result<i16> {
     Ok(Reader::new(data, "material").u16_le()? as i16)
 }
 
+/// A material's second texture (+2; -1 for none): `gfx_draw_model` makes it
+/// the render state's second texture, the environment map (world textures
+/// 50, 62, 198 and 297 on the disc).
+pub fn material_second_texture(data: &[u8]) -> Result<i16> {
+    let mut r = Reader::new(data, "material");
+    r.seek(2)?;
+    Ok(r.u16_le()? as i16)
+}
+
 /// Bits of a material's flags word (+14), told from the textures they go with
-/// (`docs/formats/world.md` §8, survey: `ssx3-extract world-material-flags`).
+/// (`docs/formats/world.md` §8, survey: `ssx3-extract world-material-flags`)
+/// and read in `gfx_draw_model` (`docs/code/render.md`, *Models*).
 pub mod material_flag {
     /// Alpha-tested (cut out): 480 of the 522 materials with only bits 0–1 set
     /// have textures whose alpha is all or nothing.
     pub const ALPHA_TEST: u16 = 0x2;
     /// Alpha-blended: 370 of 397 with bits 0–2 have partial alpha.
     pub const ALPHA_BLEND: u16 = 0x4;
-    /// Environment-mapped with the second texture (+2, texture 50 in every
-    /// case); where neither alpha bit is set, the alpha is the reflection mask.
+    /// Environment-mapped with the second texture ([`material_second_texture`]),
+    /// added (ALPHA_2 mode 2).
     pub const ENV_MAP: u16 = 0x20;
+    /// With [`ENV_MAP`], the map weighted by the frame's alpha (ALPHA_2 mode
+    /// 17): where neither alpha bit is set, the texture's alpha is the
+    /// reflection mask.
+    pub const ENV_MASKED: u16 = 0x40;
 }
 
 /// A material's flags word (+14).

@@ -56,6 +56,8 @@ pub struct World {
     pub materials: HashMap<model::ObjectId, i16>,
     /// Material flags ([`model::material_flag`]) by material id.
     pub material_flags: HashMap<model::ObjectId, u16>,
+    /// The materials' second textures, the environment map's ([`model::material_second_texture`]).
+    pub material_env: HashMap<model::ObjectId, i16>,
     /// Collision meshes by `(location, id)`, kept for every location like models.
     pub collision: HashMap<model::ObjectId, collision::Collision>,
     /// Models that failed to parse, with the reason.
@@ -108,6 +110,7 @@ impl World {
                     ssb::kind::MATERIALS => {
                         w.materials.insert((b.track, b.rid), model::material_texture(b.data)?);
                         w.material_flags.insert((b.track, b.rid), model::material_flags(b.data)?);
+                        w.material_env.insert((b.track, b.rid), model::material_second_texture(b.data)?);
                     }
                     ssb::kind::COLLISION => {
                         w.collision.insert((b.track, b.rid), collision::parse(b.data)?);

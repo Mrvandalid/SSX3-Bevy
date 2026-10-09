@@ -391,3 +391,219 @@ pub fn material_flags(ssb_path: &Path) -> Result {
     }
     Ok(())
 }
+
+/// `world-env <ssb>`: the meshes whose material asks for an environment map
+/// (flags 0x20, 0x40) or whose record asks for the second pass, with what
+/// decides whether and how the game draws it (`docs/code/render.md`,
+/// *Models: the environment pass*): the model's flags (`+0x10`; 2 the
+/// normals' matrix, draw flag 0x100), the mesh record's flags (2 and 4 have
+/// the model link add the second `MSCAL`), the batches whose geometry
+/// address has bit 31 (their groups carry the second pass's packet, whose
+/// VIF codes are counted by kind), and the material's second texture.
+pub fn env_maps(ssb_path: &Path) -> Result {
+    use ssx3_formats::world::ssb;
+    let data = std::fs::read(ssb_path)?;
+    let names = names::Names::parse(&std::fs::read(ssb_path.with_extension("psm"))?, &std::fs::read(ssb_path.with_extension("phm"))?)?;
+    let w = World::load(&data, |_| true)?;
+    let mut uses = std::collections::HashMap::<(u8, u32), usize>::new();
+    for (_, i) in &w.instances {
+        *uses.entry(i.model).or_default() += 1;
+    }
+    let mut materials = std::collections::HashMap::<(u8, u32), (u16, i16)>::new();
+    let mut models = Vec::new();
+    let mut instances = Vec::new();
+    for group in ssb::groups(&data)? {
+        for b in ssb::blocks(&group)? {
+            match b.kind {
+                ssb::kind::MATERIALS if b.data.len() >= 16 => {
+                    let h = |o: usize| u16::from_le_bytes([b.data[o], b.data[o + 1]]);
+                    materials.insert((b.track, b.rid), (h(14), h(2) as i16));
+                }
+                ssb::kind::MODELS => models.push(((b.track, b.rid), b.data.to_vec())),
+                ssb::kind::INSTANCES if b.data.len() >= 0xA0 => instances.push(b.data.to_vec()),
+                _ => {}
+            }
+        }
+    }
+    let u32_at = |d: &[u8], o: usize| d.get(o..o + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()));
+    // A packet's VIF codes, the UNPACKs' data skipped.
+    let codes = |p: &[u8]| -> String {
+        let mut out = Vec::new();
+        let mut at = 0;
+        while at + 4 <= p.len() {
+            let c = u32_at(p, at);
+            at += 4;
+            let cmd = (c >> 24) & 0x7F;
+            let num = (c >> 16) & 0xFF;
+            match cmd {
+                0x60..=0x7F => {
+                    let n = if num == 0 { 256 } else { num } as usize;
+                    let (vn, vl) = (((cmd >> 2) & 3) as usize + 1, (cmd & 3) as usize);
+                    let bytes = if vl == 3 { 2 * n } else { vn * [4, 2, 1][vl] * n };
+                    out.push(format!("UNPACK{cmd:02x}@{:#x}", c & 0xFFFF));
+                    at += bytes.div_ceil(4) * 4;
+                }
+                0x20 => {
+                    out.push("STMASK".into());
+                    at += 4;
+                }
+                0x30 | 0x31 => {
+                    out.push(format!("ST{cmd:02x}"));
+                    at += 16;
+                }
+                0x01..=0x05 | 0x14 | 0x15 | 0x17 => out.push(format!("{cmd:02x}:{}", c & 0xFFFF)),
+                0x00 => {}
+                _ => {
+                    out.push(format!("?{c:08x}"));
+                    break;
+                }
+            }
+        }
+        out.join(" ")
+    };
+    let mut rows = std::collections::BTreeMap::<(u32, u16, u16, bool, i16), (usize, usize, usize, usize)>::new();
+    let mut env_models = std::collections::HashMap::new();
+    models.sort_by_key(|m| m.0);
+    for (id, d) in &models {
+        let (objects, objects_at, flags, base) = (u32_at(d, 4) as usize, u32_at(d, 8) as usize, u32_at(d, 0x10), u32_at(d, 0x24) as usize);
+        let mats: Vec<(u8, u32)> = (0..u32_at(d, 0x28) as usize).map(|k| u32_at(d, 0x2C + 4 * k)).map(|v| ((v & 0xFF) as u8, v >> 8)).collect();
+        let mut listed = false;
+        for o in 0..objects.min(4096) {
+            let meshes_at = u32_at(d, objects_at + 16 * o + 4) as usize;
+            if meshes_at == 0 {
+                continue;
+            }
+            let (count, array) = (u32_at(d, meshes_at + 28) as usize, u32_at(d, meshes_at + 32) as usize);
+            for m in 0..count.min(4096) {
+                let rec = u32_at(d, array + 4 * m) as usize;
+                let (mat, mflags, chain) = (u32_at(d, rec) & 0xFFFF, (u32_at(d, rec) >> 16) as u16, u32_at(d, rec + 4) & 0xFF_FFFF);
+                let Some(&(mf, second)) = mats.get(mat as usize).and_then(|k| materials.get(k)) else { continue };
+                if mf & 0x60 == 0 && mflags & 6 == 0 {
+                    continue;
+                }
+                env_models.insert(*id, base);
+                // The chain's batches, and those whose geometry address has
+                // bit 31: a group of geometry, normals, a spare qword and the
+                // ret (the last batch), or of two batches and two spare qwords.
+                let (mut at, mut batches, mut flagged) = (base + chain as usize, 0, 0);
+                for _ in 0..4096 {
+                    if (u32_at(d, at) >> 28) & 7 != 3 {
+                        break;
+                    }
+                    if u32_at(d, at + 4) & 0x8000_0000 == 0 {
+                        batches += 1;
+                        at += 0x20;
+                    } else if (u32_at(d, at + 0x30) >> 28) & 7 == 6 {
+                        batches += 1;
+                        flagged += 1;
+                        break;
+                    } else {
+                        batches += 2;
+                        flagged += 2;
+                        at += 0x60;
+                    }
+                }
+                let n = uses.get(id).copied().unwrap_or(0);
+                let e = rows.entry((flags, mf, mflags, flagged == batches, second)).or_default();
+                e.0 += 1;
+                e.1 += n;
+                e.2 += batches;
+                e.3 += flagged;
+                if !listed && n > 0 {
+                    listed = true;
+                    let name = names.lists[names::list::MODELS].iter().find(|(k, _)| k == id).map_or("?", |(_, s)| s.as_str());
+                    println!("{name} {id:?}: model flags {flags:#x}, mesh flags {mflags:#x}, material {mf:#06x} second {second}, {flagged}/{batches} batches flagged, {n} instances");
+                }
+            }
+        }
+    }
+    println!("(model flags, material flags, mesh flags, every batch flagged, second texture): meshes, instances of their models, batches, flagged");
+    for (k, v) in &rows {
+        println!("  {k:x?}: {v:?}");
+    }
+    // The instances' tails: what the model packet of each flagged group
+    // (relative to the model's data base) holds.
+    let model_data: std::collections::HashMap<_, _> = models.iter().map(|(id, d)| (*id, d)).collect();
+    let mut kinds = std::collections::BTreeMap::<String, usize>::new();
+    for d in &instances {
+        let model = u32_at(d, 0x80);
+        let model = ((model & 0xFF) as u8, model >> 8);
+        let (Some(&base), Some(md)) = (env_models.get(&model), model_data.get(&model)) else { continue };
+        let name = names.lists[names::list::MODELS].iter().find(|(k, _)| *k == model).map_or("?", |(_, s)| s.as_str());
+        if name.contains("groomer") {
+            // Where it stands, and the box `gfx_draw_model` centres the map on.
+            let f = |o: usize| f32::from_bits(u32_at(d, o));
+            println!("{name} {model:?}: at ({}, {}, {}), box +0x60 ({}, {}, {})..({}, {}, {})", f(0x40), f(0x44), f(0x48), f(0x60), f(0x64), f(0x68), f(0x6C), f(0x70), f(0x74));
+        }
+        let mut at = u32_at(d, 0x98) as usize;
+        for _ in 0..4096 {
+            match (u32_at(d, at) >> 28) & 7 {
+                6 => {
+                    at += 0x10;
+                    continue;
+                }
+                3 => {}
+                _ => break,
+            }
+            let packets: &[usize] = if u32_at(d, at + 4) & 0x8000_0000 == 0 {
+                &[]
+            } else if (u32_at(d, at + 0x30) >> 28) & 7 == 6 {
+                &[0x20]
+            } else {
+                &[0x40, 0x50]
+            };
+            for &p in packets {
+                let (lo, addr) = (u32_at(d, at + p), u32_at(d, at + p + 4));
+                let start = base + (addr & 0x7FFF_FFFF) as usize;
+                let bytes = md.get(start..start + 16 * (lo & 0xFFFF) as usize).unwrap_or(&[]);
+                *kinds.entry(codes(bytes)).or_default() += 1;
+            }
+            at += match packets.len() {
+                0 => 0x20,
+                1 => 0x40,
+                _ => 0x60,
+            };
+        }
+    }
+    // The box's centre against the model's own extent placed by the
+    // instance's matrix: whether the map's centre can be taken from the model.
+    let (mut worst, mut near, mut all) = (0.0f32, 0, 0);
+    for (_, inst) in w.instances.iter().filter(|(_, i)| env_models.contains_key(&i.model)) {
+        let Some(model) = w.models.get(&inst.model) else { continue };
+        let (mut lo, mut hi) = (glam::Vec3::splat(f32::MAX), glam::Vec3::splat(f32::MIN));
+        for (k, o) in model.objects.iter().enumerate() {
+            let mut to_model = glam::Mat4::IDENTITY;
+            let mut at = Some(k);
+            while let Some(i) = at {
+                if let Some(m) = &model.objects[i].matrix {
+                    to_model = glam::Mat4::from_cols_array_2d(m) * to_model;
+                }
+                at = model.objects[i].parent;
+            }
+            let to_world = glam::Mat4::from_cols_array_2d(&inst.matrix) * to_model;
+            for p in o.meshes.iter().flat_map(|m| &m.positions) {
+                let q = to_world.transform_point3(glam::Vec3::from(*p));
+                lo = lo.min(q);
+                hi = hi.max(q);
+            }
+        }
+        let stored = (glam::Vec3::from(inst.bounds.0) + glam::Vec3::from(inst.bounds.1)) * 0.5;
+        let apart = (stored - (lo + hi) * 0.5).length();
+        if apart > worst {
+            worst = apart;
+            println!("  {:?} of {:?}: its box's centre {apart} cm from its placed extent's", inst.id, inst.model);
+        }
+        near += usize::from(apart < 2.0);
+        all += 1;
+    }
+    println!("the boxes' centres against the placed models' extents: {near} of {all} within 2 cm, at most {worst} cm apart");
+    // The normals: V3-16 (with the mask) to positions + 2n.
+    let normals: usize = kinds.iter().filter(|(k, _)| k.starts_with("STMASK UNPACK79@")).map(|(_, n)| n).sum();
+    println!("the model packets in the tails' flagged groups: {} in all, {normals} the model's normals; by VIF codes:", kinds.values().sum::<usize>());
+    let mut kinds: Vec<_> = kinds.into_iter().collect();
+    kinds.sort_by_key(|k| std::cmp::Reverse(k.1));
+    for (k, n) in kinds.iter().take(12) {
+        println!("  {n:6} {k}");
+    }
+    Ok(())
+}

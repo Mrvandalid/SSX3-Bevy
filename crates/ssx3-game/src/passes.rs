@@ -19,7 +19,8 @@ use crate::gs::{ModelMaterial, TerrainMaterial};
 pub enum Pass {
     /// The terrain's second pass, the lightmap (`gs_terrain.wgsl`).
     Lightmap,
-    /// The terrain's environment pass (patch flags 0x20, 0x40).
+    /// The environment maps: the terrain's pass (patch flags 0x20, 0x40) and
+    /// the models' second pass (material flags 0x20, 0x40).
     Env,
     /// The riders' shadows on the terrain (`shadow.rs`).
     Shadows,
@@ -97,7 +98,7 @@ impl Pass {
     fn label(self) -> &'static str {
         match self {
             Pass::Lightmap => "terrain lightmap",
-            Pass::Env => "terrain environment map",
+            Pass::Env => "environment maps",
             Pass::Shadows => "rider shadows",
             Pass::Models => "world models",
             Pass::Particles => "script particles",
@@ -257,7 +258,7 @@ fn sync_materials(passes: Res<Passes>, mut terrain: ResMut<Assets<TerrainMateria
             m.params.off = terrain_off;
         }
     }
-    let model_off = UVec4::new(u32::from(!passes.on(Pass::Models)), 0, 0, 0);
+    let model_off = UVec4::new(u32::from(!passes.on(Pass::Models)), u32::from(!passes.on(Pass::Env)), 0, 0);
     let stale: Vec<_> = models.iter().filter(|(_, m)| m.params.off != model_off).map(|(id, _)| id).collect();
     for id in stale {
         if let Some(mut m) = models.get_mut(id) {

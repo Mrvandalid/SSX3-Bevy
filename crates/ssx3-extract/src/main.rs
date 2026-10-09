@@ -83,6 +83,7 @@ fn main() -> ExitCode {
         })(),
         ["world-material-flags", ssb] => world_models::material_flags(Path::new(ssb)),
         ["world-model", ssb, name] => world_models::model(Path::new(ssb), name),
+        ["world-env", ssb] => world_models::env_maps(Path::new(ssb)),
         ["world-helpers", ssb, tex] => (|| world_models::helpers(Path::new(ssb), tex.parse()?))(),
         ["world-splines", ssb, loc] => (|| world_models::splines(Path::new(ssb), loc.parse()?))(),
         ["rider-stances", out, rider] => rider_survey::stances(Path::new(out), rider),

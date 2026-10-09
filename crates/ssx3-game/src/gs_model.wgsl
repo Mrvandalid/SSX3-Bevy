@@ -1,9 +1,11 @@
 // A world model's mesh: its texture MODULATEd by the vertex colour, under the
 // material's alpha test and blend (`gs.rs`, `ModelMaterial`; docs/code/render.md,
 // "Models"). The colour is the instance's own, or on a lit instance the light
-// routine's quadratic in the normal.
+// routine's quadratic in the normal. A mesh with the second pass adds its
+// environment map ("Models: the environment pass").
 
 #import bevy_pbr::{mesh_functions, view_transformations::{position_world_to_clip, position_world_to_view}}
+#import bevy_pbr::mesh_view_bindings::view
 
 struct ModelParams {
     uv_offset: vec2<f32>,
@@ -11,13 +13,23 @@ struct ModelParams {
     lit: u32,
     clamp: vec4<u32>,
     light: array<vec4<f32>, 10>,
-    // The viewer's switch (`passes.rs`): x 1 hides the model.
+    // The viewer's switches (`passes.rs`): x 1 hides the model, y 1 leaves
+    // out its environment map.
     off: vec4<u32>,
+    // x: the second pass's blend (0 none, 1 ALPHA_2 mode 2, 2 mode 17);
+    // y: 1 for coordinates from the normals (model flag 2).
+    env: vec4<u32>,
+    // The centre of the instance's box in the mesh's own space.
+    env_centre: vec4<f32>,
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> params: ModelParams;
 @group(#{MATERIAL_BIND_GROUP}) @binding(1) var base_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(2) var base_sampler: sampler;
+#ifndef SKY
+@group(#{MATERIAL_BIND_GROUP}) @binding(3) var env_texture: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(4) var env_sampler: sampler;
+#endif
 
 struct Vertex {
     @builtin(instance_index) instance_index: u32,
@@ -40,6 +52,9 @@ struct ModelVertexOutput {
     @location(1) @interpolate(linear) color: vec4<f32>,
     // The depth (cm), for the mipmap level.
     @location(2) depth: f32,
+    // The second pass's texture coordinates (S and T with Q: perspective
+    // correct, as the GS divides ST x Q).
+    @location(3) env_uv: vec2<f32>,
 }
 
 // The kind-3 program's light routine (VU pair 279, the set scaled by 128 by
@@ -52,6 +67,28 @@ fn light(n: vec3<f32>) -> vec4<f32> {
         sum = sum + params.light[k].rgb * 128.0 * t[k];
     }
     return vec4<f32>(trunc(clamp(sum, vec3<f32>(0.0), vec3<f32>(255.0))), 128.0);
+}
+
+// The environment map's coordinates for a normal in world axes (Bevy's), as
+// the second pass's routine 413 makes them through the matrix
+// `gfx_draw_model` (0x37DD78, model flag 2) sends to VU 10-13: the object's
+// rotation, the camera's world-to-view rotation V (X right, Y up, Z forward),
+// then R, which turns the map to face the camera from the box's centre c,
+// then the clip-to-texture matrix 0x504160 (S = x/2 + 1/2, T = -y/2 + 1/2).
+// With d = -(c through V), a = (0, d.y, d.z) and b = (d.x, 0, d.z)
+// normalised, R's rows are (b.z, 0, -b.x), (a.y b.x, a.z, a.y b.z),
+// (a.z b.x, -a.y, a.z b.z) (row vectors).
+fn env_coordinates(n_world: vec3<f32>, centre_world: vec3<f32>) -> vec2<f32> {
+    // Bevy's view space looks down -Z, the game's down +Z.
+    let nb = (view.view_from_world * vec4<f32>(n_world, 0.0)).xyz;
+    let n = vec3<f32>(nb.x, nb.y, -nb.z);
+    let cb = (view.view_from_world * vec4<f32>(centre_world, 1.0)).xyz;
+    let d = -vec3<f32>(cb.x, cb.y, -cb.z);
+    let a = vec2<f32>(d.y, d.z) * inverseSqrt(d.y * d.y + d.z * d.z);
+    let b = vec2<f32>(d.x, d.z) * inverseSqrt(d.x * d.x + d.z * d.z);
+    let rx = n.x * b.y + n.y * a.x * b.x + n.z * a.y * b.x;
+    let ry = n.y * a.y - n.z * a.x;
+    return vec2<f32>(rx * 0.5 + 0.5, ry * -0.5 + 0.5);
 }
 
 @vertex
@@ -69,18 +106,25 @@ fn vertex(vertex: Vertex) -> ModelVertexOutput {
 #ifdef VERTEX_UVS_A
     out.uv = vertex.uv;
 #endif
+    // Without coordinates of its own the map takes the mesh's, as the first
+    // pass left them (routine 369 copies nothing).
+    out.env_uv = out.uv + params.uv_offset;
     out.color = vec4<f32>(128.0);
 #ifdef VERTEX_COLORS
     out.color = round(vertex.color * 255.0);
 #endif
 #ifdef VERTEX_NORMALS
+    // The normal turned by the instance's rotation, without its scale (the
+    // 3 x 3 at VU 25-27; the environment matrix's rotation rows), into world
+    // axes, not renormalised.
+    let m = mat3x3<f32>(world_from_local[0].xyz, world_from_local[1].xyz, world_from_local[2].xyz);
+    let n = m * vertex.normal / length(world_from_local[0].xyz);
     if (params.lit != 0u) {
-        // The normal turned by the instance's rotation, without its scale (the
-        // 3 x 3 at VU 25-27), in game axes: Bevy's (x, y, z) is the game's
-        // (x, z, -y).
-        let m = mat3x3<f32>(world_from_local[0].xyz, world_from_local[1].xyz, world_from_local[2].xyz);
-        let n = m * vertex.normal / length(world_from_local[0].xyz);
+        // In game axes: Bevy's (x, y, z) is the game's (x, z, -y).
         out.color = light(vec3<f32>(n.x, -n.z, n.y));
+    }
+    if (params.env.y != 0u) {
+        out.env_uv = env_coordinates(n, (world_from_local * params.env_centre).xyz);
     }
 #endif
     return out;
@@ -117,15 +161,33 @@ fn fragment(in: ModelVertexOutput) -> @location(0) vec4<f32> {
     // MODULATE: (T * C) >> 7 per channel, at most 255.
     let rgb = min(floor(t.rgb * c.rgb / 128.0), vec3<f32>(255.0));
     let a = min(floor(t.a * c.a / 128.0), 255.0);
+    // The second pass, in context 2 right after each batch's first: the map
+    // MODULATEd by the same vertex colours (routine 1644 rewrites only ST),
+    // added (ALPHA_2 mode 2) or added by the alpha the first pass left in
+    // the frame, this pixel's own (mode 17: context 2's FRAME masks the
+    // alpha), under COLCLAMP 1.
+    var e = vec3<f32>(0.0);
+#ifndef SKY
+    if params.env.x != 0u && params.off.y == 0u {
+        // CLAMP_2 both ways; the level by the depth, as the first's.
+        let env_lod = gs_lod(in.depth, textureNumLevels(env_texture));
+        let env_half = 0.5 / vec2<f32>(textureDimensions(env_texture, u32(ceil(env_lod))));
+        let s = round(textureSampleLevel(env_texture, env_sampler, clamp(in.env_uv, env_half, 1.0 - env_half), env_lod) * 255.0);
+        e = min(floor(s.rgb * c.rgb / 128.0), vec3<f32>(255.0));
+        if params.env.x == 2u {
+            e = floor(e * a / 128.0);
+        }
+    }
+#endif
     // ATST GREATER: a pixel passes where the alpha is above the reference.
     // One failing is drawn all the same, only without its depth (AFAIL
     // FB_ONLY): the mesh's first draw keeps the passing pixels, writing their
     // depth, its second (FB_ONLY, `gs.rs`, `fb_only_pipeline`) the failing
     // ones, without; of those, one of alpha 0 would leave the pixel as it
-    // was (mode 5 at As 0 is Cd), so it is skipped. The sky writes no depth,
-    // so it draws every pixel.
+    // was (mode 5 at As 0 is Cd), so it is skipped unless a map is added.
+    // The sky writes no depth, so it draws every pixel.
 #ifdef FB_ONLY
-    if (a > params.aref || a == 0.0) {
+    if (a > params.aref || (a == 0.0 && all(e == vec3<f32>(0.0)))) {
         discard;
     }
 #else
@@ -135,6 +197,12 @@ fn fragment(in: ModelVertexOutput) -> @location(0) vec4<f32> {
     }
 #endif
 #endif
+#ifdef ENV_AFTER_BLEND
+    // Mode 5, then the map added: T x As + Cd x (1 - As) + E, in linear
+    // light (premultiplied; blending reads alpha 0x80 as 1.0).
+    return vec4<f32>(to_linear(rgb / 255.0) * (a / 128.0) + to_linear(e / 255.0), a / 128.0);
+#else
     // Blending reads alpha 0x80 as 1.0.
-    return vec4<f32>(to_linear(rgb / 255.0), a / 128.0);
+    return vec4<f32>(to_linear(min(rgb + e, vec3<f32>(255.0)) / 255.0), a / 128.0);
+#endif
 }

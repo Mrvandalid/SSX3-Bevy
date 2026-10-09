@@ -251,36 +251,50 @@ impl Material for TerrainShadowMaterial {
 /// vertex shader); a mesh with neither takes 0x80, the texture as it is.
 /// An alpha-tested mesh is drawn a second time with [`ModelMaterial::failing`]
 /// ([`fb_only_pipeline`]).
+///
+/// A mesh whose material asks for an environment map and whose batches
+/// take the kind-3 program's second pass ([`ModelMaterial::with_env`]) gets
+/// it in the same shader: the second pass redraws each batch in the second
+/// context (VU 31's PRIM 0x25C/0x25D) with the material's second texture,
+/// clamped both ways, MODULATEd by the same vertex colours, at coordinates
+/// from the normals (routine 413 through the matrix `gfx_draw_model` builds
+/// for model flag 2, in the vertex shader) or else the mesh's own, and
+/// blends it ALPHA_2 mode 2 (`Cs + Cd`) or 17 (`Cs × Ad >> 7 + Cd`, Ad the
+/// alpha the first pass wrote: the second context's FRAME masks the alpha,
+/// FBMSK 0xFF000000, so the second pass keeps it). On a blended mesh the
+/// map is added after the blend (premultiplied: [`ModelKey`]).
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
-#[bind_group_data(FbOnlyKey)]
+#[bind_group_data(ModelKey)]
 pub struct ModelMaterial {
     #[uniform(0)]
     pub params: ModelParams,
     #[texture(1)]
     #[sampler(2)]
     pub texture: Option<Handle<Image>>,
+    /// The environment map: the material's second texture, the second
+    /// context's; none without the second pass.
+    #[texture(3)]
+    #[sampler(4)]
+    pub env: Option<Handle<Image>>,
     /// Blended (ALPHA_1 mode 5) rather than written as is (mode 1).
     pub blend: bool,
     /// Draws the pixels failing the alpha test, without depth writes.
     pub failing: bool,
 }
 
-/// What a [`ModelMaterial`]'s or [`RiderMaterial`]'s pipeline depends on:
-/// whether it draws the pixels failing its alpha test ([`fb_only_pipeline`]).
+/// What a [`ModelMaterial`]'s pipeline depends on: whether it draws the
+/// pixels failing its alpha test ([`fb_only_pipeline`]), and whether it adds
+/// an environment map after blending (premultiplied: the shader hands over
+/// `T × As + E`, the target keeps `Cd × (1 − As)`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct FbOnlyKey {
+pub struct ModelKey {
     failing: bool,
+    env_after_blend: bool,
 }
 
-impl From<&ModelMaterial> for FbOnlyKey {
+impl From<&ModelMaterial> for ModelKey {
     fn from(m: &ModelMaterial) -> Self {
-        FbOnlyKey { failing: m.failing }
-    }
-}
-
-impl From<&RiderMaterial> for FbOnlyKey {
-    fn from(m: &RiderMaterial) -> Self {
-        FbOnlyKey { failing: m.failing }
+        ModelKey { failing: m.failing, env_after_blend: m.blend && m.params.env.x != 0 }
     }
 }
 
@@ -297,8 +311,30 @@ pub struct ModelParams {
     pub clamp: UVec4,
     /// The light set's ten coefficients ([`LightSet`]).
     pub light: [Vec4; 10],
-    /// The viewer's switch (`crate::passes`): x 1 hides the model.
+    /// The viewer's switches (`crate::passes`): x 1 hides the model, y 1
+    /// leaves out its environment map.
     pub off: UVec4,
+    /// The environment map ([`ModelMaterial::with_env`]): x its blend
+    /// ([`EnvBlend`] as 0, 1, 2); y 1 for coordinates from the normals
+    /// (model flag 2), 0 for the mesh's own.
+    pub env: UVec4,
+    /// The point the map is turned to face from (`gfx_draw_model`: the
+    /// centre of the instance's box, `+0x60`–`+0x74`) in the mesh's own
+    /// space (Bevy axes, metres), so that it moves with it; w 1.
+    pub env_centre: Vec4,
+}
+
+/// How the second pass blends the environment map (`gfx_draw_model`'s
+/// ALPHA_2, `docs/code/render.md`, *Models*).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnvBlend {
+    /// Mode 3, `Cd`: the second pass draws nothing (no map, or flags other
+    /// than those below).
+    None = 0,
+    /// Mode 2, `Cs + Cd`: material flags 0x20, 0x22, 0x26.
+    Add = 1,
+    /// Mode 17, `Cs × Ad >> 7 + Cd`: 0x60, 0x62, 0x66.
+    Masked = 2,
 }
 
 /// The render state a model's material asks for (`gfx_draw_model`, the
@@ -313,6 +349,8 @@ pub struct ModelState {
     pub blend: bool,
     /// ATST GREATER this; `None` for no test.
     pub aref: Option<u8>,
+    /// ALPHA_2: the second pass's blend.
+    pub env: EnvBlend,
 }
 
 impl ModelState {
@@ -320,15 +358,22 @@ impl ModelState {
         let f = (material_flags | if mesh_flags & 8 != 0 { material_flag::ALPHA_BLEND } else { 0 }) & 0x66;
         let alpha = f & (material_flag::ALPHA_TEST | material_flag::ALPHA_BLEND);
         let masked_env = f & 0x40 != 0 && f & material_flag::ENV_MAP == 0;
+        // The cases `gfx_draw_model` gives ALPHA_2 2 or 17; any other
+        // (0x24 or 0x64 among them) keeps 3.
+        let env = match f {
+            0x20 | 0x22 | 0x26 => EnvBlend::Add,
+            0x60 | 0x62 | 0x66 => EnvBlend::Masked,
+            _ => EnvBlend::None,
+        };
         if alpha == 0 && !masked_env {
             // Opaque: mode 1, no test.
-            ModelState { blend: false, aref: None }
+            ModelState { blend: false, aref: None, env }
         } else if f == material_flag::ALPHA_TEST {
             // The alpha-tested bucket: mode 5, GREATER than 92.
-            ModelState { blend: true, aref: Some(92) }
+            ModelState { blend: true, aref: Some(92), env }
         } else {
             // Sorted by depth: mode 5, GREATER than 20.
-            ModelState { blend: true, aref: Some(20) }
+            ModelState { blend: true, aref: Some(20), env }
         }
     }
 }
@@ -337,8 +382,46 @@ impl ModelMaterial {
     pub fn new(texture: Option<Handle<Image>>, material_flags: u16, mesh_flags: u16) -> Self {
         let state = ModelState::of(material_flags, mesh_flags);
         let clamp = UVec4::new(u32::from(material_flags >> 3 & 1), u32::from(material_flags >> 4 & 1), 0, 0);
-        let params = ModelParams { uv_offset: Vec2::ZERO, aref: state.aref.map_or(-1.0, f32::from), lit: 0, clamp, light: [Vec4::ZERO; 10], off: UVec4::ZERO };
-        ModelMaterial { params, texture, blend: state.blend, failing: false }
+        let params = ModelParams {
+            uv_offset: Vec2::ZERO,
+            aref: state.aref.map_or(-1.0, f32::from),
+            lit: 0,
+            clamp,
+            light: [Vec4::ZERO; 10],
+            off: UVec4::ZERO,
+            env: UVec4::ZERO,
+            env_centre: Vec4::W,
+        };
+        ModelMaterial { params, texture, env: None, blend: state.blend, failing: false }
+    }
+
+    /// With the environment map `env` (the material's second texture), for a
+    /// mesh whose batches take the second pass ([`world::model::Mesh::second_pass`]);
+    /// `facing` for coordinates from the normals (model flag 2,
+    /// [`world::model::model_flag::ENV_FACING`]), the map centred on
+    /// [`ModelMaterial::set_env_centre`]'s point. Nothing changes where the
+    /// material's flags leave ALPHA_2 at 3.
+    ///
+    /// [`world::model::Mesh::second_pass`]: ssx3_formats::world::model::Mesh::second_pass
+    /// [`world::model::model_flag::ENV_FACING`]: ssx3_formats::world::model::model_flag::ENV_FACING
+    pub fn with_env(mut self, env: Option<Handle<Image>>, material_flags: u16, mesh_flags: u16, facing: bool) -> Self {
+        let blend = ModelState::of(material_flags, mesh_flags).env;
+        if blend != EnvBlend::None && env.is_some() {
+            self.params.env = UVec4::new(blend as u32, u32::from(facing), 0, 0);
+            self.env = env;
+        }
+        self
+    }
+
+    /// Whether its environment map is turned to face the camera from a point.
+    pub fn env_facing(&self) -> bool {
+        self.params.env.x != 0 && self.params.env.y != 0
+    }
+
+    /// The point its environment map faces the camera from, in the mesh's own
+    /// space (Bevy axes, metres).
+    pub fn set_env_centre(&mut self, centre: Vec3) {
+        self.params.env_centre = centre.extend(1.0);
     }
 
     /// The second draw of an alpha-tested mesh: the pixels failing the test,
@@ -382,6 +465,19 @@ impl Material for ModelMaterial {
         if key.bind_group_data.failing {
             fb_only_pipeline(descriptor);
         }
+        if key.bind_group_data.env_after_blend
+            && let Some(fragment) = descriptor.fragment.as_mut()
+        {
+            // Mode 5's blend with the second pass's map added after it: the
+            // shader hands over T × As + E, premultiplied.
+            fragment.shader_defs.push("ENV_AFTER_BLEND".into());
+            if let Some(target) = fragment.targets.first_mut().and_then(|t| t.as_mut()) {
+                target.blend = Some(BlendState {
+                    color: BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::OneMinusSrcAlpha, operation: BlendOperation::Add },
+                    alpha: BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::OneMinusSrcAlpha, operation: BlendOperation::Add },
+                });
+            }
+        }
         Ok(())
     }
 }
@@ -400,7 +496,10 @@ impl Material for ModelMaterial {
 /// [`RiderMaterial::failing`] ([`fb_only_pipeline`]). With `model_draw`'s
 /// third or fourth argument set ([`RiderMaterial::set_additive`]) a part is
 /// drawn sorted with ALPHA_1 mode 7, Cs × As + Cd: added by the texture's
-/// alpha.
+/// alpha. No environment map: the state's second texture (the part's
+/// `envN` map) and ALPHA_2 mode 17 go unused, as nothing starts the kind-6
+/// program's second pass (pair 6 → 363) in this build
+/// (`docs/code/render.md`, *Characters*).
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 #[bind_group_data(RiderKey)]
 pub struct RiderMaterial {

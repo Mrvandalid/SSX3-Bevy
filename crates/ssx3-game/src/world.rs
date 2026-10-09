@@ -414,17 +414,33 @@ pub(crate) fn lit_set(painter: Option<&world::painter::Painter>, irr: &ssx3_form
     name.map_or(default, |n| irr.find(n))
 }
 
-/// `material` itself, or with `own` a copy of it.
-fn own_material(materials: &mut Assets<crate::gs::ModelMaterial>, material: &Handle<crate::gs::ModelMaterial>, own: bool) -> Handle<crate::gs::ModelMaterial> {
-    match materials.get(material).filter(|_| own).cloned() {
-        Some(copy) => materials.add(copy),
-        None => material.clone(),
+/// `material` itself, or with `own` a copy of it. One whose environment map
+/// faces the camera ([`crate::gs::ModelMaterial::env_facing`]) gets a copy
+/// centred on `centre`, the instance's box's centre in the piece's own space
+/// (`gfx_draw_model`).
+fn own_material(materials: &mut Assets<crate::gs::ModelMaterial>, material: &Handle<crate::gs::ModelMaterial>, own: bool, centre: Vec3) -> Handle<crate::gs::ModelMaterial> {
+    match materials.get(material) {
+        Some(m) if m.env_facing() => {
+            let mut copy = m.clone();
+            copy.set_env_centre(centre);
+            materials.add(copy)
+        }
+        Some(m) if own => {
+            let copy = m.clone();
+            materials.add(copy)
+        }
+        _ => material.clone(),
     }
 }
 
 /// A mesh's material and, alpha-tested, its failing pixels'
 /// ([`crate::gs::ModelMaterial::failing`]).
 type PieceMaterials = (Handle<crate::gs::ModelMaterial>, Option<Handle<crate::gs::ModelMaterial>>);
+
+/// What a mesh's materials are shared by: texture, material flags, mesh
+/// flags, light set, and the environment map with whether it faces the
+/// camera.
+type PieceMaterialKey = (i16, u16, u16, Option<usize>, Option<(i16, bool)>);
 
 /// What building a model's pieces needs, shared across instances.
 struct PieceBuilder<'a> {
@@ -435,8 +451,7 @@ struct PieceBuilder<'a> {
     textures: &'a mut TextureCache,
     /// The light sets lit instances use.
     irr: Option<&'a ssx3_formats::irradiance::Irradiance>,
-    /// By texture, material flags, mesh flags and light set.
-    cache: std::collections::HashMap<(i16, u16, u16, Option<usize>), PieceMaterials>,
+    cache: std::collections::HashMap<PieceMaterialKey, PieceMaterials>,
 }
 
 impl PieceBuilder<'_> {
@@ -454,6 +469,7 @@ impl PieceBuilder<'_> {
             Shade::Lit(k) => self.irr.and_then(|irr| irr.get(*k)).map(|s| (*k, *s)),
             Shade::Colours(_) => None,
         };
+        let facing = model.flags & world::model::model_flag::ENV_FACING != 0;
         let mut out = Vec::new();
         for (j, m) in obj.meshes.iter().enumerate().filter(|(_, m)| !m.indices.is_empty()) {
             let material_id = model.materials.get(m.material);
@@ -462,6 +478,9 @@ impl PieceBuilder<'_> {
             if world::model::HELPER_TEXTURES.contains(&tex_id) {
                 continue;
             }
+            // The environment map: the material's second texture, drawn by
+            // the second pass where the material's flags blend it.
+            let env_id = material_id.and_then(|id| self.w.material_env.get(id)).copied().filter(|&e| e >= 0 && m.second_pass && crate::gs::ModelState::of(flags, m.flags).env != crate::gs::EnvBlend::None);
             let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
             let pos: Vec<[f32; 3]> = m.positions.iter().map(|&p| to_bevy_space.transform_point3(Vec3::from(p)).to_array()).collect();
             mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
@@ -472,18 +491,27 @@ impl PieceBuilder<'_> {
             if let Some(c) = colours {
                 let rgba: Vec<[f32; 4]> = c.iter().map(|&v| world::model::unpack_rgba5551(v).map(|x| f32::from(x) / 255.0)).collect();
                 mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, rgba);
-            } else if set.is_some() {
+            }
+            // The normals for the light routine, and for the second pass's
+            // coordinates (routine 413), which the instances' tails also
+            // send: their model packet unpacks the model's normals over the
+            // colours before the second MSCAL.
+            if (colours.is_none() && set.is_some()) || (env_id.is_some() && facing) {
                 let nrm: Vec<[f32; 3]> = m.normals.iter().map(|&n| (turn * Vec3::from(n)).to_array()).collect();
                 mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, nrm);
             }
             mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, m.uvs.clone());
             mesh.insert_indices(Indices::U32(m.indices.clone()));
-            let key = (tex_id, flags, m.flags & 8, set.map(|(k, _)| k));
+            let key = (tex_id, flags, m.flags & 8, set.map(|(k, _)| k), env_id.map(|e| (e, facing)));
             let (material, failing) = match self.cache.get(&key) {
                 Some(h) => h.clone(),
                 None => {
                     let texture = self.textures.image(tex_id, self.w, self.images);
                     let mut material = crate::gs::ModelMaterial::new(texture, flags, m.flags);
+                    if let Some(e) = env_id {
+                        let env = self.textures.image(e, self.w, self.images);
+                        material = material.with_env(env, flags, m.flags, facing);
+                    }
                     if let Some((_, s)) = &set {
                         material = material.lit(s);
                     }
@@ -579,6 +607,11 @@ fn spawn_models(
         let follows = entry_flag & 0x1000 != 0;
         let script_instance = ScriptInstance { location: inst.id.0, id: inst.id.1, scale: inst.scale, rest: game_matrix(&inst.matrix) };
         let transform = Transform::from_matrix(axes * game_matrix(&inst.matrix) * axes_inv);
+        // The centre of the instance's box, where its environment maps face
+        // the camera from, in the instance's own space (Bevy axes).
+        let (lo, hi) = inst.bounds;
+        let centre = (Vec3::from(lo) + Vec3::from(hi)) * 0.5;
+        let centre = (axes * game_matrix(&inst.matrix) * axes_inv).inverse().transform_point3(axes.transform_point3(centre));
         if animated {
             let objects = by_object.entry(key).or_insert_with(|| {
                 let mut first = 0;
@@ -592,7 +625,15 @@ fn spawn_models(
                     })
                     .collect()
             });
-            let objects: Vec<ModelPieces> = objects.iter().map(|ps| ps.iter().map(|(m, mat)| (m.clone(), own_material(builder.materials, mat, own_set))).collect()).collect();
+            let objects: Vec<ModelPieces> = objects
+                .iter()
+                .enumerate()
+                .map(|(k, ps)| {
+                    // In the object's space, at its rest pose.
+                    let centre = (axes * object_to_model(model, k) * axes_inv).inverse().transform_point3(centre);
+                    ps.iter().map(|(m, mat)| (m.clone(), own_material(builder.materials, mat, own_set, centre))).collect()
+                })
+                .collect();
             let root = commands.spawn((transform, Visibility::default(), script_instance)).id();
             let mut entities = Vec::with_capacity(model.objects.len());
             for (k, obj) in model.objects.iter().enumerate() {
@@ -629,7 +670,7 @@ fn spawn_models(
             for (n, (mesh, material)) in pieces.iter().enumerate() {
                 let object = objects_of[n];
                 let from_model = ssx3_script::world::object_to_model(model, object).inverse();
-                c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(own_material(builder.materials, material, own_set)), Piece { object, slot: slots_of[n], from_model }));
+                c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(own_material(builder.materials, material, own_set, centre)), Piece { object, slot: slots_of[n], from_model }));
             }
         });
         if own_set {
