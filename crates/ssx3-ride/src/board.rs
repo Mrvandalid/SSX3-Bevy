@@ -836,7 +836,12 @@ impl Predictor {
         } else {
             world.raycast_all(from, (to - from) / len, len, &mut hits);
         }
-        if let Some(hit) = hits.into_iter().filter(|h| way.dot(h.outward) <= 0.8).min_by(|a, b| a.t.total_cmp(&b.t)) {
+        // A patch gives the query one hit, the first of its triangles met
+        // in grid order once the skipped ones are out (`world_query_pick`
+        // with no cache, `patch_segment_hit`).
+        hits.retain(|h| way.dot(h.outward) <= 0.8);
+        world.one_hit_a_patch(&mut hits);
+        if let Some(hit) = hits.into_iter().min_by(|a, b| a.t.total_cmp(&b.t)) {
             let normal = hit.outward;
             if d.dot(normal) < 0.0 {
                 let f = hit.t / len;
@@ -1052,6 +1057,8 @@ impl Board {
         const LEN: f32 = BELOW + 200.0;
         let mut hits = Vec::new();
         world.raycast_all_surface(point - Vec3::Z * BELOW, Vec3::Z, LEN, &mut hits);
+        // One a patch (`world_query_pick`, no cache).
+        world.one_hit_a_patch(&mut hits);
         let off = |h: &Hit| (h.t / LEN - 0.979_166_7).abs();
         // At equal distance an instance's hit beats the terrain's.
         let hit = hits.iter().min_by(|a, b| off(a).total_cmp(&off(b)).then_with(|| world.source(b.tri).is_some().cmp(&world.source(a.tri).is_some())));

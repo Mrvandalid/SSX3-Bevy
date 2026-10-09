@@ -453,6 +453,26 @@ impl CollisionWorld {
         self.pick_nearest(hits, |c| c.depth, |c| c.tri, target)
     }
 
+    /// A world query's hits (`world_query_pick`, `0x336318`, through
+    /// `world_query_patch` `0x335428` with no cache: `rider_place`, the
+    /// landing predictor) held to one a patch, as `patch_segment_hit`
+    /// gives them: of each patch's triangles met, the first in grid order;
+    /// triangles whose normal is under 0.1 long passed over. Hits on
+    /// anything else stay. `hits` must hold every triangle the query
+    /// takes (a one-sided query's skipped ones already out).
+    pub fn one_hit_a_patch(&self, hits: &mut Vec<Hit>) {
+        let mut first: HashMap<u32, u32> = HashMap::new();
+        for h in hits.iter() {
+            if let Some(k) = self.patch_index(h.tri)
+                && !thin(self.corners(h.tri))
+            {
+                let tri = first.entry(k).or_insert(h.tri);
+                *tri = (*tri).min(h.tri);
+            }
+        }
+        hits.retain(|h| self.patch_index(h.tri).is_none_or(|k| first.get(&k) == Some(&h.tri)));
+    }
+
     /// `world_segment_pick`'s choice (`0x333D98`): the hit whose value is
     /// nearest `target`; at equal distance an instance's over a patch's,
     /// then the lower id ([`Self::pick_rank`]).
