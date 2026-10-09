@@ -286,11 +286,14 @@ pub struct Clips {
     /// The controller's root transform, which a motion started takes
     /// ([`Playing::root`]).
     pub root: Root,
+    /// The controller's rate (`+0x1C`, [`crate::board::Board::anim_rate`]),
+    /// which a motion started takes ([`Playing::rate`]).
+    pub rate: f32,
 }
 
 impl Default for Clips {
     fn default() -> Self {
-        Clips { current: Playing::default(), weight: 1.0, fade_in: 0.0, fading: Vec::new(), reaction: None, reaction_faded: None, overlays: Vec::new(), mirror: false, root: Root::IDENTITY }
+        Clips { current: Playing::default(), weight: 1.0, fade_in: 0.0, fading: Vec::new(), reaction: None, reaction_faded: None, overlays: Vec::new(), mirror: false, root: Root::IDENTITY, rate: 1.0 }
     }
 }
 
@@ -686,10 +689,13 @@ impl Motion {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Playing {
     /// The clip, or for a lean blend its sub-clip 0, whose time `time` is.
     pub clip: usize,
+    /// Its playback rate (`+0x90`): the controller's when it started
+    /// (`+0x1C`, [`Clips::rate`]); its time goes at it ([`Clips::step`]).
+    pub rate: f32,
     /// Seconds since it started.
     pub time: f32,
     /// Loops, or holds its last frame.
@@ -710,6 +716,12 @@ pub struct Playing {
     /// `+0x40` into the instance's `+0x60`, `+0x70`), then as
     /// `anim_transform_roots` turns the playing ones ([`Root`]).
     pub root: Root,
+}
+
+impl Default for Playing {
+    fn default() -> Self {
+        Playing { clip: 0, rate: 1.0, time: 0.0, looping: false, blend: None, driven: None, second: None, mirror: false, root: Root::IDENTITY }
+    }
 }
 
 /// A transform put before a motion's root bones (the blender: t′ = q·t +
@@ -745,8 +757,8 @@ impl Clips {
     /// Starts `motion`, crossfading over `fade_time` seconds; nothing if it's already playing.
     pub fn start(&mut self, motion: Motion, fade_time: f32) {
         let next = match motion {
-            Motion::Clip { clip, looping } => Playing { clip, time: 0.0, looping, blend: None, driven: None, second: None, mirror: self.mirror, root: self.root },
-            m => Playing { clip: m.centre(), time: 0.0, looping: true, blend: Some(m), driven: None, second: None, mirror: self.mirror, root: self.root },
+            Motion::Clip { clip, looping } => Playing { clip, looping, ..Playing::default() },
+            m => Playing { clip: m.centre(), looping: true, blend: Some(m), ..Playing::default() },
         };
         let same = match next.blend {
             Some(_) => self.current.blend == next.blend,
@@ -760,9 +772,10 @@ impl Clips {
 
     /// `next` on the layer (`anim_start_clip`): faded in from 0 over
     /// `blend` seconds while what's there fades out; at once (the layer
-    /// cleared) with no blend.
+    /// cleared) with no blend. It takes the controller's mirror flag, root
+    /// and rate.
     pub fn switch(&mut self, next: Playing, blend: f32) {
-        let next = Playing { mirror: self.mirror, root: self.root, ..next };
+        let next = Playing { mirror: self.mirror, root: self.root, rate: self.rate, ..next };
         if blend <= 0.0 {
             self.fading.clear();
             (self.current, self.weight, self.fade_in) = (next, 1.0, 0.0);
@@ -786,7 +799,8 @@ impl Clips {
 
     /// The oldest motion fading out that is `next` (`anim_start_clip`: the
     /// same anim, clip and placement), taken off the layer: what plays on
-    /// in its place (its times, unless driven) and its weight.
+    /// in its place (its times, unless driven; the new instance's rate)
+    /// and its weight.
     fn revive(&mut self, next: Playing) -> Option<(Playing, f32)> {
         let same = |p: &Playing| p.driven == next.driven && p.mirror == next.mirror && p.root == next.root && match (p.blend, next.blend) {
             (Some(a), Some(b)) => a == b,
@@ -795,7 +809,7 @@ impl Clips {
         };
         let k = self.fading.iter().rposition(|f| same(&f.playing))?;
         let old = self.fading.remove(k);
-        Some((if next.driven.is_some() { next } else { old.playing }, old.weight))
+        Some((if next.driven.is_some() { next } else { Playing { rate: next.rate, ..old.playing } }, old.weight))
     }
 
     /// `next` straight on in place of what plays (`anim_swap`, `0x312840`:
@@ -804,7 +818,7 @@ impl Clips {
     /// shorter time left; a motion fading out that is `next` comes back),
     /// and it takes the old one's weight and the rest of its fade in.
     pub fn swap(&mut self, next: Playing, blend: f32) {
-        let next = Playing { mirror: self.mirror, root: self.root, ..next };
+        let next = Playing { mirror: self.mirror, root: self.root, rate: self.rate, ..next };
         let (weight, fade_in) = (self.weight, self.fade_in);
         if blend <= 0.0 {
             self.fading.clear();
@@ -821,12 +835,16 @@ impl Clips {
         std::iter::once((self.weight, &self.current)).chain(self.fading.iter().map(|f| (f.weight, &f.playing)))
     }
 
-    /// A step of `dt` s: every motion's time ([`advance`]; `rate` × `dt`)
-    /// and every weight (`anim_fade_step`, by `dt`), the faded out dropped.
+    /// A step of `dt` s: every motion's time ([`advance`]; its own rate ×
+    /// `rate` × `dt`, `anim_track_advance`: the instance's rate times the
+    /// step) and every weight (`anim_fade_step`, by `dt`), the faded out
+    /// dropped.
     pub fn step(&mut self, bank: &afl::Bank, dt: f32, rate: f32, lean: &Inputs) {
-        advance(bank, &mut self.current, dt * rate, lean);
+        let step = crate::fpu::mul(self.current.rate, dt * rate);
+        advance(bank, &mut self.current, step, lean);
         for f in &mut self.fading {
-            advance(bank, &mut f.playing, dt * rate, lean);
+            let step = crate::fpu::mul(f.playing.rate, dt * rate);
+            advance(bank, &mut f.playing, step, lean);
         }
         fade_step(&mut self.weight, &mut self.fade_in, 1.0, dt);
         self.fading.retain_mut(|f| !fade_step(&mut f.weight, &mut f.left, 0.0, dt));
@@ -860,7 +878,7 @@ impl Clips {
     /// `crate::trick`), crossfading over `fade_time` when `key` (the
     /// anim) changes.
     pub fn drive(&mut self, key: u32, clip: usize, time: f32, second: Option<(usize, f32, f32)>, fade_time: f32) {
-        let next = Playing { clip, time, looping: false, blend: None, driven: Some(key), second, mirror: self.current.mirror, root: self.current.root };
+        let next = Playing { clip, time, looping: false, blend: None, driven: Some(key), second, mirror: self.current.mirror, root: self.current.root, rate: self.current.rate };
         if self.current.driven != Some(key) {
             self.switch(next, fade_time);
         } else {
@@ -1164,7 +1182,9 @@ pub fn react(anim: &mut Anim, b: &Board, tricks: &mut Tricks, rand: &mut crate::
         let masks: Vec<(u32, u32)> = records.iter().map(|r| (100, r.1)).collect();
         if !records.is_empty() {
             let clip = records[pick_variant(&masks, crate::glance::style(b.character), rand)].0;
-            let rate = if b.finish.is_some() { crate::reaction::FINISH_RATE } else { 1.0 };
+            // At the controller's rate: `state_finish` sets it to 0.75
+            // around its call (phase 2) and back to 1.
+            let rate = if b.finish.is_some() { crate::reaction::FINISH_RATE } else { b.anim_rate };
             c.start_reaction(Reaction::new(clip, rate, mask));
             return Some(p.kind);
         }
@@ -1190,8 +1210,10 @@ pub fn choose_in_state_step(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clo
 
 fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: bool) {
     let Anim { clips: c, inputs, body, body_target } = anim;
-    // What a motion started now plays mirrored by (the controller's flag).
+    // What a motion started now plays mirrored by (the controller's flag),
+    // and at the controller's rate.
     c.mirror = b.stance();
+    c.rate = b.anim_rate;
     {
         let state = RideState {
             air: !b.grounded && !b.crouch_air,
@@ -1526,6 +1548,29 @@ mod tests {
         let o = c.overlays[0];
         assert_eq!((o.time, o.weight, o.out), (time, weight, false));
         assert!((o.left - OVERLAY_BLEND * (1.0 - weight)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_motion_plays_at_the_controllers_rate_as_it_started() {
+        let clip = |clip| Playing { clip, looping: true, ..Default::default() };
+        // The controller's rate left off 1 (the air state picking the spin
+        // start already playing): what starts now takes it, and keeps it
+        // once the controller is back at 1.
+        let mut c = Clips { current: clip(1), rate: 1.25, ..Default::default() };
+        c.switch(clip(2), 0.23);
+        assert_eq!((c.current.rate, c.fading[0].playing.rate), (1.25, 1.0));
+        c.rate = 1.0;
+        c.swap(clip(3), 0.23);
+        assert_eq!(c.current.rate, 1.0);
+        // Coming back to one fading out: its time, the new instance's rate.
+        c.rate = 0.5;
+        c.switch(clip(2), 0.23);
+        assert_eq!((c.current.clip, c.current.rate), (2, 0.5));
+        // Its time goes at it (the instance's rate times the step).
+        let (old, dt) = (c.current.time, 1.0 / 60.0);
+        let mut p = c.current;
+        p.time = crate::fpu::add(p.time, crate::fpu::mul(p.rate, dt));
+        assert!((p.time - old - 0.5 * dt).abs() < 1e-7);
     }
 
     #[test]

@@ -170,6 +170,10 @@ pub struct Fight {
     pub anim: u16,
     pub time: f32,
     pub frozen: bool,
+    /// Its rate otherwise (`+0x90`): the anim controller's when it started
+    /// (`+0x1C`, `anim_start_clip`), 1 once let go (`rider_attack`,
+    /// `state_ride_leave`).
+    pub rate: f32,
     /// Its time before the last anim update (a marker just passed is one
     /// that update crossed), and the seconds since it started (its weight
     /// `+0x94` fades in from 0 over the record's 0.23 s).
@@ -187,14 +191,16 @@ pub struct Fight {
 }
 
 /// A punch or block another was started over (`anim_start_clip`): it plays
-/// on (rate 1) from where it stood, its weight `+0x94` going from where its
-/// fade in had it to 0 over the 0.23 s blend, or the shorter time a fade
-/// already under way had left (`0x313748`), and it goes there
-/// (`anim_fade_step`) or at its end.
+/// on at its rate from where it stood, its weight `+0x94` going from where
+/// its fade in had it to 0 over the 0.23 s blend, or the shorter time a
+/// fade already under way had left (`0x313748`), and it goes there
+/// (`anim_fade_step`); its end marker gone, it holds its last frame until
+/// then.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Faded {
     pub anim: u16,
     pub time: f32,
+    pub rate: f32,
     pub weight: f32,
     pub left: f32,
 }
@@ -207,11 +213,12 @@ impl Faded {
         self.weight.min(self.time / FIGHT_BLEND).min((length - self.time) / FIGHT_FADE_OUT).clamp(0.0, 1.0)
     }
 
-    /// A step of `dt` s: its time, then its fade; false once it goes.
+    /// A step of `dt` s: its time at its rate (held at its end), then its
+    /// fade; false once it goes.
     fn step(&mut self, dt: f32) -> bool {
-        self.time = crate::fpu::add(self.time, dt);
-        let faded = crate::anim::fade_step(&mut self.weight, &mut self.left, 0.0, dt);
-        !faded && self.time < f32::from(shape(self.anim).0 - 1) / 30.0
+        let length = f32::from(shape(self.anim).0 - 1) / 30.0;
+        self.time = crate::fpu::add(self.time, crate::fpu::mul(self.rate, dt)).min(length);
+        !crate::anim::fade_step(&mut self.weight, &mut self.left, 0.0, dt)
     }
 }
 
@@ -242,17 +249,17 @@ impl Fight {
     /// Started over `old`, if one plays (`anim_play_id(−1, …, 1)`): it
     /// fades in from 0 over the 0.23 s blend while what was on layer 1
     /// fades out over it ([`Faded`]); a wind-up still stopping fades on on
-    /// its own layer.
-    fn new(anim: u16, left: bool, old: Option<Fight>) -> Self {
+    /// its own layer. At the anim controller's rate `rate`.
+    fn new(anim: u16, left: bool, old: Option<Fight>, rate: f32) -> Self {
         let mut faded = [None; 2];
         if let Some(o) = old {
             // The older ones keep the shorter time left; past two the
             // oldest goes (two punches or blocks restart within 0.23 s at
             // most: a block after its marker 1, 5/30 s in).
-            faded[0] = Some(Faded { anim: o.anim, time: o.time, weight: (o.age / FIGHT_BLEND).min(1.0), left: FIGHT_BLEND });
+            faded[0] = Some(Faded { anim: o.anim, time: o.time, rate: if o.frozen { 0.0 } else { o.rate }, weight: (o.age / FIGHT_BLEND).min(1.0), left: FIGHT_BLEND });
             faded[1] = o.faded[0].map(|f| Faded { left: f.left.min(FIGHT_BLEND), ..f });
         }
-        Fight { anim, time: 0.0, frozen: false, prev: 0.0, age: 0.0, hold: old.and_then(|o| o.hold).filter(|h| h.out.is_some()), power: 0.0, left, faded }
+        Fight { anim, time: 0.0, frozen: false, rate, prev: 0.0, age: 0.0, hold: old.and_then(|o| o.hold).filter(|h| h.out.is_some()), power: 0.0, left, faded }
     }
 
     fn passed(&self, k: usize) -> bool {
@@ -303,7 +310,7 @@ impl Fight {
     /// Let go: the punch or block plays on (rate 1) and its hold stops,
     /// over 0.1 s or what is left of a stop already under way (`0x313748`).
     pub fn let_go(&mut self) {
-        self.frozen = false;
+        (self.frozen, self.rate) = (false, 1.0);
         if let Some(h) = &mut self.hold {
             h.out = Some(h.out.map_or(HOLD_STOP, |o| o.min(HOLD_STOP)));
         }
@@ -359,12 +366,12 @@ pub fn attack(board: &mut Board, left: bool, right: bool) -> bool {
         // The right button punches right (0x143), the left left (0x144),
         // swapped with the stance flag.
         let anim = if right != flag { 0x143 } else { 0x144 };
-        board.fight = Some(Fight::new(anim, left, f));
+        board.fight = Some(Fight::new(anim, left, f, board.anim_rate));
     } else if left && right {
         if f.is_some_and(|f| f.hitting() || f.anim == 0x142 && !f.passed(1)) {
             return true;
         }
-        board.fight = Some(Fight::new(0x142, false, f));
+        board.fight = Some(Fight::new(0x142, false, f, board.anim_rate));
     }
     board.fight.is_some()
 }
@@ -386,7 +393,7 @@ impl Fight {
     fn advance(&mut self, dt: f32) -> bool {
         self.prev = self.time;
         if !self.frozen {
-            self.time = crate::fpu::add(self.time, dt);
+            self.time = crate::fpu::add(self.time, crate::fpu::mul(self.rate, dt));
         }
         self.age += dt;
         let age = self.age;
@@ -693,7 +700,7 @@ mod tests {
         };
         let dt = 1.0 / 60.0;
         // A right punch past its marker 1 (frame 11), faded in.
-        let mut f = Some(Fight::new(0x143, false, None));
+        let mut f = Some(Fight::new(0x143, false, None, 1.0));
         for _ in 0..23 {
             tick(&mut f, dt);
         }
@@ -701,7 +708,7 @@ mod tests {
         assert!(old.passed(1) && old.faded == [None, None]);
         // A left punch started over it: the new one from 0, the old one on
         // beneath it from where it stood, fading out over 0.23 s.
-        f = Some(Fight::new(0x144, true, f));
+        f = Some(Fight::new(0x144, true, f, 1.0));
         let o = f.and_then(|f| f.faded[0]).expect("fading");
         assert!(o.anim == 0x143 && o.time == old.time && o.weight == 1.0 && o.left == FIGHT_BLEND);
         let layers = fight_layers(f);
@@ -716,6 +723,13 @@ mod tests {
             tick(&mut f, dt);
         }
         assert!(f.is_some_and(|f| f.faded == [None, None]), "{f:?}");
+        // At the controller's rate it started at, until let go (then 1).
+        let mut slow = Fight::new(0x143, false, None, 0.5);
+        slow.advance(dt);
+        assert_eq!(slow.time, crate::fpu::mul(0.5, dt));
+        slow.let_go();
+        slow.advance(dt);
+        assert_eq!(slow.time, crate::fpu::add(crate::fpu::mul(0.5, dt), dt));
     }
 
     #[test]

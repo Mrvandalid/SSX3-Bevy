@@ -628,7 +628,10 @@ pub struct Board {
     /// it picks is the one playing, so a spin start picked again leaves it
     /// set (`state_air_input`, [`crate::air::Rotation::choose_at`]); the
     /// stall's and the finish's entries set it around an anim and put it
-    /// back to 1. Read by the crash's anim and crash 0x168's launch.
+    /// back to 1. Every anim started takes it (`crate::anim::Clips::rate`,
+    /// the air anims, reactions, glances, punches, the crash's, and the
+    /// timers of the anims the board and the tricks keep), save those whose
+    /// start sets a rate of its own; crash 0x168's launch reads it too.
     pub anim_rate: f32,
     /// This tick's physics was the rail step's (mode 4), with the rail
     /// step's direction (`machine+0xB0`): the post-step's instance contact
@@ -874,8 +877,10 @@ pub struct Finish {
     pub phase: u8,
     /// Turning round (anim 0x15, clip 63) after riding backwards: its time.
     pub turning: Option<f32>,
-    /// Standing (anim 4, clip 31): its time.
+    /// Standing (anim 4, clip 31): its time, and the controller's rate as
+    /// it started, which it plays at.
     pub standing: f32,
+    pub rate: f32,
 }
 
 /// Anim 0x15's length (clip 63, 15 frames).
@@ -1561,7 +1566,7 @@ impl Board {
                     if f.turning.is_none() {
                         self.turn_round();
                     }
-                    let t = crate::fpu::add(f.turning.unwrap_or(0.0), dt);
+                    let t = crate::fpu::add(f.turning.unwrap_or(0.0), crate::fpu::mul(self.anim_rate, dt));
                     f.turning = (t < FINISH_TURN_TIME).then_some(t);
                 } else if self.grounded {
                     input.steer = if self.lean.value > 0.0 { 0.1 } else { -0.1 };
@@ -1579,17 +1584,20 @@ impl Board {
             1 => {
                 self.vel *= 0.93;
                 if self.brake.value.abs() < 0.2 && self.lean.value == 0.0 {
-                    f.phase = 2;
-                    // The reaction starts at the controller's rate 0.75,
-                    // which is put back to 1 after (`state_finish`).
-                    self.anim_rate = 1.0;
+                    // Anim 4 starts at the controller's rate.
+                    (f.phase, f.rate) = (2, self.anim_rate);
                 }
             }
-            // 2: still, the reaction playing (phase 3 once layer 1 is empty,
-            // `Race`); 3: still.
+            // 2: still, the reaction playing (phase 3 once layer 1's id is
+            // gone, `Race`); 3: still. In phase 2 the reaction starts at the
+            // controller's rate 0.75, which is put back to 1 after
+            // (`state_finish`).
             _ => {
+                if f.phase == 2 {
+                    self.anim_rate = 1.0;
+                }
                 self.vel = Vec3::ZERO;
-                f.standing = crate::fpu::add(f.standing, dt);
+                f.standing = crate::fpu::add(f.standing, crate::fpu::mul(f.rate, dt));
             }
         }
         self.finish = Some(f);
@@ -1845,8 +1853,12 @@ impl Board {
         // clip's length (`anim_track_advance`, kind 0: the skate's 71st, 70
         // steps falling just short), and go with the riding state.
         let riding = self.grounded && self.rail.is_none() && self.gate.is_none() && self.crash.is_none() && self.stall.is_none() && self.reset.is_none();
-        self.skate = self.skate.map(|s| crate::fpu::add(s, dt)).filter(|&s| riding && s < SKATE_TIME);
-        self.flourish = self.flourish.map(|(id, s)| (id, crate::fpu::add(s, dt))).filter(|&(_, s)| riding && s < FLOURISH_TIME);
+        // Their anims go at the controller's rate they started at, which
+        // nothing changes on the snow (only the air state, a stall's start,
+        // the finish's reaction and the gate set it).
+        let step = crate::fpu::mul(self.anim_rate, dt);
+        self.skate = self.skate.map(|s| crate::fpu::add(s, step)).filter(|&s| riding && s < SKATE_TIME);
+        self.flourish = self.flourish.map(|(id, s)| (id, crate::fpu::add(s, step))).filter(|&(_, s)| riding && s < FLOURISH_TIME);
         // On rails, stalled, at the gate and resetting the frame's up is the
         // normal; tumbling in the air the air's normal is the frame, on the
         // ground the frame turns toward the ground's (`phys_tumble_ground`).
@@ -2028,7 +2040,7 @@ impl Board {
         let mut finishing = false;
         if self.finished && self.finish.is_none() && self.grounded && self.rail.is_none() && self.wobble.is_none() && self.fight.is_none() && got_up.is_none() {
             let settled = self.speed() <= 277.777_77 && self.ground_spin == 0.0 && self.normal.z >= 0.8;
-            self.finish = Some(Finish { phase: if settled { 1 } else { 0 }, turning: None, standing: 0.0 });
+            self.finish = Some(Finish { phase: if settled { 1 } else { 0 }, turning: None, standing: 0.0, rate: 1.0 });
             finishing = true;
         }
         let finish_input;
@@ -2262,10 +2274,11 @@ impl Board {
     }
 
     /// The wobble's anim time, the anim update's (after the physics, before
-    /// the pose); its end and its pose read it.
+    /// the pose), at the controller's rate it started at (unchanged on the
+    /// snow); its end and its pose read it.
     pub fn wobble_advance(&mut self, dt: f32) {
         if let Some((_, t)) = &mut self.wobble {
-            *t = crate::fpu::add(*t, dt);
+            *t = crate::fpu::add(*t, crate::fpu::mul(self.anim_rate, dt));
         }
     }
 
@@ -2716,9 +2729,10 @@ impl Board {
             self.pos = start + moved * dt;
             self.air_post = true;
         }
-        // The turn round plays on, once, on the snow (riding or crouching).
+        // The turn round plays on, once, on the snow (riding or crouching),
+        // at the controller's rate it started at.
         if let Some(t) = self.turning {
-            let t = crate::fpu::add(t, dt);
+            let t = crate::fpu::add(t, crate::fpu::mul(self.anim_rate, dt));
             self.turning = (self.grounded && self.rail.is_none() && self.crash.is_none() && self.press == 0 && t < FINISH_TURN_TIME).then_some(t);
         }
         if self.grounded {

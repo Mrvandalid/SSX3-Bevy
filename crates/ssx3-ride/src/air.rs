@@ -777,17 +777,18 @@ impl AirPlay {
 
     /// Plays on by `dt` at its rate (`rider_anim_update_kind`): kinds 0 and 1
     /// once, held at the end, where its end behaviour may put another in
-    /// its place ([`follow_up`]); 2 looping; 12 its first clip once, then
+    /// its place ([`follow_up`], at the controller's rate `controller`, as
+    /// `anim_swap` starts it); 2 looping; 12 its first clip once, then
     /// its second looping; 11 its second clip looping (the first is scrubbed
     /// by the tilt, [`AirPlay::clips`]).
-    pub fn advance(&mut self, dt: f32) {
+    pub fn advance(&mut self, dt: f32, controller: f32) {
         self.fresh = false;
         let was_ended = self.ended && matches!(air_clip(self.id).map(|c| c.kind), Some(0 | 1));
         self.step(dt);
         if self.ended && !was_ended
             && let Some(next) = follow_up(self.id)
         {
-            *self = AirPlay { fade: 0.0, fresh: false, ..AirPlay::new(next, 1.0) };
+            *self = AirPlay { fade: 0.0, fresh: false, ..AirPlay::new(next, controller) };
         }
     }
 
@@ -1123,14 +1124,21 @@ mod tests {
     fn played_out_the_takeoff_and_spin_starts_follow_on() {
         let mut takeoff = AirPlay::new(anim::TAKEOFF, 1.0);
         for _ in 0..40 {
-            takeoff.advance(DT);
+            takeoff.advance(DT, 1.0);
         }
         assert_eq!((takeoff.id, takeoff.blend()), (anim::IDLE, 0.0));
         let mut start = AirPlay::new(0x10D, 1.0);
         for _ in 0..50 {
-            start.advance(DT);
+            start.advance(DT, 1.0);
         }
         assert_eq!(start.id, 0x121);
+        // The loop it goes on to starts at the controller's rate then
+        // (`anim_swap`), whatever the start played at.
+        let mut start = AirPlay::new(0x10D, 1.0);
+        for _ in 0..50 {
+            start.advance(DT, 1.3);
+        }
+        assert_eq!((start.id, start.rate), (0x121, 1.3));
     }
 
     #[test]

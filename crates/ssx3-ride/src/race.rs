@@ -667,7 +667,7 @@ impl Race {
                 let me = crate::glance::Looker { heading: r.board.frame_forward(), stance: r.board.stance(), style: crate::glance::style(r.board.character) };
                 let before = self.rand;
                 if let Some(g) = r.glance.step(&mut self.rows[k], me, tick, busy, &mut self.rand) {
-                    r.anim.clips.start_reaction(crate::anim::Reaction::new(g.clip, 1.0, g.mask));
+                    r.anim.clips.start_reaction(crate::anim::Reaction::new(g.clip, r.board.anim_rate, g.mask));
                 }
                 note(&mut self.draws, tick, k, "glance", before, self.rand);
             }

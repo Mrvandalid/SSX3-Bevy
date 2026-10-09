@@ -127,8 +127,10 @@ impl Press {
         self.depth.step();
         self.hold.step();
         self.pivot.step();
-        // The anim's time, as the last step's anim update left it.
-        self.anim_time = crate::fpu::add(self.anim_time, dt);
+        // The anim's time, as the last step's anim update left it: at the
+        // controller's rate it started at (the press's anims set none of
+        // their own; nothing changes the controller's meanwhile).
+        self.anim_time = crate::fpu::add(self.anim_time, crate::fpu::mul(board.anim_rate, dt));
         let [pivot_x, press_y] = stick;
         // The lean's (or on a rail the balance's) reach.
         board.press_lean = if board.rail.is_some() { 0.5 } else { (0.5 - self.pivot.value.abs()).abs() };
@@ -454,7 +456,7 @@ impl Press {
     pub fn air_step(&mut self, board: &Board, dt: f32) -> Event {
         let ticks = dt * 60.0;
         self.pivot.step();
-        self.anim_time = crate::fpu::add(self.anim_time, dt);
+        self.anim_time = crate::fpu::add(self.anim_time, crate::fpu::mul(board.anim_rate, dt));
         let p = self.pivot.value;
         let settled = if matches!(self.anim, 0x25 | 0x26) {
             self.pivot.aim(0.0, ticks * 0.025);
