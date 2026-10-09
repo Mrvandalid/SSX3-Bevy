@@ -887,10 +887,16 @@ fn take_layer1(r: &mut crate::race::Racer, game: Option<Instance>) -> Option<(Op
         6..=17 => Some(BoneMask::Spine),
         _ => None,
     };
-    let game = game.map(|i| (i.clips[0].0 as usize, i.clips[0].1, i.rate, i.fade)).filter(|g| mask(g.0).is_some());
+    let newest = game.map(|i| (i.clips[0].0 as usize, i.clips[0].1, i.rate, i.fade));
+    let game = newest.filter(|g| mask(g.0).is_some());
     let port = &mut r.anim.clips.reaction;
     let before = port.map(|p| p.clip);
     if game.map(|g| g.0) == before {
+        return None;
+    }
+    // Under an overlay, punch or block started over it, the port's own
+    // fades out as the game's does: left be.
+    if newest.is_some() && game.is_none() && port.is_some_and(|p| p.out.is_some()) {
         return None;
     }
     *port = game.map(|(clip, time, rate, [weight, goal, left])| {

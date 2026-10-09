@@ -26,9 +26,6 @@ pub struct Inputs {
     /// Riding switch: the clips play mirrored (the game copies `Rider+0x320`
     /// to its controller's mirror flag, `rider_switch_stance`).
     pub mirror: bool,
-    /// A clip laid over the rest by its weight (a grab's layer-1 overlay):
-    /// (clip, time, weight).
-    pub overlay: Option<(usize, f32, f32)>,
     /// A punch or block on layer 1 and its hold on layer 0 over it, each
     /// (clip, time, weight), over the spine and arms
     /// ([`crate::rivals::fight_layers`]).
@@ -261,7 +258,10 @@ pub fn clip_name(clip: usize) -> Option<&'static str> {
 /// layer fades out to 0 on its own from where it stands (`0x313748`: one
 /// already fading out keeps the shorter time left), each still playing,
 /// and gone when it gets there (`anim_fade_step`, `0x313528`); the layer's
-/// pose is their average by weight ([`average`]).
+/// pose is their average by weight ([`average`]). Layer 1 holds the grabs'
+/// overlays and the reactions and glances the same way ([`Clips::layer1`],
+/// [`Clips::start_reaction`]); the punches and blocks on it are the
+/// board's (`crate::rivals::Fight`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Clips {
     pub current: Playing,
@@ -274,6 +274,12 @@ pub struct Clips {
     /// A reaction (`crate::reaction`) or glance (`crate::glance`) playing
     /// on layer 1.
     pub reaction: Option<Reaction>,
+    /// One a later reaction or glance started over as it faded out (after
+    /// the layer stopped), fading out beneath it.
+    pub reaction_faded: Option<Reaction>,
+    /// The grabs' overlays on layer 1 (`grab_state`), newest first: the
+    /// one started last, then those fading out.
+    pub overlays: Vec<Overlay>,
     /// The controller's mirror flag, which a motion started takes
     /// ([`Playing::mirror`]).
     pub mirror: bool,
@@ -284,8 +290,160 @@ pub struct Clips {
 
 impl Default for Clips {
     fn default() -> Self {
-        Clips { current: Playing::default(), weight: 1.0, fade_in: 0.0, fading: Vec::new(), reaction: None, mirror: false, root: Root::IDENTITY }
+        Clips { current: Playing::default(), weight: 1.0, fade_in: 0.0, fading: Vec::new(), reaction: None, reaction_faded: None, overlays: Vec::new(), mirror: false, root: Root::IDENTITY }
     }
+}
+
+/// What the tricks do to layer 1 in a step (`crate::trick`), which the
+/// race hands the rider's [`Clips`] ([`Clips::layer1`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Layer1 {
+    /// A grab's overlay started (`grab_state`: `anim_play_id` with the
+    /// record's blend, then the grab rate into the instance's `+0x90`):
+    /// its clip, frame count and rate.
+    Overlay { clip: usize, frames: u16, rate: f32 },
+    /// The layer stopped (`anim_layer_stop`, `0x311BB0`): whatever is on it
+    /// fades out over this time (s), its end marker gone, and the layer's
+    /// id is none.
+    Stop(f32),
+}
+
+/// The blend time of the overlays' records (0x56–0x5B, 0x6B–0x70 and the
+/// Ubers' layer-1 anims, `0x446590` +0x10).
+pub const OVERLAY_BLEND: f32 = 0.23;
+
+/// The most overlays kept on layer 1 at once; past it the oldest goes
+/// (they start a grab's marker 1 apart, and fade out within 0.33 s).
+const MAX_OVERLAYS: usize = 4;
+
+/// A grab's overlay on layer 1, over the held pose (`grab_state`; update
+/// kind 2, looping): its clip and frame count, its time at its rate, and
+/// its weight (`+0x94`) with the seconds left of its fade (`+0x9C`): toward
+/// 1 as it fades in over its blend (started over others,
+/// [`Clips::layer1`]), toward 0 once fading out (`+0xA0`).
+/// Its record has no fade-in or fade-out time (`+0x14`, `+0x18`), so its
+/// weight is `+0x94` alone (`anim_sub_weight`). The blender lays it over
+/// layer 2 by its weight (`anim_blend`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Overlay {
+    pub clip: usize,
+    frames: u16,
+    pub time: f32,
+    rate: f32,
+    pub weight: f32,
+    left: f32,
+    pub out: bool,
+    /// Played mirrored, and its root transform: the controller's when it
+    /// started (`+0x18`, `+0x30`, `+0x40` into the instance), the root
+    /// then turned with the others' (`anim_transform_roots`: a crash's
+    /// turn of the frame while it fades out), as [`Playing`]'s.
+    pub mirror: bool,
+    pub root: Root,
+}
+
+impl Overlay {
+    /// Started over others (`anim_start_clip`): at 0, fading in from 0 over
+    /// its blend.
+    pub fn new(clip: usize, frames: u16, rate: f32) -> Self {
+        Overlay { clip, frames, time: 0.0, rate, weight: 0.0, left: OVERLAY_BLEND, out: false, mirror: false, root: Root::IDENTITY }
+    }
+
+    /// Fades out over `over` s, or over what a fade-out under way has
+    /// left when that is shorter (`0x313748`).
+    pub fn fade_out(&mut self, over: f32) {
+        self.left = if self.out { self.left.min(over) } else { over };
+        self.out = true;
+    }
+
+    /// A step of `dt` s (`anim_track_advance`, `anim_fade_step`): its time
+    /// at its rate, wrapped at its length, then its weight; false once it
+    /// has faded out.
+    pub fn step(&mut self, dt: f32) -> bool {
+        self.time = crate::fpu::add(self.time, crate::fpu::mul(self.rate, dt));
+        let length = crate::fpu::mul(f32::from(self.frames.max(2) - 1), FRAME_TIME);
+        if self.time >= length {
+            self.time = crate::fpu::add(self.time, -length);
+        }
+        let goal = if self.out { 0.0 } else { 1.0 };
+        !(fade_step(&mut self.weight, &mut self.left, goal, dt) && self.out)
+    }
+}
+
+impl Clips {
+    /// Layer 1's id is set (`anim_current_category(1)` is not 0): its
+    /// newest overlay, reaction or glance has started and has neither
+    /// faded under a newer one, been stopped, nor (a reaction) played out.
+    /// What `rider_reaction`, `rider_glances` and `state_finish` test, with
+    /// a punch or block ([`layer1_busy`]).
+    pub fn layer1_id(&self) -> bool {
+        self.overlays.first().is_some_and(|o| !o.out) || self.reaction.is_some_and(|r| r.out.is_none())
+    }
+
+    /// Everything on layer 1 here fades out over `over` s, a fade-out
+    /// under way keeping the shorter time left (`0x313748`).
+    pub fn fade_layer1(&mut self, over: f32) {
+        for o in &mut self.overlays {
+            o.fade_out(over);
+        }
+        for r in self.reaction.iter_mut().chain(self.reaction_faded.iter_mut()) {
+            r.fade_out(over);
+        }
+    }
+
+    /// The tricks' doings on layer 1. An overlay starts as `anim_start_clip`
+    /// starts an instance: alone on the layer it plays at once at its full
+    /// weight (its record has no fade-in time: trace 14 at 4779, at 1 from
+    /// its first tick); over others it fades in from 0 over its blend while
+    /// they fade out beneath it (or over the shorter time a fade-out has
+    /// left: trace 14 at 3881, over a glance), and the oldest overlay
+    /// fading out that is the same clip, mirror flag and root comes back in
+    /// its place, with its time and weight, fading in over the blend ×
+    /// what it lacks (`grab_state` passes no flag against it). It takes
+    /// the controller's mirror flag and root transform.
+    pub fn layer1(&mut self, cmd: Layer1) {
+        match cmd {
+            Layer1::Stop(over) => self.fade_layer1(over),
+            Layer1::Overlay { clip, frames, rate } => {
+                let mut new = Overlay { mirror: self.mirror, root: self.root, ..Overlay::new(clip, frames, rate) };
+                if self.overlays.is_empty() && self.reaction.is_none() && self.reaction_faded.is_none() {
+                    (new.weight, new.left) = (1.0, 0.0);
+                }
+                self.fade_layer1(OVERLAY_BLEND);
+                if let Some(k) = self.overlays.iter().rposition(|o| o.clip == clip && o.mirror == new.mirror && o.root == new.root) {
+                    let old = self.overlays.remove(k);
+                    (new.time, new.weight) = (old.time, old.weight);
+                    new.left = if old.weight < 1.0 { OVERLAY_BLEND * (1.0 - old.weight) } else { 0.0 };
+                }
+                self.overlays.insert(0, new);
+                self.overlays.truncate(MAX_OVERLAYS);
+            }
+        }
+    }
+
+    /// A reaction or glance started on layer 1 (`anim_play_id` with its
+    /// record's blend, 0.23 s): what is there fades out beneath it, and the
+    /// oldest reaction there that is the same clip comes back in its place
+    /// (its time, and its weight fading in from where it stood), as
+    /// [`Clips::layer1`] has it. One fading out stays beneath it.
+    pub fn start_reaction(&mut self, mut r: Reaction) {
+        use crate::reaction::FADE_IN;
+        self.fade_layer1(FADE_IN);
+        // Oldest first.
+        let mut olds = [self.reaction_faded.take(), self.reaction.take()];
+        if let Some(old) = olds.iter_mut().find(|o| o.is_some_and(|o| o.clip == r.clip && o.mask == r.mask)).and_then(Option::take) {
+            // Its weight `+0x94` fades in over the blend × (1 − it): as far
+            // into a fade in from 0 over the blend.
+            (r.time, r.age) = (old.time, old.fade_weight() * FADE_IN);
+        }
+        self.reaction_faded = olds[1].or(olds[0]);
+        self.reaction = Some(r);
+    }
+}
+
+/// Layer 1 is busy (its category not 0): an overlay, reaction or glance
+/// as its id ([`Clips::layer1_id`]), or a punch or block.
+pub fn layer1_busy(clips: &Clips, b: &Board) -> bool {
+    clips.layer1_id() || b.fight.is_some()
 }
 
 /// A motion fading out: its weight and the seconds left until it is 0.
@@ -418,8 +576,10 @@ impl Slots for Vec3 {
 /// (end behaviour 0), once its time, summed a step at a time in the EE's
 /// arithmetic, reaches its length by an exact test (`anim_track_advance`,
 /// `0x3132D8`): 1/60 eighty times falls just short of 40/30, so a 41-frame
-/// clip holds 81 steps. A punch or block started over it fades it out
-/// (`out`), and it goes when that's done.
+/// clip holds 81 steps. Anything started over it on layer 1 (a punch or
+/// block, an overlay, another reaction) or the layer stopping fades it out
+/// (`out`), and it goes when that's done: its end marker gone
+/// (`0x313748`), it holds its last frame until then.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Reaction {
     pub clip: usize,
@@ -447,24 +607,36 @@ impl Reaction {
         w.min(self.time / FADE_IN).min((length - self.time) / FADE_OUT).clamp(0.0, 1.0)
     }
 
+    /// Its weight `+0x94` alone: faded in over the blend from its start,
+    /// or fading out.
+    pub fn fade_weight(&self) -> f32 {
+        self.out.map_or((self.age / crate::reaction::FADE_IN).min(1.0), |(w, _)| w)
+    }
+
     /// Faded out from its weight now over `blend` s, or the shorter time a
-    /// fade-out under way has left (`0x313748`, from `anim_start_clip`).
+    /// fade-out under way has left (`0x313748`, from `anim_start_clip` and
+    /// `anim_layer_stop`).
     pub fn fade_out(&mut self, blend: f32) {
-        use crate::reaction::FADE_IN;
         self.out = Some(match self.out {
             Some((w, left)) => (w, left.min(blend)),
-            None => ((self.age / FADE_IN).min(1.0), blend),
+            None => (self.fade_weight(), blend),
         });
     }
 
     /// A step of `dt` s (update kind 0): its time at its rate, summed as
     /// the EE sums it (`anim_track_advance`), then its fade-out
-    /// (`anim_fade_step`). False once it goes: at its end, or faded out.
+    /// (`anim_fade_step`). False once it goes: at its end, or, fading out
+    /// (its end marker gone), held at its end until faded out.
     pub fn step(&mut self, dt: f32, length: f32) -> bool {
         self.time = crate::fpu::add(self.time, crate::fpu::mul(self.rate, dt));
         self.age += dt;
-        let faded = self.out.as_mut().is_some_and(|(w, left)| fade_step(w, left, 0.0, dt));
-        self.time < length && !faded
+        match &mut self.out {
+            Some((w, left)) => {
+                self.time = self.time.min(length);
+                !fade_step(w, left, 0.0, dt)
+            }
+            None => self.time < length,
+        }
     }
 }
 
@@ -670,6 +842,9 @@ impl Clips {
         for f in &mut self.fading {
             f.playing.root = f.playing.root.after(xf);
         }
+        for o in &mut self.overlays {
+            o.root = o.root.after(xf);
+        }
     }
 
     /// The time of a driven motion playing under `key`, as its owner's
@@ -784,15 +959,19 @@ pub fn snap(w: f32) -> f32 {
 
 impl Anim {
     /// A step of `dt` s (the blender's): the motions' times (a lean blend's
-    /// sub-clip following the lean) and fades ([`Clips::step`]), and the
-    /// reaction's time and age (it goes at its end).
+    /// sub-clip following the lean) and fades ([`Clips::step`]); on layer 1
+    /// the reactions' time and age (each goes at its end or faded out) and
+    /// the overlays' ([`Overlay::step`]).
     pub fn advance(&mut self, bank: &afl::Bank, dt: f32) {
         let lean = self.inputs;
         let c = &mut self.clips;
         c.step(bank, dt, 1.0, &lean);
-        if let Some(mut r) = c.reaction {
-            c.reaction = r.step(dt, clip_length(bank, r.clip)).then_some(r);
+        for slot in [&mut c.reaction, &mut c.reaction_faded] {
+            if let Some(mut r) = *slot {
+                *slot = r.step(dt, clip_length(bank, r.clip)).then_some(r);
+            }
         }
+        c.overlays.retain_mut(|o| o.step(dt));
     }
 
     /// `board_rootg`'s place in the model (cm, Z up, before the model's
@@ -833,18 +1012,19 @@ impl Anim {
         };
         let c = &self.clips;
         let at = |clip: usize, frame: f32| lib.board_at(&bank, clip, frame, self.inputs.mirror);
-        // Layer 1's overlay and a full-body reaction over layer 2's motions;
+        // Layer 1's overlays and full-body reactions over layer 2's motions;
         // the masked ones (a punch's spine and arms) leave the board be.
         let mut xs = Vec::new();
-        if let Some((clip, time, w)) = self.inputs.overlay
-            && let Some(f) = frame_at(&bank, clip, time, true)
-        {
-            xs.push(Instance { layer: 1, weight: w, pose: at(clip, f), mask: None });
+        for o in &c.overlays {
+            if let Some(f) = frame_at(&bank, o.clip, o.time, true) {
+                let pose = o.root.apply(lib.board_at(&bank, o.clip, f, o.mirror), Quat::IDENTITY).0;
+                xs.push(Instance { layer: 1, weight: o.weight, pose, mask: None });
+            }
         }
-        if let Some(r) = c.reaction.filter(|r| r.mask == crate::pose::BoneMask::All)
-            && let Some(f) = frame_at(&bank, r.clip, r.time, false)
-        {
-            xs.push(Instance { layer: 1, weight: r.weight(clip_length(&bank, r.clip)), pose: at(r.clip, f), mask: None });
+        for r in c.reaction.iter().chain(&c.reaction_faded).filter(|r| r.mask == crate::pose::BoneMask::All) {
+            if let Some(f) = frame_at(&bank, r.clip, r.time, false) {
+                xs.push(Instance { layer: 1, weight: r.weight(clip_length(&bank, r.clip)), pose: at(r.clip, f), mask: None });
+            }
         }
         xs.extend(c.layer().map(|(w, p)| Instance { layer: 2, weight: w, pose: playing(p), mask: None }));
         blend(&xs).unwrap_or_else(|| playing(&c.current))
@@ -961,7 +1141,7 @@ impl Library {
 /// A reaction (`rider_reaction`, `0x115B58`), from the riding, press,
 /// grind and finish (phase 2 only) states' step, before the glances: unless
 /// layer 2 plays a flourish (category 5) or a landing (10), or layer 1 is
-/// busy (a grab's overlay, a punch, a reaction or glance), one asked for within 179
+/// busy ([`layer1_busy`]), one asked for within 179
 /// ticks starts on layer 1, its clip drawn from the game's random numbers
 /// (`anim_pick_variant`, [`pick_variant`]), and either way it's done with.
 /// Kinds 5 and 6 only while riding with the anim lean under 0.75. The kind
@@ -973,7 +1153,7 @@ pub fn react(anim: &mut Anim, b: &Board, tricks: &mut Tricks, rand: &mut crate::
     let calling = (riding || b.rail.is_some() && tricks.uber_grind.is_none()) && b.finish.is_none_or(|f| f.phase == 2);
     let flourish = c.current.blend.is_none() && c.current.driven.is_none() && matches!(c.current.clip, 70 | 71);
     let landing = b.landing_clip.filter(|_| b.grounded).is_some_and(|clip| c.current.clip == clip && c.current.time < landing_length(clip));
-    let busy = tricks.overlay.is_some() || b.fight.is_some() || c.reaction.is_some();
+    let busy = layer1_busy(c, b);
     let plain = riding && b.press == 0 && b.finish.is_none() && b.lean.anim.abs() < 0.75;
     if calling && !flourish && !landing && !busy
         && let Some(p) = tricks.reaction.take()
@@ -985,7 +1165,7 @@ pub fn react(anim: &mut Anim, b: &Board, tricks: &mut Tricks, rand: &mut crate::
         if !records.is_empty() {
             let clip = records[pick_variant(&masks, crate::glance::style(b.character), rand)].0;
             let rate = if b.finish.is_some() { crate::reaction::FINISH_RATE } else { 1.0 };
-            c.reaction = Some(Reaction::new(clip, rate, mask));
+            c.start_reaction(Reaction::new(clip, rate, mask));
             return Some(p.kind);
         }
     }
@@ -1202,9 +1382,7 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
                 anim: b.lean.anim,
                 brake: b.brake.value,
                 mirror: b.stance(),
-                // A grab's layer-1 overlay; a punch or block (`rider_attack`)
-                // and its hold.
-                overlay: tricks.overlay.map(|o| (o.clip, o.time, o.weight)),
+                // A punch or block (`rider_attack`) and its hold.
                 fight: crate::rivals::fight_layers(b.fight).0,
                 fight_faded: crate::rivals::fight_layers(b.fight).1,
                 grind: b.grind_lean.value,
@@ -1293,6 +1471,89 @@ mod tests {
             slow.step(dt, 2.0);
         }
         assert!((slow.weight(2.0) - slow.time / crate::reaction::FADE_IN).abs() < 1e-6 && slow.time < slow.age);
+    }
+
+    #[test]
+    fn an_overlay_fades_out_what_is_on_layer_1() {
+        let dt = 1.0 / 60.0;
+        let rate = 1.027_262_1;
+        // Alone on the layer an overlay plays at its full weight at once.
+        let mut alone = Clips::default();
+        alone.layer1(Layer1::Overlay { clip: 180, frames: 30, rate });
+        assert_eq!((alone.overlays[0].weight, alone.overlays[0].left), (1.0, 0.0));
+        let mut c = Clips::default();
+        // A glance (clip 29, 41 frames) faded in, then a grab's overlay over
+        // it (trace 14 at 3881): the glance from 1 over the overlay's blend.
+        let length = crate::fpu::mul(40.0, FRAME_TIME);
+        c.start_reaction(Reaction::new(29, 1.0, crate::pose::BoneMask::Head));
+        for _ in 0..73 {
+            c.reaction = c.reaction.and_then(|mut r| r.step(dt, length).then_some(r));
+        }
+        c.layer1(Layer1::Overlay { clip: 180, frames: 30, rate });
+        assert!(c.layer1_id());
+        let step = |c: &mut Clips| {
+            c.reaction = c.reaction.and_then(|mut r| r.step(dt, length).then_some(r));
+            c.overlays.retain_mut(|o| o.step(dt));
+        };
+        step(&mut c);
+        let r = c.reaction.expect("fading");
+        assert!((r.out.unwrap().0 - 0.927_536_25).abs() < 1e-6 && (c.overlays[0].weight - 0.072_463_77).abs() < 1e-6);
+        assert_eq!(c.overlays[0].time, crate::fpu::mul(rate, dt));
+        // Past its end it holds its last frame (its end marker gone) until
+        // faded out, 14 steps on.
+        for _ in 0..12 {
+            step(&mut c);
+        }
+        assert_eq!(c.reaction.map(|r| r.time), Some(length));
+        step(&mut c);
+        assert_eq!(c.reaction, None);
+        // A tweak's overlay over it: the held one fades out over the
+        // shorter of its stop (0.1 s) and the blend, the new one fades in.
+        for _ in 0..20 {
+            step(&mut c);
+        }
+        c.layer1(Layer1::Stop(0.1));
+        assert!(!c.layer1_id());
+        step(&mut c);
+        c.layer1(Layer1::Overlay { clip: 201, frames: 30, rate });
+        assert_eq!(c.overlays.iter().map(|o| o.clip).collect::<Vec<_>>(), [201, 180]);
+        assert!((c.overlays[1].left - (0.1 - dt)).abs() < 1e-6);
+        // Back to the held one while it fades: it comes back with its time
+        // and weight, fading in over the blend × what it lacks.
+        let (time, weight) = (c.overlays[1].time, c.overlays[1].weight);
+        c.layer1(Layer1::Overlay { clip: 180, frames: 30, rate });
+        assert_eq!(c.overlays.iter().map(|o| o.clip).collect::<Vec<_>>(), [180, 201]);
+        let o = c.overlays[0];
+        assert_eq!((o.time, o.weight, o.out), (time, weight, false));
+        assert!((o.left - OVERLAY_BLEND * (1.0 - weight)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_reaction_after_a_stop_starts_over_the_one_fading() {
+        let dt = 1.0 / 60.0;
+        let mut c = Clips::default();
+        c.start_reaction(Reaction::new(20, 1.0, crate::pose::BoneMask::Upper));
+        for _ in 0..30 {
+            c.reaction = c.reaction.and_then(|mut r| r.step(dt, 2.0).then_some(r));
+        }
+        // The air state's exit: the layer's id gone, the reaction fading.
+        c.layer1(Layer1::Stop(0.33));
+        assert!(!c.layer1_id() && c.reaction.is_some());
+        c.start_reaction(Reaction::new(72, 1.0, crate::pose::BoneMask::All));
+        assert_eq!((c.reaction.map(|r| r.clip), c.reaction_faded.map(|r| r.clip)), (Some(72), Some(20)));
+        assert!(c.reaction_faded.is_some_and(|r| r.out == Some((1.0, 0.23))));
+        // The same one again comes back where it stood, at its weight.
+        let mut d = Clips::default();
+        d.start_reaction(Reaction::new(20, 1.0, crate::pose::BoneMask::Upper));
+        for _ in 0..6 {
+            d.reaction = d.reaction.and_then(|mut r| r.step(dt, 2.0).then_some(r));
+        }
+        d.layer1(Layer1::Stop(0.33));
+        let was = d.reaction.unwrap();
+        d.start_reaction(Reaction::new(20, 1.0, crate::pose::BoneMask::Upper));
+        let r = d.reaction.unwrap();
+        assert_eq!((r.time, r.out, d.reaction_faded), (was.time, None, None));
+        assert!((r.fade_weight() - was.fade_weight()).abs() < 1e-6);
     }
 
     #[test]

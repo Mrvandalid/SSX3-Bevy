@@ -435,9 +435,9 @@ impl Skeleton {
 
     /// The pose a rider's anims make, as the blender makes it ([`blend`]):
     /// layer 0's hold of a wound-up punch or held block over the spine and
-    /// arms; over layer 1's grab overlay, punch or block (and those it was
-    /// started over, fading out), and reaction or glance (over the bones
-    /// of its mask); over layer 2's motions.
+    /// arms; over layer 1's grab overlays, punch or block (and those it was
+    /// started over, fading out), and reactions or glances (over the bones
+    /// of their masks); over layer 2's motions.
     pub fn anim_pose(&self, bank: &afl::Bank, clips: &Clips, inputs: &Inputs) -> Option<Pose> {
         let clip_pose = |clip: usize, time: f32, looping: bool| frame_at(bank, clip, time, looping).and_then(|f| self.clip_pose(bank, clip, f, inputs.mirror));
         let spine = &self.masks[BoneMask::Spine.index().unwrap_or(0)][..];
@@ -447,21 +447,22 @@ impl Skeleton {
         {
             xs.push(Instance { layer: 0, weight: w, pose, mask: Some(spine) });
         }
-        if let Some((clip, time, w)) = inputs.overlay
-            && let Some(pose) = clip_pose(clip, time, true)
-        {
-            xs.push(Instance { layer: 1, weight: w, pose, mask: None });
+        for o in &clips.overlays {
+            // Its own mirror flag and root transform, as a motion's.
+            if let Some(pose) = frame_at(bank, o.clip, o.time, true).and_then(|f| self.clip_pose(bank, o.clip, f, o.mirror)) {
+                xs.push(Instance { layer: 1, weight: o.weight, pose: pose.rooted(o.root), mask: None });
+            }
         }
         for &(clip, time, w) in inputs.fight[..1].iter().chain(&inputs.fight_faded).flatten() {
             if let Some(pose) = clip_pose(clip, time, false) {
                 xs.push(Instance { layer: 1, weight: w, pose, mask: Some(spine) });
             }
         }
-        if let Some(r) = clips.reaction
-            && let Some(pose) = clip_pose(r.clip, r.time, false)
-        {
-            let mask = r.mask.index().map(|m| &self.masks[m][..]);
-            xs.push(Instance { layer: 1, weight: r.weight(clip_length(bank, r.clip)), pose, mask });
+        for r in clips.reaction.iter().chain(&clips.reaction_faded) {
+            if let Some(pose) = clip_pose(r.clip, r.time, false) {
+                let mask = r.mask.index().map(|m| &self.masks[m][..]);
+                xs.push(Instance { layer: 1, weight: r.weight(clip_length(bank, r.clip)), pose, mask });
+            }
         }
         for (w, p) in clips.layer().filter(|(w, _)| *w >= 0.03) {
             if let Some(pose) = self.playing_pose(bank, p, inputs) {

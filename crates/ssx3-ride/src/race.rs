@@ -641,33 +641,33 @@ impl Race {
                 false
             };
             // A punch or block just started on layer 1 (`anim_start_clip`):
-            // a reaction or glance there fades out beneath it over its
-            // blend.
-            if r.board.fight.is_some_and(|f| f.age == 0.0)
-                && let Some(re) = &mut r.anim.clips.reaction
-            {
-                re.fade_out(crate::rivals::FIGHT_BLEND);
+            // a reaction, glance or overlay there fades out beneath it over
+            // its blend.
+            if r.board.fight.is_some_and(|f| f.age == 0.0) {
+                r.anim.clips.fade_layer1(crate::rivals::FIGHT_BLEND);
             }
             let before = self.rand;
             if let Some(kind) = crate::anim::react(&mut r.anim, &r.board, &mut r.tricks, &mut self.rand) {
                 ev.reactions.push((k, kind));
             }
             note(&mut self.draws, tick, k, "reaction", before, self.rand);
-            // The finish's phase 2 waits for layer 1 to empty (its reaction
-            // played out), then phase 3, which plays no more (`state_finish`).
+            // The finish's phase 2 waits for layer 1's id to clear (its
+            // reaction played out), then phase 3, which plays no more
+            // (`state_finish`).
+            let busy = crate::anim::layer1_busy(&r.anim.clips, &r.board);
             if let Some(f) = &mut r.board.finish
                 && f.phase == 2
-                && r.anim.clips.reaction.is_none()
+                && !busy
             {
                 f.phase = 3;
             }
             r.glance.ride(r.board.riding(&quantized));
             if r.board.glances(&quantized) {
-                let busy = r.board.fight.is_some() || r.anim.clips.reaction.is_some();
+                let busy = crate::anim::layer1_busy(&r.anim.clips, &r.board);
                 let me = crate::glance::Looker { heading: r.board.frame_forward(), stance: r.board.stance(), style: crate::glance::style(r.board.character) };
                 let before = self.rand;
                 if let Some(g) = r.glance.step(&mut self.rows[k], me, tick, busy, &mut self.rand) {
-                    r.anim.clips.reaction = Some(crate::anim::Reaction::new(g.clip, 1.0, g.mask));
+                    r.anim.clips.start_reaction(crate::anim::Reaction::new(g.clip, 1.0, g.mask));
                 }
                 note(&mut self.draws, tick, k, "glance", before, self.rand);
             }
@@ -709,6 +709,10 @@ impl Race {
             if let Some(landing) = r.tricks.state_input(&mut r.board, &input, &trick_input, dt) {
                 ev.landings.push((k, landing));
             }
+            // What it did to layer 1 (a grab's overlay, a stop).
+            for cmd in r.tricks.layer1.drain(..) {
+                r.anim.clips.layer1(cmd);
+            }
             // An Uber grind's start turns the controller's root alone
             // (`state_uber_grind_enter`): what plays keeps facing as it did
             // while the frame turns across the rail.
@@ -725,8 +729,13 @@ impl Race {
             let category = body_layer_category(&r.board, &r.tricks);
             let ik = if (0x14..=0x1A).contains(&category) { 0.0 } else { 1.0 };
             r.board.ik_weight = crate::lean::approach(r.board.ik_weight, ik, 0.05);
-            let (skating, down) = (r.board.skate.is_some(), r.board.crash.is_some());
+            let (skating, down, stalled) = (r.board.skate.is_some(), r.board.crash.is_some(), r.board.stall.is_some());
             physics.push((r.board.step_physics(&input, world, &self.tuning, dt), phase));
+            // A stall's start (`state_stall_enter`) stops layers 1 and 0
+            // over 0.33 s (gp−0x7568).
+            if !stalled && r.board.stall.is_some() {
+                r.anim.clips.layer1(crate::anim::Layer1::Stop(crate::trick::AIR_EXIT_STOP));
+            }
             // The skate starts in the riding state's step (`state_ride_input`,
             // in the port's physics step), its anim (0x16) with it, so this
             // tick's pose plays it: it plays out on the step the board's
@@ -845,6 +854,10 @@ impl Race {
             let before = self.rand;
             let landing = r.tricks.step(&mut r.board, &events, &trick_input, &self.trick_tuning, dt, &mut self.rand);
             note(&mut self.draws, tick, k, "tricks", before, self.rand);
+            // The air state's exit stops layer 1.
+            for cmd in r.tricks.layer1.drain(..) {
+                r.anim.clips.layer1(cmd);
+            }
             if let Some(landing) = landing {
                 ev.landings.push((k, landing));
             }

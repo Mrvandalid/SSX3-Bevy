@@ -72,5 +72,5 @@ Its object at `machine+0x370`: `+0x00` time, `+0x04` the stick smoothed, `+0x08`
 | `0x139548` | `arc_launch` | read | The launch velocity by the stall's phase, if still zero (*The launch*); 1 when it gives one. |
 | `0x139178` | `arc_leave` | read | Mode 5's leave: `arc_launch`, then the rider's velocity = the launch velocity. |
 | `0x139528` | — | read | Mode 5's post-step: `rider_bounds`. |
-| `0x1328B0` | `state_stall_enter` | read | State 0xB's entry: the lean and the anim lean aim at 0 at 0.05 a tick, phase 1, a sound (`0x29D970`), the reach anim played at the rate that makes it last the arc (its length / T/2), `+0x04` 0, layers 1 and 0 faded out over 0.33 s. |
+| `0x1328B0` | `state_stall_enter` | read | State 0xB's entry: the lean and the anim lean aim at 0 at 0.05 a tick, phase 1, a sound (`0x29D970`), the reach anim played at the rate that makes it last the arc (its length / T/2), `+0x04` 0, layers 1 and 0 faded out over 0.33 s (gp−0x7568; layer 1 ported: the race stops it as the stall starts). |
 | `0x132F98` | — | read | State 0xB's leave: phase `+0x32C` 0, the balance `+0x244` aims at 0 at 0.05 a tick. |

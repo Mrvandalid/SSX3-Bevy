@@ -332,9 +332,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 String::new()
             };
             // Layer 1: the game's newest instance; the port's reaction or
-            // glance, and the reaction asked for (kind, seconds since).
+            // glance (its weight `+0x94` fading out), its overlays (clip
+            // time weight, `out` fading out), and the reaction asked for
+            // (kind, seconds since).
             if let Some(i1) = row.inst1 {
-                let r = c.reaction.map_or("-".into(), |r| format!("{} {:.3}", r.clip, r.time));
+                let r = c.reaction.map_or("-".into(), |r| format!("{} {:.3}{}", r.clip, r.time, r.out.map_or(String::new(), |(w, _)| format!(" out {w:.2}"))));
+                let r = c.overlays.iter().fold(r, |r, o| format!("{r} overlay {} {:.3} {:.2}{}", o.clip, o.time, o.weight, if o.out { " out" } else { "" }));
                 let r = match b.fight {
                     Some(f) => format!("{r} fight {:#X} {:.3} w {:.2}{}{}", f.anim, f.time, f.weight(), if f.frozen { " held" } else { "" }, f.hold.map_or(String::new(), |h| format!(" over {:#X} {:.3} w {:.2}", h.anim, h.time, h.weight))),
                     None => r,
@@ -421,12 +424,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(inst) = row.inst1 {
             let game = inst.map(|i| (i.clips[0].0 as usize, i.clips[0].1));
             let r = &race.racers[0];
-            // The port's before the resync took the game's.
+            // The port's before the resync took the game's: newest a
+            // reaction not fading out, else an overlay (one started over a
+            // reaction fades it out), else a punch or block.
+            let reaction = r.anim.clips.reaction.filter(|x| x.out.is_none() || r.anim.clips.overlays.is_empty());
             let port = match c.layer1 {
                 Some((_, before)) => before.map(|clip| (clip, f32::NAN)),
-                None => r.anim.clips.reaction.map(|x| (x.clip, x.time)),
+                None => reaction.map(|x| (x.clip, x.time)),
             }
-            .or(r.anim.inputs.overlay.map(|o| (o.0, o.1)))
+            .or(r.anim.clips.overlays.first().map(|o| (o.clip, o.time)))
             .or(r.anim.inputs.fight[0].map(|f| (f.0, f.1)));
             let k = match (game, port) {
                 (None, None) => 0,
@@ -500,7 +506,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let (d, anim) = (b.pos - o.seen.pos, b.crash.map(|c| c.anim));
                 let drawn = ssx3_ride::crash::Axes::drawn(b.rail_model_heading(), b.up, b.drawn[0], b.drawn[1], b.drawn_share).up;
                 println!("    other {}: drawn up {drawn:.3} ({:.2}, {:.2}, share {:.2}) heading {:.3} game fwd {:.3}", k + 1, b.drawn[0], b.drawn[1], b.drawn_share, b.heading, o.seen.fwd);
-                println!("    other {}: riding {} glance timer port {:.4} game {:?} layer 1 {:?} crouch_air {} press {}", k + 1, b.riding_state, racer_glance(&race.racers[k + 1]), o.glance, race.racers[k + 1].anim.clips.reaction.as_ref().map(|r| r.clip), b.crouch_air, b.press);
+                println!("    other {}: riding {} glance timer port {:.4} game {:?} layer 1 {:?} {:?} crouch_air {} press {}", k + 1, b.riding_state, racer_glance(&race.racers[k + 1]), o.glance, race.racers[k + 1].anim.clips.reaction.as_ref().map(|r| (r.clip, r.time, r.out)), race.racers[k + 1].anim.clips.overlays.iter().map(|o| (o.clip, o.weight, o.out)).collect::<Vec<_>>(), b.crouch_air, b.press);
                 println!("    other {}: {} game state {} mode {} | port {port} mode {mode} anim {anim:?} up {:.3} | off {dp:.1} cm ({:.1}, {:.1}, {:.1}), {dv:.1} cm/s{}", k + 1, row.tick, o.seen.state, o.seen.mode, b.up, d.x, d.y, d.z, if p.resynced { "; resynced" } else { "" });
             }
             // Its AI's own fields and its glance timer against the game's.

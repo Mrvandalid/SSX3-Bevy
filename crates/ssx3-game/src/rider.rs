@@ -717,17 +717,22 @@ fn clip_pose(bank: &afl::Bank, rider: &Rider, clip: usize, frame: f32, mirror: b
 fn playing_pose(bank: &afl::Bank, rider: &Rider, p: &Playing, lean: &Lean) -> Option<Pose> {
     // Through the motion's root transform (its root bones: the hips and the
     // board root), as the blender puts it.
-    let mut pose = unrooted_pose(bank, rider, p, lean)?;
-    if p.root != ssx3_ride::anim::Root::IDENTITY {
+    Some(rooted(unrooted_pose(bank, rider, p, lean)?, p.root))
+}
+
+/// `pose` through a root transform (its root bones: the hips and the
+/// board root).
+fn rooted(mut pose: Pose, root: ssx3_ride::anim::Root) -> Pose {
+    if root != ssx3_ride::anim::Root::IDENTITY {
         let r0 = pose.rotations.first().copied().unwrap_or(Quat::IDENTITY);
-        let (hips, r0) = p.root.apply(pose.hips, r0);
+        let (hips, r0) = root.apply(pose.hips, r0);
         pose.hips = hips;
         if let Some(r) = pose.rotations.first_mut() {
             *r = r0;
         }
-        pose.board.root = p.root.apply(pose.board.root.0, pose.board.root.1);
+        pose.board.root = root.apply(pose.board.root.0, pose.board.root.1);
     }
-    Some(pose)
+    pose
 }
 
 fn unrooted_pose(bank: &afl::Bank, rider: &Rider, p: &Playing, lean: &Lean) -> Option<Pose> {
@@ -837,24 +842,25 @@ pub fn animate(
         {
             xs.push(Instance { layer: 0, weight: w, pose, mask: Some(spine) });
         }
-        // Layer 1, newest first: the grab's overlay; a punch or block and
-        // those it was started over, fading out (the spine and arms); a
-        // reaction or glance over the bones of its mask.
-        if let Some((clip, time, w)) = lean.overlay
-            && let Some(pose) = at(clip, time, true)
-        {
-            xs.push(Instance { layer: 1, weight: w, pose, mask: None });
+        // Layer 1, newest first: the grabs' overlays; a punch or block and
+        // those it was started over, fading out (the spine and arms);
+        // reactions or glances over the bones of their masks.
+        for o in clips.as_deref().map_or(&[][..], |c| &c.overlays[..]) {
+            // Its own mirror flag and root transform.
+            if let Some(pose) = frame_at(&bank, o.clip, o.time, true).and_then(|f| clip_pose(&bank, rider, o.clip, f, o.mirror)) {
+                xs.push(Instance { layer: 1, weight: o.weight, pose: rooted(pose, o.root), mask: None });
+            }
         }
         for &(clip, time, w) in lean.fight[..1].iter().chain(&lean.fight_faded).flatten() {
             if let Some(pose) = at(clip, time, false) {
                 xs.push(Instance { layer: 1, weight: w, pose, mask: Some(spine) });
             }
         }
-        if let Some(r) = clips.as_deref().and_then(|c| c.reaction)
-            && let Some(pose) = at(r.clip, r.time, false)
-        {
-            let mask = r.mask.index().map(|m| &rider.masks[m][..]);
-            xs.push(Instance { layer: 1, weight: r.weight(clip_length(&bank, r.clip)), pose, mask });
+        for r in clips.as_deref().into_iter().flat_map(|c| c.reaction.iter().chain(&c.reaction_faded)) {
+            if let Some(pose) = at(r.clip, r.time, false) {
+                let mask = r.mask.index().map(|m| &rider.masks[m][..]);
+                xs.push(Instance { layer: 1, weight: r.weight(clip_length(&bank, r.clip)), pose, mask });
+            }
         }
         // Layer 2: the motions, newest first (or the clip being browsed).
         match clips.as_deref() {

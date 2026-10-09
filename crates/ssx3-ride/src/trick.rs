@@ -21,6 +21,7 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 
 use crate::air::{self, AirControls, AirPlay, Prewind, Rotation};
+use crate::anim::Layer1;
 use crate::board::{Board, Events, Input, PuffAsk};
 use crate::crash::{self, Axes, Grabbing};
 use crate::press::{self, Press};
@@ -176,41 +177,6 @@ fn overlays(grab: usize) -> Option<(usize, usize)> {
     }
 }
 
-/// A grab's overlay on the rider's layer 1, over the held pose
-/// (`grab_state`): it loops at the grab rate, fades in over its blend
-/// (0.23 s) and out when the grab is let go. The blender lays it over what
-/// plays below by its weight (`anim_blend`: a higher layer covers the lower
-/// by its summed weight).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Overlay {
-    pub clip: usize,
-    frames: u16,
-    pub time: f32,
-    pub weight: f32,
-    /// Weight per second, rising or falling.
-    fade: f32,
-}
-
-impl Overlay {
-    fn new((clip, frames): (usize, u16)) -> Self {
-        Overlay { clip, frames, time: 0.0, weight: 0.0, fade: 1.0 / 0.23 }
-    }
-
-    /// Fades out over `over` seconds from where it is (`0x311BB0`).
-    fn fade_out(&mut self, over: f32) {
-        if self.fade >= 0.0 {
-            self.fade = -self.weight.max(1e-6) / over;
-        }
-    }
-
-    /// Plays on by `dt`; false once faded out.
-    fn advance(&mut self, dt: f32) -> bool {
-        self.time = (self.time + GRAB_RATE * dt).rem_euclid(f32::from(self.frames - 1) / 30.0);
-        self.weight = (self.weight + self.fade * dt).clamp(0.0, 1.0);
-        !(self.fade < 0.0 && self.weight <= 0.0)
-    }
-}
-
 /// A grab anim's clip in `basic.afl`, its frame count, and its first four
 /// markers (frames; `anim_start_clip` reads them from the clip's record,
 /// and passing one sets its bit): the hands reach the board, the pose to
@@ -283,6 +249,11 @@ pub fn grab_markers(grab: usize, kind: GrabKind, character: usize, level: u8) ->
 
 /// A grab anim's playback rate: 1 + 0.29988 × the rider's stat (`0x120038`).
 const GRAB_RATE: f32 = 1.0 + 0.29988 * STAT;
+
+/// How long the air state's exit, a stall's start and an Uber grind's
+/// start take to stop layer 1 (`anim_layer_stop`: gp−0x73A0, gp−0x7568,
+/// gp−0x72DC, all 0.33 s).
+pub const AIR_EXIT_STOP: f32 = 0.33;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GrabKind {
@@ -549,9 +520,15 @@ pub struct Tricks {
     /// run this step (`grab_state`'s answer: layer 2 in categories
     /// 0x12–0x14, before the anims move on), which the wall turn reads.
     grab_layer: bool,
-    /// A grab's overlay on layer 1, if one plays (it fades out through the
-    /// landing).
-    pub overlay: Option<Overlay>,
+    /// What this step did to the rider's layer 1 (a grab's overlay started,
+    /// the layer stopped), in order, for the race to hand its anims
+    /// ([`crate::anim::Clips::layer1`]).
+    pub layer1: Vec<Layer1>,
+    /// In the air state, as its last step ([`Tricks::air_step`]) left it:
+    /// once the rider is out of it at a step's end (however it left, a
+    /// resync's teleport included), its exit (`state_air_exit`) stops
+    /// layer 1.
+    air_state: bool,
     /// The air state's anim on the top layer when no grab's is there: the
     /// takeoff, a spin's start, loop and finish, a tilt, the landing
     /// ([`Rotation::choose`]).
@@ -834,6 +811,13 @@ impl Tricks {
         if let Some(p) = &mut self.reaction {
             p.age += dt;
         }
+        // Out of the air state this tick (the touchdown, a rail caught, a
+        // stall, a crash): its exit (`state_air_exit`, `0x134CB0`) stops
+        // layer 1 over 0.33 s (gp−0x73A0).
+        if self.air_state && !self.in_air_state(board) {
+            self.air_state = false;
+            self.layer1.push(Layer1::Stop(AIR_EXIT_STOP));
+        }
         self.meter_tick(!board.grounded, t, dt);
         // Up by the recover button: the meter gains 0.1 (`0x10F280`).
         if events.got_up == Some(true) {
@@ -846,7 +830,8 @@ impl Tricks {
             // Down: no tricks; the crash ended the sequence and the combo.
             let keep = (self.score, self.meter, self.last.take(), std::mem::take(&mut self.history), self.level, self.level_timer, (self.reaction, self.player));
             let posts = std::mem::take(&mut self.posts);
-            *self = Tricks { posts, ubers_total: self.ubers_total, rail_button: self.rail_button, score: keep.0, meter: keep.1, last: keep.2, history: keep.3, level: keep.4, level_timer: keep.5, combo_timer: -1.0, reaction: keep.6.0, player: keep.6.1, ..Tricks::default() };
+            let layer1 = std::mem::take(&mut self.layer1);
+            *self = Tricks { posts, layer1, ubers_total: self.ubers_total, rail_button: self.rail_button, score: keep.0, meter: keep.1, last: keep.2, history: keep.3, level: keep.4, level_timer: keep.5, combo_timer: -1.0, reaction: keep.6.0, player: keep.6.1, ..Tricks::default() };
             return None;
         }
         // A stall (state 0xB): planted, it scores 500 and then 500 a second
@@ -868,6 +853,7 @@ impl Tricks {
                         let posts = std::mem::take(&mut self.posts);
                         *self = Tricks {
                             posts,
+                            layer1: std::mem::take(&mut self.layer1),
                             ubers_total: self.ubers_total,
                             rail_button: self.rail_button,
                             prewind: keep.0,
@@ -936,10 +922,16 @@ impl Tricks {
         if events.object_landed.is_some() && !self.air_anim.is_some_and(|a| a.id == air::anim::TAKEOFF && a.time <= 0.2) {
             self.touched_down = None;
             let landing = self.land_tricks(board, events.object_puff, 0);
+            // Out of the air state (to 0xD) and back: its exit stops
+            // layer 1.
+            if self.air_state {
+                self.layer1.push(Layer1::Stop(AIR_EXIT_STOP));
+            }
             let keep = (self.prewind, self.score, self.meter, std::mem::take(&mut self.history), self.level, self.level_timer, (self.combo, self.combo_timer), (self.reaction, self.player));
             let posts = std::mem::take(&mut self.posts);
             *self = Tricks {
                 posts,
+                layer1: std::mem::take(&mut self.layer1),
                 ubers_total: self.ubers_total,
                 rail_button: self.rail_button,
                 prewind: keep.0,
@@ -1058,14 +1050,6 @@ impl Tricks {
             board.grind_kept = 0;
         }
         if board.grounded {
-            // The air state's exit fades layer 1 out over 0.33 s.
-            let mut overlay = self.overlay.take();
-            if let Some(o) = &mut overlay {
-                o.fade_out(0.33);
-                if !o.advance(dt) {
-                    overlay = None;
-                }
-            }
             let keep = (
                 self.prewind,
                 self.score,
@@ -1102,7 +1086,7 @@ impl Tricks {
                 reaction: keep.10.0,
                 player: keep.10.1,
                 extra: keep.11,
-                overlay,
+                layer1: std::mem::take(&mut self.layer1),
                 ..Tricks::default()
             };
         }
@@ -1126,6 +1110,15 @@ impl Tricks {
         }
         self.tell_board(board);
         landing
+    }
+
+    /// Whether the rider is in the air state (5), whose step
+    /// ([`Tricks::air_step`]) the state step runs: off the ground, and not
+    /// falling, crouching, on or just off a rail, wobbling, pressing, in an
+    /// Uber grind, down, stalled, resetting, at the gate or past the finish.
+    fn in_air_state(&self, board: &Board) -> bool {
+        let free = board.crash.is_none() && board.gate.is_none() && board.reset.is_none() && board.stall.is_none() && board.finish.is_none();
+        free && !board.grounded && !board.falling && !board.crouch_air && board.rail.is_none() && board.rail_off.is_none() && board.wobble.is_none() && self.press.is_none() && self.uber_grind.is_none()
     }
 
     /// What the board reads of the tricks: the drawn rotation (its axes in
@@ -1153,6 +1146,7 @@ impl Tricks {
     /// the rotation's and the held trick's points, the milestones, the grab
     /// anim playing on.
     fn air_step(&mut self, input: &TrickInput, board: &mut Board, dt: f32) {
+        self.air_state = true;
         // The landing's time left as the predictor counts it (`+0x98` less
         // `+0xA0`), with a landing found (status 1 or 3).
         let landing_in = matches!(board.predictor.status, 1 | 3).then(|| board.predictor.time_left());
@@ -1223,9 +1217,6 @@ impl Tricks {
                 self.air_anim = Some(AirPlay::new(air::anim::IDLE, 1.0));
             }
         }
-        if self.overlay.as_mut().is_some_and(|o| !o.advance(dt)) {
-            self.overlay = None;
-        }
         if let Some(a) = &mut self.air_anim {
             a.advance(dt);
         }
@@ -1279,7 +1270,9 @@ impl Tricks {
         if self.phase == 1 && anim.passed(1) {
             self.trick_start(GRAB_TRICKS[g]);
             anim.rate = 0.0;
-            self.overlay = overlays(g).map(|(held, _)| Overlay::new((held, 30)));
+            if let Some((held, _)) = overlays(g) {
+                self.start_overlay((held, 30));
+            }
             self.phase = 2;
         }
         if self.phase == 2 {
@@ -1310,7 +1303,9 @@ impl Tricks {
                         GrabKind::Uber => uber_of(g).map(|u| u.overlay),
                         _ => overlays(g).map(|(_, tweaked)| (tweaked, 30)),
                     };
-                    self.overlay = over.map(Overlay::new);
+                    if let Some(over) = over {
+                        self.start_overlay(over);
+                    }
                     self.phase = 4;
                 }
             } else if anim.passed(1) || anim.passed(2) || anim.passed(3) {
@@ -1339,11 +1334,16 @@ impl Tricks {
         }
     }
 
-    /// Fades layer 1 out over `over` seconds (`0x311BB0`).
+    /// Stops layer 1 over `over` seconds (`anim_layer_stop`, `0x311BB0`):
+    /// whatever plays there fades out.
     fn fade_overlay(&mut self, over: f32) {
-        if let Some(o) = &mut self.overlay {
-            o.fade_out(over);
-        }
+        self.layer1.push(Layer1::Stop(over));
+    }
+
+    /// A grab's overlay (clip, frames) started on layer 1 at the grab rate
+    /// (`grab_state`: `anim_play_id`, then the rate into its `+0x90`).
+    fn start_overlay(&mut self, (clip, frames): (usize, u16)) {
+        self.layer1.push(Layer1::Overlay { clip, frames, rate: GRAB_RATE });
     }
 
     /// `trick_start` (`0x119708`): the trick's points, and its rate while
@@ -1741,6 +1741,10 @@ impl Tricks {
                 g.stance = 3;
                 g.yaw = 0.0;
             }
+            // Layers 1 and 0 stop over 0.33 s (`state_uber_grind_enter`;
+            // a punch's hold on layer 0 stops as the riding state is left,
+            // over 0.1 s).
+            self.layer1.push(Layer1::Stop(AIR_EXIT_STOP));
             // Its start anim, stepped by this tick's anim update.
             self.uber_grind = Some(UberGrind { which, phase: 0, anim: 0xD5 + 8 * which as u16 + slot, anim_time: dt, from, held: 0.0 });
             return None;
@@ -1878,8 +1882,7 @@ impl Tricks {
         // entry) to the touchdown's, not falling, crouching, off a rail
         // still in the grind state, pressing nor in an Uber grind.
         let entered = std::mem::take(&mut self.air_entered);
-        let in_air = free && !board.grounded && !board.falling && !board.crouch_air && board.rail.is_none() && board.rail_off.is_none() && board.wobble.is_none();
-        if in_air && !entered && self.press.is_none() && self.uber_grind.is_none() {
+        if self.in_air_state(board) && !entered {
             // `BoardPress` held: the board press a touchdown lands into
             // (`Rider+0x330`, by the flip's adjustment as the last tick
             // left it), and the flip's adjustment held to 20°.
@@ -2660,27 +2663,38 @@ mod tests {
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
         (b.pos.z, b.grounded, b.vel) = (4000.0, false, Vec3::new(1500.0, 0.0, 500.0));
         let mut tricks = Tricks::default();
-        let mut step = |tricks: &mut Tricks, grabs: u8| {
+        // Layer 1 as the race keeps it: the tricks' doings handed on, the
+        // overlays stepped in the anim update.
+        let mut clips = crate::anim::Clips::default();
+        let mut step = |tricks: &mut Tricks, clips: &mut crate::anim::Clips, grabs: u8| {
             let input = TrickInput { grabs, ..NONE };
             tricks.state_input(&mut b, &Input::default(), &input, DT);
+            for cmd in tricks.layer1.drain(..) {
+                clips.layer1(cmd);
+            }
             let ev = b.step(&Input::default(), &w, &t, DT);
+            clips.overlays.retain_mut(|o| o.step(DT));
             tricks.step(&mut b, &ev, &input, &tt, DT, &mut rand);
+            for cmd in tricks.layer1.drain(..) {
+                clips.layer1(cmd);
+            }
         };
         // Method held a second: its pose reached, the hold loop (clip 178) faded in.
         for _ in 0..60 {
-            step(&mut tricks, L1);
+            step(&mut tricks, &mut clips, L1);
         }
-        let o = tricks.overlay.expect("an overlay");
-        assert_eq!((o.clip, o.weight), (178, 1.0));
-        // Let go: it fades out over a third of a second.
+        let o = clips.overlays[0];
+        assert_eq!((o.clip, o.weight, o.out), (178, 1.0, false));
+        assert!(clips.layer1_id());
+        // Let go: it fades out over a third of a second, the layer free.
         for _ in 0..12 {
-            step(&mut tricks, 0);
+            step(&mut tricks, &mut clips, 0);
         }
-        assert!(tricks.overlay.is_some_and(|o| o.weight > 0.0 && o.weight < 1.0));
+        assert!(clips.overlays[0].weight > 0.0 && clips.overlays[0].weight < 1.0 && !clips.layer1_id());
         for _ in 0..12 {
-            step(&mut tricks, 0);
+            step(&mut tricks, &mut clips, 0);
         }
-        assert_eq!(tricks.overlay, None);
+        assert!(clips.overlays.is_empty());
     }
 
     #[test]
