@@ -1,15 +1,16 @@
 //! A debug freeze and an inspection camera, for looking at the game's effects
 //! (the spray, trails, sparks, glows) at leisure. They are the viewer's
-//! tools, not the game's: nothing here changes what a tick does.
+//! tools, not the game's: freezing and stepping leave every tick as it would
+//! have been.
 //!
 //! Keys (free in every mode, so they work while riding):
-//! - G freezes the game and turns the inspection camera on; G again lets it
-//!   go on, the camera still following.
-//! - N, while frozen, steps one tick (the race's input held as it was when
-//!   the freeze began).
+//! - G freezes the game and, unless the fly camera is on (C), turns the
+//!   inspection camera on; G again lets it go on, the camera still following.
+//! - N, while frozen, steps one tick, the race's input held as the freeze
+//!   found it (the controls don't reach the rider while frozen).
 //! - U cycles the game's speed: 1, ½, ¼, ⅛.
 //! - Y turns the inspection camera on or off (off: back to the camera
-//!   before it).
+//!   before it, a fly camera where it was).
 //! - With the inspection camera: hold the right mouse button and move to
 //!   orbit, the wheel zooms, hold the middle button to move the point looked
 //!   at; Numpad 4/6/8/2 orbit, Numpad 9/3 zoom; X and Z the next and the
@@ -18,17 +19,35 @@
 //!
 //! The freeze pauses Bevy's virtual time, so `FixedUpdate` (the race, the
 //! effects, the scripts, the sounds' logic) stops and `Update` sees no time
-//! pass; a step gives the fixed clock one timestep. Freezing lands the
-//! drawn frame on the tick last run (the riders drawn where the effects
-//! were stepped, [`land_on_tick`]). Every sound is held while frozen and
-//! slowed with the game, since its voices play on the audio thread. The
-//! cameras move by real time.
+//! pass. A step gives virtual time one timestep, so the tick runs and the
+//! frame's own easing (the drawn up, the cloth) moves by that much too.
+//! Freezing lands the drawn frame on the tick last run ([`land_on_tick`]:
+//! the riders and their clips where the effects were stepped); going on puts
+//! the clock's phase back as it was. The cameras move by real time.
+//!
+//! The sounds play on the audio thread, which the freeze doesn't reach: they
+//! are held while frozen, a step letting them play one tick's time. Slow
+//! motion doesn't slow them (a playing sink keeps its rate, the custom
+//! sources giving no span to change it at), so in slow motion the sounds'
+//! own logic sees voices end sooner, in ticks, than at full speed; the race
+//! and the effects don't read it. Slow motion also reads the pad once a
+//! tick, so a tap between two ticks can be missed.
+//!
+//! The inspection camera drives the one `Camera3d` (the sky, the terrain's
+//! LOD and many effects take the first): what is drawn is the inspection
+//! view's, while which riders the game counts as drawn (their level of
+//! detail, which the spray reads) stays the race camera's (`crate::in_view`).
+//! The world streams about the race camera, so a rider far from it may ride
+//! over ground not loaded.
 
 use std::time::Duration;
 
-use bevy::audio::{AudioSink, AudioSinkPlayback, SpatialAudioSink};
+use bevy::app::RunFixedMainLoopSystems;
+use bevy::audio::{AudioSink, AudioSinkPlayback, PlaybackSettings, SpatialAudioSink};
+use bevy::input::InputSystems;
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit};
 use bevy::prelude::*;
+use bevy::time::TimeSystems;
 
 use crate::flycam::FlyCam;
 use crate::ride::{ChaseCam, Ride};
@@ -39,19 +58,37 @@ impl Plugin for InspectPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Inspect>()
             .add_systems(Startup, spawn_status)
-            // Before the ride's input and toggles, which read the freeze.
-            .add_systems(Update, keys.before(crate::ride::RideFrame))
+            // The keys as soon as they are read, before the fixed loop and
+            // every system that reads the freeze.
+            .add_systems(PreUpdate, keys.after(InputSystems))
+            // A step: one timestep of virtual time, before the fixed loop
+            // takes this frame's delta.
+            .add_systems(First, step.after(TimeSystems))
+            // The landing, after the fixed loop's ticks and before `Update`
+            // draws between them.
+            .add_systems(RunFixedMainLoop, land.in_set(RunFixedMainLoopSystems::AfterFixedMainLoop))
             // After the chase camera's write, before the sky and the
             // effects read the camera in `PostUpdate`.
             .add_systems(Update, (switch_camera, orbit, status).chain().after(crate::ride::RideFrame))
-            // The sinks the frame's sounds made (`bevy_audio`'s, in
-            // `PostUpdate`), held or slowed at once.
+            // The sinks the frame's sounds are about to get (`bevy_audio`
+            // makes them after the transforms' propagation), made held when
+            // they shouldn't sound; then every sink held or let go.
+            .add_systems(PostUpdate, hold_new_sounds.before(TransformSystems::Propagate))
             .add_systems(Last, hold_sounds);
     }
 }
 
 /// The game's speeds U cycles through.
 pub const SPEEDS: [f32; 4] = [1.0, 0.5, 0.25, 0.125];
+
+/// What the clock's overstep is to become after this frame's ticks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Land {
+    /// Just short of a timestep ([`land_on_tick`]), the overstep kept.
+    Freeze,
+    /// Back to the overstep the freeze kept.
+    Resume,
+}
 
 /// The freeze, the speed and the inspection camera's state.
 #[derive(Resource, Debug, Default)]
@@ -60,25 +97,32 @@ pub struct Inspect {
     pub frozen: bool,
     /// Ticks stepped since the freeze began.
     pub steps: u32,
+    /// Steps asked for and not yet taken (one a frame).
+    pending: u32,
     /// Index into [`SPEEDS`].
     pub speed: usize,
     /// The inspection camera is wanted; [`switch_camera`] puts it on the
     /// camera or takes it off.
     pub camera: bool,
-    /// The camera was flying (`FlyCam`) before the inspection camera, not
-    /// chasing.
-    flying: bool,
+    /// The fly camera the inspection camera took the place of, to put back:
+    /// its transform, yaw, pitch and speed.
+    fly: Option<(Transform, f32, f32, f32)>,
+    land: Option<Land>,
+    /// The fixed clock's overstep as the freeze found it.
+    kept: Duration,
+    /// Until when (real time) a step's sounds play.
+    audible_until: Duration,
 }
 
 impl Inspect {
-    /// The game's speed (1 at normal speed, 0 frozen).
-    pub fn speed(&self) -> f32 {
-        if self.frozen { 0.0 } else { SPEEDS[self.speed] }
+    /// The sounds may play: not frozen, or within a step's tick of time.
+    fn audible(&self, now: Duration) -> bool {
+        !self.frozen || now < self.audible_until
     }
 }
 
 /// The inspection camera: it looks at a rider's hips, `dist` m away, at
-/// `yaw` about the vertical from behind the rider (or from the world's −Z
+/// `yaw` about the vertical from behind the rider (or from the world's +Z
 /// with `world`) and `pitch` above the horizontal, with the point looked at
 /// moved by `pan` (m, in the world's axes).
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
@@ -99,13 +143,17 @@ const PITCH: f32 = 1.5;
 /// The default view: 4 m behind the rider, a little above.
 const BEHIND: (f32, f32, f32) = (0.0, 0.25, 4.0);
 
-/// How far above the feet the camera looks (m): about the hips.
+/// How far above the feet the camera looks without a posed hips (m).
 const HIPS: f32 = 0.9;
 
 /// The rate the keyboard orbits (radians a second) and zooms (a factor a
 /// second).
 const KEY_ORBIT: f32 = 1.5;
 const KEY_ZOOM: f32 = 3.0;
+
+/// The most real time a frame moves the cameras by (s), as virtual time's
+/// own limit: a stall doesn't fling them.
+pub const MAX_DT: f32 = 0.25;
 
 /// The status line's marker.
 #[derive(Component)]
@@ -115,6 +163,12 @@ struct InspectText;
 /// direction.
 fn yaw_of(d: Vec3) -> f32 {
     (-d.x).atan2(-d.z)
+}
+
+/// From yaw `a` toward `b` by `t`, the short way round.
+fn lerp_yaw(a: f32, b: f32, t: f32) -> f32 {
+    let d = (b - a + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+    a + d * t
 }
 
 /// Where the camera sits for `cam` looking at `focus` (Bevy metres), the
@@ -145,25 +199,27 @@ pub fn next_speed(k: usize) -> usize {
 /// Puts the fixed clock's overstep just short of a whole timestep, so the
 /// frame drawn while frozen shows the tick last run: the riders and the
 /// camera, drawn between their last two ticks by the overstep's fraction,
-/// at the second, where the effects were stepped.
+/// at the second, where the effects were stepped (and the clips not run on
+/// past it, `crate::ride`'s `sync_clips` while frozen).
 pub fn land_on_tick(fixed: &mut Time<Fixed>) {
     let over = fixed.overstep();
     fixed.discard_overstep(over);
     fixed.accumulate_overstep(fixed.timestep().saturating_sub(Duration::from_micros(1)));
 }
 
-/// Racer `k`'s hips as drawn and its heading (`crate::ride::pose` at the
-/// fixed clock's fraction), or `None` without that racer.
+/// Racer `k`'s hips as drawn (the trick turns' pivot, which stays put
+/// through a spin or flip) and its heading between its last two ticks
+/// (yaw, [`yaw_of`]: the board's heading, not the drawn nose, so a spin
+/// doesn't swing the camera), or `None` without that racer.
 fn target(ride: &Ride, k: usize, alpha: f32) -> Option<(Vec3, f32)> {
     let racer = ride.race.racers.get(k)?;
-    let (feet, _, up) = crate::ride::pose(ride, k, alpha);
-    let heading = crate::ride::dir_to_bevy(racer.board.heading);
-    Some((feet + up * HIPS, yaw_of(heading)))
-}
-
-/// The racer's name for the status line.
-fn name(k: usize) -> &'static str {
-    if k == 0 { "you" } else { crate::ride::AI_RIDERS.get(k - 1).copied().unwrap_or("?") }
+    let b = &racer.board;
+    let prev = ride.prev.get(k).unwrap_or(b);
+    let (feet, nose, up) = crate::ride::pose(ride, k, alpha);
+    let h = prev.hips_pivot.lerp(b.hips_pivot, alpha) * 0.01;
+    let hips = if h == Vec3::ZERO { feet + up * HIPS } else { feet + nose.cross(up) * h.x + nose * h.y + up * h.z };
+    let heading = |x: &ssx3_ride::board::Board| yaw_of(crate::ride::dir_to_bevy(x.heading));
+    Some((hips, lerp_yaw(heading(prev), heading(b), alpha)))
 }
 
 fn spawn_status(mut commands: Commands) {
@@ -177,27 +233,27 @@ fn spawn_status(mut commands: Commands) {
 }
 
 /// G, N, U and Y: the freeze, a step, the speed and the camera.
-fn keys(keys: Res<ButtonInput<KeyCode>>, mut inspect: ResMut<Inspect>, mut virt: ResMut<Time<Virtual>>, mut fixed: ResMut<Time<Fixed>>) {
+fn keys(keys: Res<ButtonInput<KeyCode>>, mut inspect: ResMut<Inspect>, mut virt: ResMut<Time<Virtual>>, flying: Query<Has<FlyCam>, With<Camera3d>>) {
     if keys.just_pressed(KeyCode::KeyG) {
         inspect.frozen = !inspect.frozen;
         if inspect.frozen {
             virt.pause();
-            land_on_tick(&mut fixed);
-            inspect.steps = 0;
-            inspect.camera = true;
+            inspect.land = Some(Land::Freeze);
+            (inspect.steps, inspect.pending) = (0, 0);
+            // The fly camera already flies while frozen.
+            if !flying.iter().any(|f| f) {
+                inspect.camera = true;
+            }
             info!("frozen");
         } else {
             virt.unpause();
+            inspect.land = Some(Land::Resume);
+            inspect.pending = 0;
             info!("going on at ×{}", SPEEDS[inspect.speed]);
         }
     }
-    // One timestep more for the fixed clock: `run_fixed_main_schedule`,
-    // next frame, runs `FixedMain` once on it (virtual time adds nothing
-    // while paused), and leaves the overstep as it was.
     if inspect.frozen && keys.just_pressed(KeyCode::KeyN) {
-        let step = fixed.timestep();
-        fixed.accumulate_overstep(step);
-        inspect.steps += 1;
+        inspect.pending += 1;
     }
     if keys.just_pressed(KeyCode::KeyU) {
         inspect.speed = next_speed(inspect.speed);
@@ -209,38 +265,69 @@ fn keys(keys: Res<ButtonInput<KeyCode>>, mut inspect: ResMut<Inspect>, mut virt:
     }
 }
 
+/// A step: virtual time, paused, moved on by one timestep, so this frame's
+/// fixed loop runs one tick (`run_fixed_main_schedule` takes virtual time's
+/// delta) and `Update` sees that tick's time pass; and the sounds let play
+/// for as long.
+fn step(mut inspect: ResMut<Inspect>, mut virt: ResMut<Time<Virtual>>, mut time: ResMut<Time>, fixed: Res<Time<Fixed>>, real: Res<Time<Real>>) {
+    if !inspect.frozen || inspect.pending == 0 {
+        return;
+    }
+    inspect.pending -= 1;
+    inspect.steps += 1;
+    let tick = fixed.timestep();
+    virt.advance_by(tick);
+    *time = virt.as_generic();
+    inspect.audible_until = real.elapsed() + tick;
+}
+
+/// After this frame's ticks: a freeze lands on the tick last run, going on
+/// puts the clock's phase back as the freeze found it (the riders drawn
+/// back by less than a tick once, rather than every frame running 0 or 2
+/// ticks about the boundary).
+fn land(mut inspect: ResMut<Inspect>, mut fixed: ResMut<Time<Fixed>>) {
+    match inspect.land.take() {
+        Some(Land::Freeze) => {
+            inspect.kept = fixed.overstep();
+            land_on_tick(&mut fixed);
+        }
+        Some(Land::Resume) => {
+            let over = fixed.overstep();
+            fixed.discard_overstep(over);
+            fixed.accumulate_overstep(inspect.kept);
+        }
+        None => {}
+    }
+}
+
 /// The drawn camera, whether it inspects and whether it flies.
-type Cameras<'w, 's> = Query<'w, 's, (Entity, &'static Transform, Has<InspectCam>, Has<FlyCam>), With<Camera3d>>;
+type Cameras<'w, 's> = Query<'w, 's, (Entity, &'static Transform, Option<&'static FlyCam>, Has<InspectCam>), With<Camera3d>>;
 
 /// Puts the inspection camera on the drawn camera, in place of the chase or
-/// fly camera, keeping the view as it was; or takes it off, back to the
-/// camera before. The one camera is driven, not a second spawned: the sky,
-/// the terrain's LOD and many effects take the first `Camera3d`.
-fn switch_camera(
-    mut commands: Commands,
-    mut inspect: ResMut<Inspect>,
-    ride: Option<Res<Ride>>,
-    fixed: Res<Time<Fixed>>,
-    far: Res<crate::flycam::ViewerFar>,
-    cams: Cameras,
-) {
+/// fly camera, keeping the place it looked from; or takes it off, back to
+/// the camera before (a fly camera where it was). The one camera is driven,
+/// not a second spawned: the sky, the terrain's LOD and many effects take
+/// the first `Camera3d`.
+fn switch_camera(mut commands: Commands, mut inspect: ResMut<Inspect>, ride: Option<Res<Ride>>, fixed: Res<Time<Fixed>>, cams: Cameras) {
     let Some(ride) = ride else {
         inspect.camera = false;
         return;
     };
-    for (e, t, inspecting, flying) in &cams {
+    for (e, t, fly, inspecting) in &cams {
         if inspect.camera && !inspecting {
             let Some((focus, heading)) = target(&ride, 0, fixed.overstep_fraction()) else { continue };
-            inspect.flying = flying;
+            inspect.fly = fly.map(|f| (*t, f.yaw, f.pitch, f.speed));
             commands.entity(e).remove::<(ChaseCam, FlyCam)>().insert(from_eye(t.translation, focus, heading, false, 0));
         } else if !inspect.camera && inspecting {
             let mut entity = commands.entity(e);
             entity.remove::<InspectCam>();
-            if inspect.flying {
-                let (cam, _) = FlyCam::looking_at(t.translation, t.translation + t.forward().as_vec3());
-                entity.insert((cam, crate::projection::viewer(far.0)));
-            } else {
-                entity.insert(ChaseCam);
+            match inspect.fly.take() {
+                Some((at, yaw, pitch, speed)) => {
+                    entity.insert((FlyCam { yaw, pitch, speed }, at));
+                }
+                None => {
+                    entity.insert(ChaseCam);
+                }
             }
         }
     }
@@ -261,15 +348,19 @@ fn orbit(
 ) {
     let Some(ride) = ride else { return };
     let n = ride.race.racers.len();
-    let dt = real.delta_secs();
+    let dt = real.delta_secs().min(MAX_DT);
     let key = |k: KeyCode| if keys.pressed(k) { 1.0 } else { 0.0 };
+    let alpha = fixed.overstep_fraction();
     for (mut cam, mut t) in &mut cams {
-        let alpha = fixed.overstep_fraction();
-        // The next or previous rider, the view kept about the new one.
+        // The next or previous rider; a race made again with fewer keeps the
+        // index in range.
         if n > 0 && keys.any_just_pressed([KeyCode::KeyX, KeyCode::KeyZ]) {
             cam.target = if keys.just_pressed(KeyCode::KeyX) { (cam.target + 1) % n } else { (cam.target + n - 1) % n };
             cam.pan = Vec3::ZERO;
-            info!("inspecting rider {} ({})", cam.target, name(cam.target));
+            info!("inspecting rider {} ({})", cam.target, name(&ride, cam.target));
+        }
+        if n > 0 && cam.target >= n {
+            cam.target = 0;
         }
         let Some((focus, heading)) = target(&ride, cam.target, alpha) else { continue };
         if keys.any_just_pressed([KeyCode::Numpad5, KeyCode::Insert]) {
@@ -303,59 +394,84 @@ fn orbit(
             let per_pixel = cam.dist * 0.0015;
             cam.pan += (-t.right().as_vec3() * motion.delta.x + t.up().as_vec3() * motion.delta.y) * per_pixel;
         }
-        let at = focus + cam.pan;
-        *t = Transform::from_translation(eye(&cam, focus, heading)).looking_at(at, Vec3::Y);
+        *t = Transform::from_translation(eye(&cam, focus, heading)).looking_at(focus + cam.pan, Vec3::Y);
     }
 }
 
-/// What's frozen, the speed and the camera's rider, while any is on.
-fn status(inspect: Res<Inspect>, ride: Option<Res<Ride>>, cams: Query<&InspectCam>, mut text: Query<&mut Text, With<InspectText>>) {
+/// Racer `k`'s name for the status line (the riders as the ride was set up).
+fn name(ride: &Ride, k: usize) -> &str {
+    ride.names.get(k).map_or("?", String::as_str)
+}
+
+/// What's frozen, the speed and the camera's rider, while any is on; above
+/// a trace view's timeline when there is one.
+fn status(
+    inspect: Res<Inspect>,
+    ride: Option<Res<Ride>>,
+    trace: Option<Res<crate::trace_view::TraceView>>,
+    cams: Query<&InspectCam>,
+    mut text: Query<(&mut Text, &mut Node), With<InspectText>>,
+) {
     let mut parts = Vec::new();
     if inspect.frozen {
         let tick = ride.as_ref().map_or(String::new(), |r| format!(" at tick {}", r.race.tick));
         parts.push(format!("FROZEN{tick} (+{} stepped) · G go on · N step", inspect.steps));
     } else if inspect.speed != 0 {
-        parts.push(format!("speed ×{} · U faster", SPEEDS[inspect.speed]));
+        parts.push(format!("speed ×{} · U ×{}", SPEEDS[inspect.speed], SPEEDS[next_speed(inspect.speed)]));
     }
-    if let Some(c) = cams.iter().next() {
-        parts.push(format!("inspecting {} ({}) · X/Z rider · right drag orbit · wheel zoom · middle drag pan · End behind{} · Y off", c.target, name(c.target), if c.world { " · world" } else { "" }));
+    if let (Some(c), Some(ride)) = (cams.iter().next(), ride.as_ref()) {
+        parts.push(format!("inspecting {} ({}) · X/Z rider · right drag orbit · wheel zoom · middle drag pan · End behind{} · Y off", c.target, name(ride, c.target), if c.world { " · world" } else { "" }));
     }
     let line = parts.join("   ");
-    for mut t in &mut text {
+    let bottom = px(if trace.is_some() { 56.0 } else { 10.0 });
+    for (mut t, mut node) in &mut text {
         if t.0 != line {
             t.0.clone_from(&line);
         }
+        if node.bottom != bottom {
+            node.bottom = bottom;
+        }
     }
 }
 
-/// Holds every sound while frozen and plays it at the game's speed
-/// otherwise: the voices, the music and the speech run on the audio thread,
-/// which the freeze doesn't reach. A sink made while frozen (a step's
-/// sound) is held as it appears.
-fn hold_sounds(inspect: Res<Inspect>, mut last: Local<Option<f32>>, sinks: Query<Ref<AudioSink>>, spatial: Query<Ref<SpatialAudioSink>>) {
-    let speed = inspect.speed();
-    let changed = *last != Some(speed);
-    *last = Some(speed);
-    // Nothing to do for a new sink at normal speed: it plays as made.
-    let fresh = speed != 1.0;
+/// A sound about to get its sink while the sounds are held is made held
+/// (`bevy_audio` applies the settings as it makes the sink), so it doesn't
+/// sound for a moment before [`hold_sounds`] reaches it.
+fn hold_new_sounds(inspect: Res<Inspect>, real: Res<Time<Real>>, mut new: Query<&mut PlaybackSettings, (Without<AudioSink>, Without<SpatialAudioSink>)>) {
+    if inspect.audible(real.elapsed()) {
+        return;
+    }
+    for mut settings in &mut new {
+        if !settings.paused {
+            settings.paused = true;
+        }
+    }
+}
+
+/// Holds every sound while frozen (outside a step's tick of time) and lets
+/// it go on otherwise: the voices, the music and the speech run on the
+/// audio thread, which the freeze doesn't reach.
+fn hold_sounds(inspect: Res<Inspect>, real: Res<Time<Real>>, mut was: Local<Option<bool>>, sinks: Query<Ref<AudioSink>>, spatial: Query<Ref<SpatialAudioSink>>) {
+    let audible = inspect.audible(real.elapsed());
+    let changed = *was != Some(audible);
+    *was = Some(audible);
     for s in &sinks {
-        if changed || (fresh && s.is_added()) {
-            play_at(&*s, speed);
+        if changed || (!audible && s.is_added()) {
+            hold(&*s, !audible);
         }
     }
     for s in &spatial {
-        if changed || (fresh && s.is_added()) {
-            play_at(&*s, speed);
+        if changed || (!audible && s.is_added()) {
+            hold(&*s, !audible);
         }
     }
 }
 
-/// A sink held (speed 0) or played at `speed`.
-fn play_at<S: AudioSinkPlayback>(s: &S, speed: f32) {
-    if speed == 0.0 {
+/// A sink held or let play.
+fn hold<S: AudioSinkPlayback>(s: &S, held: bool) {
+    if held {
         s.pause();
     } else {
-        s.set_speed(speed);
         s.play();
     }
 }
@@ -383,15 +499,32 @@ mod tests {
     }
 
     #[test]
-    fn the_speeds_cycle() {
-        assert_eq!((0..5).scan(0, |k, _| { *k = next_speed(*k); Some(SPEEDS[*k]) }).collect::<Vec<_>>(), [0.5, 0.25, 0.125, 1.0, 0.5]);
-        assert_eq!(Inspect { frozen: true, speed: 2, ..default() }.speed(), 0.0);
-        assert_eq!(Inspect { speed: 2, ..default() }.speed(), 0.25);
+    fn the_heading_turns_the_short_way() {
+        use std::f32::consts::PI;
+        assert!((lerp_yaw(0.1, 0.3, 0.5) - 0.2).abs() < 1e-6);
+        // Across ±π: from just under π to just over −π is a small turn.
+        let mid = lerp_yaw(PI - 0.1, -PI + 0.1, 0.5);
+        assert!((mid.rem_euclid(2.0 * PI) - PI).abs() < 1e-5, "{mid}");
     }
 
-    /// A count of `FixedUpdate`'s runs.
+    #[test]
+    fn the_speeds_cycle() {
+        assert_eq!((0..5).scan(0, |k, _| { *k = next_speed(*k); Some(SPEEDS[*k]) }).collect::<Vec<_>>(), [0.5, 0.25, 0.125, 1.0, 0.5]);
+    }
+
+    #[test]
+    fn a_step_lets_the_sounds_play_a_tick() {
+        let t = Duration::from_secs(10);
+        let mut i = Inspect { frozen: true, ..default() };
+        assert!(!i.audible(t));
+        i.audible_until = t + Duration::from_millis(16);
+        assert!(i.audible(t) && !i.audible(t + Duration::from_millis(17)));
+        assert!(Inspect::default().audible(t));
+    }
+
+    /// A count of `FixedUpdate`'s runs, and the virtual time `Update` saw.
     #[derive(Resource, Default)]
-    struct Ticks(u32);
+    struct Ticks(u32, Duration);
 
     fn app() -> App {
         let mut app = App::new();
@@ -400,15 +533,17 @@ mod tests {
             .init_resource::<ButtonInput<MouseButton>>()
             .init_resource::<AccumulatedMouseMotion>()
             .init_resource::<AccumulatedMouseScroll>()
-            .insert_resource(crate::flycam::ViewerFar(300.0))
             .insert_resource(Time::<Fixed>::from_hz(60.0))
             .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(1.0 / 60.0)))
             .init_resource::<Ticks>()
             .add_plugins(InspectPlugin)
-            .add_systems(FixedUpdate, |mut t: ResMut<Ticks>| t.0 += 1);
+            .add_systems(FixedUpdate, |mut t: ResMut<Ticks>| t.0 += 1)
+            .add_systems(Update, |mut t: ResMut<Ticks>, time: Res<Time>| t.1 += time.delta());
         app
     }
 
+    /// `key` pressed for one frame (the presses read in `PreUpdate`, as
+    /// `bevy_input` leaves them).
     fn press(app: &mut App, key: KeyCode) {
         app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(key);
         app.update();
@@ -417,8 +552,13 @@ mod tests {
         keys.clear();
     }
 
-    fn ticks(app: &App) -> u32 {
-        app.world().resource::<Ticks>().0
+    fn ticks(app: &App) -> (u32, Duration) {
+        let t = app.world().resource::<Ticks>();
+        (t.0, t.1)
+    }
+
+    fn fraction(app: &App) -> f32 {
+        app.world().resource::<Time<Fixed>>().overstep_fraction()
     }
 
     #[test]
@@ -427,35 +567,55 @@ mod tests {
         for _ in 0..30 {
             app.update();
         }
-        assert!(ticks(&app) > 20);
+        assert!(ticks(&app).0 > 20);
         press(&mut app, KeyCode::KeyG);
         assert!(app.world().resource::<Inspect>().frozen);
-        // The frame after the press may still run the tick it had banked.
-        app.update();
+        // Landed on the tick last run.
+        assert!(fraction(&app) > 0.999);
         let held = ticks(&app);
         for _ in 0..30 {
             app.update();
         }
         assert_eq!(ticks(&app), held);
-        // Each step one tick, on the next frame.
+        // A step: one tick on the next frame, `Update` seeing its time; the
+        // press's own frame drawn as it was.
+        press(&mut app, KeyCode::KeyN);
+        assert_eq!(ticks(&app), held);
+        assert!(fraction(&app) > 0.999 && fraction(&app) < 1.0);
+        app.update();
+        let tick = Duration::from_secs_f64(1.0 / 60.0);
+        assert_eq!(ticks(&app), (held.0 + 1, held.1 + tick));
+        assert!(fraction(&app) > 0.999 && fraction(&app) < 1.0);
+        press(&mut app, KeyCode::KeyN);
         press(&mut app, KeyCode::KeyN);
         app.update();
-        assert_eq!(ticks(&app), held + 1);
-        press(&mut app, KeyCode::KeyN);
-        press(&mut app, KeyCode::KeyN);
-        app.update();
-        assert_eq!(ticks(&app), held + 3);
+        assert_eq!(ticks(&app).0, held.0 + 3);
         for _ in 0..10 {
             app.update();
         }
-        assert_eq!(ticks(&app), held + 3);
+        assert_eq!(ticks(&app).0, held.0 + 3);
+        assert_eq!(app.world().resource::<Inspect>().steps, 3);
         // Going on: the ticks again, one a frame.
         press(&mut app, KeyCode::KeyG);
-        let before = ticks(&app);
+        let before = ticks(&app).0;
         for _ in 0..30 {
             app.update();
         }
-        assert!((29..=31).contains(&(ticks(&app) - before)), "{}", ticks(&app) - before);
+        assert!((29..=31).contains(&(ticks(&app).0 - before)), "{}", ticks(&app).0 - before);
+    }
+
+    #[test]
+    fn going_on_puts_the_phase_back() {
+        let mut app = app();
+        // Half a timestep's phase.
+        app.world_mut().resource_mut::<Time<Fixed>>().accumulate_overstep(Duration::from_secs_f64(0.5 / 60.0));
+        app.update();
+        let phase = fraction(&app);
+        press(&mut app, KeyCode::KeyG);
+        press(&mut app, KeyCode::KeyN);
+        app.update();
+        press(&mut app, KeyCode::KeyG);
+        assert!((fraction(&app) - phase).abs() < 1e-3, "{} {phase}", fraction(&app));
     }
 
     #[test]
@@ -463,11 +623,11 @@ mod tests {
         let mut app = app();
         // ×½.
         press(&mut app, KeyCode::KeyU);
-        let before = ticks(&app);
+        let before = ticks(&app).0;
         for _ in 0..60 {
             app.update();
         }
-        assert!((29..=31).contains(&(ticks(&app) - before)), "{}", ticks(&app) - before);
+        assert!((29..=31).contains(&(ticks(&app).0 - before)), "{}", ticks(&app).0 - before);
         // ×¼, ×⅛, then back to ×1.
         for _ in 0..3 {
             press(&mut app, KeyCode::KeyU);

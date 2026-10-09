@@ -54,10 +54,18 @@ pub use ssx3_ride::anim::{RideState, clip_name, pick_motion};
 /// Hands each rider model the race's anim for it (`ssx3_ride::anim`): the
 /// race picks and steps the clips with the physics, the viewer poses them,
 /// run on by the time since the last step so they move smoothly.
-fn sync_clips(ride: Option<Res<Ride>>, fixed: Res<Time<Fixed>>, anim: Option<Res<crate::rider::Animation>>, mut riders: Query<(&RacerIndex, &mut Clips, Option<&mut Lean>, Option<&mut crate::rider::Flap>)>) {
+fn sync_clips(
+    ride: Option<Res<Ride>>,
+    fixed: Res<Time<Fixed>>,
+    anim: Option<Res<crate::rider::Animation>>,
+    inspect: Option<Res<crate::inspect::Inspect>>,
+    mut riders: Query<(&RacerIndex, &mut Clips, Option<&mut Lean>, Option<&mut crate::rider::Flap>)>,
+) {
     let Some(ride) = ride else { return };
     let bank = anim.as_ref().and_then(|a| ssx3_formats::rider::afl::parse(&a.data).ok());
-    let extra = fixed.overstep().as_secs_f32();
+    // Frozen (`crate::inspect`), the drawn frame is the tick last run's: the
+    // clips as it left them, not run on.
+    let extra = if inspect.is_some_and(|i| i.frozen) { 0.0 } else { fixed.overstep().as_secs_f32() };
     for (index, mut c, lean, flap) in &mut riders {
         let Some(r) = ride.race.racers.get(index.0) else { continue };
         // The wind the flap anims read: the board's velocity, and a stall.
@@ -178,6 +186,8 @@ pub struct Ride {
     pub(crate) cam_prev: (Vec3, Vec3),
     /// The script engine's cinematics (`crate::nis`): the race's intro.
     pub(crate) cine: crate::nis::Cine,
+    /// The racers' riders as set up (file-name prefixes, you first).
+    pub(crate) names: Vec<String>,
 }
 
 /// The players' chosen cameras (`camera::Choices`), outside any race as the
@@ -370,6 +380,7 @@ pub fn setup(
         painters: w.painters.iter().cloned().collect(),
         cam_prev: (Vec3::ZERO, Vec3::ZERO),
         cine,
+        names: riders.iter().map(|s| s.to_string()).collect(),
     });
     Ok(starts)
 }
