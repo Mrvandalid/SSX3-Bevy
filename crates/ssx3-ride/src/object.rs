@@ -338,7 +338,7 @@ mod tests {
         };
         let (push, vx, into) = run(500.0);
         assert_eq!(push, Push::Pushed);
-        assert!((vx + 555.555_6).abs() < 0.01, "{vx}");
+        assert!((vx + 555.555_54).abs() < 0.01, "{vx}");
         assert!((into - 700.0).abs() < 0.01, "{into}");
         let (_, vx, into) = run(0.0);
         assert!((vx + 55.555_557).abs() < 0.01, "{vx}");
