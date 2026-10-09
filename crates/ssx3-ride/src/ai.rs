@@ -329,14 +329,12 @@ impl AiPath {
     }
 }
 
-/// A jump being ridden at (`0x10BFA8`): its event, whether to hold the
-/// crouch until near its end (`+0xE1C`, the event's bit 3), and whether it
-/// has been planned.
+/// A jump being ridden at (`0x10BFA8`): its event, and whether to hold
+/// the crouch until near its end (`+0xE1C`, the event's bit 3).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Jump {
     event: Event,
     hold_to_end: bool,
-    planned: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -417,6 +415,9 @@ pub struct Brain {
     /// Ticks tumbling or riding 10 m or more off its path (`+0xE74`,
     /// [`Brain::wants_reset`]).
     off_count: u32,
+    /// The riding controller asked for `ResetPath` this tick
+    /// (`ai_wants_reset`, first in `ai_ride`), which the riding state takes.
+    pub reset_asked: bool,
 }
 
 /// The AI presets by grid slot (`ai_set_skill`, `0x10C4F8`): skill and trick
@@ -478,6 +479,7 @@ impl Brain {
             side: 0,
             desired: 0.0,
             off_count: 0,
+            reset_asked: false,
         };
         b.choose(paths, board, None);
         b
@@ -870,6 +872,7 @@ impl Brain {
 
     pub fn input_around(&mut self, paths: &[AiPath], board: &Board, around: &Around, rand: &mut crate::rand::Rand) -> (Input, TrickInput) {
         self.frame = self.frame.wrapping_add(1);
+        self.reset_asked = false;
         // Outside the air state the grab's slack is cleared, so each air
         // starts from 15 s (`ai_make_input`, `0x10A768`).
         let in_air = !board.grounded && !board.falling && !board.crouch_air && board.crash.is_none() && board.rail.is_none() && board.stall.is_none() && board.reset.is_none();
@@ -890,8 +893,14 @@ impl Brain {
             // In the air, the tricks come from [`Brain::air`].
             return (input, tricks);
         }
-        if board.charge == 0.0 {
-            self.prepared = (0.0, 0.0);
+        // The controller by the rider's state (`ai_make_input`): the crash's
+        // (8, `0x10B750`) gives only `ResetPath` ([`Brain::wants_reset`],
+        // which the race asks); the wobble (3), a reset (9), the finish (10)
+        // and a stall (0xB) have none, the pad words left clear. (The
+        // planned spin and flip, `+0xE38` and `+0xE3C`, stay as the last
+        // plan or let-go left them.)
+        if board.crash.is_some() || board.wobble.is_some() || board.reset.is_some() || board.finish.is_some() || board.stall.is_some() {
+            return (input, tricks);
         }
         let speed = board.speed();
         // `0x100610`: the target, pulled a tenth of the way back to the path.
@@ -944,13 +953,23 @@ impl Brain {
             return (input, tricks);
         }
         input.steer = Self::steer(board, aim);
+        // The riding controller (`ai_ride`): its own reset first
+        // (`ai_wants_reset`, its "no rival" the last tick's), the punches
+        // and blocks, then the strategy.
+        if board.riding(&Input::default()) {
+            self.reset_asked = self.wants_reset(board);
+        }
         if board.crash.is_none() && board.rail.is_none() {
             self.fight(board, around, &mut tricks, rand);
         }
-        self.find_rival(board, around);
         let path = &paths[self.path];
         // The jump ahead (`0x10B980`): within 3 m, its approach speed and trick.
         let jump_ahead = path.events_in(self.s_prev, self.s + 300.0).find(|e| e.kind == JUMP).copied();
+        // The rival (`ai_rival`): looked for by the cruise, the chase and
+        // the revenge, not by the jump strategy.
+        if !(self.jump.is_some() && jump_ahead.is_some()) {
+            self.find_rival(board, around);
+        }
         match (self.jump, jump_ahead) {
             (Some(mut j), Some(e)) => {
                 // Strategy "jump" (`0x1009E0`).
@@ -958,7 +977,9 @@ impl Brain {
                 self.desired = (e.value >> 4) as f32 * KMH;
                 let desired = self.desired;
                 if e.start <= self.s && self.lateral < 10_000.0 && input.steer.abs() < 1.0 {
-                    if !j.planned {
+                    // Each such tick (the riding state hands over to the
+                    // crouch on the press, so once unless it can't).
+                    {
                         // `ai_plan_jump` (`0x10BFA8`): the sloppy roll
                         // (`ai_sloppy`: a roll at or above the trick skill),
                         // then with any trick both signs, a draw each (an odd
@@ -983,7 +1004,6 @@ impl Brain {
                         (self.grab, self.first) = (None, false);
                         (self.plan, self.hold) = (spin || flip, e.value >> 2 & 1 == 1);
                         j.hold_to_end = e.value >> 3 & 1 == 1;
-                        j.planned = true;
                     }
                     input.jump = true;
                 } else if speed < desired - MARGIN {
@@ -1046,7 +1066,7 @@ impl Brain {
                     // A jump event: the jump strategy, the rival let go;
                     // its speed the desired one.
                     self.desired = (e.value >> 4) as f32 * KMH;
-                    self.jump = Some(Jump { event: e, hold_to_end: false, planned: false });
+                    self.jump = Some(Jump { event: e, hold_to_end: false });
                     (self.rival, self.strategy) = (None, Strategy::Cruise);
                 }
             }

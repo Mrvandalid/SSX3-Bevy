@@ -522,7 +522,9 @@ impl Race {
             return ev;
         }
         // The riders as the AI sees them (`Rider+0x00` rows).
-        let riders: Vec<Option<ai::Rider>> = self
+        // An AI rider's path as it chooses it this tick, seen by the riders
+        // after it (`rider_ai_path_update` runs rider by rider).
+        let mut riders: Vec<Option<ai::Rider>> = self
             .racers
             .iter()
             .map(|r| {
@@ -599,10 +601,15 @@ impl Race {
                     let before = self.rand;
                     let (mut input, mut trick_input) = brain.input_around(&self.course.ai, &r.board, &around, &mut self.rand);
                     note(&mut self.draws, tick, k, "ai", before, self.rand);
-                    // Its own reset (`ai_wants_reset`), from the riding and
-                    // crash states' controls: `ResetPath`, which this step's
-                    // state takes.
-                    if (r.board.crash.is_some() || r.board.riding(&Input::default())) && r.board.reset.is_none() && brain.wants_reset(&r.board) {
+                    if let Some(Some(me)) = riders.get_mut(k) {
+                        me.path = Some(brain.path);
+                    }
+                    // Its own reset (`ai_wants_reset`), from the riding
+                    // controller (asked there, before its strategy) and the
+                    // crash state's: `ResetPath`, which this step's state
+                    // takes.
+                    let reset = if r.board.crash.is_some() { brain.wants_reset(&r.board) } else { brain.reset_asked };
+                    if reset && r.board.reset.is_none() {
                         r.board.reset_to_path(0);
                     }
                     let boosting = r.board.boosting();
