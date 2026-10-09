@@ -214,7 +214,14 @@ const PRO_NORTH: (usize, u8) = (3, 0x02);
 /// The UI's buttons each frame (`DATA/CONFIG/INPUT.MAP`: `UIStart`,
 /// `UINext` Cross or Start, `UIPrevious` Triangle, `UIUp`… the D-pad),
 /// kept for the next game tick.
-fn read_ui(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, procon: Option<Res<crate::procon::ProCon>>, hud: Option<ResMut<GameHud>>, mut last_pro: Local<[bool; 3]>) {
+fn read_ui(
+    keys: Res<ButtonInput<KeyCode>>,
+    pads: Query<&Gamepad>,
+    procon: Option<Res<crate::procon::ProCon>>,
+    hud: Option<ResMut<GameHud>>,
+    inspect: Option<Res<crate::inspect::Inspect>>,
+    mut last_pro: Local<[bool; 3]>,
+) {
     let Some(mut hud) = hud else { return };
     let mut held = [KeyCode::ArrowUp, KeyCode::ArrowDown, KeyCode::ArrowLeft, KeyCode::ArrowRight].map(|k| keys.pressed(k));
     let mut pressed = [keys.just_pressed(KeyCode::Escape), keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space), keys.just_pressed(KeyCode::Backspace)];
@@ -241,6 +248,12 @@ fn read_ui(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, procon: Optio
         }
     }
     hud.held = held;
+    // Frozen (`crate::inspect`), a press doesn't wait for the tick after:
+    // the menus, like the rider, take nothing.
+    if inspect.is_some_and(|i| i.frozen) {
+        hud.pressed = [false; 3];
+        return;
+    }
     for (latch, p) in hud.pressed.iter_mut().zip(pressed) {
         *latch |= p;
     }
