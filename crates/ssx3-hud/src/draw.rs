@@ -1409,7 +1409,7 @@ mod tests {
         let mut h = Hud::default();
         h.progress.load(Radar { nodes, checkpoints: vec![(0, 0.0), (2, 100_000.0)], length: 100_000.0 });
         let racers = vec![Racer { to_finish: 70_000.0, pos: [30_000.0, 0.0], human: true }, Racer { to_finish: 68_000.0, pos: [32_000.0, 3000.0], human: false }, Racer { to_finish: 50_000.0, pos: [50_000.0, 0.0], human: false }];
-        let race = Race { phase: Phase::Race, to_start: 0, elapsed: 600, riders: 3, over: false, paused: false, racers };
+        let race = Race { phase: Phase::Race, to_start: 0, elapsed: 600, riders: 3, over: false, paused: false, event_type: 0, limit: None, racers };
         let you = Player::default();
         h.update(&race, &you);
         h.update(&race, &you);
@@ -1466,7 +1466,7 @@ mod tests {
         let mut h = Hud::default();
         let you = Player { speed: 2000.0, ..Default::default() };
         // 2.5 s to go: the 3, centred under the top at 120, and the clock.
-        let race = Race { phase: Phase::Countdown, to_start: 150, elapsed: 0, riders: 6, over: false, paused: false, racers: Vec::new() };
+        let race = Race { phase: Phase::Countdown, to_start: 150, elapsed: 0, riders: 6, over: false, paused: false, event_type: 0, limit: None, racers: Vec::new() };
         h.feed.tick(&crate::feed::Rider { meter: 0.5, ..Default::default() });
         h.update(&race, &you);
         let q = h.draw(&a, &race, &you, options);
@@ -1476,7 +1476,7 @@ mod tests {
         // "00:00:00" and its shadow, the score's "0", "KM/H", "72", and nine letters.
         assert_eq!(glyphs, 16 + 2 + 8 + 4 + 9);
         // Racing in third: the place, its suffix, "/", "6".
-        let race = Race { phase: Phase::Race, to_start: 0, elapsed: 600, riders: 6, over: false, paused: false, racers: Vec::new() };
+        let race = Race { phase: Phase::Race, to_start: 0, elapsed: 600, riders: 6, over: false, paused: false, event_type: 0, limit: None, racers: Vec::new() };
         let you = Player { place: 2, ..you };
         h.update(&race, &you);
         let q = h.draw(&a, &race, &you, options);
@@ -1492,7 +1492,7 @@ mod tests {
         use crate::{Phase, Player, Race};
         let Some(a) = assets() else { return };
         let mut h = Hud::default();
-        let race = Race { phase: Phase::Race, to_start: 0, elapsed: 600, riders: 6, over: false, paused: false, racers: Vec::new() };
+        let race = Race { phase: Phase::Race, to_start: 0, elapsed: 600, riders: 6, over: false, paused: false, event_type: 0, limit: None, racers: Vec::new() };
         let you = Player { place: 0, ..Default::default() };
         let rider = crate::feed::Rider { meter: 1.0, level: 3, level_timer: 10.0, ..Default::default() };
         for _ in 0..120 {
@@ -1518,7 +1518,7 @@ mod tests {
         for n in ["knkd", "Off Limits", "monster trick", "ptstar", "cc_bg", "cc_25", "cc_50", "cc_75", "cc_100", "stylebonus", "Wipeout Bar Cap", "Wipeout Bar Mid", "square NML"] {
             assert!(a.textures.texture(n).is_some(), "{n}");
         }
-        let race = Race { phase: Phase::Race, to_start: 0, elapsed: 600, riders: 6, over: false, paused: false, racers: Vec::new() };
+        let race = Race { phase: Phase::Race, to_start: 0, elapsed: 600, riders: 6, over: false, paused: false, event_type: 0, limit: None, racers: Vec::new() };
         let you = Player { place: 3, ..Default::default() };
         let count = |q: &[Quad], name: &str| {
             let t = a.textures.texture(name).unwrap();
@@ -1573,7 +1573,7 @@ mod tests {
         use crate::{Phase, Player, Race};
         let Some(a) = assets() else { return };
         let mut h = Hud::default();
-        let race = Race { phase: Phase::EndRace, to_start: 0, elapsed: 7600, riders: 6, over: true, paused: false, racers: Vec::new() };
+        let race = Race { phase: Phase::EndRace, to_start: 0, elapsed: 7600, riders: 6, over: true, paused: false, event_type: 0, limit: None, racers: Vec::new() };
         let you = Player { finished: Some(125 * 60 + 30), ..Default::default() };
         h.update(&race, &you);
         let q = h.draw(&a, &race, &you, Options { kmh: true });

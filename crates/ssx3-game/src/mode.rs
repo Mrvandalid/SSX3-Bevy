@@ -75,9 +75,30 @@ pub struct RaceSetup {
 }
 
 impl RaceSetup {
-    /// The setup of the command line (`--ride`, `--rider`).
+    /// The setup of the command line (`--ride`, `--rider`; `--event`'s
+    /// course when `--ride` names none).
     pub fn from_args(args: &crate::Args) -> RaceSetup {
-        RaceSetup { location: args.ride, rider: args.rider.clone(), frontend: None }
+        let location = args.ride.or_else(|| {
+            let code = ssx3_hud::eventselect::EVENTS.get(usize::from(args.event?))?.1;
+            let sdb = std::path::Path::new(&args.world).with_extension("sdb");
+            let names = std::fs::read(&sdb).ok().and_then(|d| ssx3_formats::world::sdb::location_names(&d).ok())?;
+            names.iter().position(|n| n.eq_ignore_ascii_case(code)).map(|k| k as u8)
+        });
+        RaceSetup { location, rider: args.rider.clone(), frontend: None }
+    }
+
+    /// The event raced: its index in the events table, its kind and its
+    /// type (`Setup::event`, `kind`, `event_type`; `--event`'s by
+    /// `newrace_type_of_event` and `0x1458C8`); none for a bare `--ride`.
+    pub fn event(&self, args: &crate::Args) -> Option<(u8, u8, u8)> {
+        match &self.frontend {
+            Some(fe) => Some((fe.event, fe.kind, fe.event_type)),
+            None => {
+                let event = args.event?;
+                let ty = ssx3_hud::overlay::event_type_of_event(u32::from(event));
+                Some((event, ssx3_hud::overlay::kind_of_event_type(u32::from(ty)), ty))
+            }
+        }
     }
 
     /// The race's rules (`0x5302B8`–`0x5302D4`): the front end's rules

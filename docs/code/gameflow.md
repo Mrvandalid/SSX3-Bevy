@@ -197,7 +197,7 @@ Then `gamemode_init_handler` (`0x2381B0`): the handler's set-up (`+0x14`) and si
 
 | Handler | Vtable | Size | For | Set-up, results |
 |---|---|---|---|---|
-| 0 | `0x47C9F0` | 0x7C | trick events in heats | `0x238CF8`, `score_results` |
+| 0 | `0x47C9F0` | 0x7C | trick events in heats ([events.md](events.md)) | `gmhandler_trick_setup` `0x238CF8`, `score_results` |
 | 1 | `0x47C988` | 0xD0 | races in heats | `0x239FE0`, `race_results` |
 | 2 | `0x47C850` | 4 | free ride | `0x23B048`, none |
 | 4 | `0x47C7E8` | 0xC | Time Challenges | `0x23B140`, `0x23B340` |
@@ -539,16 +539,16 @@ What the luno area holds besides the VM:
 | `0x2384A8`–`0x238778` (2) | — | skim | Save and load the game-mode manager's fields to a stream; no callers found. |
 | `0x238B58` | gmhandler_reset | read | The handlers' common `+0x1C`: the manager's fields cleared (type and handler −1, the heat 0, the characters and times), then the handler's `+0x2C`. |
 | `0x238C08`–`0x238C80` (2) | — | read | The handlers' `+0x24` and `+0x2C`: the places (`0x536130`, to 9), `0x536108`, the times (`0x536040`: 0, or 9 for `+0x2C`), the DNF flags (`0x5360A8`) and `0x5360D0` cleared. |
-| `0x238CF8` | — | skim | The trick events' handler's set-up (handler 0; rivals through `location_rival`, `0x239810`). |
+| `0x238CF8` | `gmhandler_trick_setup` | read | The trick events' handler's set-up ([events.md](events.md)). |
 | `0x2397C0` | — | skim | Handler 0's `+0x34` (no direct callers). |
-| `0x239810` | — | skim | Seats the rival and the AI characters for a trick event. |
-| `0x239978` | — | skim | The AI's trick scores for each heat (`newrace_ai_score`, [backend.md](backend.md)). |
+| `0x239810` | `gmhandler_trick_seat` | read | Seats the rival and the AI characters for a trick event ([events.md](events.md)). |
+| `0x239978` | `gmhandler_trick_ai_scores` | read | The AI's trick scores for each heat ([events.md](events.md)). |
 | `0x239BB8`–`0x239C28` (3) | — | skim | Handler 0's `+0x4C`, `+0x54`, `+0x5C`. |
 | `0x239C60`–`0x239F48` (3) | — | skim | Handler 9 (multiplayer trick events): set-up, results (`+0x44`), `+0x34`. |
 | `0x239FE0` | `gmhandler_heats_setup` | read | Handler 1's set-up (above, *Seating*) (races in heats; seats the rival and AI, `0x23A3C8`, `0x23A540`): outside World Circuit (the set-up's mode byte `0x535611` not 0) the heat is set to 3, so a Quick Play or Multiplayer race is the final; heat 1 and 2 clear the results, heat 3 also seats the location's rival. |
 | `0x23A3C8` | `gmhandler_seat_shuffle` | read | Below, *Seating*. |
 | `0x23A540` | `gmhandler_seat_heat` | read | Below, *Seating*. |
-| `0x23C648` | `race_rng_shuffle` | read | `(list, n)`: 24 swaps of two entries, each drawn as `race_rng_next() % n` (unsigned). |
+| `0x23C648` | `race_rng_shuffle` | read | `(list, n)`: 25 swaps of two entries (the counter starts at 24 and runs to 0 inclusive, re-read 2026-10-11), each drawn as `race_rng_next() % n` (unsigned). |
 | `0x23AAE8`–`0x23AB28` (3) | — | skim | Handler 1's `+0x3C`, `+0x54`, `+0x5C`. |
 | `0x23AB60` | — | skim | Handler 8's set-up (multiplayer races; characters shuffled, `0x23AF80`). |
 | `0x23AF10`–`0x23AF48` (2) | — | skim | Handler 8's `+0x54`, `+0x5C`. |

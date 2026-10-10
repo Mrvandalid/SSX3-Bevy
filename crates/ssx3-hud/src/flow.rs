@@ -299,11 +299,17 @@ impl Flow {
                 }
             }
             // `gamestate_intro_enter` (`0x236A88`): the event's screen
-            // (`ov_open_event_screen(2)`, `0x20A940`: a race's is 8) and
-            // the game-state kind 1 pushed (which holds the cinematics,
-            // flag 8); the letterbox off at once (`0x2EA548`).
+            // (`ov_open_event_screen(2)`, `0x20A940`: a race's is 8, a
+            // trick event's 9; [`event_screen`]) and the game-state kind 1
+            // pushed (which holds the cinematics, flag 8); the letterbox
+            // off at once (`0x2EA548`).
             2 => {
-                self.overlays.open(8);
+                match event_screen(&self.overlays.info) {
+                    Some(id) => {
+                        self.overlays.open(id);
+                    }
+                    None => self.overlays.after = 2,
+                }
                 self.overlays.game_states.push(1);
                 nis.letterbox_off();
             }
@@ -461,7 +467,23 @@ impl Flow {
         if self.timer != 0 {
             self.timer -= 1;
             if self.timer == 0 {
-                self.overlays.open(0xC);
+                // `ov_open_finish` (`0x20CCA8`): a race's, or any in
+                // Multiplayer, 12; the trick events' and the points
+                // challenge's 13; free ride's none (the flow on, gp−0x9F4
+                // = 2).
+                let info = &self.overlays.info;
+                match (info.kind, info.mode) {
+                    (0, _) | (_, 2) => {
+                        self.overlays.open(0xC);
+                    }
+                    (1..=3 | 6, _) => {
+                        self.overlays.open(0xD);
+                    }
+                    (4, _) => self.overlays.after = 2,
+                    _ => {
+                        self.overlays.open(0xC);
+                    }
+                }
                 if self.phase != 2 {
                     self.overlays.finish_message(0);
                 }
@@ -606,6 +628,25 @@ impl Flow {
         let o = &mut self.overlays;
         let next = if o.choice == 0x13 { 0x13 } else { crate::overlay::results_screen(o.info.event_type, o.info.heat) };
         o.open(next);
+    }
+}
+
+/// `ov_open_event_screen(2)` (`0x20A940`), the screen before an event: in
+/// free ride none (the flow on, gp−0x9F4 = 2); a race's (type 0) 8 (a
+/// replay's menu, 17, while one plays back, which the port hasn't);
+/// Multiplayer's other events 0x15; the challenges (types 4–11) 0x14; the
+/// trick events 9.
+pub fn event_screen(info: &crate::overlay::RaceInfo) -> Option<u32> {
+    if info.kind == 4 {
+        None
+    } else if info.event_type == 0 {
+        Some(8)
+    } else if info.mode == 2 {
+        Some(0x15)
+    } else if (4..=11).contains(&info.event_type) {
+        Some(0x14)
+    } else {
+        Some(9)
     }
 }
 

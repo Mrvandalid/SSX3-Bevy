@@ -5,7 +5,7 @@
 //! ssx3-game [--world <bam.ssb>] [--tracks 6,8]
 //!           [--follow <track>] [--at x,y,z] [--look x,y,z] [--screenshot out.png] [--frames 60]
 //!           [--plain] [--no-models] [--rider arielle] [--clip 0] [--bones] [--off env,fog] [--far 300]
-//!           [--ride <location>] [--auto] [--ride-log out.csv] [--no-pad]
+//!           [--ride <location>] [--event <code>] [--auto] [--ride-log out.csv] [--no-pad]
 //!           [--anim <rider>] [--ride <location> --trace <trace.csv> [--trace-at <tick>] [--trace-free] [--size K=SIZE]]
 //!           [--mod <name,…>] [--mod list] [--save <card file>] [--frontend [--ride <location>]]
 //!           [--rules super-ai,unlimited-boost,head-start=5,…]
@@ -37,6 +37,10 @@
 //! file in place of the memory card (`save.rs`): your rivalries and the
 //! records, carried from run to run. `--rules` sets the race's rules for
 //! `--ride` as the front end's rules screen does (`ssx3_ride::rules`).
+//! `--event ABA1` races that event (Quick Play), on its course unless
+//! `--ride` names a location: a trick event the port runs (big air,
+//! `ssx3_ride::event`) with its time limit, its AI's drawn scores and its
+//! screens; the others as races (`docs/deviations.md`).
 
 mod anger;
 mod anim_viewer;
@@ -151,10 +155,14 @@ pub struct Args {
     /// Play's race goes to the event chosen's course (`--ride`'s, else 8,
     /// when the stream index has none of that name).
     pub frontend: bool,
+    /// `--event <code>`: the event raced (its code in the events table,
+    /// `ABA1`): its type and kind as the back end gives them
+    /// (`newrace_type_of_event`), on its course unless `--ride` names one.
+    pub event: Option<u8>,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: mods::ModSet::default(), list_mods: false, save: None, rules: ssx3_ride::rules::Rules::default(), frontend: false };
+    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: mods::ModSet::default(), list_mods: false, save: None, rules: ssx3_ride::rules::Rules::default(), frontend: false, event: None };
     let vec3 = |s: &str| -> Result<Vec3, String> {
         let v: Vec<f32> = s.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|e| format!("{s}: {e}"))?;
         match v[..] {
@@ -219,6 +227,10 @@ fn parse_args() -> Result<Args, String> {
             "--frames" => args.frames = value.parse().map_err(|e| format!("--frames: {e}"))?,
             "--trace" => args.trace = Some(value),
             "--save" => args.save = Some(value),
+            "--event" => {
+                let k = ssx3_hud::eventselect::EVENTS.iter().position(|e| e.1.eq_ignore_ascii_case(&value)).ok_or_else(|| format!("--event: no event {value}"))?;
+                args.event = Some(k as u8);
+            }
             "--rules" => args.rules = ssx3_ride::rules::Rules::parse(&value).map_err(|e| format!("--rules: {e}"))?,
             "--trace-at" => args.trace_at = Some(value.parse().map_err(|e| format!("--trace-at: {e}"))?),
             "--size" => {

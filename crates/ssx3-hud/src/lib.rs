@@ -83,6 +83,12 @@ pub struct Race {
     /// The game paused (the game-state word's bit 0): the update keeps only
     /// its flags.
     pub paused: bool,
+    /// The event type (`0x535612`), which picks the flags' word.
+    pub event_type: u8,
+    /// The event's time limit in ticks while its timer runs (the
+    /// `GameModeMan`'s `+0x78` with `+0x88` set, and race rule 9 clear):
+    /// the clock counts down from it.
+    pub limit: Option<u32>,
     /// Each rider racing (the riders' manager's `+0x28`), the view's first.
     pub racers: Vec<progress::Racer>,
 }
@@ -130,6 +136,10 @@ pub mod flags {
     /// The word for a race (`0x477CB8`, by the game mode byte `0x535612`; 0
     /// races, rival time and rival points).
     pub const RACE_EVENT: u32 = 0x1530C047;
+    /// The words by event type (`0x477CB8`): race, slope style, half pipe,
+    /// big air, the rival time and points challenges, the six peak
+    /// challenges, free ride, mission.
+    pub const BY_EVENT_TYPE: [u32; 14] = [RACE_EVENT, 0x1530C056, 0x1530C016, 0x1530C016, RACE_EVENT, RACE_EVENT, 0x1530C006, 0x1530C006, 0x1530C006, 0x1530C006, 0x1530C006, 0x1530C006, 0x1530C380, 0x1530C380];
 }
 
 /// The big message (`+0x3C0`, `+0x3C4`).
@@ -139,6 +149,8 @@ pub const BIG_GO: u32 = 8;
 /// (`0x49D338`).
 const BIG_STEP: f32 = 0.016666668;
 const TICK_SECONDS: f32 = 0.016666668;
+/// The low-time blink's step a tick (`0x49D33C`).
+const BLINK_STEP: f32 = 0.016666668;
 /// The race position's flash a tick, for a place other than first and for
 /// first (`0x49D348`, `0x49D34C`), and first place's pulse (`0x49D350`).
 const FLASH_STEP: f32 = 0.14841716;
@@ -235,7 +247,7 @@ impl Hud {
     /// flags, the big message, the clock and the view.
     pub fn update(&mut self, race: &Race, you: &Player) {
         use flags::*;
-        self.flags = RACE_EVENT | (self.flags & CARRIED);
+        self.flags = BY_EVENT_TYPE.get(usize::from(race.event_type)).copied().unwrap_or(RACE_EVENT) | (self.flags & CARRIED);
         // More than one rider: the position, no records board or goal.
         if race.riders > 1 {
             self.flags = (self.flags & !(RECORDS | GOAL)) | POSITION;
@@ -272,18 +284,44 @@ impl Hud {
                 self.big_progress = (self.big_progress + BIG_STEP).min(1.0);
             }
         }
-        // The clock: the race's ticks (a race has no time limit).
+        // The clock: the race's ticks, or with a time limit the ticks left
+        // (the limit's whole seconds (× 1/60 cut to an unsigned word,
+        // `0x4135E8`) × 60 less the elapsed ticks), its seconds rounded up
+        // without hundredths; counting down with 10 s or less the low-time
+        // blink runs (a second's cycle), held at 0.5 at zero.
         if clock_wanted {
-            let ticks = race.elapsed;
+            let down = race.limit.is_some();
+            let ticks = match race.limit {
+                Some(limit) => (((limit as f32) * TICK_SECONDS) as u32 as i32).wrapping_mul(60).wrapping_sub(race.elapsed),
+                None => race.elapsed,
+            };
             if ticks < 1 {
                 self.clock = [0; 4];
             } else {
-                let s = (ticks as f32 * TICK_SECONDS) as i32;
-                let hundredths = if self.flags & HUNDREDTHS != 0 { ((ticks as f32 * TICK_SECONDS - s as f32) * 100.0) as i32 } else { 0 };
+                let mut s = (ticks as f32 * TICK_SECONDS) as i32;
+                let hundredths = if self.flags & HUNDREDTHS != 0 {
+                    ((ticks as f32 * TICK_SECONDS - s as f32) * 100.0) as i32
+                } else {
+                    if down && ticks - s * 60 > 0 {
+                        s += 1;
+                    }
+                    0
+                };
                 self.clock = [s / 3600, s % 3600 / 60, s % 3600 % 60, hundredths];
             }
-            // Counting up: no low-time blink.
-            self.blink = -1.0;
+            self.blink = if !down || ticks > 600 {
+                -1.0
+            } else if ticks < 1 {
+                0.5
+            } else if self.blink < 0.0 {
+                0.0
+            } else {
+                let mut b = self.blink + BLINK_STEP;
+                while b > 1.0 {
+                    b -= 1.0;
+                }
+                b
+            };
         }
         self.update_view(you);
         if self.big != BIG_NONE {
@@ -437,7 +475,7 @@ mod tests {
     use super::*;
 
     fn race(phase: Phase, elapsed: i32) -> Race {
-        Race { phase, to_start: 0, elapsed, riders: 6, over: false, paused: false, racers: Vec::new() }
+        Race { phase, to_start: 0, elapsed, riders: 6, over: false, paused: false, event_type: 0, limit: None, racers: Vec::new() }
     }
 
     #[test]
@@ -453,6 +491,25 @@ mod tests {
         h.update(&Race { over: true, ..race(Phase::EndRace, 100) }, &Player { finished: Some(100), ..Default::default() });
         assert_eq!(h.view_flags() & !flags::CARRIED, flags::FINISH);
         assert_eq!(h.view.finish, 1);
+    }
+
+    #[test]
+    fn a_trick_events_clock_counts_down_and_blinks() {
+        let mut h = Hud::default();
+        // Big air, alone: score, clock and records; no position.
+        let big_air = |elapsed| Race { riders: 1, event_type: 3, limit: Some(3600), ..race(Phase::Race, elapsed) };
+        h.update(&big_air(61), &Player::default());
+        assert_eq!(h.flags & !flags::CARRIED, 0x1530C016);
+        // 3,539 ticks left: 58.98 s, shown rounded up.
+        assert_eq!(h.clock, [0, 0, 59, 0]);
+        assert_eq!(h.blink, -1.0);
+        // At 10 s the blink starts, then steps a 60th a tick.
+        h.update(&big_air(3000), &Player::default());
+        assert_eq!((h.clock, h.blink), ([0, 0, 10, 0], 0.0));
+        h.update(&big_air(3001), &Player::default());
+        assert_eq!(h.blink, 0.016666668);
+        h.update(&big_air(3600), &Player::default());
+        assert_eq!((h.clock, h.blink), ([0; 4], 0.5));
     }
 
     #[test]

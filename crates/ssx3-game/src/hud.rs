@@ -205,6 +205,14 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
         }
         info.characters = std::fs::read(extracted.join("DATA/BE/CHARDB.DBL")).map(|d| ssx3_hud::overlay::first_names(&d)).unwrap_or_default();
         info.names = ride.race.racers.iter().map(|r| info.characters.get(r.board.character).cloned().unwrap_or_default()).collect();
+        // A trick event the port runs: its kind and type, the heat, and
+        // every slot's name (the riders with a drawn score too).
+        if let Some(t) = &ride.trick {
+            let e = &t.event;
+            (info.kind, info.event_type, info.heat) = (e.kind, e.event_type, e.heat);
+            info.names = (0..e.slots()).map(|k| info.characters.get(e.characters[k].clamp(0, 9) as usize).cloned().unwrap_or_default()).collect();
+            trick_info(&mut info, e);
+        }
     }
     let mut flow = ssx3_hud::flow::Flow::default();
     flow.overlays.info = info;
@@ -289,8 +297,22 @@ fn read_ui(
     }
 }
 
+/// What the overlays read of a trick event's handler: the results (as
+/// scores), the order and places, the DNF marks, each heat's runs, the
+/// heat and the next.
+fn trick_info(info: &mut ssx3_hud::overlay::RaceInfo, e: &ssx3_ride::event::TrickEvent) {
+    let n = e.slots();
+    info.heat = e.heat;
+    info.next_heat = e.next;
+    info.times = e.results[..n].to_vec();
+    info.order = e.order[..n].to_vec();
+    info.places = e.places[..n].to_vec();
+    info.dnf = e.dnf[..n].to_vec();
+    info.runs = e.rows;
+}
+
 /// What the HUD reads of the race now.
-fn race_now(race: &ssx3_ride::race::Race) -> (ssx3_hud::Race, ssx3_hud::Player) {
+fn race_now(race: &ssx3_ride::race::Race, event_type: u8) -> (ssx3_hud::Race, ssx3_hud::Player) {
     let ticks = |s: f32| (s * 60.0).round() as i32;
     let you = &race.racers[0];
     let over = race.results().is_some();
@@ -304,9 +326,12 @@ fn race_now(race: &ssx3_ride::race::Race) -> (ssx3_hud::Race, ssx3_hud::Player) 
     // Each rider's distance to the finish (`Rider+0x4D0`, the game's race
     // tracking), place and kind.
     let racers = race.racers.iter().map(|r| ssx3_hud::progress::Racer { to_finish: r.tracking.left, pos: [r.board.pos.x, r.board.pos.y], human: matches!(r.control, ssx3_ride::race::Control::Player) }).collect();
-    let r = ssx3_hud::Race { phase, to_start: if race.counting { ticks(-race.clock).max(0) } else { 0 }, elapsed: ticks(race.clock).max(0), riders: race.racers.len(), over, paused: false, racers };
+    // The event's type and its limit, but with race rule 9 (No
+    // Checkpoints).
+    let limit = race.time_limit.filter(|_| !race.rules.no_checkpoints());
+    let r = ssx3_hud::Race { phase, to_start: if race.counting { ticks(-race.clock).max(0) } else { 0 }, elapsed: ticks(race.clock).max(0), riders: race.racers.len(), over, paused: false, event_type, limit, racers };
     let place = you.place;
-    let p = ssx3_hud::Player { place, finished: you.finished.map(ticks), time_up: false, speed: you.board.speed(), switch: you.board.switch };
+    let p = ssx3_hud::Player { place, finished: you.finished.map(ticks), time_up: you.dnf, speed: you.board.speed(), switch: you.board.switch };
     (r, p)
 }
 
@@ -396,6 +421,29 @@ pub fn tick(
         dirs[i] = n == 1 || (n >= 25 && (n - 25) % 12 == 0);
     }
     let input = ui::Input { dirs, select: false, next: pressed[0] || pressed[1], previous: pressed[2], option: false, misc: false };
+    // A trick event's results as each rider finishes (`score_results`,
+    // the handler's `+0x44`, from `rider_result_submit` before the run's
+    // submission): its score (`trick+0x198`) or its DNF; once the race is
+    // over the heat decided.
+    let race = &ride.race;
+    let over = race.results().is_some();
+    let dnf = race.racers.first().is_some_and(|r| r.dnf);
+    let finished = ride.last.finished.clone();
+    let riding: Vec<bool> = race.racers.iter().map(|r| r.finished.is_none()).collect();
+    let scores: Vec<(u32, bool)> = race.racers.iter().map(|r| (r.tricks.score, r.dnf)).collect();
+    let mut trick_results = Vec::new();
+    if let Some(t) = &mut ride.trick {
+        for &k in &finished {
+            let (score, dnf) = scores[k];
+            // (`rider_projected_score` for an AI rider still on the course
+            // isn't ported; big air has none.)
+            t.event.result(k, score as i32, dnf, over, &riding, |_| 0);
+            trick_results.push((k, t.event.results[k]));
+        }
+        let info = &mut hud.flow.overlays.info;
+        trick_info(info, &t.event);
+        info.player_out = dnf;
+    }
     // What the flow reads of the race, and the results as `race_results`
     // took them at the finish that ended it (each rider's time, place and
     // the order; `Race::taken`).
@@ -403,7 +451,8 @@ pub fn tick(
     let results = race.taken.as_ref();
     let humans = || race.racers.iter().filter(|r| matches!(r.control, ssx3_ride::race::Control::Player));
     let ai = race.racers.iter().any(|r| matches!(r.control, ssx3_ride::race::Control::Ai(_)));
-    let status = ssx3_hud::flow::Status { started: ride.last.started, over: race.results().is_some(), stopped: humans().all(|r| r.board.speed() <= FINISH_STOPPED), dnf: false, ai };
+    let dnf = race.racers.first().is_some_and(|r| r.dnf);
+    let status = ssx3_hud::flow::Status { started: ride.last.started, over: race.results().is_some(), stopped: humans().all(|r| r.board.speed() <= FINISH_STOPPED), dnf, ai };
     // The riders past the line this step (`rider_finish`, `0x125108`, and
     // its `0x238230`): each submitted (`score_submit`), unless the event's id
     // is above 0x10, which enters a human player's run in the records; the
@@ -422,14 +471,16 @@ pub fn tick(
             event: info.event_id,
             event_type: info.event_type,
             kind: info.kind,
-            result: (r.finished.unwrap_or(0.0) * 60.0).round() as u32,
+            // The handler's result: a race's time in ticks, a trick
+            // event's score.
+            result: trick_results.iter().find(|&&(j, _)| j == k).map_or((r.finished.unwrap_or(0.0) * 60.0).round() as u32, |&(_, v)| v as u32),
             humans: humans().count() as u32,
             // `rules_any_set` (`0x14F880`): with any rule, no records.
             rules: race.rules.any(),
         };
         hud.flow.overlays.records.submit(&run);
     }
-    if let Some(results) = results {
+    if let (Some(results), None) = (results, &ride.trick) {
         let info = &mut hud.flow.overlays.info;
         info.order = results.iter().map(|&(k, _, _)| k).collect();
         info.places = vec![0; race.racers.len()];
@@ -573,7 +624,7 @@ pub fn tick(
             hud.hud.progress.place(k);
         }
     }
-    let (mut r, p) = race_now(race);
+    let (mut r, p) = race_now(race, hud.flow.overlays.info.event_type);
     r.paused = paused;
     hud.hud.update(&r, &p);
 }
@@ -602,7 +653,7 @@ fn draw(
 ) {
     let (Some(ride), Some(mut hud)) = (ride, hud) else { return };
     let hud = &mut *hud;
-    let (r, p) = race_now(&ride.race);
+    let (r, p) = race_now(&ride.race, hud.flow.overlays.info.event_type);
     let mut items: Vec<Item> = Vec::new();
     {
         let ctx = ui::Ctx { lui: &hud.assets.textures, strings: &hud.strings, fonts: [&hud.assets.fefont, &hud.assets.hudfont] };

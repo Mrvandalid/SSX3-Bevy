@@ -128,6 +128,12 @@ impl Rules {
         self.flags >> bit & 1 != 0
     }
 
+    /// Global bit 9, No Checkpoints, which also stops an event's time
+    /// limit (`rider_time_limit`, the HUD's clock, `time_warning_tick`).
+    pub fn no_checkpoints(&self) -> bool {
+        self.global(9)
+    }
+
     /// `rules_any_set` (`0x14F880`): any word set, and then no records are
     /// kept (`score_records_allowed`).
     pub fn any(&self) -> bool {

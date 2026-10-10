@@ -149,6 +149,8 @@ pub struct Racer {
     pub length: f32,
     /// Race time at the finish.
     pub finished: Option<f32>,
+    /// Out of time or given up (`Rider+0x480`, cleared by `rider_restart`).
+    pub dnf: bool,
     pub resets: usize,
     pub tricks: Tricks,
     /// Its glances at the other riders ([`crate::glance`]).
@@ -218,6 +220,10 @@ pub struct Race {
     /// The race's rules (`crate::rules`, the front end's rules screen):
     /// none, a race as the game's; [`Race::set_rules`].
     pub rules: crate::rules::Rules,
+    /// The event's time limit in ticks while its timer runs (the
+    /// `GameModeMan`'s `+0x78` with `+0x88` set: a trick event's,
+    /// `crate::event`); none for a race.
+    pub time_limit: Option<u32>,
 }
 
 /// Notes in the log, if kept, the draws a site made between two states.
@@ -358,7 +364,7 @@ impl Racer {
         let tracking = crate::track::Tracking::start(&course.pieces, piece, board.pos);
         let length = tracking.left;
         let tricks = Tricks::for_player(board.human);
-        Racer { board, control, anim: crate::anim::Anim::default(), progress: 0.0, tracking, place: k, length, finished: None, resets: 0, tricks, shade: false, teleport_to: None, glance: crate::glance::Glance::default(), track }
+        Racer { board, control, anim: crate::anim::Anim::default(), progress: 0.0, tracking, place: k, length, finished: None, dnf: false, resets: 0, tricks, shade: false, teleport_to: None, glance: crate::glance::Glance::default(), track }
     }
 }
 
@@ -380,7 +386,7 @@ impl Race {
         // `aggression_decay` (outside World Circuit) is the caller's once the
         // characters are chosen ([`Race::decay_rivalries`]).
         let relations = crate::rivals::Relations::default();
-        Race { course, tuning, trick_tuning: TrickTuning::default(), scripted: false, racers, clock: -countdown, counting: countdown > 0.0, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| crate::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, relations, anims: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default(), draws: None, painter: Default::default(), nis_location: None, taken: None, rules: crate::rules::Rules::default() }
+        Race { course, tuning, trick_tuning: TrickTuning::default(), scripted: false, racers, clock: -countdown, counting: countdown > 0.0, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| crate::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, relations, anims: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default(), draws: None, painter: Default::default(), nis_location: None, taken: None, rules: crate::rules::Rules::default(), time_limit: None }
     }
 
     /// `riders_restart(1)` (`0x1297C8`, through `riders_restart_in(3)`,
@@ -459,6 +465,7 @@ impl Race {
         let player = self.racers.first().is_some_and(|r| matches!(r.control, Control::Player));
         let mut race = Race::new(world, self.course.clone(), self.tuning.clone(), self.racers.len(), player, countdown);
         race.rules = self.rules;
+        race.time_limit = self.time_limit;
         for (r, old) in race.racers.iter_mut().zip(&self.racers) {
             (r.board.character, r.board.goofy, r.board.outfit_size, r.board.stats) = (old.board.character, old.board.goofy, old.board.outfit_size, old.board.stats);
             r.control = old.control.clone();
@@ -1068,6 +1075,26 @@ impl Race {
                 r.board.finished = true;
                 ev.finished.push(k);
                 if matches!(r.control, Control::Player) {
+                    take_at = Some(k);
+                }
+            }
+            // `rider_time_limit` (`0x125228`, after the track's update in
+            // `rider_step_touch_and_tick`): a human player still riding,
+            // outside free ride, with the event's timer running and race
+            // rule 9 (No Checkpoints) clear, is out of time once the
+            // elapsed ticks pass the limit's whole seconds (the limit × 1/60
+            // cut to an unsigned word, `0x4135E8`) × 60: DNF and finished
+            // (`rider_finish`). (Its `arcade_level_line(2)` isn't here.)
+            if r.finished.is_none()
+                && matches!(r.control, Control::Player)
+                && let Some(limit) = self.time_limit.filter(|_| !self.rules.no_checkpoints())
+            {
+                let seconds = crate::fpu::mul(crate::fpu::from_u32(limit), 0.016_666_668) as u32;
+                if i64::from(seconds) * 60 < (self.clock * 60.0).round() as i64 {
+                    r.dnf = true;
+                    r.finished = Some(self.clock);
+                    r.board.finished = true;
+                    ev.finished.push(k);
                     take_at = Some(k);
                 }
             }

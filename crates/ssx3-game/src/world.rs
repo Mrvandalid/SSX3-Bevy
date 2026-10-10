@@ -178,12 +178,21 @@ fn load(
     let you = setup.rider.clone().unwrap_or_else(|| "zoe".into());
     // A trace's riders are the game's (`crate::trace_view`).
     let trace = setup.location.and(args.trace.as_ref()).and_then(|p| crate::trace_view::load(p).map_err(|e| error!("trace {p}: {e}")).ok());
-    let names: Vec<String> = match &trace {
-        Some(t) => crate::trace_view::racer_names(&t.rows, &you),
-        None => std::iter::once(you.clone()).chain(crate::ride::AI_RIDERS.iter().map(|s| s.to_string())).collect(),
+    // The load's draw of the game's `rand` seeds the race's generator
+    // (`gamemodule_load`'s `race_rng_seed`), which a trick event's set-up
+    // draws on (`crate::ride::trick_event`).
+    let mut game_rand = ssx3_ride::rand::Rand::default();
+    let race_rng = ssx3_ride::rand::Rand::seeded(game_rand.draw());
+    let trick = setup.location.filter(|_| trace.is_none()).and_then(|_| crate::ride::trick_event(&args, &setup, &you, race_rng));
+    let names: Vec<String> = match (&trace, &trick) {
+        (Some(t), _) => crate::trace_view::racer_names(&t.rows, &you),
+        // A trick event's riders on the course: you, then its slots' (state
+        // 1 writes each AI slot's character from the `GameModeMan`'s list).
+        (None, Some(t)) => std::iter::once(you.clone()).chain((1..=t.event.ai_on_course()).map(|k| crate::frontend::RIDERS[t.event.characters[k].clamp(0, 9) as usize].to_string())).collect(),
+        (None, None) => std::iter::once(you.clone()).chain(crate::ride::AI_RIDERS.iter().map(|s| s.to_string())).collect(),
     };
     let racers: Vec<&str> = names.iter().map(String::as_str).collect();
-    let riding = setup.location.and_then(|location| match crate::ride::setup(&mut commands, &mut meshes, &mut rider_materials, &mut images, &w, &args, location, &racers, trace.clone(), setup.rules(&args)) {
+    let riding = setup.location.and_then(|location| match crate::ride::setup(&mut commands, &mut meshes, &mut rider_materials, &mut images, &w, &args, location, &racers, trace.clone(), setup.rules(&args), trick, game_rand) {
         Ok(start) => Some(start),
         Err(e) => {
             error!("ride: {e}");

@@ -364,11 +364,12 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, mut timers: 
                 flat(&mut audio, sound::level_tick(), gain(cat::ARCADE));
             }
             rs.half = half;
-            // `time_warning_tick`: a race's event has no running limit (the
-            // race handler's set-up, `0x239FE0`, clears the `GameModeMan`'s
-            // `+0x78` and `+0x88` in every heat), and no rules are set.
+            // `time_warning_tick`: the event's running limit (a trick
+            // event's, `ssx3_ride::event`; a race's has none: the race
+            // handler's set-up, `0x239FE0`, clears the `GameModeMan`'s
+            // `+0x78` and `+0x88` in every heat) and race rule 9.
             let elapsed = (ride.race.clock.max(0.0) * 60.0).round() as i32;
-            if rs.time_warning.tick(None, false, elapsed) {
+            if rs.time_warning.tick(ride.race.time_limit, ride.race.rules.no_checkpoints(), elapsed) {
                 delay(&mut timers, sound::TIME_WARNING_DELAY, sound::time_warning(), 0x1000);
             }
         }

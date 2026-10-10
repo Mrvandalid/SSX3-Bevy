@@ -77,6 +77,11 @@ pub struct RaceInfo {
     pub order: Vec<usize>,
     /// The player's rider out of time or given up (`Rider+0x480`).
     pub player_out: bool,
+    /// A trick event's runs: each heat's score by slot (handler 0's rows,
+    /// read by its `+0x4C`, `0x239BB8`), and the next heat (the
+    /// `GameModeMan`'s `+0x70`).
+    pub runs: [[i32; 10]; 3],
+    pub next_heat: i32,
     /// The event's medal (the Reward interface's `+0x14`: 0 platinum to 3
     /// bronze; set only in World Circuit, −1 from each event's start,
     /// `0x158EA0`).
@@ -86,7 +91,7 @@ pub struct RaceInfo {
 impl Default for RaceInfo {
     /// A Quick Play race.
     fn default() -> Self {
-        RaceInfo { mode: 1, kind: 0, event_type: 0, heat: 3, event_id: -1, event: String::new(), names: Vec::new(), characters: Vec::new(), player: 0, times: Vec::new(), places: Vec::new(), dnf: Vec::new(), order: Vec::new(), player_out: false, medal: None }
+        RaceInfo { mode: 1, kind: 0, event_type: 0, heat: 3, event_id: -1, event: String::new(), names: Vec::new(), characters: Vec::new(), player: 0, times: Vec::new(), places: Vec::new(), dnf: Vec::new(), order: Vec::new(), player_out: false, runs: [[0; 10]; 3], next_heat: 3, medal: None }
     }
 }
 
@@ -224,7 +229,10 @@ enum Kind {
     Pda,
     /// Before a race (8, `40race_pre`, vtable `0x472490`).
     PreRace,
-    /// The finish (12, `finishov`, vtable `0x473A40`).
+    /// Before a trick event (9, `41freestyle_pre`, vtable `0x4723A8`).
+    PreTrick,
+    /// The finish (12, `finishov`, vtable `0x473A40`; 13 for the trick
+    /// events, vtable `0x473968`).
     Finish(Finish),
     /// The final standings (11, `43final_standings`, vtable `0x473BF0`).
     Standings(Standings),
@@ -334,9 +342,10 @@ impl Overlays {
         let kind = match id {
             5 => Kind::Pause(Pause { options: MENU5.to_vec(), allowed: [true; 14], leaving: false, fresh: true, highlight: None }),
             8 => Kind::PreRace,
+            9 => Kind::PreTrick,
             0xB => Kind::Standings(Standings { fill: false }),
             // `+0xA0` = 1; its id the hash of `finishov`.
-            0xC => Kind::Finish(Finish { timer: 0.0, ready: true }),
+            0xC | 0xD => Kind::Finish(Finish { timer: 0.0, ready: true }),
             0xF => Kind::TopTimes(TopTimes { chosen: false }),
             0x17 => Kind::YesNo(YesNo { kind: 0 }),
             0x18 => Kind::YesNo(YesNo { kind: 1 }),
@@ -386,7 +395,7 @@ impl Overlays {
     /// A message to the finish (`uistack_find` of `finishov`, its `+0xC4`,
     /// `0x1E8218`): 0 it may not close yet, 1 it may.
     pub fn finish_message(&mut self, m: u32) {
-        if let Some(Kind::Finish(f)) = self.stack.iter_mut().find(|s| s.id == 0xC).map(|s| &mut s.kind) {
+        if let Some(Kind::Finish(f)) = self.stack.iter_mut().find(|s| s.id == 0xC || s.id == 0xD).map(|s| &mut s.kind) {
             match m {
                 0 => f.ready = false,
                 1 => f.ready = true,
@@ -653,6 +662,8 @@ impl Overlays {
             }
             Kind::Pda => {}
             Kind::PreRace => self.pre_race_setup(ctx, s),
+            Kind::PreTrick => self.pre_trick_setup(ctx, s),
+            Kind::Finish(_) if s.id == 0xD => self.trick_finish_setup(ctx, s),
             Kind::Finish(_) => self.finish_setup(ctx, s),
             // `0x1E66B0`: the standings over the dark blue panel, each from
             // its thread 0; the HUD hidden; its lines to fill.
@@ -738,6 +749,15 @@ impl Overlays {
         // time on its place's line (`0x1E7618`).
         let lines: Vec<String> = match &s.kind {
             Kind::PreRace => vec![format!("rider{}", self.info.player + 1)],
+            // `0x1FC7B0`: the player's name and run (its second in heat 2;
+            // in Multiplayer the second player's too).
+            Kind::PreTrick => {
+                let mut v = vec!["p0rider".to_string(), if self.info.heat == 2 { "p0run2" } else { "p0run1" }.to_string()];
+                if self.info.mode == 2 {
+                    v.extend(["p1rider".to_string(), "p1dashes".to_string()]);
+                }
+                v
+            }
             Kind::Standings(_) => {
                 let at = self.info.player_place() + 1;
                 vec![format!("rider{at}"), format!("timePoints{at}")]
@@ -876,6 +896,167 @@ impl Overlays {
             }
         }
         set_raw(s, "topTime", &time_text(self.records.value(info.event_id, info.event_type, 0)));
+    }
+
+    /// Before a trick event (`0x1FBD68`): `41freestyle_pre` and the dark
+    /// blue panel, each from its thread 0; one option; the event and its
+    /// kind's word; the objectives by mode and heat; the heat's tab (World
+    /// Circuit) or the mode's title; the column heads; the first three
+    /// riders of the order other than the player, with their runs; the
+    /// player's line; the event's record score.
+    fn pre_trick_setup(&mut self, ctx: &Ctx, s: &mut State) {
+        if !load(ctx, s, "41freestyle_pre", true) {
+            return;
+        }
+        load(ctx, s, "OV_darkblue", false);
+        self.one_option(s);
+        let info = self.info.clone();
+        let caps = match info.kind {
+            1 => Some("kT_cmnSlopeCaps"),
+            2 => Some("kT_cmnBigAirCaps"),
+            3 => Some("kT_cmnPipeCaps"),
+            _ => None,
+        }
+        .and_then(|k| ctx.strings.get(name_hash(k)))
+        .unwrap_or("");
+        set_raw(s, "track_event", &format!("{} - {caps}", info.event));
+        // A heat's run for a slot (the handler's `+0x4C`, `0x239BB8`): 0
+        // before that heat.
+        let run = |slot: usize, r: usize| if info.heat < r as i32 { 0 } else { info.runs[r].get(slot).copied().unwrap_or(0) };
+        let player = info.player;
+        if info.mode == 0 {
+            match info.heat {
+                1 => {
+                    set_key(s, "objText1", "kT_FSOBJ2HeatsQF");
+                    set_key(s, "objText2", "kT_FSOBJHeatsGrandTtl");
+                }
+                2 => {
+                    // The points still wanted for third place over both runs
+                    // (`0x536110`, the order's third).
+                    let third = info.order.get(2).copied().unwrap_or(0);
+                    let wanted = run(third, 0) + run(third, 1) - run(player, 0);
+                    if wanted < 1 {
+                        set_key(s, "objText1", "kT_CMNHELPEarnedEnoughPoints");
+                    } else {
+                        let f = ctx.strings.get(name_hash("kT_FSOBJEarnXpts")).unwrap_or("%d");
+                        set_raw(s, "objText1", &f.replacen("%d", &wanted.to_string(), 1));
+                    }
+                    set_drawn(s, "objText2", false);
+                    set_shown(s, "bullet1", false);
+                }
+                _ => {
+                    set_key(s, "objText1", "kT_FSOBJFinalSolo");
+                    set_key(s, "objText2", "kT_OVRCMNPlaceTop3Medal");
+                }
+            }
+        } else {
+            set_key(s, "objText1", "kT_OVRCMNPlaceTop3Medal");
+            if info.mode == 2 {
+                set_drawn(s, "objText2", false);
+            } else {
+                set_key(s, "objText2", if info.kind == 1 { "kT_OVRCMNCollPointAndMulti" } else { "kT_OVRCMNCollPointIcons" });
+            }
+        }
+        for tab in ["heat1_tab", "heat2_tab", "finalheat_tab"] {
+            set_shown(s, tab, false);
+        }
+        if info.mode != 0 {
+            set_key(s, "title", if info.mode == 2 { "kT_CMNStateMultiPlay" } else { "kT_CMNStateQuickPlay" });
+        } else {
+            match info.heat {
+                2 => set_shown(s, "heat2_tab", true),
+                0 | 1 => set_shown(s, "heat1_tab", true),
+                3 => set_shown(s, "finalheat_tab", true),
+                _ => {}
+            }
+            set_shown(s, "title", false);
+        }
+        let second_run = info.mode == 0 && info.heat == 2;
+        set_key(s, "heat1", if info.mode == 0 && info.heat < 3 { "kT_OVRCMNHeat1" } else { "kT_OVRCMNScoreColon" });
+        if info.mode != 0 || info.heat == 1 || info.heat == 3 {
+            set_shown(s, "column_secondrun", false);
+            set_shown(s, "column_total", false);
+        }
+        // The order's first three but the player (passed over once).
+        let mut j = 0;
+        for i in 1..4 {
+            let mut slot = info.order.get(j).copied().unwrap_or(j);
+            if slot == player {
+                j += 1;
+                slot = info.order.get(j).copied().unwrap_or(j);
+            }
+            set_raw(s, &format!("rider_{i}"), info.name(slot));
+            set_raw(s, &format!("run_1.{i}"), &run(slot, if info.heat == 3 { 2 } else { 0 }).to_string());
+            if second_run {
+                set_raw(s, &format!("run_2.{i}"), &run(slot, 1).to_string());
+                set_raw(s, &format!("total_{i}"), &(run(slot, 0) + run(slot, 1)).to_string());
+            } else {
+                set_raw(s, &format!("run_2.{i}"), "- - -");
+            }
+            j += 1;
+        }
+        set_raw(s, "p0rider", info.name(player));
+        set_raw(s, "p0run1", &if second_run { run(player, 0).to_string() } else { "- - -".to_string() });
+        if info.mode != 2 {
+            set_drawn(s, "p1rider", false);
+            set_shown(s, "p1dashes", false);
+        }
+        set_raw(s, "topScore", &self.records.value(info.event_id, info.event_type, 0).to_string());
+    }
+
+    /// The trick events' finish (13, `0x1E8248`): as the race's, but the
+    /// heat's run line shown (not in a points challenge), the medals in the
+    /// final heat or the rival challenges (platinum in the rival time one
+    /// too), the place's mark (`place6` past sixth), the points total
+    /// (`kT_OVRCMNPointstotal` of the result), and the panel and 3D view
+    /// hidden in Multiplayer, when the player didn't finish, in the points
+    /// challenges and in World Circuit's first heat with the final next.
+    fn trick_finish_setup(&mut self, ctx: &Ctx, s: &mut State) {
+        if !load(ctx, s, "finishov", true) {
+            return;
+        }
+        self.hide += 1;
+        if let Kind::Finish(f) = &mut s.kind {
+            f.timer = 0.0;
+        }
+        let screen = &mut s.screens[s.main];
+        if let Some(m) = screen.find_name("Menu0000")
+            && let ui::Data::Menu(menu) = &mut screen.elements[m].data
+        {
+            menu.flags |= 8;
+        }
+        let info = self.info.clone();
+        for run in ["firstrun", "secondrun", "thirdrun", "finalrun"] {
+            set_shown(s, run, false);
+        }
+        if info.kind != 6 {
+            match info.heat {
+                2 => set_shown(s, "secondrun", true),
+                0 | 1 => set_shown(s, "firstrun", true),
+                3 => set_shown(s, "finalrun", true),
+                _ => {}
+            }
+        }
+        let place = info.player_place();
+        self.platinum = info.medal == Some(0) && (info.heat == 3 || info.event_type == 4 || info.event_type == 5);
+        set_shown(s, "platinum", self.platinum);
+        for (m, name) in [(1u8, "gold"), (2, "silver"), (3, "bronze")] {
+            set_shown(s, name, info.medal == Some(m) && (info.heat == 3 || info.event_type == 5));
+        }
+        for i in 1..7 {
+            set_drawn(s, &format!("place{i}"), i == place + 1);
+        }
+        if place > 5 {
+            set_shown(s, "place6", true);
+        }
+        let total = ctx.strings.get(name_hash("kT_OVRCMNPointstotal")).unwrap_or("%d");
+        let result = info.times.get(info.player).copied().unwrap_or(0);
+        set_raw(s, "pointstotal", &total.replacen("%d", &result.to_string(), 1));
+        set_drawn(s, "new_record", self.records.new_record());
+        if info.mode == 2 || info.player_out || (9..=11).contains(&info.event_type) || (info.heat == 1 && info.next_heat == 3) {
+            set_shown(s, "screendata", false);
+            set_shown(s, "3D Ov", false);
+        }
     }
 
     /// The finish (`ov_finish_setup`, `0x1E7BF8`): `finishov` from its thread
@@ -1246,7 +1427,7 @@ impl Owner for StateOwner<'_> {
             Kind::YesNo(y) => yesno_event(self.o, y, screen, newest, element, event),
             Kind::Pda => {}
             // `0x20D360`: chosen, the flow's next step after it.
-            Kind::PreRace => {
+            Kind::PreRace | Kind::PreTrick => {
                 if event == 5 {
                     self.o.after = 1;
                 }
@@ -1308,7 +1489,7 @@ impl Owner for StateOwner<'_> {
             Kind::Pda => 0x101,
             // `0x20D350`, `0x1E7BC0`, `0x1F8110`: chosen, the item's thread
             // and sound.
-            Kind::PreRace | Kind::Standings(_) | Kind::TopTimes(_) => {
+            Kind::PreRace | Kind::PreTrick | Kind::Standings(_) | Kind::TopTimes(_) => {
                 if n == 6 {
                     0x101
                 } else {

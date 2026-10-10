@@ -23,7 +23,7 @@ use ssx3_hud::ui;
 /// The characters' file names by number (`ssx3_ride::board::character`'s
 /// order: Moby, Kaori, Allegra, Mac, Zoe, Griff, Elise, Nate, Psymon,
 /// Viggo).
-const RIDERS: [&str; 10] = ["moby", "kaori", "arielle", "mac", "zoe", "grommet", "elise", "rocco", "psymon", "deiter"];
+pub(crate) const RIDERS: [&str; 10] = ["moby", "kaori", "arielle", "mac", "zoe", "grommet", "elise", "rocco", "psymon", "deiter"];
 
 /// The front end as the game's first mode (`crate::mode`): entered at the
 /// start with `--frontend`, and again whenever a race is left.

@@ -108,6 +108,60 @@ pub const AI_RIDERS: [&str; 5] = ["mac", "kaori", "moby", "elise", "psymon"];
 /// Seconds of countdown before the start.
 const COUNTDOWN: f32 = 3.0;
 
+/// A trick event the port runs (`ssx3_ride::event`): handler 0 and what
+/// its set-up reads again on each retry.
+pub(crate) struct Trick {
+    pub(crate) event: ssx3_ride::event::TrickEvent,
+    table: Vec<ssx3_ride::event::HeatRecord>,
+    seat: ssx3_ride::event::Seat,
+    /// The race's generator (`0x4C8F48`), seeded once a load
+    /// (`race_rng_seed`).
+    rng: ssx3_ride::rand::Rand,
+}
+
+impl Trick {
+    /// The set-up again (`gamemode_init_handler`, the retry's and the
+    /// restart's), and the race's limit from it.
+    fn setup_again(&mut self, race: &mut Race) {
+        self.event.setup(&self.table, &self.seat, &mut self.rng);
+        race.time_limit = self.event.timed.then_some(self.event.limit);
+    }
+}
+
+/// The kinds the port runs as trick events: big air. Slope style (an AI
+/// rider on the course, its projected score) and half pipe still race
+/// (`docs/deviations.md`, *The back end, open points*).
+fn runs_as_trick(kind: u8) -> bool {
+    kind == ssx3_ride::event::kind::BIG_AIR
+}
+
+/// The event's handler when it is a trick event the port runs, set up as
+/// the game's first `gamemode_init_handler` does in Quick Play: you, the
+/// event's rival (`location_rival`) and the characters seated, the AI's
+/// scores drawn from `rng` (the race's generator).
+pub(crate) fn trick_event(args: &Args, setup: &crate::mode::RaceSetup, you: &str, mut rng: ssx3_ride::rand::Rand) -> Option<Trick> {
+    let (event, kind, event_type) = setup.event(args)?;
+    if !runs_as_trick(kind) {
+        return None;
+    }
+    let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
+    let exe = std::fs::read(extracted.join("SLES_516.97")).ok().and_then(|d| ssx3_formats::elf::Image::parse(&d).ok())?;
+    let table = ssx3_ride::event::heat_records(&exe)?;
+    let character = ssx3_ride::board::character(you).unwrap_or(4);
+    let code = ssx3_hud::eventselect::EVENTS.get(usize::from(event)).map_or("", |e| e.1);
+    let seat = ssx3_ride::event::Seat {
+        character: character as i32,
+        // `0x147410` of the player: a new profile's 0 (no special outfit).
+        character_override: 0,
+        rival: ssx3_ride::rivals::event_rival(code, character) as i32,
+        // A new career's 1 (`newplayer_difficulty` after a reset).
+        difficulty: crate::save::profile_difficulty(args, character).unwrap_or(1),
+    };
+    let mut ev = ssx3_ride::event::TrickEvent::new(1, kind, event_type, i32::from(event));
+    ev.setup(&table, &seat, &mut rng);
+    Some(Trick { event: ev, table, seat, rng })
+}
+
 /// The animation viewer's scale for its rider (Zoe's size); the race draws
 /// each rider at its own (`Board::size`, the character's).
 pub const SCALE: f32 = 0.85;
@@ -193,6 +247,8 @@ pub struct Ride {
     pub(crate) cine: crate::nis::Cine,
     /// The racers' riders as set up (file-name prefixes, you first).
     pub(crate) names: Vec<String>,
+    /// The trick event's handler, when the event is one the port runs.
+    pub(crate) trick: Option<Trick>,
 }
 
 /// The players' chosen cameras (`camera::Choices`), outside any race as the
@@ -278,6 +334,8 @@ pub fn setup(
     riders: &[&str],
     trace: Option<crate::trace_view::Trace>,
     rules: ssx3_ride::rules::Rules,
+    trick: Option<Trick>,
+    game_rand: ssx3_ride::rand::Rand,
 ) -> Result<Vec<(Vec3, Vec3)>, String> {
     let ssb = std::path::Path::new(&args.world);
     let read = |ext: &str| std::fs::read(ssb.with_extension(ext)).map_err(|e| format!("bam.{ext}: {e}"));
@@ -295,7 +353,15 @@ pub fn setup(
             info!("collision: {} triangles in {:.1?}; race line {:.0} m to the finish", world.tris.len(), started.elapsed(), course.finish / 100.0);
             // The board's constants: the game's, unless a gameplay mod
             // changes them (`crate::mods`).
-            let mut race = Race::new(&world, course, args.mods.tuning(), 1 + AI_RIDERS.len(), true, COUNTDOWN);
+            // The riders: you and the AI (a race's five; a trick event's
+            // on the course, state 1's `+0x10` − `+0x14`).
+            let ai = trick.as_ref().map_or(AI_RIDERS.len(), |t| t.event.ai_on_course());
+            let mut race = Race::new(&world, course, args.mods.tuning(), 1 + ai, true, COUNTDOWN);
+            // The game's `rand` as the load left it (one draw seeded the
+            // race's generator, `race_rng_seed`).
+            race.rand = game_rand;
+            // A trick event's time limit (`+0x78` while `+0x88`).
+            race.time_limit = trick.as_ref().and_then(|t| t.event.timed.then_some(t.event.limit));
             // The race's rules (`ssx3_ride::rules`), which the riders'
             // set-up reads.
             race.set_rules(rules);
@@ -411,6 +477,7 @@ pub fn setup(
         cam_prev: (Vec3::ZERO, Vec3::ZERO),
         cine,
         names: riders.iter().map(|s| s.to_string()).collect(),
+        trick,
     });
     Ok(starts)
 }
@@ -708,6 +775,9 @@ pub(crate) fn restart(ride: &mut Ride, scripts: Option<&mut crate::world::WorldS
     }
     let mut race = ride.race.restarted(&ride.world, COUNTDOWN);
     race.rand = rand;
+    if let Some(t) = &mut ride.trick {
+        t.setup_again(&mut race);
+    }
     ride.race = race;
     ride.prev = ride.race.racers.iter().map(|r| r.board.clone()).collect();
     ride.prev_inputs = ride.race.racers.iter().map(|r| r.anim.inputs).collect();

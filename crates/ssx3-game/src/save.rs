@@ -38,6 +38,13 @@ pub(crate) fn profile_stats(args: &crate::Args, character: usize) -> Option<ssx3
     card(args)?.profile.map(|p| ssx3_ride::stats::Stats::of(p.stats(character.min(9))))
 }
 
+/// The card's profile's freestyle difficulty for `character`
+/// (`newplayer_difficulty(0)`, `+0x284`), which the trick events' AI
+/// scores read.
+pub(crate) fn profile_difficulty(args: &crate::Args, character: usize) -> Option<i32> {
+    card(args)?.profile.map(|p| i32::from(p.difficulty(character.min(9), 0).0))
+}
+
 /// The card's global save's records (`save_global_load`) into `records`.
 pub(crate) fn load_records(args: &crate::Args, records: &mut ssx3_hud::records::Records) {
     if let Some(g) = card(args).and_then(|c| c.global) {
