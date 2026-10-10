@@ -201,3 +201,13 @@ Re-read `state_press` (`0x12FC80`), `state_press_leave` (`0x12FE98`, renamed fro
 Rail follow-up: `rail_post_step` (`0x13BFA8`) changes only the physics mode when leaving a rail (mode 4 to mode 1, after contacts), not the input state. A finish handover on a rail must therefore retain state 10 through this post-step; routing it through the port's ordinary rail-off input transition would incorrectly re-enter air/fall controls. The crouch/press rail handover remains unported.
 
 Validation: `cargo test -j 2` with the retail ISO passed, including 181 riding unit tests, exact literals and all ten recorded trace baselines unchanged. Workspace clippy and game clippy (`--all-targets`) passed; all 20 game tests passed.
+
+### Finish handovers across physics modes (2026-10-10)
+
+Re-read `state_crouch_input` (`0x12E9B8`), `press_air` (`0x12FFF8`), and `state_grind` (`0x131D30`). The crouch and press check the finish first in every physics mode; a press settling its pivot in air is still state 1. Ordinary state 7 has no finish check. `Board::finish_pending` now includes airborne presses and crouch/press states on rails, while ordinary grinding continues. The press side is cleared in the board's handover, after the check, so the pending airborne press cannot disappear before entry.
+
+During finish state 10, rail physics and contacts continue, with the previous balance/grind/crouch aims retained and smoothed; rail input cannot overwrite them or ollie. Phase 0's braking and backward-switch checks require ground physics, excluding the rail (the port keeps `grounded` true on rails). `rail_post_step` (`0x13BFA8`) still changes the physics mode on departure without replacing state 10, so the port no longer queues rail-off air/fall input for a finishing rider. `trick_sequence_reset` (`0x117838`) also clears rail distance (`+0x24 = -1`); `Tricks::finish` discards the rail scoring piece, and finish rail physics cannot recreate it.
+
+Regressions cover immediate airborne press handover; crouch and press on a rail retaining their aims without a held/released jump firing; no rail scoring restart; departure retaining finish into air; and ordinary grinding ignoring the finish as the executable does. The corresponding finish handover stand-in has been removed from `docs/deviations.md`.
+
+Validation: `cargo test -j 2` with the retail ISO passed (184 riding unit tests, exact literals and all ten recorded trace baselines unchanged). Workspace clippy and game clippy with `--all-targets` passed; all 20 game tests passed.

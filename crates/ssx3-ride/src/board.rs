@@ -1715,7 +1715,7 @@ impl Board {
         (self.lean.anim_target, self.lean.anim_rate) = (self.lean.value, 1.0 / 30.0);
         match f.phase {
             0 => {
-                let backwards = self.ground_spin == 0.0 && self.grounded && self.brake.value == 0.0 && self.vel.dot(self.heading) <= -111.111115;
+                let backwards = self.ground_spin == 0.0 && self.grounded && self.rail.is_none() && self.brake.value == 0.0 && self.vel.dot(self.heading) <= -111.111115;
                 if f.turning.is_some() || backwards {
                     if f.turning.is_none() {
                         self.turn_round();
@@ -1724,7 +1724,7 @@ impl Board {
                     f.turning = (t < FINISH_TURN_TIME).then_some(t);
                     f.braking = false;
                     self.aim_crouch(0.0, 0.0, false);
-                } else if self.grounded {
+                } else if self.grounded && self.rail.is_none() {
                     f.braking = true;
                     self.lean.aim(if self.lean.value > 0.0 { 0.1 } else { -0.1 }, self.surface);
                     (self.boost, self.ground_spin) = (0.0, 0.0);
@@ -2235,6 +2235,9 @@ impl Board {
         if self.finish_pending() && got_up.is_none() {
             let settled = self.speed() <= 277.777_77 && self.ground_spin == 0.0 && self.normal.z >= 0.8;
             self.finish = Some(Finish { phase: if settled { 1 } else { 0 }, braking: false, turning: if settled { None } else { self.turning }, standing: 0.0, rate: 1.0 });
+            // The press state's leave clears the pressed end (`0x12FE98`),
+            // after the finish check and before this tick's physics.
+            self.press = 0;
             // State 10 replaces riding/crouch while its physics stays air.
             (self.falling, self.crouch_air, self.fall_wait) = (false, false, 0);
             finishing = true;
@@ -3407,10 +3410,11 @@ impl Board {
 
     /// The riding/crouch states' first check (`rider_check_finished`, 0x116378),
     /// before attacks, reactions, jumps and new aims. A punch does not
-    /// postpone the handover. Rail and airborne press handovers remain.
+    /// postpone the handover. State 7 (ordinary grinding) has no finish check.
     pub(crate) fn finish_pending(&self) -> bool {
-        self.finished && self.finish.is_none() && self.rail.is_none()
-            && (self.grounded || self.crouch_air || self.falling && self.fall_wait == 2)
+        self.finished && self.finish.is_none()
+            && (if self.rail.is_some() { self.press != 0 || self.jump_held }
+                else { self.grounded || self.press != 0 || self.crouch_air || self.falling && self.fall_wait == 2 })
             && self.crash.is_none() && self.gate.is_none() && self.reset.is_none()
             && self.stall.is_none() && self.wobble.is_none() && !self.got_up
     }
@@ -3955,15 +3959,23 @@ impl Board {
     fn grind(&mut self, mut g: Grind, input: &Input, world: &CollisionWorld, dt: f32) -> Events {
         let mut ev = Events::default();
         // The riding anim's lean goes on toward its aim (`rider_smooth_values`).
-        self.lean.anim = crate::lean::approach(self.lean.anim, self.lean.anim_target, self.lean.anim_rate);
+        if self.finish.is_some() {
+            self.lean.coast();
+            self.crouch.step();
+            self.brake.step();
+        } else {
+            self.lean.anim = crate::lean::approach(self.lean.anim, self.lean.anim_target, self.lean.anim_rate);
+        }
         let speed = self.vel.length();
         if speed > self.cap {
             self.vel *= self.cap / speed;
         }
         // The player's balance is the stick (`RailBalance`, no D-pad), within
         // ±0.5 during a press.
-        let reach = if self.press != 0 && !std::mem::take(&mut self.press_entered) { 0.5 } else { 1.0 };
-        self.aim_balance(input.stick().clamp(-reach, reach));
+        if self.finish.is_none() {
+            let reach = if self.press != 0 && !std::mem::take(&mut self.press_entered) { 0.5 } else { 1.0 };
+            self.aim_balance(input.stick().clamp(-reach, reach));
+        }
         let mut on = false;
         // The nearest rail point within 300 cm of the board bone.
         if let Some(hit) = world.rails.nearest(self.board_place(), 300.0) {
@@ -4091,7 +4103,10 @@ impl Board {
             self.balance.aim(0.0, 1.0 / 30.0);
             self.rider_ollie(-1.0);
             self.leave_rail();
-            if input.jump {
+            if self.finish.is_some() {
+                // Mode 4's post-step enters air physics without changing
+                // state 10 (`0x13BFA8`). No rail-off input transition.
+            } else if input.jump {
                 // Crouching on it (state 2), the crouch goes on in the air.
                 self.crouch_air = true;
                 ev.crouching = true;
@@ -4101,6 +4116,10 @@ impl Board {
                 self.rail_off = Some((g.stance, None));
                 ev.launched = true;
             }
+            return ev;
+        }
+        if self.finish.is_some() {
+            self.rail = Some(g);
             return ev;
         }
         // The grind anim's blend follows the offset × 1.2 (to 0 during the
@@ -5234,6 +5253,63 @@ mod tests {
             }
         }
         (b, caught)
+    }
+
+    #[test]
+    fn finish_replaces_an_airborne_press_before_air_controls() {
+        let w = crate::collide::Builder::default().build(2000.0);
+        let mut b = Board::spawn(&w, Vec3::Z * 1000.0, Vec3::X);
+        b.grounded = false;
+        b.press = 1;
+        b.finished = true;
+        b.vel = Vec3::X * 1000.0;
+        let ev = b.step(&Input { jump: true, steer: 1.0, ..Input::default() }, &w, &Tuning::default(), DT);
+        assert!(ev.finishing && !ev.jumped && !ev.launched);
+        assert!(b.finish.is_some() && !b.grounded && !b.falling && !b.crouch_air);
+        assert_eq!(b.press, 0);
+    }
+
+    #[test]
+    fn rail_finish_keeps_physics_and_aims_without_an_ollie() {
+        let (w, t) = (railed(400.0), Tuning::default());
+        for press in [0, 1] {
+            let (mut b, _) = drop_on(&w, Vec3::new(1000.0, 0.0, -200.0));
+            b.vel = b.rail.unwrap().dir * 1000.0;
+            b.press = press;
+            b.jump_held = press == 0;
+            b.finished = true;
+            b.balance.aim(0.5, 0.1);
+            b.crouch.aim(1.0, 0.1);
+            b.grind_lean.aim(0.5, 0.1);
+            let ev = b.step(&Input::default(), &w, &t, DT);
+            assert!(ev.finishing && !ev.jumped && b.rail.is_some());
+            assert_eq!((b.balance.target, b.crouch.target, b.grind_lean.target), (0.5, 1.0, 0.5));
+            let mut tricks = crate::trick::Tricks::default();
+            tricks.rail = Some(crate::trick::RailPiece::default());
+            tricks.finish();
+            tricks.step(&mut b, &ev, &crate::trick::TrickInput::default(), &crate::trick::TrickTuning::default(), DT, &mut crate::rand::Rand::default());
+            assert!(tricks.rail.is_none());
+            assert_eq!(tricks.score, 0);
+            let ev = b.step(&Input { jump: true, steer: -1.0, ..Input::default() }, &w, &t, DT);
+            assert!(!ev.jumped && b.rail.is_some());
+            assert_eq!((b.balance.target, b.crouch.target, b.grind_lean.target), (0.5, 1.0, 0.5));
+            assert!(b.finish.is_some_and(|f| f.phase == 0 && !f.braking));
+            b.pos.x = 3000.0;
+            b.step(&Input::default(), &w, &t, DT);
+            assert!(b.rail.is_none() && b.finish.is_some() && !b.grounded);
+            assert!(b.rail_off.is_none() && !b.crouch_air && !b.falling);
+            b.step(&Input::default(), &w, &t, DT);
+            assert!(b.finish.is_some() && !b.crouch_air && !b.falling);
+        }
+    }
+
+    #[test]
+    fn ordinary_grinding_does_not_check_the_finish() {
+        let (w, t) = (railed(400.0), Tuning::default());
+        let (mut b, _) = drop_on(&w, Vec3::new(1000.0, 0.0, -200.0));
+        b.finished = true;
+        assert!(!b.step(&Input::default(), &w, &t, DT).finishing);
+        assert!(b.finish.is_none() && b.rail.is_some());
     }
 
     #[test]

@@ -1011,7 +1011,7 @@ impl Tricks {
         // On a rail (`state_grind`): its distance, milestones and rail spins;
         // with the rider's up pointing down (`Rider+0x1C8` < 0, caught
         // upside down), the bonus `trick+0x1C` gains 2×10⁻⁴ a cm.
-        if let Some(g) = board.rail {
+        if board.finish.is_none() && let Some(g) = board.rail {
             let piece = self.rail.get_or_insert(RailPiece { kind: g.stance, switched: board.switch, ..RailPiece::default() });
             piece.dist += board.speed() * dt;
             if board.normal.z < 0.0 {
@@ -1873,7 +1873,6 @@ impl Tricks {
             // State 1 leaves before state 10 enters (`0x12FE98`). Its
             // current blend values survive; only their aims change.
             if board.press != 0 && let Some(p) = &mut self.press {
-                board.press = 0;
                 self.press_left = true;
                 p.hold.aim(0.0, 1.0 / 60.0);
                 p.depth.aim(0.0, 1.0 / 30.0);
@@ -2269,6 +2268,8 @@ impl Tricks {
         // `trick_sequence_reset` (`0x117838`) clears the pressed end
         // (+0x28), its time (+0x2C), spin and milestones, without paying it.
         self.press_piece = None;
+        // The same reset clears the rail distance (+0x24 = -1).
+        self.rail = None;
         self.combo_reset();
     }
 
@@ -2425,6 +2426,7 @@ mod tests {
         p.depth.value = 1.0;
         let mut tricks = Tricks { press: Some(p), press_piece: Some(PressPiece { kind: 1, time: 4.0, ..PressPiece::default() }), acc: 0.1, score: 500, ..Tricks::default() };
         assert!(tricks.state_input(&mut board, &Input { jump: true, ..Input::default() }, &TrickInput { press: [0.0, 1.0], ..TrickInput::default() }, 1.0 / 60.0).is_none());
+        assert!(board.step(&Input::default(), &world, &crate::board::Tuning::default(), 1.0 / 60.0).finishing);
         assert_eq!(board.press, 0);
         let p = tricks.press.unwrap();
         assert_eq!((p.hold.target, p.depth.target), (0.0, 0.0));
