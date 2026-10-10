@@ -736,6 +736,8 @@ fn follow_up(id: u16) -> Option<u16> {
     }
 }
 
+pub(crate) type AirSubclips = (usize, f32, Option<(usize, f32, f32)>);
+
 /// An air anim playing on the rider's top layer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AirPlay {
@@ -760,6 +762,40 @@ pub struct AirPlay {
 }
 
 impl AirPlay {
+    pub(crate) fn known_key(key: u32) -> bool {
+        u16::try_from(key).ok().and_then(air_clip).is_some()
+    }
+
+    /// Fading instances keep their update kind, but their end marker has
+    /// been removed (0x311C28), so no end-behaviour follow-up starts here.
+    pub(crate) fn advance_fading(key: u32, clip: usize, time: f32, second: Option<(usize, f32, f32)>, dt: f32, tilt: f32) -> Option<AirSubclips> {
+        let id = u16::try_from(key).ok()?;
+        air_clip(id)?;
+        let mut play = Self::new(id, 1.0);
+        play.adopt_subclips(clip, time, second);
+        play.step(dt);
+        Some(play.clips(tilt))
+    }
+
+    /// `anim_start_clip` (0x311C28): kinds outside 0–2 may revive the
+    /// same animation even after its first subclip key has changed.
+    pub(crate) fn revival_ignores_clip(key: u32) -> bool {
+        u16::try_from(key).ok().and_then(air_clip).is_some_and(|c| c.kind > 2)
+    }
+
+    /// The live subclips copied from a fading instance by `anim_start_clip`.
+    /// The controller, rather than a new air-state timer, owns their time.
+    pub(crate) fn adopt_subclips(&mut self, clip: usize, time: f32, second: Option<(usize, f32, f32)>) {
+        let Some(c) = air_clip(self.id) else { return };
+        self.time = time;
+        if c.kind == 12 {
+            self.looping = clip == c.second.0;
+        } else if c.kind == 11 {
+            self.second = second.map_or(0.0, |s| s.1);
+        }
+        self.ended = false;
+    }
+
     pub fn new(id: u16, rate: f32) -> Self {
         AirPlay { id, fade: air_clip(id).map_or(0.23, |c| c.blend), swapped: false, time: 0.0, rate, ended: false, second: 0.0, looping: false, fresh: true }
     }
@@ -980,6 +1016,21 @@ fn snap8(v: [f32; 2], dead: f32) -> [f32; 2] {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fading_air_updates_subclip_times_without_end_followups() {
+        let dt = crate::sim::DT;
+        let idle = AirPlay::advance_fading(u32::from(anim::IDLE), 115, 3.0, None, dt, 0.0).unwrap();
+        assert_eq!(idle, (116, 0.0, None));
+        let idle_loop = AirPlay::advance_fading(u32::from(anim::IDLE), 116, 0.5, None, dt, 0.0).unwrap();
+        assert_eq!(idle_loop, (116, crate::fpu::add(0.5, dt), None));
+        let tilt = AirPlay::advance_fading(0x129, 135, 0.0, Some((143, 0.5, 0.25)), dt, 1.0).unwrap();
+        assert_eq!(tilt.0, 135);
+        assert_eq!(tilt.2, Some((143, crate::fpu::add(0.5, dt), 1.0)));
+        let once = AirPlay::advance_fading(u32::from(anim::TAKEOFF), 96, 1.0, None, dt, 0.0).unwrap();
+        assert_eq!(once, (96, 18.0 / 30.0, None));
+        assert!(AirPlay::advance_fading(0x4_0000 | 157, 157, 0.0, None, dt, 0.0).is_none());
+    }
+
     use super::*;
 
     const DT: f32 = 1.0 / 60.0;

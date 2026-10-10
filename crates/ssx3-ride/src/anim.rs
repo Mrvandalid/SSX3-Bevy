@@ -21,6 +21,8 @@ use crate::trick::Tricks;
 #[derive(Default, Clone, Copy, Debug, PartialEq)]
 pub struct Inputs {
     pub tilt: f32,
+    /// Air adjustment share used by fading kind-11 instances too.
+    pub air_tilt: f32,
     pub anim: f32,
     pub brake: f32,
     /// Riding switch: the clips play mirrored (the game copies `Rider+0x320`
@@ -840,17 +842,25 @@ impl Clips {
 
     /// The oldest motion fading out that is `next` (`anim_start_clip`: the
     /// same anim, clip and placement), taken off the layer: what plays on
-    /// in its place (its times, unless driven; the new instance's rate)
+    /// in its place (its times for ordinary motions and mapped air IDs;
+    /// the new instance's rate)
     /// and its weight.
     fn revive(&mut self, next: Playing) -> Option<(Playing, f32)> {
+        let k = self.revival_index(next)?;
+        let old = self.fading.remove(k);
+        let air = next.driven.is_some_and(crate::air::AirPlay::known_key);
+        // Other driven owners still supply their own time; see the
+        // air-revival audit's remaining owner/phase limitations.
+        Some((if next.driven.is_some() && !air { next } else { Playing { rate: next.rate, ..old.playing } }, old.weight))
+    }
+
+    fn revival_index(&self, next: Playing) -> Option<usize> {
         let same = |p: &Playing| p.driven == next.driven && p.mirror == next.mirror && p.root == next.root && match (p.blend, next.blend) {
             (Some(a), Some(b)) => a == b,
-            (None, None) => p.clip == next.clip,
+            (None, None) => p.clip == next.clip || next.driven.is_some_and(crate::air::AirPlay::revival_ignores_clip),
             _ => false,
         };
-        let k = self.fading.iter().rposition(|f| same(&f.playing))?;
-        let old = self.fading.remove(k);
-        Some((if next.driven.is_some() { next } else { Playing { rate: next.rate, ..old.playing } }, old.weight))
+        self.fading.iter().rposition(|f| same(&f.playing))
     }
 
     /// `next` straight on in place of what plays (`anim_swap`, `0x312840`:
@@ -893,7 +903,11 @@ impl Clips {
         advance(bank, &mut self.current, step, lean);
         for f in &mut self.fading {
             let step = crate::fpu::mul(f.playing.rate, dt * rate);
-            advance(bank, &mut f.playing, step, lean);
+            if let Some((clip, time, second)) = f.playing.driven.and_then(|key| crate::air::AirPlay::advance_fading(key, f.playing.clip, f.playing.time, f.playing.second, step, lean.air_tilt)) {
+                (f.playing.clip, f.playing.time, f.playing.second) = (clip, time, second);
+            } else {
+                advance(bank, &mut f.playing, step, lean);
+            }
         }
         fade_step(&mut self.weight, &mut self.fade_in, 1.0, dt);
         self.fading.retain_mut(|f| !fade_step(&mut f.weight, &mut f.left, 0.0, dt));
@@ -948,6 +962,26 @@ impl Clips {
         } else {
             self.current = next;
         }
+    }
+
+    /// Air's external timer adopts the subclips copied by `anim_start_clip`
+    /// (0x311C28), only when this start actually revives an old instance.
+    fn drive_air(&mut self, play: &mut crate::air::AirPlay, tilt: f32) {
+        let (clip, time, second) = play.clips(tilt);
+        let key = u32::from(play.id);
+        let next = Playing { clip, driven: Some(key), mirror: self.mirror, root: self.root, ..Playing::default() };
+        let revived = !self.empty && self.current.driven != Some(key) && play.blend() > 0.0 && self.revival_index(next).is_some();
+        if play.swapped {
+            self.drive_swapped(key, clip, time, second, play.blend());
+        } else {
+            self.drive(key, clip, time, second, play.blend());
+        }
+        if revived {
+            play.adopt_subclips(self.current.clip, self.current.time, self.current.second);
+        }
+        // Air entry can write the instance's rate after starting it
+        // (prewound takeoff, 0x133128); fading must retain that rate too.
+        self.current.rate = play.rate;
     }
 }
 
@@ -1455,12 +1489,8 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
                         c.current.driven = Some(u32::from(play.id));
                         c.placement_idle = false;
                     }
-                    let (clip, time, second) = play.clips(tricks.rotation.tilt());
-                    if play.swapped {
-                        c.drive_swapped(u32::from(play.id), clip, time, second, play.blend());
-                    } else {
-                        c.drive(u32::from(play.id), clip, time, second, play.blend());
-                    }
+                    c.drive_air(&mut play, tricks.rotation.tilt());
+                    tricks.air_anim = Some(play);
                 }
                 // Crouching with a prewind, its anim, unless a landing plays
                 // (`state_crouch_input` leaves a category-10 anim alone).
@@ -1514,6 +1544,7 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
         {
             *inputs = Inputs {
                 tilt: b.lean.value,
+                air_tilt: tricks.rotation.tilt(),
                 anim: b.lean.anim,
                 brake: b.brake.value,
                 mirror: b.stance(),
@@ -1532,6 +1563,90 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn driven_air_revival_adopts_the_oldest_instances_time_and_new_rate() {
+        let mut c = Clips::default();
+        c.reset();
+        let mut idle = crate::air::AirPlay::new(crate::air::anim::IDLE, 1.0);
+        idle.time = 1.0;
+        c.drive_air(&mut idle, 0.0);
+        c.weight = 0.75;
+        c.drive_air(&mut crate::air::AirPlay::new(0x121, 1.0), 0.0);
+        // The oldest matching instance wins, even with a newer match.
+        let old = c.fading[0];
+        c.fading.insert(0, Fading { playing: Playing { time: 0.5, ..old.playing }, ..old });
+        c.rate = 2.0;
+        let mut resumed = crate::air::AirPlay::new(crate::air::anim::IDLE, 2.0);
+        c.drive_air(&mut resumed, 0.0);
+        assert_eq!((resumed.time, resumed.rate, c.current.time, c.current.rate, c.weight), (1.0, 2.0, 1.0, 2.0, 0.75));
+        resumed.advance(crate::sim::DT, 1.0);
+        c.drive_air(&mut resumed, 0.0);
+        assert_eq!(c.current.time, crate::fpu::add(1.0, crate::fpu::mul(2.0, crate::sim::DT)));
+    }
+
+    #[test]
+    fn driven_air_revival_keeps_idle_loop_and_tilt_second_subclip() {
+        for (id, clip, time, second) in [(crate::air::anim::IDLE, 116, 0.5, None), (0x129, 135, 0.0, Some((143, 0.5, 0.25)))] {
+            let mut c = Clips::default();
+            c.reset();
+            c.drive_air(&mut crate::air::AirPlay::new(id, 1.0), 0.0);
+            (c.current.clip, c.current.time, c.current.second) = (clip, time, second);
+            c.drive_air(&mut crate::air::AirPlay::new(0x121, 1.0), 0.0);
+            let mut resumed = crate::air::AirPlay::new(id, 1.0);
+            c.drive_air(&mut resumed, 0.0);
+            assert_eq!(resumed.clips(0.0), (clip, time, second));
+            resumed.advance(crate::sim::DT, 1.0);
+            c.drive_air(&mut resumed, 0.0);
+            let drawn = resumed.clips(0.0);
+            assert_eq!(drawn.1, if second.is_none() { crate::fpu::add(time, crate::sim::DT) } else { time });
+            if let Some(s) = drawn.2 {
+                assert_eq!(s.1, crate::fpu::add(0.5, crate::sim::DT));
+            }
+        }
+    }
+
+    #[test]
+    fn fresh_air_starts_and_swaps_do_not_adopt_an_unrelated_time() {
+        let mut c = Clips::default();
+        c.reset();
+        let mut play = crate::air::AirPlay::new(0x121, 1.0);
+        play.time = crate::sim::DT;
+        c.drive_air(&mut play, 0.0);
+        assert_eq!(play.time, crate::sim::DT);
+        play.rate = 2.0;
+        c.drive_air(&mut play, 0.0);
+        assert_eq!((c.rate, c.current.rate), (1.0, 2.0));
+        c.current.time = 1.0;
+        let mut fresh = crate::air::AirPlay::new(0x122, 1.0);
+        fresh.swapped = true;
+        c.drive_air(&mut fresh, 0.0);
+        assert_eq!((fresh.time, c.current.time), (0.0, 0.0));
+        // A different placement is not eligible for revival.
+        c.mirror = true;
+        c.drive_air(&mut crate::air::AirPlay::new(0x121, 1.0), 0.0);
+        assert_eq!(c.current.time, 0.0);
+        // Non-air driven owners retain their prior behaviour in this patch.
+        c.drive(0x4_0000 | 157, 157, 1.0, None, 0.23);
+        c.drive(0x8_0000 | 97, 97, 0.0, None, 0.23);
+        c.drive(0x4_0000 | 157, 157, 0.5, None, 0.23);
+        assert_eq!(c.current.time, 0.5);
+    }
+
+    #[test]
+    fn air_swap_revives_time_but_keeps_the_replaced_instances_fade() {
+        let mut c = Clips::default();
+        c.reset();
+        let mut idle = crate::air::AirPlay::new(crate::air::anim::IDLE, 1.0);
+        idle.time = 1.0;
+        c.drive_air(&mut idle, 0.0);
+        c.drive_air(&mut crate::air::AirPlay::new(0x121, 1.0), 0.0);
+        (c.weight, c.fade_in) = (0.25, 0.1);
+        let mut resumed = crate::air::AirPlay::new(crate::air::anim::IDLE, 1.0);
+        resumed.swapped = true;
+        c.drive_air(&mut resumed, 0.0);
+        assert_eq!((resumed.time, c.current.time, c.weight, c.fade_in), (1.0, 1.0, 0.25, 0.1));
+    }
+
     #[test]
     fn reset_removes_tracks_and_starting_the_same_clip_is_fresh() {
         let mut c = Clips::default();

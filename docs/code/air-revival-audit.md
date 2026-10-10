@@ -1,0 +1,80 @@
+# Driven air animation revival audit
+
+PAL `SLES_516.97`, rechecked 2026-10-10. This settles the instance-snapshot
+and fading-time portion of the *Anims* deviation; the phase ordering below
+remains open.
+
+`anim_start_clip` (`0x311C28`, callers confirmed with `code-calls` and
+`code-refs`) constructs the new instance with controller mirror, mask,
+root and playback rate (`controller+0x1C` to `instance+0x90`). With a
+nonzero blend it fades older instances and removes their end marker 63.
+Eligibility requires the same animation ID, mask, mirror and root.
+Update kinds 0–2 additionally require the same first subclip key; other
+kinds can revive after that key changes. The traversal retains the last
+eligible instance, thus the oldest. Unless the caller forbids revival,
+each active one of its three subclips supplies key, time and weight to
+the new instance. The old instance's blend weight is copied and its
+remaining fade-in is blend multiplied by the missing weight. Its rate
+is not copied. The old instance is removed.
+
+The port discarded this temporal snapshot whenever `Playing::driven`
+was set. Mapped `AirPlay` IDs now retain it, and the air owner adopts
+the copied first/second times and selected idle clip only after a genuine
+eligible revival. Fresh starts, different placements, empty tracks and
+zero-blend starts do not adopt. The existing placement-ID `0x11F`
+handover remains separate: keeping the same live instance is not a revival
+or an inference that arbitrary clip IDs equal source animation IDs.
+
+`anim_kind_once_then_loop` (`0x103FF8`) identifies the first versus looping
+idle clip by its actual key. On reaching the first clip's end it selects
+the second clip, makes it loop and sets time zero. `AirPlay` therefore
+adopts that selected key as well as time. `anim_kind_tilt` (`0x1043F8`)
+scrubs subclip 0 from the rider's adjustment share and advances the
+looping subclip 1; the owner adopts subclip 1's time.
+
+Fading driven air instances formerly stayed frozen because generic
+`advance` returns for driven motions. They now run the existing mapped
+air update kinds independently, retaining their instance rate, including
+idle transitions and looping tilt time. End-behaviour follow-ups are
+suppressed because source fading removes marker 63. Kind-11 pose/weights
+use the represented air adjustment share. The step constants at
+`0x49AB0C`–`0x49AB2C`, including kind-12's three slots and kind-11's
+`0x49AB1C`, are all bits `0x3C888889` (`0.016666668`).
+
+`anim_swap` (`0x312840`) removes the replaced instance, starts the next
+ID through normal start/revival, then restores the replaced instance's
+blend weight and remaining fade-in. Revival time is adopted on this path
+too; the old eligible instance's weight does not override swap's weight.
+
+## Remaining scope and verification
+
+The source state starts/revives before that tick's animation update at
+the new instance's rate. The port advances the `AirPlay` owner within
+state input before its pre-pose selection, and also selects after the
+ordinary pose and post-step. Snapshot adoption at pre-pose selection can
+replace an owner already advanced this tick with the fading instance's
+previous-pose time; post-pose adoption uses a snapshot already advanced
+at the old instance's rate. Air adjustment inputs likewise retain the
+port's existing selection boundaries. Exact same-tick revival advancement
+and end-callback ordering need these phases reconciled; this patch does
+not replay a guessed delta or claim to settle that ordering.
+
+Non-air driven owners (grab, crash, rail catch/spin, press, wobble and
+other tagged motions) retain their previous owner-time/frozen-fade
+behaviour. Their temporal adoption and independent updates remain open.
+Subclip blender snapping/floor, layer-1 instance order and part masks
+are outside this change.
+
+Five new regressions cover oldest eligible revival, fresh rates, idle
+loop identity, tilt second time, independent fading without end follow-ups,
+fresh starts, different placements, swap weight and non-air tagged owner
+compatibility. The existing placement/reset regression remains enabled.
+Checks use the main extraction through absolute `SSX3_EXTRACTED`; integrated
+literal and reference-trace checks are left to the coordinator.
+
+The represented instance also takes `AirPlay::rate`, including the
+prewound takeoff's explicit instance-rate write from `state_air_enter`
+(`0x133128`, catalogued in `anim.md`), while controller rate remains
+independent. A regression uses controller rate one and air rate two.
+All 215 library tests pass with the main extraction enabled; ride
+all-target clippy and `git diff --check` pass.
