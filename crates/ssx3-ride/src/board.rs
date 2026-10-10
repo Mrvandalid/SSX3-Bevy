@@ -831,6 +831,20 @@ fn flight_substep(pos: &mut Vec3, vel: &mut Vec3, t: &Tuning) -> f32 {
     speed
 }
 
+/// The rider's velocity through a step of the flight (`air_predictor_step`,
+/// `0x113648`, which writes the substep's velocity back to the rider's
+/// `+0x1E0`, in the riding air and the tumble's alike): `air_substep`'s
+/// drag and gravity, then held to the speed cap (3,333.33 cm/s), which a
+/// tumble falling from high reaches (trace 13 at 3323).
+fn flight_velocity(vel: &mut Vec3, t: &Tuning, dt: f32) {
+    let g = if vel.z > 0.0 { t.gravity_rise } else { t.gravity_fall };
+    *vel += Vec3::new(-vel.x * t.air_drag, -vel.y * t.air_drag, -g) * dt;
+    let speed = vel.length();
+    if speed > t.speed_cap {
+        *vel *= t.speed_cap / speed;
+    }
+}
+
 impl Predictor {
     /// Started (`0x1135B8`: `0x113198` clears it, `0x113618` sets the
     /// search going from here).
@@ -2484,10 +2498,9 @@ impl Board {
             // The air's normal is the rider's frame, as it went up.
             self.normal = self.up;
             crash.spin *= 1.0 - 1.5 * dt;
-            let g = if self.vel.z > 0.0 { t.gravity_rise } else { t.gravity_fall };
             let start = self.pos;
             let moved = self.vel;
-            self.vel += Vec3::new(-self.vel.x * t.air_drag, -self.vel.y * t.air_drag, -g) * dt;
+            flight_velocity(&mut self.vel, t, dt);
             self.predictor.step(dt, world, t, start, moved);
             self.sync_prediction();
             self.tumble_orient(dt);
@@ -3171,10 +3184,9 @@ impl Board {
         self.heading = Quat::from_rotation_z(-steer * t.spin_rate * dt) * self.heading;
         // `air_substep`: position uses the old velocity; weaker gravity
         // rising, horizontal drag, then predictor search and orientation.
-        let g = if self.vel.z > 0.0 { t.gravity_rise } else { t.gravity_fall };
         let start = self.pos;
         let moved = self.vel;
-        self.vel += Vec3::new(-self.vel.x * t.air_drag, -self.vel.y * t.air_drag, -g) * dt;
+        flight_velocity(&mut self.vel, t, dt);
         self.predictor.step(dt, world, t, start, moved);
         self.sync_prediction();
         self.orient_to_landing(dt);
