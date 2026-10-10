@@ -122,8 +122,13 @@ fn cast(
         // The feet's midpoint (`Rider+0x918`, `+0x8E8`), the board's up
         // (`Rider+0x1C0`), the light straight down.
         let centre = (bones[3] + bones[4]) * 0.5;
-        let frame = Frame::new(centre, racer.board.up, shadow::LIGHT, &bones);
-        let on_ground = racer.board.physics_mode() == ssx3_ride::camera::Mode::Ground;
+        // A cinematic's actor: the up of the frame `rider_actor_step` syncs
+        // (`rider_sync_frame` of `+0x120`), in physics mode 3, so its board
+        // greyed as off the ground (`rider_reset_for_run`, `0x123640`).
+        let acting = ride.cine.acting.get(k).and_then(Option::as_ref);
+        let up = acting.map_or(racer.board.up, |a| a.axes().2);
+        let frame = Frame::new(centre, up, shadow::LIGHT, &bones);
+        let on_ground = acting.is_none() && racer.board.physics_mode() == ssx3_ride::camera::Mode::Ground;
         let square = &mut texels[k * SIZE * SIZE..(k + 1) * SIZE * SIZE];
         // The model's parts in their ids' order, the board's among them.
         let mut drawn: Vec<(i16, Vec<Vec3>, &[u32])> = caster

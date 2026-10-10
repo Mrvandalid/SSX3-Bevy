@@ -996,6 +996,8 @@ fn chase_camera(fixed: Res<Time<Fixed>>, ride: Option<Res<Ride>>, mut cams: Quer
     for (mut t, mut projection) in &mut cams {
         *t = Transform::from_translation(eye).looking_at(look, Vec3::Y);
         crate::projection::set(&mut projection, camera::vertical_fov(c.fov), c.near / 100.0, c.far / 100.0);
+        // The letterbox's window scales the projection (`render_set_projection`).
+        crate::projection::set_scale(&mut projection, ride.cine.nis.letterbox.scales());
     }
 }
 

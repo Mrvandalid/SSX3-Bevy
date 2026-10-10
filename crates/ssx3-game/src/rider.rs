@@ -840,7 +840,10 @@ pub fn animate(
         }
         // A racer a cinematic drives (`Rider+0xAC4`) is posed by the
         // script's clip alone (`rider_actor_step` `0x124788`: on a fresh
-        // controller, unmirrored, its roots unturned; `crate::nis::Acting`).
+        // controller, unmirrored, its roots unturned; `crate::nis::Acting`),
+        // which `rider_pose` leaves as it is: in state 0xD no leg IK, and
+        // the lean and the board's alignment cleared by its begin
+        // (`rider_reset_for_run`, `0x123640`; `docs/code/nis.md`).
         if let Some(pose) = acting_pose(riding.as_deref(), index, rider) {
             if let Some(mut b) = board {
                 *b = pose.board;

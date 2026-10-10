@@ -24,8 +24,10 @@ impl Plugin for AngerPlugin {
 struct Angers(Vec<Anger>);
 
 /// The riders' tick phase 11's anger step (`fx_anger_step`): one view,
-/// following your rider (racer 0). The port has no interface-driven riders
-/// and races only (the event kind 0).
+/// following your rider (racer 0). A racer a cinematic drives
+/// (`crate::nis::Acting`) is the interface-driven one (`C+0xAC4`, set by
+/// `rider_reset_for_run`), its strength zeroed; the port races only (the
+/// event kind 0).
 fn step_anger(ride: Option<Res<crate::ride::Ride>>, mut angers: ResMut<Angers>) {
     let Some(ride) = ride else { return };
     let race = &ride.race;
@@ -34,7 +36,8 @@ fn step_anger(ride: Option<Res<crate::ride::Ride>>, mut angers: ResMut<Angers>) 
     }
     for (k, (anger, racer)) in angers.0.iter_mut().zip(&race.racers).enumerate() {
         let aggression = race.relations.aggression(race.who(k), race.who(0), race.rival_character);
-        anger.step(racer.board.human, false, &[Some(i32::from(aggression))]);
+        let acting = ride.cine.acting.get(k).is_some_and(Option::is_some);
+        anger.step(racer.board.human, acting, &[Some(i32::from(aggression))]);
     }
 }
 

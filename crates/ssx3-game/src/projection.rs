@@ -12,13 +12,16 @@
 use bevy::camera::{CameraProjection, PerspectiveProjection, Projection, SubCameraView};
 use bevy::math::{Mat4, Vec3A};
 
-/// A perspective with both planes (metres; the field of view vertical).
+/// A perspective with both planes (metres; the field of view vertical),
+/// its x and y scaled by the renderer's screen window (`scale`: 1 and 1
+/// in its mode 0; the letterbox's, `ssx3_ride::nis::Letterbox::scales`).
 #[derive(Debug, Clone)]
 pub struct Clipped {
     pub fov: f32,
     pub aspect_ratio: f32,
     pub near: f32,
     pub far: f32,
+    pub scale: [f32; 2],
 }
 
 impl Clipped {
@@ -29,8 +32,13 @@ impl Clipped {
 
 impl CameraProjection for Clipped {
     fn get_clip_from_view(&self) -> Mat4 {
-        // The planes swapped: reversed depth.
-        Mat4::perspective_rh(self.fov, self.aspect_ratio, self.far, self.near)
+        // The planes swapped: reversed depth. `render_set_projection`
+        // (`0x376798`) multiplies its x and y scales by the window's last
+        // two values (`gfx+0x6BA0`, `+0x6BA4`) while its mode is 0–2.
+        let mut m = Mat4::perspective_rh(self.fov, self.aspect_ratio, self.far, self.near);
+        m.x_axis *= self.scale[0];
+        m.y_axis *= self.scale[1];
+        m
     }
 
     fn get_clip_from_view_for_sub(&self, _sub_view: &SubCameraView) -> Mat4 {
@@ -48,7 +56,8 @@ impl CameraProjection for Clipped {
     }
 
     fn get_frustum_corners(&self, z_near: f32, z_far: f32) -> [Vec3A; 8] {
-        self.perspective().get_frustum_corners(z_near, z_far)
+        let [sx, sy] = self.scale;
+        self.perspective().get_frustum_corners(z_near, z_far).map(|c| Vec3A::new(c.x / sx, c.y / sy, c.z))
     }
 }
 
@@ -56,7 +65,24 @@ impl CameraProjection for Clipped {
 /// `far` metres ([`crate::flycam::ViewerFar`]), clipped there and the meshes
 /// wholly beyond it culled.
 pub fn viewer(far: f32) -> Projection {
-    Projection::custom(Clipped { fov: std::f32::consts::FRAC_PI_4, aspect_ratio: 1.0, near: 0.2, far })
+    Projection::custom(Clipped { fov: std::f32::consts::FRAC_PI_4, aspect_ratio: 1.0, near: 0.2, far, scale: [1.0; 2] })
+}
+
+/// The window's scales on `projection` (1 and 1 for any but [`Clipped`]).
+pub fn scale(projection: &Projection) -> [f32; 2] {
+    match projection {
+        Projection::Custom(c) => c.get::<Clipped>().map_or([1.0; 2], |p| p.scale),
+        _ => [1.0; 2],
+    }
+}
+
+/// Puts the screen window's scales on `projection` (a [`Clipped`] one).
+pub fn set_scale(projection: &mut Projection, scale: [f32; 2]) {
+    if let Projection::Custom(c) = projection
+        && let Some(p) = c.get_mut::<Clipped>()
+    {
+        p.scale = scale;
+    }
 }
 
 /// The far plane the viewer starts with: `--far`, else the game's (300 m,
@@ -94,7 +120,7 @@ pub fn set(projection: &mut Projection, fov: f32, near: f32, far: f32) {
         return;
     }
     let aspect_ratio = fov_aspect(projection).map_or(1.0, |(_, a)| a);
-    *projection = Projection::custom(Clipped { fov, aspect_ratio, near, far });
+    *projection = Projection::custom(Clipped { fov, aspect_ratio, near, far, scale: [1.0; 2] });
 }
 
 /// Leaves out the world's models and terrain wholly past the camera's far
@@ -174,7 +200,7 @@ mod tests {
     /// above w.
     #[test]
     fn clip_depth_at_the_planes() {
-        let p = Clipped { fov: 1.0, aspect_ratio: 4.0 / 3.0, near: 0.3, far: 300.0 };
+        let p = Clipped { fov: 1.0, aspect_ratio: 4.0 / 3.0, near: 0.3, far: 300.0, scale: [1.0; 2] };
         let m = p.get_clip_from_view();
         let at = |d: f32| m * Vec4::new(0.0, 0.0, -d, 1.0);
         assert!(at(299.0).z > 0.0 && at(301.0).z < 0.0);

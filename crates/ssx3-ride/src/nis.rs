@@ -420,6 +420,28 @@ impl Letterbox {
     /// 0.75 (`0x3765B0` clips the viewport to them).
     pub const TOP: f32 = 0.125;
     pub const HEIGHT: f32 = 0.75;
+    /// The window's projection scales there (x 0.75, y `gp−0x39B0`'s
+    /// 0.63), from the renderer's mode 0's 1 and 1 (`gfx+0x6B94`–`+0x6BA4`
+    /// read from PCSX2: 0, 0, 1, 1, 1); `cutscene_trans_tick` (`0x2EA628`)
+    /// eases all four floats by the same fraction, and
+    /// `render_set_projection` (`0x376798`) multiplies its x and y scales
+    /// by the last two.
+    pub const SCALE_X: f32 = 0.75;
+    pub const SCALE_Y: f32 = 0.63;
+
+    /// The projection's x and y scales as far in as it is.
+    pub fn scales(&self) -> [f32; 2] {
+        [1.0 + (Self::SCALE_X - 1.0) * self.amount, 1.0 + (Self::SCALE_Y - 1.0) * self.amount]
+    }
+
+    /// The picture's height, a share of the screen's, as far in as it is:
+    /// `0x3765B0` clips the viewport to it, and `render_set_projection`'s
+    /// clip matrix maps that viewport's height onto −1 … 1 (its y × the
+    /// viewport's width over its height), so the clip test is the
+    /// picture's while the pixels' scale isn't changed by it.
+    pub fn height(&self) -> f32 {
+        1.0 + (Self::HEIGHT - 1.0) * self.amount
+    }
 
     /// Easing in (`cutscene_trans_start_out`, `0x2EA3E0`) or out
     /// (`0x2EA4A8`) over `seconds`, from where it is.
@@ -1718,5 +1740,20 @@ mod tests {
         let f = Frame::rotation(Vec3::Z, -std::f32::consts::FRAC_PI_2).then(&Frame::translation(Vec3::new(10.0, 0.0, 0.0)));
         // The x axis turned a quarter left is +y.
         assert!((f.point(Vec3::X) - Vec3::new(10.0, 1.0, 0.0)).length() < 1e-6);
+    }
+
+    /// The letterbox's window moves its bars and its projection's scales
+    /// by one fraction, from the renderer's (0, 0, 1, 1, 1).
+    #[test]
+    fn letterbox_scales_follow_the_bars() {
+        let mut l = Letterbox::default();
+        assert_eq!((l.scales(), l.height()), ([1.0, 1.0], 1.0));
+        l.ease(1.0, 0.5);
+        for _ in 0..40 {
+            l.tick();
+        }
+        assert_eq!((l.scales(), l.height()), ([Letterbox::SCALE_X, Letterbox::SCALE_Y], Letterbox::HEIGHT));
+        l.amount = 0.5;
+        assert!((l.scales()[1] - (1.0 + Letterbox::SCALE_Y) * 0.5).abs() < 1e-6 && (l.height() - (1.0 + Letterbox::HEIGHT) * 0.5).abs() < 1e-6);
     }
 }

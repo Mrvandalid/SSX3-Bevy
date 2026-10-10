@@ -15,7 +15,8 @@
 //!
 //! The view is the one the frame is drawn with: the 3D camera's place and
 //! axes, its projection's field of view and aspect ratio (the window's,
-//! where the game's picture is 4:3) and its planes. Each racer's box is
+//! where the game's picture is 4:3), the letterbox's scales and height
+//! (`ssx3_ride::nis::Letterbox`) and its planes. Each racer's box is
 //! `rider_bounds`'s about its root as drawn (between its last two steps)
 //! in its frame's axes of the step, and a lost board's the box of the
 //! board's four spheres; a cinematic's actor's the box `rider_actor_step`
@@ -111,15 +112,19 @@ fn decide(
     let last_race = last_race.get(&race_epoch);
     in_view.0.clear();
     let Some(ride) = ride else { return };
-    let Some((place, chasing, (fov, aspect, near, far))) = cameras.iter().find(|(c, ..)| c.is_active).and_then(|(_, g, p, chasing)| Some((g, chasing, crate::projection::planes(p)?))) else { return };
+    let Some((place, chasing, (fov, aspect, near, far), [sx, sy])) = cameras.iter().find(|(c, ..)| c.is_active).and_then(|(_, g, p, chasing)| Some((g, chasing, crate::projection::planes(p)?, crate::projection::scale(p)))) else { return };
+    // The letterbox's window (`ssx3_ride::nis::Letterbox`) scales the
+    // projection, widening the view, and clips the race camera's picture
+    // to its height (`render_set_projection`, `0x3765B0`).
+    let crop = if chasing { ride.cine.nis.letterbox.height() } else { 1.0 };
     let tan_y = (fov * 0.5).tan();
     let v = View {
         eye: game(place.translation()) * 100.0,
         right: game(place.right().into()),
         up: game(place.up().into()),
         forward: game(place.forward().into()),
-        tan_x: tan_y * aspect,
-        tan_y,
+        tan_x: tan_y * aspect / sx,
+        tan_y: tan_y * crop / sy,
         near: near * 100.0,
         far: far * 100.0,
     };
@@ -145,7 +150,8 @@ fn decide(
             let (eye, look) = (ride.cam_prev.0.lerp(c.view, alpha), ride.cam_prev.1.lerp(c.look, alpha));
             let t = Transform::from_translation(crate::world::to_bevy(eye.to_array())).looking_at(crate::world::to_bevy(look.to_array()), Vec3::Y);
             let tan_y = (ssx3_ride::camera::vertical_fov(c.fov) * 0.5).tan();
-            View { eye, right: game(t.right().into()), up: game(t.up().into()), forward: game(t.forward().into()), tan_x: tan_y * aspect, tan_y, near: c.near, far: c.far }
+            let (l, [sx, sy]) = (&ride.cine.nis.letterbox, ride.cine.nis.letterbox.scales());
+            View { eye, right: game(t.right().into()), up: game(t.up().into()), forward: game(t.forward().into()), tan_x: tan_y * aspect / sx, tan_y: tan_y * l.height() / sy, near: c.near, far: c.far }
         });
         if race.is_some() {
             *last_race = race;
