@@ -136,6 +136,9 @@ pub struct RideSounds {
     /// held on instances (at most 30, the sound object's `+0x5A00`).
     world_once: Vec<(u32, Playing)>,
     world_held: Vec<(u32, i32, i32, Playing)>,
+    /// The selected event record's ID, resolved from its course code.
+    /// This is independent of the rider's current world location.
+    event_id: Option<i32>,
     /// The last audio frame taken.
     frame_seen: u64,
 }
@@ -181,7 +184,7 @@ fn one_shot(slot: &mut Option<Playing>, audio: &mut Audio, s: OneShot, rider: us
 
 /// Run right after the race's step (`ride::RidePlugin`).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audio: Audio, mixer: Res<Mixer>, scripts: Option<ResMut<crate::world::WorldScripts>>, frame: Res<crate::audio::AudioFrame>, mut rand_clock: ResMut<crate::rand_clock::RandClock>) {
+pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audio: Audio, mixer: Res<Mixer>, scripts: Option<ResMut<crate::world::WorldScripts>>, frame: Res<crate::audio::AudioFrame>, mut rand_clock: ResMut<crate::rand_clock::RandClock>) {
     let Some(ride) = ride else { return };
     let mixer = &*mixer;
     let gain = |c: usize| mixer.voice(c);
@@ -192,6 +195,15 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
     // The audio frame, if one follows this tick.
     let frame_dt = frame.take(&mut rs.frame_seen);
     if rs.riders.len() != racers.len() {
+        // The same course-code lookup as the HUD's setup, then the record's
+        // first word (`newrace_event_record`, 0x144BC0), not its kind byte.
+        rs.event_id = std::fs::read(crate::extracted(&args).join("SLES_516.97")).ok()
+            .and_then(|data| ssx3_formats::elf::Image::parse(&data).ok())
+            .and_then(|exe| {
+                let code = ssx3_ride::rivals::course_code(&ride.world, ride.location)?;
+                let (index, _) = ssx3_hud::overlay::event_by_code(&exe, &code)?;
+                exe.u32(0x43D550 + 100 * index as u32).map(|id| id as i32)
+            });
         for r in rs.riders.iter_mut() {
             r.loops.iter_mut().flatten().for_each(Playing::stop);
             if let Some(mut p) = r.tumble.take() {
@@ -454,15 +466,18 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
         for req in std::mem::take(&mut rt.sounds) {
             match req {
                 ScriptSound::Once { instance, sound } => {
+                    let Some((s, reference)) = sound::world_sound(sound, false, rs.event_id) else { continue };
                     let busy = rs.world_once.iter().any(|(i, p)| *i == instance && p.voice.as_ref().is_some_and(Voice::playing));
                     if let (false, Some(at)) = (busy, place(rt, instance)) {
-                        let (s, reference) = sound::world_sound(sound, false, ride.location);
                         let mut p = Playing::start(&mut audio, s.bank, s.slot, usize::MAX, Spatial::new(s.falloff, s.cutoff).with_reference(reference), s.volume, cat::EFFECTS);
                         p.at = Some(at);
                         rs.world_once.push((instance, p));
                     }
                 }
                 ScriptSound::Attach { instance, object, sound } => {
+                    // The event gate comes before stopping/replacing an
+                    // existing instance slot (`sound_world_attach`).
+                    let Some((s, reference)) = sound::world_sound(sound, true, rs.event_id) else { continue };
                     rs.world_held.retain_mut(|(i, _, n, p)| {
                         let same = *i == instance && *n == sound;
                         if same {
@@ -471,7 +486,6 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
                         !same
                     });
                     if rs.world_held.len() < 30 {
-                        let (s, reference) = sound::world_sound(sound, true, ride.location);
                         let mut p = Playing::start(&mut audio, s.bank, s.slot, usize::MAX, Spatial::new(s.falloff, s.cutoff).with_reference(reference), s.volume, cat::EFFECTS);
                         p.at = place(rt, instance);
                         rs.world_held.push((instance, object, sound, p));

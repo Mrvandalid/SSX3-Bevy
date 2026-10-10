@@ -640,18 +640,23 @@ pub const KNOCKOUT_DELAY: f32 = 0.25;
 /// less 100 or 150; banks the world list doesn't name), from 200 TRANSPORT
 /// n − 200; at 127, mix 5, 300 m both ways, the reference volume 80 (so
 /// × 127/80 before the clamp). Held (native 31), sound 201 reaches 400 m
-/// with reference 50 when the game's state gives 8 (`0x144BC0`, taken as
-/// the location). Sound 102 plays only when that state's first word is set
-/// (not checked here). Returns the sound and its reference volume.
-pub fn world_sound(n: i32, held: bool, location: u8) -> (OneShot, i32) {
+/// with reference 50 for event ID 8 (Crow's Nest). `0x144BC0` returns the
+/// selected event record; its first word is the ID, not the location or
+/// event kind. Sound 102 is suppressed for ID 0 (Snow Jam), as is sound 0
+/// everywhere. Unknown IDs leave the event-dependent requests unresolved.
+/// Returns the sound and its reference volume when the request is settled.
+pub fn world_sound(n: i32, held: bool, event_id: Option<i32>) -> Option<(OneShot, i32)> {
+    if n == 0 || (n == 102 && event_id? == 0) {
+        return None;
+    }
     let (bank, slot) = match n {
         ..100 => (bank::MOUNTAIN, n),
         100..150 => (8, n - 100),
         150..200 => (9, n - 150),
         _ => (bank::TRANSPORT, n - 200),
     };
-    let (distance, reference) = if held && n == 201 && location == 8 { (400.0, 50) } else { (300.0, 80) };
-    (OneShot { bank, slot: slot.max(0) as u16, volume: 127, falloff: distance, cutoff: distance }, reference)
+    let (distance, reference) = if held && n == 201 && event_id? == 8 { (400.0, 50) } else { (300.0, 80) };
+    Some((OneShot { bank, slot: slot.max(0) as u16, volume: 127, falloff: distance, cutoff: distance }, reference))
 }
 
 /// The board loops' 3D distances (`0x2A96B0(100, −1)`).
@@ -720,6 +725,28 @@ pub fn grunt(kind: u8, first_player: bool, character: usize, variant: u32, speed
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn world_sounds_use_selected_event_id() {
+        for held in [false, true] {
+            assert!(world_sound(0, held, Some(8)).is_none());
+            assert!(world_sound(102, held, Some(0)).is_none());
+            let (s, reference) = world_sound(102, held, Some(8)).unwrap();
+            assert_eq!((s.bank, s.slot, s.falloff, reference), (8, 2, 300.0, 80));
+            assert!(world_sound(102, held, None).is_none());
+        }
+        let (special, reference) = world_sound(201, true, Some(8)).unwrap();
+        assert_eq!((special.bank, special.slot, special.falloff, special.cutoff, reference), (bank::TRANSPORT, 1, 400.0, 400.0, 50));
+        for (held, event) in [(false, 8), (true, 0), (true, 9)] {
+            let (s, reference) = world_sound(201, held, Some(event)).unwrap();
+            assert_eq!((s.falloff, s.cutoff, reference), (300.0, 300.0, 80));
+        }
+        // Missing setup cannot resolve either event-dependent request;
+        // ordinary requests and one-shot 201 need no event identity.
+        assert!(world_sound(201, true, None).is_none());
+        assert!(world_sound(201, false, None).is_some());
+        assert!(world_sound(217, true, None).is_some());
+    }
 
     #[test]
     fn trick_loop_follows_message_edges_and_finish_stop() {
