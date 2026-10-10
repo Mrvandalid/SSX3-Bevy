@@ -1713,6 +1713,11 @@ impl Board {
         // (`0x111890`) leave them.
         (b.ticks, b.left_ground, b.touched) = (self.ticks, self.left_ground, self.touched);
         b.vel = Vec3::new(b.heading.x, b.heading.y, 0.0) * 833.3334;
+        // A reset midpoint defers smoothing until placement has cleared
+        // the old records, as `state_reset` before `rider_smooth_values`.
+        if b.reset.is_some() {
+            b.smooth_reset_values();
+        }
         *self = b;
     }
 
@@ -2114,7 +2119,9 @@ impl Board {
         // physics mode 1).
         if let Some(mut r) = self.reset {
             if std::mem::take(&mut self.reset_input_entry) {
-                return Events { respawn: self.restart_reset_for_walls(), ..Events::default() };
+                let respawn = self.restart_reset_for_walls();
+                self.smooth_reset_values();
+                return Events { respawn, ..Events::default() };
             }
             let mut ev = Events::default();
             let rate = crate::fpu::mul(0.025, self.time_scale);
@@ -2147,18 +2154,15 @@ impl Board {
                 // `predict` above has already cleared the old prediction.
                 ev.respawn = if ev.reset_over { self.reset_if_stuck() } else { self.restart_reset_for_walls() };
             }
+            // Placement clears these records before smoothing; its event
+            // is applied by Race, so `place_on_path` finishes that phase.
+            if !ev.placing {
+                self.smooth_reset_values();
+            }
             if ev.reset_over && !ev.respawn {
                 // State 4 starts next tick. This tick still smooths the old
                 // aims and runs the resulting air mode (`0x1211F8`,
                 // `0x1216E0`), without reading the pad again.
-                self.balance.step();
-                self.grind_lean.step();
-                self.reach.step();
-                self.pitch.step();
-                self.align.step();
-                self.lean.coast();
-                self.crouch.step();
-                self.brake.step();
                 self.air_time = crate::fpu::add(self.air_time, dt);
                 self.ground_time = 0.0;
                 self.air_physics(world, t, dt, 0.0);
@@ -2534,6 +2538,19 @@ impl Board {
 
     pub(crate) fn ride_step(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
         self.ride_step_input(input, world, t, dt, false)
+    }
+
+    /// Represented `rider_smooth_values` records (`0x1211F8`), in their
+    /// source order. Rates are per tick already, with no time-scale factor.
+    fn smooth_reset_values(&mut self) {
+        self.lean.coast();
+        self.pitch.step();
+        self.brake.step();
+        self.crouch.step();
+        self.balance.step();
+        self.grind_lean.step();
+        self.reach.step();
+        self.align.step();
     }
 
     /// `rider_tick_checks` (`0x1210B0`), using the mode the state step left.
@@ -4727,6 +4744,76 @@ mod tests {
         let ((plain, _), (boosted, left)) = (run(0.0), run(5.0));
         assert!(boosted > plain + 100.0, "{plain} → {boosted}");
         assert!((left - 4.0).abs() < 0.02, "{left}");
+    }
+
+    #[test]
+    fn frozen_reset_smooths_old_aims_once_on_each_handover_and_restart() {
+        let (w, t) = (slope(0.0), Tuning::default());
+        // Normal progress, input entry, wall re-entry and blocked completion.
+        for case in 0..4 {
+            let mut b = Board::spawn(&w, Vec3::Z * 1000.0, Vec3::X);
+            if case == 1 {
+                b.reset_from_input();
+            } else {
+                b.reset_to_path(0);
+                b.reset.as_mut().unwrap().progress = if case == 3 { 1.0 } else { 0.25 };
+            }
+            b.wall_count = if case == 2 { 5.0 } else { 0.0 };
+            b.object_count = if case == 3 { 6.0 } else { 0.0 };
+            b.time_scale = 0.5;
+            b.lean.value = 0.5;
+            b.lean.target = 1.0;
+            b.lean.rate = 0.025;
+            b.lean.anim = 0.5;
+            b.lean.anim_target = 1.0;
+            b.lean.anim_rate = 0.025;
+            let aim = Smoothed { value: 0.5, target: 1.0, rate: 0.025 };
+            b.pitch = aim;
+            b.brake = aim;
+            b.crouch = aim;
+            b.balance = aim;
+            b.grind_lean = aim;
+            b.reach = aim;
+            b.align = aim;
+            let (at, vel, air_time) = (b.pos, b.vel, b.air_time);
+            let ev = b.step_physics(&Input { steer: -1.0, jump: true, boost: true, ..Input::default() }, &w, &t, DT * 0.5);
+            assert!(b.reset.is_some() && !ev.placing);
+            assert_eq!(ev.respawn, case >= 2);
+            assert_eq!((b.pos, b.vel, b.air_time), (at, vel, air_time));
+            assert!(!b.air_post && !b.ground_post);
+            let expected = crate::lean::approach(0.5, 1.0, 0.025);
+            assert_eq!((b.lean.value, b.lean.anim), (expected, expected));
+            assert_eq!((b.lean.target, b.lean.anim_target), (1.0, 1.0));
+            for field in [b.pitch, b.brake, b.crouch, b.balance, b.grind_lean, b.reach, b.align] {
+                assert_eq!(field.value, expected);
+                assert_eq!((field.target, field.rate), (1.0, 0.025));
+            }
+        }
+    }
+
+    #[test]
+    fn reset_midpoint_smooths_the_placed_records_instead_of_the_old_aims() {
+        let (w, t) = (slope(0.0), Tuning::default());
+        let mut b = Board::spawn(&w, Vec3::Z * 1000.0, Vec3::X);
+        b.reset_to_path(0);
+        b.reset.as_mut().unwrap().progress = 0.5;
+        b.lean.value = 0.5;
+        b.lean.target = 1.0;
+        b.lean.rate = 0.025;
+        b.crouch = Smoothed { value: 0.5, target: 1.0, rate: 0.025 };
+        let old = (b.lean, b.crouch);
+        let ev = b.step_physics(&Input::default(), &w, &t, DT);
+        assert!(ev.placing);
+        assert_eq!((b.lean, b.crouch), old);
+        b.place_on_path(&w, Vec3::ZERO, Vec3::X);
+        assert_eq!(b.lean, Lean::default());
+        for field in [b.pitch, b.brake, b.crouch, b.balance, b.grind_lean, b.align] {
+            assert_eq!(field, Smoothed::default());
+        }
+        assert_eq!(b.reach, Smoothed { value: 1.0, target: 1.0, rate: 0.0 });
+        assert!(!b.step_physics(&Input::default(), &w, &t, DT).placing);
+        assert_eq!(b.lean, Lean::default());
+        assert_eq!(b.reach.value, 1.0);
     }
 
     #[test]
