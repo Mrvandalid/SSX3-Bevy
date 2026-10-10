@@ -1280,14 +1280,18 @@ pub fn react(anim: &mut Anim, b: &Board, tricks: &mut Tricks, rand: &mut crate::
         return None;
     }
     let c = &mut anim.clips;
-    let charging = b.grounded && b.charge > 0.0;
+    let charging = (b.grounded || b.rail.is_some()) && b.charge > 0.0 || b.crouch_air;
     let riding = b.grounded && b.rail.is_none() && b.crash.is_none() && b.gate.is_none() && b.reset.is_none() && b.stall.is_none() && b.wobble.is_none() && !charging;
-    let calling = (riding || b.rail.is_some() && tricks.uber_grind.is_none()) && b.finish.is_none_or(|f| f.phase == 2);
-    let flourish = c.current.blend.is_none() && c.current.driven.is_none() && matches!(c.current.clip, 70 | 71);
-    let landing = b.landing_clip.filter(|_| b.grounded).is_some_and(|clip| c.current.clip == clip && c.current.time < landing_length(clip));
+    let calling = b.finish.map_or_else(|| riding || b.rail.is_some() && !charging && tricks.uber_grind.is_none(), |f| f.phase == 2);
+    let flourish = !c.empty && c.current.blend.is_none() && c.current.driven.is_none() && matches!(c.current.clip, 70 | 71);
+    // Rail catches (IDs 0x44–0x46) are category 10 too. Only the
+    // active instance suppresses a reaction, not a catch fading beneath it.
+    let landing = !c.empty && (c.current.driven.is_some_and(|key| key >> 16 == 4)
+        || b.landing_clip.filter(|_| b.grounded).is_some_and(|clip| c.current.clip == clip && c.current.time < landing_length(clip)));
     let busy = layer1_busy(c, b);
     let plain = riding && b.press == 0 && b.finish.is_none() && b.lean.anim.abs() < 0.75;
     if calling && !flourish && !landing && !busy
+        && tricks.reaction.is_none_or(|p| p.age >= 0.0)
         && let Some(p) = tricks.reaction.take()
         && p.age <= crate::reaction::WINDOW
         && (p.kind < crate::reaction::METER || plain)
@@ -1690,6 +1694,58 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn crouched_rail_and_active_catch_preserve_pending_reactions_and_random_state() {
+        let world = crate::collide::Builder::default().build(2000.0);
+        let mut b = Board::spawn(&world, Vec3::ZERO, Vec3::X);
+        b.rail = Some(crate::board::Grind { rail: 0, s: 0.0, dir: Vec3::X, time: 0.0, tilt: 0.0, share: 0.0, yaw: 0.0, stance: 1, from_air: true });
+        let mut a = Anim::default();
+        let mut tricks = Tricks::default();
+        let mut rand = crate::rand::Rand::default();
+        let before = rand;
+        let pending = crate::reaction::Pending { kind: crate::reaction::CHEER, age: 0.0 };
+        tricks.reaction = Some(pending);
+        b.charge = crate::sim::DT;
+        assert_eq!(react(&mut a, &b, &mut tricks, &mut rand), None);
+        assert_eq!((tricks.reaction, rand), (Some(pending), before));
+        b.charge = 0.0;
+        a.clips.drive(0x4_0000 | 157, 157, 0.0, None, 0.1);
+        assert_eq!(react(&mut a, &b, &mut tricks, &mut rand), None);
+        assert_eq!((tricks.reaction, rand), (Some(pending), before));
+        a.clips.start(Motion::Grind([160, 161, 162]), 0.23);
+        assert_eq!(react(&mut a, &b, &mut tricks, &mut rand), Some(crate::reaction::CHEER));
+        assert!(tricks.reaction.is_none() && rand != before);
+    }
+
+    #[test]
+    fn reaction_expiry_waits_for_eligibility_and_finish_calls_in_air() {
+        let world = crate::collide::Builder::default().build(2000.0);
+        let mut b = Board::spawn(&world, Vec3::ZERO, Vec3::X);
+        let mut a = Anim::default();
+        let mut tricks = Tricks::default();
+        let mut rand = crate::rand::Rand::default();
+        let before = rand;
+        tricks.reaction = Some(crate::reaction::Pending { kind: crate::reaction::CHEER, age: -crate::sim::DT });
+        b.grounded = true;
+        assert_eq!(react(&mut a, &b, &mut tricks, &mut rand), None);
+        assert!(tricks.reaction.is_some());
+        tricks.reaction.as_mut().unwrap().age = 3.0;
+        b.charge = crate::sim::DT;
+        assert_eq!(react(&mut a, &b, &mut tricks, &mut rand), None);
+        assert!(tricks.reaction.is_some());
+        b.charge = 0.0;
+        assert_eq!(react(&mut a, &b, &mut tricks, &mut rand), None);
+        assert_eq!((tricks.reaction, rand), (None, before));
+        b.grounded = false;
+        b.finish = Some(crate::board::Finish { phase: 1, braking: false, turning: None, standing: 0.0, rate: 1.0 });
+        tricks.reaction = Some(crate::reaction::Pending { kind: crate::reaction::CHEER, age: 0.0 });
+        assert_eq!(react(&mut a, &b, &mut tricks, &mut rand), None);
+        assert!(tricks.reaction.is_some());
+        b.finish.as_mut().unwrap().phase = 2;
+        assert_eq!(react(&mut a, &b, &mut tricks, &mut rand), Some(crate::reaction::CHEER));
+        assert_eq!(a.clips.reaction.unwrap().rate, crate::reaction::FINISH_RATE);
+    }
 
     #[test]
     fn finish_keeps_its_explicit_brake_pick_through_settling() {
