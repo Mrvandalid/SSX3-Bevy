@@ -2229,13 +2229,18 @@ impl Board {
             finishing = true;
         }
         let finish_input;
-        let input = if self.finish.is_some() {
+        let input = if finishing {
+            // The old state returned after entering state 10. Its input
+            // step runs from the next tick (`rider_check_finished`).
+            finish_input = Input::default();
+            &finish_input
+        } else if self.finish.is_some() {
             finish_input = self.finish_controls(dt);
             &finish_input
         } else {
             input
         };
-        let mut ev = self.ride_step(input, world, t, dt);
+        let mut ev = self.ride_step_input(input, world, t, dt, finishing);
         ev.finishing = finishing;
         if got_up.is_some() {
             ev.got_up = got_up;
@@ -2452,12 +2457,16 @@ impl Board {
     }
 
     pub(crate) fn ride_step(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
+        self.ride_step_input(input, world, t, dt, false)
+    }
+
+    fn ride_step_input(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32, returned: bool) -> Events {
         // The wobble (state 3) ends at the state step after its anim reaches
         // its end in the anim update ([`Board::wobble_advance`]): its aims
         // that step, then `anim_layer_at_end` and riding again
         // (`state_wobble`).
         let over = self.wobble.is_some_and(|(anim, t)| t >= f32::from(crate::rivals::wobble_clip(anim).1 - 1) / 30.0);
-        let ev = self.ride_step_aims(input, world, t, dt);
+        let ev = self.ride_step_aims(input, world, t, dt, returned);
         if over {
             self.wobble = None;
         }
@@ -2493,10 +2502,11 @@ impl Board {
         self.catch_anim = self.catch_anim.filter(|_| on).map(|(t, rate)| (crate::fpu::add(t, crate::fpu::mul(rate, dt)), rate)).filter(|&(t, _)| t < CATCH_TIME);
     }
 
-    fn ride_step_aims(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
+    fn ride_step_aims(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32, returned: bool) -> Events {
         let mut ev = Events::default();
-        // Got up this step, the crash state's: none of the riding state's.
-        let up = std::mem::take(&mut self.got_up);
+        // A get-up or the finish handover ended the state input step:
+        // common smoothing and physics still run, without new aims.
+        let up = std::mem::take(&mut self.got_up) || returned;
         let steer = input.steer.clamp(-1.0, 1.0);
         self.balance.step();
         self.grind_lean.step();
@@ -2520,7 +2530,7 @@ impl Board {
         // Letting the jump go after crouching (or `OllieHeld` out of a
         // press): the ollie, in the state step, so this step's physics is
         // the air's.
-        if self.grounded && !up && (!input.jump && self.jump_held || std::mem::take(&mut self.ollie_out)) && self.wobble.is_none() {
+        if self.grounded && !up && self.finish.is_none() && (!input.jump && self.jump_held || std::mem::take(&mut self.ollie_out)) && self.wobble.is_none() {
             self.ollie();
             ev.jumped = true;
         }
@@ -2577,9 +2587,11 @@ impl Board {
             let charging = input.jump && !pressing && !wobbling;
             let steer = if charging { input.stick().clamp(-1.0, 1.0) } else { steer };
             if entered || up {
-                // The press's start, or the get-up's end: the riding
-                // state's aims skipped.
-                self.skate = None;
+                // The press's start, get-up's end or finish handover:
+                // the riding state's aims skipped.
+                if !returned {
+                    self.skate = None;
+                }
                 self.lean.coast();
                 self.crouch.step();
                 self.brake.step();
@@ -4593,6 +4605,35 @@ mod tests {
         let (tick, at) = found.expect("a landing predicted");
         assert!(tick > 1, "{tick}");
         assert!((at - (400.0 / t.gravity_fall).sqrt()).abs() < 0.05, "{at}");
+    }
+
+    /// `rider_check_finished`: the old state returns before its aims;
+    /// the finish state's first controls are taken on the next tick.
+    #[test]
+    fn finish_entry_keeps_the_old_aims_and_does_not_ollie() {
+        let (w, t) = (slope(0.0), Tuning::default());
+        for held in [false, true] {
+            let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+            b.vel = Vec3::X * 1500.0;
+            b.finished = true;
+            b.jump_held = held;
+            b.charge = 0.5;
+            b.lean.target = 0.5;
+            b.lean.rate = 0.1;
+            b.crouch.aim(1.0, 0.1);
+            b.brake.aim(0.0, 0.1);
+            let ev = b.step(&Input { jump: true, steer: -1.0, ..Input::default() }, &w, &t, DT);
+            assert!(ev.finishing && !ev.jumped && b.grounded);
+            assert_eq!((b.lean.target, b.lean.rate), (0.5, 0.1));
+            assert_eq!(b.crouch.target, 1.0);
+            assert_eq!(b.brake.target, 0.0);
+            assert_eq!(b.charge, 0.5);
+            assert_eq!(b.lean.value, 0.1);
+            let ev = b.step(&Input::default(), &w, &t, DT);
+            assert!(!ev.finishing && !ev.jumped && b.grounded);
+            assert_eq!(b.crouch.target, 0.0);
+            assert_eq!(b.lean.target, 0.1);
+        }
     }
 
     /// Past the finish on flat snow at 15 m/s: the finish state brakes to

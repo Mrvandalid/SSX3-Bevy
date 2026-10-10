@@ -901,7 +901,7 @@ impl Tricks {
             self.rotation = Rotation::takeoff([0.0; 2]);
             self.air_anim = Some(AirPlay::new(air::anim::IDLE, board.anim_rate));
         }
-        if board.grounded && board.charge > 0.0 || events.crouching {
+        if board.finish.is_none() && (board.grounded && board.charge > 0.0 || events.crouching) {
             if events.crouch_switched {
                 self.prewind.coast();
             } else if board.turning.is_some() || board.landing_plays() {

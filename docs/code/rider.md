@@ -82,6 +82,12 @@ The crouch's landing-category branch bypasses the backwards-switch check. A succ
 
 Accepted the trace scores for the crouch switch's retained aims, landing guard and fixed prewind tick factor. The player's scored fields stayed unchanged on all ten traces. Other-rider divergence changed: trace 6 physics-mode mismatches fell 1047 → 1003 rows, while over-10-cm mismatches rose 1801 → 1836; trace 5 over-10-cm mismatches rose 2228 → 2251. Random-state mismatches rose on trace 5 (867 → 880) and trace 6 (747 → 752). These increases are retained because the executable establishes the branch and rate behavior; the remaining state and random-order deviations still apply.
 
+## Finish handover audit (2026-10-10)
+
+Re-read `rider_check_finished` (`0x116378`), the beginning of `state_ride_input` (`0x131620`), and `state_finish_enter`/`state_finish` (`0x12C5C8`, `0x12C678`). The finish check sets state 10 and returns true; the riding input immediately returns before reset, fall, catch, jump, attack, boost or aims. Entry banks the trick sequence and chooses its phase from speed, ground spin and normal Z; it sets no lean, crouch or brake aims. The first finish input step is the following tick. The port now defers `finish_controls`, smooths the retained aims and runs physics on the handover tick. Finishing no longer releases a crouched jump as an ollie or advances the crouch's prewind. A regression checks both held and unheld jump histories, unchanged targets/rates, one smoothing step and new finish controls on the next tick. The finish check's ground/attack guards and the race's earlier attack, reaction, glance and flourish work remain in the deviation register; this change covers the board controller's handover only. No Ghidra functions renamed.
+
+Accepted trace scores for the executable's finish handover timing. Only trace 14 changed: player over-10-cm finish-state mismatches fell 363 → 342 rows, brake mismatches 90 → 76, lean 94 → 87 and speed cap 369 → 285. Other-rider over-10-cm mismatches fell 2954 → 2936; board-root mismatches fell 2038 → 2029, but body mismatches rose 1799 → 1801. Random-state scores were unchanged. The body increase is accepted with the source-backed timing correction; remaining state/pose deviations stay registered.
+
 ## Functions
 
 | Address | Our name | Status | What it does |
