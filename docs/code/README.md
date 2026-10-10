@@ -156,6 +156,8 @@ Fifth narrow parallel round, 2026-10-10: [reaction eligibility](reaction-gates-a
 
 Sixth narrow parallel round, 2026-10-10: [parting object hits](parting-object-audit.md), [board-less tumble](boardless-tumble-audit.md) and [held sound placement](held-sound-placement-audit.md) all change source code. [Validation](round6-validation.md): 226 riding and 25 script unit tests, executable literals, ten unchanged trace baselines, workspace/game all-target clippy and 22 game tests pass. Contact filtering and unresolved animated sound poses remain registered. No baseline acceptance or live comparison. Code map regenerated; temporary worktrees removed.
 
+Seventh narrow parallel round, 2026-10-10: [punch direction](punch-direction-audit.md) and [Uber-grind crash gates](uber-crash-gates-audit.md) are source fixes. [Camera speed stage](camera-speed-stage-audit.md) already matches; its false deviation and catalogue formula are corrected. [Validation](round7-validation.md) records trace 10's 13 source-backed score deltas, including four increases, and the earlier-phase touchdown marker gap. Normal retail-data workspace tests pass with acceptance disabled: 231 riding unit tests, executable literals and ten trace baselines; workspace/game all-target clippy and 22 game tests pass. Code map regenerated and temporary worktrees removed; no live comparison.
+
 ## Conventions
 
 - Addresses are virtual addresses in `SLES_516.97`. Data addresses in the static image can be read from the ELF at `va − 0x100000 + 0x1000`.

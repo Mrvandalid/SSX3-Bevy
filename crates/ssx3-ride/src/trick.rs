@@ -2427,7 +2427,7 @@ mod tests {
     #[test]
     fn uber_grind_end_touchdown_is_unsafe_until_the_state_leaves() {
         use super::*;
-        for which in 0..UBER_GRINDS.len() {
+        for (which, grind) in UBER_GRINDS.iter().enumerate() {
             let world = crate::collide::Builder::default().build(2000.0);
             let mut board = Board::spawn(&world, Vec3::ZERO, Vec3::X);
             let mut tricks = Tricks { uber_grind: Some(UberGrind {
@@ -2443,7 +2443,7 @@ mod tests {
             let mut board = Board::spawn(&world, Vec3::ZERO, Vec3::X);
             let mut tricks = Tricks { uber_grind: Some(UberGrind {
                 which, phase: 2, anim: 0xDC + 8 * which as u16,
-                anim_time: f32::from(UBER_GRINDS[which].end.2) / 30.0,
+                anim_time: f32::from(grind.end.2) / 30.0,
                 rate: 1.0, from: 0, held: 0.0,
             }), ..Tricks::default() };
             tricks.uber_grind_step(&mut board, &TrickInput::default(), DT);

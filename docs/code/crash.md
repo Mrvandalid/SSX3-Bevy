@@ -118,3 +118,5 @@ Object-tumble hit follow-up, 2026-10-10: [hit audit](tumble-hit-audit.md) record
 Board-less transitions, 2026-10-10: [tumble audit](boardless-tumble-audit.md) records the lost-board override to air 0x17F or ground 0x174. Initial launch and touchdown mappings already matched.
 
 Parting object hits, 2026-10-10: [audit](parting-object-audit.md) records zero-speed dispatch through floor evaluation before the fallback bump. Strongest-event filtering still suppresses some subsequent contacts.
+
+Uber-grind gates, 2026-10-10: [audit](uber-crash-gates-audit.md) records unconditional category-0x15 wall classification and phase-2 touchdown safety. End clips cannot set marker 3; earlier phases' touchdown eligibility remains registered.
