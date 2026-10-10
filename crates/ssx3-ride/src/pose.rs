@@ -470,7 +470,7 @@ impl Skeleton {
                 xs.push(Instance { layer: 2, weight: w, pose, mask: None });
             }
         }
-        blend(&xs).or_else(|| self.playing_pose(bank, &clips.current, inputs))
+        blend(&xs).or_else(|| (!clips.empty).then(|| self.playing_pose(bank, &clips.current, inputs)).flatten())
     }
 
     /// Every bone's model transform (cm, Z up): the hips take the pose's

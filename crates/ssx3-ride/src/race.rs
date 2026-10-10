@@ -500,6 +500,8 @@ impl Race {
             if let Some((point, dir)) = r.teleport_to.take() {
                 r.board.teleport(world, point, dir);
                 r.tricks.teleported();
+                r.anim.placed(crate::anim::clips::RIDE.0, r.board.stance());
+                pose_racer(r, self.anims.as_deref(), DT);
                 ev.placed.push(k);
             }
         }
@@ -804,6 +806,13 @@ impl Race {
                 };
                 let (on, point, dir) = reset_point(&self.course, r.board.pos, r.board.human, current);
                 r.board.place_on_path(world, point, dir);
+                // `state_reset` (0x12F398) asks `rider_place` for anim
+                // 0x11F, whose first clip is 115 (kind 12).
+                r.anim.placed(crate::anim::Motion::Clip { clip: 115, looping: false }, r.board.stance());
+                pose_racer(r, self.anims.as_deref(), DT);
+                // `rider_reset_motion` (0x11DF18) holds the new instance,
+                // leaving the controller's rate for future starts at one.
+                r.anim.clips.current.rate = 0.0;
                 r.progress = self.course.line.project(point, r.progress, 20_000.0);
                 r.tricks.reset_to_path(kind);
                 if let Control::Ai(brain) = &mut r.control {
@@ -814,6 +823,10 @@ impl Race {
                 }
                 r.resets += 1;
                 ev.reset.push(k);
+            }
+            if events.reset_over {
+                // `state_reset` restores this instance's +0x90 to one.
+                r.anim.clips.current.rate = 1.0;
             }
             physics.push((events, phase));
             // A stall's start (`state_stall_enter`) stops layers 1 and 0
@@ -995,7 +1008,13 @@ impl Race {
         if let Some(r) = self.racers.first() {
             self.painter.step(self.nis_location, r.board.ground_patch.map(|(id, _, _)| id as u8));
         }
-        self.choose_all();
+        // Reset completion only hands over to state 4; that state's input
+        // chooses its next motion on the next tick (0x12F398).
+        for (k, r) in self.racers.iter_mut().enumerate() {
+            if !ev.steps.iter().any(|&(i, e)| i == k && e.reset_over) {
+                crate::anim::choose(&mut r.anim, &r.board, &mut r.tricks, self.clock);
+            }
+        }
         ev
     }
 
@@ -1013,6 +1032,11 @@ impl Race {
     /// the board root and the body's spheres now stand.
     fn pose_all(&mut self) {
         for r in &mut self.racers {
+            if r.board.reset.is_some() {
+                // `state_reset_enter` (0x12F230) holds layer 2 by its
+                // playback rate (+0x90), not by its blend weight (+0x94).
+                r.anim.clips.current.rate = 0.0;
+            }
             // A punch's or block's time, and its layers for the pose.
             let dt = DT * r.board.time_scale;
             crate::rivals::fight_advance(&mut r.board, dt);
@@ -1028,18 +1052,7 @@ impl Race {
                 r.anim.clips.set_driven_time(0x8_0000 | crate::rivals::wobble_clip(anim).0 as u32, t);
             }
             (r.anim.inputs.fight, r.anim.inputs.fight_faded) = crate::rivals::fight_layers(r.board.fight);
-            let bone = self.anims.as_ref().map(|lib| {
-                r.anim.advance(&lib.bank(), DT * r.board.time_scale);
-                r.anim.board_root(lib) * r.board.size()
-            });
-            // The body's spheres on the pose (`crate::pose`), and the hips
-            // the drawn rotation turns about.
-            let body = self.anims.as_ref().and_then(|lib| lib.body(&r.anim, &r.board));
-            (r.board.body, r.board.hips, r.board.board_rot) = (body.map(|b| b.spheres), body.map(|b| b.hips), body.map(|b| b.board));
-            (r.board.model_rot, r.board.model_at) = (body.map(|b| b.model), body.map(|b| r.board.pos + b.at));
-            r.board.last_frame = body.map(|b| b.frame);
-            r.board.hips_pivot = body.map_or(Vec3::ZERO, |b| b.pivot);
-            r.board.pose_bone(bone);
+            pose_racer(r, self.anims.as_deref(), dt);
         }
     }
 
@@ -1133,6 +1146,21 @@ impl Race {
     }
 }
 
+/// The anim advance and pose, also called synchronously by `rider_place`
+/// (0x11D660) before its caller resumes. Placement uses one unscaled tick.
+fn pose_racer(r: &mut Racer, anims: Option<&crate::anim::Library>, dt: f32) {
+    let bone = anims.map(|lib| {
+        r.anim.advance(&lib.bank(), dt);
+        r.anim.board_root(lib) * r.board.size()
+    });
+    let body = anims.and_then(|lib| lib.body(&r.anim, &r.board));
+    (r.board.body, r.board.hips, r.board.board_rot) = (body.map(|b| b.spheres), body.map(|b| b.hips), body.map(|b| b.board));
+    (r.board.model_rot, r.board.model_at) = (body.map(|b| b.model), body.map(|b| r.board.pos + b.at));
+    r.board.last_frame = body.map(|b| b.frame);
+    r.board.hips_pivot = body.map_or(Vec3::ZERO, |b| b.pivot);
+    r.board.pose_bone(bone);
+}
+
 /// A crash just started (`rider_crash`): the rider's frame moved under its
 /// crash anim's first frame, what plays kept in place
 /// ([`Board::move_for_crash`]); without the anims, none.
@@ -1168,6 +1196,74 @@ mod tests {
             assert_eq!(ev.reset == vec![0], tick == 21, "{tick}");
         }
         assert_eq!(race.racers[0].resets, 1);
+    }
+
+    #[test]
+    fn reset_placement_clears_animation_then_holds_and_resumes_the_new_instance() {
+        let mut builder = Builder::default();
+        builder.add_mesh(&[Vec3::new(-10000.0, -10000.0, 0.0), Vec3::new(10000.0, -10000.0, 0.0), Vec3::new(10000.0, 10000.0, 0.0), Vec3::new(-10000.0, 10000.0, 0.0)], None, [[0, 1, 2], [0, 2, 3]], 0, 0, 0);
+        let w = builder.build(4000.0);
+        let course = Course::from_line(Line::new(vec![Vec3::ZERO, Vec3::X * 10000.0]), 9000.0);
+        let mut race = Race::new(&w, course, Tuning::default(), 1, true, 0.0);
+        let root = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted"));
+        race.anims = crate::anim::Library::load(&root.join("DATA/CHAR")).map(std::sync::Arc::new);
+        let animated = race.anims.is_some();
+        let r = &mut race.racers[0];
+        r.board = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        r.anim.clips.start(crate::anim::clips::SKATE.0, 0.23);
+        r.anim.clips.overlays.push(crate::anim::Overlay::new(64, 35, 1.0));
+        r.anim.clips.root.offset = Vec3::X;
+        r.board.reset_to_path(0);
+        r.board.reset.as_mut().unwrap().progress = 0.49;
+        race.step(&w, &Input::default(), &TrickInput::default());
+        let c = &race.racers[0].anim.clips;
+        assert_eq!((c.current.clip, c.current.rate, c.rate, c.weight), (115, 0.0, 1.0, 1.0));
+        assert_eq!(c.current.time, if animated { DT } else { 0.0 });
+        assert!(c.fading.is_empty() && c.overlays.is_empty());
+        assert_eq!(c.root, crate::anim::Root::IDENTITY);
+        // A stuck check may re-enter reset after the completion state ran:
+        // its historical event remains, but entry holds the instance again.
+        race.racers[0].board.reset.as_mut().unwrap().progress = 0.99;
+        race.racers[0].board.wall_count = 5.0;
+        let ev = race.step(&w, &Input::default(), &TrickInput::default());
+        assert!(ev.steps.iter().any(|&(k, e)| k == 0 && e.reset_over && e.respawn));
+        assert!(race.racers[0].board.reset.is_some());
+        assert_eq!(race.racers[0].anim.clips.current.rate, 0.0);
+        assert_eq!(race.racers[0].anim.clips.current.time, if animated { DT } else { 0.0 });
+        race.racers[0].board.wall_count = 0.0;
+        race.racers[0].board.reset.as_mut().unwrap().progress = 0.99;
+        let ev = race.step(&w, &Input::default(), &TrickInput::default());
+        assert!(ev.steps.iter().any(|&(k, e)| k == 0 && e.reset_over));
+        let c = &race.racers[0].anim.clips;
+        assert_eq!((c.current.clip, c.current.rate), (115, 1.0));
+        assert_eq!(c.current.time, if animated { crate::fpu::add(DT, DT) } else { 0.0 });
+        let ev = race.step(&w, &Input::default(), &TrickInput::default());
+        assert!(ev.steps.iter().any(|&(k, e)| k == 0 && e.fall_ended));
+        let c = &race.racers[0].anim.clips;
+        assert_eq!((c.current.clip, c.current.driven), (115, Some(u32::from(crate::air::anim::IDLE))));
+        assert!(c.fading.is_empty());
+        assert_eq!(c.current.time, if animated { crate::fpu::add(crate::fpu::add(DT, DT), DT) } else { 0.0 });
+    }
+
+    #[test]
+    fn teleport_replaces_animation_tracks_with_a_fresh_riding_motion() {
+        let mut builder = Builder::default();
+        builder.add_mesh(&[Vec3::new(-10000.0, -10000.0, 0.0), Vec3::new(10000.0, -10000.0, 0.0), Vec3::new(10000.0, 10000.0, 0.0), Vec3::new(-10000.0, 10000.0, 0.0)], None, [[0, 1, 2], [0, 2, 3]], 0, 0, 0);
+        let w = builder.build(4000.0);
+        let course = Course::from_line(Line::new(vec![Vec3::ZERO, Vec3::X * 10000.0]), 9000.0);
+        let mut race = Race::new(&w, course, Tuning::default(), 1, true, 0.0);
+        let r = &mut race.racers[0];
+        r.anim.clips.start(crate::anim::clips::SKATE.0, 0.23);
+        r.anim.clips.overlays.push(crate::anim::Overlay::new(64, 35, 1.0));
+        r.anim.clips.root.offset = Vec3::X;
+        r.teleport_to = Some((Vec3::X * 1000.0, Vec3::X));
+        let ev = race.step(&w, &Input::default(), &TrickInput::default());
+        assert_eq!(ev.placed, vec![0]);
+        let c = &race.racers[0].anim.clips;
+        assert_eq!(c.current.blend, Some(crate::anim::clips::RIDE.0));
+        assert_eq!((c.weight, c.fade_in, c.rate), (1.0, 0.0, 1.0));
+        assert!(c.fading.is_empty() && c.overlays.is_empty());
+        assert_eq!(c.root, crate::anim::Root::IDENTITY);
     }
 
     #[test]

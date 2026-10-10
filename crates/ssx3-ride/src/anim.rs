@@ -264,6 +264,11 @@ pub fn clip_name(clip: usize) -> Option<&'static str> {
 /// board's (`crate::rivals::Fight`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Clips {
+    /// No layer-2 instance or ID after `anim_controller_reset` (0x311778).
+    /// `current` is storage only while this is true.
+    pub empty: bool,
+    /// Placement's source ID 0x11F, until another state takes its instance.
+    placement_idle: bool,
     pub current: Playing,
     /// The current motion's weight (`+0x94`) and the seconds left of its
     /// fade in (`+0x9C`, toward 1).
@@ -298,7 +303,7 @@ pub struct Clips {
 
 impl Default for Clips {
     fn default() -> Self {
-        Clips { current: Playing::default(), weight: 1.0, fade_in: 0.0, fading: Vec::new(), reaction: None, reaction_faded: None, overlays: Vec::new(), mirror: false, root: Root::IDENTITY, rate: 1.0, stop: None }
+        Clips { empty: false, placement_idle: false, current: Playing::default(), weight: 1.0, fade_in: 0.0, fading: Vec::new(), reaction: None, reaction_faded: None, overlays: Vec::new(), mirror: false, root: Root::IDENTITY, rate: 1.0, stop: None }
     }
 }
 
@@ -389,6 +394,12 @@ impl Overlay {
 }
 
 impl Clips {
+    /// `anim_controller_reset` (0x311778): remove all represented tracks,
+    /// pending fades and IDs, with identity root, no mirror and rate one.
+    pub fn reset(&mut self) {
+        *self = Clips { empty: true, weight: 0.0, ..Clips::default() };
+    }
+
     /// Layer 1's id is set (`anim_current_category(1)` is not 0): its
     /// newest overlay, reaction or glance has started and has neither
     /// faded under a newer one, been stopped, nor (a reaction) played out.
@@ -790,7 +801,7 @@ impl Clips {
             Some(_) => self.current.blend == next.blend,
             None => self.current.blend.is_none() && self.current.clip == next.clip && self.current.driven.is_none(),
         };
-        if same {
+        if same && !self.empty {
             return;
         }
         self.switch(next, fade_time);
@@ -802,9 +813,11 @@ impl Clips {
     /// cleared) with no blend. It takes the controller's mirror flag, root
     /// and rate.
     pub fn switch(&mut self, next: Playing, blend: f32) {
+        self.placement_idle = false;
         let next = Playing { mirror: self.mirror, root: self.root, rate: self.rate, ..next };
         let out = self.stop.take().map_or(blend, |s| s.min(blend));
-        if blend <= 0.0 {
+        if self.empty || blend <= 0.0 {
+            self.empty = false;
             self.fading.clear();
             (self.current, self.weight, self.fade_in) = (next, 1.0, 0.0);
             return;
@@ -846,6 +859,11 @@ impl Clips {
     /// shorter time left; a motion fading out that is `next` comes back),
     /// and it takes the old one's weight and the rest of its fade in.
     pub fn swap(&mut self, next: Playing, blend: f32) {
+        self.placement_idle = false;
+        if self.empty {
+            self.switch(next, blend);
+            return;
+        }
         let next = Playing { mirror: self.mirror, root: self.root, rate: self.rate, ..next };
         let (weight, fade_in) = (self.weight, self.fade_in);
         if blend <= 0.0 {
@@ -860,7 +878,7 @@ impl Clips {
 
     /// The layer's motions and their weights, newest first.
     pub fn layer(&self) -> impl Iterator<Item = (f32, &Playing)> {
-        std::iter::once((self.weight, &self.current)).chain(self.fading.iter().map(|f| (f.weight, &f.playing)))
+        (!self.empty).then_some((self.weight, &self.current)).into_iter().chain(self.fading.iter().map(|f| (f.weight, &f.playing)))
     }
 
     /// A step of `dt` s: every motion's time ([`advance`]; its own rate ×
@@ -868,6 +886,9 @@ impl Clips {
     /// step) and every weight (`anim_fade_step`, by `dt`), the faded out
     /// dropped.
     pub fn step(&mut self, bank: &afl::Bank, dt: f32, rate: f32, lean: &Inputs) {
+        if self.empty {
+            return;
+        }
         let step = crate::fpu::mul(self.current.rate, dt * rate);
         advance(bank, &mut self.current, step, lean);
         for f in &mut self.fading {
@@ -909,7 +930,7 @@ impl Clips {
     /// place ([`Clips::swap`] over its record's `blend`).
     pub fn drive_swapped(&mut self, key: u32, clip: usize, time: f32, second: Option<(usize, f32, f32)>, blend: f32) {
         let next = Playing { clip, time, looping: false, blend: None, driven: Some(key), second, mirror: self.current.mirror, root: self.current.root, rate: self.current.rate };
-        if self.current.driven != Some(key) {
+        if self.empty || self.current.driven != Some(key) {
             self.swap(next, blend);
         } else {
             self.current = next;
@@ -922,7 +943,7 @@ impl Clips {
     /// anim) changes.
     pub fn drive(&mut self, key: u32, clip: usize, time: f32, second: Option<(usize, f32, f32)>, fade_time: f32) {
         let next = Playing { clip, time, looping: false, blend: None, driven: Some(key), second, mirror: self.current.mirror, root: self.current.root, rate: self.current.rate };
-        if self.current.driven != Some(key) {
+        if self.empty || self.current.driven != Some(key) {
             self.switch(next, fade_time);
         } else {
             self.current = next;
@@ -1019,6 +1040,18 @@ pub fn snap(w: f32) -> f32 {
 }
 
 impl Anim {
+    /// `rider_place` (0x11D660): clear the controller, install the placement
+    /// motion at full weight, and reset the cleared rider pose inputs.
+    /// Stance's root turn is represented by `Board::pose_frame` here.
+    pub fn placed(&mut self, motion: Motion, mirror: bool) {
+        *self = Anim::default();
+        self.clips.reset();
+        self.clips.mirror = mirror;
+        self.inputs.mirror = mirror;
+        self.clips.start(motion, 0.23);
+        self.clips.placement_idle = matches!(motion, Motion::Clip { clip: 115, .. });
+    }
+
     /// A step of `dt` s (the blender's): the motions' times (a lean blend's
     /// sub-clip following the lean) and fades ([`Clips::step`]); on layer 1
     /// the reactions' time and age (each goes at its end or faded out) and
@@ -1089,7 +1122,7 @@ impl Anim {
             }
         }
         xs.extend(c.layer().map(|(w, p)| Instance { layer: 2, weight: w, pose: playing(p), mask: None }));
-        blend(&xs).unwrap_or_else(|| playing(&c.current))
+        blend(&xs).unwrap_or_else(|| if c.empty { lib.rest } else { playing(&c.current) })
     }
 }
 
@@ -1308,6 +1341,12 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
                 Some(None) => c.drive(0x9_0021, 33, clock.max(0.0) % (70.0 / 30.0), None, 0.23),
                 None => c.drive(0x9_0020, 32, g.rock * 34.0 / 30.0, None, 0.23),
             }
+        } else if b.reset.is_some() {
+            // `state_reset` (0x12F398) plays nothing before or after its
+            // midpoint placement; the selected instance keeps running.
+        } else if c.placement_idle && b.falling && !absorb {
+            // State 4 checks its zero values before choosing a fall anim.
+            // Let its input step decide whether placement's ID survives.
         } else if let Some(s) = b.stall {
             // A stall (state 0xB): its anim by phase, the held one posed by
             // the balance (`crate::stall`).
@@ -1407,7 +1446,15 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
                     c.start(Motion::Lean3(clips), 0.23);
                 }
                 (Some(grab), _, _, _, _, _) if !b.grounded => c.drive(0x1_0000 | grab.clip.clip as u32, grab.clip.clip, grab.time, None, 0.23),
-                (None, Some(play), _, _, _, _) if state.air => {
+                (None, Some(mut play), _, _, _, _) if state.air => {
+                    if c.placement_idle && play.id == crate::air::anim::IDLE {
+                        // `state_fall` (0x12F730) keeps an already playing
+                        // ID 0x11F. Adopt its time rather than start again.
+                        play.time = c.current.time;
+                        tricks.air_anim = Some(play);
+                        c.current.driven = Some(u32::from(play.id));
+                        c.placement_idle = false;
+                    }
                     let (clip, time, second) = play.clips(tricks.rotation.tilt());
                     if play.swapped {
                         c.drive_swapped(u32::from(play.id), clip, time, second, play.blend());
@@ -1485,6 +1532,48 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reset_removes_tracks_and_starting_the_same_clip_is_fresh() {
+        let mut c = Clips::default();
+        c.start(clips::SKATE.0, 0.23);
+        c.current.time = 1.0;
+        c.overlays.push(Overlay::new(64, 35, 1.0));
+        c.stop = Some(0.23);
+        c.mirror = true;
+        c.root = Root { offset: Vec3::X, rot: Quat::from_rotation_z(0.5) };
+        c.rate = 2.0;
+        assert!(!c.fading.is_empty());
+        c.reset();
+        assert!(c.empty && c.layer().next().is_none());
+        assert!(c.fading.is_empty() && c.overlays.is_empty());
+        assert!(c.reaction.is_none() && c.reaction_faded.is_none() && c.stop.is_none());
+        assert_eq!((c.mirror, c.root, c.rate, c.weight, c.fade_in), (false, Root::IDENTITY, 1.0, 0.0, 0.0));
+        c.start(clips::SKATE.0, 0.23);
+        assert!(!c.empty);
+        assert_eq!((c.current.clip, c.current.time, c.current.rate, c.weight, c.fade_in), (64, 0.0, 1.0, 1.0, 0.0));
+        assert!(c.fading.is_empty());
+    }
+
+    #[test]
+    fn placement_clears_controller_and_pose_inputs_then_starts_at_full_weight() {
+        let mut a = Anim::default();
+        a.clips.start(clips::SKATE.0, 0.23);
+        a.clips.mirror = false;
+        a.clips.rate = 2.0;
+        a.body = 10.0;
+        a.body_target = 20.0;
+        a.inputs.brake = 1.0;
+        a.inputs.fight = [Some((64, 1.0, 1.0)); 2];
+        a.placed(Motion::Clip { clip: 115, looping: false }, true);
+        assert_eq!((a.clips.current.clip, a.clips.current.time, a.clips.current.rate), (115, 0.0, 1.0));
+        assert!(a.clips.current.mirror && a.inputs.mirror);
+        assert_eq!(a.clips.root, Root::IDENTITY);
+        assert_eq!((a.clips.weight, a.clips.fade_in), (1.0, 0.0));
+        assert!(a.clips.fading.is_empty());
+        assert_eq!((a.body, a.body_target, a.inputs.brake), (0.0, 0.0, 0.0));
+        assert_eq!(a.inputs.fight, [None; 2]);
+    }
+
     use super::*;
 
     #[test]
