@@ -946,10 +946,10 @@ impl Brain {
             };
             if hold {
                 input.jump = true;
-            } else {
-                // Let go (the plan set the rest).
-                self.jump = None;
             }
+            // `ai_crouch` only releases the button. The jump strategy
+            // (`+0xF38`, `0x1009E0`) survives the air and landing until
+            // its next riding tick finds no jump event.
             return (input, tricks);
         }
         input.steer = Self::steer(board, aim);
@@ -1184,5 +1184,38 @@ impl Brain {
     fn hurry(input: &mut Input, speed: f32) {
         input.tuck = if speed < 833.33344 { 1.0 } else { 0.97 };
         input.boost = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn released_crouch_keeps_jump_strategy_through_landing() {
+        let mut board = Board::fresh(Vec3::ZERO, Vec3::X);
+        board.grounded = true;
+        board.charge = 1.0;
+        let event = Event { kind: JUMP, value: 0, start: 100.0, end: 200.0 };
+        let mut paths = vec![AiPath::of_line(Line::new(vec![Vec3::ZERO, Vec3::X * 1000.0]))];
+        paths[0].events.push(event);
+        let mut brain = Brain::new(&paths, &board, 0);
+        brain.jump = Some(Jump { event, hold_to_end: false });
+        let mut rand = crate::rand::Rand::seeded(0);
+
+        // No event within the crouch's 50 cm reach: release the button.
+        assert!(!brain.input(&paths, &board, &mut rand).0.jump);
+        assert!(brain.jump.is_some());
+
+        // The first riding tick after landing must run the kept jump
+        // strategy, which plans immediately when the event has started.
+        board.charge = 0.0;
+        board.pos = Vec3::X * event.start;
+        assert!(brain.input(&paths, &board, &mut rand).0.jump);
+
+        // The strategy returns to cruise only when its lookup fails.
+        paths[0].events.clear();
+        assert!(!brain.input(&paths, &board, &mut rand).0.jump);
+        assert!(brain.jump.is_none());
     }
 }
