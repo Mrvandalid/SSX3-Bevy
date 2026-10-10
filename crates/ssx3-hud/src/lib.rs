@@ -19,6 +19,7 @@
 pub mod draw;
 pub mod feed;
 pub mod flow;
+pub mod frontend;
 pub mod font;
 pub mod overlay;
 pub mod place;

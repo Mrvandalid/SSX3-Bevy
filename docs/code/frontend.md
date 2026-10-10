@@ -28,7 +28,7 @@ Its mode vtable ([main.md](main.md), *The modes*): `+0x0C` destroy `0x1A1D88`, `
 
 **The enter** (`femodule_enter`, `0x1A1DF8`): the very first time (gp−0x1728, 1 in the image) it commits the back end's three modes' interfaces (`0x14DE28` with 0, 1, 2) and clears the 32 bytes at `0x5302B8`; then the back end's mode 0 (`be_set_mode`, [backend.md](backend.md)), `0x369AC0`, `0x195E90`, three gp flags cleared, the light colour cleared, the menu memory reset (86 bytes, below), and the first state (`femodule_first_state`).
 
-**The first state** (`femodule_first_state`, `0x1A2C78`): the background (`cFEStateBackground`, 0x48 bytes, vtable `0x46B898`, its setup `0x194560` plays `snowanim`) goes on as a resident state; then, by **where the front end resumes** (gp−0x172C, `0x4A1344`, set by `0x1DCD00` from the overlays: `0x1F7328`, `0x233310`, `0x263A18`): 0 the title; 39 the lodge (`cFEStateLodge`, `0x1F3748`; gp−0x1718 = 1, *in the lodge*); 52 `cFEStateRelogin` (0x6D4 bytes, `0x1D5080`: back to the online lobby; the network's session state reset, the Network interface's `0x14ECA0(0)`, and modes 1 and 2 committed). The resume value then returns to 0.
+**The first state** (`femodule_first_state`, `0x1A2C78`): the background (`cFEStateBackground`, 0x48 bytes, vtable `0x46B898`, its setup `fe_background_setup` (`0x194560`) loads `snowanim` and plays its thread 0, which loops at frame 600) goes on as a resident state; then, by **where the front end resumes** (gp−0x172C, `0x4A1344`, set by `0x1DCD00` from the overlays: `0x1F7328`, `0x233310`, `0x263A18`): 0 the title; 39 the lodge (`cFEStateLodge`, `0x1F3748`; gp−0x1718 = 1, *in the lodge*); 52 `cFEStateRelogin` (0x6D4 bytes, `0x1D5080`: back to the online lobby; the network's session state reset, the Network interface's `0x14ECA0(0)`, and modes 1 and 2 committed). The resume value then returns to 0.
 
 **The tick** (`femodule_tick`, `0x1A27D8`): nothing while `+0xB5ADC` is set. After the mode base's tick (`0x231D08`), **the movies**: with none playing and one pending (gp−0x1724, `0x4A134C`, 7 in the image: bits 1 EA BIG, 2 THX, 4 the intro), a `MoviePlayer` (`0x252D90`) starts, the music pauses, and the first pending bit chooses `data\movies\eabig.mpc`, `thx.mpc`, or the intro: `intro_dj.mpc` when the language (bits 22–24 of the options word `0x535010`) is 0 and `0x289B08` on the sound object says so, else `intro.mpc`; only the intro may be skipped. Each bit is cleared as its movie starts. While one plays: when it ends (its first word 0), or, when skippable, either pad presses `UIStart` or `UINext` (actions 0x70, 0x7A: Start or Cross; `0x320710`), it is stopped (`0x252DE0(…, 3)`), `+0xB5ADC` = 1, and the music resumes once no movie is pending. With none: the UI engine's tick (unless the manager's `+0x04` asks to leave, which sets `+0x08`), the camera's step, the outfit cache's tick (`0x19D288`), the rider views' tick (`0x1A0640`), the front end's async loader (`0x1A3A28`, while the manager's `+0x11C`), and online, the two online objects and `0x25A978`.
 
@@ -38,7 +38,7 @@ Its mode vtable ([main.md](main.md), *The modes*): `+0x0C` destroy `0x1A1D88`, `
 
 ## The flow (`FEUICustom`)
 
-The engine's `+0x00` (`fe_custom_new`, `0x1A0758`, 0x14 bytes, vtable `0x46D450`): `+0x00` the engine, `+0x08` a byte per player, **the pads that player uses** (a mask; `0x1A1D08` reads it, `0x1A1CF0` sets it), `+0x0C` where the options were entered from (0x18 the options menu, 0x22 the device select), `+0x10` the transition (`cFEStateTransition`, 0x50 bytes, vtable `0x46B7C8`, a resident state: its setup `0x1945C0` loads `transition` and plays `whitefade`). Its methods: `+0x14` sets `+0x0C`, `+0x1C` **an event by name** (`fe_custom_event`, `0x1A0800`: `whitefade` sends the transition message 1), `+0x24` **`fe_flow_next`**, `+0x2C` **`fe_flow_back`**.
+The engine's `+0x00` (`fe_custom_new`, `0x1A0758`, 0x14 bytes, vtable `0x46D450`): `+0x00` the engine, `+0x08` a byte per player, **the pads that player uses** (a mask; `0x1A1D08` reads it, `0x1A1CF0` sets it), `+0x0C` where the options were entered from (0x18 the options menu, 0x22 the device select), `+0x10` the transition (`cFEStateTransition`, 0x50 bytes, vtable `0x46B7C8`, a resident state: its setup `fe_transition_setup` (`0x1945C0`) loads `transition` (`+0x48`) and `whitefade` (`+0x4C`) and plays neither; its message (`fe_transition_message`, `0x1946E0`, `+0xC4`) 0 shows `transition`'s root and plays its thread 0 with the UI sound 0xF, 1 does the same for `whitefade` without a sound; its event by name (`fe_transition_event`, `0x194638`) `end` clears the state's drawn bit and that screen's root's, `start` sets them; the screens' threads send `start` at their frame 0 and `end` at their last). Its methods: `+0x14` sets `+0x0C`, `+0x1C` **an event by name** (`fe_custom_event`, `0x1A0800`: `whitefade` sends the transition message 1; a screen's event command, `ui_thread_cmd_event` `0x39C8F0`, goes first to its state's `+0x84` and, when that answers 0 (the base `0x3A5628` always does), here: so the main menu's `TransitionOut` thread, which sends `whitefade`, fades the screen white), `+0x24` **`fe_flow_next`**, `+0x2C` **`fe_flow_back`**.
 
 **Every state's id** (its `+0x0C`, a small number, not a hash, in the front end) names it to the flow. A state's element handler (`+0x9C`) calls `fe_flow_next(state, choice)` on select (event 5), with the item's value (the element's `+0x18`) as the choice, and `fe_flow_back(state, choice)` on back (event 6); each returns the state to show next (pushed in place of the current one, `uistack_push_replace`) or 0, and may instead start a mode.
 
@@ -106,17 +106,19 @@ The bragging rights (`cFEStateBraggingRights`, `0x192D38`, `65bragrights`) share
 | 43, 44, 46 | | the peak room, the trophy room, the six reward galleries |
 | 59 | | offline again, the character select |
 
-**`fe_flow_back`** (`0x1A16F8`): 2 and 39 go to the title; 5, 11, 22 to the main menu; 8 to the main menu when the mode is 0–2, else by `+0x0C` (below); 9 to the online main menu online, else to the main menu (Multiplayer's second player back to the first player's character setup); 13, 14, 16 to the character setup (or the lodge, in the lodge); 15, 18 to the rider details (or the lodge's); 17 to the audio options; 19 to the character setup (player 1's in Multiplayer); 20, 21 to the event select (gp−0xB58 = 1); 23 to player 1's character select; 28–32, 36–38 to the options; 33: 1 starts the game, 2 online the SSX World state, 0 the options (when `+0x0C` is 34) or the save screen; 35 by `+0x0C`: 24 the save screen, 9 the character select, 39 the lodge; 40, 41 the lodge; 42 the lodge's rider details; 43 the character setup (or, in the lodge, its rider details); 44 the mountain room; 45 the peak room; 46 the rider details (or the lodge's); 47 the rewards room.
+**`fe_flow_back`** (`0x1A16F8`): 2 and 39 go to the title; 5, 11, 22 to the main menu; 8 to the main menu when the mode is 0–2, else by `+0x0C` (below); 9 to the online main menu online, else to the main menu (Multiplayer's second player back to the first player's character setup); 12 to the character select for the state's player; 13, 14, 16 to the character setup (or the lodge, in the lodge); 15, 18 to the rider details (or the lodge's); 17 to the audio options; 19 to the character setup (player 1's in Multiplayer); 20, 21 to the event select (gp−0xB58 = 1, gp−0xB5C = 0; from 20 its `+0x44` cleared); 23 to player 1's character select; 28–32, 36–38 to the options; 33: 1 starts the game, 2 online the SSX World state, 0 the options (when `+0x0C` is 34) or the save screen; 35 by `+0x0C`: 24 the save screen, 9 the character select, 39 the lodge; 40, 41 the lodge; 42 the lodge's rider details; 43 the character setup (or, in the lodge, its rider details); 44 the mountain room; 45 the peak room; 46 the rider details (or the lodge's); 47 the rewards room.
 
 **The menu memory** (`FEFlowState`, gp+0x1E10: a count (86) and a byte per state id, `0x1A0680` allocates, `0x1A06E8` frees, `0x1A0728` reads, `0x1A0740` writes): `fe_state_start_restore_menu` (`0x186588`, the start of most states) puts the screen's `Menu` back on the item it was on last time; `fe_state_end_save_menu` (`0x186618`, their end) stores it.
 
 ## The title (`cFEStateTitle`, id 0)
 
-`fe_title_setup` (`0x1947B0`) loads `06title`, plays its first thread, and asks for the front end's music screen 0 (`fe_music_screen`). Its transition in (`fe_title_transition_in`, `0x194830`) waits out a countdown (gp−0x1930) before enabling `Menu0000` and `tReal`; when `tReal` is made (`+0x94`, `0x1949C0`) its value is set to 0. **The attract loop** (`fe_title_update`, `0x1948E0`): a counter rises by one a tick and any button on either pad resets it; at 1,801 ticks (30 s) it resets and asks for the intro movie (bit 4), which the FEModule's tick plays. Select (`fe_title_event`, `0x194A18`) goes to `fe_flow_next` with the item's value; back is refused (`+0xA4` answers 0x101).
+`fe_title_setup` (`0x1947B0`) loads `06title`, plays its first thread, and asks for the front end's music screen 0 (`fe_music_screen`). Its transition in (`fe_title_transition_in`, `0x194830`) waits out a countdown (gp−0x1930: 300 in the image and never set again, so **only the first title after boot waits, 5 s**) before activating `Menu0000` and showing `tReal` (its drawn bit); the screen's thread has no 0x42, so this is what lets the title run; when `tReal` is made (`+0x94`, `0x1949C0`) its value is set to 0. **The attract loop** (`fe_title_update`, `0x1948E0`): a counter rises by one a tick and any button on either pad resets it; at 1,801 ticks (30 s) it resets and asks for the intro movie (bit 4), which the FEModule's tick plays. Select (`fe_title_event`, `0x194A18`) goes to `fe_flow_next` with the item's value and pushes its answer in place (`uistack_push_replace`); nothing else is handled. Its `+0xA4` (`0x194A80`) answers 0x101 to the choice (the item's thread and sound) and 0x100 to the rest. **The retail `06title` has one item, `tReal`** (in `Menu0000`), so the title's choice 1 (the debug front end) can't be made. Choosing it plays `tReal`'s event-2 thread (frame 5: 0x43, the state leaves; frame 39: 0x41, it closes).
 
 ## The main menu (`cFEStateMainMenu`, id 2)
 
 `fe_mainmenu_setup` (`0x194AE0`): `07main_men`; the 32 bytes at `0x5302B8` cleared; every online subsystem shut (`0x266A00`, `0x260D30`, `0x25B3B0`, `0x256728`, `0x255370`) and the Network interface committed; the music screen 1; the pads present counted (`+0x55`, the input object's `+0x164`/`+0x16C` for pads 0 and 1), again each tick (`fe_mainmenu_update`, `0x194E08`). **What is greyed out** (`fe_mainmenu_predraw`, `0x194C28`; `fe_item_grey_out` `0x1944D0` disables the item and caps its alpha at 0.5): `3multi play` with fewer than two pads (and the cursor moved off it, to item 1), `5online` when the network isn't available (gp−0x704).
+
+**The items' values** (`fe_mainmenu_object`, `0x194D50`, as each object is made): `1conquer` 11, `2quick play` 9, `3multi play` 22, `4bonus material` 5, `5online` 49. The predraw's Multiplayer: with two pads, while the state runs (phase 5), the item is enabled and passed over no more, at alpha 1 (its `+0xCC` with 0, `+0x44` with 0); the predraw doesn't move the cursor. Its `+0xA4` (`0x195320`): the choice 0x101 once `+0x48` is set (else 1, the sound alone), misc 0x100, the rest 0x101.
 
 **Its choices** (`fe_mainmenu_event`, `0x194EE0`): select sets the race setup's mode by the item's value and commits it: 9 Quick Play (mode 1), 11 World Circuit (mode 0), 22 Multiplayer (mode 2), 49 Online (mode 2, and the online subsystems started: `0x255338`, `0x25B378`, `0x260CA8`, `0x2669C8`), 5 Bonus Material; then `fe_flow_next`. (A child popup `cFEPopupSelectMultiplayerMode`, vtable `0x469158`, is built for 22 only while `+0x48` is 0, which the code above has just made 1: it never shows.) Back goes to `fe_flow_back` (the title). Event 7 (`UIOption`, Square: the menu element sends 7 for action 0x7C and 8 for 0x7D) pushes the options over the menu (`cFEStateOptions`, phase 1). Event 8 (`UIMisc`, Circle) counts; at the seventh press, `2quick play`, `3multi play` and `4online` are enabled whatever the pads.
 
@@ -124,11 +126,13 @@ The bragging rights (`cFEStateBraggingRights`, `0x192D38`, `65bragrights`) share
 
 `fe_charselect_new` (`0x181100(…, player)`): `+0x44` the player, `+0x15` the pads not taken by the players before it. `fe_charselect_setup` (`0x1811B8`): `08sel_char`; **the camera** looks from (0, 200, 0)… at the origin with a field of view of 25° (0.4363 rad); the player's rider view shown. `fe_charselect_start` (`0x181378`) puts the cursor on the slot's current character and shows it. The items are named `0`–`9` (`fe_charselect_object`, `0x181690`): each gets its character's name (Char interface `0x14EEC8`) and its value the menu index; **the menu order** (`0x440B68`): Zoe, Moby, Psymon, Griff, Viggo, Elise, Nate, Mac, Allegra, Kaori. The title reads `kT_TITLEPlayer1SelectCharacter`/`…2…` in Multiplayer. Only the ten characters are offered here; the unlocked ones are worn through a character (*The rider details*).
 
-**Moving the cursor** (event 1) shows the character at once: the rider view changes, and the slot's pad, character and cheat character (`+0x4C`) are set and committed (NewPlayer: `0x1472C8`, `0x147448`, `0x1474A8`); **the stats panel** (`fe_charselect_show_stats`, `0x181C40`) shows the seven stats (Stats interface: `0x148BC8`, `0x148C68`, `0x148B78`, `0x148CB8`, `0x148D58`, `0x148D08`, `0x148C18`) as `NumAttr0`–`6`, each the stat × 0.2 printed `%.1f` (5–55 → 1.0–11.0) and a bar out of 55, and `NumAttrOver` the sum rounded down to a multiple of 5, × 1/35, with the `overall` bar at the sum ÷ 7. **Select** (5): the same, the rider view told to celebrate (`+0xC20` = 1), the player's pad mask set, and `fe_flow_next`. Back (6): `fe_flow_back`. 7: the options over it. 8: the profile load (`0x18ECD8(…, 2, 1 << pad)`) in its place, with the flow's `+0x0C` = 9. **The view** (`fe_charselect_input`, `0x1814C0`): `UICamRotate` (the right stick across) turns the rider (3° per unit a tick, kept in 0–360), `UICamZoom` (L1 − R1) zooms (`+0x58`, 0–1, −0.1 per unit), `UICamPan` (the right stick up and down) raises the view (`+0x5C`, −1–1, −0.1 per unit).
+**The items** (`fe_charselect_object`, `0x181690`): each of `0`–`9` gets its character's first name (Char interface `char_first_name`) and is **hidden** (drawn bit off); focus (event 1) shows it and focus lost (2) hides it again, so only the name under the cursor shows. `titlesel_character` is hidden in Multiplayer, `titlesel_character_multi` outside it; an object `names menu` (in no retail screen) would run across and wrap. The transition in (`fe_charselect_transition_in`, `0x181318`) shows the slot's stats when entering again and never says done (the screen's 0x42 does); the update (`0x181490`) runs the view (`fe_charselect_view_update`, `0x181F60`) then the input; the exit (`0x1812A8`) stops the view's preview outside World Circuit. Its `+0xA4` is the base's (0x101).
+
+**Moving the cursor** (event 1) shows the character at once: the rider view changes, and the slot's pad, character and cheat character (`+0x4C`) are set and committed (NewPlayer: `0x1472C8`, `0x147448`, `0x1474A8`); **the stats panel** (`fe_charselect_show_stats`, `0x181C40`) shows the seven stats (Stats interface: `0x148BC8`, `0x148C68`, `0x148B78`, `0x148CB8`, `0x148D58`, `0x148D08`, `0x148C18`) as `NumAttr0`–`6`, each the stat × 0.2 (gp−0x5A1C) printed `%.1f` (gp−0x1D40; 5–55 → 1.0–11.0) and a bar out of 55 (the progress elements `0pb`–`6pb`: their `+0x80` maximum 55, `0x39BF78` the value), and `NumAttrOver` the sum less its remainder by 5, × 0.028571429 (gp−0x5A18, 1/35), with the `overall` bar at that ÷ 7. A new career's stats are all 5: every character shows 1.0 and an overall of 1.0. **Select** (5): the same, the rider view told to celebrate (`+0xC20` = 1), the player's pad mask set, and `fe_flow_next`. Back (6): `fe_flow_back`. 7: the options over it. 8: the profile load (`0x18ECD8(…, 2, 1 << pad)`) in its place, with the flow's `+0x0C` = 9. **The view** (`fe_charselect_input`, `0x1814C0`): `UICamRotate` (the right stick across) turns the rider (3° per unit a tick, kept in 0–360), `UICamZoom` (L1 − R1) zooms (`+0x58`, 0–1, −0.1 per unit), `UICamPan` (the right stick up and down) raises the view (`+0x5C`, −1–1, −0.1 per unit).
 
 ## The character setup (`cFEStateCharSetup`, id 12)
 
-`fe_charsetup_setup` (`0x182998`): `09set_char`, the title `kT_TITLEPlayer1SetupCharacter`/`…2…` in Multiplayer, the slot's revert (the working copy reloaded), the rider view on the slot's character; the items `Option_Continue` 0, `Option_Equip` 1, `Option_Rider` 2, `Option_Radio` 3, and `Option_GBA` hidden and disabled. Select and back go to the flow (above); 7 pushes the options. Each choice stops the view's preview (`0x183240(…, 0)`).
+`fe_charsetup_setup` (`0x182998`): `09set_char`, the title `kT_TITLEPlayer1SetupCharacter`/`…2…` in Multiplayer, the slot's revert (the working copy reloaded), the rider view on the slot's character; the items `Option_Continue` 0, `Option_Equip` 1, `Option_Rider` 2, `Option_Radio` 3, and `Option_GBA` hidden and disabled. `fe_charsetup_show_rider` (`0x182E28`, from the setup) writes the slot's character's first name in `rider name`. The setup shows the four options (their drawn bit) and passes over `Option_GBA`. Select and back go to the flow (above), its answer pushed in place; 7 pushes the options. Each of the three stops the view's preview (`0x183240(…, 0)`). The update (`fe_charsetup_update`, `0x182CA8`) is the input, then `0x182F30` (the view); `+0xA4` (`0x182CD8`) answers misc 0x100, the rest 0x101.
 
 ## The rider details (`cFEStateRiderDetail`, id 13)
 
@@ -280,10 +284,13 @@ The states, by their screens (constructor; tag):
 
 ## Open questions
 
-- Whether the title's choice 1 (the debug front end) has an item in the retail `06title` screen (its items' values come from the screen file).
 - Five cheat code hashes without their text (Unknown Rider, the peak 2 pass, the two unnamed reward kinds, the outfit items of types 1–3).
 - The character save's `+0x000` flag sends a new career to event 14 (Happiness) for its first free ride; whether that is the intended start or a placeholder.
 - The HUD option's three items' values (set by the screen, not read).
+
+## The port
+
+`ssx3_hud::frontend` has the path from the title to a Quick Play race: the background and the transition residents, the title, the main menu, the character select and the character setup on the stack (`uistack_push_replace` and the phases as `crate::overlay` has them), the flow's cases for them, the menu memory and the setup they write (the mode, the slots' characters). `ssx3-game --frontend` draws it. What it doesn't have (the event select's map and the rules, the 3D rider views, the stats' bars, music, sounds, movies, the memory card check, every other state) is in [deviations](../deviations.md), *The front end*. Next: the progress, pair and list box elements (the stats' bars, the rules' rows), then the event select (the overlays' map object, `0x200748`, and the transport overlay 33) and the rules (`fe_rules_*`).
 
 ## Functions
 
@@ -312,25 +319,30 @@ Every function in `0x1797C8`–`0x1B8C80` has a row, alone or in its family (a r
 | `0x17FC60` | `fedebug_module_draw` | read | Orthographic 640 × 480, the menu's draw. |
 | `0x17FE60`–`0x180528` (41) | `feuiinput_…` | read | `FEUIInput`'s queries: input actions 0x70–0x9E on the polled pad (above). |
 | `0x180578`–`0x180F60` (13) | — | skim | A keyboard widget (`keyboard_`, `cursor_`, `arrLeft`, `arrRight`); its constructor has no caller. |
-| `0x181100` | `fe_charselect_new` | read | The character select for a player; the pads left. |
+| `0x181100` | `fe_charselect_new` | read, ported | The character select for a player; the pads left. |
 | `0x1811B8` | `fe_charselect_setup` | read | `08sel_char`, the camera, the rider view. |
-| `0x1812A8`–`0x181318` (2) | — | skim | Its exit and transition in. |
-| `0x181378` | `fe_charselect_start` | read | The cursor on the slot's character. |
-| `0x181470`–`0x181490` (2) | — | skim | Its draw and update. |
+| `0x1812A8` | `fe_charselect_exit` | read | Outside World Circuit, the rider view's preview stopped; the base exit. |
+| `0x181318` | `fe_charselect_transition_in` | read, ported | Entering again: the stats of the slot's character; never says done (the screen's thread does). |
+| `0x181378` | `fe_charselect_start` | read, ported | The cursor on the slot's character. |
+| `0x181470` | — | skim | Its draw. |
+| `0x181490` | `fe_charselect_update` | read, ported | `fe_charselect_view_update`, then the base input. |
 | `0x1814C0` | `fe_charselect_input` | read | The sticks: turn, zoom, height. |
-| `0x181690` | `fe_charselect_object` | read | Names the items `0`–`9`; the title. |
-| `0x181858` | `fe_charselect_event` | read | Focus, select, back, options, profiles. |
-| `0x181C40` | `fe_charselect_show_stats` | read | The seven stats and the overall. |
-| `0x181F60` | — | skim | The start's helper. |
+| `0x181690` | `fe_charselect_object` | read, ported | Names the items `0`–`9`; the title. |
+| `0x181858` | `fe_charselect_event` | read, ported (not the view) | Focus, select, back, options, profiles. |
+| `0x181C40` | `fe_charselect_show_stats` | read, ported (not the bars) | The seven stats and the overall. |
+| `0x181F60` | `fe_charselect_view_update` | skim | The rider view's camera and pose each tick (the turn `+0x60`; on the first, the view's anim 0x1B2); runs while `+0x80` and the view's model is in. |
 | `0x182290` | `fe_cheatchar_new` | read | The cheat character select: the character's face and its extra characters. |
 | `0x182490`–`0x1824F8` (2) | — | skim | Its setup (`131cheat_char`) and the pictures (`6pics`, `arrowright`). |
 | `0x182700` | `fe_cheatchar_event` | read | Focus, select (the slot's `+0x4C`), back. |
 | `0x182878`–`0x1828E0` (2) | — | skim | Its `+0xA4`; `0x1828E0` a helper. |
 | `0x182930` | `fe_charsetup_new` | read | The character setup (id 12). |
-| `0x182998` | `fe_charsetup_setup` | read | `09set_char`, the items. |
-| `0x182C78`–`0x182CD8` (3) | — | skim | Its exit, update, `+0xA4`. |
-| `0x182CF0` | `fe_charsetup_event` | read | Select, back, options. |
-| `0x182E28`–`0x183240` (3) | — | skim | The rider's name on the setup screens; `0x182F30`; `0x183240` stops the view's preview. |
+| `0x182998` | `fe_charsetup_setup` | read, ported | `09set_char`, the items. |
+| `0x182C78` | — | skim | Its exit. |
+| `0x182CA8` | `fe_charsetup_update` | read, ported | The base input, then `0x182F30` (the view). |
+| `0x182CD8` | — | read, ported | Its `+0xA4`: misc 0x100, else 0x101. |
+| `0x182CF0` | `fe_charsetup_event` | read, ported | Select, back, options. |
+| `0x182E28` | `fe_charsetup_show_rider` | read, ported (the name) | `rider name` the slot's character's first name (Char interface); the camera from (0, 200, 0); the view's preview on (`0x183240(…, 1)`), `+0x48` = 1, `0x182F30`. |
+| `0x182F30`–`0x183240` (2) | — | skim | `0x182F30` the view; `0x183240` stops the view's preview. |
 | `0x1832A8` | `fe_riderdetail_new` | read | The rider details (id 13). |
 | `0x183318` | — | skim | Its setup (`154rider_details`). |
 | `0x183440` | `fe_riderdetail_start` | read | `Option_1`–`5` as 5–9. |
@@ -345,8 +357,8 @@ Every function in `0x1797C8`–`0x1B8C80` has a row, alone or in its family (a r
 | `0x1852D8` | `fe_ubertrick_event` | read | Focus, select, back, preview. |
 | `0x185A48` | — | skim | Its `+0xA4`. |
 | `0x185A88`–`0x186520` (9) | — | skim | The credits (`cFEOptionsCredits`): constructor, setup (`26credits`), start, draw (the scrolling text), input, update, events. |
-| `0x186588` | `fe_state_start_restore_menu` | read | The menu back on its remembered item. |
-| `0x186618` | `fe_state_end_save_menu` | read | The menu's item remembered. |
+| `0x186588` | `fe_state_start_restore_menu` | read, ported | The menu back on its remembered item. |
+| `0x186618` | `fe_state_end_save_menu` | read, ported | The menu's item remembered. |
 | `0x186680` | `fe_eventselect_new` | read | The event select (id 19). |
 | `0x1866C8` | `fe_eventselect_setup` | read | The map screen and the map object. |
 | `0x186778`–`0x1867E8` (4) | — | skim | Its methods passed to the map object. |
@@ -410,23 +422,27 @@ Every function in `0x1797C8`–`0x1B8C80` has a row, alone or in its family (a r
 | `0x193E18` | `fe_brag_set` | read | Where each handicap goes. |
 | `0x193F70`–`0x1941E8` (5) | — | skim | A handicap's current value; the online exits. |
 | `0x194478` | — | skim | A helper. |
-| `0x1944D0` | `fe_item_grey_out` | read | Disables an item and caps its alpha at 0.5. |
-| `0x194560`–`0x1946E0` (4) | — | skim | The background's setup (`snowanim`) and the transition's (`transition`, `whitefade`, `start`). |
-| `0x194770` | `fe_title_new` | read | The title (id 0). |
-| `0x1947B0` | `fe_title_setup` | read | `06title`, music screen 0. |
-| `0x194830` | `fe_title_transition_in` | read | Enables the menu after a countdown. |
-| `0x1948E0` | `fe_title_update` | read | The 30-second attract timer. |
+| `0x1944D0` | `fe_item_grey_out` | read, ported | Disables an item and caps its alpha at 0.5. |
+| `0x194560` | `fe_background_setup` | read, ported | `snowanim` with its thread 0. |
+| `0x1945C0` | `fe_transition_setup` | read, ported | `transition` (`+0x48`) and `whitefade` (`+0x4C`), no thread. |
+| `0x194638` | `fe_transition_event` | read, ported | `end`: the state's drawn bit and the screen's root's cleared; `start`: set. Answers 0. |
+| `0x1946E0` | `fe_transition_message` | read, ported | 0: `transition`'s root shown, its thread 0, sound 0xF; 1: `whitefade`'s, silent. |
+| `0x194770` | `fe_title_new` | read, ported | The title (id 0). |
+| `0x1947B0` | `fe_title_setup` | read, ported | `06title`, music screen 0. |
+| `0x194830` | `fe_title_transition_in` | read, ported | Enables the menu once the boot's 300 ticks have run out (gp−0x1930). |
+| `0x1948E0` | `fe_title_update` | read, ported | The 30-second attract timer. |
 | `0x1949B8` | — | skim | An empty method. |
-| `0x1949C0` | `fe_title_object` | read | `tReal`'s value. |
-| `0x194A18` | `fe_title_event` | read | Select → the flow. |
-| `0x194A80` | — | read | Refuses back. |
-| `0x194A98` | `fe_mainmenu_new` | read | The main menu (id 2). |
-| `0x194AE0` | `fe_mainmenu_setup` | read | `07main_men`, online shut, pads counted. |
-| `0x194C28` | `fe_mainmenu_predraw` | read | What is greyed out. |
-| `0x194D50` | — | skim | Its object made. |
+| `0x1949C0` | `fe_title_object` | read, ported | `tReal`'s value. |
+| `0x194A18` | `fe_title_event` | read, ported | Select → the flow. |
+| `0x194A80` | — | read, ported | Its `+0xA4`: chosen 0x101 (thread and sound), else 0x100. |
+| `0x194A98` | `fe_mainmenu_new` | read, ported | The main menu (id 2). |
+| `0x194AE0` | `fe_mainmenu_setup` | read, ported | `07main_men`, online shut, pads counted. |
+| `0x194C28` | `fe_mainmenu_predraw` | read, ported | What is greyed out. |
+| `0x194D50` | `fe_mainmenu_object` | read, ported | Each item's value: `1conquer` 11, `2quick play` 9, `3multi play` 22, `4bonus material` 5, `5online` 49. |
 | `0x194E08` | `fe_mainmenu_update` | read | The pads counted; the cursor off Multiplayer. |
-| `0x194EE0` | `fe_mainmenu_event` | read | The modes, options, the seven presses. |
-| `0x195320`–`0x195360` (2) | — | skim | Its `+0xA4` and the child's news. |
+| `0x194EE0` | `fe_mainmenu_event` | read, ported | The modes, options, the seven presses. |
+| `0x195320` | — | read, ported | The main menu's `+0xA4`: chosen 0x101 once `+0x48` is set, else 1; misc 0x100; else 0x101. |
+| `0x195360` | — | skim | Its child's news. |
 | `0x1954D0` | `fe_bonus_new` | read | Bonus material (id 5). |
 | `0x195510` | — | skim | Its setup (`146Bonusmat`). |
 | `0x195578` | `fe_bonus_object` | read | Items `1`–`3` as 0–2. |
@@ -470,8 +486,8 @@ Every function in `0x1797C8`–`0x1B8C80` has a row, alone or in its family (a r
 | `0x1A0680`–`0x1A0740` (4) | `fe_menumem_alloc`, `fe_menumem_free`, `fe_menumem_get`, `fe_menumem_set` | read | The menu memory: allocate, free, read, write. |
 | `0x1A0758` | `fe_custom_new` | read | The flow object and the transition state. |
 | `0x1A0800` | `fe_custom_event` | read | `whitefade`. |
-| `0x1A0868` | `fe_flow_next` | read | The next state (table above). |
-| `0x1A16F8` | `fe_flow_back` | read | The state back. |
+| `0x1A0868` | `fe_flow_next` | read, ported | The next state (table above). |
+| `0x1A16F8` | `fe_flow_back` | read, ported | The state back. |
 | `0x1A1CF0`–`0x1A1D08` (2) | `fe_custom_set_pads`, `fe_custom_pads` | read | A player's pad mask, set and read. |
 | `0x1A1D20` | `femodule_new` | read | The FEModule. |
 | `0x1A1D88` | — | skim | Its destroy. |

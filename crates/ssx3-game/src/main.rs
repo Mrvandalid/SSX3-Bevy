@@ -7,7 +7,7 @@
 //!           [--plain] [--no-models] [--rider arielle] [--clip 0] [--bones] [--off env,fog] [--far 300]
 //!           [--ride <location>] [--auto] [--ride-log out.csv] [--no-pad]
 //!           [--anim <rider>] [--ride <location> --trace <trace.csv> [--trace-at <tick>] [--trace-free] [--size K=SIZE]]
-//!           [--mod <name,…>] [--mod list] [--save <card file>]
+//!           [--mod <name,…>] [--mod list] [--save <card file>] [--frontend [--ride <location>]]
 //! ```
 //! Coordinates for `--at`/`--look` are Bevy metres (Y up). Controls: hold the
 //! right mouse button to look, WASD to move, Q/E down/up, Shift ×10, Ctrl ×0.1,
@@ -27,6 +27,7 @@
 //! (`anim_viewer.rs`) without loading the mountain. `--trace` with `--ride`
 //! replays a trace of the game through the port, the game's riders drawn
 //! beside the port's, with a timeline of where they part (`trace_view.rs`).
+//! `--frontend` starts at the title instead (`frontend.rs`).
 //! `--screenshot` saves frame `--frames` and exits. `--mod` switches on
 //! mods, changes that knowingly differ from the game (`docs/mods.md`,
 //! `mods.rs`; `--mod list` lists them): none by default, and none that
@@ -39,6 +40,7 @@ mod anim_viewer;
 mod audio;
 mod flycam;
 mod fog;
+mod frontend;
 mod glow;
 mod gs;
 mod hud;
@@ -136,10 +138,13 @@ pub struct Args {
     pub list_mods: bool,
     /// `--save <file>`: the memory card's stand-in (`save.rs`).
     pub save: Option<String>,
+    /// `--frontend`: the front end from the title (`frontend.rs`); Quick
+    /// Play's race goes to `--ride`'s location (8 without).
+    pub frontend: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: mods::ModSet::default(), list_mods: false, save: None };
+    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: mods::ModSet::default(), list_mods: false, save: None, frontend: false };
     let vec3 = |s: &str| -> Result<Vec3, String> {
         let v: Vec<f32> = s.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|e| format!("{s}: {e}"))?;
         match v[..] {
@@ -176,6 +181,10 @@ fn parse_args() -> Result<Args, String> {
             }
             "--trace-free" => {
                 args.trace_free = true;
+                continue;
+            }
+            "--frontend" => {
+                args.frontend = true;
                 continue;
             }
             _ => {}
@@ -236,6 +245,9 @@ fn main() -> AppExit {
     if args.list_mods {
         print!("The mods (`--mod name,…`; none on by default, docs/mods.md):\n{}", ssx3_mods::catalogue());
         return AppExit::Success;
+    }
+    if args.frontend {
+        return frontend::run(args);
     }
     // A modded run says so in its title too.
     let title = if args.mods.is_faithful() { "SSX 3 — mountain viewer".to_string() } else { format!("SSX 3 — mountain viewer [mods: {}]", args.mods) };
