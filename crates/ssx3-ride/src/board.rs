@@ -2702,7 +2702,7 @@ impl Board {
             // 1,111 cm/s short) by how near the board heads to the race
             // line's direction: 1 − the angle / 90°, none beyond, or 1 on a
             // patch with flag 0x10 (`+0x2D4`); at least 0.2 while skating
-            // ([`Board::skate`]); on surfaces 11–13 × |n.z|.
+            // ([`Board::skate`]); in world sections 11–13 × |n.z|.
             let along = if self.ground_flags & 0x10 != 0 {
                 1.0
             } else {
@@ -2711,8 +2711,12 @@ impl Board {
                     (1.0 - h.perp_dot(d).atan2(h.dot(d)).abs() / std::f32::consts::FRAC_PI_2).max(0.0)
                 })
             };
-            let gap = (su.push_speed / KMH - v0.length()).min(1111.1111);
-            let slope = if (11..=13).contains(&self.surface) { n.z.abs() } else { 1.0 };
+            // `ground_push` (0x13C948) uses the world section +0x434,
+            // not the surface type +0x438. Beyond section 16 both the
+            // target speed and the gained thrust take [gp-0x70E4].
+            let section_scale = if self.location > 16 { 0.4999951 } else { 1.0 };
+            let gap = (su.push_speed * section_scale / KMH - v0.length()).min(1111.1111);
+            let slope = if (11..=13).contains(&self.location) { n.z.abs() } else { 1.0 };
             let skate = if gap > 0.0 { along.max(if self.skate.is_some() { 0.2001 } else { 0.0 }) * gap * slope } else { 0.0 };
             // The boost's thrust, only while riding nearly straight (|lean|
             // < 0.08); a speed boost pushes at least 5.5 × how near the
@@ -2723,7 +2727,7 @@ impl Board {
             }
             let thrust = drive * (0.08 - self.lean.value.abs()).max(0.0) * (2350.0 + 1052.7748 * fwd.z.max(0.0));
             // None while braking, nor past the finish (`+0x470` set).
-            let push = if w == 0.0 && !self.finished { su.push_gain * (skate + thrust) + self.crouch.value * 56.41298 } else { 0.0 };
+            let push = if w == 0.0 && !self.finished && (self.location <= 16 || along > 0.0) { su.push_gain * (skate + thrust) * section_scale + self.crouch.value * 56.41298 } else { 0.0 };
 
             // The side grip (`ground_side_grip`): against the side slip, when
             // the lean opposes it, less while boosting (× 1 / (the boost
@@ -4445,6 +4449,28 @@ mod tests {
         let m = (v / 1666.6667).min(1.0);
         let soft = 1.0 / (1.0 + 0.31941402 * STAT);
         v * surface::surface(0).friction.at(v * KMH) * (soft * (1.0 - m) + m)
+    }
+
+    #[test]
+    fn later_sections_suppress_crouch_push_away_from_the_line() {
+        // Same snow, same crouch, opposite push heading: section 17
+        // disables the entire push, including crouch (0x13CB10).
+        let run = |location, tuck| {
+            let mut w = slope(0.0);
+            for tri in &mut w.tris {
+                tri.location = location;
+            }
+            let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+            b.location = location;
+            b.vel = Vec3::X * 1500.0;
+            b.line_dir = Some(Vec3::NEG_X);
+            b.crouch.value = tuck;
+            b.crouch.target = tuck;
+            b.step(&Input { tuck, ..Input::default() }, &w, &Tuning::default(), DT);
+            b.vel.x
+        };
+        assert!(run(16, 1.0) > run(16, 0.0));
+        assert_eq!(run(17, 1.0), run(17, 0.0));
     }
 
     /// A speed boost (a pad's, `Rider+0x2E8`) pushes on flat snow with no
