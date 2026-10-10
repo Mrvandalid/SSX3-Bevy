@@ -360,7 +360,7 @@ snowjam-zoe-14.csv	random state	867	103
 snowjam-zoe-14.csv	value: air normal	797	45
 snowjam-zoe-14.csv	value: align	740	44
 snowjam-zoe-14.csv	value: board root	2018	128
-snowjam-zoe-14.csv	value: body	1808	204
+snowjam-zoe-14.csv	value: body	1803	203
 snowjam-zoe-14.csv	value: crouch	8	3
 snowjam-zoe-14.csv	value: height	232	41
 snowjam-zoe-14.csv	value: lean	98	7

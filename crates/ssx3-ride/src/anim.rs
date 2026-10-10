@@ -1315,10 +1315,19 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
             c.drive(0xA_0000 | (u32::from(id) << 9) | clip as u32, clip, t, None, 0.23);
         } else {
             match (tricks.anim, tricks.air_anim, b.crash, b.rail, press, tricks.uber_grind) {
-                // State 10 in the air preserves layer 2 in phases 0/1.
-                _ if !b.grounded && b.crash.is_none() && b.finish.is_some_and(|f| f.phase < 2 && f.turning.is_none()) => {},
                 // Down: the crash state's anim (`crate::crash`).
                 (_, _, Some(cr), _, _, _) => c.drive(0x3_0000 | u32::from(cr.anim), cr.clip().clip, cr.time, None, cr.fade),
+                _ if b.finish.is_some_and(|f| f.turning.is_some()) => {
+                    let t = b.finish.and_then(|f| f.turning).unwrap_or(0.0);
+                    c.drive(0xB_0015, 63, t, None, 0.23);
+                }
+                _ if b.finish.is_some_and(|f| f.phase >= 2) => {
+                    let t = b.finish.map_or(0.0, |f| f.standing).min(14.0 / 30.0);
+                    c.drive(0xB_0004, 31, t, None, 0.23);
+                }
+                _ if b.finish.is_some_and(|f| f.braking) => c.start(clips::BRAKE.0, clips::BRAKE.1),
+                // Entry and settling without a new pick preserve layer 2.
+                _ if b.finish.is_some() => {},
                 (_, _, None, _, Some(crate::press::PressClip::At(clip, t)), _) => c.drive(0x6_0000 | clip as u32, clip, t, None, 0.23),
                 (_, _, None, _, Some(crate::press::PressClip::Blend(clips, _)), _) => c.start(Motion::Hold(clips), 0.23),
                 // On a rail (`state_grind`): from the air the catch anim (0x44,
@@ -1370,16 +1379,6 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
                     let (anim, t) = b.wobble.unwrap_or_default();
                     let clip = crate::rivals::wobble_clip(anim).0;
                     c.drive(0x8_0000 | clip as u32, clip, t, None, 0.1);
-                }
-                // Past the finish (state 10): turning round (anim 0x15, clip
-                // 63), then standing (anim 4, clip 31) once stopped.
-                _ if b.finish.is_some_and(|f| f.turning.is_some()) => {
-                    let t = b.finish.and_then(|f| f.turning).unwrap_or(0.0);
-                    c.drive(0xB_0015, 63, t, None, 0.23);
-                }
-                _ if b.finish.is_some_and(|f| f.phase >= 2) => {
-                    let t = b.finish.map_or(0.0, |f| f.standing).min(14.0 / 30.0);
-                    c.drive(0xB_0004, 31, t, None, 0.23);
                 }
                 // Let go by the rail, until the grind state's next step takes
                 // it off: what plays goes on, a rail spin's anim to its
@@ -1487,6 +1486,31 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finish_keeps_its_explicit_brake_pick_through_settling() {
+        let world = crate::collide::Builder::default().build(2000.0);
+        let mut b = Board::spawn(&world, Vec3::ZERO, Vec3::X);
+        b.finish = Some(crate::board::Finish { phase: 0, braking: false, turning: None, standing: 0.0, rate: 1.0 });
+        let mut tricks = Tricks::default();
+        let mut a = Anim::default();
+        a.clips.start(clips::SKATE.0, clips::SKATE.1);
+        // Entry chooses nothing, even at a speed that riding would skate.
+        choose_in_state_step(&mut a, &b, &mut tricks, 0.0);
+        assert_eq!(a.clips.current.clip, 64);
+        b.finish.as_mut().unwrap().braking = true;
+        b.brake.value = 1.0;
+        choose_in_state_step(&mut a, &b, &mut tricks, 0.0);
+        assert_eq!(a.clips.current.blend, Some(clips::BRAKE.0));
+        b.finish.as_mut().unwrap().phase = 1;
+        b.brake.value = 0.0;
+        b.crouch.value = 1.0;
+        choose_in_state_step(&mut a, &b, &mut tricks, 0.0);
+        assert_eq!(a.clips.current.blend, Some(clips::BRAKE.0));
+        b.finish.as_mut().unwrap().phase = 2;
+        choose_in_state_step(&mut a, &b, &mut tricks, 0.0);
+        assert_eq!(a.clips.current.clip, 31);
+    }
 
     #[test]
     fn a_new_motion_fades_over_the_others() {

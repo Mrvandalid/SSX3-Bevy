@@ -935,6 +935,9 @@ impl Predictor {
 pub struct Finish {
     /// `+0x00`: 0 braking, 1 settling, 2 the reaction, 3 standing.
     pub phase: u8,
+    /// State 10 explicitly picked anim 0xB; phases 0/1 keep that pick
+    /// rather than running the riding state's animation selector.
+    pub braking: bool,
     /// Turning round (anim 0x15, clip 63) after riding backwards: its time.
     pub turning: Option<f32>,
     /// Standing (anim 4, clip 31): its time, and the controller's rate as
@@ -1719,8 +1722,10 @@ impl Board {
                     }
                     let t = crate::fpu::add(f.turning.unwrap_or(0.0), crate::fpu::mul(self.anim_rate, dt));
                     f.turning = (t < FINISH_TURN_TIME).then_some(t);
+                    f.braking = false;
                     self.aim_crouch(0.0, 0.0, false);
                 } else if self.grounded {
+                    f.braking = true;
                     self.lean.aim(if self.lean.value > 0.0 { 0.1 } else { -0.1 }, self.surface);
                     (self.boost, self.ground_spin) = (0.0, 0.0);
                     if self.normal.z >= 0.8 {
@@ -2229,7 +2234,7 @@ impl Board {
         let mut finishing = false;
         if self.finish_pending() && got_up.is_none() {
             let settled = self.speed() <= 277.777_77 && self.ground_spin == 0.0 && self.normal.z >= 0.8;
-            self.finish = Some(Finish { phase: if settled { 1 } else { 0 }, turning: None, standing: 0.0, rate: 1.0 });
+            self.finish = Some(Finish { phase: if settled { 1 } else { 0 }, braking: false, turning: if settled { None } else { self.turning }, standing: 0.0, rate: 1.0 });
             // State 10 replaces riding/crouch while its physics stays air.
             (self.falling, self.crouch_air, self.fall_wait) = (false, false, 0);
             finishing = true;
@@ -4683,7 +4688,7 @@ mod tests {
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
         b.pos = Vec3::Z * 1000.0;
         b.grounded = false;
-        b.finish = Some(Finish { phase: 1, turning: None, standing: 0.0, rate: 1.0 });
+        b.finish = Some(Finish { phase: 1, braking: false, turning: None, standing: 0.0, rate: 1.0 });
         b.lean.value = 0.5;
         b.lean.anim = 0.0;
         b.crouch.value = 1.0;
@@ -4694,6 +4699,19 @@ mod tests {
         b.step(&Input::default(), &w, &t, DT);
         assert_eq!(b.lean, expected);
         assert_eq!(b.crouch.target, 0.0);
+    }
+
+    #[test]
+    fn finish_keeps_an_already_playing_turn_round_before_braking() {
+        let (w, t) = (slope(0.0), Tuning::default());
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        b.vel = Vec3::X * 1500.0;
+        b.turning = Some(0.1);
+        b.finished = true;
+        assert!(b.step(&Input::default(), &w, &t, DT).finishing);
+        assert!(b.finish.is_some_and(|f| f.turning == Some(0.1) && !f.braking));
+        b.step(&Input::default(), &w, &t, DT);
+        assert!(b.finish.is_some_and(|f| f.turning.is_some() && !f.braking));
     }
 
     #[test]

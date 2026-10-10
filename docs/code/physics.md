@@ -206,4 +206,4 @@ The port (`board::Gate`): the race rocks the riders at the gate during the count
 | `0x113998` | `predictor_reset` | read | `+0x98` = 0. |
 
 | `0x113AA0`, `0x113AD8` | — | read | The AirPredictor to and from a stream (0xB0 bytes). |
-| `0x12E9B0` | — | read | State 2's leave: nothing. |
+| `0x12E9B0` | `state_crouch_leave` | read | State 2's leave: nothing. Renamed from `FUN_0012e9b0` on 2026-10-10 with the user's explicit authorization. |
