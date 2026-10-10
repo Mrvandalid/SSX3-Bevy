@@ -1,0 +1,12 @@
+[package]
+name = "ssx3-save"
+version = "0.1.0"
+description = "SSX 3's saves as plain Rust: a profile's characters and the global save's records, kept in a file in place of the memory card."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ssx3-formats.workspace = true
+ssx3-hud.workspace = true
+ssx3-ride.workspace = true

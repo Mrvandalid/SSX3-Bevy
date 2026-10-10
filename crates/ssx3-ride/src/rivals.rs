@@ -22,9 +22,14 @@ pub fn mass(b: &Board) -> f32 {
     WEIGHTS[b.character.min(9)] * (1.0 + 1.500_335_2 * STAT) * (b.boost * 10.0 + 1.0)
 }
 
-/// Each character's friend and rival in a new career (`0x4402F8`, read by
-/// `charsave_reset_relations` `0x151A50` by the character's index).
-const FRIEND_RIVAL: [(usize, usize); 10] = [(3, 8), (3, 6), (1, 0), (4, 3), (0, 9), (7, 3), (7, 2), (5, 9), (4, 1), (0, 5)];
+/// Each character's friend and rival in a new career: `0x4402F8`, 12 bytes
+/// per character, of which `charsave_reset_relations` (`0x151A50`, the only
+/// reader) takes the words at `+4` (the friend) and `+8` (the rival) by
+/// the record's character (`+0xBC0`, which `charsave_bolts_init` sets
+/// first). The first words (1, 2, 3, 0, 4, …) are read by nothing; the
+/// table looks one record out of step with them, which makes Mac his own
+/// rival, but that's the game's data.
+pub const FRIEND_RIVAL: [(usize, usize); 10] = [(3, 8), (3, 6), (1, 0), (4, 3), (0, 9), (7, 3), (7, 2), (5, 9), (4, 1), (0, 5)];
 
 /// One character's rivalry record about another (`+0xBC1` + other × 3 of
 /// its save record): the relation (0 friend, 1 neutral, 2, 3 rival), the
@@ -46,14 +51,15 @@ pub struct Relations {
 
 impl Default for Relations {
     /// A new career in every bank (`charsave_reset_relations`): every
-    /// record neutral (1, 0, 0), the character's friend's (0, 0) and its
-    /// rival's (3, 2), the points 0.
+    /// record the 3 bytes at `0x4A0B98` (1, 0, 0: neutral), then the
+    /// character's friend's relation and level (0, 0) and its rival's (3,
+    /// 2), the points left at 0 (the friend checked first).
     fn default() -> Self {
         let neutral = Rivalry { relation: 1, level: 0, points: 0 };
         let mut bank = [[neutral; 10]; 10];
         for (c, &(friend, rival)) in FRIEND_RIVAL.iter().enumerate() {
-            bank[c][friend] = Rivalry { relation: 0, level: 0, points: 0 };
             bank[c][rival] = Rivalry { relation: 3, level: 2, points: 0 };
+            bank[c][friend] = Rivalry { relation: 0, level: 0, points: 0 };
         }
         Relations { banks: [bank; 3] }
     }

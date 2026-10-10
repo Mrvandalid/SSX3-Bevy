@@ -102,6 +102,18 @@ impl GameHud {
     pub fn race_runs(&self) -> bool {
         self.flow.race_runs()
     }
+
+    /// The records (`ssx3_hud::records`), which the global save keeps
+    /// (`crate::save`).
+    pub fn records(&self) -> &ssx3_hud::records::Records {
+        &self.flow.overlays.records
+    }
+
+    /// Player 1's slot name (`kT_MEMPlayerName`, "PLAYER 1"), the name a
+    /// new profile is saved under.
+    pub fn player_name(&self) -> String {
+        ssx3_hud::overlay::slot_name(&self.strings, 0)
+    }
 }
 
 /// The HUD's sprites and meshes.
@@ -176,10 +188,12 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
     }
     // What the overlays show of the race: the event (the executable's
     // table, by the course's code), the riders' names, the characters'; the
-    // records as a new game has them (the disc's), kept for the session.
+    // records as a new game has them (the disc's).
     let mut info = ssx3_hud::overlay::RaceInfo::default();
     let exe = std::fs::read(extracted.join("SLES_516.97")).ok().and_then(|d| ssx3_formats::elf::Image::parse(&d).ok());
-    let records = exe.as_ref().and_then(ssx3_hud::records::Records::defaults).unwrap_or_default();
+    let mut records = exe.as_ref().and_then(ssx3_hud::records::Records::defaults).unwrap_or_default();
+    // Then the global save's, from `--save`'s card (`save_global_load`).
+    crate::save::load_records(&args, &mut records);
     if let Some(ride) = ride.as_ref() {
         let event = exe.as_ref().zip(ssx3_ride::rivals::course_code(&ride.world, ride.location)).and_then(|(exe, code)| ssx3_hud::overlay::event_by_code(exe, &code));
         if let Some((k, name)) = event {

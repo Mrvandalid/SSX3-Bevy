@@ -4808,6 +4808,7 @@ dependencies = [
  "ssx3-hud",
  "ssx3-mods",
  "ssx3-ride",
+ "ssx3-save",
  "ssx3-script",
 ]
 
@@ -4836,6 +4837,15 @@ dependencies = [
  "glam",
  "ssx3-formats",
  "ssx3-script",
+]
+
+[[package]]
+name = "ssx3-save"
+version = "0.1.0"
+dependencies = [
+ "ssx3-formats",
+ "ssx3-hud",
+ "ssx3-ride",
 ]
 
 [[package]]

@@ -290,7 +290,7 @@ The save's directory name is **`BESLES-51697-` + kind + number** (`%s-%s%04d`; `
 | `0x9B5C` | a byte: the slot's `+0x11` |
 | `0x9B5D` | the checksum (unaligned) |
 
-Before it is built the NewPlayer, BAGT, Mission, Score and Stats interfaces revert (`+0x14`), so the live copies are what is saved.
+After the name, the bank and the byte are copied, and before the checksum, the NewPlayer, BAGT, Mission, Score and Stats interfaces run their `+0x14` (re-read 2026-10-10: the order in the decompile; `+0x14` is what `save_profile_load` runs after copying a bank in, the working copies reloaded from the bank, `stats_load`), so what is saved is the bank as last committed. **Loading** (`save_profile_load`, `0x152E50`; from `fe_memcard_on_loaded`): nothing unless the checksum matches; then the name to the slot, the bank in (each record's word `+0x288`, the outfit index pointer, kept across the copy), the slot's `+0x11`, NewPlayer, Stats and BAGT `+0x14`, and each record's outfits rebuilt (`0x151628`). Ported: `ssx3_save::Profile` (`to_card`, `from_card`), `ssx3_save::Global` for the settings below, kept in a card file (`ssx3-game --save`).
 
 **The settings** (0xCCC bytes, `save_settings_build` `0x1527C8`):
 

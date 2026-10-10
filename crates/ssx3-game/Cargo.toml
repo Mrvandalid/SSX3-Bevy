@@ -13,6 +13,7 @@ ssx3-formats.workspace = true
 ssx3-fx.workspace = true
 ssx3-hud.workspace = true
 ssx3-mods.workspace = true
+ssx3-save.workspace = true
 ssx3-ride.workspace = true
 ssx3-script.workspace = true
 ssx3-audio.workspace = true

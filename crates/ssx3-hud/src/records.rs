@@ -7,8 +7,10 @@
 //! `0x154B28`), and the finish, the results' flow and the top times read
 //! them back (`score_record_value` `0x1551A0`, `0x155200`, `0x155278`).
 //!
-//! The port keeps them for the session: the global save that holds them
-//! (`save_global_load`, `0x152C20`) is Phase D's.
+//! The global save holds them (`save_settings_build` `0x1527C8`,
+//! `save_global_load` `0x152C20`: 0xA28 bytes at `+0x288`), which
+//! [`Records::to_bytes`] and [`Records::load_bytes`] write and read
+//! (`ssx3-save`).
 
 /// A record (20 bytes): `+0x00` the value (whole seconds in races and the
 /// time challenges, else points), `+0x04` the character, `+0x08` the name.
@@ -26,6 +28,21 @@ pub const NO_ROW: usize = 26;
 /// (`0x459EF8`: for each event 0–16, two pairs of a type and its row).
 const DEFAULTS: u32 = 0x43F728;
 const SLOTS: u32 = 0x459EF8;
+
+/// The table's size: 26 rows of five records of 20 bytes.
+pub const BYTES: usize = 0xA28;
+
+fn parse_rows(d: &[u8]) -> Vec<[Entry; 5]> {
+    d.chunks_exact(100)
+        .map(|row| {
+            std::array::from_fn(|i| {
+                let r = &row[20 * i..20 * i + 20];
+                let word = |o: usize| u32::from_le_bytes([r[o], r[o + 1], r[o + 2], r[o + 3]]);
+                Entry { value: word(0) as i32, character: word(4), name: String::from_utf8_lossy(r[8..20].split(|&c| c == 0).next().unwrap_or(&[])).into_owned() }
+            })
+        })
+        .collect()
+}
 
 /// A run's time in ticks to the whole seconds it's kept in (the float at
 /// gp−0x6DEC, `0x49BC84`; `cvt.w.s`, truncated).
@@ -87,21 +104,36 @@ impl Records {
     /// `0x149860`: the defaults copied to `0x535618`), with `result_slot`'s
     /// table.
     pub fn defaults(exe: &ssx3_formats::elf::Image) -> Option<Records> {
-        let d = exe.read(DEFAULTS, 26 * 100)?;
-        let rows = d
-            .chunks_exact(100)
-            .map(|row| {
-                std::array::from_fn(|i| {
-                    let r = &row[20 * i..20 * i + 20];
-                    let word = |o: usize| u32::from_le_bytes([r[o], r[o + 1], r[o + 2], r[o + 3]]);
-                    Entry { value: word(0) as i32, character: word(4), name: String::from_utf8_lossy(r[8..20].split(|&c| c == 0).next().unwrap_or(&[])).into_owned() }
-                })
-            })
-            .collect();
+        let rows = parse_rows(exe.read(DEFAULTS, BYTES)?);
         let t = exe.read(SLOTS, 17 * 16)?;
         let word = |o: usize| u32::from_le_bytes([t[o], t[o + 1], t[o + 2], t[o + 3]]);
         let slots = (0..17).map(|e| [(word(16 * e) as i32, word(16 * e + 4)), (word(16 * e + 8) as i32, word(16 * e + 12))]).collect();
         Some(Records { rows, slots, rank: [-1; 2] })
+    }
+
+    /// The table as the global save holds it (`0x535618`, 0xA28 bytes, the
+    /// copy `save_settings_build` makes): each record's value and character
+    /// as words, its name in 12 bytes (zero-padded, cut at 12).
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = vec![0; BYTES];
+        for (row, d) in self.rows.iter().zip(out.chunks_exact_mut(100)) {
+            for (e, r) in row.iter().zip(d.chunks_exact_mut(20)) {
+                r[0..4].copy_from_slice(&e.value.to_le_bytes());
+                r[4..8].copy_from_slice(&e.character.to_le_bytes());
+                let name = e.name.as_bytes();
+                let n = name.len().min(12);
+                r[8..8 + n].copy_from_slice(&name[..n]);
+            }
+        }
+        out
+    }
+
+    /// `save_global_load`'s copy of a global save's records into the table
+    /// (0xA28 bytes); `result_slot`'s table is kept. False when `d` is short.
+    pub fn load_bytes(&mut self, d: &[u8]) -> bool {
+        let Some(d) = d.get(..BYTES) else { return false };
+        self.rows = parse_rows(d);
+        true
     }
 
     /// `result_slot` (`0x14AB68`): an event's row by its type. Past event
@@ -208,6 +240,18 @@ mod tests {
         let mut slots = vec![[(0, 12), (14, 26)]; 17];
         slots[5] = [(1, 17), (14, 26)];
         Records { rows, slots, rank: [-1; 2] }
+    }
+
+    #[test]
+    fn the_table_goes_to_the_save_and_back() {
+        let r = snow_jam();
+        let d = r.to_bytes();
+        assert_eq!(d.len(), BYTES);
+        assert_eq!(&d[12 * 100..12 * 100 + 4], &177i32.to_le_bytes());
+        let mut back = Records { rows: Vec::new(), ..snow_jam() };
+        assert!(back.load_bytes(&d));
+        assert_eq!(back.rows, r.rows);
+        assert!(!back.load_bytes(&d[..100]));
     }
 
     fn race(ticks: u32) -> Run<'static> {

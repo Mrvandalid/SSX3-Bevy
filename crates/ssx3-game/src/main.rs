@@ -7,7 +7,7 @@
 //!           [--plain] [--no-models] [--rider arielle] [--clip 0] [--bones] [--off env,fog] [--far 300]
 //!           [--ride <location>] [--auto] [--ride-log out.csv] [--no-pad]
 //!           [--anim <rider>] [--ride <location> --trace <trace.csv> [--trace-at <tick>] [--trace-free] [--size K=SIZE]]
-//!           [--mod <name,…>] [--mod list]
+//!           [--mod <name,…>] [--mod list] [--save <card file>]
 //! ```
 //! Coordinates for `--at`/`--look` are Bevy metres (Y up). Controls: hold the
 //! right mouse button to look, WASD to move, Q/E down/up, Shift ×10, Ctrl ×0.1,
@@ -30,7 +30,9 @@
 //! `--screenshot` saves frame `--frames` and exits. `--mod` switches on
 //! mods, changes that knowingly differ from the game (`docs/mods.md`,
 //! `mods.rs`; `--mod list` lists them): none by default, and none that
-//! changes what a tick does with `--trace`.
+//! changes what a tick does with `--trace`. `--save` keeps the saves in a
+//! file in place of the memory card (`save.rs`): your rivalries and the
+//! records, carried from run to run.
 
 mod anger;
 mod anim_viewer;
@@ -58,6 +60,7 @@ mod ride;
 mod ride_sound;
 mod rider;
 mod rider_light;
+mod save;
 mod shadow;
 mod sky;
 mod snow;
@@ -131,10 +134,12 @@ pub struct Args {
     pub mods: mods::ModSet,
     /// `--mod list`: print the mods there are and exit.
     pub list_mods: bool,
+    /// `--save <file>`: the memory card's stand-in (`save.rs`).
+    pub save: Option<String>,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: mods::ModSet::default(), list_mods: false };
+    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: mods::ModSet::default(), list_mods: false, save: None };
     let vec3 = |s: &str| -> Result<Vec3, String> {
         let v: Vec<f32> = s.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|e| format!("{s}: {e}"))?;
         match v[..] {
@@ -194,6 +199,7 @@ fn parse_args() -> Result<Args, String> {
             "--far" => args.far = Some(value.parse().map_err(|e| format!("--far: {e}"))?),
             "--frames" => args.frames = value.parse().map_err(|e| format!("--frames: {e}"))?,
             "--trace" => args.trace = Some(value),
+            "--save" => args.save = Some(value),
             "--trace-at" => args.trace_at = Some(value.parse().map_err(|e| format!("--trace-at: {e}"))?),
             "--size" => {
                 let (k, v) = value.split_once('=').ok_or("--size: expected K=SIZE")?;
@@ -247,7 +253,7 @@ fn main() -> AppExit {
         .insert_resource(ClearColor(Color::srgb(0.55, 0.7, 0.9)))
         .insert_resource(args)
         .init_resource::<rand_clock::RandClock>()
-        .add_plugins((gs::GsPlugin, world::WorldPlugin, flycam::FlyCamPlugin, ride::RidePlugin, hud::HudPlugin, anim_viewer::AnimViewerPlugin, audio::SoundPlugin, race_music::RaceMusicPlugin, speech::SpeechPlugin, trace_view::TraceViewPlugin, world_sound::WorldSoundPlugin, stream::StreamPlugin))
+        .add_plugins((gs::GsPlugin, world::WorldPlugin, flycam::FlyCamPlugin, ride::RidePlugin, hud::HudPlugin, anim_viewer::AnimViewerPlugin, audio::SoundPlugin, race_music::RaceMusicPlugin, speech::SpeechPlugin, trace_view::TraceViewPlugin, world_sound::WorldSoundPlugin, stream::StreamPlugin, save::SavePlugin))
         .add_plugins((sky::SkyPlugin, fog::FogPlugin, glow::GlowPlugin, tint::TintPlugin, lightning::LightningPlugin, trail::TrailPlugin, sparkle::SparklePlugin, snow::SnowPlugin, spray::SprayPlugin, sparks::SparksPlugin, punch::PunchPlugin, ribbon::RibbonPlugin, rider_light::RiderLightPlugin, shadow::ShadowPlugin, lens::LensPlugin))
         .add_plugins((anger::AngerPlugin, splash::SplashPlugin, passes::PassesPlugin, projection::FarCullPlugin, in_view::InViewPlugin, tess::TessPlugin, inspect::InspectPlugin, mods::ModsPlugin));
     // With `SSX3_FPS` set, the frame time logged each second.

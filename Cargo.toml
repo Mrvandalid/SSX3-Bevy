@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/ssx3-formats", "crates/ssx3-extract", "crates/ssx3-ride", "crates/ssx3-script", "crates/ssx3-probe", "crates/ssx3-hud", "crates/ssx3-audio", "crates/ssx3-fx", "crates/ssx3-mods", "crates/ssx3-game"]
+members = ["crates/ssx3-formats", "crates/ssx3-extract", "crates/ssx3-ride", "crates/ssx3-script", "crates/ssx3-probe", "crates/ssx3-hud", "crates/ssx3-audio", "crates/ssx3-fx", "crates/ssx3-mods", "crates/ssx3-save", "crates/ssx3-game"]
 # The Bevy app is slow to build; plain `cargo build`/`cargo test` skip it.
 # Build it explicitly with `cargo build -p ssx3-game`.
-default-members = ["crates/ssx3-formats", "crates/ssx3-extract", "crates/ssx3-ride", "crates/ssx3-script", "crates/ssx3-probe", "crates/ssx3-hud", "crates/ssx3-audio", "crates/ssx3-fx", "crates/ssx3-mods"]
+default-members = ["crates/ssx3-formats", "crates/ssx3-extract", "crates/ssx3-ride", "crates/ssx3-script", "crates/ssx3-probe", "crates/ssx3-hud", "crates/ssx3-audio", "crates/ssx3-fx", "crates/ssx3-mods", "crates/ssx3-save"]
 
 [workspace.package]
 edition = "2024"
@@ -18,6 +18,7 @@ ssx3-hud = { path = "crates/ssx3-hud" }
 ssx3-audio = { path = "crates/ssx3-audio" }
 ssx3-fx = { path = "crates/ssx3-fx" }
 ssx3-mods = { path = "crates/ssx3-mods" }
+ssx3-save = { path = "crates/ssx3-save" }
 thiserror = "2.0.18"
 png = "0.18.1"
 serde = { version = "1.0.228", features = ["derive"] }

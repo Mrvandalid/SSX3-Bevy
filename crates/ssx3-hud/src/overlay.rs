@@ -1442,6 +1442,40 @@ fn yesno_event(o: &mut Overlays, y: &mut YesNo, screen: &mut Screen, newest: Opt
     }
 }
 
+/// `newrace_type_of_event` (`0x145870`, a jump table at `0x459D50`): an
+/// event's type (the event types, `0x43E578`): events 0–4 race (0), 5–7
+/// slope style (1), 8–10 big air (3), 11–13 half pipe (2), and the back
+/// country's 14–16 and every other free ride (12).
+pub fn event_type_of_event(event: u32) -> u8 {
+    match event {
+        0..=4 => 0,
+        5..=7 => 1,
+        8..=10 => 3,
+        11..=13 => 2,
+        _ => 12,
+    }
+}
+
+/// `0x1458C8` (beside `newrace_type_of_event`, a jump table at `0x459DA0`;
+/// no caller found, so perhaps reached through a pointer the scans miss):
+/// an event type's kind (`0x43E3CC`'s: 0 race, 1 slope style, 2 big air, 3
+/// half pipe, 4 free ride, 5 time challenge, 6 points challenge). Race 0,
+/// slope style 1, half pipe (type 2) 3, big air (type 3) 2, the rival time
+/// and points challenges (4, 5) 5 and 6, free ride and mission (12, 13) 4;
+/// the peak challenges (6–11) and anything past 13 0, where the types'
+/// table gives the peak challenges 5 and 6 (time, points).
+pub fn kind_of_event_type(event_type: u32) -> u8 {
+    match event_type {
+        1 => 1,
+        2 => 3,
+        3 => 2,
+        4 => 5,
+        5 => 6,
+        12 | 13 => 4,
+        _ => 0,
+    }
+}
+
 /// The events table (`0x43D550`, 23 records of 100 bytes: `+0x00` the id,
 /// `+0x04` the name in 32 bytes, `+0x34` the code; `docs/code/backend.md`):
 /// the event whose code is `code` (`ARA1` is Snow Jam), its index and name
@@ -1487,6 +1521,14 @@ pub fn first_names(chardb: &[u8]) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::ui::{Input, Strings};
+
+    #[test]
+    fn events_types_and_kinds() {
+        let types: Vec<u8> = (0..18).map(event_type_of_event).collect();
+        assert_eq!(types, [0, 0, 0, 0, 0, 1, 1, 1, 3, 3, 3, 2, 2, 2, 12, 12, 12, 12]);
+        let kinds: Vec<u8> = (0..15).map(kind_of_event_type).collect();
+        assert_eq!(kinds, [0, 1, 3, 2, 5, 6, 0, 0, 0, 0, 0, 0, 4, 4, 0]);
+    }
 
     /// The objective line before the race and the standings' help line
     /// wrap (their records' bit 7) to their boxes as the screens' first

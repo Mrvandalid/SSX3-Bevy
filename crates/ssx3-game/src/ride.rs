@@ -300,6 +300,11 @@ pub fn setup(
             // State 1's leave places every rider on its slot by its size
             // (`riders_restart_in(3)` → `rider_restart`).
             race.restart_riders(&world);
+            // Your profile's rivalries, from `--save`'s card (the profile
+            // loaded, `save_profile_load`); else a new career's.
+            if let Some(bank) = crate::save::profile_rivalries(args) {
+                race.relations.banks[0] = bank;
+            }
             // And its `aggression_decay` (outside World Circuit), on the
             // riders as chosen.
             race.decay_rivalries();
