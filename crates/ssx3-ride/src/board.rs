@@ -2114,7 +2114,7 @@ impl Board {
         // physics mode 1).
         if let Some(mut r) = self.reset {
             if std::mem::take(&mut self.reset_input_entry) {
-                return Events::default();
+                return Events { respawn: self.restart_reset_for_walls(), ..Events::default() };
             }
             let mut ev = Events::default();
             let rate = crate::fpu::mul(0.025, self.time_scale);
@@ -2135,6 +2135,13 @@ impl Board {
                 self.predict();
             } else {
                 self.reset = Some(r);
+            }
+            // `rider_tick_checks` can re-enter state 9 (`0x111538` has no
+            // same-state guard). At the midpoint, `rider_place` clears the
+            // counts first; Race applies that placement on receiving this
+            // event, so the old wall count must not restart this tick.
+            if !ev.placing {
+                ev.respawn = self.restart_reset_for_walls();
             }
             return ev;
         }
@@ -2493,6 +2500,17 @@ impl Board {
     }
 
     /// `rider_tick_checks` (`0x1210B0`), using the mode the state step left.
+    fn restart_reset_for_walls(&mut self) -> bool {
+        if self.wall_count > 4.5 {
+            self.reset_to_path(2);
+            self.ground_post = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Ordinary riding also checks the air-only object/predictor thresholds.
     fn stuck_for_checks(&self) -> bool {
         let airborne = self.physics_mode() == crate::camera::Mode::Air || self.crash.is_some() && !self.grounded;
         let far = matches!(self.predictor.status, 1 | 3) && self.predictor.time_left() > 45.0;
@@ -4656,6 +4674,53 @@ mod tests {
         let ((plain, _), (boosted, left)) = (run(0.0), run(5.0));
         assert!(boosted > plain + 100.0, "{plain} → {boosted}");
         assert!((left - 4.0).abs() < 0.02, "{left}");
+    }
+
+    #[test]
+    fn walls_restart_an_active_reset_until_the_count_decays() {
+        let (w, t) = (slope(0.0), Tuning::default());
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        b.reset_to_path(0);
+        b.reset.as_mut().unwrap().progress = 0.25;
+        b.wall_count = 5.0;
+        let at = b.pos;
+        for _ in 0..2 {
+            let ev = b.step(&Input::default(), &w, &t, DT);
+            assert!(ev.respawn && !ev.placing);
+            assert!(b.reset.is_some_and(|r| r.kind == 2 && r.progress == 0.0));
+            assert_eq!(b.physics_mode(), crate::camera::Mode::Frozen);
+            assert_eq!(b.pos, at);
+        }
+        assert!(!b.step(&Input::default(), &w, &t, DT).respawn);
+        assert_eq!(b.reset.unwrap().progress, 0.025);
+    }
+
+    #[test]
+    fn walls_restart_the_input_reset_handover() {
+        let (w, t) = (slope(0.0), Tuning::default());
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        b.wall_count = 5.0;
+        b.reset_from_input();
+        assert!(b.step(&Input::default(), &w, &t, DT).respawn);
+        assert!(b.reset.is_some_and(|r| r.kind == 2 && r.progress == 0.0));
+        b.wall_count = 4.5;
+        assert!(!b.step(&Input::default(), &w, &t, DT).respawn);
+        assert_eq!(b.reset.unwrap().progress, 0.025);
+    }
+
+    #[test]
+    fn walls_restart_a_reset_that_has_just_finished() {
+        let (w, t) = (slope(0.0), Tuning::default());
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        b.reset_to_path(0);
+        b.reset.as_mut().unwrap().progress = 1.0 - 0.025;
+        b.wall_count = 5.0;
+        let (at, vel) = (b.pos, b.vel);
+        let ev = b.step(&Input::default(), &w, &t, DT);
+        assert!(ev.reset_over && ev.launched && ev.respawn);
+        assert!(b.reset.is_some_and(|r| r.kind == 2 && r.progress == 0.0));
+        assert_eq!(b.physics_mode(), crate::camera::Mode::Frozen);
+        assert_eq!((b.pos, b.vel), (at, vel));
     }
 
     #[test]

@@ -1181,8 +1181,9 @@ mod tests {
         let (_, point, dir) = reset_point(&race.course, old, true, 0);
         race.racers[0].board = Board::spawn(&world, old, dir);
         race.racers[0].board.pos = old;
-        race.racers[0].board.reset_to_path(2);
+        race.racers[0].board.reset_to_path(0);
         race.racers[0].board.reset.as_mut().unwrap().progress = 0.49;
+        race.racers[0].board.wall_count = 5.0;
         race.racers[1].control = Control::Player;
         race.racers[1].board = Board::spawn(&world, point, dir);
         race.racers[1].board.pos = point + Vec3::new(0.0, 30.0, 200.0);
@@ -1193,6 +1194,8 @@ mod tests {
         assert!(race.racers[1].board.pos.y > point.y + 30.0);
         assert_eq!(race.cool[0][0], 3);
         assert_eq!(race.racers[0].resets, 1);
+        assert_eq!(race.racers[0].board.wall_count, 0.0);
+        assert!(race.racers[0].board.reset.is_some_and(|r| r.kind == 0 && r.progress > 0.5));
     }
 
     #[test]
