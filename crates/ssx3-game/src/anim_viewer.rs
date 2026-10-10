@@ -104,7 +104,9 @@ pub fn setup(
     match crate::rider::spawn(commands, meshes, rider_materials, images, bindposes, extracted, rider, Vec3::ZERO, Vec3::Z) {
         Ok((root, _)) => {
             let start = Playing { clip: args.clip.unwrap_or(0), looping: true, ..Playing::default() };
-            commands.entity(root).insert((ViewerRider, Clips { anim: ssx3_ride::anim::Clips { current: start, ..Default::default() }, external: false }, Lean::default()));
+            let mut anim = ssx3_ride::anim::Clips::default();
+            anim.current = start;
+            commands.entity(root).insert((ViewerRider, Clips { anim, external: false }, Lean::default()));
         }
         Err(e) => error!("rider {rider}: {e}"),
     }
@@ -180,7 +182,10 @@ fn viewer_input(
                     .sum::<isize>();
                 if step != 0 || keys.just_pressed(KeyCode::Home) {
                     let clip = (c.current.clip as isize + step).rem_euclid(count) as usize;
-                    *c = Clips { anim: ssx3_ride::anim::Clips { current: Playing { clip, looping: true, mirror: v.mirror, ..Playing::default() }, mirror: v.mirror, ..Default::default() }, external: false };
+                    let mut anim = ssx3_ride::anim::Clips::default();
+                    anim.current = Playing { clip, looping: true, mirror: v.mirror, ..Playing::default() };
+                    anim.mirror = v.mirror;
+                    *c = Clips { anim, external: false };
                 }
                 // Frame steps while paused (Space pauses: `speed` 0 keeps the time).
                 let frame = 1.0 / ssx3_formats::rider::afl::FPS;
