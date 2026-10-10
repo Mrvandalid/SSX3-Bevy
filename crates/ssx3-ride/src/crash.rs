@@ -126,7 +126,10 @@ fn tumble(crash: u16, airborne: bool) -> u16 {
 
 /// The air tumble for a ground one (`0x12DCB0`); the touchdowns go back to
 /// their loops' twins.
-fn to_air(anim: u16) -> u16 {
+fn to_air(anim: u16, board_lost: bool) -> u16 {
+    if board_lost {
+        return 0x17F;
+    }
     match anim {
         0x16A..=0x173 => anim + 0xB,
         0x180..=0x183 => anim - 0x180 + 0x17B,
@@ -135,7 +138,10 @@ fn to_air(anim: u16) -> u16 {
 }
 
 /// The ground tumble for an air one, or a touchdown's loop (`0x12DD98`).
-fn to_ground(anim: u16) -> u16 {
+fn to_ground(anim: u16, board_lost: bool) -> u16 {
+    if board_lost {
+        return 0x174;
+    }
     match anim {
         0x175..=0x17E => anim - 0xB,
         0x180..=0x183 => anim - 0x180 + 0x170,
@@ -415,7 +421,7 @@ impl Crash {
                             } else {
                                 // On along the ground at the same point of the loop.
                                 let at = self.time / self.clip().length().max(1e-3);
-                                self.play(to_ground(self.anim));
+                                self.play(to_ground(self.anim, self.board_lost));
                                 self.time = at * self.clip().length();
                             }
                             self.phase = Phase::Ground;
@@ -437,7 +443,7 @@ impl Crash {
                     self.play(air_get_up(self.anim));
                     self.phase = Phase::GetUp;
                 } else if !airborne {
-                    self.play(to_ground(self.anim));
+                    self.play(to_ground(self.anim, self.board_lost));
                     self.phase = Phase::Ground;
                     self.pace();
                 }
@@ -459,11 +465,11 @@ impl Crash {
                 let stop = if self.category() == 28 { 1666.6667 } else { 694.44446 };
                 if (self.board_lost || speed >= stop) && !recovered {
                     if airborne {
-                        self.play(to_air(self.anim));
+                        self.play(to_air(self.anim, self.board_lost));
                         self.phase = Phase::Air;
                         self.pace();
                     } else if self.ended {
-                        self.play(to_ground(self.anim));
+                        self.play(to_ground(self.anim, self.board_lost));
                         self.pace();
                     }
                     return Outcome::Down;
@@ -707,6 +713,39 @@ pub fn wall_anim(axes: &Axes, up_z: f32, hit: &Hit, speed: f32, airborne: bool, 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn boardless_launches_and_tumbles_use_the_air_and_ground_no_board_ids() {
+        for start in [0x168, 0x169, 0x148] {
+            for airborne in [false, true] {
+                let mut c = Crash::new(start);
+                let mut v = Vec3::X * 2000.0;
+                let under = Under { airborne, speed: v.length(), normal: Vec3::Z, surface: 0, finished: false, root: None, board: None, anim_rate: 1.0 };
+                c.ended = true;
+                c.step_phase(false, &under, &mut v, crate::sim::DT);
+                let lost = start != 0x148;
+                assert_eq!(c.board_lost, lost);
+                let (ground, air) = if lost { (0x174, 0x17F) } else { (0x16A, 0x175) };
+                assert_eq!(c.anim, if airborne { air } else { ground });
+                assert_eq!(c.phase, if airborne { Phase::Air } else { Phase::Ground });
+                for now_airborne in [!airborne, airborne, !airborne] {
+                    // Rolling board-retained tumbles check at their loop's
+                    // end; board-less sliding tumbles check every tick.
+                    c.ended = true;
+                    c.step_phase(false, &Under { airborne: now_airborne, ..under }, &mut v, crate::sim::DT);
+                    assert_eq!(c.anim, if now_airborne { air } else { ground });
+                    assert_eq!(c.phase, if now_airborne { Phase::Air } else { Phase::Ground });
+                    assert!(c.impact.is_none() && !c.recovered && !c.bonus);
+                }
+            }
+        }
+        // The lost-board flag overrides the old animation ID; retained
+        // boards keep the source switch's fall-through for these IDs.
+        assert_eq!(to_air(0x184, true), 0x17F);
+        assert_eq!(to_ground(0x17F, true), 0x174);
+        assert_eq!(to_air(0x174, false), 0x174);
+        assert_eq!(to_ground(0x17F, false), 0x17F);
+    }
+
     use super::*;
 
     fn ground_step(c: &mut Crash, press: bool, speed: f32) -> Outcome {
