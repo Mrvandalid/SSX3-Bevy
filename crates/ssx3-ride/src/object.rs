@@ -262,10 +262,9 @@ fn push(board: &mut Board, body: crate::collide::Body, moving: bool, c: &Contact
     // Mode 2's hit is a state flag and post-response velocity snapshot,
     // independent of which contact wins the event's largest-speed slot.
     board.record_tumble_hit();
-    // (Parting, nothing can crash: the bump at once.)
-    if closing == 0.0 {
-        crate::rivals::bump(board, n, 0.0, rand);
-    } else if closing >= ev.wall.unwrap_or(0.0) {
+    // Zero closing speed still reaches the air's floor crash rules
+    // (`rider_instance_push`, `0x1057B8`). Their fallback bumps afterward.
+    if closing >= ev.wall.unwrap_or(0.0) {
         ev.wall = Some(closing);
         ev.wall_normal = n;
         ev.wall_point = c.point;
@@ -285,6 +284,56 @@ mod tests {
     use super::*;
     use crate::collide::{Body, Builder, HULL, OBJECT};
     use glam::Mat4;
+
+    #[test]
+    fn zero_speed_object_hits_reach_air_floor_rules_before_the_bump() {
+        use glam::Quat;
+        use crate::trick::Tricks;
+        let cases = [
+            (Vec3::Z, Quat::from_rotation_y(std::f32::consts::FRAC_PI_2), Some(0x165)),
+            (Vec3::Z, Quat::from_rotation_x(std::f32::consts::PI), Some(0x15E)),
+            (Vec3::Z, Quat::IDENTITY, None),
+            (-Vec3::X, Quat::IDENTITY, None),
+        ];
+        for (normal, pose, anim) in cases {
+            let mut board = Board::fresh(Vec3::ZERO, Vec3::X);
+            board.model_rot = Some(pose);
+            board.vel = normal * 200.0; // moving away: closing clamps to zero
+            let body = Body { mass: 1e30, bounce: 0.0, flags: HULL | OBJECT, quiet: false };
+            let hit = Contact::new(Vec3::ZERO, normal, 1.0, 0);
+            let (mut ev, mut rand) = (Events::default(), Rand::default());
+            let before = rand;
+            let wall = (ev.wall, ev.wall_normal);
+            assert_eq!(push(&mut board, body, false, &hit, Vec3::Z, 0, &mut ev, &mut rand), Push::Pushed);
+            assert_eq!(ev.wall, Some(0.0));
+            assert_eq!(rand, before);
+            assert!(board.crash.is_none() && board.wobble.is_none());
+            // The same event-change gate as Race's object-contact dispatch.
+            assert_ne!((ev.wall, ev.wall_normal), wall);
+            Tricks::default().object_wall(&mut board, &ev, &mut rand);
+            assert_eq!(board.crash.map(|c| c.anim), anim);
+            assert_eq!(rand, before); // these floor choices and air bumps draw none
+        }
+    }
+
+    #[test]
+    fn zero_speed_ground_bump_draws_only_after_object_wall_dispatch() {
+        let mut board = Board::fresh(Vec3::ZERO, Vec3::X);
+        board.grounded = true;
+        board.vel = Vec3::Y * 2000.0;
+        let body = Body { mass: 1e30, bounce: 0.0, flags: HULL | OBJECT, quiet: false };
+        let hit = Contact::new(Vec3::ZERO, Vec3::Y, 1.0, 0);
+        let (mut ev, mut rand) = (Events::default(), Rand::default());
+        let before = rand;
+        push(&mut board, body, false, &hit, Vec3::Z, 0, &mut ev, &mut rand);
+        assert_eq!(rand, before);
+        assert!(board.wobble.is_none());
+        let mut expected = before;
+        expected.draw();
+        crate::trick::Tricks::default().object_wall(&mut board, &ev, &mut rand);
+        assert!(board.crash.is_none() && board.wobble.is_some());
+        assert_eq!(rand, expected);
+    }
 
     #[test]
     fn an_object_hit_marks_each_tumble_phase_with_post_response_velocity() {
