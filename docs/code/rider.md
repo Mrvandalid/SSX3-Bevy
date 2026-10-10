@@ -211,3 +211,13 @@ During finish state 10, rail physics and contacts continue, with the previous ba
 Regressions cover immediate airborne press handover; crouch and press on a rail retaining their aims without a held/released jump firing; no rail scoring restart; departure retaining finish into air; and ordinary grinding ignoring the finish as the executable does. The corresponding finish handover stand-in has been removed from `docs/deviations.md`.
 
 Validation: `cargo test -j 2` with the retail ISO passed (184 riding unit tests, exact literals and all ten recorded trace baselines unchanged). Workspace clippy and game clippy with `--all-targets` passed; all 20 game tests passed.
+
+### Reset midpoint before contacts (2026-10-10)
+
+Re-read `state_reset` (`0x12F398`). On crossing progress 0.5 it updates the path, places the rider, resets motion and banks/resets the trick sequence in the state step, before the frozen physics mode's post-step and contacts. The port performed that placement in the final race bookkeeping loop, after contacts. `Race::step` now handles `Events::placing` immediately after the board's state/physics step (mode 3 remains frozen), before the contacts loop, with path tracking, reset banking and the reset event/count together. A two-rider regression places one rider onto its path at the midpoint and proves that the same tick's body contact pushes both riders at the new position, rather than checking the old off-path position.
+
+The input-request handover still advances reset progress on its entry tick; its separate one-tick-early placement deviation remains. The deviation about midpoint placement after contacts has been removed.
+
+Trace changes accepted for the source-backed midpoint order: trace 13 board-root mismatches 1807 rows/160 stretches to 1808/159, body 1706/179 to 1707/178; trace 6 board root 1856/127 to 1857/126; trace 7 board root 2745/119 to 2746/118, body 2925/202 to 2926/201. Each affected field gains one mismatch row and loses one stretch; all other scores are unchanged. Placement now precedes contacts as `state_reset` specifies, while the known one-tick-early input reset still needs its separate fix.
+
+Validation: the normal `cargo test -j 2` run with the retail ISO passes after accepting the documented source-backed trace changes (185 riding unit tests and exact literals included). Workspace clippy and game clippy with `--all-targets` pass; all 20 game tests pass.

@@ -792,7 +792,30 @@ impl Race {
             // An Uber grind's state (0xC) takes no jump: no crouch, no ollie
             // (`state_uber_grind`).
             let input = if r.tricks.uber_grind.is_some() { Input { jump: false, ..input } } else { input };
-            physics.push((r.board.step_physics(&input, world, &self.tuning, dt), phase));
+            let events = r.board.step_physics(&input, world, &self.tuning, dt);
+            // State 9 places at its midpoint (`0x12F398`), before the
+            // frozen mode's post-step and this tick's contacts.
+            if events.placing {
+                let kind = r.board.reset.map_or(0, |x| x.kind);
+                let current = match (&r.control, &r.track) {
+                    (Control::Ai(brain), _) => brain.path,
+                    (Control::Player, Some(t)) => t.path,
+                    (Control::Player, None) => 0,
+                };
+                let (on, point, dir) = reset_point(&self.course, r.board.pos, r.board.human, current);
+                r.board.place_on_path(world, point, dir);
+                r.progress = self.course.line.project(point, r.progress, 20_000.0);
+                r.tricks.reset_to_path(kind);
+                if let Control::Ai(brain) = &mut r.control {
+                    brain.respawned(&self.course.ai, &r.board, on);
+                }
+                if let Some(t) = &mut r.track {
+                    t.respawned(&self.course.ai, &r.board, on);
+                }
+                r.resets += 1;
+                ev.reset.push(k);
+            }
+            physics.push((events, phase));
             // A stall's start (`state_stall_enter`) stops layers 1 and 0
             // over 0.33 s (gp−0x7568).
             if !stalled && r.board.stall.is_some() {
@@ -955,28 +978,9 @@ impl Race {
             }
             // A crash that ends lying still goes back to the course where
             // the rider is (`rider_reset_to_path`, kind 2); a reset hull
-            // sends it (kind 1); the AI's own asks (kind 0). Half way through
-            // (state 9) the rider is placed on its path where it is.
-            if events.placing {
-                let kind = r.board.reset.map_or(0, |x| x.kind);
-                let current = match (&r.control, &r.track) {
-                    (Control::Ai(brain), _) => brain.path,
-                    (Control::Player, Some(t)) => t.path,
-                    (Control::Player, None) => 0,
-                };
-                let (on, point, dir) = reset_point(&self.course, r.board.pos, r.board.human, current);
-                r.board.place_on_path(world, point, dir);
-                r.progress = self.course.line.project(point, r.progress, 20_000.0);
-                r.tricks.reset_to_path(kind);
-                if let Control::Ai(brain) = &mut r.control {
-                    brain.respawned(&self.course.ai, &r.board, on);
-                }
-                if let Some(t) = &mut r.track {
-                    t.respawned(&self.course.ai, &r.board, on);
-                }
-                r.resets += 1;
-                ev.reset.push(k);
-            } else if r.board.reset.is_none() && events.respawn {
+            // sends it (kind 1); the AI's own asks (kind 0). The reset's
+            // midpoint placement was handled before this tick's contacts.
+            if r.board.reset.is_none() && events.respawn {
                 r.board.reset_to_path(2);
             } else if r.board.reset.is_none() && touched {
                 // A reset hull, or a material with flag 2 in the ground
@@ -1149,6 +1153,31 @@ mod tests {
     use glam::Vec3;
     use crate::collide::Builder;
     use crate::line::Line;
+
+    #[test]
+    fn reset_midpoint_places_before_rider_contacts() {
+        let mut builder = Builder::default();
+        builder.add_mesh(&[Vec3::new(-10000.0, -10000.0, 0.0), Vec3::new(10000.0, -10000.0, 0.0), Vec3::new(10000.0, 10000.0, 0.0), Vec3::new(-10000.0, 10000.0, 0.0)], None, [[0, 1, 2], [0, 2, 3]], 0, 0, 0);
+        let world = builder.build(4000.0);
+        let course = Course::from_line(Line::new(vec![Vec3::ZERO, Vec3::X * 10000.0]), 9000.0);
+        let mut race = Race::new(&world, course, Tuning::default(), 2, true, 0.0);
+        let old = Vec3::new(1000.0, 1000.0, 0.0);
+        let (_, point, dir) = reset_point(&race.course, old, true, 0);
+        race.racers[0].board = Board::spawn(&world, old, dir);
+        race.racers[0].board.pos = old;
+        race.racers[0].board.reset_to_path(2);
+        race.racers[0].board.reset.as_mut().unwrap().progress = 0.49;
+        race.racers[1].control = Control::Player;
+        race.racers[1].board = Board::spawn(&world, point, dir);
+        race.racers[1].board.pos = point + Vec3::new(0.0, 30.0, 200.0);
+        race.racers[1].board.reset_to_path(2);
+        let ev = race.step(&world, &Input::default(), &TrickInput::default());
+        assert_eq!(ev.reset, vec![0]);
+        assert!(race.racers[0].board.pos.y < point.y);
+        assert!(race.racers[1].board.pos.y > point.y + 30.0);
+        assert_eq!(race.cool[0][0], 3);
+        assert_eq!(race.racers[0].resets, 1);
+    }
 
     #[test]
     fn finish_entry_precedes_attacks_and_riding_draws() {

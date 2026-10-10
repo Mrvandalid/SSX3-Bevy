@@ -4613,9 +4613,9 @@ mod tests {
         assert!((left - 4.0).abs() < 0.02, "{left}");
     }
 
-    /// A reset (state 9): still for 19 ticks, placed on the 20th 2 m over
+    /// A reset (state 9): still for 20 ticks, placed on the 21st 2 m over
     /// the snow moving forward at 833 cm/s, falling from the 41st (the
-    /// game's f32 sums: 20 × 0.025 is just over 0.5, 40 just under 1).
+    /// game's f32 sums toward zero: 20 × 0.025 is just under 0.5).
     #[test]
     fn a_reset_places_half_way_and_falls_at_the_end() {
         let (w, t) = (slope(0.0), Tuning::default());
