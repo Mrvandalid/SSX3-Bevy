@@ -18,6 +18,8 @@
 
 pub mod draw;
 pub mod eventselect;
+pub mod fe_async;
+pub mod loading;
 pub mod feed;
 pub mod flow;
 pub mod frontend;

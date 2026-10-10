@@ -137,6 +137,10 @@ pub struct Icon {
     /// `+0x74`: bit 1 flips the texture across; bits 2–3 turn its corners
     /// a quarter each.
     pub flags: u32,
+    /// `+0x78`: a texture uploaded outside the `.LUI` (the front end's
+    /// async loader's, [`crate::fe_async`]), drawn whole when `+0x7C` is
+    /// none (`ui_icon_draw`, `0x3985C8`).
+    pub loaded: Option<u16>,
     /// `+0x7C`: the texture, by its name's hash (found in the `.LUI`).
     pub texture: Option<lui::Texture>,
 }
@@ -423,7 +427,7 @@ impl Screen {
                 GROUP => Data::Group,
                 // `0x39A650`: the directions up, down, left, right.
                 MENU => Data::Menu(Menu { flags: 0, up: 0, down: 1, left: 2, right: 3, selected: 0, count: 0, shown: 0, first: 0, focus: None, pending: 0xFF }),
-                ICON => Data::Icon(Icon { flags: 0, texture: None }),
+                ICON => Data::Icon(Icon { flags: 0, loaded: None, texture: None }),
                 TEXT => Data::Text(Text { font: 0, shadow: None, key: 0, lines: Vec::new(), greyed: false }),
                 VECTOR => Data::Vector(Vector { indexed: false, indices: Vec::new(), points: Vec::new(), colours: Vec::new() }),
                 PROGRESS => Data::Progress(Progress { back: None, bar: None, value: 0, max: 0 }),
@@ -1320,9 +1324,12 @@ fn turn(m: [[f32; 3]; 3], axis: usize, angle: f32) -> [[f32; 3]; 3] {
 /// its alignment at its place plus the offset), turned in 3D about its own
 /// place by its angles x, y, z, in its colour, at its layer.
 fn draw_icon(e: &Element, icon: &Icon, at: [f32; 2], out: &mut Output) {
-    let (source, mut uv) = match &icon.texture {
-        Some(t) => (Source::Overlay(t.image), [[t.uv[0], t.uv[1]], [t.uv[2], t.uv[1]], [t.uv[0], t.uv[3]], [t.uv[2], t.uv[3]]]),
-        None => (Source::Solid, [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]]),
+    let (source, mut uv) = match (&icon.texture, icon.loaded) {
+        (Some(t), _) => (Source::Overlay(t.image), [[t.uv[0], t.uv[1]], [t.uv[2], t.uv[1]], [t.uv[0], t.uv[3]], [t.uv[2], t.uv[3]]]),
+        // `+0x7C` none: `+0x78`'s texture over the whole of it, else none
+        // (page 0xFFFF).
+        (None, Some(id)) => (Source::Loaded(id), [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]]),
+        (None, None) => (Source::Solid, [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]]),
     };
     // Bit 1: each pair across swapped (`0x3985B0`).
     if icon.flags & 2 != 0 {

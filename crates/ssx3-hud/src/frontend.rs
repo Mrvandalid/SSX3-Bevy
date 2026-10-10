@@ -15,6 +15,7 @@
 //! pushed (`docs/deviations.md`, *The front end*).
 
 use crate::eventselect::{self, Map};
+use crate::fe_async::AsyncTextures;
 use crate::ui::{self, Ctx, Owner, Screen, StateEvent, flag};
 use ssx3_formats::lui::name_hash;
 
@@ -272,6 +273,8 @@ struct Core {
     map: eventselect::Globals,
     /// What the career opens on the map (a new career's).
     career: eventselect::Career,
+    /// The async loader (the FEModule's `+0x11C`).
+    textures: AsyncTextures,
 }
 
 /// The front end: its stack, its residents and the setup.
@@ -305,6 +308,7 @@ impl Frontend {
             any_button: false,
             map: eventselect::Globals::default(),
             career: eventselect::Career::default(),
+            textures: AsyncTextures::default(),
         };
         let mut fe = Frontend { stack: Vec::new(), residents: Vec::new(), core };
         for kind in [Kind::Transition, Kind::Background] {
@@ -371,6 +375,15 @@ impl Frontend {
             self.residents.insert(i, r);
         }
         self.apply_ops();
+        // After the UI: the async loader (`fe_async_tick`, `0x1A3A28`).
+        self.core.textures.tick();
+    }
+
+    /// The async loader's files to upload (`|<name>.ssh` in
+    /// `data/ui/mapgfx.big`) under their ids, and the ids given back, since
+    /// last taken.
+    pub fn take_textures(&mut self) -> (Vec<(u16, String)>, Vec<u16>) {
+        (self.core.textures.take_loads(), self.core.textures.take_frees())
     }
 
     /// `ui_engine_draw` (`uistack_draw`, `0x39E730`): the stack's drawn
@@ -490,8 +503,15 @@ impl Frontend {
                 }
                 7 => {
                     closed = true;
-                    // `+0x5C` end: the menu memory kept.
+                    // `+0x5C` end: the menu memory kept; then `+0x2C` exit
+                    // (the map's `0x200B38`: its slot given back).
                     self.end(&s);
+                    if matches!(s.kind, Kind::EventSelect { .. }) {
+                        self.map_screen(ctx, &mut s, |m, _, _, _| {
+                            m.exit();
+                            0
+                        });
+                    }
                     s.phase = 8;
                     s.active = false;
                     s.drawn = false;
@@ -660,7 +680,7 @@ impl Frontend {
                     let mut owner = FeOwner { core: &mut self.core, kind: &mut s.kind };
                     screen.menu_select(ctx, &mut owner, k, item);
                 }
-                let map = Map::new(ctx, &mut screen, &mut self.core.map, &self.core.career);
+                let map = Map::new(ctx, &mut screen, &mut self.core.map, &self.core.career, &mut self.core.textures);
                 s.kind = Kind::EventSelect { map: Some(Box::new(map)) };
                 {
                     let mut owner = FeOwner { core: &mut self.core, kind: &mut s.kind };
@@ -1301,7 +1321,9 @@ impl FeOwner<'_> {
     /// events come back to the map) and its sounds.
     fn map_do(&mut self, ctx: &Ctx, screen: &mut Screen, f: impl FnOnce(&mut Map, &Ctx, &mut Screen, &mut eventselect::Globals) -> u32) -> u32 {
         let Kind::EventSelect { map: Some(m) } = &mut *self.kind else { return 0 };
+        m.textures = std::mem::take(&mut self.core.textures);
         let r = f(m, ctx, screen, &mut self.core.map);
+        self.core.textures = std::mem::take(&mut m.textures);
         let acts = std::mem::take(&mut m.acts);
         self.core.sounds.append(&mut m.sounds);
         if let Some(c) = m.chosen.take() {

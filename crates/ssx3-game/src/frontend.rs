@@ -12,17 +12,13 @@
 //! presses keys at those ticks (`next`, `back`, `up`, `down`, `left`,
 //! `right`), for `--screenshot`.
 
-use bevy::asset::RenderAssetUsages;
+use crate::canvas::{Canvas, Shapes, Sprites};
 use bevy::camera::ScalingMode;
 use bevy::core_pipeline::tonemapping::Tonemapping;
-use bevy::image::{ImageSampler, ImageSamplerDescriptor};
-use bevy::mesh::PrimitiveTopology;
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use bevy::sprite::Anchor;
 use ssx3_hud::frontend::{Frontend, Request};
-use ssx3_hud::ui::{self, Item};
-use ssx3_hud::{FontId, Quad, Source};
+use ssx3_hud::loading::ModeBase;
+use ssx3_hud::ui;
 
 /// The characters' file names by number (`ssx3_ride::board::character`'s
 /// order: Moby, Kaori, Allegra, Mac, Zoe, Griff, Elise, Nate, Psymon,
@@ -38,7 +34,7 @@ impl Plugin for FrontendPlugin {
         use crate::mode::AppState;
         app.add_systems(OnEnter(AppState::FrontEnd), (load, enter).chain())
             .add_systems(OnExit(AppState::FrontEnd), leave)
-            .add_systems(Update, (read_input, tick, draw, fit).chain().run_if(in_state(AppState::FrontEnd)));
+            .add_systems(Update, (read_input, tick, draw, fit).chain().run_if(in_state(AppState::FrontEnd)).run_if(not(resource_exists::<crate::mode::ModeHeld>)));
     }
 }
 #[derive(Resource)]
@@ -47,12 +43,16 @@ struct Fe {
     lui: ssx3_formats::lui::Lui,
     strings: ui::Strings,
     fonts: [ssx3_hud::Metrics; 2],
-    /// `FE_1.SSH`'s images by index and the fonts' atlases.
-    images: Vec<(Handle<Image>, UVec2)>,
-    atlases: [(Handle<Image>, UVec2); 2],
-    sprites: Vec<Entity>,
-    meshes: Vec<(Entity, Handle<Mesh>, Option<ssx3_hud::Prim>)>,
-    materials: Vec<(Source, Handle<ColorMaterial>)>,
+    /// `FE_1.SSH`'s images, the fonts' atlases, the async loader's uploads
+    /// (`ssx3_hud::fe_async`) and what is drawn.
+    canvas: Canvas,
+    /// Where `|` files are: `data/ui/mapgfx.big` (`0x1A35C8`).
+    bigfile: std::path::PathBuf,
+    /// The FEModule's mode base (its fade and its leave).
+    mode: ModeBase,
+    /// Passes since the race was asked for (`main_loop`'s switch: the next
+    /// mode's load, then the FEModule's may-leave each pass).
+    leaving: Option<u32>,
     /// Buttons pressed since the last tick: next, previous, start, option,
     /// misc; the directions held and how long.
     pressed: [bool; 5],
@@ -66,29 +66,7 @@ struct Fe {
 }
 
 #[derive(Component)]
-struct FeSprite;
-
-#[derive(Component)]
 struct FeCamera;
-
-fn image(images: &mut Assets<Image>, width: u32, height: u32, rgba: Vec<u8>) -> (Handle<Image>, UVec2) {
-    let mut image = Image::new(Extent3d { width, height, depth_or_array_layers: 1 }, TextureDimension::D2, rgba, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default());
-    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor::linear());
-    (images.add(image), UVec2::new(width, height))
-}
-
-/// A font's atlas as the game uploads it (`0x391598`; `crate::hud`).
-fn font_atlas(images: &mut Assets<Image>, font: &ssx3_formats::sfn::Font) -> (Handle<Image>, UVec2) {
-    let rgba = font
-        .coverage
-        .iter()
-        .flat_map(|&c| {
-            let alpha = (u32::from(c / 17) * 128 / 15) as f32 / 128.0;
-            [255, 255, 255, (alpha * 255.0).round() as u8]
-        })
-        .collect();
-    image(images, font.atlas_width, font.atlas_height, rgba)
-}
 
 /// The FEModule's load (`femodule_load`, `0x1A1EF8`): `FE.LUI` and
 /// `FE_1.SSH`, the strings (the common table and the front end's, in
@@ -112,8 +90,11 @@ fn load(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asset
         return;
     };
     let fe_images = read("DATA/UI/FE_1.SSH").ok().and_then(|d| ssx3_formats::ssh::decode(&d).ok()).unwrap_or_default();
-    let fe_images = fe_images.into_iter().map(|i| image(&mut images, i.width, i.height, i.rgba)).collect();
-    let atlases = [font_atlas(&mut images, &fefont), font_atlas(&mut images, &hudfont)];
+    let canvas = Canvas {
+        images: fe_images.into_iter().map(|i| crate::canvas::image(&mut images, i.width, i.height, i.rgba)).collect(),
+        atlases: vec![crate::canvas::font_atlas(&mut images, &fefont), crate::canvas::font_atlas(&mut images, &hudfont)],
+        ..Canvas::default()
+    };
     let strings = ui::Strings(["CMNAMER", "FEAMER"].iter().filter_map(|t| read(&format!("DATA/LOCALE/{t}.LOC")).ok().and_then(|d| ssx3_formats::loc::parse(&d).ok())).collect());
     let fonts = [ssx3_hud::Metrics::new(&fefont), ssx3_hud::Metrics::new(&hudfont)];
     let names = read("DATA/BE/CHARDB.DBL").map(|d| ssx3_hud::overlay::first_names(&d)).unwrap_or_default();
@@ -127,11 +108,10 @@ fn load(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asset
         lui,
         strings,
         fonts,
-        images: fe_images,
-        atlases,
-        sprites: Vec::new(),
-        meshes: Vec::new(),
-        materials: Vec::new(),
+        canvas,
+        bigfile: extracted.join("DATA/UI/MAPGFX.BIG"),
+        mode: ModeBase::default(),
+        leaving: None,
         pressed: [false; 5],
         held: [false; 4],
         repeat: [0; 4],
@@ -161,30 +141,29 @@ fn enter(mut commands: Commands, fe: Option<ResMut<Fe>>, mut entered: Local<bool
     fe.started = false;
     fe.pressed = [false; 5];
     fe.lag = 0.0;
+    fe.mode = ModeBase::default();
+    fe.leaving = None;
 }
 
 /// The FEModule left for a race: its camera and drawing taken down (its
 /// data kept for the way back).
-fn leave(mut commands: Commands, fe: Option<ResMut<Fe>>, cameras: Query<Entity, With<FeCamera>>, sprites: Query<Entity, With<FeSprite>>) {
-    for e in cameras.iter().chain(&sprites) {
+fn leave(mut commands: Commands, fe: Option<ResMut<Fe>>, cameras: Query<Entity, With<FeCamera>>) {
+    for e in &cameras {
         commands.entity(e).despawn();
     }
     if let Some(mut fe) = fe {
-        fe.sprites.clear();
-        fe.meshes.clear();
+        for e in fe.canvas.entities().collect::<Vec<_>>() {
+            commands.entity(e).despawn();
+        }
+        fe.canvas.clear();
     }
 }
+
 /// The 640 × 480 space over the window (`crate::hud`'s fit).
 fn fit(windows: Query<&Window, With<bevy::window::PrimaryWindow>>, mut cameras: Query<&mut Projection, With<FeCamera>>) {
     let Ok(window) = windows.single() else { return };
-    let wide = window.width() * 3.0 >= window.height() * 4.0;
-    let mode = if wide { ScalingMode::Fixed { width: 640.0, height: 480.0 } } else { ScalingMode::FixedHorizontal { viewport_width: 640.0 } };
     for mut p in &mut cameras {
-        if let Projection::Orthographic(o) = &mut *p
-            && matches!(o.scaling_mode, ScalingMode::Fixed { .. }) != wide
-        {
-            o.scaling_mode = mode;
-        }
+        crate::canvas::fit_projection(window, &mut p);
     }
 }
 
@@ -215,9 +194,20 @@ fn read_input(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, args: Res<
 }
 
 /// The FEModule's tick at 60 a second (one a frame for a screenshot).
-fn tick(mut commands: Commands, time: Res<Time>, args: Res<crate::Args>, fe: Option<ResMut<Fe>>, mut next: ResMut<NextState<crate::mode::AppState>>) {
+fn tick(mut commands: Commands, time: Res<Time>, args: Res<crate::Args>, fe: Option<ResMut<Fe>>, mut images: ResMut<Assets<Image>>, mut next: ResMut<NextState<crate::mode::AppState>>) {
     let Some(mut fe) = fe else { return };
     let fe = &mut *fe;
+    // `main_loop`'s switch once PreGameLoad is the next mode: its load (a
+    // pass), done (a pass), then the FEModule's may-leave each pass
+    // (`femodule_may_leave`: the mode base's, 12 ticks) before the swap.
+    if let Some(passes) = fe.leaving.as_mut() {
+        *passes += 1;
+        if *passes > 2 && fe.mode.may_leave() {
+            commands.insert_resource(crate::loadscreen::Loading::to_race());
+            next.set(crate::mode::AppState::Loading);
+            return;
+        }
+    }
     let n = if args.screenshot.is_some() {
         1
     } else {
@@ -228,6 +218,8 @@ fn tick(mut commands: Commands, time: Res<Time>, args: Res<crate::Args>, fe: Opt
     };
     for _ in 0..n {
         fe.ticks += 1;
+        // `femodule_tick`: the mode base's tick first.
+        fe.mode.tick();
         let mut pressed = std::mem::take(&mut fe.pressed);
         let mut held = fe.held;
         for (_, k) in fe.script.iter().filter(|(t, _)| *t == fe.ticks) {
@@ -256,27 +248,43 @@ fn tick(mut commands: Commands, time: Res<Time>, args: Res<crate::Args>, fe: Opt
             fe.fe.tick(&ctx, &input, any);
         }
         fe.fe.take_sounds();
+        upload(fe, &mut images);
         for r in fe.fe.take_requests() {
             match r {
+                // `cPreGameLoadScreen` the next mode (`crate::loadscreen`).
                 Request::StartRace if !fe.started => {
                     fe.started = true;
                     start_race(&args, fe, &mut commands);
-                    next.set(crate::mode::AppState::Race);
+                    fe.leaving = Some(0);
                 }
                 Request::Unported(what) => warn!("the front end: {what} isn't ported"),
                 Request::Movie(m) => info!("the front end: movie {m} asked for (not ported)"),
                 _ => {}
             }
         }
-        if fe.started {
-            break;
+    }
+}
+
+/// The async loader's reads and uploads (`fe_async_start_load`, the
+/// graphics manager's `+0x174` and `+0x194`): a `|` file from the map's
+/// bigfile, its first image uploaded under the id the loader gave it; the
+/// ids given back dropped.
+fn upload(fe: &mut Fe, images: &mut Assets<Image>) {
+    let (loads, frees) = fe.fe.take_textures();
+    for id in frees {
+        fe.canvas.drop_loaded(id);
+    }
+    for (id, name) in loads {
+        let file = fe.bigfile.join(name.trim_start_matches('|'));
+        match crate::canvas::ssh_image(images, &file) {
+            Some(t) => fe.canvas.loaded.push((id, t)),
+            None => warn!("the front end: no picture {}", file.display()),
         }
     }
 }
 
-/// `cPreGameLoadScreen` stood in for: the race set up with the front end's
-/// setup, on the course `--ride` names (8 without; the event select isn't
-/// ported), and entered.
+/// The race set up with the front end's setup (NewRace and NewPlayer),
+/// on the event's course, for the GameModule `crate::loadscreen` loads.
 fn start_race(args: &crate::Args, fe: &Fe, commands: &mut Commands) {
     let setup = fe.fe.setup_now();
     let rider = RIDERS[usize::from(setup.characters[0]).min(9)];
@@ -296,124 +304,16 @@ fn start_race(args: &crate::Args, fe: &Fe, commands: &mut Commands) {
     commands.insert_resource(crate::mode::RaceSetup { location: Some(location), rider: Some(rider.to_string()), frontend: Some(setup.clone()) });
 }
 
-type Sprites<'w, 's> = Query<'w, 's, (&'static mut Sprite, &'static mut Transform, &'static mut Visibility), (With<FeSprite>, Without<Mesh2d>)>;
-type Shapes<'w, 's> = Query<'w, 's, (&'static mut MeshMaterial2d<ColorMaterial>, &'static mut Transform, &'static mut Visibility), (With<FeSprite>, With<Mesh2d>)>;
 
-/// The screens' glyphs as sprites, their icons and vectors as meshes, each
-/// at its layer (`crate::hud`'s draw).
+/// The screens drawn (`femodule_draw`'s `ui_engine_draw`, `crate::canvas`);
+/// nothing but black at the mode's fade's full black (`mode_fade_draw`).
 fn draw(mut commands: Commands, fe: Option<ResMut<Fe>>, mut sprites: Sprites, mut shapes: Shapes, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<ColorMaterial>>) {
     let Some(mut fe) = fe else { return };
     let fe = &mut *fe;
     let mut out = ui::Output::default();
-    {
+    if !fe.mode.black() {
         let ctx = ui::Ctx { lui: &fe.lui, strings: &fe.strings, fonts: [&fe.fonts[0], &fe.fonts[1]] };
         fe.fe.draw(&ctx, &mut out);
     }
-    let mut quads = Vec::new();
-    let mut prims = Vec::new();
-    for (k, item) in out.items.iter().enumerate() {
-        match item {
-            Item::Quad(q) => quads.push((k, q)),
-            Item::Prim(p) => prims.push((k, p)),
-        }
-    }
-    while fe.sprites.len() < quads.len() {
-        let e = commands.spawn((Sprite::default(), Anchor::TOP_LEFT, Transform::default(), Visibility::Hidden, FeSprite)).id();
-        fe.sprites.push(e);
-    }
-    while fe.meshes.len() < prims.len() {
-        let Some(&(_, first)) = prims.get(fe.meshes.len()) else { break };
-        let mesh = meshes.add(prim_mesh(first));
-        let e = commands.spawn((Mesh2d(mesh.clone()), MeshMaterial2d(Handle::<ColorMaterial>::default()), Transform::default(), Visibility::Hidden, FeSprite)).id();
-        fe.meshes.push((e, mesh, Some(first.clone())));
-    }
-    for (i, &e) in fe.sprites.iter().enumerate() {
-        let Ok((mut sprite, mut transform, mut visibility)) = sprites.get_mut(e) else { continue };
-        let Some(&(order, q)) = quads.get(i) else {
-            *visibility = Visibility::Hidden;
-            continue;
-        };
-        if !sprite_quad(fe, q, &mut sprite) {
-            *visibility = Visibility::Hidden;
-            continue;
-        }
-        transform.translation = Vec3::new(q.pos[0] - 320.0, 240.0 - q.pos[1], q.layer as f32 + order as f32 * 1e-5);
-        *visibility = Visibility::Visible;
-    }
-    for i in 0..fe.meshes.len() {
-        let (e, handle) = (fe.meshes[i].0, fe.meshes[i].1.clone());
-        let Ok((mut material, mut transform, mut visibility)) = shapes.get_mut(e) else { continue };
-        let Some(&(order, prim)) = prims.get(i) else {
-            *visibility = Visibility::Hidden;
-            continue;
-        };
-        let Some(m) = material_for(fe, &mut materials, prim.source) else {
-            *visibility = Visibility::Hidden;
-            continue;
-        };
-        material.0 = m;
-        if fe.meshes[i].2.as_ref() != Some(prim) {
-            let _ = meshes.insert(&handle, prim_mesh(prim));
-            fe.meshes[i].2 = Some(prim.clone());
-        }
-        transform.translation = Vec3::new(0.0, 0.0, prim.layer as f32 + order as f32 * 1e-5);
-        *visibility = Visibility::Visible;
-    }
-}
-
-fn prim_mesh(prim: &ssx3_hud::Prim) -> Mesh {
-    let mut pos: Vec<[f32; 3]> = prim.verts.iter().map(|v| [v.pos[0] - 320.0, 240.0 - v.pos[1], 0.0]).collect();
-    let mut uv: Vec<[f32; 2]> = prim.verts.iter().map(|v| v.uv).collect();
-    let mut rgba: Vec<[f32; 4]> = prim.verts.iter().map(|v| Color::srgba(v.rgba[0].min(1.0), v.rgba[1].min(1.0), v.rgba[2].min(1.0), v.rgba[3].clamp(0.0, 1.0)).to_linear().to_f32_array()).collect();
-    if pos.is_empty() {
-        (pos, uv, rgba) = (vec![[0.0; 3]; 3], vec![[0.0; 2]; 3], vec![[0.0; 4]; 3]);
-    }
-    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, rgba)
-}
-
-/// A screen's image (by its index in `FE_1.SSH`) or a font's atlas.
-fn texture(fe: &Fe, source: Source) -> Option<&(Handle<Image>, UVec2)> {
-    match source {
-        Source::Overlay(k) => fe.images.get(usize::from(k)),
-        Source::Font(FontId::Fe) => Some(&fe.atlases[0]),
-        Source::Font(FontId::Hud) => Some(&fe.atlases[1]),
-        Source::Particle | Source::Solid => None,
-    }
-}
-
-fn sprite_quad(fe: &Fe, q: &Quad, sprite: &mut Sprite) -> bool {
-    match texture(fe, q.source) {
-        Some((handle, dims)) => {
-            let (w, h) = (dims.x as f32, dims.y as f32);
-            sprite.image = handle.clone();
-            sprite.rect = Some(Rect::new(q.uv[0] * w, q.uv[1] * h, q.uv[2] * w, q.uv[3] * h));
-            sprite.flip_x = q.uv[0] > q.uv[2];
-            sprite.flip_y = q.uv[1] > q.uv[3];
-        }
-        None if q.source == Source::Solid => {
-            sprite.image = Handle::default();
-            sprite.rect = None;
-        }
-        None => return false,
-    }
-    sprite.custom_size = Some(Vec2::new(q.size[0], q.size[1]));
-    let [cr, cg, cb, ca] = q.rgba;
-    sprite.color = Color::srgba(cr.min(1.0), cg.min(1.0), cb.min(1.0), ca.max(0.0));
-    true
-}
-
-fn material_for(fe: &mut Fe, materials: &mut Assets<ColorMaterial>, source: Source) -> Option<Handle<ColorMaterial>> {
-    if let Some((_, m)) = fe.materials.iter().find(|(s, _)| *s == source) {
-        return Some(m.clone());
-    }
-    let tex = match source {
-        Source::Solid => None,
-        s => Some(texture(fe, s)?.0.clone()),
-    };
-    let m = materials.add(ColorMaterial { color: Color::WHITE, alpha_mode: bevy::sprite_render::AlphaMode2d::Blend, texture: tex, ..default() });
-    fe.materials.push((source, m.clone()));
-    Some(m)
+    fe.canvas.draw(&out, &mut commands, &mut sprites, &mut shapes, &mut meshes, &mut materials);
 }

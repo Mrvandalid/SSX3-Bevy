@@ -362,6 +362,7 @@ pub fn tick(
     mut audio: crate::audio::Audio,
     mixer: Res<crate::audio::Mixer>,
     mut next: ResMut<NextState<crate::mode::AppState>>,
+    mut commands: Commands,
 ) {
     let (Some(mut ride), Some(mut hud)) = (ride, hud) else { return };
     let hud = &mut *hud;
@@ -466,8 +467,12 @@ pub fn tick(
             ssx3_hud::flow::Event::Countdown => {}
             ssx3_hud::flow::Event::Decay => ride.race.decay_rivalries(),
             // Leaving the race (`race_leave`): the race taken down and the
-            // front end entered again (`crate::mode`, `crate::frontend`).
-            ssx3_hud::flow::Event::Leave => next.set(crate::mode::AppState::FrontEnd),
+            // front end entered again through PreFELoad and FELoad
+            // (`crate::loadscreen`, `crate::mode`, `crate::frontend`).
+            ssx3_hud::flow::Event::Leave => {
+                commands.insert_resource(crate::loadscreen::Loading::to_front_end());
+                next.set(crate::mode::AppState::Loading);
+            }
             // The finish's leave: the chase camera on the chosen at once.
             ssx3_hud::flow::Event::CameraRecreate => {
                 let target = crate::ride::camera_target(&ride, 0);
@@ -680,6 +685,7 @@ fn texture(hud: &GameHud, source: Source) -> Option<&(Handle<Image>, UVec2)> {
         Source::Font(FontId::Fe) => Some(&hud.fonts[0]),
         Source::Font(FontId::Hud) => Some(&hud.fonts[1]),
         Source::Particle => hud.particle.as_ref(),
+        Source::Loaded(_) => None,
         Source::Solid => None,
     }
 }

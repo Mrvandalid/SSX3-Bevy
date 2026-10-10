@@ -10,6 +10,7 @@
 //! `data/ui/mapgfx.big` through the async loader) never loads here
 //! (`docs/deviations.md`, *The front end*).
 
+use crate::fe_async::AsyncTextures;
 use crate::ui::{Ctx, Screen, flag};
 
 /// An event record (`0x43D550`, 100 bytes; `docs/code/backend.md`): its
@@ -156,6 +157,14 @@ const PEAK_PATHS: [&[&str]; 3] = [
     &["ebc3path", "era5path", "eba3path", "ehp3path", "ess3path"],
 ];
 
+/// The map's pictures in `data/ui/mapgfx.big` (open as the bigfile, `|`):
+/// the mountain's (gp−0x1700) and each peak's (`0x440E58`).
+const MOUNTAIN_PICTURE: &str = "|map_mtn";
+const PEAK_PICTURES: [&str; 3] = ["|map_peakA", "|map_peakB", "|map_peakC"];
+
+/// The picture's fade a tick (gp−0x5530).
+const FADE_STEP: f32 = 0.1;
+
 /// The 14 menus `0x2030E8` puts away before showing a level's.
 const MENUS: [&str; 14] = [
     "SP_PeakList",
@@ -233,8 +242,17 @@ pub struct Map {
     pub events: [[[bool; 8]; 3]; 3],
     /// `+0x2CC`: the confirm popup up (modes 2 and up).
     pub popup: bool,
+    /// `+0x2D4`: the picture asked for (0 none, 1 the mountain, 2 + the
+    /// peak).
+    pub asked: u32,
+    /// `+0x2D8`: the async slot (`0x1A3C28`; none when all are busy).
+    pub slot: Option<usize>,
     /// `+0x2DC`: the picture loaded; `+0x2E0` its fade.
     pub picture: bool,
+    pub fade: f32,
+    /// The FEModule's async loader (`+0x11C`), lent to the map while one
+    /// of its routines runs (`FeOwner::map_do`).
+    pub textures: AsyncTextures,
     /// `+0x2F0`: done (the flow told).
     pub done: bool,
     /// Elements to (de)activate once the routine that asked returns (the
@@ -274,20 +292,38 @@ fn menu_selected(s: &Screen, name: &str) -> u8 {
 impl Map {
     /// The map object's setup (`0x200748`) after its constructor
     /// (`0x200700`: nothing outside modes 2 and up).
-    pub fn new(ctx: &Ctx, s: &mut Screen, g: &mut Globals, career: &Career) -> Map {
-        let mut m = Map { info: false, peaks: [true; 3], modes: [true; 4], events: [[[false; 8]; 3]; 3], popup: false, picture: false, done: false, acts: Vec::new(), sounds: Vec::new(), chosen: None };
+    pub fn new(ctx: &Ctx, s: &mut Screen, g: &mut Globals, career: &Career, textures: &mut AsyncTextures) -> Map {
+        let mut m = Map {
+            info: false,
+            peaks: [true; 3],
+            modes: [true; 4],
+            events: [[[false; 8]; 3]; 3],
+            popup: false,
+            asked: 0,
+            slot: None,
+            picture: false,
+            fade: 0.0,
+            textures: std::mem::take(textures),
+            done: false,
+            acts: Vec::new(),
+            sounds: Vec::new(),
+            chosen: None,
+        };
         // Modes 1, 3 and 4 call `0x20D158` (the transport's).
         if g.mode != 0 || !g.back {
             g.level = 0;
         }
         m.set_info(s, false);
         // `+0x2D0` −1, `+0x2D4` 0, `+0x2D8` an async slot; `MapPic` off.
+        m.slot = m.textures.free_slot();
         draw(s, "MapPic", false);
         m.done = false;
         m.open_peaks(career);
         m.open_modes(g);
         m.titles(ctx, s, g);
+        m.ask_picture(g);
         m.popup_show(s);
+        *textures = std::mem::take(&mut m.textures);
         if g.mode >= 2 {
             // `0x203D88`, `feart` hidden, `title_title` shown: not ported.
             draw(s, "feart", false);
@@ -835,23 +871,82 @@ impl Map {
     }
 
     /// `0x202870`, after the state's input each tick (`+0x64`): with the
-    /// picture not loaded, `MapPic` off and the peak outlines (level 0) or
-    /// the indicators (else) hidden; the `you are here` marks hidden.
+    /// picture not loaded, its fade 0, `MapPic` off and the peak outlines
+    /// (level 0) or the indicators (else) hidden; loaded, the fade up by
+    /// 0.1 (gp−0x5530) while under 1, `MapPic` in its colour at that alpha
+    /// and shown, with the outlines or the indicators. Then, while not
+    /// done: the `you are here` marks hidden (shown only in modes 2 and up,
+    /// on the race's peak), and once the slot has loaded (`0x1A39F8` = 3)
+    /// with the picture not yet taken, `MapPic`'s texture is the slot's
+    /// (`+0x7C` none, `+0x78` the upload), loaded, its fade 0.
     pub fn update(&mut self, s: &mut Screen, g: &Globals) {
+        let outlines: &[&str] = if g.level == 0 { &["peak1outline", "peak2outline", "peak3outline   "] } else { &["Indicators"] };
         if !self.picture {
+            self.fade = 0.0;
             draw(s, "MapPic", false);
-            if g.level == 0 {
-                for name in ["peak1outline", "peak2outline", "peak3outline   "] {
-                    draw(s, name, false);
-                }
-            } else {
-                draw(s, "Indicators", false);
+            for name in outlines {
+                draw(s, name, false);
+            }
+        } else {
+            if self.fade < 1.0 {
+                self.fade += FADE_STEP;
+            }
+            if let Some(k) = find(s, "MapPic") {
+                s.elements[k].argb[0] = self.fade;
+            }
+            draw(s, "MapPic", true);
+            for name in outlines {
+                draw(s, name, true);
             }
         }
         if !self.done {
             for i in 1..=3 {
                 draw(s, &format!("P{i}you are here"), false);
             }
+            let Some(slot) = self.slot else { return };
+            if self.textures.state(slot) == 3
+                && !self.picture
+                && let Some(k) = find(s, "MapPic")
+                && let crate::ui::Data::Icon(icon) = &mut s.elements[k].data
+            {
+                icon.texture = None;
+                icon.loaded = self.textures.texture(slot);
+                self.picture = true;
+                self.fade = 0.0;
+            }
+        }
+    }
+
+    /// `0x2039D8`: the level's picture asked of the async loader unless it
+    /// is the one asked already: level 0 the mountain (gp−0x1700), levels 1
+    /// and 2 the peak's (`0x440E58`); the slot's old file given back first
+    /// (`0x1A38F8`), and the picture not loaded till it comes.
+    fn ask_picture(&mut self, g: &Globals) {
+        let (asked, name) = match g.level {
+            0 => (1, MOUNTAIN_PICTURE),
+            1 | 2 => match PEAK_PICTURES.get(g.peak as usize) {
+                Some(name) => (g.peak + 2, *name),
+                None => return,
+            },
+            _ => return,
+        };
+        if self.asked == asked {
+            return;
+        }
+        if let Some(slot) = self.slot {
+            self.textures.release(slot);
+            self.textures.request(slot, name, true);
+        }
+        self.picture = false;
+        self.asked = asked;
+    }
+
+    /// `0x200B38`, the state's exit (`+0x2C`, after its end): the slot
+    /// given back (the transport's `0x20D1D8` and the overlay music's stop
+    /// aren't the front end's).
+    pub fn exit(&mut self) {
+        if let Some(slot) = self.slot {
+            self.textures.release(slot);
         }
     }
 
@@ -922,6 +1017,7 @@ impl Map {
                     g.peak = value as u32;
                     self.show_level(ctx, s, g, 1);
                     self.titles(ctx, s, g);
+                    self.ask_picture(g);
                     0
                 }
                 1 => {
@@ -933,6 +1029,7 @@ impl Map {
                     g.category = value as u32;
                     self.show_level(ctx, s, g, 2);
                     self.titles(ctx, s, g);
+                    self.ask_picture(g);
                     0
                 }
                 2 => {
@@ -959,6 +1056,7 @@ impl Map {
                     1 => {
                         self.show_level(ctx, s, g, 0);
                         self.titles(ctx, s, g);
+                        self.ask_picture(g);
                         0
                     }
                     2 => {

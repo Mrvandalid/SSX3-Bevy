@@ -27,6 +27,9 @@ pub enum Source {
     /// The renderer's first particle texture, `part` of `particle.ssh` (the
     /// graphics manager's `+0xF50`), which the panels stretch.
     Particle,
+    /// A texture the front end's async loader uploaded
+    /// ([`crate::fe_async::AsyncTextures`]), by the id it gave it.
+    Loaded(u16),
     /// No texture (page 0xFFFF): the colour alone.
     Solid,
 }

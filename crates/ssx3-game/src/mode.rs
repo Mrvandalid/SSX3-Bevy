@@ -45,7 +45,16 @@ pub enum AppState {
     /// The GameModule: the race, the viewer of the mountain and the
     /// animation viewer.
     Race,
+    /// The loading modes between them (`crate::loadscreen`: PreGameLoad and
+    /// cGameLoadScreen, PreFELoad and FELoad).
+    Loading,
 }
+
+/// The next mode entered (loaded) while the loading screen before it is
+/// still the current mode (`main_loop`'s phase 2, till its may-leave says
+/// yes): the next mode's systems wait, the loading screen ticks and draws.
+#[derive(Resource)]
+pub struct ModeHeld;
 
 /// The race's frame systems, which run only in [`AppState::Race`].
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -144,11 +153,12 @@ impl Plugin for ModePlugin {
     fn build(&self, app: &mut App) {
         app.init_state::<AppState>().init_resource::<RaceEpoch>().init_resource::<Entered>();
         for schedule in [First.intern(), PreUpdate.intern(), Update.intern(), PostUpdate.intern(), Last.intern(), RunFixedMainLoop.intern()] {
-            app.configure_sets(schedule, RaceSystems.run_if(in_state(AppState::Race)));
+            app.configure_sets(schedule, RaceSystems.run_if(in_state(AppState::Race)).run_if(not(resource_exists::<ModeHeld>)));
         }
         // The fixed loop is the race's tick: nothing ticks, and no time
-        // gathers for it, outside a race.
-        app.configure_sets(RunFixedMainLoop, RunFixedMainLoopSystems::FixedMainLoop.run_if(in_state(AppState::Race)))
+        // gathers for it, outside a race (or while its load screen is still
+        // up).
+        app.configure_sets(RunFixedMainLoop, RunFixedMainLoopSystems::FixedMainLoop.run_if(in_state(AppState::Race)).run_if(not(resource_exists::<ModeHeld>)))
             .add_systems(Startup, first_mode)
             .add_systems(StateTransition, enter_race.after(StateTransitionSystems::ExitSchedules).before(StateTransitionSystems::EnterSchedules))
             .add_systems(OnExit(AppState::Race), leave_race);

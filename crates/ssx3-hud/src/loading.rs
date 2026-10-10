@@ -1,0 +1,501 @@
+//! The loading modes between the front end and a race (`docs/code/gameflow.md`,
+//! *The modes around a race*; `docs/code/loading.md`, *The load screens*):
+//! the mode base's fade (`0x231CC0`–`0x231D50`), the load's progress (the
+//! game manager's `+0x38`, an exponential ease: `0x317258`–`0x317328`),
+//! the load indicator of PreGameLoad and PreFELoad (`0x231F70`,
+//! `0x231FB0`, `0x232868`), and the screens of cGameLoadScreen (`data/ui/gl`,
+//! Quick Play's `99QPEvent`, `0x245128`, `0x245208`, `0x245EB0`) and of
+//! FELoad (`data/ui/fl`, the hint `101QPMPHints`, `0x245660`, `0x2457F0`).
+//!
+//! Plain logic: the game side (`ssx3-game`'s `loadscreen.rs`) loads the
+//! files, draws, and puts the modes in order.
+
+use crate::ui::{self, Ctx, Owner, Screen};
+use ssx3_formats::lui::name_hash;
+
+/// The mode base's fade time (gp−0x51B8, gp−0x51B4: 0.2 s) and its step a
+/// tick (gp−0x51B0, gp−0x51AC).
+const MODE_FADE: f32 = 0.2;
+const MODE_STEP: f32 = 0.016_666_668;
+
+/// The mode base (`mode_base_new` `0x231CC0`): `+0x04` the timer, `+0x08`
+/// leaving.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ModeBase {
+    pub timer: f32,
+    pub leaving: bool,
+}
+
+impl Default for ModeBase {
+    fn default() -> ModeBase {
+        ModeBase { timer: MODE_FADE, leaving: false }
+    }
+}
+
+impl ModeBase {
+    /// `mode_base_tick` (`0x231D08`): leaving, the timer up a step (no
+    /// bound); else down a step, held at 0.
+    pub fn tick(&mut self) {
+        if self.leaving {
+            self.timer += MODE_STEP;
+        } else {
+            self.timer -= MODE_STEP;
+            if self.timer < 0.0 {
+                self.timer = 0.0;
+            }
+        }
+    }
+
+    /// `mode_base_may_leave` (`0x231CE0`): leaving from now; yes once the
+    /// timer is back at 0.2.
+    pub fn may_leave(&mut self) -> bool {
+        self.leaving = true;
+        MODE_FADE <= self.timer
+    }
+
+    /// `mode_fade_draw` (`0x231D50`): with the timer above 0, a black quad
+    /// over the screen at alpha min(timer × 5, 1), drawn before the mode's
+    /// own; at 1 the mode draws nothing else.
+    pub fn fade(&self) -> f32 {
+        if self.timer > 0.0 { (self.timer * 5.0).min(1.0) } else { 0.0 }
+    }
+
+    /// The mode's draw stops at the fade's full black.
+    pub fn black(&self) -> bool {
+        self.fade() >= 1.0
+    }
+}
+
+/// The load's progress (the game manager's `+0x38`): an exponential ease.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Progress {
+    /// `+0x00`: the value, 0–100, which the screens print.
+    pub value: f32,
+    /// `+0x04` the target before, `+0x08` the target.
+    previous: f32,
+    target: f32,
+    /// `+0x0C`: the rate.
+    rate: f32,
+    /// `+0x10`: the tick the target was set at.
+    since: u32,
+    /// `+0x14` the target again, `+0x18` the value's distance from it then,
+    /// `+0x1C` the ease's coefficient.
+    end: f32,
+    offset: f32,
+    k: f32,
+}
+
+/// `main_loop`'s rate as a mode starts loading (10.0, `0x316E70`).
+pub const PROGRESS_RATE: f32 = 10.0;
+
+/// The tick's length in seconds (the timer's `+0x14`).
+const TICK: f32 = 1.0 / 60.0;
+
+impl Progress {
+    /// `ease_init` (`0x317258`): the rate, all else 0 (`main_loop` as the
+    /// next mode's load starts, with 10).
+    pub fn init(rate: f32) -> Progress {
+        Progress { rate, ..Progress::default() }
+    }
+
+    /// `ease_set_target` (`0x317278`) at tick `now`: from the value, toward
+    /// `target` with the coefficient −1.5 ÷ (rate × (target − the target
+    /// before) × 0.01). The loads set it (the GameModule's 43.5, 55, 93, 99;
+    /// the FEModule's four).
+    pub fn set_target(&mut self, target: f32, now: u32) {
+        let before = self.target;
+        self.previous = before;
+        self.offset = self.value - target;
+        self.since = now;
+        self.target = target;
+        self.end = target;
+        self.k = -1.5 / (self.rate * (target - before) * 0.01);
+    }
+
+    /// `ease_update` (`0x3172C8`, once a frame while the next mode loads):
+    /// the target plus the distance × e^(ticks since × tick × k).
+    pub fn update(&mut self, now: u32) {
+        let t = now.wrapping_sub(self.since) as i32 as f32;
+        self.value = self.end + self.offset * (t * TICK * self.k).exp();
+    }
+
+    /// `ease_reset` (`0x317328`, as the load is done): value and target 100.
+    pub fn reset(&mut self) {
+        self.offset = 0.0;
+        self.value = 100.0;
+        self.end = 100.0;
+    }
+
+    /// `loadscreen_may_leave` (`0x231C60`)'s test: the load at 100 %.
+    pub fn done(&self) -> bool {
+        self.value == 100.0
+    }
+}
+
+/// What `main_loop`'s switch did this pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Nothing,
+    /// The next mode's load started (the platform's `+0x4C`).
+    Load,
+    /// The current mode left and the next entered.
+    Swap,
+}
+
+/// `main_loop`'s mode switch (`0x316C28`, step 2 of each pass, before the
+/// ticks), with the load's progress.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Switch {
+    /// `+0x58`: 0 idle, 1 loading, 2 waiting for the current mode to let
+    /// go.
+    pub phase: u8,
+    pub progress: Progress,
+}
+
+impl Switch {
+    /// A pass: in phase 0 with a next mode set, the progress started
+    /// (`ease_init`, 10) and the load begun; in phase 1, once the load is
+    /// done (the platform's `+0x54`), the progress at 100 (`ease_reset`) and
+    /// phase 2, else the progress eased (`ease_update`, tick `now`); in phase
+    /// 2, once the current mode may leave (its `+0x24`), the swap.
+    pub fn step(&mut self, next: bool, loaded: bool, now: u32, may_leave: impl FnOnce(&Progress) -> bool) -> Step {
+        match self.phase {
+            0 if next => {
+                self.progress = Progress::init(PROGRESS_RATE);
+                self.phase = 1;
+                Step::Load
+            }
+            1 => {
+                if loaded {
+                    self.phase = 2;
+                    self.progress.reset();
+                } else {
+                    self.progress.update(now);
+                }
+                Step::Nothing
+            }
+            2 if may_leave(&self.progress) => {
+                self.phase = 0;
+                Step::Swap
+            }
+            _ => Step::Nothing,
+        }
+    }
+}
+
+/// The ticks a pass may run (`main_loop`: past 12 in one frame the rest
+/// are dropped).
+pub const MAX_TICKS: u32 = 12;
+
+/// The load indicator's spin a tick (gp−0x51A8), a turn being 1; its fade a
+/// tick in and out (gp−0x5188, gp−0x518C).
+const SPIN: f32 = 0.016_666_668;
+const INDICATOR_FADE: f32 = 0.083_333_336;
+
+/// The load indicator (the game manager's `+0xA4`): `+0x00` its spin,
+/// `+0x04` its alpha.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Indicator {
+    pub spin: f32,
+    pub alpha: f32,
+}
+
+impl Indicator {
+    /// PreGameLoad's and PreFELoad's tick (`0x232868`, `0x232940`): the spin
+    /// (`0x231F70`, kept in [0, 1)); the alpha up a step to 1, or down to 0
+    /// once the mode is leaving (its `+0x04`, set by its may-leave).
+    pub fn tick(&mut self, leaving: bool) {
+        self.spin += SPIN;
+        while self.spin >= 1.0 {
+            self.spin -= 1.0;
+        }
+        if leaving {
+            self.alpha -= INDICATOR_FADE;
+            if self.alpha < 0.0 {
+                self.alpha = 0.0;
+            }
+        } else {
+            self.alpha += INDICATOR_FADE;
+            if self.alpha > 1.0 {
+                self.alpha = 1.0;
+            }
+        }
+    }
+
+    /// The plain loading modes' may-leave (`0x2326E8`, `0x232720`): once the
+    /// indicator has faded out.
+    pub fn gone(&self) -> bool {
+        self.alpha == 0.0
+    }
+
+    /// The indicator's draw (`0x231FB0`): the `load` image (the shape at
+    /// `0x47A748` in the executable, the manager's `+0xA0`) as a sprite
+    /// centred at (599, 445) (gp−0x51A0, gp−0x519C) in the 640 × 480 space,
+    /// reaching (sin(spin × 2π) + 1) × 9 to each side and 18 up and down (a
+    /// coin turning), white at the alpha: the centre, the half sizes, the
+    /// alpha.
+    pub fn sprite(&self) -> ([f32; 2], [f32; 2], f32) {
+        let half = ((self.spin * std::f32::consts::TAU).sin() + 1.0) * 9.0;
+        ([599.0, 445.0], [half, 18.0], self.alpha)
+    }
+}
+
+/// What the race's load screen shows of the setup (`0x245EB0`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EventInfo {
+    /// The event (NewRace `0x535608`).
+    pub event: u8,
+    /// The kind (`0x535610`: 0 race, 1 slope style, 2 big air, 3 half
+    /// pipe, 4 free ride, 5 and 6 the challenges).
+    pub kind: u8,
+    /// The rider's full name (`0x14EE58`: `charDB.dbl`'s `+0x00`).
+    pub rider: String,
+    /// The rider's level (`stats_average_level`; 1 with the player's rules
+    /// word's bit 1, `0x5302B8`).
+    pub level: i32,
+}
+
+/// The events' course lengths and vertical drops in feet (`0x47B600`,
+/// `0x47B648`, copied to the stack by `0x245EB0`), events 0–16.
+const COURSE_LENGTH: [i32; 17] = [11155, 11450, 11024, 12664, 11647, 8071, 8150, 6664, 1499, 1447, 1681, 885, 1264, 1049, 10198, 11833, 9906];
+const VERTICAL_DROP: [i32; 17] = [6946, 7755, 8316, 8910, 9438, 5115, 5610, 6105, 2805, 3465, 4224, 594, 825, 1023, 8910, 9405, 9966];
+
+/// The events' level of play (the event record's `+0x60`, `0x144D18`: 0
+/// beginner, 1 intermediate, 2 expert), events 0–16.
+const EVENT_LEVEL: [u8; 17] = [0, 0, 1, 2, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2];
+
+/// The race's load screen in Quick Play (`cGameLoadState`, vtable
+/// `0x47C468`) and the hint on the way back (`cFELoadHintState`, vtable
+/// `0x47C1F8`), each a UI state of one screen on its own engine.
+#[derive(Debug, Clone)]
+pub struct LoadScreen {
+    pub screen: Screen,
+}
+
+/// An owner that hears nothing (the loading states take no input).
+struct Quiet;
+
+impl Owner for Quiet {
+    fn element_event(&mut self, _: &Ctx, _: &mut Screen, _: usize, _: u32) {}
+
+    fn menu_query(&mut self, _: usize, _: u32, _: u8) -> u32 {
+        0
+    }
+}
+
+fn string(ctx: &Ctx, key: &str) -> String {
+    ctx.strings.get(name_hash(key)).unwrap_or_default().to_string()
+}
+
+/// `wstr_sprintf`'s one `%d`.
+fn with_number(format: &str, n: i32) -> String {
+    format.replacen("%d", &n.to_string(), 1)
+}
+
+impl LoadScreen {
+    /// cGameLoadState's setup (`0x245128`): outside Multiplayer the screen
+    /// `99QPEvent` with its thread 0, each object as it is made filled by
+    /// `0x245EB0` (the `+0x94`); `0x2466C0` acts only in Multiplayer. The
+    /// course picture (`gameloadscreen_load_pics`, `courspic.big`) goes to
+    /// `map box` as its texture `loaded`.
+    pub fn game(ctx: &Ctx, info: &EventInfo, peak: u8, event_name: &str, loaded: Option<u16>) -> Option<LoadScreen> {
+        let data = ctx.lui.screen("99QPEvent")?;
+        let mut screen = Screen::new(ctx, &data);
+        for k in 1..screen.elements.len() {
+            game_object(ctx, &mut screen, k, info, peak, event_name, loaded);
+        }
+        screen.play(0, false);
+        Some(LoadScreen { screen })
+    }
+
+    /// cFELoadHintState's setup (`0x245660`): `101QPMPHints` with its thread
+    /// 0; the hint after `hints` (gp−0x4D8: the next is its + 1, 12 passed
+    /// over), its title and body by key (`kT_FEHINTTitle%d`,
+    /// `kT_FEHINTDES%d`), the counter moved on mod 15; `Bitmap0000` takes
+    /// the rider's picture (`charpic.big`, `0x233518`) as `loaded`.
+    pub fn hint(ctx: &Ctx, hints: &mut u8, loaded: Option<u16>) -> Option<LoadScreen> {
+        let data = ctx.lui.screen("101QPMPHints")?;
+        let mut screen = Screen::new(ctx, &data);
+        screen.play(0, false);
+        let mut n = *hints + 1;
+        if n == 12 {
+            *hints += 1;
+            n = *hints + 1;
+        }
+        *hints = (*hints + 1) % 15;
+        if let Some(k) = screen.find_name("hint title") {
+            screen.set_text_key(k, name_hash(&format!("kT_FEHINTTitle{n}")));
+        }
+        if let Some(k) = screen.find_name("hint body") {
+            screen.set_text_key(k, name_hash(&format!("kT_FEHINTDES{n}")));
+        }
+        if let Some(k) = screen.find_name("Bitmap0000") {
+            set_loaded(&mut screen, k, loaded);
+        }
+        Some(LoadScreen { screen })
+    }
+
+    /// A tick: the transition in (`+0x3C`, which never says done, so it
+    /// runs each tick: `0x245208` and `0x2457F0` print the load as `%3d%%`
+    /// into `%`), then the screen's threads.
+    pub fn tick(&mut self, ctx: &Ctx, progress: f32) {
+        if let Some(k) = self.screen.find_name("%") {
+            self.screen.set_text_raw(k, &format!("{:3}%", progress as i32));
+        }
+        self.screen.tick(ctx, &mut Quiet);
+    }
+
+    pub fn draw(&mut self, ctx: &Ctx, out: &mut ui::Output) {
+        if self.screen.elements[0].is(ui::flag::VISIBLE) {
+            self.screen.draw(ctx, out);
+        }
+    }
+}
+
+/// An icon's texture from outside the `.LUI` (`+0x78`, `+0x7C` none), when
+/// there is one.
+fn set_loaded(screen: &mut Screen, k: usize, loaded: Option<u16>) {
+    if loaded.is_none() {
+        return;
+    }
+    if let ui::Data::Icon(icon) = &mut screen.elements[k].data {
+        icon.loaded = loaded;
+        icon.texture = None;
+    }
+}
+
+/// `0x245EB0`: an object of `99QPEvent` as it is made, by its name.
+fn game_object(ctx: &Ctx, s: &mut Screen, k: usize, info: &EventInfo, peak: u8, event_name: &str, loaded: Option<u16>) {
+    let hash = s.elements[k].hash;
+    let is = |name: &str| hash == name_hash(name);
+    let event = usize::from(info.event);
+    // `Location`: the peak's name and the event's, `%s-%S` (empty past
+    // the third peak).
+    if is("Location") {
+        let text = match peak {
+            0..=2 => format!("{}-{event_name}", string(ctx, &format!("kT_Peak{}name", peak + 1))),
+            _ => String::new(),
+        };
+        s.set_text_raw(k, &text);
+        return;
+    }
+    // The title of the kind, then its icon, shown (the drawn bit) when the
+    // object is the kind's.
+    let titles = ["Title Quick Race", "Title Quick SS", "Title Quick BA", "Title Quick SP", "Title Quick Race", "Title Quick BC", "Title Quick BC"];
+    let icons = ["et_race", "et_SS", "et_BA", "et_SP", "", "et_TChal", "et_PChal"];
+    let kind = usize::from(info.kind);
+    if titles.get(kind).is_some_and(|t| is(t)) || icons.get(kind).is_some_and(|t| !t.is_empty() && is(t)) {
+        s.set_drawn(k, true);
+        return;
+    }
+    // The event's level of play.
+    let level = EVENT_LEVEL.get(event).copied();
+    let level_icon = match level {
+        Some(0) => Some("ec_beg"),
+        Some(1) => Some("ec_inter"),
+        Some(2) => Some("ec_expert"),
+        _ => None,
+    };
+    if level_icon.is_some_and(&is) {
+        s.set_drawn(k, true);
+        return;
+    }
+    let feet = || string(ctx, "kT_OVRCMNNumberOfFeet");
+    if is("vert drop percent") {
+        let v = VERTICAL_DROP.get(event).copied().unwrap_or(0);
+        s.set_text_raw(k, &with_number(&feet(), v));
+    } else if is("cou leng percent") {
+        let v = COURSE_LENGTH.get(event).copied().unwrap_or(0);
+        s.set_text_raw(k, &with_number(&feet(), v));
+    } else if is("rider name") {
+        s.set_text_raw(k, &info.rider);
+    } else if is("player rank num") {
+        s.set_text_raw(k, &with_number(&string(ctx, "kT_OVRCMNLevelNum"), info.level));
+    } else if is("map box") {
+        set_loaded(s, k, loaded);
+    }
+}
+
+/// The hint counter's start (gp−0x4D8, 0 in the image).
+pub const FIRST_HINTS: u8 = 0;
+
+/// The course picture's name in `courspic.big` (`0x442550`: events past 16
+/// take the first's), `|%s.ssh`.
+pub fn course_picture(event: u8) -> &'static str {
+    let event = if event > 16 { 0 } else { event };
+    crate::eventselect::EVENTS[usize::from(event)].1
+}
+
+/// The characters' names in `charpic.big` (`0x442528`) and the hint's
+/// suffix (gp−0x5D8): `|<name>_flat.ssh`.
+pub const CHARACTER_PICTURES: [&str; 10] = ["moby", "kaori", "allegra", "mac", "zoe", "griff", "elise", "nate", "psymon", "viggo"];
+
+/// The characters' full names (`charDB.dbl`, ten records of 0x88 bytes,
+/// the name at `+0x00`, 32 bytes: `0x14EE58` for a character 0–9).
+pub fn full_names(chardb: &[u8]) -> Vec<String> {
+    chardb.chunks_exact(0x88).map(|r| String::from_utf8_lossy(r[..0x20].split(|&c| c == 0).next().unwrap_or(&[])).into_owned()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A mode run for a while takes 12 ticks to leave.
+    #[test]
+    fn mode_base_leaves_in_twelve_ticks() {
+        let mut m = ModeBase::default();
+        for _ in 0..30 {
+            m.tick();
+        }
+        assert_eq!(m.timer, 0.0);
+        let mut ticks = 0;
+        while !m.may_leave() {
+            m.tick();
+            ticks += 1;
+        }
+        assert_eq!(ticks, 12);
+    }
+
+    /// The indicator fades in a step a tick and out again to exactly 0.
+    #[test]
+    fn indicator_fades() {
+        let mut i = Indicator::default();
+        for _ in 0..3 {
+            i.tick(false);
+        }
+        let mut ticks = 0;
+        while !i.gone() {
+            i.tick(true);
+            ticks += 1;
+        }
+        assert_eq!(ticks, 3);
+    }
+
+    #[test]
+    fn hints_skip_twelve() {
+        let mut h = 10;
+        let mut s = |h: &mut u8| {
+            let mut n = *h + 1;
+            if n == 12 {
+                *h += 1;
+                n = *h + 1;
+            }
+            *h = (*h + 1) % 15;
+            n
+        };
+        assert_eq!([s(&mut h), s(&mut h), s(&mut h), s(&mut h)], [11, 13, 14, 15]);
+        assert_eq!(s(&mut h), 1);
+    }
+
+    #[test]
+    fn progress_eases_and_resets() {
+        let mut p = Progress::init(PROGRESS_RATE);
+        p.set_target(43.5, 0);
+        p.update(0);
+        assert_eq!(p.value, 0.0);
+        p.update(600);
+        assert!(p.value > 40.0 && p.value < 43.5);
+        p.reset();
+        assert!(p.done());
+    }
+}

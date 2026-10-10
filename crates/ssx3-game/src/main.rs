@@ -38,6 +38,7 @@
 
 mod anger;
 mod anim_viewer;
+mod canvas;
 mod audio;
 mod flycam;
 mod fog;
@@ -50,6 +51,7 @@ mod inspect;
 mod instance_light;
 mod lens;
 mod lightning;
+mod loadscreen;
 mod mode;
 mod mods;
 mod nis;
@@ -266,7 +268,7 @@ fn main() -> AppExit {
         .insert_resource(ClearColor(Color::srgb(0.55, 0.7, 0.9)))
         .insert_resource(args)
         .init_resource::<rand_clock::RandClock>()
-        .add_plugins((mode::ModePlugin, frontend::FrontendPlugin))
+        .add_plugins((mode::ModePlugin, frontend::FrontendPlugin, loadscreen::LoadScreenPlugin))
         .add_plugins((gs::GsPlugin, world::WorldPlugin, flycam::FlyCamPlugin, ride::RidePlugin, hud::HudPlugin, anim_viewer::AnimViewerPlugin, audio::SoundPlugin, race_music::RaceMusicPlugin, speech::SpeechPlugin, trace_view::TraceViewPlugin, world_sound::WorldSoundPlugin, stream::StreamPlugin, save::SavePlugin))
         .add_plugins((sky::SkyPlugin, fog::FogPlugin, glow::GlowPlugin, tint::TintPlugin, lightning::LightningPlugin, trail::TrailPlugin, sparkle::SparklePlugin, snow::SnowPlugin, spray::SprayPlugin, sparks::SparksPlugin, punch::PunchPlugin, ribbon::RibbonPlugin, rider_light::RiderLightPlugin, shadow::ShadowPlugin, lens::LensPlugin))
         .add_plugins((anger::AngerPlugin, splash::SplashPlugin, passes::PassesPlugin, projection::FarCullPlugin, in_view::InViewPlugin, tess::TessPlugin, inspect::InspectPlugin, mods::ModsPlugin));

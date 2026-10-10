@@ -1,0 +1,317 @@
+//! The loading modes between the front end and a race
+//! (`docs/code/gameflow.md`, *The modes around a race*;
+//! `ssx3_hud::loading`): to a race, PreGameLoadScreen (the load indicator
+//! on black) then cGameLoadScreen (`data/ui/gl`, Quick Play's `99QPEvent`:
+//! the event, its course picture and the load's percentage) while the
+//! GameModule loads; back, PreFELoad then FELoad (`data/ui/fl`, a hint and
+//! the rider's picture) while the FEModule loads.
+//!
+//! `main_loop`'s switch (`ssx3_hud::loading::Switch`) runs once a frame
+//! before the current mode's ticks (at most 12, the rest dropped), as the
+//! game's does. The next module's load is the Bevy state entered
+//! ([`AppState::Race`]: `OnEnter`'s loads, in one frame), with
+//! [`ModeHeld`] keeping its systems waiting until the loading screen may
+//! leave (the load at 100 % and its mode base's 0.2 s).
+
+use crate::canvas::{Canvas, CanvasItem, Shapes, Sprites};
+use crate::mode::{AppState, ModeHeld};
+use bevy::camera::visibility::RenderLayers;
+use bevy::camera::ScalingMode;
+use bevy::core_pipeline::tonemapping::Tonemapping;
+use bevy::prelude::*;
+use bevy::sprite::Anchor;
+use ssx3_hud::loading::{self, Indicator, LoadScreen, ModeBase, Step, Switch};
+use ssx3_hud::ui;
+
+/// The render layer the loading modes draw on, over the race's views.
+const LAYER: usize = 7;
+
+pub struct LoadScreenPlugin;
+
+impl Plugin for LoadScreenPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Hints>().add_systems(OnEnter(AppState::Loading), enter).add_systems(Update, run.run_if(resource_exists::<Loading>));
+    }
+}
+
+/// The hint counter (gp−0x4D8), kept for the session.
+#[derive(Resource, Default)]
+struct Hints(u8);
+
+/// The current loading mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// PreGameLoadScreen or PreFELoad: `+0x04` leaving (its may-leave).
+    Pre { leaving: bool },
+    /// cGameLoadScreen or FELoad.
+    Screen,
+}
+
+/// What the loading screen's UI engine reads.
+struct Ui {
+    lui: ssx3_formats::lui::Lui,
+    strings: ui::Strings,
+    fonts: [ssx3_hud::Metrics; 2],
+}
+
+/// The loading modes as they run (a resource while one is current).
+#[derive(Resource)]
+pub struct Loading {
+    /// To a race (PreGameLoad, cGameLoadScreen), else back to the front
+    /// end (PreFELoad, FELoad).
+    to_race: bool,
+    mode: Mode,
+    /// A next mode asked for (`game_set_next_mode`).
+    next: bool,
+    switch: Switch,
+    /// The manager's tick count (`+0x1C`).
+    now: u32,
+    indicator: Indicator,
+    /// The loading screen's mode base and its UI.
+    base: ModeBase,
+    ui: Option<Ui>,
+    screen: Option<LoadScreen>,
+    canvas: Canvas,
+    camera: Option<Entity>,
+    /// The indicator's image and sprite.
+    sprite: Option<Entity>,
+    lag: f32,
+}
+
+impl Loading {
+    fn new(to_race: bool) -> Loading {
+        Loading {
+            to_race,
+            mode: Mode::Pre { leaving: false },
+            next: false,
+            switch: Switch::default(),
+            now: 0,
+            indicator: Indicator::default(),
+            base: ModeBase::default(),
+            ui: None,
+            screen: None,
+            canvas: Canvas { layers: RenderLayers::layer(LAYER), ..Canvas::default() },
+            camera: None,
+            sprite: None,
+            lag: 0.0,
+        }
+    }
+
+    /// The front end's way to a race: PreGameLoadScreen first.
+    pub fn to_race() -> Loading {
+        Loading::new(true)
+    }
+
+    /// `race_leave`'s way back: PreFELoad first.
+    pub fn to_front_end() -> Loading {
+        Loading::new(false)
+    }
+}
+
+/// The disc's files (`crate::frontend`'s place for them).
+fn extracted(args: &crate::Args) -> std::path::PathBuf {
+    std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted")).to_path_buf()
+}
+
+/// The loading modes entered: their 2D camera over everything, black
+/// behind; the load indicator's image (the shape at `0x47A748` in the
+/// executable, `ssx_game_init`'s `load`) as a sprite.
+fn enter(mut commands: Commands, args: Res<crate::Args>, loading: Option<ResMut<Loading>>, mut images: ResMut<Assets<Image>>) {
+    let Some(mut loading) = loading else { return };
+    let camera = commands
+        .spawn((
+            Camera2d,
+            Camera { order: 10, clear_color: ClearColorConfig::Custom(Color::BLACK), ..default() },
+            Projection::Orthographic(OrthographicProjection { scaling_mode: ScalingMode::Fixed { width: 640.0, height: 480.0 }, ..OrthographicProjection::default_2d() }),
+            Tonemapping::None,
+            RenderLayers::layer(LAYER),
+        ))
+        .id();
+    loading.camera = Some(camera);
+    let exe = std::fs::read(extracted(&args).join("SLES_516.97")).ok();
+    let image = exe.as_deref().and_then(|d| ssx3_formats::elf::Image::parse(d).ok()).and_then(|elf| {
+        let shape = elf.read(0x47A748, 0x7E0)?.to_vec();
+        let images = ssx3_formats::ssh::decode(&shape).ok()?;
+        let i = images.iter().find(|i| i.short_name == "load").or(images.first())?;
+        Some((i.width, i.height, i.rgba.clone()))
+    });
+    if let Some((w, h, rgba)) = image {
+        let (handle, _) = crate::canvas::image(&mut images, w, h, rgba);
+        let sprite = commands.spawn((Sprite { image: handle, ..default() }, Anchor::CENTER, Transform::default(), Visibility::Hidden, CanvasItem, RenderLayers::layer(LAYER))).id();
+        loading.sprite = Some(sprite);
+    }
+}
+
+/// A loading screen's files (`gameloadscreen_load` `0x232CF8`, `feload_load`
+/// `0x233310`): its `.LUI` and shape file, the fonts, the strings.
+fn load_ui(root: &std::path::Path, images: &mut Assets<Image>, name: &str, canvas: &mut Canvas) -> Option<Ui> {
+    let read = |p: &str| std::fs::read(root.join(p)).ok();
+    let lui = ssx3_formats::lui::parse(&read(&format!("DATA/UI/{name}.LUI"))?).ok()?;
+    let sfn = |n: &str| read(&format!("DATA/FONTS/{n}.SFN")).and_then(|d| ssx3_formats::sfn::parse(&d).ok());
+    let (fefont, hudfont) = (sfn("FEFONT")?, sfn("HUDFONT")?);
+    let shapes = read(&format!("DATA/UI/{name}_1.SSH")).and_then(|d| ssx3_formats::ssh::decode(&d).ok()).unwrap_or_default();
+    canvas.images = shapes.into_iter().map(|i| crate::canvas::image(images, i.width, i.height, i.rgba)).collect();
+    canvas.atlases = vec![crate::canvas::font_atlas(images, &fefont), crate::canvas::font_atlas(images, &hudfont)];
+    let strings = ui::Strings(["CMNAMER", "FEAMER", "OVAMER"].iter().filter_map(|t| read(&format!("DATA/LOCALE/{t}.LOC")).and_then(|d| ssx3_formats::loc::parse(&d).ok())).collect());
+    let fonts = [ssx3_hud::Metrics::new(&fefont), ssx3_hud::Metrics::new(&hudfont)];
+    Some(Ui { lui, strings, fonts })
+}
+
+/// The screen's load: cGameLoadScreen's (`data/ui/gl`, `cGameLoadState` in
+/// Quick Play with the course picture, `gameloadscreen_load_pics`) or
+/// FELoad's (`data/ui/fl`, `cFELoadHintState` with the rider's picture,
+/// `0x233518`).
+fn load_screen(loading: &mut Loading, args: &crate::Args, setup: Option<&crate::mode::RaceSetup>, hints: &mut Hints, images: &mut Assets<Image>) {
+    let root = extracted(args);
+    let name = if loading.to_race { "GL" } else { "FL" };
+    let Some(ui) = load_ui(&root, images, name, &mut loading.canvas) else {
+        warn!("the loading screen: no {name}.LUI");
+        return;
+    };
+    let fe = setup.and_then(|s| s.frontend.clone()).unwrap_or_default();
+    let character = usize::from(fe.characters[0]).min(9);
+    let ctx = ui::Ctx { lui: &ui.lui, strings: &ui.strings, fonts: [&ui.fonts[0], &ui.fonts[1]] };
+    let mut picture = |file: std::path::PathBuf| {
+        let t = crate::canvas::ssh_image(images, &file);
+        if t.is_none() {
+            warn!("the loading screen: no picture {}", file.display());
+        }
+        t.map(|t| {
+            loading.canvas.loaded.push((0, t));
+            0
+        })
+    };
+    let screen = if loading.to_race {
+        let pic = picture(root.join(format!("DATA/UI/COURSPIC.BIG/{}.ssh", loading::course_picture(fe.event))));
+        let names = std::fs::read(root.join("DATA/BE/CHARDB.DBL")).map(|d| loading::full_names(&d)).unwrap_or_default();
+        let stats = crate::save::profile_stats(args, character).unwrap_or_default();
+        let info = loading::EventInfo { event: fe.event, kind: fe.kind, rider: names.get(character).cloned().unwrap_or_default(), level: stats.average_level() as i32 };
+        LoadScreen::game(&ctx, &info, fe.peak(), fe.event_name(), pic)
+    } else {
+        let pic = picture(root.join(format!("DATA/UI/CHARPIC.BIG/{}_flat.ssh", loading::CHARACTER_PICTURES[character])));
+        LoadScreen::hint(&ctx, &mut hints.0, pic)
+    };
+    loading.screen = screen;
+    loading.ui = Some(ui);
+}
+
+/// A frame of `main_loop` while a loading mode is current: the switch, the
+/// mode's ticks, its draw.
+#[allow(clippy::too_many_arguments)]
+fn run(
+    mut commands: Commands,
+    args: Res<crate::Args>,
+    time: Res<Time<Real>>,
+    state: Res<State<AppState>>,
+    mut next_state: ResMut<NextState<AppState>>,
+    loading: ResMut<Loading>,
+    setup: Option<Res<crate::mode::RaceSetup>>,
+    mut hints: ResMut<Hints>,
+    mut images: ResMut<Assets<Image>>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    mut projections: Query<&mut Projection>,
+    (mut sprites, mut shapes, mut meshes, mut materials): (Sprites, Shapes, ResMut<Assets<Mesh>>, ResMut<Assets<ColorMaterial>>),
+) {
+    let loading = loading.into_inner();
+    let target = if loading.to_race { AppState::Race } else { AppState::FrontEnd };
+    // The switch (step 2).
+    let loaded = match loading.mode {
+        Mode::Pre { .. } => true,
+        Mode::Screen => *state.get() == target,
+    };
+    let (mode, base, indicator) = (&mut loading.mode, &mut loading.base, &loading.indicator);
+    let step = loading.switch.step(loading.next, loaded, loading.now, |progress| match mode {
+        // `0x2326E8`, `0x232720`: leaving; once the indicator is out.
+        Mode::Pre { leaving } => {
+            *leaving = true;
+            indicator.gone()
+        }
+        // `loadscreen_may_leave` (`0x231C60`): at 100 %, then the base's.
+        Mode::Screen => progress.done() && base.may_leave(),
+    });
+    match (step, loading.mode) {
+        (Step::Load, Mode::Pre { .. }) => load_screen(loading, &args, setup.as_deref(), &mut hints, &mut images),
+        // The module's load: its state entered, held till this screen goes.
+        (Step::Load, Mode::Screen) => {
+            commands.insert_resource(ModeHeld);
+            next_state.set(target);
+        }
+        // cGameLoadScreen's or FELoad's enter (`0x233138`, `0x2337A0`): the
+        // GameModule or the FEModule the next mode (the overlay music's
+        // sound isn't ported).
+        (Step::Swap, Mode::Pre { .. }) => {
+            loading.mode = Mode::Screen;
+            loading.next = true;
+        }
+        // The module enters: the loading modes taken down.
+        (Step::Swap, Mode::Screen) => {
+            commands.remove_resource::<ModeHeld>();
+            commands.remove_resource::<Loading>();
+            for e in loading.canvas.entities().chain(loading.camera).chain(loading.sprite) {
+                commands.entity(e).despawn();
+            }
+            return;
+        }
+        _ => {}
+    }
+    // The ticks (step 3): at 60 a second (one a frame for a screenshot), at
+    // most 12 a frame.
+    let n = if args.screenshot.is_some() {
+        1
+    } else {
+        loading.lag += time.delta_secs();
+        let n = (loading.lag * 60.0) as u32;
+        loading.lag -= n as f32 / 60.0;
+        if n > loading::MAX_TICKS {
+            loading.lag = 0.0;
+            loading::MAX_TICKS
+        } else {
+            n
+        }
+    };
+    for _ in 0..n {
+        loading.now += 1;
+        match &mut loading.mode {
+            // `0x232868`, `0x232940`: the indicator, and the next loading
+            // screen asked for at once (none pending: the swap clears it).
+            Mode::Pre { leaving } => {
+                loading.indicator.tick(*leaving);
+                loading.next = true;
+            }
+            // `0x2332E0`, `0x233948`: the UI's tick, then the base's.
+            Mode::Screen => {
+                if let (Some(ui), Some(screen)) = (&loading.ui, loading.screen.as_mut()) {
+                    let ctx = ui::Ctx { lui: &ui.lui, strings: &ui.strings, fonts: [&ui.fonts[0], &ui.fonts[1]] };
+                    screen.tick(&ctx, loading.switch.progress.value);
+                }
+                loading.base.tick();
+            }
+        }
+    }
+    // The draw: the indicator (`0x232758`, `0x2327E0`), or the screen unless
+    // at the fade's full black (`0x233268`, `0x2338D0`).
+    if let Ok(window) = windows.single()
+        && let Some(mut p) = loading.camera.and_then(|c| projections.get_mut(c).ok())
+    {
+        crate::canvas::fit_projection(window, &mut p);
+    }
+    let mut out = ui::Output::default();
+    if loading.mode == Mode::Screen
+        && !loading.base.black()
+        && let (Some(ui), Some(screen)) = (&loading.ui, loading.screen.as_mut())
+    {
+        let ctx = ui::Ctx { lui: &ui.lui, strings: &ui.strings, fonts: [&ui.fonts[0], &ui.fonts[1]] };
+        screen.draw(&ctx, &mut out);
+    }
+    loading.canvas.draw(&out, &mut commands, &mut sprites, &mut shapes, &mut meshes, &mut materials);
+    if let Some(e) = loading.sprite
+        && let Ok((mut sprite, mut transform, mut visibility)) = sprites.get_mut(e)
+    {
+        let (centre, half, alpha) = loading.indicator.sprite();
+        let shown = matches!(loading.mode, Mode::Pre { .. }) && alpha > 0.0;
+        *visibility = if shown { Visibility::Visible } else { Visibility::Hidden };
+        sprite.custom_size = Some(Vec2::new(half[0] * 2.0, half[1] * 2.0));
+        sprite.color = Color::srgba(1.0, 1.0, 1.0, alpha);
+        transform.translation = Vec3::new(centre[0] - 320.0, 240.0 - centre[1], 100.0);
+    }
+}
