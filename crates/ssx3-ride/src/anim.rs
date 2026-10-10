@@ -1315,6 +1315,8 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
             c.drive(0xA_0000 | (u32::from(id) << 9) | clip as u32, clip, t, None, 0.23);
         } else {
             match (tricks.anim, tricks.air_anim, b.crash, b.rail, press, tricks.uber_grind) {
+                // State 10 in the air preserves layer 2 in phases 0/1.
+                _ if !b.grounded && b.crash.is_none() && b.finish.is_some_and(|f| f.phase < 2 && f.turning.is_none()) => {},
                 // Down: the crash state's anim (`crate::crash`).
                 (_, _, Some(cr), _, _, _) => c.drive(0x3_0000 | u32::from(cr.anim), cr.clip().clip, cr.time, None, cr.fade),
                 (_, _, None, _, Some(crate::press::PressClip::At(clip, t)), _) => c.drive(0x6_0000 | clip as u32, clip, t, None, 0.23),

@@ -1709,9 +1709,7 @@ impl Board {
     /// once the reaction on layer 1 has played out.
     fn finish_controls(&mut self, dt: f32) -> Input {
         let Some(mut f) = self.finish else { return Input::default() };
-        self.lean.anim = crate::lean::approach(self.lean.anim, self.lean.value, 1.0 / 30.0);
-        let mut input = Input::default();
-        let speed = self.vel.length();
+        (self.lean.anim_target, self.lean.anim_rate) = (self.lean.value, 1.0 / 30.0);
         match f.phase {
             0 => {
                 let backwards = self.ground_spin == 0.0 && self.grounded && self.brake.value == 0.0 && self.vel.dot(self.heading) <= -111.111115;
@@ -1721,20 +1719,25 @@ impl Board {
                     }
                     let t = crate::fpu::add(f.turning.unwrap_or(0.0), crate::fpu::mul(self.anim_rate, dt));
                     f.turning = (t < FINISH_TURN_TIME).then_some(t);
+                    self.aim_crouch(0.0, 0.0, false);
                 } else if self.grounded {
-                    input.steer = if self.lean.value > 0.0 { 0.1 } else { -0.1 };
+                    self.lean.aim(if self.lean.value > 0.0 { 0.1 } else { -0.1 }, self.surface);
                     (self.boost, self.ground_spin) = (0.0, 0.0);
                     if self.normal.z >= 0.8 {
                         self.vel *= 0.97;
-                        if self.brake.value.abs() != 1.0 && speed >= 277.777_77 {
-                            input.brake = 1.0;
+                        if self.brake.value.abs() != 1.0 && self.vel.length() >= 277.777_77 {
+                            self.aim_crouch(0.0, 1.0, false);
                         } else {
                             f.phase = 1;
                         }
+                    } else {
+                        self.aim_crouch(0.0, 0.0, false);
                     }
                 }
             }
             1 => {
+                self.aim_crouch(0.0, 0.0, false);
+                self.lean.release(self.surface);
                 self.vel *= 0.93;
                 if self.brake.value.abs() < 0.2 && self.lean.value == 0.0 {
                     // Anim 4 starts at the controller's rate.
@@ -1754,7 +1757,7 @@ impl Board {
             }
         }
         self.finish = Some(f);
-        input
+        Input::default()
     }
 
     pub fn respawn(&mut self) {
@@ -1933,7 +1936,7 @@ impl Board {
         if !self.grounded {
             // (A stall's drop catches in its own step, after its anim's
             // marker 1: `state_stall_input`, [`crate::stall`].)
-            if !self.falling && self.stall.is_none() {
+            if !self.falling && self.stall.is_none() && self.finish.is_none() {
                 self.catch_rail(world, ev);
             }
         } else {
@@ -2227,6 +2230,8 @@ impl Board {
         if self.finish_pending() && got_up.is_none() {
             let settled = self.speed() <= 277.777_77 && self.ground_spin == 0.0 && self.normal.z >= 0.8;
             self.finish = Some(Finish { phase: if settled { 1 } else { 0 }, turning: None, standing: 0.0, rate: 1.0 });
+            // State 10 replaces riding/crouch while its physics stays air.
+            (self.falling, self.crouch_air, self.fall_wait) = (false, false, 0);
             finishing = true;
         }
         let finish_input;
@@ -2241,7 +2246,7 @@ impl Board {
         } else {
             input
         };
-        let mut ev = self.ride_step_input(input, world, t, dt, finishing);
+        let mut ev = self.ride_step_input(input, world, t, dt, self.finish.is_some());
         ev.finishing = finishing;
         if got_up.is_some() {
             ev.got_up = got_up;
@@ -2854,7 +2859,11 @@ impl Board {
         } else {
             self.air_time = crate::fpu::add(self.air_time, dt);
             self.charge = 0.0;
-            if self.falling && self.fall_wait == 2 {
+            if self.finish.is_some() {
+                self.lean.coast();
+                self.crouch.step();
+                self.brake.step();
+            } else if self.falling && self.fall_wait == 2 {
                 // The riding state's hand-over to the fall: no aims, the
                 // smoothed values on toward their last ones. The fall's
                 // entry (`0x12F620`) takes (lean, crouch)'s direction and
@@ -3321,6 +3330,8 @@ impl Board {
         self.set_ground_side();
         self.grounded = true;
         self.height = height;
+        // State 10's clean touchdown enters riding (`air_touchdown`).
+        self.finish = None;
         ev.landed = Some(-into);
         ev.landing_puff = Some(PuffAsk { strength: speed, place: hit.point, normal: n });
     }
@@ -3389,11 +3400,12 @@ impl Board {
         free && !self.falling && (self.grounded || self.crouch_air || self.rail.is_some() || self.press != 0)
     }
 
-    /// The ground states' first check (`rider_check_finished`, 0x116378),
+    /// The riding/crouch states' first check (`rider_check_finished`, 0x116378),
     /// before attacks, reactions, jumps and new aims. A punch does not
-    /// postpone the handover. Air and rail handovers are still unported.
+    /// postpone the handover. Rail and airborne press handovers remain.
     pub(crate) fn finish_pending(&self) -> bool {
-        self.finished && self.finish.is_none() && self.grounded && self.rail.is_none()
+        self.finished && self.finish.is_none() && self.rail.is_none()
+            && (self.grounded || self.crouch_air || self.falling && self.fall_wait == 2)
             && self.crash.is_none() && self.gate.is_none() && self.reset.is_none()
             && self.stall.is_none() && self.wobble.is_none() && !self.got_up
     }
@@ -4623,8 +4635,67 @@ mod tests {
         assert!((at - (400.0 / t.gravity_fall).sqrt()).abs() < 0.05, "{at}");
     }
 
-    /// `rider_check_finished`: the old state returns before its aims;
-    /// the finish state's first controls are taken on the next tick.
+    /// State 10 can take over before the riding state enters the fall,
+    /// or while the crouch is already in physics mode 1.
+    #[test]
+    fn airborne_riding_and_crouch_enter_finish_without_changing_physics() {
+        let (w, t) = (slope(0.0), Tuning::default());
+        for crouching in [false, true] {
+            let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+            b.pos = Vec3::Z * 1000.0;
+            b.grounded = false;
+            b.vel = Vec3::X * 1500.0;
+            b.crouch_air = crouching;
+            b.falling = !crouching;
+            b.fall_wait = if crouching { 0 } else { 2 };
+            b.finished = true;
+            (b.lean.target, b.lean.rate) = (0.5, 0.1);
+            b.crouch.aim(1.0, 0.1);
+            let ev = b.step(&Input { jump: true, ..Input::default() }, &w, &t, DT);
+            assert!(ev.finishing && !ev.jumped && !ev.falling && !ev.crouching);
+            assert_eq!(b.physics_mode(), crate::camera::Mode::Air);
+            assert!(!b.falling && !b.crouch_air);
+            assert_eq!((b.lean.target, b.lean.rate), (0.5, 0.1));
+            assert_eq!(b.crouch.target, 1.0);
+            // Phase 0 in mode 1 sets only the animation lean aim.
+            let previous = b.lean.value;
+            b.step(&Input::default(), &w, &t, DT);
+            assert_eq!(b.lean.target, 0.5);
+            assert_eq!(b.crouch.target, 1.0);
+            assert_eq!(b.lean.anim_target, previous);
+            let mut landed = false;
+            for _ in 0..120 {
+                let ev = b.step(&Input::default(), &w, &t, DT);
+                if ev.landed.is_some() {
+                    assert!(b.grounded && b.finish.is_none());
+                    landed = true;
+                    break;
+                }
+            }
+            assert!(landed);
+            assert!(b.step(&Input::default(), &w, &t, DT).finishing);
+        }
+    }
+
+    #[test]
+    fn airborne_finish_settling_aims_before_one_smoothing_step() {
+        let (w, t) = (slope(0.0), Tuning::default());
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        b.pos = Vec3::Z * 1000.0;
+        b.grounded = false;
+        b.finish = Some(Finish { phase: 1, turning: None, standing: 0.0, rate: 1.0 });
+        b.lean.value = 0.5;
+        b.lean.anim = 0.0;
+        b.crouch.value = 1.0;
+        let mut expected = b.lean;
+        expected.release(b.surface);
+        (expected.anim_target, expected.anim_rate) = (0.5, 1.0 / 30.0);
+        expected.coast();
+        b.step(&Input::default(), &w, &t, DT);
+        assert_eq!(b.lean, expected);
+        assert_eq!(b.crouch.target, 0.0);
+    }
+
     #[test]
     fn finish_entry_keeps_the_old_aims_and_does_not_ollie() {
         let (w, t) = (slope(0.0), Tuning::default());

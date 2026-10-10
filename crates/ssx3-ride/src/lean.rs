@@ -83,7 +83,7 @@ impl Lean {
 
     /// `0x113E80` without the speed scale: the target, and a rate that grows
     /// with the distance to it.
-    fn aim(&mut self, target: f32, surface: u16) {
+    pub(crate) fn aim(&mut self, target: f32, surface: u16) {
         let mut rate = ((target - self.value).abs() * LEAN_RATE_GAIN).clamp(LEAN_RATE_MIN, LEAN_RATE_MAX);
         if crate::surface::is_powder(surface) {
             rate *= POWDER_LEAN_RATE;

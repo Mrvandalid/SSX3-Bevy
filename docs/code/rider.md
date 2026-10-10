@@ -94,6 +94,14 @@ Re-read the first branches of `state_crouch_input` (`0x12E9B8`) and `state_press
 
 Accepted the trace baseline for the finish check's priority over the old state's calls. Only trace 14's random-state score changed: 871 → 869 mismatching rows and 106 → 104 stretches. All position, state and value scores stayed unchanged across the ten traces. The separate ground-entry regression covers an existing punch and the draws that the retained traces do not trigger at the line.
 
+### Finish in air physics (2026-10-10)
+
+Re-read `state_finish` (`0x12C678`), the riding leave (`0x131C30`), `rider_state_leave` (`0x111578`), the empty crouch leave (`0x12E9B0`) and the touchdown's state choice (`air_touchdown`, `0x13A020`). A finish check precedes the riding-to-fall handover, and the crouch checks it while in mode 1 as on snow. Entering state 10 replaces the input state without changing the physics mode. Ported for riding at the lip and airborne crouch: the old state flags clear, the retained aims smooth on entry, and the air's physics continues. The airborne press and rail cases remain registered; the press leave (`0x12FE98`) also clears its side and aims its hold/depth at zero, and that must accompany their handover.
+
+`finish_controls` now sets the game's aims directly and common smoothing runs once. Every finish input step sets the anim lean target to the lean as it stood before smoothing, rate 1/30. Phase 0 in mode 1 sets no lean/crouch/brake aims; phase 1 releases them even in the air. Ground phase 0 aims lean at signed 0.1 without the riding stick's speed scaling, checks speed after multiplying velocity by 0.97, and leaves the crouch/brake aims unchanged on the tick it moves to phase 1. The next phase releases them. State 10 in the air preserves layer 2 in phases 0/1 rather than choosing a fall or crouch anim. A clean touchdown from state 10 with no press enters riding; the next tick checks the finish again. It does not catch a rail in the finish input step. Regressions cover both air entries, retained phase-0 aims, phase-1 release and one anim-lean smoothing step, touchdown and re-entry. The existing Ghidra names were retained; the optional rename of the empty crouch leave was rejected by automatic approval review.
+
+Accepted trace scores for the direct finish aims and air handover. Only trace 14 changed: player over-10-cm finish-state mismatches 342 → 320 rows, brake mismatches 76 → 0, board root 2029 → 2018, random state 869 → 867. Lean mismatches rose 87 → 98 and body 1801 → 1808. The increases are accepted because `state_finish` sets the unscaled aims, its phase checks use pre-smoothing values, and smoothing runs once; the remaining explicit ground animation selection is now registered alongside rail/press handovers.
+
 ## Functions
 
 | Address | Our name | Status | What it does |
@@ -170,7 +178,7 @@ Accepted the trace baseline for the finish check's priority over the old state's
 | `0x1241C0` | `euler_to_quat` | read | A quaternion from three angles (half-angle sines and cosines). |
 | `0x125958` | `rider_set_uber_levels` | read | [tricks.md](tricks.md). |
 | `0x12F588` | — | read | State 9's test for a human player with a view: `+0x87C` set and `+0x870` ≥ 0. |
-| `0x131608`, `0x131C30`, `0x131CC0` | `state_ride_enter`, `state_ride_leave`, — | read | State 0's entry (`+0x35C`, `+0x360` 0); its leave, unless into the fall: with a punch or block on layer 1 (categories 0xD, 3), layer 0 (the wind-up or held block) stops over 0.1 s and layer 1's rate is 1 again, so it plays on; in the air, the fall (state 4). |
+| `0x131608`, `0x131C30`, `0x131CC0` | `state_ride_enter`, `state_ride_leave`, — | read | State 0's entry (`+0x35C`, `+0x360` 0); its leave, unless into the fall: with a punch or block on layer 1 (categories 0xD, 3), layer 0 (the wind-up or held block) stops over 0.1 s and layer 1's rate is 1 again, so it plays on. The riding-to-fall handover is the separate input check `0x131CC0`, not the leave callback (re-read 2026-10-10). |
 | `0x12FB68` | — | read | State 4's leave, unless back to riding: with a punch or block on layer 1, layer 0 stops over 0.1 s and layer 1's rate is 1 again (as `state_ride_leave`). |
 | `0x125AD0`, `0x116930` | — | read | Empty. |
 | `0x108C28` | `rider_touching` | read | The `+0x6C0` vtable's `+0x1C`: whether an instance's id (`+0x78`) is among those the rider's last query hit (`Rider+0x5B8`, up to 64, −1 ending them; [scripts.md](scripts.md) native 65). |
