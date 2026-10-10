@@ -68,7 +68,7 @@ fn eyes(ride: &crate::ride::Ride) -> Option<[Eye; 1]> {
 /// The GameModule's tick, its streaming (`gamemodule_tick` `0x2306A8`):
 /// the world's tick, the sections', and whether the race ticks. Before the
 /// race camera is made (the race's first tick) nothing is held.
-fn tick(stream: Option<ResMut<WorldStream>>, ride: Option<Res<crate::ride::Ride>>) {
+pub(crate) fn tick(stream: Option<ResMut<WorldStream>>, ride: Option<Res<crate::ride::Ride>>) {
     let (Some(mut stream), Some(ride)) = (stream, ride) else { return };
     let Some(eyes) = eyes(&ride) else { return };
     let ticks = stream.streaming.tick(&eyes);

@@ -119,7 +119,7 @@ impl Plugin for RidePlugin {
             .init_resource::<crate::ride_sound::RideSounds>()
             // The race's tick, held while the camera's view isn't streamed in
             // (`crate::stream`).
-            .add_systems(FixedUpdate, (step, crate::audio::frame_tick, crate::ride_sound::tick, crate::hud::tick).chain().in_set(RaceTick).run_if(crate::stream::race_ticks));
+            .add_systems(FixedUpdate, (step, crate::ride_sound::tick, crate::hud::tick).chain().in_set(RaceTick).run_if(crate::stream::race_ticks));
     }
 }
 

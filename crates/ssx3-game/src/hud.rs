@@ -92,10 +92,11 @@ impl GameHud {
         self.flow.overlays.paused()
     }
 
-    /// Pause-menu audio hold (`ov_pause_setup`, `0x1F81B0`, through
-    /// `audio_pause`, `0x289898`). A pre-race game-state hold is separate.
-    pub fn audio_paused(&self) -> bool {
-        self.flow.overlays.game_states.contains(&2)
+    /// The pause menu is up (`ov_pause_menu_up` `0x20CBE8`): the
+    /// GameModule's tick skips its count, and the pause opening calls
+    /// `audio_pause` (`0x289898`; `crate::audio::frame_tick`).
+    pub fn pause_menu_up(&self) -> bool {
+        self.flow.overlays.pause_menu_up()
     }
 
     /// The race's flow lets the riders tick (from the countdown on).
@@ -350,6 +351,8 @@ pub fn tick(
     mut scripts: Option<ResMut<crate::world::WorldScripts>>,
     mut sounds: ResMut<crate::ride_sound::RideSounds>,
     mut clock: ResMut<crate::rand_clock::RandClock>,
+    mut audio: crate::audio::Audio,
+    mixer: Res<crate::audio::Mixer>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let (Some(mut ride), Some(mut hud)) = (ride, hud) else { return };
@@ -434,7 +437,8 @@ pub fn tick(
         let mut calls = crate::nis::Calls { cine: &mut r.cine, clock: &mut clock.0, world: &r.world };
         hud.flow.tick_with(&ctx, &input, pressed[0], &status, &mut calls);
     }
-    hud.flow.overlays.sounds.clear();
+    // The overlays' UI sounds (`OVUISound`).
+    crate::audio::play_ui_sounds(&mut audio, &mixer, std::mem::take(&mut hud.flow.overlays.sounds));
     for e in std::mem::take(&mut hud.flow.events) {
         match e {
             // The race set up again (`0x230170`): the HUD's message 7 (the

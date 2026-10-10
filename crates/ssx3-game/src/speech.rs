@@ -336,6 +336,14 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         let r = &racers[k];
         Speaker { index: k, character: r.board.character, variant: 0, local: k == 0, focused: k == 0, finished: r.board.finished, near: listener.within(r.board.pos, speech::LINE_REACH) }
     };
+    // `voices_pause_all` on the stream's record (`0x2AC7F0`: kind 3, pitch
+    // 0 through `0x2A9C60` → the library's stream pitch `0x3B7B08`, which
+    // holds it as `music_pause` holds the song's; level 0).
+    if frame.change() == Some(audio::PauseChange::Pause) {
+        for q in deck.queue.iter_mut() {
+            (q.pitch, q.left, q.right) = (0.0, 0.0, 0.0);
+        }
+    }
     let stream = deck.state();
     let racing = !ride.race.counting && ride.race.clock >= 0.0;
 
@@ -571,11 +579,12 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
             }
         }
     }
-    // The audio frame's 3D update: the stream's segments on a rider placed
-    // against the chase camera, the others flat (azimuth 0); each at its
-    // category's scalar (category 4 by the speaker's character slot), its
-    // sides by the library's speaker tables.
-    if let Some(dt) = frame_dt {
+    // The audio frame's 3D update (in the voice manager's frames): the
+    // stream's segments on a rider placed against the chase camera, the
+    // others flat (azimuth 0); each at its category's scalar (category 4 by
+    // the speaker's character slot), its sides by the library's speaker
+    // tables.
+    if let Some(dt) = frame_dt.filter(|_| frame.voices()) {
         while rs.heard.len() > deck.queue.len() {
             rs.heard.pop_front();
         }
@@ -602,6 +611,20 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         {
             let heard = g.spatial.update(listener.place(r.board.pos), g.volume, dt);
             g.voice.hear(&heard, mixer.voice_for(cat::CHARACTER, g.character));
+        }
+    }
+    // `audio_resume`'s, after the frame (`0x2AC858`): the stream's pitch
+    // 0x1000, its level left for the next 3D update; the distances
+    // forgotten (`0x2AD538`).
+    if frame.change() == Some(audio::PauseChange::Resume) {
+        for q in deck.queue.iter_mut() {
+            q.pitch = 1.0;
+        }
+        for h in rs.heard.iter_mut() {
+            h.spatial.forget();
+        }
+        if let Some(g) = rs.grunt.as_mut() {
+            g.spatial.forget();
         }
     }
     if !rs.audible {

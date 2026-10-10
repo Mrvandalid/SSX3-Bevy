@@ -8,7 +8,8 @@
 //! The functions run where the game runs theirs: [`Music::frame`] once per
 //! audio frame (`audio_tick` `0x285920`, per drawn frame), [`Music::zone`]
 //! from the focused rider's tick (phase 10), [`Music::service`] on PATH's
-//! clock, [`Music::timer_tick`] on the sound driver's tick (100 a second).
+//! clock, [`Music::timer_call`] when one of its timers in the shared table
+//! ([`crate::timer`]) runs out on the sound driver's tick (100 a second).
 
 use std::collections::HashMap;
 
@@ -235,31 +236,10 @@ pub enum TimerCall {
     Retry,
 }
 
-/// A timer of the voice manager's (`timer_sound` `0x2AD9C8` →
-/// `timer_init` `0x2AD5B0`; 0x2C bytes from `+0x98` of the timer object
-/// at the manager's `+0x1D8`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Timer {
-    pub call: TimerCall,
-    /// `+8` the time left (ms) and `+4` the delay it reloads with when its
-    /// call asks to run again.
-    pub left: i32,
-    pub delay: i32,
-    /// `+0x1C` and `+0x20`, the two of its five arguments (`+0x18`…`+0x28`)
-    /// the music's calls read.
-    pub a: i32,
-    pub b: i32,
-}
-
-/// The timer object's slots (`0x2AD958` gives a new timer the first free
-/// one; in the game the other sounds' timers share them).
-pub const TIMERS: usize = 48;
-
-/// The timers' step: each of the sound driver's ticks (100 a second)
-/// takes 10 ms off every running timer (`0x2AB550`), which is due once
-/// less than 5 ms is left.
-pub const TIMER_STEP: i32 = 10;
-const TIMER_DUE: i32 = 5;
+/// The voice manager's timers, which the music's calls share with every
+/// other sound's ([`crate::timer`]).
+pub use crate::timer::{Timer, Timers};
+use crate::timer::Call;
 
 /// `+0x6284`'s marker for "no event named" (`music_set_next_event` stores
 /// an event kind; the sound object's constructor `0x284990` and the
@@ -311,11 +291,9 @@ pub struct Music {
     /// The wind (`+0x5830` its scalar, `+0x5834` started).
     pub wind: f32,
     pub wind_on: bool,
-    /// `+0x5FB4` paused (`audio_pause`, whose `voices_pause_all` also
-    /// holds the timers: the timer object's `+0x94`).
+    /// `+0x5FB4` paused (`audio_pause`; its `voices_pause_all` holds the
+    /// shared timers, [`Timers::held`]).
     paused: bool,
-    /// The timers (see [`Timer`]).
-    timers: [Option<Timer>; TIMERS],
     /// `+0x6274`/`+0x6278` a request pending and its kind
     /// (`music_request_tick`); `+0x6284` the event a request names
     /// ([`NO_EVENT`] none).
@@ -375,7 +353,6 @@ impl Music {
             wind: 0.0,
             wind_on: false,
             paused: false,
-            timers: [None; TIMERS],
             request: None,
             next_event: NO_EVENT,
             dj_banter_mark: 1,
@@ -507,11 +484,11 @@ impl Music {
         out.start_song(index);
     }
 
-    /// `audio_race_leave` (`0x2867A8`)'s music: the song stopped and every
-    /// timer cleared (`0x2ADAC8`); the requests go at the next enter.
+    /// `audio_race_leave` (`0x2867A8`)'s music: the song stopped (every
+    /// timer is cleared too, `0x2ADAC8`: the caller's [`Timers::clear`]);
+    /// the requests go at the next enter.
     pub fn race_leave(&mut self, out: &mut dyn Output) {
         self.stop(out);
-        self.timers = [None; TIMERS];
         self.dj_timers.clear();
     }
 
@@ -643,8 +620,8 @@ impl Music {
     }
 
     /// The audio's own pause (`+0x5FB4`, `audio_pause`): the intensity
-    /// holds, and so do the timers (`voices_pause_all` `0x29CB50` sets the
-    /// timer object's `+0x94`; `0x29CB98` clears it).
+    /// holds (the timers' hold, `voices_pause_all` `0x29CB50` setting the
+    /// timer object's `+0x94`, is [`Timers::held`]).
     pub fn set_audio_paused(&mut self, on: bool) {
         self.paused = on;
     }
@@ -891,7 +868,7 @@ impl Music {
     /// game mode 4 a song change; 13–17 set the DJ's flags, 42 an event in
     /// a new region); A = 1 / 2 a section's entry and exit; A = −1
     /// releases a section. `draw` is the sound object's generator.
-    pub fn zone(&mut self, a: i32, b: i32, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
+    pub fn zone(&mut self, a: i32, b: i32, timers: &mut Timers, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
         if !self.setup.allows_cues() {
             return;
         }
@@ -915,10 +892,10 @@ impl Music {
                     // on.
                     if self.armed && self.zone_cue_changed(11) {
                         self.cue(11);
-                        self.timer_sound(2000, TimerCall::Change, 0, i32::from(self.setup.dj));
+                        Self::timer_sound(timers, 2000, TimerCall::Change, 0, i32::from(self.setup.dj));
                         if new_region {
                             let kind = if self.dj_banter_mark == 0 { 0 } else { 1 };
-                            self.timer_sound(1500, TimerCall::Dj, kind, 0);
+                            Self::timer_sound(timers, 1500, TimerCall::Dj, kind, 0);
                         }
                         self.armed = false;
                     }
@@ -927,7 +904,7 @@ impl Music {
                     let ok = b == 11 || (self.setup.game_mode == 4 && !self.game_mode_6_11());
                     if ok && self.armed && self.zone_cue_changed(b) {
                         if new_region {
-                            self.change_song(false, draw, out);
+                            self.change_song(false, timers, draw, out);
                         }
                         self.armed = false;
                     }
@@ -960,50 +937,25 @@ impl Music {
     }
 
     /// `timer_sound` (`0x2AD9C8`) with one of the music's calls: a timer
-    /// due in `delay` ms in the first free slot (none when all are taken).
-    fn timer_sound(&mut self, delay: i32, call: TimerCall, a: i32, b: i32) {
-        if let Some(slot) = self.timers.iter_mut().find(|t| t.is_none()) {
-            *slot = Some(Timer { call, left: delay, delay, a, b });
-        }
+    /// due in `delay` ms in the shared table's first free slot (none when
+    /// all are taken).
+    fn timer_sound(timers: &mut Timers, delay: i32, call: TimerCall, a: i32, b: i32) {
+        timers.start(delay, Call::Music(call), a, b);
     }
 
-    /// The timers running (for the log and the tests).
-    pub fn timers(&self) -> impl Iterator<Item = &Timer> {
-        self.timers.iter().flatten()
-    }
-
-    /// One of the sound driver's ticks for the timers (`0x2AB610`, the
-    /// sound object's override of the timer object's tick, which the
-    /// driver's tick list runs through `0x2AD6C0`; 100 a second): unless
-    /// held, each running timer in slot order loses [`TIMER_STEP`] ms
-    /// (`0x2AB550`); one with less than 5 ms left makes its call, and runs
-    /// again after its delay when the call says so, else ends. A timer a
-    /// call starts in a later slot counts down in the same tick.
-    pub fn timer_tick(&mut self, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
-        if self.paused {
-            return;
-        }
-        for i in 0..TIMERS {
-            let Some(t) = self.timers[i].as_mut() else { continue };
-            t.left -= TIMER_STEP;
-            if t.left >= TIMER_DUE {
-                continue;
+    /// A music timer due in one of the driver's passes (`Timers::pass`,
+    /// `sound_timers_tick` `0x2AB610`): its call made; true ends the
+    /// timer, false runs it again after its delay. Its calls may start
+    /// timers in the table.
+    pub fn timer_call(&mut self, call: TimerCall, t: &Timer, timers: &mut Timers, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) -> bool {
+        match call {
+            TimerCall::Change => self.change_timer(t),
+            TimerCall::Dj => {
+                self.log.push(format!("DJ timer {} ({})", t.a, t.b));
+                self.dj_timers.push((t.a, t.b));
+                true
             }
-            let t = *t;
-            let done = match t.call {
-                TimerCall::Change => self.change_timer(&t),
-                TimerCall::Dj => {
-                    self.log.push(format!("DJ timer {} ({})", t.a, t.b));
-                    self.dj_timers.push((t.a, t.b));
-                    true
-                }
-                TimerCall::Retry => self.change_song(true, draw, out),
-            };
-            if done {
-                self.timers[i] = None;
-            } else if let Some(t) = self.timers[i].as_mut() {
-                t.left += t.delay;
-            }
+            TimerCall::Retry => self.change_song(true, timers, draw, out),
         }
     }
 
@@ -1027,10 +979,10 @@ impl Music {
     /// picked; in 2 s a request for the race music (kind 1, forced); in
     /// 1.5 s the DJ's timer of kind 3 with the new song's SEDVALUE (the
     /// welcome and the song's announcement). Whether it went through.
-    pub fn change_song(&mut self, retry: bool, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) -> bool {
+    pub fn change_song(&mut self, retry: bool, timers: &mut Timers, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) -> bool {
         if self.dj_speaking {
             if !retry {
-                self.timer_sound(100, TimerCall::Retry, 0, 0);
+                Self::timer_sound(timers, 100, TimerCall::Retry, 0, 0);
             }
             return false;
         }
@@ -1040,9 +992,9 @@ impl Music {
         }
         self.cue(18);
         self.pick_race_song(draw);
-        self.timer_sound(2000, TimerCall::Change, 1, 1);
+        Self::timer_sound(timers, 2000, TimerCall::Change, 1, 1);
         let sed = self.sed_value();
-        self.timer_sound(1500, TimerCall::Dj, 3, sed);
+        Self::timer_sound(timers, 1500, TimerCall::Dj, 3, sed);
         true
     }
 
@@ -1248,14 +1200,15 @@ mod tests {
     fn music_sections() {
         let mut m = music();
         let mut out = Out::default();
+        let mut timers = Timers::default();
         m.play(0, &mut out);
-        m.zone(1, 1, &mut || 0, &mut out);
+        m.zone(1, 1, &mut timers, &mut || 0, &mut out);
         assert_eq!((m.section, m.last_cue), (1, 1));
-        m.zone(2, 1, &mut || 0, &mut out);
+        m.zone(2, 1, &mut timers, &mut || 0, &mut out);
         assert_eq!((m.section, m.section_exit), (1, 1));
-        m.zone(-1, 0, &mut || 0, &mut out);
+        m.zone(-1, 0, &mut timers, &mut || 0, &mut out);
         assert_eq!((m.section, m.last_cue, m.owner), (0, 2, -1));
-        m.zone(0, 9, &mut || 0, &mut out);
+        m.zone(0, 9, &mut timers, &mut || 0, &mut out);
         assert_eq!(m.last_cue, 9);
     }
 
@@ -1283,10 +1236,25 @@ mod tests {
         assert_eq!(m.song.as_ref().unwrap().level, 127);
     }
 
-    fn ticks(m: &mut Music, n: usize, out: &mut Out) {
+    /// The driver's passes over the shared table, the music's calls made.
+    pub(super) fn passes(m: &mut Music, timers: &mut Timers, n: usize, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
         for _ in 0..n {
-            m.timer_tick(&mut || 0, out);
+            timers.pass(|table, t| match t.call {
+                Call::Music(c) => m.timer_call(c, t, table, draw, out),
+                Call::Sound(_) => true,
+            });
         }
+    }
+
+    fn ticks(m: &mut Music, timers: &mut Timers, n: usize, out: &mut Out) {
+        passes(m, timers, n, &mut || 0, out);
+    }
+
+    fn calls(timers: &Timers) -> Vec<(TimerCall, i32, i32, i32)> {
+        timers.running().filter_map(|t| match t.call {
+            Call::Music(c) => Some((c, t.left, t.a, t.b)),
+            Call::Sound(_) => None,
+        }).collect()
     }
 
     /// A music zone of value 11 entered from another region: the ending
@@ -1298,23 +1266,23 @@ mod tests {
     fn zone_11_goes_to_the_hub_song() {
         let mut m = music();
         let mut out = Out::default();
+        let mut timers = Timers::default();
         m.start_race(0, false, false, &mut out);
-        m.zone(-1, 0, &mut || 0, &mut out);
-        m.zone(0, 11, &mut || 0, &mut out);
+        m.zone(-1, 0, &mut timers, &mut || 0, &mut out);
+        m.zone(0, 11, &mut timers, &mut || 0, &mut out);
         assert_eq!((m.last_cue, m.cues_on, m.armed), (11, false, false));
-        let t: Vec<_> = m.timers().map(|t| (t.call, t.left, t.a, t.b)).collect();
-        assert_eq!(t, vec![(TimerCall::Change, 2000, 0, 1), (TimerCall::Dj, 1500, 1, 0)]);
+        assert_eq!(calls(&timers), vec![(TimerCall::Change, 2000, 0, 1), (TimerCall::Dj, 1500, 1, 0)]);
         // Disarmed: staying in the zone does nothing more.
-        m.zone(0, 11, &mut || 0, &mut out);
-        assert_eq!(m.timers().count(), 2);
-        ticks(&mut m, 149, &mut out);
+        m.zone(0, 11, &mut timers, &mut || 0, &mut out);
+        assert_eq!(timers.running().count(), 2);
+        ticks(&mut m, &mut timers, 149, &mut out);
         assert!(m.dj_timers.is_empty());
-        ticks(&mut m, 1, &mut out);
+        ticks(&mut m, &mut timers, 1, &mut out);
         assert_eq!(m.dj_timers, vec![(1, 0)]);
-        ticks(&mut m, 49, &mut out);
+        ticks(&mut m, &mut timers, 49, &mut out);
         assert_eq!(m.request, None);
-        ticks(&mut m, 1, &mut out);
-        assert_eq!((m.request, m.timers().count()), (Some(0), 0));
+        ticks(&mut m, &mut timers, 1, &mut out);
+        assert_eq!((m.request, timers.running().count()), (Some(0), 0));
         m.frame(&Focus::default(), &mut Mix::default(), &mut || 0, &mut out);
         let s = m.song.as_ref().unwrap();
         assert_eq!((m.songs[s.index].name.as_str(), s.tag, s.early), ("Peak1", 1, 12));
@@ -1330,13 +1298,14 @@ mod tests {
         let mut m = music();
         m.setup.dj = false;
         let mut out = Out::default();
-        m.zone(0, 11, &mut || 0, &mut out);
-        assert_eq!(m.timers().next().map(|t| t.b), Some(0));
-        m.set_audio_paused(true);
-        ticks(&mut m, 300, &mut out);
+        let mut timers = Timers::default();
+        m.zone(0, 11, &mut timers, &mut || 0, &mut out);
+        assert_eq!(timers.running().next().map(|t| t.b), Some(0));
+        timers.held = true;
+        ticks(&mut m, &mut timers, 300, &mut out);
         assert_eq!(m.request, None);
-        m.set_audio_paused(false);
-        ticks(&mut m, 200, &mut out);
+        timers.held = false;
+        ticks(&mut m, &mut timers, 200, &mut out);
         assert_eq!(m.request, Some(0));
     }
 
@@ -1350,23 +1319,21 @@ mod tests {
     fn a_song_change() {
         let mut m = music();
         let mut out = Out::default();
+        let mut timers = Timers::default();
         m.start_race(0, false, false, &mut out);
         m.dj_speaking = true;
-        assert!(!m.change_song(false, &mut || 0, &mut out));
-        ticks(&mut m, 30, &mut out);
-        let t: Vec<_> = m.timers().map(|t| (t.call, t.left)).collect();
+        assert!(!m.change_song(false, &mut timers, &mut || 0, &mut out));
+        ticks(&mut m, &mut timers, 30, &mut out);
+        let t: Vec<_> = calls(&timers).into_iter().map(|(c, left, _, _)| (c, left)).collect();
         assert_eq!(t, vec![(TimerCall::Retry, 100)]);
         m.dj_speaking = false;
         let mut draws = [0x4000u32, 0].into_iter();
-        for _ in 0..10 {
-            m.timer_tick(&mut || draws.next().unwrap(), &mut out);
-        }
+        passes(&mut m, &mut timers, 10, &mut || draws.next().unwrap(), &mut out);
         assert_eq!((m.last_cue, m.cues_on, m.current), (18, false, 2));
-        let t: Vec<_> = m.timers().map(|t| (t.call, t.left, t.a, t.b)).collect();
-        assert_eq!(t, vec![(TimerCall::Change, 1990, 1, 1), (TimerCall::Dj, 1490, 3, 7)]);
-        ticks(&mut m, 198, &mut out);
+        assert_eq!(calls(&timers), vec![(TimerCall::Change, 1990, 1, 1), (TimerCall::Dj, 1490, 3, 7)]);
+        ticks(&mut m, &mut timers, 198, &mut out);
         assert_eq!((m.request, m.dj_timers.clone()), (None, vec![(3, 7)]));
-        ticks(&mut m, 1, &mut out);
+        ticks(&mut m, &mut timers, 1, &mut out);
         assert_eq!((m.request, m.dj_timers.clone()), (Some(1), vec![(3, 7)]));
         m.frame(&Focus::default(), &mut Mix::default(), &mut || 0, &mut out);
         assert_eq!((m.song(), m.last_race_song, m.last_cue), (Some(2), 2, 0));
@@ -1412,6 +1379,7 @@ mod tests {
 /// `SSX3_EXTRACTED`, the extracted dump's root).
 #[cfg(test)]
 mod disc_tests {
+    use super::tests::passes;
     use super::*;
     use crate::path::{Platform, Queue};
 
@@ -1587,13 +1555,14 @@ mod disc_tests {
         m.start_race(0, false, false, &mut d);
         let focus = Focus::default();
         let (mut frames, mut timer_ticks) = (0.0, 0);
+        let mut timers = Timers::default();
         let zone_at = 60 * 20;
         let (mut stop, mut hub_at) = (None, None);
         for tick in 1..60 * 180 {
             let now = 1000 + tick * 1000 / 60;
             d.advance(now);
             if tick >= zone_at {
-                m.zone(0, 11, &mut || 0, &mut d);
+                m.zone(0, 11, &mut timers, &mut || 0, &mut d);
             }
             if tick % 5 == 0 {
                 m.service(now, Pass::Main, &mut d);
@@ -1601,7 +1570,7 @@ mod disc_tests {
             m.service(now, Pass::Driver, &mut d);
             while timer_ticks < tick * 100 / 60 {
                 timer_ticks += 1;
-                m.timer_tick(&mut || 0, &mut d);
+                passes(&mut m, &mut timers, 1, &mut || 0, &mut d);
             }
             if tick > zone_at && stop.is_none() && m.song() == Some(go) && m.node() == -1 {
                 stop = Some(tick);

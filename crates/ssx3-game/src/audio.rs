@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 
@@ -185,6 +185,16 @@ impl Voice {
     /// requests and sequencer notes bypass the game voice's hysteresis.
     pub fn set_pitch(&self, pitch: f32) {
         self.0.pitch.store(pitch.max(0.0).to_bits(), Ordering::Relaxed);
+    }
+
+    /// A level alone sent as the sound object sends one (`0x2ABC88`): only
+    /// when it moves by more than 4 from the last.
+    pub fn send_level(&self, level: i32) {
+        let level = level.clamp(0, 127);
+        if snd::level_moves(self.0.sent.load(Ordering::Relaxed), level) {
+            self.0.sent.store(level, Ordering::Relaxed);
+            self.0.level.store(level, Ordering::Relaxed);
+        }
     }
 
     /// The game voice's pitch send (`0x2ABBA0`), in SPU 4.12 units.
@@ -638,6 +648,12 @@ impl Spatial {
         Spatial { flat: true, ..Spatial::new(0.0, 0.0) }
     }
 
+    /// The distance forgotten (`0x2AD538`, the resume's: every record's
+    /// `+0x5C` −1), so the next update takes doppler 1 as a first one does.
+    pub fn forget(&mut self) {
+        self.last = None;
+    }
+
     /// With a reference volume other than 127.
     pub fn with_reference(self, reference: i32) -> Self {
         Spatial { reference, ..self }
@@ -758,6 +774,7 @@ pub struct Audio<'w, 's> {
     sources: ResMut<'w, Assets<VoiceSource>>,
     sounds: Res<'w, Sounds>,
     rand: ResMut<'w, SndRand>,
+    records: ResMut<'w, VoiceRecords>,
 }
 
 impl Audio<'_, '_> {
@@ -770,8 +787,11 @@ impl Audio<'_, '_> {
             info!("sound: bank {bank} slot {slot} at {volume}");
         }
         // The start's level, nothing sent yet: the first 3D update's goes
-        // through whatever it is.
-        self.start(bank, slot, gain.master, gain.level(volume), snd::VELOCITY, snd::KEY, snd::BEND, azimuth_int(azimuth) as u16, pitch)
+        // through whatever it is. The sound object's voices are its voice
+        // manager's records (a sequencer's notes aren't).
+        let voice = self.start(bank, slot, gain.master, gain.level(volume), snd::VELOCITY, snd::KEY, snd::BEND, azimuth_int(azimuth) as u16, pitch)?;
+        self.records.0.push(Arc::downgrade(&voice.0));
+        Some(voice)
     }
 
     /// A sequencer's note (`0x3B8AC8` → `0x3B6370`): the slot played at the
@@ -811,16 +831,67 @@ pub fn azimuth_int(radians: f32) -> i32 {
     (radians * 65536.0 / std::f32::consts::TAU) as i32
 }
 
+/// The voice manager's records (`+0x8EC`, 64 of them): every voice the
+/// sound object started (`voice_start` `0x2ACD08`), which its pause and
+/// resume walk.
+#[derive(Resource, Default)]
+pub struct VoiceRecords(Vec<Weak<VoiceCtrl>>);
+
+impl VoiceRecords {
+    fn live(&mut self) -> impl Iterator<Item = Voice> + '_ {
+        self.0.retain(|w| w.strong_count() > 0);
+        self.0.iter().filter_map(Weak::upgrade).map(Voice).filter(Voice::playing)
+    }
+
+    /// `0x2ACFD0`'s walk (`0x2AC7F0` on each record): a record not ended
+    /// (`0x2AB8A8`) and not stopping (`+0x54`) gets pitch 0
+    /// (`voice_set_pitch`) and level 0 (`0x2ABC88`), each past its
+    /// hysteresis.
+    fn pause_all(&mut self) {
+        for v in self.live().filter(|v| !v.0.stop.load(Ordering::Relaxed)) {
+            v.send_pitch(0);
+            v.send_level(0);
+        }
+    }
+
+    /// `0x2AD028`'s walk (`0x2AC858`): each record not ended gets pitch
+    /// 0x1000 (its level waits for the next 3D update).
+    fn resume_all(&mut self) {
+        for v in self.live() {
+            v.send_pitch(0x1000);
+        }
+    }
+}
+
+/// A change of the sound object's pause in this tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PauseChange {
+    /// `audio_pause` (`0x289898`), as the pause menu opens: the voices
+    /// paused (`voices_pause_all` `0x29CB50`), the song (`music_pause`).
+    Pause,
+    /// `audio_resume` (`0x2898E0`), in the audio frame (state 6) once the
+    /// game-state word's pause bit is clear: after the frame's voice
+    /// manager tick, the song and the voices resumed (`0x29CB98`: the
+    /// world triggers kept, `wtrig_keep_all`; every distance −1,
+    /// `0x2AD538`).
+    Resume,
+}
+
 /// The game's audio frame (`audio_tick`, `0x285920`), at the game's rate
-/// counted off the race's ticks (`ssx3_audio::frame::Pacing`: 50 a second,
+/// counted off the game's ticks (`ssx3_audio::frame::Pacing`: 50 a second,
 /// after 5 of every 6 ticks): how many have come and the last one's time
-/// (its ticks × 1/60). Each system does its part of the frame once for
-/// each frame that comes ([`AudioFrame::take`]).
+/// (its ticks × 1/60), and the sound object's pause. Each system does its
+/// part of the frame once for each frame that comes ([`AudioFrame::take`]);
+/// the voices' callbacks and 3D updates only in a frame of the voice
+/// manager's ([`AudioFrame::voices`]).
 #[derive(Resource, Default)]
 pub struct AudioFrame {
     pacing: ssx3_audio::frame::Pacing,
     count: u64,
     dt: f32,
+    voices: bool,
+    paused: bool,
+    change: Option<PauseChange>,
 }
 
 impl AudioFrame {
@@ -836,14 +907,99 @@ impl AudioFrame {
             self.dt
         })
     }
+
+    /// Whether the last frame ran the voice manager's tick
+    /// (`voice_manager_tick` `0x2AB4C8`: its dt 0 while the manager is
+    /// paused, `+0x8E8`, and `voice_tick` `0x2AB3D8` does nothing unless
+    /// dt > 0): every voice's callback and 3D update.
+    pub fn voices(&self) -> bool {
+        self.voices
+    }
+
+    /// The sound object's pause (`+0x5FB4`; its voice manager's `+0x8E8`,
+    /// the timers' hold).
+    pub fn paused(&self) -> bool {
+        self.paused
+    }
+
+    /// What this tick did to the pause.
+    pub fn change(&self) -> Option<PauseChange> {
+        self.change
+    }
 }
 
-/// Each race tick, right after the race's step: the audio frame, if the
-/// game would draw one after this tick.
-pub(crate) fn frame_tick(mut frame: ResMut<AudioFrame>) {
-    if let Some(dt) = frame.pacing.tick() {
+/// The sound object's timers ([`ssx3_audio::timer`]): the one table every
+/// sound's timers share, and the sound driver's passes counted off the
+/// game's ticks.
+#[derive(Resource, Default)]
+pub struct SoundTimers {
+    pub table: ssx3_audio::timer::Timers,
+    pub clock: ssx3_audio::timer::Clock,
+}
+
+/// `sound_pause_click` (`0x294C70`): MAIN 0 at the default volume, mix 5,
+/// no position (`sound_play_simple`).
+fn pause_click() -> (u8, usize) {
+    (bank::MAIN, 0)
+}
+
+/// `OVUISound`'s play (`0x1A2FA8`): its id as a front-end sound
+/// (`fe_sound` `0x294CA0`: 1 → 11, 2 → 12, 3 → 10, 4 → 13, 5 and 6 → 9),
+/// that one MAIN's slot (11 → 2, 12 → 1, 10 → 4, 13 → 13, 9 → 3) played
+/// through the sound object's `+0xC` interface (`0x483028`, its `+0xC`
+/// `sound_play_simple` `0x2909E8`: bank 0, mix 5).
+pub fn ov_ui_sound(id: u32) -> Option<usize> {
+    match id {
+        1 => Some(2),
+        2 => Some(1),
+        3 => Some(4),
+        4 => Some(13),
+        5 | 6 => Some(3),
+        _ => None,
+    }
+}
+
+/// Plays the overlays' UI sounds this tick asked for.
+pub fn play_ui_sounds(audio: &mut Audio, mixer: &Mixer, ids: impl IntoIterator<Item = u32>) {
+    for slot in ids.into_iter().filter_map(ov_ui_sound) {
+        audio.play(bank::MAIN, slot, mixer.voice(ssx3_audio::mix::cat::EFFECTS), 127, 0.0, 1.0);
+    }
+}
+
+/// Each game tick, before the race's: the pause (`audio_pause` as the
+/// pause menu opens, with its click), the GameModule's tick count (none
+/// with the pause menu up or while the race waits for the views), the
+/// audio frame if the draw would run one after this tick (none while the
+/// race waits), and in it the resume (`audio_resume`) once no pause holds
+/// the game.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn frame_tick(ride: Option<Res<crate::ride::Ride>>, hud: Option<Res<crate::hud::GameHud>>, stream: Option<Res<crate::stream::WorldStream>>, mut frame: ResMut<AudioFrame>, mut timers: ResMut<SoundTimers>, mut audio: Audio, mixer: Res<Mixer>) {
+    frame.change = None;
+    if ride.is_none() {
+        return;
+    }
+    let held = stream.is_some_and(|s| s.held);
+    let menu = hud.as_ref().is_some_and(|h| h.pause_menu_up());
+    if menu && !frame.paused {
+        audio.records.pause_all();
+        timers.table.held = true;
+        frame.paused = true;
+        frame.change = Some(PauseChange::Pause);
+        let (b, slot) = pause_click();
+        audio.play(b, slot, mixer.voice(ssx3_audio::mix::cat::EFFECTS), 127, 0.0, 1.0);
+    }
+    if let Some(dt) = frame.pacing.tick(!held && !menu, !held) {
         frame.count += 1;
         frame.dt = dt;
+        frame.voices = dt > 0.0 && !frame.paused;
+        // Audio state 6's last step: the pause flag set and the game-state
+        // word's pause bit (gp−0x6A0 bit 1) clear.
+        if frame.paused && !hud.as_ref().is_some_and(|h| h.paused()) {
+            audio.records.resume_all();
+            timers.table.held = false;
+            frame.paused = false;
+            frame.change = Some(PauseChange::Resume);
+        }
     }
 }
 
@@ -851,7 +1007,15 @@ pub struct SoundPlugin;
 
 impl Plugin for SoundPlugin {
     fn build(&self, app: &mut App) {
-        app.add_audio_source::<VoiceSource>().init_resource::<Sounds>().init_resource::<Mixer>().init_resource::<SndRand>().init_resource::<AudioFrame>().add_systems(Startup, load_sounds);
+        app.add_audio_source::<VoiceSource>()
+            .init_resource::<Sounds>()
+            .init_resource::<Mixer>()
+            .init_resource::<SndRand>()
+            .init_resource::<VoiceRecords>()
+            .init_resource::<AudioFrame>()
+            .init_resource::<SoundTimers>()
+            .add_systems(Startup, load_sounds)
+            .add_systems(FixedUpdate, frame_tick.after(crate::stream::tick).before(crate::ride::RaceTick));
     }
 }
 
@@ -894,24 +1058,54 @@ mod tests {
 
     #[test]
     fn delayed_sound_can_fire_without_an_audio_frame() {
+        use ssx3_audio::timer::{Call, Clock, SoundCall, Timers};
         let mut frames = ssx3_audio::frame::Pacing::default();
-        let mut timers = ssx3_ride::sound::SoundTimerClock::default();
+        let mut clock = Clock::default();
+        let mut timers = Timers::default();
         for _ in 0..4 {
-            frames.tick();
-            timers.tick(false);
+            frames.tick(true, true);
+            clock.tick();
         }
-        let mut left = ssx3_ride::sound::METER_DELAY;
+        timers.start(ssx3_ride::sound::METER_DELAY, Call::Sound(SoundCall { bank: 0, slot: 101, volume: 127, pitch: 0x1000, category: 9 }), 0, 0);
         for tick in 5..=13 {
-            let frame = frames.tick();
-            for _ in 0..timers.tick(false) {
-                if ssx3_ride::sound::sound_timer_due(&mut left) {
-                    assert_eq!(tick, 13);
-                    assert!(frame.is_none());
-                    return;
-                }
+            let frame = frames.tick(true, true);
+            let mut fired = false;
+            for _ in 0..clock.tick() {
+                timers.pass(|_, _| {
+                    fired = true;
+                    true
+                });
+            }
+            if fired {
+                assert_eq!(tick, 13);
+                assert!(frame.is_none());
+                return;
             }
         }
         panic!("meter delay did not fire on the driver's fifteenth pass");
+    }
+
+    /// The pause: every live record pitch 0 and level 0 (one stopping
+    /// left alone); the resume pitch 0x1000 and the level left at 0.
+    #[test]
+    fn the_pause_walks_the_records() {
+        let pitch = |voice: &Voice| f32::from_bits(voice.0.pitch.load(Ordering::Relaxed));
+        let mut records = VoiceRecords::default();
+        let make = |level: i32| {
+            let v = Voice(Arc::new(VoiceCtrl::default()));
+            v.0.alive.store(1, Ordering::Relaxed);
+            v.send_level(level);
+            v.send_pitch(0x1100);
+            v
+        };
+        let (a, b) = (make(100), make(90));
+        b.stop();
+        records.0.extend([Arc::downgrade(&a.0), Arc::downgrade(&b.0)]);
+        records.pause_all();
+        assert_eq!((pitch(&a), a.0.level.load(Ordering::Relaxed)), (0.0, 0));
+        assert_eq!(b.0.level.load(Ordering::Relaxed), 90);
+        records.resume_all();
+        assert_eq!((pitch(&a), a.0.level.load(Ordering::Relaxed)), (1.0, 0));
     }
 
     #[test]

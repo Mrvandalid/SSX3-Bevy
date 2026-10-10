@@ -524,6 +524,15 @@ impl Manager {
         }
     }
 
+    /// `wtrig_keep_all` (`0x2B6790`, from the audio's resume `0x29CB98`):
+    /// every live record marked touched, so the frame after the pause
+    /// releases none.
+    pub fn keep_all(&mut self) {
+        for r in self.records.iter_mut().filter(|r| r.live) {
+            r.touched = true;
+        }
+    }
+
     /// `wtrig_instance_stop` (`0x2B5480`): its sound stopped with 0.25 s.
     fn stop(&mut self, k: usize, crowds: &mut [Crowd], p: &mut impl Player) {
         let r = &mut self.records[k];

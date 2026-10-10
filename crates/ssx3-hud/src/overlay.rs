@@ -307,6 +307,13 @@ impl Overlays {
         self.game_states.last().is_some_and(|&k| k != 0)
     }
 
+    /// `ov_pause_menu_up` (`0x20CBE8`): the pause menu (`cOVTemplate_PauseMenu`,
+    /// id 5) is on the stack, a dialog over it or not. The GameModule's tick
+    /// then skips the world and its tick count (`0x230B10`).
+    pub fn pause_menu_up(&self) -> bool {
+        self.stack.iter().any(|s| s.id == 5)
+    }
+
     /// `ov_can_pause` (`0x20CC30`): no pause menu up, and no state on top.
     pub fn can_pause(&self) -> bool {
         !self.stack.iter().any(|s| s.id <= 6 && s.phase != 8) && self.stack.iter().all(|s| !s.active)

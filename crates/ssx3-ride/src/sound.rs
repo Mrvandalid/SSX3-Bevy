@@ -695,30 +695,6 @@ impl TimeWarning {
     }
 }
 
-/// The sound driver's 100-Hz timer passes (`0x2AD6C0`, `0x2AB610`),
-/// paced from the port's 60-Hz fixed ticks, independently of audio frames.
-#[derive(Debug, Default)]
-pub struct SoundTimerClock {
-    owed: u32,
-}
-
-impl SoundTimerClock {
-    /// The driver continues while timer counters are held (`+0x94`).
-    pub fn tick(&mut self, held: bool) -> u32 {
-        self.owed += 100;
-        let passes = self.owed / 60;
-        self.owed %= 60;
-        if held { 0 } else { passes }
-    }
-}
-
-/// One running, one-shot timer pass (`timer_tick`, `0x2AB550`): subtract
-/// 10 milliseconds, then fire when strictly below 5 milliseconds.
-pub fn sound_timer_due(left: &mut i32) -> bool {
-    *left -= 10;
-    *left < 5
-}
-
 /// A world script's sound by its number (natives 30 and 31, `0x2971C8`,
 /// `0x297678`): below 100 MOUNTAIN n, 100–149 bank 8, 150–199 bank 9 (n
 /// less 100 or 150; banks the world list doesn't name), from 200 TRANSPORT
@@ -809,40 +785,6 @@ pub fn grunt(kind: u8, first_player: bool, character: usize, variant: u32, speed
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn sound_timer_clock_and_integer_boundaries() {
-        let mut clock = SoundTimerClock::default();
-        assert_eq!([clock.tick(false), clock.tick(false), clock.tick(false)], [1, 2, 2]);
-        assert_eq!((0..60).map(|_| clock.tick(false)).sum::<u32>(), 100);
-        for (delay, expected) in [(METER_DELAY, 15), (KNOCKOUT_DELAY, 25), (LEVEL_DELAY, 40)] {
-            let mut left = delay;
-            let fired = (1..=expected).find(|_| sound_timer_due(&mut left));
-            assert_eq!(fired, Some(expected));
-            assert_eq!(left, 0);
-        }
-        let mut left = 15;
-        assert!(!sound_timer_due(&mut left)); // five left does not fire
-        assert!(sound_timer_due(&mut left));
-        let mut left = 14;
-        assert!(sound_timer_due(&mut left)); // four left does
-    }
-
-    #[test]
-    fn sound_timers_continue_driver_phase_while_held() {
-        let mut clock = SoundTimerClock::default();
-        let mut left = 20;
-        for _ in 0..clock.tick(false) {
-            assert!(!sound_timer_due(&mut left));
-        }
-        assert_eq!(left, 10);
-        assert_eq!(clock.tick(true), 0);
-        assert_eq!(left, 10);
-        // The driver has continued through the hold, rather than saving
-        // its two passes to be applied to the timer after resume.
-        assert_eq!(clock.tick(false), 2);
-        assert!(sound_timer_due(&mut left));
-    }
 
     #[test]
     fn world_sounds_use_selected_event_id() {

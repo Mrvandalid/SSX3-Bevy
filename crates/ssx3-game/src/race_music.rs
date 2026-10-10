@@ -7,8 +7,10 @@
 //! read as PATH queues them.
 //!
 //! Clocks: PATH's on the race's 60 Hz tick (its main pass every 5 ticks, the
-//! driver's every tick); the music's timers on the sound driver's tick, 100
-//! a second counted off the race's; the game's audio frame, which runs per
+//! driver's every tick); the sound object's one timer table
+//! (`audio::SoundTimers`: the music's timers and the riding delays) on the
+//! sound driver's tick, 100 a second counted off the game's; the game's
+//! audio frame, which runs per
 //! drawn frame, at 50 a second (PAL's display), counted off the same ticks
 //! (`audio::AudioFrame`); the sound object's generator `rand_clock`'s
 //! (`crate::rand_clock`);
@@ -24,6 +26,7 @@ use bevy::audio::{AddAudioSource, ChannelCount, Decodable, PlaybackSettings, Sam
 use bevy::prelude::*;
 use ssx3_audio::music::{Focus, Music, Output, Setup};
 use ssx3_audio::path::{Pass, Platform, Queue};
+use ssx3_audio::timer::{Call, SoundCall};
 use ssx3_formats::ea_audio::Bank;
 use ssx3_formats::path_map;
 use ssx3_formats::world::painter::setting;
@@ -193,10 +196,9 @@ pub struct RaceMusic {
     shot_end: u32,
     /// Converted audio found: without it nothing is read.
     audible: bool,
-    /// Ticks since the race began (PATH's clock), the sound driver's ticks
-    /// run (the timers'), the last audio frame taken.
+    /// Ticks since the race began (PATH's clock), the last audio frame
+    /// taken.
     ticks: u64,
-    driver_ticks: u64,
     frame_seen: u64,
     entered: bool,
     clock: Option<f32>,
@@ -400,7 +402,6 @@ fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<Musi
         shot_end: 0,
         audible,
         ticks: 0,
-        driver_ticks: 0,
         frame_seen: 0,
         entered: false,
         clock: None,
@@ -414,8 +415,24 @@ fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<Musi
 /// Each race tick, after the sounds: the race's music events, the music
 /// zones, PATH's service, the timers, and the audio frames due.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn tick(ride: Option<Res<Ride>>, rm: Option<ResMut<RaceMusic>>, speech: Option<Res<crate::speech::RaceSpeech>>, mut mixer: ResMut<Mixer>, mut audio: Audio, frame: Res<audio::AudioFrame>, mut clock: ResMut<crate::rand_clock::RandClock>) {
-    let (Some(ride), Some(mut rm)) = (ride, rm) else { return };
+pub(crate) fn tick(ride: Option<Res<Ride>>, rm: Option<ResMut<RaceMusic>>, speech: Option<Res<crate::speech::RaceSpeech>>, mut mixer: ResMut<Mixer>, mut audio: Audio, frame: Res<audio::AudioFrame>, mut timers: ResMut<audio::SoundTimers>, mut clock: ResMut<crate::rand_clock::RandClock>) {
+    let Some(ride) = ride else { return };
+    let timers = &mut *timers;
+    let passes = timers.clock.tick();
+    let mut due = Vec::new();
+    let Some(mut rm) = rm.filter(|rm| rm.music.is_some()) else {
+        // Without the music's data the table holds the riding delays alone.
+        for _ in 0..passes {
+            timers.table.pass(|_, t| {
+                if let Call::Sound(c) = t.call {
+                    due.push(c);
+                }
+                true
+            });
+        }
+        play_due(&mut audio, &mixer, due);
+        return;
+    };
     let rm = &mut *rm;
     let Some(music) = rm.music.as_mut() else { return };
     let Some(you) = ride.race.racers.first() else { return };
@@ -439,6 +456,7 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, rm: Option<ResMut<RaceMusic>>, speec
     if ride.is_added() {
         if rm.entered {
             music.race_leave(&mut io);
+            timers.table.clear();
         }
         rm.entered = false;
         rm.finished = false;
@@ -480,7 +498,7 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, rm: Option<ResMut<RaceMusic>>, speec
         let (x, y) = (you.board.pos.x, you.board.pos.y);
         let rec = p.layer(setting::MUSIC).and_then(|l| l.record(x, y));
         let (a, b) = rec.and_then(|r| Some((r.int(1)?, r.int(2)?))).unwrap_or((-1, -1));
-        music.zone(a, b, &mut draw, &mut io);
+        music.zone(a, b, &mut timers.table, &mut draw, &mut io);
         let mix = p.layer(setting::MIX).and_then(|l| l.record(x, y)).and_then(|r| r.int(1)).unwrap_or(0);
         mixer.0.apply(mix);
     }
@@ -492,16 +510,33 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, rm: Option<ResMut<RaceMusic>>, speec
         music.service(now, Pass::Main, &mut io);
     }
     music.service(now, Pass::Driver, &mut io);
-    // The timers, on the sound driver's ticks this race tick owes (100 a
-    // second).
-    while rm.driver_ticks < rm.ticks * 100 / 60 {
-        rm.driver_ticks += 1;
-        music.timer_tick(&mut draw, &mut io);
+    // `audio_pause`'s `music_pause` (`0x2B3798`), and the audio's own
+    // pause flag (the intensity's hold).
+    if frame.change() == Some(audio::PauseChange::Pause) {
+        music.set_paused(true, &mut io);
+        music.set_audio_paused(true);
     }
-    // The audio frame, if one follows this tick.
+    // The shared timers, on the sound driver's passes this tick owes (100
+    // a second): the music's calls made, the riding one-shots played.
+    for _ in 0..passes {
+        timers.table.pass(|table, t| match t.call {
+            Call::Music(c) => music.timer_call(c, t, table, &mut draw, &mut io),
+            Call::Sound(c) => {
+                due.push(c);
+                true
+            }
+        });
+    }
+    play_due(&mut audio, &mixer, due);
+    // The audio frame, if one follows this tick; in it, after the music's
+    // part, `audio_resume`'s `music_resume` (`0x2B37C0`).
     let focus = focus(you);
     if frame.take(&mut rm.frame_seen).is_some() {
         music.frame(&focus, &mut mixer.0, &mut draw, &mut io);
+        if frame.change() == Some(audio::PauseChange::Resume) {
+            music.set_paused(false, &mut io);
+            music.set_audio_paused(false);
+        }
     }
     if !rm.audible {
         let mut scratch = vec![0.0; (OUT_RATE / 60 * 2) as usize];
@@ -512,7 +547,12 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, rm: Option<ResMut<RaceMusic>>, speec
     let wind = audio::Gain { scalar: music.wind, master: mixer.0.master() };
     match (&rm.wind, music.wind_on) {
         (None, true) => rm.wind = audio.play(audio::bank::MAIN, 32, wind, 127, 0.0, 1.0),
-        (Some(v), true) => v.send(wind.level(127), 0.0),
+        // Its level as the voice manager's tick sends it (none while paused).
+        (Some(v), true) => {
+            if frame.voices() {
+                v.send(wind.level(127), 0.0);
+            }
+        }
         (Some(v), false) => {
             v.stop();
             rm.wind = None;
@@ -528,6 +568,14 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, rm: Option<ResMut<RaceMusic>>, speec
         }
     } else {
         music.log.clear();
+    }
+}
+
+/// The riding one-shots whose timers ran out, played (mix 9, no position).
+fn play_due(audio: &mut Audio, mixer: &Mixer, due: Vec<SoundCall>) {
+    for c in due {
+        let gain = mixer.voice(usize::from(c.category));
+        audio.play(c.bank, usize::from(c.slot), gain, c.volume, 0.0, c.pitch as f32 / 4096.0);
     }
 }
 

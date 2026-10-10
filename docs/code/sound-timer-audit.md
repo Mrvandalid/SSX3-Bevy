@@ -67,3 +67,27 @@ driver pass fires at tick 13, which has no 50-Hz audio frame. Game compilation
 was stopped during the cold dependency build; the coordinating agent runs
 the all-target game clippy and tests using its existing main-checkout build.
 No live PCSX2 comparison was performed.
+
+## The shared table and the pause (2026-10-10, second pass)
+
+The timers are now the game's one table (`ssx3_audio::timer::Timers`, held
+by `audio::SoundTimers`): 48 slots, the first free one for every start
+(`timer_sound`), the music's three calls and the riding one-shots in the
+same slots, a call able to start a timer in a later slot that runs in the
+same pass, a pass count and the hold. `Music` no longer keeps timers of its
+own: `Music::zone` and `Music::change_song` start theirs in the table, and
+`Music::timer_call` makes a music call when the pass reaches it. The passes
+run in `race_music` on every game tick (the race's wait included: the
+driver thread doesn't stop for it), 100 a second; the riding one-shots due
+play after the tick's passes. A race left clears the table (`0x2ADAC8`); the
+port's reset of its riding sounds cancels only the riding delays.
+
+The hold is `voices_pause_all`'s (`0x29CB50`, voice manager `+0x26C` = the
+timer object's `+0x94`), set as the pause menu opens and cleared by
+`voices_resume_all` (`0x29CB98`) in the first audio frame after it closes,
+not the game-state word: [sound.md](sound.md), *Pause*. A held pass neither
+counts nor ticks; the driver's phase goes on.
+
+Left: the passes stay aligned to the 60 Hz ticks (one or two a tick), not
+the driver thread's own clock; the music's change timer's look at the song
+(`song_path_status`) is at the pass's place in the tick.

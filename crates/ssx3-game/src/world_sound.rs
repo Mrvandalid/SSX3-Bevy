@@ -442,8 +442,49 @@ fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>, mut ws: R
     let Some(infos) = triggers.infos.as_ref() else { return };
     let Some(cam) = ride.camera.as_ref() else { return };
     let ws = &mut *ws;
-    // The audio frame, if one follows this tick.
+    // The audio frame, if one follows this tick; the voices' part of it
+    // (their callbacks and 3D update) only in the voice manager's frames.
     let frame_dt = frame.take(&mut ws.frame_seen);
+    let voices_dt = frame_dt.filter(|_| frame.voices());
+    // The pause and the resume on the sequences' records (kind 2): pitch 0
+    // and level 0 to the sequencer, each past its hysteresis, then the
+    // library's pause (`0x2AC7F0` → `0x3B9850`); the resume's pitch 0x1000
+    // and the library's resume (`0x2AC858` → `0x3B9918`), every distance
+    // forgotten (`0x2AD538`), and the world triggers' records all kept
+    // (`wtrig_keep_all` `0x2B6790`). (The library's pause is taken as
+    // holding the sequences' clock: no sequencer ticks while paused.)
+    if let Some(change) = frame.change() {
+        let master = mixer.voice(0).master;
+        let mut notes = NoteVoices { audio: &mut audio, notes: &mut ws.notes, next: &mut ws.next, master };
+        for s in ws.sequences.values_mut() {
+            match change {
+                crate::audio::PauseChange::Pause if !s.stopped => {
+                    if let Some(pitch) = ssx3_audio::snd::pitch_change(s.sent_pitch, 0) {
+                        s.sent_pitch = pitch;
+                        ws.seq.set_pitch(s.handle, pitch as u16, &mut notes);
+                    }
+                    if ssx3_audio::snd::level_moves(s.sent, 0) {
+                        s.sent = 0;
+                        ws.seq.set_level(s.handle, 0, &mut notes);
+                    }
+                }
+                crate::audio::PauseChange::Pause => {}
+                crate::audio::PauseChange::Resume => {
+                    if let Some(pitch) = ssx3_audio::snd::pitch_change(s.sent_pitch, 0x1000) {
+                        s.sent_pitch = pitch;
+                        ws.seq.set_pitch(s.handle, pitch as u16, &mut notes);
+                    }
+                    s.spatial.forget();
+                }
+            }
+        }
+        if change == crate::audio::PauseChange::Resume {
+            ws.manager.keep_all();
+            for p in ws.voices.values_mut() {
+                p.spatial.forget();
+            }
+        }
+    }
     // The zone loop (`zone_sound_tick`, then `zone_loop_keep` later in the
     // audio frame): a new location for the first rider starts it in an
     // event's own section, else stops it and fades banks 8 and 9's voices.
@@ -588,13 +629,18 @@ fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>, mut ws: R
     if ride.last.finished.contains(&0) {
         crowd.cheer(2, levels, &mut out);
     }
-    // The audio frame's records and crowd (`crowd_tick`).
-    if let Some(dt) = frame_dt {
-        ws.manager.frame(infos, &mut ws.crowds, &mut out);
+    // The audio frame's records (`wtrig_instances_update`, nothing while
+    // the sound object is paused, `+0x5FB0`) and crowd (`crowd_tick`).
+    if frame_dt.is_some() {
+        if !frame.paused() {
+            ws.manager.frame(infos, &mut ws.crowds, &mut out);
+        }
         for c in &mut ws.crowds {
             c.update(levels, &mut out);
             // The voices' callback before their 3D update: the cheer's bend.
-            c.bend_voices(dt, levels, &mut out);
+            if let Some(dt) = voices_dt {
+                c.bend_voices(dt, levels, &mut out);
+            }
         }
     }
     // The crowds' camera flashes come by the crowd's state (the first
@@ -607,7 +653,7 @@ fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>, mut ws: R
     }
     // The audio frame's 3D update.
     let listener = Listener::new(cam.view, cam.look);
-    if let Some(dt) = frame_dt {
+    if let Some(dt) = voices_dt {
         ws.voices.retain(|_, p| {
             if !p.voice.playing() {
                 return false;
@@ -629,7 +675,7 @@ fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>, mut ws: R
     let master = mixer.voice(0).master;
     let mut notes = NoteVoices { audio: &mut audio, notes: &mut ws.notes, next: &mut ws.next, master };
     let seq = &mut ws.seq;
-    if let Some(dt) = frame_dt {
+    if let Some(dt) = voices_dt {
         ws.sequences.retain(|_, s| {
             if !seq.playing(s.handle) {
                 return false;
@@ -655,6 +701,9 @@ fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>, mut ws: R
         });
     }
     let due = ws.frame * u64::from(ssx3_audio::snd::TICK_HZ) / 60;
+    if frame.paused() {
+        ws.seq_ticks = due;
+    }
     while ws.seq_ticks < due {
         ws.seq_ticks += 1;
         ws.seq.tick(&mut notes);
