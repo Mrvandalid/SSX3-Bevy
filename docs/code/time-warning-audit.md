@@ -1,0 +1,3 @@
+# Time-warning audit (2026-10-10)
+
+PAL `0x29C9D0`: unless blocked, requires GameModule event timer `+0x88` and rule-bit 9 clear. Remaining seconds are `(truncate_unsigned(limit_ticks × scale) − truncate_signed(elapsed_ticks × scale)) % 3600`, signed remainder; scale’s float bits are `0x3C888889`. `0x4135E8` truncates, not rounds. Elapsed ticks come through `0x28AF00` from riders-manager `+0x0C`. Positive changed values update `+0x607C`; 10/8/6/4/3/2/1 schedule MAIN78, volume127, mix9, delay450ms. Cache initialization/reset remains unresolved. The port lacks the event timer’s limit/running state and rule setup; race elapsed/start countdown cannot replace them. Audit only; no runtime change or tests. No renames.
