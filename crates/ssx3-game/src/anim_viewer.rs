@@ -203,10 +203,10 @@ fn viewer_input(
                     v.unstepped -= ssx3_ride::sim::DT;
                     let (stick, crouch, air) = (v.stick, v.crouch, v.air);
                     if air {
-                        v.lean.release();
+                        v.lean.release(0);
                         v.lean.coast();
                     } else {
-                        v.lean.ride(stick, VIEWER_SPEED, crouch, if crouch { ssx3_ride::lean::AnimAim::Rest } else { ssx3_ride::lean::AnimAim::Lean });
+                        v.lean.ride(stick, VIEWER_SPEED, crouch, if crouch { ssx3_ride::lean::AnimAim::Rest } else { ssx3_ride::lean::AnimAim::Lean }, 0);
                     }
                 }
                 let state = crate::ride::RideState { air: v.air, charging: v.crouch && !v.air, speed: VIEWER_SPEED, anim_lean: v.lean.anim, ..default() };

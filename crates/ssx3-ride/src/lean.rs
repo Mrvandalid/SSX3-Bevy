@@ -14,6 +14,10 @@ pub const LEAN_RATE_GAIN: f32 = 12.002403;
 pub const LEAN_RATE_MIN: f32 = 0.1;
 pub const LEAN_RATE_MAX: f32 = 14.001209;
 
+/// Surface types 2, 3 and 13 slow the lean's aim rate (`0x113F18`,
+/// [gp-0x7C30] at 0x49AE40, bits 0x3F4191FF).
+pub const POWDER_LEAN_RATE: f32 = 0.756134;
+
 /// How far the animation's lean moves per step (`0x131620`).
 pub const ANIM_LEAN_STEP: f32 = 1.0 / 30.0;
 
@@ -39,20 +43,21 @@ pub struct Lean {
 
 impl Lean {
     /// One 60 Hz step on the ground. `steer` is the stick, −1 to 1, and
-    /// `speed` is in cm/s; the anim lean as `anim` says.
-    pub fn ride(&mut self, steer: f32, speed: f32, charging: bool, anim: AnimAim) {
-        self.ride_aims(steer, speed, charging, anim);
+    /// `speed` is in cm/s; the anim lean as `anim` says, the aim rate
+    /// slowed on powder according to the ground's `surface` type.
+    pub fn ride(&mut self, steer: f32, speed: f32, charging: bool, anim: AnimAim, surface: u16) {
+        self.ride_aims(steer, speed, charging, anim, surface);
         self.coast();
     }
 
     /// [`Lean::ride`]'s aims alone, for a state that aims again after
     /// them, before the values move (`rider_smooth_values`).
-    pub fn ride_aims(&mut self, steer: f32, speed: f32, charging: bool, anim: AnimAim) {
+    pub fn ride_aims(&mut self, steer: f32, speed: f32, charging: bool, anim: AnimAim, surface: u16) {
         let mut target = steer.clamp(-1.0, 1.0);
         if charging {
             target = target.clamp(-CHARGING_LEAN, CHARGING_LEAN);
         }
-        self.aim(target * (speed / FULL_LEAN_SPEED).min(1.0));
+        self.aim(target * (speed / FULL_LEAN_SPEED).min(1.0), surface);
         match anim {
             AnimAim::Lean => (self.anim_target, self.anim_rate) = (self.value, ANIM_LEAN_STEP),
             AnimAim::Rest => (self.anim_target, self.anim_rate) = (0.0, ANIM_LEAN_STEP),
@@ -72,16 +77,19 @@ impl Lean {
     }
 
     /// Aimed at 0 (`rider_aim_lean(0)`), as the ollie does.
-    pub fn release(&mut self) {
-        self.aim(0.0);
+    pub fn release(&mut self, surface: u16) {
+        self.aim(0.0, surface);
     }
 
     /// `0x113E80` without the speed scale: the target, and a rate that grows
     /// with the distance to it.
-    fn aim(&mut self, target: f32) {
-        let rate = ((target - self.value).abs() * LEAN_RATE_GAIN).clamp(LEAN_RATE_MIN, LEAN_RATE_MAX);
+    fn aim(&mut self, target: f32, surface: u16) {
+        let mut rate = ((target - self.value).abs() * LEAN_RATE_GAIN).clamp(LEAN_RATE_MIN, LEAN_RATE_MAX);
+        if crate::surface::is_powder(surface) {
+            rate *= POWDER_LEAN_RATE;
+        }
         self.target = target;
-        self.rate = rate / 60.0;
+        self.rate = rate * (1.0 / 60.0);
     }
 }
 
@@ -134,14 +142,14 @@ mod tests {
     #[test]
     fn the_lean_closes_a_fifth_of_the_gap_per_step() {
         let mut l = Lean::default();
-        l.ride(1.0, 2000.0, false, AnimAim::Lean);
+        l.ride(1.0, 2000.0, false, AnimAim::Lean, 0);
         assert!((l.value - 0.2).abs() < 1e-3, "{}", l.value);
         // The animation's lean trails by a step and moves 1/30 per step.
         assert_eq!(l.anim, 0.0);
-        l.ride(1.0, 2000.0, false, AnimAim::Lean);
+        l.ride(1.0, 2000.0, false, AnimAim::Lean, 0);
         assert!((l.anim - 1.0 / 30.0).abs() < 1e-6);
         for _ in 0..60 {
-            l.ride(1.0, 2000.0, false, AnimAim::Lean);
+            l.ride(1.0, 2000.0, false, AnimAim::Lean, 0);
         }
         assert_eq!(l.value, 1.0);
         assert!(l.anim > 0.9);
@@ -151,13 +159,42 @@ mod tests {
     fn slow_riders_and_charging_jumps_lean_less() {
         let mut l = Lean::default();
         for _ in 0..200 {
-            l.ride(-1.0, FULL_LEAN_SPEED / 2.0, false, AnimAim::Lean);
+            l.ride(-1.0, FULL_LEAN_SPEED / 2.0, false, AnimAim::Lean, 0);
         }
         assert!((l.value + 0.5).abs() < 1e-4);
         let mut l = Lean::default();
         for _ in 0..200 {
-            l.ride(1.0, 2000.0, true, AnimAim::Lean);
+            l.ride(1.0, 2000.0, true, AnimAim::Lean, 0);
         }
         assert!((l.value - CHARGING_LEAN).abs() < 1e-4);
+    }
+
+    #[test]
+    fn powder_slows_the_lean_and_its_release_but_keeps_the_target() {
+        let mut snow = Lean::default();
+        snow.ride(1.0, 2000.0, false, AnimAim::Lean, 0);
+        for surface in [2, 3, 13] {
+            let mut powder = Lean::default();
+            powder.ride(1.0, 2000.0, false, AnimAim::Lean, surface);
+            assert_eq!(powder.target, snow.target);
+            assert!(powder.value < snow.value && powder.rate < snow.rate);
+            // A new zero aim uses the same surface rule; coasting
+            // afterwards keeps the stored rate, including off the snow.
+            powder.value = snow.value;
+            let mut released = snow;
+            released.release(0);
+            powder.release(surface);
+            assert_eq!(powder.target, released.target);
+            assert!(powder.rate < released.rate);
+            let rate = powder.rate;
+            powder.coast();
+            assert_eq!(powder.rate, rate);
+            assert!(powder.value > released.value - released.rate);
+        }
+        for surface in [1, 4, 12, 14] {
+            let mut lean = Lean::default();
+            lean.ride(1.0, 2000.0, false, AnimAim::Lean, surface);
+            assert_eq!(lean, snow);
+        }
     }
 }

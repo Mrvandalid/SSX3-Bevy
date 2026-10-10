@@ -2596,7 +2596,7 @@ impl Board {
                 } else {
                     crate::lean::AnimAim::Lean
                 };
-                self.lean.ride_aims(steer, self.vel.length(), charging, anim);
+                self.lean.ride_aims(steer, self.vel.length(), charging, anim, self.surface);
                 // While the turn round plays: riding, the anim lean and the
                 // brake aim at 0 at 1/30 a step (after the state's aims);
                 // crouching, the lean aims at 0. Then the values move.
@@ -2904,13 +2904,13 @@ impl Board {
                 ev.crouching = true;
                 if input.jump {
                     let turn = input.stick().clamp(-1.0, 1.0);
-                    self.lean.ride(turn, self.vel.length(), true, crate::lean::AnimAim::Rest);
+                    self.lean.ride(turn, self.vel.length(), true, crate::lean::AnimAim::Rest, self.surface);
                     self.aim_crouch(1.0, 0.0, false);
                 } else {
                     self.crouch_air = false;
                     ev.crouching = false;
                     ev.jumped = true;
-                    self.lean.release();
+                    self.lean.release(self.surface);
                     self.aim_crouch(0.0, 0.0, false);
                     self.lean.coast();
                 }
@@ -2987,7 +2987,7 @@ impl Board {
         let crouch = if self.press != 0 { 1.0 } else { self.crouch.value };
         self.rider_ollie(crouch);
         if self.press == 0 {
-            self.lean.release();
+            self.lean.release(self.surface);
             self.aim_crouch(0.0, 0.0, false);
         }
         (self.charge, self.grounded) = (0.0, false);
