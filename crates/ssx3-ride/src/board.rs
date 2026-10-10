@@ -2141,7 +2141,10 @@ impl Board {
             // counts first; Race applies that placement on receiving this
             // event, so the old wall count must not restart this tick.
             if !ev.placing {
-                ev.respawn = self.restart_reset_for_walls();
+                // Completion enters air before the checks, admitting the
+                // object/predictor thresholds too (`0x1210B0`). Air entry's
+                // `predict` above has already cleared the old prediction.
+                ev.respawn = if ev.reset_over { self.reset_if_stuck() } else { self.restart_reset_for_walls() };
             }
             return ev;
         }
@@ -4721,6 +4724,48 @@ mod tests {
         assert!(b.reset.is_some_and(|r| r.kind == 2 && r.progress == 0.0));
         assert_eq!(b.physics_mode(), crate::camera::Mode::Frozen);
         assert_eq!((b.pos, b.vel), (at, vel));
+    }
+
+    #[test]
+    fn object_stuck_check_uses_the_mode_after_reset_completion() {
+        let (w, t) = (slope(0.0), Tuning::default());
+        for (progress, count, restarted) in [(0.25, 6.0, false), (1.0 - 0.025, 6.0, true), (1.0 - 0.025, 5.0, false)] {
+            let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+            b.reset_to_path(0);
+            b.reset.as_mut().unwrap().progress = progress;
+            b.object_count = count;
+            let (at, vel, air_time) = (b.pos, b.vel, b.air_time);
+            let ev = b.step(&Input::default(), &w, &t, DT);
+            assert_eq!(ev.respawn, restarted);
+            assert_eq!(ev.reset_over, progress > 0.5);
+            if restarted {
+                assert!(b.reset.is_some_and(|r| r.kind == 2 && r.progress == 0.0));
+                assert_eq!(b.physics_mode(), crate::camera::Mode::Frozen);
+                assert_eq!((b.pos, b.vel, b.air_time), (at, vel, air_time));
+                assert!(!b.ground_post && ev.wall.is_none() && ev.landed.is_none());
+            } else if ev.reset_over {
+                assert!(b.reset.is_none());
+                assert_eq!(b.physics_mode(), crate::camera::Mode::Air);
+            } else {
+                assert!(b.reset.is_some_and(|r| r.kind == 0 && r.progress > progress));
+            }
+        }
+    }
+
+    #[test]
+    fn reset_completion_clears_the_old_prediction_before_stuck_checks() {
+        let (w, t) = (slope(0.0), Tuning::default());
+        for status in [1, 3] {
+            let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+            b.reset_to_path(0);
+            b.reset.as_mut().unwrap().progress = 1.0 - 0.025;
+            b.predictor.status = status;
+            b.predictor.time = 60.0;
+            let ev = b.step(&Input::default(), &w, &t, DT);
+            assert!(ev.reset_over && ev.launched && !ev.respawn);
+            assert!(b.reset.is_none());
+            assert_eq!((b.predictor.status, b.predictor.time_left()), (0, 0.0));
+        }
     }
 
     #[test]
