@@ -27,13 +27,13 @@ The UI engine's screen files (`DATA/UI/`), as the game's loader reads them ([doc
 |---|---|---|---|
 | 0x10 | `cUIGroup` | 0x90 | `+0x20` a count, `+0x24` the children's hashes: they move under the group |
 | 0x11 | `UIIcon` | 0x88 | `+0x20` flags (2 bits, the fit), `+0x24` the texture's hash, `+0x28`/`+0x2A` u16 width and height in hundredths of a pixel (`ui_icon_load`, `0x3984E8`) |
-| 0x12 | `UIListBox` | 0x31C | (`0x3992B8`, not read) |
+| 0x12 | `UIListBox` | 0x31C | `+0x20` 2 bits, the font; `+0x22` bit 0 a shadow, its colour `+0x24`–`+0x27` (`ui_listbox_load`, `0x399370`; [ui.md](../code/ui.md), *Pairs, list boxes and progress bars*) |
 | 0x13 | `UIMenu` | 0xA8 | `+0x20` a byte count, `+0x24` the items' hashes; `+0x95` the selected item |
-| 0x15 | `UIPair` | 0x80 | two children's hashes at `+0x20`, `+0x24` |
+| 0x15 | `UIPair` | 0x80 | two children's hashes at `+0x20`, `+0x24`: a label and its value |
 | 0x16 | `cUISlider` | 0x90 | two children at `+0x24`, `+0x28` |
 | 0x17 | `UIText` | 0xBC | `+0x20` 2 bits, the font (the engine's list: `fefont`, `hudfont`); `+0x22` bit 0 a drop shadow; `+0x24` the string key's hash; `+0x28`–`+0x2B` the shadow's colour (its last three bytes, R, G, B / 255) (`ui_text_load`, `0x39FF40`) |
 | 0x18 | `UIVector` | 0x90 | `+0x20` s8 the vertex count, `+0x21` s8 the triangle count, `+0x22` bit 0 indexed (else a strip), `+0x24` three byte indices a triangle; the vertices' places and colours come from channels (`ui_vector_load`, `0x3A3010`) |
-| 0x19 | `cUIProgress` | 0x88 | two children at `+0x20`, `+0x24` |
+| 0x19 | `cUIProgress` | 0x88 | two children at `+0x20`, `+0x24`: the back and the bar |
 | 0x20 | `cUITextScroll` | 0xD0 | `+0x22` a byte count, `+0x2C` children |
 | 0x21 | `cUIScroll` | 0xCC | two children at `+0x20`, `+0x24` |
 

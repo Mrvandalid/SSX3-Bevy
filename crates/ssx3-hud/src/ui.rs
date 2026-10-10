@@ -15,9 +15,18 @@ use ssx3_formats::lui::{self, Command, Lui, name_hash};
 /// The object types the overlays draw (`ui_object_new`, `0x39CBC8`).
 pub const GROUP: u16 = 0x10;
 pub const ICON: u16 = 0x11;
+pub const LIST_BOX: u16 = 0x12;
 pub const MENU: u16 = 0x13;
+pub const PAIR: u16 = 0x15;
 pub const TEXT: u16 = 0x17;
 pub const VECTOR: u16 = 0x18;
+pub const PROGRESS: u16 = 0x19;
+
+/// The colour a greyed text or list box takes (`0x4C60C8`, copied to their
+/// `+0x88` by `ui_text_new`, the list box's constructor `0x3992B8` and the
+/// rules' greyed rows `0x1924C0`): a bss word nothing in the executable
+/// writes (no store found by `code-refs`), so zero, which draws nothing.
+pub const GREYED: [f32; 4] = [0.0; 4];
 
 /// An element's flags (`+0x14`; 0x1204B at first, `ui_element_new`).
 pub mod flag {
@@ -145,6 +154,63 @@ pub struct Text {
     /// `+0xB4`, `+0xAC`: the string's lines (split at CR or a doubled
     /// backslash, [`split_lines`]); none until its first refresh.
     pub lines: Vec<Vec<u16>>,
+    /// `+0x74` bit 4 (vtable `+0xCC`, `0x3A59F8`): passed over, it draws
+    /// in its greyed colour (`+0x88`, [`GREYED`]).
+    pub greyed: bool,
+}
+
+/// A progress bar's fields (`cUIProgress`, 0x88 bytes; `ui_object_new`'s
+/// case 0x19, its load `0x39BE18`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Progress {
+    /// `+0x74`, `+0x78`: the record's `+0x20` and `+0x24` children: the
+    /// back and the bar.
+    pub back: Option<usize>,
+    pub bar: Option<usize>,
+    /// `+0x7C` the value, `+0x80` the maximum (10 at the load; `+0x84` is
+    /// 100 and read by nothing here).
+    pub value: i32,
+    pub max: i32,
+}
+
+/// A pair's fields (`UIPair`, 0x80 bytes): `+0x78` and `+0x7C`, the record's
+/// `+0x20` and `+0x24` children: a label and the value it names (a list
+/// box in the rules), the second made to run across.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pair {
+    pub label: Option<usize>,
+    pub value: Option<usize>,
+}
+
+/// One choice of a list box (20 bytes from `+0x98`, 32 of them).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ListItem {
+    /// `+0x00` the string key's hash (0 for a raw string), `+0x04` the
+    /// string, `+0x0C` the value.
+    pub key: u32,
+    pub text: Vec<u16>,
+    pub value: i32,
+}
+
+/// A list box's fields (`UIListBox`, 0x31C bytes; `0x3992B8`, its load
+/// `0x399370`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ListBox {
+    /// `+0x74` bits 0–1: the font (the record's `+0x20`).
+    pub font: u8,
+    /// `+0x74` bit 2 (the record's `+0x22` bit 0, through vtable `+0xBC`):
+    /// a drop shadow in the record's `+0x25`–`+0x27` (with the element's
+    /// alpha).
+    pub shadow: Option<[f32; 3]>,
+    /// `+0x74` bit 4: the first choice drawn whatever is selected.
+    pub first_only: bool,
+    /// `+0x74` bit 5 (vtable `+0xC4`, `0x3A5258`): passed over, it draws in
+    /// its greyed colour ([`GREYED`]).
+    pub greyed: bool,
+    /// `+0x98`…: the choices (`+0x318` their count), `+0x319` the one
+    /// selected.
+    pub items: Vec<ListItem>,
+    pub selected: u8,
 }
 
 /// The character a pair of which breaks a line in a text (gp+0x16D0, `\`).
@@ -233,7 +299,10 @@ pub enum Data {
     Icon(Icon),
     Text(Text),
     Vector(Vector),
-    /// A type the overlays here don't draw.
+    Progress(Progress),
+    Pair(Pair),
+    ListBox(ListBox),
+    /// A type the port doesn't draw.
     Other,
 }
 
@@ -347,6 +416,7 @@ impl Screen {
             let names: Vec<u32> = match o.kind {
                 GROUP => (0..o.u32_at(0x20) as usize).map(|i| o.u32_at(0x24 + 4 * i)).collect(),
                 MENU => (0..usize::from(o.u8_at(0x20))).map(|i| o.u32_at(0x24 + 4 * i)).collect(),
+                PAIR | PROGRESS => vec![o.u32_at(0x20), o.u32_at(0x24)],
                 _ => Vec::new(),
             };
             let data = match o.kind {
@@ -354,20 +424,40 @@ impl Screen {
                 // `0x39A650`: the directions up, down, left, right.
                 MENU => Data::Menu(Menu { flags: 0, up: 0, down: 1, left: 2, right: 3, selected: 0, count: 0, shown: 0, first: 0, focus: None, pending: 0xFF }),
                 ICON => Data::Icon(Icon { flags: 0, texture: None }),
-                TEXT => Data::Text(Text { font: 0, shadow: None, key: 0, lines: Vec::new() }),
+                TEXT => Data::Text(Text { font: 0, shadow: None, key: 0, lines: Vec::new(), greyed: false }),
                 VECTOR => Data::Vector(Vector { indexed: false, indices: Vec::new(), points: Vec::new(), colours: Vec::new() }),
+                PROGRESS => Data::Progress(Progress { back: None, bar: None, value: 0, max: 0 }),
+                PAIR => Data::Pair(Pair { label: None, value: None }),
+                // `0x3992B8`: `+0x74` bit 2 set, no choices.
+                LIST_BOX => Data::ListBox(ListBox { font: 0, shadow: None, first_only: false, greyed: false, items: Vec::new(), selected: 0 }),
                 _ => Data::Other,
             };
             let mut e = Element::new(o.kind, o.hash, data);
             e.parent = Some(0);
+            // `ui_object_new`: a pair takes input (flag bit 1).
+            if o.kind == PAIR {
+                e.flags |= 2;
+            }
             s.elements.push(e);
             s.elements[0].children.push(k);
-            for h in names {
+            for (n, h) in names.into_iter().enumerate() {
                 if let Some(c) = s.find(h) {
                     let old = s.elements[c].parent.unwrap_or(0);
                     s.elements[old].children.retain(|&x| x != c);
                     s.elements[c].parent = Some(k);
                     s.elements[k].children.push(c);
+                    // A pair's or progress bar's two children by their
+                    // places; a pair's second runs across.
+                    match &mut s.elements[k].data {
+                        Data::Progress(p) if n == 0 => p.back = Some(c),
+                        Data::Progress(p) => p.bar = Some(c),
+                        Data::Pair(p) if n == 0 => p.label = Some(c),
+                        Data::Pair(p) => {
+                            p.value = Some(c);
+                            s.elements[c].flags &= !flag::DOWN;
+                        }
+                        _ => {}
+                    }
                 }
             }
             s.load(ctx, k, o);
@@ -421,6 +511,15 @@ impl Screen {
                 let n = usize::from(n.max(0) as u8);
                 v.points = vec![[0.0; 3]; n];
                 v.colours = vec![[0.0; 4]; n];
+            }
+            // `0x39BE18`: the maximum 10.
+            Data::Progress(p) => p.max = 10,
+            // `0x399370`: the font, the shadow and its colour, and the
+            // element made to wrap round (flag bit 7).
+            Data::ListBox(l) => {
+                l.font = o.u8_at(0x20) & 3;
+                l.shadow = (o.u16_at(0x22) & 1 != 0).then(|| [o.u8_at(0x25), o.u8_at(0x26), o.u8_at(0x27)].map(|b| f32::from(b) * BYTE));
+                e.flags |= flag::WRAP;
             }
             _ => {}
         }
@@ -728,6 +827,23 @@ impl Screen {
                 self.elements[k].set(flag::ACTIVE, on);
             }
             MENU => self.menu_activate(ctx, owner, k, on),
+            // `0x39B728`: bit 4, the label (de)activated, the value's
+            // event-0 (or event-1) thread alongside, it (de)activated and
+            // the state told 1 (or 2) of the value.
+            PAIR => {
+                self.elements[k].set(flag::ACTIVE, on);
+                let Data::Pair(p) = self.elements[k].data.clone() else { return };
+                if let Some(l) = p.label {
+                    self.activate(ctx, owner, l, on);
+                }
+                if let Some(v) = p.value {
+                    if let Some(fr) = self.event_frame(v, usize::from(!on)) {
+                        self.play(fr, true);
+                    }
+                    self.activate(ctx, owner, v, on);
+                    owner.element_event(ctx, self, v, if on { 1 } else { 2 });
+                }
+            }
             _ => self.elements[k].set(flag::ACTIVE, on),
         }
     }
@@ -770,7 +886,7 @@ impl Screen {
             match m.focus {
                 // `0x39B300`: the first item it may stop on.
                 None => {
-                    let first = (0..m.count).find(|&i| !self.elements[self.elements[k].children[usize::from(i)]].is(flag::SKIP)).unwrap_or(0);
+                    let first = self.menu_first(ctx, owner, k, 0xFF).unwrap_or(0);
                     self.menu_select(ctx, owner, k, first);
                 }
                 Some(f) if !self.elements[f].is(flag::ACTIVE) => {
@@ -832,14 +948,31 @@ impl Screen {
         }
     }
 
+    /// Whether the menu may stop on item `i`: not passed over, or, with
+    /// `+0x90` bit 2 (a list the state keeps, `0x39B2B0`), the state's
+    /// answer to 1 (`+0xA4`).
+    fn may_stop(&mut self, ctx: &Ctx, owner: &mut dyn Owner, k: usize, i: u8) -> bool {
+        if self.menu(k).flags & 4 != 0 {
+            owner.menu_ask(ctx, self, k, 1, i) != 0
+        } else {
+            !self.elements[self.elements[k].children[usize::from(i)]].is(flag::SKIP)
+        }
+    }
+
+    /// `0x39B300`: the first item it may stop on from `from`, if any.
+    fn menu_first(&mut self, ctx: &Ctx, owner: &mut dyn Owner, k: usize, from: u8) -> Option<u8> {
+        let from = if from == 0xFF { 0 } else { from };
+        (from..self.menu(k).count).find(|&i| self.may_stop(ctx, owner, k, i))
+    }
+
     /// The next item it may stop on (`0x39A6A0`), wrapping round only with
     /// the wrap bit; the same one when there's none.
-    fn menu_next(&self, k: usize) -> u8 {
-        let m = self.menu(k);
+    fn menu_next(&mut self, ctx: &Ctx, owner: &mut dyn Owner, k: usize) -> u8 {
+        let m = self.menu(k).clone();
         let mut i = m.selected.wrapping_add(1);
         for _ in 0..=m.count {
             if i < m.count {
-                if !self.elements[self.elements[k].children[usize::from(i)]].is(flag::SKIP) {
+                if self.may_stop(ctx, owner, k, i) {
                     return i;
                 }
                 i += 1;
@@ -854,8 +987,8 @@ impl Screen {
     }
 
     /// The one before (`0x39A798`).
-    fn menu_prev(&self, k: usize) -> u8 {
-        let m = self.menu(k);
+    fn menu_prev(&mut self, ctx: &Ctx, owner: &mut dyn Owner, k: usize) -> u8 {
+        let m = self.menu(k).clone();
         let mut i = m.selected as i32;
         for _ in 0..=m.count {
             i -= 1;
@@ -864,11 +997,24 @@ impl Screen {
                     return m.selected;
                 }
                 i = i32::from(m.count);
-            } else if !self.elements[self.elements[k].children[i as usize]].is(flag::SKIP) {
+            } else if self.may_stop(ctx, owner, k, i as u8) {
                 return i as u8;
             }
         }
         0
+    }
+
+    /// `0x39B2B0`: a menu over a list its state keeps: `count` items, the
+    /// first selected and shown, as many shown as it has children, and the
+    /// state asked which it may stop on (`+0x90` bit 2).
+    pub fn menu_set_count(&mut self, k: usize, count: u8) {
+        let shown = self.elements[k].children.len() as u8;
+        let m = self.menu_mut(k);
+        m.selected = 0;
+        m.count = count;
+        m.flags |= 4;
+        m.shown = shown;
+        m.first = 0;
     }
 
     /// `0x39A9E8`: the selection changed from `old`: the shown window moved
@@ -878,17 +1024,27 @@ impl Screen {
         if old == m.selected {
             return false;
         }
+        // The window scrolled: the state asked 2 (up) or 3 (down) with the
+        // item or the new first, then 4 with the first (a state keeping the
+        // list shows it from there).
         let mut at = i32::from(m.selected) - i32::from(m.first);
         if at < 0 {
             self.menu_mut(k).first = m.selected;
+            owner.menu_ask(ctx, self, k, 2, m.selected);
+            owner.menu_ask(ctx, self, k, 4, m.selected);
             at = 0;
         } else if i32::from(m.shown) <= at {
-            self.menu_mut(k).first = m.selected + 1 - m.shown;
+            let first = m.selected + 1 - m.shown;
+            self.menu_mut(k).first = first;
+            owner.menu_ask(ctx, self, k, 3, first);
+            owner.menu_ask(ctx, self, k, 4, first);
             at = i32::from(m.shown) - 1;
         }
         let item = self.elements[k].children[at as usize];
         let alongside = m.flags & 1 != 0;
         self.menu_focus(ctx, owner, k, item, alongside);
+        let first = self.menu(k).first;
+        owner.menu_ask(ctx, self, k, 5, first);
         true
     }
 
@@ -917,13 +1073,169 @@ impl Screen {
             }
             return;
         }
-        let e = &self.elements[k];
-        match &e.data {
-            Data::Group | Data::Menu(_) => {}
-            Data::Icon(i) => draw_icon(e, i, at, out),
-            Data::Text(t) => draw_text(ctx, e, t, at, out),
-            Data::Vector(v) => draw_vector(e, v, at, out),
-            Data::Other => {}
+        // The progress bar's draw (`0x39BE50`, only with both children) and
+        // the pair's (`0x39BC80`): its children at the offset plus its own
+        // place, drawn or not.
+        let children = match &self.elements[k].data {
+            Data::Progress(Progress { back: Some(b), bar: Some(r), .. }) => vec![*b, *r],
+            Data::Progress(_) => Vec::new(),
+            Data::Pair(p) => p.label.into_iter().chain(p.value).collect(),
+            _ => {
+                let e = &self.elements[k];
+                match &e.data {
+                    Data::Icon(i) => draw_icon(e, i, at, out),
+                    Data::Text(t) => draw_text(ctx, e, t, at, out),
+                    Data::Vector(v) => draw_vector(e, v, at, out),
+                    Data::ListBox(l) => draw_list_box(ctx, e, l, at, out),
+                    _ => {}
+                }
+                return;
+            }
+        };
+        let at = [at[0] + self.elements[k].pos[0], at[1] + self.elements[k].pos[1]];
+        for c in children {
+            self.draw_element(ctx, c, at, out);
+        }
+    }
+
+    /// `0x39BF78`: a progress bar's value: the bar's box (vtable `+0xAC`,
+    /// `0x3A4800`) made the back's (`+0xA4`, `0x3A47E0`) with its width,
+    /// or its height when the bar runs down (flag bit 0), × value ÷ the
+    /// maximum; nothing without a bar or with a maximum of 0.
+    pub fn progress_set(&mut self, k: usize, value: i32) {
+        let down = self.elements[k].is(flag::DOWN);
+        let Data::Progress(p) = &mut self.elements[k].data else { return };
+        p.value = value;
+        let (back, bar, max) = (p.back, p.bar, p.max);
+        // The default a size starts from (`0x4FEAD8`, bss: zero).
+        let mut size = back.map_or([0.0; 2], |b| self.size_of(b, [0.0; 2]));
+        let (Some(bar), true) = (bar, max != 0) else { return };
+        let i = usize::from(down);
+        size[i] *= value as f32 / max as f32;
+        self.set_size(bar, size);
+    }
+
+    /// An element's size (vtable `+0xA4`): its box (`0x3A47E0`); a vector's
+    /// (`0x3A38C0`) the extent of its points across x and y (from ±1000),
+    /// or `default` without points.
+    pub fn size_of(&self, k: usize, default: [f32; 2]) -> [f32; 2] {
+        match &self.elements[k].data {
+            Data::Vector(v) if v.points.is_empty() => default,
+            Data::Vector(v) => {
+                let (mut lo, mut hi) = ([1000.0f32; 2], [-1000.0f32; 2]);
+                for p in &v.points {
+                    for a in 0..2 {
+                        if p[a] < lo[a] {
+                            lo[a] = p[a];
+                        }
+                        if hi[a] < p[a] {
+                            hi[a] = p[a];
+                        }
+                    }
+                }
+                [hi[0] - lo[0], hi[1] - lo[1]]
+            }
+            _ => self.elements[k].size,
+        }
+    }
+
+    /// An element's size set (vtable `+0xAC`): its box (`0x3A4800`); a
+    /// vector of four points (`0x3A3988`) also made the rectangle of that
+    /// size from its first point (the second across, the third across and
+    /// down, the fourth down).
+    pub fn set_size(&mut self, k: usize, size: [f32; 2]) {
+        let e = &mut self.elements[k];
+        if let Data::Vector(v) = &mut e.data
+            && v.points.len() == 4
+        {
+            let p0 = v.points[0];
+            v.points[1] = [p0[0] + size[0], p0[1], p0[2]];
+            v.points[2] = [p0[0] + size[0], p0[1] + size[1], p0[2]];
+            v.points[3] = [p0[0], p0[1] + size[1], p0[2]];
+        }
+        e.size = size;
+    }
+
+    /// A progress bar's maximum (`+0x80`, which its owner sets).
+    pub fn progress_set_max(&mut self, k: usize, max: i32) {
+        if let Data::Progress(p) = &mut self.elements[k].data {
+            p.max = max;
+        }
+    }
+
+    /// Drawn or not (vtable `+0x4C`): the base sets bit 6; a pair
+    /// (`0x39B6A0`) also its two children.
+    pub fn set_drawn(&mut self, k: usize, on: bool) {
+        self.elements[k].set(flag::VISIBLE, on);
+        if let Data::Pair(p) = &self.elements[k].data {
+            for c in p.label.into_iter().chain(p.value) {
+                self.elements[c].set(flag::VISIBLE, on);
+            }
+        }
+    }
+
+    fn list(&mut self, k: usize) -> Option<&mut ListBox> {
+        match &mut self.elements[k].data {
+            Data::ListBox(l) => Some(l),
+            _ => None,
+        }
+    }
+
+    /// `0x39A1C0`: the choices dropped (with `+0x74` bit 4 only the first's
+    /// string freed) and the first selected.
+    pub fn list_clear(&mut self, k: usize) {
+        if let Some(l) = self.list(k) {
+            l.items.clear();
+            l.selected = 0;
+        }
+    }
+
+    /// `0x39A0B8`: a choice by a string key and its value. The key's
+    /// string is looked up now; without one the count still rises and the
+    /// choice is left blank.
+    pub fn list_add_key(&mut self, ctx: &Ctx, k: usize, key: u32, value: i32) {
+        let text = ctx.strings.get(key).map(|s| s.encode_utf16().collect());
+        if let Some(l) = self.list(k) {
+            match text {
+                Some(text) => l.items.push(ListItem { key, text, value }),
+                None => l.items.push(ListItem { key: 0, text: Vec::new(), value: 0 }),
+            }
+        }
+    }
+
+    /// `0x399F48`: a choice by an ASCII string (widened) and its value.
+    pub fn list_add_raw(&mut self, k: usize, text: &str, value: i32) {
+        if let Some(l) = self.list(k) {
+            l.items.push(ListItem { key: 0, text: text.encode_utf16().collect(), value });
+        }
+    }
+
+    /// `0x39A2B8`: the index of the first choice with this value.
+    pub fn list_find(&mut self, k: usize, value: i32) -> Option<u8> {
+        self.list(k)?.items.iter().position(|i| i.value == value).map(|i| i as u8)
+    }
+
+    /// `0x39A2F8`: a choice selected when there is one.
+    pub fn list_select(&mut self, k: usize, i: u8) {
+        if let Some(l) = self.list(k)
+            && usize::from(i) < l.items.len()
+        {
+            l.selected = i;
+        }
+    }
+
+    /// `0x39A288`: the selected choice's value (0 past the last).
+    pub fn list_value(&mut self, k: usize) -> i32 {
+        self.list(k).and_then(|l| l.items.get(usize::from(l.selected)).map(|i| i.value)).unwrap_or(0)
+    }
+
+    /// Greyed (a text's vtable `+0xCC`, `0x3A59F8`; a list box's `+0xC4`,
+    /// `0x3A5258`): drawn in [`GREYED`] while passed over.
+    pub fn set_greyed(&mut self, k: usize, on: bool) {
+        match &mut self.elements[k].data {
+            Data::Text(t) => t.greyed = on,
+            Data::ListBox(l) => l.greyed = on,
+            _ => {}
         }
     }
 }
@@ -1047,25 +1359,44 @@ fn draw_icon(e: &Element, icon: &Icon, at: [f32; 2], out: &mut Output) {
 /// scale) placed by its alignment at its place plus the offset; lines 3
 /// pixels apart; in its colour, with its shadow.
 fn draw_text(ctx: &Ctx, e: &Element, t: &Text, at: [f32; 2], out: &mut Output) {
-    if t.lines.is_empty() {
+    let argb = if e.is(flag::SKIP) && t.greyed { GREYED } else { e.argb };
+    draw_lines(ctx, e, t.font, t.shadow, argb, &t.lines, at, out);
+}
+
+/// The list box's draw (`0x399A50`): nothing without choices; the selected
+/// choice's string (the first's with `+0x74` bit 4) as one line of a text,
+/// in its font at the element's scale, in its colour (the greyed one while
+/// passed over and greyed), with its shadow; placed by its alignment at its
+/// place plus the offset. (The box test with the strings' word bit 26 is
+/// left out, as for the text.)
+fn draw_list_box(ctx: &Ctx, e: &Element, l: &ListBox, at: [f32; 2], out: &mut Output) {
+    let i = if l.first_only { 0 } else { usize::from(l.selected) };
+    let Some(item) = l.items.get(i) else { return };
+    let argb = if e.is(flag::SKIP) && l.greyed { GREYED } else { e.argb };
+    draw_lines(ctx, e, l.font, l.shadow, argb, std::slice::from_ref(&item.text), at, out);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_lines(ctx: &Ctx, e: &Element, font: u8, shadow_rgb: Option<[f32; 3]>, argb: [f32; 4], lines: &[Vec<u16>], at: [f32; 2], out: &mut Output) {
+    if lines.is_empty() {
         return;
     }
-    let font_id = if t.font == 1 { FontId::Hud } else { FontId::Fe };
-    let font = ctx.fonts[usize::from(t.font == 1)];
+    let font_id = if font == 1 { FontId::Hud } else { FontId::Fe };
+    let font = ctx.fonts[usize::from(font == 1)];
     let scale = [e.scale[0], e.scale[1]];
-    let shadow = t.shadow.map_or([0.0, 0.0], |_| [2.0, 2.0]);
+    let shadow = shadow_rgb.map_or([0.0, 0.0], |_| [2.0, 2.0]);
     let layer = e.layer();
     let mut y = e.pos[1] + at[1];
     let line_h = font.line as f32 * scale[1];
-    for line in &t.lines {
+    for line in lines {
         let w = font.measure_codes(line.iter().copied(), scale, shadow, false)[2];
         let p = align(e, [e.pos[0] + at[0], y], [w, line_h]);
         let (x, yy) = (p[0] + f32::from(font.origin[0]) * scale[0], p[1] + f32::from(font.origin[1]) * scale[1]);
-        if let Some(sc) = t.shadow {
+        if let Some(sc) = shadow_rgb {
             let shadow_layer = (layer - 1).max(0);
             glyphs(font, font_id, line, [x + shadow[0], yy + shadow[1]], scale, [e.argb[0], sc[0], sc[1], sc[2]], shadow_layer, out);
         }
-        glyphs(font, font_id, line, [x, yy], scale, e.argb, layer, out);
+        glyphs(font, font_id, line, [x, yy], scale, argb, layer, out);
         y += line_h + 3.0;
     }
 }
@@ -1129,11 +1460,149 @@ pub struct Input {
 /// `+0x9C` and `+0xA4`).
 pub trait Owner {
     /// An element's event: 1 focus, 2 focus lost, 4 select button, 5
-    /// chosen, 6 back, 7 option, 8 misc.
+    /// chosen, 6 back, 7 option, 8 misc, 9 a list box's choice changed.
     fn element_event(&mut self, ctx: &Ctx, screen: &mut Screen, element: usize, event: u32);
     /// The menu's question `n` about item `index`: bits 0x100 play the
     /// item's thread, 0x01 play its sound, 0x10 the menu's.
     fn menu_query(&mut self, menu: usize, n: u32, index: u8) -> u32;
+    /// The menu's question with its screen (`+0xA4`): 1 may it stop on
+    /// `index` (asked with `+0x90` bit 2), 2–5 its window scrolled (4: shown
+    /// from `index`), 6–9 a button (as [`Owner::menu_query`]).
+    fn menu_ask(&mut self, _ctx: &Ctx, _screen: &mut Screen, menu: usize, n: u32, index: u8) -> u32 {
+        self.menu_query(menu, n, index)
+    }
+    /// A pair's question (`+0xAC`; the base `0x3A5678`: 0x101): 0 next,
+    /// 1 previous.
+    fn pair_query(&mut self, _screen: &mut Screen, _pair: usize, _n: u32) -> u32 {
+        0x101
+    }
+    /// A list box's question (`+0xB4`; the base `0x3A5680`: 0x101): 0 left,
+    /// 1 right, 2 up, 3 down (the choice moved), 4 previous.
+    fn list_query(&mut self, _screen: &mut Screen, _list: usize, _n: u32) -> u32 {
+        0x101
+    }
+}
+
+/// An element's input (vtable `+0x7C`): a pair's or a list box's own, a
+/// group's or a menu's; the others take none. The sound played (0 none).
+pub fn element_input(ctx: &Ctx, screen: &mut Screen, owner: &mut dyn Owner, k: usize, input: &Input) -> Option<u32> {
+    match screen.elements[k].data {
+        Data::Pair(_) => pair_input(ctx, screen, owner, k, input),
+        Data::ListBox(_) => list_input(ctx, screen, owner, k, input),
+        Data::Menu(_) => menu_input(ctx, screen, owner, k, input),
+        // `0x3982E8`: unless passed over, each child until one takes it.
+        Data::Group => {
+            if screen.elements[k].is(flag::SKIP) {
+                return None;
+            }
+            for c in screen.elements[k].children.clone() {
+                if let Some(s) = element_input(ctx, screen, owner, c, input) {
+                    return Some(s);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// The answer's sound: bit 1 the element's `+0x70` (accepted), else bit
+/// 0x10 its `+0x6C` (refused), else none.
+fn answer_sound(e: &Element, r: u32) -> u32 {
+    if r & 1 != 0 {
+        e.sounds[1]
+    } else if r & 0x10 != 0 {
+        e.sounds[0]
+    } else {
+        0
+    }
+}
+
+/// The pair's input (`0x39BA28`): next tells the state 5 and asks 0 (its
+/// event-2 thread on 0x100), previous 6 and 1 (event 3), select 4 alone;
+/// else the value's input.
+fn pair_input(ctx: &Ctx, screen: &mut Screen, owner: &mut dyn Owner, k: usize, input: &Input) -> Option<u32> {
+    let (event, n, thread) = if input.next {
+        (5, 0, 2)
+    } else if input.previous {
+        (6, 1, 3)
+    } else if input.select {
+        owner.element_event(ctx, screen, k, 4);
+        return Some(0);
+    } else {
+        let Data::Pair(p) = &screen.elements[k].data else { return None };
+        let v = p.value?;
+        return element_input(ctx, screen, owner, v, input);
+    };
+    owner.element_event(ctx, screen, k, event);
+    let r = owner.pair_query(screen, k, n);
+    if r & 0x100 != 0
+        && let Some(fr) = screen.event_frame(k, thread)
+    {
+        screen.play(fr, true);
+    }
+    Some(answer_sound(&screen.elements[k], r))
+}
+
+/// The list box's input (`0x3994C0`): nothing without choices. Across
+/// (flag bit 0 clear) left takes the choice before and right the next;
+/// running down, down takes the one before and up the next; at an end it
+/// wraps round with flag bit 7 (set at its load). A change (a wrap
+/// included) tells the state 9; then the state is asked 0–3 (left, right,
+/// up, down: the event-8 or event-9 thread on 0x100; bit 1 plays sound 1
+/// itself, else bit 0x10 its `+0x6C`). Else previous tells 6 and asks 4
+/// (the event-3 thread).
+fn list_input(ctx: &Ctx, screen: &mut Screen, owner: &mut dyn Owner, k: usize, input: &Input) -> Option<u32> {
+    let Data::ListBox(l) = &screen.elements[k].data else { return None };
+    let count = l.items.len() as u8;
+    if count == 0 {
+        return None;
+    }
+    let down = screen.elements[k].is(flag::DOWN);
+    let wrap = screen.elements[k].is(flag::WRAP);
+    let [up, dn, left, right] = input.dirs;
+    let back = (left && !down) || (dn && down);
+    let forward = !back && ((right && !down) || (up && down));
+    if back || forward {
+        let Data::ListBox(l) = &mut screen.elements[k].data else { return None };
+        let at = l.selected;
+        let to = match (back, at) {
+            (true, 0) if wrap => Some(count - 1),
+            (true, 0) => None,
+            (true, _) => Some(at - 1),
+            (false, _) if at + 1 < count => Some(at + 1),
+            (false, _) if wrap => Some(0),
+            (false, _) => None,
+        };
+        if let Some(to) = to {
+            l.selected = to;
+            owner.element_event(ctx, screen, k, 9);
+        }
+        let n = match (back, down) {
+            (true, false) => 0,
+            (false, false) => 1,
+            (false, true) => 2,
+            (true, true) => 3,
+        };
+        let r = owner.list_query(screen, k, n);
+        if r & 0x100 != 0
+            && let Some(fr) = screen.event_frame(k, if back { 8 } else { 9 })
+        {
+            screen.play(fr, true);
+        }
+        return Some(if r & 1 != 0 { 1 } else { answer_sound(&screen.elements[k], r & 0x10) });
+    }
+    if !input.previous {
+        return None;
+    }
+    owner.element_event(ctx, screen, k, 6);
+    let r = owner.list_query(screen, k, 4);
+    if r & 0x100 != 0
+        && let Some(fr) = screen.event_frame(k, 3)
+    {
+        screen.play(fr, true);
+    }
+    Some(answer_sound(&screen.elements[k], r))
 }
 
 /// The menu's input (`0x39AB50`): nothing unless active and taking input
@@ -1149,6 +1618,15 @@ pub fn menu_input(ctx: &Ctx, screen: &mut Screen, owner: &mut dyn Owner, k: usiz
     if !e.is(flag::ACTIVE) {
         return None;
     }
+    // The focused item first, when enabled and not passed over (its
+    // `+0x7C`: a pair or a list box takes its own buttons).
+    if screen.elements[focus].is(flag::ENABLED)
+        && !screen.elements[focus].is(flag::SKIP)
+        && let Some(sound) = element_input(ctx, screen, owner, focus, input)
+    {
+        return Some(sound);
+    }
+    let e = &screen.elements[k];
     let down = e.is(flag::DOWN);
     let m = screen.menu(k).clone();
     let pressed = |i: u8| input.dirs.get(usize::from(i)).copied().unwrap_or(false);
@@ -1169,7 +1647,7 @@ pub fn menu_input(ctx: &Ctx, screen: &mut Screen, owner: &mut dyn Owner, k: usiz
         if let Some(fr) = screen.event_frame(k, n) {
             screen.play(fr, true);
         }
-        let to = if forward { screen.menu_next(k) } else { screen.menu_prev(k) };
+        let to = if forward { screen.menu_next(ctx, owner, k) } else { screen.menu_prev(ctx, owner, k) };
         screen.menu_mut(k).selected = to;
         let moved = screen.menu_moved(ctx, owner, k, old);
         return Some(if m.flags & 8 != 0 {
@@ -1202,7 +1680,7 @@ pub fn menu_input(ctx: &Ctx, screen: &mut Screen, owner: &mut dyn Owner, k: usiz
     if event == 4 {
         return Some(0);
     }
-    let r = owner.menu_query(k, n, idx);
+    let r = owner.menu_ask(ctx, screen, k, n, idx);
     if r & 0x100 != 0
         && let Some(fr) = screen.event_frame(item, thread)
     {
@@ -1276,7 +1754,7 @@ mod tests {
         let ctx = Ctx { lui: &lui, strings: &strings, fonts: [&font, &font] };
         let mut root = Element::new(GROUP, 0, Data::Group);
         root.children.push(1);
-        let mut text = Element::new(TEXT, 1, Data::Text(Text { font: 0, shadow: None, key: 0, lines: Vec::new() }));
+        let mut text = Element::new(TEXT, 1, Data::Text(Text { font: 0, shadow: None, key: 0, lines: Vec::new(), greyed: false }));
         text.parent = Some(0);
         text.set(flag::WRAP, true);
         let mut s = Screen { frames: Vec::new(), elements: vec![root, text], threads: Vec::new(), next_thread: 0 };

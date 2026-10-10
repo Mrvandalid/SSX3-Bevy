@@ -7,13 +7,13 @@
 //!
 //! Ported: the background (`snowanim`) and the transition (`transition`,
 //! `whitefade`) residents; the title (`06title`), the main menu
-//! (`07main_men`), the character select (`08sel_char`) and the character
-//! setup (`09set_char`); the menu memory. What the states would open that
-//! isn't ported (the event select's map and the rules, the options, the
-//! shop, the rider details, online, movies) comes back as
-//! [`Request::Unported`] and nothing is pushed; the event select itself is
-//! stood in for by starting the race on the course the game names
-//! (`docs/deviations.md`, *The front end*).
+//! (`07main_men`), the character select (`08sel_char`), the character
+//! setup (`09set_char`) and the rules (`11my_rules`); the menu memory.
+//! What the states would open that isn't ported (the options, the shop,
+//! the rider details, online, movies) comes back as [`Request::Unported`]
+//! and nothing is pushed; the event select (the map) is stood in for in
+//! Quick Play by going to the rules on a race, the race then starting on
+//! the course the game names (`docs/deviations.md`, *The front end*).
 
 use crate::ui::{self, Ctx, Owner, Screen, StateEvent, flag};
 use ssx3_formats::lui::name_hash;
@@ -35,6 +35,8 @@ const OVERALL_SCALE: f32 = 0.028_571_429;
 /// A new career's seven stats per character (`0x5302D8`'s records, from
 /// `0x440B00` + 5: all 5; `docs/code/backend.md`).
 const NEW_STAT: i32 = 5;
+/// The stats' bars' maximum (`0x181C40`: 0x37).
+const STAT_MAX: i32 = 55;
 
 /// The state ids (`+0x0C`) this module has.
 pub mod id {
@@ -42,6 +44,7 @@ pub mod id {
     pub const MAIN_MENU: u32 = 2;
     pub const CHAR_SELECT: u32 = 9;
     pub const CHAR_SETUP: u32 = 12;
+    pub const RULES: u32 = 20;
     /// The residents (their ids aren't the flow's).
     pub const BACKGROUND: u32 = 0x100;
     pub const TRANSITION: u32 = 0x101;
@@ -62,11 +65,80 @@ pub struct Setup {
     pub online: bool,
     /// gp−0x171C: Multiplayer's circuit.
     pub circuit: bool,
+    /// `+0x4A` (`0x535612`): the event's type (0 race, 1 slope style, 2 half
+    /// pipe, 3 big air, 4 rival time, 5 rival points), which picks the
+    /// rules offered.
+    pub event_type: u8,
+    /// The rules chosen (the 32 bytes at `0x5302B8`).
+    pub rules: Rules,
 }
 
 impl Default for Setup {
     fn default() -> Setup {
-        Setup { mode: 0, characters: [4, 4], pads: [0, 1], online: false, circuit: false }
+        Setup { mode: 0, characters: [4, 4], pads: [0, 1], online: false, circuit: false, event_type: 0, rules: Rules::default() }
+    }
+}
+
+/// The rules of the 32 bytes at `0x5302B8` (cleared by the main menu's
+/// setup, the rules' setup and their back) that the rules screen sets.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Rules {
+    /// `0x5302B8`: bit 3 Start Event Full Boost, bit 4 No Uber Tricks, bit
+    /// 5 Leak Adrenaline (the bragging rights' record's bits).
+    pub flags: u32,
+    /// `0x5302D0`: bit 0 Unlimited Boost, 1 No Uber Rails, 2 Super AI, 3 No
+    /// Boost, 4 KO Boost Only, 5 No Knockdowns, 6 Multipliers, 7 No Point
+    /// Icons, 8 Power-ups, 9 No Checkpoints.
+    pub race: u32,
+    /// `0x5302D4`: Head Start, in seconds (negative for the AI's).
+    pub head_start: i32,
+}
+
+/// Where each rule (1–14) lives: in `flags` (true) or `race`, and its bit;
+/// Head Start (2) is a word of its own.
+fn rule_bit(rule: u8) -> Option<(bool, u32)> {
+    Some(match rule {
+        1 => (false, 2),
+        3 => (true, 3),
+        4 => (false, 0),
+        5 => (false, 3),
+        6 => (false, 4),
+        7 => (true, 4),
+        8 => (false, 1),
+        9 => (false, 5),
+        10 => (false, 6),
+        11 => (false, 7),
+        12 => (false, 8),
+        13 => (false, 9),
+        14 => (true, 5),
+        _ => return None,
+    })
+}
+
+impl Rules {
+    /// `0x192278`: a rule's value (its bit, or Head Start's word; −1 for
+    /// none).
+    pub fn get(&self, rule: u8) -> i32 {
+        if rule == 2 {
+            return self.head_start;
+        }
+        match rule_bit(rule) {
+            Some((true, b)) => ((self.flags >> b) & 1) as i32,
+            Some((false, b)) => ((self.race >> b) & 1) as i32,
+            None => -1,
+        }
+    }
+
+    /// `fe_rules_set` (`0x1920C0`): a rule's bit to the value's bit 0, or
+    /// Head Start's word to the value.
+    pub fn set(&mut self, rule: u8, value: i32) {
+        if rule == 2 {
+            self.head_start = value;
+            return;
+        }
+        let Some((flags, b)) = rule_bit(rule) else { return };
+        let word = if flags { &mut self.flags } else { &mut self.race };
+        *word = (*word & !(1 << b)) | (((value & 1) as u32) << b);
     }
 }
 
@@ -97,6 +169,10 @@ enum Kind {
     CharSelect { player: u8 },
     /// `cFEStateCharSetup` (vtable `0x46CAA0`): `+0x44` the player.
     CharSetup { player: u8 },
+    /// `cFEStateRuleSelect` (vtable `0x46ACD0`, 0x60 bytes): `+0x48` the
+    /// rules offered (`+0x50` their count), `+0x51` a count per rule of
+    /// the rules greying it out.
+    Rules { list: &'static [u8], greyed: [i8; 15] },
 }
 
 impl Kind {
@@ -108,6 +184,7 @@ impl Kind {
             Kind::MainMenu { .. } => id::MAIN_MENU,
             Kind::CharSelect { .. } => id::CHAR_SELECT,
             Kind::CharSetup { .. } => id::CHAR_SETUP,
+            Kind::Rules { .. } => id::RULES,
         }
     }
 }
@@ -479,7 +556,44 @@ impl Frontend {
             // screen 1; the pads present counted.
             Kind::MainMenu { .. } => {
                 s.kind = Kind::MainMenu { chosen: false, misc: 0, pads: self.core.pads };
+                self.core.setup.rules = Rules::default();
                 self.load(ctx, s, "07main_men", true);
+            }
+            // `fe_rules_setup` (`0x191970`): `11my_rules` with its thread;
+            // the rules offered by the event's type, none greyed, the rules
+            // cleared; the rows shown from the first; `Menu` made to wrap
+            // round over the rules (`0x39B2B0`) on the first, the help the
+            // first rule's; each row's list box made to run across, and the
+            // rows past the last hidden and passed over.
+            Kind::Rules { .. } => {
+                self.load(ctx, s, "11my_rules", true);
+                let list = rule_list(self.core.setup.event_type);
+                s.kind = Kind::Rules { list, greyed: [0; 15] };
+                self.core.setup.rules = Rules::default();
+                let rules = self.core.setup.rules;
+                let Some(mut screen) = s.screens.first().cloned() else { return };
+                rules_show(ctx, &mut screen, list, &rules, &[0; 15], 0);
+                if let Some(m) = screen.find_name("Menu") {
+                    screen.elements[m].set(flag::WRAP, true);
+                    screen.menu_set_count(m, list.len() as u8);
+                    let mut owner = FeOwner { core: &mut self.core, kind: &mut s.kind };
+                    screen.menu_select(ctx, &mut owner, m, 0);
+                    if let (Some(k), Some(&first)) = (screen.find_name("rule help"), list.first()) {
+                        screen.set_text_key(k, name_hash(RULE_HELP[usize::from(first)]));
+                    }
+                }
+                for i in 0..ROWS {
+                    if let Some(k) = screen.find_name(&format!("{}b", row_name(i))) {
+                        screen.elements[k].set(flag::DOWN, false);
+                    }
+                    if let Some(k) = screen.find_name(&row_name(i).to_string())
+                        && list.len() <= i
+                    {
+                        screen.set_drawn(k, false);
+                        screen.elements[k].set(flag::SKIP, true);
+                    }
+                }
+                s.screens[0] = screen;
             }
             // `fe_charselect_setup` (`0x1811B8`): `08sel_char`; the camera
             // and the player's rider view (not ported).
@@ -636,7 +750,7 @@ impl Frontend {
     /// The end (`+0x5C`, `fe_state_end_save_menu` `0x186618`): the item
     /// `Menu` is on kept for the state's id.
     fn end(&mut self, s: &State) {
-        if !matches!(s.kind, Kind::Title { .. } | Kind::MainMenu { .. } | Kind::CharSelect { .. } | Kind::CharSetup { .. }) {
+        if !matches!(s.kind, Kind::Title { .. } | Kind::MainMenu { .. } | Kind::CharSelect { .. } | Kind::CharSetup { .. } | Kind::Rules { .. }) {
             return;
         }
         let Some(screen) = s.screens.first() else { return };
@@ -699,7 +813,7 @@ impl Frontend {
             let mut screen = std::mem::take(&mut s.screens[k]);
             let took = {
                 let mut owner = FeOwner { core: &mut self.core, kind: &mut s.kind };
-                group_input(ctx, &mut screen, &mut owner, 0, input)
+                ui::element_input(ctx, &mut screen, &mut owner, 0, input)
             };
             s.screens[k] = screen;
             if let Some(sound) = took {
@@ -718,26 +832,6 @@ fn grey_out(screen: &mut Screen, k: usize) {
     e.set(flag::SKIP, true);
     if e.argb[0] > 0.5 {
         e.argb[0] = 0.5;
-    }
-}
-
-/// A group's input (`0x3982E8`): unless passed over, each child in turn
-/// until one takes it; a menu's own (`0x39AB50`).
-fn group_input(ctx: &Ctx, screen: &mut Screen, owner: &mut dyn Owner, k: usize, input: &ui::Input) -> Option<u32> {
-    match screen.elements[k].kind {
-        ui::GROUP => {
-            if screen.elements[k].is(flag::SKIP) {
-                return None;
-            }
-            for c in screen.elements[k].children.clone() {
-                if let Some(s) = group_input(ctx, screen, owner, c, input) {
-                    return Some(s);
-                }
-            }
-            None
-        }
-        ui::MENU => ui::menu_input(ctx, screen, owner, k, input),
-        _ => None,
     }
 }
 
@@ -808,11 +902,11 @@ impl Core {
                     }
                     match self.setup.mode {
                         // The event select (gp−0xB4C = 1, gp−0xB5C = gp−0xB58
-                        // = 0), then the rules: stood in for by the race
-                        // on the course the game was given.
+                        // = 0): stood in for in Quick Play by the rules on
+                        // the event the game was given (a race).
                         0 | 1 => {
                             if self.setup.mode == 1 {
-                                Next::Game
+                                Next::State(Kind::Rules { list: &[], greyed: [0; 15] })
                             } else {
                                 Next::Unported("World Circuit's event select (the map)")
                             }
@@ -828,6 +922,8 @@ impl Core {
                 3 => Next::Unported("the audio options (cFEStateAudioOptions)"),
                 _ => Next::Unported("the radio (cFEStateRequestLine)"),
             },
+            // 20: `cPreGameLoadScreen`, the race starts.
+            Kind::Rules { .. } => Next::Game,
             _ => Next::Nothing,
         }
     }
@@ -848,6 +944,9 @@ impl Core {
                 }
             }
             Kind::CharSetup { player } => Next::State(Kind::CharSelect { player: *player }),
+            // 20: the event select (gp−0xB58 = 1, gp−0xB5C = 0), stood in
+            // for by the character setup it was reached from.
+            Kind::Rules { .. } => Next::State(Kind::CharSetup { player: 0 }),
             _ => Next::Nothing,
         }
     }
@@ -863,25 +962,199 @@ impl Core {
         }
     }
 
-    /// `fe_charselect_show_stats` (`0x181C40`): `NumAttr0`–`6` shown with
-    /// each stat × 0.2 (`%.1f`), and `NumAttrOver` the sum, less its
-    /// remainder by 5, × 1/35. (Their bars, `0pb`–`6pb` and `overall`, are
-    /// progress elements the port doesn't draw.)
+    /// `fe_charselect_show_stats` (`0x181C40`): for each stat whose text
+    /// `NumAttr0`–`6` and bar `0pb`–`6pb` both exist, the text shown with
+    /// the stat × 0.2 (`%.1f`) and the bar out of 55 at the stat (at least
+    /// 0); `NumAttrOver` the sum, less its remainder by 5, × 1/35, and the
+    /// `overall` bar out of 55 at that sum ÷ 7.
     fn show_stats(&self, screen: &mut Screen, character: u8) {
         let stats = self.stats[usize::from(character).min(9)];
         let mut sum = 0;
         for (i, &v) in stats.iter().enumerate() {
-            if let Some(k) = screen.find_name(&format!("NumAttr{i}")) {
+            if let (Some(k), Some(bar)) = (screen.find_name(&format!("NumAttr{i}")), screen.find_name(&format!("{i}pb"))) {
                 sum += v;
                 screen.elements[k].set(flag::VISIBLE, true);
                 screen.set_text_raw(k, &format!("{:.1}", f64::from(v as f32 * STAT_SCALE)));
+                screen.progress_set_max(bar, STAT_MAX);
+                screen.progress_set(bar, v.max(0));
             }
         }
         sum -= sum % 5;
         if let Some(k) = screen.find_name("NumAttrOver") {
             screen.set_text_raw(k, &format!("{:.1}", f64::from(sum as f32 * OVERALL_SCALE)));
         }
+        if let Some(k) = screen.find_name("overall") {
+            screen.progress_set_max(k, STAT_MAX);
+            screen.progress_set(k, sum / 7);
+        }
     }
+}
+
+/// The rules screen's rows (`11my_rules`: the pairs `0`–`9`, `a`, each a
+/// label `<n>t` and a list box `<n>b`).
+const ROWS: usize = 11;
+
+/// A row's name: `0`–`9`, then `a` (the setup's count past 9 is the row
+/// plus `X`).
+fn row_name(i: usize) -> char {
+    if i < 10 { (b'0' + i as u8) as char } else { (b'X' + i as u8 - 1) as char }
+}
+
+/// The rules offered by the event's type (`fe_rules_setup`): a race and a
+/// rival time challenge `0x440C98` and `0x440CB8`; slope style `0x440CA8`;
+/// half pipe, big air and rival points gp−0x1A58, −0x1A60, −0x1A50 (the
+/// same eight). Any other type offers none.
+fn rule_list(event_type: u8) -> &'static [u8] {
+    const RACE: [u8; 11] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 14];
+    const SLOPE: [u8; 10] = [0, 3, 4, 5, 7, 8, 10, 11, 13, 14];
+    const TRICKS: [u8; 8] = [0, 3, 4, 5, 7, 8, 11, 14];
+    match event_type {
+        0 | 4 => &RACE,
+        1 => &SLOPE,
+        2 | 3 | 5 => &TRICKS,
+        _ => &[],
+    }
+}
+
+/// Each rule's kind of choices (`0x440C08`): 0 none (Continue), 1 off/on,
+/// 4 the head start's seconds.
+const RULE_KIND: [u8; 15] = [0, 1, 4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1];
+
+/// Each rule's label (`0x440C18`).
+const RULE_LABEL: [&str; 15] = [
+    "kT_CMNContinue",
+    "kT_11SuperAI",
+    "kT_11HeadStart",
+    "kT_11StartEventFullBoost",
+    "kT_OVRCMNUnlimBoost",
+    "kT_11NoBoost",
+    "kT_11KOBoostOnly",
+    "kT_OVRCMNNoUberTrick",
+    "kT_OVRCMNNoUberRail",
+    "kT_11NoKnockdowns",
+    "kT_11Multipliers",
+    "kT_OVRCMNNoPtIcons",
+    "kT_11PowerUps",
+    "kT_OVRCMNNoCheckpoints",
+    "kT_OVRCMNLeakAdren",
+];
+
+/// Each rule's help (`0x440C58`), shown in `rule help`.
+const RULE_HELP: [&str; 15] = [
+    "kT_OVRCMNContinueRules",
+    "kT_11HELPSuperAI",
+    "kT_11HELPAIHeadstart",
+    "kT_11HELPStartFullBst",
+    "kT_11HELPUnlimBoost",
+    "kT_11HELPNoBoost",
+    "kT_11HELPKOBstOnly",
+    "kT_11HELPNoUberTrick",
+    "kT_11HELPNoUberRail",
+    "kT_11HELPNoKO",
+    "kT_11HELPNoMult",
+    "kT_11HELPNoPtIcon",
+    "kT_11HELPNoPowerUp",
+    "kT_11HELPNoCheckpoint",
+    "kT_11HELPLeakAdren",
+];
+
+/// The rules each rule allows beside it (`0x440CC8`): bit `r − 1` for rule
+/// `r`; a rule turned on greys the others out and turns them off.
+const RULE_ALLOWS: [u32; 15] = [0xFFFF, 0x3FFF, 0x3FFF, 0x3FE7, 0x1FCB, 0x1FD3, 0x3EE7, 0x3FFF, 0x3FFF, 0x3FDF, 0x3FFF, 0x3FFF, 0x3FFF, 0x3FFF, 0x3FE7];
+
+/// `fe_rules_show` (`0x1913F0`): the rows from rule `first` on: each row
+/// with both its list box and its label takes the next rule (until they
+/// run out): its label, the list box's value the rule and its choices by
+/// the rule's kind (off/on 0/1; the head start 10 s, 5 s, 3 s, off, −3 s,
+/// −5 s, −10 s); Continue's list box hidden, the others on the rule's
+/// value. Then, with `Menu` on Continue, the arrows hidden and the thread
+/// `normal`, else the thread `greyedout`; then the greyed rows.
+fn rules_show(ctx: &Ctx, screen: &mut Screen, list: &[u8], rules: &Rules, greyed: &[i8; 15], first: u8) {
+    for i in 0..ROWS {
+        let c = row_name(i);
+        let (Some(lb), Some(label)) = (screen.find_name(&format!("{c}b")), screen.find_name(&format!("{c}t"))) else { continue };
+        let at = i + usize::from(first);
+        let Some(&rule) = list.get(at) else { break };
+        screen.set_text_key(label, name_hash(RULE_LABEL[usize::from(rule)]));
+        screen.list_clear(lb);
+        screen.elements[lb].value = u32::from(rule);
+        match RULE_KIND[usize::from(rule)] {
+            1 => {
+                screen.list_add_key(ctx, lb, name_hash("kT_CMNOff"), 0);
+                screen.list_add_key(ctx, lb, name_hash("kT_CMNOn"), 1);
+            }
+            4 => {
+                screen.list_add_raw(lb, "10s", 10);
+                screen.list_add_raw(lb, "5s", 5);
+                screen.list_add_raw(lb, "3s", 3);
+                screen.list_add_key(ctx, lb, name_hash("kT_CMNOff"), 0);
+                screen.list_add_raw(lb, "-3s", -3);
+                screen.list_add_raw(lb, "-5s", -5);
+                screen.list_add_raw(lb, "-10s", -10);
+            }
+            _ => {}
+        }
+        if rule == 0 {
+            screen.set_drawn(lb, false);
+        } else if let Some(n) = screen.list_find(lb, rules.get(rule)) {
+            screen.list_select(lb, n);
+        }
+    }
+    let selected = screen.find_name("Menu").and_then(|m| match &screen.elements[m].data {
+        ui::Data::Menu(menu) => Some(menu.selected),
+        _ => None,
+    });
+    let on_continue = selected.and_then(|i| list.get(usize::from(i))) == Some(&0);
+    let thread = if on_continue {
+        for name in ["arrw_left", "arrw_right"] {
+            if let Some(k) = screen.find_name(name) {
+                screen.set_drawn(k, false);
+            }
+        }
+        "normal"
+    } else {
+        "greyedout"
+    };
+    if let Some(f) = screen.labelled(thread) {
+        screen.play(f, true);
+    }
+    rules_grey(screen, list, greyed);
+}
+
+/// `0x1924C0`: each shown row's label and list box greyed (drawn in
+/// [`ui::GREYED`] and passed over) while its rule is greyed out, else
+/// neither.
+fn rules_grey(screen: &mut Screen, list: &[u8], greyed: &[i8; 15]) {
+    for i in 0..list.len().min(ROWS) {
+        let c = row_name(i);
+        let (Some(lb), Some(label)) = (screen.find_name(&format!("{c}b")), screen.find_name(&format!("{c}t"))) else { continue };
+        let rule = screen.elements[lb].value as usize;
+        let on = greyed.get(rule).is_some_and(|&g| g >= 1);
+        for k in [label, lb] {
+            screen.set_greyed(k, on);
+            screen.elements[k].set(flag::SKIP, on);
+        }
+    }
+}
+
+/// `0x1923B8`: a rule changed: turned off, every rule it doesn't allow is
+/// greyed out once less (not below 0); turned on (any value but 0), each
+/// is greyed out once more and turned off. Then the greyed rows.
+fn rules_conflicts(screen: &mut Screen, list: &[u8], rules: &mut Rules, greyed: &mut [i8; 15], rule: u8, value: i32) {
+    let allows = RULE_ALLOWS.get(usize::from(rule)).copied().unwrap_or(0) << 1;
+    for r in 1..15u8 {
+        if allows & (1 << r) != 0 {
+            continue;
+        }
+        let g = &mut greyed[usize::from(r)];
+        if value == 0 {
+            *g = g.wrapping_sub(1).max(0);
+        } else {
+            *g = g.wrapping_add(1);
+            rules.set(r, 0);
+        }
+    }
+    rules_grey(screen, list, greyed);
 }
 
 /// A state answering its screens' menus (`+0x9C`, `+0xA4`).
@@ -989,9 +1262,93 @@ impl Owner for FeOwner<'_> {
                 7 => core.requests.push(Request::Unported("the options (cFEStateOptions)")),
                 _ => {}
             },
+            // `fe_rules_event` (`0x191CA0`).
+            Kind::Rules { list, greyed } => match event {
+                // Back: the flow's back, the rules cleared.
+                6 => {
+                    let next = core.flow_back(&from);
+                    core.go(next);
+                    core.setup.rules = Rules::default();
+                }
+                // Chosen on the row whose list box is Continue's (rule 0):
+                // the flow's next with the pair's value.
+                5 => {
+                    let lb = match &screen.elements[element].data {
+                        ui::Data::Pair(p) => p.value,
+                        _ => None,
+                    };
+                    if lb.is_some_and(|lb| screen.elements[lb].value == 0) {
+                        let next = core.flow_next(&from, value);
+                        core.go(next);
+                    }
+                }
+                7 => core.requests.push(Request::Unported("the options (cFEStateOptions)")),
+                // A list box's choice changed: its rule set to the choice's
+                // value, then the rules it greys out (`0x1923B8`).
+                9 => {
+                    let rule = value as u8;
+                    let v = screen.list_value(element);
+                    core.setup.rules.set(rule, v);
+                    rules_conflicts(screen, list, &mut core.setup.rules, greyed, rule, v);
+                }
+                _ => {}
+            },
             _ => {}
         }
         let _ = ctx;
+    }
+
+    /// The rules' `+0xA4` (`0x191E80`); the others' answers as
+    /// [`Owner::menu_query`].
+    fn menu_ask(&mut self, ctx: &Ctx, screen: &mut Screen, menu: usize, n: u32, index: u8) -> u32 {
+        let (list, greyed) = match &*self.kind {
+            Kind::Rules { list, greyed } => (*list, *greyed),
+            _ => return self.menu_query(menu, n, index),
+        };
+        match n {
+            // The window scrolled: the rows shown from `index`.
+            4 => {
+                let rules = self.core.setup.rules;
+                rules_show(ctx, screen, list, &rules, &greyed, index);
+                0x101
+            }
+            // May it stop on `index`: not while its rule is greyed out.
+            // On Continue the arrows hidden and the thread `normal`; on
+            // a rule it may, the help, the arrows shown and `greyedout`.
+            1 => {
+                let rule = list.get(usize::from(index)).copied().unwrap_or(0);
+                let ok = greyed[usize::from(rule)] < 1;
+                if ok && let Some(k) = screen.find_name("rule help") {
+                    screen.set_text_key(k, name_hash(RULE_HELP[usize::from(rule)]));
+                }
+                let thread = if rule == 0 {
+                    Some((false, "normal"))
+                } else if ok {
+                    Some((true, "greyedout"))
+                } else {
+                    None
+                };
+                if let Some((shown, thread)) = thread {
+                    for name in ["arrw_left", "arrw_right"] {
+                        if let Some(k) = screen.find_name(name) {
+                            screen.set_drawn(k, shown);
+                        }
+                    }
+                    if let Some(f) = screen.labelled(thread) {
+                        screen.play(f, true);
+                    }
+                }
+                u32::from(ok)
+            }
+            9 => 0x100,
+            _ => 0x101,
+        }
+    }
+
+    /// The rules' `+0xAC` (`0x191E40`): the pair `0` (the first row) the
+    /// thread and the sound, the others the thread.
+    fn pair_query(&mut self, screen: &mut Screen, pair: usize, _n: u32) -> u32 {
+        if matches!(self.kind, Kind::Rules { .. }) && screen.elements[pair].hash != name_hash("0") { 0x100 } else { 0x101 }
     }
 
     /// The menu's question (`+0xA4`): bit 0x100 the item's thread, 1 its
@@ -1070,6 +1427,39 @@ mod tests {
         run(&mut f, 120, press(true, None));
         assert_eq!(f.top(), Some(id::CHAR_SETUP));
         run(&mut f, 120, press(true, None));
+        // The rules (the event select stood in for): a race's eleven, on
+        // Continue. Down to Super AI, Right turns it on; Head Start's Left
+        // from Off takes 3 s; back up to Continue and Next starts the race.
+        assert_eq!(f.top(), Some(id::RULES));
+        run(&mut f, 30, press(false, Some(1)));
+        run(&mut f, 30, press(false, Some(3)));
+        assert_eq!(f.setup_now().rules.race, 1 << 2);
+        run(&mut f, 30, press(false, Some(1)));
+        run(&mut f, 30, press(false, Some(2)));
+        assert_eq!(f.setup_now().rules.head_start, 3);
+        run(&mut f, 30, press(false, Some(0)));
+        run(&mut f, 30, press(false, Some(0)));
+        run(&mut f, 120, press(true, None));
         assert!(f.take_requests().contains(&Request::StartRace));
+    }
+
+    /// `fe_rules_set` and `0x192278` agree, and a rule turned on turns off
+    /// the ones it doesn't allow.
+    #[test]
+    fn rules_bits() {
+        let mut r = Rules::default();
+        for rule in 1..15 {
+            r.set(rule, 1);
+            assert_eq!(r.get(rule), 1, "rule {rule}");
+            r.set(rule, 0);
+            assert_eq!(r.get(rule), 0);
+        }
+        r.set(2, -5);
+        assert_eq!(r.head_start, -5);
+        r.set(14, 1);
+        assert_eq!(r.flags, 1 << 5);
+        // Unlimited Boost (4) allows neither Start Event Full Boost (3), No
+        // Boost (5), KO Boost Only (6) nor Leak Adrenaline (14).
+        assert_eq!(RULE_ALLOWS[4] << 1 & (1 << 3 | 1 << 5 | 1 << 6 | 1 << 14), 0);
     }
 }
