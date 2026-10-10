@@ -518,6 +518,9 @@ pub struct Board {
     pub launch: Vec3,
     /// A reset to the path under way (state 9, [`Board::reset_to_path`]).
     pub reset: Option<Reset>,
+    /// An input state entered reset this tick and returned before state 9
+    /// could run its own progress step.
+    reset_input_entry: bool,
     /// An AI rider within 50 cm of its path and of its height (`Rider+0x4C8`,
     /// `+0x498`): the ground step's body collision passes it by
     /// (`ground_body_collide`).
@@ -1159,6 +1162,7 @@ impl Board {
             kick: 0.0,
             launch: Vec3::X,
             reset: None,
+            reset_input_entry: false,
             near_path: false,
             finished: false,
             finish: None,
@@ -1650,12 +1654,25 @@ impl Board {
     /// state 9 and physics mode 3: the rider holds still behind a fade for
     /// 41 ticks, placed on its path half way ([`Events::placing`]).
     pub fn reset_to_path(&mut self, kind: u8) {
+        self.reset_input_entry = false;
         self.leave_rail();
         (self.rail_off, self.grind_kept) = (None, 0);
         (self.crash, self.stall, self.gate, self.fight, self.wobble) = (None, None, None, None, None);
         (self.boost, self.charge, self.falling, self.crouch_air, self.fall_wait) = (0.0, 0.0, false, false, 0);
         (self.speed_boost, self.trick_boost) = (0.0, 0.0);
         self.reset = Some(Reset { kind, progress: 0.0 });
+    }
+
+    /// `ResetPath` from the input state (`0x116120`): enter state 9 and
+    /// frozen physics now, but its progress starts on the following tick.
+    pub(crate) fn reset_from_input(&mut self) {
+        // Riding/crouch/press check the finish before ResetPath; state 10
+        // itself has no reset input (`0x131620`, `0x12E9B8`, `0x12FC80`).
+        if self.finish_pending() || self.finish.is_some() {
+            return;
+        }
+        self.reset_to_path(0);
+        self.reset_input_entry = true;
     }
 
     /// A teleport (`rider_teleport`, `0x123210`, the phone booth and water
@@ -2098,6 +2115,9 @@ impl Board {
         // reset) the rider is placed on its path; at 1 it falls (state 4,
         // physics mode 1).
         if let Some(mut r) = self.reset {
+            if std::mem::take(&mut self.reset_input_entry) {
+                return Events::default();
+            }
             let mut ev = Events::default();
             let rate = crate::fpu::mul(0.025, self.time_scale);
             let before = r.progress;
@@ -4613,9 +4633,42 @@ mod tests {
         assert!((left - 4.0).abs() < 0.02, "{left}");
     }
 
-    /// A reset (state 9): still for 20 ticks, placed on the 21st 2 m over
-    /// the snow moving forward at 833 cm/s, falling from the 41st (the
-    /// game's f32 sums toward zero: 20 × 0.025 is just under 0.5).
+    #[test]
+    fn finish_check_precedes_an_input_reset() {
+        let (w, t) = (slope(0.0), Tuning::default());
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        b.finished = true;
+        b.reset_from_input();
+        assert!(b.reset.is_none());
+        assert!(b.step(&Input::default(), &w, &t, DT).finishing);
+        b.reset_from_input();
+        assert!(b.reset.is_none() && b.finish.is_some());
+    }
+
+    #[test]
+    fn input_reset_enters_frozen_without_advancing_the_new_state() {
+        let (w, t) = (slope(0.0), Tuning::default());
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        b.vel = Vec3::X * 1500.0;
+        b.reset_from_input();
+        assert_eq!(b.physics_mode(), crate::camera::Mode::Frozen);
+        let at = b.pos;
+        let ev = b.step(&Input { jump: true, ..Input::default() }, &w, &t, DT);
+        assert!(!ev.placing && !ev.reset_over && !ev.jumped);
+        assert_eq!(b.reset.unwrap().progress, 0.0);
+        assert_eq!(b.pos, at);
+        for tick in 1..=41 {
+            let ev = b.step(&Input::default(), &w, &t, DT);
+            assert_eq!(ev.placing, tick == 21, "{tick}");
+            assert_eq!(ev.reset_over, tick == 41, "{tick}");
+            if ev.placing {
+                b.place_on_path(&w, Vec3::new(5000.0, 0.0, 0.0), Vec3::X);
+            }
+        }
+    }
+
+    /// State 9 places on progress step 21 and falls from step 41. The
+    /// game's f32 sums toward zero: 20 × 0.025 is just under 0.5.
     #[test]
     fn a_reset_places_half_way_and_falls_at_the_end() {
         let (w, t) = (slope(0.0), Tuning::default());

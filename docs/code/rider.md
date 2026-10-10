@@ -221,3 +221,29 @@ The input-request handover still advances reset progress on its entry tick; its 
 Trace changes accepted for the source-backed midpoint order: trace 13 board-root mismatches 1807 rows/160 stretches to 1808/159, body 1706/179 to 1707/178; trace 6 board root 1856/127 to 1857/126; trace 7 board root 2745/119 to 2746/118, body 2925/202 to 2926/201. Each affected field gains one mismatch row and loses one stretch; all other scores are unchanged. Placement now precedes contacts as `state_reset` specifies, while the known one-tick-early input reset still needs its separate fix.
 
 Validation: the normal `cargo test -j 2` run with the retail ISO passes after accepting the documented source-backed trace changes (185 riding unit tests and exact literals included). Workspace clippy and game clippy with `--all-targets` pass; all 20 game tests pass.
+
+### Input reset entry returns before progress (2026-10-10)
+
+Re-read `rider_reset_to_path` (`0x116120`): a held reset or a nonzero reason clears boost, sets the reset kind, enters state 9 and frozen physics mode 3, and returns true. The calling input states return there; `state_reset` (`0x12F398`) runs from the next tick. The port entered state 9 from the controller and then stepped its progress immediately, placing one tick early.
+
+`Board::reset_from_input` now enters reset immediately and marks that input-state return. Its first step stays frozen with progress zero; the following steps cross 0.5 on progress step 21 and reach 1 on step 41. `Race::reset` and both AI input request paths use it. Resets entered after contacts continue through `reset_to_path`, without this extra delay. Regressions check immediate frozen physics, unchanged progress/position and no jump on entry, the complete 21/41-step sequence, and the race API's midpoint event/count. The one-tick-early input reset deviation is removed; the stuck-check order, meter timing and gate/danger items remain.
+
+The input-reset helper also preserves the old state's earlier finish check (`0x131620`, `0x12E9B8`, `0x12FC80`): a pending finish wins over ResetPath, and state 10 accepts no reset input. Previously the controller-level reset could bypass this priority. A regression checks both the pending handover and an active finish.
+
+Accepted trace changes follow the source's input-state return and delayed state-9 progress, rather than tuning to the previous scores. All player and player-value scores are unchanged. Entries below are rows/stretches; all unlisted scores are unchanged.
+
+| Trace | Field | Before | After |
+|---|---|---|---|
+| 9 | Other riders' mode mismatch | 726/52 | 727/52 |
+| 9 | Other riders within 10 cm | 4629/1000 | 4631/998 |
+| 10 | Other riders' mode mismatch | 1001/44 | 1000/43 |
+| 12 | Other riders' mode mismatch | 1245/41 | 1246/41 |
+| 13 | Other riders' mode mismatch | 1288/87 | 1289/87 |
+| 13 | Other riders within 10 cm | 7173/1633 | 7172/1634 |
+| 13 | Random-state mismatch | 854/92 | 855/92 |
+| 14 | Other riders' mode mismatch | 1017/89 | 1225/89 |
+| 14 | Other riders over 10 cm | 2936/76 | 2913/75 |
+| 14 | Other riders within 10 cm | 8306/1593 | 8305/1599 |
+| 14 | Random-state mismatch | 867/103 | 870/106 |
+
+Validation: normal `cargo test -j 2` with the retail ISO passes with the updated trace baselines, including 188 riding unit tests and exact literals. Workspace clippy and game clippy with `--all-targets` pass; all 20 game tests pass.

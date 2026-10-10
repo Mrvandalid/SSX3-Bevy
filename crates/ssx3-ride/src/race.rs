@@ -616,7 +616,7 @@ impl Race {
                     // takes.
                     let reset = if r.board.crash.is_some() { brain.wants_reset(&r.board) } else { brain.reset_asked };
                     if reset && r.board.reset.is_none() {
-                        r.board.reset_to_path(0);
+                        r.board.reset_from_input();
                     }
                     let boosting = r.board.boosting();
                     input.boost = input.boost && boosting && r.tricks.boost_free(&self.trick_tuning, DT, r.board.speed_boost > 0.0);
@@ -636,7 +636,7 @@ impl Race {
                         note(&mut self.draws, tick, k, "air", before, self.rand);
                         // The air state takes its `ResetPath` (`state_air_input`).
                         if reset {
-                            r.board.reset_to_path(0);
+                            r.board.reset_from_input();
                         }
                     }
                     // Down, the AI's controller (`ai_crash_input`, `0x10B750`)
@@ -1084,7 +1084,7 @@ impl Race {
     pub fn reset(&mut self, k: usize) {
         let r = &mut self.racers[k];
         if r.board.reset.is_none() {
-            r.board.reset_to_path(0);
+            r.board.reset_from_input();
         }
     }
 
@@ -1153,6 +1153,22 @@ mod tests {
     use glam::Vec3;
     use crate::collide::Builder;
     use crate::line::Line;
+
+    #[test]
+    fn requested_reset_places_after_twenty_one_progress_steps() {
+        let world = Builder::default().build(4000.0);
+        let course = Course::from_line(Line::new(vec![Vec3::ZERO, Vec3::X * 10000.0]), 9000.0);
+        let mut race = Race::new(&world, course, Tuning::default(), 1, true, 0.0);
+        race.reset(0);
+        let ev = race.step(&world, &Input::default(), &TrickInput::default());
+        assert!(ev.reset.is_empty());
+        assert_eq!(race.racers[0].board.reset.unwrap().progress, 0.0);
+        for tick in 1..=21 {
+            let ev = race.step(&world, &Input::default(), &TrickInput::default());
+            assert_eq!(ev.reset == vec![0], tick == 21, "{tick}");
+        }
+        assert_eq!(race.racers[0].resets, 1);
+    }
 
     #[test]
     fn reset_midpoint_places_before_rider_contacts() {
