@@ -1657,7 +1657,7 @@ impl Board {
         self.reset_input_entry = false;
         self.leave_rail();
         (self.rail_off, self.grind_kept) = (None, 0);
-        (self.crash, self.stall, self.gate, self.fight, self.wobble) = (None, None, None, None, None);
+        (self.crash, self.stall, self.gate, self.fight, self.wobble, self.finish) = (None, None, None, None, None, None);
         (self.boost, self.charge, self.falling, self.crouch_air, self.fall_wait) = (0.0, 0.0, false, false, 0);
         (self.speed_boost, self.trick_boost) = (0.0, 0.0);
         self.reset = Some(Reset { kind, progress: 0.0 });
@@ -1992,9 +1992,7 @@ impl Board {
         self.object_count *= 0.978_333_35;
         // In the air: physics mode 1, or tumbling in the air (the tumble's
         // own flag, the machine's `+0x30`, whatever the crash state's phase).
-        let airborne = self.physics_mode() == crate::camera::Mode::Air || self.crash.is_some() && !self.grounded;
-        let far = matches!(self.predictor.status, 1 | 3) && self.predictor.time_left() > 45.0;
-        let stuck = (self.wall_count > 4.5 || (airborne && (self.object_count > 5.0 || far))) && self.reset.is_none();
+        let stuck = self.stuck_for_checks();
         let before = self.physics_mode();
         self.speed_cap_step(t, dt);
         let mut ev = self.step_states(input, world, t, dt);
@@ -2494,6 +2492,23 @@ impl Board {
         self.ride_step_input(input, world, t, dt, false)
     }
 
+    /// `rider_tick_checks` (`0x1210B0`), using the mode the state step left.
+    fn stuck_for_checks(&self) -> bool {
+        let airborne = self.physics_mode() == crate::camera::Mode::Air || self.crash.is_some() && !self.grounded;
+        let far = matches!(self.predictor.status, 1 | 3) && self.predictor.time_left() > 45.0;
+        (self.wall_count > 4.5 || airborne && (self.object_count > 5.0 || far)) && self.reset.is_none()
+    }
+
+    fn reset_if_stuck(&mut self) -> bool {
+        if !self.stuck_for_checks() {
+            return false;
+        }
+        self.reset_to_path(2);
+        // The tick's physics and contacts are now frozen, not ground's.
+        self.ground_post = false;
+        true
+    }
+
     fn ride_step_input(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32, returned: bool) -> Events {
         // The wobble (state 3) ends at the state step after its anim reaches
         // its end in the anim update ([`Board::wobble_advance`]): its aims
@@ -2695,6 +2710,10 @@ impl Board {
                 self.brake.step();
             }
 
+            if self.reset_if_stuck() {
+                ev.respawn = true;
+                return ev;
+            }
             // The whole velocity held to the cap. Riding switch without
             // boost, the friction × 1.1147.
             let switched = self.switch && self.boost == 0.0;
@@ -2885,6 +2904,7 @@ impl Board {
                 self.pos = target;
             }
         } else {
+            let old_air_time = self.air_time;
             self.air_time = crate::fpu::add(self.air_time, dt);
             self.charge = 0.0;
             if self.finish.is_some() {
@@ -2982,6 +3002,11 @@ impl Board {
                 self.brake.step();
             }
             self.skate = None;
+            if self.reset_if_stuck() {
+                self.air_time = old_air_time;
+                ev.respawn = true;
+                return ev;
+            }
             // `ride_air_step` (0x139A70–0x139A80) copies the previous
             // pose's drawn up +0x180 into normal +0x370. The physics
             // frame stays separate, including its turn toward landing.
@@ -4631,6 +4656,63 @@ mod tests {
         let ((plain, _), (boosted, left)) = (run(0.0), run(5.0));
         assert!(boosted > plain + 100.0, "{plain} → {boosted}");
         assert!((left - 4.0).abs() < 0.02, "{left}");
+    }
+
+    #[test]
+    fn stuck_riding_freezes_before_movement_and_contacts() {
+        let (w, t) = (slope(0.0), Tuning::default());
+        for grounded in [true, false] {
+            let mut b = Board::spawn(&w, Vec3::Z * 1000.0, Vec3::X);
+            b.grounded = grounded;
+            b.vel = Vec3::X * 1500.0;
+            b.wall_count = 5.0;
+            let (at, vel, air_time) = (b.pos, b.vel, b.air_time);
+            let ev = b.step(&Input::default(), &w, &t, DT);
+            assert!(ev.respawn && b.reset.is_some_and(|r| r.kind == 2 && r.progress == 0.0));
+            assert_eq!(b.physics_mode(), crate::camera::Mode::Frozen);
+            assert_eq!((b.pos, b.vel, b.air_time), (at, vel, air_time));
+            assert!(!b.ground_post && ev.wall.is_none() && ev.landed.is_none());
+            b.wall_count = 0.0;
+            b.step(&Input::default(), &w, &t, DT);
+            assert_eq!(b.reset.unwrap().progress, 0.025);
+        }
+    }
+
+    #[test]
+    fn stuck_checks_can_replace_the_finish_state() {
+        let (w, t) = (slope(0.0), Tuning::default());
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        b.finish = Some(Finish { phase: 0, braking: false, turning: None, standing: 0.0, rate: 1.0 });
+        b.wall_count = 5.0;
+        b.step(&Input::default(), &w, &t, DT);
+        assert!(b.reset.is_some() && b.finish.is_none());
+        assert_eq!(b.physics_mode(), crate::camera::Mode::Frozen);
+    }
+
+    #[test]
+    fn stuck_check_reads_air_mode_after_the_ollie_state_step() {
+        let (w, t) = (slope(0.0), Tuning::default());
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        b.vel = Vec3::X * 1500.0;
+        b.object_count = 6.0;
+        b.jump_held = true;
+        b.charge = 0.5;
+        let at = b.pos;
+        let ev = b.step(&Input::default(), &w, &t, DT);
+        assert!(ev.jumped && b.reset.is_some());
+        assert_eq!(b.pos, at);
+        assert_eq!(b.physics_mode(), crate::camera::Mode::Frozen);
+    }
+
+    #[test]
+    fn ground_stuck_check_ignores_the_air_object_threshold() {
+        let (w, t) = (slope(0.0), Tuning::default());
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        b.vel = Vec3::X * 1500.0;
+        b.object_count = 6.0;
+        let at = b.pos;
+        b.step(&Input::default(), &w, &t, DT);
+        assert!(b.reset.is_none() && b.pos.x > at.x);
     }
 
     #[test]

@@ -64,7 +64,7 @@ snowjam-zoe-6.csv	player: within 10 cm, in state 5	48	47
 snowjam-zoe-6.csv	player: within 10 cm, in state 7	221	2
 snowjam-zoe-6.csv	player: within 10 cm, in state 8	42	4
 snowjam-zoe-6.csv	random state	752	125
-snowjam-zoe-6.csv	value: air normal	487	32
+snowjam-zoe-6.csv	value: air normal	476	33
 snowjam-zoe-6.csv	value: board root	1857	126
 snowjam-zoe-6.csv	value: crouch	69	3
 snowjam-zoe-6.csv	value: height	428	46
