@@ -1839,6 +1839,15 @@ impl Board {
         Some(keep)
     }
 
+    /// `rider_hit_wall` (`0x105D98`), in tumble mode: retain the rider's
+    /// velocity after collision response for the crash state's next step.
+    /// Object contact handles the airborne predictor restart separately.
+    pub(crate) fn record_tumble_hit(&mut self) {
+        if self.reset.is_none() && let Some(c) = &mut self.crash {
+            c.record_hit(self.vel);
+        }
+    }
+
     pub fn start_crash(&mut self, anim: u16) {
         // `rider_crash` clears `Rider+0x330` (`0x10EDAC`).
         self.air_press = 0;

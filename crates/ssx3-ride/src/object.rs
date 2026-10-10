@@ -259,6 +259,9 @@ fn push(board: &mut Board, body: crate::collide::Body, moving: bool, c: &Contact
     // into it (`Events::wall`); in the air the landing predictor restarts.
     board.wall_count += 1.0 - n.dot(board.last_wall).max(0.0);
     board.last_wall = n;
+    // Mode 2's hit is a state flag and post-response velocity snapshot,
+    // independent of which contact wins the event's largest-speed slot.
+    board.record_tumble_hit();
     // (Parting, nothing can crash: the bump at once.)
     if closing == 0.0 {
         crate::rivals::bump(board, n, 0.0, rand);
@@ -282,6 +285,37 @@ mod tests {
     use super::*;
     use crate::collide::{Body, Builder, HULL, OBJECT};
     use glam::Mat4;
+
+    #[test]
+    fn an_object_hit_marks_each_tumble_phase_with_post_response_velocity() {
+        use crate::crash::{Crash, Phase};
+        for grounded in [false, true] {
+            for phase in [Phase::Crash, Phase::Air, Phase::Ground, Phase::GetUp, Phase::Respawn] {
+                let mut board = Board::fresh(Vec3::ZERO, Vec3::X);
+                board.grounded = grounded;
+                board.vel = Vec3::X * 200.0;
+                let mut crash = Crash::new(0x15E);
+                crash.phase = phase;
+                crash.record_hit(Vec3::Y * 1000.0);
+                board.crash = Some(crash);
+                board.predictor.status = 1;
+                board.predictor.time = 60.0;
+                // The object's smaller hit must still mark the crash even
+                // when an earlier contact owns the strongest event slot.
+                let mut ev = Events { wall: Some(1000.0), wall_normal: Vec3::Y, ..Events::default() };
+                let hit = Contact::new(Vec3::ZERO, -Vec3::X, 1.0, 0);
+                let body = Body { mass: 1e30, bounce: 0.0, flags: HULL | OBJECT, quiet: false };
+                let result = push(&mut board, body, false, &hit, Vec3::Z, 0, &mut ev, &mut Rand::default());
+                assert_eq!(result, Push::Pushed);
+                assert_eq!(board.crash.unwrap().impact, Some(board.vel));
+                assert_eq!(board.crash.unwrap().phase, phase);
+                assert!(board.vel.x < 0.0);
+                assert_eq!((ev.wall, ev.wall_normal), (Some(1000.0), Vec3::Y));
+                assert_eq!(board.predictor.status, if grounded { 1 } else { 0 });
+                assert_eq!(board.predictor.time, if grounded { 60.0 } else { 0.0 });
+            }
+        }
+    }
 
     /// A rider running into a log on flat snow: pushed out and bounced off
     /// it; once the object moves (a kicked crash bag), through it, its

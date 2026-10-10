@@ -225,7 +225,9 @@ pub struct Crash {
     pub bonus: bool,
     /// The anim reached its end (a loop came round) this step.
     ended: bool,
-    /// The velocity of a touchdown in the air tumble, for the next step.
+    /// Pending hit (`state+0x54`) and its velocity (`+0x60`), consumed by
+    /// the phase on its next step. Object wall hits store post-response
+    /// velocity (`0x105D98`); tumble touchdown stores its incoming velocity.
     pub(crate) impact: Option<Vec3>,
     /// The board has flown off on its own (`Rider+0x150`,
     /// `lost_board_launch`): at once in a category 0x16 crash (0x169), at
@@ -310,6 +312,11 @@ impl Crash {
         } else {
             (self.spin * c.length() / TAU).clamp(0.5, 2.0)
         };
+    }
+
+    /// `rider_hit_wall` (`0x105D98`): latest hit replaces flag and velocity.
+    pub(crate) fn record_hit(&mut self, velocity: Vec3) {
+        self.impact = Some(velocity);
     }
 
     /// A step of the crash state (`state_crash`, before the tumble's
@@ -482,6 +489,9 @@ impl Crash {
                 self.phase = Phase::GetUp;
             }
             Phase::GetUp => {
+                // `crash_phase_get_up` (`0x12D848`) clears the hit before
+                // checking the anim end; it does not postpone getting up.
+                self.impact = None;
                 if self.ended {
                     return if airborne { Outcome::Air } else { Outcome::Ride };
                 }
@@ -702,6 +712,53 @@ mod tests {
     fn ground_step(c: &mut Crash, press: bool, speed: f32) -> Outcome {
         let mut v = Vec3::X * speed;
         c.step(press, &Under { airborne: false, speed, normal: Vec3::Z, surface: 0, finished: false, root: None, board: None, anim_rate: 1.0 }, &mut v, 1.0 / 60.0)
+    }
+
+    #[test]
+    fn a_tumble_hit_is_consumed_before_air_and_ground_recovery() {
+        let under = Under { airborne: true, speed: 500.0, normal: Vec3::Z, surface: 0, finished: true, root: None, board: None, anim_rate: 1.0 };
+        for phase in [Phase::Air, Phase::Ground] {
+            let mut c = Crash::new(0x15E);
+            c.phase = phase;
+            c.anim = if phase == Phase::Air { 0x175 } else { 0x16A };
+            c.ended = true;
+            c.record_hit(Vec3::X * 200.0);
+            let mut v = Vec3::X * 500.0;
+            let state = Under { airborne: phase == Phase::Air, ..under };
+            assert_eq!(c.step_phase(false, &state, &mut v, 1.0 / 60.0), Outcome::Down);
+            assert_eq!(c.phase, phase);
+            assert!(c.impact.is_none());
+            c.step_phase(false, &state, &mut v, 1.0 / 60.0);
+            assert_eq!(c.phase, Phase::GetUp);
+        }
+    }
+
+    #[test]
+    fn an_air_hit_uses_the_saved_velocity_when_the_tumble_is_now_grounded() {
+        let mut c = Crash::new(0x15E);
+        c.phase = Phase::Air;
+        c.anim = 0x175;
+        c.record_hit(-Vec3::Z * 1000.0);
+        // Current horizontal velocity must not replace the saved hit's
+        // straight-down direction when selecting the lie-still response.
+        let mut v = Vec3::X * 500.0;
+        let under = Under { airborne: false, speed: v.length(), normal: Vec3::Z, surface: 0, finished: false, root: None, board: None, anim_rate: 1.0 };
+        c.step_phase(false, &under, &mut v, 1.0 / 60.0);
+        assert_eq!(c.phase, Phase::Respawn);
+        assert_eq!(v, Vec3::ZERO);
+        assert!(c.impact.is_none());
+    }
+
+    #[test]
+    fn a_get_up_hit_clears_without_delaying_the_anim_end() {
+        let mut c = Crash::new(0x15E);
+        c.phase = Phase::GetUp;
+        c.ended = true;
+        c.record_hit(Vec3::X * 200.0);
+        let mut v = Vec3::X * 500.0;
+        let under = Under { airborne: false, speed: v.length(), normal: Vec3::Z, surface: 0, finished: false, root: None, board: None, anim_rate: 1.0 };
+        assert_eq!(c.step_phase(false, &under, &mut v, 1.0 / 60.0), Outcome::Ride);
+        assert!(c.impact.is_none());
     }
 
     #[test]
