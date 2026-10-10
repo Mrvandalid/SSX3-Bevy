@@ -105,3 +105,7 @@ In the port the rail spins (`Tricks::rail_spin`, in the state step before the bo
 | `0x10E028` | `rider_reaction_ask` | read | `(delay, rider, kind)`: kind 0 clears (`+0x358` 0, `+0x354` −1); else `+0x358` = kind, `+0x354` = the tick + delay × 60 (`rider_reaction` above). |
 
 Finish audit (2026-10-10): `state_grind` (`0x131D30`) has no finish check. States 1 and 2 on a rail do (`0x12FC80`, `0x12E9B8`); their finish handover leaves mode 4 running without new balance, grind blend or jump aims. Leaving the rail in `rail_post_step` (`0x13BFA8`) changes physics only, preserving state 10. Ported, with regressions for both handovers and ordinary grinding continuing.
+
+Rail-pop recheck, 2026-10-10: [denominator audit](rail-pop-audit.md) confirms the original speed denominator and fallback guards already match the port. The projection deviation was disproved and removed; no behavior changed.
+
+Reaction eligibility follow-up, 2026-10-10: [gate audit](reaction-gates-audit.md) records rail-crouch and active category-10 suppression, deferred requests without random draws, and airborne finish-phase-2 eligibility.

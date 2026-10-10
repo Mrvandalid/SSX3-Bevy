@@ -152,6 +152,8 @@ Third parallel round, 2026-10-10: [frozen-reset smoothing](frozen-reset-smoothin
 
 Fourth parallel round, 2026-10-10: [driven-air revival](air-revival-audit.md), [object hits during tumble](tumble-hit-audit.md), and [integer sound timers](sound-timer-audit.md) all change source code. The ground-tumble early return was separately confirmed correct and its false deviation removed. [Integrated validation](round4-validation.md) records all 120 accepted score deltas and independent animation-only/tumble-only replays, including increases and remaining phase/timer limits. Normal retail-data workspace tests pass with acceptance disabled: 221 riding, 63 audio and 48 HUD unit tests, executable literals and ten trace baselines. Workspace/game all-target clippy and 22 game tests pass. Code map regenerated; temporary worktrees removed.
 
+Fifth narrow parallel round, 2026-10-10: [reaction eligibility](reaction-gates-audit.md) is the source fix. [Rail-pop projection](rail-pop-audit.md) already matches the executable; [time warning](time-warning-audit.md) depends on absent event timer/rule setup, with cache initialization still unresolved. [Validation](round5-validation.md): 223 riding unit tests, executable literals, all ten unchanged trace baselines, workspace/game all-target clippy and 22 game tests pass. No baseline acceptance. Code map regenerated; time-warning catalogue marked partly read.
+
 ## Conventions
 
 - Addresses are virtual addresses in `SLES_516.97`. Data addresses in the static image can be read from the ELF at `va − 0x100000 + 0x1000`.
