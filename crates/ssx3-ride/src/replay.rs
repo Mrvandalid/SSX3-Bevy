@@ -1366,9 +1366,15 @@ fn take_state(b: &mut Board, r: &Seen) {
     let was_grounded = b.grounded;
     b.rail_off = None;
     // Riding air physics keeps the drawn-up normal separate from the
-    // root frame. The tumble's air normal still follows its frame.
-    let normal = if matches!(r.mode, 0 | 1 | 4) { r.normal } else { r.up };
+    // root frame. The tumble's air normal still follows its frame. On a
+    // rail the port's normal is the frame's up (`+0x1C0`, which the rail
+    // step turns), and the game's ground normal (`+0x370`, the rail's up)
+    // is [`Board::rail_normal`].
+    let normal = if matches!(r.mode, 0 | 1) { r.normal } else { r.up };
     (b.pos, b.vel, b.normal, b.up) = (r.pos, r.vel, normal, r.up);
+    if r.mode == 4 {
+        b.rail_normal = r.normal;
+    }
     let frame_up = if r.mode == 1 { r.up } else { normal };
     b.heading = (r.fwd - frame_up * r.fwd.dot(frame_up)).normalize_or(r.fwd);
     (b.lean.value, b.crouch.value, b.brake.value, b.height) = (r.lean, r.crouch, r.brake, r.height);
