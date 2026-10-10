@@ -318,7 +318,8 @@ pub struct Board {
     pub vel: Vec3,
     /// Unit vector along the board, nose first; in the ground plane while grounded.
     pub heading: Vec3,
-    /// The ground normal while grounded; the last one in the air.
+    /// The ground normal while grounded; in riding air physics, the
+    /// previous pose's drawn up (`Rider+0x180` copied to `+0x370`).
     pub normal: Vec3,
     /// The board's side in the ground's plane (`Rider+0x3B0`): the ground
     /// normal × the frame's forward made square to it, set by each ground
@@ -326,10 +327,9 @@ pub struct Board {
     /// stance switch; held in the air. The lean moves the root along it
     /// (`rider_lean`: 45 × the scale × the lean), and the probe's point.
     pub ground_side: Vec3,
-    /// The board's own up (`Rider+0x1C0`, the drawn rider's): riding, it
+    /// The physics frame's own up (`Rider+0x1C0`): riding, it
     /// turns toward the ground normal step by step ([`Board::align_up`]);
-    /// in the air it is the air's normal (`ride_air_step` step 3): it takes
-    /// off with the ground's, turns toward the landing
+    /// in the air it takes off with the ground's, turns toward the landing
     /// ([`Board::orient_to_landing`]) and is the axis the touchdown tests
     /// along, landing with its own; on rails, crashed, stalled, at the gate
     /// and resetting, [`Board::normal`].
@@ -1350,7 +1350,9 @@ impl Board {
         }
         let (n, d) = (p.normal, p.dir);
         let dir = (!self.air_spinning && (n.z < 0.3 || self.from_arc)).then(|| if d.dot(self.heading) < 0.0 { -d } else { d });
-        self.air_orient(n, dir, self.landing_fraction(), 1.396_263_6, dt);
+        // `air_orient` turns the root quaternion +0x120, independently
+        // of the drawn-up copy that `ride_air_step` left in +0x370.
+        (self.up, self.heading) = turn_frame(self.up, self.heading, n, dir, self.landing_fraction(), 1.396_263_6, dt);
     }
 
     /// The tumble's turn toward the landing (`phys_tumble_air`, `0x137750`):
@@ -2922,14 +2924,13 @@ impl Board {
                 self.brake.step();
             }
             self.skate = None;
-            // The air's normal is the board's up (`ride_air_step` step 3):
-            // the frame it took off with, which the turn toward the landing
-            // then turns; its forward square to that up, as the rider's
-            // frame is (the heading rode square to the ground's normal).
+            // `ride_air_step` (0x139A70–0x139A80) copies the previous
+            // pose's drawn up +0x180 into normal +0x370. The physics
+            // frame stays separate, including its turn toward landing.
             // No ground moves under it (`+0x3D0` zeroed).
-            self.normal = self.up;
+            self.normal = self.model_rot.map_or(self.up, |q| q * Vec3::Z);
             self.ground_vel = Vec3::ZERO;
-            if let Some(h) = flatten(self.heading, self.normal) {
+            if let Some(h) = flatten(self.heading, self.up) {
                 self.heading = h;
             }
             self.heading = Quat::from_rotation_z(-steer * t.spin_rate * dt) * self.heading;
@@ -2945,7 +2946,6 @@ impl Board {
             self.predictor.step(dt, world, t, start, moved);
             self.sync_prediction();
             self.orient_to_landing(dt);
-            self.up = self.normal;
             // The flight's move; the touchdown, the body's walls and a
             // rail's catch come in the post-step, after the tick's pose.
             self.pos = start + moved * dt;
@@ -4471,6 +4471,20 @@ mod tests {
         };
         assert!(run(16, 1.0) > run(16, 0.0));
         assert_eq!(run(17, 1.0), run(17, 0.0));
+    }
+
+    #[test]
+    fn air_normal_takes_the_last_pose_without_turning_the_physics_frame() {
+        let w = slope(0.0);
+        let mut b = Board::fresh(Vec3::Z * 2000.0, Vec3::X);
+        let drawn = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+        b.model_rot = Some(drawn);
+        b.vel = Vec3::X * 1500.0;
+        b.step(&Input::default(), &w, &Tuning::default(), DT);
+        assert!(!b.grounded);
+        assert_eq!(b.normal, drawn * Vec3::Z);
+        assert_eq!(b.up, Vec3::Z);
+        assert_eq!(b.heading, Vec3::X);
     }
 
     /// A speed boost (a pad's, `Rider+0x2E8`) pushes on flat snow with no

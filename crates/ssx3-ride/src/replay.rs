@@ -947,7 +947,8 @@ const SPHERE_BONES: [usize; 10] = [1, 5, 7, 9, 12, 14, 16, 17, 19, 20];
 
 /// The player's values parted from the game's, each beyond its own
 /// threshold: the lean, crouch, brake, pitch and board alignment by 0.01,
-/// the height by 0.5 cm, the posed board root by 2 cm, the speed cap by
+/// the riding-air normal by 0.01 vector distance, the height by 0.5 cm,
+/// the posed board root by 2 cm, the speed cap by
 /// 1 cm/s, the spring by 0.5 cm, the meter by 0.005, the stance flag, and
 /// the body (a sphere's bone over 5 cm from the game's, both from the
 /// rider's place), each when the trace has it.
@@ -960,6 +961,7 @@ fn fields(race: &Race, row: &Row) -> Vec<&'static str> {
         ("lean", Some(off(b.lean.value, row.lean, 0.01))),
         ("crouch", Some(off(b.crouch.value, row.crouch, 0.01))),
         ("brake", Some(off(b.brake.value, row.brake, 0.01))),
+        ("air normal", (row.mode == 1).then_some(b.normal.distance(row.normal) > 0.01)),
         ("height", Some(off(b.height, row.height, 0.5))),
         ("surface", row.surface.map(|s| s != b.surface)),
         ("pitch", row.pitch.map(|p| off(b.pitch.value, p, 0.01))),
@@ -1082,7 +1084,8 @@ fn seat(b: &mut Board, s: &Seen, tick: u32, left: Option<i32>) {
         b.switch = flag != b.goofy;
     }
     (b.pos, b.vel, b.normal, b.up) = (s.pos, s.vel, s.normal, s.up);
-    b.heading = (s.fwd - s.normal * s.fwd.dot(s.normal)).normalize_or(s.fwd);
+    let frame_up = if s.mode == 1 { s.up } else { s.normal };
+    b.heading = (s.fwd - frame_up * s.fwd.dot(frame_up)).normalize_or(s.fwd);
     b.grounded = s.mode == 0 || s.mode == 4 || s.state == 6;
     (b.lean.value, b.time_scale, b.height) = (s.lean, s.scale, s.height);
     if s.state == 6 {
@@ -1123,11 +1126,12 @@ fn take_landing(b: &mut Board, row: &Row) {
 fn take_state(b: &mut Board, r: &Seen) {
     let was_grounded = b.grounded;
     b.rail_off = None;
-    // In the air the trace's normal is the drawn rider's up (`+0x180`, the
-    // trick's turn in it); the port's air normal is the frame's up.
-    let normal = if matches!(r.mode, 0 | 4) { r.normal } else { r.up };
+    // Riding air physics keeps the drawn-up normal separate from the
+    // root frame. The tumble's air normal still follows its frame.
+    let normal = if matches!(r.mode, 0 | 1 | 4) { r.normal } else { r.up };
     (b.pos, b.vel, b.normal, b.up) = (r.pos, r.vel, normal, r.up);
-    b.heading = (r.fwd - normal * r.fwd.dot(normal)).normalize_or(r.fwd);
+    let frame_up = if r.mode == 1 { r.up } else { normal };
+    b.heading = (r.fwd - frame_up * r.fwd.dot(frame_up)).normalize_or(r.fwd);
     (b.lean.value, b.crouch.value, b.brake.value, b.height) = (r.lean, r.crouch, r.brake, r.height);
     if let Some(flag) = r.flag {
         b.switch = flag != b.goofy;
