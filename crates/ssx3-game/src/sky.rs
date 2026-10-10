@@ -24,7 +24,7 @@ pub struct SkyPlugin;
 
 impl Plugin for SkyPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(PostUpdate, follow_camera.before(TransformSystems::Propagate));
+        app.add_systems(PostUpdate, follow_camera.before(TransformSystems::Propagate).in_set(crate::mode::RaceSystems));
     }
 }
 

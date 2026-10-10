@@ -20,6 +20,8 @@ use std::sync::{Arc, Mutex};
 
 use bevy::audio::{AddAudioSource, ChannelCount, Decodable, PlaybackSettings, SampleRate, Source};
 use bevy::prelude::*;
+use crate::mode::RaceCommands;
+use crate::mode::RaceApp;
 use ssx3_audio::mix::cat;
 use ssx3_audio::music::Setup;
 use ssx3_audio::speech::{self, Segment, Speaker, Speech, StreamState};
@@ -215,8 +217,8 @@ pub struct SpeechPlugin;
 impl Plugin for SpeechPlugin {
     fn build(&self, app: &mut App) {
         app.add_audio_source::<SpeechSource>()
-            .init_resource::<GruntBanks>()
-            .add_systems(Startup, load)
+            .init_race_resource::<GruntBanks>()
+            .add_systems(OnEnter(crate::mode::AppState::Race), load)
             .add_systems(FixedUpdate, (load_grunts, tick).chain().after(crate::ride_sound::tick).after(crate::race_music::tick));
     }
 }
@@ -240,7 +242,7 @@ fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<Spee
         let handle = sources.add(SpeechSource(deck.clone()));
         commands.spawn((AudioPlayer(handle), PlaybackSettings::ONCE));
     }
-    commands.insert_resource(RaceSpeech {
+    commands.insert_race_resource(RaceSpeech {
         speech,
         deck,
         heard: VecDeque::new(),

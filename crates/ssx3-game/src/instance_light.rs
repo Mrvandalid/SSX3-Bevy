@@ -76,7 +76,8 @@ pub fn light_instances(
     painters: Option<Res<crate::fog::Painters>>,
     scripts: Option<Res<crate::world::WorldScripts>>,
     ride: Option<Res<crate::ride::Ride>>,
-    mut records: Local<Records>,
+    race_epoch: Res<crate::mode::RaceEpoch>,
+    mut records: Local<crate::mode::Fresh<Records>>,
     mut instances: Query<(Entity, &mut LitInstance, &GlobalTransform)>,
     copies: Query<(&crate::world::ScriptCopy, &Children)>,
     children: Query<&Children>,
@@ -85,6 +86,7 @@ pub fn light_instances(
     meshes: Query<&MeshMaterial3d<ModelMaterial>>,
     mut materials: ResMut<Assets<ModelMaterial>>,
 ) {
+    let records = records.get(&race_epoch);
     let Some(lighting) = lighting else { return };
     let Records { rtl, frame } = &mut *records;
     *frame = frame.wrapping_add(1);

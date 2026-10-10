@@ -322,6 +322,20 @@ impl Frontend {
         fe
     }
 
+    /// The FEModule loaded and entered again when a race is left
+    /// (`race_leave` → PreFELoad; `femodule_enter`, `femodule_first_state`):
+    /// the residents anew, the menu memory reset and the title (where the
+    /// front end resumes after Quick Play: gp−0x172C is 0). The back end's
+    /// setup and its rules (cleared only on the first enter), the stats and
+    /// the title's wait (once per boot) are kept.
+    pub fn reenter(&self, ctx: &Ctx) -> Frontend {
+        let mut fe = Frontend::new(ctx, self.core.names.clone(), self.core.pads);
+        fe.core.setup = self.core.setup.clone();
+        fe.core.stats = self.core.stats;
+        fe.core.title_wait = self.core.title_wait;
+        fe
+    }
+
     /// The race setup.
     pub fn setup_now(&self) -> &Setup {
         &self.core.setup

@@ -34,6 +34,8 @@
 use std::io::Write;
 
 use bevy::prelude::*;
+use crate::mode::RaceCommands;
+use crate::mode::RaceApp;
 use ssx3_formats::world::{World, names::Names};
 use ssx3_ride::camera;
 use ssx3_ride::board::{Board, Input};
@@ -110,13 +112,13 @@ pub const SCALE: f32 = 0.85;
 impl Plugin for RidePlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Time::<Fixed>::from_hz((1.0 / f64::from(sim::DT)).round()))
-            .init_resource::<PadInput>()
-            .init_resource::<CameraChoices>()
+            .init_race_resource::<PadInput>()
+            .init_race_resource::<CameraChoices>()
             .add_systems(Startup, crate::procon::connect)
             .add_systems(PreUpdate, crate::procon::poll)
-            .add_systems(Update, sync_clips.before(crate::rider::animate))
-            .add_systems(Update, (read_input, toggles, place_visuals, chase_camera, hud, fade, crate::nis::bars).chain().in_set(RideFrame).after(crate::rider::animate))
-            .init_resource::<crate::ride_sound::RideSounds>()
+            .add_systems(Update, sync_clips.before(crate::rider::animate).in_set(crate::mode::RaceSystems))
+            .add_systems(Update, (read_input, toggles, place_visuals, chase_camera, hud, fade, crate::nis::bars).chain().in_set(RideFrame).after(crate::rider::animate).in_set(crate::mode::RaceSystems))
+            .init_race_resource::<crate::ride_sound::RideSounds>()
             // The race's tick, held while the camera's view isn't streamed in
             // (`crate::stream`).
             .add_systems(FixedUpdate, (step, crate::ride_sound::tick, crate::hud::tick).chain().in_set(RaceTick).run_if(crate::stream::race_ticks));
@@ -376,7 +378,7 @@ pub fn setup(
         Fade,
     ));
     crate::nis::spawn_bars(commands);
-    commands.insert_resource(Ride {
+    commands.insert_race_resource(Ride {
         prev: race.racers.iter().map(|r| r.board.clone()).collect(),
         prev_inputs: race.racers.iter().map(|r| r.anim.inputs).collect(),
         prev_turns: race.racers.iter().map(|r| turns(&r.board)).collect(),
@@ -435,10 +437,12 @@ fn read_input(
     args: Res<Args>,
     time: Res<Time>,
     procon: Option<Res<crate::procon::ProCon>>,
-    mut trust: Local<PadTrust>,
+    race_epoch: Res<crate::mode::RaceEpoch>,
+    mut trust: Local<crate::mode::Fresh<PadTrust>>,
     mut input: ResMut<PadInput>,
     inspect: Option<Res<crate::inspect::Inspect>>,
 ) {
+    let trust = trust.get(&race_epoch);
     // Frozen (`crate::inspect`), the input stays as the freeze found it: a
     // step rides on with it, and the cameras' keys don't reach the rider.
     if inspect.is_some_and(|i| i.frozen) {
@@ -541,7 +545,8 @@ fn respawn(ride: &mut Ride) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraChoices>, scripts: Option<ResMut<crate::world::WorldScripts>>, trace: Option<Res<crate::trace_view::TraceView>>, hud: Option<Res<crate::hud::GameHud>>, mut clock: ResMut<crate::rand_clock::RandClock>, mut boost_was: Local<bool>) {
+fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraChoices>, scripts: Option<ResMut<crate::world::WorldScripts>>, trace: Option<Res<crate::trace_view::TraceView>>, hud: Option<Res<crate::hud::GameHud>>, mut clock: ResMut<crate::rand_clock::RandClock>, race_epoch: Res<crate::mode::RaceEpoch>, mut boost_was: Local<crate::mode::Fresh<bool>>) {
+    let boost_was = boost_was.get(&race_epoch);
     // A trace view steps its replay instead (`crate::trace_view`).
     if trace.is_some() {
         return;

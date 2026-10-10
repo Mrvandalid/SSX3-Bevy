@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use bevy::audio::{AddAudioSource, ChannelCount, Decodable, PlaybackSettings, SampleRate, Source};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
+use crate::mode::RaceApp;
 use ssx3_audio::mix::Mix;
 use ssx3_audio::snd;
 use ssx3_formats::ea_audio::{Bank, Region};
@@ -1008,13 +1009,13 @@ pub struct SoundPlugin;
 impl Plugin for SoundPlugin {
     fn build(&self, app: &mut App) {
         app.add_audio_source::<VoiceSource>()
-            .init_resource::<Sounds>()
-            .init_resource::<Mixer>()
-            .init_resource::<SndRand>()
-            .init_resource::<VoiceRecords>()
-            .init_resource::<AudioFrame>()
-            .init_resource::<SoundTimers>()
-            .add_systems(Startup, load_sounds)
+            .init_race_resource::<Sounds>()
+            .init_race_resource::<Mixer>()
+            .init_race_resource::<SndRand>()
+            .init_race_resource::<VoiceRecords>()
+            .init_race_resource::<AudioFrame>()
+            .init_race_resource::<SoundTimers>()
+            .add_systems(OnEnter(crate::mode::AppState::Race), load_sounds)
             .add_systems(FixedUpdate, frame_tick.after(crate::stream::tick).before(crate::ride::RaceTick));
     }
 }

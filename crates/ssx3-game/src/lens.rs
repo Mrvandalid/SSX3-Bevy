@@ -15,6 +15,7 @@ use bevy::camera::Projection;
 use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
 use bevy::mesh::VertexBufferLayout;
 use bevy::prelude::*;
+use crate::mode::RaceCommands;
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{sampler, texture_2d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer_sized};
 use bevy::render::render_resource::{
@@ -39,7 +40,7 @@ pub struct LensPlugin;
 impl Plugin for LensPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "lens.wgsl");
-        app.add_systems(Startup, setup).add_systems(FixedUpdate, query_sun).add_systems(PostUpdate, (depth_usages, lay_out.after(bevy::transform::TransformSystems::Propagate)));
+        app.add_systems(OnEnter(crate::mode::AppState::Race), setup).add_systems(FixedUpdate, query_sun).add_systems(PostUpdate, (depth_usages, lay_out.after(bevy::transform::TransformSystems::Propagate)).in_set(crate::mode::RaceSystems));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .init_resource::<ExtractedLens>()
@@ -84,7 +85,7 @@ fn setup(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asse
     if args.plain || args.anim.is_some() {
         return;
     }
-    commands.init_resource::<Lens>();
+    commands.insert_race_resource(Lens::default());
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
     let Ok(data) = std::fs::read(extracted.join("DATA/TEXTURES/EFFECTS.SSH")) else { return };
     let decoded = ssx3_formats::ssh::decode_raw(&data).unwrap_or_default();
@@ -95,7 +96,7 @@ fn setup(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asse
         handles.push(images.add(image));
     }
     if let Ok(handles) = handles.try_into() {
-        commands.insert_resource(LensArt(handles));
+        commands.insert_race_resource(LensArt(handles));
     }
 }
 

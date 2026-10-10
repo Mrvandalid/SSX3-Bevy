@@ -10,6 +10,7 @@
 //! and handed to the rider's and the board's materials.
 
 use bevy::prelude::*;
+use crate::mode::RaceApp;
 use ssx3_formats::irradiance::{Irradiance, LightSet};
 use ssx3_formats::world::light::Light;
 use ssx3_fx::light::{self, ViewLighting};
@@ -21,9 +22,9 @@ pub struct RiderLightPlugin;
 
 impl Plugin for RiderLightPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Views>()
+        app.init_race_resource::<Views>()
             .add_systems(FixedPostUpdate, step_views.after(crate::trail::step_trails))
-            .add_systems(PostUpdate, light_riders.after(bevy::transform::TransformSystems::Propagate));
+            .add_systems(PostUpdate, light_riders.after(bevy::transform::TransformSystems::Propagate).in_set(crate::mode::RaceSystems));
     }
 }
 

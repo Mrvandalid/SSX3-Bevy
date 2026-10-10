@@ -14,7 +14,7 @@ pub struct ModsPlugin;
 
 impl Plugin for ModsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, label);
+        app.add_systems(OnEnter(crate::mode::AppState::Race), label);
     }
 }
 

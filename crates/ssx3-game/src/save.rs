@@ -18,7 +18,7 @@ pub struct SavePlugin;
 
 impl Plugin for SavePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, persist);
+        app.add_systems(Update, persist.in_set(crate::mode::RaceSystems));
     }
 }
 

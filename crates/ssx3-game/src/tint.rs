@@ -11,6 +11,7 @@ use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
 use bevy::core_pipeline::tonemapping::tonemapping;
 use bevy::ecs::query::QueryItem;
 use bevy::prelude::*;
+use crate::mode::RaceApp;
 use bevy::render::extract_component::{ComponentUniforms, DynamicUniformIndex, ExtractComponent, ExtractComponentPlugin, UniformComponentPlugin};
 use bevy::render::render_resource::binding_types::{texture_2d, uniform_buffer};
 use bevy::render::render_resource::{
@@ -32,10 +33,10 @@ pub struct TintPlugin;
 impl Plugin for TintPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "tint.wgsl");
-        app.init_resource::<CameraTint>()
+        app.init_race_resource::<CameraTint>()
             .add_plugins((ExtractComponentPlugin::<ScreenTint>::default(), UniformComponentPlugin::<TintUniform>::default()))
             .add_systems(FixedUpdate, query_tint)
-            .add_systems(PostUpdate, (attach_tint, update_tint).chain());
+            .add_systems(PostUpdate, (attach_tint, update_tint).chain().in_set(crate::mode::RaceSystems));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .init_gpu_resource::<SpecializedRenderPipelines<TintPipeline>>()

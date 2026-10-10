@@ -27,7 +27,8 @@
 //! (`anim_viewer.rs`) without loading the mountain. `--trace` with `--ride`
 //! replays a trace of the game through the port, the game's riders drawn
 //! beside the port's, with a timeline of where they part (`trace_view.rs`).
-//! `--frontend` starts at the title instead (`frontend.rs`).
+//! `--frontend` starts at the title instead (`frontend.rs`), and its race is
+//! entered in the same app; leaving a race goes to the front end (`mode.rs`).
 //! `--screenshot` saves frame `--frames` and exits. `--mod` switches on
 //! mods, changes that knowingly differ from the game (`docs/mods.md`,
 //! `mods.rs`; `--mod list` lists them): none by default, and none that
@@ -49,6 +50,7 @@ mod inspect;
 mod instance_light;
 mod lens;
 mod lightning;
+mod mode;
 mod mods;
 mod nis;
 mod passes;
@@ -139,7 +141,8 @@ pub struct Args {
     /// `--save <file>`: the memory card's stand-in (`save.rs`).
     pub save: Option<String>,
     /// `--frontend`: the front end from the title (`frontend.rs`); Quick
-    /// Play's race goes to `--ride`'s location (8 without).
+    /// Play's race goes to the event chosen's course (`--ride`'s, else 8,
+    /// when the stream index has none of that name).
     pub frontend: bool,
 }
 
@@ -246,11 +249,9 @@ fn main() -> AppExit {
         print!("The mods (`--mod name,…`; none on by default, docs/mods.md):\n{}", ssx3_mods::catalogue());
         return AppExit::Success;
     }
-    if args.frontend {
-        return frontend::run(args);
-    }
     // A modded run says so in its title too.
-    let title = if args.mods.is_faithful() { "SSX 3 — mountain viewer".to_string() } else { format!("SSX 3 — mountain viewer [mods: {}]", args.mods) };
+    let name = if args.frontend { "SSX 3" } else { "SSX 3 — mountain viewer" };
+    let title = if args.mods.is_faithful() { name.to_string() } else { format!("{name} [mods: {}]", args.mods) };
     let mut app = App::new();
     app
         .add_plugins(
@@ -265,6 +266,7 @@ fn main() -> AppExit {
         .insert_resource(ClearColor(Color::srgb(0.55, 0.7, 0.9)))
         .insert_resource(args)
         .init_resource::<rand_clock::RandClock>()
+        .add_plugins((mode::ModePlugin, frontend::FrontendPlugin))
         .add_plugins((gs::GsPlugin, world::WorldPlugin, flycam::FlyCamPlugin, ride::RidePlugin, hud::HudPlugin, anim_viewer::AnimViewerPlugin, audio::SoundPlugin, race_music::RaceMusicPlugin, speech::SpeechPlugin, trace_view::TraceViewPlugin, world_sound::WorldSoundPlugin, stream::StreamPlugin, save::SavePlugin))
         .add_plugins((sky::SkyPlugin, fog::FogPlugin, glow::GlowPlugin, tint::TintPlugin, lightning::LightningPlugin, trail::TrailPlugin, sparkle::SparklePlugin, snow::SnowPlugin, spray::SprayPlugin, sparks::SparksPlugin, punch::PunchPlugin, ribbon::RibbonPlugin, rider_light::RiderLightPlugin, shadow::ShadowPlugin, lens::LensPlugin))
         .add_plugins((anger::AngerPlugin, splash::SplashPlugin, passes::PassesPlugin, projection::FarCullPlugin, in_view::InViewPlugin, tess::TessPlugin, inspect::InspectPlugin, mods::ModsPlugin));

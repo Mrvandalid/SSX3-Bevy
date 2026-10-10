@@ -9,8 +9,9 @@ pub struct FlyCamPlugin;
 
 impl Plugin for FlyCamPlugin {
     fn build(&self, app: &mut App) {
-        let far = crate::projection::viewer_far(app.world().resource::<crate::Args>());
-        app.insert_resource(ViewerFar(far)).add_systems(Update, (fly, adjust_far));
+        let args = app.world().resource::<crate::Args>();
+        let far = crate::projection::viewer_far(args, args.ride.is_some());
+        app.insert_resource(ViewerFar(far)).add_systems(Update, (fly, adjust_far).in_set(crate::mode::RaceSystems));
     }
 }
 

@@ -9,6 +9,7 @@ use bevy::asset::RenderAssetUsages;
 use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
+use crate::mode::RaceCommands;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use ssx3_formats::rider::{afl, bolt, mpf};
 use ssx3_formats::ssh;
@@ -587,7 +588,7 @@ pub fn spawn(
                 }
             }
         }
-        commands.insert_resource(Animation { data, clip: 0, time: 0.0, paused: false });
+        commands.insert_race_resource(Animation { data, clip: 0, time: 0.0, paused: false });
     }
     let masks = ssx3_ride::pose::BoneMask::LISTED.map(|m| m.of(skeleton.iter().map(|b| b.name.as_str())));
     // The shadow meshes and the bones that bound the shadow

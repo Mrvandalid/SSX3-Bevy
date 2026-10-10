@@ -25,6 +25,7 @@ use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::image::{ImageSampler, ImageSamplerDescriptor};
 use bevy::mesh::PrimitiveTopology;
 use bevy::prelude::*;
+use crate::mode::RaceCommands;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::sprite::Anchor;
 use ssx3_hud::ui::{self, Item};
@@ -35,7 +36,7 @@ pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, (load, read_ui, fit, draw).chain().after(crate::rider::animate));
+        app.add_systems(Update, (load, read_ui, fit, draw).chain().after(crate::rider::animate).in_set(crate::mode::RaceSystems));
     }
 }
 
@@ -149,7 +150,8 @@ fn ssh(images: &mut Assets<Image>, path: &std::path::Path) -> Vec<(String, (Hand
 /// Loads the HUD once a race is set up (not in a trace's replay, which
 /// shows its own readouts), and puts a 2D camera over the 3D one.
 #[allow(clippy::too_many_arguments)]
-fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::ride::Ride>>, trace: Option<Res<crate::trace_view::TraceView>>, hud: Option<Res<GameHud>>, mut images: ResMut<Assets<Image>>, mut clock: ResMut<crate::rand_clock::RandClock>, mut tried: Local<bool>) {
+fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::ride::Ride>>, trace: Option<Res<crate::trace_view::TraceView>>, hud: Option<Res<GameHud>>, mut images: ResMut<Assets<Image>>, mut clock: ResMut<crate::rand_clock::RandClock>, race_epoch: Res<crate::mode::RaceEpoch>, mut tried: Local<crate::mode::Fresh<bool>>) {
+    let tried = tried.get(&race_epoch);
     if *tried || hud.is_some() || ride.is_none() || trace.is_some() {
         return;
     }
@@ -208,7 +210,7 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
     flow.overlays.info = info;
     flow.overlays.records = records;
     let script = std::env::var("SSX3_UI_KEYS").unwrap_or_default().split(',').filter_map(|s| s.split_once(':')).filter_map(|(t, k)| Some((t.trim().parse().ok()?, k.trim().to_string()))).collect();
-    commands.insert_resource(GameHud {
+    commands.insert_race_resource(GameHud {
         hud,
         assets,
         strings,
@@ -235,17 +237,23 @@ const PRO_NORTH: (usize, u8) = (3, 0x02);
 /// The UI's buttons each frame (`DATA/CONFIG/INPUT.MAP`: `UIStart`,
 /// `UINext` Cross or Start, `UIPrevious` Triangle, `UIUp`… the D-pad),
 /// kept for the next game tick.
+#[allow(clippy::too_many_arguments)]
 fn read_ui(
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&Gamepad>,
     procon: Option<Res<crate::procon::ProCon>>,
     hud: Option<ResMut<GameHud>>,
     inspect: Option<Res<crate::inspect::Inspect>>,
-    mut last_pro: Local<[bool; 3]>,
+    args: Res<crate::Args>,
+    race_epoch: Res<crate::mode::RaceEpoch>,
+    mut last_pro: Local<crate::mode::Fresh<[bool; 3]>>,
 ) {
+    let last_pro = last_pro.get(&race_epoch);
     let Some(mut hud) = hud else { return };
     let mut held = [KeyCode::ArrowUp, KeyCode::ArrowDown, KeyCode::ArrowLeft, KeyCode::ArrowRight].map(|k| keys.pressed(k));
     let mut pressed = [keys.just_pressed(KeyCode::Escape), keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space), keys.just_pressed(KeyCode::Backspace)];
+    // --no-pad ignores the pads, as the ride and the front end do.
+    let procon = procon.filter(|_| !args.no_pad);
     if let Some(p) = procon.as_deref() {
         use crate::procon::button;
         for (h, b) in held.iter_mut().zip([button::UP, button::DOWN, button::LEFT, button::RIGHT]) {
@@ -257,7 +265,7 @@ fn read_ui(
         }
         *last_pro = now;
     }
-    for pad in &pads {
+    for pad in pads.iter().filter(|_| !args.no_pad) {
         if procon.is_some() && pad.vendor_id() == Some(crate::procon::VENDOR) && pad.product_id() == Some(crate::procon::PRODUCT) {
             continue;
         }
@@ -353,7 +361,7 @@ pub fn tick(
     mut clock: ResMut<crate::rand_clock::RandClock>,
     mut audio: crate::audio::Audio,
     mixer: Res<crate::audio::Mixer>,
-    mut exit: MessageWriter<AppExit>,
+    mut next: ResMut<NextState<crate::mode::AppState>>,
 ) {
     let (Some(mut ride), Some(mut hud)) = (ride, hud) else { return };
     let hud = &mut *hud;
@@ -457,11 +465,9 @@ pub fn tick(
             }
             ssx3_hud::flow::Event::Countdown => {}
             ssx3_hud::flow::Event::Decay => ride.race.decay_rivalries(),
-            // Leaving the race for the front end, which the port hasn't:
-            // the program ends.
-            ssx3_hud::flow::Event::Leave => {
-                exit.write(AppExit::Success);
-            }
+            // Leaving the race (`race_leave`): the race taken down and the
+            // front end entered again (`crate::mode`, `crate::frontend`).
+            ssx3_hud::flow::Event::Leave => next.set(crate::mode::AppState::FrontEnd),
             // The finish's leave: the chase camera on the chosen at once.
             ssx3_hud::flow::Event::CameraRecreate => {
                 let target = crate::ride::camera_target(&ride, 0);

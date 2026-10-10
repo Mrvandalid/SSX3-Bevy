@@ -61,9 +61,9 @@ pub fn viewer(far: f32) -> Projection {
 
 /// The far plane the viewer starts with: `--far`, else the game's (300 m,
 /// `ssx3_ride::camera::ONE_PLAYER`) for a view of a course (`--follow`,
-/// `--at`, `--ride`), else the whole mountain.
-pub fn viewer_far(args: &crate::Args) -> f32 {
-    args.far.unwrap_or(if args.follow.is_some() || args.at.is_some() || args.ride.is_some() { ssx3_ride::camera::ONE_PLAYER.far / 100.0 } else { 40_000.0 })
+/// `--at`, or one `riding`), else the whole mountain.
+pub fn viewer_far(args: &crate::Args, riding: bool) -> f32 {
+    args.far.unwrap_or(if args.follow.is_some() || args.at.is_some() || riding { ssx3_ride::camera::ONE_PLAYER.far / 100.0 } else { 40_000.0 })
 }
 
 /// The vertical field of view and aspect ratio of either.
@@ -106,7 +106,8 @@ pub struct FarCullPlugin;
 
 impl bevy::app::Plugin for FarCullPlugin {
     fn build(&self, app: &mut bevy::app::App) {
-        app.add_systems(bevy::app::Update, cull_past_far);
+        use bevy::prelude::IntoScheduleConfigs;
+        app.add_systems(bevy::app::Update, cull_past_far.in_set(crate::mode::RaceSystems));
     }
 }
 
@@ -137,11 +138,13 @@ type WorldMesh = bevy::prelude::Or<(bevy::prelude::With<bevy::prelude::MeshMater
 /// plane moves past it or well short of it.
 fn cull_past_far(
     mut commands: bevy::prelude::Commands,
-    mut end: bevy::prelude::Local<Option<f32>>,
+    race_epoch: bevy::prelude::Res<crate::mode::RaceEpoch>,
+    mut end: bevy::prelude::Local<crate::mode::Fresh<Option<f32>>>,
     cameras: bevy::prelude::Query<&Projection, bevy::prelude::With<bevy::prelude::Camera3d>>,
     new: bevy::prelude::Query<(bevy::prelude::Entity, &bevy::camera::primitives::Aabb, &bevy::prelude::GlobalTransform), (WorldMesh, bevy::prelude::Without<bevy::camera::visibility::VisibilityRange>)>,
     mut ranged: bevy::prelude::Query<(&mut bevy::camera::visibility::VisibilityRange, &bevy::camera::primitives::Aabb, &bevy::prelude::GlobalTransform), WorldMesh>,
 ) {
+    let end = end.get(&race_epoch);
     use bevy::camera::visibility::VisibilityRange;
     let Some(corner) = cameras.iter().find_map(|p| planes(p).map(|(fov, aspect_ratio, _, far)| far_corner(far, fov, aspect_ratio))) else {
         return;

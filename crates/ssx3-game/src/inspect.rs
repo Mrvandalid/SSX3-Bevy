@@ -59,24 +59,27 @@ pub struct InspectPlugin;
 impl Plugin for InspectPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Inspect { audible: true, ..default() })
-            .add_systems(Startup, spawn_status)
+            .add_systems(OnEnter(crate::mode::AppState::Race), spawn_status)
+            // Each race starts unfrozen, at full speed, with the race's
+            // camera (`crate::mode` lets the time run again).
+            .add_systems(OnExit(crate::mode::AppState::Race), |mut commands: Commands| commands.insert_resource(Inspect { audible: true, ..default() }))
             // The keys as soon as they are read, before the fixed loop and
             // every system that reads the freeze.
-            .add_systems(PreUpdate, keys.after(InputSystems))
+            .add_systems(PreUpdate, keys.after(InputSystems).in_set(crate::mode::RaceSystems))
             // A step: one timestep of virtual time, before the fixed loop
             // takes this frame's delta.
-            .add_systems(First, step.after(TimeSystems))
+            .add_systems(First, step.after(TimeSystems).in_set(crate::mode::RaceSystems))
             // The landing, after the fixed loop's ticks and before `Update`
             // draws between them.
-            .add_systems(RunFixedMainLoop, land.in_set(RunFixedMainLoopSystems::AfterFixedMainLoop))
+            .add_systems(RunFixedMainLoop, land.in_set(RunFixedMainLoopSystems::AfterFixedMainLoop).in_set(crate::mode::RaceSystems))
             // After the chase camera's write, before the sky and the
             // effects read the camera in `PostUpdate`.
-            .add_systems(Update, (switch_camera, orbit, status).chain().after(crate::ride::RideFrame))
+            .add_systems(Update, (switch_camera, orbit, status).chain().after(crate::ride::RideFrame).in_set(crate::mode::RaceSystems))
             // The sinks the frame's sounds are about to get (`bevy_audio`
             // makes them after the transforms' propagation), made held when
             // they shouldn't sound; then every sink held or let go.
-            .add_systems(PostUpdate, hold_new_sounds.before(TransformSystems::Propagate))
-            .add_systems(Last, hold_sounds);
+            .add_systems(PostUpdate, hold_new_sounds.before(TransformSystems::Propagate).in_set(crate::mode::RaceSystems))
+            .add_systems(Last, hold_sounds.in_set(crate::mode::RaceSystems));
     }
 }
 
@@ -461,7 +464,8 @@ fn hold_new_sounds(inspect: Res<Inspect>, mut new: Query<&mut PlaybackSettings, 
 /// Holds every sound while frozen (outside a step's tick of time) and lets
 /// it go on otherwise: the voices, the music and the speech run on the
 /// audio thread, which the freeze doesn't reach.
-fn hold_sounds(inspect: Res<Inspect>, mut was: Local<Option<bool>>, sinks: Query<Ref<AudioSink>>, spatial: Query<Ref<SpatialAudioSink>>) {
+fn hold_sounds(inspect: Res<Inspect>, race_epoch: Res<crate::mode::RaceEpoch>, mut was: Local<crate::mode::Fresh<Option<bool>>>, sinks: Query<Ref<AudioSink>>, spatial: Query<Ref<SpatialAudioSink>>) {
+    let was = was.get(&race_epoch);
     let audible = inspect.audible;
     let changed = *was != Some(audible);
     *was = Some(audible);
@@ -542,6 +546,7 @@ mod tests {
             .insert_resource(Time::<Fixed>::from_hz(60.0))
             .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(1.0 / fps)))
             .init_resource::<Ticks>()
+            .init_resource::<crate::mode::RaceEpoch>()
             .add_plugins(InspectPlugin)
             .add_systems(FixedUpdate, |mut t: ResMut<Ticks>| t.0 += 1)
             .add_systems(Update, |mut t: ResMut<Ticks>, time: Res<Time>| t.1 += time.delta());

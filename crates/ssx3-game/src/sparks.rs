@@ -11,6 +11,7 @@
 //! GREATER without writing it (`fx_sparks_reset`'s two states).
 
 use bevy::prelude::*;
+use crate::mode::RaceApp;
 use ssx3_fx::sparks::{Input, SPARK_TEXTURE, Sparks};
 
 use crate::ride::RacerIndex;
@@ -21,9 +22,9 @@ pub struct SparksPlugin;
 
 impl Plugin for SparksPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<RiderSparks>()
+        app.init_race_resource::<RiderSparks>()
             .add_systems(FixedPostUpdate, step.after(crate::trail::ground_colours).before(crate::trail::step_trails))
-            .add_systems(PostUpdate, lay_out.after(bevy::transform::TransformSystems::Propagate).after(crate::in_view::InViewSet));
+            .add_systems(PostUpdate, lay_out.after(bevy::transform::TransformSystems::Propagate).after(crate::in_view::InViewSet).in_set(crate::mode::RaceSystems));
     }
 }
 

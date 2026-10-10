@@ -1,0 +1,210 @@
+//! The game's modes in one app (`docs/code/main.md`, *The modes*): the
+//! front end (the FEModule, `crate::frontend`) and the race (the
+//! GameModule: the mountain, the riders, the camera, the HUD, the sounds,
+//! the scripts…), as a Bevy state.
+//!
+//! The race is built when [`AppState::Race`] is entered, from the
+//! [`RaceSetup`] (`--ride` makes one from the command line; the front
+//! end's Continue from what it filled in), and taken down when it is left
+//! (`race_leave`, `0x230478`: the GameModule's destroy, then PreFELoad and
+//! the FEModule again). The GameModule's load builds the World
+//! (`world_new`, `0x3A61D8`, `docs/code/loading.md`) and its destroy frees
+//! it, so each race loads the mountain again.
+//!
+//! Taking the race down needs nothing of each plugin beyond four habits:
+//! - its loads run `OnEnter(AppState::Race)`, its frame systems in
+//!   [`RaceSystems`] (the fixed loop runs only while racing);
+//! - the resources it keeps from race to race are made with
+//!   [`RaceApp::init_race_resource`], which puts them back as new on leaving;
+//! - a resource it inserts while racing goes in with
+//!   [`RaceCommands::insert_race_resource`];
+//! - a system's `Local` that holds race state is a [`Fresh`], new each race.
+//!
+//! What a race spawns is found by difference: every entity that wasn't there
+//! when the race was entered (bar the windows, pads, observers and
+//! resources) goes when it is left, and every resource it inserted that
+//! wasn't there before.
+
+use bevy::app::RunFixedMainLoopSystems;
+use bevy::ecs::component::ComponentId;
+use bevy::ecs::resource::IsResource;
+use bevy::ecs::schedule::ScheduleLabel;
+use bevy::prelude::*;
+use bevy::state::state::StateTransitionSystems;
+use std::collections::HashSet;
+
+/// The mode the game is in.
+#[derive(States, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum AppState {
+    /// Before the first frame: everything Bevy sets up at start-up is in
+    /// place before a mode is entered.
+    #[default]
+    Boot,
+    /// The FEModule (`crate::frontend`).
+    FrontEnd,
+    /// The GameModule: the race, the viewer of the mountain and the
+    /// animation viewer.
+    Race,
+}
+
+/// The race's frame systems, which run only in [`AppState::Race`].
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RaceSystems;
+
+/// What a race is built from: the course, the player's character and, from
+/// the front end, the rest of its setup (NewRace and NewPlayer,
+/// `ssx3_hud::frontend::Setup`; its rules aren't read by the race yet).
+#[derive(Resource, Clone, Debug, Default)]
+pub struct RaceSetup {
+    /// The location raced (`--ride`); none for the viewer of the mountain.
+    pub location: Option<u8>,
+    /// The player's rider, or the viewer's (a file-name prefix: `--rider`).
+    pub rider: Option<String>,
+    /// The front end's setup, when the race comes from it.
+    pub frontend: Option<ssx3_hud::frontend::Setup>,
+}
+
+impl RaceSetup {
+    /// The setup of the command line (`--ride`, `--rider`).
+    pub fn from_args(args: &crate::Args) -> RaceSetup {
+        RaceSetup { location: args.ride, rider: args.rider.clone(), frontend: None }
+    }
+}
+
+/// Counts the races entered (the first is 1).
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RaceEpoch(pub u32);
+
+/// A system's `Local` that a race starts afresh: `get` gives the value,
+/// made new (`T::default()`) the first time in each race.
+#[derive(Default)]
+pub struct Fresh<T> {
+    epoch: u32,
+    value: T,
+}
+
+impl<T: Default> Fresh<T> {
+    pub fn get(&mut self, epoch: &RaceEpoch) -> &mut T {
+        if self.epoch != epoch.0 {
+            self.epoch = epoch.0;
+            self.value = T::default();
+        }
+        &mut self.value
+    }
+}
+
+/// The resources a race inserts (RaceCommands::insert_race_resource),
+/// which its leave removes. Bevy makes resources of its own as it runs
+/// (AssetChanges), so only these are taken down.
+#[derive(Resource, Default)]
+struct Owned(HashSet<ComponentId>);
+
+pub trait RaceCommands {
+    /// insert_resource for a resource the race owns: removed when the
+    /// race is left.
+    fn insert_race_resource<R: Resource>(&mut self, resource: R);
+}
+
+impl RaceCommands for Commands<'_, '_> {
+    fn insert_race_resource<R: Resource>(&mut self, resource: R) {
+        self.queue(move |world: &mut World| {
+            world.insert_resource(resource);
+            if let Some(id) = world.component_id::<R>() {
+                world.get_resource_or_init::<Owned>().0.insert(id);
+            }
+        });
+    }
+}
+
+pub trait RaceApp {
+    /// A resource made at build and kept from race to race, made new as
+    /// each race is left.
+    fn init_race_resource<R: Resource + FromWorld>(&mut self) -> &mut Self;
+}
+
+impl RaceApp for App {
+    fn init_race_resource<R: Resource + FromWorld>(&mut self) -> &mut Self {
+        self.init_resource::<R>().add_systems(OnExit(AppState::Race), |world: &mut World| {
+            world.remove_resource::<R>();
+            world.init_resource::<R>();
+        })
+    }
+}
+
+/// What there was as the race was entered.
+#[derive(Resource, Default)]
+struct Entered {
+    entities: Option<HashSet<Entity>>,
+    resources: HashSet<ComponentId>,
+}
+
+pub struct ModePlugin;
+
+impl Plugin for ModePlugin {
+    fn build(&self, app: &mut App) {
+        app.init_state::<AppState>().init_resource::<RaceEpoch>().init_resource::<Entered>();
+        for schedule in [First.intern(), PreUpdate.intern(), Update.intern(), PostUpdate.intern(), Last.intern(), RunFixedMainLoop.intern()] {
+            app.configure_sets(schedule, RaceSystems.run_if(in_state(AppState::Race)));
+        }
+        // The fixed loop is the race's tick: nothing ticks, and no time
+        // gathers for it, outside a race.
+        app.configure_sets(RunFixedMainLoop, RunFixedMainLoopSystems::FixedMainLoop.run_if(in_state(AppState::Race)))
+            .add_systems(Startup, first_mode)
+            .add_systems(StateTransition, enter_race.after(StateTransitionSystems::ExitSchedules).before(StateTransitionSystems::EnterSchedules))
+            .add_systems(OnExit(AppState::Race), leave_race);
+    }
+}
+
+/// The first mode: the front end with `--frontend`, else the race.
+fn first_mode(args: Res<crate::Args>, mut commands: Commands, mut next: ResMut<NextState<AppState>>) {
+    commands.insert_resource(RaceSetup::from_args(&args));
+    next.set(if args.frontend { AppState::FrontEnd } else { AppState::Race });
+}
+
+/// Before the race's loads run: what there is now, which the race's leave
+/// keeps; the race counted; the 3D view's clear colour.
+fn enter_race(world: &mut World) {
+    if *world.resource::<State<AppState>>().get() != AppState::Race || world.resource::<Entered>().entities.is_some() {
+        return;
+    }
+    let entities = world.iter_entities().map(|e| e.id()).collect();
+    let resources = world.iter_resources().map(|(info, _)| info.id()).collect();
+    *world.resource_mut::<Entered>() = Entered { entities: Some(entities), resources };
+    world.resource_mut::<RaceEpoch>().0 += 1;
+    world.insert_resource(ClearColor(Color::srgb(0.55, 0.7, 0.9)));
+}
+
+/// The race taken down: every entity and resource it made, and the time
+/// it may have frozen or slowed (`crate::inspect`) running again.
+fn leave_race(world: &mut World) {
+    let Some(kept) = world.resource_mut::<Entered>().entities.take() else { return };
+    let kept_resources = std::mem::take(&mut world.resource_mut::<Entered>().resources);
+    let doomed: Vec<Entity> = world
+        .iter_entities()
+        .filter(|e| {
+            !kept.contains(&e.id())
+                && !e.contains::<IsResource>()
+                && !e.contains::<Window>()
+                && !e.contains::<bevy::window::Monitor>()
+                && !e.contains::<Gamepad>()
+                && !e.contains::<bevy::ecs::observer::Observer>()
+                && !e.contains::<bevy::ecs::system::SystemIdMarker>()
+        })
+        .map(|e| e.id())
+        .collect();
+    let entities = doomed.len();
+    for e in doomed {
+        if let Ok(e) = world.get_entity_mut(e) {
+            e.despawn();
+        }
+    }
+    let owned = world.get_resource_mut::<Owned>().map(|mut o| std::mem::take(&mut o.0)).unwrap_or_default();
+    let resources: Vec<ComponentId> = owned.into_iter().filter(|id| !kept_resources.contains(id)).collect();
+    for &id in &resources {
+        world.remove_resource_by_id(id);
+    }
+    let mut time = world.resource_mut::<Time<Virtual>>();
+    time.unpause();
+    time.set_relative_speed(1.0);
+    info!("the race left: {entities} entities, {} resources", resources.len());
+}

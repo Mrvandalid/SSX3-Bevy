@@ -10,6 +10,7 @@ use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::gizmos::config::{DefaultGizmoConfigGroup, GizmoConfigGroup, GizmoConfigStore};
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
+use crate::mode::RaceCommands;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
 use ssx3_formats::world::{self, mesh, names::Names, texture};
@@ -23,10 +24,12 @@ impl Plugin for WorldPlugin {
     fn build(&self, app: &mut App) {
         app.init_gizmo_group::<RaceGizmos>()
             .init_gizmo_group::<crate::rider::SkeletonGizmos>()
-            .add_systems(Startup, (load, configure_gizmos, crate::rider::configure_skeleton_gizmos))
+            .add_systems(OnEnter(crate::mode::AppState::Race), (load, configure_gizmos, crate::rider::configure_skeleton_gizmos))
             .add_systems(FixedUpdate, step_scripts)
-            .add_systems(PostUpdate, crate::instance_light::light_instances.after(bevy::camera::visibility::VisibilitySystems::CheckVisibility))
-            .add_systems(Update, (toggle_lines, draw_lines, screenshot, apply_scripts, hide_scripted, shatter, wave_flags, draw_particles, draw_halos, animate_crowds, draw_crowd_flashes, scroll_textures, crate::rider::toggle_skeleton, crate::rider::draw_skeleton, crate::rider::animate));
+            .add_systems(PostUpdate, crate::instance_light::light_instances.after(bevy::camera::visibility::VisibilitySystems::CheckVisibility).in_set(crate::mode::RaceSystems))
+            .add_systems(Update, (toggle_lines, draw_lines, apply_scripts, hide_scripted, shatter, wave_flags, draw_particles, draw_halos, animate_crowds, draw_crowd_flashes, scroll_textures, crate::rider::toggle_skeleton, crate::rider::draw_skeleton, crate::rider::animate).in_set(crate::mode::RaceSystems))
+            // Counts every frame, the front end's too.
+            .add_systems(Update, screenshot);
     }
 }
 
@@ -52,6 +55,7 @@ struct Lines {
 fn load(
     mut commands: Commands,
     args: Res<Args>,
+    setup: Res<crate::mode::RaceSetup>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut terrain_materials: ResMut<Assets<crate::gs::TerrainMaterial>>,
@@ -66,14 +70,17 @@ fn load(
         return;
     }
     let started = std::time::Instant::now();
+    if let Some(fe) = &setup.frontend {
+        info!("the race set up by the front end: {fe:?}");
+    }
     let bytes = std::fs::read(&args.world).unwrap_or_else(|e| panic!("{}: {e} (run ssx3-extract first, or pass --world)", args.world));
     let tracks = args.tracks.clone();
     let mut w = world::World::load(&bytes, |t| tracks.as_ref().is_none_or(|ts| ts.contains(&t))).expect("bam.ssb parses");
     info!("{} patches, {} splines, {} textures", w.patches.len(), w.splines.len(), w.textures.len());
     // What the draw test streams by (`crate::stream`): a race's event's
     // locations, looking round every location.
-    if let Some(stream) = crate::stream::load(std::path::Path::new(&args.world), &bytes, args.ride) {
-        commands.insert_resource(stream);
+    if let Some(stream) = crate::stream::load(std::path::Path::new(&args.world), &bytes, setup.location) {
+        commands.insert_race_resource(stream);
     }
 
     let mut lo = Vec3::splat(f32::MAX);
@@ -86,11 +93,11 @@ fn load(
     }
 
     // The sound triggers' entries and infos (`crate::world_sound`).
-    commands.insert_resource(crate::world_sound::WorldTriggers::new(&w, &args));
+    commands.insert_race_resource(crate::world_sound::WorldTriggers::new(&w, &args));
     // The depth fog asks the WorldPainter each tick (`crate::fog`).
-    commands.insert_resource(crate::fog::Painters(w.painters.iter().cloned().collect()));
+    commands.insert_race_resource(crate::fog::Painters(w.painters.iter().cloned().collect()));
     // The light glows sit on the halos (`crate::lens`).
-    commands.insert_resource(crate::lens::Halos(w.halos.iter().map(|(_, h)| *h).collect()));
+    commands.insert_race_resource(crate::lens::Halos(w.halos.iter().map(|(_, h)| *h).collect()));
     // The riders' lighting (`crate::rider_light`): the light sets, the
     // default set of the event raced (`0x22E170`; Snow Jam's when none) and
     // the world's lights.
@@ -99,13 +106,13 @@ fn load(
         let ssb = std::path::Path::new(&args.world);
         let irr = ssb.ancestors().nth(4).and_then(|worlds| std::fs::read(worlds.join("IRR.DAT")).ok()).and_then(|d| ssx3_formats::irradiance::Irradiance::parse(&d).ok());
         let locations = std::fs::read(ssb.with_extension("sdb")).ok().and_then(|d| world::sdb::location_names(&d).ok()).unwrap_or_default();
-        let at = usize::from(args.ride.or(args.follow).unwrap_or(8));
+        let at = usize::from(setup.location.or(args.follow).unwrap_or(8));
         let event = locations.get(at).and_then(|n| ssx3_fx::sky::section(n)).and_then(ssx3_fx::sky::event_of).unwrap_or(0);
         if let Some(irr) = irr {
             let default = irr.find(ssx3_fx::light::default_set_name(event));
             default_set = default;
             let lights = ssx3_fx::light::WorldLights::new(w.lights.iter().map(|(_, l)| l.clone()));
-            commands.insert_resource(crate::rider_light::Lighting { irr, default, lights });
+            commands.insert_race_resource(crate::rider_light::Lighting { irr, default, lights });
         }
     }
     let lit = args.plain;
@@ -134,11 +141,11 @@ fn load(
         // The skies' instances are drawn only as the sky (`crate::sky`).
         let locations = read("sdb").and_then(|d| world::sdb::location_names(&d).ok()).unwrap_or_default();
         let skies = ssx3_fx::sky::sky_locations(&locations);
-        let bounds = spawn_models(&w, &mut commands, &mut meshes, &mut model_materials, &mut images, &mut textures, irr.as_ref(), default_set, args.ride.is_some(), &skies);
-        commands.insert_resource(bounds);
+        let bounds = spawn_models(&w, &mut commands, &mut meshes, &mut model_materials, &mut images, &mut textures, irr.as_ref(), default_set, setup.location.is_some(), &skies);
+        commands.insert_race_resource(bounds);
         // The sky of the event riding the location (Snow Jam's when the
         // viewer is given none).
-        let at = args.ride.or(args.follow).unwrap_or(8);
+        let at = setup.location.or(args.follow).unwrap_or(8);
         if let Some(sky) = ssx3_fx::sky::sky_location(&locations, at) {
             crate::sky::spawn(&mut commands, &mut meshes, &mut sky_materials, &mut images, &mut textures, &w, sky);
         }
@@ -162,21 +169,21 @@ fn load(
         }
     }
     info!("{} race-line pieces, {} AI lines, {} splines", lines.race.len(), lines.ai.len(), lines.splines.len());
-    commands.insert_resource(lines);
+    commands.insert_race_resource(lines);
 
     let centre = (lo + hi) / 2.0;
     let overview = (centre + Vec3::new(0.0, (hi.y - lo.y) * 0.6 + 200.0, (hi.z - lo.z) * 0.6 + 200.0), centre);
     let (mut from, mut to) = args.follow.and_then(|t| follow_view(&w, t)).unwrap_or(overview);
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
-    let you = args.rider.clone().unwrap_or_else(|| "zoe".into());
+    let you = setup.rider.clone().unwrap_or_else(|| "zoe".into());
     // A trace's riders are the game's (`crate::trace_view`).
-    let trace = args.ride.and(args.trace.as_ref()).and_then(|p| crate::trace_view::load(p).map_err(|e| error!("trace {p}: {e}")).ok());
+    let trace = setup.location.and(args.trace.as_ref()).and_then(|p| crate::trace_view::load(p).map_err(|e| error!("trace {p}: {e}")).ok());
     let names: Vec<String> = match &trace {
         Some(t) => crate::trace_view::racer_names(&t.rows, &you),
         None => std::iter::once(you.clone()).chain(crate::ride::AI_RIDERS.iter().map(|s| s.to_string())).collect(),
     };
     let racers: Vec<&str> = names.iter().map(String::as_str).collect();
-    let riding = args.ride.and_then(|location| match crate::ride::setup(&mut commands, &mut meshes, &mut rider_materials, &mut images, &w, &args, location, &racers, trace.clone()) {
+    let riding = setup.location.and_then(|location| match crate::ride::setup(&mut commands, &mut meshes, &mut rider_materials, &mut images, &w, &args, location, &racers, trace.clone()) {
         Ok(start) => Some(start),
         Err(e) => {
             error!("ride: {e}");
@@ -205,7 +212,7 @@ fn load(
             }
         }
         commands.queue(set_clip);
-    } else if let Some(rider) = &args.rider {
+    } else if let Some(rider) = &setup.rider {
         // Stand the rider where the follow view looks, and frame them up close.
         let dir = (to - from).with_y(0.0).normalize_or(Vec3::NEG_Z);
         let feet = from + dir * 25.0 - Vec3::Y * 12.0;
@@ -223,10 +230,13 @@ fn load(
             Err(e) => error!("rider: {e}"),
         }
     }
+    // The free camera's far plane, as `--far` or the view asks.
+    let far = crate::projection::viewer_far(&args, setup.location.is_some());
+    commands.insert_resource(crate::flycam::ViewerFar(far));
     let camera = (
         Camera3d::default(),
         crate::gs::gs_compositing(),
-        crate::projection::viewer(crate::projection::viewer_far(&args)),
+        crate::projection::viewer(far),
         // Unlit colours are final; tonemapping would shift them.
         if lit { Tonemapping::default() } else { Tonemapping::None },
     );
@@ -250,11 +260,11 @@ fn load(
     // The terrain and its texture blocks, for the riders' ground colours
     // (`crate::trail`); the GPU's copies are made.
     let blocks = (std::mem::take(&mut w.textures), std::mem::take(&mut w.lightmaps));
-    commands.insert_resource(crate::trail::Terrain(ssx3_fx::ground::Ground::new(w.patches.iter().map(|(_, p)| p), blocks.0, blocks.1)));
+    commands.insert_race_resource(crate::trail::Terrain(ssx3_fx::ground::Ground::new(w.patches.iter().map(|(_, p)| p), blocks.0, blocks.1)));
     info!("bounds {lo} .. {hi}; {vertices} terrain vertices; loaded in {:.1?}", started.elapsed());
     // A trace view restarts its replay from the world.
     if trace.is_some() && riding.is_some() {
-        commands.insert_resource(crate::trace_view::KeptWorld(w));
+        commands.insert_race_resource(crate::trace_view::KeptWorld(w));
     }
 }
 
@@ -340,9 +350,9 @@ fn spawn_terrain(
             cells_built.push(crate::tess::Cell::new(handle, c.iter().map(|&(k, _)| k).collect(), with_normals));
         }
     }
-    commands.insert_resource(looks);
+    commands.insert_race_resource(looks);
     info!("terrain: {} meshes", cells_built.len());
-    commands.insert_resource(crate::tess::TerrainTess::new(cells_built, w.patches.iter().map(|(_, p)| p)));
+    commands.insert_race_resource(crate::tess::TerrainTess::new(cells_built, w.patches.iter().map(|(_, p)| p)));
     vertices
 }
 
@@ -843,7 +853,8 @@ pub struct WorldScripts {
 
 /// The world scripts' tick (60 a second) with no race: activation around
 /// the camera. While racing, the race's step runs them (`crate::ride`).
-fn step_scripts(scripts: Option<ResMut<WorldScripts>>, ride: Option<Res<crate::ride::Ride>>, cameras: Query<&GlobalTransform, With<Camera3d>>, mut ticks: Local<u32>) {
+fn step_scripts(scripts: Option<ResMut<WorldScripts>>, ride: Option<Res<crate::ride::Ride>>, cameras: Query<&GlobalTransform, With<Camera3d>>, race_epoch: Res<crate::mode::RaceEpoch>, mut ticks: Local<crate::mode::Fresh<u32>>) {
+    let ticks = ticks.get(&race_epoch);
     let Some(mut scripts) = scripts else { return };
     if ride.is_none() {
         let players: Vec<Vec3> = cameras
@@ -962,8 +973,10 @@ fn draw_particles(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<crate::gs::UnlitMaterial>>,
     mut images: ResMut<Assets<Image>>,
-    mut art: Local<Option<ParticleArt>>,
+    race_epoch: Res<crate::mode::RaceEpoch>,
+    mut art: Local<crate::mode::Fresh<Option<ParticleArt>>>,
 ) {
+    let art = art.get(&race_epoch);
     let Some(scripts) = scripts else { return };
     let Some((camera, projection)) = cameras.iter().next() else { return };
     let art = art.get_or_insert_with(|| particle_art(&args, &mut images));
@@ -1064,9 +1077,12 @@ fn draw_halos(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<crate::gs::UnlitMaterial>>,
     mut images: ResMut<Assets<Image>>,
-    mut art: Local<Option<ParticleArt>>,
-    mut grids: Local<std::collections::HashMap<(u8, u32), Handle<Mesh>>>,
+    race_epoch: Res<crate::mode::RaceEpoch>,
+    mut art: Local<crate::mode::Fresh<Option<ParticleArt>>>,
+    mut grids: Local<crate::mode::Fresh<std::collections::HashMap<(u8, u32), Handle<Mesh>>>>,
 ) {
+    let art = art.get(&race_epoch);
+    let grids = grids.get(&race_epoch);
     let Some(scripts) = scripts else { return };
     let Some(camera) = cameras.iter().next() else { return };
     let art = art.get_or_insert_with(|| particle_art(&args, &mut images));
@@ -1134,9 +1150,12 @@ fn animate_crowds(
     mut pieces: Query<(Entity, &Piece, &mut MeshMaterial3d<crate::gs::ModelMaterial>, Option<&CrowdPiece>)>,
     mut materials: ResMut<Assets<crate::gs::ModelMaterial>>,
     mut images: ResMut<Assets<Image>>,
-    mut frames: Local<Option<Vec<Option<Handle<Image>>>>>,
-    mut cache: Local<std::collections::HashMap<(AssetId<crate::gs::ModelMaterial>, usize), Handle<crate::gs::ModelMaterial>>>,
+    race_epoch: Res<crate::mode::RaceEpoch>,
+    mut frames: Local<crate::mode::Fresh<Option<Vec<Option<Handle<Image>>>>>>,
+    mut cache: Local<crate::mode::Fresh<std::collections::HashMap<(AssetId<crate::gs::ModelMaterial>, usize), Handle<crate::gs::ModelMaterial>>>>,
 ) {
+    let frames = frames.get(&race_epoch);
+    let cache = cache.get(&race_epoch);
     let Some(scripts) = scripts else { return };
     // Which slots of which instances show it.
     let mut shown: std::collections::HashMap<(u8, u32), Vec<usize>> = std::collections::HashMap::new();
@@ -1200,8 +1219,10 @@ fn draw_crowd_flashes(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<crate::gs::UnlitMaterial>>,
     mut images: ResMut<Assets<Image>>,
-    mut art: Local<Option<(Handle<crate::gs::UnlitMaterial>, std::collections::HashMap<u8, (Entity, Handle<Mesh>)>)>>,
+    race_epoch: Res<crate::mode::RaceEpoch>,
+    mut art: Local<crate::mode::Fresh<Option<(Handle<crate::gs::UnlitMaterial>, std::collections::HashMap<u8, (Entity, Handle<Mesh>)>)>>>,
 ) {
+    let art = art.get(&race_epoch);
     let Some(scripts) = scripts else { return };
     let Some(camera) = cameras.iter().next() else { return };
     let (right, up) = (camera.right().as_vec3(), camera.up().as_vec3());
@@ -1283,15 +1304,19 @@ struct FlagGrid;
 /// quad (the game every other frame, by a parity it keeps), drawn by its
 /// instances in place of their own meshes.
 #[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments)]
 fn wave_flags(
     mut commands: Commands,
     scripts: Option<Res<WorldScripts>>,
     instances: Query<(Entity, &ScriptInstance, &Children)>,
     mut pieces: Query<(&MeshMaterial3d<crate::gs::ModelMaterial>, &mut Visibility), (With<Piece>, Without<FlagGrid>)>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut grids: Local<std::collections::HashMap<(u8, usize), Handle<Mesh>>>,
-    mut drawn: Local<std::collections::HashSet<(u8, u32)>>,
+    race_epoch: Res<crate::mode::RaceEpoch>,
+    mut grids: Local<crate::mode::Fresh<std::collections::HashMap<(u8, usize), Handle<Mesh>>>>,
+    mut drawn: Local<crate::mode::Fresh<std::collections::HashSet<(u8, u32)>>>,
 ) {
+    let grids = grids.get(&race_epoch);
+    let drawn = drawn.get(&race_epoch);
     use ssx3_script::flag::{COLUMNS, rest_grid};
     let Some(scripts) = scripts else { return };
     let axes = axes();
@@ -1371,15 +1396,19 @@ fn wave_flags(
 /// The scripts' effects drawn: animated objects by their tracks, instances
 /// on their MultiSplineModifiers with their copies.
 #[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments)]
 fn apply_scripts(
     mut commands: Commands,
     scripts: Option<Res<WorldScripts>>,
     mut objects: Query<(&ScriptObject, &mut Transform), (Without<ScriptInstance>, Without<ScriptCopy>)>,
     mut instances: Query<(&ScriptInstance, &mut Transform), (Without<ScriptObject>, Without<ScriptCopy>)>,
     mut copies: Query<(&ScriptCopy, &mut Transform), (Without<ScriptObject>, Without<ScriptInstance>)>,
-    mut spawned: Local<std::collections::HashSet<(u8, u32)>>,
-    mut held: Local<std::collections::HashSet<(u8, u32)>>,
+    race_epoch: Res<crate::mode::RaceEpoch>,
+    mut spawned: Local<crate::mode::Fresh<std::collections::HashSet<(u8, u32)>>>,
+    mut held: Local<crate::mode::Fresh<std::collections::HashSet<(u8, u32)>>>,
 ) {
+    let spawned = spawned.get(&race_epoch);
+    let held = held.get(&race_epoch);
     let Some(scripts) = scripts else { return };
     let (axes, axes_inv) = (axes(), axes().inverse());
     // Instances a crash bag's body or a slide piece placed last frame: once

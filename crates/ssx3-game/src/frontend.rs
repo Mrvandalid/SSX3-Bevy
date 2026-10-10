@@ -1,9 +1,10 @@
 //! The front end on screen (`--frontend`): `ssx3_hud::frontend`'s states
 //! ticked at the game's 60 Hz and their screens drawn from `FE.LUI` (its
 //! images in `FE_1.SSH`) by a 2D camera, as `crate::hud` draws the
-//! overlays. When Quick Play's race starts, the port runs it as
-//! `--ride`: the game started again with the course and the character
-//! chosen (`docs/deviations.md`, *The front end*).
+//! overlays. Quick Play's race is entered from it with the setup chosen
+//! (`crate::mode`): the event's course, the character; leaving the race
+//! comes back to it (what the race doesn't take of the setup:
+//! `docs/deviations.md`, *The front end*).
 //!
 //! Keys: the arrows (or a pad's D-pad) move, Enter or Space (Cross) and
 //! Escape (Start) choose, Backspace (Triangle) goes back; a pad's Square
@@ -18,7 +19,6 @@ use bevy::image::{ImageSampler, ImageSamplerDescriptor};
 use bevy::mesh::PrimitiveTopology;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
 use bevy::sprite::Anchor;
 use ssx3_hud::frontend::{Frontend, Request};
 use ssx3_hud::ui::{self, Item};
@@ -29,17 +29,18 @@ use ssx3_hud::{FontId, Quad, Source};
 /// Viggo).
 const RIDERS: [&str; 10] = ["moby", "kaori", "arielle", "mac", "zoe", "grommet", "elise", "rocco", "psymon", "deiter"];
 
-/// Runs the front end in an app of its own.
-pub fn run(args: crate::Args) -> AppExit {
-    App::new()
-        .add_plugins(DefaultPlugins.set(WindowPlugin { primary_window: Some(Window { title: "SSX 3 — front end".into(), resolution: (1600, 900).into(), ..default() }), ..default() }))
-        .insert_resource(ClearColor(Color::BLACK))
-        .insert_resource(args)
-        .add_systems(Startup, load)
-        .add_systems(Update, (read_input, tick, draw, fit, screenshot).chain())
-        .run()
-}
+/// The front end as the game's first mode (`crate::mode`): entered at the
+/// start with `--frontend`, and again whenever a race is left.
+pub struct FrontendPlugin;
 
+impl Plugin for FrontendPlugin {
+    fn build(&self, app: &mut App) {
+        use crate::mode::AppState;
+        app.add_systems(OnEnter(AppState::FrontEnd), (load, enter).chain())
+            .add_systems(OnExit(AppState::FrontEnd), leave)
+            .add_systems(Update, (read_input, tick, draw, fit).chain().run_if(in_state(AppState::FrontEnd)));
+    }
+}
 #[derive(Resource)]
 struct Fe {
     fe: Frontend,
@@ -92,7 +93,10 @@ fn font_atlas(images: &mut Assets<Image>, font: &ssx3_formats::sfn::Font) -> (Ha
 /// The FEModule's load (`femodule_load`, `0x1A1EF8`): `FE.LUI` and
 /// `FE_1.SSH`, the strings (the common table and the front end's, in
 /// English), the fonts; then the title.
-fn load(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Assets<Image>>) {
+fn load(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Assets<Image>>, loaded: Option<Res<Fe>>) {
+    if loaded.is_some() {
+        return;
+    }
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
     let read = |p: &str| std::fs::read(extracted.join(p)).map_err(|e| format!("{p}: {e}"));
     let lui = match read("DATA/UI/FE.LUI").and_then(|d| ssx3_formats::lui::parse(&d).map_err(|e| e.to_string())) {
@@ -117,12 +121,6 @@ fn load(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asset
         let ctx = ui::Ctx { lui: &lui, strings: &strings, fonts: [&fonts[0], &fonts[1]] };
         Frontend::new(&ctx, names, 1)
     };
-    commands.spawn((
-        Camera2d,
-        FeCamera,
-        Projection::Orthographic(OrthographicProjection { scaling_mode: ScalingMode::FixedVertical { viewport_height: 480.0 }, ..OrthographicProjection::default_2d() }),
-        Tonemapping::None,
-    ));
     let script = std::env::var("SSX3_UI_KEYS").unwrap_or_default().split(',').filter_map(|s| s.split_once(':')).filter_map(|(t, k)| Some((t.trim().parse().ok()?, k.trim().to_string()))).collect();
     commands.insert_resource(Fe {
         fe,
@@ -144,6 +142,38 @@ fn load(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asset
     });
 }
 
+/// The FEModule entered (`femodule_enter`): the first time as loaded, and
+/// after a race the module again (`Frontend::reenter`); its 2D camera.
+fn enter(mut commands: Commands, fe: Option<ResMut<Fe>>, mut entered: Local<bool>) {
+    commands.insert_resource(ClearColor(Color::BLACK));
+    commands.spawn((
+        Camera2d,
+        FeCamera,
+        Projection::Orthographic(OrthographicProjection { scaling_mode: ScalingMode::FixedVertical { viewport_height: 480.0 }, ..OrthographicProjection::default_2d() }),
+        Tonemapping::None,
+    ));
+    let Some(mut fe) = fe else { return };
+    let fe = &mut *fe;
+    if std::mem::replace(&mut *entered, true) {
+        let ctx = ui::Ctx { lui: &fe.lui, strings: &fe.strings, fonts: [&fe.fonts[0], &fe.fonts[1]] };
+        fe.fe = fe.fe.reenter(&ctx);
+    }
+    fe.started = false;
+    fe.pressed = [false; 5];
+    fe.lag = 0.0;
+}
+
+/// The FEModule left for a race: its camera and drawing taken down (its
+/// data kept for the way back).
+fn leave(mut commands: Commands, fe: Option<ResMut<Fe>>, cameras: Query<Entity, With<FeCamera>>, sprites: Query<Entity, With<FeSprite>>) {
+    for e in cameras.iter().chain(&sprites) {
+        commands.entity(e).despawn();
+    }
+    if let Some(mut fe) = fe {
+        fe.sprites.clear();
+        fe.meshes.clear();
+    }
+}
 /// The 640 × 480 space over the window (`crate::hud`'s fit).
 fn fit(windows: Query<&Window, With<bevy::window::PrimaryWindow>>, mut cameras: Query<&mut Projection, With<FeCamera>>) {
     let Ok(window) = windows.single() else { return };
@@ -185,7 +215,7 @@ fn read_input(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, args: Res<
 }
 
 /// The FEModule's tick at 60 a second (one a frame for a screenshot).
-fn tick(time: Res<Time>, args: Res<crate::Args>, fe: Option<ResMut<Fe>>, mut exit: MessageWriter<AppExit>) {
+fn tick(mut commands: Commands, time: Res<Time>, args: Res<crate::Args>, fe: Option<ResMut<Fe>>, mut next: ResMut<NextState<crate::mode::AppState>>) {
     let Some(mut fe) = fe else { return };
     let fe = &mut *fe;
     let n = if args.screenshot.is_some() {
@@ -230,51 +260,40 @@ fn tick(time: Res<Time>, args: Res<crate::Args>, fe: Option<ResMut<Fe>>, mut exi
             match r {
                 Request::StartRace if !fe.started => {
                     fe.started = true;
-                    start_race(&args, fe);
-                    if args.screenshot.is_none() {
-                        exit.write(AppExit::Success);
-                    }
+                    start_race(&args, fe, &mut commands);
+                    next.set(crate::mode::AppState::Race);
                 }
                 Request::Unported(what) => warn!("the front end: {what} isn't ported"),
                 Request::Movie(m) => info!("the front end: movie {m} asked for (not ported)"),
                 _ => {}
             }
         }
+        if fe.started {
+            break;
+        }
     }
 }
 
-/// `cPreGameLoadScreen` stood in for: the game run again with `--ride` on
-/// the course (`--ride`, else 8) and the player's character.
-fn start_race(args: &crate::Args, fe: &Fe) {
+/// `cPreGameLoadScreen` stood in for: the race set up with the front end's
+/// setup, on the course `--ride` names (8 without; the event select isn't
+/// ported), and entered.
+fn start_race(args: &crate::Args, fe: &Fe, commands: &mut Commands) {
     let setup = fe.fe.setup_now();
     let rider = RIDERS[usize::from(setup.characters[0]).min(9)];
-    let location = args.ride.unwrap_or(8);
-    info!("the front end starts Quick Play: {rider} on location {location}");
-    if args.screenshot.is_some() {
-        return;
-    }
-    let Ok(exe) = std::env::current_exe() else { return };
-    let mut cmd = std::process::Command::new(exe);
-    cmd.args(["--world", &args.world, "--ride", &location.to_string(), "--rider", rider]);
-    if args.no_pad {
-        cmd.arg("--no-pad");
-    }
-    if let Some(save) = &args.save {
-        cmd.args(["--save", save]);
-    }
-    if let Err(e) = cmd.spawn() {
-        error!("the race: {e}");
-    }
-}
-
-fn screenshot(mut commands: Commands, args: Res<crate::Args>, mut frame: Local<u32>) {
-    let Some(path) = &args.screenshot else { return };
-    *frame += 1;
-    if *frame == args.frames {
-        commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path.clone())).observe(|_: On<ScreenshotCaptured>, mut exit: MessageWriter<AppExit>| {
-            exit.write(AppExit::Success);
-        });
-    }
+    // The event's course by its code, the stream index's location of that
+    // name (`Setup::course`).
+    let sdb = std::path::Path::new(&args.world).with_extension("sdb");
+    let locations = std::fs::read(&sdb).ok().and_then(|d| ssx3_formats::world::sdb::location_names(&d).ok()).unwrap_or_default();
+    let location = match locations.iter().position(|n| n.eq_ignore_ascii_case(setup.course())) {
+        Some(k) => k as u8,
+        None => {
+            let k = args.ride.unwrap_or(8);
+            warn!("the front end: no location {:?} for event {} ({}); racing location {k}", setup.course(), setup.event, setup.event_name());
+            k
+        }
+    };
+    info!("the front end starts Quick Play: {rider} at {} ({}, location {location})", setup.event_name(), setup.course());
+    commands.insert_resource(crate::mode::RaceSetup { location: Some(location), rider: Some(rider.to_string()), frontend: Some(setup.clone()) });
 }
 
 type Sprites<'w, 's> = Query<'w, 's, (&'static mut Sprite, &'static mut Transform, &'static mut Visibility), (With<FeSprite>, Without<Mesh2d>)>;

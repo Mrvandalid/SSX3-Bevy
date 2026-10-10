@@ -23,6 +23,7 @@
 
 use bevy::camera::visibility::VisibilitySystems;
 use bevy::prelude::*;
+use crate::mode::RaceApp;
 use ssx3_fx::view::{self, View};
 
 use crate::ride::RacerIndex;
@@ -32,8 +33,8 @@ pub struct InViewPlugin;
 
 impl Plugin for InViewPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<InView>()
-            .add_systems(PostUpdate, decide.in_set(InViewSet).after(bevy::transform::TransformSystems::Propagate).before(VisibilitySystems::VisibilityPropagate));
+        app.init_race_resource::<InView>()
+            .add_systems(PostUpdate, decide.in_set(InViewSet).after(bevy::transform::TransformSystems::Propagate).before(VisibilitySystems::VisibilityPropagate).in_set(crate::mode::RaceSystems));
     }
 }
 
@@ -90,11 +91,13 @@ fn decide(
     ride: Option<Res<crate::ride::Ride>>,
     fixed: Res<Time<Fixed>>,
     cameras: Query<(&Camera, &GlobalTransform, &Projection, Has<crate::ride::ChaseCam>), With<Camera3d>>,
-    mut last_race: Local<Option<View>>,
+    race_epoch: Res<crate::mode::RaceEpoch>,
+    mut last_race: Local<crate::mode::Fresh<Option<View>>>,
     mut in_view: ResMut<InView>,
     mut models: Query<(&RacerIndex, &mut Visibility), Without<BoardOf>>,
     mut boards: Query<(&BoardOf, &mut Visibility)>,
 ) {
+    let last_race = last_race.get(&race_epoch);
     in_view.0.clear();
     let Some(ride) = ride else { return };
     let Some((place, chasing, (fov, aspect, near, far))) = cameras.iter().find(|(c, ..)| c.is_active).and_then(|(_, g, p, chasing)| Some((g, chasing, crate::projection::planes(p)?))) else { return };

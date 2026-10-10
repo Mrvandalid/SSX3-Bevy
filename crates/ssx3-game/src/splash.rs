@@ -11,6 +11,8 @@ use bevy::asset::{RenderAssetUsages, embedded_asset, load_embedded_asset};
 use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
 use bevy::mesh::VertexBufferLayout;
 use bevy::prelude::*;
+use crate::mode::RaceCommands;
+use crate::mode::RaceApp;
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{sampler, texture_2d};
 use bevy::render::render_resource::{
@@ -36,7 +38,7 @@ pub struct SplashPlugin;
 impl Plugin for SplashPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "splash.wgsl");
-        app.init_resource::<SplashRequests>().add_systems(Startup, setup).add_systems(FixedLast, tick.in_set(SplashTick));
+        app.init_race_resource::<SplashRequests>().add_systems(OnEnter(crate::mode::AppState::Race), setup).add_systems(FixedLast, tick.in_set(SplashTick));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .init_resource::<ExtractedSplash>()
@@ -79,7 +81,7 @@ fn setup(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asse
         let Some(img) = decoded.iter().find(|i| i.short_name == name) else { continue };
         art.insert(index, images.add(Image::new(Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }, TextureDimension::D2, img.rgba.clone(), TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD)));
     }
-    commands.insert_resource(Lens { splash: Splash::default(), query: WeatherQuery::default(), art });
+    commands.insert_race_resource(Lens { splash: Splash::default(), query: WeatherQuery::default(), art });
 }
 
 /// After the riders' effects (`FixedLast`): the requests as the riders'

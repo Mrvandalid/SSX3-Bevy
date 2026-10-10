@@ -11,6 +11,7 @@ use std::collections::HashMap;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
+use crate::mode::RaceCommands;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use ssx3_formats::world::mesh;
 use ssx3_fx::shadow::{self, Frame, SIZE};
@@ -22,7 +23,7 @@ pub struct ShadowPlugin;
 
 impl Plugin for ShadowPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, make_atlas).add_systems(PostUpdate, cast.after(bevy::transform::TransformSystems::Propagate).after(crate::in_view::InViewSet).after(crate::tess::TessSet).before(bevy::asset::AssetEventSystems));
+        app.add_systems(OnEnter(crate::mode::AppState::Race), make_atlas).add_systems(PostUpdate, cast.after(bevy::transform::TransformSystems::Propagate).after(crate::in_view::InViewSet).after(crate::tess::TessSet).before(bevy::asset::AssetEventSystems).in_set(crate::mode::RaceSystems));
     }
 }
 
@@ -66,7 +67,7 @@ fn make_atlas(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
         TextureFormat::Rgba8Unorm,
         RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
     );
-    commands.insert_resource(Atlas(images.add(image)));
+    commands.insert_race_resource(Atlas(images.add(image)));
 }
 
 fn game(v: Vec3) -> Vec3 {
@@ -96,10 +97,12 @@ fn cast(
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<TerrainShadowMaterial>>,
-    mut overlays: Local<Overlays>,
+    race_epoch: Res<crate::mode::RaceEpoch>,
+    mut overlays: Local<crate::mode::Fresh<Overlays>>,
     passes: Res<crate::passes::Passes>,
     in_view: Res<crate::in_view::InView>,
 ) {
+    let overlays = overlays.get(&race_epoch);
     let (Some(ride), Some(atlas), Some(terrain), Some(looks), Some(tess)) = (ride, atlas, terrain, looks, tess) else { return };
     if !passes.on(crate::passes::Pass::Shadows) {
         for (_, (entity, _, _)) in overlays.entities.drain() {

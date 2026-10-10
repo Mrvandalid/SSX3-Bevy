@@ -12,6 +12,7 @@ use bevy::camera::Projection;
 use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
 use bevy::mesh::VertexBufferLayout;
 use bevy::prelude::*;
+use crate::mode::RaceCommands;
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{sampler, texture_2d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer_sized};
 use bevy::render::render_resource::{
@@ -34,7 +35,7 @@ pub struct SnowPlugin;
 impl Plugin for SnowPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "snow.wgsl");
-        app.add_systems(Startup, setup).add_systems(FixedLast, tick.before(crate::splash::SplashTick)).add_systems(PostUpdate, (depth_usages, lay_out.after(bevy::transform::TransformSystems::Propagate)));
+        app.add_systems(OnEnter(crate::mode::AppState::Race), setup).add_systems(FixedLast, tick.before(crate::splash::SplashTick)).add_systems(PostUpdate, (depth_usages, lay_out.after(bevy::transform::TransformSystems::Propagate)).in_set(crate::mode::RaceSystems));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .init_resource::<ExtractedSnow>()
@@ -83,12 +84,12 @@ fn setup(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asse
         return;
     }
     // The boxes' seeds are `rand_clock`'s.
-    commands.insert_resource(Snow { query: WeatherQuery::default(), fall: Snowfall::new(|| clock.draw()), last_eye: Vec3::ZERO, flakes: Vec::new() });
+    commands.insert_race_resource(Snow { query: WeatherQuery::default(), fall: Snowfall::new(|| clock.draw()), last_eye: Vec3::ZERO, flakes: Vec::new() });
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
     let Ok(data) = std::fs::read(extracted.join("DATA/TEXTURES/PARTICLE.SSH")) else { return };
     let Some(img) = ssx3_formats::ssh::decode_raw(&data).unwrap_or_default().into_iter().find(|i| i.short_name == "sfal") else { return };
     let image = Image::new(Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }, TextureDimension::D2, img.rgba, TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD);
-    commands.insert_resource(SnowArt(images.add(image)));
+    commands.insert_race_resource(SnowArt(images.add(image)));
 }
 
 /// `snowfall_tick`, in object group 2 after the riders' tick (`FixedLast`,

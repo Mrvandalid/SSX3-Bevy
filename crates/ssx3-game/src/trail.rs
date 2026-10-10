@@ -21,6 +21,8 @@ use bevy::core_pipeline::core_3d::{CORE_3D_DEPTH_FORMAT, main_transparent_pass_3
 use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
 use bevy::mesh::VertexBufferLayout;
 use bevy::prelude::*;
+use crate::mode::RaceCommands;
+use crate::mode::RaceApp;
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{sampler, texture_2d, uniform_buffer_sized};
 use bevy::render::render_resource::{
@@ -41,7 +43,7 @@ pub struct TrailPlugin;
 impl Plugin for TrailPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "trail.wgsl");
-        app.init_resource::<Trails>().add_systems(Startup, load_art).add_systems(FixedPostUpdate, (ground_colours, step_trails).chain());
+        app.init_race_resource::<Trails>().add_systems(OnEnter(crate::mode::AppState::Race), load_art).add_systems(FixedPostUpdate, (ground_colours, step_trails).chain());
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .init_resource::<ExtractedTrails>()
@@ -92,7 +94,7 @@ fn load_art(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<A
     let Ok(data) = std::fs::read(extracted.join("DATA/TEXTURES/EFFECTS.SSH")) else { return };
     let Some(img) = ssx3_formats::ssh::decode_raw(&data).unwrap_or_default().into_iter().find(|i| i.short_name == "btrl") else { return };
     let image = Image::new(Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }, TextureDimension::D2, img.rgba, TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD);
-    commands.insert_resource(TrailArt(images.add(image)));
+    commands.insert_race_resource(TrailArt(images.add(image)));
 }
 
 /// Each racer's track and ground colour, made when the race's racers change.

@@ -18,7 +18,7 @@ pub struct StreamPlugin;
 impl Plugin for StreamPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(FixedUpdate, (tick.before(crate::ride::RaceTick), prefetch.after(crate::ride::RaceTick)))
-            .add_systems(PostUpdate, (show_terrain, show_copies).before(bevy::camera::visibility::VisibilitySystems::CheckVisibility));
+            .add_systems(PostUpdate, (show_terrain, show_copies).before(bevy::camera::visibility::VisibilitySystems::CheckVisibility).in_set(crate::mode::RaceSystems));
     }
 }
 

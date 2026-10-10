@@ -21,7 +21,7 @@ pub struct TessPlugin;
 
 impl Plugin for TessPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(PostUpdate, retessellate.in_set(TessSet).after(bevy::transform::TransformSystems::Propagate).before(AssetEventSystems));
+        app.add_systems(PostUpdate, retessellate.in_set(TessSet).after(bevy::transform::TransformSystems::Propagate).before(AssetEventSystems).in_set(crate::mode::RaceSystems));
     }
 }
 

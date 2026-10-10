@@ -183,8 +183,8 @@ impl Plugin for PassesPlugin {
     fn build(&self, app: &mut App) {
         let off = app.world().resource::<crate::Args>().off;
         app.insert_resource(Passes { off, panel: false })
-            .add_systems(Startup, spawn_panel)
-            .add_systems(Update, (keys, show_panel, sync_materials, sync_particles).chain());
+            .add_systems(OnEnter(crate::mode::AppState::Race), spawn_panel)
+            .add_systems(Update, (keys, show_panel, sync_materials, sync_particles).chain().in_set(crate::mode::RaceSystems));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app.init_resource::<Passes>().add_systems(ExtractSchedule, extract);
     }

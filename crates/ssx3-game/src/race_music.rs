@@ -24,6 +24,7 @@ use std::sync::{Arc, Mutex};
 
 use bevy::audio::{AddAudioSource, ChannelCount, Decodable, PlaybackSettings, SampleRate, Source};
 use bevy::prelude::*;
+use crate::mode::RaceCommands;
 use ssx3_audio::music::{Focus, Music, Output, Setup};
 use ssx3_audio::path::{Pass, Platform, Queue};
 use ssx3_audio::timer::{Call, SoundCall};
@@ -362,7 +363,7 @@ pub struct RaceMusicPlugin;
 
 impl Plugin for RaceMusicPlugin {
     fn build(&self, app: &mut App) {
-        app.add_audio_source::<MusicSource>().add_systems(Startup, load).add_systems(FixedUpdate, tick.after(crate::ride_sound::tick));
+        app.add_audio_source::<MusicSource>().add_systems(OnEnter(crate::mode::AppState::Race), load).add_systems(FixedUpdate, tick.after(crate::ride_sound::tick));
     }
 }
 
@@ -392,7 +393,7 @@ fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<Musi
         let handle = sources.add(MusicSource(deck.clone()));
         commands.spawn((AudioPlayer(handle), PlaybackSettings::ONCE));
     }
-    commands.insert_resource(RaceMusic {
+    commands.insert_race_resource(RaceMusic {
         music,
         songs,
         deck,

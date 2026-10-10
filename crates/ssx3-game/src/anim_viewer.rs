@@ -19,6 +19,7 @@
 
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
 use bevy::prelude::*;
+use crate::mode::RaceCommands;
 
 use crate::Args;
 use crate::rider::{Animation, BoardPose, Clips, Lean, Playing, Rider};
@@ -28,7 +29,7 @@ pub struct AnimViewerPlugin;
 
 impl Plugin for AnimViewerPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, (viewer_input.before(crate::rider::animate), (plant, orbit, hud).after(crate::rider::animate)));
+        app.add_systems(Update, (viewer_input.before(crate::rider::animate), (plant, orbit, hud).after(crate::rider::animate)).in_set(crate::mode::RaceSystems));
     }
 }
 
@@ -127,7 +128,7 @@ pub fn setup(
         Node { position_type: PositionType::Absolute, top: Val::Px(8.0), left: Val::Px(10.0), ..default() },
         ViewerHud,
     ));
-    commands.insert_resource(Viewer { mode: Mode::Clip, speed: 1.0, ik: true, mirror: args.mirror != ssx3_ride::board::goofy(rider), stick: 0.0, lean: default(), unstepped: 0.0, crouch: false, air: false });
+    commands.insert_race_resource(Viewer { mode: Mode::Clip, speed: 1.0, ik: true, mirror: args.mirror != ssx3_ride::board::goofy(rider), stick: 0.0, lean: default(), unstepped: 0.0, crouch: false, air: false });
 }
 
 /// The camera at `o`, looking at the rider's waist. Yaw 0 looks at the toe side.

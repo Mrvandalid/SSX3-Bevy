@@ -16,6 +16,8 @@ use bevy::asset::{RenderAssetUsages, embedded_asset, load_embedded_asset};
 use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
 use bevy::mesh::VertexBufferLayout;
 use bevy::prelude::*;
+use crate::mode::RaceCommands;
+use crate::mode::RaceApp;
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{sampler, texture_2d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer_sized};
 use bevy::render::render_resource::{
@@ -42,12 +44,12 @@ pub struct SprayPlugin;
 impl Plugin for SprayPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "spray.wgsl");
-        app.init_resource::<Sprays>()
-            .init_resource::<MoreSprites>()
-            .add_systems(Startup, load_art)
+        app.init_race_resource::<Sprays>()
+            .init_race_resource::<MoreSprites>()
+            .add_systems(OnEnter(crate::mode::AppState::Race), load_art)
             .add_systems(FixedPostUpdate, step.after(crate::trail::step_trails).after(crate::ribbon::step_ribbons).in_set(SprayStep))
             .add_systems(FixedPostUpdate, step_attached.after(SprayStep).in_set(AttachedStep))
-            .add_systems(PostUpdate, (depth_usages, lay_out.after(bevy::transform::TransformSystems::Propagate).after(crate::in_view::InViewSet)));
+            .add_systems(PostUpdate, (depth_usages, lay_out.after(bevy::transform::TransformSystems::Propagate).after(crate::in_view::InViewSet)).in_set(crate::mode::RaceSystems));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .init_resource::<ExtractedSpray>()
@@ -147,7 +149,7 @@ fn load_art(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<A
     let decoded = ssx3_formats::ssh::decode_raw(&data).unwrap_or_default();
     // The outfits' emitters, by character (0 Moby … 9 Viggo).
     if let Some(b) = std::fs::read(extracted.join("DATA/CHAR/BOLTPS2.DAT")).ok().and_then(|d| ssx3_formats::rider::bolt::parse(&d).ok()) {
-        commands.insert_resource(OutfitEmitters((0..10).map(|c| b.default_outfit(c).iter().map(|i| (i.emitter, i.emitter_bones)).collect()).collect()));
+        commands.insert_race_resource(OutfitEmitters((0..10).map(|c| b.default_outfit(c).iter().map(|i| (i.emitter, i.emitter_bones)).collect()).collect()));
     }
     let mut art = Vec::new();
     // The attached emitters' textures too: `blha` (38) and `rdha` (41).
@@ -160,7 +162,7 @@ fn load_art(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<A
         }
         art.push((key, images.add(image)));
     }
-    commands.insert_resource(SprayArt(art));
+    commands.insert_race_resource(SprayArt(art));
 }
 
 /// A Bevy vector in game axes (x, y, z) = Bevy (x, −z, y).
@@ -212,8 +214,10 @@ fn step(
     in_view: Res<crate::in_view::InView>,
     riders: Query<(Entity, &Rider, &RacerIndex, &BoardPose, &GlobalTransform)>,
     joints: Query<(&Name, &GlobalTransform)>,
-    mut found: Local<std::collections::HashMap<Entity, Joints>>,
+    race_epoch: Res<crate::mode::RaceEpoch>,
+    mut found: Local<crate::mode::Fresh<std::collections::HashMap<Entity, Joints>>>,
 ) {
+    let found = found.get(&race_epoch);
     let (Some(ride), Some(_)) = (ride, art) else { return };
     let racers = &ride.race.racers;
     if sprays.riders.len() != racers.len() {

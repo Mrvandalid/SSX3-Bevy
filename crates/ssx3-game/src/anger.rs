@@ -6,15 +6,16 @@
 //! (`crate::ribbon::EffectDraws`), which draws the effects' strips.
 
 use bevy::prelude::*;
+use crate::mode::RaceApp;
 use ssx3_fx::anger::{self, Anger};
 
 pub struct AngerPlugin;
 
 impl Plugin for AngerPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Angers>()
+        app.init_race_resource::<Angers>()
             .add_systems(FixedPostUpdate, step_anger.after(crate::trail::step_trails))
-            .add_systems(PostUpdate, draw_anger.after(bevy::transform::TransformSystems::Propagate).after(crate::in_view::InViewSet));
+            .add_systems(PostUpdate, draw_anger.after(bevy::transform::TransformSystems::Propagate).after(crate::in_view::InViewSet).in_set(crate::mode::RaceSystems));
     }
 }
 

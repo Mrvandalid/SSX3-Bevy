@@ -9,6 +9,7 @@
 //! without writing it.
 
 use bevy::prelude::*;
+use crate::mode::RaceApp;
 use ssx3_fx::punch::{Glow, Input, TEXTURE};
 
 use crate::ride::RacerIndex;
@@ -19,9 +20,9 @@ pub struct PunchPlugin;
 
 impl Plugin for PunchPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Glows>()
+        app.init_race_resource::<Glows>()
             .add_systems(FixedPostUpdate, step.after(crate::spray::SprayStep).before(crate::spray::AttachedStep))
-            .add_systems(PostUpdate, lay_out.after(bevy::transform::TransformSystems::Propagate).after(crate::in_view::InViewSet));
+            .add_systems(PostUpdate, lay_out.after(bevy::transform::TransformSystems::Propagate).after(crate::in_view::InViewSet).in_set(crate::mode::RaceSystems));
     }
 }
 
@@ -36,8 +37,10 @@ fn step(
     mut glows: ResMut<Glows>,
     riders: Query<(Entity, &Rider, &RacerIndex)>,
     joints: Query<(&Name, &GlobalTransform)>,
-    mut found: Local<std::collections::HashMap<Entity, [Option<Entity>; 2]>>,
+    race_epoch: Res<crate::mode::RaceEpoch>,
+    mut found: Local<crate::mode::Fresh<std::collections::HashMap<Entity, [Option<Entity>; 2]>>>,
 ) {
+    let found = found.get(&race_epoch);
     let Some(ride) = ride else { return };
     let racers = &ride.race.racers;
     if glows.0.len() != racers.len() {

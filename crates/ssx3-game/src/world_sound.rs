@@ -18,6 +18,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use bevy::prelude::*;
+use crate::mode::RaceApp;
 use ssx3_audio::crowd::{self, Levels, SequenceStart};
 use ssx3_audio::seq::{self, Sequencer};
 use ssx3_audio::wtrig::{Crowd, Entry, Manager, Player, Start, Triggers, V3};
@@ -715,6 +716,6 @@ pub struct WorldSoundPlugin;
 
 impl Plugin for WorldSoundPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<WorldSounds>().add_systems(FixedUpdate, (load_location_banks, load_zone, tick).chain().after(crate::ride_sound::tick));
+        app.init_race_resource::<WorldSounds>().add_systems(FixedUpdate, (load_location_banks, load_zone, tick).chain().after(crate::ride_sound::tick));
     }
 }

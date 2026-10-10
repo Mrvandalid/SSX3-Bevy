@@ -24,6 +24,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use bevy::prelude::*;
+use crate::mode::RaceCommands;
 use bevy::ui::RelativeCursorPosition;
 use ssx3_formats::world::{World, names::Names};
 use ssx3_ride::collide::CollisionWorld;
@@ -38,7 +39,7 @@ pub struct TraceViewPlugin;
 
 impl Plugin for TraceViewPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(FixedUpdate, step_trace).add_systems(Update, (keys, timeline, ghosts, skeleton, hud));
+        app.add_systems(FixedUpdate, step_trace).add_systems(Update, (keys, timeline, ghosts, skeleton, hud).in_set(crate::mode::RaceSystems));
     }
 }
 
@@ -144,7 +145,7 @@ pub fn start(commands: &mut Commands, w: &World, names: Names, args: &Args, loca
     let (replay, race, world) = begin()?;
     let seek = args.trace_at.and_then(|t| rows.iter().position(|r| r.tick >= t));
     spawn_timeline(commands, &marks, &dps, replay.start, end);
-    commands.insert_resource(TraceView {
+    commands.insert_race_resource(TraceView {
         replay,
         rows,
         parents,

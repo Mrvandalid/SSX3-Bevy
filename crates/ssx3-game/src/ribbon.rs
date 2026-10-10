@@ -13,6 +13,8 @@ use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
 use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::mesh::VertexBufferLayout;
 use bevy::prelude::*;
+use crate::mode::RaceCommands;
+use crate::mode::RaceApp;
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{sampler, texture_2d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer_sized};
 use bevy::render::render_resource::{
@@ -41,11 +43,11 @@ pub struct RibbonPlugin;
 impl Plugin for RibbonPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "ribbon.wgsl");
-        app.init_resource::<Ribbons>()
-            .init_resource::<EffectDraws>()
-            .add_systems(First, |mut d: ResMut<EffectDraws>| d.0.clear())
-            .add_systems(Startup, load_art)
-            .add_systems(PostUpdate, (depth_usages, record_bones.after(bevy::transform::TransformSystems::Propagate)))
+        app.init_race_resource::<Ribbons>()
+            .init_race_resource::<EffectDraws>()
+            .add_systems(First, (|mut d: ResMut<EffectDraws>| d.0.clear()).in_set(crate::mode::RaceSystems))
+            .add_systems(OnEnter(crate::mode::AppState::Race), load_art)
+            .add_systems(PostUpdate, (depth_usages, record_bones.after(bevy::transform::TransformSystems::Propagate)).in_set(crate::mode::RaceSystems))
             .add_systems(FixedPostUpdate, step_ribbons.after(crate::trail::step_trails));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
@@ -106,7 +108,7 @@ fn load_art(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<A
     if let Some(img) = particle.iter().find(|i| i.short_name == name) {
         art.insert(index, images.add(Image::new(Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }, TextureDimension::D2, img.rgba.clone(), TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD)));
     }
-    commands.insert_resource(RibbonArt(art));
+    commands.insert_race_resource(RibbonArt(art));
 }
 
 /// A Bevy point in game space (cm, Z up).

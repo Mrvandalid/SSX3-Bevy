@@ -16,6 +16,7 @@ use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
 use bevy::core_pipeline::tonemapping::tonemapping;
 use bevy::ecs::query::QueryItem;
 use bevy::prelude::*;
+use crate::mode::RaceApp;
 use bevy::render::extract_component::{ComponentUniforms, DynamicUniformIndex, ExtractComponent, ExtractComponentPlugin, UniformComponentPlugin};
 use bevy::render::render_resource::binding_types::{texture_2d, uniform_buffer};
 use bevy::render::render_resource::{
@@ -39,10 +40,10 @@ pub struct LightningPlugin;
 impl Plugin for LightningPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "lightning.wgsl");
-        app.init_resource::<Strikes>()
+        app.init_race_resource::<Strikes>()
             .add_plugins((ExtractComponentPlugin::<LightningFlash>::default(), UniformComponentPlugin::<FlashUniform>::default()))
             .add_systems(FixedUpdate, strike.after(crate::ride_sound::tick))
-            .add_systems(PostUpdate, (attach_flash, update_flash).chain());
+            .add_systems(PostUpdate, (attach_flash, update_flash).chain().in_set(crate::mode::RaceSystems));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .init_gpu_resource::<SpecializedRenderPipelines<FlashPipeline>>()
