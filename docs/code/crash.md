@@ -114,3 +114,7 @@ Its object (machine + 0x30): `+0x00` in the air, `+0x04` left the ground this st
 
 | `0x136F28` | — | read | Mode 2's leave: nothing. |
 Object-tumble hit follow-up, 2026-10-10: [hit audit](tumble-hit-audit.md) records the post-response velocity snapshot for every qualifying object hit before strongest-event filtering, its air/ground readers and get-up flag clearing. Phase 2's early return is source-correct; the previous deviation was removed.
+
+Board-less transitions, 2026-10-10: [tumble audit](boardless-tumble-audit.md) records the lost-board override to air 0x17F or ground 0x174. Initial launch and touchdown mappings already matched.
+
+Parting object hits, 2026-10-10: [audit](parting-object-audit.md) records zero-speed dispatch through floor evaluation before the fallback bump. Strongest-event filtering still suppresses some subsequent contacts.

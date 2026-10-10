@@ -154,6 +154,8 @@ Fourth parallel round, 2026-10-10: [driven-air revival](air-revival-audit.md), [
 
 Fifth narrow parallel round, 2026-10-10: [reaction eligibility](reaction-gates-audit.md) is the source fix. [Rail-pop projection](rail-pop-audit.md) already matches the executable; [time warning](time-warning-audit.md) depends on absent event timer/rule setup, with cache initialization still unresolved. [Validation](round5-validation.md): 223 riding unit tests, executable literals, all ten unchanged trace baselines, workspace/game all-target clippy and 22 game tests pass. No baseline acceptance. Code map regenerated; time-warning catalogue marked partly read.
 
+Sixth narrow parallel round, 2026-10-10: [parting object hits](parting-object-audit.md), [board-less tumble](boardless-tumble-audit.md) and [held sound placement](held-sound-placement-audit.md) all change source code. [Validation](round6-validation.md): 226 riding and 25 script unit tests, executable literals, ten unchanged trace baselines, workspace/game all-target clippy and 22 game tests pass. Contact filtering and unresolved animated sound poses remain registered. No baseline acceptance or live comparison. Code map regenerated; temporary worktrees removed.
+
 ## Conventions
 
 - Addresses are virtual addresses in `SLES_516.97`. Data addresses in the static image can be read from the ELF at `va − 0x100000 + 0x1000`.

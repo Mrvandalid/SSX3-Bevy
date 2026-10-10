@@ -480,7 +480,7 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, hud: Option<
                     });
                     if rs.world_held.len() < 30 {
                         let mut p = Playing::start(&mut audio, s.bank, s.slot, usize::MAX, Spatial::new(s.falloff, s.cutoff).with_reference(reference), s.volume, cat::EFFECTS);
-                        p.at = Some(Vec3::from(at));
+                        p.at = Some(at);
                         rs.world_held.push((instance, object, sound, p));
                     }
                 }
@@ -499,7 +499,7 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, hud: Option<
         if frame_dt.is_some() {
             rs.world_held.retain_mut(|(i, object, _, p)| {
                 if let Some(at) = rt.held_sound_place(*i, *object) {
-                    p.at = Some(Vec3::from(at));
+                    p.at = Some(at);
                     true
                 } else {
                     p.stop();
