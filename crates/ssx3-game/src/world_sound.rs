@@ -577,6 +577,11 @@ fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>, mut ws: R
             }
         }
     }
+    // `audio_rider_finish` (`0x286BC8`), after the rider's ordinary cues:
+    // a level-2 cheer only for the view's focused rider (here rider 0).
+    if ride.last.finished.contains(&0) {
+        crowd.cheer(2, levels, &mut out);
+    }
     // The audio frame's records and crowd (`crowd_tick`).
     if let Some(dt) = frame_dt {
         ws.manager.frame(infos, &mut ws.crowds, &mut out);

@@ -124,6 +124,8 @@ pub struct RideSounds {
     /// far mod 100 last heard and the last wrap's voice (`+0x5FA8`,
     /// `+0x5FAC`).
     trick_loop: Option<Voice>,
+    /// Message 10's presence; its start edge does not depend on the voice.
+    trick_letters: bool,
     wrap: u32,
     wrap_voice: Option<Voice>,
     /// Your last recover tap's meter (the sound object's `+0x6080`).
@@ -206,6 +208,7 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
         if let Some(v) = rs.trick_loop.take() {
             v.stop();
         }
+        rs.trick_letters = false;
         rs.riders = racers.iter().enumerate().map(|(k, r)| RiderSounds { logic: BoardSounds::start(&r.board, k == 0), loops: Vec::new(), impact: 0.0, tumble: None }).collect();
     }
     // The countdown: a beep as it begins and at each whole second left,
@@ -314,11 +317,16 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
         // hundred (`sound_counter_wrap`).
         let (ubers, uber) = you.tricks.hud_ubers();
         let letters = (uber || ubers > 0) && you.tricks.level < 10;
-        if letters && rs.trick_loop.is_none() {
-            rs.trick_loop = flat(&mut audio, sound::trick_loop(), gain(cat::ARCADE));
-        } else if !letters && let Some(v) = rs.trick_loop.take() {
-            v.stop();
+        match sound::trick_loop_action(rs.trick_letters, letters, ride.last.finished.contains(&0)) {
+            sound::TrickLoopAction::Start => rs.trick_loop = flat(&mut audio, sound::trick_loop(), gain(cat::ARCADE)),
+            sound::TrickLoopAction::Stop => {
+                if let Some(v) = rs.trick_loop.take() {
+                    v.stop();
+                }
+            }
+            sound::TrickLoopAction::Keep => {}
         }
+        rs.trick_letters = letters;
         let points = you.tricks.hud_points().0;
         if points > 0 {
             if points % 100 < rs.wrap {
@@ -430,6 +438,15 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audi
         } else if listener.within(v.board.pos, 100.0) && !sounding(&rs.bump) {
             one_shot(&mut rs.bump, &mut audio, sound::bump((v.board.vel + h.board.vel).length()), kn.rider, cat::EFFECTS);
         }
+    }
+    // `audio_rider_finish` (`0x286BC8`), after this tick's rider calls:
+    // the focused rider's tumble loops stop over 0.75 s. Rider 0 is the
+    // race's one local focus; other riders' finishes do not stop theirs.
+    if ride.last.finished.contains(&0)
+        && let Some(s) = rs.riders.first_mut()
+        && let Some(mut p) = s.tumble.take()
+    {
+        p.stop_over(0.75);
     }
     // The world scripts' sounds (natives 30, 31, 73).
     if let Some(rt) = scripts.and_then(|s| s.into_inner().scripts.runtimes.get_mut(&ride.location)) {

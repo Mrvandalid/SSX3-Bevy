@@ -464,6 +464,27 @@ pub fn trick_loop() -> OneShot {
     OneShot { bank: bank::MAIN, slot: 102, volume: 127, falloff: 0.0, cutoff: 0.0 }
 }
 
+/// Message 10's transitions in `trick_hud_tick` (`0x117FE0`), followed by
+/// `audio_rider_finish` (`0x286BC8`) when the rider crosses the line.
+/// The message owns the start edge, even if no voice was obtained or the
+/// finish has stopped it. A missing voice alone never starts another.
+pub fn trick_loop_action(was_shown: bool, shown: bool, finishing: bool) -> TrickLoopAction {
+    if finishing || (was_shown && !shown) {
+        TrickLoopAction::Stop
+    } else if !was_shown && shown {
+        TrickLoopAction::Start
+    } else {
+        TrickLoopAction::Keep
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrickLoopAction {
+    Start,
+    Stop,
+    Keep,
+}
+
 /// The points so far past another hundred (`sound_counter_wrap`
 /// `0x29A500`, from `trick_hud_tick` while there are points; yours): their
 /// value mod 100 below the last heard (`+0x5FA8`) plays MAIN 77 at 127,
@@ -699,6 +720,21 @@ pub fn grunt(kind: u8, first_player: bool, character: usize, variant: u32, speed
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trick_loop_follows_message_edges_and_finish_stop() {
+        use TrickLoopAction::{Keep, Start, Stop};
+        assert_eq!(trick_loop_action(false, true, false), Start);
+        // A held message does not retry an absent, expired or stopped voice.
+        assert_eq!(trick_loop_action(true, true, false), Keep);
+        assert_eq!(trick_loop_action(true, true, true), Stop);
+        assert_eq!(trick_loop_action(false, true, true), Stop);
+        assert_eq!(trick_loop_action(true, false, false), Stop);
+        assert_eq!(trick_loop_action(false, false, false), Keep);
+        // A later, newly shown message can start again: the original start
+        // function has no permanent finished-rider guard.
+        assert_eq!(trick_loop_action(false, true, false), Start);
+    }
 
     /// An impact's volume: 33 up to 200 cm/s, 127 from 800.
     #[test]
