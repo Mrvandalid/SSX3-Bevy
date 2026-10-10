@@ -299,6 +299,7 @@ impl Stall {
                 let mut ev = board.ride_step(&Input::default(), world, t, dt);
                 ev.landed = ev.landed.or(caught.landed);
                 ev.landing_puff = ev.landing_puff.or(caught.landing_puff);
+                ev.rail_caught = ev.rail_caught.or(caught.rail_caught);
                 if !passed {
                     // Before marker 1 in the air, the anim's rate meets the
                     // landing (0.5–2).

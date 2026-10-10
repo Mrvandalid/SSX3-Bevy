@@ -240,6 +240,9 @@ pub struct Events {
     /// stack record's `+0x10`). A crash at the touchdown asks with the
     /// speed into the ground instead (`rider_crash`).
     pub landing_puff: Option<PuffAsk>,
+    /// Caught a rail (from the snow or the air): the rail's surface, which
+    /// `rider_catch_rail` hands the sound object (`+0x598C`, `0x106D0C`).
+    pub rail_caught: Option<u16>,
     /// Hit a wall, with the speed into it (cm/s); the hardest hit's normal,
     /// its point, and its height on the rider's body above the feet (cm).
     pub wall: Option<f32>,
@@ -2660,8 +2663,10 @@ impl Board {
         }
         if let Some(g) = self.rail {
             let caught = std::mem::take(&mut ev.landed);
+            let surface = ev.rail_caught;
             let mut ev = self.grind(g, input, world, dt);
             ev.landed = ev.landed.or(caught);
+            ev.rail_caught = ev.rail_caught.or(surface);
             self.jump_held = input.jump;
             return ev;
         }
@@ -4083,6 +4088,8 @@ impl Board {
         // From the air its catch anim, at the controller's rate.
         self.catch_anim = caught_in_air.then_some((0.0, self.anim_rate));
         self.rail = Some(Grind { rail: hit.rail, s: hit.s, dir: d, time: 0.0, tilt: 0.0, share: 0.0, yaw, stance, from_air: caught_in_air });
+        // The hit's surface to the sound object, as physics mode 4 is set.
+        ev.rail_caught = Some(world.rails.rails[hit.rail].surface);
         self.grounded = true;
         // The state is the grind's now (state 7): a fall caught is over.
         (self.falling, self.fall_wait) = (false, 0);

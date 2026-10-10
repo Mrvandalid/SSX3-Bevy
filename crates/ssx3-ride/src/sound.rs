@@ -103,16 +103,30 @@ pub fn surface_class(surface: u16) -> u8 {
     }
 }
 
-/// The surface the sounds read: on a rail the rail's (the sound object's
-/// `+0x598C`, which the catch sets from `rail_find`'s hit), else the
-/// ground's (`Rider+0x438`). The port's rails carry no surface yet, so a
-/// rail counts as surface 4 (class 3; on a rail, group 2).
-fn sound_surface(b: &Board, mode: Mode) -> u16 {
-    if mode == Mode::Rail { RAIL_SURFACE } else { b.surface }
+/// The surface the sounds read (`0x291438`): in physics mode 4 the rail's
+/// (the sound object's `+0x598C`, [`Shared::rail_surface`]), else the
+/// ground's (`Rider+0x438`).
+fn sound_surface(b: &Board, mode: Mode, rail_surface: u16) -> u16 {
+    if mode == Mode::Rail { rail_surface } else { b.surface }
 }
 
-/// The surface a rail is taken to have (see [`sound_surface`]).
-pub const RAIL_SURFACE: u16 = 4;
+/// What the board sounds keep in the one sound object (`[gp+0x428]`)
+/// rather than per rider, never reset by a race or its restart (only the
+/// functions that use them write them; their first values, the object's
+/// construction, not read, taken as 0).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Shared {
+    /// The surface of the rail caught last, by any rider (`+0x598C`, which
+    /// `rider_catch_rail` sets from `rail_find`'s hit just before physics
+    /// mode 4, `0x106D0C`): what every rider on a rail reads.
+    pub rail_surface: u16,
+    /// Voice B's and C's last smoothed values by the rider's index
+    /// (`+0x59B8` and `+0x5990`, ten each; the index is the rider
+    /// interface's `+0x3C`, `0x140B80`: `Rider+0x86C`, its place in the
+    /// race's list).
+    pub carve: [f32; 10],
+    pub edge: [f32; 10],
+}
 
 /// Which curves a class uses (`0x2931F8`): 0 for class 0; 1 for 1 and 2;
 /// for 3, 2 on a rail and 0 elsewhere; 2 for 4 to 8; 0 past them (the
@@ -201,18 +215,18 @@ pub struct BoardSounds {
     /// Each loop's class (B `Rider+0x768`, C `+0x76C`).
     class_b: u8,
     class_c: u8,
-    /// The values B and C smoothed last (the sound object's `+0x59B8` and
-    /// `+0x5990`, one per player).
-    carve: f32,
-    edge: f32,
+    /// The rider's index in the race's list (`Rider+0x86C`): its slot in
+    /// [`Shared`]'s smoothing.
+    index: usize,
 }
 
 impl BoardSounds {
     /// The loops started for a rider (`0x292778`): its mode and class taken,
-    /// A and C for a human rider only, B for everyone.
-    pub fn start(b: &Board, human: bool) -> Self {
+    /// A and C for a human rider only, B for everyone. `index` is the
+    /// rider's place in the race's list.
+    pub fn start(b: &Board, human: bool, index: usize, shared: &Shared) -> Self {
         let mode = b.physics_mode();
-        let class = surface_class(sound_surface(b, mode));
+        let class = surface_class(sound_surface(b, mode, shared.rail_surface));
         let mut loops = Vec::new();
         if human {
             loops.push(Loop::new(Kind::Speed, class, human));
@@ -221,7 +235,7 @@ impl BoardSounds {
         if human {
             loops.push(Loop::new(Kind::Edge, class, human));
         }
-        BoardSounds { human, feel: Feel::default(), loops, class_b: class, class_c: class, carve: 0.0, edge: 0.0 }
+        BoardSounds { human, feel: Feel::default(), loops, class_b: class, class_c: class, index }
     }
 
     /// The ground steps' readings, after a step taken in physics mode 0.
@@ -241,9 +255,9 @@ impl BoardSounds {
     /// group. An AI rider's B: in modes 0 and 4 only, restarting on a new
     /// class and then setting the (stopped) old voice by group, so the new
     /// one stays silent a tick too. All are silent tumbling (mode 2).
-    pub fn tick(&mut self, b: &Board, silent: bool) {
+    pub fn tick(&mut self, b: &Board, silent: bool, shared: &mut Shared) {
         let mode = b.physics_mode();
-        let class = surface_class(sound_surface(b, mode));
+        let class = surface_class(sound_surface(b, mode, shared.rail_surface));
         let airborne = matches!(mode, Mode::Air | Mode::Arc);
         let f = self.feel;
         for k in 0..self.loops.len() {
@@ -269,9 +283,9 @@ impl BoardSounds {
                         *held = class;
                         l = Loop::new(l.kind, class, true);
                     } else if l.kind == Kind::Carve {
-                        (volume, pitch) = self.carve(class, mode);
+                        (volume, pitch) = self.carve(class, mode, shared);
                     } else {
-                        (volume, pitch) = self.edge(class, mode);
+                        (volume, pitch) = self.edge(class, mode, shared);
                     }
                 }
                 Kind::Carve | Kind::Edge => {
@@ -281,7 +295,7 @@ impl BoardSounds {
                             self.class_b = class;
                             l = Loop::new(Kind::Carve, class, false);
                         }
-                        let set = self.carve(class, mode);
+                        let set = self.carve(class, mode, shared);
                         if !restart {
                             (volume, pitch) = set;
                         }
@@ -300,18 +314,19 @@ impl BoardSounds {
     /// Voice B's volume and pitch by group (`0x292FB8`/`0x293078` →
     /// `0x293260`, `0x293468`, `0x293670`): x = press × (1 − (lean +
     /// brake)), scaled down below a tenth of full speed; moved a quarter of
-    /// the way from the last value if more than 0.1 from it.
-    fn carve(&mut self, class: u8, mode: Mode) -> (i32, i32) {
+    /// the way from the last value (this rider index's) if more than 0.1
+    /// from it.
+    fn carve(&self, class: u8, mode: Mode, shared: &mut Shared) -> (i32, i32) {
         let f = self.feel;
         let mut x = f.press * (1.0 - (f.lean + f.brake));
         if f.speed < 0.1 {
             x *= f.speed * 10.0;
         }
-        let prev = self.carve;
+        let prev = shared.carve[self.index];
         if (prev - x).abs() > 0.1 {
             x = prev + (x - prev) * 0.25;
         }
-        self.carve = x;
+        shared.carve[self.index] = x;
         let (v, p) = &CARVE[usize::from(class_group(class, mode))];
         (v.at(x) as i32, (p.at(x) * 4096.0) as i32)
     }
@@ -320,18 +335,18 @@ impl BoardSounds {
     /// `0x293CF0`): y = lean + brake (in group 1 scaled down below a tenth
     /// of full speed first), more than 0.1 from the last value it falls by
     /// half the gap and rises by an eighth; the pitch by the press.
-    fn edge(&mut self, class: u8, mode: Mode) -> (i32, i32) {
+    fn edge(&self, class: u8, mode: Mode, shared: &mut Shared) -> (i32, i32) {
         let f = self.feel;
         let group = usize::from(class_group(class, mode));
         let mut y = f.lean + f.brake;
         if group == 1 && f.speed < 0.1 {
             y *= f.speed * 10.0;
         }
-        let prev = self.edge;
+        let prev = shared.edge[self.index];
         if (prev - y).abs() > 0.1 {
             y = if y < prev { prev - (prev - y) * 0.5 } else { prev + (y - prev) * 0.125 };
         }
-        self.edge = y;
+        shared.edge[self.index] = y;
         let pitch = (EDGE_PITCH[group].at(f.press) * 4096.0) as i32;
         let mut volume = if group == 2 { 127 } else { EDGE_VOLUME[group].at(y) as i32 };
         if group != 1 && f.speed < 0.1 {
@@ -373,8 +388,8 @@ pub fn takeoff(b: &Board, feel: &Feel) -> OneShot {
 /// ground (`Rider+0x770`, which only a touchdown sets: a rail catch reuses
 /// the last); 30 m both ways. It stops the last landing still playing,
 /// whoever's.
-pub fn landing(b: &Board, impact: f32, human: bool) -> OneShot {
-    let class = surface_class(sound_surface(b, b.physics_mode()));
+pub fn landing(b: &Board, impact: f32, human: bool, rail_surface: u16) -> OneShot {
+    let class = surface_class(sound_surface(b, b.physics_mode(), rail_surface));
     let volume = (LAND_VOLUME.at(impact) as i32).clamp(0, 127);
     OneShot { bank: bank::LAND, slot: u16::from(class) * 8 + if human { 1 } else { 5 }, volume, falloff: 30.0, cutoff: 30.0 }
 }
@@ -635,6 +650,51 @@ pub fn knockout() -> OneShot {
 
 pub const KNOCKOUT_DELAY: i32 = 250;
 
+/// The time warning (`time_warning_tick`, `0x29C9D0`, in the audio frame
+/// after `trick_level_max_tick`): MAIN 78 at 127, mix 9, no position,
+/// [`TIME_WARNING_DELAY`] ms later (a timer).
+pub fn time_warning() -> OneShot {
+    OneShot { bank: bank::MAIN, slot: 78, volume: 127, falloff: 0.0, cutoff: 0.0 }
+}
+
+pub const TIME_WARNING_DELAY: i32 = 450;
+
+/// `time_warning_tick`'s whole seconds last seen (the sound object's
+/// `+0x607C`; nothing but the tick writes it, so it carries over from one
+/// event to the next; its first value, the object's construction, not
+/// read, taken as 0).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TimeWarning {
+    last: i32,
+}
+
+impl TimeWarning {
+    /// One audio frame's look, outside a replay (`sound_game_blocked`).
+    /// `limit`: the event's time limit in ticks while its timer runs (the
+    /// `GameModeMan`'s `+0x78` with `+0x88` set; `None` otherwise);
+    /// `no_checkpoints`: race rule bit 9 (`0x5302D0`), which drops the
+    /// limit; `elapsed`: the race's elapsed ticks (the riders' manager's
+    /// `+0x0C`, through `0x28AF00`). The seconds left are the limit's
+    /// seconds (× 1/60, cut toward zero to an unsigned word, `0x4135E8`)
+    /// less the elapsed ticks' (cut to a signed word), their signed
+    /// remainder by 3600; a positive count unlike the last asks for the
+    /// warning at 10, 8, 6 and 4 down to 1, and is kept. True: start the
+    /// warning's timer.
+    pub fn tick(&mut self, limit: Option<u32>, no_checkpoints: bool, elapsed: i32) -> bool {
+        let Some(limit) = limit.filter(|_| !no_checkpoints) else { return false };
+        const PER_TICK: f32 = 0.016_666_668;
+        let limit_s = crate::fpu::mul(crate::fpu::from_u32(limit), PER_TICK) as u32;
+        let elapsed_s = crate::fpu::mul(elapsed as f32, PER_TICK) as i32;
+        let left = (limit_s as i32).wrapping_sub(elapsed_s) % 3600;
+        if left <= 0 {
+            return false;
+        }
+        let warn = left != self.last && matches!(left, 10 | 8 | 6 | 1..=4);
+        self.last = left;
+        warn
+    }
+}
+
 /// The sound driver's 100-Hz timer passes (`0x2AD6C0`, `0x2AB610`),
 /// paced from the port's 60-Hz fixed ticks, independently of audio frames.
 #[derive(Debug, Default)]
@@ -866,7 +926,8 @@ mod tests {
         let line = Line::new((0..=200).map(|i| p(i as f32 * 500.0, 0.0)).collect());
         let finish = line.length() - 1000.0;
         let mut race = Race::new(&w, Course::from_line(line, finish), Tuning::default(), 1, true, 0.0);
-        let mut sounds = BoardSounds::start(&race.racers[0].board, true);
+        let mut shared = Shared::default();
+        let mut sounds = BoardSounds::start(&race.racers[0].board, true, 0, &shared);
         assert_eq!(sounds.loops.iter().map(|l| (l.kind, l.bank, l.slot)).collect::<Vec<_>>(), [(Kind::Speed, bank::SPUBOARD, 0), (Kind::Carve, bank::SPUBOARD, 12), (Kind::Edge, bank::SPUBOARD, 11)]);
         let (mut slow_heard, mut fast_silent, mut restarted) = (false, false, None);
         for _ in 0..60 * 40 {
@@ -876,7 +937,7 @@ mod tests {
             if before == Mode::Ground {
                 sounds.felt(board);
             }
-            sounds.tick(board, false);
+            sounds.tick(board, false, &mut shared);
             let a = sounds.loops[0];
             slow_heard |= sounds.feel.speed < 0.02 && a.volume > 0;
             fast_silent |= sounds.feel.speed > 0.2 && a.volume == 0;
@@ -906,6 +967,17 @@ mod tests {
             last = now;
         }
         assert_eq!(heard, [12, 10, 8, 6, 4, 3, 2, 1]);
+    }
+
+    #[test]
+    fn the_time_warning_sounds_at_its_seconds() {
+        // A 15 s limit counted a tick at a time: 10, 8, 6, 4, 3, 2 and 1
+        // left, each once; nothing without a running limit or with rule 9.
+        let mut w = TimeWarning::default();
+        let heard: Vec<i32> = (0..=960).filter(|&e| w.tick(Some(900), false, e)).map(|e| 15 - e / 60).collect();
+        assert_eq!(heard, [10, 8, 6, 4, 3, 2, 1]);
+        let mut w = TimeWarning::default();
+        assert!((0..=960).all(|e| !w.tick(None, false, e) && !w.tick(Some(900), true, e)));
     }
 
     #[test]

@@ -143,6 +143,12 @@ pub struct RideSounds {
     event_id: Option<i32>,
     /// The last audio frame taken.
     frame_seen: u64,
+    /// What the board sounds keep in the sound object (the last rail's
+    /// surface, the loops' smoothing by rider index), and the time
+    /// warning's last seconds: neither a race's start nor its restart
+    /// resets them.
+    shared: sound::Shared,
+    time_warning: sound::TimeWarning,
 }
 
 impl RideSounds {
@@ -243,7 +249,7 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, hud: Option<
             v.stop();
         }
         rs.trick_letters = false;
-        rs.riders = racers.iter().enumerate().map(|(k, r)| RiderSounds { logic: BoardSounds::start(&r.board, k == 0), loops: Vec::new(), impact: 0.0, tumble: None }).collect();
+        rs.riders = racers.iter().enumerate().map(|(k, r)| RiderSounds { logic: BoardSounds::start(&r.board, k == 0, k, &rs.shared), loops: Vec::new(), impact: 0.0, tumble: None }).collect();
     }
     // The countdown: a beep as it begins and at each whole second left,
     // the go as the gates open.
@@ -344,6 +350,13 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, hud: Option<
                 flat(&mut audio, sound::level_tick(), gain(cat::ARCADE));
             }
             rs.half = half;
+            // `time_warning_tick`: a race's event has no running limit (the
+            // race handler's set-up, `0x239FE0`, clears the `GameModeMan`'s
+            // `+0x78` and `+0x88` in every heat), and no rules are set.
+            let elapsed = (ride.race.clock.max(0.0) * 60.0).round() as i32;
+            if rs.time_warning.tick(None, false, elapsed) {
+                rs.delayed.push((sound::TIME_WARNING_DELAY, sound::time_warning(), 0x1000));
+            }
         }
         // `trick_hud_tick`: message 10 shown while an Uber is under way or
         // the sequence has ended some, with room in the level (the feed's
@@ -386,6 +399,10 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, hud: Option<
         if was == Mode::Ground {
             s.logic.felt(b);
         }
+        // A rail caught: its surface to the sound object, for everyone.
+        if let Some(surface) = e.rail_caught {
+            rs.shared.rail_surface = surface;
+        }
         // A clean landing on the snow, or a rail caught from the air.
         let caught = before.rail.is_none() && b.rail.is_some_and(|g| g.from_air);
         if let Some(impact) = e.landed.filter(|_| b.crash.is_none()) {
@@ -394,7 +411,7 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, hud: Option<
         if (e.landed.is_some() && b.crash.is_none()) || caught {
             let human = k == 0;
             if human || listener.within(b.pos, 100.0) {
-                one_shot(&mut rs.landing, &mut audio, sound::landing(b, s.impact, human), k, cat::BOARD);
+                one_shot(&mut rs.landing, &mut audio, sound::landing(b, s.impact, human, rs.shared.rail_surface), k, cat::BOARD);
             }
         }
         // Crashes: the impact as one starts and at the air tumble's hits;
@@ -436,7 +453,7 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, hud: Option<
         }
         // Up from a crash on the snow: the landing's sound.
         if e.got_up.is_some() && !e.respawn && heard {
-            one_shot(&mut rs.landing, &mut audio, sound::landing(b, s.impact, k == 0), k, cat::BOARD);
+            one_shot(&mut rs.landing, &mut audio, sound::landing(b, s.impact, k == 0, rs.shared.rail_surface), k, cat::BOARD);
         }
         // A wall met on the snow (the ground's body collision), yours alone,
         // not while the last still plays.
@@ -554,7 +571,7 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, hud: Option<
     // The loops: their callbacks, then the 3D update.
     for (k, s) in rs.riders.iter_mut().enumerate() {
         let b = &racers[k].board;
-        s.logic.tick(b, false);
+        s.logic.tick(b, false, &mut rs.shared);
         s.loops.resize_with(s.logic.loops.len(), || None);
         for (l, playing) in s.logic.loops.iter().zip(s.loops.iter_mut()) {
             if l.restart || playing.is_none() {

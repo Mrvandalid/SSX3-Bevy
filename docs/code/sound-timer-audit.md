@@ -43,7 +43,14 @@ its dialogs. `GameHud::audio_paused` distinguishes that hold from the
 pre-race game-state hold. The timer phase continues while held, but passes
 are discarded rather than counted against pending timers after resume.
 This only holds delayed counters; the existing broader gap in pausing
-playing audio remains.
+playing audio remains. (2026-10-10: what `voices_pause_all` and the resume
+do to the voice records is now in [sound.md](sound.md), *Pause*: pitch 0
+and volume 0 on each live record, the sequences paused in the library; on
+resume pitch 0x1000, the sequences resumed, every distance −1. Nothing in
+the sound code reads the manager's paused word `+0x8E8`, so what the audio
+frame's callbacks and 3D update send during the pause decides what is
+heard; with the port's audio frame stopped through the pause, that is not
+yet modelled.)
 
 The port's 100-Hz passes remain aligned to its 60-Hz fixed ticks, rather
 than the original independent driver thread. These riding timers and the
