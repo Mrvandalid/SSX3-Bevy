@@ -913,13 +913,19 @@ pub fn crouch_clip(prewind: [f32; 2], switch: bool, grind: u8) -> (usize, Option
 /// spin and flip each aim at −1, 0 or 1 and close a twelfth of the gap per
 /// 60 Hz step (`state_crouch_input`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Prewind(pub [f32; 2]);
+pub struct Prewind {
+    pub value: [f32; 2],
+    /// Targets +0x2AC/+0x2B8 and per-tick rates +0x2A8/+0x2B4,
+    /// retained when the state sets no new aims (`0x1211F8`).
+    pub target: [f32; 2],
+    pub rate: [f32; 2],
+}
 
 impl Prewind {
-    pub fn crouch(&mut self, spin: f32, flip: f32, on_rail: bool, dt: f32) {
+    pub fn crouch(&mut self, spin: f32, flip: f32, on_rail: bool) {
         // 5.00009 × the gap a second on a rail, 5.000027 off it.
         let pace = if on_rail { 5.00009 } else { 5.000027 };
-        for (v, d) in self.0.iter_mut().zip([spin, flip]) {
+        for (i, d) in [spin, flip].into_iter().enumerate() {
             let target = if d < -0.2 {
                 -1.0
             } else if d > 0.2 {
@@ -927,22 +933,32 @@ impl Prewind {
             } else {
                 0.0
             };
-            *v = approach(*v, target, pace * (target - *v).abs() * dt);
+            self.target[i] = target;
+            self.rate[i] = pace * (target - self.value[i]).abs() * (1.0 / 60.0);
         }
+        self.coast();
     }
 
     /// While a landing (category 10) or the turn round (0x15) plays, the
     /// crouch lets the prewind go: toward 0 by 0.0833 a step.
     pub fn settle(&mut self) {
-        for v in &mut self.0 {
-            *v = approach(*v, 0.0, 0.083_333_79);
+        self.target = [0.0; 2];
+        self.rate = [0.083_333_79; 2];
+        self.coast();
+    }
+
+    /// The state returned without setting aims: the common smoothing
+    /// still runs once, using each axis's retained target and rate.
+    pub fn coast(&mut self) {
+        for i in 0..2 {
+            self.value[i] = approach(self.value[i], self.target[i], self.rate[i]);
         }
     }
 
     /// At the jump: within 0.2 nothing, else snapped to the eight directions
     /// (`0x1158B8`); the air state's exit clears it.
     pub fn release(&mut self) -> [f32; 2] {
-        snap8(std::mem::take(&mut self.0), 0.2)
+        snap8(std::mem::take(self).value, 0.2)
     }
 }
 
@@ -1011,7 +1027,7 @@ mod tests {
     fn a_full_prewind_starts_a_fast_flip_at_takeoff() {
         let mut p = Prewind::default();
         for _ in 0..60 {
-            p.crouch(0.0, -1.0, false, DT);
+            p.crouch(0.0, -1.0, false);
         }
         let mut r = Rotation::takeoff(p.release());
         assert_eq!(p, Prewind::default());

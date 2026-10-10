@@ -286,6 +286,9 @@ pub struct Events {
     /// The step was the crouch state's off the ground (state 2 in the air:
     /// no air tricks, no touchdown's scoring).
     pub crouching: bool,
+    /// `state_crouch_input` started the switch-round clip and returned
+    /// before setting lean or prewind aims (`0x12ECA4`–`0x12ECD0`).
+    pub crouch_switched: bool,
     /// On the snow on surface 0x12 (the ground post-step, `0x13F178`): a
     /// crash, anim 0x168.
     pub surface_crash: bool,
@@ -2540,12 +2543,13 @@ impl Board {
             // step the jump still held; a crouched landing stays crouching.)
             let first = self.ride_first && !self.crouch_air;
             let handing_over = input.jump && (!self.jump_held || first);
-            let switched = !up && self.press == 0 && self.skate.is_none() && self.wobble.is_none() && self.turning.is_none() && !handing_over && self.ground_spin == 0.0 && self.brake.value == 0.0 && self.vel.dot(fwd) <= -111.111115;
+            let switched = !up && self.press == 0 && self.skate.is_none() && self.wobble.is_none() && self.turning.is_none() && !self.landing_plays() && !handing_over && self.ground_spin == 0.0 && self.brake.value == 0.0 && self.vel.dot(fwd) <= -111.111115;
             if switched {
                 self.turn_round();
                 fwd = -fwd;
                 self.turning = Some(0.0);
             }
+            ev.crouch_switched = switched && input.jump;
             // During a press the lean is held in and there's no crouch or
             // brake (`state_press`); wobbling (state 3) neither, and the lean
             // follows the stick the way the board travels.
@@ -2586,6 +2590,10 @@ impl Board {
                 self.lean.coast();
                 self.crouch.step();
                 self.brake.step();
+            } else if ev.crouch_switched {
+                // The state's early return keeps the aims (negated by
+                // the stance switch); common smoothing still runs.
+                self.lean.coast();
             } else {
                 // `state_ride_input`'s anim part aims the anim lean at the
                 // lean, or at 0 while skating (anim 0x16), braking (`+0x214`)
@@ -2600,9 +2608,9 @@ impl Board {
                 // While the turn round plays: riding, the anim lean and the
                 // brake aim at 0 at 1/30 a step (after the state's aims);
                 // crouching, the lean aims at 0. Then the values move.
-                if self.turning.is_some() {
+                if self.turning.is_some() && !self.landing_plays() {
                     if charging {
-                        self.lean.target = 0.0;
+                        self.lean.release(self.surface);
                     } else {
                         (self.lean.anim_target, self.lean.anim_rate) = (0.0, 1.0 / 30.0);
                     }
@@ -4449,6 +4457,40 @@ mod tests {
         let m = (v / 1666.6667).min(1.0);
         let soft = 1.0 / (1.0 + 0.31941402 * STAT);
         v * surface::surface(0).friction.at(v * KMH) * (soft * (1.0 - m) + m)
+    }
+
+    #[test]
+    fn crouch_switch_keeps_the_old_lean_aim_until_the_next_tick() {
+        let w = slope(0.0);
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        b.vel = Vec3::NEG_X * 1500.0;
+        b.jump_held = true;
+        b.snow_last = true;
+        (b.lean.value, b.lean.target, b.lean.rate) = (0.5, 1.0, 0.1);
+        let input = Input { jump: true, charge_turn: Some(1.0), ..Input::default() };
+        let ev = b.step(&input, &w, &Tuning::default(), DT);
+        assert!(ev.crouch_switched && b.turning.is_some());
+        assert_eq!(b.lean.target, -1.0);
+        assert_eq!(b.lean.rate, 0.1);
+        assert!(b.lean.value < -0.5);
+        let mut expected = b.lean;
+        expected.release(b.surface);
+        let ev = b.step(&input, &w, &Tuning::default(), DT);
+        assert!(!ev.crouch_switched);
+        assert_eq!(b.lean.target, expected.target);
+        assert_eq!(b.lean.rate, expected.rate);
+    }
+
+    #[test]
+    fn crouching_backwards_waits_for_the_landing_clip_before_switching() {
+        let w = slope(0.0);
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        b.vel = Vec3::NEG_X * 1500.0;
+        b.jump_held = true;
+        b.snow_last = true;
+        b.landing_clip = Some(151);
+        let ev = b.step(&Input { jump: true, ..Input::default() }, &w, &Tuning::default(), DT);
+        assert!(!ev.crouch_switched && b.turning.is_none() && !b.switch);
     }
 
     #[test]

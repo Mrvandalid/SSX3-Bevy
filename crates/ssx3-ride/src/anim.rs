@@ -1292,7 +1292,7 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
         // In the air the trick keeps the top layer's anim: a grab's
         // (`grab_state`), else the air state's (`state_air_input`). Crouching
         // with a prewind, the crouch's clip leans its way (`0x12EE30`).
-        let crouch = crate::air::crouch_clip(tricks.prewind.0, b.stance(), b.grind_stance());
+        let crouch = crate::air::crouch_clip(tricks.prewind.value, b.stance(), b.grind_stance());
         // A board press (`crate::press`): its anim on the top layer.
         let press = tricks.press.map(|p| p.clip());
         let takeoff_plays = tricks.air_anim.is_some_and(|a| a.category() == 9);

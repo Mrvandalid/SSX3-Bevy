@@ -902,10 +902,12 @@ impl Tricks {
             self.air_anim = Some(AirPlay::new(air::anim::IDLE, board.anim_rate));
         }
         if board.grounded && board.charge > 0.0 || events.crouching {
-            if board.turning.is_some() || board.landing_plays() {
+            if events.crouch_switched {
+                self.prewind.coast();
+            } else if board.turning.is_some() || board.landing_plays() {
                 self.prewind.settle();
             } else {
-                self.prewind.crouch(input.spin, input.flip, board.rail.is_some(), dt);
+                self.prewind.crouch(input.spin, input.flip, board.rail.is_some());
             }
         }
         // Off the ground without a jump: the fall state (4) first, no air
@@ -2376,6 +2378,27 @@ impl Tricks {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_crouch_switch_smooths_the_kept_prewind_before_settling_next_tick() {
+        use super::*;
+        let world = crate::collide::Builder::default().build(2000.0);
+        let mut board = Board::spawn(&world, glam::Vec3::ZERO, glam::Vec3::X);
+        board.grounded = true;
+        board.charge = 1.0;
+        board.turning = Some(0.0);
+        let mut tricks = Tricks { prewind: Prewind { value: [0.5, -0.5], target: [1.0, -1.0], rate: [0.1; 2] }, ..Tricks::default() };
+        let mut rand = crate::rand::Rand::default();
+        let ev = Events { crouch_switched: true, ..Events::default() };
+        tricks.step(&mut board, &ev, &TrickInput::default(), &TrickTuning::default(), 1.0 / 60.0, &mut rand);
+        assert!(tricks.prewind.value[0] > 0.5 && tricks.prewind.value[1] < -0.5);
+        assert_eq!(tricks.prewind.target, [1.0, -1.0]);
+        assert_eq!(tricks.prewind.rate, [0.1; 2]);
+        let before = tricks.prewind.value;
+        tricks.step(&mut board, &Events::default(), &TrickInput::default(), &TrickTuning::default(), 1.0 / 60.0, &mut rand);
+        assert_eq!(tricks.prewind.target, [0.0; 2]);
+        assert!(tricks.prewind.value[0] < before[0] && tricks.prewind.value[1] > before[1]);
+    }
+
     #[test]
     fn the_dpad_against_the_rotation_makes_modifiers() {
         use super::modifier;
