@@ -321,7 +321,7 @@ The states, by their screens (constructor; tag):
 - Five cheat code hashes without their text (Unknown Rider, the peak 2 pass, the two unnamed reward kinds, the outfit items of types 1–3).
 - The character save's `+0x000` flag sends a new career to event 14 (Happiness) for its first free ride; whether that is the intended start or a placeholder.
 - The HUD option's three items' values (set by the screen, not read).
-- The greyed colour `0x4C60C8` (bss, no store found): zero by the reading, so the rules' greyed rows vanish in the port; a greyed row likely shows dimmed in the game. Check it in PCSX2's memory.
+- The greyed colour `0x4C60C8` (bss, no store found): (0.5, 0, 0, 0) in PCSX2's memory, black at half the alpha; the rules' greyed rows show dimmed ([ui.md](ui.md)).
 
 ## The port
 

@@ -24,9 +24,10 @@ pub const PROGRESS: u16 = 0x19;
 
 /// The colour a greyed text or list box takes (`0x4C60C8`, copied to their
 /// `+0x88` by `ui_text_new`, the list box's constructor `0x3992B8` and the
-/// rules' greyed rows `0x1924C0`): a bss word nothing in the executable
-/// writes (no store found by `code-refs`), so zero, which draws nothing.
-pub const GREYED: [f32; 4] = [0.0; 4];
+/// rules' greyed rows `0x1924C0`): in the bss, with no store `code-refs`
+/// finds, but PCSX2's memory holds (0.5, 0, 0, 0) in the menus
+/// (2026-10-11): black at half the alpha, so a greyed row shows dimmed.
+pub const GREYED: [f32; 4] = [0.5, 0.0, 0.0, 0.0];
 
 /// An element's flags (`+0x14`; 0x1204B at first, `ui_element_new`).
 pub mod flag {

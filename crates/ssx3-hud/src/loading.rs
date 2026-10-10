@@ -474,7 +474,7 @@ mod tests {
     #[test]
     fn hints_skip_twelve() {
         let mut h = 10;
-        let mut s = |h: &mut u8| {
+        let s = |h: &mut u8| {
             let mut n = *h + 1;
             if n == 12 {
                 *h += 1;
