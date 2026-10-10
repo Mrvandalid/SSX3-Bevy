@@ -1764,6 +1764,43 @@ impl Tricks {
     /// start, holds while the button does (its pose by the board's offset),
     /// then its end; scored 500 a second and named by the rail and the trick
     /// ("FS Rail Handstand"); each raises the trick level.
+    /// The game's Uber grind at a resync (`crate::replay`): its phase and
+    /// anim from layer 2's anim (`0xD5 + 8 × button + word`: the starts,
+    /// the hold, the held pose, the end), with the anim's time (`time`)
+    /// where the port plays another; the port's own must be the same trick. The
+    /// rail catch's anim (word 6), which the port doesn't play, isn't
+    /// taken. False where it can't be.
+    pub(crate) fn take_uber_grind(&mut self, anim: u16, time: Option<f32>, anim_rate: f32) -> bool {
+        let Some(u) = self.uber_grind.as_mut() else { return false };
+        if !(0xD5..0xD5 + 32).contains(&anim) {
+            return false;
+        }
+        let (which, word) = (usize::from(anim - 0xD5) / 8, (anim - 0xD5) % 8);
+        if which != u.which {
+            return false;
+        }
+        if u.anim == anim {
+            return true;
+        }
+        // The held pose is scrubbed by the grind blend, its time unread.
+        let Some(time) = time.or((word == 5).then_some(0.0)) else { return false };
+        // The rates `uber_grind_step` gives them: the start the controller's,
+        // the hold the start goes on to and the end 1, a change between the
+        // hold and the pose the controller's.
+        let (phase, rate) = match word {
+            0..=3 => (0, anim_rate),
+            4 if u.phase == 0 => (1, 1.0),
+            4 | 5 => (1, anim_rate),
+            7 => (2, 1.0),
+            _ => return false,
+        };
+        if phase == 0 {
+            u.from = [4, 3, 2, 1][usize::from(word)];
+        }
+        (u.phase, u.anim, u.anim_time, u.rate) = (phase, anim, time, rate);
+        true
+    }
+
     fn uber_grind_step(&mut self, board: &mut Board, input: &TrickInput, dt: f32) -> Option<Landing> {
         let button = grab_index(input.grabs).filter(|&i| i < 4);
         let Some(mut u) = self.uber_grind.take() else {

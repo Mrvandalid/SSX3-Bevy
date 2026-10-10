@@ -885,8 +885,11 @@ impl Replay {
             if let Some(g) = row.air.filter(|_| row.state == 5 && missed) {
                 race.racers[0].tricks.rotation.take_recorded(&g);
             }
-        } else if apart && self.resync && take_down(&mut race.racers[0], &row.seen(), inst) {
+        } else if apart && self.resync && take_down(&mut race.racers[0], &row.seen(), inst, row.rail.as_ref(), world) {
             out.player.resynced = true;
+            if matches!(row.state, 3 | 12) {
+                take_landing(&mut race.racers[0].board, row);
+            }
         }
         // Layer 1's reactions and glances, and the glance timer: resyncing,
         // the game's.
@@ -937,7 +940,7 @@ impl Replay {
                 take_state(&mut r.board, &o.seen);
                 take_meter(r, &o.seen.hidden);
             }
-            let resynced = resynced || apart && self.resync && take_down(r, &o.seen, None);
+            let resynced = resynced || apart && self.resync && take_down(r, &o.seen, None, None, world);
             out.others.push(Apart { dp, dv, mode, apart, resynced });
         }
         Some(out)
@@ -1012,10 +1015,18 @@ fn riding(r: &crate::race::Racer, s: &Seen) -> bool {
 
 /// The game down: crashed (state 8, the tumble's physics mode 2), resetting
 /// (9, mode 3), or finishing (10, mode 0 or 1, the port finishing too), with
-/// the trace's objects for it ([`Objects`]); the port not on a rail,
-/// stalled, at the gate or in an Uber grind. The game's state taken into
-/// the port's, as far as the trace holds it; false where it can't be.
-fn take_down(r: &mut crate::race::Racer, s: &Seen, inst: Option<Instance>) -> bool {
+/// the trace's objects for it ([`Objects`]), the port not on a rail,
+/// stalled, at the gate or in an Uber grind; or in a state the trace shows
+/// by its anim: the wobble (3, [`take_wobble`]) or the Uber grind (12,
+/// [`take_uber_grind`]), on the ground, in the air or on a rail (mode 4,
+/// with the trace's rail step `rail`). The game's state taken into the
+/// port's, as far as the trace holds it; false where it can't be.
+fn take_down(r: &mut crate::race::Racer, s: &Seen, inst: Option<Instance>, rail: Option<&RailRow>, world: &CollisionWorld) -> bool {
+    match (s.state, s.mode) {
+        (3, 0 | 1 | 4) => return take_wobble(r, s, inst, rail, world),
+        (12, 0 | 1 | 4) => return take_uber_grind(r, s, inst, rail, world),
+        _ => {}
+    }
     let o = &s.objects;
     let b = &mut r.board;
     if b.rail.is_some() || b.stall.is_some() || b.gate.is_some() || r.tricks.uber_grind.is_some() {
@@ -1050,6 +1061,73 @@ fn take_down(r: &mut crate::race::Racer, s: &Seen, inst: Option<Instance>) -> bo
             }
         }
         _ => return false,
+    }
+    take_meter(r, &s.hidden);
+    true
+}
+
+/// The game's wobble (state 3, `state_wobble`) into the port's: its anim
+/// (layer 2's, 0x37–0x3C) with the anim's time from layer 2's instance
+/// (traces 13 on), else only where the port plays the same anim, its own
+/// time going on; out of a crash or a reset of the port's own. On a rail
+/// (mode 4) the trace's rail step too, else off the port's rail. The
+/// port not stalled, at the gate or in an Uber grind.
+fn take_wobble(r: &mut crate::race::Racer, s: &Seen, inst: Option<Instance>, rail: Option<&RailRow>, world: &CollisionWorld) -> bool {
+    let b = &mut r.board;
+    let Some(anim) = s.anim.filter(|a| (0x37..=0x3C).contains(a)) else { return false };
+    if b.stall.is_some() || b.gate.is_some() || r.tricks.uber_grind.is_some() || s.mode == 4 && rail.is_none() {
+        return false;
+    }
+    let clip = crate::rivals::wobble_clip(anim).0;
+    let time = inst.filter(|i| i.clips[0].0 as usize == clip).map(|i| i.clips[0].1);
+    let Some(time) = time.or_else(|| b.wobble.filter(|w| w.0 == anim).map(|w| w.1)) else { return false };
+    b.clear_down();
+    (b.fight, b.finish) = (None, None);
+    b.wobble = Some((anim, time));
+    if s.mode != 4 {
+        b.leave_rail();
+    }
+    take_state(b, s);
+    if let (4, Some(rail)) = (s.mode, rail) {
+        take_rail(b, world, rail);
+    }
+    take_meter(r, &s.hidden);
+    true
+}
+
+/// The game's Uber grind (state 12, `state_uber_grind`) into the port's
+/// own, the same trick ([`crate::trick::Tricks::take_uber_grind`]: its
+/// phase and anim from layer 2's, the time from its instance where the
+/// port plays another), with the rider's state: on a rail (mode 4) the
+/// trace's rail step, off it (the air, or the snow it ends on) off the
+/// port's rail. What the traces don't hold stays the port's: the button,
+/// the time held and the stance it started from (but in its start anim).
+fn take_uber_grind(r: &mut crate::race::Racer, s: &Seen, inst: Option<Instance>, rail: Option<&RailRow>, world: &CollisionWorld) -> bool {
+    let b = &mut r.board;
+    let Some(anim) = s.anim else { return false };
+    if b.crash.is_some() || b.reset.is_some() || b.stall.is_some() || b.gate.is_some() || s.mode == 4 && rail.is_none() {
+        return false;
+    }
+    let clip = |a: u16| {
+        let (which, word) = (usize::from(a.wrapping_sub(0xD5)) / 8, usize::from(a.wrapping_sub(0xD5)) % 8);
+        let g = crate::trick::UBER_GRINDS.get(which)?;
+        match word {
+            0..=3 => Some(g.start[word].0),
+            4 => Some(g.hold.0),
+            7 => Some(g.end.0),
+            _ => None,
+        }
+    };
+    let time = clip(anim).and_then(|c| inst.filter(|i| i.clips[0].0 as usize == c)).map(|i| i.clips[0].1);
+    if !r.tricks.take_uber_grind(anim, time, b.anim_rate) {
+        return false;
+    }
+    if s.mode != 4 {
+        b.leave_rail();
+    }
+    take_state(b, s);
+    if let (4, Some(rail)) = (s.mode, rail) {
+        take_rail(b, world, rail);
     }
     take_meter(r, &s.hidden);
     true
