@@ -30,7 +30,10 @@ use ssx3_ride::replay::{self, Options};
 /// the absorption; trace 14 punches, rider contact and crashes. Metro City
 /// (location 16) as Allegra: trace 2, a whole race against five AI riders
 /// (`metrocity-allegra-2.csv` cut to its race, ticks 0–11932).
-const TRACES: [(&str, u8, &str, &[(usize, f32)]); 11] = [
+/// A trace's file, location, character and model sizes.
+type Trace = (&'static str, u8, &'static str, &'static [(usize, f32)]);
+
+const TRACES: [Trace; 11] = [
     ("snowjam-zoe-5.csv", 8, "zoe", &[(2, 1.0)]),
     ("snowjam-zoe-6.csv", 8, "zoe", &[(2, 1.0)]),
     ("snowjam-zoe-7.csv", 8, "zoe", &[]),
