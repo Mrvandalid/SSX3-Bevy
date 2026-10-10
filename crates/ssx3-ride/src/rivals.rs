@@ -181,10 +181,12 @@ pub struct Fight {
     pub age: f32,
     /// Over it on layer 0 while held, and fading out once let go.
     pub hold: Option<Hold>,
-    /// The punch's power (`+0x350`, 0–1) and its side: the left punch
-    /// (`+0x340` = −the side axis), else the right.
+    /// The punch's power (`+0x350`, 0–1) and the button it started from.
     pub power: f32,
     pub left: bool,
+    /// Cached punch direction (`Rider+0x340`): captured at start and
+    /// while held, retained when released through the contact window.
+    pub direction: Vec3,
     /// The punches and blocks it was started over, fading out beneath it
     /// on layer 1, newest first.
     pub faded: [Option<Faded>; 2],
@@ -267,7 +269,7 @@ impl Fight {
             faded[0] = Some(Faded { anim: o.anim, time: o.time, rate: if o.frozen { 0.0 } else { o.rate }, weight: o.fade_weight(), left });
             faded[1] = o.faded[0].map(|f| Faded { left: f.left.min(FIGHT_BLEND), ..f });
         }
-        Fight { anim, time: 0.0, frozen: false, rate, prev: 0.0, age: 0.0, hold: old.and_then(|o| o.hold).filter(|h| h.out.is_some()), power: 0.0, left, faded, out: None }
+        Fight { anim, time: 0.0, frozen: false, rate, prev: 0.0, age: 0.0, hold: old.and_then(|o| o.hold).filter(|h| h.out.is_some()), power: 0.0, left, direction: old.map_or(Vec3::ZERO, |o| o.direction), faded, out: None }
     }
 
     /// Layer 1's punch or block (its category 0xD or 3): not fading out.
@@ -361,6 +363,8 @@ impl Fight {
 /// 3), which its callers read.
 pub fn attack(board: &mut Board, left: bool, right: bool) -> bool {
     let (flag, scale) = (board.stance(), board.time_scale);
+    // Physics frame X (`Rider+0x1A0`), not the drawn model's side.
+    let side = board.frame_forward().cross(board.up);
     // Layer 1's punch or block, not one fading out beneath what came after.
     if let Some(f) = board.fight.as_mut().filter(|f| f.on_layer()) {
         if f.anim == 0x142 {
@@ -371,8 +375,10 @@ pub fn attack(board: &mut Board, left: bool, right: bool) -> bool {
                 f.hold = Some(Hold { anim: 0x145, time: 0.0, weight: (f.age / FIGHT_BLEND).min(1.0), out: None });
             }
         } else {
-            let held = (right && !left && !f.left) || (left && !right && f.left);
+            let punch_left = f.anim == if flag { 0x143 } else { 0x144 };
+            let held = (right && !left && !punch_left) || (left && !right && punch_left);
             if held {
+                f.direction = if punch_left { -side } else { side };
                 if f.just_passed(2) {
                     f.frozen = true;
                     f.hold = Some(Hold { anim: if f.anim == 0x143 { 0x146 } else { 0x147 }, time: 0.0, weight: 0.0, out: None });
@@ -399,7 +405,9 @@ pub fn attack(board: &mut Board, left: bool, right: bool) -> bool {
         // The right button punches right (0x143), the left left (0x144),
         // swapped with the stance flag.
         let anim = if right != flag { 0x143 } else { 0x144 };
-        board.fight = Some(Fight::new(anim, left, old, board.anim_rate));
+        let mut punch = Fight::new(anim, left, old, board.anim_rate);
+        punch.direction = if left { -side } else { side };
+        board.fight = Some(punch);
     } else if left && right {
         if f.is_some_and(|f| f.hitting() || f.anim == 0x142 && !f.passed(1)) {
             return true;
@@ -696,10 +704,8 @@ fn punch(attacker: &Board, victim: &mut Board, i_att: usize, cool: &mut u32, dis
     if !(0.001..=150.0).contains(&len) {
         return None;
     }
-    let side = attacker.heading.cross(attacker.normal);
-    let dir = if f.left { -side } else { side };
     let mut along = to / len;
-    if along.dot(dir) <= 0.0 {
+    if along.dot(f.direction) <= 0.0 {
         return None;
     }
     let speed = attacker.vel.length();
@@ -714,6 +720,69 @@ fn punch(attacker: &Board, victim: &mut Board, i_att: usize, cool: &mut u32, dis
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_released_punch_contacts_along_its_cached_start_direction() {
+        let world = crate::collide::Builder::default().build(2000.0);
+        for goofy in [false, true] {
+            for left in [false, true] {
+                let mut attacker = Board::spawn(&world, Vec3::ZERO, Vec3::X);
+                attacker.goofy = goofy;
+                attack(&mut attacker, left, !left);
+                let direction = if left { Vec3::Y } else { -Vec3::Y };
+                assert_eq!(attacker.fight.unwrap().direction, direction);
+                attacker.heading = Vec3::Y;
+                attack(&mut attacker, false, false);
+                attacker.fight.as_mut().unwrap().time = 10.0 / 30.0;
+                assert_eq!(attacker.fight.unwrap().direction, direction);
+                let mut victim = Board::spawn(&world, -direction * 100.0, Vec3::X);
+                let mut cool = 0;
+                let mut rand = Rand::default();
+                let before = rand;
+                assert_eq!(punch(&attacker, &mut victim, 0, &mut cool, 100.0, &mut rand), None);
+                assert_eq!((cool, rand), (0, before));
+                victim.pos = direction * 100.0;
+                punch(&attacker, &mut victim, 0, &mut cool, 100.0, &mut rand);
+                assert_eq!(cool, 3);
+            }
+        }
+    }
+
+    #[test]
+    fn held_punches_refresh_frame_direction_before_and_during_windup() {
+        let world = crate::collide::Builder::default().build(2000.0);
+        let mut b = Board::spawn(&world, Vec3::ZERO, Vec3::X);
+        attack(&mut b, false, true);
+        // The physics frame's up differs from the contact normal.
+        b.up = Vec3::Y;
+        attack(&mut b, false, true);
+        assert_eq!(b.fight.unwrap().direction, Vec3::Z);
+        assert!(!b.fight.unwrap().frozen);
+        b.fight.as_mut().unwrap().time = f32::from(shape(b.fight.unwrap().anim).1[2]) / 30.0;
+        b.heading = Vec3::Z;
+        attack(&mut b, false, true);
+        assert!(b.fight.unwrap().frozen);
+        assert_eq!(b.fight.unwrap().direction, -Vec3::X);
+        b.heading = Vec3::X;
+        attack(&mut b, false, false);
+        assert_eq!(b.fight.unwrap().direction, -Vec3::X);
+    }
+
+    #[test]
+    fn held_button_and_cached_sign_follow_current_animation_and_stance() {
+        let world = crate::collide::Builder::default().build(2000.0);
+        let mut b = Board::spawn(&world, Vec3::ZERO, Vec3::X);
+        b.goofy = false;
+        attack(&mut b, false, true);
+        assert_eq!(b.fight.unwrap().anim, 0x143);
+        b.switch = true;
+        b.heading = Vec3::Y;
+        // The same anim now belongs to the other button. Its held branch
+        // refreshes the sign using the live stance, not its start button.
+        attack(&mut b, true, false);
+        assert_eq!(b.fight.unwrap().direction, -Vec3::X);
+        assert_eq!(b.fight.unwrap().anim, 0x143);
+    }
+
     use super::*;
 
     #[test]
