@@ -57,7 +57,7 @@ Each tree test returns a push; the wrappers turn it into a depth (its length) an
 | `0x354DA0` | — | read | The base constructor: three words, a flag, a modifier block. |
 | `0x350AF8` | — | read | The instance pool: 0xB0-byte instances. |
 | `0x3A6838` | — | read | A SphereTree block's tree for object k (`+ k × 0x140`). |
-| `0x3279E0` | `spheretree_test` | read | The rider's sphere tree against an instance's (`docs/formats/world.md` §9, type 3). |
+| `0x3279E0` | `spheretree_test` | read | The rider's sphere tree against an instance's (`docs/formats/world.md` §9, type 3): the bound first, then each sphere in order (the mask not read), true at the first that meets it; with no spheres the bound's meeting is enough. |
 | `0x32C878` | `spheretree_node_test` | read | One node, recursively: overlap, the children by mask, a leaf's contact. |
 | `0x32C540` | `spheretree_triangle` | read | A tree against a triangle: masks unpacked, children ordered (`0x32D608`), best depth 0, then the node test; hit if the best is below 0. |
 | `0x32CF38` | `spheretree_triangle_node` | read | One node: one-sided at the root; pruned unless nearer the plane than the best; a leaf (no children, or level 3) whose foot is in the triangle sets the best (depth, foot, the triangle's normal); a node reaching the triangle (foot inside, or for nodes ≥ 20 cm the first corner or an edge) goes down. |
@@ -109,5 +109,7 @@ Each tree test returns a push; the wrappers turn it into a depth (its length) an
 | `0x32DD50`, `0x32DE60`, `0x32DF80`, `0x32DF98`, `0x32E0B0`, `0x32E150`, `0x32E158` | `segquery_triangle` (`0x32DF98`), … | read | The segment query class `0x48E018`: box overlap, into a frame and back, the ray-triangle test, the two-sided one, no tree test, the slab box test. |
 | `0x3383A8` | — | read | An empty variadic stub. |
 | `0x33FBA0` | — | skim | The collision module's static initialiser (vectors at `0x4FECD0` on, from gp−0x2CB4). |
-| `0x329890` | — | read | The rider's tree's box (for the query, `0x32F118`): with no mask the bound's cube, else the union of the masked spheres' cubes. |
+| `0x329890` | `spheretree_box` | read | The rider's tree's box (for the query, `0x32F118`): with a mask of 0 the bound's cube, else the union of the masked spheres' cubes (the mask is −1 from `spheretree_mask_init`, so all ten). |
+| `0x3293D8` | `spheretree_mask_init` | read | A tree's `+0x24` and `+0x28` (the mask) set to −1. |
+| `0x32F4F8` | `ridertree_query_spheretree` | read | The query's sphere-tree slot: `spheretree_test(instance tree, the rider's tree, hit)`, the hit's push turned into a depth (`+0x40`) and a unit normal. |
 | `0x329A60` | — | read | Two riders' trees against each other (the bumps, `rider_contact`, [rivals.md](rivals.md)): the bounds first (centres within the radii's sum), then sphere i of the first (the masks ignored) against the second's bound, then against each sphere j of the second; the **first** pair touching, in that order, not the deepest, gives the push u × (r_i + r_j − d) (u the unit direction from i to j, d their distance) and the point c_i − u × (r_i − (r_i + r_j − d)). |

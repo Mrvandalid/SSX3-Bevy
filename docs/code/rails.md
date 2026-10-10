@@ -70,7 +70,7 @@ In the port the rail spins (`Tricks::rail_spin`, in the state step before the bo
 |---|---|---|---|
 | `0x106848` | `rider_catch_rail` | read | Above. |
 | `0x108A48` | `rail_find` | read | The nearest rail in reach, not behind, not mid-grab. |
-| `0x1086B8` | `rail_in_reach` | read | The board's capsule against the rail. |
+| `0x1086B8` | `rail_in_reach` | read | The board's capsule against the rail: the board bone's place (the bone palette `[Rider+0x780]+0x2C`, entry `+0x8A0`, plus `+0x9D0`) and its X axis from the entry's quaternion; radius r = 50c + 30(1 − c) and half length 170c + 100(1 − c) (50 pressing) − r, c the reach `+0x25C`. In reach if the rail point lies within r of the axis's nearest point (its offset held to ±half); else, unless the rail runs within √0.001 of the axis, the axis's point nearest the rail's tangent line (held likewise) must lie within r of the nearest rail point within 300 cm of it in the near set. Re-read 2026-10-11: as ported (`Board::in_reach`); trace 10's Foot Surf lets go at 30.15 cm. |
 | `0x115358` | `rail_face` | read | Faces the rider along the rail by stance: in stance 2 with the stance flag clear, and in 1, 3 or 4 with it set, the root turned 180° about the up (`+0x1C0`) and the stance switched; then in stance 3 `rider_rotate(−π/2)` about the up with the anim roots turned back +90° (layer roots `anim_turn_roots`, the controller's `+0x40` the quaternion of half-angle π/4), in 4 `rider_rotate(+π/2)` and −90°; last the rider faced anew (`0x116930`). |
 | `0x1326C8` | `state_grind_enter` | read | The catch or grind anim. |
 | `0x13ADC0` | `rail_step_enter` | read | The yaw at the catch. |
