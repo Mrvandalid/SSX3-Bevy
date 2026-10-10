@@ -1015,14 +1015,8 @@ impl Owner for FeOwner<'_> {
                 _ => 0x101,
             },
             // `0x182CD8`: misc the thread; else both.
-            Kind::CharSetup { .. } => {
-                if n == 9 {
-                    0x100
-                } else {
-                    0x101
-                }
-            }
-            // `0x3A5670`.
+            Kind::CharSetup { .. } if n == 9 => 0x100,
+            // `0x3A5670`, and the character setup's other answers.
             _ => 0x101,
         }
     }
