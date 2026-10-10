@@ -139,7 +139,7 @@ fn runs_as_trick(kind: u8) -> bool {
 /// the game's first `gamemode_init_handler` does in Quick Play: you, the
 /// event's rival (`location_rival`) and the characters seated, the AI's
 /// scores drawn from `rng` (the race's generator).
-pub(crate) fn trick_event(args: &Args, setup: &crate::mode::RaceSetup, you: &str, mut rng: ssx3_ride::rand::Rand) -> Option<Trick> {
+pub(crate) fn trick_event(args: &Args, setup: &crate::mode::RaceSetup, you: &str, mut rng: ssx3_ride::rand::Rand, career: &crate::save::Career) -> Option<Trick> {
     let (event, kind, event_type) = setup.event(args)?;
     if !runs_as_trick(kind) {
         return None;
@@ -155,7 +155,7 @@ pub(crate) fn trick_event(args: &Args, setup: &crate::mode::RaceSetup, you: &str
         character_override: 0,
         rival: ssx3_ride::rivals::event_rival(code, character) as i32,
         // A new career's 1 (`newplayer_difficulty` after a reset).
-        difficulty: crate::save::profile_difficulty(args, character).unwrap_or(1),
+        difficulty: career.difficulty(character).unwrap_or(1),
     };
     let mut ev = ssx3_ride::event::TrickEvent::new(1, kind, event_type, i32::from(event));
     ev.setup(&table, &seat, &mut rng);
@@ -336,6 +336,7 @@ pub fn setup(
     rules: ssx3_ride::rules::Rules,
     trick: Option<Trick>,
     game_rand: ssx3_ride::rand::Rand,
+    career: &crate::save::Career,
 ) -> Result<Vec<(Vec3, Vec3)>, String> {
     let ssb = std::path::Path::new(&args.world);
     let read = |ext: &str| std::fs::read(ssb.with_extension(ext)).map_err(|e| format!("bam.{ext}: {e}"));
@@ -373,19 +374,20 @@ pub fn setup(
                 r.board.character = ssx3_ride::board::character(name).unwrap_or(0);
             }
             // Their stats (`ssx3_ride::stats`): the AI's by the event's peak
-            // (`ai_set_be_level`), yours your profile's for your character,
-            // from `--save`'s card, else a new career's.
+            // (`ai_set_be_level`), yours your profile's for your character
+            // (the career in memory, `crate::save`; a new career's).
             let code = ssx3_ride::rivals::course_code(&world, location);
             race.set_ai_stats(code.as_deref().map_or(0, ssx3_ride::stats::event_peak));
-            if let Some(stats) = crate::save::profile_stats(args, race.racers[0].board.character) {
-                race.racers[0].board.stats = stats;
+            if career.card.profile.is_some() {
+                race.racers[0].board.stats = career.stats(race.racers[0].board.character);
             }
             // State 1's leave places every rider on its slot by its size
             // (`riders_restart_in(3)` → `rider_restart`).
             race.restart_riders(&world);
-            // Your profile's rivalries, from `--save`'s card (the profile
-            // loaded, `save_profile_load`); else a new career's.
-            if let Some(bank) = crate::save::profile_rivalries(args) {
+            // Your profile's rivalries as the career in memory keeps them
+            // (`--save`'s card loaded, `save_profile_load`, or the last
+            // race's); else a new career's.
+            if let Some(bank) = career.rivalries() {
                 race.relations.banks[0] = bank;
             }
             // And its `aggression_decay` (outside World Circuit), on the

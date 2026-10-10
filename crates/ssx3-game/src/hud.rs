@@ -150,7 +150,7 @@ fn ssh(images: &mut Assets<Image>, path: &std::path::Path) -> Vec<(String, (Hand
 /// Loads the HUD once a race is set up (not in a trace's replay, which
 /// shows its own readouts), and puts a 2D camera over the 3D one.
 #[allow(clippy::too_many_arguments)]
-fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::ride::Ride>>, trace: Option<Res<crate::trace_view::TraceView>>, hud: Option<Res<GameHud>>, mut images: ResMut<Assets<Image>>, mut clock: ResMut<crate::rand_clock::RandClock>, race_epoch: Res<crate::mode::RaceEpoch>, mut tried: Local<crate::mode::Fresh<bool>>) {
+fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::ride::Ride>>, trace: Option<Res<crate::trace_view::TraceView>>, hud: Option<Res<GameHud>>, mut images: ResMut<Assets<Image>>, mut clock: ResMut<crate::rand_clock::RandClock>, race_epoch: Res<crate::mode::RaceEpoch>, mut tried: Local<crate::mode::Fresh<bool>>, career: Res<crate::save::Career>) {
     let tried = tried.get(&race_epoch);
     if *tried || hud.is_some() || ride.is_none() || trace.is_some() {
         return;
@@ -195,8 +195,9 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
     let mut info = ssx3_hud::overlay::RaceInfo::default();
     let exe = std::fs::read(extracted.join("SLES_516.97")).ok().and_then(|d| ssx3_formats::elf::Image::parse(&d).ok());
     let mut records = exe.as_ref().and_then(ssx3_hud::records::Records::defaults).unwrap_or_default();
-    // Then the global save's, from `--save`'s card (`save_global_load`).
-    crate::save::load_records(&args, &mut records);
+    // Then the career's in memory (`--save`'s card loaded,
+    // `save_global_load`, or as the last race left them).
+    career.load_records(&mut records);
     if let Some(ride) = ride.as_ref() {
         let event = exe.as_ref().zip(ssx3_ride::rivals::course_code(&ride.world, ride.location)).and_then(|(exe, code)| ssx3_hud::overlay::event_by_code(exe, &code));
         if let Some((k, name)) = event {

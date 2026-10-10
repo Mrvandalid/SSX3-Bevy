@@ -161,7 +161,10 @@ fn load_ui(root: &std::path::Path, images: &mut Assets<Image>, name: &str, canva
 /// Quick Play with the course picture, `gameloadscreen_load_pics`) or
 /// FELoad's (`data/ui/fl`, `cFELoadHintState` with the rider's picture,
 /// `0x233518`).
-fn load_screen(loading: &mut Loading, args: &crate::Args, setup: Option<&crate::mode::RaceSetup>, hints: &mut Hints, images: &mut Assets<Image>) {
+fn load_screen(loading: &mut Loading, args: &crate::Args, setup: Option<&crate::mode::RaceSetup>, career: &crate::save::Career, hints: &mut Hints, images: &mut Assets<Image>) {
+    // The set-up's mode (`0x535611`): the front end's, else Quick Play's
+    // (the race's overlays take `--ride` as Quick Play).
+    let mode = setup.and_then(|s| s.frontend.as_ref()).map_or(1, |f| f.mode);
     let root = extracted(args);
     let name = if loading.to_race { "GL" } else { "FL" };
     let Some(ui) = load_ui(&root, images, name, &mut loading.canvas) else {
@@ -184,9 +187,29 @@ fn load_screen(loading: &mut Loading, args: &crate::Args, setup: Option<&crate::
     let screen = if loading.to_race {
         let pic = picture(root.join(format!("DATA/UI/COURSPIC.BIG/{}.ssh", loading::course_picture(fe.event))));
         let names = std::fs::read(root.join("DATA/BE/CHARDB.DBL")).map(|d| loading::full_names(&d)).unwrap_or_default();
-        let stats = crate::save::profile_stats(args, character).unwrap_or_default();
+        let stats = career.stats(character);
         let info = loading::EventInfo { event: fe.event, kind: fe.kind, rider: names.get(character).cloned().unwrap_or_default(), level: stats.average_level() as i32 };
         LoadScreen::game(&ctx, &info, fe.peak(), fe.event_name(), pic)
+    } else if career.event_done && mode != 0 {
+        // `feload_load`: with the `GameModeMan`'s event done (`+0x9C`)
+        // outside World Circuit, `100QPStat` (Multiplayer's `103MPStat`
+        // isn't ported) and no picture; the run's statistics as the
+        // player's finish submitted them.
+        let names = std::fs::read(root.join("DATA/BE/CHARDB.DBL")).map(|d| loading::full_names(&d)).unwrap_or_default();
+        let run = career.run_stats.map(|(r, _)| r).unwrap_or_default();
+        let stat = loading::QpStat {
+            rider: names.get(character).cloned().unwrap_or_default(),
+            level: career.stats(character).average_level() as i32,
+            knockdowns: run.knockdowns as i32,
+            wipeouts: run.wipeouts as i32,
+            uber_tricks: run.uber_tricks as i32,
+            uber_grinds: run.uber_grinds as i32,
+            handplants: run.handplants as i32,
+            grab_time: run.grab_time,
+            best_combo: run.best_combo as i32,
+        };
+        info!("FELoad: the run's statistics, {stat:?}");
+        LoadScreen::qp_stat(&ctx, &stat)
     } else {
         let pic = picture(root.join(format!("DATA/UI/CHARPIC.BIG/{}_flat.ssh", loading::CHARACTER_PICTURES[character])));
         LoadScreen::hint(&ctx, &mut hints.0, pic)
@@ -207,6 +230,7 @@ fn run(
     loading: ResMut<Loading>,
     setup: Option<Res<crate::mode::RaceSetup>>,
     mut hints: ResMut<Hints>,
+    career: Res<crate::save::Career>,
     mut images: ResMut<Assets<Image>>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     mut projections: Query<&mut Projection>,
@@ -230,7 +254,7 @@ fn run(
         Mode::Screen => progress.done() && base.may_leave(),
     });
     match (step, loading.mode) {
-        (Step::Load, Mode::Pre { .. }) => load_screen(loading, &args, setup.as_deref(), &mut hints, &mut images),
+        (Step::Load, Mode::Pre { .. }) => load_screen(loading, &args, setup.as_deref(), &career, &mut hints, &mut images),
         // The module's load: its state entered, held till this screen goes.
         (Step::Load, Mode::Screen) => {
             commands.insert_resource(ModeHeld);

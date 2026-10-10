@@ -505,6 +505,29 @@ pub enum Landing {
     Combo(u32, u32),
 }
 
+/// What the run's statistics hold (the trick object's 0xAC bytes from
+/// `+0xFC`, cleared at the race's start by `0x1175B8`; `score_submit`
+/// copies them for a human at the finish, and FELoad's `100QPStat` shows
+/// them, `feload_qpstat_object` `0x247478`). The fields the port keeps, by
+/// their offset in the block (the trick object's less 0xFC).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct RunStats {
+    /// `+0x0C`: handplants scored (`trick_stall_end`'s `+0x80`).
+    pub handplants: u32,
+    /// `+0x18`: Ubers scored (`trick+0x114`, each scored sequence's `+0x54`).
+    pub uber_tricks: u32,
+    /// `+0x20`: Uber grinds scored (`trick_uber_grind_end`'s `+0x74`).
+    pub uber_grinds: u32,
+    /// `+0x28`: crashes (`trick_crash` without a knocker).
+    pub wipeouts: u32,
+    /// `+0x2C`: riders punched into a crash (`trick_knockdown`, `0x119400`).
+    pub knockdowns: u32,
+    /// `+0x48`: seconds tricks were held in scored sequences.
+    pub grab_time: f32,
+    /// `+0x88`: the most tricks in a combo paid (`trick_combo_end`).
+    pub best_combo: u32,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Tricks {
     /// The drawn rider's rotation about the board's up axis from the travel
@@ -562,6 +585,11 @@ pub struct Tricks {
     ubers: u8,
     /// The Ubers landed so far (`trick+0x114`, each scored jump's added).
     ubers_total: u32,
+    /// The run's other statistics (`trick+0xFC`…, [`RunStats`]), and the
+    /// tricks' held time this sequence (`trick+0x44`, `trick_end` adding
+    /// each one's `+0x40`), which a scored sequence adds to them.
+    stats: RunStats,
+    held_total: f32,
     /// The trick button last seen by `rail_uber_check` (its `+0x04`).
     rail_button: Option<usize>,
     /// The sequence's multiplier from pickups (`trick+0x18`, 1 at each
@@ -853,7 +881,7 @@ impl Tricks {
             let keep = (self.score, self.meter, self.last.take(), std::mem::take(&mut self.history), self.level, self.level_timer, (self.reaction, self.player));
             let posts = std::mem::take(&mut self.posts);
             let layer1 = std::mem::take(&mut self.layer1);
-            *self = Tricks { posts, layer1, ubers_total: self.ubers_total, rail_button: self.rail_button, rules: self.rules, score: keep.0, meter: keep.1, last: keep.2, history: keep.3, level: keep.4, level_timer: keep.5, combo_timer: -1.0, reaction: keep.6.0, player: keep.6.1, ..Tricks::default() };
+            *self = Tricks { posts, layer1, ubers_total: self.ubers_total, stats: self.stats, rail_button: self.rail_button, rules: self.rules, score: keep.0, meter: keep.1, last: keep.2, history: keep.3, level: keep.4, level_timer: keep.5, combo_timer: -1.0, reaction: keep.6.0, player: keep.6.1, ..Tricks::default() };
             return None;
         }
         // A stall (state 0xB): planted, it scores 500 and then 500 a second
@@ -876,7 +904,7 @@ impl Tricks {
                         *self = Tricks {
                             posts,
                             layer1: std::mem::take(&mut self.layer1),
-                            ubers_total: self.ubers_total,
+                            ubers_total: self.ubers_total, stats: self.stats,
                             rail_button: self.rail_button, rules: self.rules,
                             prewind: keep.0,
                             score: keep.1,
@@ -958,7 +986,7 @@ impl Tricks {
             *self = Tricks {
                 posts,
                 layer1: std::mem::take(&mut self.layer1),
-                ubers_total: self.ubers_total,
+                ubers_total: self.ubers_total, stats: self.stats,
                 rail_button: self.rail_button, rules: self.rules,
                 prewind: keep.0,
                 score: keep.1,
@@ -1099,7 +1127,7 @@ impl Tricks {
             let posts = std::mem::take(&mut self.posts);
             *self = Tricks {
                 posts,
-                ubers_total: self.ubers_total,
+                ubers_total: self.ubers_total, stats: self.stats,
                 rail_button: self.rail_button, rules: self.rules,
                 prewind: keep.0,
                 score: keep.1,
@@ -1400,6 +1428,8 @@ impl Tricks {
         if id >= FIRST_UBER {
             self.ubers += 1;
         }
+        // Its time held into the sequence's (`+0x44` += `+0x40`).
+        self.held_total = crate::fpu::add(self.held_total, self.held_for.unwrap_or(0.0));
         (self.held, self.held_for, self.hold_next) = (None, None, 0);
     }
 
@@ -1445,6 +1475,8 @@ impl Tricks {
         let (tricks, pot) = self.combo;
         let paid = (tricks > 1 && pot > 0).then(|| {
             self.score += pot;
+            // The longest combo paid, for the results (`+0x184`).
+            self.stats.best_combo = self.stats.best_combo.max(tricks);
             // Its message, 1.5 s, and the pop.
             self.show(msg::COMBO, 1.5, pot as i32, tricks as i32);
             self.show(msg::POP, 0.7, pot as i32, 0);
@@ -1737,6 +1769,11 @@ impl Tricks {
                 self.posts.push(Post::Sound(TrickSound::Ubers { jump: u32::from(self.ubers), before: self.ubers_total }));
             }
             self.ubers_total += u32::from(self.ubers);
+            // The run's statistics (`trick_sequence_end`): the tricks' time
+            // held (`+0x144` += `+0x44`) and the handplant that ended it
+            // (`+0x108` += `+0x80`, which `trick_stall_end` raised).
+            self.stats.grab_time = crate::fpu::add(self.stats.grab_time, self.held_total);
+            self.stats.handplants += u32::from(stall.is_some());
         }
         // Landed on a rail or into a press, the combo's timer waits
         // (`trick_sequence_end` returns before it with `trick_land`'s rail
@@ -1887,6 +1924,13 @@ impl Tricks {
             self.score += points;
             self.combo_add(base_points);
             self.meter_add(acc, gain::TRICK);
+            // `trick_uber_grind_end` (`0x119958`): an Uber and an Uber
+            // grind more (`+0x54`, `+0x74`), which its `trick_sequence_end`
+            // adds to the run's (`+0x114`, `+0x11C`) when it scores.
+            if base_points > 0 {
+                self.ubers_total += 1;
+                self.stats.uber_grinds += 1;
+            }
             if self.level < 10 {
                 self.level += 1;
                 if self.level == 10 {
@@ -2252,8 +2296,15 @@ impl Tricks {
     /// and its return, 1.0, to the meter (`rider_meter_add` with kind 2,
     /// which a race's mask 0x1F takes): a knockdown fills the meter.
     pub fn knockdown(&mut self) {
+        self.stats.knockdowns += 1;
         self.show(msg::KNOCKDOWN, 1.5, 0, 0);
         self.meter_add(1.0, gain::KNOCKDOWN);
+    }
+
+    /// The run's statistics so far (`trick+0xFC`, what `score_submit`
+    /// copies at the finish).
+    pub fn run_stats(&self) -> RunStats {
+        RunStats { uber_tricks: self.ubers_total, ..self.stats }
     }
 
     /// What the HUD's feed (`trick_hud_tick`) reads of the sequence: its
@@ -2338,6 +2389,9 @@ impl Tricks {
     /// crash asks a snow puff with (`0x111AA0` at `0x10EC04`).
     fn crash(&mut self, board: &mut Board, anim: u16, puff: PuffAsk) {
         board.puffs.push(puff);
+        // `trick_crash` (no knocker: the port's knocks don't come here)
+        // counts a wipeout (`+0x124`).
+        self.stats.wipeouts += 1;
         // `trick_crash` banks the sequence's points as lost (`0x11A7A8`).
         self.bank_messages();
         let severity = self.crash_severity();
@@ -2496,6 +2550,25 @@ impl Tricks {
 
 #[cfg(test)]
 mod tests {
+    /// The run's statistics: a knockdown counts (`trick_knockdown`), a
+    /// combo of more than one trick paid keeps its length (`trick_combo_end`)
+    /// and a trick held adds its time to the sequence's (`trick_end`).
+    #[test]
+    fn run_stats_count() {
+        use super::*;
+        let mut t = Tricks::default();
+        t.knockdown();
+        t.combo = (3, 500);
+        t.combo_end();
+        t.combo = (2, 100);
+        t.combo_end();
+        t.held_for = Some(0.5);
+        t.trick_end(0);
+        let s = t.run_stats();
+        assert_eq!((s.knockdowns, s.best_combo), (1, 3));
+        assert_eq!(t.held_total, 0.5);
+    }
+
     #[test]
     fn uber_grind_touchdown_is_unsafe_in_every_phase_until_the_state_leaves() {
         use super::*;

@@ -5,7 +5,9 @@
 //! the load indicator of PreGameLoad and PreFELoad (`0x231F70`,
 //! `0x231FB0`, `0x232868`), and the screens of cGameLoadScreen (`data/ui/gl`,
 //! Quick Play's `99QPEvent`, `0x245128`, `0x245208`, `0x245EB0`) and of
-//! FELoad (`data/ui/fl`, the hint `101QPMPHints`, `0x245660`, `0x2457F0`).
+//! FELoad (`data/ui/fl`, the hint `101QPMPHints`, `0x245660`, `0x2457F0`, or
+//! after a finished event the run's statistics, `100QPStat`, `0x245890`,
+//! `0x247478`).
 //!
 //! Plain logic: the game side (`ssx3-game`'s `loadscreen.rs`) loads the
 //! files, draws, and puts the modes in order.
@@ -335,6 +337,21 @@ impl LoadScreen {
         Some(LoadScreen { screen })
     }
 
+    /// cQPStatState's setup (`0x245890`, vtable `0x47C128`): outside
+    /// Multiplayer the screen `100QPStat` with its thread 0, each object as
+    /// it is made filled by `feload_qpstat_object` (`0x247478`, through
+    /// `0x2459E0`) from the run's statistics. `feload_load_pics(…, 2)` loads
+    /// pictures only in Multiplayer, so there is none here.
+    pub fn qp_stat(ctx: &Ctx, stat: &QpStat) -> Option<LoadScreen> {
+        let data = ctx.lui.screen("100QPStat")?;
+        let mut screen = Screen::new(ctx, &data);
+        for k in 1..screen.elements.len() {
+            qp_stat_object(ctx, &mut screen, k, stat);
+        }
+        screen.play(0, false);
+        Some(LoadScreen { screen })
+    }
+
     /// A tick: the transition in (`+0x3C`, which never says done, so it
     /// runs each tick: `0x245208` and `0x2457F0` print the load as `%3d%%`
     /// into `%`), then the screen's threads.
@@ -416,6 +433,69 @@ fn game_object(ctx: &Ctx, s: &mut Screen, k: usize, info: &EventInfo, peak: u8, 
     }
 }
 
+/// What `100QPStat` shows (`feload_qpstat_object`): the first used slot's
+/// character's full name and level, and the Score interface's run
+/// statistics for it (`0x1552E0`: `+0x20` + profile × 0xB0, as
+/// `score_submit` copied them from the trick object at the finish).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct QpStat {
+    /// `0x14EE58`: `charDB.dbl`'s `+0x00`.
+    pub rider: String,
+    /// `stats_average_level` of the slot's character.
+    pub level: i32,
+    /// `+0x2C`, `+0x28`, `+0x18`, `+0x20`, `+0x0C`: the riders knocked
+    /// down, the wipeouts, the Ubers, the Uber grinds, the handplants.
+    pub knockdowns: i32,
+    pub wipeouts: i32,
+    pub uber_tricks: i32,
+    pub uber_grinds: i32,
+    pub handplants: i32,
+    /// `+0x48`: the seconds tricks were held.
+    pub grab_time: f32,
+    /// `+0x88`: the longest combo.
+    pub best_combo: i32,
+}
+
+/// `feload_qpstat_object` (`0x247478`): an object of `100QPStat` as it is
+/// made, by its name; each number `%d` (`0x4A2588`), the level through
+/// `kT_OVRCMNLevelNum`, the grab time `%02.0f:%02.0f` of its whole
+/// seconds' minutes and seconds (the float truncated, then ÷ and mod 60).
+/// The texts go in through `0x3A09E0` (the key cleared, the lines set),
+/// the grab time through `ui_text_set_raw`.
+fn qp_stat_object(ctx: &Ctx, s: &mut Screen, k: usize, stat: &QpStat) {
+    let hash = s.elements[k].hash;
+    let is = |name: &str| hash == name_hash(name);
+    let number = match () {
+        _ if is("results_rider") => {
+            s.set_text_raw(k, &stat.rider);
+            return;
+        }
+        _ if is("results_ranking") => {
+            s.set_text_raw(k, &with_number(&string(ctx, "kT_OVRCMNLevelNum"), stat.level));
+            return;
+        }
+        _ if is("results_knockdown") => stat.knockdowns,
+        _ if is("results_wipeouts") => stat.wipeouts,
+        _ if is("results_ubertricks") => stat.uber_tricks,
+        _ if is("results_ubergrinds") => stat.uber_grinds,
+        _ if is("results_handplants") => stat.handplants,
+        _ if is("results_grabtime") => {
+            s.set_text_raw(k, &grab_time_text(stat.grab_time));
+            return;
+        }
+        _ if is("results_best combo") => stat.best_combo,
+        _ => return,
+    };
+    s.set_text_raw(k, &number.to_string());
+}
+
+/// The grab time's text: the seconds truncated, their minutes and the
+/// seconds left, each `%02.0f`.
+pub fn grab_time_text(seconds: f32) -> String {
+    let whole = seconds as i32;
+    format!("{:02}:{:02}", whole / 60, whole % 60)
+}
+
 /// The hint counter's start (gp−0x4D8, 0 in the image).
 pub const FIRST_HINTS: u8 = 0;
 
@@ -469,6 +549,37 @@ mod tests {
             ticks += 1;
         }
         assert_eq!(ticks, 3);
+    }
+
+    /// The retail `FL.LUI`'s `100QPStat` takes the run's statistics by its
+    /// objects' names.
+    #[test]
+    fn retail_qp_stat_fills_its_objects() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
+        let lui = ssx3_formats::lui::parse(&read("DATA/UI/FL.LUI")).unwrap();
+        let strings = ui::Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/OVAMER.LOC")).unwrap()]);
+        let font = |n: &str| crate::Metrics::new(&ssx3_formats::sfn::parse(&read(&format!("DATA/FONTS/{n}.SFN"))).unwrap());
+        let (fe, hud) = (font("FEFONT"), font("HUDFONT"));
+        let ctx = Ctx { lui: &lui, strings: &strings, fonts: [&fe, &hud] };
+        let stat = QpStat { rider: "Zoe Payne".into(), level: 1, wipeouts: 7, grab_time: 16.6, best_combo: 5, ..QpStat::default() };
+        let s = LoadScreen::qp_stat(&ctx, &stat).expect("100QPStat").screen;
+        let text = |name: &str| {
+            let k = s.find_name(name).unwrap_or_else(|| panic!("{name}"));
+            match &s.elements[k].data {
+                ui::Data::Text(t) => String::from_utf16_lossy(&t.lines.concat()),
+                _ => panic!("{name} isn't a text"),
+            }
+        };
+        assert_eq!(text("results_wipeouts"), "7");
+        assert_eq!(text("results_grabtime"), "00:16");
+        assert_eq!(text("results_best combo"), "5");
+    }
+
+    #[test]
+    fn grab_time_is_minutes_and_seconds() {
+        assert_eq!(grab_time_text(16.617), "00:16");
+        assert_eq!(grab_time_text(125.9), "02:05");
     }
 
     #[test]

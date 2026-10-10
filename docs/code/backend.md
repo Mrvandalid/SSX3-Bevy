@@ -156,7 +156,32 @@ Three banks at `0x4A66A8` (profile 0, profile 1, and a third used for the other 
 | 6 | the best trick-event score ÷ 100 | 1,500 / 5,000 / 10,000 |
 | 7 | `+0x88` | 10 / 20 / 100 |
 
-The other two bests are the fastest race time and `+0x18`. What the run stats measure is not read yet.
+The other two bests are the fastest race time and `+0x18`.
+
+**The run's statistics** (read 2026-10-11, in part). The block is the trick object's `+0xFC`–`+0x1A7` (0xAC bytes; cleared with `+0x18C` = −1 by `0x1175B8` as each rider is set up, `0x12B180`), copied by `score_submit`; FELoad's `100QPStat` shows seven of them ([gameflow.md](gameflow.md), *The loading screens*). By the block's offset (the trick object's less 0xFC):
+
+| Block | Trick | What | Written by |
+|---|---|---|---|
+| `+0x00`, `+0x04` | `+0xFC`, `+0x100` | the spins' and flips' degrees, each scored sequence's rotation rounded to 180° | `trick_sequence_end` |
+| `+0x08` | `+0x104` | tricks ended with ids below 0x13 (`+0x4C`; 0x13–0x22 go to `+0x50`, not summed) | `trick_sequence_end` |
+| `+0x0C` | `+0x108` | **handplants**: `trick_stall_end`'s `+0x80` | `trick_sequence_end` |
+| `+0x14` | `+0x110` | sequences scored | `trick_sequence_end` |
+| `+0x18` | `+0x114` | **Ubers**: each scored sequence's `+0x54` (`trick_end` for ids from 0x23; an Uber grind's end one more) | `trick_sequence_end` |
+| `+0x1C` | `+0x118` | Ubers ended at a trick level of 6 or more (`+0x58`) | `trick_sequence_end` |
+| `+0x20` | `+0x11C` | **Uber grinds**: `trick_uber_grind_end`'s `+0x74` (`0x119958`: `+0x54` and `+0x74` + 1, then `trick_sequence_end`) | `trick_sequence_end` |
+| `+0x28` | `+0x124` | **wipeouts**: `trick_crash` (`0x119B08`) without a knocker | `trick_crash` |
+| `+0x2C` | `+0x128` | **knockdowns**: riders this one punched into a crash (`trick_knockdown` `0x119400`, from `rivalry_punch_crash`) | `trick_knockdown` |
+| `+0x30` | `+0x12C` | knocked down by a rider (`trick_crash` with one) | `trick_crash` |
+| `+0x38` | `+0x134` | tricks in the combos paid | `trick_combo_end` |
+| `+0x48` | `+0x144` | **seconds tricks were held**: each scored sequence's `+0x44` (`trick_end` adds each trick's `+0x40`, the time held; `trick_sequence_reset` clears it) | `trick_sequence_end` |
+| `+0x50`–`+0x5C` | `+0x14C`–`+0x158` | the longest of a sequence's `+0x30`, `+0x48` (the longest trick held), `+0x24` (the rail's distance) and `+0x78` (the stall's time), kept as the larger | `trick_sequence_end` |
+| `+0x70`… | `+0x16C` + rating × 4 | sequences by their rating (`0x119310`) | `trick_sequence_end` |
+| `+0x88` | `+0x184` | **the best combo**: the most tricks in a combo paid | `trick_combo_end` (`0x117718`) |
+| `+0x8C` | `+0x188` | the largest combo pot paid | `trick_combo_end` |
+| `+0x90`, `+0x94` | `+0x18C`, `+0x190` | the best sequence's points and its descriptor | `trick_sequence_end` |
+| `+0x9C`–`+0xA4` | `+0x198`–`+0x1A0` | the run's score; the bonuses; the points lost to crashes | above, [tricks.md](tricks.md) |
+
+`trick_sequence_end` adds to them only with points (`trick_points_so_far` > 0) and not once the race is over. Ported (`ssx3_ride::trick::RunStats`, `Tricks::run_stats`): the seven `100QPStat` shows; `ssx3-game`'s `save.rs` keeps them as the player's finish submits them (`Career::run_stats`).
 
 ## Money (Econ, id 11)
 
@@ -236,7 +261,7 @@ A character's record for each other character (3 bytes at `+0xBC1` + other × 3)
 ## Open questions
 
 - The units: prize money × 100, prices × 10 and stat costs as stored are all one currency in the code; how the front end displays it is not read.
-- The run stats block (0xA8 bytes) behind the career bests: what `+0x18`–`+0x2C`, `+0x50`–`+0x5C` and `+0x88` measure.
+- The run stats block (*The run's statistics*): `+0x10`, `+0x24`, `+0x34`, `+0x3C`–`+0x44`, `+0x60`–`+0x6C`, `+0x98` (their writers not followed).
 - `0x238230` checks milestone 0 with the profile passed as the character (`reward_milestone_granted(…, profile, profile, 0)`); a bug in the game, to keep or note in the port.
 - The pairs table at `0x530000`, the event field `+0x60`, the slot byte `+0x12`, and the event fallback at gp−0x1F34 in `newrace_event_time`.
 - Mode 2's role (both 0 and 2 carry the tag `BEPreRace`).
@@ -321,8 +346,8 @@ A character's record for each other character (3 bytes at `+0xBC1` + other × 3)
 | `0x154AC8`, `0x155850`, `0x1551A0`, `0x155200`, `0x155278` | `score_update_bests_wc`, `score_records_allowed`, `score_record_value`, `score_record_character_name`, `score_record_name` | read | *Results and medals*; the last four ported in `ssx3_hud::records`. |
 | `0x155398`, `0x155400`, `0x155490`, `0x155320` | `score_medal_for_place`, `score_best_level`, `score_update_bests`, `score_best_level_of` | read | Above. |
 | `0x155968` | `score_best_medal` | read | A rider's best medal for an event. |
-| `0x154A18`, `0x154A58`, `0x155158`, `0x1552E0`, `0x1552F8`, `0x1558B8`, `0x155A18` | — | skim | Score accessors: run stats, career bests (`0x1552F8`). |
-| `0x155BC0` | `ai_aggression` | read | [rivals.md](rivals.md). |
+| `0x154A18`, `0x154A58`, `0x155158`, `0x1552F8`, `0x1558B8`, `0x155A18` | — | skim | Score accessors: run stats, career bests (`0x1552F8`). |
+| `0x1552E0` | `score_run_stats` | read | `(Score, slot)`: the slot's run statistics, `Score + 0x20 + slot × 0xB0`. || `0x155BC0` | `ai_aggression` | read | [rivals.md](rivals.md). |
 | `0x155C60`, `0x155EC8` | `aggression_tally`, `aggression_decay` | read | Above. |
 | `0x155B20`, `0x156110`, `0x156220`, `0x156328` | — | skim | A rivalry's relation; save, load. |
 | `0x156828`, `0x156880`, `0x1568C8`, `0x1569C0`, `0x1569F8` | — | skim | Reset a bank's characters (`charsave_reset`), their rivalries; bit helpers. |

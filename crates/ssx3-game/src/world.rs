@@ -64,6 +64,7 @@ fn load(
     mut rider_materials: ResMut<Assets<crate::gs::RiderMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut bindposes: ResMut<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
+    career: Res<crate::save::Career>,
 ) {
     if let Some(rider) = &args.anim {
         crate::anim_viewer::setup(&mut commands, &mut meshes, &mut materials, &mut rider_materials, &mut images, &mut bindposes, &args, rider);
@@ -183,7 +184,7 @@ fn load(
     // draws on (`crate::ride::trick_event`).
     let mut game_rand = ssx3_ride::rand::Rand::default();
     let race_rng = ssx3_ride::rand::Rand::seeded(game_rand.draw());
-    let trick = setup.location.filter(|_| trace.is_none()).and_then(|_| crate::ride::trick_event(&args, &setup, &you, race_rng));
+    let trick = setup.location.filter(|_| trace.is_none()).and_then(|_| crate::ride::trick_event(&args, &setup, &you, race_rng, &career));
     let names: Vec<String> = match (&trace, &trick) {
         (Some(t), _) => crate::trace_view::racer_names(&t.rows, &you),
         // A trick event's riders on the course: you, then its slots' (state
@@ -192,7 +193,7 @@ fn load(
         (None, None) => std::iter::once(you.clone()).chain(crate::ride::AI_RIDERS.iter().map(|s| s.to_string())).collect(),
     };
     let racers: Vec<&str> = names.iter().map(String::as_str).collect();
-    let riding = setup.location.and_then(|location| match crate::ride::setup(&mut commands, &mut meshes, &mut rider_materials, &mut images, &w, &args, location, &racers, trace.clone(), setup.rules(&args), trick, game_rand) {
+    let riding = setup.location.and_then(|location| match crate::ride::setup(&mut commands, &mut meshes, &mut rider_materials, &mut images, &w, &args, location, &racers, trace.clone(), setup.rules(&args), trick, game_rand, &career) {
         Ok(start) => Some(start),
         Err(e) => {
             error!("ride: {e}");
