@@ -209,6 +209,12 @@ pub struct Race {
     /// `nis_play`, cleared by `nis_stop`; `ssx3_ride::nis::Nis::playing`),
     /// the loaded event's location, which the game sets; else none.
     pub nis_location: Option<u8>,
+    /// The results as `race_results` (`0x23A638`) takes them, once: at the
+    /// finish of the human player that ends the race ([`Self::results`]
+    /// then, the riders after it in the order not yet stepped that tick);
+    /// none until then, and an AI rider finishing after keeps its
+    /// projected time.
+    pub taken: Option<Vec<(usize, f32, bool)>>,
 }
 
 /// Notes in the log, if kept, the draws a site made between two states.
@@ -363,7 +369,7 @@ impl Race {
         // `aggression_decay` (outside World Circuit) is the caller's once the
         // characters are chosen ([`Race::decay_rivalries`]).
         let relations = crate::rivals::Relations::default();
-        Race { course, tuning, trick_tuning: TrickTuning::default(), scripted: false, racers, clock: -countdown, counting: countdown > 0.0, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| crate::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, relations, anims: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default(), draws: None, painter: Default::default(), nis_location: None }
+        Race { course, tuning, trick_tuning: TrickTuning::default(), scripted: false, racers, clock: -countdown, counting: countdown > 0.0, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| crate::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, relations, anims: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default(), draws: None, painter: Default::default(), nis_location: None, taken: None }
     }
 
     /// `riders_restart(1)` (`0x1297C8`, through `riders_restart_in(3)`,
@@ -389,7 +395,9 @@ impl Race {
     /// again, state 1; `docs/code/gameflow.md`), with a countdown of
     /// `countdown` seconds: the race made anew and its riders put back
     /// through `rider_restart` ([`Race::restart_riders`]), so each keeps its
-    /// character, stance and outfit and an AI rider its controller. What
+    /// character, stance and outfit and an AI rider its controller (in
+    /// Quick Play the handler seats the riders only at its first set-up,
+    /// `0x239FE0`, so state 1's enter writes the same characters again). What
     /// else carries over is what the game keeps outside the riders: the
     /// course, the event's rival, the anims, the random numbers (passed on
     /// by the caller, after the scripts' start), and the rivalries as the
@@ -944,7 +952,11 @@ impl Race {
             r.board.follow_pose();
         }
         // Then the touches and the tricks (`rider_step_touch_and_tick`), and
-        // the race's own book-keeping.
+        // the race's own book-keeping. A human player's finish that ends the
+        // race takes the results (`rider_finish` → `race_results`), the
+        // riders after it in the order as they stood before this tick.
+        let before: Vec<(Option<f32>, f32)> = if self.taken.is_none() { self.racers.iter().map(|r| (r.finished, r.tracking.left)).collect() } else { Vec::new() };
+        let mut take_at = None;
         for (k, r) in self.racers.iter_mut().enumerate() {
             let (_, trick_input, dt) = inputs[k];
             let (events, touch, phase) = stepped[k];
@@ -986,6 +998,9 @@ impl Race {
                 // `Rider+0x470`: the finish state comes at the next riding tick.
                 r.board.finished = true;
                 ev.finished.push(k);
+                if matches!(r.control, Control::Player) {
+                    take_at = Some(k);
+                }
             }
             let b = &r.board;
             // A reset hull (without the scripts, whose planes do it), or
@@ -1007,6 +1022,11 @@ impl Race {
                 r.board.reset_to_path(1);
                 r.tricks.wrong_way();
             }
+        }
+        if let (Some(k), None) = (take_at, &self.taken)
+            && self.racers.iter().all(|r| r.finished.is_some() || !matches!(r.control, Control::Player))
+        {
+            self.taken = Some(self.results_of(|j| if j <= k { (self.racers[j].finished, self.racers[j].tracking.left) } else { before[j] }));
         }
         // Phase 9's effects step for view 0, your rider (`fx_view_step`):
         // the WorldPainter's location from its ground, or while a NIS plays
@@ -1139,24 +1159,31 @@ impl Race {
         if !over {
             return None;
         }
+        Some(self.results_of(|k| (self.racers[k].finished, self.racers[k].tracking.left)))
+    }
+
+    /// The times ranked, with `state(k)` racer `k`'s finish time and
+    /// distance to the finish (`+0x470`/`+0x478`, `+0x4D0`) as
+    /// `race_results` reads them.
+    fn results_of(&self, state: impl Fn(usize) -> (Option<f32>, f32)) -> Vec<(usize, f32, bool)> {
         let mut times: Vec<(usize, f32, bool)> = self
             .racers
             .iter()
             .enumerate()
-            .map(|(k, r)| match r.finished {
-                Some(t) => (k, t, false),
-                None => {
+            .map(|(k, r)| match state(k) {
+                (Some(t), _) => (k, t, false),
+                (None, left) => {
                     let elapsed = (self.clock * 60.0).round().max(1.0);
-                    let mut speed = (r.length - r.tracking.left) / elapsed;
+                    let mut speed = (r.length - left) / elapsed;
                     if speed < 30.0 - k as f32 {
                         speed = 30.0 - k as f32;
                     }
-                    (k, (elapsed + (r.tracking.left / speed).trunc()) / 60.0, true)
+                    (k, (elapsed + (left / speed).trunc()) / 60.0, true)
                 }
             })
             .collect();
         times.sort_by(|a, b| a.1.total_cmp(&b.1));
-        Some(times)
+        times
     }
 
     /// True once every racer has finished.

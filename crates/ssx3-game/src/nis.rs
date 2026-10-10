@@ -150,6 +150,10 @@ impl ssx3_hud::flow::Cinematics for Calls<'_> {
     fn letterbox_off(&mut self) {
         self.cine.nis.letterbox = Default::default();
     }
+
+    fn skip_debounce(&mut self, n: i32) {
+        self.cine.nis.set_skip_debounce(n);
+    }
 }
 
 /// The letterbox's bars (`cCutSceneTransitionMan`'s screen window: the

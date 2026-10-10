@@ -370,13 +370,14 @@ pub fn tick(
         dirs[i] = n == 1 || (n >= 25 && (n - 25) % 12 == 0);
     }
     let input = ui::Input { dirs, select: false, next: pressed[0] || pressed[1], previous: pressed[2], option: false, misc: false };
-    // What the flow reads of the race, and the results once it's over
-    // (`race_results`: each rider's time, place and the order).
+    // What the flow reads of the race, and the results as `race_results`
+    // took them at the finish that ended it (each rider's time, place and
+    // the order; `Race::taken`).
     let race = &ride.race;
-    let results = race.results();
+    let results = race.taken.as_ref();
     let humans = || race.racers.iter().filter(|r| matches!(r.control, ssx3_ride::race::Control::Player));
     let ai = race.racers.iter().any(|r| matches!(r.control, ssx3_ride::race::Control::Ai(_)));
-    let status = ssx3_hud::flow::Status { started: ride.last.started, over: results.is_some(), stopped: humans().all(|r| r.board.speed() <= FINISH_STOPPED), dnf: false, ai };
+    let status = ssx3_hud::flow::Status { started: ride.last.started, over: race.results().is_some(), stopped: humans().all(|r| r.board.speed() <= FINISH_STOPPED), dnf: false, ai };
     // The riders past the line this step (`rider_finish`, `0x125108`, and
     // its `0x238230`): each submitted (`score_submit`), unless the event's id
     // is above 0x10, which enters a human player's run in the records; the
@@ -401,7 +402,7 @@ pub fn tick(
         };
         hud.flow.overlays.records.submit(&run);
     }
-    if let Some(results) = &results {
+    if let Some(results) = results {
         let info = &mut hud.flow.overlays.info;
         info.order = results.iter().map(|&(k, _, _)| k).collect();
         info.places = vec![0; race.racers.len()];
@@ -443,6 +444,14 @@ pub fn tick(
             ssx3_hud::flow::Event::Leave => {
                 exit.write(AppExit::Success);
             }
+            // The finish's leave: the chase camera on the chosen at once.
+            ssx3_hud::flow::Event::CameraRecreate => {
+                let target = crate::ride::camera_target(&ride, 0);
+                if let Some(c) = ride.camera.as_mut() {
+                    c.recreate(&target);
+                }
+            }
+            ssx3_hud::flow::Event::SoundReset => sounds.race_sound_reset(),
         }
     }
     // The script engine's tick (`scriptengine_tick`, after the state step

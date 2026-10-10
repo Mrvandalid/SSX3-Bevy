@@ -1380,6 +1380,14 @@ impl Camera {
         }
     }
 
+    /// The finish's leave (`gamestate_finish_leave` → `cam_ctrl_recreate`,
+    /// `0x162300`): the chosen camera (`+0x24`, which the finish's
+    /// POST_RACE_1 leaves as it was) made at once (`cam_algo_create_now`),
+    /// the stack replaced; the holds kept.
+    pub fn recreate(&mut self, t: &Target) {
+        self.create(self.chosen.id, 1.0, t);
+    }
+
     /// The last script camera gone (`cam_script_deactivate`, `0x169348`):
     /// the chase controller selected again and restarted
     /// (`cam_ctrl_restart`, `0x1621E0`: the holds cleared, the chosen camera

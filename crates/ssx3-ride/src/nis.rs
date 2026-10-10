@@ -891,6 +891,12 @@ impl Nis {
         }
     }
 
+    /// `0x278B10`: the skip's debounce (`+0x554`) set (the finish's leave
+    /// sets 1).
+    pub fn set_skip_debounce(&mut self, n: i32) {
+        self.debounce = n;
+    }
+
     /// `0x278F48` (`0x276900`): 0 not playing, 1 playing, 2 held by the
     /// start's transition, 3 paused, 4 at its end with a next ready, 5 at
     /// its end with none.

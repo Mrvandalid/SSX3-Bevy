@@ -27,6 +27,12 @@ pub enum Event {
     Decay,
     /// The race is left for the front end (`race_leave`).
     Leave,
+    /// Each view's chase camera made anew on the camera its player chose, at
+    /// once (`cam_ctrl_recreate`, `0x162300`: the finish's leave).
+    CameraRecreate,
+    /// The race's sounds reset (`audio_race_sound_reset`, `0x286ED8`: the
+    /// screen before the race closing, `gamestate_intro_end`).
+    SoundReset,
 }
 
 /// What the flow reads of the race each tick.
@@ -77,6 +83,8 @@ pub trait Cinematics {
     fn count(&self, ch: usize) -> usize;
     /// `0x2EA548` on the view: the letterbox off at once.
     fn letterbox_off(&mut self);
+    /// `0x278B10`: the skip's debounce (the engine's `+0x554`) set.
+    fn skip_debounce(&mut self, n: i32);
 }
 
 /// No cinematics: every channel idle.
@@ -109,6 +117,7 @@ impl Cinematics for NoCinematics {
         0
     }
     fn letterbox_off(&mut self) {}
+    fn skip_debounce(&mut self, _: i32) {}
 }
 
 /// The finish waits this many ticks before its screen (`+0x14`,
@@ -124,10 +133,11 @@ pub struct Flow {
     pub param: u32,
     /// `+0x210`, `+0x21C`: a state requested and its parameter.
     request: Option<(u8, u32)>,
-    /// The current state's `+0x00` (its next), `+0x08` (a flag it waits
-    /// on, set as its screen closes), `+0x10` (a phase) and `+0x14` (a
-    /// timer).
+    /// The current state's `+0x00` (its next) and `+0x04` (the next's
+    /// parameter), `+0x08` (a flag it waits on, set as its screen closes),
+    /// `+0x10` (a phase) and `+0x14` (a timer).
     next: u8,
+    next_param: u32,
     done: bool,
     phase: u8,
     timer: i32,
@@ -146,12 +156,7 @@ impl Flow {
     /// (the riders on the grid), state 10 entered on the first tick
     /// ([`Self::tick_with`]).
     pub fn new(overlays: Overlays) -> Flow {
-        Flow { overlays, state: 0, param: 0, request: None, next: 0, done: false, phase: 0, timer: 0, events: Vec::new() }
-    }
-
-    /// The parameter state 10 hands on (`+0x04`): 1 in World Circuit, else 0.
-    fn start_param(&self) -> u32 {
-        u32::from(self.overlays.info.mode == 0)
+        Flow { overlays, state: 0, param: 0, request: None, next: 0, next_param: 0, done: false, phase: 0, timer: 0, events: Vec::new() }
     }
 
     /// Whether the riders tick: from the countdown on (before it, set-up
@@ -193,12 +198,11 @@ impl Flow {
                 Request::Retry => self.set_state(13, 0, true, race, nis),
                 Request::Leave => self.events.push(Event::Leave),
                 // `0x231310` on the state, its `gamestate_go_next`
-                // (`0x233978`): the state's next, unless it is 0. Its
-                // parameter (`+0x04`) isn't kept: the next asked here is the
-                // results (7, or 12 before them), whose enter reads none.
+                // (`0x233978`): the state's next with its parameter, unless
+                // the next is 0.
                 Request::GoNext => {
                     if self.next != 0 {
-                        self.request = Some((self.next, 0));
+                        self.request = Some((self.next, self.next_param));
                     }
                 }
             }
@@ -241,6 +245,10 @@ impl Flow {
         self.state = state;
         self.param = param;
         self.done = false;
+        // `+0x04`: 0 from each state's constructor; only state 10's enter
+        // writes it (`0x235554`: 1 for World Circuit's back country, whose
+        // next is 1, which the port hasn't; else 0).
+        self.next_param = 0;
         self.next = match state {
             // `gamestate_start_enter` (`0x235498`): World Circuit outside the
             // back country rides on at once (4); else state 1 (parameter 0).
@@ -333,14 +341,26 @@ impl Flow {
     fn leave(&mut self, nis: &mut dyn Cinematics) {
         match self.state {
             // `gamestate_intro_leave` (`0x236B60`): the word popped;
-            // `gamestate_intro_end` (`0x236BB0`): the cinematic stopped.
+            // `gamestate_intro_end` (`0x236BB0`): the cinematic stopped,
+            // (outside free ride the AI on, which the race already is) and
+            // the race's sounds reset.
             2 => {
                 self.overlays.game_states.pop();
                 nis.stop(0);
+                self.events.push(Event::SoundReset);
             }
-            // `gamestate_finish_leave` (`0x233EE0`): the next state back
-            // to 7.
-            5 => self.next = 7,
+            // `gamestate_finish_leave` (`0x233EE0`): each view's camera
+            // made anew (`cam_ctrl_recreate`), phase 2, channel 0 started
+            // with its transition's fade in, not at once (`nis_play(0, 1,
+            // 0)`: nothing when the finish queued none), the skip's debounce
+            // 1 (`0x278B10`), the next state back to 7.
+            5 => {
+                self.events.push(Event::CameraRecreate);
+                self.phase = 2;
+                nis.start(0, true, false);
+                nis.skip_debounce(1);
+                self.next = 7;
+            }
             // `0x236D78`: every overlay closed.
             7 => self.overlays.close_all(),
             _ => {}
@@ -352,7 +372,7 @@ impl Flow {
             // `gamestate_start_tick` (`0x2356D0`): on once channel 1 is idle.
             10 => {
                 if nis.status(1) == 0 {
-                    self.request = Some((self.next, self.start_param()));
+                    self.request = Some((self.next, self.next_param));
                 }
             }
             // `gamestate_setup_tick` (`0x234288`, its phase at `+0x1C`): 0
@@ -391,7 +411,7 @@ impl Flow {
                             return;
                         }
                         self.phase = 4;
-                        self.request = Some((self.next, 0));
+                        self.request = Some((self.next, self.next_param));
                     }
                 }
             }
@@ -399,14 +419,14 @@ impl Flow {
             // the lodge or the map, which a Quick Play race never asks for.)
             2 => {
                 if self.done {
-                    self.request = Some((self.next, 0));
+                    self.request = Some((self.next, self.next_param));
                 }
             }
             // `gamestate_countdown_tick` (`0x234B40`): at 0, `StartgateOpen`,
             // GO and on.
             3 => {
                 if race.started {
-                    self.request = Some((self.next, 0));
+                    self.request = Some((self.next, self.next_param));
                 }
             }
             // The riders' Race phase (`riders_race_phase_tick`, `0x113DB0`)
@@ -421,7 +441,7 @@ impl Flow {
             // idle or at its end with none next.
             12 => {
                 if matches!(nis.status(0), 0 | 5) {
-                    self.request = Some((self.next, 0));
+                    self.request = Some((self.next, self.next_param));
                 }
             }
             // `gamestate_retry_tick` (`0x235BA0`), phase 3: state 1 with
@@ -477,7 +497,7 @@ impl Flow {
             _ => {
                 let info = &self.overlays.info;
                 if info.mode == 0 && info.kind == 4 {
-                    self.request = Some((self.next, 0));
+                    self.request = Some((self.next, self.next_param));
                 }
             }
         }
@@ -656,7 +676,8 @@ mod tests {
         f.tick(&ctx, &NEXT, false, &idle);
         run(&mut f, &ctx, 3, &idle);
         assert_eq!((f.state, f.race_runs()), (3, true));
-        assert!(f.events.contains(&Event::Countdown));
+        // Its close resets the race's sounds (`gamestate_intro_end`).
+        assert!(f.events.contains(&Event::Countdown) && f.events.contains(&Event::SoundReset));
         run(&mut f, &ctx, 30, &idle);
         assert_eq!((f.overlays.hide, f.overlays.paused()), (0, false));
         f.tick(&ctx, &Input::default(), false, &Status { started: true, ..idle });
@@ -673,7 +694,9 @@ mod tests {
         run(&mut f, &ctx, 2, &stopped);
         assert!(f.events.contains(&Event::Decay));
         run(&mut f, &ctx, 10, &stopped);
+        // The finish's leave makes the chase camera anew.
         assert_eq!(f.state, 7);
+        assert!(f.events.contains(&Event::CameraRecreate));
         run(&mut f, &ctx, 120, &stopped);
         assert!(f.overlays.showing(0xB) && !f.overlays.showing(0xC) && f.overlays.hide == 1);
         assert!(drawn(&mut f, &ctx) > 0);

@@ -161,6 +161,26 @@ impl RideSounds {
         self.riders.clear();
         self.clock = None;
     }
+
+    /// `audio_race_sound_reset` (`0x286ED8`) alone, as the screen before the
+    /// race closes (`gamestate_intro_end`): the trick loop stopped
+    /// (`sound_trick_loop_stop`), every rider's tumble loops
+    /// (`sound_tumble_slide_stop`, `sound_tumble_roll_stop`), the boost loop
+    /// with its count. (Its `takeoff_cue_clear`, the mix's restore,
+    /// `mix_duck(0.5, 1.0, 3)`, and `wtrig_reset_enabled` aren't here.)
+    pub(crate) fn race_sound_reset(&mut self) {
+        if let Some(v) = self.trick_loop.take() {
+            v.stop();
+        }
+        for r in self.riders.iter_mut() {
+            if let Some(mut p) = r.tumble.take() {
+                p.stop_over(0.75);
+            }
+        }
+        if let Some(v) = self.boost_loop.take() {
+            v.stop();
+        }
+    }
 }
 
 /// A positioned sound's start: silent until its first 3D update.

@@ -964,7 +964,8 @@ fn chase_camera(fixed: Res<Time<Fixed>>, ride: Option<Res<Ride>>, mut cams: Quer
 /// The results once the race is over (your finish): each place, with the
 /// times the game projects for riders still racing marked.
 fn results(race: &ssx3_ride::race::Race) -> String {
-    let Some(times) = race.results() else { return String::new() };
+    // As `race_results` took them (with no human player, the race's end).
+    let Some(times) = race.taken.clone().or_else(|| race.results()) else { return String::new() };
     let mut s = String::from("
 ");
     for (place, (k, t, projected)) in times.iter().enumerate() {
