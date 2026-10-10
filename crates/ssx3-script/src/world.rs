@@ -1824,6 +1824,29 @@ impl Runtime {
         Some(Vec3::new(m[3][0], m[3][1], m[3][2]))
     }
 
+    /// Native 31's placement and audio-frame refresh (`0x297678`,
+    /// `0x297CC8`). Object -1 uses the object's current base matrix;
+    /// AnimObject/AnimTeeter expose posed sub-objects through vtable
+    /// +0xD4/+0xEC, while the other represented kinds use instance +0x40.
+    /// None means no live object, or an unresolved animated sub-object.
+    pub fn held_sound_place(&self, id: u32, object: i32) -> Option<Vec3> {
+        if !self.objects.contains_key(&id) && !self.debounces.contains_key(&id) {
+            return None;
+        }
+        if object == -1 {
+            let m = self.follower_matrix(id).or_else(|| self.base(id)).or_else(|| self.instance_matrix(id))?;
+            return Some(m.w_axis.truncate());
+        }
+        if matches!(self.objects.get(&id), Some(ObjectKind::AnimObject | ObjectKind::AnimTeeter)) {
+            let info = &self.instances[*self.index.get(&id)?];
+            self.anim_models.get(&info.model)?;
+            self.anim_time(id)?;
+            let poses = self.poses(id)?;
+            return Some(poses.get(usize::try_from(object).ok()?)?.w_axis.truncate());
+        }
+        self.instance_place(id)
+    }
+
     /// Where a halo is: its model object's place in the world (the
     /// instance's posed or placed objects), or the instance's.
     pub fn halo_place(&self, id: u32, halo: &Halo) -> Option<Vec3> {
@@ -3163,6 +3186,40 @@ mod tests {
             })
             .collect();
         Runtime::new(8, Scripts::default(), instances, HashMap::new())
+    }
+
+    #[test]
+    fn held_sounds_follow_the_requested_animated_object() {
+        let mut rt = runtime(1);
+        rt.put_object(0, ObjectKind::AnimObject);
+        rt.anims.insert(0, AnimObject::new(0, 0.0, 10.0, 0.0, 1.0));
+        rt.anim_models.insert((8, 0), std::sync::Arc::new(AnimModel {
+            parents: vec![None, Some(0)],
+            locals: vec![Mat4::from_translation(Vec3::new(100.0, 0.0, 0.0)), Mat4::IDENTITY],
+            tracks: vec![None, Some(track(vec![(0, [20.0, 30.0, 0.0, 0.0])]))],
+        }));
+        rt.slide_followers.insert(0, Mat4::from_translation(Vec3::new(10.0, 0.0, 0.0)));
+        assert_eq!(rt.held_sound_place(0, -1), Some(Vec3::new(10.0, 0.0, 0.0)));
+        assert_eq!(rt.held_sound_place(0, 1), Some(Vec3::new(130.0, 0.0, 0.0)));
+        rt.anims.get_mut(&0).unwrap().time = 1.0;
+        assert_eq!(rt.held_sound_place(0, 1), Some(Vec3::new(160.0, 0.0, 0.0)));
+        // A wrapper without posed sub-objects falls back to the original
+        // instance place, even though its -1 base still follows a modifier.
+        rt.put_object(0, ObjectKind::Object);
+        assert_eq!(rt.held_sound_place(0, 1), Some(Vec3::ZERO));
+        assert_eq!(rt.held_sound_place(0, -1), Some(Vec3::new(10.0, 0.0, 0.0)));
+        rt.objects.remove(&0);
+        assert_eq!(rt.held_sound_place(0, 1), None);
+        assert_eq!(rt.held_sound_place(0, -1), None);
+    }
+
+    #[test]
+    fn held_sounds_do_not_invent_an_unavailable_animated_pose() {
+        let mut rt = runtime(1);
+        rt.put_object(0, ObjectKind::AnimObject);
+        rt.anims.insert(0, AnimObject::new(0, 0.0, 10.0, 0.0, 1.0));
+        assert_eq!(rt.held_sound_place(0, 0), None);
+        assert_eq!(rt.held_sound_place(0, -1), Some(Vec3::ZERO));
     }
 
     fn on(id: u32) -> Vec<Arg> {

@@ -470,6 +470,7 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, hud: Option<
                     // The event gate comes before stopping/replacing an
                     // existing instance slot (`sound_world_attach`).
                     let Some((s, reference)) = sound::world_sound(sound, true, rs.event_id) else { continue };
+                    let Some(at) = rt.held_sound_place(instance, object) else { continue };
                     rs.world_held.retain_mut(|(i, _, n, p)| {
                         let same = *i == instance && *n == sound;
                         if same {
@@ -479,7 +480,7 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, hud: Option<
                     });
                     if rs.world_held.len() < 30 {
                         let mut p = Playing::start(&mut audio, s.bank, s.slot, usize::MAX, Spatial::new(s.falloff, s.cutoff).with_reference(reference), s.volume, cat::EFFECTS);
-                        p.at = place(rt, instance);
+                        p.at = Some(Vec3::from(at));
                         rs.world_held.push((instance, object, sound, p));
                     }
                 }
@@ -492,11 +493,19 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, hud: Option<
                 }),
             }
         }
-        // Held sounds follow their instances (`0x297CC0`).
-        for (i, _, _, p) in rs.world_held.iter_mut() {
-            if let Some(at) = place(rt, *i) {
-                p.at = Some(at);
-            }
+        // The held slots refresh in audio_tick (`0x297CC8`), using the
+        // same object/sub-object selection as at attach. A released
+        // instance object stops its held slot rather than leaving it behind.
+        if frame_dt.is_some() {
+            rs.world_held.retain_mut(|(i, object, _, p)| {
+                if let Some(at) = rt.held_sound_place(*i, *object) {
+                    p.at = Some(Vec3::from(at));
+                    true
+                } else {
+                    p.stop();
+                    false
+                }
+            });
         }
     }
     // Timer passes are independent of the audio frame. Pause's kind 2
