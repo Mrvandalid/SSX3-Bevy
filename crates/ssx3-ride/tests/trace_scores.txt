@@ -364,3 +364,55 @@ snowjam-zoe-14.csv	value: pitch	1	1
 snowjam-zoe-14.csv	value: speed cap	285	2
 snowjam-zoe-14.csv	value: stance	2	2
 snowjam-zoe-14.csv	value: surface	2	2
+metrocity-allegra-2-race.csv	others: in another physics mode	743	102
+metrocity-allegra-2-race.csv	others: over 10 cm	2204	72
+metrocity-allegra-2-race.csv	others: within 10 cm	9002	1320
+metrocity-allegra-2-race.csv	player: game mode 0, port 1, in state 0	2	2
+metrocity-allegra-2-race.csv	player: game mode 0, port 1, in state 3	4	2
+metrocity-allegra-2-race.csv	player: game mode 0, port 2, in state 0	1	1
+metrocity-allegra-2-race.csv	player: game mode 0, port 4, in state 0	1	1
+metrocity-allegra-2-race.csv	player: game mode 1, port 0, in state 0	4	4
+metrocity-allegra-2-race.csv	player: game mode 1, port 4, in state 12	5	1
+metrocity-allegra-2-race.csv	player: game mode 1, port 4, in state 5	5	5
+metrocity-allegra-2-race.csv	player: game mode 2, port 0, in state 8	16	4
+metrocity-allegra-2-race.csv	player: game mode 2, port 1, in state 8	108	2
+metrocity-allegra-2-race.csv	player: game mode 3, port 0, in state 9	25	1
+metrocity-allegra-2-race.csv	player: game mode 3, port 1, in state 9	54	2
+metrocity-allegra-2-race.csv	player: game mode 3, port 2, in state 9	1	1
+metrocity-allegra-2-race.csv	player: game mode 4, port 1, in state 12	1	1
+metrocity-allegra-2-race.csv	player: game mode 4, port 1, in state 7	1	1
+metrocity-allegra-2-race.csv	player: over 10 cm, in state 0	3	3
+metrocity-allegra-2-race.csv	player: over 10 cm, in state 12	62	3
+metrocity-allegra-2-race.csv	player: over 10 cm, in state 2	1	1
+metrocity-allegra-2-race.csv	player: over 10 cm, in state 3	52	5
+metrocity-allegra-2-race.csv	player: over 10 cm, in state 4	4	4
+metrocity-allegra-2-race.csv	player: over 10 cm, in state 5	8	8
+metrocity-allegra-2-race.csv	player: over 10 cm, in state 7	49	6
+metrocity-allegra-2-race.csv	player: over 10 cm, in state 8	207	7
+metrocity-allegra-2-race.csv	player: over 10 cm, in state 9	22	2
+metrocity-allegra-2-race.csv	player: within 10 cm, in state 0	254	238
+metrocity-allegra-2-race.csv	player: within 10 cm, in state 10	339	1
+metrocity-allegra-2-race.csv	player: within 10 cm, in state 12	377	9
+metrocity-allegra-2-race.csv	player: within 10 cm, in state 2	151	25
+metrocity-allegra-2-race.csv	player: within 10 cm, in state 3	74	4
+metrocity-allegra-2-race.csv	player: within 10 cm, in state 4	5	5
+metrocity-allegra-2-race.csv	player: within 10 cm, in state 5	79	79
+metrocity-allegra-2-race.csv	player: within 10 cm, in state 6	6	2
+metrocity-allegra-2-race.csv	player: within 10 cm, in state 7	236	52
+metrocity-allegra-2-race.csv	player: within 10 cm, in state 8	286	8
+metrocity-allegra-2-race.csv	player: within 10 cm, in state 9	38	2
+metrocity-allegra-2-race.csv	random state	755	114
+metrocity-allegra-2-race.csv	value: air normal	683	50
+metrocity-allegra-2-race.csv	value: align	653	46
+metrocity-allegra-2-race.csv	value: board root	2385	125
+metrocity-allegra-2-race.csv	value: body	2520	196
+metrocity-allegra-2-race.csv	value: brake	38	1
+metrocity-allegra-2-race.csv	value: crouch	9	5
+metrocity-allegra-2-race.csv	value: height	320	33
+metrocity-allegra-2-race.csv	value: lean	29	5
+metrocity-allegra-2-race.csv	value: meter	471	12
+metrocity-allegra-2-race.csv	value: pitch	29	4
+metrocity-allegra-2-race.csv	value: speed cap	418	21
+metrocity-allegra-2-race.csv	value: spring	42	6
+metrocity-allegra-2-race.csv	value: stance	42	3
+metrocity-allegra-2-race.csv	value: surface	249	9

@@ -17,8 +17,9 @@ use ssx3_formats::world::{World, names::Names};
 use ssx3_ride::pad;
 use ssx3_ride::replay::{self, Options};
 
-/// The traces (Snow Jam, location 8), each with the model sizes it doesn't
-/// hold (`--size`). Trace 7 (from the gate, with grinding, crashes, a
+/// The traces, each with its location, the player's character (for a trace
+/// without the style mask) and the model sizes it doesn't hold (`--size`).
+/// Snow Jam (location 8) as Zoe: Trace 7 (from the gate, with grinding, crashes, a
 /// reset and riding switch) holds what the replay took then; trace 8
 /// adds the trick level and its timer, and an Uber grind; traces 9 and 10
 /// the bones and crash fields through air crashes into trees, and an Uber
@@ -26,18 +27,21 @@ use ssx3_ride::replay::{self, Options};
 /// rider's whole matrix and the last wall's normal, through carves, wall
 /// hits and crashes; trace 12 the sphere tree and the anim layers, with an
 /// Uber grind and a long boosted spin; trace 13 the layers' instances and
-/// the absorption; trace 14 punches, rider contact and crashes.
-const TRACES: [(&str, &[(usize, f32)]); 10] = [
-    ("snowjam-zoe-5.csv", &[(2, 1.0)]),
-    ("snowjam-zoe-6.csv", &[(2, 1.0)]),
-    ("snowjam-zoe-7.csv", &[]),
-    ("snowjam-zoe-8.csv", &[]),
-    ("snowjam-zoe-9.csv", &[]),
-    ("snowjam-zoe-10.csv", &[]),
-    ("snowjam-zoe-11.csv", &[]),
-    ("snowjam-zoe-12.csv", &[]),
-    ("snowjam-zoe-13.csv", &[]),
-    ("snowjam-zoe-14.csv", &[]),
+/// the absorption; trace 14 punches, rider contact and crashes. Metro City
+/// (location 16) as Allegra: trace 2, a whole race against five AI riders
+/// (`metrocity-allegra-2.csv` cut to its race, ticks 0–11932).
+const TRACES: [(&str, u8, &str, &[(usize, f32)]); 11] = [
+    ("snowjam-zoe-5.csv", 8, "zoe", &[(2, 1.0)]),
+    ("snowjam-zoe-6.csv", 8, "zoe", &[(2, 1.0)]),
+    ("snowjam-zoe-7.csv", 8, "zoe", &[]),
+    ("snowjam-zoe-8.csv", 8, "zoe", &[]),
+    ("snowjam-zoe-9.csv", 8, "zoe", &[]),
+    ("snowjam-zoe-10.csv", 8, "zoe", &[]),
+    ("snowjam-zoe-11.csv", 8, "zoe", &[]),
+    ("snowjam-zoe-12.csv", 8, "zoe", &[]),
+    ("snowjam-zoe-13.csv", 8, "zoe", &[]),
+    ("snowjam-zoe-14.csv", 8, "zoe", &[]),
+    ("metrocity-allegra-2-race.csv", 16, "allegra", &[]),
 ];
 
 #[test]
@@ -58,15 +62,15 @@ fn reference_traces_keep_their_score() {
     let anims = ssx3_ride::anim::Library::load(&root.join("extracted/DATA/CHAR")).map(Arc::new);
     let mut now = String::new();
     let mut present = BTreeSet::new();
-    for (name, sizes) in TRACES {
+    for (name, location, rider, sizes) in TRACES {
         let Ok(text) = std::fs::read_to_string(traces.join(name)) else {
             eprintln!("{name} missing; not scored");
             continue;
         };
         present.insert(name.to_string());
         let rows = Arc::new(replay::parse(&text).unwrap());
-        let opts = Options { resync: true, sizes: sizes.to_vec(), ..Options::default() };
-        let score = replay::score(&w, &names, 8, rows, map.clone(), anims.clone(), &opts).unwrap();
+        let opts = Options { resync: true, rider: rider.to_string(), sizes: sizes.to_vec(), ..Options::default() };
+        let score = replay::score(&w, &names, location, rows, map.clone(), anims.clone(), &opts).unwrap();
         for (kind, k) in &score.kinds {
             writeln!(now, "{name}\t{kind}\t{}\t{}", k.rows, k.stretches).unwrap();
         }
