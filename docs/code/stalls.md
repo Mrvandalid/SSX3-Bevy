@@ -53,6 +53,8 @@ Its object at `machine+0x370`: `+0x00` time, `+0x04` the stick smoothed, `+0x08`
 
 ## The port
 
+The [blend and release audit](stall-blends-audit.md) (2026-10-10) ports the exact entry rate, lean/animation-lean and pitch smoothing through the arc and plant, and the root fold before release clears lean, pitch and tilt. Animation lean and handplant balance remain intact. The arc's physics still precedes state input in the port; that phase-order difference remains registered.
+
 `stall::find` and `Stall` transcribe the search (with the spot's flag), the arc (its first step in the tick the stall starts: `rider_jump_to_target` sets mode 5 in the state step, before the physics), the reach anim's rate, the phases, the balance and the launch off the spot (`Stall::launch`); `Board::step` starts one with `Input::plant` and runs it; `Tricks` scores the plant, the time and the milestones and names the sequence at the end. The anims' time is summed as the EE sums it. What differs from the game is listed in [deviations.md](../deviations.md) (*Handplants*).
 
 ## Functions
@@ -72,5 +74,5 @@ Its object at `machine+0x370`: `+0x00` time, `+0x04` the stick smoothed, `+0x08`
 | `0x139548` | `arc_launch` | read | The launch velocity by the stall's phase, if still zero (*The launch*); 1 when it gives one. |
 | `0x139178` | `arc_leave` | read | Mode 5's leave: `arc_launch`, then the rider's velocity = the launch velocity. |
 | `0x139528` | — | read | Mode 5's post-step: `rider_bounds`. |
-| `0x1328B0` | `state_stall_enter` | read | State 0xB's entry: the lean and the anim lean aim at 0 at 0.05 a tick, phase 1, a sound (`0x29D970`), the reach anim played at the rate that makes it last the arc (its length / T/2), `+0x04` 0, layers 1 and 0 faded out over 0.33 s (gp−0x7568; layer 1 ported: the race stops it as the stall starts). |
+| `0x1328B0` | `state_stall_enter` | read | State 0xB's entry: the lean and the anim lean aim at 0 at 0.050000004 a tick (gp−0x756C, bits 0x3D4CCCCE), phase 1, a sound (`0x29D970`), the reach anim played at the rate that makes it last the arc (its length / T/2), `+0x04` 0, layers 1 and 0 faded out over 0.33 s (gp−0x7568; layer 1 ported: the race stops it as the stall starts). |
 | `0x132F98` | — | read | State 0xB's leave: phase `+0x32C` 0, the balance `+0x244` aims at 0 at 0.05 a tick. |

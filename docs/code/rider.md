@@ -280,3 +280,7 @@ Player scores and all other traces are unchanged. Mode mismatch increases becaus
 Remaining: the check decays still precede the state step, rail/tumble/gate/stall reset requests still run late, and the air-only object/predictor check on a reset's completion waits until the next tick. Those phase-order differences remain in `docs/deviations.md`.
 
 Validation: normal `cargo test -j 2` with the retail ISO passes, including 195 riding unit tests, exact literals and all ten trace baselines. Workspace and game clippy with `--all-targets` pass; all 20 game tests pass. The code map was regenerated. An extra `cargo fmt --all -- --check` reports widespread existing formatting differences across the repository; this change retains the surrounding style.
+
+### Reset completion's air-only checks (2026-10-10)
+
+The [completion audit](reset-completion-audit.md) verifies `state_reset` (`0x12F398`), `rider_tick_checks` (`0x1210B0`) and air entry (`0x1399E0`). The object/predictor check now runs on the completion tick after the switch to air, rather than on the next tick. A triggered reset preserves the completion events but freezes physics immediately. Air entry clears the old prediction before this check. A completion without a restart still skips the same tick's air integration, predictor search and smoothing; that remaining phase-order gap is registered separately.
