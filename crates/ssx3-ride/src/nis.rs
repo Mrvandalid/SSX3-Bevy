@@ -15,7 +15,7 @@
 use std::sync::Arc;
 
 use glam::{Vec3, Vec4};
-use ssx3_formats::nis::{CameraExt, Filter, Script, Track, Transition};
+use ssx3_formats::nis::{ActorExt, CameraExt, Filter, Script, Track, Transition};
 
 use crate::camera::ScriptView;
 use crate::rand::Rand;
@@ -265,6 +265,19 @@ impl Sequence {
         self.objects.get(object).and_then(|o| o.as_ref()).and_then(|t| t.get(track)).map_or(0.0, TrackState::value)
     }
 
+    /// The newest live clip of an object's clip track: its key and time.
+    fn live_clip(&self, object: usize, track: usize) -> Option<(usize, f32)> {
+        match self.objects.get(object).and_then(|o| o.as_ref()).and_then(|t| t.get(track)) {
+            Some(TrackState::Clips { live, .. }) => live.first().map(|c| (c.key, c.time)),
+            _ => None,
+        }
+    }
+
+    /// Whether the object's tracks are open (begun, not yet ended).
+    fn open(&self, object: usize) -> bool {
+        self.objects.get(object).is_some_and(Option::is_some)
+    }
+
     /// The live intervals of an object's track, newest first.
     fn intervals(&self, object: usize, track: usize) -> &[usize] {
         match self.objects.get(object).and_then(|o| o.as_ref()).and_then(|t| t.get(track)) {
@@ -467,6 +480,13 @@ pub trait Places {
     /// `world_segment_all` (`0x3364A0`): the height of the surface nearest
     /// `at.z` on the vertical through `at`, 1 km up and down.
     fn ground(&self, at: Vec3) -> Option<f32>;
+    /// The start of the rider cast in `role` (`0x279C40`, then
+    /// `nis_rider_start_frame` `0x27B478`): its grid slot's start record's
+    /// place, pitch (the atan of its direction's z over its horizontal
+    /// length) and yaw (the direction's heading).
+    fn rider(&self, _role: usize) -> Option<(Vec3, f32, f32)> {
+        None
+    }
 }
 
 /// A mark's place, pitch and yaw from its instance's stored rows (a pure
@@ -494,14 +514,65 @@ pub fn mark_frame(rows: [[f32; 4]; 4]) -> (Vec3, f32, f32) {
     (Vec3::new(rows[3][0], rows[3][1], rows[3][2]), z.asin(), yaw)
 }
 
+/// The racer cast in `role` (`0x279C40`, by the riders' manager's lists):
+/// 3 the player (the players' list, `+0x40`), 5–9 the AI riders (`+0x48`,
+/// then the others' `+0x5C`), 15–20 every rider (`+0x28`); the race's
+/// racers are the player then the AI riders. Roles 0–2 (the queue entry's
+/// cast) and 10–14 aren't a race's.
+pub fn cast_racer(role: usize) -> Option<usize> {
+    match role {
+        3 => Some(0),
+        5..=9 => Some(role - 4),
+        15..=20 => Some(role - 15),
+        _ => None,
+    }
+}
+
+/// A rider's start as a reference (`nis_rider_start_frame`, `0x27B478`):
+/// its grid slot's start record (`pathman_find_start(…, 1, slot)`) place,
+/// the yaw its direction's heading (±π/2 on the y axis, 0 when it has no
+/// horizontal part) and the pitch the atan of its z over its horizontal
+/// length (±π/2 when it has none).
+pub fn start_frame(place: Vec3, dir: Vec3) -> (Vec3, f32, f32) {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let heading = |x: f32, y: f32, none: f32| {
+        if x == 0.0 {
+            if y == 0.0 {
+                none
+            } else if y >= 0.0 {
+                FRAC_PI_2
+            } else {
+                -FRAC_PI_2
+            }
+        } else {
+            let t = (y / x).atan();
+            if x < 0.0 {
+                if y > 0.0 { t + PI } else { t - PI }
+            } else {
+                t
+            }
+        }
+    };
+    let yaw = heading(dir.x, dir.y, 0.0);
+    let h = (dir.x * dir.x + dir.y * dir.y).sqrt();
+    let pitch = heading(h, dir.z, 0.0);
+    (place, pitch, yaw)
+}
+
 /// The race event's marks and the world under them.
 pub struct WorldPlaces<'a> {
     /// Each mark's place, pitch and yaw ([`mark_frame`]), by index.
     pub marks: &'a [Option<(Vec3, f32, f32)>],
     pub world: &'a crate::collide::CollisionWorld,
+    /// Each racer's start ([`start_frame`]), by racer.
+    pub starts: &'a [(Vec3, f32, f32)],
 }
 
 impl Places for WorldPlaces<'_> {
+    fn rider(&self, role: usize) -> Option<(Vec3, f32, f32)> {
+        self.starts.get(cast_racer(role)?).copied()
+    }
+
     fn mark(&self, index: usize) -> Option<(Vec3, f32, f32)> {
         *self.marks.get(index)?
     }
@@ -573,10 +644,15 @@ pub fn reference(kind: u8, places: &dyn Places) -> (Vec3, [f32; 3]) {
         0x20 | 0x21 => (kind as usize - 0x16, false, 0.0),
         0x22..=0x24 => (kind as usize - 0x16, true, 0.0),
         0x25..=0x27 => (kind as usize - 0x16, false, 0.0),
-        // The riders by role (1–0x12, 0x28–0x3C) and the podium's places
-        // (0x14–0x16) aren't ported: no race intro is set by them. (The
-        // marks are the race event's table's; a script's byte asking for
-        // section 43's isn't read.)
+        // The rider in role k + 2: its start (`0x27B478`), roll 0.
+        0x01..=0x12 => {
+            let Some((p, pitch, yaw)) = places.rider(kind as usize + 2) else { return none };
+            return (p, [0.0, pitch, yaw]);
+        }
+        // The riders by role from 0x28 (`0x27B670`) and the podium's places
+        // (0x14–0x16) aren't read: no race intro is set by them. (The marks
+        // are the race event's table's; a script's byte asking for section
+        // 43's isn't read.)
         _ => return none,
     };
     let Some((mut p, pitch, yaw)) = places.mark(mark) else { return none };
@@ -612,19 +688,56 @@ impl ScriptCam {
     /// its bytes, degrees), then its reference's (yaw, pitch, roll and
     /// place); the angles its own plus the reference's.
     fn place(&mut self, ext: &CameraExt, places: &dyn Places) {
-        let [yaw, pitch, roll] = ext.turn.map(|a| a * DEG);
-        let own = Frame::translation(Vec3::from(ext.offset));
-        let own = Frame::rotation(Vec3::Z, -yaw).then(&own);
-        let own = Frame::rotation(Vec3::Y, pitch).then(&own);
-        let own = Frame::rotation(Vec3::X, roll).then(&own);
-        let (p, [r_roll, r_pitch, r_yaw]) = reference(ext.reference, places);
-        let reff = Frame::translation(p);
-        let reff = Frame::rotation(Vec3::Z, -r_yaw).then(&reff);
-        let reff = Frame::rotation(Vec3::Y, r_pitch).then(&reff);
-        let reff = Frame::rotation(Vec3::X, r_roll).then(&reff);
-        self.frame = own.then(&reff);
-        self.angles = [roll + r_roll, pitch + r_pitch, yaw + r_yaw];
+        (self.frame, self.angles) = object_frame(ext.offset, ext.turn, ext.reference, places);
     }
+}
+
+/// An object's frame and angles from its own place and turn and its
+/// reference (the cameras' `0x27D698`, the riders' `rider_actor_place`
+/// `0x27F720`): the own place, turned by the yaw about Z, the pitch about Y
+/// and the roll about X (degrees), then the reference's the same way; the
+/// angles (roll, pitch, yaw) the own plus the reference's.
+pub fn object_frame(offset: [f32; 3], turn: [f32; 3], kind: u8, places: &dyn Places) -> (Frame, [f32; 3]) {
+    let [yaw, pitch, roll] = turn.map(|a| a * DEG);
+    let own = Frame::translation(Vec3::from(offset));
+    let own = Frame::rotation(Vec3::Z, -yaw).then(&own);
+    let own = Frame::rotation(Vec3::Y, pitch).then(&own);
+    let own = Frame::rotation(Vec3::X, roll).then(&own);
+    let (p, [r_roll, r_pitch, r_yaw]) = reference(kind, places);
+    let reff = Frame::translation(p);
+    let reff = Frame::rotation(Vec3::Z, -r_yaw).then(&reff);
+    let reff = Frame::rotation(Vec3::Y, r_pitch).then(&reff);
+    let reff = Frame::rotation(Vec3::X, r_roll).then(&reff);
+    (own.then(&reff), [roll + r_roll, pitch + r_pitch, yaw + r_yaw])
+}
+
+/// A rider cast in the playing script (type 5): what its object hands the
+/// rider each step (`0x27C6D8`): its own bytes, the newest live clip of
+/// its first clip track, and its six curves (tracks 3–8: a place x, y, z
+/// in its frame and a roll, pitch and yaw, degrees).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Actor {
+    /// The script (`scmaster.dat` index) and its object.
+    pub script: usize,
+    pub object: usize,
+    pub ext: ActorExt,
+    pub clip: Option<ActorClip>,
+    pub values: [f32; 6],
+}
+
+/// A live clip of an actor (`0x273588`'s record): the clip (the `value`-th
+/// non-empty clip of the script's anim bank, `0x280248`), the frame it
+/// starts at, its time (frames, run on at its rate), its rate, the blend's
+/// frames (`word`) and its own bytes (`+0x00` the roots turned round, `+0x01`
+/// the rider moved to the clip's root, `+0x02` moved on by its forward).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActorClip {
+    pub value: u32,
+    pub start: u16,
+    pub time: f32,
+    pub rate: f32,
+    pub word: u32,
+    pub extra: Vec<u8>,
 }
 
 
@@ -1385,6 +1498,31 @@ impl Nis {
             })
             .collect()
     }
+
+    /// The riders cast in the script playing, as their objects stand
+    /// (type 5, begun and not ended).
+    pub fn actors(&self) -> Vec<Actor> {
+        let Some(ch) = self.active.or_else(|| (0..2).find(|&c| self.players[c].seq.is_some())) else { return Vec::new() };
+        let Some(seq) = self.players[ch].seq.as_ref() else { return Vec::new() };
+        seq.script
+            .objects
+            .iter()
+            .enumerate()
+            .filter(|(k, o)| o.kind == 5 && seq.open(*k))
+            .filter_map(|(k, o)| {
+                let ext = ActorExt::parse(&o.ext)?;
+                let clip = match (seq.live_clip(k, 0), o.tracks.first()) {
+                    (Some((key, time)), Some(Track::Clips(keys))) => keys.get(key).map(|c| ActorClip { value: c.value, start: c.start, time, rate: c.rate, word: c.word, extra: c.extra.clone() }),
+                    _ => None,
+                };
+                let mut values = [0.0; 6];
+                for (i, v) in values.iter_mut().enumerate() {
+                    *v = seq.value(k, 3 + i);
+                }
+                Some(Actor { script: seq.id, object: k, ext, clip, values })
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -1513,6 +1651,66 @@ mod tests {
         assert_eq!((p, pitch, yaw), (Vec3::new(5.0, 6.0, 7.0), 0.0, std::f32::consts::FRAC_PI_2));
         let back = [[-1.0, -0.0, 0.0, 0.0], [0.0, -1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0; 4]];
         assert_eq!(mark_frame(back).2, -std::f32::consts::PI);
+    }
+
+    #[test]
+    fn a_start_faces_its_direction() {
+        let (p, pitch, yaw) = start_frame(Vec3::new(1.0, 2.0, 3.0), Vec3::new(0.0, -2.0, 0.0));
+        assert_eq!((p, pitch, yaw), (Vec3::new(1.0, 2.0, 3.0), 0.0, -std::f32::consts::FRAC_PI_2));
+        assert_eq!(start_frame(Vec3::ZERO, Vec3::new(0.0, 0.0, -1.0)).1, -std::f32::consts::FRAC_PI_2);
+        assert!((start_frame(Vec3::ZERO, Vec3::new(-1.0, 0.0, -1.0)).1 + std::f32::consts::FRAC_PI_4).abs() < 1e-6);
+        assert_eq!(cast_racer(16), Some(1));
+        assert_eq!(cast_racer(3), Some(0));
+        assert_eq!(cast_racer(11), None);
+    }
+
+    /// A rider cast in role 15 (every rider's first), referenced to its own
+    /// start (13), its clip 2 from frame 0 to 10.
+    #[test]
+    fn an_actor_plays_its_clip_from_its_start() {
+        use ssx3_formats::nis::ClipKey;
+        let mut ext = vec![16, 13, 0, 0, 0, 1, 0, 1];
+        for f in [0.0f32, 0.0, 0.0, 0.0, 0.0, 0.0] {
+            ext.extend_from_slice(&f.to_le_bytes());
+        }
+        let clip = ClipKey { slot: 0, start: 0, end: 10, value: 2, time: 0, rate: 1.0, word: 0, extra: vec![0; 4] };
+        let mut tracks = vec![Track::Clips(vec![clip]), Track::Clips(Vec::new()), Track::Events(Vec::new())];
+        tracks.extend([0.0, 0.0, 30.0, 0.0, 0.0, 0.0].map(curve));
+        let rider = Object { kind: 5, length: 10, ext, tracks };
+        let s = Arc::new(Script { hash: 0, header: Some(Header::default()), objects: vec![rider] });
+        let mut lib = library();
+        lib.scripts[0] = Some(s.clone());
+        lib.scripts[1] = Some(s);
+        let mut clock = Rand::seeded(1);
+        let roles = [0u32; 21];
+        let mut nis = Nis::default();
+        nis.queue_intro(0, 1, &lib, &roles, &mut clock);
+        nis.prepare(0, &lib, &roles, &mut clock);
+        nis.start(0, false, true, &lib, &Flat);
+        let a = nis.actors();
+        assert_eq!(a.len(), 1);
+        assert_eq!((a[0].ext.role, a[0].ext.reference, a[0].ext.flags[3]), (16, 13, 1));
+        assert_eq!(a[0].clip.as_ref().map(|c| (c.value, c.time)), Some((2, 0.0)));
+        assert_eq!(a[0].values[2], 30.0);
+        nis.tick(&lib, &roles, &mut clock, false, &Flat);
+        nis.tick(&lib, &roles, &mut clock, false, &Flat);
+        assert_eq!(nis.actors()[0].clip.as_ref().map(|c| c.time), Some(2.0));
+        // Its reference: the start of the rider in role 15.
+        struct Starts;
+        impl Places for Starts {
+            fn mark(&self, _: usize) -> Option<(Vec3, f32, f32)> {
+                None
+            }
+            fn ground(&self, _: Vec3) -> Option<f32> {
+                None
+            }
+            fn rider(&self, role: usize) -> Option<(Vec3, f32, f32)> {
+                (role == 15).then_some((Vec3::new(100.0, 0.0, 0.0), 0.0, std::f32::consts::FRAC_PI_2))
+            }
+        }
+        let (frame, angles) = object_frame([10.0, 0.0, 0.0], [0.0; 3], 13, &Starts);
+        assert!((frame.point(Vec3::ZERO) - Vec3::new(100.0, 10.0, 0.0)).length() < 1e-4, "{:?}", frame.point(Vec3::ZERO));
+        assert_eq!(angles[2], std::f32::consts::FRAC_PI_2);
     }
 
     #[test]

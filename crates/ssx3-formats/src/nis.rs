@@ -356,6 +356,38 @@ impl CameraExt {
     }
 }
 
+/// A rider's own bytes (type 5, 0x20; `actor_ext` `0x27C680`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActorExt {
+    /// Its role in the cast plus 1 (0 any rider; `0x280288`).
+    pub role: u8,
+    /// Its reference (`nis_reference_frame` `0x279E00`).
+    pub reference: u8,
+    /// The characters it is made for (bit k character k; 0 any).
+    pub characters: u16,
+    /// `+0x04`–`+0x07` (`rider_reset_for_run` `0x123640`): `+0x04` into
+    /// `Rider+0xAD0`, `+0x06` the worn items' parts hidden, `+0x07` into
+    /// `Rider+0xAFC` (the velocity from the hips' motion).
+    pub flags: [u8; 4],
+    pub offset: [f32; 3],
+    /// Yaw, pitch and roll (`+0x14`, `+0x18`, `+0x1C`), degrees.
+    pub turn: [f32; 3],
+}
+
+impl ActorExt {
+    pub fn parse(ext: &[u8]) -> Option<ActorExt> {
+        let f = |i: usize| Some(f32::from_le_bytes(ext.get(i..i + 4)?.try_into().ok()?));
+        Some(ActorExt {
+            role: *ext.first()?,
+            reference: *ext.get(1)?,
+            characters: u16::from_le_bytes(ext.get(2..4)?.try_into().ok()?),
+            flags: ext.get(4..8)?.try_into().ok()?,
+            offset: [f(8)?, f(0xC)?, f(0x10)?],
+            turn: [f(0x14)?, f(0x18)?, f(0x1C)?],
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

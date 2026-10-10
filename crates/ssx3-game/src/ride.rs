@@ -62,12 +62,15 @@ fn sync_clips(
     anim: Option<Res<crate::rider::Animation>>,
     inspect: Option<Res<crate::inspect::Inspect>>,
     mut riders: Query<(&RacerIndex, &mut Clips, Option<&mut Lean>, Option<&mut crate::rider::Flap>)>,
+    hud: Option<Res<crate::hud::GameHud>>,
 ) {
     let Some(ride) = ride else { return };
     let bank = anim.as_ref().and_then(|a| ssx3_formats::rider::afl::parse(&a.data).ok());
     // Frozen (`crate::inspect`), the drawn frame is the tick last run's: the
-    // clips as it left them, not run on.
-    let extra = if inspect.is_some_and(|i| i.frozen) { 0.0 } else { fixed.overstep().as_secs_f32() };
+    // clips as it left them, not run on; likewise while the race's flow
+    // holds the riders (no step runs, so none is between two).
+    let held = hud.as_ref().is_some_and(|h| !h.race_runs() || h.paused());
+    let extra = if inspect.is_some_and(|i| i.frozen) || held { 0.0 } else { fixed.overstep().as_secs_f32() };
     for (index, mut c, lean, flap) in &mut riders {
         let Some(r) = ride.race.racers.get(index.0) else { continue };
         // The wind the flap anims read: the board's velocity, and a stall.
@@ -893,6 +896,19 @@ fn place_visuals(
     }
     let mut board_at = vec![None; ride.race.racers.len()];
     for (root, rider, index, mut board) in &mut riders {
+        // A racer a cinematic drives: its model at its root in its frame
+        // (`crate::nis::Acting`), the clip's pose as it is.
+        if let Some(a) = ride.cine.acting.get(index.0).and_then(Option::as_ref) {
+            let (forward, side, up) = a.axes();
+            let axes = Mat3::from_cols(dir_to_bevy(side), dir_to_bevy(forward), dir_to_bevy(up)) * (0.01 * ride.race.racers[index.0].board.size());
+            let at = crate::world::to_bevy(a.pos.to_array());
+            let base = Mat4::from_cols(axes.x_axis.extend(0.0), axes.y_axis.extend(0.0), axes.z_axis.extend(0.0), at.extend(1.0));
+            if let Ok(mut t) = transforms.get_mut(root) {
+                *t = Transform::from_matrix(base);
+            }
+            board_at[index.0] = Some(base * board.board_matrix(&rider.board_bind));
+            continue;
+        }
         let (feet, nose, up) = pose(&ride, index.0, alpha);
         let racer = &ride.race.racers[index.0];
         // Model space is cm with Z up. In the riding clips the left foot leads

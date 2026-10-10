@@ -18,7 +18,8 @@
 //! where the game's picture is 4:3) and its planes. Each racer's box is
 //! `rider_bounds`'s about its root as drawn (between its last two steps)
 //! in its frame's axes of the step, and a lost board's the box of the
-//! board's four spheres. Every racer counts as set up, shown and not
+//! board's four spheres; a cinematic's actor's the box `rider_actor_step`
+//! leaves about its hips (`crate::nis::Acting`). Every racer counts as set up, shown and not
 //! hidden; the occluders aren't tested (`docs/deviations.md`).
 
 use bevy::camera::visibility::VisibilitySystems;
@@ -68,12 +69,20 @@ fn game(v: Vec3) -> Vec3 {
 
 /// Which racers are in view `v`, each drawn `alpha` of the way between its
 /// last two ticks.
-fn visible(ride: &crate::ride::Ride, alpha: f32, v: &View) -> Vec<bool> {
+fn visible(ride: &crate::ride::Ride, alpha: f32, v: &View, hips: &[Option<Vec3>]) -> Vec<bool> {
     ride.race
         .racers
         .iter()
         .enumerate()
         .map(|(k, racer)| {
+            // A racer a cinematic drives: the box `rider_actor_step` leaves
+            // (`0x124788`: about its hips' x and y and its root's height, in
+            // its frame's axes), no lost board.
+            if let Some(a) = ride.cine.acting.get(k).and_then(Option::as_ref) {
+                let (forward, side, up) = a.axes();
+                let at = hips.get(k).copied().flatten().map_or(a.pos, |h| Vec3::new(h.x, h.y, a.pos.z));
+                return view::rider_visible(v, view::rider_bounds(at, side, forward, up), None);
+            }
             // The rider's box (`rider_bounds`) about its root as drawn.
             let b = &racer.board;
             let root = ride.prev.get(k).map_or(b.pos, |p| p.pos.lerp(b.pos, alpha));
@@ -96,6 +105,8 @@ fn decide(
     mut in_view: ResMut<InView>,
     mut models: Query<(&RacerIndex, &mut Visibility), Without<BoardOf>>,
     mut boards: Query<(&BoardOf, &mut Visibility)>,
+    riders: Query<(&RacerIndex, &crate::rider::Rider)>,
+    globals: Query<&GlobalTransform>,
 ) {
     let last_race = last_race.get(&race_epoch);
     in_view.0.clear();
@@ -113,7 +124,14 @@ fn decide(
         far: far * 100.0,
     };
     let alpha = fixed.overstep_fraction();
-    in_view.0 = visible(&ride, alpha, &v);
+    // Each racer's hips bone in the world (game axes, cm).
+    let mut hips = vec![None; ride.race.racers.len()];
+    for (index, rider) in &riders {
+        if let (Some(h), Some(g)) = (hips.get_mut(index.0), rider.joints.first().and_then(|&j| globals.get(j).ok())) {
+            *h = Some(game(g.translation()) * 100.0);
+        }
+    }
+    in_view.0 = visible(&ride, alpha, &v, &hips);
     // Which riders the game draws: those in the chase camera's view, which
     // is the race camera's (`chase_camera`). Another camera drawing (the fly
     // camera, `crate::inspect`'s) takes the race camera's view as the chase
@@ -132,7 +150,7 @@ fn decide(
         if race.is_some() {
             *last_race = race;
         }
-        last_race.as_ref().map_or_else(|| vec![false; in_view.0.len()], |r| visible(&ride, alpha, r))
+        last_race.as_ref().map_or_else(|| vec![false; in_view.0.len()], |r| visible(&ride, alpha, r, &hips))
     };
     if chasing {
         // Kept for a camera taking the chase camera's place.

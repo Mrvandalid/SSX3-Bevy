@@ -444,7 +444,8 @@ pub fn tick(
         let ctx = ui::Ctx { lui: &hud.assets.textures, strings: &hud.strings, fonts: [&hud.assets.fefont, &hud.assets.hudfont] };
         // The state step calls on the script engine's cinematics.
         let r = &mut *ride;
-        let mut calls = crate::nis::Calls { cine: &mut r.cine, clock: &mut clock.0, world: &r.world };
+        let starts = crate::nis::starts(&r.race);
+        let mut calls = crate::nis::Calls { cine: &mut r.cine, clock: &mut clock.0, world: &r.world, starts: &starts };
         hud.flow.tick_with(&ctx, &input, pressed[0], &status, &mut calls);
     }
     // The overlays' UI sounds (`OVUISound`).
@@ -491,8 +492,14 @@ pub fn tick(
     {
         let r = &mut *ride;
         if hud.flow.overlays.game_states.is_empty() {
-            let places = ssx3_ride::nis::WorldPlaces { marks: &r.cine.marks, world: &r.world };
+            let starts = crate::nis::starts(&r.race);
+            let marks = r.cine.marks.clone();
+            let places = ssx3_ride::nis::WorldPlaces { marks: &marks, world: &r.world, starts: &starts };
             r.cine.nis.tick(&r.cine.lib, &r.cine.roles, &mut clock.0, pressed[1], &places);
+            // The cast riders' side of the step (their objects' begin and
+            // tick).
+            let characters: Vec<usize> = r.race.racers.iter().map(|x| x.board.character).collect();
+            crate::nis::actors_step(&mut r.cine, &characters, &places);
         }
         for o in std::mem::take(&mut r.cine.nis.out) {
             match o {

@@ -29,6 +29,109 @@ pub struct Cine {
     pub mode: usize,
     /// The engine's cuts as the camera last took them.
     pub cuts_seen: u32,
+    /// Each script's anim bank (`anm<index>.afl`, `scriptanim_bank_add`
+    /// `0x275228`), by its `scmaster.dat` index.
+    pub banks: std::collections::HashMap<usize, Vec<u8>>,
+    /// The racers the cinematic drives (`Rider+0xAC4`), by racer.
+    pub acting: Vec<Option<Acting>>,
+}
+
+/// A racer as a cinematic's actor (`Rider+0xAC4` set by
+/// `rider_reset_for_run`, `0x123640`, as its object begins; cleared by
+/// `rider_object_restart`, `0x123B48`, as it ends): placed and turned by
+/// its object's frame and curves and posed by the script's clip
+/// (`rider_actor_step`, `0x124788`), its own anim time and pose not run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Acting {
+    pub script: usize,
+    pub object: usize,
+    /// The object's frame and angles (`Rider+0x700`, `+0x740`;
+    /// `rider_actor_place` `0x27F720`), as it began.
+    pub frame: ssx3_ride::nis::Frame,
+    pub angles: [f32; 3],
+    /// Its root (`+0x110`) and frame (`+0x120`), game axes.
+    pub pos: Vec3,
+    pub rot: Quat,
+    /// The script's clip playing (the bank's clip index) and its time (s);
+    /// none while anim 5 plays (before the first clip, or after the last).
+    pub clip: Option<(usize, f32)>,
+}
+
+impl Acting {
+    /// The root and frame from the object's six curves (place in its frame,
+    /// roll, pitch and yaw in degrees): at the start (`0x123640`) the place
+    /// through the frame and the turn `euler_to_quat` (`0x1241C0`) of the
+    /// pitch and roll, times the yaw less a quarter turn about Z (the
+    /// rider's frame has its forward along its Y); each step (`0x124788`)
+    /// moved by the curves' change through the frame and turned by their
+    /// change (none of the race intros' curves change).
+    fn place(&mut self, v: &[f32; 6]) {
+        self.pos = self.frame.point(Vec3::new(v[0], v[1], v[2]));
+        let [roll, pitch, yaw] = [v[3] * DEG + self.angles[0], v[4] * DEG + self.angles[1], v[5] * DEG + self.angles[2]];
+        self.rot = Quat::from_rotation_z(yaw - std::f32::consts::FRAC_PI_2) * Quat::from_rotation_y(pitch) * Quat::from_rotation_x(roll);
+    }
+
+    /// The rider's forward (`+0x1B0`), side and up in its frame.
+    pub fn axes(&self) -> (Vec3, Vec3, Vec3) {
+        (self.rot * Vec3::Y, self.rot * Vec3::X, self.rot * Vec3::Z)
+    }
+}
+
+use ssx3_ride::nis::DEG;
+
+/// The `value`-th non-empty clip (a name hash) of a script's bank: the
+/// bank's clip list (`scriptanim_bank_add`, `0x275228`; `0x280248`).
+fn bank_clip(bank: &afl::Bank, value: u32) -> Option<usize> {
+    bank.clips.iter().enumerate().filter(|(_, c)| c.hash != 0).nth(value as usize).map(|(k, _)| k)
+}
+
+use ssx3_formats::rider::afl;
+
+/// The racer an actor binds (`rider_actor_binds`, `0x280180`): the rider
+/// cast in its role (`0x279C40`: 3 the player, 5–9 the AI riders, 15–20
+/// every rider; role 0 any, the first registered), if the object is made
+/// for its character.
+fn cast(role: u8, characters: u16, racers: &[usize]) -> Option<usize> {
+    let k = if role == 0 { 0 } else { ssx3_ride::nis::cast_racer(usize::from(role) - 1)? };
+    let c = *racers.get(k)?;
+    (characters == 0 || u32::from(characters) & (1 << c) != 0).then_some(k)
+}
+
+/// The cinematic's riders after the engine's step (each object's begin and
+/// tick, `0x2737D0`, `0x274110`): an actor's racer begins acting as its
+/// object begins (`rider_reset_for_run`: placed by its frame, anim 5), takes
+/// a clip begun this frame from its time (`0x124788` with flag 1: at
+/// `time / 60` s, the rate its own), is placed by its curves; one whose
+/// object ended stops (`rider_object_restart`: back to its grid slot as
+/// `rider_restart` leaves it, which in the port it never left).
+pub fn actors_step(cine: &mut Cine, characters: &[usize], places: &dyn ssx3_ride::nis::Places) {
+    let actors = cine.nis.actors();
+    cine.acting.resize(characters.len(), None);
+    let mut bound = vec![false; characters.len()];
+    for a in &actors {
+        let Some(k) = cast(a.ext.role, a.ext.characters, characters) else { continue };
+        if bound[k] {
+            continue;
+        }
+        bound[k] = true;
+        let fresh = cine.acting[k].as_ref().is_none_or(|x| (x.script, x.object) != (a.script, a.object));
+        if fresh {
+            let (frame, angles) = ssx3_ride::nis::object_frame(a.ext.offset, a.ext.turn, a.ext.reference, places);
+            cine.acting[k] = Some(Acting { script: a.script, object: a.object, frame, angles, pos: Vec3::ZERO, rot: Quat::IDENTITY, clip: None });
+        }
+        let bank = cine.banks.get(&a.script).and_then(|d| afl::parse(d).ok());
+        let Some(x) = cine.acting[k].as_mut() else { continue };
+        x.clip = match (&a.clip, &bank) {
+            (Some(c), Some(bank)) => bank_clip(bank, c.value).map(|clip| (clip, c.time / 60.0)),
+            _ => None,
+        };
+        x.place(&a.values);
+    }
+    for (k, b) in bound.iter().enumerate() {
+        if !b {
+            cine.acting[k] = None;
+        }
+    }
 }
 
 impl Cine {
@@ -87,8 +190,22 @@ impl Cine {
         for (k, &c) in characters.iter().take(6).enumerate() {
             roles[15 + k] = bit(c);
         }
-        Cine { nis: Nis::default(), lib, roles, marks, mode, cuts_seen: 0 }
+        // Each script's anim bank, loaded with it.
+        let banks = lib.scripts.iter().enumerate().filter(|(_, s)| s.is_some()).filter_map(|(k, _)| Some((k, std::fs::read(dir.join(format!("{k:08}.big/anm{k:08}.afl"))).ok()?))).collect();
+        Cine { nis: Nis::default(), lib, roles, marks, mode, cuts_seen: 0, banks, acting: Vec::new() }
     }
+}
+
+/// Each racer's start as the cinematics' references take it
+/// (`ssx3_ride::nis::start_frame`): its grid slot's start record.
+pub fn starts(race: &ssx3_ride::race::Race) -> Vec<(Vec3, f32, f32)> {
+    let c = &race.course;
+    (0..race.racers.len())
+        .map(|k| {
+            let (p, d) = c.starts.get(k).or(c.starts.first()).copied().unwrap_or_else(|| (c.line.at(0.0), c.line.direction(0.0)));
+            ssx3_ride::nis::start_frame(p, d)
+        })
+        .collect()
 }
 
 /// The race flow's calls on the engine (`ssx3_hud::flow::Cinematics`).
@@ -96,6 +213,7 @@ pub struct Calls<'a> {
     pub cine: &'a mut Cine,
     pub clock: &'a mut Rand,
     pub world: &'a CollisionWorld,
+    pub starts: &'a [(Vec3, f32, f32)],
 }
 
 impl ssx3_hud::flow::Cinematics for Calls<'_> {
@@ -111,7 +229,7 @@ impl ssx3_hud::flow::Cinematics for Calls<'_> {
 
     fn start(&mut self, ch: usize, with_transition: bool, now: bool) -> u8 {
         let c = &mut *self.cine;
-        let places = WorldPlaces { marks: &c.marks, world: self.world };
+        let places = WorldPlaces { marks: &c.marks, world: self.world, starts: self.starts };
         c.nis.start(ch, with_transition, now, &c.lib, &places)
     }
 

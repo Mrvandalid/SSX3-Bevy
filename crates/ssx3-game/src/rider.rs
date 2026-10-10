@@ -529,12 +529,18 @@ pub fn spawn(
             mesh.insert_indices(Indices::U32(m.indices.clone()));
             let mesh = meshes.add(mesh);
             let skin = SkinnedMesh { inverse_bindposes: inverse_bindposes.clone(), joints: skin_joints.clone() };
+            // Bevy's frustum test would take the part's box in its bind
+            // pose, wherever the clip moves it (a cinematic's clips carry
+            // the rider metres from its root): the game culls a rider only
+            // by `rider_visible` (`crate::in_view`) and draws every triangle
+            // in view, so the parts opt out.
+            let cull = bevy::camera::visibility::NoFrustumCulling;
             // A blended part twice: its failing pixels drawn after it.
             if let Some(failing) = failing {
-                let child = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(failing), skin.clone())).id();
+                let child = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(failing), skin.clone(), cull.clone())).id();
                 commands.entity(root).add_child(child);
             }
-            let child = commands.spawn((Mesh3d(mesh), MeshMaterial3d(material), skin)).id();
+            let child = commands.spawn((Mesh3d(mesh), MeshMaterial3d(material), skin, cull)).id();
             commands.entity(root).add_child(child);
         }
     }
@@ -832,6 +838,22 @@ pub fn animate(
                 c.reaction = r.step(dt, clip_length(&bank, r.clip)).then_some(r);
             }
         }
+        // A racer a cinematic drives (`Rider+0xAC4`) is posed by the
+        // script's clip alone (`rider_actor_step` `0x124788`: on a fresh
+        // controller, unmirrored, its roots unturned; `crate::nis::Acting`).
+        if let Some(pose) = acting_pose(riding.as_deref(), index, rider) {
+            if let Some(mut b) = board {
+                *b = pose.board;
+            }
+            for (i, &joint) in rider.joints.iter().enumerate() {
+                let Ok(mut t) = joints.get_mut(joint) else { continue };
+                t.rotation = pose.rotations[i];
+                if i == 0 {
+                    t.translation = pose.hips;
+                }
+            }
+            continue;
+        }
         use ssx3_ride::anim::Instance;
         let at = |clip: usize, time: f32, looping: bool| frame_at(&bank, clip, time, looping).and_then(|f| clip_pose(&bank, rider, clip, f, lean.mirror));
         let spine = &rider.masks[ssx3_ride::pose::BoneMask::Spine.index().unwrap_or(0)][..];
@@ -887,6 +909,17 @@ pub fn animate(
             flap_step(&bank, entity, rider, &mut f, lean.mirror, dt, body_only, &mut joints);
         }
     }
+}
+
+/// The pose of a racer acting in a cinematic with a clip of its script's
+/// bank playing: started as anim 0x1B0 (`anim_play_key`), whose record
+/// (`0x4494D0`: update kind 2, layer 2) loops it.
+fn acting_pose(ride: Option<&crate::ride::Ride>, index: Option<&crate::ride::RacerIndex>, rider: &Rider) -> Option<Pose> {
+    let ride = ride?;
+    let a = ride.cine.acting.get(index?.0)?.as_ref()?;
+    let (clip, time) = a.clip?;
+    let bank = afl::parse(ride.cine.banks.get(&a.script)?).ok()?;
+    clip_pose(&bank, rider, clip, frame_at(&bank, clip, time, true)?, false)
 }
 
 /// The flap anims (`rider_cloth_flap`, `0x120378`): steps each layer at the
