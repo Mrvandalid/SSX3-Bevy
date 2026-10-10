@@ -2192,7 +2192,14 @@ impl Board {
         }
         // A stall (state 0xB): the arc to the spot, the plant, the drop.
         if let Some(mut s) = self.stall.take() {
+            let on_arc = !s.off && s.phase <= 2;
             let (mut ev, event, on) = s.step(self, input, world, t, dt);
+            if on_arc {
+                // `rider_smooth_values` (0x1211F8) still runs while the
+                // arc/plant state skips ordinary riding physics.
+                self.lean.coast();
+                self.pitch.step();
+            }
             if on {
                 self.stall = Some(s);
             }
@@ -2217,6 +2224,12 @@ impl Board {
             && let Some(target) = crate::stall::find(world, self, self.grabbing)
         {
             let mut stall = crate::stall::Stall::start(self, target, self.vel.length());
+            // `state_stall_enter` (0x1328B0), gp-0x756C:
+            // 0x3D4CCCCE, one ulp above the usual 0.05 literal.
+            (self.lean.target, self.lean.rate) = (0.0, 0.050000004);
+            (self.lean.anim_target, self.lean.anim_rate) = (0.0, 0.050000004);
+            self.lean.coast();
+            self.pitch.step();
             // `state_stall_enter` (`0x1328B0`) plays its anim at a rate of
             // its own, then puts the controller's back to 1.
             self.anim_rate = 1.0;
@@ -3563,6 +3576,10 @@ impl Board {
     /// the board's side in the ground's plane (`+0x3B0`, × 45 × the model's
     /// size × the lean).
     pub fn pose_frame(&self) -> crate::pose::RootFrame {
+        self.pose_frame_with_tilt(self.stall.map_or(0.0, |s| s.tilt))
+    }
+
+    fn pose_frame_with_tilt(&self, tilt: f32) -> crate::pose::RootFrame {
         let heading = self.rail_model_heading();
         let drawn = crate::crash::Axes::drawn(heading, self.up, self.drawn[0], self.drawn[1], self.drawn_share);
         let rest = crate::crash::Axes::drawn(heading, self.up, 0.0, 0.0, 0.0);
@@ -3574,7 +3591,7 @@ impl Board {
         let turned = rest.forward * turn;
         let root_turn = plain.cross(turned).dot(rest.up).atan2(plain.dot(turned));
         let less = |v: f32| v.signum() * (v.abs() - 2.0 * self.brake.value.abs()).max(0.0);
-        let (lean, stand) = crate::pose::tilts(less(self.lean.value), less(self.pitch.value), self.stall.map_or(0.0, |s| s.tilt));
+        let (lean, stand) = crate::pose::tilts(less(self.lean.value), less(self.pitch.value), tilt);
         let z = Quat::from_rotation_z(root_turn);
         crate::pose::RootFrame {
             rest: cols(&rest),
@@ -3592,7 +3609,11 @@ impl Board {
     /// the last pose left it), the frame the turn, the frame's up becoming
     /// the up the rail step turns from.
     fn fold_lean(&mut self) {
-        let f = self.pose_frame();
+        self.fold_lean_with_tilt(self.stall.map_or(0.0, |s| s.tilt));
+    }
+
+    fn fold_lean_with_tilt(&mut self, tilt: f32) {
+        let f = self.pose_frame_with_tilt(tilt);
         let p = self.bone.unwrap_or(Vec3::ZERO);
         let (at, _) = crate::pose::leaned_root(f.rest, f.rest, f.lean, f.stand, p, Vec3::ZERO);
         self.pos += f.shift + at;
@@ -3600,6 +3621,14 @@ impl Board {
         self.heading = (turn * self.heading).normalize();
         self.up = (turn * self.up).normalize();
         self.normal = self.up;
+    }
+
+    /// `state_stall_input` (0x132A30): fold the current pose before
+    /// clearing lean, pitch and plant tilt. The animation lean is kept.
+    pub(crate) fn release_stall_lean(&mut self, tilt: f32) {
+        self.fold_lean_with_tilt(tilt);
+        (self.lean.value, self.lean.target, self.lean.rate) = (0.0, 0.0, 0.0);
+        self.pitch = Smoothed::default();
     }
 
     /// The pose's board root (`crate::anim`, after each step): its place in

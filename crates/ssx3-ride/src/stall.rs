@@ -267,8 +267,11 @@ impl Stall {
                 } else {
                     5
                 };
-                board.lean = crate::lean::Lean::default();
-                (self.balance, self.tilt) = (0.0, 0.0);
+                // `state_stall_input` (0x132A30) folds lean, pitch and
+                // plant tilt into the root, then clears those triples.
+                // Animation lean and the handplant balance are retained.
+                board.release_stall_lean(self.tilt);
+                self.tilt = 0.0;
                 self.play(phase, board);
                 (Events::default(), event, true)
             }
@@ -403,6 +406,90 @@ mod tests {
         let mut away = rider(&w);
         away.vel = -away.vel;
         assert!(find(&w, &away, false).is_none());
+    }
+
+    #[test]
+    fn entry_and_held_plant_keep_smoothing_lean_and_pitch() {
+        let (w, t) = (world(), Tuning::default());
+        let mut b = rider(&w);
+        b.lean.value = 0.5;
+        b.lean.anim = -0.5;
+        b.lean.target = 1.0;
+        b.lean.anim_target = -1.0;
+        b.pitch = crate::lean::Smoothed { value: 0.5, target: 0.0, rate: 0.050000004 };
+        let held = Input { plant: true, ..Input::default() };
+        b.step(&held, &w, &t, 1.0 / 60.0);
+        let rate = f32::from_bits(0x3D4CCCCE);
+        assert_eq!((b.lean.target, b.lean.anim_target), (0.0, 0.0));
+        assert_eq!((b.lean.rate, b.lean.anim_rate), (rate, rate));
+        assert_eq!((b.lean.value, b.lean.anim, b.pitch.value), (0.5 - rate, -0.5 + rate, 0.5 - rate));
+        b.step(&held, &w, &t, 1.0 / 60.0);
+        assert_eq!(b.lean.value, (0.5 - rate) - rate);
+        let s = b.stall.as_mut().unwrap();
+        s.phase = 2;
+        s.arc_time = s.arc + 1.0;
+        b.lean.value = 0.5;
+        b.lean.anim = -0.5;
+        b.step(&held, &w, &t, 1.0 / 60.0);
+        assert_eq!((b.lean.value, b.lean.anim), (0.5 - rate, -0.5 + rate));
+        assert_eq!(b.stall.unwrap().phase, 2);
+    }
+
+    #[test]
+    fn spring_and_drop_smooth_only_once_in_their_air_step() {
+        let (w, t) = (world(), Tuning::default());
+        for phase in 3..=6 {
+            let mut b = rider(&w);
+            let target = find(&w, &b, false).unwrap();
+            let mut s = Stall::start(&b, target, b.vel.length());
+            s.phase = phase;
+            s.arc_time = s.arc + 1.0;
+            b.pos = s.to;
+            b.grounded = false;
+            b.lean.anim = 0.5;
+            b.lean.anim_rate = 0.050000004;
+            b.pitch = crate::lean::Smoothed { value: 0.5, target: 0.0, rate: 0.050000004 };
+            b.stall = Some(s);
+            for n in 1..=2 {
+                b.step(&Input::default(), &w, &t, 1.0 / 60.0);
+                let expected = (0..n).fold(0.5, |v, _| v - 0.050000004);
+                assert_eq!(b.lean.anim, expected, "phase {phase}, step {n}");
+                assert_eq!(b.pitch.value, expected, "phase {phase}, step {n}");
+            }
+        }
+    }
+
+    #[test]
+    fn letting_go_folds_plant_tilt_and_keeps_animation_lean_and_balance() {
+        let (w, t) = (world(), Tuning::default());
+        let mut b = rider(&w);
+        let target = find(&w, &b, false).unwrap();
+        let mut s = Stall::start(&b, target, b.vel.length());
+        s.phase = 2;
+        s.arc_time = s.arc + 1.0;
+        s.tilt = -0.5;
+        s.balance = 0.25;
+        b.pos = s.to;
+        b.vel = Vec3::ZERO;
+        b.lean.value = 0.25;
+        b.lean.anim = 0.5;
+        b.lean.anim_target = 0.0;
+        b.lean.anim_rate = 0.050000004;
+        b.pitch = crate::lean::Smoothed { value: 0.25, target: 0.5, rate: 0.1 };
+        b.stall = Some(s);
+        let f = b.pose_frame();
+        let turn = Quat::from_mat3(&(f.rest * glam::Mat3::from_quat(f.lean * f.stand) * f.rest.transpose())).normalize();
+        let expected_up = turn * b.up;
+        let old_pos = b.pos;
+        b.step(&Input::default(), &w, &t, 1.0 / 60.0);
+        assert!((b.up - expected_up).length() < 1e-6);
+        assert!((b.pos - old_pos - f.shift).length() < 1e-4);
+        assert_eq!((b.lean.value, b.lean.target, b.lean.rate), (0.0, 0.0, 0.0));
+        assert_eq!(b.pitch, crate::lean::Smoothed::default());
+        assert_eq!((b.lean.anim_target, b.lean.anim_rate), (0.0, 0.050000004));
+        assert_eq!(b.lean.anim, 0.5 - 0.050000004);
+        let s = b.stall.unwrap();
+        assert_eq!((s.phase, s.tilt, s.balance), (4, 0.0, 0.25));
     }
 
     #[test]
