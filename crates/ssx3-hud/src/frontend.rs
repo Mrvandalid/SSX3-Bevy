@@ -8,13 +8,13 @@
 //! Ported: the background (`snowanim`) and the transition (`transition`,
 //! `whitefade`) residents; the title (`06title`), the main menu
 //! (`07main_men`), the character select (`08sel_char`), the character
-//! setup (`09set_char`) and the rules (`11my_rules`); the menu memory.
-//! What the states would open that isn't ported (the options, the shop,
-//! the rider details, online, movies) comes back as [`Request::Unported`]
-//! and nothing is pushed; the event select (the map) is stood in for in
-//! Quick Play by going to the rules on a race, the race then starting on
-//! the course the game names (`docs/deviations.md`, *The front end*).
+//! setup (`09set_char`), the event select (`Map`, [`crate::eventselect`])
+//! and the rules (`11my_rules`); the menu memory. What the states would
+//! open that isn't ported (the options, the shop, the rider details,
+//! online, movies) comes back as [`Request::Unported`] and nothing is
+//! pushed (`docs/deviations.md`, *The front end*).
 
+use crate::eventselect::{self, Map};
 use crate::ui::{self, Ctx, Owner, Screen, StateEvent, flag};
 use ssx3_formats::lui::name_hash;
 
@@ -44,6 +44,7 @@ pub mod id {
     pub const MAIN_MENU: u32 = 2;
     pub const CHAR_SELECT: u32 = 9;
     pub const CHAR_SETUP: u32 = 12;
+    pub const EVENT_SELECT: u32 = 19;
     pub const RULES: u32 = 20;
     /// The residents (their ids aren't the flow's).
     pub const BACKGROUND: u32 = 0x100;
@@ -71,11 +72,36 @@ pub struct Setup {
     pub event_type: u8,
     /// The rules chosen (the 32 bytes at `0x5302B8`).
     pub rules: Rules,
+    /// `+0x40` (`0x535608`): the event (`eventselect::EVENTS`: 0–16 the
+    /// courses, 17–21 the stations), written by the event select.
+    pub event: u8,
+    /// `+0x48` (`0x535610`): the kind (0 race, 1 slope style, 2 big air, 3
+    /// half pipe, 4 free ride, 5 time challenge, 6 points challenge).
+    pub kind: u8,
 }
 
 impl Default for Setup {
     fn default() -> Setup {
-        Setup { mode: 0, characters: [4, 4], pads: [0, 1], online: false, circuit: false, event_type: 0, rules: Rules::default() }
+        Setup { mode: 0, characters: [4, 4], pads: [0, 1], online: false, circuit: false, event_type: 0, rules: Rules::default(), event: 0, kind: 0 }
+    }
+}
+
+impl Setup {
+    /// The event's code (its record's `+0x34`, `ARA1`): the name of its
+    /// section (`ssx3_formats::world::sections`) and of its location in the
+    /// stream index (`bam.sdb`), which is how the race finds its course.
+    pub fn course(&self) -> &'static str {
+        eventselect::EVENTS.get(usize::from(self.event)).map_or("", |e| e.1)
+    }
+
+    /// The event's name (its record's `+0x04`).
+    pub fn event_name(&self) -> &'static str {
+        eventselect::event_name(self.event)
+    }
+
+    /// The event's peak (its record's `+0x54`, 0–2).
+    pub fn peak(&self) -> u8 {
+        eventselect::EVENTS.get(usize::from(self.event)).map_or(0, |e| e.2)
     }
 }
 
@@ -173,6 +199,9 @@ enum Kind {
     /// rules offered (`+0x50` their count), `+0x51` a count per rule of
     /// the rules greying it out.
     Rules { list: &'static [u8], greyed: [i8; 15] },
+    /// `cFEStateEventSelect` (vtable `0x46B968`, 0x33C bytes): `+0x40` the
+    /// `Map` screen, `+0x48` the map object (made by the setup).
+    EventSelect { map: Option<Box<Map>> },
 }
 
 impl Kind {
@@ -185,6 +214,7 @@ impl Kind {
             Kind::CharSelect { .. } => id::CHAR_SELECT,
             Kind::CharSetup { .. } => id::CHAR_SETUP,
             Kind::Rules { .. } => id::RULES,
+            Kind::EventSelect { .. } => id::EVENT_SELECT,
         }
     }
 }
@@ -238,6 +268,10 @@ struct Core {
     sounds: Vec<u32>,
     /// A button this tick on either pad (the title's attract loop).
     any_button: bool,
+    /// The map's globals (gp−0xB5C…gp−0xB4C).
+    map: eventselect::Globals,
+    /// What the career opens on the map (a new career's).
+    career: eventselect::Career,
 }
 
 /// The front end: its stack, its residents and the setup.
@@ -269,6 +303,8 @@ impl Frontend {
             requests: Vec::new(),
             sounds: Vec::new(),
             any_button: false,
+            map: eventselect::Globals::default(),
+            career: eventselect::Career::default(),
         };
         let mut fe = Frontend { stack: Vec::new(), residents: Vec::new(), core };
         for kind in [Kind::Transition, Kind::Background] {
@@ -595,6 +631,29 @@ impl Frontend {
                 }
                 s.screens[0] = screen;
             }
+            // `fe_eventselect_setup` (`0x1866C8`): `Map` (`+0x40`) and
+            // `femap_template`, each with its thread 0; the map's mode
+            // gp−0xB5C = 0; the map object's setup (`0x200748`). As `Map` is
+            // made, `SP_PeakList` is put on Peak 1 (`0x200A18`, the state's
+            // `+0x94`).
+            Kind::EventSelect { .. } => {
+                self.load(ctx, s, "Map", true);
+                self.load(ctx, s, "femap_template", true);
+                self.core.map.mode = 0;
+                let Some(mut screen) = s.screens.first().cloned() else { return };
+                if let Some(k) = screen.find_name("SP_PeakList") {
+                    let item = Map::peak_list_item(&self.core.map, self.core.setup.peak());
+                    let mut owner = FeOwner { core: &mut self.core, kind: &mut s.kind };
+                    screen.menu_select(ctx, &mut owner, k, item);
+                }
+                let map = Map::new(ctx, &mut screen, &mut self.core.map, &self.core.career);
+                s.kind = Kind::EventSelect { map: Some(Box::new(map)) };
+                {
+                    let mut owner = FeOwner { core: &mut self.core, kind: &mut s.kind };
+                    owner.map_do(ctx, &mut screen, |_, _, _, _| 0);
+                }
+                s.screens[0] = screen;
+            }
             // `fe_charselect_setup` (`0x1811B8`): `08sel_char`; the camera
             // and the player's rider view (not ported).
             Kind::CharSelect { .. } => self.load(ctx, s, "08sel_char", true),
@@ -712,9 +771,27 @@ impl Frontend {
                 }
                 false
             }
+            // `0x186798` (`0x200AB8`): entering again, the level shown and
+            // filled; not done (the screen's thread says when).
+            Kind::EventSelect { .. } => {
+                let again = s.again;
+                self.map_screen(ctx, s, |m, ctx, sc, g| {
+                    m.transition_in(ctx, sc, g, again);
+                    0
+                });
+                false
+            }
             // `0x3A5600`: not done.
             _ => false,
         }
+    }
+
+    /// The map's routine on the `Map` screen (the state's first).
+    fn map_screen(&mut self, ctx: &Ctx, s: &mut State, f: impl FnOnce(&mut Map, &Ctx, &mut Screen, &mut eventselect::Globals) -> u32) -> u32 {
+        let Some(mut screen) = s.screens.first().cloned() else { return 0 };
+        let r = FeOwner { core: &mut self.core, kind: &mut s.kind }.map_do(ctx, &mut screen, f);
+        s.screens[0] = screen;
+        r
     }
 
     /// The start (`+0x34`).
@@ -743,6 +820,14 @@ impl Frontend {
             }
             // `uistate_start` (`0x39E010`): the first screen's root active.
             screen.activate(ctx, &mut owner, 0, true);
+            // `0x1867B8`: after it, the map's start (`0x200B08`): the level
+            // shown, its menu the only one active.
+            if matches!(owner.kind, Kind::EventSelect { .. }) {
+                owner.map_do(ctx, &mut screen, |m, ctx, sc, g| {
+                    m.start(ctx, sc, g);
+                    0
+                });
+            }
         }
         s.screens[0] = screen;
     }
@@ -783,6 +868,13 @@ impl Frontend {
             Kind::MainMenu { pads, .. } => *pads = self.core.pads,
             _ => {}
         }
+        // `0x186A48`: the map's `0x202870`.
+        if matches!(s.kind, Kind::EventSelect { .. }) {
+            self.map_screen(ctx, s, |m, _, sc, g| {
+                m.update(sc, g);
+                0
+            });
+        }
         // `fe_mainmenu_predraw` (`0x194C28`, before each draw): Multiplayer
         // greyed with fewer than two pads (else, running, enabled at full
         // alpha); Online greyed while the network isn't there (never).
@@ -822,6 +914,15 @@ impl Frontend {
                 }
                 break;
             }
+        }
+        // `+0x4C` after any button (`0x186A08`: the map's `0x2027B8`, which
+        // asks the input for Up and Down, `+0x8C` and `+0x94`).
+        if matches!(s.kind, Kind::EventSelect { .. }) {
+            let up_down = input.dirs[0] || input.dirs[1];
+            self.map_screen(ctx, s, |m, ctx, sc, g| {
+                m.after_input(ctx, sc, g, up_down);
+                0
+            });
         }
     }
 }
@@ -902,17 +1003,10 @@ impl Core {
                     }
                     match self.setup.mode {
                         // The event select (gp−0xB4C = 1, gp−0xB5C = gp−0xB58
-                        // = 0): stood in for in Quick Play by the rules on
-                        // the event the game was given (a race).
-                        0 | 1 => {
-                            if self.setup.mode == 1 {
-                                Next::State(Kind::Rules { list: &[], greyed: [0; 15] })
-                            } else {
-                                Next::Unported("World Circuit's event select (the map)")
-                            }
-                        }
+                        // = 0).
+                        0 | 1 => self.event_select(),
                         2 if *player == 0 => Next::State(Kind::CharSelect { player: 1 }),
-                        2 if !self.setup.circuit => Next::Unported("Multiplayer's event select (the map)"),
+                        2 if !self.setup.circuit => self.event_select(),
                         2 => Next::Unported("the multiplayer circuit (cFEStateMPCircuit)"),
                         _ => Next::Nothing,
                     }
@@ -922,10 +1016,28 @@ impl Core {
                 3 => Next::Unported("the audio options (cFEStateAudioOptions)"),
                 _ => Next::Unported("the radio (cFEStateRequestLine)"),
             },
+            // 19: Multiplayer's bragging rights, else the rules.
+            Kind::EventSelect { .. } => {
+                if self.setup.mode == 2 {
+                    Next::Unported("the bragging rights (cFEStateBraggingRights)")
+                } else {
+                    Next::State(Kind::Rules { list: &[], greyed: [0; 15] })
+                }
+            }
             // 20: `cPreGameLoadScreen`, the race starts.
             Kind::Rules { .. } => Next::Game,
             _ => Next::Nothing,
         }
+    }
+
+    /// The event select from the character setup: Peak 1 (gp−0xB4C = 1),
+    /// the front end's map (gp−0xB5C = 0), not come back to (gp−0xB58 =
+    /// 0).
+    fn event_select(&mut self) -> Next {
+        self.map.peak = 1;
+        self.map.mode = 0;
+        self.map.back = false;
+        Next::State(Kind::EventSelect { map: None })
     }
 
     /// `fe_flow_back` (`0x1A16F8`) on this path.
@@ -944,9 +1056,15 @@ impl Core {
                 }
             }
             Kind::CharSetup { player } => Next::State(Kind::CharSelect { player: *player }),
-            // 20: the event select (gp−0xB58 = 1, gp−0xB5C = 0), stood in
-            // for by the character setup it was reached from.
-            Kind::Rules { .. } => Next::State(Kind::CharSetup { player: 0 }),
+            // 19: the character setup (player 1's in Multiplayer).
+            Kind::EventSelect { .. } => Next::State(Kind::CharSetup { player: u8::from(self.setup.mode == 2) }),
+            // 20: the event select, come back to (gp−0xB58 = 1, gp−0xB5C =
+            // 0).
+            Kind::Rules { .. } => {
+                self.map.back = true;
+                self.map.mode = 0;
+                Next::State(Kind::EventSelect { map: None })
+            }
             _ => Next::Nothing,
         }
     }
@@ -1163,8 +1281,59 @@ struct FeOwner<'a> {
     kind: &'a mut Kind,
 }
 
+impl FeOwner<'_> {
+    /// A routine of the event select's map on its screen, then the
+    /// activations it asked for (with this owner, so the menus' focus
+    /// events come back to the map) and its sounds.
+    fn map_do(&mut self, ctx: &Ctx, screen: &mut Screen, f: impl FnOnce(&mut Map, &Ctx, &mut Screen, &mut eventselect::Globals) -> u32) -> u32 {
+        let Kind::EventSelect { map: Some(m) } = &mut *self.kind else { return 0 };
+        let r = f(m, ctx, screen, &mut self.core.map);
+        let acts = std::mem::take(&mut m.acts);
+        self.core.sounds.append(&mut m.sounds);
+        if let Some(c) = m.chosen.take() {
+            self.core.setup.event = c.event;
+            self.core.setup.kind = c.kind;
+            self.core.setup.event_type = c.event_type;
+        }
+        for (k, on) in acts {
+            screen.activate(ctx, self, k, on);
+        }
+        r
+    }
+
+    /// `fe_eventselect_event` (`0x186818`): every event to the map
+    /// (`0x2018F0`); when it says done on chosen (5) or back (6): online
+    /// the state closes (not ported); else the flow's next (with the item's
+    /// value) or back, and with a state from it the transition's message 1,
+    /// `TransitionOut` played alongside and the state pushed in place.
+    fn eventselect_event(&mut self, ctx: &Ctx, screen: &mut Screen, element: usize, event: u32) {
+        let value = screen.elements[element].value;
+        let done = self.map_do(ctx, screen, |m, ctx, sc, g| m.event(ctx, sc, g, element, event));
+        if done != 1 || !matches!(event, 5 | 6) {
+            return;
+        }
+        if self.core.setup.online {
+            self.core.requests.push(Request::Unported("the online event select's close"));
+            return;
+        }
+        let from = self.kind.clone();
+        let next = if event == 5 { self.core.flow_next(&from, value) } else { self.core.flow_back(&from) };
+        if matches!(next, Next::State(_)) {
+            self.core.ops.push(Op::Transition(1));
+            if let Some(f) = screen.labelled("TransitionOut") {
+                screen.play(f, true);
+            }
+        }
+        self.core.go(next);
+    }
+}
+
 impl Owner for FeOwner<'_> {
     fn element_event(&mut self, ctx: &Ctx, screen: &mut Screen, element: usize, event: u32) {
+        if matches!(self.kind, Kind::EventSelect { .. }) {
+            self.eventselect_event(ctx, screen, element, event);
+            return;
+        }
         let value = screen.elements[element].value;
         let core = &mut *self.core;
         let from = self.kind.clone();
@@ -1373,6 +1542,9 @@ impl Owner for FeOwner<'_> {
             },
             // `0x182CD8`: misc the thread; else both.
             Kind::CharSetup { .. } if n == 9 => 0x100,
+            // `0x1869C0` (`0x202780`): chosen, misc and 9 neither (the map
+            // plays its own sounds); else both.
+            Kind::EventSelect { .. } if matches!(n, 6 | 8 | 9) => 0,
             // `0x3A5670`, and the character setup's other answers.
             _ => 0x101,
         }
@@ -1427,8 +1599,32 @@ mod tests {
         run(&mut f, 120, press(true, None));
         assert_eq!(f.top(), Some(id::CHAR_SETUP));
         run(&mut f, 120, press(true, None));
-        // The rules (the event select stood in for): a race's eleven, on
-        // Continue. Down to Super AI, Right turns it on; Head Start's Left
+        // The event select: on Peak 1; Peak 2 is shut on a new career
+        // (Up is Peak 2: refused).
+        assert_eq!(f.top(), Some(id::EVENT_SELECT));
+        run(&mut f, 30, press(false, Some(0)));
+        run(&mut f, 30, press(true, None));
+        assert_eq!(f.core.map.level, 0);
+        assert!(f.take_sounds().contains(&4));
+        run(&mut f, 30, press(false, Some(1)));
+        // Peak 1, then Freestyle and back, then Race and Metro-City and back
+        // up to Snow Jam.
+        run(&mut f, 30, press(true, None));
+        assert_eq!((f.core.map.level, f.core.map.peak), (1, 0));
+        run(&mut f, 30, press(false, Some(1)));
+        run(&mut f, 30, press(true, None));
+        assert_eq!((f.core.map.level, f.core.map.category), (2, 1));
+        run(&mut f, 30, Input { previous: true, ..Input::default() });
+        assert_eq!(f.core.map.level, 1);
+        run(&mut f, 30, press(false, Some(0)));
+        run(&mut f, 30, press(true, None));
+        assert_eq!((f.core.map.level, f.core.map.category), (2, 0));
+        run(&mut f, 30, press(false, Some(1)));
+        run(&mut f, 30, press(false, Some(0)));
+        run(&mut f, 120, press(true, None));
+        assert_eq!((f.setup_now().event, f.setup_now().kind, f.setup_now().event_type), (0, 0, 0));
+        assert_eq!(f.setup_now().course(), "ARA1");
+        // The rules: a race's eleven, on Continue. Down to Super AI, Right turns it on; Head Start's Left
         // from Off takes 3 s; back up to Continue and Next starts the race.
         assert_eq!(f.top(), Some(id::RULES));
         run(&mut f, 30, press(false, Some(1)));

@@ -640,7 +640,7 @@ Ported: the four screens, `ov_one_option`, `ov_flow_tick`, `ov_after_close` (wit
 | `0x1FB700`–`0x1FDBD0` (16) | — | skim | The pre-race screens (8, 9, 20, 21); 8's read (rows above). |
 | `0x1FDC38`–`0x1FF3F8` (19) | — | skim | Saving the replay (18, 19): the memory card. |
 | `0x1FF5D8`–`0x1FFFC0` (7) | — | skim | The rewards (16): cash, boards. |
-| `0x200260`–`0x2086C0` (42) | — | skim | The peaks and the map: the transport overlay (33), peak goals and locks. |
+| `0x200260`–`0x2086C0` (42) | — | skim | The peaks and the map: the transport overlay (33), peak goals and locks. The map object's functions (`0x200700`–`0x2084E0`) are read in [frontend.md](frontend.md), *The map object*. |
 | `0x2086F0`–`0x20A0D0` (19) | — | skim | Session points (32): the map's icons. |
 | `0x20A1F0`–`0x20A940` (9) | — | skim | Time formatting (`%02.0f:%02.0f`), help text, the PDA template, `0x20A8F8` (the next screen by event type); `0x20A1F0`, `0x20A738`, `0x20A8F8` read (rows above). |
 | `0x20A940` | `ov_open_event_screen` | read | The event's screen for state 2 (*What moves them*, [gameflow.md](gameflow.md)) and state 7: in free ride none (gp−0x9F4 = 2 for state 2, 4 for state 7); with a new record the top times (15; online `ov_results_screen`'s), else with rewards the list (16), else `ov_results_screen`'s; outside the challenges `0x2703E0` on the replay; online the session's timer 36,000. Nothing while a replay plays back; none chosen: gp−0x9F4 = 2. Ported (state 7, offline, without the replay's call and with no rewards): `ssx3_hud::flow`. |

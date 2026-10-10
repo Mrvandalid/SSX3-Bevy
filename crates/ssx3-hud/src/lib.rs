@@ -17,6 +17,7 @@
 //! `docs/deviations.md` (*The HUD*).
 
 pub mod draw;
+pub mod eventselect;
 pub mod feed;
 pub mod flow;
 pub mod frontend;
