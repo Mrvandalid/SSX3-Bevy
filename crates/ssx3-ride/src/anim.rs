@@ -1209,6 +1209,9 @@ impl Library {
 /// Kinds 5 and 6 only while riding with the anim lean under 0.75. The kind
 /// started comes back: kinds 1 and 2 also speak (`speech_reaction_line`).
 pub fn react(anim: &mut Anim, b: &Board, tricks: &mut Tricks, rand: &mut crate::rand::Rand) -> Option<u8> {
+    if b.finish_pending() {
+        return None;
+    }
     let c = &mut anim.clips;
     let charging = b.grounded && b.charge > 0.0;
     let riding = b.grounded && b.rail.is_none() && b.crash.is_none() && b.gate.is_none() && b.reset.is_none() && b.stall.is_none() && b.wobble.is_none() && !charging;

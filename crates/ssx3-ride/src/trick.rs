@@ -1862,6 +1862,9 @@ impl Tricks {
     /// crash, and whether a rail spin plays ([`Board::rail_spin`]).
     pub fn state_input(&mut self, board: &mut Board, input: &Input, tricks: &TrickInput, dt: f32) -> Option<Landing> {
         self.air_hud = None;
+        if board.finish_pending() {
+            return None;
+        }
         // The Uber grind (state 0xC, `state_uber_grind`), and its start from
         // the grind state (`rail_uber_check`, step 4: after the jump's hand
         // over to the crouch, before the press and the rail spins).

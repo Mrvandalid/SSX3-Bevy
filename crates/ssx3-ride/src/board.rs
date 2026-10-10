@@ -2175,6 +2175,7 @@ impl Board {
             // plant comes before its jump, so a fresh jump doesn't stop it).
             && !(self.crouch_air || self.grounded && self.jump_held)
             && self.finish.is_none()
+            && !self.finish_pending()
             && self.gate.is_none()
             && self.reset.is_none()
             && let Some(target) = crate::stall::find(world, self, self.grabbing)
@@ -2223,7 +2224,7 @@ impl Board {
         // settling at once if already slower than 277.8 cm/s on ground
         // flatter than 0.8 without a ground spin).
         let mut finishing = false;
-        if self.finished && self.finish.is_none() && self.grounded && self.rail.is_none() && self.wobble.is_none() && self.fight.is_none() && got_up.is_none() {
+        if self.finish_pending() && got_up.is_none() {
             let settled = self.speed() <= 277.777_77 && self.ground_spin == 0.0 && self.normal.z >= 0.8;
             self.finish = Some(Finish { phase: if settled { 1 } else { 0 }, turning: None, standing: 0.0, rate: 1.0 });
             finishing = true;
@@ -3388,9 +3389,21 @@ impl Board {
         free && !self.falling && (self.grounded || self.crouch_air || self.rail.is_some() || self.press != 0)
     }
 
+    /// The ground states' first check (`rider_check_finished`, 0x116378),
+    /// before attacks, reactions, jumps and new aims. A punch does not
+    /// postpone the handover. Air and rail handovers are still unported.
+    pub(crate) fn finish_pending(&self) -> bool {
+        self.finished && self.finish.is_none() && self.grounded && self.rail.is_none()
+            && self.crash.is_none() && self.gate.is_none() && self.reset.is_none()
+            && self.stall.is_none() && self.wobble.is_none() && !self.got_up
+    }
+
     /// Whether this step's state looks round at the other riders
     /// (`0x115D48`, [`crate::glance`]): riding, pressing, or on a rail.
     pub fn glances(&self, input: &Input) -> bool {
+        if self.finish_pending() {
+            return false;
+        }
         let free = self.crash.is_none() && self.gate.is_none() && self.reset.is_none() && self.stall.is_none() && self.finish.is_none();
         free && (self.rail.is_some() || (self.grounded && self.press != 0)) || self.riding(input)
     }
@@ -3425,6 +3438,9 @@ impl Board {
     /// steeper than 0.7 (carving hard across a steep slope). On heads (the
     /// draw's low bit clear) the flourish plays ([`Board::flourish_by`]).
     pub fn flourish_toss(&self, input: &Input) -> bool {
+        if self.finish_pending() {
+            return false;
+        }
         let riding = self.grounded && self.rail.is_none() && self.crash.is_none() && self.press == 0 && self.wobble.is_none() && self.gate.is_none() && self.reset.is_none() && self.stall.is_none() && self.finish.is_none();
         if !riding || input.jump || self.jump_held || self.skate.is_some() || self.landing_plays() || self.flourish.is_some() || self.turning.is_some() || self.brake.value != 0.0 {
             return false;

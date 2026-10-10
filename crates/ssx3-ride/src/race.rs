@@ -672,7 +672,7 @@ impl Race {
             // lets a held one go.
             let (left, right) = (trick_input.grabs & (L1 | L2) != 0, trick_input.grabs & (R1 | R2) != 0);
             let b = &mut r.board;
-            b.leave_riding(b.riding(&quantized) && !r.tricks.press_starts(b, &quantized, &trick_input.pad_fields()));
+            b.leave_riding(!b.finish_pending() && b.riding(&quantized) && !r.tricks.press_starts(b, &quantized, &trick_input.pad_fields()));
             b.attacking = if b.riding_state {
                 crate::rivals::attack(b, left, right)
             } else if b.falling && b.fall_wait < 2 && !b.grounded {
@@ -693,7 +693,7 @@ impl Race {
             // A punch or block just started on layer 1 (`anim_start_clip`):
             // a reaction, glance or overlay there fades out beneath it over
             // its blend.
-            if r.board.fight.is_some_and(|f| f.age == 0.0) {
+            if !r.board.finish_pending() && r.board.fight.is_some_and(|f| f.age == 0.0) {
                 r.anim.clips.fade_layer1(crate::rivals::FIGHT_BLEND);
             }
             let before = self.rand;
@@ -714,7 +714,7 @@ impl Race {
             {
                 f.phase = 3;
             }
-            r.glance.ride(r.board.riding(&quantized));
+            r.glance.ride(!r.board.finish_pending() && r.board.riding(&quantized));
             if r.board.glances(&quantized) {
                 let busy = crate::anim::layer1_busy(&r.anim.clips, &r.board);
                 let me = crate::glance::Looker { heading: r.board.frame_forward(), stance: r.board.stance(), style: crate::glance::style(r.board.character) };
@@ -735,11 +735,13 @@ impl Race {
             // The boost's strength is picked from the meter as the button goes down.
             // No boost while resetting (state 9 has no controls) or down
             // (`state_crash` calls `rider_boost` with nothing held).
-            r.board.boost = match (input.boost && r.board.reset.is_none() && r.board.crash.is_none(), r.board.boost) {
-                (false, _) => 0.0,
-                (true, 0.0) => crate::board::boost_strength(r.tricks.meter),
-                (true, b) => b,
-            };
+            if !r.board.finish_pending() {
+                r.board.boost = match (input.boost && r.board.reset.is_none() && r.board.crash.is_none(), r.board.boost) {
+                    (false, _) => 0.0,
+                    (true, 0.0) => crate::board::boost_strength(r.tricks.meter),
+                    (true, b) => b,
+                };
+            }
             // As the states read them, through the pad's 6-bit fields.
             inputs.push((input.pad_fields(), trick_input.pad_fields(), dt));
         }
@@ -1147,6 +1149,38 @@ mod tests {
     use glam::Vec3;
     use crate::collide::Builder;
     use crate::line::Line;
+
+    #[test]
+    fn finish_entry_precedes_attacks_and_riding_draws() {
+        let mut builder = Builder::default();
+        builder.add_mesh(&[Vec3::new(-10000.0, -10000.0, 0.0), Vec3::new(10000.0, -10000.0, 0.0), Vec3::new(10000.0, 10000.0, 0.0), Vec3::new(-10000.0, 10000.0, 0.0)], None, [[0, 1, 2], [0, 2, 3]], 0, 0, 0);
+        let w = builder.build(4000.0);
+        let line = Line::new(vec![Vec3::ZERO, Vec3::X * 10000.0]);
+        for punching in [false, true] {
+            let mut race = Race::new(&w, Course::from_line(line.clone(), 9000.0), Tuning::default(), 1, true, 0.0);
+            let r = &mut race.racers[0];
+            r.board = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+            r.board.vel = Vec3::X * 1500.0;
+            r.board.normal = Vec3::new(0.0, 0.8, 0.6);
+            r.board.lean.anim = 1.0;
+            assert!(r.board.flourish_toss(&Input::default()));
+            if punching {
+                assert!(crate::rivals::attack(&mut r.board, true, false));
+            }
+            r.board.finished = true;
+            r.tricks.ask(crate::reaction::CHEER);
+            race.draws = Some(Vec::new());
+            let ev = race.step(&w, &Input::default(), &TrickInput { grabs: L1, ..TrickInput::default() });
+            assert!(ev.steps.iter().any(|&(k, e)| k == 0 && e.finishing));
+            assert!(race.racers[0].board.finish.is_some());
+            assert!(!race.racers[0].board.attacking);
+            if !punching {
+                assert!(race.racers[0].board.fight.is_none());
+            }
+            assert!(ev.reactions.is_empty());
+            assert!(race.draws.as_ref().unwrap().iter().all(|&(_, _, site, _)| !matches!(site, "reaction" | "glance" | "flourish")));
+        }
+    }
 
     /// Six autopilot riders on a long straight 10° slope all finish, in an order.
     #[test]
