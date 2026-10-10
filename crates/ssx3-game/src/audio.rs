@@ -122,6 +122,8 @@ struct VoiceCtrl {
     azimuth: AtomicU32,
     sent_azimuth: AtomicI32,
     pitch: AtomicU32,
+    /// Game voice `+0xB0`, distinct from raw library/note requests.
+    sent_pitch: AtomicI32,
     stop: AtomicBool,
     /// The stop's fade (library ticks): `voice_pause`'s 25, or a stop with
     /// a fade time's (`0x2AC8A8`: the seconds × 100).
@@ -144,6 +146,7 @@ impl Default for VoiceCtrl {
             azimuth: AtomicU32::new(0),
             sent_azimuth: AtomicI32::new(i32::MIN),
             pitch: AtomicU32::new(1f32.to_bits()),
+            sent_pitch: AtomicI32::new(snd::PITCH_UNSENT),
             stop: AtomicBool::new(false),
             stop_ticks: AtomicI32::new(snd::STOP_TICKS),
             bend: AtomicI32::new(snd::BEND),
@@ -178,9 +181,18 @@ impl Voice {
         }
     }
 
-    /// The playback rate, 1 for the sound's own.
+    /// The library's playback rate, 1 for the sound's own. Initial play
+    /// requests and sequencer notes bypass the game voice's hysteresis.
     pub fn set_pitch(&self, pitch: f32) {
         self.0.pitch.store(pitch.max(0.0).to_bits(), Ordering::Relaxed);
+    }
+
+    /// The game voice's pitch send (`0x2ABBA0`), in SPU 4.12 units.
+    pub fn send_pitch(&self, requested: i32) {
+        if let Some(pitch) = snd::pitch_change(self.0.sent_pitch.load(Ordering::Relaxed), requested) {
+            self.0.sent_pitch.store(pitch, Ordering::Relaxed);
+            self.set_pitch(pitch as f32 / 4096.0);
+        }
     }
 
     /// `voice_pause`: the library fades it out over 25 ticks.
@@ -731,7 +743,7 @@ impl Voice {
     pub fn hear(&self, h: &Heard, gain: Gain) {
         self.0.master.store(i32::from(gain.master), Ordering::Relaxed);
         self.send(gain.level(h.volume), h.azimuth);
-        self.set_pitch(h.pitch.clamp(0, 0x3FFF) as f32 / 4096.0);
+        self.send_pitch(h.pitch);
     }
 }
 
@@ -879,6 +891,29 @@ fn load_sounds(args: Res<Args>, mut sounds: ResMut<Sounds>, mut mixer: ResMut<Mi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pitch_sends_preserve_raw_library_requests_and_start_cache() {
+        let voice = Voice(Arc::new(VoiceCtrl::default()));
+        voice.set_pitch(1.0);
+        assert_eq!(voice.0.sent_pitch.load(Ordering::Relaxed), snd::PITCH_UNSENT);
+        voice.send_pitch(4096);
+        voice.send_pitch(4200);
+        assert_eq!(bits(&voice.0.pitch), 1.0);
+        voice.send_pitch(4352);
+        assert_eq!(voice.0.sent_pitch.load(Ordering::Relaxed), 4352);
+        assert_eq!(bits(&voice.0.pitch), 4352.0 / 4096.0);
+        // Notes update the library directly, without moving the manager's
+        // last-sent cache or applying its threshold to the note's change.
+        voice.set_pitch(4353.0 / 4096.0);
+        assert_eq!(bits(&voice.0.pitch), 4353.0 / 4096.0);
+        assert_eq!(voice.0.sent_pitch.load(Ordering::Relaxed), 4352);
+        voice.stop();
+        let restarted = Voice(Arc::new(VoiceCtrl::default()));
+        assert_eq!(restarted.0.sent_pitch.load(Ordering::Relaxed), snd::PITCH_UNSENT);
+        restarted.send_pitch(0);
+        assert_eq!(bits(&restarted.0.pitch), 0.0);
+    }
 
     fn wav(samples: &[i16]) -> Vec<u8> {
         let data: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();

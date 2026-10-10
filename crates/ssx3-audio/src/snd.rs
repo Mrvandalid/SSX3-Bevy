@@ -635,6 +635,17 @@ pub fn level_moves(last: i32, level: i32) -> bool {
     last < 0 || (level - last).unsigned_abs() > 4
 }
 
+/// `0x2AB860`: a cleared game voice's last-sent pitch (`+0xB0`).
+pub const PITCH_UNSENT: i32 = 0x8000;
+
+/// `voice_set_pitch` (`0x2ABBA0`): clamp the request to SPU 4.12 units,
+/// then send only beyond 0xFF from the last sent value. Suppressed
+/// requests do not change that value; a cleared record sends any pitch.
+pub fn pitch_change(last: i32, requested: i32) -> Option<i32> {
+    let pitch = requested.clamp(0, 0x3FFF);
+    ((pitch.wrapping_sub(last).wrapping_add(0xFF) as u32) > 0x1FE).then_some(pitch)
+}
+
 /// Whether the sound object sends a voice a new azimuth
 /// (`voice_set_azimuth`, `0x2ABAB8`): only when it moves by more than 0x1FF
 /// from the last sent (the voice's `+0xB8`, compared as plain ints, no
@@ -646,6 +657,31 @@ pub fn azimuth_moves(last: Option<i32>, azimuth: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn game_pitch_uses_last_sent_and_strict_threshold() {
+        assert_eq!(pitch_change(PITCH_UNSENT, 0), Some(0));
+        assert_eq!(pitch_change(PITCH_UNSENT, 0x3FFF), Some(0x3FFF));
+        assert_eq!(pitch_change(4096, 4096 + 0xFF), None);
+        assert_eq!(pitch_change(4096, 4096 - 0xFF), None);
+        assert_eq!(pitch_change(4096, 4096 + 0x100), Some(4352));
+        assert_eq!(pitch_change(4096, 4096 - 0x100), Some(3840));
+        let mut sent = 4096;
+        let updates: Vec<_> = [4200, 4300, 4400, 4450, 4500, 4660].into_iter().filter_map(|request| {
+            let pitch = pitch_change(sent, request)?;
+            sent = pitch;
+            Some(pitch)
+        }).collect();
+        assert_eq!(updates, [4400, 4660]);
+        // Clamp before comparing, and retain only clamped sent values.
+        assert_eq!(pitch_change(0, i32::MIN), None);
+        assert_eq!(pitch_change(0x3FFF, i32::MAX), None);
+        assert_eq!(pitch_change(PITCH_UNSENT, i32::MAX), Some(0x3FFF));
+        // Clearing/reusing the voice resets its cache, so the same
+        // pitch is sent again rather than suppressed as unchanged.
+        assert_eq!(pitch_change(sent, sent), None);
+        assert_eq!(pitch_change(PITCH_UNSENT, sent), Some(sent));
+    }
 
     #[test]
     fn cents_as_ratios() {

@@ -109,6 +109,7 @@ struct SeqPlaying {
     cat: usize,
     sent: i32,
     sent_azimuth: Option<i32>,
+    sent_pitch: i32,
     stopped: bool,
 }
 
@@ -358,17 +359,22 @@ impl Player for Out<'_, '_, '_> {
             info!("crowd: a sequence at {}, volume {}", Vec3::from(s.at), s.volume);
         }
         *self.next += 1;
-        self.sequences.insert(*self.next, SeqPlaying { handle, spatial: Spatial::unattenuated(), volume: s.volume, at: Vec3::from(s.at), cat: s.cat, sent: -1, sent_azimuth: None, stopped: false });
+        self.sequences.insert(*self.next, SeqPlaying { handle, spatial: Spatial::unattenuated(), volume: s.volume, at: Vec3::from(s.at), cat: s.cat, sent: -1, sent_azimuth: None, sent_pitch: ssx3_audio::snd::PITCH_UNSENT, stopped: false });
         Some(*self.next)
     }
 
     fn set_pitch(&mut self, voice: u32, pitch: i32) {
         if let Some(p) = self.voices.get(&voice) {
-            p.voice.set_pitch(pitch.clamp(0, 0x3FFF) as f32 / 4096.0);
+            p.voice.send_pitch(pitch);
         }
-        if let Some(handle) = self.sequences.get(&voice).map(|s| s.handle) {
+        let send = self.sequences.get_mut(&voice).and_then(|s| {
+            let pitch = ssx3_audio::snd::pitch_change(s.sent_pitch, pitch)?;
+            s.sent_pitch = pitch;
+            Some((s.handle, pitch))
+        });
+        if let Some((handle, pitch)) = send {
             let (seq, mut notes) = self.notes();
-            seq.set_pitch(handle, pitch.clamp(0, 0x3FFF) as u16, &mut notes);
+            seq.set_pitch(handle, pitch as u16, &mut notes);
         }
     }
 
@@ -640,7 +646,10 @@ fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>, mut ws: R
                     s.sent_azimuth = Some(az);
                     seq.set_azimuth(s.handle, az as u16, &mut notes);
                 }
-                seq.set_pitch(s.handle, h.pitch.clamp(0, 0x3FFF) as u16, &mut notes);
+                if let Some(pitch) = ssx3_audio::snd::pitch_change(s.sent_pitch, h.pitch) {
+                    s.sent_pitch = pitch;
+                    seq.set_pitch(s.handle, pitch as u16, &mut notes);
+                }
             }
             true
         });
