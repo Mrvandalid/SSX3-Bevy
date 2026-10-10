@@ -689,6 +689,9 @@ impl Replay {
                 brain.take_recorded(&g);
             }
         }
+        // The AI's stats by the event's peak (`ai_set_be_level`); the
+        // player's a new career's (a trace doesn't record `0x534F38`).
+        race.set_ai_stats(crate::rivals::course_code(&world, location).as_deref().map_or(0, crate::stats::event_peak));
         // A new career's rivalries as the set-up's leave decays them, on the
         // riders as the trace has them.
         race.decay_rivalries();

@@ -1,7 +1,8 @@
 //! The memory card's stand-in (`--save <file>`, `ssx3_save::Card`): the
 //! global save and player 1's profile save, as the game builds them. Read
 //! as a race is set up (the profile's rivalries into bank 0 before the
-//! set-up's decay, `ride.rs`; the records into the HUD's table, `hud.rs`)
+//! set-up's decay and its character's stats into your rider, `ride.rs`;
+//! the records into the HUD's table, `hud.rs`)
 //! and written again whenever either changes: a knock's tally or a decay,
 //! a run entered in the records. Without `--save` every run is a new
 //! career with the disc's records, as a game with no card loaded.
@@ -29,6 +30,12 @@ fn card(args: &crate::Args) -> Option<ssx3_save::Card> {
 /// The card's profile's rivalries (`save_profile_load`), for bank 0.
 pub(crate) fn profile_rivalries(args: &crate::Args) -> Option<[[Rivalry; 10]; 10]> {
     card(args)?.profile.map(|p| p.rivalries())
+}
+
+/// The card's profile's stats for `character` (`+0xBDF`, which
+/// `stats_load` puts in the race's table): the first player's, profile 0.
+pub(crate) fn profile_stats(args: &crate::Args, character: usize) -> Option<ssx3_ride::stats::Stats> {
+    card(args)?.profile.map(|p| ssx3_ride::stats::Stats::of(p.stats(character.min(9))))
 }
 
 /// The card's global save's records (`save_global_load`) into `records`.

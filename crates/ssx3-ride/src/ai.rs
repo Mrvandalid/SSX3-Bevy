@@ -749,16 +749,16 @@ impl Brain {
         if (self.hold && left < 1.0) || left <= 0.75 || left == 100.0 {
             return None;
         }
-        let (character, level, timer) = (board.character, tricks.level, tricks.level_timer > 0.0);
+        let (character, level, timer, rate) = (board.character, tricks.level, tricks.level_timer > 0.0, crate::trick::grab_rate(&board.stats));
         let roll = |rand: &mut crate::rand::Rand, chance: f32| percent(rand) < chance;
         let pick = |b: &mut Self, kind: GrabKind, slot: usize, from: usize| -> Option<usize> {
             b.chosen_at = left;
             let mut best: Option<(usize, u32)> = None;
             for i in from..15 {
-                if kind == GrabKind::Tweak && timer && grab_markers(i, GrabKind::Uber, character, level).is_some() {
+                if kind == GrabKind::Tweak && timer && grab_markers(i, GrabKind::Uber, character, level, rate).is_some() {
                     continue;
                 }
-                let (Some((m1, m2)), Some((s1, _))) = (grab_markers(i, kind, character, level), grab_markers(i, GrabKind::Start, character, level)) else { continue };
+                let (Some((m1, m2)), Some((s1, _))) = (grab_markers(i, kind, character, level, rate), grab_markers(i, GrabKind::Start, character, level, rate)) else { continue };
                 if m2 + s1 < left && best.is_none_or(|(_, n)| b.used[slot][i] < n) {
                     best = Some((i, b.used[slot][i]));
                     (b.release, b.slack) = (m2 - m1, left - (m2 + s1));
@@ -787,7 +787,7 @@ impl Brain {
         if roll(rand, self.trick_skill * 40.0 + 60.0) {
             self.chosen_at = left;
             let i = (rand.draw() % 15) as usize;
-            let (m1, m2) = grab_markers(i, GrabKind::Start, character, level)?;
+            let (m1, m2) = grab_markers(i, GrabKind::Start, character, level, rate)?;
             if m2 <= left {
                 (self.uber, self.tweak, self.release, self.slack) = (false, false, m2 - m1, left - m2);
                 self.used[0][i] += 1;

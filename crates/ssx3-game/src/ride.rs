@@ -297,6 +297,14 @@ pub fn setup(
                 r.board.goofy = ssx3_ride::board::goofy(name);
                 r.board.character = ssx3_ride::board::character(name).unwrap_or(0);
             }
+            // Their stats (`ssx3_ride::stats`): the AI's by the event's peak
+            // (`ai_set_be_level`), yours your profile's for your character,
+            // from `--save`'s card, else a new career's.
+            let code = ssx3_ride::rivals::course_code(&world, location);
+            race.set_ai_stats(code.as_deref().map_or(0, ssx3_ride::stats::event_peak));
+            if let Some(stats) = crate::save::profile_stats(args, race.racers[0].board.character) {
+                race.racers[0].board.stats = stats;
+            }
             // State 1's leave places every rider on its slot by its size
             // (`riders_restart_in(3)` → `rider_restart`).
             race.restart_riders(&world);
@@ -310,7 +318,7 @@ pub fn setup(
             race.decay_rivalries();
             // The event's rival character punches everyone (`rivals::event_rival`).
             let you = race.racers[0].board.character;
-            race.rival_character = ssx3_ride::rivals::course_code(&world, location).map(|c| ssx3_ride::rivals::event_rival(&c, you));
+            race.rival_character = code.map(|c| ssx3_ride::rivals::event_rival(&c, you));
             (world, race)
         }
     };

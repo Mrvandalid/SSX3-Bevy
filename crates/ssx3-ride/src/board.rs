@@ -24,7 +24,8 @@ use crate::collide::{CollisionWorld, Contact, Hit};
 use crate::crash::{Crash, Outcome, Under};
 use crate::lean::{Lean, Smoothed};
 use crate::rail::RailHit;
-use crate::surface::{self, EDGE_HIGH, EDGE_LOW, KMH, SIDE_GRIP, STAT, TURN_DEGREES, TURN_GAIN};
+use crate::stats::Stats;
+use crate::surface::{self, EDGE_HIGH, EDGE_LOW, KMH, SIDE_GRIP, TURN_DEGREES, TURN_GAIN};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tuning {
@@ -516,6 +517,9 @@ pub struct Board {
     pub switch: bool,
     /// The character (0 Moby … 9 Viggo, [`character`]), for its own Ubers.
     pub character: usize,
+    /// Its seven stats as the race reads them ([`crate::stats`]): its
+    /// profile's for a human, its peak's for an AI rider.
+    pub stats: Stats,
     /// A spin carried onto the ground from the air (`Rider+0x2DC`, rad/s,
     /// positive clockwise from above): the board turns on with it, without
     /// grip, to the next way it lines up with its travel.
@@ -1152,7 +1156,7 @@ impl Board {
             lean: Lean::default(),
             crouch: Smoothed::default(),
             brake: Smoothed::default(),
-            cap: surface::cap_target(surface::surface(0), 0.0, 0),
+            cap: surface::cap_target(surface::surface(0), 0.0, 0, Stats::default().speed()),
             skate: None,
             flourish: None,
             boost: 0.0,
@@ -1169,6 +1173,7 @@ impl Board {
             goofy: false,
             switch: false,
             character: 0,
+            stats: Stats::default(),
             ground_spin: 0.0,
             kick: 0.0,
             launch: Vec3::X,
@@ -1321,7 +1326,7 @@ impl Board {
         use crate::camera::Mode;
         let mode = self.physics_mode();
         let level = boost_level(self.boost_last);
-        let target = if mode == Mode::Ground { surface::cap_target(surface::surface(self.surface), self.crouch.value, level) } else { surface::cap_off_ground(level) };
+        let target = if mode == Mode::Ground { surface::cap_target(surface::surface(self.surface), self.crouch.value, level, self.stats.speed()) } else { surface::cap_off_ground(level, self.stats.speed()) };
         let switched = self.switch && self.boost_last <= 0.0;
         let target = target * if switched { 0.98 } else { 1.0 };
         let keep: f32 = if self.cap <= target { 0.9 } else { 0.97 };
@@ -2849,7 +2854,7 @@ impl Board {
             // side by θ (pressing harder by 1 / cos θ).
             let kmh = v0.length() * KMH;
             let (low, high) = (EDGE_LOW.at(kmh), EDGE_HIGH.at(kmh));
-            let theta = (su.edge_angle * (low + (STAT + 1.0) * (high - low)) * l).to_radians();
+            let theta = (su.edge_angle * (low + (self.stats.edging() + 1.0) * (high - low)) * l).to_radians();
             let c = theta.cos();
             let k = normal.min(2.0 * su.gravity) / c;
             let edge = n * (normal - k) + (n * c + side * theta.sin()) * k;
@@ -2858,12 +2863,12 @@ impl Board {
             // board at the surface) and the crouch's push (`ground_push`).
             let w = self.brake.value.abs();
             let m = (vf.abs() / 1666.6667).min(1.0);
-            let soft = 1.0 / (1.0 + 0.31941402 * STAT);
+            let soft = 1.0 / (1.0 + 0.31941402 * self.stats.acceleration());
             let steep = ((n.z - 0.1) / 0.1).clamp(0.0, 1.0);
             let rising = if v0.z > 0.0 { 0.5999583 } else { 1.0 };
             // On powder by how deep the board sits: 0.5 − h / the second length.
             let depth = if surface::is_powder(self.surface) { 0.5 - h / l2 } else { 1.0 };
-            let mut friction = -vf * depth * (su.friction.at(vf.abs() * KMH) * (soft * (1.0 - m) + m) + steep * 3.000_420_8 * w * w * (1.0 + 0.462_186_93 * STAT)) * rising * if switched { 1.114_728_9 } else { 1.0 } - steep * w * 999.96;
+            let mut friction = -vf * depth * (su.friction.at(vf.abs() * KMH) * (soft * (1.0 - m) + m) + steep * 3.000_420_8 * w * w * (1.0 + 0.462_186_93 * self.stats.edging())) * rising * if switched { 1.114_728_9 } else { 1.0 } - steep * w * 999.96;
             if vf > 0.0 && v0.z > 0.0 && self.surface == 13 {
                 friction *= 34.841446;
             }
@@ -4206,7 +4211,7 @@ impl Board {
                     } else {
                         k
                     };
-                    k * (1.0 / (STAT * 1.650_076_2 + 1.0))
+                    k * (1.0 / (self.stats.stability() * 1.650_076_2 + 1.0))
                 };
                 let o2 = if k >= 0.0 { o.clamp(-20.0, 20.0) } else { o };
                 let m = (1.0 / (q * q)).clamp(1.0, 4.0);
@@ -4638,7 +4643,7 @@ mod tests {
 
     use super::*;
     use crate::collide::Builder;
-    use crate::surface::{KMH, STAT};
+    use crate::surface::KMH;
 
     const DT: f32 = 1.0 / 60.0;
 
@@ -4678,7 +4683,7 @@ mod tests {
     /// no brake (`ground_friction`).
     fn snow_friction(v: f32) -> f32 {
         let m = (v / 1666.6667).min(1.0);
-        let soft = 1.0 / (1.0 + 0.31941402 * STAT);
+        let soft = 1.0 / (1.0 + 0.31941402 * Stats::default().acceleration());
         v * surface::surface(0).friction.at(v * KMH) * (soft * (1.0 - m) + m)
     }
 
@@ -5415,7 +5420,7 @@ mod tests {
             let mid = (lo + hi) / 2.0;
             if snow_friction(mid) < pull { lo = mid } else { hi = mid }
         }
-        assert!(lo < surface::cap_target(surface::surface(0), 0.0, 0));
+        assert!(lo < surface::cap_target(surface::surface(0), 0.0, 0, Stats::default().speed()));
         assert!((b.speed() - lo).abs() < lo * 0.02, "{} vs {lo}", b.speed());
         assert!((b.speed() - last).abs() < lo * 0.01, "still accelerating");
     }
@@ -5423,7 +5428,7 @@ mod tests {
     #[test]
     fn the_ground_caps_speed_and_bleeds_off_the_excess() {
         let t = Tuning::default();
-        let cap = surface::cap_target(surface::surface(0), 0.0, 0);
+        let cap = surface::cap_target(surface::surface(0), 0.0, 0, Stats::default().speed());
         // Steep enough to pass the cap without one.
         let w = slope(30.0);
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
@@ -5641,14 +5646,14 @@ mod tests {
         for _ in 0..60 * 10 {
             b.step(&boost, &w, &t, DT);
         }
-        let lifted = surface::cap_target(surface::surface(0), 0.0, 3);
+        let lifted = surface::cap_target(surface::surface(0), 0.0, 3, Stats::default().speed());
         assert!((lifted - 2763.0).abs() < 1.0, "{lifted}");
         assert!((0.0..10.0).contains(&(b.speed() - lifted)), "boosting: {}", b.speed());
         b.boost = 0.0;
         for _ in 0..60 * 3 {
             b.step(&Input::default(), &w, &t, DT);
         }
-        assert!(b.speed() < surface::cap_target(surface::surface(0), 0.0, 0) + 20.0, "after letting go: {}", b.speed());
+        assert!(b.speed() < surface::cap_target(surface::surface(0), 0.0, 0, Stats::default().speed()) + 20.0, "after letting go: {}", b.speed());
     }
 
     #[test]

@@ -29,6 +29,7 @@ pub mod rivals;
 pub mod scripted;
 pub mod spheretree;
 pub mod stall;
+pub mod stats;
 pub mod surface;
 pub mod sim;
 pub mod sound;

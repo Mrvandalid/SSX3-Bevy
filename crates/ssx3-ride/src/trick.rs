@@ -26,7 +26,6 @@ use crate::board::{Board, Events, Input, PuffAsk};
 use crate::crash::{self, Axes, Grabbing};
 use crate::press::{self, Press};
 use crate::reaction::{self, Pending};
-use crate::surface::STAT;
 use crate::trick_name::{Descriptor, Jump};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -238,17 +237,20 @@ pub fn grab_buttons(grab: usize) -> u8 {
 /// For the AI (`ai_choose_grab`): markers 1's and 2's times (s, at the grab
 /// rate) of a grab's start anim, its tweak, or this character's Uber at
 /// this trick level, if it has one.
-pub fn grab_markers(grab: usize, kind: GrabKind, character: usize, level: u8) -> Option<(f32, f32)> {
+pub fn grab_markers(grab: usize, kind: GrabKind, character: usize, level: u8, rate: f32) -> Option<(f32, f32)> {
     let c = match kind {
         GrabKind::Start => *START_CLIPS.get(grab)?,
         GrabKind::Tweak => *TWEAK_CLIPS.get(grab)?,
         GrabKind::Uber => uber_of(grab, character, level)?.clip,
     };
-    Some((f32::from(c.markers[1]) / 30.0 / GRAB_RATE, f32::from(c.markers[2]) / 30.0 / GRAB_RATE))
+    Some((f32::from(c.markers[1]) / 30.0 / rate, f32::from(c.markers[2]) / 30.0 / rate))
 }
 
-/// A grab anim's playback rate: 1 + 0.29988 × the rider's stat (`0x120038`).
-const GRAB_RATE: f32 = 1.0 + 0.29988 * STAT;
+/// A grab anim's playback rate (`rider_trick_anim_rate`, `0x120038`): 1 +
+/// 0.29988 × the rider's tricks stat (`0x149690`).
+pub fn grab_rate(stats: &crate::stats::Stats) -> f32 {
+    1.0 + 0.29988 * stats.tricks()
+}
 
 /// How long the air state's exit, a stall's start and an Uber grind's
 /// start take to stop layer 1 (`anim_layer_stop`: gp−0x73A0, gp−0x7568,
@@ -276,8 +278,8 @@ pub struct GrabAnim {
 }
 
 impl GrabAnim {
-    fn new(grab: usize, kind: GrabKind, clip: GrabClip) -> Self {
-        GrabAnim { grab, kind, clip, time: 0.0, rate: GRAB_RATE, passed: 0 }
+    fn new(grab: usize, kind: GrabKind, clip: GrabClip, rate: f32) -> Self {
+        GrabAnim { grab, kind, clip, time: 0.0, rate, passed: 0 }
     }
 
     fn passed(&self, marker: usize) -> bool {
@@ -975,11 +977,12 @@ impl Tricks {
             self.switched = board.switch;
             let prewind = self.prewind.release();
             self.rotation = Rotation::takeoff(prewind);
+            self.rotation.stats = board.stats;
             // The takeoff anim by the prewind's direction, at the prewound
             // rotation's pace (`state_air_enter`); out of a press, its own
             // (`press_ollie`).
             // (With none it keeps the controller's, `anim_start_clip`.)
-            let rate = if prewind == [0.0; 2] { board.anim_rate } else { (1.0 + 0.50025916 * STAT) * self.rotation.rate[0].max(self.rotation.rate[1]) / 7.0 };
+            let rate = if prewind == [0.0; 2] { board.anim_rate } else { (1.0 + 0.50025916 * board.stats.spin()) * self.rotation.rate[0].max(self.rotation.rate[1]) / 7.0 };
             let id = self.press.map_or_else(|| air::takeoff_anim(prewind, board.stance(), board.grind_stance()), |p| p.anim);
             // The grind stance has had its say.
             board.grind_kept = 0;
@@ -1171,10 +1174,11 @@ impl Tricks {
         // `+0xA0`), with a landing found (status 1 or 3).
         let landing_in = matches!(board.predictor.status, 1 | 3).then(|| board.predictor.time_left());
         let stance = board.stance();
-        self.grab_step(grab_index(input.grabs), input.tweak, board.character, board.anim_rate);
+        self.grab_step(grab_index(input.grabs), input.tweak, board.character, board.anim_rate, grab_rate(&board.stats));
         self.grab_layer = self.anim.is_some();
         let before = self.rotation.piece;
         let controls = AirControls { spin: digital(input.spin), flip: digital(input.flip), adjust: input.adjust, boosted: board.trick_boost > 0.0, press: input.air_press != 0 };
+        self.rotation.stats = board.stats;
         let before = if self.rotation.step(&controls, self.anim.is_some(), dt) {
             // A new rotation (`trick_air_start`): the jump so far goes into
             // the history, with any named combination's bonus, and with
@@ -1254,7 +1258,7 @@ impl Tricks {
     /// with a full meter, the Uber); let go, the trick ends and the anim
     /// plays on. 3, 4: the same for the tweak. 5: once the anim is done, the
     /// next grab can start (an Uber with Square still held chains another).
-    fn grab_step(&mut self, grab: Option<usize>, tweak: bool, character: usize, controller: f32) {
+    fn grab_step(&mut self, grab: Option<usize>, tweak: bool, character: usize, controller: f32, rate: f32) {
         // Ubers while the trick level's timer runs (and the rider may,
         // `Rider+0xB2C` bit 0, set in a race).
         let uber_ready = self.level_timer > 0.0;
@@ -1278,7 +1282,7 @@ impl Tricks {
                 }
                 Some(g) => {
                     self.grab = Some(g);
-                    self.anim = Some(GrabAnim::new(g, GrabKind::Start, START_CLIPS[g]));
+                    self.anim = Some(GrabAnim::new(g, GrabKind::Start, START_CLIPS[g], rate));
                 }
             }
         }
@@ -1292,20 +1296,20 @@ impl Tricks {
             self.trick_start(GRAB_TRICKS[g]);
             anim.rate = 0.0;
             if let Some((held, _)) = overlays(g) {
-                self.start_overlay((held, 30));
+                self.start_overlay((held, 30), rate);
             }
             self.phase = 2;
         }
         if self.phase == 2 {
             if grab != Some(g) {
                 self.trick_end(GRAB_TRICKS[g]);
-                anim.rate = GRAB_RATE;
+                anim.rate = rate;
                 self.fade_overlay(0.33);
                 self.phase = 5;
             } else if tweak {
                 anim = match uber_of(g) {
-                    Some(u) if uber_ready => GrabAnim::new(g, GrabKind::Uber, u.clip),
-                    _ => GrabAnim::new(g, GrabKind::Tweak, TWEAK_CLIPS[g]),
+                    Some(u) if uber_ready => GrabAnim::new(g, GrabKind::Uber, u.clip, rate),
+                    _ => GrabAnim::new(g, GrabKind::Tweak, TWEAK_CLIPS[g], rate),
                 };
                 // Layers 1 and 2 stop over 0.1 s (gp−0x7358) before the
                 // tweak's anim starts on layer 2.
@@ -1328,7 +1332,7 @@ impl Tricks {
                         _ => overlays(g).map(|(_, tweaked)| (tweaked, 30)),
                     };
                     if let Some(over) = over {
-                        self.start_overlay(over);
+                        self.start_overlay(over, rate);
                     }
                     self.phase = 4;
                 }
@@ -1340,7 +1344,7 @@ impl Tricks {
             }
         } else if self.phase == 4 && (grab != Some(g) || !tweak) {
             self.trick_end(id);
-            anim.rate = GRAB_RATE;
+            anim.rate = rate;
             self.fade_overlay(0.33);
             self.phase = 5;
         }
@@ -1350,7 +1354,7 @@ impl Tricks {
                 Some((g, clip)) if anim.kind == GrabKind::Uber && tweak => {
                     self.fade_overlay(0.33);
                     self.grab = Some(g);
-                    self.anim = Some(GrabAnim::new(g, GrabKind::Uber, clip));
+                    self.anim = Some(GrabAnim::new(g, GrabKind::Uber, clip, rate));
                     self.phase = 3;
                 }
                 _ => (self.phase, self.grab) = (0, None),
@@ -1366,8 +1370,8 @@ impl Tricks {
 
     /// A grab's overlay (clip, frames) started on layer 1 at the grab rate
     /// (`grab_state`: `anim_play_id`, then the rate into its `+0x90`).
-    fn start_overlay(&mut self, (clip, frames): (usize, u16)) {
-        self.layer1.push(Layer1::Overlay { clip, frames, rate: GRAB_RATE });
+    fn start_overlay(&mut self, (clip, frames): (usize, u16), rate: f32) {
+        self.layer1.push(Layer1::Overlay { clip, frames, rate });
     }
 
     /// `trick_start` (`0x119708`): the trick's points, and its rate while
@@ -1562,7 +1566,7 @@ impl Tricks {
             if ubers > 0 {
                 self.ask(reaction::UBER);
             } else if let Landing::Clean(points, _) = &landing
-                && *points >= reaction::CHEER_POINTS[0]
+                && *points >= reaction::CHEER_POINTS[board.stats.average_level() - 1]
             {
                 self.ask(reaction::CHEER);
             }
@@ -1603,14 +1607,14 @@ impl Tricks {
         // (`Board::air_exit`), its axes against the ground's normal
         // (`+0x1A0`–`+0x1C0` · `+0x370`): its up against it (upside down),
         // or along the board's forward in the ground (`+0x3A0`) past 0.7 ×
-        // (1 + 0.3 × the stat) (pitched nose down or up: anims 0x15C/0x15D;
+        // (1 + 0.3 × the stability, `0x149120`) (pitched nose down or up: anims 0x15C/0x15D;
         // `air_touchdown`), or a grab's anim not safe yet: a crash.
         let axes = Axes::drawn(board.heading, board.up, 0.0, 0.0, 0.0);
         let n = board.normal;
         let ahead = (board.heading - n * board.heading.dot(n)).normalize_or(board.heading);
         let pitch = axes.up.dot(ahead);
         let upside = axes.up.dot(n) < 0.0;
-        let tipped = press == 0 && pitch.abs() > 0.6999623 * (1.0 + 0.299991 * STAT);
+        let tipped = press == 0 && pitch.abs() > 0.6999623 * (1.0 + 0.299991 * board.stats.stability());
         let unsafe_grab = self.anim.filter(|a| a.crashes());
         // `air_touchdown` (0x139C88): category 0x15 needs marker 3.
         // The four grind end clips have only markers 0–2; their state

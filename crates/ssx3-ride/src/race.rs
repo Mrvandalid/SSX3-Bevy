@@ -322,13 +322,13 @@ impl Racer {
     /// (`race_set_ranking`), no finish, the tricks, anims and glances
     /// afresh (`trick_reset`, `anim_controller_reset`; `rider_place` clears
     /// the glance timer). What the rider keeps is `like`'s: the character,
-    /// the stance (`+0x324` from the profile), the outfit's size and who
-    /// rides it; an AI's controller keeps its own fields
+    /// the stance (`+0x324` from the profile), the stats, the outfit's size
+    /// and who rides it; an AI's controller keeps its own fields
     /// ([`Brain::restarted`]).
     fn at_start(world: &CollisionWorld, course: &Course, k: usize, like: &Board, control: Option<&Control>) -> Racer {
         let (point, dir) = start_point(course, k, like.size());
         let mut board = Board::placed(world, point, dir, 0.0);
-        (board.character, board.goofy, board.outfit_size, board.human) = (like.character, like.goofy, like.outfit_size, like.human);
+        (board.character, board.goofy, board.outfit_size, board.human, board.stats) = (like.character, like.goofy, like.outfit_size, like.human, like.stats);
         // The ground's object and section (`+0x430`, `+0x434`) stay from the
         // last race: neither `rider_restart` nor `rider_place` clears them,
         // so a rider restarting on a course it has ridden pushes fully from
@@ -390,6 +390,17 @@ impl Race {
         }
     }
 
+    /// Every AI rider's stats as `riders_create_ai` leaves them for an event
+    /// on `peak` ([`crate::stats::Stats::ai`]); a human's are its
+    /// profile's, the caller's to set.
+    pub fn set_ai_stats(&mut self, peak: u32) {
+        for r in &mut self.racers {
+            if matches!(r.control, Control::Ai(_)) {
+                r.board.stats = crate::stats::Stats::ai(peak);
+            }
+        }
+    }
+
     /// The race set up again on its grid, as a restart does (`0x230298`,
     /// and the retry, state 13: `race_reset`, the event's handler set up
     /// again, state 1; `docs/code/gameflow.md`), with a countdown of
@@ -408,7 +419,7 @@ impl Race {
         let player = self.racers.first().is_some_and(|r| matches!(r.control, Control::Player));
         let mut race = Race::new(world, self.course.clone(), self.tuning.clone(), self.racers.len(), player, countdown);
         for (r, old) in race.racers.iter_mut().zip(&self.racers) {
-            (r.board.character, r.board.goofy, r.board.outfit_size) = (old.board.character, old.board.goofy, old.board.outfit_size);
+            (r.board.character, r.board.goofy, r.board.outfit_size, r.board.stats) = (old.board.character, old.board.goofy, old.board.outfit_size, old.board.stats);
             r.control = old.control.clone();
         }
         race.restart_riders(world);

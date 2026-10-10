@@ -13,7 +13,7 @@
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 use crate::lean::{Smoothed, approach};
-use crate::surface::STAT;
+use crate::stats::Stats;
 
 /// Spin and flip speeds (rad/s) of a rotation started in the air.
 const SPIN_SPEED: f32 = 4.4996614;
@@ -145,6 +145,9 @@ pub struct Rotation {
     /// forward (`+0x40`, [`crate::crash::Axes::drawn`]): set at the takeoff
     /// from the rates, then eased toward their diagonal share.
     pub share: f32,
+    /// The rider's stats, for the spin stat the rates and times read
+    /// (`0x1495A8`), set from the board each step.
+    pub stats: Stats,
 }
 
 impl Rotation {
@@ -290,7 +293,7 @@ impl Rotation {
     /// more, at the rotation's speed with the stat (`0x135CB0`, `0x135DB0`;
     /// halved while `Rider+0x2EC` runs).
     pub fn times(&self) -> [(f32, f32); 2] {
-        let fast = STAT * 0.50025916 + 1.0;
+        let fast = self.stats.spin() * 0.50025916 + 1.0;
         let boost = if self.boosted { 0.500_062_47 } else { 1.0 };
         [(0, PI), (1, TAU)].map(|(i, step)| {
             let mut left = (self.angle[i] - self.target[i]).abs();
@@ -435,8 +438,8 @@ impl Rotation {
         // The rates: pressing against the rotation slows it; let go, it
         // finishes quicker, easing in over its last 45°. The rider's stat
         // speeds each of them up, and × 2 more while `Rider+0x2EC` runs.
-        let slow = 1.0 / (STAT * 0.34949553 + 1.0);
-        let fast = STAT * 0.50025916 + 1.0;
+        let slow = 1.0 / (self.stats.spin() * 0.34949553 + 1.0);
+        let fast = self.stats.spin() * 0.50025916 + 1.0;
         for i in 0..2 {
             let (t, a) = (self.target[i], self.angle[i]);
             self.rate[i] = if t == a {
@@ -561,7 +564,7 @@ impl Rotation {
         if now == Some(anim::WALL_TURN) {
             return None;
         }
-        let fast = 1.0 + 0.50025916 * STAT;
+        let fast = 1.0 + 0.50025916 * self.stats.spin();
         let toward = |spin: f32, flip: f32| flip.atan2(if switch { -spin } else { spin }).to_degrees();
         let (id, rate) = if self.adjust != [0.0; 2] {
             if current.is_some_and(|a| a.category() == 9) {

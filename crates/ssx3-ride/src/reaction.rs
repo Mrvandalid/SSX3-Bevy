@@ -41,8 +41,8 @@ pub const WINDOW: f32 = 179.0 / 60.0;
 
 /// The points a landing must score for kind 1 (`0x149778`, the table at
 /// `0x459EB0`), by the average of the rider's seven stat levels (`0x148950`:
-/// each level / 5, summed, / 7, at least 1) less one. Every stat is at level
-/// 1 in a race: 3,000.
+/// each level / 5, summed, / 7, at least 1, [`crate::stats::Stats::average_level`])
+/// less one: 3,000 for a new career.
 pub const CHEER_POINTS: [u32; 11] = [3000, 5000, 7000, 9000, 12000, 15000, 20000, 25000, 30000, 40000, 50000];
 
 /// Blended in and out (anims 0x13A, 0x13B and 0x13E, records +0x14 and

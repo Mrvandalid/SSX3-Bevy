@@ -177,6 +177,94 @@ impl Profile {
         (r[0], r[1], r[2], word(r, 4))
     }
 
+    /// A new career (`+0x000` set by `charsave_reset`): World Circuit then
+    /// starts at Happiness, event 14 (`docs/code/frontend.md`).
+    pub fn career_new(&self, c: usize) -> bool {
+        word(self.record(c), 0x000) != 0
+    }
+
+    /// An event's collectibles found, a bit each (the 23 event records of 12
+    /// bytes at `+0x004`, the mask at their `+4`; `mission_collectibles`
+    /// `0x153778` counts a peak's).
+    pub fn collectibles(&self, c: usize, event: usize) -> u64 {
+        let r = self.record(c);
+        u64::from(word(r, 0x008 + 12 * event)) | u64::from(word(r, 0x00C + 12 * event)) << 32
+    }
+
+    /// A big challenge's word (`+0x118` + challenge × 4, 88 of them): bit 0
+    /// available, bit 1 set at a new career, bit 3 done, bit 4 from the
+    /// challenge's table.
+    pub fn big_challenge(&self, c: usize, challenge: usize) -> u32 {
+        word(self.record(c), 0x118 + 4 * challenge)
+    }
+
+    /// The 64 flag bits at `+0x278`: bits 6–19 the notices still to show
+    /// (12 and 13 the peak 2 and 3 passes not yet given, `econ_set_flag`).
+    pub fn flags(&self, c: usize) -> u64 {
+        let r = self.record(c);
+        u64::from(word(r, 0x278)) | u64::from(word(r, 0x27C)) << 32
+    }
+
+    /// A difficulty, 0–2, and its counter (`newplayer_difficulty`
+    /// `0x147CB8`: `which` 0 the freestyle one, `+0x284`/`+0x286`; else
+    /// `+0x280`/`+0x282`).
+    pub fn difficulty(&self, c: usize, which: usize) -> (i16, i16) {
+        let r = self.record(c);
+        let o = if which == 0 { 0x284 } else { 0x280 };
+        (i16::from_le_bytes([r[o], r[o + 1]]), i16::from_le_bytes([r[o + 2], r[o + 3]]))
+    }
+
+    /// The character's outfit items (`charsave_bolts_init` `0x151AF8`: the
+    /// count at `+0x28C`, then up to 0x20D states of an item id and its
+    /// flags at `+0x290`).
+    pub fn outfit_items(&self, c: usize) -> Vec<OutfitItem> {
+        let r = self.record(c);
+        let n = (word(r, 0x28C) as usize).min(0x20D);
+        (0..n)
+            .map(|i| {
+                let o = 0x290 + 4 * i;
+                OutfitItem { id: u16::from_le_bytes([r[o], r[o + 1]]), flags: u16::from_le_bytes([r[o + 2], r[o + 3]]) }
+            })
+            .collect()
+    }
+
+    /// Adds to a character's money and its earnings (`econ_add_money`,
+    /// `0x150B00`).
+    pub fn add_money(&mut self, c: usize, amount: i32) {
+        let (money, earned) = self.money(c);
+        put(&mut self.bank[RECORD * c..], 0xAC4, money.wrapping_add(amount) as u32);
+        put(&mut self.bank[RECORD * c..], 0xAC8, earned.wrapping_add(amount) as u32);
+    }
+
+    /// A peak's medal counts (`+0xBA0` + peak × 8: its races, then its
+    /// slope style, big air and half pipe), as the bytes stand.
+    pub fn peak_medals(&self, c: usize, peak: usize) -> [u8; 8] {
+        std::array::from_fn(|i| self.record(c)[0xBA0 + 8 * peak + i])
+    }
+
+    /// The eight career-best levels, 0–3 (`+0xBB8`, `score_best_level`).
+    pub fn best_levels(&self, c: usize) -> [u8; 8] {
+        std::array::from_fn(|i| self.record(c)[0xBB8 + i])
+    }
+
+    /// The ten career bests: value and event (`+0xDE4`, 8 bytes each).
+    pub fn career_bests(&self, c: usize) -> [(u32, u32); 10] {
+        let r = self.record(c);
+        std::array::from_fn(|i| (word(r, 0xDE4 + 8 * i), word(r, 0xDE8 + 8 * i)))
+    }
+
+    /// The milestones granted, a bit each (`+0xF28`, 32;
+    /// `reward_grant_milestone` `0x159D40`).
+    pub fn milestones(&self, c: usize) -> u32 {
+        word(self.record(c), 0xF28)
+    }
+
+    /// Whether item `i` of a kind of unlock is owned (`reward_pick_unowned`
+    /// `0x1570F0`: bit `i % 8` of byte `i / 8` from the kind's offset).
+    pub fn owns(&self, c: usize, kind: Unlock, i: usize) -> bool {
+        self.record(c).get(kind.offset() + i / 8).is_some_and(|b| b >> (i % 8) & 1 != 0)
+    }
+
     /// `save_profile_build` (`0x1529C0`): the name (12 bytes), the bank,
     /// the slot's byte at `+0x9B5C`, and at `+0x9B5D` (unaligned) the
     /// checksum of everything before it as a word.
@@ -199,6 +287,53 @@ impl Profile {
             return None;
         }
         Some(Profile { name: name_of(&d[..12]), slot_byte: d[12 + BANK], bank: d[12..12 + BANK].to_vec() })
+    }
+}
+
+/// An outfit item's state in a character's record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutfitItem {
+    /// The item's id (0xFFFF: none).
+    pub id: u16,
+    /// 0x10 worn, 0x02 owned (`charsave_outfit_defaults` `0x151428`).
+    pub flags: u16,
+}
+
+impl OutfitItem {
+    pub fn owned(&self) -> bool {
+        self.flags & 0x02 != 0
+    }
+
+    pub fn worn(&self) -> bool {
+        self.flags & 0x10 != 0
+    }
+}
+
+/// The kinds of unlocks `reward_pick_unowned` (`0x1570F0`) reads, by its
+/// kind argument 3–7.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unlock {
+    /// 43, at `+0xF30`.
+    Posters,
+    /// 116, at `+0xF36`.
+    Cards,
+    /// 100, at `+0xF45`.
+    Art,
+    /// At `+0xF52`.
+    Videos,
+    /// 28, at `+0xF53`.
+    Figures,
+}
+
+impl Unlock {
+    fn offset(self) -> usize {
+        match self {
+            Unlock::Posters => 0xF30,
+            Unlock::Cards => 0xF36,
+            Unlock::Art => 0xF45,
+            Unlock::Videos => 0xF52,
+            Unlock::Figures => 0xF53,
+        }
     }
 }
 
@@ -331,6 +466,27 @@ mod tests {
         assert_eq!(p.money(9), (0, 0));
         assert_eq!(p.result(2, 25), (0, 0xFF, 0, 0));
         assert_eq!(word(p.record(1), 0x118), 3);
+        assert!(p.career_new(0));
+        assert_eq!(p.flags(0), 0x11_000F_FFC0);
+        assert_eq!(p.difficulty(3, 0), (1, 0));
+        assert_eq!(p.milestones(5), 0);
+        assert!(!p.owns(5, Unlock::Cards, 115));
+    }
+
+    #[test]
+    fn money_and_unlocks() {
+        let mut p = Profile::new_career("PLAYER 1", &tables());
+        p.add_money(2, 2500);
+        p.add_money(2, 500);
+        assert_eq!(p.money(2), (3000, 3000));
+        p.bank[RECORD * 4 + 0xF36 + 1] = 0x04;
+        assert!(p.owns(4, Unlock::Cards, 10));
+        assert!(!p.owns(4, Unlock::Cards, 9));
+        put(&mut p.bank[RECORD..], 0x28C, 1);
+        p.bank[RECORD + 0x290..RECORD + 0x294].copy_from_slice(&[7, 0, 0x12, 0]);
+        let items = p.outfit_items(1);
+        assert_eq!(items, vec![OutfitItem { id: 7, flags: 0x12 }]);
+        assert!(items[0].owned() && items[0].worn());
     }
 
     #[test]

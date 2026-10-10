@@ -72,9 +72,6 @@ pub fn surface(kind: u16) -> &'static Surface {
     SURFACES.get(usize::from(kind)).unwrap_or(&SURFACES[0])
 }
 
-/// Every rider stat in a race: level 1 of 11 (`docs/code/physics.md`, Data).
-pub const STAT: f32 = 1.0 / 11.0;
-
 /// cm/s to km/h.
 pub const KMH: f32 = 0.036;
 
@@ -100,20 +97,21 @@ pub const CAP_TABLE: [[[[f32; 2]; 4]; 3]; 2] = [
 ];
 
 /// The ground speed cap's target (cm/s) on `surface` at `crouch` (0–1) and
-/// boost level 0–3, for a rider whose speed stat is [`STAT`].
-pub fn cap_target(surface: &Surface, crouch: f32, boost_level: usize) -> f32 {
+/// boost level 0–3, for a rider whose speed stat
+/// ([`crate::stats::Stats::speed`]) is `stat`.
+pub fn cap_target(surface: &Surface, crouch: f32, boost_level: usize, stat: f32) -> f32 {
     let (row, w) = if surface.speed_row > 0.0 { (1, surface.speed_row) } else { (0, surface.speed_row + 1.0) };
     let at = |end: usize| {
         let (a, b) = (CAP_TABLE[end][row][boost_level], CAP_TABLE[end][row + 1][boost_level]);
         (1.0 - w) * (1.0 - crouch) * a[0] + w * (1.0 - crouch) * b[0] + (1.0 - w) * crouch * a[1] + w * crouch * b[1]
     };
-    (STAT * at(1) + (1.0 - STAT) * at(0)) * (100.0 / 3.6)
+    (stat * at(1) + (1.0 - stat) * at(0)) * (100.0 / 3.6)
 }
 
 /// The speed cap's target (cm/s) off the ground, on a rail: the game takes
 /// the fastest row, crouched (`rider_speed_cap` outside physics mode 0).
-pub fn cap_off_ground(boost_level: usize) -> f32 {
-    (STAT * CAP_TABLE[1][2][boost_level][1] + (1.0 - STAT) * CAP_TABLE[0][2][boost_level][1]) * (100.0 / 3.6)
+pub fn cap_off_ground(boost_level: usize, stat: f32) -> f32 {
+    (stat * CAP_TABLE[1][2][boost_level][1] + (1.0 - stat) * CAP_TABLE[0][2][boost_level][1]) * (100.0 / 3.6)
 }
 
 /// The surface records 0–18.
@@ -174,9 +172,9 @@ mod tests {
     #[test]
     fn the_snow_cap_is_the_measured_one() {
         // Measured with no input: 22.07–22.18 m/s.
-        let cap = cap_target(surface(0), 0.0, 0);
+        let cap = cap_target(surface(0), 0.0, 0, crate::stats::Stats::default().speed());
         assert!((cap - 2207.07).abs() < 0.1, "{cap}");
-        assert!(cap_target(surface(2), 0.0, 0) < cap);
-        assert!(cap_target(surface(0), 1.0, 0) > cap);
+        assert!(cap_target(surface(2), 0.0, 0, crate::stats::Stats::default().speed()) < cap);
+        assert!(cap_target(surface(0), 1.0, 0, crate::stats::Stats::default().speed()) > cap);
     }
 }

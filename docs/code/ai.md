@@ -101,7 +101,7 @@ On Snow Jam (location 8) the 129 AI paths carry 103 jump events, 65 speed events
 | `0x10FC30` | `riders_on_path` | read | How many AI riders (`+0x6C0` `+0x4C`) follow a path (`+0xAB8`). |
 | `0x10D8F8`, `0x10DEB0` | `ai_player_row`, `ai_player` | read | The first row (`Rider+0x00`, 0x24 bytes each) both in use and marked as the player (`+0x04`); that rider (or none). |
 | `0x10D938`, `0x10D990` | — | read | The rubber band's tests: the player's distance to the finish less the rider's below `+0xDC`, above `+0xE0`. |
-| `0x10C9A8` | `ai_set_be_level` | read | The rider's level in the BE (interface 3, `0x148AA8`): 7, 4 or 1 by the set-up's kind (`0x144C98` 2, 1, else). |
+| `0x10C9A8` | `ai_set_be_level` | read, ported | The rider's stats in the BE (interface 3, `stats_set_all` `0x148AA8`): all seven level 7, 4 or 1 by the set-up's event's peak (`newrace_current_peak` `0x144C98` 2, 1, else; `ssx3_ride::stats::Stats::ai`). |
 | `0x10BC98` | `ai_event15_ahead` | read | Whether an event of type 15 lies on the AI path between the last and the current distance (up to 12 looked at). No caller found. |
 | `0x108C80` | `machine_new_ai` | read | An AI (`ComputerRider`) or actor (`ComputerActorRider`, `Rider+0x878` = 1) machine, 0x1A90 bytes: the rider at `+0xF50`, the AI vtables (`+0x6E8` `0x458218`, `+0x6C0` `0x458260`), the controller `0x4581F0` (`+0xC` `ai_make_input`, `+0x14` `0x10A898`, `+0x1C` `0x10A8E8`), then `ai_reset`. |
 | `0x108E88`, `0x108F88` | `ai_reset` | read | The plans and counters cleared, the jump points zero, `ai_init`, no rival (`+0xE70` −1), `+0xDF4` 1, the cruise strategy (table `0x43CB20`: 0 jump, 1 cruise, 2 chase, 3 revenge; number `+0xF38`), the grab counts cleared (`0x10D170`). |

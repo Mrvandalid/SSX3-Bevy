@@ -10,16 +10,15 @@ use glam::Vec3;
 use crate::board::Board;
 use crate::crash::{self, Axes};
 use crate::lean::approach;
-use crate::surface::STAT;
 
 /// The characters' weights (`character_weight`, `0x5303B0` + character ×
 /// 0x88): Moby, Kaori, Allegra, Mac, Zoe, Griff, Elise, Nate, Psymon, Viggo.
 pub const WEIGHTS: [f32; 10] = [75.0, 60.0, 60.0, 65.0, 65.0, 85.0, 70.0, 84.0, 75.0, 75.0];
 
-/// A rider's mass (`rider_mass`, `0x11FF98`): its weight × (1 + 1.5 × the
-/// stat) × (10 × boost + 1).
+/// A rider's mass (`rider_mass`, `0x11FF98`): its weight × (1 + 1.5 × its
+/// toughness, `0x148F50`) × (10 × boost + 1).
 pub fn mass(b: &Board) -> f32 {
-    WEIGHTS[b.character.min(9)] * (1.0 + 1.500_335_2 * STAT) * (b.boost * 10.0 + 1.0)
+    WEIGHTS[b.character.min(9)] * (1.0 + 1.500_335_2 * b.stats.toughness()) * (b.boost * 10.0 + 1.0)
 }
 
 /// Each character's friend and rival in a new career: `0x4402F8`, 12 bytes
@@ -697,8 +696,8 @@ pub fn contact(p: Pair, rand: &mut Rand) -> Vec<Knocked> {
 
 /// A punch in its window landing (`rider_contact`, its attack part): on a
 /// rider 150 cm or nearer on the punch's side, not blocking, a knock of
-/// (1 + 3 × the stat) × (power + 0.5) × 600 toward it (half the attacker's
-/// travel when moving).
+/// (1 + 3 × the attacker's toughness, `0x149038`) × (power + 0.5) × 600
+/// toward it (half the attacker's travel when moving).
 fn punch(attacker: &Board, victim: &mut Board, i_att: usize, cool: &mut u32, distance: f32, rand: &mut Rand) -> Option<bool> {
     // Layer 1's punch and block only: one fading out is no longer either.
     let f = attacker.fight.filter(|f| f.on_layer() && f.hitting())?;
@@ -718,7 +717,7 @@ fn punch(attacker: &Board, victim: &mut Board, i_att: usize, cool: &mut u32, dis
     if speed > 0.001 {
         along = along * 0.5 + attacker.vel / speed * 0.5;
     }
-    let impulse = (3.0001144 * STAT + 1.0) * (f.power + 0.5) * 599.974;
+    let impulse = (3.0001144 * attacker.stats.toughness() + 1.0) * (f.power + 0.5) * 599.974;
     let took = knock_took(victim, impulse, along, Some(i_att), distance, rand);
     *cool = 3;
     took
