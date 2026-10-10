@@ -155,3 +155,5 @@ The quaternion is (x, y, z, w) = (c₀, s₀·s₁·c₂, s₀·c₁, s₀·s₁
 - **Controller** (allocated as `RiderAnim`, 0x70 bytes for a rider; built by `0x3115F8`): `+0x00…+0x14` the id per layer; `+0x18` a flag (1 after setup); `+0x30` and `+0x40` vectors copied into new instances; `+0x50` layer tracks (6 × 8 bytes); `+0x54` the model; `+0x58` vtable (`0x458058` for riders); `+0x60`, `+0x64` owners.
 
 Placement follow-up, 2026-10-10: [placement animation audit](placement-anims-audit.md) records controller clearing, synchronous placement posing, reset ID 0x11F's held/resumed playback rate, and identical-ID time adoption at fall-to-air handover.
+
+Driven air revival follow-up, 2026-10-10: [revival audit](air-revival-audit.md) records oldest eligible subclip snapshots, owner time adoption and independently advancing fading AirPlay instances without end callbacks. Exact selection/update phase ordering and non-air driven snapshots remain registered.

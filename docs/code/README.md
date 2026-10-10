@@ -150,6 +150,8 @@ Second parallel round, 2026-10-10: [same-tick air physics on reset completion](r
 
 Third parallel round, 2026-10-10: [frozen-reset smoothing](frozen-reset-smoothing-audit.md), [placement animations](placement-anims-audit.md), and [world-sound event gates](world-sound-gates-audit.md) all change source code. [Integrated validation](round3-validation.md) records the nine accepted pose/smoothing score changes, including increases; physics-mode and position scores are unchanged. Normal retail-data workspace tests, executable literals, all ten baselines, workspace/game all-target clippy and 21 game tests pass (210 riding, 63 audio, 48 HUD unit tests). Fixed clauses were removed from the deviation register; remaining smoothing, revival and event-interface gaps stay registered. Code map regenerated; temporary worktrees removed.
 
+Fourth parallel round, 2026-10-10: [driven-air revival](air-revival-audit.md), [object hits during tumble](tumble-hit-audit.md), and [integer sound timers](sound-timer-audit.md) all change source code. The ground-tumble early return was separately confirmed correct and its false deviation removed. [Integrated validation](round4-validation.md) records all 120 accepted score deltas and independent animation-only/tumble-only replays, including increases and remaining phase/timer limits. Normal retail-data workspace tests pass with acceptance disabled: 221 riding, 63 audio and 48 HUD unit tests, executable literals and ten trace baselines. Workspace/game all-target clippy and 22 game tests pass. Code map regenerated; temporary worktrees removed.
+
 ## Conventions
 
 - Addresses are virtual addresses in `SLES_516.97`. Data addresses in the static image can be read from the ELF at `va − 0x100000 + 0x1000`.
