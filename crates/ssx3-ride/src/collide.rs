@@ -347,6 +347,7 @@ impl Builder {
             motions: HashMap::new(),
             rails: Rails::default(),
             stalls: Rails::default(),
+            sections: Vec::new(),
         }
     }
 }
@@ -418,6 +419,10 @@ pub struct CollisionWorld {
     moving: HashMap<ObjectId, Vec<Moved>>,
     /// The sphere trees, and each instance's.
     trees: Vec<Tree>,
+    /// Each location's section (`ssx3_formats::world::sections`, the
+    /// records `0x441D68`), by location, from the stream index's names;
+    /// empty without them ([`CollisionWorld::section`]).
+    pub sections: Vec<u8>,
     trees_by_instance: HashMap<ObjectId, Vec<usize>>,
     /// The box parts by where they were built ([`BOX_CELL`] squares), and
     /// those posed elsewhere since, which every query looks at.
@@ -830,6 +835,13 @@ impl CollisionWorld {
     /// word 2, the patch's `+0x0A` as the game keeps it: 1, 3, 9 or 0xB);
     /// 0xFFFF for anything else, as the landing search records an instance
     /// (`predictor_search`, `0x113200`).
+    /// A location's section (`0x22E0D0`: the first section record whose
+    /// location is `location`, `NONE` (50) with none), which the rider
+    /// keeps at `+0x434` (`rider_tick_effects`).
+    pub fn section(&self, location: u8) -> u8 {
+        self.sections.get(usize::from(location)).copied().unwrap_or(ssx3_formats::world::sections::NONE)
+    }
+
     pub fn patch_flags(&self, tri: u32) -> u16 {
         self.patch_of(tri).map_or(0xFFFF, |p| (p.header[2] >> 16) as u16)
     }
@@ -1579,6 +1591,7 @@ pub fn from_world(w: &World, names: &names::Names) -> CollisionWorld {
     }
     world.rails = crate::rail::from_world(w, names, crate::rail::RAIL);
     world.stalls = crate::rail::from_world(w, names, crate::rail::STALL_SPOT);
+    world.sections = ssx3_formats::world::sections::by_location(&names.locations);
     world
 }
 

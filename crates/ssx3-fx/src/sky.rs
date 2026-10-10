@@ -8,15 +8,9 @@
 //! takes the sky location's first instance (`skybox_set_location`,
 //! `0x3537B8`). `skybox_draw` (`0x3535D8`) then draws it at the camera.
 
-/// The back end's areas (`0x43DE54`, 24 bytes each: a name, a type, an
-/// id), which are the section manager's sections: 0–16 the events' courses
-/// (type 0), 17–21 the stations (1), 22–42 the links between them (2),
-/// 43 `TRANSP` (3) and 44–48 the skies (4). A section's location is the
-/// stream index's location of the same name.
-pub const SECTIONS: [&str; 49] = [
-    "ARA1", "BRA2", "CRA3", "DRA4", "ERA5", "ASS1", "DSS2", "ESS3", "ABA1", "CBA2", "EBA3", "BHP1", "CHP2", "EHP3", "ABC1", "DBC2", "EBC3", "A", "B", "C", "D", "E", "EBC3_E", "E_ERA5", "E_ESS3", "E_EHP3", "E_EBA3", "ERA5_C", "C_CRA3",
-    "C_CHP2", "C_CBA2", "CRA3_D", "DBC2_D", "D_DRA4", "D_DSS2", "DRA4_A", "ABC1_A", "A_ARA1", "A_ASS1", "A_ABA1", "ARA1_B", "B_BRA2", "B_BHP1", "TRANSP", "ASKY", "BSKY", "CSKY", "DSKY", "ESKY",
-];
+/// The back end's areas (`0x43DE54`), which are the section manager's
+/// sections (`ssx3_formats::world::sections`).
+pub use ssx3_formats::world::sections::SECTIONS;
 
 /// The first sky section (44–48, area type 4).
 const FIRST_SKY: usize = 44;
@@ -51,7 +45,7 @@ pub const EVENTS: [(u8, &[u8]); 22] = [
 
 /// The section named `name`, if any.
 pub fn section(name: &str) -> Option<usize> {
-    SECTIONS.iter().position(|&s| s == name)
+    ssx3_formats::world::sections::section(name).map(usize::from)
 }
 
 /// Whether section `s` is a sky (area type 4).

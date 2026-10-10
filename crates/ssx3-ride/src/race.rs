@@ -323,6 +323,11 @@ impl Racer {
         let (point, dir) = start_point(course, k, like.size());
         let mut board = Board::placed(world, point, dir, 0.0);
         (board.character, board.goofy, board.outfit_size, board.human) = (like.character, like.goofy, like.outfit_size, like.human);
+        // The ground's object and section (`+0x430`, `+0x434`) stay from the
+        // last race: neither `rider_restart` nor `rider_place` clears them,
+        // so a rider restarting on a course it has ridden pushes fully from
+        // its first riding tick, where one from boot (49) pushes half.
+        (board.location, board.section) = (like.location, like.section);
         // Its index in the race's list (`Rider+0x86C`): the players first.
         board.index = k as u32;
         let control = match control {
@@ -525,6 +530,7 @@ impl Race {
                     r.board.start();
                 }
             }
+            self.sections_step(world);
             self.pose_all();
             self.choose_all();
             return ev;
@@ -1008,6 +1014,7 @@ impl Race {
         if let Some(r) = self.racers.first() {
             self.painter.step(self.nis_location, r.board.ground_patch.map(|(id, _, _)| id as u8));
         }
+        self.sections_step(world);
         // Reset completion only hands over to state 4; that state's input
         // chooses its next motion on the next tick (0x12F398).
         for (k, r) in self.racers.iter_mut().enumerate() {
@@ -1016,6 +1023,18 @@ impl Race {
             }
         }
         ev
+    }
+
+    /// Phase 9 for every rider (`rider_tick_effects`, the countdown's
+    /// ticks too): the ground's section from its location (`0x22E0D0` on
+    /// `+0x430`'s low byte; location 0 stands for the game's −1, before
+    /// any ground).
+    fn sections_step(&mut self, world: &CollisionWorld) {
+        for r in &mut self.racers {
+            if r.board.location != 0 {
+                r.board.section = world.section(r.board.location);
+            }
+        }
     }
 
     /// The anims' picks for the next step (`crate::anim`), after every step,

@@ -46,7 +46,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     let started = std::time::Instant::now();
     let w = World::load(&std::fs::read(&ssb)?, |_| true)?;
-    let names = Names::parse(&std::fs::read(ssb.with_extension("psm"))?, &std::fs::read(ssb.with_extension("phm"))?)?;
+    let mut names = Names::parse(&std::fs::read(ssb.with_extension("psm"))?, &std::fs::read(ssb.with_extension("phm"))?)?;
+    names.locations = ssx3_formats::world::sdb::location_names(&std::fs::read(ssb.with_extension("sdb"))?)?;
     let mut world = collide::from_world(&w, &names);
     // The course's scripts: what they hide stops colliding.
     let mut scripts = ssx3_ride::scripted::Scripts::new(&w, |l| l == location);

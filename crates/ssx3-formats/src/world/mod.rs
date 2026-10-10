@@ -16,6 +16,7 @@ pub mod patch;
 pub mod radar;
 pub mod script;
 pub mod sdb;
+pub mod sections;
 pub mod sndtrig;
 pub mod ssb;
 pub mod spline;

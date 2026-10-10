@@ -275,7 +275,9 @@ pub fn setup(
 ) -> Result<Vec<(Vec3, Vec3)>, String> {
     let ssb = std::path::Path::new(&args.world);
     let read = |ext: &str| std::fs::read(ssb.with_extension(ext)).map_err(|e| format!("bam.{ext}: {e}"));
-    let names = Names::parse(&read("psm")?, &read("phm")?).map_err(|e| e.to_string())?;
+    let mut names = Names::parse(&read("psm")?, &read("phm")?).map_err(|e| e.to_string())?;
+    // The locations' names, which give each its section (`Board::section`).
+    names.locations = ssx3_formats::world::sdb::location_names(&read("sdb")?).map_err(|e| e.to_string())?;
     let started = std::time::Instant::now();
     let pilot = None;
     // A trace's replay makes the race and its world itself (`crate::trace_view`).

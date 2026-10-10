@@ -448,11 +448,11 @@ fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>, mut ws: R
     // audio frame): a new location for the first rider starts it in an
     // event's own section, else stops it and fades banks 8 and 9's voices.
     if frame_dt.is_some()
-        && let Some(location) = ride.race.racers.first().map(|r| r.board.location).filter(|&l| l != 0)
+        && let Some((location, section)) = ride.race.racers.first().map(|r| (r.board.location, r.board.section)).filter(|&(l, _)| l != 0)
         && ws.zone_location != Some(location)
     {
         ws.zone_location = Some(location);
-        if location < ZONE_SECTIONS {
+        if section < ZONE_SECTIONS {
             ws.zone_start(&mut audio, &mixer);
         } else {
             ws.zone_stop(ZONE_FADE);

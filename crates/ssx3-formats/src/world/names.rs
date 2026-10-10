@@ -25,6 +25,10 @@ pub mod list {
 /// Names by list, each paired with its block id `(location, resource id)`.
 pub struct Names {
     pub lists: Vec<Vec<(ObjectId, String)>>,
+    /// The locations' names from the stream index (`bam.sdb`,
+    /// [`super::sdb::location_names`]), by location index, when loaded:
+    /// what gives each location its section ([`super::sections`]).
+    pub locations: Vec<String>,
 }
 
 impl Names {
@@ -34,7 +38,7 @@ impl Names {
         if strings.len() != ids.len() || strings.iter().zip(&ids).any(|(s, i)| s.len() != i.len()) {
             return Err(bad("psm", "list sizes differ from the .phm"));
         }
-        Ok(Names { lists: ids.into_iter().zip(strings).map(|(i, s)| i.into_iter().zip(s).collect()).collect() })
+        Ok(Names { lists: ids.into_iter().zip(strings).map(|(i, s)| i.into_iter().zip(s).collect()).collect(), locations: Vec::new() })
     }
 
     /// Name to id for one list.

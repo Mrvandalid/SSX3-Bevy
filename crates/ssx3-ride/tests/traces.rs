@@ -52,7 +52,8 @@ fn reference_traces_keep_their_score() {
         return;
     }
     let w = World::load(&std::fs::read(&ssb).unwrap(), |_| true).unwrap();
-    let names = Names::parse(&std::fs::read(ssb.with_extension("psm")).unwrap(), &std::fs::read(ssb.with_extension("phm")).unwrap()).unwrap();
+    let mut names = Names::parse(&std::fs::read(ssb.with_extension("psm")).unwrap(), &std::fs::read(ssb.with_extension("phm")).unwrap()).unwrap();
+    names.locations = ssx3_formats::world::sdb::location_names(&std::fs::read(ssb.with_extension("sdb")).unwrap()).unwrap();
     let map = pad::InputMap::parse(&std::fs::read_to_string(root.join("extracted/DATA/CONFIG/INPUT.MAP")).unwrap());
     let anims = ssx3_ride::anim::Library::load(&root.join("extracted/DATA/CHAR")).map(Arc::new);
     let mut now = String::new();

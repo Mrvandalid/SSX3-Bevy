@@ -653,6 +653,14 @@ impl Replay {
         let at: Vec<Vec3> = std::iter::once(s.pos).chain(s.others.iter().map(|o| o.seen.pos)).collect();
         scripts.step_riders(&at[..1], &at, Some(&mut world));
         race.rand = crate::rand::Rand { x: s.rand };
+        // The trace's riders have ridden the course before (its ground
+        // object `+0x430` carries over restarts, [`Racer::at_start`]), so
+        // each starts in its section: the push is full from the first
+        // riding tick, as the traces show, where a rider from boot halves it.
+        for r in &mut race.racers {
+            r.board.location = location;
+            r.board.section = world.section(location);
+        }
         // The riders' tick of the next step (the row's).
         race.tick = i64::from(s.tick);
         {

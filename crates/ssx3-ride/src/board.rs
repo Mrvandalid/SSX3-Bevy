@@ -373,10 +373,17 @@ pub struct Board {
     pub speed_boost: f32,
     pub trick_boost: f32,
     /// The surface type under the board (see [`crate::collide::Tri::surface`]),
-    /// and the world section its ground lies in (`Rider+0x434`, from the
-    /// ground instance's id `+0x430`, `0x22E0D0`).
+    /// and the location of the ground's object (the low byte of its id,
+    /// `Rider+0x430`, as the probes leave it).
     pub surface: u16,
     pub location: u8,
+    /// The ground's section (`Rider+0x434`): the location's place among
+    /// the section records ([`crate::collide::CollisionWorld::section`]),
+    /// taken each tick in phase 9 (`rider_tick_effects`, `0x1218D0`); 49
+    /// (the debug track's record) from the constructor (`rider_construct`)
+    /// until then. The push halves past section 16 and goes by the slope
+    /// in 11–13 (`ground_push`); the ollie keeps its speed in 11–13.
+    pub section: u8,
     /// The ground patch's flags (`Rider+0x2D4`, the patch's `+0x0A`, which
     /// the ground probe, the touchdown and the tumble's probe copy; left as
     /// they were on anything but a patch): bit 1 sends the rider back to its
@@ -1150,6 +1157,7 @@ impl Board {
             trick_boost: 0.0,
             surface: 0,
             location: 0,
+            section: ssx3_formats::world::sections::DEBUG_TRACK,
             ground_flags: 0,
             ground_patch: None,
             ground_point: pos,
@@ -2857,8 +2865,9 @@ impl Board {
             // Below the surface's push speed, a push toward it (at most
             // 1,111 cm/s short) by how near the board heads to the race
             // line's direction: 1 − the angle / 90°, none beyond, or 1 on a
-            // patch with flag 0x10 (`+0x2D4`); at least 0.2 while skating
-            // ([`Board::skate`]); in world sections 11–13 × |n.z|.
+            // patch with flag 0x10 (`+0x2D4`); at least 0.2 × 1.0004 while
+            // skating ([`Board::skate`]); in sections 11–13 (the half-pipes)
+            // × |n.z|.
             let along = if self.ground_flags & 0x10 != 0 {
                 1.0
             } else {
@@ -2867,13 +2876,14 @@ impl Board {
                     (1.0 - h.perp_dot(d).atan2(h.dot(d)).abs() / std::f32::consts::FRAC_PI_2).max(0.0)
                 })
             };
-            // `ground_push` (0x13C948) uses the world section +0x434,
-            // not the surface type +0x438. Beyond section 16 both the
-            // target speed and the gained thrust take [gp-0x70E4].
-            let section_scale = if self.location > 16 { 0.4999951 } else { 1.0 };
+            // `ground_push` (`0x13C948`) reads the section (`+0x434`,
+            // [`Board::section`]), not the surface type (`+0x438`). Past
+            // section 16 the push speed and the gained push take
+            // `[gp−0x70E4]`.
+            let section_scale = if self.section > 16 { 0.4999951 } else { 1.0 };
             let gap = (su.push_speed * section_scale / KMH - v0.length()).min(1111.1111);
-            let slope = if (11..=13).contains(&self.location) { n.z.abs() } else { 1.0 };
-            let skate = if gap > 0.0 { along.max(if self.skate.is_some() { 0.2001 } else { 0.0 }) * gap * slope } else { 0.0 };
+            let slope = if (11..=13).contains(&self.section) { n.z.abs() } else { 1.0 };
+            let skate = if gap > 0.0 { along.max(if self.skate.is_some() { 0.2 * 1.0004451 } else { 0.0 }) * gap * slope } else { 0.0 };
             // The boost's thrust, only while riding nearly straight (|lean|
             // < 0.08); a speed boost pushes at least 5.5 × how near the
             // board heads to its push direction (`ground_push`).
@@ -2883,7 +2893,7 @@ impl Board {
             }
             let thrust = drive * (0.08 - self.lean.value.abs()).max(0.0) * (2350.0 + 1052.7748 * fwd.z.max(0.0));
             // None while braking, nor past the finish (`+0x470` set).
-            let push = if w == 0.0 && !self.finished && (self.location <= 16 || along > 0.0) { su.push_gain * (skate + thrust) * section_scale + self.crouch.value * 56.41298 } else { 0.0 };
+            let push = if w == 0.0 && !self.finished && (self.section <= 16 || along > 0.0) { su.push_gain * (skate + thrust) * section_scale + self.crouch.value * 56.41298 } else { 0.0 };
 
             // The side grip (`ground_side_grip`): against the side slip, when
             // the lean opposes it, less while boosting (× 1 / (the boost
@@ -3237,7 +3247,7 @@ impl Board {
         if self.cap < s {
             v *= self.cap / s;
         }
-        if crouch >= 0.0 && !(11..=13).contains(&self.location) {
+        if crouch >= 0.0 && !(11..=13).contains(&self.section) {
             v *= ollie_keep((self.ticks - self.touched) as f32 * (1.0 / 60.0));
         }
         self.vel = v;
@@ -4703,13 +4713,10 @@ mod tests {
     fn later_sections_suppress_crouch_push_away_from_the_line() {
         // Same snow, same crouch, opposite push heading: section 17
         // disables the entire push, including crouch (0x13CB10).
-        let run = |location, tuck| {
-            let mut w = slope(0.0);
-            for tri in &mut w.tris {
-                tri.location = location;
-            }
+        let run = |section, tuck| {
+            let w = slope(0.0);
             let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
-            b.location = location;
+            b.section = section;
             b.vel = Vec3::X * 1500.0;
             b.line_dir = Some(Vec3::NEG_X);
             b.crouch.value = tuck;
@@ -5361,7 +5368,10 @@ mod tests {
     #[test]
     fn below_the_push_speed_the_board_skates_toward_it_along_the_line() {
         let (w, t) = (slope(0.0), Tuning::default());
+        // In a course's section (a fresh board has the constructor's 49,
+        // past 16, until phase 9 sets it).
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        b.section = 0;
         b.vel = Vec3::X * 500.0;
         b.line_dir = Some(Vec3::X);
         b.step(&Input::default(), &w, &t, DT);
@@ -5370,6 +5380,7 @@ mod tests {
         assert!(gain > 0.8 * push && gain < 1.1 * push, "{gain} vs {push}");
         // Heading 90° off the line: no push, only friction.
         let mut c = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        c.section = 0;
         c.vel = Vec3::X * 500.0;
         c.line_dir = Some(Vec3::Y);
         c.step(&Input::default(), &w, &t, DT);

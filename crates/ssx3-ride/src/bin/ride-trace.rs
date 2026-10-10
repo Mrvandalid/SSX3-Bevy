@@ -73,7 +73,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     let rows = Arc::new(replay::parse(&std::fs::read_to_string(&trace)?)?);
     let w = World::load(&std::fs::read(&ssb)?, |_| true)?;
-    let names = Names::parse(&std::fs::read(ssb.with_extension("psm"))?, &std::fs::read(ssb.with_extension("phm"))?)?;
+    let mut names = Names::parse(&std::fs::read(ssb.with_extension("psm"))?, &std::fs::read(ssb.with_extension("phm"))?)?;
+    names.locations = ssx3_formats::world::sdb::location_names(&std::fs::read(ssb.with_extension("sdb"))?)?;
     let map_path = ssb.ancestors().nth(5).ok_or("no DATA folder above the world")?.join("CONFIG/INPUT.MAP");
     let map = pad::InputMap::parse(&std::fs::read_to_string(&map_path)?);
     let anims = ssb.ancestors().nth(6).and_then(|x| ssx3_ride::anim::Library::load(&x.join("DATA/CHAR"))).map(Arc::new);
