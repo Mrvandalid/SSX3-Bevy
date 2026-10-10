@@ -1222,12 +1222,10 @@ fn pose_racer(r: &mut Racer, anims: Option<&crate::anim::Library>, dt: f32) {
 /// crash anim's first frame, what plays kept in place
 /// ([`Board::move_for_crash`]); without the anims, none.
 fn crash_move(r: &mut Racer, anims: Option<&crate::anim::Library>) {
-    if !std::mem::take(&mut r.board.crash_move) {
-        return;
-    }
+    let Some(stance) = r.board.crash_move.take() else { return };
     let (Some(lib), Some(crash)) = (anims, r.board.crash) else { return };
     let Some(clip) = crate::crash::clip(crash.anim) else { return };
-    if let Some(keep) = lib.root_at(clip.clip, 0.0, r.board.stance()).and_then(|s| r.board.move_for_crash(s)) {
+    if let Some(keep) = lib.root_at(clip.clip, 0.0, r.board.stance()).and_then(|s| r.board.move_for_crash(s, stance)) {
         r.anim.clips.transform_roots(keep);
     }
 }

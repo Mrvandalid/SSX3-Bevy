@@ -480,8 +480,10 @@ pub struct Board {
     /// (`Rider+0xF8`).
     pub fight: Option<crate::rivals::Fight>,
     /// A crash started whose frame move ([`Board::move_for_crash`]) is
-    /// still to come, and the model's frame as the last pose had it.
-    pub crash_move: bool,
+    /// still to come, with the grind stance as the crash found it (the
+    /// model's turn across a rail, which the last pose had in its roots),
+    /// and the model's frame as the last pose had it.
+    pub crash_move: Option<u8>,
     pub last_frame: Option<crate::pose::Frame>,
     /// This step's `rider_attack` found a punch or block playing (its
     /// return): the riding state then holds the stick within ±0.5, the
@@ -1221,7 +1223,7 @@ impl Board {
             rail_spin: false,
             catch_anim: None,
             fight: None,
-            crash_move: false,
+            crash_move: None,
             last_frame: None,
             attacking: false,
             fall_attacks: false,
@@ -1820,14 +1822,16 @@ impl Board {
     /// they were; the lean is in it (`rider_lean` on the root first), the
     /// drawn turns none. The transform that keeps what plays where it was
     /// (`anim_transform_roots`), in the model's units.
-    pub fn move_for_crash(&mut self, s: (Vec3, Quat)) -> Option<crate::anim::Root> {
+    pub fn move_for_crash(&mut self, s: (Vec3, Quat), stance: u8) -> Option<crate::anim::Root> {
         let mut f = self.last_frame?;
         // The pose taken with the rider's root as it is now (`rider_crash`
         // reads the root, `+0x110` and `+0x120`, and the model's local
         // transforms): carried by whatever turned the frame since the pose
         // (a touchdown's), the lean's tilt kept.
         let turn = if self.stance() { -1.0 } else { 1.0 };
-        let axes = crate::crash::Axes::drawn(self.rail_model_heading(), self.up, self.drawn[0], self.drawn[1], self.drawn_share);
+        // The pose's turn across a rail (grind stance 3, 4) is the crash's
+        // too: the crash's entry clears the stance after the pose took it.
+        let axes = crate::crash::Axes::drawn(self.model_heading_in(stance), self.up, self.drawn[0], self.drawn[1], self.drawn_share);
         let now = Quat::from_mat3(&glam::Mat3::from_cols(axes.side * turn, axes.forward * turn, axes.up)).normalize();
         let change = now * f.axes.inverse();
         (f.at, f.rot) = (change * f.at, (change * f.rot).normalize());
@@ -1835,8 +1839,20 @@ impl Board {
         // as `anim_sample_part_root` gives it, unscaled: the root goes the
         // crash anim's hips' translation below the hips, not that × the
         // scale (the hips, drawn with the scale, drop by the difference).
-        let q_d = (f.hips.1 * s.1.inverse()).normalize();
-        let t_d = f.hips.0 * f.scale - q_d * s.0;
+        // Across a rail (grind stance 3, 4) `rider_crash` first turns the
+        // frame by the model's turn and clears the anims' root turn, but
+        // reads H from the local transforms the last blend left, which
+        // still hold that turn (T): H = T ∘ hips, on the turned frame.
+        let (hips_at, hips_rot) = if matches!(stance, 3 | 4) {
+            let plain = crate::crash::Axes::drawn(self.heading, self.up, 0.0, 0.0, 0.0).forward;
+            let turned = crate::crash::Axes::drawn(self.model_heading_in(stance), self.up, 0.0, 0.0, 0.0).forward * turn;
+            let t = Quat::from_rotation_z(plain.cross(turned).dot(self.up).atan2(plain.dot(turned)));
+            (t * f.hips.0, (t * f.hips.1).normalize())
+        } else {
+            f.hips
+        };
+        let q_d = (hips_rot * s.1.inverse()).normalize();
+        let t_d = hips_at * f.scale - q_d * s.0;
         let pos = self.pos + f.at + f.rot * t_d;
         let rot = (f.rot * q_d).normalize();
         // What plays takes D⁻¹ as it stands (`anim_transform_roots`).
@@ -1884,7 +1900,7 @@ impl Board {
         }
         // `tumble_enter` (`0x136C40`) by the mode the crash came from.
         let from_ground = self.physics_mode() == crate::camera::Mode::Ground;
-        self.crash_move = true;
+        self.crash_move = Some(self.grind_stance());
         self.leave_rail();
         (self.rail_off, self.grind_kept) = (None, 0);
         (self.fight, self.wobble) = (None, None);
@@ -3899,10 +3915,20 @@ impl Board {
         self.rail.map_or(self.grind_kept, |g| g.stance)
     }
 
+    /// The heading the model faces before its drawn turns: across the rail
+    /// in grind stances 3 and 4, on the rail or off it while the stance is
+    /// kept (the anims' root turn lasts until `rail_off_stance` or the
+    /// crash turns it back: an Uber grind in the air keeps it).
     pub fn rail_model_heading(&self) -> Vec3 {
-        let turn = match self.rail.map(|g| g.stance) {
-            Some(3) => FRAC_PI_2,
-            Some(4) => -FRAC_PI_2,
+        self.model_heading_in(self.grind_stance())
+    }
+
+    /// The heading turned across a rail as grind stance `stance` turns the
+    /// model (3 a quarter turn left, 4 right, others none).
+    fn model_heading_in(&self, stance: u8) -> Vec3 {
+        let turn = match stance {
+            3 => FRAC_PI_2,
+            4 => -FRAC_PI_2,
             _ => return self.heading,
         };
         Quat::from_axis_angle(self.up, turn) * self.heading
@@ -4646,6 +4672,18 @@ mod tests {
     use crate::surface::KMH;
 
     const DT: f32 = 1.0 / 60.0;
+
+    #[test]
+    fn the_kept_grind_stance_turns_the_model_off_the_rail() {
+        let world = Builder::default().build(2000.0);
+        let mut board = Board::spawn(&world, Vec3::ZERO, Vec3::X);
+        let plain = board.rail_model_heading();
+        board.grind_kept = 3;
+        assert!(board.rail_model_heading().dot(plain).abs() < 1e-5);
+        assert!(board.rail_model_heading().cross(plain).dot(board.up) < 0.0);
+        board.grind_kept = 0;
+        assert_eq!(board.rail_model_heading(), plain);
+    }
 
     /// A plane through the origin sloping down along +X by `degrees`, 4 km square.
     fn slope(degrees: f32) -> CollisionWorld {

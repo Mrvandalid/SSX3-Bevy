@@ -1616,10 +1616,13 @@ impl Tricks {
         let upside = axes.up.dot(n) < 0.0;
         let tipped = press == 0 && pitch.abs() > 0.6999623 * (1.0 + 0.299991 * board.stats.stability());
         let unsafe_grab = self.anim.filter(|a| a.crashes());
-        // `air_touchdown` (0x139C88): category 0x15 needs marker 3.
-        // The four grind end clips have only markers 0–2; their state
-        // leaves at marker 0, so none is safe while the end is present.
-        let unsafe_grind_end = self.uber_grind.is_some_and(|u| u.phase == 2);
+        // `air_touchdown` (0x139C88): layer 2's current anim of category
+        // 0x15 needs its newest instance past marker 3, ahead of every other
+        // check. Every Uber grind anim (0xD5–0xF4) is 0x15 and none has a
+        // marker 3 in `basic.afl` (the starts at most two, the holds and
+        // poses none, the ends three), so any touchdown while one plays,
+        // in any phase, crashes; the end's state leaves at its marker 0.
+        let unsafe_grind_end = self.uber_grind.is_some();
         if upside || tipped || unsafe_grab.is_some() || unsafe_grind_end {
             // The crash anim: an Uber's own; by the axis that meets the
             // ground; or pitched forward (up along the board's travel) 0x15C,
@@ -2429,20 +2432,23 @@ impl Tricks {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn uber_grind_end_touchdown_is_unsafe_until_the_state_leaves() {
+    fn uber_grind_touchdown_is_unsafe_in_every_phase_until_the_state_leaves() {
         use super::*;
         for (which, grind) in UBER_GRINDS.iter().enumerate() {
             let world = crate::collide::Builder::default().build(2000.0);
-            let mut board = Board::spawn(&world, Vec3::ZERO, Vec3::X);
-            let mut tricks = Tricks { uber_grind: Some(UberGrind {
-                which, phase: 2, anim: 0xDC + 8 * which as u16,
-                anim_time: 0.0, rate: 1.0, from: 0, held: 0.0,
-            }), ..Tricks::default() };
             let mut rand = crate::rand::Rand::default();
             let before = rand;
-            assert_eq!(tricks.touch_down(&mut board, 0.0, None, false, 0, &mut rand), Some(Landing::Wipeout));
-            assert_eq!(board.crash.as_ref().unwrap().anim, 0x169);
-            assert_eq!(rand, before);
+            // The start, the hold (or the held pose) and the end: no marker 3.
+            for (phase, anim) in [(0, 0xD5), (1, 0xD9), (1, 0xDA), (2, 0xDC)] {
+                let mut board = Board::spawn(&world, Vec3::ZERO, Vec3::X);
+                let mut tricks = Tricks { uber_grind: Some(UberGrind {
+                    which, phase, anim: anim + 8 * which as u16,
+                    anim_time: 0.0, rate: 1.0, from: 0, held: 0.0,
+                }), ..Tricks::default() };
+                assert_eq!(tricks.touch_down(&mut board, 0.0, None, false, 0, &mut rand), Some(Landing::Wipeout));
+                assert_eq!(board.crash.as_ref().unwrap().anim, 0x169);
+                assert_eq!(rand, before);
+            }
 
             let mut board = Board::spawn(&world, Vec3::ZERO, Vec3::X);
             let mut tricks = Tricks { uber_grind: Some(UberGrind {
