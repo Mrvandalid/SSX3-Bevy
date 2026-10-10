@@ -284,3 +284,7 @@ Validation: normal `cargo test -j 2` with the retail ISO passes, including 195 r
 ### Reset completion's air-only checks (2026-10-10)
 
 The [completion audit](reset-completion-audit.md) verifies `state_reset` (`0x12F398`), `rider_tick_checks` (`0x1210B0`) and air entry (`0x1399E0`). The object/predictor check now runs on the completion tick after the switch to air, rather than on the next tick. A triggered reset preserves the completion events but freezes physics immediately. Air entry clears the old prediction before this check. A completion without a restart still skips the same tick's air integration, predictor search and smoothing; that remaining phase-order gap is registered separately.
+
+The [same-tick air audit](reset-air-physics-audit.md) closes that flight gap in the next parallel round: fall entry captures the old aims, smoothing advances them once, and air integration/search and post-step run immediately. Held input does not run the new state's controls early. Ordinary-air arithmetic is retained through the shared helper. Frozen reset ticks' general smoothing and other phase-order gaps remain registered.
+
+Accepted trace change: trace 13's player over-10-cm fall-state mismatches decrease from 1 row/1 stretch to zero; its within-10-cm fall-state rows change from 5/3 to 6/4. All other scores are unchanged. The completion tick now moves and searches before post-step, as the source's state/checks/smoothing/physics order requires; no physics constants were tuned.

@@ -146,6 +146,8 @@ Not yet audited: ui.md's front end, frontend.md and loading.md (the port has no 
 
 Parallel fixes, 2026-10-10: [reset completion](reset-completion-audit.md), [stall blends and release](stall-blends-audit.md), and [finish sounds](finish-sound-audit.md). Reviewed and integrated the three isolated changes; removed their fixed clauses from the deviation register and recorded the remaining phase-order gaps. Combined validation passes: 201 riding unit tests, executable literals, all ten unchanged trace baselines, workspace/game all-target clippy, and 20 game tests. The code map was regenerated. Audio behavior is source-checked; no live PCSX2 audio comparison was made.
 
+Second parallel round, 2026-10-10: [same-tick air physics on reset completion](reset-air-physics-audit.md) and [pitch send thresholds](pitch-threshold-audit.md) are code fixes. The [HUD countdown and visibility audit](hud-state-audit.md) disproves three deviation claims; its existing implementation is unchanged and its catalogue is corrected. Combined validation passes with retail data: 203 riding unit tests, 63 audio tests, 48 HUD tests, executable literals, all ten trace baselines, workspace/game all-target clippy and 21 game tests. Trace 13's single over-10-cm fall-state row disappears (within-10-cm rows/stretches 5/3 → 6/4); all other scores are unchanged. The baseline follows the source's completion-tick physics order. The code map was regenerated; no live audio comparison was made.
+
 ## Conventions
 
 - Addresses are virtual addresses in `SLES_516.97`. Data addresses in the static image can be read from the ELF at `va − 0x100000 + 0x1000`.

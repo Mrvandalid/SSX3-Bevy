@@ -304,7 +304,6 @@ snowjam-zoe-13.csv	player: game mode 1, port 4, in state 12	11	1
 snowjam-zoe-13.csv	player: over 10 cm, in state 0	5	5
 snowjam-zoe-13.csv	player: over 10 cm, in state 12	25	1
 snowjam-zoe-13.csv	player: over 10 cm, in state 3	42	1
-snowjam-zoe-13.csv	player: over 10 cm, in state 4	1	1
 snowjam-zoe-13.csv	player: over 10 cm, in state 5	12	12
 snowjam-zoe-13.csv	player: over 10 cm, in state 7	2	2
 snowjam-zoe-13.csv	player: over 10 cm, in state 8	387	5
@@ -312,7 +311,7 @@ snowjam-zoe-13.csv	player: within 10 cm, in state 0	135	129
 snowjam-zoe-13.csv	player: within 10 cm, in state 12	111	1
 snowjam-zoe-13.csv	player: within 10 cm, in state 2	19	19
 snowjam-zoe-13.csv	player: within 10 cm, in state 3	35	2
-snowjam-zoe-13.csv	player: within 10 cm, in state 4	5	3
+snowjam-zoe-13.csv	player: within 10 cm, in state 4	6	4
 snowjam-zoe-13.csv	player: within 10 cm, in state 5	67	67
 snowjam-zoe-13.csv	player: within 10 cm, in state 7	25	9
 snowjam-zoe-13.csv	player: within 10 cm, in state 8	193	6

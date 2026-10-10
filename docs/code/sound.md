@@ -24,7 +24,7 @@ Each tick (`0x2AB4C8`, dt 0 while paused) every voice runs `0x2AB3D8`: its callb
 
 1. **The listener** (`0x285658`, the vtable at `0x482FB8`): the position in the viewport camera's space (its matrix at `+0x40`), shifted by +25 along y and −100 along z (cm), × 0.01: the distance d (m) from a point a metre ahead of the camera. Its direction, atan2(x, z) × 65536/2π, is the azimuth (0 ahead); a second angle the elevation. With `+0x62B0` clear both are 0; a voice's `+0xA0` forces 0x4000 or 0xC000.
 2. **The cutoff** (`0x2AC518`, unless `+0x94`): with a cutoff set, a playing voice beyond it is stopped (`0x2ABEA8`) and silent; a stopped one back within it is started again from the start (`0x2ABF48`).
-3. **Doppler** (`0x2AB9C8`): (8000 + v) × 0.000125 with v = (last d − d)/dt clamped to ±894.08 m/s; 1 on the first tick. **The pitch becomes doppler × 4096** (`0x2ABBA0`), replacing what the callback set the same tick, so the board loops' pitch curves (below) don't reach the SPU while 3D is on. Read, not yet heard in PCSX2 (the voice's `+0xB0` holds the last pitch sent).
+3. **Doppler** (`0x2AB9C8`): (8000 + v) × 0.000125 with v = (last d − d)/dt clamped to ±894.08 m/s; 1 on the first tick. **The pitch becomes doppler × 4096** (`0x2ABBA0`), requested after the callback pitch the same tick. Both requests compare against the same last-sent cache: doppler replaces the callback only when its clamped pitch differs by more than 0xFF; a nearer request leaves the callback pitch in place. Read, not yet heard in PCSX2 (the voice's `+0xB0` holds the last pitch sent).
 4. **The azimuth** goes to the library (`0x2ABAB8`, sent when it moves by more than 0x1FF; `0x3B8750` adds the patch's own pan and clamps the elevation to ±0x4000). The library makes each output channel's gain from tables built as it starts (`0x3BC010`: a byte per azimuth/256 per speaker; between two speakers sin and cos, `0x3BBB50`; *The library's voices*, *The output*).
 5. **The volume** (`0x2AB940`): the callback's × ((R − d′)/R)², d′ = max(d − 0.5, 0), R the falloff (30 if 0), 0 from R on; × 127 / the reference volume if that isn't 127; clamped to 0–127; × the mix scalar.
 6. The distance is kept for the next tick.
@@ -365,6 +365,8 @@ EA's library plays MIDI sequences ([eam.md](../formats/eam.md)) on a bank's patc
 A sequence at tempo 100 steps once a library tick: a note held 2,000 ticks lasts 20 s.
 
 ## The port
+
+**Pitch sends** (2026-10-10): normal game voices and world sequences now clamp to SPU 4.12 units and send only beyond 0xFF from their last sent pitch. Suppressed requests retain the cache; new controls begin at the cleared-record sentinel 0x8000. Initial play and direct sequencer notes retain raw library updates. The [pitch audit](pitch-threshold-audit.md) records the branches, callers and restart behavior.
 
 **The focused rider's finish** (2026-10-10): `audio_rider_finish` (`0x286BC8`) now raises crowd cheer 2, fades the tumble loops over 0.75 seconds and stops the trick loop. The trick loop starts on message 10's entry edge, independently of the voice's presence, so a held message does not restart a voice stopped at the finish. The [finish audit](finish-sound-audit.md) records the source branches and the remaining rider-0 focus and cross-system ordering assumptions.
 

@@ -894,25 +894,26 @@ mod tests {
 
     #[test]
     fn pitch_sends_preserve_raw_library_requests_and_start_cache() {
+        let pitch = |voice: &Voice| f32::from_bits(voice.0.pitch.load(Ordering::Relaxed));
         let voice = Voice(Arc::new(VoiceCtrl::default()));
         voice.set_pitch(1.0);
         assert_eq!(voice.0.sent_pitch.load(Ordering::Relaxed), snd::PITCH_UNSENT);
         voice.send_pitch(4096);
         voice.send_pitch(4200);
-        assert_eq!(bits(&voice.0.pitch), 1.0);
+        assert_eq!(pitch(&voice), 1.0);
         voice.send_pitch(4352);
         assert_eq!(voice.0.sent_pitch.load(Ordering::Relaxed), 4352);
-        assert_eq!(bits(&voice.0.pitch), 4352.0 / 4096.0);
+        assert_eq!(pitch(&voice), 4352.0 / 4096.0);
         // Notes update the library directly, without moving the manager's
         // last-sent cache or applying its threshold to the note's change.
         voice.set_pitch(4353.0 / 4096.0);
-        assert_eq!(bits(&voice.0.pitch), 4353.0 / 4096.0);
+        assert_eq!(pitch(&voice), 4353.0 / 4096.0);
         assert_eq!(voice.0.sent_pitch.load(Ordering::Relaxed), 4352);
         voice.stop();
         let restarted = Voice(Arc::new(VoiceCtrl::default()));
         assert_eq!(restarted.0.sent_pitch.load(Ordering::Relaxed), snd::PITCH_UNSENT);
         restarted.send_pitch(0);
-        assert_eq!(bits(&restarted.0.pitch), 0.0);
+        assert_eq!(pitch(&restarted), 0.0);
     }
 
     fn wav(samples: &[i16]) -> Vec<u8> {
