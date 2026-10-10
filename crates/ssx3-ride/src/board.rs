@@ -2130,7 +2130,8 @@ impl Board {
             if r.progress == 1.0 {
                 // Into the air with the flight predicted, as any launch.
                 self.reset = None;
-                (self.falling, self.grounded) = (true, false);
+                self.grounded = false;
+                self.enter_fall();
                 (ev.reset_over, ev.launched) = (true, true);
                 self.predict();
             } else {
@@ -2145,6 +2146,26 @@ impl Board {
                 // object/predictor thresholds too (`0x1210B0`). Air entry's
                 // `predict` above has already cleared the old prediction.
                 ev.respawn = if ev.reset_over { self.reset_if_stuck() } else { self.restart_reset_for_walls() };
+            }
+            if ev.reset_over && !ev.respawn {
+                // State 4 starts next tick. This tick still smooths the old
+                // aims and runs the resulting air mode (`0x1211F8`,
+                // `0x1216E0`), without reading the pad again.
+                self.balance.step();
+                self.grind_lean.step();
+                self.reach.step();
+                self.pitch.step();
+                self.align.step();
+                self.lean.coast();
+                self.crouch.step();
+                self.brake.step();
+                self.air_time = crate::fpu::add(self.air_time, dt);
+                self.ground_time = 0.0;
+                self.air_physics(world, t, dt, 0.0);
+                let speed = self.vel.length();
+                if speed > t.speed_cap {
+                    self.vel *= t.speed_cap / speed;
+                }
             }
             return ev;
         }
@@ -3041,32 +3062,7 @@ impl Board {
                 ev.respawn = true;
                 return ev;
             }
-            // `ride_air_step` (0x139A70–0x139A80) copies the previous
-            // pose's drawn up +0x180 into normal +0x370. The physics
-            // frame stays separate, including its turn toward landing.
-            // No ground moves under it (`+0x3D0` zeroed).
-            self.normal = self.model_rot.map_or(self.up, |q| q * Vec3::Z);
-            self.ground_vel = Vec3::ZERO;
-            if let Some(h) = flatten(self.heading, self.up) {
-                self.heading = h;
-            }
-            self.heading = Quat::from_rotation_z(-steer * t.spin_rate * dt) * self.heading;
-            // The game's flight (`air_substep`): the position takes the old
-            // velocity; gravity is weaker while rising than falling, and a
-            // horizontal drag.
-            let g = if self.vel.z > 0.0 { t.gravity_rise } else { t.gravity_fall };
-            let start = self.pos;
-            let moved = self.vel;
-            self.vel += Vec3::new(-self.vel.x * t.air_drag, -self.vel.y * t.air_drag, -g) * dt;
-            // The landing searched a little further (`air_predictor_step`),
-            // then the turn toward it (step 4).
-            self.predictor.step(dt, world, t, start, moved);
-            self.sync_prediction();
-            self.orient_to_landing(dt);
-            // The flight's move; the touchdown, the body's walls and a
-            // rail's catch come in the post-step, after the tick's pose.
-            self.pos = start + moved * dt;
-            self.air_post = true;
+            self.air_physics(world, t, dt, steer);
         }
         // The turn round plays on, once, on the snow (riding or crouching),
         // at the controller's rate it started at.
@@ -3091,6 +3087,31 @@ impl Board {
         }
         self.jump_held = input.jump;
         ev
+    }
+
+    /// Air physics after the state and checks (`ride_air_step`, `0x139A70`).
+    /// Callers advance time and smooth aims; this does not run state input.
+    fn air_physics(&mut self, world: &CollisionWorld, t: &Tuning, dt: f32, steer: f32) {
+        // Copy the previous pose's drawn up +0x180 into normal +0x370;
+        // keep the physics frame separate and clear ground velocity.
+        self.normal = self.model_rot.map_or(self.up, |q| q * Vec3::Z);
+        self.ground_vel = Vec3::ZERO;
+        if let Some(h) = flatten(self.heading, self.up) {
+            self.heading = h;
+        }
+        self.heading = Quat::from_rotation_z(-steer * t.spin_rate * dt) * self.heading;
+        // `air_substep`: position uses the old velocity; weaker gravity
+        // rising, horizontal drag, then predictor search and orientation.
+        let g = if self.vel.z > 0.0 { t.gravity_rise } else { t.gravity_fall };
+        let start = self.pos;
+        let moved = self.vel;
+        self.vel += Vec3::new(-self.vel.x * t.air_drag, -self.vel.y * t.air_drag, -g) * dt;
+        self.predictor.step(dt, world, t, start, moved);
+        self.sync_prediction();
+        self.orient_to_landing(dt);
+        self.pos = start + moved * dt;
+        // Touchdown and body walls run after this tick's pose.
+        self.air_post = true;
     }
 
     /// The ollie (`state_crouch_input` letting the jump go, or a press's
@@ -4764,7 +4785,7 @@ mod tests {
             b.reset.as_mut().unwrap().progress = progress;
             b.object_count = count;
             let (at, vel, air_time) = (b.pos, b.vel, b.air_time);
-            let ev = b.step(&Input::default(), &w, &t, DT);
+            let ev = b.step_physics(&Input::default(), &w, &t, DT);
             assert_eq!(ev.respawn, restarted);
             assert_eq!(ev.reset_over, progress > 0.5);
             if restarted {
@@ -4793,8 +4814,61 @@ mod tests {
             let ev = b.step(&Input::default(), &w, &t, DT);
             assert!(ev.reset_over && ev.launched && !ev.respawn);
             assert!(b.reset.is_none());
-            assert_eq!((b.predictor.status, b.predictor.time_left()), (0, 0.0));
+            assert_eq!(b.predictor.now, DT);
+            assert!(b.predictor.time_left() < 45.0);
         }
+    }
+
+    #[test]
+    fn reset_completion_runs_air_physics_and_old_aims_once_without_state_input() {
+        let (w, t) = (slope(0.0), Tuning::default());
+        let dt = DT * 0.5;
+        let run = |input: Input| {
+            let mut b = Board::spawn(&w, Vec3::Z * 1000.0, Vec3::X);
+            b.reset_to_path(0);
+            b.reset.as_mut().unwrap().progress = 1.0;
+            b.time_scale = 0.5;
+            b.vel = Vec3::X * 1500.0;
+            b.lean.value = 0.5;
+            b.lean.target = 1.0;
+            b.lean.rate = 0.025;
+            b.crouch = Smoothed { value: 0.5, target: 1.0, rate: 0.025 };
+            b.brake = b.crouch;
+            b.balance = b.crouch;
+            let (at, vel) = (b.pos, b.vel);
+            let ev = b.step_physics(&input, &w, &t, dt);
+            assert!(ev.reset_over && ev.launched && !ev.respawn);
+            assert!(!ev.falling && !ev.fall_ended && !ev.jumped && !ev.crouching);
+            assert!(b.reset.is_none() && b.falling && b.air_post);
+            assert_eq!(b.pos, at + vel * dt);
+            assert_eq!(b.vel, vel + Vec3::new(-vel.x * t.air_drag, 0.0, -t.gravity_fall) * dt);
+            assert_eq!(b.air_time, dt);
+            assert_eq!(b.predictor.now, dt);
+            assert!(b.predictor.time > 0.0);
+            assert_eq!(b.lean.value, crate::lean::approach(0.5, 1.0, 0.025));
+            assert_eq!(b.crouch.value, b.lean.value);
+            assert_eq!(b.brake.value, b.lean.value);
+            assert_eq!(b.balance.value, b.lean.value);
+            assert_eq!((b.lean.target, b.crouch.target, b.brake.target), (1.0, 1.0, 1.0));
+            assert_eq!(b.fall_lead.unwrap().1, 0.5);
+            assert_eq!(b.boost, 0.0);
+            assert_eq!(b.ground_time, 0.0);
+            (b.pos, b.vel, b.heading, b.up, b.normal, b.predictor, b.lean.value, b.crouch.value, b.brake.value)
+        };
+        assert_eq!(run(Input::default()), run(Input { steer: 1.0, tuck: 1.0, jump: true, boost: true, plant: true, ..Input::default() }));
+    }
+
+    #[test]
+    fn reset_completion_can_touch_down_in_the_same_ticks_post_step() {
+        let (w, t) = (slope(0.0), Tuning::default());
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        b.reset_to_path(0);
+        b.reset.as_mut().unwrap().progress = 1.0;
+        let mut ev = b.step_physics(&Input::default(), &w, &t, DT);
+        assert!(ev.reset_over && b.air_post && !b.grounded);
+        b.air_post_step(&w, &t, DT, &mut ev);
+        assert!(b.grounded && !b.air_post && ev.landed.is_some());
+        assert_eq!(b.air_time, 0.0);
     }
 
     #[test]
@@ -4916,12 +4990,15 @@ mod tests {
                 assert_eq!(b.reset.map(|r| r.kind), Some(2));
             }
         }
-        // Falling, the landing not searched yet (time left 0); found a
-        // stretch at a time within a few ticks, about 0.46 s in.
+        // Falling, the first flight step and search already ran on the
+        // completion tick; the landing is found within a few ticks.
         assert!(b.reset.is_none() && b.falling && !b.grounded);
-        assert_eq!((b.predictor.status, b.predictor.time_left()), (0, 0.0));
-        let mut found = None;
+        assert_eq!(b.predictor.now, DT);
+        let mut found = b.landing.map(|at| (0, at));
         for tick in 1..=15 {
+            if found.is_some() {
+                break;
+            }
             b.step(&Input::default(), &w, &t, DT);
             if let Some(at) = b.landing {
                 found = Some((tick, at));
@@ -4929,7 +5006,7 @@ mod tests {
             }
         }
         let (tick, at) = found.expect("a landing predicted");
-        assert!(tick > 1, "{tick}");
+        assert!(tick < 15, "{tick}");
         assert!((at - (400.0 / t.gravity_fall).sqrt()).abs() < 0.05, "{at}");
     }
 
