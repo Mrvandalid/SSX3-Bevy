@@ -1681,6 +1681,13 @@ impl Board {
         self.reset = Some(Reset { kind, progress: 0.0 });
     }
 
+    /// Out of a crash or a reset at once (resyncing to a game that rides
+    /// on, `crate::replay`): their objects gone, nothing else stepped.
+    pub(crate) fn clear_down(&mut self) {
+        (self.crash, self.reset, self.crash_move, self.tumble_post) = (None, None, None, None);
+        self.reset_input_entry = false;
+    }
+
     /// `ResetPath` from the input state (`0x116120`): enter state 9 and
     /// frozen physics now, but its progress starts on the following tick.
     pub(crate) fn reset_from_input(&mut self) {

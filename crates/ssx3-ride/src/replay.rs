@@ -39,6 +39,31 @@ pub struct Seen {
     /// mirrored; riding switch toggles it), when the trace has it.
     pub flag: Option<bool>,
     pub hidden: Hidden,
+    /// The anim layer 2 plays (its id), when the trace has it.
+    pub anim: Option<u16>,
+    /// The crash's, the reset's and the finish's objects, when the trace
+    /// has them.
+    pub objects: Objects,
+}
+
+/// What the trace holds of the states' objects (each keeps its last values
+/// outside its state), for resyncing in them: the crash's (`machine+0x2C0`,
+/// `docs/code/crash.md`) phase (`+0x00`), the crash anim's share saved with
+/// the root's transform (`+0x50`, saved while short of 0.95 of it), the hit
+/// flag and its velocity (`+0x54`, `+0x60`) and the recover meter
+/// (`+0x70`); the reset's (`machine+0x350`) kind not 0 (`+0x00`) and
+/// progress (`+0x04`); the finish's phase (`machine+0x360`). The other
+/// riders' columns hold the crash's phase and meter and the reset's
+/// progress only.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Objects {
+    pub crash: Option<u32>,
+    pub crash_share: Option<f32>,
+    pub hit: Option<Option<Vec3>>,
+    pub recover: Option<f32>,
+    pub reset_kind: Option<bool>,
+    pub reset_progress: Option<f32>,
+    pub finish: Option<u32>,
 }
 
 /// A sub-clip of an instance: its clip (the key's high bits), time and
@@ -218,6 +243,8 @@ pub struct Row {
     /// The stance flag (`+0x320`), when the trace has it.
     pub flag: Option<bool>,
     pub hidden: Hidden,
+    /// The states' objects ([`Objects`]).
+    pub objects: Objects,
     pub rand: [u32; 6],
     /// The player's style mask and model size, when the trace has them.
     pub style: Option<u32>,
@@ -287,6 +314,8 @@ impl Row {
             left: self.left,
             flag: self.flag,
             hidden: self.hidden,
+            anim: self.layer2,
+            objects: self.objects,
         }
     }
 }
@@ -362,6 +391,19 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
                 grind: one("grind").map(|g| g as u8),
             }
         };
+        // A rider's states' objects, by its columns' prefix.
+        let objects = |p: &str| {
+            let one = |n: &str| num(&format!("{p}{n}0")).ok();
+            Objects {
+                crash: one("crash").map(|v| v as u32),
+                crash_share: one("crash_time"),
+                hit: one("crash_hit").and_then(|h| Some((h != 0.0).then_some(v3(&format!("{p}crash_hit_vel")).ok()?))),
+                recover: one("recover"),
+                reset_kind: one("reset_kind").map(|k| k != 0.0),
+                reset_progress: one("reset_progress"),
+                finish: one("finish").map(|v| v as u32),
+            }
+        };
         let mut samples = [[0.0; pad::VALUES]; 3];
         let mut held = [false; pad::VALUES];
         for k in 0..pad::VALUES {
@@ -433,6 +475,7 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
             left: f.get(col("left").unwrap_or(usize::MAX)).and_then(|v| v.parse().ok()),
             flag: int("stance_flag0").ok().map(|v| v != 0),
             hidden: hidden(""),
+            objects: objects(""),
             rand,
             style: int("style0").ok(),
             size: num("size0").ok(),
@@ -488,6 +531,8 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
                             left: num(&n("left0")).ok().map(|v| v as i32),
                             flag: int(&n("stance_flag0")).ok().map(|v| v != 0),
                             hidden: hidden(&n("")),
+                            anim: int(&n("anim0")).ok().map(|a| a as u16),
+                            objects: objects(&n("")),
                         },
                         style: int(&n("style0"))?,
                         stance: int(&n("stance0"))?,
@@ -816,10 +861,10 @@ impl Replay {
         (out.port_pos, out.port_vel) = (b.pos, b.vel);
         out.player = Apart { dp, dv, mode, apart, resynced: false };
         out.fields = fields(race, row);
-        let free = b.crash.is_none() && b.rail.is_none() && b.stall.is_none() && b.reset.is_none() && b.gate.is_none();
         // On a rail (grinding or crouching on it), with the trace's rail
         // step: the port takes it too, on its nearest rail.
         let on_rail = row.mode == 4 && matches!(row.state, 2 | 7) && b.crash.is_none() && b.stall.is_none() && b.reset.is_none() && b.gate.is_none() && race.racers[0].tricks.uber_grind.is_none();
+        let inst = row.inst2[0];
         if let (true, true, true, Some(r)) = (apart, self.resync, on_rail, row.rail) {
             out.player.resynced = true;
             out.on_rail = true;
@@ -827,18 +872,21 @@ impl Replay {
             take_landing(&mut race.racers[0].board, row);
             take_rail(&mut race.racers[0].board, world, &r);
             take_meter(&mut race.racers[0], &row.hidden);
-        } else if apart && self.resync && free && matches!(row.state, 0 | 2 | 4 | 5) && matches!(row.mode, 0 | 1) {
+        } else if apart && self.resync && riding(&race.racers[0], &row.seen()) {
             out.player.resynced = true;
             // Put in the air state without its takeoff, the rotation the
             // game has too.
             let b = &race.racers[0].board;
-            let missed = b.grounded || b.falling || b.crouch_air;
+            let missed = b.grounded || b.falling || b.crouch_air || b.crash.is_some() || b.reset.is_some();
+            race.racers[0].board.clear_down();
             take_state(&mut race.racers[0].board, &row.seen());
             take_landing(&mut race.racers[0].board, row);
             take_meter(&mut race.racers[0], &row.hidden);
             if let Some(g) = row.air.filter(|_| row.state == 5 && missed) {
                 race.racers[0].tricks.rotation.take_recorded(&g);
             }
+        } else if apart && self.resync && take_down(&mut race.racers[0], &row.seen(), inst) {
+            out.player.resynced = true;
         }
         // Layer 1's reactions and glances, and the glance timer: resyncing,
         // the game's.
@@ -882,12 +930,14 @@ impl Replay {
             let mode = b.physics_mode() as u32;
             let (dp, dv) = (b.pos.distance(o.seen.pos), b.vel.distance(o.seen.vel));
             let apart = dp > 1.0 || dv > 5.0 || mode != o.seen.mode;
-            let free = b.crash.is_none() && b.rail.is_none() && b.stall.is_none() && b.reset.is_none() && b.gate.is_none();
-            let resynced = apart && self.resync && free && matches!(o.seen.state, 0 | 2 | 4 | 5) && matches!(o.seen.mode, 0 | 1);
+            let r = &mut race.racers[k + 1];
+            let resynced = apart && self.resync && riding(r, &o.seen);
             if resynced {
-                take_state(&mut race.racers[k + 1].board, &o.seen);
-                take_meter(&mut race.racers[k + 1], &o.seen.hidden);
+                r.board.clear_down();
+                take_state(&mut r.board, &o.seen);
+                take_meter(r, &o.seen.hidden);
             }
+            let resynced = resynced || apart && self.resync && take_down(r, &o.seen, None);
             out.others.push(Apart { dp, dv, mode, apart, resynced });
         }
         Some(out)
@@ -949,6 +999,106 @@ fn take_meter(r: &mut crate::race::Racer, h: &Hidden) {
     if let Some(t) = h.level_timer {
         r.tricks.level_timer = t;
     }
+}
+
+/// The game riding, crouching, falling or in the air (states 0, 2, 4, 5 in
+/// physics mode 0 or 1), and the port neither on a rail, stalled, at the
+/// gate nor in an Uber grind: the port takes the game's state, out of a
+/// crash or a reset of its own if it is in one.
+fn riding(r: &crate::race::Racer, s: &Seen) -> bool {
+    let b = &r.board;
+    matches!(s.state, 0 | 2 | 4 | 5) && matches!(s.mode, 0 | 1) && b.rail.is_none() && b.stall.is_none() && b.gate.is_none() && r.tricks.uber_grind.is_none()
+}
+
+/// The game down: crashed (state 8, the tumble's physics mode 2), resetting
+/// (9, mode 3), or finishing (10, mode 0 or 1, the port finishing too), with
+/// the trace's objects for it ([`Objects`]); the port not on a rail,
+/// stalled, at the gate or in an Uber grind. The game's state taken into
+/// the port's, as far as the trace holds it; false where it can't be.
+fn take_down(r: &mut crate::race::Racer, s: &Seen, inst: Option<Instance>) -> bool {
+    let o = &s.objects;
+    let b = &mut r.board;
+    if b.rail.is_some() || b.stall.is_some() || b.gate.is_some() || r.tricks.uber_grind.is_some() {
+        return false;
+    }
+    match (s.state, s.mode) {
+        (8, 2) => {
+            if !take_crash(b, s, inst) {
+                return false;
+            }
+        }
+        (9, 3) => {
+            let Some(progress) = o.reset_progress else { return false };
+            // The kind isn't recorded beyond whether it was 0, and nothing
+            // the port runs reads it: the port's own, else 0 or 1.
+            if b.reset.is_none() {
+                b.reset_to_path(o.reset_kind.map_or(0, u8::from));
+            }
+            let grounded = b.grounded;
+            take_state(b, s);
+            b.grounded = grounded;
+            if let Some(reset) = b.reset.as_mut() {
+                reset.progress = progress;
+            }
+        }
+        (10, 0 | 1) => {
+            let (Some(phase), Some(_)) = (o.finish, b.finish) else { return false };
+            b.clear_down();
+            take_state(b, s);
+            if let Some(f) = b.finish.as_mut() {
+                f.phase = phase as u8;
+            }
+        }
+        _ => return false,
+    }
+    take_meter(r, &s.hidden);
+    true
+}
+
+/// The game's crash into the port's board: the rider's place, velocity and
+/// frame, the crash's phase, meter and pending hit, and its anim with the
+/// anim's time, from layer 2's instance where the trace has one, else in
+/// the crash anim (phase 0) from the share saved with the root (`+0x50`);
+/// else only if the port plays the same anim, its own time going on. On
+/// the ground in the ground tumble (phase 2), in the air in the air's (1),
+/// else as the port is (the tumble's own `+0x00` isn't recorded). What
+/// the trace lacks stays the port's: the tumble's spin (its `+0x30`), and
+/// the root's and board bone's transforms saved in the crash anim
+/// (`+0x10`–`+0x4C`), which the tumble's spin is launched from.
+fn take_crash(b: &mut Board, s: &Seen, inst: Option<Instance>) -> bool {
+    let o = &s.objects;
+    let (Some(phase), Some(anim)) = (o.crash, s.anim) else { return false };
+    let Some(clip) = crate::crash::clip(anim) else { return false };
+    let time = inst.filter(|i| i.clips[0].0 as usize == clip.clip).map(|i| i.clips[0].1).or_else(|| o.crash_share.filter(|_| phase == 0).map(|share| share * clip.length()));
+    let same = b.crash.is_some_and(|c| c.anim == anim);
+    if time.is_none() && !same {
+        return false;
+    }
+    let grounded = match phase {
+        1 => false,
+        2 => true,
+        _ => b.grounded,
+    };
+    if b.crash.is_none() {
+        // Into the crash state as `rider_crash` leaves the one before it;
+        // the place and frame are the game's, taken below.
+        b.leave_rail();
+        b.clear_down();
+        (b.fight, b.wobble, b.finish, b.skate, b.landing_clip) = (None, None, None, None, None);
+        (b.boost, b.charge, b.ground_spin, b.speed_boost, b.trick_boost) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        b.crash = Some(crate::crash::Crash::at_rate(anim, b.anim_rate));
+    }
+    take_state(b, s);
+    b.grounded = grounded;
+    if grounded {
+        b.normal = s.normal;
+        b.set_ground_side();
+    }
+    b.tumble_air = !grounded;
+    if let Some(c) = b.crash.as_mut() {
+        c.take_recorded(phase, o.recover.unwrap_or(c.recover), o.hit, time.map(|t| (anim, t)));
+    }
+    true
 }
 
 /// The bones the body's spheres sit on ([`crate::pose::SPHERES`]: lower

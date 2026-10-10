@@ -320,6 +320,32 @@ impl Crash {
         };
     }
 
+    /// The game's crash object as a trace holds it, into this one
+    /// (resyncing, `crate::replay`): the phase (`+0x00`), the recover meter
+    /// (`+0x70`), the pending hit when the trace has it (`+0x54`, `+0x60`),
+    /// and the anim with its time when the trace gives one (else the
+    /// port's own go on).
+    pub fn take_recorded(&mut self, phase: u32, recover: f32, hit: Option<Option<Vec3>>, anim: Option<(u16, f32)>) {
+        self.phase = match phase {
+            0 => Phase::Crash,
+            1 => Phase::Air,
+            2 => Phase::Ground,
+            3 => Phase::GetUp,
+            _ => Phase::Respawn,
+        };
+        self.recover = recover;
+        if let Some(hit) = hit {
+            self.impact = hit;
+        }
+        if let Some((anim, time)) = anim {
+            if anim != self.anim {
+                self.play(anim);
+                self.ended = !self.clip().looping && time >= self.clip().length();
+            }
+            self.time = time;
+        }
+    }
+
     /// `rider_hit_wall` (`0x105D98`): latest hit replaces flag and velocity.
     pub(crate) fn record_hit(&mut self, velocity: Vec3) {
         self.impact = Some(velocity);
