@@ -597,6 +597,8 @@ pub struct Tricks {
     /// A board press under way, and its piece once it scores
     /// (`docs/code/presses.md`); the jump left one ("Nose/Tail Press To").
     pub press: Option<Press>,
+    /// State 1 left for the finish, retaining its animation blend values.
+    press_left: bool,
     pub press_piece: Option<PressPiece>,
     press_to: u8,
     /// An Uber grind under way (state 0xC).
@@ -1862,7 +1864,31 @@ impl Tricks {
     /// crash, and whether a rail spin plays ([`Board::rail_spin`]).
     pub fn state_input(&mut self, board: &mut Board, input: &Input, tricks: &TrickInput, dt: f32) -> Option<Landing> {
         self.air_hud = None;
+        // A finish state's clean touchdown returns to riding. The old
+        // press blend no longer represents a live press state.
+        if board.finish.is_none() && std::mem::take(&mut self.press_left) {
+            self.press = None;
+        }
         if board.finish_pending() {
+            // State 1 leaves before state 10 enters (`0x12FE98`). Its
+            // current blend values survive; only their aims change.
+            if board.press != 0 && let Some(p) = &mut self.press {
+                board.press = 0;
+                self.press_left = true;
+                p.hold.aim(0.0, 1.0 / 60.0);
+                p.depth.aim(0.0, 1.0 / 30.0);
+                p.hold.step();
+                p.depth.step();
+                p.pivot.step();
+            }
+            return None;
+        }
+        if board.finish.is_some() {
+            if self.press_left && let Some(p) = &mut self.press {
+                p.hold.step();
+                p.depth.step();
+                p.pivot.step();
+            }
             return None;
         }
         // The Uber grind (state 0xC, `state_uber_grind`), and its start from
@@ -2063,6 +2089,9 @@ impl Tricks {
     /// The press after the board's step: its piece's time (`trick_tick`),
     /// and its end at a bump, a crash, a takeoff or leaving the snow.
     fn press_step(&mut self, board: &mut Board, events: &Events, dt: f32) -> Option<Landing> {
+        if board.finish.is_some() {
+            return None;
+        }
         let mut p = self.press?;
         // Settling off the snow: only a crash ends it.
         if p.phase == press::Phase::Air {
@@ -2237,6 +2266,9 @@ impl Tricks {
         self.bank_messages();
         self.reset_banked += points_of(self.acc);
         (self.acc, self.bonus, self.extra) = (0.0, 0, 0.0);
+        // `trick_sequence_reset` (`0x117838`) clears the pressed end
+        // (+0x28), its time (+0x2C), spin and milestones, without paying it.
+        self.press_piece = None;
         self.combo_reset();
     }
 
@@ -2381,6 +2413,34 @@ impl Tricks {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn finish_leaves_a_press_without_paying_or_continuing_it() {
+        use super::*;
+        let world = crate::collide::Builder::default().build(2000.0);
+        let mut board = Board::spawn(&world, glam::Vec3::ZERO, glam::Vec3::X);
+        board.grounded = true;
+        board.finished = true;
+        let mut p = Press::start(&mut board, true);
+        p.hold.value = 1.0;
+        p.depth.value = 1.0;
+        let mut tricks = Tricks { press: Some(p), press_piece: Some(PressPiece { kind: 1, time: 4.0, ..PressPiece::default() }), acc: 0.1, score: 500, ..Tricks::default() };
+        assert!(tricks.state_input(&mut board, &Input { jump: true, ..Input::default() }, &TrickInput { press: [0.0, 1.0], ..TrickInput::default() }, 1.0 / 60.0).is_none());
+        assert_eq!(board.press, 0);
+        let p = tricks.press.unwrap();
+        assert_eq!((p.hold.target, p.depth.target), (0.0, 0.0));
+        assert_eq!((p.hold.value, p.depth.value), (1.0 - 1.0 / 60.0, 1.0 - 1.0 / 30.0));
+        board.finish = Some(crate::board::Finish { phase: 0, braking: false, turning: None, standing: 0.0, rate: 1.0 });
+        tricks.finish();
+        assert_eq!((tricks.score, tricks.reset_banked), (500, 1000));
+        assert!(tricks.press_piece.is_none());
+        assert!(tricks.press_step(&mut board, &Events::default(), 1.0).is_none());
+        tricks.state_input(&mut board, &Input::default(), &TrickInput::default(), 1.0 / 60.0);
+        assert!(tricks.press.unwrap().hold.value < p.hold.value);
+        board.finish = None;
+        tricks.state_input(&mut board, &Input::default(), &TrickInput::default(), 1.0 / 60.0);
+        assert!(tricks.press.is_none());
+    }
+
     #[test]
     fn a_crouch_switch_smooths_the_kept_prewind_before_settling_next_tick() {
         use super::*;

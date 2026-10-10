@@ -145,7 +145,7 @@ The rest of the feed ([ui.md](ui.md), *The trick messages*, gives each message; 
 | `0x119898`, `0x1198D8` | `trick_set_spin`, `trick_set_flip` | read | Above. `trick_set_spin` returns 0.0 (`$f0` cleared; the accumulator held at 0 or more by the EE's `max.s`), so what its callers add to the meter is nothing (`rider_meter_add` returns at once on 0). |
 | `0x117C28` | `trick_tick` | read | Each tick: the combo timer, air time, hold, rail and other rates, milestones, statistics. |
 | `0x117718` | `trick_combo_end` | read | Above. |
-| `0x117838` | `trick_sequence_reset` | read | Clears the sequence; multiplier 1. |
+| `0x117838` | `trick_sequence_reset` | read | Clears the sequence; multiplier 1. Re-read 2026-10-10: clears the press side `+0x28`, time `+0x2C`, spin and milestones as well. The finish entry's reset (`0x119368`) discards this piece unpaid; `Tricks::finish` now clears `press_piece`. |
 | `0x117900`, `0x117908`, `0x117948`, `0x117990` | —, `trick_bonus_points`, `trick_points_so_far`, — | read | The accumulator; the bonus (`trick+0x1C` × 10,000 + 5, down to tens), the points so far (the points scale × the accumulator × 10,000 + 5, down to tens) and the scored points. |
 | `0x119068` | `trick_remember_grab` | read | The first three grabs (*Names*). |
 | `0x11A8C8` | `trick_descriptor` | read | *Names*. |
