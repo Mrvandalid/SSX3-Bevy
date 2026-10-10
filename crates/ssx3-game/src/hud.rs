@@ -92,6 +92,12 @@ impl GameHud {
         self.flow.overlays.paused()
     }
 
+    /// Pause-menu audio hold (`ov_pause_setup`, `0x1F81B0`, through
+    /// `audio_pause`, `0x289898`). A pre-race game-state hold is separate.
+    pub fn audio_paused(&self) -> bool {
+        self.flow.overlays.game_states.contains(&2)
+    }
+
     /// The race's flow lets the riders tick (from the countdown on).
     pub fn race_runs(&self) -> bool {
         self.flow.race_runs()

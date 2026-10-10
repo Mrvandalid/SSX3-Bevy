@@ -893,6 +893,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn delayed_sound_can_fire_without_an_audio_frame() {
+        let mut frames = ssx3_audio::frame::Pacing::default();
+        let mut timers = ssx3_ride::sound::SoundTimerClock::default();
+        for _ in 0..4 {
+            frames.tick();
+            timers.tick(false);
+        }
+        let mut left = ssx3_ride::sound::METER_DELAY;
+        for tick in 5..=13 {
+            let frame = frames.tick();
+            for _ in 0..timers.tick(false) {
+                if ssx3_ride::sound::sound_timer_due(&mut left) {
+                    assert_eq!(tick, 13);
+                    assert!(frame.is_none());
+                    return;
+                }
+            }
+        }
+        panic!("meter delay did not fire on the driver's fifteenth pass");
+    }
+
+    #[test]
     fn pitch_sends_preserve_raw_library_requests_and_start_cache() {
         let pitch = |voice: &Voice| f32::from_bits(voice.0.pitch.load(Ordering::Relaxed));
         let voice = Voice(Arc::new(VoiceCtrl::default()));

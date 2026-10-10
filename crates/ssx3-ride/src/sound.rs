@@ -424,7 +424,7 @@ pub fn boost_empty() -> OneShot {
 
 /// The meter's gauge climbing into a new tenth (`meter_sounds_tick`
 /// `0x29A868`, yours): MAIN 101 at 127, mix 9, no position,
-/// [`METER_DELAY`] s later (a timer), at the player's pitch, which then
+/// [`METER_DELAY`] ms later (a timer), at the player's pitch, which then
 /// rises by [`METER_PITCH_STEP`]; every meter gain or loss
 /// (`rider_meter_add` → `meter_pitch_reset` `0x29A830`) sets it back to
 /// 0x1000.
@@ -432,7 +432,7 @@ pub fn meter_tenth() -> OneShot {
     OneShot { bank: bank::MAIN, slot: 101, volume: 127, falloff: 0.0, cutoff: 0.0 }
 }
 
-pub const METER_DELAY: f32 = 0.15;
+pub const METER_DELAY: i32 = 150;
 pub const METER_PITCH_STEP: i32 = 0x100;
 
 /// The trick level's timer counting down (`meter_sounds_tick`, yours,
@@ -509,14 +509,14 @@ pub fn rail_refused() -> OneShot {
 /// A trick level reached (`sound_trick_level` `0x299360`, as
 /// `trick_hud_tick` starts message 9 with the level's timer running; yours,
 /// before the finish): MAIN 107 at 127, mix 9, no position, played
-/// [`LEVEL_DELAY`] s later (a timer, `0x2AD9C8`; the delay taken as
+/// [`LEVEL_DELAY`] ms later (a timer, `0x2AD9C8`; the delay taken as
 /// milliseconds); also the announcer by the level (`arcade_level_line`
 /// `0x2A3928`: 16 at level 10, 4 below 5, else 8).
 pub fn level_up() -> OneShot {
     OneShot { bank: bank::MAIN, slot: 107, volume: 127, falloff: 0.0, cutoff: 0.0 }
 }
 
-pub const LEVEL_DELAY: f32 = 0.4;
+pub const LEVEL_DELAY: i32 = 400;
 
 /// A crash's impact (`0x296038`: from `rider_crash` as the crash starts,
 /// and at every hit of the air tumble): at a volume by the speed into the
@@ -623,7 +623,7 @@ pub fn bump(closing: f32) -> OneShot {
 /// `0x10E468`): when either rider is the human one and no category-5 sound
 /// plays, MAIN 90 at 127, mix 5, at the puncher, no distances; queued as
 /// category 5. A punch that crashes its victim also has the puncher, if
-/// human, hear MAIN 114 at 127, mix 9, no position, [`KNOCKOUT_DELAY`] s
+/// human, hear MAIN 114 at 127, mix 9, no position, [`KNOCKOUT_DELAY`] ms
 /// later (`0x298A28`, a timer of 250, taken as ms).
 pub fn punch_hit() -> OneShot {
     OneShot { bank: bank::MAIN, slot: 90, volume: 127, falloff: 0.0, cutoff: 0.0 }
@@ -633,7 +633,31 @@ pub fn knockout() -> OneShot {
     OneShot { bank: bank::MAIN, slot: 114, volume: 127, falloff: 0.0, cutoff: 0.0 }
 }
 
-pub const KNOCKOUT_DELAY: f32 = 0.25;
+pub const KNOCKOUT_DELAY: i32 = 250;
+
+/// The sound driver's 100-Hz timer passes (`0x2AD6C0`, `0x2AB610`),
+/// paced from the port's 60-Hz fixed ticks, independently of audio frames.
+#[derive(Debug, Default)]
+pub struct SoundTimerClock {
+    owed: u32,
+}
+
+impl SoundTimerClock {
+    /// The driver continues while timer counters are held (`+0x94`).
+    pub fn tick(&mut self, held: bool) -> u32 {
+        self.owed += 100;
+        let passes = self.owed / 60;
+        self.owed %= 60;
+        if held { 0 } else { passes }
+    }
+}
+
+/// One running, one-shot timer pass (`timer_tick`, `0x2AB550`): subtract
+/// 10 milliseconds, then fire when strictly below 5 milliseconds.
+pub fn sound_timer_due(left: &mut i32) -> bool {
+    *left -= 10;
+    *left < 5
+}
 
 /// A world script's sound by its number (natives 30 and 31, `0x2971C8`,
 /// `0x297678`): below 100 MOUNTAIN n, 100–149 bank 8, 150–199 bank 9 (n
@@ -725,6 +749,40 @@ pub fn grunt(kind: u8, first_player: bool, character: usize, variant: u32, speed
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sound_timer_clock_and_integer_boundaries() {
+        let mut clock = SoundTimerClock::default();
+        assert_eq!([clock.tick(false), clock.tick(false), clock.tick(false)], [1, 2, 2]);
+        assert_eq!((0..60).map(|_| clock.tick(false)).sum::<u32>(), 100);
+        for (delay, expected) in [(METER_DELAY, 15), (KNOCKOUT_DELAY, 25), (LEVEL_DELAY, 40)] {
+            let mut left = delay;
+            let fired = (1..=expected).find(|_| sound_timer_due(&mut left));
+            assert_eq!(fired, Some(expected));
+            assert_eq!(left, 0);
+        }
+        let mut left = 15;
+        assert!(!sound_timer_due(&mut left)); // five left does not fire
+        assert!(sound_timer_due(&mut left));
+        let mut left = 14;
+        assert!(sound_timer_due(&mut left)); // four left does
+    }
+
+    #[test]
+    fn sound_timers_continue_driver_phase_while_held() {
+        let mut clock = SoundTimerClock::default();
+        let mut left = 20;
+        for _ in 0..clock.tick(false) {
+            assert!(!sound_timer_due(&mut left));
+        }
+        assert_eq!(left, 10);
+        assert_eq!(clock.tick(true), 0);
+        assert_eq!(left, 10);
+        // The driver has continued through the hold, rather than saving
+        // its two passes to be applied to the timer after resume.
+        assert_eq!(clock.tick(false), 2);
+        assert!(sound_timer_due(&mut left));
+    }
 
     #[test]
     fn world_sounds_use_selected_event_id() {

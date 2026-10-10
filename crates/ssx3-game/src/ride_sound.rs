@@ -4,9 +4,10 @@
 //! chase camera and played through `audio`, each at its mix category's
 //! scalar (`audio::Mixer`; the categories are `docs/code/sound.md`'s). The
 //! sounds start as the race's tick raises them; the voice manager's tick
-//! (the loops' callbacks and every voice's 3D update), the delayed starts
-//! and `meter_sounds_tick` run in the game's audio frame, 50 a second
+//! (the loops' callbacks and every voice's 3D update) and
+//! `meter_sounds_tick` run in the game's audio frame, 50 a second
 //! counted off the race's ticks (`audio::AudioFrame`), with its time.
+//! Delayed starts use the independent sound driver's 100-Hz timer passes.
 
 use bevy::prelude::*;
 use ssx3_audio::mix::cat;
@@ -107,10 +108,11 @@ pub struct RideSounds {
     /// The boost loop while a boost runs (`+0x59E0`; the count of boosts
     /// `+0x59E4`, up as each begins and down as each ends, matters only as
     /// none or some), the boost button last tick, your trick level's timer
-    /// last tick, and sounds waiting on a timer (seconds left).
+    /// last tick, and sounds waiting on a timer (integer milliseconds left).
     boost_loop: Option<Voice>,
     held: bool,
-    delayed: Vec<(f32, OneShot, i32)>,
+    delayed: Vec<(i32, OneShot, i32)>,
+    timer_clock: sound::SoundTimerClock,
     /// Message 9 as `trick_hud_tick` keeps it (its progress; `None` idle)
     /// and message 6's progress, the meter's gauge; the gauge's tenth last
     /// heard and the next one's pitch (the sound object's `+0x5FE0`,
@@ -184,7 +186,7 @@ fn one_shot(slot: &mut Option<Playing>, audio: &mut Audio, s: OneShot, rider: us
 
 /// Run right after the race's step (`ride::RidePlugin`).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, mut rs: ResMut<RideSounds>, mut audio: Audio, mixer: Res<Mixer>, scripts: Option<ResMut<crate::world::WorldScripts>>, frame: Res<crate::audio::AudioFrame>, mut rand_clock: ResMut<crate::rand_clock::RandClock>) {
+pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, hud: Option<Res<crate::hud::GameHud>>, mut rs: ResMut<RideSounds>, mut audio: Audio, mixer: Res<Mixer>, scripts: Option<ResMut<crate::world::WorldScripts>>, frame: Res<crate::audio::AudioFrame>, mut rand_clock: ResMut<crate::rand_clock::RandClock>) {
     let Some(ride) = ride else { return };
     let mixer = &*mixer;
     let gain = |c: usize| mixer.voice(c);
@@ -350,16 +352,6 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, mut rs: ResM
             rs.wrap = points % 100;
         }
     }
-    // The delayed starts, counted down by the audio frame's time.
-    if let Some(dt) = frame_dt {
-        rs.delayed.retain_mut(|(t, s, pitch)| {
-            *t -= dt;
-            if *t <= 0.0 {
-                flat_at(&mut audio, *s, *pitch, gain(cat::ARCADE));
-            }
-            *t > 0.0
-        });
-    }
     // The step's events, as the game's states raise them.
     for &(k, e) in &ride.last.steps {
         let (Some(before), Some(r)) = (ride.prev.get(k), racers.get(k)) else { continue };
@@ -506,6 +498,18 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, mut rs: ResM
                 p.at = Some(at);
             }
         }
+    }
+    // Timer passes are independent of the audio frame. Pause's kind 2
+    // holds counters (`voices_pause_all`); a pre-race screen does not.
+    let held = hud.as_ref().is_some_and(|h| h.audio_paused());
+    for _ in 0..rs.timer_clock.tick(held) {
+        rs.delayed.retain_mut(|(left, s, pitch)| {
+            let due = sound::sound_timer_due(left);
+            if due {
+                flat_at(&mut audio, *s, *pitch, gain(cat::ARCADE));
+            }
+            !due
+        });
     }
     // The audio frame: the voice manager's tick, every voice's callback
     // and 3D update with the frame's time.
