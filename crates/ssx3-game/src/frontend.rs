@@ -259,6 +259,9 @@ fn start_race(args: &crate::Args, fe: &Fe) {
     if args.no_pad {
         cmd.arg("--no-pad");
     }
+    if let Some(save) = &args.save {
+        cmd.args(["--save", save]);
+    }
     if let Err(e) = cmd.spawn() {
         error!("the race: {e}");
     }
