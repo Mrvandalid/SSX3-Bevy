@@ -2710,6 +2710,16 @@ impl Board {
         // common smoothing and physics still run, without new aims.
         let up = std::mem::take(&mut self.got_up) || returned;
         let steer = input.steer.clamp(-1.0, 1.0);
+        // On a rail the state step aims the balance at the stick
+        // (`RailBalance`, no D-pad; within ±0.5 during a press;
+        // `rider_aim_balance`, `0x113F38`) before the smoothing steps it
+        // (`rider_smooth_values`): the stick moves it the same tick. Not
+        // on the tick a rail is caught, whose catch comes in the step of
+        // the state before.
+        if self.rail.is_some() && self.finish.is_none() {
+            let reach = if self.press != 0 && !std::mem::take(&mut self.press_entered) { 0.5 } else { 1.0 };
+            self.aim_balance(input.stick().clamp(-reach, reach));
+        }
         self.balance.step();
         self.grind_lean.step();
         self.reach.step();
@@ -4198,12 +4208,6 @@ impl Board {
         let speed = self.vel.length();
         if speed > self.cap {
             self.vel *= self.cap / speed;
-        }
-        // The player's balance is the stick (`RailBalance`, no D-pad), within
-        // ±0.5 during a press.
-        if self.finish.is_none() {
-            let reach = if self.press != 0 && !std::mem::take(&mut self.press_entered) { 0.5 } else { 1.0 };
-            self.aim_balance(input.stick().clamp(-reach, reach));
         }
         let mut on = false;
         // The nearest rail point within 300 cm of the board bone.
