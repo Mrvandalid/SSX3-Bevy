@@ -1612,11 +1612,15 @@ impl Tricks {
         let upside = axes.up.dot(n) < 0.0;
         let tipped = press == 0 && pitch.abs() > 0.6999623 * (1.0 + 0.299991 * STAT);
         let unsafe_grab = self.anim.filter(|a| a.crashes());
-        if upside || tipped || unsafe_grab.is_some() {
+        // `air_touchdown` (0x139C88): category 0x15 needs marker 3.
+        // The four grind end clips have only markers 0–2; their state
+        // leaves at marker 0, so none is safe while the end is present.
+        let unsafe_grind_end = self.uber_grind.is_some_and(|u| u.phase == 2);
+        if upside || tipped || unsafe_grab.is_some() || unsafe_grind_end {
             // The crash anim: an Uber's own; by the axis that meets the
             // ground; or pitched forward (up along the board's travel) 0x15C,
             // back 0x15D.
-            let anim = if unsafe_grab.is_some_and(|a| a.kind == GrabKind::Uber) {
+            let anim = if unsafe_grind_end || unsafe_grab.is_some_and(|a| a.kind == GrabKind::Uber) {
                 0x169
             } else if upside || unsafe_grab.is_some() {
                 crash::landing_anim(&axes, n, board.speed(), rand)
@@ -2306,10 +2310,16 @@ impl Tricks {
         // pose, the frame turned by the air's rotation).
         let ([spin, flip], share) = if board.grounded { ([0.0; 2], 0.0) } else { (self.rotation.drawn(), self.rotation.share) };
         let axes = board.model_rot.map_or_else(|| Axes::drawn(board.heading, board.normal, spin, flip, share), Axes::model);
-        let grabbing = match self.anim {
-            Some(a) if a.kind == GrabKind::Uber => Grabbing::Uber,
-            Some(_) => Grabbing::Grab,
-            None => Grabbing::No,
+        // All Uber-grind records (0xD5–0xF4) are category 0x15;
+        // `rider_hit_wall` (0x105D98) has no marker safety gate here.
+        let grabbing = if self.uber_grind.is_some() {
+            Grabbing::Uber
+        } else {
+            match self.anim {
+                Some(a) if a.kind == GrabKind::Uber => Grabbing::Uber,
+                Some(_) => Grabbing::Grab,
+                None => Grabbing::No,
+            }
         };
         let hit = crash::Hit { normal: events.wall_normal, into, height: events.wall_height };
         // The air's rules in physics mode 1 only (a rail's hits take the
@@ -2414,6 +2424,59 @@ impl Tricks {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn uber_grind_end_touchdown_is_unsafe_until_the_state_leaves() {
+        use super::*;
+        for which in 0..UBER_GRINDS.len() {
+            let world = crate::collide::Builder::default().build(2000.0);
+            let mut board = Board::spawn(&world, Vec3::ZERO, Vec3::X);
+            let mut tricks = Tricks { uber_grind: Some(UberGrind {
+                which, phase: 2, anim: 0xDC + 8 * which as u16,
+                anim_time: 0.0, rate: 1.0, from: 0, held: 0.0,
+            }), ..Tricks::default() };
+            let mut rand = crate::rand::Rand::default();
+            let before = rand;
+            assert_eq!(tricks.touch_down(&mut board, 0.0, None, false, 0, &mut rand), Some(Landing::Wipeout));
+            assert_eq!(board.crash.as_ref().unwrap().anim, 0x169);
+            assert_eq!(rand, before);
+
+            let mut board = Board::spawn(&world, Vec3::ZERO, Vec3::X);
+            let mut tricks = Tricks { uber_grind: Some(UberGrind {
+                which, phase: 2, anim: 0xDC + 8 * which as u16,
+                anim_time: f32::from(UBER_GRINDS[which].end.2) / 30.0,
+                rate: 1.0, from: 0, held: 0.0,
+            }), ..Tricks::default() };
+            tricks.uber_grind_step(&mut board, &TrickInput::default(), DT);
+            assert!(tricks.uber_grind.is_none());
+            assert_ne!(tricks.touch_down(&mut board, 0.0, None, false, 0, &mut rand), Some(Landing::Wipeout));
+            assert!(board.crash.is_none());
+        }
+    }
+
+    #[test]
+    fn uber_grind_wall_category_has_no_marker_gate_but_keeps_physics_gates() {
+        use super::*;
+        let world = crate::collide::Builder::default().build(2000.0);
+        let mut board = Board::spawn(&world, Vec3::ZERO, Vec3::X);
+        let mut rand = crate::rand::Rand::default();
+        let before = rand;
+        for phase in 0..=2 {
+            let tricks = Tricks { uber_grind: Some(UberGrind {
+                which: 0, phase, anim: 0xD5 + if phase == 2 { 7 } else { 0 },
+                anim_time: 0.0, rate: 1.0, from: 0, held: 0.0,
+            }), ..Tricks::default() };
+            let floor = Events { wall_normal: Vec3::Z, ..Events::default() };
+            board.grounded = false;
+            assert_eq!(tricks.wall_crash(&board, &floor, 0.0, &mut rand), Some(0x169));
+            assert_eq!(rand, before);
+            let side = Events { wall_normal: Vec3::Y, ..Events::default() };
+            assert_eq!(tricks.wall_crash(&board, &side, 0.0, &mut rand), None);
+            board.grounded = true;
+            assert_eq!(tricks.wall_crash(&board, &floor, 0.0, &mut rand), None);
+        }
+        assert_eq!(rand, before);
+    }
+
     #[test]
     fn finish_leaves_a_press_without_paying_or_continuing_it() {
         use super::*;
