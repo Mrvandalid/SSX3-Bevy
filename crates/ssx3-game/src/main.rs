@@ -8,6 +8,7 @@
 //!           [--ride <location>] [--auto] [--ride-log out.csv] [--no-pad]
 //!           [--anim <rider>] [--ride <location> --trace <trace.csv> [--trace-at <tick>] [--trace-free] [--size K=SIZE]]
 //!           [--mod <name,…>] [--mod list] [--save <card file>] [--frontend [--ride <location>]]
+//!           [--rules super-ai,unlimited-boost,head-start=5,…]
 //! ```
 //! Coordinates for `--at`/`--look` are Bevy metres (Y up). Controls: hold the
 //! right mouse button to look, WASD to move, Q/E down/up, Shift ×10, Ctrl ×0.1,
@@ -34,7 +35,8 @@
 //! `mods.rs`; `--mod list` lists them): none by default, and none that
 //! changes what a tick does with `--trace`. `--save` keeps the saves in a
 //! file in place of the memory card (`save.rs`): your rivalries and the
-//! records, carried from run to run.
+//! records, carried from run to run. `--rules` sets the race's rules for
+//! `--ride` as the front end's rules screen does (`ssx3_ride::rules`).
 
 mod anger;
 mod anim_viewer;
@@ -142,6 +144,9 @@ pub struct Args {
     pub list_mods: bool,
     /// `--save <file>`: the memory card's stand-in (`save.rs`).
     pub save: Option<String>,
+    /// `--rules <rule,…>`: the race's rules for `--ride`
+    /// (`ssx3_ride::rules::Rules::parse`); the front end's race has its own.
+    pub rules: ssx3_ride::rules::Rules,
     /// `--frontend`: the front end from the title (`frontend.rs`); Quick
     /// Play's race goes to the event chosen's course (`--ride`'s, else 8,
     /// when the stream index has none of that name).
@@ -149,7 +154,7 @@ pub struct Args {
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: mods::ModSet::default(), list_mods: false, save: None, frontend: false };
+    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: mods::ModSet::default(), list_mods: false, save: None, rules: ssx3_ride::rules::Rules::default(), frontend: false };
     let vec3 = |s: &str| -> Result<Vec3, String> {
         let v: Vec<f32> = s.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|e| format!("{s}: {e}"))?;
         match v[..] {
@@ -214,6 +219,7 @@ fn parse_args() -> Result<Args, String> {
             "--frames" => args.frames = value.parse().map_err(|e| format!("--frames: {e}"))?,
             "--trace" => args.trace = Some(value),
             "--save" => args.save = Some(value),
+            "--rules" => args.rules = ssx3_ride::rules::Rules::parse(&value).map_err(|e| format!("--rules: {e}"))?,
             "--trace-at" => args.trace_at = Some(value.parse().map_err(|e| format!("--trace-at: {e}"))?),
             "--size" => {
                 let (k, v) = value.split_once('=').ok_or("--size: expected K=SIZE")?;

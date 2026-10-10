@@ -25,6 +25,7 @@ use crate::anim::Layer1;
 use crate::board::{Board, Events, Input, PuffAsk};
 use crate::crash::{self, Axes, Grabbing};
 use crate::press::{self, Press};
+use crate::rules::{RiderRules, drain, gain};
 use crate::reaction::{self, Pending};
 use crate::trick_name::{Descriptor, Jump};
 
@@ -34,6 +35,8 @@ pub struct TrickTuning {
     pub boost_drain: f32,
     /// Meter lost per second all the time (`rider_meter_tick`, drain mode 1).
     pub meter_decay: f32,
+    /// Leak Adrenaline's (drain mode 2, `0x49B128`).
+    pub meter_leak: f32,
 }
 
 impl Default for TrickTuning {
@@ -43,6 +46,7 @@ impl Default for TrickTuning {
             // `rider_boost`: 0.0015068 of the meter per 60 Hz step.
             boost_drain: 0.090408,
             meter_decay: 0.005,
+            meter_leak: 0.023_986_11,
         }
     }
 }
@@ -622,6 +626,10 @@ pub struct Tricks {
     pub reaction: Option<Pending>,
     /// The human player's tricks (`Rider+0x874`): only its landings react.
     pub player: bool,
+    /// What the race's rules set in the rider (`crate::rules`): the drain
+    /// mode, the meter's start and mask, the Uber flags; a race's without
+    /// rules.
+    pub rules: RiderRules,
 }
 
 /// A rail as the tricks keep it: the grind stance it scores as
@@ -830,12 +838,12 @@ impl Tricks {
             self.air_state = false;
             self.layer1.push(Layer1::Stop(AIR_EXIT_STOP));
         }
-        self.meter_tick(!board.grounded, t, dt);
+        self.meter_tick(!board.grounded, board.gate.is_some(), t, dt);
         // Getting up (or sent back) recovered (by the button or past the
         // finish), as it starts:
         // the meter gains 0.1 (`rider_recover_bonus`, `0x10F280`).
         if events.recover_bonus {
-            self.meter_add(0.1);
+            self.meter_add(0.1, gain::TRICK);
             // `trick_recover_bonus` (`0x119BB0`): "RECOVERED!" for 1.5 s.
             self.show(msg::RECOVERED, 1.5, 0, 0);
         }
@@ -845,7 +853,7 @@ impl Tricks {
             let keep = (self.score, self.meter, self.last.take(), std::mem::take(&mut self.history), self.level, self.level_timer, (self.reaction, self.player));
             let posts = std::mem::take(&mut self.posts);
             let layer1 = std::mem::take(&mut self.layer1);
-            *self = Tricks { posts, layer1, ubers_total: self.ubers_total, rail_button: self.rail_button, score: keep.0, meter: keep.1, last: keep.2, history: keep.3, level: keep.4, level_timer: keep.5, combo_timer: -1.0, reaction: keep.6.0, player: keep.6.1, ..Tricks::default() };
+            *self = Tricks { posts, layer1, ubers_total: self.ubers_total, rail_button: self.rail_button, rules: self.rules, score: keep.0, meter: keep.1, last: keep.2, history: keep.3, level: keep.4, level_timer: keep.5, combo_timer: -1.0, reaction: keep.6.0, player: keep.6.1, ..Tricks::default() };
             return None;
         }
         // A stall (state 0xB): planted, it scores 500 and then 500 a second
@@ -869,7 +877,7 @@ impl Tricks {
                             posts,
                             layer1: std::mem::take(&mut self.layer1),
                             ubers_total: self.ubers_total,
-                            rail_button: self.rail_button,
+                            rail_button: self.rail_button, rules: self.rules,
                             prewind: keep.0,
                             score: keep.1,
                             meter: keep.2,
@@ -951,7 +959,7 @@ impl Tricks {
                 posts,
                 layer1: std::mem::take(&mut self.layer1),
                 ubers_total: self.ubers_total,
-                rail_button: self.rail_button,
+                rail_button: self.rail_button, rules: self.rules,
                 prewind: keep.0,
                 score: keep.1,
                 meter: keep.2,
@@ -1054,7 +1062,7 @@ impl Tricks {
             let points = base - base % 10 + piece.bonus + points_of(std::mem::take(&mut self.extra));
             self.score += points;
             self.combo_add(base);
-            self.meter_add(acc);
+            self.meter_add(acc, gain::TRICK);
             self.rail_to = true;
             let name = Descriptor::rail(piece.kind, piece.spin, piece.dist, board.goofy, piece.switched).name();
             landing = Some(Landing::Clean(points, name));
@@ -1092,7 +1100,7 @@ impl Tricks {
             *self = Tricks {
                 posts,
                 ubers_total: self.ubers_total,
-                rail_button: self.rail_button,
+                rail_button: self.rail_button, rules: self.rules,
                 prewind: keep.0,
                 score: keep.1,
                 meter: keep.2,
@@ -1261,7 +1269,7 @@ impl Tricks {
     fn grab_step(&mut self, grab: Option<usize>, tweak: bool, character: usize, controller: f32, rate: f32) {
         // Ubers while the trick level's timer runs (and the rider may,
         // `Rider+0xB2C` bit 0, set in a race).
-        let uber_ready = self.level_timer > 0.0;
+        let uber_ready = self.level_timer > 0.0 && self.rules.uber & 1 != 0;
         let level = self.level;
         let uber_of = |g: usize| uber_of(g, character, level);
         if self.phase == 0 {
@@ -1746,7 +1754,7 @@ impl Tricks {
             }
         }
         let gain = self.acc / (repeats + 1) as f32;
-        self.meter_add(gain);
+        self.meter_add(gain, gain::TRICK);
         (Landing::Clean(points, descriptor.map_or("Air".into(), |d| d.name())), gain)
     }
 
@@ -1763,12 +1771,14 @@ impl Tricks {
             // rail spins: a spin playing doesn't stop it, and its anim gives
             // way to the start's).
             let g = board.rail?;
-            // Without the timer a trick button new since the last check
+            // Without the timer (or with No Uber Rails, `+0xB2C` bit 1 clear)
+            // a trick button new since the last check
             // sounds the refusal (`sound_rail_uber`); the button is noted
             // unless an Uber starts.
             let index = grab_index(input.grabs);
-            if self.level_timer <= 0.0 || self.press.is_some() {
-                if self.level_timer <= 0.0 && index.is_some() && index != self.rail_button {
+            let ready = self.level_timer > 0.0 && self.rules.uber & 2 != 0;
+            if !ready || self.press.is_some() {
+                if !ready && index.is_some() && index != self.rail_button {
                     self.posts.push(Post::Sound(TrickSound::RailRefused));
                 }
                 self.rail_button = index;
@@ -1839,7 +1849,7 @@ impl Tricks {
             let points = base_points - base_points % 10;
             self.score += points;
             self.combo_add(base_points);
-            self.meter_add(acc);
+            self.meter_add(acc, gain::TRICK);
             if self.level < 10 {
                 self.level += 1;
                 if self.level == 10 {
@@ -2151,7 +2161,7 @@ impl Tricks {
         let points = base - base % 10 + piece.bonus;
         self.score += points;
         self.combo_add(base);
-        self.meter_add(acc);
+        self.meter_add(acc, gain::TRICK);
         if takeoff {
             self.press_to = piece.kind;
         }
@@ -2206,7 +2216,7 @@ impl Tricks {
     /// which a race's mask 0x1F takes): a knockdown fills the meter.
     pub fn knockdown(&mut self) {
         self.show(msg::KNOCKDOWN, 1.5, 0, 0);
-        self.meter_add(1.0);
+        self.meter_add(1.0, gain::KNOCKDOWN);
     }
 
     /// What the HUD's feed (`trick_hud_tick`) reads of the sequence: its
@@ -2258,7 +2268,7 @@ impl Tricks {
         (self.acc, self.bonus, self.extra) = (0.0, 0, 0.0);
         self.combo_reset();
         let share = if kind != 0 { -0.1 } else { -0.7 };
-        self.meter_add(self.meter * share);
+        self.meter_add(self.meter * share, gain::TRICK);
     }
 
     /// A teleport (`rider_teleport`: `trick_reset_to_path(1)`, its meter
@@ -2296,7 +2306,7 @@ impl Tricks {
         let severity = self.crash_severity();
         self.posts.push(Post::Sound(TrickSound::Crashed(severity)));
         if self.acc > 0.0 {
-            self.meter_add(-0.25);
+            self.meter_add(-0.25, gain::TRICK);
         }
         self.combo_reset();
         board.start_crash(anim);
@@ -2348,7 +2358,7 @@ impl Tricks {
         if self.meter <= 0.0 {
             return false;
         }
-        if self.level <= 9 && !speed_boost {
+        if self.level <= 9 && !speed_boost && self.rules.drain != drain::FULL {
             self.meter = (self.meter - t.boost_drain * dt).max(0.0);
         }
         true
@@ -2385,16 +2395,21 @@ impl Tricks {
     /// A meter gain from the world (native 27 kind 4: `rider_meter_add`
     /// with kind 8, which a race's mask takes).
     pub fn world_meter(&mut self, amount: f32) {
-        self.meter_add(amount);
+        self.meter_add(amount, gain::WORLD);
     }
 
-    fn meter_add(&mut self, amount: f32) {
-        if amount == 0.0 {
+    ///
+    /// Nothing with the meter frozen (drain mode 3, No Boost); a gain of a
+    /// `kind` outside the rider's mask (`+0xB28`, [`gain`]; KO Boost Only's
+    /// 2) is dropped; a full meter raises the level only while the rider may
+    /// (`+0xB2C` bit 0, cleared by No Uber Tricks).
+    fn meter_add(&mut self, amount: f32, kind: u32) {
+        if self.rules.drain == drain::FROZEN || amount == 0.0 || (amount > 0.0 && kind & self.rules.mask == 0) {
             return;
         }
         self.posts.push(Post::Sound(TrickSound::MeterChanged));
         self.meter = (self.meter + amount).clamp(0.0, 1.0);
-        if self.meter == 1.0 && amount > 0.0 {
+        if self.meter == 1.0 && amount > 0.0 && self.rules.uber & 1 != 0 {
             if self.level_timer == 0.0 {
                 self.ask(reaction::METER);
             }
@@ -2407,11 +2422,13 @@ impl Tricks {
         }
     }
 
-    /// `rider_meter_tick` (`0x1200D0`), in a race's drain mode (1): the trick
-    /// level's timer runs down, but not out in the air; at level 10 the meter
-    /// stays full and, when the minute is up, the level drops to 5 with 20 s
-    /// more. Otherwise the meter drains slowly.
-    fn meter_tick(&mut self, airborne: bool, t: &TrickTuning, dt: f32) {
+    /// `rider_meter_tick` (`0x1200D0`): the trick level's timer runs down,
+    /// but not out in the air; at level 10 the meter stays full and, when
+    /// the minute is up, the level drops to 5 with 20 s more. Otherwise by
+    /// the drain mode: a race's (1) drains slowly, Leak Adrenaline's (2)
+    /// faster, neither at the gate (state 6, `at_gate`); Unlimited Boost's
+    /// (0) keeps the meter full, No Boost's (3) leaves it.
+    fn meter_tick(&mut self, airborne: bool, at_gate: bool, t: &TrickTuning, dt: f32) {
         if self.level_timer > 0.0 {
             self.level_timer = if airborne && self.level_timer <= dt { dt } else { (self.level_timer - dt).max(0.0) };
             if self.level_timer == 0.0 {
@@ -2425,7 +2442,18 @@ impl Tricks {
             }
             return;
         }
-        self.meter = (self.meter - t.meter_decay * dt).max(0.0);
+        let rate = match self.rules.drain {
+            drain::FULL => {
+                self.meter = 1.0;
+                return;
+            }
+            drain::RACE => t.meter_decay,
+            drain::LEAK => t.meter_leak,
+            _ => return,
+        };
+        if !at_gate {
+            self.meter = (self.meter - rate * dt).max(0.0);
+        }
     }
 }
 
@@ -2926,25 +2954,25 @@ mod tests {
     fn a_full_meter_starts_the_trick_level_and_level_ten_keeps_it_full() {
         let tt = TrickTuning::default();
         let mut tricks = Tricks { meter: 0.95, ..Tricks::default() };
-        tricks.meter_add(0.1);
+        tricks.meter_add(0.1, gain::TRICK);
         assert_eq!((tricks.meter, tricks.level, tricks.level_timer), (1.0, 1, 20.0));
         // Filled with no level running, the rider reacts (kind 5); not again
         // while it runs.
         assert_eq!(tricks.reaction.take().map(|p| p.kind), Some(crate::reaction::METER));
-        tricks.meter_add(0.1);
+        tricks.meter_add(0.1, gain::TRICK);
         assert_eq!(tricks.reaction, None);
         // Boost doesn't stop the timer; any other loss does.
         assert!(tricks.boost(&tt, 1.0));
         assert_eq!(tricks.level_timer, 20.0);
-        tricks.meter_add(-0.1);
+        tricks.meter_add(-0.1, gain::TRICK);
         assert_eq!(tricks.level_timer, 0.0);
         // In the air the timer doesn't run out.
         tricks.level_timer = 0.01;
-        tricks.meter_tick(true, &tt, 1.0 / 60.0);
+        tricks.meter_tick(true, false, &tt, 1.0 / 60.0);
         assert!(tricks.level_timer > 0.0);
         // Level 10 holds the meter full for its minute, then drops to 5.
         tricks = Tricks { meter: 0.2, level: 10, level_timer: 1.0 / 60.0, ..Tricks::default() };
-        tricks.meter_tick(false, &tt, 1.0 / 60.0);
+        tricks.meter_tick(false, false, &tt, 1.0 / 60.0);
         assert_eq!((tricks.meter, tricks.level, tricks.level_timer), (1.0, 5, 20.0));
         // The timer running out is a reaction too (kind 6).
         assert_eq!(tricks.reaction.map(|p| p.kind), Some(crate::reaction::LEVEL_OVER));

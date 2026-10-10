@@ -322,6 +322,9 @@ impl Events {
 pub struct Board {
     /// The point under the board's centre, on the ground while grounded.
     pub pos: Vec3,
+    /// The rules' No Knockdowns (`0x5302D0` bit 5, which `rider_knock`
+    /// reads; a copy of the race's global here, [`crate::rules`]).
+    pub no_knockdowns: bool,
     pub vel: Vec3,
     /// Unit vector along the board, nose first; in the ground plane while grounded.
     pub heading: Vec3,
@@ -1053,6 +1056,12 @@ impl Gate {
     /// moving within the last 0.4 s, (rise − fall) × 2027.8 × (1 − rock) /
     /// (time + 1), but at least 555.6 cm/s, which the formula can't pass
     /// (at most 507): every rider pushes off at 555.6.
+    /// Still waiting at the gate (sub-state 0): not pushing off, not
+    /// placed by a respawn.
+    pub fn waiting(&self) -> bool {
+        self.push.is_none() && self.respawn.is_none()
+    }
+
     fn go(&mut self) {
         let timed = if self.forward && self.time < 0.4 { (self.hi - self.lo) * 2027.7778 * (1.0 - self.rock) / (self.time + 1.0) } else { 0.0 };
         self.push = Some(timed.max(555.555_54));
@@ -1160,6 +1169,7 @@ impl Board {
     pub(crate) fn fresh(pos: Vec3, heading: Vec3) -> Self {
         Board {
             pos,
+            no_knockdowns: false,
             ground_side: Vec3::Z.cross(heading).normalize_or(Vec3::Y),
             vel: Vec3::ZERO,
             heading: heading.normalize_or(Vec3::X),
@@ -1673,6 +1683,16 @@ impl Board {
         self.speed_cap_toward(dt);
         self.gate.get_or_insert_with(Gate::new).wait(stick, dt);
         self.ticks += 1;
+    }
+
+    /// Held at the gate after the race has started (a start delay, the
+    /// rules' Head Start): the rock moves on the stick as while counting
+    /// down (`gate_wait`); the speed cap and the tick are the physics
+    /// step's, which waits at the gate.
+    pub fn gate_hold(&mut self, stick: f32, dt: f32) {
+        if let Some(g) = &mut self.gate {
+            g.wait(stick, dt);
+        }
     }
 
     /// The race starts: the rider leaves the gate ([`Gate`]).

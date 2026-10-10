@@ -380,6 +380,9 @@ pub struct Brain {
     /// grid preset (`ai_set_skill`).
     pub skill: f32,
     pub trick_skill: f32,
+    /// Set up with Super AI (`ai_init`, the rules' `0x5302D0` bit 2):
+    /// [`Brain::super_ai`].
+    pub super_ai: bool,
     /// The grab in the air (`+0xE0C`) and whether it's tweaked (`+0xE28`) or
     /// an Uber (`+0xE24`); the time before the landing to let go (`+0xE2C`),
     /// the time left when it was chosen (`+0xE30`), the time left below
@@ -426,19 +429,56 @@ const PRESETS: [(f32, f32); 5] = [(100.0, 0.869_154), (80.389_145, 0.795_998), (
 
 /// The rubber band (`ai_time_scale`, `0x10DEF0`): with `left` and `player_left`
 /// the distances to the finish (`Rider+0x4D0`), for an AI with the band on
-/// (every preset but the first; mode 1): more than 500 m from the finish
-/// and more than 500 m ahead of the player, its time runs at 0.909 ×
-/// 500 m / the lead; otherwise 1. (Mode 2, a cheat, speeds one more than
-/// 500 m behind: 1.1 × (1 + the extra / 500 m).)
-pub fn time_scale(banded: bool, left: f32, player_left: f32) -> f32 {
-    if !banded || left < 50_000.0 {
+/// (`Rider+0xE4`, [`Brain::band`]) more than 500 m from the finish: in mode
+/// 1 (every preset but the first) or 3, more than 500 m ahead of the
+/// player its time runs at 0.909 × 500 m / the lead; in mode 2 (Super AI)
+/// or 3, more than 500 m behind it, at 1.1 × (1 + the extra / 500 m);
+/// otherwise 1. (The distances, `Rider+0xDC` and `+0xE0`, are −500 m and
+/// 500 m: `riders_rows_tick` writes them every 6 ticks over `ai_init`'s.)
+pub fn time_scale(mode: u32, left: f32, player_left: f32) -> f32 {
+    if mode == 0 || left < 50_000.0 {
         return 1.0;
     }
     let lead = player_left - left;
-    if lead > 50_000.0 { 0.909_090_9 / ((lead - 50_000.0) / 50_000.0 + 1.0) } else { 1.0 }
+    let (behind, ahead) = (-50_000.0, 50_000.0);
+    if lead < behind && (2..=3).contains(&mode) {
+        return ((lead - behind) / behind + 1.0) * 1.1;
+    }
+    if ahead < lead && (mode == 1 || mode == 3) { 0.909_090_9 / ((lead - ahead) / ahead + 1.0) } else { 1.0 }
 }
 
 impl Brain {
+    /// Super AI (`ai_init`, `0x10C758`, with the rules' `0x5302D0` bit 2),
+    /// over its slot's preset: skill 100, trick skill 1, special paths
+    /// allowed (`+0xE04`), the rubber band in mode 2 (`Rider+0xE4`), and
+    /// the lane class 2 for slots 1 and 2, else 1. (Its distances, ±100 cm
+    /// at `Rider+0xDC`/`+0xE0`, are written over by the rows' upkeep; the
+    /// event type's raise of the trick skill is skipped, as a Quick Play
+    /// race has none.)
+    pub fn super_ai(&mut self) {
+        (self.skill, self.trick_skill, self.super_ai) = (100.0, 1.0, true);
+    }
+
+    /// Its lane class (`machine+0xE00`): by its slot and the heat
+    /// ([`lane_class`]), or Super AI's.
+    fn lane_class(&self) -> u32 {
+        match (self.super_ai, self.slot) {
+            (true, 1 | 2) => 2,
+            (true, _) => 1,
+            (false, slot) => lane_class(slot, HEAT),
+        }
+    }
+
+    /// Its rubber band's mode (`Rider+0xE4`, [`time_scale`]): 0 for slot
+    /// 1, else 1; 2 with Super AI.
+    pub fn band(&self) -> u32 {
+        if self.super_ai {
+            2
+        } else {
+            u32::from(self.slot > 1)
+        }
+    }
+
     /// An AI starting at `board`, on the best path for where it's heading.
     pub fn new(paths: &[AiPath], board: &Board, seed: u32) -> Self {
         let mut b = Brain {
@@ -464,6 +504,7 @@ impl Brain {
             block: (0.0, false),
             skill: PRESETS[(seed as usize).clamp(1, 5) - 1].0,
             trick_skill: PRESETS[(seed as usize).clamp(1, 5) - 1].1,
+            super_ai: false,
             grab: None,
             tweak: false,
             uber: false,
@@ -563,7 +604,7 @@ impl Brain {
         let best = if (1..=5).contains(&self.slot) {
             // An AI rider: the highest preference, the current path's win
             // no change.
-            let pref = |i: usize| Preference { class: lane_class(self.slot, HEAT), special: self.slot == 1 && HEAT == 3, speed: board.speed(), probe, others: self.others.iter().filter(|&&p| p == i).count(), revenge: self.revenge_path == Some(i) };
+            let pref = |i: usize| Preference { class: self.lane_class(), special: self.super_ai || (self.slot == 1 && HEAT == 3), speed: board.speed(), probe, others: self.others.iter().filter(|&&p| p == i).count(), revenge: self.revenge_path == Some(i) };
             near.iter().map(|&(i, _)| (path_score(&paths[i], &pref(i)), i)).fold(None, |best: Option<(f32, usize)>, c| if best.is_none_or(|b| c.0 > b.0) { Some(c) } else { best }).map(|(_, i)| i)
         } else {
             near.iter()
@@ -750,12 +791,15 @@ impl Brain {
             return None;
         }
         let (character, level, timer, rate) = (board.character, tricks.level, tricks.level_timer > 0.0, crate::trick::grab_rate(&board.stats));
+        // Ubers allowed (`Rider+0xB2C` bit 0; No Uber Tricks leaves an AI
+        // rider's alone, `ai_apply_cheats`).
+        let ubers = tricks.rules.uber & 1 != 0;
         let roll = |rand: &mut crate::rand::Rand, chance: f32| percent(rand) < chance;
         let pick = |b: &mut Self, kind: GrabKind, slot: usize, from: usize| -> Option<usize> {
             b.chosen_at = left;
             let mut best: Option<(usize, u32)> = None;
             for i in from..15 {
-                if kind == GrabKind::Tweak && timer && grab_markers(i, GrabKind::Uber, character, level, rate).is_some() {
+                if kind == GrabKind::Tweak && timer && ubers && grab_markers(i, GrabKind::Uber, character, level, rate).is_some() {
                     continue;
                 }
                 let (Some((m1, m2)), Some((s1, _))) = (grab_markers(i, kind, character, level, rate), grab_markers(i, GrabKind::Start, character, level, rate)) else { continue };
@@ -771,7 +815,8 @@ impl Brain {
         // The Uber's roll (`ai_may_uber`: Ubers allowed, as in a race, and
         // the event not type 14) comes whatever the timer, which only its
         // pick (`ai_pick_uber`) asks for.
-        if roll(rand, self.trick_skill * 100.0)
+        if ubers
+            && roll(rand, self.trick_skill * 100.0)
             && timer
             && let Some(i) = pick(self, GrabKind::Uber, 2, 0)
         {

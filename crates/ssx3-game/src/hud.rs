@@ -333,7 +333,7 @@ fn feed_rider(you: &ssx3_ride::race::Racer) -> ssx3_hud::feed::Rider {
     ssx3_hud::feed::Rider {
         meter: t.meter,
         pending: t.acc,
-        drain_mode: 1,
+        drain_mode: t.rules.drain,
         level: t.level,
         level_timer: t.level_timer,
         score: t.score,
@@ -424,7 +424,8 @@ pub fn tick(
             kind: info.kind,
             result: (r.finished.unwrap_or(0.0) * 60.0).round() as u32,
             humans: humans().count() as u32,
-            rules: false,
+            // `rules_any_set` (`0x14F880`): with any rule, no records.
+            rules: race.rules.any(),
         };
         hud.flow.overlays.records.submit(&run);
     }

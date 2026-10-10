@@ -62,7 +62,8 @@ pub struct RaceSystems;
 
 /// What a race is built from: the course, the player's character and, from
 /// the front end, the rest of its setup (NewRace and NewPlayer,
-/// `ssx3_hud::frontend::Setup`; its rules aren't read by the race yet).
+/// `ssx3_hud::frontend::Setup`; of it the race reads the rules,
+/// [`RaceSetup::rules`]).
 #[derive(Resource, Clone, Debug, Default)]
 pub struct RaceSetup {
     /// The location raced (`--ride`); none for the viewer of the mountain.
@@ -77,6 +78,15 @@ impl RaceSetup {
     /// The setup of the command line (`--ride`, `--rider`).
     pub fn from_args(args: &crate::Args) -> RaceSetup {
         RaceSetup { location: args.ride, rider: args.rider.clone(), frontend: None }
+    }
+
+    /// The race's rules (`0x5302B8`–`0x5302D4`): the front end's rules
+    /// screen's, else the command line's (`--rules`).
+    pub fn rules(&self, args: &crate::Args) -> ssx3_ride::rules::Rules {
+        match &self.frontend {
+            Some(fe) => ssx3_ride::rules::Rules { flags: fe.rules.flags, race: fe.rules.race, head_start: fe.rules.head_start },
+            None => args.rules,
+        }
     }
 }
 

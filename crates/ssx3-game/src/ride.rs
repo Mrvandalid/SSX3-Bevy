@@ -274,6 +274,7 @@ pub fn setup(
     location: u8,
     riders: &[&str],
     trace: Option<crate::trace_view::Trace>,
+    rules: ssx3_ride::rules::Rules,
 ) -> Result<Vec<(Vec3, Vec3)>, String> {
     let ssb = std::path::Path::new(&args.world);
     let read = |ext: &str| std::fs::read(ssb.with_extension(ext)).map_err(|e| format!("bam.{ext}: {e}"));
@@ -292,6 +293,9 @@ pub fn setup(
             // The board's constants: the game's, unless a gameplay mod
             // changes them (`crate::mods`).
             let mut race = Race::new(&world, course, args.mods.tuning(), 1 + AI_RIDERS.len(), true, COUNTDOWN);
+            // The race's rules (`ssx3_ride::rules`), which the riders'
+            // set-up reads.
+            race.set_rules(rules);
             // The anims, which the race picks and the touchdown reads.
             race.anims = std::path::Path::new(&args.world).ancestors().nth(6).and_then(|x| ssx3_ride::anim::Library::load(&x.join("DATA/CHAR"))).map(std::sync::Arc::new);
             // Each rider's own stance, from its character.

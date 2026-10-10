@@ -48,9 +48,24 @@ impl Scripts {
 
     /// [`Scripts::new`] in a game mode (`Runtime::modes`; a race is 0, 1, 0).
     pub fn new_in(w: &World, keep: impl Fn(u8) -> bool, modes: [i32; 3]) -> Self {
+        Self::new_with_rules(w, keep, modes, 0)
+    }
+
+    /// [`Scripts::new_in`] under the race's rules: their global flags
+    /// (`0x5302D0`, [`crate::rules::Rules::race`]), which native 99 tests.
+    pub fn new_with_rules(w: &World, keep: impl Fn(u8) -> bool, modes: [i32; 3], options: u32) -> Self {
         // One generator through every location's start scripts.
         let mut rand = crate::rand::Rand::default();
-        let origins: Vec<Origin> = w.scripts.iter().filter(|(l, _)| keep(*l)).filter_map(|(l, _)| Origin::from_world(w, *l, modes)).collect();
+        let origins: Vec<Origin> = w
+            .scripts
+            .iter()
+            .filter(|(l, _)| keep(*l))
+            .filter_map(|(l, _)| Origin::from_world(w, *l, modes))
+            .map(|mut o| {
+                o.options = options;
+                o
+            })
+            .collect();
         let mut serial = 0;
         let runtimes = origins.iter().map(|o| (o.location(), o.start_from(&mut rand, &mut serial))).collect();
         Scripts { runtimes, off: HashSet::new(), posed: HashSet::new(), rails_off: HashSet::new(), in_motion: HashSet::new(), boxed: HashSet::new(), rolling: HashSet::new(), rand, serial, origins }

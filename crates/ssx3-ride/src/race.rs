@@ -215,6 +215,9 @@ pub struct Race {
     /// none until then, and an AI rider finishing after keeps its
     /// projected time.
     pub taken: Option<Vec<(usize, f32, bool)>>,
+    /// The race's rules (`crate::rules`, the front end's rules screen):
+    /// none, a race as the game's; [`Race::set_rules`].
+    pub rules: crate::rules::Rules,
 }
 
 /// Notes in the log, if kept, the draws a site made between two states.
@@ -271,6 +274,14 @@ pub struct RaceEvents {
 /// reads until an event sets it) and packed into the pad's 6-bit field each
 /// step, which in the EE's arithmetic (toward zero) mostly leaves it at
 /// rest.
+/// `race_go` (`0x12C028`), the gate's test that the race is under way for
+/// this rider: its start delay (`Rider+0xB30`, whole seconds, the rules'
+/// Head Start) at most the race's ticks since the start (`ticks`, 0 the
+/// step it starts) × 1/60, truncated.
+fn race_go(ticks: i64, delay: i32) -> bool {
+    delay <= (ticks as f32 * 0.016_666_668) as i32
+}
+
 fn ai_gate(slot: usize, to_start: i64, stick: &mut f32, rand: &mut crate::rand::Rand) -> f32 {
     let (t, k) = (to_start as f32, slot as f32);
     if slot <= 3 && t < 33.0 - (k - 1.0) * 10.0 {
@@ -369,7 +380,7 @@ impl Race {
         // `aggression_decay` (outside World Circuit) is the caller's once the
         // characters are chosen ([`Race::decay_rivalries`]).
         let relations = crate::rivals::Relations::default();
-        Race { course, tuning, trick_tuning: TrickTuning::default(), scripted: false, racers, clock: -countdown, counting: countdown > 0.0, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| crate::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, relations, anims: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default(), draws: None, painter: Default::default(), nis_location: None, taken: None }
+        Race { course, tuning, trick_tuning: TrickTuning::default(), scripted: false, racers, clock: -countdown, counting: countdown > 0.0, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| crate::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, relations, anims: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default(), draws: None, painter: Default::default(), nis_location: None, taken: None, rules: crate::rules::Rules::default() }
     }
 
     /// `riders_restart(1)` (`0x1297C8`, through `riders_restart_in(3)`,
@@ -387,6 +398,35 @@ impl Race {
             let old = &self.racers[k];
             let racer = Racer::at_start(world, &self.course, k, &old.board, Some(&old.control));
             self.racers[k] = racer;
+        }
+        self.apply_rules();
+    }
+
+    /// The race's rules, as the riders' set-up reads them
+    /// ([`Race::apply_rules`]).
+    pub fn set_rules(&mut self, rules: crate::rules::Rules) {
+        self.rules = rules;
+        self.apply_rules();
+    }
+
+    /// What the rules set in each rider (`rider_apply_cheats` for a player,
+    /// `ai_apply_cheats` and `ai_init` for an AI rider, as the riders are
+    /// made; the fields stay through a restart, whose `rider_meter_start`
+    /// sets the meter from them): the meter's drain mode, start, mask and
+    /// the Uber flags, the start delay ([`crate::rules::Rules::rider`]),
+    /// No Knockdowns, and Super AI ([`ai::Brain::super_ai`]).
+    fn apply_rules(&mut self) {
+        let rules = self.rules;
+        for r in &mut self.racers {
+            let player = matches!(r.control, Control::Player);
+            r.tricks.rules = rules.rider(player);
+            r.tricks.meter = r.tricks.rules.meter_start();
+            r.board.no_knockdowns = rules.no_knockdowns();
+            if let Control::Ai(brain) = &mut r.control
+                && rules.super_ai()
+            {
+                brain.super_ai();
+            }
         }
     }
 
@@ -418,6 +458,7 @@ impl Race {
     pub fn restarted(&self, world: &CollisionWorld, countdown: f32) -> Race {
         let player = self.racers.first().is_some_and(|r| matches!(r.control, Control::Player));
         let mut race = Race::new(world, self.course.clone(), self.tuning.clone(), self.racers.len(), player, countdown);
+        race.rules = self.rules;
         for (r, old) in race.racers.iter_mut().zip(&self.racers) {
             (r.board.character, r.board.goofy, r.board.outfit_size, r.board.stats) = (old.board.character, old.board.goofy, old.board.outfit_size, old.board.stats);
             r.control = old.control.clone();
@@ -546,7 +587,9 @@ impl Race {
             if to_start == 0 {
                 (ev.started, self.counting) = (true, false);
                 for r in &mut self.racers {
-                    r.board.start();
+                    if race_go(0, r.tricks.rules.start_delay) {
+                        r.board.start();
+                    }
                 }
             }
             self.sections_step(world);
@@ -582,6 +625,8 @@ impl Race {
         // controllers, every one reading the riders as they stood.
         let n = self.racers.len();
         let mut inputs = Vec::with_capacity(n);
+        // The stick at the gate, for a rider held there by a start delay.
+        let mut sticks = vec![0.0; n];
         for (k, r) in self.racers.iter_mut().enumerate() {
             if let Some(t) = &mut r.track {
                 (t.tick, t.past_finish) = (Some(tick), r.tracking.least <= 0.0);
@@ -589,8 +634,10 @@ impl Race {
             }
             // The AI's rubber band against the player (rider 0): its time
             // scale eases toward the band's by 0.05/s (`0x120090`).
-            if matches!(r.control, Control::Ai(_)) && k > 0 {
-                let target = ai::time_scale(k > 1, r.tracking.left, player_left);
+            if let Control::Ai(brain) = &r.control
+                && k > 0
+            {
+                let target = ai::time_scale(brain.band(), r.tracking.left, player_left);
                 r.board.time_scale = crate::lean::approach(r.board.time_scale, target, 0.000_833_333_4);
             }
             let dt = DT * r.board.time_scale;
@@ -607,6 +654,7 @@ impl Race {
             });
             let (input, trick_input) = match &mut r.control {
                 Control::Player => {
+                    sticks[k] = crate::board::pad_field(player.tuck - player.brake);
                     let mut input = *player;
                     // Boost works in the states that boost (in the air the
                     // button tweaks grabs; the Uber grind boosts each tick,
@@ -624,7 +672,7 @@ impl Race {
                     // The path is followed as every step.
                     (brain.tick, brain.past_finish) = (Some(tick), r.tracking.least <= 0.0);
                     brain.track(&self.course.ai, &r.board);
-                    ai_gate(k, to_start, &mut brain.desired, &mut self.rand);
+                    sticks[k] = ai_gate(k, to_start, &mut brain.desired, &mut self.rand);
                     (Input { tuck: 1.0, ..Input::default() }, TrickInput::default())
                 }
                 Control::Ai(brain) => {
@@ -819,7 +867,17 @@ impl Race {
             // An Uber grind's state (0xC) takes no jump: no crouch, no ollie
             // (`state_uber_grind`).
             let input = if r.tricks.uber_grind.is_some() { Input { jump: false, ..input } } else { input };
+            // Held at the gate by a start delay (the rules' Head Start):
+            // the wait's rock on the stick, then, its delay up, the push
+            // off from the next step (`gate_wait`, `race_go`).
+            let held = r.board.gate.is_some_and(|g| g.waiting());
+            if held {
+                r.board.gate_hold(sticks[k], dt);
+            }
             let events = r.board.step_physics(&input, world, &self.tuning, dt);
+            if held && race_go(-to_start, r.tricks.rules.start_delay) {
+                r.board.start();
+            }
             // State 9 places at its midpoint (`0x12F398`), before the
             // frozen mode's post-step and this tick's contacts.
             if events.placing {

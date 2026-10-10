@@ -2,10 +2,11 @@
 //! Collision comes from every location: races start in small neighbouring ones.
 //!
 //! ```text
-//! ride-sim <bam.ssb> <location> [--time 400] [--csv out.csv] [--race]
+//! ride-sim <bam.ssb> <location> [--time 400] [--csv out.csv] [--race [--rules super-ai,…]]
 //! ```
 //! `--race` runs six riders from the grid instead (`ssx3_ride::race`), all on
-//! autopilot, pacing themselves against rider 0, and prints the result.
+//! autopilot, pacing themselves against rider 0, and prints the result;
+//! `--rules` races under the rules (`ssx3_ride::rules::Rules::parse`).
 //! `bam.psm` and `bam.phm` are read from beside `bam.ssb`. The CSV has one row
 //! per step (`ssx3_ride::sim::Sample::csv`).
 
@@ -28,10 +29,10 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
-    let usage = "usage: ride-sim <bam.ssb> <location> [--time 400] [--csv out.csv] [--race]";
+    let usage = "usage: ride-sim <bam.ssb> <location> [--time 400] [--csv out.csv] [--race [--rules <rule,…>]]";
     let ssb = PathBuf::from(args.next().ok_or(usage)?);
     let location: u8 = args.next().ok_or(usage)?.parse()?;
-    let (mut max_time, mut csv, mut race) = (400.0, None, false);
+    let (mut max_time, mut csv, mut race, mut rules) = (400.0, None, false, ssx3_ride::rules::Rules::default());
     while let Some(flag) = args.next() {
         if flag == "--race" {
             race = true;
@@ -41,6 +42,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         match flag.as_str() {
             "--time" => max_time = value.parse()?,
             "--csv" => csv = Some(PathBuf::from(value)),
+            "--rules" => rules = ssx3_ride::rules::Rules::parse(&value)?,
             _ => return Err(usage.into()),
         }
     }
@@ -50,7 +52,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     names.locations = ssx3_formats::world::sdb::location_names(&std::fs::read(ssb.with_extension("sdb"))?)?;
     let mut world = collide::from_world(&w, &names);
     // The course's scripts: what they hide stops colliding.
-    let mut scripts = ssx3_ride::scripted::Scripts::new(&w, |l| l == location);
+    let mut scripts = ssx3_ride::scripted::Scripts::new_with_rules(&w, |l| l == location, [0, 1, 0], rules.race);
     let course = line::course(&w, location).ok_or("this location has no race line")?;
     println!(
         "location {location}: race line {:.0} m to the finish{} ({:.0} m drawn); {} triangles; loaded in {:.1?}",
@@ -62,7 +64,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     );
     if race {
         let anims = ssb.ancestors().nth(6).and_then(|x| ssx3_ride::anim::Library::load(&x.join("DATA/CHAR")));
-        return run_race(&mut world, &mut scripts, anims, course, location, max_time);
+        return run_race(&mut world, &mut scripts, anims, course, location, max_time, rules);
     }
     let mut out = match &csv {
         Some(p) => {
@@ -104,10 +106,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn run_race(world: &mut collide::CollisionWorld, scripts: &mut ssx3_ride::scripted::Scripts, anims: Option<ssx3_ride::anim::Library>, course: line::Course, location: u8, max_time: f32) -> Result<(), Box<dyn std::error::Error>> {
+fn run_race(world: &mut collide::CollisionWorld, scripts: &mut ssx3_ride::scripted::Scripts, anims: Option<ssx3_ride::anim::Library>, course: line::Course, location: u8, max_time: f32, rules: ssx3_ride::rules::Rules) -> Result<(), Box<dyn std::error::Error>> {
     use ssx3_ride::race::Race;
     let started = std::time::Instant::now();
     let mut race = Race::new(world, course, Tuning::default(), 6, false, 3.0);
+    race.set_rules(rules);
     // The game's random numbers go on from where the start scripts left them.
     race.rand = scripts.rand;
     race.anims = anims.map(std::sync::Arc::new);

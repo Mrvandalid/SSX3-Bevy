@@ -1134,6 +1134,9 @@ pub struct Runtime {
     /// The game mode bytes the mode tests read (`0x535610`–`0x535612`):
     /// 0, 1, 0 in a race (the race snapshots).
     pub modes: [i32; 3],
+    /// The rules' global flags (`0x5302D0`) native 99 tests: 0 without
+    /// rules.
+    pub options: u32,
     /// The game's random numbers (`rand`), which `native_random` draws
     /// from (`rand_range`): the race's, lent for each call.
     pub rand: crate::rand::Rand,
@@ -1163,6 +1166,8 @@ pub struct Origin {
     avalanche: Vec<u8>,
     anim_models: HashMap<ObjectId, std::sync::Arc<AnimModel>>,
     modes: [i32; 3],
+    /// [`Runtime::options`].
+    pub options: u32,
 }
 
 impl Origin {
@@ -1179,7 +1184,7 @@ impl Origin {
                 m.objects.iter().any(|o| o.track.is_some()).then(|| (i.model, std::sync::Arc::new(AnimModel::new(m))))
             })
             .collect();
-        Some(Origin { location, scripts, instances, splines, avalanche: w.avalanche.get(&location).cloned().unwrap_or_default(), anim_models, modes })
+        Some(Origin { location, scripts, instances, splines, avalanche: w.avalanche.get(&location).cloned().unwrap_or_default(), anim_models, modes, options: 0 })
     }
 
     pub fn location(&self) -> u8 {
@@ -1198,6 +1203,7 @@ impl Origin {
         rt.slides = crate::slide::Slides::new(self.avalanche.clone());
         rt.anim_models = self.anim_models.clone();
         rt.modes = self.modes;
+        rt.options = self.options;
         (rt.rand, rt.serial) = (*rand, *serial);
         rt.start();
         (*rand, *serial) = (rt.rand, rt.serial);
@@ -1283,6 +1289,7 @@ impl Runtime {
             events: Vec::new(),
             unported: HashMap::new(),
             modes: [0, 1, 0],
+            options: 0,
             rand: crate::rand::Rand::default(),
             show: crate::rand::Rand::seeded(1),
         }
@@ -2523,10 +2530,20 @@ impl Host for Runtime {
                 let p = params(&[Value::Float(0.0), Value::Float(1.0)], args);
                 return Value::Float(self.random(f(&p, 0), f(&p, 1)));
             }
-            // An option test (`0x305ED8`): 1 unless the options word
-            // (`0x5302D0`) has bit 6, 8 or 7 set for parameter 0 = 0, 1 or
-            // 2; a normal game's word is 0x21, so 1.
-            99 => return Value::Int(1),
+            // An option test (`native_option`, `0x305ED8`): 1 unless the
+            // rules' global flags (`0x5302D0`) have bit 6, 8 or 7 set for
+            // parameter 0 (0 by default) = 0, 1 or 2 (Multipliers,
+            // Power-ups, No Point Icons); 1 for any other parameter.
+            99 => {
+                let p = params(&[Value::Int(0)], args);
+                let bit = match i(&p, 0) {
+                    0 => 6,
+                    1 => 8,
+                    2 => 7,
+                    _ => return Value::Int(1),
+                };
+                return Value::Int(i32::from(self.options >> bit & 1 == 0));
+            }
             // The shade (`0x303CA8`, no parameters): the scripts' rider (the
             // manager's first word, the toucher) is in shade this tick
             // (`Rider+0x3FC` = 1; the tunnel volume on location 30).

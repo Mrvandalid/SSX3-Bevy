@@ -312,7 +312,7 @@ Contact: `ssx3_ride::collide::from_world` places each instance's collision by it
 | `0x3013A8` | `native_object_frame` | read | Native 54: the object's `+0xF4` (an AnimObject's frame). |
 | `0x3016F0` | `native_object_at` | read | Native 55: the object's `+0x104` with parameter 1 / 30. |
 | `0x3032C0` | `native_random` | read | Native 77: a random number in a range. |
-| `0x305ED8` | `native_option` | read | Native 99: an option bit's test. |
+| `0x305ED8` | `native_option` | read | Native 99: an option bit's test: parameter 0 (default 0) = 0, 1 or 2 tests the rules' `0x5302D0` bit 6, 8 or 7 (Multipliers, Power-ups, No Point Icons), giving 0 when set, else 1; any other parameter 1. Ported (`Runtime::options`). |
 | `0x3069D8` | `native_multiparticle` | read | Native 106: an instance into or out of a MultiParticle. |
 | `0x3067B8` | `native_multiparticle_new` | read | Native 105: the record, a slot, a capacity. |
 | `0x357540` | `multiparticles_make` | read | A slot's MultiParticle, unless it's made. |

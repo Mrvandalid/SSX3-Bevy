@@ -141,7 +141,7 @@ fn load(
         // The skies' instances are drawn only as the sky (`crate::sky`).
         let locations = read("sdb").and_then(|d| world::sdb::location_names(&d).ok()).unwrap_or_default();
         let skies = ssx3_fx::sky::sky_locations(&locations);
-        let bounds = spawn_models(&w, &mut commands, &mut meshes, &mut model_materials, &mut images, &mut textures, irr.as_ref(), default_set, setup.location.is_some(), &skies);
+        let bounds = spawn_models(&w, &mut commands, &mut meshes, &mut model_materials, &mut images, &mut textures, irr.as_ref(), default_set, setup.location.is_some(), setup.rules(&args).race, &skies);
         commands.insert_race_resource(bounds);
         // The sky of the event riding the location (Snow Jam's when the
         // viewer is given none).
@@ -183,7 +183,7 @@ fn load(
         None => std::iter::once(you.clone()).chain(crate::ride::AI_RIDERS.iter().map(|s| s.to_string())).collect(),
     };
     let racers: Vec<&str> = names.iter().map(String::as_str).collect();
-    let riding = setup.location.and_then(|location| match crate::ride::setup(&mut commands, &mut meshes, &mut rider_materials, &mut images, &w, &args, location, &racers, trace.clone()) {
+    let riding = setup.location.and_then(|location| match crate::ride::setup(&mut commands, &mut meshes, &mut rider_materials, &mut images, &w, &args, location, &racers, trace.clone(), setup.rules(&args)) {
         Ok(start) => Some(start),
         Err(e) => {
             error!("ride: {e}");
@@ -586,6 +586,7 @@ fn spawn_models(
     irr: Option<&ssx3_formats::irradiance::Irradiance>,
     default_set: usize,
     race: bool,
+    options: u32,
     skies: &[u8],
 ) -> WorldScripts {
     use std::collections::HashMap;
@@ -699,7 +700,8 @@ fn spawn_models(
     // The world scripts of each loaded location (`docs/code/scripts.md`).
     // In a race the mode bytes say so (the challenge group, the collectables,
     // goes); looking round the mountain is free ride.
-    let scripts = ssx3_ride::scripted::Scripts::new_in(w, |_| true, if race { [0, 1, 0] } else { [0, 0, 0] });
+    // Native 99 tests the race's rules (`options`, `0x5302D0`).
+    let scripts = ssx3_ride::scripted::Scripts::new_with_rules(w, |_| true, if race { [0, 1, 0] } else { [0, 0, 0] }, options);
     // The quads a flag can wave (one object, one mesh of four corners), in
     // model space, with their UVs.
     let quads = w

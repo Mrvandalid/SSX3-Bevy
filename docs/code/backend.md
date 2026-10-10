@@ -292,6 +292,7 @@ A character's record for each other character (3 bytes at `+0xBC1` + other × 3)
 | `0x1499A8`, `0x14A078`, `0x14A0B0`, `0x14A130`, `0x14A188`, `0x14A5E0` | — | skim | Library helpers: destroy, a rider's class, a rider's peak, network packing. |
 | `0x147170`, `0x149A88` | `newplayer_name`, `newplayer_slot_reset` | read | A rider's slot name (*Results and medals*); a live slot cleared (flag bit 1, character 4, its name `kT_MEMPlayerName` with slot + 1), its character saves reset and three interfaces' resets. |
 | `0x14F880` | `rules_any_set` | read | Any of the words at `0x5302B8` + 12 × n, `0x5302BC`, `0x5302C0` (n 0 here), `0x5302D0`, `0x5302D4` set: the race rules and cheats (*Results and medals*). |
+| `0x14F818`, `0x14F858`, `0x14F8E0` | `rules_player_start_delay`, `rules_ai_start_delay`, `rules_head_start_most` | read | The start delay (`Rider+0xB30`, whole seconds): the largest of the rules' Head Start (`0x5302D4`) and the two players' `+8` (`0x5302C0`, `0x5302CC`), less the player's own `+8` or, for an AI rider, less the Head Start ([frontend.md](frontend.md), *What the race reads of the rules*; `ssx3_ride::rules`). |
 | `0x14AB68`, `0x14AB20` | `result_slot`, `records_row` | read | An event and type's result slot (26 if none); its records table. |
 | `0x14B560` | `bolt_unlock` | read | Gives an item (and its bundle), paying if asked. |
 | `0x14BE70`, `0x14C068`, `0x14DB40` | `bolt_load`, `bolt_index_children`, `bolt_links_for` | read | [rider.md](rider.md). |

@@ -549,6 +549,11 @@ fn knock_took(board: &mut Board, p: f32, dir: Vec3, by: Option<usize>, distance:
         return None;
     }
     let _ = by;
+    // No Knockdowns: the size taken as the crash's threshold, so a knock
+    // that counts only wobbles.
+    if board.no_knockdowns {
+        size = 599.974;
+    }
     // The wobble and the crash read the direction as given, unsigned (both
     // riders of a bump get the same, `rider_contact`), and the wobble the
     // clamped impulse (`rider_knock`'s record for `rider_bump`: +0x20, +0x30).
