@@ -1400,7 +1400,7 @@ fn take_state(b: &mut Board, r: &Seen) {
     if r.mode == 4 {
         b.rail_normal = r.normal;
     }
-    let frame_up = if r.mode == 1 { r.up } else { normal };
+    let frame_up = if matches!(r.mode, 0 | 1) { r.up } else { normal };
     b.heading = (r.fwd - frame_up * r.fwd.dot(frame_up)).normalize_or(r.fwd);
     (b.lean.value, b.crouch.value, b.brake.value, b.height) = (r.lean, r.crouch, r.brake, r.height);
     if let Some(flag) = r.flag {
@@ -1408,6 +1408,7 @@ fn take_state(b: &mut Board, r: &Seen) {
         // `rider_switch_stance` (`0x115168`) does.
         if b.switch != (flag != b.goofy) {
             b.ground_side = -b.ground_side;
+            b.ground_fwd = -b.ground_fwd;
         }
         b.switch = flag != b.goofy;
     }

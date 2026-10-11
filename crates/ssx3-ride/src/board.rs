@@ -350,6 +350,12 @@ pub struct Board {
     /// stance switch; held in the air. The lean moves the root along it
     /// (`rider_lean`: 45 × the scale × the lean), and the probe's point.
     pub ground_side: Vec3,
+    /// The board's forward in the ground's plane (`Rider+0x3A0`), set and
+    /// negated with [`Board::ground_side`]. The ground step splits the
+    /// velocity along these two and pushes along them (steps 3 and 4), not
+    /// along the frame as it stands at the step's start (the up's turn,
+    /// step 13, comes after the probe that set them).
+    pub ground_fwd: Vec3,
     /// The physics frame's own up (`Rider+0x1C0`): riding, it
     /// turns toward the ground normal step by step ([`Board::align_up`]);
     /// in the air it takes off with the ground's, turns toward the landing
@@ -1250,6 +1256,7 @@ impl Board {
             no_knockdowns: false,
             recover_difficulty: 1,
             ground_side: Vec3::Z.cross(heading).normalize_or(Vec3::Y),
+            ground_fwd: heading.normalize_or(Vec3::X),
             vel: Vec3::ZERO,
             heading: heading.normalize_or(Vec3::X),
             normal: Vec3::Z,
@@ -1669,9 +1676,24 @@ impl Board {
     /// The ground's frame from the normal and the frame's forward
     /// (`ground_probe`, `rider_place`: `+0x3A0` the forward made square to
     /// the normal, `+0x3B0` the normal × it).
+    ///
+    /// In VU0's arithmetic (`0x13D688`–`0x13D74C`): the forward less the
+    /// normal × their dot product, normalised by `vrsqrt`; the side the
+    /// normal × it by `vopmula`/`vopmsub`, not normalised.
     pub fn set_ground_side(&mut self) {
-        let fwd = (self.heading - self.normal * self.heading.dot(self.normal)).normalize_or(self.heading);
-        self.ground_side = self.normal.cross(fwd).normalize_or(self.ground_side);
+        use crate::fpu::{add, div, mul, sqrt, sub};
+        let (f, n) = (self.heading, self.normal);
+        let dot = |a: Vec3, b: Vec3| add(add(mul(a.x, b.x), mul(a.y, b.y)), mul(a.z, b.z));
+        let d = dot(f, n);
+        let g = Vec3::new(sub(f.x, mul(n.x, d)), sub(f.y, mul(n.y, d)), sub(f.z, mul(n.z, d)));
+        let len2 = dot(g, g);
+        if len2 == 0.0 {
+            return;
+        }
+        let q = div(1.0, sqrt(len2));
+        let g = Vec3::new(mul(g.x, q), mul(g.y, q), mul(g.z, q));
+        self.ground_fwd = g;
+        self.ground_side = Vec3::new(sub(mul(n.y, g.z), mul(g.y, n.z)), sub(mul(n.z, g.x), mul(g.z, n.x)), sub(mul(n.x, g.y), mul(g.x, n.y)));
     }
 
     /// Riding switch (`rider_switch_if_backwards`, `0x114CC0`): the root
@@ -1688,6 +1710,7 @@ impl Board {
     /// turn doesn't.
     pub fn switch_stance(&mut self) {
         self.ground_side = -self.ground_side;
+        self.ground_fwd = -self.ground_fwd;
         self.switch = !self.switch;
         // `rider_switch_stance` (`0x115168`) negates the values and aims,
         // not the rates, of the lean, the anim lean, the pitch, the brake
@@ -2292,8 +2315,21 @@ impl Board {
         let s = axis.length();
         if s > 0.001 {
             let angle = s.min(1.0).asin() * surface::surface(self.surface).align_rate / 60.0;
-            self.up = (Quat::from_axis_angle(axis / s, -angle) * self.up).normalize();
+            let r = Quat::from_axis_angle(axis / s, -angle);
+            self.up = (r * self.up).normalize();
+            self.heading = (r * self.heading).normalize();
         }
+    }
+
+    /// The ground step's turn (steps 9 and 10, `rider_rotate`, `0x11DFE0`,
+    /// at `0x13EB8C`): the whole frame turns about the ground's normal, so
+    /// the board's up (`+0x1C0`), which trails the normal, turns with the
+    /// heading; leaning into a carve that moved it a few thousandths of a
+    /// radian a step from the port's, which turned the heading alone.
+    fn turn_frame(&mut self, n: Vec3, turn: f32) {
+        let r = Quat::from_axis_angle(n, turn);
+        self.heading = (r * self.heading).normalize();
+        self.up = (r * self.up).normalize();
     }
 
     fn step_states(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
@@ -3048,9 +3084,11 @@ impl Board {
             // step 3), which the forces, the push-out and the brake work in.
             let g = self.ground_vel;
             let v0 = self.vel - g;
-            let side = n.cross(fwd);
+            // Along the ground's forward and side as the last probe left
+            // them (`+0x3A0`, `+0x3B0`).
+            let (ground_fwd, side) = (self.ground_fwd, self.ground_side);
             let l = -self.lean.value;
-            let (vf, vs) = (v0.dot(fwd), v0.dot(side));
+            let (vf, vs) = (v0.dot(ground_fwd), v0.dot(side));
 
             // The spring (`ground_spring`, steps 2 and 4): its lengths follow the
             // surface's × the model's scale; the board's height h above the
@@ -3137,7 +3175,7 @@ impl Board {
                 grip *= 1.0 / (self.boost * 4.0 + 1.0);
             }
 
-            let mut acc = Vec3::NEG_Z * su.gravity + edge + fwd * (friction + push) + side * grip;
+            let mut acc = Vec3::NEG_Z * su.gravity + edge + ground_fwd * (friction + push) + side * grip;
             // More than the second length into the ground (step 5): pushed out
             // (at most 10 cm), the velocity and acceleration losing what goes
             // into it.
@@ -3176,10 +3214,12 @@ impl Board {
             // that grows with speed and across the fall line.
             let speed = v.length();
             if speed > 1e-5 && !(input.jump && n.z <= 0.65) {
-                let slip = (v.cross(fwd) / speed).dot(n).clamp(-1.0, 1.0).asin();
+                // Against the ground's forward as the last probe left it
+                // (`+0x3A0`, `0x13E2B4`).
+                let slip = (v.cross(ground_fwd) / speed).dot(n).clamp(-1.0, 1.0).asin();
                 let kmh = speed * KMH;
-                let mut yaw = -slip + (su.turn * (1.0 - l * l) * 0.4 + 1.1) * l * TURN_DEGREES.at(kmh).to_radians() / (self.crouch.value * 0.9955681 + 1.0) * TURN_GAIN.at(kmh);
-                if v.dot(fwd) < 0.0 {
+                let mut yaw = -slip + (su.turn * (1.0 - l * l) * 0.4 + 1.1) * l * (TURN_DEGREES.at(kmh) * 0.017_453_294) / (self.crouch.value * 0.9955681 + 1.0) * TURN_GAIN.at(kmh);
+                if v.dot(ground_fwd) < 0.0 {
                     yaw = -yaw;
                 }
                 let across = n.cross(Vec3::Z);
@@ -3190,10 +3230,10 @@ impl Board {
                 let grip = if self.ground_spin != 0.0 { 0.0 } else { (su.grip_growth * speed * speed * 1e-6 * dt).min(1.0) * if q <= floor { floor } else { q } };
                 let turn = (yaw * grip).clamp(-TAU * dt, TAU * dt);
                 let turn = self.spin_on(turn, v, fwd, n, dt);
-                self.heading = Quat::from_axis_angle(n, turn) * fwd;
+                self.turn_frame(n, turn);
             } else {
                 let turn = self.spin_on(0.0, v, fwd, n, dt);
-                self.heading = Quat::from_axis_angle(n, turn) * fwd;
+                self.turn_frame(n, turn);
             }
 
             // No jump while wobbling.
