@@ -248,6 +248,9 @@ pub struct Hud {
     /// engine's `+0x504`).
     pub window_height: f32,
     pub movie: bool,
+    /// The screen window's top (`gfx+0x6B98`; 0, or the letterbox's 0.125),
+    /// a fraction of the screen.
+    pub window_top: f32,
 }
 
 impl Default for Hud {
@@ -270,6 +273,7 @@ impl Default for Hud {
             skippable: false,
             window_height: 1.0,
             movie: false,
+            window_top: 0.0,
         }
     }
 }

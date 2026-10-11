@@ -913,8 +913,27 @@ impl Hud {
         d.glyph_text_at(&self.skip_text, pos, scale, c, rc.align);
     }
 
-    /// `hud_draw` for the first view: the quads to put on screen.
+    /// `hud_draw` for the first view: the quads to put on screen, through
+    /// the renderer's screen window: the 2D goes through the viewport the
+    /// window clips (`render_set_viewport`, `0x3765B0`), so in the
+    /// letterbox the 640 × 480 space is squeezed into the picture between
+    /// the bars (y → top × 480 + height × y, heights × height); the song
+    /// box's own 1 / height undoes that for its heights only (retail
+    /// Snow Jam intro: the box's bottom 30 px of 930 above the bottom bar,
+    /// "Press X to skip" likewise inside the picture).
     pub fn draw(&self, a: &Assets, race: &Race, you: &Player, options: Options) -> Vec<Quad> {
+        let mut out = self.draw_unwindowed(a, race, you, options);
+        let (top, h) = (self.window_top * 480.0, self.window_height);
+        if (top, h) != (0.0, 1.0) {
+            for q in &mut out {
+                q.pos[1] = top + h * q.pos[1];
+                q.size[1] *= h;
+            }
+        }
+        out
+    }
+
+    fn draw_unwindowed(&self, a: &Assets, race: &Race, you: &Player, options: Options) -> Vec<Quad> {
         let mut d = Painter::new(a);
         // Step 2: the song box, unless the hide count is up (a cinematic
         // doesn't hide it), while its clock runs; "Press X to skip" while

@@ -611,6 +611,7 @@ pub fn tick(
     }
     hud.hud.skippable = hud.flow.overlays.game_states.is_empty() && ride.cine.nis.skip_prompt();
     hud.hud.window_height = ride.cine.nis.letterbox.height();
+    hud.hud.window_top = ride.cine.nis.letterbox.amount * ssx3_ride::nis::Letterbox::TOP;
     let paused = hud.flow.overlays.paused();
     let race = &ride.race;
     if !paused {
