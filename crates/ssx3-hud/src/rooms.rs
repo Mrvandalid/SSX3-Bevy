@@ -110,6 +110,9 @@ pub struct Record {
     /// The uber tricks' 15 records (the record's `+0xBE6`, the BAGT
     /// interface's), which the uber tricks show and change.
     pub tricks: [u8; 0x5A],
+    /// Each reward of kinds 3–8 owned (`0x1574D8`), by index, which the
+    /// galleries show.
+    pub items: [Vec<bool>; 6],
 }
 
 impl Default for Record {
@@ -130,6 +133,7 @@ impl Default for Record {
             songs_owned: 0,
             songs: 0,
             tricks: [0; 0x5A],
+            items: Default::default(),
         }
     }
 }

@@ -457,6 +457,38 @@ impl Profile {
         }
     }
 
+    /// Each reward of kind 3–8 owned (`0x1574D8`), by index: kinds 3–7 the
+    /// kind's bits over its total, 8 the 20 extra characters' bits.
+    pub fn kind_items(&self, c: usize, t: &RewardTables, kind: u32) -> Vec<bool> {
+        let unlock = match kind {
+            3 => Unlock::Posters,
+            4 => Unlock::Cards,
+            5 => Unlock::Art,
+            6 => Unlock::Videos,
+            7 => Unlock::Figures,
+            8 => return (0..0x14).map(|i| self.extra_characters(c) >> i & 1 != 0).collect(),
+            _ => return Vec::new(),
+        };
+        (0..Self::total(t, unlock)).map(|i| self.owns(c, unlock, i)).collect()
+    }
+
+    /// A gallery's purchase (`reward_grant_kind(…, index, 1)`, `0x157F90`):
+    /// kinds 3–7 the reward granted (`grant_item`, which unlocks the kind's
+    /// character once all are owned), 8 the extra character index + 10; the
+    /// price is the caller's to take from the money.
+    pub fn grant_reward(&mut self, c: usize, t: &RewardTables, kind: u32, index: usize) {
+        let unlock = match kind {
+            3 => Unlock::Posters,
+            4 => Unlock::Cards,
+            5 => Unlock::Art,
+            6 => Unlock::Videos,
+            7 => Unlock::Figures,
+            8 => return self.unlock_character(c, index as u32 + 10),
+            _ => return,
+        };
+        self.grant_item(c, t, unlock, index);
+    }
+
     /// The cheat codes' grants (`fe_cheat_code`, `0x187DA8`) for character
     /// `c`: an extra character (`reward_unlock_character(…, 0)`, 10–29).
     pub fn cheat_unlock_character(&mut self, c: usize, character: u32) {

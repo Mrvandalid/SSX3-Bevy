@@ -67,6 +67,7 @@ pub mod id {
     pub const AUDIO: u32 = 16;
     pub const RADIO: u32 = 17;
     pub const UBER_TRICKS: u32 = 18;
+    pub const GALLERY: u32 = 0x2F;
     pub const OPTIONS: u32 = 24;
     /// The keyboard's (`cKeyboardPopup`'s own id is 0, which the title has
     /// here).
@@ -248,6 +249,12 @@ pub enum Request {
     /// (`0x158890`, `0x1588B8`), the playlist given the sound object
     /// (`music_set_custom_playlist`), and its money after buying.
     Songs { player: u8, character: u8, owned: u64, playlist: u64, money: i32 },
+    /// A reward bought in a gallery (`reward_grant_kind(…, 1)`): its kind
+    /// and index, and the money after it.
+    Reward { player: u8, character: u8, kind: u32, index: usize, money: i32 },
+    /// An owned reward viewed (`fe_gallery_view`: the preview or the movie
+    /// player, not ported).
+    ViewReward { kind: u32, index: usize },
     /// The uber tricks' records changed (`bagt_commit`, and `econ_spend`'s
     /// money after buying): the character's 15 records at `+0xBE6`.
     Tricks { player: u8, character: u8, records: [u8; 0x5A], money: i32 },
@@ -315,6 +322,8 @@ enum Kind {
     Options(crate::options::Options),
     /// `cFEStateUberTrick` (id 18, vtable `0x46C900`).
     UberTricks(Box<crate::ubertricks::UberTricks>),
+    /// The reward galleries (`fe_gallery_new`, id 0x2F).
+    Gallery(Box<crate::gallery::Gallery>),
     /// `cFEStateCheatCharSelect` (id 10; a child).
     CheatChar(Box<rooms::CheatChar>),
     /// `cKeyboardPopup` (its id 0; a child) and the slot it names.
@@ -361,6 +370,7 @@ impl Kind {
             Kind::Radio(_) => id::RADIO,
             Kind::Options(_) => id::OPTIONS,
             Kind::UberTricks(_) => id::UBER_TRICKS,
+            Kind::Gallery(_) => id::GALLERY,
             Kind::Popup { .. } => id::POPUP,
             Kind::Rules { .. } => id::RULES,
             Kind::EventSelect { .. } => id::EVENT_SELECT,
@@ -1167,6 +1177,9 @@ impl Frontend {
                 s.kind = Kind::Options(crate::options::Options::default());
                 self.load(ctx, s, "18options", true);
             }
+            // `fe_gallery_setup` (`0x1CF0F8`): `129 rewardgallery` with its
+            // thread 0.
+            Kind::Gallery(_) => self.load(ctx, s, "129 rewardgallery", true),
             // `0x184A20`: `66ut_btnmap` with its thread 0; the costs and the
             // buttons' help hidden.
             Kind::UberTricks(_) => {
@@ -1242,6 +1255,7 @@ impl Frontend {
             Kind::CheatChar(c) => c.object_made(ctx, screen, k),
             Kind::Radio(r) => r.object_made(ctx, screen, k),
             Kind::UberTricks(u) => u.object_made(screen, k),
+            Kind::Gallery(g) => g.object_made(ctx, screen, k),
             // `fe_options_object` (`0x1888E0`): the items' values.
             Kind::Options(_) => {
                 if let Some(v) = crate::options::item_value(h) {
@@ -1477,6 +1491,12 @@ impl Frontend {
                 // `0x184C50`: the grabs' side, `MenuMain` active, `MenuTrick`
                 // not (no menu memory).
                 Kind::UberTricks(_) => crate::ubertricks::UberTricks::start(ctx, &mut screen, &mut owner),
+                // `fe_gallery_start` (`0x1CF1B0`, no menu memory): the page
+                // and the help; its icons to upload.
+                Kind::Gallery(g) => {
+                    g.start(ctx, &mut screen);
+                    owner.core.pictures.append(&mut g.pictures);
+                }
                 // `0x1CD338`: the cursor held inside the text, placed.
                 Kind::Keyboard(kb, _) => kb.start(ctx, &mut screen),
                 // `fe_riderdetail_start` (`0x183440`): `Option_1`–`Option_5`
@@ -1633,6 +1653,26 @@ impl Frontend {
                 s.destroy = true;
             }
             return;
+        }
+        // The gallery's `+0x44` (`fe_gallery_input`, `0x1CF2B8`).
+        if let (Kind::Gallery(g), Some(screen)) = (&mut s.kind, s.screens.first_mut()) {
+            let (sound, out) = g.input(ctx, screen, input);
+            self.core.pictures.append(&mut g.pictures);
+            self.core.sounds.extend(sound);
+            let kind = g.kind;
+            match out {
+                crate::gallery::GalleryOut::Buy(desc) => self.core.ops.push(Op::Child(Kind::BuyPopup { desc, yes: false })),
+                crate::gallery::GalleryOut::View(index) => self.core.requests.push(Request::ViewReward { kind, index }),
+                crate::gallery::GalleryOut::Back => {
+                    let from = s.kind.clone();
+                    let next = self.core.flow_back(&from);
+                    self.core.go(next);
+                }
+                crate::gallery::GalleryOut::None => {}
+            }
+            if sound.is_some() {
+                return;
+            }
         }
         // The state's `+0x44` first: the mountain room's pass takes every
         // button while it is up (`0x1D2EE8`).
@@ -1861,14 +1901,17 @@ impl Core {
             }),
             // 46, the rewards room: the reward galleries by kind (3 posters,
             // 4 cards, 5 art, 6 videos, 7 figures, 8 extra characters).
-            Kind::RewardsRoom { .. } => Next::Unported(match choice {
-                3 => "the posters' gallery (cFEStateGalleryPosters)",
-                4 => "the cards' gallery (cFEStateGalleryCards)",
-                5 => "the art's gallery (cFEStateGalleryArt)",
-                6 => "the videos' gallery (cFEStateGalleryVideos)",
-                7 => "the figures' gallery (cFEStateGalleryToys)",
-                _ => "the extra characters' gallery (cFEStateGalleryCheatChars)",
-            }),
+            // (`fe_gallery_<kind>_new(…, caller's slot, gp−0x1718)`.)
+            Kind::RewardsRoom { player } => {
+                if !(3..=8).contains(&choice) {
+                    return Next::Nothing;
+                }
+                let c = self.setup.characters[usize::from(*player).min(1)].min(9);
+                let place = self.in_lodge.then_some(self.places[usize::from(c)]);
+                let owned = self.records[usize::from(c)].items[choice as usize - 3].clone();
+                let g = crate::gallery::Gallery::new(*player, c, choice, self.wardrobe.money_of(c), place, &self.rooms.names, owned);
+                Next::State(Kind::Gallery(Box::new(g)))
+            }
             _ => Next::Nothing,
         }
     }
@@ -1928,6 +1971,8 @@ impl Core {
             }
             // 15: the rider details (the lodge's in the lodge).
             Kind::Bio(b) => Next::State(Kind::RiderDetail { player: b.player, lodge: self.in_lodge, cheats: false }),
+            // 0x2F: the rewards room.
+            Kind::Gallery(g) => Next::State(Kind::RewardsRoom { player: g.player }),
             // 18: the rider details (the lodge's in the lodge).
             Kind::UberTricks(u) => Next::State(Kind::RiderDetail { player: u.player, lodge: self.in_lodge, cheats: false }),
             Kind::Mountain(m) => {
@@ -2871,6 +2916,26 @@ impl FeOwner<'_> {
                 }
                 _ => {}
             },
+            // `fe_gallery_child_news` (`0x1CFD60`): a child other than the
+            // buy popup hides the gallery while open; the buy popup's Yes
+            // buys the focused reward.
+            Kind::Gallery(g) => match code {
+                0x15 if !matches!(child, Some(Kind::BuyPopup { .. })) => *drawn = false,
+                0x16 => {
+                    *drawn = true;
+                    if let Some(Kind::BuyPopup { yes: true, .. }) = child {
+                        let index = g.bought(ctx, screen);
+                        self.core.pictures.append(&mut g.pictures);
+                        let c = usize::from(g.character);
+                        self.core.wardrobe.money[c] = g.money;
+                        if let Some(v) = self.core.records[c].items.get_mut(g.kind as usize - 3) {
+                            v.clone_from(&g.owned);
+                        }
+                        self.core.requests.push(Request::Reward { player: g.player, character: g.character, kind: g.kind, index, money: g.money });
+                    }
+                }
+                _ => {}
+            },
             // `fe_ubertrick_child_news` (`0x184FB0`): the buy popup closed;
             // with Yes the trick bought and committed; the rows again.
             Kind::UberTricks(u) => {
@@ -3348,6 +3413,59 @@ mod tests {
         assert_eq!(f.top(), Some(id::AUDIO));
         let asked = f.take_requests();
         assert!(asked.contains(&Request::Songs { player: 0, character: 4, owned: 0b11, playlist: 0b10, money: 100_000 }), "{asked:?}");
+    }
+
+    /// The lodge's rewards room, its first item, the art's gallery: the
+    /// first piece owned shows its icon (asked for from the icon file), the next a
+    /// dollar sign or a question mark by its peak; right moves the focus;
+    /// Back returns to the rewards room.
+    #[test]
+    fn retail_gallery() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
+        let lui = ssx3_formats::lui::parse(&read("DATA/UI/FE.LUI")).unwrap();
+        let strings = Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/FEAMER.LOC")).unwrap()]);
+        let font = |n: &str| crate::Metrics::new(&ssx3_formats::sfn::parse(&read(&format!("DATA/FONTS/{n}.SFN"))).unwrap());
+        let (fe, hud) = (font("FEFONT"), font("HUDFONT"));
+        let ctx = Ctx { lui: &lui, strings: &strings, fonts: [&fe, &hud] };
+        let names = crate::reward_list::RewardNames::parse(&read("DATA/BE/RWRDPS2.DAT")).unwrap();
+        let f0 = Frontend::new(&ctx, crate::overlay::first_names(&read("DATA/BE/CHARDB.DBL")), 1);
+        let mut f = f0.reenter_at(&ctx, id::LODGE);
+        f.set_room_tables(rooms::Tables { paths: [[[(-1, 0); 5]; 4]; 3], names: names.clone() });
+        f.set_places([0x11; 10], [false; 10]);
+        f.set_wardrobe(charequip::Wardrobe { money: [100_000; 10], ..Default::default() });
+        let mut r = rooms::Record::default();
+        for k in 0..6 {
+            r.items[k] = vec![false; crate::gallery::rewards(&names, k as u32 + 3).len()];
+            r.items[k][0] = true;
+        }
+        f.set_records(vec![r; 10]);
+        let run = |f: &mut Frontend, n: usize, input: Input| {
+            f.tick(&ctx, &input, input != Input::default());
+            for _ in 1..n {
+                f.tick(&ctx, &Input::default(), false);
+            }
+        };
+        run(&mut f, 120, Input::default());
+        for _ in 0..4 {
+            run(&mut f, 20, press(false, Some(1)));
+        }
+        run(&mut f, 120, press(true, None));
+        run(&mut f, 120, press(true, None));
+        assert_eq!(f.top(), Some(id::REWARDS_ROOM));
+        run(&mut f, 120, press(true, None));
+        assert_eq!(f.top(), Some(id::GALLERY));
+        let pics = f.take_pictures();
+        // The menu's first item: the art.
+        let art = crate::gallery::rewards(&names, 5);
+        assert!(pics.iter().any(|p| p.file.ends_with("gallery_icon.ssh") && p.image.as_deref() == Some(&art[0].code.chars().take(4).collect::<String>()[..])), "{pics:?}");
+        let s = &f.stack.iter().find(|s| s.active).unwrap().screens[0];
+        let k = s.find_name("ic_0_1").unwrap();
+        let want = if art[1].peak == 1 { "dollar sign" } else { "questmark" };
+        assert!(matches!(&s.elements[k].data, ui::Data::Icon(i) if i.texture == lui.texture(want).copied()));
+        run(&mut f, 20, press(false, Some(3)));
+        run(&mut f, 120, Input { previous: true, ..Input::default() });
+        assert_eq!(f.top(), Some(id::REWARDS_ROOM));
     }
 
     /// The lodge's rider details, Uber Tricks: Mute's tricks (those

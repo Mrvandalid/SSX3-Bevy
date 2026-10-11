@@ -369,6 +369,13 @@ fn tick(mut commands: Commands, time: Res<Time>, args: Res<crate::Args>, fe: Opt
                     fe.fe.set_places(view.map(|v| v.1), std::array::from_fn(|c| records[c].owned[5] > 0));
                     fe.fe.set_records(records);
                 }
+                // A gallery's purchase.
+                Request::Reward { player: 0, character, kind, index, money } => {
+                    let name = career.slot_name(&fe.strings, 0);
+                    career.grant_reward(&name, usize::from(character), kind, index);
+                    career.set_purchase(&name, usize::from(character), money, None);
+                }
+                Request::ViewReward { kind, index } => info!("the front end: reward {index} of kind {kind} viewed (the preview and the movie player aren't ported)"),
                 // The uber tricks' assignments and purchases.
                 Request::Tricks { player: 0, character, records, money } => {
                     let name = career.slot_name(&fe.strings, 0);

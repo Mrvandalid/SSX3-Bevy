@@ -29,6 +29,7 @@ pub mod messages;
 pub mod options;
 pub mod feed;
 pub mod flow;
+pub mod gallery;
 pub mod frontend;
 pub mod font;
 pub mod overlay;

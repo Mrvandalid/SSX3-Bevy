@@ -386,6 +386,7 @@ impl Career {
         }
         r.earned = p.money(c).1;
         r.owned = std::array::from_fn(|k| p.kind_owned(c, t, k as u32 + 3));
+        r.items = std::array::from_fn(|k| p.kind_items(c, t, k as u32 + 3));
         r.extra = p.extra_characters(c);
         (r.radio_mode, r.playlist) = (p.radio_mode(c), p.playlist(c) != 0);
         (r.songs_owned, r.songs) = (p.songs_owned(c), p.playlist(c));
@@ -490,6 +491,14 @@ impl Career {
         }
         self.dirty = true;
         true
+    }
+
+    /// A gallery's purchase (`reward_grant_kind(…, 1)`) for `character`.
+    pub fn grant_reward(&mut self, name: &str, character: usize, kind: u32, index: usize) {
+        let tables = self.rewards.clone();
+        let (Some(p), Some(t)) = (self.profile(name), tables.as_ref()) else { return };
+        p.grant_reward(character.min(9), t, kind, index);
+        self.dirty = true;
     }
 
     /// The uber tricks' records (`bagt_commit`) of `character`.
