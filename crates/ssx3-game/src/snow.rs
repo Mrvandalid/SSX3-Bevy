@@ -100,7 +100,7 @@ fn setup(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asse
 fn tick(
     ride: Option<Res<crate::ride::Ride>>,
     painters: Option<Res<Painters>>,
-    cameras: Query<&Transform, With<Camera3d>>,
+    cameras: Query<&Transform, crate::views::MainView>,
     snow: Option<ResMut<Snow>>,
     args: Res<crate::Args>,
     mut trails: ResMut<crate::trail::Trails>,
@@ -121,7 +121,7 @@ fn game(v: Vec3) -> Vec3 {
 
 /// `snowfall_draw`: the boxes follow the camera's movement and lay out
 /// their flakes around its eye.
-fn lay_out(cameras: Query<(&GlobalTransform, &Projection), With<Camera3d>>, snow: Option<ResMut<Snow>>) {
+fn lay_out(cameras: Query<(&GlobalTransform, &Projection), crate::views::MainView>, snow: Option<ResMut<Snow>>) {
     let Some(mut snow) = snow else { return };
     snow.flakes.clear();
     let Some((camera, projection)) = cameras.iter().next() else { return };
@@ -255,7 +255,7 @@ impl SpecializedRenderPipeline for SnowPipeline {
 #[derive(Component)]
 struct SnowPipelineId(CachedRenderPipelineId);
 
-fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>, mut pipelines: ResMut<SpecializedRenderPipelines<SnowPipeline>>, pipeline: Res<SnowPipeline>, views: Query<(Entity, &ExtractedView, &Msaa), With<Camera3d>>) {
+fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>, mut pipelines: ResMut<SpecializedRenderPipelines<SnowPipeline>>, pipeline: Res<SnowPipeline>, views: Query<(Entity, &ExtractedView, &Msaa), crate::views::MainView>) {
     for (entity, view, msaa) in &views {
         let id = pipelines.specialize(&pipeline_cache, &pipeline, SnowKey { format: view.target_format, samples: msaa.samples() });
         commands.entity(entity).insert(SnowPipelineId(id));

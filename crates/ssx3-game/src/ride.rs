@@ -403,6 +403,9 @@ pub struct Ride {
     /// Every location's course, radar and triggers, for the transport's
     /// event change ([`switch_event`]).
     pub(crate) events: std::sync::Arc<EventWorld>,
+    /// Multiplayer's second player (racer 1, `--players 2`): its camera,
+    /// the split screen's views and its autopilot (`crate::views`).
+    pub(crate) second: Option<Box<crate::views::Second>>,
 }
 
 /// The players' chosen cameras (`camera::Choices`), outside any race as the
@@ -446,9 +449,10 @@ pub(crate) fn camera_target(ride: &Ride, k: usize) -> camera::Target {
     }
 }
 
-/// Your latest input, read every frame and used by every step.
+/// Your latest input, read every frame and used by every step, and player
+/// 2's (`--players 2`).
 #[derive(Resource, Default)]
-struct PadInput(Input, TrickInput);
+struct PadInput(Input, TrickInput, (Input, TrickInput));
 
 /// Which racer a rider model belongs to.
 #[derive(Component)]
@@ -493,6 +497,7 @@ pub fn setup(
     game_rand: ssx3_ride::rand::Rand,
     career: &crate::save::Career,
     free_ride: bool,
+    players: usize,
 ) -> Result<Vec<(Vec3, Vec3)>, String> {
     let ssb = std::path::Path::new(&args.world);
     let read = |ext: &str| std::fs::read(ssb.with_extension(ext)).map_err(|e| format!("bam.{ext}: {e}"));
@@ -503,6 +508,9 @@ pub fn setup(
     // flights take their marks from.
     let transp = names.locations.iter().position(|n| n == "TRANSP").and_then(|l| u8::try_from(l).ok());
     let location_names = names.locations.clone();
+    // Multiplayer's race (`crate::views`): two human players, in the first
+    // two slots.
+    let players = if players == 2 && trace.is_none() && trick.is_none() && heats.is_none() && !free_ride && riders.len() >= 2 { 2 } else { 1 };
     let started = std::time::Instant::now();
     let pilot = None;
     // A trace's replay makes the race and its world itself (`crate::trace_view`).
@@ -516,9 +524,9 @@ pub fn setup(
             // changes them (`crate::mods`).
             // The riders: you and the AI (a race's five; a trick event's
             // on the course, state 1's `+0x10` âˆ’ `+0x14`).
-            let ai = riders.len().saturating_sub(1);
+            let ai = riders.len().saturating_sub(players);
             // Free ride has no countdown (state 3 goes on at once).
-            let mut race = Race::new(&world, course, args.mods.tuning(), 1 + ai, true, if free_ride { 0.0 } else { COUNTDOWN });
+            let mut race = Race::new_players(&world, course, args.mods.tuning(), players + ai, players, if free_ride { 0.0 } else { COUNTDOWN });
             // The game's `rand` as the load left it (one draw seeded the
             // race's generator, `race_rng_seed`).
             race.rand = game_rand;
@@ -651,6 +659,7 @@ pub fn setup(
         reseat: Vec::new(),
         free_ride,
         events: std::sync::Arc::new(EventWorld::new(w, location_names)),
+        second: (players == 2).then(|| Box::new(crate::views::Second::new(w.camera_triggers.iter().find(|(l, _)| *l == location).map(|(_, t)| camera::Triggers::new(t, 2)).filter(|t| !t.is_empty())))),
     });
     Ok(starts)
 }
@@ -806,6 +815,51 @@ fn dead_zone(v: Vec2) -> Vec2 {
     if len < STICK_DEADZONE { Vec2::ZERO } else { v / len * ((len - STICK_DEADZONE) / (1.0 - STICK_DEADZONE)).min(1.0) }
 }
 
+/// One player's controls as read this frame, before the control map
+/// ([`Controls::finish`]).
+#[derive(Default)]
+struct Controls {
+    i: Input,
+    /// The left stick (`AirAdjRotLR`, `AirAdjRotFB`), the right stick
+    /// (`BoardPress`, `BoardPivot`), the D-pad, R3 and the shoulders.
+    stick: Vec2,
+    right: Vec2,
+    dpad: Vec2,
+    ollie: bool,
+    grabs: u8,
+}
+
+impl Controls {
+    /// A pad's left stick into the controls: steering, crouch and brake.
+    fn left(&mut self, left: Vec2) {
+        self.stick += left;
+        self.i.steer = (self.i.steer + left.x).clamp(-1.0, 1.0);
+        self.i.brake = self.i.brake.max(-left.y);
+        self.i.tuck = self.i.tuck.max(left.y);
+    }
+
+    /// The game's control map (`DATA/CONFIG/INPUT.MAP`): cruising, the
+    /// D-pad steers, tucks and brakes as the stick does (whichever is pushed
+    /// further, `CruiseTurn` and the rest); crouching for a jump, only the
+    /// stick turns (`PrewindTurn`) and the D-pad prepares tricks; in the air
+    /// it spins and flips.
+    fn finish(self) -> (Input, TrickInput) {
+        let Controls { mut i, stick, right, dpad, ollie, grabs } = self;
+        let dpad = dpad.clamp(Vec2::splat(-1.0), Vec2::ONE);
+        i.charge_turn = Some(i.steer);
+        let (r, l) = (i.steer.max(0.0).max(dpad.x.max(0.0)), (-i.steer).max(0.0).max((-dpad.x).max(0.0)));
+        i.steer = r - l;
+        i.tuck = i.tuck.max(dpad.y.max(0.0));
+        i.brake = i.brake.max((-dpad.y).max(0.0));
+        let stick = stick.clamp(Vec2::splat(-1.0), Vec2::ONE);
+        (i, TrickInput { spin: dpad.x, flip: dpad.y, adjust: [stick.x, stick.y], grabs, tweak: i.boost, press: [right.x.clamp(-1.0, 1.0), right.y.clamp(-1.0, 1.0)], ollie, ..TrickInput::default() })
+    }
+}
+
+/// Each player's controls. Player 1 has the keyboard, the Pro Controller
+/// read directly and the gamepads; with two players (Multiplayer) the last
+/// of them (the keyboard first, then the Pro Controller, then the gamepads
+/// in a fixed order) is player 2's alone.
 #[allow(clippy::too_many_arguments)]
 fn read_input(
     keys: Res<ButtonInput<KeyCode>>,
@@ -817,6 +871,7 @@ fn read_input(
     mut trust: Local<crate::mode::Fresh<PadTrust>>,
     mut input: ResMut<PadInput>,
     inspect: Option<Res<crate::inspect::Inspect>>,
+    ride: Option<Res<Ride>>,
 ) {
     let trust = trust.get(&race_epoch);
     // Frozen (`crate::inspect`), the input stays as the freeze found it: a
@@ -825,47 +880,35 @@ fn read_input(
         return;
     }
     let key = |k: KeyCode| f32::from(u8::from(keys.pressed(k)));
-    let mut i = Input {
-        steer: key(KeyCode::KeyD) - key(KeyCode::KeyA),
-        brake: key(KeyCode::KeyS),
-        jump: keys.pressed(KeyCode::Space),
-        plant: keys.pressed(KeyCode::KeyF),
-        boost: keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight),
-        // Set by the step, from the boost button's edge.
-        recover: false,
-        // The game's control map (`DATA/CONFIG/INPUT.MAP`): CruiseCrouch is the stick up.
-        tuck: key(KeyCode::KeyW),
-        charge_turn: None,
+    let mut you = Controls {
+        i: Input {
+            steer: key(KeyCode::KeyD) - key(KeyCode::KeyA),
+            brake: key(KeyCode::KeyS),
+            jump: keys.pressed(KeyCode::Space),
+            plant: keys.pressed(KeyCode::KeyF),
+            boost: keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight),
+            // Set by the step, from the boost button's edge.
+            recover: false,
+            // The game's control map (`DATA/CONFIG/INPUT.MAP`): CruiseCrouch is the stick up.
+            tuck: key(KeyCode::KeyW),
+            charge_turn: None,
+        },
+        // The stick, for the adjustment in the air (`AirAdjRotLR`, `AirAdjRotFB`).
+        stick: Vec2::new(key(KeyCode::KeyD) - key(KeyCode::KeyA), key(KeyCode::KeyW) - key(KeyCode::KeyS)),
+        // The right stick: board presses and pivots (`BoardPress`, `BoardPivot`).
+        right: Vec2::new(key(KeyCode::KeyL) - key(KeyCode::KeyJ), key(KeyCode::KeyI) - key(KeyCode::KeyK)),
+        // The D-pad: tricks, and while cruising also steering (below).
+        dpad: Vec2::new(key(KeyCode::ArrowRight) - key(KeyCode::ArrowLeft), key(KeyCode::ArrowUp) - key(KeyCode::ArrowDown)),
+        // R3 (`OllieHeld`): the ollie out of a press.
+        ollie: keys.pressed(KeyCode::KeyO),
+        grabs: [(KeyCode::KeyQ, L1), (KeyCode::Digit1, L2), (KeyCode::KeyE, R1), (KeyCode::Digit3, R2)].iter().filter(|(k, _)| keys.pressed(*k)).fold(0, |m, (_, b)| m | b),
     };
-    // The stick, for the adjustment in the air (`AirAdjRotLR`, `AirAdjRotFB`).
-    let mut stick = Vec2::new(key(KeyCode::KeyD) - key(KeyCode::KeyA), key(KeyCode::KeyW) - key(KeyCode::KeyS));
-    // The right stick: board presses and pivots (`BoardPress`, `BoardPivot`).
-    let mut right = Vec2::new(key(KeyCode::KeyL) - key(KeyCode::KeyJ), key(KeyCode::KeyI) - key(KeyCode::KeyK));
-    // The D-pad: tricks, and while cruising also steering (below).
-    let mut dpad = Vec2::new(key(KeyCode::ArrowRight) - key(KeyCode::ArrowLeft), key(KeyCode::ArrowUp) - key(KeyCode::ArrowDown));
-    // R3 (`OllieHeld`): the ollie out of a press.
-    let mut ollie = keys.pressed(KeyCode::KeyO);
-    let mut grabs = [(KeyCode::KeyQ, L1), (KeyCode::Digit1, L2), (KeyCode::KeyE, R1), (KeyCode::Digit3, R2)]
-        .iter()
-        .filter(|(k, _)| keys.pressed(*k))
-        .fold(0, |m, (_, b)| m | b);
-    if let Some(p) = procon.as_deref() {
-        use crate::procon::button;
-        let held = |b| f32::from(u8::from(p.pressed(b)));
-        grabs |= [(button::L, L1), (button::ZL, L2), (button::R, R1), (button::ZR, R2)].iter().filter(|(b, _)| p.pressed(*b)).fold(0, |m, (_, g)| m | g);
-        dpad += Vec2::new(held(button::RIGHT) - held(button::LEFT), held(button::UP) - held(button::DOWN));
-        let left = dead_zone(p.left);
-        stick += left;
-        right += dead_zone(p.right);
-        i.steer = (i.steer + left.x).clamp(-1.0, 1.0);
-        i.brake = i.brake.max(-left.y);
-        i.tuck = i.tuck.max(left.y);
-        i.jump |= p.pressed(button::SOUTH);
-        i.plant |= p.pressed(button::EAST);
-        i.boost |= p.pressed(button::WEST);
-        ollie |= p.pressed(button::RSTICK);
-    }
-    for (entity, pad, name) in &pads {
+    let mut other = Controls::default();
+    // The gamepads in a fixed order, those that came to rest.
+    let mut trusted_pads = Vec::new();
+    let mut pads: Vec<_> = pads.iter().collect();
+    pads.sort_by_key(|(e, ..)| *e);
+    for (entity, pad, name) in pads {
         // The Pro Controller read directly shows up here too, garbled.
         if args.no_pad || procon.is_some() && pad.vendor_id() == Some(crate::procon::VENDOR) && pad.product_id() == Some(crate::procon::PRODUCT) {
             continue;
@@ -884,34 +927,43 @@ fn read_input(
             }
             continue;
         }
-        let shoulders = [(GamepadButton::LeftTrigger, L1), (GamepadButton::LeftTrigger2, L2), (GamepadButton::RightTrigger, R1), (GamepadButton::RightTrigger2, R2)];
-        grabs |= shoulders.iter().filter(|(b, _)| pad.pressed(*b)).fold(0, |m, (_, b)| m | b);
-        let button = |b: GamepadButton| f32::from(u8::from(pad.pressed(b)));
-        dpad += Vec2::new(button(GamepadButton::DPadRight) - button(GamepadButton::DPadLeft), button(GamepadButton::DPadUp) - button(GamepadButton::DPadDown));
-        let left = dead_zone(pad.left_stick());
-        stick += left;
-        right += dead_zone(pad.right_stick());
-        i.steer = (i.steer + left.x).clamp(-1.0, 1.0);
-        i.brake = i.brake.max(-left.y);
-        i.tuck = i.tuck.max(left.y);
-        i.jump |= pad.pressed(GamepadButton::South);
-        i.plant |= pad.pressed(GamepadButton::East);
-        i.boost |= pad.pressed(GamepadButton::West);
-        ollie |= pad.pressed(GamepadButton::RightThumb);
+        trusted_pads.push(pad);
     }
-    // The game's control map (`DATA/CONFIG/INPUT.MAP`): cruising, the D-pad
-    // steers, tucks and brakes as the stick does (whichever is pushed further,
-    // `CruiseTurn` and the rest); crouching for a jump, only the stick turns
-    // (`PrewindTurn`) and the D-pad prepares tricks; in the air it spins and flips.
-    let dpad = dpad.clamp(Vec2::splat(-1.0), Vec2::ONE);
-    i.charge_turn = Some(i.steer);
-    let (r, l) = (i.steer.max(0.0).max(dpad.x.max(0.0)), (-i.steer).max(0.0).max((-dpad.x).max(0.0)));
-    i.steer = r - l;
-    i.tuck = i.tuck.max(dpad.y.max(0.0));
-    i.brake = i.brake.max((-dpad.y).max(0.0));
-    input.0 = i;
-    let stick = stick.clamp(Vec2::splat(-1.0), Vec2::ONE);
-    input.1 = TrickInput { spin: dpad.x, flip: dpad.y, adjust: [stick.x, stick.y], grabs, tweak: i.boost, press: [right.x.clamp(-1.0, 1.0), right.y.clamp(-1.0, 1.0)], ollie, ..TrickInput::default() };
+    // With two players the last pad (the keyboard first, then the Pro
+    // Controller, then the gamepads) is player 2's.
+    let two = ride.as_ref().is_some_and(|r| r.second.is_some());
+    let devices = 1 + usize::from(procon.is_some()) + trusted_pads.len();
+    let second = if two && devices > 1 { devices - 1 } else { usize::MAX };
+    if let Some(p) = procon.as_deref() {
+        use crate::procon::button;
+        let c = if second == 1 { &mut other } else { &mut you };
+        let held = |b| f32::from(u8::from(p.pressed(b)));
+        c.grabs |= [(button::L, L1), (button::ZL, L2), (button::R, R1), (button::ZR, R2)].iter().filter(|(b, _)| p.pressed(*b)).fold(0, |m, (_, g)| m | g);
+        c.dpad += Vec2::new(held(button::RIGHT) - held(button::LEFT), held(button::UP) - held(button::DOWN));
+        c.right += dead_zone(p.right);
+        c.left(dead_zone(p.left));
+        c.i.jump |= p.pressed(button::SOUTH);
+        c.i.plant |= p.pressed(button::EAST);
+        c.i.boost |= p.pressed(button::WEST);
+        c.ollie |= p.pressed(button::RSTICK);
+    }
+    let first_pad = 1 + usize::from(procon.is_some());
+    for (k, pad) in trusted_pads.into_iter().enumerate() {
+        let c = if first_pad + k == second { &mut other } else { &mut you };
+        let shoulders = [(GamepadButton::LeftTrigger, L1), (GamepadButton::LeftTrigger2, L2), (GamepadButton::RightTrigger, R1), (GamepadButton::RightTrigger2, R2)];
+        c.grabs |= shoulders.iter().filter(|(b, _)| pad.pressed(*b)).fold(0, |m, (_, b)| m | b);
+        let button = |b: GamepadButton| f32::from(u8::from(pad.pressed(b)));
+        c.dpad += Vec2::new(button(GamepadButton::DPadRight) - button(GamepadButton::DPadLeft), button(GamepadButton::DPadUp) - button(GamepadButton::DPadDown));
+        c.right += dead_zone(pad.right_stick());
+        c.left(dead_zone(pad.left_stick()));
+        c.i.jump |= pad.pressed(GamepadButton::South);
+        c.i.plant |= pad.pressed(GamepadButton::East);
+        c.i.boost |= pad.pressed(GamepadButton::West);
+        c.ollie |= pad.pressed(GamepadButton::RightThumb);
+    }
+
+    (input.0, input.1) = you.finish();
+    input.2 = other.finish();
 }
 
 /// Your rider back on the line where you've got to: the reset button
@@ -942,6 +994,12 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
     ride.prev = ride.race.racers.iter().map(|r| r.board.clone()).collect();
     ride.prev_inputs = ride.race.racers.iter().map(|r| r.anim.inputs).collect();
     ride.prev_turns = ride.race.racers.iter().map(|r| turns(&r.board)).collect();
+    let input2 = input.2;
+    // Split screen follows the race's state (`gameviews_split_update`,
+    // after the state step: the hud's tick last moved it).
+    if let (Some(s), Some(h)) = (ride.second.as_deref_mut(), hud.as_ref()) {
+        s.split_update(h.state());
+    }
     // Before the countdown the race's flow holds the riders (set-up, the
     // screen before the race), and the pause menu up the game-state word
     // does (`crate::hud`).
@@ -950,6 +1008,9 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
         // The race's camera is there from its set-up (`cam_race_start`).
         if ride.camera.is_none() {
             step_camera(ride, true, true, choices.0.0[0], &mut clock.0);
+        }
+        if ride.second.as_ref().is_some_and(|s| s.camera.is_none()) {
+            step_second_camera(ride, true, true, choices.0.0[1], &mut clock.0);
         }
         return;
     }
@@ -966,35 +1027,31 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
         ride.pilot = Some(Brain::new(&ride.race.course.ai, &ride.race.racers[0].board, 0));
     }
     let (input, tricks) = match ride.pilot.as_mut() {
-        Some(p) => {
-            let you = &ride.race.racers[0];
-            let (mut input, tricks) = p.input(&ride.race.course.ai, &you.board, &mut ride.pilot_rand);
-            // Like the AI, the autopilot doesn't tap the recover button, and
-            // balances on a rail by its tilt.
-            input.boost &= you.board.crash.is_none();
-            input.recover = false;
-            if you.board.rail.is_some() {
-                input.steer = you.board.ai_balance();
-            }
-            if you.board.gate.is_some() {
-                input.tuck = 1.0;
-            }
-            if you.board.grounded {
-                (input, tricks)
-            } else {
-                let (tricks, reset) = ssx3_ride::race::ai_air(p, &you.board, &you.tricks, &mut ride.pilot_rand);
-                if reset {
-                    ride.race.reset(0);
-                }
-                (input, tricks)
-            }
-        }
+        Some(p) => pilot_input(p, &mut ride.pilot_rand, &mut ride.race, 0),
         // `WipeoutRecover` is Square pressed: the boost button's edge.
         None => (Input { recover: input.0.boost && !*boost_was, ..input.0 }, input.1),
     };
     *boost_was = input.boost;
+    // Player 2's, the same way (`--auto` drives both).
+    let second = match ride.second.as_deref_mut() {
+        Some(s) => {
+            if ride.auto && s.pilot.is_none() && ride.race.clock >= 0.0 {
+                s.pilot = Some(Brain::new(&ride.race.course.ai, &ride.race.racers[1].board, 1));
+            }
+            let pad = match s.pilot.as_mut() {
+                Some(p) => pilot_input(p, &mut s.pilot_rand, &mut ride.race, 1),
+                None => (Input { recover: input2.0.boost && !s.boost_was, ..input2.0 }, input2.1),
+            };
+            s.boost_was = pad.0.boost;
+            Some(pad)
+        }
+        None => None,
+    };
     ride.race.scripted = scripts.is_some();
-    let ev = ride.race.step(&ride.world, &input, &tricks);
+    let ev = match second {
+        Some(pad) => ride.race.step_players(&ride.world, &[(input, tricks), pad]),
+        None => ride.race.step(&ride.world, &input, &tricks),
+    };
     // Your rider's reset starts the screen's transition (state 9's entry,
     // for a human player); its clock runs a tick at a time.
     let resetting = ride.race.racers[0].board.reset.is_some();
@@ -1007,31 +1064,38 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
         }
     }
     ride.was_resetting = resetting;
-    // Your rider past the line asks for the finish camera (`rider_finish`,
-    // `0x125108` â†’ `cam_ctrl_post_race`).
+    // A player's rider past the line asks for the finish camera on its
+    // view (`rider_finish`, `0x125108` → `cam_ctrl_post_race`).
+    let riders = ride.race.racers.len();
     if ev.finished.contains(&0) && matches!(ride.race.racers[0].control, ssx3_ride::race::Control::Player) {
         let target = camera_target(ride, 0);
-        let riders = ride.race.racers.len();
         if let Some(c) = ride.camera.as_mut() {
+            c.post_race(&target, riders);
+        }
+    }
+    if ride.second.is_some() && ev.finished.contains(&1) && matches!(ride.race.racers[1].control, ssx3_ride::race::Control::Player) {
+        let target = camera_target(ride, 1);
+        if let Some(c) = ride.second.as_deref_mut().and_then(|s| s.camera.as_mut()) {
             c.post_race(&target, riders);
         }
     }
     if ev.started {
         fire(&mut scripts, &mut ride.race.rand, "StartgateOpen");
     }
-    // The scripts' tick, activation around your rider, with what they hide
-    // taken out of the collision (`docs/code/scripts.md`, *Contact*); then
-    // what the riders touched raises its event 2, at the start of the next
-    // riders' step (`rider_step_touch_and_tick`), after group 1's tick.
+    // The scripts' tick, activation around the players' riders, with what
+    // they hide taken out of the collision (`docs/code/scripts.md`,
+    // *Contact*); then what the riders touched raises its event 2, at the
+    // start of the next riders' step (`rider_step_touch_and_tick`), after
+    // group 1's tick.
     if let Some(s) = scripts.as_mut() {
         let players: Vec<bool> = ev.touches.iter().map(|(k, _, _)| matches!(ride.race.racers[*k].control, ssx3_ride::race::Control::Player) || (*k == 0 && ride.auto)).collect();
         s.scripts.apply_boosts(&ride.world, ride.race.racers.iter_mut().map(|r| &mut r.board));
         s.scripts.push_objects(&ride.world, ride.race.racers.iter_mut().map(|r| &mut r.board));
         let riders: Vec<_> = ride.race.racers.iter().map(|r| r.board.pos).collect();
-        let you = ride.race.racers[0].board.pos;
+        let you: Vec<_> = riders.iter().take(if ride.second.is_some() { 2 } else { 1 }).copied().collect();
         let world = &mut ride.world;
         s.scripts.with_rand(&mut ride.race.rand, |sc| {
-            sc.step_riders(&[you], &riders, Some(world));
+            sc.step_riders(&you, &riders, Some(world));
             for ((k, src, touch), player) in ev.touches.iter().zip(&players) {
                 sc.touch_with(*src, *k, *player, *touch);
             }
@@ -1044,13 +1108,24 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
     {
         *p = Brain::new(&ride.race.course.ai, &ride.race.racers[0].board, 0);
     }
+    let placed2 = ev.reset.contains(&1) || ev.placed.contains(&1);
+    if placed2
+        && let Some(s) = ride.second.as_deref_mut()
+        && let Some(p) = s.pilot.as_mut()
+    {
+        *p = Brain::new(&ride.race.course.ai, &ride.race.racers[1].board, 1);
+    }
     // Any rider's reset or placing resets its machine (`machine_reset`,
     // `0x111890`), which restarts every WorldPainter query.
     let restart = !ev.reset.is_empty() || !ev.placed.is_empty();
-    // The scripts' camera shakes for your view (native 91, row 0).
-    let shakes: Vec<f32> = scripts.as_mut().map(|s| s.scripts.take_cam_shakes()).unwrap_or_default().into_iter().filter(|&(k, _)| k == 0).map(|(_, d)| d).collect();
-    ride.shakes = shakes;
+    // The scripts' camera shakes for each player's view (native 91, row 0).
+    let shakes: Vec<(usize, f32)> = scripts.as_mut().map(|s| s.scripts.take_cam_shakes()).unwrap_or_default();
+    ride.shakes = shakes.iter().filter(|&&(k, _)| k == 0).map(|&(_, d)| d).collect();
     step_camera(ride, placed, restart, choices.0.0[0], &mut clock.0);
+    if let Some(s) = ride.second.as_deref_mut() {
+        s.shakes = shakes.iter().filter(|&&(k, _)| k == 1).map(|&(_, d)| d).collect();
+    }
+    step_second_camera(ride, placed2, restart, choices.0.0[1], &mut clock.0);
     if ride.race.clock >= 0.0
         && let Some(f) = ride.log.as_mut()
     {
@@ -1062,7 +1137,33 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
     ride.last_input = input;
 }
 
-/// The race reset and set up again on its grid (`0x230170` from the
+/// The autopilot's input for racer `k` (T, `--auto`): the game's AI on
+/// the rider's controls, which, like the AI, doesn't tap the recover
+/// button, balances on a rail by its tilt, and resets the rider when its
+/// air tricks ask.
+fn pilot_input(p: &mut Brain, rand: &mut ssx3_ride::rand::Rand, race: &mut Race, k: usize) -> (Input, TrickInput) {
+    let you = &race.racers[k];
+    let (mut input, tricks) = p.input(&race.course.ai, &you.board, rand);
+    input.boost &= you.board.crash.is_none();
+    input.recover = false;
+    if you.board.rail.is_some() {
+        input.steer = you.board.ai_balance();
+    }
+    if you.board.gate.is_some() {
+        input.tuck = 1.0;
+    }
+    if you.board.grounded {
+        (input, tricks)
+    } else {
+        let (tricks, reset) = ssx3_ride::race::ai_air(p, &you.board, &you.tricks, rand);
+        if reset {
+            race.reset(k);
+        }
+        (input, tricks)
+    }
+}
+
+// The race reset and set up again on its grid (`0x230170` from the
 /// restart, `0x230298`, and the retry, state 13; then state 1's placing):
 /// the world's scripts reset and started anew, drawing on from the race's
 /// random numbers, with what they hid or moved put back in the collision;
@@ -1117,6 +1218,16 @@ pub(crate) fn restart(ride: &mut Ride, scripts: Option<&mut crate::world::WorldS
     ride.was_resetting = false;
     ride.pilot = None;
     ride.begun = false;
+    // Player 2's camera likewise (`cam_race_start` clears every camera's
+    // triggers); the views keep what the state last set.
+    let start = ride.triggers_start.clone();
+    if let Some(s) = ride.second.as_deref_mut() {
+        s.shakes.clear();
+        s.camera = None;
+        s.triggers = start;
+        s.pilot = None;
+        s.boost_was = false;
+    }
 }
 
 /// The camera, a tick with the race (its algorithms reset when your rider
@@ -1130,52 +1241,96 @@ pub(crate) fn restart(ride: &mut Ride, scripts: Option<&mut crate::world::WorldS
 /// takes a new choice at once (`cam_ctrl_choose`).
 pub(crate) fn step_camera(ride: &mut Ride, placed: bool, restart: bool, chosen: u32, clock: &mut ssx3_ride::rand::Rand) {
     let target = camera_target(ride, 0);
-    let params = camera::chase(chosen);
     let r = &mut *ride;
     let painter = r.painters.get(&r.race.painter.location);
-    match r.camera.as_mut() {
-        // The script controller holds the camera (`crate::hud`'s tick
-        // steps it with the cinematic).
-        Some(c) if c.scripted() => {}
-        Some(c) => {
-            if placed {
-                c.reset(&target);
+    // `transition_draw` (`0x2E4510`) restarts the queries while its quad
+    // is at least 0.93 opaque.
+    let restart = restart || transition_alpha(r.transition) >= 0.93;
+    let far = r.second.as_ref().map(|s| s.far[0]);
+    let view = ViewCamera { camera: &mut r.camera, prev: &mut r.cam_prev, triggers: &mut r.triggers, shakes: &mut r.shakes };
+    view.step(&target, &r.race.racers[0].board, far, placed, restart, chosen, &r.world, painter, clock);
+}
+
+/// Player 2's camera (`--players 2`), a tick with the race as
+/// [`step_camera`] steps yours: its own triggers, shakes and far plane
+/// (`crate::views::Second`), on player 2's `chosen` camera.
+pub(crate) fn step_second_camera(ride: &mut Ride, placed: bool, restart: bool, chosen: u32, clock: &mut ssx3_ride::rand::Rand) {
+    if ride.second.is_none() || ride.race.racers.len() < 2 {
+        return;
+    }
+    let target = camera_target(ride, 1);
+    let r = &mut *ride;
+    let painter = r.painters.get(&r.race.painter.location);
+    let Some(s) = r.second.as_deref_mut() else { return };
+    let far = Some(s.far[1]);
+    let view = ViewCamera { camera: &mut s.camera, prev: &mut s.cam_prev, triggers: &mut s.triggers, shakes: &mut s.shakes };
+    view.step(&target, &r.race.racers[1].board, far, placed, restart, chosen, &r.world, painter, clock);
+}
+
+/// A player's camera object as the ride keeps it: the camera, its view and
+/// look-at one step ago, the course's triggers live for it and the
+/// scripts' shakes for it this tick.
+struct ViewCamera<'a> {
+    camera: &'a mut Option<camera::Camera>,
+    prev: &'a mut (Vec3, Vec3),
+    triggers: &'a mut Option<camera::Triggers>,
+    shakes: &'a mut Vec<f32>,
+}
+
+impl ViewCamera<'_> {
+    /// The camera's tick on its player's rider `you` (`target` what it
+    /// reads of it), with the far plane its object was set up with (`far`,
+    /// in split screen: `crate::views::Second::far`).
+    #[allow(clippy::too_many_arguments)]
+    fn step(self, target: &camera::Target, you: &Board, far: Option<f32>, placed: bool, restart: bool, chosen: u32, world: &CollisionWorld, painter: Option<&ssx3_formats::world::painter::Painter>, clock: &mut ssx3_ride::rand::Rand) {
+        let params = camera::chase(chosen);
+        match self.camera.as_mut() {
+            // The script controller holds the camera (`crate::hud`'s tick
+            // steps it with the cinematic).
+            Some(c) if c.scripted() => {}
+            Some(c) => {
+                if let Some(f) = far {
+                    c.planes.far = f;
+                }
+                if placed {
+                    c.reset(target);
+                }
+                if c.chosen != params {
+                    c.choose(params, target);
+                }
+                for (id, rate) in self.triggers.as_mut().map(|t| t.step(target.root)).unwrap_or_default() {
+                    c.request(id, rate, target);
+                }
+                if restart {
+                    c.restart_painter();
+                }
+                // A tumble along the ground shakes your camera, by the speed
+                // (`crash_phase_ground`: row 4, all of it from 100 km/h); and
+                // the scripts' shakes (native 91: row 0 at the distance).
+                if you.crash.is_some_and(|c| c.phase == ssx3_ride::crash::Phase::Ground) {
+                    c.ask_shake((you.vel.length() * 0.036 / 100.0).clamp(0.0, 1.0), 0.0, 4);
+                }
+                for d in std::mem::take(self.shakes) {
+                    c.ask_shake(1.0, d, 0);
+                }
+                *self.prev = (c.view, c.look);
+                c.step(target, world, painter, clock);
             }
-            if c.chosen != params {
-                c.choose(params, &target);
+            None => {
+                let mut c = camera::Camera::new(params, target);
+                if let Some(f) = far {
+                    c.planes.far = f;
+                }
+                *self.prev = (c.view, c.look);
+                *self.camera = Some(c);
             }
-            for (id, rate) in r.triggers.as_mut().map(|t| t.step(target.root)).unwrap_or_default() {
-                c.request(id, rate, &target);
-            }
-            // `transition_draw` (`0x2E4510`) restarts the queries while its
-            // quad is at least 0.93 opaque.
-            if restart || transition_alpha(r.transition) >= 0.93 {
-                c.restart_painter();
-            }
-            // A tumble along the ground shakes your camera, by the speed
-            // (`crash_phase_ground`: row 4, all of it from 100 km/h); and
-            // the scripts' shakes (native 91: row 0 at the distance).
-            let you = &r.race.racers[0].board;
-            if you.crash.is_some_and(|c| c.phase == ssx3_ride::crash::Phase::Ground) {
-                c.ask_shake((you.vel.length() * 0.036 / 100.0).clamp(0.0, 1.0), 0.0, 4);
-            }
-            for d in std::mem::take(&mut r.shakes) {
-                c.ask_shake(1.0, d, 0);
-            }
-            r.cam_prev = (c.view, c.look);
-            c.step(&target, &r.world, painter, clock);
-        }
-        None => {
-            let c = camera::Camera::new(params, &target);
-            r.cam_prev = (c.view, c.look);
-            r.camera = Some(c);
         }
     }
 }
 
-/// The drawn camera, unless the inspection camera drives it, and whether it
+// The drawn camera, unless the inspection camera drives it, and whether it
 /// chases.
-type ToggledCameras<'w, 's> = Query<'w, 's, (Entity, &'static Transform, Has<ChaseCam>), (With<Camera3d>, Without<crate::inspect::InspectCam>)>;
+type ToggledCameras<'w, 's> = Query<'w, 's, (Entity, &'static Transform, Has<ChaseCam>), (crate::views::MainView, Without<crate::inspect::InspectCam>)>;
 
 #[allow(clippy::too_many_arguments)]
 fn toggles(
@@ -1383,7 +1538,7 @@ fn trick_frame(feet: Vec3, nose: Vec3, up: Vec3, spin: f32, flip: f32, share: f3
 /// The chase camera between its last two steps: the game's view and
 /// look-at, its field of view (the game's is the horizontal half-angle on a
 /// 4:3 picture: `camera::vertical_fov`) and its near and far planes.
-fn chase_camera(fixed: Res<Time<Fixed>>, ride: Option<Res<Ride>>, mut cams: Query<(&mut Transform, &mut Projection), With<ChaseCam>>) {
+pub(crate) fn chase_camera(fixed: Res<Time<Fixed>>, ride: Option<Res<Ride>>, mut cams: Query<(&mut Transform, &mut Projection), With<ChaseCam>>) {
     let Some(ride) = ride else { return };
     let Some(c) = &ride.camera else { return };
     let a = fixed.overstep_fraction();
@@ -1391,7 +1546,7 @@ fn chase_camera(fixed: Res<Time<Fixed>>, ride: Option<Res<Ride>>, mut cams: Quer
     let (eye, look) = (crate::world::to_bevy(eye.to_array()), crate::world::to_bevy(look.to_array()));
     for (mut t, mut projection) in &mut cams {
         *t = Transform::from_translation(eye).looking_at(look, Vec3::Y);
-        crate::projection::set(&mut projection, camera::vertical_fov(c.fov), c.near / 100.0, c.far / 100.0);
+        crate::projection::set(&mut projection, crate::views::vertical_fov(c.fov, crate::views::count(&ride)), c.near / 100.0, c.far / 100.0);
         // The letterbox's window scales the projection (`render_set_projection`).
         crate::projection::set_scale(&mut projection, ride.cine.nis.letterbox.scales());
     }

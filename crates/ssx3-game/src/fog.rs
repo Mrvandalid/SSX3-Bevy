@@ -79,7 +79,7 @@ pub struct DepthFog {
 /// 6): your rider's camera and the WorldPainter's location (gp+0x788,
 /// [`ssx3_ride::camera::PainterLocation`]), riding; else the free camera,
 /// on Snow Jam's map.
-pub fn camera_place(ride: &Option<Res<crate::ride::Ride>>, cameras: &Query<&Transform, With<Camera3d>>, args: &crate::Args) -> Option<((f32, f32), u8)> {
+pub fn camera_place(ride: &Option<Res<crate::ride::Ride>>, cameras: &Query<&Transform, crate::views::MainView>, args: &crate::Args) -> Option<((f32, f32), u8)> {
     match ride {
         // The race's camera asks once it is made.
         Some(r) => {
@@ -93,7 +93,7 @@ pub fn camera_place(ride: &Option<Res<crate::ride::Ride>>, cameras: &Query<&Tran
     }
 }
 
-fn query_fog(ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, With<Camera3d>>, mut fog: ResMut<CameraFog>, args: Res<crate::Args>) {
+fn query_fog(ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, crate::views::MainView>, mut fog: ResMut<CameraFog>, args: Res<crate::Args>) {
     let Some(painters) = painters else { return };
     let Some((eye, location)) = camera_place(&ride, &cameras, &args) else { return };
     fog.0.at(painters.0.get(&location), eye.0, eye.1);

@@ -75,7 +75,7 @@ pub struct LightningFlash(Option<Flash>);
 /// then the audio frame's thunder (`0x390A48` → `sound_thunder`: bank 8
 /// slot 16, mix 5, no place; the last one stopped first).
 #[allow(clippy::too_many_arguments)]
-fn strike(ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, With<Camera3d>>, mut strikes: ResMut<Strikes>, args: Res<crate::Args>, mut audio: Audio, mixer: Res<Mixer>, frame: Res<crate::audio::AudioFrame>, mut clock: ResMut<crate::rand_clock::RandClock>) {
+fn strike(ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, crate::views::MainView>, mut strikes: ResMut<Strikes>, args: Res<crate::Args>, mut audio: Audio, mixer: Res<Mixer>, frame: Res<crate::audio::AudioFrame>, mut clock: ResMut<crate::rand_clock::RandClock>) {
     let Some(painters) = painters else { return };
     let Some((eye, location)) = camera_place(&ride, &cameras, &args) else { return };
     let s = &mut *strikes;

@@ -110,7 +110,23 @@ impl RaceSetup {
     pub fn mode(&self, args: &crate::Args) -> u8 {
         match &self.frontend {
             Some(fe) => fe.mode,
+            // `--players 2`: Multiplayer.
+            None if args.players == 2 => 2,
             None => u8::from(!args.circuit),
+        }
+    }
+
+    /// The human players: two in Multiplayer (mode 2, `crate::views`).
+    pub fn players(&self, args: &crate::Args) -> usize {
+        if self.mode(args) == 2 { 2 } else { 1 }
+    }
+
+    /// Player 2's rider: the front end's second character, else `--rider2`
+    /// (Mac by default).
+    pub fn rider2(&self, args: &crate::Args) -> String {
+        match &self.frontend {
+            Some(fe) => crate::frontend::RIDERS[usize::from(fe.characters[1]).min(9)].to_string(),
+            None => args.rider2.clone().unwrap_or_else(|| crate::views::RIDER2.to_string()),
         }
     }
 

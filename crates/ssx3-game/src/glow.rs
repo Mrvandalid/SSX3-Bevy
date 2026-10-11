@@ -58,7 +58,7 @@ struct CameraGlow(GlowQuery);
 #[derive(Component, Clone, Default)]
 pub struct LightGlow(Option<Glow>);
 
-fn query_glow(ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, With<Camera3d>>, mut glow: ResMut<CameraGlow>, args: Res<crate::Args>) {
+fn query_glow(ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, crate::views::MainView>, mut glow: ResMut<CameraGlow>, args: Res<crate::Args>) {
     let Some(painters) = painters else { return };
     let Some((eye, location)) = camera_place(&ride, &cameras, &args) else { return };
     glow.0.at(painters.0.get(&location), eye.0, eye.1);

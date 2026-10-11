@@ -189,7 +189,7 @@ pub(crate) fn eye(camera: &GlobalTransform) -> [f32; 3] {
 
 /// This frame's counts for the patches near the camera, and every cell
 /// whose patches' counts differ from its mesh's built again.
-fn retessellate(cameras: Query<&GlobalTransform, With<Camera3d>>, terrain: Option<Res<crate::trail::Terrain>>, tess: Option<ResMut<TerrainTess>>, mut meshes: ResMut<Assets<Mesh>>) {
+fn retessellate(cameras: Query<&GlobalTransform, crate::views::MainView>, terrain: Option<Res<crate::trail::Terrain>>, tess: Option<ResMut<TerrainTess>>, mut meshes: ResMut<Assets<Mesh>>) {
     let (Some(terrain), Some(mut tess)) = (terrain, tess) else { return };
     let Some(eye) = cameras.iter().next().map(eye) else { return };
     if tess.eye == Some(eye) {

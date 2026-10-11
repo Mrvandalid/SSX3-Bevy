@@ -68,7 +68,7 @@ fn load_art(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<A
 }
 
 /// The camera's Surface query, as its fog query is asked (`crate::fog`).
-fn query_surface(ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<crate::fog::Painters>>, cameras: Query<&Transform, With<Camera3d>>, mut sparkles: ResMut<Sparkles>, args: Res<crate::Args>) {
+fn query_surface(ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<crate::fog::Painters>>, cameras: Query<&Transform, crate::views::MainView>, mut sparkles: ResMut<Sparkles>, args: Res<crate::Args>) {
     let Some(painters) = painters else { return };
     let (eye, location) = match &ride {
         Some(r) => {
@@ -94,7 +94,7 @@ fn game(v: Vec3) -> Vec3 {
 /// at most 50 and 75, of the patches the view's cull kept), their count by
 /// size and the Surface setting, lit by the camera's up axis through the
 /// sparkle matrix.
-fn scatter(terrain: Option<Res<crate::trail::Terrain>>, tess: Option<Res<crate::tess::TerrainTess>>, cameras: Query<(&GlobalTransform, &Projection), With<Camera3d>>, mut sparkles: ResMut<Sparkles>) {
+fn scatter(terrain: Option<Res<crate::trail::Terrain>>, tess: Option<Res<crate::tess::TerrainTess>>, cameras: Query<(&GlobalTransform, &Projection), crate::views::MainView>, mut sparkles: ResMut<Sparkles>) {
     sparkles.points.clear();
     let (Some(terrain), Some(tess), Some((camera, projection))) = (terrain, tess, cameras.iter().next()) else { return };
     let Some((fov, _)) = crate::projection::fov_aspect(projection) else { return };
@@ -212,7 +212,7 @@ impl SpecializedRenderPipeline for SparklePipeline {
 #[derive(Component)]
 struct SparklePipelineId(CachedRenderPipelineId);
 
-fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>, mut pipelines: ResMut<SpecializedRenderPipelines<SparklePipeline>>, pipeline: Res<SparklePipeline>, views: Query<(Entity, &ExtractedView, &Msaa), With<Camera3d>>) {
+fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>, mut pipelines: ResMut<SpecializedRenderPipelines<SparklePipeline>>, pipeline: Res<SparklePipeline>, views: Query<(Entity, &ExtractedView, &Msaa), crate::views::MainView>) {
     for (entity, view, msaa) in &views {
         let id = pipelines.specialize(&pipeline_cache, &pipeline, SparkleKey { format: view.target_format, samples: msaa.samples() });
         commands.entity(entity).insert(SparklePipelineId(id));

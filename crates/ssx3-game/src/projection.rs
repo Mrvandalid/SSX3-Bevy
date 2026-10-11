@@ -166,7 +166,7 @@ fn cull_past_far(
     mut commands: bevy::prelude::Commands,
     race_epoch: bevy::prelude::Res<crate::mode::RaceEpoch>,
     mut end: bevy::prelude::Local<crate::mode::Fresh<Option<f32>>>,
-    cameras: bevy::prelude::Query<&Projection, bevy::prelude::With<bevy::prelude::Camera3d>>,
+    cameras: bevy::prelude::Query<&Projection, crate::views::MainView>,
     new: bevy::prelude::Query<(bevy::prelude::Entity, &bevy::camera::primitives::Aabb, &bevy::prelude::GlobalTransform), (WorldMesh, bevy::prelude::Without<bevy::camera::visibility::VisibilityRange>)>,
     mut ranged: bevy::prelude::Query<(&mut bevy::camera::visibility::VisibilityRange, &bevy::camera::primitives::Aabb, &bevy::prelude::GlobalTransform), WorldMesh>,
 ) {

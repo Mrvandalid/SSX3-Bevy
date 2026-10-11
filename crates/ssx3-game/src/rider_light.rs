@@ -111,7 +111,7 @@ fn light_riders(
     ride: Option<Res<crate::ride::Ride>>,
     lighting: Option<Res<Lighting>>,
     views: Res<Views>,
-    cameras: Query<&GlobalTransform, With<Camera3d>>,
+    cameras: Query<&GlobalTransform, crate::views::MainView>,
     riders: Query<(&Rider, &crate::ride::RacerIndex, &RiderMaterials)>,
     boards: Query<(&BoardOf, &RiderMaterials)>,
     globals: Query<&GlobalTransform>,

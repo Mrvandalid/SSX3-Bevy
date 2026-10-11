@@ -56,7 +56,7 @@ fn game_dir(v: Vec3) -> Vec3 {
 fn draw_anger(
     ride: Option<Res<crate::ride::Ride>>,
     angers: Res<Angers>,
-    cameras: Query<&GlobalTransform, With<Camera3d>>,
+    cameras: Query<&GlobalTransform, crate::views::MainView>,
     riders: Query<(&crate::shadow::ShadowCaster, &crate::ride::RacerIndex)>,
     globals: Query<&GlobalTransform>,
     in_view: Res<crate::in_view::InView>,

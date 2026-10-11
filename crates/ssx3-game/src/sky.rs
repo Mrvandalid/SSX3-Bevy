@@ -107,7 +107,7 @@ fn show_skybox(stream: Option<Res<crate::stream::WorldStream>>, mut skies: Query
 
 /// Keeps the sky at the camera's eye (`0x2D1948(0x2D1980())`: the camera of
 /// the view being drawn, its position `+0x20`), after the camera moved.
-fn follow_camera(cameras: Query<&Transform, (With<Camera3d>, Without<Sky>)>, mut skies: Query<&mut Transform, With<Sky>>) {
+fn follow_camera(cameras: Query<&Transform, (crate::views::MainView, Without<Sky>)>, mut skies: Query<&mut Transform, With<Sky>>) {
     let Some(eye) = cameras.iter().next().map(|t| t.translation) else { return };
     for mut t in &mut skies {
         t.translation = eye;

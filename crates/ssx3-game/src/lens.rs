@@ -102,7 +102,7 @@ fn setup(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asse
 
 /// The camera's Sun query at its eye, on the location of the last patch
 /// your rider stood on (gp+0x788), as the fog's.
-fn query_sun(ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, With<Camera3d>>, lens: Option<ResMut<Lens>>, args: Res<crate::Args>) {
+fn query_sun(ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, crate::views::MainView>, lens: Option<ResMut<Lens>>, args: Res<crate::Args>) {
     let (Some(painters), Some(mut lens)) = (painters, lens) else { return };
     let Some((eye, location)) = camera_place(&ride, &cameras, &args) else { return };
     lens.query.at(painters.0.get(&location), eye.0, eye.1);
@@ -116,7 +116,7 @@ fn game(v: Vec3) -> Vec3 {
 /// `lensfx_view_update`: the sun and the glows of the halos on the screen
 /// (the first [`lens::GLOWS`]), on the camera's planes (the game's near
 /// plane, 30 cm, and its far one; 30,000 cm for the free camera).
-fn lay_out(cameras: Query<(&Camera, &GlobalTransform, &Projection), With<Camera3d>>, lens_state: Option<ResMut<Lens>>, halos: Option<Res<Halos>>) {
+fn lay_out(cameras: Query<(&Camera, &GlobalTransform, &Projection), crate::views::MainView>, lens_state: Option<ResMut<Lens>>, halos: Option<Res<Halos>>) {
     let Some(mut state) = lens_state else { return };
     state.sprites.clear();
     let Some((camera, transform, projection)) = cameras.iter().next() else { return };
@@ -299,7 +299,7 @@ impl SpecializedRenderPipeline for LensPipeline {
 #[derive(Component)]
 struct LensPipelineId(CachedRenderPipelineId);
 
-fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>, mut pipelines: ResMut<SpecializedRenderPipelines<LensPipeline>>, pipeline: Res<LensPipeline>, views: Query<(Entity, &ExtractedView, &Msaa), With<Camera3d>>) {
+fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>, mut pipelines: ResMut<SpecializedRenderPipelines<LensPipeline>>, pipeline: Res<LensPipeline>, views: Query<(Entity, &ExtractedView, &Msaa), crate::views::MainView>) {
     for (entity, view, msaa) in &views {
         let id = pipelines.specialize(&pipeline_cache, &pipeline, LensKey { format: view.target_format, samples: msaa.samples() });
         commands.entity(entity).insert(LensPipelineId(id));

@@ -274,6 +274,13 @@ pub const OPTIONS_START: u32 = 0x1208_0000;
 
 struct Painter<'a> {
     a: &'a Assets,
+    /// The layout table's first record ([`Painter::rec`]): 0, or
+    /// `hud_layout::SPLIT` with two views.
+    base: usize,
+    /// The view drawn, as `hud_place` takes it (`hud_align_x`, `0x21E798`:
+    /// bit 0 mirrors the place across the screen): 0, or 1 for the second
+    /// view's elements.
+    view: u32,
     out: Vec<Quad>,
     /// The render state's layer as last set.
     layer: i32,
@@ -369,6 +376,7 @@ pub fn game_sin(x: f32) -> f32 {
     if n & 2 != 0 { -v } else { v }
 }
 
+#[cfg(test)]
 fn rec(a: &Assets, i: usize) -> &Record {
     &a.layout[i]
 }
@@ -378,7 +386,15 @@ impl<'a> Painter<'a> {
         // `hud_setup`: measured at scale 1 with the font as loaded (no shadow).
         let m = |s: &[u8]| a.hudfont.measure(s, [1.0, 1.0], [0.0, 0.0], false)[2];
         let pair = m(b"00");
-        Painter { a, out: Vec::new(), layer: 0, shadow: [SHADOW; 2], shadow_colour: [BLACK; 2], clock: [m(b":"), pair, m(b"-"), (pair - m(b"11")) * 0.25], hud_scale: [1.0, 1.0] }
+        Painter { a, base: 0, view: 0, out: Vec::new(), layer: 0, shadow: [SHADOW; 2], shadow_colour: [BLACK; 2], clock: [m(b":"), pair, m(b"-"), (pair - m(b"11")) * 0.25], hud_scale: [1.0, 1.0] }
+    }
+
+    /// Layout record `i` of the table the draw picked: the one-player
+    /// layout (`0x4764F0`) with one view, the split screen's (`0x477030`,
+    /// records 80–159) with two; the position's pieces (160–168) are both's.
+    fn rec(&self, i: usize) -> &'a Record {
+        let a: &'a Assets = self.a;
+        if i < ssx3_formats::hud_layout::SPLIT { &a.layout[self.base + i] } else { &a.layout[i] }
     }
 
     fn font(&self, f: FontId) -> &'a Metrics {
@@ -451,10 +467,10 @@ impl<'a> Painter<'a> {
     /// record's; the box drawn (left, top, width, height).
     #[allow(clippy::too_many_arguments)]
     fn text_ex(&mut self, f: FontId, r: usize, text: &[u8], scale: [f32; 2], offset: [f32; 2], colour: Option<[f32; 4]>, align: Option<[i8; 2]>) -> [f32; 4] {
-        let rc = *rec(self.a, r);
+        let rc = *self.rec(r);
         let scale = [rc.scale[0] * scale[0], rc.scale[1] * scale[1]];
         let box_ = self.measure(f, text, scale);
-        let mut p = place(place::pos(&rc), [box_[2], box_[3]], [1.0, 1.0], align.unwrap_or(rc.align), 0);
+        let mut p = place(place::pos(&rc), [box_[2], box_[3]], [1.0, 1.0], align.unwrap_or(rc.align), self.view);
         p = [p[0] + offset[0], p[1] + offset[1]];
         let argb = colour.unwrap_or(rc.argb);
         self.set_layer(i32::from(rc.layer));
@@ -475,12 +491,12 @@ impl<'a> Painter<'a> {
     /// colours taken between; at record 26's layer. The box drawn.
     #[allow(clippy::too_many_arguments)]
     fn text_between(&mut self, t: f32, f: FontId, ra: usize, rb: usize, text: &[u8], scale: [f32; 2], colour: Option<[f32; 4]>) -> [f32; 4] {
-        let (a, b) = (*rec(self.a, ra), *rec(self.a, rb));
+        let (a, b) = (*self.rec(ra), *self.rec(rb));
         let m = self.measure(f, text, [1.0, 1.0]);
         let sa = [a.scale[0] * scale[0], a.scale[1] * scale[1]];
         let sb = [b.scale[0] * scale[0], b.scale[1] * scale[1]];
-        let pa = place(place::pos(&a), [m[2] * sa[0], m[3] * sa[1]], [1.0, 1.0], a.align, 0);
-        let pb = place(place::pos(&b), [m[2] * sb[0], m[3] * sb[1]], [1.0, 1.0], b.align, 0);
+        let pa = place(place::pos(&a), [m[2] * sa[0], m[3] * sa[1]], [1.0, 1.0], a.align, self.view);
+        let pb = place(place::pos(&b), [m[2] * sb[0], m[3] * sb[1]], [1.0, 1.0], b.align, self.view);
         let between = |x: f32, y: f32| (y - x) * t + x;
         let p = [between(pa[0], pb[0]), between(pa[1], pb[1])];
         let s = [between(sa[0], sb[0]), between(sa[1], sb[1])];
@@ -488,7 +504,7 @@ impl<'a> Painter<'a> {
             Some(c) => [c[0] * (1.0 - t), c[1], c[2], c[3]],
             None => std::array::from_fn(|i| between(a.argb[i], b.argb[i])),
         };
-        self.set_layer(i32::from(rec(self.a, 26).layer));
+        self.set_layer(i32::from(self.rec(26).layer));
         self.string(f, p[0], p[1], text, s, argb);
         if f == FontId::Hud {
             self.hud_scale = [1.0, 1.0];
@@ -527,7 +543,7 @@ impl<'a> Painter<'a> {
         if count <= 0 {
             return;
         }
-        let rc = *rec(self.a, 16);
+        let rc = *self.rec(16);
         let size = place::size(&rc, Some([1.0, 1.0]));
         let s = [rc.scale[0] * scale[0], rc.scale[1] * scale[1]];
         let row = size[0] * count as f32 + (count - 1) as f32 * 2.0;
@@ -546,9 +562,9 @@ impl<'a> Painter<'a> {
 
     /// A trick message's icon (`hud_draw_quad` at its record, its given size).
     fn icon(&mut self, name: &str, r: usize) {
-        let rc = *rec(self.a, r);
+        let rc = *self.rec(r);
         let size = place::size(&rc, Some([1.0, 1.0]));
-        let p = place(place::pos(&rc), size, rc.scale, rc.align, 0);
+        let p = place(place::pos(&rc), size, rc.scale, rc.align, self.view);
         self.set_layer(i32::from(rc.layer));
         self.quad(name, p, size, rc.scale, rc.argb);
     }
@@ -593,7 +609,7 @@ impl<'a> Painter<'a> {
     /// button a quad of its size × the record's scale centred on the line,
     /// at the layer the last draw left.
     fn glyph_text(&mut self, r: usize, text: &str) {
-        let rc = *rec(self.a, r);
+        let rc = *self.rec(r);
         self.glyph_text_at(text, place::pos(&rc), rc.scale, rc.argb, rc.align);
     }
 
@@ -633,11 +649,11 @@ impl<'a> Painter<'a> {
     /// `fill` a layer up; `scale` × the record's, everything × `alpha`. Its
     /// hint, "RECOVER = @square" at record 55, follows it ([`Self::glyph_text`]).
     fn recover_bar(&mut self, fill: f32, alpha: f32, scale: [f32; 2]) {
-        let rc = *rec(self.a, 54);
+        let rc = *self.rec(54);
         let s = [rc.scale[0] * scale[0], rc.scale[1] * scale[1]];
         let size = place::size(&rc, None);
         let (mut w, h) = (size[0] * s[0], size[1] * s[1]);
-        let [mut x, y] = place(place::pos(&rc), [w, h], [1.0, 1.0], rc.align, 0);
+        let [mut x, y] = place(place::pos(&rc), [w, h], [1.0, 1.0], rc.align, self.view);
         self.set_layer(i32::from(rc.layer));
         let colour = [1.0, 1.0, 1.0, alpha];
         let button = [BAR_BUTTON * s[0], BAR_BUTTON * s[1]];
@@ -671,7 +687,7 @@ impl<'a> Painter<'a> {
     /// record's width (lines of up to 49 bytes), the lines stacked by its
     /// vertical alignment, each aligned on its own.
     fn wrapped(&mut self, r: usize, text: &[u8]) {
-        let rc = *rec(self.a, r);
+        let rc = *self.rec(r);
         let size = place::size(&rc, None);
         let scale = rc.scale;
         let fe = FontId::Fe;
@@ -708,11 +724,11 @@ impl<'a> Painter<'a> {
     /// at a record, filled `p` from the bottom (the cut piece's texture cut
     /// with it); its filled box.
     fn stack_meter(&mut self, p: f32, mul: [f32; 2], r: usize, set: usize, counts: (f32, i32), argb: [f32; 4]) -> [f32; 4] {
-        let rc = *rec(self.a, r);
+        let rc = *self.rec(r);
         let size = place::size(&rc, None);
         let (sx, sy) = (rc.scale[0] * mul[0], rc.scale[1] * mul[1]);
         let (w, h, piece_scale) = (size[0] * sx, size[1] * sy, sy * counts.0);
-        let [x, y] = place(place::pos(&rc), [w, h], [1.0, 1.0], rc.align, 0);
+        let [x, y] = place(place::pos(&rc), [w, h], [1.0, 1.0], rc.align, self.view);
         self.set_layer(i32::from(rc.layer));
         let names = ["Top", "Mid Stacker", "Bottom"].map(|part| format!("{} {part}", PIECES[set]));
         let tex = names.each_ref().map(|n| self.a.textures.texture(n).copied());
@@ -808,13 +824,13 @@ impl<'a> Painter<'a> {
     /// shifted to sit centred; with flag 1 ".%02d" after; flags 2 and 4 a
     /// sign before (− or +). The layer is left as it was.
     fn time(&mut self, r: usize, fields: [i32; 4], time_flags: u32, colour: Option<[f32; 4]>) {
-        let rc = *rec(self.a, r);
+        let rc = *self.rec(r);
         let scale = rc.scale;
         let argb = colour.unwrap_or(rc.argb);
         let [sep, pair, sign, shift] = self.clock;
         let n = if time_flags & 1 != 0 { 4.0 } else { 3.0 };
         let size = [pair * n + (sep + 2.0 + 2.0) * (n - 1.0), self.a.hudfont.line as f32];
-        let [mut x, y] = place(place::pos(&rc), size, scale, rc.align, 0);
+        let [mut x, y] = place(place::pos(&rc), size, scale, rc.align, self.view);
         let hud = FontId::Hud;
         let (cell, one) = ((pair + 2.0) * scale[0], shift * scale[0]);
         if time_flags & 6 != 0 {
@@ -842,20 +858,20 @@ impl<'a> Painter<'a> {
     #[allow(clippy::too_many_arguments)]
     fn pip(&mut self, i: usize, lit: bool, layer_up: i32, text_scale: [f32; 2], box_scale: [f32; 2], level_pulse: f32, level_colour: [f32; 4]) {
         let r = 2 * i + 30;
-        let rc = *rec(self.a, r);
+        let rc = *self.rec(r);
         let argb = if lit { rc.argb } else { [DIM, 1.0, 1.0, 1.0] };
         let size = place::size(&rc, None);
-        let p = place(place::pos(&rc), size, text_scale, rc.align, 0);
+        let p = place(place::pos(&rc), size, text_scale, rc.align, self.view);
         let font_scale = [text_scale[0] * PER_PIXEL * size[0], text_scale[1] * PER_PIXEL * size[1]];
         self.set_layer(i32::from(rc.layer) + layer_up);
         self.string(FontId::Hud, p[0], p[1], &LETTERS[i..=i], font_scale, argb);
         if !lit {
             return;
         }
-        let rb = *rec(self.a, r + 1);
+        let rb = *self.rec(r + 1);
         let bs = place::size(&rb, None);
         let bs = [bs[0] * box_scale[0], bs[1] * box_scale[1]];
-        let bp = place(place::pos(&rb), bs, [1.0, 1.0], rc.align, 0);
+        let bp = place(place::pos(&rb), bs, [1.0, 1.0], rc.align, self.view);
         self.set_layer(i32::from(rb.layer) + layer_up);
         if level_pulse >= 0.0 {
             self.set_layer(i32::from(rb.layer) + layer_up - 1);
@@ -906,7 +922,7 @@ impl Hud {
     fn draw_song_box(&self, d: &mut Painter, one_view: bool) {
         let b = &self.song;
         let inv = 1.0 / self.window_height;
-        let rc = *rec(d.a, song::RECORD);
+        let rc = *d.rec(song::RECORD);
         let hud_scale = [rc.scale[0], rc.scale[1] * inv];
         let size = [b.size[0], b.size[1] * inv];
         let mut p = place(place::pos(&rc), size, [1.0, 1.0], rc.align, 0);
@@ -957,7 +973,7 @@ impl Hud {
     /// shadow (2, 2); while a movie plays (the script engine's `+0x504`)
     /// outside the anamorphic mode, its height × 0.75 and 60 px up.
     fn draw_skip(&self, d: &mut Painter, options: Options) {
-        let rc = *rec(d.a, SKIP_RECORD);
+        let rc = *d.rec(SKIP_RECORD);
         let (mut pos, mut scale) = (place::pos(&rc), rc.scale);
         if self.movie && !options.anamorphic {
             scale[1] *= 0.75;
@@ -978,21 +994,33 @@ impl Hud {
     /// intro: the box's bottom 30 px of 930 above the bottom bar, "Press X
     /// to skip" likewise inside the picture).
     pub fn draw(&self, a: &Assets, race: &Race, you: &Player, options: Options) -> Vec<Quad> {
-        let mut out = self.draw_unwindowed(a, race, you, options);
+        self.draw_views(a, race, &[you], options)
+    }
+
+    /// `hud_draw` for each view drawn: with two (split screen, the view
+    /// list's `+0x10`, and [`Hud::second`] kept) the split layout
+    /// (`0x477030`), `views[1]` the second player's rider, its elements
+    /// mirrored across the screen (`hud_align_x`'s view).
+    pub fn draw_views(&self, a: &Assets, race: &Race, views: &[&Player], options: Options) -> Vec<Quad> {
+        let mut out = self.draw_unwindowed(a, race, views, options);
         for q in &mut out {
             window_quad(self.window_top, self.window_height, q);
         }
         out
     }
 
-    fn draw_unwindowed(&self, a: &Assets, race: &Race, you: &Player, options: Options) -> Vec<Quad> {
+    fn draw_unwindowed(&self, a: &Assets, race: &Race, views: &[&Player], options: Options) -> Vec<Quad> {
         let mut d = Painter::new(a);
+        let second = self.second.as_ref().zip(views.get(1)).filter(|_| self.views == 2);
+        if second.is_some() {
+            d.base = ssx3_formats::hud_layout::SPLIT;
+        }
         // Step 2: the song box, unless the hide count is up (a cinematic
         // doesn't hide it), while its clock runs; "Press X to skip" while
         // its blink runs (`+0xC94` ≥ 0), whatever hides the rest. (One
-        // view: the box slides in from the left.)
+        // view: the box slides in from the left; two, up from the bottom.)
         if self.hide == 0 && self.flags & flags::SONG != 0 && self.song.time > 0.0 {
-            self.draw_song_box(&mut d, true);
+            self.draw_song_box(&mut d, second.is_none());
         }
         if self.skip_blink >= 0.0 {
             self.draw_skip(&mut d, options);
@@ -1002,20 +1030,74 @@ impl Hud {
         if self.hidden || self.hide > 0 {
             return d.out;
         }
+        // Step 4, each view: the first player's, then the second's with its
+        // own view state and trick messages, mirrored.
+        let none = self.option == 2;
+        if let Some(&you) = views.first() {
+            self.draw_view(&mut d, race, you, options);
+        }
+        if let Some((s, &you)) = second {
+            let other = Hud { view: s.view.clone(), feed: s.feed.clone(), ..self.clone() };
+            d.view = crate::place::MIRROR;
+            other.draw_view(&mut d, race, you, options);
+            d.view = 0;
+        }
+        // The big message, or the countdown.
+        if self.big == BIG_GO {
+            let rc = *d.rec(8);
+            let s = self.big_progress * GROW[0] + GROW[1];
+            let size = place::size(&rc, Some([1.0, 1.0]));
+            let size = [size[0] * s, size[1] * s];
+            let p = place(place::pos(&rc), size, rc.scale, rc.align, d.view);
+            let mut c = rc.argb;
+            c[0] = 1.0 - (self.big_progress - GROW[0]) * FADE;
+            d.set_layer(i32::from(rc.layer));
+            d.quad("go", p, size, rc.scale, c);
+        } else if self.big == BIG_NONE && race.to_start > 0 {
+            let n = race.to_start / 60 + i32::from(race.to_start % 60 != 0);
+            let f = (race.to_start % 60) as f32 * 0.016666668;
+            let alpha = if f < COUNT_FADE_IN {
+                f * 10.0
+            } else if GROW[0] < f {
+                1.0 - (f - GROW[0]) * FADE
+            } else {
+                1.0
+            };
+            let rc = *d.rec(8 + n as usize);
+            let s = f * GROW[0] + GROW[1];
+            let size = place::size(&rc, Some([1.0, 1.0]));
+            let size = [size[0] * s, size[1] * s];
+            let p = place(place::pos(&rc), size, rc.scale, rc.align, d.view);
+            let mut c = rc.argb;
+            c[0] = alpha;
+            d.set_layer(i32::from(rc.layer));
+            d.quad(&format!("nm{n}w"), p, size, rc.scale, c);
+        }
+        // The clock, red in the low-time blink's second half.
+        if !none && self.flags & flags::CLOCK != 0 {
+            let colour = (self.blink >= 0.5).then_some(LOW_TIME);
+            d.time(26, self.clock, (self.flags >> 3) & 1, colour);
+        }
+        d.out
+    }
+
+    /// `hud_draw`'s step 4 for one view (`d.view` its index): the finish
+    /// display, then, unless the HUD option is none, the trick messages,
+    /// the recover bar, the meter, the Uber hint, the position, the speed,
+    /// the switch and (one view) the progress bar.
+    fn draw_view(&self, d: &mut Painter, race: &Race, you: &Player, options: Options) {
         let vf = self.view_flags();
         let v = &self.view;
-        let counts = Hud::meter_counts(rec(a, 4));
+        let counts = Hud::meter_counts(d.rec(4));
         // The finish display (`hud_draw_finished`, `0x21F6A8`).
         if vf & flags::FINISH != 0 && (v.finish == 1 || v.finish == 2) {
-            self.draw_finished(&mut d, you);
+            self.draw_finished(d, you);
         }
         // The HUD option at none (2, `0x1EC9A4`): the view's trick messages
         // and everything after them up to the big message skipped, and the
         // clock and the mail icon (`0x1ECC68`, `0x1EFB20`, `0x1F0EF0`).
-        let none = self.option == 2;
-        'view: {
-        if none {
-            break 'view;
+        if self.option == 2 {
+            return;
         }
         // The pop of message 0x18 (points awarded): the meters' width, the
         // score's size and colour.
@@ -1023,7 +1105,7 @@ impl Hud {
         let mut m = Messages { pop: popping.map_or(1.0, |p| wobble(p, WOBBLE)), popping: popping.is_some(), lit: 0, milestone: None, recover: -1.0, fill: 0.0, recovered: false };
         // Each slot in turn, by its id (the jump table `0x46E8B0`).
         for s in self.feed.slots.iter().flatten() {
-            self.draw_message(&mut d, s, &mut m, vf, counts);
+            self.draw_message(d, s, &mut m, vf, counts);
         }
         // A milestone's word (one view), and the recover bar while down or
         // just recovered.
@@ -1048,7 +1130,7 @@ impl Hud {
             }
         }
         if vf & flags::METER != 0 {
-            self.draw_meter_frame(&mut d, counts, m.pop, m.lit);
+            self.draw_meter_frame(d, counts, m.pop, m.lit);
         }
         // The Uber hint (`hud_draw`, `0x1F0228`) at record 73, after the
         // meter's dim letters (it takes the layer the last draw left).
@@ -1056,15 +1138,15 @@ impl Hud {
             d.glyph_text(73, UBER_HINTS[self.uber_hint]);
         }
         if vf & flags::POSITION != 0 && v.last_place >= 0 {
-            self.draw_position(&mut d, race, you);
+            self.draw_position(d, race, you);
         }
         if vf & flags::SPEED != 0 {
-            draw_speed(&mut d, you, options);
+            draw_speed(d, you, options);
         }
         if vf & flags::SWITCH != 0 {
-            let rc = *rec(a, 79);
-            let size = place::size(&rc, a.textures.texture("switch").map(|_| [1.0, 1.0]));
-            let p = place(place::pos(&rc), size, rc.scale, rc.align, 0);
+            let rc = *d.rec(79);
+            let size = place::size(&rc, d.a.textures.texture("switch").map(|_| [1.0, 1.0]));
+            let p = place(place::pos(&rc), size, rc.scale, rc.align, d.view);
             let mut c = rc.argb;
             if !you.switch {
                 c[0] *= SWITCH_DIM;
@@ -1072,47 +1154,11 @@ impl Hud {
             d.set_layer(i32::from(rc.layer));
             d.quad("switch", p, size, rc.scale, c);
         }
-        if self.progress_drawn() {
-            self.draw_progress(&mut d, race, 0);
+        // The progress bar with one view (`0x20EDE8`); two draw it by
+        // `0x20FB88`, not read.
+        if self.progress_drawn() && d.base == 0 {
+            self.draw_progress(d, race, 0);
         }
-        }
-        // The big message, or the countdown.
-        if self.big == BIG_GO {
-            let rc = *rec(a, 8);
-            let s = self.big_progress * GROW[0] + GROW[1];
-            let size = place::size(&rc, Some([1.0, 1.0]));
-            let size = [size[0] * s, size[1] * s];
-            let p = place(place::pos(&rc), size, rc.scale, rc.align, 0);
-            let mut c = rc.argb;
-            c[0] = 1.0 - (self.big_progress - GROW[0]) * FADE;
-            d.set_layer(i32::from(rc.layer));
-            d.quad("go", p, size, rc.scale, c);
-        } else if self.big == BIG_NONE && race.to_start > 0 {
-            let n = race.to_start / 60 + i32::from(race.to_start % 60 != 0);
-            let f = (race.to_start % 60) as f32 * 0.016666668;
-            let alpha = if f < COUNT_FADE_IN {
-                f * 10.0
-            } else if GROW[0] < f {
-                1.0 - (f - GROW[0]) * FADE
-            } else {
-                1.0
-            };
-            let rc = *rec(a, 8 + n as usize);
-            let s = f * GROW[0] + GROW[1];
-            let size = place::size(&rc, Some([1.0, 1.0]));
-            let size = [size[0] * s, size[1] * s];
-            let p = place(place::pos(&rc), size, rc.scale, rc.align, 0);
-            let mut c = rc.argb;
-            c[0] = alpha;
-            d.set_layer(i32::from(rc.layer));
-            d.quad(&format!("nm{n}w"), p, size, rc.scale, c);
-        }
-        // The clock, red in the low-time blink's second half.
-        if !none && self.flags & flags::CLOCK != 0 {
-            let colour = (self.blink >= 0.5).then_some(LOW_TIME);
-            d.time(26, self.clock, (self.flags >> 3) & 1, colour);
-        }
-        d.out
     }
 
     /// A trick message's handler in `hud_draw` (the jump table `0x46E8B0`
@@ -1138,10 +1184,10 @@ impl Hud {
             id::BONUS if panels => {
                 let (k, colour) = if p < 1.0 { (wobble(p, WOBBLE), Some(POP_PALE)) } else { (1.0, None) };
                 d.text_ex(hud, 14, format!("+{}", s.text).as_bytes(), [k, k], [0.0, 0.0], colour, None);
-                let rc = *rec(a, 15);
+                let rc = *d.rec(15);
                 let size = place::size(&rc, Some([1.0, 1.0]));
                 let size = [size[0] * rc.scale[0] * k, size[1] * rc.scale[1] * k];
-                let at = place(place::pos(&rc), size, [1.0, 1.0], rc.align, 0);
+                let at = place(place::pos(&rc), size, [1.0, 1.0], rc.align, d.view);
                 d.set_layer(i32::from(rc.layer));
                 d.quad("stylebonus", at, size, [1.0, 1.0], colour.unwrap_or(rc.argb));
             }
@@ -1157,7 +1203,7 @@ impl Hud {
                 }
             }
             id::STEM if vf & flags::METER != 0 => {
-                let c = if v.level_pulse >= 0.0 { WHITE } else { rec(a, 7).argb };
+                let c = if v.level_pulse >= 0.0 { WHITE } else { d.rec(7).argb };
                 d.stack_meter(p, [m.pop, 1.0], 7, 4, counts, c);
             }
             id::COIL if vf & flags::METER != 0 => {
@@ -1259,10 +1305,10 @@ impl Hud {
                     id::BANKED_BONUS => 14,
                     _ => 19,
                 };
-                let (from, to) = (*rec(a, r), *rec(a, 20));
+                let (from, to) = (*d.rec(r), *d.rec(20));
                 let w = a.hudfont.measure(text, d.hud_scale, [0.0, 0.0], false)[2];
-                let pa = place(place::pos(&from), [w, 0.0], [1.0, 1.0], from.align, 0);
-                let pb = place(place::pos(&to), [w, 0.0], [1.0, 1.0], to.align, 0);
+                let pa = place(place::pos(&from), [w, 0.0], [1.0, 1.0], from.align, d.view);
+                let pb = place(place::pos(&to), [w, 0.0], [1.0, 1.0], to.align, d.view);
                 let p2 = p * p;
                 let at = [(pb[0] - pa[0]) * p2 + pa[0], (pb[1] - pa[1]) * p2 + pa[1]];
                 let colour = std::array::from_fn(|i| (to.argb[i] - from.argb[i]) * p + from.argb[i]);
@@ -1276,7 +1322,7 @@ impl Hud {
             // fading by 0.6.
             id::COMBO_END if panels => {
                 d.shadow[hud as usize] = [0.0, 0.0];
-                let (k, mut colour) = if p < COMBO_END_POP[0] { (wobble(p * COMBO_END_POP[1], WOBBLE), POP_PALE) } else { (1.0, rec(a, 2).argb) };
+                let (k, mut colour) = if p < COMBO_END_POP[0] { (wobble(p * COMBO_END_POP[1], WOBBLE), POP_PALE) } else { (1.0, d.rec(2).argb) };
                 let b = d.text_between(p, hud, 2, 17, text, [k, k], Some(colour));
                 if p < COMBO_END_POP[2] {
                     if COMBO_END_POP[0] < p {
@@ -1300,11 +1346,11 @@ impl Hud {
     /// trick, its clock left of "Combo").
     fn draw_combo(&self, d: &mut Painter, s: &Slot, p: f32) {
         let hud = FontId::Hud;
-        let rc = *rec(d.a, 13);
+        let rc = *d.rec(13);
         let (k, colour) = if p < 1.0 { (wobble(p, WOBBLE), Some(POP_PALE)) } else { (1.0, None) };
         let clock = |d: &mut Painter, gap: f32, size: f32| {
             let pos = place::pos(&rc);
-            let at = place([pos[0] + gap, pos[1]], [size, size], [1.0, 1.0], [1, 0], 0);
+            let at = place([pos[0] + gap, pos[1]], [size, size], [1.0, 1.0], [1, 0], d.view);
             d.set_layer(i32::from(rc.layer));
             d.quad("cc_bg", at, [size, size], [1.0, 1.0], rc.argb);
             d.set_layer(i32::from(rc.layer) + 1);
@@ -1332,10 +1378,10 @@ impl Hud {
     fn draw_finished(&self, d: &mut Painter, you: &Player) {
         let time_up = self.view.finish == 2;
         let (r, name) = if time_up { (27, "timeup") } else { (66, "fini") };
-        let rc = *rec(d.a, r);
+        let rc = *d.rec(r);
         let size = place::size(&rc, Some([1.0, 1.0]));
         let size = [size[0] * rc.scale[0], size[1] * rc.scale[1]];
-        let p = place(place::pos(&rc), size, [1.0, 1.0], rc.align, 0);
+        let p = place(place::pos(&rc), size, [1.0, 1.0], rc.align, d.view);
         d.set_layer(i32::from(rc.layer));
         d.quad(name, p, size, [1.0, 1.0], rc.argb);
         if time_up {
@@ -1365,7 +1411,7 @@ impl Hud {
     /// name over a box from the left to the column's right edge, a line
     /// high.
     fn draw_board(&self, d: &mut Painter) {
-        let rc = *rec(d.a, 23);
+        let rc = *d.rec(23);
         let pos = place::pos(&rc);
         let scale = rc.scale;
         let hud = FontId::Hud;
@@ -1403,8 +1449,8 @@ impl Hud {
     fn draw_meter_frame(&self, d: &mut Painter, counts: (f32, i32), pop: f32, lit: usize) {
         let v = &self.view;
         let running = v.level_pulse >= 0.0;
-        let panel_layer = i32::from(rec(d.a, 5).layer) - 1;
-        let rc = *rec(d.a, 3);
+        let panel_layer = i32::from(d.rec(5).layer) - 1;
+        let rc = *d.rec(3);
         let mut size = place::size(&rc, Some([1.0, 1.0]));
         let colour = if running {
             size[0] *= if v.level_pulse < 1.0 { v.level_pulse } else { 2.0 - v.level_pulse };
@@ -1412,7 +1458,7 @@ impl Hud {
         } else {
             rc.argb
         };
-        let p = place(place::pos(&rc), size, [1.0, 1.0], rc.align, 0);
+        let p = place(place::pos(&rc), size, [1.0, 1.0], rc.align, d.view);
         d.set_layer(i32::from(rc.layer));
         d.quad("Sphere", p, size, [1.0, 1.0], colour);
         if running {
@@ -1421,13 +1467,13 @@ impl Hud {
             let sz = [size[0] + SPHERE_MARGIN[1], size[1] + SPHERE_MARGIN[1]];
             d.panel(v.level_pulse, [1.0, 1.0], PANEL_ALPHA, v.level_colour, pos, sz);
         }
-        let c = if running { v.level_colour } else { rec(d.a, 4).argb };
+        let c = if running { v.level_colour } else { d.rec(4).argb };
         let b = d.stack_meter(1.0, [pop, 1.0], 4, 0, counts, c);
         if running {
             d.set_layer(panel_layer);
             d.panel(v.level_pulse, COIL_PANEL, PANEL_ALPHA, v.level_colour, [b[0], b[1]], [b[2], b[3]]);
         }
-        let (c, set) = if running { (v.level_colour, 3) } else { (rec(d.a, 5).argb, 1) };
+        let (c, set) = if running { (v.level_colour, 3) } else { (d.rec(5).argb, 1) };
         let b = d.stack_meter(1.0, [pop, 1.0], 5, set, counts, c);
         if running {
             d.set_layer(panel_layer);
@@ -1448,7 +1494,7 @@ impl Hud {
     fn draw_progress(&self, d: &mut Painter, race: &Race, you: usize) {
         let p = &self.progress;
         let Some(radar) = &p.radar else { return };
-        let w = crate::progress::Widget::new(rec(d.a, 52), &d.a.fefont, OFF.1[1]);
+        let w = crate::progress::Widget::new(d.rec(52), &d.a.fefont, OFF.1[1]);
         let count = race.racers.len().min(crate::progress::RIDERS);
         let done = p.riders[you].done;
         let lo = done - BEHIND;
@@ -1522,7 +1568,7 @@ impl Hud {
         let v = &self.view;
         let a = d.a;
         let place_i = you.place.min(5);
-        let mut colour = rec(a, 160 + place_i).argb;
+        let mut colour = d.rec(160 + place_i).argb;
         let mut pop = 1.0;
         if v.flash >= 0.0 {
             if place_i == 0 {
@@ -1532,32 +1578,32 @@ impl Hud {
                 colour[0] *= v.flash * 0.5 + 0.5;
             }
         }
-        let r24 = *rec(a, 24);
+        let r24 = *d.rec(24);
         let scale = r24.scale;
         let digit = format!("nm{}w", place_i + 1);
         let own = a.textures.texture(&digit).map(|_| [1.0, 1.0]);
-        let s = place::size(rec(a, 166), None);
+        let s = place::size(d.rec(166), None);
         let mut suffix = [s[0] * scale[0], s[1] * scale[1]];
-        let n = place::size(rec(a, 160 + place_i), own);
+        let n = place::size(d.rec(160 + place_i), own);
         let mut number = [n[0] * scale[0], n[1] * scale[1]];
         let mut total = [number[0] + suffix[0], number[1]];
-        let mut p = place(place::pos(&r24), total, [1.0, 1.0], r24.align, 0);
+        let mut p = place(place::pos(&r24), total, [1.0, 1.0], r24.align, d.view);
         p[0] += number[0];
         p[1] += suffix[1];
         d.set_layer(i32::from(r24.layer));
-        let r167 = *rec(a, 167);
+        let r167 = *d.rec(167);
         let slash = place::size(&r167, None);
         let slash = [slash[0] * scale[0], slash[1] * scale[1]];
         d.quad("slash", p, slash, [1.0, 1.0], r167.argb);
         p[0] += slash[0];
-        let r168 = *rec(a, 168);
+        let r168 = *d.rec(168);
         d.quad(&format!("nm{}w", race.riders.clamp(1, 6)), p, place::size(&r168, None), scale, r168.argb);
         if pop != 1.0 {
             number = [number[0] * pop, number[1] * pop];
             suffix = [suffix[0] * pop, suffix[1] * pop];
             total = [total[0] * pop, total[1] * pop];
         }
-        let p = place(place::pos(&r24), total, [1.0, 1.0], r24.align, 0);
+        let p = place(place::pos(&r24), total, [1.0, 1.0], r24.align, d.view);
         d.set_layer(i32::from(r24.layer));
         d.quad(&digit, p, number, [1.0, 1.0], colour);
         let after = [p[0] + number[0], p[1]];
@@ -1612,11 +1658,11 @@ fn coil_colour(p: f32) -> [f32; 4] {
 /// The speedometer (`0x220108`, flag 0x8000): the unit at record 25, the
 /// speed centred over it, larger for up to two digits.
 fn draw_speed(d: &mut Painter, you: &Player, options: Options) {
-    let rc = *rec(d.a, 25);
+    let rc = *d.rec(25);
     let scale = rc.scale;
     let (unit, speed): (&[u8], f32) = if options.kmh { (b"KM/H", you.speed * KMH) } else { (b"MPH", you.speed * KMH * MPH) };
     let b = d.measure(FontId::Hud, unit, scale);
-    let p = place(place::pos(&rc), [b[2], b[3]], [1.0, 1.0], rc.align, 0);
+    let p = place(place::pos(&rc), [b[2], b[3]], [1.0, 1.0], rc.align, d.view);
     d.string(FontId::Hud, p[0], p[1], unit, scale, rc.argb);
     let n = ((speed + 0.5) as i32).to_string();
     let k = if n.len() > 2 { SPEED_SCALE[1] } else { SPEED_SCALE[0] };

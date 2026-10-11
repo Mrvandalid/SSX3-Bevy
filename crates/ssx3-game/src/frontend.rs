@@ -115,7 +115,9 @@ fn load(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asset
     let names = read("DATA/BE/CHARDB.DBL").map(|d| ssx3_hud::overlay::first_names(&d)).unwrap_or_default();
     let mut fe = {
         let ctx = ui::Ctx { lui: &lui, strings: &strings, fonts: [&fonts[0], &fonts[1]] };
-        Frontend::new(&ctx, names, 1)
+        // The pads present (`fe_mainmenu_update` counts them): two with
+        // `--players 2`, which opens Multi Play (`crate::views`).
+        Frontend::new(&ctx, names, if args.players == 2 { 2 } else { 1 })
     };
     // What the rider details' rooms read: the paths and the rewards file.
     fe.set_room_tables(ssx3_hud::rooms::Tables {

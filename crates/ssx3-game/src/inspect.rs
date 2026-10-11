@@ -234,7 +234,7 @@ fn spawn_status(mut commands: Commands) {
 }
 
 /// G, N, U and Y: the freeze, a step, the speed and the camera.
-fn keys(keys: Res<ButtonInput<KeyCode>>, mut inspect: ResMut<Inspect>, mut virt: ResMut<Time<Virtual>>, flying: Query<Has<FlyCam>, With<Camera3d>>) {
+fn keys(keys: Res<ButtonInput<KeyCode>>, mut inspect: ResMut<Inspect>, mut virt: ResMut<Time<Virtual>>, flying: Query<Has<FlyCam>, crate::views::MainView>) {
     if keys.just_pressed(KeyCode::KeyG) {
         inspect.frozen = !inspect.frozen;
         if inspect.frozen {
@@ -313,7 +313,7 @@ fn land(mut inspect: ResMut<Inspect>, mut fixed: ResMut<Time<Fixed>>) {
 }
 
 /// The drawn camera, whether it inspects and whether it flies.
-type Cameras<'w, 's> = Query<'w, 's, (Entity, &'static Transform, Option<&'static FlyCam>, Has<InspectCam>), With<Camera3d>>;
+type Cameras<'w, 's> = Query<'w, 's, (Entity, &'static Transform, Option<&'static FlyCam>, Has<InspectCam>), crate::views::MainView>;
 
 /// Puts the inspection camera on the drawn camera, in place of the chase or
 /// fly camera, keeping the place it looked from; or takes it off, back to

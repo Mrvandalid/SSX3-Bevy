@@ -318,6 +318,20 @@ pub struct Hud {
     /// The HUD option (bits 30–31 of the options word `0x535010`, the
     /// options overlay's `0lb`): 0 full, 1 minimal, 2 none.
     pub option: u32,
+    /// The views drawn (the GameModule's view list `+0x10`: 2 in split
+    /// screen), which pick the layout table, and the second player's view
+    /// with two players (`docs/code/multiplayer.md`).
+    pub views: usize,
+    pub second: Option<SecondView>,
+}
+
+/// The second player's view in split screen: its view state (the HUD's
+/// second 0x8C-byte view) and its rider's trick messages (its trick
+/// object's records).
+#[derive(Debug, Clone, Default)]
+pub struct SecondView {
+    pub view: View,
+    pub feed: Feed,
 }
 
 /// What the HUD option's minimal (1) clears, from the flags and each
@@ -348,6 +362,8 @@ impl Default for Hud {
             board: Default::default(),
             board_name: String::new(),
             option: 0,
+            views: 1,
+            second: None,
         }
     }
 }
@@ -508,6 +524,19 @@ impl Hud {
         if self.progress_drawn() {
             self.progress.ease(0, race.racers.len());
         }
+    }
+
+    /// The second view's part of `hud_update` (its step, `0x1EC178`'s
+    /// loop over the views) for the second player's rider `you`, after
+    /// [`Hud::update`] has set the flags.
+    pub fn update_second(&mut self, you: &Player) {
+        let Some(mut s) = self.second.take() else { return };
+        std::mem::swap(&mut self.view, &mut s.view);
+        std::mem::swap(&mut self.feed, &mut s.feed);
+        self.update_view(you);
+        std::mem::swap(&mut self.view, &mut s.view);
+        std::mem::swap(&mut self.feed, &mut s.feed);
+        self.second = Some(s);
     }
 
     /// Whether the progress bar is drawn: its flag (copied to gp−0x994 at

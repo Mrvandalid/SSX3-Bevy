@@ -92,7 +92,7 @@ fn setup(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asse
 fn tick(
     ride: Option<Res<crate::ride::Ride>>,
     painters: Option<Res<Painters>>,
-    cameras: Query<&Transform, With<Camera3d>>,
+    cameras: Query<&Transform, crate::views::MainView>,
     args: Res<crate::Args>,
     lens: Option<ResMut<Lens>>,
     mut requests: ResMut<SplashRequests>,
@@ -210,7 +210,7 @@ impl SpecializedRenderPipeline for SplashPipeline {
 #[derive(Component)]
 struct SplashPipelineId(CachedRenderPipelineId);
 
-fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>, mut pipelines: ResMut<SpecializedRenderPipelines<SplashPipeline>>, pipeline: Res<SplashPipeline>, views: Query<(Entity, &ExtractedView), With<Camera3d>>) {
+fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>, mut pipelines: ResMut<SpecializedRenderPipelines<SplashPipeline>>, pipeline: Res<SplashPipeline>, views: Query<(Entity, &ExtractedView), crate::views::MainView>) {
     for (entity, view) in &views {
         let id = pipelines.specialize(&pipeline_cache, &pipeline, view.target_format);
         commands.entity(entity).insert(SplashPipelineId(id));

@@ -113,6 +113,12 @@ impl GameHud {
         self.flow.race_runs()
     }
 
+    /// The race's state (GameModule `+0x214`, `ssx3_hud::flow`), which the
+    /// split screen follows (`crate::views`).
+    pub fn state(&self) -> u8 {
+        self.flow.state
+    }
+
     /// The records (`ssx3_hud::records`), which the global save keeps
     /// (`crate::save`).
     pub fn records(&self) -> &ssx3_hud::records::Records {
@@ -391,7 +397,6 @@ fn points_now(ride: &crate::ride::Ride, characters: &[String]) -> Option<ssx3_hu
 /// What the HUD reads of the race now.
 fn race_now(race: &ssx3_ride::race::Race, event_type: u8, points: Option<ssx3_hud::Points>) -> (ssx3_hud::Race, ssx3_hud::Player) {
     let ticks = |s: f32| (s * 60.0).round() as i32;
-    let you = &race.racers[0];
     let over = race.results().is_some();
     let phase = if race.counting {
         ssx3_hud::Phase::Countdown
@@ -407,9 +412,14 @@ fn race_now(race: &ssx3_ride::race::Race, event_type: u8, points: Option<ssx3_hu
     // Checkpoints).
     let limit = race.time_limit.filter(|_| !race.rules.no_checkpoints());
     let r = ssx3_hud::Race { phase, to_start: if race.counting { ticks(-race.clock).max(0) } else { 0 }, elapsed: ticks(race.clock).max(0), riders: race.racers.len(), over, paused: false, event_type, limit, racers };
-    let place = you.place;
-    let p = ssx3_hud::Player { place, finished: you.finished.map(ticks), time_up: you.dnf, speed: you.board.speed(), switch: you.board.switch, points };
-    (r, p)
+    (r, player_now(race, 0, points))
+}
+
+/// What the HUD reads of racer `k`, a view's rider.
+fn player_now(race: &ssx3_ride::race::Race, k: usize, points: Option<ssx3_hud::Points>) -> ssx3_hud::Player {
+    let ticks = |s: f32| (s * 60.0).round() as i32;
+    let you = &race.racers[k];
+    ssx3_hud::Player { place: you.place, finished: you.finished.map(ticks), time_up: you.dnf, speed: you.board.speed(), switch: you.board.switch, points }
 }
 
 /// What `trick_hud_tick` (`0x117FE0`) reads of the player's rider: the
@@ -824,6 +834,9 @@ pub fn tick(
                 hud.hud.big = ssx3_hud::BIG_NONE;
                 hud.hud.big_progress = 0.0;
                 hud.hud.feed = ssx3_hud::Feed::default();
+                if let Some(v) = hud.hud.second.as_mut() {
+                    v.feed = ssx3_hud::Feed::default();
+                }
                 for k in 0..ride.race.racers.len() {
                     hud.hud.progress.place(k);
                 }
@@ -1029,26 +1042,19 @@ pub fn tick(
     hud.hud.window_top = ride.cine.nis.letterbox.amount * ssx3_ride::nis::Letterbox::TOP;
     let paused = hud.flow.overlays.paused();
     let race = &ride.race;
+    // Split screen: the second player's view (`crate::views`).
+    let two = ride.second.is_some() && race.racers.len() > 1;
+    if two && hud.hud.second.is_none() {
+        hud.hud.second = Some(ssx3_hud::SecondView::default());
+    }
+    hud.hud.views = crate::views::count(&ride);
     if !paused {
-        let you = &race.racers[0];
-        let feed = &mut hud.hud.feed;
-        // The step's messages into the player's slots, then the end of its
+        // The step's messages into each player's slots, then the end of its
         // `trick_tick` (`trick_hud_tick` and the slots' clock).
-        for (k, landing) in &ride.last.landings {
-            if let (0, Landing::Clean(_, name)) = (k, landing) {
-                feed.post_name(name);
-            }
+        feed_player(&mut hud.hud.feed, &ride, 0);
+        if two && let Some(v) = hud.hud.second.as_mut() {
+            feed_player(&mut v.feed, &ride, 1);
         }
-        for post in &you.tricks.posts {
-            match *post {
-                Post::Show { id, duration, points, value } => feed.message(id, duration, points, value),
-                Post::Hold { id, p, points: Some(points), value } => feed.hold(id, p, points, value),
-                Post::Hold { id, p, points: None, value } => feed.hold_keeping_points(id, p, value),
-                Post::Clear(id) => feed.clear(id),
-                Post::Sound(_) => {}
-            }
-        }
-        feed.tick(&feed_rider(you));
         if ride.last.started {
             hud.hud.go();
         }
@@ -1063,7 +1069,34 @@ pub fn tick(
     // The HUD option (bits 30–31 of the options word).
     hud.hud.option = career.options >> 30;
     hud.hud.update(&r, &p);
+    if two {
+        hud.hud.update_second(&player_now(&ride.race, 1, None));
+    }
     hud.hud.update_song(&hud.assets, &r);
+}
+
+/// Racer `k`'s step into a player's trick message slots
+/// (`trick_message`): its clean landing's name, its posts, then the end of
+/// its `trick_tick`.
+fn feed_player(feed: &mut ssx3_hud::Feed, ride: &crate::ride::Ride, k: usize) {
+    let you = &ride.race.racers[k];
+    for (j, landing) in &ride.last.landings {
+        if let Landing::Clean(_, name) = landing
+            && *j == k
+        {
+            feed.post_name(name);
+        }
+    }
+    for post in &you.tricks.posts {
+        match *post {
+            Post::Show { id, duration, points, value } => feed.message(id, duration, points, value),
+            Post::Hold { id, p, points: Some(points), value } => feed.hold(id, p, points, value),
+            Post::Hold { id, p, points: None, value } => feed.hold_keeping_points(id, p, value),
+            Post::Clear(id) => feed.clear(id),
+            Post::Sound(_) => {}
+        }
+    }
+    feed.tick(&feed_rider(you));
 }
 
 /// The race's setup as the front end's (NewRace and NewPlayer): the front
@@ -1261,7 +1294,10 @@ fn draw(
         out.through_window(hud.hud.window_top, hud.hud.window_height);
         // The race HUD, unless the `no-hud` mod hides it (`crate::mods`).
         if !crate::mods::on(&args, crate::mods::Mod::NoHud) {
-            items.extend(hud.hud.draw(&hud.assets, &r, &p, ssx3_hud::draw::Options::from_word(ssx3_hud::draw::OPTIONS_START)).into_iter().map(Item::Quad));
+            // Each view's rider: yours, and in split screen player 2's.
+            let p2 = (ride.second.is_some() && ride.race.racers.len() > 1).then(|| player_now(&ride.race, 1, None));
+            let views: Vec<&ssx3_hud::Player> = std::iter::once(&p).chain(p2.as_ref()).collect();
+            items.extend(hud.hud.draw_views(&hud.assets, &r, &views, ssx3_hud::draw::Options::from_word(ssx3_hud::draw::OPTIONS_START)).into_iter().map(Item::Quad));
         }
         items.extend(out.items);
     }

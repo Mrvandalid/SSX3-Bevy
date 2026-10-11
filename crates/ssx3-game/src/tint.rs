@@ -58,7 +58,7 @@ struct CameraTint(TintQuery);
 #[derive(Component, Clone, Default)]
 pub struct ScreenTint(Option<Tint>);
 
-fn query_tint(ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, With<Camera3d>>, mut tint: ResMut<CameraTint>, args: Res<crate::Args>) {
+fn query_tint(ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, crate::views::MainView>, mut tint: ResMut<CameraTint>, args: Res<crate::Args>) {
     let Some(painters) = painters else { return };
     let Some((eye, location)) = camera_place(&ride, &cameras, &args) else { return };
     tint.0.at(painters.0.get(&location), eye.0, eye.1);

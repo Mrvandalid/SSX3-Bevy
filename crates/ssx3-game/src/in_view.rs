@@ -161,7 +161,7 @@ fn visible(ride: &crate::ride::Ride, alpha: f32, v: &View, occluders: &Occluders
 fn decide(
     ride: Option<Res<crate::ride::Ride>>,
     fixed: Res<Time<Fixed>>,
-    cameras: Query<(&Camera, &GlobalTransform, &Projection, Has<crate::ride::ChaseCam>), With<Camera3d>>,
+    cameras: Query<(&Camera, &GlobalTransform, &Projection, Has<crate::ride::ChaseCam>), crate::views::MainView>,
     race_epoch: Res<crate::mode::RaceEpoch>,
     mut last_race: Local<crate::mode::Fresh<Option<View>>>,
     mut in_view: ResMut<InView>,

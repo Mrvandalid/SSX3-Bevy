@@ -8,7 +8,7 @@
 //!           [--ride <location>] [--event <code>] [--auto] [--ride-log out.csv] [--no-pad]
 //!           [--anim <rider>] [--ride <location> --trace <trace.csv> [--trace-at <tick>] [--trace-free] [--size K=SIZE]]
 //!           [--mod <name,…>] [--mod list] [--save <card file>] [--frontend [--ride <location>]]
-//!           [--rules super-ai,unlimited-boost,head-start=5,…]
+//!           [--rules super-ai,unlimited-boost,head-start=5,…] [--players 2 [--rider2 mac]]
 //! ```
 //! Coordinates for `--at`/`--look` are Bevy metres (Y up). Controls: hold the
 //! right mouse button to look, WASD to move, Q/E down/up, Shift ×10, Ctrl ×0.1,
@@ -46,7 +46,11 @@
 //! and prize money into the career (`save.rs`); a trick event in World
 //! Circuit's heats, its medal and prize too; a free ride event (`--circuit --event ABC1`, Happiness)
 //! as World Circuit's free ride, whose pause menu's Transport, start
-//! volumes and Go To Map lead into the events and back.
+//! volumes and Go To Map lead into the events and back. `--players 2` races
+//! Multiplayer's race: two players and four AI riders, the screen split down
+//! the middle from the countdown to the finish (`views.rs`); player 2 rides
+//! `--rider2` on the second pad (the keyboard and the first pad are player
+//! 1's), and `--auto` drives both.
 
 mod anger;
 mod anim_viewer;
@@ -93,6 +97,7 @@ mod tess;
 mod tint;
 mod trail;
 mod trace_view;
+mod views;
 mod world;
 mod world_sound;
 
@@ -169,10 +174,15 @@ pub struct Args {
     /// `--circuit`: `--event` raced as World Circuit's (the set-up's mode
     /// 0): a race in its three heats, its medal and prize into the career.
     pub circuit: bool,
+    /// `--players 2`: Multiplayer's race, two players on one screen split
+    /// down the middle (`views.rs`, `docs/code/multiplayer.md`); player 2
+    /// rides `--rider2` (Mac unless given) on the second pad.
+    pub players: usize,
+    pub rider2: Option<String>,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: mods::ModSet::default(), list_mods: false, save: None, rules: ssx3_ride::rules::Rules::default(), frontend: false, event: None, circuit: false };
+    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: mods::ModSet::default(), list_mods: false, save: None, rules: ssx3_ride::rules::Rules::default(), frontend: false, event: None, circuit: false, players: 1, rider2: None };
     let vec3 = |s: &str| -> Result<Vec3, String> {
         let v: Vec<f32> = s.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|e| format!("{s}: {e}"))?;
         match v[..] {
@@ -231,6 +241,13 @@ fn parse_args() -> Result<Args, String> {
             "--look" => args.look = Some(vec3(&value)?),
             "--screenshot" => args.screenshot = Some(value),
             "--rider" => args.rider = Some(value),
+            "--rider2" => args.rider2 = Some(value),
+            "--players" => {
+                args.players = value.parse().map_err(|e| format!("--players: {e}"))?;
+                if !(1..=2).contains(&args.players) {
+                    return Err("--players: 1 or 2".into());
+                }
+            }
             "--clip" => args.clip = Some(value.parse().map_err(|e| format!("--clip: {e}"))?),
             "--follow" => args.follow = Some(value.parse().map_err(|e| format!("--follow: {e}"))?),
             "--ride" => args.ride = Some(value.parse().map_err(|e| format!("--ride: {e}"))?),
@@ -303,7 +320,7 @@ fn main() -> AppExit {
         .add_plugins((mode::ModePlugin, frontend::FrontendPlugin, loadscreen::LoadScreenPlugin))
         .add_plugins((gs::GsPlugin, world::WorldPlugin, flycam::FlyCamPlugin, ride::RidePlugin, hud::HudPlugin, anim_viewer::AnimViewerPlugin, audio::SoundPlugin, race_music::RaceMusicPlugin, speech::SpeechPlugin, trace_view::TraceViewPlugin, world_sound::WorldSoundPlugin, stream::StreamPlugin, save::SavePlugin))
         .add_plugins((sky::SkyPlugin, fog::FogPlugin, glow::GlowPlugin, tint::TintPlugin, lightning::LightningPlugin, trail::TrailPlugin, sparkle::SparklePlugin, snow::SnowPlugin, spray::SprayPlugin, sparks::SparksPlugin, punch::PunchPlugin, ribbon::RibbonPlugin, rider_light::RiderLightPlugin, shadow::ShadowPlugin, lens::LensPlugin))
-        .add_plugins((anger::AngerPlugin, splash::SplashPlugin, passes::PassesPlugin, projection::FarCullPlugin, in_view::InViewPlugin, tess::TessPlugin, inspect::InspectPlugin, mods::ModsPlugin));
+        .add_plugins((anger::AngerPlugin, splash::SplashPlugin, passes::PassesPlugin, projection::FarCullPlugin, in_view::InViewPlugin, tess::TessPlugin, inspect::InspectPlugin, mods::ModsPlugin, views::ViewsPlugin));
     // With `SSX3_FPS` set, the frame time logged each second.
     if std::env::var_os("SSX3_FPS").is_some() {
         app.add_plugins((bevy::diagnostic::FrameTimeDiagnosticsPlugin::default(), bevy::diagnostic::LogDiagnosticsPlugin::default()));

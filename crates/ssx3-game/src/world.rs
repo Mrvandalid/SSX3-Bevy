@@ -196,6 +196,9 @@ fn load(
     let names: Vec<String> = match (&trace, &trick) {
         (None, None) if free_ride => vec![you.clone()],
         (None, None) if heats.is_some() => heats.as_ref().map(|h| h.riders()).unwrap_or_default(),
+        // Multiplayer's race (handler 8): the two players, then the four AI
+        // riders `gmhandler_mp_seat` seats (`crate::views::mp_riders`).
+        (None, None) if setup.players(&args) == 2 => crate::views::mp_riders(&you, &setup.rider2(&args), race_rng),
         (Some(t), _) => crate::trace_view::racer_names(&t.rows, &you),
         // A trick event's riders on the course: you, then its slots' (state
         // 1 writes each AI slot's character from the `GameModeMan`'s list).
@@ -203,7 +206,7 @@ fn load(
         (None, None) => std::iter::once(you.clone()).chain(crate::ride::AI_RIDERS.iter().map(|s| s.to_string())).collect(),
     };
     let racers: Vec<&str> = names.iter().map(String::as_str).collect();
-    let riding = setup.location.and_then(|location| match crate::ride::setup(&mut commands, &mut meshes, &mut rider_materials, &mut images, &w, &args, location, &racers, trace.clone(), setup.rules(&args), trick, heats, game_rand, &career, free_ride) {
+    let riding = setup.location.and_then(|location| match crate::ride::setup(&mut commands, &mut meshes, &mut rider_materials, &mut images, &w, &args, location, &racers, trace.clone(), setup.rules(&args), trick, heats, game_rand, &career, free_ride, setup.players(&args)) {
         Ok(start) => Some(start),
         Err(e) => {
             error!("ride: {e}");
@@ -903,7 +906,7 @@ pub struct WorldScripts {
 
 /// The world scripts' tick (60 a second) with no race: activation around
 /// the camera. While racing, the race's step runs them (`crate::ride`).
-fn step_scripts(scripts: Option<ResMut<WorldScripts>>, ride: Option<Res<crate::ride::Ride>>, cameras: Query<&GlobalTransform, With<Camera3d>>, race_epoch: Res<crate::mode::RaceEpoch>, mut ticks: Local<crate::mode::Fresh<u32>>) {
+fn step_scripts(scripts: Option<ResMut<WorldScripts>>, ride: Option<Res<crate::ride::Ride>>, cameras: Query<&GlobalTransform, crate::views::MainView>, race_epoch: Res<crate::mode::RaceEpoch>, mut ticks: Local<crate::mode::Fresh<u32>>) {
     let ticks = ticks.get(&race_epoch);
     let Some(mut scripts) = scripts else { return };
     if ride.is_none() {
@@ -1018,7 +1021,7 @@ fn draw_particles(
     mut commands: Commands,
     args: Res<Args>,
     scripts: Option<Res<WorldScripts>>,
-    cameras: Query<(&GlobalTransform, &Projection), With<Camera3d>>,
+    cameras: Query<(&GlobalTransform, &Projection), crate::views::MainView>,
     mut clouds: Query<(Entity, &mut Mesh3d, &mut MeshMaterial3d<crate::gs::UnlitMaterial>, &ParticleCloudKey), With<ParticleCloud>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<crate::gs::UnlitMaterial>>,
@@ -1123,7 +1126,7 @@ fn draw_halos(
     mut commands: Commands,
     args: Res<Args>,
     scripts: Option<Res<WorldScripts>>,
-    cameras: Query<&GlobalTransform, With<Camera3d>>,
+    cameras: Query<&GlobalTransform, crate::views::MainView>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<crate::gs::UnlitMaterial>>,
     mut images: ResMut<Assets<Image>>,
@@ -1265,7 +1268,7 @@ fn draw_crowd_flashes(
     mut commands: Commands,
     args: Res<Args>,
     scripts: Option<Res<WorldScripts>>,
-    cameras: Query<&GlobalTransform, With<Camera3d>>,
+    cameras: Query<&GlobalTransform, crate::views::MainView>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<crate::gs::UnlitMaterial>>,
     mut images: ResMut<Assets<Image>>,
