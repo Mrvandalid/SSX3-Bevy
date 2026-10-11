@@ -212,6 +212,8 @@ pub mod action {
     pub const CRUISE_BRAKE: usize = 2;
     pub const BOARD_PRESS: usize = 3;
     pub const BOARD_PIVOT: usize = 4;
+    pub const ATTACK_LEFT: usize = 5;
+    pub const ATTACK_RIGHT: usize = 6;
     pub const PREWIND_TURN: usize = 7;
     pub const AIR_ADJ_ROT_FB: usize = 10;
     pub const AIR_ADJ_ROT_LR: usize = 11;
@@ -298,6 +300,7 @@ impl InputMap {
             press: [self.value(BOARD_PIVOT, b), self.value(BOARD_PRESS, b)],
             ollie: on(OLLIE_HELD),
             air_press: crate::air::press_field(self.value(BOARD_PRESS, b)),
+            attack: Some([on(ATTACK_LEFT), on(ATTACK_RIGHT)]),
         };
         (input, tricks)
     }

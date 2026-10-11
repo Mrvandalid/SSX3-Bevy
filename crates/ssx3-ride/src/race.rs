@@ -15,7 +15,7 @@ use crate::collide::{CollisionWorld, RESET};
 use crate::ai::Brain;
 use crate::line::Course;
 use crate::sim::DT;
-use crate::trick::{Landing, TrickInput, TrickTuning, Tricks, L1, L2, R1, R2};
+use crate::trick::{Landing, TrickInput, TrickTuning, Tricks};
 use crate::ai;
 
 /// The AI's controller off the ground: in the fall state (4) `ai_fall`
@@ -804,7 +804,7 @@ impl Race {
             // began (its entry's flag, `state_fall`'s `+0x08`; the AI's fall
             // controller, `ai_fall`, writes none). Leaving the riding state
             // lets a held one go.
-            let (left, right) = (trick_input.grabs & (L1 | L2) != 0, trick_input.grabs & (R1 | R2) != 0);
+            let (left, right) = trick_input.attack_buttons();
             let b = &mut r.board;
             b.leave_riding(!b.finish_pending() && b.riding(&quantized) && !r.tricks.press_starts(b, &quantized, &trick_input.pad_fields()));
             b.attacking = if b.riding_state {
@@ -1564,7 +1564,7 @@ mod tests {
             r.board.finished = true;
             r.tricks.ask(crate::reaction::CHEER);
             race.draws = Some(Vec::new());
-            let ev = race.step(&w, &Input::default(), &TrickInput { grabs: L1, ..TrickInput::default() });
+            let ev = race.step(&w, &Input::default(), &TrickInput { grabs: crate::trick::L1, ..TrickInput::default() });
             assert!(ev.steps.iter().any(|&(k, e)| k == 0 && e.finishing));
             assert!(race.racers[0].board.finish.is_some());
             assert!(!race.racers[0].board.attacking);

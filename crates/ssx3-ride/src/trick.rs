@@ -482,9 +482,23 @@ pub struct TrickInput {
     /// `BoardPress` as the air state's pad word has it, −1, 0 or 1
     /// ([`air::press_field`], from the stick before its 6-bit field).
     pub air_press: i8,
+    /// `AttackLeft` and `AttackRight` as `player_make_input` (`0x128534`)
+    /// tests them for the riding state's pad bits 18 and 19 and the fall's
+    /// 14 and 15 (`input_test` 5 and 6: `MAX(L1, L2)` and `MAX(R1, R2)` on
+    /// the buttons' values, so a press counts on the tick its sample comes,
+    /// before the button's debounced held state takes it), when the input
+    /// map gives them; without one, the shoulder buttons held ([`grabs`]).
+    ///
+    /// [`grabs`]: TrickInput::grabs
+    pub attack: Option<[bool; 2]>,
 }
 
 impl TrickInput {
+    /// The attack buttons, left and right ([`TrickInput::attack`]).
+    pub fn attack_buttons(&self) -> (bool, bool) {
+        self.attack.map_or((self.grabs & (L1 | L2) != 0, self.grabs & (R1 | R2) != 0), |[l, r]| (l, r))
+    }
+
     /// The analogue controls through the pad's fields
     /// ([`crate::board::pad_field`]); the air's press from the stick as it
     /// was.
@@ -2815,9 +2829,9 @@ mod tests {
     }
 
     const DT: f32 = 1.0 / 60.0;
-    const RIGHT: TrickInput = TrickInput { spin: 1.0, flip: 0.0, adjust: [0.0; 2], grabs: 0, tweak: false, press: [0.0; 2], ollie: false, air_press: 0 };
-    const DOWN: TrickInput = TrickInput { spin: 0.0, flip: -1.0, adjust: [0.0; 2], grabs: 0, tweak: false, press: [0.0; 2], ollie: false, air_press: 0 };
-    const NONE: TrickInput = TrickInput { spin: 0.0, flip: 0.0, adjust: [0.0; 2], grabs: 0, tweak: false, press: [0.0; 2], ollie: false, air_press: 0 };
+    const RIGHT: TrickInput = TrickInput { spin: 1.0, flip: 0.0, adjust: [0.0; 2], grabs: 0, tweak: false, press: [0.0; 2], ollie: false, air_press: 0, attack: None };
+    const DOWN: TrickInput = TrickInput { spin: 0.0, flip: -1.0, adjust: [0.0; 2], grabs: 0, tweak: false, press: [0.0; 2], ollie: false, air_press: 0, attack: None };
+    const NONE: TrickInput = TrickInput { spin: 0.0, flip: 0.0, adjust: [0.0; 2], grabs: 0, tweak: false, press: [0.0; 2], ollie: false, air_press: 0, attack: None };
 
     #[test]
     fn a_clean_spin_scores_and_fills_the_meter() {
