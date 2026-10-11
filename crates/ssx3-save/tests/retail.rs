@@ -93,19 +93,19 @@ fn the_peak_1_race_path_gives_the_peak_2_pass() {
     let at = |event: i32, ty: u8| ssx3_save::EventAt { event, event_type: ty, slot: records.slot(event, ty), peak: t.event_peak(event).max(0) as usize };
     let f0 = p.flags(zoe);
     assert_eq!(f0 >> 6 & 1, 1);
-    p.event_result_full(zoe, &econ, &t, &slot, at(0, 0), 1, &mut s);
+    p.event_result_full(zoe, &econ, &t, &slot, at(0, 0), 1, &mut s, &mut || 0);
     // Snow Jam's gold: the peak's first gold in a race (17).
     assert!(p.milestone_granted(zoe, 17));
     assert_eq!(p.flags(zoe) >> 6 & 1, 1);
-    p.event_result_full(zoe, &econ, &t, &slot, at(1, 0), 2, &mut s);
+    p.event_result_full(zoe, &econ, &t, &slot, at(1, 0), 2, &mut s, &mut || 0);
     assert_eq!(p.flags(zoe) >> 6 & 1, 0, "the rival challenge's notice");
     assert_eq!(p.flags(zoe) >> 14 & 1, 1);
-    p.event_result_full(zoe, &econ, &t, &slot, at(14, 4), 1, &mut s);
+    p.event_result_full(zoe, &econ, &t, &slot, at(14, 4), 1, &mut s, &mut || 0);
     assert_eq!(p.flags(zoe) >> 14 & 1, 0, "the peak challenge's notice");
     assert!(p.milestone_granted(zoe, 20));
     assert!(!p.milestone_granted(zoe, 5));
     assert_eq!(p.flags(zoe) >> 12 & 1, 1);
-    p.event_result_full(zoe, &econ, &t, &slot, at(1, 6), 3, &mut s);
+    p.event_result_full(zoe, &econ, &t, &slot, at(1, 6), 3, &mut s, &mut || 0);
     assert!(p.milestone_granted(zoe, 5), "the path's milestone");
     assert_eq!(p.flags(zoe) >> 12 & 1, 0, "the peak 2 pass");
     assert!(s.log.iter().any(|g| g.milestone == 5 && g.kind == 2));

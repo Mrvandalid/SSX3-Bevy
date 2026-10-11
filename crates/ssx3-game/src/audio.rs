@@ -900,8 +900,8 @@ pub struct AudioFrame {
     paused: bool,
     change: Option<PauseChange>,
     /// The sound object's `+0x5828`: set by `music_next_song` (`0x28F808`,
-    /// the pause menu's next song, which the port's menu doesn't offer),
-    /// cleared by the constructor and the resume.
+    /// the session overlay's Yes), cleared by the constructor and the
+    /// resume.
     next_song: bool,
     /// The resume took `+0x5828`: the speech's stream stopped and the DJ's
     /// flags cleared (`audio_resume` `0x2898E0`).
@@ -939,6 +939,12 @@ impl AudioFrame {
     /// What this tick did to the pause.
     pub fn change(&self) -> Option<PauseChange> {
         self.change
+    }
+
+    /// `music_next_song` changed the song (`+0x5828` set): the next
+    /// resume stops the speech and clears the DJ's flags.
+    pub fn set_next_song(&mut self) {
+        self.next_song = true;
     }
 
     /// Whether this tick's resume stops the speech (`speech_stop`) and

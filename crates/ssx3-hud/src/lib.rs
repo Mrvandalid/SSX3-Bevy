@@ -22,6 +22,8 @@ pub mod draw;
 pub mod eventselect;
 pub mod fe_async;
 pub mod loading;
+pub mod mail;
+pub mod messages;
 pub mod feed;
 pub mod flow;
 pub mod frontend;
@@ -30,6 +32,7 @@ pub mod overlay;
 pub mod place;
 pub mod progress;
 pub mod records;
+pub mod session;
 pub mod song;
 pub mod ui;
 

@@ -19,6 +19,7 @@ use std::path::Path;
 use ssx3_formats::rider::bolt::Bolt;
 use ssx3_ride::rivals::Rivalry;
 
+pub mod messages;
 pub mod rewards;
 pub use rewards::{Granted, RewardTables, Session};
 

@@ -232,6 +232,24 @@ impl RaceMusic {
         self.music.as_ref().map_or(-1, Music::sed_value)
     }
 
+    /// `music_next_song` (`0x28F808`, the session overlay's Yes) on the
+    /// deck as it stands; whether it changed the song (`+0x5828`).
+    pub fn next_song(&mut self, timers: &mut ssx3_audio::timer::Timers, draw: &mut dyn FnMut() -> u32, mixer: &Mixer) -> bool {
+        let Some(music) = self.music.as_mut() else { return false };
+        let deck = self.deck.clone();
+        let mut deck = deck.lock().expect("deck");
+        let now = (self.ticks * 1000 / 60) as u32 + 1000;
+        let master = LEVEL * f32::from(mixer.0.master()) / 127.0;
+        let mut io = Io { deck: &mut deck, files: &mut self.files, volumes: &mut self.volumes, shot_end: &mut self.shot_end, now, master, folders: &self.folders, songs: &self.songs, audible: self.audible };
+        let changed = music.next_song(timers, draw, &mut io);
+        for k in std::mem::take(&mut music.started) {
+            if let (true, Some(s)) = (mixer.0.scalar(ssx3_audio::mix::cat::MUSIC) > 0.0, music.songs.get(k)) {
+                self.song_starts.push(ssx3_hud::song::Song { title: s.title.clone(), artist: s.artist.clone(), album: s.album.clone() });
+            }
+        }
+        changed
+    }
+
     /// The DJ timers that ran out since last asked, (kind, value), for the
     /// speech's `dj_timer_fired`.
     pub fn take_dj_timers(&mut self) -> Vec<(i32, i32)> {

@@ -1207,6 +1207,27 @@ impl Screen {
         e.size = size;
     }
 
+    /// An icon made by a state rather than its screen's records
+    /// (`ui_element_new` with the icon's vtable `0x494418`, as the session
+    /// overlay's markers are): the flags at first (0x1204B) with bits 8–12
+    /// the layer field given, its texture by name (`0x399280`), its place
+    /// and box (vtable `+0xAC`, `0x3A4800`: `+0x60`–`+0x68`), hidden, and
+    /// pushed last onto the root's list (`uilist_push_back` on the screen's
+    /// `+0xB4`). Its index.
+    pub fn add_icon(&mut self, ctx: &Ctx, texture: &str, pos: [f32; 3], size: [f32; 2], layer: u32) -> usize {
+        let icon = Icon { flags: 0, loaded: None, texture: ctx.lui.texture(texture).copied() };
+        let mut e = Element::new(ICON, 0, Data::Icon(icon));
+        e.flags = (e.flags & !0x1F00) | ((layer & 0x1F) << 8);
+        e.pos = pos;
+        e.size = size;
+        e.set(flag::VISIBLE, false);
+        e.parent = Some(0);
+        let k = self.elements.len();
+        self.elements.push(e);
+        self.elements[0].children.push(k);
+        k
+    }
+
     /// A slider's steps and value (`+0x78`, `+0x74`), as a state's setup
     /// writes them.
     pub fn slider_set(&mut self, k: usize, max: i32, value: i32) {

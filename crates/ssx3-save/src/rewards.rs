@@ -6,9 +6,10 @@
 //!
 //! What a milestone gives beyond its bit: the passes to peaks 2 and 3 and
 //! the characters are ported; the cards, posters, art and figures
-//! (`reward_pick_unowned`), the outfit items (`reward_pick_peak_bolt`,
-//! `reward_pick_bonus_bolt`) and the PDA's messages aren't
-//! (`docs/deviations.md`, *The back end*).
+//! (`reward_pick_unowned`) and the outfit items (`reward_pick_peak_bolt`,
+//! `reward_pick_bonus_bolt`) aren't (`docs/deviations.md`, *The back
+//! end*). The PDA's messages they send are ([`crate::messages`]); `draw`
+//! is `rand_clock`, which some of them pick with.
 
 use super::{Economy, EventAt, Profile, RECORD, put, reward_meets};
 
@@ -219,10 +220,13 @@ impl Profile {
     /// − 10 from `+0xF57`), then the cascade: the mountain mastered (0),
     /// all peaks conquered (1), each peak conquered (2 + peak), each path
     /// done (`reward_grant_path`).
-    pub fn grant_milestone(&mut self, c: usize, t: &RewardTables, slot: &dyn Fn(i32, u8) -> usize, m: u32, s: &mut Session) {
+    pub fn grant_milestone(&mut self, c: usize, t: &RewardTables, slot: &dyn Fn(i32, u8) -> usize, m: u32, s: &mut Session, draw: &mut dyn FnMut() -> u32) {
         if !(17..20).contains(&m) && self.milestone_granted(c, m) {
             return;
         }
+        // The PDA's message of the mountain, the peaks (`0x1E25C0`,
+        // `0x1E2560`, `0x1E2470`).
+        self.mail_milestone(c, m, draw);
         let character = match m {
             0 => 0x1D,
             1 => 0x18,
@@ -235,6 +239,12 @@ impl Profile {
             16 => 0x15,
             _ => 0,
         };
+        // The explore paths' (11, 12) message before their pass
+        // (`0x1E3900`, after the picks).
+        if m == 11 || m == 12 {
+            let done = [self.path_done(c, t, slot, 0, 2), self.path_done(c, t, slot, 1, 2)];
+            self.mail_explore_pass(c, done, draw);
+        }
         match m {
             5 | 8 | 11 | 14 => self.grant_passes(c, m, 1, s),
             6 | 9 | 12 | 15 => self.grant_passes(c, m, 2, s),
@@ -251,31 +261,32 @@ impl Profile {
             r[0xF57 + bit / 8] |= 1 << (bit % 8);
         }
         if self.mountain_mastered(c, t, slot) && !self.milestone_granted(c, 0) {
-            self.grant_milestone(c, t, slot, 0, s);
+            self.grant_milestone(c, t, slot, 0, s, draw);
         }
         if (0..3).all(|p| self.peak_conquered(c, t, slot, p)) && !self.milestone_granted(c, 1) {
-            self.grant_milestone(c, t, slot, 1, s);
+            self.grant_milestone(c, t, slot, 1, s, draw);
         }
         for peak in 0..3 {
             if self.peak_conquered(c, t, slot, peak) && !self.milestone_granted(c, 2 + peak as u32) {
-                self.grant_milestone(c, t, slot, 2 + peak as u32, s);
+                self.grant_milestone(c, t, slot, 2 + peak as u32, s, draw);
             }
         }
         for peak in 0..3 {
             for path in 0..4 {
                 let pm = path_milestone(peak, path);
                 if self.path_done(c, t, slot, peak, path) && !self.milestone_granted(c, pm) {
-                    self.grant_path(c, t, slot, peak, path, s);
+                    self.grant_path(c, t, slot, peak, path, s, draw);
                 }
             }
         }
     }
 
     /// `reward_grant_path` (`0x1591E0`): the path's milestone, once.
-    pub fn grant_path(&mut self, c: usize, t: &RewardTables, slot: &dyn Fn(i32, u8) -> usize, peak: usize, path: usize, s: &mut Session) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn grant_path(&mut self, c: usize, t: &RewardTables, slot: &dyn Fn(i32, u8) -> usize, peak: usize, path: usize, s: &mut Session, draw: &mut dyn FnMut() -> u32) {
         let m = path_milestone(peak, path);
         if !self.milestone_granted(c, m) {
-            self.grant_milestone(c, t, slot, m, s);
+            self.grant_milestone(c, t, slot, m, s, draw);
         }
     }
 
@@ -290,7 +301,7 @@ impl Profile {
     /// character's money and earnings (`econ_add_money`); when the goal is
     /// set and this crosses it, the earnings paths not done before granted
     /// as they become done, the goal moved on.
-    pub fn pay_prize(&mut self, c: usize, t: &RewardTables, slot: &dyn Fn(i32, u8) -> usize, amount: u32, s: &mut Session) {
+    pub fn pay_prize(&mut self, c: usize, t: &RewardTables, slot: &dyn Fn(i32, u8) -> usize, amount: u32, s: &mut Session, draw: &mut dyn FnMut() -> u32) {
         s.total = s.total.wrapping_add(amount);
         let earned = self.money(c).1 as u32;
         if s.earnings_goal == 0 || earned.wrapping_add(amount) < s.earnings_goal {
@@ -302,13 +313,14 @@ impl Profile {
         s.earnings_goal = self.next_earnings_goal(c, t);
         for (peak, was) in before.into_iter().enumerate() {
             if !was && self.path_done(c, t, slot, peak, 3) {
-                self.grant_path(c, t, slot, peak, 3, s);
+                self.grant_path(c, t, slot, peak, 3, s, draw);
             }
         }
     }
 
-    /// `reward_event_result` (`0x159258`) in full but for the PDA's
-    /// messages (`0x1E1E18`, `0x1E1C58`, `0x1E23B8`): the event's path
+    /// `reward_event_result` (`0x159258`) in full, in World Circuit, its
+    /// PDA's messages too (`0x1E1E18`, `0x1E1C58`, `0x1E23B8`, below):
+    /// the event's path
     /// and peak (the peak challenges' by their type); a first gold or
     /// platinum (the record's gold count still 0) grants the event's
     /// milestone (types 0–3 17 + peak, 4 20 + peak, 5 23 + peak, 6–8 26 +
@@ -320,9 +332,15 @@ impl Profile {
     /// the path's rival-challenge notice (`+0x278` bits 6–8 for the race
     /// path by peak, 9–11 for the freestyle path), and the rival challenge
     /// with one too the peak-challenge notice (bits 14–16, 17–19). Returns
-    /// the prize paid (the Reward interface's `+0x10`).
+    /// the prize paid (the Reward interface's `+0x10`). The messages: a peak
+    /// challenge's bronze or silver its word to come
+    /// ([`Profile::mail_challenge_pending`]); the walk ending at the list's
+    /// end, or at an event without a medal before the rival challenge, the
+    /// peak's rival reminder ([`Profile::mail_rival_reminder`]); the events
+    /// before it all with a medal, its reminders done
+    /// ([`Profile::mail_rival_done`]).
     #[allow(clippy::too_many_arguments)]
-    pub fn event_result_full(&mut self, c: usize, econ: &Economy, t: &RewardTables, slot: &dyn Fn(i32, u8) -> usize, at: EventAt, medal: u8, s: &mut Session) -> u32 {
+    pub fn event_result_full(&mut self, c: usize, econ: &Economy, t: &RewardTables, slot: &dyn Fn(i32, u8) -> usize, at: EventAt, medal: u8, s: &mut Session, draw: &mut dyn FnMut() -> u32) -> u32 {
         let ty = at.event_type;
         let path = t.path_of(ty, at.event);
         let peak = match ty {
@@ -343,30 +361,34 @@ impl Profile {
             9..=11 => Some(29 + peak),
             _ => None,
         };
-        if medal < 2
-            && rec < 26
-            && u16::from_le_bytes([self.record(c)[0xAD0 + 8 * rec + 2], self.record(c)[0xAD0 + 8 * rec + 3]]) == 0
-            && let Some(m) = milestone
-        {
-            self.grant_milestone(c, t, slot, m as u32, s);
+        if medal < 2 {
+            if rec < 26
+                && u16::from_le_bytes([self.record(c)[0xAD0 + 8 * rec + 2], self.record(c)[0xAD0 + 8 * rec + 3]]) == 0
+                && let Some(m) = milestone
+            {
+                self.grant_milestone(c, t, slot, m as u32, s, draw);
+            }
+        } else if (6..12).contains(&ty) && (medal == 2 || medal == 3) {
+            // `0x1E1E18` with silver (2) or bronze (3).
+            self.mail_challenge_pending(c, ty, medal == 2);
         }
         if !reward_meets(held, medal) {
             self.set_medal(c, rec, ty, at.peak, medal);
             prize >>= 1;
-            self.pay_prize(c, t, slot, prize, s);
+            self.pay_prize(c, t, slot, prize, s, draw);
         } else {
             let before = path.is_some_and(|q| self.path_done(c, t, slot, p, q));
-            self.pay_prize(c, t, slot, prize, s);
+            self.pay_prize(c, t, slot, prize, s, draw);
             self.set_medal(c, rec, ty, at.peak, medal);
             if let Some(q) = path
                 && self.path_done(c, t, slot, p, q)
                 && !before
             {
-                self.grant_path(c, t, slot, p, q, s);
+                self.grant_path(c, t, slot, p, q, s, draw);
             }
         }
         if self.mountain_mastered(c, t, slot) && !self.milestone_granted(c, 0) {
-            self.grant_milestone(c, t, slot, 0, s);
+            self.grant_milestone(c, t, slot, 0, s, draw);
         }
         if medal == 0xFF {
             return prize;
@@ -375,6 +397,7 @@ impl Profile {
         let (mut rival_seen, mut events_done, mut all_done) = (false, true, true);
         for &(et, e) in &t.paths[p][q] {
             if et < 0 {
+                self.mail_rival_reminder(c, p as i32, draw);
                 break;
             }
             let m = self.medal_at(c, slot(i32::from(e), et as u8));
@@ -386,6 +409,7 @@ impl Profile {
                 }
             } else if m == 0xFF {
                 if !rival_seen {
+                    self.mail_rival_reminder(c, p as i32, draw);
                     events_done = false;
                     all_done = false;
                 }
@@ -395,6 +419,7 @@ impl Profile {
         let base = if q == 0 { 0 } else { 3 };
         if events_done {
             self.set_flag_bits(c, 1 << (6 + base + p));
+            self.mail_rival_done(c, p as i32);
         }
         if all_done {
             self.set_flag_bits(c, 1 << (14 + base + p));

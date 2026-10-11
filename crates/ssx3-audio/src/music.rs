@@ -1012,6 +1012,32 @@ impl Music {
         true
     }
 
+    /// `music_next_song` (`0x28F808`, the session overlay's Yes): in the
+    /// radio modes with cues, the three music timers cancelled; then, when
+    /// a hub song (tag 1–3), the transport's (`pktrans`, tag 0x191) or no
+    /// song taking cues plays: the zone cue 18 noted, the song stopped, a
+    /// race song picked and started (cue 0), and in 3 s the DJ's timer of
+    /// kind 4 with its SEDVALUE. Whether it changed the song (then the
+    /// sound object's `+0x5828` is set, for the resume).
+    pub fn next_song(&mut self, timers: &mut Timers, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) -> bool {
+        if !self.setup.allows_cues() {
+            return false;
+        }
+        timers.cancel(|c| matches!(c, Call::Music(TimerCall::Change | TimerCall::Dj | TimerCall::Retry)));
+        let tag = self.song.as_ref().map_or(-1, |s| s.tag);
+        if !((1..=3).contains(&tag) || tag == 0x191 || !self.cues_on) {
+            return false;
+        }
+        self.log.push("next song".into());
+        self.zone_cue_changed(0x12);
+        self.stop(out);
+        self.pick_race_song(draw);
+        self.start_race(0, false, false, out);
+        let sed = self.sed_value();
+        Self::timer_sound(timers, 3000, TimerCall::Dj, 4, sed);
+        true
+    }
+
     /// `music_cue_changed` (`0x28DC18`).
     fn zone_cue_changed(&mut self, n: i32) -> bool {
         let old = self.zone_cue;

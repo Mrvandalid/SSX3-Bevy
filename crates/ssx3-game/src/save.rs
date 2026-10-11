@@ -204,10 +204,11 @@ impl Career {
     /// 1, `race_results`); once the event is done, its place and result
     /// (`event_finished`). The medal, as the Reward interface's `+0x14`
     /// keeps it.
-    pub fn heat_done(&mut self, name: &str, character: usize, event: u8, done: Option<(usize, i32)>, drift: Option<ssx3_ride::event::Drift>) -> Option<u8> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn heat_done(&mut self, name: &str, character: usize, event: u8, done: Option<(usize, i32)>, drift: Option<ssx3_ride::event::Drift>, draw: &mut dyn FnMut() -> u32) -> Option<u8> {
         self.drift(name, character, 1, drift);
         let (place, result) = done?;
-        self.event_finished(name, character, event, 0, place, result)
+        self.event_finished(name, character, event, 0, place, result, draw)
     }
 
     /// A difficulty's drift for the player riding `character`
@@ -232,19 +233,36 @@ impl Career {
     /// event is its index (its record's first word; 0x16 read as 0), its
     /// type the set-up's (`0x535612`); `result` the handler's (a race's
     /// ticks, a trick event's score). The medal, as the Reward interface's
-    /// `+0x14` keeps it.
-    pub fn event_finished(&mut self, name: &str, character: usize, event: u8, event_type: u8, place: usize, result: i32) -> Option<u8> {
+    /// `+0x14` keeps it. Before the rewards, the PDA's messages it sends
+    /// (`ssx3_save::messages`): a rival challenge's result (`0x1E2620`,
+    /// before the medal's check), then with a medal the peak challenges'
+    /// words (`0x1E1F00`) and, outside the rival challenges, the
+    /// reminders of the back country's (`0x1E1598`); `draw` is
+    /// `rand_clock`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn event_finished(&mut self, name: &str, character: usize, event: u8, event_type: u8, place: usize, result: i32, draw: &mut dyn FnMut() -> u32) -> Option<u8> {
         let c = character.min(9);
         let (econ, slots) = (self.economy.clone()?, self.slots.clone()?);
         let id = i32::from(event);
-        let medal = ssx3_ride::event::event_medal(place, event_type, result, econ.platinum_target(id, event_type))?;
+        let medal = ssx3_ride::event::event_medal(place, event_type, result, econ.platinum_target(id, event_type));
         let peak = ssx3_hud::eventselect::EVENTS.get(usize::from(event)).map_or(0, |e| usize::from(e.2));
         let at = ssx3_save::EventAt { event: id, event_type, slot: slots.slot(id, event_type), peak };
         let rewards = self.rewards.clone()?;
         let mut session = std::mem::take(&mut self.session);
         let p = self.profile(name)?;
         let slot = |e: i32, t: u8| slots.slot(e, t);
-        let paid = p.event_result_full(c, &econ, &rewards, &slot, at, medal, &mut session);
+        p.mail_rival_result(c, event_type, id, place, draw);
+        self.dirty = true;
+        let Some(medal) = medal else {
+            self.session = session;
+            return None;
+        };
+        let p = self.profile(name)?;
+        p.mail_challenge_words(c, draw);
+        if !(4..6).contains(&event_type) {
+            p.mail_reminders(c, &slot, draw);
+        }
+        let paid = p.event_result_full(c, &econ, &rewards, &slot, at, medal, &mut session, draw);
         info!("World Circuit: medal {medal} at event {event} (type {event_type}), {paid} paid; granted {:?}", session.log);
         self.session = session;
         self.last_reward = Some((paid, medal));
@@ -291,6 +309,20 @@ impl Career {
         let done = p.events_done(c);
         self.dirty = true;
         Some(done)
+    }
+
+    /// `character`'s messages and the message center's flags (its record's
+    /// `+0xE38`–`+0xF27`, `ssx3_save::messages`); none without a profile.
+    pub fn mailbox(&self, character: usize) -> ssx3_hud::mail::Mailbox {
+        self.card.profile.as_ref().map(|p| p.mailbox(character.min(9))).unwrap_or_default()
+    }
+
+    /// The message center's changes (read, deleted, a folder opened) kept
+    /// in `character`'s record.
+    pub fn set_mailbox(&mut self, name: &str, character: usize, m: &ssx3_hud::mail::Mailbox) {
+        let Some(p) = self.profile(name) else { return };
+        p.set_mailbox(character.min(9), m);
+        self.dirty = true;
     }
 
     /// The memory card written (`--save`'s file): the save dialog's Yes

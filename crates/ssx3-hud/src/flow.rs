@@ -51,7 +51,8 @@ pub enum Event {
     GiveUp,
     /// State 15 (`gamestate_teleport_enter`, `0x235F30`): the player put
     /// at the event's transport spot (`rider_reset_to_start` with kind 2
-    /// and the Mission interface's `+0x10`, 1) and its motion reset
+    /// and the Mission interface's `+0x10`, [`Overlays::mission_start`]:
+    /// 1 from the transport, a session point) and its motion reset
     /// (`rider_reset_motion`), in free ride (the race reset just before).
     Teleport,
     /// State 14 going to another event than the one raced, its phase 2 once
@@ -81,6 +82,9 @@ pub enum Event {
     /// parameter 1: the port leaves free ride for the event's race
     /// (`docs/deviations.md`).
     EnterEvent { kind: u8, event_type: u8 },
+    /// `music_next_song` (`0x28F808`, the session overlay's Yes): the
+    /// race's music on to its next song.
+    NextSong,
 }
 
 /// What the flow reads of the race each tick.
@@ -452,6 +456,12 @@ impl Flow {
                         self.events.push(Event::Lodge);
                     }
                 }
+                // The session overlay's Yes: the music's next song, state 15
+                // (the Mission interface's `+0x10` set by the overlay).
+                Request::Session(_) => {
+                    self.events.push(Event::NextSong);
+                    self.request = Some((15, 0));
+                }
                 // `0x231310` on the state, its `gamestate_go_next`
                 // (`0x233978`): the state's next with its parameter, unless
                 // the next is 0.
@@ -577,7 +587,9 @@ impl Flow {
                     1
                 } else if self.arrive {
                     // Arrived by the port's transport: placed as state 15
-                    // places the player (`docs/deviations.md`).
+                    // places the player (`docs/deviations.md`), at the
+                    // transport's spot (the Mission interface's `+0x10` = 1).
+                    self.overlays.mission_start = 1;
                     15
                 } else if self.overlays.info.kind == 4 && !back_country {
                     4
@@ -938,6 +950,7 @@ impl Flow {
                 }
                 if self.target == event_id && !back_country(self.target) {
                     self.phase = 3;
+                    self.overlays.mission_start = 1;
                     self.request = Some((15, 0));
                     return;
                 }

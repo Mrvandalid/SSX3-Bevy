@@ -80,9 +80,10 @@ pub struct GameHud {
     sprites: Vec<Entity>,
     meshes: Vec<(Entity, Handle<Mesh>, Option<ssx3_hud::Prim>)>,
     materials: Vec<(Source, Handle<ColorMaterial>)>,
-    /// The UI's buttons pressed since the last tick (Start, Cross, Triangle),
+    /// The UI's buttons pressed since the last tick (Start, Cross, Triangle,
+    /// Square),
     /// the directions held and how long (their repeat).
-    pressed: [bool; 3],
+    pressed: [bool; 4],
     held: [bool; 4],
     repeat: [u32; 4],
     /// `SSX3_UI_KEYS`: (game tick, key) to press.
@@ -236,6 +237,15 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
     let mut flow = ssx3_hud::flow::Flow::default();
     flow.overlays.info = info;
     flow.overlays.records = records;
+    // The session overlay's areas (`0x440370`) and the world's kind-2
+    // starts (`pathman_find_start` falls back to the first record).
+    flow.overlays.session_areas = exe.as_ref().map(ssx3_hud::session::areas).unwrap_or_default();
+    if let Some(r) = ride.as_ref() {
+        let c = &r.race.course;
+        let w = &mut flow.overlays.world;
+        w.starts = c.spots.iter().map(|&(id, p, _)| (id, p.to_array())).collect();
+        w.first = c.starts.first().map(|s| s.0).or_else(|| c.spots.first().map(|s| s.1)).map(|p| p.to_array());
+    }
     // Arrived by World Circuit's transport (the port's stand-in for the
     // streamed event): placed as state 15 does.
     flow.arrive = setup.as_deref().is_some_and(|s| s.arrive);
@@ -273,7 +283,7 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
         sprites: Vec::new(),
         meshes: Vec::new(),
         materials: Vec::new(),
-        pressed: [false; 3],
+        pressed: [false; 4],
         held: [false; 4],
         repeat: [0; 4],
         script,
@@ -298,12 +308,12 @@ fn read_ui(
     inspect: Option<Res<crate::inspect::Inspect>>,
     args: Res<crate::Args>,
     race_epoch: Res<crate::mode::RaceEpoch>,
-    mut last_pro: Local<crate::mode::Fresh<[bool; 3]>>,
+    mut last_pro: Local<crate::mode::Fresh<[bool; 4]>>,
 ) {
     let last_pro = last_pro.get(&race_epoch);
     let Some(mut hud) = hud else { return };
     let mut held = [KeyCode::ArrowUp, KeyCode::ArrowDown, KeyCode::ArrowLeft, KeyCode::ArrowRight].map(|k| keys.pressed(k));
-    let mut pressed = [keys.just_pressed(KeyCode::Escape), keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space), keys.just_pressed(KeyCode::Backspace)];
+    let mut pressed = [keys.just_pressed(KeyCode::Escape), keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space), keys.just_pressed(KeyCode::Backspace), keys.just_pressed(KeyCode::Delete)];
     // --no-pad ignores the pads, as the ride and the front end do.
     let procon = procon.filter(|_| !args.no_pad);
     if let Some(p) = procon.as_deref() {
@@ -311,8 +321,8 @@ fn read_ui(
         for (h, b) in held.iter_mut().zip([button::UP, button::DOWN, button::LEFT, button::RIGHT]) {
             *h |= p.pressed(b);
         }
-        let now = [p.pressed(PRO_PLUS), p.pressed(button::SOUTH), p.pressed(PRO_NORTH)];
-        for i in 0..3 {
+        let now = [p.pressed(PRO_PLUS), p.pressed(button::SOUTH), p.pressed(PRO_NORTH), p.pressed(button::WEST)];
+        for i in 0..4 {
             pressed[i] |= now[i] && !last_pro[i];
         }
         *last_pro = now;
@@ -324,7 +334,7 @@ fn read_ui(
         for (h, b) in held.iter_mut().zip([GamepadButton::DPadUp, GamepadButton::DPadDown, GamepadButton::DPadLeft, GamepadButton::DPadRight]) {
             *h |= pad.pressed(b);
         }
-        for (p, b) in pressed.iter_mut().zip([GamepadButton::Start, GamepadButton::South, GamepadButton::North]) {
+        for (p, b) in pressed.iter_mut().zip([GamepadButton::Start, GamepadButton::South, GamepadButton::North, GamepadButton::West]) {
             *p |= pad.just_pressed(b);
         }
     }
@@ -332,7 +342,7 @@ fn read_ui(
     // and the directions stay as the freeze found them: the menus, like the
     // rider, take nothing.
     if inspect.is_some_and(|i| i.frozen) {
-        hud.pressed = [false; 3];
+        hud.pressed = [false; 4];
         return;
     }
     hud.held = held;
@@ -447,12 +457,13 @@ pub fn tick(
     mut clock: ResMut<crate::rand_clock::RandClock>,
     mut audio: crate::audio::Audio,
     mut mixer: ResMut<crate::audio::Mixer>,
-    music: Option<ResMut<crate::race_music::RaceMusic>>,
+    mut music: Option<ResMut<crate::race_music::RaceMusic>>,
     mut next: ResMut<NextState<crate::mode::AppState>>,
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
     (args, setup, mut career, mut choices): (Res<crate::Args>, Option<ResMut<crate::mode::RaceSetup>>, ResMut<crate::save::Career>, ResMut<crate::ride::CameraChoices>),
     mut stream: Option<ResMut<crate::stream::WorldStream>>,
+    (mut timers, mut frame): (ResMut<crate::audio::SoundTimers>, ResMut<crate::audio::AudioFrame>),
 ) {
     let (Some(mut ride), Some(mut hud)) = (ride, hud) else { return };
     let hud = &mut *hud;
@@ -490,6 +501,7 @@ pub fn tick(
             "start" => pressed[0] = true,
             "next" => pressed[1] = true,
             "back" => pressed[2] = true,
+            "option" => pressed[3] = true,
             "up" => held[0] = true,
             "down" => held[1] = true,
             "left" => held[2] = true,
@@ -508,7 +520,7 @@ pub fn tick(
         let n = hud.repeat[i];
         dirs[i] = n == 1 || (n >= 25 && (n - 25) % 12 == 0);
     }
-    let input = ui::Input { dirs, select: false, next: pressed[0] || pressed[1], previous: pressed[2], option: false, misc: false };
+    let input = ui::Input { dirs, select: false, next: pressed[0] || pressed[1], previous: pressed[2], option: pressed[3], misc: false };
     // A trick event's results as each rider finishes (`score_results`,
     // the handler's `+0x44`, from `rider_result_submit` before the run's
     // submission): its score (`trick+0x198`) or its DNF; once the race is
@@ -537,7 +549,7 @@ pub fn tick(
             // `score_event_finished` for a rider with a profile (yours, slot
             // 0), in World Circuit outside free ride.
             if k == 0 && t.event.done && t.event.mode == 0 {
-                let medal = career.event_finished(&player_name, you, t.event.event as u8, t.event.event_type, t.event.places[0], t.event.results[0]);
+                let medal = career.event_finished(&player_name, you, t.event.event as u8, t.event.event_type, t.event.places[0], t.event.results[0], &mut || clock.draw());
                 hud.flow.overlays.info.medal = medal;
                 if let Some(c) = career.map_career(you) {
                     hud.flow.overlays.career = c;
@@ -615,7 +627,7 @@ pub fn tick(
             let drift = h.event.results(&times);
             let e = &h.event;
             let name = ssx3_hud::overlay::slot_name(&hud.strings, 0);
-            let medal = career.heat_done(&name, you, h.id, e.done.then_some((e.places[0], e.results[0])), drift);
+            let medal = career.heat_done(&name, you, h.id, e.done.then_some((e.places[0], e.results[0])), drift, &mut || clock.draw());
             let n = times.len();
             let info = &mut hud.flow.overlays.info;
             info.order = e.order[..n].to_vec();
@@ -661,6 +673,16 @@ pub fn tick(
         // chosen, one view.
         let o = &mut hud.flow.overlays;
         (o.options, o.cameras, o.views) = (career.options, choices.0.0, 1);
+        // What the session overlay reads: where the player is, its money.
+        if let Some(p) = r.race.racers.first() {
+            o.world.player = p.board.pos.to_array();
+        }
+        o.world.money = career.money(you);
+        // What the message center reads: the character's messages, taken
+        // again whenever it isn't up.
+        if !o.showing(0x22) {
+            o.mailbox = career.mailbox(you);
+        }
         // The section tick's event change, before the state step
         // (`gamemodule_tick`: the world's tick, `section_tick`, the game).
         if let Some(s) = stream.as_deref_mut() {
@@ -671,6 +693,11 @@ pub fn tick(
         hud.flow.tick_with(&ctx, &input, pressed[0], &status, &mut calls);
         if let Some(s) = stream.as_deref_mut() {
             s.streaming.side_done = hud.flow.side_done();
+        }
+        // The message center's changes kept in the career.
+        if std::mem::take(&mut hud.flow.overlays.mail_changed) {
+            let m = hud.flow.overlays.mailbox.clone();
+            career.set_mailbox(&player_name, you, &m);
         }
         // A tool's (`SSX3_NIS=situation[:a,b,c]`): that situation played on
         // channel 0 as the race starts (state 4), its roles 0–2 cast with
@@ -775,15 +802,16 @@ pub fn tick(
                     r.dnf = true;
                 }
             }
-            // State 15: the player at the event's transport spot (kind 2, id
-            // 1), at rest. A race's riders (an event's AI, its heats) can't
+            // State 15: the player at the kind-2 start the Mission interface
+            // names (`+0x10`: 1 the transport's spot, or a session point),
+            // at rest. A race's riders (an event's AI, its heats) can't
             // be put away in place here: the port leaves for free ride on
             // the event's course and places the player there on arriving
             // (`docs/deviations.md`).
             ssx3_hud::flow::Event::Teleport => {
                 let alone = ride.race.racers.len() == 1 && ride.heats.is_none() && ride.trick.is_none();
                 if alone {
-                    if let Some((point, dir)) = ride.race.course.spot(1) {
+                    if let Some((point, dir)) = ride.race.course.spot(hud.flow.overlays.mission_start) {
                         let r = &mut *ride;
                         r.race.reset_to_start(&r.world, 0, point, dir);
                         hud.hud.progress.place(0);
@@ -820,6 +848,15 @@ pub fn tick(
                 }
             }
             ssx3_hud::flow::Event::SoundReset => sounds.race_sound_reset(),
+            // `music_next_song` (`0x28F808`): its `+0x5828` set when it
+            // changed the song, which the next resume reads.
+            ssx3_hud::flow::Event::NextSong => {
+                if let Some(m) = music.as_deref_mut()
+                    && m.next_song(&mut timers.table, &mut || clock.draw(), &mixer)
+                {
+                    frame.set_next_song();
+                }
+            }
         }
     }
     // The script engine's tick (`scriptengine_tick`, after the state step

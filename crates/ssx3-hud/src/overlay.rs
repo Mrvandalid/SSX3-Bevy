@@ -19,6 +19,9 @@
 use crate::eventselect::{self, Chosen, Map};
 use crate::fe_async::AsyncTextures;
 use crate::records::Records;
+use crate::mail::Mailbox;
+use crate::messages::{Center, CenterOut, View, ViewOut};
+use crate::session::{self, Session};
 use crate::ui::{self, Ctx, Owner, Screen, StateEvent, flag};
 use ssx3_formats::lui::name_hash;
 
@@ -231,6 +234,12 @@ pub enum Request {
     /// (`cam_ctrl_choose` on that view's chase controller): the player
     /// (0, 1) and the camera's id (0x3C Near, 0x3D Mid, 0x3E Far).
     Camera(usize, u32),
+    /// The session overlay's Yes (`0x208C70`): the Mission interface's
+    /// `+0x10` the point ([`Overlays::mission_start`]), the music on to its
+    /// next song (`music_next_song`, `0x28F808`), the game state popped,
+    /// every overlay closing (gp−0x9F4 = 3) and state 15 asked (not at
+    /// once).
+    Session(u32),
 }
 
 #[derive(Debug, Clone)]
@@ -309,6 +318,12 @@ enum Kind {
     /// (`ov_lodge_setup` `0x1F71E0`, `ov_lodge_start` `0x1F7258`,
     /// `ov_lodge_exit` `0x1F72E0`, `ov_lodge_yesno_event` `0x1F7328`).
     Lodge,
+    /// The session points (32, `38session`, vtable `0x472F60`;
+    /// [`crate::session`]), made by its setup.
+    Session(Option<Box<Session>>),
+    /// The message center (34, `112messagecenter`, vtable `0x473F58`;
+    /// [`crate::messages`]) and its view, made by its setup.
+    Messages(Option<Box<Center>>),
 }
 
 /// A state on the stack (`uistate_new`).
@@ -387,6 +402,20 @@ pub struct Overlays {
     /// overlay shows; and the views (the riders' manager's `+0x10`).
     pub cameras: [u32; 2],
     pub views: u32,
+    /// The session areas' table (`0x440370`), from the executable.
+    pub session_areas: Vec<session::Area>,
+    /// What the session overlay reads of the world: the kind-2 starts,
+    /// where the player is, its money.
+    pub world: session::World,
+    /// The Mission interface's `+0x10` (interface 10): the kind-2 start
+    /// state 15 puts the player at (1 from the transport, a session point
+    /// from the session overlay).
+    pub mission_start: u32,
+    /// The player's character's messages (its record's store and the
+    /// message center's flags), which the message center reads and
+    /// changes; `mail_changed` once it has, for the game to keep.
+    pub mailbox: Mailbox,
+    pub mail_changed: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -467,6 +496,8 @@ impl Overlays {
             0x21 => Kind::Map(None),
             7 => Kind::Options(None),
             0x1F => Kind::Lodge,
+            0x20 => Kind::Session(None),
+            0x22 => Kind::Messages(None),
             _ => return false,
         };
         // `uistate_new` (`0x39DDF0`) leaves the state word at 0x218: phase
@@ -614,6 +645,12 @@ impl Overlays {
                             self.remove_pda();
                         }
                     }
+                    // The session's exit (`0x208BC0`): its slot given back.
+                    if let Kind::Session(Some(se)) = &mut s.kind {
+                        se.textures = std::mem::take(&mut self.textures);
+                        se.exit();
+                        self.textures = std::mem::take(&mut se.textures);
+                    }
                     s.phase = 8;
                     s.active = false;
                     s.drawn = false;
@@ -692,6 +729,10 @@ impl Overlays {
                 screen.tick(ctx, &mut owner)
             };
             s.screens[k] = screen;
+            // The message view's threads are its own state's.
+            if matches!(s.kind, Kind::Messages(_)) && k > s.main {
+                continue;
+            }
             for e in events {
                 match e {
                     StateEvent::Running => s.phase = 3,
@@ -823,7 +864,83 @@ impl Overlays {
             Kind::Map(_) => self.map_setup(ctx, s),
             Kind::Options(_) => self.options_setup(ctx, s),
             Kind::FsStandings => self.fs_standings_setup(ctx, s),
+            Kind::Session(_) => self.session_setup(ctx, s),
+            // `0x1E3DA0` (from the pause menu, `+0x18` = 2: no PDA of its
+            // own, the game state left alone).
+            Kind::Messages(_) => {
+                if !load(ctx, s, "112messagecenter", true) {
+                    return;
+                }
+                self.hide += 1;
+                let c = Center::setup(ctx, &mut s.screens[s.main], &self.mailbox, 2);
+                s.kind = Kind::Messages(Some(Box::new(c)));
+            }
         }
+    }
+
+    /// The message center's view opened or closed as its events asked: the
+    /// view's screen (`113ViewMessage` with its thread 0) loaded, set up
+    /// and entered (a child state pushed, `uistack_push_child`), or dropped
+    /// (the center told 0x14, `0x1E4658`, the list refilled; the view
+    /// closed at once).
+    fn messages_views(&mut self, ctx: &Ctx, s: &mut State) {
+        let Kind::Messages(Some(c)) = &mut s.kind else { return };
+        if std::mem::take(&mut c.closing) {
+            s.screens.truncate(s.main + 1);
+            c.view_closed(ctx, &mut s.screens[s.main], &self.mailbox);
+        }
+        if let Some(v) = c.opening.take()
+            && let Some(data) = ctx.lui.screen("113ViewMessage")
+        {
+            let mut screen = Screen::new(ctx, &data);
+            screen.play(0, false);
+            let v = View::setup(&mut screen, v.id, v.number);
+            v.transition_in(ctx, &mut screen, &self.mailbox, true);
+            // The child's start: its root active.
+            screen.activate(ctx, &mut Quiet, 0, true);
+            s.screens.push(screen);
+            c.view = Some(v);
+        }
+        let acts = std::mem::take(&mut c.acts);
+        if let Some(screen) = s.screens.get_mut(s.main) {
+            let mut screen = std::mem::take(screen);
+            {
+                let mut owner = StateOwner { o: self, kind: &mut s.kind, newest: None };
+                for (k, on) in acts {
+                    screen.activate(ctx, &mut owner, k, on);
+                }
+            }
+            s.screens[s.main] = screen;
+        }
+    }
+
+    /// The session's setup (`0x2086F0`): `38session` with its thread 0 as
+    /// the state's screen, the HUD hidden, then the overlay's own
+    /// ([`Session::setup`]) for the event's area (NewRace's event record's
+    /// id in the areas' table, `0x154668`).
+    fn session_setup(&mut self, ctx: &Ctx, s: &mut State) {
+        if !load(ctx, s, "38session", true) {
+            return;
+        }
+        self.hide += 1;
+        let screen = &mut s.screens[s.main];
+        let area = self.session_areas.iter().find(|a| a.event == self.info.event_id);
+        let mut se = Session::setup(ctx, screen, area, &self.world, std::mem::take(&mut self.textures));
+        self.textures = std::mem::take(&mut se.textures);
+        s.kind = Kind::Session(Some(Box::new(se)));
+        self.session_screen(ctx, s, |_, _, _, _| {});
+    }
+
+    /// A routine of the session overlay on its screen, with the loader
+    /// lent it; then the activations it asked for (with the state's owner,
+    /// so the menus' focus events come back to it).
+    fn session_screen(&mut self, ctx: &Ctx, s: &mut State, f: impl FnOnce(&mut Session, &Ctx, &mut Screen, &session::World)) {
+        if s.screens.is_empty() {
+            return;
+        }
+        let mut screen = std::mem::take(&mut s.screens[s.main]);
+        StateOwner { o: self, kind: &mut s.kind, newest: None }.session_do(ctx, &mut screen, f);
+        s.screens[s.main] = screen;
     }
 
     /// `ov_fsstandings_setup` (`0x1E5BC8`): `42freestyle_standings` and the
@@ -1094,6 +1211,14 @@ impl Overlays {
             });
             return false;
         }
+        // `0x208838`: entering again, the points listed; never done.
+        if let Kind::Session(_) = s.kind {
+            let again = s.again;
+            self.session_screen(ctx, s, |se, ctx, sc, w| {
+                se.transition_in(ctx, sc, again, w);
+            });
+            return false;
+        }
         if let Kind::Standings(st) = &mut s.kind {
             if std::mem::take(&mut st.fill) {
                 self.standings_fill(ctx, s);
@@ -1165,6 +1290,15 @@ impl Overlays {
                 0
             });
         }
+        // `0x208B48`: after the base's, the popup's menu off and hidden.
+        if let Kind::Session(_) = s.kind {
+            self.session_screen(ctx, s, |se, _, sc, _| se.start(sc));
+        }
+        // `0x1E41B0`: the list's menu active.
+        if let Kind::Messages(Some(c)) = &mut s.kind {
+            c.start(&mut s.screens[s.main]);
+            self.messages_views(ctx, s);
+        }
         // The rest of each start: the player's lines pulse
         // (`@TextPulseWhiteOrange` back and forth, `0x20A738`); before the
         // race the player's name (`0x1FBC20`), in the standings its name and
@@ -1228,6 +1362,22 @@ impl Overlays {
                 0
             });
         }
+        // The message center's views opened or closed by its events.
+        if let Kind::Messages(_) = s.kind {
+            self.messages_views(ctx, s);
+        }
+        // The session's: after input with Up or Down the highlight
+        // (`0x209348` → `0x209EC0`); then `ov_update` and its own
+        // (`0x2093B8`).
+        if let Kind::Session(_) = s.kind {
+            let up_down = input.dirs[0] || input.dirs[1];
+            self.session_screen(ctx, s, |se, _, sc, _| {
+                if up_down {
+                    se.highlight(sc);
+                }
+                se.update(sc);
+            });
+        }
         // The options' "before drawing" (`0x1FA148`), each frame.
         if let Kind::Options(_) = s.kind
             && let Some(screen) = s.screens.get_mut(s.main)
@@ -1251,7 +1401,13 @@ impl Overlays {
         if *input == ui::Input::default() {
             return;
         }
-        for k in 0..s.screens.len() {
+        // With the message view up, the view (the child on top) takes the
+        // input alone.
+        let from = match &s.kind {
+            Kind::Messages(Some(c)) if c.view.is_some() => s.main + 1,
+            _ => 0,
+        };
+        for k in from..s.screens.len() {
             let mut screen = std::mem::take(&mut s.screens[k]);
             let took = {
                 let newest = main_unless(&mut s.screens, s.main, k);
@@ -1897,9 +2053,36 @@ impl StateOwner<'_> {
         }
         r
     }
+
+    /// A routine of the session overlay on its screen, the loader lent it,
+    /// then the activations it asked for.
+    fn session_do(&mut self, ctx: &Ctx, screen: &mut Screen, f: impl FnOnce(&mut Session, &Ctx, &mut Screen, &session::World)) {
+        let Kind::Session(Some(se)) = &mut *self.kind else { return };
+        se.textures = std::mem::take(&mut self.o.textures);
+        f(se, ctx, screen, &self.o.world);
+        self.o.textures = std::mem::take(&mut se.textures);
+        let acts = std::mem::take(&mut se.acts);
+        for (k, on) in acts {
+            screen.activate(ctx, self, k, on);
+        }
+    }
 }
 
 impl Owner for StateOwner<'_> {
+    /// The message center's list asks with its screen (`0x1E45C0`: the
+    /// window scrolled refills it).
+    fn menu_ask(&mut self, ctx: &Ctx, screen: &mut Screen, menu: usize, n: u32, index: u8) -> u32 {
+        if let Kind::Messages(Some(c)) = &mut *self.kind
+            && c.view.is_none()
+        {
+            let mail = std::mem::take(&mut self.o.mailbox);
+            let r = c.answer(ctx, screen, &mail, n, index);
+            self.o.mailbox = mail;
+            return r;
+        }
+        self.menu_query(menu, n, index)
+    }
+
     /// `0x1FAB38` for the options: back the thread alone; else both.
     fn list_query(&mut self, _screen: &mut Screen, _list: usize, n: u32) -> u32 {
         match self.kind {
@@ -1917,13 +2100,59 @@ impl Owner for StateOwner<'_> {
             }
             return;
         }
+        // `0x1E4248` (the list) and, with the view up, `0x1E5848` (the
+        // view's, its screen not the state's main one).
+        if let Kind::Messages(Some(c)) = &mut *self.kind {
+            let mut mail = std::mem::take(&mut self.o.mailbox);
+            let before = mail.clone();
+            match (c.view, self.newest.as_deref_mut()) {
+                (Some(v), Some(center)) => {
+                    if v.event(&mut mail, event) == ViewOut::Close {
+                        c.closing = true;
+                    }
+                    let _ = center;
+                }
+                _ => match c.event(ctx, screen, &mut mail, element, event) {
+                    CenterOut::View(id, number) => c.opening = Some(View { id, number }),
+                    CenterOut::Close => {
+                        if let Some(fr) = screen.labelled("TransitionOut") {
+                            screen.play(fr, true);
+                        }
+                        self.o.ops.push(Op::CloseTop);
+                    }
+                    CenterOut::None => {}
+                },
+            }
+            if mail != before {
+                self.o.mail_changed = true;
+            }
+            self.o.mailbox = mail;
+            return;
+        }
+        // `0x208C70`: Back without the popup closes the overlay at once
+        // (`uistack_close_top` and its phase 7); Yes goes to the point.
+        if let Kind::Session(_) = self.kind {
+            let mut out = session::Outcome::None;
+            self.session_do(ctx, screen, |se, ctx, sc, w| out = se.event(ctx, sc, w, element, event));
+            match out {
+                session::Outcome::Close => self.o.ops.push(Op::CloseTopNow),
+                session::Outcome::Go(point) => {
+                    self.o.mission_start = point;
+                    self.o.game_states.pop();
+                    self.o.after = 3;
+                    self.o.requests.push(Request::Session(point));
+                }
+                session::Outcome::None => {}
+            }
+            return;
+        }
         let newest = self.newest.as_deref_mut();
         match self.kind {
             Kind::Options(_) => options_event(self.o, screen, element, event),
             Kind::Pause(p) => pause_event(self.o, p, screen, newest, element, event),
             Kind::YesNo(y) => yesno_event(self.o, y, screen, newest, element, event),
             Kind::Lodge => lodge_event(self.o, screen, element, event),
-            Kind::Pda | Kind::Map(_) => {}
+            Kind::Pda | Kind::Map(_) | Kind::Session(_) | Kind::Messages(_) => {}
             // `0x20D360`: chosen, the flow's next step after it.
             Kind::PreRace | Kind::PreTrick => {
                 if event == 5 {
@@ -1992,6 +2221,12 @@ impl Owner for StateOwner<'_> {
                 }
             }
             Kind::Pda => 0x101,
+            Kind::Session(_) => session::answers(n),
+            Kind::Messages(Some(c)) => match c.view {
+                Some(v) => v.answer(n),
+                None => 0x101,
+            },
+            Kind::Messages(None) => 0x101,
             // `0x208658` (`0x202780`): chosen, misc and 9 neither (the map
             // plays its own sounds); else both.
             Kind::Map(_) => {
@@ -2167,9 +2402,12 @@ fn pause_event(o: &mut Overlays, p: &mut Pause, screen: &mut Screen, newest: Opt
                 }
                 // Options: overlay 7 over the menu.
                 3 => o.ops.push(Op::Open(7)),
-                // Audio (the front end's state), Session (32),
-                // Messages (34), the challenges' dialogs (25â€“27): not
-                // ported; the menu stays.
+                // Session: overlay 32 over the menu.
+                10 => o.ops.push(Op::Open(0x20)),
+                // Messages: the message center (34) over the menu.
+                12 => o.ops.push(Op::Open(0x22)),
+                // Audio (the front end's state), the challenges' dialogs
+                // (25–27): not ported; the menu stays.
                 _ => p.leaving = false,
             }
         }
@@ -2456,6 +2694,132 @@ mod tests {
             o.tick(&ctx, &idle);
         }
         assert!(o.stack.is_empty());
+    }
+
+    /// The session overlay on Snow Jam's area (event 0, seven points): the
+    /// list from Top of Run, the menu on the nearest open start, a point
+    /// chosen, the popup's Yes going there; Back closing it.
+    #[test]
+    fn retail_the_session_points() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let a = crate::Assets::load(&root).unwrap();
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
+        let exe = ssx3_formats::elf::Image::parse(&read("SLES_516.97")).unwrap();
+        let strings = Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/OVAMER.LOC")).unwrap()]);
+        let ctx = Ctx { lui: &a.textures, strings: &strings, fonts: [&a.fefont, &a.hudfont] };
+        let areas = session::areas(&exe);
+        assert_eq!(areas.len(), 22);
+        let area = areas.iter().find(|a| a.event == 0).unwrap();
+        assert_eq!((area.picture.as_str(), area.count), ("ses_ARA1", 7));
+        let starts: Vec<(u32, [f32; 3])> = (1..=7).map(|i| (i, [i as f32 * 1000.0, 0.0, 0.0])).collect();
+        let world = session::World { starts, first: None, player: [3100.0, 0.0, 0.0], money: 1234 };
+        let mut o = Overlays { session_areas: areas, world, ..Overlays::default() };
+        (o.info.kind, o.info.event_id) = (4, 0);
+        let idle = Input::default();
+        let open = |o: &mut Overlays| {
+            o.open(0x20);
+            for _ in 0..60 {
+                o.tick(&ctx, &idle);
+            }
+        };
+        open(&mut o);
+        o.draw(&ctx, &mut ui::Output::default());
+        {
+            let s = &o.stack[0];
+            let screen = &s.screens[s.main];
+            let text = |n: &str| {
+                let ui::Data::Text(t) = &screen.elements[screen.find_name(n).unwrap()].data else { panic!() };
+                t.lines.iter().map(|l| String::from_utf16_lossy(l)).collect::<Vec<_>>().join(" ")
+            };
+            assert_eq!(text("SessionPoint0"), strings.get(name_hash("kT_CMNTopOfRun")).unwrap());
+            assert_eq!(text("SessionPoint6"), strings.get(name_hash("kT_CMNBottomOfRun")).unwrap());
+            assert!(text("SessionPoint3").ends_with(" 4"));
+            assert!(!screen.elements[screen.find_name("SessionPoint7").unwrap()].is(flag::VISIBLE));
+            let ui::Data::Menu(m) = &screen.elements[screen.find_name("SessionViewPoints").unwrap()].data else { panic!() };
+            assert_eq!(m.selected, 2, "nearest open start: id 3");
+        }
+        let press = |o: &mut Overlays, input: Input| {
+            o.tick(&ctx, &input);
+            o.tick(&ctx, &idle);
+        };
+        // Down to point 4, chosen: the popup; Yes.
+        press(&mut o, Input { dirs: [false, true, false, false], ..Input::default() });
+        press(&mut o, Input { next: true, ..Input::default() });
+        let s = &o.stack[0];
+        let screen = &s.screens[s.main];
+        assert!(screen.elements[screen.find_name("ConfirmPopup").unwrap()].is(flag::VISIBLE));
+        press(&mut o, Input { next: true, ..Input::default() });
+        assert_eq!(o.requests, [Request::Session(4)]);
+        assert_eq!((o.mission_start, o.after), (4, 3));
+        // Back closes it at once.
+        let mut o = Overlays { session_areas: o.session_areas.clone(), world: o.world.clone(), info: o.info.clone(), ..Overlays::default() };
+        open(&mut o);
+        press(&mut o, Input { previous: true, ..Input::default() });
+        assert!(o.stack.iter().all(|s| s.phase == 8 || !s.active), "{:?}", o.stack.iter().map(|s| (s.id, s.phase)).collect::<Vec<_>>());
+    }
+
+    /// The message center: two messages newest first, then the FAQ's five
+    /// folders; a message viewed (read), back to the list; a folder opened;
+    /// a message deleted with Square.
+    #[test]
+    fn retail_the_message_center() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let a = crate::Assets::load(&root).unwrap();
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
+        let strings = Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/OVAMER.LOC")).unwrap()]);
+        let ctx = Ctx { lui: &a.textures, strings: &strings, fonts: [&a.fefont, &a.hudfont] };
+        let mut mail = Mailbox::default();
+        mail.add(0, 0, &mut || 0);
+        mail.add(0xFC, 0, &mut || 1);
+        let mut o = Overlays { mailbox: mail, ..Overlays::default() };
+        let idle = Input::default();
+        let tick = |o: &mut Overlays, input: Input| {
+            o.tick(&ctx, &input);
+            for _ in 0..40 {
+                o.tick(&ctx, &idle);
+            }
+        };
+        o.open(0x22);
+        tick(&mut o, idle);
+        tick(&mut o, idle);
+        o.draw(&ctx, &mut ui::Output::default());
+        let text = |o: &Overlays, k: usize, n: &str| {
+            let s = &o.stack[0];
+            let screen = &s.screens[k];
+            let ui::Data::Text(t) = &screen.elements[screen.find_name(n).unwrap()].data else { panic!() };
+            t.lines.iter().map(|l| String::from_utf16_lossy(l)).collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(text(&o, 0, "Number0"), "1.");
+        assert_eq!(text(&o, 0, "Number2"), "+");
+        assert_eq!(text(&o, 0, "TotalMessagesLabel"), "Total messages: 2");
+        assert_eq!(text(&o, 0, "UnreadMessagesLabel"), "Unread: 2");
+        // The newest (0xFC) viewed: read, its view up; back closes it.
+        tick(&mut o, Input { next: true, ..idle });
+        assert!(o.mail_changed && o.mailbox.is_read(1));
+        assert_eq!(o.stack[0].screens.len(), 2);
+        o.draw(&ctx, &mut ui::Output::default());
+        assert!(!text(&o, 1, "MessageLine0").is_empty());
+        tick(&mut o, Input { previous: true, ..idle });
+        assert_eq!(o.stack[0].screens.len(), 1);
+        // Down twice to the first folder: opened.
+        tick(&mut o, Input { dirs: [false, true, false, false], ..idle });
+        tick(&mut o, Input { dirs: [false, true, false, false], ..idle });
+        tick(&mut o, Input { next: true, ..idle });
+        assert!(o.mailbox.flag(7));
+        o.draw(&ctx, &mut ui::Output::default());
+        assert_eq!(text(&o, 0, "Number2"), "-");
+        assert_eq!(text(&o, 0, "Number3"), " >");
+        // Up twice, Square: the newest deleted.
+        tick(&mut o, Input { dirs: [true, false, false, false], ..idle });
+        tick(&mut o, Input { dirs: [true, false, false, false], ..idle });
+        tick(&mut o, Input { option: true, ..idle });
+        assert_eq!(o.mailbox.entries, [(0, 0)]);
+        // Back closes the center.
+        tick(&mut o, Input { previous: true, ..idle });
+        for _ in 0..60 {
+            o.tick(&ctx, &idle);
+        }
+        assert!(o.stack.iter().all(|s| s.phase == 8 || !s.active));
     }
 
     #[test]
