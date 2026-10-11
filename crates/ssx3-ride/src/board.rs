@@ -1876,6 +1876,10 @@ impl Board {
         // (`+0x14`, `+0x10`) go on: `rider_place` and the machine's reset
         // (`0x111890`) leave them.
         (b.ticks, b.left_ground, b.touched) = (self.ticks, self.left_ground, self.touched);
+        // `rider_place` clears `+0x2DC`, `+0x2E0` and the boost `+0x2FC` but
+        // leaves the speed cap (`+0x2E4`) and the boost pads' times
+        // (`+0x2E8`, `+0x2EC`).
+        (b.cap, b.speed_boost, b.trick_boost) = (self.cap, self.speed_boost, self.trick_boost);
         b.vel = b.heading * speed;
         *self = b;
     }
@@ -1891,6 +1895,9 @@ impl Board {
         // (`+0x14`, `+0x10`) go on: `rider_place` and the machine's reset
         // (`0x111890`) leave them.
         (b.ticks, b.left_ground, b.touched) = (self.ticks, self.left_ground, self.touched);
+        // The speed cap (`+0x2E4`) goes on too (`rider_place` leaves it; the
+        // reset's entry cleared the boost pads' times).
+        (b.cap, b.speed_boost, b.trick_boost) = (self.cap, self.speed_boost, self.trick_boost);
         b.vel = Vec3::new(b.heading.x, b.heading.y, 0.0) * 833.3334;
         // A reset midpoint defers smoothing until placement has cleared
         // the old records, as `state_reset` before `rider_smooth_values`.
