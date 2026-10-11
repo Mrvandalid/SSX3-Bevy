@@ -222,6 +222,9 @@ pub struct RaceMusic {
     /// `music_session_start`'s music done in a challenge: its DJ part
     /// waits for the speech's next tick (`crate::speech`).
     pub session_dj: bool,
+    /// `sound_mission_success`'s announcer (`arcade_level_line(1)`), for
+    /// the speech's next tick.
+    pub mission_line: bool,
 }
 
 /// A call of the game's flow on the music, made in the music's next tick.
@@ -239,6 +242,15 @@ pub enum MusicCall {
     /// `music_session_start` (`0x286FD0`, the challenge's screen before
     /// the run chosen).
     SessionStart,
+    /// `music_challenge_begin` (`0x29D3F8`, a Big Challenge's start or
+    /// retry chosen).
+    ChallengeBegin,
+    /// `music_challenge_end` (`0x29D408`) with the challenge's music kind.
+    ChallengeEnd { kind: i32 },
+    /// `music_challenge_fail` (`0x29D8D8`; `fe_sound` for its argument 0).
+    ChallengeFail { fe_sound: bool },
+    /// `sound_mission_success` (`0x29D608`)'s music.
+    MissionSuccess,
 }
 
 /// The music's view of a World Circuit event (`newrace_event_record`'s id,
@@ -507,6 +519,7 @@ fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<Musi
         song_starts: Vec::new(),
         calls: Vec::new(),
         session_dj: false,
+        mission_line: false,
     });
 }
 
@@ -523,6 +536,7 @@ pub(crate) fn tick(
     mut timers: ResMut<audio::SoundTimers>,
     mut clock: ResMut<crate::rand_clock::RandClock>,
     (career, setup, args): (Res<crate::save::Career>, Option<Res<crate::mode::RaceSetup>>, Res<Args>),
+    mut sounds: ResMut<crate::ride_sound::RideSounds>,
 ) {
     let Some(ride) = ride else { return };
     let timers = &mut *timers;
@@ -608,6 +622,25 @@ pub(crate) fn tick(
                     rm.session_dj = true;
                 }
             }
+            // The challenge's end stops the sound's first rider's tumble
+            // loops and the trick loop (`sound_tumble_slide_stop`,
+            // `sound_tumble_roll_stop`, `sound_trick_loop_stop`) before
+            // its music; the failure, when it acts, plays `fe_sound(14)`
+            // (MAIN 18, mix 5) for its 0 and stops them too.
+            MusicCall::ChallengeBegin => music.challenge_begin(),
+            MusicCall::ChallengeEnd { kind } => {
+                sounds.departure_stops();
+                music.challenge_end(kind, &mut timers.table, &mut draw, &mut io);
+            }
+            MusicCall::ChallengeFail { fe_sound } => {
+                if music.challenge_fail() {
+                    if fe_sound {
+                        audio.play(audio::bank::MAIN, 18, mixer.voice(ssx3_audio::mix::cat::EFFECTS), 127, 0.0, 1.0);
+                    }
+                    sounds.departure_stops();
+                }
+            }
+            MusicCall::MissionSuccess => music.mission_success(),
         }
     }
     // The countdown's counts 3, 2, 1 and Go, as `ride_sound` hears them.

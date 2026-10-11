@@ -300,6 +300,13 @@ pub struct Music {
     last_cue: i32,
     /// `+0x627C` (set by the world's load): Go cues 0, else 0x25.
     go_cue_zero: bool,
+    /// A Big Challenge's music: `+0x5FD0` its end's kind (the challenge
+    /// record's `+0x22`), `+0x5FD4` its cue sent, `+0x5FD8` begun (its
+    /// screen's Yes); either flag holds the sections off
+    /// ([`Music::section_enter`]).
+    challenge_kind: i32,
+    challenge_on: bool,
+    challenge_begun: bool,
     /// `+0x6288`, `+0x628C` the intensity ramp and its frame count; the
     /// focused rider's level class.
     ramp_on: bool,
@@ -393,6 +400,9 @@ impl Music {
             cues_on: false,
             last_cue: -1,
             go_cue_zero: true,
+            challenge_kind: 0,
+            challenge_on: false,
+            challenge_begun: false,
             ramp_on: false,
             ramp: 0,
             level_class: 0,
@@ -1297,9 +1307,103 @@ impl Music {
                 self.setup.dj = false;
                 if in_race && !ambient {
                     self.start_race(0, false, false, out);
+                    self.challenge_kind = 0;
+                    self.challenge_on = false;
                 }
             }
             _ => {}
+        }
+    }
+
+    /// `music_challenge_begin` (`0x29D3F8`, a Big Challenge's start or
+    /// retry chosen on its screens): `+0x5FD8` set.
+    pub fn challenge_begin(&mut self) {
+        self.challenge_begun = true;
+    }
+
+    /// `music_challenge_end` (`0x29D408`, the mission started or restarted:
+    /// `challenge_end`, `wscript_mission_query`'s kind 3), with the
+    /// challenge's kind (`big_challenge_music` `0x154810`: the record's
+    /// `+0x22`). `+0x5FD8` cleared; the tumble and trick loops stopped (the
+    /// platform's, after); with the song's loop flag (`+0x4C`) event 8 when
+    /// cues are allowed and the flag cleared. Unless radio mode 2: on a hub
+    /// song (tags 1–3) the three music timers cancelled, the zone cue 0x12
+    /// (`music_cue_changed`) and a race song picked and started
+    /// (`music_start_race(0, 0, −1, 0)`); otherwise the kind kept
+    /// (`+0x5FD0`) and, once the song's loop bank is handed over
+    /// (`song_loop_bank_tick`, which sets the flag again), its cue (0x21 for
+    /// 1, 0x22 for 2, 0x26 for 3, −1 else) with `+0x5FD4` set; the flag
+    /// cleared.
+    pub fn challenge_end(&mut self, kind: i32, timers: &mut Timers, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
+        self.challenge_begun = false;
+        if self.song.as_ref().is_some_and(|s| s.loops) {
+            if self.setup.allows_cues() {
+                self.event(8);
+            }
+            if let Some(s) = self.song.as_mut() {
+                s.loops = false;
+            }
+        }
+        if self.setup.radio_mode == 2 {
+            return;
+        }
+        let tag = self.song.as_ref().map_or(-1, |s| s.tag);
+        if (1..=3).contains(&tag) {
+            timers.cancel(|c| matches!(c, Call::Music(TimerCall::Change | TimerCall::Dj | TimerCall::Retry)));
+            self.zone_cue_changed(0x12);
+            self.pick_race_song(draw);
+            self.start_race(0, false, false, out);
+            return;
+        }
+        self.challenge_kind = kind;
+        let cue = match kind {
+            1 => 0x21,
+            2 => 0x22,
+            3 => 0x26,
+            _ => -1,
+        };
+        // `song_loop_bank_tick`: the flag set for a song, and whether its
+        // loop bank is handed to PATH (the loops' stream open).
+        let handed = match self.song.as_mut() {
+            Some(s) => {
+                s.loops = true;
+                s.engine.is_some() && self.songs[s.index].loop_data.is_some()
+            }
+            None => false,
+        };
+        if handed {
+            self.cue(cue);
+            self.challenge_on = true;
+        }
+        if let Some(s) = self.song.as_mut() {
+            s.loops = false;
+        }
+    }
+
+    /// `music_challenge_fail` (`0x29D8D8(n)`: 0 a mission failed by its
+    /// script, 1 from `challenge_end`'s stop or abort): with the challenge's
+    /// cue sent (`+0x5FD4`), for 0 `fe_sound(14)`, the tumble and trick
+    /// loops stopped, cue 0x27, and `+0x5FD4`, `+0x5FD0` cleared. Whether
+    /// it acted (the platform plays the sound and stops the loops).
+    pub fn challenge_fail(&mut self) -> bool {
+        if !self.challenge_on {
+            return false;
+        }
+        self.cue(0x27);
+        self.challenge_on = false;
+        self.challenge_kind = 0;
+        true
+    }
+
+    /// `sound_mission_success` (`0x29D608`)'s music: with the challenge's
+    /// cue sent, cue 0x27 and `+0x5FD0`, `+0x5FD4` cleared. (Its sound,
+    /// MAIN 109, and the announcer's `arcade_level_line(1)` are the
+    /// platform's.)
+    pub fn mission_success(&mut self) {
+        if self.challenge_on {
+            self.cue(0x27);
+            self.challenge_kind = 0;
+            self.challenge_on = false;
         }
     }
 
@@ -1314,7 +1418,7 @@ impl Music {
     /// 0): a new section ends the old (its cue + 1) and starts with its
     /// cue; one owner at a time.
     fn section_enter(&mut self, n: i32) {
-        if self.section == n {
+        if self.challenge_on || self.challenge_begun || self.section == n {
             return;
         }
         if self.owner == -1 {

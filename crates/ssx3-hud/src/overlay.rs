@@ -3185,7 +3185,9 @@ fn pause_event(o: &mut Overlays, p: &mut Pause, screen: &mut Screen, newest: Opt
                 // their dialogs (25, 26).
                 7 => o.ops.push(Op::Open(0x19)),
                 8 => o.ops.push(Op::Open(0x1A)),
-                // Quit Competition (27): not ported; the menu stays.
+                // Quit Competition (9, its dialog 27): `ov_pause_event` opens
+                // 0x1B, but no menu's table (`0x477D80`–`0x477DE8`, the
+                // online menu's) lists option 9, so it is never chosen.
                 _ => p.leaving = false,
             }
         }

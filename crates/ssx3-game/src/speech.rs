@@ -570,6 +570,11 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
             }
             sp.dj.song = Some(m.sed_value());
         }
+        // `sound_mission_success`'s announcer: `arcade_level_line(1)` for
+        // the sound's first rider.
+        if std::mem::take(&mut m.mission_line) {
+            sp.level_line(&speaker(0), 1, now);
+        }
         let sed = m.sed_value();
         for (kind, value) in m.take_dj_timers() {
             sp.dj_timer(kind, value, sed, now);

@@ -1218,9 +1218,17 @@ pub fn tick(
             // A Big Challenge's overlays chose: the script manager's result
             // and its challenge (`0x30B268`–`0x30B480`), which its next
             // tick's `challenge_end` acts on.
+            // Overlays 29 and 30's start or retry (`ov_bc_start_event`
+            // `0x1F75E8`, `ov_bc_fail_event` `0x1F7848`) also begin the
+            // challenge's music (`music_challenge_begin` `0x29D3F8`).
             ssx3_hud::flow::Event::Mission(result, id) => {
                 if let Some(ms) = scripts.as_deref_mut().and_then(|s| s.scripts.missions.as_mut()) {
                     ms.choose(result, Some(id));
+                }
+                if matches!(result, 1 | 2)
+                    && let Some(m) = music.as_deref_mut()
+                {
+                    m.calls.push(crate::race_music::MusicCall::ChallengeBegin);
                 }
             }
             // A peak challenge restarted (`ov_yesno_event`): NewRace's
@@ -1368,9 +1376,36 @@ pub fn tick(
                     let peak = ssx3_ride::stats::event_peak(code) as usize;
                     career.challenge_completed(&player_name, you, peak, money.max(0) as u32, &mut || clock.draw());
                 }
-                // The sounds, the music's challenge end and the replay's
-                // restart: not played (`docs/deviations.md`).
-                _ => {}
+                // `sound_mission_success` (`0x29D608`, from the mission's
+                // out of stages, `0x306F68`): MAIN 109 at 127 in the
+                // arcade's category (mix 9), the music's part (cue 0x27
+                // with the challenge's cue sent) and the announcer's
+                // `arcade_level_line(1)` (`crate::speech`).
+                MissionOutput::SoundSuccess => {
+                    audio.play(crate::audio::bank::MAIN, 109, mixer.voice(ssx3_audio::mix::cat::ARCADE), 127, 0.0, 1.0);
+                    if let Some(m) = music.as_deref_mut() {
+                        m.calls.push(crate::race_music::MusicCall::MissionSuccess);
+                        m.mission_line = true;
+                    }
+                }
+                // `music_challenge_fail` (`0x29D8D8`).
+                MissionOutput::SoundFail(n) => {
+                    if let Some(m) = music.as_deref_mut() {
+                        m.calls.push(crate::race_music::MusicCall::ChallengeFail { fe_sound: n == 0 });
+                    }
+                }
+                // `music_challenge_end` (`0x29D408`) with the challenge's
+                // music kind (`big_challenge_music` `0x154810`).
+                MissionOutput::MusicEnd(id) => {
+                    let kind = s.scripts.missions.as_ref().and_then(|ms| ms.progress.info(id)).map_or(0, |c| i32::from(c.music));
+                    if let Some(m) = music.as_deref_mut() {
+                        m.calls.push(crate::race_music::MusicCall::ChallengeEnd { kind });
+                    }
+                }
+                // `replay_reset` and `replay_restart` (`challenge_end`'s
+                // start, the mission completed): the recording begins
+                // again from here (`crate::game_replay`).
+                MissionOutput::ReplayRestart => hud.replay_events.push(ssx3_hud::flow::Event::Countdown),
             }
         }
         let Some(ms) = s.scripts.missions.as_mut() else { unreachable!() };

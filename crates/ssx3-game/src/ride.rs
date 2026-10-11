@@ -1186,48 +1186,113 @@ fn respawn(ride: &mut Ride) {
     ride.race.reset(0);
 }
 
-/// The scripts' rider's events in a step, for the missions (`docs/code/scripts.md`,
-/// *The events*): an ollie (`wscript_post_ollie`, from `rider_ollie`: a
-/// jump or a fall off the ground), each trick named (`wscript_post_trick`
-/// with its descriptor, `trick_name_message`), a landing
-/// (`wscript_post_landing`, `air_touchdown`), a crash begun
-/// (`wscript_post_crash`, `state_crash_enter`), a reset
-/// (`wscript_post_reset`, `rider_reset_motion`); then what the missions'
-/// natives read of the rider ([`ssx3_script::world::mission::MissionRider`]).
-fn mission_events(sc: &mut ssx3_ride::scripted::Scripts, race: &ssx3_ride::race::Race, ev: &ssx3_ride::race::RaceEvents, crashed_before: bool) {
-    use ssx3_script::world::mission::{MissionRider, event, trick_event};
-    let Some(you) = race.racers.first() else { return };
-    let steps = || ev.steps.iter().filter(|(k, _)| *k == 0).map(|(_, e)| e);
-    if steps().any(|e| e.jumped || e.launched) {
-        sc.post(event(1));
+/// The riders' events in a step for the missions (`docs/code/scripts.md`,
+/// *The events*), as the step posted them, in its order
+/// ([`ssx3_ride::race::RaceEvents::scripts`]); then what the missions'
+/// natives read of the scripts' rider
+/// ([`ssx3_script::world::mission::MissionRider`]).
+fn mission_events(sc: &mut ssx3_ride::scripted::Scripts, race: &ssx3_ride::race::Race, ev: &ssx3_ride::race::RaceEvents) {
+    use ssx3_script::world::mission::MissionRider;
+    for &(_, e) in &ev.scripts {
+        sc.post(e);
     }
-    for d in &you.tricks.named {
-        sc.post(trick_event(d.0));
+    let rider = sc.missions.as_ref().map_or(0, |ms| ms.rider);
+    let Some(you) = race.racers.get(rider) else { return };
+    let touched = ev.touches.iter().filter(|(k, _, _)| *k == rider).map(|(_, s, _)| s.instance.1 << 8 | u32::from(s.instance.0)).collect();
+    sc.set_mission_rider(&MissionRider { predicates: rider_predicates(you), speed: native_speed(you.board.vel), touched });
+}
+
+/// `rider_predicate` (`0x122EE8`, the table at `0x457A30`): its 19 kinds
+/// for a racer. 0 the physics mode 2 (the tumble); 1 state 9 (the reset);
+/// 2 in the air (mode 1, or the tumble off the ground: the machine's
+/// `+0x30` 1); 3 on the ground (mode 0); 4 on a rail (mode 4); 5–7 the air
+/// state's grab held, tweaked or an Uber posed (`0x135EB0`, `0x135EF0`,
+/// `0x135F30`); 8 the run's score (`trick+0x198`); 9 and 10 a nose or tail
+/// press (`Rider+0x330`); 11 any boost (`+0x2FC` not 0: its `bc1f` takes
+/// the 1 in the delay slot); 12–14 none; 15 and 16 the run statistics'
+/// `+0x3C` and `+0x40` (`trick+0x138`, `+0x13C`: nothing writes them after
+/// the run's clear, so 0); 17 the bonus paid (`trick+0x19C`); 18 a punch
+/// landing (layer 1's category 0xD between its markers 0 and 1).
+fn rider_predicates(r: &ssx3_ride::race::Racer) -> [i32; 19] {
+    use ssx3_ride::camera::Mode;
+    use ssx3_ride::trick::GrabKind;
+    let b = &r.board;
+    let mode = b.physics_mode();
+    let grab = if b.grounded { None } else { r.tricks.grab_part() };
+    let mut p = [0; 19];
+    p[0] = i32::from(mode == Mode::Tumble);
+    p[1] = i32::from(b.reset.is_some());
+    p[2] = i32::from(mode == Mode::Air || mode == Mode::Tumble && b.tumble_air);
+    p[3] = i32::from(mode == Mode::Ground);
+    p[4] = i32::from(mode == Mode::Rail);
+    p[5] = i32::from(grab == Some(GrabKind::Start));
+    p[6] = i32::from(grab == Some(GrabKind::Tweak));
+    p[7] = i32::from(grab == Some(GrabKind::Uber));
+    p[8] = r.tricks.score as i32;
+    p[9] = i32::from(b.press == 1);
+    p[10] = i32::from(b.press == 2);
+    p[11] = i32::from(b.boost != 0.0);
+    p[17] = r.tricks.run_stats().bonus_points as i32;
+    p[18] = i32::from(b.fight.is_some_and(|f| f.on_layer() && f.hitting()));
+    p
+}
+
+/// A tool's (`SSX3_PILOT_TO=<location>:<instance hex>,…`): instances the
+/// autopilot steers to in turn, to ride a mission's gates. Never in a
+/// player's game.
+fn pilot_targets() -> Vec<u32> {
+    std::env::var("SSX3_PILOT_TO")
+        .ok()
+        .map(|v| {
+            v.split(',')
+                .filter_map(|t| {
+                    let (l, id) = t.split_once(':')?;
+                    Some(u32::from_str_radix(id.trim_start_matches("0x"), 16).ok()? << 8 | l.parse::<u32>().ok()?)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The autopilot's stick turned toward the first of its targets (the
+/// AI's `0x100348` rule: 6.29 per radian, at most 0.98), dropped once the
+/// rider touched it.
+fn pilot_toward(input: &mut Input, targets: &mut Vec<u32>, touched: &[u32], b: &ssx3_ride::board::Board, scripts: &ssx3_ride::scripted::Scripts) {
+    while let Some(&t) = targets.first() {
+        let Some(p) = scripts.instance_point(t) else {
+            targets.remove(0);
+            continue;
+        };
+        let d = p - b.pos;
+        if touched.contains(&t) {
+            info!("autopilot: at target {:X} of location {}", t >> 8, t & 0xFF);
+            targets.remove(0);
+            continue;
+        }
+        if b.ticks % 120 == 0 {
+            info!("autopilot: to {:X} at {p:?} from {:?}, speed {:.0}", t >> 8, b.pos, b.vel.length());
+        }
+        let up = if b.grounded { b.normal } else { Vec3::Z };
+        let d = d - up * d.dot(up);
+        let right = b.heading.cross(up);
+        let angle = d.dot(right).atan2(d.dot(b.heading));
+        let k = angle.abs() * 6.289_702_4;
+        if b.rail.is_none() {
+            input.steer = if k < 0.02 { 0.0 } else { k.min(0.98) * angle.signum() };
+        }
+        break;
     }
-    if steps().any(|e| e.landed.is_some()) {
-        sc.post(event(2));
-    }
-    if !crashed_before && you.board.crash.is_some() {
-        sc.post(event(4));
-    }
-    if ev.reset.contains(&0) {
-        sc.post(event(5));
-    }
-    let b = &you.board;
-    let mut predicates = [0; 19];
-    predicates[1] = i32::from(b.reset.is_some());
-    predicates[2] = i32::from(!b.grounded);
-    predicates[3] = i32::from(b.grounded);
-    predicates[8] = you.tricks.score as i32;
-    predicates[9] = i32::from(b.press == 1);
-    predicates[10] = i32::from(b.press == 2);
-    predicates[11] = i32::from(b.boost <= 0.0);
-    let touched = ev.touches.iter().filter(|(k, _, _)| *k == 0).map(|(_, s, _)| s.instance.1 << 8 | u32::from(s.instance.0)).collect();
-    sc.set_mission_rider(&MissionRider { predicates, speed: b.vel.length(), touched });
+}
+
+/// Native 59 (`0x302FE8`): the rider's velocity's length (the interface's
+/// `+0x14` vector, its w 0) × the game manager's `+0x14` (`[gp−0x848]`,
+/// set by `game_run` from gp−0x2F00: 1/60), so cm a tick.
+fn native_speed(vel: Vec3) -> f32 {
+    vel.length() * 0.016_666_668
 }
 
 #[allow(clippy::too_many_arguments)]
-fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraChoices>, scripts: Option<ResMut<crate::world::WorldScripts>>, trace: Option<Res<crate::trace_view::TraceView>>, hud: Option<Res<crate::hud::GameHud>>, mut clock: ResMut<crate::rand_clock::RandClock>, race_epoch: Res<crate::mode::RaceEpoch>, mut boost_was: Local<crate::mode::Fresh<bool>>, mut replay: Option<ResMut<crate::game_replay::GameReplay>>) {
+fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraChoices>, scripts: Option<ResMut<crate::world::WorldScripts>>, trace: Option<Res<crate::trace_view::TraceView>>, hud: Option<Res<crate::hud::GameHud>>, mut clock: ResMut<crate::rand_clock::RandClock>, race_epoch: Res<crate::mode::RaceEpoch>, mut boost_was: Local<crate::mode::Fresh<bool>>, mut replay: Option<ResMut<crate::game_replay::GameReplay>>, mut pilot_to: Local<Option<Vec<u32>>>) {
     let boost_was = boost_was.get(&race_epoch);
     // A trace view steps its replay instead (`crate::trace_view`).
     if trace.is_some() {
@@ -1291,7 +1356,14 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
     let (pad0, tricks0) = (input.0, input.1);
     let mut word = match ride.pilot.as_mut() {
         _ if playing => Default::default(),
-        Some(p) => pilot_input(p, &mut ride.pilot_rand, &ride.race, 0),
+        Some(p) => {
+            let mut w = pilot_input(p, &mut ride.pilot_rand, &ride.race, 0);
+            if let Some(s) = scripts.as_deref() {
+                let touched: Vec<u32> = ride.last.touches.iter().filter(|(k, _, _)| *k == 0).map(|(_, x, _)| x.instance.1 << 8 | u32::from(x.instance.0)).collect();
+                pilot_toward(&mut w.0, pilot_to.get_or_insert_with(pilot_targets), &touched, &ride.race.racers[0].board, &s.scripts);
+            }
+            w
+        }
         // `WipeoutRecover` is Square pressed: the boost button's edge.
         None => (Input { recover: pad0.boost && !*boost_was, ..pad0 }, tricks0, false),
     };
@@ -1331,7 +1403,6 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
         (i, t)
     });
     ride.race.scripted = scripts.is_some();
-    let crashed_before = ride.race.racers.first().is_some_and(|r| r.board.crash.is_some());
     let ev = match second {
         Some(pad) => ride.race.step_players(&ride.world, &[(input, tricks), pad]),
         None => ride.race.step(&ride.world, &input, &tricks),
@@ -1380,7 +1451,7 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
         // The missions' events from the scripts' rider (rider 0) as its
         // step posted them, and what their natives read of it.
         if s.scripts.missions.is_some() {
-            mission_events(&mut s.scripts, &ride.race, &ev, crashed_before);
+            mission_events(&mut s.scripts, &ride.race, &ev);
         }
         let world = &mut ride.world;
         s.scripts.with_rand(&mut ride.race.rand, |sc| {
