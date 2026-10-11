@@ -193,8 +193,10 @@ pub(crate) struct Heats {
     seat: ssx3_ride::event::Seat,
     /// The race's generator (`0x4C8F48`), seeded once a load.
     rng: ssx3_ride::rand::Rand,
-    /// The event (its index), for the medal and the prize.
+    /// The event (its index) and its type (0 a race, 4 the rival time
+    /// challenge), for the medal and the prize.
     pub(crate) id: u8,
+    pub(crate) event_type: u8,
     /// The results taken this heat (`race_results` at the last human's
     /// finish).
     pub(crate) taken: bool,
@@ -231,8 +233,11 @@ fn seat_rider(board: &mut ssx3_ride::board::Board, name: &str) {
 /// (`gamemode_select`, `gmhandler_reset`) and set up for its first heat
 /// (`gmhandler_heats_setup`), the riders seated from the race's generator.
 pub(crate) fn race_event(args: &Args, setup: &crate::mode::RaceSetup, you: &str, mut rng: ssx3_ride::rand::Rand) -> Option<Heats> {
-    let (event, kind, _) = setup.event(args)?;
-    if kind != ssx3_ride::event::kind::RACE || setup.mode(args) != 0 {
+    let (event, kind, event_type) = setup.event(args)?;
+    // The rival time challenge (kind 5, type 4): handler 5, you against the
+    // location's rival in one heat (`gmhandler_rival_time_setup`).
+    let rival = kind == 5 && event_type == 4;
+    if !(kind == ssx3_ride::event::kind::RACE || rival) || setup.mode(args) != 0 {
         return None;
     }
     let character = ssx3_ride::board::character(crate::rider::base_of(you)).unwrap_or(4);
@@ -243,9 +248,9 @@ pub(crate) fn race_event(args: &Args, setup: &crate::mode::RaceSetup, you: &str,
         rival: ssx3_ride::rivals::event_rival(code, character) as i32,
         difficulty: 1,
     };
-    let mut ev = ssx3_ride::event::RaceEvent::new(0);
+    let mut ev = if rival { ssx3_ride::event::RaceEvent::rival_time(0) } else { ssx3_ride::event::RaceEvent::new(0) };
     ev.setup(&seat, &mut rng);
-    Some(Heats { event: ev, seat, rng, id: event, taken: false })
+    Some(Heats { event: ev, seat, rng, id: event, event_type, taken: false })
 }
 
 /// Racer `k`'s board (`rider`'s, in the outfit `worn`), drawn where its
@@ -1848,7 +1853,7 @@ mod tests {
         (event.riders, event.humans) = (2, 0);
         event.characters[..3].copy_from_slice(&[4, 3, 4]);
         event.overrides[2] = 14;
-        let heats = Heats { event, seat: ssx3_ride::event::Seat { character: 4, character_override: 0, rival: 3, difficulty: 1 }, rng: ssx3_ride::rand::Rand::default(), id: 0, taken: false };
+        let heats = Heats { event, seat: ssx3_ride::event::Seat { character: 4, character_override: 0, rival: 3, difficulty: 1 }, rng: ssx3_ride::rand::Rand::default(), id: 0, event_type: 0, taken: false };
         assert_eq!(heats.riders(), ["zoe", "mac", "marisol@zoe"]);
         assert_eq!((crate::rider::base_of("marisol@zoe"), crate::rider::override_of("marisol@zoe")), ("zoe", 14));
         assert_eq!(ssx3_ride::board::override_size(14), Some(0.85));

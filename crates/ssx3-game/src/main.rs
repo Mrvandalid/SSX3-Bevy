@@ -46,7 +46,11 @@
 //! and prize money into the career (`save.rs`); a trick event in World
 //! Circuit's heats, its medal and prize too; a free ride event (`--circuit --event ABC1`, Happiness)
 //! as World Circuit's free ride, whose pause menu's Transport, start
-//! volumes and Go To Map lead into the events and back. `--players 2` races
+//! volumes and Go To Map lead into the events and back. `--event-type 4`
+//! takes that type for the event (its kind by the type, `0x1458C8`) as the
+//! transport map's challenge entries do: `--circuit --event ABC1
+//! --event-type 4` is Happiness's rival time challenge against Happiness's
+//! rival (`docs/code/challenges.md`). `--players 2` races
 //! Multiplayer's race: two players and four AI riders, the screen split down
 //! the middle from the countdown to the finish (`views.rs`); player 2 rides
 //! `--rider2` on the second pad (the keyboard and the first pad are player
@@ -174,6 +178,9 @@ pub struct Args {
     /// `ABA1`): its type and kind as the back end gives them
     /// (`newrace_type_of_event`), on its course unless `--ride` names one.
     pub event: Option<u8>,
+    /// `--event-type <n>`: the event's type in place of
+    /// `newrace_type_of_event`'s (a challenge's: 4 the rival time challenge).
+    pub event_type: Option<u8>,
     /// `--circuit`: `--event` raced as World Circuit's (the set-up's mode
     /// 0): a race in its three heats, its medal and prize into the career.
     pub circuit: bool,
@@ -185,7 +192,7 @@ pub struct Args {
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: mods::ModSet::default(), list_mods: false, save: None, rules: ssx3_ride::rules::Rules::default(), frontend: false, event: None, circuit: false, players: 1, rider2: None };
+    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: mods::ModSet::default(), list_mods: false, save: None, rules: ssx3_ride::rules::Rules::default(), frontend: false, event: None, event_type: None, circuit: false, players: 1, rider2: None };
     let vec3 = |s: &str| -> Result<Vec3, String> {
         let v: Vec<f32> = s.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|e| format!("{s}: {e}"))?;
         match v[..] {
@@ -265,6 +272,7 @@ fn parse_args() -> Result<Args, String> {
                 let k = ssx3_hud::eventselect::EVENTS.iter().position(|e| e.1.eq_ignore_ascii_case(&value)).ok_or_else(|| format!("--event: no event {value}"))?;
                 args.event = Some(k as u8);
             }
+            "--event-type" => args.event_type = Some(value.parse().map_err(|e| format!("--event-type: {e}"))?),
             "--rules" => args.rules = ssx3_ride::rules::Rules::parse(&value).map_err(|e| format!("--rules: {e}"))?,
             "--trace-at" => args.trace_at = Some(value.parse().map_err(|e| format!("--trace-at: {e}"))?),
             "--size" => {

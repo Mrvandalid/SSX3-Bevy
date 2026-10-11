@@ -542,6 +542,7 @@ impl Flow {
                 // `0x231310` on the state, its `gamestate_go_next`
                 // (`0x233978`): the state's next with its parameter, unless
                 // the next is 0.
+                Request::StateDone => self.done = true,
                 Request::GoNext => {
                     if self.next != 0 {
                         self.request = Some((self.next, self.next_param));

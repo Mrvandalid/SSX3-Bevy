@@ -297,10 +297,10 @@ impl Career {
     /// (`event_finished`). The medal, as the Reward interface's `+0x14`
     /// keeps it.
     #[allow(clippy::too_many_arguments)]
-    pub fn heat_done(&mut self, name: &str, character: usize, event: u8, done: Option<(usize, i32)>, drift: Option<ssx3_ride::event::Drift>, draw: &mut dyn FnMut() -> u32) -> Option<u8> {
+    pub fn heat_done(&mut self, name: &str, character: usize, event: u8, event_type: u8, done: Option<(usize, i32)>, drift: Option<ssx3_ride::event::Drift>, draw: &mut dyn FnMut() -> u32) -> Option<u8> {
         self.drift(name, character, 1, drift);
         let (place, result) = done?;
-        self.event_finished(name, character, event, 0, place, result, draw)
+        self.event_finished(name, character, event, event_type, place, result, draw)
     }
 
     /// A difficulty's drift for the player riding `character`

@@ -388,7 +388,7 @@ pub fn variant_subject(id: usize, variant: u8) -> Option<String> {
 /// `0x1E3148`: a numbered subject's variant as a message is sent:
 /// `rand_clock` by its group (3 and 4 of 10, 5 of 11, 8 of 4), else 0xFF.
 pub fn pick_variant(id: usize, draw: &mut dyn FnMut() -> u32) -> u8 {
-    let r = |draw: &mut dyn FnMut() -> u32, n: i32| ((draw() as i32) % n) as u8;
+    let r = |draw: &mut dyn FnMut() -> u32, n: u32| (draw() % n) as u8;
     match group(id) {
         3 | 4 => r(draw, 10),
         5 => r(draw, 11),

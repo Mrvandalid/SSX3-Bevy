@@ -580,9 +580,9 @@ What the luno area holds besides the VM:
 | `0x23AF10`–`0x23AF48` (2) | — | skim | Handler 8's `+0x54`, `+0x5C`. |
 | `0x23AF80` | — | skim | Shuffles characters for handler 8 (`0x23C648`). |
 | `0x23B048` | — | skim | Handler 2's set-up (free ride). |
-| `0x23B140`–`0x23B4D0` (3) | — | skim | Handler 4 (time challenges): set-up, results (`+0x44`), `+0x34`. |
-| `0x23B598` | — | skim | Handler 5's set-up (the rival time challenge; its results `race_results_win`). |
-| `0x23BA70` | — | skim | Handler 6's set-up (the rival points challenge; results `0x23BC90`). |
+| `0x23B140`–`0x23B4D0` (3) | `gmhandler_time_setup`, `gmhandler_time_results` | read, skim | Handler 4 (time challenges): set-up, results (`+0x44`), `+0x34` ([challenges.md](challenges.md)). |
+| `0x23B598` | `gmhandler_rival_time_setup` | read, ported | Handler 5's set-up (the rival time challenge; its results `race_results_win`; [challenges.md](challenges.md)). |
+| `0x23BA70` | `gmhandler_rival_points_setup` | read | Handler 6's set-up (the rival points challenge; results `race_result_score` `0x23BC90`; [challenges.md](challenges.md)). |
 | `0x23BFA8` | gmhandler_points_init | read | Handler 7's set-up (points challenges): the challenge's location by type (9: 14 and 5, 10: 15 and 6, 11: 16 and 4 at `+0x68`, `+0x6C`), the tier above the best medal held, its target × 100 (`+0x7C`) and time limit × 60 ticks (`+0x78`), the player's character seated. |
 | `0x23C1B0` | — | skim | Handler 7's results (`+0x44`). |
 | `0x23C438` | — | skim | Handler 7's `+0x34`. |

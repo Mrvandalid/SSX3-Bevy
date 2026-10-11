@@ -110,7 +110,7 @@ impl RaceSetup {
             Some(fe) => Some((fe.event, fe.kind, fe.event_type)),
             None => {
                 let event = args.event?;
-                let ty = ssx3_hud::overlay::event_type_of_event(u32::from(event));
+                let ty = args.event_type.unwrap_or_else(|| ssx3_hud::overlay::event_type_of_event(u32::from(event)));
                 Some((event, ssx3_hud::overlay::kind_of_event_type(u32::from(ty)), ty))
             }
         }

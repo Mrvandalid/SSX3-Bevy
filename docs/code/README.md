@@ -31,6 +31,7 @@ A catalogue of what the executable does, read in Ghidra (PLAN.md §5): one entry
 - [physics.md](physics.md): the board physics: the ground and air steps, the speed cap, the surface records, rider stats.
 - [race.md](race.md): the race's end, results and projected times, an event's heats.
 - [render.md](render.md): the renderer: the draw lists and the instance draw test, culling and occluders, the terrain's LOD and its two-pass lightmap, the models' vertex colours, render states and the GS.
+- [challenges.md](challenges.md): the open mountain's goals: the rival and peak challenges (handlers 4–7, their table, the screen before), the Big Challenges' place, the collectibles (the challenge group, native 39, the saved game's bits, the explore goals); the rival time challenge and the collectibles ported.
 - [events.md](events.md): the trick events (slope style, big air, half pipe): handler 0's set-up, seating and drawn AI scores, the time limit, `score_results`, their screens before and after; big air ported.
 - [backend.md](backend.md): the back end: race set-up, player slots, characters and stats, the character save, results and medals, money, the career's paths, milestones and rewards.
 - [worldpainter.md](worldpainter.md): the world triggers (sound volumes by place, impact sounds) and the WorldPainter (settings painted on the map: music, mix, ambience, camera, fog, sky, weather…).

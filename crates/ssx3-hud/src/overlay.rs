@@ -101,12 +101,19 @@ pub struct RaceInfo {
     /// Player 1's slot name as the nickname set it (the working slot's at
     /// `0x5349E0`); none for a new game's ([`slot_name`]).
     pub nickname: Option<String>,
+    /// The location's rival's first name (`char_first_name` of
+    /// `location_rival`), for the challenges' screen before the run.
+    pub rival: String,
+    /// The `GameModeMan`'s `+0x78` and `+0x7C`: a challenge's time limit
+    /// (ticks) and target.
+    pub limit: i32,
+    pub target: i32,
 }
 
 impl Default for RaceInfo {
     /// A Quick Play race.
     fn default() -> Self {
-        RaceInfo { mode: 1, kind: 0, event_type: 0, heat: 3, event_id: -1, event: String::new(), names: Vec::new(), characters: Vec::new(), player: 0, times: Vec::new(), places: Vec::new(), dnf: Vec::new(), order: Vec::new(), player_out: false, runs: [[0; 10]; 3], next_heat: 3, medal: None, nickname: None }
+        RaceInfo { mode: 1, kind: 0, event_type: 0, heat: 3, event_id: -1, event: String::new(), names: Vec::new(), characters: Vec::new(), player: 0, times: Vec::new(), places: Vec::new(), dnf: Vec::new(), order: Vec::new(), player_out: false, runs: [[0; 10]; 3], next_heat: 3, medal: None, nickname: None, rival: String::new(), limit: 0, target: 0 }
     }
 }
 
@@ -218,6 +225,9 @@ pub enum Request {
     /// The game's flow goes on to the current state's next
     /// (`gamestate_go_next`, `0x231310`: the finish closing).
     GoNext,
+    /// The current game state's flag (its `+0x08`) set: the challenge's
+    /// screen before the run chosen (`0x1FDBD0`).
+    StateDone,
     /// The map (mode 1, the standings' Next Event) chose an event: the
     /// back end's mode 0, the event written into NewRace (`0x535608`, its
     /// kind and type; the rules' 32 bytes at `0x5302B8` cleared when the
@@ -316,6 +326,10 @@ enum Kind {
     Pda,
     /// Before a race (8, `40race_pre`, vtable `0x472490`).
     PreRace,
+    /// Before a challenge (0x14, `68rival_pre`, vtable `0x472208`:
+    /// `ov_rival_pre_setup` `0x1FD2B0`, its start `0x1FD368`, events
+    /// `0x1FDBD0`, answers `0x1FDBC0`).
+    RivalPre,
     /// Before a trick event (9, `41freestyle_pre`, vtable `0x4723A8`).
     PreTrick,
     /// The finish (12, `finishov`, vtable `0x473A40`; 13 for the trick
@@ -532,6 +546,7 @@ impl Overlays {
             1..=5 => Kind::Pause(Pause { options: menu_options(id).to_vec(), allowed: [true; 14], leaving: false, fresh: true, highlight: None, streaming: false }),
             8 => Kind::PreRace,
             9 => Kind::PreTrick,
+            0x14 => Kind::RivalPre,
             0xA => Kind::FsStandings,
             0xB => Kind::Standings(Standings { fill: false }),
             // `+0xA0` = 1; its id the hash of `finishov`.
@@ -903,6 +918,15 @@ impl Overlays {
             }
             Kind::PreRace => self.pre_race_setup(ctx, s),
             Kind::PreTrick => self.pre_trick_setup(ctx, s),
+            // `ov_rival_pre_setup` (`0x1FD2B0`): `68rival_pre` with thread 0
+            // as the screen, `OV_darkblue` with its thread 0, the HUD
+            // hidden, `fe_sound(14)` (not played: the UI sounds).
+            Kind::RivalPre => {
+                if load(ctx, s, "68rival_pre", true) {
+                    load(ctx, s, "OV_darkblue", false);
+                }
+                self.hide += 1;
+            }
             Kind::Finish(_) if s.id == 0xD => self.trick_finish_setup(ctx, s),
             Kind::Finish(_) => self.finish_setup(ctx, s),
             // `0x1E66B0`: the standings over the dark blue panel, each from
@@ -1400,6 +1424,10 @@ impl Overlays {
         {
             r.fill(screen, 0);
         }
+        // `0x1FD368`: the challenge's texts.
+        if let Kind::RivalPre = s.kind {
+            self.rival_pre_start(ctx, s);
+        }
         // `0x2085A0`: after the base's, the map's start (`0x200B08`): the
         // level shown, its menu the only one active.
         if let Kind::Map(_) = s.kind {
@@ -1620,6 +1648,94 @@ impl Overlays {
             }
         }
         set_raw(s, "topTime", &time_text(self.records.value(info.event_id, info.event_type, 0)));
+    }
+
+    /// The challenge's screen's start (`0x1FD368`), by the type: `title2`
+    /// the event's name with `%s - %s` and `kT_cmnRaceCaps` (4), `%s - Jam`
+    /// (5) or the peak challenge's name (6–11, `peak_challenge_name`);
+    /// `title1` `kT_TITLERivalChallenge`; `name` wrapped, the rival's first
+    /// name in `kT_OVRCMNChallengeBy` (4, 5), `kT_HELPChalPeakRace` (6–8)
+    /// or `kT_HELPChalPeakJam`; then `obj1` and `obj2`: the rival time
+    /// challenge `kT_HELPFirstToBottom` and `kT_HELPBeatChallengePeakRace`,
+    /// the rival points one `kT_HELPGetToBottomPoints` and
+    /// `kT_HELPBeatChallPeakJam`, `obj2` and `bullet2` hidden in Quick Play
+    /// or when the back country's peak challenge is already open
+    /// (`career_peak_challenge_locked` false for the event's: 14 → 6 or 9,
+    /// 15 → 7 or 10, 16 → 8 or 11), and `timescoretobeat` hidden; a time
+    /// challenge `timescoretobeat` "%s %s" of `kT_OVRCMNTimeToBeatColon`
+    /// and the limit (`+0x78` ticks × 1/60 to whole seconds, `ov_time_text`),
+    /// `obj1` `kT_HELPRaceToBottom`, `obj2` `kT_HELPBeatPostedTime` on peak 3
+    /// or while the next peak's pass is still to give (types 6, 7:
+    /// `player_peak_pass_pending` of peak 2 or 3 false), else
+    /// `kT_HELPBeatPostedTimePass`; a points challenge "%s %d" of
+    /// `kT_OVRCMNScoreToBeatColon` and the target (`+0x7C`),
+    /// `kT_HELPMakeWayDnSlope`, and `kT_HELPBeatPostedScore` or
+    /// `…ScorePass` the same way.
+    fn rival_pre_start(&mut self, ctx: &Ctx, s: &mut State) {
+        if s.screens.is_empty() {
+            return;
+        }
+        let info = self.info.clone();
+        let get = |k: &str| ctx.strings.get(name_hash(k)).unwrap_or("").to_string();
+        let ty = info.event_type;
+        match ty {
+            4 => set_raw(s, "title2", &format!("{} - {}", info.event, get("kT_cmnRaceCaps"))),
+            5 => set_raw(s, "title2", &format!("{} - Jam", info.event)),
+            6..=11 => {
+                let k = ["kT_EventPk1Race", "kT_EventPk2Race", "kT_EventAllPeakRace", "kT_EventPk1Jam", "kT_EventPk2Jam", "kT_EventAllPeakJam"][usize::from(ty - 6)];
+                set_key(s, "title2", k);
+            }
+            _ => {}
+        }
+        set_key(s, "title1", "kT_TITLERivalChallenge");
+        let help = match ty {
+            4 | 5 => "kT_OVRCMNChallengeBy",
+            6..=8 => "kT_HELPChalPeakRace",
+            _ => "kT_HELPChalPeakJam",
+        };
+        let name = crate::eventselect::printf(&get(help), std::slice::from_ref(&info.rival));
+        {
+            let screen = &mut s.screens[s.main];
+            if let Some(k) = screen.find_name("name") {
+                screen.set_text_wrapped(ctx, k, &name);
+            }
+        }
+        let flags = self.career.flags;
+        let locked = |t: u8| flags >> (14 + u32::from(t - 6)) & 1 != 0;
+        let pass_pending = |peak: u32| flags >> (11 + peak) & 1 != 0;
+        let rival_kept = |base: u8| info.mode != 1 && !matches!(info.event_id, 14..=16 if !locked(base + (info.event_id - 14) as u8));
+        let wrap = |s: &mut State, n: &str, t: &str| {
+            let screen = &mut s.screens[s.main];
+            if let Some(k) = screen.find_name(n) {
+                screen.set_text_wrapped(ctx, k, t);
+            }
+        };
+        match ty {
+            4 | 5 => {
+                let (o1, o2, base) = if ty == 4 { ("kT_HELPFirstToBottom", "kT_HELPBeatChallengePeakRace", 6) } else { ("kT_HELPGetToBottomPoints", "kT_HELPBeatChallPeakJam", 9) };
+                set_key(s, "obj1", o1);
+                set_key(s, "obj2", o2);
+                if !rival_kept(base) {
+                    set_shown(s, "obj2", false);
+                    set_shown(s, "bullet2", false);
+                }
+                set_shown(s, "timescoretobeat", false);
+            }
+            6..=8 => {
+                let secs = (info.limit as u32 as f32 * TICK_SECONDS) as i32;
+                wrap(s, "timescoretobeat", &format!("{} {}", get("kT_OVRCMNTimeToBeatColon"), time_text(secs)));
+                set_key(s, "obj1", "kT_HELPRaceToBottom");
+                let plain = ty == 8 || (ty == 7 && !pass_pending(2)) || (ty == 6 && !pass_pending(1));
+                set_key(s, "obj2", if plain { "kT_HELPBeatPostedTime" } else { "kT_HELPBeatPostedTimePass" });
+            }
+            9..=11 => {
+                wrap(s, "timescoretobeat", &format!("{} {}", get("kT_OVRCMNScoreToBeatColon"), info.target));
+                set_key(s, "obj1", "kT_HELPMakeWayDnSlope");
+                let plain = ty == 11 || (ty == 10 && !pass_pending(2)) || (ty == 9 && !pass_pending(1));
+                set_key(s, "obj2", if plain { "kT_HELPBeatPostedScore" } else { "kT_HELPBeatPostedScorePass" });
+            }
+            _ => {}
+        }
     }
 
     /// Before a trick event (`0x1FBD68`): `41freestyle_pre` and the dark
@@ -2306,6 +2422,16 @@ impl Owner for StateOwner<'_> {
                     self.o.after = 1;
                 }
             }
+            // `0x1FDBD0`: chosen, every overlay closed (gp−0x9F4 = 3), the
+            // game state's flag set (its `+0x08`), `music_session_start`
+            // (not ported) and the top closed.
+            Kind::RivalPre => {
+                if event == 5 {
+                    self.o.after = 3;
+                    self.o.requests.push(Request::StateDone);
+                    self.o.ops.push(Op::CloseTop);
+                }
+            }
             // `0x1E81A8`: chosen once it may close, every overlay closed
             // and the game's flow on.
             Kind::Finish(f) => {
@@ -2396,7 +2522,7 @@ impl Owner for StateOwner<'_> {
             // `0x20D350`, `0x1E7BC0`, `0x1F8110`: chosen, the item's thread
             // and sound.
             // (The freestyle standings' `0x1E6678` the same.)
-            Kind::PreRace | Kind::PreTrick | Kind::Standings(_) | Kind::FsStandings | Kind::TopTimes(_) => {
+            Kind::PreRace | Kind::PreTrick | Kind::RivalPre | Kind::Standings(_) | Kind::FsStandings | Kind::TopTimes(_) => {
                 if n == 6 {
                     0x101
                 } else {

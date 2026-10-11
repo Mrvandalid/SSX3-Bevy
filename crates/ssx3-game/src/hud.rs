@@ -225,13 +225,22 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
         info.characters = std::fs::read(extracted.join("DATA/BE/CHARDB.DBL")).map(|d| ssx3_hud::overlay::first_names(&d)).unwrap_or_default();
         seated_info(&mut info, ride);
     }
-    // The set-up's mode (`0x535611`), and free ride's kind and type (a
-    // race's are taken as a race's, whatever the event's kind).
+    // The set-up's mode (`0x535611`), and free ride's and the rival time
+    // challenge's kind and type (a race's are taken as a race's, whatever
+    // the event's kind).
     if let Some(s) = setup.as_deref() {
         info.mode = s.mode(&args);
-        if let Some((_, kind, ty)) = s.event(&args).filter(|e| e.1 == ssx3_ride::event::kind::FREE_RIDE) {
+        if let Some((_, kind, ty)) = s.event(&args).filter(|e| e.1 == ssx3_ride::event::kind::FREE_RIDE || (e.1 == 5 && e.2 == 4 && info.mode == 0)) {
             (info.kind, info.event_type) = (kind, ty);
         }
+    }
+    // The location's rival (`location_rival`), by its first name, for the
+    // challenges' screen before the run.
+    if let Some(r) = ride.as_ref() {
+        let code = ssx3_hud::eventselect::EVENTS.get(info.event_id.max(0) as usize).map_or("", |e| e.1);
+        let you = r.race.racers.first().map_or(4, |x| x.board.character);
+        let rival = ssx3_ride::rivals::event_rival(code, you);
+        info.rival = info.characters.get(rival).cloned().unwrap_or_default();
     }
     // Player 1's slot name: the nickname set in the front end (the
     // working slot's, `newplayer_name` `0x147170`), else a new game's.
@@ -719,7 +728,7 @@ pub fn tick(
             let drift = h.event.results(&times);
             let e = &h.event;
             let name = hud.flow.overlays.info.slot_name(&hud.strings, 0);
-            let medal = career.heat_done(&name, you, h.id, e.done.then_some((e.places[0], e.results[0])), drift, &mut || clock.draw());
+            let medal = career.heat_done(&name, you, h.id, h.event_type, e.done.then_some((e.places[0], e.results[0])), drift, &mut || clock.draw());
             let n = times.len();
             let info = &mut hud.flow.overlays.info;
             info.order = e.order[..n].to_vec();
@@ -757,7 +766,7 @@ pub fn tick(
         // `reward_collectible_found`.
         let collects = std::mem::take(&mut s.scripts.collects);
         for &(k, group, index) in &collects {
-            let event = hud.flow.overlays.info.event_id as i32;
+            let event = hud.flow.overlays.info.event_id;
             let peak = ssx3_hud::eventselect::EVENTS.get(event as usize).map_or(0, |e| usize::from(e.2));
             let amount = match peak {
                 1 => 1000,
@@ -770,7 +779,7 @@ pub fn tick(
             career.collectible_found(&player_name, you, event + group, index, peak, amount as u32, &mut || clock.draw());
         }
         if !collects.is_empty() {
-            s.scripts.set_collected(&career.collected(you, hud.flow.overlays.info.event_id as i32));
+            s.scripts.set_collected(&career.collected(you, hud.flow.overlays.info.event_id));
         }
         for (_, z) in std::mem::take(&mut s.scripts.zones) {
             debug!("tick {}: native 68 {z:?}", hud.ticks);

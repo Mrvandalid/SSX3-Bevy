@@ -126,7 +126,7 @@ impl Profile {
             }
             self.with_mail(c, |_, m| {
                 m.set_flag(flags[peak], true);
-                let r = (draw() as i32 % 3) as u32;
+                let r = draw() % 3;
                 let id = match (time, peak) {
                     (true, 0) => if ch == 3 { r + 3 } else { r },
                     (true, 1) => if ch == 7 { r + 9 } else { r + 6 },
@@ -158,7 +158,7 @@ impl Profile {
             if pool.is_empty() {
                 return;
             }
-            let id = pool[(draw() as i32 % pool.len() as i32) as usize];
+            let id = pool[(draw() % pool.len() as u32) as usize];
             m.add(id as u32, 0, draw);
         });
     }

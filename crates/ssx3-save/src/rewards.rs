@@ -443,7 +443,7 @@ impl Profile {
         if owned >= total {
             return None;
         }
-        let mut r = (draw() as i32 % (total - owned) as i32) as usize;
+        let mut r = (draw() % (total - owned) as u32) as usize;
         (0..0x400).find(|&i| {
             if self.owns(c, kind, i) {
                 return false;
@@ -569,7 +569,7 @@ impl Profile {
         if open.is_empty() {
             return None;
         }
-        Some(open[(draw() as i32 % open.len() as i32) as usize])
+        Some(open[(draw() % open.len() as u32) as usize])
     }
 
     /// `reward_grant_path` (`0x1591E0`): the path's milestone, once.

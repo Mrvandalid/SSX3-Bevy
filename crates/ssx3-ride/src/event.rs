@@ -690,6 +690,10 @@ pub struct RaceEvent {
     /// The player's `+0x100` as the results leave it (through), once they
     /// have run.
     pub through: Option<bool>,
+    /// The handler: 1 the races in heats, 5 the rival time challenge
+    /// (vtable `0x47C780`: `gmhandler_rival_time_setup` `0x23B598`,
+    /// `race_results_win` `0x23B7A0`; `docs/code/challenges.md`).
+    pub handler: u8,
 }
 
 /// `memset(…, 9, …)` on a word: 0x09090909.
@@ -719,6 +723,63 @@ impl RaceEvent {
             places: std::array::from_fn(|i| i),
             dnf: [false; 10],
             through: None,
+            handler: 1,
+        }
+    }
+
+    /// The rival time challenge's handler chosen (`gamemode_select` with
+    /// type 4 → handler 5, `gmhandler_reset`).
+    pub fn rival_time(mode: u8) -> Self {
+        RaceEvent { handler: 5, ..Self::new(mode) }
+    }
+
+    /// Handler 5's set-up (`gmhandler_rival_time_setup`, `0x23B598`), outside
+    /// Multiplayer: one heat (`+0x00`, `+0x70`, `+0x74` 1), one rider after
+    /// the player and no human among them (`+0x10` 1, `+0x14` 0),
+    /// `+0x68`/`+0x6C` −1, `+0x78`–`+0x94` 0 (no time limit: `+0x88` 0),
+    /// heats continuing (`+0x98` 1, so the back country's line finishes it)
+    /// and not done; the results cleared (the handler's `+0x2C`); the
+    /// characters all −1 but the player's slot (its character) and the next
+    /// (the location's rival, `location_rival`, without an override).
+    fn setup_rival(&mut self, seat: &Seat) {
+        self.heat = 1;
+        self.riders = 1;
+        self.humans = 0;
+        self.next = 1;
+        self.last = 1;
+        self.heats_on = true;
+        self.done = false;
+        self.through = None;
+        self.clear_results();
+        self.characters = [-1; 10];
+        self.characters[0] = seat.character;
+        self.characters[1] = seat.rival;
+        self.overrides[1] = 0;
+    }
+
+    /// `race_results_win` (`0x23B7A0`) once the race is over (every human
+    /// past the line): each slot's time (a rider out of time 360,000 ticks
+    /// and its DNF mark; one still riding its projected time,
+    /// `rider_projected_time`), the ten slots ranked (`0x238AD0` with 10),
+    /// the event done (`+0x9C`); the player first and not out of time wins
+    /// (`+0x100` through, `+0x84` a new event next, `+0x74` = `+0x70`,
+    /// `+0x70` 0), else it isn't through and the next set-up runs the same
+    /// heat. No drift.
+    fn results_win(&mut self, times: &[(i32, bool)]) {
+        let n = (self.riders + 1).clamp(0, 10) as usize;
+        for (k, &(t, dnf)) in times.iter().enumerate().take(n) {
+            self.results[k] = if dnf { DNF_TICKS } else { t };
+            self.dnf[k] = dnf;
+        }
+        self.done = true;
+        (self.order, self.places) = rank_times(&self.results, 10);
+        if self.places[0] == 0 && !self.dnf[0] {
+            self.through = Some(true);
+            self.fresh = true;
+            self.last = self.next;
+            self.next = 0;
+        } else {
+            self.through = Some(false);
         }
     }
 
@@ -736,6 +797,10 @@ impl RaceEvent {
     /// starts the event, seating everyone when `+0x84` asks
     /// (`gmhandler_seat_shuffle`).
     pub fn setup(&mut self, seat: &Seat, rng: &mut Rand) {
+        if self.handler == 5 {
+            self.setup_rival(seat);
+            return;
+        }
         self.done = false;
         self.through = None;
         self.heat = self.next;
@@ -892,6 +957,10 @@ impl RaceEvent {
     /// second slot's time less the player's, unsigned), down for a failed
     /// qualifier, fifth or sixth in the semi-final, last in the final.
     pub fn results(&mut self, times: &[(i32, bool)]) -> Option<Drift> {
+        if self.handler == 5 {
+            self.results_win(times);
+            return None;
+        }
         let row = (self.heat - 1).clamp(0, 2) as usize;
         let n = (self.riders + 1).clamp(0, 10) as usize;
         for (k, &(t, dnf)) in times.iter().enumerate().take(n) {
@@ -987,9 +1056,362 @@ pub fn event_medal(place: usize, event_type: u8, result: i32, platinum: Option<i
     Some(medal)
 }
 
+/// A record of the peak challenges' table (`0x440918`, 18 of 20 bytes, by
+/// type 6–11 and tier: `docs/code/challenges.md`): `+0x00` the tier (1–3),
+/// `+0x02` the type, `+0x04` the target (a time challenge's seconds, a points
+/// challenge's points ÷ 100; `newrace_challenge_target` `0x1455D0`), `+0x06`
+/// the time limit in seconds (`newrace_challenge_limit` `0x145600`; 0 for
+/// the time challenges, whose limit is their target), `+0x08` four splits
+/// (`0x145668`), `+0x12` the prize ÷ 100 (`0x145630`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChallengeRecord {
+    pub tier: u16,
+    pub event_type: u16,
+    pub target: u16,
+    pub limit: u16,
+    pub splits: [u16; 4],
+    pub prize: u16,
+}
+
+pub const CHALLENGE_TABLE: u32 = 0x440918;
+
+/// The peak challenges' table from the executable.
+pub fn challenge_records(exe: &ssx3_formats::elf::Image) -> Option<Vec<ChallengeRecord>> {
+    let d = exe.read(CHALLENGE_TABLE, 18 * 20)?;
+    let h = |o: usize| u16::from_le_bytes([d[o], d[o + 1]]);
+    Some((0..18).map(|k| {
+        let o = 20 * k;
+        ChallengeRecord { tier: h(o), event_type: h(o + 2), target: h(o + 4), limit: h(o + 6), splits: std::array::from_fn(|i| h(o + 8 + 2 * i)), prize: h(o + 0x12) }
+    }).collect())
+}
+
+/// The record of a peak challenge (types 6–11) at a tier index (0 bronze,
+/// 1 silver, 2 gold): `(tier + (type − 6) × 3)`, as the getters index it.
+pub fn challenge_record(table: &[ChallengeRecord], event_type: u8, tier: usize) -> Option<ChallengeRecord> {
+    let k = usize::from(event_type).checked_sub(6)? * 3 + tier;
+    table.get(k).copied()
+}
+
+/// The peak challenges' handlers (`docs/code/challenges.md`): 4 the Time
+/// Challenges (types 6–8; `gmhandler_time_setup` `0x23B140`,
+/// `gmhandler_time_results` `0x23B340`), 7 the Points Challenges (types
+/// 9–11; `gmhandler_points_init` `0x23BFA8`, `gmhandler_points_results`
+/// `0x23C1B0`), and 6 the rival points challenge (type 5;
+/// `gmhandler_rival_points_setup` `0x23BA70`, `race_result_score`
+/// `0x23BC90`). The player rides alone in the first two, against the
+/// location's rival in the third.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChallengeEvent {
+    pub handler: u8,
+    pub event_type: u8,
+    /// The handler's `+0x0A`: the tier ridden for (0 bronze, 1 silver,
+    /// 2 gold), the one above the best medal held.
+    pub tier: usize,
+    /// The handler's `+0x04`: a time challenge's limit (ticks), a points
+    /// challenge's target (points).
+    pub goal: i32,
+    /// The `GameModeMan`'s `+0x68`, `+0x6C`: the challenge's two events
+    /// (where it starts, the back country, and the event it ends at; −1 for
+    /// the rival points challenge).
+    pub locations: (i32, i32),
+    /// `+0x78`, `+0x7C`: the time limit (ticks) and the target; `+0x88` a
+    /// time limit kept, `+0x8C` (set for the points challenges: the HUD's
+    /// "Goal: %d"); `+0x98` heats continuing (the line finishes the run:
+    /// only the rival points challenge); `+0x10` the riders after the
+    /// player.
+    pub limit: i32,
+    pub target: i32,
+    pub timed: bool,
+    pub goal_shown: bool,
+    pub heats_on: bool,
+    pub riders: i32,
+    /// Each slot's character (−1 none).
+    pub characters: [i32; 10],
+    /// The results (`0x536040`), places (`0x536130`), DNF marks (`0x5360A8`);
+    /// `+0x9C` the event done, `+0x84` a new one next, `+0x70` the next heat;
+    /// the player's `+0x100`.
+    pub results: [i32; 10],
+    pub places: [usize; 10],
+    pub dnf: [bool; 10],
+    pub done: bool,
+    pub fresh: bool,
+    pub next: i32,
+    pub through: Option<bool>,
+}
+
+impl ChallengeEvent {
+    /// The handler for an event type (`gamemode_select`): 6–8 handler 4,
+    /// 9–11 handler 7, 5 handler 6; none for the others.
+    pub fn new(event_type: u8) -> Option<Self> {
+        let handler = match event_type {
+            5 => 6,
+            6..=8 => 4,
+            9..=11 => 7,
+            _ => return None,
+        };
+        Some(ChallengeEvent {
+            handler,
+            event_type,
+            tier: 0,
+            goal: 0,
+            locations: (-1, -1),
+            limit: 0,
+            target: 0,
+            timed: false,
+            goal_shown: false,
+            heats_on: false,
+            riders: 0,
+            characters: [-1; 10],
+            results: [NINES; 10],
+            places: [9; 10],
+            dnf: [false; 10],
+            done: false,
+            fresh: true,
+            next: 0,
+            through: None,
+        })
+    }
+
+    /// The set-up. `best` is the character's best medal for the challenge
+    /// (`score_best_medal` of profile 0 for the type and the first location,
+    /// 0xFF none); `rival_limit` the rival points challenge's run time in
+    /// seconds (`newrace_event_time` with 1).
+    ///
+    /// Time (4): the locations by type (6: 14 and 0, 7: 15 and 3, 8: 16 and
+    /// 4); the tier 2 for a gold or silver held, 1 for bronze, else 0 (the
+    /// medal less 1 compared unsigned, so platinum counts as none); the
+    /// limit the tier's target × 60 (`+0x78` and `+0x7C`), timed, no goal
+    /// shown, no heats; the player alone. Points (7): the locations (9: 14
+    /// and 5, 10: 15 and 6, 11: 16 and 4); the tier 2 for any medal below
+    /// bronze (unsigned under 3), 1 for bronze, else 0; the target the
+    /// tier's × 100 (`+0x7C`, the handler's `+0x04`), the limit its limit ×
+    /// 60; timed and the goal shown. Rival points (6): one heat, the
+    /// location's rival in slot 1, the limit `rival_limit` × 60, timed,
+    /// heats continuing.
+    pub fn setup(&mut self, table: &[ChallengeRecord], character: i32, rival: i32, best: u8, rival_limit: i32) {
+        self.done = false;
+        self.through = None;
+        self.results = [NINES; 10];
+        self.places = [9; 10];
+        self.dnf = [false; 10];
+        self.characters = [-1; 10];
+        self.characters[0] = character;
+        self.next = 1;
+        let rec = |t: usize| challenge_record(table, self.event_type, t).unwrap_or(ChallengeRecord { tier: 0, event_type: 0, target: 0, limit: 0, splits: [0; 4], prize: 0 });
+        match self.handler {
+            4 => {
+                self.locations = match self.event_type {
+                    6 => (14, 0),
+                    7 => (15, 3),
+                    _ => (16, 4),
+                };
+                self.tier = if (u32::from(best)).wrapping_sub(1) < 2 {
+                    2
+                } else if best == 3 {
+                    1
+                } else {
+                    0
+                };
+                self.goal = i32::from(rec(self.tier).target) * 60;
+                (self.limit, self.target) = (self.goal, self.goal);
+                (self.timed, self.goal_shown, self.heats_on, self.riders) = (true, false, false, 0);
+                self.next = 2;
+            }
+            7 => {
+                self.locations = match self.event_type {
+                    9 => (14, 5),
+                    10 => (15, 6),
+                    _ => (16, 4),
+                };
+                self.tier = if best < 3 {
+                    2
+                } else if best == 3 {
+                    1
+                } else {
+                    0
+                };
+                self.goal = i32::from(rec(self.tier).target) * 100;
+                self.target = self.goal;
+                self.limit = i32::from(rec(self.tier).limit) * 60;
+                (self.timed, self.goal_shown, self.heats_on, self.riders) = (true, true, false, 0);
+                self.next = 2;
+            }
+            _ => {
+                self.locations = (-1, -1);
+                self.limit = rival_limit * 60;
+                self.target = 0;
+                self.characters[1] = rival;
+                (self.timed, self.goal_shown, self.heats_on, self.riders) = (true, false, true, 1);
+            }
+        }
+    }
+
+    /// The results as the player finishes (handler 4's or 7's `+0x44`):
+    /// out of time (`Rider+0x480`) a time challenge's 360,000 ticks, a
+    /// points challenge's 0, the DNF mark, not through and the same tier
+    /// next; else a time over the tier's limit (unsigned) or a score under
+    /// its target (signed) fails likewise (`+0x70` 1, its place kept); one
+    /// that makes it is
+    /// through, a new event next (`+0x84`), and placed by the gold and
+    /// silver targets (× 60, × 100): at or under gold's time (at or over its
+    /// score) first, then silver's second, else third. Always done.
+    pub fn result(&mut self, table: &[ChallengeRecord], value: i32, out_of_time: bool) {
+        self.done = true;
+        let target = |t: usize| i32::from(challenge_record(table, self.event_type, t).map_or(0, |r| r.target));
+        if out_of_time {
+            self.results[0] = if self.handler == 4 { DNF_TICKS } else { 0 };
+            self.dnf[0] = true;
+            self.through = Some(false);
+            self.next = 1;
+            return;
+        }
+        self.results[0] = value;
+        self.dnf[0] = false;
+        let place = if self.handler == 4 {
+            if (self.goal as u32) < value as u32 {
+                None
+            } else if value as u32 <= (target(2) * 60) as u32 {
+                Some(0)
+            } else if value as u32 <= (target(1) * 60) as u32 {
+                Some(1)
+            } else {
+                Some(2)
+            }
+        } else if value < self.target {
+            None
+        } else if value >= target(2) * 100 {
+            Some(0)
+        } else if value >= target(1) * 100 {
+            Some(1)
+        } else {
+            Some(2)
+        };
+        match place {
+            Some(p) => {
+                self.places[0] = p;
+                self.through = Some(true);
+                self.fresh = true;
+            }
+            // The place left as it was (the time handler clears the DNF
+            // mark there).
+            None => {
+                self.through = Some(false);
+                self.next = 1;
+            }
+        }
+    }
+
+    /// The rival points challenge's results once the race is over
+    /// (`race_result_score`): each slot's score (out of time 0 with its
+    /// mark; a rider still riding its projected score), ranked highest first
+    /// (`results_rank_scores` with 2), done; the player first and not out of
+    /// time wins (through, `+0x84`, `+0x70` 0), else not through.
+    pub fn rival_results(&mut self, scores: &[(i32, bool)]) {
+        for (k, &(s, out)) in scores.iter().enumerate().take(2) {
+            self.results[k] = if out { 0 } else { s };
+            self.dnf[k] = out;
+        }
+        let (_, places) = rank(&self.results, 2);
+        self.places = places;
+        self.done = true;
+        if self.places[0] == 0 && !self.dnf[0] {
+            self.through = Some(true);
+            self.fresh = true;
+            self.next = 0;
+        } else {
+            self.through = Some(false);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The rival time challenge: you and the rival, one heat; first wins
+    /// (a new event next), second doesn't, out of time never.
+    #[test]
+    fn the_rival_time_challenge_is_won_first() {
+        let seat = Seat { character: 4, character_override: 0, rival: 3, difficulty: 1 };
+        let mut e = RaceEvent::rival_time(0);
+        e.setup(&seat, &mut Rand::default());
+        assert_eq!((e.heat, e.riders, e.ai_on_course(), e.characters[..3].to_vec(), e.heats_on), (1, 1, 1, vec![4, 3, -1], true));
+        assert_eq!(e.results(&[(9000, false), (9100, false)]), None);
+        assert_eq!((e.places[0], e.through, e.done, e.next, e.last, e.fresh), (0, Some(true), true, 0, 1, true));
+        e.setup(&seat, &mut Rand::default());
+        e.results(&[(9200, false), (9100, false)]);
+        assert_eq!((e.places[0], e.through, e.next), (1, Some(false), 1));
+        e.results(&[(9000, true), (9100, false)]);
+        assert_eq!((e.results[0], e.through), (DNF_TICKS, Some(false)));
+    }
+
+    fn challenges() -> Vec<ChallengeRecord> {
+        let r = |tier: u16, ty: u16, target: u16, limit: u16| ChallengeRecord { tier, event_type: ty, target, limit, splits: [0; 4], prize: 50 };
+        let mut v = Vec::new();
+        for ty in 6..12 {
+            let (t, l) = if ty < 9 { ([800, 760, 670], 0) } else { ([1300, 3500, 7000], 720) };
+            for (k, &target) in t.iter().enumerate() {
+                v.push(r(k as u16 + 1, ty, target, l));
+            }
+        }
+        v
+    }
+
+    /// The Time Challenge: the tier above the best medal; its target the
+    /// limit; placed by the gold and silver targets.
+    #[test]
+    fn the_time_challenge_by_its_tiers() {
+        let t = challenges();
+        let mut e = ChallengeEvent::new(6).unwrap();
+        e.setup(&t, 4, 3, 0xFF, 0);
+        assert_eq!((e.handler, e.tier, e.limit, e.locations, e.heats_on, e.riders), (4, 0, 48_000, (14, 0), false, 0));
+        e.result(&t, 45_000, false);
+        assert_eq!((e.places[0], e.through), (1, Some(true)));
+        e.result(&t, 46_000, false);
+        assert_eq!(e.places[0], 2);
+        e.result(&t, 48_001, false);
+        assert_eq!((e.through, e.next), (Some(false), 1));
+        e.setup(&t, 4, 3, 3, 0);
+        assert_eq!((e.tier, e.limit), (1, 45_600));
+        e.setup(&t, 4, 3, 2, 0);
+        assert_eq!(e.tier, 2);
+        // Platinum (0) counts as none here.
+        e.setup(&t, 4, 3, 0, 0);
+        assert_eq!(e.tier, 0);
+        e.result(&t, 40_000, false);
+        assert_eq!(e.places[0], 0);
+        e.result(&t, 1, true);
+        assert_eq!((e.results[0], e.dnf[0], e.through), (DNF_TICKS, true, Some(false)));
+    }
+
+    /// The Points Challenge: the target × 100 in its limit × 60 ticks.
+    #[test]
+    fn the_points_challenge_by_its_tiers() {
+        let t = challenges();
+        let mut e = ChallengeEvent::new(9).unwrap();
+        e.setup(&t, 4, 3, 0xFF, 0);
+        assert_eq!((e.handler, e.target, e.limit, e.locations, e.goal_shown), (7, 130_000, 43_200, (14, 5), true));
+        e.result(&t, 400_000, false);
+        assert_eq!((e.places[0], e.through), (1, Some(true)));
+        e.result(&t, 129_999, false);
+        assert_eq!(e.through, Some(false));
+        e.setup(&t, 4, 3, 0, 0);
+        assert_eq!(e.tier, 2);
+        e.result(&t, 700_000, false);
+        assert_eq!(e.places[0], 0);
+    }
+
+    /// The rival points challenge: you against the rival, highest score.
+    #[test]
+    fn the_rival_points_challenge() {
+        let mut e = ChallengeEvent::new(5).unwrap();
+        e.setup(&[], 4, 3, 0xFF, 300);
+        assert_eq!((e.handler, e.limit, e.riders, e.characters[1], e.heats_on), (6, 18_000, 1, 3, true));
+        e.rival_results(&[(50_000, false), (40_000, false)]);
+        assert_eq!((e.places[0], e.through), (0, Some(true)));
+        e.rival_results(&[(50_000, true), (40_000, false)]);
+        assert_eq!((e.places[0], e.through), (1, Some(false)));
+    }
 
     fn table() -> Vec<HeatRecord> {
         // Crow's Nest's three records, as the disc's executable holds them.
