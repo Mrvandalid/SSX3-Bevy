@@ -889,10 +889,14 @@ impl Replay {
         if let (true, true, true, Some(r)) = (apart, self.resync, on_rail, row.rail) {
             out.player.resynced = true;
             out.on_rail = true;
+            // A rail the port left a step early (its piece paid and gone,
+            // with a rail spin the game's grind still plays).
+            let off = race.racers[0].board.rail_off;
             take_state(&mut race.racers[0].board, &row.seen());
             take_landing(&mut race.racers[0].board, row);
             take_rail(&mut race.racers[0].board, world, &r);
             take_catch_anim(&mut race.racers[0].board, row);
+            take_rail_left(&mut race.racers[0], row, off);
             take_meter(&mut race.racers[0], &row.hidden);
         } else if apart && self.resync && riding(&race.racers[0], &row.seen()) {
             out.player.resynced = true;
@@ -1473,6 +1477,19 @@ fn take_catch_anim(b: &mut Board, row: &Row) {
     let Some(inst) = row.inst2[0] else { return };
     let catching = row.layer2.is_some_and(|a| (0x44..=0x46).contains(&a)) && (157..=159).contains(&(inst.clips[0].0 as usize));
     b.catch_anim = catching.then_some((inst.clips[0].1, inst.rate));
+}
+
+/// Resyncing on a rail the port had left (`off`, its way off as the step
+/// left it): the rail's piece back as it left (`Tricks::take_rail_left`),
+/// and the rail spin's anim (0x31–0x36, clips 219–224) the game plays,
+/// with its instance's time when the trace has layer 2's instances, else
+/// the port's own it left during when it is the game's anim.
+fn take_rail_left(r: &mut crate::race::Racer, row: &Row, off: Option<(u8, Option<(u16, f32)>)>) {
+    let spin = row.layer2.filter(|a| (0x31..=0x36).contains(a)).and_then(|anim| {
+        let timed = row.inst2[0].filter(|i| i.clips[0].0 == u32::from(anim - 0x31) + 219).map(|i| (anim, i.clips[0].1));
+        timed.or(off.and_then(|o| o.1).filter(|s| s.0 == anim))
+    });
+    r.tricks.take_rail_left(&r.board, off.is_some(), spin);
 }
 
 /// The game's rail step into the port's board (resyncing on a rail): its

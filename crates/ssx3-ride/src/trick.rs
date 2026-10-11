@@ -657,6 +657,9 @@ pub struct Tricks {
     air: f32,
     /// The rail being ground, as the tricks keep it (`docs/code/rails.md`).
     pub rail: Option<RailPiece>,
+    /// The rail's piece as its leave took it, for a resync on the rail the
+    /// tick after (`crate::replay`); nothing in the port reads it.
+    rail_left: Option<RailPiece>,
     /// The jump left a rail ("Rail To").
     rail_to: bool,
     /// A board press under way, and its piece once it scores
@@ -1142,6 +1145,7 @@ impl Tricks {
             && let Some(u) = self.uber_grind.as_mut()
             && let Some(piece) = self.rail.take()
         {
+            self.rail_left = Some(piece);
             if let Some(off) = &mut board.rail_off {
                 off.1 = piece.anim;
             }
@@ -1152,6 +1156,7 @@ impl Tricks {
         if board.rail.is_none()
             && let Some(piece) = self.rail.take()
         {
+            self.rail_left = Some(piece);
             if let Some(off) = &mut board.rail_off {
                 off.1 = piece.anim;
             }
@@ -1919,6 +1924,22 @@ impl Tricks {
     /// where the port plays another; the port's own must be the same trick. The
     /// rail catch's anim (word 6), which the port doesn't play, isn't
     /// taken. False where it can't be.
+    /// Through a resync on a rail (`crate::replay`) the port had left the
+    /// step before: the rail's piece as it left (its distance, spins and
+    /// milestones, which the game's rail still holds), and the rail spin's
+    /// anim the game plays (`spin`: 0x31–0x36 and its time), so that leaving
+    /// the rail waits for its marker 0 as the grind state does.
+    pub(crate) fn take_rail_left(&mut self, board: &Board, left: bool, spin: Option<(u16, f32)>) {
+        let Some(g) = board.rail else { return };
+        if left && let Some(p) = self.rail_left.take() {
+            self.rail = Some(p);
+        }
+        if let Some(spin) = spin {
+            let piece = self.rail.get_or_insert(RailPiece { kind: g.stance, switched: board.switch, ..RailPiece::default() });
+            piece.anim = Some(spin);
+        }
+    }
+
     pub(crate) fn take_uber_grind(&mut self, anim: u16, time: Option<f32>, anim_rate: f32) -> bool {
         let Some(u) = self.uber_grind.as_mut() else { return false };
         if !(0xD5..0xD5 + 32).contains(&anim) {
