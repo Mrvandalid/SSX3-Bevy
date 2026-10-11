@@ -1387,6 +1387,18 @@ impl Board {
         self.vel.length()
     }
 
+    /// `rider_on_ground` (`0x1231A8`): physics mode 0, or tumbling (mode 2)
+    /// with the tumble object's "in the air" (`machine+0x30`) clear, in any
+    /// phase of the crash. Not on a rail, held, or in a stall's arc.
+    pub fn on_ground(&self) -> bool {
+        use crate::camera::Mode;
+        match self.physics_mode() {
+            Mode::Ground => true,
+            Mode::Tumble => !self.tumble_air,
+            _ => false,
+        }
+    }
+
     /// The physics mode (`rider_physics_mode`, `0x11FE98`): tumbling in a
     /// crash, every phase (`rider_crash` sets mode 2; trace 7 has it through
     /// phases 0–3), held at the gate or in a reset, a stall's arc, on a

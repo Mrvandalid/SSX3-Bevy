@@ -158,7 +158,7 @@ pub fn contact(board: &mut Board, world: &CollisionWorld, t: &Tuning, drawn_up: 
     let mut hits = Vec::new();
     world.near_instance_hits(&board.near, &spheres, bound, &mut hits);
     let Some((source, mut c)) = pick(world, &hits, bound.0) else { return (None, Push::None) };
-    if on_ground(board) {
+    if board.on_ground() {
         let g = board.normal;
         let flat = c.normal - g * c.normal.dot(g);
         c.normal = if flat.length() < 0.001 { g } else { flat.normalize() };
@@ -191,14 +191,6 @@ pub struct Impact {
     pub source: Source,
     pub at: Vec3,
     pub speed: f32,
-}
-
-/// `rider_on_ground` (`0x1231A8`): riding the snow, or tumbling on it.
-fn on_ground(board: &Board) -> bool {
-    match board.crash {
-        Some(c) => c.phase == crate::crash::Phase::Ground,
-        None => board.grounded && board.rail.is_none(),
-    }
 }
 
 /// `rider_instance_push`: the closing speed c is n · (the object's velocity

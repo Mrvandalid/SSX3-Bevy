@@ -533,15 +533,21 @@ fn knock_took(board: &mut Board, p: f32, dir: Vec3, by: Option<usize>, distance:
     }
     let mut size = p.abs();
     let push = dir * p.clamp(-555.55554, 555.55554);
-    if board.grounded {
+    if board.on_ground() {
+        // In the ground normal's plane (`+0x370`).
         board.vel += push - board.normal * push.dot(board.normal);
     } else {
-        // In the air the landing's search starts again (`predictor_start`).
         board.vel += push;
-        board.predict();
-        // Lifting the rider (along the frame's up, `+0x1C0`) counts as none.
-        if dir.dot(board.up) * p > 0.0 {
-            size = 0.0;
+        // In the air (mode 1, or tumbling in it) the landing's search
+        // starts again (`predictor_start`), and lifting the rider (along
+        // the frame's up, `+0x1C0`) counts as none; on a rail, held or in
+        // a stall's arc, neither.
+        let mode = board.physics_mode();
+        if mode == crate::camera::Mode::Air || (mode == crate::camera::Mode::Tumble && board.tumble_air) {
+            board.predict();
+            if dir.dot(board.up) * p > 0.0 {
+                size = 0.0;
+            }
         }
     }
     // Neither tumbling (mode 2) nor resetting (state 9) wobbles or crashes.
@@ -685,7 +691,7 @@ pub fn contact(p: Pair, rand: &mut Rand) -> Vec<Knocked> {
     *cool = cool.saturating_sub(1);
     if let Some(push) = bodies_touch(a, b) {
         let n = push.normalize();
-        let flat = |v: Vec3, board: &Board| if board.grounded { v - board.normal * v.dot(board.normal) } else { v };
+        let flat = |v: Vec3, board: &Board| if board.on_ground() { v - board.normal * v.dot(board.normal) } else { v };
         a.rider_move(flat(push * -0.55, a));
         b.rider_move(flat(push * 0.55, b));
         if *cool == 0 {
