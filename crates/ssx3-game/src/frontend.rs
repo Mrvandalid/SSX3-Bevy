@@ -229,14 +229,37 @@ fn fit(windows: Query<&Window, With<bevy::window::PrimaryWindow>>, mut cameras: 
 
 /// The UI's buttons this frame (`DATA/CONFIG/INPUT.MAP`), kept for the
 /// next tick.
-fn read_input(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, args: Res<crate::Args>, fe: Option<ResMut<Fe>>) {
+fn read_input(
+    keys: Res<ButtonInput<KeyCode>>,
+    pads: Query<&Gamepad>,
+    procon: Option<Res<crate::procon::ProCon>>,
+    args: Res<crate::Args>,
+    fe: Option<ResMut<Fe>>,
+    mut last_pro: Local<[bool; 5]>,
+) {
     let Some(mut fe) = fe else { return };
     let mut held = [KeyCode::ArrowUp, KeyCode::ArrowDown, KeyCode::ArrowLeft, KeyCode::ArrowRight].map(|k| keys.pressed(k));
     let mut pressed = [keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space), keys.just_pressed(KeyCode::Backspace), keys.just_pressed(KeyCode::Escape), false, false];
+    // A Pro Controller through its own HID reader (`crate::procon`), as the
+    // race's UI reads it (`crate::hud`): Cross is the south button, Triangle
+    // the north, Start +, Square the west, Circle the east.
+    let procon = procon.filter(|_| !args.no_pad);
+    if let Some(p) = procon.as_deref() {
+        use crate::procon::button;
+        for (h, b) in held.iter_mut().zip([button::UP, button::DOWN, button::LEFT, button::RIGHT]) {
+            *h |= p.pressed(b);
+        }
+        let now = [p.pressed(button::SOUTH), p.pressed(crate::hud::PRO_NORTH), p.pressed(crate::hud::PRO_PLUS), p.pressed(button::WEST), p.pressed(button::EAST)];
+        for i in 0..5 {
+            pressed[i] |= now[i] && !last_pro[i];
+        }
+        *last_pro = now;
+    }
     if !args.no_pad {
         for pad in &pads {
-            // Bevy's backend garbles a Pro Controller (`crate::procon`).
-            if pad.vendor_id() == Some(crate::procon::VENDOR) && pad.product_id() == Some(crate::procon::PRODUCT) {
+            // Bevy's backend garbles a Pro Controller (`crate::procon`): read
+            // above when its HID device is open.
+            if procon.is_some() && pad.vendor_id() == Some(crate::procon::VENDOR) && pad.product_id() == Some(crate::procon::PRODUCT) {
                 continue;
             }
             for (h, b) in held.iter_mut().zip([GamepadButton::DPadUp, GamepadButton::DPadDown, GamepadButton::DPadLeft, GamepadButton::DPadRight]) {

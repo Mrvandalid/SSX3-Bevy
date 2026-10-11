@@ -298,8 +298,8 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
 
 /// A Pro Controller's + (Start) and X (by position North, Triangle), in
 /// report 0x30 (`crate::procon`'s layout).
-const PRO_PLUS: (usize, u8) = (4, 0x02);
-const PRO_NORTH: (usize, u8) = (3, 0x02);
+pub(crate) const PRO_PLUS: (usize, u8) = (4, 0x02);
+pub(crate) const PRO_NORTH: (usize, u8) = (3, 0x02);
 
 /// The UI's buttons each frame (`DATA/CONFIG/INPUT.MAP`: `UIStart`,
 /// `UINext` Cross or Start, `UIPrevious` Triangle, `UIUp`… the D-pad),
