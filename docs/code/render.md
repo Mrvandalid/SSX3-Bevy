@@ -545,7 +545,7 @@ The UI's rectangles and quads (`0x38DC68`–`0x38E8E0`, from the UI framework) f
 | `0x368CC0` | — | read | The base graphics manager's constructor (vtable `0x4932C0`): the state stack (`gfx+0xE84`) and the default state `0x500E20` (above). |
 | `0x3690A0` | — | skim | Its destructor. |
 | `0x3690D8`, `0x369158` | — | skim | vtable `+0x1FC`; from the front end (`0x19EDB8`). |
-| `0x369190` | — | skim | A model's textures by name (from `charmodel_fixup`, `0x30D8F8`; vtable `+0x174`). |
+| `0x369190`, `0x369358` | `texmgr_find`, `texmgr_set_files` | read | A model's textures by name (from `charmodel_fixup`, `0x30D8F8`; vtable `+0x174`): the name cut to four characters, the first of the model's texture files holding an image of that name ([rider.md](rider.md), *the materials' textures*). |
 | `0x369358`, `0x369368`, `0x3693A8`, `0x369540` | — | skim | Model helpers: `BlendedMatrixHistory` (allocate, fill). |
 | `0x3696F0` | — | skim | vtable `+0x9C`: waits on the renderer (thread library calls). |
 | `0x3697C0`, `0x369B10` | — | skim | The base class's `+0x244`, `+0x25C`. |

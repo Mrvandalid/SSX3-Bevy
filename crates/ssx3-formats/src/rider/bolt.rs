@@ -47,6 +47,16 @@ pub struct Item {
     /// The i16 at +0x0E: the price ÷ 10; 0 owned from the start, −1 owned
     /// and worn from the start (`charsave_outfit_defaults`, `0x151428`).
     pub price: i16,
+    /// The i16 at +0x08 (the category byte and the byte after it): the
+    /// folder the outfit shop lists it in (`0x14D7E8` matches it against
+    /// the folder's id; −1 for none).
+    pub shop_folder: i16,
+    /// The i16 at +0x0A: its place in the shop's lists (their sort,
+    /// `0x198DD8`).
+    pub order: i16,
+    /// The i16 at +0x0C: the equip points it takes (`0x14B478` adds them
+    /// up over the worn items; the shop's limit is 3,392).
+    pub weight: i16,
 }
 
 impl Item {
@@ -201,6 +211,15 @@ impl Bolt {
                 return;
             }
         }
+        self.run_links(character, id, on, worn, depth);
+    }
+
+    /// An item's links for a change (`outfit_run_links`, `0x151F60`): each
+    /// whose `and` holds sets `then` as it says, if that changes it (or
+    /// would take off an unworn item with bit 3, whose children then come
+    /// off); a link to the item itself only sets its own bit.
+    pub fn run_links(&self, character: u8, id: i16, on: bool, worn: &mut Vec<i16>, depth: u32) {
+        let flags = |id: i16| self.item(character, id).map_or(0, |i| i.flags);
         let links: Vec<Link> = self.links.iter().filter(|l| l.character == character && l.when == id && l.on == on).copied().collect();
         for l in links {
             if l.then < 0 || l.and.is_some_and(|a| worn.contains(&a) != l.and_worn) {
@@ -220,6 +239,78 @@ impl Bolt {
                     self.wear(character, l.then, l.wear, worn, depth + 1);
                 }
             }
+        }
+    }
+
+    /// The items under `parent` (`0x14D608`, by the parent id at +6), each
+    /// followed by its own, `depth` levels down (−1 for all); a folder's
+    /// (flag 0x20) only with `into_folders`. In file order.
+    pub fn under(&self, character: u8, parent: i16, depth: i32, into_folders: bool) -> Vec<&Item> {
+        self.tree(character, parent, depth, into_folders, |i| i.parent)
+    }
+
+    /// The items the outfit shop lists in folder `folder` (`0x14D7E8`, by
+    /// the i16 at +8, [`Item::shop_folder`]), each followed by its own as
+    /// [`Bolt::under`] goes.
+    pub fn in_folder(&self, character: u8, folder: i16, depth: i32, into_folders: bool) -> Vec<&Item> {
+        self.tree(character, folder, depth, into_folders, |i| i.shop_folder)
+    }
+
+    fn tree(&self, character: u8, of: i16, depth: i32, into_folders: bool, key: fn(&Item) -> i16) -> Vec<&Item> {
+        let mut out = Vec::new();
+        for item in self.items_of(character).filter(|i| key(i) == of) {
+            out.push(item);
+            if depth != 0 && (item.flags & 0x20 == 0 || into_folders) && item.id != of {
+                out.extend(self.tree(character, item.id, depth - 1, into_folders, key));
+            }
+        }
+        out
+    }
+
+    /// The equip points the worn items take (`0x14B478`): their weights.
+    pub fn points(&self, character: u8, worn: &[i16]) -> i32 {
+        self.items_of(character).filter(|i| worn.contains(&i.id)).map(|i| i32::from(i.weight)).sum()
+    }
+
+    /// Each default category with nothing worn in it that has flag 0x10 has
+    /// its default put back on (`0x152260`: the category's items, through
+    /// its folders, [`Bolt::under`]).
+    fn keep_defaults(&self, character: u8, worn: &mut Vec<i16>) {
+        let defaults: Vec<(u16, i16)> = self.defaults.iter().filter(|d| d.0 == u32::from(character)).map(|d| (d.1, d.2)).collect();
+        for (category, item) in defaults {
+            let held = self.under(character, category as i16, -1, true).iter().any(|i| worn.contains(&i.id) && i.flags & 0x10 != 0);
+            if !held {
+                self.wear(character, item, true, worn, 0);
+            }
+        }
+    }
+
+    /// Puts an item on or takes it off for the outfit shop (`0x14AFB0`):
+    /// [`Bolt::wear`], the item's own state set as asked whatever its links
+    /// did, the defaults kept ([`Bolt::keep_defaults`]), then each worn
+    /// item with flag 0x1000 has its put-on links run again (`0x152158`),
+    /// and if there was one the defaults kept once more. (The game restores
+    /// the states when a step fails; none of these steps fails here.)
+    pub fn equip(&self, character: u8, id: i16, on: bool, worn: &mut Vec<i16>) {
+        self.wear(character, id, on, worn, 0);
+        if on {
+            if !worn.contains(&id) {
+                worn.push(id);
+            }
+        } else {
+            worn.retain(|&w| w != id);
+        }
+        self.keep_defaults(character, worn);
+        let relink: Vec<i16> = self.items_of(character).filter(|i| i.flags & 0x1000 != 0).map(|i| i.id).collect();
+        let mut any = false;
+        for item in relink {
+            if worn.contains(&item) {
+                any = true;
+                self.run_links(character, item, true, worn, 0);
+            }
+        }
+        if any {
+            self.keep_defaults(character, worn);
         }
     }
 }
@@ -274,6 +365,9 @@ pub fn parse(data: &[u8]) -> Result<Bolt> {
             emitter_bones: [rec[0x12] as i8, rec[0x13] as i8],
             texture_type: rec[3],
             price: word(0x0E),
+            shop_folder: word(0x08),
+            order: word(0x0A),
+            weight: word(0x0C),
         });
     }
     Ok(Bolt { items, links, defaults })

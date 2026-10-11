@@ -213,13 +213,15 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
             info.event = name;
         }
         info.characters = std::fs::read(extracted.join("DATA/BE/CHARDB.DBL")).map(|d| ssx3_hud::overlay::first_names(&d)).unwrap_or_default();
-        info.names = ride.race.racers.iter().map(|r| info.characters.get(r.board.character).cloned().unwrap_or_default()).collect();
+        // Each seat's first name by its character and override
+        // (`char_first_name`): an override seat (`brodi@zoe`) its own.
+        info.names = ride.race.racers.iter().enumerate().map(|(k, r)| ssx3_hud::overlay::first_name(&info.characters, r.board.character, ride.names.get(k).map_or(0, |n| crate::rider::override_of(n)))).collect();
         // A trick event the port runs: its kind and type, the heat, and
         // every slot's name (the riders with a drawn score too).
         if let Some(t) = &ride.trick {
             let e = &t.event;
             (info.kind, info.event_type, info.heat) = (e.kind, e.event_type, e.heat);
-            info.names = (0..e.slots()).map(|k| info.characters.get(e.characters[k].clamp(0, 9) as usize).cloned().unwrap_or_default()).collect();
+            info.names = (0..e.slots()).map(|k| ssx3_hud::overlay::first_name(&info.characters, e.characters[k].clamp(0, 9) as usize, e.overrides[k])).collect();
             trick_info(&mut info, e);
         }
     }

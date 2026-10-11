@@ -395,7 +395,7 @@ pub fn spawn_worn(
         let Some(path) = files.get(name) else { continue };
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let models = mpf::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-        let Some(model) = highest_with_shadow(models) else { continue };
+        let Some(model) = look.pick(models) else { continue };
         if skeleton.is_none() && model.file_id == 0 && !model.bones.is_empty() {
             skeleton = Some(model.bones.clone());
         }
@@ -480,13 +480,14 @@ pub fn spawn_worn(
 
     // Each slot's material and, blended, its failing pixels' (`RiderMaterial::failing`).
     let mut slot_materials: std::collections::HashMap<String, (Handle<RiderMaterial>, Option<Handle<RiderMaterial>>)> = Default::default();
+    let textures = TextureFiles::load(&look.textures);
     for model in &parts {
         for m in &model.meshes {
             let slot = model.materials.get(m.material).cloned().unwrap_or_default();
             let (material, failing) = slot_materials
                 .entry(slot.clone())
                 .or_insert_with(|| {
-                    let texture = slot_texture(&look.textures, &slot).map(|img| images.add(img));
+                    let texture = textures.slot(&slot).map(|img| images.add(img));
                     if texture.is_none() {
                         warn!("{rider}: no texture for slot {slot}");
                     }
@@ -523,9 +524,12 @@ pub fn spawn_worn(
     let parents = skeleton.iter().map(|b| b.parent.and_then(|(_, i)| usize::try_from(i).ok()).filter(|&i| i < skeleton.len())).collect();
     let foot = |side: &str| skeleton.iter().position(|b| b.name.to_ascii_lowercase().contains("foot") && b.name.to_ascii_lowercase().contains(side));
     let feet = foot("left").zip(foot("right"));
-    // The board bones' rest transforms and mirroring, from the bindings part.
-    let bindings = std::fs::read(char_dir.join("MDLPS2.BIG/board_BindingsA.mpf"))
-        .ok()
+    // The board bones' rest transforms and mirroring, from the worn bindings part.
+    let bindings = look
+        .board
+        .first()
+        .and_then(|f| part_path(&char_dir, f))
+        .and_then(|p| std::fs::read(p).ok())
         .and_then(|b| mpf::parse(&b).ok())
         .and_then(|m| m.into_iter().next())
         .filter(|m| m.bones.len() >= 2);
@@ -1058,9 +1062,26 @@ pub type Pieces = Vec<(Handle<Mesh>, Handle<RiderMaterial>)>;
 #[derive(Component)]
 pub struct RiderMaterials(pub Vec<Handle<RiderMaterial>>);
 
-/// A rider's board: the deck (`board_BoardFlexA`) and bindings
-/// (`board_BindingsA`), drawn unskinned in the board's own space (cm, Z up,
-/// the deck along X), with the rider's first board graphic (`{rider}_bord_…`).
+/// A rider's board parts' models (`rider_attach_models` on the worn board
+/// items' files: the bindings, `board_BindingsA`…`P`, and the deck,
+/// `board_BoardFlexA`…`P`), as [`Outfit::pick`] picks them.
+fn board_models(char_dir: &Path, look: &Outfit) -> Result<Vec<mpf::Model>, String> {
+    let mut out = Vec::new();
+    for file in &look.board {
+        let path = part_path(char_dir, file).ok_or(format!("{file} not on disc"))?;
+        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let models = mpf::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        out.extend(look.pick(models));
+    }
+    Ok(out)
+}
+
+/// A rider's board: the worn board items' deck and bindings (a new
+/// career's `board_BoardFlexA` and `board_BindingsA`; the skateboard's,
+/// the surfboard's… as the outfit's board item brings them on through its
+/// links), drawn unskinned in the board's own space (cm, Z up, the deck
+/// along X), each material with its slot's image ([`TextureFiles::slot`]:
+/// the board graphic, `{rider}_bord_…`, holds `bord`).
 pub fn board(
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<RiderMaterial>,
@@ -1074,20 +1095,25 @@ pub fn board(
     // transparency; with `board_enviro.ssh` beside it, probably a reflection mask.
     // The outfit's board graphic (`worn`'s, or a new career's).
     let (look, _) = outfit(&char_dir, rider, worn)?;
-    let texture = slot_texture(&look.textures, "bord").map(|img| images.add(img));
-    let material = materials.add(RiderMaterial::new(texture, "bord").lit(&crate::rider_light::neutral()));
+    let textures = TextureFiles::load(&look.textures);
+    let mut slots: std::collections::HashMap<String, Handle<RiderMaterial>> = Default::default();
     let mut out = Vec::new();
-    for file in ["board_BoardFlexA", "board_BindingsA"] {
-        let path = char_dir.join("MDLPS2.BIG").join(format!("{file}.mpf"));
-        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let models = mpf::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-        for m in models.iter().take(1).flat_map(|m| &m.meshes) {
+    for model in board_models(&char_dir, &look)? {
+        for m in &model.meshes {
+            let slot = model.materials.get(m.material).cloned().unwrap_or_default();
+            let material = slots
+                .entry(slot.clone())
+                .or_insert_with(|| {
+                    let texture = textures.slot(&slot).map(|img| images.add(img));
+                    materials.add(RiderMaterial::new(texture, &slot).lit(&crate::rider_light::neutral()))
+                })
+                .clone();
             let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
             mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, m.positions.clone());
             mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, m.normals.clone());
             mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, m.uvs.clone());
             mesh.insert_indices(Indices::U32(m.indices.clone()));
-            out.push((meshes.add(mesh), material.clone()));
+            out.push((meshes.add(mesh), material));
         }
     }
     Ok(out)
@@ -1102,14 +1128,14 @@ fn highest_with_shadow(models: Vec<mpf::Model>) -> Option<mpf::Model> {
     Some(first)
 }
 
-/// The board's shadow meshes (`board_BoardFlexA`, `board_BindingsA`'s
-/// `_Shdw` levels), unskinned in the board's own space as [`board`]'s
-/// meshes are.
-pub fn board_shadow(extracted: &Path) -> Vec<crate::shadow::ShadowPart> {
+/// The board's shadow meshes (the worn deck's and bindings' `_Shdw`
+/// levels, [`board_models`]), unskinned in the board's own space as
+/// [`board`]'s meshes are.
+pub fn board_shadow(extracted: &Path, rider: &str, worn: Option<&[i16]>) -> Vec<crate::shadow::ShadowPart> {
+    let char_dir = extracted.join("DATA/CHAR");
+    let Ok((look, _)) = outfit(&char_dir, rider, worn) else { return Vec::new() };
     let mut out = Vec::new();
-    for file in ["board_BoardFlexA", "board_BindingsA"] {
-        let Ok(bytes) = std::fs::read(extracted.join("DATA/CHAR/MDLPS2.BIG").join(format!("{file}.mpf"))) else { continue };
-        let Some(model) = mpf::parse(&bytes).ok().and_then(highest_with_shadow) else { continue };
+    for model in board_models(&char_dir, &look).unwrap_or_default() {
         for m in &model.shadow {
             let n = m.positions.len();
             out.push(crate::shadow::ShadowPart { part_id: model.file_id, positions: m.positions.iter().map(|&p| Vec3::from(p)).collect(), joints: vec![[0; 4]; n], weights: vec![[1.0, 0.0, 0.0, 0.0]; n], indices: m.indices.clone() });
@@ -1149,13 +1175,39 @@ pub fn override_of(name: &str) -> i32 {
 }
 
 /// What a rider loads (`rider_setup`'s state 1): the part files and the
-/// texture files of its outfit.
+/// texture files of its outfit, and the models its items name.
 struct Outfit {
-    /// Part files, lower case.
+    /// Part files, lower case: the body's (the board's apart, [`Self::board`]).
     parts: Vec<String>,
+    /// The board's part files (`board_bindings…`, `board_boardflex…`), the
+    /// bindings first: the worn board items'.
+    board: Vec<String>,
+    /// Every worn item's model names at the highest level of detail (its
+    /// `+0x18`, `…_H`) and at its shadow level (`+0x24`, `…_Shdw`).
+    high: Vec<String>,
+    shadow: Vec<String>,
     /// Texture files: the archive's directory and the file, sorted by name
     /// as the load list is (`qsort` with `0x11B678`).
     textures: Vec<PathBuf>,
+}
+
+impl Outfit {
+    /// A part file's models as `rider_attach_models` (`0x11C138`) attaches
+    /// them: every worn item's model names looked up in the file (by name,
+    /// `0x314928`), the highest level's and the shadow's. A cutscene part
+    /// the port swaps for its in-game file (below) names none of them, and
+    /// takes the file's first model and its shadows.
+    fn pick(&self, models: Vec<mpf::Model>) -> Option<mpf::Model> {
+        let shadow: Vec<mpf::Mesh> = models.iter().filter(|m| self.shadow.contains(&m.name)).flat_map(|m| m.shadow.iter().cloned()).collect();
+        match models.iter().position(|m| self.high.contains(&m.name)) {
+            Some(k) => {
+                let mut first = models.into_iter().nth(k)?;
+                first.shadow = shadow;
+                Some(first)
+            }
+            None => highest_with_shadow(models),
+        }
+    }
 }
 
 /// A rider's outfit (`rider_outfit_items` `0x11BBE8`, `rider_outfit_textures`
@@ -1168,11 +1220,13 @@ struct Outfit {
 /// which is what the AI's bank, 2, holds from boot), each item's part file
 /// and its texture named by `bolt_texture_name` (`0x14B988`), the `$$$`
 /// filled from the other worn items of its kind. Head and hands come as
-/// cutscene parts (`…_nis`) with the in-game part beside them: the game loads
-/// both and hides the cutscene slots (`rider_setup`'s state 6: slots 5, 6, 8,
-/// 9, 11); the port loads the in-game part only, and leaves out the
-/// cutscene-only parts (eyes, the right-hand dummy, the PDA) and the board
-/// (spawned on its own, [`board`]).
+/// cutscene parts (`…_nis`); the game loads them and hides their slots
+/// (`rider_setup`'s state 6: slots 5, 6, 8, 9, 11), and where its in-game
+/// head comes from in a character's own outfit isn't found (no worn item of
+/// a new career names `HeadA_H`): the port loads the in-game file beside
+/// each cutscene part instead, and leaves out the cutscene-only parts (eyes,
+/// the right-hand dummy, the PDA). The board's parts are the worn board
+/// items' (spawned on their own, [`board`]).
 fn outfit(char_dir: &Path, rider: &str, worn: Option<&[i16]>) -> Result<(Outfit, String), String> {
     let data = std::fs::read(char_dir.join("BOLTPS2.DAT")).map_err(|e| format!("BOLTPS2.DAT: {e}"))?;
     let b = bolt::parse(&data).map_err(|e| e.to_string())?;
@@ -1192,9 +1246,16 @@ fn outfit(char_dir: &Path, rider: &str, worn: Option<&[i16]>) -> Result<(Outfit,
         (items, textures)
     };
     let mut parts: Vec<String> = Vec::new();
+    let mut board: Vec<String> = Vec::new();
     for item in &items {
         let Some(file) = item.part_file().map(str::to_ascii_lowercase) else { continue };
-        if file.starts_with("board_") || file.contains("_eyes") || file.contains("_dummy") {
+        if file.starts_with("board_") {
+            if !file.contains("_nis") && !board.contains(&file) {
+                board.push(file);
+            }
+            continue;
+        }
+        if file.contains("_eyes") || file.contains("_dummy") {
             continue;
         }
         let file = file.replace("_nis.mpf", ".mpf");
@@ -1202,34 +1263,99 @@ fn outfit(char_dir: &Path, rider: &str, worn: Option<&[i16]>) -> Result<(Outfit,
             parts.push(file);
         }
     }
+    // The bindings first: they carry the board's bones.
+    board.sort_by_key(|f| !f.contains("bindings"));
+    let high = items.iter().map(|i| i.models[0].clone()).filter(|n| !n.is_empty()).collect();
+    let shadow = items.iter().map(|i| i.models[3].clone()).filter(|n| !n.is_empty()).collect();
     // `data/char/mactxp.big|mac_Suit_A01_A02.ssh`: the extracted archive's
     // directory and the file, by name whatever its case.
-    let mut files: Vec<PathBuf> = Vec::new();
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
     for t in textures {
         let Some((archive, file)) = t.rsplit_once('|') else { continue };
         let dir = char_dir.join(archive.rsplit('/').next().unwrap_or(archive).to_ascii_uppercase());
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         match entries.filter_map(|e| e.ok().map(|e| e.path())).find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(file))) {
-            Some(path) if !files.contains(&path) => files.push(path),
+            Some(path) if !files.iter().any(|(_, p)| *p == path) => files.push((t.clone(), path)),
             Some(_) => {}
             None => debug!("{rider}: texture {t} not on disc"),
         }
     }
-    files.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()));
-    Ok((Outfit { parts, textures: files }, drawn.to_string()))
+    // The load list's order: its names compared without case (`0x11B678`,
+    // `stricmp` `0x41A678`, which lowers both), `archive|file` as written.
+    files.sort_by_key(|(name, _)| name.to_ascii_lowercase());
+    let textures = files.into_iter().map(|(_, p)| p).collect();
+    Ok((Outfit { parts, board, high, shadow, textures }, drawn.to_string()))
 }
 
-/// The image a material slot (`suit`, `head`, …) draws with: the first of
-/// the outfit's texture files holding an image of that name (Brodi's
-/// `brodi_body_a01.ssh` holds `suit`), decoded with the GS's values (alpha
-/// 0x80 for 1.0; [`ssh::decode_raw`]). How the game binds a material to its
-/// texture isn't read: by the image's name, as the files show.
-fn slot_texture(files: &[PathBuf], slot: &str) -> Option<Image> {
-    for path in files {
-        let Some(images) = std::fs::read(path).ok().and_then(|d| ssh::decode_raw(&d).ok()) else { continue };
-        if let Some(img) = images.iter().find(|i| i.short_name == slot) {
-            return Some(Image::new(Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }, TextureDimension::D2, img.rgba.clone(), TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD));
-        }
+/// A part file in `MDLPS2.BIG` by its lower-case name, whatever its case on disc.
+fn part_path(char_dir: &Path, name: &str) -> Option<PathBuf> {
+    std::fs::read_dir(char_dir.join("MDLPS2.BIG")).ok()?.filter_map(|e| e.ok().map(|e| e.path())).find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name)))
+}
+
+/// The texture files' images, decoded once each (`ssh::decode_raw`).
+struct TextureFiles(Vec<Vec<ssh::Image>>);
+
+impl TextureFiles {
+    fn load(files: &[PathBuf]) -> Self {
+        Self(files.iter().map(|p| std::fs::read(p).ok().and_then(|d| ssh::decode_raw(&d).ok()).unwrap_or_default()).collect())
     }
-    None
+
+    /// The image a material slot (`suit`, `head`, …) draws with, as the
+    /// model's texture manager binds it (`charmodel_fixup` `0x386240` →
+    /// `0x369190`): the material's name cut to four characters, then the
+    /// first of the model's texture files, in the load list's order (state
+    /// 3 hands them to the model, `0x30D898`, and `0x30D8F8` to the manager,
+    /// `0x369358`), holding an image of that name (`0x3B3450`: the image's
+    /// long name, its `0x70` block, when it has one, else its four-character
+    /// name; `strcmp`, so case counts). Brodi's `brodi_body_a01.ssh` holds
+    /// `suit`. Decoded with the GS's values (alpha 0x80 for 1.0;
+    /// [`ssh::decode_raw`]).
+    fn slot(&self, slot: &str) -> Option<Image> {
+        let key: String = slot.chars().take(4).collect();
+        let img = self.0.iter().find_map(|images| images.iter().find(|i| i.name() == key))?;
+        Some(Image::new(Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }, TextureDimension::D2, img.rgba.clone(), TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `extracted/DATA/CHAR` of the checkout (`SSX3_ROOT` for a worktree).
+    fn char_dir() -> Option<PathBuf> {
+        let root = std::env::var_os("SSX3_ROOT").map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."), PathBuf::from);
+        Some(root.join("extracted/DATA/CHAR")).filter(|d| d.join("BOLTPS2.DAT").is_file())
+    }
+
+    /// The board is the worn board items': a new career's deck and bindings
+    /// A; Mac's "Skateboard Deck" graphic (219) equipped (`0x14AFB0`)
+    /// brings the skateboard (192, its link) and its deck (193), which take
+    /// the snow board's place (flag bit 0 on 192: its siblings come off),
+    /// and stays on.
+    #[test]
+    fn the_board_follows_the_worn_board_items() {
+        let Some(dir) = char_dir() else { return };
+        let (look, _) = outfit(&dir, "mac", None).unwrap();
+        assert_eq!(look.board, ["board_bindingsa.mpf", "board_boardflexa.mpf"]);
+        let b = bolt::parse(&std::fs::read(dir.join("BOLTPS2.DAT")).unwrap()).unwrap();
+        let mut worn: Vec<i16> = ssx3_save::new_career_outfit(&b, 3).iter().filter(|i| i.worn()).map(|i| i.id as i16).collect();
+        b.equip(3, 219, true, &mut worn);
+        let (look, _) = outfit(&dir, "mac", Some(&worn)).unwrap();
+        assert_eq!(look.board, ["board_bindingsc.mpf", "board_boardflexc.mpf"]);
+        // Its graphic, `mac_bord_C01.ssh`, holds the deck's `bord`.
+        assert!(look.textures.iter().any(|p| p.to_string_lossy().to_ascii_lowercase().ends_with("mac_bord_c01.ssh")), "{:?}", look.textures);
+        assert!(TextureFiles::load(&look.textures).slot("bord").is_some());
+    }
+
+    /// A material takes the first texture file (in the load list's order)
+    /// holding an image of its name cut to four characters: Brodi's `suit`
+    /// is in `brodi_Body_A01.ssh`.
+    #[test]
+    fn a_material_binds_by_its_four_character_name() {
+        let Some(dir) = char_dir() else { return };
+        let (look, _) = outfit(&dir, "brodi@zoe", None).unwrap();
+        let t = TextureFiles::load(&look.textures);
+        assert!(t.slot("suit").is_some() && t.slot("suitcase").is_some() && t.slot("head").is_some());
+        assert!(t.slot("SUIT").is_none());
+    }
 }

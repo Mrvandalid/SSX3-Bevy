@@ -1964,10 +1964,39 @@ pub fn first_names(chardb: &[u8]) -> Vec<String> {
     chardb.chunks_exact(0x88).map(|r| String::from_utf8_lossy(r[0x20..0x30].split(|&c| c == 0).next().unwrap_or(&[])).into_owned()).collect()
 }
 
+/// The override characters' first names, 10–29 (`0x43F638` + id × 8: eight
+/// bytes each, as the executable spells them).
+pub const OVERRIDE_FIRST_NAMES: [&str; 20] = [
+    "Brodi", "Eddie", "JP", "Luther", "Marisol", "Marty", "Seeiah", "Hiro", "Jurgen", "Luther", "Stretch", "Cudmore", "Bun San", "Churchl", "Gutless", "Snowbal", "Legend", "? Rider", "Canhuck", "Myth",
+];
+
+/// A rider's first name (`char_first_name` `0x14EEC8(…, character,
+/// override)`): with an override of 10–29 its own name
+/// ([`OVERRIDE_FIRST_NAMES`]), else its character's (`names`, from
+/// [`first_names`]). The standings (`ov_standings_setup`) and the screen
+/// before the race (`ov_prerace_setup`) pass the seat's character and
+/// override (`+0x18`, `+0x40`).
+pub fn first_name(names: &[String], character: usize, over: i32) -> String {
+    match usize::try_from(over).ok().and_then(|o| o.checked_sub(10)).and_then(|o| OVERRIDE_FIRST_NAMES.get(o)) {
+        Some(name) => (*name).to_string(),
+        None => names.get(character).cloned().unwrap_or_default(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ui::{Input, Strings};
+
+    /// `char_first_name`: an override seat's own name, else the character's.
+    #[test]
+    fn an_override_seat_has_its_own_name() {
+        let names: Vec<String> = ["Moby", "Kaori", "Allegra", "Mac", "Zoe"].map(String::from).to_vec();
+        assert_eq!(first_name(&names, 4, 0), "Zoe");
+        assert_eq!(first_name(&names, 4, 10), "Brodi");
+        assert_eq!(first_name(&names, 3, 29), "Myth");
+        assert_eq!(first_name(&names, 3, 30), "Mac");
+    }
 
     #[test]
     fn events_types_and_kinds() {
