@@ -1830,7 +1830,7 @@ mod tests {
         h.update(&race, &you);
         // A points event's finish: `fini` and "12345" (five glyphs and their
         // shadows), not a time.
-        let q = h.draw(&a, &race, &you, Options { kmh: true });
+        let q = h.draw(&a, &race, &you, Options { kmh: true, anamorphic: false });
         assert_eq!(q.len(), 1 + 10);
         // The board: the player's row on a box a layer under the text.
         h.board = crate::records_board(&Points { score: 9500, ..points });
