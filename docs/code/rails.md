@@ -91,7 +91,7 @@ In the port the rail spins (`Tricks::rail_spin`, in the state step before the bo
 | `0x13BD80` | `rail_up` | read | The rail's up. |
 | `0x13BFA8` | `rail_post_step` | read | Mode 4's post-step (above; its masks re-read 2026-10-09). |
 | `0x10AED8` | `ai_grind` | read | The AI's controls on a rail. |
-| `0x136508` | `state_uber_grind` | read | State 0xC. |
+| `0x136508` | `state_uber_grind` | read | State 0xC. Each step: `ResetPath`, `rider_catch_rail` (returning when it catches), then `rider_boost` with the button (bits 14 held, 13 pressed), in every physics mode: off the rail's end, the Uber grind goes on in the air boosting and draining the meter (ported 2026-10-11; the port's boost stopped as the board left the rail, trace 12 at 5812, the meter 6 boost ticks fuller). |
 | `0x136268` | `state_uber_grind_enter` | read | By the grind stance `+0x328`: 4, the controller's root offset 0 and rotation a turn about Z (gp−0x72E8), its start anim; 3, its start anim alone; 2, the stance flag `+0x320` and the controller's mirror `+0x18` 0, the root a turn (gp−0x72E4); 1 or 0, the root a turn (gp−0x72E0); only the controller's root (new instances), not the playing ones (ported: what plays takes the frame's turn back, `anim::Root`; trace 13 at 5927, the body 39 cm off through the crossfade before, 4 cm after). Then `trick_uber_grind_start`, the meter, stance 3, layers 1 and 0 stopped over 0.33 s (gp−0x72DC; layer 1 ported, `anim::Layer1::Stop`). |
 | `0x119938` | `trick_uber_grind_start` | read | The piece's start. |
 | `0x119958` | `trick_uber_grind_end` | read | The piece's end. |

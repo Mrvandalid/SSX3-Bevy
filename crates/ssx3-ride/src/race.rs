@@ -722,9 +722,9 @@ impl Race {
                     let mut input = player;
                     // Boost works in the states that boost (in the air the
                     // button tweaks grabs; the Uber grind boosts each tick,
-                    // `state_uber_grind`); down, the recover button is its
-                    // own action ([`Input::recover`]).
-                    let boosting = r.board.boosting();
+                    // `state_uber_grind`, off the rail too); down, the
+                    // recover button is its own action ([`Input::recover`]).
+                    let boosting = r.board.boosting() || r.tricks.uber_grind.is_some();
                     input.boost = input.boost && boosting && r.tricks.boost_free(&self.trick_tuning, DT, r.board.speed_boost > 0.0);
                     (input, tricks)
                 }
@@ -757,7 +757,7 @@ impl Race {
                     if reset && r.board.reset.is_none() {
                         r.board.reset_from_input();
                     }
-                    let boosting = r.board.boosting();
+                    let boosting = r.board.boosting() || r.tricks.uber_grind.is_some();
                     input.boost = input.boost && boosting && r.tricks.boost_free(&self.trick_tuning, DT, r.board.speed_boost > 0.0);
                     if r.finished.is_some() {
                         // Past the finish: coast to a stop.
