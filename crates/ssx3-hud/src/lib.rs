@@ -40,6 +40,7 @@ pub mod frontend;
 pub mod font;
 pub mod overlay;
 pub mod place;
+pub mod popup;
 pub mod progress;
 pub mod radio;
 pub mod records;

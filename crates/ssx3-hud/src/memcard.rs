@@ -369,7 +369,7 @@ impl Base {
 
     /// A save asked for: over a file the manager asks first (`0x1D6930`,
     /// step 1: `kT_MEMOVOverWriteFile` with the file's name, Yes and No,
-    /// No highlighted), else it saves.
+    /// Yes highlighted: the popup's `+0xCC(1)`, menu item 1), else it saves.
     fn save(&mut self, ctx: &Ctx, card: &CardView, slot: usize, out: &mut Vec<Out>) {
         self.result = 3;
         self.busy = true;
@@ -728,7 +728,7 @@ impl Select {
 }
 
 impl Base {
-    /// `0x1D6A28` (step 2): `kT_POPUP200CreateEdit`, Yes and No, No
+    /// `0x1D6A28` (step 2): `kT_POPUP200CreateEdit`, Yes and No, Yes
     /// highlighted.
     fn question_load(&mut self, ctx: &Ctx, out: &mut Vec<Out>) {
         let m = ctx.strings.get(name_hash("kT_POPUP200CreateEdit")).unwrap_or("").to_string();
@@ -736,7 +736,7 @@ impl Base {
     }
 
     /// `0x1D76D0` (step 3): `kT_MEMConfirmDeletePS2` with the file's name,
-    /// Yes and No, No highlighted; busy, result 4.
+    /// Yes and No, Yes highlighted; busy, result 4.
     fn question_delete(&mut self, ctx: &Ctx, card: &CardView, out: &mut Vec<Out>) {
         self.busy = true;
         self.result = 4;

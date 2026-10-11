@@ -408,9 +408,10 @@ enum Kind {
     BuyPopup { desc: Box<BuyDesc>, yes: bool },
     /// `cFEPopupConfirm` (vtable `0x46C4D0`): a question with Yes and No
     /// (or one button, or none) that tells its parent the button chosen
-    /// (0x0F + n), the button highlighted first. Drawn in the buy popup's
-    /// screen (`docs/deviations.md`).
-    Popup { desc: Box<BuyDesc>, buttons: memcard::Buttons, highlight: u8, drive: bool },
+    /// (0x0F + n), its default item (the description's `+0xAC`); its
+    /// update running the parent's first (`drive`); laid out and opening in
+    /// `popup` (`crate::popup`).
+    Popup { desc: Box<BuyDesc>, buttons: memcard::Buttons, highlight: u8, drive: bool, open: Box<crate::popup::Opening> },
     /// `cFEStateOptionsSaveLoad` (id 32, vtable `0x46BFF0`): `+0x48` the
     /// pad that asked for a new game; the new game's question answered Yes
     /// (its popup's `+0x18`).
@@ -1007,19 +1008,22 @@ impl Frontend {
                     }
                     Op::News(code) => self.news(ctx, code, None),
                     Op::Redescribe(d) => {
+                        // `0x1C5E20`: laid out again at full size, then its
+                        // start again.
                         if let Some(p) = self.stack.iter_mut().find(|s| matches!(s.kind, Kind::Popup { .. }) && s.phase < 6) {
-                            p.kind = popup_of(&d);
-                            if let (Kind::Popup { desc, buttons, .. }, Some(screen)) = (&p.kind, p.screens.first_mut()) {
-                                for k in 1..screen.elements.len() {
-                                    popup_object(ctx, screen, k, desc, *buttons);
-                                }
+                            let open = match std::mem::replace(&mut p.kind, popup_of(&d)) {
+                                Kind::Popup { open, .. } => open,
+                                _ => Box::default(),
+                            };
+                            if let Kind::Popup { open: o, .. } = &mut p.kind {
+                                *o = open;
                             }
-                            // The buttons' menu on the one highlighted.
-                            if let Some(screen) = p.screens.first_mut()
-                                && let Some(m) = screen.elements.iter().position(|e| e.kind == ui::MENU)
-                            {
+                            if let (Kind::Popup { desc, buttons, open, .. }, Some(screen)) = (&mut p.kind, p.screens.first_mut()) {
+                                open.redescribe(ctx, screen, &popup_desc(ctx, desc, *buttons));
+                            }
+                            if let Some(screen) = p.screens.first_mut() {
                                 let mut owner = FeOwner { core: &mut self.core, kind: &mut p.kind };
-                                screen.menu_select(ctx, &mut owner, m, d.highlight);
+                                popup_start(ctx, screen, &mut owner, d.highlight);
                             }
                         }
                     }
@@ -1144,9 +1148,9 @@ impl Frontend {
                     s.again = true;
                     // The keyboard's transition out (`0x1DE320`) answers
                     // done at once.
-                    // The screen position's and the video calibration's
-                    // (`0x1DF3C0`, `0x1DEBD0`) too.
-                    if matches!(s.kind, Kind::Keyboard(..) | Kind::ScreenPos { .. } | Kind::Thx { .. }) {
+                    // The screen position's, the video calibration's and the
+                    // popup's (`0x1DF3C0`, `0x1DEBD0`, `0x1C5E18`) too.
+                    if matches!(s.kind, Kind::Keyboard(..) | Kind::ScreenPos { .. } | Kind::Thx { .. } | Kind::Popup { .. }) {
                         s.phase = 7;
                     }
                     // The memory card base's (`0x1D9420`): done once its
@@ -1542,7 +1546,10 @@ impl Frontend {
             }
             // `fe_buypopup_setup` (`0x1CAC78`): `139buy_popup` with its
             // thread 0. The confirm popup's stand-in the same.
-            Kind::BuyPopup { .. } | Kind::Popup { .. } => self.load(ctx, s, "139buy_popup", true),
+            Kind::BuyPopup { .. } => self.load(ctx, s, "139buy_popup", true),
+            // `fe_popup_setup` (`0x1C5B40`): `popup` with its thread 0 (`+0x2B8`
+            // = 1); laid out as it opens.
+            Kind::Popup { .. } => self.load(ctx, s, "popup", true),
             // `0x18D2B8`: `25saveload` with its thread 0.
             Kind::SaveLoad { .. } => self.load(ctx, s, "25saveload", true),
             // `fe_screenpos_setup` (`0x1DEE58`): `24screen_position` with
@@ -1662,7 +1669,7 @@ impl Frontend {
             Kind::PeakRoom(p) => p.object_made(ctx, screen, k, &self.core.rooms, &self.core.records[usize::from(p.character)]),
             Kind::TrophyRoom(t) => t.object_made(ctx, screen, k, &self.core.rooms, &self.core.records[usize::from(t.character)]),
             // The stand-in: the question alone, `yes` 0 and `no` 1.
-            Kind::Popup { desc, buttons, .. } => popup_object(ctx, screen, k, desc, *buttons),
+            Kind::Popup { .. } => {}
             // `fe_saveload_object` (`0x18D320`): the items' values.
             Kind::SaveLoad { .. } => {
                 if let Some(v) = memcard::saveload_value(h) {
@@ -1773,6 +1780,12 @@ impl Frontend {
         // `0x196F88`: entering again, the arrows, buttons and help; not done.
         if let (Kind::Radio(r), Some(screen)) = (&s.kind, s.screens.first_mut()) {
             return r.transition_in(screen, s.again);
+        }
+        // `fe_popup_trans_in` (`0x1C5C78`): laid out the first time, the box
+        // growing; done once grown.
+        if let (Kind::Popup { desc, buttons, open, .. }, Some(screen)) = (&mut s.kind, s.screens.first_mut()) {
+            let d = popup_desc(ctx, desc, *buttons);
+            return open.transition_in(ctx, screen, &d, s.again);
         }
         // `fe_keyboard_trans_in` (`0x1CD390`): set up the first time; done.
         if let (Kind::Keyboard(kb, _), Some(screen)) = (&mut s.kind, s.screens.first_mut()) {
@@ -1934,15 +1947,12 @@ impl Frontend {
             }
             // `uistate_start` (`0x39E010`): the first screen's root active.
             screen.activate(ctx, &mut owner, 0, true);
-            // The confirm popup's highlighted button (its `+0xCC`, set as
-            // it is made): the stand-in's menu on it.
+            // The popup's start (`0x1C5BD0`, in place of `uistate_start`'s
+            // own): the texts opaque, the menu on its highlighted button
+            // (the confirm popup's `+0xCC`, set as it is made) and active.
             if let Kind::Popup { highlight, .. } = &*owner.kind {
                 let at = *highlight;
-                if at > 0
-                    && let Some(m) = screen.elements.iter().position(|e| e.kind == ui::MENU)
-                {
-                    screen.menu_select(ctx, &mut owner, m, at);
-                }
+                popup_start(ctx, &mut screen, &mut owner, at);
             }
             // The memory card base's start (`0x1D9860`): `text box message`
             // hidden.
@@ -2379,46 +2389,6 @@ impl Frontend {
     }
 }
 
-/// `fe_item_grey_out` (`0x1944D0`): passed over, its alpha at most 0.5.
-/// The confirm popup's stand-in's elements: the question alone, `yes` 0
-/// and `no` 1; one button `yes` as `kT_CMNContinue` (the button's label
-/// set, `+0xD4`), `no` hidden and passed over; none, both.
-fn popup_object(ctx: &Ctx, screen: &mut Screen, k: usize, desc: &BuyDesc, buttons: memcard::Buttons) {
-    let h = screen.elements[k].hash;
-    desc.object_made(screen, k);
-    // A message wrapped to the generic popup's box (`fe_popup_layout`'s
-    // 472, less its sides), not the buy popup's one-line question.
-    if h == name_hash("question")
-        && let lodge::Text::Raw(t) = &desc.question
-    {
-        screen.set_text_wrapped_to(ctx, k, t, POPUP_TEXT_WIDTH);
-    }
-    if h == name_hash("buttons") {
-        screen.set_drawn(k, buttons != memcard::Buttons::None);
-    }
-    if ["group cash", "group credit"].iter().any(|n| name_hash(n) == h) {
-        screen.set_drawn(k, false);
-    } else if h == name_hash("yes") {
-        screen.elements[k].value = 0;
-        if buttons == memcard::Buttons::Continue {
-            screen.set_text_key(k, name_hash("kT_CMNContinue"));
-        }
-        let on = buttons != memcard::Buttons::None;
-        screen.set_drawn(k, on);
-        screen.elements[k].set(flag::SKIP, !on);
-    } else if h == name_hash("no") {
-        screen.elements[k].value = 1;
-        let on = buttons == memcard::Buttons::YesNo;
-        screen.set_drawn(k, on);
-        screen.elements[k].set(flag::SKIP, !on);
-    }
-}
-
-/// The width the stand-in popup wraps a message to: the generic popup's
-/// box (472, `fe_popup_layout`) less 20 a side (the stand-in's choice;
-/// the layout's margins aren't read).
-const POPUP_TEXT_WIDTH: f32 = 432.0;
-
 /// The memory card base of a state on it.
 fn memcard_base(kind: &mut Kind) -> Option<&mut memcard::Base> {
     match kind {
@@ -2428,16 +2398,45 @@ fn memcard_base(kind: &mut Kind) -> Option<&mut memcard::Base> {
     }
 }
 
+/// The confirm popup's description (`fe_confirmpopup_describe`): its
+/// message, and Yes and No, one button relabelled Continue (`+0xD4`), or
+/// none.
+fn popup_desc(ctx: &Ctx, desc: &BuyDesc, buttons: memcard::Buttons) -> crate::popup::Desc {
+    let message = match &desc.question {
+        lodge::Text::Raw(s) => s.clone(),
+        lodge::Text::Key(k) => ctx.strings.get(name_hash(k)).unwrap_or("").to_string(),
+    };
+    let labels = match buttons {
+        memcard::Buttons::None => Vec::new(),
+        memcard::Buttons::Continue => vec!["kT_CMNContinue"],
+        memcard::Buttons::YesNo => vec!["kT_CMNYes", "kT_CMNNo"],
+    };
+    crate::popup::Desc { message, labels }
+}
+
+/// The popup's start (`0x1C5BD0`): the texts opaque, `Menu0000` on the
+/// default item (`0x1C7610`: the description's `+0xAC`, which the confirm
+/// popup's `+0xCC` sets, 1 for Yes, item 0 being the text field's pair;
+/// −1 also 1) and active.
+fn popup_start(ctx: &Ctx, screen: &mut Screen, owner: &mut dyn Owner, highlight: u8) {
+    crate::popup::start(screen);
+    if let Some(m) = screen.find_name("Menu0000") {
+        screen.menu_select(ctx, owner, m, highlight.max(1));
+        screen.activate(ctx, owner, m, true);
+    }
+}
+
 /// A memory card dialog's confirm popup.
 fn popup_of(d: &memcard::Dialog) -> Kind {
-    Kind::Popup { desc: Box::new(BuyDesc::message(&d.message)), buttons: d.buttons, highlight: d.highlight, drive: d.drive }
+    Kind::Popup { desc: Box::new(BuyDesc::message(&d.message)), buttons: d.buttons, highlight: d.highlight, drive: d.drive, open: Box::default() }
 }
 
 /// A confirm popup's stand-in for a question (Yes, No, Yes first).
 fn confirm(key: &'static str) -> Kind {
-    Kind::Popup { desc: Box::new(BuyDesc::question(key)), buttons: memcard::Buttons::YesNo, highlight: 0, drive: false }
+    Kind::Popup { desc: Box::new(BuyDesc::question(key)), buttons: memcard::Buttons::YesNo, highlight: 0, drive: false, open: Box::default() }
 }
 
+/// `fe_item_grey_out` (`0x1944D0`): passed over, its alpha at most 0.5.
 fn grey_out(screen: &mut Screen, k: usize) {
     let e = &mut screen.elements[k];
     e.set(flag::SKIP, true);
@@ -3471,7 +3470,7 @@ impl FeOwner<'_> {
             // `fe_saveload_event` (`0x18D680`): chosen, the item's value
             // becomes 3 (the store in the branch's delay slot) after it is
             // read: 3, the new game's question (`kT_HELPCreateNewFilePrompt`,
-            // a confirm popup with No highlighted, its `+0x18` 0) as a
+            // a confirm popup with its `+0xCC(1)`: Yes highlighted, its `+0x18` 0) as a
             // child, `+0x48` the pad; under 4 the flow's next with it; else
             // with the pad's bit added. Back: the flow's back.
             Kind::SaveLoad { pad, .. } => match event {
@@ -3479,7 +3478,7 @@ impl FeOwner<'_> {
                     screen.elements[element].value = 3;
                     if value == 3 {
                         *pad = 0;
-                        self.core.ops.push(Op::Child(Kind::Popup { desc: Box::new(BuyDesc::question("kT_HELPCreateNewFilePrompt")), buttons: memcard::Buttons::YesNo, highlight: 1, drive: false }));
+                        self.core.ops.push(Op::Child(Kind::Popup { desc: Box::new(BuyDesc::question("kT_HELPCreateNewFilePrompt")), buttons: memcard::Buttons::YesNo, highlight: 1, drive: false, open: Box::default() }));
                     } else {
                         let choice = if value < 4 { value } else { value | 1 };
                         let next = self.core.flow_next(&from, choice);
