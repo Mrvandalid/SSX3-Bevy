@@ -53,7 +53,45 @@ fn a_challenge_runs_its_stages_to_its_end() {
     assert_eq!(ms.list[k].state, ssx3_script::world::mission::ENDED);
     assert!(ms.progress.bit(id, 3), "done");
     assert_eq!(ms.under_way, -1);
+    let words = ms.progress.words.clone();
     let out = scripts.take_mission_outputs();
     assert!(out.contains(&MissionOutput::Completed { rider: 0, money: 2000 }), "{out:?}");
     assert!(out.contains(&MissionOutput::SoundSuccess));
+    // The replay begins again from here, and the music's challenge end came
+    // with the start (`challenge_end`'s result 1).
+    assert!(out.contains(&MissionOutput::ReplayRestart));
+
+    // The words written back, as the save keeps them, made into a new run's
+    // missions: the challenge is done, so riding it again pays nothing.
+    let table = ChallengeInfo::table(exe.read(0x43EA10, 88 * 36).unwrap());
+    let mut scripts = Scripts::new_in(&w, |l| l == 8, [4, 0, 12]);
+    scripts.start_missions(Progress { words, table, changed: false }, true);
+    assert!(scripts.missions.as_ref().unwrap().progress.bit(id, 3));
+    scripts.missions.as_mut().unwrap().choose(1, Some(id));
+    scripts.step(&[], Some(&mut world));
+    scripts.take_mission_outputs();
+    scripts.touch(collide::Source { instance: (8, 0x770), part: 0, block: None });
+    scripts.step(&[], Some(&mut world));
+    scripts.touch(collide::Source { instance: (8, 0x210), part: 0, block: None });
+    scripts.step(&[], Some(&mut world));
+    let out = scripts.take_mission_outputs();
+    assert!(out.contains(&MissionOutput::Completed { rider: 0, money: 0 }), "{out:?}");
+}
+
+/// The challenge records' music kinds (`+0x22`, `big_challenge_music`):
+/// each 0–4.
+#[test]
+fn the_challenges_music_kinds() {
+    let Ok(exe) = std::fs::read(root().join("extracted/SLES_516.97")) else {
+        eprintln!("no executable: skipped");
+        return;
+    };
+    let exe = ssx3_formats::elf::Image::parse(&exe).unwrap();
+    let table = ChallengeInfo::table(exe.read(0x43EA10, 88 * 36).unwrap());
+    let mut counts = [0; 5];
+    for c in &table {
+        assert!((0..5).contains(&c.music), "{:08X}: {}", c.id, c.music);
+        counts[c.music as usize] += 1;
+    }
+    eprintln!("music kinds 0–4: {counts:?}");
 }

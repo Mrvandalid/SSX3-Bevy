@@ -45,6 +45,10 @@ pub struct ChallengeInfo {
     pub value: i32,
     pub money_index: i16,
     pub next: u32,
+    /// `+0x22`: the music's end of the challenge (`big_challenge_music`
+    /// `0x154810`, which `music_challenge_end` sends as cue 0x21 for 1,
+    /// 0x22 for 2, 0x26 for 3; none for 0 and 4).
+    pub music: i16,
 }
 
 impl ChallengeInfo {
@@ -53,7 +57,7 @@ impl ChallengeInfo {
         let w = |r: &[u8], o: usize| u32::from_le_bytes([r[o], r[o + 1], r[o + 2], r[o + 3]]);
         bytes
             .chunks_exact(36)
-            .map(|r| ChallengeInfo { id: w(r, 0), name: w(r, 4), description: w(r, 8), event: w(r, 0x10) as i32, value: w(r, 0x14) as i32, money_index: i16::from_le_bytes([r[0x18], r[0x19]]), next: w(r, 0x1C) })
+            .map(|r| ChallengeInfo { id: w(r, 0), name: w(r, 4), description: w(r, 8), event: w(r, 0x10) as i32, value: w(r, 0x14) as i32, money_index: i16::from_le_bytes([r[0x18], r[0x19]]), next: w(r, 0x1C), music: i16::from_le_bytes([r[0x22], r[0x23]]) })
             .collect()
     }
 }
@@ -925,10 +929,11 @@ pub fn challenge_money(index: i16) -> i32 {
 /// What the missions' natives read of the scripts' rider, filled by the
 /// owner each tick: `rider_predicate`'s 19 kinds (`0x122EE8`, the table at
 /// `0x457A30`: 0 physics mode 2, 1 state 9, 2 in the air, 3 on the ground,
-/// 4 mode 4, 5–7 parts of a handplant, 8 the run's score, 9 a nose press,
-/// 10 a tail press, 11 no boost, 12–14 never, 15–17 the trick object's
-/// totals, 18 a punch hitting), its speed (native 59), and the instances
-/// its last query hit (`Rider+0x5B8`, native 65; id words).
+/// 4 mode 4, 5–7 the air state's grab held, tweaked or an Uber posed, 8
+/// the run's score, 9 a nose press, 10 a tail press, 11 any boost, 12–14
+/// never, 15–17 the trick object's `+0x138`, `+0x13C`, `+0x19C`, 18 a
+/// punch hitting), its speed (native 59, cm a tick), and the instances its
+/// last query hit (`Rider+0x5B8`, native 65; id words).
 #[derive(Debug, Clone, Default)]
 pub struct MissionRider {
     pub predicates: [i32; 19],

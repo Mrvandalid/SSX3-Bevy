@@ -551,6 +551,10 @@ pub struct RunStats {
     pub grab_time: f32,
     /// `+0x88`: the most tricks in a combo paid (`trick_combo_end`).
     pub best_combo: u32,
+    /// `+0xA0` (the trick object's `+0x19C`): the bonus paid with each
+    /// scored sequence (`trick_bonus_points`, `trick+0x1C`), summed
+    /// (`trick_sequence_end`); the missions' `rider_predicate` kind 17.
+    pub bonus_points: u32,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1384,6 +1388,18 @@ impl Tricks {
         }
     }
 
+    /// The grab's part the air state's object is at (`0x135EB0`,
+    /// `0x135EF0`, `0x135F30` on the machine's `+0x230`): held (phase 2
+    /// with layer 2's anim of category 0x12, the start's), or posed in a
+    /// tweak (phase 4, 0x13) or an Uber (phase 4, 0x14).
+    pub fn grab_part(&self) -> Option<GrabKind> {
+        let kind = self.anim?.kind;
+        match (self.phase, kind) {
+            (2, GrabKind::Start) | (4, GrabKind::Tweak | GrabKind::Uber) => Some(kind),
+            _ => None,
+        }
+    }
+
     /// A grab under way: reaching for the board, holding it, or the tweak.
     pub fn grabbing(&self) -> bool {
         self.grab.is_some() && self.phase <= 4
@@ -1872,7 +1888,8 @@ impl Tricks {
         let points = scored / (repeats + 1);
         // The bonus `+0x1C` paid with it, and gone (a rail landed on pays
         // only what it gathers itself).
-        let points = points - points % 10 + self.bonus + points_of(std::mem::take(&mut self.extra));
+        let extra = points_of(std::mem::take(&mut self.extra));
+        let points = points - points % 10 + self.bonus + extra;
         // The landing's points with their rating, 2.5 s (a repeat's own
         // id), and the pop.
         if scoring {
@@ -1892,8 +1909,9 @@ impl Tricks {
             // (`+0x108` += `+0x80`, which `trick_stall_end` raised).
             self.stats.grab_time = crate::fpu::add(self.stats.grab_time, self.held_total);
             self.stats.handplants += u32::from(stall.is_some());
-            // `+0x110`: the sequences scored.
+            // `+0x110`: the sequences scored; `+0x19C` their bonus.
             self.stats.sequences += 1;
+            self.stats.bonus_points += extra;
         }
         // Landed on a rail or into a press, the combo's timer waits
         // (`trick_sequence_end` returns before it with `trick_land`'s rail

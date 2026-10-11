@@ -354,6 +354,11 @@ impl Scripts {
         self.runtimes.get(&(word as u8)).and_then(|rt| rt.instance_matrix(word >> 8)).map(|m| m.w_axis.z)
     }
 
+    /// An instance's place (an id word), its matrix's translation.
+    pub fn instance_point(&self, word: u32) -> Option<glam::Vec3> {
+        self.runtimes.get(&(word as u8)).and_then(|rt| rt.instance_matrix(word >> 8)).map(|m| m.w_axis.truncate())
+    }
+
     /// What the missions asked of their owner since last taken.
     pub fn take_mission_outputs(&mut self) -> Vec<ssx3_script::world::mission::MissionOutput> {
         self.missions.as_mut().map(|ms| std::mem::take(&mut ms.outputs)).unwrap_or_default()

@@ -276,6 +276,44 @@ pub struct RaceEvents {
     /// Racers leaving the crash state on an even game tick
     /// (`state_crash_leave`, which speaks).
     pub crash_left: Vec<usize>,
+    /// The riders' events for the world scripts' manager, in the order the
+    /// step posts them (racer index; `docs/code/scripts.md`, *The events*):
+    /// an ollie (`wscript_post_ollie` from `rider_ollie`, in the state's
+    /// part of the physics), a trick named (`wscript_post_trick` from
+    /// `trick_name_message`: a rail caught in the state step, a touchdown
+    /// in the post-step, a stall's end in the tick), a landing
+    /// (`wscript_post_landing`, at `air_touchdown`'s end after its tricks),
+    /// a crash begun (`wscript_post_crash`, `state_crash_enter`), a reset
+    /// (`wscript_post_reset`, `rider_reset_motion` at state 9's
+    /// placement). The posters check no rider: every rider's are posted.
+    pub scripts: Vec<(usize, ssx3_script::world::ScriptEvent)>,
+}
+
+/// The scripts' events a rider's step has made since `seen` (its tricks
+/// named) and `crashed` (whether it was in a crash), into the step's list
+/// ([`RaceEvents::scripts`]).
+fn post_scripts(ev: &mut RaceEvents, k: usize, r: &Racer, seen: &mut usize, crashed: &mut bool) {
+    use ssx3_script::world::mission::trick_event;
+    for d in r.tricks.named.iter().skip(*seen) {
+        ev.scripts.push((k, trick_event(d.0)));
+    }
+    *seen = r.tricks.named.len();
+    post_crash(ev, k, r, crashed);
+}
+
+/// `rider_ollie`'s posts (a jump, or a fall off the ground or a rail).
+fn post_ollies(ev: &mut RaceEvents, k: usize, b: &mut Board) {
+    for _ in 0..std::mem::take(&mut b.ollies) {
+        ev.scripts.push((k, ssx3_script::world::mission::event(1)));
+    }
+}
+
+fn post_crash(ev: &mut RaceEvents, k: usize, r: &Racer, crashed: &mut bool) {
+    let now = r.board.crash.is_some();
+    if now && !*crashed {
+        ev.scripts.push((k, ssx3_script::world::mission::event(4)));
+    }
+    *crashed = now;
 }
 
 /// `ai_gate` (`0x10B790`): the AI's stick in the gate's state, by its grid
@@ -696,6 +734,9 @@ impl Race {
         // the next (`riders_tick`, `docs/code/main.md`). First the
         // controllers, every one reading the riders as they stood.
         let n = self.racers.len();
+        // Where each rider's events for the scripts have got to this step.
+        let mut named_seen = vec![0usize; n];
+        let mut crashed: Vec<bool> = self.racers.iter().map(|r| r.board.crash.is_some()).collect();
         let mut inputs = Vec::with_capacity(n);
         // The stick at the gate, for a rider held there by a start delay.
         let mut sticks = vec![0.0; n];
@@ -930,6 +971,7 @@ impl Race {
             if let Some(landing) = r.tricks.state_input(&mut r.board, &input, &trick_input, dt) {
                 ev.landings.push((k, landing));
             }
+            post_scripts(&mut ev, k, r, &mut named_seen[k], &mut crashed[k]);
             // What it did to layer 1 (a grab's overlay, a stop), and to
             // layer 2 (the tweak's stop, before its anim's pick below).
             for cmd in std::mem::take(&mut r.tricks.layer1) {
@@ -971,6 +1013,7 @@ impl Race {
             }
             let mut events = r.board.step_physics(&input, world, &self.tuning, dt);
             events.take_catch(&caught);
+            post_ollies(&mut ev, k, &mut r.board);
             if held && race_go(-to_start, r.tricks.rules.start_delay) {
                 r.board.start();
             }
@@ -1002,11 +1045,13 @@ impl Race {
                 }
                 r.resets += 1;
                 ev.reset.push(k);
+                ev.scripts.push((k, ssx3_script::world::mission::event(5)));
             }
             if events.reset_over {
                 // `state_reset` restores this instance's +0x90 to one.
                 r.anim.clips.current.rate = 1.0;
             }
+            post_crash(&mut ev, k, r, &mut crashed[k]);
             physics.push((events, phase));
             // A stall's start (`state_stall_enter`) stops layers 1 and 0
             // over 0.33 s (gp−0x7568).
@@ -1048,8 +1093,16 @@ impl Race {
             // The touchdown's tricks, before the contacts (their draws among
             // the tick's in the game's order).
             let before = self.rand;
+            post_ollies(&mut ev, k, &mut r.board);
             r.tricks.touchdown(&mut r.board, &events, &mut self.rand);
             note(&mut self.draws, tick, k, "touchdown", before, self.rand);
+            // `air_touchdown`: the tricks named, then its landing's post
+            // at its end on the clean way (a crash's way leaves before it).
+            let landed = events.landed.is_some() && r.board.crash.is_none();
+            post_scripts(&mut ev, k, r, &mut named_seen[k], &mut crashed[k]);
+            if landed {
+                ev.scripts.push((k, ssx3_script::world::mission::event(2)));
+            }
             let (drawn_up, category) = (r.tricks.drawn_up(&r.board), r.tricks.body_category());
             let before = self.rand;
             let wall = (events.wall, events.wall_normal);
@@ -1125,6 +1178,7 @@ impl Race {
             }
             self.racers[k].board.post_step();
             crash_move(&mut self.racers[k], self.anims.as_deref());
+            post_crash(&mut ev, k, &self.racers[k], &mut crashed[k]);
             // Out of the riding state in the post-step (a knock's wobble or
             // crash, a hard landing).
             let b = &mut self.racers[k].board;
@@ -1174,6 +1228,8 @@ impl Race {
             if let Some(landing) = landing {
                 ev.landings.push((k, landing));
             }
+            post_ollies(&mut ev, k, &mut r.board);
+            post_scripts(&mut ev, k, r, &mut named_seen[k], &mut crashed[k]);
             r.progress = self.course.line.project(r.board.pos, r.progress, 5000.0);
             let at_finish = r.tracking.update(&self.course.pieces, r.board.pos, r.board.vel, tick);
             if at_finish && self.finish_line && r.finished.is_none() {

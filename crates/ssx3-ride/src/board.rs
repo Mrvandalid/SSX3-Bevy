@@ -501,6 +501,10 @@ pub struct Board {
     /// its anim and seconds into it), and the rider who last hit this one
     /// (`Rider+0xF8`).
     pub fight: Option<crate::rivals::Fight>,
+    /// `rider_ollie`'s calls not yet taken (each posts the world scripts'
+    /// ollie event, `wscript_post_ollie`; the race takes them in the step,
+    /// [`crate::race::RaceEvents::scripts`]).
+    pub ollies: u8,
     /// A crash started whose frame move ([`Board::move_for_crash`]) is
     /// still to come, with the grind stance as the crash found it (the
     /// model's turn across a rail, which the last pose had in its roots),
@@ -1348,6 +1352,7 @@ impl Board {
             rail_spin: false,
             catch_anim: None,
             fight: None,
+            ollies: 0,
             crash_move: None,
             last_frame: None,
             attacking: false,
@@ -3507,6 +3512,7 @@ impl Board {
     /// world sections 11–13; and `+0x5A4`, the camera's kick: the velocity
     /// along the normal by how square it runs to it.
     fn rider_ollie(&mut self, crouch: f32) {
+        self.ollies = self.ollies.saturating_add(1);
         let n = self.normal;
         let v0 = self.vel;
         let speed = v0.length();

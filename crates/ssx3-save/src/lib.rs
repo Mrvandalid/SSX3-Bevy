@@ -1152,6 +1152,39 @@ mod tests {
         assert_eq!(Card::from_bytes(&Card::default().to_bytes()), Some(Card::default()));
     }
 
+    /// A big challenge completed (`mission_completed`'s bit 3 and its
+    /// money, `rider_mission_done`'s pay and `reward_challenge_done`) and
+    /// saved: read back from the card, it is still done and paid for.
+    #[test]
+    fn a_big_challenge_done_survives_the_save() {
+        let mut p = Profile::new_career("A", &tables());
+        let t = rewards::RewardTables {
+            paths: [[[(-1, 0); 5]; 4]; 3],
+            earnings: [0; 3],
+            collectible_tiers: [[0; 4]; 3],
+            challenge_tiers: [[0; 4]; 3],
+            event_peaks: vec![0; 23],
+            challenge_events: vec![0; 88],
+            collectible_totals: Vec::new(),
+            item_counts: [0; 5],
+            bolts: Vec::new(),
+        };
+        let (c, k) = (4, 0);
+        let before = p.money(c);
+        let w = p.big_challenge(c, k);
+        p.set_big_challenge(c, k, w | 8);
+        let mut s = Session::default();
+        let slot = |_: i32, _: u8| 0usize;
+        p.pay_prize(c, &t, &slot, 2000, &mut s, &mut || 0);
+        p.challenge_done(c, &t, &slot, 0, &mut s, &mut || 0);
+        let mut card = Card { profile: Some(p), slot: 0, ..Card::default() };
+        card.commit_at(CardDate::from_unix(1_760_000_000));
+        let back = Card::from_bytes(&card.to_bytes()).unwrap();
+        let q = back.files[0].as_ref().unwrap();
+        assert_eq!(q.big_challenge(c, k) & 8, 8);
+        assert_eq!(q.money(c), (before.0 + 2000, before.1 + 2000));
+    }
+
     #[test]
     fn the_newest_profile_is_the_last_saved_the_first_on_a_tie() {
         let p = Profile::new_career("A", &tables());
