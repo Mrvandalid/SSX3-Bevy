@@ -609,7 +609,7 @@ pub(crate) fn bump(board: &mut Board, n: Vec3, into: f32, rand: &mut Rand) {
 }
 
 /// Two riders' contact (`rider_contact`, `0x107888`), once a tick: bodies
-/// overlapping push apart and, at most every 3 ticks, trade a knock along
+/// overlapping push apart and, at most every 4 ticks, trade a knock along
 /// the contact; a punch in its window knocks a rider beside it on its side
 /// unless that one blocks. `cool` holds the pair's last bump and the two
 /// last punches (ticks to wait). `distance` is the riders' rows' distance
@@ -623,6 +623,13 @@ pub struct Pair<'a> {
     pub cool: &'a mut [u32; 3],
     pub distance: f32,
 }
+
+/// The ticks a pair's bump, or one rider's punch on another, waits after
+/// the last: `rider_contact` takes either while the row's tick of the last
+/// (`+0x10`, `+0x18`) is under the game tick − 3 (`0x107AFC`, `0x107BF0`),
+/// so the next comes 4 ticks after it. `contact` counts it down once a
+/// tick, before testing.
+pub const COOLDOWN: u32 = 4;
 
 /// The body sphere: its centre this far above the feet and its radius (cm).
 const BODY_HEIGHT: f32 = 90.0;
@@ -690,7 +697,7 @@ pub fn contact(p: Pair, rand: &mut Rand) -> Vec<Knocked> {
             if let Some(crashed) = knock_took(b, -ma * k, n, Some(ia), distance, rand) {
                 knocks.push(Knocked { rider: ib, by: ia, punch: false, crashed });
             }
-            cool[0] = 3;
+            cool[0] = COOLDOWN;
         }
     }
     let [_, ref mut cab, ref mut cba] = *cool;
@@ -728,7 +735,7 @@ fn punch(attacker: &Board, victim: &mut Board, i_att: usize, cool: &mut u32, dis
     }
     let impulse = (3.0001144 * attacker.stats.toughness() + 1.0) * (f.power + 0.5) * 599.974;
     let took = knock_took(victim, impulse, along, Some(i_att), distance, rand);
-    *cool = 3;
+    *cool = COOLDOWN;
     took
 }
 
@@ -756,7 +763,7 @@ mod tests {
                 assert_eq!((cool, rand), (0, before));
                 victim.pos = direction * 100.0;
                 punch(&attacker, &mut victim, 0, &mut cool, 100.0, &mut rand);
-                assert_eq!(cool, 3);
+                assert_eq!(cool, COOLDOWN);
             }
         }
     }

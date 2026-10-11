@@ -1519,7 +1519,7 @@ mod tests {
         assert_eq!(ev.reset, vec![0]);
         assert!(race.racers[0].board.pos.y < point.y);
         assert!(race.racers[1].board.pos.y > point.y + 30.0);
-        assert_eq!(race.cool[0][0], 3);
+        assert_eq!(race.cool[0][0], crate::rivals::COOLDOWN);
         assert_eq!(race.racers[0].resets, 1);
         assert_eq!(race.racers[0].board.wall_count, 0.0);
         assert!(race.racers[0].board.reset.is_some_and(|r| r.kind == 0 && r.progress > 0.5));
