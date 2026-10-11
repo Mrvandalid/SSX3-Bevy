@@ -14,6 +14,7 @@ pub mod inf;
 pub mod irradiance;
 pub mod iso;
 pub mod loc;
+pub mod movie;
 pub mod nis;
 pub mod lui;
 pub mod path_map;

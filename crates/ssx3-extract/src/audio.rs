@@ -8,7 +8,12 @@
 //! - music maps (`*.mpf` starting `xDFP`; character models share the extension)
 //!   → one `x.mpf.<n>.wav` per segment, read from the `.mus` that `MUSIC.INF` names
 //! - loop banks (`*.mus` starting `BNKl`) → hard-linked as `x.mus.bnk`, then as banks
-//! - `*.mpc` movies → `x.mpc.mpg` (the MPEG-2 video copied as-is), with ffmpeg
+//! - `*.mpc` movies' audio (their `SC*` chunks, `ssx3_formats::movie`) →
+//!   `x.mpc.wav`, through a temporary `x.mpc.tmp.asf` holding those chunks,
+//!   with vgmstream (the port decodes the video itself: `ssx3-game`'s
+//!   `movie.rs`); nothing for the three movies without audio
+//! - `*.mpc` movies → `x.mpc.mpg` (the MPEG-2 video copied as-is, for
+//!   watching outside the port), with ffmpeg
 //! - each world's location banks (`.ssb` kind 20, `BNKl`, rid 0 and 1: the
 //!   game's banks 8 and 9) → `x.ssb.l<location>r<rid>.bnk`, then as banks
 //!
@@ -61,6 +66,8 @@ enum Job {
     /// A bank's region on samples of its own → `out`, through `tmp`.
     Region { bank: PathBuf, slot: usize, region: usize, tmp: PathBuf, out: PathBuf },
     Movie(PathBuf),
+    /// A movie's audio chunks → `x.mpc.wav`, through `x.mpc.tmp.asf`.
+    MovieAudio(PathBuf),
 }
 
 /// A bank's regions on samples other than their sound's first region's
@@ -95,6 +102,11 @@ pub fn run(dir: &Path, tools: &Tools, jobs: usize) -> Result {
     let mut skipped = 0;
     for f in &files {
         let job = match lower(f).as_deref() {
+            // A movie's audio left behind by an interrupted run.
+            Some("asf") if f.to_string_lossy().to_ascii_lowercase().ends_with(".mpc.tmp.asf") => {
+                std::fs::remove_file(f)?;
+                continue;
+            }
             Some("asf") => (!has(f, ".wav")).then(|| Job::Single(f.clone())),
             // A region's bank left behind by an interrupted run.
             Some("bnk") if f.to_string_lossy().to_ascii_lowercase().ends_with(".tmp.bnk") => {
@@ -119,7 +131,12 @@ pub fn run(dir: &Path, tools: &Tools, jobs: usize) -> Result {
                 todo.extend(region_jobs(&link, &files)?);
                 Some(Job::Subsongs(link))
             }
-            Some("mpc") if tools.ffmpeg.is_some() => (!has(f, ".mpg")).then(|| Job::Movie(f.clone())),
+            Some("mpc") => {
+                if tools.ffmpeg.is_some() && !has(f, ".mpg") {
+                    todo.push(Job::Movie(f.clone()));
+                }
+                (!has(f, ".wav")).then(|| Job::MovieAudio(f.clone()))
+            }
             _ => continue,
         };
         match job {
@@ -182,6 +199,18 @@ fn convert(job: &Job, tools: &Tools) -> std::result::Result<(), String> {
             c.arg("-i").arg("-o").arg(out).arg(tmp);
             (bank, c)
         }
+        Job::MovieAudio(f) => {
+            let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", f.display());
+            let audio = ssx3_formats::movie::audio_stream(&std::fs::read(f).map_err(|e| failed(&e))?).map_err(|e| failed(&e))?;
+            if audio.is_empty() {
+                return Ok(()); // a silent movie
+            }
+            let tmp = suffixed(f, ".tmp.asf");
+            std::fs::write(&tmp, audio).map_err(|e| failed(&e))?;
+            let mut c = Command::new(&tools.vgmstream);
+            c.arg("-i").arg("-o").arg(suffixed(f, ".wav")).arg(&tmp);
+            (f, c)
+        }
         Job::Movie(f) => {
             let mut c = Command::new(tools.ffmpeg.as_ref().expect("movies are queued only with ffmpeg"));
             c.args(["-hide_banner", "-v", "error", "-n", "-i"]).arg(f).args(["-c:v", "copy"]).arg(suffixed(f, ".mpg"));
@@ -192,6 +221,9 @@ fn convert(job: &Job, tools: &Tools) -> std::result::Result<(), String> {
     if let Job::Region { tmp, .. } = job {
         let _ = std::fs::remove_file(tmp);
     }
+    if let Job::MovieAudio(f) = job {
+        let _ = std::fs::remove_file(suffixed(f, ".tmp.asf"));
+    }
     let out = out.map_err(|e| format!("{}: {e}", input.display()))?;
     // vgmstream exits 0 even when it can't write its output, so check for the file.
     let expected = match job {
@@ -199,6 +231,7 @@ fn convert(job: &Job, tools: &Tools) -> std::result::Result<(), String> {
         Job::Subsongs(f) => suffixed(f, ".1.wav"),
         Job::Region { out, .. } => out.clone(),
         Job::Movie(f) => suffixed(f, ".mpg"),
+        Job::MovieAudio(f) => suffixed(f, ".wav"),
     };
     if out.status.success() && expected.is_file() {
         return Ok(());

@@ -38,7 +38,8 @@ Survey done 2026-10-04 against the retail disc. The full file list is [retail-li
 | `.isb`, `.dbl` | audio and `BE/` | Unknown | Small; probably sound and event metadata |
 | `.eam` | `AUDIO.BIG` | **Ours** ([eam.md](eam.md)): EA's MIDI sequences, from the sound library's sequencer; all 9 parse | The crowd's cheers, falls and anticipation (`CONFIG/CROWD.INF`), on `Crowd.bnk` |
 | VU microcode | `SLES_516.97` (VIF `MPG` packets) | **Ours** ([vu.md](vu.md)): a disassembler; 7 VU1 programs | ps2tek's VU and VIF pages |
-| EA audio: `SCHl`, `BNKl`, `xDFP` music, `MPCh` movies | `AUDIO/`, `MOVIES/` | **Ours** (containers, [ea-audio.md](ea-audio.md)); vgmstream and ffmpeg decode | See §3 |
+| EA audio: `SCHl`, `BNKl`, `xDFP` music | `AUDIO/` | **Ours** (containers, [ea-audio.md](ea-audio.md)); vgmstream decodes | See §3 |
+| Movies: `MPCh` video and `SC*` audio chunks | `MOVIES/` | **Ours** ([movie.md](movie.md)): `ssx3_formats::movie`; the port decodes the MPEG-2 itself (`na_mpeg2_decoder`), vgmstream the audio | See §3 |
 
 ## 2. Community sources
 
@@ -66,7 +67,7 @@ Result on the retail disc (about a minute with 8 jobs, no failures):
 | Speech `.dat`, split into `.asf` at extraction | one WAV per voice line, 22 kHz | 13,024 files, 16.3 h |
 | Sound banks (`.bnk`, loop banks under `.mus`) | one WAV per sound | 2,279 files, 0.9 h |
 | Music maps (`.mpf` with `xDFP`) | one WAV per segment, 32 kHz | 11,849 files, 6.7 h |
-| Movies (`.MPC`) | MPEG-2 video copied into `.mpg` | 14 files |
+| Movies (`.MPC`) | the audio chunks as one WAV each (vgmstream), and the MPEG-2 video copied into `.mpg` (ffmpeg, for watching outside the port) | 8 WAVs, 14 `.mpg` |
 
 Nothing needed a decoder of our own.
 

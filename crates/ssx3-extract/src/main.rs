@@ -18,8 +18,9 @@ usage:
                                     write every file (or those under a disc path prefix) to <out>,
                                     unpacking archives and converting known formats
   ssx3-extract audio <out> [--vgmstream <exe>] [--ffmpeg <exe>] [--jobs <n>]
-                                    convert extracted speech, sound banks and music to .wav
-                                    (vgmstream) and movies to .mpg (ffmpeg); tools default to
+                                    convert extracted speech, sound banks, music and the movies'
+                                    audio to .wav (vgmstream), and movies to .mpg (ffmpeg,
+                                    optional: the port decodes them itself); tools default to
                                     $VGMSTREAM_CLI / $FFMPEG, then PATH
   ssx3-extract world-stats <bam.ssb>
                                     count the world's blocks by kind

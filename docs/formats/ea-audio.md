@@ -97,4 +97,4 @@ The nodes, events, routers, tracks and sample table that follow are described in
 
 ## Movies (`MPCh`)
 
-`MOVIES/*.MPC` are EA chunk files wrapping MPEG-2 video, 512 × 448 at 25 fps. Most have no audio track; `THX`, `INTRO` and `EABIG` carry `SCHl`/`SCDl` audio ([docs/code/loading.md](../code/loading.md), *Movies*). ffmpeg's `ea` demuxer reads them, and `ssx3-extract audio` copies the video stream unchanged into `x.MPC.mpg`.
+`MOVIES/*.MPC` are EA chunk files wrapping MPEG-2 video with an EA audio stream in eight of them: [movie.md](movie.md). `ssx3-extract audio` decodes their audio to `x.MPC.wav` and copies the video unchanged into `x.MPC.mpg`.
