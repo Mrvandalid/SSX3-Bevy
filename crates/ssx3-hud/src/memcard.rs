@@ -73,9 +73,11 @@ pub enum Job {
     Delete { bind: Bind, slot: usize },
 }
 
-/// How long the stand-in manager holds a job's busy message (one of the
-/// manager's own waits, `+0x108`: 90, 120 or 60 ticks; which a job takes
-/// isn't read).
+/// How long the stand-in manager holds a job's busy message: the manager's
+/// wait in each job (`+0x108` = 60 as a save writes, state 0x11, counted to
+/// 0x12's end; as a load reads, 0x20, to 0x22's; a delete's 0x19; read
+/// 2026-10-11, `docs/code/gameflow.md`), the device's hops and its own
+/// I/O time apart.
 pub const BUSY_TICKS: u32 = 60;
 /// The console's memory card ports (`+0x424`).
 const PORTS: usize = 2;

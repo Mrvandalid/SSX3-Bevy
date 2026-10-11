@@ -114,7 +114,7 @@ impl FromWorld for Career {
             }
             t
         });
-        Career {
+        let mut career = Career {
             card,
             // With each character's new-career outfit from the outfit data.
             tables: exe.as_ref().and_then(ssx3_save::CareerTables::read).map(|t| match std::fs::read(extracted.join("DATA/CHAR/BOLTPS2.DAT")).ok().and_then(|d| ssx3_formats::rider::bolt::parse(&d).ok()) {
@@ -138,11 +138,59 @@ impl FromWorld for Career {
             slot_name: None,
             cheat_character: 0,
             screen_pos: (0, 0),
-        }
+        };
+        career.startup_load();
+        career
     }
 }
 
 impl Career {
+    /// The start-up's card check and load (`cFEStateMemCard`, `0x186A78`,
+    /// before the title; `docs/code/frontend.md`, *At start-up*): with the
+    /// card in port 1 the files of each kind counted (`0x187AA8`: the
+    /// settings, the profiles, the replays), then the settings loaded when
+    /// there are any (`0x187990`, `save_global_load`: the options word, the
+    /// screen position, the slots' controls) and after them, or without
+    /// them, the newest profile file (`0x187820`, the device's `+0x8C`:
+    /// `ssx3_save::Card::newest_profile`; `save_profile_load`, its name the
+    /// slot's); with neither, the front end as it is. The card file is
+    /// always there, formatted and with room, so the check's questions (no
+    /// card, unformatted, no space) never come (`docs/deviations.md`, *The
+    /// save*).
+    fn startup_load(&mut self) {
+        if self.path.is_none() {
+            return;
+        }
+        self.load_settings();
+        if let Some(slot) = self.card.newest_profile() {
+            self.load_profile(slot);
+        }
+    }
+
+    /// `save_global_load` (`0x152C20`) of the card's settings: the options
+    /// word, the screen position and the slots' controls.
+    fn load_settings(&mut self) {
+        if let Some(g) = &self.card.global {
+            self.options = g.options_word();
+            if let (Some(&y), Some(&x)) = (g.options.get(5), g.options.get(6)) {
+                self.screen_pos = (x as i8, y as i8);
+            }
+            for (i, c) in self.controls.iter_mut().enumerate() {
+                c.vibration = g.slots[i] & 1 != 0;
+                c.layout = ((g.slots[i] >> 1) & 0xFF) as u8;
+            }
+        }
+    }
+
+    /// `save_profile_load` of profile file `slot`: the career in memory,
+    /// its name the slot's.
+    fn load_profile(&mut self, slot: usize) {
+        let Some(p) = self.card.files.get(slot).cloned().flatten() else { return };
+        self.slot_name = Some(p.name.clone());
+        self.card.profile = Some(p);
+        self.card.slot = slot;
+    }
+
     /// The profile's rivalries (`save_profile_load`), for bank 0; none
     /// before a profile is loaded or made.
     pub fn rivalries(&self) -> Option<[[Rivalry; 10]; 10]> {
@@ -619,10 +667,7 @@ impl Career {
                 self.card.slot = slot.min(ssx3_save::PROFILE_FILES - 1);
             }
             Job::Load { bind: Bind::Profile, slot } => {
-                let Some(p) = self.card.files.get(slot).cloned().flatten() else { return };
-                self.slot_name = Some(p.name.clone());
-                self.card.profile = Some(p);
-                self.card.slot = slot;
+                self.load_profile(slot);
                 return;
             }
             Job::Delete { bind: Bind::Profile, slot } => {
@@ -647,16 +692,7 @@ impl Career {
                 }
             }
             Job::Load { bind: Bind::Settings, .. } => {
-                if let Some(g) = &self.card.global {
-                    self.options = g.options_word();
-                    if let (Some(&y), Some(&x)) = (g.options.get(5), g.options.get(6)) {
-                        self.screen_pos = (x as i8, y as i8);
-                    }
-                    for (i, c) in self.controls.iter_mut().enumerate() {
-                        c.vibration = g.slots[i] & 1 != 0;
-                        c.layout = ((g.slots[i] >> 1) & 0xFF) as u8;
-                    }
-                }
+                self.load_settings();
                 return;
             }
             _ => return,

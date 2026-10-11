@@ -768,12 +768,16 @@ impl Global {
 /// The memory card's stand-in: a file holding the card's saves, each as the
 /// game builds it: the global save (the settings, `BESLES-51697SET0001`)
 /// and up to six profile saves (`GAM0001`–`GAM0006`; the manager's count
-/// per kind, `+0xEC`: 4 replays, 6 profiles, 1 settings). Beside them it
-/// keeps the profile in memory (the career) and the file it was loaded from
-/// or saved to, which [`Card::commit`] writes back. Its layout is the
-/// port's: `SSX3CRD2`, then the global save and the six profile saves, each
-/// as a length word (0 for none) and its bytes. (`SSX3CARD`, the first
-/// layout, held the global save and one profile, read as file 0.)
+/// per kind, `+0xEC`: 4 replays, 6 profiles, 1 settings), with each profile
+/// file's modification date as the card's directory keeps it (what the
+/// start-up's load reads, [`Card::newest_profile`]). Beside them it keeps
+/// the profile in memory (the career) and the file it was loaded from or
+/// saved to, which [`Card::commit`] writes back. Its layout is the port's:
+/// `SSX3CRD3`, then the global save and the six profile saves, each as a
+/// length word (0 for none) and its bytes, each profile save followed by
+/// its date ([`CardDate`], 8 bytes). (`SSX3CRD2` had no dates; `SSX3CARD`,
+/// the first layout, held the global save and one profile, read as file
+/// 0.)
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Card {
     pub global: Option<Global>,
@@ -782,8 +786,66 @@ pub struct Card {
     pub profile: Option<Profile>,
     /// The card's profile saves by file.
     pub files: [Option<Profile>; PROFILE_FILES],
+    /// Each profile file's modification date (none: an older layout's).
+    pub dates: [Option<CardDate>; PROFILE_FILES],
     /// The file the profile in memory belongs to.
     pub slot: usize,
+}
+
+/// A file's modification date as the PS2's card directory holds it (the
+/// device's record per file: `+0x213` the second, `+0x214` the minute,
+/// `+0x215` the hour, `+0x216` the day, `+0x217` the month, `+0x218` the
+/// year as a halfword). The port's clock is UTC.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CardDate {
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+}
+
+impl CardDate {
+    /// Now, from the system clock (UTC).
+    pub fn now() -> CardDate {
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        CardDate::from_unix(secs)
+    }
+
+    /// The civil date of `secs` since 1970 (UTC).
+    pub fn from_unix(secs: u64) -> CardDate {
+        let days = (secs / 86_400) as i64;
+        let rem = secs % 86_400;
+        // Days to a civil date (the proleptic Gregorian calendar, years
+        // from March).
+        let z = days + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let day = (doy - (153 * mp + 2) / 5 + 1) as u8;
+        let month = if mp < 10 { mp + 3 } else { mp - 9 } as u8;
+        let year = (yoe + era * 400 + i64::from(month <= 2)) as u16;
+        CardDate { year, month, day, hour: (rem / 3600) as u8, minute: (rem / 60 % 60) as u8, second: (rem % 60) as u8 }
+    }
+
+    fn to_bytes(self) -> [u8; 8] {
+        let y = self.year.to_le_bytes();
+        [y[0], y[1], self.month, self.day, self.hour, self.minute, self.second, 0]
+    }
+
+    fn from_bytes(b: &[u8]) -> Option<CardDate> {
+        let b = b.get(..8)?;
+        Some(CardDate { year: u16::from_le_bytes([b[0], b[1]]), month: b[2], day: b[3], hour: b[4], minute: b[5], second: b[6] })
+    }
+
+    /// The device's comparison (`0x2C6220`): by year, month and day, then
+    /// the time of day in seconds.
+    fn key(self) -> (u16, u8, u8, u32) {
+        (self.year, self.month, self.day, u32::from(self.hour) * 3600 + u32::from(self.minute) * 60 + u32::from(self.second))
+    }
 }
 
 /// The profile saves a card holds (the manager's `+0xEC` for kind 1).
@@ -791,48 +853,83 @@ pub const PROFILE_FILES: usize = 6;
 
 const MAGIC: &[u8; 8] = b"SSX3CARD";
 const MAGIC2: &[u8; 8] = b"SSX3CRD2";
+const MAGIC3: &[u8; 8] = b"SSX3CRD3";
 
 impl Card {
-    /// The profile in memory written into its file.
+    /// The profile in memory written into its file, dated now.
     pub fn commit(&mut self) {
+        self.commit_at(CardDate::now());
+    }
+
+    /// [`Card::commit`] at `date`.
+    pub fn commit_at(&mut self, date: CardDate) {
         if let Some(p) = &self.profile {
-            self.files[self.slot.min(PROFILE_FILES - 1)] = Some(p.clone());
+            let slot = self.slot.min(PROFILE_FILES - 1);
+            self.files[slot] = Some(p.clone());
+            self.dates[slot] = Some(date);
         }
     }
 
+    /// The newest profile file (the device's `+0x8C`, `0x2C6220`, with a
+    /// card in the port: of the six files with a name and not corrupt, the
+    /// one modified last, an earlier file kept on a tie; the port drops a
+    /// corrupt one as it reads the card). A file without a date (an older
+    /// layout's) counts as the oldest.
+    pub fn newest_profile(&self) -> Option<usize> {
+        let mut best: Option<usize> = None;
+        for (i, f) in self.files.iter().enumerate() {
+            if f.is_none() {
+                continue;
+            }
+            let key = self.dates[i].unwrap_or_default().key();
+            if best.is_none_or(|b| self.dates[b].unwrap_or_default().key() < key) {
+                best = Some(i);
+            }
+        }
+        best
+    }
+
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = MAGIC2.to_vec();
-        let saves = std::iter::once(self.global.as_ref().map(Global::to_card)).chain(self.files.iter().map(|f| f.as_ref().map(Profile::to_card)));
-        for save in saves {
+        let mut out = MAGIC3.to_vec();
+        let put = |out: &mut Vec<u8>, save: Option<Vec<u8>>| {
             let save = save.unwrap_or_default();
             out.extend_from_slice(&(save.len() as u32).to_le_bytes());
             out.extend_from_slice(&save);
+        };
+        put(&mut out, self.global.as_ref().map(Global::to_card));
+        for (f, d) in self.files.iter().zip(&self.dates) {
+            put(&mut out, f.as_ref().map(Profile::to_card));
+            out.extend_from_slice(&d.unwrap_or_default().to_bytes());
         }
         out
     }
 
     /// The card's saves; one that fails its checksum is left out, as the
-    /// game refuses it. The profile in memory is the first file's (the
-    /// start-up's load is the port's: `docs/deviations.md`, *The save*).
+    /// game refuses it. No profile is in memory: the start-up's load
+    /// chooses it ([`Card::newest_profile`]).
     pub fn from_bytes(d: &[u8]) -> Option<Card> {
-        let (mut rest, files) = match d.strip_prefix(MAGIC2.as_slice()) {
-            Some(r) => (r, PROFILE_FILES),
-            None => (d.strip_prefix(MAGIC.as_slice())?, 1),
+        let (mut rest, files, dated) = if let Some(r) = d.strip_prefix(MAGIC3.as_slice()) {
+            (r, PROFILE_FILES, true)
+        } else if let Some(r) = d.strip_prefix(MAGIC2.as_slice()) {
+            (r, PROFILE_FILES, false)
+        } else {
+            (d.strip_prefix(MAGIC.as_slice())?, 1, false)
         };
-        let mut take = || -> Option<&[u8]> {
+        fn save<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
             let n = rest.get(..4).map(|w| word(w, 0) as usize)?;
-            let save = rest.get(4..4 + n)?;
-            rest = &rest[4 + n..];
-            Some(save)
-        };
-        let global = Global::from_card(take()?);
+            let s = rest.get(4..4 + n)?;
+            *rest = &rest[4 + n..];
+            Some(s)
+        }
+        let global = Global::from_card(save(&mut rest)?);
         let mut card = Card { global, ..Card::default() };
         for i in 0..files {
-            card.files[i] = Profile::from_card(take()?);
-        }
-        if let Some(i) = card.files.iter().position(Option::is_some) {
-            card.slot = i;
-            card.profile = card.files[i].clone();
+            card.files[i] = Profile::from_card(save(&mut rest)?);
+            if dated {
+                let date = CardDate::from_bytes(rest)?;
+                rest = &rest[8..];
+                card.dates[i] = Some(date).filter(|d| d.year != 0 && card.files[i].is_some());
+            }
         }
         Some(card)
     }
@@ -977,9 +1074,24 @@ mod tests {
         assert_eq!(Global::from_card(&d), Some(g.clone()));
 
         let mut card = Card { global: Some(g), profile: Some(p.clone()), slot: 2, ..Card::default() };
-        card.commit();
+        card.commit_at(CardDate::from_unix(1_760_000_000));
         assert_eq!(card.files[2], Some(p));
-        assert_eq!(Card::from_bytes(&card.to_bytes()), Some(card));
+        // Read back with no profile in memory (the start-up's to choose).
+        let back = Card::from_bytes(&card.to_bytes()).unwrap();
+        assert_eq!(back, Card { profile: None, slot: 0, ..card.clone() });
         assert_eq!(Card::from_bytes(&Card::default().to_bytes()), Some(Card::default()));
+    }
+
+    #[test]
+    fn the_newest_profile_is_the_last_saved_the_first_on_a_tie() {
+        let p = Profile::new_career("A", &tables());
+        let mut card = Card { profile: Some(p), ..Card::default() };
+        assert_eq!(card.newest_profile(), None);
+        for (slot, secs) in [(1, 1_760_000_000), (3, 1_760_000_100), (4, 1_760_000_100), (0, 1_700_000_000)] {
+            card.slot = slot;
+            card.commit_at(CardDate::from_unix(secs));
+        }
+        assert_eq!(card.newest_profile(), Some(3));
+        assert_eq!(CardDate::from_unix(1_760_000_100), CardDate { year: 2025, month: 10, day: 9, hour: 8, minute: 55, second: 0 });
     }
 }
