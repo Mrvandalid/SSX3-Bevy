@@ -44,6 +44,9 @@ pub struct Seen {
     /// The crash's, the reset's and the finish's objects, when the trace
     /// has them.
     pub objects: Objects,
+    /// The landing predictor's status, search time and time now, when the
+    /// trace has them ([`Row::pred`]).
+    pub pred: Option<(u32, f32, f32)>,
 }
 
 /// What the trace holds of the states' objects (each keeps its last values
@@ -316,6 +319,7 @@ impl Row {
             hidden: self.hidden,
             anim: self.layer2,
             objects: self.objects,
+            pred: self.pred,
         }
     }
 }
@@ -533,6 +537,7 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
                             hidden: hidden(&n("")),
                             anim: int(&n("anim0")).ok().map(|a| a as u16),
                             objects: objects(&n("")),
+                            pred: int(&n("pred_status0")).and_then(|s| Ok((s, num(&n("pred_times0"))?, num(&n("pred_times2"))?))).ok(),
                         },
                         style: int(&n("style0"))?,
                         stance: int(&n("stance0"))?,
@@ -1424,6 +1429,16 @@ fn take_state(b: &mut Board, r: &Seen) {
     r.hidden.apply(b);
     if !b.grounded && (was_grounded || b.predicted.is_none()) {
         b.predict();
+        // The game's predictor runs on from its takeoff: restarted here, it
+        // takes the game's time now (`+0xA0`) and, still searching, its
+        // search's time (`+0x98`), its flight carried on to there, so the
+        // landing is found on the game's tick and the time to it (what the
+        // AI's fall and air controllers, and the camera, read) is measured
+        // on the game's clock, not from the resync.
+        if let Some((status, time, now)) = r.pred.filter(|_| r.mode == 1) {
+            let time = if status == 0 { time } else { now };
+            b.predictor.resume(b.pos, b.vel, now, time, &Tuning::default());
+        }
     }
     b.pose_bone(b.bone);
     // The box the game's post-step left (`rider_bounds`), which its next

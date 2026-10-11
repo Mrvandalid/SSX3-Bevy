@@ -875,6 +875,23 @@ impl Predictor {
         Predictor { pos, vel, normal: Vec3::Z, flags: 0xFFFF, ..Predictor::default() }
     }
 
+    /// For a replay resyncing in the air: the search as the game's stands,
+    /// its time now `now` and its search `time` ahead (the game's `+0xA0`,
+    /// `+0x98`), its flight carried on from the rider's `pos`, `vel` to
+    /// that time in the search's own 1/60 s steps, so its next stretch
+    /// starts where the game's does.
+    pub fn resume(&mut self, pos: Vec3, vel: Vec3, now: f32, time: f32, t: &Tuning) {
+        (self.status, self.pos, self.vel, self.now, self.time) = (0, pos, vel, now, now);
+        while self.time + 0.5 / 60.0 < time {
+            self.time += 1.0 / 60.0;
+            let z = self.pos.z;
+            flight_substep(&mut self.pos, &mut self.vel, t);
+            if z <= self.pos.z {
+                self.apex = self.time;
+            }
+        }
+    }
+
     /// The search again from here (`0x113618`): searching, its time now.
     fn restart(&mut self, pos: Vec3, vel: Vec3) {
         (self.status, self.pos, self.vel, self.time) = (0, pos, vel, self.now);
