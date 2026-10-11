@@ -208,6 +208,8 @@ pub struct RaceMusic {
     resetting: bool,
     finished: bool,
     wind: Option<Voice>,
+    /// The songs started since the HUD last took them (its message 5).
+    pub song_starts: Vec<ssx3_hud::song::Song>,
 }
 
 /// The platform PATH and the music play through, for one call.
@@ -363,7 +365,7 @@ pub struct RaceMusicPlugin;
 
 impl Plugin for RaceMusicPlugin {
     fn build(&self, app: &mut App) {
-        app.add_audio_source::<MusicSource>().add_systems(OnEnter(crate::mode::AppState::Race), load).add_systems(FixedUpdate, tick.after(crate::ride_sound::tick));
+        app.add_audio_source::<MusicSource>().add_systems(OnEnter(crate::mode::AppState::Race), load).add_systems(FixedUpdate, tick.after(crate::ride_sound::tick).before(crate::hud::tick));
     }
 }
 
@@ -410,6 +412,7 @@ fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<Musi
         resetting: false,
         finished: false,
         wind: None,
+        song_starts: Vec::new(),
     });
 }
 
@@ -569,6 +572,14 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, rm: Option<ResMut<RaceMusic>>, speec
         }
     } else {
         music.log.clear();
+    }
+    // Each song started (`music_play_named`, `0x28F1A0`): the HUD's message
+    // 5 while the music category's scalar (`sound_category_scalar`,
+    // `0x287658`) is above 0, kept for the HUD's tick.
+    for k in std::mem::take(&mut music.started) {
+        if let (true, Some(s)) = (mixer.0.scalar(ssx3_audio::mix::cat::MUSIC) > 0.0, music.songs.get(k)) {
+            rm.song_starts.push(ssx3_hud::song::Song { title: s.title.clone(), artist: s.artist.clone(), album: s.album.clone() });
+        }
     }
 }
 

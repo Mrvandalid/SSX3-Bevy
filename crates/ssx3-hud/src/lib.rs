@@ -28,6 +28,7 @@ pub mod overlay;
 pub mod place;
 pub mod progress;
 pub mod records;
+pub mod song;
 pub mod ui;
 
 use ssx3_formats::hud_layout::Record;
@@ -122,6 +123,8 @@ pub mod flags {
     pub const SCORE_CHALLENGE: u32 = 0x400;
     pub const NAMES: u32 = 0x4000;
     pub const SPEED: u32 = 0x8000;
+    /// The song box (message 5, kept across the rebuild).
+    pub const SONG: u32 = 0x10000;
     pub const FINISH: u32 = 0x100000;
     pub const METER: u32 = 0x200000;
     /// The hints (a save's hint flag; a new profile's has it).
@@ -151,6 +154,8 @@ const BIG_STEP: f32 = 0.016666668;
 const TICK_SECONDS: f32 = 0.016666668;
 /// The low-time blink's step a tick (`0x49D33C`).
 const BLINK_STEP: f32 = 0.016666668;
+/// "Press X to skip"'s blink step (gp−0x576C).
+const SKIP_BLINK_STEP: f32 = 0.008333334;
 /// The race position's flash a tick, for a place other than first and for
 /// first (`0x49D348`, `0x49D34C`), and first place's pulse (`0x49D350`).
 const FLASH_STEP: f32 = 0.14841716;
@@ -227,11 +232,45 @@ pub struct Hud {
     /// `rand_clock() & 1` at `hud_setup`, the other each time the trick
     /// level's message reaches its end.
     pub uber_hint: usize,
+    /// The song box (`+0x190`–`+0x3B4`).
+    pub song: song::SongBox,
+    /// `+0xC94`: "Press X to skip"'s blink, a cycle of 2 s (−1 off).
+    pub skip_blink: f32,
+    /// `+0xB48`: its text, "%s @skip %s" of `kT_OVRCMNPress` and
+    /// `kT_OVRCMNToSkip` (`hud_setup`, `0x1EA898`).
+    pub skip_text: String,
+    /// What the update reads for the blink: the game-state word's bit 3
+    /// clear (no state pushed) and `nis_skip_prompt` (`0x279008`) of the
+    /// cinematic playing (`ssx3_ride::nis::Nis::skip_prompt`).
+    pub skippable: bool,
+    /// What the draw reads: the renderer's screen window's height (`gfx`
+    /// `+0x6B9C`; 1, or the letterbox's), and a movie playing (the script
+    /// engine's `+0x504`).
+    pub window_height: f32,
+    pub movie: bool,
 }
 
 impl Default for Hud {
     fn default() -> Self {
-        Hud { flags: 0, big: BIG_NONE, big_progress: 0.0, clock: [0; 4], blink: -1.0, view: View::default(), feed: Feed::default(), progress: progress::Progress::default(), hide: 0, hidden: false, uber_hint: 0 }
+        Hud {
+            flags: 0,
+            big: BIG_NONE,
+            big_progress: 0.0,
+            clock: [0; 4],
+            blink: -1.0,
+            view: View::default(),
+            feed: Feed::default(),
+            progress: progress::Progress::default(),
+            hide: 0,
+            hidden: false,
+            uber_hint: 0,
+            song: song::SongBox::default(),
+            skip_blink: -1.0,
+            skip_text: String::new(),
+            skippable: false,
+            window_height: 1.0,
+            movie: false,
+        }
     }
 }
 
@@ -241,6 +280,30 @@ impl Hud {
     pub fn go(&mut self) {
         self.big = BIG_GO;
         self.big_progress = 0.0;
+    }
+
+    /// Message 5 (`hud_message`, `0x1EC328`): a song started
+    /// (`music_play_named`, `0x28F1A0`, sends it while the music
+    /// category's scalar is above 0): the song box's flag, set when the
+    /// song has a title; a new title starts the box.
+    pub fn song_started(&mut self, song: song::Song) {
+        self.flags &= !flags::SONG;
+        if self.song.started(song) {
+            self.flags |= flags::SONG;
+        }
+    }
+
+    /// The song box's part of `hud_update` (`0x1EABD8`, after the flags and
+    /// the blink, stopped by the pause like the rest): with its flag, laid
+    /// out after the message, then its 8 s; at the end the flag cleared.
+    pub fn update_song(&mut self, a: &Assets, race: &Race) {
+        if race.paused || self.flags & flags::SONG == 0 {
+            return;
+        }
+        let scale = a.layout[song::RECORD].scale;
+        if !self.song.update(scale, &a.fefont, &a.hudfont) {
+            self.flags &= !flags::SONG;
+        }
     }
 
     /// `hud_update` (`0x1EA978`) for a race with one human player: the
@@ -271,6 +334,20 @@ impl Hud {
         if race.over {
             self.flags &= AFTER_RACE;
         }
+        // "Press X to skip"'s blink (`0x1EAB34`): while a cinematic may be
+        // skipped (and no game state is pushed), 1/120 a tick round 0–1,
+        // starting at 0; otherwise −1.
+        self.skip_blink = if !self.skippable {
+            -1.0
+        } else if self.skip_blink < 0.0 {
+            0.0
+        } else {
+            let mut b = self.skip_blink + SKIP_BLINK_STEP;
+            while b > 1.0 {
+                b -= 1.0;
+            }
+            b
+        };
         // Paused (the game-state word's bit 0): nothing more.
         if race.paused {
             return;

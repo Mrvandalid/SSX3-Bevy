@@ -43,6 +43,11 @@ pub struct SongConfig {
     pub categories: [bool; 5],
     /// SONGBIG: 1 `music.big`, 2 `music2.big`.
     pub song_big: i32,
+    /// TITLE, ARTIST, ALBUM (`+0x934`, `+0x2234`, `+0x3B34` + 100 × i;
+    /// `music_song_title`…): the HUD's song box.
+    pub title: String,
+    pub artist: String,
+    pub album: String,
 }
 
 /// Every song section of `MUSIC.INF` in order (the `[GLOBAL]` section
@@ -71,6 +76,9 @@ pub fn load_songs(sections: &[Section]) -> Vec<SongConfig> {
                 add_to_fe: s.int("ADDTOFE").unwrap_or(0) != 0,
                 categories,
                 song_big: s.int("SONGBIG").unwrap_or(1),
+                title: s.get("TITLE").unwrap_or_default().to_string(),
+                artist: s.get("ARTIST").unwrap_or_default().to_string(),
+                album: s.get("ALBUM").unwrap_or_default().to_string(),
             }
         })
         .collect()
@@ -311,6 +319,10 @@ pub struct Music {
     /// The DJ timers that ran out, (kind, value) (`+0x1C`, `+0x20`), for
     /// the speech's `dj_timer_fired` (`0x28E270`).
     pub dj_timers: Vec<(i32, i32)>,
+    /// The songs started (`music_play_named`, `0x28F1A0`, which then sends
+    /// the HUD its message 5 while the music category is audible), by
+    /// index, for the platform to pass on.
+    pub started: Vec<usize>,
     /// What the frame's code asked for, for the log.
     pub log: Vec<String>,
 }
@@ -358,6 +370,7 @@ impl Music {
             dj_banter_mark: 1,
             dj_speaking: false,
             dj_timers: Vec::new(),
+            started: Vec::new(),
             log: Vec::new(),
         }
     }
@@ -482,6 +495,7 @@ impl Music {
         self.cues_on = true;
         self.last_cue = -1;
         out.start_song(index);
+        self.started.push(index);
     }
 
     /// `audio_race_leave` (`0x2867A8`)'s music: the song stopped (every

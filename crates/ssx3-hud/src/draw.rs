@@ -6,7 +6,7 @@
 use crate::feed::{Slot, id};
 use crate::font::Metrics;
 use crate::place::{self, place, rgba};
-use crate::{Assets, Hud, Player, Race, BIG_GO, BIG_NONE, flags};
+use crate::{Assets, Hud, Player, Race, BIG_GO, BIG_NONE, flags, song};
 use ssx3_formats::hud_layout::Record;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -218,12 +218,14 @@ const OPAQUE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 #[derive(Debug, Clone, Copy)]
 pub struct Options {
     pub kmh: bool,
+    /// The widescreen option (bits 20–21) at 2, anamorphic.
+    pub anamorphic: bool,
 }
 
 impl Options {
     /// From the options word (`0x535010`).
     pub fn from_word(word: u32) -> Options {
-        Options { kmh: word & (1 << 19) != 0 }
+        Options { kmh: word & (1 << 19) != 0, anamorphic: word & 0x30_0000 == 0x20_0000 }
     }
 }
 
@@ -268,10 +270,23 @@ struct Messages {
 
 /// The glyph texts' buttons (`0x4C8380`, filled by the HUD module's static
 /// constructor `0x212830`, each texture's rectangle by `hud_setup` from the
-/// overlay atlas): the name after an '@', the texture, its size (px). (Of
-/// the others, cross, circle, tri, l2, r2, skip and offup, no race text
-/// names any.)
-const BUTTONS: [(&str, &str, [f32; 2]); 3] = [("square", "square NML", [21.0, 20.0]), ("l1", "bsl1", [28.0, 16.0]), ("r1", "bsr1", [28.0, 16.0])];
+/// overlay atlas): the name after an '@', the texture, its size (px);
+/// "skip" is the cross's picture at the cross's size (`0x21BF48`). (Of the
+/// others, cross, circle, tri, l2, r2 and offup, no race text names any.)
+const BUTTONS: [(&str, &str, [f32; 2]); 4] = [("square", "square NML", [21.0, 20.0]), ("l1", "bsl1", [28.0, 16.0]), ("r1", "bsr1", [28.0, 16.0]), ("skip", "x NML", [21.0, 20.0])];
+
+/// The song box's pieces (texture records 20–22, `hud+0x4E4`…), the end
+/// pieces' widths and what the middle leaves of the width; its text's top
+/// (`0x49D768`); its colours (ARGB): the radio's, artist's and album's, and
+/// the title's.
+const CHYRON: [&str; 3] = ["chyronleft", "chyron", "chyronright"];
+const CHYRON_ENDS: [f32; 2] = [42.0, 14.0];
+const CHYRON_MIDDLE: f32 = 56.0;
+const SONG_TEXT_TOP: f32 = 14.002357;
+const SONG_BLACK: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
+const SONG_WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+/// "Press X to skip"'s record (layout + 0xAD4).
+const SKIP_RECORD: usize = 77;
 
 /// The glyph texts' scale (`gp+0x1EE0`, 0.7 from the static constructor);
 /// their font is `fefont` (`hud+0x428`).
@@ -520,15 +535,21 @@ impl<'a> Painter<'a> {
     /// at the layer the last draw left.
     fn glyph_text(&mut self, r: usize, text: &str) {
         let rc = *rec(self.a, r);
+        self.glyph_text_at(text, place::pos(&rc), rc.scale, rc.argb, rc.align);
+    }
+
+    /// `0x1E95E8` with its arguments: the place, the scale, the colour and
+    /// the alignment given.
+    fn glyph_text_at(&mut self, text: &str, pos: [f32; 2], scale: [f32; 2], argb: [f32; 4], align: [i8; 2]) {
         let (runs, [w, h], down) = self.glyph_layout(text);
-        let [sx, sy] = rc.scale;
-        let [mut x, mut y] = place::pos(&rc);
-        match rc.align[0] {
+        let [sx, sy] = scale;
+        let [mut x, mut y] = pos;
+        match align[0] {
             0 => x -= w * sx * 0.5,
             a if a > 0 => x -= w * sx,
             _ => {}
         }
-        match rc.align[1] {
+        match align[1] {
             0 => y -= h * sy * 0.5,
             a if a > 0 => y -= h * sy,
             _ => {}
@@ -537,11 +558,11 @@ impl<'a> Painter<'a> {
         for run in runs {
             match run {
                 Run::Button(texture, size) => {
-                    self.sprite(texture, [x, middle - size[1] * sy * 0.5], [size[0] * sx, size[1] * sy], |uv| uv, rgba(rc.argb));
+                    self.sprite(texture, [x, middle - size[1] * sy * 0.5], [size[0] * sx, size[1] * sy], |uv| uv, rgba(argb));
                     x += size[0] * sx;
                 }
                 Run::Text(t, width) => {
-                    self.string(FontId::Fe, x, y + down * sy, t.as_bytes(), [GLYPH_SCALE * sx, GLYPH_SCALE * sy], rc.argb);
+                    self.string(FontId::Fe, x, y + down * sy, t.as_bytes(), [GLYPH_SCALE * sx, GLYPH_SCALE * sy], argb);
                     x += width * sx;
                 }
             }
@@ -806,9 +827,105 @@ impl Hud {
         (h / (n as f32 * PIECE + 54.0), n)
     }
 
+    /// `hud_draw_song_box` (`0x2204E8(hud, layout, one view)`): the box at
+    /// record 60 (its place and alignment, scale 1), its heights × 1 / the
+    /// screen window's height (`gfx` vtable `+0x154`, `+0x08`: 0.75 in the
+    /// letterbox); while not all in (`+0x194` < 1) it slides by (1 − in)²,
+    /// from the left with one view (x − f × (x + 30 + width)), else from
+    /// the bottom (y + f × (510 − y)). Three pieces, `chyronleft` 42 px,
+    /// `chyron` the width − 56, `chyronright` 14, white, at the record's
+    /// layer; two layers up, without the fonts' shadow, the lines from
+    /// 14.002357 below its top, each by the alignment (20 in from the left,
+    /// centred, or 20 in from the right, less its width): "EA RADIO BIG"
+    /// in `hudfont` at the record's scale, the title and the rest in
+    /// `fefont` at it × 0.75001717, the heights × the window's; colours
+    /// (ARGB) the radio's and the artist's and album's black, the title's
+    /// white (`0x4C80A8`, `0x4C80E8`, `0x4C80C8`, copied by the module's
+    /// static constructor from `0x4C6388`, `0x4C6378`, `0x4C6398`), their
+    /// alpha × the text's (`+0x198`). The fonts' shadow goes back to
+    /// (2, 2); `hudfont` keeps the scale.
+    fn draw_song_box(&self, d: &mut Painter, one_view: bool) {
+        let b = &self.song;
+        let inv = 1.0 / self.window_height;
+        let rc = *rec(d.a, song::RECORD);
+        let hud_scale = [rc.scale[0], rc.scale[1] * inv];
+        let size = [b.size[0], b.size[1] * inv];
+        let mut p = place(place::pos(&rc), size, [1.0, 1.0], rc.align, 0);
+        if b.box_in < 1.0 {
+            let f = 1.0 - b.box_in;
+            let f = f * f;
+            if one_view {
+                p[0] -= f * (p[0] + 30.0 + size[0]);
+            } else {
+                p[1] += f * (510.0 - p[1]);
+            }
+        }
+        let layer = i32::from(rc.layer);
+        d.set_layer(layer);
+        let mut x = p[0];
+        for (name, w) in CHYRON.into_iter().zip([CHYRON_ENDS[0], size[0] - CHYRON_MIDDLE, CHYRON_ENDS[1]]) {
+            d.sprite(name, [x, p[1]], [w, size[1]], |uv| uv, [1.0, 1.0, 1.0, 1.0]);
+            x += w;
+        }
+        let fe_scale = [hud_scale[0] * song::FE_SCALE, hud_scale[1] * song::FE_SCALE];
+        d.shadow = [[0.0, 0.0]; 2];
+        d.set_layer(layer + 2);
+        let mut y = p[1] + SONG_TEXT_TOP;
+        for (i, line) in b.lines.iter().enumerate() {
+            let (f, s, mut c) = if i > b.title_last {
+                (FontId::Fe, fe_scale, SONG_BLACK)
+            } else if i == 0 {
+                (FontId::Hud, hud_scale, SONG_BLACK)
+            } else {
+                (FontId::Fe, fe_scale, SONG_WHITE)
+            };
+            c[0] *= b.text_alpha;
+            let x = match rc.align[0] {
+                a if a < 0 => p[0] + 20.0,
+                0 => p[0] + (size[0] - line.width) * 0.5,
+                _ => p[0] - 20.0 - line.width,
+            };
+            d.string(f, x, y, &line.text, s, c);
+            y += line.height * inv;
+        }
+        d.shadow = [SHADOW; 2];
+        d.hud_scale = hud_scale;
+    }
+
+    /// `hud_draw_skip_prompt` (`0x220B18`): "Press @skip to skip" at record
+    /// 77 (620, 460, right and bottom, scale 1.2, layer 27) by `0x1E95E8`,
+    /// its alpha × the blink folded (2b to 0.5, then 2(1 − b)), `fefont`'s
+    /// shadow (2, 2); while a movie plays (the script engine's `+0x504`)
+    /// outside the anamorphic mode, its height × 0.75 and 60 px up.
+    fn draw_skip(&self, d: &mut Painter, options: Options) {
+        let rc = *rec(d.a, SKIP_RECORD);
+        let (mut pos, mut scale) = (place::pos(&rc), rc.scale);
+        if self.movie && !options.anamorphic {
+            scale[1] *= 0.75;
+            pos[1] -= 60.0;
+        }
+        let b = self.skip_blink;
+        let fold = if b <= 0.5 { b + b } else { (1.0 - b) + (1.0 - b) };
+        let mut c = rc.argb;
+        c[0] *= fold;
+        d.shadow[FontId::Fe as usize] = SHADOW;
+        d.set_layer(i32::from(rc.layer));
+        d.glyph_text_at(&self.skip_text, pos, scale, c, rc.align);
+    }
+
     /// `hud_draw` for the first view: the quads to put on screen.
     pub fn draw(&self, a: &Assets, race: &Race, you: &Player, options: Options) -> Vec<Quad> {
         let mut d = Painter::new(a);
+        // Step 2: the song box, unless the hide count is up (a cinematic
+        // doesn't hide it), while its clock runs; "Press X to skip" while
+        // its blink runs (`+0xC94` ≥ 0), whatever hides the rest. (One
+        // view: the box slides in from the left.)
+        if self.hide == 0 && self.flags & flags::SONG != 0 && self.song.time > 0.0 {
+            self.draw_song_box(&mut d, true);
+        }
+        if self.skip_blink >= 0.0 {
+            self.draw_skip(&mut d, options);
+        }
         // Step 3: hidden (a cinematic) or the hide count up (an overlay
         // open), nothing more.
         if self.hidden || self.hide > 0 {
@@ -1413,7 +1530,7 @@ mod tests {
         let you = Player::default();
         h.update(&race, &you);
         h.update(&race, &you);
-        let q = h.draw(&a, &race, &you, Options { kmh: true });
+        let q = h.draw(&a, &race, &you, Options { kmh: true, anamorphic: false });
         let with = |name: &str| {
             let t = a.textures.texture(name).unwrap();
             q.iter().filter(|q| q.source == Source::Overlay(t.image) && (q.uv[0] == t.uv[0] || q.uv[2] == t.uv[2])).cloned().collect::<Vec<_>>()
@@ -1462,7 +1579,7 @@ mod tests {
     fn retail_countdown_and_race() {
         use crate::{Phase, Player, Race};
         let Some(a) = assets() else { return };
-        let options = Options { kmh: true };
+        let options = Options { kmh: true, anamorphic: false };
         let mut h = Hud::default();
         let you = Player { speed: 2000.0, ..Default::default() };
         // 2.5 s to go: the 3, centred under the top at 120, and the clock.
@@ -1500,7 +1617,7 @@ mod tests {
             h.update(&race, &you);
         }
         assert!(h.view.level_pulse >= 0.0);
-        let q = h.draw(&a, &race, &you, Options { kmh: true });
+        let q = h.draw(&a, &race, &you, Options { kmh: true, anamorphic: false });
         // Panels round the sphere (one piece), the coil (3 × 3), the stem (3
         // rows), the two lit letters (one each), first place's digit (3 rows)
         // and its suffix (3 columns).
@@ -1508,6 +1625,41 @@ mod tests {
         // The two lit letters ("UB") in the records' blue, the rest dim.
         let lit = q.iter().filter(|q| q.source == Source::Font(FontId::Hud) && q.rgba[3] == 1.0 && q.rgba[2] > q.rgba[0] + 0.3).count();
         assert_eq!(lit, 2);
+    }
+
+    #[test]
+    fn retail_song_box_and_skip_prompt() {
+        use crate::song::Song;
+        use crate::{Phase, Player, Race};
+        let Some(a) = assets() else { return };
+        for n in ["chyronleft", "chyron", "chyronright", "x NML"] {
+            assert!(a.textures.texture(n).is_some(), "{n}");
+        }
+        let race = Race { phase: Phase::Countdown, to_start: 300, elapsed: 0, riders: 6, over: false, paused: false, event_type: 0, limit: None, racers: Vec::new() };
+        let you = Player::default();
+        // A cinematic: the HUD hidden, the box and the prompt still drawn.
+        let mut h = Hud { hidden: true, skippable: true, skip_text: "Press @skip to skip".into(), ..Default::default() };
+        h.song_started(Song { title: "Go".into(), artist: "Andy Hunter".into(), album: "Exodus".into() });
+        for _ in 0..60 {
+            h.update(&race, &you);
+            h.update_song(&a, &race);
+        }
+        assert_eq!(h.song.lines.len(), 4);
+        assert!(h.song.size[0] > 40.0 && h.song.size[1] > 28.0);
+        let q = h.draw(&a, &race, &you, Options::from_word(OPTIONS_START));
+        let chyron = a.textures.texture("chyron").unwrap();
+        let box_ = q.iter().find(|q| q.source == Source::Overlay(chyron.image) && q.uv == chyron.uv).expect("the box");
+        // All in after 0.4 s: 20 + 42 from the left, its bottom on 460.
+        assert_eq!(box_.pos[0], 62.0);
+        assert!((box_.pos[1] + box_.size[1] - 460.0).abs() < 1e-3);
+        let cross = a.textures.texture("x NML").unwrap();
+        assert!(q.iter().any(|q| q.source == Source::Overlay(cross.image) && q.uv == cross.uv && q.layer == 27));
+        // After 8 s the box is gone with its flag.
+        for _ in 0..480 {
+            h.update(&race, &you);
+            h.update_song(&a, &race);
+        }
+        assert_eq!(h.flags & flags::SONG, 0);
     }
 
     #[test]
@@ -1530,7 +1682,7 @@ mod tests {
         let air = Rider { points: 4200, bonus: 30, state: State::Air(Air { turning: true, dpad: true, modifier: Some((1, 1)) }), ..Default::default() };
         h.feed.tick(&air);
         h.update(&race, &you);
-        let q = h.draw(&a, &race, &you, Options { kmh: true });
+        let q = h.draw(&a, &race, &you, Options { kmh: true, anamorphic: false });
         assert_eq!(count(&q, "ptstar"), 3);
         assert!(q.iter().any(|q| q.source == Source::Font(FontId::Fe)), "the modifier's word");
         assert!(on_screen(&q));
@@ -1545,7 +1697,7 @@ mod tests {
             h.feed.tick(&landed);
             h.update(&race, &you);
         }
-        let q = h.draw(&a, &race, &you, Options { kmh: true });
+        let q = h.draw(&a, &race, &you, Options { kmh: true, anamorphic: false });
         assert_eq!(count(&q, "ptstar"), 1);
         assert_eq!((count(&q, "cc_bg"), count(&q, "cc_100")), (1, 0));
         assert!(on_screen(&q));
@@ -1560,7 +1712,7 @@ mod tests {
         }
         assert_eq!(h.view.finish, 4);
         assert_eq!(h.view_flags() & flags::NAMES, 0);
-        let q = h.draw(&a, &race, &you, Options { kmh: true });
+        let q = h.draw(&a, &race, &you, Options { kmh: true, anamorphic: false });
         let fill: Vec<_> = q.iter().filter(|q| q.source == Source::Solid).collect();
         assert_eq!(fill.len(), 1);
         // The bar's button and its hint's, "RECOVER = @square".
@@ -1576,7 +1728,7 @@ mod tests {
         let race = Race { phase: Phase::EndRace, to_start: 0, elapsed: 7600, riders: 6, over: true, paused: false, event_type: 0, limit: None, racers: Vec::new() };
         let you = Player { finished: Some(125 * 60 + 30), ..Default::default() };
         h.update(&race, &you);
-        let q = h.draw(&a, &race, &you, Options { kmh: true });
+        let q = h.draw(&a, &race, &you, Options { kmh: true, anamorphic: false });
         // `fini` at record 66 (213 × 41 centred on 320,190), "00:02:05" and
         // its shadow under it, nothing else.
         let fini = a.textures.texture("fini").unwrap();

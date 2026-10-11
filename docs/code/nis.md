@@ -138,6 +138,7 @@ The handler (the engine's `+0x2AC`, vtable `0x481A70`) binds (`0x2827A8`): of th
 | `0x2769D0` | `nis_player_count` | read | The queue's length. |
 | `0x2769F0` | `nis_player_tick` | read | Above. |
 | `0x276C70`, `0x276D88` | `nis_player_skip`, `nis_player_may_skip` | read | Above. |
+| `0x279008` | `nis_skip_prompt` | read | The engine (`+0x550` 2, none playing: true; else the debounce `+0x554` at 0, `nis_player_may_skip` and status not 3). `hud_update` tests `+0x550` ≠ 2 first and runs "Press X to skip"'s blink while it answers ([ui.md](ui.md)). Ported: `Nis::skip_prompt`. |
 | `0x276FC0`, `0x276FE0` | `nis_player_frozen`, `nis_player_start_wait` | read | Playing and frozen; `+0xB0`. |
 | `0x277178` | `nis_player_find` | read | The next entry with a script, chosen and loading. |
 | `0x2772C0` | `nis_player_pop` | read | Entries off the queue's head, their scripts released. |

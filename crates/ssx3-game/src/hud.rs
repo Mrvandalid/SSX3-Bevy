@@ -184,7 +184,11 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
     ));
     // Which Uber hint first: `rand_clock() & 1` (`hud_setup`).
     let uber_hint = (clock.draw() & 1) as usize;
-    let mut hud = ssx3_hud::Hud { uber_hint, ..Default::default() };
+    // "Press X to skip" (`hud_setup`, `0x1EA898`): "%s @skip %s" of the
+    // two strings.
+    let key = |k: &str| strings.get(ssx3_formats::lui::name_hash(k)).unwrap_or_default().to_string();
+    let skip_text = format!("{} @skip {}", key("kT_OVRCMNPress"), key("kT_OVRCMNToSkip"));
+    let mut hud = ssx3_hud::Hud { uber_hint, skip_text, ..Default::default() };
     // The location's radar, loaded with its blocks (`0x210618`).
     if let Some(radar) = ride.as_ref().and_then(|r| r.radar.clone()) {
         hud.progress.load(radar);
@@ -387,6 +391,7 @@ pub fn tick(
     mut clock: ResMut<crate::rand_clock::RandClock>,
     mut audio: crate::audio::Audio,
     mixer: Res<crate::audio::Mixer>,
+    music: Option<ResMut<crate::race_music::RaceMusic>>,
     mut next: ResMut<NextState<crate::mode::AppState>>,
     mut commands: Commands,
 ) {
@@ -595,6 +600,17 @@ pub fn tick(
         r.cine.cuts_seen = r.cine.nis.cuts;
     }
     hud.hud.hide = hud.flow.overlays.hide;
+    // The songs started (message 5), "Press X to skip"'s test (the
+    // game-state word's bit 3: no state pushed), and the screen window the
+    // song box's draw reads (the letterbox's; the port plays no movies, the
+    // script engine's `+0x504`).
+    if let Some(mut m) = music {
+        for song in std::mem::take(&mut m.song_starts) {
+            hud.hud.song_started(song);
+        }
+    }
+    hud.hud.skippable = hud.flow.overlays.game_states.is_empty() && ride.cine.nis.skip_prompt();
+    hud.hud.window_height = ride.cine.nis.letterbox.height();
     let paused = hud.flow.overlays.paused();
     let race = &ride.race;
     if !paused {
@@ -628,6 +644,7 @@ pub fn tick(
     let (mut r, p) = race_now(race, hud.flow.overlays.info.event_type);
     r.paused = paused;
     hud.hud.update(&r, &p);
+    hud.hud.update_song(&hud.assets, &r);
 }
 
 /// The finish waits for every human player to slow to this, cm/s

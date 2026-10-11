@@ -288,12 +288,18 @@ impl ssx3_hud::flow::Cinematics for Calls<'_> {
 #[derive(Component)]
 pub struct Bar;
 
-/// Each frame: the bars as far in as the letterbox is.
-pub fn bars(ride: Option<Res<crate::ride::Ride>>, mut bars: Query<&mut Node, With<Bar>>) {
+/// Each frame: the bars as far in as the letterbox is, drawn in the 3D
+/// view's pass: they are the screen outside the window's viewport, which
+/// the HUD's 2D draws over (the song box, "Press X to skip").
+pub fn bars(ride: Option<Res<crate::ride::Ride>>, mut bars: Query<(Entity, &mut Node, Option<&UiTargetCamera>), With<Bar>>, view: Query<Entity, With<Camera3d>>, mut commands: Commands) {
     let amount = ride.map_or(0.0, |r| r.cine.nis.letterbox.amount);
     let h = amount * ssx3_ride::nis::Letterbox::TOP * 100.0;
-    for mut n in &mut bars {
+    let view = view.iter().next();
+    for (e, mut n, target) in &mut bars {
         n.height = Val::Percent(h);
+        if let (Some(v), None) = (view, target) {
+            commands.entity(e).insert(UiTargetCamera(v));
+        }
     }
 }
 

@@ -1144,6 +1144,14 @@ impl Nis {
         }
     }
 
+    /// Whether the HUD shows "Press X to skip" (`hud_update`'s test of
+    /// the playing channel, `+0x550` not 2, and `nis_skip_prompt`
+    /// `0x279008`): the skip's debounce at 0, the player skippable
+    /// (`0x276D88`) and not paused (status 3).
+    pub fn skip_prompt(&self) -> bool {
+        self.active.is_some_and(|ch| self.debounce == 0 && self.may_skip(ch) && self.status(ch) != 3)
+    }
+
     /// `0x276D88`: playing, the first entry skippable and not frozen.
     fn may_skip(&self, ch: usize) -> bool {
         let p = &self.players[ch];
