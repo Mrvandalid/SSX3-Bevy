@@ -1347,6 +1347,25 @@ impl Runtime {
         }
     }
 
+    /// The script manager reset and the startup scripts run again
+    /// (`wscriptman_reset` `0x308D58`, `scripts_start`), as state 10's
+    /// enter does (`gamestate_start_enter` `0x235498`): the manager's
+    /// state cleared (`0x3086B0`: the event queue, the current instance
+    /// and touch) and the location's table (register 0) made anew
+    /// (`0x3087C8`). Unlike a race's restart (`race_reset` `0x230170`,
+    /// which also clears the objects and the instances' flags), the
+    /// objects stay: what the scripts hid stays hidden (an event's `Load`
+    /// volume, hidden by its own touch, doesn't fire again).
+    pub fn reset(&mut self) {
+        self.events.clear();
+        self.current = None;
+        self.toucher = None;
+        self.toucher_player = false;
+        self.touch = Touch::default();
+        self.env = Value::new_table();
+        self.start();
+    }
+
     fn run(&mut self, script: u32, instance: Option<u32>) {
         let scripts = std::mem::take(&mut self.scripts);
         let env = self.env.clone();

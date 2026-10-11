@@ -1577,10 +1577,17 @@ fn draw_lines(lines: Option<Res<Lines>>, mut gizmos: Gizmos, mut race: Gizmos<Ra
 }
 
 /// With `--screenshot`, saves frame `--frames` to the given file and exits.
-fn screenshot(mut commands: Commands, args: Res<Args>, mut frame: Local<u32>) {
+fn screenshot(mut commands: Commands, args: Res<Args>, windows: Query<&Window, With<bevy::window::PrimaryWindow>>, mut frame: Local<u32>) {
     let Some(path) = &args.screenshot else { return };
     *frame += 1;
     if *frame == args.frames {
+        // A minimized window has no surface to speak of: the capture comes
+        // out 1×1.
+        if let Ok(w) = windows.single()
+            && w.physical_width().min(w.physical_height()) <= 1
+        {
+            warn!("screenshot: the window is {}×{} (minimized?); the image will be too", w.physical_width(), w.physical_height());
+        }
         commands
             .spawn(Screenshot::primary_window())
             .observe(save_to_disk(path.clone()))

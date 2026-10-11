@@ -933,12 +933,13 @@ pub(crate) fn spawn_spot(event: u8) -> u32 {
     }
 }
 
-/// The world scripts reset and started anew (`wscriptman_reset`,
-/// `scripts_start`: state 10's enter), drawing on from the race's random
-/// numbers, with what they hid or moved put back in the collision.
+/// The world scripts reset and started again (`wscriptman_reset`,
+/// `scripts_start`: state 10's enter, `0x235498`), drawing on from the
+/// race's random numbers; the objects stay as they are (no `race_reset`:
+/// what the scripts hid stays hidden).
 pub(crate) fn scripts_reset(ride: &mut Ride, scripts: &mut crate::world::WorldScripts) {
     let mut rand = ride.race.rand;
-    scripts.scripts.restart(&mut rand, &mut ride.world);
+    scripts.scripts.reset(&mut rand, &mut ride.world);
     ride.race.rand = rand;
 }
 

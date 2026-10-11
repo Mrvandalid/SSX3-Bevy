@@ -176,6 +176,20 @@ impl Scripts {
         self.sync(world);
     }
 
+    /// The script manager reset and every location's startup scripts run
+    /// again, drawing on from `rand` (state 10's enter, `0x235498`:
+    /// `wscriptman_reset`, `scripts_start`), the objects kept
+    /// ([`ssx3_script::world::Runtime::reset`]); then the collision
+    /// brought in line.
+    pub fn reset(&mut self, rand: &mut crate::rand::Rand, world: &mut CollisionWorld) {
+        self.rand = *rand;
+        for l in self.locations() {
+            self.lend(l, |rt| rt.reset());
+        }
+        *rand = self.rand;
+        self.sync(world);
+    }
+
     /// A tick: activation near `players` and the objects; then, given the
     /// collision world, what the scripts turned off or back on.
     pub fn step(&mut self, players: &[Vec3], world: Option<&mut CollisionWorld>) {
