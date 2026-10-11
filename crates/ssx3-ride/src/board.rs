@@ -3868,6 +3868,18 @@ impl Board {
         self.bone_at.map(|(at, _)| at)
     }
 
+    /// Where the board is drawn: the posed board root, or the lost board
+    /// while it flies on its own (`Rider+0x150`), as the traces' `board`
+    /// shows it (trace 13's crash at 7473: the column moves with the lost
+    /// board's flight, at its velocity and through its bounces, apart from
+    /// the rider).
+    pub fn drawn_board_place(&self) -> Option<Vec3> {
+        match self.lost_board {
+            Some(l) => Some(l.pos),
+            None => self.posed_board_root(),
+        }
+    }
+
     /// Whether this step's state boosts (`rider_boost` given the button):
     /// riding, pressing, crouching for a jump (off the ground too) and
     /// grinding, and wobbling; the air, the fall, a crash, the gate, a

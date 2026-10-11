@@ -115,7 +115,7 @@ snowjam-zoe-8.csv	player: within 10 cm, in state 8	23	16
 snowjam-zoe-8.csv	random state	239	46
 snowjam-zoe-8.csv	value: air normal	45	6
 snowjam-zoe-8.csv	value: align	20	4
-snowjam-zoe-8.csv	value: board root	574	62
+snowjam-zoe-8.csv	value: board root	576	62
 snowjam-zoe-8.csv	value: body	1199	145
 snowjam-zoe-8.csv	value: crouch	2	1
 snowjam-zoe-8.csv	value: height	12	8
@@ -247,7 +247,7 @@ snowjam-zoe-13.csv	player: within 10 cm, in state 8	16	16
 snowjam-zoe-13.csv	random state	338	38
 snowjam-zoe-13.csv	value: air normal	23	6
 snowjam-zoe-13.csv	value: align	117	8
-snowjam-zoe-13.csv	value: board root	373	43
+snowjam-zoe-13.csv	value: board root	374	43
 snowjam-zoe-13.csv	value: body	704	147
 snowjam-zoe-13.csv	value: crouch	1	1
 snowjam-zoe-13.csv	value: height	3	3
@@ -301,7 +301,7 @@ metrocity-allegra-2-race.csv	player: within 10 cm, in state 9	1	1
 metrocity-allegra-2-race.csv	random state	488	77
 metrocity-allegra-2-race.csv	value: air normal	53	12
 metrocity-allegra-2-race.csv	value: align	125	5
-metrocity-allegra-2-race.csv	value: board root	497	69
+metrocity-allegra-2-race.csv	value: board root	408	71
 metrocity-allegra-2-race.csv	value: body	793	164
 metrocity-allegra-2-race.csv	value: crouch	18	4
 metrocity-allegra-2-race.csv	value: height	11	4

@@ -1236,7 +1236,7 @@ fn fields(race: &Race, row: &Row) -> Vec<&'static str> {
         ("surface", row.surface.map(|s| s != b.surface)),
         ("pitch", row.pitch.map(|p| off(b.pitch.value, p, 0.01))),
         ("align", row.align.map(|a| off(b.align.value, a, 0.01))),
-        ("board root", row.board.zip(b.posed_board_root()).map(|(g, p)| g.distance(p) > 2.0)),
+        ("board root", row.board.zip(b.drawn_board_place()).map(|(g, p)| g.distance(p) > 2.0)),
         ("speed cap", h.cap.map(|c| off(b.cap, c, 1.0))),
         ("spring", h.spring.map(|s| off(b.spring[0], s[0], 0.5) || off(b.spring[1], s[1], 0.5))),
         ("meter", h.meter.map(|m| off(r.tricks.meter, m, 0.005))),
