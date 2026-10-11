@@ -8,9 +8,10 @@
 //!
 //! Keys: the arrows (or a pad's D-pad) move, Enter or Space (Cross) and
 //! Escape (Start) choose, Backspace (Triangle) goes back; a pad's Square
-//! and Circle are the options and misc buttons. `SSX3_UI_KEYS=40:next,…`
-//! presses keys at those ticks (`next`, `back`, `up`, `down`, `left`,
-//! `right`), for `--screenshot`; `p2next` and the like press them on pad 1
+//! and Circle are the options and misc buttons; Q and E (a pad's shoulder
+//! buttons) are L1 and R1. `SSX3_UI_KEYS=40:next,…` presses keys at those
+//! ticks (`next`, `back`, `start`, `square`, `circle`, `l1`, `r1`, `up`,
+//! `down`, `left`, `right`), for `--screenshot`; `p2next` and the like press them on pad 1
 //! (player 2's, which with `--players 2` is also the last device found).
 //! The boot's movies come first (`crate::movie`: the EA logo, THX and the
 //! intro, which Start or Cross skips), unless `SSX3_MOVIES=0`.
@@ -58,7 +59,7 @@ struct Fe {
     leaving: Option<u32>,
     /// Buttons pressed since the last tick on pads 0 and 1: next, previous,
     /// start, option, misc; the directions held and how long.
-    pressed: [[bool; 5]; 2],
+    pressed: [[bool; 7]; 2],
     held: [[bool; 4]; 2],
     repeat: [[u32; 4]; 2],
     script: Vec<(u32, String)>,
@@ -150,7 +151,7 @@ fn load(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asset
         bigfile: extracted.join("DATA/UI/MAPGFX.BIG"),
         mode: ModeBase::default(),
         leaving: None,
-        pressed: [[false; 5]; 2],
+        pressed: [[false; 7]; 2],
         held: [[false; 4]; 2],
         repeat: [[0; 4]; 2],
         script,
@@ -177,12 +178,16 @@ fn enter(mut commands: Commands, fe: Option<ResMut<Fe>>, race: Option<Res<crate:
     ));
     let Some(mut fe) = fe else { return };
     let fe = &mut *fe;
+    // A tool's start: `SSX3_FE_AT=39` enters the front end at that state
+    // (the resume word's, as after the lodge's Yes), for screenshots.
+    let tool_at = if *entered { None } else { std::env::var("SSX3_FE_AT").ok().and_then(|v| v.parse::<u32>().ok()) };
+    let resume = resume.map(|r| r.0).or(tool_at);
     // Entered again, or the first time with a resume (`--circuit` starts in
     // the race).
     if std::mem::replace(&mut *entered, true) || resume.is_some() {
         let ctx = ui::Ctx { lui: &fe.lui, strings: &fe.strings, fonts: [&fe.fonts[0], &fe.fonts[1]] };
         // Where it resumes (gp−0x172C), which then returns to 0.
-        let at = resume.map_or(0, |r| r.0);
+        let at = resume.unwrap_or(0);
         commands.remove_resource::<Resume>();
         fe.fe = fe.fe.reenter_at(&ctx, at);
         // The back end's setup as the races left it (the map over a race
@@ -208,10 +213,20 @@ fn enter(mut commands: Commands, fe: Option<ResMut<Fe>>, race: Option<Res<crate:
     let cheats = std::array::from_fn(|c| records[c].owned[5] > 0);
     fe.fe.set_places(view.map(|v| v.1), cheats);
     fe.fe.set_records(records);
+    // The named combinations' names and parts, which the career stats
+    // spell.
+    fe.fe.set_combos(
+        (0..25)
+            .map(|id| {
+                use ssx3_ride::trick_name::Descriptor;
+                (Descriptor::combo(id).name(), Descriptor::combo_parts(id).map(|d| d.name()).unwrap_or_default())
+            })
+            .collect(),
+    );
     // The slots' names (the nickname's).
     fe.fe.set_slot_names([career.slot_name(&fe.strings, 0), career.slot_name(&fe.strings, 1)]);
     fe.started = false;
-    fe.pressed = [[false; 5]; 2];
+    fe.pressed = [[false; 7]; 2];
     fe.lag = 0.0;
     fe.mode = ModeBase::default();
     fe.leaving = None;
@@ -252,23 +267,24 @@ fn read_input(
     procon: Option<Res<crate::procon::ProCon>>,
     args: Res<crate::Args>,
     fe: Option<ResMut<Fe>>,
-    mut last_pro: Local<[bool; 5]>,
+    mut last_pro: Local<[bool; 7]>,
 ) {
     let Some(mut fe) = fe else { return };
     // Each device's directions held and buttons pressed: the keyboard, the
     // Pro Controller, then the gamepads in a fixed order.
-    let mut devices: Vec<([bool; 4], [bool; 5])> = vec![(
+    let mut devices: Vec<([bool; 4], [bool; 7])> = vec![(
         [KeyCode::ArrowUp, KeyCode::ArrowDown, KeyCode::ArrowLeft, KeyCode::ArrowRight].map(|k| keys.pressed(k)),
-        [keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space), keys.just_pressed(KeyCode::Backspace), keys.just_pressed(KeyCode::Escape), false, false],
+        [keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space), keys.just_pressed(KeyCode::Backspace), keys.just_pressed(KeyCode::Escape), false, false, keys.just_pressed(KeyCode::KeyE), keys.just_pressed(KeyCode::KeyQ)],
     )];
     // A Pro Controller through its own HID reader (`crate::procon`), as the
     // race's UI reads it (`crate::hud`): Cross is the south button, Triangle
-    // the north, Start +, Square the west, Circle the east.
+    // the north, Start +, Square the west, Circle the east, R1 and L1 the
+    // shoulders (Q and E on the keyboard, as in a race).
     let procon = procon.filter(|_| !args.no_pad);
     if let Some(p) = procon.as_deref() {
         use crate::procon::button;
         let held = [button::UP, button::DOWN, button::LEFT, button::RIGHT].map(|b| p.pressed(b));
-        let now = [p.pressed(button::SOUTH), p.pressed(crate::hud::PRO_NORTH), p.pressed(crate::hud::PRO_PLUS), p.pressed(button::WEST), p.pressed(button::EAST)];
+        let now = [p.pressed(button::SOUTH), p.pressed(crate::hud::PRO_NORTH), p.pressed(crate::hud::PRO_PLUS), p.pressed(button::WEST), p.pressed(button::EAST), p.pressed(button::R), p.pressed(button::L)];
         devices.push((held, std::array::from_fn(|i| now[i] && !last_pro[i])));
         *last_pro = now;
     }
@@ -282,7 +298,7 @@ fn read_input(
                 continue;
             }
             let held = [GamepadButton::DPadUp, GamepadButton::DPadDown, GamepadButton::DPadLeft, GamepadButton::DPadRight].map(|b| pad.pressed(b));
-            let pressed = [GamepadButton::South, GamepadButton::North, GamepadButton::Start, GamepadButton::West, GamepadButton::East].map(|b| pad.just_pressed(b));
+            let pressed = [GamepadButton::South, GamepadButton::North, GamepadButton::Start, GamepadButton::West, GamepadButton::East, GamepadButton::RightTrigger, GamepadButton::LeftTrigger].map(|b| pad.just_pressed(b));
             devices.push((held, pressed));
         }
     }
@@ -359,6 +375,8 @@ fn tick(
                 "start" => pressed[p][2] = true,
                 "square" => pressed[p][3] = true,
                 "circle" => pressed[p][4] = true,
+                "r1" => pressed[p][5] = true,
+                "l1" => pressed[p][6] = true,
                 "up" => held[p][0] = true,
                 "down" => held[p][1] = true,
                 "left" => held[p][2] = true,
@@ -399,7 +417,7 @@ fn tick(
             }
             // `UINext` is Cross or Start.
             let b = pressed[p];
-            pads[p] = ui::Input { dirs, select: false, next: b[0] || b[2], previous: b[1], option: b[3], misc: b[4] };
+            pads[p] = ui::Input { dirs, select: false, next: b[0] || b[2], previous: b[1], option: b[3], misc: b[4], r1: b[5], l1: b[6] };
         }
         // The states that don't read the pads apart hear either.
         let input = ui::Input {
@@ -409,6 +427,8 @@ fn tick(
             previous: pads[0].previous || pads[1].previous,
             option: pads[0].option || pads[1].option,
             misc: pads[0].misc || pads[1].misc,
+            r1: pads[0].r1 || pads[1].r1,
+            l1: pads[0].l1 || pads[1].l1,
         };
         let any = pressed.iter().flatten().any(|&p| p) || held.iter().flatten().any(|&h| h);
         {

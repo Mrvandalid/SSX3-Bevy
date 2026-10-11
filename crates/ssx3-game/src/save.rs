@@ -355,6 +355,13 @@ impl Career {
             (None, None) => [0; 0x5A],
         };
         let mut r = ssx3_hud::rooms::Record { tricks, ..Default::default() };
+        // The career stats' platinum targets (`newrace_platinum_target`, 0
+        // none), by row.
+        if let Some(e) = self.economy.as_ref() {
+            use ssx3_hud::careerstats::{FREESTYLE_EVENTS, RACE_EVENTS, freestyle_type, race_type};
+            r.stats.race_targets = std::array::from_fn(|i| e.platinum_target(i32::from(RACE_EVENTS[i]), race_type(i)).unwrap_or(0));
+            r.stats.freestyle_targets = std::array::from_fn(|i| e.platinum_target(i32::from(FREESTYLE_EVENTS[i]), freestyle_type(i)).unwrap_or(0));
+        }
         let Some(t) = self.rewards.as_ref() else { return r };
         for peak in 0..3 {
             r.collectibles[peak].1 = t.peak_collectibles_total(peak);
@@ -367,6 +374,18 @@ impl Career {
         // and 13 shut peaks 2 and 3.
         let f = p.flags(c);
         r.peak_open = (0..3).filter(|&k| k == 0 || f >> (11 + k) & 1 == 0).max().unwrap_or(0);
+        // The career stats (`0x1F6F78`, `0x1F5DE8`, `0x1F68D8`): the passes
+        // (`0x157BE0`), the levels, the bests, each row's medal platinum
+        // (`reward_medal` of profile 0's record for the row's type).
+        {
+            use ssx3_hud::careerstats::{FREESTYLE_EVENTS, RACE_EVENTS, freestyle_type, race_type};
+            let st = &mut r.stats;
+            st.peak_locked = [f >> 12 & 1 != 0, f >> 13 & 1 != 0];
+            st.best_levels = p.best_levels(c);
+            st.bests = p.career_bests(c);
+            st.race_platinum = std::array::from_fn(|i| p.medal_at(c, slot(i32::from(RACE_EVENTS[i]), race_type(i))) == 0);
+            st.freestyle_platinum = std::array::from_fn(|i| p.medal_at(c, slot(i32::from(FREESTYLE_EVENTS[i]), freestyle_type(i))) == 0);
+        }
         for peak in 0..3 {
             for path in 0..4 {
                 r.paths_done[peak][path] = p.path_done(c, t, &slot, peak, path);

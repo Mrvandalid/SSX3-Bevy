@@ -322,6 +322,26 @@ impl Descriptor {
         }
     }
 
+    /// A descriptor holding only a named combination's name (its id in
+    /// the high word's top five bits), as the career stats spell it.
+    pub fn combo(id: u32) -> Self {
+        Descriptor([0, (id & 0x1F) << 27])
+    }
+
+    /// `trick_named_combo_name` (`0x116E08`): the descriptor of the named
+    /// combination `id`'s parts (side, spin, flips, flip kind, spin with
+    /// flips, the first grab and, with a second, the grab bit), to spell;
+    /// none for an id not in the table.
+    pub fn combo_parts(id: u32) -> Option<Self> {
+        let &(_, _, [side, spin, flips, kind, with, g1, g2]) = COMBOS.iter().find(|c| c.0 == id)?;
+        let w0 = (side & 3) << 10 | (spin & 0xF) << 12 | (flips & 7) << 16 | (kind & 7) << 19 | (with & 0xF) << 28;
+        let mut w1 = (g1 & 0x7F) << 3 | (g2 & 0x7F) << 11;
+        if g2 & 0x7F != 0 {
+            w1 |= 1 << 10;
+        }
+        Some(Descriptor([w0, w1]))
+    }
+
     /// The name as the game spells it (`0x116950`).
     pub fn name(&self) -> String {
         let [w0, w1] = self.0;
@@ -407,5 +427,12 @@ mod tests {
         let mut d = Descriptor::of(&Jump { spin: -3.0 * PI, grabs: &[37], ..Jump::default() }).unwrap();
         assert_eq!(d.named_combo(), 10000);
         assert_eq!(d.name(), "Da Housecat");
+        assert_eq!(Descriptor::combo(1).name(), "Da Housecat");
+        // Its parts spell the jump it names.
+        let parts = Descriptor::combo_parts(1).unwrap();
+        let mut again = parts;
+        assert_eq!(again.named_combo(), 10000);
+        assert!(!parts.name().is_empty());
+        assert!(Descriptor::combo_parts(25).is_none());
     }
 }

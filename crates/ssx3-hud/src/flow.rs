@@ -1332,11 +1332,11 @@ mod tests {
         }
     }
 
-    const NEXT: Input = Input { dirs: [false; 4], select: false, next: true, previous: false, option: false, misc: false };
-    const BACK: Input = Input { dirs: [true, false, true, false], select: false, next: false, previous: false, option: false, misc: false };
-    const DOWN: Input = Input { dirs: [false, true, false, false], select: false, next: false, previous: false, option: false, misc: false };
+    const NEXT: Input = Input { dirs: [false; 4], select: false, next: true, previous: false, option: false, misc: false, r1: false, l1: false };
+    const BACK: Input = Input { dirs: [true, false, true, false], select: false, next: false, previous: false, option: false, misc: false, r1: false, l1: false };
+    const DOWN: Input = Input { dirs: [false, true, false, false], select: false, next: false, previous: false, option: false, misc: false, r1: false, l1: false };
     /// On a menu that runs down or across.
-    const ON: Input = Input { dirs: [false, true, false, true], select: false, next: false, previous: false, option: false, misc: false };
+    const ON: Input = Input { dirs: [false, true, false, true], select: false, next: false, previous: false, option: false, misc: false, r1: false, l1: false };
 
     fn run(f: &mut Flow, ctx: &Ctx, n: usize, race: &Status) {
         for _ in 0..n {

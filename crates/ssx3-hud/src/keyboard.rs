@@ -5,8 +5,7 @@
 //! open it for the nickname ([`Keyboard::nickname`]).
 //!
 //! Not ported: a USB keyboard (gp+0x318: taken as absent, so caps lock
-//! starts on), the shoulder buttons' caps lock and shift (the front end's
-//! input has no shoulders here), the online help popup, the quick messages
+//! starts on), the online help popup, the quick messages
 //! (F1–F10, which the nickname disables), the password mask (`+0x70`) and
 //! the static text (`+0x424`…, empty here).
 
@@ -860,7 +859,7 @@ impl Keyboard {
     /// every button): Circle nothing; the current key's cursor dimmed;
     /// left, right, up, down move; Cross presses the key; Square (the help,
     /// online only) nothing here; Triangle closes it, the parent told 0x0E;
-    /// the new key's cursor black. The sound (1, 6 going back) and what the
+    /// R1 toggles caps lock and L1 shift; the new key's cursor black. The sound (1, 6 going back) and what the
     /// stack should do.
     pub fn input(&mut self, ctx: &Ctx, screen: &mut Screen, input: &crate::ui::Input) -> (Option<u32>, Done) {
         if input.misc {
@@ -886,9 +885,21 @@ impl Keyboard {
         } else if input.next {
             done = self.press(ctx, screen);
             sound = Some(1);
-        } else if !input.option && input.previous {
+        } else if input.option {
+            // The help: online only.
+        } else if input.previous {
             done = Done::Close(0x0E);
             sound = Some(6);
+        } else if input.r1 || input.l1 {
+            // R1 (`+0xCC`) caps lock, else L1 (`+0xDC`) shift, then the
+            // labels again (`0x1CD750`).
+            if input.r1 {
+                self.caps = !self.caps;
+            } else {
+                self.shift = !self.shift;
+            }
+            self.refresh(ctx, screen);
+            sound = Some(1);
         }
         if let Some(k) = Self::key_name(self.key, true).and_then(|n| screen.find_name(&n)) {
             screen.set_colour(k, CURRENT);

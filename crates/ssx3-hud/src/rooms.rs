@@ -113,6 +113,8 @@ pub struct Record {
     /// Each reward of kinds 3–8 owned (`0x1574D8`), by index, which the
     /// galleries show.
     pub items: [Vec<bool>; 6],
+    /// What the career stats show.
+    pub stats: crate::careerstats::Stats,
 }
 
 impl Default for Record {
@@ -134,6 +136,8 @@ impl Default for Record {
             songs: 0,
             tricks: [0; 0x5A],
             items: Default::default(),
+            // A new career's flags hold the peak 2 and 3 passes back.
+            stats: crate::careerstats::Stats { peak_locked: [true; 2], ..Default::default() },
         }
     }
 }

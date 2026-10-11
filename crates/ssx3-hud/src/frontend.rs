@@ -67,6 +67,7 @@ pub mod id {
     pub const AUDIO: u32 = 16;
     pub const RADIO: u32 = 17;
     pub const UBER_TRICKS: u32 = 18;
+    pub const CAREER_STATS: u32 = 0x2A;
     pub const GALLERY: u32 = 0x2F;
     pub const OPTIONS: u32 = 24;
     /// The keyboard's (`cKeyboardPopup`'s own id is 0, which the title has
@@ -332,6 +333,8 @@ enum Kind {
     Options(crate::options::Options),
     /// `cFEStateUberTrick` (id 18, vtable `0x46C900`).
     UberTricks(Box<crate::ubertricks::UberTricks>),
+    /// `cFEStateCareerStats` (id 0x2A, vtable `0x473478`).
+    CareerStats(Box<crate::careerstats::CareerStats>),
     /// The reward galleries (`fe_gallery_new`, id 0x2F).
     Gallery(Box<crate::gallery::Gallery>),
     /// `cFEStateCheatCharSelect` (id 10; a child).
@@ -383,6 +386,7 @@ impl Kind {
             Kind::Radio(_) => id::RADIO,
             Kind::Options(_) => id::OPTIONS,
             Kind::UberTricks(_) => id::UBER_TRICKS,
+            Kind::CareerStats(_) => id::CAREER_STATS,
             Kind::Gallery(_) => id::GALLERY,
             Kind::Popup { .. } => id::POPUP,
             Kind::Rules { .. } | Kind::Brag(_) => id::RULES,
@@ -483,6 +487,9 @@ struct Core {
     /// and each character's career.
     rooms: rooms::Tables,
     records: Vec<rooms::Record>,
+    /// Each named combination's name and parts spelled, by id (the career
+    /// stats' monster tricks).
+    combos: Vec<(String, String)>,
     /// NewPlayer's slots' names (`newplayer_name` `0x147170`), which the
     /// nickname's keyboard starts from and sets (`0x147138`).
     slot_names: [String; 2],
@@ -543,6 +550,7 @@ impl Frontend {
             pictures: Vec::new(),
             rooms: rooms::Tables::default(),
             records: vec![rooms::Record::default(); 10],
+            combos: Vec::new(),
             slot_names: [crate::overlay::slot_name(ctx.strings, 0), crate::overlay::slot_name(ctx.strings, 1)],
             songs: Vec::new(),
             changed: crate::options::Changed::default(),
@@ -624,6 +632,12 @@ impl Frontend {
 
     /// Each character's career as the rooms read it ([`rooms::Record`], by
     /// character number).
+    /// The named combinations' names and parts spelled, by id
+    /// (`trick_name_spell`, `trick_named_combo_name`).
+    pub fn set_combos(&mut self, combos: Vec<(String, String)>) {
+        self.core.combos = combos;
+    }
+
     pub fn set_records(&mut self, records: Vec<rooms::Record>) {
         self.core.records = records;
         self.core.records.resize(10, rooms::Record::default());
@@ -1243,6 +1257,14 @@ impl Frontend {
                     r.setup(screen);
                 }
             }
+            // `fe_careerstats_setup` (`0x1F5550`): `35car_stat` with its
+            // thread 0, the counts and the page's groups.
+            Kind::CareerStats(_) => {
+                self.load(ctx, s, "35car_stat", true);
+                if let (Kind::CareerStats(c), Some(screen)) = (&mut s.kind, s.screens.first_mut()) {
+                    c.setup(screen);
+                }
+            }
             // `fe_bio_setup` (`0x1908F8`): `14rid_prof` with its thread 0.
             Kind::Bio(_) => {
                 self.load(ctx, s, "14rid_prof", true);
@@ -1421,6 +1443,13 @@ impl Frontend {
             }
             return false;
         }
+        // `0x1F5608`: entering again, the highlights; not done.
+        if let (Kind::CareerStats(c), Some(screen)) = (&s.kind, s.screens.first_mut()) {
+            if s.again {
+                c.fill_highlights(ctx, screen);
+            }
+            return false;
+        }
         // `0x196F88`: entering again, the arrows, buttons and help; not done.
         if let (Kind::Radio(r), Some(screen)) = (&s.kind, s.screens.first_mut()) {
             return r.transition_in(screen, s.again);
@@ -1543,6 +1572,20 @@ impl Frontend {
                 // `0x184C50`: the grabs' side, `MenuMain` active, `MenuTrick`
                 // not (no menu memory).
                 Kind::UberTricks(_) => crate::ubertricks::UberTricks::start(ctx, &mut screen, &mut owner),
+                // `0x1F5630`: the menu as it was (`fe_state_start_restore_menu`,
+                // no `Menu` here), then the page.
+                Kind::CareerStats(_) => {
+                    let act = match &mut *owner.kind {
+                        Kind::CareerStats(c) => {
+                            let page = c.page;
+                            c.set_page(ctx, &mut screen, page)
+                        }
+                        _ => Vec::new(),
+                    };
+                    for (k, on) in act {
+                        screen.activate(ctx, &mut owner, k, on);
+                    }
+                }
                 // `fe_gallery_start` (`0x1CF1B0`, no menu memory): the page
                 // and the help; its icons to upload.
                 Kind::Gallery(g) => {
@@ -1770,6 +1813,22 @@ impl Frontend {
                 return;
             }
         }
+        // `fe_careerstats_input` (`0x1F5710`): the pages and the scrolls.
+        if let (Kind::CareerStats(c), Some(screen)) = (&mut s.kind, s.screens.first_mut()) {
+            let (sound, took, act) = c.input(ctx, screen, input);
+            self.core.sounds.extend(sound);
+            let mut screen = std::mem::take(&mut s.screens[0]);
+            {
+                let mut owner = FeOwner { core: &mut self.core, kind: &mut s.kind };
+                for (k, on) in act {
+                    screen.activate(ctx, &mut owner, k, on);
+                }
+            }
+            s.screens[0] = screen;
+            if took {
+                return;
+            }
+        }
         // The state's `+0x44` first: the mountain room's pass takes every
         // button while it is up (`0x1D2EE8`).
         if let (Kind::Mountain(m), Some(screen)) = (&s.kind, s.screens.first_mut())
@@ -1973,7 +2032,12 @@ impl Core {
                     let u = crate::ubertricks::UberTricks::new(*player, c, self.records[usize::from(c)].tricks, self.wardrobe.money_of(c), self.setup.mode, self.uber.clone());
                     Next::State(Kind::UberTricks(Box::new(u)))
                 }
-                (true, 13) => Next::Unported("the career stats (cFEStateCareerStats)"),
+                // The career stats (`fe_careerstats_new`, `0x1F54F8`).
+                (true, 13) => {
+                    let c = self.setup.characters[usize::from(*player).min(1)].min(9);
+                    let stats = self.records[usize::from(c)].stats.clone();
+                    Next::State(Kind::CareerStats(Box::new(crate::careerstats::CareerStats::new(*player, c, stats, self.combos.clone()))))
+                }
                 (true, 15) | (false, 9) => {
                     let c = self.setup.characters[usize::from(*player).min(1)].min(9);
                     Next::State(Kind::Bio(Box::new(rooms::Bio { player: *player, character: c, page: 0 })))
@@ -2071,6 +2135,7 @@ impl Core {
             Kind::Gallery(g) => Next::State(Kind::RewardsRoom { player: g.player }),
             // 18: the rider details (the lodge's in the lodge).
             Kind::UberTricks(u) => Next::State(Kind::RiderDetail { player: u.player, lodge: self.in_lodge, cheats: false }),
+            Kind::CareerStats(c) => Next::State(Kind::RiderDetail { player: c.player, lodge: self.in_lodge, cheats: false }),
             Kind::Mountain(m) => {
                 if self.in_lodge {
                     Next::State(Kind::RiderDetail { player: 0, lodge: true, cheats: false })
@@ -2673,6 +2738,9 @@ impl Owner for FeOwner<'_> {
             // (`0x1F4A80`), the buy popup's (`0x1CAF20`): 8 and 9 the
             // thread; else both.
             Kind::RiderDetail { .. } | Kind::BuyAttrib(_) | Kind::BuyPopup { .. } | Kind::Popup { .. } if (8..10).contains(&n) => 0x100,
+            // The career stats' (`0x1F5660`): chosen, 8 and 9 the thread;
+            // else both.
+            Kind::CareerStats(_) if n == 6 || (8..10).contains(&n) => 0x100,
             // The rewards room's (`0x1D4FB0`), the mountain room's
             // (`0x1D2F88`): 8 and 9 the thread; else both. The trophy
             // room's (`0x1D46A8`): chosen, 8 and 9 the thread; else both.
@@ -2789,6 +2857,13 @@ impl FeOwner<'_> {
                         self.core.requests.push(Request::Cheat { player: c.player, id: c.chosen });
                     }
                     self.core.ops.push(Op::CloseTop);
+                }
+            }
+            // `0x1F5698`: back, the flow's back.
+            Kind::CareerStats(_) => {
+                if event == 6 {
+                    let next = self.core.flow_back(&from);
+                    self.core.go(next);
                 }
             }
             // `0x191308`: back, the flow's back; a list box's choice (9),

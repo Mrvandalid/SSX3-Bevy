@@ -393,8 +393,8 @@ impl Gallery {
     /// one (not a cheat character) or buys one for sale here within the
     /// money; the directions move the focus round the page (Left and Right
     /// wrapping in the row, Up wrapping in the four rows, Down back to the
-    /// top past the rows or the list), the shoulder buttons page by four
-    /// rows (not in the port's input). The index held to the list's last;
+    /// top past the rows or the list), L1 and R1 page by four rows. The
+    /// index held to the list's last;
     /// a change fills the page and the help (sound 2 for up and down, 1
     /// otherwise), none the refusal (4). Some(sound) when taken.
     pub fn input(&mut self, ctx: &Ctx, screen: &mut Screen, input: &ui::Input) -> (Option<u32>, GalleryOut) {
@@ -412,7 +412,7 @@ impl Gallery {
             return (Some(3), GalleryOut::Back);
         }
         let (mut r, mut c) = (self.focus / COLUMNS, self.focus % COLUMNS);
-        let first = self.first;
+        let mut first = self.first;
         if input.next {
             let i = first * COLUMNS + self.focus;
             if self.count() == 0 {
@@ -459,6 +459,22 @@ impl Gallery {
                 }
             } else {
                 r = 0;
+            }
+            true
+        } else if input.l1 {
+            // L1 (`+0xDC`) a page back (`+0x58`, four rows), from the first
+            // page to the last.
+            first = match first.checked_sub(ROWS) {
+                Some(f) => f,
+                // (rows − 1) / 4 × 4, a signed division (0 with no rows).
+                None => self.rows().saturating_sub(1) / ROWS * ROWS,
+            };
+            true
+        } else if input.r1 {
+            // R1 (`+0xCC`) a page on, past the rows back to the first.
+            first += ROWS;
+            if first >= self.rows() {
+                first = 0;
             }
             true
         } else {

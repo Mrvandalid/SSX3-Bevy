@@ -1790,6 +1790,11 @@ pub struct Input {
     pub previous: bool,
     pub option: bool,
     pub misc: bool,
+    /// `+0xCC` `UIRShift1` (R1 pressed, id 0x7E) and `+0xDC` `UILShift1`
+    /// (L1 pressed, id 0x80; `input_map_names` registers 0x7E–0x81 as
+    /// R1, R2, L1, L2).
+    pub r1: bool,
+    pub l1: bool,
 }
 
 /// What the state that owns a screen answers its menu with (the state's
