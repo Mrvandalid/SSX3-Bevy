@@ -867,6 +867,7 @@ impl Race {
             let phase = r.board.finish.map(|f| f.phase);
             // The press state, its start and the rail spins, in the state step.
             let (uber, forward) = (r.tricks.uber_grind.is_some(), r.board.model_forward());
+            let grind_stance = r.board.rail.map(|g| g.stance);
             // The air's rail catch, first in its state step, and the jump
             // landed on to the rail there (`rider_catch_rail` calls
             // `rider_land_tricks`; the air state's exit turns the frame
@@ -890,8 +891,12 @@ impl Race {
             }
             // An Uber grind's start turns the controller's root alone
             // (`state_uber_grind_enter`): what plays keeps facing as it did
-            // while the frame turns across the rail.
-            if !uber && r.tricks.uber_grind.is_some() {
+            // while the frame turns across the rail. So does a rail spin
+            // (`rail_spin`, `0x132060`: the controller's root set to the new
+            // grind stance's turn, then its anim started; the instances
+            // playing keep theirs).
+            let spun = grind_stance.is_some_and(|s| r.board.rail.is_some_and(|g| g.stance != s));
+            if !uber && r.tricks.uber_grind.is_some() || spun && r.tricks.uber_grind.is_none() {
                 let (up, now) = (r.board.up, r.board.model_forward());
                 let turn = forward.cross(now).dot(up).atan2(forward.dot(now));
                 r.anim.clips.transform_roots(crate::anim::Root { offset: Vec3::ZERO, rot: Quat::from_rotation_z(-turn) });
