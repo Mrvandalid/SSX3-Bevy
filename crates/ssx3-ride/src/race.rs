@@ -1186,6 +1186,12 @@ impl Race {
             if let Some((anim, t)) = r.board.wobble {
                 r.anim.clips.set_driven_time(0x8_0000 | crate::rivals::wobble_clip(anim).0 as u32, t);
             }
+            // The crash anim's, which the state step played on
+            // (`Crash::step`): this tick's pose, and the sphere tree the
+            // post-step's contacts test, take its new time.
+            if let Some(cr) = r.board.crash {
+                r.anim.clips.set_driven_time(0x3_0000 | u32::from(cr.anim), cr.time);
+            }
             (r.anim.inputs.fight, r.anim.inputs.fight_faded) = crate::rivals::fight_layers(r.board.fight);
             pose_racer(r, self.anims.as_deref(), dt);
         }
