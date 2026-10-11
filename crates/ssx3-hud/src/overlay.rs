@@ -3008,7 +3008,7 @@ mod tests {
         let ctx = Ctx { lui: &a.textures, strings: &strings, fonts: [&a.fefont, &a.hudfont] };
         let names = RewardNames::parse(&read("DATA/BE/RWRDPS2.DAT")).unwrap();
         assert_eq!(names.types[2].len(), 30);
-        let log = RewardLog { prize: 5000, medal: Some(1), granted: vec![(2, 8, 0x12), (5, 2, 4)] };
+        let log = RewardLog { prize: 5000, medal: Some(1), granted: vec![(2, 8, 0x12), (5, 2, 4)], outfit: None };
         let lines = crate::reward_list::lines(&ctx, &log, &names);
         assert_eq!(lines.len(), 5, "{lines:?}");
         assert!(lines[2].starts_with("      ") && lines[4].starts_with("      "), "{lines:?}");

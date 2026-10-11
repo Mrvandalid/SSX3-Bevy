@@ -4,14 +4,14 @@
 //! (`reward_event_result`), the prize money and its earnings goals
 //! (`reward_pay_prize`). Read 2026-10-11.
 //!
-//! What a milestone gives beyond its bit: the passes to peaks 2 and 3 and
-//! the characters are ported; the cards, posters, art and figures
-//! (`reward_pick_unowned`) and the outfit items (`reward_pick_peak_bolt`,
-//! `reward_pick_bonus_bolt`) aren't (`docs/deviations.md`, *The back
-//! end*). The PDA's messages they send are ([`crate::messages`]); `draw`
-//! is `rand_clock`, which some of them pick with.
+//! What a milestone gives beyond its bit: the passes to peaks 2 and 3, the
+//! characters, the cards, posters, art and figures (`reward_pick_unowned`,
+//! read 2026-10-11) and the outfit items (`reward_pick_peak_bolt`,
+//! `reward_pick_bonus_bolt`, `bolt_unlock`). The PDA's messages they send
+//! too ([`crate::messages`]); `draw` is `rand_clock`, which the picks and
+//! some messages draw with.
 
-use super::{Economy, EventAt, Profile, RECORD, put, reward_meets};
+use super::{Economy, EventAt, Profile, RECORD, Unlock, put, reward_meets};
 
 /// What the rewards read from the executable.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +36,13 @@ pub struct RewardTables {
     /// Each event's collectibles (`0x43F670`, a byte each, 22 events),
     /// which `0x153400` sums by peak.
     pub collectible_totals: Vec<i32>,
+    /// The rewards file's counts (`rewards_table`'s `+0x3C`…: posters,
+    /// cards, art, videos, figures; `0x157280`), set from
+    /// `DATA/BE/RWRDPS2.DAT` (0 until then).
+    pub item_counts: [usize; 5],
+    /// The outfit items (`BOLTPS2.DAT`, the bolt manager's): character, id,
+    /// flags (`+0x34`) and price (`+0x0E`, ÷ 10), for the outfit picks.
+    pub bolts: Vec<(u8, i16, u32, i16)>,
 }
 
 impl RewardTables {
@@ -55,7 +62,7 @@ impl RewardTables {
         let event_peaks = (0..23).map(|e| exe.read(0x43D5A4 + 100 * e, 4).map(|d| i(d, 0))).collect::<Option<Vec<_>>>()?;
         let challenge_events = (0..88).map(|k| exe.read(0x43EA20 + 36 * k, 4).map(|d| i(d, 0))).collect::<Option<Vec<_>>>()?;
         let collectible_totals = exe.read(0x43F670, 22)?.iter().map(|&b| i32::from(b as i8)).collect();
-        Some(RewardTables { paths, earnings, collectible_tiers: tiers(0x45AC08)?, challenge_tiers: tiers(0x45AC38)?, event_peaks, challenge_events, collectible_totals })
+        Some(RewardTables { paths, earnings, collectible_tiers: tiers(0x45AC08)?, challenge_tiers: tiers(0x45AC38)?, event_peaks, challenge_events, collectible_totals, item_counts: [0; 5], bolts: Vec::new() })
     }
 
     /// `reward_event_peak` (`0x15A408`): an event's peak.
@@ -255,6 +262,39 @@ impl Profile {
             let done = [self.path_done(c, t, slot, 0, 2), self.path_done(c, t, slot, 1, 2)];
             self.mail_explore_pass(c, done, draw);
         }
+        // The picks (`reward_pick_unowned`): four cards and a poster for
+        // the first paths, a figure and two pieces of art for the second;
+        // an outfit item of the peak's for 17–19
+        // (`reward_pick_peak_bolt`) and a bonus one for 20–31
+        // (`reward_pick_bonus_bolt`).
+        let mut bolt = None;
+        match m {
+            5 | 8 | 11 | 14 => {
+                for _ in 0..4 {
+                    let Some(i) = self.pick_unowned(c, t, Unlock::Cards, draw) else { break };
+                    self.grant_item(c, t, Unlock::Cards, i);
+                    s.log.push(Granted { milestone: m, kind: 4, value: i as u32 });
+                }
+                if let Some(i) = self.pick_unowned(c, t, Unlock::Posters, draw) {
+                    self.grant_item(c, t, Unlock::Posters, i);
+                    s.log.push(Granted { milestone: m, kind: 3, value: i as u32 });
+                }
+            }
+            6 | 9 | 12 | 15 => {
+                if let Some(i) = self.pick_unowned(c, t, Unlock::Figures, draw) {
+                    self.grant_item(c, t, Unlock::Figures, i);
+                    s.log.push(Granted { milestone: m, kind: 7, value: i as u32 });
+                }
+                for _ in 0..2 {
+                    let Some(i) = self.pick_unowned(c, t, Unlock::Art, draw) else { break };
+                    self.grant_item(c, t, Unlock::Art, i);
+                    s.log.push(Granted { milestone: m, kind: 5, value: i as u32 });
+                }
+            }
+            17..=19 => bolt = self.pick_bolt(c, t, Some(m - 17), draw),
+            20..=31 => bolt = self.pick_bolt(c, t, None, draw),
+            _ => {}
+        }
         match m {
             5 | 8 | 11 | 14 => self.grant_passes(c, m, 1, s),
             6 | 9 | 12 | 15 => self.grant_passes(c, m, 2, s),
@@ -266,9 +306,19 @@ impl Profile {
         }
         if character != 0 {
             s.log.push(Granted { milestone: m, kind: 8, value: character });
-            let bit = character as usize - 10;
-            let r = &mut self.bank[RECORD * c..RECORD * (c + 1)];
-            r[0xF57 + bit / 8] |= 1 << (bit % 8);
+            self.unlock_character(c, character);
+        }
+        // `bolt_unlock(…, 0)`: the item owned, and those whose price is
+        // its id negated with it (`charsave_set_item_owned`).
+        if let Some(id) = bolt {
+            s.log.push(Granted { milestone: m, kind: 9, value: id as u16 as u32 });
+            self.set_item_owned(c, id);
+            for &(ch, other, _, price) in &t.bolts {
+                let price = if price > 0 { i32::from(price) * 10 } else { i32::from(price) };
+                if usize::from(ch) == c && price == -i32::from(id) {
+                    self.set_item_owned(c, other);
+                }
+            }
         }
         if self.mountain_mastered(c, t, slot) && !self.milestone_granted(c, 0) {
             self.grant_milestone(c, t, slot, 0, s, draw);
@@ -289,6 +339,111 @@ impl Profile {
                 }
             }
         }
+    }
+
+    /// `reward_unlock_character` (`0x158688`) without paying: bit
+    /// character − 10 from `+0xF57`.
+    fn unlock_character(&mut self, c: usize, character: u32) {
+        let bit = character as usize - 10;
+        let r = &mut self.bank[RECORD * c..RECORD * (c + 1)];
+        r[0xF57 + bit / 8] |= 1 << (bit % 8);
+    }
+
+    /// `0x157588` (`0x157400` over the kind's bits): how many of a kind are
+    /// owned, of the first `total` bits.
+    fn owned_count(&self, c: usize, kind: Unlock, total: usize) -> usize {
+        (0..total).filter(|&i| self.owns(c, kind, i)).count()
+    }
+
+    fn total(t: &RewardTables, kind: Unlock) -> usize {
+        match kind {
+            Unlock::Posters => t.item_counts[0],
+            Unlock::Cards => t.item_counts[1],
+            Unlock::Art => t.item_counts[2],
+            Unlock::Videos => t.item_counts[3],
+            Unlock::Figures => t.item_counts[4],
+        }
+    }
+
+    /// `reward_pick_unowned` (`0x1570F0`): with some of the kind not owned,
+    /// `rand_clock` % (all − owned) counts that many unowned bits on from
+    /// the first; none when all are owned.
+    fn pick_unowned(&self, c: usize, t: &RewardTables, kind: Unlock, draw: &mut dyn FnMut() -> u32) -> Option<usize> {
+        let total = Self::total(t, kind);
+        let owned = self.owned_count(c, kind, total);
+        if owned >= total {
+            return None;
+        }
+        let mut r = (draw() as i32 % (total - owned) as i32) as usize;
+        (0..0x400).find(|&i| {
+            if self.owns(c, kind, i) {
+                return false;
+            }
+            if r == 0 {
+                return true;
+            }
+            r -= 1;
+            false
+        })
+    }
+
+    /// `reward_grant_poster` (`0x158040`), `reward_grant_card` (`0x158168`),
+    /// `reward_grant_art` (`0x158290`), `reward_grant_figure` (`0x1583B8`),
+    /// without paying: the bit set; the kind all owned unlocks its
+    /// character (posters Stretch, 20; cards Hiro, 17; art Bunny San, 22;
+    /// figures Svelte Luther, 19).
+    fn grant_item(&mut self, c: usize, t: &RewardTables, kind: Unlock, i: usize) {
+        let at = kind.offset() + i / 8;
+        self.bank[RECORD * c + at] |= 1 << (i % 8);
+        let character = match kind {
+            Unlock::Posters => 20,
+            Unlock::Cards => 17,
+            Unlock::Art => 22,
+            Unlock::Figures => 19,
+            Unlock::Videos => return,
+        };
+        let total = Self::total(t, kind);
+        if self.owned_count(c, kind, total) == total {
+            self.unlock_character(c, character);
+        }
+    }
+
+    /// `charsave_set_item_owned` (`0x151CB8`): the item's state owned (its
+    /// flag 2); nothing for an item without a state.
+    fn set_item_owned(&mut self, c: usize, id: i16) {
+        let mut items = self.outfit_items(c);
+        if let Some(it) = items.iter_mut().find(|it| it.id as i16 == id) {
+            it.flags |= 2;
+            self.set_outfit_items(c, &items);
+        }
+    }
+
+    /// `reward_pick_peak_bolt` (`0x156CE0`, a peak's: the item's flags 0x100,
+    /// 0x200, 0x400) and `reward_pick_bonus_bolt` (`0x156F50`, `peak` none:
+    /// 0x800): of the character's items so flagged and not owned, one by
+    /// `rand_clock`; none when there is none. (An item without a state in
+    /// the record would be read through a null pointer; the port passes it
+    /// over.)
+    fn pick_bolt(&self, c: usize, t: &RewardTables, peak: Option<u32>, draw: &mut dyn FnMut() -> u32) -> Option<i16> {
+        let mask = match peak {
+            Some(0) => 0x100,
+            Some(1) => 0x200,
+            Some(2) => 0x400,
+            Some(_) => return None,
+            None => 0x800,
+        };
+        let items = self.outfit_items(c);
+        let open: Vec<i16> = t
+            .bolts
+            .iter()
+            .filter(|&&(ch, _, flags, _)| usize::from(ch) == c && flags & mask != 0)
+            .filter(|&&(_, id, _, _)| items.iter().find(|it| it.id as i16 == id).is_some_and(|it| it.flags & 2 == 0))
+            .map(|&(_, id, _, _)| id)
+            .collect();
+        if open.is_empty() {
+            return None;
+        }
+        Some(open[(draw() as i32 % open.len() as i32) as usize])
     }
 
     /// `reward_grant_path` (`0x1591E0`): the path's milestone, once.

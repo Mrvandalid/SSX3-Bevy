@@ -51,15 +51,13 @@ impl RewardNames {
         Some(names)
     }
 
-    /// `0x15AFB0(table, kind, index)`: a value's name by the log's kind
-    /// (kinds 0–5 types 0–5, kind 6 type 7, kind 7 type 6, kind 8 type 8;
-    /// kind 9 none).
+    /// `0x15AFB0(table, kind, index)`: a value's name by the log's kind,
+    /// the file's type of the same number (the table keeps the figures,
+    /// kind 7, at `+0x20` and the videos, kind 6, at `+0x24`, the counts
+    /// likewise swapped, `0x157380`, `0x1573A0`); kind 9 none.
     pub fn name(&self, kind: u32, index: i64) -> &str {
         let t = match kind {
-            0..=5 => kind as usize,
-            6 => 7,
-            7 => 6,
-            8 => 8,
+            0..=8 => kind as usize,
             _ => return "",
         };
         usize::try_from(index).ok().and_then(|i| self.types[t].get(i)).map_or("", String::as_str)
@@ -74,13 +72,17 @@ pub struct RewardLog {
     pub prize: u32,
     pub medal: Option<u8>,
     pub granted: Vec<(u32, u32, u32)>,
+    /// The outfit item given (kind 9; the log's `+0x04`): its name (the
+    /// item's `+0x14`) and whether it is a board graphic (its flags'
+    /// 0x800).
+    pub outfit: Option<(String, bool)>,
 }
 
 impl RewardLog {
     /// `0x15A760` (the log's counts summed) above 0, or a prize: the list
     /// has something to show (`ov_after_close`, `ov_open_event_screen`).
     pub fn any(&self) -> bool {
-        self.prize != 0 || self.granted.iter().any(|&(m, k, v)| m < 32 && (k < 8 || (k == 8 && v > 9)))
+        self.prize != 0 || self.granted.iter().any(|&(m, k, v)| m < 32 && k < 10 && (k != 8 || v != 0))
     }
 }
 
@@ -133,8 +135,8 @@ const INDENT: &str = "      ";
 /// rewards: kinds 0–7 by ascending value (a cursor per kind runs on across
 /// the milestones), the pass's own name or the kind's label of the value's
 /// name, indented; a character (kind 8, past 9) `kT_REWCheatChar` of its
-/// name. (Kind 9, an outfit item, `kT_REWAccessory` or
-/// `kT_REWBoardGraphic`, isn't granted by the port.)
+/// name; an outfit item (kind 9) `kT_REWAccessory`, or
+/// `kT_REWBoardGraphic` for a board's, of its name.
 pub fn lines(ctx: &Ctx, log: &RewardLog, names: &RewardNames) -> Vec<String> {
     let st = |key: &str| ctx.strings.get(name_hash(key)).unwrap_or("").to_string();
     let mut out = Vec::new();
@@ -144,6 +146,7 @@ pub fn lines(ctx: &Ctx, log: &RewardLog, names: &RewardNames) -> Vec<String> {
     let mut counts = [[0u32; 8]; 32];
     let mut bits: [Vec<u32>; 8] = Default::default();
     let mut character = [0u32; 32];
+    let mut outfit = [false; 32];
     for &(m, k, v) in &log.granted {
         let m = m as usize;
         if m >= 32 {
@@ -155,6 +158,7 @@ pub fn lines(ctx: &Ctx, log: &RewardLog, names: &RewardNames) -> Vec<String> {
                 bits[k as usize].push(v);
             }
             8 => character[m] = v & 0xFF,
+            9 => outfit[m] = true,
             _ => {}
         }
     }
@@ -184,6 +188,11 @@ pub fn lines(ctx: &Ctx, log: &RewardLog, names: &RewardNames) -> Vec<String> {
         if character[m] > 9 {
             let name = names.name(8, i64::from(character[m]) - 10);
             out.push(format!("{INDENT}{}", st(KIND_LABELS[8]).replacen("%s", name, 1)));
+        }
+        if outfit[m]
+            && let Some((name, board)) = &log.outfit
+        {
+            out.push(format!("{INDENT}{}", st(if *board { "kT_REWBoardGraphic" } else { "kT_REWAccessory" }).replacen("%s", name, 1)));
         }
         if out.len() == header + 1 {
             out.pop();

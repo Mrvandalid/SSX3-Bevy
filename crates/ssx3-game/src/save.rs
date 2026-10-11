@@ -63,6 +63,9 @@ pub struct Career {
     /// and the rewards' log.
     rewards: Option<ssx3_save::RewardTables>,
     pub session: ssx3_save::Session,
+    /// The outfit items' names by character and id (`BOLTPS2.DAT`), for
+    /// the rewards' list.
+    bolt_names: std::collections::HashMap<(u8, i16), String>,
     /// The options word (`0x535010`): the console's first values
     /// (`0x14F4F8`) with the sound's defaults (`options_defaults_audio`,
     /// `0x14F458`), as `0x14F418` makes them; the options overlay changes
@@ -80,6 +83,19 @@ impl FromWorld for Career {
         let card = path.as_ref().and_then(|p| ssx3_save::Card::load(p).map_err(|e| warn!("--save {}: {e}", p.display())).ok()).unwrap_or_default();
         let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
         let exe = std::fs::read(extracted.join("SLES_516.97")).ok().and_then(|d| ssx3_formats::elf::Image::parse(&d).ok());
+        // The rewards' picks read the rewards file's counts and the outfit
+        // items (`rewards_table`, the bolt manager).
+        let bolt = std::fs::read(extracted.join("DATA/CHAR/BOLTPS2.DAT")).ok().and_then(|d| ssx3_formats::rider::bolt::parse(&d).ok());
+        let names = std::fs::read(extracted.join("DATA/BE/RWRDPS2.DAT")).ok().and_then(|d| ssx3_hud::reward_list::RewardNames::parse(&d));
+        let rewards = exe.as_ref().and_then(ssx3_save::RewardTables::read).map(|mut t| {
+            if let Some(n) = &names {
+                t.item_counts = [n.types[3].len(), n.types[4].len(), n.types[5].len(), n.types[6].len(), n.types[7].len()];
+            }
+            if let Some(b) = &bolt {
+                t.bolts = b.items.iter().map(|i| (i.character, i.id, i.flags, i.price)).collect();
+            }
+            t
+        });
         Career {
             card,
             // With each character's new-career outfit from the outfit data.
@@ -94,7 +110,8 @@ impl FromWorld for Career {
             slots: exe.as_ref().and_then(ssx3_hud::records::Records::defaults),
             dirty: false,
             last_reward: None,
-            rewards: exe.as_ref().and_then(ssx3_save::RewardTables::read),
+            rewards,
+            bolt_names: bolt.as_ref().map(|b| b.items.iter().map(|i| ((i.character, i.id), i.name.clone())).collect()).unwrap_or_default(),
             session: ssx3_save::Session::default(),
             options: (ssx3_hud::draw::OPTIONS_START & 0xFFFF_0000) | ssx3_audio::mix::OPTIONS_AUDIO_DEFAULTS,
             radio_mode: 0,
@@ -340,9 +357,18 @@ impl Career {
 
     /// What the rewards' list shows: the prize paid and its medal (the
     /// Reward interface's `+0x10`, `+0x14`) and the rewards' log.
-    pub fn reward_log(&self) -> ssx3_hud::reward_list::RewardLog {
+    pub fn reward_log(&self, character: usize) -> ssx3_hud::reward_list::RewardLog {
         let (prize, medal) = self.last_reward.map_or((0, None), |(p, m)| (p, (m != 0xFF).then_some(m)));
-        ssx3_hud::reward_list::RewardLog { prize, medal, granted: self.session.log.iter().map(|g| (g.milestone, g.kind, g.value)).collect() }
+        // The outfit item given (the log's `+0x04`, the last): its name and
+        // whether a board's (`0x14D448`, the item's `+0x14` and flags).
+        let outfit = self.session.log.iter().rev().find(|g| g.kind == 9).and_then(|g| {
+            let t = self.rewards.as_ref()?;
+            let id = g.value as u16 as i16;
+            let ch = character.min(9) as u8;
+            let (_, _, flags, _) = t.bolts.iter().find(|b| b.0 == ch && b.1 == id)?;
+            Some((self.bolt_names.get(&(ch, id)).cloned().unwrap_or_default(), flags & 0x800 != 0))
+        });
+        ssx3_hud::reward_list::RewardLog { prize, medal, granted: self.session.log.iter().map(|g| (g.milestone, g.kind, g.value)).collect(), outfit }
     }
 
     /// `player_event_mark` (`0x145DD0`, from state 10's leave in World

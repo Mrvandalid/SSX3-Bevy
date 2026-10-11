@@ -682,7 +682,7 @@ pub fn tick(
         o.world.money = career.money(you);
         // What the rewards' list reads: the Reward interface's prize and
         // medal, the rewards' log.
-        o.reward_log = career.reward_log();
+        o.reward_log = career.reward_log(you);
         // What the audio options read: the character's radio mode and
         // whether it has a playlist.
         let (mode, list) = career.character_radio(you);

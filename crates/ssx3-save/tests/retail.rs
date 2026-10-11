@@ -110,3 +110,42 @@ fn the_peak_1_race_path_gives_the_peak_2_pass() {
     assert_eq!(p.flags(zoe) >> 12 & 1, 0, "the peak 2 pass");
     assert!(s.log.iter().any(|g| g.milestone == 5 && g.kind == 2));
 }
+
+/// The milestones' picks (`reward_pick_unowned`, the bolt picks): the
+/// peak 1 race path gives four cards and a poster, each a different one
+/// not owned, logged; the first gold on peak 1 one of Zoe's peak 1 items,
+/// owned after.
+#[test]
+fn the_milestones_pick_their_items() {
+    let Some(exe) = exe() else { return };
+    let Some(root) = std::env::var_os("SSX3_ROOT") else { return };
+    let ext = std::path::Path::new(&root).join("extracted");
+    let Ok(boltd) = std::fs::read(ext.join("DATA/CHAR/BOLTPS2.DAT")) else { return };
+    let bolt = ssx3_formats::rider::bolt::parse(&boltd).unwrap();
+    let mut t = ssx3_save::RewardTables::read(&exe).expect("rewards");
+    t.item_counts = [43, 116, 100, 2, 28];
+    t.bolts = bolt.items.iter().map(|i| (i.character, i.id, i.flags, i.price)).collect();
+    let tables = ssx3_save::CareerTables::read(&exe).unwrap().with_outfits(&bolt);
+    let records = ssx3_hud::records::Records::defaults(&exe).unwrap();
+    let slot = |e: i32, ty: u8| records.slot(e, ty);
+    let mut p = ssx3_save::Profile::new_career("PLAYER 1", &tables);
+    let zoe = 4;
+    let mut s = ssx3_save::Session::default();
+    let mut n = 7u32;
+    let mut draw = || {
+        n = n.wrapping_mul(1103515245).wrapping_add(12345);
+        n >> 16 & 0x7FFF
+    };
+    p.grant_milestone(zoe, &t, &slot, 5, &mut s, &mut draw);
+    let cards: Vec<u32> = s.log.iter().filter(|g| g.kind == 4).map(|g| g.value).collect();
+    assert_eq!(cards.len(), 4);
+    assert!(cards.iter().all(|&i| p.owns(zoe, ssx3_save::Unlock::Cards, i as usize)));
+    let mut uniq = cards.clone();
+    uniq.sort_unstable();
+    uniq.dedup();
+    assert_eq!(uniq.len(), 4);
+    assert_eq!(s.log.iter().filter(|g| g.kind == 3).count(), 1);
+    p.grant_milestone(zoe, &t, &slot, 17, &mut s, &mut draw);
+    let item = s.log.iter().find(|g| g.kind == 9).expect("an item of peak 1").value as u16 as i16;
+    assert!(p.outfit_items(zoe).iter().any(|i| i.id as i16 == item && i.owned()));
+}
