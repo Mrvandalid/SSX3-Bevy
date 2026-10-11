@@ -80,7 +80,7 @@ pub struct Gallery {
     /// `+0x8F0`: the peak where buying is possible (1–3 from a lodge, −1
     /// from the main menu).
     pub peak: i32,
-    list: Vec<Reward>,
+    pub list: Vec<Reward>,
     /// Which are owned (`0x1574D8`).
     pub owned: Vec<bool>,
     /// `+0x64` the first row shown; the focused cell's index on the page.
@@ -518,5 +518,183 @@ impl Gallery {
         }
         self.place_cursor(ctx, screen);
         i
+    }
+}
+
+/// The id an owned reward's picture is uploaded under (the graphics
+/// manager's `+0x174`, the preview's `+0x70`).
+pub const PREVIEW_TEXTURE: u16 = 0x120;
+
+/// The shapes and bitmaps a picture is framed in, by its shape (0 square,
+/// 1 wider than tall, 2 taller than wide).
+const SHAPES: [&str; 3] = ["Square shape", "Horizontal shape", "Vertical shape"];
+const BITMAPS: [&str; 3] = ["Square bitmap", "Horizontal bitmap", "Vertical bitmap"];
+
+/// The reward viewer (`cFEStateRewardPoster`'s class, 0x78 bytes,
+/// `fe_preview_new` `0x1D1AE8`, id 0x30, vtable `0x469638`; read again
+/// 2026-10-11): an owned poster, card, art or toy (kinds 3, 4, 5, 7) shown
+/// over the gallery as a child (`fe_gallery_view`, `0x1D0440`; the videos,
+/// 6, go to the movie player).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Preview {
+    /// `+0x68` the kind, `+0x60` the reward.
+    pub kind: u32,
+    pub reward: Reward,
+    /// `+0x6C`: the picture asked for and not yet in.
+    pub asked: bool,
+    /// `+0x74`: the shape, once the picture is in (−1 before).
+    pub shape: Option<usize>,
+    /// The picture asked of the outfit cache (`0x19DA48(cache, the slot's
+    /// character, file, 9, 1, 0)`), for the caller to upload.
+    pub pictures: Vec<Picture>,
+}
+
+impl Preview {
+    /// `fe_preview_new` and `fe_preview_set_item` (`0x1D2120`): the kind
+    /// and reward kept; for kinds 3, 4, 5 and 7 the picture (its `+0x04`)
+    /// asked for (`0x1D2198`).
+    pub fn new(kind: u32, reward: Reward) -> Preview {
+        let mut p = Preview { kind, reward, asked: false, shape: None, pictures: Vec::new() };
+        if matches!(kind, 3 | 4 | 5 | 7) {
+            p.pictures.push(Picture { id: PREVIEW_TEXTURE, file: p.reward.file.clone(), image: None });
+            p.asked = true;
+        }
+        p
+    }
+
+    /// `fe_preview_object` (`0x1D1CE0`, as `130rewardposter`'s objects are
+    /// made): `Poster icon` the kind's texture (`poster icon`, `trading
+    /// card icon`, `art icon`, `toys icon`); `screentitle` the kind's key
+    /// (`kT_OVRCMNPosters`, `…TradeCard`, `…Art`, `…Video`, `…Toys`);
+    /// `reward name` the reward's name for posters, art and toys, hidden for
+    /// cards; the three shapes and bitmaps kept and hidden. Then, with a
+    /// shape known, its bitmap given the picture and its shape shown.
+    pub fn object_made(&self, ctx: &Ctx, screen: &mut Screen, k: usize) {
+        let h = screen.elements[k].hash;
+        let is = |n: &str| h == name_hash(n);
+        if is("Poster icon") {
+            let icon = match self.kind {
+                3 => Some("poster icon"),
+                4 => Some("trading card icon"),
+                5 => Some("art icon"),
+                7 => Some("toys icon"),
+                _ => None,
+            };
+            if let (Some(name), ui::Data::Icon(i)) = (icon, &mut screen.elements[k].data) {
+                i.texture = ctx.lui.texture(name).copied();
+                i.loaded = None;
+            }
+        } else if is("screentitle") {
+            let key = match self.kind {
+                3 => Some("kT_OVRCMNPosters"),
+                4 => Some("kT_OVRCMNTradeCard"),
+                5 => Some("kT_OVRCMNArt"),
+                6 => Some("kT_OVRCMNVideo"),
+                7 => Some("kT_OVRCMNToys"),
+                _ => None,
+            };
+            if let Some(key) = key {
+                screen.set_text_key(k, name_hash(key));
+            }
+        } else if is("reward name") {
+            match self.kind {
+                3 | 5 | 7 => screen.set_text_raw(k, &self.reward.name),
+                4 => screen.set_drawn(k, false),
+                _ => {}
+            }
+        } else if SHAPES.iter().chain(BITMAPS.iter()).any(|n| is(n)) {
+            screen.set_drawn(k, false);
+        }
+        self.show(screen);
+    }
+
+    /// The picture in its frame: the shape's bitmap given the picture (its
+    /// `+0x78`, `+0x7C` 0) and the shape shown.
+    fn show(&self, screen: &mut Screen) {
+        let Some(s) = self.shape else { return };
+        let (Some(b), Some(f)) = (screen.find_name(BITMAPS[s]), screen.find_name(SHAPES[s])) else { return };
+        if let ui::Data::Icon(i) = &mut screen.elements[b].data {
+            i.texture = None;
+            i.loaded = Some(PREVIEW_TEXTURE);
+        }
+        screen.set_drawn(f, true);
+    }
+
+    /// `fe_preview_update` (`0x1D1FF8`) before the input: while asked,
+    /// `fe_preview_poll_picture` (`0x1D21E0`): once the picture is in (its
+    /// size, `size`), the shape by it (wider than tall 1, taller 2, else
+    /// 0), the picture uploaded, the cache's file let go, and framed.
+    pub fn update(&mut self, screen: &mut Screen, size: Option<(u32, u32)>) {
+        if !self.asked {
+            return;
+        }
+        let Some((w, h)) = size else { return };
+        self.shape = Some(if h < w {
+            1
+        } else if w < h {
+            2
+        } else {
+            0
+        });
+        self.asked = false;
+        self.show(screen);
+    }
+
+    /// `fe_preview_input` (`0x1D2038`): Triangle plays sound 3, hides the
+    /// bitmaps, plays `TransitionOut` alongside and closes it; true when
+    /// taken.
+    pub fn input(&self, screen: &mut Screen, input: &ui::Input) -> bool {
+        if !input.previous {
+            return false;
+        }
+        for name in BITMAPS {
+            if let Some(k) = screen.find_name(name) {
+                screen.set_drawn(k, false);
+            }
+        }
+        if let Some(f) = screen.labelled("TransitionOut") {
+            screen.play(f, true);
+        }
+        true
+    }
+
+    /// The menu's question (`0x1D1FC0`): back, 8 and 9 the thread; else
+    /// both.
+    pub fn answer(n: u32) -> u32 {
+        if n == 6 || (8..10).contains(&n) { 0x100 } else { 0x101 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A poster's viewer: its frame chosen by the picture's shape once it is
+    /// in, the name shown, the bitmap given the picture.
+    #[test]
+    fn retail_preview_frames_the_picture() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
+        let lui = ssx3_formats::lui::parse(&read("DATA/UI/FE.LUI")).unwrap();
+        let strings = ui::Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/FEAMER.LOC")).unwrap()]);
+        let font = |n: &str| crate::Metrics::new(&ssx3_formats::sfn::parse(&read(&format!("DATA/FONTS/{n}.SFN"))).unwrap());
+        let (fe, hud) = (font("FEFONT"), font("HUDFONT"));
+        let ctx = Ctx { lui: &lui, strings: &strings, fonts: [&fe, &hud] };
+        let reward = Reward { name: "Poster".into(), file: "data/char/rwrdps2.big|poster01.ssh".into(), ..Reward::default() };
+        let mut p = Preview::new(3, reward);
+        assert_eq!(p.pictures.len(), 1);
+        let mut screen = Screen::new(&ctx, &ctx.lui.screen("130rewardposter").unwrap());
+        for k in 1..screen.elements.len() {
+            p.object_made(&ctx, &mut screen, k);
+        }
+        let shape = screen.find_name("Vertical shape").unwrap();
+        assert!(!screen.elements[shape].is(ui::flag::VISIBLE));
+        p.update(&mut screen, None);
+        assert!(p.asked);
+        p.update(&mut screen, Some((256, 512)));
+        assert_eq!(p.shape, Some(2));
+        assert!(screen.elements[shape].is(ui::flag::VISIBLE));
+        let b = screen.find_name("Vertical bitmap").unwrap();
+        assert!(matches!(&screen.elements[b].data, ui::Data::Icon(i) if i.loaded == Some(PREVIEW_TEXTURE)));
     }
 }

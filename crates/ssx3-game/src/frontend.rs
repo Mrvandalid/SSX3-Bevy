@@ -571,6 +571,7 @@ fn upload(fe: &mut Fe, images: &mut Assets<Image>) {
             Some(i) => {
                 let t = crate::canvas::image(images, i.width, i.height, i.rgba.clone());
                 fe.canvas.loaded.push((p.id, t));
+                fe.fe.picture_in(p.id, i.width, i.height);
             }
             None => warn!("the outfit shop: no picture {} {:?}", file.display(), p.image),
         }

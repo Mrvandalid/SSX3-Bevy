@@ -73,6 +73,8 @@ pub mod id {
     pub const OPT_SOUND: u32 = 29;
     pub const OPT_HUD: u32 = 30;
     pub const OPT_CONTROL: u32 = 31;
+    /// The reward viewer (`fe_preview_new`).
+    pub const PREVIEW: u32 = 0x30;
     /// `cFEPopupOptionReset`'s (its own id the hash of `111resetopts`).
     pub const RESET_OPTS: u32 = 0x104;
     pub const GALLERY: u32 = 0x2F;
@@ -347,6 +349,9 @@ enum Kind {
     Options(crate::options::Options),
     /// `cFEStateUberTrick` (id 18, vtable `0x46C900`).
     UberTricks(Box<crate::ubertricks::UberTricks>),
+    /// The reward viewer (`fe_preview_new`, id 0x30; a child of the
+    /// gallery).
+    Preview(Box<crate::gallery::Preview>),
     /// `cFEStateOptionsGame` (id 28, vtable `0x46C330`).
     OptGame,
     /// `cFEStateOptionsSound` (id 29, vtable `0x46C260`).
@@ -414,6 +419,7 @@ impl Kind {
             Kind::Options(_) => id::OPTIONS,
             Kind::UberTricks(_) => id::UBER_TRICKS,
             Kind::CareerStats(_) => id::CAREER_STATS,
+            Kind::Preview(_) => id::PREVIEW,
             Kind::OptGame => id::OPT_GAME,
             Kind::OptSound => id::OPT_SOUND,
             Kind::OptHud => id::OPT_HUD,
@@ -522,6 +528,9 @@ struct Core {
     /// Each named combination's name and parts spelled, by id (the career
     /// stats' monster tricks).
     combos: Vec<(String, String)>,
+    /// The sizes of the pictures uploaded (by id), which the reward viewer
+    /// frames its picture by.
+    picture_sizes: std::collections::HashMap<u16, (u32, u32)>,
     /// The options word (`0x535010`) and the slots' controller settings,
     /// which the options' screens show and change.
     options: u32,
@@ -587,6 +596,7 @@ impl Frontend {
             rooms: rooms::Tables::default(),
             records: vec![rooms::Record::default(); 10],
             combos: Vec::new(),
+            picture_sizes: std::collections::HashMap::new(),
             options: 0,
             controls: [crate::optscreens::Controls::default(); 2],
             slot_names: [crate::overlay::slot_name(ctx.strings, 0), crate::overlay::slot_name(ctx.strings, 1)],
@@ -670,6 +680,11 @@ impl Frontend {
 
     /// Each character's career as the rooms read it ([`rooms::Record`], by
     /// character number).
+    /// A picture asked for ([`Request`]'s pictures) is in: its size.
+    pub fn picture_in(&mut self, id: u16, width: u32, height: u32) {
+        self.core.picture_sizes.insert(id, (width, height));
+    }
+
     /// The options word (`0x535010`) the options' screens start from.
     pub fn set_options(&mut self, word: u32) {
         self.core.options = word;
@@ -1296,6 +1311,21 @@ impl Frontend {
                 s.kind = Kind::Options(crate::options::Options::default());
                 self.load(ctx, s, "18options", true);
             }
+            // `0x1D1C50`: `130rewardposter` with its thread 0; `Menu`'s
+            // `+0x90` bit 3 set; its picture asked for.
+            Kind::Preview(_) => {
+                if let Kind::Preview(p) = &mut s.kind {
+                    self.core.picture_sizes.remove(&crate::gallery::PREVIEW_TEXTURE);
+                    self.core.pictures.append(&mut p.pictures);
+                }
+                self.load(ctx, s, "130rewardposter", true);
+                if let Some(screen) = s.screens.first_mut()
+                    && let Some(m) = screen.find_name("Menu")
+                    && let ui::Data::Menu(menu) = &mut screen.elements[m].data
+                {
+                    menu.flags |= 8;
+                }
+            }
             // `fe_optgame_setup` (`0x188F98`): `19game_opt` with its thread 0,
             // the rows.
             Kind::OptGame => {
@@ -1438,6 +1468,7 @@ impl Frontend {
                 let name = |p: usize| self.core.full_names.get(usize::from(self.core.setup.characters[p])).map_or("", String::as_str);
                 b.object_made(ctx, screen, k, [name(0), name(1)]);
             }
+            Kind::Preview(p) => p.object_made(ctx, screen, k),
             // `fe_options_object` (`0x1888E0`): the items' values.
             Kind::Options(_) => {
                 if let Some(v) = crate::options::item_value(h) {
@@ -1778,6 +1809,13 @@ impl Frontend {
                 }
                 self.core.pictures.append(&mut t.pictures);
             }
+            // `0x1D1FF8`: the picture polled.
+            Kind::Preview(p) => {
+                if let Some(screen) = s.screens.first_mut() {
+                    let size = self.core.picture_sizes.get(&crate::gallery::PREVIEW_TEXTURE).copied();
+                    p.update(screen, size);
+                }
+            }
             _ => {}
         }
         // `0x193370`: the bragging rights read each pad themselves.
@@ -1903,6 +1941,16 @@ impl Frontend {
             }
             return;
         }
+        // The reward viewer's `+0x44` (`fe_preview_input`, `0x1D2038`):
+        // Triangle closes it (sound 3, `uistack_close_top(…, 1)`).
+        if let (Kind::Preview(p), Some(screen)) = (&s.kind, s.screens.first_mut())
+            && p.input(screen, input)
+        {
+            self.core.sounds.push(3);
+            s.phase = 6;
+            s.destroy = true;
+            return;
+        }
         // The gallery's `+0x44` (`fe_gallery_input`, `0x1CF2B8`).
         if let (Kind::Gallery(g), Some(screen)) = (&mut s.kind, s.screens.first_mut()) {
             let (sound, out) = g.input(ctx, screen, input);
@@ -1911,7 +1959,16 @@ impl Frontend {
             let kind = g.kind;
             match out {
                 crate::gallery::GalleryOut::Buy(desc) => self.core.ops.push(Op::Child(Kind::BuyPopup { desc, yes: false })),
-                crate::gallery::GalleryOut::View(index) => self.core.requests.push(Request::ViewReward { kind, index }),
+                // `fe_gallery_view` (`0x1D0440`): the videos to the movie
+                // player (not ported here); the others the reward viewer as
+                // a child.
+                crate::gallery::GalleryOut::View(index) => match g.list.get(index) {
+                    Some(r) if kind != 6 && kind >= 3 && kind <= 7 => {
+                        let p = crate::gallery::Preview::new(kind, r.clone());
+                        self.core.ops.push(Op::Child(Kind::Preview(Box::new(p))));
+                    }
+                    _ => self.core.requests.push(Request::ViewReward { kind, index }),
+                },
                 crate::gallery::GalleryOut::Back => {
                     let from = s.kind.clone();
                     let next = self.core.flow_back(&from);
@@ -2863,6 +2920,7 @@ impl Owner for FeOwner<'_> {
             Kind::OptGame => crate::optscreens::game_answer(n),
             Kind::OptSound | Kind::OptHud => crate::optscreens::sound_answer(n),
             Kind::ResetOpts { .. } => crate::optscreens::reset_answer(n),
+            Kind::Preview(_) => crate::gallery::Preview::answer(n),
             // The career stats' (`0x1F5660`): chosen, 8 and 9 the thread;
             // else both.
             Kind::CareerStats(_) if n == 6 || (8..10).contains(&n) => 0x100,
