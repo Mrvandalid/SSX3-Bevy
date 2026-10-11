@@ -1264,7 +1264,23 @@ impl Tricks {
         let before = self.rotation.piece;
         let controls = AirControls { spin: digital(input.spin), flip: digital(input.flip), adjust: input.adjust, boosted: board.trick_boost > 0.0, press: input.air_press != 0 };
         self.rotation.stats = board.stats;
-        let before = if self.rotation.step(&controls, self.anim.is_some(), dt) {
+        // The wall turn (`air_wall_turn`) turns the rider round to come down
+        // facing the landing, with anim 0x120: asked among the phases, not
+        // while a grab's anim plays on layer 2 (categories 0x12–0x14, its
+        // release included: `grab_state`'s answer) nor 0x120 itself.
+        let turning = self.air_anim.is_some_and(|a| a.id == air::anim::WALL_TURN);
+        let mut wall = || {
+            let turn = !turning && board.wall_turn_check();
+            if turn {
+                board.wall_turn_round();
+            }
+            turn
+        };
+        let started = self.rotation.step_walled(&controls, self.anim.is_some(), dt, &mut wall);
+        if self.rotation.walled {
+            self.air_anim = Some(AirPlay::new(air::anim::WALL_TURN, board.anim_rate));
+        }
+        let before = if started {
             // A new rotation (`trick_air_start`): the jump so far goes into
             // the history, with any named combination's bonus, and with
             // points already the new one is a late trick: its own stance,
@@ -2131,17 +2147,6 @@ impl Tricks {
             // left it), and the flip's adjustment held to 20°.
             board.air_press = air::press_side(tricks.air_press, self.rotation.adjust[1]);
             self.air_step(tricks, board, dt);
-            // Idle or finishing a rotation, not grabbing nor already turning:
-            // the wall turn (`air_wall_turn`) turns the rider round to come
-            // down facing the landing, with anim 0x120.
-            // Not while a grab's anim plays on layer 2 (categories 0x12–0x14,
-            // its release included: `grab_state`'s answer).
-            let turning = self.air_anim.is_some_and(|a| a.id == air::anim::WALL_TURN);
-            if self.rotation.wall_turn_due() && !turning && !self.grab_layer && board.wall_turn_check() {
-                board.wall_turn_round();
-                self.rotation.wall_turn();
-                self.air_anim = Some(AirPlay::new(air::anim::WALL_TURN, board.anim_rate));
-            }
             self.tell_board(board);
         }
         // Off the snow mid-pivot (`press_air`, phase 2): the pivot settles,

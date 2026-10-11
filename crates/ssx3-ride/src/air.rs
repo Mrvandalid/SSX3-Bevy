@@ -138,6 +138,8 @@ pub struct Rotation {
     /// The phase at the start of the step, and the D-pad as the step used it.
     before: Phase,
     input: [f32; 2],
+    /// Whether the last step turned the rider round at a wall.
+    pub walled: bool,
     /// The adjustment's share of 100° by axis, smoothed (`Rider+0x298`,
     /// `+0x28C`): the anims' tilt.
     shares: [Smoothed; 2],
@@ -151,14 +153,6 @@ pub struct Rotation {
 }
 
 impl Rotation {
-    /// Whether this step's phase allows the wall turn (`state_air_input`):
-    /// idle from the step's start (the check comes before the phases), or
-    /// settling with the targets not yet reached (reached, they clear to
-    /// idle and the check waits for the next step).
-    pub fn wall_turn_due(&self) -> bool {
-        self.before == Phase::Idle || (self.before == Phase::Settling && self.phase == Phase::Settling)
-    }
-
     /// The game's air state as a trace recorded it ([`Rotation::recorded`]'s
     /// order), to resync from (the rest kept).
     pub fn take_recorded(&mut self, g: &[f32; 13]) {
@@ -206,16 +200,17 @@ impl Rotation {
         ]
     }
 
-    /// The wall turn (`air_wall_turn`, `0x135BE0`): the rider's frame turns
-    /// round, so the drawn spin gains a half turn and the flip runs the
-    /// other way (its angle, target, turned and adjustment negated); the
-    /// scored rotation is untouched.
     /// How far the rotation under way has turned, [spin, flip] (the air
     /// state's `+0x1C`, `+0x18`): what the trick modifiers read.
     pub fn angle(&self) -> [f32; 2] {
         self.angle
     }
 
+    /// The wall turn (`air_wall_turn`, `0x135BE0`): the rider's frame turns
+    /// round, so the drawn spin gains a half turn and the flip runs the
+    /// other way (its angle, target, turned and adjustment negated); the
+    /// scored rotation (`+0x30`, `+0x34`) is untouched, so what the flip
+    /// turns on to its negated target after it takes back from the score.
     pub fn wall_turn(&mut self) {
         let s = self.turned[0] + PI;
         self.turned[0] = s - ((s / TAU) + 0.5).floor() * TAU;
@@ -325,7 +320,22 @@ impl Rotation {
     /// rotation from starting and the stick from adjusting. Returns whether
     /// a new rotation started (the trick counts it as a new piece).
     pub fn step(&mut self, c: &AirControls, grabbing: bool, dt: f32) -> bool {
+        self.step_walled(c, grabbing, dt, &mut || false)
+    }
+
+    /// [`Rotation::step`] with the wall turn's check (`air_wall_turn`,
+    /// `0x135BE0`, called at `0x133694` and `0x133BE4`): `wall` answers
+    /// whether the rider turns round (`rider_wall_turn_check`, not while a
+    /// grab's anim or the wall turn's own plays: the caller's part). The
+    /// game asks among the phases, before the rates, the adjustment and the
+    /// angles' step: idle (from the step's start), where a turn keeps a
+    /// new rotation from starting that step, and settling with the targets
+    /// not reached. So the flip turns on to its negated target in the same
+    /// step, which takes back from the score (`+0x34`) what it turns.
+    /// Whether it turned is [`Rotation::walled`].
+    pub fn step_walled(&mut self, c: &AirControls, grabbing: bool, dt: f32, wall: &mut dyn FnMut() -> bool) -> bool {
         let tick = dt * 60.0;
+        self.walled = false;
         self.before = self.phase;
         let mut input = [c.spin, c.flip];
         let mut stick = c.adjust;
@@ -346,6 +356,9 @@ impl Rotation {
         }
         if grabbing {
             stick = [0.0; 2];
+        } else if self.phase == Phase::Idle && wall() {
+            self.wall_turn();
+            self.walled = true;
         } else if self.phase == Phase::Idle && input != [0.0; 2] {
             input = snap8(input, 0.0);
             self.start(input);
@@ -425,9 +438,13 @@ impl Rotation {
                     self.target = [0.0; 2];
                     self.extended = false;
                     self.phase = Phase::Idle;
-                } else if grabbing && self.angle[1] != self.target[1] && (self.angle[1] < 0.0 && stick[1] > 0.0 || self.angle[1] > 0.0 && stick[1] < 0.0) {
-                    // The stick pushes the way the flip turns. (Not grabbing,
-                    // the game checks here for a turn at a wall, `0x135BE0`.)
+                } else if !grabbing {
+                    if wall() {
+                        self.wall_turn();
+                        self.walled = true;
+                    }
+                } else if self.angle[1] != self.target[1] && (self.angle[1] < 0.0 && stick[1] > 0.0 || self.angle[1] > 0.0 && stick[1] < 0.0) {
+                    // The stick pushes the way the flip turns.
                     stick[1] = -stick[1];
                 }
             }
