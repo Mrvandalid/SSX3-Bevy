@@ -74,8 +74,8 @@ struct Fe {
     root: std::path::PathBuf,
     icons: Option<(String, Vec<ssx3_formats::ssh::Image>)>,
     /// The FEModule's movies (`crate::movie::Boot`: the boot's and the
-    /// title's attract loop), and a reward gallery's video playing
-    /// (`cFEStateVideoPlayer`).
+    /// title's attract loop), and a reward gallery's video or a bonus
+    /// trailer playing (`cFEStateVideoPlayer`).
     boot: crate::movie::Boot,
     video: Option<crate::movie::Movie>,
 }
@@ -405,7 +405,8 @@ fn tick(
         if fe.boot.tick(&movies, now_ms, audible, pressed.iter().any(|b| b[0] || b[2]), &mut commands, &mut images, &mut sources) == crate::movie::BootTick::Hold {
             continue;
         }
-        // A gallery's video on top of the stack (`fe_movie_update`): it
+        // A gallery's video or a trailer on top of the stack
+        // (`cFEStateVideoPlayer`, `fe_movie_update`): it
         // steps, and ends when it runs out or on Cross or Triangle
         // (`fe_movie_input`; `+0x270` is always 1), closing itself
         // (`fe_movie_finish`).
@@ -518,6 +519,13 @@ fn tick(
                 Request::ViewReward { kind: 6, index } => {
                     let names = std::fs::read(fe.root.join("DATA/BE/RWRDPS2.DAT")).ok().and_then(|d| ssx3_hud::reward_list::RewardNames::parse(&d));
                     let file = names.as_ref().and_then(|n| n.records[6].get(index)).map(|r| r.0.clone()).unwrap_or_default();
+                    let name = file.rsplit(['/', '\\']).next().unwrap_or_default();
+                    let now_ms = i64::from(fe.ticks) * 1000 / 60;
+                    fe.video = crate::movie::Movie::open(&crate::movie::find(&fe.root.join("DATA/MOVIES"), name), now_ms, args.screenshot.is_none(), &mut commands, &mut images, &mut sources);
+                }
+                // The bonus material's trailers (`fe_bonus_event`): the
+                // movie player with the file and no separate audio.
+                Request::Video(file) => {
                     let name = file.rsplit(['/', '\\']).next().unwrap_or_default();
                     let now_ms = i64::from(fe.ticks) * 1000 / 60;
                     fe.video = crate::movie::Movie::open(&crate::movie::find(&fe.root.join("DATA/MOVIES"), name), now_ms, args.screenshot.is_none(), &mut commands, &mut images, &mut sources);

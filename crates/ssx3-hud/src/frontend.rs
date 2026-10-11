@@ -54,6 +54,7 @@ const STAT_MAX: i32 = 55;
 pub mod id {
     pub const TITLE: u32 = 0;
     pub const MAIN_MENU: u32 = 2;
+    pub const BONUS: u32 = 5;
     pub const CHAR_SELECT: u32 = 9;
     pub const CHAR_SETUP: u32 = 12;
     pub const CHAR_EQUIP: u32 = 14;
@@ -252,6 +253,10 @@ pub enum Request {
     Movie(u8),
     /// A state or mode the port hasn't: nothing is pushed.
     Unported(&'static str),
+    /// A movie in the video player (`cFEStateVideoPlayer`, a child:
+    /// `fe_movie_new`, `fe_movie_set_file(…, file, 0)`, no separate audio):
+    /// the bonus material's trailers, by their path in the executable.
+    Video(&'static str),
     /// The outfit shop changed a character's record in the player's
     /// profile (`outfit_equip`, `outfit_commit`, `bolt_unlock`): its states
     /// (item id, flags) and its money to be written.
@@ -309,6 +314,9 @@ enum Kind {
     Transition,
     /// `cFEStateTitle` (vtable `0x46B6F8`): `+0x48` the attract counter.
     Title { ticks: i32 },
+    /// `cFEStateBonusMaterial` (vtable `0x46B558`, id 5): `146Bonusmat`'s
+    /// three trailers.
+    Bonus,
     /// `cFEStateMainMenu` (vtable `0x46B628`): `+0x48` an item chosen,
     /// `+0x54` Circle's presses, `+0x55` the pads present.
     MainMenu { chosen: bool, misc: u8, pads: u8 },
@@ -399,6 +407,7 @@ impl Kind {
             Kind::Transition => id::TRANSITION,
             Kind::Title { .. } => id::TITLE,
             Kind::MainMenu { .. } => id::MAIN_MENU,
+            Kind::Bonus => id::BONUS,
             Kind::CharSelect { .. } => id::CHAR_SELECT,
             Kind::CharSetup { .. } => id::CHAR_SETUP,
             Kind::CharEquip(_) => id::CHAR_EQUIP,
@@ -1161,6 +1170,8 @@ impl Frontend {
                 s.kind = Kind::Title { ticks: 0 };
                 self.load(ctx, s, "06title", true);
             }
+            // `fe_bonus_setup` (`0x195510`): `146Bonusmat` with its thread 0.
+            Kind::Bonus => self.load(ctx, s, "146Bonusmat", true),
             // `fe_mainmenu_setup` (`0x194AE0`): `07main_men`; the rules
             // cleared; the online subsystems shut (none here); the music's
             // screen 1; the pads present counted.
@@ -1529,6 +1540,12 @@ impl Frontend {
             Kind::Title { .. } => {
                 if h == name_hash("tReal") {
                     screen.elements[k].value = 0;
+                }
+            }
+            // `fe_bonus_object` (`0x195578`): `1`–`3` the trailers 0–2.
+            Kind::Bonus => {
+                if let Some(v) = ["1", "2", "3"].iter().position(|n| name_hash(n) == h) {
+                    screen.elements[k].value = v as u32;
                 }
             }
             // `fe_mainmenu_object` (`0x194D50`): each item's value.
@@ -2046,6 +2063,9 @@ fn grey_out(screen: &mut Screen, k: usize) {
     }
 }
 
+/// The bonus material's trailers (`0x440D28`, by the item's value).
+pub const BONUS_TRAILERS: [&str; 3] = [r"data\movies\nfsxsell.mpc", r"data\movies\nflxsell.mpc", r"data\movies\st3xsell.mpc"];
+
 /// Where the flow goes (`fe_flow_next`, `fe_flow_back`).
 enum Next {
     State(Kind),
@@ -2076,7 +2096,7 @@ impl Core {
                 }
             },
             Kind::MainMenu { .. } => match choice {
-                5 => Next::Unported("Bonus Material (cFEStateBonusMaterial)"),
+                5 => Next::State(Kind::Bonus),
                 9 | 11 | 22 => {
                     self.setup.online = false;
                     Next::State(Kind::CharSelect { player: 0 })
@@ -2268,6 +2288,8 @@ impl Core {
     fn flow_back(&mut self, from: &Kind) -> Next {
         match from {
             Kind::MainMenu { .. } => Next::State(Kind::Title { ticks: 0 }),
+            // 5, 11 and 22: the main menu.
+            Kind::Bonus => Next::State(Kind::MainMenu { chosen: false, misc: 0, pads: self.pads }),
             Kind::CharSelect { player } => {
                 if self.setup.online {
                     return Next::Unported("the online main menu");
@@ -2635,6 +2657,21 @@ impl Owner for FeOwner<'_> {
         let core = &mut *self.core;
         let from = self.kind.clone();
         match self.kind {
+            // `fe_bonus_event` (`0x195638`): chosen, the trailer by the
+            // item's value (`0x440D28`) in a video player child; back, the
+            // flow's back in its place.
+            Kind::Bonus => match event {
+                5 => {
+                    if let Some(&file) = BONUS_TRAILERS.get(value as usize) {
+                        core.requests.push(Request::Video(file));
+                    }
+                }
+                6 => {
+                    let next = core.flow_back(&from);
+                    core.go(next);
+                }
+                _ => {}
+            },
             // `fe_title_event` (`0x194A18`): chosen, the flow's next.
             Kind::Title { .. } => {
                 if event == 5 {
@@ -2907,6 +2944,9 @@ impl Owner for FeOwner<'_> {
                 9 => 0x100,
                 _ => 0x101,
             },
+            // `0x1955F0` (the bonus material's): 8 and 9 the thread; else
+            // both.
+            Kind::Bonus if (8..10).contains(&n) => 0x100,
             // `0x182CD8`: misc the thread; else both.
             Kind::CharSetup { .. } if n == 9 => 0x100,
             // The lodge's (`0x1F3D10`): 7–9 the thread; else both.
@@ -4161,6 +4201,43 @@ mod tests {
         run(&mut f, 30, press(false, Some(0)));
         run(&mut f, 120, press(true, None));
         assert!(f.take_requests().contains(&Request::StartRace));
+    }
+
+    /// Bonus Material (the main menu's fourth item, two Downs from Quick
+    /// Play): `146Bonusmat`, its items the three trailers in the
+    /// video player, Back the main menu.
+    #[test]
+    fn retail_bonus_material() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
+        let lui = ssx3_formats::lui::parse(&read("DATA/UI/FE.LUI")).unwrap();
+        let strings = Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/FEAMER.LOC")).unwrap()]);
+        let font = |n: &str| crate::Metrics::new(&ssx3_formats::sfn::parse(&read(&format!("DATA/FONTS/{n}.SFN"))).unwrap());
+        let (fe, hud) = (font("FEFONT"), font("HUDFONT"));
+        let ctx = Ctx { lui: &lui, strings: &strings, fonts: [&fe, &hud] };
+        let names = crate::overlay::first_names(&read("DATA/BE/CHARDB.DBL"));
+        let mut f = Frontend::new(&ctx, names, 1);
+        let run = |f: &mut Frontend, n: usize, input: Input| {
+            f.tick(&ctx, &input, input != Input::default());
+            for _ in 1..n {
+                f.tick(&ctx, &Input::default(), false);
+            }
+        };
+        run(&mut f, 320, Input::default());
+        run(&mut f, 120, press(true, None));
+        assert_eq!(f.top(), Some(id::MAIN_MENU));
+        run(&mut f, 30, press(false, Some(1)));
+        run(&mut f, 30, press(false, Some(1)));
+        run(&mut f, 120, press(true, None));
+        assert_eq!(f.top(), Some(id::BONUS));
+        f.take_requests();
+        run(&mut f, 30, press(true, None));
+        assert!(f.take_requests().contains(&Request::Video(BONUS_TRAILERS[0])));
+        run(&mut f, 30, press(false, Some(1)));
+        run(&mut f, 30, press(true, None));
+        assert!(f.take_requests().contains(&Request::Video(BONUS_TRAILERS[1])));
+        run(&mut f, 120, Input { previous: true, ..Input::default() });
+        assert_eq!(f.top(), Some(id::MAIN_MENU));
     }
 
     /// World Circuit (Conquer The Mountain, the second item): the character
