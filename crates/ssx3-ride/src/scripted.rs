@@ -44,6 +44,49 @@ pub struct Scripts {
     pub ride_states: Vec<(usize, u8)>,
 }
 
+/// Where `world_activate` (`0x101B60`) meets each instance, by location and
+/// id: the octree files an instance in the cell of its box (`octree_key`,
+/// `ssx3_fx::octree::key`), and the activation's walk (`0x144368`) takes a
+/// node below level 14 whole with everything under it (`octree_collect`,
+/// `0x101A28`, when its level is under 14), so an instance comes in with
+/// the first node on its path below level 14: its ancestor at level 13, or
+/// its own node when filed higher, or its octant's root when that is below
+/// 14. That node's cell grown by 0.2 of its side on every face is what a
+/// player's box must meet. The roots are the octree's as everything the
+/// loader files makes them (here the patches, instances and spline
+/// segments).
+fn activation_reach(w: &World) -> HashMap<u8, HashMap<u32, (Vec3, Vec3)>> {
+    use ssx3_fx::octree::{Key, Octree, key};
+    let mut tree: Octree<()> = Octree::default();
+    for (_, p) in &w.patches {
+        tree.insert(Vec3::from(p.bounds_min), Vec3::from(p.bounds_max), ());
+    }
+    for (_, inst) in &w.instances {
+        tree.insert(Vec3::from(inst.bounds.0), Vec3::from(inst.bounds.1), ());
+    }
+    for (_, _, s) in &w.splines {
+        for seg in &s.segments {
+            tree.insert(Vec3::from(seg.bounds.0), Vec3::from(seg.bounds.1), ());
+        }
+    }
+    // The level below which a node is taken whole.
+    const WHOLE: i32 = 14;
+    let mut out: HashMap<u8, HashMap<u32, (Vec3, Vec3)>> = HashMap::new();
+    for (location, inst) in &w.instances {
+        let k = key(Vec3::from(inst.bounds.0), Vec3::from(inst.bounds.1));
+        let node = match tree.root_of(k) {
+            Some(root) if root.level < WHOLE => root,
+            _ if k.level < WHOLE => Key { level: WHOLE - 1, cell: k.cell.map(|c| c >> (WHOLE - 1 - k.level)) },
+            _ => k,
+        };
+        let side = f32::from_bits(((node.level + 127) as u32) << 23);
+        let lo = Vec3::from(node.cell.map(|c| (c as f32 - 0.2) * side));
+        let hi = Vec3::from(node.cell.map(|c| ((c + 1) as f32 + 0.2) * side));
+        out.entry(*location).or_default().insert(inst.id.1, (lo, hi));
+    }
+    out
+}
+
 impl Scripts {
     /// The scripts of the locations `keep` takes, started.
     pub fn new(w: &World, keep: impl Fn(u8) -> bool) -> Self {
@@ -60,6 +103,7 @@ impl Scripts {
     pub fn new_with_rules(w: &World, keep: impl Fn(u8) -> bool, modes: [i32; 3], options: u32) -> Self {
         // One generator through every location's start scripts.
         let mut rand = crate::rand::Rand::default();
+        let reach = activation_reach(w);
         let origins: Vec<Origin> = w
             .scripts
             .iter()
@@ -67,6 +111,7 @@ impl Scripts {
             .filter_map(|(l, _)| Origin::from_world(w, *l, modes))
             .map(|mut o| {
                 o.options = options;
+                o.reach = reach.get(&o.location()).cloned().unwrap_or_default();
                 o
             })
             .collect();
@@ -171,6 +216,21 @@ impl Scripts {
 
     /// A tick with every rider's place known (the magnets pull toward them;
     /// `riders[k]` is rider k).
+    /// The riders' tick (`game_tick`) the next step's activation runs at
+    /// ([`Runtime::set_tick`]).
+    pub fn set_tick(&mut self, tick: i64) {
+        for rt in self.runtimes.values_mut() {
+            rt.set_tick(tick.max(0) as u64);
+        }
+    }
+
+    /// The last activation's tick taken as `tick` ([`Runtime::set_last_activation`]).
+    pub fn set_last_activation(&mut self, tick: i64) {
+        for rt in self.runtimes.values_mut() {
+            rt.set_last_activation(tick.max(0) as u64);
+        }
+    }
+
     pub fn step_riders(&mut self, players: &[Vec3], riders: &[Vec3], world: Option<&mut CollisionWorld>) {
         for rt in self.runtimes.values_mut() {
             rt.riders = riders.to_vec();

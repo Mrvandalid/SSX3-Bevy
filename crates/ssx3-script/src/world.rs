@@ -1051,6 +1051,10 @@ pub struct Runtime {
     index: HashMap<u32, usize>,
     splines: HashMap<u32, Spline>,
     active: Vec<bool>,
+    /// Where activation meets each instance (`world_activate`): the cell of
+    /// the octree node it is taken with, grown by 0.2 of its side, by id
+    /// (the caller's, from the octree's keys); without one, its bounds.
+    pub reach: HashMap<u32, (Vec3, Vec3)>,
     /// The activation pass's last positions and tick (`world_activate`).
     last_query: Option<(Vec<Vec3>, u64)>,
     tick: u64,
@@ -1180,6 +1184,8 @@ pub struct Origin {
     modes: [i32; 3],
     /// [`Runtime::options`].
     pub options: u32,
+    /// [`Runtime::reach`].
+    pub reach: HashMap<u32, (Vec3, Vec3)>,
 }
 
 impl Origin {
@@ -1196,7 +1202,7 @@ impl Origin {
                 m.objects.iter().any(|o| o.track.is_some()).then(|| (i.model, std::sync::Arc::new(AnimModel::new(m))))
             })
             .collect();
-        Some(Origin { location, scripts, instances, splines, avalanche: w.avalanche.get(&location).cloned().unwrap_or_default(), anim_models, modes, options: 0 })
+        Some(Origin { location, scripts, instances, splines, avalanche: w.avalanche.get(&location).cloned().unwrap_or_default(), anim_models, modes, options: 0, reach: HashMap::new() })
     }
 
     pub fn location(&self) -> u8 {
@@ -1216,6 +1222,7 @@ impl Origin {
         rt.anim_models = self.anim_models.clone();
         rt.modes = self.modes;
         rt.options = self.options;
+        rt.reach = self.reach.clone();
         (rt.rand, rt.serial) = (*rand, *serial);
         rt.start();
         (*rand, *serial) = (rt.rand, rt.serial);
@@ -1258,6 +1265,7 @@ impl Runtime {
             index,
             splines,
             active: vec![false; n],
+            reach: HashMap::new(),
             last_query: None,
             tick: 0,
             current: None,
@@ -1348,7 +1356,12 @@ impl Runtime {
 
     /// Activation (`world_activate`, `0x101B60`, at the end of the riders'
     /// tick): near `players` (at most every 20 ticks unless one has moved
-    /// 20 m), the instances newly inside with no world object yet (a Hide,
+    /// 20 m): the octree's nodes whose cells, grown by 0.2 of their side,
+    /// meet a box of ±150 m about a player, a node below level 14 taken
+    /// with everything under it (`octree_collect` `0x101A28`, the walk
+    /// `0x144368`), so an instance is near when its node's cell is, or its
+    /// ancestor's at level 13 ([`Runtime::reach`]); the instances newly
+    /// inside with no world object yet (a Hide,
     /// a DeadNode, a Debounce count as one) run their event-1 scripts
     /// (`0x30A0C8`), each time they come back into reach as well. (One
     /// holding an object has its vtable `+0xAC` called instead, and one
@@ -1363,7 +1376,7 @@ impl Runtime {
         if due {
             self.last_query = Some((players.to_vec(), self.tick));
             for k in 0..self.instances.len() {
-                let (lo, hi) = self.instances[k].bounds;
+                let (lo, hi) = self.reach.get(&self.instances[k].id).copied().unwrap_or(self.instances[k].bounds);
                 let inside = players.iter().any(|p| (0..3).all(|a| lo[a] <= p[a] + ACTIVATE_HALF && hi[a] >= p[a] - ACTIVATE_HALF));
                 let id = self.instances[k].id;
                 if inside && !self.active[k] && !self.objects.contains_key(&id) && !self.debounces.contains_key(&id) {
@@ -1374,6 +1387,21 @@ impl Runtime {
                 }
                 self.active[k] = inside;
             }
+        }
+    }
+
+    /// The riders' tick (`game_tick`) the next activation runs at
+    /// ([`Runtime::activate`] counts its own from the first otherwise).
+    pub fn set_tick(&mut self, tick: u64) {
+        self.tick = tick.wrapping_sub(1);
+    }
+
+    /// The last activation's tick taken as `tick`: the game queries every
+    /// 20 ticks from the countdown's first, so a replay seated mid-race
+    /// takes the phase its history left.
+    pub fn set_last_activation(&mut self, tick: u64) {
+        if let Some((_, t)) = &mut self.last_query {
+            *t = tick;
         }
     }
 

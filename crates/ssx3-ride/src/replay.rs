@@ -696,7 +696,13 @@ impl Replay {
         // before the trace began (the scripts tick through the pre-race); the
         // random state is then the trace's.
         let at: Vec<Vec3> = std::iter::once(s.pos).chain(s.others.iter().map(|o| o.seen.pos)).collect();
+        // That tick is the game's step before the row's; the activation
+        // (`world_activate`) had queried every 20 ticks from the
+        // countdown's first, its last at the multiple of 20 at or before it.
+        let before = i64::from(s.tick) - 1;
+        scripts.set_tick(before);
         scripts.step_riders(&at[..1], &at, Some(&mut world));
+        scripts.set_last_activation(before - before.rem_euclid(20));
         race.rand = crate::rand::Rand { x: s.rand };
         // The trace's riders have ridden the course before (its ground
         // object `+0x430` carries over restarts, [`Racer::at_start`]), so
@@ -822,7 +828,9 @@ impl Replay {
             // riders touched raises its event 2, at the start of the next
             // riders' step (`rider_step_touch_and_tick`).
             let (at, all): (Vec3, Vec<Vec3>) = (race.racers[0].board.pos, race.racers.iter().map(|r| r.board.pos).collect());
+            let tick = race.tick - 1;
             self.scripts.with_rand(&mut race.rand, |sc| {
+                sc.set_tick(tick);
                 sc.step_riders(&[at], &all, Some(world));
                 for (k, src, touch) in &ev.touches {
                     sc.touch_with(*src, *k, true, *touch);
