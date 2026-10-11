@@ -1227,7 +1227,9 @@ impl Board {
     /// kind 2, onto the curved patch), the hit nearest 0.979 of the way
     /// (50 cm above `point`) winning, and the rider `height` over it, or
     /// over `point` with no hit; its frame turned from upright onto the
-    /// ground's normal, the nose along `dir` seen from above. Its box
+    /// ground's normal, the nose along `dir` seen from above; the surface
+    /// (`+0x438`) and the height (`+0x454`) 0 (`0x11DAE0`), whatever the
+    /// ground, until the next probe. Its box
     /// there (`rider_bounds`, the frame's up the ground's normal) and its
     /// near set gathered in it (`world_collect_near`), its patch caches
     /// clear.
@@ -1246,7 +1248,6 @@ impl Board {
         if let Some(hit) = hit {
             // Its up turned onto the ground normal (`rider_place`).
             (b.pos, b.normal, b.up, b.grounded) = (hit.point, hit.outward, hit.outward, true);
-            b.surface = world.tris[hit.tri as usize].surface;
             b.heading = Quat::from_rotation_arc(Vec3::Z, hit.outward) * flat;
         }
         b.set_ground_side();

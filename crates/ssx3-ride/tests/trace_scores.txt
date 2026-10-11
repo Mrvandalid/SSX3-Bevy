@@ -310,4 +310,4 @@ metrocity-allegra-2-race.csv	value: meter	15	3
 metrocity-allegra-2-race.csv	value: speed cap	52	4
 metrocity-allegra-2-race.csv	value: spring	1	1
 metrocity-allegra-2-race.csv	value: stance	1	1
-metrocity-allegra-2-race.csv	value: surface	142	6
+metrocity-allegra-2-race.csv	value: surface	4	4

@@ -869,6 +869,9 @@ mod tests {
         let finish = line.length() - 1000.0;
         let mut race = Race::new(&w, Course::from_line(line, finish), Tuning::default(), 1, true, 0.0);
         let mut shared = Shared::default();
+        // The placing leaves the surface 0 (`rider_place`); the start's
+        // ground, as the first probe sets it.
+        race.racers[0].board.surface = 2;
         let mut sounds = BoardSounds::start(&race.racers[0].board, true, 0, &shared);
         assert_eq!(sounds.loops.iter().map(|l| (l.kind, l.bank, l.slot)).collect::<Vec<_>>(), [(Kind::Speed, bank::SPUBOARD, 0), (Kind::Carve, bank::SPUBOARD, 12), (Kind::Edge, bank::SPUBOARD, 11)]);
         let (mut slow_heard, mut fast_silent, mut restarted) = (false, false, None);
