@@ -93,11 +93,12 @@ impl Resume {
 }
 
 /// The strings in a language (the options word's bits 22–24: 0 American,
-/// 1 French, 2 German, 3 Spanish): the common table and the front end's
-/// (`0x195C18`, the game manager's `+0x8C` and its `+0x1C`).
+/// 1 French, 2 German, 3 Spanish): the common table, and the front end's,
+/// the credits' and the online terms' that `0x195C18` loads
+/// (the game manager's `+0x8C` and its `+0x1C`).
 fn load_strings(extracted: &std::path::Path, language: u32) -> ui::Strings {
     let lang = ["AMER", "FREN", "GRMN", "SPAN"].get(language as usize).copied().unwrap_or("AMER");
-    ui::Strings(["CMN", "FE"].iter().filter_map(|t| std::fs::read(extracted.join(format!("DATA/LOCALE/{t}{lang}.LOC"))).ok().and_then(|d| ssx3_formats::loc::parse(&d).ok())).collect())
+    ui::Strings(["CMN", "FE", "CR", "TOS"].iter().filter_map(|t| std::fs::read(extracted.join(format!("DATA/LOCALE/{t}{lang}.LOC"))).ok().and_then(|d| ssx3_formats::loc::parse(&d).ok())).collect())
 }
 
 /// The FEModule's load (`femodule_load`, `0x1A1EF8`): `FE.LUI` and

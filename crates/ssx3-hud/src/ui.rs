@@ -1776,7 +1776,7 @@ fn draw_lines(ctx: &Ctx, e: &Element, font: u8, shadow_rgb: Option<[f32; 3]>, ar
 
 /// `gfx_draw_glyphs` for 16-bit text: colour × 204 (text at 204/255).
 #[allow(clippy::too_many_arguments)]
-fn glyphs(font: &Metrics, id: FontId, text: &[u16], at: [f32; 2], scale: [f32; 2], argb: [f32; 4], layer: i32, out: &mut Output) {
+pub(crate) fn glyphs(font: &Metrics, id: FontId, text: &[u16], at: [f32; 2], scale: [f32; 2], argb: [f32; 4], layer: i32, out: &mut Output) {
     let k = 204.0 / 255.0;
     let rgba = [argb[1] * k, argb[2] * k, argb[3] * k, argb[0]];
     let [aw, ah] = [font.atlas[0] as f32, font.atlas[1] as f32];

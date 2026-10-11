@@ -412,6 +412,8 @@ enum Kind {
     DeviceSelect(Box<memcard::Select>),
     /// `cFEStateProfileLoad` (id 35).
     ProfileLoad(Box<memcard::ProfileLoad>),
+    /// `cFEOptionsCredits` (id 36, vtable `0x46BA38`).
+    Credits(crate::credits::Credits),
     /// `cFEStateRuleSelect` (vtable `0x46ACD0`, 0x60 bytes): `+0x48` the
     /// rules offered (`+0x50` their count), `+0x51` a count per rule of
     /// the rules greying it out.
@@ -463,6 +465,7 @@ impl Kind {
             Kind::SaveLoad { .. } => id::SAVE_LOAD,
             Kind::DeviceSelect(_) => id::DEVICE_SELECT,
             Kind::ProfileLoad(_) => id::PROFILE_LOAD,
+            Kind::Credits(_) => id::CREDITS,
             Kind::Rules { .. } | Kind::Brag(_) => id::RULES,
             Kind::EventSelect { .. } => id::EVENT_SELECT,
         }
@@ -888,6 +891,11 @@ impl Frontend {
     pub fn draw(&mut self, ctx: &Ctx, out: &mut ui::Output) {
         for s in self.stack.iter_mut().rev().chain(&mut self.residents) {
             if s.drawn {
+                // The credits' own lines (`0x185FB0`, before
+                // `uistate_draw`).
+                if let (Kind::Credits(c), Some(screen)) = (&mut s.kind, s.screens.first_mut()) {
+                    c.draw(ctx, screen, out);
+                }
                 for screen in &mut s.screens {
                     if screen.elements[0].is(flag::VISIBLE) {
                         screen.draw(ctx, out);
@@ -1510,6 +1518,13 @@ impl Frontend {
             Kind::BuyPopup { .. } | Kind::Popup { .. } => self.load(ctx, s, "139buy_popup", true),
             // `0x18D2B8`: `25saveload` with its thread 0.
             Kind::SaveLoad { .. } => self.load(ctx, s, "25saveload", true),
+            // `0x185B08`: `26credits` with its thread 0.
+            Kind::Credits(_) => {
+                self.load(ctx, s, "26credits", true);
+                if let Some(screen) = s.screens.first_mut() {
+                    crate::credits::Credits::setup(screen);
+                }
+            }
             // `0x18D8A0`: `120MCselect` with its thread 0, its titles and
             // rows.
             Kind::DeviceSelect(_) => {
@@ -1856,6 +1871,9 @@ impl Frontend {
                 }
                 // `0x1CD338`: the cursor held inside the text, placed.
                 Kind::Keyboard(kb, _) => kb.start(ctx, &mut screen),
+                // `0x185C10`: the scroll's strings (its menu memory finds
+                // no `Menu`).
+                Kind::Credits(_) => crate::credits::Credits::start(ctx, &mut screen),
                 // `fe_riderdetail_start` (`0x183440`): `Option_1`–`Option_5`
                 // the values 5–9, then the menu as it was.
                 Kind::RiderDetail { .. } => {
@@ -1987,6 +2005,10 @@ impl Frontend {
                 }
             }
             _ => {}
+        }
+        // `0x186428`: the credits' scroll moved before the input.
+        if let Kind::Credits(c) = &mut s.kind {
+            c.update();
         }
         // `fe_memcard_update` (`0x1D8E28`).
         if matches!(s.kind, Kind::DeviceSelect(_) | Kind::ProfileLoad(_)) {
@@ -2194,6 +2216,12 @@ impl Frontend {
             if took {
                 return;
             }
+        }
+        // The credits' `+0x44` (`0x186458`): up and down the speed.
+        if let Kind::Credits(c) = &mut s.kind
+            && c.input(input.dirs[0], input.dirs[1])
+        {
+            return;
         }
         // The memory card base's `+0x44` (`0x1D8C98`): left and right the
         // card's port.
@@ -2501,7 +2529,7 @@ impl Core {
                     self.flow_from = 0x22;
                     Next::State(Kind::DeviceSelect(Box::new(memcard::Select::new(memcard::Bind::Settings, true))))
                 }
-                0x24 => Next::Unported("the credits (cFEOptionsCredits)"),
+                0x24 => Next::State(Kind::Credits(crate::credits::Credits::default())),
                 _ => Next::Nothing,
             },
             // 32 (and 37, 38): 0 the options saved, 1 a replay loaded, 2
@@ -2600,7 +2628,7 @@ impl Core {
             Kind::UberTricks(u) => Next::State(Kind::RiderDetail { player: u.player, lodge: self.in_lodge, cheats: false }),
             Kind::CareerStats(c) => Next::State(Kind::RiderDetail { player: c.player, lodge: self.in_lodge, cheats: false }),
             // 28–32, 36–38: the options.
-            Kind::OptGame | Kind::OptSound | Kind::OptHud | Kind::OptControl(_) | Kind::SaveLoad { .. } => Next::State(Kind::Options(crate::options::Options::default())),
+            Kind::OptGame | Kind::OptSound | Kind::OptHud | Kind::OptControl(_) | Kind::SaveLoad { .. } | Kind::Credits(_) => Next::State(Kind::Options(crate::options::Options::default())),
             // 33: 1 a replay's playback (the game starts), 2 online; 0 the
             // options when `+0x0C` is 34, else the save screen.
             Kind::DeviceSelect(d) => match d.back_choice {
@@ -3299,6 +3327,7 @@ impl Owner for FeOwner<'_> {
             // else both. The device select's (`0x18DE08`), the profile
             // screen's (`0x18EEF0`).
             Kind::SaveLoad { .. } if (8..10).contains(&n) => 0x100,
+            Kind::Credits(_) => crate::credits::Credits::answer(n),
             Kind::DeviceSelect(d) => d.answer(n),
             Kind::ProfileLoad(p) => p.answer(n),
             // The options' screens' (`0x189990`; `0x18A8C8`, `0x18C2A8`) and
@@ -3356,6 +3385,13 @@ impl FeOwner<'_> {
                 }
                 _ => {}
             },
+            // `0x186520`: back, the flow's back (to the options).
+            Kind::Credits(_) => {
+                if event == 6 {
+                    let next = self.core.flow_back(&from);
+                    self.core.go(next);
+                }
+            }
             // `0x18DED8`, `fe_profileload_event` (`0x18FDC8`).
             Kind::DeviceSelect(d) => {
                 let outs = d.event(ctx, &self.core.card, value, event);
@@ -4588,6 +4624,44 @@ mod tests {
             run(&mut f, 10, Input::default());
         }
         assert_eq!(f.top(), Some(id::SAVE_LOAD));
+    }
+
+    /// The credits: their strings in the scroll, drawn as it moves.
+    #[test]
+    fn retail_credits() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
+        let lui = ssx3_formats::lui::parse(&read("DATA/UI/FE.LUI")).unwrap();
+        let strings = Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/FEAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/CRAMER.LOC")).unwrap()]);
+        let font = |n: &str| crate::Metrics::new(&ssx3_formats::sfn::parse(&read(&format!("DATA/FONTS/{n}.SFN"))).unwrap());
+        let (fe, hud) = (font("FEFONT"), font("HUDFONT"));
+        let ctx = Ctx { lui: &lui, strings: &strings, fonts: [&fe, &hud] };
+        let mut f = Frontend::new(&ctx, crate::overlay::first_names(&read("DATA/BE/CHARDB.DBL")), 1);
+        let run = |f: &mut Frontend, n: usize, input: Input| {
+            f.tick(&ctx, &input, input != Input::default());
+            for _ in 1..n {
+                f.tick(&ctx, &Input::default(), false);
+            }
+        };
+        run(&mut f, 320, Input::default());
+        run(&mut f, 120, press(true, None));
+        run(&mut f, 120, Input { option: true, ..Input::default() });
+        for _ in 0..6 {
+            run(&mut f, 20, press(false, Some(1)));
+        }
+        run(&mut f, 300, press(true, None));
+        assert_eq!(f.top(), Some(id::CREDITS));
+        let s = f.stack.iter().find(|s| matches!(s.kind, Kind::Credits(_))).unwrap();
+        let k = s.screens[0].find_name("TextScroll").unwrap();
+        let ui::Data::ScrollText(t) = &s.screens[0].elements[k].data else { panic!() };
+        assert!(t.lines.len() > 100, "{}", t.lines.len());
+        let mut out = ui::Output::default();
+        f.draw(&ctx, &mut out);
+        let n = out.quads().count();
+        f.stack.retain(|s| matches!(s.kind, Kind::Credits(_)));
+        let mut alone = ui::Output::default();
+        f.draw(&ctx, &mut alone);
+        assert!(n > 0 && alone.quads().count() > 20, "{n} {}", alone.quads().count());
     }
 
     #[test]
