@@ -1144,9 +1144,12 @@ pub fn board_shadow(extracted: &Path, rider: &str, worn: Option<&[i16]>) -> Vec<
     out
 }
 
-/// The characters 10–16 a seat can draw (`gmhandler_seat_shuffle`), by
-/// their files' prefix: the outfit data's characters 10–16.
-pub const EXTRA_RIDERS: [&str; 7] = ["brodi", "eddie", "jp", "luther", "marisol", "marty", "seeiah"];
+/// The extra characters 10–29 a rider can draw (an AI seat's 10–16 from
+/// `gmhandler_seat_shuffle`, the player's cheat character any of them), by
+/// their part files' prefix in the outfit data.
+pub const EXTRA_RIDERS: [&str; 20] = [
+    "brodi", "eddie", "jp", "luther", "marisol", "marty", "seeiah", "hiro", "jurgen", "luthern", "stretch", "bessy", "bunny", "churchill", "skel", "snowman", "yeti", "unknown", "beaver", "abom",
+];
 
 /// A rider's name as the port passes it around: a character's file prefix
 /// (`mac`), or an override character's worn over a base character's,

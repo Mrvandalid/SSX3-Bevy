@@ -97,6 +97,11 @@ pub struct Setup {
     pub characters: [u8; 2],
     /// Each player's pad (the slot's profile, `0x1472C8`).
     pub pads: [u8; 2],
+    /// Each player's cheat character (the slot's byte `+0x12`, set by
+    /// `0x1474A8` from the cheat character select and the character
+    /// select's moves, read by `0x147410` and the race's `rider_override`):
+    /// 0 none, else the extra character 10–29 drawn for the character.
+    pub overrides: [u8; 2],
     /// Online (`fe_set_online`, gp−0x1680).
     pub online: bool,
     /// gp−0x171C: Multiplayer's circuit.
@@ -117,7 +122,7 @@ pub struct Setup {
 
 impl Default for Setup {
     fn default() -> Setup {
-        Setup { mode: 0, characters: [4, 4], pads: [0, 1], online: false, circuit: false, event_type: 0, rules: Rules::default(), event: 0, kind: 0 }
+        Setup { mode: 0, characters: [4, 4], pads: [0, 1], overrides: [0; 2], online: false, circuit: false, event_type: 0, rules: Rules::default(), event: 0, kind: 0 }
     }
 }
 
@@ -2269,6 +2274,8 @@ impl Owner for FeOwner<'_> {
                         if let Some(c) = character {
                             core.show_stats(screen, c);
                             core.setup.characters[p] = c;
+                            // The state's `+0x4C` (0) as the cheat character.
+                            core.setup.overrides[p] = 0;
                         }
                     }
                     2 => screen.elements[element].set(flag::VISIBLE, false),
@@ -2277,6 +2284,8 @@ impl Owner for FeOwner<'_> {
                     5 => {
                         if let Some(c) = character {
                             core.setup.characters[p] = c;
+                            // The state's `+0x4C` (0) as the cheat character.
+                            core.setup.overrides[p] = 0;
                         }
                         let next = core.flow_next(&from, value);
                         core.go(next);
@@ -2574,6 +2583,7 @@ impl FeOwner<'_> {
             Kind::CheatChar(c) => {
                 if c.event(screen, element, event) {
                     if c.done {
+                        self.core.setup.overrides[usize::from(c.player).min(1)] = c.chosen as u8;
                         self.core.requests.push(Request::Cheat { player: c.player, id: c.chosen });
                     }
                     self.core.ops.push(Op::CloseTop);

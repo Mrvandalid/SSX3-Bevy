@@ -425,7 +425,13 @@ fn start_race(args: &crate::Args, fe: &Fe, commands: &mut Commands) {
 /// The race a setup makes: the player's character's rider on the event's
 /// course (the stream index's location named by its code, `Setup::course`).
 pub fn race_setup(args: &crate::Args, setup: &ssx3_hud::frontend::Setup) -> crate::mode::RaceSetup {
-    let rider = RIDERS[usize::from(setup.characters[0]).min(9)];
+    // The slot's cheat character (`0x147410`, `rider_override`): that extra
+    // character's outfit over the character's, which it rides as.
+    let base = RIDERS[usize::from(setup.characters[0]).min(9)];
+    let rider = match crate::rider::EXTRA_RIDERS.get(usize::from(setup.overrides[0]).wrapping_sub(10)) {
+        Some(over) => crate::rider::dressed(over, base),
+        None => base.to_string(),
+    };
     let sdb = std::path::Path::new(&args.world).with_extension("sdb");
     let locations = std::fs::read(&sdb).ok().and_then(|d| ssx3_formats::world::sdb::location_names(&d).ok()).unwrap_or_default();
     let location = match locations.iter().position(|n| n.eq_ignore_ascii_case(setup.course())) {
@@ -437,7 +443,7 @@ pub fn race_setup(args: &crate::Args, setup: &ssx3_hud::frontend::Setup) -> crat
         }
     };
     info!("the race: {rider} at {} ({}, location {location})", setup.event_name(), setup.course());
-    crate::mode::RaceSetup { location: Some(location), rider: Some(rider.to_string()), frontend: Some(setup.clone()), arrive: false }
+    crate::mode::RaceSetup { location: Some(location), rider: Some(rider), frontend: Some(setup.clone()), arrive: false }
 }
 
 
