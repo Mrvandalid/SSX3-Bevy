@@ -1107,6 +1107,18 @@ impl Tricks {
         {
             *t = crate::fpu::add(*t, step);
         }
+        // With an Uber grind on (`trick+0x70`) the leave pays nothing: the
+        // rail's spin, distance and kind are cleared (`+0x34`, `+0x24` = −1,
+        // `+0x20`), the bonus `+0x1C` kept; the next jump is "Rail To" still.
+        if board.rail.is_none()
+            && self.uber_grind.is_some()
+            && let Some(piece) = self.rail.take()
+        {
+            if let Some(off) = &mut board.rail_off {
+                off.1 = piece.anim;
+            }
+            self.rail_to = true;
+        }
         if board.rail.is_none()
             && let Some(piece) = self.rail.take()
         {

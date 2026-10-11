@@ -88,7 +88,7 @@ snowjam-zoe-7.csv	value: body	1207	184
 snowjam-zoe-7.csv	value: crouch	51	4
 snowjam-zoe-7.csv	value: height	37	6
 snowjam-zoe-7.csv	value: lean	43	2
-snowjam-zoe-7.csv	value: meter	130	3
+snowjam-zoe-7.csv	value: meter	77	2
 snowjam-zoe-7.csv	value: speed cap	23	3
 snowjam-zoe-7.csv	value: spring	61	1
 snowjam-zoe-7.csv	value: stance	3	2
@@ -123,7 +123,7 @@ snowjam-zoe-8.csv	value: body	1222	149
 snowjam-zoe-8.csv	value: crouch	2	1
 snowjam-zoe-8.csv	value: height	14	10
 snowjam-zoe-8.csv	value: lean	9	1
-snowjam-zoe-8.csv	value: meter	89	8
+snowjam-zoe-8.csv	value: meter	86	8
 snowjam-zoe-8.csv	value: speed cap	110	8
 snowjam-zoe-8.csv	value: spring	1	1
 snowjam-zoe-8.csv	value: stance	3	2
@@ -180,7 +180,7 @@ snowjam-zoe-10.csv	value: board root	371	46
 snowjam-zoe-10.csv	value: body	656	88
 snowjam-zoe-10.csv	value: height	12	5
 snowjam-zoe-10.csv	value: lean	14	2
-snowjam-zoe-10.csv	value: meter	54	4
+snowjam-zoe-10.csv	value: meter	53	3
 snowjam-zoe-10.csv	value: speed cap	33	2
 snowjam-zoe-10.csv	value: surface	1	1
 snowjam-zoe-11.csv	others: in another physics mode	282	45
@@ -228,7 +228,7 @@ snowjam-zoe-12.csv	value: align	1	1
 snowjam-zoe-12.csv	value: board root	116	22
 snowjam-zoe-12.csv	value: body	311	78
 snowjam-zoe-12.csv	value: height	1	1
-snowjam-zoe-12.csv	value: meter	49	2
+snowjam-zoe-12.csv	value: meter	45	2
 snowjam-zoe-12.csv	value: surface	1	1
 snowjam-zoe-13.csv	others: in another physics mode	91	57
 snowjam-zoe-13.csv	others: over 10 cm	349	28
@@ -253,7 +253,7 @@ snowjam-zoe-13.csv	value: body	711	149
 snowjam-zoe-13.csv	value: crouch	1	1
 snowjam-zoe-13.csv	value: height	6	6
 snowjam-zoe-13.csv	value: lean	2	2
-snowjam-zoe-13.csv	value: meter	167	3
+snowjam-zoe-13.csv	value: meter	166	2
 snowjam-zoe-13.csv	value: speed cap	1	1
 snowjam-zoe-13.csv	value: spring	1	1
 snowjam-zoe-13.csv	value: surface	146	3
@@ -280,7 +280,7 @@ snowjam-zoe-14.csv	value: body	741	173
 snowjam-zoe-14.csv	value: crouch	18	2
 snowjam-zoe-14.csv	value: height	4	4
 snowjam-zoe-14.csv	value: lean	38	3
-snowjam-zoe-14.csv	value: meter	419	3
+snowjam-zoe-14.csv	value: meter	415	2
 snowjam-zoe-14.csv	value: speed cap	1	1
 snowjam-zoe-14.csv	value: surface	2	2
 metrocity-allegra-2-race.csv	others: in another physics mode	199	76
@@ -313,7 +313,7 @@ metrocity-allegra-2-race.csv	value: body	839	165
 metrocity-allegra-2-race.csv	value: crouch	38	5
 metrocity-allegra-2-race.csv	value: height	29	12
 metrocity-allegra-2-race.csv	value: lean	24	4
-metrocity-allegra-2-race.csv	value: meter	324	8
+metrocity-allegra-2-race.csv	value: meter	282	7
 metrocity-allegra-2-race.csv	value: speed cap	77	9
 metrocity-allegra-2-race.csv	value: spring	2	2
 metrocity-allegra-2-race.csv	value: stance	1	1
