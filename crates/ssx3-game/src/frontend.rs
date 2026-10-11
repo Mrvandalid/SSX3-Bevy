@@ -109,8 +109,14 @@ impl Resume {
 /// the credits' and the online terms' that `0x195C18` loads
 /// (the game manager's `+0x8C` and its `+0x1C`).
 fn load_strings(extracted: &std::path::Path, language: u32) -> ui::Strings {
+    locale_strings(extracted, &["CMN", "FE", "CR", "TOS"], language)
+}
+
+/// The string tables `tables` (`CMN`, `FE`, `OV`, …) in a language (the
+/// options word's bits 22–24, [`load_strings`]).
+pub(crate) fn locale_strings(extracted: &std::path::Path, tables: &[&str], language: u32) -> ui::Strings {
     let lang = ["AMER", "FREN", "GRMN", "SPAN"].get(language as usize).copied().unwrap_or("AMER");
-    ui::Strings(["CMN", "FE", "CR", "TOS"].iter().filter_map(|t| std::fs::read(extracted.join(format!("DATA/LOCALE/{t}{lang}.LOC"))).ok().and_then(|d| ssx3_formats::loc::parse(&d).ok())).collect())
+    ui::Strings(tables.iter().filter_map(|t| std::fs::read(extracted.join(format!("DATA/LOCALE/{t}{lang}.LOC"))).ok().and_then(|d| ssx3_formats::loc::parse(&d).ok())).collect())
 }
 
 /// The FEModule's load (`femodule_load`, `0x1A1EF8`): `FE.LUI` and
@@ -246,6 +252,8 @@ fn career_views(fe: &mut Fe, career: &crate::save::Career) {
     // last places (none without a profile: a new career).
     let places = std::array::from_fn(|c| career.card.profile.as_ref().and_then(|p| p.last_place(c)).map(|e| e as u8));
     fe.fe.set_last_places(places);
+    // What the event select's map offers each character: its career's.
+    fe.fe.set_careers(std::array::from_fn(|c| career.map_career(c).unwrap_or_default()));
     // The outfits and money the outfit shop shows: the career's.
     fe.fe.set_wardrobe(ssx3_hud::charequip::Wardrobe { bolt: fe.bolt.clone(), states: (0..10).map(|c| career.outfit_states(c)).collect(), money: std::array::from_fn(|c| career.money(c)) });
     // The stats the character select shows and the lodge sells, and the

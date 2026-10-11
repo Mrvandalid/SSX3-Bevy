@@ -178,8 +178,9 @@ pub(crate) fn trick_event(args: &Args, setup: &crate::mode::RaceSetup, you: &str
     let code = ssx3_hud::eventselect::EVENTS.get(usize::from(event)).map_or("", |e| e.1);
     let seat = ssx3_ride::event::Seat {
         character: character as i32,
-        // `0x147410` of the player: a new profile's 0 (no special outfit).
-        character_override: 0,
+        // `0x147410` of the player: the slot's cheat character (NewPlayer's
+        // `+0x12`, the front end's `Setup::overrides`), which `you` wears.
+        character_override: crate::rider::override_of(you),
         rival: ssx3_ride::rivals::event_rival(code, character) as i32,
         // A new career's 1 (`newplayer_difficulty` after a reset).
         difficulty: career.difficulty(character).unwrap_or(1),
@@ -249,7 +250,8 @@ pub(crate) fn race_event(args: &Args, setup: &crate::mode::RaceSetup, you: &str,
     let code = ssx3_hud::eventselect::EVENTS.get(usize::from(event)).map_or("", |e| e.1);
     let seat = ssx3_ride::event::Seat {
         character: character as i32,
-        character_override: 0,
+        // `gmhandler_seat_heat`: the player's slot's override is `0x147410`.
+        character_override: crate::rider::override_of(you),
         rival: ssx3_ride::rivals::event_rival(code, character) as i32,
         difficulty: 1,
     };

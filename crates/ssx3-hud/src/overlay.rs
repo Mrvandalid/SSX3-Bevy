@@ -1381,8 +1381,8 @@ impl Overlays {
     /// Map); with a DNF shown option 0 Go To Map. The options (`0x46E0C8`:
     /// Next Heat, Restart, Replay, Records, Quit) on `overlayOpt0`–`4`,
     /// the first `kT_OVRCMNFinalRound` when it is Next Heat with `+0x70` at
-    /// 3. (The player's DNF is the given-up flag, `0x5360D0`; the port
-    /// takes the DNF mark.)
+    /// 3. The player's DNF is its given-up flag (`0x5360D0`, the Give Up
+    /// dialog's), not the DNF mark a time up leaves.
     fn fs_standings_setup(&mut self, ctx: &Ctx, s: &mut State) {
         if !load(ctx, s, "42freestyle_standings", true) {
             return;
@@ -1411,7 +1411,8 @@ impl Overlays {
             set_key(s, "heat1", "kT_OVRCMNScoreColon");
         }
         let final_round = heat == 1 && info.next_heat == 3;
-        let player_dnf = info.dnf.get(info.player).copied().unwrap_or(false);
+        // The player's given-up flag (`0x5360D0` + its slot × 4).
+        let player_dnf = info.given_up;
         let run = |r: usize, slot: usize| info.runs.get(r).and_then(|row| row.get(slot)).copied().unwrap_or(0);
         let mut dnf_shown = false;
         for (i, &slot) in info.order.iter().enumerate() {

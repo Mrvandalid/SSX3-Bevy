@@ -163,7 +163,7 @@ fn enter(mut commands: Commands, args: Res<crate::Args>, loading: Option<ResMut<
 
 /// A loading screen's files (`gameloadscreen_load` `0x232CF8`, `feload_load`
 /// `0x233310`): its `.LUI` and shape file, the fonts, the strings.
-fn load_ui(root: &std::path::Path, images: &mut Assets<Image>, name: &str, canvas: &mut Canvas) -> Option<Ui> {
+fn load_ui(root: &std::path::Path, images: &mut Assets<Image>, name: &str, canvas: &mut Canvas, language: u32) -> Option<Ui> {
     let read = |p: &str| std::fs::read(root.join(p)).ok();
     let lui = ssx3_formats::lui::parse(&read(&format!("DATA/UI/{name}.LUI"))?).ok()?;
     let sfn = |n: &str| read(&format!("DATA/FONTS/{n}.SFN")).and_then(|d| ssx3_formats::sfn::parse(&d).ok());
@@ -171,7 +171,8 @@ fn load_ui(root: &std::path::Path, images: &mut Assets<Image>, name: &str, canva
     let shapes = read(&format!("DATA/UI/{name}_1.SSH")).and_then(|d| ssx3_formats::ssh::decode(&d).ok()).unwrap_or_default();
     canvas.images = shapes.into_iter().map(|i| crate::canvas::image(images, i.width, i.height, i.rgba)).collect();
     canvas.atlases = vec![crate::canvas::font_atlas(images, &fefont), crate::canvas::font_atlas(images, &hudfont)];
-    let strings = ui::Strings(["CMNAMER", "FEAMER", "OVAMER"].iter().filter_map(|t| read(&format!("DATA/LOCALE/{t}.LOC")).and_then(|d| ssx3_formats::loc::parse(&d).ok())).collect());
+    // In the options' language (bits 22–24).
+    let strings = crate::frontend::locale_strings(root, &["CMN", "FE", "OV"], language);
     let fonts = [ssx3_hud::Metrics::new(&fefont), ssx3_hud::Metrics::new(&hudfont)];
     Some(Ui { lui, strings, fonts })
 }
@@ -186,7 +187,7 @@ fn load_screen(loading: &mut Loading, args: &crate::Args, setup: Option<&crate::
     let mode = setup.and_then(|s| s.frontend.as_ref()).map_or(1, |f| f.mode);
     let root = extracted(args);
     let name = if loading.to_race { "GL" } else { "FL" };
-    let Some(ui) = load_ui(&root, images, name, &mut loading.canvas) else {
+    let Some(ui) = load_ui(&root, images, name, &mut loading.canvas, career.options >> 22 & 7) else {
         warn!("the loading screen: no {name}.LUI");
         return;
     };
@@ -237,7 +238,10 @@ fn load_screen(loading: &mut Loading, args: &crate::Args, setup: Option<&crate::
         let pic = picture(root.join(format!("DATA/UI/COURSPIC.BIG/{}.ssh", loading::course_picture(fe.event))));
         let names = std::fs::read(root.join("DATA/BE/CHARDB.DBL")).map(|d| loading::full_names(&d)).unwrap_or_default();
         let stats = career.stats(character);
-        let info = loading::EventInfo { event: fe.event, kind: fe.kind, rider: names.get(character).cloned().unwrap_or_default(), level: stats.average_level() as i32 };
+        // The level 1 with the player's rules word's bit 1 (the bragging
+        // rights' base character).
+        let level = if fe.rules.flags >> 1 & 1 != 0 { 1 } else { stats.average_level() as i32 };
+        let info = loading::EventInfo { event: fe.event, kind: fe.kind, rider: names.get(character).cloned().unwrap_or_default(), level };
         LoadScreen::game(&ctx, &info, fe.peak(), fe.event_name(), pic)
     } else if career.event_done && mode == 2
         && let Some(results) = career.mp_results

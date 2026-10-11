@@ -343,6 +343,12 @@ pub struct Hud {
     /// `rand_clock() & 1` at `hud_setup`, the other each time the trick
     /// level's message reaches its end.
     pub uber_hint: usize,
+    /// Whether the view's rider has seen the hints (`profile_hint_seen`
+    /// with 1 or 2, `0x1EBA5C`: its profile character's events started,
+    /// `+0xACC`, against the masks `0x18924C` and `0x21A490` at
+    /// `0x45A3E4`); the update then clears the hints (0x1000000) for the
+    /// view. A new profile hasn't.
+    pub hints_seen: bool,
     /// The song box (`+0x190`–`+0x3B4`).
     pub song: song::SongBox,
     /// `+0xC94`: "Press X to skip"'s blink, a cycle of 2 s (−1 off).
@@ -409,6 +415,7 @@ impl Default for Hud {
             hide: 0,
             hidden: false,
             uber_hint: 0,
+            hints_seen: false,
             song: song::SongBox::default(),
             skip_blink: -1.0,
             skip_text: String::new(),
@@ -641,7 +648,11 @@ impl Hud {
         let Some(mut s) = self.second.take() else { return };
         std::mem::swap(&mut self.view, &mut s.view);
         std::mem::swap(&mut self.feed, &mut s.feed);
+        // The second player's rider has no profile of its own here: its
+        // hints unseen.
+        let seen = std::mem::take(&mut self.hints_seen);
         self.update_view(you);
+        self.hints_seen = seen;
         std::mem::swap(&mut self.view, &mut s.view);
         std::mem::swap(&mut self.feed, &mut s.feed);
         self.second = Some(s);
@@ -665,6 +676,11 @@ impl Hud {
             v.finish = if you.time_up { 2 } else { 1 };
             v.clear = !flags::FINISH;
             return;
+        }
+        // The hints off for a rider whose character has seen them
+        // (`0x1EBA58`–`0x1EBA90`).
+        if self.hints_seen {
+            v.clear |= flags::HINTS;
         }
         // The trick messages' icons, one at a time: with the clock, a
         // checkpoint's or a challenge's split (0x29–0x2B) hides them all

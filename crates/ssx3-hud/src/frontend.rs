@@ -558,8 +558,9 @@ struct Core {
     any_button: bool,
     /// The map's globals (gp−0xB5C…gp−0xB4C).
     map: eventselect::Globals,
-    /// What the career opens on the map (a new career's).
-    career: eventselect::Career,
+    /// What each character's career opens on the map (a new career's until
+    /// the career in memory is given, [`Fe::set_careers`]).
+    careers: [eventselect::Career; 10],
     /// The async loader (the FEModule's `+0x11C`).
     textures: AsyncTextures,
     /// Each character's last place on the mountain (its record's `+0x27C`),
@@ -660,7 +661,7 @@ impl Frontend {
             sounds: Vec::new(),
             any_button: false,
             map: eventselect::Globals::default(),
-            career: eventselect::Career::default(),
+            careers: [eventselect::Career::default(); 10],
             textures: AsyncTextures::default(),
             last_places: [None; 10],
             wardrobe: charequip::Wardrobe::default(),
@@ -837,6 +838,12 @@ impl Frontend {
     /// `+0x27C`, none for a new career), which World Circuit starts from.
     pub fn set_last_places(&mut self, places: [Option<u8>; 10]) {
         self.core.last_places = places;
+    }
+
+    /// What each character's career offers on the event select's map (its
+    /// passes, medals, paths and bests).
+    pub fn set_careers(&mut self, careers: [eventselect::Career; 10]) {
+        self.core.careers = careers;
     }
 
     /// The characters' full names by number (`charDB`'s `+0x00`).
@@ -1392,7 +1399,10 @@ impl Frontend {
                     let mut owner = FeOwner { core: &mut self.core, kind: &mut s.kind };
                     screen.menu_select(ctx, &mut owner, k, item);
                 }
-                let map = Map::new(ctx, &mut screen, &mut self.core.map, &self.core.career, &mut self.core.textures);
+                // The player's character's career (`player_peak_locked`,
+                // the first used slot's character).
+                let career = self.core.careers[usize::from(self.core.setup.characters[0]).min(9)];
+                let map = Map::new(ctx, &mut screen, &mut self.core.map, &career, &mut self.core.textures);
                 s.kind = Kind::EventSelect { map: Some(Box::new(map)) };
                 {
                     let mut owner = FeOwner { core: &mut self.core, kind: &mut s.kind };

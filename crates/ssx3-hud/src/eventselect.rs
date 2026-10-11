@@ -231,8 +231,8 @@ pub struct Globals {
     pub peak: u32,
 }
 
-/// What the career says the map may offer (the character save; a new
-/// career here: `docs/deviations.md`).
+/// What the career says the map may offer (the character save: the
+/// career in memory's, a new career's without a profile).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Career {
     /// Peaks 2 and 3 shut (`player_peak_locked`, `0x146008`: the record's

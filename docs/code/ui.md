@@ -612,7 +612,7 @@ The pause menu's Messages (option 12) opens it (vtable `0x473F58`, constructor `
 | `0x1F2330`, `0x1F2628`, `0x1F2DF8` | — | skim | Text-and-panel widgets (message texts use `0x1F2DF8`). |
 | `0x21E1F8`, `0x21ED90`, `0x220108` | `hud_draw_position`, `hud_draw_pip`, `hud_draw_speed` | read | Above (*The race's elements in detail*). |
 | `0x21D9E8`, `0x21F380` | `hud_draw_recover_bar`, `hud_draw_stars` | read | *Trick messages drawn*, the handlers' helpers (the bar's hint, `0x1E95E8`, and `0x147618` not followed). |
-| `0x145E68`, `0x152458` | `profile_hint_seen`, `profile_hint_flag` | read | Whether the profile's character has seen hint 1 or 2 (the save record's `+0xACC` against `0x45A3E0`'s masks): clears the hint flag 0x1000000 (*The view's icon*). |
+| `0x145E68`, `0x152458` | `profile_hint_seen`, `profile_hint_flag` | read, ported | Whether the view's rider's profile character has seen hint n: its events started (the record's `+0xACC`) against mask n of `0x45A3E0` (0x64923, 0x18924C, 0x21A490); `hud_update` (`0x1EBA58`) asks for 1 and 2 and with either puts 0x1000000 in the view's clear mask (*The view's icon*; `ssx3_hud::Hud::hints_seen`, 2026-10-12). |
 | `0x21F9F8`, `0x21FD80` | — | skim | HUD widgets: `0x21F9F8` "%d/%d"; the rest not followed. |
 | `0x2204E8`, `0x220B18` | `hud_draw_song_box`, `hud_draw_skip_prompt` | read | The song box and "Press X to skip" (*The draw*, step 2). Ported. |
 | `0x391138`, `0x3912D8`, `0x391598`, `0x391800`, `0x391B00`, `0x391F80`, `0x392458` | `font_new`, `font_load_glyphs`, `font_upload_atlas`, `font_draw`, `font_measure`, `font_wrap`, `font_draw_centred` | read | *Fonts* (render area). |

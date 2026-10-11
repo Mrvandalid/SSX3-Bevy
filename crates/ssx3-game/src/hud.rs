@@ -191,9 +191,9 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
     let overlay = ssh(&mut images, &extracted.join("DATA/UI/OV_1.SSH")).into_iter().map(|(_, i)| i).collect();
     let particle = ssh(&mut images, &extracted.join("DATA/TEXTURES/PARTICLE.SSH")).into_iter().find(|(n, _)| n == "part").map(|(_, i)| i);
     let fonts = [font_atlas(&mut images, &fe), font_atlas(&mut images, &hudfont)];
-    // The race's strings: the common table and the overlays', in English
-    // (the options' language, bits 22–24, at 0).
-    let strings = ui::Strings(["CMNAMER", "OVAMER"].iter().filter_map(|t| std::fs::read(extracted.join(format!("DATA/LOCALE/{t}.LOC"))).ok().and_then(|d| ssx3_formats::loc::parse(&d).ok())).collect());
+    // The race's strings: the common table and the overlays', in the
+    // options' language (bits 22–24).
+    let strings = crate::frontend::locale_strings(extracted, &["CMN", "OV"], career.options >> 22 & 7);
     commands.spawn((
         Camera2d,
         HudCamera,
@@ -669,6 +669,7 @@ pub fn tick(
     // distance left.
     let projected: Vec<i32> = race.racers.iter().map(|r| ssx3_ride::event::projected_score(r.tricks.score as i32, r.length, r.tracking.left)).collect();
     let mut trick_results = Vec::new();
+    let mut meter = None;
     let you = ride.race.racers.first().map_or(4, |r| r.board.character);
     let player_name = hud.flow.overlays.info.slot_name(&hud.strings, 0);
     if let Some(t) = &mut ride.trick {
@@ -678,6 +679,18 @@ pub fn tick(
             let drift = t.event.result(k, score as i32, dnf, over, &riding, |j| projected[j]);
             career.drift(&player_name, you, 0, drift);
             trick_results.push((k, t.event.results[k]));
+            // Once the race is over every path of `score_results` ends
+            // (`0x239730`) by setting the first human player's meter
+            // (`+0x40` → `+0x18` → `Rider+0x2F8`) by the place of the first
+            // slot with a profile (`newplayer_nth_used_slot(…, 0)`, yours):
+            // 0.7 first (gp−0x5164), 0.35 second (gp−0x5160), else empty.
+            if over && let Some(place) = t.event.reward_place {
+                meter = Some(match place {
+                    0 => 0.7,
+                    1 => 0.35,
+                    _ => 0.0,
+                });
+            }
             // `rider_result_submit` once the event is done (`+0x9C`):
             // `score_event_finished` for a rider with a profile (yours, slot
             // 0), in World Circuit outside free ride.
@@ -692,6 +705,11 @@ pub fn tick(
         let info = &mut hud.flow.overlays.info;
         trick_info(info, &t.event);
         info.player_out = dnf;
+    }
+    if let Some(m) = meter
+        && let Some(r) = ride.race.racers.iter_mut().find(|r| matches!(r.control, ssx3_ride::race::Control::Player))
+    {
+        r.tricks.meter = m;
     }
     // A challenge's results (`crate::challenge`), then, the event done
     // (`+0x9C`), `score_event_finished` with NewRace's event as the run
@@ -1476,6 +1494,11 @@ pub fn tick(
     r.challenge.clone_from(&hud.mission_hud);
     // The HUD option (bits 30–31 of the options word).
     hud.hud.option = career.options >> 30;
+    // `profile_hint_seen` with 1 and 2: your character's events started
+    // against the masks at `0x45A3E4` (the second view's rider has no
+    // profile in the port: `Hud::update_second` takes it as unseen).
+    let you = ride.race.racers.first().map_or(4, |r| r.board.character);
+    hud.hud.hints_seen = career.events_done(you) & (0x0018_924C | 0x0021_A490) != 0;
     hud.hud.update(&r, &p);
     if two {
         hud.hud.update_second(&player_now(&ride.race, 1, None));
@@ -1690,6 +1713,7 @@ fn draw(
     mut shapes: Shapes,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ColorMaterial>>,
+    career: Res<crate::save::Career>,
 ) {
     let (Some(ride), Some(mut hud)) = (ride, hud) else { return };
     let hud = &mut *hud;
@@ -1709,7 +1733,7 @@ fn draw(
             // Each view's rider: yours, and in split screen player 2's.
             let p2 = (ride.second.is_some() && ride.race.racers.len() > 1).then(|| player_now(&ride.race, 1, None));
             let views: Vec<&ssx3_hud::Player> = std::iter::once(&p).chain(p2.as_ref()).collect();
-            items.extend(hud.hud.draw_views(&hud.assets, &r, &views, ssx3_hud::draw::Options::from_word(ssx3_hud::draw::OPTIONS_START)).into_iter().map(Item::Quad));
+            items.extend(hud.hud.draw_views(&hud.assets, &r, &views, ssx3_hud::draw::Options::from_word(career.options)).into_iter().map(Item::Quad));
         }
         items.extend(out.items);
     }
