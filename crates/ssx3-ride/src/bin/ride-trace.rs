@@ -336,7 +336,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let mut layers = if row.inst2[0].is_some() {
                 format!(" | game L2 [{}] [{}] port [{} {:.3} {:.2}] [{}]", inst(row.inst2[0]), inst(row.inst2[1]), c.current.clip, c.current.time, c.weight, fading.join(", "))
             } else {
-                String::new()
+                format!(" | port [{} {:.3} {:.2}] [{}] crouch {:.3} charge {:.3}", c.current.clip, c.current.time, c.weight, fading.join(", "), b.crouch.value, b.charge)
             };
             // Layer 1: the game's newest instance; the port's reaction or
             // glance (its weight `+0x94` fading out), its overlays (clip

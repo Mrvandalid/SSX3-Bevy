@@ -1101,6 +1101,7 @@ fn take_wobble(r: &mut crate::race::Racer, s: &Seen, inst: Option<Instance>, rai
     // (`state_ride_leave`).
     b.leave_riding(false);
     b.wobble = Some((anim, time));
+    b.charge = 0.0;
     if s.mode != 4 {
         b.leave_rail();
     }

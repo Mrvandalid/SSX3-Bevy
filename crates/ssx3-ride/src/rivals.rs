@@ -602,6 +602,10 @@ pub(crate) fn bump(board: &mut Board, n: Vec3, into: f32, rand: &mut Rand) {
         }
     };
     board.wobble = Some((anim, 0.0));
+    // State 3 replaces the crouch (state 2) the jump may have started: the
+    // port's crouch is its charge, which no release ends now (no ollie
+    // while wobbling), so it goes with the state.
+    board.charge = 0.0;
 }
 
 /// Two riders' contact (`rider_contact`, `0x107888`), once a tick: bodies
@@ -933,8 +937,11 @@ mod tests {
         };
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
         b.vel = Vec3::X * 1000.0;
+        // Crouching (the jump held a tick): the wobble ends the crouch.
+        b.charge = 1.0 / 60.0;
         assert!(!knock(&mut b, 300.0, Vec3::Y, Some(1), &mut Rand::default()));
         assert!(b.wobble.is_some() && b.crash.is_none());
+        assert_eq!(b.charge, 0.0);
         assert!(b.puffs.is_empty());
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
         let at = b.pos;
