@@ -3113,10 +3113,18 @@ impl Board {
                 normal = 0.0;
             }
             // The edge: the normal force, at most 2 × P[0], tilted toward the
-            // side by θ (pressing harder by 1 / cos θ).
-            let kmh = v0.length() * KMH;
+            // side by θ (pressing harder by 1 / cos θ). The curves read the
+            // whole velocity's speed as the step began, before the cap
+            // (`+0x1E0`'s length, `0x13D898`, which the step keeps in `$f23`).
+            // θ in the game's order and degrees-to-radians factor
+            // (`0x13DC24`–`0x13DC50`).
+            let kmh = speed * KMH;
             let (low, high) = (EDGE_LOW.at(kmh), EDGE_HIGH.at(kmh));
-            let theta = (su.edge_angle * (low + (self.stats.edging() + 1.0) * (high - low)) * l).to_radians();
+            let theta = {
+                use crate::fpu::{add, mul};
+                let d = high - low;
+                mul(mul(mul(su.edge_angle, add(low, add(mul(self.stats.edging(), d), d))), 0.017_453_294), l)
+            };
             let c = theta.cos();
             let k = normal.min(2.0 * su.gravity) / c;
             let edge = n * (normal - k) + (n * c + side * theta.sin()) * k;
@@ -3172,7 +3180,7 @@ impl Board {
             // `+0x2FC` × 4 + 1), only with a boost).
             let mut grip = if (vs < 0.0 && l > 0.0) || (vs > 0.0 && l < 0.0) { -su.side_grip * SIDE_GRIP.at(vf.abs() * KMH) * l.abs() * vs } else { 0.0 };
             if self.boost > 0.0 {
-                grip *= 1.0 / (self.boost * 4.0 + 1.0);
+                grip *= 1.0 / (self.boost * 4.008_637_4 + 1.0);
             }
 
             let mut acc = Vec3::NEG_Z * su.gravity + edge + ground_fwd * (friction + push) + side * grip;
