@@ -62,6 +62,7 @@ mod frontend;
 mod glow;
 mod gs;
 mod gs_layer7;
+mod gs_sort;
 mod hud;
 mod in_view;
 mod inspect;

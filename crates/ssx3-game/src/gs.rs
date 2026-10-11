@@ -38,6 +38,7 @@ impl Plugin for GsPlugin {
             MaterialPlugin::<TerrainShadowMaterial>::default(),
             MaterialPlugin::<UnlitMaterial>::default(),
             crate::gs_layer7::Layer7Plugin,
+            crate::gs_sort::GsSortPlugin,
         ));
     }
 }

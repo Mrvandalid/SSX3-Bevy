@@ -473,6 +473,12 @@ fn own_material(materials: &mut Assets<crate::gs::ModelMaterial>, material: &Han
     }
 }
 
+/// Whether a model's mesh is drawn in the sorted bucket (blended), by its
+/// object's depth key (`crate::gs_sort`).
+fn sorted(materials: &Assets<crate::gs::ModelMaterial>, material: &Handle<crate::gs::ModelMaterial>) -> bool {
+    materials.get(material).is_some_and(|m| m.blend && !m.layer7)
+}
+
 /// A mesh's material and, alpha-tested, its failing pixels'
 /// ([`crate::gs::ModelMaterial::failing`]).
 type PieceMaterials = (Handle<crate::gs::ModelMaterial>, Option<Handle<crate::gs::ModelMaterial>>);
@@ -705,7 +711,10 @@ fn spawn_models(
                 }
                 e.with_children(|c| {
                     for (mesh, material) in &objects[k] {
-                        c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone())));
+                        let mut piece = c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone())));
+                        if sorted(builder.materials, material) {
+                            piece.insert(crate::gs_sort::SortPoint::Object(Vec3::ZERO));
+                        }
                     }
                 });
                 entities.push(e.id());
@@ -731,7 +740,11 @@ fn spawn_models(
             for (n, (mesh, material)) in pieces.iter().enumerate() {
                 let object = objects_of[n];
                 let from_model = ssx3_script::world::object_to_model(model, object).inverse();
-                c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(own_material(builder.materials, material, own_set, centre)), Piece { object, slot: slots_of[n], from_model }));
+                let mut piece = c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(own_material(builder.materials, material, own_set, centre)), Piece { object, slot: slots_of[n], from_model }));
+                if sorted(builder.materials, material) {
+                    // The object's origin in the instance's space (Bevy axes).
+                    piece.insert(crate::gs_sort::SortPoint::Object((axes * object_to_model(model, object)).w_axis.truncate()));
+                }
             }
         });
         if own_set {

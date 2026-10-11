@@ -512,12 +512,14 @@ pub fn spawn_worn(
             // by `rider_visible` (`crate::in_view`) and draws every triangle
             // in view, so the parts opt out.
             let cull = bevy::camera::visibility::NoFrustumCulling;
+            // Every part sorts by the root bone (`crate::gs_sort`).
+            let sort = crate::gs_sort::SortPoint::Rider(joints.first().copied().unwrap_or(root));
             // A blended part twice: its failing pixels drawn after it.
             if let Some(failing) = failing {
-                let child = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(failing), skin.clone(), cull.clone())).id();
+                let child = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(failing), skin.clone(), cull.clone(), sort)).id();
                 commands.entity(root).add_child(child);
             }
-            let child = commands.spawn((Mesh3d(mesh), MeshMaterial3d(material), skin, cull)).id();
+            let child = commands.spawn((Mesh3d(mesh), MeshMaterial3d(material), skin, cull, sort)).id();
             commands.entity(root).add_child(child);
         }
     }
