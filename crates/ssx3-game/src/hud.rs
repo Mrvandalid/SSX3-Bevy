@@ -749,6 +749,29 @@ pub fn tick(
         // swap allowed (the section manager's). Only in World Circuit, as
         // [`ssx3_hud::flow::Flow::zone`]: a Quick Play race's world keeps
         // the hubs' and links' volumes the game wouldn't have loaded.
+        // The collectables taken (native 39, `group_collect` `0x30B6C8`):
+        // the saved game's bit, then `rider_collectible_found` (`0x10F338`)
+        // with the race's current peak (`newrace_current_peak`) and its
+        // money (`econ_collectible_value` `0x1511E8`: 500, 1000 on peak 2,
+        // 2000 on peak 3): `trick_reward(3, …)`'s messages and pay, and
+        // `reward_collectible_found`.
+        let collects = std::mem::take(&mut s.scripts.collects);
+        for &(k, group, index) in &collects {
+            let event = hud.flow.overlays.info.event_id as i32;
+            let peak = ssx3_hud::eventselect::EVENTS.get(event as usize).map_or(0, |e| usize::from(e.2));
+            let amount = match peak {
+                1 => 1000,
+                2 => 2000,
+                _ => 500,
+            };
+            if let Some(r) = ride.race.racers.get_mut(k) {
+                r.tricks.reward(3, amount);
+            }
+            career.collectible_found(&player_name, you, event + group, index, peak, amount as u32, &mut || clock.draw());
+        }
+        if !collects.is_empty() {
+            s.scripts.set_collected(&career.collected(you, hud.flow.overlays.info.event_id as i32));
+        }
         for (_, z) in std::mem::take(&mut s.scripts.zones) {
             debug!("tick {}: native 68 {z:?}", hud.ticks);
             match z.mode {

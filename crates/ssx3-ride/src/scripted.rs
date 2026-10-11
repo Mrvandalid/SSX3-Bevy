@@ -36,6 +36,9 @@ pub struct Scripts {
     /// handed to each runtime for its call likewise
     /// ([`ssx3_script::world::Runtime::serial`]).
     serial: u64,
+    /// The challenge group, one for every location (the script manager's
+    /// `+0x2C0`), handed to each runtime for its call likewise.
+    pub group: Option<ssx3_script::world::Group>,
     /// What each location's scripts start from, for a restart.
     origins: Vec<Origin>,
     /// The ride states the start volumes asked for (native 67) since last
@@ -45,6 +48,10 @@ pub struct Scripts {
     /// The streaming zones' calls (native 68) since last taken: the rider
     /// and the call.
     pub zones: Vec<(usize, ssx3_script::world::Zone)>,
+    /// The collectables taken (native 39) since last taken: the rider, the
+    /// group's id and the member's place, for the saved game and the
+    /// rider's credit (`rider_collectible_found`, the game's).
+    pub collects: Vec<(usize, i32, u32)>,
 }
 
 /// Where `world_activate` (`0x101B60`) meets each instance, by location and
@@ -104,6 +111,13 @@ impl Scripts {
     /// [`Scripts::new_in`] under the race's rules: their global flags
     /// (`0x5302D0`, [`crate::rules::Rules::race`]), which native 99 tests.
     pub fn new_with_rules(w: &World, keep: impl Fn(u8) -> bool, modes: [i32; 3], options: u32) -> Self {
+        Self::new_with_save(w, keep, modes, options, &ssx3_script::world::Collected::default())
+    }
+
+    /// [`Scripts::new_with_rules`] with the saved game's collectables, which
+    /// the challenge group's members read as they join (native 38 in World
+    /// Circuit: those found are hidden).
+    pub fn new_with_save(w: &World, keep: impl Fn(u8) -> bool, modes: [i32; 3], options: u32, collected: &ssx3_script::world::Collected) -> Self {
         // One generator through every location's start scripts.
         let mut rand = crate::rand::Rand::default();
         let reach = activation_reach(w);
@@ -114,13 +128,25 @@ impl Scripts {
             .filter_map(|(l, _)| Origin::from_world(w, *l, modes))
             .map(|mut o| {
                 o.options = options;
+                o.collected = collected.clone();
                 o.reach = reach.get(&o.location()).cloned().unwrap_or_default();
                 o
             })
             .collect();
-        let mut serial = 0;
-        let runtimes = origins.iter().map(|o| (o.location(), o.start_from(&mut rand, &mut serial))).collect();
-        Scripts { runtimes, off: HashSet::new(), posed: HashSet::new(), rails_off: HashSet::new(), in_motion: HashSet::new(), boxed: HashSet::new(), rolling: HashSet::new(), rand, serial, origins, ride_states: Vec::new(), zones: Vec::new() }
+        let (mut serial, mut group) = (0, None);
+        let runtimes = origins.iter().map(|o| (o.location(), o.start_with(&mut rand, &mut serial, &mut group))).collect();
+        Scripts { runtimes, off: HashSet::new(), posed: HashSet::new(), rails_off: HashSet::new(), in_motion: HashSet::new(), boxed: HashSet::new(), rolling: HashSet::new(), rand, serial, group, origins, ride_states: Vec::new(), zones: Vec::new(), collects: Vec::new() }
+    }
+
+    /// The saved game's collectables changed (one found): what a restart's
+    /// native 38 reads from now on.
+    pub fn set_collected(&mut self, collected: &ssx3_script::world::Collected) {
+        for o in &mut self.origins {
+            o.collected = collected.clone();
+        }
+        for rt in self.runtimes.values_mut() {
+            rt.collected = collected.clone();
+        }
     }
 
     /// The locations, in order.
@@ -134,9 +160,9 @@ impl Scripts {
     /// the object serial.
     fn lend<R>(&mut self, location: u8, f: impl FnOnce(&mut ssx3_script::world::Runtime) -> R) -> Option<R> {
         let rt = self.runtimes.get_mut(&location)?;
-        (rt.rand, rt.serial) = (self.rand, self.serial);
+        (rt.rand, rt.serial, rt.group) = (self.rand, self.serial, self.group.take());
         let r = f(rt);
-        (self.rand, self.serial) = (rt.rand, rt.serial);
+        (self.rand, self.serial, self.group) = (rt.rand, rt.serial, rt.group.take());
         Some(r)
     }
 
@@ -170,9 +196,9 @@ impl Scripts {
     /// scripts drawing on from `rand` (the game's one generator), then the
     /// collision brought in line, what the old scripts hid or moved put back.
     pub fn restart(&mut self, rand: &mut crate::rand::Rand, world: &mut CollisionWorld) {
-        let mut serial = 0;
-        self.runtimes = self.origins.iter().map(|o| (o.location(), o.start_from(rand, &mut serial))).collect();
-        (self.rand, self.serial) = (*rand, serial);
+        let (mut serial, mut group) = (0, None);
+        self.runtimes = self.origins.iter().map(|o| (o.location(), o.start_with(rand, &mut serial, &mut group))).collect();
+        (self.rand, self.serial, self.group) = (*rand, serial, group);
         self.sync(world);
     }
 
@@ -183,6 +209,8 @@ impl Scripts {
     /// brought in line.
     pub fn reset(&mut self, rand: &mut crate::rand::Rand, world: &mut CollisionWorld) {
         self.rand = *rand;
+        // `scripts_start` clears the challenge group first (`group_clear`).
+        self.group = None;
         for l in self.locations() {
             self.lend(l, |rt| rt.reset());
         }
@@ -465,6 +493,12 @@ impl Scripts {
                 RiderEffect::Shade => r.shade = true,
                 RiderEffect::RideState(s) => self.ride_states.push((k, s)),
                 RiderEffect::Zone(m) => self.zones.push((k, m)),
+                // `group_collect`: sound 5 for the rider
+                // (`sound_rider_effect`), then the saved game and the credit.
+                RiderEffect::Collect { group, index } => {
+                    r.tricks.posts.push(crate::trick::Post::Sound(crate::trick::TrickSound::Effect { kind: 5, amount: 1.0 }));
+                    self.collects.push((k, group, index));
+                }
                 // Kind 3 a multiplier in the air or on a rail, 4 a meter
                 // gain, 6 points (`docs/code/scripts.md`, *Rider effects*).
                 RiderEffect::Meter(3, v) => {

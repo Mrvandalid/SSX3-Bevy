@@ -110,6 +110,26 @@ pub struct Session {
     pub earnings_goal: u32,
     pub total: u32,
     pub log: Vec<Granted>,
+    /// The explore path's live goals by peak (`0x440B48`, `0x440B58`): the
+    /// collectibles and the big challenges the next tier needs, 0 past the
+    /// best (`reward_collectible_goal`, `reward_challenge_goal`, set by
+    /// `reward_event_start`).
+    pub collectible_goals: [i32; 3],
+    pub challenge_goals: [i32; 3],
+}
+
+/// `reward_collectible_goal` (`0x158CF0`), `reward_challenge_goal`
+/// (`0x158DC8`): of the four tiers those better than `tier` (any, below them
+/// all: `reward_meets` with −1 held), the smallest threshold; 0 when none.
+fn next_goal(thresholds: &[i32; 4], tier: i32) -> i32 {
+    let mut goal = 0;
+    for (k, &th) in thresholds.iter().enumerate() {
+        let meets = tier == -1 || (k as i32) < tier;
+        if meets && (goal == 0 || th < goal) {
+            goal = th;
+        }
+    }
+    goal
 }
 
 impl Profile {
@@ -558,6 +578,73 @@ impl Profile {
         let m = path_milestone(peak, path);
         if !self.milestone_granted(c, m) {
             self.grant_milestone(c, t, slot, m, s, draw);
+        }
+    }
+
+    /// `reward_collectible_goal` (`0x158CF0`): the collectibles found the
+    /// peak's next tier needs (0 at the best).
+    pub fn collectible_goal(&self, c: usize, t: &RewardTables, peak: usize) -> i32 {
+        next_goal(&t.collectible_tiers[peak], self.collectible_tier(c, t, peak))
+    }
+
+    /// `reward_challenge_goal` (`0x158DC8`): the big challenges done the
+    /// peak's next tier needs (0 at the best).
+    pub fn challenge_goal(&self, c: usize, t: &RewardTables, peak: usize) -> i32 {
+        next_goal(&t.challenge_tiers[peak], self.challenge_tier(c, t, peak))
+    }
+
+    /// `reward_event_start`'s explore goals (`0x158EA0`: each peak's
+    /// collectible goal into `0x440B48`, its challenge goal into
+    /// `0x440B58`), of profile 0's record of rider 0's character.
+    pub fn explore_goals(&self, c: usize, t: &RewardTables, s: &mut Session) {
+        s.collectible_goals = std::array::from_fn(|p| self.collectible_goal(c, t, p));
+        s.challenge_goals = std::array::from_fn(|p| self.challenge_goal(c, t, p));
+    }
+
+    /// `reward_collectible_found` (`0x159A10`, from `rider_collectible_found`
+    /// `0x10F338` with the race's current peak): with the peak's goal set
+    /// and the collectibles found on it (`mission_peak_collectibles_found`,
+    /// the record's count bytes) at or past it, the goal moved to the next
+    /// tier; when the explore path was done before (`reward_path_done` read
+    /// first) and the count is exactly the lowest tier's threshold
+    /// (`0x45AC14` + peak × 16), the path granted (`reward_grant_path`);
+    /// then the mountain mastered, milestone 0, once.
+    #[allow(clippy::too_many_arguments)]
+    pub fn collectible_found(&mut self, c: usize, t: &RewardTables, slot: &dyn Fn(i32, u8) -> usize, peak: usize, s: &mut Session, draw: &mut dyn FnMut() -> u32) {
+        self.explore_found(c, t, slot, peak, false, s, draw);
+    }
+
+    /// `reward_challenge_done` (`0x159B78`): the same for a big challenge
+    /// done, against the challenge goal (`0x440B58`) and `0x45AC44`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn challenge_done(&mut self, c: usize, t: &RewardTables, slot: &dyn Fn(i32, u8) -> usize, peak: usize, s: &mut Session, draw: &mut dyn FnMut() -> u32) {
+        self.explore_found(c, t, slot, peak, true, s, draw);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn explore_found(&mut self, c: usize, t: &RewardTables, slot: &dyn Fn(i32, u8) -> usize, peak: usize, challenge: bool, s: &mut Session, draw: &mut dyn FnMut() -> u32) {
+        if peak >= 3 {
+            return;
+        }
+        let (count, goal, lowest) = if challenge {
+            (self.peak_big_challenges(c, t, peak), s.challenge_goals[peak], t.challenge_tiers[peak][3])
+        } else {
+            (self.peak_collectibles_found(c, t, peak), s.collectible_goals[peak], t.collectible_tiers[peak][3])
+        };
+        if goal <= 0 || count < goal {
+            return;
+        }
+        let done = self.path_done(c, t, slot, peak, 2);
+        if challenge {
+            s.challenge_goals[peak] = self.challenge_goal(c, t, peak);
+        } else {
+            s.collectible_goals[peak] = self.collectible_goal(c, t, peak);
+        }
+        if done && count == lowest {
+            self.grant_path(c, t, slot, peak, 2, s, draw);
+        }
+        if self.mountain_mastered(c, t, slot) && !self.milestone_granted(c, 0) {
+            self.grant_milestone(c, t, slot, 0, s, draw);
         }
     }
 

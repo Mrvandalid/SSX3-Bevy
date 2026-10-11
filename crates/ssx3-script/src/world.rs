@@ -846,6 +846,49 @@ pub enum RiderEffect {
     /// Native 68 (`native_stream_zone`, `0x301F38`) for a person's rider,
     /// in a mode that acts ([`Zone`]).
     Zone(Zone),
+    /// Native 39 (`native_collect` `0x300E48` → `group_collect`
+    /// `0x30B6C8`): a person's rider took the challenge group's member
+    /// `index` (its place in the group), the group's id `group`. The
+    /// taker marks it in the saved game (`group_member_found` →
+    /// `mission_collectible_set` `0x153B70`: rider 0's record of NewRace's
+    /// event + `group`, bit `index`), plays sound 5 for the rider
+    /// (`sound_rider_effect`) and credits the rider
+    /// (`rider_collectible_found` `0x10F338`).
+    Collect { group: i32, index: u32 },
+}
+
+/// The challenge group (the script manager's one place at `+0x2C0`, 0x10C
+/// bytes: `+0x00` the id, `+0x04` a value, `+0x08` the count, then 64
+/// members): one for every loaded location, made by the first location
+/// whose start scripts ask for it (native 37), each location's members
+/// joining it in turn (native 38). The scripts' owner lends it to each
+/// runtime as it runs, as the random numbers are.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Group {
+    pub id: i32,
+    pub value: i32,
+    /// The members (location, instance), in the order they joined: a
+    /// member's place is its bit in the saved game.
+    pub members: Vec<(u8, u32)>,
+}
+
+/// What the saved game holds of the collectables, which native 38 reads as
+/// the group's members join (`mission_collectible_found`, `0x153958`, of
+/// rider 0's profile and character): NewRace's event (`0x52FFF0`) and each
+/// event record's 64-bit mask (the record's `+0x008`, 23 of them).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Collected {
+    pub event: i32,
+    pub masks: Vec<u64>,
+}
+
+impl Collected {
+    /// Member `index` of group `group` found: bit `index` of record
+    /// `event + group` (none past the records or past bit 63).
+    pub fn found(&self, group: i32, index: u32) -> bool {
+        let rec = usize::try_from(self.event + group).ok().and_then(|r| self.masks.get(r));
+        rec.is_some_and(|m| index < 64 && m >> index & 1 != 0)
+    }
 }
 
 /// A streaming zone's call (native 68, `native_stream_zone` `0x301F38`;
@@ -1096,9 +1139,12 @@ pub struct Runtime {
     pub flags: Vec<FlagGroup>,
     /// The halos, by instance.
     pub halos: Vec<(u32, Halo)>,
-    /// The challenge group (natives 37, 38; the manager's one place at
-    /// `+0x2C0`, 0x10C bytes): its id, a value and its members.
-    pub group: Option<(i32, i32, Vec<u32>)>,
+    /// The challenge group (natives 37–39; [`Group`]), lent by the scripts'
+    /// owner while this location's scripts run.
+    pub group: Option<Group>,
+    /// The saved game's collectables, for the group's members
+    /// ([`Collected`]).
+    pub collected: Collected,
     /// The knocked crash bags' bodies (RollerModifiers, native 15), by
     /// instance. They're ticked with the world's collision
     /// (`ssx3_ride::scripted`).
@@ -1205,6 +1251,8 @@ pub struct Origin {
     pub options: u32,
     /// [`Runtime::reach`].
     pub reach: HashMap<u32, (Vec3, Vec3)>,
+    /// [`Runtime::collected`].
+    pub collected: Collected,
 }
 
 impl Origin {
@@ -1221,7 +1269,7 @@ impl Origin {
                 m.objects.iter().any(|o| o.track.is_some()).then(|| (i.model, std::sync::Arc::new(AnimModel::new(m))))
             })
             .collect();
-        Some(Origin { location, scripts, instances, splines, avalanche: w.avalanche.get(&location).cloned().unwrap_or_default(), anim_models, modes, options: 0, reach: HashMap::new() })
+        Some(Origin { location, scripts, instances, splines, avalanche: w.avalanche.get(&location).cloned().unwrap_or_default(), anim_models, modes, options: 0, reach: HashMap::new(), collected: Collected::default() })
     }
 
     pub fn location(&self) -> u8 {
@@ -1235,16 +1283,28 @@ impl Origin {
 
     /// [`Origin::start`] with the object manager's serial lent too, one
     /// for every location's objects.
+    /// The runtime keeps the challenge group its scripts made.
     pub fn start_from(&self, rand: &mut crate::rand::Rand, serial: &mut u64) -> Runtime {
+        let mut group = None;
+        let mut rt = self.start_with(rand, serial, &mut group);
+        rt.group = group;
+        rt
+    }
+
+    /// [`Origin::start_from`] with the challenge group lent too, one for
+    /// every location (`scripts_start` clears it once, then runs each
+    /// location's start scripts).
+    pub fn start_with(&self, rand: &mut crate::rand::Rand, serial: &mut u64, group: &mut Option<Group>) -> Runtime {
         let mut rt = Runtime::new(self.location, self.scripts.clone(), self.instances.clone(), self.splines.clone());
         rt.slides = crate::slide::Slides::new(self.avalanche.clone());
         rt.anim_models = self.anim_models.clone();
         rt.modes = self.modes;
         rt.options = self.options;
         rt.reach = self.reach.clone();
-        (rt.rand, rt.serial) = (*rand, *serial);
+        rt.collected = self.collected.clone();
+        (rt.rand, rt.serial, rt.group) = (*rand, *serial, group.take());
         rt.start();
-        (*rand, *serial) = (rt.rand, rt.serial);
+        (*rand, *serial, *group) = (rt.rand, rt.serial, rt.group.take());
         rt
     }
 }
@@ -1305,6 +1365,7 @@ impl Runtime {
             slides: crate::slide::Slides::default(),
             slide_followers: HashMap::new(),
             group: None,
+            collected: Collected::default(),
             multi: Default::default(),
             crowds: crate::crowd::Crowds::new(0x5EED_C0DE),
             splines_off: std::collections::HashSet::new(),
@@ -2880,14 +2941,17 @@ impl Host for Runtime {
             37 => {
                 let p = params(&[Value::Int(-1), Value::Int(1)], args);
                 if i(&p, 0) != -1 && self.group.is_none() {
-                    self.group = Some((i(&p, 0), i(&p, 1), Vec::new()));
+                    self.group = Some(Group { id: i(&p, 0), value: i(&p, 1), members: Vec::new() });
                 }
             }
             // Members for it (`0x300C78`; defaults `0x4FB578`: 0 the group,
-            // 1–20 instances; `0x30B7F0` → `0x30C1D0`): each joins, and in a
-            // race (mode byte `0x535611` set) its object goes and a DeadNode
-            // takes its place; outside one only if the saved game has it done
-            // (`0x153958`; no saved game here, so none).
+            // 1–20 instances; `0x30B7F0` → `group_add_members` `0x30C1D0`):
+            // each joins (its place the count so far), and outside World
+            // Circuit (mode byte `0x535611` set) its object goes and a
+            // DeadNode takes its place; in World Circuit only if the saved
+            // game has it found (`mission_collectible_found` `0x153958` with
+            // its place and the group's id: [`Collected::found`]). The game
+            // doesn't bound the count at the place's 64.
             38 => {
                 let mut p = vec![Value::Int(-1); 21];
                 for a in args {
@@ -2896,8 +2960,8 @@ impl Host for Runtime {
                     }
                 }
                 let race = self.modes[1] != 0;
-                if let Some((id, _, members)) = self.group.as_mut()
-                    && *id == i(&p, 0)
+                if let Some(g) = self.group.as_mut()
+                    && g.id == i(&p, 0)
                 {
                     let mut hide = Vec::new();
                     for k in 1..=20 {
@@ -2906,11 +2970,10 @@ impl Host for Runtime {
                             continue;
                         }
                         let (loc, m) = object_id(v as u32);
-                        if loc == self.location {
-                            members.push(m);
-                            if race {
-                                hide.push(m);
-                            }
+                        let found = self.collected.found(g.id, g.members.len() as u32);
+                        g.members.push((loc, m));
+                        if (race || found) && loc == self.location {
+                            hide.push(m);
                         }
                     }
                     for m in hide {
@@ -2918,6 +2981,35 @@ impl Host for Runtime {
                         self.put_object(m, ObjectKind::DeadNode);
                     }
                 }
+            }
+            // A member taken (`native_collect` `0x300E48`; defaults
+            // `0x4FB5D0`: −1, −1): only for the scripts' rider when a person
+            // rides it (its `+0x6C0` vtable `+0x4C`, xor 1), else 0. With
+            // parameter 0 (the group's id) given, `group_collect`
+            // (`0x30B6C8`) with parameter 1 (an instance; the current one's
+            // id by default) and 1 returned: when the id is the group's and
+            // the instance one of its members, that member's place is
+            // marked found and the rider credited ([`RiderEffect::Collect`]).
+            39 => {
+                let Some(rider) = self.toucher.filter(|_| self.toucher_player) else {
+                    return Value::Int(0);
+                };
+                let p = params(&[Value::Int(-1), Value::Int(-1)], args);
+                let group = i(&p, 0);
+                if group == -1 {
+                    return Value::Int(0);
+                }
+                let instance = match i(&p, 1) {
+                    -1 => self.current.map(|id| (self.location, id)),
+                    v => Some(object_id(v as u32)),
+                };
+                if let (Some(g), Some(at)) = (self.group.as_ref(), instance)
+                    && g.id == group
+                    && let Some(index) = g.members.iter().position(|&x| x == at)
+                {
+                    self.rider_effects.push((rider, RiderEffect::Collect { group, index: index as u32 }));
+                }
+                return Value::Int(1);
             }
             // A DynamicParticleModifier (`0x2FEBC0`; defaults `0x4FB338`):
             // the record (word 54 the instance), 55 a model object, 56–58 an

@@ -415,6 +415,28 @@ impl Profile {
         u64::from(word(r, 0x008 + 12 * event)) | u64::from(word(r, 0x00C + 12 * event)) << 32
     }
 
+    /// A collectable found (`mission_collectible_set`, `0x153B70`, from
+    /// `group_member_found`): bit `bit` of event record `record`'s mask
+    /// (the record NewRace's event + the group's id), then the record's count
+    /// byte (`+0x004` + record × 12) the bits set in its 64. Records past the
+    /// 23 are left alone.
+    pub fn collect(&mut self, c: usize, record: usize, bit: u32) {
+        if record >= 23 || bit >= 64 {
+            return;
+        }
+        let mask = self.collectibles(c, record) | 1 << bit;
+        let at = RECORD * c + 0x004 + 12 * record;
+        put(&mut self.bank, at + 4, mask as u32);
+        put(&mut self.bank, at + 8, (mask >> 32) as u32);
+        self.bank[at] = mask.count_ones() as u8;
+    }
+
+    /// Every event record's mask (the 23 at `+0x004`), for the scripts'
+    /// collectables (`mission_collectible_found`, `0x153958`).
+    pub fn collectible_masks(&self, c: usize) -> Vec<u64> {
+        (0..23).map(|e| self.collectibles(c, e)).collect()
+    }
+
     /// A big challenge's word (`+0x118` + challenge × 4, 88 of them): bit 0
     /// available, bit 1 set at a new career, bit 3 done, bit 4 from the
     /// challenge's table.
@@ -966,6 +988,37 @@ mod tests {
         p.set_stats(3, [6, 5, 5, 7, 5, 5, 5]);
         assert_eq!((p.money(3), p.stats(3)[3], p.stats(2)[3]), ((4000, 5000), 7, 5));
         assert_eq!(p.last_place_raw(0), 0x11);
+    }
+
+    /// A collectable found sets its bit and the record's count; the
+    /// explore goal moves on to the next tier as the count reaches it.
+    #[test]
+    fn collectables_and_their_goals() {
+        let mut p = Profile::new_career("A", &tables());
+        p.collect(4, 3, 40);
+        p.collect(4, 3, 2);
+        p.collect(4, 3, 2);
+        assert_eq!(p.collectibles(4, 3), 1 << 40 | 1 << 2);
+        assert_eq!(p.record(4)[0x004 + 12 * 3], 2);
+        let mut t = rewards::RewardTables {
+            paths: [[[(-1, 0); 5]; 4]; 3],
+            earnings: [1; 3],
+            collectible_tiers: [[3, 2, 1, 0]; 3],
+            challenge_tiers: [[3, 2, 1, 1]; 3],
+            event_peaks: vec![0; 23],
+            challenge_events: Vec::new(),
+            collectible_totals: Vec::new(),
+            item_counts: [0; 5],
+            bolts: Vec::new(),
+        };
+        // Two found: tier 1 (2), the next tier's 3.
+        assert_eq!(p.collectible_goal(4, &t, 0), 3);
+        t.collectible_tiers[0] = [9, 8, 7, 6];
+        // None reached: the lowest tier's 6.
+        assert_eq!(p.collectible_goal(4, &t, 0), 6);
+        let mut s = Session::default();
+        p.explore_goals(4, &t, &mut s);
+        assert_eq!((s.collectible_goals[0], s.challenge_goals[0]), (6, 1));
     }
 
     #[test]

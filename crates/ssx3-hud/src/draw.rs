@@ -1438,6 +1438,13 @@ impl Hud {
             id::KNOCKDOWN if vf & flags::FINISH != 0 && v.finish == 6 => d.icon("knkd", 12),
             id::WRONG_WAY if vf & flags::FINISH != 0 && v.finish == 4 => d.icon("Off Limits", 78),
             id::NAMED_COMBO if vf & flags::FINISH != 0 && v.finish == 5 => d.icon("monster trick", 76),
+            // A collectable's money (`0x1EF66C`): "Collect +%s" of its
+            // points as money (`fe_format_money`, the race's English) in
+            // `hudfont` at layout 1.
+            id::COLLECT if vf & flags::FINISH != 0 && v.finish == 3 => {
+                let t = format!("Collect +{}", crate::charequip::money_text(s.points, 0));
+                d.text(FontId::Hud, 1, t.as_bytes(), None);
+            }
             _ => {}
         }
     }

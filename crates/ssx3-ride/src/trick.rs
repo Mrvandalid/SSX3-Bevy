@@ -398,6 +398,8 @@ pub mod msg {
     /// "Wrong Way!" (`0x11A088`): sent back to the path off the course
     /// (`rider_reset_to_path` kinds 1 and 4), shown as `Off Limits`.
     pub const WRONG_WAY: u8 = 0x33;
+    /// A collectable's money, "Collect +%s" (`trick_reward` kind 3).
+    pub const COLLECT: u8 = 0x31;
 }
 
 /// What `trick_hud_tick` (`0x117FE0`) reads of the air state for the HUD's
@@ -2553,6 +2555,28 @@ impl Tricks {
         self.show(msg::POP, 0.7, points, 0);
         self.score = self.score.saturating_add_signed(points);
         self.posts.push(Post::Sound(TrickSound::Effect { kind: 3, amount: 1.0 }));
+    }
+
+    /// `trick_reward` (`0x119EF8`)'s messages, `kind` 3 (a collectable,
+    /// from `rider_collectible_found` `0x10F338`) with `count` the money
+    /// (`econ_collectible_value`): nothing for 0 or while a replay plays
+    /// (the race's `+0x28` 1–9, the caller's); the pop (0x18, 0.7 s,
+    /// `gp−0x79FC`) with it, then by the kind 0x2F (0), 0x2E (1), 0x30 (2,
+    /// with the combo's count) at 2.5 s, or 0x31 (3) at 1.5 s with it as its
+    /// value too ("Collect +%s"). The character's credit (`msg_earnings_pass`,
+    /// `reward_pay_rider`) is the caller's.
+    pub fn reward(&mut self, kind: u8, count: i32) {
+        if count == 0 {
+            return;
+        }
+        self.show(msg::POP, 0.7, count, 0);
+        match kind {
+            0 => self.show(0x2F, 2.5, count, 0),
+            1 => self.show(0x2E, 2.5, count, 0),
+            2 => self.show(0x30, 2.5, count, self.combo.0 as i32),
+            3 => self.show(msg::COLLECT, 1.5, count, count),
+            _ => {}
+        }
     }
 
     /// The points scale (`trick+0x1C4`, set by `rider_apply_cheats`

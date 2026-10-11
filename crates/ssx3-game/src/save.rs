@@ -487,9 +487,9 @@ impl Career {
     /// `reward_event_start` (`0x158EA0`, state 10's enter): the rewards'
     /// log cleared (`0x15A580`, the session's total with it), the earnings
     /// goal the player's next (`reward_next_earnings_goal`), the Reward
-    /// interface's medal none and prize 0. (The explore path's live goals,
-    /// `0x158CF0` and `0x158DC8` into `0x440B48`, aren't kept: nothing in
-    /// the port finds a collectible or finishes a big challenge.)
+    /// interface's medal none and prize 0, and the explore path's live goals
+    /// (`reward_collectible_goal`, `reward_challenge_goal` into `0x440B48`,
+    /// `0x440B58`; a new career's lowest tiers without a profile).
     pub fn event_start(&mut self, character: usize) {
         let goal = match (&self.card.profile, &self.rewards) {
             (Some(p), Some(t)) => p.next_earnings_goal(character.min(9), t),
@@ -497,7 +497,53 @@ impl Career {
             _ => 0,
         };
         self.session = ssx3_save::Session { earnings_goal: goal, ..Default::default() };
+        match (&self.card.profile, &self.rewards) {
+            (Some(p), Some(t)) => p.explore_goals(character.min(9), t, &mut self.session),
+            (None, Some(t)) => {
+                self.session.collectible_goals = std::array::from_fn(|p| t.collectible_tiers[p][3]);
+                self.session.challenge_goals = std::array::from_fn(|p| t.challenge_tiers[p][3]);
+            }
+            _ => {}
+        }
         self.last_reward = None;
+    }
+
+    /// What the scripts' collectables read of the saved game
+    /// (`mission_collectible_found`, `0x153958`: profile 0's record of
+    /// `character`, rider 0's), with NewRace's event: a new career's none
+    /// without a profile.
+    pub fn collected(&self, character: usize, event: i32) -> ssx3_script::world::Collected {
+        let masks = self.card.profile.as_ref().map(|p| p.collectible_masks(character.min(9))).unwrap_or_default();
+        ssx3_script::world::Collected { event, masks }
+    }
+
+    /// A collectable taken by the player's rider (native 39,
+    /// `group_collect` `0x30B6C8`): `group_member_found` marks bit `bit` of
+    /// event record `record` in profile 0's record of `character`
+    /// (`mission_collectible_set`, rider 0's), then `rider_collectible_found`
+    /// (`0x10F338`) credits the rider: `trick_reward(3, amount)`'s
+    /// `reward_pay_rider` (`0x159820`: `reward_pay_prize` of the money,
+    /// `econ_collectible_value`) and `reward_collectible_found` with the
+    /// race's current peak. (The trick object's messages are the caller's;
+    /// `msg_earnings_pass`, `0x1E37A8`, isn't sent.)
+    #[allow(clippy::too_many_arguments)]
+    pub fn collectible_found(&mut self, name: &str, character: usize, record: i32, bit: u32, peak: usize, amount: u32, draw: &mut dyn FnMut() -> u32) {
+        let c = character.min(9);
+        let (Some(rewards), Some(slots)) = (self.rewards.clone(), self.slots.clone()) else { return };
+        let mut session = std::mem::take(&mut self.session);
+        if let Some(p) = self.profile(name) {
+            if let Ok(r) = usize::try_from(record) {
+                p.collect(c, r, bit);
+            }
+            let slot = |e: i32, t: u8| slots.slot(e, t);
+            if amount != 0 {
+                p.pay_prize(c, &rewards, &slot, amount, &mut session, draw);
+            }
+            p.collectible_found(c, &rewards, &slot, peak, &mut session, draw);
+            info!("World Circuit: collectable {bit} of record {record} found; {} on peak {}, {amount} paid", p.peak_collectibles_found(c, &rewards, peak), peak + 1);
+        }
+        self.session = session;
+        self.dirty = true;
     }
 
     /// What the rewards' list shows: the prize paid and its medal (the

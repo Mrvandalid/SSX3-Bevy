@@ -58,6 +58,8 @@ pub mod id {
     /// Another rider punched down (`knkd`), a named combination (`monster
     /// trick`), a reset off the course (`Off Limits`).
     pub const KNOCKDOWN: u8 = 0x2C;
+    /// A collectable's money, "Collect +%s" (`trick_reward` kind 3).
+    pub const COLLECT: u8 = 0x31;
     pub const NAMED_COMBO: u8 = 0x32;
     pub const WRONG_WAY: u8 = 0x33;
 }

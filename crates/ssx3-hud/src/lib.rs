@@ -259,8 +259,9 @@ pub struct View {
     pub clear: u32,
     pub set: u32,
     /// `+0x88`: the finish display (1 finished, 2 time up), or which of the
-    /// trick messages' icons shows (4 `Off Limits` for message 0x33, 5
-    /// `monster trick` for 0x32, 6 `knkd` for 0x2C).
+    /// trick messages' icons shows (3 "Collect +%s" for message 0x31, 4
+    /// `Off Limits` for 0x33, 5 `monster trick` for 0x32, 6 `knkd` for
+    /// 0x2C).
     pub finish: u8,
     /// `+0x68`: message 10's pulse (0.5 to 1, wrapping; −1 none).
     pub letters_pulse: f32,
@@ -582,6 +583,16 @@ impl Hud {
                 v.finish = 5;
             } else if msgs.active(feed::id::KNOCKDOWN) {
                 v.finish = 6;
+            }
+        }
+        // A collectable's money (message 0x31, whatever the flags,
+        // `0x1EBB48`): flag 0x80 set, 0x08400031 cleared, and the icon 3
+        // unless the finish's 1–3 holds it.
+        if msgs.active(feed::id::COLLECT) {
+            v.set |= 0x80;
+            v.clear |= 0x0840_0031;
+            if v.finish == 0 || v.finish >= 4 {
+                v.finish = 3;
             }
         }
         // No trick names while down or just recovered.

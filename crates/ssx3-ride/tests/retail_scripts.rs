@@ -134,8 +134,23 @@ fn collectables_fly_to_the_player() {
     let m = scripts.runtimes[&8].magnets[&id];
     assert!(m.done && m.pos.distance(player) < 50.0 && ticks > 5, "{m:?} after {ticks} ticks");
     // Now the player's touch counts: its event 2 runs (and ends in a Debounce).
+    scripts.take_effects();
     scripts.touch_by(source, 0, true);
     assert!(scripts.runtimes[&8].debounces.contains_key(&id));
+    // Its native 39 took it: the group's member, by its place.
+    let g = scripts.group.clone().expect("Snow Jam's group");
+    let index = g.members.iter().position(|&m| m == (8, id)).expect("a member") as u32;
+    let effects = scripts.take_effects();
+    assert!(effects.contains(&(0, ssx3_script::world::RiderEffect::Collect { group: g.id, index })), "{effects:?}");
+    // A saved game with it found: in World Circuit it is gone as the scripts
+    // start (native 38), the others kept.
+    let mut masks = vec![0u64; 23];
+    masks[g.id as usize] |= 1 << index;
+    let collected = ssx3_script::world::Collected { event: 0, masks };
+    let again = Scripts::new_with_save(&w, |l| l == 8, [4, 0, 12], 0, &collected);
+    let rt = &again.runtimes[&8];
+    assert!(matches!(rt.objects.get(&id), Some(ssx3_script::world::ObjectKind::DeadNode)));
+    assert_eq!(g.members.iter().filter(|m| matches!(rt.objects.get(&m.1), Some(ssx3_script::world::ObjectKind::DeadNode))).count(), 1);
 }
 
 #[test]
@@ -442,10 +457,29 @@ fn collectables_go_in_a_race() {
     let everywhere: Vec<glam::Vec3> = w.instances.iter().map(|(_, i)| glam::Vec3::new(i.matrix[3][0], i.matrix[3][1], i.matrix[3][2])).collect();
     scripts.step(&everywhere, None);
     let rt = &scripts.runtimes[&42];
-    let (_, count, members) = rt.group.as_ref().expect("a group");
-    assert_eq!((*count, members.len()), (44, 44));
+    let g = scripts.group.as_ref().expect("a group");
+    assert_eq!((g.value, g.members.len()), (44, 44));
     let off: Vec<u32> = rt.collision_off().collect();
-    assert!(members.iter().all(|m| off.contains(m)));
+    assert!(g.members.iter().all(|m| m.0 == 42 && off.contains(&m.1)));
+}
+
+/// The challenge group is the script manager's one place: every location's
+/// group has the id 0, so the first location's start scripts make it and the
+/// others' members join it after theirs (Snow Jam's event: a place for each
+/// of its locations' collectables, in the locations' order).
+#[test]
+fn one_challenge_group_for_every_location() {
+    let dir = bam();
+    let Ok(ssb) = std::fs::read(dir.with_extension("ssb")) else {
+        eprintln!("no extracted world: skipped");
+        return;
+    };
+    let w = World::load(&ssb, |l| l == 8 || l == 11).unwrap();
+    let scripts = Scripts::new_in(&w, |l| l == 8 || l == 11, [4, 0, 12]);
+    let g = scripts.group.as_ref().expect("a group");
+    // Location 8's 30, then 11's 30; the value the first's.
+    assert_eq!((g.id, g.value, g.members.len()), (0, 30, 60));
+    assert!(g.members[..30].iter().all(|m| m.0 == 8) && g.members[30..].iter().all(|m| m.0 == 11));
 }
 
 /// A crash bag (location 5, instance 9; native 15): the rider's sphere

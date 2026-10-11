@@ -305,7 +305,21 @@ fn stage_models(l: &mut Loader, s: &mut Staged) {
     // The skies' instances are drawn only as the sky (`crate::sky`).
     let locations = read("sdb").and_then(|d| world::sdb::location_names(&d).ok()).unwrap_or_default();
     let skies = ssx3_fx::sky::sky_locations(&locations);
-    let bounds = spawn_models(w, &mut l.commands, &mut l.meshes, &mut l.model_materials, &mut l.images, &mut s.textures, irr.as_ref(), s.default_set, setup.location.is_some(), setup.rules(args).race, &skies);
+    // The mode bytes the scripts read (`0x535610`–`0x535612`): looking round
+    // the mountain 0, 0, 0; a race 0, 1, 0 (Quick Play's, as the race
+    // snapshots have them); World Circuit its kind, 0 and its type, where
+    // the challenge group keeps its collectables but those the saved game
+    // has found (native 38).
+    let event = setup.event(args);
+    let (modes, collected) = match event {
+        Some((event, kind, ty)) if setup.location.is_some() && setup.mode(args) == 0 => {
+            let you = setup.rider.as_deref().map(crate::rider::base_of).and_then(ssx3_ride::board::character).unwrap_or(4);
+            ([i32::from(kind), 0, i32::from(ty)], l.career.collected(you, i32::from(event)))
+        }
+        _ if setup.location.is_some() => ([0, 1, 0], Default::default()),
+        _ => ([0, 0, 0], Default::default()),
+    };
+    let bounds = spawn_models(w, &mut l.commands, &mut l.meshes, &mut l.model_materials, &mut l.images, &mut s.textures, irr.as_ref(), s.default_set, modes, &collected, setup.rules(args).race, &skies);
     l.commands.insert_race_resource(bounds);
     // The sky of the event riding the location (Snow Jam's when the
     // viewer is given none).
@@ -798,7 +812,8 @@ fn spawn_models(
     textures: &mut TextureCache,
     irr: Option<&ssx3_formats::irradiance::Irradiance>,
     default_set: usize,
-    race: bool,
+    modes: [i32; 3],
+    collected: &ssx3_script::world::Collected,
     options: u32,
     skies: &[u8],
 ) -> WorldScripts {
@@ -930,11 +945,11 @@ fn spawn_models(
         parts += pieces.len();
     }
     info!("{spawned} instances, {} sets of pieces, {parts} mesh entities", baked.len());
-    // The world scripts of each loaded location (`docs/code/scripts.md`).
-    // In a race the mode bytes say so (the challenge group, the collectables,
-    // goes); looking round the mountain is free ride.
+    // The world scripts of each loaded location (`docs/code/scripts.md`),
+    // under the mode bytes (outside World Circuit the challenge group, the
+    // collectables, goes) and the saved game's collectables.
     // Native 99 tests the race's rules (`options`, `0x5302D0`).
-    let scripts = ssx3_ride::scripted::Scripts::new_with_rules(w, |_| true, if race { [0, 1, 0] } else { [0, 0, 0] }, options);
+    let scripts = ssx3_ride::scripted::Scripts::new_with_save(w, |_| true, modes, options, collected);
     // The quads a flag can wave (one object, one mesh of four corners), in
     // model space, with their UVs.
     let quads = w
