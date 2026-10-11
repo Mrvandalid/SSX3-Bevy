@@ -680,7 +680,7 @@ fn start_race(args: &crate::Args, fe: &Fe, commands: &mut Commands, replay: Opti
         match ssx3_save::replay::ReplaySetup::from_bytes(&file.back_end) {
             Some(s) => {
                 info!("the front end starts a saved replay (location {:?}, {:?})", s.location, s.rider);
-                commands.insert_resource(crate::mode::RaceSetup { location: s.location, rider: s.rider, frontend: s.frontend, arrive: false });
+                commands.insert_resource(crate::mode::RaceSetup { location: s.location, rider: s.rider, frontend: s.frontend, arrive: false, rand: s.rand.map(|x| ssx3_ride::rand::Rand { x }) });
                 commands.insert_resource(crate::game_replay::Watch(Some(file)));
                 return;
             }

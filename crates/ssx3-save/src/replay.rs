@@ -197,6 +197,9 @@ pub struct ReplaySetup {
     pub frontend: Option<ssx3_hud::frontend::Setup>,
     /// Each rider's character (the race's order), a check on the set-up.
     pub characters: Vec<u8>,
+    /// The game's `rand` as the front end left it for the race's load
+    /// (none: the boot state), which seats the riders.
+    pub rand: Option<[u32; 6]>,
 }
 
 impl ReplaySetup {
@@ -219,6 +222,10 @@ impl ReplaySetup {
         }
         out.push(self.characters.len() as u8);
         out.extend_from_slice(&self.characters);
+        out.push(u8::from(self.rand.is_some()));
+        for x in self.rand.unwrap_or_default() {
+            out.extend_from_slice(&x.to_le_bytes());
+        }
         out
     }
 
@@ -255,7 +262,12 @@ impl ReplaySetup {
         for _ in 0..n {
             characters.push(byte()?);
         }
-        Some(ReplaySetup { location, rider, frontend, characters })
+        let has = byte()? != 0;
+        let mut x = [0u32; 6];
+        for w in &mut x {
+            *w = u32::from_le_bytes([byte()?, byte()?, byte()?, byte()?]);
+        }
+        Some(ReplaySetup { location, rider, frontend, characters, rand: has.then_some(x) })
     }
 }
 
@@ -447,7 +459,7 @@ mod tests {
             race_words: [0; 2],
             frames: s.frames.iter().enumerate().map(|(k, &tick)| SavedFrame { size: 0, tick, data: if k == 0 { start.to_bytes() } else { NO_FRAME.to_vec() } }).collect(),
             channels: s.channels.iter().map(|c| c.as_ref().map(|runs| (runs.len() as u32, runs_to_bytes(runs)))).collect(),
-            back_end: ReplaySetup { location: Some(8), rider: Some("zoe".into()), frontend: Some(ssx3_hud::frontend::Setup::default()), characters: vec![4, 1] }.to_bytes(),
+            back_end: ReplaySetup { location: Some(8), rider: Some("zoe".into()), frontend: Some(ssx3_hud::frontend::Setup::default()), characters: vec![4, 1], rand: None }.to_bytes(),
         };
         let bytes = file.to_card().unwrap();
         assert_eq!(bytes.len(), FILE_SIZE);
@@ -496,7 +508,7 @@ mod tests {
         let mut fe = ssx3_hud::frontend::Setup { mode: 1, event: 7, kind: 2, ..Default::default() };
         fe.rules.head_start = -3;
         fe.rules.hole = [5, -6];
-        let s = ReplaySetup { location: None, rider: Some("mac_x".into()), frontend: Some(fe), characters: vec![1, 2, 3] };
+        let s = ReplaySetup { location: None, rider: Some("mac_x".into()), frontend: Some(fe), characters: vec![1, 2, 3], rand: Some([1, 2, 3, 4, 5, 6]) };
         assert_eq!(ReplaySetup::from_bytes(&s.to_bytes()), Some(s));
     }
 }
