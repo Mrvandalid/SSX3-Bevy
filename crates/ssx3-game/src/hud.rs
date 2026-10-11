@@ -678,6 +678,10 @@ pub fn tick(
             o.world.player = p.board.pos.to_array();
         }
         o.world.money = career.money(you);
+        // What the audio options read: the character's radio mode and
+        // whether it has a playlist.
+        let (mode, list) = career.character_radio(you);
+        (o.radio_mode, o.playlist) = (mode, list != 0);
         // What the message center reads: the character's messages, taken
         // again whenever it isn't up.
         if !o.showing(0x22) {
@@ -725,7 +729,7 @@ pub fn tick(
         if word != career.options {
             debug!("tick {}: the options word {word:#010X}", hud.ticks);
             career.options = word;
-            mixer.0.apply_options(word, 0);
+            mixer.0.apply_options(word, career.radio_mode);
         }
         // For key scripts (`SSX3_UI_KEYS`): the game's state and the top
         // overlay as they change, by tick.
@@ -848,6 +852,19 @@ pub fn tick(
                 }
             }
             ssx3_hud::flow::Event::SoundReset => sounds.race_sound_reset(),
+            // The audio options' mode: kept for the character (`0x158868`)
+            // and given the sound object (`music_set_radio_mode`), the mix's
+            // DJ by it.
+            ssx3_hud::flow::Event::RadioMode(m) => {
+                let you = ride.race.racers.first().map_or(4, |r| r.board.character);
+                career.set_character_radio(&player_name, you, m);
+                career.radio_mode = m;
+                let list = career.character_radio(you).1;
+                if let Some(mu) = music.as_deref_mut() {
+                    mu.set_radio_mode(m, list, career.options >> 17 & 1 != 0, &mut || clock.draw(), &mixer);
+                }
+                mixer.0.apply_options(career.options, m);
+            }
             // `music_next_song` (`0x28F808`): its `+0x5828` set when it
             // changed the song, which the next resume reads.
             ssx3_hud::flow::Event::NextSong => {

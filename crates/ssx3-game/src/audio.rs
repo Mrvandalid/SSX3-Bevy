@@ -1076,7 +1076,7 @@ fn load_sounds(args: Res<Args>, mut sounds: ResMut<Sounds>, mut mixer: ResMut<Mi
     // levels the options' (the sound object's, kept from race to race in
     // the game).
     mixer.0 = Mix::race(&config(&args, "MIX.INF"));
-    mixer.0.apply_options(career.options, 0);
+    mixer.0.apply_options(career.options, career.radio_mode);
     if args.screenshot.is_some() {
         return;
     }

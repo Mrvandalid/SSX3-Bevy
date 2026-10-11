@@ -106,6 +106,28 @@ impl Playlist {
         p
     }
 
+    /// `playlist_set_mask` (`0x2B3D98`): the list cleared (`0x2B3BD8`) and
+    /// each song of the mask below `limit` (`+0x3EC`) added (`0x2B3D10`:
+    /// up to 64, its categories counted).
+    pub fn set_mask(&mut self, mask: u64, songs: &[SongConfig], limit: usize) {
+        *self = Playlist::default();
+        let mut n = 0;
+        for i in 0..limit.min(64) {
+            if mask >> i & 1 == 0 || n >= 0x40 {
+                continue;
+            }
+            n += 1;
+            self.mask |= 1 << i;
+            if let Some(s) = songs.get(i) {
+                for (c, &on) in s.categories.iter().enumerate() {
+                    if on {
+                        self.category_counts[c] += 1;
+                    }
+                }
+            }
+        }
+    }
+
     fn add(&mut self, name: &str, songs: &[SongConfig]) {
         if self.mask.count_ones() >= 64 {
             return;
@@ -260,6 +282,9 @@ pub struct Music {
     pub songs: Vec<SongConfig>,
     maps: HashMap<usize, Map>,
     pub playlist: Playlist,
+    /// `+0x518` (the player's `+0x400`): the full list, `[SSX Mix]`, which
+    /// radio mode 0 takes back.
+    full: u64,
     pub setup: Setup,
     /// `+0x3EC` the ADDTOFE count, `+0x3F0` the current index.
     add_to_fe: usize,
@@ -335,6 +360,7 @@ impl Music {
         let playlist = Playlist::load(playlist_inf, "SSX Mix", &songs);
         let add_to_fe = songs.iter().filter(|s| s.add_to_fe).count();
         Music {
+            full: playlist.mask,
             songs,
             maps,
             playlist,
@@ -432,7 +458,7 @@ impl Music {
         }
     }
 
-    /// `music_start_race` (`0x28CCC0`) in radio modes 0, 1 and 3: the
+    /// `music_start_race` (`0x28CCC0`); in radio modes 0, 1 and 3: the
     /// section and its owner cleared; an event past kind 16, unless `keep`
     /// or `flag` is set or the event type is 6–11, gets its peak's hub song
     /// ([`Music::hub_song`]); any other the playlist's current song at the
@@ -440,6 +466,24 @@ impl Music {
     /// (0x24 when `flag` and the event is past kind 16) and the intensity
     /// ramp from 0.
     pub fn start_race(&mut self, cue: i32, keep: bool, flag: bool, out: &mut dyn Output) {
+        // Radio mode 2: the peak's ambience (`Peak1Amb`–`Peak3Amb`, mix 8,
+        // tag 0x65–0x67, no volume by the tick, intensity 127).
+        if self.setup.radio_mode == 2 {
+            let peak = crate::speech::event_peak(self.setup.event_kind);
+            let (name, tag) = match peak {
+                1 => ("Peak1Amb", 0x65),
+                2 => ("Peak2Amb", 0x66),
+                _ => ("Peak3Amb", 0x67),
+            };
+            self.play_named(name, out);
+            if let Some(s) = self.song.as_mut() {
+                s.tag = tag;
+                s.category = cat::AMBIENT;
+                s.tick_volume = false;
+            }
+            self.set_intensity(127);
+            return;
+        }
         self.owner = -1;
         self.section = 0;
         self.section_exit = 0;
@@ -1036,6 +1080,56 @@ impl Music {
         let sed = self.sed_value();
         Self::timer_sound(timers, 3000, TimerCall::Dj, 4, sed);
         true
+    }
+
+    /// `music_set_radio_mode` (`0x28BCA0`, the audio options' choice):
+    /// nothing when it is the mode already. 0 the full list again and the
+    /// DJ by the options (`options_set_dj`); in a race, over an ambient
+    /// song (tags 0x65–0x67) taking cues, a race song picked and started.
+    /// 1 and 3 the character's own list (`custom`, `+0x6098`) and the DJ by
+    /// the options; with a list, in a race, over a song taking cues that
+    /// isn't a hub's (tags 1–3), when the current song left the list or is
+    /// tagged 0x12D, a race song picked and started. 2 the DJ off; in a
+    /// race, unless an ambient song plays, `music_start_race` (the peak's
+    /// ambience) and `+0x5FD0`, `+0x5FD4` cleared. (The DJ's level itself
+    /// is the mix's, [`crate::mix::Mix::apply_options`] with the mode.)
+    pub fn set_radio_mode(&mut self, mode: u32, custom: u64, dj: bool, in_race: bool, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
+        if self.setup.radio_mode == mode {
+            return;
+        }
+        self.setup.radio_mode = mode;
+        let tag = self.song.as_ref().map_or(-1, |s| s.tag);
+        let ambient = (0x65..=0x67).contains(&tag);
+        match mode {
+            0 => {
+                let full = self.full;
+                self.playlist.set_mask(full, &self.songs, self.add_to_fe);
+                self.setup.dj = dj;
+                if in_race && self.cues_on && ambient {
+                    self.pick_race_song(draw);
+                    self.start_race(0, false, false, out);
+                }
+            }
+            1 | 3 => {
+                self.playlist.set_mask(custom, &self.songs, self.add_to_fe);
+                self.setup.dj = dj;
+                if custom == 0 || !in_race || !self.cues_on || (1..=3).contains(&tag) {
+                    return;
+                }
+                if self.playlist.mask >> self.current & 1 != 0 && tag != 0x12D {
+                    return;
+                }
+                self.pick_race_song(draw);
+                self.start_race(0, false, false, out);
+            }
+            2 => {
+                self.setup.dj = false;
+                if in_race && !ambient {
+                    self.start_race(0, false, false, out);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// `music_cue_changed` (`0x28DC18`).

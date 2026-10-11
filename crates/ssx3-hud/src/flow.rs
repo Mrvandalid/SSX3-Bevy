@@ -85,6 +85,9 @@ pub enum Event {
     /// `music_next_song` (`0x28F808`, the session overlay's Yes): the
     /// race's music on to its next song.
     NextSong,
+    /// The audio options chose a radio mode: stored for the character
+    /// (`0x158868`) and applied (`music_set_radio_mode`).
+    RadioMode(u32),
 }
 
 /// What the flow reads of the race each tick.
@@ -458,6 +461,7 @@ impl Flow {
                 }
                 // The session overlay's Yes: the music's next song, state 15
                 // (the Mission interface's `+0x10` set by the overlay).
+                Request::RadioMode(m) => self.events.push(Event::RadioMode(m)),
                 Request::Session(_) => {
                     self.events.push(Event::NextSong);
                     self.request = Some((15, 0));

@@ -68,6 +68,9 @@ pub struct Career {
     /// `0x14F458`), as `0x14F418` makes them; the options overlay changes
     /// it (`ssx3_hud::overlay`).
     pub options: u32,
+    /// The sound object's radio mode (`+0x608C`, `music_set_radio_mode`):
+    /// 0 from boot, set by the audio options and kept from race to race.
+    pub radio_mode: u32,
 }
 
 impl FromWorld for Career {
@@ -94,6 +97,7 @@ impl FromWorld for Career {
             rewards: exe.as_ref().and_then(ssx3_save::RewardTables::read),
             session: ssx3_save::Session::default(),
             options: (ssx3_hud::draw::OPTIONS_START & 0xFFFF_0000) | ssx3_audio::mix::OPTIONS_AUDIO_DEFAULTS,
+            radio_mode: 0,
         }
     }
 }
@@ -309,6 +313,19 @@ impl Career {
         let done = p.events_done(c);
         self.dirty = true;
         Some(done)
+    }
+
+    /// `character`'s radio mode as its record keeps it (`0x158770`) and its
+    /// playlist (`+0xF78`); 0 and none without a profile.
+    pub fn character_radio(&self, character: usize) -> (u32, u64) {
+        self.card.profile.as_ref().map_or((0, 0), |p| (p.radio_mode(character.min(9)), p.playlist(character.min(9))))
+    }
+
+    /// The audio options' mode stored for `character` (`0x158868`).
+    pub fn set_character_radio(&mut self, name: &str, character: usize, mode: u32) {
+        let Some(p) = self.profile(name) else { return };
+        p.set_radio_mode(character.min(9), mode);
+        self.dirty = true;
     }
 
     /// `character`'s messages and the message center's flags (its record's

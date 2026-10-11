@@ -16,6 +16,7 @@
 //! the runs are entered in ([`records`]). What isn't ported is listed in
 //! `docs/deviations.md` (*The HUD*).
 
+pub mod audio_options;
 pub mod charequip;
 pub mod lodge;
 pub mod draw;

@@ -55,6 +55,23 @@ impl Profile {
         }
     }
 
+    /// The character's radio mode (`0x158770`, `+0xF80`: 0 Radio BIG, 1 the
+    /// playlist with the DJ, 2 BIG Mountain Ambience, 3 the playlist
+    /// without) and its playlist (`0x1587C0`, the 64-bit mask at `+0xF78`).
+    pub fn radio_mode(&self, c: usize) -> u32 {
+        word(self.record(c), 0xF80)
+    }
+
+    /// `0x158868`.
+    pub fn set_radio_mode(&mut self, c: usize, mode: u32) {
+        self.bank[RECORD * c + 0xF80..RECORD * c + 0xF84].copy_from_slice(&mode.to_le_bytes());
+    }
+
+    pub fn playlist(&self, c: usize) -> u64 {
+        let r = self.record(c);
+        u64::from(word(r, 0xF78)) | u64::from(word(r, 0xF7C)) << 32
+    }
+
     fn with_mail<T>(&mut self, c: usize, f: impl FnOnce(&Profile, &mut Mailbox) -> T) -> T {
         let mut m = self.mailbox(c);
         let out = f(self, &mut m);

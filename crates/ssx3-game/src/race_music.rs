@@ -250,6 +250,18 @@ impl RaceMusic {
         changed
     }
 
+    /// `music_set_radio_mode` (`0x28BCA0`) in the race, on the deck as it
+    /// stands.
+    pub fn set_radio_mode(&mut self, mode: u32, list: u64, dj: bool, draw: &mut dyn FnMut() -> u32, mixer: &Mixer) {
+        let Some(music) = self.music.as_mut() else { return };
+        let deck = self.deck.clone();
+        let mut deck = deck.lock().expect("deck");
+        let now = (self.ticks * 1000 / 60) as u32 + 1000;
+        let master = LEVEL * f32::from(mixer.0.master()) / 127.0;
+        let mut io = Io { deck: &mut deck, files: &mut self.files, volumes: &mut self.volumes, shot_end: &mut self.shot_end, now, master, folders: &self.folders, songs: &self.songs, audible: self.audible };
+        music.set_radio_mode(mode, list, dj, true, draw, &mut io);
+    }
+
     /// The DJ timers that ran out since last asked, (kind, value), for the
     /// speech's `dj_timer_fired`.
     pub fn take_dj_timers(&mut self) -> Vec<(i32, i32)> {
@@ -437,7 +449,7 @@ fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<Musi
 /// Each race tick, after the sounds: the race's music events, the music
 /// zones, PATH's service, the timers, and the audio frames due.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn tick(ride: Option<Res<Ride>>, rm: Option<ResMut<RaceMusic>>, speech: Option<Res<crate::speech::RaceSpeech>>, mut mixer: ResMut<Mixer>, mut audio: Audio, frame: Res<audio::AudioFrame>, mut timers: ResMut<audio::SoundTimers>, mut clock: ResMut<crate::rand_clock::RandClock>) {
+pub(crate) fn tick(ride: Option<Res<Ride>>, rm: Option<ResMut<RaceMusic>>, speech: Option<Res<crate::speech::RaceSpeech>>, mut mixer: ResMut<Mixer>, mut audio: Audio, frame: Res<audio::AudioFrame>, mut timers: ResMut<audio::SoundTimers>, mut clock: ResMut<crate::rand_clock::RandClock>, career: Res<crate::save::Career>) {
     let Some(ride) = ride else { return };
     let timers = &mut *timers;
     let passes = timers.passes;
@@ -485,6 +497,13 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, rm: Option<ResMut<RaceMusic>>, speec
         // The event's kind, id and type for the song's category, the cues
         // and the hub (`music_event_category`, `audio_rider_finish`).
         music.setup = ride.audio_setup();
+        // The sound object's radio mode as the session left it (the music
+        // is made anew for each race here, the game's lives on): its list
+        // and DJ as `music_set_radio_mode` sets them, no song yet.
+        if career.radio_mode != 0 {
+            let list = career.character_radio(you.board.character).1;
+            music.set_radio_mode(career.radio_mode, list, career.options >> 17 & 1 != 0, false, &mut draw, &mut io);
+        }
     }
     if !rm.entered {
         rm.entered = true;

@@ -16,6 +16,7 @@
 //! gpâˆ’0x9F0) in [`Overlays::after`] and [`Overlays::choice`]
 //! ([`crate::flow`]).
 
+use crate::audio_options::{AudioOptions, AudioOut};
 use crate::eventselect::{self, Chosen, Map};
 use crate::fe_async::AsyncTextures;
 use crate::records::Records;
@@ -240,6 +241,9 @@ pub enum Request {
     /// every overlay closing (gp−0x9F4 = 3) and state 15 asked (not at
     /// once).
     Session(u32),
+    /// The audio options' radio mode stored for the character
+    /// (`0x158868`) and applied (`music_set_radio_mode`).
+    RadioMode(u32),
 }
 
 #[derive(Debug, Clone)]
@@ -324,7 +328,14 @@ enum Kind {
     /// The message center (34, `112messagecenter`, vtable `0x473F58`;
     /// [`crate::messages`]) and its view, made by its setup.
     Messages(Option<Box<Center>>),
+    /// The front end's audio options pushed by the pause menu's Audio
+    /// (`cFEStateAudioOptions`, id 16; [`crate::audio_options`]).
+    Audio(Option<AudioOptions>),
 }
+
+/// The stack's id for the front end's audio options (its state id 16, kept
+/// apart from the overlays' ids).
+pub const AUDIO_STATE: u32 = 0x1010;
 
 /// A state on the stack (`uistate_new`).
 #[derive(Debug, Clone)]
@@ -416,6 +427,13 @@ pub struct Overlays {
     /// changes; `mail_changed` once it has, for the game to keep.
     pub mailbox: Mailbox,
     pub mail_changed: bool,
+    /// The player's character's radio mode (`0x158770`, its record's
+    /// `+0xF80`) and whether it has a playlist (`0x158828`), which the
+    /// audio options read; the item they were left on (the front end's menu
+    /// memory, gp+0x1E10, for state 16).
+    pub radio_mode: u32,
+    pub playlist: bool,
+    audio_menu: u8,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -498,6 +516,7 @@ impl Overlays {
             0x1F => Kind::Lodge,
             0x20 => Kind::Session(None),
             0x22 => Kind::Messages(None),
+            AUDIO_STATE => Kind::Audio(None),
             _ => return false,
         };
         // `uistate_new` (`0x39DDF0`) leaves the state word at 0x218: phase
@@ -644,6 +663,17 @@ impl Overlays {
                         if matches!(self.map.mode, 1 | 3 | 4) {
                             self.remove_pda();
                         }
+                    }
+                    // The audio options' end (`fe_state_end_save_menu`,
+                    // `0x186618`): the menu's item kept.
+                    if let Kind::Audio(_) = s.kind
+                        && let Some(screen) = s.screens.get(s.main)
+                        && let Some(sel) = screen.elements.iter().find_map(|e| match &e.data {
+                            ui::Data::Menu(m) => Some(m.selected),
+                            _ => None,
+                        })
+                    {
+                        self.audio_menu = sel;
                     }
                     // The session's exit (`0x208BC0`): its slot given back.
                     if let Kind::Session(Some(se)) = &mut s.kind {
@@ -865,6 +895,16 @@ impl Overlays {
             Kind::Options(_) => self.options_setup(ctx, s),
             Kind::FsStandings => self.fs_standings_setup(ctx, s),
             Kind::Session(_) => self.session_setup(ctx, s),
+            // `0x196180`: `142audio_pda` with its thread 0, the HUD told 3
+            // (its hide count up).
+            Kind::Audio(_) => {
+                if !load(ctx, s, "142audio_pda", true) {
+                    return;
+                }
+                self.hide += 1;
+                let a = AudioOptions::setup(ctx, &mut s.screens[s.main], self.radio_mode, self.playlist);
+                s.kind = Kind::Audio(Some(a));
+            }
             // `0x1E3DA0` (from the pause menu, `+0x18` = 2: no PDA of its
             // own, the game state left alone).
             Kind::Messages(_) => {
@@ -1211,6 +1251,14 @@ impl Overlays {
             });
             return false;
         }
+        // `0x1962E0`: entering again, the playlist's parts hidden.
+        if let Kind::Audio(Some(a)) = &s.kind {
+            let again = s.again;
+            if let Some(screen) = s.screens.get_mut(s.main) {
+                a.transition_in(screen, again);
+            }
+            return false;
+        }
         // `0x208838`: entering again, the points listed; never done.
         if let Kind::Session(_) = s.kind {
             let again = s.again;
@@ -1271,6 +1319,16 @@ impl Overlays {
                 if let Some(k) = screen.find_name(name) {
                     screen.elements[k].value = v;
                 }
+            }
+        }
+        // `0x1963B0`, then `fe_state_start_restore_menu` (`0x186588`): the
+        // menu on the item it was left on.
+        if let Kind::Audio(Some(a)) = &s.kind
+            && let Some(screen) = s.screens.get_mut(s.main)
+        {
+            a.start(screen);
+            if let Some(m) = (1..screen.elements.len()).find(|&k| matches!(screen.elements[k].data, ui::Data::Menu(_))) {
+                screen.menu_select(ctx, &mut Quiet, m, self.audio_menu);
             }
         }
         if !s.screens.is_empty() {
@@ -2100,6 +2158,22 @@ impl Owner for StateOwner<'_> {
             }
             return;
         }
+        // `fe_audioopt_event` (`0x196718`).
+        if let Kind::Audio(Some(a)) = &mut *self.kind {
+            match a.event(ctx, screen, element, event) {
+                AudioOut::Mode(m) => {
+                    self.o.radio_mode = m;
+                    self.o.requests.push(Request::RadioMode(m));
+                }
+                AudioOut::Close(m) => {
+                    self.o.radio_mode = m;
+                    self.o.requests.push(Request::RadioMode(m));
+                    self.o.ops.push(Op::CloseTop);
+                }
+                AudioOut::None => {}
+            }
+            return;
+        }
         // `0x1E4248` (the list) and, with the view up, `0x1E5848` (the
         // view's, its screen not the state's main one).
         if let Kind::Messages(Some(c)) = &mut *self.kind {
@@ -2152,7 +2226,7 @@ impl Owner for StateOwner<'_> {
             Kind::Pause(p) => pause_event(self.o, p, screen, newest, element, event),
             Kind::YesNo(y) => yesno_event(self.o, y, screen, newest, element, event),
             Kind::Lodge => lodge_event(self.o, screen, element, event),
-            Kind::Pda | Kind::Map(_) | Kind::Session(_) | Kind::Messages(_) => {}
+            Kind::Pda | Kind::Map(_) | Kind::Session(_) | Kind::Messages(_) | Kind::Audio(_) => {}
             // `0x20D360`: chosen, the flow's next step after it.
             Kind::PreRace | Kind::PreTrick => {
                 if event == 5 {
@@ -2227,6 +2301,8 @@ impl Owner for StateOwner<'_> {
                 None => 0x101,
             },
             Kind::Messages(None) => 0x101,
+            Kind::Audio(Some(a)) => a.answer(n, _index),
+            Kind::Audio(None) => 0x101,
             // `0x208658` (`0x202780`): chosen, misc and 9 neither (the map
             // plays its own sounds); else both.
             Kind::Map(_) => {
@@ -2406,8 +2482,11 @@ fn pause_event(o: &mut Overlays, p: &mut Pause, screen: &mut Screen, newest: Opt
                 10 => o.ops.push(Op::Open(0x20)),
                 // Messages: the message center (34) over the menu.
                 12 => o.ops.push(Op::Open(0x22)),
-                // Audio (the front end's state), the challenges' dialogs
-                // (25–27): not ported; the menu stays.
+                // Audio: the front end's audio options pushed over the
+                // menu (`fe_audioopt_new(…, 0, 0)`, `uistack_push`).
+                4 => o.ops.push(Op::Open(AUDIO_STATE)),
+                // The challenges' dialogs (25–27): not ported; the menu
+                // stays.
                 _ => p.leaving = false,
             }
         }
@@ -2816,6 +2895,42 @@ mod tests {
         assert_eq!(o.mailbox.entries, [(0, 0)]);
         // Back closes the center.
         tick(&mut o, Input { previous: true, ..idle });
+        for _ in 0..60 {
+            o.tick(&ctx, &idle);
+        }
+        assert!(o.stack.iter().all(|s| s.phase == 8 || !s.active));
+    }
+
+    /// The audio options: BIG Mountain chosen, the playlist's modes refused
+    /// without a playlist, back closing with the mode.
+    #[test]
+    fn retail_the_audio_options() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let a = crate::Assets::load(&root).unwrap();
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
+        let strings = Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/OVAMER.LOC")).unwrap()]);
+        let ctx = Ctx { lui: &a.textures, strings: &strings, fonts: [&a.fefont, &a.hudfont] };
+        let mut o = Overlays::default();
+        let idle = Input::default();
+        let tick = |o: &mut Overlays, input: Input| {
+            o.tick(&ctx, &input);
+            for _ in 0..40 {
+                o.tick(&ctx, &idle);
+            }
+        };
+        o.open(AUDIO_STATE);
+        tick(&mut o, idle);
+        tick(&mut o, idle);
+        // Down to BIG Mountain: chosen.
+        tick(&mut o, Input { dirs: [false, true, false, false], ..idle });
+        tick(&mut o, Input { next: true, ..idle });
+        assert_eq!(o.requests, [Request::RadioMode(2)]);
+        // Down to the playlist with the DJ: refused.
+        tick(&mut o, Input { dirs: [false, true, false, false], ..idle });
+        tick(&mut o, Input { next: true, ..idle });
+        assert_eq!(o.requests.len(), 1);
+        tick(&mut o, Input { previous: true, ..idle });
+        assert_eq!(o.requests, [Request::RadioMode(2), Request::RadioMode(2)]);
         for _ in 0..60 {
             o.tick(&ctx, &idle);
         }
