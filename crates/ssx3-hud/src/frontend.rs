@@ -173,6 +173,16 @@ pub struct Rules {
     pub race: u32,
     /// `0x5302D4`: Head Start, in seconds (negative for the AI's).
     pub head_start: i32,
+    /// Player 1's word (`0x5302C4`, the second 12-byte record's `+0x00`),
+    /// which only the bragging rights set: the bits of `flags`, and bit 0
+    /// fast recovery, 1 base character, 2 half points.
+    pub second: u32,
+    /// Each player's record's `+0x04`: the points it starts with (the
+    /// bragging rights' start in a hole).
+    pub hole: [i32; 2],
+    /// Each player's record's `+0x08`: the head start it was given (the
+    /// bragging rights', in seconds).
+    pub ahead: [i32; 2],
 }
 
 /// Where each rule (1–14) lives: in `flags` (true) or `race`, and its bit;
@@ -339,6 +349,9 @@ enum Kind {
     /// rules offered (`+0x50` their count), `+0x51` a count per rule of
     /// the rules greying it out.
     Rules { list: &'static [u8], greyed: [i8; 15] },
+    /// `cFEStateBraggingRights` (vtable `0x46ABA8`, 0x73C bytes; id 20, as
+    /// the rules').
+    Brag(Box<crate::brag::Brag>),
     /// `cFEStateEventSelect` (vtable `0x46B968`, 0x33C bytes): `+0x40` the
     /// `Map` screen, `+0x48` the map object (made by the setup).
     EventSelect { map: Option<Box<Map>> },
@@ -372,7 +385,7 @@ impl Kind {
             Kind::UberTricks(_) => id::UBER_TRICKS,
             Kind::Gallery(_) => id::GALLERY,
             Kind::Popup { .. } => id::POPUP,
-            Kind::Rules { .. } => id::RULES,
+            Kind::Rules { .. } | Kind::Brag(_) => id::RULES,
             Kind::EventSelect { .. } => id::EVENT_SELECT,
         }
     }
@@ -481,6 +494,13 @@ struct Core {
     changed: crate::options::Changed,
     /// The uber tricks' slots (`0x45AAE4`).
     uber: crate::ubertricks::Tables,
+    /// The characters' full names (`rider_character_record`, `0x14EE58`:
+    /// `charDB`'s `+0x00`), by number.
+    full_names: Vec<String>,
+    /// Each pad's buttons this tick, for the states that read the pads
+    /// apart (the bragging rights' columns); taken by the tick, the merged
+    /// input on pad 0 when none were given.
+    pad_inputs: Option<[ui::Input; 2]>,
 }
 
 /// The front end: its stack, its residents and the setup.
@@ -527,6 +547,8 @@ impl Frontend {
             songs: Vec::new(),
             changed: crate::options::Changed::default(),
             uber: crate::ubertricks::Tables::default(),
+            full_names: Vec::new(),
+            pad_inputs: None,
         };
         let mut fe = Frontend { stack: Vec::new(), residents: Vec::new(), core };
         for kind in [Kind::Transition, Kind::Background] {
@@ -572,6 +594,7 @@ impl Frontend {
         fe.core.songs = self.core.songs.clone();
         fe.core.changed = self.core.changed;
         fe.core.uber = self.core.uber.clone();
+        fe.core.full_names = self.core.full_names.clone();
         if resume == id::LODGE {
             fe.stack.clear();
             fe.core.in_lodge = true;
@@ -646,6 +669,17 @@ impl Frontend {
         self.core.last_places = places;
     }
 
+    /// The characters' full names by number (`charDB`'s `+0x00`).
+    pub fn set_full_names(&mut self, names: Vec<String>) {
+        self.core.full_names = names;
+    }
+
+    /// Each pad's buttons for the next tick (pad 0, pad 1), for the states
+    /// that read the pads apart.
+    pub fn set_pad_inputs(&mut self, pads: [ui::Input; 2]) {
+        self.core.pad_inputs = Some(pads);
+    }
+
     /// The race setup.
     pub fn setup_now(&self) -> &Setup {
         &self.core.setup
@@ -678,9 +712,12 @@ impl Frontend {
     /// on either pad this tick (`fe_title_update`'s reset).
     pub fn tick(&mut self, ctx: &Ctx, input: &ui::Input, any_button: bool) {
         self.core.any_button = any_button;
+        let pads = self.core.pad_inputs.take().unwrap_or([*input, ui::Input::default()]);
+        self.core.pad_inputs = Some(pads);
         if self.step(ctx, input) {
             self.step(ctx, input);
         }
+        self.core.pad_inputs = None;
         for i in 0..self.residents.len() {
             let mut r = self.residents.remove(i);
             self.tick_screens(ctx, &mut r);
@@ -1081,6 +1118,16 @@ impl Frontend {
                 }
                 s.screens[0] = screen;
             }
+            // `fe_brag_setup` (`0x192DB8`): `65bragrights` with its thread
+            // 0 (its objects kept as they are made), then the rows by the
+            // event's type (`crate::brag`).
+            Kind::Brag(_) => {
+                self.load(ctx, s, "65bragrights", true);
+                let rules = self.core.setup.rules;
+                if let (Kind::Brag(b), Some(screen)) = (&mut s.kind, s.screens.first_mut()) {
+                    b.setup(ctx, screen, self.core.setup.event_type, &rules);
+                }
+            }
             // `fe_eventselect_setup` (`0x1866C8`): `Map` (`+0x40`) and
             // `femap_template`, each with its thread 0; the map's mode
             // gp−0xB5C = 0; the map object's setup (`0x200748`). As `Map` is
@@ -1256,6 +1303,11 @@ impl Frontend {
             Kind::Radio(r) => r.object_made(ctx, screen, k),
             Kind::UberTricks(u) => u.object_made(screen, k),
             Kind::Gallery(g) => g.object_made(ctx, screen, k),
+            // `0x193688`: the players' slots' characters' full names.
+            Kind::Brag(b) => {
+                let name = |p: usize| self.core.full_names.get(usize::from(self.core.setup.characters[p])).map_or("", String::as_str);
+                b.object_made(ctx, screen, k, [name(0), name(1)]);
+            }
             // `fe_options_object` (`0x1888E0`): the items' values.
             Kind::Options(_) => {
                 if let Some(v) = crate::options::item_value(h) {
@@ -1516,6 +1568,10 @@ impl Frontend {
             }
             // `uistate_start` (`0x39E010`): the first screen's root active.
             screen.activate(ctx, &mut owner, 0, true);
+            // `0x1935A0`: after it, the waiting thread and the colours.
+            if let Kind::Brag(b) = &*owner.kind {
+                b.start(&mut screen);
+            }
             // `0x196F38`: after `fe_state_start_restore_menu` (which finds
             // no `Menu` in `16radio`), the rows from the first.
             if let Kind::Radio(r) = &mut *owner.kind {
@@ -1572,6 +1628,11 @@ impl Frontend {
                 self.core.pictures.append(&mut t.pictures);
             }
             _ => {}
+        }
+        // `0x193370`: the bragging rights read each pad themselves.
+        if matches!(s.kind, Kind::Brag(_)) {
+            self.brag_input(ctx, s);
+            return;
         }
         self.input(ctx, s, input);
         match &mut s.kind {
@@ -1633,6 +1694,41 @@ impl Frontend {
             if let Some(k) = screen.find_name("5online") {
                 grey_out(screen, k);
             }
+        }
+    }
+
+    /// The bragging rights' update (`0x193370`, in place of `uistate_input`):
+    /// for each player (one online) the input object set to the slot's pad
+    /// (`0x147318`); with a button on it (`+0x144`), a column not confirmed
+    /// gives it to its menu (`+0x7C`), a confirmed one takes Triangle
+    /// (`+0x34`) to open it again (`Brag::reopen`, the menu on its first
+    /// row).
+    fn brag_input(&mut self, ctx: &Ctx, s: &mut State) {
+        let pads = self.core.pad_inputs.unwrap_or_default();
+        for (p, input) in pads.iter().enumerate() {
+            if *input == ui::Input::default() {
+                continue;
+            }
+            let Kind::Brag(b) = &mut s.kind else { return };
+            let Some(mut screen) = s.screens.first().cloned() else { return };
+            let (done, menu) = (b.columns[p].done, b.columns[p].menu);
+            if done {
+                if input.previous {
+                    b.reopen(&mut screen, p);
+                    if let Some(m) = menu {
+                        let mut owner = FeOwner { core: &mut self.core, kind: &mut s.kind };
+                        screen.menu_select(ctx, &mut owner, m, 0);
+                    }
+                }
+            } else if let Some(m) = menu {
+                let mut owner = FeOwner { core: &mut self.core, kind: &mut s.kind };
+                if let Some(sound) = ui::element_input(ctx, &mut screen, &mut owner, m, input)
+                    && sound != 0
+                {
+                    self.core.sounds.push(sound);
+                }
+            }
+            s.screens[0] = screen;
         }
     }
 
@@ -1823,13 +1919,13 @@ impl Core {
             // 19: Multiplayer's bragging rights, else the rules.
             Kind::EventSelect { .. } => {
                 if self.setup.mode == 2 {
-                    Next::Unported("the bragging rights (cFEStateBraggingRights)")
+                    Next::State(Kind::Brag(Box::default()))
                 } else {
                     Next::State(Kind::Rules { list: &[], greyed: [0; 15] })
                 }
             }
             // 20: `cPreGameLoadScreen`, the race starts.
-            Kind::Rules { .. } => Next::Game,
+            Kind::Rules { .. } | Kind::Brag(_) => Next::Game,
             // 39, the lodge: 0 free ride from the lodge (kind 4, type 12,
             // the event the character's last place, committed: the game
             // starts); 1 and 2 the outfit shop's lodge flavours
@@ -1993,7 +2089,7 @@ impl Core {
             Kind::EventSelect { .. } => Next::State(Kind::CharSetup { player: u8::from(self.setup.mode == 2) }),
             // 20: the event select, come back to (gp−0xB58 = 1, gp−0xB5C =
             // 0).
-            Kind::Rules { .. } => {
+            Kind::Rules { .. } | Kind::Brag(_) => {
                 self.map.back = true;
                 self.map.mode = 0;
                 Next::State(Kind::EventSelect { map: None })
@@ -2431,6 +2527,21 @@ impl Owner for FeOwner<'_> {
                 }
                 _ => {}
             },
+            // `0x193930`: both columns confirmed, the flow's next with the
+            // element's value (pushed in place); back the flow's back and
+            // the rules' 32 bytes cleared.
+            Kind::Brag(b) => match b.event(screen, &mut core.setup.rules, element, event) {
+                crate::brag::Done::Next(v) => {
+                    let next = core.flow_next(&from, v);
+                    core.go(next);
+                }
+                crate::brag::Done::Back(_) => {
+                    let next = core.flow_back(&from);
+                    core.go(next);
+                    core.setup.rules = Rules::default();
+                }
+                crate::brag::Done::Stay => {}
+            },
             _ => {}
         }
         let _ = ctx;
@@ -2441,6 +2552,8 @@ impl Owner for FeOwner<'_> {
     fn menu_ask(&mut self, ctx: &Ctx, screen: &mut Screen, menu: usize, n: u32, index: u8) -> u32 {
         let (list, greyed) = match &mut *self.kind {
             Kind::Rules { list, greyed } => (*list, *greyed),
+            // `0x193D30`.
+            Kind::Brag(b) => return b.answer(screen, menu, n),
             // `0x199F58`.
             Kind::CharEquip(e) => {
                 let (r, select) = e.ask(ctx, &self.core.wardrobe, screen, n, index);
@@ -3709,6 +3822,76 @@ mod tests {
         assert!(f.take_requests().contains(&Request::StartRace));
         let s = f.setup_now();
         assert_eq!((s.event, s.kind, s.event_type, s.course()), (14, 4, 12, "ABC1"));
+    }
+
+    /// Multi Play with two pads: both players' characters, the event, then
+    /// the bragging rights, where each pad drives its own column and the
+    /// race starts once both have confirmed.
+    #[test]
+    fn retail_multi_play_through_the_bragging_rights() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
+        let lui = ssx3_formats::lui::parse(&read("DATA/UI/FE.LUI")).unwrap();
+        let strings = Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/FEAMER.LOC")).unwrap()]);
+        let font = |n: &str| crate::Metrics::new(&ssx3_formats::sfn::parse(&read(&format!("DATA/FONTS/{n}.SFN"))).unwrap());
+        let (fe, hud) = (font("FEFONT"), font("HUDFONT"));
+        let ctx = Ctx { lui: &lui, strings: &strings, fonts: [&fe, &hud] };
+        let mut f = Frontend::new(&ctx, crate::overlay::first_names(&read("DATA/BE/CHARDB.DBL")), 2);
+        f.set_full_names(crate::loading::full_names(&read("DATA/BE/CHARDB.DBL")));
+        let run = |f: &mut Frontend, n: usize, input: Input| {
+            f.tick(&ctx, &input, input != Input::default());
+            for _ in 1..n {
+                f.tick(&ctx, &Input::default(), false);
+            }
+        };
+        // A button on one pad alone.
+        let pad = |f: &mut Frontend, p: usize, input: Input| {
+            let mut pads = [Input::default(); 2];
+            pads[p] = input;
+            f.set_pad_inputs(pads);
+            f.tick(&ctx, &input, true);
+            for _ in 1..30 {
+                f.tick(&ctx, &Input::default(), false);
+            }
+        };
+        run(&mut f, 320, Input::default());
+        run(&mut f, 120, press(true, None));
+        run(&mut f, 30, press(false, Some(1)));
+        run(&mut f, 30, press(false, Some(1)));
+        run(&mut f, 120, press(true, None));
+        assert_eq!((f.top(), f.setup_now().mode), (Some(id::CHAR_SELECT), 2));
+        for _ in 0..4 {
+            run(&mut f, 120, press(true, None));
+        }
+        assert_eq!(f.top(), Some(id::EVENT_SELECT));
+        // Peak 1, Race, Snow Jam (as in Quick Play).
+        run(&mut f, 30, press(true, None));
+        run(&mut f, 30, press(true, None));
+        run(&mut f, 120, press(true, None));
+        assert_eq!(f.setup_now().event_type, 0);
+        assert_eq!(f.top(), Some(id::RULES));
+        assert!(matches!(f.stack[0].kind, Kind::Brag(_)));
+        // Player 1 gives a head start (Right on the first row: 5 s), then
+        // confirms; player 2 takes no uber (down three rows, Right).
+        pad(&mut f, 0, press(false, Some(3)));
+        assert_eq!(f.setup_now().rules.ahead, [0, 5]);
+        pad(&mut f, 0, press(true, None));
+        assert_eq!(f.stack[0].phase, 5);
+        pad(&mut f, 1, press(false, Some(1)));
+        pad(&mut f, 1, press(false, Some(1)));
+        pad(&mut f, 1, press(false, Some(1)));
+        pad(&mut f, 1, press(false, Some(3)));
+        assert_eq!(f.setup_now().rules.second, 1 << 4);
+        // Player 1's column is confirmed: its Right does nothing, its
+        // Triangle opens it again; confirmed again, player 2's confirm
+        // starts the race.
+        pad(&mut f, 0, press(false, Some(3)));
+        assert_eq!(f.setup_now().rules.ahead, [0, 5]);
+        pad(&mut f, 0, Input { previous: true, ..Input::default() });
+        pad(&mut f, 0, press(true, None));
+        assert!(!f.take_requests().contains(&Request::StartRace));
+        pad(&mut f, 1, press(true, None));
+        assert!(f.take_requests().contains(&Request::StartRace));
     }
 
     /// `fe_rules_set` and `0x192278` agree, and a rule turned on turns off

@@ -10,9 +10,10 @@
 //! Escape (Start) choose, Backspace (Triangle) goes back; a pad's Square
 //! and Circle are the options and misc buttons. `SSX3_UI_KEYS=40:next,…`
 //! presses keys at those ticks (`next`, `back`, `up`, `down`, `left`,
-//! `right`), for `--screenshot`. The boot's movies come first
-//! (`crate::movie`: the EA logo, THX and the intro, which Start or Cross
-//! skips), unless `SSX3_MOVIES=0`.
+//! `right`), for `--screenshot`; `p2next` and the like press them on pad 1
+//! (player 2's, which with `--players 2` is also the last device found).
+//! The boot's movies come first (`crate::movie`: the EA logo, THX and the
+//! intro, which Start or Cross skips), unless `SSX3_MOVIES=0`.
 
 use crate::canvas::{Canvas, Shapes, Sprites};
 use bevy::camera::ScalingMode;
@@ -55,11 +56,11 @@ struct Fe {
     /// Passes since the race was asked for (`main_loop`'s switch: the next
     /// mode's load, then the FEModule's may-leave each pass).
     leaving: Option<u32>,
-    /// Buttons pressed since the last tick: next, previous, start, option,
-    /// misc; the directions held and how long.
-    pressed: [bool; 5],
-    held: [bool; 4],
-    repeat: [u32; 4],
+    /// Buttons pressed since the last tick on pads 0 and 1: next, previous,
+    /// start, option, misc; the directions held and how long.
+    pressed: [[bool; 5]; 2],
+    held: [[bool; 4]; 2],
+    repeat: [[u32; 4]; 2],
     script: Vec<(u32, String)>,
     ticks: u32,
     /// Real time not yet ticked.
@@ -137,6 +138,8 @@ fn load(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asset
     }
     // The songs the radio offers.
     fe.set_songs(crate::race_music::front_end_songs(&args));
+    // The characters' full names (the bragging rights' players).
+    fe.set_full_names(read("DATA/BE/CHARDB.DBL").map(|d| ssx3_hud::loading::full_names(&d)).unwrap_or_default());
     let script = std::env::var("SSX3_UI_KEYS").unwrap_or_default().split(',').filter_map(|s| s.split_once(':')).filter_map(|(t, k)| Some((t.trim().parse().ok()?, k.trim().to_string()))).collect();
     commands.insert_resource(Fe {
         fe,
@@ -147,9 +150,9 @@ fn load(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asset
         bigfile: extracted.join("DATA/UI/MAPGFX.BIG"),
         mode: ModeBase::default(),
         leaving: None,
-        pressed: [false; 5],
-        held: [false; 4],
-        repeat: [0; 4],
+        pressed: [[false; 5]; 2],
+        held: [[false; 4]; 2],
+        repeat: [[0; 4]; 2],
         script,
         ticks: 0,
         lag: 0.0,
@@ -208,7 +211,7 @@ fn enter(mut commands: Commands, fe: Option<ResMut<Fe>>, race: Option<Res<crate:
     // The slots' names (the nickname's).
     fe.fe.set_slot_names([career.slot_name(&fe.strings, 0), career.slot_name(&fe.strings, 1)]);
     fe.started = false;
-    fe.pressed = [false; 5];
+    fe.pressed = [[false; 5]; 2];
     fe.lag = 0.0;
     fe.mode = ModeBase::default();
     fe.leaving = None;
@@ -245,48 +248,56 @@ fn fit(windows: Query<&Window, With<bevy::window::PrimaryWindow>>, mut cameras: 
 /// next tick.
 fn read_input(
     keys: Res<ButtonInput<KeyCode>>,
-    pads: Query<&Gamepad>,
+    pads: Query<(Entity, &Gamepad)>,
     procon: Option<Res<crate::procon::ProCon>>,
     args: Res<crate::Args>,
     fe: Option<ResMut<Fe>>,
     mut last_pro: Local<[bool; 5]>,
 ) {
     let Some(mut fe) = fe else { return };
-    let mut held = [KeyCode::ArrowUp, KeyCode::ArrowDown, KeyCode::ArrowLeft, KeyCode::ArrowRight].map(|k| keys.pressed(k));
-    let mut pressed = [keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space), keys.just_pressed(KeyCode::Backspace), keys.just_pressed(KeyCode::Escape), false, false];
+    // Each device's directions held and buttons pressed: the keyboard, the
+    // Pro Controller, then the gamepads in a fixed order.
+    let mut devices: Vec<([bool; 4], [bool; 5])> = vec![(
+        [KeyCode::ArrowUp, KeyCode::ArrowDown, KeyCode::ArrowLeft, KeyCode::ArrowRight].map(|k| keys.pressed(k)),
+        [keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space), keys.just_pressed(KeyCode::Backspace), keys.just_pressed(KeyCode::Escape), false, false],
+    )];
     // A Pro Controller through its own HID reader (`crate::procon`), as the
     // race's UI reads it (`crate::hud`): Cross is the south button, Triangle
     // the north, Start +, Square the west, Circle the east.
     let procon = procon.filter(|_| !args.no_pad);
     if let Some(p) = procon.as_deref() {
         use crate::procon::button;
-        for (h, b) in held.iter_mut().zip([button::UP, button::DOWN, button::LEFT, button::RIGHT]) {
-            *h |= p.pressed(b);
-        }
+        let held = [button::UP, button::DOWN, button::LEFT, button::RIGHT].map(|b| p.pressed(b));
         let now = [p.pressed(button::SOUTH), p.pressed(crate::hud::PRO_NORTH), p.pressed(crate::hud::PRO_PLUS), p.pressed(button::WEST), p.pressed(button::EAST)];
-        for i in 0..5 {
-            pressed[i] |= now[i] && !last_pro[i];
-        }
+        devices.push((held, std::array::from_fn(|i| now[i] && !last_pro[i])));
         *last_pro = now;
     }
     if !args.no_pad {
-        for pad in &pads {
+        let mut pads: Vec<_> = pads.iter().collect();
+        pads.sort_by_key(|(e, _)| *e);
+        for (_, pad) in pads {
             // Bevy's backend garbles a Pro Controller (`crate::procon`): read
             // above when its HID device is open.
             if procon.is_some() && pad.vendor_id() == Some(crate::procon::VENDOR) && pad.product_id() == Some(crate::procon::PRODUCT) {
                 continue;
             }
-            for (h, b) in held.iter_mut().zip([GamepadButton::DPadUp, GamepadButton::DPadDown, GamepadButton::DPadLeft, GamepadButton::DPadRight]) {
-                *h |= pad.pressed(b);
-            }
-            for (p, b) in pressed.iter_mut().zip([GamepadButton::South, GamepadButton::North, GamepadButton::Start, GamepadButton::West, GamepadButton::East]) {
-                *p |= pad.just_pressed(b);
-            }
+            let held = [GamepadButton::DPadUp, GamepadButton::DPadDown, GamepadButton::DPadLeft, GamepadButton::DPadRight].map(|b| pad.pressed(b));
+            let pressed = [GamepadButton::South, GamepadButton::North, GamepadButton::Start, GamepadButton::West, GamepadButton::East].map(|b| pad.just_pressed(b));
+            devices.push((held, pressed));
         }
     }
-    fe.held = held;
-    for (latch, p) in fe.pressed.iter_mut().zip(pressed) {
-        *latch |= p;
+    // With two players the last device is pad 1, as in the race
+    // (`crate::ride`); the rest are pad 0.
+    let second = if args.players == 2 && devices.len() > 1 { devices.len() - 1 } else { usize::MAX };
+    fe.held = [[false; 4]; 2];
+    for (d, (held, pressed)) in devices.into_iter().enumerate() {
+        let p = usize::from(d == second);
+        for (h, x) in fe.held[p].iter_mut().zip(held) {
+            *h |= x;
+        }
+        for (latch, x) in fe.pressed[p].iter_mut().zip(pressed) {
+            *latch |= x;
+        }
     }
 }
 
@@ -336,17 +347,22 @@ fn tick(
         fe.mode.tick();
         let mut pressed = std::mem::take(&mut fe.pressed);
         let mut held = fe.held;
+        // A script's key on pad 0, or with `p2` on pad 1 (`40:p2next`).
         for (_, k) in fe.script.iter().filter(|(t, _)| *t == fe.ticks) {
-            match k.as_str() {
-                "next" => pressed[0] = true,
-                "back" => pressed[1] = true,
-                "start" => pressed[2] = true,
-                "square" => pressed[3] = true,
-                "circle" => pressed[4] = true,
-                "up" => held[0] = true,
-                "down" => held[1] = true,
-                "left" => held[2] = true,
-                "right" => held[3] = true,
+            let (p, k) = match k.strip_prefix("p2") {
+                Some(k) => (1, k),
+                None => (0, k.as_str()),
+            };
+            match k {
+                "next" => pressed[p][0] = true,
+                "back" => pressed[p][1] = true,
+                "start" => pressed[p][2] = true,
+                "square" => pressed[p][3] = true,
+                "circle" => pressed[p][4] = true,
+                "up" => held[p][0] = true,
+                "down" => held[p][1] = true,
+                "left" => held[p][2] = true,
+                "right" => held[p][3] = true,
                 _ => {}
             }
         }
@@ -356,7 +372,7 @@ fn tick(
         let now_ms = i64::from(fe.ticks) * 1000 / 60;
         let audible = args.screenshot.is_none();
         let movies = fe.root.join("DATA/MOVIES");
-        if fe.boot.tick(&movies, now_ms, audible, pressed[0] || pressed[2], &mut commands, &mut images, &mut sources) == crate::movie::BootTick::Hold {
+        if fe.boot.tick(&movies, now_ms, audible, pressed.iter().any(|b| b[0] || b[2]), &mut commands, &mut images, &mut sources) == crate::movie::BootTick::Hold {
             continue;
         }
         // A gallery's video on top of the stack (`fe_movie_update`): it
@@ -364,7 +380,7 @@ fn tick(
         // (`fe_movie_input`; `+0x270` is always 1), closing itself
         // (`fe_movie_finish`).
         if let Some(v) = fe.video.as_mut() {
-            if v.tick(now_ms, &mut images) && !(pressed[0] || pressed[1]) {
+            if v.tick(now_ms, &mut images) && !pressed.iter().any(|b| b[0] || b[1]) {
                 continue;
             }
             if let Some(v) = fe.video.take() {
@@ -372,17 +388,32 @@ fn tick(
             }
             continue;
         }
-        let mut dirs = [false; 4];
-        for i in 0..4 {
-            fe.repeat[i] = if held[i] { fe.repeat[i] + 1 } else { 0 };
-            let r = fe.repeat[i];
-            dirs[i] = r == 1 || (r >= 25 && (r - 25) % 12 == 0);
+        // Each pad's directions repeat (25 ticks, then every 12).
+        let mut pads = [ui::Input::default(); 2];
+        for p in 0..2 {
+            let mut dirs = [false; 4];
+            for i in 0..4 {
+                fe.repeat[p][i] = if held[p][i] { fe.repeat[p][i] + 1 } else { 0 };
+                let r = fe.repeat[p][i];
+                dirs[i] = r == 1 || (r >= 25 && (r - 25) % 12 == 0);
+            }
+            // `UINext` is Cross or Start.
+            let b = pressed[p];
+            pads[p] = ui::Input { dirs, select: false, next: b[0] || b[2], previous: b[1], option: b[3], misc: b[4] };
         }
-        // `UINext` is Cross or Start.
-        let input = ui::Input { dirs, select: false, next: pressed[0] || pressed[2], previous: pressed[1], option: pressed[3], misc: pressed[4] };
-        let any = pressed.iter().any(|&p| p) || held.iter().any(|&h| h);
+        // The states that don't read the pads apart hear either.
+        let input = ui::Input {
+            dirs: std::array::from_fn(|i| pads[0].dirs[i] || pads[1].dirs[i]),
+            select: false,
+            next: pads[0].next || pads[1].next,
+            previous: pads[0].previous || pads[1].previous,
+            option: pads[0].option || pads[1].option,
+            misc: pads[0].misc || pads[1].misc,
+        };
+        let any = pressed.iter().flatten().any(|&p| p) || held.iter().flatten().any(|&h| h);
         {
             let ctx = ui::Ctx { lui: &fe.lui, strings: &fe.strings, fonts: [&fe.fonts[0], &fe.fonts[1]] };
+            fe.fe.set_pad_inputs(pads);
             fe.fe.tick(&ctx, &input, any);
         }
         fe.fe.take_sounds();

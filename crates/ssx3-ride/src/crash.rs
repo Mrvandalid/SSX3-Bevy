@@ -176,12 +176,12 @@ fn air_get_up(anim: u16) -> u16 {
 
 /// The recover meter (`state+0x70`): it falls by 0.00417 a tick and each
 /// press of the recover button adds 17.002617 × 0.016666668 (`0x49B29C`,
-/// `0x49B2A8`; 8.001495 or 34.002766 at the other difficulties,
-/// `Rider+0xB20`; a race plays at 1), a little over 17/60: a rider
-/// tapping it to get up stays at 1 or more a few ticks longer. At 1 the
-/// rider gets up.
+/// `0x49B2A8`; 8.001495 at difficulty 0, 34.002766 at 2, `0x49B2A0`,
+/// `0x49B2A4`, by `Rider+0xB20`: a race plays at 1, the bragging rights'
+/// fast recovery at 2), a little over 17/60: a rider tapping it to get up
+/// stays at 1 or more a few ticks longer. At 1 the rider gets up.
 const RECOVER_DECAY: f32 = 0.0041698627;
-const RECOVER_PRESS: (f32, f32) = (17.002617, 0.016666668);
+const RECOVER_PRESS: ([f32; 3], f32) = ([8.001_495, 17.002617, 34.002_766], 0.016666668);
 
 /// What the crash state reads of the board each step: whether the tumble is
 /// off the ground, the rider's speed (cm/s), the ground's normal and surface.
@@ -249,6 +249,9 @@ pub struct Crash {
     /// world, saved while short of 0.95 of it (`crash_phase_anim`), which
     /// the tumble's spin is launched from.
     pub saved: Option<(f32, Quat)>,
+    /// The recover difficulty (`Rider+0xB20`, the board's, set each step):
+    /// which press the recover button adds.
+    pub difficulty: u8,
 }
 
 impl Crash {
@@ -261,7 +264,7 @@ impl Crash {
     /// `anim_play_id`: the instance takes the controller's rate).
     pub fn at_rate(anim: u16, controller: f32) -> Self {
         let board_lost = clip(anim).is_some_and(|c| c.category == 0x16);
-        Crash { phase: Phase::Crash, anim, time: 0.0, rate: controller, controller, fade: clip(anim).map_or(0.1, |c| c.blend), recover: 0.0, spin: 0.0, recovered: false, bonus: false, ended: false, impact: None, board_lost, saved: None, saved_board: None, board_launch: None }
+        Crash { phase: Phase::Crash, anim, time: 0.0, rate: controller, controller, fade: clip(anim).map_or(0.1, |c| c.blend), recover: 0.0, spin: 0.0, recovered: false, bonus: false, ended: false, impact: None, board_lost, saved: None, saved_board: None, board_launch: None, difficulty: 1 }
     }
 
     /// The anim's record.
@@ -370,7 +373,8 @@ impl Crash {
         if self.phase != Phase::GetUp {
             self.recover = crate::fpu::add(self.recover, -RECOVER_DECAY * ticks).max(0.0);
             if press {
-                self.recover = crate::fpu::add(self.recover, crate::fpu::mul(RECOVER_PRESS.0, RECOVER_PRESS.1));
+                let rate = RECOVER_PRESS.0[usize::from(self.difficulty).min(2)];
+                self.recover = crate::fpu::add(self.recover, crate::fpu::mul(rate, RECOVER_PRESS.1));
             }
         }
         // Recovered: the meter full, or past the finish (`+0x470` ≥ 0).

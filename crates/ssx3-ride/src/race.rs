@@ -441,11 +441,14 @@ impl Race {
     /// No Knockdowns, and Super AI ([`ai::Brain::super_ai`]).
     fn apply_rules(&mut self) {
         let rules = self.rules;
-        for r in &mut self.racers {
-            let player = matches!(r.control, Control::Player);
-            r.tricks.rules = rules.rider(player);
+        for (k, r) in self.racers.iter_mut().enumerate() {
+            // The players are the first racers, each its slot's record.
+            let slot = matches!(r.control, Control::Player).then_some(k);
+            r.tricks.rules = rules.rider_slot(slot);
             r.tricks.meter = r.tricks.rules.meter_start();
             r.board.no_knockdowns = rules.no_knockdowns();
+            r.board.recover_difficulty = r.tricks.rules.recover;
+            r.board.stats.level = r.tricks.rules.level;
             if let Control::Ai(brain) = &mut r.control
                 && rules.super_ai()
             {

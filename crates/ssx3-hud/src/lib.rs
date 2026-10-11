@@ -17,6 +17,7 @@
 //! `docs/deviations.md` (*The HUD*).
 
 pub mod audio_options;
+pub mod brag;
 pub mod charequip;
 pub mod keyboard;
 pub mod lodge;

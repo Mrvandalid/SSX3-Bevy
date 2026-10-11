@@ -334,6 +334,10 @@ pub struct Board {
     /// The rules' No Knockdowns (`0x5302D0` bit 5, which `rider_knock`
     /// reads; a copy of the race's global here, [`crate::rules`]).
     pub no_knockdowns: bool,
+    /// The recover difficulty (`Rider+0xB20`: 1 as built, 2 with the
+    /// bragging rights' fast recovery, `rider_apply_cheats`), which the
+    /// crash's recover button reads.
+    pub recover_difficulty: u8,
     pub vel: Vec3,
     /// Unit vector along the board, nose first; in the ground plane while grounded.
     pub heading: Vec3,
@@ -1244,6 +1248,7 @@ impl Board {
         Board {
             pos,
             no_knockdowns: false,
+            recover_difficulty: 1,
             ground_side: Vec3::Z.cross(heading).normalize_or(Vec3::Y),
             vel: Vec3::ZERO,
             heading: heading.normalize_or(Vec3::X),
@@ -2467,6 +2472,7 @@ impl Board {
             let root = self.last_frame.map(|f| (f.rot * f.hips.1).normalize());
             let board = self.board_world();
             let under = Under { airborne: !self.grounded, speed: self.vel.length(), normal: self.normal, surface: self.surface, finished: self.finished, root, board, anim_rate: self.anim_rate };
+            crash.difficulty = self.recover_difficulty;
             let out = crash.step(press, &under, &mut vel, dt);
             self.vel = vel;
             if let Some((vel, spin, at)) = crash.board_launch.take() {

@@ -145,7 +145,7 @@ impl RaceSetup {
     /// screen's, else the command line's (`--rules`).
     pub fn rules(&self, args: &crate::Args) -> ssx3_ride::rules::Rules {
         match &self.frontend {
-            Some(fe) => ssx3_ride::rules::Rules { flags: fe.rules.flags, race: fe.rules.race, head_start: fe.rules.head_start },
+            Some(fe) => ssx3_ride::rules::Rules { flags: fe.rules.flags, race: fe.rules.race, head_start: fe.rules.head_start, second: fe.rules.second, hole: fe.rules.hole, ahead: fe.rules.ahead },
             None => args.rules,
         }
     }

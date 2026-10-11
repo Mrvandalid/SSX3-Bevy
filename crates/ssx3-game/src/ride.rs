@@ -374,7 +374,8 @@ pub(crate) fn make_race(
     let code = ssx3_ride::rivals::course_code(world, seated.location);
     race.set_ai_stats(code.as_deref().map_or(0, ssx3_ride::stats::event_peak));
     if career.card.profile.is_some() {
-        race.racers[0].board.stats = career.stats(race.racers[0].board.character);
+        // The points only: the rules' level (`+0xB34`) stays.
+        race.racers[0].board.stats.points = career.stats(race.racers[0].board.character).points;
     }
     // State 1's leave places every rider on its slot by its size
     // (`riders_restart_in(3)` → `rider_restart`).

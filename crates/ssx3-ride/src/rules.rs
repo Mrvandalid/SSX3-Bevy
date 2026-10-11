@@ -20,6 +20,16 @@ pub struct Rules {
     /// The rules' Head Start (`0x5302D4`), whole seconds: positive, the
     /// players wait that long after the start; negative, the AI riders do.
     pub head_start: i32,
+    /// Player 1's word (`0x5302C4`, the second record's `+0x00`), which
+    /// only Multiplayer's bragging rights set; bit 0 fast recovery, 1 base
+    /// character, 2 half points besides `flags`' bits.
+    pub second: u32,
+    /// Each player's record's `+0x04`: the points it starts with
+    /// (`trick_set_base`, `0x117520`; the bragging rights' start in a hole).
+    pub hole: [i32; 2],
+    /// Each player's record's `+0x08`: the head start it was given (the
+    /// bragging rights', whole seconds).
+    pub ahead: [i32; 2],
 }
 
 /// The meter's drain modes (`Rider+0x304`, `rider_meter_tick`).
@@ -66,11 +76,21 @@ pub struct RiderRules {
     /// `+0xB30`: whole seconds the rider waits at the gate after the start
     /// (`race_go`, `0x12C028`).
     pub start_delay: i32,
+    /// `+0xB20`: the recover difficulty (1; 2 with fast recovery).
+    pub recover: u8,
+    /// `+0xB34`: every stat's level when positive (1 with base character
+    /// offline), else 0.
+    pub level: i32,
+    /// `trick+0x1C4` 0.5 (half points), else the trick object's own.
+    pub half_points: bool,
+    /// The record's `+0x04`, given `trick_set_base` (`0x117520`): the
+    /// points the player starts with.
+    pub start_points: i32,
 }
 
 impl Default for RiderRules {
     fn default() -> Self {
-        RiderRules { drain: drain::RACE, full_start: false, mask: gain::ALL, uber: 3, start_delay: 0 }
+        RiderRules { drain: drain::RACE, full_start: false, mask: gain::ALL, uber: 3, start_delay: 0, recover: 1, level: 0, half_points: false, start_points: 0 }
     }
 }
 
@@ -124,10 +144,6 @@ impl Rules {
         self.race >> bit & 1 != 0
     }
 
-    fn player(&self, bit: u32) -> bool {
-        self.flags >> bit & 1 != 0
-    }
-
     /// Global bit 9, No Checkpoints, which also stops an event's time
     /// limit (`rider_time_limit`, the HUD's clock, `time_warning_tick`).
     pub fn no_checkpoints(&self) -> bool {
@@ -137,7 +153,7 @@ impl Rules {
     /// `rules_any_set` (`0x14F880`): any word set, and then no records are
     /// kept (`score_records_allowed`).
     pub fn any(&self) -> bool {
-        self.flags != 0 || self.race != 0 || self.head_start != 0
+        self.flags != 0 || self.hole[0] != 0 || self.ahead[0] != 0 || self.race != 0 || self.head_start != 0
     }
 
     /// Super AI (`ai_init`).
@@ -153,9 +169,14 @@ impl Rules {
 
     /// `rules_head_start_most` (`0x14F8E0`): the largest of the rules' Head
     /// Start and the two players' (their records' `+8`, the bragging
-    /// rights'; 0 here).
+    /// rights').
     fn head_start_most(&self) -> i32 {
-        self.head_start.max(0)
+        self.head_start.max(self.ahead[0]).max(self.ahead[1])
+    }
+
+    /// A player's word (`0x5302B8` + 12 × slot).
+    fn word(&self, slot: usize) -> u32 {
+        if slot == 0 { self.flags } else { self.second }
     }
 
     /// `rider_apply_cheats` (a player, `slot` 0) or `ai_apply_cheats` (an
@@ -168,29 +189,54 @@ impl Rules {
     /// `0x14F818`: the largest less the player's own `+8`;
     /// `rules_ai_start_delay`, `0x14F858`: less the rules' Head Start). The
     /// AI's reads player 0's word for Leak Adrenaline and Full Boost too.
+    /// Player 0's ([`Rules::rider_slot`]).
     pub fn rider(&self, player: bool) -> RiderRules {
+        self.rider_slot(player.then_some(0))
+    }
+
+    /// The same for the player in `slot` (0 or 1: its record, `0x5302B8`
+    /// plus 12 × slot), or an AI rider (`None`). A player's record also
+    /// gives (`rider_apply_cheats`) fast recovery (bit 0: the recover
+    /// difficulty 2), base character (bit 1: every stat at level 1,
+    /// offline), half points (bit 2) and the starting points (`+4`).
+    pub fn rider_slot(&self, slot: Option<usize>) -> RiderRules {
+        let own = |b: u32| self.word(slot.unwrap_or(0).min(1)) >> b & 1 != 0;
         let mut r = RiderRules {
             drain: if self.global(3) {
                 drain::FROZEN
             } else if self.global(0) {
                 drain::FULL
-            } else if self.player(5) {
+            } else if own(5) {
                 drain::LEAK
             } else {
                 drain::RACE
             },
             ..RiderRules::default()
         };
-        r.full_start = self.player(3);
+        r.full_start = own(3);
         if self.global(4) {
             r.mask = gain::KNOCKDOWN;
         }
-        if player && self.player(4) {
+        if slot.is_some() && own(4) {
             r.uber = 0;
         } else if self.global(1) {
             r.uber = 1;
         }
-        r.start_delay = if player { self.head_start_most() } else { self.head_start_most() - self.head_start };
+        let most = self.head_start_most();
+        r.start_delay = match slot {
+            Some(s) => most - self.ahead[s.min(1)],
+            None => most - self.head_start,
+        };
+        if let Some(s) = slot {
+            if own(0) {
+                r.recover = 2;
+            }
+            if own(1) {
+                r.level = 1;
+            }
+            r.half_points = own(2);
+            r.start_points = self.hole[s.min(1)];
+        }
         r
     }
 }
@@ -215,10 +261,24 @@ mod tests {
         assert_eq!((r.rider(true).start_delay, r.rider(false).start_delay), (0, 10));
     }
 
+    /// The bragging rights' records: a head start given to player 2 holds
+    /// player 1 back by it (and the AI too, the most less the rules'
+    /// 0); player 2's own word gives its handicaps alone.
+    #[test]
+    fn each_player_its_record() {
+        let r = Rules { second: 1 | 1 << 1 | 1 << 4, ahead: [0, 10], hole: [0, 5000], ..Rules::default() };
+        let (p1, p2, ai) = (r.rider_slot(Some(0)), r.rider_slot(Some(1)), r.rider_slot(None));
+        assert_eq!((p1.start_delay, p2.start_delay, ai.start_delay), (10, 0, 10));
+        assert_eq!((p1.recover, p1.level, p1.uber), (1, 0, 3));
+        assert_eq!((p2.recover, p2.level, p2.uber, p2.start_points), (2, 1, 0, 5000));
+        assert_eq!((ai.recover, ai.uber), (1, 3));
+        assert!(!r.any());
+    }
+
     #[test]
     fn the_rules_parse() {
         let r = Rules::parse("super-ai,no-uber-tricks,head-start=-5").unwrap();
-        assert_eq!(r, Rules { flags: 1 << 4, race: 1 << 2, head_start: -5 });
+        assert_eq!(r, Rules { flags: 1 << 4, race: 1 << 2, head_start: -5, ..Rules::default() });
         assert!(Rules::parse("nonsense").is_err());
         // No Boost wins over Unlimited Boost; the AI keeps its Ubers.
         let r = Rules::parse("no-boost,unlimited-boost,no-uber-tricks").unwrap();

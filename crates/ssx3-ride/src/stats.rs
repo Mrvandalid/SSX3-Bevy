@@ -69,19 +69,23 @@ pub struct Stats {
     pub points: [u8; 7],
     /// The slot is a computer's (`player_slot_is_computer`, `0x1477E8`).
     pub computer: bool,
+    /// `Rider+0xB34`: every stat's level when positive (`rider_apply_cheats`
+    /// sets 1 for a player with the bragging rights' base character, 8 on
+    /// a networked session's flag `0x534534`), else 0.
+    pub level: i32,
 }
 
 impl Default for Stats {
     /// A new career's: every stat 5.
     fn default() -> Self {
-        Stats { points: [NEW; 7], computer: false }
+        Stats { points: [NEW; 7], computer: false, level: 0 }
     }
 }
 
 impl Stats {
     /// A profile's stats for a character (`+0xBDF`).
     pub fn of(points: [u8; 7]) -> Self {
-        Stats { points, computer: false }
+        Stats { points, computer: false, level: 0 }
     }
 
     /// An AI rider's (`ai_set_be_level`, `0x10C9A8`, through `0x148AA8`,
@@ -102,7 +106,8 @@ impl Stats {
         if self.computer {
             return 0.5;
         }
-        (i32::from(self.points[k] as i8) / 5) as f32 / MAXIMUM as f32
+        let level = if self.level > 0 { self.level } else { i32::from(self.points[k] as i8) / 5 };
+        level as f32 / MAXIMUM as f32
     }
 
     /// `0x1494C0`: the speed cap's blend (`rider_speed_cap`).
