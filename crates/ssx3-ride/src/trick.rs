@@ -707,6 +707,18 @@ pub struct RailPiece {
     pub spin: f32,
     pub anim: Option<(u16, f32)>,
     switched: bool,
+    /// The share of the distance already paid: an Uber grind ending on the
+    /// rail pays the sequence, and the rail goes on with its distance
+    /// (`trick_uber_grind_end` restores `+0x24`) but the accumulator from 0.
+    paid: f32,
+}
+
+impl RailPiece {
+    /// What the rail has added to the accumulator (`trick+0x14`) since the
+    /// sequence began: its distance at 5×10⁻⁵ a cm and its spins.
+    fn acc(&self) -> f32 {
+        (self.dist - self.paid) * RAIL_ACC + self.spin.abs() * SPIN_ACC
+    }
 }
 
 /// A stall as the tricks keep it (`trick_stall_start`, `0x119BF0`).
@@ -753,6 +765,13 @@ pub struct UberGrind {
     rate: f32,
     from: u8,
     pub held: f32,
+    /// What the sequence holds besides the Uber grind's own time: a rail
+    /// left during it pays nothing (`trick_takeoff_end`), so its distance
+    /// and spins stay in the accumulator (`trick+0x14`) and its milestones
+    /// in `+0x84`, paid with the Uber grind's end (`trick_uber_grind_end`,
+    /// `0x119958`, through `trick_sequence_end`).
+    carried: f32,
+    carried_bonus: u32,
 }
 
 /// An Uber grind's clips (from `0x459C38`, 9 words each: the anims), as
@@ -1117,13 +1136,17 @@ impl Tricks {
         // With an Uber grind on (`trick+0x70`) the leave pays nothing: the
         // rail's spin, distance and kind are cleared (`+0x34`, `+0x24` = −1,
         // `+0x20`), the bonus `+0x1C` kept; the next jump is "Rail To" still.
+        // What the rail added to the accumulator and its milestones stay in
+        // the sequence, paid at the Uber grind's end.
         if board.rail.is_none()
-            && self.uber_grind.is_some()
+            && let Some(u) = self.uber_grind.as_mut()
             && let Some(piece) = self.rail.take()
         {
             if let Some(off) = &mut board.rail_off {
                 off.1 = piece.anim;
             }
+            u.carried += piece.acc();
+            u.carried_bonus += piece.bonus;
             self.rail_to = true;
         }
         if board.rail.is_none()
@@ -1132,7 +1155,7 @@ impl Tricks {
             if let Some(off) = &mut board.rail_off {
                 off.1 = piece.anim;
             }
-            let acc = piece.dist * RAIL_ACC + piece.spin.abs() * SPIN_ACC;
+            let acc = piece.acc();
             let base = points_of(acc);
             let points = base - base % 10 + piece.bonus + points_of(std::mem::take(&mut self.extra));
             self.score += points;
@@ -1168,8 +1191,8 @@ impl Tricks {
                 self.rail,
                 (self.press, self.press_piece, self.uber_grind),
                 (self.reaction, self.player),
-                // The rail's share of the bonus waits for its end.
-                if board.rail.is_some() { self.extra } else { 0.0 },
+                // The rail's share of the bonus waits for its end, or the Uber grind's.
+                if board.rail.is_some() || self.uber_grind.is_some() { self.extra } else { 0.0 },
             );
             let posts = std::mem::take(&mut self.posts);
             *self = Tricks {
@@ -1970,7 +1993,7 @@ impl Tricks {
             self.layer1.push(Layer1::Stop(AIR_EXIT_STOP));
             // Its start anim, stepped by this tick's anim update.
             let rate = board.anim_rate;
-            self.uber_grind = Some(UberGrind { which, phase: 0, anim: 0xD5 + 8 * which as u16 + slot, anim_time: crate::fpu::mul(rate, dt), rate, from, held: 0.0 });
+            self.uber_grind = Some(UberGrind { which, phase: 0, anim: 0xD5 + 8 * which as u16 + slot, anim_time: crate::fpu::mul(rate, dt), rate, from, held: 0.0, carried: 0.0, carried_bonus: 0 });
             return None;
         };
         u.held = crate::fpu::add(u.held, dt);
@@ -2007,9 +2030,19 @@ impl Tricks {
         if u.phase == 2 && u.anim_time >= f32::from(end.2) / 30.0 {
             // Back to the grind (anim 0x13: its end behaviour 8),
             // riding or the air; scored; an Uber more.
-            let acc = u.held * UBER_GRIND_ACC;
+            // The whole sequence: the rail it was started on (its part so
+            // far, if still on it: the rail then goes on, its distance kept,
+            // its spins and milestones paid) or left, and the bonus `+0x1C`.
+            let mut acc = u.carried + u.held * UBER_GRIND_ACC;
+            let mut bonus = u.carried_bonus;
+            if let Some(piece) = self.rail.as_mut() {
+                acc += piece.acc();
+                bonus += std::mem::take(&mut piece.bonus);
+                piece.paid = piece.dist;
+                piece.spin = 0.0;
+            }
             let base_points = points_of(acc);
-            let points = base_points - base_points % 10;
+            let points = base_points - base_points % 10 + bonus + points_of(std::mem::take(&mut self.extra));
             self.score += points;
             self.combo_add(base_points);
             self.meter_add(acc, gain::TRICK);
@@ -2739,7 +2772,7 @@ mod tests {
                 let mut board = Board::spawn(&world, Vec3::ZERO, Vec3::X);
                 let mut tricks = Tricks { uber_grind: Some(UberGrind {
                     which, phase, anim: anim + 8 * which as u16,
-                    anim_time: 0.0, rate: 1.0, from: 0, held: 0.0,
+                    anim_time: 0.0, rate: 1.0, from: 0, held: 0.0, carried: 0.0, carried_bonus: 0,
                 }), ..Tricks::default() };
                 assert_eq!(tricks.touch_down(&mut board, 0.0, None, false, 0, &mut rand), Some(Landing::Wipeout));
                 assert_eq!(board.crash.as_ref().unwrap().anim, 0x169);
@@ -2750,7 +2783,7 @@ mod tests {
             let mut tricks = Tricks { uber_grind: Some(UberGrind {
                 which, phase: 2, anim: 0xDC + 8 * which as u16,
                 anim_time: f32::from(grind.end.2) / 30.0,
-                rate: 1.0, from: 0, held: 0.0,
+                rate: 1.0, from: 0, held: 0.0, carried: 0.0, carried_bonus: 0,
             }), ..Tricks::default() };
             tricks.uber_grind_step(&mut board, &TrickInput::default(), DT);
             assert!(tricks.uber_grind.is_none());
@@ -2769,7 +2802,7 @@ mod tests {
         for phase in 0..=2 {
             let tricks = Tricks { uber_grind: Some(UberGrind {
                 which: 0, phase, anim: 0xD5 + if phase == 2 { 7 } else { 0 },
-                anim_time: 0.0, rate: 1.0, from: 0, held: 0.0,
+                anim_time: 0.0, rate: 1.0, from: 0, held: 0.0, carried: 0.0, carried_bonus: 0,
             }), ..Tricks::default() };
             let floor = Events { wall_normal: Vec3::Z, ..Events::default() };
             board.grounded = false;
