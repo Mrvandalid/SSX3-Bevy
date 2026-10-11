@@ -74,6 +74,9 @@ pub struct Career {
     /// The sound object's radio mode (`+0x608C`, `music_set_radio_mode`):
     /// 0 from boot, set by the audio options and kept from race to race.
     pub radio_mode: u32,
+    /// NewPlayer's slot 0's name as the nickname's keyboard set it
+    /// (`0x147138`); none: a new game's, `kT_MEMPlayerName`'s "PLAYER 1".
+    pub slot_name: Option<String>,
 }
 
 impl FromWorld for Career {
@@ -115,6 +118,7 @@ impl FromWorld for Career {
             session: ssx3_save::Session::default(),
             options: (ssx3_hud::draw::OPTIONS_START & 0xFFFF_0000) | ssx3_audio::mix::OPTIONS_AUDIO_DEFAULTS,
             radio_mode: 0,
+            slot_name: None,
         }
     }
 }
@@ -454,6 +458,15 @@ impl Career {
         let Some(p) = self.profile(name) else { return };
         p.set_mailbox(character.min(9), m);
         self.dirty = true;
+    }
+
+    /// A slot's name (`newplayer_name`, `0x147170`): player 1's as the
+    /// nickname set it, else a new game's.
+    pub fn slot_name(&self, strings: &ssx3_hud::ui::Strings, player: usize) -> String {
+        match (&self.slot_name, player) {
+            (Some(n), 0) => n.clone(),
+            _ => ssx3_hud::overlay::slot_name(strings, player),
+        }
     }
 
     /// The memory card written (`--save`'s file): the save dialog's Yes

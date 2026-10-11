@@ -18,6 +18,7 @@
 
 pub mod audio_options;
 pub mod charequip;
+pub mod keyboard;
 pub mod lodge;
 pub mod draw;
 pub mod eventselect;

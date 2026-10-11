@@ -624,6 +624,90 @@ impl TrophyRoom {
     }
 }
 
+/// The bio's characters' names in its string keys (`kT_DNA1Moby`…: the
+/// tables at `0x45E5B8`, `0x45EEF0`, `0x45F350`, eight, twelve and four
+/// keys a character) and in its pictures' elements (`0x45E090`).
+const BIO_KEYS: [&str; 10] = ["Moby", "Kaori", "Allegra", "Mac", "Zoe", "Griff", "Elise", "Nate", "Psymon", "Viggo"];
+const BIO_PICTURES: [&str; 10] = ["moby", "kaori", "aeriel", "mac", "zoe", "grommet", "elise", "roco", "psymon", "deiter"];
+
+/// `cFEStateRiderBio` (id 15, vtable `0x46ADA0`; `fe_bio_new` `0x190890`):
+/// `+0x48` the slot's character, `+0x4C` the page (0 the DNA, 1 the
+/// favourites, 2 the questions, 3 the full bio).
+#[derive(Debug, Clone)]
+pub struct Bio {
+    pub player: u8,
+    pub character: u8,
+    pub page: u8,
+}
+
+impl Bio {
+    /// `fe_bio_setup` (`0x1908F8`, after `14rid_prof` is loaded with its
+    /// thread 0): `ListBox0000` given `kT_14Heading1`–`4` (each value 0);
+    /// the page 0; the page and the character shown.
+    pub fn setup(&mut self, ctx: &Ctx, screen: &mut Screen, first_name: &str) {
+        if let Some(k) = screen.find_name("ListBox0000") {
+            for n in 1..=4 {
+                screen.list_add_key(ctx, k, name_hash(&format!("kT_14Heading{n}")), 0);
+            }
+        }
+        self.page = 0;
+        self.show_page(screen, first_name);
+        self.show_character(screen);
+    }
+
+    /// `fe_bio_show_page` (`0x190A40`): each page's labels and texts shown
+    /// and the others' hidden (the dashes with the DNA and the
+    /// favourites), then its texts: `DNA1`–`DNA8` (`0x190E18`), `FAVES1`–
+    /// `FAVES12` (`0x190F80`), `QNA1`–`QNA4` (`0x1910F8`) the character's
+    /// keys; the full bio (`0x191260`) `BIOAutoScrollText` scrolled back
+    /// and given `kT_FULLBIO1<first name>`.
+    pub fn show_page(&self, screen: &mut Screen, first_name: &str) {
+        let shown: &[&str] = match self.page {
+            0 => &["DNALabels", "DNAText", "vertical dash", "horizontal dash"],
+            1 => &["FavesLabels", "FavesText", "vertical dash", "horizontal dash"],
+            2 => &["QNALabels", "QNAText"],
+            3 => &["BIOAutoScrollText"],
+            _ => return,
+        };
+        for n in ["DNALabels", "DNAText", "FavesLabels", "FavesText", "QNALabels", "QNAText", "BIOAutoScrollText", "vertical dash", "horizontal dash"] {
+            if let Some(k) = screen.find_name(n) {
+                screen.set_drawn(k, shown.contains(&n));
+            }
+        }
+        let c = BIO_KEYS[usize::from(self.character).min(9)];
+        let (kind, count) = match self.page {
+            0 => ("DNA", 8),
+            1 => ("FAVES", 12),
+            2 => ("QNA", 4),
+            _ => {
+                if let Some(k) = screen.find_name("BIOAutoScrollText") {
+                    screen.set_text_key(k, name_hash(&format!("kT_FULLBIO1{first_name}")));
+                }
+                return;
+            }
+        };
+        for i in 1..=count {
+            if let Some(k) = screen.find_name(&format!("{kind}{i}")) {
+                screen.set_text_key(k, name_hash(&format!("kT_{kind}{i}{c}")));
+            }
+        }
+    }
+
+    /// `fe_bio_show_character` (`0x190D10`): of the ten characters'
+    /// pictures (`<name>` and `<name>_s`), the character's shown and the
+    /// others hidden.
+    pub fn show_character(&self, screen: &mut Screen) {
+        for (i, name) in BIO_PICTURES.iter().enumerate() {
+            let on = i == usize::from(self.character);
+            for n in [name.to_string(), format!("{name}_s")] {
+                if let Some(k) = screen.find_name(&n) {
+                    screen.set_drawn(k, on);
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -188,6 +188,8 @@ fn enter(mut commands: Commands, fe: Option<ResMut<Fe>>, race: Option<Res<crate:
     let cheats = std::array::from_fn(|c| records[c].owned[5] > 0);
     fe.fe.set_places(view.map(|v| v.1), cheats);
     fe.fe.set_records(records);
+    // The slots' names (the nickname's).
+    fe.fe.set_slot_names([career.slot_name(&fe.strings, 0), career.slot_name(&fe.strings, 1)]);
     fe.started = false;
     fe.pressed = [false; 5];
     fe.lag = 0.0;
@@ -314,12 +316,17 @@ fn tick(mut commands: Commands, time: Res<Time>, args: Res<crate::Args>, fe: Opt
                 Request::Movie(m) => info!("the front end: movie {m} asked for (not ported)"),
                 // The outfit shop's change, into player 1's profile.
                 Request::Outfit { player: 0, character, states, money } => {
-                    let name = ssx3_hud::overlay::slot_name(&fe.strings, 0);
+                    let name = career.slot_name(&fe.strings, 0);
                     career.set_outfit(&name, usize::from(character), &states);
                     career.set_purchase(&name, usize::from(character), money, None);
                 }
                 // Attributes bought in the lodge.
-                Request::Stats { player: 0, character, stats, money } => career.set_purchase(&ssx3_hud::overlay::slot_name(&fe.strings, 0), usize::from(character), money, Some(stats)),
+                Request::Stats { player: 0, character, stats, money } => {
+                    let name = career.slot_name(&fe.strings, 0);
+                    career.set_purchase(&name, usize::from(character), money, Some(stats));
+                }
+                // The nickname (NewPlayer's slot name, committed).
+                Request::Name { player: 0, name } => career.slot_name = Some(name),
                 // The profile save (its memory card screens aren't ported).
                 Request::Save => career.write_card(),
                 _ => {}

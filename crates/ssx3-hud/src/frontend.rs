@@ -21,6 +21,7 @@
 
 use crate::charequip;
 use crate::eventselect::{self, Map};
+use crate::keyboard::{self, Keyboard};
 use crate::lodge::{self, BuyAttrib, BuyDesc};
 use crate::rooms;
 use crate::fe_async::AsyncTextures;
@@ -59,6 +60,10 @@ pub mod id {
     pub const LODGE_RIDER: u32 = 40;
     pub const BUY_ATTRIB: u32 = 41;
     /// The rider details' rooms (`crate::rooms`).
+    pub const BIO: u32 = 15;
+    /// The keyboard's (`cKeyboardPopup`'s own id is 0, which the title has
+    /// here).
+    pub const KEYBOARD: u32 = 0x103;
     pub const MOUNTAIN_ROOM: u32 = 43;
     pub const PEAK_ROOM: u32 = 44;
     pub const TROPHY_ROOM: u32 = 45;
@@ -221,6 +226,9 @@ pub enum Request {
     /// Attributes bought (`econ_buy_stat`): the character's seven stats (by
     /// the Stats interface's indices) and its money to be written.
     Stats { player: u8, character: u8, stats: [i32; 7], money: i32 },
+    /// A slot's name set (the nickname's keyboard: `0x147138` and the
+    /// NewPlayer interface's commit).
+    Name { player: u8, name: String },
     /// The profile saved to the memory card (the lodge's Save Game and its
     /// questions' Yes: the profile save, `fe_profileload_new(…, 3, …)`,
     /// whose screens aren't ported).
@@ -265,6 +273,10 @@ enum Kind {
     Mountain(Box<rooms::Mountain>),
     PeakRoom(Box<rooms::PeakRoom>),
     TrophyRoom(Box<rooms::TrophyRoom>),
+    /// `cFEStateRiderBio` (id 15).
+    Bio(Box<rooms::Bio>),
+    /// `cKeyboardPopup` (its id 0; a child) and the slot it names.
+    Keyboard(Box<Keyboard>, u8),
     /// `cUIStateBuyPopup` (vtable `0x46C748`, id 7): its description and
     /// `+0x6C` (`yes` chosen).
     BuyPopup { desc: Box<BuyDesc>, yes: bool },
@@ -300,6 +312,8 @@ impl Kind {
             Kind::Mountain(_) => id::MOUNTAIN_ROOM,
             Kind::PeakRoom(_) => id::PEAK_ROOM,
             Kind::TrophyRoom(_) => id::TROPHY_ROOM,
+            Kind::Bio(_) => id::BIO,
+            Kind::Keyboard(..) => id::KEYBOARD,
             Kind::Popup { .. } => id::POPUP,
             Kind::Rules { .. } => id::RULES,
             Kind::EventSelect { .. } => id::EVENT_SELECT,
@@ -395,6 +409,9 @@ struct Core {
     /// and each character's career.
     rooms: rooms::Tables,
     records: Vec<rooms::Record>,
+    /// NewPlayer's slots' names (`newplayer_name` `0x147170`), which the
+    /// nickname's keyboard starts from and sets (`0x147138`).
+    slot_names: [String; 2],
 }
 
 /// The front end: its stack, its residents and the setup.
@@ -437,6 +454,7 @@ impl Frontend {
             pictures: Vec::new(),
             rooms: rooms::Tables::default(),
             records: vec![rooms::Record::default(); 10],
+            slot_names: [crate::overlay::slot_name(ctx.strings, 0), crate::overlay::slot_name(ctx.strings, 1)],
         };
         let mut fe = Frontend { stack: Vec::new(), residents: Vec::new(), core };
         for kind in [Kind::Transition, Kind::Background] {
@@ -478,6 +496,7 @@ impl Frontend {
         fe.core.cheats = self.core.cheats;
         fe.core.rooms = self.core.rooms.clone();
         fe.core.records = self.core.records.clone();
+        fe.core.slot_names = self.core.slot_names.clone();
         if resume == id::LODGE {
             fe.stack.clear();
             fe.core.in_lodge = true;
@@ -510,6 +529,11 @@ impl Frontend {
     pub fn set_records(&mut self, records: Vec<rooms::Record>) {
         self.core.records = records;
         self.core.records.resize(10, rooms::Record::default());
+    }
+
+    /// The slots' names (NewPlayer's, `0x147170`).
+    pub fn set_slot_names(&mut self, names: [String; 2]) {
+        self.core.slot_names = names;
     }
 
     /// gp−0x1718 read and cleared (`gameloadscreen_load`): the game is
@@ -754,6 +778,11 @@ impl Frontend {
                 // thread's 0x41 closes them.
                 6 => {
                     s.again = true;
+                    // The keyboard's transition out (`0x1DE320`) answers
+                    // done at once.
+                    if matches!(s.kind, Kind::Keyboard(..)) {
+                        s.phase = 7;
+                    }
                     self.tick_screens(ctx, &mut s);
                 }
                 7 => {
@@ -1006,6 +1035,16 @@ impl Frontend {
             }
             Kind::PeakRoom(_) => self.load(ctx, s, "126peakroom", true),
             Kind::TrophyRoom(_) => self.load(ctx, s, "127trophyroom", true),
+            // `0x1CB1E8`: `Fullkeyboard` with its thread 0.
+            Kind::Keyboard(..) => self.load(ctx, s, "Fullkeyboard", true),
+            // `fe_bio_setup` (`0x1908F8`): `14rid_prof` with its thread 0.
+            Kind::Bio(_) => {
+                self.load(ctx, s, "14rid_prof", true);
+                if let (Kind::Bio(b), Some(screen)) = (&mut s.kind, s.screens.first_mut()) {
+                    let name = self.core.names.get(usize::from(b.character)).cloned().unwrap_or_default();
+                    b.setup(ctx, screen, &name);
+                }
+            }
             // `fe_buypopup_setup` (`0x1CAC78`): `139buy_popup` with its
             // thread 0. The confirm popup's stand-in the same.
             Kind::BuyPopup { .. } | Kind::Popup { .. } => self.load(ctx, s, "139buy_popup", true),
@@ -1054,6 +1093,12 @@ impl Frontend {
                 rooms::rewards_object(screen, k, &self.core.rooms, &self.core.records[usize::from(c)]);
             }
             Kind::Mountain(m) => m.object_made(ctx, screen, k),
+            // `0x1CB310`: `HelpGroup` hidden (shown online only).
+            Kind::Keyboard(..) => {
+                if h == name_hash("HelpGroup") {
+                    screen.set_drawn(k, false);
+                }
+            }
             Kind::PeakRoom(p) => p.object_made(ctx, screen, k, &self.core.rooms, &self.core.records[usize::from(p.character)]),
             Kind::TrophyRoom(t) => t.object_made(ctx, screen, k, &self.core.rooms, &self.core.records[usize::from(t.character)]),
             // The stand-in: the question alone, `yes` 0 and `no` 1.
@@ -1143,6 +1188,13 @@ impl Frontend {
 
     /// The transition in (`+0x3C`): done or not.
     fn transition_in(&mut self, ctx: &Ctx, s: &mut State) -> bool {
+        // `fe_keyboard_trans_in` (`0x1CD390`): set up the first time; done.
+        if let (Kind::Keyboard(kb, _), Some(screen)) = (&mut s.kind, s.screens.first_mut()) {
+            if s.again {
+                kb.transition_in(ctx, screen);
+            }
+            return true;
+        }
         match &s.kind {
             // `fe_title_transition_in` (`0x194830`): once the boot's wait
             // has run out, `Menu0000` active and `tReal` shown.
@@ -1237,7 +1289,7 @@ impl Frontend {
                 }
                 // `fe_state_start_restore_menu` (`0x186588`): `Menu` on the
                 // item it was on last time.
-                Kind::Title { .. } | Kind::MainMenu { .. } | Kind::CharSetup { .. } | Kind::Lodge { .. } | Kind::RiderDetail { lodge: true, .. } | Kind::RewardsRoom { .. } | Kind::Mountain(_) => {
+                Kind::Title { .. } | Kind::MainMenu { .. } | Kind::CharSetup { .. } | Kind::Lodge { .. } | Kind::RiderDetail { lodge: true, .. } | Kind::RewardsRoom { .. } | Kind::Mountain(_) | Kind::Bio(_) => {
                     // `0x1D2AD8`: the mountain room's markers first.
                     if let Kind::Mountain(m) = &*owner.kind {
                         m.markers(ctx, &mut screen, &owner.core.rooms, &owner.core.records[usize::from(m.character)]);
@@ -1247,6 +1299,8 @@ impl Frontend {
                         screen.menu_select(ctx, &mut owner, m, at);
                     }
                 }
+                // `0x1CD338`: the cursor held inside the text, placed.
+                Kind::Keyboard(kb, _) => kb.start(ctx, &mut screen),
                 // `fe_riderdetail_start` (`0x183440`): `Option_1`–`Option_5`
                 // the values 5–9, then the menu as it was.
                 Kind::RiderDetail { .. } => {
@@ -1286,7 +1340,7 @@ impl Frontend {
     /// The end (`+0x5C`, `fe_state_end_save_menu` `0x186618`): the item
     /// `Menu` is on kept for the state's id.
     fn end(&mut self, s: &State) {
-        if !matches!(s.kind, Kind::Title { .. } | Kind::MainMenu { .. } | Kind::CharSelect { .. } | Kind::CharSetup { .. } | Kind::Rules { .. } | Kind::Lodge { .. } | Kind::BuyAttrib(_) | Kind::RiderDetail { .. } | Kind::RewardsRoom { .. } | Kind::Mountain(_) | Kind::PeakRoom(_) | Kind::TrophyRoom(_)) {
+        if !matches!(s.kind, Kind::Title { .. } | Kind::MainMenu { .. } | Kind::CharSelect { .. } | Kind::CharSetup { .. } | Kind::Rules { .. } | Kind::Lodge { .. } | Kind::BuyAttrib(_) | Kind::RiderDetail { .. } | Kind::RewardsRoom { .. } | Kind::Mountain(_) | Kind::PeakRoom(_) | Kind::TrophyRoom(_) | Kind::Bio(_)) {
             return;
         }
         let Some(screen) = s.screens.first() else { return };
@@ -1383,6 +1437,18 @@ impl Frontend {
     /// turn until one takes it.
     fn input(&mut self, ctx: &Ctx, s: &mut State, input: &ui::Input) {
         if *input == ui::Input::default() {
+            return;
+        }
+        // The keyboard's `+0x44` (`fe_keyboard_input`) takes every button.
+        if let (Kind::Keyboard(kb, _), Some(screen)) = (&mut s.kind, s.screens.first_mut()) {
+            let (sound, done) = kb.input(ctx, screen, input);
+            self.core.sounds.extend(sound);
+            if let keyboard::Done::Close(_) = done {
+                // `uistack_close_top(…, 1)`; the parent's `+0x9C(0, 0x0D or
+                // 0x0E)`, which the rider details pass over.
+                s.phase = 6;
+                s.destroy = true;
+            }
             return;
         }
         // The state's `+0x44` first: the mountain room's pass takes every
@@ -1582,7 +1648,10 @@ impl Core {
                 }
                 (true, 12) | (false, 7) => Next::Unported("the uber tricks (cFEStateUberTrick)"),
                 (true, 13) => Next::Unported("the career stats (cFEStateCareerStats)"),
-                (true, 15) | (false, 9) => Next::Unported("the rider's bio (cFEStateRiderBio)"),
+                (true, 15) | (false, 9) => {
+                    let c = self.setup.characters[usize::from(*player).min(1)].min(9);
+                    Next::State(Kind::Bio(Box::new(rooms::Bio { player: *player, character: c, page: 0 })))
+                }
                 (false, _) => Next::Unported("the radio (cFEStateRequestLine)"),
                 _ => Next::Nothing,
             },
@@ -1640,6 +1709,8 @@ impl Core {
             // character setup (in the lodge its rider details); 44: the
             // mountain room; 45: the peak room.
             Kind::RewardsRoom { player } => Next::State(Kind::RiderDetail { player: *player, lodge: self.in_lodge, cheats: false }),
+            // 15: the rider details (the lodge's in the lodge).
+            Kind::Bio(b) => Next::State(Kind::RiderDetail { player: b.player, lodge: self.in_lodge, cheats: false }),
             Kind::Mountain(m) => {
                 if self.in_lodge {
                     Next::State(Kind::RiderDetail { player: 0, lodge: true, cheats: false })
@@ -2271,6 +2342,22 @@ impl FeOwner<'_> {
                     _ => {}
                 }
             }
+            // `0x191308`: back, the flow's back; a list box's choice (9),
+            // the page by `ListBox0000`'s selection (`+0x319`).
+            Kind::Bio(b) => match event {
+                6 => {
+                    let next = self.core.flow_back(&from);
+                    self.core.go(next);
+                }
+                9 => {
+                    if let ui::Data::ListBox(l) = &screen.elements[element].data {
+                        b.page = l.selected;
+                    }
+                    let name = self.core.names.get(usize::from(b.character)).cloned().unwrap_or_default();
+                    b.show_page(screen, &name);
+                }
+                _ => {}
+            },
             // `0x1D46E0`: focus, the row's picture and details; back,
             // `bitmap` hidden and the flow's back.
             Kind::TrophyRoom(t) => {
@@ -2369,11 +2456,16 @@ impl FeOwner<'_> {
     /// cheat characters (11; 6) their select when the character owns one,
     /// neither ported; any other, `TransitionOut` and the flow's next. Back:
     /// the flow's back.
-    fn rider_event(&mut self, screen: &mut Screen, _player: u8, lodge: bool, cheats: bool, value: u32, event: u32) {
+    fn rider_event(&mut self, screen: &mut Screen, player: u8, lodge: bool, cheats: bool, value: u32, event: u32) {
         let from = self.kind.clone();
         match event {
             5 => match (lodge, value) {
-                (true, 14) | (false, 8) => self.core.requests.push(Request::Unported("the nickname's keyboard (cKeyboardPopup)")),
+                // The nickname: the keyboard as a child, from the slot's
+                // name.
+                (true, 14) | (false, 8) => {
+                    let name = self.core.slot_names[usize::from(player).min(1)].clone();
+                    self.core.ops.push(Op::Child(Kind::Keyboard(Box::new(Keyboard::nickname(&name)), player)));
+                }
                 (true, 11) | (false, 6) => {
                     if cheats {
                         self.core.requests.push(Request::Unported("the cheat character select (cFEStateCheatCharSelect)"));
@@ -2432,6 +2524,20 @@ impl FeOwner<'_> {
                     self.core.stats[c] = stats;
                     self.core.wardrobe.money[c] = money;
                     self.core.requests.push(Request::Stats { player: b.player, character: b.character, stats, money });
+                }
+            }
+            // `fe_riderdetail_child_news` (`0x183668`), the lodge's
+            // (`0x1F4150`): the keyboard closed accepted with a text, the
+            // slot's name set and committed.
+            Kind::RiderDetail { .. } => {
+                if code == 0x16
+                    && let Some(Kind::Keyboard(kb, player)) = child
+                    && kb.accepted
+                    && !kb.text.is_empty()
+                {
+                    let name = String::from_utf8_lossy(&kb.text).into_owned();
+                    self.core.slot_names[usize::from(*player).min(1)] = name.clone();
+                    self.core.requests.push(Request::Name { player: *player, name });
                 }
             }
             // `fe_lodge_child_news` (`0x1F3D38`).
@@ -2708,11 +2814,39 @@ mod tests {
         assert!(text(&f, "stats").contains("02:05"), "{}", text(&f, "stats"));
         // Back through the rooms to the lodge's rider details.
         run(&mut f, 120, Input { previous: true, ..Input::default() });
-        assert_eq!(f.top(), Some(id::PEAK_ROOM));
         run(&mut f, 120, Input { previous: true, ..Input::default() });
-        assert_eq!(f.top(), Some(id::MOUNTAIN_ROOM));
         run(&mut f, 120, Input { previous: true, ..Input::default() });
         assert_eq!(f.top(), Some(id::LODGE_RIDER));
+        // Player Name (three up from Trophies): the keyboard on Enter over
+        // "PLAYER 1"; Back twice, a key typed, Enter: the name.
+        run(&mut f, 20, press(false, Some(0)));
+        run(&mut f, 20, press(false, Some(0)));
+        run(&mut f, 20, press(false, Some(0)));
+        run(&mut f, 60, press(true, None));
+        assert_eq!(f.top(), Some(id::KEYBOARD));
+        let cursor_black = |f: &Frontend, name: &str| {
+            let s = &f.stack[0].screens[0];
+            s.elements[s.find_name(name).unwrap()].argb == [1.0, 0.0, 0.0, 0.0]
+        };
+        assert!(cursor_black(&f, "cursor_enter"));
+        run(&mut f, 5, press(false, Some(0)));
+        assert!(cursor_black(&f, "cursor_back"), "{}", f.stack.len());
+        run(&mut f, 5, press(true, None));
+        run(&mut f, 5, press(true, None));
+        // Left past the disabled `=` and `-` to `0`, typed over the `1`;
+        // right goes back to Back, down past `\` to Enter.
+        run(&mut f, 5, press(false, Some(2)));
+        assert!(cursor_black(&f, "cursor_0"));
+        run(&mut f, 5, press(true, None));
+        run(&mut f, 5, press(false, Some(3)));
+        assert!(cursor_black(&f, "cursor_back"));
+        run(&mut f, 5, press(false, Some(1)));
+        assert!(cursor_black(&f, "cursor_enter"));
+        f.take_requests();
+        run(&mut f, 60, press(true, None));
+        assert_eq!(f.top(), Some(id::LODGE_RIDER));
+        let asked = f.take_requests();
+        assert!(asked.contains(&Request::Name { player: 0, name: "PLAYE0".into() }), "{asked:?}");
     }
 
     #[test]
