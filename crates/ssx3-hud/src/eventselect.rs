@@ -4,10 +4,10 @@
 //! `Map` screen, and the event chosen written into NewRace.
 //!
 //! Ported for the front end's map (the map's mode gp−0xB5C = 0, set by the
-//! flow): what the other modes do (the pause menu's transport, modes 1–4:
-//! the confirm popup, the info page, the career's medals and goals) is
-//! read where it shares code but not ported. The map picture (`MapPic`,
-//! `data/ui/mapgfx.big` through the async loader) never loads here
+//! flow), Next Event's (mode 1) and the transport's (modes 2–4: the pause
+//! menu's, after an event's results, after free ride's): the confirm popup,
+//! the events the career shuts and the entry gone to are ported; the info
+//! page and the career's medals, goals and money pages aren't
 //! (`docs/deviations.md`, *The front end*).
 
 use crate::fe_async::AsyncTextures;
@@ -210,11 +210,36 @@ pub struct Career {
     /// Peaks 2 and 3 shut (`player_peak_locked`, `0x146008`: the record's
     /// `+0x278` bits 12 and 13, which a new career sets).
     pub peak_locked: [bool; 2],
+    /// The player's character's flags (the record's `+0x278`, 64 bits;
+    /// `charsave_reset` sets bits 6–19), which shut the challenges on the
+    /// map in modes 2 and up (`map_event_shut`, `0x200D48`).
+    pub flags: u64,
 }
 
 impl Default for Career {
     fn default() -> Career {
-        Career { peak_locked: [true, true] }
+        Career { peak_locked: [true, true], flags: 0xF_FFC0 }
+    }
+}
+
+impl Career {
+    /// `map_event_shut` (`0x200D48`): an event of a type on a peak shut by
+    /// the career, only in the map's modes 2 and up: the rival time
+    /// challenge (type 4) by bit 6 + the peak (`career_challenge_locked`,
+    /// `0x1464D0`, with 1), the rival points challenge (5) by bit 9 + the
+    /// peak (with 0), the peak challenges (6–11) by bit 14 + type − 6
+    /// (`career_peak_challenge_locked`, `0x146A70`); nothing else.
+    pub fn event_shut(&self, mode: u32, event_type: u8, peak: usize) -> bool {
+        if mode < 2 {
+            return false;
+        }
+        let bit = match event_type {
+            4 if peak < 3 => 6 + peak,
+            5 if peak < 3 => 9 + peak,
+            6..=11 => 14 + usize::from(event_type - 6),
+            _ => return false,
+        };
+        self.flags >> bit & 1 != 0
     }
 }
 
@@ -262,6 +287,28 @@ pub struct Map {
     pub sounds: Vec<u32>,
     /// The event chosen, once.
     pub chosen: Option<Chosen>,
+    /// `+0x260`: the entry the confirm popup is about (modes 2 and up).
+    pub entry: Option<Entry>,
+    /// The confirm popup's Yes in modes 2 and up: the entry to go to,
+    /// once (`map_event`'s transport; the flow does the rest).
+    pub transport: Option<Entry>,
+    /// Back at the peaks in mode 3 (after a free ride's results): the
+    /// state's `+0x08` set and `+0x18` the event raced (the transport's
+    /// own event: back where it was), once.
+    pub stay: bool,
+    /// The career the map was set up with.
+    pub career: Career,
+}
+
+/// An owner that takes no events.
+struct Quiet;
+
+impl crate::ui::Owner for Quiet {
+    fn element_event(&mut self, _: &Ctx, _: &mut Screen, _: usize, _: u32) {}
+
+    fn menu_query(&mut self, _: usize, _: u32, _: u8) -> u32 {
+        0
+    }
 }
 
 fn find(s: &Screen, name: &str) -> Option<usize> {
@@ -308,6 +355,10 @@ impl Map {
             acts: Vec::new(),
             sounds: Vec::new(),
             chosen: None,
+            entry: None,
+            transport: None,
+            stay: false,
+            career: *career,
         };
         // Modes 1, 3 and 4 call `0x20D158` (the transport's).
         if g.mode != 0 || !g.back {
@@ -322,10 +373,12 @@ impl Map {
         m.open_modes(g);
         m.titles(ctx, s, g);
         m.ask_picture(g);
-        m.popup_show(s);
+        m.popup_show(ctx, s, g);
         *textures = std::mem::take(&mut m.textures);
         if g.mode >= 2 {
-            // `0x203D88`, `feart` hidden, `title_title` shown: not ported.
+            // `0x203D88` (its mountain's and goals' pages aren't ported),
+            // `feart` hidden, `title_title` shown.
+            m.peak_list_details(s, g);
             draw(s, "feart", false);
             draw(s, "title_title", true);
         } else {
@@ -420,7 +473,14 @@ impl Map {
             }
         }
         if self.popup {
-            // The confirm popup (modes 2 and up): not ported.
+            // The confirm popup (modes 2 and up): `Locks` hidden,
+            // `ConfirmMenu` shown and active (its No hidden and passed over
+            // only with `+0x2D0` at 1, which nothing sets).
+            draw(s, "Locks", false);
+            if let Some(k) = find(s, "ConfirmMenu") {
+                s.set_drawn(k, true);
+                self.acts.push((k, true));
+            }
             return;
         }
         let peak_name = |p: u32| format!("SPG_Peak{}Goals", p.min(2) + 1);
@@ -499,7 +559,7 @@ impl Map {
                     } else {
                         // `0x200D48`: shut by the career only in the other
                         // modes.
-                        true
+                        !self.career.event_shut(g.mode, en.event_type, peak)
                     };
                     self.events[peak][mode][i] = open;
                     let Some(k) = k else { continue };
@@ -668,8 +728,10 @@ impl Map {
                 key(s, "HelpText", h);
             }
             // A free ride entry (type 12) takes its event's type
-            // (`newrace_type_of_event`, `0x145870`): free ride is not on the
-            // front end's map, so not ported.
+            // (`newrace_type_of_event`, `0x145870`).
+            if en.event_type == 12 {
+                ty = crate::overlay::event_type_of_event(u32::from(en.event));
+            }
         }
         // The jump table `0x471400`: the type's caption on `SE_Event`, and
         // on `PEAKno` (the challenges put `Rival` there).
@@ -861,12 +923,51 @@ impl Map {
         }
     }
 
-    /// `0x203AA0`: the confirm popup shown or not (only the other modes
-    /// raise it); without it, `maptab` shown.
-    fn popup_show(&mut self, s: &mut Screen) {
+    /// `map_popup_show` (`0x203AA0`): the confirm popup shown or not (only
+    /// modes 2 and up raise it); without it, `maptab` shown. With it:
+    /// `ConfirmPopup` shown and `ConfirmMenu` on its first item (Yes);
+    /// `Popup1` hidden, `Popup2` shown, `maptab` hidden, `P2_TransportNow`
+    /// asking to go to the peak now (level 0, `kT_OVRCMNGoPeakNow`) or to
+    /// the area (`kT_MAPTransArea`); `ConfirmMenu_No_x` hidden; then, with
+    /// `+0x2D0` at 1 (which nothing sets: the setup's −1), `ConfirmMenu_Yes`
+    /// `kT_BTNOK` and No hidden and passed over, else Yes `kT_CMNYes` and No
+    /// shown and open.
+    fn popup_show(&mut self, ctx: &Ctx, s: &mut Screen, g: &Globals) {
         if !self.popup {
             draw(s, "ConfirmPopup", false);
             draw(s, "maptab", true);
+            return;
+        }
+        draw(s, "ConfirmPopup", true);
+        if let Some(k) = find(s, "ConfirmMenu") {
+            // Not active yet (the level's show activates it), so kept for
+            // then.
+            s.menu_select(ctx, &mut Quiet, k, 0);
+        }
+        draw(s, "Popup1", false);
+        draw(s, "Popup2", true);
+        draw(s, "maptab", false);
+        key(s, "P2_TransportNow", if g.level == 0 { "kT_OVRCMNGoPeakNow" } else { "kT_MAPTransArea" });
+        draw(s, "ConfirmMenu_No_x", false);
+        key(s, "ConfirmMenu_Yes", "kT_CMNYes");
+        if let Some(k) = find(s, "ConfirmMenu_No") {
+            s.elements[k].set(flag::SKIP, false);
+            s.set_drawn(k, true);
+        }
+    }
+
+    /// Focus on the confirm popup's items (`map_event`'s focus with the
+    /// popup up): the focused colour (open), and Yes's or No's marks
+    /// (`_x`, `_a`, `_na`) shown, the other's hidden.
+    fn popup_focus(&mut self, s: &mut Screen, element: usize, focused: bool) {
+        colour(s, element, focused, true);
+        if !focused {
+            return;
+        }
+        let yes = s.elements[element].value == 0;
+        for mark in ["x", "a", "na"] {
+            draw(s, &format!("ConfirmMenu_Yes_{mark}"), yes);
+            draw(s, &format!("ConfirmMenu_No_{mark}"), !yes);
         }
     }
 
@@ -984,6 +1085,10 @@ impl Map {
         match event {
             // Focus: the item's colour, and in levels 1 and 2 the
             // highlight (`pghl`, `ehl`) put 100 below the item's place.
+            1 | 2 if self.popup => {
+                self.popup_focus(s, element, event == 1);
+                0
+            }
             1 | 2 => {
                 let focused = event == 1;
                 let open = match g.level {
@@ -1002,6 +1107,25 @@ impl Map {
                     if let Some(k) = find(s, hl) {
                         s.elements[k].pos[1] = s.elements[element].pos[1] + 100.0;
                     }
+                }
+                0
+            }
+            // The confirm popup's answer (modes 2 and up): Yes goes to the
+            // entry (at the peaks, the peak's: the transport's own); No
+            // puts the popup away.
+            5 if self.popup => {
+                self.sounds.push(6);
+                if value != 0 {
+                    self.popup_down(ctx, s, g);
+                    return 0;
+                }
+                if let Some(en) = self.entry {
+                    self.transport = Some(en);
+                }
+                // At the peaks `map_event` stops there (the flow closes
+                // every overlay); at the events it is done (`0x2018B0`).
+                if g.level != 0 {
+                    self.finish(s);
                 }
                 0
             }
@@ -1043,14 +1167,36 @@ impl Map {
                         self.finish(s);
                         return 1;
                     }
-                    self.sounds.push(4);
+                    if g.mode < 2 || !self.event_open(g, value) {
+                        self.sounds.push(4);
+                        return 0;
+                    }
+                    // Modes 2 and up: the popup asks first, about this
+                    // entry (`+0x260`), the info page off.
+                    self.sounds.push(6);
+                    self.popup = true;
+                    self.set_info(s, false);
+                    self.entry = entry(g.peak as usize, value, g.category as usize);
+                    let level = g.level;
+                    self.show_level(ctx, s, g, level);
+                    self.titles(ctx, s, g);
+                    self.popup_show(ctx, s, g);
                     0
                 }
                 _ => 0,
             },
             6 => {
                 if self.popup {
+                    self.popup_down(ctx, s, g);
                     return 0;
+                }
+                // Mode 3 (after a free ride's results) at the peaks: back
+                // where it was (the state's `+0x08` and `+0x18`, the
+                // overlay music stopped), done.
+                if g.mode == 3 && g.level == 0 {
+                    self.stay = true;
+                    self.finish(s);
+                    return 1;
                 }
                 match g.level {
                     1 => {
@@ -1074,6 +1220,16 @@ impl Map {
             // Square: the info page, only in modes 2 and up.
             _ => 0,
         }
+    }
+
+    /// The popup put away (`+0x2CC` 0), the level shown again with its
+    /// title.
+    fn popup_down(&mut self, ctx: &Ctx, s: &mut Screen, g: &mut Globals) {
+        self.popup = false;
+        let level = g.level;
+        self.show_level(ctx, s, g, level);
+        self.titles(ctx, s, g);
+        self.popup_show(ctx, s, g);
     }
 
     fn event_open(&self, g: &Globals, item: usize) -> bool {

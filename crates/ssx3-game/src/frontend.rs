@@ -315,7 +315,7 @@ pub fn race_setup(args: &crate::Args, setup: &ssx3_hud::frontend::Setup) -> crat
         }
     };
     info!("the race: {rider} at {} ({}, location {location})", setup.event_name(), setup.course());
-    crate::mode::RaceSetup { location: Some(location), rider: Some(rider.to_string()), frontend: Some(setup.clone()) }
+    crate::mode::RaceSetup { location: Some(location), rider: Some(rider.to_string()), frontend: Some(setup.clone()), arrive: false }
 }
 
 

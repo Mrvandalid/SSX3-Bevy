@@ -835,7 +835,19 @@ pub enum RiderEffect {
     /// Native 74: in shade this tick (`Rider+0x3FC`), which the effects
     /// step's shade fade reads (`fx_view_step`).
     Shade,
+    /// Native 67 (`native_ride_state`, `0x301D70`; the `RaceRideState` and
+    /// `FreeRideState` volumes): the ride state asked for, its entry in the
+    /// table `0x445A40` (states 0–7: 2 race, 3 slope style, 4 big air, 5
+    /// half pipe, 1 ×3, 0; any other 0), for `section_enter_event`
+    /// (`0x22D6B8`) with the toucher's rider; only with parameter 1 at 0,
+    /// and for a human rider (the toucher's `+0x6C0` vtable `+0x4C`, xor 1),
+    /// which the taker checks.
+    RideState(u8),
 }
+
+/// `0x445A40`: the ride state's entry for native 67's states 0–7; any
+/// other state 0.
+pub const RIDE_STATES: [u8; 8] = [2, 3, 4, 5, 1, 1, 1, 0];
 
 /// A Boost (native 7, `0x2FBBF0` → `0x340E50`, type 8, vtable
 /// `0x490E50`): riders whose query hits its instance are pushed along a
@@ -2601,6 +2613,20 @@ impl Host for Runtime {
                     && let Some(m) = self.instance_matrix(id)
                 {
                     self.rider_effects.push((rider, RiderEffect::Teleport(m)));
+                }
+            }
+            // The ride state (`native_ride_state`, `0x301D70`; defaults
+            // `0x4FB610`: −1, −1): parameter 0 the state, 1 a flag; for the
+            // scripts' rider (none: nothing), with the flag 0, its entry
+            // in `0x445A40` (unless 1, the mission stopped first, `0x30B520`,
+            // which the port hasn't) to `section_enter_event`.
+            67 => {
+                let p = params(&[Value::Int(-1), Value::Int(-1)], args);
+                if let Some(rider) = self.toucher
+                    && i(&p, 1) == 0
+                {
+                    let entry = usize::try_from(i(&p, 0)).ok().and_then(|s| RIDE_STATES.get(s)).copied().unwrap_or(0);
+                    self.rider_effects.push((rider, RiderEffect::RideState(entry)));
                 }
             }
             // HaloModifier (`0x3054E8`; defaults `0x4FB768`): 1 the kind

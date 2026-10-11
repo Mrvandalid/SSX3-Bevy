@@ -147,6 +147,12 @@ pub struct Course {
     pub starts: Vec<(Vec3, Vec3)>,
     /// Checkpoints: position and the race's direction there.
     pub checkpoints: Vec<(Vec3, Vec3)>,
+    /// The same records with their ids: the path manager's start records
+    /// of kind 2 (the file's kind 1, `pathman_read_starts` `0x26B5A8` adding
+    /// 1), which the transport puts the player on (`rider_reset_to_start`
+    /// `0x11DE60` with kind 2 and the Mission interface's `+0x10`): id,
+    /// place and direction, in the file's order.
+    pub spots: Vec<(u32, Vec3, Vec3)>,
     /// The paths the AI follows (`crate::ai`); the race line alone where the
     /// location has none.
     pub ai: Vec<crate::ai::AiPath>,
@@ -157,6 +163,14 @@ pub struct Course {
 }
 
 impl Course {
+    /// `pathman_find_start(…, 2, id)` (`0x26B308`): the kind-2 record with
+    /// that id, else the table's first record (taken here as the first
+    /// start slot, the file's kinds being kept apart; else the first
+    /// kind-2 record).
+    pub fn spot(&self, id: u32) -> Option<(Vec3, Vec3)> {
+        self.spots.iter().find(|s| s.0 == id).map(|s| (s.1, s.2)).or_else(|| self.starts.first().copied()).or_else(|| self.spots.first().map(|s| (s.1, s.2)))
+    }
+
     /// A course from a line alone (tests, locations without paths).
     pub fn from_line(line: Line, finish: f32) -> Self {
         let ai = vec![crate::ai::AiPath::of_line(line.clone())];
@@ -164,7 +178,7 @@ impl Course {
         let mut path = crate::ai::AiPath::of_line(line.clone());
         path.events.push(crate::ai::Event { kind: crate::track::FINISH, value: 0, start: finish, end: line.length() });
         let pieces = vec![crate::track::Piece { path, to_finish: finish }];
-        Course { line, finish, finish_line: true, starts: Vec::new(), checkpoints: Vec::new(), ai, pieces, start_pieces: Vec::new() }
+        Course { line, finish, finish_line: true, starts: Vec::new(), checkpoints: Vec::new(), spots: Vec::new(), ai, pieces, start_pieces: Vec::new() }
     }
 }
 
@@ -221,7 +235,8 @@ pub fn race_line(paths: &aip::Paths) -> Option<Course> {
         }
     }
     let start_pieces = starts.iter().map(|m| index.get(m.piece as usize).copied().unwrap_or(0).min(track.len().saturating_sub(1))).collect();
-    Some(Course { line, finish, finish_line, starts: starts.iter().map(marker).collect(), checkpoints: paths.checkpoints.iter().map(marker).collect(), ai, pieces: track, start_pieces })
+    let spots = paths.checkpoints.iter().map(|m| (m.index, Vec3::from(m.position), Vec3::from(m.direction))).collect();
+    Some(Course { line, finish, finish_line, starts: starts.iter().map(marker).collect(), checkpoints: paths.checkpoints.iter().map(marker).collect(), spots, ai, pieces: track, start_pieces })
 }
 
 /// The race of `location` (its path block with id 0), if it has one.

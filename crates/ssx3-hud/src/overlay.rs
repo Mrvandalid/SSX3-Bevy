@@ -12,8 +12,8 @@
 //! The game pauses while the menu is up (the game-state word's kind 2) and
 //! the HUD hides (its hide count, `ov_enter_hide_hud` and `ov_exit`). What
 //! the menus ask of the race (restart, leave, go on) comes back as
-//! [`Request`]s, and what they leave for the game's flow (gp−0x9F4,
-//! gp−0x9F0) in [`Overlays::after`] and [`Overlays::choice`]
+//! [`Request`]s, and what they leave for the game's flow (gpâˆ’0x9F4,
+//! gpâˆ’0x9F0) in [`Overlays::after`] and [`Overlays::choice`]
 //! ([`crate::flow`]).
 
 use crate::eventselect::{self, Chosen, Map};
@@ -29,7 +29,7 @@ const RESULT_LABELS: [&str; 9] = ["kT_CMNContinue", "kT_OVRCMNextHeat", "kT_OVRC
 /// The standings' options before the event changes the first
 /// (`0x46E288`): Go To Map, Restart, Replay, Records, Quit.
 const STANDINGS_OPTIONS: [u32; 5] = [2, 5, 6, 7, 8];
-/// A one-option screen's option (gp−0x890, never written): Continue.
+/// A one-option screen's option (gpâˆ’0x890, never written): Continue.
 const ONE_OPTION: u32 = 0;
 /// The anim the player's lines pulse with (`0x46E128`, played back and
 /// forth, mode 3).
@@ -37,11 +37,11 @@ const PULSE: &str = "@TextPulseWhiteOrange";
 /// The finish's clock a tick (`0x49D2E4`) and the seconds it stays before
 /// it may close (3; 1 when the player didn't finish, `Rider+0x480`).
 const FINISH_STEP: f32 = 0.016666668;
-/// The results' ticks to seconds (gp−0x5790, gp−0x5794).
+/// The results' ticks to seconds (gpâˆ’0x5790, gpâˆ’0x5794).
 const TICK_SECONDS: f32 = 0.016666668;
 
 /// A time in whole seconds as the overlays write it (`0x20A1F0`, by the
-/// options' language, bits 22–24: 0 and 2 "%02.0f:%02.0f", 1 and 3
+/// options' language, bits 22â€“24: 0 and 2 "%02.0f:%02.0f", 1 and 3
 /// `%02.0f'%02.0f"`; the port's language is 0): minutes and seconds.
 pub fn time_text(seconds: i32) -> String {
     format!("{:02}:{:02}", seconds / 60, seconds % 60)
@@ -60,17 +60,17 @@ pub struct RaceInfo {
     pub event_type: u8,
     pub heat: i32,
     /// The event (`0x52FFF0`: its index in the events table, `0x43D550`,
-    /// which is also its id; −1 when the course is none of them) and its
+    /// which is also its id; âˆ’1 when the course is none of them) and its
     /// name (`0x144BF0`: the table's, `0x43D554`).
     pub event_id: i32,
     pub event: String,
     /// Each rider's name by slot (`0x14EEC8`: its character's first name in
-    /// `charDB`, `0x530390` + character × 0x88).
+    /// `charDB`, `0x530390` + character Ã— 0x88).
     pub names: Vec<String>,
     /// The characters' first names (`charDB`'s, by character), which the
     /// top times give each record's character by.
     pub characters: Vec<String>,
-    /// The player's slot (`newplayer_nth_used_slot(…, 0)`).
+    /// The player's slot (`newplayer_nth_used_slot(â€¦, 0)`).
     pub player: usize,
     /// The results: each slot's time in ticks (`0x536040`), place, 0 first
     /// (`0x536130`), and DNF mark (`0x5360A8`); the slot at each place
@@ -87,7 +87,7 @@ pub struct RaceInfo {
     pub runs: [[i32; 10]; 3],
     pub next_heat: i32,
     /// The event's medal (the Reward interface's `+0x14`: 0 platinum to 3
-    /// bronze; set only in World Circuit, −1 from each event's start,
+    /// bronze; set only in World Circuit, âˆ’1 from each event's start,
     /// `0x158EA0`).
     pub medal: Option<u8>,
 }
@@ -109,7 +109,7 @@ impl RaceInfo {
         self.names.get(slot).map_or("", String::as_str)
     }
 
-    /// A slot's time in whole seconds (ticks × 1/60, truncated).
+    /// A slot's time in whole seconds (ticks Ã— 1/60, truncated).
     fn seconds(&self, slot: usize) -> i32 {
         (self.times.get(slot).copied().unwrap_or(0) as u32 as f32 * TICK_SECONDS) as i32
     }
@@ -154,11 +154,29 @@ const HELP: [&str; 14] = [
 ];
 /// Their icons (`0x441830`).
 const ICONS: [&str; 14] = ["transporticon", "conticon", "rstarticon", "opticon", "radioicon", "hexicon", "hexicon", "rstarticon", "hexicon", "hexicon", "sessionicon", "mapicon", "messicon", "hexicon"];
-/// Each menu's options (`ov_pause1_setup` … `ov_pause6_setup`): 5 is a race
+/// Each menu's options (`ov_pause1_setup` â€¦ `ov_pause5_setup`, `+0x9C`
+/// from these tables, their count `+0xBC`): 1 a World Circuit event
+/// (`0x477DA0`), 2 a challenge (`0x477DB8`), 3 free ride (`0x477D80`), 4
+/// free ride while an event streams in (state 11, `0x477DD0`), 5 a race
 /// outside World Circuit (`0x477DE8`).
+const MENU1: [u32; 6] = [1, 2, 12, 4, 3, 6];
+const MENU2: [u32; 6] = [1, 7, 12, 4, 3, 8];
+const MENU3: [u32; 7] = [1, 11, 10, 12, 4, 3, 5];
+const MENU4: [u32; 5] = [1, 12, 4, 3, 5];
 const MENU5: [u32; 5] = [1, 2, 4, 3, 5];
 
-/// The items' colours (`0x4C84E8`…, set by the module's static constructor
+/// A menu's options.
+fn menu_options(menu: u32) -> &'static [u32] {
+    match menu {
+        1 => &MENU1,
+        2 => &MENU2,
+        3 => &MENU3,
+        4 => &MENU4,
+        _ => &MENU5,
+    }
+}
+
+/// The items' colours (`0x4C84E8`â€¦, set by the module's static constructor
 /// `0x212830`), A, R, G, B: selected (enabled, disabled), not selected
 /// (enabled, disabled).
 const SELECTED: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
@@ -183,9 +201,19 @@ pub enum Request {
     /// The map (mode 1, the standings' Next Event) chose an event: the
     /// back end's mode 0, the event written into NewRace (`0x535608`, its
     /// kind and type; the rules' 32 bytes at `0x5302B8` cleared when the
-    /// kind changed) and `race_leave(…, 1)`: PreGameLoad, cGameLoadScreen
+    /// kind changed) and `race_leave(â€¦, 1)`: PreGameLoad, cGameLoadScreen
     /// and that race (`map_event`, `0x2018F0`).
     NextEvent(Chosen),
+    /// The transport map (modes 2â€“4) chose an entry, its popup's Yes: the
+    /// flow sets the transport up (`map_event`: gpâˆ’0x1F34, state 14's
+    /// `+0x08` and `+0x18`, NewRace's kind and type, gpâˆ’0x9F4 = 3).
+    Transport(eventselect::Entry),
+    /// The transport map in mode 3 left at the peaks: state 14 told to go
+    /// on where it is (its `+0x08`, and `+0x18` the event raced).
+    Stay,
+    /// The player's rider gives up (the Give Up dialog's Yes:
+    /// `rider_mark_dnf`, `0x1253D0`).
+    GiveUp,
 }
 
 #[derive(Debug, Clone)]
@@ -200,6 +228,9 @@ struct Pause {
     fresh: bool,
     /// `+0xC4`: the highlight thread playing (a thread index of the last screen).
     highlight: Option<u32>,
+    /// The GameModule in state 11 as it was opened, which its setup reads
+    /// (Give Up not allowed).
+    streaming: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -263,7 +294,7 @@ struct State {
     /// `+0x40`: the screen its handlers find objects on (the one its last
     /// set-up loaded first), an index into `screens`.
     main: usize,
-    /// Bits 8–13 of `+0x1C`: 1 waiting, 2 setup, 4 entering, 3 start, 5
+    /// Bits 8â€“13 of `+0x1C`: 1 waiting, 2 setup, 4 entering, 3 start, 5
     /// running, 6 leaving, 7 closing, 8 closed.
     phase: u8,
     /// Bit 4: entering again; bit 5 active; bit 3 drawn; bit 7 destroyed
@@ -285,19 +316,19 @@ pub struct Overlays {
     residents: Vec<State>,
     /// The HUD's hide count (`+0x3D8`), which the overlays raise while open.
     pub hide: u32,
-    /// The game-state history (gp−0x69C, `0x5360E8`): kind 2 paused.
+    /// The game-state history (gpâˆ’0x69C, `0x5360E8`): kind 2 paused.
     pub game_states: Vec<u8>,
-    /// gp−0xC88: the pause menu's item last chosen.
+    /// gpâˆ’0xC88: the pause menu's item last chosen.
     remembered: u8,
-    /// gp−0x9E8: a restart asked from the pause menu.
+    /// gpâˆ’0x9E8: a restart asked from the pause menu.
     pub(crate) from_pause: bool,
-    /// gp−0x9F4: what the game's flow does next tick (`0x20D018`): 1 after
+    /// gpâˆ’0x9F4: what the game's flow does next tick (`0x20D018`): 1 after
     /// an overlay's choice (`ov_after_close`), 2 the state's screen done, 3
     /// every overlay closed, 4 on to the transport.
     pub after: u8,
-    /// gp−0x9F0: the option the results' menu chose.
+    /// gpâˆ’0x9F0: the option the results' menu chose.
     pub choice: u32,
-    /// gp−0xFB4: the finish showed platinum.
+    /// gpâˆ’0xFB4: the finish showed platinum.
     platinum: bool,
     /// What the overlays show of the race.
     pub info: RaceInfo,
@@ -312,7 +343,7 @@ pub struct Overlays {
     pub ticks: u32,
     /// The stack operations a state's handlers asked for while it ran.
     ops: Vec<Op>,
-    /// The map's globals (gp−0xB5C…gp−0xB4C), which the front end's map
+    /// The map's globals (gpâˆ’0xB5Câ€¦gpâˆ’0xB4C), which the front end's map
     /// shares; the career it opens (`player_peak_locked`).
     pub map: eventselect::Globals,
     pub career: eventselect::Career,
@@ -343,7 +374,23 @@ impl Overlays {
     /// id 5) is on the stack, a dialog over it or not. The GameModule's tick
     /// then skips the world and its tick count (`0x230B10`).
     pub fn pause_menu_up(&self) -> bool {
-        self.stack.iter().any(|s| s.id == 5)
+        self.stack.iter().any(|s| (1..=6).contains(&s.id))
+    }
+
+    /// `ov_open_pause` (`0x20CA58`): which pause menu, by the game: online
+    /// 6 and a script's challenge running 2 (neither in the port); World
+    /// Circuit outside free ride 1; the GameModule in state 11 (free ride
+    /// while an event streams in) 4; free ride 3; else 5.
+    pub fn pause_menu(&self, state: u8) -> u32 {
+        if self.info.mode == 0 && self.info.kind != 4 {
+            1
+        } else if state == 11 {
+            4
+        } else if self.info.kind == 4 {
+            3
+        } else {
+            5
+        }
     }
 
     /// `ov_can_pause` (`0x20CC30`): no pause menu up, and no state on top.
@@ -351,10 +398,16 @@ impl Overlays {
         !self.stack.iter().any(|s| s.id <= 6 && s.phase != 8) && self.stack.iter().all(|s| !s.active)
     }
 
-    /// The GameModule's pause (`0x230A24`): the menu for the event
-    /// (`ov_open_pause`, `0x20CA58`; 5 here), the game-state kind 2 pushed.
-    pub fn pause(&mut self) {
-        let _ = self.open(5);
+    /// The GameModule's pause (`0x230A24`) in state `state`: the menu for
+    /// the event ([`Self::pause_menu`]), the game-state kind 2 pushed. Give
+    /// Up isn't allowed in state 11 (`ov_pause_setup`'s `+0xD8`).
+    pub fn pause(&mut self, state: u8) {
+        let menu = self.pause_menu(state);
+        if self.open(menu)
+            && let Some(Kind::Pause(p)) = self.stack.first_mut().map(|s| &mut s.kind)
+        {
+            p.streaming = state == 11;
+        }
         self.game_states.push(2);
     }
 
@@ -364,19 +417,22 @@ impl Overlays {
     /// False for an overlay the port hasn't (nothing pushed).
     pub(crate) fn open(&mut self, id: u32) -> bool {
         let kind = match id {
-            5 => Kind::Pause(Pause { options: MENU5.to_vec(), allowed: [true; 14], leaving: false, fresh: true, highlight: None }),
+            1..=5 => Kind::Pause(Pause { options: menu_options(id).to_vec(), allowed: [true; 14], leaving: false, fresh: true, highlight: None, streaming: false }),
             8 => Kind::PreRace,
             9 => Kind::PreTrick,
             0xB => Kind::Standings(Standings { fill: false }),
             // `+0xA0` = 1; its id the hash of `finishov`.
             0xC | 0xD => Kind::Finish(Finish { timer: 0.0, ready: true }),
             0xF => Kind::TopTimes(TopTimes { chosen: false }),
-            0x17 => Kind::YesNo(YesNo { kind: 0 }),
-            0x18 => Kind::YesNo(YesNo { kind: 1 }),
+            // The dialogs 23â€“28 are kinds 0â€“5, 38 kind 6 (`ov_open`).
+            0x17..=0x1C => Kind::YesNo(YesNo { kind: id - 0x17 }),
+            0x26 => Kind::YesNo(YesNo { kind: 6 }),
             0x21 => Kind::Map(None),
             _ => return false,
         };
-        let mut s = State { id, kind, main: 0, phase: 1, again: false, active: false, drawn: false, destroy: false, screens: Vec::new() };
+        // `uistate_new` (`0x39DDF0`) leaves the state word at 0x218: phase
+        // 2, drawn, entering again (bit 4).
+        let mut s = State { id, kind, main: 0, phase: 1, again: true, active: false, drawn: true, destroy: false, screens: Vec::new() };
         match self.stack.iter_mut().find(|s| s.active) {
             None => {
                 s.phase = 2;
@@ -619,7 +675,7 @@ impl Overlays {
                 self.add_pda(ctx);
                 // `ov_enter_hide_hud` (`0x20A3C8`).
                 self.hide += 1;
-                // The items "0"–"7": the options' labels (the key's string,
+                // The items "0"â€“"7": the options' labels (the key's string,
                 // else the key), each its option; the rest hidden and
                 // passed over.
                 for i in 0..8u8 {
@@ -643,7 +699,11 @@ impl Overlays {
                 }
                 p.fresh = true;
                 p.leaving = false;
+                // Each option allowed, but Give Up in state 11 (offline with
+                // every pad present: `0x231AA8` and the pads, which the port
+                // always has).
                 p.allowed = [true; 14];
+                p.allowed[6] = !p.streaming;
                 // `0x39B4B0` on the menu, not active yet: the item last
                 // chosen waits for it.
                 if let Some(m) = screen.find_name("Menu") {
@@ -738,7 +798,7 @@ impl Overlays {
     /// The map's setup (`0x2084E0`): `Map` with its thread 0 as the state's
     /// screen, the HUD hidden (`ov_enter_hide_hud`), and the map object's
     /// setup (`map_setup`, `0x200748`: in modes 1, 3 and 4 the PDA resident
-    /// first, `0x20D158`). As `Map`'s objects are made (`0x208560` →
+    /// first, `0x20D158`). As `Map`'s objects are made (`0x208560` â†’
     /// `0x200A18`) `SP_PeakList` is put on its item.
     fn map_setup(&mut self, ctx: &Ctx, s: &mut State) {
         if !load(ctx, s, "Map", true) {
@@ -749,9 +809,15 @@ impl Overlays {
             self.add_pda(ctx);
         }
         let mut screen = std::mem::take(&mut s.screens[s.main]);
+        // The constructor (`0x200700`): in modes 2 and up the peak is the
+        // race's event's (NewRace's event record, `+0x54`).
+        let peak = eventselect::EVENTS.get(usize::try_from(self.info.event_id).unwrap_or(usize::MAX)).map_or(0, |e| e.2);
+        if self.map.mode >= 2 {
+            self.map.peak = u32::from(peak);
+        }
         if let Some(k) = screen.find_name("SP_PeakList") {
             // The race's event's peak counts only in modes 2 and up.
-            screen.menu_select(ctx, &mut Quiet, k, Map::peak_list_item(&self.map, 0));
+            screen.menu_select(ctx, &mut Quiet, k, Map::peak_list_item(&self.map, peak));
         }
         let map = Map::new(ctx, &mut screen, &mut self.map, &self.career, &mut self.textures);
         s.kind = Kind::Map(Some(Box::new(map)));
@@ -935,7 +1001,7 @@ impl Overlays {
         }
     }
 
-    /// The PDA's thermometer (`0x20A7C0`): its format with −10 − (the
+    /// The PDA's thermometer (`0x20A7C0`): its format with âˆ’10 âˆ’ (the
     /// minutes) mod 15 and 'C'.
     fn pda_thermometer(&self, ctx: &Ctx, r: &mut State) {
         let Some(screen) = r.screens.first_mut() else { return };
@@ -947,7 +1013,7 @@ impl Overlays {
         screen.set_text_raw(k, &text);
     }
 
-    /// `0x20D220`: a results screen with one option (Continue, gp−0x890):
+    /// `0x20D220`: a results screen with one option (Continue, gpâˆ’0x890):
     /// the HUD hidden, the menu silent as it moves, the first item labelled
     /// with its option, the other four hidden and passed over.
     fn one_option(&mut self, s: &mut State) {
@@ -1359,7 +1425,7 @@ impl Overlays {
     /// The top times (`ov_toptimes_setup`, `0x1F79A0`): its item not yet
     /// chosen; `61toptimes` and the dark blue panel, each from its thread 0
     /// (as its objects are made, `0x1F7EB0`: `continue` labelled Continue,
-    /// or Return when the standings' Records opened it, gp−0x9F0 set, its
+    /// or Return when the standings' Records opened it, gpâˆ’0x9F0 set, its
     /// value 0, and `saverecords` 1); the HUD hidden; the event and its
     /// kind's word; the time or the points column, heading and help line by
     /// the kind; the platforms' button icons shown (`ngca`, `xba`, `ps2x`;
@@ -1540,7 +1606,7 @@ impl StateOwner<'_> {
     /// A routine of the map on its screen, then the activations it asked
     /// for (with this owner, so the menus' focus events come back to the
     /// map), its sounds, and the event it chose: in mode 1 the race left
-    /// for it (`race_leave(…, 1)`).
+    /// for it (`race_leave(â€¦, 1)`).
     fn map_do(&mut self, ctx: &Ctx, screen: &mut Screen, f: impl FnOnce(&mut Map, &Ctx, &mut Screen, &mut eventselect::Globals) -> u32) -> u32 {
         let Kind::Map(Some(m)) = &mut *self.kind else { return 0 };
         m.textures = std::mem::take(&mut self.o.textures);
@@ -1552,6 +1618,12 @@ impl StateOwner<'_> {
             && self.o.map.mode == 1
         {
             self.o.requests.push(Request::NextEvent(c));
+        }
+        if let Some(en) = m.transport.take() {
+            self.o.requests.push(Request::Transport(en));
+        }
+        if std::mem::take(&mut m.stay) {
+            self.o.requests.push(Request::Stay);
         }
         for (k, on) in acts {
             screen.activate(ctx, self, k, on);
@@ -1734,8 +1806,16 @@ fn pause_event(o: &mut Overlays, p: &mut Pause, screen: &mut Screen, newest: Opt
                     o.ops.push(Op::Open(0x17));
                 }
                 5 | 13 => o.ops.push(Op::Open(0x18)),
-                // Options (7), Audio (the front end's state), Give Up and the
-                // rest: not ported; the menu stays.
+                // Give Up: its dialog (28).
+                6 => o.ops.push(Op::Open(0x1C)),
+                // Transport: the map in mode 2 (gpâˆ’0xB5C) over the menu.
+                11 => {
+                    o.map.mode = 2;
+                    o.ops.push(Op::Open(0x21));
+                }
+                // Options (7), Audio (the front end's state), Session (32),
+                // Messages (34), the challenges' dialogs (25â€“27): not
+                // ported; the menu stays.
                 _ => p.leaving = false,
             }
         }
@@ -1759,11 +1839,11 @@ fn yesno_event(o: &mut Overlays, y: &mut YesNo, screen: &mut Screen, newest: Opt
                 top.play(fr, true);
             }
             match (answer, y.kind) {
-                // Yes, restart (outside the peak challenges, types 6–11):
+                // Yes, restart (outside the peak challenges, types 6â€“11):
                 // from the pause menu the game resumed and the race restarted
                 // in place (`0x230298`); from the results it's tried again
                 // (the replay ended, `0x238220`, state 13 at once). Either
-                // way the flow closes every overlay next (gp−0x9F4 = 3).
+                // way the flow closes every overlay next (gpâˆ’0x9F4 = 3).
                 (0, 0) => {
                     if o.from_pause {
                         o.game_states.pop();
@@ -1773,7 +1853,28 @@ fn yesno_event(o: &mut Overlays, y: &mut YesNo, screen: &mut Screen, newest: Opt
                     }
                     o.after = 3;
                 }
-                (0, 1) => o.requests.push(Request::Leave),
+                // Yes, quit: the race ended (the replay's, the back end's
+                // interfaces 4 and 7); in World Circuit the save dialog
+                // (38) first (`0x20D158`'s PDA, already up under the pause
+                // menu), else `race_leave(â€¦, 0)`.
+                (0, 1) => {
+                    if o.info.mode == 0 {
+                        o.ops.push(Op::Open(0x26));
+                    } else {
+                        o.requests.push(Request::Leave);
+                    }
+                }
+                // Yes, give up: the game resumed (the word popped), every
+                // overlay closed next tick, the player's rider marked DNF.
+                (0, 5) => {
+                    o.game_states.pop();
+                    o.after = 3;
+                    o.requests.push(Request::GiveUp);
+                }
+                // Save before quitting: Yes pushes the profile save
+                // (`0x2110D0`, not ported: the race left as No leaves it);
+                // No leaves without saving (`race_leave(â€¦, 0)`).
+                (0 | 1, 6) => o.requests.push(Request::Leave),
                 (1, kind) if kind != 6 => o.ops.push(Op::CloseTop),
                 _ => {}
             }
@@ -1789,9 +1890,9 @@ fn yesno_event(o: &mut Overlays, y: &mut YesNo, screen: &mut Screen, newest: Opt
 }
 
 /// `newrace_type_of_event` (`0x145870`, a jump table at `0x459D50`): an
-/// event's type (the event types, `0x43E578`): events 0–4 race (0), 5–7
-/// slope style (1), 8–10 big air (3), 11–13 half pipe (2), and the back
-/// country's 14–16 and every other free ride (12).
+/// event's type (the event types, `0x43E578`): events 0â€“4 race (0), 5â€“7
+/// slope style (1), 8â€“10 big air (3), 11â€“13 half pipe (2), and the back
+/// country's 14â€“16 and every other free ride (12).
 pub fn event_type_of_event(event: u32) -> u8 {
     match event {
         0..=4 => 0,
@@ -1808,7 +1909,7 @@ pub fn event_type_of_event(event: u32) -> u8 {
 /// half pipe, 4 free ride, 5 time challenge, 6 points challenge). Race 0,
 /// slope style 1, half pipe (type 2) 3, big air (type 3) 2, the rival time
 /// and points challenges (4, 5) 5 and 6, free ride and mission (12, 13) 4;
-/// the peak challenges (6–11) and anything past 13 0, where the types'
+/// the peak challenges (6â€“11) and anything past 13 0, where the types'
 /// table gives the peak challenges 5 and 6 (time, points).
 pub fn kind_of_event_type(event_type: u32) -> u8 {
     match event_type {
@@ -1835,7 +1936,7 @@ pub fn event_by_code(exe: &ssx3_formats::elf::Image, code: &str) -> Option<(usiz
 }
 
 /// `ov_results_screen` (`0x20A8F8`): the results screen for an event type
-/// and heat: a peak challenge's (types 6–11) 0x16; the final standings
+/// and heat: a peak challenge's (types 6â€“11) 0x16; the final standings
 /// (11) for types 0, 4 and 5 or the final heat; else the freestyle
 /// standings (10).
 pub fn results_screen(event_type: u8, heat: i32) -> u32 {
@@ -1858,7 +1959,7 @@ pub fn slot_name(strings: &ui::Strings, rider: usize) -> String {
 
 /// The characters' first names (`charDB.dbl`, ten records of 0x88 bytes,
 /// the first name at `+0x20`, 16 bytes; what `0x14EEC8` gives for a rider
-/// outside the special ids 10–29).
+/// outside the special ids 10â€“29).
 pub fn first_names(chardb: &[u8]) -> Vec<String> {
     chardb.chunks_exact(0x88).map(|r| String::from_utf8_lossy(r[0x20..0x30].split(|&c| c == 0).next().unwrap_or(&[])).into_owned()).collect()
 }
@@ -1917,7 +2018,7 @@ mod tests {
         let ctx = Ctx { lui: &a.textures, strings: &strings, fonts: [&a.fefont, &a.hudfont] };
         let mut o = Overlays::default();
         assert!(o.can_pause());
-        o.pause();
+        o.pause(4);
         assert!(o.paused());
         let idle = Input::default();
         for _ in 0..120 {
@@ -1948,7 +2049,7 @@ mod tests {
         let strings = Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/OVAMER.LOC")).unwrap()]);
         let ctx = Ctx { lui: &a.textures, strings: &strings, fonts: [&a.fefont, &a.hudfont] };
         let mut o = Overlays::default();
-        o.pause();
+        o.pause(4);
         let idle = Input::default();
         let run = |o: &mut Overlays, n: usize| (0..n).for_each(|_| o.tick(&ctx, &idle));
         run(&mut o, 120);

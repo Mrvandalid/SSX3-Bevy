@@ -167,6 +167,57 @@ fn boost_pads_and_reset_planes_act_on_their_rider() {
     assert_eq!(touch(&mut scripts, reset, 3), vec![(3, RiderEffect::Reset)]);
 }
 
+/// The events' start volumes (native 67): touching a `RaceRideState`
+/// volume asks for its event's ride state; Snow Jam's is a race (2).
+#[test]
+fn the_start_volumes_ask_for_their_ride_state() {
+    use ssx3_script::world::RiderEffect;
+    let dir = bam();
+    let Ok(ssb) = std::fs::read(dir.with_extension("ssb")) else {
+        eprintln!("no extracted world: skipped");
+        return;
+    };
+    let names = Names::parse(&std::fs::read(dir.with_extension("psm")).unwrap(), &std::fs::read(dir.with_extension("phm")).unwrap()).unwrap();
+    let ids = names.by_id(ssx3_formats::world::names::list::INSTANCES);
+    let w = World::load(&ssb, |_| true).unwrap();
+    let mut found = Vec::new();
+    for modes in [[0, 1, 0], [4, 0, 12]] {
+        let mut scripts = Scripts::new_in(&w, |_| true, modes);
+        for (id, n) in ids.iter().filter(|(_, n)| n.contains("RideState")) {
+            scripts.touch_by(collide::Source { instance: *id, part: 0, block: None }, 0, true);
+            for (_, e) in scripts.take_effects() {
+                if let RiderEffect::RideState(s) = e {
+                    found.push((modes[0], n.to_string(), s));
+                }
+            }
+        }
+    }
+    // Fourteen events' volumes and the throne's three free ride ones, the
+    // same in a race's mode bytes as in free ride's.
+    assert_eq!(found.len(), 34, "{found:?}");
+    assert!(found.iter().any(|(m, n, s)| *m == 4 && n.contains("ARA1") && *s == 2), "{found:?}");
+    assert!(found.iter().any(|(_, n, s)| n.contains("EBC3_FreeRideState") && *s == 1), "{found:?}");
+}
+
+/// The transport's spot on Snow Jam (`rider_reset_to_start` with kind 2,
+/// id 1): a record of the course's own.
+#[test]
+fn the_transport_spot_on_snow_jam() {
+    let dir = bam();
+    let Ok(ssb) = std::fs::read(dir.with_extension("ssb")) else {
+        eprintln!("no extracted world: skipped");
+        return;
+    };
+    let w = World::load(&ssb, |l| l == 8).unwrap();
+    let course = ssx3_ride::line::course(&w, 8).unwrap();
+    // Eight, ids 0–7 along the course; spot 1 some 200 m before the grid's
+    // first slot.
+    assert_eq!(course.spots.len(), 8);
+    let (spot, _) = course.spot(1).unwrap();
+    let d = spot.distance(course.starts[0].0);
+    assert!((15_000.0..25_000.0).contains(&d), "{d}");
+}
+
 /// The tunnel on location 30 (native 74): touching its volume puts the
 /// toucher in shade for the tick.
 #[test]

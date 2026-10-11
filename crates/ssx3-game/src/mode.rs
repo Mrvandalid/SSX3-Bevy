@@ -72,6 +72,10 @@ pub struct RaceSetup {
     pub rider: Option<String>,
     /// The front end's setup, when the race comes from it.
     pub frontend: Option<ssx3_hud::frontend::Setup>,
+    /// Arrived by World Circuit's transport (the port's stand-in for the
+    /// streamed event: `ssx3_hud::flow::Flow::arrive`), placed as state 15
+    /// places the player.
+    pub arrive: bool,
 }
 
 impl RaceSetup {
@@ -84,7 +88,7 @@ impl RaceSetup {
             let names = std::fs::read(&sdb).ok().and_then(|d| ssx3_formats::world::sdb::location_names(&d).ok())?;
             names.iter().position(|n| n.eq_ignore_ascii_case(code)).map(|k| k as u8)
         });
-        RaceSetup { location, rider: args.rider.clone(), frontend: None }
+        RaceSetup { location, rider: args.rider.clone(), frontend: None, arrive: false }
     }
 
     /// The event raced: its index in the events table, its kind and its

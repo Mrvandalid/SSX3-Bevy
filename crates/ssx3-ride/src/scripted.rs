@@ -38,6 +38,10 @@ pub struct Scripts {
     serial: u64,
     /// What each location's scripts start from, for a restart.
     origins: Vec<Origin>,
+    /// The ride states the start volumes asked for (native 67) since last
+    /// taken: the rider and the state's entry, for `section_enter_event`
+    /// (the game's flow).
+    pub ride_states: Vec<(usize, u8)>,
 }
 
 impl Scripts {
@@ -68,7 +72,7 @@ impl Scripts {
             .collect();
         let mut serial = 0;
         let runtimes = origins.iter().map(|o| (o.location(), o.start_from(&mut rand, &mut serial))).collect();
-        Scripts { runtimes, off: HashSet::new(), posed: HashSet::new(), rails_off: HashSet::new(), in_motion: HashSet::new(), boxed: HashSet::new(), rolling: HashSet::new(), rand, serial, origins }
+        Scripts { runtimes, off: HashSet::new(), posed: HashSet::new(), rails_off: HashSet::new(), in_motion: HashSet::new(), boxed: HashSet::new(), rolling: HashSet::new(), rand, serial, origins, ride_states: Vec::new() }
     }
 
     /// The locations, in order.
@@ -382,6 +386,7 @@ impl Scripts {
                 RiderEffect::Reset => race.script_reset(k),
                 RiderEffect::Teleport(m) => race.teleport(k, m),
                 RiderEffect::Shade => r.shade = true,
+                RiderEffect::RideState(s) => self.ride_states.push((k, s)),
                 // Kind 3 a multiplier in the air or on a rail, 4 a meter
                 // gain, 6 points (`docs/code/scripts.md`, *Rider effects*).
                 RiderEffect::Meter(3, v) => {

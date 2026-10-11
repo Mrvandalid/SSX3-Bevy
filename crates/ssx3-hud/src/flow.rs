@@ -37,6 +37,25 @@ pub enum Event {
     /// The race's sounds reset (`audio_race_sound_reset`, `0x286ED8`: the
     /// screen before the race closing, `gamestate_intro_end`).
     SoundReset,
+    /// The player's rider marked DNF (`rider_mark_dnf`, `0x1253D0`: when
+    /// it has no finish time yet; the Give Up dialog).
+    GiveUp,
+    /// State 15 (`gamestate_teleport_enter`, `0x235F30`): the player put
+    /// at the event's transport spot (`rider_reset_to_start` with kind 2
+    /// and the Mission interface's `+0x10`, 1) and its motion reset
+    /// (`rider_reset_motion`), in free ride (the race reset just before).
+    Teleport,
+    /// State 14 going to another event than the one raced (its phase 2:
+    /// the transport's cinematic on channel 1, `0x27A588`, then the event's
+    /// sections streamed in, `section_stream_event(…, 7)`, and free ride
+    /// there): the port leaves for free ride on that event's course and
+    /// arrives as state 15 does ([`Flow::arrive`]; `docs/deviations.md`).
+    Transport(u8),
+    /// `section_enter_event` (`0x22D6B8`) took the player into the event
+    /// raced, of this kind and type (NewRace's), and asked state 1 with
+    /// parameter 1: the port leaves free ride for the event's race
+    /// (`docs/deviations.md`).
+    EnterEvent { kind: u8, event_type: u8 },
 }
 
 /// What the flow reads of the race each tick.
@@ -145,6 +164,15 @@ pub struct Flow {
     done: bool,
     phase: u8,
     timer: i32,
+    /// State 14's `+0x18` (the event to go to; 23 none) and `+0x1C`.
+    target: i32,
+    wait: bool,
+    /// gp−0x1F34: the event the transport map chose (state 14 with
+    /// parameter 1 takes it).
+    transport_event: i32,
+    /// Arrived by the port's transport ([`Event::Transport`]): state 10
+    /// goes on to state 15 (`docs/deviations.md`).
+    pub arrive: bool,
     /// What the flow asked of the game since last taken.
     pub events: Vec<Event>,
 }
@@ -155,12 +183,85 @@ impl Default for Flow {
     }
 }
 
+/// State 14's `+0x18` when it goes nowhere.
+const NO_EVENT: i32 = 23;
+
 impl Flow {
     /// The race's states as the load leaves them: its start sequence run
     /// (the riders on the grid), state 10 entered on the first tick
     /// ([`Self::tick_with`]).
     pub fn new(overlays: Overlays) -> Flow {
-        Flow { overlays, state: 0, param: 0, request: None, next: 0, next_param: 0, done: false, phase: 0, timer: 0, events: Vec::new() }
+        Flow { overlays, state: 0, param: 0, request: None, next: 0, next_param: 0, done: false, phase: 0, timer: 0, target: NO_EVENT, wait: false, transport_event: NO_EVENT, arrive: false, events: Vec::new() }
+    }
+
+    /// The event raced (NewRace's event record's id, `newrace_event_record`;
+    /// −1 none).
+    fn current_event(&self) -> i32 {
+        self.overlays.info.event_id
+    }
+
+    /// `section_enter_event` (`0x22D6B8`, native 67's: the player's rider
+    /// in an event's start volume, `entry` the ride state's in `0x445A40`):
+    /// in World Circuit free ride (NewRace's mode 0, kind 4) outside the
+    /// back country's events (14–16) and with the GameModule racing (state
+    /// 4), any entry but 1 sets the event up: the back end's mode 0, the
+    /// player's trick statistics and bests (`0x12B180`) and the riders'
+    /// manager's `+0x0C` cleared, NewRace's kind and type by the entry (2
+    /// race, 3 slope style, 4 big air, 5 half pipe, 6 rival time challenge;
+    /// any other free ride's kept), committed, the game mode selected for
+    /// the type, and state 1 with parameter 1 (the port: [`Event::EnterEvent`]).
+    pub fn enter_event(&mut self, entry: u8) {
+        let info = &self.overlays.info;
+        if info.mode != 0 || info.kind != 4 || (14..=16).contains(&info.event_id) || entry == 1 || self.state != 4 {
+            return;
+        }
+        let (kind, event_type) = match entry {
+            2 => (0, 0),
+            3 => (1, 1),
+            4 => (2, 3),
+            5 => (3, 2),
+            6 => (5, 4),
+            _ => (info.kind, info.event_type),
+        };
+        self.overlays.info.kind = kind;
+        self.overlays.info.event_type = event_type;
+        if kind == 4 {
+            // Free ride kept (no volume on the disc asks this): set up
+            // again in place.
+            self.request = Some((1, 1));
+        } else {
+            self.events.push(Event::EnterEvent { kind, event_type });
+        }
+    }
+
+    /// The transport map's choice (`map_event`'s popup Yes in modes 2–4):
+    /// NewRace's kind and type the entry's for the challenges (kinds 5, 6;
+    /// the game mode selected), else free ride's when not in it; then by
+    /// the map's mode: from the pause menu (2) gp−0x1F34 the event, state
+    /// 14 with parameter 1 asked and the game-state word popped; after the
+    /// results (3, 4) with state 14 up, its `+0x08` set and its `+0x18` the
+    /// event (gp−0x1F34 too); gp−0x9F4 = 3 (the PDA removed, every overlay
+    /// closed). The overlay music's next event isn't played.
+    fn transport_chosen(&mut self, en: crate::eventselect::Entry) {
+        let info = &mut self.overlays.info;
+        if matches!(en.kind, 5 | 6) {
+            (info.kind, info.event_type) = (en.kind, en.event_type);
+        } else if info.kind != 4 {
+            (info.kind, info.event_type) = (4, 12);
+        }
+        let event = i32::from(en.event);
+        if matches!(self.overlays.map.mode, 3 | 4) {
+            if self.state == 14 {
+                self.done = true;
+                self.target = event;
+                self.transport_event = event;
+            }
+        } else {
+            self.transport_event = event;
+            self.request = Some((14, 1));
+            self.overlays.game_states.pop();
+        }
+        self.overlays.after = 3;
     }
 
     /// Whether the riders tick: from the countdown on (before it, set-up
@@ -184,15 +285,19 @@ impl Flow {
         if self.state == 0 {
             // Quick Play's start sequence: channel 0 stopped, the intro for
             // the set-up's mode queued (`0x27A820` with 0) and readied
-            // (`0x278C60`); then state 10.
-            nis.stop(0);
-            nis.queue_intro(0);
-            nis.prepare(0);
+            // (`0x278C60`); then state 10. World Circuit queues none there
+            // (`gamestate_start_side_begin`: `0x27A820(0)` in Quick Play
+            // only): its event's intro comes with state 1's parameter 1.
+            if self.overlays.info.mode != 0 {
+                nis.stop(0);
+                nis.queue_intro(0);
+                nis.prepare(0);
+            }
             self.request = Some((10, 0));
         }
         self.after_tick(nis);
         if !self.overlays.paused() && start && self.overlays.can_pause() {
-            self.overlays.pause();
+            self.overlays.pause(self.state);
         }
         self.overlays.tick(ctx, input);
         // The front end's async loader, which `gamemodule_tick` runs near
@@ -205,6 +310,15 @@ impl Flow {
                 Request::Retry => self.set_state(13, 0, true, race, nis),
                 Request::Leave => self.events.push(Event::Leave),
                 Request::NextEvent(c) => self.events.push(Event::NextEvent(c)),
+                Request::Transport(en) => self.transport_chosen(en),
+                // Mode 3's Back at the peaks: state 14 goes on where it is.
+                Request::Stay => {
+                    if self.state == 14 {
+                        self.done = true;
+                        self.target = self.current_event();
+                    }
+                }
+                Request::GiveUp => self.events.push(Event::GiveUp),
                 // `0x231310` on the state, its `gamestate_go_next`
                 // (`0x233978`): the state's next with its parameter, unless
                 // the next is 0.
@@ -264,6 +378,10 @@ impl Flow {
                 let back_country = (14..=16).contains(&self.overlays.info.event_id);
                 if self.overlays.info.mode != 0 {
                     1
+                } else if self.arrive {
+                    // Arrived by the port's transport: placed as state 15
+                    // places the player (`docs/deviations.md`).
+                    15
                 } else if self.overlays.info.kind == 4 && !back_country {
                     4
                 } else if self.overlays.info.kind == 4 {
@@ -289,6 +407,8 @@ impl Flow {
             7 => 14,
             12 => 7,
             13 => 1,
+            14 => 4,
+            15 => 10,
             _ => 0,
         };
         match state {
@@ -367,6 +487,39 @@ impl Flow {
             13 => {
                 self.events.push(Event::Reset);
                 self.phase = 3;
+            }
+            // `gamestate_transport_enter` (`0x236128`): the mission stopped
+            // (none in the port), the riders' PreRace phase, the player's
+            // reward value cleared; `+0x18` none, phase 0, `+0x14` the
+            // parameter, `+0x08` and `+0x1C` clear; with parameter 1
+            // `+0x08` set and `+0x18` the event the map chose (gp−0x1F34).
+            // Going to the event raced: `race_reset`. Parameter 0 queues the
+            // lodge's cinematics (0x16, 0x17) on channel 1 and plays them;
+            // 1–3 the transport's (0xB, not for 1) with the player's
+            // `rider_restart` (neither in the port's cinematics; the
+            // player's rider stays where it is under the map).
+            14 => {
+                self.target = NO_EVENT;
+                self.phase = 0;
+                self.wait = false;
+                if param == 1 {
+                    self.done = true;
+                    self.target = self.transport_event;
+                }
+                if self.target == self.current_event() {
+                    self.events.push(Event::Reset);
+                }
+            }
+            // `gamestate_teleport_enter` (`0x235F30`): the mission stopped,
+            // free ride's game mode (`gamemode_select(…, 12)`), the race
+            // reset (`0x230170`), the player at the event's transport spot,
+            // a fade (the view's transition, not in the port).
+            15 => {
+                self.arrive = false;
+                let info = &mut self.overlays.info;
+                (info.kind, info.event_type) = (4, 12);
+                self.events.push(Event::Reset);
+                self.events.push(Event::Teleport);
             }
             _ => {}
         }
@@ -481,6 +634,87 @@ impl Flow {
             // `gamestate_retry_tick` (`0x235BA0`), phase 3: state 1 with
             // parameter 3.
             13 if self.phase == 3 => self.request = Some((1, 3)),
+            14 => self.transport_tick(nis),
+            // `gamestate_teleport_tick` (`0x236070`): state 1, parameter 0.
+            15 => self.request = Some((1, 0)),
+            _ => {}
+        }
+    }
+
+    /// `gamestate_transport_tick` (`0x2362F0`), by its phase (`+0x10`).
+    fn transport_tick(&mut self, nis: &mut dyn Cinematics) {
+        let (event_id, kind, mode) = (self.overlays.info.event_id, self.overlays.info.kind, self.overlays.info.mode);
+        let back_country = |e: i32| (14..=16).contains(&e);
+        match self.phase {
+            // Once channel 1 is idle or at its end: parameter 0 the lodge
+            // (31, `98enterlodge`), 2 the transport map (0x21; its mode 3
+            // after free ride beyond the courses, event past 16, else 4),
+            // either with the game-state kind 2 pushed and `+0x08` cleared;
+            // 1 and 3 straight on.
+            0 => {
+                if !matches!(nis.status(1), 0 | 4 | 5) {
+                    return;
+                }
+                let opened = match self.param {
+                    0 => Some(0x1F),
+                    2 => {
+                        self.overlays.map.mode = if event_id > 16 && kind == 4 { 3 } else { 4 };
+                        Some(0x21)
+                    }
+                    _ => None,
+                };
+                if let Some(id) = opened {
+                    if self.overlays.open(id) {
+                        self.overlays.game_states.push(2);
+                        self.done = false;
+                    } else {
+                        // The lodge isn't the port's: as though left at
+                        // once (`docs/deviations.md`).
+                        self.done = true;
+                    }
+                }
+                self.phase = 1;
+            }
+            // Once `+0x08`: the skip's debounce 30, the word popped (not
+            // for parameter 1); parameter 0 on to phase 2; the event raced
+            // (outside the back country) state 15 (the Mission interface's
+            // `+0x10` = 1, the transport spot's id); the back country's in
+            // World Circuit clears `+0x08`; else the transport's cinematic
+            // (`0x27A588`) and phase 2.
+            1 => {
+                if !self.done {
+                    return;
+                }
+                nis.skip_debounce(30);
+                if self.param != 1 {
+                    self.overlays.game_states.pop();
+                }
+                if self.param == 0 {
+                    self.phase = 2;
+                    return;
+                }
+                if self.target == event_id && !back_country(self.target) {
+                    self.phase = 3;
+                    self.request = Some((15, 0));
+                    return;
+                }
+                if back_country(self.target) && mode == 0 {
+                    self.done = false;
+                }
+                self.phase = 2;
+            }
+            // Parameter 0 goes on (state 4). Else the game waits on the
+            // transport's cinematic and streams the event in
+            // (`section_stream_event(…, 7)`, the section manager's
+            // `+0x1C8`); the port goes there instead.
+            2 => {
+                self.phase = 3;
+                if self.param == 0 {
+                    self.request = Some((self.next, self.next_param));
+                } else if let Ok(e) = u8::try_from(self.target) {
+                    self.events.push(Event::Transport(e));
+                }
+            }
             _ => {}
         }
     }
@@ -569,9 +803,12 @@ impl Flow {
                 self.overlays.remove_pda();
                 self.overlays.close_all();
             }
-            // On to state 14 with parameter 2 (the map), which Quick Play
-            // never asks for.
-            4 => self.overlays.after = 0,
+            // On to state 14 with parameter 2 (the transport map: World
+            // Circuit's Go To Map).
+            4 => {
+                self.overlays.after = 0;
+                self.request = Some((14, 2));
+            }
             _ => {}
         }
     }
@@ -887,6 +1124,81 @@ mod tests {
         f.tick(&ctx, &NEXT, false, &stopped);
         let chosen = crate::eventselect::Chosen { event: 1, kind: 0, event_type: 0 };
         assert_eq!(f.events, [Event::NextEvent(chosen)]);
+    }
+
+    /// World Circuit's free ride at Happiness: Start, the free ride menu
+    /// (3); Transport, the map in mode 2; Peak 1, Race, Snow Jam, Yes:
+    /// state 14 with parameter 1 sets out for Snow Jam.
+    #[test]
+    fn retail_free_rides_transport_sets_out_for_an_event() {
+        let Some(r) = retail() else { return };
+        let ctx = Ctx { lui: &r.a.textures, strings: &r.strings, fonts: [&r.a.fefont, &r.a.hudfont] };
+        let mut f = Flow::new(Overlays::default());
+        f.overlays.info = RaceInfo { mode: 0, kind: 4, event_type: 12, event_id: 14, ..info() };
+        let idle = Status::default();
+        run(&mut f, &ctx, 30, &idle);
+        assert_eq!(f.state, 4);
+        f.tick(&ctx, &Input::default(), true, &idle);
+        run(&mut f, &ctx, 120, &idle);
+        assert!(f.overlays.showing(3) && f.overlays.paused());
+        f.tick(&ctx, &DOWN, false, &idle);
+        f.tick(&ctx, &NEXT, false, &idle);
+        run(&mut f, &ctx, 120, &idle);
+        assert!(f.overlays.showing(0x21));
+        assert_eq!(f.overlays.map.mode, 2);
+        assert!(drawn(&mut f, &ctx) > 0);
+        for level in [1, 2] {
+            f.tick(&ctx, &NEXT, false, &idle);
+            run(&mut f, &ctx, 5, &idle);
+            assert_eq!(f.overlays.map.level, level);
+        }
+        // Snow Jam: the popup asks; Yes.
+        f.tick(&ctx, &NEXT, false, &idle);
+        run(&mut f, &ctx, 5, &idle);
+        assert_eq!(f.state, 4);
+        f.events.clear();
+        f.tick(&ctx, &NEXT, false, &idle);
+        run(&mut f, &ctx, 5, &idle);
+        assert_eq!(f.events, [Event::Transport(0)]);
+        assert_eq!((f.state, f.param), (14, 1));
+        assert!(!f.overlays.paused() && !f.overlays.showing(0x21) && !f.overlays.showing(3));
+    }
+
+    /// A World Circuit race's standings: Go To Map, state 14 and the map in
+    /// mode 4; the race's own event again: state 15 puts the player back
+    /// at its start in free ride, and on to riding.
+    #[test]
+    fn retail_go_to_map_after_a_race_puts_the_player_back_in_free_ride() {
+        let Some(r) = retail() else { return };
+        let ctx = Ctx { lui: &r.a.textures, strings: &r.strings, fonts: [&r.a.fefont, &r.a.hudfont] };
+        let mut f = Flow::new(Overlays::default());
+        f.overlays.info = RaceInfo { mode: 0, ..info() };
+        let stopped = to_results(&mut f, &ctx);
+        run(&mut f, &ctx, 60, &stopped);
+        assert!(f.overlays.showing(0xB));
+        f.tick(&ctx, &NEXT, false, &stopped);
+        run(&mut f, &ctx, 120, &stopped);
+        assert_eq!(f.state, 14);
+        assert!(f.overlays.showing(0x21) && f.overlays.paused());
+        assert_eq!(f.overlays.map.mode, 4);
+        // Back at the peaks does nothing in mode 4.
+        f.tick(&ctx, &Input { previous: true, ..Input::default() }, false, &stopped);
+        run(&mut f, &ctx, 5, &stopped);
+        assert!(f.overlays.showing(0x21));
+        for level in [1, 2, 2] {
+            f.tick(&ctx, &NEXT, false, &stopped);
+            run(&mut f, &ctx, 5, &stopped);
+            assert_eq!(f.overlays.map.level, level);
+        }
+        f.events.clear();
+        f.tick(&ctx, &NEXT, false, &stopped);
+        run(&mut f, &ctx, 30, &Status::default());
+        assert!(f.events.contains(&Event::Teleport) && f.events.contains(&Event::Reset), "{:?}", f.events);
+        assert_eq!((f.state, f.overlays.info.kind, f.overlays.paused()), (4, 4, false));
+        // Riding into the start volume again: the race.
+        f.events.clear();
+        f.enter_event(2);
+        assert_eq!(f.events, [Event::EnterEvent { kind: 0, event_type: 0 }]);
     }
 
     #[test]

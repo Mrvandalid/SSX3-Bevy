@@ -506,6 +506,25 @@ impl Race {
         }
     }
 
+    /// The transport's placing (state 15, `gamestate_teleport_enter`):
+    /// `rider_reset_to_start` (`0x11DE60`: `trick_reset_to_path(1)`, state
+    /// 0, physics mode 0, `rider_place` with height 0 at `point` facing
+    /// `dir`, anim 5), then `rider_reset_motion`: the rider at rest there,
+    /// at once (outside the riders' tick). What the rider keeps is what
+    /// `rider_place` leaves: the character, stance, outfit, stats and who
+    /// rides it, its index, the ground's object and section.
+    pub fn reset_to_start(&mut self, world: &CollisionWorld, k: usize, point: Vec3, dir: Vec3) {
+        let anims = self.anims.clone();
+        let Some(r) = self.racers.get_mut(k) else { return };
+        let old = &r.board;
+        let mut b = Board::placed(world, point, dir, 0.0);
+        (b.character, b.goofy, b.outfit_size, b.human, b.stats, b.index, b.location, b.section) = (old.character, old.goofy, old.outfit_size, old.human, old.stats, old.index, old.location, old.section);
+        r.board = b;
+        r.tricks.teleported();
+        r.anim.placed(crate::anim::clips::RIDE.0, r.board.stance());
+        pose_racer(r, anims.as_deref(), DT);
+    }
+
     pub fn script_reset(&mut self, k: usize) {
         if let Some(r) = self.racers.get_mut(k)
             && r.board.reset.is_none()

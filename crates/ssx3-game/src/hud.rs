@@ -234,7 +234,31 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
     let mut flow = ssx3_hud::flow::Flow::default();
     flow.overlays.info = info;
     flow.overlays.records = records;
-    let script = std::env::var("SSX3_UI_KEYS").unwrap_or_default().split(',').filter_map(|s| s.split_once(':')).filter_map(|(t, k)| Some((t.trim().parse().ok()?, k.trim().to_string()))).collect();
+    // Arrived by World Circuit's transport (the port's stand-in for the
+    // streamed event): placed as state 15 does.
+    flow.arrive = setup.as_deref().is_some_and(|s| s.arrive);
+    // What the career in memory says the transport map may offer: the
+    // player's character's flags (`+0x278`; a new career's without a
+    // profile).
+    if let (Some(p), Some(r)) = (career.card.profile.as_ref(), ride.as_ref().and_then(|r| r.race.racers.first())) {
+        let f = p.flags(r.board.character);
+        flow.overlays.career = ssx3_hud::eventselect::Career { peak_locked: [f >> 12 & 1 != 0, f >> 13 & 1 != 0], flags: f };
+    }
+    // The key script (`SSX3_UI_KEYS=tick:key,…`), a tool's: `n/tick:key`
+    // only in the n-th race entered (1 the first), for runs that go from
+    // race to race (World Circuit's transport).
+    let script = std::env::var("SSX3_UI_KEYS")
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|s| s.split_once(':'))
+        .filter_map(|(t, k)| {
+            let tick = match t.split_once('/') {
+                Some((race, tick)) => (race.trim().parse::<u32>().ok()? == race_epoch.0).then_some(tick)?,
+                None => t,
+            };
+            Some((tick.trim().parse().ok()?, k.trim().to_string()))
+        })
+        .collect();
     commands.insert_race_resource(GameHud {
         hud,
         assets,
@@ -556,6 +580,15 @@ pub fn tick(
         let info = &mut hud.flow.overlays.info;
         (info.mode, info.heat, info.next_heat) = (0, h.event.heat, h.event.next);
     }
+    // The start volumes the riders' tick touched (native 67): a human
+    // rider's goes to `section_enter_event`, before the state step.
+    if let Some(s) = scripts.as_deref_mut() {
+        for (k, entry) in std::mem::take(&mut s.scripts.ride_states) {
+            if ride.race.racers.get(k).is_some_and(|r| matches!(r.control, ssx3_ride::race::Control::Player)) {
+                hud.flow.enter_event(entry);
+            }
+        }
+    }
     {
         let ctx = ui::Ctx { lui: &hud.assets.textures, strings: &hud.strings, fonts: [&hud.assets.fefont, &hud.assets.hudfont] };
         // The state step calls on the script engine's cinematics.
@@ -617,22 +650,46 @@ pub fn tick(
             // (`Setup::choose`), and the race left for that one
             // (`race_leave(…, 1)`): PreGameLoad, cGameLoadScreen and the
             // GameModule again (`crate::loadscreen`).
-            ssx3_hud::flow::Event::NextEvent(c) => {
-                let mut fe = setup.as_ref().and_then(|s| s.frontend.clone()).unwrap_or_else(|| {
-                    // A race from the command line: Quick Play with its
-                    // rider's character.
-                    let character = setup.as_ref().and_then(|s| s.rider.as_deref()).and_then(|r| crate::frontend::RIDERS.iter().position(|&x| x == r)).unwrap_or(4) as u8;
-                    ssx3_hud::frontend::Setup { mode: 1, characters: [character, 4], ..Default::default() }
-                });
-                fe.choose(c);
-                let race = crate::frontend::race_setup(&args, &fe);
-                match setup.as_mut() {
-                    Some(s) => **s = race,
-                    None => commands.insert_resource(race),
+            ssx3_hud::flow::Event::NextEvent(c) => leave_for(&args, &mut setup, &mut commands, &mut next, false, |fe| fe.choose(c)),
+            // `rider_mark_dnf` (`0x1253D0`): the player's rider not finished
+            // yet marked DNF (its `+0x480`).
+            ssx3_hud::flow::Event::GiveUp => {
+                if let Some(r) = ride.race.racers.first_mut().filter(|r| r.finished.is_none()) {
+                    r.dnf = true;
                 }
-                commands.insert_resource(crate::loadscreen::Loading::to_race());
-                next.set(crate::mode::AppState::Loading);
             }
+            // State 15: the player at the event's transport spot (kind 2, id
+            // 1), at rest. A race's riders (an event's AI, its heats) can't
+            // be put away in place here: the port leaves for free ride on
+            // the event's course and places the player there on arriving
+            // (`docs/deviations.md`).
+            ssx3_hud::flow::Event::Teleport => {
+                let alone = ride.race.racers.len() == 1 && ride.heats.is_none() && ride.trick.is_none();
+                if alone {
+                    if let Some((point, dir)) = ride.race.course.spot(1) {
+                        let r = &mut *ride;
+                        r.race.reset_to_start(&r.world, 0, point, dir);
+                        hud.hud.progress.place(0);
+                        let target = crate::ride::camera_target(r, 0);
+                        if let Some(c) = r.camera.as_mut() {
+                            c.restart(&target);
+                            r.cam_prev = (c.view, c.look);
+                        }
+                    }
+                } else {
+                    leave_for(&args, &mut setup, &mut commands, &mut next, true, |fe| (fe.kind, fe.event_type) = (4, 12));
+                }
+            }
+            // The transport to another event (state 14's stream, the port's
+            // load): free ride on its course, arriving at its spot.
+            ssx3_hud::flow::Event::Transport(event) => {
+                let (kind, ty) = (hud.flow.overlays.info.kind, hud.flow.overlays.info.event_type);
+                leave_for(&args, &mut setup, &mut commands, &mut next, true, |fe| (fe.event, fe.kind, fe.event_type) = (event, kind, ty));
+            }
+            // Into the event raced from its start volume
+            // (`section_enter_event`): its race loaded (state 10, then 1
+            // with parameter 1, as a World Circuit event's load goes).
+            ssx3_hud::flow::Event::EnterEvent { kind, event_type } => leave_for(&args, &mut setup, &mut commands, &mut next, false, |fe| (fe.kind, fe.event_type) = (kind, event_type)),
             // The finish's leave: the chase camera on the chosen at once.
             ssx3_hud::flow::Event::CameraRecreate => {
                 let target = crate::ride::camera_target(&ride, 0);
@@ -748,6 +805,30 @@ pub fn tick(
     r.paused = paused;
     hud.hud.update(&r, &p);
     hud.hud.update_song(&hud.assets, &r);
+}
+
+/// The race left for another made from its setup (NewRace and NewPlayer,
+/// changed by `change`), as `race_leave(…, 1)` leaves it: PreGameLoad,
+/// cGameLoadScreen and the GameModule again (`crate::loadscreen`); with
+/// `arrive`, placed as the transport's state 15 places the player.
+fn leave_for(args: &crate::Args, setup: &mut Option<ResMut<crate::mode::RaceSetup>>, commands: &mut Commands, next: &mut NextState<crate::mode::AppState>, arrive: bool, change: impl FnOnce(&mut ssx3_hud::frontend::Setup)) {
+    let mut fe = setup.as_ref().and_then(|s| s.frontend.clone()).unwrap_or_else(|| {
+        // A race from the command line: its mode (`--circuit`) and event
+        // (`--event`), with its rider's character.
+        let character = setup.as_ref().and_then(|s| s.rider.as_deref()).and_then(|r| crate::frontend::RIDERS.iter().position(|&x| x == r)).unwrap_or(4) as u8;
+        let (event, kind, event_type) = setup.as_ref().and_then(|s| s.event(args)).unwrap_or((0, 0, 0));
+        let mode = setup.as_ref().map_or(1, |s| s.mode(args));
+        ssx3_hud::frontend::Setup { mode, characters: [character, 4], event, kind, event_type, ..Default::default() }
+    });
+    change(&mut fe);
+    let mut race = crate::frontend::race_setup(args, &fe);
+    race.arrive = arrive;
+    match setup.as_mut() {
+        Some(s) => **s = race,
+        None => commands.insert_resource(race),
+    }
+    commands.insert_resource(crate::loadscreen::Loading::to_race());
+    next.set(crate::mode::AppState::Loading);
 }
 
 /// The finish waits for every human player to slow to this, cm/s

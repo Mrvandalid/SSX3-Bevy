@@ -111,7 +111,7 @@ Three banks at `0x4A66A8` (profile 0, profile 1, and a third used for the other 
 | `+0x000` | 1 |
 | `+0x004` | 23 event records of 12 bytes: a byte, then a 64-bit mask of the event's collectibles at `+0x008` |
 | `+0x118` | 88 words, one per big challenge: bit 0 available and bit 4 from the challenge's table, bit 1 set, bit 3 done |
-| `+0x278` | 64 bits of flags: bits 6–19 set (notices still to show; bits 12 and 13 the peak 2 and 3 passes not yet given, `econ_set_flag` `0x150BF8`) |
+| `+0x278` | 64 bits of flags: bits 6–19 set (notices still to show; bits 12 and 13 the peak 2 and 3 passes not yet given, `econ_set_flag` `0x150BF8`; bits 6–8 each peak's rival time challenge shut, 9–11 its rival points challenge, 14–19 the peak challenges of types 6–11: `career_challenge_locked` `0x1464D0`, `career_peak_challenge_locked` `0x146A70`, [frontend.md](frontend.md)) |
 | `+0x280`–`+0x286` | the two difficulties and their counters (above) |
 | `+0x288`, `+0x28C`, `+0x290` | the outfit items: an index by item id, the count, then 0x20D states of 4 bytes (item id; flags 0x10 worn, 0x02 owned) (`charsave_bolts_init` `0x151AF8`, `charsave_outfit_defaults` `0x151428`) |
 | `+0xAC4` | **money** |

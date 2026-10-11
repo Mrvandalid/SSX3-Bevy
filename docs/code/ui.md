@@ -29,7 +29,7 @@ Its layout (sections, the compressed screen data, the 11 object types, the threa
 
 ## States and the stack
 
-Every screen-owning object, front end and overlays alike, is a **state** (`uistate_new`, `0x39DDF0`, 212 callers; vtable `0x494038`):
+Every screen-owning object, front end and overlays alike, is a **state** (`uistate_new`, `0x39DDF0`, 212 callers; vtable `0x494038`; it leaves the state word at 0x218: phase 2, drawn, **entering again**, so a new state's first transition in fills it as a return does: the transport map opened by state 14 with nothing on the stack fills its lists so):
 
 | Field | |
 |---|---|
@@ -435,6 +435,8 @@ Every post a race makes comes before the slots' clock in the same tick (the ride
 | 5 Quick Play, Multiplayer | Return, Restart Event, Audio, Options, Quit to Main |
 | 6 online | Return, Options, Quit to Main (Return, Quit to Main when `0x231AA8` says so) |
 
+The tables (read 2026-10-11, ported in `ssx3_hud::overlay`: menus 1–5, `Overlays::pause_menu`): menu 1 `0x477DA0` [1, 2, 12, 4, 3, 6], 2 `0x477DB8` [1, 7, 12, 4, 3, 8], 3 `0x477D80` [1, 11, 10, 12, 4, 3, 5], 4 `0x477DD0` [1, 12, 4, 3, 5], 5 `0x477DE8` [1, 2, 4, 3, 5]; each setup copies its `+0xBC` options into `+0x9C` and puts its number in `+0x110`. Their actions in `ov_pause_event`: 6 Give Up opens dialog 28 (0x1C), 10 Session 32 (0x20), **11 Transport sets the map's mode (gp−0xB5C) to 2 and opens 0x21**, 12 Messages 34 (0x22), 7–9 dialogs 25–27. Ported: Return, Restart Event, Quit to Main, Give Up, Transport; Options, Audio, Session, Messages and the challenges' dialogs aren't (the menu stays).
+
 Labels from `0x4417C0` (`kT_OVRCMNReturn`, `kT_OVRCMNRestartEvent`, `kT_BTNOptions`, `kT_TITLEAudio`, `kT_OVRCMNQuitToMain`, `kT_CMNGiveUp`, `kT_OVRCMNRestartChal`, `kT_OVRCMNQuitChal`, `kT_OVRCMNQuitComp`, `kT_MAPSession`, `kT_TITLETransport`, `kT_TITLEMessages`), help lines 14 further on (`help0`). With pads unplugged, or when `0x231AA8` refuses, every option but Return is disabled; GameModule `+0x214` = 11 disables Give Up.
 
 **The pause menu's actions** (`ov_pause_event`, `0x1F8990`): focus shows the option's help and its look (enabled or not); select plays sound 6 (4 when disabled), remembers the item, plays `trans_out`, then: **Return** (or back) closes it, pops the game state, resumes the audio; **Restart Event** opens dialog 23; **Options** 7; **Audio** pushes the front end's `cFEStateAudioOptions`; **Quit to Main** dialog 24; **Give Up** 28; **Restart Challenge** 25; **Quit Challenge** 26; **Quit Comp** 27; **Session** 32; **Transport** 33; **Messages** 34.
@@ -447,8 +449,8 @@ Labels from `0x4417C0` (`kT_OVRCMNReturn`, `kT_OVRCMNRestartEvent`, `kT_BTNOptio
 
 No closes the dialog (back too, playing `TransitionOut`), except kind 6, where No leaves without saving: `race_leave(…, 0)`. Yes, by kind:
 - 0 **Restart** (23): outside the peak challenges, from the pause menu the race restarts in place (`0x230298`), else the race ends and the GameModule goes to state 13 (`0x231240`); for a peak challenge the race ends, the matching event is set up again (14, 15 or 16) and **`race_leave(…, 1)`** loads it.
-- 1 **Quit to Main** (24): the race ends; in World Circuit dialog 38 (save?) follows, else **`race_leave(…, 0)`**.
-- 2 restart the challenge (25): opens 29. 3 quit the challenge (26): the script manager's abort (`0x30B480`). 4 quit the competition (27): free ride is set up on the spot (type 12, kind 4), the player put back on the mountain. 5 **Give Up** (28): the player's rider gives up (`0x1253D0`). 6 (38): the profile save (`0x2110D0`).
+- 1 **Quit to Main** (24): the race ends; in World Circuit dialog 38 (save?) follows (with `0x20D158`, the PDA, already up under the pause menu), else **`race_leave(…, 0)`**. Dialog 38 (kind 6): Yes pushes the profile save (`0x2110D0`, 0x27C bytes; not ported: the port leaves as No does), No `race_leave(…, 0)`; back does nothing. Ported (2026-10-11, `ssx3_hud::overlay`).
+- 2 restart the challenge (25): opens 29. 3 quit the challenge (26): the script manager's abort (`0x30B480`). 4 quit the competition (27): free ride is set up on the spot (type 12, kind 4), the player put back on the mountain. 5 **Give Up** (28): the game-state word popped, gp−0x9F4 = 3, and the player's rider marked DNF (`rider_mark_dnf` `0x1253D0`: with no finish time yet, `Rider+0x480` = 1 and the character's flag at `0x5360D0`; ported 2026-10-11). 6 (38): the profile save (`0x2110D0`).
 
 ### After an overlay closes (`ov_after_close`, `0x20CD40`)
 

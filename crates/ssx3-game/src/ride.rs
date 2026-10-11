@@ -157,9 +157,10 @@ fn runs_as_trick(kind: u8) -> bool {
 }
 
 /// The event's handler when it is a trick event the port runs, set up as
-/// the game's first `gamemode_init_handler` does in Quick Play: you, the
-/// event's rival (`location_rival`) and the characters seated, the AI's
-/// scores drawn from `rng` (the race's generator).
+/// the game's first `gamemode_init_handler` does in the set-up's mode
+/// (Quick Play, or World Circuit's heats: entered from the event's start
+/// volume): you, the event's rival (`location_rival`) and the characters
+/// seated, the AI's scores drawn from `rng` (the race's generator).
 pub(crate) fn trick_event(args: &Args, setup: &crate::mode::RaceSetup, you: &str, mut rng: ssx3_ride::rand::Rand, career: &crate::save::Career) -> Option<Trick> {
     let (event, kind, event_type) = setup.event(args)?;
     if !runs_as_trick(kind) {
@@ -178,7 +179,9 @@ pub(crate) fn trick_event(args: &Args, setup: &crate::mode::RaceSetup, you: &str
         // A new career's 1 (`newplayer_difficulty` after a reset).
         difficulty: career.difficulty(character).unwrap_or(1),
     };
-    let mut ev = ssx3_ride::event::TrickEvent::new(1, kind, event_type, i32::from(event));
+    // The set-up's mode: World Circuit's heats (each heat's scores drawn,
+    // the rival in slot 1, the final's first three done) or Quick Play's.
+    let mut ev = ssx3_ride::event::TrickEvent::new(setup.mode(args), kind, event_type, i32::from(event));
     ev.setup(&table, &seat, &mut rng);
     Some(Trick { event: ev, table, seat, rng })
 }
@@ -392,6 +395,9 @@ pub struct Ride {
     /// The racers whose character a heat's seating changed, to be drawn
     /// anew ([`reseat`]).
     pub(crate) reseat: Vec<usize>,
+    /// World Circuit's free ride (kind 4): no countdown, also when the race
+    /// is set up again ([`restart`]).
+    pub(crate) free_ride: bool,
 }
 
 /// The players' chosen cameras (`camera::Choices`), outside any race as the
@@ -634,6 +640,7 @@ pub fn setup(
         trick,
         heats,
         reseat: Vec::new(),
+        free_ride,
     });
     Ok(starts)
 }
@@ -929,7 +936,8 @@ pub(crate) fn restart(ride: &mut Ride, scripts: Option<&mut crate::world::WorldS
     if let Some(s) = scripts {
         s.scripts.restart(&mut rand, &mut ride.world);
     }
-    let mut race = ride.race.restarted(&ride.world, COUNTDOWN);
+    // Free ride has no countdown (state 3 goes on at once).
+    let mut race = ride.race.restarted(&ride.world, if ride.free_ride { 0.0 } else { COUNTDOWN });
     race.rand = rand;
     if let Some(t) = &mut ride.trick {
         t.setup_again(&mut race);
