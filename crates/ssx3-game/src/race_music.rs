@@ -327,6 +327,12 @@ impl RaceMusic {
         self.music.as_mut().map_or((false, false, false), |m| (std::mem::take(&mut m.dj_stop_stream), std::mem::take(&mut m.dj_welcome), m.dj_hold))
     }
 
+    /// The DJ flags the music raised since last taken: the zones' values
+    /// (13–17) and the return to the mountain (its event, its welcome).
+    pub fn take_dj_flags(&mut self) -> (Vec<i32>, Option<(i32, bool)>) {
+        self.music.as_mut().map(|m| (std::mem::take(&mut m.dj_zones), m.dj_mountain.take())).unwrap_or_default()
+    }
+
     /// Native 68's mode 3 (a person in a transport zone, `0x2A4710`):
     /// the music's mark set for 30 s.
     pub fn transport_zone(&mut self, timers: &mut ssx3_audio::timer::Timers) {

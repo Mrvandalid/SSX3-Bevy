@@ -475,6 +475,21 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
     for &k in &ride.last.crash_left {
         sp.crash_leave_line(&speaker(k), setup.event_kind, setup.game_mode.into(), &stream, now);
     }
+    // Your finish still in (`audio_rider_finish` `0x286BC8`, the focused
+    // rider, `Rider+0x480` clear): the PA's finish line in a race-like
+    // event (`0x2A3DA0`) or the final heat (the `GameModeMan`'s heat above
+    // 2, here none to go), else its rider line; your place `[0x536130]`.
+    // (Split screen's race-over test and World Circuit's DJ,
+    // `dj_rider_finish`, aren't the port's: its sound takes Quick Play.)
+    if ride.last.finished.contains(&0) && !you.dnf {
+        let race_like = matches!(setup.event_kind, 0..=4) || matches!(setup.game_mode, 0 | 5);
+        let place = you.place as i32;
+        if race_like || !ride.heats_to_go() {
+            sp.pa_finish_line(&speaker(0), place, setup.event_type, now);
+        } else {
+            sp.pa_rider_line(&speaker(0), place, setup.event_type, now);
+        }
+    }
     // Out of time (`rider_time_limit`, the only DNF the port has): after
     // `rider_finish`, `arcade_level_line(2)` for the rider.
     for &k in ride.last.finished.iter().filter(|&&k| racers[k].dnf) {
@@ -540,6 +555,15 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         // music holds it.
         let (stop, welcome, hold) = m.take_dj_asks();
         sp.dj.hold = hold;
+        // Its DJ flags (`0x212C` unflagged, the event named, the short
+        // banter with the welcome), and the music zones' (13–17).
+        let (zones, mountain) = m.take_dj_flags();
+        if let Some((event, welcomed)) = mountain {
+            sp.dj_to_mountain(event, welcomed);
+        }
+        for value in zones {
+            sp.dj_zone(value);
+        }
         if stop {
             deck.stop();
             rs.heard.clear();

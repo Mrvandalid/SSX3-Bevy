@@ -377,6 +377,14 @@ pub struct Music {
     /// departure and `music_request_new_song`; the speech's first banter
     /// waits on it ([`crate::speech::Dj::hold`]), the platform copying it.
     pub dj_hold: bool,
+    /// The DJ's flags a music zone raised (13, 14–17: `music_zone`'s
+    /// `+0x5750`, `+0x5758`/`+0x5740` with `+0x575C`), for the platform to
+    /// pass on ([`crate::speech::Speech::dj_zone`]).
+    pub dj_zones: Vec<i32>,
+    /// Back to the mountain (`music_game_event(20)`): the event it named
+    /// (`+0x6284` into `+0x5814`) and whether the welcome came with it
+    /// (`+0x5754`), for [`crate::speech::Speech::dj_to_mountain`].
+    pub dj_mountain: Option<(i32, bool)>,
     /// The songs started (`music_play_named`, `0x28F1A0`, which then sends
     /// the HUD its message 5 while the music category is audible), by
     /// index, for the platform to pass on.
@@ -439,6 +447,8 @@ impl Music {
             dj_welcome: false,
             dj_stop_stream: false,
             dj_hold: false,
+            dj_zones: Vec::new(),
+            dj_mountain: None,
             started: Vec::new(),
             log: Vec::new(),
         }
@@ -869,6 +879,7 @@ impl Music {
     /// rider 0's tumble loops, the trick loop) are the platform's.
     pub fn to_mountain(&mut self, riders: usize, timers: &mut Timers, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
         self.dj_hold = false;
+        self.dj_mountain = Some((self.next_event, false));
         self.zone_cue = -1;
         timers.cancel(|c| matches!(c, Call::Music(TimerCall::Change | TimerCall::Dj | TimerCall::Retry)));
         if !self.setup.allows_cues() {
@@ -901,6 +912,7 @@ impl Music {
                 if event != NO_EVENT && event != current && !(self.transport_mark && self.dj_speaking) {
                     self.dj_welcome = true;
                     self.dj_hold = true;
+                    self.dj_mountain = Some((event, true));
                 }
             }
         }
@@ -1186,11 +1198,16 @@ impl Music {
                 }
                 13 => {
                     if self.zone_cue_changed(13) {
+                        if new_region && !self.game_mode_6_11() {
+                            self.dj_zones.push(13);
+                        }
                         self.cue(13);
                     }
                 }
                 14..=17 => {
-                    let _ = self.zone_cue_changed(b);
+                    if self.zone_cue_changed(b) && new_region && !self.game_mode_6_11() {
+                        self.dj_zones.push(b);
+                    }
                 }
                 42 => {
                     if new_region {
