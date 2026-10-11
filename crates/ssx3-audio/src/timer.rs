@@ -2,9 +2,10 @@
 //! table of 48 slots on the timer object at the voice manager's `+0x1D8`
 //! (`+0x98` on, 0x2C bytes each), shared by every sound that starts one
 //! (`timer_sound` `0x2AD9C8`: the music's change, DJ and retry timers, the
-//! riding one-shots' delays). The sound driver's tick list runs the
-//! object's tick 100 times a second (`0x2AD6C0` → `sound_timers_tick`
-//! `0x2AB610`), independently of the drawn frame; the pause holds it
+//! riding one-shots' delays). The library's tick list runs the object's
+//! tick 100 times a second (`0x2AD6C0` → `sound_timers_tick` `0x2AB610`),
+//! in its service's wakes ([`Clock`]), independently of the drawn frame;
+//! the pause holds it
 //! (`voices_pause_all` `0x29CB50` sets `+0x94`, the resume `0x29CB98`
 //! clears it).
 
@@ -19,8 +20,9 @@ pub const SLOTS: usize = 48;
 pub const STEP: i32 = 10;
 pub const DUE: i32 = 5;
 
-/// The sound driver's passes a second (its tick list, `0x3B5140`).
-pub const PASSES_HZ: u32 = 100;
+/// The timers' passes a second: the library's ticks (`0x3B5140`, its
+/// tick list).
+pub const PASSES_HZ: u32 = crate::snd::TICK_HZ;
 
 /// A timer's callback record (`+0xC`), by who starts it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,20 +132,33 @@ impl Timers {
     }
 }
 
-/// The driver's passes counted off the port's 60 Hz ticks (100 a second:
-/// one or two a tick), whether or not the timers are held.
+/// The library's clock counted off the port's 60 Hz ticks: its service
+/// (`0x3C14F8`, the driver's thread) wakes 94 times a second, and each
+/// wake runs the library's ticks it owes (`0x3B5090(94)`,
+/// [`crate::snd::Pacer`]: one, or two for 6 wakes in 94); each tick
+/// (`0x3B5140`) runs the tick list (`snd_tick_add` `0x3B5460`: the
+/// timers' `0x2AD6C0`, the sequencer's) before every voice's. So the
+/// timers and the crowd's sequences step on one clock, 100 times a second
+/// in the service's bunches, whether or not the timers are held. The
+/// wakes' phase against the game's ticks isn't known (two timers of their
+/// own); the count starts with the race.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Clock {
     owed: u32,
+    pacer: crate::snd::Pacer,
+    /// The library's ticks so far.
+    pub ticks: u64,
 }
 
 impl Clock {
-    /// A tick: the passes it owes.
+    /// A game tick: the library's ticks the service's wakes in it ran.
     pub fn tick(&mut self) -> u32 {
-        self.owed += PASSES_HZ;
-        let passes = self.owed / crate::frame::TICKS_HZ;
+        self.owed += crate::snd::PASSES_HZ;
+        let wakes = self.owed / crate::frame::TICKS_HZ;
         self.owed %= crate::frame::TICKS_HZ;
-        passes
+        let n: u32 = (0..wakes).map(|_| self.pacer.pass()).sum();
+        self.ticks += u64::from(n);
+        n
     }
 }
 
@@ -155,13 +170,16 @@ mod tests {
         Call::Sound(SoundCall { bank: 0, slot, volume: 127, pitch: 0x1000, category: 9 })
     }
 
-    /// 100 passes in 60 ticks, in a pattern of 1 and 2.
+    /// 100 library ticks in 60 game ticks, from 94 wakes of one or two
+    /// game ticks' worth: one to three a game tick.
     #[test]
     fn the_clock_owes_100_passes_a_second() {
         let mut c = Clock::default();
         let passes: Vec<u32> = (0..60).map(|_| c.tick()).collect();
         assert_eq!(passes.iter().sum::<u32>(), 100);
-        assert!(passes.iter().all(|&p| p == 1 || p == 2));
+        assert_eq!(c.ticks, 100);
+        assert!(passes.iter().all(|&p| (1..=3).contains(&p)));
+        assert!(passes.contains(&3));
     }
 
     /// The riding delays fire on their 15th, 25th and 40th passes; 5 left

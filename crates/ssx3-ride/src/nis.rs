@@ -1053,7 +1053,14 @@ impl Nis {
         if p.seq.as_ref().is_some_and(Sequence::finished) { end } else { 1 }
     }
 
-    /// `0x278E70` (`0x2766C0`): the situation of entry `k` (28 none).
+    /// The channel playing (`+0x550`, 2 for none): the speech's knock and
+    /// pass lines say nothing while one is (`0x2A07A8`, `0x2A02CC`).
+    pub fn playing(&self) -> Option<usize> {
+        self.active
+    }
+
+    /// `0x278E70` (`nis_player_situation` `0x2766C0`): the situation of
+    /// entry `k`, 28 (0x1C) for none or for any from 28 on (`slti`).
     pub fn situation(&self, ch: usize, k: usize) -> u32 {
         self.players[ch].queue.get(k).map_or(28, |e| e.situation.min(28))
     }

@@ -22,7 +22,7 @@ The race's states call the engine through small wrappers (gp−0x84C, its two pl
 | `nis_channel_stop` `0x278DC8` | `nis_player_stop` `0x276590` with 1 | stopped; `nis_stop` (`0x27BCB8`) when it was the one playing |
 | `0x278E20` | — | both stopped |
 | `nis_set_skip_debounce` `0x278B10` | — | the skip's debounce `+0x554` set (the finish's leave: 1) |
-| `nis_situation` `0x278E70` | `0x2766C0` | entry k's situation (0x1C for none) |
+| `nis_situation` `0x278E70` | `0x2766C0` | entry k's situation (0x1C for none, or from 0x1C on) |
 | `nis_load_state` `0x278F00` | `0x2768C0` | the player's state `+0xA4` (after the file poll) |
 | `nis_status` `0x278F48` | `nis_player_status` `0x276900` | 0 not playing, 1 playing, 2 held by its start transition, 3 paused, 4 at its end with a next ready, 5 at its end with none |
 | `nis_count` `0x278F70` | `0x2769D0` | the entries queued |
@@ -131,7 +131,7 @@ The handler (the engine's `+0x2AC`, vtable `0x481A70`) binds (`0x2827A8`): of th
 | `0x2760B0` | `nis_player_start` | read | Start: the HUD, the script, the start transition, the letterbox. |
 | `0x2763D8` | — | read | `0x277930` counting. |
 | `0x276590` | `nis_player_stop` | read | Stop and clear. |
-| `0x2766C0`, `0x276730` | `nis_player_situation`, — | read | Entry k's situation (0x1C none); the same capped at 0x1D. |
+| `0x2766C0`, `0x276730` | `nis_player_situation`, `nis_player_movie` | read | Entry k's situation, 0x1C for none or for one of 0x1C or more (`slti`: capped, as the port's `Nis::situation`; re-read 2026-10-11); entry k's situation when it is a movie (0x1D or more), else 0x20 (the `bnel`'s delay slot). |
 | `0x2767A0`, `0x276830` | — | skim | Entry k's preset script or its slot's state; its script's data. |
 | `0x2768C0` | `nis_player_state` | read | `+0xA4` (a loading one polled). |
 | `0x276900` | `nis_player_status` | read | 0–5 (above). |

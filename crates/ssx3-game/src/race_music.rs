@@ -9,10 +9,10 @@
 //! Clocks: PATH's on the race's 60 Hz tick (its main pass every 5 ticks, the
 //! driver's every tick); the sound object's one timer table
 //! (`audio::SoundTimers`: the music's timers and the riding delays) on the
-//! sound driver's tick, 100 a second counted off the game's; the game's
-//! audio frame, which runs per
-//! drawn frame, at 50 a second (PAL's display), counted off the same ticks
-//! (`audio::AudioFrame`); the sound object's generator `rand_clock`'s
+//! library's ticks, 100 a second in its service's 94 wakes, counted off the
+//! game's (`ssx3_audio::timer::Clock`); the game's audio frame, which runs
+//! per drawn frame, at 50 a second (PAL's display), counted off the same
+//! ticks (`audio::AudioFrame`); the sound object's generator `rand_clock`'s
 //! (`crate::rand_clock`);
 //! the deck by the sound card. Without an audio output (`--screenshot`) the deck is
 //! moved by the tick instead, so the choices can be logged
@@ -422,7 +422,7 @@ fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<Musi
 pub(crate) fn tick(ride: Option<Res<Ride>>, rm: Option<ResMut<RaceMusic>>, speech: Option<Res<crate::speech::RaceSpeech>>, mut mixer: ResMut<Mixer>, mut audio: Audio, frame: Res<audio::AudioFrame>, mut timers: ResMut<audio::SoundTimers>, mut clock: ResMut<crate::rand_clock::RandClock>) {
     let Some(ride) = ride else { return };
     let timers = &mut *timers;
-    let passes = timers.clock.tick();
+    let passes = timers.passes;
     let mut due = Vec::new();
     let Some(mut rm) = rm.filter(|rm| rm.music.is_some()) else {
         // Without the music's data the table holds the riding delays alone.

@@ -184,9 +184,7 @@ pub struct WorldSounds {
     next: u32,
     zone: Zone,
     queue: Vec<Queued>,
-    /// The race's ticks (the sequencer's clock) and the last audio frame
-    /// taken.
-    frame: u64,
+    /// The last audio frame taken.
     frame_seen: u64,
     /// The location whose banks 8 and 9 are loaded, and which are.
     banks_of: Option<u8>,
@@ -198,8 +196,8 @@ pub struct WorldSounds {
     zone_on: bool,
     zone_voice: Option<Voice>,
     /// The library's sequencer, its notes' voices and the sequences the
-    /// voice manager plays (kind 2), and its ticks run (100 a second of
-    /// the race's ticks).
+    /// voice manager plays (kind 2), and the library's ticks it has run
+    /// (`audio::SoundTimers`' clock, the timers' too).
     seq: Sequencer,
     notes: HashMap<u32, Voice>,
     sequences: HashMap<u32, SeqPlaying>,
@@ -438,7 +436,7 @@ fn load_location_banks(args: Res<Args>, ride: Option<Res<Ride>>, mut ws: ResMut<
 
 /// Run after the race's sounds (`crate::ride_sound::tick`).
 #[allow(clippy::too_many_arguments)]
-fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>, mut ws: ResMut<WorldSounds>, mut audio: Audio, mixer: Res<Mixer>, mut scripts: Option<ResMut<crate::world::WorldScripts>>, frame: Res<crate::audio::AudioFrame>, mut clock: ResMut<crate::rand_clock::RandClock>) {
+fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>, mut ws: ResMut<WorldSounds>, mut audio: Audio, mixer: Res<Mixer>, mut scripts: Option<ResMut<crate::world::WorldScripts>>, frame: Res<crate::audio::AudioFrame>, timers: Res<crate::audio::SoundTimers>, mut clock: ResMut<crate::rand_clock::RandClock>) {
     let (Some(ride), Some(triggers)) = (ride, triggers) else { return };
     let Some(infos) = triggers.infos.as_ref() else { return };
     let Some(cam) = ride.camera.as_ref() else { return };
@@ -544,7 +542,6 @@ fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>, mut ws: R
         ws.crowds = Default::default();
         ws.takeoff_retry = false;
     }
-    ws.frame += 1;
     let eye = cam.view;
     // The impacts (`0x295DB0`): a rider within 100 m of the view's eye, the
     // part's last impact over, at the speed's volume, where it is.
@@ -701,7 +698,9 @@ fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>, mut ws: R
             true
         });
     }
-    let due = ws.frame * u64::from(ssx3_audio::snd::TICK_HZ) / 60;
+    // The library's ticks this game tick ran (its tick list: the
+    // sequencer's tick, as the timers').
+    let due = timers.clock.ticks;
     if frame.paused() {
         ws.seq_ticks = due;
     }

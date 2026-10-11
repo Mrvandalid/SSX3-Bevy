@@ -91,3 +91,25 @@ counts nor ticks; the driver's phase goes on.
 Left: the passes stay aligned to the 60 Hz ticks (one or two a tick), not
 the driver thread's own clock; the music's change timer's look at the song
 (`song_path_status`) is at the pass's place in the tick.
+
+## The library's clock (2026-10-11)
+
+The "driver's tick list" is the library's (`snd_tick_add` `0x3B5460`: the
+list at `0x50A46C`, its count `0x50A45F`). Each library tick (`0x3B5140`)
+runs `0x3C1F88`, then the list in order (the timers' `0x2AD6C0`, the
+sequencer's tick), then every voice's tick; the library's service
+(`0x3C14F8`) runs the ticks it owes at each wake (`0x3B5090(94)`). So the
+timers, the crowd's sequences and the voices step on one clock: 100 ticks a
+second in 94 wakes of one tick, six of them two.
+
+Ported: `ssx3_audio::timer::Clock` counts the 94 wakes off the 60 Hz ticks
+and runs `snd::Pacer` at each (one to three library ticks a game tick); it
+is ticked once per game tick in `audio::frame_tick`, before the race's
+systems, and both the timers' passes (`race_music`) and the sequencer's
+ticks (`world_sound`, the library's tick count) take it. The passes for a
+held table are still dropped.
+
+Left: the ticks run at the game tick they fall in, not at the library
+thread's own moment (sub-tick), and the wakes' phase against the game's
+timer is unknown (what wakes the service wasn't read); the voices' ticks
+run on per-voice pacers in the mixer, not on this clock.

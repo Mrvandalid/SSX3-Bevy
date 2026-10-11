@@ -376,7 +376,10 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         }
         took_off |= k == 0 && matches!(before.physics_mode(), Mode::Ground | Mode::Rail) && r.board.physics_mode() == Mode::Air;
     }
-    for kn in &ride.last.knocks {
+    // No knock or pass speaks while a NIS plays (the script engine's
+    // `+0x550` not 2).
+    let nis = ride.cine.nis.playing().is_some();
+    for kn in ride.last.knocks.iter().filter(|_| !nis) {
         let (a, b) = (speaker(kn.by), speaker(kn.rider));
         if !a.finished && !b.finished && (a.local || b.local || a.focused || b.focused) {
             // Only a punch that wobbled speaks (the four rivalry events'
@@ -424,7 +427,7 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
     // yours (the local rider and focus), while racing, in game mode 0, with
     // two riders or more: a place gained, the pass lines with the rider now
     // behind; lost, with the rider now ahead as the passer.
-    if racing && setup.game_mode == 0 && racers.len() > 1 {
+    if racing && setup.game_mode == 0 && racers.len() > 1 && !nis {
         let at = |place: usize| racers.iter().position(|r| r.place == place);
         for &(k, before, place) in ride.last.places.iter().filter(|p| p.0 == 0) {
             let pair = if place < before { at(place + 1).map(|b| (k, b)) } else { place.checked_sub(1).and_then(at).map(|a| (a, k)) };
@@ -631,6 +634,14 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         }
         if let Some(g) = rs.grunt.as_mut() {
             g.spatial.forget();
+        }
+        // With `+0x5828` set (a song skipped from the pause menu,
+        // `music_next_song`), the stream stopped (`speech_stop`) and the
+        // DJ's flags cleared (`dj_flags_clear`).
+        if frame.resume_stops_speech() {
+            deck.stop();
+            rs.heard.clear();
+            sp.dj_flags_clear();
         }
     }
     if !rs.audible {

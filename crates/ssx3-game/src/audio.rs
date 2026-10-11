@@ -888,11 +888,24 @@ pub enum PauseChange {
 #[derive(Resource, Default)]
 pub struct AudioFrame {
     pacing: ssx3_audio::frame::Pacing,
+    /// The GameModule's mode base (`+0x04` its fade, `mode_base_tick`
+    /// `0x231D08` each tick): at full black the draw stops before the
+    /// audio frame. Black as the race enters, clear after its first tick;
+    /// it climbs back only as the mode is let go (`gamemodule_may_leave`),
+    /// which the port's race doesn't ask (it leaves at once).
+    fade: ssx3_hud::loading::ModeBase,
     count: u64,
     dt: f32,
     voices: bool,
     paused: bool,
     change: Option<PauseChange>,
+    /// The sound object's `+0x5828`: set by `music_next_song` (`0x28F808`,
+    /// the pause menu's next song, which the port's menu doesn't offer),
+    /// cleared by the constructor and the resume.
+    next_song: bool,
+    /// The resume took `+0x5828`: the speech's stream stopped and the DJ's
+    /// flags cleared (`audio_resume` `0x2898E0`).
+    resume_stops_speech: bool,
 }
 
 impl AudioFrame {
@@ -927,15 +940,23 @@ impl AudioFrame {
     pub fn change(&self) -> Option<PauseChange> {
         self.change
     }
+
+    /// Whether this tick's resume stops the speech (`speech_stop`) and
+    /// clears the DJ's flags (`dj_flags_clear`): `+0x5828` was set.
+    pub fn resume_stops_speech(&self) -> bool {
+        self.resume_stops_speech
+    }
 }
 
 /// The sound object's timers ([`ssx3_audio::timer`]): the one table every
-/// sound's timers share, and the sound driver's passes counted off the
-/// game's ticks.
+/// sound's timers share, and the library's clock counted off the game's
+/// ticks (its ticks run the timers' passes and the sequencer's), with the
+/// ticks this game tick ran.
 #[derive(Resource, Default)]
 pub struct SoundTimers {
     pub table: ssx3_audio::timer::Timers,
     pub clock: ssx3_audio::timer::Clock,
+    pub passes: u32,
 }
 
 /// `sound_pause_click` (`0x294C70`): MAIN 0 at the default volume, mix 5,
@@ -971,14 +992,20 @@ pub fn play_ui_sounds(audio: &mut Audio, mixer: &Mixer, ids: impl IntoIterator<I
 /// pause menu opens, with its click), the GameModule's tick count (none
 /// with the pause menu up or while the race waits for the views), the
 /// audio frame if the draw would run one after this tick (none while the
-/// race waits), and in it the resume (`audio_resume`) once no pause holds
-/// the game.
+/// race waits or at the mode's fade's full black), and in it the resume
+/// (`audio_resume`) once no pause holds the game. Also the library's
+/// ticks this game tick runs (the timers' and the sequencer's clock).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn frame_tick(ride: Option<Res<crate::ride::Ride>>, hud: Option<Res<crate::hud::GameHud>>, stream: Option<Res<crate::stream::WorldStream>>, mut frame: ResMut<AudioFrame>, mut timers: ResMut<SoundTimers>, mut audio: Audio, mixer: Res<Mixer>) {
     frame.change = None;
+    frame.resume_stops_speech = false;
     if ride.is_none() {
         return;
     }
+    timers.passes = timers.clock.tick();
+    // `mode_base_tick` (`0x231D08`), early in every GameModule tick.
+    frame.fade.tick();
+    let black = frame.fade.black();
     let held = stream.is_some_and(|s| s.held);
     let menu = hud.as_ref().is_some_and(|h| h.pause_menu_up());
     if menu && !frame.paused {
@@ -989,7 +1016,7 @@ pub(crate) fn frame_tick(ride: Option<Res<crate::ride::Ride>>, hud: Option<Res<c
         let (b, slot) = pause_click();
         audio.play(b, slot, mixer.voice(ssx3_audio::mix::cat::EFFECTS), 127, 0.0, 1.0);
     }
-    if let Some(dt) = frame.pacing.tick(!held && !menu, !held) {
+    if let Some(dt) = frame.pacing.tick(!held && !menu, !held && !black) {
         frame.count += 1;
         frame.dt = dt;
         frame.voices = dt > 0.0 && !frame.paused;
@@ -1000,6 +1027,7 @@ pub(crate) fn frame_tick(ride: Option<Res<crate::ride::Ride>>, hud: Option<Res<c
             timers.table.held = false;
             frame.paused = false;
             frame.change = Some(PauseChange::Resume);
+            frame.resume_stops_speech = std::mem::take(&mut frame.next_song);
         }
     }
 }
