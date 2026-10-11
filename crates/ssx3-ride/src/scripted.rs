@@ -195,20 +195,6 @@ impl Scripts {
                     posed.insert((*l, id));
                 }
             }
-            // A modifier with no motion (a UV scroll alone) swaps the
-            // instance's flag 0x20 for 0x40 all the same, and its object
-            // has no moving bounds: no query meets it. Held where it was
-            // placed, its gate shut.
-            for &id in rt.uv_scrolls.keys() {
-                if !posed.contains(&(*l, id))
-                    && world.has_instance((*l, id))
-                    && rt.moving_bounds(id).is_some_and(|b| b.is_empty())
-                    && let Some(poses) = rt.rest_poses(id)
-                {
-                    world.set_poses((*l, id), &[poses]);
-                    posed.insert((*l, id));
-                }
-            }
         }
         for id in self.posed.difference(&posed) {
             world.clear_pose(*id);

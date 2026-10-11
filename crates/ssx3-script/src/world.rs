@@ -1641,7 +1641,7 @@ impl Runtime {
     }
 
     /// The boxes a query must cross to meet a moved instance (flag 0x40,
-    /// [`Self::modified`]; `instance_list_query`, `0x333F20`): its object's
+    /// a motion modifier on its object; `instance_list_query`, `0x333F20`): its object's
     /// moving bounds (`+0x164`/`+0x16C`), its place now ± the half-size
     /// its motion modifier was given as it was added (`0x356248` →
     /// `0x350038`: the farthest corner of the instance's box `+0x60`–`+0x74`
@@ -1650,15 +1650,14 @@ impl Runtime {
     /// (`wrapper_moving_bounds`, `0x356378`); then each of a
     /// MultiSplineModifier's copies k ≥ 1, its own place ± the same
     /// (`0x35A3E0`, the copy's box at `+0x60`, tested under its flag
-    /// 0x20). `None` for an instance not moved by a modifier; an empty list
-    /// for one whose object has no motion modifier (a UV scroll alone:
-    /// `+0x164` says none, `0x356498`), which no query meets.
+    /// 0x20). `None` for an instance not moved by a modifier: only
+    /// `object_add_modifier` (`0x354F78`, the motion modifier's slot) swaps
+    /// the flag; a UV scroll's slot (`0x355018`), a TexFlip's, a
+    /// BoostModifier's, particles' and RailModifiers' leave it, so a
+    /// scrolling speed pad keeps flag 0x20 and is met by its box as placed.
     pub fn moving_bounds(&self, id: u32) -> Option<Vec<(Vec3, Vec3)>> {
-        if !self.modified(id) {
-            return None;
-        }
         if !self.has_motion_modifier(id) {
-            return Some(Vec::new());
+            return None;
         }
         let info = &self.instances[*self.index.get(&id)?];
         let half = match self.magnets.get(&id) {
@@ -2030,19 +2029,6 @@ impl Runtime {
             }
         }
         out
-    }
-
-    /// Whether a modifier that moves or scrolls it sits on the instance's
-    /// object (`object_add_modifier`, `0x354F78`, and the UV scroll's slot
-    /// swap its flag 0x20 for 0x40; a RailModifier or particles don't).
-    pub fn modified(&self, id: u32) -> bool {
-        self.spline_movers.contains_key(&id)
-            || self.splines_moving.contains_key(&id)
-            || self.magnets.contains_key(&id)
-            || self.rollers.contains_key(&id)
-            || self.followers.contains_key(&id)
-            || self.slide_followers.contains_key(&id)
-            || self.uv_scrolls.contains_key(&id)
     }
 
     /// An instance's animation time, if an AnimObject or AnimTeeter plays it.
@@ -3271,8 +3257,9 @@ mod tests {
     }
 
     /// A moved instance's bounds are its place ± its box's farthest corner
-    /// from it (`0x350038`), each copy's likewise; a UV scroll alone gives
-    /// none, and one not moved by a modifier isn't gated so.
+    /// from it (`0x350038`), each copy's likewise; one not moved by a
+    /// modifier isn't gated so, a UV scroll alone included (its slot,
+    /// `0x355018`, leaves the flags).
     #[test]
     fn moved_instances_have_moving_bounds() {
         use ssx3_formats::world::spline::Segment;
@@ -3287,7 +3274,7 @@ mod tests {
         assert!((b[0].0 - Vec3::new(300.0 - half, -half, -half)).length() < 1e-2 && (b[0].1 - Vec3::new(300.0 + half, half, half)).length() < 1e-2, "{b:?}");
         rt.native(0, &on(2));
         rt.native(21, &on(2));
-        assert_eq!(rt.moving_bounds(2), Some(Vec::new()));
+        assert_eq!(rt.moving_bounds(2), None);
     }
 
     /// `0x35ACC8`: each copy along a straight spline moves at the
