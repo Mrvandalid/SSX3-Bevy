@@ -172,11 +172,18 @@ impl TerrainTess {
 
     /// Gives the cell drawn with `mesh` its copy for the second view, `copy`
     /// (as the cell's mesh is now); whether there is such a cell.
-    pub(crate) fn set_copy(&mut self, mesh: AssetId<Mesh>, copy: Handle<Mesh>) -> bool {
-        let Some(cell) = self.cells.iter_mut().find(|c| c.mesh.id() == mesh) else { return false };
-        cell.copy = Some((copy, cell.built.clone()));
+    /// Gives the cell drawn with `mesh` its copy for the second view: a
+    /// mesh of its own, built afresh from the patches (the cells' meshes
+    /// live in the render world alone), at the coarsest counts until the
+    /// second view's eye chooses its own. The copy's mesh, or none without
+    /// such a cell.
+    pub(crate) fn make_copy(&mut self, mesh: AssetId<Mesh>, terrain: &crate::trail::Terrain, meshes: &mut Assets<Mesh>) -> Option<Handle<Mesh>> {
+        let cell = self.cells.iter_mut().find(|c| c.mesh.id() == mesh)?;
+        let (m, _) = cell_mesh(cell.patches.iter().filter_map(|&k| Some((k, terrain.0.patch(k)?, Lod::COARSEST))), cell.normals);
+        let copy = meshes.add(m);
+        cell.copy = Some((copy.clone(), Vec::new()));
         self.counts2.eye = None;
-        true
+        Some(copy)
     }
 }
 

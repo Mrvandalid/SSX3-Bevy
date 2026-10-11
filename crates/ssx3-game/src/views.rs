@@ -26,6 +26,8 @@
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::Viewport;
+use bevy::camera::RenderTarget;
+use bevy::render::render_resource::{Extent3d, TextureFormat};
 use bevy::camera::visibility::RenderLayers;
 use bevy::render::storage::ShaderBuffer;
 use bevy::core_pipeline::tonemapping::Tonemapping;
@@ -40,6 +42,10 @@ use ssx3_ride::rand::Rand;
 /// Player 2's rider when `--rider2` names none (a tool's default: the
 /// front end's character select chooses in the game).
 pub(crate) const RIDER2: &str = "mac";
+
+/// Player 2's view's picture, drawn by the HUD's camera.
+#[derive(Component)]
+pub struct SecondViewPicture;
 
 /// The second camera, player 2's view. Extracted, so the passes laid out
 /// for the first view's camera alone (the lens flare, the snowfall, the
@@ -181,18 +187,26 @@ impl Plugin for ViewsPlugin {
 /// on the right while the split screen is on, else player 1's on the whole
 /// window; player 2's camera made with the race and placed between its
 /// last two steps as the chase camera is.
-#[allow(clippy::type_complexity)]
+///
+/// Player 2's camera draws into an image of its own, which the HUD's camera
+/// puts on the right half under the HUD ([`SecondViewPicture`]): two
+/// cameras on one window share Bevy's frame textures, whose full-screen
+/// passes and multisample resolves cover the whole frame, where each of the
+/// game's views draws into its own part of it alone.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn place_views(
     mut commands: Commands,
     fixed: Res<Time<Fixed>>,
     ride: Option<Res<crate::ride::Ride>>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    mut images: ResMut<Assets<Image>>,
     mut main: Query<&mut Camera, (MainView, Without<crate::inspect::InspectCam>)>,
-    mut second: Query<(Entity, &mut Camera, &mut Transform, &mut Projection), (With<SecondView>, Without<crate::inspect::InspectCam>)>,
+    mut second: Query<(Entity, &mut Camera, &mut Transform, &mut Projection, &RenderTarget), (With<SecondView>, Without<crate::inspect::InspectCam>)>,
+    mut pictures: Query<(Entity, &mut Visibility, &mut Sprite), With<SecondViewPicture>>,
 ) {
     let two = ride.as_ref().and_then(|r| r.second.as_ref()).is_some_and(|s| s.views == 2);
     let size = windows.single().map(|w| w.physical_size()).unwrap_or(UVec2::new(1600, 900));
-    let half = UVec2::new(size.x / 2, size.y);
+    let half = UVec2::new((size.x / 2).max(1), size.y.max(1));
     // A viewport's place and size, to set it only when it changes.
     let rect = |v: Option<&Viewport>| v.map(|v| (v.physical_position, v.physical_size));
     for mut c in &mut main {
@@ -206,29 +220,48 @@ fn place_views(
         for (e, ..) in &second {
             commands.entity(e).despawn();
         }
+        for (e, ..) in &pictures {
+            commands.entity(e).despawn();
+        }
         return;
     };
-    let Ok((_, mut cam, mut t, mut projection)) = second.single_mut() else {
+    let Ok((_, mut cam, mut t, mut projection, target)) = second.single_mut() else {
+        let image = images.add(Image::new_target_texture(half.x, half.y, TextureFormat::Rgba8UnormSrgb, None));
         commands.spawn((
             Camera3d::default(),
             crate::gs::gs_compositing(),
-            // Drawn before player 1's (a camera order of its own), into the
-            // right half (`place_views`).
             Camera { is_active: false, order: -1, ..default() },
+            RenderTarget::from(image.clone()),
             crate::projection::viewer(300.0),
             Tonemapping::None,
             Transform::default(),
             SecondView,
             RenderLayers::from_layers(&[0, TERRAIN_LAYERS[1]]),
         ));
+        // The picture on the right half of the HUD's 640 × 480 space, under
+        // everything the HUD draws.
+        commands.spawn((Sprite { image, custom_size: Some(Vec2::new(320.0, 480.0)), ..default() }, Transform::from_xyz(160.0, 0.0, -100.0), Visibility::Hidden, SecondViewPicture));
         return;
     };
-    let want = Viewport { physical_position: UVec2::new(size.x - half.x, 0), physical_size: UVec2::new(half.x, size.y), ..default() };
+    // The image at the half window's size.
+    if let RenderTarget::Image(t) = target
+        && let Some(image) = images.get(&t.handle)
+        && (image.width(), image.height()) != (half.x, half.y)
+        && let Some(mut image) = images.get_mut(&t.handle)
+    {
+        image.resize(Extent3d { width: half.x, height: half.y, depth_or_array_layers: 1 });
+    }
     if cam.is_active != two {
         cam.is_active = two;
     }
-    if rect(cam.viewport.as_ref()) != rect(Some(&want)) {
-        cam.viewport = Some(want);
+    // The HUD's space is 640 across and 480 high, or taller in a window
+    // narrower than 4:3 (`crate::hud`'s fit).
+    let high = if size.x * 3 >= size.y * 4 { 480.0 } else { 640.0 * size.y as f32 / size.x.max(1) as f32 };
+    for (_, mut v, mut sprite) in &mut pictures {
+        v.set_if_neq(if two { Visibility::Inherited } else { Visibility::Hidden });
+        if sprite.custom_size != Some(Vec2::new(320.0, high)) {
+            sprite.custom_size = Some(Vec2::new(320.0, high));
+        }
     }
     let Some(c) = &s.camera else { return };
     let a = fixed.overstep_fraction();
@@ -261,6 +294,7 @@ fn split_terrain(
     mut commands: Commands,
     ride: Option<Res<crate::ride::Ride>>,
     tess: Option<ResMut<crate::tess::TerrainTess>>,
+    terrain: Option<Res<crate::trail::Terrain>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut materials: ResMut<Assets<crate::gs::TerrainMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -273,7 +307,7 @@ fn split_terrain(
     if ride.is_none_or(|r| r.second.is_none()) {
         return;
     }
-    let Some(mut tess) = tess else { return };
+    let (Some(mut tess), Some(terrain)) = (tess, terrain) else { return };
     if tess.second.is_none() {
         let words = crate::tess::hidden_words(&tess);
         let hidden = buffers.add(ShaderBuffer::new(&vec![0_u8; words * 4], RenderAssetUsages::default()));
@@ -283,6 +317,7 @@ fn split_terrain(
     for e in &main {
         commands.entity(e).insert(RenderLayers::from_layers(&[0, TERRAIN_LAYERS[0]]));
     }
+    let mut made_now = 0;
     for (e, mesh, material, streamed, visibility) in &cells {
         let copy = match made.get(&material.0.id()) {
             Some(h) => h.clone(),
@@ -294,13 +329,13 @@ fn split_terrain(
             }
         };
         // Its own mesh, tessellated by the second view's eye (`crate::tess`).
-        let Some(m) = meshes.get(&mesh.0).cloned() else { continue };
-        let copy_mesh = meshes.add(m);
-        if !tess.set_copy(mesh.0.id(), copy_mesh.clone()) {
-            continue;
-        }
+        let Some(copy_mesh) = tess.make_copy(mesh.0.id(), &terrain, &mut meshes) else { continue };
         commands.entity(e).insert(RenderLayers::layer(TERRAIN_LAYERS[0]));
         commands.spawn((Mesh3d(copy_mesh), MeshMaterial3d(copy), *visibility, *streamed, RenderLayers::layer(TERRAIN_LAYERS[1]), TerrainCopy));
+        made_now += 1;
+    }
+    if made_now > 0 {
+        info!("split screen: {made_now} terrain cells copied for the second view");
     }
 }
 

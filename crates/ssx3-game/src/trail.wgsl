@@ -58,7 +58,7 @@ fn mark(in: Out) -> @location(0) vec4<f32> {
 // The depth to the far plane where marked.
 @fragment
 fn punch(in: Out) -> @builtin(frag_depth) f32 {
-    if (in.past_far > 0.0 || textureLoad(marks, vec2<i32>(in.position.xy), 0).a < 0.5) {
+    if (in.past_far > 0.0 || textureLoad(marks, vec2<i32>(in.position.xy), 0).r < 0.5) {
         discard;
     }
     return 0.0;

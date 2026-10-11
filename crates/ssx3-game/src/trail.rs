@@ -311,8 +311,8 @@ impl SpecializedRenderPipeline for TrailPipeline {
 
     fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
         let (entry, compare, write, targets, extra): (&str, _, _, Vec<Option<ColorTargetState>>, _) = match key.pass {
-            Pass::Clear => ("clear", CompareFunction::Always, false, vec![Some(ColorTargetState { format: key.format, blend: None, write_mask: ColorWrites::ALPHA })], None),
-            Pass::Mark => ("mark", CompareFunction::GreaterEqual, false, vec![Some(ColorTargetState { format: key.format, blend: None, write_mask: ColorWrites::ALPHA })], None),
+            Pass::Clear => ("clear", CompareFunction::Always, false, vec![Some(ColorTargetState { format: MASK_FORMAT, blend: None, write_mask: ColorWrites::ALL })], None),
+            Pass::Mark => ("mark", CompareFunction::GreaterEqual, false, vec![Some(ColorTargetState { format: MASK_FORMAT, blend: None, write_mask: ColorWrites::ALL })], None),
             Pass::Punch => ("punch", CompareFunction::Always, true, Vec::new(), Some(self.mask_layout.clone())),
             Pass::Faces => ("face", CompareFunction::GreaterEqual, false, vec![Some(ColorTargetState { format: key.format, blend: Some(BlendState::ALPHA_BLENDING), write_mask: ColorWrites::ALL })], Some(self.texture_layout.clone())),
             Pass::Depth => ("", CompareFunction::GreaterEqual, true, Vec::new(), None),
@@ -353,6 +353,12 @@ impl SpecializedRenderPipeline for TrailPipeline {
 #[derive(Component)]
 struct TrailPipelines([CachedRenderPipelineId; 5]);
 
+/// The marks' own target: the frame's alpha (FBA) as the GS keeps it, a
+/// channel of a texture the size of the view's frame, so that nothing else
+/// drawn into the frame (another view's, a pass of Bevy's) can stand in its
+/// place.
+const MASK_FORMAT: TextureFormat = TextureFormat::R8Unorm;
+
 fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>, mut pipelines: ResMut<SpecializedRenderPipelines<TrailPipeline>>, pipeline: Res<TrailPipeline>, views: Query<(Entity, &ExtractedView, &Msaa), With<Camera3d>>) {
     for (entity, view, msaa) in &views {
         let ids = [Pass::Clear, Pass::Mark, Pass::Punch, Pass::Faces, Pass::Depth].map(|pass| pipelines.specialize(&pipeline_cache, &pipeline, TrailKey { pass, format: view.target_format, samples: msaa.samples() }));
@@ -361,13 +367,14 @@ fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>,
 }
 
 /// What the passes read of a view.
-type TrailView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static TrailPipelines, Option<&'static bevy::render::camera::ExtractedCamera>);
+type TrailView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static TrailPipelines, Option<&'static bevy::render::camera::ExtractedCamera>, &'static bevy::render::view::Msaa);
 
-fn trail_pass(view: ViewQuery<TrailView>, trails: Res<ExtractedTrails>, trail_pipeline: Res<TrailPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, mut ctx: RenderContext) {
+#[allow(clippy::too_many_arguments)]
+fn trail_pass(view: ViewQuery<TrailView>, trails: Res<ExtractedTrails>, trail_pipeline: Res<TrailPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, mut texture_cache: ResMut<bevy::render::texture::TextureCache>, mut ctx: RenderContext) {
     if trails.vertices.is_empty() {
         return;
     }
-    let (extracted, target, depth, ids, camera) = view.into_inner();
+    let (extracted, target, depth, ids, camera, msaa) = view.into_inner();
     let get = |k: usize| pipeline_cache.get_render_pipeline(ids.0[k]);
     let (Some(clear), Some(mark), Some(punch), Some(faces), Some(face_depth)) = (get(0), get(1), get(2), get(3), get(4)) else { return };
     let Some(texture) = trails.texture.and_then(|id| images.get(id)) else { return };
@@ -376,15 +383,40 @@ fn trail_pass(view: ViewQuery<TrailView>, trails: Res<ExtractedTrails>, trail_pi
     let view_buffer = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("trail_view"), contents: &bytes(&clip_from_world.to_cols_array()), usage: BufferUsages::UNIFORM });
     let vertices = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("trail_vertices"), contents: &bytes(trails.vertices.as_flattened()), usage: BufferUsages::VERTEX });
     let view_group = device.create_bind_group(Some("trail_view"), &pipeline_cache.get_bind_group_layout(&trail_pipeline.view_layout), &BindGroupEntries::single(view_buffer.as_entire_binding()));
-    let mask_group = device.create_bind_group(Some("trail_mask"), &pipeline_cache.get_bind_group_layout(&trail_pipeline.mask_layout), &BindGroupEntries::single(target.main_texture_view()));
+    // The marks' target, multisampled as the depth it's tested against,
+    // and resolved for the punch to read.
+    let size = target.main_texture().size();
+    let mut mask_texture = |samples: u32, label: &'static str| {
+        texture_cache.get(
+            &device,
+            bevy::render::render_resource::TextureDescriptor {
+                label: Some(label),
+                size,
+                mip_level_count: 1,
+                sample_count: samples,
+                dimension: TextureDimension::D2,
+                format: MASK_FORMAT,
+                usage: bevy::render::render_resource::TextureUsages::RENDER_ATTACHMENT | bevy::render::render_resource::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+        )
+    };
+    let mask = mask_texture(1, "trail_mask");
+    let sampled = (msaa.samples() > 1).then(|| mask_texture(msaa.samples(), "trail_mask_sampled"));
+    let mask_group = device.create_bind_group(Some("trail_mask"), &pipeline_cache.get_bind_group_layout(&trail_pipeline.mask_layout), &BindGroupEntries::single(&mask.default_view));
+    let mask_ops = bevy::render::render_resource::Operations { load: bevy::render::render_resource::LoadOp::Clear(Default::default()), store: StoreOp::Store };
+    let mask_attachment = match &sampled {
+        Some(s) => bevy::render::render_resource::RenderPassColorAttachment { view: &s.default_view, depth_slice: None, resolve_target: Some(&mask.default_view), ops: mask_ops },
+        None => bevy::render::render_resource::RenderPassColorAttachment { view: &mask.default_view, depth_slice: None, resolve_target: None, ops: mask_ops },
+    };
     let texture_group =
         device.create_bind_group(Some("trail_texture"), &pipeline_cache.get_bind_group_layout(&trail_pipeline.texture_layout), &BindGroupEntries::sequential((&texture.texture_view, &texture.sampler)));
     let (footprint, all) = (0..trails.footprint, 0..trails.vertices.len() as u32);
     {
-        // The marks, resolved into the main texture for the punch to read.
+        // The marks, resolved for the punch to read.
         let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
             label: Some("trail_mark"),
-            color_attachments: &[Some(target.get_color_attachment())],
+            color_attachments: &[Some(mask_attachment)],
             depth_stencil_attachment: Some(depth.get_attachment(StoreOp::Store)),
             ..default()
         });
