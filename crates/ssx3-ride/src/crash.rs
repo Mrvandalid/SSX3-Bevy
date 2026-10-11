@@ -450,9 +450,17 @@ impl Crash {
                                 self.play(touchdown(self.anim));
                             } else {
                                 // On along the ground at the same point of the loop.
+                                // `crash_tumble_to_ground` (`0x12DD98`) paces
+                                // the anim it starts (`0x12DE68`), so it plays
+                                // on at the tumble's pace from this tick, not
+                                // the controller's rate.
                                 let at = self.time / self.clip().length().max(1e-3);
+                                let was = self.anim;
                                 self.play(to_ground(self.anim, self.board_lost));
                                 self.time = at * self.clip().length();
+                                if self.anim != was {
+                                    self.pace();
+                                }
                             }
                             self.phase = Phase::Ground;
                         }
