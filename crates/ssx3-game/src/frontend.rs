@@ -11,7 +11,9 @@
 //! and Circle are the options and misc buttons; Q and E (a pad's shoulder
 //! buttons) are L1 and R1. `SSX3_UI_KEYS=40:next,…` presses keys at those
 //! ticks (`next`, `back`, `start`, `square`, `circle`, `l1`, `r1`, `up`,
-//! `down`, `left`, `right`), for `--screenshot`; `p2next` and the like press them on pad 1
+//! `down`, `left`, `right`; `rleft`, `rright`, `rup`, `rdown`, `l1held`,
+//! `r1held` hold the right stick or a shoulder for that tick, the rider
+//! views' turn, height and zoom), for `--screenshot`; `p2next` and the like press them on pad 1
 //! (player 2's, which with `--players 2` is also the last device found).
 //! The boot's movies come first (`crate::movie`: the EA logo, THX and the
 //! intro, which Start or Cross skips), unless `SSX3_MOVIES=0`.
