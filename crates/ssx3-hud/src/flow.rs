@@ -27,6 +27,12 @@ pub enum Event {
     Decay,
     /// The race is left for the front end (`race_leave(…, 0)`).
     Leave,
+    /// The profile saved to the memory card (the save dialog's Yes,
+    /// `memcard_save_state_new`, `0x2110D0`; the options overlay's Save).
+    Save,
+    /// The options overlay chose a player's camera (`cam_ctrl_choose`):
+    /// the player and the camera's id.
+    Camera(usize, u32),
     /// The race is left for the next (`race_leave(…, 1)`: PreGameLoad,
     /// cGameLoadScreen and the GameModule again), with the event the map
     /// chose written into NewRace (`map_event` in mode 1).
@@ -211,6 +217,25 @@ impl Flow {
         self.overlays.info.event_id
     }
 
+    /// Native 68's game states (`native_stream_zone`, `0x301F38`, a
+    /// person's rider in a zone's volume): mode 3 state 14 with parameter 2
+    /// (the transport map; its sound, `0x2A4710`, not played), mode 4
+    /// state 14 with parameter 0 (the lodge), as requests
+    /// (`gamemodule_set_state(…, 0)`). Only in World Circuit: the game has
+    /// only the event's sections loaded, so a Quick Play race never meets
+    /// the hubs' and links' volumes the port keeps loaded
+    /// (`docs/deviations.md`, *Streaming*).
+    pub fn zone(&mut self, mode: u8) {
+        if self.overlays.info.mode != 0 {
+            return;
+        }
+        match mode {
+            3 => self.request = Some((14, 2)),
+            4 => self.request = Some((14, 0)),
+            _ => {}
+        }
+    }
+
     /// `section_enter_event` (`0x22D6B8`, native 67's: the player's rider
     /// in an event's start volume, `entry` the ride state's in `0x445A40`):
     /// in World Circuit free ride (NewRace's mode 0, kind 4) outside the
@@ -320,6 +345,8 @@ impl Flow {
                 // The replay ended, `0x238220`, state 13 at once.
                 Request::Retry => self.set_state(13, 0, true, race, nis),
                 Request::Leave => self.events.push(Event::Leave),
+                Request::Save => self.events.push(Event::Save),
+                Request::Camera(player, id) => self.events.push(Event::Camera(player, id)),
                 Request::NextEvent(c) => self.events.push(Event::NextEvent(c)),
                 Request::Transport(en) => self.transport_chosen(en),
                 // Mode 3's Back at the peaks: state 14 goes on where it is.
@@ -1192,6 +1219,52 @@ mod tests {
         assert_eq!(f.events, [Event::Transport(0)]);
         assert_eq!((f.state, f.param), (14, 1));
         assert!(!f.overlays.paused() && !f.overlays.showing(0x21) && !f.overlays.showing(3));
+    }
+
+    /// Peak 2 open but its back country never started: choosing it on the
+    /// transport map asks to go there (Ruthless's free ride, event 15).
+    #[test]
+    fn retail_a_new_peak_asks_to_go_there() {
+        let Some(r) = retail() else { return };
+        let ctx = Ctx { lui: &r.a.textures, strings: &r.strings, fonts: [&r.a.fefont, &r.a.hudfont] };
+        let mut f = Flow::new(Overlays::default());
+        f.overlays.info = RaceInfo { mode: 0, kind: 4, event_type: 12, event_id: 14, ..info() };
+        f.overlays.career.peak_locked = [false, true];
+        let idle = Status::default();
+        run(&mut f, &ctx, 30, &idle);
+        f.tick(&ctx, &Input::default(), true, &idle);
+        run(&mut f, &ctx, 120, &idle);
+        f.tick(&ctx, &DOWN, false, &idle);
+        f.tick(&ctx, &NEXT, false, &idle);
+        run(&mut f, &ctx, 120, &idle);
+        assert!(f.overlays.showing(0x21));
+        // Up to Peak 2 and chosen: the popup, the level kept.
+        f.tick(&ctx, &Input { dirs: [true, false, false, false], ..Input::default() }, false, &idle);
+        run(&mut f, &ctx, 5, &idle);
+        f.tick(&ctx, &NEXT, false, &idle);
+        run(&mut f, &ctx, 5, &idle);
+        assert_eq!(f.overlays.map.level, 0);
+        // Yes: off to Ruthless's free ride.
+        f.events.clear();
+        f.tick(&ctx, &NEXT, false, &idle);
+        run(&mut f, &ctx, 5, &idle);
+        assert_eq!(f.events, [Event::Transport(15)]);
+        // Started there once: no popup, on to the modes.
+        let mut f = Flow::new(Overlays::default());
+        f.overlays.info = RaceInfo { mode: 0, kind: 4, event_type: 12, event_id: 14, ..info() };
+        f.overlays.career.peak_locked = [false, true];
+        f.overlays.career.events_done = 1 << 15;
+        run(&mut f, &ctx, 30, &idle);
+        f.tick(&ctx, &Input::default(), true, &idle);
+        run(&mut f, &ctx, 120, &idle);
+        f.tick(&ctx, &DOWN, false, &idle);
+        f.tick(&ctx, &NEXT, false, &idle);
+        run(&mut f, &ctx, 120, &idle);
+        f.tick(&ctx, &Input { dirs: [true, false, false, false], ..Input::default() }, false, &idle);
+        run(&mut f, &ctx, 5, &idle);
+        f.tick(&ctx, &NEXT, false, &idle);
+        run(&mut f, &ctx, 5, &idle);
+        assert_eq!((f.overlays.map.level, f.overlays.map.peak), (1, 1));
     }
 
     /// A World Circuit race's standings: Go To Map, state 14 and the map in

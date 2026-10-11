@@ -244,7 +244,8 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
     // profile).
     if let (Some(p), Some(r)) = (career.card.profile.as_ref(), ride.as_ref().and_then(|r| r.race.racers.first())) {
         let f = p.flags(r.board.character);
-        flow.overlays.career = ssx3_hud::eventselect::Career { peak_locked: [f >> 12 & 1 != 0, f >> 13 & 1 != 0], flags: f };
+        let events_done = p.events_done(r.board.character.min(9));
+        flow.overlays.career = ssx3_hud::eventselect::Career { peak_locked: [f >> 12 & 1 != 0, f >> 13 & 1 != 0], flags: f, events_done };
     }
     // The key script (`SSX3_UI_KEYS=tick:key,…`), a tool's: `n/tick:key`
     // only in the n-th race entered (1 the first), for runs that go from
@@ -354,6 +355,10 @@ fn trick_info(info: &mut ssx3_hud::overlay::RaceInfo, e: &ssx3_ride::event::Tric
     info.places = e.places[..n].to_vec();
     info.dnf = e.dnf[..n].to_vec();
     info.runs = e.rows;
+    // The Reward interface's medal, given once the event is done.
+    if !e.done {
+        info.medal = None;
+    }
 }
 
 /// What the HUD reads of a trick event (a points event): your banked
@@ -443,12 +448,12 @@ pub fn tick(
     mut sounds: ResMut<crate::ride_sound::RideSounds>,
     mut clock: ResMut<crate::rand_clock::RandClock>,
     mut audio: crate::audio::Audio,
-    mixer: Res<crate::audio::Mixer>,
+    mut mixer: ResMut<crate::audio::Mixer>,
     music: Option<ResMut<crate::race_music::RaceMusic>>,
     mut next: ResMut<NextState<crate::mode::AppState>>,
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
-    (args, setup, mut career): (Res<crate::Args>, Option<ResMut<crate::mode::RaceSetup>>, ResMut<crate::save::Career>),
+    (args, setup, mut career, mut choices): (Res<crate::Args>, Option<ResMut<crate::mode::RaceSetup>>, ResMut<crate::save::Career>, ResMut<crate::ride::CameraChoices>),
 ) {
     let (Some(mut ride), Some(mut hud)) = (ride, hud) else { return };
     let hud = &mut *hud;
@@ -497,11 +502,22 @@ pub fn tick(
     // distance left.
     let projected: Vec<i32> = race.racers.iter().map(|r| ssx3_ride::event::projected_score(r.tricks.score as i32, r.length, r.tracking.left)).collect();
     let mut trick_results = Vec::new();
+    let you = ride.race.racers.first().map_or(4, |r| r.board.character);
+    let player_name = ssx3_hud::overlay::slot_name(&hud.strings, 0);
     if let Some(t) = &mut ride.trick {
         for &k in &finished {
             let (score, dnf) = scores[k];
-            t.event.result(k, score as i32, dnf, over, &riding, |j| projected[j]);
+            // World Circuit's freestyle difficulty drifts by `k`'s place.
+            let drift = t.event.result(k, score as i32, dnf, over, &riding, |j| projected[j]);
+            career.drift(&player_name, you, 0, drift);
             trick_results.push((k, t.event.results[k]));
+            // `rider_result_submit` once the event is done (`+0x9C`):
+            // `score_event_finished` for a rider with a profile (yours, slot
+            // 0), in World Circuit outside free ride.
+            if k == 0 && t.event.done && t.event.mode == 0 {
+                let medal = career.event_finished(&player_name, you, t.event.event as u8, t.event.event_type, t.event.places[0], t.event.results[0]);
+                hud.flow.overlays.info.medal = medal;
+            }
         }
         let info = &mut hud.flow.overlays.info;
         trick_info(info, &t.event);
@@ -590,6 +606,12 @@ pub fn tick(
                 hud.flow.enter_event(entry);
             }
         }
+        // The zones' game states (native 68's modes 3 and 4: the
+        // transport map, the lodge), the scripts having checked the rider.
+        for (_, mode) in std::mem::take(&mut s.scripts.zones) {
+            debug!("tick {}: native 68 mode {mode}", hud.ticks);
+            hud.flow.zone(mode);
+        }
     }
     {
         let ctx = ui::Ctx { lui: &hud.assets.textures, strings: &hud.strings, fonts: [&hud.assets.fefont, &hud.assets.hudfont] };
@@ -603,6 +625,10 @@ pub fn tick(
         let players = r.race.racers.iter().filter(|x| matches!(x.control, ssx3_ride::race::Control::Player)).count();
         let mut calls = crate::nis::Calls { cine: &mut r.cine, clock: &mut clock.0, world: &r.world, starts: &starts, finish, players };
         let (state, top) = (hud.flow.state, hud.flow.overlays.first_active());
+        // What the options overlay reads: the options word, the cameras
+        // chosen, one view.
+        let o = &mut hud.flow.overlays;
+        (o.options, o.cameras, o.views) = (career.options, choices.0.0, 1);
         hud.flow.tick_with(&ctx, &input, pressed[0], &status, &mut calls);
         // A tool's (`SSX3_NIS=situation[:a,b,c]`): that situation played on
         // channel 0 as the race starts (state 4), its roles 0–2 cast with
@@ -610,6 +636,24 @@ pub fn tick(
         // would reach only at its end. Never in a player's game.
         if hud.flow.state == 4 && state != 4 {
             crate::nis::tool_play(&mut calls);
+        }
+        // State 10's leave (`gamestate_start_leave`, `0x235740`): in World
+        // Circuit the event marked started for the player
+        // (`player_event_mark`, the record's `+0xACC`), which the
+        // transport map's peaks read (`player_event_new`).
+        if state == 10 && hud.flow.state != 10 && hud.flow.overlays.info.mode == 0 {
+            let event = hud.flow.overlays.info.event_id;
+            if let Some(done) = career.mark_event(&player_name, you, event) {
+                hud.flow.overlays.career.events_done = done;
+            }
+        }
+        // The options it changed: kept, and the sound's levels set
+        // (`options_set_*`).
+        let word = hud.flow.overlays.options;
+        if word != career.options {
+            debug!("tick {}: the options word {word:#010X}", hud.ticks);
+            career.options = word;
+            mixer.0.apply_options(word, 0);
         }
         // For key scripts (`SSX3_UI_KEYS`): the game's state and the top
         // overlay as they change, by tick.
@@ -656,6 +700,11 @@ pub fn tick(
             // Leaving the race (`race_leave`): the race taken down and the
             // front end entered again through PreFELoad and FELoad
             // (`crate::loadscreen`, `crate::mode`, `crate::frontend`).
+            // The save dialog's Yes: the profile written to the card.
+            ssx3_hud::flow::Event::Save => career.write_card(),
+            // `cam_ctrl_choose`: the player's chosen camera, which the chase
+            // controller takes at once (`crate::ride::step_camera`).
+            ssx3_hud::flow::Event::Camera(player, id) => choices.0.0[player.min(1)] = id,
             ssx3_hud::flow::Event::Leave => {
                 commands.insert_resource(crate::loadscreen::Loading::to_front_end());
                 next.set(crate::mode::AppState::Loading);
@@ -818,6 +867,8 @@ pub fn tick(
     let points = points_now(&ride, &hud.flow.overlays.info.characters);
     let (mut r, p) = race_now(&ride.race, hud.flow.overlays.info.event_type, points);
     r.paused = paused;
+    // The HUD option (bits 30–31 of the options word).
+    hud.hud.option = career.options >> 30;
     hud.hud.update(&r, &p);
     hud.hud.update_song(&hud.assets, &r);
 }

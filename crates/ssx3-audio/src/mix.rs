@@ -44,6 +44,17 @@ pub const RACE_CHARACTER_TRIMS: [f32; 10] = [0.9, 0.9, 0.9, 0.9, 0.8, 0.85, 0.9,
 /// the DJ on) leave as they are.
 pub const DEFAULT_LEVEL: f32 = 0.909_090_94;
 
+/// `options_volume_to_level` (`0x287100`): a slider's 0–11 × 1/11
+/// (gp−0x4634), clamped to 0–1.
+pub fn volume_level(v: u32) -> f32 {
+    (v as i32 as f32 * f32::from_bits(0x3DBA_2E8C)).clamp(0.0, 1.0)
+}
+
+/// The options word's sound settings as a new game has them
+/// (`options_defaults_audio`, `0x14F458`: every slider 10, the arcade sounds
+/// and the DJ on, bit 18 stereo).
+pub const OPTIONS_AUDIO_DEFAULTS: u32 = 0x7_0AAA;
+
 /// A `MIX.INF` mix (`mix_load_config` `0x287CF0`): MUSIC, DJ, PA,
 /// CHARACTER, BOARD, COLLISION, AMBIENT, ARCADESFX, ARCADESPEECH (0–100,
 /// −1 keeps the level), then TIME in seconds.
@@ -89,6 +100,10 @@ pub struct Mix {
     duck_level: f32,
     ducked: bool,
     duck_seen: bool,
+    /// `+0x62B8` the DJ on, `+0x62B4` the arcade sounds on (the options'
+    /// defaults: both).
+    dj: bool,
+    arcade: bool,
 }
 
 /// The categories a fade's mask names (`mix_fade`'s bits, in order): 1
@@ -128,6 +143,8 @@ impl Default for Mix {
             duck_level: 1.0,
             ducked: false,
             duck_seen: false,
+            dj: true,
+            arcade: true,
         }
     }
 }
@@ -137,6 +154,42 @@ impl Mix {
     /// trims, `MIX.INF`'s mixes.
     pub fn race(mix_inf: &[Section]) -> Self {
         Mix { mixes: load_mixes(mix_inf), ..Mix::default() }
+    }
+
+    /// The options' sound settings applied, as the options overlay's setup
+    /// and changes do (`0x1F91D0`, `0x1FA280`) in their order: the music
+    /// slider (`options_set_music_volume`, `0x287138`: categories 1 and 8,
+    /// and 2 while the DJ is on and the radio mode isn't 2), the effects
+    /// (`options_set_sfx_volume`, `0x2871B0`: 5, 3, 6, 7, and 9 and 10
+    /// while the arcade sounds are on), the speech (`0x287248`: 4), the DJ
+    /// switch (`options_set_dj`, `0x287280`: category 2 the music's level,
+    /// or 0 when off or in radio modes 2 and 3) and the arcade switch
+    /// (`options_set_arcade`, `0x2872F8`: 9 and 10 the effects' level or
+    /// 0). `word` is the options word (`0x535010`): bits 0–3 music, 4–7
+    /// speech, 8–11 effects, 16 arcade, 17 the DJ.
+    pub fn apply_options(&mut self, word: u32, radio_mode: u32) {
+        let music = volume_level(word & 0xF);
+        for c in [cat::MUSIC, cat::AMBIENT] {
+            self.level[c] = music;
+        }
+        if self.dj && radio_mode != 2 {
+            self.level[cat::DJ] = music;
+        }
+        let effects = volume_level((word >> 8) & 0xF);
+        for c in [cat::EFFECTS, cat::PA, cat::BOARD, cat::IMPACT] {
+            self.level[c] = effects;
+        }
+        if self.arcade {
+            self.level[cat::ARCADE] = effects;
+            self.level[cat::ARCADE_SPEECH] = effects;
+        }
+        self.level[cat::CHARACTER] = volume_level((word >> 4) & 0xF);
+        self.dj = word & (1 << 17) != 0 && radio_mode != 2 && radio_mode != 3;
+        self.level[cat::DJ] = if self.dj { self.level[cat::MUSIC] } else { 0.0 };
+        self.arcade = word & (1 << 16) != 0;
+        let arcade = if self.arcade { effects } else { 0.0 };
+        self.level[cat::ARCADE] = arcade;
+        self.level[cat::ARCADE_SPEECH] = arcade;
     }
 
     /// A category's scalar (`sound_mix_scalar` `0x287690`: `+0xC`): level
@@ -324,6 +377,21 @@ mod tests {
     fn mixes() -> Vec<MixRecord> {
         let text = "[Mix 0]\nMUSIC = 100\nDJ = 100\nPA = 100\nCHARACTER = 100\nBOARD = 100\nCOLLISION = 100\nAMBIENT = 100\nARCADESFX = 100\nARCADESPEECH = 100\nTIME = 3000\n[Mix 1]\nMUSIC = 100\nDJ = 70\nPA = 70\nCHARACTER = 70\nBOARD = 70\nCOLLISION = 70\nAMBIENT = 100\nARCADESFX = 70\nARCADESPEECH = 70\nTIME = 3000\n";
         load_mixes(&ssx3_formats::inf::parse(text))
+    }
+
+    #[test]
+    fn the_options_defaults_leave_every_level_at_ten_elevenths() {
+        let mut m = Mix::default();
+        m.apply_options(0x1208_0000 | OPTIONS_AUDIO_DEFAULTS, 0);
+        assert_eq!(m, Mix::default());
+        // The music at 0, the DJ off: categories 1, 8 and 2 silent; the
+        // arcade sounds off: 9 and 10.
+        m.apply_options(0x7_0AA0 & !(3 << 16), 0);
+        for c in [cat::MUSIC, cat::AMBIENT, cat::DJ, cat::ARCADE, cat::ARCADE_SPEECH] {
+            assert_eq!(m.scalar(c), 0.0, "{c}");
+        }
+        assert_eq!(m.level[cat::EFFECTS], DEFAULT_LEVEL);
+        assert_eq!(volume_level(11), 1.0);
     }
 
     #[test]

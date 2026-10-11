@@ -843,6 +843,11 @@ pub enum RiderEffect {
     /// and for a human rider (the toucher's `+0x6C0` vtable `+0x4C`, xor 1),
     /// which the taker checks.
     RideState(u8),
+    /// Native 68 (`native_stream_zone`, `0x301F38`) in mode 3 (the
+    /// GameModule's state 14 with parameter 2, the transport map, and a
+    /// sound) or 4 (state 14 with parameter 0, the lodge), for a person's
+    /// rider.
+    Zone(u8),
 }
 
 /// `0x445A40`: the ride state's entry for native 67's states 0–7; any
@@ -2655,6 +2660,23 @@ impl Host for Runtime {
                 {
                     let entry = usize::try_from(i(&p, 0)).ok().and_then(|s| RIDE_STATES.get(s)).copied().unwrap_or(0);
                     self.rider_effects.push((rider, RiderEffect::RideState(entry)));
+                }
+            }
+            // The zone (`native_stream_zone`, `0x301F38`; defaults
+            // `0x4FB620`: −1, −1, −1): parameter 1 the mode, for the
+            // scripts' rider when a person rides it (its `+0x6C0` vtable
+            // `+0x4C`, xor 1). Modes 3 (state 14 with 2 and a sound,
+            // `0x2A4710`) and 4 (state 14 with 0: the lodge) go to the game
+            // (`RiderEffect::Zone`); 0 and 2 stream an event's sections in
+            // and 5 sets the section manager's `+0x1A4`, none of which the
+            // port has (`docs/deviations.md`, *Streaming*).
+            68 => {
+                let p = params(&[Value::Int(-1), Value::Int(-1), Value::Int(-1)], args);
+                let mode = i(&p, 1);
+                if let Some(rider) = self.toucher.filter(|_| self.toucher_player)
+                    && (mode == 3 || mode == 4)
+                {
+                    self.rider_effects.push((rider, RiderEffect::Zone(mode as u8)));
                 }
             }
             // HaloModifier (`0x3054E8`; defaults `0x4FB768`): 1 the kind

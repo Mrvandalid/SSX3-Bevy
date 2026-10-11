@@ -243,7 +243,7 @@ Rebuilt each tick from a word per event type (`0x477CB8`, by `0x535612`): race, 
 | 0x10000000 | the switch icon (record 79) |
 | 0x8000000 | versus: the opponent's score (two riders, not Multiplayer offline, not a race or time challenge) |
 
-**The HUD option** (bits 30–31 of the options word `0x535010`, the options overlay's `kT_CMNHUDFull`/`kT_CMNHUDMinimal`): 1 makes the update clear `0x07104040` (and 0x8000 unless 0x2000 is set); 2 makes the draw skip each view's trick messages and widgets, the clock and the mail icon (the finish displays, the big messages and the countdown stay). **Once the race is over** (`race_over`) the flags are masked with 0x170000, retaining the song box, message texts and finish/icon bit (0x100000).
+**The HUD option** (bits 30–31 of the options word `0x535010`, the options overlay's `0lb`: 0 `kT_CMNHUDFull`, 1 `kT_CMNHUDMinimal`, 2 `kT_CMNHUDNone`; checked in the disassembly 2026-10-11, ported: `Hud::option`): **minimal** (1) makes the update (`0x1EB914`, just before the race-over mask) clear `0x07108040` (mask `0xF8EF7FBF`) from the flags, and 0x4000 as well unless 0x2000 was set; each view's flags (`+0x84`) get the same mask at the end of its step (`0x1EC178`; a finished rider's step skips it). **None** (2, `0x1EC9A4`: the word's top two bits = 0b10) makes the draw skip, per view, everything after the finish display up to the next view (`0x1ECC68` past the trick messages, `0x1EFB20` past the rest of the view's elements: the recover bar, the meter, the position, the speed, the switch, the progress bar), and at the end the clock and the mail icon (`0x1F0EF0`); the big message and the countdown stay. (Read before as 0x07104040 with 0x8000; the masks are as above.) **Once the race is over** (`race_over`) the flags are masked with 0x170000, retaining the song box, message texts and finish/icon bit (0x100000).
 
 ### The update (`hud_update`, each tick, also paused)
 
@@ -398,7 +398,7 @@ Every post a race makes comes before the slots' clock in the same tick (the ride
 | Id | Screen (setup) | |
 |---|---|---|
 | 1–6 | `31paus_freeride` (`0x1F8F28`–`0x1F9130`) | **the pause menus** |
-| 7 | `37beoptions` (`0x1F91D0`) | options (HUD full/minimal, camera, save) |
+| 7 | `37beoptions` (`ov_options_setup`, `0x1F91D0`) | **the options** (below) |
 | 8, 9 | `40race_pre`, `41freestyle_pre` | before a race, a trick event |
 | 10, 11 | `42freestyle_standings`, `43final_standings` | standings |
 | 12, 13 | `finishov` (`0x1E7BF8`, `0x1E8248`) | the finish |
@@ -415,6 +415,17 @@ Every post a race makes comes before the slots' clock in the same tick (the ride
 | 35 | `109MultiplayerStandings` | |
 | 36, 37 | (`0x2110D0`, `0x212180`) | built by their own constructors; next to the code that names `121Profilesave_pda` and `122Autosave` |
 | 39, 40 | `265InGameError`, `282ReadPrivateMessage` | online |
+
+### The options overlay (7)
+
+Read 2026-10-11 (vtable `0x4727C8`; ported, `ssx3_hud::overlay`'s `Kind::Options`). The pause menu's Options (option 3) opens it over the menu, which closes and is set up again after it, as after a dialog.
+- **Setup** (`ov_options_setup`, `0x1F91D0`): `37beoptions` with thread 0 as `+0x40`; `ov_enter_hide_hud`. `0lb` the HUD: `kT_CMNHUDFull` 0, `kT_CMNHUDMinimal` 1, `kT_CMNHUDNone` 2, selecting the options word's bits 30–31. `1lb` player 1's camera: `kT_OVRCMNNear` 0x3C, `kT_OVRCMNMid` 0x3D, `kT_OVRCMNFar` 0x3E, selecting the view's chase controller's chosen camera (`+0x18` of its `+0xA8`); `camera select` the string of `kT_CMNCameraVar` with 1 (`wstr_sprintf`). `2lb` the same for player 2, selected only with more than one view (the riders' manager's `+0x10`); `camera 2 select` with 2. The sliders (a slider, type 0x16, below): `4sl` music (bits 0–3), `5sl` effects (bits 8–11), `6sl` speech (bits 4–7), each `+0x78` = 12 steps and `+0x74` the value; each also tells the sound its level (`options_set_music_volume`, `options_set_sfx_volume`, `options_set_speech_volume`). `7lb` the DJ (bit 17) and `8lb` the arcade sounds (bit 16): `kT_CMNOff` 0, `kT_CMNOn` 1, and `options_set_dj`, `options_set_arcade`. `EATalkPair` not drawn and passed over; offline (`0x534530` 0) `EATalk` passed over, not drawn, coloured with the greyed colour (`0x4C60C8`) and its `+0xCC`; online the voice chat's `EATalkPair`, `EATalk` and `EATalksl` shown, the slider its volume ÷ 10 of 10 steps (`0x266CB8`, `0x266BB0`/`0x266B58`).
+- **Before drawing** (`+0x74`, `ov_options_before_draw`, `0x1FA148`, each frame): online or outside Multiplayer (`0x535611` ≠ 2) the item `2` passed over and `camera 2 select` and `2lb` greyed out (`fe_item_grey_out`); outside free ride (kind byte `0x535610` ≠ 4) `save` greyed out.
+- **Update** (`ov_options_update`, `0x1FAA28`): `ov_update`; online, when the session (gp−0x21C) has `+0x68` or `+0x64` at 0, `TransitionOut` and the overlay closed.
+- **Events** (`ov_options_event`, `0x1FA280`): back (6) closes the top; `save` chosen (5) pushes the memory card's save state (`memcard_save_state_new` with 0x2A, 0x27C bytes, phase 1); a change (9): `0lb` writes bits 30–31 from the list's selected index (`+0x319`); `1lb`, `2lb` `cam_ctrl_choose` on view 0's or view 1's chase controller with the chosen value; the sliders write their bits from `+0x74` and tell the sound (`options_set_*`); `7lb`, `8lb` bit 17, 16 from the value and `options_set_dj`/`options_set_arcade`. Online, the voice chat's slider sets its volume × 10. Then every change calls the Options interface's (`be_interface(4)`) vtable `+0xC` (not read; `options_defaults_audio` ends with the same call).
+- **Answers** (`ov_options_answers`, `0x1FAAC0`): chosen (6) on `save` 0x101, on anything else 0x100; 8 and 9 0x100; else 0x101. List boxes (`+0xB4`, `0x1FAB38`): 4 (back) 0x100, else 0x101; pairs (`+0xAC`, `0x1FAB50`): 0 0x100, else 0x101.
+
+**The slider** (`cUISlider`, type 0x16, vtable `0x493CB8`, 0x90 bytes; read 2026-10-11, ported `ssx3_hud::ui::Slider`): `ui_object_new` binds the record's `+0x24` and `+0x28` children as `+0x88` (the track) and `+0x8C` (the knob). Load (`ui_slider_load`, `0x39DB00`): the base load, `+0x80` = 100, `+0x78` = 10. Input (`ui_slider_input`, `0x39DB38`): the input's `+0x9C` (left): with `+0x74` ≥ 1 its event-8 thread and one step down; else `+0xA4` (right): below the last step (`+0x74` + 1 < `+0x78`) its event-9 thread and one up; then the screen's owner told 9 and the UI sound object's `+0x14` with 1; at an end the press is taken without a sound; neither, not taken. Draw (`ui_slider_draw`, `0x39DC80`, only with both children): the track at the offset plus its own place, then the knob's x set to the track's x + (the track's width − the knob's) ÷ (`+0x78` − 1) × `+0x74` and the knob drawn at the same offset.
 
 ### What pausing allows
 
@@ -435,7 +446,7 @@ Every post a race makes comes before the slots' clock in the same tick (the ride
 | 5 Quick Play, Multiplayer | Return, Restart Event, Audio, Options, Quit to Main |
 | 6 online | Return, Options, Quit to Main (Return, Quit to Main when `0x231AA8` says so) |
 
-The tables (read 2026-10-11, ported in `ssx3_hud::overlay`: menus 1–5, `Overlays::pause_menu`): menu 1 `0x477DA0` [1, 2, 12, 4, 3, 6], 2 `0x477DB8` [1, 7, 12, 4, 3, 8], 3 `0x477D80` [1, 11, 10, 12, 4, 3, 5], 4 `0x477DD0` [1, 12, 4, 3, 5], 5 `0x477DE8` [1, 2, 4, 3, 5]; each setup copies its `+0xBC` options into `+0x9C` and puts its number in `+0x110`. Their actions in `ov_pause_event`: 6 Give Up opens dialog 28 (0x1C), 10 Session 32 (0x20), **11 Transport sets the map's mode (gp−0xB5C) to 2 and opens 0x21**, 12 Messages 34 (0x22), 7–9 dialogs 25–27. Ported: Return, Restart Event, Quit to Main, Give Up, Transport; Options, Audio, Session, Messages and the challenges' dialogs aren't (the menu stays).
+The tables (read 2026-10-11, ported in `ssx3_hud::overlay`: menus 1–5, `Overlays::pause_menu`): menu 1 `0x477DA0` [1, 2, 12, 4, 3, 6], 2 `0x477DB8` [1, 7, 12, 4, 3, 8], 3 `0x477D80` [1, 11, 10, 12, 4, 3, 5], 4 `0x477DD0` [1, 12, 4, 3, 5], 5 `0x477DE8` [1, 2, 4, 3, 5]; each setup copies its `+0xBC` options into `+0x9C` and puts its number in `+0x110`. Their actions in `ov_pause_event`: 6 Give Up opens dialog 28 (0x1C), 10 Session 32 (0x20), **11 Transport sets the map's mode (gp−0xB5C) to 2 and opens 0x21**, 12 Messages 34 (0x22), 7–9 dialogs 25–27. Ported: Return, Restart Event, Quit to Main, Give Up, Transport, Options (2026-10-11, overlay 7 below); Audio (the front end's `cFEStateAudioOptions` pushed on the GameModule's stack), Session (32, `0x2086F0`–`0x20A0D0`, skimmed), Messages (34, `0x1E3C48`, not read) and the challenges' dialogs aren't (the menu stays).
 
 Labels from `0x4417C0` (`kT_OVRCMNReturn`, `kT_OVRCMNRestartEvent`, `kT_BTNOptions`, `kT_TITLEAudio`, `kT_OVRCMNQuitToMain`, `kT_CMNGiveUp`, `kT_OVRCMNRestartChal`, `kT_OVRCMNQuitChal`, `kT_OVRCMNQuitComp`, `kT_MAPSession`, `kT_TITLETransport`, `kT_TITLEMessages`), help lines 14 further on (`help0`). With pads unplugged, or when `0x231AA8` refuses, every option but Return is disabled; GameModule `+0x214` = 11 disables Give Up.
 
@@ -449,7 +460,7 @@ Labels from `0x4417C0` (`kT_OVRCMNReturn`, `kT_OVRCMNRestartEvent`, `kT_BTNOptio
 
 No closes the dialog (back too, playing `TransitionOut`), except kind 6, where No leaves without saving: `race_leave(…, 0)`. Yes, by kind:
 - 0 **Restart** (23): outside the peak challenges, from the pause menu the race restarts in place (`0x230298`), else the race ends and the GameModule goes to state 13 (`0x231240`); for a peak challenge the race ends, the matching event is set up again (14, 15 or 16) and **`race_leave(…, 1)`** loads it.
-- 1 **Quit to Main** (24): the race ends; in World Circuit dialog 38 (save?) follows (with `0x20D158`, the PDA, already up under the pause menu), else **`race_leave(…, 0)`**. Dialog 38 (kind 6): Yes pushes the profile save (`0x2110D0`, 0x27C bytes; not ported: the port leaves as No does), No `race_leave(…, 0)`; back does nothing. Ported (2026-10-11, `ssx3_hud::overlay`).
+- 1 **Quit to Main** (24): the race ends; in World Circuit dialog 38 (save?) follows (with `0x20D158`, the PDA, already up under the pause menu), else **`race_leave(…, 0)`**. Dialog 38 (kind 6): Yes pushes the profile save (`memcard_save_state_new`, `0x2110D0`, 0x27C bytes: the memory card base `fe_memcard_base_new`, state id 0x24, vtable `0x472568`, `+0x278` its argument; `+0x1CC` the profile slot whose `0x147318` matches the argument's bit; its screens not read; ported as the profile written at once, `Request::Save`, `ssx3-game`'s `Career::write_card`), No `race_leave(…, 0)`; back does nothing. Ported (2026-10-11, `ssx3_hud::overlay`).
 - 2 restart the challenge (25): opens 29. 3 quit the challenge (26): the script manager's abort (`0x30B480`). 4 quit the competition (27): free ride is set up on the spot (type 12, kind 4), the player put back on the mountain. 5 **Give Up** (28): the game-state word popped, gp−0x9F4 = 3, and the player's rider marked DNF (`rider_mark_dnf` `0x1253D0`: with no finish time yet, `Rider+0x480` = 1 and the character's flag at `0x5360D0`; ported 2026-10-11). 6 (38): the profile save (`0x2110D0`).
 
 ### After an overlay closes (`ov_after_close`, `0x20CD40`)
@@ -641,7 +652,9 @@ Ported: the four screens, `ov_one_option`, `ov_flow_tick`, `ov_after_close` (wit
 | `0x1F4878`–`0x1F54F8` (15), `0x1F5550`–`0x1F6F78` (14) | — | skim | Buying attributes (`33buyattribs`, `UITRICKBUY`); career stats and highlights (`35car_stat`). |
 | `0x1F71E0`–`0x1F7848` (16) | — | skim | Enter the lodge (31), a big challenge's start (29) and failure (30). |
 | `0x1F79A0`, `0x1F7EB0`, `0x1F7F50`, `0x1F8110`, `0x1F8120`, `0x1F8160` | `ov_toptimes_setup`, `ov_toptimes_object`, `ov_toptimes_start`, —, —, `ov_toptimes_chosen` | read, ported | The top times (15): its setup, its items as they're made, its start, its answers (not a Ghidra function), its element events (not one either) and its chosen item (*The race's screens in detail*). `ssx3_hud::overlay`. |
-| `0x1F91D0`–`0x1FAB50` (7) | — | skim | The options overlay (7). |
+| `0x1F91D0`, `0x1FA148`, `0x1FA280`, `0x1FAA28`, `0x1FAAC0` | `ov_options_setup`, `ov_options_before_draw`, `ov_options_event`, `ov_options_update`, `ov_options_answers` | read, ported | The options overlay (7), above. `0x1FAB38`, `0x1FAB50` (not Ghidra functions): its list-box and pair answers. |
+| `0x39DB00`, `0x39DB38`, `0x39DC80` | `ui_slider_load`, `ui_slider_input`, `ui_slider_draw` | read, ported | The slider, above. |
+| `0x2110D0` | `memcard_save_state_new` | partly read | The memory card's save state (36); its screens not read. |
 | `0x1FAB60`–`0x1FB5D0` (11) | — | skim | Online errors (39): cancel, continue. |
 | `0x1FB700`–`0x1FDBD0` (16) | — | skim | The pre-race screens (8, 9, 20, 21); 8's read (rows above). |
 | `0x1FDC38`–`0x1FF3F8` (19) | — | skim | Saving the replay (18, 19): the memory card. |

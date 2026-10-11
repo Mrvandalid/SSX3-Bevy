@@ -55,6 +55,14 @@ pub struct Career {
     /// The profile changed outside the rivalries and the records (a medal,
     /// money, a difficulty): to be written.
     dirty: bool,
+    /// The Reward interface's `+0x10` and `+0x14`: the prize last paid and
+    /// its medal (`reward_event_result`).
+    pub last_reward: Option<(u32, u8)>,
+    /// The options word (`0x535010`): the console's first values
+    /// (`0x14F4F8`) with the sound's defaults (`options_defaults_audio`,
+    /// `0x14F458`), as `0x14F418` makes them; the options overlay changes
+    /// it (`ssx3_hud::overlay`).
+    pub options: u32,
 }
 
 impl FromWorld for Career {
@@ -77,6 +85,8 @@ impl FromWorld for Career {
             economy: exe.as_ref().and_then(ssx3_save::Economy::read),
             slots: exe.as_ref().and_then(ssx3_hud::records::Records::defaults),
             dirty: false,
+            last_reward: None,
+            options: (ssx3_hud::draw::OPTIONS_START & 0xFFFF_0000) | ssx3_audio::mix::OPTIONS_AUDIO_DEFAULTS,
         }
     }
 }
@@ -157,34 +167,76 @@ impl Career {
     /// A World Circuit heat's results for the player riding `character`:
     /// the race difficulty's drift (`newplayer_difficulty_up`/`_down` with
     /// 1, `race_results`); once the event is done, its place and result
-    /// (`rider_result_submit` → `score_event_finished`, `0x154F58`): the
-    /// medal (`event_medal`: platinum against `newrace_platinum_target`)
-    /// and `reward_event_result` (the medal recorded, the prize paid). The
-    /// medal, as the Reward interface's `+0x14` keeps it.
+    /// (`event_finished`). The medal, as the Reward interface's `+0x14`
+    /// keeps it.
     pub fn heat_done(&mut self, name: &str, character: usize, event: u8, done: Option<(usize, i32)>, drift: Option<ssx3_ride::event::Drift>) -> Option<u8> {
+        self.drift(name, character, 1, drift);
+        let (place, result) = done?;
+        self.event_finished(name, character, event, 0, place, result)
+    }
+
+    /// A difficulty's drift for the player riding `character`
+    /// (`newplayer_difficulty_up`/`_down`; `which` 0 the freestyle one,
+    /// `score_results`, 1 the race's, `race_results`). Both read profile 0.
+    pub fn drift(&mut self, name: &str, character: usize, which: usize, drift: Option<ssx3_ride::event::Drift>) {
         let c = character.min(9);
-        let (econ, slots) = (self.economy.clone(), self.slots.clone());
-        let p = self.profile(name)?;
+        let Some(drift) = drift else { return };
+        let Some(p) = self.profile(name) else { return };
         match drift {
-            Some(ssx3_ride::event::Drift::Up) => p.difficulty_up(c, 1),
-            Some(ssx3_ride::event::Drift::Down) => p.difficulty_down(c, 1),
-            None => {}
-        }
-        let mut medal = None;
-        if let (Some((place, result)), Some(econ), Some(slots)) = (done, econ, slots) {
-            // The event's id (its record's first word: its index; 0x16 read
-            // as 0) and type (a race, 0).
-            let id = i32::from(event);
-            medal = ssx3_ride::event::event_medal(place, 0, result, econ.platinum_target(id, 0));
-            if let Some(m) = medal {
-                let peak = ssx3_hud::eventselect::EVENTS.get(usize::from(event)).map_or(0, |e| usize::from(e.2));
-                let at = ssx3_save::EventAt { event: id, event_type: 0, slot: slots.slot(id, 0), peak };
-                let paid = p.event_result(c, &econ, at, m);
-                info!("World Circuit: medal {m} at event {event}, {paid} paid");
-            }
+            ssx3_ride::event::Drift::Up => p.difficulty_up(c, which),
+            ssx3_ride::event::Drift::Down => p.difficulty_down(c, which),
         }
         self.dirty = true;
-        medal
+    }
+
+    /// `score_event_finished` (`0x154F58`, from `rider_result_submit` once
+    /// the `GameModeMan`'s `+0x9C` says the event is done) for the
+    /// player's rider in World Circuit outside free ride: the medal for its
+    /// place (`event_medal`: platinum against `newrace_platinum_target`)
+    /// and `reward_event_result` (the medal recorded, the prize paid). The
+    /// event is its index (its record's first word; 0x16 read as 0), its
+    /// type the set-up's (`0x535612`); `result` the handler's (a race's
+    /// ticks, a trick event's score). The medal, as the Reward interface's
+    /// `+0x14` keeps it.
+    pub fn event_finished(&mut self, name: &str, character: usize, event: u8, event_type: u8, place: usize, result: i32) -> Option<u8> {
+        let c = character.min(9);
+        let (econ, slots) = (self.economy.clone()?, self.slots.clone()?);
+        let id = i32::from(event);
+        let medal = ssx3_ride::event::event_medal(place, event_type, result, econ.platinum_target(id, event_type))?;
+        let peak = ssx3_hud::eventselect::EVENTS.get(usize::from(event)).map_or(0, |e| usize::from(e.2));
+        let at = ssx3_save::EventAt { event: id, event_type, slot: slots.slot(id, event_type), peak };
+        let p = self.profile(name)?;
+        let paid = p.event_result(c, &econ, at, medal);
+        info!("World Circuit: medal {medal} at event {event} (type {event_type}), {paid} paid");
+        self.last_reward = Some((paid, medal));
+        self.dirty = true;
+        Some(medal)
+    }
+
+    /// `player_event_mark` (`0x145DD0`, from state 10's leave in World
+    /// Circuit): `event`'s bit of the player's character's events started
+    /// (`+0xACC`, `charsave_set_event_done`). The bits after it; none for
+    /// an event past 31 or below 0.
+    pub fn mark_event(&mut self, name: &str, character: usize, event: i32) -> Option<u32> {
+        let event = u32::try_from(event).ok().filter(|&e| e < 32)?;
+        let c = character.min(9);
+        let p = self.profile(name)?;
+        p.set_event_done(c, event, true);
+        let done = p.events_done(c);
+        self.dirty = true;
+        Some(done)
+    }
+
+    /// The memory card written (`--save`'s file): the save dialog's Yes
+    /// on Quit to Main in World Circuit (`memcard_save_state_new`,
+    /// `0x2110D0`). Without `--save` the career stays in memory only.
+    pub fn write_card(&self) {
+        if let Some(path) = &self.path {
+            match self.card.save(path) {
+                Ok(()) => info!("--save {}: the profile saved", path.display()),
+                Err(e) => warn!("--save {}: {e}", path.display()),
+            }
+        }
     }
 
     /// The global save's records (`save_global_load`) into `records`.
@@ -196,8 +248,9 @@ impl Career {
 }
 
 /// Keeps the career when the rivalries or the records have changed, and
-/// writes `--save`'s card.
-fn persist(ride: Option<Res<crate::ride::Ride>>, hud: Option<Res<crate::hud::GameHud>>, trace: Option<Res<crate::trace_view::TraceView>>, mut career: ResMut<Career>) {
+/// writes `--save`'s card (outside World Circuit, whose card the save
+/// dialog writes).
+fn persist(ride: Option<Res<crate::ride::Ride>>, hud: Option<Res<crate::hud::GameHud>>, trace: Option<Res<crate::trace_view::TraceView>>, mut career: ResMut<Career>, (args, setup): (Res<crate::Args>, Option<Res<crate::mode::RaceSetup>>)) {
     let (Some(ride), Some(hud)) = (ride, hud) else { return };
     if trace.is_some() {
         return;
@@ -221,7 +274,10 @@ fn persist(ride: Option<Res<crate::ride::Ride>>, hud: Option<Res<crate::hud::Gam
         Some(g) => g.records = records,
         None => career.card.global = Some(ssx3_save::Global::new(hud.records())),
     }
-    if let Some(path) = &career.path
+    // In World Circuit the card is written only when the save dialog's
+    // Yes asks (`Career::write_card`); the career stays in memory.
+    let circuit = setup.is_some_and(|s| s.mode(&args) == 0);
+    if let Some(path) = career.path.as_ref().filter(|_| !circuit)
         && let Err(e) = career.card.save(path)
     {
         warn!("--save {}: {e}", path.display());

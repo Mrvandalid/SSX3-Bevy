@@ -522,19 +522,24 @@ impl TrickEvent {
     /// race is over (`over`) the heat is decided: heats 1 and 2 by the
     /// total so far, the final by its row (riders still on the course
     /// given `projected(k)`, `rider_projected_score`); the first three go
-    /// through (the player's `+0x100`). World Circuit's difficulty drift
-    /// (`newplayer_difficulty_up`/`_down`) isn't here.
-    pub fn result(&mut self, k: usize, score: i32, dnf: bool, over: bool, still_riding: &[bool], projected: impl Fn(usize) -> i32) {
+    /// through (the player's `+0x100`). In World Circuit (mode 0) the
+    /// freestyle difficulty drifts by rider `k`'s place, whoever `k` is
+    /// (`newplayer_difficulty_up`/`_down` with 0, which read profile 0):
+    /// heat 2 up for first and down past third, the final up in the first
+    /// three and down past them; heat 1 never. Returns that drift.
+    pub fn result(&mut self, k: usize, score: i32, dnf: bool, over: bool, still_riding: &[bool], projected: impl Fn(usize) -> i32) -> Option<Drift> {
         let row = (self.heat - 1).clamp(0, 2) as usize;
         if k < 10 {
             self.rows[row][k] = if dnf { 0 } else { score };
             self.dnf[k] = dnf;
         }
         if !over {
-            return;
+            return None;
         }
         let n = self.slots();
         let player = 0;
+        let circuit = self.mode == 0;
+        let mut drift = None;
         match self.heat {
             2 => {
                 for i in 0..n {
@@ -547,6 +552,11 @@ impl TrickEvent {
                 self.last = self.next;
                 self.next = if self.places[k] < 3 { 3 } else { 1 };
                 self.set_through(k, self.places[k] < 3);
+                if circuit && self.places[k] == 0 {
+                    drift = Some(Drift::Up);
+                } else if circuit && self.places[k] >= 3 {
+                    drift = Some(Drift::Down);
+                }
             }
             1 => {
                 self.last = self.next;
@@ -584,10 +594,14 @@ impl TrickEvent {
                     self.next = 0;
                 }
                 self.set_through(k, place <= 2);
+                if circuit {
+                    drift = Some(if place <= 2 { Drift::Up } else { Drift::Down });
+                }
             }
             _ => {}
         }
         self.reward_place = Some(self.places[player]);
+        drift
     }
 
     /// Rider `k`'s `+0x100`, kept for the player's.

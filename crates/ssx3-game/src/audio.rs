@@ -1065,9 +1065,12 @@ pub fn config(args: &Args, name: &str) -> Vec<ssx3_formats::inf::Section> {
     std::fs::read(extracted(args).join("DATA/CONFIG").join(name)).map(|b| ssx3_formats::inf::parse(&String::from_utf8_lossy(&b))).unwrap_or_default()
 }
 
-fn load_sounds(args: Res<Args>, mut sounds: ResMut<Sounds>, mut mixer: ResMut<Mixer>) {
-    // The race's mix (the world banks' load sets the race's trims).
+fn load_sounds(args: Res<Args>, mut sounds: ResMut<Sounds>, mut mixer: ResMut<Mixer>, career: Res<crate::save::Career>) {
+    // The race's mix (the world banks' load sets the race's trims), the
+    // levels the options' (the sound object's, kept from race to race in
+    // the game).
     mixer.0 = Mix::race(&config(&args, "MIX.INF"));
+    mixer.0.apply_options(career.options, 0);
     if args.screenshot.is_some() {
         return;
     }

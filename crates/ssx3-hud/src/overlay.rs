@@ -214,6 +214,13 @@ pub enum Request {
     /// The player's rider gives up (the Give Up dialog's Yes:
     /// `rider_mark_dnf`, `0x1253D0`).
     GiveUp,
+    /// The save dialog's Yes (38), the options' Save: the profile saved to
+    /// the memory card (`memcard_save_state_new`, `0x2110D0`).
+    Save,
+    /// The options overlay's camera choice for a player
+    /// (`cam_ctrl_choose` on that view's chase controller): the player
+    /// (0, 1) and the camera's id (0x3C Near, 0x3D Mid, 0x3E Far).
+    Camera(usize, u32),
 }
 
 #[derive(Debug, Clone)]
@@ -282,6 +289,9 @@ enum Kind {
     /// The map (0x21, `Map`, vtable `0x473038`, 0x390 bytes): the map
     /// object at `+0x9C` (`0x200700`), made by its setup.
     Map(Option<Box<Map>>),
+    /// The options (7, `37beoptions`, vtable `0x4727C8`): its menu's
+    /// `save` item (the menu and the index), which its answers single out.
+    Options(Option<(usize, u8)>),
 }
 
 /// A state on the stack (`uistate_new`).
@@ -351,6 +361,15 @@ pub struct Overlays {
     /// `gamemodule_tick` runs too, `0x230E50`), which the map asks its
     /// picture of.
     pub textures: AsyncTextures,
+    /// The options word (`0x535010`), which the options overlay reads and
+    /// writes: bits 0–3 music, 4–7 speech, 8–11 effects (0–11), 16 the
+    /// arcade sounds, 17 the DJ, 30–31 the HUD (0 full, 1 minimal, 2
+    /// none).
+    pub options: u32,
+    /// The players' chosen cameras (`gp+0x1D60`), which the options
+    /// overlay shows; and the views (the riders' manager's `+0x10`).
+    pub cameras: [u32; 2],
+    pub views: u32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -428,6 +447,7 @@ impl Overlays {
             0x17..=0x1C => Kind::YesNo(YesNo { kind: id - 0x17 }),
             0x26 => Kind::YesNo(YesNo { kind: 6 }),
             0x21 => Kind::Map(None),
+            7 => Kind::Options(None),
             _ => return false,
         };
         // `uistate_new` (`0x39DDF0`) leaves the state word at 0x218: phase
@@ -775,7 +795,87 @@ impl Overlays {
             }
             Kind::TopTimes(_) => self.top_times_setup(ctx, s),
             Kind::Map(_) => self.map_setup(ctx, s),
+            Kind::Options(_) => self.options_setup(ctx, s),
         }
+    }
+
+    /// `ov_options_setup` (`0x1F91D0`): `37beoptions` with thread 0, the
+    /// HUD hidden; each control filled from the options word and the
+    /// cameras, and the sound told the sliders' and switches' levels as
+    /// they stand (`options_set_*`: no change). Online's voice chat
+    /// (`EATalkPair`, `EATalk`, `EATalksl`): offline both hidden and
+    /// passed over.
+    fn options_setup(&mut self, ctx: &Ctx, s: &mut State) {
+        if !load(ctx, s, "37beoptions", true) {
+            return;
+        }
+        self.hide += 1;
+        let w = self.options;
+        let screen = &mut s.screens[s.main];
+        // `0lb`, the HUD: Full 0, Minimal 1, None 2, by bits 30–31.
+        if let Some(k) = screen.find_name("0lb") {
+            for (i, key) in ["kT_CMNHUDFull", "kT_CMNHUDMinimal", "kT_CMNHUDNone"].iter().enumerate() {
+                screen.list_add_key(ctx, k, name_hash(key), i as i32);
+            }
+            if let Some(i) = screen.list_find(k, (w >> 30) as i32) {
+                screen.list_select(k, i);
+            }
+        }
+        // `1lb`, `2lb`: the cameras, Near, Mid, Far (0x3C–0x3E); the
+        // second's only with two views; `camera select` and `camera 2
+        // select` "%d" of `kT_CMNCameraVar` with 1 and 2.
+        let views = self.views;
+        for (player, (list, label)) in [("1lb", "camera select"), ("2lb", "camera 2 select")].into_iter().enumerate() {
+            let Some(k) = screen.find_name(list) else { continue };
+            for (key, id) in [("kT_OVRCMNNear", 0x3C), ("kT_OVRCMNMid", 0x3D), ("kT_OVRCMNFar", 0x3E)] {
+                screen.list_add_key(ctx, k, name_hash(key), id);
+            }
+            if (player == 0 || views > 1)
+                && let Some(i) = screen.list_find(k, self.cameras[player] as i32)
+            {
+                screen.list_select(k, i);
+            }
+            if let Some(t) = screen.find_name(label)
+                && let Some(f) = ctx.strings.get(name_hash("kT_CMNCameraVar"))
+            {
+                screen.set_text_raw(t, &f.replacen("%d", &(player + 1).to_string(), 1));
+            }
+        }
+        // The sliders: twelve steps (0–11); music bits 0–3, effects 8–11,
+        // speech 4–7.
+        for (name, shift) in [("4sl", 0), ("5sl", 8), ("6sl", 4)] {
+            if let Some(k) = screen.find_name(name) {
+                screen.slider_set(k, 12, ((w >> shift) & 0xF) as i32);
+            }
+        }
+        // `7lb` the DJ (bit 17), `8lb` the arcade sounds (bit 16): Off 0,
+        // On 1.
+        for (name, bit) in [("7lb", 17), ("8lb", 16)] {
+            if let Some(k) = screen.find_name(name) {
+                screen.list_add_key(ctx, k, name_hash("kT_CMNOff"), 0);
+                screen.list_add_key(ctx, k, name_hash("kT_CMNOn"), 1);
+                if let Some(i) = screen.list_find(k, ((w >> bit) & 1) as i32) {
+                    screen.list_select(k, i);
+                }
+            }
+        }
+        if let Some(k) = screen.find_name("EATalkPair") {
+            screen.elements[k].set(flag::VISIBLE, false);
+            screen.elements[k].set(flag::SKIP, true);
+        }
+        if let Some(k) = screen.find_name("EATalk") {
+            screen.elements[k].set(flag::SKIP, true);
+            screen.elements[k].set(flag::VISIBLE, false);
+        }
+        options_before_draw(&self.info, screen);
+        // The `save` item's place in its menu, for the answers.
+        let save = screen.find_name("save").and_then(|k| {
+            (1..screen.elements.len()).find_map(|m| match &screen.elements[m].data {
+                ui::Data::Menu(_) => screen.elements[m].children.iter().position(|&c| c == k).map(|i| (m, i as u8)),
+                _ => None,
+            })
+        });
+        s.kind = Kind::Options(save);
     }
 
     /// The PDA resident (`0x20D158`), once.
@@ -966,6 +1066,12 @@ impl Overlays {
                 m.update(sc, g);
                 0
             });
+        }
+        // The options' "before drawing" (`0x1FA148`), each frame.
+        if let Kind::Options(_) = s.kind
+            && let Some(screen) = s.screens.get_mut(s.main)
+        {
+            options_before_draw(&self.info, screen);
         }
         // The finish's own (`0x1E80E0`): its clock, and once it may close
         // and has stood 3 s (1 s when the player didn't finish), every
@@ -1633,6 +1739,14 @@ impl StateOwner<'_> {
 }
 
 impl Owner for StateOwner<'_> {
+    /// `0x1FAB38` for the options: back the thread alone; else both.
+    fn list_query(&mut self, _screen: &mut Screen, _list: usize, n: u32) -> u32 {
+        match self.kind {
+            Kind::Options(_) if n == 4 => 0x100,
+            _ => 0x101,
+        }
+    }
+
     fn element_event(&mut self, ctx: &Ctx, screen: &mut Screen, element: usize, event: u32) {
         // `0x208600`: every event to the map (`map_event`); when it says
         // done the state closes at once (`uistack_close_top`, phase 7).
@@ -1644,6 +1758,7 @@ impl Owner for StateOwner<'_> {
         }
         let newest = self.newest.as_deref_mut();
         match self.kind {
+            Kind::Options(_) => options_event(self.o, screen, element, event),
             Kind::Pause(p) => pause_event(self.o, p, screen, newest, element, event),
             Kind::YesNo(y) => yesno_event(self.o, y, screen, newest, element, event),
             Kind::Pda | Kind::Map(_) => {}
@@ -1699,6 +1814,13 @@ impl Owner for StateOwner<'_> {
                 8 | 9 => 0x100,
                 _ => 0x101,
             },
+            // `0x1FAAC0`: chosen, the thread alone but on `save` (thread
+            // and sound); the moves 8 and 9 the thread alone.
+            Kind::Options(save) => match n {
+                6 if *save != Some((_menu, _index)) => 0x100,
+                8 | 9 => 0x100,
+                _ => 0x101,
+            },
             // `0x20D5B0`.
             Kind::YesNo(_) => {
                 if (8..10).contains(&n) {
@@ -1735,6 +1857,73 @@ impl Owner for StateOwner<'_> {
                 }
             }
         }
+    }
+}
+
+/// The options overlay's "before drawing" (`+0x74`, `0x1FA148`, each
+/// frame): outside Multiplayer (or online) the second player's camera row
+/// (`2`) passed over and its `camera 2 select` and `2lb` greyed out
+/// (`fe_item_grey_out`); outside free ride (the kind byte not 4) `save`
+/// greyed out.
+fn options_before_draw(info: &RaceInfo, screen: &mut Screen) {
+    let grey = |screen: &mut Screen, name: &str| {
+        if let Some(k) = screen.find_name(name) {
+            let e = &mut screen.elements[k];
+            e.set(flag::SKIP, true);
+            if e.argb[0] > 0.5 {
+                e.argb[0] = 0.5;
+            }
+        }
+    };
+    if info.mode != 2 {
+        if let Some(k) = screen.find_name("2") {
+            screen.elements[k].set(flag::SKIP, true);
+        }
+        grey(screen, "camera 2 select");
+        grey(screen, "2lb");
+    }
+    if info.kind != 4 {
+        grey(screen, "save");
+    }
+}
+
+/// `ov_options_event` (`0x1FA280`): back closes the overlay (the pause
+/// menu then set up again); `save` chosen pushes the profile save
+/// (`memcard_save_state_new` with 0x2A; its screens aren't ported, the
+/// profile written at once, `Request::Save`); a control's change (9)
+/// writes the options word (the HUD from `0lb`'s selected index, the
+/// sliders' values, the DJ and arcade switches), or a camera
+/// (`cam_ctrl_choose` on the player's chase controller); then the Options
+/// interface's `+0xC` (not read).
+fn options_event(o: &mut Overlays, screen: &mut Screen, element: usize, event: u32) {
+    let hash = screen.elements[element].hash;
+    match event {
+        6 => o.ops.push(Op::CloseTop),
+        5 if hash == name_hash("save") => o.requests.push(Request::Save),
+        9 => {
+            let w = &mut o.options;
+            let named = |n: &str| hash == name_hash(n);
+            if named("0lb") {
+                let i = match &screen.elements[element].data {
+                    ui::Data::ListBox(l) => u32::from(l.selected),
+                    _ => 0,
+                };
+                *w = (*w & 0x3FFF_FFFF) | (i << 30);
+            } else if named("1lb") || named("2lb") {
+                let player = usize::from(named("2lb"));
+                let id = screen.list_value(element) as u32;
+                o.cameras[player] = id;
+                o.requests.push(Request::Camera(player, id));
+            } else if let Some(shift) = [("4sl", 0), ("5sl", 8), ("6sl", 4)].iter().find(|(n, _)| named(n)).map(|&(_, s)| s) {
+                let v = screen.slider_value(element) as u32 & 0xF;
+                *w = (*w & !(0xF << shift)) | (v << shift);
+            } else if named("7lb") || named("8lb") {
+                let bit = if named("7lb") { 17 } else { 16 };
+                let on = screen.list_value(element) != 0;
+                *w = (*w & !(1 << bit)) | (u32::from(on) << bit);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -1813,7 +2002,9 @@ fn pause_event(o: &mut Overlays, p: &mut Pause, screen: &mut Screen, newest: Opt
                     o.map.mode = 2;
                     o.ops.push(Op::Open(0x21));
                 }
-                // Options (7), Audio (the front end's state), Session (32),
+                // Options: overlay 7 over the menu.
+                3 => o.ops.push(Op::Open(7)),
+                // Audio (the front end's state), Session (32),
                 // Messages (34), the challenges' dialogs (25â€“27): not
                 // ported; the menu stays.
                 _ => p.leaving = false,
@@ -1872,9 +2063,15 @@ fn yesno_event(o: &mut Overlays, y: &mut YesNo, screen: &mut Screen, newest: Opt
                     o.requests.push(Request::GiveUp);
                 }
                 // Save before quitting: Yes pushes the profile save
-                // (`0x2110D0`, not ported: the race left as No leaves it);
-                // No leaves without saving (`race_leave(â€¦, 0)`).
-                (0 | 1, 6) => o.requests.push(Request::Leave),
+                // (`memcard_save_state_new`, `0x2110D0`: the memory card's
+                // save state, 0x24; its screens aren't ported, the profile
+                // written at once, `Request::Save`), then leaves; No leaves
+                // without saving (`race_leave(â€¦, 0)`).
+                (0, 6) => {
+                    o.requests.push(Request::Save);
+                    o.requests.push(Request::Leave);
+                }
+                (1, 6) => o.requests.push(Request::Leave),
                 (1, kind) if kind != 6 => o.ops.push(Op::CloseTop),
                 _ => {}
             }
@@ -2036,6 +2233,51 @@ mod tests {
                 assert!(sum <= e.size[0], "{name}: {:?} {sum} > {}", String::from_utf16_lossy(l), e.size[0]);
             }
         }
+    }
+
+    #[test]
+    fn retail_the_options_change_the_word() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else {
+            return;
+        };
+        let a = crate::Assets::load(&root).unwrap();
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
+        let strings = Strings(vec![
+            ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(),
+            ssx3_formats::loc::parse(&read("DATA/LOCALE/OVAMER.LOC")).unwrap(),
+        ]);
+        let ctx = Ctx { lui: &a.textures, strings: &strings, fonts: [&a.fefont, &a.hudfont] };
+        let mut o = Overlays { options: 0x120F_0AAA, cameras: [0x3D; 2], views: 1, ..Overlays::default() };
+        o.info.kind = 4;
+        o.open(7);
+        let idle = Input::default();
+        for _ in 0..60 {
+            o.tick(&ctx, &idle);
+        }
+        let press = |o: &mut Overlays, dirs: [bool; 4]| {
+            o.tick(&ctx, &Input { dirs, ..Input::default() });
+            o.tick(&ctx, &idle);
+        };
+        // Right on the HUD: Minimal, then None.
+        press(&mut o, [false, false, false, true]);
+        assert_eq!(o.options >> 30, 1);
+        press(&mut o, [false, false, false, true]);
+        assert_eq!(o.options >> 30, 2);
+        // Down to the camera, right: Far.
+        press(&mut o, [false, true, false, false]);
+        press(&mut o, [false, false, false, true]);
+        assert_eq!(o.cameras[0], 0x3E);
+        assert!(o.requests.contains(&Request::Camera(0, 0x3E)));
+        // Down past the second camera (passed over) to the music: left.
+        press(&mut o, [false, true, false, false]);
+        press(&mut o, [false, false, true, false]);
+        assert_eq!(o.options & 0xF, 9);
+        // Back closes it.
+        o.tick(&ctx, &Input { previous: true, ..Input::default() });
+        for _ in 0..60 {
+            o.tick(&ctx, &idle);
+        }
+        assert!(o.stack.is_empty());
     }
 
     #[test]

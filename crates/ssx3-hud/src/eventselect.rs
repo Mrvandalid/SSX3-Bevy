@@ -214,11 +214,15 @@ pub struct Career {
     /// `charsave_reset` sets bits 6–19), which shut the challenges on the
     /// map in modes 2 and up (`map_event_shut`, `0x200D48`).
     pub flags: u64,
+    /// The events the player has started a game at in World Circuit (the
+    /// record's `+0xACC`, a bit per event: `player_event_mark` from state
+    /// 10's leave), which `player_event_new` (`0x145D38`) reads.
+    pub events_done: u32,
 }
 
 impl Default for Career {
     fn default() -> Career {
-        Career { peak_locked: [true, true], flags: 0xF_FFC0 }
+        Career { peak_locked: [true, true], flags: 0xF_FFC0, events_done: 0 }
     }
 }
 
@@ -1136,8 +1140,30 @@ impl Map {
                         return 0;
                     }
                     self.sounds.push(6);
-                    // Peaks 2 and 3 ask `player_event_new` (0xF, 0x10), which
-                    // only the other modes act on.
+                    // Peaks 2 and 3 ask `player_event_new` of their back
+                    // country's event (0xF, 0x10); never started there, in
+                    // modes 2 and up the confirm popup comes up about that
+                    // event's free ride (`0x201A3C`: the free ride places'
+                    // entry, peak 2's fifth, peak 3's first), the info page
+                    // off, the level shown again with its titles.
+                    let back_country = match value {
+                        1 => Some((0xF, FREERIDE[1][4])),
+                        2 => Some((0x10, FREERIDE[2][0])),
+                        _ => None,
+                    };
+                    if let Some((event, en)) = back_country
+                        && self.career.events_done & (1 << event) == 0
+                        && g.mode >= 2
+                    {
+                        self.entry = Some(en);
+                        self.popup = true;
+                        self.set_info(s, false);
+                        let level = g.level;
+                        self.show_level(ctx, s, g, level);
+                        self.titles(ctx, s, g);
+                        self.popup_show(ctx, s, g);
+                        return 0;
+                    }
                     g.peak = value as u32;
                     self.show_level(ctx, s, g, 1);
                     self.titles(ctx, s, g);

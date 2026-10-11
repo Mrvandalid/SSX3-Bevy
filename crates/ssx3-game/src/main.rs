@@ -44,7 +44,7 @@
 //! races it as World Circuit does: a race in three heats (the qualifier,
 //! the semi-final and the final, `ssx3_ride::event::RaceEvent`), its medal
 //! and prize money into the career (`save.rs`); a trick event in World
-//! Circuit's heats; a free ride event (`--circuit --event ABC1`, Happiness)
+//! Circuit's heats, its medal and prize too; a free ride event (`--circuit --event ABC1`, Happiness)
 //! as World Circuit's free ride, whose pause menu's Transport, start
 //! volumes and Go To Map lead into the events and back.
 

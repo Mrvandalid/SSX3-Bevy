@@ -18,6 +18,7 @@ pub const ICON: u16 = 0x11;
 pub const LIST_BOX: u16 = 0x12;
 pub const MENU: u16 = 0x13;
 pub const PAIR: u16 = 0x15;
+pub const SLIDER: u16 = 0x16;
 pub const TEXT: u16 = 0x17;
 pub const VECTOR: u16 = 0x18;
 pub const PROGRESS: u16 = 0x19;
@@ -178,6 +179,20 @@ pub struct Progress {
     pub max: i32,
 }
 
+/// A slider's fields (`cUISlider`, 0x90 bytes, vtable `0x493CB8`;
+/// `ui_object_new` binds the record's `+0x24` and `+0x28` children).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Slider {
+    /// `+0x88`, `+0x8C`: the track and the knob.
+    pub track: Option<usize>,
+    pub knob: Option<usize>,
+    /// `+0x74` the value, `+0x78` the count of steps (10 at the load,
+    /// `ui_slider_load` `0x39DB00`, which also sets `+0x80` to 100, read by
+    /// nothing here).
+    pub value: i32,
+    pub max: i32,
+}
+
 /// A pair's fields (`UIPair`, 0x80 bytes): `+0x78` and `+0x7C`, the record's
 /// `+0x20` and `+0x24` children: a label and the value it names (a list
 /// box in the rules), the second made to run across.
@@ -307,6 +322,7 @@ pub enum Data {
     Progress(Progress),
     Pair(Pair),
     ListBox(ListBox),
+    Slider(Slider),
     /// A type the port doesn't draw.
     Other,
 }
@@ -422,6 +438,7 @@ impl Screen {
                 GROUP => (0..o.u32_at(0x20) as usize).map(|i| o.u32_at(0x24 + 4 * i)).collect(),
                 MENU => (0..usize::from(o.u8_at(0x20))).map(|i| o.u32_at(0x24 + 4 * i)).collect(),
                 PAIR | PROGRESS => vec![o.u32_at(0x20), o.u32_at(0x24)],
+                SLIDER => vec![o.u32_at(0x24), o.u32_at(0x28)],
                 _ => Vec::new(),
             };
             let data = match o.kind {
@@ -432,6 +449,12 @@ impl Screen {
                 TEXT => Data::Text(Text { font: 0, shadow: None, key: 0, lines: Vec::new(), greyed: false }),
                 VECTOR => Data::Vector(Vector { indexed: false, indices: Vec::new(), points: Vec::new(), colours: Vec::new() }),
                 PROGRESS => Data::Progress(Progress { back: None, bar: None, value: 0, max: 0 }),
+                SLIDER => Data::Slider(Slider {
+                    track: None,
+                    knob: None,
+                    value: 0,
+                    max: 0,
+                }),
                 PAIR => Data::Pair(Pair { label: None, value: None }),
                 // `0x3992B8`: `+0x74` bit 2 set, no choices.
                 LIST_BOX => Data::ListBox(ListBox { font: 0, shadow: None, first_only: false, greyed: false, items: Vec::new(), selected: 0 }),
@@ -456,6 +479,8 @@ impl Screen {
                     match &mut s.elements[k].data {
                         Data::Progress(p) if n == 0 => p.back = Some(c),
                         Data::Progress(p) => p.bar = Some(c),
+                        Data::Slider(sl) if n == 0 => sl.track = Some(c),
+                        Data::Slider(sl) => sl.knob = Some(c),
                         Data::Pair(p) if n == 0 => p.label = Some(c),
                         Data::Pair(p) => {
                             p.value = Some(c);
@@ -519,6 +544,7 @@ impl Screen {
             }
             // `0x39BE18`: the maximum 10.
             Data::Progress(p) => p.max = 10,
+            Data::Slider(sl) => sl.max = 10,
             // `0x399370`: the font, the shadow and its colour, and the
             // element made to wrap round (flag bit 7).
             Data::ListBox(l) => {
@@ -1084,6 +1110,26 @@ impl Screen {
         let children = match &self.elements[k].data {
             Data::Progress(Progress { back: Some(b), bar: Some(r), .. }) => vec![*b, *r],
             Data::Progress(_) => Vec::new(),
+            // The slider's draw (`ui_slider_draw`, `0x39DC80`, only with
+            // both children): the track at the offset plus its own place,
+            // then the knob put along it, (the track's width − the knob's)
+            // ÷ (steps − 1) × the value from the track's x, kept in the
+            // knob's place.
+            Data::Slider(Slider {
+                track: Some(t),
+                knob: Some(n),
+                value,
+                max,
+            }) => {
+                let (t, n, value, max) = (*t, *n, *value, *max);
+                let at = [at[0] + self.elements[k].pos[0], at[1] + self.elements[k].pos[1]];
+                self.draw_element(ctx, t, at, out);
+                let (tw, nw) = (self.size_of(t, [0.0; 2])[0], self.size_of(n, [0.0; 2])[0]);
+                self.elements[n].pos[0] = self.elements[t].pos[0] + (tw - nw) / (max as f32 - 1.0) * value as f32;
+                self.draw_element(ctx, n, at, out);
+                return;
+            }
+            Data::Slider(_) => Vec::new(),
             Data::Pair(p) => p.label.into_iter().chain(p.value).collect(),
             _ => {
                 let e = &self.elements[k];
@@ -1159,6 +1205,22 @@ impl Screen {
             v.points[3] = [p0[0], p0[1] + size[1], p0[2]];
         }
         e.size = size;
+    }
+
+    /// A slider's steps and value (`+0x78`, `+0x74`), as a state's setup
+    /// writes them.
+    pub fn slider_set(&mut self, k: usize, max: i32, value: i32) {
+        if let Data::Slider(s) = &mut self.elements[k].data {
+            (s.max, s.value) = (max, value);
+        }
+    }
+
+    /// A slider's value (`+0x74`); 0 for anything else.
+    pub fn slider_value(&self, k: usize) -> i32 {
+        match &self.elements[k].data {
+            Data::Slider(s) => s.value,
+            _ => 0,
+        }
     }
 
     /// A progress bar's maximum (`+0x80`, which its owner sets).
@@ -1497,6 +1559,7 @@ pub fn element_input(ctx: &Ctx, screen: &mut Screen, owner: &mut dyn Owner, k: u
     match screen.elements[k].data {
         Data::Pair(_) => pair_input(ctx, screen, owner, k, input),
         Data::ListBox(_) => list_input(ctx, screen, owner, k, input),
+        Data::Slider(_) => slider_input(ctx, screen, owner, k, input),
         Data::Menu(_) => menu_input(ctx, screen, owner, k, input),
         // `0x3982E8`: unless passed over, each child until one takes it.
         Data::Group => {
@@ -1611,6 +1674,39 @@ fn list_input(ctx: &Ctx, screen: &mut Screen, owner: &mut dyn Owner, k: usize, i
         screen.play(fr, true);
     }
     Some(answer_sound(&screen.elements[k], r))
+}
+
+/// The slider's input (`ui_slider_input`, `0x39DB38`): left (the input's
+/// `+0x9C`) takes a step down while above 0, right (`+0xA4`) a step up
+/// while below the last; each plays its event thread (8, 9), tells the
+/// state 9 and plays sound 1. At an end the press is taken, silent;
+/// without either, not taken.
+fn slider_input(ctx: &Ctx, screen: &mut Screen, owner: &mut dyn Owner, k: usize, input: &Input) -> Option<u32> {
+    let [_, _, left, right] = input.dirs;
+    let Data::Slider(sl) = &mut screen.elements[k].data else {
+        return None;
+    };
+    let (thread, step) = if left {
+        if sl.value < 1 {
+            return Some(0);
+        }
+        (8, -1)
+    } else if right {
+        if sl.max <= sl.value + 1 {
+            return Some(0);
+        }
+        (9, 1)
+    } else {
+        return None;
+    };
+    if let Some(fr) = screen.event_frame(k, thread) {
+        screen.play(fr, true);
+    }
+    if let Data::Slider(sl) = &mut screen.elements[k].data {
+        sl.value += step;
+    }
+    owner.element_event(ctx, screen, k, 9);
+    Some(1)
 }
 
 /// The menu's input (`0x39AB50`): nothing unless active and taking input

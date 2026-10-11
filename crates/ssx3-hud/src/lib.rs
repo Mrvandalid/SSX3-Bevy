@@ -307,7 +307,14 @@ pub struct Hud {
     pub board: [BoardRow; 3],
     /// The player's name on it (the first three letters, as drawn).
     pub board_name: String,
+    /// The HUD option (bits 30–31 of the options word `0x535010`, the
+    /// options overlay's `0lb`): 0 full, 1 minimal, 2 none.
+    pub option: u32,
 }
+
+/// What the HUD option's minimal (1) clears, from the flags and each
+/// view's (`hud_update`, `0x1EB930`, `0x1EC184`: the mask 0xF8EF7FBF).
+pub const MINIMAL_CLEARS: u32 = 0x0710_8040;
 
 impl Default for Hud {
     fn default() -> Self {
@@ -332,6 +339,7 @@ impl Default for Hud {
             window_top: 0.0,
             board: Default::default(),
             board_name: String::new(),
+            option: 0,
         }
     }
 }
@@ -392,6 +400,16 @@ impl Hud {
         };
         if clock_wanted {
             self.flags |= CLOCK;
+        }
+        // The HUD option at minimal (`0x1EB914`): the clock, the panels,
+        // the meter and the names gone, and the trick messages' 0x4000
+        // unless 0x2000 is set.
+        if self.option == 1 {
+            let had = self.flags;
+            self.flags &= !MINIMAL_CLEARS;
+            if had & 0x2000 == 0 {
+                self.flags &= !0x4000;
+            }
         }
         if race.over {
             self.flags &= AFTER_RACE;
@@ -610,6 +628,12 @@ impl Hud {
                     v.stars = -1;
                 }
             }
+        }
+        // The HUD option at minimal: the view's flags masked as the HUD's
+        // (`0x1EC178`; not for a finished rider, which skips here).
+        if self.option == 1 {
+            v.set &= !MINIMAL_CLEARS;
+            v.clear |= MINIMAL_CLEARS;
         }
     }
 

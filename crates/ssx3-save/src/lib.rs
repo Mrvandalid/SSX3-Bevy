@@ -456,6 +456,14 @@ impl Profile {
         &self.record(c)[0xBE6..0xBE6 + 0x5A]
     }
 
+    /// `charsave_set_event_done` (`0x1524A0`): an event's bit of `+0xACC`
+    /// set or cleared.
+    pub fn set_event_done(&mut self, c: usize, event: u32, done: bool) {
+        let bit = 1u32 << (event & 31);
+        let w = self.events_done(c);
+        put(&mut self.bank[RECORD * c..], 0xACC, if done { w | bit } else { w & !bit });
+    }
+
     /// Adds to a character's money and its earnings (`econ_add_money`,
     /// `0x150B00`).
     pub fn add_money(&mut self, c: usize, amount: i32) {

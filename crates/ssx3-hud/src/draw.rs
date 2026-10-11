@@ -967,6 +967,14 @@ impl Hud {
         if vf & flags::FINISH != 0 && (v.finish == 1 || v.finish == 2) {
             self.draw_finished(&mut d, you);
         }
+        // The HUD option at none (2, `0x1EC9A4`): the view's trick messages
+        // and everything after them up to the big message skipped, and the
+        // clock and the mail icon (`0x1ECC68`, `0x1EFB20`, `0x1F0EF0`).
+        let none = self.option == 2;
+        'view: {
+        if none {
+            break 'view;
+        }
         // The pop of message 0x18 (points awarded): the meters' width, the
         // score's size and colour.
         let popping = self.feed.get(id::POP).map(Slot::progress);
@@ -1025,6 +1033,7 @@ impl Hud {
         if self.progress_drawn() {
             self.draw_progress(&mut d, race, 0);
         }
+        }
         // The big message, or the countdown.
         if self.big == BIG_GO {
             let rc = *rec(a, 8);
@@ -1057,7 +1066,7 @@ impl Hud {
             d.quad(&format!("nm{n}w"), p, size, rc.scale, c);
         }
         // The clock, red in the low-time blink's second half.
-        if self.flags & flags::CLOCK != 0 {
+        if !none && self.flags & flags::CLOCK != 0 {
             let colour = (self.blink >= 0.5).then_some(LOW_TIME);
             d.time(26, self.clock, (self.flags >> 3) & 1, colour);
         }
