@@ -111,7 +111,7 @@ pub fn setup(
         }
         Err(e) => error!("rider {rider}: {e}"),
     }
-    if let Ok(pieces) = crate::rider::board(meshes, rider_materials, images, extracted, rider) {
+    if let Ok(pieces) = crate::rider::board(meshes, rider_materials, images, extracted, rider, None) {
         // Placed with the rider in `plant`.
         commands.spawn((Transform::default(), Visibility::default(), ViewerBoard)).with_children(|c| {
             for (mesh, material) in pieces {
@@ -128,7 +128,7 @@ pub fn setup(
         Node { position_type: PositionType::Absolute, top: Val::Px(8.0), left: Val::Px(10.0), ..default() },
         ViewerHud,
     ));
-    commands.insert_race_resource(Viewer { mode: Mode::Clip, speed: 1.0, ik: true, mirror: args.mirror != ssx3_ride::board::goofy(rider), stick: 0.0, lean: default(), unstepped: 0.0, crouch: false, air: false });
+    commands.insert_race_resource(Viewer { mode: Mode::Clip, speed: 1.0, ik: true, mirror: args.mirror != ssx3_ride::board::goofy(crate::rider::base_of(rider)), stick: 0.0, lean: default(), unstepped: 0.0, crouch: false, air: false });
 }
 
 /// The camera at `o`, looking at the rider's waist. Yaw 0 looks at the toe side.

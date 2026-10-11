@@ -66,7 +66,11 @@ impl FromWorld for Career {
         let exe = std::fs::read(extracted.join("SLES_516.97")).ok().and_then(|d| ssx3_formats::elf::Image::parse(&d).ok());
         Career {
             card,
-            tables: exe.as_ref().and_then(ssx3_save::CareerTables::read),
+            // With each character's new-career outfit from the outfit data.
+            tables: exe.as_ref().and_then(ssx3_save::CareerTables::read).map(|t| match std::fs::read(extracted.join("DATA/CHAR/BOLTPS2.DAT")).ok().and_then(|d| ssx3_formats::rider::bolt::parse(&d).ok()) {
+                Some(bolt) => t.with_outfits(&bolt),
+                None => t,
+            }),
             path,
             run_stats: None,
             event_done: false,
@@ -89,6 +93,18 @@ impl Career {
     /// career's without a profile.
     pub fn stats(&self, character: usize) -> ssx3_ride::stats::Stats {
         self.card.profile.as_ref().map(|p| ssx3_ride::stats::Stats::of(p.stats(character.min(9)))).unwrap_or_default()
+    }
+
+    /// The items the profile's character `rider` (a base character's name)
+    /// wears (flag 0x10, `rider_outfit_items`); none without a profile (a
+    /// new career's outfit then, `crate::rider`) or for an override.
+    pub fn worn(&self, rider: &str) -> Option<Vec<i16>> {
+        if crate::rider::override_of(rider) != 0 {
+            return None;
+        }
+        let c = ssx3_ride::board::character(rider)?;
+        // A card the port wrote before it kept outfits holds none.
+        self.card.profile.as_ref().map(|p| p.worn(c)).filter(|w| !w.is_empty())
     }
 
     /// The profile's freestyle difficulty for `character`

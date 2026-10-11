@@ -1104,6 +1104,29 @@ pub struct Grind {
 /// spring's lengths and the lean's shift.
 pub const SIZES: [u8; 10] = [94, 80, 83, 85, 85, 70, 96, 100, 92, 89];
 
+/// The size an override character gives its rider (`rider_size`
+/// `0x14EFA8`, by the slot's override, `0x14A0B0`): 10 Brodi 0.98, 11 Eddie
+/// and 14 Marisol 0.85, 13, 18, 19, 21 1.0, 15 Marty and 17 0.75, 20 1.2,
+/// 22 and 23 1.3, 26 1.5, 28 0.7, 29 2.0, any other 0.9; none for no
+/// override (0), whose rider takes its character's ([`SIZES`]). The game
+/// skips the player's override in World Circuit (slot 0 with the set-up's
+/// mode 0), which the caller decides.
+pub fn override_size(kind: i32) -> Option<f32> {
+    Some(match kind {
+        0 => return None,
+        10 => 0.98,
+        11 | 14 => 0.85,
+        13 | 18 | 19 | 21 => 1.0,
+        15 | 17 => 0.75,
+        20 => 1.2,
+        22 | 23 => 1.3,
+        26 => 1.5,
+        28 => 0.7,
+        29 => 2.0,
+        _ => 0.9,
+    })
+}
+
 /// The catch anims' length (anims 0x44–0x46, 26 frames: 25 × 1/30 as the
 /// game takes it, toward zero), after which the grind anims play.
 pub const CATCH_TIME: f32 = 25.0 * crate::anim::FRAME_TIME;

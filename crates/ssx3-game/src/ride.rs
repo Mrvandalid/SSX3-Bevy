@@ -168,7 +168,7 @@ pub(crate) fn trick_event(args: &Args, setup: &crate::mode::RaceSetup, you: &str
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
     let exe = std::fs::read(extracted.join("SLES_516.97")).ok().and_then(|d| ssx3_formats::elf::Image::parse(&d).ok())?;
     let table = ssx3_ride::event::heat_records(&exe)?;
-    let character = ssx3_ride::board::character(you).unwrap_or(4);
+    let character = ssx3_ride::board::character(crate::rider::base_of(you)).unwrap_or(4);
     let code = ssx3_hud::eventselect::EVENTS.get(usize::from(event)).map_or("", |e| e.1);
     let seat = ssx3_ride::event::Seat {
         character: character as i32,
@@ -198,12 +198,30 @@ pub(crate) struct Heats {
 }
 
 impl Heats {
-    /// The rider each slot draws: its character's (a slot of 10–16 is worn
-    /// over its base character, the player's, whose rider the port draws:
-    /// `docs/deviations.md`).
+    /// The rider each slot draws: its character's, or a slot with an
+    /// override (10â€“16) that character's outfit over its base character,
+    /// the player's (`crate::rider::dressed`).
     pub(crate) fn riders(&self) -> Vec<String> {
-        (0..=self.event.ai_on_course()).map(|k| crate::frontend::RIDERS[self.event.characters[k].clamp(0, 9) as usize].to_string()).collect()
+        (0..=self.event.ai_on_course())
+            .map(|k| {
+                let base = crate::frontend::RIDERS[self.event.characters[k].clamp(0, 9) as usize];
+                match crate::rider::EXTRA_RIDERS.get((self.event.overrides[k] - 10).max(0) as usize).filter(|_| self.event.overrides[k] >= 10) {
+                    Some(over) => crate::rider::dressed(over, base),
+                    None => base.to_string(),
+                }
+            })
+            .collect()
     }
+}
+
+/// A rider's character, stance and size from its name: its base
+/// character's (`crate::rider::base_of`), and an override's size
+/// (`rider_size` `0x14EFA8`; `ssx3_ride::board::override_size`).
+fn seat_rider(board: &mut ssx3_ride::board::Board, name: &str) {
+    let base = crate::rider::base_of(name);
+    board.goofy = ssx3_ride::board::goofy(base);
+    board.character = ssx3_ride::board::character(base).unwrap_or(0);
+    board.outfit_size = ssx3_ride::board::override_size(crate::rider::override_of(name));
 }
 
 /// World Circuit's race (the set-up's mode 0, kind 0): handler 1 made
@@ -214,7 +232,7 @@ pub(crate) fn race_event(args: &Args, setup: &crate::mode::RaceSetup, you: &str,
     if kind != ssx3_ride::event::kind::RACE || setup.mode(args) != 0 {
         return None;
     }
-    let character = ssx3_ride::board::character(you).unwrap_or(4);
+    let character = ssx3_ride::board::character(crate::rider::base_of(you)).unwrap_or(4);
     let code = ssx3_hud::eventselect::EVENTS.get(usize::from(event)).map_or("", |e| e.1);
     let seat = ssx3_ride::event::Seat {
         character: character as i32,
@@ -290,7 +308,7 @@ impl Plugin for RidePlugin {
 }
 
 /// The riders' tick runs (`riders_tick`, `0x128AF0`, with the effects'
-/// steps, phases 9–12) and object group 2 (the snowfall, the lens
+/// steps, phases 9â€“12) and object group 2 (the snowfall, the lens
 /// splashes): unless the game-state word has its bit 0x01 (the riders
 /// paused: then only `0x120ED8` runs for each, `rider_sync_frame` and an
 /// anim and pose the port's racers don't keep apart from their step) and
@@ -482,7 +500,7 @@ pub fn setup(
             // The board's constants: the game's, unless a gameplay mod
             // changes them (`crate::mods`).
             // The riders: you and the AI (a race's five; a trick event's
-            // on the course, state 1's `+0x10` − `+0x14`).
+            // on the course, state 1's `+0x10` âˆ’ `+0x14`).
             let ai = riders.len().saturating_sub(1);
             // Free ride has no countdown (state 3 goes on at once).
             let mut race = Race::new(&world, course, args.mods.tuning(), 1 + ai, true, if free_ride { 0.0 } else { COUNTDOWN });
@@ -496,10 +514,14 @@ pub fn setup(
             race.set_rules(rules);
             // The anims, which the race picks and the touchdown reads.
             race.anims = std::path::Path::new(&args.world).ancestors().nth(6).and_then(|x| ssx3_ride::anim::Library::load(&x.join("DATA/CHAR"))).map(std::sync::Arc::new);
-            // Each rider's own stance, from its character.
-            for (r, name) in race.racers.iter_mut().zip(riders) {
-                r.board.goofy = ssx3_ride::board::goofy(name);
-                r.board.character = ssx3_ride::board::character(name).unwrap_or(0);
+            // Each rider's own stance, from its character, and its size
+            // (an override's, `rider_size`).
+            for (k, (r, name)) in race.racers.iter_mut().zip(riders).enumerate() {
+                seat_rider(&mut r.board, name);
+                // In World Circuit the player's override leaves its size.
+                if k == 0 && heats.is_some() {
+                    r.board.outfit_size = None;
+                }
             }
             // Their stats (`ssx3_ride::stats`): the AI's by the event's peak
             // (`ai_set_be_level`), yours your profile's for your character
@@ -510,7 +532,7 @@ pub fn setup(
                 race.racers[0].board.stats = career.stats(race.racers[0].board.character);
             }
             // State 1's leave places every rider on its slot by its size
-            // (`riders_restart_in(3)` → `rider_restart`).
+            // (`riders_restart_in(3)` â†’ `rider_restart`).
             race.restart_riders(&world);
             // Your profile's rivalries as the career in memory keeps them
             // (`--save`'s card loaded, `save_profile_load`, or the last
@@ -555,7 +577,9 @@ pub fn setup(
 
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
     for (k, rider) in riders.iter().enumerate().take(race.racers.len()) {
-        let pieces = crate::rider::board(meshes, materials, images, extracted, rider).unwrap_or_else(|e| {
+        // Yours from your profile's outfit; the AI's a new career's (bank 2).
+        let worn = if k == 0 { career.worn(rider) } else { None };
+        let pieces = crate::rider::board(meshes, materials, images, extracted, rider, worn.as_deref()).unwrap_or_else(|e| {
             warn!("board for {rider}: {e}");
             Vec::new()
         });
@@ -838,7 +862,7 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
     }
     ride.was_resetting = resetting;
     // Your rider past the line asks for the finish camera (`rider_finish`,
-    // `0x125108` → `cam_ctrl_post_race`).
+    // `0x125108` â†’ `cam_ctrl_post_race`).
     if ev.finished.contains(&0) && matches!(ride.race.racers[0].control, ssx3_ride::race::Control::Player) {
         let target = camera_target(ride, 0);
         let riders = ride.race.racers.len();
@@ -920,9 +944,7 @@ pub(crate) fn restart(ride: &mut Ride, scripts: Option<&mut crate::world::WorldS
         let mut changed = false;
         for (k, name) in riders.iter().enumerate().skip(1) {
             if ride.names.get(k) != Some(name) {
-                let r = &mut race.racers[k];
-                r.board.goofy = ssx3_ride::board::goofy(name);
-                r.board.character = ssx3_ride::board::character(name).unwrap_or(0);
+                seat_rider(&mut race.racers[k].board, name);
                 ride.reseat.push(k);
                 changed = true;
             }
@@ -1079,7 +1101,7 @@ pub(crate) fn pose(ride: &Ride, k: usize, alpha: f32) -> (Vec3, Vec3, Vec3) {
         let nose = dir_to_bevy(x.heading);
         let nose = (nose - up * nose.dot(up)).normalize_or(nose);
         // Across a rail the model faces the board's nose, a quarter from the
-        // frame (`rail_face`: +90° in grind stance 3, −90° in 4).
+        // frame (`rail_face`: +90Â° in grind stance 3, âˆ’90Â° in 4).
         let turn = match x.rail.map(|g| g.stance) {
             Some(3) => std::f32::consts::FRAC_PI_2,
             Some(4) => -std::f32::consts::FRAC_PI_2,
@@ -1260,7 +1282,7 @@ fn clock(t: f32) -> String {
 const TRANSITION: (f32, f32, f32) = (0.5, 0.0, 0.5);
 
 /// The screen transition's white quad (`transition_draw`, `0x2E4510`): its
-/// alpha t / in coming in, 1 through the hold, then 1 − (t − in − hold) /
+/// alpha t / in coming in, 1 through the hold, then 1 âˆ’ (t âˆ’ in âˆ’ hold) /
 /// out going out.
 fn transition_alpha(transition: Option<f32>) -> f32 {
     let (fade_in, hold, fade_out) = TRANSITION;
@@ -1345,5 +1367,25 @@ fn hud(ride: Option<Res<Ride>>, keys: Res<ButtonInput<KeyCode>>, mut readouts: L
                 if ride.auto { "   [autopilot]" } else { "" },
             ) + &results(race)
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A seat with an override draws that character over its base, and
+    /// rides as the base with the override's size.
+    #[test]
+    fn an_override_seat_wears_its_character() {
+        let mut event = ssx3_ride::event::RaceEvent::new(0);
+        (event.riders, event.humans) = (2, 0);
+        event.characters[..3].copy_from_slice(&[4, 3, 4]);
+        event.overrides[2] = 14;
+        let heats = Heats { event, seat: ssx3_ride::event::Seat { character: 4, character_override: 0, rival: 3, difficulty: 1 }, rng: ssx3_ride::rand::Rand::default(), id: 0, taken: false };
+        assert_eq!(heats.riders(), ["zoe", "mac", "marisol@zoe"]);
+        assert_eq!((crate::rider::base_of("marisol@zoe"), crate::rider::override_of("marisol@zoe")), ("zoe", 14));
+        assert_eq!(ssx3_ride::board::override_size(14), Some(0.85));
+        assert_eq!((crate::rider::base_of("mac"), crate::rider::override_of("mac")), ("mac", 0));
     }
 }

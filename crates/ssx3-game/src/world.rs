@@ -219,7 +219,10 @@ fn load(
         // The ride systems pose the riders every frame. You ride `--rider` (Zoe
         // by default, as in the race measured in PCSX2), then the AI riders.
         for (k, (name, &(feet, facing))) in racers.iter().copied().zip(starts).enumerate() {
-            match crate::rider::spawn(&mut commands, &mut meshes, &mut rider_materials, &mut images, &mut bindposes, extracted, name, feet, facing) {
+            // You in your profile's outfit; the AI in a new career's.
+            let worn = if k == 0 { career.worn(name) } else { None };
+            info!("racer {k}: {name}");
+            match crate::rider::spawn_worn(&mut commands, &mut meshes, &mut rider_materials, &mut images, &mut bindposes, extracted, name, worn.as_deref(), feet, facing) {
                 Ok((root, _)) => {
                     commands.entity(root).insert(crate::ride::RacerIndex(k));
                     // Each rider plays the game's riding clips, unless `--clip` asks for one.
