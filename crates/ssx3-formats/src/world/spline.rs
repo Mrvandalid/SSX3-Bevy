@@ -33,6 +33,10 @@ pub struct Segment {
     /// splines by distance (`0x344B10`, `docs/code/scripts.md`).
     pub arc: [f32; 4],
     pub start: f32,
+    /// The segment's box (`+0x6C`, `+0x78`): what the loader files it in
+    /// the octree by (`octree_key`) and the spline queries test
+    /// (`spline_segment_nearest`, `0x334BF0`).
+    pub bounds: ([f32; 3], [f32; 3]),
 }
 
 impl Segment {
@@ -119,9 +123,11 @@ pub fn parse(data: &[u8]) -> Result<Spline> {
             r.f32_le()?;
         }
         let arc = [r.f32_le()?, r.f32_le()?, r.f32_le()?, r.f32_le()?];
-        r.seek(HEADER + i * SEGMENT + 0x84)?;
+        r.seek(HEADER + i * SEGMENT + 0x6C)?;
+        let lo = [r.f32_le()?, r.f32_le()?, r.f32_le()?];
+        let hi = [r.f32_le()?, r.f32_le()?, r.f32_le()?];
         let start = r.f32_le()?;
-        segments.push(Segment { coeffs, length, arc, start });
+        segments.push(Segment { coeffs, length, arc, start, bounds: (lo, hi) });
     }
     Ok(Spline { bounds_min, bounds_max, segments, words })
 }

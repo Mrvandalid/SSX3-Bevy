@@ -305,7 +305,7 @@ fn the_fallen_trees_become_rails() {
     assert_eq!(scripts.runtimes[&32].splines_off, (64..=69).collect());
     let k = world.rails.rails.iter().position(|r| r.spline == Some((32, 64))).unwrap();
     let p = world.rails.rails[k].points[1];
-    assert!(world.rails.nearest(p, 10.0).is_none());
+    assert!(world.rails.nearest(p, 10.0, None).is_none());
     for (_, i) in &w.instances {
         for part in 0..4 {
             scripts.touch(collide::Source { instance: (32, i.id.1), part, block: None });
@@ -315,7 +315,7 @@ fn the_fallen_trees_become_rails() {
         scripts.step(&everywhere, Some(&mut world));
     }
     assert!(scripts.runtimes[&32].splines_off.is_empty());
-    assert_eq!(world.rails.nearest(p, 10.0).map(|h| world.rails.rails[h.rail].spline), Some(Some((32, 64))));
+    assert_eq!(world.rails.nearest(p, 10.0, None).map(|h| world.rails.rails[h.rail].spline), Some(Some((32, 64))));
 }
 
 /// The one-way volumes between the courses (native 7): every Boost is

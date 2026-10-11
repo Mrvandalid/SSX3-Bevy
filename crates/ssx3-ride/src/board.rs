@@ -3986,7 +3986,7 @@ impl Board {
         }
         let k = ((p - hit.point) / sin2).dot(tan * t - x).clamp(-half, half);
         let q = p + x * k;
-        world.rails.nearest(q, 300.0).is_some_and(|h| h.point.distance(q) <= r)
+        world.rails.nearest(q, 300.0, Some(&self.near)).is_some_and(|h| h.point.distance(q) <= r)
     }
 
     /// The rail to catch, if one (`rail_find`, `0x108A48`): the nearest
@@ -3997,7 +3997,7 @@ impl Board {
             return None;
         }
         let at = self.board_place();
-        let hit = world.rails.nearest(at, 300.0)?;
+        let hit = world.rails.nearest(at, 300.0, Some(&self.near))?;
         let speed = self.vel.length();
         if speed > 0.001 && (hit.point - at).dot(self.vel) < -0.2 * speed {
             return None;
@@ -4100,7 +4100,7 @@ impl Board {
         }
         let Some((off, y)) = self.hips else { return false };
         let hips = self.pos + off;
-        let Some(hit) = world.rails.nearest(hips, 300.0) else { return false };
+        let Some(hit) = world.rails.nearest(hips, 300.0, Some(&self.near)) else { return false };
         let speed = self.vel.length();
         if speed > 0.001 && (hit.point - hips).dot(self.vel) < -0.2 * speed {
             return false;
@@ -4282,7 +4282,7 @@ impl Board {
         }
         let mut on = false;
         // The nearest rail point within 300 cm of the board bone.
-        if let Some(hit) = world.rails.nearest(self.board_place(), 300.0) {
+        if let Some(hit) = world.rails.nearest(self.board_place(), 300.0, Some(&self.near)) {
             // The surface is the rail's (`Rider+0x438`), in reach or not.
             self.surface = world.rails.rails[hit.rail].surface;
             self.ground_point = hit.point;

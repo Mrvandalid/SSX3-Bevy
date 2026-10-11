@@ -92,6 +92,18 @@ pub struct NearSet {
     pub gathered_at: u32,
     patches: Vec<u32>,
     instances: Vec<(ObjectId, u8)>,
+    /// The spline segments on its third list (`+0x210`, `+0x214`), sorted;
+    /// `None` until first gathered (a test world's rider meets every rail).
+    splines: Option<Vec<SplineSegment>>,
+}
+
+/// A spline's segment as the octree's third list holds it (an entry of
+/// kind 1, `world_spline_nearest`'s `spline_segment_nearest`): its spline
+/// (location, id) and its index in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SplineSegment {
+    pub spline: (u8, u32),
+    pub segment: u16,
 }
 
 impl NearSet {
@@ -103,6 +115,15 @@ impl NearSet {
     /// The instances, each with the place it was gathered at.
     pub fn instances(&self) -> &[(ObjectId, u8)] {
         &self.instances
+    }
+
+    /// Whether a spline's segment is on the third list, as
+    /// `world_spline_nearest` (`0x334148`) meets it: the rail searches go
+    /// through the rider's near set alone (`rail_find`, `rail_in_reach`,
+    /// `rail_step`, `rider_rail_obstacle`, the handplant's search). Before
+    /// any gathering, every one.
+    pub fn has_spline(&self, spline: (u8, u32), segment: u16) -> bool {
+        self.splines.as_ref().is_none_or(|s| s.binary_search(&SplineSegment { spline, segment }).is_ok())
     }
 
     fn has_instance(&self, instance: ObjectId, copy: u8) -> bool {
@@ -204,9 +225,16 @@ impl CollisionWorld {
     /// copy of a MultiSplineModifier by its own; none whose collision the
     /// scripts turned off (their flags 0x60 cleared). No room is checked
     /// (64 patches, 64 instances). The game's order is the octree's walk;
-    /// here the patches go by their index and the instances by id.
+    /// here the patches go by their index and the instances by id. The
+    /// third list's spline segments: every one filed in a node the walk
+    /// takes, its cell grown by 0.2 a side meeting the box, the segment's
+    /// own box untested (`ssx3_fx::octree`).
     pub fn gather_near(&self, lo: Vec3, hi: Vec3, near: &mut NearSet) {
         near.gathered_at = self.removals;
+        let mut splines: Vec<SplineSegment> = self.spline_tree.near(lo, hi).into_iter().copied().collect();
+        splines.sort_unstable();
+        splines.dedup();
+        near.splines = Some(splines);
         near.patches.clear();
         near.instances.clear();
         for cell in cells(lo, hi) {

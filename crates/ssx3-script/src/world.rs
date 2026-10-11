@@ -3290,7 +3290,7 @@ mod tests {
     fn moved_instances_have_moving_bounds() {
         use ssx3_formats::world::spline::Segment;
         let mut rt = runtime(4);
-        rt.splines.insert(1, Spline { bounds_min: [0.0; 3], bounds_max: [1000.0, 0.0, 0.0], segments: vec![Segment { coeffs: [[0.0; 3], [1000.0, 0.0, 0.0], [0.0; 3], [0.0; 3]], length: 1000.0, arc: [0.0, 0.0, 0.001, 0.0], start: 0.0 }], words: [0; 5] });
+        rt.splines.insert(1, Spline { bounds_min: [0.0; 3], bounds_max: [1000.0, 0.0, 0.0], segments: vec![Segment { coeffs: [[0.0; 3], [1000.0, 0.0, 0.0], [0.0; 3], [0.0; 3]], length: 1000.0, arc: [0.0, 0.0, 0.001, 0.0], start: 0.0, bounds: ([0.0; 3], [1000.0, 0.0, 0.0]) }], words: [0; 5] });
         rt.native(0, &on(1));
         assert_eq!(rt.moving_bounds(1), None);
         rt.spline_movers.insert(1, SplineMover { spline: 1, end_mode: 1, facing: 3, angle: 0.0, speed: 500.0, accel: 0.0, accel_time: 0.0, s: 300.0, length: 1000.0, moving: true, stopped: false });
@@ -3310,7 +3310,7 @@ mod tests {
     #[test]
     fn a_multispline_moves_each_copy() {
         use ssx3_formats::world::spline::Segment;
-        let spline = Spline { bounds_min: [0.0; 3], bounds_max: [1000.0, 0.0, 0.0], segments: vec![Segment { coeffs: [[0.0; 3], [1000.0, 0.0, 0.0], [0.0; 3], [0.0; 3]], length: 1000.0, arc: [0.0, 0.0, 0.001, 0.0], start: 0.0 }], words: [0; 5] };
+        let spline = Spline { bounds_min: [0.0; 3], bounds_max: [1000.0, 0.0, 0.0], segments: vec![Segment { coeffs: [[0.0; 3], [1000.0, 0.0, 0.0], [0.0; 3], [0.0; 3]], length: 1000.0, arc: [0.0, 0.0, 0.001, 0.0], start: 0.0, bounds: ([0.0; 3], [1000.0, 0.0, 0.0]) }], words: [0; 5] };
         let m = MultiSpline { spline: 1, count: 3, facing: 3, angle: 0.0, speed: 500.0, s: 100.0, length: 900.0 };
         let second = m.motion(&spline, 1).unwrap();
         assert!((second.linear - Vec3::new(500.0, 0.0, 0.0)).length() < 1e-3, "{second:?}");
@@ -3331,7 +3331,7 @@ mod tests {
     #[test]
     fn a_spline_carries_its_object_along() {
         use ssx3_formats::world::spline::Segment;
-        let spline = Spline { bounds_min: [0.0; 3], bounds_max: [1000.0, 0.0, 0.0], segments: vec![Segment { coeffs: [[0.0; 3], [1000.0, 0.0, 0.0], [0.0; 3], [0.0; 3]], length: 1000.0, arc: [0.0, 0.0, 0.001, 0.0], start: 0.0 }], words: [0; 5] };
+        let spline = Spline { bounds_min: [0.0; 3], bounds_max: [1000.0, 0.0, 0.0], segments: vec![Segment { coeffs: [[0.0; 3], [1000.0, 0.0, 0.0], [0.0; 3], [0.0; 3]], length: 1000.0, arc: [0.0, 0.0, 0.001, 0.0], start: 0.0, bounds: ([0.0; 3], [1000.0, 0.0, 0.0]) }], words: [0; 5] };
         let mut m = SplineMover { spline: 1, end_mode: 1, facing: 3, angle: 0.0, speed: 500.0, accel: 0.0, accel_time: 0.0, s: 250.0, length: 1000.0, moving: true, stopped: false };
         let motion = m.motion(&spline).unwrap();
         assert!((motion.linear - Vec3::new(500.0, 0.0, 0.0)).length() < 1e-3, "{motion:?}");

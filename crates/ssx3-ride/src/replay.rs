@@ -1428,7 +1428,7 @@ fn take_state(b: &mut Board, r: &Seen) {
 /// direction, time, tilt, share, yaw and grind stance on the port's
 /// nearest rail, and the balance, reach and grind blend.
 fn take_rail(b: &mut Board, world: &CollisionWorld, r: &RailRow) {
-    let Some(hit) = world.rails.nearest(b.pos, 300.0) else { return };
+    let Some(hit) = world.rails.nearest(b.pos, 300.0, None) else { return };
     let from_air = b.rail.is_some_and(|g| g.from_air);
     let stance = u8::try_from(r.stance).unwrap_or(1);
     b.rail = Some(crate::board::Grind { rail: hit.rail, s: hit.s, dir: r.dir, time: r.time, tilt: r.tilt, share: r.share, yaw: r.yaw, stance, from_air });

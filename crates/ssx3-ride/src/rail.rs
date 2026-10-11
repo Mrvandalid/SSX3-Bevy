@@ -11,6 +11,8 @@ use ssx3_formats::world::model::ObjectId;
 use ssx3_formats::world::script::SplineFlags;
 use ssx3_formats::world::{World, names};
 
+use crate::collide::NearSet;
+
 /// Spacing of the polyline samples (cm).
 const STEP: f32 = 25.0;
 /// Grid cell size (cm).
@@ -38,6 +40,9 @@ pub struct Rail {
     pub surface: u16,
     /// Its flags from the scripts ([`RAIL`], [`STALL_SPOT`], [`PUSHED`]).
     pub flags: u16,
+    /// The spline's segment each chord samples (empty for a rail made
+    /// without a spline): what a near set holds it by.
+    pub chord_segments: Vec<u16>,
 }
 
 impl Rail {
@@ -46,7 +51,7 @@ impl Rail {
         for i in 1..points.len() {
             dist[i] = dist[i - 1] + points[i].distance(points[i - 1]);
         }
-        Rail { name, location, points, dist, spline: None, surface: 0, flags: RAIL }
+        Rail { name, location, points, dist, spline: None, surface: 0, flags: RAIL, chord_segments: Vec::new() }
     }
 
     pub fn length(&self) -> f32 {
@@ -168,14 +173,17 @@ impl Rails {
         self.moving.keys().copied().find(|&k| self.rails[k].spline == Some(spline))
     }
 
-    /// The nearest rail point within `radius` of `p`.
-    pub fn nearest(&self, p: Vec3, radius: f32) -> Option<RailHit> {
+    /// The nearest rail point within `radius` of `p` (`world_spline_nearest`,
+    /// `0x334148`): with a near set, a spline's rail only along the
+    /// segments on its third list ([`NearSet::has_spline`]); a rail a script
+    /// moves, or one without a spline, wherever it is.
+    pub fn nearest(&self, p: Vec3, radius: f32, near: Option<&NearSet>) -> Option<RailHit> {
         let (lo, hi) = (cell(p.truncate() - Vec2::splat(radius)), cell(p.truncate() + Vec2::splat(radius)));
         let mut best: Option<RailHit> = None;
         for x in lo.0..=hi.0 {
             for y in lo.1..=hi.1 {
                 for &(r, i) in self.grid.get(&(x, y)).into_iter().flatten() {
-                    if !self.moving.contains_key(&(r as usize)) && !self.off.contains(&(r as usize)) {
+                    if !self.moving.contains_key(&(r as usize)) && !self.off.contains(&(r as usize)) && self.chord_near(r as usize, i as usize, near) {
                         self.segment_hit(r as usize, i as usize, p, radius, &mut best);
                     }
                 }
@@ -187,6 +195,15 @@ impl Rails {
             }
         }
         best
+    }
+
+    /// Whether chord `i` of rail `r` is on a near set's third list.
+    fn chord_near(&self, r: usize, i: usize, near: Option<&NearSet>) -> bool {
+        let rail = &self.rails[r];
+        match (near, rail.spline, rail.chord_segments.get(i)) {
+            (Some(near), Some(spline), Some(&k)) => near.has_spline(spline, k),
+            _ => true,
+        }
     }
 
     fn segment_hit(&self, r: usize, i: usize, p: Vec3, radius: f32, best: &mut Option<RailHit>) {
@@ -219,11 +236,12 @@ pub fn from_world(w: &World, names: &names::Names, mask: u16) -> Rails {
             if f.flags & mask == 0 {
                 return None;
             }
-            let points = sample(s);
+            let (points, chords) = sample_segments(s);
             (points.len() >= 2).then(|| {
                 let name = by_id.get(&(*location, *rid)).map_or_else(|| format!("spline {location}:{rid}"), |n| n.to_string());
                 let mut r = Rail::new(name, *location, points);
                 r.spline = Some((*location, *rid));
+                r.chord_segments = chords;
                 (r.surface, r.flags) = (f.surface.max(0) as u16, f.flags);
                 r
             })
@@ -234,13 +252,24 @@ pub fn from_world(w: &World, names: &names::Names, mask: u16) -> Rails {
 
 /// A spline as rail points, every [`STEP`] cm along each segment.
 pub fn sample(s: &ssx3_formats::world::spline::Spline) -> Vec<Vec3> {
-    let mut points = Vec::new();
-    for seg in &s.segments {
+    sample_segments(s).0
+}
+
+/// [`sample`], with the segment each chord (from a point to the next)
+/// samples.
+fn sample_segments(s: &ssx3_formats::world::spline::Spline) -> (Vec<Vec3>, Vec<u16>) {
+    let (mut points, mut chords) = (Vec::new(), Vec::new());
+    for (si, seg) in s.segments.iter().enumerate() {
         let n = (seg.length / STEP).ceil().max(1.0) as usize;
         let first = usize::from(!points.is_empty());
-        points.extend((first..=n).map(|k| Vec3::from(seg.eval(k as f32 / n as f32))));
+        for k in first..=n {
+            if !points.is_empty() {
+                chords.push(si as u16);
+            }
+            points.push(Vec3::from(seg.eval(k as f32 / n as f32)));
+        }
     }
-    points
+    (points, chords)
 }
 
 #[cfg(test)]
@@ -258,7 +287,7 @@ mod tests {
         let rails = &mut world.rails;
         let k = rails.attach((8, 3), "moving", vec![Vec3::new(0.0, 100.0, 0.0), Vec3::new(500.0, 100.0, 0.0)], SplineFlags { flags: RAIL, surface: 0 });
         rails.move_rail(k, Mat4::from_translation(Vec3::new(0.0, 0.0, 10.0)));
-        let hit = rails.nearest(Vec3::new(250.0, 100.0, 15.0), 50.0).unwrap();
+        let hit = rails.nearest(Vec3::new(250.0, 100.0, 15.0), 50.0, None).unwrap();
         assert_eq!(hit.rail, k);
         let id = (8, 40);
         rails.set_owner(k, id, 1);
@@ -282,8 +311,8 @@ mod tests {
         assert_eq!(rail.at(1500.0), Vec3::new(1000.0, 500.0, 0.0));
         assert_eq!(rail.tangent(1500.0), Vec3::Y);
         let rails = Rails::new(vec![rail]);
-        let hit = rails.nearest(Vec3::new(400.0, 30.0, 40.0), 100.0).unwrap();
+        let hit = rails.nearest(Vec3::new(400.0, 30.0, 40.0), 100.0, None).unwrap();
         assert!((hit.s - 400.0).abs() < 1e-3 && (hit.dist - 50.0).abs() < 1e-3, "{hit:?}");
-        assert!(rails.nearest(Vec3::new(400.0, 300.0, 0.0), 100.0).is_none());
+        assert!(rails.nearest(Vec3::new(400.0, 300.0, 0.0), 100.0, None).is_none());
     }
 }

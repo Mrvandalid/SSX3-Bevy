@@ -339,6 +339,7 @@ impl Builder {
             instance_bins: HashMap::new(),
             off: Default::default(),
             removals: 0,
+            spline_tree: Default::default(),
             parts,
             boxes: Default::default(),
             rolling: Default::default(),
@@ -400,6 +401,10 @@ pub struct CollisionWorld {
     /// How many objects have left the octree (its `+0xA0`,
     /// [`CollisionWorld::note_removal`]).
     removals: u32,
+    /// The splines' segments as the loader files them in the octree's third
+    /// list, each by its box ([`from_world`]): what a near set's splines
+    /// are gathered from ([`near::NearSet::has_spline`]).
+    spline_tree: ssx3_fx::octree::Octree<near::SplineSegment>,
     pub positions: Vec<Vec3>,
     /// Per vertex; zero where the triangles are not [`SMOOTH`].
     pub normals: Vec<Vec3>,
@@ -1588,6 +1593,12 @@ pub fn from_world(w: &World, names: &names::Names) -> CollisionWorld {
     let mut world = b.build(800.0);
     for (_, inst) in &w.instances {
         world.set_static_box(inst.id, Vec3::from(inst.bounds.0), Vec3::from(inst.bounds.1));
+    }
+    for (location, id, s) in &w.splines {
+        for (k, seg) in s.segments.iter().enumerate() {
+            let (lo, hi) = seg.bounds;
+            world.spline_tree.insert(Vec3::from(lo), Vec3::from(hi), near::SplineSegment { spline: (*location, *id), segment: k as u16 });
+        }
     }
     world.rails = crate::rail::from_world(w, names, crate::rail::RAIL);
     world.stalls = crate::rail::from_world(w, names, crate::rail::STALL_SPOT);
