@@ -41,6 +41,12 @@ pub struct Item {
     /// Mega Booster, Psymon's Firecrackers) carry one; no default outfit does.
     pub emitter: i8,
     pub emitter_bones: [i8; 2],
+    /// Byte 3: the texture's kind (0xFF none). Items of one kind fill each
+    /// other's `$$$` in their texture names ([`Bolt::texture_name`]).
+    pub texture_type: u8,
+    /// The i16 at +0x0E: the price ÷ 10; 0 owned from the start, −1 owned
+    /// and worn from the start (`charsave_outfit_defaults`, `0x151428`).
+    pub price: i16,
 }
 
 impl Item {
@@ -77,6 +83,59 @@ pub struct Bolt {
 impl Bolt {
     pub fn item(&self, character: u8, id: i16) -> Option<&Item> {
         self.items.iter().find(|i| i.character == character && i.id == id)
+    }
+
+    /// A character's items in file order: its run of the table (the bolt
+    /// manager's first index and count per character, `+0xA4` and `+0x2C`,
+    /// read by `bolt_char_items` `0x14D998` and `bolt_char_item_count`
+    /// `0x14D988`; the file keeps each character's items together).
+    pub fn items_of(&self, character: u8) -> impl Iterator<Item = &Item> {
+        self.items.iter().filter(move |i| i.character == character)
+    }
+
+    /// A character's default items (`0x14DC50`, `0x14DC40`), in file order.
+    pub fn defaults_of(&self, character: u8) -> impl Iterator<Item = i16> + '_ {
+        self.defaults.iter().filter(move |d| d.0 == u32::from(character)).map(|d| d.2)
+    }
+
+    /// The texture file an item loads (`bolt_texture_name`, `0x14B988`),
+    /// with the archive (`data/char/mactxp.big|mac_suit_a01_a02.ssh`), or
+    /// none for an item without a texture (kind 0xFF or no name). The name
+    /// as the item spells it; from its first `$` on, each `$` takes the
+    /// character at the same place in the name of another item of the
+    /// character worn (`worn`) with the same texture kind and a texture,
+    /// where that one isn't a `$` too; the items in file order, stopping
+    /// once no `$` is left before the extension. Mac's top's
+    /// `mac_Suit_A01_$$$.ssh` with his bottom's `mac_Suit_$$$_A02.ssh`
+    /// worn is `mac_Suit_A01_A02.ssh`.
+    pub fn texture_name(&self, item: &Item, worn: impl Fn(i16) -> bool) -> Option<String> {
+        if item.texture_type == 0xFF || item.texture_path.is_empty() {
+            return None;
+        }
+        let mut name = item.texture_path.as_bytes().to_vec();
+        let Some(first) = name.iter().position(|&c| c == b'$') else { return Some(item.texture_path.clone()) };
+        let open = |name: &[u8]| name[first..].iter().take_while(|&&c| c != b'.').any(|&c| c == b'$');
+        for other in self.items_of(item.character) {
+            if other.texture_type != item.texture_type || other.texture_path.is_empty() || other.id == item.id || !worn(other.id) {
+                continue;
+            }
+            let theirs = other.texture_path.as_bytes();
+            for (i, ch) in name.iter_mut().enumerate().skip(first) {
+                if *ch == b'.' {
+                    break;
+                }
+                // Past the other name's end the game reads its NUL; the
+                // names of one kind are the same length on the disc.
+                let c = theirs.get(i).copied().unwrap_or(0);
+                if *ch == b'$' && c != b'$' && c != 0 {
+                    *ch = c;
+                }
+            }
+            if !open(&name) {
+                break;
+            }
+        }
+        Some(String::from_utf8_lossy(&name).into_owned())
     }
 
     /// The character whose part files start with `prefix_` (`moby`, `mac`, …).
@@ -121,9 +180,13 @@ impl Bolt {
             if flags(id) & 1 != 0
                 && let Some(parent) = self.item(character, id).map(|i| i.parent)
             {
-                let siblings: Vec<i16> = children(parent).filter(|&s| s != id && (worn.contains(&s) || flags(s) & 8 != 0)).collect();
+                // Each sibling's state as the loop reaches it (an earlier
+                // one's links may have changed it).
+                let siblings: Vec<i16> = children(parent).filter(|&s| s != id).collect();
                 for s in siblings {
-                    self.wear(character, s, false, worn, depth + 1);
+                    if worn.contains(&s) || flags(s) & 8 != 0 {
+                        self.wear(character, s, false, worn, depth + 1);
+                    }
                 }
             }
         } else {
@@ -209,6 +272,8 @@ pub fn parse(data: &[u8]) -> Result<Bolt> {
             flags: u32::from_le_bytes([rec[52], rec[53], rec[54], rec[55]]),
             emitter: rec[0x11] as i8,
             emitter_bones: [rec[0x12] as i8, rec[0x13] as i8],
+            texture_type: rec[3],
+            price: word(0x0E),
         });
     }
     Ok(Bolt { items, links, defaults })
@@ -259,6 +324,26 @@ mod tests {
         let parts: Vec<_> = b.default_outfit(0).iter().filter_map(|i| i.part_file()).collect();
         assert_eq!(parts, ["rider_topa.mpf", "rider_tshirt.mpf"]);
         assert_eq!(b.item(0, 48).unwrap().name, "Shirt");
+    }
+
+    #[test]
+    fn a_texture_name_takes_the_worn_items_codes() {
+        let tex = |id: i16, kind: u8, path: &str| Item { character: 3, id, texture_type: kind, texture_path: path.into(), ..Item::default() };
+        let b = Bolt {
+            items: vec![
+                tex(49, 2, "data/char/mactxp.big|mac_Suit_A01_$$$.ssh"),
+                tex(50, 2, "data/char/mactxp.big|mac_Suit_A02_$$$.ssh"),
+                tex(79, 2, "data/char/mactxp.big|mac_Suit_$$$_B03.ssh"),
+                tex(80, 5, "data/char/mactxp.big|mac_Boot_$$$_A01.ssh"),
+            ],
+            ..Bolt::default()
+        };
+        let worn = |id: i16| [49, 79, 80].contains(&id);
+        assert_eq!(b.texture_name(&b.items[0], worn).as_deref(), Some("data/char/mactxp.big|mac_Suit_A01_B03.ssh"));
+        assert_eq!(b.texture_name(&b.items[2], worn).as_deref(), Some("data/char/mactxp.big|mac_Suit_A01_B03.ssh"));
+        // No other of its kind worn: the `$$$` stay.
+        assert_eq!(b.texture_name(&b.items[3], worn).as_deref(), Some("data/char/mactxp.big|mac_Boot_$$$_A01.ssh"));
+        assert_eq!(b.texture_name(&Item { texture_type: 0xFF, ..b.items[0].clone() }, worn), None);
     }
 
     #[test]

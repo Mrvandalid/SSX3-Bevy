@@ -10,12 +10,13 @@
 //! A profile is kept as the bank's bytes (`0x4A66A8` + profile × 0x9B50,
 //! ten character records of 0xF88), with accessors for the fields the port
 //! reads or writes. A new career fills what `charsave_reset` (`0x151670`)
-//! writes, but for the outfits (`charsave_bolts_init`) and the trick
-//! assignments (`bagt_defaults`), left zero (`docs/deviations.md`, *The
-//! save*).
+//! writes, the outfits (`charsave_bolts_init`, from `BOLTPS2.DAT`:
+//! [`CareerTables::with_outfits`]) and the trick assignments
+//! (`bagt_defaults`) included.
 
 use std::path::Path;
 
+use ssx3_formats::rider::bolt::Bolt;
 use ssx3_ride::rivals::Rivalry;
 
 /// A profile's bank: ten character records.
@@ -54,17 +55,113 @@ pub fn crc16(data: &[u8], seed: u16) -> u16 {
 pub struct CareerTables {
     pub stats: [[u8; 7]; 10],
     pub challenges: [(u8, u8); 88],
+    /// Each character's outfit states on a new career
+    /// ([`new_career_outfit`]), from `BOLTPS2.DAT` ([`Self::with_outfits`]);
+    /// empty without it (the states then left zero).
+    pub outfits: Vec<Vec<OutfitItem>>,
+    /// The trick slots' counts (`0x45AAE4` + slot × 0x14, a u16; 15
+    /// slots), which `bagt_defaults` turns into masks.
+    pub trick_counts: [u16; 15],
 }
 
 impl CareerTables {
     pub fn read(exe: &ssx3_formats::elf::Image) -> Option<CareerTables> {
         let s = exe.read(0x440B00, 70)?;
         let c = exe.read(0x43EA10, 88 * 36)?;
+        let t = exe.read(0x45AAE4, 15 * 0x14)?;
         Some(CareerTables {
             stats: std::array::from_fn(|k| std::array::from_fn(|i| s[7 * k + i].wrapping_add(5))),
             challenges: std::array::from_fn(|i| (c[36 * i + 0x1A], c[36 * i + 0x1B])),
+            outfits: Vec::new(),
+            trick_counts: std::array::from_fn(|k| u16::from_le_bytes([t[0x14 * k], t[0x14 * k + 1]])),
         })
     }
+
+    /// The ten characters' new-career outfits from the outfit data.
+    pub fn with_outfits(mut self, bolt: &Bolt) -> CareerTables {
+        self.outfits = (0..10).map(|c| new_career_outfit(bolt, c)).collect();
+        self
+    }
+}
+
+/// A character's outfit states on a new career: `charsave_bolts_init`
+/// (`0x151AF8`) lists the character's items in file order with no flags,
+/// then `charsave_outfit_defaults` (`0x151428`) puts on each default
+/// (`outfit_wear`, [`Bolt::wear`]), marks every worn item 0x26 more (0x20,
+/// 0x04, 0x02), then goes through the items: a price of 0 owned (0x02), a
+/// price of −1 owned and put on; when one was put on that way, every worn
+/// item gets 0x06 and every other loses 0x04. (Moby starts in his "Sleekers"
+/// that way; Mac's three "II" suits go on and come off again by the links
+/// they set off, leaving his default suit.)
+pub fn new_career_outfit(bolt: &Bolt, character: u8) -> Vec<OutfitItem> {
+    let items: Vec<&ssx3_formats::rider::bolt::Item> = bolt.items_of(character).collect();
+    let mut flags = vec![0u16; items.len()];
+    let mut worn: Vec<i16> = Vec::new();
+    // `outfit_wear` changes only the worn bit (0x10).
+    let sync = |flags: &mut [u16], worn: &[i16]| {
+        for (f, item) in flags.iter_mut().zip(&items) {
+            *f = if worn.contains(&item.id) { *f | 0x10 } else { *f & !0x10 };
+        }
+    };
+    for id in bolt.defaults_of(character) {
+        bolt.wear(character, id, true, &mut worn, 0);
+    }
+    sync(&mut flags, &worn);
+    for f in flags.iter_mut().filter(|f| **f & 0x10 != 0) {
+        *f |= 0x26;
+    }
+    let mut put_on = false;
+    for (k, item) in items.iter().enumerate() {
+        let cost = if item.price > 0 { i32::from(item.price) * 10 } else { i32::from(item.price) };
+        if cost == 0 {
+            flags[k] |= 2;
+        } else if cost == -1 {
+            flags[k] |= 2;
+            bolt.wear(character, item.id, true, &mut worn, 0);
+            sync(&mut flags, &worn);
+            put_on = true;
+        }
+    }
+    if put_on {
+        for f in &mut flags {
+            *f = if *f & 0x10 != 0 { *f | 6 } else { *f & !4 };
+        }
+    }
+    items.iter().zip(flags).map(|(i, flags)| OutfitItem { id: i.id as u16, flags }).collect()
+}
+
+/// `bagt_defaults` (`0x1505C8`, from `charsave_reset` on `+0xBE6`): the
+/// trick assignments' first 15 records of 6 bytes (0x5A bytes cleared
+/// first), bytes 0 and 1 of records 0–4 and 9 by the character (the
+/// table below, read from its switch; 9 and up as the default), then for
+/// each record k the words at `+2` and `+4` the low `counts[k]` bits set,
+/// both with bits 0 and 1 cleared, the first also without bit `byte 1`.
+pub fn trick_defaults(character: u8, counts: &[u16; 15]) -> [u8; 0x5A] {
+    // (byte 0, byte 1) of records 0, 1, 2, 3, 4 and 9.
+    const TABLE: [[(u8, u8); 6]; 10] = [
+        [(1, 3), (0, 2), (0, 2), (1, 2), (0, 7), (1, 3)],
+        [(0, 2), (0, 2), (1, 3), (0, 3), (1, 2), (0, 9)],
+        [(1, 3), (1, 3), (0, 2), (0, 2), (0, 8), (1, 3)],
+        [(1, 2), (0, 3), (0, 3), (1, 2), (0, 2), (1, 6)],
+        [(1, 3), (1, 2), (0, 2), (1, 2), (1, 10), (1, 3)],
+        [(0, 2), (0, 3), (0, 2), (0, 2), (0, 3), (1, 7)],
+        [(0, 2), (0, 2), (1, 3), (0, 3), (1, 2), (0, 8)],
+        [(1, 3), (1, 2), (0, 2), (1, 3), (0, 9), (0, 2)],
+        [(1, 3), (1, 2), (0, 3), (1, 2), (0, 3), (0, 10)],
+        [(0, 2), (1, 3), (0, 3), (1, 3), (1, 6), (1, 2)],
+    ];
+    let mut out = [0u8; 0x5A];
+    for (&rec, &(a, b)) in [0usize, 1, 2, 3, 4, 9].iter().zip(&TABLE[usize::from(character).min(9)]) {
+        out[6 * rec] = a;
+        out[6 * rec + 1] = b;
+    }
+    for (k, &n) in counts.iter().enumerate() {
+        let mask = (0..u32::from(n)).fold(0u32, |m, i| m | 1 << (i & 31)) as u16;
+        let first = mask & 0xFFFC & !(1u32 << (out[6 * k + 1] & 31)) as u16;
+        out[6 * k + 2..6 * k + 4].copy_from_slice(&first.to_le_bytes());
+        out[6 * k + 4..6 * k + 6].copy_from_slice(&(mask & 0xFFFC).to_le_bytes());
+    }
+    out
 }
 
 /// `reward_meets` (`0x156AD0`): no medal (0xFF) meets nothing; anything
@@ -206,6 +303,18 @@ impl Profile {
             }
             r[0xBC0] = c as u8;
             r[0xBDF..0xBE6].copy_from_slice(&tables.stats[c]);
+            // The outfits (`charsave_bolts_init`): the count, the states,
+            // the rest of the 0x20D empty (id 0xFFFF). The index by id
+            // (`+0x288`) is a pointer the game rebuilds; kept 0.
+            if let Some(items) = tables.outfits.get(c) {
+                put(r, 0x28C, items.len() as u32);
+                for k in 0..0x20D {
+                    let s = items.get(k).copied().unwrap_or(OutfitItem { id: 0xFFFF, flags: 0 });
+                    r[0x290 + 4 * k..0x294 + 4 * k].copy_from_slice(&[s.id.to_le_bytes(), s.flags.to_le_bytes()].concat());
+                }
+            }
+            // The trick assignments (`bagt_defaults`).
+            r[0xBE6..0xBE6 + 0x5A].copy_from_slice(&trick_defaults(c as u8, &tables.trick_counts));
         }
         let mut p = Profile { name: name.to_string(), slot_byte: 0, bank };
         // The rivalries (`charsave_reset_relations`, `FRIEND_RIVAL`).
@@ -318,6 +427,19 @@ impl Profile {
                 OutfitItem { id: u16::from_le_bytes([r[o], r[o + 1]]), flags: u16::from_le_bytes([r[o + 2], r[o + 3]]) }
             })
             .collect()
+    }
+
+    /// The ids of the character's items worn (flag 0x10), in the record's
+    /// order: what `rider_outfit_items` (`0x11BBE8`) gives the rider's
+    /// set-up.
+    pub fn worn(&self, c: usize) -> Vec<i16> {
+        self.outfit_items(c).iter().filter(|i| i.worn()).map(|i| i.id as i16).collect()
+    }
+
+    /// The trick assignments' first 15 records (`+0xBE6`, 6 bytes each;
+    /// `bagt_defaults` fills them on a new career).
+    pub fn trick_assignments(&self, c: usize) -> &[u8] {
+        &self.record(c)[0xBE6..0xBE6 + 0x5A]
     }
 
     /// Adds to a character's money and its earnings (`econ_add_money`,
@@ -635,7 +757,23 @@ mod tests {
     use super::*;
 
     fn tables() -> CareerTables {
-        CareerTables { stats: [[5; 7]; 10], challenges: [(1, 0); 88] }
+        CareerTables { stats: [[5; 7]; 10], challenges: [(1, 0); 88], outfits: Vec::new(), trick_counts: [0; 15] }
+    }
+
+    #[test]
+    fn the_trick_assignments_by_character() {
+        let mut counts = [0u16; 15];
+        counts[0] = 5;
+        counts[4] = 3;
+        let t = trick_defaults(4, &counts);
+        // Zoe: record 0 (1, 3), record 4 (1, 10), record 9 (1, 3).
+        assert_eq!((t[0], t[1], t[24], t[25], t[54], t[55]), (1, 3, 1, 10, 1, 3));
+        // Five bits, less bits 0 and 1, less bit 3 (byte 1) in the first.
+        assert_eq!(u16::from_le_bytes([t[2], t[3]]), 0b10100);
+        assert_eq!(u16::from_le_bytes([t[4], t[5]]), 0b11100);
+        assert_eq!(u16::from_le_bytes([t[26], t[27]]), 0b100);
+        // Characters past 8 take the default case.
+        assert_eq!(trick_defaults(12, &counts)[..2], trick_defaults(9, &counts)[..2]);
     }
 
     #[test]
