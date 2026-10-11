@@ -34,7 +34,7 @@ pub struct SparklePlugin;
 impl Plugin for SparklePlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "sparkle.wgsl");
-        app.init_race_resource::<Sparkles>().add_systems(OnEnter(crate::mode::AppState::Race), load_art).add_systems(FixedUpdate, query_surface).add_systems(PostUpdate, scatter.after(bevy::transform::TransformSystems::Propagate).in_set(crate::mode::RaceSystems));
+        app.init_race_resource::<Sparkles>().add_systems(OnEnter(crate::mode::AppState::Race), load_art).add_systems(FixedUpdate, query_surface).add_systems(PostUpdate, scatter.after(bevy::transform::TransformSystems::Propagate).after(crate::tess::TessSet).in_set(crate::mode::RaceSystems));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .init_resource::<ExtractedSparkles>()
@@ -88,14 +88,15 @@ fn game(v: Vec3) -> Vec3 {
     Vec3::new(v.x, -v.z, v.y)
 }
 
-/// This frame's sparkles at the camera (`bezier_draw_sparkles`): the near
-/// flagged patches at the finest level, their count by size and the
-/// Surface setting, lit by the camera's up axis through the sparkle matrix;
-/// only patches the draw test passes (`crate::stream`), as the sparkles go
-/// with a patch's draw.
-fn scatter(terrain: Option<Res<crate::trail::Terrain>>, stream: Option<Res<crate::stream::WorldStream>>, cameras: Query<(&GlobalTransform, &Projection), With<Camera3d>>, mut sparkles: ResMut<Sparkles>) {
+/// This frame's sparkles at the camera (`sparkles_draw_all` `0x38D4B8`,
+/// `bezier_draw_sparkles`): the flagged patches of the frame's 8 × 8 list
+/// and its mixed patches with an edge of 8, in that order (`crate::tess`:
+/// at most 50 and 75, of the patches the view's cull kept), their count by
+/// size and the Surface setting, lit by the camera's up axis through the
+/// sparkle matrix.
+fn scatter(terrain: Option<Res<crate::trail::Terrain>>, tess: Option<Res<crate::tess::TerrainTess>>, cameras: Query<(&GlobalTransform, &Projection), With<Camera3d>>, mut sparkles: ResMut<Sparkles>) {
     sparkles.points.clear();
-    let (Some(terrain), Some((camera, projection))) = (terrain, cameras.iter().next()) else { return };
+    let (Some(terrain), Some(tess), Some((camera, projection))) = (terrain, tess, cameras.iter().next()) else { return };
     let Some((fov, _)) = crate::projection::fov_aspect(projection) else { return };
     let (near, far) = match projection {
         Projection::Custom(c) => c.get::<crate::projection::Clipped>().map_or((30.0, 30000.0), |p| (p.near * 100.0, p.far * 100.0)),
@@ -110,8 +111,8 @@ fn scatter(terrain: Option<Res<crate::trail::Terrain>>, stream: Option<Res<crate
     let light = sparkle::light_direction(&sparkle::sparkle_matrix(eye), clip_z);
     let surface = sparkles.surface.value;
     let mut points = Vec::new();
-    for patch in terrain.0.patches_near(eye, 3000.0) {
-        if !sparkle::flagged(patch) || !sparkle::finest(patch, eye) || stream.as_ref().is_some_and(|s| !s.streaming.cache.patch_drawn(patch.stream.0, patch.stream.1)) {
+    for patch in tess.lists.finest().filter_map(|f| terrain.0.patch(f.patch as usize)) {
+        if !sparkle::flagged(patch) {
             continue;
         }
         let n = sparkle::count(patch, surface);

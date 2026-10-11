@@ -2,7 +2,10 @@
 // `TerrainShadowMaterial`): Bevy's own mesh vertex shader's position, normal
 // and coordinates, and whether the vertex lies past the far plane, for the
 // kind-1 and -2 programs' clip test (docs/code/render.md, "The clip test"):
-// a triangle with a vertex past the far plane isn't drawn.
+// a triangle with a vertex past the far plane isn't drawn. With
+// `TERRAIN_PATCH` (the terrain's own meshes), a patch the frame's lists
+// leave out (`tess.rs`: past its list's limit, or behind an occluder) has
+// every vertex put at one point, so none of its triangles is drawn.
 
 #import bevy_pbr::{mesh_functions, view_transformations::position_world_to_clip}
 
@@ -18,7 +21,15 @@ struct Vertex {
 #ifdef VERTEX_UVS_B
     @location(3) uv_b: vec2<f32>,
 #endif
+#ifdef TERRAIN_PATCH
+    @location(8) patch_index: u32,
+#endif
 }
+
+#ifdef TERRAIN_PATCH
+// A bit per patch, set for those not drawn this frame (`TerrainMaterial`).
+@group(#{MATERIAL_BIND_GROUP}) @binding(7) var<storage, read> hidden: array<u32>;
+#endif
 
 // As the fragment shaders (`gs_terrain.wgsl`, `gs_terrain_shadow.wgsl`)
 // declare it.
@@ -42,6 +53,11 @@ fn vertex(vertex: Vertex) -> TerrainVertexOutput {
     // Past the far plane: the clip's depth below 0 (Bevy's depth is
     // reversed, 0 at the far plane; `projection.rs`).
     out.past_far = select(0.0, 1.0, out.position.z < 0.0);
+#ifdef TERRAIN_PATCH
+    if ((hidden[vertex.patch_index >> 5u] >> (vertex.patch_index & 31u)) & 1u) != 0u {
+        out.position = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+#endif
 #ifdef VERTEX_NORMALS
     out.world_normal = mesh_functions::mesh_normal_local_to_world(vertex.normal, vertex.instance_index);
 #endif

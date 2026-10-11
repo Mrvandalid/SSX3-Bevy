@@ -180,9 +180,9 @@ fn cast(
         let reach = ((a1 - a0).powi(2) + (b1 - b0).powi(2)).sqrt() * 0.5;
         for i in terrain.0.indices_near(centre, reach) {
             let Some(p) = terrain.0.patch(i) else { continue };
-            // The 8 × 8 and mixed patches, as the terrain is drawn this
+            // The patches drawn from the 8 × 8 and mixed lists this
             // frame (`crate::tess`; `bezier_patch_shadow_mask`).
-            if tess.lod(i).takes_shadows() && frame.touches(Vec3::from(p.bounds_min), Vec3::from(p.bounds_max)) {
+            if tess.takes_shadows(i) && frame.touches(Vec3::from(p.bounds_min), Vec3::from(p.bounds_max)) {
                 *masks.entry(i).or_default() |= 1 << k;
             }
         }

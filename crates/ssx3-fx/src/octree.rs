@@ -13,6 +13,9 @@
 
 use glam::Vec3;
 
+use crate::occluder::{Occluders, SphereTest, sphere_test};
+use crate::view::{BoxTest, View, box_test};
+
 /// What a cell grows by, of its side, on every face: the key's
 /// (gp−0x2DFC), the cell test's (gp−0x2E04) and the walkers' (gp−0x2D48 …
 /// gp−0x2D34), all 0.2.
@@ -260,6 +263,100 @@ impl<T> Octree<T> {
                 self.walk(child, Key { level: key.level - 1, cell }, lo, hi, out);
             }
         }
+    }
+}
+
+/// The order the view's walk visits a node's children (`world_octree_cull`
+/// `0x22A820`, unrolled): x changing first, then y, then z, each step one
+/// bit (slots by [`slot`]'s bits: x 4, y 2, z 1).
+const VIEW_WALK: [usize; 8] = [0, 4, 6, 2, 3, 7, 5, 1];
+
+/// The nodes the view's walk keeps (`world_draw_view_cull` `0x22ADC8`):
+/// those wholly inside the view (the context's `+0x98`, also every node
+/// below one) and those crossing it (`+0x109C`), each in the order the walk
+/// filed it with the occluders still tested for it (bit k: volume k); and
+/// the nodes an occluder dropped (with all below them).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ViewNodes {
+    pub inside: Vec<(usize, u8)>,
+    pub crossing: Vec<(usize, u8)>,
+    pub occluded: Vec<usize>,
+}
+
+impl<T> Octree<T> {
+    /// The view's walk (`world_draw_view_cull` `0x22ADC8` down each root in
+    /// turn, 0 to 7, with `world_octree_cull` `0x22A820`).
+    pub fn view_walk(&self, view: &View, occluders: &Occluders) -> ViewNodes {
+        let mut out = ViewNodes::default();
+        let mask = ((1_u32 << occluders.volumes.len()) - 1) as u8;
+        for root in self.roots.iter().flatten() {
+            self.view_cell(root.node, root.key, false, mask, view, occluders, &mut out);
+        }
+        out
+    }
+
+    /// `world_octree_cull` for one cell. Under a cell wholly inside the
+    /// view the box test is skipped (inside); else the cell's box grown by
+    /// 0.2 a side ((cell − 0.2) × side … (cell + 1.2) × side, `0x441D30`,
+    /// `0x441D40`) goes through the view's clip matrix (VU0 routine 174,
+    /// [`box_test`]): outside, nothing below is visited. Then each occluder
+    /// still on tests the cell's sphere (its middle, side × 1.2124355,
+    /// routine 297): inside one, the cell and all below it are dropped;
+    /// wholly outside one, that one is off for the cell and below. The cell
+    /// goes on the inside or crossing list, then down to its children in
+    /// [`VIEW_WALK`] order, to level 11.
+    #[allow(clippy::too_many_arguments)]
+    fn view_cell(&self, node: usize, key: Key, inside: bool, mut mask: u8, view: &View, occluders: &Occluders, out: &mut ViewNodes) {
+        let s = side(key.level);
+        let verdict = if inside {
+            BoxTest::Inside
+        } else {
+            let at = Vec3::new(key.cell[0] as f32 * s, key.cell[1] as f32 * s, key.cell[2] as f32 * s);
+            box_test(view, at + Vec3::splat(-MARGIN * s), at + Vec3::splat((1.0 + MARGIN) * s))
+        };
+        if verdict == BoxTest::Outside {
+            return;
+        }
+        if mask != 0 {
+            let middle = Vec3::new((key.cell[0] as f32 + 0.5) * s, (key.cell[1] as f32 + 0.5) * s, (key.cell[2] as f32 + 0.5) * s);
+            let r = s * crate::occluder::cell_radius();
+            for (k, v) in occluders.volumes.iter().enumerate() {
+                if mask & 1 << k == 0 {
+                    continue;
+                }
+                match sphere_test(v, middle, r) {
+                    SphereTest::Inside => {
+                        out.occluded.push(node);
+                        return;
+                    }
+                    SphereTest::Outside => mask &= !(1 << k),
+                    SphereTest::Crossing => {}
+                }
+            }
+        }
+        let inside = verdict == BoxTest::Inside;
+        if inside { &mut out.inside } else { &mut out.crossing }.push((node, mask));
+        if key.level == MIN_LEVEL {
+            return;
+        }
+        for slot in VIEW_WALK {
+            let Some(child) = self.nodes[node].children[slot] else { continue };
+            let bits = [slot >> 2 & 1, slot >> 1 & 1, slot & 1];
+            let cell = std::array::from_fn(|a| key.cell[a] * 2 + bits[a] as i32);
+            self.view_cell(child, Key { level: key.level - 1, cell }, inside, mask, view, occluders, out);
+        }
+    }
+
+    /// A node's list, newest first (its order linked from the head).
+    pub fn list(&self, node: usize) -> impl Iterator<Item = &T> {
+        self.nodes[node].others.iter().rev()
+    }
+
+    /// Every entry of a node and the nodes below it.
+    pub fn subtree(&self, node: usize) -> Vec<&T> {
+        let mut out = Vec::new();
+        self.take_all(node, &mut out);
+        out
     }
 }
 

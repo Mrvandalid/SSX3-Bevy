@@ -6,14 +6,28 @@
 //! changed are tessellated again. The rest of the terrain, every edge at 4,
 //! stays as it was built. The riders' shadows redraw patches at the counts
 //! chosen here (`crate::shadow`), so their depths are the terrain's own.
+//!
+//! **The frame's lists** ([`ssx3_fx::patch_lists`]): the view drawn is
+//! walked down the patches' octree as `world_draw_view_cull` (`0x22ADC8`)
+//! walks it, each patch it keeps filed into the Bézier manager's four lists
+//! (`bezier_man_submit` `0x38ACE0`) with their limits. A patch past its
+//! list's limit, or dropped by an occluder, isn't drawn: its bit is set in
+//! the terrain materials' `hidden` buffer and the vertex shader folds its
+//! triangles to a point. The rest of what the walk leaves out is out of the
+//! view, which the GPU's clipping leaves out as well. The sparkles
+//! (`crate::sparkle`) and the shadow pass (`crate::shadow`) take their
+//! patches from the lists.
 
 use std::collections::HashMap;
 
 use bevy::asset::{AssetEventSystems, RenderAssetUsages};
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
+use bevy::render::storage::ShaderBuffer;
 use ssx3_formats::world::mesh::{self, LOD_FAR, LOD_NEAR, Lod, MeshData};
 use ssx3_formats::world::patch::Patch;
+use ssx3_fx::octree::Octree;
+use ssx3_fx::patch_lists::{self, Lists};
 
 use crate::world::to_bevy;
 
@@ -21,7 +35,14 @@ pub struct TessPlugin;
 
 impl Plugin for TessPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(PostUpdate, retessellate.in_set(TessSet).after(bevy::transform::TransformSystems::Propagate).before(AssetEventSystems).in_set(crate::mode::RaceSystems));
+        app.add_systems(
+            PostUpdate,
+            (file_lists.after(crate::in_view::InViewSet), retessellate)
+                .in_set(TessSet)
+                .after(bevy::transform::TransformSystems::Propagate)
+                .before(AssetEventSystems)
+                .in_set(crate::mode::RaceSystems),
+        );
     }
 }
 
@@ -62,6 +83,15 @@ pub(crate) struct TerrainTess {
     lods: HashMap<usize, Lod>,
     /// The cells last built with a patch finer than 4 × 4.
     active: Vec<usize>,
+    /// The patches by the octree's cells (each node's patch list, `+0x24`).
+    tree: Octree<u32>,
+    /// This frame's lists.
+    pub lists: Lists,
+    /// Each patch's list this frame (`u8::MAX`: in none).
+    listed: Vec<u8>,
+    /// The terrain materials' `hidden` buffer, and the bits last put in it.
+    hidden: Handle<ShaderBuffer>,
+    bits: Vec<u32>,
 }
 
 /// The side of the squares the patches are found by (cm): 50 m.
@@ -72,8 +102,12 @@ fn square(x: f32, y: f32) -> (i32, i32) {
 }
 
 impl TerrainTess {
-    /// The cells over `patches`, the world's patches in order.
-    pub fn new<'a>(cells: Vec<Cell>, patches: impl ExactSizeIterator<Item = &'a Patch>) -> Self {
+    /// The cells over `patches`, the world's patches in order, with the
+    /// terrain materials' `hidden` buffer ([`hidden_buffer`]). The octree
+    /// takes the patches in that order, each at the head of its cell's list
+    /// (`octree_insert` `0x3286E8`, from `chunkresolve_block_loaded` as each
+    /// patch block arrives).
+    pub fn new<'a>(cells: Vec<Cell>, patches: impl ExactSizeIterator<Item = &'a Patch>, hidden: Handle<ShaderBuffer>) -> Self {
         let mut cell_of = vec![u32::MAX; patches.len()];
         for (c, cell) in cells.iter().enumerate() {
             for &k in &cell.patches {
@@ -81,7 +115,10 @@ impl TerrainTess {
             }
         }
         let mut squares: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
+        let mut tree = Octree::default();
+        let count = patches.len();
         for (k, p) in patches.enumerate() {
+            tree.insert(Vec3::from(p.bounds_min), Vec3::from(p.bounds_max), k as u32);
             let (lo, hi) = (square(p.bounds_min[0], p.bounds_min[1]), square(p.bounds_max[0], p.bounds_max[1]));
             for x in lo.0..=hi.0 {
                 for y in lo.1..=hi.1 {
@@ -89,13 +126,42 @@ impl TerrainTess {
                 }
             }
         }
-        TerrainTess { cells, cell_of, squares, ..default() }
+        TerrainTess { cells, cell_of, squares, tree, listed: vec![u8::MAX; count], hidden, bits: vec![0; count.div_ceil(32).max(1)], ..default() }
+    }
+
+    /// Whether patch `k` is drawn from the 8 × 8 list or the mixed one this
+    /// frame, the patches the shadow pass tests
+    /// (`bezier_patch_shadow_mask` `0x38C558`).
+    pub fn takes_shadows(&self, k: usize) -> bool {
+        self.listed.get(k).is_some_and(|&l| l == 2 || l == 3)
     }
 
     /// Patch `k`'s tessellation this frame.
     pub fn lod(&self, k: usize) -> Lod {
         self.lods.get(&k).copied().unwrap_or(Lod::COARSEST)
     }
+}
+
+/// The terrain materials' `hidden` buffer for `patches` patches, every bit
+/// clear.
+pub(crate) fn hidden_buffer(patches: usize) -> ShaderBuffer {
+    ShaderBuffer::new(&vec![0_u8; patches.div_ceil(32).max(1) * 4], RenderAssetUsages::default())
+}
+
+/// A terrain cell's mesh: `patches` (index and patch) at their counts, each
+/// vertex carrying its patch's index ([`crate::gs::ATTRIBUTE_PATCH`]), and
+/// its vertex count.
+pub(crate) fn cell_mesh<'a>(patches: impl IntoIterator<Item = (usize, &'a Patch, Lod)>, normals: bool) -> (Mesh, usize) {
+    let mut m = MeshData::default();
+    let mut owner = Vec::new();
+    for (k, p, lod) in patches {
+        mesh::tessellate_patch(&mut m, p, lod, normals);
+        owner.resize(m.positions.len(), k as u32);
+    }
+    let n = m.positions.len();
+    let mut out = terrain_mesh(m, normals);
+    out.insert_attribute(crate::gs::ATTRIBUTE_PATCH, owner);
+    (out, n)
 }
 
 /// A terrain mesh in Bevy's axes: positions, the texture's and the
@@ -164,9 +230,52 @@ fn retessellate(cameras: Query<&GlobalTransform, With<Camera3d>>, terrain: Optio
         }
         if finer != cell.built {
             let lod = |k: usize| lods.get(&k).copied().unwrap_or(Lod::COARSEST);
-            let m = mesh::tessellate(cell.patches.iter().filter_map(|&k| Some((terrain.0.patch(k)?, lod(k)))), cell.normals);
-            let _ = meshes.insert(&cell.mesh, terrain_mesh(m, cell.normals));
+            let (m, _) = cell_mesh(cell.patches.iter().filter_map(|&k| Some((k, terrain.0.patch(k)?, lod(k)))), cell.normals);
+            let _ = meshes.insert(&cell.mesh, m);
             cell.built = finer;
         }
+    }
+}
+
+/// This frame's lists for the view drawn (`crate::in_view`'s, with its
+/// occluders); the patches they leave out that the view would show go into
+/// the terrain materials' `hidden` buffer when they change.
+fn file_lists(
+    terrain: Option<Res<crate::trail::Terrain>>,
+    tess: Option<ResMut<TerrainTess>>,
+    view: Res<crate::in_view::ViewOccluders>,
+    stream: Option<Res<crate::stream::WorldStream>>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
+) {
+    let (Some(terrain), Some(mut tess)) = (terrain, tess) else { return };
+    let tess = &mut *tess;
+    for f in tess.lists.lists.iter().flatten() {
+        tess.listed[f.patch as usize] = u8::MAX;
+    }
+    let Some(v) = view.1 else {
+        tess.lists = Lists::default();
+        return;
+    };
+    let started = std::time::Instant::now();
+    let drawn = |p: &Patch| stream.as_ref().is_none_or(|s| s.streaming.cache.patch_drawn(p.stream.0, p.stream.1));
+    tess.lists = patch_lists::file(&tess.tree, |k| terrain.0.patch(k as usize), drawn, &v, &view.0);
+    for (l, list) in tess.lists.lists.iter().enumerate() {
+        for f in list {
+            tess.listed[f.patch as usize] = l as u8;
+        }
+    }
+    let mut bits = vec![0_u32; tess.bits.len()];
+    for &k in tess.lists.over.iter().chain(&tess.lists.occluded) {
+        bits[k as usize >> 5] |= 1 << (k & 31);
+    }
+    if bits != tess.bits {
+        if let Some(mut buffer) = buffers.get_mut(&tess.hidden) {
+            buffer.data = Some(bits.iter().flat_map(|b| b.to_le_bytes()).collect());
+        }
+        tess.bits = bits;
+    }
+    if std::env::var_os("SSX3_LISTS").is_some() {
+        let n = tess.lists.offered;
+        info!("terrain lists: offered {} {} {} {}, over {}, occluded {}, {:.3} ms", n[0], n[1], n[2], n[3], tess.lists.over.len(), tess.lists.occluded.len(), started.elapsed().as_secs_f64() * 1000.0);
     }
 }

@@ -83,9 +83,11 @@ impl InView {
 #[derive(Resource, Default)]
 pub struct Curtains(pub Vec<(u8, Curtain)>);
 
-/// The occluders `occluder_select` picked this frame for the view drawn.
+/// The occluders `occluder_select` picked this frame for the view drawn,
+/// and that view (none without an active camera): the terrain's lists
+/// (`crate::tess`) are filed for it.
 #[derive(Resource, Default)]
-pub struct ViewOccluders(pub Occluders);
+pub struct ViewOccluders(pub Occluders, pub Option<View>);
 
 /// Where an instance sits in the world's octree for the occluders' walk:
 /// its root's cell and its own (`octree_key` of its box), and its sphere
@@ -174,6 +176,7 @@ fn decide(
     let last_race = last_race.get(&race_epoch);
     in_view.0.clear();
     occluders.0 = Occluders::default();
+    occluders.1 = None;
     let Some((place, chasing, (fov, aspect, near, far), [sx, sy])) = cameras.iter().find(|(c, ..)| c.is_active).and_then(|(_, g, p, chasing)| Some((g, chasing, crate::projection::planes(p)?, crate::projection::scale(p)))) else { return };
     // The letterbox's window (`ssx3_ride::nis::Letterbox`) scales the
     // projection, widening the view, and clips the race camera's picture
@@ -196,6 +199,7 @@ fn decide(
     if let Some(curtains) = &curtains {
         occluders.0 = pick(&v, curtains, stream.as_deref());
     }
+    occluders.1 = Some(v);
     let Some(ride) = ride else { return };
     let alpha = fixed.overstep_fraction();
     // Each racer's hips bone in the world (game axes, cm).

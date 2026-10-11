@@ -164,7 +164,16 @@ pub struct TerrainMaterial {
     #[texture(5)]
     #[sampler(6)]
     pub env: Option<Handle<Image>>,
+    /// The patches not drawn this frame, a bit each by the patch's index
+    /// (`crate::tess`: past their list's limit or behind an occluder),
+    /// shared by every terrain material.
+    #[storage(7, read_only)]
+    pub hidden: Handle<bevy::render::storage::ShaderBuffer>,
 }
+
+/// Each terrain vertex's patch, its index among the world's patches, for
+/// [`TerrainMaterial::hidden`].
+pub const ATTRIBUTE_PATCH: bevy::mesh::MeshVertexAttribute = bevy::mesh::MeshVertexAttribute::new("SSX3_Patch", 0x5533_0001, bevy::render::render_resource::VertexFormat::Uint32);
 
 #[derive(ShaderType, Clone, Copy, Debug, Default)]
 pub struct TerrainParams {
@@ -205,8 +214,25 @@ impl Material for TerrainMaterial {
         "embedded://ssx3_game/gs_terrain.wgsl".into()
     }
 
-    fn specialize(_: &MaterialPipeline, descriptor: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, _: MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
+    /// The vertices' patch index ([`ATTRIBUTE_PATCH`]) at location 8, when
+    /// the mesh has it, for the shader's [`TerrainMaterial::hidden`] test.
+    fn specialize(_: &MaterialPipeline, descriptor: &mut RenderPipelineDescriptor, layout: &MeshVertexBufferLayoutRef, _: MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
         gs_pipeline(descriptor);
+        if layout.0.contains(ATTRIBUTE_PATCH) {
+            let mut attributes = vec![Mesh::ATTRIBUTE_POSITION.at_shader_location(0)];
+            if layout.0.contains(Mesh::ATTRIBUTE_NORMAL) {
+                attributes.push(Mesh::ATTRIBUTE_NORMAL.at_shader_location(1));
+            }
+            if layout.0.contains(Mesh::ATTRIBUTE_UV_0) {
+                attributes.push(Mesh::ATTRIBUTE_UV_0.at_shader_location(2));
+            }
+            if layout.0.contains(Mesh::ATTRIBUTE_UV_1) {
+                attributes.push(Mesh::ATTRIBUTE_UV_1.at_shader_location(3));
+            }
+            attributes.push(ATTRIBUTE_PATCH.at_shader_location(8));
+            descriptor.vertex.buffers = vec![layout.0.get_layout(&attributes)?];
+            descriptor.vertex.shader_defs.push("TERRAIN_PATCH".into());
+        }
         Ok(())
     }
 }

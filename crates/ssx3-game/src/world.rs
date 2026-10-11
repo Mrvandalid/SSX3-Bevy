@@ -65,6 +65,7 @@ fn load(
     mut images: ResMut<Assets<Image>>,
     mut bindposes: ResMut<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
     career: Res<crate::save::Career>,
+    mut buffers: ResMut<Assets<bevy::render::storage::ShaderBuffer>>,
 ) {
     if let Some(rider) = &args.anim {
         crate::anim_viewer::setup(&mut commands, &mut meshes, &mut materials, &mut rider_materials, &mut images, &mut bindposes, &args, rider);
@@ -132,7 +133,7 @@ fn load(
         let material = materials.add(StandardMaterial { perceptual_roughness: 0.95, cull_mode: None, double_sided: true, ..default() });
         commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(material)));
     } else {
-        vertices = spawn_terrain(&w, &mut commands, &mut meshes, &mut terrain_materials, &mut images, &mut textures);
+        vertices = spawn_terrain(&w, &mut commands, &mut meshes, &mut terrain_materials, &mut images, &mut textures, &mut buffers);
     }
 
     if !args.no_models {
@@ -327,8 +328,12 @@ fn spawn_terrain(
     materials: &mut Assets<crate::gs::TerrainMaterial>,
     images: &mut Assets<Image>,
     textures: &mut TextureCache,
+    buffers: &mut Assets<bevy::render::storage::ShaderBuffer>,
 ) -> usize {
     use crate::gs::{TerrainMaterial, TerrainParams};
+    // The patches the frame's lists leave out (`crate::tess`), shared by
+    // every group's material.
+    let hidden = buffers.add(crate::tess::hidden_buffer(w.patches.len()));
     // Grouped by texture, lightmap, the clamp and environment flags and the
     // environment pass's texture (the patch's `+0x1A4`; -1 without the pass).
     let mut groups: std::collections::BTreeMap<TerrainKey, Vec<Numbered>> = Default::default();
@@ -350,7 +355,7 @@ fn spawn_terrain(
         }
         let with_normals = env.is_some();
         looks.groups.insert((texture_id, lightmap_id, flags, env_id), (texture.clone(), lightmap.clone(), params, env.clone()));
-        let material = materials.add(TerrainMaterial { params, texture, lightmap, env });
+        let material = materials.add(TerrainMaterial { params, texture, lightmap, env, hidden: hidden.clone() });
         // One mesh per cell of the group's patches, so that those past the
         // far plane or out of view are culled whole (the game culls each
         // patch against the frustum), and per location and leaf page, which
@@ -361,16 +366,16 @@ fn spawn_terrain(
             cells.entry(((centre(0) / TERRAIN_CELL).floor() as i32, (centre(1) / TERRAIN_CELL).floor() as i32, p.stream.0, p.stream.1)).or_default().push((k, p));
         }
         for ((_, _, location, page), c) in cells {
-            let m = mesh::tessellate(c.iter().map(|&(_, p)| (p, mesh::Lod::COARSEST)), with_normals);
-            vertices += m.positions.len();
-            let handle = meshes.add(crate::tess::terrain_mesh(m, with_normals));
+            let (m, n) = crate::tess::cell_mesh(c.iter().map(|&(k, p)| (k, p, mesh::Lod::COARSEST)), with_normals);
+            vertices += n;
+            let handle = meshes.add(m);
             commands.spawn((Mesh3d(handle.clone()), MeshMaterial3d(material.clone()), Visibility::default(), crate::stream::Streamed { location, page }));
             cells_built.push(crate::tess::Cell::new(handle, c.iter().map(|&(k, _)| k).collect(), with_normals));
         }
     }
     commands.insert_race_resource(looks);
     info!("terrain: {} meshes", cells_built.len());
-    commands.insert_race_resource(crate::tess::TerrainTess::new(cells_built, w.patches.iter().map(|(_, p)| p)));
+    commands.insert_race_resource(crate::tess::TerrainTess::new(cells_built, w.patches.iter().map(|(_, p)| p), hidden));
     vertices
 }
 

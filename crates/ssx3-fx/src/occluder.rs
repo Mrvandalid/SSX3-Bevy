@@ -104,7 +104,7 @@ pub fn sphere_inside(v: &Volume, centre: Vec3, radius: f32) -> bool {
 /// A cell's sphere's radius over its side (gp−0x51E8, and gp−0x51EC for a
 /// cell inside the view: both 1.2124355, √3 × 0.7, the cell grown by 0.2 a
 /// side).
-fn cell_radius() -> f32 {
+pub(crate) fn cell_radius() -> f32 {
     f32::from_bits(0x3F9B_3116)
 }
 
