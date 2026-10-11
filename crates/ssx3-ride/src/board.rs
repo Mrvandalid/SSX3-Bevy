@@ -1461,21 +1461,21 @@ impl Board {
         }
     }
 
-    /// The wall turn on the frame (`rider_wall_turn_check` turning): the root
-    /// moves by twice the hips' offset in the model's ground plane (its
-    /// local translation × the size, the height dropped) turned into the
-    /// frame, the stance switches (`rider_switch_stance`; the root itself
-    /// doesn't turn, so with the π the air adds to the drawn spin the drawn
-    /// rider turns round to face the landing) and the predictor starts
-    /// again from there.
+    /// The wall turn on the frame (`rider_wall_turn_check` turning,
+    /// `0x114DB8`): the root moves by twice the hips bone's local
+    /// translation (× the model's scale, its height dropped) turned by the
+    /// root's rotation (`+0x120`: along its side and forward), the stance
+    /// switches (`rider_switch_stance`; the root itself doesn't turn, so
+    /// with the π the air adds to the drawn spin the drawn rider turns round
+    /// to face the landing) and the predictor starts again from there. The
+    /// game turns the model round in its root bones (`anim_turn_roots`), so
+    /// its hips' translation is the port's pose's turned by π with the
+    /// stance flag.
     pub fn wall_turn_round(&mut self) {
-        let r = crate::crash::Axes::drawn(self.heading, self.normal, 0.0, 0.0, 0.0);
+        let r = crate::crash::Axes::drawn(self.heading, self.up, 0.0, 0.0, 0.0);
         let turn = if self.stance() { -1.0 } else { 1.0 };
         let h = self.hips_pivot;
-        // (The side reversed against the pose's mapping: so the move agrees
-        // with trace 6's two wall turns, 35.6 cm to the side and −2.4 cm
-        // along, in both stances.)
-        self.pos += (-r.side * h.x + r.forward * h.y) * (2.0 * turn);
+        self.pos += (r.side * h.x + r.forward * h.y) * (2.0 * turn);
         self.switch_stance();
         self.predict();
     }
