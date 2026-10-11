@@ -806,6 +806,24 @@ impl Screen {
         e.flags |= flag::READY;
     }
 
+    /// The strings looked up again for every text with a key and every
+    /// list box choice with one (the root's `+0x84`, after a new language).
+    pub fn refresh_strings(&mut self, ctx: &Ctx) {
+        for k in 0..self.elements.len() {
+            match &mut self.elements[k].data {
+                Data::Text(_) => self.refresh_text(ctx, k),
+                Data::ListBox(l) => {
+                    for item in l.items.iter_mut().filter(|i| i.key != 0) {
+                        if let Some(s) = ctx.strings.get(item.key) {
+                            item.text = s.encode_utf16().collect();
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// `ui_text_set_raw` (`0x3A07A0`, `0x3A07C0`): the key cleared and the
     /// text itself split into lines ([`split_lines`]) when shorter than 511
     /// characters, never wrapped (its refresh needs a key).

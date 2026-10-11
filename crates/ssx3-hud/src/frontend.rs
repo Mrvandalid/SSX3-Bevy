@@ -68,6 +68,13 @@ pub mod id {
     pub const RADIO: u32 = 17;
     pub const UBER_TRICKS: u32 = 18;
     pub const CAREER_STATS: u32 = 0x2A;
+    /// The options' screens (`crate::optscreens`).
+    pub const OPT_GAME: u32 = 28;
+    pub const OPT_SOUND: u32 = 29;
+    pub const OPT_HUD: u32 = 30;
+    pub const OPT_CONTROL: u32 = 31;
+    /// `cFEPopupOptionReset`'s (its own id the hash of `111resetopts`).
+    pub const RESET_OPTS: u32 = 0x104;
     pub const GALLERY: u32 = 0x2F;
     pub const OPTIONS: u32 = 24;
     /// The keyboard's (`cKeyboardPopup`'s own id is 0, which the title has
@@ -269,6 +276,13 @@ pub enum Request {
     /// The uber tricks' records changed (`bagt_commit`, and `econ_spend`'s
     /// money after buying): the character's 15 records at `+0xBE6`.
     Tricks { player: u8, character: u8, records: [u8; 0x5A], money: i32 },
+    /// The options word changed by an options screen (`0x535010`); its
+    /// sound settings to be given the sound object.
+    Options(u32),
+    /// A new language (bits 22–24): the strings loaded again in it.
+    Language(u32),
+    /// The slots' controller settings changed (NewPlayer, committed).
+    Controls([crate::optscreens::Controls; 2]),
     /// A cheat code accepted (`fe_cheat_code`): what it gives profile 0's
     /// characters.
     CheatCode(crate::options::Cheat),
@@ -333,6 +347,19 @@ enum Kind {
     Options(crate::options::Options),
     /// `cFEStateUberTrick` (id 18, vtable `0x46C900`).
     UberTricks(Box<crate::ubertricks::UberTricks>),
+    /// `cFEStateOptionsGame` (id 28, vtable `0x46C330`).
+    OptGame,
+    /// `cFEStateOptionsSound` (id 29, vtable `0x46C260`).
+    OptSound,
+    /// `cFEStateOptionsHUD` (id 30, vtable `0x46C190`).
+    OptHud,
+    /// `cFEStateOptionsController` (id 31, vtable `0x46C0C0`).
+    OptControl(crate::optscreens::Control),
+    /// `cFEPopupOptionReset` (a child; `+0x48` the answer): the options'
+    /// screens' reset question, or with `save` the options menu's save
+    /// question (its `reset text` set to `kT_FESaveOptionsQuesPS2` as it
+    /// opens, `fe_options_child_news`'s 0x15).
+    ResetOpts { yes: bool, save: bool },
     /// `cFEStateCareerStats` (id 0x2A, vtable `0x473478`).
     CareerStats(Box<crate::careerstats::CareerStats>),
     /// The reward galleries (`fe_gallery_new`, id 0x2F).
@@ -387,6 +414,11 @@ impl Kind {
             Kind::Options(_) => id::OPTIONS,
             Kind::UberTricks(_) => id::UBER_TRICKS,
             Kind::CareerStats(_) => id::CAREER_STATS,
+            Kind::OptGame => id::OPT_GAME,
+            Kind::OptSound => id::OPT_SOUND,
+            Kind::OptHud => id::OPT_HUD,
+            Kind::OptControl(_) => id::OPT_CONTROL,
+            Kind::ResetOpts { .. } => id::RESET_OPTS,
             Kind::Gallery(_) => id::GALLERY,
             Kind::Popup { .. } => id::POPUP,
             Kind::Rules { .. } | Kind::Brag(_) => id::RULES,
@@ -490,6 +522,10 @@ struct Core {
     /// Each named combination's name and parts spelled, by id (the career
     /// stats' monster tricks).
     combos: Vec<(String, String)>,
+    /// The options word (`0x535010`) and the slots' controller settings,
+    /// which the options' screens show and change.
+    options: u32,
+    controls: [crate::optscreens::Controls; 2],
     /// NewPlayer's slots' names (`newplayer_name` `0x147170`), which the
     /// nickname's keyboard starts from and sets (`0x147138`).
     slot_names: [String; 2],
@@ -551,6 +587,8 @@ impl Frontend {
             rooms: rooms::Tables::default(),
             records: vec![rooms::Record::default(); 10],
             combos: Vec::new(),
+            options: 0,
+            controls: [crate::optscreens::Controls::default(); 2],
             slot_names: [crate::overlay::slot_name(ctx.strings, 0), crate::overlay::slot_name(ctx.strings, 1)],
             songs: Vec::new(),
             changed: crate::options::Changed::default(),
@@ -632,6 +670,16 @@ impl Frontend {
 
     /// Each character's career as the rooms read it ([`rooms::Record`], by
     /// character number).
+    /// The options word (`0x535010`) the options' screens start from.
+    pub fn set_options(&mut self, word: u32) {
+        self.core.options = word;
+    }
+
+    /// The slots' controller settings.
+    pub fn set_controls(&mut self, controls: [crate::optscreens::Controls; 2]) {
+        self.core.controls = controls;
+    }
+
     /// The named combinations' names and parts spelled, by id
     /// (`trick_name_spell`, `trick_named_combo_name`).
     pub fn set_combos(&mut self, combos: Vec<(String, String)>) {
@@ -703,6 +751,16 @@ impl Frontend {
     /// over a race writes too: `Setup::choose`).
     pub fn set_setup(&mut self, setup: Setup) {
         self.core.setup = setup;
+    }
+
+    /// The strings changed (a new language, `fe_optgame_event`): every
+    /// screen's texts and list boxes looked up again (the root's `+0x84`).
+    pub fn refresh_strings(&mut self, ctx: &Ctx) {
+        for st in &mut self.stack {
+            for screen in &mut st.screens {
+                screen.refresh_strings(ctx);
+            }
+        }
     }
 
     /// What the front end asked since last taken.
@@ -1238,6 +1296,56 @@ impl Frontend {
                 s.kind = Kind::Options(crate::options::Options::default());
                 self.load(ctx, s, "18options", true);
             }
+            // `fe_optgame_setup` (`0x188F98`): `19game_opt` with its thread 0,
+            // the rows.
+            Kind::OptGame => {
+                self.load(ctx, s, "19game_opt", true);
+                let mut screen = std::mem::take(&mut s.screens[0]);
+                let word = self.core.options;
+                {
+                    let mut owner = FeOwner { core: &mut self.core, kind: &mut s.kind };
+                    crate::optscreens::game_setup(ctx, &mut screen, &mut owner, word);
+                }
+                s.screens[0] = screen;
+            }
+            // `0x18A2D0`: `141advsettings` with its thread 0, filled.
+            Kind::OptSound => {
+                self.load(ctx, s, "141advsettings", true);
+                let word = self.core.options;
+                if let Some(screen) = s.screens.first_mut() {
+                    crate::optscreens::sound_setup(ctx, screen, word);
+                }
+            }
+            // `0x18C160`: `21hud_opt` with its thread 0, filled (`0x18C4B0`).
+            Kind::OptHud => {
+                self.load(ctx, s, "21hud_opt", true);
+                let mut screen = std::mem::take(&mut s.screens[0]);
+                let word = self.core.options;
+                {
+                    let mut owner = FeOwner { core: &mut self.core, kind: &mut s.kind };
+                    crate::optscreens::hud_fill(ctx, &mut screen, &mut owner, word);
+                }
+                s.screens[0] = screen;
+            }
+            // `0x18C6D8`: `22control` with its thread 0, the boxes.
+            Kind::OptControl(_) => {
+                self.load(ctx, s, "22control", true);
+                let controls = self.core.controls;
+                if let (Kind::OptControl(c), Some(screen)) = (&mut s.kind, s.screens.first_mut()) {
+                    *c = crate::optscreens::Control::setup(ctx, screen, &controls);
+                }
+            }
+            // `0x1DEA68`: `111resetopts` with its thread 0; the save
+            // question's text (`fe_options_child_news`'s 0x15).
+            Kind::ResetOpts { save, .. } => {
+                self.load(ctx, s, "111resetopts", true);
+                if save
+                    && let Some(screen) = s.screens.first_mut()
+                    && let Some(k) = screen.find_name("reset text")
+                {
+                    screen.set_text_key(k, name_hash("kT_FESaveOptionsQuesPS2"));
+                }
+            }
             // `fe_gallery_setup` (`0x1CF0F8`): `129 rewardgallery` with its
             // thread 0.
             Kind::Gallery(_) => self.load(ctx, s, "129 rewardgallery", true),
@@ -1555,7 +1663,7 @@ impl Frontend {
                 }
                 // `fe_state_start_restore_menu` (`0x186588`): `Menu` on the
                 // item it was on last time.
-                Kind::Title { .. } | Kind::MainMenu { .. } | Kind::CharSetup { .. } | Kind::Lodge { .. } | Kind::RiderDetail { lodge: true, .. } | Kind::RewardsRoom { .. } | Kind::Mountain(_) | Kind::Bio(_) | Kind::CheatChar(_) | Kind::Audio { .. } | Kind::Options(_) => {
+                Kind::Title { .. } | Kind::MainMenu { .. } | Kind::CharSetup { .. } | Kind::Lodge { .. } | Kind::RiderDetail { lodge: true, .. } | Kind::RewardsRoom { .. } | Kind::Mountain(_) | Kind::Bio(_) | Kind::CheatChar(_) | Kind::Audio { .. } | Kind::Options(_) | Kind::OptControl(_) => {
                     // `fe_audioopt_start` (`0x1963B0`) before the menu.
                     if let Kind::Audio { opts, .. } = &*owner.kind {
                         opts.start(&mut screen);
@@ -1695,6 +1803,8 @@ impl Frontend {
             }
             // `0x194E08`: the pads counted again.
             Kind::MainMenu { pads, .. } => *pads = self.core.pads,
+            // `fe_optcontrol_update` (`0x18D090`): the test rumbles.
+            Kind::OptControl(c) => c.update(),
             // `0x199970`.
             Kind::CharEquip(e) => {
                 if let Some(screen) = s.screens.first_mut() {
@@ -2050,15 +2160,17 @@ impl Core {
             // 44, the peak room: the trophy room for (peak << 16 | path).
             Kind::PeakRoom(p) => Next::State(Kind::TrophyRoom(Box::new(rooms::TrophyRoom::new(p.player, p.character, (choice >> 16) as usize, (choice & 0xFFFF) as usize, &self.rooms)))),
             // 24, the options: their screens by the item's value.
-            Kind::Options(_) => Next::Unported(match choice {
-                0x1C => "the game options (cFEStateOptionsGame)",
-                0x1D => "the sound options (cFEStateOptionsSound)",
-                0x1E => "the HUD options (cFEStateOptionsHUD)",
-                0x1F => "the controller options (cFEStateOptionsController)",
+            Kind::Options(_) => match choice {
+                0x1C => Next::State(Kind::OptGame),
+                0x1D => Next::State(Kind::OptSound),
+                0x1E => Next::State(Kind::OptHud),
+                0x1F => Next::State(Kind::OptControl(crate::optscreens::Control::default())),
+                _ => Next::Unported(match choice {
                 0x20 => "the save and load (cFEStateOptionsSaveLoad)",
                 0x24 => "the credits (cFEOptionsCredits)",
-                _ => "the options' save (the flow's 34)",
-            }),
+                    _ => "the options' save (the flow's 34)",
+                }),
+            },
             // 46, the rewards room: the reward galleries by kind (3 posters,
             // 4 cards, 5 art, 6 videos, 7 figures, 8 extra characters).
             // (`fe_gallery_<kind>_new(…, caller's slot, gp−0x1718)`.)
@@ -2136,6 +2248,8 @@ impl Core {
             // 18: the rider details (the lodge's in the lodge).
             Kind::UberTricks(u) => Next::State(Kind::RiderDetail { player: u.player, lodge: self.in_lodge, cheats: false }),
             Kind::CareerStats(c) => Next::State(Kind::RiderDetail { player: c.player, lodge: self.in_lodge, cheats: false }),
+            // 28–32, 36–38: the options.
+            Kind::OptGame | Kind::OptSound | Kind::OptHud | Kind::OptControl(_) => Next::State(Kind::Options(crate::options::Options::default())),
             Kind::Mountain(m) => {
                 if self.in_lodge {
                     Next::State(Kind::RiderDetail { player: 0, lodge: true, cheats: false })
@@ -2629,6 +2743,8 @@ impl Owner for FeOwner<'_> {
             }
             // `0x182878`.
             Kind::CheatChar(c) => return c.ask(ctx, screen, n, index),
+            // `0x18CD18`.
+            Kind::OptControl(_) => return crate::optscreens::Control::answer(screen, menu, n, &self.core.controls),
             // `0x196B40`.
             Kind::Audio { opts, .. } => return opts.answer(n, index),
             // `0x185A48`.
@@ -2706,7 +2822,11 @@ impl Owner for FeOwner<'_> {
 
     /// The rules' `+0xAC` (`0x191E40`): the pair `0` (the first row) the
     /// thread and the sound, the others the thread.
-    fn pair_query(&mut self, screen: &mut Screen, pair: usize, _n: u32) -> u32 {
+    fn pair_query(&mut self, screen: &mut Screen, pair: usize, n: u32) -> u32 {
+        // The game's and sound's (`0x1899A8`, `0x18A8F8`).
+        if matches!(self.kind, Kind::OptGame | Kind::OptSound) {
+            return crate::optscreens::pair_answer(n);
+        }
         if matches!(self.kind, Kind::Rules { .. }) && screen.elements[pair].hash != name_hash("0") { 0x100 } else { 0x101 }
     }
 
@@ -2738,6 +2858,11 @@ impl Owner for FeOwner<'_> {
             // (`0x1F4A80`), the buy popup's (`0x1CAF20`): 8 and 9 the
             // thread; else both.
             Kind::RiderDetail { .. } | Kind::BuyAttrib(_) | Kind::BuyPopup { .. } | Kind::Popup { .. } if (8..10).contains(&n) => 0x100,
+            // The options' screens' (`0x189990`; `0x18A8C8`, `0x18C2A8`) and
+            // the reset question's (`0x1DEAC8`).
+            Kind::OptGame => crate::optscreens::game_answer(n),
+            Kind::OptSound | Kind::OptHud => crate::optscreens::sound_answer(n),
+            Kind::ResetOpts { .. } => crate::optscreens::reset_answer(n),
             // The career stats' (`0x1F5660`): chosen, 8 and 9 the thread;
             // else both.
             Kind::CareerStats(_) if n == 6 || (8..10).contains(&n) => 0x100,
@@ -2948,6 +3073,51 @@ impl FeOwner<'_> {
                     crate::ubertricks::UberOut::None => {}
                 }
             }
+            // The options' screens' events (`fe_optgame_event` `0x1899B8`,
+            // `fe_optsound_event` `0x18A908`, `fe_opthud_event` `0x18C2D8`,
+            // `fe_optcontrol_event` `0x18CA48`).
+            Kind::OptGame | Kind::OptSound | Kind::OptHud | Kind::OptControl(_) => {
+                let before = (self.core.options, self.core.controls);
+                let core = &mut *self.core;
+                let out = match &mut *self.kind {
+                    Kind::OptGame => crate::optscreens::game_event(screen, element, event, &mut core.options, &mut core.changed.screens[0]),
+                    Kind::OptSound => crate::optscreens::sound_event(screen, element, event, &mut core.options, &mut core.changed.screens[1]),
+                    Kind::OptHud => crate::optscreens::hud_event(screen, element, event, &mut core.options, &mut core.changed.screens[2]),
+                    Kind::OptControl(c) => c.event(screen, element, event, &mut core.controls, &mut core.changed.screens[3]),
+                    _ => crate::optscreens::Out::None,
+                };
+                if self.core.options != before.0 {
+                    self.core.requests.push(Request::Options(self.core.options));
+                }
+                if self.core.controls != before.1 {
+                    self.core.requests.push(Request::Controls(self.core.controls));
+                }
+                match out {
+                    crate::optscreens::Out::Language => {
+                        self.core.requests.push(Request::Language(self.core.options >> 22 & 7));
+                    }
+                    crate::optscreens::Out::Back => {
+                        // The game screen's back applies the language again
+                        // (the strings reloaded in it).
+                        if matches!(from, Kind::OptGame) {
+                            self.core.requests.push(Request::Language(self.core.options >> 22 & 7));
+                        }
+                        let next = self.core.flow_back(&from);
+                        self.core.go(next);
+                    }
+                    crate::optscreens::Out::Reset => self.core.ops.push(Op::Child(Kind::ResetOpts { yes: false, save: false })),
+                    crate::optscreens::Out::Unported(what) => self.core.requests.push(Request::Unported(what)),
+                    crate::optscreens::Out::Word | crate::optscreens::Out::None => {}
+                }
+            }
+            // `fe_resetopts_event` (`0x1DEAF0`): chosen on `yes` or `no`, the
+            // answer kept and the popup closed.
+            Kind::ResetOpts { yes, .. } => {
+                if event == 5 && (hash == name_hash("yes") || hash == name_hash("no")) {
+                    *yes = hash == name_hash("yes");
+                    self.core.ops.push(Op::CloseTop);
+                }
+            }
             // `fe_options_event` (`0x1889F0`): chosen on `6`, the cheat
             // codes' keyboard as a child; back, or chosen on `8`, leaving
             // (the save question first when a screen changed something:
@@ -2990,9 +3160,13 @@ impl FeOwner<'_> {
     /// destroyed (bit 7) and `TransitionOut` played (its thread closes it).
     fn options_leave(&mut self, screen: &mut Screen) {
         if self.core.changed.must_ask() {
-            // `cFEPopupOptionReset` (`111resetopts`): no options screen is
-            // ported, so nothing sets the flags yet.
-            self.core.requests.push(Request::Unported("the options' save question (cFEPopupOptionReset)"));
+            // `fe_options_ask_save` (`0x188EC8`): `cFEPopupOptionReset` as
+            // a child; the changed flags cleared, asked set, `+0x4C` 0.
+            self.core.ops.push(Op::Child(Kind::ResetOpts { yes: false, save: true }));
+            self.core.changed = crate::options::Changed { screens: [false; 4], asked: true };
+            if let Kind::Options(o) = &mut *self.kind {
+                o.may_leave = false;
+            }
             return;
         }
         self.core.changed.asked = false;
@@ -3080,8 +3254,70 @@ impl FeOwner<'_> {
         }
     }
 
+    /// The reset question answered. The options menu's save question: Yes
+    /// keeps the save (`+0x48`) and chooses `8`, No leaves without it, both
+    /// with `+0x4C` 1. A screen's reset, on Yes: the game's defaults
+    /// (`0x14F4F8`), the boxes again (`0x189D98`) and the speech's
+    /// language, its flag set; the sound's (`options_defaults_audio`
+    /// `0x14F458`: the low half `0x70AAA`, the speakers stereo again,
+    /// `0x18BF30`) and boxes again, its flag set whatever the answer; the
+    /// HUD's (`0x14F670`) and its items again, its flag; the controller's
+    /// (`newplayer_init`) and boxes again, its flag.
+    fn reset_answered(&mut self, ctx: &Ctx, screen: &mut Screen, yes: bool, save: bool) {
+        let before = (self.core.options, self.core.controls);
+        match &mut *self.kind {
+            Kind::Options(o) if save => {
+                o.save = yes;
+                o.may_leave = true;
+                if let Some(k) = screen.find_name("8") {
+                    self.element_event(ctx, screen, k, if yes { 5 } else { 6 });
+                }
+            }
+            Kind::OptGame if yes => {
+                self.core.options = crate::optscreens::game_defaults(self.core.options);
+                self.core.changed.screens[0] = true;
+                crate::optscreens::game_refill(screen, self.core.options);
+                self.core.requests.push(Request::Language(self.core.options >> 22 & 7));
+            }
+            Kind::OptSound => {
+                if yes {
+                    self.core.options = (self.core.options & 0xFFFF_0000) | 0x7_0AAA;
+                    crate::optscreens::sound_fill(ctx, screen, self.core.options);
+                }
+                self.core.changed.screens[1] = true;
+            }
+            Kind::OptHud if yes => {
+                self.core.options = crate::optscreens::hud_defaults(self.core.options);
+                let word = self.core.options;
+                crate::optscreens::hud_fill(ctx, screen, self, word);
+                self.core.changed.screens[2] = true;
+            }
+            Kind::OptControl(_) if yes => {
+                self.core.controls = [crate::optscreens::Controls::default(); 2];
+                crate::optscreens::Control::fill(screen, &self.core.controls);
+                self.core.changed.screens[3] = true;
+            }
+            _ => {}
+        }
+        if self.core.options != before.0 {
+            self.core.requests.push(Request::Options(self.core.options));
+        }
+        if self.core.controls != before.1 {
+            self.core.requests.push(Request::Controls(self.core.controls));
+        }
+    }
+
     /// A child's news (`+0x8C`) to this state (`drawn` its bit 3).
     fn child_news(&mut self, ctx: &Ctx, screen: &mut Screen, code: u32, child: Option<&Kind>, drawn: &mut bool) {
+        // The options' screens' (`0x189648`, `0x18A410`, `0x18C1F0`,
+        // `0x18C948`) and the options menu's (`fe_options_child_news`,
+        // `0x188D78`): the reset question closed.
+        if code == 0x16
+            && let Some(&Kind::ResetOpts { yes, save }) = child
+        {
+            self.reset_answered(ctx, screen, yes, save);
+            return;
+        }
         match &mut *self.kind {
             // `fe_charequip_child_news` (`0x1998A8`): a child other than
             // the buy popup hides the shop while it is open; closing, the

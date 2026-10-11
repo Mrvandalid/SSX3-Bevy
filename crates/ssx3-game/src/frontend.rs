@@ -92,6 +92,14 @@ impl Resume {
     pub const LODGE: Resume = Resume(ssx3_hud::frontend::id::LODGE);
 }
 
+/// The strings in a language (the options word's bits 22–24: 0 American,
+/// 1 French, 2 German, 3 Spanish): the common table and the front end's
+/// (`0x195C18`, the game manager's `+0x8C` and its `+0x1C`).
+fn load_strings(extracted: &std::path::Path, language: u32) -> ui::Strings {
+    let lang = ["AMER", "FREN", "GRMN", "SPAN"].get(language as usize).copied().unwrap_or("AMER");
+    ui::Strings(["CMN", "FE"].iter().filter_map(|t| std::fs::read(extracted.join(format!("DATA/LOCALE/{t}{lang}.LOC"))).ok().and_then(|d| ssx3_formats::loc::parse(&d).ok())).collect())
+}
+
 /// The FEModule's load (`femodule_load`, `0x1A1EF8`): `FE.LUI` and
 /// `FE_1.SSH`, the strings (the common table and the front end's, in
 /// English), the fonts; then the title.
@@ -119,7 +127,7 @@ fn load(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asset
         atlases: vec![crate::canvas::font_atlas(&mut images, &fefont), crate::canvas::font_atlas(&mut images, &hudfont)],
         ..Canvas::default()
     };
-    let strings = ui::Strings(["CMNAMER", "FEAMER"].iter().filter_map(|t| read(&format!("DATA/LOCALE/{t}.LOC")).ok().and_then(|d| ssx3_formats::loc::parse(&d).ok())).collect());
+    let strings = load_strings(extracted, career.options >> 22 & 7);
     let fonts = [ssx3_hud::Metrics::new(&fefont), ssx3_hud::Metrics::new(&hudfont)];
     let names = read("DATA/BE/CHARDB.DBL").map(|d| ssx3_hud::overlay::first_names(&d)).unwrap_or_default();
     let mut fe = {
@@ -213,6 +221,10 @@ fn enter(mut commands: Commands, fe: Option<ResMut<Fe>>, race: Option<Res<crate:
     let cheats = std::array::from_fn(|c| records[c].owned[5] > 0);
     fe.fe.set_places(view.map(|v| v.1), cheats);
     fe.fe.set_records(records);
+    // The options word and the slots' controller settings, which the
+    // options' screens show and change.
+    fe.fe.set_options(career.options);
+    fe.fe.set_controls(career.controls);
     // The named combinations' names and parts, which the career stats
     // spell.
     fe.fe.set_combos(
@@ -520,6 +532,16 @@ fn tick(
                 Request::SongPreview(song) => info!("the front end: song {song}'s preview asked for (the front end's music isn't ported)"),
                 // The profile save (its memory card screens aren't ported).
                 Request::Save => career.write_card(),
+                // The options' screens: the word (its sound settings given
+                // the race's sound as it starts), the slots' controls.
+                Request::Options(word) => career.options = word,
+                Request::Controls(c) => career.controls = c,
+                // A new language: the strings loaded again in it.
+                Request::Language(lang) => {
+                    fe.strings = load_strings(&fe.root, lang);
+                    let ctx = ui::Ctx { lui: &fe.lui, strings: &fe.strings, fonts: [&fe.fonts[0], &fe.fonts[1]] };
+                    fe.fe.refresh_strings(&ctx);
+                }
                 _ => {}
             }
         }

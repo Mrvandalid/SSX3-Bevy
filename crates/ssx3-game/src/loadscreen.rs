@@ -209,9 +209,9 @@ fn load_screen(loading: &mut Loading, args: &crate::Args, setup: Option<&crate::
         LoadScreen::lodge(&ctx, loading.to_race)
     } else if loading.to_race && mode == 0 && !matches!(fe.kind, 5 | 6) {
         // `gameloadscreen_load`: World Circuit outside the challenges,
-        // cGameLoadStateConquer: the controller layout, player 0's default
-        // configuration (the port has no other).
-        LoadScreen::conquer(&ctx, false)
+        // cGameLoadStateConquer: the controller layout, player 0's
+        // configuration (`0x147618(NewPlayer, 0)`, the controller options').
+        LoadScreen::conquer(&ctx, career.controls[0].layout != 0)
     } else if loading.to_race && mode == 2 {
         // Multiplayer: `102MPMatch`, both players' stats and pictures
         // (`gameloadscreen_load_pics`: `charpic.big|<name>_small_flat.ssh`).

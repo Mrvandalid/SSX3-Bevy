@@ -71,6 +71,9 @@ pub struct Career {
     /// `0x14F458`), as `0x14F418` makes them; the options overlay changes
     /// it (`ssx3_hud::overlay`).
     pub options: u32,
+    /// The slots' controller settings (NewPlayer: the vibration, the
+    /// layout), which the front end's controller options change.
+    pub controls: [ssx3_hud::optscreens::Controls; 2],
     /// The sound object's radio mode (`+0x608C`, `music_set_radio_mode`):
     /// 0 from boot, set by the audio options and kept from race to race.
     pub radio_mode: u32,
@@ -120,6 +123,7 @@ impl FromWorld for Career {
             bolt_names: bolt.as_ref().map(|b| b.items.iter().map(|i| ((i.character, i.id), i.name.clone())).collect()).unwrap_or_default(),
             session: ssx3_save::Session::default(),
             options: (ssx3_hud::draw::OPTIONS_START & 0xFFFF_0000) | ssx3_audio::mix::OPTIONS_AUDIO_DEFAULTS,
+            controls: Default::default(),
             radio_mode: 0,
             slot_name: None,
             cheat_character: 0,
