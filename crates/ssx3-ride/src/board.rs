@@ -2723,8 +2723,14 @@ impl Board {
         self.balance.step();
         self.grind_lean.step();
         self.reach.step();
-        self.pitch.step();
-        self.align.step();
+        // The pitch and the board's alignment step after the ollie below
+        // (`rider_smooth_values` follows the whole state step); on a rail,
+        // here.
+        let stepped = self.rail.is_some();
+        if stepped {
+            self.pitch.step();
+            self.align.step();
+        }
         // The fall state (`state_fall`) catches a rail in its own step,
         // after `rider_attack` (a punch or block playing ends the step
         // first) and the handplant (before this, in [`Board::step`]); caught,
@@ -2733,6 +2739,10 @@ impl Board {
             self.catch_rail(world, &mut ev);
         }
         if let Some(g) = self.rail {
+            if !stepped {
+                self.pitch.step();
+                self.align.step();
+            }
             let caught = std::mem::take(&mut ev.landed);
             let surface = ev.rail_caught;
             let mut ev = self.grind(g, input, world, dt);
@@ -2748,6 +2758,8 @@ impl Board {
             self.ollie();
             ev.jumped = true;
         }
+        self.pitch.step();
+        self.align.step();
         if self.grounded {
             self.ground_post = true;
             let n = self.normal;
@@ -3240,6 +3252,11 @@ impl Board {
             self.aim_crouch(0.0, 0.0, false);
         }
         (self.charge, self.grounded) = (0.0, false);
+        // The air's mode, set in the state step: `ground_leave` aims the
+        // pitch and the board's alignment at 0, at 0.05 a tick, before this
+        // tick's smoothing.
+        self.pitch.aim(0.0, 0.05);
+        self.align.aim(0.0, 0.05);
         self.predict();
     }
 
