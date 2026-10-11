@@ -669,7 +669,7 @@ impl Bio {
             }
         }
         self.page = 0;
-        self.show_page(screen, first_name);
+        self.show_page(ctx, screen, first_name);
         self.show_character(screen);
     }
 
@@ -679,7 +679,7 @@ impl Bio {
     /// `FAVES12` (`0x190F80`), `QNA1`–`QNA4` (`0x1910F8`) the character's
     /// keys; the full bio (`0x191260`) `BIOAutoScrollText` scrolled back
     /// and given `kT_FULLBIO1<first name>`.
-    pub fn show_page(&self, screen: &mut Screen, first_name: &str) {
+    pub fn show_page(&self, ctx: &Ctx, screen: &mut Screen, first_name: &str) {
         let shown: &[&str] = match self.page {
             0 => &["DNALabels", "DNAText", "vertical dash", "horizontal dash"],
             1 => &["FavesLabels", "FavesText", "vertical dash", "horizontal dash"],
@@ -699,7 +699,8 @@ impl Bio {
             2 => ("QNA", 4),
             _ => {
                 if let Some(k) = screen.find_name("BIOAutoScrollText") {
-                    screen.set_text_key(k, name_hash(&format!("kT_FULLBIO1{first_name}")));
+                    screen.scroll_clear(k);
+                    screen.scroll_set_key(ctx, k, name_hash(&format!("kT_FULLBIO1{first_name}")));
                 }
                 return;
             }

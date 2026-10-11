@@ -22,6 +22,7 @@ pub const SLIDER: u16 = 0x16;
 pub const TEXT: u16 = 0x17;
 pub const VECTOR: u16 = 0x18;
 pub const PROGRESS: u16 = 0x19;
+pub const SCROLL_TEXT: u16 = 0x20;
 
 /// The colour a greyed text or list box takes (`0x4C60C8`, copied to their
 /// `+0x88` by `ui_text_new`, the list box's constructor `0x3992B8` and the
@@ -165,6 +166,28 @@ pub struct Text {
     pub greyed: bool,
 }
 
+/// A scrolling text's fields (0xD0 bytes, `ui_scrolltext_new` `0x3A0C98`,
+/// vtable `0x493BE8`; `ui_object_new`'s case 0x20): a string cut into lines
+/// to the box's width, as many shown as the box's height takes, from the
+/// first shown.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScrollText {
+    /// `+0x74` bits 1–2: the font.
+    pub font: u8,
+    /// `+0x74` bit 3: a drop shadow in `+0x78`'s colour (the record's
+    /// `+0x29`–`+0x2B`).
+    pub shadow: Option<[f32; 3]>,
+    /// `+0xC0`: the string key's hash (0 none).
+    pub key: u32,
+    /// `+0xBC` the lines, `+0xC8` their count.
+    pub lines: Vec<Vec<u16>>,
+    /// `+0xC6`: the first line shown; `+0xC4` the line chosen (with `+0x74`
+    /// bit 0, which the constructor clears and nothing here sets).
+    pub first: u16,
+    pub selected: u16,
+    pub selectable: bool,
+}
+
 /// A progress bar's fields (`cUIProgress`, 0x88 bytes; `ui_object_new`'s
 /// case 0x19, its load `0x39BE18`).
 #[derive(Debug, Clone, PartialEq)]
@@ -265,6 +288,54 @@ pub fn split_lines(text: &[u16]) -> Vec<Vec<u16>> {
     lines
 }
 
+/// `ui_scrolltext_split` (`0x3A1880`): the string cut into lines. A doubled
+/// backslash ends a line (both dropped); else each character's advance
+/// (`0x3927B0`) × the x scale is summed, and once the sum passes the box's
+/// width the line ends at the last space seen (dropped), or with none at
+/// the character before this one (which is dropped with it), unless that
+/// is the string's first; the count starts again after it. Each line runs
+/// from its start to the next end (`0x3A1748` adds a copy).
+pub fn scroll_split(font: &Metrics, text: &[u16], scale_x: f32, width: f32) -> Vec<Vec<u16>> {
+    let mut buf = text.to_vec();
+    let n = buf.len() as i32;
+    let mut lines = Vec::new();
+    let line_at = |buf: &[u16], start: i32| buf.iter().skip(start.max(0) as usize).take_while(|&&c| c != 0).copied().collect::<Vec<u16>>();
+    let (mut sum, mut space, mut i, mut start) = (0.0f32, -1i32, 0i32, 0i32);
+    while i < n {
+        let c = buf[i as usize];
+        if c == BREAK && buf.get(i as usize + 1) == Some(&BREAK) {
+            buf[i as usize] = 0;
+            i += 2;
+            space = -1;
+            lines.push(line_at(&buf, start));
+            sum = 0.0;
+            start = i;
+            continue;
+        }
+        sum += font.lookup_code(c).map_or(0.0, |g| f32::from(g.advance)) * scale_x;
+        if c == 0x20 {
+            space = i;
+        }
+        if width < sum {
+            let at = if space < 0 { i - 1 } else { space };
+            space = at;
+            if at > 0 {
+                buf[at as usize] = 0;
+                sum = 0.0;
+                lines.push(line_at(&buf, start));
+                space = -1;
+                start = at + 1;
+                i = at;
+            }
+        }
+        i += 1;
+    }
+    if start != i {
+        lines.push(line_at(&buf, start));
+    }
+    lines
+}
+
 /// The text's wrap (`0x3A0850`, its refresh's with the element's bit 7):
 /// the string's advances (`0x3927B0`: the glyph's advance, 0 for none)
 /// summed at the element's x scale, and once the sum passes the box's
@@ -323,6 +394,7 @@ pub enum Data {
     Pair(Pair),
     ListBox(ListBox),
     Slider(Slider),
+    ScrollText(ScrollText),
     /// A type the port doesn't draw.
     Other,
 }
@@ -458,6 +530,7 @@ impl Screen {
                 PAIR => Data::Pair(Pair { label: None, value: None }),
                 // `0x3992B8`: `+0x74` bit 2 set, no choices.
                 LIST_BOX => Data::ListBox(ListBox { font: 0, shadow: None, first_only: false, greyed: false, items: Vec::new(), selected: 0 }),
+                SCROLL_TEXT => Data::ScrollText(ScrollText { font: 0, shadow: None, key: 0, lines: Vec::new(), first: 0, selected: 0, selectable: false }),
                 _ => Data::Other,
             };
             let mut e = Element::new(o.kind, o.hash, data);
@@ -552,11 +625,114 @@ impl Screen {
                 l.shadow = (o.u16_at(0x22) & 1 != 0).then(|| [o.u8_at(0x25), o.u8_at(0x26), o.u8_at(0x27)].map(|b| f32::from(b) * BYTE));
                 e.flags |= flag::WRAP;
             }
+            // `0x3A0D08`: the font, the shadow and its colour.
+            Data::ScrollText(t) => {
+                t.font = o.u8_at(0x20) & 3;
+                t.shadow = (o.u8_at(0x21) & 1 != 0).then(|| [o.u8_at(0x29), o.u8_at(0x2A), o.u8_at(0x2B)].map(|b| f32::from(b) * BYTE));
+            }
             _ => {}
         }
         if let Data::Text(_) = self.elements[k].data {
             self.set_text_key(k, o.u32_at(0x24));
         }
+        // With a key, the lines dropped and the string set (`0x3A1410`,
+        // `0x3A1A68`).
+        if let Data::ScrollText(_) = self.elements[k].data
+            && o.u32_at(0x24) != 0
+        {
+            self.scroll_set_key(ctx, k, o.u32_at(0x24));
+        }
+    }
+
+    /// `ui_scrolltext_clear` (`0x3A1410`): the lines dropped, the first
+    /// shown 0.
+    pub fn scroll_clear(&mut self, k: usize) {
+        if let Data::ScrollText(t) = &mut self.elements[k].data {
+            t.lines.clear();
+            t.first = 0;
+        }
+    }
+
+    /// `ui_scrolltext_set_id` (`0x3A1A68`): the key kept and, when the
+    /// strings have it, its lines made (`ui_scrolltext_split`, `0x3A1880`,
+    /// added to those there); either way the string marked in place.
+    pub fn scroll_set_key(&mut self, ctx: &Ctx, k: usize, key: u32) {
+        let e = &mut self.elements[k];
+        let Data::ScrollText(t) = &mut e.data else { return };
+        t.key = key;
+        if let Some(s) = ctx.strings.get(key) {
+            let units: Vec<u16> = s.encode_utf16().collect();
+            t.lines.extend(scroll_split(ctx.fonts[usize::from(t.font == 1)], &units, e.scale[0], e.size[0]));
+        }
+        e.flags |= flag::READY;
+    }
+
+    /// The scrolling text's refresh (`0x3A0EB0`, vtable `+0x84`, which its
+    /// draw runs while the string isn't in place): with a key the strings
+    /// have, the lines made again from the first (`0x3A1840`) and the string
+    /// marked in place.
+    fn scroll_refresh(&mut self, ctx: &Ctx, k: usize) {
+        let e = &mut self.elements[k];
+        let Data::ScrollText(t) = &mut e.data else { return };
+        if t.key == 0 {
+            return;
+        }
+        if let Some(s) = ctx.strings.get(t.key) {
+            let units: Vec<u16> = s.encode_utf16().collect();
+            t.lines = scroll_split(ctx.fonts[usize::from(t.font == 1)], &units, e.scale[0], e.size[0]);
+            t.first = 0;
+        }
+        e.flags |= flag::READY;
+    }
+
+    /// The scrolling text's input (`0x3A0F30`, vtable `+0x7C`): up shows
+    /// from the line before while not at the top, down from the line after
+    /// while lines remain below the box (with a line chosen, the choice
+    /// moves instead and the window follows it). True when either was
+    /// pressed.
+    pub fn scroll_input(&mut self, ctx: &Ctx, k: usize, up: bool, down: bool) -> bool {
+        let shown = self.scroll_shown(ctx, k);
+        let Data::ScrollText(t) = &mut self.elements[k].data else { return false };
+        let count = t.lines.len() as i32;
+        if !t.selectable {
+            if up {
+                t.first = t.first.saturating_sub(1);
+            } else if down {
+                if i32::from(t.first) < count - shown {
+                    t.first += 1;
+                }
+            } else {
+                return false;
+            }
+            return true;
+        }
+        if up {
+            t.selected = t.selected.saturating_sub(1);
+        } else if down {
+            if i32::from(t.selected) < count - 1 {
+                t.selected += 1;
+            }
+        } else {
+            // Neither: the window kept round the choice.
+            let ahead = i32::from(t.selected) - i32::from(t.first);
+            if ahead < 0 {
+                t.first = t.selected;
+            } else if ahead >= shown {
+                t.first = (i32::from(t.selected) - shown + 1) as u16;
+            }
+            return false;
+        }
+        true
+    }
+
+    /// How many lines the box shows: its height over a line's (the font's
+    /// height × the y scale, plus 3), as a signed byte.
+    fn scroll_shown(&self, ctx: &Ctx, k: usize) -> i32 {
+        let e = &self.elements[k];
+        let Data::ScrollText(t) = &e.data else { return 0 };
+        let font = ctx.fonts[usize::from(t.font == 1)];
+        let step = e.scale[1] * font.line as f32 + 3.0;
+        i32::from((e.size[1] / step) as i32 as i8)
     }
 
     /// `ui_text_set_id` (`0x3A0B50`): the key kept and the string marked
@@ -1092,6 +1268,23 @@ impl Screen {
         {
             self.refresh_text(ctx, k);
         }
+        // The scrolling text's draw (`0x3A10D8`): refreshed while its string
+        // isn't in place; the lines from the first shown, as many as the box
+        // takes, each placed by the alignment, 3 pixels apart (the chosen
+        // line in `+0xA8`'s colour, never here: nothing sets bit 0).
+        if let Data::ScrollText(_) = &self.elements[k].data {
+            if !self.elements[k].is(flag::READY) {
+                self.scroll_refresh(ctx, k);
+            }
+            let shown = self.scroll_shown(ctx, k).max(0) as usize;
+            let e = &self.elements[k];
+            if let Data::ScrollText(t) = &e.data {
+                let from = usize::from(t.first).min(t.lines.len());
+                let to = (from + shown).min(t.lines.len());
+                draw_lines(ctx, e, t.font, t.shadow, e.argb, &t.lines[from..to], at, out);
+            }
+            return;
+        }
         // The group's draw (`0x3983B8`) and the menu's (`0x39B1F0`): each
         // visible child at the offset plus its own place.
         if let Data::Group | Data::Menu(_) = self.elements[k].data {
@@ -1594,6 +1787,9 @@ pub fn element_input(ctx: &Ctx, screen: &mut Screen, owner: &mut dyn Owner, k: u
         Data::ListBox(_) => list_input(ctx, screen, owner, k, input),
         Data::Slider(_) => slider_input(ctx, screen, owner, k, input),
         Data::Menu(_) => menu_input(ctx, screen, owner, k, input),
+        // `0x3A0F30`, for a scrolling text that takes input (flag bit 0):
+        // up and down move its lines.
+        Data::ScrollText(_) if screen.elements[k].flags & 1 != 0 => screen.scroll_input(ctx, k, input.dirs[0], input.dirs[1]).then_some(0),
         // `0x3982E8`: unless passed over, each child until one takes it.
         Data::Group => {
             if screen.elements[k].is(flag::SKIP) {

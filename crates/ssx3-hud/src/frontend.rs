@@ -2591,7 +2591,7 @@ impl FeOwner<'_> {
                         b.page = l.selected;
                     }
                     let name = self.core.names.get(usize::from(b.character)).cloned().unwrap_or_default();
-                    b.show_page(screen, &name);
+                    b.show_page(ctx, screen, &name);
                 }
                 _ => {}
             },
@@ -3256,6 +3256,46 @@ mod tests {
         assert_eq!(f.top(), Some(id::AUDIO));
         let asked = f.take_requests();
         assert!(asked.contains(&Request::Songs { player: 0, character: 4, owned: 0b11, playlist: 0b10, money: 100_000 }), "{asked:?}");
+    }
+
+    /// The lodge's rider details, Bio: the fourth page's scrolling text
+    /// holds the full bio in lines.
+    #[test]
+    fn retail_bio_scrolls() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
+        let lui = ssx3_formats::lui::parse(&read("DATA/UI/FE.LUI")).unwrap();
+        let strings = Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/FEAMER.LOC")).unwrap()]);
+        let font = |n: &str| crate::Metrics::new(&ssx3_formats::sfn::parse(&read(&format!("DATA/FONTS/{n}.SFN"))).unwrap());
+        let (fe, hud) = (font("FEFONT"), font("HUDFONT"));
+        let ctx = Ctx { lui: &lui, strings: &strings, fonts: [&fe, &hud] };
+        let f0 = Frontend::new(&ctx, crate::overlay::first_names(&read("DATA/BE/CHARDB.DBL")), 1);
+        let mut f = f0.reenter_at(&ctx, id::LODGE);
+        f.set_places([0x11; 10], [false; 10]);
+        let run = |f: &mut Frontend, n: usize, input: Input| {
+            f.tick(&ctx, &input, input != Input::default());
+            for _ in 1..n {
+                f.tick(&ctx, &Input::default(), false);
+            }
+        };
+        run(&mut f, 120, Input::default());
+        for _ in 0..4 {
+            run(&mut f, 20, press(false, Some(1)));
+        }
+        run(&mut f, 120, press(true, None));
+        assert_eq!(f.top(), Some(id::LODGE_RIDER));
+        run(&mut f, 20, press(false, Some(0)));
+        run(&mut f, 120, press(true, None));
+        assert_eq!(f.top(), Some(id::BIO));
+        for _ in 0..3 {
+            run(&mut f, 20, press(false, Some(3)));
+        }
+        let s = &f.stack.iter().find(|s| s.active).unwrap().screens[0];
+        let k = s.find_name("BIOAutoScrollText").unwrap();
+        let ui::Data::ScrollText(t) = &s.elements[k].data else { panic!() };
+        assert!(s.elements[k].is(flag::VISIBLE));
+        assert!(t.lines.len() > 3, "{:?}", t.lines.len());
+        assert!(t.lines.iter().all(|l| fe.measure_codes(l.iter().copied(), [s.elements[k].scale[0], 1.0], [0.0; 2], false)[2] <= s.elements[k].size[0] + 1.0));
     }
 
     /// The main menu's Square: the options over it (the menu closed and
