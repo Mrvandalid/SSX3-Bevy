@@ -45,6 +45,11 @@ pub struct Around<'a> {
     /// the distance and bearing as `riders_rows_tick` last left them),
     /// which the rival search, the punches and the blocks read.
     pub rows: Option<&'a [crate::glance::Row; 6]>,
+    /// In the grind state (7: on a rail, or let go by it and waiting for
+    /// the state's next step), its controller is `ai_grind`: the grind
+    /// stance (`Rider+0x328`) and whether a rail spin's anim plays
+    /// (category 14).
+    pub grind: Option<(u8, bool)>,
 }
 
 /// `paths_near` (`0x26ACE0`, all paths, as `ai_choose_path` asks): first
@@ -184,10 +189,24 @@ fn path_score(path: &AiPath, p: &Preference) -> f32 {
     (100.0 - d * d * 1.6e-5).max(0.0) * 0.227_272_73 + k as f32 / 66.0 + crowd * 0.227_272_73 + w / 22.0 + special
 }
 
+/// The grind state (7) for [`Around::grind`]: on a rail neither pressing
+/// (1) nor crouching (2), or let go by it with the state's step still to
+/// come ([`Board::rail_off`]); its grind stance, and whether a rail spin's
+/// anim plays (`spinning` on the rail; off it, the spin the leave kept).
+pub fn grind_state(board: &Board, spinning: bool) -> Option<(u8, bool)> {
+    if board.crash.is_some() || board.finish.is_some() || board.reset.is_some() || board.wobble.is_some() || board.stall.is_some() {
+        return None;
+    }
+    if let Some(g) = board.rail {
+        return (board.press == 0 && board.charge == 0.0 && !board.crouch_air).then_some((g.stance, spinning));
+    }
+    board.rail_off.filter(|_| !board.grounded && !board.crouch_air && !board.falling).map(|(stance, spin)| (stance, spin.is_some()))
+}
+
 impl Around<'_> {
     /// No one around.
     pub fn alone() -> Around<'static> {
-        Around { me: 0, riders: &[], hit_by: None, aggression: [0; 6], meter: 0.0, level_timer: false, rows: None }
+        Around { me: 0, riders: &[], hit_by: None, aggression: [0; 6], meter: 0.0, level_timer: false, rows: None, grind: None }
     }
 }
 
@@ -329,12 +348,10 @@ impl AiPath {
     }
 }
 
-/// A jump being ridden at (`0x10BFA8`): its event, and whether to hold
-/// the crouch until near its end (`+0xE1C`, the event's bit 3).
+/// The jump strategy (`+0xF38` 0, `0x1009E0`), riding at its event.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Jump {
     event: Event,
-    hold_to_end: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -360,6 +377,12 @@ pub struct Brain {
     pub target: Vec3,
     /// The jump approached (strategy "jump"), if any; otherwise it cruises.
     jump: Option<Jump>,
+    /// The last jump event found's start and end points (`+0xE50`,
+    /// `+0xE60`: `ai_jump_event` writes them whenever it finds one), and
+    /// whether the last plan holds the crouch until near its end (`+0xE1C`,
+    /// the event's bit 3: `ai_plan_jump`).
+    jump_points: (Vec3, Vec3),
+    hold_to_end: bool,
     /// The spin and flip prepared for the jump just taken.
     prepared: (f32, f32),
     /// Its own count of steps, and the race's game tick when the race gives
@@ -494,6 +517,8 @@ impl Brain {
             lateral: 0.0,
             target: board.pos,
             jump: None,
+            jump_points: (Vec3::ZERO, Vec3::ZERO),
+            hold_to_end: false,
             prepared: (0.0, 0.0),
             frame: 0,
             tick: None,
@@ -688,12 +713,6 @@ impl Brain {
         (self.plan, self.sloppy, self.first, self.hold, self.uber, self.tweak) = (b(g[2]), b(g[3]), b(g[4]), b(g[5]), b(g[6]), b(g[7]));
         (self.release, self.chosen_at, self.slack) = (g[8], g[9], g[10]);
         self.prepared = (g[11], g[12]);
-    }
-
-    /// The spin planned for the last jump (`+0xE38`): on a rail the AI
-    /// spins the other way.
-    pub fn planned_spin(&self) -> f32 {
-        self.prepared.0
     }
 
     /// The AI in the air (`0x10B250`): it holds the jump's prepared spin and
@@ -912,7 +931,8 @@ impl Brain {
     }
 
     pub fn input(&mut self, paths: &[AiPath], board: &Board, rand: &mut crate::rand::Rand) -> (Input, TrickInput) {
-        self.input_around(paths, board, &Around::alone(), rand)
+        let around = Around { grind: grind_state(board, board.rail_spin), ..Around::alone() };
+        self.input_around(paths, board, &around, rand)
     }
 
     pub fn input_around(&mut self, paths: &[AiPath], board: &Board, around: &Around, rand: &mut crate::rand::Rand) -> (Input, TrickInput) {
@@ -921,7 +941,7 @@ impl Brain {
         // Outside the air state the grab's slack is cleared, so each air
         // starts from 15 s (`ai_make_input`, `0x10A768`); wobbling (state 3)
         // in the air too.
-        let in_air = !board.grounded && !board.falling && !board.crouch_air && board.crash.is_none() && board.rail.is_none() && board.stall.is_none() && board.reset.is_none() && board.wobble.is_none();
+        let in_air = !board.grounded && !board.falling && !board.crouch_air && board.crash.is_none() && board.rail.is_none() && around.grind.is_none() && board.stall.is_none() && board.reset.is_none() && board.wobble.is_none();
         if !in_air {
             self.slack = 0.0;
         }
@@ -935,6 +955,9 @@ impl Brain {
         self.others = around.riders.iter().enumerate().filter(|&(i, r)| i != around.me && r.is_some_and(|r| !r.player)).filter_map(|(_, r)| r.and_then(|r| r.path)).collect();
         self.revenge_path = around.hit_by.and_then(|i| around.riders.get(i).copied().flatten()).and_then(|r| r.path);
         self.follow(paths, board);
+        if let Some((stance, spinning)) = around.grind {
+            return self.grind(paths, board, stance, spinning, rand);
+        }
         if !board.grounded {
             // In the air, the tricks come from [`Brain::air`].
             return (input, tricks);
@@ -951,16 +974,23 @@ impl Brain {
         let speed = board.speed();
         // `0x100610`: the target, pulled a tenth of the way back to the path.
         let aim = self.target + (self.nearest - board.pos) * 0.1;
-        if board.press != 0 && board.rail.is_none() {
+        if board.press != 0 {
             // A board press (state 1, `ai_press`, `0x10AD78`): it steers to
             // the target and, while a side event lies 50 cm ahead, holds the
             // press stick fully one way (back for a positive event, else
-            // forward); with none it lets go. (The rail balance it also
-            // writes matters only on a rail.)
+            // forward) and `RailBalance` at twice the side axis's z (within
+            // ±1, beyond 0.1); with none it lets go of both. (The balance
+            // is read only on a rail.)
             input.steer = Self::steer(board, aim);
             let path = &paths[self.path];
+            if board.rail.is_some() {
+                input.charge_turn = Some(0.0);
+            }
             if let Some(e) = path.events_in(self.s_prev, self.s + 50.0).find(|e| e.kind == SIDE) {
                 tricks.press[1] = if (e.value as i32) > 0 { -1.0 } else { 1.0 };
+                if board.rail.is_some() {
+                    input.charge_turn = Some(board.ai_balance());
+                }
             }
             return (input, tricks);
         }
@@ -976,12 +1006,12 @@ impl Brain {
             if board.speed() < self.desired - MARGIN {
                 input.boost = true;
             }
-            let hold = match self.jump {
-                Some(j) if j.hold_to_end => {
-                    let (a, b) = (path.line.at(j.event.start), path.line.at(j.event.end));
+            let hold = match self.hold_to_end {
+                true => {
+                    let (a, b) = self.jump_points;
                     board.pos.distance(a) < a.distance(b) - 50.0
                 }
-                _ => {
+                false => {
                     let e = path.events_in(self.s_prev, self.s + 50.0).find(|e| e.kind == JUMP);
                     if let Some(e) = e {
                         input.steer = Self::steer(board, path.line.at(e.end) - (self.nearest - board.pos) * 0.5);
@@ -992,6 +1022,13 @@ impl Brain {
             };
             if hold {
                 input.jump = true;
+            }
+            // On a rail the crouch state aims the balance at the pad's word
+            // 1 bits 6–11 (`state_crouch_input`, within ±0.5), which
+            // `ai_crouch` leaves clear: its steer is word 1 bits 0–5, the
+            // lean the state aims only off a rail.
+            if board.rail.is_some() {
+                input.charge_turn = Some(0.0);
             }
             // `ai_crouch` only releases the button. The jump strategy
             // (`+0xF38`, `0x1009E0`) survives the air and landing until
@@ -1010,7 +1047,7 @@ impl Brain {
         }
         let path = &paths[self.path];
         // The jump ahead (`0x10B980`): within 3 m, its approach speed and trick.
-        let jump_ahead = path.events_in(self.s_prev, self.s + 300.0).find(|e| e.kind == JUMP).copied();
+        let jump_ahead = self.jump_event(path);
         // The rival (`ai_rival`): looked for by the cruise, the chase and
         // the revenge, not by the jump strategy.
         if !(self.jump.is_some() && jump_ahead.is_some()) {
@@ -1025,32 +1062,7 @@ impl Brain {
                 if e.start <= self.s && self.lateral < 10_000.0 && input.steer.abs() < 1.0 {
                     // Each such tick (the riding state hands over to the
                     // crouch on the press, so once unless it can't).
-                    {
-                        // `ai_plan_jump` (`0x10BFA8`): the sloppy roll
-                        // (`ai_sloppy`: a roll at or above the trick skill),
-                        // then with any trick both signs, a draw each (an odd
-                        // one turns its way round), set or not; with none the
-                        // spin and flip stay as they were. No grab, not a
-                        // fall's first air step; the hold flag (`+0xE20`) is
-                        // the event's bit 2.
-                        self.sloppy = self.trick_skill * 100.0 <= percent(rand);
-                        let (spin, flip) = (e.value >> 1 & 1 == 1, e.value & 1 == 1);
-                        let (mut s, mut f) = (f32::from(u8::from(spin)), f32::from(u8::from(flip)));
-                        if spin || flip {
-                            if rand.draw() & 1 == 1 {
-                                s = -s;
-                            }
-                            if rand.draw() & 1 == 1 {
-                                f = -f;
-                            }
-                        }
-                        if spin || flip {
-                            self.prepared = (s, f);
-                        }
-                        (self.grab, self.first) = (None, false);
-                        (self.plan, self.hold) = (spin || flip, e.value >> 2 & 1 == 1);
-                        j.hold_to_end = e.value >> 3 & 1 == 1;
-                    }
+                    self.plan_jump(e, rand);
                     input.jump = true;
                 } else if speed < desired - MARGIN {
                     Self::hurry(&mut input, speed);
@@ -1112,7 +1124,7 @@ impl Brain {
                     // A jump event: the jump strategy, the rival let go;
                     // its speed the desired one.
                     self.desired = (e.value >> 4) as f32 * KMH;
-                    self.jump = Some(Jump { event: e, hold_to_end: false });
+                    self.jump = Some(Jump { event: e });
                     (self.rival, self.strategy) = (None, Strategy::Cruise);
                 }
             }
@@ -1231,6 +1243,77 @@ impl Brain {
         input.tuck = if speed < 833.33344 { 1.0 } else { 0.97 };
         input.boost = true;
     }
+
+    /// `ai_jump_event` (`0x10B980`): the first jump event overlapping the
+    /// last tick's distance along to 300 cm past this one's; found, its
+    /// start and end points are kept (`+0xE50`, `+0xE60`).
+    fn jump_event(&mut self, path: &AiPath) -> Option<Event> {
+        let e = path.events_in(self.s_prev, self.s + 300.0).find(|e| e.kind == JUMP).copied()?;
+        self.jump_points = (path.line.at(e.start), path.line.at(e.end));
+        Some(e)
+    }
+
+    /// `ai_plan_jump` (`0x10BFA8`), the tick the jump is pressed: the sloppy
+    /// roll (`ai_sloppy`: a roll at or above the trick skill), then with any
+    /// trick both signs, a draw each (an odd one turns its way round), set
+    /// or not; with none the spin and flip stay as they were. No grab, not
+    /// a fall's first air step; the hold flag (`+0xE20`) is the event's bit
+    /// 2, the hold to its end (`+0xE1C`) bit 3.
+    fn plan_jump(&mut self, e: Event, rand: &mut crate::rand::Rand) {
+        self.sloppy = self.trick_skill * 100.0 <= percent(rand);
+        let (spin, flip) = (e.value >> 1 & 1 == 1, e.value & 1 == 1);
+        let (mut s, mut f) = (f32::from(u8::from(spin)), f32::from(u8::from(flip)));
+        if spin || flip {
+            if rand.draw() & 1 == 1 {
+                s = -s;
+            }
+            if rand.draw() & 1 == 1 {
+                f = -f;
+            }
+            self.prepared = (s, f);
+        }
+        (self.grab, self.first) = (None, false);
+        (self.plan, self.hold) = (spin || flip, e.value >> 2 & 1 == 1);
+        self.hold_to_end = e.value >> 3 & 1 == 1;
+    }
+
+    /// The AI in the grind state (`ai_grind`, `0x10AED8`, state 7, on the
+    /// rail or let go by it until the state's next step): its own controller,
+    /// not the riding one (no strategy, rival, punches nor reset). The jump
+    /// event ahead (its desired speed and points; the hold flag `+0xE20`
+    /// its bit 2 when found): started, both jump bits and the plan.
+    /// Otherwise `RailBalance` at twice the side axis's z (within ±1, beyond
+    /// 0.1); in a stance other than 3 or 4 and with no rail spin playing,
+    /// `RailSpin` the way opposite its planned spin (−1 for one at or above
+    /// 0); and a started speed event with the speed below the desired one
+    /// less the margin boosts. No trick button (its bits all ones).
+    fn grind(&mut self, paths: &[AiPath], board: &Board, stance: u8, spinning: bool, rand: &mut crate::rand::Rand) -> (Input, TrickInput) {
+        let (mut input, mut tricks) = (Input::default(), TrickInput::default());
+        let path = &paths[self.path];
+        let jump = self.jump_event(path);
+        if let Some(e) = jump {
+            // Written whether or not it was found; not found, the word is
+            // what the stack held before ([deviations], *The AI on a rail*).
+            self.hold = e.value >> 2 & 1 == 1;
+            self.desired = (e.value >> 4) as f32 * KMH;
+        }
+        if let Some(e) = jump.filter(|e| e.start <= self.s) {
+            input.jump = true;
+            self.plan_jump(e, rand);
+            return (input, tricks);
+        }
+        input.steer = board.ai_balance();
+        if !(3..=4).contains(&stance) && !spinning {
+            tricks.spin = if self.prepared.0 >= 0.0 { -1.0 } else { 1.0 };
+        }
+        if let Some(e) = path.events_in(self.s_prev, self.s + 600.0).find(|e| e.kind == SPEED) {
+            self.desired = e.value as f32 * KMH;
+            if e.start <= self.s && board.speed() < self.desired - MARGIN {
+                input.boost = true;
+            }
+        }
+        (input, tricks)
+    }
 }
 
 #[cfg(test)]
@@ -1246,7 +1329,7 @@ mod tests {
         let mut paths = vec![AiPath::of_line(Line::new(vec![Vec3::ZERO, Vec3::X * 1000.0]))];
         paths[0].events.push(event);
         let mut brain = Brain::new(&paths, &board, 0);
-        brain.jump = Some(Jump { event, hold_to_end: false });
+        brain.jump = Some(Jump { event });
         let mut rand = crate::rand::Rand::seeded(0);
 
         // No event within the crouch's 50 cm reach: release the button.

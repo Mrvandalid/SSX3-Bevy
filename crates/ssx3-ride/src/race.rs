@@ -794,7 +794,9 @@ impl Race {
                 }
                 Control::Ai(brain) => {
                     // The game's AI (`crate::ai`); its boost is paid for from the meter.
-                    let around = ai::Around { me: k, riders: &riders, hit_by: r.board.hit_by, aggression: aggression[k], meter: r.tricks.meter, level_timer: r.tricks.level_timer > 0.0 , rows: Some(&self.rows[k]) };
+                    let spinning = r.tricks.rail.is_some_and(|p| p.anim.is_some());
+                    let grind = ai::grind_state(&r.board, spinning);
+                    let around = ai::Around { me: k, riders: &riders, hit_by: r.board.hit_by, aggression: aggression[k], meter: r.tricks.meter, level_timer: r.tricks.level_timer > 0.0, rows: Some(&self.rows[k]), grind };
                     (brain.tick, brain.past_finish) = (Some(tick), r.tracking.least <= 0.0);
                     let before = self.rand;
                     let (mut input, mut trick_input) = brain.input_around(&self.course.ai, &r.board, &around, &mut self.rand);
@@ -817,13 +819,13 @@ impl Race {
                         input = Input { brake: 1.0, ..Input::default() };
                     }
                     // Off the ground its fall or air controller (the crash,
-                    // rail, stall and reset states have their own or none,
+                    // grind, stall and reset states have their own or none,
                     // and the wobble none: `ai_make_input` has no controller
                     // for state 3, in the air or not); in the riding state's
                     // hand-over to the fall, the riding controller's
                     // ([`Board::fall_wait`]).
                     let b = &r.board;
-                    if !b.grounded && b.fall_wait < 2 && !b.crouch_air && b.crash.is_none() && b.rail.is_none() && b.stall.is_none() && b.reset.is_none() && b.finish.is_none() && b.wobble.is_none() {
+                    if !b.grounded && b.fall_wait < 2 && !b.crouch_air && b.crash.is_none() && b.rail.is_none() && grind.is_none() && b.stall.is_none() && b.reset.is_none() && b.finish.is_none() && b.wobble.is_none() {
                         let before = self.rand;
                         let reset;
                         (trick_input, reset) = ai_air(brain, &r.board, &r.tricks, &mut self.rand);
@@ -838,15 +840,6 @@ impl Race {
                     // button.
                     if r.board.crash.is_some() {
                         (input.boost, input.recover) = (false, false);
-                    }
-                    // On a rail it balances by its tilt and, nose or tail first,
-                    // rail-spins against its planned spin into a boardslide
-                    // (`ai_grind`, `0x10AED8`).
-                    if let Some(g) = r.board.rail {
-                        input.steer = r.board.ai_balance();
-                        let spinning = r.tricks.rail.is_some_and(|p| p.anim.is_some());
-                        let spin = if g.stance <= 2 && !spinning { if brain.planned_spin() >= 0.0 { -1.0 } else { 1.0 } } else { 0.0 };
-                        trick_input = TrickInput { spin, ..TrickInput::default() };
                     }
                     (input, trick_input)
                 }
