@@ -207,7 +207,9 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
         board.pushes.clear();
         // The tick's begin: the near set gathered on its ticks.
         board.tick_begin(world, i64::from(board.ticks));
+        let caught = board.state_catch(world);
         let mut ev = board.step_physics(&input, world, tuning, DT);
+        ev.take_catch(&caught);
         // The pose (the anim chosen at the last step's end), then the air's
         // post-step, as the race orders them.
         if let Some(lib) = anims {

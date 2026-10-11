@@ -865,6 +865,16 @@ impl Race {
             let phase = r.board.finish.map(|f| f.phase);
             // The press state, its start and the rail spins, in the state step.
             let (uber, forward) = (r.tricks.uber_grind.is_some(), r.board.model_forward());
+            // The air's rail catch, first in its state step, and the jump
+            // landed on to the rail there (`rider_catch_rail` calls
+            // `rider_land_tricks`; the air state's exit turns the frame
+            // before the rail's physics).
+            let caught = r.board.state_catch(world);
+            if caught.rail_caught.is_some() {
+                let before = self.rand;
+                r.tricks.catch_landing(&mut r.board, &caught, &mut self.rand);
+                note(&mut self.draws, tick, k, "catch", before, self.rand);
+            }
             if let Some(landing) = r.tricks.state_input(&mut r.board, &input, &trick_input, dt) {
                 ev.landings.push((k, landing));
             }
@@ -903,7 +913,8 @@ impl Race {
             if held {
                 r.board.gate_hold(sticks[k], dt);
             }
-            let events = r.board.step_physics(&input, world, &self.tuning, dt);
+            let mut events = r.board.step_physics(&input, world, &self.tuning, dt);
+            events.take_catch(&caught);
             if held && race_go(-to_start, r.tricks.rules.start_delay) {
                 r.board.start();
             }

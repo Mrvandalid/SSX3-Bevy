@@ -316,6 +316,15 @@ impl Events {
             (self.wall, self.wall_normal, self.wall_point, self.wall_height, self.wall_landable) = (Some(into), hit.wall_normal, hit.wall_point, hit.wall_height, hit.wall_landable);
         }
     }
+
+    /// Takes the state step's rail catch ([`Board::state_catch`]) into the
+    /// step's events: the landing on to the rail, its puff and the rail's
+    /// surface.
+    pub fn take_catch(&mut self, caught: &Events) {
+        if caught.rail_caught.is_some() {
+            (self.landed, self.landing_puff, self.rail_caught) = (caught.landed, caught.landing_puff, caught.rail_caught);
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -713,6 +722,13 @@ pub struct Board {
     /// the board's [`Board::normal`] at the catch; the rail's body collision
     /// takes its walls square to it ([`Board::rail_body_collide`]).
     pub rail_normal: Vec3,
+    /// A rail caught at this tick's state step's start
+    /// ([`Board::state_catch`]): the rest of the state step is skipped (the
+    /// tricks' air state, the rail's balance aim), and the speed cap, set
+    /// at the tick's start, is the air's. Cleared after the step.
+    pub caught_now: bool,
+    /// An ollie off a rail this step ([`Board::state_catch`]).
+    pub rail_ollied: bool,
     /// The rail step's root kept at its last body hit and the time it has
     /// stuck there (the machine's `+0x30`, `+0x40`; `rail_mode_enter`
     /// keeps the root and zeroes the time).
@@ -1310,6 +1326,8 @@ impl Board {
             anim_rate: 1.0,
             rail_post: None,
             rail_normal: Vec3::Z,
+            caught_now: false,
+            rail_ollied: false,
             rail_stuck: (Vec3::ZERO, 0.0),
             tumble_air: false,
             posed_at: Vec3::ZERO,
@@ -1370,7 +1388,8 @@ impl Board {
     /// without boost × 0.98. (Past trick level 10 with boost it would be at
     /// least `+0x30C`; the level stops at 10.)
     fn speed_cap_step(&mut self, t: &Tuning, dt: f32) {
-        if self.physics_mode() == crate::camera::Mode::Air {
+        // A rail caught at this state step's start: the tick began in the air.
+        if self.physics_mode() == crate::camera::Mode::Air || self.caught_now {
             self.cap = t.speed_cap;
         } else {
             self.speed_cap_toward(dt);
@@ -2005,7 +2024,9 @@ impl Board {
     pub fn step(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
         self.puffs.clear();
         self.tick_begin(world, i64::from(self.ticks));
+        let caught = self.state_catch(world);
         let mut ev = self.step_physics(input, world, t, dt);
+        ev.take_catch(&caught);
         self.air_post_step(world, t, dt, &mut ev);
         self.ground_post_step(world, t, &mut ev);
         // The rail's post-step's body and its end (no instances here).
@@ -2052,9 +2073,8 @@ impl Board {
     /// The air's post-step (`air_touchdown`, which `phys_post_step` runs at
     /// `0x121750`, after the tick's pose): the touchdown through the board
     /// root as this tick posed it (`air_contact`), then the body's walls
-    /// (`air_body_collide`, the air's response even when just down), and
-    /// on a rail's reach the catch, which the air state takes in its next
-    /// step (`state_air_input`; the fall catches in its own step instead).
+    /// (`air_body_collide`, the air's response even when just down). A rail
+    /// in reach is caught in the next state step ([`Board::state_catch`]).
     pub fn air_post_step(&mut self, world: &CollisionWorld, t: &Tuning, dt: f32, ev: &mut Events) {
         if let Some(dt) = self.tumble_post.take() {
             self.tumble_post_step(world, t, dt);
@@ -2074,13 +2094,8 @@ impl Board {
         // body's collision.
         self.mark_bounds();
         self.walls(world, t, true, ev);
-        if !self.grounded {
-            // (A stall's drop catches in its own step, after its anim's
-            // marker 1: `state_stall_input`, [`crate::stall`].)
-            if !self.falling && self.stall.is_none() && self.finish.is_none() {
-                self.catch_rail(world, ev);
-            }
-        } else {
+        // (A rail is caught in the next state step: [`Board::state_catch`].)
+        if self.grounded {
             // Down: as the step's end leaves a board on the ground.
             self.air_time = 0.0;
             self.ground_time = crate::fpu::add(self.ground_time, dt);
@@ -2092,6 +2107,30 @@ impl Board {
             // category-10 anim alone). That step's end clears the flag.
             (self.falling, self.fall_wait) = (false, 0);
         }
+    }
+
+    /// The air's rail catch (`rider_catch_rail`, which `state_air_input`
+    /// calls first, as the crouch's, wobble's and press's state steps do;
+    /// only state steps call it): at the start of the state step, before
+    /// the tricks' part of it, from the pose and the board the last tick
+    /// left. Caught, the state step goes no further ([`Board::caught_now`])
+    /// and the step's physics is the rail's. (The fall catches in its own
+    /// step, [`Board::ride_step`]; a stall's drop after its anim's marker 1,
+    /// [`crate::stall`].) The port had caught in the air's post-step, a
+    /// tick before the game (trace 7 at 883, 8583, 9983).
+    pub fn state_catch(&mut self, world: &CollisionWorld) -> Events {
+        let mut ev = Events::default();
+        self.caught_now = false;
+        // The port's ollie off a rail comes at the rail step's end, where
+        // the game's (`state_crouch_input`) comes in the state step and that
+        // tick's physics is the air's: the board is still at the rail, so
+        // the next state step doesn't search (`docs/deviations.md`).
+        let ollied = std::mem::take(&mut self.rail_ollied);
+        if !ollied && self.physics_mode() == crate::camera::Mode::Air && !self.falling && self.stall.is_none() && self.finish.is_none() {
+            self.catch_rail(world, &mut ev);
+            self.caught_now = self.rail.is_some();
+        }
+        ev
     }
 
     /// The step's state and physics, up to the physics mode's post-step
@@ -2120,6 +2159,7 @@ impl Board {
         let before = self.physics_mode();
         self.speed_cap_step(t, dt);
         let mut ev = self.step_states(input, world, t, dt);
+        self.caught_now = false;
         (self.ollie_out, self.press_entered) = (false, false);
         ev.respawn |= stuck;
         // Leaving physics mode 0 notes the step (`ground_leave`); coming
@@ -2753,7 +2793,7 @@ impl Board {
         // (`rider_smooth_values`): the stick moves it the same tick. Not
         // on the tick a rail is caught, whose catch comes in the step of
         // the state before.
-        if self.rail.is_some() && self.finish.is_none() {
+        if self.rail.is_some() && self.finish.is_none() && !self.caught_now {
             let reach = if self.press != 0 && !std::mem::take(&mut self.press_entered) { 0.5 } else { 1.0 };
             self.aim_balance(input.stick().clamp(-reach, reach));
         }
@@ -4453,6 +4493,7 @@ impl Board {
             self.leave_rail();
             self.predict();
             ev.jumped = true;
+            self.rail_ollied = true;
             // The game's ollie comes in the state step: the tick's physics
             // and post-step are the air's.
             self.rail_post = None;

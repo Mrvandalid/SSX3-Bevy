@@ -570,6 +570,9 @@ pub struct Tricks {
     touched_down: Option<Landing>,
     /// The post-step's checks ran this tick ([`Tricks::touchdown`]).
     post_checked: bool,
+    /// This tick's state step landed the jump on to a rail
+    /// ([`Tricks::catch_landing`]): the touchdown doesn't land it again.
+    caught_landed: bool,
     /// The air state was entered in this tick's state step (off a rail with
     /// `RailSpin` held): its first step is the next tick's.
     air_entered: bool,
@@ -1498,12 +1501,25 @@ impl Tricks {
     /// and its anim, with their draws in that place among the tick's; the
     /// step after the contacts takes the result.
     pub fn touchdown(&mut self, board: &mut Board, events: &Events, rand: &mut crate::rand::Rand) {
-        if let Some(into) = events.landed {
+        // A rail caught in the state step landed there ([`Tricks::catch_landing`]).
+        if let Some(into) = events.landed.filter(|_| !std::mem::take(&mut self.caught_landed)) {
             self.touched_down = Some(self.land(board, into, events.landing_puff, events.crouching, rand));
         }
         let landed = self.touched_down.take();
         self.touched_down = self.post_crash(board, events, landed, rand);
         self.post_checked = true;
+    }
+
+    /// A rail caught from the air at the state step's start
+    /// ([`Board::state_catch`]): the jump lands on to it there
+    /// (`rider_catch_rail` calls `rider_land_tricks`, whose air state's
+    /// exit turns the frame before the rail's physics); the post-step's
+    /// touchdown passes it on.
+    pub fn catch_landing(&mut self, board: &mut Board, caught: &Events, rand: &mut crate::rand::Rand) {
+        if let Some(into) = caught.landed {
+            self.touched_down = Some(self.land(board, into, caught.landing_puff, caught.crouching, rand));
+            self.caught_landed = true;
+        }
     }
 
     /// A solid object's push met as a wall (`rider_instance_push` calls
@@ -1997,6 +2013,14 @@ impl Tricks {
                 p.depth.step();
                 p.pivot.step();
             }
+            return None;
+        }
+        // A rail caught first in this state step (`rider_catch_rail` from
+        // `state_air_input`): the state is the grind's, whose step comes
+        // next tick.
+        if board.caught_now {
+            // Out of the air state: its rotation is no longer drawn.
+            self.tell_board(board);
             return None;
         }
         // The Uber grind (state 0xC, `state_uber_grind`), and its start from
