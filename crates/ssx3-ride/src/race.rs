@@ -415,6 +415,12 @@ impl Race {
             let old = &self.racers[k];
             let racer = Racer::at_start(world, &self.course, k, &old.board, Some(&old.control));
             self.racers[k] = racer;
+            // With a countdown, `rider_restart` puts the rider in the gate
+            // (state 6), whose entry plays anim 0 at once.
+            if self.counting {
+                let r = &mut self.racers[k];
+                r.anim.gate_enter(r.board.stance());
+            }
         }
         self.apply_rules();
     }
@@ -1623,6 +1629,19 @@ mod tests {
         assert_eq!((again.racers[0].board.character, again.racers[2].board.outfit_size), (5, Some(0.5)));
         assert!(matches!(again.racers[0].control, Control::Player) && again.racers[0].board.human);
         assert_eq!(desired(&again), 123.0);
+        // Without a countdown no gate; with one, every rider stands in the
+        // gate's anim 0 from its restart (`state_gate_enter`), mirrored by
+        // its stance, before any step runs.
+        assert_ne!(again.racers[0].anim.clips.current.driven, Some(0x9_0020));
+        race.racers[1].board.goofy = true;
+        let counting = race.restarted(&w, 3.0);
+        for r in &counting.racers {
+            let c = &r.anim.clips;
+            assert_eq!((c.current.driven, c.current.clip, c.current.time, c.weight), (Some(0x9_0020), 32, 0.0, 1.0));
+            assert!(c.fading.is_empty());
+            assert_eq!(c.current.mirror, r.board.stance());
+        }
+        assert!(counting.racers[1].anim.clips.current.mirror);
     }
 
     /// The places: 20 cm a place to pass, and the Shell sort's order.

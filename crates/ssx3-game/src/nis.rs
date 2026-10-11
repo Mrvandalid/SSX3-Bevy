@@ -118,7 +118,7 @@ fn cast(nis: &Nis, role: u8, characters: u16, racers: &[usize]) -> Option<usize>
 /// object begins (`rider_reset_for_run`: placed by its frame, anim 5), takes
 /// a clip begun this frame from its time (`0x124788` with flag 1: at
 /// `time / 60` s, the rate its own), is placed by its curves; one whose
-/// object ended stops (`rider_object_restart`: back to its grid slot as
+/// object ended stops (`rider_object_restart`: back to its grid slot in the gate as
 /// `rider_restart` leaves it, which in the port it never left).
 pub fn actors_step(cine: &mut Cine, characters: &[usize], places: &dyn ssx3_ride::nis::Places) {
     let actors = cine.nis.actors();

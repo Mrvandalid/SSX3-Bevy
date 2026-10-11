@@ -1120,6 +1120,21 @@ impl Anim {
         self.clips.placement_idle = matches!(motion, Motion::Clip { clip: 115, .. });
     }
 
+    /// The gate's entry as `rider_restart` (`0x11D390`) makes it:
+    /// `rider_set_state(6)` enters the gate at once (`state_gate_enter`,
+    /// `0x12BE20`), which resets the anim controller, takes the stance into
+    /// its mirror flag and plays anim 0 (clip 32, update kind 8) with no
+    /// blend: alone, at full weight, held at the cleared rock (0). The rider stands in it from its restart,
+    /// through the intro's handover and the screen before the race, whose
+    /// paused step (`0x120ED8`) poses it without moving the rock.
+    pub fn gate_enter(&mut self, mirror: bool) {
+        *self = Anim::default();
+        self.clips.reset();
+        self.clips.mirror = mirror;
+        self.inputs.mirror = mirror;
+        self.clips.drive(0x9_0020, 32, gate_rock_time(0.0), None, 0.23);
+    }
+
     /// A step of `dt` s (the blender's): the motions' times (a lean blend's
     /// sub-clip following the lean) and fades ([`Clips::step`]); on layer 1
     /// the reactions' time and age (each goes at its end or faded out) and
