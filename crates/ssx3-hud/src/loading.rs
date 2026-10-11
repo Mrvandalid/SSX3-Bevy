@@ -430,6 +430,22 @@ impl LoadScreen {
         Some(LoadScreen { screen, mp: None })
     }
 
+    /// cQPStatState's setup in Multiplayer (`0x245890`): `103MPStat` with its
+    /// thread 0, then `feload_mpstat_player` (`0x246C88`) for players 0 and
+    /// 1 (its objects get nothing of `feload_qpstat_object`: `0x2459E0`
+    /// passes it over in Multiplayer); `pictures` the players' characters'
+    /// (`feload_load_pics(…, 2)`: `charpic.big|<name>_small_flat.ssh` by
+    /// each slot's character, the load screen's `+0x10` and `+0x14`).
+    pub fn mp_stat(ctx: &Ctx, players: &[MpStat; 2], pictures: [Option<u16>; 2]) -> Option<LoadScreen> {
+        let data = ctx.lui.screen("103MPStat")?;
+        let mut screen = Screen::new(ctx, &data);
+        screen.play(0, false);
+        for (p, player) in players.iter().enumerate() {
+            mp_stat_player(ctx, &mut screen, p, player, pictures[p]);
+        }
+        Some(LoadScreen { screen, mp: None })
+    }
+
     /// A tick: the transition in (`+0x3C`, which never says done, so it
     /// runs each tick: `0x245208` and `0x2457F0` print the load as `%3d%%`
     /// into `%`), then the screen's threads.
@@ -503,6 +519,79 @@ fn mp_player(ctx: &Ctx, s: &mut Screen, p: usize, player: &MpPlayer, picture: Op
         s.set_text_raw(t, &with_number(&string(ctx, "kT_CMNLvNum"), v / 5));
         s.progress_set_max(bar, 55);
         s.progress_set(bar, v);
+    }
+    if let Some(k) = s.find_name(&p.to_string()) {
+        set_loaded(s, k, picture);
+    }
+}
+
+/// What `103MPStat` shows of a player (`feload_mpstat_player`): its place,
+/// its level, its result and its run's statistics (the Score interface's
+/// block for the player's slot, `score_run_stats`, as `score_submit` copied
+/// it at the player's finish).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MpStat {
+    /// The player's place from 0 (`0x536130` by the player).
+    pub place: i32,
+    /// `stats_average_level` of the slot's character (offline; 8 with the
+    /// session's `0x534534` set online).
+    pub level: i32,
+    /// The slot's result (`0x536040`): its time in seconds in a race (the
+    /// set-up's kind `0x535610` 0 or 5), else its score.
+    pub result: MpResult,
+    /// `+0x2C`, `+0x28`, `+0x14`, `+0x0C`, `+0x18`, `+0x20`: the riders
+    /// knocked down, the wipeouts, the sequences scored, the handplants, the
+    /// Ubers, the Uber grinds.
+    pub knockdowns: i32,
+    pub wipeouts: i32,
+    pub tricks: i32,
+    pub handplants: i32,
+    pub uber_tricks: i32,
+    pub uber_grinds: i32,
+}
+
+/// A slot's result as `103MPStat` shows it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MpResult {
+    /// Seconds (the ticks × 1/60, gp−0x5010).
+    Time(f32),
+    Score(i32),
+}
+
+impl Default for MpResult {
+    fn default() -> Self {
+        MpResult::Time(0.0)
+    }
+}
+
+/// `feload_mpstat_player` (`0x246C88(state, player)`), offline: the objects
+/// named for the player's number p + 1 (`1 Player rank numb`, `1 rank`,
+/// `1 time`, `1knockdowns`, `1wipeouts`, `1tricks`, `1handplants`,
+/// `1ubertricks`, `1ubergrinds`, the `1` made `2` for player 1): one more
+/// than the place (`%d`), the level through `kT_OVRCMNLevelNum`, the result (a time as
+/// `ov_time_text` of its whole seconds with the object `Time` drawn, or a
+/// score `%d` with `Score` drawn), each statistic `%d`; the picture on the
+/// icon `<p>`. Online the slot is swapped for the console's second player
+/// (`0x534538` clear with `0x534530` set): not here.
+fn mp_stat_player(ctx: &Ctx, s: &mut Screen, p: usize, player: &MpStat, picture: Option<u16>) {
+    let n = p + 1;
+    fn set(s: &mut Screen, name: String, text: String) {
+        if let Some(k) = s.find_name(&name) {
+            s.set_text_raw(k, &text);
+        }
+    }
+    set(s, format!("{n} Player rank numb"), (player.place + 1).to_string());
+    set(s, format!("{n} rank"), with_number(&string(ctx, "kT_OVRCMNLevelNum"), player.level));
+    let (shown, text) = match player.result {
+        MpResult::Time(t) => ("Time", crate::overlay::time_text(t as i32)),
+        MpResult::Score(v) => ("Score", v.to_string()),
+    };
+    if let Some(k) = s.find_name(shown) {
+        s.set_drawn(k, true);
+    }
+    set(s, format!("{n} time"), text);
+    for (name, v) in [("knockdowns", player.knockdowns), ("wipeouts", player.wipeouts), ("tricks", player.tricks), ("handplants", player.handplants), ("ubertricks", player.uber_tricks), ("ubergrinds", player.uber_grinds)] {
+        set(s, format!("{n}{name}"), v.to_string());
     }
     if let Some(k) = s.find_name(&p.to_string()) {
         set_loaded(s, k, picture);
@@ -702,6 +791,37 @@ mod tests {
         assert_eq!(text("results_wipeouts"), "7");
         assert_eq!(text("results_grabtime"), "00:16");
         assert_eq!(text("results_best combo"), "5");
+    }
+
+    /// The retail `FL.LUI`'s `103MPStat` takes both players' places, times
+    /// and statistics by their objects' names.
+    #[test]
+    fn retail_mp_stat_fills_both_players() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
+        let lui = ssx3_formats::lui::parse(&read("DATA/UI/FL.LUI")).unwrap();
+        let strings = ui::Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/OVAMER.LOC")).unwrap()]);
+        let font = |n: &str| crate::Metrics::new(&ssx3_formats::sfn::parse(&read(&format!("DATA/FONTS/{n}.SFN"))).unwrap());
+        let (fe, hud) = (font("FEFONT"), font("HUDFONT"));
+        let ctx = Ctx { lui: &lui, strings: &strings, fonts: [&fe, &hud] };
+        let players = [
+            MpStat { place: 1, level: 3, result: MpResult::Time(125.5), wipeouts: 4, tricks: 9, ..MpStat::default() },
+            MpStat { place: 0, level: 1, result: MpResult::Time(119.0), knockdowns: 2, uber_grinds: 1, ..MpStat::default() },
+        ];
+        let s = LoadScreen::mp_stat(&ctx, &players, [None; 2]).expect("103MPStat").screen;
+        let text = |name: &str| {
+            let k = s.find_name(name).unwrap_or_else(|| panic!("{name}"));
+            match &s.elements[k].data {
+                ui::Data::Text(t) => String::from_utf16_lossy(&t.lines.concat()),
+                _ => panic!("{name} isn't a text"),
+            }
+        };
+        assert_eq!(text("1 Player rank numb"), "2");
+        assert_eq!(text("2 Player rank numb"), "1");
+        assert_eq!(text("1 time"), "02:05");
+        assert_eq!(text("2 time"), "01:59");
+        assert_eq!((text("1wipeouts"), text("1tricks")), ("4".to_string(), "9".to_string()));
+        assert_eq!((text("2knockdowns"), text("2ubergrinds")), ("2".to_string(), "1".to_string()));
     }
 
     /// The retail `GL.LUI`'s `110ctrl_load`: the default controller layout

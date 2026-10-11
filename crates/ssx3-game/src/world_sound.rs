@@ -1,11 +1,12 @@
 //! The world's sound triggers and the riders' impacts on instances
 //! (`ssx3_audio::wtrig`; `docs/code/worldpainter.md`): each race tick,
 //! after the race's step and its sounds, the impacts the contacts asked for,
-//! the volumes holding your view (the camera's eye, the game's one view in
-//! a race), the records' sounds started, followed or let go, the crowd's
-//! cues (your landings, crashes and takeoffs: `ssx3_audio::crowd`) and
-//! voices blended with its sequences, the voices' bend, then every voice's
-//! 3D update against the chase camera (`audio::Spatial`: the volumes' and
+//! the volumes holding each view drawn (its camera's eye; two in split
+//! screen), the records' sounds started, followed or let go, each view's
+//! crowd's cues (its player's landings, crashes and takeoffs:
+//! `ssx3_audio::crowd`) and voices blended with its sequences, the voices'
+//! bend, then every voice's 3D update against its view's camera
+//! (`audio::Spatial`: the volumes' and
 //! the crowd's unattenuated, the impacts' with the default 30 m falloff),
 //! and the library's sequencer (`ssx3_audio::seq`) at 100 ticks a second
 //! counted off the race's. The game runs the gather each tick and the rest

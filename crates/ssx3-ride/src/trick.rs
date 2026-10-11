@@ -535,6 +535,8 @@ pub enum Landing {
 pub struct RunStats {
     /// `+0x0C`: handplants scored (`trick_stall_end`'s `+0x80`).
     pub handplants: u32,
+    /// `+0x14`: sequences scored (`trick_sequence_end` with points).
+    pub sequences: u32,
     /// `+0x18`: Ubers scored (`trick+0x114`, each scored sequence's `+0x54`).
     pub uber_tricks: u32,
     /// `+0x20`: Uber grinds scored (`trick_uber_grind_end`'s `+0x74`).
@@ -907,7 +909,7 @@ impl Tricks {
             let keep = (self.score, self.meter, self.last.take(), std::mem::take(&mut self.history), self.level, self.level_timer, (self.reaction, self.player));
             let posts = std::mem::take(&mut self.posts);
             let layer1 = std::mem::take(&mut self.layer1);
-            *self = Tricks { posts, layer1, ubers_total: self.ubers_total, stats: self.stats, rail_button: self.rail_button, rules: self.rules, score: keep.0, meter: keep.1, last: keep.2, history: keep.3, level: keep.4, level_timer: keep.5, combo_timer: -1.0, reaction: keep.6.0, player: keep.6.1, ..Tricks::default() };
+            *self = Tricks { posts, layer1, ubers_total: self.ubers_total, stats: self.stats, rail_button: self.rail_button, rules: self.rules, base: self.base, score: keep.0, meter: keep.1, last: keep.2, history: keep.3, level: keep.4, level_timer: keep.5, combo_timer: -1.0, reaction: keep.6.0, player: keep.6.1, ..Tricks::default() };
             return None;
         }
         // A stall (state 0xB): planted, it scores 500 and then 500 a second
@@ -931,7 +933,7 @@ impl Tricks {
                             posts,
                             layer1: std::mem::take(&mut self.layer1),
                             ubers_total: self.ubers_total, stats: self.stats,
-                            rail_button: self.rail_button, rules: self.rules,
+                            rail_button: self.rail_button, rules: self.rules, base: self.base,
                             prewind: keep.0,
                             score: keep.1,
                             meter: keep.2,
@@ -1013,7 +1015,7 @@ impl Tricks {
                 posts,
                 layer1: std::mem::take(&mut self.layer1),
                 ubers_total: self.ubers_total, stats: self.stats,
-                rail_button: self.rail_button, rules: self.rules,
+                rail_button: self.rail_button, rules: self.rules, base: self.base,
                 prewind: keep.0,
                 score: keep.1,
                 meter: keep.2,
@@ -1154,7 +1156,7 @@ impl Tricks {
             *self = Tricks {
                 posts,
                 ubers_total: self.ubers_total, stats: self.stats,
-                rail_button: self.rail_button, rules: self.rules,
+                rail_button: self.rail_button, rules: self.rules, base: self.base,
                 prewind: keep.0,
                 score: keep.1,
                 meter: keep.2,
@@ -1822,6 +1824,8 @@ impl Tricks {
             // (`+0x108` += `+0x80`, which `trick_stall_end` raised).
             self.stats.grab_time = crate::fpu::add(self.stats.grab_time, self.held_total);
             self.stats.handplants += u32::from(stall.is_some());
+            // `+0x110`: the sequences scored.
+            self.stats.sequences += 1;
         }
         // Landed on a rail or into a press, the combo's timer waits
         // (`trick_sequence_end` returns before it with `trick_land`'s rail

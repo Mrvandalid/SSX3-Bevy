@@ -374,9 +374,9 @@ impl Snowfall {
     /// 0's before any), which changes only its gusts' velocities, not the
     /// generator's draws.
     pub fn tick(&mut self, weather: &[Option<[f32; 19]>; 2], views: usize, cued: bool, rand: &mut FxRand) {
-        for v in 0..views.min(2) {
-            if let Some(w) = &weather[v] {
-                self.held[v] = Some(block(w, cued));
+        for (held, w) in self.held.iter_mut().zip(weather).take(views.min(2)) {
+            if let Some(w) = w {
+                *held = Some(block(w, cued));
             }
         }
         let first = self.held[0].unwrap_or_else(|| block(&WEATHER, cued));

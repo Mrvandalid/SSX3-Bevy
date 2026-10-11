@@ -121,8 +121,8 @@ fn tick(
     let ride = Some(ride);
     if let Some(painters) = painters {
         let places = view_places(&ride, &cameras, &args);
-        for v in 0..views {
-            let Some((at, location)) = places[v] else { continue };
+        for (v, place) in places.into_iter().enumerate().take(views) {
+            let Some((at, location)) = place else { continue };
             let weather = lens.query[v].at(painters.0.get(&location), at.0, at.1);
             lens.splash[v].snowfall(weather[0]);
         }

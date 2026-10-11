@@ -108,7 +108,10 @@ pub struct Setup {
     /// Each player's character (the slot's `+0x11`; `chardb_load`'s
     /// default 4, Zoe).
     pub characters: [u8; 2],
-    /// Each player's pad (the slot's profile, `0x1472C8`).
+    /// Each player's pad (the slot's `+0x0C`, `newplayer_set_pad`
+    /// `0x1472C8`): the pad the player's character select was chosen with
+    /// (`fe_charselect_event`), which the bragging rights read
+    /// (`0x147318`).
     pub pads: [u8; 2],
     /// Each player's cheat character (the slot's byte `+0x12`, set by
     /// `0x1474A8` from the cheat character select and the character
@@ -562,6 +565,13 @@ struct Core {
     /// apart (the bragging rights' columns); taken by the tick, the merged
     /// input on pad 0 when none were given.
     pad_inputs: Option<[ui::Input; 2]>,
+    /// The engine's `+0x00` object's `+0x08`: each player's pads, a mask
+    /// (`fe_custom_set_pads` `0x1A1CF0`, set by the character select's
+    /// choice; read by `fe_custom_pads` `0x1A1D08`).
+    player_pads: [u8; 2],
+    /// The pad whose input the state is being given (the state's `+0x14`
+    /// while `uistate_input` runs).
+    input_pad: Option<u8>,
 }
 
 /// The front end: its stack, its residents and the setup.
@@ -614,6 +624,8 @@ impl Frontend {
             uber: crate::ubertricks::Tables::default(),
             full_names: Vec::new(),
             pad_inputs: None,
+            player_pads: [0; 2],
+            input_pad: None,
         };
         let mut fe = Frontend { stack: Vec::new(), residents: Vec::new(), core };
         for kind in [Kind::Transition, Kind::Background] {
@@ -1840,7 +1852,24 @@ impl Frontend {
             self.brag_input(ctx, s);
             return;
         }
-        self.input(ctx, s, input);
+        // `uistate_input` (`0x39E060`) for each of pads 0 and 1 in turn: a
+        // button on a pad the state listens to (its `+0x15`, a bit a pad)
+        // goes to the state, with that pad as its `+0x14`, and the first
+        // pad heard ends the input. The character select listens to the
+        // pads no earlier player took (`fe_charselect_new` `0x181100`); the
+        // port's other states hear both pads together.
+        match (&s.kind, self.core.pad_inputs) {
+            (Kind::CharSelect { player }, Some(pads)) => {
+                let taken = self.core.player_pads[..usize::from(*player).min(2)].iter().fold(0, |m, &p| m | p);
+                let listens = !taken;
+                if let Some(p) = (0..2u8).find(|&p| listens >> p & 1 != 0 && pads[usize::from(p)] != ui::Input::default()) {
+                    self.core.input_pad = Some(p);
+                    self.input(ctx, s, &pads[usize::from(p)]);
+                    self.core.input_pad = None;
+                }
+            }
+            _ => self.input(ctx, s, input),
+        }
         match &mut s.kind {
             // `fe_title_update` (`0x1948E0`): the counter rises a tick and a
             // button on either pad resets it; at 0x709 it resets and asks
@@ -1913,7 +1942,8 @@ impl Frontend {
     /// row).
     fn brag_input(&mut self, ctx: &Ctx, s: &mut State) {
         let pads = self.core.pad_inputs.unwrap_or_default();
-        for (p, input) in pads.iter().enumerate() {
+        for p in 0..2 {
+            let input = &pads[usize::from(self.core.setup.pads[p].min(1))];
             if *input == ui::Input::default() {
                 continue;
             }
@@ -2742,6 +2772,16 @@ impl Owner for FeOwner<'_> {
                             core.setup.characters[p] = c;
                             // The state's `+0x4C` (0) as the cheat character.
                             core.setup.overrides[p] = 0;
+                        }
+                        // The slot's pad the one that chose (the state's
+                        // `+0x14`, `newplayer_set_pad`), and the player's
+                        // pads that one alone (`fe_custom_set_pads(…,
+                        // player, 1 << pad)`).
+                        if let Some(pad) = core.input_pad
+                            && p < 2
+                        {
+                            core.setup.pads[p] = pad;
+                            core.player_pads[p] = 1 << pad;
                         }
                         let next = core.flow_next(&from, value);
                         core.go(next);
@@ -4306,9 +4346,20 @@ mod tests {
         run(&mut f, 30, press(false, Some(1)));
         run(&mut f, 120, press(true, None));
         assert_eq!((f.top(), f.setup_now().mode), (Some(id::CHAR_SELECT), 2));
-        for _ in 0..4 {
-            run(&mut f, 120, press(true, None));
+        // Player 1 chooses with pad 0 and sets up; player 2's character
+        // select doesn't hear pad 0 (`fe_charselect_new`'s mask), but pad 1.
+        run(&mut f, 120, press(true, None));
+        run(&mut f, 120, press(true, None));
+        assert_eq!(f.top(), Some(id::CHAR_SELECT));
+        run(&mut f, 120, press(true, None));
+        assert_eq!(f.top(), Some(id::CHAR_SELECT));
+        pad(&mut f, 1, press(true, None));
+        for _ in 1..4 {
+            f.tick(&ctx, &Input::default(), false);
         }
+        run(&mut f, 120, Input::default());
+        assert_eq!(f.setup_now().pads, [0, 1]);
+        run(&mut f, 120, press(true, None));
         assert_eq!(f.top(), Some(id::EVENT_SELECT));
         // Peak 1, Race, Snow Jam (as in Quick Play).
         run(&mut f, 30, press(true, None));

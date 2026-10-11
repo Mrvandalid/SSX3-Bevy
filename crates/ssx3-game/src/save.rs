@@ -43,6 +43,11 @@ pub struct Career {
     /// `score_submit` (`0x154B28`) copied them at the player's last finish,
     /// with the finish time they came with.
     pub run_stats: Option<(ssx3_ride::trick::RunStats, f32)>,
+    /// Multiplayer's two players as the results were ranked
+    /// (`results_rank_scores`: the places `0x536130`; the results
+    /// `0x536040`, seconds here) with each one's run statistics as its
+    /// finish submitted them, which `103MPStat` shows; none outside it.
+    pub mp_results: Option<[(ssx3_ride::trick::RunStats, usize, f32); 2]>,
     /// The `GameModeMan`'s `+0x9C`: the event done (set as a race's results
     /// are ranked after its final, `race_result_time` `0x23ACD8`; clear
     /// while one is raced), which FELoad reads (`feload_load` `0x233310`).
@@ -114,6 +119,7 @@ impl FromWorld for Career {
             }),
             path,
             run_stats: None,
+            mp_results: None,
             event_done: false,
             economy: exe.as_ref().and_then(ssx3_save::Economy::read),
             slots: exe.as_ref().and_then(ssx3_hud::records::Records::defaults),
@@ -639,5 +645,22 @@ fn submit(ride: Option<Res<crate::ride::Ride>>, trace: Option<Res<crate::trace_v
         && career.run_stats.is_none_or(|(_, at)| at != t)
     {
         career.run_stats = Some((r.tricks.run_stats(), t));
+    }
+    // Two players: both runs, places and times once the results are taken
+    // (each player's statistics as its own finish left them).
+    let players = race.racers.iter().take_while(|r| matches!(r.control, ssx3_ride::race::Control::Player)).count();
+    if players == 2
+        && let Some(taken) = &race.taken
+    {
+        let of = |k: usize| {
+            let place = taken.iter().position(|e| e.0 == k).unwrap_or(k);
+            (race.racers[k].tricks.run_stats(), place, taken.get(place).map_or(0.0, |e| e.1))
+        };
+        let results = [of(0), of(1)];
+        if career.mp_results != Some(results) {
+            career.mp_results = Some(results);
+        }
+    } else if done && career.mp_results.is_some() && players != 2 {
+        career.mp_results = None;
     }
 }

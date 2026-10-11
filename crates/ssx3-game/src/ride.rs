@@ -1025,6 +1025,7 @@ fn read_input(
     mut input: ResMut<PadInput>,
     inspect: Option<Res<crate::inspect::Inspect>>,
     ride: Option<Res<Ride>>,
+    setup: Option<Res<crate::mode::RaceSetup>>,
 ) {
     let trust = trust.get(&race_epoch);
     // Frozen (`crate::inspect`), the input stays as the freeze found it: a
@@ -1115,6 +1116,12 @@ fn read_input(
         c.ollie |= pad.pressed(GamepadButton::RightThumb);
     }
 
+    // Each player's pad as the front end gave it (the slot's `+0x0C`: the
+    // pad its character select was chosen with): pad 0 here is the
+    // keyboard and the devices before the last, pad 1 the last.
+    if two && setup.as_ref().and_then(|s| s.frontend.as_ref()).is_some_and(|f| f.pads[0] == 1 && f.pads[1] == 0) {
+        std::mem::swap(&mut you, &mut other);
+    }
     (input.0, input.1) = you.finish();
     input.2 = other.finish();
 }

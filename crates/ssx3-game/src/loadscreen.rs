@@ -239,11 +239,47 @@ fn load_screen(loading: &mut Loading, args: &crate::Args, setup: Option<&crate::
         let stats = career.stats(character);
         let info = loading::EventInfo { event: fe.event, kind: fe.kind, rider: names.get(character).cloned().unwrap_or_default(), level: stats.average_level() as i32 };
         LoadScreen::game(&ctx, &info, fe.peak(), fe.event_name(), pic)
+    } else if career.event_done && mode == 2
+        && let Some(results) = career.mp_results
+    {
+        // `feload_load`: the event done in Multiplayer, `103MPStat` with
+        // both players' pictures (`feload_load_pics(…, 2)`:
+        // `charpic.big|<name>_small_flat.ssh` by each slot's character),
+        // places, times and run statistics. Player 1's level is the
+        // career's, player 2's a new career's (as `102MPMatch`'s).
+        let mut pics = [None; 2];
+        let mut players: [loading::MpStat; 2] = Default::default();
+        for p in 0..2 {
+            let c = usize::from(fe.characters[p]).min(9);
+            let file = root.join(format!("DATA/UI/CHARPIC.BIG/{}_small_flat.ssh", loading::CHARACTER_PICTURES[c]));
+            match crate::canvas::ssh_image(images, &file) {
+                Some(t) => {
+                    loading.canvas.loaded.push((p as u16, t));
+                    pics[p] = Some(p as u16);
+                }
+                None => warn!("the loading screen: no picture {}", file.display()),
+            }
+            let stats = if p == 0 { career.stats(c) } else { ssx3_ride::stats::Stats::default() };
+            let (run, place, time) = results[p];
+            players[p] = loading::MpStat {
+                place: place as i32,
+                level: stats.average_level() as i32,
+                // The set-up's kind 0 (a race): the time.
+                result: if matches!(fe.kind, 0 | 5) { loading::MpResult::Time(time) } else { loading::MpResult::Score(0) },
+                knockdowns: run.knockdowns as i32,
+                wipeouts: run.wipeouts as i32,
+                tricks: run.sequences as i32,
+                handplants: run.handplants as i32,
+                uber_tricks: run.uber_tricks as i32,
+                uber_grinds: run.uber_grinds as i32,
+            };
+        }
+        info!("FELoad: the players' statistics, {players:?}");
+        LoadScreen::mp_stat(&ctx, &players, pics)
     } else if career.event_done && mode != 0 {
         // `feload_load`: with the `GameModeMan`'s event done (`+0x9C`)
-        // outside World Circuit, `100QPStat` (Multiplayer's `103MPStat`
-        // isn't ported) and no picture; the run's statistics as the
-        // player's finish submitted them.
+        // outside World Circuit, `100QPStat` and no picture; the run's
+        // statistics as the player's finish submitted them.
         let names = std::fs::read(root.join("DATA/BE/CHARDB.DBL")).map(|d| loading::full_names(&d)).unwrap_or_default();
         let run = career.run_stats.map(|(r, _)| r).unwrap_or_default();
         let stat = loading::QpStat {
