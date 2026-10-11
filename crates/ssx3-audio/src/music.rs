@@ -1686,6 +1686,39 @@ mod tests {
         m.set_next_event(17, 17, &mut timers, &mut || 0);
         assert_eq!(calls(&timers), vec![(TimerCall::Change, 10, 2, 1)]);
     }
+
+    /// The departure's DJ: to another event the welcome (`0x2A4440`),
+    /// unless a transport zone's mark is up and the DJ speaks
+    /// (`0x2A4760`); to a back-country event never started `pktrans`,
+    /// paused, with no welcome.
+    #[test]
+    fn the_departure_welcomes_or_plays_pktrans() {
+        let (mut inf, p) = inf_text();
+        inf.extend(inf::parse("[pktrans]
+PATHDATA = \"pktrans.mpf\"
+").into_iter().filter(|s| s.name == "pktrans"));
+        let mut m = Music::new(&inf, &p, HashMap::new(), Setup::default());
+        let mut out = Out::default();
+        let mut timers = Timers::default();
+        (m.setup.setup_mode, m.setup.game_mode, m.setup.event_kind) = (0, 4, 17);
+        m.set_next_event(0, 17, &mut timers, &mut || 0);
+        m.to_mountain(1, &mut timers, &mut || 0, &mut out);
+        assert!(m.dj_welcome && m.dj_hold);
+        // The mark for 30 s, and the DJ speaking: no welcome.
+        m.dj_welcome = false;
+        m.transport_zone(&mut timers);
+        m.dj_speaking = true;
+        m.set_next_event(0, 17, &mut timers, &mut || 0);
+        m.to_mountain(1, &mut timers, &mut || 0, &mut out);
+        assert!(!m.dj_welcome && !m.dj_hold && m.transport_mark);
+        // The back country's first visit.
+        m.dj_speaking = false;
+        m.first_visit[14] = true;
+        m.set_next_event(14, 17, &mut timers, &mut || 0);
+        m.to_mountain(1, &mut timers, &mut || 0, &mut out);
+        let s = m.song.as_ref().unwrap();
+        assert_eq!((m.songs[s.index].name.as_str(), s.tag, m.dj_welcome, m.dj_stop_stream), ("pktrans", 0x191, false, true));
+    }
 }
 
 /// A race's music on the disc's own songs (skipped without

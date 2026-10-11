@@ -262,6 +262,11 @@ pub struct Flow {
     /// State 10's `+0x1C`: the transport's flight was playing as it
     /// entered (`nis_in_flight`).
     start_flight: bool,
+    /// The riders' manager in its Race phase as state 11 entered (from
+    /// free ride's state 4: native 68's change, `section_event_ready`);
+    /// the transport's state 14 put it in PreRace. The riders ride on
+    /// through state 11 then ([`Self::race_runs`]).
+    ride_on: bool,
     /// What the flow asked of the game since last taken.
     pub events: Vec<Event>,
 }
@@ -295,7 +300,7 @@ impl Flow {
     /// (the riders on the grid), state 10 entered on the first tick
     /// ([`Self::tick_with`]).
     pub fn new(overlays: Overlays) -> Flow {
-        Flow { overlays, state: 0, param: 0, request: None, next: 0, next_param: 0, done: false, phase: 0, timer: 0, target: NO_EVENT, wait: false, transport_event: NO_EVENT, arrive: false, side: None, side_requested: false, pause_opened: false, start_flight: false, events: Vec::new() }
+        Flow { overlays, state: 0, param: 0, request: None, next: 0, next_param: 0, done: false, phase: 0, timer: 0, target: NO_EVENT, wait: false, transport_event: NO_EVENT, arrive: false, side: None, side_requested: false, pause_opened: false, start_flight: false, ride_on: false, events: Vec::new() }
     }
 
     /// The event raced (NewRace's event record's id, `newrace_event_record`;
@@ -310,6 +315,7 @@ impl Flow {
     /// sequence asked for as the side state
     /// (`gamemodule_request_side_state`).
     pub fn event_ready(&mut self, event: u8, race: &Status, nis: &mut dyn Cinematics) {
+        self.ride_on = self.state == 4;
         self.set_state(11, 0, true, race, nis);
         self.overlays.info.event_id = i32::from(event);
         self.events.push(Event::EventReady(event));
@@ -422,7 +428,7 @@ impl Flow {
     /// Whether the riders tick: from the countdown on (before it, set-up
     /// places them and the screen before the race holds the game, kind 1).
     pub fn race_runs(&self) -> bool {
-        matches!(self.state, 3 | 4 | 5 | 7)
+        matches!(self.state, 3 | 4 | 5 | 7) || (self.state == 11 && self.ride_on)
     }
 
     /// The GameModule's pause (`0x230A24`, step 4 of `gamemodule_tick`,
