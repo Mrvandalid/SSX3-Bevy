@@ -1963,7 +1963,7 @@ impl Frontend {
                 // player (not ported here); the others the reward viewer as
                 // a child.
                 crate::gallery::GalleryOut::View(index) => match g.list.get(index) {
-                    Some(r) if kind != 6 && kind >= 3 && kind <= 7 => {
+                    Some(r) if kind != 6 && (3..=7).contains(&kind) => {
                         let p = crate::gallery::Preview::new(kind, r.clone());
                         self.core.ops.push(Op::Child(Kind::Preview(Box::new(p))));
                     }
