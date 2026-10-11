@@ -11,6 +11,7 @@ pub mod camera;
 pub mod collide;
 pub mod crash;
 pub mod event;
+pub mod game_replay;
 pub mod fpu;
 pub mod glance;
 pub mod lean;

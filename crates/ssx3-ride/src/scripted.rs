@@ -11,7 +11,7 @@ use ssx3_script::world::{Origin, Runtime, Touch};
 
 use crate::collide::{CollisionWorld, Source};
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Scripts {
     /// By location.
     pub runtimes: HashMap<u8, Runtime>,

@@ -128,6 +128,7 @@ pub enum Control {
     Ai(Box<Brain>),
 }
 
+#[derive(Clone)]
 pub struct Racer {
     pub board: Board,
     pub control: Control,
@@ -167,6 +168,7 @@ pub struct Racer {
     track: Option<Box<Brain>>,
 }
 
+#[derive(Clone)]
 pub struct Race {
     pub course: Course,
     pub tuning: Tuning,

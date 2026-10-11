@@ -1104,6 +1104,7 @@ pub struct ScriptEvent {
 }
 
 /// One location's scripts, running.
+#[derive(Clone)]
 pub struct Runtime {
     pub location: u8,
     scripts: Scripts,
