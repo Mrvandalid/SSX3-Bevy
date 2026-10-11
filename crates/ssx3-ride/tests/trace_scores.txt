@@ -289,7 +289,7 @@ metrocity-allegra-2-race.csv	player: game mode 4, port 1, in state 7	1	1
 metrocity-allegra-2-race.csv	player: over 10 cm, in state 3	1	1
 metrocity-allegra-2-race.csv	player: over 10 cm, in state 7	2	2
 metrocity-allegra-2-race.csv	player: over 10 cm, in state 8	9	3
-metrocity-allegra-2-race.csv	player: within 10 cm, in state 0	85	67
+metrocity-allegra-2-race.csv	player: within 10 cm, in state 0	77	59
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 12	71	40
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 2	37	26
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 3	13	8
@@ -301,7 +301,7 @@ metrocity-allegra-2-race.csv	player: within 10 cm, in state 9	1	1
 metrocity-allegra-2-race.csv	random state	488	77
 metrocity-allegra-2-race.csv	value: air normal	53	12
 metrocity-allegra-2-race.csv	value: align	125	5
-metrocity-allegra-2-race.csv	value: board root	408	71
+metrocity-allegra-2-race.csv	value: board root	407	71
 metrocity-allegra-2-race.csv	value: body	793	164
 metrocity-allegra-2-race.csv	value: crouch	18	4
 metrocity-allegra-2-race.csv	value: height	11	4

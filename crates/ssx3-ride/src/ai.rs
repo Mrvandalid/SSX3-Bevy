@@ -627,10 +627,11 @@ impl Brain {
             .filter(|&(i, s)| s <= paths[i].line.length() - 200.0)
             .collect();
         let best = if (1..=5).contains(&self.slot) {
-            // An AI rider: the highest preference, the current path's win
-            // no change.
+            // An AI rider: the highest preference above −1 (the score of
+            // a path more than 50 m off, which so never wins: with none
+            // better the path stays).
             let pref = |i: usize| Preference { class: self.lane_class(), special: self.super_ai || (self.slot == 1 && HEAT == 3), speed: board.speed(), probe, others: self.others.iter().filter(|&&p| p == i).count(), revenge: self.revenge_path == Some(i) };
-            near.iter().map(|&(i, _)| (path_score(&paths[i], &pref(i)), i)).fold(None, |best: Option<(f32, usize)>, c| if best.is_none_or(|b| c.0 > b.0) { Some(c) } else { best }).map(|(_, i)| i)
+            near.iter().map(|&(i, _)| (path_score(&paths[i], &pref(i)), Some(i))).fold((-1.0, None), |best, c| if c.0 > best.0 { c } else { best }).1
         } else {
             near.iter()
                 .map(|&(i, s)| {
@@ -640,8 +641,10 @@ impl Brain {
                 .min_by(|a, b| a.0.total_cmp(&b.0))
                 .map(|(_, i)| i)
         };
-        // (Placed afresh, the projection is needed whichever wins.)
-        let same = best == Some(self.path) && exclude.is_none() && self.placed && (1..=5).contains(&self.slot);
+        // The current path's win is no change, by either score: no new
+        // projection, the last tick's distance along kept. (Placed afresh,
+        // the projection is needed whichever wins.)
+        let same = best == Some(self.path) && exclude.is_none() && self.placed;
         if let Some(i) = best.filter(|_| !same) {
             self.placed = true;
             self.path = i;
