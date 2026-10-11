@@ -611,6 +611,17 @@ pub struct Sections {
     /// `+0x1C8`: the transport's relocation pending (state 14's phase 2
     /// sets it, state 11 clears it).
     pub relocating: bool,
+    /// The skies' hand-over: `+0x1AC` the sky section handed over last
+    /// (`None`, −1, after a swap), `+0x1A8` its swap pending, and `+0x1A4`
+    /// the swap allowed (state 10's tick sets it once the transport's
+    /// flight that was playing as it entered is over; `section_stream_event`
+    /// clears it).
+    sky: Option<usize>,
+    sky_pending: bool,
+    pub sky_start: bool,
+    /// The `SkyBox`'s location (the GameModule's `+0x14`, its `+0x10`):
+    /// the sky drawn. The race's load sets it; a swap changes it.
+    pub skybox: Option<usize>,
 }
 
 /// What an event change asks of the GameModule from `section_tick`.
@@ -663,7 +674,55 @@ impl Sections {
             })
             .collect();
         records.push((Some(0), Request::Idle, 0));
-        Sections { records, queue: Vec::new(), event: None, load_blocks: false, mode: 0, unblocked: true, change: 0, change_kind: 0, relocating: false }
+        Sections {
+            records,
+            queue: Vec::new(),
+            event: None,
+            load_blocks: false,
+            mode: 0,
+            unblocked: true,
+            change: 0,
+            change_kind: 0,
+            relocating: false,
+            sky: None,
+            sky_pending: false,
+            sky_start: false,
+            skybox: None,
+        }
+    }
+
+    /// `section_sky_loaded` (`0x22DE48`): a sky section loaded or active
+    /// (area type 4) becomes the one handed over, asked for and activated
+    /// (`0x22D468`), its swap pending; nothing when it already is.
+    fn sky_loaded(&mut self, s: usize, cache: &mut Cache) {
+        if self.sky != Some(s) {
+            self.sky = Some(s);
+            self.request_activate(s, cache);
+            self.sky_pending = true;
+        }
+    }
+
+    /// `section_sky_swap` (`0x22DE88`): with a swap pending and allowed
+    /// (`+0x1A4`), every other sky section (44–48) let go, the `SkyBox`
+    /// given the sky's location unless it shows it already
+    /// (`skybox_clear`, `skybox_set_location`), and the three fields
+    /// cleared; else nothing.
+    fn sky_swap(&mut self) {
+        if !self.sky_pending || !self.sky_start {
+            return;
+        }
+        for s in 44..=48 {
+            if self.sky != Some(s) {
+                self.request_unload(s);
+            }
+        }
+        let location = self.sky.and_then(|s| self.records.get(s)).and_then(|r| r.0);
+        if self.skybox != location {
+            self.skybox = location;
+        }
+        self.sky_start = false;
+        self.sky = None;
+        self.sky_pending = false;
     }
 
     /// `section_change_start` (`0x22D630`): with a kind and no change under
@@ -724,6 +783,7 @@ impl Sections {
         for &s in sections {
             self.request_load(usize::from(s));
         }
+        self.sky_start = false;
         self.request_load(usize::from(sky));
         self.request_load(43);
         self.change_start(kind);
@@ -811,20 +871,35 @@ impl Sections {
     /// 3 make the event ready ([`Change::Ready`]; 1 → 2, 3 → 4), phase 4
     /// waits until nothing blocks and the start sequence (the side state)
     /// is done (`side_done`, `0x22DFC0`), then restarts ([`Change::Restart`],
-    /// the change over); phases 3 and 4 block. The skies' hand-over
-    /// (`0x22DE48`) is left out.
+    /// the change over); phases 3 and 4 block. The skies' hand-over: a
+    /// pending swap is tried first, even with nothing queued
+    /// ([`Self::sky_swap`]); a sky section found loaded or active is handed
+    /// over ([`Self::sky_loaded`]), an active one's swap tried at once.
     pub fn tick(&mut self, cache: &mut Cache, side_done: bool) -> Option<Change> {
+        if self.sky_pending {
+            self.sky_swap();
+        }
         if self.queue.is_empty() && self.change == 0 {
             return None;
         }
         let (mut unloading, mut loading, mut to_start, mut blocking) = (false, false, false, false);
-        let mut kept = Vec::with_capacity(self.queue.len());
-        for &s in &self.queue {
+        let queue = std::mem::take(&mut self.queue);
+        let mut kept = Vec::with_capacity(queue.len());
+        for &s in &queue {
             let (location, state, _) = self.records[s];
             let location = location.unwrap_or(usize::MAX);
             let mut done = false;
             match state {
-                Request::Idle | Request::Loaded | Request::Active => done = true,
+                Request::Idle => done = true,
+                Request::Loaded | Request::Active => {
+                    if crate::sky::is_sky_section(s) {
+                        self.sky_loaded(s, cache);
+                    }
+                    if state == Request::Active && self.sky_pending {
+                        self.sky_swap();
+                    }
+                    done = true;
+                }
                 Request::Load => to_start = true,
                 Request::LoadActivate => {
                     to_start = true;
@@ -864,7 +939,10 @@ impl Sections {
                 kept.push(s);
             }
         }
-        self.queue = kept;
+        // What the hand-over queued meanwhile goes after what stays.
+        for s in std::mem::replace(&mut self.queue, kept) {
+            self.queue(s);
+        }
         if !unloading && to_start {
             for &s in &self.queue {
                 let (Some(location), state, class) = self.records[s] else { continue };
@@ -1040,6 +1118,9 @@ impl Streaming {
     /// isn't kept (the race isn't there yet), so the reader isn't paced.
     pub fn load_sections(&mut self, event: usize) {
         self.sections.load_event(event, 0, &mut self.cache);
+        // The race's sky (the port spawns it at the load, `crate::sky`):
+        // the event's sky section's location.
+        self.sections.skybox = crate::sky::EVENTS.get(event).and_then(|&(sky, _)| self.sections.records.get(usize::from(sky))).and_then(|r| r.0);
         let mut guard = 0;
         while !self.sections.unblocked || guard == 0 {
             self.cache.set_paced(false);
@@ -1244,5 +1325,36 @@ mod tests {
         assert_eq!(s.changes.last(), Some(&Change::Restart));
         assert_eq!(s.sections.change, 0);
         assert!(!s.blocking());
+    }
+
+    #[test]
+    fn the_sky_is_handed_over_once_the_start_allows() {
+        // Snow Jam (ASKY) and Metro-City (BSKY), each location a base page
+        // alone.
+        let mut ix = index();
+        let names = ["BRA2", "ASKY", "BSKY"];
+        for (k, n) in names.iter().enumerate() {
+            let at = 9000.0 + 1000.0 * k as f32;
+            ix.locations.push(Location { name: (*n).into(), node_count: 0, page_count: 0, base_page: 4 + k as u32, root: 4 + k as u32, kinds: [0; sdb::KINDS] });
+            ix.nodes.push(Node { min: [at, 0.0, 0.0], max: [at + 500.0, 1000.0, 1000.0], planes: [[0.0; 4]; 3], children: [-1, -1], page: -1 });
+            ix.pages.push(sdb::Page { blocks: 1, index: 4 + k as u16, offset: 0, size: 0, kinds: [0; sdb::KINDS] });
+        }
+        let mut s = Streaming::new(Cache::new(ix, vec![2, 3, 4, 1, 2, 2, 2]), 1);
+        let eye = [Eye { eye: Vec3::new(500.0, 500.0, 500.0), far: 30_000.0 }];
+        s.load_event(0, &eye);
+        assert_eq!((s.sections.skybox, s.sections.state(44)), (Some(3), Some(Request::Active)));
+        // The transport to Metro-City: BSKY loaded and handed over, its swap
+        // waiting for the start's flag.
+        s.sections.stream_event(1, 7);
+        for _ in 0..60 {
+            s.tick(&eye);
+            s.draw(&eye);
+        }
+        assert_eq!((s.sections.state(45), s.sections.skybox, s.sections.sky_pending), (Some(Request::Active), Some(3), true));
+        // State 10's tick allows it: ASKY let go, the SkyBox on BSKY.
+        s.sections.sky_start = true;
+        s.tick(&eye);
+        assert_eq!((s.sections.skybox, s.sections.sky_pending, s.sections.sky_start), (Some(4), false, false));
+        assert_eq!(s.sections.state(44), Some(Request::Unloading));
     }
 }

@@ -24,13 +24,14 @@ pub struct SkyPlugin;
 
 impl Plugin for SkyPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(PostUpdate, follow_camera.before(TransformSystems::Propagate).in_set(crate::mode::RaceSystems));
+        app.add_systems(PostUpdate, (follow_camera, show_skybox).before(TransformSystems::Propagate).in_set(crate::mode::RaceSystems));
     }
 }
 
-/// The sky's root: at the camera, scaled by the instance's scale.
+/// The sky's root: at the camera, scaled by the instance's scale; the
+/// sky location it is.
 #[derive(Component)]
-pub struct Sky;
+pub struct Sky(pub u8);
 
 /// Spawns the sky location's first instance (`skybox_set_location`,
 /// `0x3537B8`: the location's first instance block) as the sky. Its meshes
@@ -40,7 +41,10 @@ pub struct Sky;
 /// then alpha-tested, then sorted (the same depth key for every mesh, all at
 /// the instance's origin), each bucket by texture, highest first; ties in
 /// the model's mesh order.
-pub(crate) fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut Assets<SkyMaterial>, images: &mut Assets<Image>, textures: &mut TextureCache, w: &world::World, location: u8) {
+///
+/// Every sky location is spawned at the load, `shown` the race's; the
+/// `SkyBox` shows the one the skies' hand-over gives it ([`show_skybox`]).
+pub(crate) fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut Assets<SkyMaterial>, images: &mut Assets<Image>, textures: &mut TextureCache, w: &world::World, (location, shown): (u8, bool)) {
     let Some((_, inst)) = w.instances.iter().find(|(l, _)| *l == location) else {
         warn!("sky location {location} has no instance");
         return;
@@ -74,7 +78,7 @@ pub(crate) fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, material
         first += obj.meshes.len();
     }
     parts.sort_by_key(|p| p.0);
-    let root = commands.spawn((Transform::from_scale(Vec3::splat(inst.scale)), Visibility::default(), Sky)).id();
+    let root = commands.spawn((Transform::from_scale(Vec3::splat(inst.scale)), if shown { Visibility::Inherited } else { Visibility::Hidden }, Sky(location))).id();
     for (order, (_, mesh, texture, flags, mesh_flags)) in parts.into_iter().enumerate() {
         let texture = textures.image(texture, w, images);
         let material = materials.add(SkyMaterial::new(texture, flags, mesh_flags, order as u32));
@@ -82,6 +86,23 @@ pub(crate) fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, material
         commands.entity(root).add_child(child);
     }
     info!("sky: location {location}, instance {:?}", inst.id);
+}
+
+/// The `SkyBox`'s location (`skybox_set_location`, `0x3537B8`, as the
+/// skies' hand-over `0x22DE88` calls it: `ssx3_fx::stream::Sections`'s
+/// `skybox`) shown, the others hidden.
+fn show_skybox(stream: Option<Res<crate::stream::WorldStream>>, mut skies: Query<(&Sky, &mut Visibility)>) {
+    let Some(stream) = stream else { return };
+    let at = stream.streaming.sections.skybox;
+    for (sky, mut v) in &mut skies {
+        let want = if at == Some(usize::from(sky.0)) { Visibility::Inherited } else { Visibility::Hidden };
+        if *v != want {
+            if want == Visibility::Inherited {
+                info!("sky: location {}", sky.0);
+            }
+            *v = want;
+        }
+    }
 }
 
 /// Keeps the sky at the camera's eye (`0x2D1948(0x2D1980())`: the camera of

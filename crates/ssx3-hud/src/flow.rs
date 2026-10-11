@@ -73,6 +73,17 @@ pub enum Event {
     /// State 11's phase 1: the relocation over (`+0x1C8` cleared) and the
     /// event loaded (`section_load_event(…, event, 7)`: activated).
     LoadEvent,
+    /// The transport map's Yes (`map_event`, its last call):
+    /// `music_set_next_event` (`0x28F280`) with the chosen entry's event.
+    MusicNextEvent(u8),
+    /// `nis_queue_transport` (`0x27A588`)'s last call:
+    /// `music_game_event(20, 1)` (`0x28E5E8`), back to the mountain.
+    MusicToMountain,
+    /// `gamestate_start_tick` (`0x2356D0`): the transport's flight that
+    /// was playing as state 10 entered is over: the section manager's
+    /// `+0x1A4` set, which lets the skies' hand-over swap the `SkyBox`
+    /// (`section_sky_swap`, `0x22DE88`).
+    SkyStart,
     /// State 10 entered from the event change (`gamestate_start_enter`'s
     /// `wscriptman_reset` and `scripts_start`: the world's scripts reset
     /// and started), which the race's load leaves fresh.
@@ -167,6 +178,12 @@ pub trait Cinematics {
     fn transport_arrive(&mut self) -> bool {
         false
     }
+    /// `nis_in_flight` (`0x27A7A8`): channel 1 is the one playing (the
+    /// engine's `+0x550`) and its first entry is the transport's flight
+    /// (situations 0xC–0xE, 0x12–0x14).
+    fn in_flight(&self) -> bool {
+        false
+    }
 }
 
 /// No cinematics: every channel idle.
@@ -242,6 +259,9 @@ pub struct Flow {
     /// tick then skips the UI engine's tick, the state step and the world
     /// (`0x230A24`–`0x230AF4` branch to the tick's end).
     pause_opened: bool,
+    /// State 10's `+0x1C`: the transport's flight was playing as it
+    /// entered (`nis_in_flight`).
+    start_flight: bool,
     /// What the flow asked of the game since last taken.
     pub events: Vec<Event>,
 }
@@ -275,7 +295,7 @@ impl Flow {
     /// (the riders on the grid), state 10 entered on the first tick
     /// ([`Self::tick_with`]).
     pub fn new(overlays: Overlays) -> Flow {
-        Flow { overlays, state: 0, param: 0, request: None, next: 0, next_param: 0, done: false, phase: 0, timer: 0, target: NO_EVENT, wait: false, transport_event: NO_EVENT, arrive: false, side: None, side_requested: false, pause_opened: false, events: Vec::new() }
+        Flow { overlays, state: 0, param: 0, request: None, next: 0, next_param: 0, done: false, phase: 0, timer: 0, target: NO_EVENT, wait: false, transport_event: NO_EVENT, arrive: false, side: None, side_requested: false, pause_opened: false, start_flight: false, events: Vec::new() }
     }
 
     /// The event raced (NewRace's event record's id, `newrace_event_record`;
@@ -375,7 +395,7 @@ impl Flow {
     /// 14 with parameter 1 asked and the game-state word popped; after the
     /// results (3, 4) with state 14 up, its `+0x08` set and its `+0x18` the
     /// event (gp−0x1F34 too); gp−0x9F4 = 3 (the PDA removed, every overlay
-    /// closed). The overlay music's next event isn't played.
+    /// closed); the music's next event ([`Event::MusicNextEvent`]).
     fn transport_chosen(&mut self, en: crate::eventselect::Entry) {
         let info = &mut self.overlays.info;
         if matches!(en.kind, 5 | 6) {
@@ -396,6 +416,7 @@ impl Flow {
             self.overlays.game_states.pop();
         }
         self.overlays.after = 3;
+        self.events.push(Event::MusicNextEvent(en.event));
     }
 
     /// Whether the riders tick: from the countdown on (before it, set-up
@@ -678,6 +699,7 @@ impl Flow {
             // with no cinematic playing, channel 1 starts, else channel 0,
             // without the start transition's fade in (`0x278C90` with 0, 1).
             10 => {
+                self.start_flight = nis.in_flight();
                 if self.overlays.info.mode != 0 && !nis.playing() {
                     nis.start(1, false, true);
                     if !nis.playing() {
@@ -840,8 +862,14 @@ impl Flow {
 
     fn state_tick(&mut self, race: &Status, nis: &mut dyn Cinematics) {
         match self.state {
-            // `gamestate_start_tick` (`0x2356D0`): on once channel 1 is idle.
+            // `gamestate_start_tick` (`0x2356D0`): once the flight that was
+            // playing as it entered is over, the skies' swap allowed; on
+            // once channel 1 is idle.
             10 => {
+                if self.start_flight && !nis.in_flight() {
+                    self.events.push(Event::SkyStart);
+                    self.start_flight = false;
+                }
                 if nis.status(1) == 0 {
                     self.request = Some((self.next, self.next_param));
                 }
@@ -1012,6 +1040,9 @@ impl Flow {
                 // `nis_queue_transport`: the gondola between the peaks, the
                 // helicopter to or from the back country.
                 nis.queue_transport(!back_country(event_id) && !back_country(self.target), true);
+                // Its last call: `music_game_event(20, 1)`, back to the
+                // mountain.
+                self.events.push(Event::MusicToMountain);
                 self.phase = 2;
             }
             // Parameter 0 goes on (state 4). Else on channel 1's first
@@ -1364,6 +1395,9 @@ mod tests {
         // Phase 1 queued the helicopter's flight (to or from the back
         // country); phase 2 streams once it flies.
         assert_eq!(nis.queued, Some(false));
+        // Its last call: the music back to the mountain.
+        assert_eq!(f.events, [Event::MusicToMountain]);
+        f.events.clear();
         f.step(&race, &mut nis);
         assert_eq!(f.events, [Event::StreamEvent(0)]);
         f.events.clear();

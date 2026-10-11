@@ -722,6 +722,48 @@ pub(crate) fn switch_event(ride: &mut Ride, location: u8, spot: u32) -> bool {
     true
 }
 
+/// An event's riders put away for free ride (state 10's start sequence,
+/// its phase 2, `0x234F58`: free ride's game mode selected, its AI count
+/// 0 written, the AI riders deleted, `0x12B030`, `0x12B000`): the player
+/// alone, the heats and the trick event's handler gone, the race set up
+/// again for one rider without a countdown (its random numbers kept), and
+/// the AI riders' models taken down by `commands` (every entity of a
+/// racer past the first). Whether there was anything to put away.
+pub(crate) fn put_away_event(ride: &mut Ride, commands: &mut Commands) -> bool {
+    if ride.race.racers.len() <= 1 && ride.heats.is_none() && ride.trick.is_none() {
+        return false;
+    }
+    ride.race.racers.truncate(1);
+    ride.names.truncate(1);
+    ride.heats = None;
+    ride.trick = None;
+    ride.free_ride = true;
+    ride.reseat.clear();
+    let rand = ride.race.rand;
+    let mut race = ride.race.restarted(&ride.world, 0.0);
+    race.rand = rand;
+    ride.race = race;
+    ride.prev = ride.race.racers.iter().map(|r| r.board.clone()).collect();
+    ride.prev_inputs = ride.race.racers.iter().map(|r| r.anim.inputs).collect();
+    ride.prev_turns = ride.race.racers.iter().map(|r| turns(&r.board)).collect();
+    ride.ups = ride.race.racers.iter().map(|r| dir_to_bevy(r.board.normal)).collect();
+    ride.last = RaceEvents::default();
+    ride.transition = None;
+    ride.was_resetting = false;
+    ride.pilot = None;
+    commands.queue(|w: &mut bevy::ecs::world::World| {
+        let doomed: Vec<Entity> = w.query::<(Entity, &RacerIndex)>().iter(w).filter(|(_, i)| i.0 > 0).map(|(e, _)| e).collect();
+        let n = doomed.len();
+        for e in doomed {
+            if let Ok(e) = w.get_entity_mut(e) {
+                e.despawn();
+            }
+        }
+        info!("free ride: the event's riders put away ({n} entities)");
+    });
+    true
+}
+
 /// `rider_spawn_point`'s kind 3 (`0x123F38`): the kind-2 start record by
 /// the event loaded: a course or the debug track id 1, the back country's
 /// the rider's slot (`Rider+0x86C`; the player's 0), a station's id 0.

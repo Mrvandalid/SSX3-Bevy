@@ -297,6 +297,10 @@ impl ssx3_hud::flow::Cinematics for Calls<'_> {
         c.nis.transport_arrive(&c.lib, &c.roles, self.clock, &places)
     }
 
+    fn in_flight(&self) -> bool {
+        self.cine.nis.playing() == Some(1) && matches!(self.cine.nis.situation(1, 0), 0xC..=0xE | 0x12..=0x14)
+    }
+
     fn queue_intro(&mut self, which: u32) {
         let c = &mut *self.cine;
         c.nis.queue_intro(which, c.mode, &c.lib, &c.roles, self.clock);

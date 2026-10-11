@@ -558,7 +558,7 @@ pub fn tick(
         hud.flow.step_held(&status, &mut calls);
         stream.streaming.side_done = hud.flow.side_done();
         for e in std::mem::take(&mut hud.flow.events) {
-            if !in_place(&e, &mut ride, hud, Some(&mut *stream), scripts.as_deref_mut(), setup.as_deref_mut(), &args, &mut commands) {
+            if !in_place(&e, &mut ride, hud, Some(&mut *stream), scripts.as_deref_mut(), (setup.as_deref_mut(), music.as_deref_mut()), &args, &mut commands) {
                 debug!("held: {e:?} left for the next tick");
                 hud.flow.events.push(e);
             }
@@ -811,7 +811,7 @@ pub fn tick(
         }
     }
     for e in std::mem::take(&mut hud.flow.events) {
-        if in_place(&e, &mut ride, hud, stream.as_deref_mut(), scripts.as_deref_mut(), setup.as_deref_mut(), &args, &mut commands) {
+        if in_place(&e, &mut ride, hud, stream.as_deref_mut(), scripts.as_deref_mut(), (setup.as_deref_mut(), music.as_deref_mut()), &args, &mut commands) {
             continue;
         }
         match e {
@@ -864,14 +864,21 @@ pub fn tick(
             }
             // State 15: the player at the kind-2 start the Mission interface
             // names (`+0x10`: 1 the transport's spot, or a session point),
-            // at rest. A race's riders (an event's AI, its heats) can't
-            // be put away in place here: the port leaves for free ride on
-            // the event's course and places the player there on arriving
-            // (`docs/deviations.md`).
+            // at rest, in free ride: a race's riders (its AI, its heats, a
+            // trick event's handler) put away first, as free ride's start
+            // sequence does (`crate::ride::put_away_event`), and NewRace's
+            // kind and type free ride's for a later load.
             ssx3_hud::flow::Event::Teleport => {
-                let alone = ride.race.racers.len() == 1 && ride.heats.is_none() && ride.trick.is_none();
-                if alone {
+                if crate::ride::put_away_event(&mut ride, &mut commands)
+                    && let Some(s) = setup.as_deref_mut()
+                {
+                    let mut fe = front_setup(&args, Some(&*s));
+                    (fe.kind, fe.event_type) = (4, 12);
+                    s.frontend = Some(fe);
+                }
+                {
                     if let Some((point, dir)) = ride.race.course.spot(hud.flow.overlays.mission_start) {
+                        debug!("state 15: the player at kind-2 start {} ({point:?}, facing {dir:?})", hud.flow.overlays.mission_start);
                         let r = &mut *ride;
                         r.race.reset_to_start(&r.world, 0, point, dir);
                         hud.hud.progress.place(0);
@@ -881,21 +888,32 @@ pub fn tick(
                             r.cam_prev = (c.view, c.look);
                         }
                     }
-                } else {
-                    leave_for(&args, &mut setup, &mut commands, &mut next, true, |fe| (fe.kind, fe.event_type) = (4, 12));
                 }
             }
-            // The transport to another event from a race the port can't
-            // put away in place (its AI riders, its heats, a trick event's
-            // handler): the event loaded afresh, free ride on its course,
-            // arriving at its spot (`docs/deviations.md`).
+            // The transport to another event without the world's stream
+            // index (the stream there takes it in place, `in_place`): the
+            // event loaded afresh, free ride on its course, arriving at its
+            // spot.
             ssx3_hud::flow::Event::StreamEvent(event) => {
                 let (kind, ty) = (hud.flow.overlays.info.kind, hud.flow.overlays.info.event_type);
                 leave_for(&args, &mut setup, &mut commands, &mut next, true, |fe| (fe.event, fe.kind, fe.event_type) = (event, kind, ty));
             }
             // The event change's others (`in_place`); none without a ride
             // to change.
-            ssx3_hud::flow::Event::EventReady(_) | ssx3_hud::flow::Event::StreamArrival | ssx3_hud::flow::Event::LoadEvent | ssx3_hud::flow::Event::ScriptsReset => {}
+            ssx3_hud::flow::Event::EventReady(_) | ssx3_hud::flow::Event::StreamArrival | ssx3_hud::flow::Event::LoadEvent | ssx3_hud::flow::Event::ScriptsReset | ssx3_hud::flow::Event::SkyStart => {}
+            // The transport's calls on the music (`music_set_next_event`,
+            // `music_game_event(20, 1)`), made in its next tick.
+            ssx3_hud::flow::Event::MusicNextEvent(event) => {
+                if let Some(m) = music.as_deref_mut() {
+                    let current = u8::try_from(hud.flow.overlays.info.event_id).unwrap_or(23);
+                    m.calls.push(crate::race_music::MusicCall::NextEvent { event, current });
+                }
+            }
+            ssx3_hud::flow::Event::MusicToMountain => {
+                if let Some(m) = music.as_deref_mut() {
+                    m.calls.push(crate::race_music::MusicCall::ToMountain { riders: ride.race.racers.len() });
+                }
+            }
             // Into the event raced from its start volume
             // (`section_enter_event`): its race loaded (state 10, then 1
             // with parameter 1, as a World Circuit event's load goes).
@@ -1087,14 +1105,8 @@ fn section_change(flow: &mut ssx3_hud::flow::Flow, change: ssx3_fx::stream::Chan
     }
 }
 
-/// The free ride's riders alone (the player, no heats, no trick event's
-/// handler): what the port moves to another event in place.
-fn alone(ride: &crate::ride::Ride) -> bool {
-    ride.race.racers.len() == 1 && ride.heats.is_none() && ride.trick.is_none()
-}
-
-/// The flow's calls for the event change in place, where the port can make
-/// it (the stream there, [`alone`]): whether `e` was one and was taken.
+/// The flow's calls for the event change in place (the stream there):
+/// whether `e` was one and was taken.
 #[allow(clippy::too_many_arguments)]
 fn in_place(
     e: &ssx3_hud::flow::Event,
@@ -1102,7 +1114,7 @@ fn in_place(
     hud: &mut GameHud,
     stream: Option<&mut crate::stream::WorldStream>,
     scripts: Option<&mut crate::world::WorldScripts>,
-    setup: Option<&mut crate::mode::RaceSetup>,
+    (setup, music): (Option<&mut crate::mode::RaceSetup>, Option<&mut crate::race_music::RaceMusic>),
     args: &crate::Args,
     commands: &mut Commands,
 ) -> bool {
@@ -1110,11 +1122,12 @@ fn in_place(
     let Some(stream) = stream else { return false };
     match *e {
         // State 14's phase 2: the relocation and the event's sections
-        // streamed (`section_stream_event(…, 7)`).
+        // streamed (`section_stream_event(…, 7)`). A race's riders (its AI,
+        // its heats, a trick event's handler) are put away now, under the
+        // flight, where the game's free ride start sequence deletes them
+        // once the event is ready (`crate::ride::put_away_event`).
         Event::StreamEvent(event) => {
-            if !alone(ride) {
-                return false;
-            }
+            crate::ride::put_away_event(ride, commands);
             info!("transport: streaming event {event} in");
             stream.streaming.sections.relocating = true;
             stream.streaming.sections.stream_event(usize::from(event), 7);
@@ -1136,6 +1149,11 @@ fn in_place(
                 }
                 hud.hud.progress.place(0);
                 hud.flow.overlays.info.event = name.to_string();
+                // The music reads the race setup's event from now on.
+                if let Some(m) = music {
+                    let info = &hud.flow.overlays.info;
+                    m.calls.push(crate::race_music::MusicCall::Event { event, kind: info.kind, event_type: info.event_type });
+                }
                 // NewRace's event, for a later load (`race_leave(…, 1)`).
                 if let Some(s) = setup {
                     let mut fe = front_setup(args, Some(s));
@@ -1170,6 +1188,12 @@ fn in_place(
             if let Some(event) = s.sections.event {
                 s.sections.load_event(event, 7, &mut s.cache);
             }
+            true
+        }
+        // State 10's tick, the flight over: the skies' swap allowed
+        // (`+0x1A4`; the swap itself in the next `section_tick`).
+        Event::SkyStart => {
+            stream.streaming.sections.sky_start = true;
             true
         }
         // State 10's enter after the change: the world's scripts reset and

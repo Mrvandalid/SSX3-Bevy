@@ -149,8 +149,9 @@ fn load(
         // The sky of the event riding the location (Snow Jam's when the
         // viewer is given none).
         let at = setup.location.or(args.follow).unwrap_or(8);
-        if let Some(sky) = ssx3_fx::sky::sky_location(&locations, at) {
-            crate::sky::spawn(&mut commands, &mut meshes, &mut sky_materials, &mut images, &mut textures, &w, sky);
+        let shown = ssx3_fx::sky::sky_location(&locations, at);
+        for &sky in &skies {
+            crate::sky::spawn(&mut commands, &mut meshes, &mut sky_materials, &mut images, &mut textures, &w, (sky, Some(sky) == shown));
         }
     }
 

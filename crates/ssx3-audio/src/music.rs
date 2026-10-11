@@ -734,6 +734,84 @@ impl Music {
         self.request = None;
     }
 
+    /// `music_set_next_event` (`0x28F280`, the transport map's Yes): the
+    /// event named (`+0x6284`); when it is the event the race setup holds
+    /// (`current`), a new song asked for ([`Self::request_new_song`]).
+    pub fn set_next_event(&mut self, event: i32, current: i32, timers: &mut Timers, draw: &mut dyn FnMut() -> u32) {
+        self.next_event = event;
+        if event == current {
+            self.request_new_song(timers, draw);
+        }
+    }
+
+    /// `music_request_new_song` (`0x28ECB8`): the DJ's marks cleared (the
+    /// speech's, `+0x6258`, `+0x577C`, `+0x578C`, not kept here), the zone
+    /// cue forgotten (`music_cue_reset`), a race song picked and, in 10 ms,
+    /// a forced request of kind 2.
+    fn request_new_song(&mut self, timers: &mut Timers, draw: &mut dyn FnMut() -> u32) {
+        self.zone_cue = -1;
+        self.pick_race_song(draw);
+        Self::timer_sound(timers, 10, TimerCall::Change, 2, 1);
+    }
+
+    /// `music_game_event(20, 1)` (`0x28E5E8`, from `nis_queue_transport`
+    /// `0x27A588`): back to the mountain. The zone cue forgotten, the
+    /// music's timers (change, DJ, retry) cancelled. In a radio mode
+    /// without cues: `music_peak_check` for the event named, then cue 30.
+    /// Otherwise, outside game mode 4 in a race or slope style (by the
+    /// event or game modes 0, 5 and 1, 6: `0x2A3DA0`, `0x2A3E10`) with two
+    /// riders or more, a song picked and a forced request of kind 3 in 10
+    /// ms instead; else, with an event named, a song picked and a forced
+    /// request of kind 2 in 10 ms (which plays it, or the named event's
+    /// peak's hub song, [`Self::request_tick`]). Go's cue from now on 0
+    /// (`+0x627C`). Left out: the riders' loops it stops (the zone loop,
+    /// the tumble's and the trick's), the back country's first visit
+    /// (`pktrans`, by the backend's flags at `+0x579C`, which the port
+    /// takes as never set, as state 10's side sequence does) and the DJ's
+    /// welcome (`0x2A4440`, `dj_line_20e5`).
+    pub fn to_mountain(&mut self, riders: usize, timers: &mut Timers, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
+        self.zone_cue = -1;
+        timers.cancel(|c| matches!(c, Call::Music(TimerCall::Change | TimerCall::Dj | TimerCall::Retry)));
+        if !self.setup.allows_cues() {
+            self.peak_check(self.next_event, out);
+            self.cue(0x1E);
+        } else {
+            let mut named = true;
+            let race_like = matches!(self.setup.event_kind, 0..=4) || matches!(self.setup.game_mode, 0 | 5);
+            let slope_like = matches!(self.setup.event_kind, 5..=7) || matches!(self.setup.game_mode, 1 | 6);
+            if self.setup.game_mode != 4 && (race_like || slope_like) && riders >= 2 {
+                named = false;
+                self.pick_race_song(draw);
+                Self::timer_sound(timers, 10, TimerCall::Change, 3, 1);
+            }
+            if named && self.next_event != NO_EVENT {
+                self.pick_race_song(draw);
+                Self::timer_sound(timers, 10, TimerCall::Change, 2, 1);
+            }
+        }
+        self.go_cue_zero = true;
+    }
+
+    /// `music_peak_check` (`0x28D2C8`): with an event named, the race
+    /// music started for `event`'s peak (`music_start_race(0, 0, peak, 0)`)
+    /// unless the song's tag is that peak's ambience (0x65–0x67).
+    fn peak_check(&mut self, event: i32, out: &mut dyn Output) {
+        if self.next_event == NO_EVENT {
+            return;
+        }
+        let peak = crate::speech::event_peak(event as u32);
+        let tag = match peak {
+            1 => 0x65,
+            2 => 0x66,
+            _ => 0x67,
+        };
+        if self.song.as_ref().map_or(-1, |s| s.tag) != tag {
+            let kind = std::mem::replace(&mut self.setup.event_kind, event as u32);
+            self.start_race(0, false, false, out);
+            self.setup.event_kind = kind;
+        }
+    }
+
     /// `song_tick` (`0x2B1F08`) and `0x2B4348`: once the data is in (the
     /// tick after the start), the streams open (the main one, lookahead
     /// 500 ms; with a loop bank the loops', 10 ms) and an early cue is
@@ -1506,6 +1584,33 @@ mod tests {
         m.request = Some(2);
         m.request_tick(&mut || 0, &mut out);
         assert_eq!((m.request, m.song.as_ref().unwrap().tag), (None, 1));
+    }
+
+    /// The transport: the map names the event (another than the one
+    /// raced: nothing asked yet); the departure's game event 20 cancels the
+    /// zone's timers and, alone in free ride (game mode 4), asks 10 ms on
+    /// for the named event's music (forced, kind 2): a station's peak's hub
+    /// song. The event raced named again asks for a new song at once.
+    #[test]
+    fn the_transport_names_the_next_event() {
+        let mut m = music();
+        let mut out = Out::default();
+        let mut timers = Timers::default();
+        (m.setup.setup_mode, m.setup.game_mode, m.setup.event_kind) = (0, 4, 17);
+        m.start_race(0, true, false, &mut out);
+        m.zone(0, 11, &mut timers, &mut || 0, &mut out);
+        m.set_next_event(18, 17, &mut timers, &mut || 0);
+        assert_eq!((m.next_event, timers.running().count()), (18, 2));
+        m.to_mountain(1, &mut timers, &mut || 0, &mut out);
+        assert_eq!(calls(&timers), vec![(TimerCall::Change, 10, 2, 1)]);
+        assert!(m.go_cue_zero);
+        ticks(&mut m, &mut timers, 1, &mut out);
+        assert_eq!(m.request, Some(2));
+        m.request_tick(&mut || 0, &mut out);
+        let s = m.song.as_ref().unwrap();
+        assert_eq!((m.songs[s.index].name.as_str(), m.next_event), ("Peak1", NO_EVENT));
+        m.set_next_event(17, 17, &mut timers, &mut || 0);
+        assert_eq!(calls(&timers), vec![(TimerCall::Change, 10, 2, 1)]);
     }
 }
 

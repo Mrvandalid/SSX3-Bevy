@@ -210,6 +210,29 @@ pub struct RaceMusic {
     wind: Option<Voice>,
     /// The songs started since the HUD last took them (its message 5).
     pub song_starts: Vec<ssx3_hud::song::Song>,
+    /// What the game's flow asked of the music since its last tick (the
+    /// transport's calls), in order.
+    pub calls: Vec<MusicCall>,
+}
+
+/// A call of the game's flow on the music, made in the music's next tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MusicCall {
+    /// `music_set_next_event` (`0x28F280`, the transport map's Yes): the
+    /// event chosen and the one the race setup holds.
+    NextEvent { event: u8, current: u8 },
+    /// `music_game_event(20, 1)` (`0x28E5E8`, the transport's departure):
+    /// the riders raced.
+    ToMountain { riders: usize },
+    /// The race setup's event changed in place (`section_event_ready`): the
+    /// event, its kind and type, as the music reads them (World Circuit).
+    Event { event: u8, kind: u8, event_type: u8 },
+}
+
+/// The music's view of a World Circuit event (`newrace_event_record`'s id,
+/// `[0x535610]` the kind, `[0x535612]` the type, the set-up's mode 0).
+fn circuit_setup(s: &mut ssx3_audio::music::Setup, event: u8, kind: u8, event_type: u8) {
+    (s.setup_mode, s.game_mode, s.event_kind, s.event_type) = (0, kind, u32::from(event), event_type);
 }
 
 /// The platform PATH and the music play through, for one call.
@@ -443,13 +466,24 @@ fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<Musi
         finished: false,
         wind: None,
         song_starts: Vec::new(),
+        calls: Vec::new(),
     });
 }
 
 /// Each race tick, after the sounds: the race's music events, the music
 /// zones, PATH's service, the timers, and the audio frames due.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn tick(ride: Option<Res<Ride>>, rm: Option<ResMut<RaceMusic>>, speech: Option<Res<crate::speech::RaceSpeech>>, mut mixer: ResMut<Mixer>, mut audio: Audio, frame: Res<audio::AudioFrame>, mut timers: ResMut<audio::SoundTimers>, mut clock: ResMut<crate::rand_clock::RandClock>, career: Res<crate::save::Career>) {
+pub(crate) fn tick(
+    ride: Option<Res<Ride>>,
+    rm: Option<ResMut<RaceMusic>>,
+    speech: Option<Res<crate::speech::RaceSpeech>>,
+    mut mixer: ResMut<Mixer>,
+    mut audio: Audio,
+    frame: Res<audio::AudioFrame>,
+    mut timers: ResMut<audio::SoundTimers>,
+    mut clock: ResMut<crate::rand_clock::RandClock>,
+    (career, setup, args): (Res<crate::save::Career>, Option<Res<crate::mode::RaceSetup>>, Res<Args>),
+) {
     let Some(ride) = ride else { return };
     let timers = &mut *timers;
     let passes = timers.passes;
@@ -497,6 +531,15 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, rm: Option<ResMut<RaceMusic>>, speec
         // The event's kind, id and type for the song's category, the cues
         // and the hub (`music_event_category`, `audio_rider_finish`).
         music.setup = ride.audio_setup();
+        // World Circuit's event as the music reads it (a trick event's
+        // handler gives its own).
+        if ride.trick.is_none()
+            && let Some(s) = setup.as_deref()
+            && s.mode(&args) == 0
+            && let Some((event, kind, ty)) = s.event(&args)
+        {
+            circuit_setup(&mut music.setup, event, kind, ty);
+        }
         // The sound object's radio mode as the session left it (the music
         // is made anew for each race here, the game's lives on): its list
         // and DJ as `music_set_radio_mode` sets them, no song yet.
@@ -508,6 +551,14 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, rm: Option<ResMut<RaceMusic>>, speec
     if !rm.entered {
         rm.entered = true;
         music.race_enter(&mut draw, &mut io);
+    }
+    // The flow's calls (the transport's).
+    for c in std::mem::take(&mut rm.calls) {
+        match c {
+            MusicCall::NextEvent { event, current } => music.set_next_event(i32::from(event), i32::from(current), &mut timers.table, &mut draw),
+            MusicCall::ToMountain { riders } => music.to_mountain(riders, &mut timers.table, &mut draw, &mut io),
+            MusicCall::Event { event, kind, event_type } => circuit_setup(&mut music.setup, event, kind, event_type),
+        }
     }
     // The countdown's counts 3, 2, 1 and Go, as `ride_sound` hears them.
     let clock = ride.race.clock;
