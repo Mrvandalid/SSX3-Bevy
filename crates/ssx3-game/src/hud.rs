@@ -653,7 +653,7 @@ pub fn tick(
         let n = hud.repeat[i];
         dirs[i] = n == 1 || (n >= 25 && (n - 25) % 12 == 0);
     }
-    let input = ui::Input { dirs, select: false, next: pressed[0] || pressed[1], previous: pressed[2], option: pressed[3], misc: false, r1: false, l1: false };
+    let input = ui::Input { dirs, select: false, next: pressed[0] || pressed[1], previous: pressed[2], option: pressed[3], misc: false, r1: false, l1: false, cam: ui::Cam::default() };
     // A trick event's results as each rider finishes (`score_results`,
     // the handler's `+0x44`, from `rider_result_submit` before the run's
     // submission): its score (`trick+0x198`) or its DNF; once the race is

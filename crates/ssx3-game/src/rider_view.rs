@@ -36,8 +36,8 @@ const STEP: f32 = 0.016_666_668;
 
 /// One view's model, anims and drawing.
 struct Slot {
-    /// The character and dressing its model was spawned for.
-    character: i32,
+    /// The load and dressing its model was spawned for.
+    built: u32,
     dressed: u32,
     root: Option<Entity>,
     board: Option<Entity>,
@@ -102,7 +102,7 @@ fn setup(commands: &mut Commands, images: &mut Assets<Image>, root: &std::path::
                 ))
                 .id();
             let picture = commands.spawn((Sprite { image, custom_size: Some(Vec2::new(640.0, 480.0)), ..default() }, Transform::default(), Visibility::Hidden, ViewPicture)).id();
-            Slot { character: -1, dressed: 0, root: None, board: None, board_materials: Vec::new(), clips: empty_clips(), playing: None, ended: false, camera, picture }
+            Slot { built: 0, dressed: 0, root: None, board: None, board_materials: Vec::new(), clips: empty_clips(), playing: None, ended: false, camera, picture }
         })
         .collect();
     let exe = std::fs::read(root.join("SLES_516.97")).ok().and_then(|d| ssx3_formats::elf::Image::parse(&d).ok());
@@ -118,8 +118,8 @@ fn setup(commands: &mut Commands, images: &mut Assets<Image>, root: &std::path::
 
 /// An anim id's clip in `fe.afl` for a character (its style's variant,
 /// the index's name's hash among the bank's clips).
-fn clip_of(table: &rv::AnimTable, bank: &afl::Bank, id: u16, character: i32) -> Option<usize> {
-    let name = table.clip_name(id, rv::style(character))?;
+fn clip_of(table: &rv::AnimTable, bank: &afl::Bank, id: u16, character: i32, rand: &mut ssx3_ride::rand::Rand) -> Option<usize> {
+    let name = table.clip_name(id, rv::style(character), || rand.draw())?;
     let hash = ssx3_formats::lui::name_hash(name);
     bank.clips.iter().position(|c| c.hash == hash)
 }
@@ -127,8 +127,8 @@ fn clip_of(table: &rv::AnimTable, bank: &afl::Bank, id: u16, character: i32) -> 
 /// `anim_play_id(−1, …)` on a slot: the record's blend, looping for update
 /// kind 2; alone on an emptied track at its full weight at once (the
 /// records here have no fade-in).
-fn play(slot: &mut Slot, table: &rv::AnimTable, bank: &afl::Bank, id: u16, character: i32) {
-    let (Some(clip), Some(rec)) = (clip_of(table, bank, id, character), table.record(id)) else {
+fn play(slot: &mut Slot, table: &rv::AnimTable, bank: &afl::Bank, id: u16, character: i32, rand: &mut ssx3_ride::rand::Rand) {
+    let (Some(clip), Some(rec)) = (clip_of(table, bank, id, character, rand), table.record(id)) else {
         warn!("the rider views: no clip for anim {id:#x}");
         return;
     };
@@ -141,7 +141,7 @@ fn play(slot: &mut Slot, table: &rv::AnimTable, bank: &afl::Bank, id: u16, chara
 /// the controller's owner the view): 10 crossfades to 0x1B2 (the select's
 /// anim back to the gear cycle), 5 to 0x1B4 (the uber tricks' back to the
 /// idle, the owner object being set).
-fn end(slot: &mut Slot, table: &rv::AnimTable, bank: &afl::Bank, character: i32) {
+fn end(slot: &mut Slot, table: &rv::AnimTable, bank: &afl::Bank, character: i32, rand: &mut ssx3_ride::rand::Rand) {
     let Some(id) = slot.playing else { return };
     if slot.ended || slot.clips.current.looping || slot.clips.empty {
         return;
@@ -152,8 +152,8 @@ fn end(slot: &mut Slot, table: &rv::AnimTable, bank: &afl::Bank, character: i32)
     }
     slot.ended = true;
     match table.record(id).map(|r| r.end) {
-        Some(10) => play(slot, table, bank, rv::GEAR, character),
-        Some(5) => play(slot, table, bank, rv::IDLE, character),
+        Some(10) => play(slot, table, bank, rv::GEAR, character, rand),
+        Some(5) => play(slot, table, bank, rv::IDLE, character, rand),
         _ => {}
     }
 }
@@ -199,15 +199,15 @@ pub fn update(
     for (k, slot) in slots.iter_mut().enumerate() {
         let player = k as u8;
         let v = fe.fe.views().views[k].clone();
-        // A character swapped in (`0x19E998`), or dressed again
-        // (`0x19FC18`): the model rebuilt from its record's outfit.
-        let fresh = (0..10).contains(&v.character) && !v.loaded;
-        if fresh || slot.character != v.character || slot.dressed != v.dressed {
+        // A character swapped in (`rider_view_load` `0x19E998`), or dressed
+        // again (`0x19FC18`): the model rebuilt from its record's outfit
+        // (the views' steps say when it may be drawn).
+        if slot.built != v.built || slot.dressed != v.dressed {
             for e in [slot.root.take(), slot.board.take()].into_iter().flatten() {
                 commands.entity(e).despawn();
             }
             slot.board_materials.clear();
-            slot.character = v.character;
+            slot.built = v.built;
             slot.dressed = v.dressed;
             if let Some(name) = usize::try_from(v.character).ok().and_then(|c| crate::frontend::RIDERS.get(c)) {
                 let worn = (!v.outfit.is_empty()).then_some(v.outfit.as_slice());
@@ -231,11 +231,6 @@ pub fn update(
                     slot.board = Some(board);
                 }
             }
-            if fresh {
-                slot.clips = empty_clips();
-                slot.playing = None;
-                fe.fe.view_loaded(player);
-            }
         }
         let v = fe.fe.views().views[k].clone();
         // The controller's asks, then its steps.
@@ -246,12 +241,12 @@ pub fn update(
                     slot.clips = empty_clips();
                     slot.playing = None;
                 }
-                AnimCmd::Play(id) => play(slot, table, &bank, id, v.character),
+                AnimCmd::Play(id) => play(slot, table, &bank, id, v.character, &mut fe.rand),
             }
         }
         for _ in 0..steps {
             slot.clips.step(&bank, STEP, 1.0, &ssx3_ride::anim::Inputs::default());
-            end(slot, table, &bank, v.character);
+            end(slot, table, &bank, v.character, &mut fe.rand);
         }
         // Drawn while shown, posed and not swapping (`rider_views_draw`,
         // `rider_view_draw`), with the screens.

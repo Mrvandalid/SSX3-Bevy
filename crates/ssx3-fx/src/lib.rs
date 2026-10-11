@@ -10,6 +10,7 @@
 
 pub mod air_ribbon;
 pub mod anger;
+pub mod beam;
 pub mod attached;
 pub mod boost;
 pub mod fog;

@@ -1815,7 +1815,7 @@ fn draw_vector(e: &Element, v: &Vector, at: [f32; 2], out: &mut Output) {
 /// The UI input's queries the menus read (the input object's vtable,
 /// `0x46CE10`; `DATA/CONFIG/INPUT.MAP`): the directions repeat while held
 /// (on the first tick, 24 ticks on, then every 12), the buttons on a press.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Input {
     /// `+0x14` ids 0–3: `UIUp`, `UIDown`, `UILeft`, `UIRight`.
     pub dirs: [bool; 4],
@@ -1832,6 +1832,58 @@ pub struct Input {
     /// R1, R2, L1, L2).
     pub r1: bool,
     pub l1: bool,
+    /// The rider views' actions (`+0x11C`–`+0x134`, ids 0x90–0x92).
+    pub cam: Cam,
+}
+
+/// The rider views' analogue actions (`DATA/CONFIG/INPUT.MAP`), each an
+/// action's value (`input_value` `0x3206B8`); one counts as given when it
+/// isn't 0 (`inputmap_test` `0x320BD0`), and any of the three counts as a
+/// button for `uistate_input` (`0x180370`'s 0x90–0x92).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Cam {
+    /// 0x90 `UICamZoom` = L1 − R1.
+    pub zoom: f32,
+    /// 0x91 `UICamRotate` = RStickR − RStickL.
+    pub rotate: f32,
+    /// 0x92 `UICamPan` = RStickU − RStickD.
+    pub pan: f32,
+}
+
+impl Cam {
+    /// `fe_charselect_input` (`0x1814C0`) and `fe_charequip_input`
+    /// (`0x199A70`) on a view's turn, zoom and height: the turn goes 3° a
+    /// unit and is kept in [0, 360) by whole turns; the zoom −0.1 a unit,
+    /// held to [0, 1]; the height −0.1 a unit, held to [−1, 1]. Whether any
+    /// was given (the state took the input; the screens don't see it).
+    pub fn apply(&self, turn: &mut f32, zoom: &mut f32, height: &mut f32) -> bool {
+        // The two states' steps, read from gp−0x5A24, gp−0x5A20 and
+        // gp−0x59A8, gp−0x59A4: all −0.1.
+        const STEP: f32 = -0.1;
+        let mut took = false;
+        if self.rotate != 0.0 {
+            let mut t = *turn + self.rotate * 3.0;
+            while t >= 360.0 {
+                t -= 360.0;
+            }
+            while t < 0.0 {
+                t += 360.0;
+            }
+            *turn = t;
+            took = true;
+        }
+        if self.zoom != 0.0 {
+            let z = *zoom + self.zoom * STEP;
+            *zoom = if z >= 0.0 { z.min(1.0) } else { 0.0 };
+            took = true;
+        }
+        if self.pan != 0.0 {
+            let h = *height + self.pan * STEP;
+            *height = if h >= -1.0 { h.min(1.0) } else { -1.0 };
+            took = true;
+        }
+        took
+    }
 }
 
 /// What the state that owns a screen answers its menu with (the state's

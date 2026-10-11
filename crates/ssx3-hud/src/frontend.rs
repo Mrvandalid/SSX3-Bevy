@@ -918,11 +918,6 @@ impl Frontend {
         &self.core.views
     }
 
-    /// A view's model in, as the views have it ([`crate::rider_view::Views::loaded`]).
-    pub fn view_loaded(&mut self, player: u8) {
-        self.core.views.loaded(player);
-    }
-
     /// A view's anim asks and steps since last taken.
     pub fn take_view_anims(&mut self, player: u8) -> (Vec<crate::rider_view::AnimCmd>, u32) {
         self.core.views.take_anims(player)
@@ -2245,8 +2240,9 @@ impl Frontend {
             }
             // `0x199970`.
             Kind::CharEquip(e) => {
+                let shown = self.core.views.views[usize::from(e.player.min(1))].shown;
                 if let Some(screen) = s.screens.first_mut() {
-                    e.update(&self.core.wardrobe, screen);
+                    e.update(&self.core.wardrobe, screen, shown);
                 }
                 self.core.pictures.append(&mut e.pictures);
             }
@@ -2328,6 +2324,18 @@ impl Frontend {
     /// turn until one takes it.
     fn input(&mut self, ctx: &Ctx, s: &mut State, input: &ui::Input) {
         if *input == ui::Input::default() {
+            return;
+        }
+        // The character select's and the shop's `+0x44` (`fe_charselect_input`
+        // `0x1814C0`, `fe_charequip_input` `0x199A70`): the rider view's
+        // turn, zoom and height; when one was given the screens don't hear
+        // the input (their `+0x4C` is the base's, which does nothing).
+        let took = match &s.kind {
+            Kind::CharSelect { player } => self.core.views.select_input(*player, &input.cam),
+            Kind::CharEquip(e) => self.core.views.equip_input(e.player, e.buy, &input.cam),
+            _ => false,
+        };
+        if took {
             return;
         }
         // The keyboard's `+0x44` (`fe_keyboard_input`) takes every button.

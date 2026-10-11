@@ -45,7 +45,10 @@ impl Plugin for RibbonPlugin {
         embedded_asset!(app, "ribbon.wgsl");
         app.init_race_resource::<Ribbons>()
             .init_race_resource::<EffectDraws>()
-            .add_systems(First, (|mut d: ResMut<EffectDraws>| d.0.clear()).in_set(crate::mode::RaceSystems))
+            .add_systems(First, (|mut d: ResMut<EffectDraws>| {
+                    d.0.clear();
+                    d.1.clear();
+                }).in_set(crate::mode::RaceSystems))
             .add_systems(OnEnter(crate::mode::AppState::Race), load_art)
             .add_systems(PostUpdate, (depth_usages, record_bones.after(bevy::transform::TransformSystems::Propagate)).in_set(crate::mode::RaceSystems))
             .add_systems(FixedPostUpdate, step_ribbons.after(crate::trail::step_trails).run_if(crate::ride::riders_tick));
@@ -77,9 +80,11 @@ pub(crate) struct Ribbons {
 }
 
 /// Other effects' strips for this pass, made each frame after the
-/// transforms (the AI's anger, `crate::anger`); emptied as a frame starts.
+/// transforms (the AI's anger, `crate::anger`), and those for one view only
+/// (the marker beam, `crate::beam`: 0 the main view, 1 the second);
+/// emptied as a frame starts.
 #[derive(Resource, Default)]
-pub(crate) struct EffectDraws(pub Vec<Draw>);
+pub(crate) struct EffectDraws(pub Vec<Draw>, pub Vec<(u8, Draw)>);
 
 /// The effects' textures (`data/textures/effects.ssh`, the renderer's 56–63;
 /// `particle.ssh`'s `exlm`, 23) with the GS's values: `strm` clamped both
@@ -93,7 +98,8 @@ fn load_art(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<A
     let Ok(data) = std::fs::read(extracted.join("DATA/TEXTURES/EFFECTS.SSH")) else { return };
     let decoded = ssx3_formats::ssh::decode_raw(&data).unwrap_or_default();
     let mut art = HashMap::new();
-    for (index, name) in TEXTURES {
+    // The marker beam's (`crate::beam`) comes from the same file.
+    for (index, name) in TEXTURES.into_iter().chain([ssx3_fx::beam::TEXTURE]) {
         let Some(img) = decoded.iter().find(|i| i.short_name == name) else { continue };
         let mut image = Image::new(Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }, TextureDimension::D2, img.rgba.clone(), TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD);
         if name == "strm" {
@@ -253,7 +259,9 @@ type RibbonVertex = [f32; 9];
 #[derive(Resource, Default)]
 struct ExtractedRibbons {
     vertices: Vec<RibbonVertex>,
-    draws: Vec<(u8, Blend, Range<u32>)>,
+    /// Each record's texture, blend, triangles and the view it is for
+    /// (none: every view).
+    draws: Vec<(u8, Blend, Range<u32>, Option<u8>)>,
     textures: HashMap<u8, AssetId<Image>>,
 }
 
@@ -279,21 +287,22 @@ fn extract(ribbons: Extract<Res<Ribbons>>, more: Extract<Res<EffectDraws>>, art:
     out.vertices.clear();
     out.draws.clear();
     out.textures = art.as_ref().map(|a| a.0.iter().map(|(&k, h)| (k, h.id())).collect()).unwrap_or_default();
-    let mut draws: Vec<Draw> = ribbons.wakes.iter().filter_map(Wake::draw).collect();
-    draws.extend(ribbons.airs.iter().filter_map(|(r, input)| r.draw(input)));
-    draws.extend(ribbons.boosts.iter().filter_map(|(r, input)| r.draw(input)));
-    draws.extend(ribbons.ghosts.iter().filter_map(Ghosts::draw));
-    draws.extend(more.0.iter().cloned());
-    draws.sort_by_key(|d| (d.layer, std::cmp::Reverse(d.texture)));
-    for d in draws {
+    let mut draws: Vec<(Option<u8>, Draw)> = ribbons.wakes.iter().filter_map(Wake::draw).map(|d| (None, d)).collect();
+    draws.extend(ribbons.airs.iter().filter_map(|(r, input)| r.draw(input)).map(|d| (None, d)));
+    draws.extend(ribbons.boosts.iter().filter_map(|(r, input)| r.draw(input)).map(|d| (None, d)));
+    draws.extend(ribbons.ghosts.iter().filter_map(Ghosts::draw).map(|d| (None, d)));
+    draws.extend(more.0.iter().cloned().map(|d| (None, d)));
+    draws.extend(more.1.iter().map(|(v, d)| (Some(*v), d.clone())));
+    draws.sort_by_key(|(_, d)| (d.layer, std::cmp::Reverse(d.texture)));
+    for (view, d) in draws {
         let start = out.vertices.len() as u32;
         for s in &d.strips {
             triangles(s, &mut out.vertices);
         }
         let end = out.vertices.len() as u32;
         match out.draws.last_mut() {
-            Some((t, b, r)) if *t == d.texture && *b == d.blend && r.end == start => r.end = end,
-            _ => out.draws.push((d.texture, d.blend, start..end)),
+            Some((t, b, r, v)) if *t == d.texture && *b == d.blend && r.end == start && *v == view => r.end = end,
+            _ => out.draws.push((d.texture, d.blend, start..end, view)),
         }
     }
 }
@@ -386,13 +395,14 @@ fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>,
 }
 
 /// What the pass reads of a view.
-type RibbonView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static RibbonPipelines, &'static Msaa, Option<&'static bevy::render::camera::ExtractedCamera>);
+type RibbonView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static RibbonPipelines, &'static Msaa, Option<&'static bevy::render::camera::ExtractedCamera>, Has<crate::views::SecondView>);
 
 fn ribbon_pass(view: ViewQuery<RibbonView>, ribbons: Res<ExtractedRibbons>, ribbon_pipeline: Res<RibbonPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, mut ctx: RenderContext) {
     if ribbons.vertices.is_empty() {
         return;
     }
-    let (extracted, target, depth, ids, msaa, camera) = view.into_inner();
+    let (extracted, target, depth, ids, msaa, camera, second) = view.into_inner();
+    let this_view = u8::from(second);
     let (Some(alpha), Some(add)) = (pipeline_cache.get_render_pipeline(ids.0[0]), pipeline_cache.get_render_pipeline(ids.0[1])) else { return };
     let clip_from_world = extracted.clip_from_world.unwrap_or_else(|| extracted.clip_from_view * extracted.world_from_view.to_matrix().inverse());
     let device = ctx.render_device().clone();
@@ -403,7 +413,8 @@ fn ribbon_pass(view: ViewQuery<RibbonView>, ribbons: Res<ExtractedRibbons>, ribb
     let groups: Vec<_> = ribbons
         .draws
         .iter()
-        .map(|(texture, blend, range)| {
+        .filter(|(.., view)| view.is_none_or(|v| v == this_view))
+        .map(|(texture, blend, range, _)| {
             let image = ribbons.textures.get(texture).and_then(|id| images.get(*id));
             let group = image.map(|t| device.create_bind_group(Some("ribbon_texture"), &layout, &BindGroupEntries::sequential((&t.texture_view, &t.sampler, depth.view()))));
             (group, *blend, range.clone())

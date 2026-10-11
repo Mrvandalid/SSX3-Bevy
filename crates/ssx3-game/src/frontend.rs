@@ -45,6 +45,10 @@ impl Plugin for FrontendPlugin {
 #[derive(Resource)]
 pub(crate) struct Fe {
     pub(crate) fe: Frontend,
+    /// The game's `rand` (`0x317538`) from boot, which the rider views'
+    /// anim picks draw on (`anim_pick_variant`, `crate::rider_view`) and
+    /// the race started from here goes on with (`RaceSetup::rand`).
+    pub(crate) rand: ssx3_ride::rand::Rand,
     /// The screens drawn this frame (not under the fade's black, a movie or
     /// a video), which the rider views (`crate::rider_view`) go with.
     pub(crate) ui_drawn: bool,
@@ -65,6 +69,8 @@ pub(crate) struct Fe {
     /// start, option, misc; the directions held and how long.
     pressed: [[bool; 7]; 2],
     held: [[bool; 4]; 2],
+    /// The rider views' actions on pads 0 and 1 (`ui::Cam`), as sampled.
+    cam: [ui::Cam; 2],
     repeat: [[u32; 4]; 2],
     script: Vec<(u32, String)>,
     ticks: u32,
@@ -156,6 +162,7 @@ fn load(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asset
     fe.set_full_names(read("DATA/BE/CHARDB.DBL").map(|d| ssx3_hud::loading::full_names(&d)).unwrap_or_default());
     let script = std::env::var("SSX3_UI_KEYS").unwrap_or_default().split(',').filter_map(|s| s.split_once(':')).filter_map(|(t, k)| Some((t.trim().parse().ok()?, k.trim().to_string()))).collect();
     commands.insert_resource(Fe {
+        rand: ssx3_ride::rand::Rand::default(),
         fe,
         lui,
         strings,
@@ -166,6 +173,7 @@ fn load(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asset
         leaving: None,
         pressed: [[false; 7]; 2],
         held: [[false; 4]; 2],
+        cam: [ui::Cam::default(); 2],
         repeat: [[0; 4]; 2],
         script,
         ticks: 0,
@@ -300,9 +308,13 @@ fn read_input(
     let Some(mut fe) = fe else { return };
     // Each device's directions held and buttons pressed: the keyboard, the
     // Pro Controller, then the gamepads in a fixed order.
-    let mut devices: Vec<([bool; 4], [bool; 7])> = vec![(
+    // The keyboard's right stick is J, L, I and K, as in a race; L1 and R1
+    // held Q and E.
+    let key = |k: KeyCode| f32::from(u8::from(keys.pressed(k)));
+    let mut devices: Vec<([bool; 4], [bool; 7], ui::Cam)> = vec![(
         [KeyCode::ArrowUp, KeyCode::ArrowDown, KeyCode::ArrowLeft, KeyCode::ArrowRight].map(|k| keys.pressed(k)),
         [keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space), keys.just_pressed(KeyCode::Backspace), keys.just_pressed(KeyCode::Escape), false, false, keys.just_pressed(KeyCode::KeyE), keys.just_pressed(KeyCode::KeyQ)],
+        cam_values(Vec2::new(key(KeyCode::KeyL) - key(KeyCode::KeyJ), key(KeyCode::KeyI) - key(KeyCode::KeyK)), key(KeyCode::KeyQ), key(KeyCode::KeyE)),
     )];
     // A Pro Controller through its own HID reader (`crate::procon`), as the
     // race's UI reads it (`crate::hud`): Cross is the south button, Triangle
@@ -313,7 +325,8 @@ fn read_input(
         use crate::procon::button;
         let held = [button::UP, button::DOWN, button::LEFT, button::RIGHT].map(|b| p.pressed(b));
         let now = [p.pressed(button::SOUTH), p.pressed(crate::hud::PRO_NORTH), p.pressed(crate::hud::PRO_PLUS), p.pressed(button::WEST), p.pressed(button::EAST), p.pressed(button::R), p.pressed(button::L)];
-        devices.push((held, std::array::from_fn(|i| now[i] && !last_pro[i])));
+        let shoulder = |b| f32::from(u8::from(p.pressed(b)));
+        devices.push((held, std::array::from_fn(|i| now[i] && !last_pro[i]), cam_values(p.right, shoulder(button::L), shoulder(button::R))));
         *last_pro = now;
     }
     if !args.no_pad {
@@ -327,15 +340,19 @@ fn read_input(
             }
             let held = [GamepadButton::DPadUp, GamepadButton::DPadDown, GamepadButton::DPadLeft, GamepadButton::DPadRight].map(|b| pad.pressed(b));
             let pressed = [GamepadButton::South, GamepadButton::North, GamepadButton::Start, GamepadButton::West, GamepadButton::East, GamepadButton::RightTrigger, GamepadButton::LeftTrigger].map(|b| pad.just_pressed(b));
-            devices.push((held, pressed));
+            let cam = cam_values(pad.right_stick(), pad.get(GamepadButton::LeftTrigger).unwrap_or(0.0), pad.get(GamepadButton::RightTrigger).unwrap_or(0.0));
+            devices.push((held, pressed, cam));
         }
     }
     // With two players the last device is pad 1, as in the race
     // (`crate::ride`); the rest are pad 0.
     let second = if args.players == 2 && devices.len() > 1 { devices.len() - 1 } else { usize::MAX };
     fe.held = [[false; 4]; 2];
-    for (d, (held, pressed)) in devices.into_iter().enumerate() {
+    fe.cam = [ui::Cam::default(); 2];
+    for (d, (held, pressed, cam)) in devices.into_iter().enumerate() {
         let p = usize::from(d == second);
+        let c = &mut fe.cam[p];
+        (c.zoom, c.rotate, c.pan) = (c.zoom + cam.zoom, c.rotate + cam.rotate, c.pan + cam.pan);
         for (h, x) in fe.held[p].iter_mut().zip(held) {
             *h |= x;
         }
@@ -343,6 +360,16 @@ fn read_input(
             *latch |= x;
         }
     }
+}
+
+/// The rider views' actions from a right stick (−1 to 1, up positive) and
+/// L1's and R1's values (`DATA/CONFIG/INPUT.MAP`: `UICamZoom = L1 − R1`,
+/// `UICamRotate = RStickR − RStickL`, `UICamPan = RStickU − RStickD`), the
+/// stick's values as `ps2pad_read` gives them (`ssx3_ride::pad::stick_axis`).
+fn cam_values(right: Vec2, l1: f32, r1: f32) -> ui::Cam {
+    let (left, rightward) = ssx3_ride::pad::stick_axis(-right.x);
+    let (up, down) = ssx3_ride::pad::stick_axis(right.y);
+    ui::Cam { zoom: l1 - r1, rotate: rightward - left, pan: up - down }
 }
 
 /// The FEModule's tick at 60 a second (one a frame for a screenshot).
@@ -391,6 +418,7 @@ fn tick(
         fe.mode.tick();
         let mut pressed = std::mem::take(&mut fe.pressed);
         let mut held = fe.held;
+        let mut cam = fe.cam;
         // A script's key on pad 0, or with `p2` on pad 1 (`40:p2next`).
         for (_, k) in fe.script.iter().filter(|(t, _)| *t == fe.ticks) {
             let (p, k) = match k.strip_prefix("p2") {
@@ -409,6 +437,14 @@ fn tick(
                 "down" => held[p][1] = true,
                 "left" => held[p][2] = true,
                 "right" => held[p][3] = true,
+                // The right stick held full over for the tick, and L1, R1
+                // held (the rider views' turn, height and zoom).
+                "rleft" => cam[p].rotate -= 1.0,
+                "rright" => cam[p].rotate += 1.0,
+                "rup" => cam[p].pan += 1.0,
+                "rdown" => cam[p].pan -= 1.0,
+                "l1held" => cam[p].zoom += 1.0,
+                "r1held" => cam[p].zoom -= 1.0,
                 _ => {}
             }
         }
@@ -446,7 +482,7 @@ fn tick(
             }
             // `UINext` is Cross or Start.
             let b = pressed[p];
-            pads[p] = ui::Input { dirs, select: false, next: b[0] || b[2], previous: b[1], option: b[3], misc: b[4], r1: b[5], l1: b[6] };
+            pads[p] = ui::Input { dirs, select: false, next: b[0] || b[2], previous: b[1], option: b[3], misc: b[4], r1: b[5], l1: b[6], cam: cam[p] };
         }
         // The states that don't read the pads apart hear either.
         let input = ui::Input {
@@ -458,8 +494,9 @@ fn tick(
             misc: pads[0].misc || pads[1].misc,
             r1: pads[0].r1 || pads[1].r1,
             l1: pads[0].l1 || pads[1].l1,
+            cam: ui::Cam { zoom: pads[0].cam.zoom + pads[1].cam.zoom, rotate: pads[0].cam.rotate + pads[1].cam.rotate, pan: pads[0].cam.pan + pads[1].cam.pan },
         };
-        let any = pressed.iter().flatten().any(|&p| p) || held.iter().flatten().any(|&h| h);
+        let any = pressed.iter().flatten().any(|&p| p) || held.iter().flatten().any(|&h| h) || pads.iter().any(|p| p.cam != ui::Cam::default());
         {
             let ctx = ui::Ctx { lui: &fe.lui, strings: &fe.strings, fonts: [&fe.fonts[0], &fe.fonts[1]] };
             fe.fe.set_pad_inputs(pads);
@@ -635,7 +672,9 @@ fn upload(fe: &mut Fe, images: &mut Assets<Image>) {
 fn start_race(args: &crate::Args, fe: &Fe, commands: &mut Commands) {
     let setup = fe.fe.setup_now();
     info!("the front end starts the game (mode {})", setup.mode);
-    commands.insert_resource(race_setup(args, setup));
+    let mut race = race_setup(args, setup);
+    race.rand = Some(fe.rand);
+    commands.insert_resource(race);
 }
 
 /// The race a setup makes: the player's character's rider on the event's
@@ -659,7 +698,7 @@ pub fn race_setup(args: &crate::Args, setup: &ssx3_hud::frontend::Setup) -> crat
         }
     };
     info!("the race: {rider} at {} ({}, location {location})", setup.event_name(), setup.course());
-    crate::mode::RaceSetup { location: Some(location), rider: Some(rider), frontend: Some(setup.clone()), arrive: false }
+    crate::mode::RaceSetup { location: Some(location), rider: Some(rider), frontend: Some(setup.clone()), arrive: false, rand: None }
 }
 
 

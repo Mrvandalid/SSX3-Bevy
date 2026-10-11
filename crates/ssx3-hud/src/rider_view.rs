@@ -92,9 +92,12 @@ pub struct View {
     /// `+0xCD4`: the frame after which the asked character is swapped in
     /// (−1 none: `0x19E5C0` sets the graphics manager's frame + 4).
     pub swap_at: i32,
-    /// `+0xCB4`…`+0xCC0`: the model, its anims and its bones in (the game's
-    /// side says when, [`Views::loaded`]).
-    pub loaded: bool,
+    /// `+0xCBC`, `+0xCB8`, `+0xCB4`, `+0xCC0`: the load's steps done
+    /// (`rider_view_tick`).
+    pub stages: Stages,
+    /// The times a model was built (`rider_view_load`), for the drawing
+    /// side to build it again.
+    pub built: u32,
     /// `+0xCC4` shown once loaded, `+0xCC8` shown (`0x19E570`).
     pub want_shown: bool,
     pub shown: bool,
@@ -131,7 +134,8 @@ impl Default for View {
             flag: false,
             asked: (-1, false),
             swap_at: -1,
-            loaded: false,
+            stages: Stages::default(),
+            built: 0,
             want_shown: false,
             shown: false,
             layer: -1,
@@ -148,18 +152,119 @@ impl Default for View {
     }
 }
 
+/// A view's load, step by step (`rider_view_tick` `0x19F170`, one step a
+/// tick): the outfit's models (`+0xCBC`, `rider_view_load_models`
+/// `0x1A0138`), its textures (`+0xCB8`, `rider_view_load_textures`
+/// `0x19FD90`) with the anim controller made the same tick (`+0xCB4`,
+/// `rider_view_anim_setup` `0x19EDB8`), then the slots dressed (`+0xCC0`,
+/// `rider_view_dress_slots` `0x19F7B8`). The models' and textures' steps
+/// wait until the outfit cache holds every file they need (`0x19E270`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Stages {
+    pub models: bool,
+    pub textures: bool,
+    pub anims: bool,
+    pub slots: bool,
+}
+
 impl View {
     /// The model in and ready (`+0x00` below 10, `+0xCB8` and `+0xCB4`).
     pub fn ready(&self) -> bool {
-        (0..10).contains(&self.character) && self.loaded
+        (0..10).contains(&self.character) && self.stages.textures && self.stages.anims
+    }
+
+    /// Loaded as `0x19E570` asks: `+0xCC0`, `+0xCB8` and `+0xCB4`.
+    pub fn loaded(&self) -> bool {
+        self.stages.slots && self.stages.textures && self.stages.anims
     }
 
     /// The anim controller reset and `id` played (`anim_controller_reset`,
     /// `anim_play_id`), when there is one (`+0x0C`).
     fn restart(&mut self, id: u16) {
-        if self.loaded {
+        if self.stages.anims {
             self.anims.push(AnimCmd::Reset);
             self.anims.push(AnimCmd::Play(id));
+        }
+    }
+
+    /// `rider_view_tick` (`0x19F170`): a pending swap, once the frame
+    /// counter passes `+0xCD4`, loads the character asked for
+    /// ([`View::load`]); otherwise, for a character (below 10), the load's
+    /// next step ([`Stages`]: the cache's files are taken as in at once, so
+    /// each step is done the tick it is reached), the last also showing
+    /// the view if it was to be. Then, when shown, the controller stepped
+    /// by 1 and its ends run, the pose, the emitters.
+    fn tick(&mut self, frame: i32, outfit: &impl Fn(i32) -> Vec<i16>) {
+        if self.swap_at >= 0 {
+            if self.swap_at < frame {
+                self.swap_at = -1;
+                let (c, flag) = self.asked;
+                self.load(c, flag, outfit);
+            }
+        } else {
+            if !(0..10).contains(&self.character) {
+                return;
+            }
+            self.step();
+        }
+        if self.shown {
+            self.steps += 1;
+            self.posed = true;
+        }
+    }
+
+    /// One step of the load (the middle of `rider_view_tick`).
+    fn step(&mut self) {
+        let st = &mut self.stages;
+        if !st.models {
+            // `rider_view_load_models`: the outfit's model files, attached.
+            st.models = true;
+            return;
+        }
+        if !st.textures {
+            // `rider_view_load_textures`; the controller made with it
+            // (`rider_view_anim_setup`: the rider's mapping, the view its
+            // owner, 0x1B2 played).
+            st.textures = true;
+            if !st.anims {
+                st.anims = true;
+                self.anims.push(AnimCmd::Reset);
+                self.anims.push(AnimCmd::Play(GEAR));
+            }
+            return;
+        }
+        if !st.anims || st.slots {
+            return;
+        }
+        // `rider_view_dress_slots`: the worn items' slots on; shown if it
+        // was to be.
+        st.slots = true;
+        self.shown = self.want_shown || self.shown;
+        self.want_shown = false;
+    }
+
+    /// `rider_view_load` (`0x19E998`): nothing for the character and flag
+    /// in; else the view shown once loaded if it was or was to be, the
+    /// steps cleared, the model built and its outfit asked for
+    /// (`rider_view_ask_models` `0x19FF38`, with the flag every owned item's
+    /// models and `rider_view_ask_all_textures` `0x19E828` every texture
+    /// item's, else the worn ones'; `rider_view_ask_worn_textures`
+    /// `0x19FC18`), then `rider_view_tick` at once (the first step).
+    fn load(&mut self, character: i32, flag: bool, outfit: &impl Fn(i32) -> Vec<i16>) {
+        if self.character == character && self.flag == flag {
+            return;
+        }
+        self.want_shown = self.want_shown || self.shown;
+        self.shown = false;
+        self.posed = false;
+        self.stages = Stages::default();
+        self.asked = (-1, false);
+        self.character = character;
+        self.flag = flag;
+        self.outfit = outfit(character);
+        self.built += 1;
+        if (0..10).contains(&self.character) {
+            self.step();
         }
     }
 
@@ -169,7 +274,7 @@ impl View {
         if !on {
             self.want_shown = false;
             self.shown = false;
-        } else if self.loaded && self.swap_at < 0 {
+        } else if self.loaded() && self.swap_at < 0 {
             self.shown = true;
         } else {
             self.want_shown = true;
@@ -182,7 +287,8 @@ impl View {
     }
 }
 
-/// The character select's (`+0x54` the anim to start, `+0x60` the turn
+/// The character select's (`+0x54` the anim to start, `+0x58`, `+0x5C`,
+/// `+0x60` the zoom, height and turn
 /// the right stick gives, `+0x80` the view on) and the character setup's
 /// and rider details' (`+0x48` the select anim to play, `+0x4C` the view
 /// on) fields the poses read, per player; the uber trick screen's `+0x48`
@@ -191,6 +297,11 @@ impl View {
 pub struct ScreenFlags {
     pub select_anim: bool,
     pub select_turn: f32,
+    /// `+0x58`, `+0x5C`: the select's zoom and height, which the right
+    /// stick and the shoulders move (`fe_charselect_input`) but its pose
+    /// doesn't read.
+    pub select_zoom: f32,
+    pub select_height: f32,
     pub select_on: bool,
     pub setup_play: bool,
     pub setup_on: bool,
@@ -308,52 +419,14 @@ impl Views {
         self.view(player).show(on);
     }
 
-    /// The model asked for, as the game's side should hold it: the
-    /// character in and the outfit it was dressed in.
-    pub fn loaded(&mut self, player: u8) {
-        // `rider_view_tick` (`0x19F170`) once the model, its anims
-        // (`0x19EDB8`: a new controller, owned by the view, playing 0x1B2)
-        // and its bones are in: shown if it was to be.
-        let v = self.view(player);
-        if v.loaded || !(0..10).contains(&v.character) {
-            return;
-        }
-        v.loaded = true;
-        v.anims.push(AnimCmd::Reset);
-        v.anims.push(AnimCmd::Play(GEAR));
-        v.shown = v.shown || v.want_shown;
-        v.want_shown = false;
-    }
-
-    /// `rider_views_tick` (`0x1A0640`) for both, after the UI's tick: a
-    /// pending character swapped in once the frame counter passes
-    /// `+0xCD4` (`0x19E998`: the model rebuilt, dressed from the record);
-    /// a shown view's controller stepped and posed. `outfit` is what a
-    /// character's record wears.
+    /// `rider_views_tick` (`0x1A0640`) for both, after the UI's tick
+    /// (`rider_view_tick` each). `outfit` is what a character's record
+    /// wears.
     pub fn tick(&mut self, outfit: impl Fn(i32) -> Vec<i16>) {
         self.frame += 1;
         let frame = self.frame;
         for v in &mut self.views {
-            if v.swap_at >= 0 {
-                if v.swap_at < frame {
-                    v.swap_at = -1;
-                    let (c, flag) = v.asked;
-                    if v.character != c || v.flag != flag {
-                        v.want_shown = v.want_shown || v.shown;
-                        v.shown = false;
-                        v.loaded = false;
-                        v.posed = false;
-                        v.character = c;
-                        v.flag = flag;
-                        v.outfit = outfit(c);
-                    }
-                }
-                continue;
-            }
-            if v.shown {
-                v.steps += 1;
-                v.posed = true;
-            }
+            v.tick(frame, &outfit);
         }
     }
 
@@ -367,14 +440,15 @@ impl Views {
 
     /// `fe_charselect_new` (`0x181100`) and `fe_charselect_setup`
     /// (`0x1811B8`): the anim to start; the camera from (0, 200, 0) at the
-    /// origin; the view hidden, `+0x80` on, the turn 0.
+    /// origin; the view hidden, `+0x80` on, the turn and zoom 0, the height
+    /// −1.
     pub fn select_setup(&mut self, player: u8, made: bool) {
         let f = &mut self.flags[usize::from(player.min(1))];
         if made {
             f.select_anim = true;
         }
         f.select_on = true;
-        f.select_turn = 0.0;
+        (f.select_turn, f.select_zoom, f.select_height) = (0.0, 0.0, -1.0);
         self.look([0.0, 200.0, 0.0], [0.0; 3], FOV);
         self.show(player, false);
     }
@@ -386,6 +460,26 @@ impl Views {
         self.set_character(player, first, false);
         self.view(player).preview = false;
         self.select_update(player);
+    }
+
+    /// `fe_charselect_input` (`0x1814C0`, the state's `+0x44`): the turn,
+    /// zoom and height ([`crate::ui::Cam::apply`]); whether it took the
+    /// input.
+    pub fn select_input(&mut self, player: u8, cam: &crate::ui::Cam) -> bool {
+        let f = &mut self.flags[usize::from(player.min(1))];
+        cam.apply(&mut f.select_turn, &mut f.select_zoom, &mut f.select_height)
+    }
+
+    /// `fe_charequip_input` (`0x199A70`, the state's `+0x44`): while
+    /// equipping (`+0xC8` not 1) with the view at home or going back
+    /// (`+0xAE0` 1 or 4), the turn, zoom and height
+    /// ([`crate::ui::Cam::apply`]); whether it took the input.
+    pub fn equip_input(&mut self, player: u8, buy: bool, cam: &crate::ui::Cam) -> bool {
+        let e = &mut self.equip[usize::from(player.min(1))];
+        if buy || !matches!(e.mode, 1 | 4) {
+            return false;
+        }
+        cam.apply(&mut e.turn, &mut e.zoom, &mut e.height)
     }
 
     /// `fe_charselect_view_update` (`0x181F60`), each update while `+0x80`
@@ -516,6 +610,10 @@ impl Views {
         let v = self.view(player);
         v.outfit = outfit;
         v.dressed += 1;
+        // `rider_view_ask_worn_textures` clears `+0xCB8` and `+0xCC0`: the
+        // textures and the slots are done again over the next ticks.
+        v.stages.textures = false;
+        v.stages.slots = false;
     }
 
     /// `0x19C020`, from the setup and each update: with the view ready,
@@ -699,22 +797,38 @@ impl AnimTable {
     }
 
     /// The anim index an id plays for a style (`rider_anim_index`,
-    /// `anim_pick_variant`): its one variant as it is; of several, those
-    /// whose mask covers the style (the front end's ids with several,
-    /// 0x1B2 and 0x1B3, have one per character, so the game's weighted draw
-    /// among them always lands on it: the port doesn't draw).
-    pub fn index(&self, id: u16, style: u32) -> Option<u32> {
+    /// `anim_pick_variant` `0x311438`): its one variant as it is; of
+    /// several, one `rand` drawn (`draw`) even when one alone covers the
+    /// style (the front end's 0x1B2 and 0x1B3 have one per character): r =
+    /// the draw % the summed weight of those covering it (unsigned), then
+    /// each covering record in turn takes its weight off and the first
+    /// leaving r below 1 is the one (else the last).
+    pub fn index(&self, id: u16, style: u32, draw: impl FnOnce() -> u32) -> Option<u32> {
         let v = self.variants.get(usize::from(id))?;
         match v.as_slice() {
             [] => None,
             [one] => Some(one.0),
-            many => many.iter().find(|r| r.2 & style == style).map(|r| r.0),
+            many => {
+                let covers = |m: u32| m & style == style;
+                let total: u32 = many.iter().filter(|r| covers(r.2)).map(|r| r.1).sum();
+                let mut r = i64::from(draw() % total.max(1));
+                for &(index, weight, mask) in many {
+                    if covers(mask) {
+                        r -= i64::from(weight);
+                        if r < 1 {
+                            return Some(index);
+                        }
+                    }
+                }
+                many.last().map(|l| l.0)
+            }
         }
     }
 
-    /// The name of the clip an id plays for a style.
-    pub fn clip_name(&self, id: u16, style: u32) -> Option<&str> {
-        self.names.get(self.index(id, style)? as usize).map(String::as_str)
+    /// The name of the clip an id plays for a style (a draw as
+    /// [`AnimTable::index`]).
+    pub fn clip_name(&self, id: u16, style: u32, draw: impl FnOnce() -> u32) -> Option<&str> {
+        self.names.get(self.index(id, style, draw)? as usize).map(String::as_str)
     }
 
     pub fn record(&self, id: u16) -> Option<&AnimRecord> {
@@ -754,7 +868,7 @@ mod tests {
     fn poses_match_pcsx2() {
         let mut v = Views::default();
         v.views[0].character = 4;
-        v.views[0].loaded = true;
+        v.views[0].stages = Stages { models: true, textures: true, anims: true, slots: true };
         v.select_setup(0, true);
         v.select_update(0);
         assert_eq!(v.views[0].rider.0, [136.0, -250.0, -82.0]);
@@ -786,8 +900,13 @@ mod tests {
         assert_eq!(v.views[0].character, 3);
         v.show(0, true);
         assert!(!v.views[0].shown);
-        v.loaded(0);
-        assert!(v.views[0].shown);
+        // The swap's tick loads the models; the next the textures and the
+        // anims; the next dresses the slots and shows it.
+        v.tick(|_| Vec::new());
+        assert!(v.views[0].ready() && !v.views[0].shown);
+        assert_eq!(v.views[0].anims, vec![AnimCmd::Reset, AnimCmd::Play(GEAR)]);
+        v.tick(|_| Vec::new());
+        assert!(v.views[0].shown && v.views[0].steps == 1);
     }
 
     /// The executable's tables: 0x1B2 for Zoe's style is her gear cycle,
@@ -799,11 +918,11 @@ mod tests {
         let Ok(data) = std::fs::read(root.join("SLES_516.97")) else { return };
         let exe = ssx3_formats::elf::Image::parse(&data).unwrap();
         let t = AnimTable::read(&exe).unwrap();
-        assert_eq!(t.clip_name(GEAR, style(4)), Some("FE_GEAR_ZOE_CYC"));
-        assert_eq!(t.clip_name(SELECT, style(4)), Some("FE_CHARSEL_ZOE"));
-        assert_eq!(t.clip_name(GEAR, style(2)), Some("FE_GEAR_ARIELLE_CYC"));
-        assert_eq!(t.clip_name(IDLE, 0), Some("FE_A_CYC"));
-        assert_eq!(t.clip_name(0x71, 8), Some("UBER_INDY_1_L1"));
+        assert_eq!(t.clip_name(GEAR, style(4), || 0), Some("FE_GEAR_ZOE_CYC"));
+        assert_eq!(t.clip_name(SELECT, style(4), || 7), Some("FE_CHARSEL_ZOE"));
+        assert_eq!(t.clip_name(GEAR, style(2), || 12345), Some("FE_GEAR_ARIELLE_CYC"));
+        assert_eq!(t.clip_name(IDLE, 0, || 0), Some("FE_A_CYC"));
+        assert_eq!(t.clip_name(0x71, 8, || 0), Some("UBER_INDY_1_L1"));
         let (gear, select, trick) = (t.record(GEAR).unwrap(), t.record(SELECT).unwrap(), t.record(0x71).unwrap());
         assert_eq!((gear.update, gear.end, select.update, select.end, trick.end), (2, 0, 0, 10, 5));
         assert!((gear.blend - 0.23).abs() < 1e-6 && !gear.fade_in);

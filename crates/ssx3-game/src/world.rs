@@ -362,7 +362,7 @@ fn stage_ride(l: &mut Loader, s: &mut Staged) {
     // The load's draw of the game's `rand` seeds the race's generator
     // (`gamemodule_load`'s `race_rng_seed`), which a trick event's set-up
     // draws on (`crate::ride::trick_event`).
-    let mut game_rand = ssx3_ride::rand::Rand::default();
+    let mut game_rand = setup.rand.unwrap_or_default();
     let race_rng = ssx3_ride::rand::Rand::seeded(game_rand.draw());
     let trick = setup.location.filter(|_| trace.is_none()).and_then(|_| crate::ride::trick_event(args, setup, &you, race_rng, career));
     // World Circuit's race: handler 1, its riders seated from the race's

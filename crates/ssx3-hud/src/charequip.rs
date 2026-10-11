@@ -10,8 +10,8 @@
 //! Square switches between the two. Spec: `docs/code/frontend.md`, *The
 //! outfit shop*.
 //!
-//! The rider view and its camera (`0x19C020`) are `crate::rider_view`'s;
-//! not ported: the item's preview on it and the loading text. The item icons (`bolt01` equipping, `largeshape` buying)
+//! The rider view and its camera (`0x19C020`) are `crate::rider_view`'s.
+//! The item icons (`bolt01` equipping, `largeshape` buying)
 //! are asked for as [`Picture`]s, which the game loads (the outfit cache,
 //! `BoltFileIndexManager`, is the game's files at once).
 
@@ -832,19 +832,22 @@ impl Equip {
         (r, None)
     }
 
-    /// The update after the input (`0x199970`): `loading text` shown while
-    /// the rider view's model isn't in (the port has no view: taken as in);
-    /// the icons archive in once (`+0xA60`; the port's at once), then the
-    /// focus again; buying, the preview's tick (`fe_charequip_preview_tick`
-    /// `0x19A670`: the delay counted down and the file asked for at 0; once
-    /// in, uploaded as the preview and the focus again).
-    pub fn update(&mut self, w: &Wardrobe, screen: &mut Screen) {
-        if let Some(k) = screen.find_name("loading text") {
-            screen.set_drawn(k, false);
-        }
+    /// The update after the input (`0x199970`): the icons archive in once
+    /// (`+0xA60`; the port's at once), then the focus again; `loading text`
+    /// shown, buying, while the preview is asked for or waiting
+    /// (`+0xA6C` ≥ 0 or `+0x95C` > 0), equipping, while the rider view
+    /// isn't shown (`+0xCC8`: [`crate::rider_view::Stages`]); buying, the
+    /// preview's tick (`fe_charequip_preview_tick` `0x19A670`: the delay
+    /// counted down and the file asked for at 0; once in, uploaded as the
+    /// preview and the focus again).
+    pub fn update(&mut self, w: &Wardrobe, screen: &mut Screen, view_shown: bool) {
         if !self.icons_in {
             self.icons_in = true;
             self.focused(w, screen);
+        }
+        if let Some(k) = screen.find_name("loading text") {
+            let on = if self.buy { self.preview_asked || self.preview_delay > 0 } else { !view_shown };
+            screen.set_drawn(k, on);
         }
         if !self.buy {
             return;

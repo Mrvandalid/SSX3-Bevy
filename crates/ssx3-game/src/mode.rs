@@ -87,6 +87,8 @@ pub struct RaceSetup {
     /// streamed event: `ssx3_hud::flow::Flow::arrive`), placed as state 15
     /// places the player.
     pub arrive: bool,
+    /// The game's `rand` as the front end left it (none: the boot state).
+    pub rand: Option<ssx3_ride::rand::Rand>,
 }
 
 impl RaceSetup {
@@ -99,7 +101,7 @@ impl RaceSetup {
             let names = std::fs::read(&sdb).ok().and_then(|d| ssx3_formats::world::sdb::location_names(&d).ok())?;
             names.iter().position(|n| n.eq_ignore_ascii_case(code)).map(|k| k as u8)
         });
-        RaceSetup { location, rider: args.rider.clone(), frontend: None, arrive: false }
+        RaceSetup { location, rider: args.rider.clone(), frontend: None, arrive: false, rand: None }
     }
 
     /// The event raced: its index in the events table, its kind and its

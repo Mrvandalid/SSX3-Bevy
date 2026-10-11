@@ -15,6 +15,19 @@ use crate::trick::{L1, L2, R1, R2, TrickInput};
 /// The values a pad gives (`ps2pad_read`).
 pub const VALUES: usize = 24;
 
+/// A stick axis's two values (`ps2pad_read`, `docs/code/system.md`, *The
+/// sticks*): the axis byte `v` (0–255, 128 centred, small toward left or
+/// up) gives (79 − v) × 255 / 79 and (v − 176) × 255 / 79, integer
+/// division, each at least 0, then × 1/255: the dead zone 80–175 built in.
+/// `toward_small` is the direction of the small bytes (left, up), from −1
+/// to 1; the axis's byte is taken as the nearest of the 256.
+pub fn stick_axis(toward_small: f32) -> (f32, f32) {
+    let v = ((1.0 - toward_small.clamp(-1.0, 1.0)) * 127.5).round() as i32;
+    let small = ((79 - v) * 255 / 79).max(0);
+    let large = ((v - 176) * 255 / 79).max(0);
+    (small as f32 * (1.0 / 255.0), large as f32 * (1.0 / 255.0))
+}
+
 /// One button's state (`InputPad`, 28 bytes): its value, this tick's
 /// pressed and released edges, held, this tick's repeat, the repeat counter
 /// and the debounce counter.
