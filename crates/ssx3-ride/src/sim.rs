@@ -208,6 +208,10 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
         // The tick's begin: the near set gathered on its ticks.
         board.tick_begin(world, i64::from(board.ticks));
         let caught = board.state_catch(world);
+        // The anims' picks again in the state step, as the race makes them.
+        if anims.is_some() {
+            crate::anim::choose_in_state_step(&mut anim, &board, &mut tricks, r.time);
+        }
         let mut ev = board.step_physics(&input, world, tuning, DT);
         ev.take_catch(&caught);
         // The pose (the anim chosen at the last step's end), then the air's

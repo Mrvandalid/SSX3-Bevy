@@ -1519,6 +1519,11 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
                 // stands for the fall's first step); a category-9 anim (a
                 // rail's way off) plays on through it.
                 _ if b.falling && b.fall_wait > 1 && !b.grounded && !takeoff_plays => {}
+                // The fall's first own step comes next: its anim is its
+                // state step's, after `rider_attack` (a punch or block held
+                // since the fall began keeps what plays), so it is picked
+                // there ([`choose_in_state_step`]), not at this tick's end.
+                _ if absorb && b.falling && b.fall_wait == 1 && !b.grounded && !takeoff_plays => {}
                 // A punch or block playing, the fall's step stops short of
                 // its anim (`rider_attack` returned 1).
                 _ if b.falling && b.attacking && !b.grounded && !takeoff_plays => {}

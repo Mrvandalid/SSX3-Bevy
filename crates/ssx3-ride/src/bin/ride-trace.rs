@@ -306,7 +306,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 on.push(format!("board off {:.0} v {:.0} spin {:.1}", l.pos - b.pos, l.vel, l.spin.length()));
             }
             if b.falling {
-                on.push(format!("wait {} capture {:?} lead {:?}", b.fall_wait, b.fall_grab, b.fall_lead));
+                on.push(format!("wait {} capture {:?} lead {:?} attacks {} attacking {}", b.fall_wait, b.fall_grab, b.fall_lead, b.fall_attacks, b.attacking));
             }
             // The playing motion's mirror against the stance flag, when apart.
             let mirror = race.racers[0].anim.clips.current.mirror;
