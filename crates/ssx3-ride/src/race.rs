@@ -1192,6 +1192,11 @@ impl Race {
             if let Some(cr) = r.board.crash {
                 r.anim.clips.set_driven_time(0x3_0000 | u32::from(cr.anim), cr.time);
             }
+            // At the gate, anim 0 is held at the rock the state step left
+            // (update kind 8, `anim_kind_gate_rock`, in the tick's pose).
+            if let Some(g) = r.board.gate.filter(|g| g.respawn.is_none()) {
+                r.anim.clips.set_driven_time(0x9_0020, crate::anim::gate_rock_time(g.rock));
+            }
             (r.anim.inputs.fight, r.anim.inputs.fight_faded) = crate::rivals::fight_layers(r.board.fight);
             pose_racer(r, self.anims.as_deref(), dt);
         }

@@ -1042,6 +1042,12 @@ pub fn advance(bank: &afl::Bank, p: &mut Playing, dt: f32, lean: &Inputs) {
     }
 }
 
+/// The gate's anim 0 (clip 32, 35 frames) held at the rock × its length
+/// (update kind 8, `anim_kind_gate_rock`, `0x1045D8`).
+pub fn gate_rock_time(rock: f32) -> f32 {
+    rock * 34.0 / 30.0
+}
+
 /// A clip's frame at `time` seconds, looped or held at its end.
 pub fn frame_at(bank: &afl::Bank, clip: usize, time: f32, looping: bool) -> Option<f32> {
     let c = bank.clips.get(clip)?;
@@ -1377,7 +1383,7 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
             match g.respawn {
                 Some(Some(t)) => c.drive(0x9_0022, 34, t, None, 0.23),
                 Some(None) => c.drive(0x9_0021, 33, clock.max(0.0) % (70.0 / 30.0), None, 0.23),
-                None => c.drive(0x9_0020, 32, g.rock * 34.0 / 30.0, None, 0.23),
+                None => c.drive(0x9_0020, 32, gate_rock_time(g.rock), None, 0.23),
             }
         } else if b.reset.is_some() {
             // `state_reset` (0x12F398) plays nothing before or after its
