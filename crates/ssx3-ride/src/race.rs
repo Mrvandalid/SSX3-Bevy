@@ -1450,7 +1450,8 @@ impl Race {
 fn pose_racer(r: &mut Racer, anims: Option<&crate::anim::Library>, dt: f32) {
     let bone = anims.map(|lib| {
         r.anim.advance(&lib.bank(), dt);
-        r.anim.board_root(lib) * r.board.size()
+        // With no instance writing the board's bones the model keeps them.
+        r.anim.board_root(lib).map_or_else(|| r.board.bone.unwrap_or(lib.rest() * r.board.size()), |v| v * r.board.size())
     });
     let body = anims.and_then(|lib| lib.body(&r.anim, &r.board));
     (r.board.body, r.board.hips, r.board.board_rot) = (body.map(|b| b.spheres), body.map(|b| b.hips), body.map(|b| b.board));

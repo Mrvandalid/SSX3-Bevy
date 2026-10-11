@@ -1153,26 +1153,34 @@ impl Anim {
 
     /// `board_rootg`'s place in the model (cm, Z up, before the model's
     /// scale) as the blender poses it (`anim_blend`): each motion's part-1
-    /// channel (the bone's rest place without one), mirrored riding switch,
-    /// the layer's motions averaged by weight ([`average`]), then the layer-1
-    /// overlay and a full-body reaction over it by their weights. A board
-    /// root bone, its local place is its model place.
-    pub fn board_root(&self, lib: &Library) -> Vec3 {
+    /// channel, mirrored riding switch, the layer's motions averaged by
+    /// weight ([`average`]), then the layer-1 overlay and a full-body
+    /// reaction over it by their weights. A board root bone, its local
+    /// place is its model place. An instance whose clip has no board part
+    /// (part 1: the crash 0x169's clip 426, the cloth's, …) doesn't write
+    /// the board's bones, which the others then pose alone; with none
+    /// writing them, `None`: the model keeps what it had (`Model+0x24`).
+    pub fn board_root(&self, lib: &Library) -> Option<Vec3> {
         let bank = lib.bank();
-        let playing = |p: &Playing| -> Vec3 {
+        let playing = |p: &Playing| -> Option<Vec3> {
             // Through its root transform, a root bone.
-            let at = |clip: usize, frame: f32| p.root.apply(lib.board_at(&bank, clip, frame, p.mirror), Quat::IDENTITY).0;
+            let at = |clip: usize, frame: f32| lib.board_at(&bank, clip, frame, p.mirror).map(|v| p.root.apply(v, Quat::IDENTITY).0);
+            // Two sub-clips weighed as the blender does; one without the
+            // part leaves the other's.
+            let pair = |a: Option<Vec3>, b: Option<Vec3>, w0: f32, w1: f32| match (a, b) {
+                (Some(a), Some(b)) => Some(if w0 > 0.0 { a.lerp(b, w1 / (w0 + w1)) } else { b }),
+                (a, b) => a.or(b),
+            };
             let Some(blend) = p.blend else {
-                let Some(f) = frame_at(&bank, p.clip, p.time, p.looping) else { return lib.rest };
-                let a = at(p.clip, f);
+                let a = at(p.clip, frame_at(&bank, p.clip, p.time, p.looping)?);
                 return match p.second {
                     Some((clip, time, w)) => {
                         let (w0, w1) = (snap(1.0 - w), snap(w));
                         if w1 == 0.0 {
                             return a;
                         }
-                        let b = frame_at(&bank, clip, time, true).map_or(lib.rest, |f| at(clip, f));
-                        if w0 > 0.0 { a.lerp(b, w1 / (w0 + w1)) } else { b }
+                        let b = frame_at(&bank, clip, time, true).and_then(|f| at(clip, f));
+                        pair(a, b, w0, w1)
                     }
                     None => a,
                 };
@@ -1185,27 +1193,25 @@ impl Anim {
                 return a;
             }
             let b = at(second, phase * clip_length(&bank, second) * afl::FPS);
-            a.lerp(b, w1 / (w0 + w1))
+            pair(a, b, w0, w1)
         };
         let c = &self.clips;
         // Layer 1's overlays and full-body reactions over layer 2's motions;
         // the masked ones (a punch's spine and arms) leave the board be.
         let mut xs = Vec::new();
         for o in &c.overlays {
-            if let Some(f) = frame_at(&bank, o.clip, o.time, true) {
-                let pose = o.root.apply(lib.board_at(&bank, o.clip, f, o.mirror), Quat::IDENTITY).0;
-                xs.push(Instance { layer: 1, weight: o.weight, pose, mask: None });
+            if let Some(pose) = frame_at(&bank, o.clip, o.time, true).and_then(|f| lib.board_at(&bank, o.clip, f, o.mirror)) {
+                xs.push(Instance { layer: 1, weight: o.weight, pose: o.root.apply(pose, Quat::IDENTITY).0, mask: None });
             }
         }
         for r in c.reaction.iter().chain(&c.reaction_faded).filter(|r| r.mask == crate::pose::BoneMask::All) {
             // Its own mirror flag and root transform, as an overlay's.
-            if let Some(f) = frame_at(&bank, r.clip, r.time, false) {
-                let pose = r.root.apply(lib.board_at(&bank, r.clip, f, r.mirror), Quat::IDENTITY).0;
-                xs.push(Instance { layer: 1, weight: r.weight(clip_length(&bank, r.clip)), pose, mask: None });
+            if let Some(pose) = frame_at(&bank, r.clip, r.time, false).and_then(|f| lib.board_at(&bank, r.clip, f, r.mirror)) {
+                xs.push(Instance { layer: 1, weight: r.weight(clip_length(&bank, r.clip)), pose: r.root.apply(pose, Quat::IDENTITY).0, mask: None });
             }
         }
-        xs.extend(c.layer().map(|(w, p)| Instance { layer: 2, weight: w, pose: playing(p), mask: None }));
-        blend(&xs).unwrap_or_else(|| if c.empty { lib.rest } else { playing(&c.current) })
+        xs.extend(c.layer().filter_map(|(w, p)| playing(p).map(|pose| Instance { layer: 2, weight: w, pose, mask: None })));
+        blend(&xs).or_else(|| if c.empty { Some(lib.rest) } else { playing(&c.current) })
     }
 }
 
@@ -1298,22 +1304,26 @@ impl Library {
         }
     }
 
+    /// `board_rootg`'s rest place (the bindings' first bone), where the
+    /// model's board stands before any anim has posed it.
+    pub fn rest(&self) -> Vec3 {
+        self.rest
+    }
+
     pub fn bank(&self) -> afl::Bank<'_> {
         afl::parse(&self.data).expect("checked in Library::new")
     }
 
     /// `board_rootg`'s place in one clip at `frame`.
-    fn board_at(&self, bank: &afl::Bank, clip: usize, frame: f32, mirror: bool) -> Vec3 {
+    fn board_at(&self, bank: &afl::Bank, clip: usize, frame: f32, mirror: bool) -> Option<Vec3> {
         match bank.sample_part(clip, 1, frame) {
-            Some(v) if v.len() >= 12 => {
-                if mirror {
-                    let s = &v[6 * self.mirror.0.min(1)..];
-                    Vec3::new(s[0], s[1], s[2]) * self.mirror.1
-                } else {
-                    Vec3::new(v[0], v[1], v[2])
-                }
-            }
-            _ => self.rest,
+            Some(v) if v.len() >= 12 => Some(if mirror {
+                let s = &v[6 * self.mirror.0.min(1)..];
+                Vec3::new(s[0], s[1], s[2]) * self.mirror.1
+            } else {
+                Vec3::new(v[0], v[1], v[2])
+            }),
+            _ => None,
         }
     }
 }
