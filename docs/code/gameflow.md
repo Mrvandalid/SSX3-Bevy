@@ -590,9 +590,9 @@ What the luno area holds besides the VM:
 | `0x242160` | mcman_new | read | The manager's fields: 45 callbacks at `+0x00`–`+0xB0` set to stubs, `+0xB4` = 2, two port records of 0xE0 bytes at `+0x344` cleared, the vtable `0x47C628` at `+0x748`. |
 | `0x2423A0` | — | skim | The manager's destructor (vtable `+0x14`). |
 | `0x2423D8` | — | skim | `OcclusionMan`'s constructor ([render.md](render.md)). |
-| `0x2423F0`–`0x242448` (3) | — | skim | Occlusion helpers: destructor (from the GameModule's leave), two queries from the stream and world code. |
-| `0x242850` | — | skim | The occluders' distance comparator ([render.md](render.md)). |
-| `0x242888` | — | skim | Builds an occluder's five planes ([render.md](render.md)). |
+| `0x2423F0`–`0x242448` (3) | — | read | The occluder manager's destructor (from the GameModule's leave), `occluder_add` and `occluder_remove` (a vis curtain block loaded, unloaded: [render.md](render.md), *Occluders*). |
+| `0x242850` | — | read | The occluders' distance comparator ([render.md](render.md)). |
+| `0x242888` | `occluder_build_volume` | read | Builds an occluder's four side planes ([render.md](render.md)). |
 | `0x242BE8` | — | skim | `GenericStreamPause` (the GameModule's `+0x98`, polled by its may-leave). |
 | `0x242C28` | — | skim | A variadic print stub (arguments spilled, nothing done); no callers. |
 | `0x242D30` | — | skim | A destructor (`0x317B78`); no callers found. |

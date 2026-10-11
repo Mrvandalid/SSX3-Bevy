@@ -99,6 +99,7 @@ fn load(
     commands.insert_race_resource(crate::fog::Painters(w.painters.iter().cloned().collect()));
     // The light glows sit on the halos (`crate::lens`).
     commands.insert_race_resource(crate::lens::Halos(w.halos.iter().map(|(_, h)| *h).collect()));
+    commands.insert_race_resource(crate::in_view::Curtains(w.vis_curtains.iter().map(|(l, c)| (*l, c.into())).collect()));
     // The riders' lighting (`crate::rider_light`): the light sets, the
     // default set of the event raced (`0x22E170`; Snow Jam's when none) and
     // the world's lights.
@@ -617,6 +618,19 @@ fn spawn_models(
     // Each instance's rest pose, for its copies.
     let mut built: HashMap<(u8, u32), ModelPieces> = HashMap::new();
     let entry_flags: HashMap<u8, &[u16]> = w.scripts.iter().map(|(l, s)| (*l, s.instance_flags.as_slice())).collect();
+    // The world's octree as the draw walks it, for the occluders: each
+    // root grown to hold the instances' and patches' cells (`octree_insert`;
+    // the game's also holds the lights, halos, splines and triggers).
+    let mut tree = ssx3_fx::octree::Octree::<()>::default();
+    let boxed = |lo: [f32; 3], hi: [f32; 3]| (Vec3::from(lo), Vec3::from(hi));
+    for (lo, hi) in w.instances.iter().map(|(_, i)| boxed(i.bounds.0, i.bounds.1)).chain(w.patches.iter().map(|(_, p)| boxed(p.bounds_min, p.bounds_max))) {
+        tree.insert(lo, hi, ());
+    }
+    let occludable = |inst: &world::model::Instance| {
+        let (lo, hi) = boxed(inst.bounds.0, inst.bounds.1);
+        let cell = ssx3_fx::octree::key(lo, hi);
+        crate::in_view::Occludable { root: tree.root_of(cell).unwrap_or(cell), cell, sphere: Vec4::from_array(inst.sphere) }
+    };
     let (mut spawned, mut parts) = (0, 0);
     for (location, inst) in &w.instances {
         if skies.contains(location) {
@@ -667,7 +681,7 @@ fn spawn_models(
                     ps.iter().map(|(m, mat)| (m.clone(), own_material(builder.materials, mat, own_set, centre))).collect()
                 })
                 .collect();
-            let root = commands.spawn((transform, Visibility::default(), script_instance)).id();
+            let root = commands.spawn((transform, Visibility::default(), script_instance, occludable(inst))).id();
             let mut entities = Vec::with_capacity(model.objects.len());
             for (k, obj) in model.objects.iter().enumerate() {
                 let local = obj.matrix.as_ref().map_or(Mat4::IDENTITY, game_matrix);
@@ -698,7 +712,7 @@ fn spawn_models(
         if pieces.is_empty() {
             continue;
         }
-        let mut root = commands.spawn((transform, Visibility::default(), script_instance));
+        let mut root = commands.spawn((transform, Visibility::default(), script_instance, occludable(inst)));
         root.with_children(|c| {
             for (n, (mesh, material)) in pieces.iter().enumerate() {
                 let object = objects_of[n];

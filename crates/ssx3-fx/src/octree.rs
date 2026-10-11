@@ -188,6 +188,13 @@ impl<T> Octree<T> {
         self.nodes[at].others.push(item);
     }
 
+    /// The key of the root whose octant holds `k` (the cell of the walk's
+    /// start for an object filed at `k`), if that root has been made.
+    pub fn root_of(&self, k: Key) -> Option<Key> {
+        let r = 4 * usize::from(k.cell[0] < 0) + 2 * usize::from(k.cell[1] < 0) + usize::from(k.cell[2] < 0);
+        self.roots[r].map(|root| root.key)
+    }
+
     /// The near set's third list for the box `lo`–`hi` (`0x330F18`, and the
     /// same list of `world_collect_near` `0x332880`), in the order the walk
     /// takes them: the roots in turn by the cell test ([`cell_test`]), a

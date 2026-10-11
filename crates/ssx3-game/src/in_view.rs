@@ -21,11 +21,18 @@
 //! in its frame's axes of the step, and a lost board's the box of the
 //! board's four spheres; a cinematic's actor's the box `rider_actor_step`
 //! leaves about its hips (`crate::nis::Acting`). Every racer counts as set up, shown and not
-//! hidden; the occluders aren't tested (`docs/deviations.md`).
+//! hidden.
+//!
+//! The occluders ([`ssx3_fx::occluder`]) are picked here for the view the
+//! frame is drawn with, from the vis curtains of the loaded locations
+//! ([`Curtains`]): a rider in view without a lost board is out of view when
+//! its sphere (its root as drawn, 250 cm) lies inside one, and the world's
+//! instances are dropped by them ([`occlude_instances`]).
 
 use bevy::camera::visibility::VisibilitySystems;
 use bevy::prelude::*;
 use crate::mode::RaceApp;
+use ssx3_fx::occluder::{Curtain, Occluders};
 use ssx3_fx::view::{self, View};
 
 use crate::ride::RacerIndex;
@@ -36,7 +43,14 @@ pub struct InViewPlugin;
 impl Plugin for InViewPlugin {
     fn build(&self, app: &mut App) {
         app.init_race_resource::<InView>()
-            .add_systems(PostUpdate, decide.in_set(InViewSet).after(bevy::transform::TransformSystems::Propagate).before(VisibilitySystems::VisibilityPropagate).in_set(crate::mode::RaceSystems));
+            .init_race_resource::<ViewOccluders>()
+            .add_systems(
+                PostUpdate,
+                (decide.in_set(InViewSet), occlude_instances.after(InViewSet))
+                    .after(bevy::transform::TransformSystems::Propagate)
+                    .before(VisibilitySystems::VisibilityPropagate)
+                    .in_set(crate::mode::RaceSystems),
+            );
     }
 }
 
@@ -63,6 +77,49 @@ impl InView {
     }
 }
 
+/// The world's vis curtains by location (kind 11), which the occluder
+/// manager holds while their location is loaded (`0x242418`, from
+/// `chunkresolve_block_loaded`).
+#[derive(Resource, Default)]
+pub struct Curtains(pub Vec<(u8, Curtain)>);
+
+/// The occluders `occluder_select` picked this frame for the view drawn.
+#[derive(Resource, Default)]
+pub struct ViewOccluders(pub Occluders);
+
+/// Where an instance sits in the world's octree for the occluders' walk:
+/// its root's cell and its own (`octree_key` of its box), and its sphere
+/// (`+0x50`), all as on the disc.
+#[derive(Component, Clone, Copy)]
+pub struct Occludable {
+    pub root: ssx3_fx::octree::Key,
+    pub cell: ssx3_fx::octree::Key,
+    pub sphere: Vec4,
+}
+
+/// The occluders' part of the draw: an instance the draw test would take
+/// (shown by `crate::world`'s `hide_scripted` this frame) is dropped when
+/// its cell's walk or its own sphere puts it inside an occluder
+/// (`world_octree_cull` `0x22A820`, VU0 routines 297 and 387).
+fn occlude_instances(occluders: Res<ViewOccluders>, mut instances: Query<(&Occludable, &mut Visibility)>) {
+    if occluders.0.is_empty() {
+        return;
+    }
+    for (o, mut v) in &mut instances {
+        if *v != Visibility::Hidden && occluders.0.hides_object(o.root, o.cell, o.sphere.truncate(), o.sphere.w) {
+            *v = Visibility::Hidden;
+        }
+    }
+}
+
+/// The occluders for view `v`: the curtains of the loaded locations (all
+/// without the streaming).
+fn pick(v: &View, curtains: &Curtains, stream: Option<&crate::stream::WorldStream>) -> Occluders {
+    let loaded = |l: u8| stream.is_none_or(|s| s.streaming.cache.location_is_loaded(usize::from(l)));
+    let (lo, hi) = ssx3_fx::occluder::view_box(v);
+    Occluders::select(curtains.0.iter().filter(|(l, _)| loaded(*l)).map(|(_, c)| c), v, lo, hi)
+}
+
 /// A Bevy direction in game axes (Z up).
 fn game(v: Vec3) -> Vec3 {
     Vec3::new(v.x, -v.z, v.y)
@@ -70,7 +127,7 @@ fn game(v: Vec3) -> Vec3 {
 
 /// Which racers are in view `v`, each drawn `alpha` of the way between its
 /// last two ticks.
-fn visible(ride: &crate::ride::Ride, alpha: f32, v: &View, hips: &[Option<Vec3>]) -> Vec<bool> {
+fn visible(ride: &crate::ride::Ride, alpha: f32, v: &View, occluders: &Occluders, hips: &[Option<Vec3>]) -> Vec<bool> {
     ride.race
         .racers
         .iter()
@@ -82,7 +139,7 @@ fn visible(ride: &crate::ride::Ride, alpha: f32, v: &View, hips: &[Option<Vec3>]
             if let Some(a) = ride.cine.acting.get(k).and_then(Option::as_ref) {
                 let (forward, side, up) = a.axes();
                 let at = hips.get(k).copied().flatten().map_or(a.pos, |h| Vec3::new(h.x, h.y, a.pos.z));
-                return view::rider_visible(v, view::rider_bounds(at, side, forward, up), None);
+                return view::rider_visible(v, view::rider_bounds(at, side, forward, up), None) && !occluders.hides_rider(a.pos);
             }
             // The rider's box (`rider_bounds`) about its root as drawn.
             let b = &racer.board;
@@ -91,7 +148,9 @@ fn visible(ride: &crate::ride::Ride, alpha: f32, v: &View, hips: &[Option<Vec3>]
             let forward = b.frame_forward();
             let rider = view::rider_bounds(root, forward.cross(b.up), forward, b.up);
             let lost = b.lost_board.map(|l| view::spheres_bounds(&l.spheres(b.size())));
-            view::rider_visible(v, rider, lost)
+            // Without a lost board, a rider in view is then tested against
+            // the occluders by its sphere (`+0x420`: its root, 250 cm).
+            view::rider_visible(v, rider, lost) && (lost.is_some() || !occluders.hides_rider(root))
         })
         .collect()
 }
@@ -108,15 +167,21 @@ fn decide(
     mut boards: Query<(&BoardOf, &mut Visibility)>,
     riders: Query<(&RacerIndex, &crate::rider::Rider)>,
     globals: Query<&GlobalTransform>,
+    curtains: Option<Res<Curtains>>,
+    stream: Option<Res<crate::stream::WorldStream>>,
+    mut occluders: ResMut<ViewOccluders>,
 ) {
     let last_race = last_race.get(&race_epoch);
     in_view.0.clear();
-    let Some(ride) = ride else { return };
+    occluders.0 = Occluders::default();
     let Some((place, chasing, (fov, aspect, near, far), [sx, sy])) = cameras.iter().find(|(c, ..)| c.is_active).and_then(|(_, g, p, chasing)| Some((g, chasing, crate::projection::planes(p)?, crate::projection::scale(p)))) else { return };
     // The letterbox's window (`ssx3_ride::nis::Letterbox`) scales the
     // projection, widening the view, and clips the race camera's picture
     // to its height (`render_set_projection`, `0x3765B0`).
-    let crop = if chasing { ride.cine.nis.letterbox.height() } else { 1.0 };
+    let crop = match &ride {
+        Some(ride) if chasing => ride.cine.nis.letterbox.height(),
+        _ => 1.0,
+    };
     let tan_y = (fov * 0.5).tan();
     let v = View {
         eye: game(place.translation()) * 100.0,
@@ -128,6 +193,10 @@ fn decide(
         near: near * 100.0,
         far: far * 100.0,
     };
+    if let Some(curtains) = &curtains {
+        occluders.0 = pick(&v, curtains, stream.as_deref());
+    }
+    let Some(ride) = ride else { return };
     let alpha = fixed.overstep_fraction();
     // Each racer's hips bone in the world (game axes, cm).
     let mut hips = vec![None; ride.race.racers.len()];
@@ -136,7 +205,7 @@ fn decide(
             *h = Some(game(g.translation()) * 100.0);
         }
     }
-    in_view.0 = visible(&ride, alpha, &v, &hips);
+    in_view.0 = visible(&ride, alpha, &v, &occluders.0, &hips);
     // Which riders the game draws: those in the chase camera's view, which
     // is the race camera's (`chase_camera`). Another camera drawing (the fly
     // camera, `crate::inspect`'s) takes the race camera's view as the chase
@@ -156,7 +225,8 @@ fn decide(
         if race.is_some() {
             *last_race = race;
         }
-        last_race.as_ref().map_or_else(|| vec![false; in_view.0.len()], |r| visible(&ride, alpha, r, &hips))
+        let race_occluders = |r: &View| curtains.as_ref().map(|c| pick(r, c, stream.as_deref())).unwrap_or_default();
+        last_race.as_ref().map_or_else(|| vec![false; in_view.0.len()], |r| visible(&ride, alpha, r, &race_occluders(r), &hips))
     };
     if chasing {
         // Kept for a camera taking the chase camera's place.

@@ -18,6 +18,7 @@ pub mod glow;
 pub mod instance_light;
 pub mod lens;
 pub mod lightning;
+pub mod occluder;
 pub mod octree;
 pub mod ground;
 pub mod light;

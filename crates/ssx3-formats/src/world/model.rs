@@ -419,6 +419,9 @@ pub struct Instance {
     /// test an instance with flag 0x20 by it before its parts) and what
     /// `gfx_draw_model` turns the environment map to face from.
     pub bounds: ([f32; 3], [f32; 3]),
+    /// Its bounding sphere (`+0x50`: centre, radius; cm): what the draw
+    /// test (`0x229FB8`) hands the occluders' test.
+    pub sphere: [f32; 4],
     /// Its own vertex colours, RGBA 5551 ([`unpack_rgba5551`]), one list per
     /// mesh of its model in object and mesh order, from its tail
     /// ([`instance_colours`]). Drawn in place of lighting unless the
@@ -436,7 +439,8 @@ pub fn parse_instance(data: &[u8]) -> Result<Instance> {
     for row in &mut matrix {
         *row = [r.f32_le()?, r.f32_le()?, r.f32_le()?, r.f32_le()?];
     }
-    r.seek(0x60)?;
+    r.seek(0x50)?;
+    let sphere = [r.f32_le()?, r.f32_le()?, r.f32_le()?, r.f32_le()?];
     let mut bounds = ([0.0; 3], [0.0; 3]);
     for v in bounds.0.iter_mut().chain(bounds.1.iter_mut()) {
         *v = r.f32_le()?;
@@ -458,7 +462,7 @@ pub fn parse_instance(data: &[u8]) -> Result<Instance> {
     r.seek(0x98)?;
     let tail = r.u32_le()? as usize;
     let colours = instance_colours(data, tail)?;
-    Ok(Instance { id, matrix, scale, model, flags, bounds, colours, stream })
+    Ok(Instance { id, matrix, scale, model, flags, bounds, sphere, colours, stream })
 }
 
 /// The vertex colours in an instance's tail (at `tail`, the word at 0x98,

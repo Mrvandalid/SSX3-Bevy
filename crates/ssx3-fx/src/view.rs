@@ -18,7 +18,7 @@
 //! the answer. Without a lost board, a rider in view is then tested
 //! against the occluders the view's draw picked (the nearest two, VU0
 //! routine `0x105` on its sphere `+0x420`, the root and 250 cm): inside one
-//! it is out of view. The occluders aren't ported (`docs/deviations.md`).
+//! it is out of view ([`crate::occluder::Occluders::hides_rider`]).
 
 use glam::{Vec3, Vec4};
 
@@ -124,7 +124,7 @@ pub fn spheres_bounds(spheres: &[(Vec3, f32)]) -> (Vec3, Vec3) {
 /// `rider_visible` (`0x122278`) for a rider set up, shown and not hidden:
 /// its box against the view, or, with the board lost, the board's box
 /// when the rider's is outside. The occluders (tested only without a lost
-/// board) aren't ported.
+/// board) are the caller's ([`crate::occluder::Occluders::hides_rider`]).
 pub fn rider_visible(view: &View, rider: (Vec3, Vec3), lost_board: Option<(Vec3, Vec3)>) -> bool {
     let seen = |(a, b): (Vec3, Vec3)| box_test(view, a, b) != BoxTest::Outside;
     seen(rider) || lost_board.is_some_and(seen)
