@@ -1193,7 +1193,7 @@ impl Tricks {
     fn tell_board(&self, board: &mut Board) {
         // The air's rotation is posed in the air state alone (`rider_pose`:
         // `air_apply_rotation` in state 5); crashed, the frame holds it all.
-        let drawn = !board.grounded && board.crash.is_none();
+        let drawn = !board.grounded && board.crash.is_none() && self.in_air_state(board);
         board.drawn = if drawn { self.rotation.drawn() } else { [0.0; 2] };
         board.drawn_share = if drawn { self.rotation.share } else { 0.0 };
         board.exit_share = if drawn {
