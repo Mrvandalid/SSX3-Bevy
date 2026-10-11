@@ -19,6 +19,7 @@
 //! movies) comes back as [`Request::Unported`] and nothing is pushed
 //! (`docs/deviations.md`, *The front end*).
 
+use crate::audio_options::{AudioOptions, AudioOut};
 use crate::charequip;
 use crate::eventselect::{self, Map};
 use crate::keyboard::{self, Keyboard};
@@ -61,6 +62,8 @@ pub mod id {
     pub const BUY_ATTRIB: u32 = 41;
     /// The rider details' rooms (`crate::rooms`).
     pub const BIO: u32 = 15;
+    pub const CHEAT_CHAR: u32 = 10;
+    pub const AUDIO: u32 = 16;
     /// The keyboard's (`cKeyboardPopup`'s own id is 0, which the title has
     /// here).
     pub const KEYBOARD: u32 = 0x103;
@@ -229,6 +232,12 @@ pub enum Request {
     /// A slot's name set (the nickname's keyboard: `0x147138` and the
     /// NewPlayer interface's commit).
     Name { player: u8, name: String },
+    /// The audio options' radio mode for the slot's character, stored
+    /// (`0x158868`) and given the sound object (`music_set_radio_mode`).
+    RadioMode { player: u8, mode: u32 },
+    /// A slot's cheat character chosen (the cheat character select:
+    /// `0x1474A8` and NewPlayer's commit; 0 the character's own).
+    Cheat { player: u8, id: u32 },
     /// The profile saved to the memory card (the lodge's Save Game and its
     /// questions' Yes: the profile save, `fe_profileload_new(…, 3, …)`,
     /// whose screens aren't ported).
@@ -275,6 +284,11 @@ enum Kind {
     TrophyRoom(Box<rooms::TrophyRoom>),
     /// `cFEStateRiderBio` (id 15).
     Bio(Box<rooms::Bio>),
+    /// `cFEStateAudioOptions` (id 16) in the front end: `+0x44` the player,
+    /// `+0x74` editing allowed (the lodge's).
+    Audio { opts: Box<AudioOptions>, player: u8, may_edit: bool },
+    /// `cFEStateCheatCharSelect` (id 10; a child).
+    CheatChar(Box<rooms::CheatChar>),
     /// `cKeyboardPopup` (its id 0; a child) and the slot it names.
     Keyboard(Box<Keyboard>, u8),
     /// `cUIStateBuyPopup` (vtable `0x46C748`, id 7): its description and
@@ -314,6 +328,8 @@ impl Kind {
             Kind::TrophyRoom(_) => id::TROPHY_ROOM,
             Kind::Bio(_) => id::BIO,
             Kind::Keyboard(..) => id::KEYBOARD,
+            Kind::CheatChar(_) => id::CHEAT_CHAR,
+            Kind::Audio { .. } => id::AUDIO,
             Kind::Popup { .. } => id::POPUP,
             Kind::Rules { .. } => id::RULES,
             Kind::EventSelect { .. } => id::EVENT_SELECT,
@@ -1037,6 +1053,20 @@ impl Frontend {
             Kind::TrophyRoom(_) => self.load(ctx, s, "127trophyroom", true),
             // `0x1CB1E8`: `Fullkeyboard` with its thread 0.
             Kind::Keyboard(..) => self.load(ctx, s, "Fullkeyboard", true),
+            // `fe_audioopt_setup` (`0x196180`) in the front end: `140audio`
+            // with its thread 0 (the music's screen 4 not ported); the boxes
+            // and values as the objects are made.
+            Kind::Audio { player, may_edit, .. } => {
+                self.load(ctx, s, "140audio", true);
+                let c = self.core.setup.characters[usize::from(player).min(1)].min(9);
+                let r = &self.core.records[usize::from(c)];
+                if let Some(screen) = s.screens.first_mut() {
+                    let opts = AudioOptions::setup_fe(ctx, screen, r.radio_mode, r.playlist, may_edit);
+                    s.kind = Kind::Audio { opts: Box::new(opts), player, may_edit };
+                }
+            }
+            // `0x182490`: `131cheat_char` with its thread 0.
+            Kind::CheatChar(_) => self.load(ctx, s, "131cheat_char", true),
             // `fe_bio_setup` (`0x1908F8`): `14rid_prof` with its thread 0.
             Kind::Bio(_) => {
                 self.load(ctx, s, "14rid_prof", true);
@@ -1093,6 +1123,7 @@ impl Frontend {
                 rooms::rewards_object(screen, k, &self.core.rooms, &self.core.records[usize::from(c)]);
             }
             Kind::Mountain(m) => m.object_made(ctx, screen, k),
+            Kind::CheatChar(c) => c.object_made(ctx, screen, k),
             // `0x1CB310`: `HelpGroup` hidden (shown online only).
             Kind::Keyboard(..) => {
                 if h == name_hash("HelpGroup") {
@@ -1188,6 +1219,11 @@ impl Frontend {
 
     /// The transition in (`+0x3C`): done or not.
     fn transition_in(&mut self, ctx: &Ctx, s: &mut State) -> bool {
+        // `fe_audioopt_transition_in` (`0x1962E0`): entering again, the
+        // playlist's parts hidden without one; not done.
+        if let (Kind::Audio { opts, .. }, Some(screen)) = (&s.kind, s.screens.first_mut()) {
+            return opts.transition_in(screen, s.again);
+        }
         // `fe_keyboard_trans_in` (`0x1CD390`): set up the first time; done.
         if let (Kind::Keyboard(kb, _), Some(screen)) = (&mut s.kind, s.screens.first_mut()) {
             if s.again {
@@ -1289,7 +1325,11 @@ impl Frontend {
                 }
                 // `fe_state_start_restore_menu` (`0x186588`): `Menu` on the
                 // item it was on last time.
-                Kind::Title { .. } | Kind::MainMenu { .. } | Kind::CharSetup { .. } | Kind::Lodge { .. } | Kind::RiderDetail { lodge: true, .. } | Kind::RewardsRoom { .. } | Kind::Mountain(_) | Kind::Bio(_) => {
+                Kind::Title { .. } | Kind::MainMenu { .. } | Kind::CharSetup { .. } | Kind::Lodge { .. } | Kind::RiderDetail { lodge: true, .. } | Kind::RewardsRoom { .. } | Kind::Mountain(_) | Kind::Bio(_) | Kind::CheatChar(_) | Kind::Audio { .. } => {
+                    // `fe_audioopt_start` (`0x1963B0`) before the menu.
+                    if let Kind::Audio { opts, .. } = &*owner.kind {
+                        opts.start(&mut screen);
+                    }
                     // `0x1D2AD8`: the mountain room's markers first.
                     if let Kind::Mountain(m) = &*owner.kind {
                         m.markers(ctx, &mut screen, &owner.core.rooms, &owner.core.records[usize::from(m.character)]);
@@ -1340,7 +1380,7 @@ impl Frontend {
     /// The end (`+0x5C`, `fe_state_end_save_menu` `0x186618`): the item
     /// `Menu` is on kept for the state's id.
     fn end(&mut self, s: &State) {
-        if !matches!(s.kind, Kind::Title { .. } | Kind::MainMenu { .. } | Kind::CharSelect { .. } | Kind::CharSetup { .. } | Kind::Rules { .. } | Kind::Lodge { .. } | Kind::BuyAttrib(_) | Kind::RiderDetail { .. } | Kind::RewardsRoom { .. } | Kind::Mountain(_) | Kind::PeakRoom(_) | Kind::TrophyRoom(_) | Kind::Bio(_)) {
+        if !matches!(s.kind, Kind::Title { .. } | Kind::MainMenu { .. } | Kind::CharSelect { .. } | Kind::CharSetup { .. } | Kind::Rules { .. } | Kind::Lodge { .. } | Kind::BuyAttrib(_) | Kind::RiderDetail { .. } | Kind::RewardsRoom { .. } | Kind::Mountain(_) | Kind::PeakRoom(_) | Kind::TrophyRoom(_) | Kind::Bio(_) | Kind::CheatChar(_) | Kind::Audio { .. }) {
             return;
         }
         let Some(screen) = s.screens.first() else { return };
@@ -1593,7 +1633,8 @@ impl Core {
                     Next::State(Kind::CharEquip(Box::new(charequip::Equip::new(*player, c, false, false, place, &mut self.wardrobe))))
                 }
                 2 => Next::State(Kind::RiderDetail { player: *player, lodge: false, cheats: false }),
-                3 => Next::Unported("the audio options (cFEStateAudioOptions)"),
+                // The audio options (`fe_audioopt_new(…, player, 0)`).
+                3 => Next::State(Kind::Audio { opts: Box::default(), player: *player, may_edit: false }),
                 _ => Next::Unported("the radio (cFEStateRequestLine)"),
             },
             // 19: Multiplayer's bragging rights, else the rules.
@@ -1625,7 +1666,8 @@ impl Core {
                     1 | 2 => Next::State(Kind::CharEquip(Box::new(charequip::Equip::new(0, c, choice == 2, true, place, &mut self.wardrobe)))),
                     3 => Next::State(Kind::BuyAttrib(Box::new(BuyAttrib::new(0, c, self.stats[usize::from(c)], self.wardrobe.money_of(c))))),
                     4 => Next::State(Kind::RiderDetail { player: 0, lodge: true, cheats: false }),
-                    5 => Next::Unported("the audio options (cFEStateAudioOptions)"),
+                    // The audio options, editing allowed (`(…, 0, 1)`).
+                    5 => Next::State(Kind::Audio { opts: Box::default(), player: 0, may_edit: true }),
                     6 => {
                         // gp−0x1718 cleared (this case of `fe_flow_next`
                         // stores 0 there, `0x1A13AC`).
@@ -1709,6 +1751,14 @@ impl Core {
             // character setup (in the lodge its rider details); 44: the
             // mountain room; 45: the peak room.
             Kind::RewardsRoom { player } => Next::State(Kind::RiderDetail { player: *player, lodge: self.in_lodge, cheats: false }),
+            // 16: the character setup, the lodge in the lodge.
+            Kind::Audio { player, .. } => {
+                if self.in_lodge {
+                    Next::State(Kind::Lodge { answered: false, asking: 0, yes: false })
+                } else {
+                    Next::State(Kind::CharSetup { player: *player })
+                }
+            }
             // 15: the rider details (the lodge's in the lodge).
             Kind::Bio(b) => Next::State(Kind::RiderDetail { player: b.player, lodge: self.in_lodge, cheats: false }),
             Kind::Mountain(m) => {
@@ -2181,6 +2231,10 @@ impl Owner for FeOwner<'_> {
                 }
                 return r;
             }
+            // `0x182878`.
+            Kind::CheatChar(c) => return c.ask(ctx, screen, n, index),
+            // `0x196B40`.
+            Kind::Audio { opts, .. } => return opts.answer(n, index),
             // `0x1D3E50`: chosen, both on a path done, else the menu's
             // refusal (0x10); 8 and 9 the thread; else both.
             Kind::PeakRoom(p) => {
@@ -2342,6 +2396,30 @@ impl FeOwner<'_> {
                     _ => {}
                 }
             }
+            // `fe_audioopt_event` (`0x196718`) in the front end.
+            Kind::Audio { opts, player, .. } => {
+                let player = *player;
+                match opts.event(ctx, screen, element, event) {
+                    AudioOut::Mode(m) => self.core.requests.push(Request::RadioMode { player, mode: m }),
+                    AudioOut::Close(m) => {
+                        self.core.requests.push(Request::RadioMode { player, mode: m });
+                        let next = self.core.flow_back(&from);
+                        self.core.go(next);
+                    }
+                    AudioOut::Radio => self.core.requests.push(Request::Unported("the radio (cFEStateRequestLine)")),
+                    AudioOut::None => {}
+                }
+            }
+            // `fe_cheatchar_event` (`0x182700`): chosen or back, closed (the
+            // choice set as the slot's cheat character, committed).
+            Kind::CheatChar(c) => {
+                if c.event(screen, element, event) {
+                    if c.done {
+                        self.core.requests.push(Request::Cheat { player: c.player, id: c.chosen });
+                    }
+                    self.core.ops.push(Op::CloseTop);
+                }
+            }
             // `0x191308`: back, the flow's back; a list box's choice (9),
             // the page by `ListBox0000`'s selection (`+0x319`).
             Kind::Bio(b) => match event {
@@ -2466,9 +2544,14 @@ impl FeOwner<'_> {
                     let name = self.core.slot_names[usize::from(player).min(1)].clone();
                     self.core.ops.push(Op::Child(Kind::Keyboard(Box::new(Keyboard::nickname(&name)), player)));
                 }
+                // The cheat characters, when one is owned: their select as a
+                // child (`fe_cheatchar_new(…, slot, character)`).
                 (true, 11) | (false, 6) => {
                     if cheats {
-                        self.core.requests.push(Request::Unported("the cheat character select (cFEStateCheatCharSelect)"));
+                        let c = self.core.setup.characters[usize::from(player).min(1)].min(9);
+                        let name = self.core.names.get(usize::from(c)).cloned().unwrap_or_default();
+                        let select = rooms::CheatChar::new(player, c, &name, &self.core.rooms, self.core.records[usize::from(c)].extra);
+                        self.core.ops.push(Op::Child(Kind::CheatChar(Box::new(select))));
                     }
                 }
                 _ => {
@@ -2770,7 +2853,9 @@ mod tests {
         r.medals[0][0][0] = 1;
         r.best[0][0][0] = 125;
         r.owned = [1, 2, 3, 0, 1, 0];
+        r.extra = 0b101;
         f.set_records(vec![r; 10]);
+        f.set_places([0x11; 10], [true; 10]);
         let run = |f: &mut Frontend, n: usize, input: Input| {
             f.tick(&ctx, &input, input != Input::default());
             for _ in 1..n {
@@ -2847,6 +2932,30 @@ mod tests {
         assert_eq!(f.top(), Some(id::LODGE_RIDER));
         let asked = f.take_requests();
         assert!(asked.contains(&Request::Name { player: 0, name: "PLAYE0".into() }), "{asked:?}");
+        // Cheat Characters (three up): Zoe, Brodi and JP; right, chosen:
+        // Brodi (10).
+        for _ in 0..3 {
+            run(&mut f, 20, press(false, Some(0)));
+        }
+        run(&mut f, 60, press(true, None));
+        assert_eq!(f.top(), Some(id::CHEAT_CHAR));
+        run(&mut f, 20, press(false, Some(3)));
+        assert_eq!(text(&f, "nametext"), "Brodi");
+        run(&mut f, 120, press(true, None));
+        assert_eq!(f.top(), Some(id::LODGE_RIDER));
+        let asked = f.take_requests();
+        assert!(asked.contains(&Request::Cheat { player: 0, id: 10 }), "{asked:?}");
+        // Back to the lodge, Music: the audio options; Radio BIG chosen,
+        // back to the lodge.
+        run(&mut f, 120, Input { previous: true, ..Input::default() });
+        assert_eq!(f.top(), Some(id::LODGE));
+        run(&mut f, 20, press(false, Some(1)));
+        run(&mut f, 120, press(true, None));
+        assert_eq!(f.top(), Some(id::AUDIO));
+        run(&mut f, 30, press(true, None));
+        assert!(f.take_requests().contains(&Request::RadioMode { player: 0, mode: 0 }));
+        run(&mut f, 120, Input { previous: true, ..Input::default() });
+        assert_eq!(f.top(), Some(id::LODGE));
     }
 
     #[test]

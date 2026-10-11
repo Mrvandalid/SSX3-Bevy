@@ -31,8 +31,11 @@ pub enum AudioOut {
     /// `music_set_radio_mode`).
     Mode(u32),
     /// Back: stored and applied, then the state closed
-    /// (`uistack_close_top`).
+    /// (`uistack_close_top`), or in the front end the flow's back.
     Close(u32),
+    /// Edit Playlist in the front end: the radio (`fe_radio_new`) in its
+    /// place.
+    Radio,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -40,6 +43,8 @@ pub struct AudioOptions {
     pub mode: u32,
     playlist: bool,
     may_edit: bool,
+    /// Opened over a race (the game manager's `+0x84`).
+    race: bool,
 }
 
 fn find(s: &Screen, name: &str) -> Option<usize> {
@@ -52,7 +57,7 @@ impl AudioOptions {
     /// held, else `empty box`, and the items' values. The setup
     /// (`0x196180`) tells the HUD message 3 (its hide count up).
     pub fn setup(ctx: &Ctx, screen: &mut Screen, mode: u32, playlist: bool) -> AudioOptions {
-        let a = AudioOptions { mode, playlist, may_edit: false };
+        let a = AudioOptions { mode, playlist, may_edit: false, race: true };
         for (m, name) in BOXES.iter().enumerate() {
             a.set_box(ctx, screen, name, m as u32 == mode);
         }
@@ -61,6 +66,16 @@ impl AudioOptions {
                 screen.elements[k].value = v;
             }
         }
+        a
+    }
+
+    /// The front end's (`fe_audioopt_new(…, player, may_edit)` from the
+    /// character setup with 0, the lodge with 1; `140audio` loaded, the
+    /// music's screen 4 not ported): as [`AudioOptions::setup`].
+    pub fn setup_fe(ctx: &Ctx, screen: &mut Screen, mode: u32, playlist: bool, may_edit: bool) -> AudioOptions {
+        let mut a = AudioOptions::setup(ctx, screen, mode, playlist);
+        a.may_edit = may_edit;
+        a.race = false;
         a
     }
 
@@ -116,16 +131,22 @@ impl AudioOptions {
     }
 
     /// The element events (`fe_audioopt_event`, `0x196718`). Focus: the
-    /// help line by the item, and in a race the playlist items enabled
-    /// only while focused when unavailable. Chosen: Radio BIG and BIG
-    /// Mountain, or with a playlist its two, become the mode (the boxes
-    /// swapped); Edit Playlist (with editing or a playlist) opens the radio
-    /// (`cFEStateRequestLine`, `143radio_pda`), which the port hasn't.
-    /// Back: closed with the mode.
+    /// help line by the item (a playlist mode or Edit Playlist without a
+    /// playlist: in a race `kT_HELPAUDIOCreateInLodge`, in the front end
+    /// `kT_HELPAUDIOCreate` with editing else `kT_HELPAUDIOCreateInCTM`),
+    /// and in a race the playlist items enabled only while focused when
+    /// unavailable. Chosen: Radio BIG and BIG Mountain, or with a playlist
+    /// its two, become the mode (the boxes swapped); Edit Playlist (with
+    /// editing or a playlist) opens the radio (`cFEStateRequestLine`,
+    /// `16radio` or `143radio_pda`), which the port hasn't in a race.
+    /// Back: the mode, then closed (in a race) or the flow's back.
     pub fn event(&mut self, ctx: &Ctx, screen: &mut Screen, element: usize, event: u32) -> AudioOut {
         let value = screen.elements[element].value;
         match event {
             5 => {
+                if value == 4 && !self.race && (self.may_edit || self.playlist) {
+                    return AudioOut::Radio;
+                }
                 let allowed = match value {
                     0 | 2 => true,
                     1 | 3 => self.playlist,
@@ -143,28 +164,38 @@ impl AudioOptions {
             1 => {
                 let Some(h) = find(screen, "helptext") else { return AudioOut::None };
                 let (mut edit, mut line, mut list) = (false, false, false);
+                let create = if self.race {
+                    "kT_HELPAUDIOCreateInLodge"
+                } else if self.may_edit {
+                    "kT_HELPAUDIOCreate"
+                } else {
+                    "kT_HELPAUDIOCreateInCTM"
+                };
                 let key = match value {
                     0 => Some("kT_HELPAUDIORadioBig"),
                     1 if self.playlist => Some("kT_FEHELPCustPlayDJ"),
                     1 => {
-                        line = true;
-                        Some("kT_HELPAUDIOCreateInLodge")
+                        line = self.race;
+                        Some(create)
                     }
                     2 => Some("kT_HELPAUDIOBMA"),
                     3 if self.playlist => Some("kT_FEHELPCustPlayNoDJ"),
                     3 => {
-                        list = true;
-                        Some("kT_HELPAUDIOCreateInLodge")
+                        list = self.race;
+                        Some(create)
                     }
                     4 if self.may_edit || self.playlist => Some("kT_HELPAUDIOEditReq"),
                     4 => {
-                        edit = true;
-                        Some("kT_HELPAUDIOCreateInLodge")
+                        edit = self.race;
+                        Some(if self.race { create } else { "kT_HELPAUDIOCreateInCTM" })
                     }
                     _ => None,
                 };
                 if let Some(key) = key {
                     screen.set_text_key(h, name_hash(key));
+                }
+                if !self.race {
+                    return AudioOut::None;
                 }
                 for (name, on) in [("edit req", edit), ("request line", line), ("playlist", list)] {
                     if let Some(k) = find(screen, name) {

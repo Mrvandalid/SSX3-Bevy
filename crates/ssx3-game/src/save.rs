@@ -77,6 +77,9 @@ pub struct Career {
     /// NewPlayer's slot 0's name as the nickname's keyboard set it
     /// (`0x147138`); none: a new game's, `kT_MEMPlayerName`'s "PLAYER 1".
     pub slot_name: Option<String>,
+    /// NewPlayer's slot 0's cheat character (`+0x4C`, `0x1474A8`) as the
+    /// cheat character select set it: 0 the character's own.
+    pub cheat_character: u32,
 }
 
 impl FromWorld for Career {
@@ -119,6 +122,7 @@ impl FromWorld for Career {
             options: (ssx3_hud::draw::OPTIONS_START & 0xFFFF_0000) | ssx3_audio::mix::OPTIONS_AUDIO_DEFAULTS,
             radio_mode: 0,
             slot_name: None,
+            cheat_character: 0,
         }
     }
 }
@@ -375,6 +379,8 @@ impl Career {
         }
         r.earned = p.money(c).1;
         r.owned = std::array::from_fn(|k| p.kind_owned(c, t, k as u32 + 3));
+        r.extra = p.extra_characters(c);
+        (r.radio_mode, r.playlist) = (p.radio_mode(c), p.playlist(c) != 0);
         r
     }
 

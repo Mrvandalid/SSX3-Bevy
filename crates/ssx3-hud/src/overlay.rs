@@ -2231,7 +2231,7 @@ impl Owner for StateOwner<'_> {
                     self.o.requests.push(Request::RadioMode(m));
                     self.o.ops.push(Op::CloseTop);
                 }
-                AudioOut::None => {}
+                AudioOut::None | AudioOut::Radio => {}
             }
             return;
         }

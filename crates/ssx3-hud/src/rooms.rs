@@ -94,6 +94,14 @@ pub struct Record {
     /// `reward_kind_owned` (`0x157588`) of kinds 3–8 (posters, cards, art,
     /// videos, figures, extra characters).
     pub owned: [usize; 6],
+    /// The extra characters owned, a bit per id from 10 (the record's
+    /// `+0xF57`).
+    pub extra: u32,
+    /// The character's radio mode (`reward_radio_mode` `0x158770`) and
+    /// whether it has a playlist (`0x158828` > 0), which the audio options
+    /// read.
+    pub radio_mode: u32,
+    pub playlist: bool,
 }
 
 impl Default for Record {
@@ -108,6 +116,9 @@ impl Default for Record {
             collectibles: [(0, 0); 3],
             challenges: [(0, 0); 3],
             owned: [0; 6],
+            extra: 0,
+            radio_mode: 0,
+            playlist: false,
         }
     }
 }
@@ -704,6 +715,137 @@ impl Bio {
                     screen.set_drawn(k, on);
                 }
             }
+        }
+    }
+}
+
+/// The characters' faces (`0x440B78`), the cheat character select's first
+/// picture.
+const FACES: [&str; 10] = ["mobyface", "kaoriface", "allegraface", "macface", "zoeface", "griffface", "eliseface", "nateface", "psymonface", "viggoface"];
+/// The select's six pictures (`0x440BA0`).
+const PICS: [&str; 6] = ["pic1", "pic2", "pic3", "pic4", "pic5", "pic6"];
+/// A picture's box (`fe2_static_init`): `0x4C60A8` (100, 128), focused
+/// `0x4C60B8` (130, 166).
+const PIC_SIZE: [f32; 2] = [100.0, 128.0];
+const PIC_FOCUSED: [f32; 2] = [130.0, 166.0];
+
+/// `cFEStateCheatCharSelect` (id 10, 0x1E4 bytes, vtable `0x46CB70`;
+/// `fe_cheatchar_new` `0x182290(…, parent, slot, character)`): the
+/// character's own face first, then each extra character it owns in the
+/// rewards file's order (type 8, owned by the record's id bit,
+/// `0x157F50`): `+0x78` the count, `+0x7C` the ids (the first 0), `+0xF4`
+/// the faces, `+0x16C` the names (the first the character's first name).
+#[derive(Debug, Clone)]
+pub struct CheatChar {
+    pub player: u8,
+    pub entries: Vec<(u8, String, String)>,
+    /// `+0x70`: the id chosen (0 the character's own); `+0x74` chosen.
+    pub chosen: u32,
+    pub done: bool,
+}
+
+impl CheatChar {
+    /// `fe_cheatchar_new`: `owned` the record's extra characters, a bit per
+    /// id from 10.
+    pub fn new(player: u8, character: u8, first_name: &str, t: &Tables, owned: u32) -> CheatChar {
+        let mut entries = vec![(0, FACES[usize::from(character).min(9)].to_string(), first_name.to_string())];
+        for (name, (face, _, word)) in t.names.types[8].iter().zip(&t.names.records[8]) {
+            let id = (word >> 24) as u8;
+            if (10..30).contains(&id) && owned >> (id - 10) & 1 != 0 {
+                entries.push((id, face.clone(), name.clone()));
+            }
+        }
+        CheatChar { player, entries, chosen: 0, done: false }
+    }
+
+    /// `0x1824F8` (objects): `6pics` the value 0, running across, its count
+    /// the entries' when more than five; `arrowleft` and `arrowright` shown
+    /// with more than six; `nametext` emptied; `pic1`–`pic6` their index,
+    /// the first at the focused box, each its entry's face, those past the
+    /// entries hidden and passed over.
+    pub fn object_made(&self, ctx: &Ctx, screen: &mut Screen, k: usize) {
+        let h = screen.elements[k].hash;
+        let n = self.entries.len();
+        if h == name_hash("6pics") {
+            screen.elements[k].value = 0;
+            screen.elements[k].set(flag::DOWN, false);
+            if n > 5 {
+                screen.menu_set_count(k, n as u8);
+            }
+        } else if h == name_hash("arrowleft") || h == name_hash("arrowright") {
+            screen.set_drawn(k, n > 6);
+        } else if h == name_hash("nametext") {
+            screen.set_text_raw(k, "");
+        } else if let Some(i) = PICS.iter().position(|p| name_hash(p) == h) {
+            screen.elements[k].value = i as u32;
+            if i == 0 {
+                screen.set_size(k, PIC_FOCUSED);
+            }
+            match self.entries.get(i) {
+                Some(e) => set_icon(ctx, screen, k, &e.1),
+                None => {
+                    screen.set_drawn(k, false);
+                    screen.elements[k].set(flag::SKIP, true);
+                }
+            }
+        }
+    }
+
+    fn first(screen: &Screen) -> usize {
+        screen.find_name("6pics").and_then(|m| match &screen.elements[m].data {
+            crate::ui::Data::Menu(menu) => Some(usize::from(menu.first)),
+            _ => None,
+        }).unwrap_or(0)
+    }
+
+    /// `fe_cheatchar_event` (`0x182700`): focus lost, the picture's box
+    /// back; focus, the focused box and `nametext` the entry's name (the
+    /// value plus the menu's first shown); chosen, its id (0 for the first)
+    /// set as the slot's cheat character and committed, `+0x74` set, closed;
+    /// back, none, closed. Whether it closes.
+    pub fn event(&mut self, screen: &mut Screen, k: usize, event: u32) -> bool {
+        let at = screen.elements[k].value as usize + Self::first(screen);
+        match event {
+            2 => screen.set_size(k, PIC_SIZE),
+            1 => {
+                screen.set_size(k, PIC_FOCUSED);
+                if let (Some(t), Some(e)) = (screen.find_name("nametext"), self.entries.get(at)) {
+                    let name = e.2.clone();
+                    screen.set_text_raw(t, &name);
+                }
+            }
+            5 => {
+                self.chosen = if at == 0 { 0 } else { self.entries.get(at).map_or(0, |e| u32::from(e.0)) };
+                self.done = true;
+                return true;
+            }
+            6 => {
+                self.chosen = 0;
+                return true;
+            }
+            _ => {}
+        }
+        false
+    }
+
+    /// `0x182878` (the menu's questions): 1 an item within the entries; 5
+    /// (scrolled) the pictures again from the first shown (`0x1828E0`),
+    /// then both; 7–9 the thread; else both.
+    pub fn ask(&self, ctx: &Ctx, screen: &mut Screen, n: u32, index: u8) -> u32 {
+        match n {
+            1 => u32::from(usize::from(index) < self.entries.len()),
+            5 => {
+                let first = Self::first(screen);
+                for (i, p) in PICS.iter().enumerate() {
+                    if let (Some(k), Some(e)) = (screen.find_name(p), self.entries.get(first + i)) {
+                        let face = e.1.clone();
+                        set_icon(ctx, screen, k, &face);
+                    }
+                }
+                0x101
+            }
+            7..=9 => 0x100,
+            _ => 0x101,
         }
     }
 }

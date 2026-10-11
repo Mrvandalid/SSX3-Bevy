@@ -374,6 +374,13 @@ impl Profile {
         self.owned_count(c, unlock, Self::total(t, unlock))
     }
 
+    /// The extra characters owned, a bit per id from 10 (`+0xF57`, 20
+    /// bits; `0x157F50` tests one).
+    pub fn extra_characters(&self, c: usize) -> u32 {
+        let r = &self.bank[RECORD * c..RECORD * (c + 1)];
+        (0..0x14).filter(|&i| r[0xF57 + i / 8] >> (i % 8) & 1 != 0).fold(0, |m, i| m | 1 << i)
+    }
+
     /// `fe_goal_medal` (`0x1CEDD8`): the explore path's goal 0 the
     /// collectibles' tier, any other its big challenges' tier; the earnings
     /// path 1 once the lifetime earnings reach the peak's goal, else −1

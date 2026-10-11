@@ -327,6 +327,17 @@ fn tick(mut commands: Commands, time: Res<Time>, args: Res<crate::Args>, fe: Opt
                 }
                 // The nickname (NewPlayer's slot name, committed).
                 Request::Name { player: 0, name } => career.slot_name = Some(name),
+                // The cheat character (the race's model isn't swapped:
+                // `docs/deviations.md`).
+                Request::Cheat { player: 0, id } => career.cheat_character = id,
+                // The audio options' mode for the character, and the sound
+                // object's (its music isn't playing in the front end).
+                Request::RadioMode { player: 0, mode } => {
+                    let name = career.slot_name(&fe.strings, 0);
+                    let c = usize::from(fe.fe.setup_now().characters[0]);
+                    career.set_character_radio(&name, c, mode);
+                    career.radio_mode = mode;
+                }
                 // The profile save (its memory card screens aren't ported).
                 Request::Save => career.write_card(),
                 _ => {}
