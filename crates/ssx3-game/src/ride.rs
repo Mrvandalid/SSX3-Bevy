@@ -1282,7 +1282,8 @@ fn place_visuals(
         let b = &racer.board;
         let f = b.pose_frame();
         let air = Quat::from_mat3(&(f.rest.transpose() * f.drawn)).normalize();
-        let normal = if b.grounded && b.rail.is_none() && b.crash.is_none() { b.board_normal } else { b.normal };
+        // `rider_pose` aligns the board to `+0x390` in every state (0x11EE08).
+        let normal = b.board_normal;
         let raise = b.raise.max(0.0) * b.align.value / size;
         // The body's bump absorption (`Rider+0x2C8`, `ssx3_ride::anim::Anim::body`)
         // along the leaned model's up, the board left where it is.
