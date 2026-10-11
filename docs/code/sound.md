@@ -671,7 +671,7 @@ A sequence at tempo 100 steps once a library tick: a note held 2,000 ticks lasts
 | `0x286BC8` | `audio_rider_finish` | read | Cheer, loops stopped, cue 10 or 0x24, PA and DJ lines. |
 | `0x29D408` | `music_challenge_end` | ported | Cues 0x21, 0x22, 0x26 by the challenge's kind (`big_challenge_music` `0x154810`: the record's `+0x22`); event 8; `+0x5FD0`, `+0x5FD4` (`Music::challenge_end`). |
 | `0x28F2E0`, `0x28F3A0`, `0x28F490` | `music_overlay_start`, `music_overlay_stop`, `music_overlay_sound` | read | Overlay music. |
-| `0x28EF28`, `0x28F280`, `0x28ECB8`, `0x28D2C8`, `0x286FD0` | `music_replay_start`, `music_set_next_event`, `music_request_new_song`, `music_peak_check`, `music_session_start` | read (`0x28F280`, `0x28ECB8`, `0x28D2C8`, `0x286FD0` ported: [challenges.md](challenges.md)) | *More music hooks*. |
+| `0x28EF28`, `0x28F280`, `0x28ECB8`, `0x28D2C8`, `0x286FD0` | `music_replay_start`, `music_set_next_event`, `music_request_new_song`, `music_peak_check`, `music_session_start` | read (`0x28EF28` and its stop `0x28EFE8` ported: [replays.md](replays.md); `0x28F280`, `0x28ECB8`, `0x28D2C8`, `0x286FD0` ported: [challenges.md](challenges.md)) | *More music hooks*. |
 | `0x294CA0` | `fe_sound` | read | A front-end sound by id (0/9 → 3, 1/10 → 4, 2/11 → 2, 3/12 → 1, 4/13 → 13, 7 → 16, 8 → 17, 14 → 18, 15 → 7; 5, 6 none) through the object's `+0xC` interface; 29 callers in the menus. |
 | `0x284950` | `sound_object_destroy` | read | The sound manager's `+0x1D4` interface told 3, the global (`gp+0x428`) cleared. |
 | `0x2B1E68` | `song_set_lookahead` | read | `path_set_lookahead` on the main stream; its only caller (`0x2B3988`) has none. |

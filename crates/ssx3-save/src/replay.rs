@@ -114,11 +114,9 @@ impl ReplayFile {
             w.packed(&f.data);
         }
         // Step 5: each channel's eight bytes, then its entries packed.
-        for c in self.channels.iter().take(self.players as usize) {
-            if let Some((n, data)) = c {
-                w.block(&words(&[CHANNEL, *n]));
-                w.packed(data);
-            }
+        for (n, data) in self.channels.iter().take(self.players as usize).flatten() {
+            w.block(&words(&[CHANNEL, *n]));
+            w.packed(data);
         }
         // Steps 6, 7: zeros to the replay part's end; 9: the trailer.
         if w.out.len() > REPLAY_END {
@@ -395,7 +393,7 @@ mod tests {
     fn input(t: u32) -> Word {
         let steer = [0.0, 1.0, -1.0, 0.5][(t / 45 % 4) as usize];
         let i = Input { steer, tuck: if t % 300 < 150 { 1.0 } else { 0.0 }, jump: t % 200 > 180, charge_turn: (t % 97 < 10).then_some(-0.25), ..Default::default() };
-        let k = TrickInput { spin: if t % 400 > 390 { 1.0 } else { 0.0 }, grabs: (t / 50 % 3) as u8, attack: (t % 7 == 0).then_some([true, false]), ..Default::default() };
+        let k = TrickInput { spin: if t % 400 > 390 { 1.0 } else { 0.0 }, grabs: (t / 50 % 3) as u8, attack: t.is_multiple_of(7).then_some([true, false]), ..Default::default() };
         (i, k, false)
     }
 

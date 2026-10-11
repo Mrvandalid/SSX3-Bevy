@@ -64,7 +64,38 @@ The camera table `0x445038` (by `+0x630`): 0x5D the game's own, 0x0B Manual, 0x3
 
 ## Saved replays
 
-The memory card's replay save is 512 KB (`mc_begin`, [gameflow.md](gameflow.md)), named `BESLES-51697-REP` + slot + 1. Saving (`0x2710A8`, a step of the save's state machine) writes each frame but the return one: a 0x28-byte header (`0x11111113`, the frame's stream fields `+0x10`, `+0x20`–`+0x34`, `0x11111111`), then its data packed by `huff_encode` (`0x2C9E28`, [network.md](network.md)) with its length; the channels and settings by `0x271238` and the serializer `0x271610` (not read). `replay_load_saved` (`0x271480`, [loading.md](loading.md)) reads them back into frames and channels and sets state 8; the GameModule's load then places the riders and state 16 opens the replay menu. Not ported: the port's frames are its own state, not `snapshot_save`'s bytes ([deviations](../deviations.md)).
+Read 2026-10-11; ported in `ssx3_save::replay` (the file), `ssx3_formats::huff` (the codex, [formats/huff.md](../formats/huff.md)), `ssx3_ride::game_replay` (`Replay::saved`, `load_saved`) and `ssx3-game`'s `game_replay.rs`.
+
+**The save** streams the file 0x4000 bytes at a time (`replay_save_chunk` `0x270DD0`: each call runs steps until 0x4000 bytes are copied, `replay_save_copy` `0x270CE8`; step 11 the end; the manager writes each chunk). Every block goes through `replay_save_block` (`0x270D80`): its bytes counted (`+0x680`) and summed as signed chars (`+0x684`), the total written (`+0x678`). The steps (`+0x638`):
+
+0. `replay_save_header` (`0x270F50`): 0x28 bytes: `0xABCD0002`; the frames saved (`replay_count_saved_frames` `0x271020`: every frame on the list but the return one); `+0x18`; `+0x610`; `+0x3C8`; `+0x3CC`; the race's human players (the object at gp−0x848, `+0x84`, `+0x0C`, `+0x7C`); a word not written; two words of that object's `+0x20` (`0x12BAF0`).
+1. The header written (`0x270FE8`).
+2. The first frame (`0x271070`; past the return frame).
+3. Each frame (`replay_save_frames` `0x2710A8`): its 0x28 bytes (`0x11111113`, `+0x10`, `+0x30` the tick, `+0x34`, a word left from the buffer, `+0x20`–`+0x2C`, `0x11111111`), then its stream's data packed (`huff_encode` with option 0) after its packed length; the next frame (skipping the return frame).
+4. `0x271208`: two channels.
+5. Each channel (`replay_save_channels` `0x271238`): with one, 8 bytes (`0x11111112`, its `+0x00` the entry count), then its 0x8000-byte buffer (`+0x0C`) packed after its length; none: nothing.
+6. `replay_save_pad_begin` (`0x271348`): zeros to come, 0x7FFF8 − (the back end's size, `be_library_size` `0x14E048` = 0xBB78, + the bytes written).
+7. `replay_save_pad`: them, 0x4000 at a time.
+8. Nothing (`0x271418`).
+9. `replay_save_trailer` (`0x271430`): the count and the sum (8 bytes).
+
+So the replay's part ends at 0x74480 and the back end's 0xBB78 bytes fill the file to 0x80000 (written by the card's own code: the race's set-up the load places the riders from).
+
+**The load** (`replay_load_saved` `0x271480`): only when the file's players word equals the current object's; `+0x608` set, `+0x18`, `+0x610` (≠ 0), `+0x3C8`, `+0x3CC` from the header, `+0x3D0` and `+0x484` cleared; the frame list emptied (`0x26E2E8`); each frame (`replay_frame_load` `0x26D3A0`: the 0x28 bytes into `+0x10`, `+0x30`, `+0x34`, `+0x1C` (the word the save didn't write), `+0x20`–`+0x2C`, then the data unpacked, `0x26E7E0`) allocated and listed; each of the players' channels the object has (`replay_channel_load` `0x26D280`: its count, the length, `huff_decode` into its buffer); the command 1 and state 8.
+
+**The port** writes the game's layout (`ReplayFile::to_card`, `from_card`, which checks the trailer) with its own contents where its state differs: a channel's entries are its runs as bytes (each run's length and the port's word, `WordBytes`), not the 0x8000-byte buffer of packed pad words; the first frame's data is a *start frame* (`StartFrame`: the game's `rand`, the rivalries, each rider's stats and, as a check, their places) and the others a marker; the back end's part is the race's set-up (`ReplaySetup`: the location, the rider, the front end's set-up, the riders' characters). The card file keeps four replay files (`Card::replays`, after the profiles). The replay menu's **Save replay** (`Request::ReplaySave`) stops the replay and writes it into the first free file (overlays 18 and 19, the device select of the save, aren't shown). The options' **load replay** (`memcard::Select` with `Bind::Replay`; `Job::Load` reads the file, the device select's back with 1 starts the game) and `--watch <n>` build the race from the file's set-up and run it to the recording's start (the states 10, 1 and 3; `Flow::watching` passes over the screen before the race); there, as the recording would take its first frame, the start frame is laid over the race and the file installed (`load_saved`: state 8, which starts it paused) and the replay menu opens (state 16's enter, `Flow::watch_replay`). Checked: a unit test (`ssx3_save::replay`, a saved race played back to the same positions every tick) and a game recorded, saved, and watched with `--watch 0`: the player's place equal at every 600th tick to the end.
+
+## The flow's states in a frame
+
+`gamemodule_save_state` (`0x231338`, from `snapshot_save`): two objects' saves (`+0x70`, `+0x74`, not read), the current state and its parameter (`+0x214`, `+0x218`), the request and its parameter (`+0x210`, `+0x21C`), then each state object's fields: every state its next (`gamestate_base_save` `0x2339C8`, `+0x00`), the set-up (`0x234868`) also `+0x10`, `+0x14`, `+0x1C`, `+0x08`, the finish (`0x233F90`) `+0x10`, `+0x14`, the countdown (`0x234CB8`) nothing more; the rest (`0x236C38`, `0x234D90`, `0x233A68`, `0x236DA0`, `0x233AA8`, `0x236A48`, `0x235868`, `0x2369D0`, `0x236E80`, `0x235E20`, `0x236600`, `0x2360A0`) not read field by field. Ported: the snapshot keeps `ssx3_hud::flow::States` (the state, its parameter, the request, and the port's one set of state fields: next, its parameter, done, phase, timer, the transport's target and wait), restored with the frame: a play-back runs the states again (3 → 4), the racing state's enter leaving the overlays while a replay plays and the finish's screen not opening (`gamestate_finish_tick` `0x233BB0`: the timer spent while one plays).
+
+## The replay's music
+
+`music_replay_start` (`0x28EF28`, `game_start_replay` not quiet and not asked to keep quiet): `+0x6294` and `+0x6298` cleared; with no song taking cues (`+0x530`) or `chartune` (tag 0xC9) playing: in a radio mode that takes cues (`music_mode_allows_cues`), over `chartune` the song it remembered back (`+0x508` ← `+0x62AC`), and a timer in 10 ms on `music_change_timer` with kind 3, forced (the race music with cue 0x24); `+0x6294` set (the race music then starts though a replay plays). Otherwise `+0x6298`. `music_replay_stop` (`0x28EFE8`, `replay_stop` unless looping or quiet): with `+0x6294` the song stopped (`music_stop`); else with `+0x6298` cue 0x24 to the song (the listener's `+0x24`); both cleared. Ported: `ssx3_audio::music::Music::replay_start`, `replay_stop` (`MusicCall::ReplayStart`, `ReplayStop`).
+
+## The Manual and Relative replay cameras
+
+Ported 2026-10-11 (`ssx3_ride::camera::Manual`, `Relative`; [camera.md](camera.md), *The other algorithms*). Exact numbers from the executable: Relative's smoothing is DEFAULT_3's (gp−0x6BAC…), the way's threshold 0.001, the look-at 0.64 / 0.36, the radius 385.9184, the height 53.241573, the offset 0.97 / 0.029999971; Manual's 0.05 (yaw and pitch), 2π, 1.5079645, 150 to 850, 220 at start-up (`0x4A0C04`), its look-at the hips, its direction `cam_dir_from_angles` (`0x166928`: +X turned by −pitch about Y, then −yaw about Z: (cos p cos y, cos p sin y, −sin p)). The Manual camera reads the input map's 0xBE `ChaseManualCamHeading` (the left stick's x), 0xBF `ChaseManualCamPitch` (its y), 0xC0 `ChaseManualCamStrafe` (the right stick's x) (`input_map_names` registers them); the paused views' update (`replay_manual_cam_views` `0x26F7A0`) reads 0x30–0x33 (`CameraTurn`, `CameraPitch`, `CameraMove`, `CameraStrafe`). The resets (`0x161040`, `0x160748`) run the chase reset, the travel direction and one compute (the Manual's turning the globals once more); Relative's clears its first-tick flag.
 
 ## Functions
 
@@ -82,15 +113,22 @@ The memory card's replay save is 512 KB (`mc_begin`, [gameflow.md](gameflow.md))
 | `0x26EB90`, `0x26EB00`, `0x26EAC0`, `0x26EC58`, `0x26EBC8`, `0x26ECA8`, `0x16D248`, `0x16D228` | `replay_cameras_start`, `replay_cameras_force`, `replay_camera_cycle`, `replay_triggers_quiet`, `replay_cameras_end`, `replay_cameras_end_quiet`, `cam_triggers_replay_mode`, `cam_triggers_play_mode` | read, ported (`Host`) | The replay cameras on and off. |
 | `0x270398` | `replay_quiet_caught_up` | read | A quiet play-back stopped (and `0x1173B8`, not read). |
 | `0x270350`, `0x270B40` | — | skim | Closing: `+0x3D4` cleared on a condition; each player record's `0x26E528` in state 0. |
-| `0x2710A8` | — | partly read | The save's frame step (above). |
+| `0x270DD0`, `0x270CE8`, `0x270D80`, `0x270F50`, `0x270FE8`, `0x271070`, `0x2710A8`, `0x271208`, `0x271238`, `0x271348`, `0x2713B0`, `0x271418`, `0x271430`, `0x271020` | `replay_save_chunk`, `replay_save_copy`, `replay_save_block`, `replay_save_header`, —, —, `replay_save_frames`, —, `replay_save_channels`, `replay_save_pad_begin`, `replay_save_pad`, —, `replay_save_trailer`, `replay_count_saved_frames` | read, ported (`ReplayFile::to_card`) | The save's steps (*Saved replays*). |
+| `0x271480`, `0x26D3A0`, `0x26D280`, `0x26E2E8` | `replay_load_saved`, `replay_frame_load`, `replay_channel_load`, — | read, ported (`ReplayFile::from_card`, `Replay::load_saved`) | The load. |
+| `0x14E048` | `be_library_size` | read | 0xBB78, the back end's part. |
+| `0x231338`, `0x2339C8`, `0x234868`, `0x233F90`, `0x234CB8` | `gamemodule_save_state`, `gamestate_base_save`, … | read, ported (`flow::States`) | The flow's states in a frame. |
+| `0x28EF28`, `0x28EFE8` | `music_replay_start`, `music_replay_stop` | read, ported | The replay's music. |
+| `0x160528`, `0x160748`, `0x160C68`, `0x161040`, `0x166928` | `cam_manual_compute`, `cam_manual_reset`, `cam_relative_compute`, `cam_relative_reset`, `cam_dir_from_angles` | read, ported | The Manual and Relative cameras. |
 | `0x162010`, `0x1620D0`, `0x161FC0`, `0x162140`, `0x161C28` | `cam_ctrl_debug_force`, `cam_ctrl_request`, `cam_ctrl_debug_release`, `cam_ctrl_replay_restore`, `cam_ctrl_update` (its end) | read, ported | `Camera::debug_force`, `request`, `debug_release`, `replay_restore`, `replay_time`. |
 | `0x174270`, `0x174520`, `0x16FC28` | `cam_bounded_update`, `cam_bounded_reset`, `cam_bound_line_place` | read, ported (`Bounded`; the reset's `0x173358` not read) | The Bounded camera. |
 | `0x172968`, `0x1722E8` | `cam_volume_box_contains`, `cam_volume_sphere_contains` | read, ported | The triggers' volumes (`Triggers::step`). |
 | `0x20DCB0`, `0x20DF80`, `0x20E578`, `0x20E6F8`, `0x20E860` | `ov_replay_setup`, `ov_replay_input`, `ov_replay_update`, `ov_replay_camera_label`, `ov_replay_timeline` | read, ported | The replay menu (`ssx3_hud::overlay`'s `ReplayMenu`). |
-| `0x26F7A0` | `replay_manual_cam_views` | read | The views' update for the Manual camera; not ported (no Manual camera). |
+| `0x26F7A0` | `replay_manual_cam_views` | read, ported | Paused, the views updated (the camera stepped, `crate::ride`) on `ReplayCycleCamera` or, on the Manual camera, any of 0x30–0x33. |
 
 ## Open
 
 - Where the menu items' `+0x18` (Save replay 0, Exit replay 1, Continue 2) is set: no replay-menu code writes it; the port takes their places.
-- `0x173358` (the base's stand-back the Bounded reset starts from), the save's serializer (`0x271610`) and channels (`0x271238`), the load's settings, the request `+0x624`'s setter and `+0x3D4`, `+0x610`'s and `+0x614`'s setters, `0x26FEC8` (the pool run dry).
+- `0x173358` (the base's stand-back the Bounded reset starts from), `0x271610` (named the serializer earlier; no caller from the save's steps was found), the object at gp−0x848's `+0x7C` and `+0x20` (taken as the human players and the race's words), the request `+0x624`'s setter and `+0x3D4`, `+0x610`'s and `+0x614`'s setters, `0x26FEC8` (the pool run dry).
+- `gamemodule_save_state`'s two objects (`+0x70`, `+0x74`) and the states' saves other than the set-up's, the countdown's and the finish's.
+- After the replay menu's Exit replay, the standings came back with the cross icon on two items (Next event and Replay) in one render (2026-10-11): not looked into.
 - Which of the game's code checks the replay's state while it plays back besides those named above (the sounds' `0x26FFA8` callers, `0x244D38`).
