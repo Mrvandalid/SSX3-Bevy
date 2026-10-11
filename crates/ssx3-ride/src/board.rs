@@ -645,6 +645,12 @@ pub struct Board {
     /// which `ground_probe` and `air_touchdown` copy from `+0x370` before
     /// they set it): the ollie's launch direction and wall test read it.
     pub prev_normal: Vec3,
+    /// How far the last ground probe's hit lies from the probe point across
+    /// the new normal (`ground_probe`'s third argument, `sp+0x148`): the
+    /// segment runs along the old normal, so a hit on ground tilted from it
+    /// lies to the side by its distance × the sine between them. Step 13
+    /// aligns the board only within 5 cm (`0x13ED68`).
+    pub probe_lateral: f32,
     /// A crash under way (state 8): the board tumbles until the rider is up.
     pub crash: Option<Crash>,
     pub(crate) jump_held: bool,
@@ -1321,6 +1327,7 @@ impl Board {
             left_ground: 0,
             touched: 0,
             prev_normal: Vec3::Z,
+            probe_lateral: 0.0,
             crash: None,
             balance: Smoothed::default(),
             grind_lean: Smoothed::default(),
@@ -2316,7 +2323,7 @@ impl Board {
     }
 
     /// Step 13 of `ride_ground_step`: in contact (the probe's hit within 5
-    /// cm sideways: the port's probe goes straight down its line), the
+    /// cm of the probe point across the new normal, `Board::probe_lateral`), the
     /// board's up turns toward the normal tipped up by half its Z, about
     /// their cross product, by asin(|axis|) × P[14] / 60 a step (a third of
     /// the way on snow), unless they're within 0.001.
@@ -3288,7 +3295,11 @@ impl Board {
                 } else {
                     ev.surface_crash = self.surface == 0x12;
                     ev.reset_ground = self.ground_flags & 2 != 0;
-                    self.align_up();
+                    // Step 13, in contact: the hit within 5 cm of the probe
+                    // point across the new normal.
+                    if self.probe_lateral < 5.0 {
+                        self.align_up();
+                    }
                     // Riding on to a rail.
                     self.catch_rail(world, &mut ev);
                 }
@@ -3641,9 +3652,11 @@ impl Board {
         self.ground_patch = world.patch_hit(&hit, from, seg).map(|(id, u, v, _)| (id, u, v));
         // The ground's velocity: its object's motion at the hit (`+0x154`).
         self.ground_vel = world.motion(hit.tri, hit.copy, hit.point);
-        let h = (at - hit.point).dot(hit.outward);
+        let off = at - hit.point;
+        let h = off.dot(hit.outward);
         let surface = world.tris[hit.tri as usize].surface;
         self.height = h;
+        self.probe_lateral = (off - hit.outward * h).length();
         self.normal = hit.outward;
         self.ground_point = hit.point;
         self.set_ground_side();
