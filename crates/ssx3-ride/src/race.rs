@@ -729,11 +729,13 @@ impl Race {
                         input = Input { brake: 1.0, ..Input::default() };
                     }
                     // Off the ground its fall or air controller (the crash,
-                    // rail, stall and reset states have their own or none);
-                    // in the riding state's hand-over to the fall, the
-                    // riding controller's ([`Board::fall_wait`]).
+                    // rail, stall and reset states have their own or none,
+                    // and the wobble none: `ai_make_input` has no controller
+                    // for state 3, in the air or not); in the riding state's
+                    // hand-over to the fall, the riding controller's
+                    // ([`Board::fall_wait`]).
                     let b = &r.board;
-                    if !b.grounded && b.fall_wait < 2 && !b.crouch_air && b.crash.is_none() && b.rail.is_none() && b.stall.is_none() && b.reset.is_none() && b.finish.is_none() {
+                    if !b.grounded && b.fall_wait < 2 && !b.crouch_air && b.crash.is_none() && b.rail.is_none() && b.stall.is_none() && b.reset.is_none() && b.finish.is_none() && b.wobble.is_none() {
                         let before = self.rand;
                         let reset;
                         (trick_input, reset) = ai_air(brain, &r.board, &r.tricks, &mut self.rand);

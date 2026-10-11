@@ -919,8 +919,9 @@ impl Brain {
         self.frame = self.frame.wrapping_add(1);
         self.reset_asked = false;
         // Outside the air state the grab's slack is cleared, so each air
-        // starts from 15 s (`ai_make_input`, `0x10A768`).
-        let in_air = !board.grounded && !board.falling && !board.crouch_air && board.crash.is_none() && board.rail.is_none() && board.stall.is_none() && board.reset.is_none();
+        // starts from 15 s (`ai_make_input`, `0x10A768`); wobbling (state 3)
+        // in the air too.
+        let in_air = !board.grounded && !board.falling && !board.crouch_air && board.crash.is_none() && board.rail.is_none() && board.stall.is_none() && board.reset.is_none() && board.wobble.is_none();
         if !in_air {
             self.slack = 0.0;
         }
