@@ -1348,6 +1348,15 @@ pub fn catch_clip(stance: u8) -> usize {
 /// that keep their own anims) and hands the blends the lean the race keeps
 /// (`crate::lean`). Once a step, after it; the body's bump absorption
 /// moves on here.
+/// After the anims' choice, what the board's next step reads of the
+/// landing's anim (`anim_current_category`, 10 while it plays): its clip's
+/// own time while it is layer 2's current instance ([`Board::landing_anim`]).
+pub fn note_landing(anim: &Anim, b: &mut Board) {
+    let c = &anim.clips;
+    let own = |clip: usize| !c.empty && c.current.clip == clip && c.current.blend.is_none() && c.current.driven.is_none();
+    b.landing_anim = Some(b.landing_clip.filter(|&clip| own(clip)).map(|_| c.current.time));
+}
+
 pub fn choose(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32) {
     pick(anim, b, tricks, clock, true);
 }

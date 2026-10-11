@@ -551,6 +551,12 @@ pub struct Board {
     /// The landing's anim (its clip in `basic.afl`), played out on the
     /// ground after a clean landing (`0x13A968`; category 10).
     pub landing_clip: Option<usize>,
+    /// What the anims last chose on layer 2, when the board has anims
+    /// ([`crate::anim::note_landing`]): the landing clip's own time while
+    /// it is the current instance, else `None`. Ground step 15 reads the
+    /// current anim's category (10 for a landing), which ends in the anim
+    /// update as the clip plays out.
+    pub landing_anim: Option<Option<f32>>,
     /// In the air, the air time at which the flight predicted at the takeoff
     /// comes down ([`Board::predict_landing`]).
     pub landing: Option<f32>,
@@ -1209,6 +1215,7 @@ impl Board {
             finished: false,
             finish: None,
             landing_clip: None,
+            landing_anim: None,
             landing: None,
             drop: 0.0,
             body: None,
@@ -3619,7 +3626,10 @@ impl Board {
     /// for 25 frames, the others 30), which keeps the skate and the
     /// flourish from starting and the anim lean at 0.
     pub fn landing_plays(&self) -> bool {
-        self.landing_clip.is_some_and(|clip| self.grounded && self.ground_time < crate::anim::landing_length(clip))
+        self.landing_clip.is_some_and(|clip| {
+            let length = crate::anim::landing_length(clip);
+            self.grounded && self.landing_anim.map_or(self.ground_time < length, |t| t.is_some_and(|t| t < length))
+        })
     }
 
     /// Where the last pose put the board root in the world, if posed.

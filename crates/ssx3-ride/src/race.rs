@@ -1137,6 +1137,9 @@ impl Race {
             if !ev.steps.iter().any(|&(i, e)| i == k && e.reset_over) {
                 crate::anim::choose(&mut r.anim, &r.board, &mut r.tricks, self.clock);
             }
+            if self.anims.is_some() {
+                crate::anim::note_landing(&r.anim, &mut r.board);
+            }
         }
         ev
     }
@@ -1159,6 +1162,9 @@ impl Race {
     fn choose_all(&mut self) {
         for r in &mut self.racers {
             crate::anim::choose(&mut r.anim, &r.board, &mut r.tricks, self.clock);
+            if self.anims.is_some() {
+                crate::anim::note_landing(&r.anim, &mut r.board);
+            }
         }
     }
 

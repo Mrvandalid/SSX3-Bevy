@@ -269,6 +269,7 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
         }
         if anims.is_some() {
             crate::anim::choose(&mut anim, &board, &mut tricks, r.time);
+            crate::anim::note_landing(&anim, &mut board);
         }
         if ev.placing {
             pilot.s = reset_at;
