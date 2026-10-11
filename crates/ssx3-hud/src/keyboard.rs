@@ -167,6 +167,16 @@ impl Keyboard {
         k
     }
 
+    /// The options' cheat codes (`fe_options_event`, `0x1889F0`, item `6`):
+    /// the defaults, an empty text and static text, Space enabled on both
+    /// layers.
+    pub fn cheat_code() -> Keyboard {
+        let mut k = Keyboard::new();
+        k.give_text(b"");
+        k.set_enabled(SPACE, true, 2);
+        k
+    }
+
     /// `fe_keyboard_set_key_enabled` (`0x1CE410(key, on, layer)`): layer 0
     /// the caps layer, 1 the other, 2 both.
     fn set_enabled(&mut self, key: usize, on: bool, layer: u8) {

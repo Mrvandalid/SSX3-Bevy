@@ -381,6 +381,7 @@ impl Career {
         r.owned = std::array::from_fn(|k| p.kind_owned(c, t, k as u32 + 3));
         r.extra = p.extra_characters(c);
         (r.radio_mode, r.playlist) = (p.radio_mode(c), p.playlist(c) != 0);
+        (r.songs_owned, r.songs) = (p.songs_owned(c), p.playlist(c));
         r
     }
 
@@ -456,6 +457,39 @@ impl Career {
     pub fn set_character_radio(&mut self, name: &str, character: usize, mode: u32) {
         let Some(p) = self.profile(name) else { return };
         p.set_radio_mode(character.min(9), mode);
+        self.dirty = true;
+    }
+
+    /// A cheat code's grants (`fe_cheat_code`) to every character of the
+    /// profile; `songs` the radio's count (`reward_song_count`). The peak
+    /// passes (`econ_set_flag`) and the outfit items aren't given
+    /// (`docs/deviations.md`); false for those.
+    pub fn apply_cheat(&mut self, name: &str, cheat: ssx3_hud::options::Cheat, songs: usize) -> bool {
+        use ssx3_hud::options::Cheat;
+        let tables = self.rewards.clone();
+        let Some(p) = self.profile(name) else { return false };
+        let all = if songs >= 64 { u64::MAX } else { (1u64 << songs) - 1 };
+        for c in 0..10 {
+            match cheat {
+                Cheat::Character(id) => p.cheat_unlock_character(c, id),
+                Cheat::Songs => p.set_songs(c, p.songs_owned(c) | all, all),
+                Cheat::Rewards(kind) => {
+                    if let Some(t) = tables.as_ref() {
+                        p.cheat_grant_all(c, t, kind);
+                    }
+                }
+                Cheat::Passes { .. } | Cheat::OutfitsAllowed | Cheat::Outfits => return false,
+            }
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// The radio's back (`fe_radio_event`): the songs owned and the
+    /// playlist stored for `character` (`0x158890`, `0x1588B8`).
+    pub fn set_songs(&mut self, name: &str, character: usize, owned: u64, playlist: u64) {
+        let Some(p) = self.profile(name) else { return };
+        p.set_songs(character.min(9), owned, playlist);
         self.dirty = true;
     }
 

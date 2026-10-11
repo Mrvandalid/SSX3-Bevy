@@ -102,6 +102,11 @@ pub struct Record {
     /// read.
     pub radio_mode: u32,
     pub playlist: bool,
+    /// The songs owned (`reward_songs_owned` `0x158798`, the record's
+    /// `+0xF70`) and the playlist (`reward_playlist` `0x1587C0`, `+0xF78`),
+    /// a bit per song, which the radio shows and changes.
+    pub songs_owned: u64,
+    pub songs: u64,
 }
 
 impl Default for Record {
@@ -119,6 +124,8 @@ impl Default for Record {
             extra: 0,
             radio_mode: 0,
             playlist: false,
+            songs_owned: 0,
+            songs: 0,
         }
     }
 }

@@ -24,6 +24,7 @@ use crate::charequip;
 use crate::eventselect::{self, Map};
 use crate::keyboard::{self, Keyboard};
 use crate::lodge::{self, BuyAttrib, BuyDesc};
+use crate::radio::{self, Radio, RadioOut};
 use crate::rooms;
 use crate::fe_async::AsyncTextures;
 use crate::ui::{self, Ctx, Owner, Screen, StateEvent, flag};
@@ -64,6 +65,8 @@ pub mod id {
     pub const BIO: u32 = 15;
     pub const CHEAT_CHAR: u32 = 10;
     pub const AUDIO: u32 = 16;
+    pub const RADIO: u32 = 17;
+    pub const OPTIONS: u32 = 24;
     /// The keyboard's (`cKeyboardPopup`'s own id is 0, which the title has
     /// here).
     pub const KEYBOARD: u32 = 0x103;
@@ -235,6 +238,16 @@ pub enum Request {
     /// The audio options' radio mode for the slot's character, stored
     /// (`0x158868`) and given the sound object (`music_set_radio_mode`).
     RadioMode { player: u8, mode: u32 },
+    /// The radio left: the character's songs owned and playlist stored
+    /// (`0x158890`, `0x1588B8`), the playlist given the sound object
+    /// (`music_set_custom_playlist`), and its money after buying.
+    Songs { player: u8, character: u8, owned: u64, playlist: u64, money: i32 },
+    /// A cheat code accepted (`fe_cheat_code`): what it gives profile 0's
+    /// characters.
+    CheatCode(crate::options::Cheat),
+    /// The radio's preview of a song (`music_preview`, `0x2B46A0`; the
+    /// front end's music isn't ported).
+    SongPreview(usize),
     /// A slot's cheat character chosen (the cheat character select:
     /// `0x1474A8` and NewPlayer's commit; 0 the character's own).
     Cheat { player: u8, id: u32 },
@@ -287,6 +300,10 @@ enum Kind {
     /// `cFEStateAudioOptions` (id 16) in the front end: `+0x44` the player,
     /// `+0x74` editing allowed (the lodge's).
     Audio { opts: Box<AudioOptions>, player: u8, may_edit: bool },
+    /// `cFEStateRequestLine` (id 17), the radio.
+    Radio(Box<Radio>),
+    /// `cFEStateOptions` (id 24, vtable `0x46C400`).
+    Options(crate::options::Options),
     /// `cFEStateCheatCharSelect` (id 10; a child).
     CheatChar(Box<rooms::CheatChar>),
     /// `cKeyboardPopup` (its id 0; a child) and the slot it names.
@@ -330,6 +347,8 @@ impl Kind {
             Kind::Keyboard(..) => id::KEYBOARD,
             Kind::CheatChar(_) => id::CHEAT_CHAR,
             Kind::Audio { .. } => id::AUDIO,
+            Kind::Radio(_) => id::RADIO,
+            Kind::Options(_) => id::OPTIONS,
             Kind::Popup { .. } => id::POPUP,
             Kind::Rules { .. } => id::RULES,
             Kind::EventSelect { .. } => id::EVENT_SELECT,
@@ -371,6 +390,10 @@ enum Op {
     /// `uistack_push_child` (`0x39EDE0`): over the top state, which waits
     /// for it.
     Child(Kind),
+    /// `uistack_push` (`0x39EE70`) of a state made waiting (phase 1).
+    Push(Kind),
+    /// The running state's bit 7 (`+0x1C |= 0x80`): destroyed once closed.
+    Destroy,
     /// `uistack_close_top(…, 1)` (`0x39ECE0`): the top state leaves (phase
     /// 6), destroyed.
     CloseTop,
@@ -428,6 +451,12 @@ struct Core {
     /// NewPlayer's slots' names (`newplayer_name` `0x147170`), which the
     /// nickname's keyboard starts from and sets (`0x147138`).
     slot_names: [String; 2],
+    /// The songs the radio offers (the music's ADDTOFE songs, the sound
+    /// object's `+0x504`), by index.
+    songs: Vec<radio::Song>,
+    /// The options screens' changed flags and the save question asked
+    /// (gp−0x1C20…gp−0x1C10).
+    changed: crate::options::Changed,
 }
 
 /// The front end: its stack, its residents and the setup.
@@ -471,6 +500,8 @@ impl Frontend {
             rooms: rooms::Tables::default(),
             records: vec![rooms::Record::default(); 10],
             slot_names: [crate::overlay::slot_name(ctx.strings, 0), crate::overlay::slot_name(ctx.strings, 1)],
+            songs: Vec::new(),
+            changed: crate::options::Changed::default(),
         };
         let mut fe = Frontend { stack: Vec::new(), residents: Vec::new(), core };
         for kind in [Kind::Transition, Kind::Background] {
@@ -513,6 +544,8 @@ impl Frontend {
         fe.core.rooms = self.core.rooms.clone();
         fe.core.records = self.core.records.clone();
         fe.core.slot_names = self.core.slot_names.clone();
+        fe.core.songs = self.core.songs.clone();
+        fe.core.changed = self.core.changed;
         if resume == id::LODGE {
             fe.stack.clear();
             fe.core.in_lodge = true;
@@ -545,6 +578,12 @@ impl Frontend {
     pub fn set_records(&mut self, records: Vec<rooms::Record>) {
         self.core.records = records;
         self.core.records.resize(10, rooms::Record::default());
+    }
+
+    /// The songs the radio offers: `MUSIC.INF`'s first songs, as many as
+    /// have ADDTOFE (the music's `+0x3EC`), their titles and artists.
+    pub fn set_songs(&mut self, songs: Vec<radio::Song>) {
+        self.core.songs = songs;
     }
 
     /// The slots' names (NewPlayer's, `0x147170`).
@@ -664,6 +703,27 @@ impl Frontend {
         self.stack.insert(0, s);
     }
 
+    /// `uistack_push` (`0x39EE70`), for a state made waiting (phase 1, as
+    /// the states that push the options set it): with nothing active it
+    /// starts (phase 2); else a running top closes (phase 7, kept, to be
+    /// set up again once this one is gone) and this waits.
+    fn push(&mut self, kind: Kind) {
+        let mut s = State::new(kind);
+        s.phase = 1;
+        match self.stack.iter_mut().find(|s| s.active) {
+            None => {
+                s.phase = 2;
+                s.active = true;
+            }
+            Some(top) => {
+                if top.phase == 5 {
+                    top.phase = 7;
+                }
+            }
+        }
+        self.stack.insert(0, s);
+    }
+
     fn apply_ops(&mut self, ctx: &Ctx) -> usize {
         let mut pushed = 0;
         // News can ask for more (a question after a question).
@@ -678,6 +738,15 @@ impl Frontend {
                     Op::Child(kind) => {
                         self.push_child(kind);
                         pushed += 1;
+                    }
+                    Op::Push(kind) => {
+                        self.push(kind);
+                        pushed += 1;
+                    }
+                    Op::Destroy => {
+                        if let Some(s) = self.stack.iter_mut().find(|s| s.active) {
+                            s.destroy = true;
+                        }
                     }
                     // `uistack_close_top` (`0x39ECE0`, one state): the top
                     // leaves (phase 6), to be destroyed.
@@ -694,11 +763,15 @@ impl Frontend {
         pushed
     }
 
-    /// `uistack_push_child` (`0x39EDE0`): the top state (the child's
-    /// parent) counts one more open child and stops taking part (bit 5
-    /// cleared); the child, active, goes in front in phase 2.
+    /// `uistack_push_child` (`0x39EDE0`): the child's parent (its `+0x20`,
+    /// which the children's constructors are given: the state that makes
+    /// them, the active one; else the top) counts one more open child and
+    /// stops taking part (bit 5 cleared); the child, active, goes in front
+    /// in phase 2. (A closed child stays on the stack, not destroyed, so
+    /// the top may be one.)
     fn push_child(&mut self, kind: Kind) {
-        if let Some(parent) = self.stack.first_mut() {
+        let at = self.stack.iter().position(|s| s.active).unwrap_or(0);
+        if let Some(parent) = self.stack.get_mut(at) {
             parent.children += 1;
             parent.active = false;
         }
@@ -1067,6 +1140,20 @@ impl Frontend {
             }
             // `0x182490`: `131cheat_char` with its thread 0.
             Kind::CheatChar(_) => self.load(ctx, s, "131cheat_char", true),
+            // `fe_options_setup` (`0x188870`): `18options` with its thread
+            // 0; `+0x48` 0, `+0x4C` 1.
+            Kind::Options(_) => {
+                s.kind = Kind::Options(crate::options::Options::default());
+                self.load(ctx, s, "18options", true);
+            }
+            // `fe_radio_setup` (`0x196DE8`): `16radio` with its thread 0,
+            // `Menu0000` over the songs.
+            Kind::Radio(_) => {
+                self.load(ctx, s, "16radio", true);
+                if let (Kind::Radio(r), Some(screen)) = (&s.kind, s.screens.first_mut()) {
+                    r.setup(screen);
+                }
+            }
             // `fe_bio_setup` (`0x1908F8`): `14rid_prof` with its thread 0.
             Kind::Bio(_) => {
                 self.load(ctx, s, "14rid_prof", true);
@@ -1124,6 +1211,13 @@ impl Frontend {
             }
             Kind::Mountain(m) => m.object_made(ctx, screen, k),
             Kind::CheatChar(c) => c.object_made(ctx, screen, k),
+            Kind::Radio(r) => r.object_made(ctx, screen, k),
+            // `fe_options_object` (`0x1888E0`): the items' values.
+            Kind::Options(_) => {
+                if let Some(v) = crate::options::item_value(h) {
+                    screen.elements[k].value = v;
+                }
+            }
             // `0x1CB310`: `HelpGroup` hidden (shown online only).
             Kind::Keyboard(..) => {
                 if h == name_hash("HelpGroup") {
@@ -1223,6 +1317,10 @@ impl Frontend {
         // playlist's parts hidden without one; not done.
         if let (Kind::Audio { opts, .. }, Some(screen)) = (&s.kind, s.screens.first_mut()) {
             return opts.transition_in(screen, s.again);
+        }
+        // `0x196F88`: entering again, the arrows, buttons and help; not done.
+        if let (Kind::Radio(r), Some(screen)) = (&s.kind, s.screens.first_mut()) {
+            return r.transition_in(screen, s.again);
         }
         // `fe_keyboard_trans_in` (`0x1CD390`): set up the first time; done.
         if let (Kind::Keyboard(kb, _), Some(screen)) = (&mut s.kind, s.screens.first_mut()) {
@@ -1325,7 +1423,7 @@ impl Frontend {
                 }
                 // `fe_state_start_restore_menu` (`0x186588`): `Menu` on the
                 // item it was on last time.
-                Kind::Title { .. } | Kind::MainMenu { .. } | Kind::CharSetup { .. } | Kind::Lodge { .. } | Kind::RiderDetail { lodge: true, .. } | Kind::RewardsRoom { .. } | Kind::Mountain(_) | Kind::Bio(_) | Kind::CheatChar(_) | Kind::Audio { .. } => {
+                Kind::Title { .. } | Kind::MainMenu { .. } | Kind::CharSetup { .. } | Kind::Lodge { .. } | Kind::RiderDetail { lodge: true, .. } | Kind::RewardsRoom { .. } | Kind::Mountain(_) | Kind::Bio(_) | Kind::CheatChar(_) | Kind::Audio { .. } | Kind::Options(_) => {
                     // `fe_audioopt_start` (`0x1963B0`) before the menu.
                     if let Kind::Audio { opts, .. } = &*owner.kind {
                         opts.start(&mut screen);
@@ -1358,6 +1456,11 @@ impl Frontend {
             }
             // `uistate_start` (`0x39E010`): the first screen's root active.
             screen.activate(ctx, &mut owner, 0, true);
+            // `0x196F38`: after `fe_state_start_restore_menu` (which finds
+            // no `Menu` in `16radio`), the rows from the first.
+            if let Kind::Radio(r) = &mut *owner.kind {
+                r.start(ctx, &mut screen);
+            }
             // `fe_buyattrib_start` (`0x1F4A40`): `AttribMenu` active after
             // the menu restored (it has no `Menu`).
             if matches!(owner.kind, Kind::BuyAttrib(_))
@@ -1380,7 +1483,7 @@ impl Frontend {
     /// The end (`+0x5C`, `fe_state_end_save_menu` `0x186618`): the item
     /// `Menu` is on kept for the state's id.
     fn end(&mut self, s: &State) {
-        if !matches!(s.kind, Kind::Title { .. } | Kind::MainMenu { .. } | Kind::CharSelect { .. } | Kind::CharSetup { .. } | Kind::Rules { .. } | Kind::Lodge { .. } | Kind::BuyAttrib(_) | Kind::RiderDetail { .. } | Kind::RewardsRoom { .. } | Kind::Mountain(_) | Kind::PeakRoom(_) | Kind::TrophyRoom(_) | Kind::Bio(_) | Kind::CheatChar(_) | Kind::Audio { .. }) {
+        if !matches!(s.kind, Kind::Title { .. } | Kind::MainMenu { .. } | Kind::CharSelect { .. } | Kind::CharSetup { .. } | Kind::Rules { .. } | Kind::Lodge { .. } | Kind::BuyAttrib(_) | Kind::RiderDetail { .. } | Kind::RewardsRoom { .. } | Kind::Mountain(_) | Kind::PeakRoom(_) | Kind::TrophyRoom(_) | Kind::Bio(_) | Kind::CheatChar(_) | Kind::Audio { .. } | Kind::Options(_)) {
             return;
         }
         let Some(screen) = s.screens.first() else { return };
@@ -1701,6 +1804,16 @@ impl Core {
             Kind::Mountain(m) => Next::State(Kind::PeakRoom(Box::new(rooms::PeakRoom { player: m.player, character: m.character, peak: choice as usize }))),
             // 44, the peak room: the trophy room for (peak << 16 | path).
             Kind::PeakRoom(p) => Next::State(Kind::TrophyRoom(Box::new(rooms::TrophyRoom::new(p.player, p.character, (choice >> 16) as usize, (choice & 0xFFFF) as usize, &self.rooms)))),
+            // 24, the options: their screens by the item's value.
+            Kind::Options(_) => Next::Unported(match choice {
+                0x1C => "the game options (cFEStateOptionsGame)",
+                0x1D => "the sound options (cFEStateOptionsSound)",
+                0x1E => "the HUD options (cFEStateOptionsHUD)",
+                0x1F => "the controller options (cFEStateOptionsController)",
+                0x20 => "the save and load (cFEStateOptionsSaveLoad)",
+                0x24 => "the credits (cFEOptionsCredits)",
+                _ => "the options' save (the flow's 34)",
+            }),
             // 46, the rewards room: the reward galleries by kind (3 posters,
             // 4 cards, 5 art, 6 videos, 7 figures, 8 extra characters).
             Kind::RewardsRoom { .. } => Next::Unported(match choice {
@@ -1713,6 +1826,15 @@ impl Core {
             }),
             _ => Next::Nothing,
         }
+    }
+
+    /// Square on the main menu, the character select, the character setup
+    /// or the rules (their event 7): `fe_options_new(…, 1)` (the menu
+    /// memory for 24 cleared), made waiting (phase 1) and pushed over them
+    /// (`uistack_push`).
+    fn push_options(&mut self) {
+        self.memory[id::OPTIONS as usize] = 0;
+        self.ops.push(Op::Push(Kind::Options(crate::options::Options::default())));
     }
 
     /// The event select from the character setup: Peak 1 (gp−0xB4C = 1),
@@ -2103,7 +2225,7 @@ impl Owner for FeOwner<'_> {
                     core.go(next);
                 }
                 // Square: the options over the menu.
-                7 => core.requests.push(Request::Unported("the options (cFEStateOptions)")),
+                7 => core.push_options(),
                 // Circle: at the seventh press the three items enabled
                 // whatever the pads.
                 8 => {
@@ -2163,7 +2285,7 @@ impl Owner for FeOwner<'_> {
                         let next = core.flow_back(&from);
                         core.go(next);
                     }
-                    7 => core.requests.push(Request::Unported("the options (cFEStateOptions)")),
+                    7 => core.push_options(),
                     8 => core.requests.push(Request::Unported("the profile load (cFEStateProfileLoad)")),
                     _ => {}
                 }
@@ -2179,7 +2301,7 @@ impl Owner for FeOwner<'_> {
                     let next = core.flow_back(&from);
                     core.go(next);
                 }
-                7 => core.requests.push(Request::Unported("the options (cFEStateOptions)")),
+                7 => core.push_options(),
                 _ => {}
             },
             // `fe_rules_event` (`0x191CA0`).
@@ -2202,7 +2324,7 @@ impl Owner for FeOwner<'_> {
                         core.go(next);
                     }
                 }
-                7 => core.requests.push(Request::Unported("the options (cFEStateOptions)")),
+                7 => core.push_options(),
                 // A list box's choice changed: its rule set to the choice's
                 // value, then the rules it greys out (`0x1923B8`).
                 9 => {
@@ -2235,6 +2357,20 @@ impl Owner for FeOwner<'_> {
             Kind::CheatChar(c) => return c.ask(ctx, screen, n, index),
             // `0x196B40`.
             Kind::Audio { opts, .. } => return opts.answer(n, index),
+            // `fe_options_answer` (`0x188CD8`): `index` counts in the
+            // menu's items.
+            Kind::Options(o) => {
+                let item = screen.elements[menu].children.get(usize::from(index)).map(|&k| screen.elements[k].hash);
+                return o.answer(n, item);
+            }
+            // `0x197808`.
+            Kind::Radio(r) => {
+                let (a, preview) = r.answer(ctx, screen, n, index);
+                if let Some(song) = preview {
+                    self.core.requests.push(Request::SongPreview(song));
+                }
+                return a;
+            }
             // `0x1D3E50`: chosen, both on a path done, else the menu's
             // refusal (0x10); 8 and 9 the thread; else both.
             Kind::PeakRoom(p) => {
@@ -2406,10 +2542,33 @@ impl FeOwner<'_> {
                         let next = self.core.flow_back(&from);
                         self.core.go(next);
                     }
-                    AudioOut::Radio => self.core.requests.push(Request::Unported("the radio (cFEStateRequestLine)")),
+                    // `fe_radio_new(…, player, may_edit)` in its place.
+                    AudioOut::Radio => {
+                        let may_buy = matches!(from, Kind::Audio { may_edit: true, .. });
+                        let c = self.core.setup.characters[usize::from(player).min(1)].min(9);
+                        let r = &self.core.records[usize::from(c)];
+                        let radio = Radio::new(player, c, may_buy, r, self.core.wardrobe.money_of(c), self.core.songs.clone(), self.core.setup.mode);
+                        self.core.ops.push(Op::Replace(Kind::Radio(Box::new(radio))));
+                    }
                     AudioOut::None => {}
                 }
             }
+            // `fe_radio_event` (`0x197538`): back stores both masks, gives
+            // the sound object the playlist and puts the audio options in
+            // its place (`fe_audioopt_new(…, player, may_buy)`).
+            Kind::Radio(r) => match r.event(ctx, screen, element, event) {
+                RadioOut::Buy(desc) => self.core.ops.push(Op::Child(Kind::BuyPopup { desc, yes: false })),
+                RadioOut::Close => {
+                    let c = usize::from(r.character);
+                    let rec = &mut self.core.records[c];
+                    (rec.songs_owned, rec.songs, rec.playlist) = (r.owned, r.playlist, r.playlist != 0);
+                    self.core.wardrobe.money[c] = r.money;
+                    self.core.requests.push(Request::Songs { player: r.player, character: r.character, owned: r.owned, playlist: r.playlist, money: r.money });
+                    let (player, may_edit) = (r.player, r.may_buy);
+                    self.core.ops.push(Op::Replace(Kind::Audio { opts: Box::default(), player, may_edit }));
+                }
+                RadioOut::None => {}
+            },
             // `fe_cheatchar_event` (`0x182700`): chosen or back, closed (the
             // choice set as the slot's cheat character, committed).
             Kind::CheatChar(c) => {
@@ -2480,6 +2639,30 @@ impl FeOwner<'_> {
                     *yes = hash == name_hash("yes");
                 }
             }
+            // `fe_options_event` (`0x1889F0`): chosen on `6`, the cheat
+            // codes' keyboard as a child; back, or chosen on `8`, leaving
+            // (the save question first when a screen changed something:
+            // none can here); any other, the flow's next with its value in
+            // its place.
+            Kind::Options(o) => {
+                let save = o.save;
+                match event {
+                    5 if hash == name_hash("6") => self.core.ops.push(Op::Child(Kind::Keyboard(Box::new(Keyboard::cheat_code()), 0))),
+                    5 if hash == name_hash("8") => {
+                        self.options_leave(screen);
+                        if save {
+                            let next = self.core.flow_next(&from, value);
+                            self.core.go(next);
+                        }
+                    }
+                    5 => {
+                        let next = self.core.flow_next(&from, value);
+                        self.core.go(next);
+                    }
+                    6 => self.options_leave(screen),
+                    _ => {}
+                }
+            }
             // `fe_popup_event` (`0x1CA2E0`): chosen on button n, the parent
             // told 0x0F + n.
             Kind::Popup { .. } => {
@@ -2490,6 +2673,24 @@ impl FeOwner<'_> {
             _ => return false,
         }
         true
+    }
+
+    /// The options left (`fe_options_event`'s back): the save question
+    /// asked first (`fe_options_ask_save`) when a screen changed something
+    /// and it wasn't asked yet; else the asked flag cleared, the state to be
+    /// destroyed (bit 7) and `TransitionOut` played (its thread closes it).
+    fn options_leave(&mut self, screen: &mut Screen) {
+        if self.core.changed.must_ask() {
+            // `cFEPopupOptionReset` (`111resetopts`): no options screen is
+            // ported, so nothing sets the flags yet.
+            self.core.requests.push(Request::Unported("the options' save question (cFEPopupOptionReset)"));
+            return;
+        }
+        self.core.changed.asked = false;
+        self.core.ops.push(Op::Destroy);
+        if let Some(f) = screen.labelled("TransitionOut") {
+            screen.play(f, true);
+        }
     }
 
     /// `fe_lodge_event` (`0x1F3A80`): chosen (5) on an option still open
@@ -2590,6 +2791,40 @@ impl FeOwner<'_> {
                         if let (Some(i), Some(m)) = (select, screen.find_name("MnuGroups")) {
                             screen.menu_select(ctx, self, m, i);
                         }
+                    }
+                }
+                _ => {}
+            },
+            // `fe_options_event`'s 0xD (the keyboard's Enter, told as it
+            // closes): the code checked (`fe_cheat_code`), the accepted
+            // sound (6) or the refusal (4).
+            Kind::Options(_) => {
+                if code == 0x16
+                    && let Some(Kind::Keyboard(kb, _)) = child
+                    && kb.accepted
+                {
+                    match crate::options::cheat_code(&kb.text) {
+                        Some(c) => {
+                            self.core.sounds.push(6);
+                            self.core.requests.push(Request::CheatCode(c));
+                        }
+                        None => self.core.sounds.push(4),
+                    }
+                }
+            }
+            // `fe_radio_child_news` (`0x197A10`): a child other than the buy
+            // popup hides the radio while open; closing, it shows again, and
+            // the buy popup's Yes buys the menu's song.
+            Kind::Radio(r) => match code {
+                0x15 if !matches!(child, Some(Kind::BuyPopup { .. })) => *drawn = false,
+                0x16 => {
+                    *drawn = true;
+                    if let Some(Kind::BuyPopup { yes: true, .. }) = child
+                        && let Some(m) = screen.find_name("Menu0000")
+                        && let ui::Data::Menu(menu) = &screen.elements[m].data
+                    {
+                        let selected = usize::from(menu.selected);
+                        r.bought(ctx, screen, selected);
                     }
                 }
                 _ => {}
@@ -2956,6 +3191,106 @@ mod tests {
         assert!(f.take_requests().contains(&Request::RadioMode { player: 0, mode: 0 }));
         run(&mut f, 120, Input { previous: true, ..Input::default() });
         assert_eq!(f.top(), Some(id::LODGE));
+    }
+
+    /// The lodge's Music, Edit Playlist: the radio; the first song (none
+    /// owned) bought free through the buy popup, in the playlist; a second
+    /// bought; the first taken out again; back: the masks and the audio
+    /// options.
+    #[test]
+    fn retail_radio() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
+        let lui = ssx3_formats::lui::parse(&read("DATA/UI/FE.LUI")).unwrap();
+        let strings = Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/FEAMER.LOC")).unwrap()]);
+        let font = |n: &str| crate::Metrics::new(&ssx3_formats::sfn::parse(&read(&format!("DATA/FONTS/{n}.SFN"))).unwrap());
+        let (fe, hud) = (font("FEFONT"), font("HUDFONT"));
+        let ctx = Ctx { lui: &lui, strings: &strings, fonts: [&fe, &hud] };
+        let f0 = Frontend::new(&ctx, crate::overlay::first_names(&read("DATA/BE/CHARDB.DBL")), 1);
+        let mut f = f0.reenter_at(&ctx, id::LODGE);
+        f.set_songs((0..12).map(|i| radio::Song { title: format!("Song {i}"), artist: format!("Band {i}") }).collect());
+        f.set_wardrobe(charequip::Wardrobe { money: [100_000; 10], ..Default::default() });
+        f.set_places([0x11; 10], [false; 10]);
+        let run = |f: &mut Frontend, n: usize, input: Input| {
+            f.tick(&ctx, &input, input != Input::default());
+            for _ in 1..n {
+                f.tick(&ctx, &Input::default(), false);
+            }
+        };
+        let text = |f: &Frontend, name: &str| {
+            let s = &f.stack.iter().find(|s| s.active).unwrap().screens[0];
+            let k = s.find_name(name).unwrap();
+            match &s.elements[k].data {
+                ui::Data::Text(t) => String::from_utf16_lossy(&t.lines.concat()),
+                _ => String::new(),
+            }
+        };
+        run(&mut f, 120, Input::default());
+        for _ in 0..5 {
+            run(&mut f, 20, press(false, Some(1)));
+        }
+        run(&mut f, 120, press(true, None));
+        assert_eq!(f.top(), Some(id::AUDIO));
+        for _ in 0..4 {
+            run(&mut f, 20, press(false, Some(1)));
+        }
+        run(&mut f, 120, press(true, None));
+        assert_eq!(f.top(), Some(id::RADIO));
+        assert_eq!(text(&f, "songs0"), "Song 0");
+        run(&mut f, 60, press(true, None));
+        assert_eq!(f.top(), Some(id::BUY_POPUP));
+        assert_eq!(text(&f, "credits remain"), "6");
+        run(&mut f, 120, press(true, None));
+        assert_eq!(f.top(), Some(id::RADIO));
+        run(&mut f, 20, press(false, Some(1)));
+        assert_eq!(text(&f, "song by"), "Song by:  Band 1");
+        run(&mut f, 60, press(true, None));
+        assert_eq!(f.top(), Some(id::BUY_POPUP));
+        assert_eq!(text(&f, "credits remain"), "5");
+        run(&mut f, 120, press(true, None));
+        assert_eq!(f.top(), Some(id::RADIO), "{:?}", f.stack.iter().map(|s| (s.kind.id(), s.phase, s.active)).collect::<Vec<_>>());
+        run(&mut f, 20, press(false, Some(0)));
+        run(&mut f, 30, press(true, None));
+        f.take_requests();
+        run(&mut f, 120, Input { previous: true, ..Input::default() });
+        assert_eq!(f.top(), Some(id::AUDIO));
+        let asked = f.take_requests();
+        assert!(asked.contains(&Request::Songs { player: 0, character: 4, owned: 0b11, playlist: 0b10, money: 100_000 }), "{asked:?}");
+    }
+
+    /// The main menu's Square: the options over it (the menu closed and
+    /// kept); Cheat Codes (the sixth) opens the keyboard, Back closes it;
+    /// Back leaves the options and the main menu is set up again.
+    #[test]
+    fn retail_options() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
+        let lui = ssx3_formats::lui::parse(&read("DATA/UI/FE.LUI")).unwrap();
+        let strings = Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/FEAMER.LOC")).unwrap()]);
+        let font = |n: &str| crate::Metrics::new(&ssx3_formats::sfn::parse(&read(&format!("DATA/FONTS/{n}.SFN"))).unwrap());
+        let (fe, hud) = (font("FEFONT"), font("HUDFONT"));
+        let ctx = Ctx { lui: &lui, strings: &strings, fonts: [&fe, &hud] };
+        let mut f = Frontend::new(&ctx, crate::overlay::first_names(&read("DATA/BE/CHARDB.DBL")), 1);
+        let run = |f: &mut Frontend, n: usize, input: Input| {
+            f.tick(&ctx, &input, input != Input::default());
+            for _ in 1..n {
+                f.tick(&ctx, &Input::default(), false);
+            }
+        };
+        run(&mut f, 320, Input::default());
+        run(&mut f, 120, press(true, None));
+        assert_eq!(f.top(), Some(id::MAIN_MENU));
+        run(&mut f, 120, Input { option: true, ..Input::default() });
+        assert_eq!(f.top(), Some(id::OPTIONS));
+        for _ in 0..5 {
+            run(&mut f, 20, press(false, Some(1)));
+        }
+        run(&mut f, 60, press(true, None));
+        assert_eq!(f.top(), Some(id::KEYBOARD));
+        run(&mut f, 60, Input { previous: true, ..Input::default() });
+        assert_eq!(f.top(), Some(id::OPTIONS));
+        run(&mut f, 120, Input { previous: true, ..Input::default() });
+        assert_eq!(f.top(), Some(id::MAIN_MENU));
     }
 
     #[test]

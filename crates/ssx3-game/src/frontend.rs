@@ -124,6 +124,8 @@ fn load(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asset
         paths: career.room_paths().unwrap_or([[[(-1, 0); 5]; 4]; 3]),
         names: read("DATA/BE/RWRDPS2.DAT").ok().and_then(|d| ssx3_hud::reward_list::RewardNames::parse(&d)).unwrap_or_default(),
     });
+    // The songs the radio offers.
+    fe.set_songs(crate::race_music::front_end_songs(&args));
     let script = std::env::var("SSX3_UI_KEYS").unwrap_or_default().split(',').filter_map(|s| s.split_once(':')).filter_map(|(t, k)| Some((t.trim().parse().ok()?, k.trim().to_string()))).collect();
     commands.insert_resource(Fe {
         fe,
@@ -284,6 +286,8 @@ fn tick(mut commands: Commands, time: Res<Time>, args: Res<crate::Args>, fe: Opt
                 "next" => pressed[0] = true,
                 "back" => pressed[1] = true,
                 "start" => pressed[2] = true,
+                "square" => pressed[3] = true,
+                "circle" => pressed[4] = true,
                 "up" => held[0] = true,
                 "down" => held[1] = true,
                 "left" => held[2] = true,
@@ -340,6 +344,28 @@ fn tick(mut commands: Commands, time: Res<Time>, args: Res<crate::Args>, fe: Opt
                     career.set_character_radio(&name, c, mode);
                     career.radio_mode = mode;
                 }
+                // The radio's songs and playlist for the character, its
+                // money after buying; the race's music reads the playlist
+                // from the record.
+                Request::Songs { player: 0, character, owned, playlist, money } => {
+                    let name = career.slot_name(&fe.strings, 0);
+                    career.set_songs(&name, usize::from(character), owned, playlist);
+                    career.set_purchase(&name, usize::from(character), money, None);
+                }
+                // A cheat code: profile 0's characters given it, and the
+                // rooms' view of the career read again.
+                Request::CheatCode(c) => {
+                    let name = career.slot_name(&fe.strings, 0);
+                    let songs = crate::race_music::front_end_songs(&args).len();
+                    if !career.apply_cheat(&name, c, songs) {
+                        warn!("the front end: cheat {c:?} isn't given (not ported)");
+                    }
+                    let records: Vec<_> = (0..10).map(|c| career.room_record(c)).collect();
+                    let view: [([i32; 7], u32); 10] = std::array::from_fn(|c| career.front_end(c));
+                    fe.fe.set_places(view.map(|v| v.1), std::array::from_fn(|c| records[c].owned[5] > 0));
+                    fe.fe.set_records(records);
+                }
+                Request::SongPreview(song) => info!("the front end: song {song}'s preview asked for (the front end's music isn't ported)"),
                 // The profile save (its memory card screens aren't ported).
                 Request::Save => career.write_card(),
                 _ => {}

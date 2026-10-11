@@ -457,6 +457,31 @@ impl Profile {
         }
     }
 
+    /// The cheat codes' grants (`fe_cheat_code`, `0x187DA8`) for character
+    /// `c`: an extra character (`reward_unlock_character(…, 0)`, 10–29).
+    pub fn cheat_unlock_character(&mut self, c: usize, character: u32) {
+        if (10..30).contains(&character) {
+            self.unlock_character(c, character);
+        }
+    }
+
+    /// Every reward of kind 3–7 (posters, cards, art, videos, figures),
+    /// each granted in turn as `fe_cheat_code` does (the kind's count,
+    /// `0x157320`…).
+    pub fn cheat_grant_all(&mut self, c: usize, t: &RewardTables, kind: u32) {
+        let unlock = match kind {
+            3 => Unlock::Posters,
+            4 => Unlock::Cards,
+            5 => Unlock::Art,
+            6 => Unlock::Videos,
+            7 => Unlock::Figures,
+            _ => return,
+        };
+        for i in 0..Self::total(t, unlock) {
+            self.grant_item(c, t, unlock, i);
+        }
+    }
+
     /// `charsave_set_item_owned` (`0x151CB8`): the item's state owned (its
     /// flag 2); nothing for an item without a state.
     fn set_item_owned(&mut self, c: usize, id: i16) {

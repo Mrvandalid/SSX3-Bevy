@@ -72,6 +72,22 @@ impl Profile {
         u64::from(word(r, 0xF78)) | u64::from(word(r, 0xF7C)) << 32
     }
 
+    /// The songs the character owns (`reward_songs_owned` `0x158798`: the
+    /// 64-bit mask at `+0xF70`).
+    pub fn songs_owned(&self, c: usize) -> u64 {
+        let r = self.record(c);
+        u64::from(word(r, 0xF70)) | u64::from(word(r, 0xF74)) << 32
+    }
+
+    /// The radio's back (`fe_radio_event`, `0x197538`): the playlist
+    /// (`reward_set_playlist` `0x1588B8`) and the songs owned
+    /// (`reward_set_songs_owned` `0x158890`) stored.
+    pub fn set_songs(&mut self, c: usize, owned: u64, playlist: u64) {
+        let at = RECORD * c;
+        self.bank[at + 0xF70..at + 0xF78].copy_from_slice(&owned.to_le_bytes());
+        self.bank[at + 0xF78..at + 0xF80].copy_from_slice(&playlist.to_le_bytes());
+    }
+
     fn with_mail<T>(&mut self, c: usize, f: impl FnOnce(&Profile, &mut Mailbox) -> T) -> T {
         let mut m = self.mailbox(c);
         let out = f(self, &mut m);

@@ -438,6 +438,15 @@ impl Plugin for RaceMusicPlugin {
     }
 }
 
+/// The songs the front end's radio offers (`fe_radio_new`: the sound
+/// object's `+0x504`, the music's ADDTOFE count, `+0x3EC`): `MUSIC.INF`'s
+/// first that many songs' titles and artists.
+pub fn front_end_songs(args: &Args) -> Vec<ssx3_hud::radio::Song> {
+    let songs = ssx3_audio::music::load_songs(&audio::config(args, "MUSIC.INF"));
+    let n = songs.iter().filter(|s| s.add_to_fe).count();
+    songs.into_iter().take(n).map(|s| ssx3_hud::radio::Song { title: s.title, artist: s.artist }).collect()
+}
+
 /// Reads `MUSIC.INF`, `PLAYLIST.INF` and every song's map, and starts the
 /// deck's stream.
 fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<MusicSource>>) {
