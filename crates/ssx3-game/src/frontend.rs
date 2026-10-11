@@ -522,7 +522,7 @@ fn tick(
                     let now_ms = i64::from(fe.ticks) * 1000 / 60;
                     fe.video = crate::movie::Movie::open(&crate::movie::find(&fe.root.join("DATA/MOVIES"), name), now_ms, args.screenshot.is_none(), &mut commands, &mut images, &mut sources);
                 }
-                Request::ViewReward { kind, index } => info!("the front end: reward {index} of kind {kind} viewed (the preview isn't ported)"),
+                Request::ViewReward { kind, index } => info!("the front end: reward {index} of kind {kind} viewed (no viewer for this kind)"),
                 // The uber tricks' assignments and purchases.
                 Request::Tricks { player: 0, character, records, money } => {
                     let name = career.slot_name(&fe.strings, 0);
