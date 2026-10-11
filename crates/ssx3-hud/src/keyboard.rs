@@ -258,7 +258,7 @@ impl Keyboard {
         for key in 0..84 {
             let Some(label) = Self::key_name(key, false) else { continue };
             if let Some(k) = screen.find_name(&label) {
-                screen.elements[k].argb = if self.on(key) { ENABLED } else { DISABLED };
+                screen.set_colour(k, if self.on(key) { ENABLED } else { DISABLED });
                 if UPPER[key] == b'@' || UPPER[key] == b' ' {
                     self.named_label(ctx, screen, k, key);
                 } else {
@@ -270,13 +270,13 @@ impl Keyboard {
                 if self.layout == 1 {
                     screen.set_drawn(k, key > 0xD);
                 } else {
-                    screen.elements[k].argb = CURSOR;
+                    screen.set_colour(k, CURSOR);
                     screen.set_drawn(k, true);
                 }
             }
         }
         if let Some(k) = Self::key_name(self.key, true).and_then(|n| screen.find_name(&n)) {
-            screen.elements[k].argb = CURRENT;
+            screen.set_colour(k, CURRENT);
         }
     }
 
@@ -299,7 +299,7 @@ impl Keyboard {
             TAB => "kT_POPUPKeyboardTab",
             CAPS | SHIFT => {
                 screen.set_text_key(k, name_hash(if key == CAPS { "kT_POPUPKeyboardCapsLock" } else { "kT_POPUPKeyboardShift" }));
-                screen.elements[k].argb = ENABLED;
+                screen.set_colour(k, ENABLED);
                 return;
             }
             ENTER => "kT_POPUPKeyboardEnter",
@@ -579,7 +579,7 @@ impl Keyboard {
         self.set_enabled(ENTER, ok, 2);
         self.refresh(ctx, screen);
         if cleared && let Some(k) = Self::key_name(CLEAR, true).and_then(|n| screen.find_name(&n)) {
-            screen.elements[k].argb = [LEFT_ALPHA, 0.0, 0.0, 0.0];
+            screen.set_colour(k, [LEFT_ALPHA, 0.0, 0.0, 0.0]);
         }
         done
     }
@@ -867,7 +867,7 @@ impl Keyboard {
             return (None, Done::Stay);
         }
         if let Some(k) = Self::key_name(self.key, true).and_then(|n| screen.find_name(&n)) {
-            screen.elements[k].argb = [LEFT_ALPHA, 0.0, 0.0, 0.0];
+            screen.set_colour(k, [LEFT_ALPHA, 0.0, 0.0, 0.0]);
         }
         let mut sound = None;
         let mut done = Done::Stay;
@@ -891,7 +891,7 @@ impl Keyboard {
             sound = Some(6);
         }
         if let Some(k) = Self::key_name(self.key, true).and_then(|n| screen.find_name(&n)) {
-            screen.elements[k].argb = CURRENT;
+            screen.set_colour(k, CURRENT);
         }
         (sound, done)
     }

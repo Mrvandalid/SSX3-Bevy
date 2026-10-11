@@ -644,6 +644,20 @@ impl Screen {
         }
     }
 
+    /// Set the colour (vtable `+0x5C`, A, R, G, B 0–1): the element's
+    /// (`0x3A4648`); a vector's (`0x3A2EE8`) also every vertex's, each part
+    /// × 255 cut to a whole number.
+    pub fn set_colour(&mut self, k: usize, argb: [f32; 4]) {
+        let e = &mut self.elements[k];
+        e.argb = argb;
+        if let Data::Vector(v) = &mut e.data {
+            let c = argb.map(|x| (x * 255.0) as i32 as f32);
+            for col in &mut v.colours {
+                *col = c;
+            }
+        }
+    }
+
     /// `ui_scrolltext_clear` (`0x3A1410`): the lines dropped, the first
     /// shown 0.
     pub fn scroll_clear(&mut self, k: usize) {
