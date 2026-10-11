@@ -610,9 +610,9 @@ pub(crate) fn bump(board: &mut Board, n: Vec3, into: f32, rand: &mut Rand) {
 
 /// Two riders' contact (`rider_contact`, `0x107888`), once a tick: bodies
 /// overlapping push apart and, at most every 4 ticks, trade a knock along
-/// the contact; a punch in its window knocks a rider beside it on its side
-/// unless that one blocks. `cool` holds the pair's last bump and the two
-/// last punches (ticks to wait). `distance` is the riders' rows' distance
+/// the contact ([`contact`]); a punch in its window knocks a rider beside
+/// it on its side unless that one blocks ([`punch_on`]). `cool` holds the
+/// pair's ticks to wait for its next bump. `distance` is the riders' rows' distance
 /// between them (`Rider+0x08` + 0x24 × the other's index, kept both ways),
 /// which a knock's crash places its snow puff by.
 pub struct Pair<'a> {
@@ -620,7 +620,7 @@ pub struct Pair<'a> {
     pub b: &'a mut Board,
     pub ia: usize,
     pub ib: usize,
-    pub cool: &'a mut [u32; 3],
+    pub cool: &'a mut u32,
     pub distance: f32,
 }
 
@@ -676,19 +676,19 @@ fn bodies_touch(a: &Board, b: &Board) -> Option<Vec3> {
     None
 }
 
-/// Returns the knocks that took.
+/// The pair's bump in the post-step of the first of them (`a`): the bodies
+/// pushed apart and, once the cooldown allows, the knocks. Returns the
+/// knocks that took.
 pub fn contact(p: Pair, rand: &mut Rand) -> Vec<Knocked> {
     let Pair { a, b, ia, ib, cool, distance } = p;
     let mut knocks = Vec::new();
-    for c in cool.iter_mut() {
-        *c = c.saturating_sub(1);
-    }
+    *cool = cool.saturating_sub(1);
     if let Some(push) = bodies_touch(a, b) {
         let n = push.normalize();
         let flat = |v: Vec3, board: &Board| if board.grounded { v - board.normal * v.dot(board.normal) } else { v };
         a.rider_move(flat(push * -0.55, a));
         b.rider_move(flat(push * 0.55, b));
-        if cool[0] == 0 {
+        if *cool == 0 {
             let (ma, mb) = (mass(a), mass(b));
             let k = (b.vel.dot(n) - a.vel.dot(n)) / (ma + mb);
             if let Some(crashed) = knock_took(a, mb * k, n, Some(ib), distance, rand) {
@@ -697,17 +697,19 @@ pub fn contact(p: Pair, rand: &mut Rand) -> Vec<Knocked> {
             if let Some(crashed) = knock_took(b, -ma * k, n, Some(ia), distance, rand) {
                 knocks.push(Knocked { rider: ib, by: ia, punch: false, crashed });
             }
-            cool[0] = COOLDOWN;
+            *cool = COOLDOWN;
         }
     }
-    let [_, ref mut cab, ref mut cba] = *cool;
-    if let Some(crashed) = punch(a, b, ia, cab, distance, rand) {
-        knocks.push(Knocked { rider: ib, by: ia, punch: true, crashed });
-    }
-    if let Some(crashed) = punch(b, a, ib, cba, distance, rand) {
-        knocks.push(Knocked { rider: ia, by: ib, punch: true, crashed });
-    }
     knocks
+}
+
+/// The attacker's punch on one other rider, in the attacker's own
+/// post-step (`rider_contact` tests only its own rider's punch, against
+/// each other rider after that one's bump test, whichever rider's post-step
+/// tested the bump). `cool` counts the attacker's last punch on this victim.
+pub fn punch_on(attacker: &Board, victim: &mut Board, ia: usize, iv: usize, cool: &mut u32, distance: f32, rand: &mut Rand) -> Option<Knocked> {
+    *cool = cool.saturating_sub(1);
+    punch(attacker, victim, ia, cool, distance, rand).map(|crashed| Knocked { rider: iv, by: ia, punch: true, crashed })
 }
 
 /// A punch in its window landing (`rider_contact`, its attack part): on a

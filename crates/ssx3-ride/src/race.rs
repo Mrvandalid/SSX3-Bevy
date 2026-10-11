@@ -194,8 +194,9 @@ pub struct Race {
     /// The animations (`crate::anim::Library`); without them the riders'
     /// clips are still picked but not posed, and the touchdown tests the root.
     pub anims: Option<std::sync::Arc<crate::anim::Library>>,
-    /// Per pair of racers, the ticks before they may bump and punch again
-    /// (`crate::rivals::contact`).
+    /// Per pair of racers (the lower index first), the ticks before they
+    /// may bump again (`crate::rivals::contact`), the first punch the second
+    /// and the second the first (`crate::rivals::punch_on`).
     cool: Vec<[u32; 3]>,
     /// The game's random numbers (`rand`, [`crate::rand`]): its state at
     /// the race's start is the boot state advanced by every draw since, so
@@ -1051,13 +1052,31 @@ impl Race {
             if let crate::object::Push::Landed(speed) = push {
                 events.object_landed = Some(speed);
             }
-            for j in k + 1..n {
-                let pair = k * n - k * (k + 1) / 2 + (j - k - 1);
-                let (lo, hi) = self.racers.split_at_mut(j);
-                let p = crate::rivals::Pair { a: &mut lo[k].board, b: &mut hi[0].board, ia: k, ib: j, cool: &mut self.cool[pair], distance: self.rows[k][j].distance };
+            // `rider_contact` walks the other riders in index order: the
+            // pair's bump unless the other's post-step tested it this tick
+            // (the riders before this one), then this rider's own punch on
+            // the other, every rider (`0x107BDC`).
+            for j in (0..n).filter(|&j| j != k) {
+                let (lo_i, hi_i) = (k.min(j), k.max(j));
+                let pair = lo_i * n - lo_i * (lo_i + 1) / 2 + (hi_i - lo_i - 1);
+                let distance = self.rows[k][j].distance;
                 let before = self.rand;
                 let from = ev.knocks.len();
-                let knocks = crate::rivals::contact(p, &mut self.rand);
+                let mut knocks = Vec::new();
+                if j > k {
+                    let (lo, hi) = self.racers.split_at_mut(j);
+                    let p = crate::rivals::Pair { a: &mut lo[k].board, b: &mut hi[0].board, ia: k, ib: j, cool: &mut self.cool[pair][0], distance };
+                    knocks = crate::rivals::contact(p, &mut self.rand);
+                }
+                let (attacker, victim) = if j > k {
+                    let (lo, hi) = self.racers.split_at_mut(j);
+                    (&lo[k].board, &mut hi[0].board)
+                } else {
+                    let (lo, hi) = self.racers.split_at_mut(k);
+                    (&hi[0].board, &mut lo[j].board)
+                };
+                let slot = if k < j { 1 } else { 2 };
+                knocks.extend(crate::rivals::punch_on(attacker, victim, k, j, &mut self.cool[pair][slot], distance, &mut self.rand));
                 // `rider_knock`'s rivalry events: the hitter's record about
                 // the knocked rider (`aggression_tally`, by bump or punch,
                 // wobble or crash).
