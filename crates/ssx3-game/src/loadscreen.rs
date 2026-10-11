@@ -184,7 +184,13 @@ fn load_screen(loading: &mut Loading, args: &crate::Args, setup: Option<&crate::
             0
         })
     };
-    let screen = if loading.to_race {
+    let screen = if loading.to_race && mode == 0 && !matches!(fe.kind, 5 | 6) {
+        // `gameloadscreen_load`: World Circuit outside the challenges (and
+        // not out of the lodge, gp−0x1718, which the port hasn't),
+        // cGameLoadStateConquer: the controller layout, player 0's default
+        // configuration (the port has no other).
+        LoadScreen::conquer(&ctx, false)
+    } else if loading.to_race {
         let pic = picture(root.join(format!("DATA/UI/COURSPIC.BIG/{}.ssh", loading::course_picture(fe.event))));
         let names = std::fs::read(root.join("DATA/BE/CHARDB.DBL")).map(|d| loading::full_names(&d)).unwrap_or_default();
         let stats = career.stats(character);

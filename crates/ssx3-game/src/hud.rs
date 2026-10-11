@@ -154,7 +154,7 @@ fn ssh(images: &mut Assets<Image>, path: &std::path::Path) -> Vec<(String, (Hand
 /// Loads the HUD once a race is set up (not in a trace's replay, which
 /// shows its own readouts), and puts a 2D camera over the 3D one.
 #[allow(clippy::too_many_arguments)]
-fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::ride::Ride>>, trace: Option<Res<crate::trace_view::TraceView>>, hud: Option<Res<GameHud>>, mut images: ResMut<Assets<Image>>, mut clock: ResMut<crate::rand_clock::RandClock>, race_epoch: Res<crate::mode::RaceEpoch>, mut tried: Local<crate::mode::Fresh<bool>>, career: Res<crate::save::Career>) {
+fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::ride::Ride>>, trace: Option<Res<crate::trace_view::TraceView>>, hud: Option<Res<GameHud>>, mut images: ResMut<Assets<Image>>, mut clock: ResMut<crate::rand_clock::RandClock>, race_epoch: Res<crate::mode::RaceEpoch>, mut tried: Local<crate::mode::Fresh<bool>>, career: Res<crate::save::Career>, setup: Option<Res<crate::mode::RaceSetup>>) {
     let tried = tried.get(&race_epoch);
     if *tried || hud.is_some() || ride.is_none() || trace.is_some() {
         return;
@@ -221,6 +221,14 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
             (info.kind, info.event_type, info.heat) = (e.kind, e.event_type, e.heat);
             info.names = (0..e.slots()).map(|k| info.characters.get(e.characters[k].clamp(0, 9) as usize).cloned().unwrap_or_default()).collect();
             trick_info(&mut info, e);
+        }
+    }
+    // The set-up's mode (`0x535611`), and free ride's kind and type (a
+    // race's are taken as a race's, whatever the event's kind).
+    if let Some(s) = setup.as_deref() {
+        info.mode = s.mode(&args);
+        if let Some((_, kind, ty)) = s.event(&args).filter(|e| e.1 == ssx3_ride::event::kind::FREE_RIDE) {
+            (info.kind, info.event_type) = (kind, ty);
         }
     }
     let mut flow = ssx3_hud::flow::Flow::default();

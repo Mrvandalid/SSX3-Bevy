@@ -124,7 +124,7 @@ fn load(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asset
 
 /// The FEModule entered (`femodule_enter`): the first time as loaded, and
 /// after a race the module again (`Frontend::reenter`); its 2D camera.
-fn enter(mut commands: Commands, fe: Option<ResMut<Fe>>, race: Option<Res<crate::mode::RaceSetup>>, mut entered: Local<bool>) {
+fn enter(mut commands: Commands, fe: Option<ResMut<Fe>>, race: Option<Res<crate::mode::RaceSetup>>, career: Res<crate::save::Career>, mut entered: Local<bool>) {
     commands.insert_resource(ClearColor(Color::BLACK));
     commands.spawn((
         Camera2d,
@@ -143,6 +143,10 @@ fn enter(mut commands: Commands, fe: Option<ResMut<Fe>>, race: Option<Res<crate:
             fe.fe.set_setup(setup);
         }
     }
+    // Where World Circuit starts each character: the career in memory's
+    // last places (none without a profile: a new career).
+    let places = std::array::from_fn(|c| career.card.profile.as_ref().and_then(|p| p.last_place(c)).map(|e| e as u8));
+    fe.fe.set_last_places(places);
     fe.started = false;
     fe.pressed = [false; 5];
     fe.lag = 0.0;
@@ -292,7 +296,7 @@ fn upload(fe: &mut Fe, images: &mut Assets<Image>) {
 /// on the event's course, for the GameModule `crate::loadscreen` loads.
 fn start_race(args: &crate::Args, fe: &Fe, commands: &mut Commands) {
     let setup = fe.fe.setup_now();
-    info!("the front end starts Quick Play");
+    info!("the front end starts the game (mode {})", setup.mode);
     commands.insert_resource(race_setup(args, setup));
 }
 

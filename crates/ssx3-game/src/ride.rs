@@ -463,6 +463,7 @@ pub fn setup(
     heats: Option<Heats>,
     game_rand: ssx3_ride::rand::Rand,
     career: &crate::save::Career,
+    free_ride: bool,
 ) -> Result<Vec<(Vec3, Vec3)>, String> {
     let ssb = std::path::Path::new(&args.world);
     let read = |ext: &str| std::fs::read(ssb.with_extension(ext)).map_err(|e| format!("bam.{ext}: {e}"));
@@ -482,8 +483,9 @@ pub fn setup(
             // changes them (`crate::mods`).
             // The riders: you and the AI (a race's five; a trick event's
             // on the course, state 1's `+0x10` − `+0x14`).
-            let ai = trick.as_ref().map_or(AI_RIDERS.len(), |t| t.event.ai_on_course());
-            let mut race = Race::new(&world, course, args.mods.tuning(), 1 + ai, true, COUNTDOWN);
+            let ai = riders.len().saturating_sub(1);
+            // Free ride has no countdown (state 3 goes on at once).
+            let mut race = Race::new(&world, course, args.mods.tuning(), 1 + ai, true, if free_ride { 0.0 } else { COUNTDOWN });
             // The game's `rand` as the load left it (one draw seeded the
             // race's generator, `race_rng_seed`).
             race.rand = game_rand;

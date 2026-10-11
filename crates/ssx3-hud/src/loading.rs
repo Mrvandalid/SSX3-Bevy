@@ -310,6 +310,24 @@ impl LoadScreen {
         Some(LoadScreen { screen })
     }
 
+    /// cGameLoadStateConquer's setup (`0x245440`, vtable `0x47C2C8`), World
+    /// Circuit's way to the mountain: `110ctrl_load` with its thread 0, the
+    /// controller layout of player 0's configuration (`0x147618`: 0 the
+    /// default, else the pro) drawn (the elements' `+0x4C`): `CtrlPS2_default`
+    /// and `default text`, or `CtrlPS2_pro` and `pro text`. Its transition in
+    /// (`0x2455C8`) prints the load into `%` as the others.
+    pub fn conquer(ctx: &Ctx, pro: bool) -> Option<LoadScreen> {
+        let data = ctx.lui.screen("110ctrl_load")?;
+        let mut screen = Screen::new(ctx, &data);
+        screen.play(0, false);
+        for (name, on) in [("CtrlPS2_default", !pro), ("default text", !pro), ("CtrlPS2_pro", pro), ("pro text", pro)] {
+            if let Some(k) = screen.find_name(name) {
+                screen.elements[k].set(ui::flag::VISIBLE, on);
+            }
+        }
+        Some(LoadScreen { screen })
+    }
+
     /// cFELoadHintState's setup (`0x245660`): `101QPMPHints` with its thread
     /// 0; the hint after `hints` (gp−0x4D8: the next is its + 1, 12 passed
     /// over), its title and body by key (`kT_FEHINTTitle%d`,
@@ -574,6 +592,28 @@ mod tests {
         assert_eq!(text("results_wipeouts"), "7");
         assert_eq!(text("results_grabtime"), "00:16");
         assert_eq!(text("results_best combo"), "5");
+    }
+
+    /// The retail `GL.LUI`'s `110ctrl_load`: the default controller layout
+    /// drawn, the pro one not.
+    #[test]
+    fn retail_conquer_shows_the_default_layout() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
+        let lui = ssx3_formats::lui::parse(&read("DATA/UI/GL.LUI")).unwrap();
+        let strings = ui::Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap()]);
+        let font = |n: &str| crate::Metrics::new(&ssx3_formats::sfn::parse(&read(&format!("DATA/FONTS/{n}.SFN"))).unwrap());
+        let (fe, hud) = (font("FEFONT"), font("HUDFONT"));
+        let ctx = Ctx { lui: &lui, strings: &strings, fonts: [&fe, &hud] };
+        let mut l = LoadScreen::conquer(&ctx, false).expect("110ctrl_load");
+        l.tick(&ctx, 43.5);
+        let s = &l.screen;
+        let drawn = |name: &str| s.find_name(name).map(|k| s.elements[k].is(ui::flag::VISIBLE));
+        assert_eq!(drawn("CtrlPS2_default"), Some(true));
+        assert_eq!(drawn("CtrlPS2_pro"), Some(false));
+        let mut out = ui::Output::default();
+        l.draw(&ctx, &mut out);
+        assert!(out.quads().count() > 0);
     }
 
     #[test]

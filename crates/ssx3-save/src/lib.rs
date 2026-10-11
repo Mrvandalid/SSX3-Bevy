@@ -268,6 +268,13 @@ impl Profile {
         word(self.record(c), 0x000) != 0
     }
 
+    /// Where World Circuit starts the character (`fe_flow_next` from the
+    /// character select): its last place, the word at `+0x27C`
+    /// (`0x146D98`), or none on a new career (Happiness, event 14).
+    pub fn last_place(&self, c: usize) -> Option<u32> {
+        (!self.career_new(c)).then(|| word(self.record(c), 0x27C))
+    }
+
     /// An event's collectibles found, a bit each (the 23 event records of 12
     /// bytes at `+0x004`, the mask at their `+4`; `mission_collectibles`
     /// `0x153778` counts a peak's).

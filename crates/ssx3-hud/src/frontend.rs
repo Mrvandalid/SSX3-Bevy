@@ -288,6 +288,9 @@ struct Core {
     career: eventselect::Career,
     /// The async loader (the FEModule's `+0x11C`).
     textures: AsyncTextures,
+    /// Each character's last place on the mountain (its record's `+0x27C`),
+    /// none on a new career (`+0x000` set): where World Circuit starts.
+    last_places: [Option<u8>; 10],
 }
 
 /// The front end: its stack, its residents and the setup.
@@ -322,6 +325,7 @@ impl Frontend {
             map: eventselect::Globals::default(),
             career: eventselect::Career::default(),
             textures: AsyncTextures::default(),
+            last_places: [None; 10],
         };
         let mut fe = Frontend { stack: Vec::new(), residents: Vec::new(), core };
         for kind in [Kind::Transition, Kind::Background] {
@@ -350,7 +354,14 @@ impl Frontend {
         fe.core.setup = self.core.setup.clone();
         fe.core.stats = self.core.stats;
         fe.core.title_wait = self.core.title_wait;
+        fe.core.last_places = self.core.last_places;
         fe
+    }
+
+    /// The career's last places by character (the character save's
+    /// `+0x27C`, none for a new career), which World Circuit starts from.
+    pub fn set_last_places(&mut self, places: [Option<u8>; 10]) {
+        self.core.last_places = places;
     }
 
     /// The race setup.
@@ -1038,9 +1049,18 @@ impl Core {
                     return Next::State(Kind::CharSetup { player: 0 });
                 }
                 match self.setup.mode {
-                    // World Circuit: free ride from the character's last
-                    // place (kind 4, type 12), the game started.
-                    0 => Next::Unported("World Circuit's free ride"),
+                    // World Circuit: free ride (kind 4, type 12) from the
+                    // character's last place (its record's `+0x27C`,
+                    // `0x146D98`), or Happiness (14) on a new career (its
+                    // `+0x000`); NewRace's gp−0x1F38 = 1, committed;
+                    // gp−0x1714 = 1; and the game starts (PreGameLoad).
+                    0 => {
+                        let c = usize::from(self.setup.characters[usize::from(*player)]).min(9);
+                        self.setup.kind = 4;
+                        self.setup.event_type = 12;
+                        self.setup.event = self.last_places[c].unwrap_or(14);
+                        Next::Game
+                    }
                     1 => Next::State(Kind::CharSetup { player: 0 }),
                     2 => Next::State(Kind::CharSetup { player: *player }),
                     _ => Next::Nothing,
@@ -1692,6 +1712,36 @@ mod tests {
         run(&mut f, 30, press(false, Some(0)));
         run(&mut f, 120, press(true, None));
         assert!(f.take_requests().contains(&Request::StartRace));
+    }
+
+    /// World Circuit (Conquer The Mountain, the second item): the character
+    /// select starts the game at once, free riding from the character's last
+    /// place, Happiness on a new career.
+    #[test]
+    fn retail_world_circuit_rides_from_the_last_place() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
+        let lui = ssx3_formats::lui::parse(&read("DATA/UI/FE.LUI")).unwrap();
+        let strings = Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/FEAMER.LOC")).unwrap()]);
+        let font = |n: &str| crate::Metrics::new(&ssx3_formats::sfn::parse(&read(&format!("DATA/FONTS/{n}.SFN"))).unwrap());
+        let (fe, hud) = (font("FEFONT"), font("HUDFONT"));
+        let ctx = Ctx { lui: &lui, strings: &strings, fonts: [&fe, &hud] };
+        let mut f = Frontend::new(&ctx, crate::overlay::first_names(&read("DATA/BE/CHARDB.DBL")), 1);
+        let run = |f: &mut Frontend, n: usize, input: Input| {
+            f.tick(&ctx, &input, input != Input::default());
+            for _ in 1..n {
+                f.tick(&ctx, &Input::default(), false);
+            }
+        };
+        run(&mut f, 320, Input::default());
+        run(&mut f, 120, press(true, None));
+        run(&mut f, 30, press(false, Some(1)));
+        run(&mut f, 120, press(true, None));
+        assert_eq!((f.top(), f.setup_now().mode), (Some(id::CHAR_SELECT), 0));
+        run(&mut f, 120, press(true, None));
+        assert!(f.take_requests().contains(&Request::StartRace));
+        let s = f.setup_now();
+        assert_eq!((s.event, s.kind, s.event_type, s.course()), (14, 4, 12, "ABC1"));
     }
 
     /// `fe_rules_set` and `0x192278` agree, and a rule turned on turns off

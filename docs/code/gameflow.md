@@ -549,7 +549,9 @@ What the luno area holds besides the VM:
 | `0x239978` | `gmhandler_trick_ai_scores` | read | The AI's trick scores for each heat ([events.md](events.md)). |
 | `0x239BB8`–`0x239C28` (3) | — | skim | Handler 0's `+0x4C`, `+0x54`, `+0x5C`. |
 | `0x239C60`–`0x239F48` (3) | — | skim | Handler 9 (multiplayer trick events): set-up, results (`+0x44`), `+0x34`. |
-| `0x239FE0` | `gmhandler_heats_setup` | read | Handler 1's set-up (above, *Seating*) (races in heats; seats the rival and AI, `0x23A3C8`, `0x23A540`): outside World Circuit (the set-up's mode byte `0x535611` not 0) the heat is set to 3, so a Quick Play or Multiplayer race is the final; heat 1 and 2 clear the results, heat 3 also seats the location's rival. |
+| `0x239FE0` | `gmhandler_heats_setup` | read, ported | Handler 1's set-up (*Seating*, *World Circuit's heats*; `ssx3_ride::event::RaceEvent`). |
+| `0x23B048` | `gmhandler_freeride_setup` | read | Handler 2's set-up: the player alone, done from the start ([frontend.md](frontend.md), *World Circuit*). |
+| `0x245440`, `0x2455C8` | `gameload_conquer_setup`, `gameload_conquer_transition_in` | read, ported | cGameLoadStateConquer ([frontend.md](frontend.md), *World Circuit*). |
 | `0x23A3C8` | `gmhandler_seat_shuffle` | read | Below, *Seating*. |
 | `0x23A540` | `gmhandler_seat_heat` | read | Below, *Seating*. |
 | `0x23C648` | `race_rng_shuffle` | read | `(list, n)`: 25 swaps of two entries (the counter starts at 24 and runs to 0 inclusive, re-read 2026-10-11), each drawn as `race_rng_next() % n` (unsigned). |

@@ -261,10 +261,16 @@ impl Flow {
             // `gamestate_start_enter` (`0x235498`): World Circuit outside the
             // back country rides on at once (4); else state 1 (parameter 0).
             10 => {
+                let back_country = (14..=16).contains(&self.overlays.info.event_id);
                 if self.overlays.info.mode != 0 {
                     1
-                } else if self.overlays.info.kind == 4 {
+                } else if self.overlays.info.kind == 4 && !back_country {
                     4
+                } else if self.overlays.info.kind == 4 {
+                    // World Circuit's back country: state 1 with parameter
+                    // 1 (`0x235554` writes the next's parameter).
+                    self.next_param = 1;
+                    1
                 } else {
                     // A World Circuit event the port races from its load:
                     // as riding into its start (`section_enter_event`,
@@ -329,10 +335,16 @@ impl Flow {
                 self.overlays.game_states.push(1);
                 nis.letterbox_off();
             }
-            // `gamestate_countdown_enter` (`0x2349A8`).
+            // `gamestate_countdown_enter` (`0x2349A8`): free ride and the
+            // time and points challenges (kinds 4–6) have none, the next
+            // state at once.
             3 => {
-                self.events.push(Event::Countdown);
-                self.overlays.close_all();
+                if (4..=6).contains(&self.overlays.info.kind) {
+                    self.request = Some((self.next, self.next_param));
+                } else {
+                    self.events.push(Event::Countdown);
+                    self.overlays.close_all();
+                }
             }
             // `gamestate_racing_enter` (`0x234CF8`).
             4 => self.overlays.close_all(),
