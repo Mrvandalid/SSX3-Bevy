@@ -571,13 +571,96 @@ impl Career {
     /// The memory card written (`--save`'s file): the save dialog's Yes
     /// on Quit to Main in World Circuit (`memcard_save_state_new`,
     /// `0x2110D0`). Without `--save` the career stays in memory only.
-    pub fn write_card(&self) {
+    pub fn write_card(&mut self) {
+        self.card.commit();
         if let Some(path) = &self.path {
             match self.card.save(path) {
                 Ok(()) => info!("--save {}: the profile saved", path.display()),
                 Err(e) => warn!("--save {}: {e}", path.display()),
             }
         }
+    }
+
+    /// What the memory card screens see (the device's answers): each
+    /// profile file's name, and the options' file as `kT_OVGameOptions`
+    /// (its title's word, `mc_set_title`).
+    pub fn card_view(&self, strings: &ssx3_hud::ui::Strings) -> ssx3_hud::memcard::CardView {
+        let title = strings.get(ssx3_formats::lui::name_hash("kT_OVGameOptions")).unwrap_or("Game Options").to_string();
+        ssx3_hud::memcard::CardView { profiles: std::array::from_fn(|i| self.card.files[i].as_ref().map(|p| p.name.clone())), settings: self.card.global.as_ref().map(|_| title) }
+    }
+
+    /// The memory card screens' work, at once on the card (`--save`'s file
+    /// written after it). A profile saved: the career in memory (a new one
+    /// if none was made yet) named as the slot and written to its file,
+    /// which it then belongs to (`mc_save_profile`, `0x241178`); loaded:
+    /// the file the career in memory (`save_profile_load`), its name the
+    /// slot's; deleted: the file gone. The options saved: the options
+    /// word and the slots' controls into the global save
+    /// (`save_settings_build`: the block from `0x535010`, the slot words);
+    /// loaded: both back (`save_global_load`; the language and the sound
+    /// are taken up as the race's set-up and the front end read them).
+    pub fn card_job(&mut self, strings: &ssx3_hud::ui::Strings, job: &ssx3_hud::memcard::Job) {
+        use ssx3_hud::memcard::{Bind, Job};
+        match *job {
+            Job::Save { bind: Bind::Profile, slot } => {
+                let name = self.slot_name(strings, 0);
+                if self.card.profile.is_none() {
+                    let Some(tables) = &self.tables else { return };
+                    self.card.profile = Some(ssx3_save::Profile::new_career(&name, tables));
+                }
+                if let Some(p) = &mut self.card.profile {
+                    p.name = name;
+                }
+                self.card.slot = slot.min(ssx3_save::PROFILE_FILES - 1);
+            }
+            Job::Load { bind: Bind::Profile, slot } => {
+                let Some(p) = self.card.files.get(slot).cloned().flatten() else { return };
+                self.slot_name = Some(p.name.clone());
+                self.card.profile = Some(p);
+                self.card.slot = slot;
+                return;
+            }
+            Job::Delete { bind: Bind::Profile, slot } => {
+                if let Some(f) = self.card.files.get_mut(slot) {
+                    *f = None;
+                }
+                let card = self.card.clone();
+                if let Some(path) = &self.path
+                    && let Err(e) = card.save(path)
+                {
+                    warn!("--save {}: {e}", path.display());
+                }
+                return;
+            }
+            Job::Save { bind: Bind::Settings, .. } => {
+                let g = self.card.global.get_or_insert_with(|| ssx3_save::Global::new(self.slots.as_ref().unwrap_or(&ssx3_hud::records::Records::default())));
+                g.set_options_word(self.options);
+                for (i, c) in self.controls.iter().enumerate() {
+                    g.slots[i] = (g.slots[i] & !0x1FF) | u32::from(c.vibration) | (u32::from(c.layout) << 1);
+                }
+            }
+            Job::Load { bind: Bind::Settings, .. } => {
+                if let Some(g) = &self.card.global {
+                    self.options = g.options_word();
+                    for (i, c) in self.controls.iter_mut().enumerate() {
+                        c.vibration = g.slots[i] & 1 != 0;
+                        c.layout = ((g.slots[i] >> 1) & 0xFF) as u8;
+                    }
+                }
+                return;
+            }
+            _ => return,
+        }
+        self.write_card();
+    }
+
+    /// A new game (`newplayer_slot_reset`, `0x149A88`): slot 0's name back
+    /// to a new game's and its career made new.
+    pub fn new_game(&mut self) {
+        self.slot_name = None;
+        self.card.profile = None;
+        self.cheat_character = 0;
+        self.dirty = false;
     }
 
     /// The global save's records (`save_global_load`) into `records`.
@@ -613,8 +696,19 @@ fn persist(ride: Option<Res<crate::ride::Ride>>, hud: Option<Res<crate::hud::Gam
     }
     match &mut career.card.global {
         Some(g) => g.records = records,
-        None => career.card.global = Some(ssx3_save::Global::new(hud.records())),
+        // A new global save: the records, with the options word and the
+        // slots' controls as they stand (`save_settings_build` copies the
+        // block and the slots, never zeros).
+        None => {
+            let mut g = ssx3_save::Global::new(hud.records());
+            g.set_options_word(career.options);
+            for (i, c) in career.controls.iter().enumerate() {
+                g.slots[i] = u32::from(c.vibration) | (u32::from(c.layout) << 1);
+            }
+            career.card.global = Some(g);
+        }
     }
+    career.card.commit();
     // In World Circuit the card is written only when the save dialog's
     // Yes asks (`Career::write_card`); the career stays in memory.
     let circuit = setup.is_some_and(|s| s.mode(&args) == 0);

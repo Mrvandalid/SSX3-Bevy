@@ -204,6 +204,28 @@ fn enter(mut commands: Commands, fe: Option<ResMut<Fe>>, race: Option<Res<crate:
             fe.fe.set_setup(setup);
         }
     }
+    career_views(fe, &career);
+    // The named combinations' names and parts, which the career stats
+    // spell.
+    fe.fe.set_combos(
+        (0..25)
+            .map(|id| {
+                use ssx3_ride::trick_name::Descriptor;
+                (Descriptor::combo(id).name(), Descriptor::combo_parts(id).map(|d| d.name()).unwrap_or_default())
+            })
+            .collect(),
+    );
+    fe.started = false;
+    fe.pressed = [[false; 7]; 2];
+    fe.lag = 0.0;
+    fe.mode = ModeBase::default();
+    fe.leaving = None;
+}
+
+/// What the front end shows of the career in memory: given as it is
+/// entered, and again after the memory card screens load a profile or the
+/// options, or start a new game.
+fn career_views(fe: &mut Fe, career: &crate::save::Career) {
     // Where World Circuit starts each character: the career in memory's
     // last places (none without a profile: a new career).
     let places = std::array::from_fn(|c| career.card.profile.as_ref().and_then(|p| p.last_place(c)).map(|e| e as u8));
@@ -225,23 +247,10 @@ fn enter(mut commands: Commands, fe: Option<ResMut<Fe>>, race: Option<Res<crate:
     // options' screens show and change.
     fe.fe.set_options(career.options);
     fe.fe.set_controls(career.controls);
-    // The named combinations' names and parts, which the career stats
-    // spell.
-    fe.fe.set_combos(
-        (0..25)
-            .map(|id| {
-                use ssx3_ride::trick_name::Descriptor;
-                (Descriptor::combo(id).name(), Descriptor::combo_parts(id).map(|d| d.name()).unwrap_or_default())
-            })
-            .collect(),
-    );
     // The slots' names (the nickname's).
     fe.fe.set_slot_names([career.slot_name(&fe.strings, 0), career.slot_name(&fe.strings, 1)]);
-    fe.started = false;
-    fe.pressed = [[false; 7]; 2];
-    fe.lag = 0.0;
-    fe.mode = ModeBase::default();
-    fe.leaving = None;
+    // What the memory card holds, for its screens.
+    fe.fe.set_card(career.card_view(&fe.strings));
 }
 
 /// The FEModule left for a race: its camera and drawing taken down (its
@@ -538,8 +547,18 @@ fn tick(
                     career.set_purchase(&name, usize::from(character), money, None);
                 }
                 Request::SongPreview(song) => info!("the front end: song {song}'s preview asked for (the front end's music isn't ported)"),
-                // The profile save (its memory card screens aren't ported).
-                Request::Save => career.write_card(),
+                // The memory card screens' work on the card file, and the
+                // front end's view of the career after it.
+                Request::Card(job) => {
+                    career.card_job(&fe.strings, &job);
+                    career_views(fe, &career);
+                }
+                // A new game (`newplayer_slot_reset`): slot 0's name and
+                // career made new.
+                Request::NewGame { player: 0 } => {
+                    career.new_game();
+                    career_views(fe, &career);
+                }
                 // The options' screens: the word (its sound settings given
                 // the race's sound as it starts), the slots' controls.
                 Request::Options(word) => career.options = word,

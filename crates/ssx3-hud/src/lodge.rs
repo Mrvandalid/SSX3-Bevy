@@ -90,6 +90,12 @@ impl BuyDesc {
         BuyDesc { cost: 0, money: 0, credits: 0, name: Text::Raw(String::new()), kind: Text::Raw(String::new()), question: Text::Key(key) }
     }
 
+    /// The same stand-in with a message already formatted (the memory
+    /// card's dialogs).
+    pub fn message(text: &str) -> BuyDesc {
+        BuyDesc { cost: 0, money: 0, credits: 0, name: Text::Raw(String::new()), kind: Text::Raw(String::new()), question: Text::Raw(text.to_string()) }
+    }
+
     /// `fe_buypopup_object` (`0x1CACE0`): `item type`, `item name`,
     /// `question` from the description; without credits `cost_answer` the
     /// cost and `you have_answer` the money (`fe_format_money`) and `group

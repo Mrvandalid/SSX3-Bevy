@@ -29,6 +29,7 @@ pub mod eventselect;
 pub mod fe_async;
 pub mod loading;
 pub mod mail;
+pub mod memcard;
 pub mod messages;
 pub mod options;
 pub mod feed;

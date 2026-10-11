@@ -707,7 +707,8 @@ impl Unlock {
 /// The global save.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Global {
-    /// The options block (`0x535298`, 0x288 bytes; the port reads none).
+    /// The options block (`0x535298`, 0x288 bytes): the working block at
+    /// `0x535010` as last committed, the options word first.
     pub options: Vec<u8>,
     /// The records (`0x535618`, `ssx3_hud::records::Records::to_bytes`).
     pub records: Vec<u8>,
@@ -721,6 +722,18 @@ impl Global {
     /// A global save of the records, the options and slots cleared.
     pub fn new(records: &ssx3_hud::records::Records) -> Global {
         Global { options: vec![0; OPTIONS], records: records.to_bytes(), slots: [0; 6] }
+    }
+
+    /// The options word (`0x535010`), the block's first word: the Option
+    /// interface's commit (`0x14F2A8`) copies the 0x288 bytes from
+    /// `0x535010` to `0x535298`, and its `+0x14` copies them back.
+    pub fn options_word(&self) -> u32 {
+        if self.options.len() >= 4 { word(&self.options, 0) } else { 0 }
+    }
+
+    pub fn set_options_word(&mut self, w: u32) {
+        self.options.resize(OPTIONS, 0);
+        put(&mut self.options, 0, w);
     }
 
     /// `save_settings_build` (`0x1527C8`).
@@ -752,21 +765,45 @@ impl Global {
     }
 }
 
-/// The memory card's stand-in: a file holding the global save and one
-/// profile save, each as the game builds it. Its layout is the port's:
-/// `SSX3CARD`, then each save as a length word (0 for none) and its bytes.
+/// The memory card's stand-in: a file holding the card's saves, each as the
+/// game builds it: the global save (the settings, `BESLES-51697SET0001`)
+/// and up to six profile saves (`GAM0001`–`GAM0006`; the manager's count
+/// per kind, `+0xEC`: 4 replays, 6 profiles, 1 settings). Beside them it
+/// keeps the profile in memory (the career) and the file it was loaded from
+/// or saved to, which [`Card::commit`] writes back. Its layout is the
+/// port's: `SSX3CRD2`, then the global save and the six profile saves, each
+/// as a length word (0 for none) and its bytes. (`SSX3CARD`, the first
+/// layout, held the global save and one profile, read as file 0.)
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Card {
     pub global: Option<Global>,
+    /// The profile in memory: the career the game plays (the back end's
+    /// bank 0), loaded from or saved to `files[slot]`.
     pub profile: Option<Profile>,
+    /// The card's profile saves by file.
+    pub files: [Option<Profile>; PROFILE_FILES],
+    /// The file the profile in memory belongs to.
+    pub slot: usize,
 }
 
+/// The profile saves a card holds (the manager's `+0xEC` for kind 1).
+pub const PROFILE_FILES: usize = 6;
+
 const MAGIC: &[u8; 8] = b"SSX3CARD";
+const MAGIC2: &[u8; 8] = b"SSX3CRD2";
 
 impl Card {
+    /// The profile in memory written into its file.
+    pub fn commit(&mut self) {
+        if let Some(p) = &self.profile {
+            self.files[self.slot.min(PROFILE_FILES - 1)] = Some(p.clone());
+        }
+    }
+
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = MAGIC.to_vec();
-        for save in [self.global.as_ref().map(Global::to_card), self.profile.as_ref().map(Profile::to_card)] {
+        let mut out = MAGIC2.to_vec();
+        let saves = std::iter::once(self.global.as_ref().map(Global::to_card)).chain(self.files.iter().map(|f| f.as_ref().map(Profile::to_card)));
+        for save in saves {
             let save = save.unwrap_or_default();
             out.extend_from_slice(&(save.len() as u32).to_le_bytes());
             out.extend_from_slice(&save);
@@ -775,18 +812,29 @@ impl Card {
     }
 
     /// The card's saves; one that fails its checksum is left out, as the
-    /// game refuses it.
+    /// game refuses it. The profile in memory is the first file's (the
+    /// start-up's load is the port's: `docs/deviations.md`, *The save*).
     pub fn from_bytes(d: &[u8]) -> Option<Card> {
-        let mut rest = d.strip_prefix(MAGIC.as_slice())?;
+        let (mut rest, files) = match d.strip_prefix(MAGIC2.as_slice()) {
+            Some(r) => (r, PROFILE_FILES),
+            None => (d.strip_prefix(MAGIC.as_slice())?, 1),
+        };
         let mut take = || -> Option<&[u8]> {
             let n = rest.get(..4).map(|w| word(w, 0) as usize)?;
             let save = rest.get(4..4 + n)?;
             rest = &rest[4 + n..];
             Some(save)
         };
-        let global = take()?;
-        let profile = take()?;
-        Some(Card { global: Global::from_card(global), profile: Profile::from_card(profile) })
+        let global = Global::from_card(take()?);
+        let mut card = Card { global, ..Card::default() };
+        for i in 0..files {
+            card.files[i] = Profile::from_card(take()?);
+        }
+        if let Some(i) = card.files.iter().position(Option::is_some) {
+            card.slot = i;
+            card.profile = card.files[i].clone();
+        }
+        Some(card)
     }
 
     /// The card in the file at `path`; an empty card when there's none.
@@ -928,7 +976,9 @@ mod tests {
         assert_eq!(d.len(), GLOBAL_SAVE);
         assert_eq!(Global::from_card(&d), Some(g.clone()));
 
-        let card = Card { global: Some(g), profile: Some(p) };
+        let mut card = Card { global: Some(g), profile: Some(p.clone()), slot: 2, ..Card::default() };
+        card.commit();
+        assert_eq!(card.files[2], Some(p));
         assert_eq!(Card::from_bytes(&card.to_bytes()), Some(card));
         assert_eq!(Card::from_bytes(&Card::default().to_bytes()), Some(Card::default()));
     }

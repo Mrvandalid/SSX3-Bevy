@@ -24,6 +24,7 @@ use crate::charequip;
 use crate::eventselect::{self, Map};
 use crate::keyboard::{self, Keyboard};
 use crate::lodge::{self, BuyAttrib, BuyDesc};
+use crate::memcard;
 use crate::radio::{self, Radio, RadioOut};
 use crate::rooms;
 use crate::fe_async::AsyncTextures;
@@ -74,6 +75,11 @@ pub mod id {
     pub const OPT_SOUND: u32 = 29;
     pub const OPT_HUD: u32 = 30;
     pub const OPT_CONTROL: u32 = 31;
+    /// The memory card screens (`crate::memcard`) and the credits.
+    pub const SAVE_LOAD: u32 = 32;
+    pub const DEVICE_SELECT: u32 = 33;
+    pub const PROFILE_LOAD: u32 = 35;
+    pub const CREDITS: u32 = 36;
     /// The reward viewer (`fe_preview_new`).
     pub const PREVIEW: u32 = 0x30;
     /// `cFEPopupOptionReset`'s (its own id the hash of `111resetopts`).
@@ -302,10 +308,16 @@ pub enum Request {
     /// A slot's cheat character chosen (the cheat character select:
     /// `0x1474A8` and NewPlayer's commit; 0 the character's own).
     Cheat { player: u8, id: u32 },
-    /// The profile saved to the memory card (the lodge's Save Game and its
-    /// questions' Yes: the profile save, `fe_profileload_new(…, 3, …)`,
-    /// whose screens aren't ported).
-    Save,
+    /// The memory card screens' work on the card (`crate::memcard`): a
+    /// profile or the options saved, loaded or deleted; the caller then
+    /// gives the card again ([`Frontend::set_card`]) and, after a load, the
+    /// options and the career.
+    Card(memcard::Job),
+    /// A new game (the save and load screen's `4new game`, Yes):
+    /// `newplayer_slot_reset` (`0x149A88`: the slot's name `kT_MEMPlayerName`
+    /// with its number, its character saves reset) and the BAGT reloaded
+    /// from the bank (`0x14FCB0`).
+    NewGame { player: u8 },
 }
 
 #[derive(Debug, Clone)]
@@ -388,9 +400,18 @@ enum Kind {
     /// `+0x6C` (`yes` chosen).
     BuyPopup { desc: Box<BuyDesc>, yes: bool },
     /// `cFEPopupConfirm` (vtable `0x46C4D0`): a question with Yes and No
-    /// that tells its parent the button chosen (0x0F + n). Drawn in the
-    /// buy popup's screen (`docs/deviations.md`).
-    Popup { desc: Box<BuyDesc> },
+    /// (or one button, or none) that tells its parent the button chosen
+    /// (0x0F + n), the button highlighted first. Drawn in the buy popup's
+    /// screen (`docs/deviations.md`).
+    Popup { desc: Box<BuyDesc>, buttons: memcard::Buttons, highlight: u8, drive: bool },
+    /// `cFEStateOptionsSaveLoad` (id 32, vtable `0x46BFF0`): `+0x48` the
+    /// pad that asked for a new game; the new game's question answered Yes
+    /// (its popup's `+0x18`).
+    SaveLoad { pad: u8, yes: bool },
+    /// `cFEStateOptionsDeviceSelect` (id 33).
+    DeviceSelect(Box<memcard::Select>),
+    /// `cFEStateProfileLoad` (id 35).
+    ProfileLoad(Box<memcard::ProfileLoad>),
     /// `cFEStateRuleSelect` (vtable `0x46ACD0`, 0x60 bytes): `+0x48` the
     /// rules offered (`+0x50` their count), `+0x51` a count per rule of
     /// the rules greying it out.
@@ -439,6 +460,9 @@ impl Kind {
             Kind::ResetOpts { .. } => id::RESET_OPTS,
             Kind::Gallery(_) => id::GALLERY,
             Kind::Popup { .. } => id::POPUP,
+            Kind::SaveLoad { .. } => id::SAVE_LOAD,
+            Kind::DeviceSelect(_) => id::DEVICE_SELECT,
+            Kind::ProfileLoad(_) => id::PROFILE_LOAD,
             Kind::Rules { .. } | Kind::Brag(_) => id::RULES,
             Kind::EventSelect { .. } => id::EVENT_SELECT,
         }
@@ -489,6 +513,8 @@ enum Op {
     /// A child's news to its parent (`+0x8C`): 0x0F + n a popup's button
     /// n.
     News(u32),
+    /// The open confirm popup described again (its `+0xE4`).
+    Redescribe(memcard::Dialog),
 }
 
 /// What the states share besides the stack: the flow object's fields, the
@@ -572,6 +598,12 @@ struct Core {
     /// The pad whose input the state is being given (the state's `+0x14`
     /// while `uistate_input` runs).
     input_pad: Option<u8>,
+    /// The flow object's `+0x0C`: where the save screens came from (24 the
+    /// options' save and load, 34 the options' save question, 39 the
+    /// lodge), which their back reads.
+    flow_from: u32,
+    /// What the memory card holds (the device's answers).
+    card: memcard::CardView,
 }
 
 /// The front end: its stack, its residents and the setup.
@@ -626,6 +658,8 @@ impl Frontend {
             pad_inputs: None,
             player_pads: [0; 2],
             input_pad: None,
+            flow_from: 0,
+            card: memcard::CardView::default(),
         };
         let mut fe = Frontend { stack: Vec::new(), residents: Vec::new(), core };
         for kind in [Kind::Transition, Kind::Background] {
@@ -672,6 +706,7 @@ impl Frontend {
         fe.core.changed = self.core.changed;
         fe.core.uber = self.core.uber.clone();
         fe.core.full_names = self.core.full_names.clone();
+        fe.core.card = self.core.card.clone();
         if resume == id::LODGE {
             fe.stack.clear();
             fe.core.in_lodge = true;
@@ -741,6 +776,11 @@ impl Frontend {
     /// The slots' names (NewPlayer's, `0x147170`).
     pub fn set_slot_names(&mut self, names: [String; 2]) {
         self.core.slot_names = names;
+    }
+
+    /// What the memory card holds, for the save screens.
+    pub fn set_card(&mut self, card: memcard::CardView) {
+        self.core.card = card;
     }
 
     /// gp−0x1718 read and cleared (`gameloadscreen_load`): the game is
@@ -933,6 +973,23 @@ impl Frontend {
                         }
                     }
                     Op::News(code) => self.news(ctx, code, None),
+                    Op::Redescribe(d) => {
+                        if let Some(p) = self.stack.iter_mut().find(|s| matches!(s.kind, Kind::Popup { .. }) && s.phase < 6) {
+                            p.kind = popup_of(&d);
+                            if let (Kind::Popup { desc, buttons, .. }, Some(screen)) = (&p.kind, p.screens.first_mut()) {
+                                for k in 1..screen.elements.len() {
+                                    popup_object(ctx, screen, k, desc, *buttons);
+                                }
+                            }
+                            // The buttons' menu on the one highlighted.
+                            if let Some(screen) = p.screens.first_mut()
+                                && let Some(m) = screen.elements.iter().position(|e| e.kind == ui::MENU)
+                            {
+                                let mut owner = FeOwner { core: &mut self.core, kind: &mut p.kind };
+                                screen.menu_select(ctx, &mut owner, m, d.highlight);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1033,6 +1090,15 @@ impl Frontend {
                     self.tick_screens(ctx, &mut s);
                 }
                 5 => {
+                    // The memory card's popup (`0x1CA570`): with its
+                    // `+0x2C0`, the parent's update first.
+                    if matches!(s.kind, Kind::Popup { drive: true, .. })
+                        && let Some(at) = self.stack.iter().skip(i).position(|p| p.children > 0).map(|p| p + i)
+                    {
+                        let mut parent = self.stack.remove(at);
+                        self.memcard_update(ctx, &mut parent, None);
+                        self.stack.insert(at, parent);
+                    }
                     self.update(ctx, &mut s, input);
                     self.stack.insert(i, s);
                     i += self.apply_ops(ctx);
@@ -1046,6 +1112,11 @@ impl Frontend {
                     // The keyboard's transition out (`0x1DE320`) answers
                     // done at once.
                     if matches!(s.kind, Kind::Keyboard(..)) {
+                        s.phase = 7;
+                    }
+                    // The memory card base's (`0x1D9420`): done once its
+                    // result is 6.
+                    if memcard_base(&mut s.kind).is_some_and(|b| b.result == 6) {
                         s.phase = 7;
                     }
                     self.tick_screens(ctx, &mut s);
@@ -1437,6 +1508,32 @@ impl Frontend {
             // `fe_buypopup_setup` (`0x1CAC78`): `139buy_popup` with its
             // thread 0. The confirm popup's stand-in the same.
             Kind::BuyPopup { .. } | Kind::Popup { .. } => self.load(ctx, s, "139buy_popup", true),
+            // `0x18D2B8`: `25saveload` with its thread 0.
+            Kind::SaveLoad { .. } => self.load(ctx, s, "25saveload", true),
+            // `0x18D8A0`: `120MCselect` with its thread 0, its titles and
+            // rows.
+            Kind::DeviceSelect(_) => {
+                self.load(ctx, s, "120MCselect", true);
+                if let (Kind::DeviceSelect(d), Some(screen)) = (&s.kind, s.screens.first_mut()) {
+                    d.setup(ctx, screen);
+                }
+            }
+            // `0x18EE00`: `93profile_load` with its thread 0, its titles by
+            // the kind.
+            Kind::ProfileLoad(_) => {
+                self.load(ctx, s, "93profile_load", true);
+                if s.screens.is_empty() {
+                    return;
+                }
+                let mut screen = std::mem::take(&mut s.screens[0]);
+                let mut kind = std::mem::replace(&mut s.kind, Kind::Background);
+                if let Kind::ProfileLoad(p) = &mut kind {
+                    let mut owner = FeOwner { core: &mut self.core, kind: &mut s.kind };
+                    p.setup(ctx, &mut screen, &mut owner);
+                }
+                s.kind = kind;
+                s.screens[0] = screen;
+            }
             // `fe_charsetup_setup` (`0x182998`): `09set_char`; the rider's
             // name (`fe_charsetup_show_rider`, `0x182E28`); the title in
             // Multiplayer; the four options with their values; the GBA
@@ -1507,14 +1604,11 @@ impl Frontend {
             Kind::PeakRoom(p) => p.object_made(ctx, screen, k, &self.core.rooms, &self.core.records[usize::from(p.character)]),
             Kind::TrophyRoom(t) => t.object_made(ctx, screen, k, &self.core.rooms, &self.core.records[usize::from(t.character)]),
             // The stand-in: the question alone, `yes` 0 and `no` 1.
-            Kind::Popup { desc } => {
-                desc.object_made(screen, k);
-                if ["group cash", "group credit"].iter().any(|n| name_hash(n) == h) {
-                    screen.set_drawn(k, false);
-                } else if h == name_hash("yes") {
-                    screen.elements[k].value = 0;
-                } else if h == name_hash("no") {
-                    screen.elements[k].value = 1;
+            Kind::Popup { desc, buttons, .. } => popup_object(ctx, screen, k, desc, *buttons),
+            // `fe_saveload_object` (`0x18D320`): the items' values.
+            Kind::SaveLoad { .. } => {
+                if let Some(v) = memcard::saveload_value(h) {
+                    screen.elements[k].value = v;
                 }
             }
             // `fe_lodge_object` (`0x1F3888`): the options' values
@@ -1723,7 +1817,7 @@ impl Frontend {
                 }
                 // `fe_state_start_restore_menu` (`0x186588`): `Menu` on the
                 // item it was on last time.
-                Kind::Title { .. } | Kind::MainMenu { .. } | Kind::CharSetup { .. } | Kind::Lodge { .. } | Kind::RiderDetail { lodge: true, .. } | Kind::RewardsRoom { .. } | Kind::Mountain(_) | Kind::Bio(_) | Kind::CheatChar(_) | Kind::Audio { .. } | Kind::Options(_) | Kind::OptControl(_) => {
+                Kind::Title { .. } | Kind::MainMenu { .. } | Kind::CharSetup { .. } | Kind::Lodge { .. } | Kind::RiderDetail { lodge: true, .. } | Kind::RewardsRoom { .. } | Kind::Mountain(_) | Kind::Bio(_) | Kind::CheatChar(_) | Kind::Audio { .. } | Kind::Options(_) | Kind::OptControl(_) | Kind::SaveLoad { .. } => {
                     // `fe_audioopt_start` (`0x1963B0`) before the menu.
                     if let Kind::Audio { opts, .. } = &*owner.kind {
                         opts.start(&mut screen);
@@ -1779,6 +1873,23 @@ impl Frontend {
             }
             // `uistate_start` (`0x39E010`): the first screen's root active.
             screen.activate(ctx, &mut owner, 0, true);
+            // The confirm popup's highlighted button (its `+0xCC`, set as
+            // it is made): the stand-in's menu on it.
+            if let Kind::Popup { highlight, .. } = &*owner.kind {
+                let at = *highlight;
+                if at > 0
+                    && let Some(m) = screen.elements.iter().position(|e| e.kind == ui::MENU)
+                {
+                    screen.menu_select(ctx, &mut owner, m, at);
+                }
+            }
+            // The memory card base's start (`0x1D9860`): `text box message`
+            // hidden.
+            if matches!(owner.kind, Kind::DeviceSelect(_) | Kind::ProfileLoad(_))
+                && let Some(k) = screen.find_name("text box message")
+            {
+                screen.set_drawn(k, false);
+            }
             // `0x1935A0`: after it, the waiting thread and the colours.
             if let Kind::Brag(b) = &*owner.kind {
                 b.start(&mut screen);
@@ -1810,7 +1921,7 @@ impl Frontend {
     /// The end (`+0x5C`, `fe_state_end_save_menu` `0x186618`): the item
     /// `Menu` is on kept for the state's id.
     fn end(&mut self, s: &State) {
-        if !matches!(s.kind, Kind::Title { .. } | Kind::MainMenu { .. } | Kind::CharSelect { .. } | Kind::CharSetup { .. } | Kind::Rules { .. } | Kind::Lodge { .. } | Kind::BuyAttrib(_) | Kind::RiderDetail { .. } | Kind::RewardsRoom { .. } | Kind::Mountain(_) | Kind::PeakRoom(_) | Kind::TrophyRoom(_) | Kind::Bio(_) | Kind::CheatChar(_) | Kind::Audio { .. } | Kind::Options(_)) {
+        if !matches!(s.kind, Kind::Title { .. } | Kind::MainMenu { .. } | Kind::CharSelect { .. } | Kind::CharSetup { .. } | Kind::Rules { .. } | Kind::Lodge { .. } | Kind::BuyAttrib(_) | Kind::RiderDetail { .. } | Kind::RewardsRoom { .. } | Kind::Mountain(_) | Kind::PeakRoom(_) | Kind::TrophyRoom(_) | Kind::Bio(_) | Kind::CheatChar(_) | Kind::Audio { .. } | Kind::Options(_) | Kind::SaveLoad { .. }) {
             return;
         }
         let Some(screen) = s.screens.first() else { return };
@@ -1819,6 +1930,36 @@ impl Frontend {
         {
             self.core.memory[s.kind.id() as usize] = menu.selected;
         }
+    }
+
+    /// The memory card base's update (`fe_memcard_update`, `0x1D8E28`):
+    /// the input when no dialog or keyboard is up (none when run under its
+    /// dialog, `0x1CA570`), then the state's own (`crate::memcard`).
+    fn memcard_update(&mut self, ctx: &Ctx, s: &mut State, input: Option<&ui::Input>) {
+        let free = memcard_base(&mut s.kind).is_some_and(|b| !b.dialog && !b.keyboard);
+        if let Some(input) = input
+            && free
+        {
+            self.input(ctx, s, input);
+        }
+        if s.screens.is_empty() {
+            return;
+        }
+        let mut screen = std::mem::take(&mut s.screens[0]);
+        let mut kind = std::mem::replace(&mut s.kind, Kind::Background);
+        let card = self.core.card.clone();
+        let outs = {
+            let mut owner = FeOwner { core: &mut self.core, kind: &mut s.kind };
+            match &mut kind {
+                Kind::DeviceSelect(d) => d.update(ctx, &mut screen, &mut owner, &card),
+                Kind::ProfileLoad(p) => p.update(ctx, &mut screen, &mut owner, &card),
+                _ => Vec::new(),
+            }
+        };
+        s.kind = kind;
+        s.screens[0] = screen;
+        let from = s.kind.clone();
+        self.core.memcard_outs(ctx, &from, outs);
     }
 
     /// The update (`+0x64`).
@@ -1846,6 +1987,11 @@ impl Frontend {
                 }
             }
             _ => {}
+        }
+        // `fe_memcard_update` (`0x1D8E28`).
+        if matches!(s.kind, Kind::DeviceSelect(_) | Kind::ProfileLoad(_)) {
+            self.memcard_update(ctx, s, Some(input));
+            return;
         }
         // `0x193370`: the bragging rights read each pad themselves.
         if matches!(s.kind, Kind::Brag(_)) {
@@ -1889,6 +2035,12 @@ impl Frontend {
             Kind::MainMenu { pads, .. } => *pads = self.core.pads,
             // `fe_optcontrol_update` (`0x18D090`): the test rumbles.
             Kind::OptControl(c) => c.update(),
+            // `fe_saveload_predraw` (`0x18D3F8`, before each draw).
+            Kind::SaveLoad { .. } => {
+                if let Some(screen) = s.screens.first_mut() {
+                    memcard::saveload_predraw(screen, self.core.in_lodge);
+                }
+            }
             // `0x199970`.
             Kind::CharEquip(e) => {
                 if let Some(screen) = s.screens.first_mut() {
@@ -2043,6 +2195,14 @@ impl Frontend {
                 return;
             }
         }
+        // The memory card base's `+0x44` (`0x1D8C98`): left and right the
+        // card's port.
+        if let Some(screen) = s.screens.first_mut()
+            && let Some(b) = memcard_base(&mut s.kind)
+            && b.input(screen, input.dirs[2], input.dirs[3])
+        {
+            return;
+        }
         // The state's `+0x44` first: the mountain room's pass takes every
         // button while it is up (`0x1D2EE8`).
         if let (Kind::Mountain(m), Some(screen)) = (&s.kind, s.screens.first_mut())
@@ -2085,6 +2245,64 @@ impl Frontend {
 }
 
 /// `fe_item_grey_out` (`0x1944D0`): passed over, its alpha at most 0.5.
+/// The confirm popup's stand-in's elements: the question alone, `yes` 0
+/// and `no` 1; one button `yes` as `kT_CMNContinue` (the button's label
+/// set, `+0xD4`), `no` hidden and passed over; none, both.
+fn popup_object(ctx: &Ctx, screen: &mut Screen, k: usize, desc: &BuyDesc, buttons: memcard::Buttons) {
+    let h = screen.elements[k].hash;
+    desc.object_made(screen, k);
+    // A message wrapped to the generic popup's box (`fe_popup_layout`'s
+    // 472, less its sides), not the buy popup's one-line question.
+    if h == name_hash("question")
+        && let lodge::Text::Raw(t) = &desc.question
+    {
+        screen.set_text_wrapped_to(ctx, k, t, POPUP_TEXT_WIDTH);
+    }
+    if h == name_hash("buttons") {
+        screen.set_drawn(k, buttons != memcard::Buttons::None);
+    }
+    if ["group cash", "group credit"].iter().any(|n| name_hash(n) == h) {
+        screen.set_drawn(k, false);
+    } else if h == name_hash("yes") {
+        screen.elements[k].value = 0;
+        if buttons == memcard::Buttons::Continue {
+            screen.set_text_key(k, name_hash("kT_CMNContinue"));
+        }
+        let on = buttons != memcard::Buttons::None;
+        screen.set_drawn(k, on);
+        screen.elements[k].set(flag::SKIP, !on);
+    } else if h == name_hash("no") {
+        screen.elements[k].value = 1;
+        let on = buttons == memcard::Buttons::YesNo;
+        screen.set_drawn(k, on);
+        screen.elements[k].set(flag::SKIP, !on);
+    }
+}
+
+/// The width the stand-in popup wraps a message to: the generic popup's
+/// box (472, `fe_popup_layout`) less 20 a side (the stand-in's choice;
+/// the layout's margins aren't read).
+const POPUP_TEXT_WIDTH: f32 = 432.0;
+
+/// The memory card base of a state on it.
+fn memcard_base(kind: &mut Kind) -> Option<&mut memcard::Base> {
+    match kind {
+        Kind::DeviceSelect(d) => Some(&mut d.base),
+        Kind::ProfileLoad(p) => Some(&mut p.base),
+        _ => None,
+    }
+}
+
+/// A memory card dialog's confirm popup.
+fn popup_of(d: &memcard::Dialog) -> Kind {
+    Kind::Popup { desc: Box::new(BuyDesc::message(&d.message)), buttons: d.buttons, highlight: d.highlight, drive: d.drive }
+}
+
+/// A confirm popup's stand-in for a question (Yes, No, Yes first).
+fn confirm(key: &'static str) -> Kind {
+    Kind::Popup { desc: Box::new(BuyDesc::question(key)), buttons: memcard::Buttons::YesNo, highlight: 0, drive: false }
+}
+
 fn grey_out(screen: &mut Screen, k: usize) {
     let e = &mut screen.elements[k];
     e.set(flag::SKIP, true);
@@ -2272,11 +2490,29 @@ impl Core {
                 0x1D => Next::State(Kind::OptSound),
                 0x1E => Next::State(Kind::OptHud),
                 0x1F => Next::State(Kind::OptControl(crate::optscreens::Control::default())),
-                _ => Next::Unported(match choice {
-                0x20 => "the save and load (cFEStateOptionsSaveLoad)",
-                0x24 => "the credits (cFEOptionsCredits)",
-                    _ => "the options' save (the flow's 34)",
-                }),
+                // The save and load screen, `+0x0C` 24.
+                0x20 => {
+                    self.flow_from = id::OPTIONS;
+                    Next::State(Kind::SaveLoad { pad: 0, yes: false })
+                }
+                // 34: the options saved (the device select, `(…, 2, 1)`),
+                // `+0x0C` 34.
+                0x22 => {
+                    self.flow_from = 0x22;
+                    Next::State(Kind::DeviceSelect(Box::new(memcard::Select::new(memcard::Bind::Settings, true))))
+                }
+                0x24 => Next::Unported("the credits (cFEOptionsCredits)"),
+                _ => Next::Nothing,
+            },
+            // 32 (and 37, 38): 0 the options saved, 1 a replay loaded, 2
+            // the options loaded (the device select, `0x18D828(…, kind,
+            // save, 0)`); else the profile screen (`fe_profileload_new(…,
+            // choice >> 8, choice & 0xFF)`).
+            Kind::SaveLoad { .. } => match choice {
+                0 => Next::State(Kind::DeviceSelect(Box::new(memcard::Select::new(memcard::Bind::Settings, true)))),
+                1 => Next::State(Kind::DeviceSelect(Box::new(memcard::Select::new(memcard::Bind::Replay, false)))),
+                2 => Next::State(Kind::DeviceSelect(Box::new(memcard::Select::new(memcard::Bind::Settings, false)))),
+                c => Next::State(self.profile_load((c >> 8) as u8, (c & 0xFF) as u8)),
             },
             // 46, the rewards room: the reward galleries by kind (3 posters,
             // 4 cards, 5 art, 6 videos, 7 figures, 8 extra characters).
@@ -2293,6 +2529,12 @@ impl Core {
             }
             _ => Next::Nothing,
         }
+    }
+
+    /// `fe_profileload_new(…, kind, pads)`: NewPlayer's slots' pads
+    /// (`0x147318`) are 0 and 1; two slots in Multiplayer.
+    fn profile_load(&self, kind: u8, pads: u8) -> Kind {
+        Kind::ProfileLoad(Box::new(memcard::ProfileLoad::new(kind, pads, [0, 1], self.setup.mode == 2)))
     }
 
     /// Square on the main menu, the character select, the character setup
@@ -2358,7 +2600,23 @@ impl Core {
             Kind::UberTricks(u) => Next::State(Kind::RiderDetail { player: u.player, lodge: self.in_lodge, cheats: false }),
             Kind::CareerStats(c) => Next::State(Kind::RiderDetail { player: c.player, lodge: self.in_lodge, cheats: false }),
             // 28–32, 36–38: the options.
-            Kind::OptGame | Kind::OptSound | Kind::OptHud | Kind::OptControl(_) => Next::State(Kind::Options(crate::options::Options::default())),
+            Kind::OptGame | Kind::OptSound | Kind::OptHud | Kind::OptControl(_) | Kind::SaveLoad { .. } => Next::State(Kind::Options(crate::options::Options::default())),
+            // 33: 1 a replay's playback (the game starts), 2 online; 0 the
+            // options when `+0x0C` is 34, else the save screen.
+            Kind::DeviceSelect(d) => match d.back_choice {
+                1 => Next::Unported("a replay's playback"),
+                2 => Next::Unported("online (the SSX World state)"),
+                _ if self.flow_from == 0x22 => Next::State(Kind::Options(crate::options::Options::default())),
+                _ => Next::State(Kind::SaveLoad { pad: 0, yes: false }),
+            },
+            // 35 by `+0x0C`: 24 the save screen, 9 the character select, 39
+            // the lodge.
+            Kind::ProfileLoad(_) => match self.flow_from {
+                24 => Next::State(Kind::SaveLoad { pad: 0, yes: false }),
+                9 => Next::State(Kind::CharSelect { player: 0 }),
+                39 => Next::State(Kind::Lodge { answered: false, asking: 0, yes: false }),
+                _ => Next::Nothing,
+            },
             Kind::Mountain(m) => {
                 if self.in_lodge {
                     Next::State(Kind::RiderDetail { player: 0, lodge: true, cheats: false })
@@ -2383,6 +2641,48 @@ impl Core {
                 Next::State(Kind::EventSelect { map: None })
             }
             _ => Next::Nothing,
+        }
+    }
+
+    /// A memory card state's asks (`crate::memcard::Out`).
+    fn memcard_outs(&mut self, ctx: &Ctx, from: &Kind, outs: Vec<memcard::Out>) {
+        for o in outs {
+            match o {
+                memcard::Out::Dialog(d) => self.ops.push(Op::Child(popup_of(&d))),
+                memcard::Out::Redescribe(d) => self.ops.push(Op::Redescribe(d)),
+                memcard::Out::CloseDialog => self.ops.push(Op::CloseTop),
+                memcard::Out::Job(j) => self.requests.push(Request::Card(j)),
+                // The profile's name (`fe_keyboard_new(…, parent, 0, pads)`
+                // with `kT_KEYUserName` its static text), the state's
+                // player's.
+                memcard::Out::Keyboard(name) => {
+                    let player = if let Kind::ProfileLoad(p) = from { p.player } else { 0 };
+                    let label = ctx.strings.get(name_hash("kT_KEYUserName")).unwrap_or("");
+                    self.ops.push(Op::Child(Kind::Keyboard(Box::new(Keyboard::profile_name(&name, label)), player)));
+                }
+                memcard::Out::Finish(choice) => match from {
+                    // `fe_profileload_finish` (`0x18FB28`) by `+0x27C`: 1
+                    // free ride (kind 4, type 12, profile 0's character's
+                    // last place; gp−0x1F38 = 1; committed; the game
+                    // starts); 2 the title (gp−0x1718 cleared); 0 the
+                    // flow's back.
+                    Kind::ProfileLoad(_) if choice == 1 => {
+                        let c = self.setup.characters[0].min(9);
+                        self.setup.kind = 4;
+                        self.setup.event_type = 12;
+                        self.setup.event = self.places[usize::from(c)] as u8;
+                        self.go(Next::Game);
+                    }
+                    Kind::ProfileLoad(_) if choice == 2 => {
+                        self.in_lodge = false;
+                        self.ops.push(Op::Replace(Kind::Title { ticks: 0 }));
+                    }
+                    _ => {
+                        let next = self.flow_back(from);
+                        self.go(next);
+                    }
+                },
+            }
         }
     }
 
@@ -2995,6 +3295,12 @@ impl Owner for FeOwner<'_> {
             // (`0x1F4A80`), the buy popup's (`0x1CAF20`): 8 and 9 the
             // thread; else both.
             Kind::RiderDetail { .. } | Kind::BuyAttrib(_) | Kind::BuyPopup { .. } | Kind::Popup { .. } if (8..10).contains(&n) => 0x100,
+            // The save and load screen's (`0x18D470`): 8 and 9 the thread;
+            // else both. The device select's (`0x18DE08`), the profile
+            // screen's (`0x18EEF0`).
+            Kind::SaveLoad { .. } if (8..10).contains(&n) => 0x100,
+            Kind::DeviceSelect(d) => d.answer(n),
+            Kind::ProfileLoad(p) => p.answer(n),
             // The options' screens' (`0x189990`; `0x18A8C8`, `0x18C2A8`) and
             // the reset question's (`0x1DEAC8`).
             Kind::OptGame => crate::optscreens::game_answer(n),
@@ -3026,6 +3332,40 @@ impl FeOwner<'_> {
         let hash = screen.elements[element].hash;
         let from = self.kind.clone();
         match &mut *self.kind {
+            // `fe_saveload_event` (`0x18D680`): chosen, the item's value
+            // becomes 3 (the store in the branch's delay slot) after it is
+            // read: 3, the new game's question (`kT_HELPCreateNewFilePrompt`,
+            // a confirm popup with No highlighted, its `+0x18` 0) as a
+            // child, `+0x48` the pad; under 4 the flow's next with it; else
+            // with the pad's bit added. Back: the flow's back.
+            Kind::SaveLoad { pad, .. } => match event {
+                5 => {
+                    screen.elements[element].value = 3;
+                    if value == 3 {
+                        *pad = 0;
+                        self.core.ops.push(Op::Child(Kind::Popup { desc: Box::new(BuyDesc::question("kT_HELPCreateNewFilePrompt")), buttons: memcard::Buttons::YesNo, highlight: 1, drive: false }));
+                    } else {
+                        let choice = if value < 4 { value } else { value | 1 };
+                        let next = self.core.flow_next(&from, choice);
+                        self.core.go(next);
+                    }
+                }
+                6 => {
+                    let next = self.core.flow_back(&from);
+                    self.core.go(next);
+                }
+                _ => {}
+            },
+            // `0x18DED8`, `fe_profileload_event` (`0x18FDC8`).
+            Kind::DeviceSelect(d) => {
+                let outs = d.event(ctx, &self.core.card, value, event);
+                self.core.memcard_outs(ctx, &from, outs);
+            }
+            Kind::ProfileLoad(p) => {
+                let name = self.core.slot_names[usize::from(p.player).min(1)].clone();
+                let outs = p.event(ctx, &self.core.card, value, event, &name);
+                self.core.memcard_outs(ctx, &from, outs);
+            }
             // `fe_rewardsroom_event` (`0x1D4EF0`): chosen, the flow's next
             // with the item's kind; back, the flow's back.
             Kind::RewardsRoom { .. } => match event {
@@ -3334,12 +3674,15 @@ impl FeOwner<'_> {
         };
         if let Some((q, key)) = question {
             *asking = q;
-            self.core.ops.push(Op::Child(Kind::Popup { desc: Box::new(BuyDesc::question(key)) }));
+            self.core.ops.push(Op::Child(confirm(key)));
             return;
         }
+        // Save Game: the flow's `+0x0C` 39, the profile save in the
+        // lodge's place (`fe_profileload_new(…, 3, the pad's bit)`).
         if value == 8 {
-            self.core.requests.push(Request::Save);
-            self.core.ops.push(Op::Replace(Kind::Lodge { answered: false, asking: 0, yes: false }));
+            self.core.flow_from = id::LODGE;
+            let p = self.core.profile_load(3, 1);
+            self.core.ops.push(Op::Replace(p));
             return;
         }
         if let Some(f) = screen.labelled("TransitionOut") {
@@ -3456,7 +3799,67 @@ impl FeOwner<'_> {
             self.reset_answered(ctx, screen, yes, save);
             return;
         }
+        let from = self.kind.clone();
         match &mut *self.kind {
+            // `0x18D498`: the new game's question: Yes sets its `+0x18`, No
+            // clears it, either closes it; closed with Yes, the slot made
+            // new (`0x147138` with an empty name, committed;
+            // `newplayer_slot_reset`, the BAGT reloaded; the rider views
+            // reset, not ported), the flow's next with the pad's bit and
+            // 0x100 (a profile save), and `TransitionOut`.
+            Kind::SaveLoad { pad, yes } => match code {
+                0x0F | 0x10 => {
+                    *yes = code == 0x0F;
+                    self.core.ops.push(Op::CloseTop);
+                }
+                0x16 if *yes => {
+                    let choice = (1u32 << *pad) | 0x100;
+                    self.core.slot_names[0] = String::new();
+                    self.core.requests.push(Request::NewGame { player: 0 });
+                    let next = self.core.flow_next(&from, choice);
+                    self.core.go(next);
+                    if let Some(f) = screen.labelled("TransitionOut") {
+                        screen.play(f, true);
+                    }
+                }
+                _ => {}
+            },
+            // The memory card base's (`fe_memcard_answer`, `0x1D8748`): a
+            // dialog's button, its close (the next dialog shown), the
+            // keyboard's close (`+0x1A0`); the profile's keyboard accepted
+            // (its event 0xD): the name stored and the save asked.
+            Kind::DeviceSelect(_) | Kind::ProfileLoad(_) => {
+                let card = self.core.card.clone();
+                let mut outs = Vec::new();
+                match (code, child) {
+                    (0x0F..=0x11, _) => {
+                        if let Some(b) = memcard_base(self.kind) {
+                            b.answer(ctx, &card, code - 0x0F, &mut outs);
+                        }
+                    }
+                    (0x16, Some(Kind::Popup { .. })) => {
+                        if let Some(d) = memcard_base(self.kind).and_then(|b| b.dialog_closed()) {
+                            outs.push(memcard::Out::Dialog(d));
+                        }
+                    }
+                    (0x16, Some(Kind::Keyboard(kb, player))) => {
+                        if let Some(b) = memcard_base(self.kind) {
+                            b.keyboard_closed();
+                        }
+                        if kb.accepted
+                            && let Kind::ProfileLoad(p) = &mut *self.kind
+                        {
+                            let (name, more) = p.named(ctx, &card, &String::from_utf8_lossy(&kb.text));
+                            self.core.slot_names[usize::from(*player).min(1)] = name.clone();
+                            self.core.requests.push(Request::Name { player: *player, name });
+                            outs.extend(more);
+                        }
+                    }
+                    _ => {}
+                }
+                let from = self.kind.clone();
+                self.core.memcard_outs(ctx, &from, outs);
+            }
             // `fe_charequip_child_news` (`0x1998A8`): a child other than
             // the buy popup hides the shop while it is open; closing, the
             // shop shows again, and the buy popup's Yes buys the item.
@@ -3613,22 +4016,20 @@ impl FeOwner<'_> {
                 // save, then free ride (its `+0x27C` 1); to Quit the save
                 // question (0x11); to Save Before Quit the profile save,
                 // then the title (2).
+                // (The profile save made waiting, its `+0x1C` phase bits 1,
+                // and pushed over the lodge: `uistack_push(…, 0, 1)`; its
+                // pads the lodge's `+0x15`.)
                 0x16 if *yes && matches!(child, Some(Kind::Popup { .. })) => match *asking {
-                    0x10 => {
-                        self.core.requests.push(Request::Save);
-                        let from = self.kind.clone();
-                        let next = self.core.flow_next(&from, 0);
-                        self.core.go(next);
+                    0x10 | 0x11 => {
+                        let mut p = self.core.profile_load(3, 0);
+                        if let Kind::ProfileLoad(l) = &mut p {
+                            l.then = if *asking == 0x10 { 1 } else { 2 };
+                        }
+                        self.core.ops.push(Op::Push(p));
                     }
                     6 => {
                         *asking = 0x11;
-                        self.core.ops.push(Op::Child(Kind::Popup { desc: Box::new(BuyDesc::question("kT_CMNSaveBeforeQuit")) }));
-                    }
-                    0x11 => {
-                        self.core.requests.push(Request::Save);
-                        let from = self.kind.clone();
-                        let next = self.core.flow_next(&from, 6);
-                        self.core.go(next);
+                        self.core.ops.push(Op::Child(confirm("kT_CMNSaveBeforeQuit")));
                     }
                     _ => {}
                 },
@@ -4140,6 +4541,55 @@ mod tests {
     /// The main menu's Square: the options over it (the menu closed and
     /// kept); Cheat Codes (the sixth) opens the keyboard, Back closes it;
     /// Back leaves the options and the main menu is set up again.
+    /// The options' Save and Load: Save Game's profile screen, the name's
+    /// keyboard, the busy message and Save complete, back to the screen.
+    #[test]
+    fn retail_save_game() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
+        let lui = ssx3_formats::lui::parse(&read("DATA/UI/FE.LUI")).unwrap();
+        let strings = Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/FEAMER.LOC")).unwrap()]);
+        let font = |n: &str| crate::Metrics::new(&ssx3_formats::sfn::parse(&read(&format!("DATA/FONTS/{n}.SFN"))).unwrap());
+        let (fe, hud) = (font("FEFONT"), font("HUDFONT"));
+        let ctx = Ctx { lui: &lui, strings: &strings, fonts: [&fe, &hud] };
+        let mut f = Frontend::new(&ctx, crate::overlay::first_names(&read("DATA/BE/CHARDB.DBL")), 1);
+        f.set_slot_names(["MARCUS".into(), "PLAYER 2".into()]);
+        let run = |f: &mut Frontend, n: usize, input: Input| {
+            f.tick(&ctx, &input, input != Input::default());
+            for _ in 1..n {
+                f.tick(&ctx, &Input::default(), false);
+            }
+        };
+        run(&mut f, 320, Input::default());
+        run(&mut f, 120, press(true, None));
+        run(&mut f, 120, Input { option: true, ..Input::default() });
+        for _ in 0..4 {
+            run(&mut f, 20, press(false, Some(1)));
+        }
+        run(&mut f, 120, press(true, None));
+        assert_eq!(f.top(), Some(id::SAVE_LOAD));
+        run(&mut f, 120, press(true, None));
+        assert_eq!(f.top(), Some(id::PROFILE_LOAD));
+        run(&mut f, 60, press(true, None));
+        assert_eq!(f.top(), Some(id::KEYBOARD));
+        f.take_requests();
+        run(&mut f, 30, press(true, None));
+        let r = f.take_requests();
+        assert!(r.contains(&Request::Name { player: 0, name: "MARCUS".into() }), "{r:?}");
+        assert_eq!(f.top(), Some(id::POPUP));
+        for _ in 0..12 {
+            run(&mut f, 10, Input::default());
+        }
+        let r = f.take_requests();
+        assert!(r.contains(&Request::Card(memcard::Job::Save { bind: memcard::Bind::Profile, slot: 0 })), "{r:?}");
+        assert_eq!(f.top(), Some(id::POPUP));
+        run(&mut f, 1, press(true, None));
+        for _ in 0..12 {
+            run(&mut f, 10, Input::default());
+        }
+        assert_eq!(f.top(), Some(id::SAVE_LOAD));
+    }
+
     #[test]
     fn retail_options() {
         let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };

@@ -838,6 +838,25 @@ impl Screen {
         }
     }
 
+    /// `ui_text_wrap`: a string given the text (its key cleared), wrapped
+    /// to the box as a key's is ([`wrap_text`]) and split into lines.
+    pub fn set_text_wrapped(&mut self, ctx: &Ctx, k: usize, text: &str) {
+        let width = self.elements[k].size[0];
+        self.set_text_wrapped_to(ctx, k, text, width);
+    }
+
+    /// The same wrapped to `width` rather than the box's.
+    pub fn set_text_wrapped_to(&mut self, ctx: &Ctx, k: usize, text: &str, width: f32) {
+        let e = &mut self.elements[k];
+        if let Data::Text(t) = &mut e.data {
+            t.key = 0;
+            e.flags |= flag::READY;
+            let units: Vec<u16> = text.encode_utf16().collect();
+            let units = wrap_text(ctx.fonts[usize::from(t.font == 1)], &units, e.scale[0], width);
+            t.lines = split_lines(&units);
+        }
+    }
+
     /// `ui_screen_play_thread` (`0x39C3C0`): a thread from a frame; unless
     /// alongside, the main thread is stopped and this one is main.
     pub fn play(&mut self, frame: u16, alongside: bool) {

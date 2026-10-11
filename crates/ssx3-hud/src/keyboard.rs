@@ -97,6 +97,8 @@ pub struct Keyboard {
     enter_size: [f32; 2],
     cursor_size: [f32; 2],
     cursor_pos: [f32; 3],
+    /// `+0x428`: the static text (`0x1CCFB8`), shown in `StaticValue`.
+    pub static_text: String,
 }
 
 impl Keyboard {
@@ -130,6 +132,7 @@ impl Keyboard {
             enter_size: [0.0; 2],
             cursor_size: [0.0; 2],
             cursor_pos: [0.0; 3],
+            static_text: String::new(),
         };
         for (i, &c) in UPPER.iter().enumerate() {
             let on = match i {
@@ -163,6 +166,18 @@ impl Keyboard {
             k.set_enabled(i, false, 2);
         }
         k.give_text(name.as_bytes());
+        k
+    }
+
+    /// The profile's name (`fe_profileload_event` `0x18FDC8`, chosen in a
+    /// save): as the nickname, and at least one character (`0x1CD0F8`,
+    /// `+0x64` = 1), the first key clearing the text (`+0x54`), the static
+    /// text `static_text` (`0x1CCFB8`, `kT_KEYUserName`).
+    pub fn profile_name(name: &str, static_text: &str) -> Keyboard {
+        let mut k = Keyboard::nickname(name);
+        k.min = 1;
+        k.clear_first = true;
+        k.static_text = static_text.to_string();
         k
     }
 
@@ -371,7 +386,7 @@ impl Keyboard {
             self.show_text(ctx, screen, false);
         }
         if let Some(k) = screen.find_name("StaticValue") {
-            screen.set_text_raw(k, "");
+            screen.set_text_raw(k, &self.static_text);
         }
         self.place_cursor(ctx, screen);
     }
