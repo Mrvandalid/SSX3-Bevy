@@ -20,6 +20,7 @@ use ssx3_formats::rider::bolt::Bolt;
 use ssx3_ride::rivals::Rivalry;
 
 pub mod messages;
+pub mod replay;
 pub mod rewards;
 pub use rewards::{Granted, RewardTables, Session};
 
@@ -829,6 +830,10 @@ pub struct Card {
     pub dates: [Option<CardDate>; PROFILE_FILES],
     /// The file the profile in memory belongs to.
     pub slot: usize,
+    /// The card's replay files (`BESLES-51697-REP1`–`4`, 0x80000 bytes
+    /// each: [`replay::ReplayFile`]) and their dates.
+    pub replays: [Option<Vec<u8>>; replay::REPLAY_FILES],
+    pub replay_dates: [Option<CardDate>; replay::REPLAY_FILES],
 }
 
 /// A file's modification date as the PS2's card directory holds it (the
@@ -893,6 +898,8 @@ pub const PROFILE_FILES: usize = 6;
 const MAGIC: &[u8; 8] = b"SSX3CARD";
 const MAGIC2: &[u8; 8] = b"SSX3CRD2";
 const MAGIC3: &[u8; 8] = b"SSX3CRD3";
+/// The replay files after the profiles (a card file without them has none).
+const REPLAYS: &[u8; 8] = b"SSX3REPL";
 
 impl Card {
     /// The profile in memory written into its file, dated now.
@@ -940,7 +947,19 @@ impl Card {
             put(&mut out, f.as_ref().map(Profile::to_card));
             out.extend_from_slice(&d.unwrap_or_default().to_bytes());
         }
+        if self.replays.iter().any(Option::is_some) {
+            out.extend_from_slice(REPLAYS);
+            for (f, d) in self.replays.iter().zip(&self.replay_dates) {
+                put(&mut out, f.clone());
+                out.extend_from_slice(&d.unwrap_or_default().to_bytes());
+            }
+        }
         out
+    }
+
+    /// The first replay file free, else none.
+    pub fn free_replay(&self) -> Option<usize> {
+        self.replays.iter().position(Option::is_none)
     }
 
     /// The card's saves; one that fails its checksum is left out, as the
@@ -968,6 +987,15 @@ impl Card {
                 let date = CardDate::from_bytes(rest)?;
                 rest = &rest[8..];
                 card.dates[i] = Some(date).filter(|d| d.year != 0 && card.files[i].is_some());
+            }
+        }
+        if let Some(mut r) = rest.strip_prefix(REPLAYS.as_slice()) {
+            for i in 0..replay::REPLAY_FILES {
+                let f = save(&mut r)?;
+                card.replays[i] = Some(f.to_vec()).filter(|f| replay::ReplayFile::from_card(f).is_some());
+                let date = CardDate::from_bytes(r)?;
+                r = &r[8..];
+                card.replay_dates[i] = Some(date).filter(|d| d.year != 0 && card.replays[i].is_some());
             }
         }
         Some(card)

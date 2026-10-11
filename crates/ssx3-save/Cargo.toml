@@ -10,3 +10,6 @@ publish.workspace = true
 ssx3-formats.workspace = true
 ssx3-hud.workspace = true
 ssx3-ride.workspace = true
+
+[dev-dependencies]
+glam.workspace = true

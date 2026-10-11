@@ -811,6 +811,166 @@ impl<S, T: Clone + PartialEq + Default> Replay<S, T> {
     }
 }
 
+/// What a saved replay keeps of the replay object (the save's header,
+/// `0x270F50`, and its channels, `0x271238`; read back by
+/// `replay_load_saved`, `0x271480`): its fields, the ticks of the frames
+/// saved (every frame but the return one) and each player's runs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Saved<T> {
+    /// `+0x18`: a kept frame every this many ticks.
+    pub key_every: u32,
+    /// `+0x610`.
+    pub held: bool,
+    /// `+0x3C8` and `+0x3CC`.
+    pub rec_tick: u32,
+    pub last: u32,
+    /// The frames' ticks (`+0x30`), oldest first.
+    pub frames: Vec<u32>,
+    /// The channels by player (`+0x48C`); none for a player without one.
+    pub channels: Vec<Option<Vec<(u16, T)>>>,
+}
+
+impl<S, T: Clone + PartialEq + Default> Replay<S, T> {
+    /// What a save writes of the replay (`0x270F50`, `0x271020`,
+    /// `0x2710A8`, `0x271238`): its fields, every frame but the return one
+    /// (`+0x3D0`), and the first `players` channels (`0x271208`: two).
+    pub fn saved(&self, players: usize) -> Saved<T> {
+        Saved {
+            key_every: self.key_every,
+            held: self.held,
+            rec_tick: self.rec_tick,
+            last: self.last,
+            frames: self.frames.iter().filter(|f| Some(f.id) != self.ret).map(|f| f.tick).collect(),
+            channels: self.channels.iter().take(players).map(|c| Some(c.runs.clone())).collect(),
+        }
+    }
+
+    /// `replay_load_saved` (`0x271480`): a saved replay (`+0x608`), its
+    /// fields, no return frame, the play-back's tick 0, the frames (the
+    /// host's states for them, oldest first) listed, the channels filled,
+    /// the command 1 and state 8 (which starts it, paused, on the next
+    /// tick).
+    pub fn load_saved(&mut self, s: Saved<T>, frames: Vec<S>) {
+        self.saved = true;
+        self.key_every = s.key_every;
+        self.held = s.held;
+        self.rec_tick = s.rec_tick;
+        self.last = s.last;
+        self.ret = None;
+        self.tick = 0;
+        self.current = None;
+        self.frames.clear();
+        for (tick, state) in s.frames.iter().zip(frames) {
+            let id = self.next_id;
+            self.next_id += 1;
+            self.frames.push(Frame { tick: *tick, keep: true, state, id });
+        }
+        for (c, runs) in self.channels.iter_mut().zip(s.channels) {
+            c.reset();
+            if let Some(runs) = runs {
+                c.runs = runs;
+            }
+        }
+        self.command = 1;
+        self.state = 8;
+    }
+}
+
+/// A recorded word as the card holds it (the game's 8-byte entry: the
+/// packed pad word, its run's length in the low 12 bits; the port's own
+/// word in its place).
+pub trait WordBytes: Sized {
+    fn put(&self, out: &mut Vec<u8>);
+    fn get(b: &mut &[u8]) -> Option<Self>;
+}
+
+fn take<const N: usize>(b: &mut &[u8]) -> Option<[u8; N]> {
+    let (h, t) = b.split_first_chunk::<N>()?;
+    *b = t;
+    Some(*h)
+}
+
+fn put_f32(out: &mut Vec<u8>, v: f32) {
+    out.extend_from_slice(&v.to_le_bytes());
+}
+
+fn get_f32(b: &mut &[u8]) -> Option<f32> {
+    take::<4>(b).map(f32::from_le_bytes)
+}
+
+fn get_u8(b: &mut &[u8]) -> Option<u8> {
+    take::<1>(b).map(|x| x[0])
+}
+
+/// The port's player word: its input, its trick input and a reset asked.
+impl WordBytes for (crate::board::Input, crate::trick::TrickInput, bool) {
+    fn put(&self, out: &mut Vec<u8>) {
+        let (i, t, reset) = self;
+        for v in [i.steer, i.tuck, i.brake, i.charge_turn.unwrap_or(0.0)] {
+            put_f32(out, v);
+        }
+        let bits = u8::from(i.jump) | u8::from(i.charge_turn.is_some()) << 1 | u8::from(i.boost) << 2 | u8::from(i.recover) << 3 | u8::from(i.plant) << 4 | u8::from(*reset) << 5;
+        out.push(bits);
+        for v in [t.spin, t.flip, t.adjust[0], t.adjust[1], t.press[0], t.press[1]] {
+            put_f32(out, v);
+        }
+        let (a, b) = t.attack.map_or((false, false), |[a, b]| (a, b));
+        let bits = u8::from(t.tweak) | u8::from(t.ollie) << 1 | u8::from(t.attack.is_some()) << 2 | u8::from(a) << 3 | u8::from(b) << 4;
+        out.extend_from_slice(&[t.grabs, bits, t.air_press as u8]);
+    }
+
+    fn get(b: &mut &[u8]) -> Option<Self> {
+        let (steer, tuck, brake, charge) = (get_f32(b)?, get_f32(b)?, get_f32(b)?, get_f32(b)?);
+        let bits = get_u8(b)?;
+        let input = crate::board::Input {
+            steer,
+            tuck,
+            brake,
+            jump: bits & 1 != 0,
+            charge_turn: (bits & 2 != 0).then_some(charge),
+            boost: bits & 4 != 0,
+            recover: bits & 8 != 0,
+            plant: bits & 16 != 0,
+        };
+        let reset = bits & 32 != 0;
+        let (spin, flip, a0, a1, p0, p1) = (get_f32(b)?, get_f32(b)?, get_f32(b)?, get_f32(b)?, get_f32(b)?, get_f32(b)?);
+        let [grabs, bits, air] = take::<3>(b)?;
+        let trick = crate::trick::TrickInput {
+            spin,
+            flip,
+            adjust: [a0, a1],
+            grabs,
+            tweak: bits & 1 != 0,
+            press: [p0, p1],
+            ollie: bits & 2 != 0,
+            air_press: air as i8,
+            attack: (bits & 4 != 0).then_some([bits & 8 != 0, bits & 16 != 0]),
+        };
+        Some((input, trick, reset))
+    }
+}
+
+/// A channel's entries as bytes: each run's length (two bytes) and its
+/// word.
+pub fn runs_to_bytes<T: WordBytes>(runs: &[(u16, T)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (n, w) in runs {
+        out.extend_from_slice(&n.to_le_bytes());
+        w.put(&mut out);
+    }
+    out
+}
+
+/// [`runs_to_bytes`] read back; none when they don't parse.
+pub fn runs_from_bytes<T: WordBytes>(mut b: &[u8]) -> Option<Vec<(u16, T)>> {
+    let mut runs = Vec::new();
+    while !b.is_empty() {
+        let n = u16::from_le_bytes(take::<2>(&mut b)?);
+        runs.push((n, T::get(&mut b)?));
+    }
+    Some(runs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
