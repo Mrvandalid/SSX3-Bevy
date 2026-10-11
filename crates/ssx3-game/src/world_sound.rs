@@ -95,6 +95,8 @@ struct Playing {
     at: Option<Vec3>,
     cat: usize,
     stopped: bool,
+    /// The view whose camera hears it (the voice's `+0x84`).
+    view: usize,
 }
 
 /// A sequence playing (the voice manager's kind 2): its handle on the
@@ -112,6 +114,8 @@ struct SeqPlaying {
     sent_azimuth: Option<i32>,
     sent_pitch: i32,
     stopped: bool,
+    /// The view whose camera hears it.
+    view: usize,
 }
 
 /// The library's voices as the sequencer plays its notes on them.
@@ -178,8 +182,9 @@ struct Queued {
 #[derive(Resource, Default)]
 pub struct WorldSounds {
     manager: Manager,
-    /// The view's crowd instance (one: the race's one view).
-    crowds: [Crowd; 1],
+    /// Each view's crowd instance (the crowd keeps one a view; the second
+    /// acts only with two players).
+    crowds: [Crowd; 2],
     voices: HashMap<u32, Playing>,
     next: u32,
     zone: Zone,
@@ -202,9 +207,10 @@ pub struct WorldSounds {
     notes: HashMap<u32, Voice>,
     sequences: HashMap<u32, SeqPlaying>,
     seq_ticks: u64,
-    /// `takeoff_cue`'s retry for your takeoff while the landing predictor
-    /// searches (`0x2945A8`, retried each audio frame while racing).
-    takeoff_retry: bool,
+    /// `takeoff_cue`'s retry for each player's takeoff while the landing
+    /// predictor searches (`0x2945A8`, retried each audio frame while
+    /// racing).
+    takeoff_retry: [bool; 2],
 }
 
 /// `zone_sound_tick`'s fades (`gp−0x459C`…`gp−0x4594`): the loop's stop and
@@ -250,8 +256,8 @@ struct Out<'a, 'w, 's> {
     seq: &'a mut Sequencer,
     notes: &'a mut HashMap<u32, Voice>,
     sequences: &'a mut HashMap<u32, SeqPlaying>,
-    /// The anticipation's level for your view this frame (`0x290CF8`).
-    anticipation: usize,
+    /// The anticipation's level for each view this frame (`0x290CF8`).
+    anticipation: [usize; 2],
     /// The sound object's generator (`rand_clock`).
     clock: &'a mut ssx3_script::rand::Rand,
 }
@@ -276,7 +282,7 @@ impl Player for Out<'_, '_, '_> {
         };
         let spatial = if s.attenuate { Spatial::new(0.0, 0.0) } else { Spatial::unattenuated() };
         *self.next += 1;
-        self.voices.insert(*self.next, Playing { voice, bank, spatial, volume: s.volume, at, cat: s.cat, stopped: false });
+        self.voices.insert(*self.next, Playing { voice, bank, spatial, volume: s.volume, at, cat: s.cat, stopped: false, view: s.view.min(1) });
         Some(*self.next)
     }
 
@@ -358,7 +364,7 @@ impl Player for Out<'_, '_, '_> {
             info!("crowd: a sequence at {}, volume {}", Vec3::from(s.at), s.volume);
         }
         *self.next += 1;
-        self.sequences.insert(*self.next, SeqPlaying { handle, spatial: Spatial::unattenuated(), volume: s.volume, at: Vec3::from(s.at), cat: s.cat, sent: -1, sent_azimuth: None, sent_pitch: ssx3_audio::snd::PITCH_UNSENT, stopped: false });
+        self.sequences.insert(*self.next, SeqPlaying { handle, spatial: Spatial::unattenuated(), volume: s.volume, at: Vec3::from(s.at), cat: s.cat, sent: -1, sent_azimuth: None, sent_pitch: ssx3_audio::snd::PITCH_UNSENT, stopped: false, view: s.view.min(1) });
         Some(*self.next)
     }
 
@@ -383,8 +389,8 @@ impl Player for Out<'_, '_, '_> {
         }
     }
 
-    fn anticipation(&self, _view: usize) -> usize {
-        self.anticipation
+    fn anticipation(&self, view: usize) -> usize {
+        self.anticipation[view.min(1)]
     }
 }
 
@@ -440,6 +446,12 @@ fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>, mut ws: R
     let (Some(ride), Some(triggers)) = (ride, triggers) else { return };
     let Some(infos) = triggers.infos.as_ref() else { return };
     let Some(cam) = ride.camera.as_ref() else { return };
+    // The views drawn and their cameras' eyes (`gamemodule_tick` step 6
+    // gathers each view of the view list's count, `wtrig_update_view`).
+    let views = crate::views::count(&ride);
+    let eyes = [Some(cam.view), ride.second.as_ref().and_then(|s| s.camera.as_ref()).map(|c| c.view)];
+    // The human players (the first racers), each its own view's crowd.
+    let players = ride.race.racers.iter().take_while(|r| r.board.human).count().clamp(1, 2);
     let ws = &mut *ws;
     // The audio frame, if one follows this tick; the voices' part of it
     // (their callbacks and 3D update) only in the voice manager's frames.
@@ -508,14 +520,17 @@ fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>, mut ws: R
         ws.zone_stop(0.0);
         ws.zone_start(&mut audio, &mixer);
     }
-    // Your rider, the focus of the race's one view: the anticipation's
-    // level (`0x290CF8`) from the trick object's points as `trick_tick`
-    // left them (`0x290C80`).
-    let you = ride.race.racers.first();
-    let anticipation = you.map_or(3, |r| {
-        let p = &r.board.predictor;
-        crowd::anticipation_level(r.board.physics_mode() == Mode::Air, matches!(p.status, 1 | 3), p.time, p.now, r.tricks.acc)
-    });
+    // Each view's focused rider (your rider, and player 2's in view 1):
+    // the anticipation's level (`0x290CF8`, the per-view `+0x6074` + 4 ×
+    // view) from the trick object's points as `trick_tick` left them
+    // (`0x290C80`).
+    let level = |k: usize| {
+        ride.race.racers.get(k).map_or(3, |r| {
+            let p = &r.board.predictor;
+            crowd::anticipation_level(r.board.physics_mode() == Mode::Air, matches!(p.status, 1 | 3), p.time, p.now, r.tricks.acc)
+        })
+    };
+    let anticipation = [level(0), if players > 1 { level(1) } else { 3 }];
     let mut out = Out {
         audio: &mut audio,
         mixer: &mixer,
@@ -540,7 +555,7 @@ fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>, mut ws: R
             seq.stop(h, &mut notes);
         }
         ws.crowds = Default::default();
-        ws.takeoff_retry = false;
+        ws.takeoff_retry = [false; 2];
     }
     let eye = cam.view;
     // The impacts (`0x295DB0`): a rider within 100 m of the view's eye, the
@@ -566,9 +581,13 @@ fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>, mut ws: R
             ws.queue.push(Queued { instance, part, voice, deadline: now + 1000 });
         }
     }
-    // The view's tick: the instances where the scripts have them now.
+    // Each view's tick: the instances where the scripts have them now.
     let place = |id: ObjectId| -> Option<V3> { scripts.as_ref()?.scripts.runtimes.get(&id.0)?.instance_place(id.1).map(|p| p.to_array()) };
-    ws.manager.update_view(&triggers.triggers, 0, eye.to_array(), place);
+    for (v, eye) in eyes.iter().enumerate().take(views) {
+        if let Some(eye) = eye {
+            ws.manager.update_view(&triggers.triggers, v, eye.to_array(), place);
+        }
+    }
     // The crowd's cues from your rider, as the step raised them (before the
     // records' frame, which the game runs in its draw): a clean
     // landing's meter gain (`sound_landing`: a cheer, or ≤ 0 the
@@ -578,9 +597,12 @@ fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>, mut ws: R
     // (`takeoff_cue`: the anticipation asked for; while the predictor
     // searches, again each frame while racing).
     let levels = &triggers.levels;
-    let crowd = &mut ws.crowds[0];
     let racing = !ride.race.counting && ride.race.clock >= 0.0;
-    if let Some(you) = you {
+    // Each player's cues to its own view's crowd (`sound_view_for_rider`:
+    // a local human's own view).
+    for k in 0..players {
+        let Some(you) = ride.race.racers.get(k) else { continue };
+        let crowd = &mut ws.crowds[k];
         for post in &you.tricks.posts {
             match post {
                 Post::Sound(TrickSound::Landed(gain)) => match crowd::cue_level(*gain) {
@@ -596,8 +618,9 @@ fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>, mut ws: R
         }
         let p = &you.board.predictor;
         let answered = matches!(p.status, 1 | 3);
+        let j = k;
         for &(k, e) in &ride.last.steps {
-            let Some(before) = ride.prev.get(k).filter(|_| k == 0) else { continue };
+            let Some(before) = ride.prev.get(k).filter(|_| k == j) else { continue };
             if e.got_up.is_some() && !e.respawn {
                 crowd.anticipate_end(&mut out);
             }
@@ -607,25 +630,25 @@ fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>, mut ws: R
                         crowd.anticipate();
                     }
                 } else {
-                    ws.takeoff_retry = true;
+                    ws.takeoff_retry[j] = true;
                 }
             }
         }
         // `takeoff_cue_retry` in the audio frame while racing,
         // `takeoff_cue_clear` otherwise.
-        if frame_dt.is_some() && ws.takeoff_retry && !racing {
-            ws.takeoff_retry = false;
-        } else if frame_dt.is_some() && ws.takeoff_retry && answered {
-            ws.takeoff_retry = false;
+        if frame_dt.is_some() && ws.takeoff_retry[k] && !racing {
+            ws.takeoff_retry[k] = false;
+        } else if frame_dt.is_some() && ws.takeoff_retry[k] && answered {
+            ws.takeoff_retry[k] = false;
             if p.time > 2.0 {
                 crowd.anticipate();
             }
         }
-    }
-    // `audio_rider_finish` (`0x286BC8`), after the rider's ordinary cues:
-    // a level-2 cheer only for the view's focused rider (here rider 0).
-    if ride.last.finished.contains(&0) {
-        crowd.cheer(2, levels, &mut out);
+        // `audio_rider_finish` (`0x286BC8`), after the rider's ordinary
+        // cues: a level-2 cheer only for the view's focused rider.
+        if ride.last.finished.contains(&k) {
+            crowd.cheer(2, levels, &mut out);
+        }
     }
     // The audio frame's records (`wtrig_instances_update`, nothing while
     // the sound object is paused, `+0x5FB0`) and crowd (`crowd_tick`).
@@ -633,7 +656,7 @@ fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>, mut ws: R
         if !frame.paused() {
             ws.manager.frame(infos, &mut ws.crowds, &mut out);
         }
-        for c in &mut ws.crowds {
+        for c in &mut ws.crowds[..players] {
             c.update(levels, &mut out);
             // The voices' callback before their 3D update: the cheer's bend.
             if let Some(dt) = voices_dt {
@@ -650,14 +673,19 @@ fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>, mut ws: R
         }
     }
     // The audio frame's 3D update.
-    let listener = Listener::new(cam.view, cam.look);
+    // Each voice heard by its view's camera.
+    let mut listeners = vec![Listener::new(cam.view, cam.look)];
+    if let Some(c) = ride.second.as_ref().and_then(|s| s.camera.as_ref()) {
+        listeners.push(Listener::new(c.view, c.look));
+    }
+    let listener_of = |v: usize| &listeners[v.min(listeners.len() - 1)];
     if let Some(dt) = voices_dt {
         ws.voices.retain(|_, p| {
             if !p.voice.playing() {
                 return false;
             }
             if let Some(at) = p.at {
-                let h = p.spatial.update(listener.place(at), p.volume, dt);
+                let h = p.spatial.update(listener_of(p.view).place(at), p.volume, dt);
                 p.voice.hear(&h, mixer.voice(p.cat));
             } else if !p.stopped {
                 let gain = mixer.voice(p.cat);
@@ -678,7 +706,7 @@ fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>, mut ws: R
             if !seq.playing(s.handle) {
                 return false;
             }
-            let h = s.spatial.update(listener.place(s.at), s.volume, dt);
+            let h = s.spatial.update(listener_of(s.view).place(s.at), s.volume, dt);
             if !s.stopped {
                 let level = mixer.voice(s.cat).level(h.volume);
                 if ssx3_audio::snd::level_moves(s.sent, level) {

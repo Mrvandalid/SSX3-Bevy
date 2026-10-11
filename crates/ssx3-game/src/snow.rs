@@ -27,7 +27,7 @@ use bevy::render::{Extract, ExtractSchedule, GpuResourceAppExt, Render, RenderAp
 use bevy::shader::{Shader, ShaderDefVal};
 use ssx3_fx::snow::{Snowfall, View, WeatherQuery};
 
-use crate::fog::{FogPass, Painters, camera_place};
+use crate::fog::{FogPass, Painters, view_places};
 use crate::glow::GlowPass;
 
 pub struct SnowPlugin;
@@ -52,16 +52,15 @@ impl Plugin for SnowPlugin {
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SnowPass;
 
-/// The camera's weather query (effects record 6's `+0x20`), the boxes, the
-/// eye last frame (cm; `snowfall_new` starts it at the origin) and this
-/// frame's flakes. The boxes' gusts draw from the effects' generator
+/// Each view's camera's weather query (effects records 6 and 7's `+0x20`),
+/// the boxes (a set a view with two players) and this frame's flakes, a list
+/// a view. The boxes' gusts draw from the effects' generator
 /// (gp+0xA24), which the riders' effects share (`crate::trail::Trails`).
 #[derive(Resource)]
 struct Snow {
-    query: WeatherQuery,
+    query: [WeatherQuery; 2],
     fall: Snowfall,
-    last_eye: Vec3,
-    flakes: Vec<SnowFlake>,
+    flakes: [Vec<SnowFlake>; 2],
 }
 
 /// A flake to draw: its centre (Bevy metres), half its side (metres), its
@@ -79,12 +78,13 @@ struct SnowFlake {
 #[derive(Resource)]
 struct SnowArt(Handle<Image>);
 
-fn setup(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Assets<Image>>, mut clock: ResMut<crate::rand_clock::RandClock>) {
+fn setup(mut commands: Commands, args: Res<crate::Args>, setup: Option<Res<crate::mode::RaceSetup>>, mut images: ResMut<Assets<Image>>, mut clock: ResMut<crate::rand_clock::RandClock>) {
     if args.plain || args.anim.is_some() {
         return;
     }
-    // The boxes' seeds are `rand_clock`'s.
-    commands.insert_race_resource(Snow { query: WeatherQuery::default(), fall: Snowfall::new(|| clock.draw()), last_eye: Vec3::ZERO, flakes: Vec::new() });
+    // The boxes' seeds are `rand_clock`'s; a second set with two players.
+    let players = setup.as_deref().map_or(1, |s| crate::views::players(&args, s));
+    commands.insert_race_resource(Snow { query: [WeatherQuery::default(); 2], fall: Snowfall::new(players, || clock.draw()), flakes: [Vec::new(), Vec::new()] });
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
     let Ok(data) = std::fs::read(extracted.join("DATA/TEXTURES/PARTICLE.SSH")) else { return };
     let Some(img) = ssx3_formats::ssh::decode_raw(&data).unwrap_or_default().into_iter().find(|i| i.short_name == "sfal") else { return };
@@ -95,8 +95,8 @@ fn setup(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asse
 /// `snowfall_tick`, in object group 2 after the riders' tick (`FixedLast`,
 /// the SnowFall object ahead of the splashes: `gamemodule_load` makes it
 /// after them and the object manager puts each new object first, `0x3546D0`):
-/// the camera's weather at the eye, on the location of the last patch your
-/// rider stood on (gp+0x788), then each box's step.
+/// each view's camera's weather at its eye, on the location of the last
+/// patch your rider stood on (gp+0x788), then each box's step.
 fn tick(
     ride: Option<Res<crate::ride::Ride>>,
     painters: Option<Res<Painters>>,
@@ -106,12 +106,20 @@ fn tick(
     mut trails: ResMut<crate::trail::Trails>,
 ) {
     let (Some(painters), Some(mut snow)) = (painters, snow) else { return };
-    let Some((eye, location)) = camera_place(&ride, &cameras, &args) else { return };
+    let places = view_places(&ride, &cameras, &args);
+    if places[0].is_none() {
+        return;
+    }
     let snow = &mut *snow;
-    let weather = snow.query.at(painters.0.get(&location), eye.0, eye.1);
+    let mut weather = [None; 2];
+    for ((w, query), place) in weather.iter_mut().zip(&mut snow.query).zip(places) {
+        let Some((eye, location)) = place else { continue };
+        *w = Some(query.at(painters.0.get(&location), eye.0, eye.1));
+    }
     // gp+0xA88: a cinematic's cue list holds the snow off.
     let cued = ride.as_ref().is_some_and(|r| r.cine.nis.snow_off);
-    snow.fall.tick(&weather, cued, &mut trails.rand);
+    let views = ride.as_ref().map_or(1, |r| crate::views::count(r));
+    snow.fall.tick(&weather, views, cued, &mut trails.rand);
 }
 
 /// A Bevy vector in game axes (x, y, z) = Bevy (x, −z, y).
@@ -119,25 +127,34 @@ fn game(v: Vec3) -> Vec3 {
     Vec3::new(v.x, -v.z, v.y)
 }
 
-/// `snowfall_draw`: the boxes follow the camera's movement and lay out
-/// their flakes around its eye.
-fn lay_out(cameras: Query<(&GlobalTransform, &Projection), crate::views::MainView>, snow: Option<ResMut<Snow>>) {
+/// `snowfall_draw` (`0x2E5D30`), per view drawn: the view's boxes follow its
+/// camera's movement and lay out their flakes around its eye.
+#[allow(clippy::type_complexity)]
+fn lay_out(cameras: Query<(&GlobalTransform, &Projection, &Camera, Has<crate::views::SecondView>), Or<(crate::views::MainView, With<crate::views::SecondView>)>>, snow: Option<ResMut<Snow>>) {
     let Some(mut snow) = snow else { return };
-    snow.flakes.clear();
-    let Some((camera, projection)) = cameras.iter().next() else { return };
-    let (near, far) = match projection {
-        Projection::Custom(c) => c.get::<crate::projection::Clipped>().map_or((30.0, 30000.0), |p| (p.near * 100.0, p.far * 100.0)),
-        _ => (30.0, 30000.0),
-    };
-    let eye = game(camera.translation()) * 100.0;
-    let moved = eye - snow.last_eye;
-    snow.last_eye = eye;
-    let view = View { forward: game(camera.forward().into()), near, far };
-    let flakes = snow.fall.draw(moved, &view);
-    snow.flakes = flakes
-        .into_iter()
-        .map(|f| SnowFlake { centre: crate::world::to_bevy((eye + f.pos).to_array()), half: f.half / 100.0, rgba: f.rgba, clipped: f.clipped })
-        .collect();
+    let snow = &mut *snow;
+    for f in &mut snow.flakes {
+        f.clear();
+    }
+    let mut first = true;
+    for (camera, projection, c, second) in &cameras {
+        // Player 1's first camera (as before) and player 2's while drawn.
+        if second && !c.is_active || !second && !std::mem::take(&mut first) {
+            continue;
+        }
+        let (near, far) = match projection {
+            Projection::Custom(c) => c.get::<crate::projection::Clipped>().map_or((30.0, 30000.0), |p| (p.near * 100.0, p.far * 100.0)),
+            _ => (30.0, 30000.0),
+        };
+        let eye = game(camera.translation()) * 100.0;
+        let view = View { forward: game(camera.forward().into()), near, far };
+        let v = usize::from(second);
+        let flakes = snow.fall.draw(v, eye, &view);
+        snow.flakes[v] = flakes
+            .into_iter()
+            .map(|f| SnowFlake { centre: crate::world::to_bevy((eye + f.pos).to_array()), half: f.half / 100.0, rgba: f.rgba, clipped: f.clipped })
+            .collect();
+    }
 }
 
 /// The pass reads the scene's depth for its test.
@@ -159,22 +176,27 @@ type SnowVertex = [f32; 13];
 
 #[derive(Resource, Default)]
 struct ExtractedSnow {
-    vertices: Vec<SnowVertex>,
+    /// Each view's.
+    vertices: [Vec<SnowVertex>; 2],
     texture: Option<AssetId<Image>>,
 }
 
 fn extract(snow: Extract<Option<Res<Snow>>>, art: Extract<Option<Res<SnowArt>>>, mut out: ResMut<ExtractedSnow>) {
-    out.vertices.clear();
+    for v in &mut out.vertices {
+        v.clear();
+    }
     out.texture = art.as_ref().map(|a| a.0.id());
     let Some(snow) = snow.as_ref() else { return };
-    for f in &snow.flakes {
+    for (out, flakes) in out.vertices.iter_mut().zip(&snow.flakes) {
+    for f in flakes {
         let p = f.centre;
         let [r, g, b, a] = f.rgba.map(f32::from);
         // From the corner right and up with (0, 0) to the one left and down
         // with (1, 1), as the routine's sprite.
         let v = |cx: f32, cy: f32, u: f32, w: f32| [p.x, p.y, p.z, cx, cy, u, w, r, g, b, a, f.half, f32::from(u8::from(f.clipped))];
         let (a0, a1, b0, b1) = (v(1.0, 1.0, 0.0, 0.0), v(-1.0, 1.0, 1.0, 0.0), v(1.0, -1.0, 0.0, 1.0), v(-1.0, -1.0, 1.0, 1.0));
-        out.vertices.extend_from_slice(&[a0, a1, b0, a1, b1, b0]);
+        out.extend_from_slice(&[a0, a1, b0, a1, b1, b0]);
+    }
     }
 }
 
@@ -255,7 +277,7 @@ impl SpecializedRenderPipeline for SnowPipeline {
 #[derive(Component)]
 struct SnowPipelineId(CachedRenderPipelineId);
 
-fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>, mut pipelines: ResMut<SpecializedRenderPipelines<SnowPipeline>>, pipeline: Res<SnowPipeline>, views: Query<(Entity, &ExtractedView, &Msaa), crate::views::MainView>) {
+fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>, mut pipelines: ResMut<SpecializedRenderPipelines<SnowPipeline>>, pipeline: Res<SnowPipeline>, views: Query<(Entity, &ExtractedView, &Msaa)>) {
     for (entity, view, msaa) in &views {
         let id = pipelines.specialize(&pipeline_cache, &pipeline, SnowKey { format: view.target_format, samples: msaa.samples() });
         commands.entity(entity).insert(SnowPipelineId(id));
@@ -263,13 +285,14 @@ fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>,
 }
 
 /// What the pass reads of a view.
-type SnowView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static SnowPipelineId, &'static Msaa, Option<&'static bevy::render::camera::ExtractedCamera>);
+type SnowView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static SnowPipelineId, &'static Msaa, Option<&'static bevy::render::camera::ExtractedCamera>, Has<crate::views::SecondView>);
 
 fn snow_pass(view: ViewQuery<SnowView>, snow: Res<ExtractedSnow>, snow_pipeline: Res<SnowPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, mut ctx: RenderContext) {
-    if snow.vertices.is_empty() {
+    let (extracted, target, depth, id, msaa, camera, second) = view.into_inner();
+    let vertices = &snow.vertices[usize::from(second)];
+    if vertices.is_empty() {
         return;
     }
-    let (extracted, target, depth, id, msaa, camera) = view.into_inner();
     let Some(pipeline) = pipeline_cache.get_render_pipeline(id.0) else { return };
     let Some(texture) = snow.texture.and_then(|id| images.get(id)) else { return };
     let clip_from_world = extracted.clip_from_world.unwrap_or_else(|| extracted.clip_from_view * extracted.world_from_view.to_matrix().inverse());
@@ -279,15 +302,15 @@ fn snow_pass(view: ViewQuery<SnowView>, snow: Res<ExtractedSnow>, snow_pipeline:
     uniform.extend_from_slice(&[p.x_axis.x, p.y_axis.y, 0.0, 0.0]);
     let device = ctx.render_device().clone();
     let view_buffer = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("snow_view"), contents: &bytes(&uniform), usage: BufferUsages::UNIFORM });
-    let vertices = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("snow_vertices"), contents: &bytes(snow.vertices.as_flattened()), usage: BufferUsages::VERTEX });
+    let buffer = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("snow_vertices"), contents: &bytes(vertices.as_flattened()), usage: BufferUsages::VERTEX });
     let view_group = device.create_bind_group(Some("snow_view"), &pipeline_cache.get_bind_group_layout(&snow_pipeline.view_layout), &BindGroupEntries::single(view_buffer.as_entire_binding()));
     let layout = if msaa.samples() > 1 { &snow_pipeline.texture_layout_msaa } else { &snow_pipeline.texture_layout };
     let texture_group = device.create_bind_group(Some("snow_texture"), &pipeline_cache.get_bind_group_layout(layout), &BindGroupEntries::sequential((&texture.texture_view, &texture.sampler, depth.view())));
     let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor { label: Some("snowfall"), color_attachments: &[Some(target.get_unsampled_color_attachment())], ..default() });
     crate::views::set_viewport(&mut pass, camera);
-    pass.set_vertex_buffer(0, vertices.slice(..));
+    pass.set_vertex_buffer(0, buffer.slice(..));
     pass.set_bind_group(0, &view_group, &[]);
     pass.set_bind_group(1, &texture_group, &[]);
     pass.set_render_pipeline(pipeline);
-    pass.draw(0..snow.vertices.len() as u32, 0..1);
+    pass.draw(0..vertices.len() as u32, 0..1);
 }

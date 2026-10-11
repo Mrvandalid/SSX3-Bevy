@@ -32,7 +32,7 @@ use ssx3_fx::lightning::{Flash, Lightning, Replay};
 use ssx3_fx::snow::WeatherQuery;
 
 use crate::audio::{Audio, Mixer, Voice};
-use crate::fog::{Painters, camera_place};
+use crate::fog::{Painters, view_places};
 use crate::tint::TintPass;
 
 pub struct LightningPlugin;
@@ -58,7 +58,8 @@ impl Plugin for LightningPlugin {
 /// the race's tick it was last stepped at, and the last audio frame taken.
 #[derive(Resource, Default)]
 struct Strikes {
-    weather: WeatherQuery,
+    /// Each view's camera's (records 6 and 7).
+    weather: [WeatherQuery; 2],
     lightning: Lightning,
     thunder: Option<Voice>,
     replay: Replay,
@@ -77,12 +78,26 @@ pub struct LightningFlash(Option<Flash>);
 #[allow(clippy::too_many_arguments)]
 fn strike(ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, crate::views::MainView>, mut strikes: ResMut<Strikes>, args: Res<crate::Args>, mut audio: Audio, mixer: Res<Mixer>, frame: Res<crate::audio::AudioFrame>, mut clock: ResMut<crate::rand_clock::RandClock>) {
     let Some(painters) = painters else { return };
-    let Some((eye, location)) = camera_place(&ride, &cameras, &args) else { return };
+    let places = view_places(&ride, &cameras, &args);
+    if places[0].is_none() {
+        return;
+    }
     let s = &mut *strikes;
     if let Some(ride) = &ride {
         replay_step(s, &ride.race);
     }
-    let chance = s.weather.at(painters.0.get(&location), eye.0, eye.1)[10];
+    // gp+0x153C is one global that `vfx_view_settings_apply` writes for
+    // each view drawn in turn (`vfx_man_tick` `0x2F07C0`), so with two views
+    // the second's weather sets the chance.
+    let mut chance = 0.0;
+    let views = ride.as_ref().map_or(1, |r| crate::views::count(r));
+    for (v, (query, place)) in s.weather.iter_mut().zip(places).enumerate() {
+        let Some((eye, location)) = place else { continue };
+        let w = query.at(painters.0.get(&location), eye.0, eye.1)[10];
+        if v < views {
+            chance = w;
+        }
+    }
     s.lightning.tick(chance, || Lightning::fraction(clock.draw()));
     if frame.take(&mut s.frame_seen).is_some() && s.lightning.thunder() {
         if let Some(v) = s.thunder.take() {

@@ -46,12 +46,13 @@ impl Plugin for SparklePlugin {
     }
 }
 
-/// The camera's Surface setting (view record 6, gfx+0xC4) and this frame's
-/// sparkles: place (Bevy metres) and alpha.
+/// Each view's camera's Surface setting (view records 6 and 7, the
+/// graphics manager's per-view `+0xAC`, `vfx_view_settings_apply`) and this
+/// frame's sparkles in each view: place (Bevy metres) and alpha.
 #[derive(Resource, Default)]
 struct Sparkles {
-    surface: SurfaceQuery,
-    points: Vec<(Vec3, u8)>,
+    surface: [SurfaceQuery; 2],
+    points: [Vec<(Vec3, u8)>; 2],
 }
 
 /// `gltr` (`data/textures/effects.ssh`, the renderer's effect texture 68,
@@ -67,20 +68,14 @@ fn load_art(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<A
     commands.insert_race_resource(SparkleArt(images.add(image)));
 }
 
-/// The camera's Surface query, as its fog query is asked (`crate::fog`).
+/// Each view's camera's Surface query, as its fog query is asked
+/// (`crate::fog`).
 fn query_surface(ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<crate::fog::Painters>>, cameras: Query<&Transform, crate::views::MainView>, mut sparkles: ResMut<Sparkles>, args: Res<crate::Args>) {
     let Some(painters) = painters else { return };
-    let (eye, location) = match &ride {
-        Some(r) => {
-            let Some(c) = &r.camera else { return };
-            ((c.view.x, c.view.y), r.race.painter.location)
-        }
-        None => {
-            let Some(t) = cameras.iter().next() else { return };
-            ((t.translation.x * 100.0, -t.translation.z * 100.0), args.follow.unwrap_or(8))
-        }
-    };
-    sparkles.surface.at(painters.0.get(&location), eye.0, eye.1);
+    for (query, place) in sparkles.surface.iter_mut().zip(crate::fog::view_places(&ride, &cameras, &args)) {
+        let Some((eye, location)) = place else { continue };
+        query.at(painters.0.get(&location), eye.0, eye.1);
+    }
 }
 
 /// A Bevy vector in game axes (x, y, z) = Bevy (x, −z, y).
@@ -88,16 +83,37 @@ fn game(v: Vec3) -> Vec3 {
     Vec3::new(v.x, -v.z, v.y)
 }
 
-/// This frame's sparkles at the camera (`sparkles_draw_all` `0x38D4B8`,
-/// `bezier_draw_sparkles`): the flagged patches of the frame's 8 × 8 list
-/// and its mixed patches with an edge of 8, in that order (`crate::tess`:
-/// at most 50 and 75, of the patches the view's cull kept), their count by
-/// size and the Surface setting, lit by the camera's up axis through the
-/// sparkle matrix.
-fn scatter(terrain: Option<Res<crate::trail::Terrain>>, tess: Option<Res<crate::tess::TerrainTess>>, cameras: Query<(&GlobalTransform, &Projection), crate::views::MainView>, mut sparkles: ResMut<Sparkles>) {
-    sparkles.points.clear();
-    let (Some(terrain), Some(tess), Some((camera, projection))) = (terrain, tess, cameras.iter().next()) else { return };
-    let Some((fov, _)) = crate::projection::fov_aspect(projection) else { return };
+/// This frame's sparkles at each view's camera (`sparkles_draw_all`
+/// `0x38D4B8`, `bezier_draw_sparkles`, in each view's draw): the flagged
+/// patches of the view's 8 × 8 list and its mixed patches with an edge of 8,
+/// in that order (`crate::tess`: at most 50 and 75, of the patches the
+/// view's cull kept), their count by size and the view's Surface setting,
+/// lit by the camera's up axis through the sparkle matrix.
+#[allow(clippy::type_complexity)]
+fn scatter(
+    terrain: Option<Res<crate::trail::Terrain>>,
+    tess: Option<Res<crate::tess::TerrainTess>>,
+    cameras: Query<(&GlobalTransform, &Projection), crate::views::MainView>,
+    second: Query<(&GlobalTransform, &Projection, &Camera), With<crate::views::SecondView>>,
+    mut sparkles: ResMut<Sparkles>,
+) {
+    for p in &mut sparkles.points {
+        p.clear();
+    }
+    let (Some(terrain), Some(tess)) = (terrain, tess) else { return };
+    if let Some((camera, projection)) = cameras.iter().next() {
+        sparkles.points[0] = view_sparkles(&terrain, &tess.lists, camera, projection, sparkles.surface[0].value);
+    }
+    if let (Ok((camera, projection, c)), Some(lists)) = (second.single(), tess.second.as_ref())
+        && c.is_active
+    {
+        sparkles.points[1] = view_sparkles(&terrain, &lists.lists, camera, projection, sparkles.surface[1].value);
+    }
+}
+
+/// One view's sparkles ([`scatter`]).
+fn view_sparkles(terrain: &crate::trail::Terrain, lists: &ssx3_fx::patch_lists::Lists, camera: &GlobalTransform, projection: &Projection, surface: f32) -> Vec<(Vec3, u8)> {
+    let Some((fov, _)) = crate::projection::fov_aspect(projection) else { return Vec::new() };
     let (near, far) = match projection {
         Projection::Custom(c) => c.get::<crate::projection::Clipped>().map_or((30.0, 30000.0), |p| (p.near * 100.0, p.far * 100.0)),
         _ => (30.0, 30000.0),
@@ -109,16 +125,15 @@ fn scatter(terrain: Option<Res<crate::trail::Terrain>>, tess: Option<Res<crate::
     let sy = 1.0 / (fov * 0.5).tan();
     let clip_z = sparkle::clip_z_row(right.z, up.z, forward.z, 0.75 * sy, sy, near, far);
     let light = sparkle::light_direction(&sparkle::sparkle_matrix(eye), clip_z);
-    let surface = sparkles.surface.value;
     let mut points = Vec::new();
-    for patch in tess.lists.finest().filter_map(|f| terrain.0.patch(f.patch as usize)) {
+    for patch in lists.finest().filter_map(|f| terrain.0.patch(f.patch as usize)) {
         if !sparkle::flagged(patch) {
             continue;
         }
         let n = sparkle::count(patch, surface);
         points.extend(sparkle::scatter(patch, n, light).into_iter().map(|s| (crate::world::to_bevy(s.pos.to_array()), s.alpha)));
     }
-    sparkles.points = points;
+    points
 }
 
 /// A sprite corner: the sparkle's place, the corner (±1, ±1), its (u, v)
@@ -127,19 +142,24 @@ type SparkleVertex = [f32; 8];
 
 #[derive(Resource, Default)]
 struct ExtractedSparkles {
-    vertices: Vec<SparkleVertex>,
+    /// Each view's.
+    vertices: [Vec<SparkleVertex>; 2],
     texture: Option<AssetId<Image>>,
 }
 
 fn extract(sparkles: Extract<Res<Sparkles>>, art: Extract<Option<Res<SparkleArt>>>, mut out: ResMut<ExtractedSparkles>) {
-    out.vertices.clear();
+    for v in &mut out.vertices {
+        v.clear();
+    }
     out.texture = art.as_ref().map(|a| a.0.id());
-    for &(p, a) in &sparkles.points {
+    for (out, points) in out.vertices.iter_mut().zip(&sparkles.points) {
+    for &(p, a) in points {
         // From the corner at +half with (0, 0) to the one at −half with
         // (1, 1), as the routine's sprite.
         let v = |cx: f32, cy: f32, u: f32, w: f32| [p.x, p.y, p.z, cx, cy, u, w, f32::from(a)];
         let (a0, a1, b0, b1) = (v(1.0, 1.0, 0.0, 0.0), v(-1.0, 1.0, 1.0, 0.0), v(1.0, -1.0, 0.0, 1.0), v(-1.0, -1.0, 1.0, 1.0));
-        out.vertices.extend_from_slice(&[a0, a1, b0, a1, b1, b0]);
+        out.extend_from_slice(&[a0, a1, b0, a1, b1, b0]);
+    }
     }
 }
 
@@ -212,7 +232,7 @@ impl SpecializedRenderPipeline for SparklePipeline {
 #[derive(Component)]
 struct SparklePipelineId(CachedRenderPipelineId);
 
-fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>, mut pipelines: ResMut<SpecializedRenderPipelines<SparklePipeline>>, pipeline: Res<SparklePipeline>, views: Query<(Entity, &ExtractedView, &Msaa), crate::views::MainView>) {
+fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>, mut pipelines: ResMut<SpecializedRenderPipelines<SparklePipeline>>, pipeline: Res<SparklePipeline>, views: Query<(Entity, &ExtractedView, &Msaa)>) {
     for (entity, view, msaa) in &views {
         let id = pipelines.specialize(&pipeline_cache, &pipeline, SparkleKey { format: view.target_format, samples: msaa.samples() });
         commands.entity(entity).insert(SparklePipelineId(id));
@@ -220,13 +240,14 @@ fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>,
 }
 
 /// What the pass reads of a view.
-type SparkleView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static SparklePipelineId, Option<&'static bevy::render::camera::ExtractedCamera>);
+type SparkleView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static SparklePipelineId, Option<&'static bevy::render::camera::ExtractedCamera>, Has<crate::views::SecondView>);
 
 fn sparkle_pass(view: ViewQuery<SparkleView>, sparkles: Res<ExtractedSparkles>, sparkle_pipeline: Res<SparklePipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, mut ctx: RenderContext) {
-    if sparkles.vertices.is_empty() {
+    let (extracted, target, depth, id, camera, second) = view.into_inner();
+    let points = &sparkles.vertices[usize::from(second)];
+    if points.is_empty() {
         return;
     }
-    let (extracted, target, depth, id, camera) = view.into_inner();
     let Some(pipeline) = pipeline_cache.get_render_pipeline(id.0) else { return };
     let Some(texture) = sparkles.texture.and_then(|id| images.get(id)) else { return };
     let clip_from_world = extracted.clip_from_world.unwrap_or_else(|| extracted.clip_from_view * extracted.world_from_view.to_matrix().inverse());
@@ -238,7 +259,7 @@ fn sparkle_pass(view: ViewQuery<SparkleView>, sparkles: Res<ExtractedSparkles>, 
     uniform.extend_from_slice(&[p.x_axis.x, p.y_axis.y, sparkle::MAX_HALF / 256.0, sparkle::SIZE / 100.0]);
     let device = ctx.render_device().clone();
     let view_buffer = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("sparkle_view"), contents: &bytes(&uniform), usage: BufferUsages::UNIFORM });
-    let vertices = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("sparkle_vertices"), contents: &bytes(sparkles.vertices.as_flattened()), usage: BufferUsages::VERTEX });
+    let vertices = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("sparkle_vertices"), contents: &bytes(points.as_flattened()), usage: BufferUsages::VERTEX });
     let view_group = device.create_bind_group(Some("sparkle_view"), &pipeline_cache.get_bind_group_layout(&sparkle_pipeline.view_layout), &BindGroupEntries::single(view_buffer.as_entire_binding()));
     let texture_group =
         device.create_bind_group(Some("sparkle_texture"), &pipeline_cache.get_bind_group_layout(&sparkle_pipeline.texture_layout), &BindGroupEntries::sequential((&texture.texture_view, &texture.sampler)));
@@ -253,5 +274,5 @@ fn sparkle_pass(view: ViewQuery<SparkleView>, sparkles: Res<ExtractedSparkles>, 
     pass.set_bind_group(0, &view_group, &[]);
     pass.set_bind_group(1, &texture_group, &[]);
     pass.set_render_pipeline(pipeline);
-    pass.draw(0..sparkles.vertices.len() as u32, 0..1);
+    pass.draw(0..points.len() as u32, 0..1);
 }

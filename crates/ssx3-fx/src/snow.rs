@@ -98,6 +98,8 @@ fn wrap(v: f32, size: f32) -> f32 {
 /// A box of falling snow (`SnowBox`, 0xC0 bytes, `snowbox_init` `0x2E4AB0`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SnowBox {
+    /// `+0x00`: the view whose camera it follows and whose weather it takes.
+    pub view: u8,
     /// `+0x04`: 0 the small flakes, 1 the large faint ones.
     pub kind: u8,
     /// `+0x08`: how many flakes the VU walks.
@@ -134,6 +136,7 @@ impl SnowBox {
     /// the box's matrix, which the draw takes as the box's scale).
     pub fn new(size: f32, half: f32, alpha: f32, fall: f32, kind: u8, seeds: [u32; 3]) -> Self {
         SnowBox {
+            view: 0,
             kind,
             count: 0,
             size,
@@ -328,44 +331,70 @@ pub struct Flake {
     pub clipped: bool,
 }
 
-/// `SnowFall` (`snowfall_new` `0x2E5648`) for one player: view 0's six
-/// boxes. Kind 0: sides 1500, 1500, 2000 and 3000 cm, half-size 3, alpha 1,
-/// a fall of 200 cm/s; kind 1: two of 2000, half-size 600 (kept: the weather
-/// doesn't set it), alpha 0.06, a fall of 100.
+/// `SnowFall` (`snowfall_new` `0x2E5648`): view 0's six boxes, and with
+/// more than one player (the game manager's `+0x7C`) view 1's six after
+/// them, their seeds drawn after view 0's. Kind 0: sides 1500, 1500, 2000
+/// and 3000 cm, half-size 3, alpha 1, a fall of 200 cm/s; kind 1: two of
+/// 2000, half-size 600 (kept: the weather doesn't set it), alpha 0.06, a
+/// fall of 100.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Snowfall {
     pub boxes: Vec<SnowBox>,
+    /// Each view's eye at its last draw (`+0x40` + 0x10·view, cm; the
+    /// origin at first).
+    pub last_eye: [Vec3; 2],
+    /// Each view's sixteen values as last taken (`snowfall_tick`'s stack
+    /// block, [`Snowfall::tick`]).
+    held: [Option<[f32; 16]>; 2],
 }
 
 impl Snowfall {
     /// `seeds` stands for `rand_clock`: three draws a box, in order.
-    pub fn new(mut seeds: impl FnMut() -> u32) -> Self {
-        let mut make = |size: f32, half: f32, alpha: f32, fall: f32, kind: u8| SnowBox::new(size, half, alpha, fall, kind, [seeds(), seeds(), seeds()]);
-        let boxes = vec![
-            make(1500.0, 3.0, 1.0, -200.0, 0),
-            make(1500.0, 3.0, 1.0, -200.0, 0),
-            make(2000.0, 3.0, 1.0, -200.0, 0),
-            make(3000.0, 3.0, 1.0, -200.0, 0),
-            make(2000.0, 600.0, 0.06, -100.0, 1),
-            make(2000.0, 600.0, 0.06, -100.0, 1),
-        ];
-        Snowfall { boxes }
+    pub fn new(players: usize, mut seeds: impl FnMut() -> u32) -> Self {
+        let mut boxes = Vec::new();
+        for view in 0..if players > 1 { 2 } else { 1 } {
+            let mut make = |size: f32, half: f32, alpha: f32, fall: f32, kind: u8| SnowBox { view, ..SnowBox::new(size, half, alpha, fall, kind, [seeds(), seeds(), seeds()]) };
+            boxes.extend([
+                make(1500.0, 3.0, 1.0, -200.0, 0),
+                make(1500.0, 3.0, 1.0, -200.0, 0),
+                make(2000.0, 3.0, 1.0, -200.0, 0),
+                make(3000.0, 3.0, 1.0, -200.0, 0),
+                make(2000.0, 600.0, 0.06, -100.0, 1),
+                make(2000.0, 600.0, 0.06, -100.0, 1),
+            ]);
+        }
+        Snowfall { boxes, last_eye: [Vec3::ZERO; 2], held: [None; 2] }
     }
 
-    /// `snowfall_tick`: each box with the camera's weather (gp+0xA88
-    /// `cued`, [`block`]).
-    pub fn tick(&mut self, weather: &[f32; 19], cued: bool, rand: &mut FxRand) {
-        let b = block(weather, cued);
+    /// `snowfall_tick` (`0x2E5AC8`): for each view drawn its camera's
+    /// weather (`weather[v]`, records 6 and 7; gp+0xA88 `cued`, [`block`]),
+    /// then every box, in order, with its view's values. A box of a view not
+    /// drawn (view 1 outside the split) reads a block of the stack the loop
+    /// didn't fill; the port gives it its view's values as last taken (view
+    /// 0's before any), which changes only its gusts' velocities, not the
+    /// generator's draws.
+    pub fn tick(&mut self, weather: &[Option<[f32; 19]>; 2], views: usize, cued: bool, rand: &mut FxRand) {
+        for v in 0..views.min(2) {
+            if let Some(w) = &weather[v] {
+                self.held[v] = Some(block(w, cued));
+            }
+        }
+        let first = self.held[0].unwrap_or_else(|| block(&WEATHER, cued));
+        let blocks = [first, self.held[1].unwrap_or(first)];
         for bx in &mut self.boxes {
-            bx.update(&b, rand);
+            bx.update(&blocks[usize::from(bx.view.min(1))], rand);
         }
     }
 
-    /// `snowfall_draw`: each box follows the camera's movement (cm), then
-    /// lays out its flakes, in the boxes' order.
-    pub fn draw(&mut self, moved: Vec3, view: &View) -> Vec<Flake> {
+    /// `snowfall_draw` (`0x2E5D30`) for view `view`: its boxes follow its
+    /// camera's movement since its last draw (`eye`, cm), then lay out their
+    /// flakes, in the boxes' order.
+    pub fn draw(&mut self, view_index: usize, eye: Vec3, view: &View) -> Vec<Flake> {
+        let slot = view_index.min(1);
+        let moved = eye - self.last_eye[slot];
+        self.last_eye[slot] = eye;
         let mut out = Vec::new();
-        for bx in &mut self.boxes {
+        for bx in self.boxes.iter_mut().filter(|b| usize::from(b.view) == slot) {
             bx.follow(moved);
             bx.flakes(view, &mut out);
         }
@@ -412,9 +441,9 @@ mod tests {
 
     #[test]
     fn the_weather_sets_counts_colours_and_sizes() {
-        let mut fall = Snowfall::new(seeds());
+        let mut fall = Snowfall::new(1, seeds());
         let mut rand = FxRand::default();
-        fall.tick(&weather(0.2, 1.0), false, &mut rand);
+        fall.tick(&[Some(weather(0.2, 1.0)), None], 1, false, &mut rand);
         let small = &fall.boxes[0];
         assert_eq!((small.count, small.half, small.alpha, small.colour), (100, 6.0, 0.9, [1.0; 3]));
         let haze = &fall.boxes[4];
@@ -422,18 +451,45 @@ mod tests {
     }
 
     #[test]
+    fn two_players_have_a_set_of_boxes_each() {
+        let mut fall = Snowfall::new(2, seeds());
+        assert_eq!(fall.boxes.len(), 12);
+        assert!(fall.boxes[..6].iter().all(|b| b.view == 0) && fall.boxes[6..].iter().all(|b| b.view == 1));
+        // The second set's seeds follow the first's.
+        assert_eq!(fall.boxes[6].seeds, {
+            let mut s = seeds();
+            for _ in 0..18 {
+                s();
+            }
+            [s(), s(), s()]
+        });
+        let mut rand = FxRand::default();
+        // One view drawn: view 1's boxes take view 0's values until a block
+        // of their own is taken.
+        fall.tick(&[Some(weather(0.2, 1.0)), Some(weather(0.4, 1.0))], 1, false, &mut rand);
+        assert_eq!((fall.boxes[0].count, fall.boxes[6].count), (100, 100));
+        fall.tick(&[Some(weather(0.2, 1.0)), Some(weather(0.4, 1.0))], 2, false, &mut rand);
+        assert_eq!((fall.boxes[0].count, fall.boxes[6].count), (100, 200));
+        fall.tick(&[Some(weather(0.0, 1.0)), None], 1, false, &mut rand);
+        assert_eq!((fall.boxes[0].count, fall.boxes[6].count), (0, 200));
+        // Each view draws its own boxes and keeps its own eye.
+        fall.draw(1, Vec3::new(100.0, 0.0, 0.0), &VIEW);
+        assert_eq!(fall.last_eye, [Vec3::ZERO, Vec3::new(100.0, 0.0, 0.0)]);
+    }
+
+    #[test]
     fn still_air_lets_the_snow_fall_and_wrap() {
-        let mut fall = Snowfall::new(seeds());
+        let mut fall = Snowfall::new(1, seeds());
         let mut rand = FxRand::default();
         let w = weather(0.2, 0.0);
         for _ in 0..60 {
-            fall.tick(&w, false, &mut rand);
+            fall.tick(&[Some(w), None], 1, false, &mut rand);
         }
         // A second at 200 cm/s (gusts of strength 0); the haze at 100.
         assert!((fall.boxes[0].offset.z + 200.0).abs() < 0.1, "{}", fall.boxes[0].offset);
         assert!((fall.boxes[4].offset.z + 100.0).abs() < 0.1);
         for _ in 0..600 {
-            fall.tick(&w, false, &mut rand);
+            fall.tick(&[Some(w), None], 1, false, &mut rand);
         }
         for b in &fall.boxes {
             assert!(b.offset.abs().max_element() <= b.size * 0.5, "{}", b.offset);

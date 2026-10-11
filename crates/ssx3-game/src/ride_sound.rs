@@ -245,17 +245,31 @@ fn one_shot(slot: &mut Option<Playing>, audio: &mut Audio, s: OneShot, rider: us
 /// placed in the camera object of its view, `GameViewMan+0x04` + 4 × the
 /// voice's `+0x84`): player 1's camera, and player 2's while the screen is
 /// split. `players` is the local humans (the first riders).
-struct Listeners {
-    views: Vec<Listener>,
-    players: usize,
+pub(crate) struct Listeners {
+    pub(crate) views: Vec<Listener>,
+    pub(crate) players: usize,
 }
 
 impl Listeners {
+    /// The race's listeners: each view drawn's camera (player 2's with two
+    /// views), and its human players, the first racers.
+    pub(crate) fn of(ride: &Ride) -> Option<Listeners> {
+        let cam = ride.camera.as_ref()?;
+        let mut views = vec![Listener::new(cam.view, cam.look)];
+        if crate::views::count(ride) == 2
+            && let Some(c) = ride.second.as_ref().and_then(|s| s.camera.as_ref())
+        {
+            views.push(Listener::new(c.view, c.look));
+        }
+        let players = ride.race.racers.iter().take_while(|r| r.board.human).count();
+        Some(Listeners { views, players })
+    }
+
     /// `sound_view_for_rider` (`0x288748`): a local human's own view (its
     /// `+0x870`); any other rider view 0 with one view, else the view whose
     /// camera's eye is nearer (`0x288668`, the second on a tie). A sound on
     /// no rider (the world's) takes view 0.
-    fn for_rider(&self, rider: usize, pos: Vec3) -> usize {
+    pub(crate) fn for_rider(&self, rider: usize, pos: Vec3) -> usize {
         if rider < self.players {
             return rider.min(self.views.len() - 1);
         }
@@ -267,7 +281,7 @@ impl Listeners {
     }
 
     /// `0x288868(m, …)`: some view's camera eye within `m` metres.
-    fn within(&self, p: Vec3, m: f32) -> bool {
+    pub(crate) fn within(&self, p: Vec3, m: f32) -> bool {
         self.views.iter().any(|l| l.within(p, m))
     }
 }
@@ -278,15 +292,7 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, mut timers: 
     let Some(ride) = ride else { return };
     let mixer = &*mixer;
     let gain = |c: usize| mixer.voice(c);
-    let Some(cam) = ride.camera.as_ref() else { return };
-    let mut views = vec![Listener::new(cam.view, cam.look)];
-    if crate::views::count(&ride) == 2
-        && let Some(c) = ride.second.as_ref().and_then(|s| s.camera.as_ref())
-    {
-        views.push(Listener::new(c.view, c.look));
-    }
-    let players = ride.race.racers.iter().take_while(|r| r.board.human).count();
-    let listener = Listeners { views, players };
+    let Some(listener) = Listeners::of(&ride) else { return };
     let racers = &ride.race.racers;
     let rs = &mut *rs;
     // The audio frame, if one follows this tick.

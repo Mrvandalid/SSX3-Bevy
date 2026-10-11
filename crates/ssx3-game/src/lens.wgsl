@@ -9,6 +9,10 @@
 
 struct View {
     clip_from_world: mat4x4<f32>,
+    // The view's viewport on the 512 x 512 frame (x, y, w, h).
+    frame_view: vec4<f32>,
+    // That viewport's texels in the depth texture (x, y, w, h); w 0: all.
+    texels: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> view: View;
@@ -51,8 +55,14 @@ struct Out {
 
 // The scene's depth under a frame pixel: the port's texel at its centre.
 fn scene_depth(x: i32, y: i32) -> f32 {
-    let size = vec2<f32>(textureDimensions(depth_texture));
-    let texel = vec2<i32>((vec2<f32>(f32(x), f32(y)) + 0.5) / 512.0 * size);
+    var origin = vec2<f32>(0.0);
+    var size = vec2<f32>(textureDimensions(depth_texture));
+    if view.texels.z > 0.0 {
+        origin = view.texels.xy;
+        size = view.texels.zw;
+    }
+    let at = (vec2<f32>(f32(x), f32(y)) + 0.5 - view.frame_view.xy) / view.frame_view.zw;
+    let texel = vec2<i32>(origin + at * size);
     return textureLoad(depth_texture, texel, 0);
 }
 

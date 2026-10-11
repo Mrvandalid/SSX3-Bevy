@@ -431,19 +431,26 @@ const RAIL_MILESTONES: [(f32, u32); 11] = [
 
 /// The milestones `value` has passed since `next`, as bonus points; each
 /// one's message (`trick_milestone`, `0x119210`: those showing taken off,
-/// this one's `id` for 1.5 s with its bonus and threshold).
-fn milestones(value: f32, table: &[(f32, u32)], next: &mut usize, posts: &mut Vec<Post>, id: u8) -> u32 {
+/// this one's `id` for 1.5 s with its bonus × the points scale, rounded,
+/// and threshold).
+fn milestones(value: f32, table: &[(f32, u32)], next: &mut usize, posts: &mut Vec<Post>, id: u8, scale: f32) -> u32 {
     let mut bonus = 0;
     while let Some(&(at, points)) = table.get(*next) {
         if value < at {
             break;
         }
+        let points = (points as f32 * scale + 0.5) as u32;
         bonus += points;
         *next += 1;
         posts.extend((msg::BIG_AIR..=msg::LONG_GRAB).map(Post::Clear));
         posts.push(Post::Show { id, duration: 1.5, points: points as i32, value: at as i32 });
     }
     bonus
+}
+
+/// The points scale a rider's rules give ([`Tricks::scale`]).
+fn points_scale(rules: &RiderRules) -> f32 {
+    if rules.half_points { 0.5 } else { 1.0 }
 }
 
 /// Points from the meter accumulator as the game rounds them (`0x117990`):
@@ -660,6 +667,8 @@ pub struct Tricks {
     /// The last ten tricks landed, for the repeat penalty.
     history: std::collections::VecDeque<Descriptor>,
     pub score: u32,
+    /// The base the run score follows (`trick+0x1C8`, [`Tricks::set_base`]).
+    base: i32,
     /// The points of sequences cut short by a reset (`trick+0x1A4`,
     /// `trick_reset_to_path`): banked here, not in the score, and read
     /// nowhere found.
@@ -943,7 +952,7 @@ impl Tricks {
             if let Some(piece) = &mut self.stall {
                 piece.time += dt;
                 self.acc += 0.05 * dt;
-                piece.bonus += milestones(piece.time, &STALL_MILESTONES, &mut piece.next, &mut self.posts, msg::LONG_PLANT);
+                piece.bonus += milestones(piece.time, &STALL_MILESTONES, &mut piece.next, &mut self.posts, msg::LONG_PLANT, points_scale(&self.rules));
             }
             if landing.is_some() {
                 self.last.clone_from(&landing);
@@ -1073,7 +1082,7 @@ impl Tricks {
             if board.normal.z < 0.0 {
                 self.extra += board.speed() * dt * RAIL_UPSIDE_DOWN;
             }
-            piece.bonus += milestones(piece.dist, &RAIL_MILESTONES, &mut piece.next, &mut self.posts, msg::LONG_RAIL);
+            piece.bonus += milestones(piece.dist, &RAIL_MILESTONES, &mut piece.next, &mut self.posts, msg::LONG_RAIL, points_scale(&self.rules));
             // A rail spin plays out (its end behaviour 6: the grind anim; in
             // the anim update, its time summed as the EE sums it). Spins
             // start in the state step ([`Tricks::state_input`]).
@@ -1272,10 +1281,10 @@ impl Tricks {
         if let (Some(id), Some(held_for)) = (self.held, &mut self.held_for) {
             *held_for += dt;
             self.acc += TRICKS[id].1 as f32 * 1e-4 * dt;
-            self.bonus += milestones(*held_for, &HOLD_MILESTONES, &mut self.hold_next, &mut self.posts, msg::LONG_GRAB);
+            self.bonus += milestones(*held_for, &HOLD_MILESTONES, &mut self.hold_next, &mut self.posts, msg::LONG_GRAB, points_scale(&self.rules));
         }
         self.air += dt;
-        self.bonus += milestones(self.air, &AIR_MILESTONES, &mut self.air_next, &mut self.posts, msg::BIG_AIR);
+        self.bonus += milestones(self.air, &AIR_MILESTONES, &mut self.air_next, &mut self.posts, msg::BIG_AIR, points_scale(&self.rules));
         // The trick modifiers (`trick_hud_tick`, `0x117FE0`): the human
         // player's alone (only its trick object has a HUD block), worth
         // 0.000833333354 × their value a tick (500 points a second per unit).
@@ -1772,7 +1781,7 @@ impl Tricks {
         // `trick_sequence_end` (`0x11A228`) takes off the jump's messages
         // and, with points, posts the named combination's bonus.
         self.posts.extend([1, 2, 4].into_iter().chain(msg::BIG_AIR..=msg::LONG_GRAB).map(Post::Clear));
-        let scoring = points_of(self.acc) > 0;
+        let scoring = self.points_so_far(self.acc) > 0;
         let mut repeats = 0;
         if let Some(d) = &mut descriptor {
             let named = d.named_combo();
@@ -1785,11 +1794,11 @@ impl Tricks {
             repeats = if stall.is_some() { 0 } else { self.history.iter().filter(|&&h| h == *d).count() as u32 };
             self.remember(*d);
         }
-        let base = points_of(self.acc);
+        let base = self.points_so_far(self.acc);
         // The score's points by the multiplier (`0x117990`: the points
-        // scale, 1 here, × the multiplier × the accumulator × 10,000,
-        // down to tens); the combo's without it.
-        let scored = points_of(self.acc * self.multiplier.max(1.0));
+        // scale × the multiplier × the accumulator × 10,000, down to
+        // tens); the combo's without it.
+        let scored = points_of(self.scale() * self.multiplier.max(1.0) * self.acc);
         let points = scored / (repeats + 1);
         // The bonus `+0x1C` paid with it, and gone (a rail landed on pays
         // only what it gathers itself).
@@ -2275,7 +2284,7 @@ impl Tricks {
         }
         if let Some(piece) = &mut self.press_piece {
             piece.time += dt;
-            piece.bonus += milestones(piece.time, &PRESS_MILESTONES, &mut piece.next, &mut self.posts, msg::LONG_PRESS);
+            piece.bonus += milestones(piece.time, &PRESS_MILESTONES, &mut piece.next, &mut self.posts, msg::LONG_PRESS, points_scale(&self.rules));
         }
         None
     }
@@ -2358,7 +2367,7 @@ impl Tricks {
     /// points so far (`0x117948`), its bonus (`trick+0x1C`, `0x117908`) and
     /// milestones (`+0x84`).
     pub fn hud_points(&self) -> (u32, u32, u32) {
-        (points_of(self.acc), points_of(self.extra), self.bonus)
+        (self.points_so_far(self.acc), points_of(self.extra), self.bonus)
     }
 
     /// The combo (`trick+0x9C`, `+0xA0`, `+0xA4`): tricks, pot and timer.
@@ -2376,7 +2385,7 @@ impl Tricks {
     /// place of what it sums: the sequence's points, the combo's pot, and
     /// the bonuses (the milestones' and the rail's).
     fn bank_messages(&mut self) {
-        let points = points_of(self.acc);
+        let points = self.points_so_far(self.acc);
         if points > 0 {
             self.posts.push(Post::Clear(1));
             self.show(msg::BANKED, 1.5, points as i32, 0);
@@ -2519,15 +2528,40 @@ impl Tricks {
     }
 
     /// Points picked up (native 27 kind 6, `0x10E8B8` → `trick_add_points`
-    /// `0x119608`): the value × the points scale (1 here), rounded, into
+    /// `0x119608`): the value × the points scale, rounded, into
     /// the score with the landing's message (0x23, 2.5 s) and the pop (0.7
     /// s); the meter gains nothing; the sound.
     pub fn add_points(&mut self, value: f32) {
-        let points = (value + 0.5) as i32;
+        let points = (value * self.scale() + 0.5) as i32;
         self.show(msg::LANDED, 2.5, points, 0);
         self.show(msg::POP, 0.7, points, 0);
         self.score = self.score.saturating_add_signed(points);
         self.posts.push(Post::Sound(TrickSound::Effect { kind: 3, amount: 1.0 }));
+    }
+
+    /// The points scale (`trick+0x1C4`, set by `rider_apply_cheats`
+    /// `0x12B498`): 0.5 with the player's half points handicap (the
+    /// bragging rights' bit 2), else 1. Read only by the points so far
+    /// (`0x117948`), the scored points (`0x117990`), the milestones
+    /// (`0x119210`) and the scripts' awards (`0x119608`).
+    pub fn scale(&self) -> f32 {
+        points_scale(&self.rules)
+    }
+
+    /// `trick_points_so_far` (`0x117948`): the points scale × the
+    /// accumulator × 10,000 + 5, down to tens.
+    fn points_so_far(&self, acc: f32) -> u32 {
+        points_of(self.scale() * acc)
+    }
+
+    /// `trick_set_base` (`0x117520`, the cheats' starting points, the
+    /// bragging rights' start in a hole): the run score moves with the new
+    /// base (`+0x198` += base − `+0x1C8`); the base kept (`+0x1C8`), which
+    /// `trick_stats_reset` (`0x1175B8`) puts the score back to. The game's
+    /// run score is an int; the port's is held at 0 below it.
+    pub fn set_base(&mut self, base: i32) {
+        self.score = self.score.saturating_add_signed(base - self.base);
+        self.base = base;
     }
 
     /// A meter gain from the world (native 27 kind 4: `rider_meter_add`
@@ -3160,16 +3194,34 @@ mod tests {
     }
 
     #[test]
+    fn half_points_and_a_hole() {
+        let mut t = Tricks::default();
+        t.rules.half_points = true;
+        assert_eq!(t.scale(), 0.5);
+        // Milestones and awards × 0.5, rounded; the points so far too.
+        let (mut next, mut posts) = (0, Vec::new());
+        assert_eq!(milestones(8.1, &AIR_MILESTONES, &mut next, &mut posts, msg::BIG_AIR, t.scale()), 5_000);
+        assert_eq!(t.points_so_far(0.1234), 620);
+        t.add_points(301.0);
+        assert_eq!(t.score, 151);
+        // The run score follows the base.
+        t.set_base(3000);
+        assert_eq!(t.score, 3151);
+        t.set_base(1000);
+        assert_eq!(t.score, 151 + 1000);
+    }
+
+    #[test]
     fn milestones_pay_for_long_air() {
         let (mut next, mut posts) = (0, Vec::new());
-        assert_eq!(milestones(5.9, &AIR_MILESTONES, &mut next, &mut posts, msg::BIG_AIR), 0);
+        assert_eq!(milestones(5.9, &AIR_MILESTONES, &mut next, &mut posts, msg::BIG_AIR, 1.0), 0);
         assert!(posts.is_empty());
-        assert_eq!(milestones(8.1, &AIR_MILESTONES, &mut next, &mut posts, msg::BIG_AIR), 10_000);
+        assert_eq!(milestones(8.1, &AIR_MILESTONES, &mut next, &mut posts, msg::BIG_AIR, 1.0), 10_000);
         // Each crossing's message: those showing off, then "BIG AIR" with its
         // bonus and threshold.
         let shown: Vec<_> = posts.iter().filter_map(|p| match p { Post::Show { id, points, value, .. } => Some((*id, *points, *value)), _ => None }).collect();
         assert_eq!(shown, [(msg::BIG_AIR, 5000, 6), (msg::BIG_AIR, 5000, 8)]);
-        assert_eq!(milestones(12.0, &AIR_MILESTONES, &mut next, &mut posts, msg::BIG_AIR), 10_000);
+        assert_eq!(milestones(12.0, &AIR_MILESTONES, &mut next, &mut posts, msg::BIG_AIR, 1.0), 10_000);
         assert_eq!(grab_index(L1 | R2).map(|g| NAMES[GRAB_TRICKS[g]]), Some("Stiffy"));
     }
 

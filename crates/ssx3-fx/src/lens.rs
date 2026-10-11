@@ -205,6 +205,9 @@ pub struct Camera<F: Fn(Vec3) -> Vec4> {
     pub near: f32,
     pub far: f32,
     pub to_clip: F,
+    /// The view's viewport on the frame (x, y, w, h in pixels, `gfx`
+    /// vtable `+0xE4`): [`VIEWPORT`] with one view; each half with two.
+    pub viewport: [f32; 4],
 }
 
 impl<F: Fn(Vec3) -> Vec4> Camera<F> {
@@ -216,11 +219,14 @@ impl<F: Fn(Vec3) -> Vec4> Camera<F> {
     }
 
     /// Where a point falls on the frame (`+0x2E4`, `0x37D860`): whole pixels
-    /// from the top left, truncated.
+    /// from the frame's top left (the GS's coordinate less 2048 − half the
+    /// frame), truncated; `to_clip` is the view's, so its clip space spans
+    /// the viewport.
     fn pixel(&self, p: Vec3) -> Vec2 {
         let c = (self.to_clip)(p);
         let ndc = Vec2::new(c.x, c.y) / c.w;
-        Vec2::new(((ndc.x + 1.0) * 0.5 * FRAME).trunc(), ((1.0 - ndc.y) * 0.5 * FRAME).trunc())
+        let [x, y, w, h] = self.viewport;
+        Vec2::new((x + (ndc.x + 1.0) * 0.5 * w).trunc(), (y + (1.0 - ndc.y) * 0.5 * h).trunc())
     }
 }
 
@@ -377,7 +383,7 @@ pub fn sun<F: Fn(Vec3) -> Vec4>(sun: &Sun, flare: f32, camera: &Camera<F>) -> Op
     let at = camera.pixel(point);
     let mut sprites = Vec::new();
     if sun.intensity <= 0.0 {
-        return Some(SunDraw { sprites, test: DepthTest::sun(at, VIEWPORT), point });
+        return Some(SunDraw { sprites, test: DepthTest::sun(at, camera.viewport), point });
     }
     if let Some(texture) = texture_name(sun.texture + 51) {
         let uv = [Vec2::ZERO, Vec2::ONE];
@@ -389,7 +395,7 @@ pub fn sun<F: Fn(Vec3) -> Vec4>(sun: &Sun, flare: f32, camera: &Camera<F>) -> Op
         let half = size * 300.0;
         sprites.push(Sprite { corners: square(centre + (at - centre) * place, half), uv, rgb: gs_rgb([c[1], c[2], c[3]]), alpha: [c[0], flare], texture: "lens" });
     }
-    Some(SunDraw { sprites, test: DepthTest::sun(at, VIEWPORT), point })
+    Some(SunDraw { sprites, test: DepthTest::sun(at, camera.viewport), point })
 }
 
 /// A glow's kind (the halo's flags & 0x70; `lensfx_glow_update`,
@@ -471,12 +477,12 @@ pub fn glow<F: Fn(Vec3) -> Vec4>(halo: &Halo, camera: &Camera<F>) -> Option<Glow
     }
     let at = camera.pixel(p);
     let z = glow_depth(&Projection::new(camera.near, camera.far), (p - camera.eye).dot(camera.forward));
-    let (a, b) = billboard_axes(glow_angle(at.x, VIEWPORT), camera.right, camera.up);
+    let (a, b) = billboard_axes(glow_angle(at.x, camera.viewport), camera.right, camera.up);
     let corners = billboard(at, camera.pixel(p + a * kind.size), camera.pixel(p + b * kind.size));
     let rgb = gs_rgb(Vec3::from_array(halo.colour).normalize_or_zero().to_array());
     let sprite = Sprite { corners, uv: [Vec2::ZERO, Vec2::ONE], rgb, alpha: [1.0, 1.0], texture: kind.texture };
     if z > GLOW_NEAR {
-        Some(GlowDraw { sprite, test: Some(DepthTest::glow(at, z, VIEWPORT)), point: p - camera.forward * kind.test })
+        Some(GlowDraw { sprite, test: Some(DepthTest::glow(at, z, camera.viewport)), point: p - camera.forward * kind.test })
     } else {
         Some(GlowDraw { sprite, test: None, point: p })
     }
@@ -559,7 +565,7 @@ mod tests {
 
     #[test]
     fn flares_line_up_through_the_centre() {
-        let camera = Camera { eye: Vec3::ZERO, right: Vec3::X, up: Vec3::Z, forward: Vec3::Y, near: 30.0, far: 30000.0, to_clip: |p: Vec3| Vec4::new(p.x, p.z, 30.0, p.y) };
+        let camera = Camera { eye: Vec3::ZERO, right: Vec3::X, up: Vec3::Z, forward: Vec3::Y, near: 30.0, far: 30000.0, to_clip: |p: Vec3| Vec4::new(p.x, p.z, 30.0, p.y), viewport: VIEWPORT };
         // Straight ahead: everything at the centre.
         let s = Sun { elevation: 0.0, azimuth: 90.0, ..Sun::default() };
         let d = sun(&s, 0.85, &camera).unwrap();
@@ -598,7 +604,7 @@ mod tests {
             Vec2::new(8.0, 7.0),
             Vec2::new(12.0, 7.0)
         ]);
-        let camera = Camera { eye: Vec3::ZERO, right: Vec3::X, up: Vec3::Z, forward: Vec3::Y, near: 30.0, far: 30000.0, to_clip: |p: Vec3| Vec4::new(p.x, p.z, 30.0, p.y) };
+        let camera = Camera { eye: Vec3::ZERO, right: Vec3::X, up: Vec3::Z, forward: Vec3::Y, near: 30.0, far: 30000.0, to_clip: |p: Vec3| Vec4::new(p.x, p.z, 30.0, p.y), viewport: VIEWPORT };
         let near = Halo { flags: 0x10, colour: [0.0, 0.0, 2.0], position: [0.0, 1000.0, 0.0] };
         let g = glow(&near, &camera).unwrap();
         assert_eq!((g.sprite.texture, g.sprite.rgb), ("shal", [0, 0, 128]));

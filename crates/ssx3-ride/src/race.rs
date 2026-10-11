@@ -438,6 +438,7 @@ impl Race {
     /// made; the fields stay through a restart, whose `rider_meter_start`
     /// sets the meter from them): the meter's drain mode, start, mask and
     /// the Uber flags, the start delay ([`crate::rules::Rules::rider`]),
+    /// the points scale and the starting points ([`Tricks::set_base`]),
     /// No Knockdowns, and Super AI ([`ai::Brain::super_ai`]).
     fn apply_rules(&mut self) {
         let rules = self.rules;
@@ -446,6 +447,9 @@ impl Race {
             let slot = matches!(r.control, Control::Player).then_some(k);
             r.tricks.rules = rules.rider_slot(slot);
             r.tricks.meter = r.tricks.rules.meter_start();
+            // The player's starting points (`trick_set_base`, the word's
+            // `+4`; 0 for an AI rider).
+            r.tricks.set_base(r.tricks.rules.start_points);
             r.board.no_knockdowns = rules.no_knockdowns();
             r.board.recover_difficulty = r.tricks.rules.recover;
             r.board.stats.level = r.tricks.rules.level;

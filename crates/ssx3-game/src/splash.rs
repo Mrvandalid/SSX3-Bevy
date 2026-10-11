@@ -30,7 +30,7 @@ use ssx3_fx::splash::{SCREEN, Splash, TEXTURES};
 use std::collections::HashMap;
 use std::ops::Range;
 
-use crate::fog::{Painters, camera_place};
+use crate::fog::{Painters, view_places};
 use crate::glow::GlowPass;
 
 pub struct SplashPlugin;
@@ -60,12 +60,14 @@ pub struct SplashTick;
 #[derive(Resource, Default)]
 pub(crate) struct SplashRequests(pub Vec<(f32, Vec3)>);
 
-/// The view's lens, the camera's weather query and the drops' textures
-/// (`effects.ssh`'s `ices` and `icel`, the renderer's 66 and 67).
+/// Each view's lens (`gamemodule_load` makes one for each of two views
+/// whatever the players, `0x22F308`) and camera's weather query, and the
+/// drops' textures (`effects.ssh`'s `ices` and `icel`, the renderer's 66
+/// and 67).
 #[derive(Resource)]
 struct Lens {
-    splash: Splash,
-    query: WeatherQuery,
+    splash: [Splash; 2],
+    query: [WeatherQuery; 2],
     art: HashMap<u8, Handle<Image>>,
 }
 
@@ -81,13 +83,17 @@ fn setup(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asse
         let Some(img) = decoded.iter().find(|i| i.short_name == name) else { continue };
         art.insert(index, images.add(Image::new(Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }, TextureDimension::D2, img.rgba.clone(), TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD)));
     }
-    commands.insert_race_resource(Lens { splash: Splash::default(), query: WeatherQuery::default(), art });
+    commands.insert_race_resource(Lens { splash: [Splash::default(), Splash::default()], query: [WeatherQuery::default(); 2], art });
 }
 
 /// After the riders' effects (`FixedLast`): the requests as the riders'
-/// tick made them, then object group 2's snowfall (its weather 0 for the
-/// lens, `0x2F4058`) and `splash_tick` with the camera's eye as drawn, the
-/// effects' generator shared with the trails and the spray, and `rand_clock`.
+/// tick made them (`splash_request` `0x2F3E40`: to each view drawn), then
+/// object group 2's snowfall (each view drawn its weather 0 for its lens,
+/// `0x2F4058`) and `splash_tick` (`0x2F3708`) for each view drawn with its
+/// camera's eye as drawn, the effects' generator shared with the trails and
+/// the spray, and `rand_clock`. The objects tick newest first and view 1's
+/// lens is made after view 0's (`gamemodule_load`, `0x22F2B8`), so view 1's
+/// ticks first.
 #[allow(clippy::too_many_arguments)]
 fn tick(
     ride: Option<Res<crate::ride::Ride>>,
@@ -100,16 +106,31 @@ fn tick(
     mut clock: ResMut<crate::rand_clock::RandClock>,
 ) {
     let asked = std::mem::take(&mut requests.0);
-    let (Some(mut lens), Some(eye)) = (lens, ride.as_ref().and_then(|r| r.camera.as_ref()).map(|c| c.view)) else { return };
+    let (Some(mut lens), Some(ride)) = (lens, ride) else { return };
+    let eyes = [ride.camera.as_ref().map(|c| c.view), ride.second.as_ref().and_then(|s| s.camera.as_ref()).map(|c| c.view)];
+    if eyes[0].is_none() {
+        return;
+    }
+    let views = crate::views::count(&ride);
     let lens = &mut *lens;
     for (strength, place) in asked {
-        lens.splash.request(strength, place);
+        for splash in &mut lens.splash[..views] {
+            splash.request(strength, place);
+        }
     }
-    if let (Some(painters), Some((at, location))) = (painters, camera_place(&ride, &cameras, &args)) {
-        let weather = lens.query.at(painters.0.get(&location), at.0, at.1);
-        lens.splash.snowfall(weather[0]);
+    let ride = Some(ride);
+    if let Some(painters) = painters {
+        let places = view_places(&ride, &cameras, &args);
+        for v in 0..views {
+            let Some((at, location)) = places[v] else { continue };
+            let weather = lens.query[v].at(painters.0.get(&location), at.0, at.1);
+            lens.splash[v].snowfall(weather[0]);
+        }
     }
-    lens.splash.tick(eye, &mut trails.rand, &mut || clock.draw());
+    for v in (0..views).rev() {
+        let Some(eye) = eyes[v] else { continue };
+        lens.splash[v].tick(eye, &mut trails.rand, &mut || clock.draw());
+    }
 }
 
 /// A corner as the pass takes it: the screen place (normalised device
@@ -119,14 +140,23 @@ type SplashVertex = [f32; 8];
 /// This frame's drops as triangle lists, one range per texture run.
 #[derive(Resource, Default)]
 struct ExtractedSplash {
-    vertices: Vec<SplashVertex>,
-    draws: Vec<(u8, Range<u32>)>,
+    /// Each view's (`splash_draw` `0x2F3B50`: the current view's drops, on
+    /// a 640 × 480 orthographic view over that view).
+    views: [ViewDrops; 2],
     textures: HashMap<u8, AssetId<Image>>,
 }
 
+#[derive(Default)]
+struct ViewDrops {
+    vertices: Vec<SplashVertex>,
+    draws: Vec<(u8, Range<u32>)>,
+}
+
 fn extract(lens: Extract<Option<Res<Lens>>>, inspect: Extract<Option<Res<crate::inspect::Inspect>>>, mut out: ResMut<ExtractedSplash>) {
-    out.vertices.clear();
-    out.draws.clear();
+    for v in &mut out.views {
+        v.vertices.clear();
+        v.draws.clear();
+    }
     let Some(lens) = lens.as_ref() else { return };
     // The drops are on the race camera's lens: none over the inspection
     // camera's view (`crate::inspect`).
@@ -135,7 +165,8 @@ fn extract(lens: Extract<Option<Res<Lens>>>, inspect: Extract<Option<Res<crate::
     }
     out.textures = lens.art.iter().map(|(&k, h)| (k, h.id())).collect();
     const ST: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
-    for sprite in lens.splash.sprites() {
+    for (out, splash) in out.views.iter_mut().zip(&lens.splash) {
+    for sprite in splash.sprites() {
         let start = out.vertices.len() as u32;
         let c = sprite.rgba.map(f32::from);
         let corner = |k: usize| -> SplashVertex {
@@ -149,6 +180,7 @@ fn extract(lens: Extract<Option<Res<Lens>>>, inspect: Extract<Option<Res<crate::
             Some((t, r)) if *t == sprite.texture && r.end == start => r.end = end,
             _ => out.draws.push((sprite.texture, start..end)),
         }
+    }
     }
 }
 
@@ -210,18 +242,27 @@ impl SpecializedRenderPipeline for SplashPipeline {
 #[derive(Component)]
 struct SplashPipelineId(CachedRenderPipelineId);
 
-fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>, mut pipelines: ResMut<SpecializedRenderPipelines<SplashPipeline>>, pipeline: Res<SplashPipeline>, views: Query<(Entity, &ExtractedView), crate::views::MainView>) {
+fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>, mut pipelines: ResMut<SpecializedRenderPipelines<SplashPipeline>>, pipeline: Res<SplashPipeline>, views: Query<(Entity, &ExtractedView)>) {
     for (entity, view) in &views {
         let id = pipelines.specialize(&pipeline_cache, &pipeline, view.target_format);
         commands.entity(entity).insert(SplashPipelineId(id));
     }
 }
 
-fn splash_pass(view: ViewQuery<(&'static ViewTarget, &'static SplashPipelineId, Option<&'static bevy::render::camera::ExtractedCamera>)>, splash: Res<ExtractedSplash>, splash_pipeline: Res<SplashPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, mut ctx: RenderContext) {
+#[allow(clippy::type_complexity)]
+fn splash_pass(
+    view: ViewQuery<(&'static ViewTarget, &'static SplashPipelineId, Option<&'static bevy::render::camera::ExtractedCamera>, Has<crate::views::SecondView>)>,
+    extracted: Res<ExtractedSplash>,
+    splash_pipeline: Res<SplashPipeline>,
+    pipeline_cache: Res<PipelineCache>,
+    images: Res<RenderAssets<GpuImage>>,
+    mut ctx: RenderContext,
+) {
+    let (target, id, camera, second) = view.into_inner();
+    let splash = &extracted.views[usize::from(second)];
     if splash.vertices.is_empty() {
         return;
     }
-    let (target, id, camera) = view.into_inner();
     let Some(pipeline) = pipeline_cache.get_render_pipeline(id.0) else { return };
     let device = ctx.render_device().clone();
     let vertices = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("splash_vertices"), contents: &bytes(splash.vertices.as_flattened()), usage: BufferUsages::VERTEX });
@@ -230,7 +271,7 @@ fn splash_pass(view: ViewQuery<(&'static ViewTarget, &'static SplashPipelineId, 
         .draws
         .iter()
         .filter_map(|(texture, range)| {
-            let image = splash.textures.get(texture).and_then(|id| images.get(*id))?;
+            let image = extracted.textures.get(texture).and_then(|id| images.get(*id))?;
             Some((device.create_bind_group(Some("splash_texture"), &layout, &BindGroupEntries::sequential((&image.texture_view, &image.sampler))), range.clone()))
         })
         .collect();

@@ -31,7 +31,7 @@ use ssx3_hud::feed::LevelTimer;
 use ssx3_ride::trick::{Post, TrickSound};
 
 use crate::Args;
-use crate::audio::{self, Audio, Listener, Mixer, OUT_RATE, Pcm, Spatial, Voice};
+use crate::audio::{self, Audio, Mixer, OUT_RATE, Pcm, Spatial, Voice};
 use crate::ride::Ride;
 
 /// A segment on the stream: its samples (none when not converted: then
@@ -158,6 +158,8 @@ struct Heard {
     /// past its hysteresis) and the last sent.
     azimuth: u16,
     sent_azimuth: Option<i32>,
+    /// The view whose camera hears it, taken at its first 3D update.
+    view: Option<usize>,
     /// It has come up (its category's scalar taken).
     begun: bool,
 }
@@ -170,6 +172,8 @@ struct Grunt {
     spatial: Spatial,
     volume: i32,
     character: i32,
+    /// The view whose camera hears it, taken at its first 3D update.
+    view: Option<usize>,
 }
 
 /// The speech's half of the sound object, as a resource.
@@ -310,8 +314,9 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
     let (Some(ride), Some(mut rs)) = (ride, rs) else { return };
     let rs = &mut *rs;
     let Some(sp) = rs.speech.as_mut() else { return };
-    let Some(cam) = ride.camera.as_ref() else { return };
-    let listener = Listener::new(cam.view, cam.look);
+    // Each view's camera (`sound_view_for_rider`, `0x288748`, as the riding
+    // sounds take theirs: `crate::ride_sound::Listeners`).
+    let Some(listeners) = crate::ride_sound::Listeners::of(&ride) else { return };
     let racers = &ride.race.racers;
     let Some(you) = racers.first() else { return };
     let setup = ride.audio_setup();
@@ -332,11 +337,13 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
     }
     rs.ticks += 1;
     let now = rs.ticks as u32;
-    // The riders as the speech sees them: you are racer 0, the human and
-    // the focus; near is within 30 m of the chase camera's listener.
+    // The riders as the speech sees them: the human players are the first
+    // racers, local (`Rider+0x87C`); you, racer 0, are the focus; near is
+    // within 30 m of some view's camera (`0x288868`).
+    let players = listeners.players.max(1);
     let speaker = |k: usize| -> Speaker {
         let r = &racers[k];
-        Speaker { index: k, character: r.board.character, variant: 0, local: k == 0, focused: k == 0, finished: r.board.finished, near: listener.within(r.board.pos, speech::LINE_REACH) }
+        Speaker { index: k, character: r.board.character, variant: 0, local: k < players, focused: k == 0, finished: r.board.finished, near: listeners.within(r.board.pos, speech::LINE_REACH) }
     };
     // `voices_pause_all` on the stream's record (`0x2AC7F0`: kind 3, pitch
     // 0 through `0x2A9C60` → the library's stream pitch `0x3B7B08`, which
@@ -413,7 +420,7 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
                 sp.log.push(format!("cut rider {k}'s line"));
             }
             let g = ride_sound::grunt(kind, k == 0, s.character, 0, racers[k].board.vel.length(), s.local, || clock.draw(), &mut rs.grunt_cycle);
-            rs.grunt = audio.play(g.bank, usize::from(g.slot), audio::Gain { scalar: 0.0, master: 0 }, 0, 0.0, 1.0).map(|voice| Grunt { voice, rider: k, spatial: Spatial::new(g.falloff, g.cutoff), volume: g.volume, character: s.character as i32 });
+            rs.grunt = audio.play(g.bank, usize::from(g.slot), audio::Gain { scalar: 0.0, master: 0 }, 0, 0.0, 1.0).map(|voice| Grunt { voice, rider: k, spatial: Spatial::new(g.falloff, g.cutoff), volume: g.volume, character: s.character as i32, view: None });
             rs.grunt_until = rs.audio_frame + 50;
             sp.log.push(format!("grunt rider {k} kind {kind}: bank {} slot {} at {}", g.bank, g.slot, g.volume));
         }
@@ -571,7 +578,7 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
             let pcm = sp.wav(seg.bank, seg.line).as_deref().and_then(wav);
             let (frames, rate) = pcm.as_ref().map_or((0, 22050), |p| (p.frames(), p.rate));
             deck.queue.push_back(Queued { pcm: if rs.audible { pcm } else { None }, frames, rate, left: 0.0, right: 0.0, pitch: 1.0, speaker: seg.speaker });
-            rs.heard.push_back(Heard { spatial: Spatial::new(seg.falloff, seg.falloff), seg, azimuth: 0, sent_azimuth: None, begun: false });
+            rs.heard.push_back(Heard { spatial: Spatial::new(seg.falloff, seg.falloff), seg, azimuth: 0, sent_azimuth: None, view: None, begun: false });
         }
         // A segment coming up takes its category's scalar
         // (`speech_mix_scalar`): a DJ's ducks the rest (`mix_duck`).
@@ -621,6 +628,10 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
             let gain = mixer.gain_for(h.seg.category, h.seg.speaker);
             let v = match h.seg.rider.and_then(|k| racers.get(k)) {
                 Some(r) => {
+                    // Its listener taken at its first 3D update (the voice's
+                    // `+0x84`).
+                    let view = *h.view.get_or_insert_with(|| listeners.for_rider(h.seg.rider.unwrap_or(usize::MAX), r.board.pos));
+                    let listener = &listeners.views[view.min(listeners.views.len() - 1)];
                     let heard = h.spatial.update(listener.place(r.board.pos), 127, dt);
                     let az = audio::azimuth_int(heard.azimuth);
                     if ssx3_audio::snd::azimuth_moves(h.sent_azimuth, az) {
@@ -637,6 +648,8 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         if let Some(g) = rs.grunt.as_mut()
             && let Some(r) = racers.get(g.rider)
         {
+            let view = *g.view.get_or_insert_with(|| listeners.for_rider(g.rider, r.board.pos));
+            let listener = &listeners.views[view.min(listeners.views.len() - 1)];
             let heard = g.spatial.update(listener.place(r.board.pos), g.volume, dt);
             g.voice.hear(&heard, mixer.voice_for(cat::CHARACTER, g.character));
         }

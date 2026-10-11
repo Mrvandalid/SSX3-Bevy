@@ -57,9 +57,11 @@ pub struct FogPass;
 #[derive(Resource, Default)]
 pub struct Painters(pub std::collections::HashMap<u8, Painter>);
 
-/// The camera's fog query (effects record 6's `+0x04`).
+/// Each view's camera's fog query (effects records 6 and 7's `+0x04`: view
+/// v's settings are record 6 + v's, `vfx_man_tick` `0x2F07C0` through the
+/// table at gp+0xAD0).
 #[derive(Resource, Default)]
-struct CameraFog(FogQuery);
+struct CameraFog([FogQuery; 2]);
 
 /// The fog a 3D camera draws: its CLUT (none: no fog) and how its depth
 /// buffer maps to the game's Z.
@@ -93,10 +95,21 @@ pub fn camera_place(ride: &Option<Res<crate::ride::Ride>>, cameras: &Query<&Tran
     }
 }
 
+/// [`camera_place`] for each view: view 0's, then with a second player its
+/// camera's eye (effects record 7) on the same location, gp+0x788 being one
+/// for both views (written by view 0's step alone).
+pub fn view_places(ride: &Option<Res<crate::ride::Ride>>, cameras: &Query<&Transform, crate::views::MainView>, args: &crate::Args) -> [Option<((f32, f32), u8)>; 2] {
+    let first = camera_place(ride, cameras, args);
+    let second = ride.as_ref().and_then(|r| r.second.as_ref()?.camera.as_ref().map(|c| ((c.view.x, c.view.y), r.race.painter.location)));
+    [first, second]
+}
+
 fn query_fog(ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, crate::views::MainView>, mut fog: ResMut<CameraFog>, args: Res<crate::Args>) {
     let Some(painters) = painters else { return };
-    let Some((eye, location)) = camera_place(&ride, &cameras, &args) else { return };
-    fog.0.at(painters.0.get(&location), eye.0, eye.1);
+    for (query, place) in fog.0.iter_mut().zip(view_places(&ride, &cameras, &args)) {
+        let Some((eye, location)) = place else { continue };
+        query.at(painters.0.get(&location), eye.0, eye.1);
+    }
 }
 
 /// Gives every 3D camera a [`DepthFog`].
@@ -111,9 +124,11 @@ fn attach_fog(mut commands: Commands, cameras: Query<Entity, (With<Camera3d>, Wi
 
 /// The CLUT for the query's values through the camera's planes (riding,
 /// the game's camera's near and far; looking round, 30 and 30,000, the
-/// game's set-up).
-fn update_fog(fog: Res<CameraFog>, mut cameras: Query<(&mut DepthFog, &Projection)>) {
-    for (mut depth_fog, projection) in &mut cameras {
+/// game's set-up), each view's camera with its own query
+/// (`gfx_apply_view_settings` `0x386190`, per view).
+fn update_fog(fog: Res<CameraFog>, mut cameras: Query<(&mut DepthFog, &Projection, Has<crate::views::SecondView>)>) {
+    for (mut depth_fog, projection, second) in &mut cameras {
+        let query = &fog.0[usize::from(second)];
         let (near, far, finite) = match projection {
             Projection::Custom(c) => match c.get::<crate::projection::Clipped>() {
                 Some(p) => (p.near * 100.0, p.far * 100.0, true),
@@ -123,7 +138,7 @@ fn update_fog(fog: Res<CameraFog>, mut cameras: Query<(&mut DepthFog, &Projectio
             _ => continue,
         };
         let game = if finite { FogProjection::new(near, far) } else { FogProjection::new(30.0, 30000.0) };
-        depth_fog.clut = Clut::build(&fog.0.values, &game);
+        depth_fog.clut = Clut::build(&query.values, &game);
         depth_fog.projection = Some(game);
         (depth_fog.near, depth_fog.far, depth_fog.finite) = (near, far, finite);
     }

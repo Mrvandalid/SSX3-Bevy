@@ -25,7 +25,7 @@ use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSy
 use bevy::shader::Shader;
 use ssx3_fx::tint::{Tint, TintQuery};
 
-use crate::fog::{Painters, camera_place};
+use crate::fog::{Painters, view_places};
 use crate::glow::GlowPass;
 
 pub struct TintPlugin;
@@ -52,7 +52,7 @@ pub struct TintPass;
 
 /// The camera's screen-tint query (effects record 6's `+0x0C`).
 #[derive(Resource, Default)]
-struct CameraTint(TintQuery);
+struct CameraTint([TintQuery; 2]);
 
 /// The tint a 3D camera draws (none: no pass).
 #[derive(Component, Clone, Default)]
@@ -60,8 +60,11 @@ pub struct ScreenTint(Option<Tint>);
 
 fn query_tint(ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, crate::views::MainView>, mut tint: ResMut<CameraTint>, args: Res<crate::Args>) {
     let Some(painters) = painters else { return };
-    let Some((eye, location)) = camera_place(&ride, &cameras, &args) else { return };
-    tint.0.at(painters.0.get(&location), eye.0, eye.1);
+    // Each view's camera's query (effects records 6 and 7), as the fog's.
+    for (query, place) in tint.0.iter_mut().zip(view_places(&ride, &cameras, &args)) {
+        let Some((eye, location)) = place else { continue };
+        query.at(painters.0.get(&location), eye.0, eye.1);
+    }
 }
 
 /// Gives every 3D camera a [`ScreenTint`], as the fog's.
@@ -74,9 +77,9 @@ fn attach_tint(mut commands: Commands, cameras: Query<Entity, (With<Camera3d>, W
     }
 }
 
-fn update_tint(tint: Res<CameraTint>, mut cameras: Query<&mut ScreenTint>) {
-    for mut screen in &mut cameras {
-        screen.0 = Tint::new(tint.0.values);
+fn update_tint(tint: Res<CameraTint>, mut cameras: Query<(&mut ScreenTint, Has<crate::views::SecondView>)>) {
+    for (mut screen, second) in &mut cameras {
+        screen.0 = Tint::new(tint.0[usize::from(second)].values);
     }
 }
 

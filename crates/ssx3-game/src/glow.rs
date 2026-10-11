@@ -26,7 +26,7 @@ use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSy
 use bevy::shader::Shader;
 use ssx3_fx::glow::{BUFFER, Glow, GlowQuery};
 
-use crate::fog::{FogPass, Painters, camera_place};
+use crate::fog::{FogPass, Painters, view_places};
 
 pub struct GlowPlugin;
 
@@ -52,7 +52,7 @@ pub struct GlowPass;
 
 /// The camera's light-glow query (effects record 6's `+0x08`).
 #[derive(Resource, Default)]
-struct CameraGlow(GlowQuery);
+struct CameraGlow([GlowQuery; 2]);
 
 /// The glow a 3D camera draws (none: no passes).
 #[derive(Component, Clone, Default)]
@@ -60,8 +60,11 @@ pub struct LightGlow(Option<Glow>);
 
 fn query_glow(ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, crate::views::MainView>, mut glow: ResMut<CameraGlow>, args: Res<crate::Args>) {
     let Some(painters) = painters else { return };
-    let Some((eye, location)) = camera_place(&ride, &cameras, &args) else { return };
-    glow.0.at(painters.0.get(&location), eye.0, eye.1);
+    // Each view's camera's query (effects records 6 and 7), as the fog's.
+    for (query, place) in glow.0.iter_mut().zip(view_places(&ride, &cameras, &args)) {
+        let Some((eye, location)) = place else { continue };
+        query.at(painters.0.get(&location), eye.0, eye.1);
+    }
 }
 
 /// Gives every 3D camera a [`LightGlow`], as the fog's.
@@ -74,9 +77,9 @@ fn attach_glow(mut commands: Commands, cameras: Query<Entity, (With<Camera3d>, W
     }
 }
 
-fn update_glow(glow: Res<CameraGlow>, mut cameras: Query<&mut LightGlow>) {
-    for mut light in &mut cameras {
-        light.0 = Glow::new(glow.0.values);
+fn update_glow(glow: Res<CameraGlow>, mut cameras: Query<(&mut LightGlow, Has<crate::views::SecondView>)>) {
+    for (mut light, second) in &mut cameras {
+        light.0 = Glow::new(glow.0[usize::from(second)].values);
     }
 }
 
