@@ -74,23 +74,38 @@ fn fb_only_pipeline(descriptor: &mut RenderPipelineDescriptor) {
 /// comes straight after them.
 const FB_ONLY_BIAS: f32 = 0.01;
 
-/// A particle's quad as Bevy's unlit `StandardMaterial` drew it (its sRGB
-/// texture times the vertex colour, in linear light), written as the
-/// frame's 8-bit value so that it blends in the GS's values: the scripts'
-/// particle clouds, halos and the crowds' flashes (`world.rs`).
+/// A sprite of the scripts' (`world.rs`: the particle clouds, halos and the
+/// crowds' flashes) as the GS draws it: its raw texture MODULATEd by the
+/// vertex colour in 8-bit values (T × C >> 7, alpha too, 1.0 being 0x80),
+/// under one of the particles' blends (`0x44B020` → `gs_set_alpha`): 0
+/// ALPHA mode 7, Cs × As + Cd; 1 mode 5, (Cs − Cd) × As + Cd; 2 mode 9,
+/// Cd − Cs × As.
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
+#[bind_group_data(UnlitKey)]
 pub struct UnlitMaterial {
     #[texture(0)]
     #[sampler(1)]
     pub texture: Option<Handle<Image>>,
-    /// x: 1 added rather than blended.
+    /// x: the blend (0 added, 1 blended, 2 taken off).
     #[uniform(2)]
-    pub additive: UVec4,
+    pub blend: UVec4,
+}
+
+/// What specialises a sprite's pipeline: its blend.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct UnlitKey {
+    blend: u32,
+}
+
+impl From<&UnlitMaterial> for UnlitKey {
+    fn from(m: &UnlitMaterial) -> Self {
+        UnlitKey { blend: m.blend.x }
+    }
 }
 
 impl UnlitMaterial {
-    pub fn new(texture: Option<Handle<Image>>, additive: bool) -> Self {
-        UnlitMaterial { texture, additive: UVec4::new(u32::from(additive), 0, 0, 0) }
+    pub fn new(texture: Option<Handle<Image>>, blend: u8) -> Self {
+        UnlitMaterial { texture, blend: UVec4::new(u32::from(blend), 0, 0, 0) }
     }
 }
 
@@ -100,11 +115,24 @@ impl Material for UnlitMaterial {
     }
 
     fn alpha_mode(&self) -> AlphaMode {
-        if self.additive.x != 0 { AlphaMode::Add } else { AlphaMode::Blend }
+        if self.blend.x == 1 { AlphaMode::Blend } else { AlphaMode::Add }
     }
 
-    fn specialize(_: &MaterialPipeline, descriptor: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, _: MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
+    fn specialize(_: &MaterialPipeline, descriptor: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, key: MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
         descriptor.primitive.cull_mode = None;
+        let operation = match key.bind_group_data.blend {
+            0 => BlendOperation::Add,
+            2 => BlendOperation::ReverseSubtract,
+            _ => return Ok(()),
+        };
+        if let Some(target) = descriptor.fragment.as_mut().and_then(|f| f.targets.first_mut()).and_then(|t| t.as_mut()) {
+            // The shader gives Cs × As >> 7: added (mode 7) or taken off
+            // the frame (mode 9); the frame's alpha kept.
+            target.blend = Some(BlendState {
+                color: BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::One, operation },
+                alpha: BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
+            });
+        }
         Ok(())
     }
 }

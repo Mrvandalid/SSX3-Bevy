@@ -1,36 +1,32 @@
-// A particle's quad (`gs.rs`, `UnlitMaterial`): its texture (sRGB) times the
-// vertex colour in linear light, as Bevy's unlit material drew it, written
-// as the frame's 8-bit value so that it blends in the GS's values.
+// A script sprite (`gs.rs`, `UnlitMaterial`): the particle clouds, halos and
+// the crowds' flashes as the GS draws them. The texture's raw bytes
+// MODULATEd by the vertex colour (1.0 being 0x80): (T * C) >> 7 per
+// channel, alpha too, at most 255; then the blend: 0 and 2 give Cs * As >> 7
+// to add to the frame or take off it (ALPHA modes 7 and 9), 1 blends by
+// As / 0x80 (mode 5).
 
 #import bevy_pbr::forward_io::VertexOutput
 
 struct UnlitParams {
-    // x: 1 added (Cs * As + Cd), else blended.
-    additive: vec4<u32>,
+    // x: the blend (0 added, 1 blended, 2 taken off).
+    blend: vec4<u32>,
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(0) var base_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(1) var base_sampler: sampler;
 @group(#{MATERIAL_BIND_GROUP}) @binding(2) var<uniform> params: UnlitParams;
 
-// Linear light as the 8-bit value the display shows.
-fn to_gs(c: vec3<f32>) -> vec3<f32> {
-    let lo = c * 12.92;
-    let hi = 1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055;
-    return select(hi, lo, c <= vec3<f32>(0.0031308));
-}
-
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
-    var c = textureSample(base_texture, base_sampler, in.uv);
+    let t = round(textureSample(base_texture, base_sampler, in.uv) * 255.0);
+    var c = vec4<f32>(128.0);
 #ifdef VERTEX_COLORS
-    c = c * in.color;
+    // The vertex colour's bytes, truncated and held to 0-255.
+    c = floor(clamp(in.color * 128.0, vec4<f32>(0.0), vec4<f32>(255.0)));
 #endif
-    let rgb = to_gs(clamp(c.rgb, vec3<f32>(0.0), vec3<f32>(1.0)));
-    // Added: Bevy's additive blend is the premultiplied one (Cs + Cd ×
-    // (1 − As)), so the alpha goes out as 0.
-    if params.additive.x != 0u {
-        return vec4<f32>(rgb * c.a, 0.0);
+    let m = min(floor(t * c / 128.0), vec4<f32>(255.0));
+    if params.blend.x == 1u {
+        return vec4<f32>(m.rgb / 255.0, m.a / 128.0);
     }
-    return vec4<f32>(rgb, c.a);
+    return vec4<f32>(min(floor(m.rgb * m.a / 128.0), vec3<f32>(255.0)) / 255.0, 0.0);
 }

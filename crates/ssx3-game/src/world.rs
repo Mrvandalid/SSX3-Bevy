@@ -1181,24 +1181,24 @@ fn shatter(scripts: Option<Res<WorldScripts>>, mut instances: Query<(&ScriptInst
 #[derive(Resource, Default)]
 struct ParticleArt {
     textures: std::collections::HashMap<String, Handle<Image>>,
-    materials: std::collections::HashMap<(u32, bool), Handle<crate::gs::UnlitMaterial>>,
+    materials: std::collections::HashMap<(u32, u8), Handle<crate::gs::UnlitMaterial>>,
 }
 
 /// An emitter's particles, drawn as quads facing the camera.
 #[derive(Component)]
 pub(crate) struct ParticleCloud;
 
-/// Loads `particle.ssh` once.
+/// Loads `particle.ssh` once, with the GS's values.
 fn particle_art(args: &Args, images: &mut Assets<Image>) -> ParticleArt {
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
     let mut art = ParticleArt::default();
     let Ok(data) = std::fs::read(extracted.join("DATA/TEXTURES/PARTICLE.SSH")) else { return art };
-    for img in ssx3_formats::ssh::decode(&data).unwrap_or_default() {
+    for img in ssx3_formats::ssh::decode_raw(&data).unwrap_or_default() {
         let image = Image::new(
             Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 },
             TextureDimension::D2,
             img.rgba.clone(),
-            TextureFormat::Rgba8UnormSrgb,
+            TextureFormat::Rgba8Unorm,
             RenderAssetUsages::RENDER_WORLD,
         );
         art.textures.insert(img.short_name.clone(), images.add(image));
@@ -1211,8 +1211,8 @@ fn particle_art(args: &Args, images: &mut Assets<Image>) -> ParticleArt {
 /// Like the VU1 program's sprites, each reaches `size` from its centre, at
 /// most 64 pixels each way of the game's 512 × 512 frame (the video modes,
 /// `0x44B040`): an eighth of the screen's width and height, so a capped
-/// sprite can stretch. Each takes the emitter's flipbook texture. Blend 2
-/// (subtractive) is drawn as alpha.
+/// sprite can stretch. Each takes the emitter's flipbook texture and blend
+/// (`crate::gs::UnlitMaterial`).
 #[allow(clippy::too_many_arguments)]
 fn draw_particles(
     mut commands: Commands,
@@ -1275,7 +1275,7 @@ fn draw_particles(
                 let base = pos.len() as u32;
                 for (dx, dy, u, v) in [(-1.0, -1.0, 0.0, 1.0), (1.0, -1.0, 1.0, 1.0), (1.0, 1.0, 1.0, 0.0), (-1.0, 1.0, 0.0, 0.0)] {
                     pos.push((c + right * (dx * hx) + up * (dy * hy)).to_array());
-                    col.push(p.colour.with_w(p.colour.w.min(1.0)).to_array());
+                    col.push(p.colour.to_array());
                     uv.push([u, v]);
                 }
                 idx.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
@@ -1286,13 +1286,13 @@ fn draw_particles(
             mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
             mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, col);
             mesh.insert_indices(Indices::U32(idx));
-            let additive = blend == 0;
+            let blend = blend.clamp(0, 2) as u8;
             let material = art
                 .materials
-                .entry((texture, additive))
+                .entry((texture, blend))
                 .or_insert_with(|| {
                     let name = ssx3_script::particle::TEXTURES.get(texture as usize).copied().unwrap_or("part");
-                    materials.add(crate::gs::UnlitMaterial::new(art.textures.get(name).cloned(), additive))
+                    materials.add(crate::gs::UnlitMaterial::new(art.textures.get(name).cloned(), blend))
                 })
                 .clone();
             match have.remove(&key) {
@@ -1376,10 +1376,10 @@ fn draw_halos(
         let texture = 37 + key.1;
         let material = art
             .materials
-            .entry((texture, true))
+            .entry((texture, 0))
             .or_insert_with(|| {
                 let name = ssx3_script::particle::TEXTURES.get(texture as usize).copied().unwrap_or("halo");
-                materials.add(crate::gs::UnlitMaterial::new(art.textures.get(name).cloned(), true))
+                materials.add(crate::gs::UnlitMaterial::new(art.textures.get(name).cloned(), 0))
             })
             .clone();
         let h = meshes.add(mesh);
@@ -1477,8 +1477,8 @@ fn draw_crowd_flashes(
     let Some(camera) = cameras.iter().next() else { return };
     let (right, up) = (camera.right().as_vec3(), camera.up().as_vec3());
     let (material, clouds) = art.get_or_insert_with(|| {
-        let flash = ssh_images(&args, "PARTICLE.SSH", false, &mut images).get("flsh").cloned();
-        let m = materials.add(crate::gs::UnlitMaterial::new(flash, true));
+        let flash = ssh_images(&args, "PARTICLE.SSH", true, &mut images).get("flsh").cloned();
+        let m = materials.add(crate::gs::UnlitMaterial::new(flash, 0));
         (m, std::collections::HashMap::new())
     });
     let axes = axes();
