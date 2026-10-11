@@ -232,6 +232,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let worst = d.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map_or((0, 0.0), |(i, v)| (i, *v));
                 let world = b.pos + port[0] - row.bones[0];
                 println!("    pose: mean {:.1} cm, hips (side, forward, up) ({:.1}, {:.1}, {:.1}), worst bone {} {:.1} cm, hips in the world {:.1} cm", d.iter().sum::<f32>() / d.len() as f32, miss.dot(side), miss.dot(b.heading), miss.dot(b.normal), worst.0, worst.1, world.length());
+                if std::env::var_os("BONES").is_some() {
+                    let d: Vec<String> = d.iter().map(|v| format!("{v:.0}")).collect();
+                    println!("    bones: {}", d.join(" "));
+                }
             }
         }
         if let (Some(up), Some((_, fwd)), Some(q)) = (row.drawn, row.model, race.racers[0].board.model_rot) {

@@ -313,15 +313,15 @@ metrocity-allegra-2-race.csv	player: within 10 cm, in state 12	72	40
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 2	49	38
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 3	13	9
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 4	5	5
-metrocity-allegra-2-race.csv	player: within 10 cm, in state 5	84	84
+metrocity-allegra-2-race.csv	player: within 10 cm, in state 5	83	83
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 6	6	2
-metrocity-allegra-2-race.csv	player: within 10 cm, in state 7	86	52
+metrocity-allegra-2-race.csv	player: within 10 cm, in state 7	82	51
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 8	67	46
 metrocity-allegra-2-race.csv	random state	428	83
 metrocity-allegra-2-race.csv	value: air normal	57	16
 metrocity-allegra-2-race.csv	value: align	90	7
-metrocity-allegra-2-race.csv	value: board root	676	82
-metrocity-allegra-2-race.csv	value: body	961	170
+metrocity-allegra-2-race.csv	value: board root	636	79
+metrocity-allegra-2-race.csv	value: body	881	170
 metrocity-allegra-2-race.csv	value: crouch	18	4
 metrocity-allegra-2-race.csv	value: height	35	15
 metrocity-allegra-2-race.csv	value: lean	25	5

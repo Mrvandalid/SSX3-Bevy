@@ -884,6 +884,7 @@ impl Replay {
             take_state(&mut race.racers[0].board, &row.seen());
             take_landing(&mut race.racers[0].board, row);
             take_rail(&mut race.racers[0].board, world, &r);
+            take_catch_anim(&mut race.racers[0].board, row);
             take_meter(&mut race.racers[0], &row.hidden);
         } else if apart && self.resync && riding(&race.racers[0], &row.seen()) {
             out.player.resynced = true;
@@ -1446,6 +1447,17 @@ fn take_state(b: &mut Board, r: &Seen) {
     // gathering of the near set takes; the near set itself stays the
     // port's, gathered on its own ticks.
     b.mark_bounds();
+}
+
+/// The catch anim (0x44–0x46, clips 157–159, `rider_catch_rail` from the
+/// air) through a resync on a rail, when the trace has layer 2's
+/// instances: the game's newest instance's time and rate while it plays
+/// one, else none. A catch the port made a tick after the game's, or
+/// missed, otherwise comes in as the grind with no catch anim.
+fn take_catch_anim(b: &mut Board, row: &Row) {
+    let Some(inst) = row.inst2[0] else { return };
+    let catching = row.layer2.is_some_and(|a| (0x44..=0x46).contains(&a)) && (157..=159).contains(&(inst.clips[0].0 as usize));
+    b.catch_anim = catching.then_some((inst.clips[0].1, inst.rate));
 }
 
 /// The game's rail step into the port's board (resyncing on a rail): its
