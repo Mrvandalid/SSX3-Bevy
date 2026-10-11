@@ -8,13 +8,16 @@
 //!
 //! `main_loop`'s switch (`ssx3_hud::loading::Switch`) runs once a frame
 //! before the current mode's ticks (at most 12, the rest dropped), as the
-//! game's does. The next module's load is the Bevy state entered
-//! ([`AppState::Race`]: `OnEnter`'s loads, in one frame), with
+//! game's does. The next module's load is the Bevy state entered, with
 //! [`ModeHeld`] keeping its systems waiting until the loading screen may
-//! leave (the load at 100 % and its mode base's 0.2 s).
+//! leave (the load at 100 % and its mode base's 0.2 s): the race's runs on
+//! over frames ([`ModeLoad`]: the world parsed on a thread, then a stage a
+//! frame, `crate::world`), setting the progress as the GameModule's load
+//! does, so the screen ticks and draws while it runs; the front end's
+//! `OnEnter` loads in one frame.
 
 use crate::canvas::{Canvas, CanvasItem, Shapes, Sprites};
-use crate::mode::{AppState, ModeHeld};
+use crate::mode::{AppState, ModeHeld, ModeLoad};
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::ScalingMode;
 use bevy::core_pipeline::tonemapping::Tonemapping;
@@ -254,6 +257,7 @@ fn run(
     mut next_state: ResMut<NextState<AppState>>,
     loading: ResMut<Loading>,
     setup: Option<Res<crate::mode::RaceSetup>>,
+    mut mode_load: Option<ResMut<ModeLoad>>,
     mut hints: ResMut<Hints>,
     career: Res<crate::save::Career>,
     mut images: ResMut<Assets<Image>>,
@@ -263,10 +267,17 @@ fn run(
 ) {
     let loading = loading.into_inner();
     let target = if loading.to_race { AppState::Race } else { AppState::FrontEnd };
-    // The switch (step 2).
+    // The progress as the next module's load sets it, then the switch
+    // (step 2): the load done once its mode is entered and, for the race,
+    // its stages have run (`crate::world`'s).
+    if let Some(l) = mode_load.as_mut() {
+        for call in l.calls.drain(..) {
+            loading.switch.progress.apply(call, loading.now);
+        }
+    }
     let loaded = match loading.mode {
         Mode::Pre { .. } => true,
-        Mode::Screen => *state.get() == target,
+        Mode::Screen => *state.get() == target && mode_load.as_ref().is_none_or(|l| l.done),
     };
     let (mode, base, indicator) = (&mut loading.mode, &mut loading.base, &loading.indicator);
     let step = loading.switch.step(loading.next, loaded, loading.now, |progress| match mode {
@@ -283,6 +294,9 @@ fn run(
         // The module's load: its state entered, held till this screen goes.
         (Step::Load, Mode::Screen) => {
             commands.insert_resource(ModeHeld);
+            if loading.to_race {
+                commands.insert_resource(ModeLoad::default());
+            }
             next_state.set(target);
         }
         // cGameLoadScreen's or FELoad's enter (`0x233138`, `0x2337A0`): the
@@ -295,6 +309,7 @@ fn run(
         // The module enters: the loading modes taken down.
         (Step::Swap, Mode::Screen) => {
             commands.remove_resource::<ModeHeld>();
+            commands.remove_resource::<ModeLoad>();
             commands.remove_resource::<Loading>();
             for e in loading.canvas.entities().chain(loading.camera).chain(loading.sprite) {
                 commands.entity(e).despawn();

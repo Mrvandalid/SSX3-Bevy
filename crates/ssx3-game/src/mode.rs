@@ -56,6 +56,17 @@ pub enum AppState {
 #[derive(Resource)]
 pub struct ModeHeld;
 
+/// The next mode's load running over frames while the loading screen
+/// before it ticks and draws (`main_loop`'s phase 1; inserted with
+/// [`ModeHeld`] for the race, whose load is `crate::world`'s): the calls
+/// its stages make on the progress (the game manager's `+0x38`), which the
+/// loading screen applies, and whether it is done (the platform's `+0x54`).
+#[derive(Resource, Default)]
+pub struct ModeLoad {
+    pub calls: Vec<ssx3_hud::loading::Ease>,
+    pub done: bool,
+}
+
 /// The race's frame systems, which run only in [`AppState::Race`].
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RaceSystems;

@@ -132,7 +132,29 @@ impl Progress {
     pub fn done(&self) -> bool {
         self.value == 100.0
     }
+
+    /// A call a module's load makes on the progress, at tick `now`.
+    pub fn apply(&mut self, call: Ease, now: u32) {
+        match call {
+            Ease::Init(rate) => *self = Progress::init(rate),
+            Ease::Target(target) => self.set_target(target, now),
+        }
+    }
 }
+
+/// What a module's load does to the progress as it goes: `ease_init`
+/// (`0x317258`) or `ease_set_target` (`0x317278`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Ease {
+    Init(f32),
+    Target(f32),
+}
+
+/// The GameModule's load (`gamemodule_load`, `0x22EBB8`): the progress's
+/// rate, set first, and its targets: at the start, after the riders'
+/// manager (`AI`), after the menu font, and before the UI.
+pub const GAME_RATE: f32 = 13.2;
+pub const GAME_TARGETS: [f32; 4] = [43.5, 55.0, 93.0, 99.0];
 
 /// What `main_loop`'s switch did this pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -14,6 +14,7 @@ use crate::mode::RaceCommands;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
 use ssx3_formats::world::{self, mesh, names::Names, texture};
+use ssx3_hud::loading::{self, Ease};
 
 use crate::Args;
 use crate::flycam::FlyCam;
@@ -26,6 +27,8 @@ impl Plugin for WorldPlugin {
             .init_gizmo_group::<crate::rider::SkeletonGizmos>()
             .add_systems(OnEnter(crate::mode::AppState::Race), (load, configure_gizmos, crate::rider::configure_skeleton_gizmos))
             .add_systems(FixedUpdate, step_scripts)
+            // The race's load as it runs over frames behind its loading screen.
+            .add_systems(Update, step_load.run_if(resource_exists::<WorldLoad>))
             .add_systems(PostUpdate, crate::instance_light::light_instances.after(bevy::camera::visibility::VisibilitySystems::CheckVisibility).in_set(crate::mode::RaceSystems))
             .add_systems(Update, (toggle_lines, draw_lines, apply_scripts, hide_scripted, shatter, wave_flags, draw_particles, draw_halos, animate_crowds, draw_crowd_flashes, scroll_textures, crate::rider::toggle_skeleton, crate::rider::draw_skeleton, crate::rider::animate).in_set(crate::mode::RaceSystems))
             // Counts every frame, the front end's too.
@@ -51,60 +54,201 @@ struct Lines {
     show: [bool; 3],
 }
 
-#[allow(clippy::too_many_arguments)]
-fn load(
-    mut commands: Commands,
-    args: Res<Args>,
-    setup: Res<crate::mode::RaceSetup>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut terrain_materials: ResMut<Assets<crate::gs::TerrainMaterial>>,
-    mut model_materials: ResMut<Assets<crate::gs::ModelMaterial>>,
-    mut sky_materials: ResMut<Assets<crate::gs::SkyMaterial>>,
-    mut rider_materials: ResMut<Assets<crate::gs::RiderMaterial>>,
-    mut images: ResMut<Assets<Image>>,
-    mut bindposes: ResMut<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
-    career: Res<crate::save::Career>,
-    mut buffers: ResMut<Assets<bevy::render::storage::ShaderBuffer>>,
-) {
-    if let Some(rider) = &args.anim {
-        crate::anim_viewer::setup(&mut commands, &mut meshes, &mut materials, &mut rider_materials, &mut images, &mut bindposes, &args, rider);
-        return;
-    }
-    let started = std::time::Instant::now();
-    if let Some(fe) = &setup.frontend {
-        info!("the race set up by the front end: {fe:?}");
-    }
-    let bytes = std::fs::read(&args.world).unwrap_or_else(|e| panic!("{}: {e} (run ssx3-extract first, or pass --world)", args.world));
-    let tracks = args.tracks.clone();
-    let mut w = world::World::load(&bytes, |t| tracks.as_ref().is_none_or(|ts| ts.contains(&t))).expect("bam.ssb parses");
+/// What the race's load spawns with: the assets, the setup, and the next
+/// mode's load when a loading screen is up ([`crate::mode::ModeLoad`]).
+#[derive(bevy::ecs::system::SystemParam)]
+struct Loader<'w, 's> {
+    commands: Commands<'w, 's>,
+    args: Res<'w, Args>,
+    setup: Res<'w, crate::mode::RaceSetup>,
+    meshes: ResMut<'w, Assets<Mesh>>,
+    materials: ResMut<'w, Assets<StandardMaterial>>,
+    terrain_materials: ResMut<'w, Assets<crate::gs::TerrainMaterial>>,
+    model_materials: ResMut<'w, Assets<crate::gs::ModelMaterial>>,
+    sky_materials: ResMut<'w, Assets<crate::gs::SkyMaterial>>,
+    rider_materials: ResMut<'w, Assets<crate::gs::RiderMaterial>>,
+    images: ResMut<'w, Assets<Image>>,
+    bindposes: ResMut<'w, Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
+    career: Res<'w, crate::save::Career>,
+    buffers: ResMut<'w, Assets<bevy::render::storage::ShaderBuffer>>,
+    mode_load: Option<ResMut<'w, crate::mode::ModeLoad>>,
+}
+
+/// The world as read off the disc: the part of the load that touches no
+/// asset, so it can run away from the frame.
+struct Parsed {
+    w: world::World,
+    stream: Option<crate::stream::WorldStream>,
+}
+
+/// Reads and parses the world (`bam.ssb`) and its stream index.
+fn parse(world_path: String, tracks: Option<Vec<u8>>, location: Option<u8>, players: usize) -> Result<Parsed, String> {
+    let bytes = std::fs::read(&world_path).map_err(|e| format!("{world_path}: {e} (run ssx3-extract first, or pass --world)"))?;
+    let w = world::World::load(&bytes, |t| tracks.as_ref().is_none_or(|ts| ts.contains(&t))).map_err(|e| format!("bam.ssb parses: {e:?}"))?;
     info!("{} patches, {} splines, {} textures", w.patches.len(), w.splines.len(), w.textures.len());
     // What the draw test streams by (`crate::stream`): a race's event's
     // locations, looking round every location.
-    if let Some(stream) = crate::stream::load(std::path::Path::new(&args.world), &bytes, setup.location, crate::views::players(&args, &setup)) {
-        commands.insert_race_resource(stream);
-    }
+    let stream = crate::stream::load(std::path::Path::new(&world_path), &bytes, location, players);
+    Ok(Parsed { w, stream })
+}
 
-    let mut lo = Vec3::splat(f32::MAX);
-    let mut hi = Vec3::splat(f32::MIN);
+/// The race's load running over frames while its loading screen is up
+/// (`gamemodule_load` runs while cGameLoadScreen ticks and draws, `main_loop`'s
+/// switch waiting for it): the world parsed on a thread of its own, then one
+/// stage a frame ([`Stage`]), each setting the load's progress as the game's
+/// does at its points.
+#[derive(Resource)]
+struct WorldLoad {
+    parse: Option<bevy::tasks::Task<Result<Parsed, String>>>,
+    staged: Option<Box<Staged>>,
+    started: std::time::Instant,
+}
+
+/// What the stages hand on.
+struct Staged {
+    w: world::World,
+    stage: Stage,
+    textures: TextureCache,
+    lo: Vec3,
+    hi: Vec3,
+    default_set: usize,
+    vertices: usize,
+    racers: Vec<String>,
+    riding: Option<Vec<(Vec3, Vec3)>>,
+    trace: bool,
+    from: Vec3,
+    to: Vec3,
+}
+
+/// The load's stages, a frame each while the loading screen is up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Stage {
+    /// The world's resources and the terrain.
+    Terrain,
+    /// The models and the skies.
+    Models,
+    /// The riders' manager (`AI`, after which the game's load sets 55 %):
+    /// the lines, the event's riders and the ride.
+    Ride,
+    /// The riders, the view and the ground (the game's 93 % follows the
+    /// views and the menu font).
+    Riders,
+    /// A frame for the render world to take in what was spawned (the
+    /// game's 99 % before the UI).
+    Upload,
+    /// Done: the load at 100 % (the platform's `+0x54`).
+    Done,
+}
+
+/// The race's load (`OnEnter(AppState::Race)`): with a loading screen up
+/// ([`crate::mode::ModeLoad`]), the world's parse started on a thread and
+/// the stages left to [`step_load`]; else (`--ride`, the viewer) all of it
+/// at once.
+fn load(mut l: Loader) {
+    if let Some(rider) = &l.args.anim {
+        crate::anim_viewer::setup(&mut l.commands, &mut l.meshes, &mut l.materials, &mut l.rider_materials, &mut l.images, &mut l.bindposes, &l.args, rider);
+        return;
+    }
+    let started = std::time::Instant::now();
+    if let Some(fe) = &l.setup.frontend {
+        info!("the race set up by the front end: {fe:?}");
+    }
+    let (world_path, tracks, location, players) = (l.args.world.clone(), l.args.tracks.clone(), l.setup.location, crate::views::players(&l.args, &l.setup));
+    if let Some(mode_load) = l.mode_load.as_mut() {
+        // `gamemodule_load`: the progress's rate, then its first target.
+        mode_load.calls.push(Ease::Init(loading::GAME_RATE));
+        mode_load.calls.push(Ease::Target(loading::GAME_TARGETS[0]));
+        let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move { parse(world_path, tracks, location, players) });
+        l.commands.insert_race_resource(WorldLoad { parse: Some(task), staged: None, started });
+        return;
+    }
+    let parsed = parse(world_path, tracks, location, players).unwrap_or_else(|e| panic!("{e}"));
+    let mut staged = begin(&mut l, parsed);
+    while staged.stage != Stage::Done {
+        stage(&mut l, &mut staged);
+    }
+    info!("loaded in {:.1?}", started.elapsed());
+}
+
+/// A frame of the race's load while its loading screen is up: the parse
+/// waited for, then a stage.
+fn step_load(mut l: Loader, load: Option<ResMut<WorldLoad>>) {
+    let Some(mut load) = load else { return };
+    if let Some(task) = load.parse.as_mut() {
+        let Some(parsed) = bevy::tasks::block_on(bevy::tasks::poll_once(task)) else { return };
+        load.parse = None;
+        info!("the world parsed in {:.1?}", load.started.elapsed());
+        load.staged = Some(Box::new(begin(&mut l, parsed.unwrap_or_else(|e| panic!("{e}")))));
+        return;
+    }
+    let Some(staged) = load.staged.as_mut() else { return };
+    let done = stage(&mut l, staged);
+    if let Some(mode_load) = l.mode_load.as_mut() {
+        match done {
+            Stage::Ride => mode_load.calls.push(Ease::Target(loading::GAME_TARGETS[1])),
+            Stage::Riders => mode_load.calls.push(Ease::Target(loading::GAME_TARGETS[2])),
+            Stage::Upload => mode_load.calls.push(Ease::Target(loading::GAME_TARGETS[3])),
+            _ => {}
+        }
+    }
+    if staged.stage == Stage::Done {
+        info!("loaded in {:.1?}", load.started.elapsed());
+        if let Some(mode_load) = l.mode_load.as_mut() {
+            mode_load.done = true;
+        }
+        l.commands.remove_resource::<WorldLoad>();
+    }
+}
+
+/// What the stages start from.
+fn begin(l: &mut Loader, parsed: Parsed) -> Staged {
+    let Parsed { w, stream } = parsed;
+    if let Some(stream) = stream {
+        l.commands.insert_race_resource(stream);
+    }
+    Staged { w, stage: Stage::Terrain, textures: TextureCache::default(), lo: Vec3::splat(f32::MAX), hi: Vec3::splat(f32::MIN), default_set: 0, vertices: 0, racers: Vec::new(), riding: None, trace: false, from: Vec3::ZERO, to: Vec3::ZERO }
+}
+
+/// Runs the next stage; returns the stage run.
+fn stage(l: &mut Loader, s: &mut Staged) -> Stage {
+    let run = s.stage;
+    match run {
+        Stage::Terrain => stage_terrain(l, s),
+        Stage::Models => stage_models(l, s),
+        Stage::Ride => stage_ride(l, s),
+        Stage::Riders => stage_riders(l, s),
+        Stage::Upload | Stage::Done => {}
+    }
+    s.stage = match run {
+        Stage::Terrain => Stage::Models,
+        Stage::Models => Stage::Ride,
+        Stage::Ride => Stage::Riders,
+        Stage::Riders => Stage::Upload,
+        Stage::Upload | Stage::Done => Stage::Done,
+    };
+    run
+}
+
+/// The world's resources and the terrain.
+fn stage_terrain(l: &mut Loader, s: &mut Staged) {
+    let (args, setup, w) = (&*l.args, &*l.setup, &s.w);
     for (_, p) in &w.patches {
         for c in [p.bounds_min, p.bounds_max] {
-            lo = lo.min(to_bevy(c));
-            hi = hi.max(to_bevy(c));
+            s.lo = s.lo.min(to_bevy(c));
+            s.hi = s.hi.max(to_bevy(c));
         }
     }
 
     // The sound triggers' entries and infos (`crate::world_sound`).
-    commands.insert_race_resource(crate::world_sound::WorldTriggers::new(&w, &args));
+    l.commands.insert_race_resource(crate::world_sound::WorldTriggers::new(w, args));
     // The depth fog asks the WorldPainter each tick (`crate::fog`).
-    commands.insert_race_resource(crate::fog::Painters(w.painters.iter().cloned().collect()));
+    l.commands.insert_race_resource(crate::fog::Painters(w.painters.iter().cloned().collect()));
     // The light glows sit on the halos (`crate::lens`).
-    commands.insert_race_resource(crate::lens::Halos(w.halos.iter().map(|(_, h)| *h).collect()));
-    commands.insert_race_resource(crate::in_view::Curtains(w.vis_curtains.iter().map(|(l, c)| (*l, c.into())).collect()));
+    l.commands.insert_race_resource(crate::lens::Halos(w.halos.iter().map(|(_, h)| *h).collect()));
+    l.commands.insert_race_resource(crate::in_view::Curtains(w.vis_curtains.iter().map(|(l, c)| (*l, c.into())).collect()));
     // The riders' lighting (`crate::rider_light`): the light sets, the
     // default set of the event raced (`0x22E170`; Snow Jam's when none) and
     // the world's lights.
-    let mut default_set = 0;
     {
         let ssb = std::path::Path::new(&args.world);
         let irr = ssb.ancestors().nth(4).and_then(|worlds| std::fs::read(worlds.join("IRR.DAT")).ok()).and_then(|d| ssx3_formats::irradiance::Irradiance::parse(&d).ok());
@@ -113,53 +257,59 @@ fn load(
         let event = locations.get(at).and_then(|n| ssx3_fx::sky::section(n)).and_then(ssx3_fx::sky::event_of).unwrap_or(0);
         if let Some(irr) = irr {
             let default = irr.find(ssx3_fx::light::default_set_name(event));
-            default_set = default;
+            s.default_set = default;
             let lights = ssx3_fx::light::WorldLights::new(w.lights.iter().map(|(_, l)| l.clone()));
-            commands.insert_race_resource(crate::rider_light::Lighting { irr, default, lights });
+            l.commands.insert_race_resource(crate::rider_light::Lighting { irr, default, lights });
         }
     }
-    let lit = args.plain;
-    let mut textures = TextureCache::default();
-    let mut vertices = 0;
-    if lit {
+    if args.plain {
         // Plain: untextured, under Bevy's lights, every patch as the far
         // terrain is drawn (4 × 4; a viewing aid, not the game's look).
         let m = mesh::tessellate(w.patches.iter().map(|(_, p)| (p, mesh::Lod::COARSEST)), true);
-        vertices += m.positions.len();
+        s.vertices += m.positions.len();
         let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, m.positions.iter().map(|&p| to_bevy(p).to_array()).collect::<Vec<_>>());
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, m.normals.iter().map(|&n| (to_bevy(n) * 100.0).to_array()).collect::<Vec<_>>());
         mesh.insert_indices(Indices::U32(m.indices));
-        let material = materials.add(StandardMaterial { perceptual_roughness: 0.95, cull_mode: None, double_sided: true, ..default() });
-        commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(material)));
+        let material = l.materials.add(StandardMaterial { perceptual_roughness: 0.95, cull_mode: None, double_sided: true, ..default() });
+        l.commands.spawn((Mesh3d(l.meshes.add(mesh)), MeshMaterial3d(material)));
     } else {
-        vertices = spawn_terrain(&w, &mut commands, &mut meshes, &mut terrain_materials, &mut images, &mut textures, &mut buffers);
+        s.vertices = spawn_terrain(w, &mut l.commands, &mut l.meshes, &mut l.terrain_materials, &mut l.images, &mut s.textures, &mut l.buffers);
     }
+}
 
-    if !args.no_models {
-        let ssb = std::path::Path::new(&args.world);
-        let read = |ext: &str| std::fs::read(ssb.with_extension(ext)).ok();
-        let _names = read("psm").zip(read("phm")).and_then(|(psm, phm)| Names::parse(&psm, &phm).ok());
-        let irr = ssb.ancestors().nth(4).and_then(|worlds| std::fs::read(worlds.join("IRR.DAT")).ok()).and_then(|d| ssx3_formats::irradiance::Irradiance::parse(&d).ok());
-        // The skies' instances are drawn only as the sky (`crate::sky`).
-        let locations = read("sdb").and_then(|d| world::sdb::location_names(&d).ok()).unwrap_or_default();
-        let skies = ssx3_fx::sky::sky_locations(&locations);
-        let bounds = spawn_models(&w, &mut commands, &mut meshes, &mut model_materials, &mut images, &mut textures, irr.as_ref(), default_set, setup.location.is_some(), setup.rules(&args).race, &skies);
-        commands.insert_race_resource(bounds);
-        // The sky of the event riding the location (Snow Jam's when the
-        // viewer is given none).
-        let at = setup.location.or(args.follow).unwrap_or(8);
-        let shown = ssx3_fx::sky::sky_location(&locations, at);
-        for &sky in &skies {
-            crate::sky::spawn(&mut commands, &mut meshes, &mut sky_materials, &mut images, &mut textures, &w, (sky, Some(sky) == shown));
-        }
+/// The models and the skies.
+fn stage_models(l: &mut Loader, s: &mut Staged) {
+    let (args, setup, w) = (&*l.args, &*l.setup, &s.w);
+    if args.no_models {
+        return;
     }
+    let ssb = std::path::Path::new(&args.world);
+    let read = |ext: &str| std::fs::read(ssb.with_extension(ext)).ok();
+    let _names = read("psm").zip(read("phm")).and_then(|(psm, phm)| Names::parse(&psm, &phm).ok());
+    let irr = ssb.ancestors().nth(4).and_then(|worlds| std::fs::read(worlds.join("IRR.DAT")).ok()).and_then(|d| ssx3_formats::irradiance::Irradiance::parse(&d).ok());
+    // The skies' instances are drawn only as the sky (`crate::sky`).
+    let locations = read("sdb").and_then(|d| world::sdb::location_names(&d).ok()).unwrap_or_default();
+    let skies = ssx3_fx::sky::sky_locations(&locations);
+    let bounds = spawn_models(w, &mut l.commands, &mut l.meshes, &mut l.model_materials, &mut l.images, &mut s.textures, irr.as_ref(), s.default_set, setup.location.is_some(), setup.rules(args).race, &skies);
+    l.commands.insert_race_resource(bounds);
+    // The sky of the event riding the location (Snow Jam's when the
+    // viewer is given none).
+    let at = setup.location.or(args.follow).unwrap_or(8);
+    let shown = ssx3_fx::sky::sky_location(&locations, at);
+    for &sky in &skies {
+        crate::sky::spawn(&mut l.commands, &mut l.meshes, &mut l.sky_materials, &mut l.images, &mut s.textures, w, (sky, Some(sky) == shown));
+    }
+}
 
+/// The lines, the event's riders and the ride.
+fn stage_ride(l: &mut Loader, s: &mut Staged) {
+    let (args, setup, career, w) = (&*l.args, &*l.setup, &*l.career, &s.w);
     let mut lines = Lines { show: [true, false, true], ..default() };
-    for (track, _, s) in &w.splines {
+    for (track, _, sp) in &w.splines {
         let colour = Color::hsl((f32::from(*track) * 47.0) % 360.0, 0.6, 0.45);
-        let points = s.segments.iter().flat_map(|seg| (0..8).map(move |k| to_bevy(seg.eval(k as f32 / 8.0)))).chain(
-            s.segments.last().map(|seg| to_bevy(seg.eval(1.0))),
+        let points = sp.segments.iter().flat_map(|seg| (0..8).map(move |k| to_bevy(seg.eval(k as f32 / 8.0)))).chain(
+            sp.segments.last().map(|seg| to_bevy(seg.eval(1.0))),
         );
         lines.splines.push((colour, points.collect()));
     }
@@ -173,12 +323,11 @@ fn load(
         }
     }
     info!("{} race-line pieces, {} AI lines, {} splines", lines.race.len(), lines.ai.len(), lines.splines.len());
-    commands.insert_race_resource(lines);
+    l.commands.insert_race_resource(lines);
 
-    let centre = (lo + hi) / 2.0;
-    let overview = (centre + Vec3::new(0.0, (hi.y - lo.y) * 0.6 + 200.0, (hi.z - lo.z) * 0.6 + 200.0), centre);
-    let (mut from, mut to) = args.follow.and_then(|t| follow_view(&w, t)).unwrap_or(overview);
-    let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
+    let centre = (s.lo + s.hi) / 2.0;
+    let overview = (centre + Vec3::new(0.0, (s.hi.y - s.lo.y) * 0.6 + 200.0, (s.hi.z - s.lo.z) * 0.6 + 200.0), centre);
+    (s.from, s.to) = args.follow.and_then(|t| follow_view(w, t)).unwrap_or(overview);
     let you = setup.rider.clone().unwrap_or_else(|| "zoe".into());
     // A trace's riders are the game's (`crate::trace_view`).
     let trace = setup.location.and(args.trace.as_ref()).and_then(|p| crate::trace_view::load(p).map_err(|e| error!("trace {p}: {e}")).ok());
@@ -187,60 +336,69 @@ fn load(
     // draws on (`crate::ride::trick_event`).
     let mut game_rand = ssx3_ride::rand::Rand::default();
     let race_rng = ssx3_ride::rand::Rand::seeded(game_rand.draw());
-    let trick = setup.location.filter(|_| trace.is_none()).and_then(|_| crate::ride::trick_event(&args, &setup, &you, race_rng, &career));
+    let trick = setup.location.filter(|_| trace.is_none()).and_then(|_| crate::ride::trick_event(args, setup, &you, race_rng, career));
     // World Circuit's race: handler 1, its riders seated from the race's
     // generator (`crate::ride::race_event`).
-    let heats = setup.location.filter(|_| trace.is_none()).and_then(|_| crate::ride::race_event(&args, &setup, &you, race_rng));
+    let heats = setup.location.filter(|_| trace.is_none()).and_then(|_| crate::ride::race_event(args, setup, &you, race_rng));
     // Free ride (handler 2, `0x23B048`): the player alone (`+0x10` 0).
-    let free_ride = setup.event(&args).is_some_and(|e| e.1 == ssx3_ride::event::kind::FREE_RIDE);
+    let free_ride = setup.event(args).is_some_and(|e| e.1 == ssx3_ride::event::kind::FREE_RIDE);
     let names: Vec<String> = match &trace {
         Some(t) => crate::trace_view::racer_names(&t.rows, &you),
         // Multiplayer's race (handler 8): the two players, then the four AI
         // riders `gmhandler_mp_seat` seats (`crate::views::mp_riders`).
-        None if trick.is_none() && heats.is_none() && !free_ride && crate::views::players(&args, &setup) == 2 => crate::views::mp_riders(&you, &setup.rider2(&args), race_rng),
+        None if trick.is_none() && heats.is_none() && !free_ride && crate::views::players(args, setup) == 2 => crate::views::mp_riders(&you, &setup.rider2(args), race_rng),
         None => crate::ride::event_riders(&you, trick.as_ref(), heats.as_ref(), free_ride),
     };
     let racers: Vec<&str> = names.iter().map(String::as_str).collect();
-    let riding = setup.location.and_then(|location| match crate::ride::setup(&mut commands, &mut meshes, &mut rider_materials, &mut images, &w, &args, location, &racers, trace.clone(), setup.rules(&args), trick, heats, game_rand, &career, free_ride, crate::views::players(&args, &setup), race_rng) {
+    s.trace = trace.is_some();
+    s.riding = setup.location.and_then(|location| match crate::ride::setup(&mut l.commands, &mut l.meshes, &mut l.rider_materials, &mut l.images, w, args, location, &racers, trace.clone(), setup.rules(args), trick, heats, game_rand, career, free_ride, crate::views::players(args, setup), race_rng) {
         Ok(start) => Some(start),
         Err(e) => {
             error!("ride: {e}");
             None
         }
     });
+    s.racers = names;
+}
+
+/// The riders, the view and the ground.
+fn stage_riders(l: &mut Loader, s: &mut Staged) {
+    let (args, setup, career) = (&*l.args, &*l.setup, &*l.career);
+    let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
+    let (mut from, mut to) = (s.from, s.to);
     let clip = args.clip.unwrap_or(0);
     let set_clip = move |world: &mut World| {
         if let Some(mut anim) = world.get_resource_mut::<crate::rider::Animation>() {
             anim.clip = clip;
         }
     };
-    if let Some(starts) = &riding {
+    if let Some(starts) = &s.riding {
         // The ride systems pose the riders every frame. You ride `--rider` (Zoe
         // by default, as in the race measured in PCSX2), then the AI riders.
-        for (k, (name, &(feet, facing))) in racers.iter().copied().zip(starts).enumerate() {
+        for (k, (name, &(feet, facing))) in s.racers.iter().map(String::as_str).zip(starts).enumerate() {
             // You in your profile's outfit; the AI in a new career's.
             let worn = if k == 0 { career.worn(name) } else { None };
             info!("racer {k}: {name}");
-            match crate::rider::spawn_worn(&mut commands, &mut meshes, &mut rider_materials, &mut images, &mut bindposes, extracted, name, worn.as_deref(), feet, facing) {
+            match crate::rider::spawn_worn(&mut l.commands, &mut l.meshes, &mut l.rider_materials, &mut l.images, &mut l.bindposes, extracted, name, worn.as_deref(), feet, facing) {
                 Ok((root, _)) => {
-                    commands.entity(root).insert(crate::ride::RacerIndex(k));
+                    l.commands.entity(root).insert(crate::ride::RacerIndex(k));
                     // Each rider plays the game's riding clips, unless `--clip` asks for one.
                     if args.clip.is_none() {
-                        commands.entity(root).insert((crate::rider::Clips::default(), crate::rider::Lean::default()));
+                        l.commands.entity(root).insert((crate::rider::Clips::default(), crate::rider::Lean::default()));
                     }
                 }
                 Err(e) => error!("rider {name}: {e}"),
             }
         }
-        commands.queue(set_clip);
+        l.commands.queue(set_clip);
     } else if let Some(rider) = &setup.rider {
         // Stand the rider where the follow view looks, and frame them up close.
         let dir = (to - from).with_y(0.0).normalize_or(Vec3::NEG_Z);
         let feet = from + dir * 25.0 - Vec3::Y * 12.0;
-        match crate::rider::spawn(&mut commands, &mut meshes, &mut rider_materials, &mut images, &mut bindposes, extracted, rider, feet, -dir) {
+        match crate::rider::spawn(&mut l.commands, &mut l.meshes, &mut l.rider_materials, &mut l.images, &mut l.bindposes, extracted, rider, feet, -dir) {
             Ok((_, height)) => {
                 info!("{rider}: {height:.2} m tall");
-                commands.queue(set_clip);
+                l.commands.queue(set_clip);
                 to = feet + Vec3::Y * height * 0.55;
                 from = to + (-dir * 2.6 + Vec3::Y * 0.4).normalize() * height * 1.8;
                 if args.bones {
@@ -251,9 +409,10 @@ fn load(
             Err(e) => error!("rider: {e}"),
         }
     }
+    let lit = args.plain;
     // The free camera's far plane, as `--far` or the view asks.
-    let far = crate::projection::viewer_far(&args, setup.location.is_some());
-    commands.insert_resource(crate::flycam::ViewerFar(far));
+    let far = crate::projection::viewer_far(args, setup.location.is_some());
+    l.commands.insert_resource(crate::flycam::ViewerFar(far));
     let camera = (
         Camera3d::default(),
         crate::gs::gs_compositing(),
@@ -261,31 +420,32 @@ fn load(
         // Unlit colours are final; tonemapping would shift them.
         if lit { Tonemapping::default() } else { Tonemapping::None },
     );
-    match riding.as_ref().and_then(|s| s.first()) {
+    match s.riding.as_ref().and_then(|r| r.first()) {
         Some(&(feet, facing)) => {
             let (chase, transform) = crate::ride::chase_cam(feet, facing);
-            commands.spawn((camera, transform, chase));
+            l.commands.spawn((camera, transform, chase));
         }
         None => {
             let (cam, transform) = FlyCam::looking_at(args.at.unwrap_or(from), args.look.unwrap_or(to));
-            commands.spawn((camera, transform, cam));
+            l.commands.spawn((camera, transform, cam));
         }
     }
     if lit {
-        commands.spawn((
+        l.commands.spawn((
             DirectionalLight { illuminance: 8_000.0, ..default() },
             Transform::default().looking_to(Vec3::new(-0.4, -1.0, -0.3), Vec3::Y),
         ));
-        commands.insert_resource(GlobalAmbientLight { brightness: 1_500.0, ..default() });
+        l.commands.insert_resource(GlobalAmbientLight { brightness: 1_500.0, ..default() });
     }
     // The terrain and its texture blocks, for the riders' ground colours
     // (`crate::trail`); the GPU's copies are made.
+    let w = &mut s.w;
     let blocks = (std::mem::take(&mut w.textures), std::mem::take(&mut w.lightmaps));
-    commands.insert_race_resource(crate::trail::Terrain(ssx3_fx::ground::Ground::new(w.patches.iter().map(|(_, p)| p), blocks.0, blocks.1)));
-    info!("bounds {lo} .. {hi}; {vertices} terrain vertices; loaded in {:.1?}", started.elapsed());
+    l.commands.insert_race_resource(crate::trail::Terrain(ssx3_fx::ground::Ground::new(w.patches.iter().map(|(_, p)| p), blocks.0, blocks.1)));
+    info!("bounds {} .. {}; {} terrain vertices", s.lo, s.hi, s.vertices);
     // A trace view restarts its replay from the world.
-    if trace.is_some() && riding.is_some() {
-        commands.insert_race_resource(crate::trace_view::KeptWorld(w));
+    if s.trace && s.riding.is_some() {
+        l.commands.insert_race_resource(crate::trace_view::KeptWorld(std::mem::take(w)));
     }
 }
 
