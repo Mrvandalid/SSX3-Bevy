@@ -577,7 +577,7 @@ impl Sounds {
 /// shifts it by 25 cm along y and −1 m along z, and works in metres.
 #[derive(Debug, Clone, Copy)]
 pub struct Listener {
-    eye: Vec3,
+    pub eye: Vec3,
     right: Vec3,
     down: Vec3,
     ahead: Vec3,

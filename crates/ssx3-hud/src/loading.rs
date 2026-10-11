@@ -294,7 +294,14 @@ const EVENT_LEVEL: [u8; 17] = [0, 0, 1, 2, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2
 #[derive(Debug, Clone)]
 pub struct LoadScreen {
     pub screen: Screen,
+    /// `102MPMatch`'s players, shown again by the first transition in
+    /// (`gameload_state_transition_in` `0x245208` with its state entering
+    /// again), after the screen's first tick has run its thread's frame 0.
+    mp: Option<Box<MpPlayers>>,
 }
+
+/// `102MPMatch`'s two players and their pictures.
+type MpPlayers = ([MpPlayer; 2], [Option<u16>; 2]);
 
 /// An owner that hears nothing (the loading states take no input).
 struct Quiet;
@@ -329,7 +336,23 @@ impl LoadScreen {
             game_object(ctx, &mut screen, k, info, peak, event_name, loaded);
         }
         screen.play(0, false);
-        Some(LoadScreen { screen })
+        Some(LoadScreen { screen, mp: None })
+    }
+
+    /// cGameLoadState's setup in Multiplayer (`0x245128`): `102MPMatch` with
+    /// its thread 0 (its objects get nothing of `0x245EB0`), then
+    /// `gameload_mp_player` (`0x2466C0`) for players 0 and 1; `pictures`
+    /// the players' characters' pictures (`gameloadscreen_load_pics`:
+    /// `charpic.big|<name>_small_flat.ssh`, the load screen's `+0x10` and
+    /// `+0x14`).
+    pub fn mp_match(ctx: &Ctx, players: &[MpPlayer; 2], pictures: [Option<u16>; 2]) -> Option<LoadScreen> {
+        let data = ctx.lui.screen("102MPMatch")?;
+        let mut screen = Screen::new(ctx, &data);
+        screen.play(0, false);
+        for (p, player) in players.iter().enumerate() {
+            mp_player(ctx, &mut screen, p, player, pictures[p]);
+        }
+        Some(LoadScreen { screen, mp: Some(Box::new((players.clone(), pictures))) })
     }
 
     /// cGameLoadStateConquer's setup (`0x245440`, vtable `0x47C2C8`), World
@@ -347,7 +370,7 @@ impl LoadScreen {
                 screen.elements[k].set(ui::flag::VISIBLE, on);
             }
         }
-        Some(LoadScreen { screen })
+        Some(LoadScreen { screen, mp: None })
     }
 
     /// The lodge's two loading states, each one screen with its thread 0
@@ -362,7 +385,7 @@ impl LoadScreen {
         let data = ctx.lui.screen(if out { "118loadoutlodge" } else { "117loadinlodge" })?;
         let mut screen = Screen::new(ctx, &data);
         screen.play(0, false);
-        Some(LoadScreen { screen })
+        Some(LoadScreen { screen, mp: None })
     }
 
     /// cFELoadHintState's setup (`0x245660`): `101QPMPHints` with its thread
@@ -389,7 +412,7 @@ impl LoadScreen {
         if let Some(k) = screen.find_name("Bitmap0000") {
             set_loaded(&mut screen, k, loaded);
         }
-        Some(LoadScreen { screen })
+        Some(LoadScreen { screen, mp: None })
     }
 
     /// cQPStatState's setup (`0x245890`, vtable `0x47C128`): outside
@@ -404,7 +427,7 @@ impl LoadScreen {
             qp_stat_object(ctx, &mut screen, k, stat);
         }
         screen.play(0, false);
-        Some(LoadScreen { screen })
+        Some(LoadScreen { screen, mp: None })
     }
 
     /// A tick: the transition in (`+0x3C`, which never says done, so it
@@ -415,6 +438,13 @@ impl LoadScreen {
             self.screen.set_text_raw(k, &format!("{:3}%", progress as i32));
         }
         self.screen.tick(ctx, &mut Quiet);
+        // The state's set-up is followed by its screens' tick, then its
+        // transition in entering again, which shows the players again.
+        if let Some(mp) = self.mp.take() {
+            for p in 0..2 {
+                mp_player(ctx, &mut self.screen, p, &mp.0[p], mp.1[p]);
+            }
+        }
     }
 
     pub fn draw(&mut self, ctx: &Ctx, out: &mut ui::Output) {
@@ -433,6 +463,49 @@ fn set_loaded(screen: &mut Screen, k: usize, loaded: Option<u16>) {
     if let ui::Data::Icon(icon) = &mut screen.elements[k].data {
         icon.loaded = loaded;
         icon.texture = None;
+    }
+}
+
+/// What `102MPMatch` shows of a player (`gameload_mp_player`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MpPlayer {
+    /// The slot's character's seven stats as the Stats interface keeps
+    /// them (`0x534F38`'s bytes 0–6).
+    pub stats: [i32; 7],
+    /// `stats_average_level` of the slot's character.
+    pub level: i32,
+    /// Bit 1 of the slot's rules word (`0x5302B8` + 12 × slot: the
+    /// bragging rights' base character).
+    pub base: bool,
+}
+
+/// The order `gameload_mp_player` shows the stats in (its getters
+/// `0x1484E0`, `0x148680`, `0x148410`, `0x148750`, `0x1488F0`, `0x148820`,
+/// `0x1485B0` read bytes 1, 3, 0, 4, 6, 5, 2), as the character select's.
+const MP_STAT_ORDER: [usize; 7] = [1, 3, 0, 4, 6, 5, 2];
+
+/// `gameload_mp_player` (`0x2466C0(state, player)`, offline): the level in
+/// `ranking0<p>` (`%d`; 1 with base character), each stat i (shown, `%d`
+/// of `kT_CMNLvNum` with the stat ÷ 5) in `<p + 1>0<i>` and its bar
+/// `<p>0<i>pb` (out of 55; every stat 5 with base character), and the
+/// character's picture on the icon `<p>`. (Online, or with the session's
+/// `0x534534`, the stats come from the network's or are all 40 at level 8:
+/// not here.)
+fn mp_player(ctx: &Ctx, s: &mut Screen, p: usize, player: &MpPlayer, picture: Option<u16>) {
+    let level = if player.base { 1 } else { player.level };
+    let stats: [i32; 7] = if player.base { [5; 7] } else { MP_STAT_ORDER.map(|k| player.stats[k]) };
+    if let Some(k) = s.find_name(&format!("ranking0{p}")) {
+        s.set_text_raw(k, &level.to_string());
+    }
+    for (i, &v) in stats.iter().enumerate() {
+        let (Some(t), Some(bar)) = (s.find_name(&format!("{}0{i}", p + 1)), s.find_name(&format!("{p}{i}pb"))) else { continue };
+        s.set_drawn(t, true);
+        s.set_text_raw(t, &with_number(&string(ctx, "kT_CMNLvNum"), v / 5));
+        s.progress_set_max(bar, 55);
+        s.progress_set(bar, v);
+    }
+    if let Some(k) = s.find_name(&p.to_string()) {
+        set_loaded(s, k, picture);
     }
 }
 

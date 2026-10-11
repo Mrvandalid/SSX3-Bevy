@@ -252,6 +252,12 @@ const FILL_HALF: f32 = 2.749766;
 const SIDE_PX: f32 = 0.0050000004;
 /// The fill's colour (R, G, B, A: 0x80, 0, 0, 0x80) and the rest's.
 const FILL: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+/// The two-view bar (`0x20FB88`): the line's half width (`0x49D5B0`), the
+/// fade a pixel near its ends (`0x49D5BC`), the widget's pixels a
+/// centimetre a pixel of its height (`0x20EC60`'s `+0x30`).
+const SPLIT_LINE_HALF: f32 = 2.749_766;
+const SPLIT_FADE: f32 = 0.016666668;
+const SPLIT_PER_CM: f32 = 0.0001;
 const OPAQUE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 
 /// What a player's options say that the HUD reads: the speed's unit (bit
@@ -1160,10 +1166,100 @@ impl Hud {
             d.set_layer(i32::from(rc.layer));
             d.quad("switch", p, size, rc.scale, c);
         }
-        // The progress bar with one view (`0x20EDE8`); two draw it by
-        // `0x20FB88`, not read.
-        if self.progress_drawn() && d.base == 0 {
-            self.draw_progress(d, race, 0);
+        // The progress bar: with one view `0x20EDE8`, with two `0x20FB88`
+        // (its third argument the view isn't the first).
+        if self.progress_drawn() {
+            if d.base == 0 {
+                self.draw_progress(d, race, 0);
+            } else {
+                self.draw_progress_split(d, race, usize::from(d.view != 0));
+            }
+        }
+    }
+
+    /// The progress bar with two views (`0x20FB88(widget, rider, second)`;
+    /// read 2026-10-11). Each view's widget is laid out from record 52 of
+    /// the split table (132), the second's mirrored (`hud_setup`, `0x1E9FC0`:
+    /// `hud_place` with the view), the rectangle and its height × 0.0001
+    /// kept (`+0x20`–`+0x30`). A bare line at the rectangle's inner edge
+    /// (the first view's right, the second's left), `radarline` 2.7497661
+    /// px each side (`0x49D5B0`), its texture upside down, top to bottom,
+    /// layer 9; the window 50 m behind the view's rider to 50 m ahead
+    /// (`0x49D5B4`, `0x49D5B8`), no percent and no arrows. Each rider in
+    /// it (ends included) a half marker against the line on the view's
+    /// side (`radar2P ply`, `encpu`, `enply`: the view's rider layer 12,
+    /// another human 13, a CPU 14), its texture turned across for the
+    /// first view, drawn only when wholly inside the line's ends and faded
+    /// over the last 60 px at each (1 − the overlap × 0.016666668,
+    /// `0x49D5BC`). The checkpoints likewise (layer 11), half of their
+    /// texture each side of its middle, kind 1 hidden with No Checkpoints
+    /// under a time limit. (The sides are eased as with one view, but not
+    /// drawn.)
+    fn draw_progress_split(&self, d: &mut Painter, race: &Race, view: usize) {
+        let p = &self.progress;
+        let Some(radar) = &p.radar else { return };
+        let rc = *d.rec(52);
+        let size = place::size(&rc, None);
+        let size = [size[0] * rc.scale[0], size[1] * rc.scale[1]];
+        let [rx, top] = place(place::pos(&rc), size, [1.0, 1.0], rc.align, d.view);
+        let [rw, rh] = size;
+        let bottom = top + rh;
+        let scale = rh * SPLIT_PER_CM;
+        let x = if view == 0 { rx + rw } else { rx };
+        let lo = p.riders[view].done - BEHIND;
+        let hi = lo + SPAN;
+        d.set_layer(9);
+        d.sprite(LINE, [x - SPLIT_LINE_HALF, top], [SPLIT_LINE_HALF * 2.0, rh], |uv| [uv[0], uv[3], uv[2], uv[1]], OPAQUE);
+        // The fade over the last 60 px at either end.
+        let fade = |y0: f32, y1: f32| -> f32 {
+            let a = if y0 < top + 60.0 {
+                1.0 - (top + 60.0 - y0) * SPLIT_FADE
+            } else if bottom - 60.0 < y1 {
+                1.0 - (y1 - (bottom - 60.0)) * SPLIT_FADE
+            } else {
+                1.0
+            };
+            a.max(0.0)
+        };
+        let count = race.racers.len().min(crate::progress::RIDERS);
+        for (k, t) in p.riders[..count].iter().enumerate() {
+            if !(lo <= t.done && t.done <= hi) {
+                continue;
+            }
+            let y = bottom - (t.done - lo) * scale;
+            let (marker, layer) = match (k == view, race.racers[k].human) {
+                (true, _) => (3, 12),
+                (false, true) => (5, 13),
+                (false, false) => (4, 14),
+            };
+            let (name, [w, h]) = CHECKPOINTS[marker];
+            let (y0, y1) = (y - h * 0.5, y + h * 0.5);
+            if !(top < y0 && y1 < bottom) {
+                continue;
+            }
+            let a = fade(y0, y1);
+            let x0 = if view == 0 { x - w } else { x };
+            d.set_layer(layer);
+            d.sprite(name, [x0, y0], [w, h], |uv| if view == 0 { [uv[2], uv[1], uv[0], uv[3]] } else { uv }, [1.0, 1.0, 1.0, a]);
+        }
+        d.set_layer(11);
+        for &(kind, at) in &radar.checkpoints {
+            if !(lo <= at && at <= hi) {
+                continue;
+            }
+            let Some(&(name, [w, h])) = usize::try_from(kind).ok().and_then(|k| CHECKPOINTS.get(k)) else { continue };
+            let y = bottom - (at - lo) * scale;
+            let (y0, y1) = (y - h * 0.5, y + h * 0.5);
+            if y0 <= top || bottom <= y1 {
+                continue;
+            }
+            let a = fade(y0, y1);
+            let half = w * 0.5;
+            let x0 = if view == 0 { x - half } else { x };
+            d.sprite(name, [x0, y0], [half, h], |uv| {
+                let mid = (uv[0] + uv[2]) * 0.5;
+                if view == 0 { [uv[0], uv[1], mid, uv[3]] } else { [mid, uv[1], uv[2], uv[3]] }
+            }, [1.0, 1.0, 1.0, a]);
         }
     }
 

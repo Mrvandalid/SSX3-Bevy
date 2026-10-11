@@ -212,6 +212,27 @@ fn load_screen(loading: &mut Loading, args: &crate::Args, setup: Option<&crate::
         // cGameLoadStateConquer: the controller layout, player 0's default
         // configuration (the port has no other).
         LoadScreen::conquer(&ctx, false)
+    } else if loading.to_race && mode == 2 {
+        // Multiplayer: `102MPMatch`, both players' stats and pictures
+        // (`gameloadscreen_load_pics`: `charpic.big|<name>_small_flat.ssh`).
+        // Player 1's stats are the career's, player 2's a new career's.
+        let mut pics = [None; 2];
+        let mut players: [loading::MpPlayer; 2] = Default::default();
+        for p in 0..2 {
+            let c = usize::from(fe.characters[p]).min(9);
+            let file = root.join(format!("DATA/UI/CHARPIC.BIG/{}_small_flat.ssh", loading::CHARACTER_PICTURES[c]));
+            match crate::canvas::ssh_image(images, &file) {
+                Some(t) => {
+                    loading.canvas.loaded.push((p as u16, t));
+                    pics[p] = Some(p as u16);
+                }
+                None => warn!("the loading screen: no picture {}", file.display()),
+            }
+            let stats = if p == 0 { career.stats(c) } else { ssx3_ride::stats::Stats::default() };
+            let word = if p == 0 { fe.rules.flags } else { fe.rules.second };
+            players[p] = loading::MpPlayer { stats: stats.points.map(|v| i32::from(v as i8)), level: stats.average_level() as i32, base: word >> 1 & 1 != 0 };
+        }
+        LoadScreen::mp_match(&ctx, &players, pics)
     } else if loading.to_race {
         let pic = picture(root.join(format!("DATA/UI/COURSPIC.BIG/{}.ssh", loading::course_picture(fe.event))));
         let names = std::fs::read(root.join("DATA/BE/CHARDB.DBL")).map(|d| loading::full_names(&d)).unwrap_or_default();

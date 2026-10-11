@@ -38,17 +38,23 @@ struct Playing {
     volume: i32,
     /// Its mix category (the voice's scalar, `+0x214` of its frame).
     cat: usize,
+    /// Its listener (the voice's `+0x84`, the view whose camera
+    /// `sound_listener_place` places it in): taken by
+    /// [`Listeners::for_rider`] at its first 3D update.
+    listen: Option<usize>,
 }
 
 impl Playing {
     fn start(audio: &mut Audio, bank: u8, slot: u16, rider: usize, spatial: Spatial, volume: i32, cat: usize) -> Self {
         let voice = audio.play(bank, usize::from(slot), SILENT, 0, 0.0, 1.0);
-        Playing { voice, bank, slot, rider, at: None, spatial, volume, cat }
+        Playing { voice, bank, slot, rider, at: None, spatial, volume, cat, listen: None }
     }
 
     /// The 3D update for an audio frame of `dt` seconds; false once a
     /// one-shot has ended.
-    fn update(&mut self, audio: &mut Audio, listener: &Listener, pos: Vec3, mixer: &Mixer, dt: f32) -> bool {
+    fn update(&mut self, audio: &mut Audio, listeners: &Listeners, pos: Vec3, mixer: &Mixer, dt: f32) -> bool {
+        let view = *self.listen.get_or_insert_with(|| listeners.for_rider(self.rider, pos));
+        let listener = &listeners.views[view.min(listeners.views.len() - 1)];
         let h: Heard = self.spatial.update(listener.place(pos), self.volume, dt);
         match h.cut {
             Some(true) => {
@@ -235,6 +241,37 @@ fn one_shot(slot: &mut Option<Playing>, audio: &mut Audio, s: OneShot, rider: us
     *slot = Some(Playing::start(audio, s.bank, s.slot, rider, Spatial::new(s.falloff, s.cutoff), s.volume, cat));
 }
 
+/// The views' listeners (`sound_listener_place`, `0x285658`: a voice is
+/// placed in the camera object of its view, `GameViewMan+0x04` + 4 × the
+/// voice's `+0x84`): player 1's camera, and player 2's while the screen is
+/// split. `players` is the local humans (the first riders).
+struct Listeners {
+    views: Vec<Listener>,
+    players: usize,
+}
+
+impl Listeners {
+    /// `sound_view_for_rider` (`0x288748`): a local human's own view (its
+    /// `+0x870`); any other rider view 0 with one view, else the view whose
+    /// camera's eye is nearer (`0x288668`, the second on a tie). A sound on
+    /// no rider (the world's) takes view 0.
+    fn for_rider(&self, rider: usize, pos: Vec3) -> usize {
+        if rider < self.players {
+            return rider.min(self.views.len() - 1);
+        }
+        if rider == usize::MAX || self.views.len() < 2 {
+            return 0;
+        }
+        let d = |v: &Listener| (v.eye - pos).length_squared();
+        usize::from(d(&self.views[1]) <= d(&self.views[0]))
+    }
+
+    /// `0x288868(m, …)`: some view's camera eye within `m` metres.
+    fn within(&self, p: Vec3, m: f32) -> bool {
+        self.views.iter().any(|l| l.within(p, m))
+    }
+}
+
 /// Run right after the race's step (`ride::RidePlugin`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, mut timers: ResMut<crate::audio::SoundTimers>, mut rs: ResMut<RideSounds>, mut audio: Audio, mixer: Res<Mixer>, scripts: Option<ResMut<crate::world::WorldScripts>>, frame: Res<crate::audio::AudioFrame>, mut rand_clock: ResMut<crate::rand_clock::RandClock>) {
@@ -242,7 +279,14 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, mut timers: 
     let mixer = &*mixer;
     let gain = |c: usize| mixer.voice(c);
     let Some(cam) = ride.camera.as_ref() else { return };
-    let listener = Listener::new(cam.view, cam.look);
+    let mut views = vec![Listener::new(cam.view, cam.look)];
+    if crate::views::count(&ride) == 2
+        && let Some(c) = ride.second.as_ref().and_then(|s| s.camera.as_ref())
+    {
+        views.push(Listener::new(c.view, c.look));
+    }
+    let players = ride.race.racers.iter().take_while(|r| r.board.human).count();
+    let listener = Listeners { views, players };
     let racers = &ride.race.racers;
     let rs = &mut *rs;
     // The audio frame, if one follows this tick.
@@ -437,14 +481,14 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, mut timers: 
             s.impact = impact;
         }
         if (e.landed.is_some() && b.crash.is_none()) || caught {
-            let human = k == 0;
+            let human = k < listener.players;
             if human || listener.within(b.pos, 100.0) {
                 one_shot(&mut rs.landing, &mut audio, sound::landing(b, s.impact, human, rs.shared.rail_surface), k, cat::BOARD);
             }
         }
         // Crashes: the impact as one starts and at the air tumble's hits;
         // the tumble's loop through phase 2; your recover taps.
-        let heard = k == 0 || listener.within(b.pos, 100.0);
+        let heard = k < listener.players || listener.within(b.pos, 100.0);
         let (was_phase, phase) = (before.crash.map(|c| c.phase), b.crash.map(|c| c.phase));
         let hit = was_phase == Some(Phase::Air) && matches!(phase, Some(Phase::Ground | Phase::Respawn));
         if heard && ((was_phase.is_none() && phase.is_some()) || hit) {
@@ -481,7 +525,7 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, mut timers: 
         }
         // Up from a crash on the snow: the landing's sound.
         if e.got_up.is_some() && !e.respawn && heard {
-            one_shot(&mut rs.landing, &mut audio, sound::landing(b, s.impact, k == 0, rs.shared.rail_surface), k, cat::BOARD);
+            one_shot(&mut rs.landing, &mut audio, sound::landing(b, s.impact, k < listener.players, rs.shared.rail_surface), k, cat::BOARD);
         }
         // A wall met on the snow (the ground's body collision), yours alone,
         // not while the last still plays.
