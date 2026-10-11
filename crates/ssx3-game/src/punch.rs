@@ -21,7 +21,7 @@ pub struct PunchPlugin;
 impl Plugin for PunchPlugin {
     fn build(&self, app: &mut App) {
         app.init_race_resource::<Glows>()
-            .add_systems(FixedPostUpdate, step.after(crate::spray::SprayStep).before(crate::spray::AttachedStep))
+            .add_systems(FixedPostUpdate, step.after(crate::spray::SprayStep).before(crate::spray::AttachedStep).run_if(crate::ride::riders_tick))
             .add_systems(PostUpdate, lay_out.after(bevy::transform::TransformSystems::Propagate).after(crate::in_view::InViewSet).in_set(crate::mode::RaceSystems));
     }
 }

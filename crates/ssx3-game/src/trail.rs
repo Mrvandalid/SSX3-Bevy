@@ -43,7 +43,7 @@ pub struct TrailPlugin;
 impl Plugin for TrailPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "trail.wgsl");
-        app.init_race_resource::<Trails>().add_systems(OnEnter(crate::mode::AppState::Race), load_art).add_systems(FixedPostUpdate, (ground_colours, step_trails).chain());
+        app.init_race_resource::<Trails>().add_systems(OnEnter(crate::mode::AppState::Race), load_art).add_systems(FixedPostUpdate, (ground_colours, step_trails).chain().run_if(crate::ride::riders_tick));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .init_resource::<ExtractedTrails>()
@@ -114,9 +114,16 @@ pub(crate) fn ground_colours(ride: Option<Res<crate::ride::Ride>>, terrain: Opti
     fit(&mut trails, racers.len());
     let mut terrain = terrain;
     let Trails { colours, snap, .. } = &mut *trails;
-    for (colour, racer) in colours.iter_mut().zip(racers) {
+    for (k, (colour, racer)) in colours.iter_mut().zip(racers).enumerate() {
         let b = &racer.board;
-        match b.physics_mode() {
+        // A racer a cinematic drives: physics mode 3, on the patch its
+        // interface's probe found (`crate::nis::actors_tick`).
+        let driven = crate::nis::driven(&ride, k);
+        let (mode, patch) = match driven {
+            Some(i) => (Mode::Frozen, i.patch),
+            None => (b.physics_mode(), b.ground_patch),
+        };
+        match mode {
             // In the air: toward white, or late in the flight toward the
             // predicted landing's patch; the next sample snaps.
             Mode::Air => {
@@ -134,7 +141,7 @@ pub(crate) fn ground_colours(ride: Option<Res<crate::ride::Ride>>, terrain: Opti
             }
             // On a terrain patch the ground probe found (`Rider+0x430`), at
             // its (s, t) there (`+0xAAC`, `+0xAB0`).
-            mode => match terrain.as_mut().and_then(|t| b.ground_patch.and_then(|(id, u, v)| t.0.index_of(id).map(|k| (t, k, u, v)))) {
+            mode => match terrain.as_mut().and_then(|t| patch.and_then(|(id, u, v)| t.0.index_of(id).map(|k| (t, k, u, v)))) {
                 Some(_) if mode == Mode::Rail => *snap = true,
                 Some((t, k, u, v)) => {
                     if let Some(sample) = t.0.sample(k, u, v) {
@@ -164,6 +171,7 @@ pub(crate) fn step_trails(ride: Option<Res<crate::ride::Ride>>, ribbons: Option<
     for (k, ((trail, racer), colour)) in trails.iter_mut().zip(racers).zip(colours.iter()).enumerate() {
         let b = &racer.board;
         let Some(bones) = ribbons.bones_at(k, b.pos) else { continue };
+        let driven = crate::nis::driven(&ride, k);
         // The second bone table's rows carry the model's scale.
         let (x, z) = (bones.board_x * bones.scale, bones.board_z * bones.scale);
         let mode = b.physics_mode();
@@ -174,7 +182,7 @@ pub(crate) fn step_trails(ride: Option<Res<crate::ride::Ride>>, ribbons: Option<
             let anim = racer.tricks.press.as_ref().map_or(0, |p| p.anim);
             Input::board_corners(bones.board, x, z, Input::press_end(b.press != 0, anim, b.stance()))
         };
-        let input = Input {
+        let mut input = Input {
             // Mode 0, or the tumble on the ground (its object's in-the-air
             // flag clear).
             marking: mode == Mode::Ground || (mode == Mode::Tumble && b.grounded),
@@ -186,7 +194,24 @@ pub(crate) fn step_trails(ride: Option<Res<crate::ride::Ride>>, ribbons: Option<
             ground: b.ground_point,
             height: b.height,
             colour: colour.0,
+            interface: false,
         };
+        // A racer a cinematic drives (physics mode 3, `fx_trail_on_snow`):
+        // it marks with `+0xAD0` clear and `+0xAFC`, `+0xB00` set, from what
+        // its interface's probe found and the actor step's velocity.
+        if let Some(i) = driven {
+            input = Input {
+                marking: i.marks() && i.ground,
+                surface: i.surface,
+                tumbling: false,
+                velocity: i.velocity,
+                normal: i.normal,
+                ground: i.point,
+                height: i.height,
+                interface: i.marks(),
+                ..input
+            };
+        }
         trail.step(&input, rand);
     }
 }

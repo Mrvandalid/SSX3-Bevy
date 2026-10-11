@@ -38,7 +38,7 @@ pub struct SplashPlugin;
 impl Plugin for SplashPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "splash.wgsl");
-        app.init_race_resource::<SplashRequests>().add_systems(OnEnter(crate::mode::AppState::Race), setup).add_systems(FixedLast, tick.in_set(SplashTick));
+        app.init_race_resource::<SplashRequests>().add_systems(OnEnter(crate::mode::AppState::Race), setup).add_systems(FixedLast, tick.in_set(SplashTick).run_if(crate::ride::riders_tick));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .init_resource::<ExtractedSplash>()

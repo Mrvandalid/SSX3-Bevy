@@ -14,7 +14,7 @@ pub struct AngerPlugin;
 impl Plugin for AngerPlugin {
     fn build(&self, app: &mut App) {
         app.init_race_resource::<Angers>()
-            .add_systems(FixedPostUpdate, step_anger.after(crate::trail::step_trails))
+            .add_systems(FixedPostUpdate, step_anger.after(crate::trail::step_trails).run_if(crate::ride::riders_tick))
             .add_systems(PostUpdate, draw_anger.after(bevy::transform::TransformSystems::Propagate).after(crate::in_view::InViewSet).in_set(crate::mode::RaceSystems));
     }
 }

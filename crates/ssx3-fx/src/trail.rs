@@ -53,6 +53,7 @@ pub mod tuning {
     /// `fx_trail_section_due`: a section every 110 cm (30 for a rider
     /// driven by its interface), or when the travel turns past cos 0.999.
     pub const SECTION_STEP: f32 = 110.0;
+    pub const SECTION_STEP_INTERFACE: f32 = 30.0;
     pub const SECTION_TURN: f32 = 0.999;
 }
 
@@ -122,6 +123,9 @@ pub struct Input {
     pub height: f32,
     /// The ground colour (the rider's view record `+0x28`: A, R, G, B, 0–1).
     pub colour: [f32; 4],
+    /// Driven by a cinematic, its `+0xAD0` clear and `+0xAFC` set
+    /// (`ssx3_ride::nis::Interface::marks`): a section every 30 cm.
+    pub interface: bool,
 }
 
 impl Input {
@@ -378,7 +382,7 @@ impl Trail {
             self.state = 1;
         }
 
-        if self.section_due(d.dot(self.last_travel), g) {
+        if self.section_due(d.dot(self.last_travel), g, input.interface) {
             self.last_side = s;
             let r1 = FxRand::step(rand.0);
             rand.0 = FxRand::step(r1);
@@ -397,15 +401,17 @@ impl Trail {
     /// `fx_trail_section_due` (`0x2E8418`): a new section when the ground
     /// has moved 110 cm since the last, or the travel turned (its cosine
     /// with the last below 0.999), at once after a start (then two ticks'
-    /// wait); the ground is then kept.
-    fn section_due(&mut self, turn: f32, ground: Vec3) -> bool {
+    /// wait); the ground is then kept. A rider driven by its interface
+    /// (`+0xAC4`, `+0xAD0` clear, `+0xAFC` set) every 30 cm.
+    fn section_due(&mut self, turn: f32, ground: Vec3, interface: bool) -> bool {
+        let step = if interface { tuning::SECTION_STEP_INTERFACE } else { tuning::SECTION_STEP };
         if self.cooldown >= 1 {
             self.cooldown -= 1;
             return false;
         }
         if self.state == 1 {
             self.cooldown = 2;
-        } else if (ground - self.last_ground).length() < tuning::SECTION_STEP && turn >= tuning::SECTION_TURN {
+        } else if (ground - self.last_ground).length() < step && turn >= tuning::SECTION_TURN {
             return false;
         }
         self.last_ground = ground;
@@ -493,6 +499,7 @@ mod tests {
             ground: at,
             height: -2.0,
             colour: [0.5, 0.5, 0.5, 0.5],
+            interface: false,
         }
     }
 

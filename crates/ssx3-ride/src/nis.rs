@@ -1547,10 +1547,172 @@ impl Nis {
     }
 }
 
+/// What a rider driven by a cinematic (`Rider+0xAC4`, set by
+/// `rider_reset_for_run` `0x123640`) keeps for the riders' tick, which runs
+/// for it through the intro: its velocity from the actor step
+/// (`rider_actor_step` `0x124788`) and what its own ground probe
+/// (`rider_interface_probe` `0x1242B0`, phase 1) finds. Its physics mode is
+/// 3, which steps nothing; its anim and pose are the actor step's.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Interface {
+    /// The actor's bytes `+0x04` (`Rider+0xAD0`) and `+0x07` (`+0xAFC`: the
+    /// velocity from the hips' motion).
+    pub own: bool,
+    pub hips: bool,
+    /// The board on the ground (`+0xB00`, 1 at the begin).
+    pub ground: bool,
+    /// The velocity (`+0x1E0`) and the speed the last probe saw (`+0xB04`).
+    pub velocity: Vec3,
+    pub speed: f32,
+    /// The ground normal and the one before (`+0x370`, `+0x380`), the
+    /// board's side in the ground's plane (`+0x3B0`), the ground point
+    /// (`+0x460`) and its own velocity (`+0x3D0`), the board root's height
+    /// over it (`+0x454`), the surface (`+0x438`).
+    pub normal: Vec3,
+    pub prev_normal: Vec3,
+    pub side: Vec3,
+    pub point: Vec3,
+    pub ground_vel: Vec3,
+    pub height: f32,
+    pub surface: u16,
+    /// The patch under it and the (s, t) there (`+0x430`, `+0xAAC`,
+    /// `+0xAB0`), none off the terrain.
+    pub patch: Option<(u32, f32, f32)>,
+    /// The hips (or the root) where the last actor step left them.
+    pub last: Option<Vec3>,
+}
+
+impl Interface {
+    /// The begin (`rider_reset_for_run`): `+0xB00` set, `+0xAD0` and
+    /// `+0xAFC` the actor's bytes 4 and 7 (`flags`, `ActorExt::flags`); the ground's values are what the
+    /// rider had (`+0x370` and the rest aren't touched), the velocity
+    /// cleared.
+    pub fn begin(flags: [u8; 4], normal: Vec3, side: Vec3, point: Vec3, surface: u16, patch: Option<(u32, f32, f32)>) -> Self {
+        Interface {
+            own: flags[0] != 0,
+            hips: flags[3] != 0,
+            ground: true,
+            velocity: Vec3::ZERO,
+            speed: 0.0,
+            normal,
+            prev_normal: normal,
+            side,
+            point,
+            ground_vel: Vec3::ZERO,
+            height: 0.0,
+            surface,
+            patch,
+            last: None,
+        }
+    }
+
+    /// `+0xAC4` set, `+0xAD0` clear and `+0xAFC` set: the test the trail
+    /// (`fx_trail_on_snow` `0x2E8510`, `fx_trail_section_due` `0x2E8418`)
+    /// and the spray (`fx_spray_step` `0x2DF648`, `fx_spray_request_puff`
+    /// `0x2E2108`) make of an interface-driven rider.
+    pub fn marks(&self) -> bool {
+        !self.own && self.hips
+    }
+
+    /// The actor step's velocity (`0x124788`): with `+0xAFC` the hips'
+    /// motion over the step, else the root's (the place curves' change);
+    /// `at` where this step left them, `dt` the step.
+    pub fn moved(&mut self, at: Vec3, dt: f32) {
+        if let Some(last) = self.last
+            && dt > 0.0
+        {
+            self.velocity = (at - last) / dt;
+        }
+        self.last = Some(at);
+    }
+
+    /// `rider_interface_probe` (`0x1242B0`, from `rider_tick_begin` for a
+    /// rider with `+0xAC4`), at the board root bone `at` (`+0x8A0`, the pose
+    /// the last actor step left), the frame's forward `forward` (`+0x1B0`):
+    /// a segment along the last normal from 100 cm below the point to 200
+    /// above it (`0x32DBC8`, query kind 2, pick value 0.5), picked on the
+    /// rider's near set (`world_segment_pick`: the hit nearest half way,
+    /// 50 cm above the point). (The point is moved first along the side by
+    /// 45 × the model's scale × the lean `+0x1F0`, which the begin cleared.)
+    /// The normal before is kept; a patch's hit gives the patch and its
+    /// (s, t), anything else none. No hit: off the ground, the normal Z,
+    /// the ground still, the surface 0. A hit: a touchdown (`+0xAFC` set,
+    /// off the ground before) asks for a puff (`rider_spray_puff`
+    /// `0x111AA0`) as strong as the ground's own speed there; then on the
+    /// ground, with the hit's surface, normal, point and the ground's
+    /// velocity, and the height of the point over it along the new normal.
+    /// Either way the side is the normal × the forward made square to it.
+    /// (The sounds' readings, `+0x750`–`+0x75C`, aren't kept: the speed ×
+    /// 0.00072, the speeding up × 0.0036, 0.3.)
+    pub fn probe(&mut self, world: &crate::collide::CollisionWorld, near: &crate::collide::NearSet, cache: &mut crate::collide::PatchCache, at: Vec3, forward: Vec3) -> Option<crate::board::PuffAsk> {
+        let speed = self.velocity.length();
+        let n = self.normal;
+        let origin = at + n * -100.0;
+        let mut hits = Vec::new();
+        world.near_segment_hits(near, cache, origin, n, 300.0, &mut hits);
+        let hit = world.pick_nearest(hits, |h| h.t, |h| h.tri, 150.0);
+        self.prev_normal = self.normal;
+        self.patch = hit.as_ref().filter(|h| h.t > 0.0).and_then(|h| world.patch_hit(h, origin, n)).map(|(id, u, v, _)| (id, u, v));
+        let mut puff = None;
+        match hit {
+            None => {
+                self.ground = false;
+                self.normal = Vec3::Z;
+                self.ground_vel = Vec3::ZERO;
+                self.surface = 0;
+            }
+            Some(h) => {
+                let ground_vel = world.motion(h.tri, h.copy, h.point);
+                if self.hips && !self.ground {
+                    puff = Some(crate::board::PuffAsk { strength: ground_vel.length(), place: h.point, normal: h.outward });
+                }
+                self.ground = true;
+                self.surface = world.tris[h.tri as usize].surface;
+                self.normal = h.outward;
+                self.point = h.point;
+                self.ground_vel = ground_vel;
+                self.height = (at - h.point).dot(self.normal);
+            }
+        }
+        let along = (forward - self.normal * forward.dot(self.normal)).normalize_or_zero();
+        self.side = self.normal.cross(along);
+        self.speed = speed;
+        puff
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use ssx3_formats::nis::{Candidate, CurveKey, Header, IntervalKey, Object};
+
+    #[test]
+    fn an_actors_probe_finds_the_snow_under_its_board_and_loses_it_off_the_edge() {
+        let mut b = crate::collide::Builder::default();
+        let sq = [Vec3::new(-500.0, -500.0, 0.0), Vec3::new(500.0, -500.0, 0.0), Vec3::new(500.0, 500.0, 0.0), Vec3::new(-500.0, 500.0, 0.0)];
+        b.add_mesh(&sq, None, [[0, 1, 2], [0, 2, 3]], 2, 8, 0);
+        let world = b.build(1000.0);
+        let mut board = crate::board::Board::placed(&world, Vec3::new(0.0, 0.0, 10.0), Vec3::Y, 0.0);
+        let mut i = Interface::begin([0, 1, 0, 1], Vec3::Z, Vec3::X, Vec3::ZERO, 0, None);
+        assert!(i.marks() && i.ground);
+        // The hips moving 1 cm a tick: 60 cm/s.
+        i.moved(Vec3::new(0.0, 0.0, 100.0), 1.0 / 60.0);
+        i.moved(Vec3::new(0.0, 1.0, 100.0), 1.0 / 60.0);
+        assert!((i.velocity - Vec3::new(0.0, 60.0, 0.0)).length() < 0.01, "{:?}", i.velocity);
+        // The board 5 cm over powder (surface 2): on it, 5 cm up, no puff
+        // (still ground).
+        let puff = i.probe(&world, &board.near, &mut board.segment_cache, Vec3::new(0.0, 0.0, 5.0), Vec3::Y);
+        assert!(i.ground && i.surface == 2 && (i.height - 5.0).abs() < 0.01 && (i.point.z).abs() < 0.01, "{i:?}");
+        assert!(puff.is_none());
+        // The side is the normal × the forward.
+        assert!((i.side - Vec3::Z.cross(Vec3::Y)).length() < 1e-4);
+        // Off the edge: no ground, the normal Z, surface 0.
+        let _ = i.probe(&world, &board.near, &mut board.segment_cache, Vec3::new(5000.0, 0.0, 5.0), Vec3::Y);
+        assert!(!i.ground && i.surface == 0 && i.normal == Vec3::Z && i.patch.is_none());
+        // Back on: a touchdown asks a puff as strong as the ground moves (0).
+        let puff = i.probe(&world, &board.near, &mut board.segment_cache, Vec3::new(0.0, 0.0, 5.0), Vec3::Y);
+        assert!(i.ground && puff.is_some_and(|p| p.strength == 0.0));
+    }
 
     struct Flat;
 

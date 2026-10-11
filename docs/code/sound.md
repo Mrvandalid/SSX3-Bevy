@@ -498,7 +498,7 @@ A sequence at tempo 100 steps once a library tick: a note held 2,000 ticks lasts
 | `0x3B9470`, `0x3B9998`, `0x3B9A88`, `0x3B8938`, `0x3B96B8`, `0x3B9770`, `0x3B9B18`, `0x3B88E8` | `seq_stop`, `seq_set_level`, `seq_fade`, `seq_fade_tick`, `seq_set_pitch`, `seq_set_azimuth`, `seq_state`, `seq_find` | read | Its controls, as the voice manager's kind-2 voices use them. |
 | `0x3B9328`, `0x3B5460`, `0x3BC208` | `seq_init`, `snd_tick_add`, `voice_set_bend` | read | The sequencer's set-up; the library tick's callback list; a voice's bend. |
 | `0x2ABC88`, `0x2AB860`, `0x2AD318` | — | read | The sound object: a voice's volume sent (past ±4); a voice record's stop; a stop by handle (a fade time, or `0x2AB860`). |
-| `0x1242B0` | — | read | An interface-driven rider's ground probe; sets the sound readings. |
+| `0x1242B0` | `rider_interface_probe` | read | An interface-driven rider's ground probe; sets the sound readings ([nis.md](nis.md)). |
 | **2026-10-06** | | | **Audio, first pass** |
 | `0x2848D8` | `audio_system_create` | read | Allocates and builds the sound object once (`SSXAudioSystem`, 0x7780 bytes). |
 | `0x285920` | `audio_tick` | read | The audio frame (above): from the GameModule's draw (`0x22C004`) with dt = the GameModule's `+0xAC` (ticks since, `gamemodule_tick` `0x230D80` adds one, the draw clears it at `0x22C014`) × 1/60 (`gp−0x51E0`). The port's clock: `ssx3_audio::frame`. |

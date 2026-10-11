@@ -315,6 +315,26 @@ pub struct Spray {
     breath: Breath,
     /// The body bone next to shed snow (`+0x78`).
     body_bone: usize,
+    /// Driven by a cinematic (`C+0xAC4`): what its interface says, set by
+    /// the caller before the tick's requests and step; `None` for a racer.
+    pub driven: Option<Driven>,
+}
+
+/// An interface-driven rider (`C+0xAC4` set; `ssx3_ride::nis::Interface`)
+/// as the spray reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Driven {
+    /// `+0xAD0` clear and `+0xAFC` set.
+    pub marks: bool,
+    /// On the ground (`+0xB00`, its probe's).
+    pub ground: bool,
+}
+
+impl Driven {
+    /// The board down and near puffs taken: both of the above.
+    fn down(self) -> bool {
+        self.marks && self.ground
+    }
 }
 
 /// What a step leaves for others: the lens splashes a big puff asks for
@@ -337,18 +357,26 @@ impl Spray {
     pub fn new(player: bool, seed: u32) -> Self {
         let records = records(player);
         let emitters = records.iter().enumerate().map(|(k, rec)| Emitter::new(rec.params, seed.wrapping_mul(0x9E37_79B9).wrapping_add((k as u32).wrapping_mul(0x6F4A_7C15)), false)).collect();
-        Spray { emitters, records, player, lod: None, last_speed: 0.0, puff: Puff::default(), puff_alpha: 0.5, body_snow: 0.0, board_snow: 0.0, breath: Breath::default(), body_bone: 0 }
+        Spray { emitters, records, player, lod: None, last_speed: 0.0, puff: Puff::default(), puff_alpha: 0.5, body_snow: 0.0, board_snow: 0.0, breath: Breath::default(), body_bone: 0, driven: None }
     }
 
-    /// Which emitters run at a level of detail (`0x2E2278`): near (0) all
-    /// but the breath and the rest only for a player's rider (an AI rider's
-    /// breath needs its interface, which racers don't have); at 1 the plume
+    /// The emitters chosen again at the next step (`fx_spray_reset`'s
+    /// `fx_spray_lod`, `0x2DF0D8`, as `machine_reset` runs it): what a
+    /// cinematic's begin does (`rider_reset_for_run` sets `+0xAC4` first).
+    pub fn choose_again(&mut self) {
+        self.lod = None;
+    }
+
+    /// Which emitters run at a level of detail (`fx_spray_lod`, `0x2E2278`):
+    /// near (0) all but the breath and the rest only for a player's rider
+    /// (the breath too for one its interface drives, `C+0xAC4`, as it was
+    /// when they were chosen); at 1 the plume
     /// and the puffs, the carve, dust, curtain and clumps a player's; far
     /// (2) the big puffs and a player's small ones.
     fn switch(&mut self, lod: u8) {
         let p = self.player;
         let on: [bool; 10] = match lod {
-            0 => [true, p, p, p, p, true, true, p, p, p],
+            0 => [true, p, p, p, p || self.driven.is_some(), true, true, p, p, p],
             1 => [true, p, p, p, false, true, true, p, p, false],
             _ => [false, false, false, false, false, true, p, false, false, false],
         };
@@ -362,14 +390,14 @@ impl Spray {
     /// stronger than the one pending and 180 cm (a player's rider 100) or
     /// more from the last one's place; one the landing test didn't ask for
     /// counts double. (Nearer, an interface-driven rider's is taken too
-    /// under three flags of its interface, `C+0xAD0`, `+0xAFC`, `+0xB00`;
-    /// racers have no interface.) The rider's code asks through `0x111AA0`
+    /// under three flags of its interface: `C+0xAD0` clear, `+0xAFC` and
+    /// `+0xB00` set, [`Driven`].) The rider's code asks through `0x111AA0`
     /// (`ssx3_ride::board::PuffAsk`), never as a landing.
     pub fn request_puff(&mut self, strength: f32, place: Vec3, normal: Vec3, landing: bool) {
         let strength = strength.abs();
         let reach = if self.player { 100.0 } else { 180.0 };
         if self.puff.strength < strength {
-            if (self.puff.place - place).length() <= reach {
+            if (self.puff.place - place).length() <= reach && !self.driven.is_some_and(Driven::down) {
                 return;
             }
             self.puff = Puff { strength: if landing { strength } else { strength + strength }, place, normal, landing };
@@ -394,13 +422,21 @@ impl Spray {
         };
         let speed = i.velocity.length();
         let direction = if speed > 0.0 { i.velocity / speed } else { i.velocity };
-        let down = !matches!(i.mode, Mode::Air | Mode::Tumble | Mode::Rail) && !i.resetting;
+        // Driven by its interface, the board is down only with `+0xAD0`
+        // clear and `+0xAFC`, `+0xB00` set.
+        let down = !matches!(i.mode, Mode::Air | Mode::Tumble | Mode::Rail) && !i.resetting && self.driven.is_none_or(Driven::down);
         let rec = surface(i.surface);
         let at = i.board[3];
         // A landing: the speed fell by more than 555.6 cm/s in a second's
         // worth of this step, above that speed; half the fall asks a puff.
-        let fall = (self.last_speed - speed) * 59.999996 * 0.5;
-        if down && (self.last_speed - speed) * 59.999996 > 555.55554 && speed > 555.55554 && !i.resetting {
+        // Driven by its interface (`+0xAD0` clear, `+0xAFC` set), a fall of
+        // 27.8 is one, and all of it asks.
+        let fall = (self.last_speed - speed) * 59.999996;
+        let (landing, fall) = match self.driven.filter(|d| d.marks) {
+            Some(_) => (fall >= 27.777779, fall),
+            None => (fall > 555.55554 && speed > 555.55554 && !i.resetting, fall * 0.5),
+        };
+        if down && landing {
             self.request_puff(fall, at + i.normal * 10.0, i.normal, true);
         }
         self.last_speed = speed;
@@ -629,7 +665,8 @@ impl Spray {
             return None;
         }
         let (emit, idle) = if rec.big_puffs && p.strength > 277.77777 { (5, 6) } else { (6, 5) };
-        let splash = (emit == 5).then_some((p.strength, p.place));
+        // Not for a rider its interface drives.
+        let splash = (emit == 5 && self.driven.is_none()).then_some((p.strength, p.place));
         let (lift, mut share) = if emit == 6 { (20.0, 0.5) } else { (45.0, 1.0) };
         let mut place = p.place + p.normal * lift;
         let k = clamp01(p.strength / 3333.3335);

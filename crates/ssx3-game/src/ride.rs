@@ -178,8 +178,24 @@ impl Plugin for RidePlugin {
             .init_race_resource::<crate::ride_sound::RideSounds>()
             // The race's tick, held while the camera's view isn't streamed in
             // (`crate::stream`).
-            .add_systems(FixedUpdate, (step, crate::ride_sound::tick, crate::hud::tick).chain().in_set(RaceTick).run_if(crate::stream::race_ticks));
+            .add_systems(FixedUpdate, (step, crate::ride_sound::tick, crate::hud::tick).chain().in_set(RaceTick).run_if(crate::stream::race_ticks))
+            // The riders' tick for the racers a cinematic drives, before
+            // their effects (`crate::nis::actors_tick`).
+            .add_systems(FixedPostUpdate, crate::nis::actors_tick.before(crate::trail::ground_colours).before(crate::sparks::SparksStep).run_if(riders_tick));
     }
+}
+
+/// The riders' tick runs (`riders_tick`, `0x128AF0`, with the effects'
+/// steps, phases 9–12) and object group 2 (the snowfall, the lens
+/// splashes): unless the game-state word has its bit 0x01 (the riders
+/// paused: then only `0x120ED8` runs for each, `rider_sync_frame` and an
+/// anim and pose the port's racers don't keep apart from their step) and
+/// 0x10 (group 2 frozen), which every kind pushed has that the port pushes:
+/// the screen before the race (1) and the pause menu (2) (`docs/code/gameflow.md`,
+/// *The game-state word*). Through the set-up and the intro the word is at
+/// kind 0 and they run, though the race's flow holds the racers' own step.
+pub(crate) fn riders_tick(hud: Option<Res<crate::hud::GameHud>>) -> bool {
+    !hud.is_some_and(|h| h.paused())
 }
 
 /// The race's tick: the step, its sounds and the HUD's.

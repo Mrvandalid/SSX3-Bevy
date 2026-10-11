@@ -55,6 +55,14 @@ pub struct Acting {
     /// The script's clip playing (the bank's clip index) and its time (s);
     /// none while anim 5 plays (before the first clip, or after the last).
     pub clip: Option<(usize, f32)>,
+    /// The actor's bytes `+0x04`–`+0x07` (`ssx3_formats::nis::ActorExt`).
+    pub flags: [u8; 4],
+    /// What the riders' tick keeps of it ([`actors_tick`]), from its first
+    /// tick.
+    pub interface: Option<ssx3_ride::nis::Interface>,
+    /// The puff its probe asked for this tick (`rider_spray_puff`), which
+    /// the spray takes before its step (`crate::spray`).
+    pub puff: Option<ssx3_ride::board::PuffAsk>,
 }
 
 impl Acting {
@@ -117,7 +125,7 @@ pub fn actors_step(cine: &mut Cine, characters: &[usize], places: &dyn ssx3_ride
         let fresh = cine.acting[k].as_ref().is_none_or(|x| (x.script, x.object) != (a.script, a.object));
         if fresh {
             let (frame, angles) = ssx3_ride::nis::object_frame(a.ext.offset, a.ext.turn, a.ext.reference, places);
-            cine.acting[k] = Some(Acting { script: a.script, object: a.object, frame, angles, pos: Vec3::ZERO, rot: Quat::IDENTITY, clip: None });
+            cine.acting[k] = Some(Acting { script: a.script, object: a.object, frame, angles, pos: Vec3::ZERO, rot: Quat::IDENTITY, clip: None, flags: a.ext.flags, interface: None, puff: None });
         }
         let bank = cine.banks.get(&a.script).and_then(|d| afl::parse(d).ok());
         let Some(x) = cine.acting[k].as_mut() else { continue };
@@ -300,4 +308,56 @@ pub fn spawn_bars(commands: &mut Commands) {
         }
         commands.spawn((node, BackgroundColor(Color::BLACK), Bar));
     }
+}
+
+/// The riders' tick for the racers a cinematic drives (`Rider+0xAC4`),
+/// which the game runs through the intro (the game-state word at kind 0,
+/// `docs/code/nis.md`, *Its effects*), as far as it does anything for them:
+/// the velocity the last actor step left (`rider_actor_step` `0x124788`:
+/// with the actor's byte 7, `+0xAFC`, the hips' motion over the step, else
+/// the root's), then phase 1's probe through the interface
+/// (`rider_interface_probe` `0x1242B0`) at the board root bone as last
+/// drawn. Its state (0xD) and physics (mode 3) step nothing, and its anim
+/// and pose are the actor step's (`crate::rider`); the effects' steps read
+/// what this leaves ([`driven`]). An actor's first tick begins it from
+/// where its racer stood (`rider_reset_for_run` leaves `+0x370` and the
+/// rest).
+pub fn actors_tick(ride: Option<ResMut<crate::ride::Ride>>, hud: Option<Res<crate::hud::GameHud>>, riders: Query<(&crate::ride::RacerIndex, &crate::rider::BoardPose, &crate::shadow::ShadowCaster, &GlobalTransform)>, globals: Query<&GlobalTransform>) {
+    let Some(mut ride) = ride else { return };
+    let ride = &mut *ride;
+    let mut posed = vec![None; ride.race.racers.len()];
+    for (index, board, caster, model) in &riders {
+        let hips = caster.bones[5].and_then(|j| caster.joints.get(j)).and_then(|&e| globals.get(e).ok()).map(|g| game(g.translation()) * 100.0);
+        let root = crate::spray::bone(model, board.root.1, board.root.0)[3];
+        if let Some(slot) = posed.get_mut(index.0) {
+            *slot = Some((hips, root));
+        }
+    }
+    for (k, (acting, racer)) in ride.cine.acting.iter_mut().zip(ride.race.racers.iter_mut()).enumerate() {
+        let Some(a) = acting.as_mut() else { continue };
+        let b = &mut racer.board;
+        let (flags, pos, forward) = (a.flags, a.pos, a.axes().0);
+        let i = a.interface.get_or_insert_with(|| ssx3_ride::nis::Interface::begin(flags, b.normal, b.ground_side, b.ground_point, b.surface, b.ground_patch));
+        a.puff = None;
+        let Some((hips, root)) = posed.get(k).copied().flatten() else { continue };
+        let moved = if i.hips { hips.unwrap_or(pos) } else { pos };
+        i.moved(moved, 1.0 / 60.0);
+        a.puff = i.probe(&ride.world, &b.near, &mut b.segment_cache, root, forward);    }
+    // Phase 9's view step for your rider (`fx_view_step`), which the race's
+    // step makes once it runs: the WorldPainter's location (gp+0x788) from
+    // the patch under it, or while the intro plays the event's.
+    if hud.is_some_and(|h| !h.race_runs()) {
+        let ground = driven(ride, 0).map_or(ride.race.racers.first().and_then(|r| r.board.ground_patch), |i| i.patch);
+        ride.race.painter.step(ride.race.nis_location, ground.map(|(id, _, _)| id as u8));
+    }
+}
+
+/// Racer `k`'s interface while a cinematic drives it.
+pub fn driven(ride: &crate::ride::Ride, k: usize) -> Option<&ssx3_ride::nis::Interface> {
+    ride.cine.acting.get(k)?.as_ref()?.interface.as_ref()
+}
+
+/// A Bevy vector in game axes (x, y, z) = Bevy (x, −z, y).
+fn game(v: Vec3) -> Vec3 {
+    Vec3::new(v.x, -v.z, v.y)
 }

@@ -47,8 +47,8 @@ impl Plugin for SprayPlugin {
         app.init_race_resource::<Sprays>()
             .init_race_resource::<MoreSprites>()
             .add_systems(OnEnter(crate::mode::AppState::Race), load_art)
-            .add_systems(FixedPostUpdate, step.after(crate::trail::step_trails).after(crate::ribbon::step_ribbons).in_set(SprayStep))
-            .add_systems(FixedPostUpdate, step_attached.after(SprayStep).in_set(AttachedStep))
+            .add_systems(FixedPostUpdate, step.after(crate::trail::step_trails).after(crate::ribbon::step_ribbons).in_set(SprayStep).run_if(crate::ride::riders_tick))
+            .add_systems(FixedPostUpdate, step_attached.after(SprayStep).in_set(AttachedStep).run_if(crate::ride::riders_tick))
             .add_systems(PostUpdate, (depth_usages, lay_out.after(bevy::transform::TransformSystems::Propagate).after(crate::in_view::InViewSet)).in_set(crate::mode::RaceSystems));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
@@ -258,15 +258,35 @@ fn step(
         let b = &racer.board;
         let (spray, weather) = &mut riders[k];
         let (emitters, next, _) = &mut attached[k];
-        *next = slot_bones.get(&k).map(|&bones| attached::Input { velocity: b.vel, normal: b.normal, bones, scale: Vec3::splat(b.size()) });
+        // A racer a cinematic drives (`crate::nis::actors_tick`): the actor
+        // step's velocity and its interface's ground; its begin's machine
+        // reset chose the emitters again with `+0xAC4` set (the breath on
+        // near), which stays chosen after its end until the level of detail
+        // changes.
+        let acting = ride.cine.acting.get(k).and_then(Option::as_ref);
+        let driven = crate::nis::driven(&ride, k);
+        let was = spray.driven.is_some();
+        spray.driven = driven.map(|i| ssx3_fx::spray::Driven { marks: i.marks(), ground: i.ground });
+        if driven.is_some() && !was {
+            spray.choose_again();
+        }
+        let (velocity, normal) = driven.map_or((b.vel, b.normal), |i| (i.velocity, i.normal));
+        *next = slot_bones.get(&k).map(|&bones| attached::Input { velocity, normal, bones, scale: Vec3::splat(b.size()) });
         // The puffs the rider's tick asked for (`0x111AA0`: its crashes,
         // clean landings, landings on objects, rails caught from the air
-        // and the tumble's touchdowns), in order, before the spray's step.
-        for p in &b.puffs {
+        // and the tumble's touchdowns; an actor's probe's touchdown), in
+        // order, before the spray's step.
+        let puffs = match acting {
+            Some(a) => a.puff.as_slice(),
+            None => &b.puffs[..],
+        };
+        for p in puffs {
             spray.request_puff(p.strength, p.place, p.normal, false);
         }
-        // The view record's weather at the rider (`fx_view_step`).
-        let temperature = weather.at(painters.as_ref().and_then(|p| p.0.get(&b.location)), b.pos.x, b.pos.y)[5];
+        // The view record's weather at the rider (`fx_view_step`): an
+        // actor's root.
+        let root = acting.map_or(b.pos, |a| a.pos);
+        let temperature = weather.at(painters.as_ref().and_then(|p| p.0.get(&b.location)), root.x, root.y)[5];
         // `C+0x898`, as `rider_draw` last left it (`rider_lod`, drawn in
         // view; `crate::in_view`).
         let lod = in_view.drawn(k).lod;
@@ -280,7 +300,7 @@ fn step(
             M::Arc => Mode::Arc,
         };
         let press = racer.tricks.press.filter(|_| b.press != 0);
-        let input = Input {
+        let mut input = Input {
             velocity: b.vel,
             lean: b.lean.value,
             brake: b.brake.value,
@@ -303,6 +323,24 @@ fn step(
             wake: ribbons.wakes.get(k).and_then(|w| w.newest_outer_fan()),
             board_emitter: emitters.on_board,
         };
+        // An actor: physics mode 3 and state 0xD, the lean, brake and
+        // press its begin cleared, layer 2 the script's clip.
+        if let Some(i) = driven {
+            input = Input {
+                velocity: i.velocity,
+                lean: 0.0,
+                brake: 0.0,
+                hold: 0.0,
+                press: None,
+                mode: Mode::Frozen,
+                resetting: false,
+                normal: i.normal,
+                side: i.side,
+                surface: i.surface,
+                getting_up: false,
+                ..input
+            };
+        }
         // A big puff asks for snow on the lens (`crate::splash`).
         lens.0.extend(spray.step(&input, rand).splash);
     }

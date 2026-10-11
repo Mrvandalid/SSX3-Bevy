@@ -23,10 +23,14 @@ pub struct SparksPlugin;
 impl Plugin for SparksPlugin {
     fn build(&self, app: &mut App) {
         app.init_race_resource::<RiderSparks>()
-            .add_systems(FixedPostUpdate, step.after(crate::trail::ground_colours).before(crate::trail::step_trails))
+            .add_systems(FixedPostUpdate, step.after(crate::trail::ground_colours).before(crate::trail::step_trails).in_set(SparksStep).run_if(crate::ride::riders_tick))
             .add_systems(PostUpdate, lay_out.after(bevy::transform::TransformSystems::Propagate).after(crate::in_view::InViewSet).in_set(crate::mode::RaceSystems));
     }
 }
+
+/// The sparks' step in the schedule.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SparksStep;
 
 /// Each racer's sparks.
 #[derive(Resource, Default)]
@@ -51,13 +55,17 @@ fn step(ride: Option<Res<crate::ride::Ride>>, mut trails: ResMut<crate::trail::T
     for (k, racer) in racers.iter().enumerate() {
         let Some(board) = boards[k] else { continue };
         let b = &racer.board;
+        // A racer a cinematic drives: its actor's frame and velocity, what
+        // its interface's probe found (`crate::nis::actors_tick`).
+        let acting = ride.cine.acting.get(k).and_then(Option::as_ref);
+        let driven = crate::nis::driven(&ride, k);
         let input = Input {
-            velocity: b.vel,
+            velocity: driven.map_or(b.vel, |i| i.velocity),
             // The frame's X axis (`C+0x1A0`): its forward × its up.
-            side: b.frame_forward().cross(b.up),
-            grinding: b.physics_mode() == ssx3_ride::camera::Mode::Rail,
-            surface: b.surface,
-            ground_point: b.ground_point,
+            side: acting.map_or(b.frame_forward().cross(b.up), |a| a.axes().1),
+            grinding: driven.is_none() && b.physics_mode() == ssx3_ride::camera::Mode::Rail,
+            surface: driven.map_or(b.surface, |i| i.surface),
+            ground_point: driven.map_or(b.ground_point, |i| i.point),
             board,
             ground: colours.get(k).map_or(ssx3_fx::ground::OFF_TERRAIN, |c| c.0),
             trick_timer: racer.tricks.level_timer,

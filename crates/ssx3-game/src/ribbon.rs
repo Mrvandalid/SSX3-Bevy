@@ -48,7 +48,7 @@ impl Plugin for RibbonPlugin {
             .add_systems(First, (|mut d: ResMut<EffectDraws>| d.0.clear()).in_set(crate::mode::RaceSystems))
             .add_systems(OnEnter(crate::mode::AppState::Race), load_art)
             .add_systems(PostUpdate, (depth_usages, record_bones.after(bevy::transform::TransformSystems::Propagate)).in_set(crate::mode::RaceSystems))
-            .add_systems(FixedPostUpdate, step_ribbons.after(crate::trail::step_trails));
+            .add_systems(FixedPostUpdate, step_ribbons.after(crate::trail::step_trails).run_if(crate::ride::riders_tick));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .init_resource::<ExtractedRibbons>()

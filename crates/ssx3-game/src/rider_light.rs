@@ -23,7 +23,7 @@ pub struct RiderLightPlugin;
 impl Plugin for RiderLightPlugin {
     fn build(&self, app: &mut App) {
         app.init_race_resource::<Views>()
-            .add_systems(FixedPostUpdate, step_views.after(crate::trail::step_trails))
+            .add_systems(FixedPostUpdate, step_views.after(crate::trail::step_trails).run_if(crate::ride::riders_tick))
             .add_systems(PostUpdate, light_riders.after(bevy::transform::TransformSystems::Propagate).in_set(crate::mode::RaceSystems));
     }
 }

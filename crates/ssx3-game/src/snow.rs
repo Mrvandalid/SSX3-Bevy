@@ -35,7 +35,7 @@ pub struct SnowPlugin;
 impl Plugin for SnowPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "snow.wgsl");
-        app.add_systems(OnEnter(crate::mode::AppState::Race), setup).add_systems(FixedLast, tick.before(crate::splash::SplashTick)).add_systems(PostUpdate, (depth_usages, lay_out.after(bevy::transform::TransformSystems::Propagate)).in_set(crate::mode::RaceSystems));
+        app.add_systems(OnEnter(crate::mode::AppState::Race), setup).add_systems(FixedLast, tick.before(crate::splash::SplashTick).run_if(crate::ride::riders_tick)).add_systems(PostUpdate, (depth_usages, lay_out.after(bevy::transform::TransformSystems::Propagate)).in_set(crate::mode::RaceSystems));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .init_resource::<ExtractedSnow>()
