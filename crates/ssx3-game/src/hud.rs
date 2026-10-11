@@ -316,8 +316,21 @@ fn trick_info(info: &mut ssx3_hud::overlay::RaceInfo, e: &ssx3_ride::event::Tric
     info.runs = e.rows;
 }
 
+/// What the HUD reads of a trick event (a points event): your banked
+/// score, the results and the order, your slot (0) and your character's
+/// name (`charDB`'s full name, whose first three letters the board draws:
+/// every one begins with the first name kept here). The view's bonus is the
+/// first run's in heat 2 only, which Quick Play never runs: 0.
+fn points_now(ride: &crate::ride::Ride, characters: &[String]) -> Option<ssx3_hud::Points> {
+    let e = &ride.trick.as_ref()?.event;
+    let you = ride.race.racers.first()?;
+    let n = e.slots();
+    let bonus = if e.heat == 2 { e.rows[0][0] } else { 0 };
+    Some(ssx3_hud::Points { score: you.tricks.score as i32, bonus, results: e.results[..n].to_vec(), order: e.order[..n].to_vec(), slot: 0, name: characters.get(you.board.character).cloned().unwrap_or_default() })
+}
+
 /// What the HUD reads of the race now.
-fn race_now(race: &ssx3_ride::race::Race, event_type: u8) -> (ssx3_hud::Race, ssx3_hud::Player) {
+fn race_now(race: &ssx3_ride::race::Race, event_type: u8, points: Option<ssx3_hud::Points>) -> (ssx3_hud::Race, ssx3_hud::Player) {
     let ticks = |s: f32| (s * 60.0).round() as i32;
     let you = &race.racers[0];
     let over = race.results().is_some();
@@ -336,7 +349,7 @@ fn race_now(race: &ssx3_ride::race::Race, event_type: u8) -> (ssx3_hud::Race, ss
     let limit = race.time_limit.filter(|_| !race.rules.no_checkpoints());
     let r = ssx3_hud::Race { phase, to_start: if race.counting { ticks(-race.clock).max(0) } else { 0 }, elapsed: ticks(race.clock).max(0), riders: race.racers.len(), over, paused: false, event_type, limit, racers };
     let place = you.place;
-    let p = ssx3_hud::Player { place, finished: you.finished.map(ticks), time_up: you.dnf, speed: you.board.speed(), switch: you.board.switch };
+    let p = ssx3_hud::Player { place, finished: you.finished.map(ticks), time_up: you.dnf, speed: you.board.speed(), switch: you.board.switch, points };
     (r, p)
 }
 
@@ -644,7 +657,8 @@ pub fn tick(
             hud.hud.progress.place(k);
         }
     }
-    let (mut r, p) = race_now(race, hud.flow.overlays.info.event_type);
+    let points = points_now(&ride, &hud.flow.overlays.info.characters);
+    let (mut r, p) = race_now(&ride.race, hud.flow.overlays.info.event_type, points);
     r.paused = paused;
     hud.hud.update(&r, &p);
     hud.hud.update_song(&hud.assets, &r);
@@ -674,7 +688,8 @@ fn draw(
 ) {
     let (Some(ride), Some(mut hud)) = (ride, hud) else { return };
     let hud = &mut *hud;
-    let (r, p) = race_now(&ride.race, hud.flow.overlays.info.event_type);
+    let points = points_now(&ride, &hud.flow.overlays.info.characters);
+    let (r, p) = race_now(&ride.race, hud.flow.overlays.info.event_type, points);
     let mut items: Vec<Item> = Vec::new();
     {
         let ctx = ui::Ctx { lui: &hud.assets.textures, strings: &hud.strings, fonts: [&hud.assets.fefont, &hud.assets.hudfont] };

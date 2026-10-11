@@ -187,6 +187,16 @@ const SPEED_LIFT: f32 = 14.003287;
 
 /// The finish time's scale (`0x49D730`).
 const FINISH_SCALE: f32 = 1.9075785;
+/// The records board (`hud_draw`, `0x1ED14C`, layout 23): the scores'
+/// column right-aligned 66.997185 × the record's x scale from its left
+/// (`0x49D3A0`); the places' suffixes ("ST", "ND", "RD", `0x46E780`) at half
+/// scale, 1 px past the digit and 1.5995806 down (`0x49D3A4`); the player's
+/// row on a box in (1, 1, 0, 0) ARGB (`0x4C8028`, from `0x4C6558`, set by
+/// the module's static constructor), a layer under the text.
+const BOARD_COLUMN: f32 = 66.997185;
+const BOARD_SUFFIX_DOWN: f32 = 1.5995806;
+const BOARD_SUFFIXES: [&[u8]; 3] = [b"ST", b"ND", b"RD"];
+const BOARD_BOX: [f32; 4] = [1.0, 1.0, 0.0, 0.0];
 /// The switch icon's alpha when riding the natural stance (`0x49D4C0`).
 const SWITCH_DIM: f32 = 0.2;
 
@@ -1110,6 +1120,9 @@ impl Hud {
                 } else {
                     d.text(hud, 17, text.as_bytes(), None);
                 }
+                if vf & flags::RECORDS != 0 {
+                    self.draw_board(d);
+                }
             }
             // The letters lit up to the level, each as the gauge reaches it,
             // the newest popping in a layer up.
@@ -1277,11 +1290,60 @@ impl Hud {
         if time_up {
             return;
         }
-        let t = (you.finished.unwrap_or(0) as f32 * 0.016666668) as i32;
-        let text = format!("{:02}:{:02}:{:02}", t / 3600, t % 3600 / 60, t % 3600 % 60);
+        // A race's (kinds 0 and 5) time, else the slot's score and the
+        // view's bonus ("%d").
+        let text = match &you.points {
+            Some(pts) => pts.results.get(pts.slot).copied().unwrap_or(0).wrapping_add(pts.bonus).to_string(),
+            None => {
+                let t = (you.finished.unwrap_or(0) as f32 * 0.016666668) as i32;
+                format!("{:02}:{:02}:{:02}", t / 3600, t % 3600 / 60, t % 3600 % 60)
+            }
+        };
         let scale = [rc.scale[0] * FINISH_SCALE, rc.scale[1] * FINISH_SCALE];
         let w = d.measure(FontId::Hud, text.as_bytes(), scale)[2];
         d.string(FontId::Hud, p[0] + size[0] * 0.5 - w * 0.5, p[1] + size[1], text.as_bytes(), scale, FINISH_TIME);
+    }
+
+    /// The records board (flag 0x10, in the score's message, after the
+    /// score): at layout 23's place, scale, colour and layer, the rows a line
+    /// apart (the font's line height × the scale); first every row's score
+    /// right-aligned in the column (each measured, set back by the widest's
+    /// width less its own, as `hud_update` keeps them at `+0x3F0`); then
+    /// down the left a record's row its place, "1" to "3", and its suffix at
+    /// half scale, the player's the first three letters of its character's
+    /// name over a box from the left to the column's right edge, a line
+    /// high.
+    fn draw_board(&self, d: &mut Painter) {
+        let rc = *rec(d.a, 23);
+        let pos = place::pos(&rc);
+        let scale = rc.scale;
+        let hud = FontId::Hud;
+        let line = d.font(hud).line as f32 * scale[1];
+        let column = pos[0] + scale[0] * BOARD_COLUMN;
+        let widths: Vec<f32> = self.board.iter().map(|r| d.measure(hud, r.text.as_bytes(), scale)[2]).collect();
+        let widest = widths.iter().fold(0.0f32, |m, &w| if m < w { w } else { m });
+        d.set_layer(i32::from(rc.layer));
+        let mut y = pos[1];
+        for (r, w) in self.board.iter().zip(&widths) {
+            d.string(hud, column + (widest - w), y, r.text.as_bytes(), scale, rc.argb);
+            y += line;
+        }
+        let half = [scale[0] * 0.5, scale[1] * 0.5];
+        let mut y = pos[1];
+        for (k, r) in self.board.iter().enumerate() {
+            d.set_layer(i32::from(rc.layer));
+            if r.player {
+                d.string(hud, pos[0], y, self.board_name.as_bytes(), scale, rc.argb);
+                d.set_layer(i32::from(rc.layer) - 1);
+                d.solid([pos[0], y], [column - pos[0] + widest, line], rgba(BOARD_BOX));
+            } else {
+                let digit = [b'1' + k as u8];
+                d.string(hud, pos[0], y, &digit, scale, rc.argb);
+                let w = d.measure(hud, &digit, scale)[2];
+                d.string(hud, pos[0] + 1.0 + w, y + BOARD_SUFFIX_DOWN, BOARD_SUFFIXES[k], half, rc.argb);
+            }
+            y += line;
+        }
     }
 
     /// The coil section (flag 0x200000): the sphere, the empty coil and the
@@ -1755,6 +1817,32 @@ mod tests {
         assert_eq!((q[0].pos, q[0].size), ([213.5, 169.5], [213.0, 41.0]));
         assert_eq!(q.len(), 1 + 16);
         assert!(q[1..].iter().all(|g| g.source == Source::Font(FontId::Hud) && g.pos[1] >= 210.0));
+    }
+
+    #[test]
+    fn retail_points_finish_and_board() {
+        use crate::{Phase, Player, Points, Race};
+        let Some(a) = assets() else { return };
+        let mut h = Hud::default();
+        let race = Race { phase: Phase::EndRace, to_start: 0, elapsed: 3600, riders: 1, over: true, paused: false, event_type: 3, limit: Some(3600), racers: Vec::new() };
+        let points = Points { score: 5000, bonus: 0, results: vec![12345, 9000, 4000], order: vec![0, 1, 2], slot: 0, name: "Zoe".into() };
+        let you = Player { finished: Some(600), points: Some(points.clone()), ..Default::default() };
+        h.update(&race, &you);
+        // A points event's finish: `fini` and "12345" (five glyphs and their
+        // shadows), not a time.
+        let q = h.draw(&a, &race, &you, Options { kmh: true });
+        assert_eq!(q.len(), 1 + 10);
+        // The board: the player's row on a box a layer under the text.
+        h.board = crate::records_board(&Points { score: 9500, ..points });
+        h.board_name = "Zoe".into();
+        assert!(h.board[1].player);
+        let mut d = Painter::new(&a);
+        h.draw_board(&mut d);
+        let boxes: Vec<&Quad> = d.out.iter().filter(|q| q.source == Source::Solid).collect();
+        let rc = rec(&a, 23);
+        assert_eq!(boxes.len(), 1);
+        assert_eq!(boxes[0].layer, i32::from(rc.layer) - 1);
+        assert_eq!(boxes[0].rgba, [1.0, 0.0, 0.0, 1.0]);
     }
 
     #[test]

@@ -108,6 +108,57 @@ pub struct Player {
     pub speed: f32,
     /// Riding switch (`Rider+0x320` ≠ `+0x324`).
     pub switch: bool,
+    /// In a points event (kinds other than 0 and 5: the trick events),
+    /// what the finish display and the records board read.
+    pub points: Option<Points>,
+}
+
+/// A points event's numbers as the HUD reads them (`hud_update`,
+/// `hud_draw_finished`).
+#[derive(Debug, Clone, Default)]
+pub struct Points {
+    /// The view's rider's banked score (`trick+0x198`).
+    pub score: i32,
+    /// The view's `+0x7C`: in heat 2 of a trick event (the `GameModeMan`'s
+    /// `+0x00`), the slot's first run (`gmhandler_run_score(…, 0)`), else 0.
+    pub bonus: i32,
+    /// The results (`0x536040`) and the order (`0x536108`), by slot.
+    pub results: Vec<i32>,
+    pub order: Vec<usize>,
+    /// The view's rider's slot (its `+0x6C0` vtable `+0x3C`).
+    pub slot: usize,
+    /// Its character's name (`charDB`'s `+0x00`, `rider_character_record`,
+    /// `0x14EE58`).
+    pub name: String,
+}
+
+/// A row of the records board (`hud+0x3DC` + 24 each): the player's (its
+/// name drawn) or a record's, and the score as text.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BoardRow {
+    pub player: bool,
+    pub text: String,
+}
+
+/// `hud_update`'s records board (`0x1EB1A8`): three rows down the order;
+/// while the player's score (`trick+0x198` + the view's `+0x7C`) is below
+/// the next result (signed) that result's row, else the player's (its score;
+/// the score then −1, so it shows once and the record waits for the next
+/// row).
+pub fn records_board(p: &Points) -> [BoardRow; 3] {
+    let mut score = p.score.wrapping_add(p.bonus);
+    let mut next = 0;
+    std::array::from_fn(|_| {
+        let record = p.order.get(next).and_then(|&k| p.results.get(k)).copied().unwrap_or(0);
+        if score < record {
+            next += 1;
+            BoardRow { player: false, text: record.to_string() }
+        } else {
+            let row = BoardRow { player: true, text: score.to_string() };
+            score = -1;
+            row
+        }
+    })
 }
 
 /// The HUD flags (`+0x3CC`, `docs/code/ui.md`, *The HUD flags*) read here.
@@ -251,6 +302,10 @@ pub struct Hud {
     /// The screen window's top (`gfx+0x6B98`; 0, or the letterbox's 0.125),
     /// a fraction of the screen.
     pub window_top: f32,
+    /// The records board's three rows (flag 0x10, `hud_update`).
+    pub board: [BoardRow; 3],
+    /// The player's name on it (the first three letters, as drawn).
+    pub board_name: String,
 }
 
 impl Default for Hud {
@@ -274,6 +329,8 @@ impl Default for Hud {
             window_height: 1.0,
             movie: false,
             window_top: 0.0,
+            board: Default::default(),
+            board_name: String::new(),
         }
     }
 }
@@ -403,6 +460,16 @@ impl Hud {
                 }
                 b
             };
+        }
+        // The records board (flag 0x10): the player's score (plus the
+        // view's bonus) against the results in the order: the first result
+        // it isn't below takes the player's row (once), the others the
+        // records', each "%d".
+        if self.flags & RECORDS != 0
+            && let Some(pts) = &you.points
+        {
+            self.board = records_board(pts);
+            self.board_name = pts.name.chars().take(3).collect();
         }
         self.update_view(you);
         if self.big != BIG_NONE {
@@ -572,6 +639,17 @@ mod tests {
         h.update(&Race { over: true, ..race(Phase::EndRace, 100) }, &Player { finished: Some(100), ..Default::default() });
         assert_eq!(h.view_flags() & !flags::CARRIED, flags::FINISH);
         assert_eq!(h.view.finish, 1);
+    }
+
+    #[test]
+    fn the_records_board_puts_the_player_in_once() {
+        let p = Points { score: 5000, bonus: 0, results: vec![0, 9000, 4000, 3000, 2000, 1000], order: vec![1, 2, 3, 4, 5, 0], slot: 0, name: "Zoe".into() };
+        let rows = records_board(&p);
+        let texts: Vec<(bool, &str)> = rows.iter().map(|r| (r.player, r.text.as_str())).collect();
+        assert_eq!(texts, [(false, "9000"), (true, "5000"), (false, "4000")]);
+        // Equal to a record, the player goes above it.
+        let rows = records_board(&Points { score: 9000, ..p.clone() });
+        assert!(rows[0].player && rows[1].text == "9000");
     }
 
     #[test]
