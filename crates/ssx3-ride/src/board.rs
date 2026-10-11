@@ -3163,7 +3163,11 @@ impl Board {
             }
             self.board_normal_set = true;
             self.drop = -moved.dot(self.board_normal) * dt;
-            let whole = moved + acc * dt;
+            // The VU0's products and sums (`0x13E0AC`–`0x13E120`), which
+            // round toward zero: at these coordinates (a float's step is
+            // 1/64 cm beyond 1,310 m) the position otherwise gains half a
+            // step a tick on the game's, a centimetre in 80 ticks.
+            let whole = crate::fpu::add3(moved, crate::fpu::scale3(acc, dt));
             // Relative to the ground again from here.
             let v = whole - g;
 
@@ -3201,7 +3205,7 @@ impl Board {
             self.vel = whole;
             // The move and the ground's probe; the body's walls come in the
             // post-step, after the tick's pose ([`Board::ground_post_step`]).
-            let target = self.pos + moved * dt;
+            let target = crate::fpu::add3(self.pos, crate::fpu::scale3(moved, dt));
             if self.grounded {
                 if !self.probe(world, target, v) {
                     self.grounded = false;

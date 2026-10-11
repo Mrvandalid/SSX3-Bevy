@@ -19,6 +19,17 @@ pub fn add(a: f32, b: f32) -> f32 {
     chop(f64::from(a) + f64::from(b))
 }
 
+/// `a + b` lane by lane, as the VU0's `vadd` (and the EE's `add.s`) sums
+/// them.
+pub fn add3(a: glam::Vec3, b: glam::Vec3) -> glam::Vec3 {
+    glam::Vec3::new(add(a.x, b.x), add(a.y, b.y), add(a.z, b.z))
+}
+
+/// `v × s` lane by lane, as the VU0's `vmulx` takes it.
+pub fn scale3(v: glam::Vec3, s: f32) -> glam::Vec3 {
+    glam::Vec3::new(mul(v.x, s), mul(v.y, s), mul(v.z, s))
+}
+
 /// An unsigned word as a float (rounded toward zero).
 pub fn from_u32(v: u32) -> f32 {
     chop(f64::from(v))
