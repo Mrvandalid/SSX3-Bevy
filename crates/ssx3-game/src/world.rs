@@ -463,9 +463,9 @@ fn own_material(materials: &mut Assets<crate::gs::ModelMaterial>, material: &Han
 type PieceMaterials = (Handle<crate::gs::ModelMaterial>, Option<Handle<crate::gs::ModelMaterial>>);
 
 /// What a mesh's materials are shared by: texture, material flags, mesh
-/// flags, light set, and the environment map with whether it faces the
-/// camera.
-type PieceMaterialKey = (i16, u16, u16, Option<usize>, Option<(i16, bool)>);
+/// flags, light set, the environment map with whether it faces the
+/// camera, and the model's flag 8 (layer 7).
+type PieceMaterialKey = (i16, u16, u16, Option<usize>, Option<(i16, bool)>, bool);
 
 /// What building a model's pieces needs, shared across instances.
 struct PieceBuilder<'a> {
@@ -496,6 +496,10 @@ impl PieceBuilder<'_> {
             Shade::Colours(_) => None,
         };
         let facing = model.flags & world::model::model_flag::ENV_FACING != 0;
+        // Flag 8: drawn on layer 7 by `crate::gs_layer7`, which reads the
+        // mesh's data each frame, so that stays in the main world too.
+        let layer7 = model.flags & world::model::model_flag::NO_Z_WRITE != 0;
+        let usage = if layer7 { RenderAssetUsages::all() } else { RenderAssetUsages::RENDER_WORLD };
         let mut out = Vec::new();
         for (j, m) in obj.meshes.iter().enumerate().filter(|(_, m)| !m.indices.is_empty()) {
             let material_id = model.materials.get(m.material);
@@ -504,7 +508,7 @@ impl PieceBuilder<'_> {
             // The environment map: the material's second texture, drawn by
             // the second pass where the material's flags blend it.
             let env_id = material_id.and_then(|id| self.w.material_env.get(id)).copied().filter(|&e| e >= 0 && m.second_pass && crate::gs::ModelState::of(flags, m.flags).env != crate::gs::EnvBlend::None);
-            let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
+            let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, usage);
             let pos: Vec<[f32; 3]> = m.positions.iter().map(|&p| to_bevy_space.transform_point3(Vec3::from(p)).to_array()).collect();
             mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
             let colours = match shade {
@@ -525,7 +529,8 @@ impl PieceBuilder<'_> {
             }
             mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, m.uvs.clone());
             mesh.insert_indices(Indices::U32(m.indices.clone()));
-            let key = (tex_id, flags, m.flags & 8, set.map(|(k, _)| k), env_id.map(|e| (e, facing)));
+            let env_id = env_id.filter(|_| !layer7);
+            let key = (tex_id, flags, m.flags & 8, set.map(|(k, _)| k), env_id.map(|e| (e, facing)), layer7);
             let (material, failing) = match self.cache.get(&key) {
                 Some(h) => h.clone(),
                 None => {
@@ -537,6 +542,9 @@ impl PieceBuilder<'_> {
                     }
                     if let Some((_, s)) = &set {
                         material = material.lit(s);
+                    }
+                    if layer7 {
+                        material = material.on_layer7();
                     }
                     let failing = material.failing().map(|f| self.materials.add(f));
                     let h = (self.materials.add(material), failing);

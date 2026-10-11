@@ -39,6 +39,27 @@ pub fn run(ssb_path: &Path) -> Result {
     for b in boxy.iter().take(8) {
         println!("  model {:?}: {} vertices, {:.0} m, {} instances, textures {:?}", b.0, b.1, b.2, b.3, b.4);
     }
+    // The models' flags (`+0x10`, `gfx_draw_model`): how many models and
+    // instances have each, and the models with flag 8 (layer 7, added, no
+    // Z writes) by name.
+    let model_names = names::Names::parse(&std::fs::read(ssb_path.with_extension("psm"))?, &std::fs::read(ssb_path.with_extension("phm"))?).ok();
+    let mut by_flags = std::collections::BTreeMap::<u32, (usize, usize)>::new();
+    let mut no_z = Vec::new();
+    for (id, m) in &w.models {
+        let n = uses.get(id).copied().unwrap_or(0);
+        let e = by_flags.entry(m.flags).or_default();
+        e.0 += 1;
+        e.1 += n;
+        if m.flags & ssx3_formats::world::model::model_flag::NO_Z_WRITE != 0 {
+            let name = model_names.as_ref().and_then(|ns| ns.lists[names::list::MODELS].iter().find(|(k, _)| k == id).map(|(_, s)| s.clone()));
+            no_z.push((*id, name.unwrap_or_default(), n));
+        }
+    }
+    println!("model flags (models, instances): {by_flags:?}");
+    no_z.sort();
+    for (id, name, n) in &no_z {
+        println!("  flag 8: {id:?} {name} ({n} instances)");
+    }
     // Instances with bit 16 set in the word at 0x90, against the rest.
     for (label, flagged) in [("flagged", true), ("unflagged", false)] {
         let picked: Vec<_> = w.instances.iter().filter(|(_, i)| (i.flags & 0x1_0000 != 0) == flagged).collect();

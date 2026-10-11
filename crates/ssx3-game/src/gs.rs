@@ -37,6 +37,7 @@ impl Plugin for GsPlugin {
             MaterialPlugin::<RiderMaterial>::default(),
             MaterialPlugin::<TerrainShadowMaterial>::default(),
             MaterialPlugin::<UnlitMaterial>::default(),
+            crate::gs_layer7::Layer7Plugin,
         ));
     }
 }
@@ -336,6 +337,10 @@ pub struct ModelMaterial {
     pub blend: bool,
     /// Draws the pixels failing the alpha test, without depth writes.
     pub failing: bool,
+    /// The model has flag 8 (`gfx_draw_model`): drawn on layer 7, after the
+    /// depth fog, added (ALPHA_1 mode 7) without depth writes, by
+    /// `crate::gs_layer7` rather than with the other models.
+    pub layer7: bool,
 }
 
 /// What a [`ModelMaterial`]'s pipeline depends on: whether it draws the
@@ -448,7 +453,24 @@ impl ModelMaterial {
             env: UVec4::ZERO,
             env_centre: Vec4::W,
         };
-        ModelMaterial { params, texture, env: None, blend: state.blend, failing: false }
+        ModelMaterial { params, texture, env: None, blend: state.blend, failing: false, layer7: false }
+    }
+
+    /// For a model with flag 8 ([`world::model::model_flag::NO_Z_WRITE`]):
+    /// `gfx_draw_model` (`0x37DD78`) pushes a state on layer 7 with Z writes
+    /// off, and sets each mesh's ALPHA_1 to mode 7 (Cs × As + Cd) and
+    /// ALPHA_2 to 3 (no second pass) over the material's: drawn by
+    /// `crate::gs_layer7`. The alpha test it keeps changes nothing there
+    /// (a failing pixel is drawn without its depth, which isn't written).
+    ///
+    /// [`world::model::model_flag::NO_Z_WRITE`]: ssx3_formats::world::model::model_flag::NO_Z_WRITE
+    pub fn on_layer7(mut self) -> Self {
+        self.layer7 = true;
+        self.blend = true;
+        self.params.aref = -1.0;
+        self.params.env = UVec4::ZERO;
+        self.env = None;
+        self
     }
 
     /// With the environment map `env` (the material's second texture), for a

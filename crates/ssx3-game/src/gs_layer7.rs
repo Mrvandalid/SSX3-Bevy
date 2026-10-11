@@ -1,0 +1,318 @@
+//! The world's models with flag 8 (searchlights, pin lights, the Big
+//! Challenge's lights, snow streams, god rays: 506 models, 950 instances on
+//! the disc), drawn as `gfx_draw_model` (`0x37DD78`) draws them: on layer 7,
+//! after the depth fog and before the light glow and the screen tint
+//! (`renderer_build_lists`' second group), with Z writes off, ZTST GEQUAL,
+//! and each mesh added, ALPHA_1 mode 7 (Cs × As + Cd), its second pass off
+//! (ALPHA_2 3); the texture MODULATEd by the instance's colours (or its
+//! light set) as for any model (`docs/code/render.md`, *Models*).
+//!
+//! Their pieces are spawned with the others (`crate::world`, a
+//! [`ModelMaterial`] marked [`ModelMaterial::layer7`]), so the scripts move
+//! and hide them and the passes' switches reach them, but on a render layer
+//! no camera sees; this pass gathers the visible ones each frame into world
+//! space and draws them into the fogged frame, testing the scene's depth
+//! itself as the other layer-7 passes do (`crate::spray`).
+
+use bevy::asset::{embedded_asset, load_embedded_asset};
+use bevy::camera::visibility::RenderLayers;
+use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
+use bevy::mesh::{VertexAttributeValues, VertexBufferLayout};
+use bevy::prelude::*;
+use bevy::render::render_asset::RenderAssets;
+use bevy::render::render_resource::binding_types::{sampler, texture_2d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer_sized};
+use bevy::render::render_resource::{
+    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent, BlendFactor, BlendOperation, BlendState, BufferInitDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites,
+    FragmentState, MultisampleState, PipelineCache, PrimitiveState, RenderPassDescriptor, RenderPipelineDescriptor, SamplerBindingType, ShaderStages, SpecializedRenderPipeline, SpecializedRenderPipelines, TextureFormat,
+    TextureSampleType, TextureUsages, VertexAttribute, VertexFormat, VertexState, VertexStepMode,
+};
+use bevy::render::renderer::{RenderContext, ViewQuery};
+use bevy::render::texture::GpuImage;
+use bevy::render::view::{ExtractedView, Msaa, ViewDepthTexture, ViewTarget};
+use bevy::render::{Extract, ExtractSchedule, GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::shader::{Shader, ShaderDefVal};
+
+use crate::fog::FogPass;
+use crate::glow::GlowPass;
+use crate::gs::ModelMaterial;
+
+pub struct Layer7Plugin;
+
+impl Plugin for Layer7Plugin {
+    fn build(&self, app: &mut App) {
+        embedded_asset!(app, "gs_layer7.wgsl");
+        app.add_systems(PostUpdate, (mark_pieces, depth_usages).in_set(crate::mode::RaceSystems));
+        let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
+        render_app
+            .init_resource::<ExtractedLayer7>()
+            .init_gpu_resource::<SpecializedRenderPipelines<Layer7Pipeline>>()
+            .add_systems(ExtractSchedule, extract)
+            .add_systems(RenderStartup, init_pipeline)
+            .add_systems(Render, prepare_pipelines.in_set(RenderSystems::Prepare))
+            .add_systems(
+                Core3d,
+                layer7_pass.in_set(Core3dSystems::PostProcess).in_set(Layer7Pass).after(FogPass).before(crate::snow::SnowPass).before(GlowPass).run_if(crate::passes::on(crate::passes::Pass::Models)),
+            );
+    }
+}
+
+/// The flag-8 models' pass, on layer 7 straight after the fog; the
+/// sprites' (`crate::spray`) follow it.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Layer7Pass;
+
+/// The render layer the flag-8 pieces are put on: no camera has it, so
+/// Bevy's own passes leave them to this one.
+const UNSEEN: usize = 30;
+
+/// A piece of a flag-8 model, drawn by this pass.
+#[derive(Component)]
+struct Layer7Piece;
+
+/// Puts each new piece whose material is on layer 7 out of the cameras'
+/// sight and marks it for this pass.
+fn mark_pieces(mut commands: Commands, pieces: Query<(Entity, &MeshMaterial3d<ModelMaterial>), Added<MeshMaterial3d<ModelMaterial>>>, materials: Res<Assets<ModelMaterial>>) {
+    for (entity, material) in &pieces {
+        if materials.get(&material.0).is_some_and(|m| m.layer7) {
+            commands.entity(entity).insert((RenderLayers::layer(UNSEEN), Layer7Piece));
+        }
+    }
+}
+
+/// The pass reads the scene's depth.
+fn depth_usages(mut cameras: Query<&mut Camera3d>, pieces: Query<(), With<Layer7Piece>>) {
+    if pieces.is_empty() {
+        return;
+    }
+    for mut camera in &mut cameras {
+        if camera.depth_texture_usages.0 & TextureUsages::TEXTURE_BINDING.bits() == 0 {
+            camera.depth_texture_usages.0 |= TextureUsages::TEXTURE_BINDING.bits();
+        }
+    }
+}
+
+/// A vertex: its world position (Bevy metres), texture coordinates (the
+/// material's scroll added), GS colour (0–255 a channel, 128 for 1.0), and
+/// whether the texture is clamped in S and T (material flags 0x08, 0x10).
+type Layer7Vertex = [f32; 11];
+
+/// This frame's flag-8 meshes as triangles, a run per texture.
+#[derive(Resource, Default)]
+struct ExtractedLayer7 {
+    vertices: Vec<Layer7Vertex>,
+    runs: Vec<(AssetId<Image>, std::ops::Range<u32>)>,
+}
+
+/// The kind-3 program's light routine (VU pair 279), as `gs_model.wgsl`'s
+/// `light`: the set's quadratic in the normal (game axes), × 128, clamped
+/// to 0–255 and truncated; alpha 128.
+fn light(set: &[Vec4; 10], n: Vec3) -> [f32; 4] {
+    let t = [1.0, n.x * n.x, n.y * n.y, n.z * n.z, n.x * n.y, n.z * n.x, n.y * n.z, n.x, n.y, n.z];
+    let mut sum = Vec3::ZERO;
+    for (c, t) in set.iter().zip(t) {
+        sum += c.truncate() * 128.0 * t;
+    }
+    let c = sum.clamp(Vec3::ZERO, Vec3::splat(255.0)).trunc();
+    [c.x, c.y, c.z, 128.0]
+}
+
+#[allow(clippy::type_complexity)]
+fn extract(
+    pieces: Extract<Query<(&Mesh3d, &MeshMaterial3d<ModelMaterial>, &GlobalTransform, &InheritedVisibility), With<Layer7Piece>>>,
+    meshes: Extract<Res<Assets<Mesh>>>,
+    materials: Extract<Res<Assets<ModelMaterial>>>,
+    mut out: ResMut<ExtractedLayer7>,
+    mut by_texture: Local<Vec<(AssetId<Image>, Vec<Layer7Vertex>)>>,
+) {
+    out.vertices.clear();
+    out.runs.clear();
+    by_texture.iter_mut().for_each(|(_, v)| v.clear());
+    for (mesh, material, transform, visible) in &pieces {
+        let (Some(mesh), Some(material)) = (meshes.get(&mesh.0), materials.get(&material.0)) else { continue };
+        if !visible.get() || material.params.off.x != 0 {
+            continue;
+        }
+        let Some(VertexAttributeValues::Float32x3(positions)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else { continue };
+        let uvs = match mesh.attribute(Mesh::ATTRIBUTE_UV_0) {
+            Some(VertexAttributeValues::Float32x2(uv)) => uv.as_slice(),
+            _ => &[],
+        };
+        let colours = match mesh.attribute(Mesh::ATTRIBUTE_COLOR) {
+            Some(VertexAttributeValues::Float32x4(c)) => c.as_slice(),
+            _ => &[],
+        };
+        let normals = match mesh.attribute(Mesh::ATTRIBUTE_NORMAL) {
+            Some(VertexAttributeValues::Float32x3(n)) => n.as_slice(),
+            _ => &[],
+        };
+        let world_from_local = transform.to_matrix();
+        let turn = Mat3::from_mat4(world_from_local) / world_from_local.x_axis.truncate().length();
+        let p = &material.params;
+        let clamp = [p.clamp.x as f32, p.clamp.y as f32];
+        let vertex = |k: usize| -> Layer7Vertex {
+            let w = world_from_local.transform_point3(Vec3::from(positions[k]));
+            let uv = uvs.get(k).map_or(Vec2::ZERO, |&uv| Vec2::from(uv)) + p.uv_offset;
+            // The instance's colours, or on a lit instance its set at the
+            // normal (turned by the instance's rotation without its scale,
+            // into game axes: Bevy's (x, y, z) is the game's (x, z, −y)).
+            let rgba = match (p.lit != 0, normals.get(k), colours.get(k)) {
+                (true, Some(&n), _) => {
+                    let n = turn * Vec3::from(n);
+                    light(&p.light, Vec3::new(n.x, -n.z, n.y))
+                }
+                (false, _, Some(c)) => c.map(|x| (x * 255.0).round()),
+                _ => [128.0; 4],
+            };
+            [w.x, w.y, w.z, uv.x, uv.y, rgba[0], rgba[1], rgba[2], rgba[3], clamp[0], clamp[1]]
+        };
+        let texture = material.texture.as_ref().map_or(AssetId::default(), Handle::id);
+        let run = match by_texture.iter().position(|(t, _)| *t == texture) {
+            Some(k) => k,
+            None => {
+                by_texture.push((texture, Vec::new()));
+                by_texture.len() - 1
+            }
+        };
+        let list = &mut by_texture[run].1;
+        match mesh.indices() {
+            Some(indices) => list.extend(indices.iter().map(vertex)),
+            None => list.extend((0..positions.len()).map(vertex)),
+        }
+    }
+    for (texture, vertices) in by_texture.iter() {
+        if vertices.is_empty() {
+            continue;
+        }
+        let start = out.vertices.len() as u32;
+        out.vertices.extend_from_slice(vertices);
+        let end = out.vertices.len() as u32;
+        out.runs.push((*texture, start..end));
+    }
+}
+
+fn bytes(floats: &[f32]) -> Vec<u8> {
+    floats.iter().flat_map(|f| f.to_le_bytes()).collect()
+}
+
+#[derive(Resource)]
+struct Layer7Pipeline {
+    view_layout: BindGroupLayoutDescriptor,
+    texture_layout: BindGroupLayoutDescriptor,
+    texture_layout_msaa: BindGroupLayoutDescriptor,
+    shader: Handle<Shader>,
+}
+
+fn init_pipeline(mut commands: Commands, asset_server: Res<AssetServer>) {
+    let textures = |depth| BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (texture_2d(TextureSampleType::Float { filterable: true }), sampler(SamplerBindingType::Filtering), depth));
+    commands.insert_resource(Layer7Pipeline {
+        view_layout: BindGroupLayoutDescriptor::new("layer7_view_layout", &BindGroupLayoutEntries::single(ShaderStages::VERTEX, uniform_buffer_sized(false, Some(std::num::NonZeroU64::new(64).unwrap())))),
+        texture_layout: BindGroupLayoutDescriptor::new("layer7_texture_layout", &textures(texture_depth_2d())),
+        texture_layout_msaa: BindGroupLayoutDescriptor::new("layer7_texture_layout_msaa", &textures(texture_depth_2d_multisampled())),
+        shader: load_embedded_asset!(asset_server.as_ref(), "gs_layer7.wgsl"),
+    });
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Layer7Key {
+    format: TextureFormat,
+    /// The depth texture's samples (the pass draws into the resolved frame).
+    samples: u32,
+}
+
+impl SpecializedRenderPipeline for Layer7Pipeline {
+    type Key = Layer7Key;
+
+    fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
+        // Cs × As + Cd, Cs × As made in the shader (the GS's As reaches 2);
+        // the frame's alpha kept.
+        let blend = BlendState {
+            color: BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
+            alpha: BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
+        };
+        let (texture_layout, shader_defs): (_, Vec<ShaderDefVal>) =
+            if key.samples > 1 { (self.texture_layout_msaa.clone(), vec!["MULTISAMPLED".into()]) } else { (self.texture_layout.clone(), Vec::new()) };
+        RenderPipelineDescriptor {
+            label: Some("layer7_pipeline".into()),
+            layout: vec![self.view_layout.clone(), texture_layout],
+            vertex: VertexState {
+                shader: self.shader.clone(),
+                entry_point: Some("vertex".into()),
+                buffers: vec![VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Layer7Vertex>() as u64,
+                    step_mode: VertexStepMode::Vertex,
+                    attributes: vec![
+                        VertexAttribute { format: VertexFormat::Float32x3, offset: 0, shader_location: 0 },
+                        VertexAttribute { format: VertexFormat::Float32x2, offset: 12, shader_location: 1 },
+                        VertexAttribute { format: VertexFormat::Float32x4, offset: 20, shader_location: 2 },
+                        VertexAttribute { format: VertexFormat::Float32x2, offset: 36, shader_location: 3 },
+                    ],
+                }],
+                shader_defs: shader_defs.clone(),
+            },
+            fragment: Some(FragmentState {
+                shader: self.shader.clone(),
+                entry_point: Some("fragment".into()),
+                shader_defs,
+                targets: vec![Some(ColorTargetState { format: key.format, blend: Some(blend), write_mask: ColorWrites::ALL })],
+            }),
+            primitive: PrimitiveState { cull_mode: None, ..default() },
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            ..default()
+        }
+    }
+}
+
+#[derive(Component)]
+struct Layer7PipelineId(CachedRenderPipelineId);
+
+fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>, mut pipelines: ResMut<SpecializedRenderPipelines<Layer7Pipeline>>, pipeline: Res<Layer7Pipeline>, views: Query<(Entity, &ExtractedView, &Msaa), With<Camera3d>>) {
+    for (entity, view, msaa) in &views {
+        let id = pipelines.specialize(&pipeline_cache, &pipeline, Layer7Key { format: view.target_format, samples: msaa.samples() });
+        commands.entity(entity).insert(Layer7PipelineId(id));
+    }
+}
+
+/// What the pass reads of a view.
+type Layer7View = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static Layer7PipelineId, &'static Msaa);
+
+fn layer7_pass(view: ViewQuery<Layer7View>, layer7: Res<ExtractedLayer7>, layer7_pipeline: Res<Layer7Pipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, mut ctx: RenderContext) {
+    if layer7.vertices.is_empty() {
+        return;
+    }
+    let (extracted, target, depth, id, msaa) = view.into_inner();
+    let Some(pipeline) = pipeline_cache.get_render_pipeline(id.0) else { return };
+    let clip_from_world = extracted.clip_from_world.unwrap_or_else(|| extracted.clip_from_view * extracted.world_from_view.to_matrix().inverse());
+    let device = ctx.render_device().clone();
+    let view_buffer = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("layer7_view"), contents: &bytes(&clip_from_world.to_cols_array()), usage: BufferUsages::UNIFORM });
+    let vertices = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("layer7_vertices"), contents: &bytes(layer7.vertices.as_flattened()), usage: BufferUsages::VERTEX });
+    let view_group = device.create_bind_group(Some("layer7_view"), &pipeline_cache.get_bind_group_layout(&layer7_pipeline.view_layout), &BindGroupEntries::single(view_buffer.as_entire_binding()));
+    let layout = pipeline_cache.get_bind_group_layout(if msaa.samples() > 1 { &layer7_pipeline.texture_layout_msaa } else { &layer7_pipeline.texture_layout });
+    let groups: Vec<_> = layer7
+        .runs
+        .iter()
+        .filter_map(|(image, range)| images.get(*image).map(|t| (device.create_bind_group(Some("layer7_texture"), &layout, &BindGroupEntries::sequential((&t.texture_view, &t.sampler, depth.view()))), range.clone())))
+        .collect();
+    let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor { label: Some("layer7_models"), color_attachments: &[Some(target.get_unsampled_color_attachment())], ..default() });
+    pass.set_render_pipeline(pipeline);
+    pass.set_vertex_buffer(0, vertices.slice(..));
+    pass.set_bind_group(0, &view_group, &[]);
+    for (group, range) in &groups {
+        pass.set_bind_group(1, group, &[]);
+        pass.draw(range.clone(), 0..1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_light_routine_clamps_and_truncates() {
+        // Ambient 1.5 and x 0.25: 1.5 × 128 + 0.25 × 128 × 0.5 = 208.
+        let mut set = [Vec4::ZERO; 10];
+        set[0] = Vec4::new(1.5, 3.0, -1.0, 0.0);
+        set[7] = Vec4::new(0.25, 0.0, 0.0, 0.0);
+        assert_eq!(light(&set, Vec3::new(0.5, 0.0, 0.0)), [208.0, 255.0, 0.0, 128.0]);
+    }
+}

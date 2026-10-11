@@ -51,6 +51,7 @@ mod fog;
 mod frontend;
 mod glow;
 mod gs;
+mod gs_layer7;
 mod hud;
 mod in_view;
 mod inspect;
