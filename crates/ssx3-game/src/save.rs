@@ -279,10 +279,47 @@ impl Career {
     /// the events started (`+0xACC`); none without a profile (a new
     /// career's then).
     pub fn map_career(&self, character: usize) -> Option<ssx3_hud::eventselect::Career> {
+        let mut career = self.map_flags(character).unwrap_or_default();
+        let Some(t) = self.rewards.as_ref() else { return self.map_flags(character) };
+        // The tables' (a new career's without a profile).
+        for peak in 0..3 {
+            career.challenges[peak].1 = t.peak_challenges_total(peak);
+            career.collectibles[peak].1 = t.peak_collectibles_total(peak);
+        }
+        career.challenge_tiers = t.challenge_tiers;
+        career.collectible_tiers = t.collectible_tiers;
+        career.earnings = t.earnings;
+        let (Some(p), Some(slots)) = (self.card.profile.as_ref(), self.slots.as_ref()) else { return Some(career) };
+        let c = character.min(9);
+        let slot = |e: i32, ty: u8| slots.slot(e, ty);
+        // What the info page's goals read (`map_peak_list_details`,
+        // `map_peak_details`).
+        use ssx3_hud::eventselect::{FREESTYLE, RACE};
+        for peak in 0..3 {
+            for (k, e) in RACE[peak].iter().enumerate() {
+                career.race_medals[peak][k] = p.medal_at(c, slot(i32::from(e.event), e.event_type));
+            }
+            for (k, e) in FREESTYLE[peak].iter().enumerate() {
+                career.freestyle_medals[peak][k] = p.medal_at(c, slot(i32::from(e.event), e.event_type));
+            }
+            for path in 0..4 {
+                career.paths_done[peak][path] = p.path_done(c, t, &slot, peak, path);
+            }
+            career.challenges[peak] = (p.peak_big_challenges(c, t, peak), t.peak_challenges_total(peak));
+            career.collectibles[peak] = (p.peak_collectibles_found(c, t, peak), t.peak_collectibles_total(peak));
+        }
+        career.earned = p.money(c).1 as u32;
+        career.best_levels = p.best_levels(c).iter().map(|&l| i32::from(l)).sum();
+        Some(career)
+    }
+
+    /// The map's flags of `character` (the passes, the notices, the events
+    /// started).
+    fn map_flags(&self, character: usize) -> Option<ssx3_hud::eventselect::Career> {
         let p = self.card.profile.as_ref()?;
         let c = character.min(9);
         let f = p.flags(c);
-        Some(ssx3_hud::eventselect::Career { peak_locked: [f >> 12 & 1 != 0, f >> 13 & 1 != 0], flags: f, events_done: p.events_done(c) })
+        Some(ssx3_hud::eventselect::Career { peak_locked: [f >> 12 & 1 != 0, f >> 13 & 1 != 0], flags: f, events_done: p.events_done(c), ..Default::default() })
     }
 
     /// `reward_event_start` (`0x158EA0`, state 10's enter): the rewards'

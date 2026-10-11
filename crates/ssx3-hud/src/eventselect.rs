@@ -6,9 +6,9 @@
 //! Ported for the front end's map (the map's mode gp−0xB5C = 0, set by the
 //! flow), Next Event's (mode 1) and the transport's (modes 2–4: the pause
 //! menu's, after an event's results, after free ride's): the confirm popup,
-//! the events the career shuts and the entry gone to are ported; the info
-//! page and the career's medals, goals and money pages aren't
-//! (`docs/deviations.md`, *The front end*).
+//! the events the career shuts, the entry gone to, the info page (Square)
+//! and the goals' pages (the medals, the big challenges and collectibles,
+//! the money) are ported (`docs/code/frontend.md`, *The info page*).
 
 use crate::fe_async::AsyncTextures;
 use crate::ui::{Ctx, Screen, flag};
@@ -42,6 +42,34 @@ pub const EVENTS: [(&str, &str, u8); 23] = [
     ("Black Top Station", "E", 2),
     ("Debug Track", "dbg", 0),
 ];
+
+/// `wstr_sprintf` as the map uses it: each `%d`, `%s` or `%S` in turn
+/// takes the next argument.
+fn printf(f: &str, args: &[String]) -> String {
+    let mut out = String::new();
+    let mut rest = f;
+    let mut args = args.iter();
+    while let Some(i) = rest.find('%') {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i + 1..];
+        match tail.chars().next() {
+            Some('d' | 's' | 'S') => {
+                out.push_str(args.next().map_or("", String::as_str));
+                rest = &tail[1..];
+            }
+            Some('%') => {
+                out.push('%');
+                rest = &tail[1..];
+            }
+            _ => {
+                out.push('%');
+                rest = tail;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
 
 /// An event's name (`0x144C60`); none past the table (23, the map's
 /// unused entries).
@@ -218,15 +246,72 @@ pub struct Career {
     /// record's `+0xACC`, a bit per event: `player_event_mark` from state
     /// 10's leave), which `player_event_new` (`0x145D38`) reads.
     pub events_done: u32,
+    /// What the info page's goals read (`map_peak_list_details`): the best
+    /// medal of each race and freestyle entry (`reward_medal`, `0x158980`,
+    /// 0xFF none) by the tables [`RACE`] and [`FREESTYLE`]; each peak's four
+    /// paths done (`reward_path_done`); each peak's big challenges done and
+    /// in all (`0x154450`, `0x1543D8`), its collectibles found and in all
+    /// (`0x153630`, `0x153400`), the four tiers of each (`0x158900`,
+    /// `0x1588E0`: `0x45AC38`, `0x45AC08`, 0 the best), its earnings goal
+    /// (`0x158920`) and the lifetime earnings (`econ_rider_earned`); the
+    /// eight career-best levels summed (`score_best_level_of`).
+    pub race_medals: [[u8; 4]; 3],
+    pub freestyle_medals: [[u8; 5]; 3],
+    pub paths_done: [[bool; 4]; 3],
+    pub challenges: [(i32, i32); 3],
+    pub collectibles: [(i32, i32); 3],
+    pub challenge_tiers: [[i32; 4]; 3],
+    pub collectible_tiers: [[i32; 4]; 3],
+    pub earnings: [u32; 3],
+    pub earned: u32,
+    pub best_levels: i32,
 }
 
 impl Default for Career {
     fn default() -> Career {
-        Career { peak_locked: [true, true], flags: 0xF_FFC0, events_done: 0 }
+        Career {
+            peak_locked: [true, true],
+            flags: 0xF_FFC0,
+            events_done: 0,
+            race_medals: [[0xFF; 4]; 3],
+            freestyle_medals: [[0xFF; 5]; 3],
+            paths_done: [[false; 4]; 3],
+            challenges: [(0, 0); 3],
+            collectibles: [(0, 0); 3],
+            challenge_tiers: [[0; 4]; 3],
+            collectible_tiers: [[0; 4]; 3],
+            earnings: [0; 3],
+            earned: 0,
+            best_levels: 0,
+        }
     }
 }
 
+/// The info page's weights of the mountain's completion
+/// (`map_peak_list_details`, gp−0x552C, gp−0x5528, gp−0x5524): 1/14 a gold,
+/// 1/12 a rival or peak challenge, 1/24 a career-best level.
+const PER_GOLD: f32 = 0.071_428_575;
+const PER_CHALLENGE: f32 = 0.083_333_336;
+const PER_LEVEL: f32 = 0.041_666_668;
+
 impl Career {
+    /// `reward_medal` for (type, event), as the tables hold it.
+    pub fn medal(&self, event_type: u8, event: u8) -> u8 {
+        for p in 0..3 {
+            for (k, e) in RACE[p].iter().enumerate() {
+                if e.event_type == event_type && e.event == event {
+                    return self.race_medals[p][k];
+                }
+            }
+            for (k, e) in FREESTYLE[p].iter().enumerate() {
+                if e.event_type == event_type && e.event == event {
+                    return self.freestyle_medals[p][k];
+                }
+            }
+        }
+        0xFF
+    }
+
     /// `map_event_shut` (`0x200D48`): an event of a type on a peak shut by
     /// the career, only in the map's modes 2 and up: the rival time
     /// challenge (type 4) by bit 6 + the peak (`career_challenge_locked`,
@@ -382,7 +467,7 @@ impl Map {
         if g.mode >= 2 {
             // `0x203D88` (its mountain's and goals' pages aren't ported),
             // `feart` hidden, `title_title` shown.
-            m.peak_list_details(s, g);
+            m.peak_list_details(ctx, s, g);
             draw(s, "feart", false);
             draw(s, "title_title", true);
         } else {
@@ -512,7 +597,7 @@ impl Map {
                 }
             }
             0 => {
-                self.peak_list_details(s, g);
+                self.peak_list_details(ctx, s, g);
                 if let Some(k) = find(s, "SP_PeakList") {
                     s.elements[k].set(flag::DOWN, true);
                     self.acts.push((k, true));
@@ -600,7 +685,7 @@ impl Map {
     /// `0x203D88` on the front end's map: the peak list's art, `phl` and
     /// `Locks` shown; each peak's lock or empty box; `Mountain` passed over;
     /// the help of the peak in focus.
-    fn peak_list_details(&mut self, s: &mut Screen, g: &Globals) {
+    fn peak_list_details(&mut self, ctx: &Ctx, s: &mut Screen, g: &Globals) {
         for name in ["SP_PeakList Art", "phl", "Locks"] {
             draw(s, name, !self.popup);
         }
@@ -608,9 +693,9 @@ impl Map {
             draw(s, name, false);
         }
         // A peak's check shows once its four reward paths are done
-        // (`reward_path_done`): never on a new career.
+        // (`reward_path_done`).
         for i in 1..=3 {
-            draw(s, &format!("peaklist check{i}"), false);
+            draw(s, &format!("peaklist check{i}"), self.career.paths_done[i - 1].iter().all(|&d| d));
         }
         if g.mode < 2
             && let Some(k) = find(s, "Mountain")
@@ -641,25 +726,121 @@ impl Map {
         let Some(f) = focus else { return };
         let peak = s.elements[f].value as usize;
         if peak > 2 {
-            // The mountain's page (modes 2 and up): not ported.
+            self.mountain_page(s);
             return;
         }
         draw(s, "SP_GameInfo", false);
         s.set_drawn(help, true);
-        let text = if self.peaks[peak] {
-            "kT_FEChoosePeakSelMode"
-        } else if peak == 1 {
-            "kT_10HELPUnlockPeak2"
-        } else {
-            "kT_10HELPUnlockPeak3"
+        let pda = g.mode >= 2;
+        let text = match (self.peaks[peak], peak, pda) {
+            (true, _, false) => "kT_FEChoosePeakSelMode",
+            (true, _, true) => "kT_MAPHELPOnPeak",
+            (false, 1, false) => "kT_10HELPUnlockPeak2",
+            (false, 1, true) => "kT_MAPHELPLockedPeak2",
+            (false, _, false) => "kT_10HELPUnlockPeak3",
+            (false, _, true) => "kT_MAPHELPLockedPeak3",
         };
         s.set_text_key(help, ssx3_formats::lui::name_hash(text));
-        // Modes 2 and up add the peak's goals (`kT_CMNPeakNum…`): not ported.
+        if pda {
+            self.peak_page(ctx, s, peak);
+        }
+    }
+
+    /// `map_peak_list_details` on a peak in modes 2 and up: its goals.
+    /// `SP_InfoLabelTitle` `kT_CMNPeakNumGoals` of its number; the races
+    /// (its four entries, three on peak 3) with a medal of them, the
+    /// freestyle events (five), the free ride goal (the big challenges and
+    /// the collectibles each at their lowest tier, of 2), the earnings goal
+    /// (passed, of 1), each its check when complete.
+    fn peak_page(&mut self, ctx: &Ctx, s: &mut Screen, peak: usize) {
+        let c = &self.career;
+        if let (Some(k), Some(f)) = (find(s, "SP_InfoLabelTitle"), ctx.strings.get(ssx3_formats::lui::name_hash("kT_CMNPeakNumGoals"))) {
+            s.set_text_raw(k, &f.replacen("%d", &(peak + 1).to_string(), 1));
+        }
+        let races = if peak == 2 { 3 } else { 4 };
+        let race = c.race_medals[peak][..races].iter().filter(|&&m| m != 0xFF).count();
+        let fs = c.freestyle_medals[peak].iter().filter(|&&m| m != 0xFF).count();
+        let (done, _) = c.challenges[peak];
+        let (found, _) = c.collectibles[peak];
+        let freeride = usize::from(c.challenge_tiers[peak][3] <= done) + usize::from(c.collectible_tiers[peak][3] <= found);
+        let earnings = usize::from(c.earnings[peak] < c.earned);
+        for (name, check, text, ok) in [
+            ("SP_RaceGoal", "SP_Racecheck", format!("{race} / {races}"), race >= races),
+            ("SP_FreestyleGoal", "SP_Freestylecheck", format!("{fs} / 5"), fs >= 5),
+            ("SP_FreerideGoal", "SP_Freeridecheck", format!("{freeride} / 2"), freeride >= 2),
+            ("SP_EarningsGoal", "SP_Earningscheck", format!("{earnings} / 1"), earnings >= 1),
+        ] {
+            if let Some(k) = find(s, name) {
+                s.set_text_raw(k, &text);
+            }
+            draw(s, check, ok);
+        }
+    }
+
+    /// `map_peak_list_details` on the mountain (modes 2 and up):
+    /// `SP_GameInfo` shown, `SP_Info` hidden; the golds (a race or
+    /// freestyle event's gold or platinum, the challenges left out) of 14,
+    /// the rival and peak challenges with a medal of 12, the big challenges
+    /// and the collectibles found of all, the career-best levels of 24,
+    /// each its check when complete; the completion: (golds / 14 +
+    /// challenges / 12 + the big challenges' share + the collectibles' +
+    /// levels / 24) × 20 per cent, 100 only when exact, else at most 99.
+    fn mountain_page(&mut self, s: &mut Screen) {
+        let c = &self.career;
+        draw(s, "SP_GameInfo", true);
+        draw(s, "SP_Info", false);
+        key(s, "SP_GameStat1Label", "kT_MAPGoldColon");
+        let mut gold = 0;
+        for p in 0..3 {
+            let races = if p == 2 { 3 } else { 4 };
+            for (k, e) in RACE[p][..races].iter().enumerate() {
+                if !matches!(e.event_type, 4 | 6 | 7 | 8) && c.race_medals[p][k] < 2 {
+                    gold += 1;
+                }
+            }
+            for (k, e) in FREESTYLE[p].iter().enumerate() {
+                if !matches!(e.event_type, 5 | 9 | 10 | 11) && c.freestyle_medals[p][k] < 2 {
+                    gold += 1;
+                }
+            }
+        }
+        let mut rival = 0;
+        for (event, types) in [(14, [4, 6, 5, 9]), (15, [4, 7, 5, 10]), (16, [4, 8, 5, 11])] {
+            rival += types.iter().filter(|&&t| c.medal(t, event) != 0xFF).count();
+        }
+        let (done, all) = c.challenges.iter().fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+        let (found, total) = c.collectibles.iter().fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+        let levels = c.best_levels;
+        for (name, check, text, ok) in [
+            ("SP_GameStat1", "SP_GameStat1check", format!("{gold} / 14"), gold >= 14),
+            ("SP_GameStat2", "SP_GameStat2check", format!("{rival} / 12"), rival >= 12),
+            ("SP_GameStat3", "SP_GameStat3check", format!("{done} / {all}"), done >= all),
+            ("SP_GameStat4", "SP_GameStat4check", format!("{found} / {total}"), found >= total),
+            ("SP_GameStat5", "SP_GameStat5check", format!("{levels} / 24"), levels >= 24),
+        ] {
+            if let Some(k) = find(s, name) {
+                s.set_text_raw(k, &text);
+            }
+            draw(s, check, ok);
+        }
+        key(s, "SP_GameStat2Label", "kT_MAPRivalChalColon");
+        key(s, "SP_GameStat5Label", "kT_MAPCareerHighColon");
+        let share = (gold as f32 * PER_GOLD + rival as f32 * PER_CHALLENGE + done as f32 / all as f32 + found as f32 / total as f32 + levels as f32 * PER_LEVEL) * 20.0;
+        let pct = if share == 100.0 {
+            100
+        } else if 99.0 <= share {
+            99
+        } else {
+            share as i32
+        };
+        if let Some(k) = find(s, "SP_GameComplete") {
+            s.set_text_raw(k, &format!("{pct}%"));
+        }
     }
 
     /// `0x2050E0` on the front end's map: the peak's name, its paths lit
     /// by the mode in focus, the help.
-    fn peak_details(&mut self, _ctx: &Ctx, s: &mut Screen, g: &Globals) {
+    fn peak_details(&mut self, ctx: &Ctx, s: &mut Screen, g: &Globals) {
         if g.mode < 2 {
             for i in (0..4).rev() {
                 draw(s, &format!("peakgoal emptybox{i}"), false);
@@ -678,8 +859,140 @@ impl Map {
         }
         if g.mode < 2 {
             key(s, "HelpText", "kT_FEChooseModeSelEvent");
+            return;
         }
-        // Modes 2 and up: the goals' page (medals, money): not ported.
+        self.goals_page(ctx, s, g, focus);
+    }
+
+    /// `map_peak_details` in modes 2 and up: each path's check (`peakgoal
+    /// check3` the race path's … `check0` the earnings path's) when done,
+    /// then the page of the mode in focus: the races or the freestyle
+    /// events (each its name and medal, `[%s]`, and its check, the count
+    /// done), the free ride (the big challenges and the collectibles
+    /// against their tiers: the next tier's "at" or, below the lowest,
+    /// the bronze's, done from the lowest on), the earnings (the goal and
+    /// what was earned, done when reached).
+    fn goals_page(&mut self, ctx: &Ctx, s: &mut Screen, g: &Globals, focus: u8) {
+        let c = self.career;
+        let peak = g.peak.min(2) as usize;
+        for path in 0..4 {
+            if c.paths_done[peak][path] {
+                draw(s, &format!("peakgoal check{}", 3 - path), true);
+            }
+        }
+        let st = |key: &str| ctx.strings.get(ssx3_formats::lui::name_hash(key)).unwrap_or("").to_string();
+        let set = |s: &mut Screen, name: &str, text: &str| {
+            if let Some(k) = find(s, name) {
+                s.set_text_raw(k, text);
+            }
+        };
+        let n = (peak + 1).to_string();
+        match focus {
+            0 | 1 => {
+                let race = focus == 0;
+                key(s, "HelpText", if race { "kT_CMNHELPGetMdlRaceRival" } else { "kT_CMNHELPGetMdlFSRival" });
+                set(s, "SPG_EventGoalTitle", &printf(&st(if race { "kT_CMNPeakNumRaceGoal" } else { "kT_CMNPeakNumFreestyleGoal" }), std::slice::from_ref(&n)));
+                let count = if !race {
+                    5
+                } else if peak == 2 {
+                    3
+                } else {
+                    4
+                };
+                if race {
+                    for name in ["SPG_Event4check", "SPG_Event4box", "SPG_Event4", "SPG_Event4back"] {
+                        draw(s, name, false);
+                    }
+                    if peak == 2 {
+                        for name in ["SPG_Event3check", "SPG_Event3box", "SPG_Event3", "SPG_Event3back"] {
+                            draw(s, name, false);
+                        }
+                    }
+                }
+                let mut done = 0;
+                for i in 0..count {
+                    let (en, medal) = if race { (RACE[peak][i], c.race_medals[peak][i]) } else { (FREESTYLE[peak][i], c.freestyle_medals[peak][i]) };
+                    let name = if en.named {
+                        event_name(en.event).to_string()
+                    } else if !en.name.is_empty() {
+                        en.name.to_string()
+                    } else if race && en.event_type == 4 {
+                        format!("{} {}", event_name(en.event), st("kT_cmnRaceCaps"))
+                    } else if !race && en.event_type == 5 {
+                        format!("{} Jam", event_name(en.event))
+                    } else {
+                        // `0x1FD1D8`: the peak challenges' names.
+                        let key = match en.event_type {
+                            6 => "kT_EventPk1Race",
+                            7 => "kT_EventPk2Race",
+                            8 => "kT_EventAllPeakRace",
+                            9 => "kT_EventPk1Jam",
+                            10 => "kT_EventPk2Jam",
+                            11 => "kT_EventAllPeakJam",
+                            _ => "",
+                        };
+                        st(key)
+                    };
+                    draw(s, &format!("SPG_Event{i}box"), true);
+                    draw(s, &format!("SPG_Event{i}back"), true);
+                    let medal_text = if medal == 0xFF {
+                        draw(s, &format!("SPG_Event{i}check"), false);
+                        String::new()
+                    } else {
+                        done += 1;
+                        draw(s, &format!("SPG_Event{i}check"), true);
+                        // `0x205038`: the medal's name.
+                        let key = match medal {
+                            1 => "kT_CMNGold",
+                            2 => "kT_CMNSilver",
+                            3 => "kT_CMNBronze",
+                            _ => "kT_CMNPlatinum",
+                        };
+                        format!("[{}]", st(key))
+                    };
+                    set(s, &format!("SPG_Event{i}"), &format!("{name} {medal_text}"));
+                    if !race {
+                        draw(s, &format!("SPG_Event{i}"), true);
+                        draw(s, &format!("SPG_Event{i}Checkbox"), true);
+                    }
+                }
+                set(s, "SPG_EventGoalComp", &printf(&st("kT_CMNNumComplete"), &[done.to_string(), count.to_string()]));
+            }
+            2 => {
+                key(s, "HelpText", "kT_CMNHELPGetMdlChallColl");
+                set(s, "SPG_FreerideTitle", &printf(&st("kT_CMNPeakFRGoals"), std::slice::from_ref(&n)));
+                let mut complete = 0;
+                for (have, all, tiers, label, label_key, current, check) in [
+                    (c.challenges[peak].0, c.challenges[peak].1, c.challenge_tiers[peak], "SPG_ChallengesLabel", "kT_CMNChalCompNum", "SPG_ChallengesCurrent", "SPG_Challengescheck"),
+                    (c.collectibles[peak].0, c.collectibles[peak].1, c.collectible_tiers[peak], "SPG_CollectablesLabel", "kT_CMNColllectNum", "SPG_CollectablesCurrent", "SPG_Collectablescheck"),
+                ] {
+                    set(s, label, &printf(&st(label_key), &[have.to_string(), all.to_string()]));
+                    let next = (0..4).rev().find(|&t| have < tiers[t]);
+                    let reached = next != Some(3);
+                    match next {
+                        None => draw(s, current, false),
+                        Some(t) => {
+                            let key = ["kT_CMNPlatinumAt", "kT_CMNGoldAt", "kT_CMNSilverAt", "kT_CMNBronzeAt"][t];
+                            set(s, current, &printf(&st(key), &[tiers[t].to_string()]));
+                        }
+                    }
+                    draw(s, check, reached);
+                    complete += usize::from(reached);
+                }
+                set(s, "SPG_FreerideComp", &printf(&st("kT_CMNNumComplete"), &[complete.to_string(), "2".to_string()]));
+            }
+            3 => {
+                key(s, "HelpText", "kT_CMNHELPEarnCashEvChalColl");
+                set(s, "SPG_EarningsTitle", &printf(&st("kT_CMNPeakEarnGoal"), &[n]));
+                let goal = c.earnings[peak];
+                set(s, "SPG_EarningsGoal", &printf(&st("kT_CMNEarnNum"), &[crate::charequip::money_text(goal as i32, 0)]));
+                set(s, "SPG_Earnings", &printf(&st("kT_CMNYouEarnedNum"), &[crate::charequip::money_text(c.earned as i32, 0)]));
+                let done = goal <= c.earned;
+                set(s, "SPG_EarningsComp", &printf(&st("kT_CMNNumComplete"), &[usize::from(done).to_string(), "1".to_string()]));
+                draw(s, "SPG_Earningscheck", done);
+            }
+            _ => {}
+        }
     }
 
     /// `0x207478`: the event in focus: its name, type, help, path, medal
@@ -1063,7 +1376,7 @@ impl Map {
         }
         match g.level {
             0 => {
-                self.peak_list_details(s, g);
+                self.peak_list_details(ctx, s, g);
                 self.titles(ctx, s, g);
             }
             1 => {
@@ -1243,7 +1556,25 @@ impl Map {
                     }
                 }
             }
-            // Square: the info page, only in modes 2 and up.
+            // Square (`0x202304`): in modes 2 and up without the popup, the
+            // info page turned over (`0x203D00`, sound 6), but not on the
+            // mountain's row or a peak's earnings row; then the titles and
+            // the picture.
+            7 if g.mode >= 2 && !self.popup => {
+                let list = match g.level {
+                    0 => Some("SP_PeakList".to_string()),
+                    1 => Some(format!("SPG_Peak{}Goals", g.peak + 1)),
+                    _ => None,
+                };
+                if list.is_none_or(|l| menu_selected(s, &l) != 3) {
+                    let on = !self.info;
+                    self.set_info(s, on);
+                    self.sounds.push(6);
+                }
+                self.titles(ctx, s, g);
+                self.ask_picture(g);
+                0
+            }
             _ => 0,
         }
     }

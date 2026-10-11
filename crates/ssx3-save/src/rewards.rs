@@ -33,6 +33,9 @@ pub struct RewardTables {
     /// Each big challenge's event (`0x43EA10`'s 88 records of 36 bytes,
     /// their `+0x10`).
     pub challenge_events: Vec<i32>,
+    /// Each event's collectibles (`0x43F670`, a byte each, 22 events),
+    /// which `0x153400` sums by peak.
+    pub collectible_totals: Vec<i32>,
 }
 
 impl RewardTables {
@@ -51,7 +54,8 @@ impl RewardTables {
         };
         let event_peaks = (0..23).map(|e| exe.read(0x43D5A4 + 100 * e, 4).map(|d| i(d, 0))).collect::<Option<Vec<_>>>()?;
         let challenge_events = (0..88).map(|k| exe.read(0x43EA20 + 36 * k, 4).map(|d| i(d, 0))).collect::<Option<Vec<_>>>()?;
-        Some(RewardTables { paths, earnings, collectible_tiers: tiers(0x45AC08)?, challenge_tiers: tiers(0x45AC38)?, event_peaks, challenge_events })
+        let collectible_totals = exe.read(0x43F670, 22)?.iter().map(|&b| i32::from(b as i8)).collect();
+        Some(RewardTables { paths, earnings, collectible_tiers: tiers(0x45AC08)?, challenge_tiers: tiers(0x45AC38)?, event_peaks, challenge_events, collectible_totals })
     }
 
     /// `reward_event_peak` (`0x15A408`): an event's peak.
@@ -119,6 +123,12 @@ impl Profile {
     /// challenges done (bit 3 of each word).
     pub fn peak_big_challenges(&self, c: usize, t: &RewardTables, peak: usize) -> i32 {
         (0..88).filter(|&k| t.challenge_events.get(k).is_some_and(|&e| t.event_peak(e) == peak as i32)).map(|k| (self.big_challenge(c, k) >> 3 & 1) as i32).sum()
+    }
+
+    /// `0x153630` (profile 0): the collectibles found on a peak's events,
+    /// the count byte of each event's record (`+0x004` + event × 12).
+    pub fn peak_collectibles_found(&self, c: usize, t: &RewardTables, peak: usize) -> i32 {
+        (0..22).filter(|&e| t.event_peak(e as i32) == peak as i32).map(|e| i32::from(self.record(c)[0x004 + 12 * e] as i8)).sum()
     }
 
     /// `reward_collectible_tier` (`0x158A20`), `reward_challenge_tier`
@@ -425,6 +435,19 @@ impl Profile {
             self.set_flag_bits(c, 1 << (14 + base + p));
         }
         prize
+    }
+}
+
+impl RewardTables {
+    /// `0x153400`: a peak's collectibles in all.
+    pub fn peak_collectibles_total(&self, peak: usize) -> i32 {
+        (0..22).filter(|&e| self.event_peak(e as i32) == peak as i32).map(|e| self.collectible_totals.get(e).copied().unwrap_or(0)).sum()
+    }
+
+    /// `0x1543D8`: a peak's big challenges in all (those whose event is
+    /// one of the peak's 22).
+    pub fn peak_challenges_total(&self, peak: usize) -> i32 {
+        self.challenge_events.iter().filter(|&&e| (0..22).contains(&e) && self.event_peak(e) == peak as i32).count() as i32
     }
 }
 
