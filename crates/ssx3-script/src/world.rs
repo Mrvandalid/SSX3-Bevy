@@ -843,11 +843,25 @@ pub enum RiderEffect {
     /// and for a human rider (the toucher's `+0x6C0` vtable `+0x4C`, xor 1),
     /// which the taker checks.
     RideState(u8),
-    /// Native 68 (`native_stream_zone`, `0x301F38`) in mode 3 (the
-    /// GameModule's state 14 with parameter 2, the transport map, and a
-    /// sound) or 4 (state 14 with parameter 0, the lodge), for a person's
-    /// rider.
-    Zone(u8),
+    /// Native 68 (`native_stream_zone`, `0x301F38`) for a person's rider,
+    /// in a mode that acts ([`Zone`]).
+    Zone(Zone),
+}
+
+/// A streaming zone's call (native 68, `native_stream_zone` `0x301F38`;
+/// defaults `0x4FB620`: −1, −1, −1): parameter 0 an event by its order
+/// (the events table's `+0x5C`, `0x144CE0`), 1 the mode, 2 a ride state
+/// whose entry in `0x445A40` is the event change's kind (outside 0–7, 0:
+/// no change). Modes: 0 the event's sections streamed
+/// (`section_stream_event`), 2 loaded (`section_load_event`), 3 the
+/// GameModule's state 14 with parameter 2 (the transport map) and a sound
+/// (`0x2A4710`), 4 state 14 with parameter 0 (the lodge), 5 the section
+/// manager's `+0x1A4` set (the skies' swap allowed); others nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Zone {
+    pub order: i32,
+    pub mode: i32,
+    pub kind: u8,
 }
 
 /// `0x445A40`: the ride state's entry for native 67's states 0–7; any
@@ -2663,20 +2677,17 @@ impl Host for Runtime {
                 }
             }
             // The zone (`native_stream_zone`, `0x301F38`; defaults
-            // `0x4FB620`: −1, −1, −1): parameter 1 the mode, for the
-            // scripts' rider when a person rides it (its `+0x6C0` vtable
-            // `+0x4C`, xor 1). Modes 3 (state 14 with 2 and a sound,
-            // `0x2A4710`) and 4 (state 14 with 0: the lodge) go to the game
-            // (`RiderEffect::Zone`); 0 and 2 stream an event's sections in
-            // and 5 sets the section manager's `+0x1A4`, none of which the
-            // port has (`docs/deviations.md`, *Streaming*).
+            // `0x4FB620`: −1, −1, −1), for the scripts' rider when a person
+            // rides it (its `+0x6C0` vtable `+0x4C`, xor 1): the modes that
+            // act (0, 2–5) go to the game ([`Zone`]).
             68 => {
                 let p = params(&[Value::Int(-1), Value::Int(-1), Value::Int(-1)], args);
                 let mode = i(&p, 1);
+                let kind = usize::try_from(i(&p, 2)).ok().and_then(|s| RIDE_STATES.get(s)).copied().unwrap_or(0);
                 if let Some(rider) = self.toucher.filter(|_| self.toucher_player)
-                    && (mode == 3 || mode == 4)
+                    && matches!(mode, 0 | 2..=5)
                 {
-                    self.rider_effects.push((rider, RiderEffect::Zone(mode as u8)));
+                    self.rider_effects.push((rider, RiderEffect::Zone(Zone { order: i(&p, 0), mode, kind })));
                 }
             }
             // HaloModifier (`0x3054E8`; defaults `0x4FB768`): 1 the kind

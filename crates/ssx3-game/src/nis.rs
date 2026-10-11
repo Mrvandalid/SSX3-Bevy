@@ -165,18 +165,8 @@ impl Cine {
         let tables: std::collections::HashMap<u8, Marks> = w.nis_tables.iter().map(|(l, t)| (*l, table_marks(w, t))).collect();
         let (marks, rows) = tables.get(&location).cloned().unwrap_or_default();
         let transp = transp.and_then(|l| tables.get(&l)).map(|t| t.0.clone()).unwrap_or_default();
-        let bit = |c: usize| 1u32 << c;
-        let mut roles = [0u32; 21];
-        if let Some(&you) = characters.first() {
-            roles[3] = bit(you);
-        }
-        for (k, &c) in characters.iter().skip(1).take(5).enumerate() {
-            roles[5 + k] = bit(c);
-        }
-        for (k, &c) in characters.iter().take(6).enumerate() {
-            roles[15 + k] = bit(c);
-        }
-        let mut cine = Cine { nis: Nis::default(), lib, roles, marks, rows, transp, tables, mode, cuts_seen: 0, banks: Default::default(), acting: Vec::new() };
+        let mut cine = Cine { nis: Nis::default(), lib, roles: [0; 21], marks, rows, transp, tables, mode, cuts_seen: 0, banks: Default::default(), acting: Vec::new() };
+        cine.set_cast(characters);
         if let Some(code) = code {
             cine.load_event_files(extracted, code);
         }
@@ -208,6 +198,23 @@ impl Cine {
                 }
                 Err(e) => warn!("cinematic {k}: {e}"),
             }
+        }
+    }
+
+    /// The cast's roles by the riders' characters (you first): you role 3,
+    /// the AI riders 5–9, every rider 15–20 by its slot.
+    pub fn set_cast(&mut self, characters: &[usize]) {
+        let bit = |c: usize| 1u32 << c;
+        let roles = &mut self.roles;
+        *roles = [0; 21];
+        if let Some(&you) = characters.first() {
+            roles[3] = bit(you);
+        }
+        for (k, &c) in characters.iter().skip(1).take(5).enumerate() {
+            roles[5 + k] = bit(c);
+        }
+        for (k, &c) in characters.iter().take(6).enumerate() {
+            roles[15 + k] = bit(c);
         }
     }
 

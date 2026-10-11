@@ -292,7 +292,7 @@ A character's record for each other character (3 bytes at `+0xBC1` + other × 3)
 | `0x144DF0`, `0x145108`, `0x1451E8` | `newrace_set_kind`, `newrace_set_mode`, `newrace_set_type` | read | Above. |
 | `0x144BC0`, `0x144BE0`, `0x144BF0`, `0x144C10` | `newrace_event_record`, `newrace_event`, — | read | The current event's record, index, name, short name. |
 | `0x144C30`, `0x144C48`, `0x144C60`, `0x144C78`, `0x144C98`, `0x144CC0`, `0x144D18` | `newrace_event_peak` (`0x144C78`), `newrace_current_peak` (`0x144C98`) | read | An event's world, code, name, peak, the current event's peak, station flag, `+0x60`. |
-| `0x144CE0` | — | read | The event with a given order (22 if none). |
+| `0x144CE0` | `event_by_order` | read | The event with a given order (22 if none). |
 | `0x144D38`, `0x144D50` | — | read | An area's name and type. |
 | `0x144D70` | — | read | Puts a slot at a position (both arrays). |
 | `0x144B20` | — | read | Copies the current event's names out. |

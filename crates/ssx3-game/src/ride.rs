@@ -248,13 +248,33 @@ pub(crate) fn race_event(args: &Args, setup: &crate::mode::RaceSetup, you: &str,
     Some(Heats { event: ev, seat, rng, id: event, taken: false })
 }
 
-/// The racers a heat seated anew drawn as their new characters: the old
-/// model taken down, the new one made where the racer stands.
+/// Racer `k`'s board (`rider`'s, in the outfit `worn`), drawn where its
+/// rider's pose puts it.
+#[allow(clippy::too_many_arguments)]
+fn spawn_board(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut Assets<crate::gs::RiderMaterial>, images: &mut Assets<Image>, extracted: &std::path::Path, k: usize, rider: &str, worn: Option<&[i16]>) {
+    let pieces = crate::rider::board(meshes, materials, images, extracted, rider, worn).unwrap_or_else(|e| {
+        warn!("board for {rider}: {e}");
+        Vec::new()
+    });
+    let lit = crate::rider::RiderMaterials(pieces.iter().map(|(_, m)| m.clone()).collect());
+    let shadow = crate::shadow::BoardShadow(crate::rider::board_shadow(extracted, rider, worn));
+    commands.spawn((Transform::default(), Visibility::default(), BoardVisual(k), lit, shadow, crate::rider_light::BoardOf(k))).with_children(|c| {
+        for (mesh, material) in pieces {
+            // The meshes are in the board part's model space (cm), skinned by `BoardPose::board_matrix`.
+            c.spawn((Mesh3d(mesh), MeshMaterial3d(material)));
+        }
+    });
+}
+
+/// The racers a heat seated anew (or an event entered in place made) drawn
+/// as their characters: the old model and board taken down, the new ones
+/// made where the racer stands.
 #[allow(clippy::too_many_arguments)]
 fn reseat(
     mut commands: Commands,
     ride: Option<ResMut<Ride>>,
     roots: Query<(Entity, &RacerIndex)>,
+    boards: Query<(Entity, &BoardVisual)>,
     args: Res<Args>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<crate::gs::RiderMaterial>>,
@@ -272,9 +292,15 @@ fn reseat(
                 commands.entity(e).despawn();
             }
         }
+        for (e, i) in &boards {
+            if i.0 == k {
+                commands.entity(e).despawn();
+            }
+        }
+        let Some(name) = ride.names.get(k).cloned() else { continue };
+        spawn_board(&mut commands, &mut meshes, &mut materials, &mut images, &extracted, k, &name, None);
         let b = &ride.race.racers[k].board;
         let (feet, facing) = (crate::world::to_bevy(b.pos.to_array()), dir_to_bevy(b.heading));
-        let name = ride.names[k].clone();
         match crate::rider::spawn(&mut commands, &mut meshes, &mut materials, &mut images, &mut bindposes, &extracted, &name, feet, facing) {
             Ok((root, _)) => {
                 commands.entity(root).insert(RacerIndex(k));
@@ -284,6 +310,104 @@ fn reseat(
             }
             Err(e) => error!("rider {name}: {e}"),
         }
+    }
+}
+
+/// Who an event seats, for [`make_race`].
+pub(crate) struct Seated<'a> {
+    /// The riders (file-name prefixes, you first).
+    pub(crate) riders: &'a [&'a str],
+    pub(crate) trick: Option<&'a Trick>,
+    /// World Circuit's race in heats (handler 1).
+    pub(crate) world_circuit: bool,
+    pub(crate) free_ride: bool,
+    /// The location raced.
+    pub(crate) location: u8,
+    /// The human players, in the first slots (Multiplayer's two).
+    pub(crate) players: usize,
+}
+
+/// The race's riders made and set up as state 1 leaves them: you and the
+/// AI riders (`riders_create_ai`; a race's five, a trick event's on the
+/// course: state 1's `+0x10` − `+0x14`), their stances, sizes, stats and
+/// the rules, placed on their slots (`riders_restart_in(3)` →
+/// `rider_restart`); the rivalries `relations` (the race's own, for an
+/// event entered in place, not decayed: `aggression_decay` is state 1's
+/// leave's outside World Circuit) or the career's, decayed (the load's,
+/// as before).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn make_race(
+    world: &CollisionWorld,
+    course: ssx3_ride::line::Course,
+    args: &Args,
+    seated: &Seated,
+    rules: ssx3_ride::rules::Rules,
+    anims: Option<std::sync::Arc<ssx3_ride::anim::Library>>,
+    career: &crate::save::Career,
+    relations: Option<ssx3_ride::rivals::Relations>,
+) -> Race {
+    let (riders, players) = (seated.riders, seated.players);
+    let ai = riders.len().saturating_sub(players);
+    // The board's constants: the game's, unless a gameplay mod changes
+    // them (`crate::mods`). Free ride has no countdown (state 3 goes on at
+    // once).
+    let mut race = Race::new_players(world, course, args.mods.tuning(), players + ai, players, if seated.free_ride { 0.0 } else { COUNTDOWN });
+    // A trick event's time limit (`+0x78` while `+0x88`).
+    race.time_limit = seated.trick.and_then(|t| t.event.timed.then_some(t.event.limit));
+    // The race's rules (`ssx3_ride::rules`), which the riders' set-up
+    // reads.
+    race.set_rules(rules);
+    // The anims, which the race picks and the touchdown reads.
+    race.anims = anims;
+    // Each rider's own stance, from its character, and its size (an
+    // override's, `rider_size`).
+    for (k, (r, name)) in race.racers.iter_mut().zip(riders).enumerate() {
+        seat_rider(&mut r.board, name);
+        // In World Circuit the player's override leaves its size.
+        if k == 0 && seated.world_circuit {
+            r.board.outfit_size = None;
+        }
+    }
+    // Their stats (`ssx3_ride::stats`): the AI's by the event's peak
+    // (`ai_set_be_level`), yours your profile's for your character (the
+    // career in memory, `crate::save`; a new career's).
+    let code = ssx3_ride::rivals::course_code(world, seated.location);
+    race.set_ai_stats(code.as_deref().map_or(0, ssx3_ride::stats::event_peak));
+    if career.card.profile.is_some() {
+        race.racers[0].board.stats = career.stats(race.racers[0].board.character);
+    }
+    // State 1's leave places every rider on its slot by its size
+    // (`riders_restart_in(3)` → `rider_restart`).
+    race.restart_riders(world);
+    match relations {
+        Some(r) => race.relations = r,
+        None => {
+            // Your profile's rivalries as the career in memory keeps them
+            // (`--save`'s card loaded, `save_profile_load`, or the last
+            // race's); else a new career's.
+            if let Some(bank) = career.rivalries() {
+                race.relations.banks[0] = bank;
+            }
+            // And its `aggression_decay`, on the riders as chosen.
+            race.decay_rivalries();
+        }
+    }
+    // The event's rival character punches everyone (`rivals::event_rival`).
+    let you = race.racers[0].board.character;
+    race.rival_character = code.map(|c| ssx3_ride::rivals::event_rival(&c, you));
+    race
+}
+
+/// The riders an event seats (file-name prefixes, you first): free ride
+/// you alone; World Circuit's race its heat's; a trick event's on the
+/// course (state 1 writes each AI slot's character from the
+/// `GameModeMan`'s list); else Quick Play's five.
+pub(crate) fn event_riders(you: &str, trick: Option<&Trick>, heats: Option<&Heats>, free_ride: bool) -> Vec<String> {
+    match (trick, heats) {
+        (None, _) if free_ride => vec![you.to_string()],
+        (None, Some(h)) => h.riders(),
+        (Some(t), _) => std::iter::once(you.to_string()).chain((1..=t.event.ai_on_course()).map(|k| crate::frontend::RIDERS[t.event.characters[k].clamp(0, 9) as usize].to_string())).collect(),
+        (None, None) => std::iter::once(you.to_string()).chain(AI_RIDERS.iter().map(|s| s.to_string())).collect(),
     }
 }
 
@@ -406,6 +530,10 @@ pub struct Ride {
     /// Multiplayer's second player (racer 1, `--players 2`): its camera,
     /// the split screen's views and its autopilot (`crate::views`).
     pub(crate) second: Option<Box<crate::views::Second>>,
+    /// The race's generator (`0x4C8F48`) as no event holds it: seeded at
+    /// the load (`race_rng_seed`), given back by an event put away, drawn
+    /// by the next event's set-up ([`enter_in_place`]).
+    pub(crate) race_rng: ssx3_ride::rand::Rand,
 }
 
 /// The players' chosen cameras (`camera::Choices`), outside any race as the
@@ -498,6 +626,7 @@ pub fn setup(
     career: &crate::save::Career,
     free_ride: bool,
     players: usize,
+    race_rng: ssx3_ride::rand::Rand,
 ) -> Result<Vec<(Vec3, Vec3)>, String> {
     let ssb = std::path::Path::new(&args.world);
     let read = |ext: &str| std::fs::read(ssb.with_extension(ext)).map_err(|e| format!("bam.{ext}: {e}"));
@@ -520,55 +649,12 @@ pub fn setup(
             let world = collide::from_world(w, &names);
             let course = ssx3_ride::line::course(w, location).ok_or(format!("location {location} has no race line"))?;
             info!("collision: {} triangles in {:.1?}; race line {:.0} m to the finish", world.tris.len(), started.elapsed(), course.finish / 100.0);
-            // The board's constants: the game's, unless a gameplay mod
-            // changes them (`crate::mods`).
-            // The riders: you and the AI (a race's five; a trick event's
-            // on the course, state 1's `+0x10` âˆ’ `+0x14`).
-            let ai = riders.len().saturating_sub(players);
-            // Free ride has no countdown (state 3 goes on at once).
-            let mut race = Race::new_players(&world, course, args.mods.tuning(), players + ai, players, if free_ride { 0.0 } else { COUNTDOWN });
+            let anims = std::path::Path::new(&args.world).ancestors().nth(6).and_then(|x| ssx3_ride::anim::Library::load(&x.join("DATA/CHAR"))).map(std::sync::Arc::new);
+            let seated = Seated { riders, trick: trick.as_ref(), world_circuit: heats.is_some(), free_ride, location, players };
+            let mut race = make_race(&world, course, args, &seated, rules, anims, career, None);
             // The game's `rand` as the load left it (one draw seeded the
             // race's generator, `race_rng_seed`).
             race.rand = game_rand;
-            // A trick event's time limit (`+0x78` while `+0x88`).
-            race.time_limit = trick.as_ref().and_then(|t| t.event.timed.then_some(t.event.limit));
-            // The race's rules (`ssx3_ride::rules`), which the riders'
-            // set-up reads.
-            race.set_rules(rules);
-            // The anims, which the race picks and the touchdown reads.
-            race.anims = std::path::Path::new(&args.world).ancestors().nth(6).and_then(|x| ssx3_ride::anim::Library::load(&x.join("DATA/CHAR"))).map(std::sync::Arc::new);
-            // Each rider's own stance, from its character, and its size
-            // (an override's, `rider_size`).
-            for (k, (r, name)) in race.racers.iter_mut().zip(riders).enumerate() {
-                seat_rider(&mut r.board, name);
-                // In World Circuit the player's override leaves its size.
-                if k == 0 && heats.is_some() {
-                    r.board.outfit_size = None;
-                }
-            }
-            // Their stats (`ssx3_ride::stats`): the AI's by the event's peak
-            // (`ai_set_be_level`), yours your profile's for your character
-            // (the career in memory, `crate::save`; a new career's).
-            let code = ssx3_ride::rivals::course_code(&world, location);
-            race.set_ai_stats(code.as_deref().map_or(0, ssx3_ride::stats::event_peak));
-            if career.card.profile.is_some() {
-                race.racers[0].board.stats = career.stats(race.racers[0].board.character);
-            }
-            // State 1's leave places every rider on its slot by its size
-            // (`riders_restart_in(3)` â†’ `rider_restart`).
-            race.restart_riders(&world);
-            // Your profile's rivalries as the career in memory keeps them
-            // (`--save`'s card loaded, `save_profile_load`, or the last
-            // race's); else a new career's.
-            if let Some(bank) = career.rivalries() {
-                race.relations.banks[0] = bank;
-            }
-            // And its `aggression_decay` (outside World Circuit), on the
-            // riders as chosen.
-            race.decay_rivalries();
-            // The event's rival character punches everyone (`rivals::event_rival`).
-            let you = race.racers[0].board.character;
-            race.rival_character = code.map(|c| ssx3_ride::rivals::event_rival(&c, you));
             (world, race)
         }
     };
@@ -602,18 +688,7 @@ pub fn setup(
     for (k, rider) in riders.iter().enumerate().take(race.racers.len()) {
         // Yours from your profile's outfit; the AI's a new career's (bank 2).
         let worn = if k == 0 { career.worn(rider) } else { None };
-        let pieces = crate::rider::board(meshes, materials, images, extracted, rider, worn.as_deref()).unwrap_or_else(|e| {
-            warn!("board for {rider}: {e}");
-            Vec::new()
-        });
-        let lit = crate::rider::RiderMaterials(pieces.iter().map(|(_, m)| m.clone()).collect());
-        let shadow = crate::shadow::BoardShadow(crate::rider::board_shadow(extracted, rider, worn.as_deref()));
-        commands.spawn((Transform::default(), Visibility::default(), BoardVisual(k), lit, shadow, crate::rider_light::BoardOf(k))).with_children(|c| {
-            for (mesh, material) in pieces {
-                // The meshes are in the board part's model space (cm), skinned by `BoardPose::board_matrix`.
-                c.spawn((Mesh3d(mesh), MeshMaterial3d(material)));
-            }
-        });
+        spawn_board(commands, meshes, materials, images, extracted, k, rider, worn.as_deref());
     }
     commands.spawn((
         Node { position_type: PositionType::Absolute, top: px(10.0), left: px(12.0), ..default() },
@@ -660,6 +735,7 @@ pub fn setup(
         free_ride,
         events: std::sync::Arc::new(EventWorld::new(w, location_names)),
         second: (players == 2).then(|| Box::new(crate::views::Second::new(w.camera_triggers.iter().find(|(l, _)| *l == location).map(|(_, t)| camera::Triggers::new(t, 2)).filter(|t| !t.is_empty())))),
+        race_rng,
     });
     Ok(starts)
 }
@@ -698,9 +774,12 @@ impl EventWorld {
 /// set up on it again (`Race::restarted`, the race's own random numbers
 /// kept) and the player put at the spawn point (`rider_spawn_point`,
 /// `0x123F38`, kind 3: the event's kind-2 record `spot`), at rest, with the
-/// camera started there. Whether it could: a location without a course
-/// stays put.
-pub(crate) fn switch_event(ride: &mut Ride, location: u8, spot: u32) -> bool {
+/// camera started there; without a spot (native 68's change, no placement
+/// pending: `rider_spawn_point` gives the rider's place) the player kept
+/// as it rides, its track taken up again on the new course from its first
+/// piece, and the camera kept. Whether it could: a location without a
+/// course stays put.
+pub(crate) fn switch_event(ride: &mut Ride, location: u8, spot: Option<u32>) -> bool {
     let Some(course) = ride.events.courses.get(&location).cloned() else { return false };
     ride.location = location;
     ride.radar = ride.events.radars.get(&location).cloned();
@@ -710,10 +789,24 @@ pub(crate) fn switch_event(ride: &mut Ride, location: u8, spot: u32) -> bool {
     ride.race.course = course;
     let mut race = ride.race.restarted(&ride.world, if ride.free_ride { 0.0 } else { COUNTDOWN });
     race.rand = rand;
-    ride.race = race;
-    if let Some((point, dir)) = ride.race.course.spot(spot) {
-        let r = &mut *ride;
-        r.race.reset_to_start(&r.world, 0, point, dir);
+    let old = std::mem::replace(&mut ride.race, race);
+    match spot {
+        Some(spot) => {
+            if let Some((point, dir)) = ride.race.course.spot(spot) {
+                let r = &mut *ride;
+                r.race.reset_to_start(&r.world, 0, point, dir);
+            }
+        }
+        None => {
+            if let (Some(new), Some(was)) = (ride.race.racers.first_mut(), old.racers.into_iter().next()) {
+                let piece = new.tracking.piece;
+                (new.board, new.anim, new.tricks) = (was.board, was.anim, was.tricks);
+                new.tracking = ssx3_ride::track::Tracking::start(&ride.race.course.pieces, piece, new.board.pos);
+            }
+            ride.prev = ride.race.racers.iter().map(|r| r.board.clone()).collect();
+            ride.last = RaceEvents::default();
+            return true;
+        }
     }
     ride.prev = ride.race.racers.iter().map(|r| r.board.clone()).collect();
     ride.prev_inputs = ride.race.racers.iter().map(|r| r.anim.inputs).collect();
@@ -744,8 +837,13 @@ pub(crate) fn put_away_event(ride: &mut Ride, commands: &mut Commands) -> bool {
     }
     ride.race.racers.truncate(1);
     ride.names.truncate(1);
-    ride.heats = None;
-    ride.trick = None;
+    // The race's generator is one: what the event drew stays drawn.
+    if let Some(h) = ride.heats.take() {
+        ride.race_rng = h.rng;
+    }
+    if let Some(t) = ride.trick.take() {
+        ride.race_rng = t.rng;
+    }
     ride.free_ride = true;
     ride.reseat.clear();
     let rand = ride.race.rand;
@@ -761,7 +859,8 @@ pub(crate) fn put_away_event(ride: &mut Ride, commands: &mut Commands) -> bool {
     ride.was_resetting = false;
     ride.pilot = None;
     commands.queue(|w: &mut bevy::ecs::world::World| {
-        let doomed: Vec<Entity> = w.query::<(Entity, &RacerIndex)>().iter(w).filter(|(_, i)| i.0 > 0).map(|(e, _)| e).collect();
+        let mut doomed: Vec<Entity> = w.query::<(Entity, &RacerIndex)>().iter(w).filter(|(_, i)| i.0 > 0).map(|(e, _)| e).collect();
+        doomed.extend(w.query::<(Entity, &BoardVisual)>().iter(w).filter(|(_, i)| i.0 > 0).map(|(e, _)| e));
         let n = doomed.len();
         for e in doomed {
             if let Ok(e) = w.get_entity_mut(e) {
@@ -770,6 +869,56 @@ pub(crate) fn put_away_event(ride: &mut Ride, commands: &mut Commands) -> bool {
         }
         info!("free ride: the event's riders put away ({n} entities)");
     });
+    true
+}
+
+/// An event entered from its start volume in place (`section_enter_event`
+/// `0x22D6B8`: the game mode selected for the event's type, its handler's
+/// set-up seating the riders from the race's generator; state 1 with
+/// parameter 1, whose enter writes the AI count and characters and whose
+/// leave makes the AI riders missing, `riders_create_ai` through
+/// `0x128958`, and places every rider, `riders_restart_in(3)`): the
+/// event's handler (World Circuit's heats, a trick event's) made as the
+/// load makes it, from `setup` (NewRace with the volume's kind and type),
+/// and the race made again on the course where the player stands with you
+/// and the AI riders on their slots, its rivalries and random numbers
+/// kept. The world, the scripts and the camera stay. Whether it could.
+pub(crate) fn enter_in_place(ride: &mut Ride, args: &Args, setup: &crate::mode::RaceSetup, career: &crate::save::Career) -> bool {
+    let Some(you) = ride.names.first().cloned() else { return false };
+    let trick = trick_event(args, setup, &you, ride.race_rng, career);
+    let heats = race_event(args, setup, &you, ride.race_rng);
+    let free_ride = setup.event(args).is_some_and(|e| e.1 == ssx3_ride::event::kind::FREE_RIDE);
+    let names = event_riders(&you, trick.as_ref(), heats.as_ref(), free_ride);
+    let riders: Vec<&str> = names.iter().map(String::as_str).collect();
+    let seated = Seated { riders: &riders, trick: trick.as_ref(), world_circuit: heats.is_some(), free_ride, location: ride.location, players: 1 };
+    let mut race = make_race(&ride.world, ride.race.course.clone(), args, &seated, ride.race.rules, ride.race.anims.clone(), career, Some(ride.race.relations.clone()));
+    race.rand = ride.race.rand;
+    race.painter = ride.race.painter;
+    race.nis_location = ride.race.nis_location;
+    race.finish_line = ride.race.finish_line;
+    info!("event entered in place: {} riders ({})", riders.len(), names.join(", "));
+    ride.race = race;
+    ride.reseat = (1..names.len()).collect();
+    ride.names = names;
+    ride.trick = trick;
+    ride.heats = heats;
+    ride.free_ride = free_ride;
+    ride.prev = ride.race.racers.iter().map(|r| r.board.clone()).collect();
+    ride.prev_inputs = ride.race.racers.iter().map(|r| r.anim.inputs).collect();
+    ride.prev_turns = ride.race.racers.iter().map(|r| turns(&r.board)).collect();
+    ride.ups = ride.race.racers.iter().map(|r| dir_to_bevy(r.board.normal)).collect();
+    ride.last = RaceEvents::default();
+    ride.transition = None;
+    ride.was_resetting = false;
+    ride.pilot = None;
+    ride.begun = false;
+    let characters: Vec<usize> = ride.race.racers.iter().map(|r| r.board.character).collect();
+    ride.cine.set_cast(&characters);
+    let target = camera_target(ride, 0);
+    if let Some(c) = ride.camera.as_mut() {
+        c.restart(&target);
+        ride.cam_prev = (c.view, c.look);
+    }
     true
 }
 

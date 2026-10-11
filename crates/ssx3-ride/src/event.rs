@@ -15,6 +15,17 @@ pub mod kind {
     pub const FREE_RIDE: u8 = 4;
 }
 
+/// Whether a track path's finish event (type 1) finishes a rider
+/// (`rider_track_event`, `0x10E5D8`): the kind byte (`0x535610`) a race or
+/// a trick event (0–3), a challenge (5, 6) with the `GameModeMan`'s `+0x98`
+/// (`heats_on`), the event record's id (its first word, the event's index)
+/// 1 or 5–13, or the set-up's mode (`0x535611`) not World Circuit. So World
+/// Circuit's free ride finishes at the line only on events 1 and 5–13: not
+/// on the back country's (14–16), nor on events 0 and 2–4.
+pub fn finishes_at_line(kind: u8, mode: u8, event: i32, heats_on: bool) -> bool {
+    matches!(kind, 0..=3) || (matches!(kind, 5 | 6) && heats_on) || matches!(event, 1 | 5..=13) || mode != 0
+}
+
 /// The event types (the set-up's `+0x4A`, `0x535612`; `0x43E578`).
 pub mod event_type {
     pub const RACE: u8 = 0;

@@ -98,16 +98,28 @@ pub struct RaceInfo {
     /// bronze; set only in World Circuit, âˆ’1 from each event's start,
     /// `0x158EA0`).
     pub medal: Option<u8>,
+    /// Player 1's slot name as the nickname set it (the working slot's at
+    /// `0x5349E0`); none for a new game's ([`slot_name`]).
+    pub nickname: Option<String>,
 }
 
 impl Default for RaceInfo {
     /// A Quick Play race.
     fn default() -> Self {
-        RaceInfo { mode: 1, kind: 0, event_type: 0, heat: 3, event_id: -1, event: String::new(), names: Vec::new(), characters: Vec::new(), player: 0, times: Vec::new(), places: Vec::new(), dnf: Vec::new(), order: Vec::new(), player_out: false, runs: [[0; 10]; 3], next_heat: 3, medal: None }
+        RaceInfo { mode: 1, kind: 0, event_type: 0, heat: 3, event_id: -1, event: String::new(), names: Vec::new(), characters: Vec::new(), player: 0, times: Vec::new(), places: Vec::new(), dnf: Vec::new(), order: Vec::new(), player_out: false, runs: [[0; 10]; 3], next_heat: 3, medal: None, nickname: None }
     }
 }
 
 impl RaceInfo {
+    /// A rider's slot name (`newplayer_name`, `0x147170`): player 1's the
+    /// nickname when one is set, else a new game's ([`slot_name`]).
+    pub fn slot_name(&self, strings: &ui::Strings, rider: usize) -> String {
+        match (&self.nickname, rider) {
+            (Some(n), 0) => n.clone(),
+            _ => slot_name(strings, rider),
+        }
+    }
+
     /// The player's place, 0 first.
     pub fn player_place(&self) -> usize {
         self.places.get(self.player).copied().unwrap_or(0)
@@ -1285,7 +1297,7 @@ impl Overlays {
         }
         // `0x1FFFC0`: the title and the greeting, once.
         if let Kind::RewardList(Some(r)) = &mut s.kind {
-            let player = slot_name(ctx.strings, self.info.player);
+            let player = self.info.slot_name(ctx.strings, self.info.player);
             let (event, kind, ty) = (self.info.event.clone(), self.info.kind, self.info.event_type);
             if let Some(screen) = s.screens.get_mut(s.main) {
                 r.transition_in(ctx, screen, &event, kind, ty, &player);

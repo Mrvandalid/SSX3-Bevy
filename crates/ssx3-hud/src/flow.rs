@@ -363,7 +363,8 @@ impl Flow {
     /// manager's `+0x0C` cleared, NewRace's kind and type by the entry (2
     /// race, 3 slope style, 4 big air, 5 half pipe, 6 rival time challenge;
     /// any other free ride's kept), committed, the game mode selected for
-    /// the type, and state 1 with parameter 1 (the port: [`Event::EnterEvent`]).
+    /// the type, and state 1 with parameter 1 (the port makes the event's
+    /// handler and riders on [`Event::EnterEvent`], before the step).
     pub fn enter_event(&mut self, entry: u8) {
         let info = &self.overlays.info;
         if info.mode != 0 || info.kind != 4 || (14..=16).contains(&info.event_id) || entry == 1 || self.state != 4 {
@@ -379,13 +380,12 @@ impl Flow {
         };
         self.overlays.info.kind = kind;
         self.overlays.info.event_type = event_type;
-        if kind == 4 {
-            // Free ride kept (no volume on the disc asks this): set up
-            // again in place.
-            self.request = Some((1, 1));
-        } else {
+        // Free ride kept (no volume on the disc asks this) needs no new
+        // riders.
+        if kind != 4 {
             self.events.push(Event::EnterEvent { kind, event_type });
         }
+        self.request = Some((1, 1));
     }
 
     /// The transport map's choice (`map_event`'s popup Yes in modes 2–4):

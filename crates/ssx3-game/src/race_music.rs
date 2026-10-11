@@ -290,6 +290,22 @@ impl RaceMusic {
     pub fn take_dj_timers(&mut self) -> Vec<(i32, i32)> {
         self.music.as_mut().map(|m| std::mem::take(&mut m.dj_timers)).unwrap_or_default()
     }
+
+    /// What the music asked of the speech since last taken: the stream
+    /// stopped (`speech_stop`) and the DJ's welcome (`dj_line_20e5(0, 1)`
+    /// with `speech_resolve_now`), the transport's departure's; and its
+    /// `+0x6258` as it stands.
+    pub fn take_dj_asks(&mut self) -> (bool, bool, bool) {
+        self.music.as_mut().map_or((false, false, false), |m| (std::mem::take(&mut m.dj_stop_stream), std::mem::take(&mut m.dj_welcome), m.dj_hold))
+    }
+
+    /// Native 68's mode 3 (a person in a transport zone, `0x2A4710`):
+    /// the music's mark set for 30 s.
+    pub fn transport_zone(&mut self, timers: &mut ssx3_audio::timer::Timers) {
+        if let Some(m) = self.music.as_mut() {
+            m.transport_zone(timers);
+        }
+    }
 }
 
 /// A converted WAV, if there.
@@ -547,6 +563,11 @@ pub(crate) fn tick(
             let list = career.character_radio(you.board.character).1;
             music.set_radio_mode(career.radio_mode, list, career.options >> 17 & 1 != 0, false, &mut draw, &mut io);
         }
+        // `audio_race_enter`'s first-time flags (`+0x579C`, the backend's
+        // `player_event_new` for each event, outside split screen): the
+        // events the player's character never started.
+        let done = career.events_done(you.board.character);
+        music.first_visit = std::array::from_fn(|k| done & (1 << k) == 0);
     }
     if !rm.entered {
         rm.entered = true;

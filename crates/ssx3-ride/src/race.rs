@@ -224,6 +224,10 @@ pub struct Race {
     /// `GameModeMan`'s `+0x78` with `+0x88` set: a trick event's,
     /// `crate::event`); none for a race.
     pub time_limit: Option<u32>,
+    /// Whether the track path's finish event finishes a rider
+    /// (`crate::event::finishes_at_line`, `rider_track_event` `0x10E5D8`):
+    /// a race's always; World Circuit's free ride only on some events.
+    pub finish_line: bool,
 }
 
 /// Notes in the log, if kept, the draws a site made between two states.
@@ -393,7 +397,7 @@ impl Race {
         // `aggression_decay` (outside World Circuit) is the caller's once the
         // characters are chosen ([`Race::decay_rivalries`]).
         let relations = crate::rivals::Relations::default();
-        Race { course, tuning, trick_tuning: TrickTuning::default(), scripted: false, racers, clock: -countdown, counting: countdown > 0.0, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| crate::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, relations, anims: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default(), draws: None, painter: Default::default(), nis_location: None, taken: None, rules: crate::rules::Rules::default(), time_limit: None }
+        Race { course, tuning, trick_tuning: TrickTuning::default(), scripted: false, racers, clock: -countdown, counting: countdown > 0.0, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| crate::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, relations, anims: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default(), draws: None, painter: Default::default(), nis_location: None, taken: None, rules: crate::rules::Rules::default(), time_limit: None, finish_line: true }
     }
 
     /// `riders_restart(1)` (`0x1297C8`, through `riders_restart_in(3)`,
@@ -473,6 +477,7 @@ impl Race {
         let mut race = Race::new_players(world, self.course.clone(), self.tuning.clone(), self.racers.len(), players, countdown);
         race.rules = self.rules;
         race.time_limit = self.time_limit;
+        race.finish_line = self.finish_line;
         for (r, old) in race.racers.iter_mut().zip(&self.racers) {
             (r.board.character, r.board.goofy, r.board.outfit_size, r.board.stats) = (old.board.character, old.board.goofy, old.board.outfit_size, old.board.stats);
             r.control = old.control.clone();
@@ -1125,7 +1130,7 @@ impl Race {
             }
             r.progress = self.course.line.project(r.board.pos, r.progress, 5000.0);
             let at_finish = r.tracking.update(&self.course.pieces, r.board.pos, r.board.vel, tick);
-            if at_finish && r.finished.is_none() {
+            if at_finish && self.finish_line && r.finished.is_none() {
                 r.finished = Some(self.clock);
                 // `Rider+0x470`: the finish state comes at the next riding tick.
                 r.board.finished = true;

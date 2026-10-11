@@ -42,9 +42,9 @@ pub struct Scripts {
     /// taken: the rider and the state's entry, for `section_enter_event`
     /// (the game's flow).
     pub ride_states: Vec<(usize, u8)>,
-    /// The zones' game states (native 68's modes 3 and 4) since last taken:
-    /// the rider and the mode.
-    pub zones: Vec<(usize, u8)>,
+    /// The streaming zones' calls (native 68) since last taken: the rider
+    /// and the call.
+    pub zones: Vec<(usize, ssx3_script::world::Zone)>,
 }
 
 /// Where `world_activate` (`0x101B60`) meets each instance, by location and

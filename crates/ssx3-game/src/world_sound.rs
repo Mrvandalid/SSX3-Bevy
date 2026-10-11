@@ -209,7 +209,7 @@ pub struct WorldSounds {
 
 /// `zone_sound_tick`'s fades (`gp−0x459C`…`gp−0x4594`): the loop's stop and
 /// banks 8 and 9's voices, 5.03 s.
-const ZONE_FADE: f32 = 5.029984;
+pub(crate) const ZONE_FADE: f32 = 5.029984;
 
 /// Sections below this (the events' own, 0–21: `0x22E0D0`'s index of the
 /// location among the section records `0x441D68`) keep the zone loop.
@@ -227,7 +227,7 @@ impl WorldSounds {
 
     /// `zone_loop_stop` (`0x29D3A0`): the loop's voice stopped over `fade`
     /// seconds, the loop off.
-    fn zone_stop(&mut self, fade: f32) {
+    pub(crate) fn zone_stop(&mut self, fade: f32) {
         if self.zone_on {
             if let Some(v) = self.zone_voice.take() {
                 v.stop_over(fade);

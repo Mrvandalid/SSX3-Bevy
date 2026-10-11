@@ -264,6 +264,9 @@ pub enum TimerCall {
     Dj,
     /// `music_change_retry` (`0x28DD90`, record `0x4A2FF0`).
     Retry,
+    /// `0x2A4790` (record `0x4A3088`): the transport zone's mark
+    /// (`+0x5818`) cleared ([`Music::transport_zone`]).
+    TransportZone,
 }
 
 /// The voice manager's timers, which the music's calls share with every
@@ -344,6 +347,24 @@ pub struct Music {
     /// The DJ timers that ran out, (kind, value) (`+0x1C`, `+0x20`), for
     /// the speech's `dj_timer_fired` (`0x28E270`).
     pub dj_timers: Vec<(i32, i32)>,
+    /// `+0x579C` + 4 × event: the events never started (the backend's
+    /// `player_event_new`, `0x145D38`, taken at `audio_race_enter` outside
+    /// split screen), set by the platform as the race enters.
+    pub first_visit: [bool; 23],
+    /// `+0x5818`: a transport zone ridden into within the last 30 s
+    /// ([`Music::transport_zone`]).
+    pub transport_mark: bool,
+    /// The DJ's welcome asked of the speech by the transport's departure
+    /// (`dj_line_20e5(0, 1)`, `speech_resolve_now`, `+0x6258` and
+    /// `+0x5754` set), for the platform to pass on.
+    pub dj_welcome: bool,
+    /// The speech's stream stopped (`speech_stop`) by the transport's
+    /// departure into `pktrans`, for the platform to pass on.
+    pub dj_stop_stream: bool,
+    /// `+0x6258`: set with the transport's welcome, cleared by the
+    /// departure and `music_request_new_song`; the speech's first banter
+    /// waits on it ([`crate::speech::Dj::hold`]), the platform copying it.
+    pub dj_hold: bool,
     /// The songs started (`music_play_named`, `0x28F1A0`, which then sends
     /// the HUD its message 5 while the music category is audible), by
     /// index, for the platform to pass on.
@@ -396,6 +417,11 @@ impl Music {
             dj_banter_mark: 1,
             dj_speaking: false,
             dj_timers: Vec::new(),
+            first_visit: [false; 23],
+            transport_mark: false,
+            dj_welcome: false,
+            dj_stop_stream: false,
+            dj_hold: false,
             started: Vec::new(),
             log: Vec::new(),
         }
@@ -749,6 +775,7 @@ impl Music {
     /// cue forgotten (`music_cue_reset`), a race song picked and, in 10 ms,
     /// a forced request of kind 2.
     fn request_new_song(&mut self, timers: &mut Timers, draw: &mut dyn FnMut() -> u32) {
+        self.dj_hold = false;
         self.zone_cue = -1;
         self.pick_race_song(draw);
         Self::timer_sound(timers, 10, TimerCall::Change, 2, 1);
@@ -764,12 +791,15 @@ impl Music {
     /// ms instead; else, with an event named, a song picked and a forced
     /// request of kind 2 in 10 ms (which plays it, or the named event's
     /// peak's hub song, [`Self::request_tick`]). Go's cue from now on 0
-    /// (`+0x627C`). Left out: the riders' loops it stops (the zone loop,
-    /// the tumble's and the trick's), the back country's first visit
-    /// (`pktrans`, by the backend's flags at `+0x579C`, which the port
-    /// takes as never set, as state 10's side sequence does) and the DJ's
-    /// welcome (`0x2A4440`, `dj_line_20e5`).
+    /// (`+0x627C`). With cues, an event of the back country's (14–16)
+    /// never started (`+0x579C`, [`Music::first_visit`]) instead takes
+    /// `pktrans` ([`Self::transport_song`]), with no welcome; otherwise,
+    /// with the event named not NewRace's (`0x2A4440`) and not the DJ
+    /// speaking after a transport zone (`0x2A4760`), the DJ's welcome
+    /// ([`Music::dj_welcome`]). The riders' loops it stops (the zone loop,
+    /// rider 0's tumble loops, the trick loop) are the platform's.
     pub fn to_mountain(&mut self, riders: usize, timers: &mut Timers, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
+        self.dj_hold = false;
         self.zone_cue = -1;
         timers.cancel(|c| matches!(c, Call::Music(TimerCall::Change | TimerCall::Dj | TimerCall::Retry)));
         if !self.setup.allows_cues() {
@@ -784,12 +814,52 @@ impl Music {
                 self.pick_race_song(draw);
                 Self::timer_sound(timers, 10, TimerCall::Change, 3, 1);
             }
-            if named && self.next_event != NO_EVENT {
-                self.pick_race_song(draw);
-                Self::timer_sound(timers, 10, TimerCall::Change, 2, 1);
+            let event = self.next_event;
+            if event != NO_EVENT && (14..=16).contains(&event) && self.first_visit.get(event as usize) == Some(&true) {
+                if !self.transport_mark || !self.dj_speaking {
+                    self.dj_stop_stream = true;
+                }
+                self.transport_song(event, out);
+            } else {
+                if named && event != NO_EVENT {
+                    self.pick_race_song(draw);
+                    Self::timer_sound(timers, 10, TimerCall::Change, 2, 1);
+                }
+                // `0x2A4440`: the event named (`+0x5814`) set and not the
+                // race setup's (its event record's id, the setup's event
+                // here); `0x2A4760`: the transport mark and the DJ speaking.
+                let current = self.setup.event_kind as i32;
+                if event != NO_EVENT && event != current && !(self.transport_mark && self.dj_speaking) {
+                    self.dj_welcome = true;
+                    self.dj_hold = true;
+                }
             }
         }
         self.go_cue_zero = true;
+    }
+
+    /// The back country's first visit at the transport's departure
+    /// (`music_game_event(20, 1)`, `0x28EB38`–`0x28EBD8`): `pktrans`
+    /// (`0x4A2FC0`) played at the music's scalar with cue 12, tagged 0x191
+    /// (`music_set_tag`), cue 2 on peak 2 else 3 (by `event`'s peak),
+    /// intensity 127, paused (`music_pause`).
+    fn transport_song(&mut self, event: i32, out: &mut dyn Output) {
+        self.play_named("pktrans", out);
+        if let Some(s) = self.song.as_mut() {
+            s.tag = 0x191;
+        }
+        self.cue(12);
+        self.cue(if crate::speech::event_peak(event as u32) == 2 { 2 } else { 3 });
+        self.set_intensity(127);
+        self.set_paused(true, out);
+    }
+
+    /// `0x2A4710` (native 68's mode 3, a person in a transport zone):
+    /// `+0x5818` set and a 30 s timer (record `0x4A3088`) whose call
+    /// (`0x2A4790`) clears it.
+    pub fn transport_zone(&mut self, timers: &mut Timers) {
+        self.transport_mark = true;
+        Self::timer_sound(timers, 30_000, TimerCall::TransportZone, 0, 0);
     }
 
     /// `music_peak_check` (`0x28D2C8`): with an event named, the race
@@ -1092,6 +1162,10 @@ impl Music {
                 true
             }
             TimerCall::Retry => self.change_song(true, timers, draw, out),
+            TimerCall::TransportZone => {
+                self.transport_mark = false;
+                true
+            }
         }
     }
 

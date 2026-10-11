@@ -193,20 +193,15 @@ fn load(
     let heats = setup.location.filter(|_| trace.is_none()).and_then(|_| crate::ride::race_event(&args, &setup, &you, race_rng));
     // Free ride (handler 2, `0x23B048`): the player alone (`+0x10` 0).
     let free_ride = setup.event(&args).is_some_and(|e| e.1 == ssx3_ride::event::kind::FREE_RIDE);
-    let names: Vec<String> = match (&trace, &trick) {
-        (None, None) if free_ride => vec![you.clone()],
-        (None, None) if heats.is_some() => heats.as_ref().map(|h| h.riders()).unwrap_or_default(),
+    let names: Vec<String> = match &trace {
+        Some(t) => crate::trace_view::racer_names(&t.rows, &you),
         // Multiplayer's race (handler 8): the two players, then the four AI
         // riders `gmhandler_mp_seat` seats (`crate::views::mp_riders`).
-        (None, None) if setup.players(&args) == 2 => crate::views::mp_riders(&you, &setup.rider2(&args), race_rng),
-        (Some(t), _) => crate::trace_view::racer_names(&t.rows, &you),
-        // A trick event's riders on the course: you, then its slots' (state
-        // 1 writes each AI slot's character from the `GameModeMan`'s list).
-        (None, Some(t)) => std::iter::once(you.clone()).chain((1..=t.event.ai_on_course()).map(|k| crate::frontend::RIDERS[t.event.characters[k].clamp(0, 9) as usize].to_string())).collect(),
-        (None, None) => std::iter::once(you.clone()).chain(crate::ride::AI_RIDERS.iter().map(|s| s.to_string())).collect(),
+        None if trick.is_none() && heats.is_none() && !free_ride && setup.players(&args) == 2 => crate::views::mp_riders(&you, &setup.rider2(&args), race_rng),
+        None => crate::ride::event_riders(&you, trick.as_ref(), heats.as_ref(), free_ride),
     };
     let racers: Vec<&str> = names.iter().map(String::as_str).collect();
-    let riding = setup.location.and_then(|location| match crate::ride::setup(&mut commands, &mut meshes, &mut rider_materials, &mut images, &w, &args, location, &racers, trace.clone(), setup.rules(&args), trick, heats, game_rand, &career, free_ride, setup.players(&args)) {
+    let riding = setup.location.and_then(|location| match crate::ride::setup(&mut commands, &mut meshes, &mut rider_materials, &mut images, &w, &args, location, &racers, trace.clone(), setup.rules(&args), trick, heats, game_rand, &career, free_ride, setup.players(&args), race_rng) {
         Ok(start) => Some(start),
         Err(e) => {
             error!("ride: {e}");

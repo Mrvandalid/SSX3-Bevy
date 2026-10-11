@@ -197,12 +197,15 @@ pub struct Dj {
     /// `+0x579C`: per event kind, the first time in the event this race
     /// (from the career at the race's enter).
     pub first_time: [bool; 23],
+    /// `+0x6258` (the music's: set with the transport's welcome), which
+    /// holds back the first banter's topic 0.
+    pub hold: bool,
 }
 
 impl Default for Dj {
     /// As the sound object's constructor (`0x284990`) leaves it.
     fn default() -> Self {
-        Dj { race: DjRace::default(), welcome: false, back_country_intro: false, first_spoke: false, text_message: false, free_ride_intro: false, song: None, banter: false, text_arg: 1, topics_used: 0, banter_mark: 1, next_topic: -1, first_time: [false; 23] }
+        Dj { race: DjRace::default(), welcome: false, back_country_intro: false, first_spoke: false, text_message: false, free_ride_intro: false, song: None, banter: false, text_arg: 1, topics_used: 0, banter_mark: 1, next_topic: -1, first_time: [false; 23], hold: false }
     }
 }
 
@@ -799,8 +802,8 @@ impl Speech {
     /// past the five, or past topic 7, where nothing is said; the topic is
     /// marked used either way.
     pub fn dj_banter(&mut self, short: bool, now: u32, draw: &mut dyn FnMut() -> u32) {
-        // `+0x6258`: nothing the port runs sets it.
-        let held = false;
+        // `+0x6258`, the music's (the transport's welcome).
+        let held = self.dj.hold;
         let topic = if self.dj.banter_mark == 0 && !held {
             self.dj.banter_mark = 1;
             self.dj.next_topic = 3;

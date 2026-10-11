@@ -306,7 +306,7 @@ fn wav(path: &Path) -> Option<Arc<Pcm>> {
 /// grunts, the audio frames due (the speech tick, the takeoff retry), the
 /// stream's segments heard where their speakers are.
 #[allow(clippy::too_many_arguments)]
-fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResMut<Mixer>, mut music: Option<ResMut<crate::race_music::RaceMusic>>, mut audio: Audio, frame: Res<audio::AudioFrame>, mut clock: ResMut<crate::rand_clock::RandClock>) {
+fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResMut<Mixer>, mut music: Option<ResMut<crate::race_music::RaceMusic>>, mut audio: Audio, frame: Res<audio::AudioFrame>, mut clock: ResMut<crate::rand_clock::RandClock>, career: Res<crate::save::Career>) {
     let (Some(ride), Some(mut rs)) = (ride, rs) else { return };
     let rs = &mut *rs;
     let Some(sp) = rs.speech.as_mut() else { return };
@@ -320,14 +320,15 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
     if ride.is_added() {
         // A new race (`audio_race_leave` stopped the speech and cleared the
         // DJ's flags, `dj_flags_clear`; `audio_race_enter` took the
-        // first-time flags from the career, a new one's).
+        // first-time flags from the career: the events the player's
+        // character started, `player_event_new`).
         deck.stop();
         rs.heard.clear();
         rs.takeoff_retry = false;
         rs.last_level = None;
         sp.dj_flags_clear();
         let rival = ride.race.rival_character.unwrap_or_else(|| ssx3_ride::rivals::event_rival("", you.board.character));
-        sp.dj_race_enter(speech::DjRace { event_kind: setup.event_kind, event_type_6_11: (6..=11).contains(&setup.event_type), player: you.board.character, rival, ..speech::DjRace::default() });
+        sp.dj_race_enter(speech::DjRace { event_kind: setup.event_kind, event_type_6_11: (6..=11).contains(&setup.event_type), player: you.board.character, rival, events_done: career.events_done(you.board.character), ..speech::DjRace::default() });
     }
     rs.ticks += 1;
     let now = rs.ticks as u32;
@@ -526,6 +527,24 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
     // driver's tick: the welcome said at once, the song's announcement
     // flagged).
     if let Some(m) = music.as_mut() {
+        // The transport's departure (`music_game_event(20, 1)`): the stream
+        // stopped for `pktrans`, or the DJ's welcome said at once
+        // (`dj_line_20e5(0, 1)`, `speech_resolve_now`); `+0x6258` as the
+        // music holds it.
+        let (stop, welcome, hold) = m.take_dj_asks();
+        sp.dj.hold = hold;
+        if stop {
+            deck.stop();
+            rs.heard.clear();
+        }
+        if welcome {
+            sp.dj_welcome_line(false, true, now);
+            sp.resolve_now(now);
+            if std::mem::take(&mut sp.stop_stream) {
+                deck.stop();
+                rs.heard.clear();
+            }
+        }
         let sed = m.sed_value();
         for (kind, value) in m.take_dj_timers() {
             sp.dj_timer(kind, value, sed, now);

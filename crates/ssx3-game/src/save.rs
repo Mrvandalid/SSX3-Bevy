@@ -439,6 +439,13 @@ impl Career {
         Some(done)
     }
 
+    /// The events `character` has started (`+0xACC`, a bit each; what
+    /// `player_event_new`, `0x145D38`, reads): none without a profile (a new
+    /// career's).
+    pub fn events_done(&self, character: usize) -> u32 {
+        self.card.profile.as_ref().map_or(0, |p| p.events_done(character.min(9)))
+    }
+
     /// `character`'s radio mode as its record keeps it (`0x158770`) and its
     /// playlist (`+0xF78`); 0 and none without a profile.
     pub fn character_radio(&self, character: usize) -> (u32, u64) {

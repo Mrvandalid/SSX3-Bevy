@@ -63,6 +63,35 @@ pub fn load(world: &std::path::Path, ssb_bytes: &[u8], race: Option<u8>) -> Opti
     Some(WorldStream { streaming, held: false, blocking: false, shown: None })
 }
 
+/// The events' orders (the events table's `+0x5C`, `0x43D550` + 100 ×
+/// event; read from the executable): 0–4 the races', 6–22 events 5–21's;
+/// none 5, the debug track's −1.
+const ORDERS: [i32; 22] = [0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22];
+
+/// The event with a given order (`0x144CE0`): 22 (the debug track) when
+/// none has it.
+pub(crate) fn event_by_order(order: i32) -> usize {
+    ORDERS.iter().position(|&o| o == order).unwrap_or(22)
+}
+
+/// Native 68's streaming modes (`native_stream_zone`, `0x301F38`): 0 the
+/// event `order`'s sections streamed (`section_stream_event`), 2 loaded
+/// (`section_load_event`), each with the change's `kind` (0 none), and 5
+/// the skies' swap allowed (`+0x1A4`).
+pub(crate) fn zone(streaming: &mut Streaming, mode: i32, order: i32, kind: u8) {
+    // The debug track (22) has no sections in the port's table.
+    let event = event_by_order(order);
+    if event >= ssx3_fx::sky::EVENTS.len() {
+        return;
+    }
+    match mode {
+        0 => streaming.sections.stream_event(event, i32::from(kind)),
+        2 => streaming.sections.load_event(event, i32::from(kind), &mut streaming.cache),
+        5 => streaming.sections.sky_start = true,
+        _ => {}
+    }
+}
+
 /// The race camera's eye and far plane (game space, cm), once there is one.
 fn eyes(ride: &crate::ride::Ride) -> Option<[Eye; 1]> {
     ride.camera.as_ref().map(|c| [Eye { eye: c.view, far: c.far }])

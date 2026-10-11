@@ -180,6 +180,19 @@ impl RideSounds {
         }
     }
 
+    /// The riders' loops the transport's departure stops
+    /// (`music_game_event(20, 1)`, `0x28E984`–`0x28E9B4`): rider 0's tumble
+    /// loops (`sound_tumble_slide_stop`, `sound_tumble_roll_stop`, the
+    /// sound's first rider) and the trick loop (`sound_trick_loop_stop`).
+    pub(crate) fn departure_stops(&mut self) {
+        if let Some(mut p) = self.riders.first_mut().and_then(|r| r.tumble.take()) {
+            p.stop_over(0.75);
+        }
+        if let Some(v) = self.trick_loop.take() {
+            v.stop();
+        }
+    }
+
     /// `audio_race_sound_reset` (`0x286ED8`) alone, as the screen before the
     /// race closes (`gamestate_intro_end`): the trick loop stopped
     /// (`sound_trick_loop_stop`), every rider's tumble loops
