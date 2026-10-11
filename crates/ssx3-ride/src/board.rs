@@ -3548,14 +3548,22 @@ impl Board {
         self.prev_normal = self.normal;
         let leave = surface::surface(self.surface).leave_height;
         let n = self.normal;
-        let at = target + self.ground_side * (45.0 * self.size() * self.lean.value);
+        // In VU0's arithmetic (`0x13D220`–`0x13D2D4`): the scale × (the lean
+        // × 45) along the side, the segment's ends from there.
+        use crate::fpu::{add3, mul, scale3};
+        let at = add3(target, scale3(self.ground_side, mul(self.size(), mul(self.lean.value, 45.0))));
+        let from = add3(at, scale3(n, -100.0));
+        let to = add3(at, scale3(n, 200.0));
+        // The query's segment (`0x32DBC8`'s `vsub`), which the refine
+        // solves along.
+        let seg = Vec3::new(crate::fpu::sub(to.x, from.x), crate::fpu::sub(to.y, from.y), crate::fpu::sub(to.z, from.z));
         self.pos = target;
-        // From 200 above to 100 below, against the rider's near set
+        // From 100 below to 200 above, against the rider's near set
         // (`world_segment_hits` with the segments' cache): those within 73°
         // of the old normal first, then the one nearest 50 above, then an
         // instance's over a patch's and the lower id.
         let mut hits = Vec::new();
-        world.near_segment_hits(&self.near, &mut self.segment_cache, at + n * 200.0, -n, 300.0, &mut hits);
+        world.near_segment_hits_along(&self.near, &mut self.segment_cache, from, n, 300.0, seg, &mut hits);
         let Some(hit) = hits.into_iter().min_by(|a, b| {
             let key = |h: &crate::collide::Hit| (h.outward.dot(n) < 0.3, (h.t - 150.0).abs(), world.pick_rank(h.tri));
             let (ka, kb) = (key(a), key(b));
@@ -3566,7 +3574,7 @@ impl Board {
             self.ground_bounce(rel);
             return false;
         };
-        self.ground_patch = world.patch_hit(&hit, at + n * 200.0, -n).map(|(id, u, v, _)| (id, u, v));
+        self.ground_patch = world.patch_hit(&hit, from, seg).map(|(id, u, v, _)| (id, u, v));
         // The ground's velocity: its object's motion at the hit (`+0x154`).
         self.ground_vel = world.motion(hit.tri, hit.copy, hit.point);
         let h = (at - hit.point).dot(hit.outward);
@@ -5778,8 +5786,9 @@ mod tests {
         assert!(ev.jumped && !b.grounded);
         // The kick from the crouch as it stood, at that speed.
         // The camera's kick (`+0x5A4`): the velocity along the normal, the
-        // kick along normalize(n + 0.2 × forward).
-        assert!((b.kick - (361.20312 + 0.35714668 * speed) / 1.04f32.sqrt()).abs() < 0.1, "{} at {speed}", b.kick);
+        // kick along normalize(n + 0.2 × forward), plus what the spring
+        // had along the normal (a few tenths of a cm/s).
+        assert!((b.kick - (361.20312 + 0.35714668 * speed) / 1.04f32.sqrt()).abs() < 0.3, "{} at {speed}", b.kick);
         let (mut top, mut air) = (0f32, DT);
         while !b.grounded {
             top = top.max(b.pos.z);

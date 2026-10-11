@@ -19,6 +19,21 @@ pub fn add(a: f32, b: f32) -> f32 {
     chop(f64::from(a) + f64::from(b))
 }
 
+/// `a − b` as the EE computes it.
+pub fn sub(a: f32, b: f32) -> f32 {
+    chop(f64::from(a) - f64::from(b))
+}
+
+/// `a ÷ b` as the EE computes it.
+pub fn div(a: f32, b: f32) -> f32 {
+    chop(f64::from(a) / f64::from(b))
+}
+
+/// `√a` as the EE (and VU0's `vsqrt`, `vrsqrt`) computes it.
+pub fn sqrt(a: f32) -> f32 {
+    chop(f64::from(a).sqrt())
+}
+
 /// `a + b` lane by lane, as the VU0's `vadd` (and the EE's `add.s`) sums
 /// them.
 pub fn add3(a: glam::Vec3, b: glam::Vec3) -> glam::Vec3 {

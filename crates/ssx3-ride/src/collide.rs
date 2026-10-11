@@ -7,7 +7,7 @@
 //! Sphere trees (collision kind 3: crash bags, collectables, air gates) sit
 //! beside the triangles: contacts and touches meet them, rays don't.
 
-use glam::{Mat3, Mat4, UVec2, Vec2, Vec3, Vec4};
+use glam::{Mat4, UVec2, Vec2, Vec3, Vec4};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -865,9 +865,12 @@ impl CollisionWorld {
     /// pointer, its seventh argument, it drops at its start (`t2` taken for
     /// the query): the hit keeps the flat triangle's distance `t`, which
     /// the picks and the touchdown's "at or above the board" compare. Hits
-    /// on anything else are returned as they are.
-    pub fn on_surface(&self, hit: &Hit, origin: Vec3, dir: Vec3) -> Hit {
-        self.patch_hit(hit, origin, dir).map_or(*hit, |(_, _, _, h)| h)
+    /// on anything else are returned as they are. `seg` is the query's
+    /// segment (end − start, the query's `+0x70`) from `origin` (its start,
+    /// `+0x60`), which the refine solves along; a unit direction serves
+    /// but for the last bits.
+    pub fn on_surface(&self, hit: &Hit, origin: Vec3, seg: Vec3) -> Hit {
+        self.patch_hit(hit, origin, seg).map_or(*hit, |(_, _, _, h)| h)
     }
 
     /// The patch a terrain hit lies on and the centre of the grid cell its
@@ -901,17 +904,16 @@ impl CollisionWorld {
     /// the game keeps at `Rider+0x430`), the (u, v) there (`Patch::eval`'s;
     /// the game's (s, t) at `+0xAAC`, `+0xAB0` are (v, u)) and the hit.
     /// `None` for anything but a patch, or a ray that misses it.
-    pub fn patch_hit(&self, hit: &Hit, origin: Vec3, dir: Vec3) -> Option<(u32, f32, f32, Hit)> {
+    pub fn patch_hit(&self, hit: &Hit, origin: Vec3, seg: Vec3) -> Option<(u32, f32, f32, Hit)> {
         let (patch, start) = self.hit_cell(hit)?;
-        let (u, v, _) = ray_patch(patch, origin, dir, start.x, start.y, hit.t)?;
-        let outward = Vec3::from(patch.normal(u, v));
-        if outward == Vec3::ZERO {
+        let (u, v, point, outward) = ray_patch(patch, origin, seg, start.x, start.y)?;
+        if !outward.is_finite() {
             return None;
         }
-        let normal = if outward.dot(dir) > 0.0 { -outward } else { outward };
+        let normal = if outward.dot(seg) > 0.0 { -outward } else { outward };
         // The flat triangle's distance stays: the refine doesn't write the
         // fraction ([`Self::on_surface`]).
-        Some((patch.id, u, v, Hit { t: hit.t, point: Vec3::from(patch.eval(u, v)), normal, face_normal: normal, outward, tri: hit.tri, copy: hit.copy }))
+        Some((patch.id, u, v, Hit { t: hit.t, point, normal, face_normal: normal, outward, tri: hit.tri, copy: hit.copy }))
     }
 
     /// The first hit of a ray, on the curved patch ([`Self::on_surface`]).
@@ -1551,28 +1553,86 @@ fn add_patch(b: &mut Builder, p: &Patch, location: u8) {
     b.add_mesh(&positions, None, tris, (p.header[2] & 0xFFFF) as u16, location, 0);
 }
 
-/// Where the ray `origin + t·dir` meets the patch, as the game's refine
-/// (`0x32E468`) finds it: from (`u`, `v`, `t`) four Newton steps on
-/// P(u, v) − (origin + t·dir), with no test of how near they came; a step
-/// that takes u or v outside [0, 1] gives up (none: the game leaves the
-/// flat triangle's point and normal).
-fn ray_patch(p: &Patch, origin: Vec3, dir: Vec3, mut u: f32, mut v: f32, mut t: f32) -> Option<(f32, f32, f32)> {
+/// The patch at (`u`, `v`) as the refine (`0x32E468`) evaluates it, in
+/// VU0 and FPU arithmetic, every product and sum rounded toward zero (at
+/// the courses' coordinates that puts the point a few hundredths of a
+/// centimetre from the exact surface, which the ground's height reads):
+/// each row of the stored coefficients (`+0x40`, `+0x80`, `+0xC0`,
+/// `+0x100`: uⁱ's, i = 3, 2, 1, 0, highest power of v first) combined
+/// with (v³, v², v, 1) by `vmulax` and three multiply-adds, then the four
+/// rows with (u³, u², u, 1) by `vmul` and a sum in that order; ∂/∂u the
+/// same rows with (3u², 2u, 1, 0), ∂/∂v rows made with (3v², 2v, 1, 0).
+/// Returns the point, ∂/∂u and ∂/∂v.
+fn patch_vu(p: &Patch, u: f32, v: f32) -> (Vec3, Vec3, Vec3) {
+    use crate::fpu::{add, mul};
+    let c = |i: usize, j: usize| Vec3::from(p.coeffs[4 * i + j]);
+    let lanes = |f: &dyn Fn(usize) -> f32| Vec3::new(f(0), f(1), f(2));
+    // `vmulax`, `vmadday`, `vmaddaz`, `vmaddw`: (c[i][3] w₀ + c[i][2] w₁) + …
+    let rows = |w: [f32; 4]| {
+        [3, 2, 1, 0].map(|i| {
+            lanes(&|k| {
+                let mut acc = mul(c(i, 3)[k], w[0]);
+                acc = add(acc, mul(c(i, 2)[k], w[1]));
+                acc = add(acc, mul(c(i, 1)[k], w[2]));
+                add(acc, mul(c(i, 0)[k], w[3]))
+            })
+        })
+    };
+    // `vmul`, then `vadday.x`, `vmaddaz.x` and `vmaddw.x` by 1.
+    let combine = |r: &[Vec3; 4], w: [f32; 4]| lanes(&|k| add(add(add(mul(w[0], r[0][k]), mul(w[1], r[1][k])), mul(w[2], r[2][k])), mul(w[3], r[3][k])));
+    let (u2, v2) = (mul(u, u), mul(v, v));
+    let (u3, v3) = (mul(u, u2), mul(v, v2));
+    let r = rows([v3, v2, v, 1.0]);
+    let point = combine(&r, [u3, u2, u, 1.0]);
+    let du = combine(&r, [mul(u2, 3.0), add(u, u), 1.0, 0.0]);
+    let dv = combine(&rows([mul(v2, 3.0), add(v, v), 1.0, 0.0]), [u3, u2, u, 1.0]);
+    (point, du, dv)
+}
+
+/// Where the line from `origin` along `seg` (the query's start and end −
+/// start) meets the patch, as the game's refine (`0x32E468`) finds it,
+/// from (`u`, `v`): four Newton steps, each solving [∂P/∂u ∂P/∂v −seg]
+/// (du, dv, s) = origin − P by the inverse's cofactors
+/// (`0x32E920`–`0x32EB74`), and adding dv, then du (the step along the
+/// line isn't kept); with no test of how near they came. A step that
+/// takes v or u outside [0, 1] gives up (none: the game leaves the flat
+/// triangle's point and normal). Returns (u, v, the point, the unit
+/// normal ∂P/∂u × ∂P/∂v by `vopmula`/`vopmsub` and `vrsqrt`).
+fn ray_patch(p: &Patch, origin: Vec3, seg: Vec3, mut u: f32, mut v: f32) -> Option<(f32, f32, Vec3, Vec3)> {
+    use crate::fpu::{add, div, mul, sqrt, sub};
+    let (mut point, mut tu, mut tv) = patch_vu(p, u, v);
+    let (nx, ny, nz) = (-seg.x, -seg.y, -seg.z);
     for _ in 0..4 {
-        let f = Vec3::from(p.eval(u, v)) - (origin + dir * t);
-        let (pu, pv) = p.tangents(u, v);
-        let m = Mat3::from_cols(Vec3::from(pu), Vec3::from(pv), -dir);
-        if m.determinant().abs() < 1e-9 {
+        let e = Vec3::new(sub(origin.x, point.x), sub(origin.y, point.y), sub(origin.z, point.z));
+        let (ux, uy, uz) = (tu.x, tu.y, tu.z);
+        let (vx, vy, vz) = (tv.x, tv.y, tv.z);
+        // In the instructions' order.
+        let c11 = sub(mul(vy, uz), mul(vz, uy));
+        let c7 = sub(mul(uy, nz), mul(uz, ny));
+        let c8 = sub(mul(ny, vz), mul(nz, vy));
+        let det = add(add(mul(vx, c7), mul(ux, c8)), mul(nx, c11));
+        let inv = div(1.0, det);
+        if !inv.is_finite() {
             return None;
         }
-        let step = m.inverse() * -f;
-        (u, v, t) = (u + step.x, v + step.y, t + step.z);
+        let c6 = sub(mul(nx, uz), mul(nz, ux));
+        let c5 = sub(mul(ux, ny), mul(uy, nx));
+        let c1 = sub(mul(nx, vy), mul(ny, vx));
+        let [m0, m1, m3, m4, m6, m7] = [c7, c8, c6, sub(mul(vx, nz), mul(vz, nx)), c5, c1].map(|c| mul(c, inv));
+        let dv = add(add(mul(m0, e.x), mul(m3, e.y)), mul(m6, e.z));
+        let du = add(add(mul(m1, e.x), mul(m4, e.y)), mul(m7, e.z));
+        v = add(v, dv);
+        u = add(u, du);
         // The game's four `c.olt.s` tests, which a NaN passes.
         #[allow(clippy::manual_range_contains)]
-        if u < 0.0 || 1.0 < u || v < 0.0 || 1.0 < v {
+        if v < 0.0 || 1.0 < v || u < 0.0 || 1.0 < u {
             return None;
         }
+        (point, tu, tv) = patch_vu(p, u, v);
     }
-    Some((u, v, t))
+    let n = Vec3::new(sub(mul(tu.y, tv.z), mul(tv.y, tu.z)), sub(mul(tu.z, tv.x), mul(tv.z, tu.x)), sub(mul(tu.x, tv.y), mul(tv.x, tu.y)));
+    let q = div(1.0, sqrt(add(add(mul(n.x, n.x), mul(n.y, n.y)), mul(n.z, n.z))));
+    Some((u, v, point, Vec3::new(mul(n.x, q), mul(n.y, q), mul(n.z, q))))
 }
 
 /// The collision world for the loaded locations: every patch as the game's

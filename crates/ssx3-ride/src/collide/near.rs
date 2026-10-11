@@ -365,6 +365,14 @@ impl CollisionWorld {
     /// (`instance_query` in mode 2). A test world's plain meshes, neither
     /// patch nor instance, are met wherever they are.
     pub fn near_segment_hits(&self, near: &NearSet, cache: &mut PatchCache, origin: Vec3, dir: Vec3, len: f32, out: &mut Vec<Hit>) {
+        self.near_segment_hits_along(near, cache, origin, dir, len, dir * len, out);
+    }
+
+    /// [`Self::near_segment_hits`] with the query's own segment (end −
+    /// start, as the game computed it), which the refine onto the curved
+    /// patch solves along ([`Self::on_surface`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn near_segment_hits_along(&self, near: &NearSet, cache: &mut PatchCache, origin: Vec3, dir: Vec3, len: f32, seg: Vec3, out: &mut Vec<Hit>) {
         out.clear();
         let end = origin + dir * len;
         let (lo, hi) = (origin.min(end), origin.max(end));
@@ -383,7 +391,7 @@ impl CollisionWorld {
                 (quad, which, *h)
             }));
             if let Some(h) = cache.pick(k, SEGMENT, &on) {
-                out.push(self.on_surface(&h, origin, dir));
+                out.push(self.on_surface(&h, origin, seg));
             }
         }
         for h in &met {
