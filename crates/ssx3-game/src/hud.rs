@@ -437,13 +437,15 @@ pub fn tick(
     let finished = ride.last.finished.clone();
     let riding: Vec<bool> = race.racers.iter().map(|r| r.finished.is_none()).collect();
     let scores: Vec<(u32, bool)> = race.racers.iter().map(|r| (r.tricks.score, r.dnf)).collect();
+    // What a rider still on the course would be given in the final
+    // (`rider_projected_score`): its score, the course's length and its
+    // distance left.
+    let projected: Vec<i32> = race.racers.iter().map(|r| ssx3_ride::event::projected_score(r.tricks.score as i32, r.length, r.tracking.left)).collect();
     let mut trick_results = Vec::new();
     if let Some(t) = &mut ride.trick {
         for &k in &finished {
             let (score, dnf) = scores[k];
-            // (`rider_projected_score` for an AI rider still on the course
-            // isn't ported; big air has none.)
-            t.event.result(k, score as i32, dnf, over, &riding, |_| 0);
+            t.event.result(k, score as i32, dnf, over, &riding, |j| projected[j]);
             trick_results.push((k, t.event.results[k]));
         }
         let info = &mut hud.flow.overlays.info;

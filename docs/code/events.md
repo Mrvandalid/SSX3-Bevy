@@ -1,6 +1,6 @@
 # Trick events (slope style, big air, half pipe)
 
-What differs from a race when the event is a trick event, read 2026-10-11 (PAL 1.0). The flow's states are [gameflow.md](gameflow.md)'s; the back end's tables are [backend.md](backend.md)'s; the overlays [ui.md](ui.md)'s. Ported: big air end to end (`ssx3_ride::event`, `ssx3-game --event ABA1`); slope style and half pipe still race ([deviations](../deviations.md), *The back end, open points*).
+What differs from a race when the event is a trick event, read 2026-10-11 (PAL 1.0). The flow's states are [gameflow.md](gameflow.md)'s; the back end's tables are [backend.md](backend.md)'s; the overlays [ui.md](ui.md)'s. Ported end to end (`ssx3_ride::event`): slope style (`ssx3-game --event ASS1`, its AI rider on the course), big air (`ABA1`) and half pipe (`BHP1`); what stays is in [deviations](../deviations.md), *The back end, open points*.
 
 ## The set-up (handler 0, `gmhandler_trick_setup`, `0x238CF8`)
 
@@ -8,7 +8,7 @@ What differs from a race when the event is a trick event, read 2026-10-11 (PAL 1
 
 1. `+0x8C` and `+0x7C` cleared.
 2. Outside World Circuit: `+0x10` = 5; `+0x14` = 4 for slope style, else 5 (**one AI rider rides a slope style; big air and half pipe are the player alone**); `+0x6C` = −1, `+0x90` = 0, `+0x94` = 1 for slope style; the rows cleared and the results cleared (`+0x24`, `0x238C08`); with `+0x84` the riders seated (`gmhandler_trick_seat`); `+0x74` = `+0x70` = 3; the AI's scores drawn (`gmhandler_trick_ai_scores`). So Quick Play is the final heat alone.
-3. Always: `+0x78` = `newrace_event_time(heat)` × 60 (the record's limit, [backend.md](backend.md): 60 s for Crow's Nest); `+0x94` = 0 for half pipe, else 1 (its reader not followed).
+3. Always: `+0x78` = `newrace_event_time(heat)` × 60 (the record's limit, [backend.md](backend.md): 60 s for Crow's Nest); `+0x94` = 0 for half pipe, else 1. **No reader of `+0x94` was found** (2026-10-11): every access through gp−0x4A0 (14, all in `0x238B58`–`0x23C61C`) is a store, there is none through gp−0x4A4 or `[gp−0x848]+0xC0`, and no other code loads gp−0x4A0 (one store at `0x2443FC`); so half pipe runs as big air.
 4. The heat = `+0x70`, then by it: **2** (World Circuit's second run): `+0x9C`, `+0x98` cleared, `+0x74` = `+0x70` = 1, the results the first two rows' sums (slot 0 zero) and ranked. **0 or 1**: `+0x14` = `+0x10` = 5, the heat, `+0x70`, `+0x74` 1, `+0x88` = 1, `+0x90`, `+0x98`, `+0x9C`, `+0x80` cleared, slot 0 of each row 0; with `+0x84` the rows and results cleared, the seating and the scores drawn; the results row 3 ranked (the two leaders' characters written to the riders' manager's `+0x20`/`+0x24`, not followed), then row 1 ranked; `+0x84` cleared. **3**: `+0x74` = 3, `+0x88` = 1, `+0x98` = 1, `+0x70` = 3, `+0x9C` and `+0x84` cleared, the results row 3 (slot 0 zero) ranked.
 
 **The seating** (`gmhandler_trick_seat`, `0x239810`): the player's character (`newplayer_character` of the first used slot) and the location's rival (`location_rival`); the characters 0–9 but those two, shuffled by `race_rng_shuffle`; slot 0 the player (override `0x147410`), slot 1 the rival, slots 2… the list (at most eight), no overrides; outside World Circuit slot 1 is the list's last instead.
@@ -17,7 +17,9 @@ What differs from a race when the event is a trick event, read 2026-10-11 (PAL 1
 
 **`race_rng_shuffle`** (`0x23C648`) makes **25** swaps (the counter starts at 24 and the body runs while it is ≥ 0 after its decrement; the earlier note's 24 was one short).
 
-**Ranking** (`results_rank_scores`, `0x238A48`): the order (`0x536108`) and places (`0x536130`) reset to 0–9, the order sorted with `qsort` (`0x418AE8`) by `0x245B40` (the results compared **unsigned**, highest first; `0x245B88` is the race's ascending twin), the places then sorted by `0x245BD0` (ascending by the order's entry, giving its inverse).
+**Ranking** (`results_rank_scores`, `0x238A48`): the order (`0x536108`) and places (`0x536130`) reset to 0–9, the order sorted with `qsort` (`0x418AE8`) by `0x245B40` (the results compared **unsigned**: −1 when the first is higher, 1 when lower, 0 when equal; `0x245B88` is the race's ascending twin), the places then sorted by `0x245BD0` (ascending by the order's entry, giving its inverse).
+
+**`qsort`** (`0x418AE8`, the library's: Bentley and McIlroy's, as in 4.4BSD): fewer than 7 entries, insertion (each entry moved down while the one before compares greater: stable); else the pivot the middle entry (more than 7: the median of three of the first, middle and last, each itself a median of three past 40) swapped to the front; the rest split with the equal entries swapped to both ends (`pa`, `pd`) and the smaller and greater ones swapped across; no swap at all in the split, insertion over the whole; else the equal runs swapped into the middle, the lower part sorted by recursion and the upper by the loop. So **ties keep slot order for six slots or fewer** (Quick Play's six) and not past that: seven equal results come out 3, 1, 2, 0, 4, 5, 6. Ported: `event::qsort`.
 
 ## The run
 
@@ -29,7 +31,9 @@ What differs from a race when the event is a trick event, read 2026-10-11 (PAL 1
 
 ## The results (`score_results`, `0x239108`, handler `+0x44`)
 
-At each rider's finish (`rider_result_submit`): its score (`trick+0x198`, banked as it crosses; the open sequence isn't) into the heat's row at its slot, or 0 and the DNF mark (`0x5360A8`) when `Rider+0x480`. Then, only once `race_over`: **heat 2**: the results the two rows' sums, ranked, then row 2; through (`+0x70` = 3, `Rider+0x100` = 1, World Circuit difficulty up for first) in the first three, else `+0x70` = 1 (`+0x100` 0, difficulty down). **Heat 1**: `+0x74` = `+0x70`; the sums ranked; `+0x70` = 3 in the first three, else heat + 1; the results row 1, through when either ranking put the rider in the first three. **Heat 3**: `+0x9C` = 1; every rider still riding (`+0x470` < 0) projected (`rider_projected_score`, `0x122E50`, not ported: no rider rides on in big air); row 3 ranked; `+0x74` = `+0x70`; outside World Circuit or past third `+0x70` = 3, else both 0; the first three through (World Circuit difficulty up), else not (down). Last, the reward value for the player's place (gp−0x5164 first, gp−0x5160 second, else 0) to its rider's `+0x2F8`.
+At each rider's finish (`rider_result_submit` calls the handler's `+0x44` with the rider's index; unlike `race_results` nothing guards it, so an AI rider finishing after the race is over overwrites its projected score and decides the heat again, setting its own `+0x100`): its score (`trick+0x198`, banked as it crosses; the open sequence isn't; the function copies `trick+0xFC`–`+0x1A4` to its stack and reads the word at `+0x9C` of the copy) into the heat's row at its slot, or 0 and the DNF mark (`0x5360A8`) when `Rider+0x480`. Then, only once `race_over`: **heat 2**: the results the two rows' sums, ranked, then row 2; through (`+0x70` = 3, `Rider+0x100` = 1, World Circuit difficulty up for first) in the first three, else `+0x70` = 1 (`+0x100` 0, difficulty down). **Heat 1**: `+0x74` = `+0x70`; the sums ranked; `+0x70` = 3 in the first three, else heat + 1; the results row 1, through when either ranking put the rider in the first three. **Heat 3**: `+0x9C` = 1; every rider of the riders' manager (`+0x80` + 1 of them) still riding (its finish timer `+0x470` not ≥ 0) given its projected score in row 3 at its index; row 3 ranked; `+0x74` = `+0x70`; outside World Circuit or past third `+0x70` = 3, else both 0; the first three through (World Circuit difficulty up), else not (down). Last, the reward value for the player's place (gp−0x5164 first, gp−0x5160 second, else 0) to its rider's `+0x2F8`.
+
+**The projected score** (`rider_projected_score`, `0x122E50`): s = `trick+0x198` + 1; the distance ridden, the course's length (`Rider+0x4D8`, `rider_course_length` `0x113130`) less the distance left (`+0x4D0`), at least 1.0; the distance left less 1000 (10 m), at least 0; s + ⌊that × (s ÷ the ridden)⌋ (the float product of the two, cut toward zero). Ported: `event::projected_score`, given each racer's `Racer::length` and `tracking.left`.
 
 `gmhandler_run_score` (`0x238468` → the handler's `+0x4C`, `0x239BB8`): a slot's score in run r (0–2), 0 while the heat is below r.
 
@@ -43,12 +47,12 @@ At each rider's finish (`rider_result_submit`): its score (`trick+0x198`, banked
 
 **The results**: `ov_results_screen` gives the final standings (11) in heat 3 (and types 0, 4, 5), else the freestyle standings (10, `42freestyle_standings`, not read). The final standings already show scores for kinds other than 0 and 5 ([ui.md](ui.md)).
 
-## What's left for the other types
+## What's left
 
-- **Slope style**: an AI rider on the course (slot 1: the rival in World Circuit, else the shuffle's last), whose run is scored by `score_results` like the player's, and `rider_projected_score` (`0x122E50`) for it when the player ends the race; the HUD's positions and progress bar (`0x1530C056`); `+0x94` = 1. The AI's trick choices in a trick event are not read.
-- **Half pipe**: as big air (alone, `0x1530C016`), 120 s; `+0x94` = 0, whose reader isn't found yet.
+- **Slope style**: ported (its AI rider in slot 1, scored at its finish and projected when the player's ends the race; the HUD's positions and progress bar, flags `0x1530C056`). The AI's riding in a trick event is the race's (its path, its tricks): no reader of the kind was found in the AI (`ssx3-extract code-refs 0x535610` lists the 25 readers; none is in the AI's code).
+- **Half pipe**: ported as big air (alone, `0x1530C016`, 120 s at The Junction); `+0x94` has no reader.
 - **World Circuit**: the three heats (`+0x70`), the freestyle standings (10), the difficulty drift, medals and rewards.
-- Other readers of the kind (`0x535610`) and type (`0x535612`) not followed for trick events: the music's category (`music_pick_race_song`), the DJ and speech, `arcade_level_line`, the finish cue (`audio_rider_finish`: cue 0x24 for kinds 2, 3), the HUD's finish display for a trick event.
+- Other readers of the kind (`0x535610`) and type (`0x535612`) not followed for trick events: the music's category (`music_pick_race_song`), the DJ and speech, `arcade_level_line`, the finish cue (`audio_rider_finish`: cue 0x24 for kinds 2, 3).
 
 ## Functions
 
@@ -57,7 +61,11 @@ At each rider's finish (`rider_result_submit`): its score (`trick+0x198`, banked
 | `0x238CF8` | `gmhandler_trick_setup` | read, ported | Above (`TrickEvent::setup`). |
 | `0x239810` | `gmhandler_trick_seat` | read, ported | Above. |
 | `0x239978` | `gmhandler_trick_ai_scores` | read, ported | Above. |
-| `0x238A48` | `results_rank_scores` | read, ported | Above (`event::rank`; ties keep slot order, `qsort`'s order not read). |
+| `0x238A48` | `results_rank_scores` | read, ported | Above (`event::rank`). |
+| `0x418AE8` | `qsort` | read, ported | The library's, above (`event::qsort`). |
+| `0x245B40`, `0x245BD0` | — | read | `qsort`'s comparators for the order and the places. |
+| `0x122E50` | `rider_projected_score` | read, ported | Above (`event::projected_score`). |
+| `0x113130` | `rider_course_length` | read | `Rider+0x4D8`. |
 | `0x239108` | `score_results` | read, ported | Above (`TrickEvent::result`; World Circuit's difficulty drift not). |
 | `0x238468`, `0x239BB8` | `gmhandler_run_score`, — | read | A run's score. |
 | `0x1453D0` | `newrace_ai_score` | read, ported | `event::ai_score`. |

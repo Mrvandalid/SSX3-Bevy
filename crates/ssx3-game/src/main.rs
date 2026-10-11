@@ -38,9 +38,9 @@
 //! records, carried from run to run. `--rules` sets the race's rules for
 //! `--ride` as the front end's rules screen does (`ssx3_ride::rules`).
 //! `--event ABA1` races that event (Quick Play), on its course unless
-//! `--ride` names a location: a trick event the port runs (big air,
-//! `ssx3_ride::event`) with its time limit, its AI's drawn scores and its
-//! screens; the others as races (`docs/deviations.md`).
+//! `--ride` names a location: a trick event (slope style `ASS1`, big air
+//! `ABA1`, half pipe `BHP1`…; `ssx3_ride::event`) with its time limit, its
+//! AI's drawn scores, slope style's AI rider and its screens.
 
 mod anger;
 mod anim_viewer;

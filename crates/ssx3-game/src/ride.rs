@@ -128,11 +128,11 @@ impl Trick {
     }
 }
 
-/// The kinds the port runs as trick events: big air. Slope style (an AI
-/// rider on the course, its projected score) and half pipe still race
-/// (`docs/deviations.md`, *The back end, open points*).
+/// The kinds the port runs as trick events: slope style (one AI rider on
+/// the course), big air and half pipe (the player alone).
 fn runs_as_trick(kind: u8) -> bool {
-    kind == ssx3_ride::event::kind::BIG_AIR
+    use ssx3_ride::event::kind;
+    matches!(kind, kind::SLOPE_STYLE | kind::BIG_AIR | kind::HALF_PIPE)
 }
 
 /// The event's handler when it is a trick event the port runs, set up as

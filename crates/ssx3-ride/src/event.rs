@@ -92,16 +92,164 @@ pub fn shuffle(list: &mut [i32], rng: &mut Rand) {
 
 /// `0x238A48`: the slots ranked by result, highest first (the order,
 /// `0x536108`, then the places, `0x536130`, its inverse). The game sorts
-/// with the library's `qsort` (`0x418AE8`, comparators `0x245B40`: the
-/// results compared unsigned; `0x245BD0`); ties keep the slot order here.
+/// with the library's `qsort` (`0x418AE8`, [`qsort`]) by `0x245B40`: −1
+/// when the first slot's result is above the second's, compared unsigned,
+/// 1 when below, 0 when equal; so equal results come out in `qsort`'s
+/// order, which isn't the slots'. The places are then sorted by `0x245BD0`
+/// (by the order's entry, all different).
 pub fn rank(results: &[i32; 10], n: usize) -> ([usize; 10], [usize; 10]) {
     let mut order: [usize; 10] = std::array::from_fn(|i| i);
-    order[..n].sort_by(|&a, &b| (results[b] as u32).cmp(&(results[a] as u32)));
+    qsort(&mut order[..n], &|&a, &b| (results[b] as u32).cmp(&(results[a] as u32)));
     let mut places: [usize; 10] = std::array::from_fn(|i| i);
     for (place, &slot) in order[..n].iter().enumerate() {
         places[slot] = place;
     }
     (order, places)
+}
+
+/// The library's `qsort` (`0x418AE8`), the BSD one (Bentley and McIlroy's):
+/// fewer than seven entries by insertion; else the pivot the middle entry
+/// (with more than seven the median of the first, middle and last, each a
+/// median of three itself past forty) swapped to the front, the rest split
+/// three ways, the equal ones gathered at both ends and swapped into the
+/// middle; with no swap in the split, insertion over the whole; then the
+/// lower part sorted by recursion and the upper by the loop. Not stable:
+/// the order of equal entries is this algorithm's.
+pub fn qsort<T>(a: &mut [T], cmp: &impl Fn(&T, &T) -> std::cmp::Ordering) {
+    use std::cmp::Ordering::{Equal, Greater, Less};
+    let mut a = a;
+    loop {
+        let n = a.len();
+        if n < 7 {
+            insertion(a, cmp);
+            return;
+        }
+        let med3 = |a: &[T], x: usize, y: usize, z: usize| {
+            if cmp(&a[x], &a[y]) == Less {
+                if cmp(&a[y], &a[z]) == Less {
+                    y
+                } else if cmp(&a[x], &a[z]) == Less {
+                    z
+                } else {
+                    x
+                }
+            } else if cmp(&a[y], &a[z]) == Greater {
+                y
+            } else if cmp(&a[x], &a[z]) == Less {
+                x
+            } else {
+                z
+            }
+        };
+        let mut pm = n / 2;
+        if n > 7 {
+            let (mut pl, mut pn) = (0, n - 1);
+            if n > 40 {
+                let d = n / 8;
+                pl = med3(a, pl, pl + d, pl + 2 * d);
+                pm = med3(a, pm - d, pm, pm + d);
+                pn = med3(a, pn - 2 * d, pn - d, pn);
+            }
+            pm = med3(a, pl, pm, pn);
+        }
+        a.swap(0, pm);
+        let (mut pa, mut pb) = (1isize, 1isize);
+        let (mut pc, mut pd) = (n as isize - 1, n as isize - 1);
+        let mut swapped = false;
+        loop {
+            while pb <= pc {
+                let r = cmp(&a[pb as usize], &a[0]);
+                if r == Greater {
+                    break;
+                }
+                if r == Equal {
+                    swapped = true;
+                    a.swap(pa as usize, pb as usize);
+                    pa += 1;
+                }
+                pb += 1;
+            }
+            while pb <= pc {
+                let r = cmp(&a[pc as usize], &a[0]);
+                if r == Less {
+                    break;
+                }
+                if r == Equal {
+                    swapped = true;
+                    a.swap(pc as usize, pd as usize);
+                    pd -= 1;
+                }
+                pc -= 1;
+            }
+            if pb > pc {
+                break;
+            }
+            a.swap(pb as usize, pc as usize);
+            swapped = true;
+            pb += 1;
+            pc -= 1;
+        }
+        if !swapped {
+            insertion(a, cmp);
+            return;
+        }
+        let n = n as isize;
+        let r = pa.min(pb - pa);
+        swap_runs(a, 0, (pb - r) as usize, r as usize);
+        let r = (pd - pc).min(n - pd - 1);
+        swap_runs(a, pb as usize, (n - r) as usize, r as usize);
+        let low = (pb - pa) as usize;
+        if low > 1 {
+            qsort(&mut a[..low], cmp);
+        }
+        let high = (pd - pc) as usize;
+        if high <= 1 {
+            return;
+        }
+        a = &mut a[n as usize - high..];
+    }
+}
+
+/// `qsort`'s insertion: each entry moved down past the ones above it.
+fn insertion<T>(a: &mut [T], cmp: &impl Fn(&T, &T) -> std::cmp::Ordering) {
+    for m in 1..a.len() {
+        let mut l = m;
+        while l > 0 && cmp(&a[l - 1], &a[l]) == std::cmp::Ordering::Greater {
+            a.swap(l, l - 1);
+            l -= 1;
+        }
+    }
+}
+
+/// `qsort`'s `vecswap`: `n` entries from `i` swapped with `n` from `j`.
+fn swap_runs<T>(a: &mut [T], i: usize, j: usize, n: usize) {
+    for k in 0..n {
+        a.swap(i + k, j + k);
+    }
+}
+
+/// `rider_projected_score` (`0x122E50`): the score given a rider still on
+/// the course when the final is decided, from its banked score
+/// (`trick+0x198`), the course's length (`Rider+0x4D8`, `0x113130`) and its
+/// distance to the finish (`+0x4D0`): s = the score + 1; the score so far
+/// per cm ridden (the ridden distance at least 1) over the distance left
+/// less 10 m (at least 0), cut toward zero, added to s.
+pub fn projected_score(score: i32, length: f32, left: f32) -> i32 {
+    let s = score.wrapping_add(1);
+    let ridden = (length - left).max_or(1.0);
+    let ahead = (left - 1000.0).max_or(0.0);
+    s.wrapping_add((ahead * (s as f32 / ridden)) as i32)
+}
+
+/// The game's `if x < floor { x = floor }`: a NaN stays.
+trait MaxOr {
+    fn max_or(self, floor: f32) -> f32;
+}
+
+impl MaxOr for f32 {
+    fn max_or(self, floor: f32) -> f32 {
+        if self < floor { floor } else { self }
+    }
 }
 
 /// What the set-up reads of the player and the event.
@@ -164,7 +312,9 @@ pub struct TrickEvent {
     pub places: [usize; 10],
     pub dnf: [bool; 10],
     /// The player's rider's `+0x100` as the results leave it (through to
-    /// the next heat, or a medal), when they have run.
+    /// the next heat, or a medal), when they have run. (The game sets the
+    /// finishing rider's: an AI rider's finish after the race is over
+    /// decides again and sets its own, not the player's.)
     pub through: Option<bool>,
     /// The reward value given the player's rider (`Rider+0x2F8`): first
     /// or second place's (gp−0x5164, gp−0x5160), else 0; by place here.
@@ -395,13 +545,8 @@ impl TrickEvent {
                     self.results[i] = self.rows[1][i];
                 }
                 self.last = self.next;
-                if self.places[k] < 3 {
-                    self.next = 3;
-                    self.through = Some(true);
-                } else {
-                    self.next = 1;
-                    self.through = Some(false);
-                }
+                self.next = if self.places[k] < 3 { 3 } else { 1 };
+                self.set_through(k, self.places[k] < 3);
             }
             1 => {
                 self.last = self.next;
@@ -417,7 +562,7 @@ impl TrickEvent {
                     self.rank(n);
                     self.places[k] < 3
                 };
-                self.through = Some(through);
+                self.set_through(k, through);
             }
             3 => {
                 self.done = true;
@@ -438,11 +583,18 @@ impl TrickEvent {
                     self.last = 0;
                     self.next = 0;
                 }
-                self.through = Some(place <= 2);
+                self.set_through(k, place <= 2);
             }
             _ => {}
         }
         self.reward_place = Some(self.places[player]);
+    }
+
+    /// Rider `k`'s `+0x100`, kept for the player's.
+    fn set_through(&mut self, k: usize, through: bool) {
+        if k == 0 {
+            self.through = Some(through);
+        }
     }
 }
 
@@ -496,6 +648,36 @@ mod tests {
         // Out of time: 0 and last.
         e.result(0, 99_999_999, true, true, &[false], |_| 0);
         assert_eq!((e.results[0], e.places[0], e.dnf[0]), (0, 5, true));
+    }
+
+    #[test]
+    fn qsort_sorts_and_orders_ties_its_own_way() {
+        // Sorted for every length, against the standard sort.
+        let mut rng = Rand::seeded(3);
+        for n in 0..60 {
+            let mut v: Vec<u32> = (0..n).map(|_| rng.draw() % 5).collect();
+            let mut w = v.clone();
+            qsort(&mut v, &|a, b| a.cmp(b));
+            w.sort();
+            assert_eq!(v, w);
+        }
+        // Seven equal results: the split swaps them out of slot order.
+        let r = [100; 10];
+        let (order, _) = rank(&r, 7);
+        assert_eq!(&order[..7], &[3, 1, 2, 0, 4, 5, 6]);
+        // Six or fewer: insertion, slot order.
+        let (order, _) = rank(&r, 6);
+        assert_eq!(&order[..6], &[0, 1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn projected_score_runs_the_rate_over_the_rest() {
+        // 999 banked over 1000 cm ridden, 2000 cm left: 1000 + 1000 × 1.
+        assert_eq!(projected_score(999, 3000.0, 2000.0), 2000);
+        // Within 10 m of the finish, the score + 1.
+        assert_eq!(projected_score(500, 3000.0, 900.0), 501);
+        // Nothing ridden: the rate over 1 cm.
+        assert_eq!(projected_score(0, 3000.0, 3000.0), 2001);
     }
 
     #[test]
