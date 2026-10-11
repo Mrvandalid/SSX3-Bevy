@@ -456,7 +456,7 @@ What the luno area holds besides the VM:
 | `0x231310` | — | skim | `gamestate_go_next` on a state (from the finish overlay, `0x1E80E0`). |
 | `0x231338` | gamemodule_save_state | read | Saves the GameModule into the game's saved state: the flag and snow managers (`+0x70`, `+0x74`, vtable `+0x64`), `+0x214`, `+0x218`, `+0x210`, `+0x21C`, then each state's own save. |
 | `0x2314C0` | gamemodule_load_state | read | The reverse; the current and previous state objects found again from their numbers. |
-| `0x231AA8` | — | skim | Whether the online pause menu may offer more than Return / Quit (`0x278AC8`; [ui.md](ui.md)). |
+| `0x231AA8` | `gamemodule_pause_allowed` | read | Whether Start may pause offline and the pause menu offer more than Return: no state 1, 5, 10 or 14 current or requested, and the cinematic allows it (`0x278AC8`; [ui.md](ui.md), *The pause in detail*). |
 | `0x231B40` | — | skim | No callers found. |
 | `0x231C60`–`0x231D08` (5) | — | read | The mode base (below): `0x231C60` a loading screen's may-leave (the load at 100 %, then the base's), `0x231CA0` its tick, `mode_base_new`, `mode_base_may_leave`, `mode_base_tick`. |
 | `0x231D50` | `mode_fade_draw` | read, ported | The mode base's fade (*The loading screens*). |

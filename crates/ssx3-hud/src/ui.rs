@@ -1383,6 +1383,18 @@ impl Output {
     pub fn prims(&self) -> impl Iterator<Item = &Prim> {
         self.items.iter().filter_map(|i| if let Item::Prim(p) = i { Some(p) } else { None })
     }
+
+    /// Everything drawn, through the renderer's screen window
+    /// ([`crate::draw::window_quad`]): `ui_engine_draw` draws the overlays
+    /// through the same viewport as the HUD.
+    pub fn through_window(&mut self, top: f32, height: f32) {
+        for i in &mut self.items {
+            match i {
+                Item::Quad(q) => crate::draw::window_quad(top, height, q),
+                Item::Prim(p) => crate::draw::window_prim(top, height, p),
+            }
+        }
+    }
 }
 
 /// A rotation about an axis (the angle-axis matrix `0x31B918` feeds).

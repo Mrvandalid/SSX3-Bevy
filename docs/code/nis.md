@@ -161,6 +161,7 @@ The handler (the engine's `+0x2AC`, vtable `0x481A70`) binds (`0x2827A8`): of th
 | `0x277930` | `nis_player_pause` | read | Pause or resume. |
 | `0x277B00` | — | read | An entry is a movie (situation from 0x1D). |
 | `0x275D70`, `0x275EC0`, `0x276DE8`–`0x277128`, `0x277B10` | — | skim | The movie entries' parts, a queue moved to the other player (`0x278D20`). |
+| `0x278AC8`, `0x276DE8` | `nis_pausable`, `nis_player_pausable` | read | The game may pause: no channel playing, or its player not playing (state 3) or its first entry with flag 4 (`gamemodule_pause_allowed`, [ui.md](ui.md) *The pause in detail*). Ported: `Nis::pausable`. |
 | `0x278B78`, `0x278C60`, `0x278D20`, `0x278D68`, `0x278D98`, `0x278DC8`, `0x278E20`, `0x278E70`, `0x278EA0`, `0x278ED0`, `0x278F00`, `0x278F48`, `0x278F70`, `0x278F98`, `0x278FC0` | `nis_queue`, `nis_prepare`, —, `nis_pause`, `nis_skip_ahead`, `nis_channel_stop`, —, `nis_situation`, —, —, `nis_load_state`, `nis_status`, `nis_count`, —, `nis_waiting` | read | The engine's wrappers on a channel (above). |
 | `0x27A820` | `nis_queue_intro` | read | The race's intro. |
 | `0x27A988` | `nis_queue_finish` | read, ported | The finish's: World Circuit's podium and the Big Challenge's intro (above). |

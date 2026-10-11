@@ -238,6 +238,10 @@ pub struct Flow {
     /// `0x234F58`), and one requested (`+0x208`).
     side: Option<Side>,
     side_requested: bool,
+    /// The pause opened this tick ([`Self::pause_check`]): the GameModule's
+    /// tick then skips the UI engine's tick, the state step and the world
+    /// (`0x230A24`–`0x230AF4` branch to the tick's end).
+    pause_opened: bool,
     /// What the flow asked of the game since last taken.
     pub events: Vec<Event>,
 }
@@ -271,7 +275,7 @@ impl Flow {
     /// (the riders on the grid), state 10 entered on the first tick
     /// ([`Self::tick_with`]).
     pub fn new(overlays: Overlays) -> Flow {
-        Flow { overlays, state: 0, param: 0, request: None, next: 0, next_param: 0, done: false, phase: 0, timer: 0, target: NO_EVENT, wait: false, transport_event: NO_EVENT, arrive: false, side: None, side_requested: false, events: Vec::new() }
+        Flow { overlays, state: 0, param: 0, request: None, next: 0, next_param: 0, done: false, phase: 0, timer: 0, target: NO_EVENT, wait: false, transport_event: NO_EVENT, arrive: false, side: None, side_requested: false, pause_opened: false, events: Vec::new() }
     }
 
     /// The event raced (NewRace's event record's id, `newrace_event_record`;
@@ -400,9 +404,45 @@ impl Flow {
         matches!(self.state, 3 | 4 | 5 | 7)
     }
 
+    /// The GameModule's pause (`0x230A24`, step 4 of `gamemodule_tick`,
+    /// before the world's step): with Start pressed (`gamemodule_pause_wanted`
+    /// `0x231830`), no pause menu up and the menu allowed (`ov_can_pause`),
+    /// the event's pause menu opens and the game-state kind 2 is pushed.
+    /// True when it opened: the caller pauses the sound (`audio_pause`
+    /// `0x289898`, the click `0x294C70`) and the rest of the tick skips
+    /// the UI, the state step and the world ([`Self::tick_with`]).
+    ///
+    /// `unplugged` is the human players' pads unplugged, a bit each
+    /// (`+0x224`): one unplugged pauses with or without Start, its menu
+    /// Return alone. `cinematic_pausable` is the script engine's
+    /// `0x278AC8` (`ssx3_ride::nis::Nis::pausable`).
+    pub fn pause_check(&mut self, start: bool, unplugged: u32, cinematic_pausable: bool) -> bool {
+        // `gamemodule_pause_wanted`: offline, Start pauses only when
+        // `0x231AA8` allows; an unplugged pad pauses regardless.
+        self.overlays.unplugged = unplugged;
+        let allowed = self.pause_allowed(cinematic_pausable);
+        let wanted = unplugged != 0 || (start && allowed);
+        if !self.overlays.paused() && wanted && self.overlays.can_pause() {
+            self.overlays.return_only = unplugged != 0 || !allowed;
+            self.overlays.pause(self.state);
+            self.pause_opened = true;
+        }
+        self.pause_opened
+    }
+
+    /// `0x231AA8`: a pause may offer the menu: neither the state requested
+    /// (`+0x210`) nor the current one (`+0x214`) is 1, 5, 10 or 14, and
+    /// the cinematic playing, if any, allows it (`0x278AC8`).
+    fn pause_allowed(&self, cinematic_pausable: bool) -> bool {
+        let barred = |s: u8| matches!(s, 1 | 5 | 10 | 14);
+        !self.request.is_some_and(|(s, _)| barred(s)) && cinematic_pausable && !barred(self.state)
+    }
+
     /// One tick of the GameModule as far as the overlays go: `0x20D018`,
-    /// the pause (Start, when the menu may open: `0x230A24`), the UI
-    /// engine's tick, what the overlays asked, then the state step.
+    /// the pause (Start, when the menu may open: [`Self::pause_check`];
+    /// the game crate checks it before the race's step and passes `false`
+    /// here), the UI engine's tick, what the overlays asked, then the
+    /// state step; on the tick the pause opened, none of the last three.
     pub fn tick(&mut self, ctx: &Ctx, input: &ui::Input, start: bool, race: &Status) {
         self.tick_with(ctx, input, start, race, &mut NoCinematics);
     }
@@ -426,8 +466,9 @@ impl Flow {
             self.request = Some((10, 0));
         }
         self.after_tick(nis);
-        if !self.overlays.paused() && start && self.overlays.can_pause() {
-            self.overlays.pause(self.state);
+        self.pause_check(start, self.overlays.unplugged, true);
+        if std::mem::take(&mut self.pause_opened) {
+            return;
         }
         self.overlays.tick(ctx, input);
         // The front end's async loader, which `gamemodule_tick` runs near
@@ -504,6 +545,10 @@ impl Flow {
     /// (state 3 not with a request pending), then a request: the state
     /// leaves and the new one enters with its parameter.
     fn step(&mut self, race: &Status, nis: &mut dyn Cinematics) {
+        // Nothing offline while a pad is unplugged (`+0x224`).
+        if self.overlays.unplugged != 0 {
+            return;
+        }
         if !(self.state == 3 && self.request.is_some()) {
             self.state_tick(race, nis);
         }
@@ -1665,5 +1710,31 @@ mod tests {
         run(&mut f, &ctx, 60, &idle);
         assert_eq!((f.state, f.overlays.hide), (2, 1));
         assert!(f.overlays.showing(8) && !f.overlays.showing(5) && !f.overlays.showing(0x17));
+    }
+
+    #[test]
+    fn retail_an_unplugged_pad_pauses_with_return_alone_and_start_waits_out_the_intro() {
+        let Some(r) = retail() else { return };
+        let ctx = Ctx { lui: &r.a.textures, strings: &r.strings, fonts: [&r.a.fefont, &r.a.hudfont] };
+        let mut f = Flow::new(Overlays::default());
+        f.overlays.info = info();
+        let idle = Status::default();
+        f.tick(&ctx, &Input::default(), false, &idle);
+        // State 10 (the start): Start doesn't pause (`0x231AA8`).
+        assert_eq!(f.state, 10);
+        assert!(!f.pause_check(true, 0, true));
+        run(&mut f, &ctx, 60, &idle);
+        f.tick(&ctx, &NEXT, false, &idle);
+        run(&mut f, &ctx, 3, &idle);
+        f.tick(&ctx, &Input::default(), false, &Status { started: true, ..idle });
+        assert_eq!(f.state, 4);
+        // A cinematic that doesn't allow it: no pause on Start.
+        assert!(!f.pause_check(true, 0, false));
+        // The pad unplugged: the menu without Start, its tick skipping the
+        // UI and the state step; Return alone offered.
+        assert!(f.pause_check(false, 1, true));
+        f.tick(&ctx, &Input::default(), false, &idle);
+        assert!(f.overlays.paused() && f.overlays.return_only);
+        assert_eq!(f.state, 4);
     }
 }

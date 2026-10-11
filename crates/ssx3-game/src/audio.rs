@@ -994,15 +994,32 @@ pub fn play_ui_sounds(audio: &mut Audio, mixer: &Mixer, ids: impl IntoIterator<I
     }
 }
 
-/// Each game tick, before the race's: the pause (`audio_pause` as the
-/// pause menu opens, with its click), the GameModule's tick count (none
+/// The pause's sound (`0x230AD4`–`0x230AF0`, as the pause menu opens in
+/// the GameModule's tick, `crate::hud::pause`): `audio_pause` (`0x289898`:
+/// every voice paused, the timers held, the pause flag) and the click
+/// (`sound_pause_click`, `0x294C70`), on that tick.
+pub(crate) fn pause_sound(frame: &mut AudioFrame, timers: &mut SoundTimers, audio: &mut Audio, mixer: &Mixer) {
+    if frame.paused {
+        return;
+    }
+    audio.records.pause_all();
+    timers.table.held = true;
+    frame.paused = true;
+    frame.change = Some(PauseChange::Pause);
+    let (b, slot) = pause_click();
+    audio.play(b, slot, mixer.voice(ssx3_audio::mix::cat::EFFECTS), 127, 0.0, 1.0);
+}
+
+/// Each game tick, before the race's (and before the pause's check,
+/// `crate::hud::pause`, which pauses the sound itself, [`pause_sound`]):
+/// the GameModule's tick count (none
 /// with the pause menu up or while the race waits for the views), the
 /// audio frame if the draw would run one after this tick (none while the
 /// race waits or at the mode's fade's full black), and in it the resume
 /// (`audio_resume`) once no pause holds the game. Also the library's
 /// ticks this game tick runs (the timers' and the sequencer's clock).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn frame_tick(ride: Option<Res<crate::ride::Ride>>, hud: Option<Res<crate::hud::GameHud>>, stream: Option<Res<crate::stream::WorldStream>>, mut frame: ResMut<AudioFrame>, mut timers: ResMut<SoundTimers>, mut audio: Audio, mixer: Res<Mixer>) {
+pub(crate) fn frame_tick(ride: Option<Res<crate::ride::Ride>>, hud: Option<Res<crate::hud::GameHud>>, stream: Option<Res<crate::stream::WorldStream>>, mut frame: ResMut<AudioFrame>, mut timers: ResMut<SoundTimers>, mut audio: Audio) {
     frame.change = None;
     frame.resume_stops_speech = false;
     if ride.is_none() {
@@ -1014,14 +1031,6 @@ pub(crate) fn frame_tick(ride: Option<Res<crate::ride::Ride>>, hud: Option<Res<c
     let black = frame.fade.black();
     let held = stream.is_some_and(|s| s.held);
     let menu = hud.as_ref().is_some_and(|h| h.pause_menu_up());
-    if menu && !frame.paused {
-        audio.records.pause_all();
-        timers.table.held = true;
-        frame.paused = true;
-        frame.change = Some(PauseChange::Pause);
-        let (b, slot) = pause_click();
-        audio.play(b, slot, mixer.voice(ssx3_audio::mix::cat::EFFECTS), 127, 0.0, 1.0);
-    }
     if let Some(dt) = frame.pacing.tick(!held && !menu, !held && !black) {
         frame.count += 1;
         frame.dt = dt;

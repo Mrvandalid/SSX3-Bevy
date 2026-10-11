@@ -89,6 +89,9 @@ pub struct GameHud {
     /// `SSX3_UI_KEYS`: (game tick, key) to press.
     script: Vec<(u32, String)>,
     ticks: u32,
+    /// This tick's buttons and directions ([`pause`] takes them before the
+    /// race's step, [`tick`] after it).
+    tick_input: Option<([bool; 4], [bool; 4])>,
 }
 
 impl GameHud {
@@ -288,6 +291,7 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
         pressed: [false; 4],
         held: [false; 4],
         repeat: [0; 4],
+        tick_input: None,
         script,
         ticks: 0,
     });
@@ -445,9 +449,78 @@ fn feed_rider(you: &ssx3_ride::race::Racer) -> ssx3_hud::feed::Rider {
     }
 }
 
+/// The tick's UI buttons: those pressed since the last tick, the
+/// directions held, `SSX3_UI_KEYS`'s for this tick (the tick counted here).
+fn tick_buttons(hud: &mut GameHud, auto: bool) -> ([bool; 4], [bool; 4]) {
+    hud.ticks += 1;
+    // The UI input: the directions repeat while held (the first tick, 24
+    // on, then every 12), the buttons on a press.
+    let mut pressed = std::mem::take(&mut hud.pressed);
+    let mut held = hud.held;
+    for (t, k) in hud.script.iter().filter(|(t, _)| *t == hud.ticks) {
+        let _ = t;
+        match k.as_str() {
+            "start" => pressed[0] = true,
+            "next" => pressed[1] = true,
+            "back" => pressed[2] = true,
+            "option" => pressed[3] = true,
+            "up" => held[0] = true,
+            "down" => held[1] = true,
+            "left" => held[2] = true,
+            "right" => held[3] = true,
+            _ => {}
+        }
+    }
+    // The autopilot (a tool, `--auto`) goes on from the screen before the
+    // race as soon as it takes a press.
+    if auto && hud.flow.state == 2 {
+        pressed[1] = true;
+    }
+    (pressed, held)
+}
+
+/// The GameModule's pause (`0x230A24`), step 4 of `gamemodule_tick`, before
+/// the world's step (`crate::ride`'s `step`): Start pressed when the menu
+/// may open (`ssx3_hud::flow::Flow::pause_check`) opens the pause menu, and
+/// the sound pauses at once (`audio_pause` `0x289898`, the click
+/// `0x294C70`; `crate::audio::pause_sound`); the race's step then holds
+/// (the game-state word's kind 2) and the flow's tick after it skips the
+/// UI and the state step, as the game's tick skips them on that tick.
+///
+/// The player's pad is unplugged (GameModule `+0x224`, which pauses on its
+/// own) when a pad has been in use this session and none is connected now:
+/// the Pro Controller's HID device gone (`crate::procon::poll` drops it)
+/// and no other gamepad. The keyboard alone never counts as unplugged.
+#[allow(clippy::too_many_arguments)]
+pub fn pause(
+    ride: Option<Res<crate::ride::Ride>>,
+    hud: Option<ResMut<GameHud>>,
+    args: Res<crate::Args>,
+    procon: Option<Res<crate::procon::ProCon>>,
+    pads: Query<&Gamepad>,
+    mut pad_seen: Local<bool>,
+    mut frame: ResMut<crate::audio::AudioFrame>,
+    mut timers: ResMut<crate::audio::SoundTimers>,
+    mut audio: crate::audio::Audio,
+    mixer: Res<crate::audio::Mixer>,
+) {
+    let (Some(ride), Some(mut hud)) = (ride, hud) else { return };
+    let hud = &mut *hud;
+    let (pressed, held) = tick_buttons(hud, ride.auto);
+    hud.tick_input = Some((pressed, held));
+    let connected = !args.no_pad && (procon.is_some() || !pads.is_empty());
+    *pad_seen |= connected;
+    let unplugged = u32::from(*pad_seen && !connected);
+    if hud.flow.pause_check(pressed[0], unplugged, ride.cine.nis.pausable()) {
+        debug!("tick {}: state {}, overlay {:?} (the pause)", hud.ticks, hud.flow.state, hud.flow.overlays.first_active());
+        crate::audio::pause_sound(&mut frame, &mut timers, &mut audio, &mixer);
+    }
+}
+
 /// One game tick, after the race's step: the race's flow (`ssx3_hud::flow`:
-/// the overlays' part of the GameModule's tick, `0x20D018`; the pause,
-/// `0x230A24`; the UI engine's tick, `ui_engine_tick`; the state step), what
+/// the overlays' part of the GameModule's tick, `0x20D018`; the UI
+/// engine's tick, `ui_engine_tick`; the state step; none of the last two on
+/// the tick [`pause`] opened the menu, before the step), what
 /// it asked of the race (a reset, the rivalries' decay, leaving), then the
 /// HUD's update (the UI engine's residents, after the overlays).
 #[allow(clippy::too_many_arguments)]
@@ -492,30 +565,8 @@ pub fn tick(
         }
         return;
     }
-    hud.ticks += 1;
-    // The UI input: the directions repeat while held (the first tick, 24
-    // on, then every 12), the buttons on a press.
-    let mut pressed = std::mem::take(&mut hud.pressed);
-    let mut held = hud.held;
-    for (t, k) in hud.script.iter().filter(|(t, _)| *t == hud.ticks) {
-        let _ = t;
-        match k.as_str() {
-            "start" => pressed[0] = true,
-            "next" => pressed[1] = true,
-            "back" => pressed[2] = true,
-            "option" => pressed[3] = true,
-            "up" => held[0] = true,
-            "down" => held[1] = true,
-            "left" => held[2] = true,
-            "right" => held[3] = true,
-            _ => {}
-        }
-    }
-    // The autopilot (a tool, `--auto`) goes on from the screen before the
-    // race as soon as it takes a press.
-    if ride.auto && hud.flow.state == 2 {
-        pressed[1] = true;
-    }
+    // This tick's buttons, as the pause before the step took them.
+    let (pressed, held) = hud.tick_input.take().unwrap_or_else(|| tick_buttons(hud, ride.auto));
     let mut dirs = [false; 4];
     for i in 0..4 {
         hud.repeat[i] = if held[i] { hud.repeat[i] + 1 } else { 0 };
@@ -699,7 +750,7 @@ pub fn tick(
                 section_change(&mut hud.flow, c, &status, &mut calls);
             }
         }
-        hud.flow.tick_with(&ctx, &input, pressed[0], &status, &mut calls);
+        hud.flow.tick_with(&ctx, &input, false, &status, &mut calls);
         if let Some(s) = stream.as_deref_mut() {
             s.streaming.side_done = hud.flow.side_done();
         }
@@ -1181,6 +1232,9 @@ fn draw(
         let ctx = ui::Ctx { lui: &hud.assets.textures, strings: &hud.strings, fonts: [&hud.assets.fefont, &hud.assets.hudfont] };
         let mut out = ui::Output::default();
         hud.flow.overlays.draw(&ctx, &mut out);
+        // The overlays through the screen window as the HUD (one viewport
+        // for the whole UI stack, `ssx3_hud::draw::window_quad`).
+        out.through_window(hud.hud.window_top, hud.hud.window_height);
         // The race HUD, unless the `no-hud` mod hides it (`crate::mods`).
         if !crate::mods::on(&args, crate::mods::Mod::NoHud) {
             items.extend(hud.hud.draw(&hud.assets, &r, &p, ssx3_hud::draw::Options::from_word(ssx3_hud::draw::OPTIONS_START)).into_iter().map(Item::Quad));

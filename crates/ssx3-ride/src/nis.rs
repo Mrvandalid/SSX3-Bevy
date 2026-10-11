@@ -28,6 +28,8 @@ pub const DEG: f32 = 0.017453294;
 pub mod flags {
     pub const SKIPPABLE: u32 = 1;
     pub const PASSED_OVER: u32 = 2;
+    /// The game may pause while it plays (`0x276DE8`).
+    pub const PAUSABLE: u32 = 4;
     pub const LOOP: u32 = 8;
 }
 
@@ -1487,6 +1489,17 @@ impl Nis {
     /// (`0x276D88`) and not paused (status 3).
     pub fn skip_prompt(&self) -> bool {
         self.active.is_some_and(|ch| self.debounce == 0 && self.may_skip(ch) && self.status(ch) != 3)
+    }
+
+    /// `0x278AC8`: none playing (`+0x550` 2), or the playing channel's
+    /// player not playing (state 3) or its first entry pausable
+    /// (`0x276DE8`, flag 4). `0x231AA8` asks it before a pause offers its
+    /// menu.
+    pub fn pausable(&self) -> bool {
+        self.active.is_none_or(|ch| {
+            let p = &self.players[ch];
+            p.state != 3 || p.queue.first().is_some_and(|e| e.flags & flags::PAUSABLE != 0)
+        })
     }
 
     /// `0x276D88`: playing, the first entry skippable and not frozen.

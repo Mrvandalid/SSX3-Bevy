@@ -199,7 +199,7 @@ The cubic splines are read ([camera.md](camera.md): `spline_init`, `spline_init_
 | `0x31AB50`, `0x31AB60`, `0x31AC40`, `0x31ADD8`, `0x31B190` | `mat4_inverse` (`0x31B190`) | skim | Determinants (2 × 2, 3 × 3, 4 × 4 cofactors) and the 4 × 4 inverse. |
 | `0x31B210`, `0x31B270` | — | skim | A rotation matrix to a quaternion. |
 | `0x31B478`, `0x31B5F8`, `0x31B778` | `quat_rotate_between` (`0x31B5F8`) | skim | Quaternion helpers: the rotation between two vectors (above; `0x31B478` a variant without callers); a weighted blend. |
-| `0x31BA28`, `0x31BB08` | — | skim | sin, cos. |
+| `0x31BA28`, `0x31BB08` | `math_sin`, — | read, skim | sin: x to within π/4 of n·π/2 (n = x·2/π ± 0.5 truncated), the odd polynomial on even n and the even one on odd n (constants gp−0x2EB0…gp−0x2E90), negated with n's bit 1 (ported `ssx3_hud::draw::game_sin`, the sine table's fill); cos. |
 | `0x31BCF0` | `math_atan` | skim | atan (the input machine's op 20, 74 callers). |
 | `0x31BE18` | `md5_transform` | skim | MD5's block transform, unrolled. |
 | `0x31CE30`, `0x31CE70`, `0x31CF98` | `md5_init`, `md5_update`, `md5_final` | skim | MD5. |

@@ -34,6 +34,33 @@ pub enum Source {
     Solid,
 }
 
+/// The 2D through the renderer's screen window (`gfx+0x6B98` the top,
+/// `+0x6B9C` the height, fractions of the screen; 0 and 1 outside a
+/// cinematic, 0.125 and 0.75 in the letterbox). The GameModule's draw sets
+/// the viewport to the whole screen (`0x22BCAC`: `render_set_viewport`,
+/// `0x3765B0`, at (0, 0, the frame's width, its height)), which the window
+/// clips to the top raised to at least top × the height and the height held
+/// to at most height × it; then the orthographic view (`render_set_ortho`,
+/// `0x376F98`) maps 640 × 480 onto that viewport, and `ui_engine_draw`
+/// (`0x397948`) draws the whole UI stack through it, the HUD (a resident)
+/// and the overlays alike. So y → top × 480 + height × y, heights × height;
+/// x untouched.
+pub fn window_quad(top: f32, height: f32, q: &mut Quad) {
+    if (top, height) != (0.0, 1.0) {
+        q.pos[1] = top * 480.0 + height * q.pos[1];
+        q.size[1] *= height;
+    }
+}
+
+/// [`window_quad`] for a primitive's vertices.
+pub fn window_prim(top: f32, height: f32, p: &mut Prim) {
+    if (top, height) != (0.0, 1.0) {
+        for v in &mut p.verts {
+            v.pos[1] = top * 480.0 + height * v.pos[1];
+        }
+    }
+}
+
 /// A textured quad.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Quad {
@@ -313,11 +340,33 @@ enum Run<'t> {
     Button(&'static str, [f32; 2]),
 }
 
-/// 1 + sin(4πx) × `amp` × (1 − x²), the sine from the game's table
-/// (`sine_table_fill`, `0x392940`: sin(k × 2π/512)).
+/// 1 + sin(4πx) × `amp` × (1 − x²), the sine from the game's table.
 fn wobble(x: f32, amp: f32) -> f32 {
     let k = (x * SPIN[0] * SPIN[1]) as i32 & 0x1FF;
-    (k as f32 * 0.012271846).sin() * amp * (1.0 - x * x) + 1.0
+    sine_table(k as usize) * amp * (1.0 - x * x) + 1.0
+}
+
+/// The game's sine table (`0x5049B8`, filled by `sine_table_fill`
+/// `0x392940`): entry k is the game's sine of k × 2π/512 (gp−0x269C).
+fn sine_table(k: usize) -> f32 {
+    game_sin(k as f32 * 0.012271846)
+}
+
+/// The game's sine (`0x31BA28`): x brought to within π/4 of a multiple n of
+/// π/2 (n = x × 2/π ± 0.5, truncated), then on even n the odd polynomial
+/// and on odd n the even one (the cosine's), negated when n has bit 1
+/// (the constants at gp−0x2EB0 to gp−0x2E90).
+pub fn game_sin(x: f32) -> f32 {
+    let half = if x < 0.0 { -0.5 } else { 0.5 };
+    let n = (x * 0.636_619_75 + half) as i32;
+    let r = x - n as f32 * 1.570_796_4;
+    let r2 = r * r;
+    let v = if n & 1 == 0 {
+        (((r2 * 2.755_732_3e-6 + -1.984_127_3e-4) * r2 + 8.333_334e-3) * r2 + -0.166_666_67) * r2 * r + r
+    } else {
+        (((r2 * 2.480_159_1e-5 + -1.388_889e-3) * r2 + 4.166_666_8e-2) * r2 + -0.5) * r2 + 1.0
+    };
+    if n & 2 != 0 { -v } else { v }
 }
 
 fn rec(a: &Assets, i: usize) -> &Record {
@@ -924,21 +973,14 @@ impl Hud {
     }
 
     /// `hud_draw` for the first view: the quads to put on screen, through
-    /// the renderer's screen window: the 2D goes through the viewport the
-    /// window clips (`render_set_viewport`, `0x3765B0`), so in the
-    /// letterbox the 640 × 480 space is squeezed into the picture between
-    /// the bars (y → top × 480 + height × y, heights × height); the song
-    /// box's own 1 / height undoes that for its heights only (retail
-    /// Snow Jam intro: the box's bottom 30 px of 930 above the bottom bar,
-    /// "Press X to skip" likewise inside the picture).
+    /// the renderer's screen window ([`window_quad`]); the song box's own
+    /// 1 / height undoes the window for its heights only (retail Snow Jam
+    /// intro: the box's bottom 30 px of 930 above the bottom bar, "Press X
+    /// to skip" likewise inside the picture).
     pub fn draw(&self, a: &Assets, race: &Race, you: &Player, options: Options) -> Vec<Quad> {
         let mut out = self.draw_unwindowed(a, race, you, options);
-        let (top, h) = (self.window_top * 480.0, self.window_height);
-        if (top, h) != (0.0, 1.0) {
-            for q in &mut out {
-                q.pos[1] = top + h * q.pos[1];
-                q.size[1] *= h;
-            }
+        for q in &mut out {
+            window_quad(self.window_top, self.window_height, q);
         }
         out
     }
@@ -1485,7 +1527,7 @@ impl Hud {
         if v.flash >= 0.0 {
             if place_i == 0 {
                 let k = (v.flash * POP[0] * POP[1]) as i32 & 0x1FF;
-                pop = (k as f32 * 0.012271846).sin() * POP[2] * (1.0 - v.flash * v.flash) + 1.0;
+                pop = sine_table(k as usize) * POP[2] * (1.0 - v.flash * v.flash) + 1.0;
             } else {
                 colour[0] *= v.flash * 0.5 + 0.5;
             }
@@ -1588,6 +1630,16 @@ fn draw_speed(d: &mut Painter, you: &Player, options: Options) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_games_sine_follows_the_sine() {
+        for k in 0..640 {
+            let x = k as f32 * 0.012271846;
+            assert!((sine_table(k) - x.sin()).abs() < 2e-6, "{k}");
+            assert!((game_sin(-x) + game_sin(x)).abs() < 1e-6);
+        }
+        assert_eq!(sine_table(128), 1.0);
+    }
 
     #[test]
     fn the_meter_fits_eight_middles_in_242() {

@@ -445,6 +445,12 @@ pub struct Overlays {
     /// medal, its log) and the rewards file's names.
     pub reward_log: RewardLog,
     pub reward_names: RewardNames,
+    /// GameModule `+0x224`: the human players' pads unplugged, a bit each
+    /// (`gamemodule_pause_wanted` `0x231830`, every tick it runs).
+    pub unplugged: u32,
+    /// The pause menu offers Return alone: opened offline with a pad
+    /// unplugged or with `0x231AA8` refusing (`ov_pause_setup`'s `+0xD8`).
+    pub return_only: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -821,11 +827,14 @@ impl Overlays {
                 }
                 p.fresh = true;
                 p.leaving = false;
-                // Each option allowed, but Give Up in state 11 (offline with
-                // every pad present: `0x231AA8` and the pads, which the port
-                // always has).
+                // Each option allowed, but Give Up in state 11; offline with
+                // a pad unplugged or `0x231AA8` refusing, Return alone.
                 p.allowed = [true; 14];
                 p.allowed[6] = !p.streaming;
+                if self.return_only {
+                    p.allowed = [false; 14];
+                    p.allowed[1] = true;
+                }
                 // `0x39B4B0` on the menu, not active yet: the item last
                 // chosen waits for it.
                 if let Some(m) = screen.find_name("Menu") {
