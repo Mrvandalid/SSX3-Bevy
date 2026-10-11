@@ -4052,14 +4052,24 @@ impl Board {
     }
 
     /// The frame's forward (`Rider+0x1B0`): the heading square to the
-    /// frame's up (the port keeps the heading in the ground's plane, the
-    /// game's frame pitches with its up). On a rail it lies along the rail
+    /// frame's up. On the ground the port keeps the heading in the ground's
+    /// plane, the frame's forward laid flat on it (the ground step's
+    /// `flatten`, the replay's seat), while the game's frame pitches with
+    /// its up: the forward is the heading moved along the ground's normal
+    /// until square to the up, the flattening undone (moved along the up
+    /// instead it turned up to a degree off the game's on a side slope,
+    /// trace 13's rider 3 at 1915). Elsewhere the heading moved along the
+    /// up. On a rail it lies along the rail
     /// in every grind stance (`rail_face` turns the frame a quarter from a
     /// board across it, the model's root turned back). What the glances,
     /// the AI's rows and `rider_bounds`' box take it from (the bearing as
     /// atan2 of its y and x).
     pub fn frame_forward(&self) -> Vec3 {
         let h = self.heading;
+        let along_n = self.normal.dot(self.up);
+        if self.grounded && self.rail.is_none() && along_n > 0.01 {
+            return (h - self.normal * (h.dot(self.up) / along_n)).normalize_or(h);
+        }
         (h - self.up * h.dot(self.up)).normalize_or(h)
     }
 
