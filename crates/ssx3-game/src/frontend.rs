@@ -124,7 +124,7 @@ fn load(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asset
 
 /// The FEModule entered (`femodule_enter`): the first time as loaded, and
 /// after a race the module again (`Frontend::reenter`); its 2D camera.
-fn enter(mut commands: Commands, fe: Option<ResMut<Fe>>, mut entered: Local<bool>) {
+fn enter(mut commands: Commands, fe: Option<ResMut<Fe>>, race: Option<Res<crate::mode::RaceSetup>>, mut entered: Local<bool>) {
     commands.insert_resource(ClearColor(Color::BLACK));
     commands.spawn((
         Camera2d,
@@ -137,6 +137,11 @@ fn enter(mut commands: Commands, fe: Option<ResMut<Fe>>, mut entered: Local<bool
     if std::mem::replace(&mut *entered, true) {
         let ctx = ui::Ctx { lui: &fe.lui, strings: &fe.strings, fonts: [&fe.fonts[0], &fe.fonts[1]] };
         fe.fe = fe.fe.reenter(&ctx);
+        // The back end's setup as the races left it (the map over a race
+        // writes NewRace too: Next Event).
+        if let Some(setup) = race.and_then(|r| r.frontend.clone()) {
+            fe.fe.set_setup(setup);
+        }
     }
     fe.started = false;
     fe.pressed = [false; 5];
@@ -287,9 +292,14 @@ fn upload(fe: &mut Fe, images: &mut Assets<Image>) {
 /// on the event's course, for the GameModule `crate::loadscreen` loads.
 fn start_race(args: &crate::Args, fe: &Fe, commands: &mut Commands) {
     let setup = fe.fe.setup_now();
+    info!("the front end starts Quick Play");
+    commands.insert_resource(race_setup(args, setup));
+}
+
+/// The race a setup makes: the player's character's rider on the event's
+/// course (the stream index's location named by its code, `Setup::course`).
+pub fn race_setup(args: &crate::Args, setup: &ssx3_hud::frontend::Setup) -> crate::mode::RaceSetup {
     let rider = RIDERS[usize::from(setup.characters[0]).min(9)];
-    // The event's course by its code, the stream index's location of that
-    // name (`Setup::course`).
     let sdb = std::path::Path::new(&args.world).with_extension("sdb");
     let locations = std::fs::read(&sdb).ok().and_then(|d| ssx3_formats::world::sdb::location_names(&d).ok()).unwrap_or_default();
     let location = match locations.iter().position(|n| n.eq_ignore_ascii_case(setup.course())) {
@@ -300,8 +310,8 @@ fn start_race(args: &crate::Args, fe: &Fe, commands: &mut Commands) {
             k
         }
     };
-    info!("the front end starts Quick Play: {rider} at {} ({}, location {location})", setup.event_name(), setup.course());
-    commands.insert_resource(crate::mode::RaceSetup { location: Some(location), rider: Some(rider.to_string()), frontend: Some(setup.clone()) });
+    info!("the race: {rider} at {} ({}, location {location})", setup.event_name(), setup.course());
+    crate::mode::RaceSetup { location: Some(location), rider: Some(rider.to_string()), frontend: Some(setup.clone()) }
 }
 
 

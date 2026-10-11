@@ -186,7 +186,11 @@ fn load(
     let mut game_rand = ssx3_ride::rand::Rand::default();
     let race_rng = ssx3_ride::rand::Rand::seeded(game_rand.draw());
     let trick = setup.location.filter(|_| trace.is_none()).and_then(|_| crate::ride::trick_event(&args, &setup, &you, race_rng, &career));
+    // World Circuit's race: handler 1, its riders seated from the race's
+    // generator (`crate::ride::race_event`).
+    let heats = setup.location.filter(|_| trace.is_none()).and_then(|_| crate::ride::race_event(&args, &setup, &you, race_rng));
     let names: Vec<String> = match (&trace, &trick) {
+        (None, None) if heats.is_some() => heats.as_ref().map(|h| h.riders()).unwrap_or_default(),
         (Some(t), _) => crate::trace_view::racer_names(&t.rows, &you),
         // A trick event's riders on the course: you, then its slots' (state
         // 1 writes each AI slot's character from the `GameModeMan`'s list).
@@ -194,7 +198,7 @@ fn load(
         (None, None) => std::iter::once(you.clone()).chain(crate::ride::AI_RIDERS.iter().map(|s| s.to_string())).collect(),
     };
     let racers: Vec<&str> = names.iter().map(String::as_str).collect();
-    let riding = setup.location.and_then(|location| match crate::ride::setup(&mut commands, &mut meshes, &mut rider_materials, &mut images, &w, &args, location, &racers, trace.clone(), setup.rules(&args), trick, game_rand, &career) {
+    let riding = setup.location.and_then(|location| match crate::ride::setup(&mut commands, &mut meshes, &mut rider_materials, &mut images, &w, &args, location, &racers, trace.clone(), setup.rules(&args), trick, heats, game_rand, &career) {
         Ok(start) => Some(start),
         Err(e) => {
             error!("ride: {e}");

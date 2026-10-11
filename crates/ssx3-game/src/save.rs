@@ -47,6 +47,14 @@ pub struct Career {
     /// are ranked after its final, `race_result_time` `0x23ACD8`; clear
     /// while one is raced), which FELoad reads (`feload_load` `0x233310`).
     pub event_done: bool,
+    /// The prize money and the platinum targets (`econ_prize`,
+    /// `newrace_platinum_target`).
+    economy: Option<ssx3_save::Economy>,
+    /// The records' rows (`result_slot`), for an event's result record.
+    slots: Option<ssx3_hud::records::Records>,
+    /// The profile changed outside the rivalries and the records (a medal,
+    /// money, a difficulty): to be written.
+    dirty: bool,
 }
 
 impl FromWorld for Career {
@@ -56,7 +64,16 @@ impl FromWorld for Career {
         let card = path.as_ref().and_then(|p| ssx3_save::Card::load(p).map_err(|e| warn!("--save {}: {e}", p.display())).ok()).unwrap_or_default();
         let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
         let exe = std::fs::read(extracted.join("SLES_516.97")).ok().and_then(|d| ssx3_formats::elf::Image::parse(&d).ok());
-        Career { card, tables: exe.as_ref().and_then(ssx3_save::CareerTables::read), path, run_stats: None, event_done: false }
+        Career {
+            card,
+            tables: exe.as_ref().and_then(ssx3_save::CareerTables::read),
+            path,
+            run_stats: None,
+            event_done: false,
+            economy: exe.as_ref().and_then(ssx3_save::Economy::read),
+            slots: exe.as_ref().and_then(ssx3_hud::records::Records::defaults),
+            dirty: false,
+        }
     }
 }
 
@@ -81,6 +98,49 @@ impl Career {
         self.card.profile.as_ref().map(|p| i32::from(p.difficulty(character.min(9), 0).0))
     }
 
+    /// Profile 0, made a new career if there's none yet (under the slot's
+    /// name).
+    fn profile(&mut self, name: &str) -> Option<&mut ssx3_save::Profile> {
+        if self.card.profile.is_none() {
+            let tables = self.tables.as_ref()?;
+            self.card.profile = Some(ssx3_save::Profile::new_career(name, tables));
+        }
+        self.card.profile.as_mut()
+    }
+
+    /// A World Circuit heat's results for the player riding `character`:
+    /// the race difficulty's drift (`newplayer_difficulty_up`/`_down` with
+    /// 1, `race_results`); once the event is done, its place and result
+    /// (`rider_result_submit` → `score_event_finished`, `0x154F58`): the
+    /// medal (`event_medal`: platinum against `newrace_platinum_target`)
+    /// and `reward_event_result` (the medal recorded, the prize paid). The
+    /// medal, as the Reward interface's `+0x14` keeps it.
+    pub fn heat_done(&mut self, name: &str, character: usize, event: u8, done: Option<(usize, i32)>, drift: Option<ssx3_ride::event::Drift>) -> Option<u8> {
+        let c = character.min(9);
+        let (econ, slots) = (self.economy.clone(), self.slots.clone());
+        let p = self.profile(name)?;
+        match drift {
+            Some(ssx3_ride::event::Drift::Up) => p.difficulty_up(c, 1),
+            Some(ssx3_ride::event::Drift::Down) => p.difficulty_down(c, 1),
+            None => {}
+        }
+        let mut medal = None;
+        if let (Some((place, result)), Some(econ), Some(slots)) = (done, econ, slots) {
+            // The event's id (its record's first word: its index; 0x16 read
+            // as 0) and type (a race, 0).
+            let id = i32::from(event);
+            medal = ssx3_ride::event::event_medal(place, 0, result, econ.platinum_target(id, 0));
+            if let Some(m) = medal {
+                let peak = ssx3_hud::eventselect::EVENTS.get(usize::from(event)).map_or(0, |e| usize::from(e.2));
+                let at = ssx3_save::EventAt { event: id, event_type: 0, slot: slots.slot(id, 0), peak };
+                let paid = p.event_result(c, &econ, at, m);
+                info!("World Circuit: medal {m} at event {event}, {paid} paid");
+            }
+        }
+        self.dirty = true;
+        medal
+    }
+
     /// The global save's records (`save_global_load`) into `records`.
     pub fn load_records(&self, records: &mut ssx3_hud::records::Records) {
         if let Some(g) = &self.card.global {
@@ -99,10 +159,11 @@ fn persist(ride: Option<Res<crate::ride::Ride>>, hud: Option<Res<crate::hud::Gam
     let rivalries = ride.race.relations.banks[0];
     let records = hud.records().to_bytes();
     let card = &career.card;
-    if card.profile.as_ref().is_some_and(|p| p.rivalries() == rivalries) && card.global.as_ref().is_some_and(|g| g.records == records) {
+    if !career.dirty && card.profile.as_ref().is_some_and(|p| p.rivalries() == rivalries) && card.global.as_ref().is_some_and(|g| g.records == records) {
         return;
     }
     let career = &mut *career;
+    career.dirty = false;
     if career.card.profile.is_none() {
         let Some(tables) = &career.tables else { return };
         career.card.profile = Some(ssx3_save::Profile::new_career(&hud.player_name(), tables));

@@ -73,6 +73,10 @@ pub struct GameHud {
     overlay: Vec<(Handle<Image>, UVec2)>,
     fonts: [(Handle<Image>, UVec2); 2],
     particle: Option<(Handle<Image>, UVec2)>,
+    /// The async loader's uploads (`Source::Loaded`, the map's picture) by
+    /// id, and where its `|` files are (`data/ui/mapgfx.big`).
+    loaded: Vec<(u16, (Handle<Image>, UVec2))>,
+    bigfile: std::path::PathBuf,
     sprites: Vec<Entity>,
     meshes: Vec<(Entity, Handle<Mesh>, Option<ssx3_hud::Prim>)>,
     materials: Vec<(Source, Handle<ColorMaterial>)>,
@@ -231,6 +235,8 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
         overlay,
         fonts,
         particle,
+        loaded: Vec::new(),
+        bigfile: extracted.join("DATA/UI/MAPGFX.BIG"),
         sprites: Vec::new(),
         meshes: Vec::new(),
         materials: Vec::new(),
@@ -407,6 +413,8 @@ pub fn tick(
     music: Option<ResMut<crate::race_music::RaceMusic>>,
     mut next: ResMut<NextState<crate::mode::AppState>>,
     mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+    (args, setup, mut career): (Res<crate::Args>, Option<ResMut<crate::mode::RaceSetup>>, ResMut<crate::save::Career>),
 ) {
     let (Some(mut ride), Some(mut hud)) = (ride, hud) else { return };
     let hud = &mut *hud;
@@ -512,16 +520,66 @@ pub fn tick(
             info.times[k] = (t * 60.0).round() as i32;
         }
     }
+    // World Circuit's heats: `race_results` as the results are taken (each
+    // slot's time, ranked; the heat decided; the race difficulty's drift),
+    // then `rider_result_submit`'s `score_event_finished` once the event is
+    // done (the medal, the prize: `crate::save`).
+    let taken_now = results.map(|r| r.iter().map(|&(k, t, _)| (k, (t * 60.0).round() as i32, race.racers[k].dnf)).collect::<Vec<_>>());
+    let you = race.racers.first().map_or(4, |r| r.board.character);
+    if let Some(h) = &mut ride.heats {
+        if let Some(taken) = taken_now.filter(|_| !h.taken) {
+            h.taken = true;
+            let mut times = vec![(0, false); taken.len()];
+            for &(k, t, dnf) in &taken {
+                times[k] = (t, dnf);
+            }
+            let drift = h.event.results(&times);
+            let e = &h.event;
+            let name = ssx3_hud::overlay::slot_name(&hud.strings, 0);
+            let medal = career.heat_done(&name, you, h.id, e.done.then_some((e.places[0], e.results[0])), drift);
+            let n = times.len();
+            let info = &mut hud.flow.overlays.info;
+            info.order = e.order[..n].to_vec();
+            info.places = e.places[..n].to_vec();
+            info.times = e.results[..n].to_vec();
+            info.dnf = e.dnf[..n].to_vec();
+            info.medal = medal;
+        }
+        let info = &mut hud.flow.overlays.info;
+        (info.mode, info.heat, info.next_heat) = (0, h.event.heat, h.event.next);
+    }
     {
         let ctx = ui::Ctx { lui: &hud.assets.textures, strings: &hud.strings, fonts: [&hud.assets.fefont, &hud.assets.hudfont] };
         // The state step calls on the script engine's cinematics.
         let r = &mut *ride;
         let starts = crate::nis::starts(&r.race);
         let mut calls = crate::nis::Calls { cine: &mut r.cine, clock: &mut clock.0, world: &r.world, starts: &starts };
+        let (state, top) = (hud.flow.state, hud.flow.overlays.first_active());
         hud.flow.tick_with(&ctx, &input, pressed[0], &status, &mut calls);
+        // For key scripts (`SSX3_UI_KEYS`): the game's state and the top
+        // overlay as they change, by tick.
+        if (state, top) != (hud.flow.state, hud.flow.overlays.first_active()) {
+            debug!("tick {}: state {}, overlay {:?}", hud.ticks, hud.flow.state, hud.flow.overlays.first_active());
+        }
     }
     // The overlays' UI sounds (`OVUISound`).
     crate::audio::play_ui_sounds(&mut audio, &mixer, std::mem::take(&mut hud.flow.overlays.sounds));
+    // The async loader's reads (the map's picture): a `|` file of the map's
+    // bigfile, its first image uploaded under the id the loader gave it;
+    // the ids given back dropped.
+    let (loads, frees) = (hud.flow.overlays.textures.take_loads(), hud.flow.overlays.textures.take_frees());
+    for id in frees {
+        hud.loaded.retain(|(k, _)| *k != id);
+        hud.materials.retain(|(s, _)| *s != Source::Loaded(id));
+    }
+    for (id, name) in loads {
+        let file = hud.bigfile.join(name.trim_start_matches('|'));
+        match crate::canvas::ssh_image(&mut images, &file) {
+            Some(t) => hud.loaded.push((id, t)),
+            None => warn!("the map: no picture {}", file.display()),
+        }
+    }
+    let mut setup = setup;
     for e in std::mem::take(&mut hud.flow.events) {
         match e {
             // The race set up again (`0x230170`): the HUD's message 7 (the
@@ -545,6 +603,26 @@ pub fn tick(
             // (`crate::loadscreen`, `crate::mode`, `crate::frontend`).
             ssx3_hud::flow::Event::Leave => {
                 commands.insert_resource(crate::loadscreen::Loading::to_front_end());
+                next.set(crate::mode::AppState::Loading);
+            }
+            // The map's choice (Next Event): written into NewRace
+            // (`Setup::choose`), and the race left for that one
+            // (`race_leave(…, 1)`): PreGameLoad, cGameLoadScreen and the
+            // GameModule again (`crate::loadscreen`).
+            ssx3_hud::flow::Event::NextEvent(c) => {
+                let mut fe = setup.as_ref().and_then(|s| s.frontend.clone()).unwrap_or_else(|| {
+                    // A race from the command line: Quick Play with its
+                    // rider's character.
+                    let character = setup.as_ref().and_then(|s| s.rider.as_deref()).and_then(|r| crate::frontend::RIDERS.iter().position(|&x| x == r)).unwrap_or(4) as u8;
+                    ssx3_hud::frontend::Setup { mode: 1, characters: [character, 4], ..Default::default() }
+                });
+                fe.choose(c);
+                let race = crate::frontend::race_setup(&args, &fe);
+                match setup.as_mut() {
+                    Some(s) => **s = race,
+                    None => commands.insert_resource(race),
+                }
+                commands.insert_resource(crate::loadscreen::Loading::to_race());
                 next.set(crate::mode::AppState::Loading);
             }
             // The finish's leave: the chase camera on the chosen at once.
@@ -780,7 +858,7 @@ fn texture(hud: &GameHud, source: Source) -> Option<&(Handle<Image>, UVec2)> {
         Source::Font(FontId::Fe) => Some(&hud.fonts[0]),
         Source::Font(FontId::Hud) => Some(&hud.fonts[1]),
         Source::Particle => hud.particle.as_ref(),
-        Source::Loaded(_) => None,
+        Source::Loaded(id) => hud.loaded.iter().find(|(k, _)| *k == id).map(|(_, t)| t),
         Source::Solid => None,
     }
 }

@@ -101,6 +101,15 @@ impl RaceSetup {
         }
     }
 
+    /// The set-up's mode (`0x535611`): the front end's, else World Circuit
+    /// (0) with `--circuit`, else Quick Play (1).
+    pub fn mode(&self, args: &crate::Args) -> u8 {
+        match &self.frontend {
+            Some(fe) => fe.mode,
+            None => u8::from(!args.circuit),
+        }
+    }
+
     /// The race's rules (`0x5302B8`–`0x5302D4`): the front end's rules
     /// screen's, else the command line's (`--rules`).
     pub fn rules(&self, args: &crate::Args) -> ssx3_ride::rules::Rules {

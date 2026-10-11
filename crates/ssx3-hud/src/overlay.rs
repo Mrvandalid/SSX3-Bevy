@@ -5,7 +5,9 @@
 //! them that draws the PDA (`PDATemplate` and `bganim1`, `0x20D158`); the
 //! screen before the race (`40race_pre`, 8), the finish (`finishov`, 12)
 //! and the standings after it (`43final_standings`, 11), the last two over
-//! the dark blue panel (`OV_darkblue`).
+//! the dark blue panel (`OV_darkblue`); the map over the race (`Map`,
+//! 0x21: the front end's map object, `crate::eventselect`, in the map's
+//! mode 1 for the standings' Next Event).
 //!
 //! The game pauses while the menu is up (the game-state word's kind 2) and
 //! the HUD hides (its hide count, `ov_enter_hide_hud` and `ov_exit`). What
@@ -14,6 +16,8 @@
 //! gp−0x9F0) in [`Overlays::after`] and [`Overlays::choice`]
 //! ([`crate::flow`]).
 
+use crate::eventselect::{self, Chosen, Map};
+use crate::fe_async::AsyncTextures;
 use crate::records::Records;
 use crate::ui::{self, Ctx, Owner, Screen, StateEvent, flag};
 use ssx3_formats::lui::name_hash;
@@ -176,6 +180,12 @@ pub enum Request {
     /// The game's flow goes on to the current state's next
     /// (`gamestate_go_next`, `0x231310`: the finish closing).
     GoNext,
+    /// The map (mode 1, the standings' Next Event) chose an event: the
+    /// back end's mode 0, the event written into NewRace (`0x535608`, its
+    /// kind and type; the rules' 32 bytes at `0x5302B8` cleared when the
+    /// kind changed) and `race_leave(…, 1)`: PreGameLoad, cGameLoadScreen
+    /// and that race (`map_event`, `0x2018F0`).
+    NextEvent(Chosen),
 }
 
 #[derive(Debug, Clone)]
@@ -238,6 +248,9 @@ enum Kind {
     Standings(Standings),
     /// The top times (15, `61toptimes`, vtable `0x473110`).
     TopTimes(TopTimes),
+    /// The map (0x21, `Map`, vtable `0x473038`, 0x390 bytes): the map
+    /// object at `+0x9C` (`0x200700`), made by its setup.
+    Map(Option<Box<Map>>),
 }
 
 /// A state on the stack (`uistate_new`).
@@ -299,11 +312,22 @@ pub struct Overlays {
     pub ticks: u32,
     /// The stack operations a state's handlers asked for while it ran.
     ops: Vec<Op>,
+    /// The map's globals (gp−0xB5C…gp−0xB4C), which the front end's map
+    /// shares; the career it opens (`player_peak_locked`).
+    pub map: eventselect::Globals,
+    pub career: eventselect::Career,
+    /// The front end's async loader (`fe_async_tick`, which
+    /// `gamemodule_tick` runs too, `0x230E50`), which the map asks its
+    /// picture of.
+    pub textures: AsyncTextures,
 }
 
 #[derive(Debug, Clone, Copy)]
 enum Op {
     CloseTop,
+    /// `uistack_close_top` with the state put straight in phase 7 (the
+    /// map's `0x208600`).
+    CloseTopNow,
     CloseAll,
     Open(u32),
 }
@@ -349,6 +373,7 @@ impl Overlays {
             0xF => Kind::TopTimes(TopTimes { chosen: false }),
             0x17 => Kind::YesNo(YesNo { kind: 0 }),
             0x18 => Kind::YesNo(YesNo { kind: 1 }),
+            0x21 => Kind::Map(None),
             _ => return false,
         };
         let mut s = State { id, kind, main: 0, phase: 1, again: false, active: false, drawn: false, destroy: false, screens: Vec::new() };
@@ -378,7 +403,7 @@ impl Overlays {
     }
 
     /// `0x39F5D8`: the first active state's id.
-    pub(crate) fn first_active(&self) -> Option<u32> {
+    pub fn first_active(&self) -> Option<u32> {
         self.stack.iter().find(|s| s.active).map(|s| s.id)
     }
 
@@ -483,6 +508,17 @@ impl Overlays {
                     if let Kind::Pause(p) = &mut s.kind {
                         p.highlight = None;
                     }
+                    // The map's exit (`0x2085D0`: `map_exit`, then
+                    // `ov_exit`): its async slot given back, and in modes 1,
+                    // 3 and 4 the PDA removed (`0x20D1D8`).
+                    if let Kind::Map(Some(m)) = &mut s.kind {
+                        m.textures = std::mem::take(&mut self.textures);
+                        m.exit();
+                        self.textures = std::mem::take(&mut m.textures);
+                        if matches!(self.map.mode, 1 | 3 | 4) {
+                            self.remove_pda();
+                        }
+                    }
                     s.phase = 8;
                     s.active = false;
                     s.drawn = false;
@@ -518,6 +554,12 @@ impl Overlays {
                     // leaves (phase 6), to be destroyed.
                     if let Some(s) = self.stack.iter_mut().find(|s| s.active) {
                         s.phase = 6;
+                        s.destroy = true;
+                    }
+                }
+                Op::CloseTopNow => {
+                    if let Some(s) = self.stack.iter_mut().find(|s| s.active) {
+                        s.phase = 7;
                         s.destroy = true;
                     }
                 }
@@ -574,19 +616,7 @@ impl Overlays {
                 let Some(data) = ctx.lui.screen("31paus_freeride") else { return };
                 let mut screen = Screen::new(ctx, &data);
                 screen.play(0, false);
-                // The PDA resident (`0x20D158`), once.
-                if self.residents.is_empty() {
-                    let mut pda = State { id: 0x29, kind: Kind::Pda, main: 0, phase: 5, again: false, active: true, drawn: true, destroy: false, screens: Vec::new() };
-                    for (name, alongside) in [("PDATemplate", false), ("bganim1", true)] {
-                        if let Some(d) = ctx.lui.screen(name) {
-                            let mut sc = Screen::new(ctx, &d);
-                            sc.play(0, alongside);
-                            pda.screens.push(sc);
-                        }
-                    }
-                    self.pda_thermometer(ctx, &mut pda);
-                    self.residents.push(pda);
-                }
+                self.add_pda(ctx);
                 // `ov_enter_hide_hud` (`0x20A3C8`).
                 self.hide += 1;
                 // The items "0"–"7": the options' labels (the key's string,
@@ -684,13 +714,76 @@ impl Overlays {
                 }
             }
             Kind::TopTimes(_) => self.top_times_setup(ctx, s),
+            Kind::Map(_) => self.map_setup(ctx, s),
         }
+    }
+
+    /// The PDA resident (`0x20D158`), once.
+    fn add_pda(&mut self, ctx: &Ctx) {
+        if !self.residents.is_empty() {
+            return;
+        }
+        let mut pda = State { id: 0x29, kind: Kind::Pda, main: 0, phase: 5, again: false, active: true, drawn: true, destroy: false, screens: Vec::new() };
+        for (name, alongside) in [("PDATemplate", false), ("bganim1", true)] {
+            if let Some(d) = ctx.lui.screen(name) {
+                let mut sc = Screen::new(ctx, &d);
+                sc.play(0, alongside);
+                pda.screens.push(sc);
+            }
+        }
+        self.pda_thermometer(ctx, &mut pda);
+        self.residents.push(pda);
+    }
+
+    /// The map's setup (`0x2084E0`): `Map` with its thread 0 as the state's
+    /// screen, the HUD hidden (`ov_enter_hide_hud`), and the map object's
+    /// setup (`map_setup`, `0x200748`: in modes 1, 3 and 4 the PDA resident
+    /// first, `0x20D158`). As `Map`'s objects are made (`0x208560` →
+    /// `0x200A18`) `SP_PeakList` is put on its item.
+    fn map_setup(&mut self, ctx: &Ctx, s: &mut State) {
+        if !load(ctx, s, "Map", true) {
+            return;
+        }
+        self.hide += 1;
+        if matches!(self.map.mode, 1 | 3 | 4) {
+            self.add_pda(ctx);
+        }
+        let mut screen = std::mem::take(&mut s.screens[s.main]);
+        if let Some(k) = screen.find_name("SP_PeakList") {
+            // The race's event's peak counts only in modes 2 and up.
+            screen.menu_select(ctx, &mut Quiet, k, Map::peak_list_item(&self.map, 0));
+        }
+        let map = Map::new(ctx, &mut screen, &mut self.map, &self.career, &mut self.textures);
+        s.kind = Kind::Map(Some(Box::new(map)));
+        StateOwner { o: self, kind: &mut s.kind, newest: None }.map_do(ctx, &mut screen, |_, _, _, _| 0);
+        s.screens[s.main] = screen;
+    }
+
+    /// A routine of the map on its screen (the state's `+0x40`).
+    fn map_screen(&mut self, ctx: &Ctx, s: &mut State, f: impl FnOnce(&mut Map, &Ctx, &mut Screen, &mut eventselect::Globals) -> u32) -> u32 {
+        if s.screens.is_empty() {
+            return 0;
+        }
+        let mut screen = std::mem::take(&mut s.screens[s.main]);
+        let r = StateOwner { o: self, kind: &mut s.kind, newest: None }.map_do(ctx, &mut screen, f);
+        s.screens[s.main] = screen;
+        r
     }
 
     /// The transition in (`+0x3C`): the pause menu's first time (`0x1F8490`)
     /// shows only its options' icon groups, one under another 40 apart.
     /// None says done (a thread's 0x42 runs them).
     fn transition_in(&mut self, ctx: &Ctx, s: &mut State) -> bool {
+        // `0x208580` (`map_transition_in`): entering again, the level shown
+        // and filled; not done (the screen's thread says when).
+        if let Kind::Map(_) = s.kind {
+            let again = s.again;
+            self.map_screen(ctx, s, |m, ctx, sc, g| {
+                m.transition_in(ctx, sc, g, again);
+                0
+            });
+            return false;
+        }
         if let Kind::Standings(st) = &mut s.kind {
             if std::mem::take(&mut st.fill) {
                 self.standings_fill(ctx, s);
@@ -743,6 +836,14 @@ impl Overlays {
             }
             s.screens[0] = screen;
         }
+        // `0x2085A0`: after the base's, the map's start (`0x200B08`): the
+        // level shown, its menu the only one active.
+        if let Kind::Map(_) = s.kind {
+            self.map_screen(ctx, s, |m, ctx, sc, g| {
+                m.start(ctx, sc, g);
+                0
+            });
+        }
         // The rest of each start: the player's lines pulse
         // (`@TextPulseWhiteOrange` back and forth, `0x20A738`); before the
         // race the player's name (`0x1FBC20`), in the standings its name and
@@ -784,6 +885,22 @@ impl Overlays {
     /// it keeping it.
     fn update(&mut self, ctx: &Ctx, s: &mut State, input: &ui::Input) {
         self.update_input(ctx, s, input);
+        // The map's: after any button its `0x2027B8` (`0x2086A0`, which asks
+        // the input for Up and Down); then `ov_update` and `map_update`
+        // (`0x2086C0`, in that order).
+        if let Kind::Map(_) = s.kind {
+            if *input != ui::Input::default() {
+                let up_down = input.dirs[0] || input.dirs[1];
+                self.map_screen(ctx, s, |m, ctx, sc, g| {
+                    m.after_input(ctx, sc, g, up_down);
+                    0
+                });
+            }
+            self.map_screen(ctx, s, |m, _, sc, g| {
+                m.update(sc, g);
+                0
+            });
+        }
         // The finish's own (`0x1E80E0`): its clock, and once it may close
         // and has stood 3 s (1 s when the player didn't finish), every
         // overlay closed and the game's flow on.
@@ -1419,13 +1536,45 @@ struct StateOwner<'a> {
     newest: Option<&'a mut Screen>,
 }
 
+impl StateOwner<'_> {
+    /// A routine of the map on its screen, then the activations it asked
+    /// for (with this owner, so the menus' focus events come back to the
+    /// map), its sounds, and the event it chose: in mode 1 the race left
+    /// for it (`race_leave(…, 1)`).
+    fn map_do(&mut self, ctx: &Ctx, screen: &mut Screen, f: impl FnOnce(&mut Map, &Ctx, &mut Screen, &mut eventselect::Globals) -> u32) -> u32 {
+        let Kind::Map(Some(m)) = &mut *self.kind else { return 0 };
+        m.textures = std::mem::take(&mut self.o.textures);
+        let r = f(m, ctx, screen, &mut self.o.map);
+        self.o.textures = std::mem::take(&mut m.textures);
+        let acts = std::mem::take(&mut m.acts);
+        self.o.sounds.append(&mut m.sounds);
+        if let Some(c) = m.chosen.take()
+            && self.o.map.mode == 1
+        {
+            self.o.requests.push(Request::NextEvent(c));
+        }
+        for (k, on) in acts {
+            screen.activate(ctx, self, k, on);
+        }
+        r
+    }
+}
+
 impl Owner for StateOwner<'_> {
-    fn element_event(&mut self, _: &Ctx, screen: &mut Screen, element: usize, event: u32) {
+    fn element_event(&mut self, ctx: &Ctx, screen: &mut Screen, element: usize, event: u32) {
+        // `0x208600`: every event to the map (`map_event`); when it says
+        // done the state closes at once (`uistack_close_top`, phase 7).
+        if let Kind::Map(_) = self.kind {
+            if self.map_do(ctx, screen, |m, ctx, sc, g| m.event(ctx, sc, g, element, event)) == 1 {
+                self.o.ops.push(Op::CloseTopNow);
+            }
+            return;
+        }
         let newest = self.newest.as_deref_mut();
         match self.kind {
             Kind::Pause(p) => pause_event(self.o, p, screen, newest, element, event),
             Kind::YesNo(y) => yesno_event(self.o, y, screen, newest, element, event),
-            Kind::Pda => {}
+            Kind::Pda | Kind::Map(_) => {}
             // `0x20D360`: chosen, the flow's next step after it.
             Kind::PreRace | Kind::PreTrick => {
                 if event == 5 {
@@ -1487,6 +1636,15 @@ impl Owner for StateOwner<'_> {
                 }
             }
             Kind::Pda => 0x101,
+            // `0x208658` (`0x202780`): chosen, misc and 9 neither (the map
+            // plays its own sounds); else both.
+            Kind::Map(_) => {
+                if matches!(n, 6 | 8 | 9) {
+                    0
+                } else {
+                    0x101
+                }
+            }
             // `0x20D350`, `0x1E7BC0`, `0x1F8110`: chosen, the item's thread
             // and sound.
             Kind::PreRace | Kind::PreTrick | Kind::Standings(_) | Kind::TopTimes(_) => {

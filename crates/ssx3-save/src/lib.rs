@@ -67,6 +67,91 @@ impl CareerTables {
     }
 }
 
+/// `reward_meets` (`0x156AD0`): no medal (0xFF) meets nothing; anything
+/// meets no medal held; else a better (smaller) one.
+pub fn reward_meets(held: u8, medal: u8) -> bool {
+    if medal == 0xFF {
+        false
+    } else if held == 0xFF {
+        true
+    } else {
+        (medal as i8) < (held as i8)
+    }
+}
+
+/// Where an event's result goes: the event (its record's first word, 0x16
+/// read as 0), its type (`0x535612`), its result record (`result_slot`,
+/// `0x14AB68`) and its peak (the record's `+0x54`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EventAt {
+    pub event: i32,
+    pub event_type: u8,
+    pub slot: usize,
+    pub peak: usize,
+}
+
+/// The prize money and platinum targets read from the executable.
+#[derive(Debug, Clone)]
+pub struct Economy {
+    /// `0x4401A0`: 17 records of the event and its prize ÷ 100 for
+    /// platinum, gold, silver and bronze.
+    prizes: Vec<(i32, [i32; 4])>,
+    /// `0x440A80`: two shorts an event (`newrace_platinum_target`).
+    targets: Vec<i16>,
+}
+
+impl Economy {
+    pub fn read(exe: &ssx3_formats::elf::Image) -> Option<Economy> {
+        let p = exe.read(0x4401A0, 17 * 20)?;
+        let i = |d: &[u8], o: usize| i32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]]);
+        let prizes = p.chunks_exact(20).map(|r| (i(r, 0), std::array::from_fn(|k| i(r, 4 + 4 * k)))).collect();
+        let t = exe.read(0x440A80, 0x60)?;
+        let targets = t.chunks_exact(2).map(|s| i16::from_le_bytes([s[0], s[1]])).collect();
+        Some(Economy { prizes, targets })
+    }
+
+    /// `econ_prize` (`0x1510B0`) outside the peak challenges (types 6–11,
+    /// `newrace_challenge_prize`, not read: 0): the table's prize × 100 for
+    /// the event's record (the last that matches) and the medal; 0 for
+    /// none.
+    pub fn prize(&self, medal: u8, event: i32, event_type: u8) -> u32 {
+        if (6..12).contains(&event_type) {
+            return 0;
+        }
+        let mut prize = 0;
+        for (e, p) in &self.prizes {
+            if *e == event
+                && let Some(v) = p.get(usize::from(medal))
+            {
+                prize = (v * 100) as u32;
+            }
+        }
+        prize
+    }
+
+    /// `newrace_platinum_target` (`0x1456A0`): none for the peak challenges
+    /// (types 6–11); events 0–13 the second short of the event's pair
+    /// (`0x440A82` + event × 4), in seconds for a race (type 0), else × 100
+    /// points; the back country (14 on) the same short for the rival time
+    /// challenge (type 4) and `0x440A8E` + event × 4's × 100 for the rival
+    /// points one (type 5), none for the rest.
+    pub fn platinum_target(&self, event: i32, event_type: u8) -> Option<i32> {
+        if (6..12).contains(&event_type) {
+            return None;
+        }
+        let short = |base: usize| self.targets.get(base / 2 + 2 * event.max(0) as usize).map(|&s| i32::from(s));
+        if event < 14 {
+            if event_type != 0 { short(2).map(|s| s * 100) } else { short(2) }
+        } else {
+            match event_type {
+                4 => short(2),
+                5 => short(0xE).map(|s| s * 100),
+                _ => None,
+            }
+        }
+    }
+}
+
 /// A profile: its slot's name and byte `+0x11`, and its bank.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Profile {
@@ -234,6 +319,108 @@ impl Profile {
         let (money, earned) = self.money(c);
         put(&mut self.bank[RECORD * c..], 0xAC4, money.wrapping_add(amount) as u32);
         put(&mut self.bank[RECORD * c..], 0xAC8, earned.wrapping_add(amount) as u32);
+    }
+
+    /// `charsave_set_medal` (`0x152598`): a medal (0 platinum … 3 bronze)
+    /// won at the event whose result record is `slot` (`result_slot`,
+    /// `0x14AB68`; 26 none) of `event_type`, on `peak` (the event record's
+    /// `+0x54`). Nothing for no medal (0xFF) or no record. The record
+    /// played; a gold or platinum counted (`+2`); a held medal replaced only
+    /// by a better one (true then); a first medal counted toward its peak,
+    /// a race's at `+0xBA0` + peak × 8, a trick event's (types 1–3) at
+    /// `+0xBA4` + peak × 8 (words), and kept (true).
+    pub fn set_medal(&mut self, c: usize, slot: usize, event_type: u8, peak: usize, medal: u8) -> bool {
+        if medal == 0xFF || slot >= 26 {
+            return false;
+        }
+        let r = &mut self.bank[RECORD * c..RECORD * (c + 1)];
+        let at = 0xAD0 + 8 * slot;
+        r[at] = 1;
+        if medal < 2 {
+            let golds = u16::from_le_bytes([r[at + 2], r[at + 3]]).wrapping_add(1);
+            r[at + 2..at + 4].copy_from_slice(&golds.to_le_bytes());
+        }
+        let held = r[at + 1];
+        if held != 0xFF {
+            if (medal as i8) < (held as i8) {
+                r[at + 1] = medal;
+                return true;
+            }
+            return false;
+        }
+        let count = match event_type {
+            0 => Some(0xBA0),
+            1..=3 => Some(0xBA4),
+            _ => None,
+        };
+        if let Some(o) = count {
+            let o = o + 8 * peak;
+            put(r, o, word(r, o).wrapping_add(1));
+        }
+        r[at + 1] = medal;
+        true
+    }
+
+    /// `newplayer_difficulty_up` (`0x147D20`): the counter of a difficulty
+    /// (`which` 0 the freestyle one, `+0x284`/`+0x286`; else the race's,
+    /// `+0x280`/`+0x282`) one up; at 2 the difficulty rises (to at most 2)
+    /// and the counter goes back to 0.
+    pub fn difficulty_up(&mut self, c: usize, which: usize) {
+        let (mut d, n) = self.difficulty(c, which);
+        let mut n = n.wrapping_add(1);
+        if n > 1 {
+            if d < 2 {
+                d += 1;
+            }
+            n = 0;
+        }
+        self.set_difficulty(c, which, d, n);
+    }
+
+    /// `newplayer_difficulty_down` (`0x147E18`): the counter one down; at
+    /// −2 the difficulty falls (to at least 0) and the counter goes back
+    /// to 0.
+    pub fn difficulty_down(&mut self, c: usize, which: usize) {
+        let (mut d, n) = self.difficulty(c, which);
+        let mut n = n.wrapping_sub(1);
+        if n < -1 {
+            if d > 0 {
+                d -= 1;
+            }
+            n = 0;
+        }
+        self.set_difficulty(c, which, d, n);
+    }
+
+    fn set_difficulty(&mut self, c: usize, which: usize, d: i16, n: i16) {
+        let o = RECORD * c + if which == 0 { 0x284 } else { 0x280 };
+        self.bank[o..o + 2].copy_from_slice(&d.to_le_bytes());
+        self.bank[o + 2..o + 4].copy_from_slice(&n.to_le_bytes());
+    }
+
+    /// `reward_event_result` (`0x159258`) as far as the port has it: the
+    /// event's prize for the medal (`econ_prize`); a medal no better than
+    /// the one held (`reward_meets`, `0x156AD0`) recorded and half the prize
+    /// paid (the unsigned halving), a better one paid in full and recorded
+    /// (`charsave_set_medal`); the money through `reward_pay_prize`
+    /// (`0x159888`: the character's money and earnings). Returns the prize
+    /// paid, which the Reward interface keeps at `+0x10` (and the medal at
+    /// `+0x14`). The milestones (an event's first gold, a path done, the
+    /// mountain mastered, the earnings goals), the path notices at `+0x278`
+    /// and the PDA's messages (`0x1E1E18`, `0x1E1C58`, `0x1E23B8`) aren't
+    /// here (`docs/deviations.md`, *The back end*).
+    pub fn event_result(&mut self, c: usize, econ: &Economy, at: EventAt, medal: u8) -> u32 {
+        let held = self.result(c, at.slot).1;
+        let mut prize = econ.prize(medal, at.event, at.event_type);
+        if !reward_meets(held, medal) {
+            self.set_medal(c, at.slot, at.event_type, at.peak, medal);
+            prize >>= 1;
+            self.add_money(c, prize as i32);
+        } else {
+            self.add_money(c, prize as i32);
+            self.set_medal(c, at.slot, at.event_type, at.peak, medal);
+        }
+        prize
     }
 
     /// A peak's medal counts (`+0xBA0` + peak × 8: its races, then its
@@ -451,6 +638,34 @@ mod tests {
         assert_eq!(crc16(&[2], 0), 0xC181);
         assert_eq!(crc16(&[3], 0), 0x0140);
         assert_eq!(crc16(b"123456789", 0), 0xBB3D);
+    }
+
+    #[test]
+    fn medals_money_and_the_drifting_difficulty() {
+        let mut p = Profile::new_career("PLAYER 1", &tables());
+        let econ = Economy { prizes: vec![(0, [250, 100, 50, 25])], targets: vec![0, 150] };
+        // Snow Jam (event 0, a race: record 12, peak 1): silver pays 5,000.
+        let at = EventAt { event: 0, event_type: 0, slot: 12, peak: 0 };
+        assert_eq!(econ.platinum_target(0, 0), Some(150));
+        assert_eq!(p.event_result(4, &econ, at, 2), 5000);
+        assert_eq!(p.money(4), (5000, 5000));
+        assert_eq!(p.result(4, 12), (1, 2, 0, 0));
+        assert_eq!(word(p.record(4), 0xBA0), 1);
+        // Silver again pays half; gold in full, counted, kept.
+        assert_eq!(p.event_result(4, &econ, at, 2), 2500);
+        assert_eq!(p.event_result(4, &econ, at, 1), 10_000);
+        assert_eq!(p.result(4, 12), (1, 1, 1, 0));
+        assert_eq!(p.money(4).0, 17_500);
+        assert_eq!(word(p.record(4), 0xBA0), 1);
+        // The race's difficulty: two wins up, then two losses down.
+        p.difficulty_up(4, 1);
+        assert_eq!(p.difficulty(4, 1), (1, 1));
+        p.difficulty_up(4, 1);
+        assert_eq!(p.difficulty(4, 1), (2, 0));
+        p.difficulty_down(4, 1);
+        p.difficulty_down(4, 1);
+        assert_eq!(p.difficulty(4, 1), (1, 0));
+        assert_eq!(p.difficulty(4, 0), (1, 0));
     }
 
     #[test]

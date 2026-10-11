@@ -183,6 +183,89 @@ pub(crate) fn trick_event(args: &Args, setup: &crate::mode::RaceSetup, you: &str
     Some(Trick { event: ev, table, seat, rng })
 }
 
+/// World Circuit's race in heats (handler 1, `ssx3_ride::event::RaceEvent`)
+/// and what its set-up reads again for each heat.
+pub(crate) struct Heats {
+    pub(crate) event: ssx3_ride::event::RaceEvent,
+    seat: ssx3_ride::event::Seat,
+    /// The race's generator (`0x4C8F48`), seeded once a load.
+    rng: ssx3_ride::rand::Rand,
+    /// The event (its index), for the medal and the prize.
+    pub(crate) id: u8,
+    /// The results taken this heat (`race_results` at the last human's
+    /// finish).
+    pub(crate) taken: bool,
+}
+
+impl Heats {
+    /// The rider each slot draws: its character's (a slot of 10–16 is worn
+    /// over its base character, the player's, whose rider the port draws:
+    /// `docs/deviations.md`).
+    pub(crate) fn riders(&self) -> Vec<String> {
+        (0..=self.event.ai_on_course()).map(|k| crate::frontend::RIDERS[self.event.characters[k].clamp(0, 9) as usize].to_string()).collect()
+    }
+}
+
+/// World Circuit's race (the set-up's mode 0, kind 0): handler 1 made
+/// (`gamemode_select`, `gmhandler_reset`) and set up for its first heat
+/// (`gmhandler_heats_setup`), the riders seated from the race's generator.
+pub(crate) fn race_event(args: &Args, setup: &crate::mode::RaceSetup, you: &str, mut rng: ssx3_ride::rand::Rand) -> Option<Heats> {
+    let (event, kind, _) = setup.event(args)?;
+    if kind != ssx3_ride::event::kind::RACE || setup.mode(args) != 0 {
+        return None;
+    }
+    let character = ssx3_ride::board::character(you).unwrap_or(4);
+    let code = ssx3_hud::eventselect::EVENTS.get(usize::from(event)).map_or("", |e| e.1);
+    let seat = ssx3_ride::event::Seat {
+        character: character as i32,
+        character_override: 0,
+        rival: ssx3_ride::rivals::event_rival(code, character) as i32,
+        difficulty: 1,
+    };
+    let mut ev = ssx3_ride::event::RaceEvent::new(0);
+    ev.setup(&seat, &mut rng);
+    Some(Heats { event: ev, seat, rng, id: event, taken: false })
+}
+
+/// The racers a heat seated anew drawn as their new characters: the old
+/// model taken down, the new one made where the racer stands.
+#[allow(clippy::too_many_arguments)]
+fn reseat(
+    mut commands: Commands,
+    ride: Option<ResMut<Ride>>,
+    roots: Query<(Entity, &RacerIndex)>,
+    args: Res<Args>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<crate::gs::RiderMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+    mut bindposes: ResMut<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
+) {
+    let Some(mut ride) = ride else { return };
+    if ride.reseat.is_empty() {
+        return;
+    }
+    let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted")).to_path_buf();
+    for k in std::mem::take(&mut ride.reseat) {
+        for (e, i) in &roots {
+            if i.0 == k {
+                commands.entity(e).despawn();
+            }
+        }
+        let b = &ride.race.racers[k].board;
+        let (feet, facing) = (crate::world::to_bevy(b.pos.to_array()), dir_to_bevy(b.heading));
+        let name = ride.names[k].clone();
+        match crate::rider::spawn(&mut commands, &mut meshes, &mut materials, &mut images, &mut bindposes, &extracted, &name, feet, facing) {
+            Ok((root, _)) => {
+                commands.entity(root).insert(RacerIndex(k));
+                if args.clip.is_none() {
+                    commands.entity(root).insert((crate::rider::Clips::default(), crate::rider::Lean::default()));
+                }
+            }
+            Err(e) => error!("rider {name}: {e}"),
+        }
+    }
+}
+
 /// The animation viewer's scale for its rider (Zoe's size); the race draws
 /// each rider at its own (`Board::size`, the character's).
 pub const SCALE: f32 = 0.85;
@@ -194,7 +277,7 @@ impl Plugin for RidePlugin {
             .init_race_resource::<CameraChoices>()
             .add_systems(Startup, crate::procon::connect)
             .add_systems(PreUpdate, crate::procon::poll)
-            .add_systems(Update, sync_clips.before(crate::rider::animate).in_set(crate::mode::RaceSystems))
+            .add_systems(Update, (reseat, sync_clips).chain().before(crate::rider::animate).in_set(crate::mode::RaceSystems))
             .add_systems(Update, (read_input, toggles, place_visuals, chase_camera, hud, fade, crate::nis::bars).chain().in_set(RideFrame).after(crate::rider::animate).in_set(crate::mode::RaceSystems))
             .init_race_resource::<crate::ride_sound::RideSounds>()
             // The race's tick, held while the camera's view isn't streamed in
@@ -286,6 +369,11 @@ pub struct Ride {
     pub(crate) names: Vec<String>,
     /// The trick event's handler, when the event is one the port runs.
     pub(crate) trick: Option<Trick>,
+    /// World Circuit's race in heats.
+    pub(crate) heats: Option<Heats>,
+    /// The racers whose character a heat's seating changed, to be drawn
+    /// anew ([`reseat`]).
+    pub(crate) reseat: Vec<usize>,
 }
 
 /// The players' chosen cameras (`camera::Choices`), outside any race as the
@@ -372,6 +460,7 @@ pub fn setup(
     trace: Option<crate::trace_view::Trace>,
     rules: ssx3_ride::rules::Rules,
     trick: Option<Trick>,
+    heats: Option<Heats>,
     game_rand: ssx3_ride::rand::Rand,
     career: &crate::save::Career,
 ) -> Result<Vec<(Vec3, Vec3)>, String> {
@@ -517,6 +606,8 @@ pub fn setup(
         cine,
         names: riders.iter().map(|s| s.to_string()).collect(),
         trick,
+        heats,
+        reseat: Vec::new(),
     });
     Ok(starts)
 }
@@ -816,6 +907,30 @@ pub(crate) fn restart(ride: &mut Ride, scripts: Option<&mut crate::world::WorldS
     race.rand = rand;
     if let Some(t) = &mut ride.trick {
         t.setup_again(&mut race);
+    }
+    // World Circuit's heats: the handler set up again (the next heat, or
+    // this one again), and each AI slot's character written (state 1's
+    // enter, or the retry's), the riders placed again by their sizes.
+    if let Some(h) = &mut ride.heats {
+        h.event.setup(&h.seat, &mut h.rng);
+        h.taken = false;
+        let riders = h.riders();
+        let mut changed = false;
+        for (k, name) in riders.iter().enumerate().skip(1) {
+            if ride.names.get(k) != Some(name) {
+                let r = &mut race.racers[k];
+                r.board.goofy = ssx3_ride::board::goofy(name);
+                r.board.character = ssx3_ride::board::character(name).unwrap_or(0);
+                ride.reseat.push(k);
+                changed = true;
+            }
+        }
+        if changed {
+            let code = ssx3_ride::rivals::course_code(&ride.world, ride.location);
+            race.set_ai_stats(code.as_deref().map_or(0, ssx3_ride::stats::event_peak));
+            race.restart_riders(&ride.world);
+            ride.names = riders;
+        }
     }
     ride.race = race;
     ride.prev = ride.race.racers.iter().map(|r| r.board.clone()).collect();

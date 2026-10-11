@@ -598,6 +598,370 @@ impl TrickEvent {
     }
 }
 
+/// `0x238AD0` on the results: the slots ranked by time, fastest first
+/// (`qsort` by `0x245B88`, the results compared unsigned, ascending), then
+/// the places, the order's inverse.
+pub fn rank_times(results: &[i32; 10], n: usize) -> ([usize; 10], [usize; 10]) {
+    let mut order: [usize; 10] = std::array::from_fn(|i| i);
+    qsort(&mut order[..n], &|&a, &b| (results[a] as u32).cmp(&(results[b] as u32)));
+    let mut places: [usize; 10] = std::array::from_fn(|i| i);
+    for (place, &slot) in order[..n].iter().enumerate() {
+        places[slot] = place;
+    }
+    (order, places)
+}
+
+/// A race's time for a rider that didn't finish (`race_results`: 360,000
+/// ticks, with its DNF mark).
+pub const DNF_TICKS: i32 = 360_000;
+
+/// What a race's heat did to the player's race difficulty
+/// (`newplayer_difficulty_up`/`_down` with 1, `+0x280`; World Circuit only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Drift {
+    Up,
+    Down,
+}
+
+/// Handler 1, races in heats (vtable `0x47C988`, 0xD0 bytes;
+/// `docs/code/gameflow.md`, *Seating*; `docs/code/race.md`, *Results*), and
+/// the `GameModeMan` fields it keeps. Quick Play runs the final alone; World
+/// Circuit runs a qualifier, a semi-final and the final, each of six riders,
+/// the first three of a heat going through.
+#[derive(Debug, Clone)]
+pub struct RaceEvent {
+    /// The set-up's mode (`0x535611`: 0 World Circuit).
+    pub mode: u8,
+    /// `+0x00`: the heat (1–3); `+0x70`, `+0x74` the next and the last.
+    pub heat: i32,
+    pub next: i32,
+    pub last: i32,
+    /// `+0x10`, `+0x14`: the riders after the player and the humans among
+    /// them (state 1's enter puts `+0x10` − `+0x14` AI riders on).
+    pub riders: i32,
+    pub humans: i32,
+    /// `+0x18`…, `+0x40`…: each slot's character and override (10–16 are
+    /// worn over a base character, the player's).
+    pub characters: [i32; 10],
+    pub overrides: [i32; 10],
+    /// `+0x84`: a new event (seat the riders); `+0x98` heats continuing
+    /// (the final); `+0x9C` the event done.
+    pub fresh: bool,
+    pub heats_on: bool,
+    pub done: bool,
+    /// The handler's `+0x08`, `+0x0C`: the semi-final's and the final's
+    /// seats taken (a retry keeps them).
+    pub seated: [bool; 2],
+    /// `+0x10` + (heat − 1) × 0x18: each heat's six characters.
+    pub seats: [[i32; 6]; 3],
+    /// `+0x58` + (heat − 1) × 0x28: each heat's times by slot, in ticks.
+    pub rows: [[i32; 10]; 3],
+    /// The results (`0x536040`), the order (`0x536108`), the places
+    /// (`0x536130`), the DNF marks (`0x5360A8`).
+    pub results: [i32; 10],
+    pub order: [usize; 10],
+    pub places: [usize; 10],
+    pub dnf: [bool; 10],
+    /// The player's `+0x100` as the results leave it (through), once they
+    /// have run.
+    pub through: Option<bool>,
+}
+
+/// `memset(…, 9, …)` on a word: 0x09090909.
+const NINES: i32 = 0x0909_0909;
+
+impl RaceEvent {
+    /// The handler chosen (`gamemode_select` → handler 1; `gmhandler_reset`
+    /// `0x238B58`: the heat and `+0x70` 0, `+0x84` 1).
+    pub fn new(mode: u8) -> Self {
+        RaceEvent {
+            mode,
+            heat: 0,
+            next: 0,
+            last: 0,
+            riders: 0,
+            humans: 0,
+            characters: [-1; 10],
+            overrides: [0; 10],
+            fresh: true,
+            heats_on: false,
+            done: false,
+            seated: [false; 2],
+            seats: [[0; 6]; 3],
+            rows: [[0; 10]; 3],
+            results: [0; 10],
+            order: std::array::from_fn(|i| i),
+            places: std::array::from_fn(|i| i),
+            dnf: [false; 10],
+            through: None,
+        }
+    }
+
+    /// The AI riders on the course.
+    pub fn ai_on_course(&self) -> usize {
+        (self.riders - self.humans).max(0) as usize
+    }
+
+    /// Handler 1's set-up (`gmhandler_heats_setup`, `0x239FE0`, each time
+    /// the event is set up: `gamemode_init_handler`). The heat is the next
+    /// (`+0x70`); outside World Circuit always the final, its seats taken
+    /// anew when the handler's `+0x0C` is clear. Heat 2 seats the player
+    /// and the qualifier's first three; the final the player, the event's
+    /// rival and the semi-final's first three (World Circuit); heat 0 or 1
+    /// starts the event, seating everyone when `+0x84` asks
+    /// (`gmhandler_seat_shuffle`).
+    pub fn setup(&mut self, seat: &Seat, rng: &mut Rand) {
+        self.done = false;
+        self.through = None;
+        self.heat = self.next;
+        if self.mode != 0 && self.heat != 3 {
+            self.heat = 3;
+            self.seated[1] = false;
+        }
+        match self.heat {
+            2 => {
+                self.humans = 0;
+                self.riders = 5;
+                self.heats_on = false;
+                if !self.seated[0] {
+                    self.seats[1][0] = seat.character;
+                    self.take_leaders(1, 1);
+                    self.seat_heat(seat);
+                }
+                self.last = 2;
+                self.next = 2;
+                self.results = [NINES; 10];
+                self.places = [0; 10];
+                self.rows[1] = [NINES; 10];
+                self.fresh = false;
+                self.seated = [true, false];
+            }
+            h if h < 3 => {
+                if h < 0 {
+                    return;
+                }
+                self.heats_on = false;
+                self.riders = 5;
+                self.heat = 1;
+                self.humans = 0;
+                if self.fresh {
+                    self.seat_shuffle(seat, rng);
+                    self.seat_heat(seat);
+                }
+                self.rows = [[NINES; 10]; 3];
+                self.clear_results();
+                self.next = 1;
+                self.last = 1;
+                self.fresh = false;
+                self.seated = [false, false];
+            }
+            3 => {
+                self.riders = 5;
+                self.heats_on = true;
+                self.humans = 0;
+                if !self.seated[1] {
+                    if self.mode == 0 {
+                        self.seats[2][0] = seat.character;
+                        self.seats[2][1] = seat.rival;
+                        self.take_leaders(2, 2);
+                        self.seat_heat(seat);
+                    } else {
+                        self.seat_shuffle(seat, rng);
+                        self.heat = 1;
+                        self.seat_heat(seat);
+                        self.heat = 3;
+                        self.rows = [[NINES; 10]; 3];
+                        self.clear_results();
+                    }
+                }
+                self.last = 3;
+                self.next = 3;
+                self.results = [NINES; 10];
+                self.places = [9; 10];
+                self.rows[2] = [NINES; 10];
+                self.fresh = false;
+                self.seated = [false, true];
+            }
+            _ => {}
+        }
+    }
+
+    /// The last heat's first three by the order (`0x536108`), but the
+    /// player's slot, each slot's override if it has one else its
+    /// character, into heat `into`'s seats from `from`.
+    fn take_leaders(&mut self, into: usize, from: usize) {
+        let mut at = from;
+        for &slot in &self.order[..3] {
+            if slot == 0 || at >= 6 {
+                continue;
+            }
+            self.seats[into][at] = if self.overrides[slot] != 0 { self.overrides[slot] } else { self.characters[slot] };
+            at += 1;
+        }
+    }
+
+    /// The handler's `+0x2C` (`0x238C80`): the places to 9, the times to
+    /// 0x09090909, the DNF marks cleared.
+    fn clear_results(&mut self) {
+        self.results = [NINES; 10];
+        self.places = [9; 10];
+        self.dnf = [false; 10];
+    }
+
+    /// `gmhandler_seat_shuffle` (`0x23A3C8`): two characters of 10–16 drawn
+    /// (a = r % 7 + 10; b = r % 6 + 10, one more when at or past a), then
+    /// the characters 0–9 but the player's and the rival's; the ten
+    /// shuffled (`race_rng_shuffle`) and dealt: the qualifier's five after
+    /// the player, the semi-final's last three, the final's last two.
+    fn seat_shuffle(&mut self, seat: &Seat, rng: &mut Rand) {
+        let a = (rng.draw() % 7 + 10) as i32;
+        let mut b = (rng.draw() % 6 + 10) as i32;
+        if b >= a {
+            b += 1;
+        }
+        let mut list = vec![a, b];
+        list.extend((0..10).filter(|&c| c != seat.character && c != seat.rival));
+        list.truncate(10);
+        shuffle(&mut list, rng);
+        let at = |i: usize| list.get(i).copied().unwrap_or(-1);
+        self.seats[0][0] = seat.character;
+        for k in 0..5 {
+            self.seats[0][1 + k] = at(k);
+        }
+        for k in 0..3 {
+            self.seats[1][3 + k] = at(5 + k);
+        }
+        self.seats[2][4] = at(8);
+        self.seats[2][5] = at(9);
+    }
+
+    /// `gmhandler_seat_heat` (`0x23A540`): the heat's six seats (heat at
+    /// least 1) into the slots: a character below 10 as itself, with no
+    /// override; one of 10 and up as the override over the player's
+    /// character. The player's slot's override is its own (`0x147410`).
+    fn seat_heat(&mut self, seat: &Seat) {
+        let h = (self.heat.max(1) - 1).min(2) as usize;
+        for k in 0..6 {
+            let c = self.seats[h][k];
+            if c < 10 {
+                self.characters[k] = c;
+                self.overrides[k] = 0;
+            } else {
+                self.characters[k] = seat.character;
+                self.overrides[k] = c;
+            }
+        }
+        self.overrides[0] = seat.character_override;
+    }
+
+    /// `race_results` (`0x23A638`) once the race is over, at the finish of
+    /// the last human: each slot's time in ticks (finished or projected;
+    /// [`DNF_TICKS`] with its mark for one that didn't finish) into the
+    /// heat's row and the results, ranked (`0x238AD0`); then by the
+    /// player's place: in the first three the next heat (the final won:
+    /// `+0x84` and the final again), else this heat again with its seats
+    /// kept; the final decides the event (`+0x9C`), and in World Circuit a
+    /// final in the first three ends it (`+0x70` = 0: the next set-up seats
+    /// a new one). World Circuit drifts the race difficulty: up for a win by
+    /// more than 600, 300 or 180 ticks (qualifier, semi-final, final; the
+    /// second slot's time less the player's, unsigned), down for a failed
+    /// qualifier, fifth or sixth in the semi-final, last in the final.
+    pub fn results(&mut self, times: &[(i32, bool)]) -> Option<Drift> {
+        let row = (self.heat - 1).clamp(0, 2) as usize;
+        let n = (self.riders + 1).clamp(0, 10) as usize;
+        for (k, &(t, dnf)) in times.iter().enumerate().take(n) {
+            self.rows[row][k] = if dnf { DNF_TICKS } else { t };
+            self.dnf[k] = dnf;
+        }
+        for k in 0..n {
+            self.results[k] = self.rows[row][k];
+        }
+        (self.order, self.places) = rank_times(&self.results, n);
+        let place = self.places[0];
+        self.last = self.next;
+        let wc = self.mode == 0;
+        let mut drift = None;
+        if place < 3 {
+            self.next = self.heat + 1;
+            self.through = Some(true);
+            if self.heat == 3 {
+                self.fresh = true;
+                self.next = 3;
+            }
+            if wc {
+                let margin = self.results[1].wrapping_sub(self.results[0]) as u32;
+                let wide = match self.heat {
+                    h if h <= 1 => margin > 600,
+                    2 => margin > 300,
+                    _ => margin > 180,
+                };
+                if place == 0 && wide {
+                    drift = Some(Drift::Up);
+                }
+                if self.heat != 3 {
+                    return drift;
+                }
+                self.last = 0;
+                self.next = 0;
+            }
+        } else {
+            self.next = self.heat;
+            self.seated = [true, true];
+            self.through = Some(false);
+            if wc {
+                let down = match self.heat {
+                    h if h <= 1 => true,
+                    2 => place >= 4,
+                    _ => place == 5,
+                };
+                if down {
+                    drift = Some(Drift::Down);
+                } else if self.heat != 3 {
+                    return None;
+                }
+            }
+        }
+        if self.heat == 3 {
+            self.done = true;
+        }
+        drift
+    }
+}
+
+/// `score_medal_for_place` (`0x155398`): first place gold (1), second
+/// silver (2), third bronze (3), else none (0xFF).
+pub fn medal_for_place(place: usize) -> u8 {
+    match place {
+        0 => 1,
+        1 => 2,
+        2 => 3,
+        _ => 0xFF,
+    }
+}
+
+/// `score_event_finished` (`0x154F58`) for a player's rider in World
+/// Circuit outside free ride: the place's medal (a rival challenge's,
+/// types 4 and 5, gold for a win, else none), platinum (0) when the
+/// result beats `platinum` (a time at or under its seconds × 60 in races
+/// and rival time challenges, a score at or over it elsewhere). None
+/// without a medal.
+pub fn event_medal(place: usize, event_type: u8, result: i32, platinum: Option<i32>) -> Option<u8> {
+    let mut medal = medal_for_place(place);
+    if (4..6).contains(&event_type) {
+        medal = if place == 0 { 1 } else { 0xFF };
+    }
+    if medal == 0xFF {
+        return None;
+    }
+    if let Some(t) = platinum {
+        let missed = if event_type == 0 || event_type == 4 { t * 60 < result } else { result < t };
+        if !missed {
+            medal = 0;
+        }
+    }
+    Some(medal)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -687,5 +1051,71 @@ mod tests {
         let (order, places) = rank(&r, 4);
         assert_eq!(&order[..4], &[1, 2, 0, 3]);
         assert_eq!(&places[..4], &[2, 0, 1, 3]);
+    }
+
+    /// Zoe (4) at Snow Jam, Mac (3) the rival.
+    const ZOE: Seat = Seat { character: 4, character_override: 0, rival: 3, difficulty: 1 };
+
+    /// Six times in ticks, the player's `p`, the others 10,000 on.
+    fn times(p: i32) -> Vec<(i32, bool)> {
+        (0..6).map(|k| (if k == 0 { p } else { 10_000 + 100 * k }, false)).collect()
+    }
+
+    #[test]
+    fn world_circuit_races_a_qualifier_a_semi_final_and_the_final() {
+        let mut e = RaceEvent::new(0);
+        let mut rng = Rand::seeded(11);
+        e.setup(&ZOE, &mut rng);
+        assert_eq!((e.heat, e.next, e.ai_on_course()), (1, 1, 5));
+        // The qualifier: you and five drawn, two of them from 10–16, never
+        // you or the rival; the rival waits for the final.
+        let q = e.seats[0];
+        assert_eq!(q[0], 4);
+        assert!(q[1..].iter().all(|&c| c != 4 && c != 3 && (0..17).contains(&c)));
+        let all: Vec<i32> = q[1..].iter().chain(&e.seats[1][3..]).chain(&e.seats[2][4..]).copied().collect();
+        assert_eq!(all.iter().filter(|&&c| c >= 10).count(), 2);
+        for (k, &c) in q.iter().enumerate().skip(1) {
+            let expect = if c >= 10 { (4, c) } else { (c, 0) };
+            assert_eq!((e.characters[k], e.overrides[k]), expect);
+        }
+        // Fourth: the qualifier again, its seats kept; the difficulty down.
+        assert_eq!(e.results(&times(10_350)), Some(Drift::Down));
+        assert_eq!((e.places[0], e.next, e.through, e.done), (3, 1, Some(false), false));
+        e.setup(&ZOE, &mut rng);
+        assert_eq!((e.heat, e.seats[0]), (1, q));
+        // First, by 700 ticks: on to the semi-final, the difficulty up.
+        assert_eq!(e.results(&times(9_400)), Some(Drift::Up));
+        assert_eq!((e.next, e.through), (2, Some(true)));
+        let (second, third) = (e.order[1], e.order[2]);
+        e.setup(&ZOE, &mut rng);
+        assert_eq!(e.heat, 2);
+        let s = e.seats[1];
+        assert_eq!(&s[..3], &[4, q[second], q[third]]);
+        // Second in the semi-final: on to the final, no drift.
+        assert_eq!(e.results(&times(10_150)), None);
+        e.setup(&ZOE, &mut rng);
+        assert_eq!((e.heat, e.heats_on, e.seats[2][1]), (3, true, 3));
+        // Third in the final: done, a new event next time.
+        assert_eq!(e.results(&times(10_250)), None);
+        assert_eq!((e.done, e.next, e.places[0]), (true, 0, 2));
+        assert_eq!(event_medal(2, 0, 10_250, Some(150)), Some(3));
+        // Under 2:30 is platinum.
+        assert_eq!(event_medal(0, 0, 8_999, Some(150)), Some(0));
+        assert_eq!(event_medal(3, 0, 8_999, Some(150)), None);
+    }
+
+    #[test]
+    fn quick_play_races_the_final_alone() {
+        let mut e = RaceEvent::new(1);
+        let mut rng = Rand::seeded(11);
+        e.setup(&ZOE, &mut rng);
+        assert_eq!((e.heat, e.next, e.heats_on), (3, 3, true));
+        assert_eq!((e.characters[0], e.seats[0][0]), (4, 4));
+        assert_eq!(e.results(&times(10_550)), None);
+        assert!(e.done);
+        // A retry keeps the seats.
+        let seats = e.characters;
+        e.setup(&ZOE, &mut rng);
+        assert_eq!(e.characters, seats);
     }
 }

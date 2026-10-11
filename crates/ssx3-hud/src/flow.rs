@@ -25,8 +25,12 @@ pub enum Event {
     Countdown,
     /// The rivalries decay (the finish, races: `aggression_decay`).
     Decay,
-    /// The race is left for the front end (`race_leave`).
+    /// The race is left for the front end (`race_leave(…, 0)`).
     Leave,
+    /// The race is left for the next (`race_leave(…, 1)`: PreGameLoad,
+    /// cGameLoadScreen and the GameModule again), with the event the map
+    /// chose written into NewRace (`map_event` in mode 1).
+    NextEvent(crate::eventselect::Chosen),
     /// Each view's chase camera made anew on the camera its player chose, at
     /// once (`cam_ctrl_recreate`, `0x162300`: the finish's leave).
     CameraRecreate,
@@ -191,12 +195,16 @@ impl Flow {
             self.overlays.pause();
         }
         self.overlays.tick(ctx, input);
+        // The front end's async loader, which `gamemodule_tick` runs near
+        // its end too (`fe_async_tick` at `0x230E50`): the map's picture.
+        self.overlays.textures.tick();
         for r in std::mem::take(&mut self.overlays.requests) {
             match r {
                 Request::Restart => self.restart_in_place(nis),
                 // The replay ended, `0x238220`, state 13 at once.
                 Request::Retry => self.set_state(13, 0, true, race, nis),
                 Request::Leave => self.events.push(Event::Leave),
+                Request::NextEvent(c) => self.events.push(Event::NextEvent(c)),
                 // `0x231310` on the state, its `gamestate_go_next`
                 // (`0x233978`): the state's next with its parameter, unless
                 // the next is 0.
@@ -253,9 +261,17 @@ impl Flow {
             // `gamestate_start_enter` (`0x235498`): World Circuit outside the
             // back country rides on at once (4); else state 1 (parameter 0).
             10 => {
-                if self.overlays.info.mode == 0 {
+                if self.overlays.info.mode != 0 {
+                    1
+                } else if self.overlays.info.kind == 4 {
                     4
                 } else {
+                    // A World Circuit event the port races from its load:
+                    // as riding into its start (`section_enter_event`,
+                    // `0x22D6B8`, from free ride's state 4) asks, state 1
+                    // with parameter 1 (`docs/deviations.md`, *The front
+                    // end*).
+                    self.next_param = 1;
                     1
                 }
             }
@@ -576,10 +592,15 @@ impl Flow {
                 8 => {
                     self.overlays.open(0x18);
                 }
-                // Next Event (the replay ended, the map, 0x21), the
-                // Multiplayer standings (0x23) and Replay (the replay menu,
-                // 0x11, with the replay): screens the port hasn't.
-                3 | 4 | 6 => {}
+                // Next Event: the replay ended, the map in mode 1
+                // (gp−0xB5C = 1) over the race (0x21).
+                3 => {
+                    self.overlays.map.mode = 1;
+                    self.overlays.open(0x21);
+                }
+                // The Multiplayer standings (0x23) and Replay (the replay
+                // menu, 0x11, with the replay): screens the port hasn't.
+                4 | 6 => {}
                 // Any other choice goes on as the top times do.
                 _ => self.after_top_times(),
             },
@@ -814,6 +835,46 @@ mod tests {
         let stopped = to_results(&mut f, &ctx);
         run(&mut f, &ctx, 60, &stopped);
         assert!(f.overlays.showing(0xB) && !f.overlays.showing(0xF));
+    }
+
+    #[test]
+    fn retail_next_event_opens_the_map_and_leaves_for_the_race_chosen() {
+        let Some(r) = retail() else { return };
+        let ctx = Ctx { lui: &r.a.textures, strings: &r.strings, fonts: [&r.a.fefont, &r.a.hudfont] };
+        let mut f = Flow::new(Overlays::default());
+        f.overlays.info = info();
+        let stopped = to_results(&mut f, &ctx);
+        run(&mut f, &ctx, 60, &stopped);
+        assert!(f.overlays.showing(0xB));
+        // Quick Play's menu waits on Restart; up to Next Event, chosen.
+        let up = Input { dirs: [true, false, true, false], ..Input::default() };
+        f.tick(&ctx, &up, false, &stopped);
+        f.tick(&ctx, &NEXT, false, &stopped);
+        run(&mut f, &ctx, 120, &stopped);
+        assert!(f.overlays.showing(0x21) && !f.overlays.showing(0xB));
+        assert_eq!(f.overlays.map.mode, 1);
+        assert!(drawn(&mut f, &ctx) > 0);
+        // Back from the peaks: the map closes and the standings come back.
+        f.tick(&ctx, &Input { previous: true, ..Input::default() }, false, &stopped);
+        run(&mut f, &ctx, 120, &stopped);
+        assert!(!f.overlays.showing(0x21) && f.overlays.showing(0xB));
+        // Again (set up again, the standings' first screen takes the input,
+        // its menu still on Next Event: `uistack_step`), and Peak 1, Race,
+        // down to Metro-City: the race left for it.
+        f.tick(&ctx, &NEXT, false, &stopped);
+        run(&mut f, &ctx, 120, &stopped);
+        assert!(f.overlays.showing(0x21));
+        f.tick(&ctx, &NEXT, false, &stopped);
+        run(&mut f, &ctx, 5, &stopped);
+        assert_eq!(f.overlays.map.level, 1);
+        f.tick(&ctx, &NEXT, false, &stopped);
+        run(&mut f, &ctx, 5, &stopped);
+        assert_eq!((f.overlays.map.level, f.overlays.map.category), (2, 0));
+        f.events.clear();
+        f.tick(&ctx, &DOWN, false, &stopped);
+        f.tick(&ctx, &NEXT, false, &stopped);
+        let chosen = crate::eventselect::Chosen { event: 1, kind: 0, event_type: 0 };
+        assert_eq!(f.events, [Event::NextEvent(chosen)]);
     }
 
     #[test]

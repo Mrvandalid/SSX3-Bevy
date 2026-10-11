@@ -104,6 +104,19 @@ impl Setup {
     pub fn peak(&self) -> u8 {
         eventselect::EVENTS.get(usize::from(self.event)).map_or(0, |e| e.2)
     }
+
+    /// The map's choice written into NewRace in its mode 1 (`map_event`,
+    /// `0x2018F0`, over the race: the standings' Next Event): the event
+    /// (`0x535608`), its kind and type; the 32 bytes of rules at
+    /// `0x5302B8` cleared when the kind changed.
+    pub fn choose(&mut self, c: eventselect::Chosen) {
+        if c.kind != self.kind {
+            self.rules = Rules::default();
+        }
+        self.event = c.event;
+        self.kind = c.kind;
+        self.event_type = c.event_type;
+    }
 }
 
 /// The rules of the 32 bytes at `0x5302B8` (cleared by the main menu's
@@ -343,6 +356,12 @@ impl Frontend {
     /// The race setup.
     pub fn setup_now(&self) -> &Setup {
         &self.core.setup
+    }
+
+    /// The race setup as the race left it (the back end's, which the map
+    /// over a race writes too: `Setup::choose`).
+    pub fn set_setup(&mut self, setup: Setup) {
+        self.core.setup = setup;
     }
 
     /// What the front end asked since last taken.

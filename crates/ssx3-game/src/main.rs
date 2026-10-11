@@ -40,7 +40,10 @@
 //! `--event ABA1` races that event (Quick Play), on its course unless
 //! `--ride` names a location: a trick event (slope style `ASS1`, big air
 //! `ABA1`, half pipe `BHP1`…; `ssx3_ride::event`) with its time limit, its
-//! AI's drawn scores, slope style's AI rider and its screens.
+//! AI's drawn scores, slope style's AI rider and its screens. `--circuit`
+//! races it as World Circuit does: a race in three heats (the qualifier,
+//! the semi-final and the final, `ssx3_ride::event::RaceEvent`), its medal
+//! and prize money into the career (`save.rs`).
 
 mod anger;
 mod anim_viewer;
@@ -160,10 +163,13 @@ pub struct Args {
     /// `ABA1`): its type and kind as the back end gives them
     /// (`newrace_type_of_event`), on its course unless `--ride` names one.
     pub event: Option<u8>,
+    /// `--circuit`: `--event` raced as World Circuit's (the set-up's mode
+    /// 0): a race in its three heats, its medal and prize into the career.
+    pub circuit: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: mods::ModSet::default(), list_mods: false, save: None, rules: ssx3_ride::rules::Rules::default(), frontend: false, event: None };
+    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: mods::ModSet::default(), list_mods: false, save: None, rules: ssx3_ride::rules::Rules::default(), frontend: false, event: None, circuit: false };
     let vec3 = |s: &str| -> Result<Vec3, String> {
         let v: Vec<f32> = s.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|e| format!("{s}: {e}"))?;
         match v[..] {
@@ -204,6 +210,10 @@ fn parse_args() -> Result<Args, String> {
             }
             "--frontend" => {
                 args.frontend = true;
+                continue;
+            }
+            "--circuit" => {
+                args.circuit = true;
                 continue;
             }
             _ => {}
