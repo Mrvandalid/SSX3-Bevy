@@ -86,6 +86,8 @@ pub enum UberOut {
     Refuse,
     /// Back through the flow.
     Back,
+    /// The rider view to play a trick's anim (event 7).
+    Preview(u16),
 }
 
 #[derive(Debug, Clone)]
@@ -413,6 +415,15 @@ impl UberTricks {
                 UberOut::None
             }
             6 => UberOut::Back,
+            // 7 (Square) on a trick: its anim (the entry's first half
+            // word) for the rider view to play, once the view is set up.
+            7 if on_tricks => {
+                let (Some(slot), Some(t)) = (Self::focused_value(screen, "MenuMain"), Self::focused_value(screen, "MenuTrick")) else { return UberOut::None };
+                match self.tables.slots.get(slot.max(0) as usize).and_then(|v| v.get(t.max(0) as usize)) {
+                    Some(e) => UberOut::Preview(e.anim),
+                    None => UberOut::None,
+                }
+            }
             _ => UberOut::None,
         }
     }

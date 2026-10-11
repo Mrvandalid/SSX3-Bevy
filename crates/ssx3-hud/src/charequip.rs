@@ -124,6 +124,12 @@ impl Wardrobe {
         self.states(c).iter().filter(|s| s.1 & 0x10 != 0).map(|s| s.0).collect()
     }
 
+    /// The items character `c` wears (flag 0x10), as a model is dressed
+    /// (empty for none known: a new career's outfit).
+    pub fn worn_items(&self, c: u8) -> Vec<i16> {
+        self.worn(c)
+    }
+
     /// The character's money (`econ_money`).
     pub fn money_of(&self, c: u8) -> i32 {
         self.money.get(usize::from(c)).copied().unwrap_or(0)
@@ -275,6 +281,18 @@ impl Equip {
 
     fn depth(&self) -> usize {
         self.folders.len() - 1
+    }
+
+    /// The folder shown and how deep (`+0xD0`, `+0x120`); the boards'
+    /// folder turns the rider view (`fe_charequip_event`: opened, its mode
+    /// 3; left, 4).
+    pub fn folder(&self) -> (i16, usize) {
+        (self.folders.last().copied().unwrap_or(ROOT), self.depth())
+    }
+
+    /// Whether `folder` is the boards' (gp−0x1F10).
+    pub fn is_boards(folder: i16) -> bool {
+        folder == BOARDS
     }
 
     fn item<'a>(&self, w: &'a Wardrobe, id: i16) -> Option<&'a Item> {

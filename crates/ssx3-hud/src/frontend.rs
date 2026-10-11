@@ -626,6 +626,8 @@ struct Core {
     /// The screen position: the options block's bytes 6 (x) and 5 (y)
     /// (`0x535016`, `0x535015`).
     screen_pos: (i8, i8),
+    /// The 3D rider views (the FEModule's `+0xB0`) and its camera.
+    views: crate::rider_view::Views,
 }
 
 /// The front end: its stack, its residents and the setup.
@@ -683,6 +685,7 @@ impl Frontend {
             flow_from: 0,
             card: memcard::CardView::default(),
             screen_pos: (0, 0),
+            views: crate::rider_view::Views::default(),
         };
         let mut fe = Frontend { stack: Vec::new(), residents: Vec::new(), core };
         for kind in [Kind::Transition, Kind::Background] {
@@ -901,8 +904,28 @@ impl Frontend {
             self.residents.insert(i, r);
         }
         self.apply_ops(ctx);
-        // After the UI: the async loader (`fe_async_tick`, `0x1A3A28`).
+        // After the UI: the rider views (`rider_views_tick`, `0x1A0640`),
+        // a character swapped in dressed as its record is; then the async
+        // loader (`fe_async_tick`, `0x1A3A28`).
+        let wardrobe = &self.core.wardrobe;
+        self.core.views.tick(|c| u8::try_from(c).map(|c| wardrobe.worn_items(c)).unwrap_or_default());
         self.core.textures.tick();
+    }
+
+    /// The rider views and the camera (`crate::rider_view`), which the
+    /// game draws.
+    pub fn views(&self) -> &crate::rider_view::Views {
+        &self.core.views
+    }
+
+    /// A view's model in, as the views have it ([`crate::rider_view::Views::loaded`]).
+    pub fn view_loaded(&mut self, player: u8) {
+        self.core.views.loaded(player);
+    }
+
+    /// A view's anim asks and steps since last taken.
+    pub fn take_view_anims(&mut self, player: u8) -> (Vec<crate::rider_view::AnimCmd>, u32) {
+        self.core.views.take_anims(player)
     }
 
     /// The async loader's files to upload (`|<name>.ssh` in
@@ -1165,6 +1188,17 @@ impl Frontend {
                     // `+0x5C` end: the menu memory kept; then `+0x2C` exit
                     // (the map's `0x200B38`: its slot given back).
                     self.end(&s);
+                    // The rider views: `fe_charequip_end` (`0x199458`) and
+                    // the exits of the setup (`0x182C78`), the uber tricks
+                    // (`0x184BE0`) and, outside World Circuit, the select
+                    // (`fe_charselect_exit` `0x1812A8`) hide them.
+                    match &s.kind {
+                        Kind::CharEquip(e) => self.core.views.equip_end(e.player),
+                        Kind::CharSetup { player } => self.core.views.setup_leave(*player),
+                        Kind::UberTricks(u) => self.core.views.uber_exit(u.player),
+                        Kind::CharSelect { player } if self.core.setup.mode != 0 => self.core.views.show(*player, false),
+                        _ => {}
+                    }
                     if matches!(s.kind, Kind::EventSelect { .. }) {
                         self.map_screen(ctx, &mut s, |m, _, _, _| {
                             m.exit();
@@ -1372,11 +1406,20 @@ impl Frontend {
                 s.screens[0] = screen;
             }
             // `fe_charselect_setup` (`0x1811B8`): `08sel_char`; the camera
-            // and the player's rider view (not ported).
-            Kind::CharSelect { .. } => self.load(ctx, s, "08sel_char", true),
+            // and the player's rider view (`crate::rider_view`; the anim to
+            // start is the constructor's `+0x54`, set here each setup).
+            Kind::CharSelect { player } => {
+                self.load(ctx, s, "08sel_char", true);
+                self.core.views.select_setup(player, true);
+            }
             // `0x199278`: `12equ_char` with its thread 0; the rider view's
-            // anim and camera and the music's screen 2 (not ported).
-            Kind::CharEquip(_) => self.load(ctx, s, "12equ_char", true),
+            // layer, anim and pose, the camera (the music's screen 2 not
+            // ported).
+            Kind::CharEquip(e) => {
+                let player = e.player;
+                self.load(ctx, s, "12equ_char", true);
+                self.core.views.equip_setup(player);
+            }
             // `fe_lodge_setup` (`0x1F37D8`): `28lodge` with its thread 0;
             // the slot's cheat character (`+0x48`); Return to Game's next
             // option (`0x441714`, option 7) shut; the music's screen 1 (not
@@ -1408,6 +1451,12 @@ impl Frontend {
                     && let Some(k) = screen.find_name("rider name")
                 {
                     screen.set_text_raw(k, &name);
+                }
+                // `0x183318`: the rider view as the setup's
+                // (`fe_charsetup_show_rider`); the lodge's shows none.
+                if !lodge {
+                    let c = self.core.setup.characters[usize::from(player)];
+                    self.core.views.setup_show(player, i32::from(c));
                 }
             }
             // The rooms' setups (`0x1D4CA8`, `0x1D29D8`, `0x1D38D8`,
@@ -1514,11 +1563,14 @@ impl Frontend {
             Kind::Gallery(_) => self.load(ctx, s, "129 rewardgallery", true),
             // `0x184A20`: `66ut_btnmap` with its thread 0; the costs and the
             // buttons' help hidden.
-            Kind::UberTricks(_) => {
+            Kind::UberTricks(u) => {
                 self.load(ctx, s, "66ut_btnmap", true);
                 if let (Kind::UberTricks(u), Some(screen)) = (&s.kind, s.screens.first_mut()) {
                     u.setup(screen);
                 }
+                // The rider view on the slot's character, the camera.
+                let c = self.core.setup.characters[usize::from(u.player.min(1))];
+                self.core.views.uber_setup(u.player, i32::from(c));
             }
             // `fe_radio_setup` (`0x196DE8`): `16radio` with its thread 0,
             // `Menu0000` over the songs.
@@ -1605,6 +1657,10 @@ impl Frontend {
             // option hidden and passed over.
             Kind::CharSetup { player } => {
                 self.load(ctx, s, "09set_char", true);
+                // The rider view (`fe_charsetup_show_rider`, then hidden and
+                // asked for the slot's character).
+                let c = self.core.setup.characters[usize::from(player)];
+                self.core.views.setup_show(player, i32::from(c));
                 let mode = self.core.setup.mode;
                 let name = self.core.names.get(usize::from(self.core.setup.characters[usize::from(player)])).cloned().unwrap_or_default();
                 let Some(screen) = s.screens.first_mut() else { return };
@@ -1823,6 +1879,7 @@ impl Frontend {
                     let c = self.core.setup.characters[usize::from(*player)];
                     if let Some(screen) = s.screens.first_mut() {
                         self.core.show_stats(screen, c);
+                        self.core.views.set_character(*player, i32::from(c), false);
                     }
                 }
                 false
@@ -1867,19 +1924,34 @@ impl Frontend {
             let mut owner = FeOwner { core: &mut self.core, kind: &mut s.kind };
             match owner.kind {
                 // `fe_charselect_start` (`0x181378`): the menu on the
-                // slot's character; the rider view (not ported).
+                // slot's character; then the rider view asked for the
+                // table's first character (Zoe: the code reads
+                // `0x440B68`'s first byte whatever index it found), its
+                // preview off, the pose.
                 Kind::CharSelect { player } => {
-                    let c = owner.core.setup.characters[usize::from(*player)];
+                    let player = *player;
+                    let c = owner.core.setup.characters[usize::from(player)];
                     if let (Some(i), Some(m)) = (MENU_ORDER.iter().position(|&x| x == c), screen.find_name("Menu")) {
                         screen.menu_select(ctx, &mut owner, m, i as u8);
                     }
+                    owner.core.views.select_start(player, i32::from(MENU_ORDER[0]));
                 }
                 // `0x1993D8`: the shop's start, the rows filled and the
                 // first selected (`fe_state_start_restore_menu` after it
                 // finds no `Menu`).
                 Kind::CharEquip(_) => {
                     let select = match &mut *owner.kind {
-                        Kind::CharEquip(e) => e.start(ctx, &owner.core.wardrobe, &mut screen),
+                        Kind::CharEquip(e) => {
+                            // `fe_charequip_start_equip` (`0x19A270`): the
+                            // view shown, at home; `_start_buy` (`0x19A340`)
+                            // shown.
+                            if e.buy {
+                                owner.core.views.show(e.player, true);
+                            } else {
+                                owner.core.views.equip_start(e.player);
+                            }
+                            e.start(ctx, &owner.core.wardrobe, &mut screen)
+                        }
                         _ => None,
                     };
                     if let (Some(i), Some(m)) = (select, screen.find_name("MnuGroups")) {
@@ -2119,6 +2191,13 @@ impl Frontend {
         // pad heard ends the input. The character select listens to the
         // pads no earlier player took (`fe_charselect_new` `0x181100`); the
         // port's other states hear both pads together.
+        // Before it, the rider views' poses: `fe_charselect_update`
+        // (`0x181490`) and `fe_ubertrick_update` (`0x184CD0`).
+        match &s.kind {
+            Kind::CharSelect { player } => self.core.views.select_update(*player),
+            Kind::UberTricks(u) => self.core.views.uber_update(u.player),
+            _ => {}
+        }
         match (&s.kind, self.core.pad_inputs) {
             (Kind::CharSelect { player }, Some(pads)) => {
                 let taken = self.core.player_pads[..usize::from(*player).min(2)].iter().fold(0, |m, &p| m | p);
@@ -2130,6 +2209,14 @@ impl Frontend {
                 }
             }
             _ => self.input(ctx, s, input),
+        }
+        // After it: the character setup's and its rider details' view
+        // (`fe_charsetup_update` `0x182CA8`, `0x183638`: `0x182F30`), the
+        // shop's (`fe_charequip_update` `0x199970`: `0x19C020`).
+        match &s.kind {
+            Kind::CharSetup { player } | Kind::RiderDetail { player, lodge: false, .. } => self.core.views.setup_update(*player),
+            Kind::CharEquip(e) => self.core.views.equip_update(e.player),
+            _ => {}
         }
         match &mut s.kind {
             // `fe_title_update` (`0x1948E0`): the counter rises a tick and a
@@ -2537,6 +2624,7 @@ impl Core {
                 1 => {
                     let c = self.setup.characters[usize::from(*player)].min(9);
                     let place = self.places[usize::from(c)];
+                    self.views.equip_new(*player, i32::from(c));
                     Next::State(Kind::CharEquip(Box::new(charequip::Equip::new(*player, c, false, false, place, &mut self.wardrobe))))
                 }
                 2 => Next::State(Kind::RiderDetail { player: *player, lodge: false, cheats: false }),
@@ -2570,7 +2658,10 @@ impl Core {
                         self.setup.event = place as u8;
                         Next::Game
                     }
-                    1 | 2 => Next::State(Kind::CharEquip(Box::new(charequip::Equip::new(0, c, choice == 2, true, place, &mut self.wardrobe)))),
+                    1 | 2 => {
+                        self.views.equip_new(0, i32::from(c));
+                        Next::State(Kind::CharEquip(Box::new(charequip::Equip::new(0, c, choice == 2, true, place, &mut self.wardrobe))))
+                    }
                     3 => Next::State(Kind::BuyAttrib(Box::new(BuyAttrib::new(0, c, self.stats[usize::from(c)], self.wardrobe.money_of(c))))),
                     4 => Next::State(Kind::RiderDetail { player: 0, lodge: true, cheats: false }),
                     // The audio options, editing allowed (`(…, 0, 1)`).
@@ -3091,13 +3182,24 @@ impl Owner for FeOwner<'_> {
         // profile, back from the top through the flow, the item to select
         // after it.
         if let Kind::CharEquip(e) = &mut *self.kind {
+            let before = e.folder();
             let (done, select) = e.event(ctx, &mut self.core.wardrobe, screen, element, event);
             self.core.pictures.append(&mut e.pictures);
+            // The boards' folder opened (the view's mode 3) or left (4).
+            let after = e.folder();
+            if after.1 > before.1 && charequip::Equip::is_boards(after.0) {
+                self.core.views.equip_boards(e.player, true);
+            } else if after.1 < before.1 && charequip::Equip::is_boards(before.0) {
+                self.core.views.equip_boards(e.player, false);
+            }
             match done {
                 charequip::Done::Changed => {
                     let states = e.states(&self.core.wardrobe);
                     let money = self.core.wardrobe.money_of(e.character);
                     self.core.requests.push(Request::Outfit { player: e.player, character: e.character, states, money });
+                    // `0x19ACD8`: the view dressed again from the record.
+                    let worn = self.core.wardrobe.worn_items(e.character);
+                    self.core.views.redress(e.player, worn);
                 }
                 charequip::Done::Leave => {
                     let from = self.kind.clone();
@@ -3193,6 +3295,9 @@ impl Owner for FeOwner<'_> {
                         screen.elements[element].set(flag::VISIBLE, true);
                         if let Some(c) = character {
                             core.show_stats(screen, c);
+                            // `fe_charselect_show_stats`'s end: the view
+                            // asked for the character.
+                            core.views.set_character(*player, i32::from(c), false);
                             core.setup.characters[p] = c;
                             // The state's `+0x4C` (0) as the cheat character.
                             core.setup.overrides[p] = 0;
@@ -3228,17 +3333,24 @@ impl Owner for FeOwner<'_> {
                     8 => core.requests.push(Request::Unported("the profile load (cFEStateProfileLoad)")),
                     _ => {}
                 }
+                // After any of the four: the view hidden, `+0x80` off.
+                if (5..=8).contains(&event) {
+                    core.views.select_leave(*player);
+                }
             }
             // `fe_charsetup_event` (`0x182CF0`): chosen and back through
             // the flow; Square the options.
-            Kind::CharSetup { .. } => match event {
+            Kind::CharSetup { player } => match event {
+                // Either: then the view hidden (`0x183240(…, 0)`).
                 5 => {
                     let next = core.flow_next(&from, value);
                     core.go(next);
+                    core.views.setup_leave(*player);
                 }
                 6 => {
                     let next = core.flow_back(&from);
                     core.go(next);
+                    core.views.setup_leave(*player);
                 }
                 7 => core.push_options(),
                 _ => {}
@@ -3678,7 +3790,14 @@ impl FeOwner<'_> {
                 let out = u.event(ctx, screen, self, element, event);
                 let (player, character, records, money) = (u.player, u.character, u.records, u.money);
                 *self.kind = Kind::UberTricks(u);
+                // Any focus sets the view's `+0xCD0`, a focus lost clears it.
+                match event {
+                    1 => self.core.views.uber_focus(player, true),
+                    2 => self.core.views.uber_focus(player, false),
+                    _ => {}
+                }
                 match out {
+                    crate::ubertricks::UberOut::Preview(anim) => self.core.views.uber_preview(player, anim),
                     crate::ubertricks::UberOut::Commit => {
                         self.core.records[usize::from(character)].tricks = records;
                         self.core.requests.push(Request::Tricks { player, character, records, money });
@@ -3881,6 +4000,12 @@ impl FeOwner<'_> {
                 self.core.go(next);
             }
             _ => {}
+        }
+        // The character setup's rider details (`fe_riderdetail_event`
+        // `0x183780`): after any choice or back, the view hidden
+        // (`0x183240(…, 0)`); its child's news turns it on again.
+        if !lodge && (event == 5 || event == 6) {
+            self.core.views.setup_leave(player);
         }
     }
 
@@ -4138,7 +4263,12 @@ impl FeOwner<'_> {
             // `fe_riderdetail_child_news` (`0x183668`), the lodge's
             // (`0x1F4150`): the keyboard closed accepted with a text, the
             // slot's name set and committed.
-            Kind::RiderDetail { .. } => {
+            Kind::RiderDetail { player, lodge, .. } => {
+                // `fe_riderdetail_child_news` (`0x183668`): a child gone,
+                // the view on again (`0x183240(…, 1)`).
+                if code == 0x16 && !*lodge {
+                    self.core.views.setup_resume(*player);
+                }
                 if code == 0x16
                     && let Some(Kind::Keyboard(kb, player)) = child
                     && kb.accepted

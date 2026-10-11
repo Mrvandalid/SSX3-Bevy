@@ -45,6 +45,7 @@ pub mod progress;
 pub mod radio;
 pub mod records;
 pub mod reward_list;
+pub mod rider_view;
 pub mod rooms;
 pub mod session;
 pub mod song;
