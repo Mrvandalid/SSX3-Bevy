@@ -609,7 +609,7 @@ The UI's rectangles and quads (`0x38DC68`–`0x38E8E0`, from the UI framework) f
 | `0x386840` | — | skim | vtable `+0x3B4`. |
 | `0x387F08` | `wake_strips_draw` | read | vtable `+0x2D4`, from `fx_wake_draw` `(lines, n, head, ring, count, fade start, fade step)`: kind 3; for each pair of neighbouring lines `wake_strip_pair`; one draw record in the state the caller pushed ([effects.md](effects.md), *The board's wake*). |
 | `0x388130` | `wake_strip_pair` | read | Two lines' vertices from the head round the ring, at most 36 a batch (the wrap split in two uploads, the batches overlapping by one), each behind a GIF tag of PRIM 0x5C with the batch's fade start and step, to the kind-3 program's pair 1857 (1856 after a reset of `[0x4A3D48]`), as `trail_draw_pair`. |
-| `0x388540` | — | skim | vtable `+0x1D4`: a texel sampler (`fx_patch_colour_sample`). |
+| `0x388540` | `gfx_texel_sample` | read | vtable `+0x1D4`: a texture's colour at (u, v) for the CPU (`fx_patch_colour_sample`): bilinear, the corners half a texel either side of frac(u) × 2^TW (and v's), held to 0 and the size and truncated, weighted by the lower corner's fractions, × 1/255 (`[0x4A0338]`); CT32 linear, the game's formats 10 and 12 (PSMT8, PSMT4) through their swizzles and CLUT; no texture gives (A, R, G, B) = (1, 1, 0, 1). Ported: `ssx3_fx::ground` `texel`. |
 | `0x38A900`, `0x38A960` | — | skim | Frees the irradiance arrays; `LightMan`'s base (stores `[gp+0x2B1C]`). |
 | `0x38AA00`, `0x38AC48`, `0x38ACA8` | — | skim | The Bézier manager's destructor and cache freeing; a method (`0x373510`). |
 | `0x38C0E0` | — | skim | Draws through vtable `+0x24C` (no callers): a debug view. |

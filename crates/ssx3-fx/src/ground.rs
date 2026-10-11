@@ -147,7 +147,7 @@ impl Ground {
 
     /// `fx_patch_colour_sample` at the patch's (u, v): the lightmap L at its
     /// rectangle and the texture T at its corner coordinates (wrapped), each
-    /// channel / 255 as the renderer's sampler gives them; the colour is
+    /// channel / 255 as the renderer's sampler gives them (bilinear, [`texel`]); the colour is
     /// (T − L) × 2 L.a, scaled by [`SCALE`], with alpha 0.5, and the second
     /// colour that over T, channel by channel, also with alpha 0.5. The
     /// game's (s, t) on a patch are the port's (v, u). `None` when either
@@ -236,12 +236,39 @@ fn ee_div(a: f32, b: f32) -> f32 {
     }
 }
 
-/// The texel at (u, v) (0–1 across the image), as (A, R, G, B) / 255.
+/// The renderer's texel sampler (`gfx` vtable `+0x1D4`, `0x388540`, read
+/// 2026-10-11) at (u, v), as (A, R, G, B) / 255: bilinear over the four
+/// texels round the point. Only the fraction of each coordinate counts
+/// (u − its truncation, × the width 1 << TW); the corners lie half a texel
+/// either side, each held to 0 and the width (or height), and truncated; the
+/// weights are the fractions of the lower corner's place, the sum taken
+/// (x0, y0), (x0, y1), (x1, y0), (x1, y1) in turn, then × 1/255
+/// (`[0x4A0338]`, 0x3B808081). A corner held at the width itself reads the
+/// next row's first texel in the game's CT32 memory (here the decoded
+/// image's, the last texel past its end).
 fn texel(t: &Texture, u: f32, v: f32) -> [f32; 4] {
-    let x = ((u * t.width as f32) as i64).clamp(0, i64::from(t.width) - 1) as usize;
-    let y = ((v * t.height as f32) as i64).clamp(0, i64::from(t.height) - 1) as usize;
-    let p = &t.rgba[(y * t.width as usize + x) * 4..][..4];
-    [f32::from(p[3]) / 255.0, f32::from(p[0]) / 255.0, f32::from(p[1]) / 255.0, f32::from(p[2]) / 255.0]
+    let (w, h) = (t.width as f32, t.height as f32);
+    let fx = (u - u.trunc()) * w;
+    let fy = (v - v.trunc()) * h;
+    let x0 = (fx - 0.5).clamp(0.0, w);
+    let x1 = (fx + 0.5).clamp(0.0, w);
+    let y0 = (fy - 0.5).clamp(0.0, h);
+    let y1 = (fy + 0.5).clamp(0.0, h);
+    let at = |x: f32, y: f32| -> [f32; 4] {
+        let (x, y) = ((x as i64).clamp(0, i64::from(t.width)) as usize, (y as i64).clamp(0, i64::from(t.height)) as usize);
+        let i = (y * t.width as usize + x).min(t.rgba.len() / 4 - 1);
+        let p = &t.rgba[i * 4..][..4];
+        [f32::from(p[3]), f32::from(p[0]), f32::from(p[1]), f32::from(p[2])]
+    };
+    let (sx, sy) = (x0 - x0.trunc(), y0 - y0.trunc());
+    let corners = [(at(x0, y0), (1.0 - sx) * (1.0 - sy)), (at(x0, y1), (1.0 - sx) * sy), (at(x1, y0), sx * (1.0 - sy)), (at(x1, y1), sx * sy)];
+    let mut sum = [0.0f32; 4];
+    for (c, weight) in corners {
+        for (s, c) in sum.iter_mut().zip(c) {
+            *s += c * weight;
+        }
+    }
+    sum.map(|s| s * f32::from_bits(0x3B80_8081))
 }
 
 /// The (u, v) where the patch passes over `p`'s (x, y): Newton's method on
